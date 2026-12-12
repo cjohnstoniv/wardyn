@@ -84,7 +84,7 @@
 //   - invitations (/api/v1/invitations, /api/v1/people/{principal}/invitations, /api/v1/me/invitations): CreateInvitation, ListInvitations,
 //     ListPersonInvitations, ListPersonInvitationsPage, ListMyInvitations, RevokeInvitation, ClaimInvitation (a signed-in session only)
 //   - service identities (/api/v1/service-identities, /api/v1/me/service-identities): CreateServiceIdentity, ListServiceIdentities,
-//     ListServiceIdentitiesPage, ListServiceIdentitiesSponsoredBy, GetServiceIdentity, UpdateServiceIdentity, RetireServiceIdentity, ListMyServiceIdentities, and the
+//     ListServiceIdentitiesPage, ListServiceIdentitiesSponsoredBy, GetServiceIdentity, UpdateServiceIdentity, RetireServiceIdentity, AddServiceIdentitySponsor, RemoveServiceIdentitySponsor, ListMyServiceIdentities, and the
 //     sponsor's token routes MintServiceToken (a signed-in session only), ListServiceTokens, ListServiceTokensPage, RevokeServiceToken;
 //     with MoveToken (POST /api/v1/tokens/{id}/move), and the caller's own tokens CreateAPIToken (a signed-in session only) and
 //     RevokeAPIToken (/api/v1/me/tokens)

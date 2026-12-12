@@ -106,6 +106,7 @@ var (
 	_ client.ClaimInvitationRequest
 	_ client.CreateServiceIdentityRequest
 	_ client.UpdateServiceIdentityRequest
+	_ client.AddServiceIdentitySponsorRequest
 	_ client.MintServiceTokenRequest
 	_ client.CreateAPITokenRequest
 	_ client.MoveTokenRequest
@@ -147,7 +148,7 @@ func routeFamilies() map[string][]string {
 		"ssh-keys":        {"ListSSHKeys", "ListSSHKeysPage", "AddSSHKey", "DeleteSSHKey"},
 		"people":          {"ListPeople", "ErasePerson"},
 		"invitations":     {"CreateInvitation", "ListInvitations", "ListPersonInvitations", "ListPersonInvitationsPage", "ListMyInvitations", "RevokeInvitation", "ClaimInvitation"},
-		"service-ids":     {"CreateServiceIdentity", "ListServiceIdentities", "ListServiceIdentitiesPage", "ListServiceIdentitiesSponsoredBy", "GetServiceIdentity", "UpdateServiceIdentity", "RetireServiceIdentity", "ListMyServiceIdentities", "MintServiceToken", "ListServiceTokens", "ListServiceTokensPage", "RevokeServiceToken", "MoveToken", "CreateAPIToken", "RevokeAPIToken"},
+		"service-ids":     {"CreateServiceIdentity", "ListServiceIdentities", "ListServiceIdentitiesPage", "ListServiceIdentitiesSponsoredBy", "GetServiceIdentity", "UpdateServiceIdentity", "RetireServiceIdentity", "AddServiceIdentitySponsor", "RemoveServiceIdentitySponsor", "ListMyServiceIdentities", "MintServiceToken", "ListServiceTokens", "ListServiceTokensPage", "RevokeServiceToken", "MoveToken", "CreateAPIToken", "RevokeAPIToken"},
 		"workloads":       {"ApplyWorkload", "PreviewWorkload", "ListWorkloads", "ListWorkloadsPage", "GetWorkload", "WorkloadHistory", "WorkloadHistoryPage", "DeleteWorkload", "RestartWorkload", "PinWorkloadPolicy", "UnpinWorkloadPolicy", "CreateWorkloadBinding", "ListWorkloadBindings", "ListWorkloadBindingsPage", "DeleteWorkloadBinding"},
 		"components":      {"MyComponents", "SaveMyComponent", "UpdateMyComponent", "DeleteMyComponent", "ListComponents", "PutComponent", "DeleteComponent", "SetComponentOwningUnit"},
 		"runners":         {"MintRunnerToken", "RegisterRunner", "ClaimRunner", "ListRunners", "ListRunnersPage", "GetRunner", "ListMyRunners", "ListMyRunnersPage", "GetMyRunner", "SetMyRunnerLimits", "ListRunnerTokens", "ListRunnerTokensPage", "RevokeMyRunner", "RevokeRunnerToken", "GetRunnerSettings", "SetRunnersEnabled", "MintOrgRunnerToken", "ClaimOrgRunner", "SetRunnerTrust", "SetRunnerLabels", "DrainRunner", "UndrainRunner"},

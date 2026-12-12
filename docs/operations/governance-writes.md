@@ -123,7 +123,7 @@ an operator follows to turn one on and run the queue.
       - the proposer's own facts are not consulted (they may have been demoted since, and the second human is the safeguard against them).
     - The `admin-token` is exempt from the guard as it is on a direct write.
     - The tokens a demotion strands are revoked after the approval commits, as after a direct write.
-  - *Service identity* (`POST /service-identities`, and a `PATCH /service-identities/{name}` that changes the sponsor, or sets or changes the prewrapped image prefix): the target is the identity's name.
+  - *Service identity* (`POST /service-identities`, `POST /service-identities/{name}/sponsors`, a `DELETE /service-identities/{name}/sponsors/{principal}` on an identity with `sponsor_cap`, and a `PATCH /service-identities/{name}` that changes the sponsor, or sets or changes the prewrapped image prefix): the target is the identity's name.
     - A sponsor-changing PATCH is held whole: its description and suspend parts apply only with the approval.
     - Removing the prefix on its own applies directly; in the same PATCH as a held write it is held with it. A prefix changed after the proposal, by any server, makes it stale.
     - A description or suspend PATCH, a PATCH naming the current sponsor, unsuspend and retire apply directly; the user type never changes on a PATCH.

@@ -102,6 +102,19 @@ func TestInvitationAndServiceIdentityMethods_RequestShape(t *testing.T) {
 				return err
 			},
 			"DELETE", "/api/v1/service-identities/ci-nightly", "", ""},
+		{"AddServiceIdentitySponsor", 200, `{"name":"ci-nightly","state":"active","co_sponsors":[{"sponsor":"bob@corp.example"}]}`,
+			func(c *client.Client) error {
+				got, err := c.AddServiceIdentitySponsor(context.Background(), "ci-nightly", "bob@corp.example")
+				if err == nil && (len(got.CoSponsors) != 1 || got.CoSponsors[0].Sponsor != "bob@corp.example") {
+					t.Errorf("AddServiceIdentitySponsor co-sponsors = %+v", got.CoSponsors)
+				}
+				return err
+			}, "POST", "/api/v1/service-identities/ci-nightly/sponsors", "", `{"sponsor":"bob@corp.example"}`},
+		{"RemoveServiceIdentitySponsor", 200, `{"name":"ci-nightly","state":"active"}`,
+			func(c *client.Client) error {
+				_, err := c.RemoveServiceIdentitySponsor(context.Background(), "ci-nightly", "bob@corp.example/x")
+				return err
+			}, "DELETE", "/api/v1/service-identities/ci-nightly/sponsors/bob@corp.example%2Fx", "", ""},
 		{"ListMyServiceIdentities", 200, `[]`,
 			func(c *client.Client) error { _, err := c.ListMyServiceIdentities(context.Background()); return err },
 			"GET", "/api/v1/me/service-identities", "", ""},

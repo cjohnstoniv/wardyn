@@ -6,6 +6,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,6 +19,7 @@ import (
 //
 //	wardyn service-identity create --name N --sponsor P --user-type T [--description D]   security tier
 //	wardyn service-identity list | get <name> | update <name> | retire <name>              security tier
+//	wardyn service-identity sponsor add <name> <principal> | remove <name> <principal>     security tier
 //	wardyn service-identity token list <name> | revoke <name> <id>                         the sponsor
 //	wardyn token move <id> <name>                                                          security tier
 //
@@ -31,7 +33,7 @@ func serviceIdentityCmd(client clientFn) *cobra.Command {
 signed-in person, creates its tokens in the console and can see and stop its runs.`,
 	}
 	cmd.AddCommand(serviceIdentityCreateCmd(client), serviceIdentityListCmd(client), serviceIdentityGetCmd(client),
-		serviceIdentityUpdateCmd(client), serviceIdentityRetireCmd(client), serviceIdentityTokenCmd(client))
+		serviceIdentityUpdateCmd(client), serviceIdentityRetireCmd(client), serviceIdentitySponsorCmd(client), serviceIdentityTokenCmd(client))
 	return subcommandGroup(cmd)
 }
 
@@ -44,11 +46,20 @@ func printServiceIdentity(cmd *cobra.Command, si sdk.ServiceIdentity, asJSON boo
 
 func printServiceIdentities(w io.Writer, rows []sdk.ServiceIdentity) error {
 	tw := newTab(w)
-	fmt.Fprintln(tw, "NAME\tSTATE\tSPONSOR\tUSER TYPE\tCREATED\tDESCRIPTION")
+	fmt.Fprintln(tw, "NAME\tSTATE\tSPONSORS\tUSER TYPE\tCREATED\tDESCRIPTION")
 	for _, s := range rows {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", s.Name, s.State, s.Sponsor, s.UserType, s.CreatedAt.Format(time.RFC3339), s.Description)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", s.Name, s.State, sponsorsColumn(s), s.UserType, s.CreatedAt.Format(time.RFC3339), s.Description)
 	}
 	return tw.Flush()
+}
+
+// sponsorsColumn lists the sponsor first, then the co-sponsors longest-standing first, comma-separated.
+func sponsorsColumn(s sdk.ServiceIdentity) string {
+	names := []string{s.Sponsor}
+	for _, c := range s.CoSponsors {
+		names = append(names, c.Sponsor)
+	}
+	return strings.Join(names, ",")
 }
 
 func serviceIdentityCreateCmd(client clientFn) *cobra.Command {
@@ -191,6 +202,46 @@ Running it again finishes an erase that failed.`,
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit raw JSON")
 	return cmd
+}
+
+// serviceIdentitySponsorCmd adds and removes an identity's co-sponsors.
+func serviceIdentitySponsorCmd(client clientFn) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "sponsor",
+		Short: "Add or remove a co-sponsor of a service identity (security tier)",
+		Long: `An identity can have up to ten co-sponsors besides its sponsor. Any of them can create and revoke its
+tokens. With change review on (WARDYN_GOVERNANCE_SECOND_HUMAN), an add waits for a second approver, and so does
+a removal from an identity with a sponsor cap.`,
+	}
+	var asJSON bool
+	add := &cobra.Command{
+		Use: "add <name> <principal>", Short: "Add a co-sponsor to a service identity", Args: cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			si, err := client().AddServiceIdentitySponsor(cmd.Context(), args[0], args[1])
+			if err != nil {
+				return err
+			}
+			return printServiceIdentity(cmd, si, asJSON)
+		},
+	}
+	remove := &cobra.Command{
+		Use: "remove <name> <principal>", Short: "Remove a sponsor or co-sponsor from a service identity", Args: cobra.ExactArgs(2),
+		Long: `Remove a person as a sponsor of the identity. The tokens they created end, and so do the inbound trusts they
+last confirmed. Removing the sponsor makes the longest-standing co-sponsor whose account is still active the sponsor,
+and is refused when there is none.`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			si, err := client().RemoveServiceIdentitySponsor(cmd.Context(), args[0], args[1])
+			if err != nil {
+				return err
+			}
+			return printServiceIdentity(cmd, si, asJSON)
+		},
+	}
+	for _, c := range []*cobra.Command{add, remove} {
+		c.Flags().BoolVar(&asJSON, "json", false, "emit raw JSON")
+		cmd.AddCommand(c)
+	}
+	return subcommandGroup(cmd)
 }
 
 // serviceIdentityTokenCmd is the sponsor's read and revoke of an identity's tokens. Minting stays in the
