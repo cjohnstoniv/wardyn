@@ -34,6 +34,12 @@ type RunTrees interface {
 	// RunTreeLedger is the tokens a tree's runs have stored and whether an uncounted answer ended its budget;
 	// 0 and false with no row.
 	RunTreeLedger(ctx context.Context, root uuid.UUID) (tokens int64, exhausted bool, err error)
+	// SetRunTreeRootMax keeps the token budget of a tree's first run on its ledger row (made if there is none),
+	// replacing any, for the hold of a tree whose first run has ended and dropped its proxy config. maxTokens
+	// must be above 0.
+	SetRunTreeRootMax(ctx context.Context, root uuid.UUID, maxTokens int64) error
+	// RunTreeRootMax is the budget SetRunTreeRootMax kept; 0 with no row or none kept.
+	RunTreeRootMax(ctx context.Context, root uuid.UUID) (int64, error)
 }
 
 var _ RunTrees = PG{}
@@ -149,4 +155,30 @@ func (s PG) RunTreeLedger(ctx context.Context, root uuid.UUID) (int64, bool, err
 		return 0, false, fmt.Errorf("store: read the run tree's ledger: %w", err)
 	}
 	return tokens, exhausted, nil
+}
+
+// SetRunTreeRootMax — see RunTrees. The usage insert's upsert leaves the column alone, so a row made by usage first
+// is filled here, and a row made here keeps its zero ledger.
+func (s PG) SetRunTreeRootMax(ctx context.Context, root uuid.UUID, maxTokens int64) error {
+	if maxTokens <= 0 {
+		return fmt.Errorf("store: keep the run tree's token budget: %d is not above 0", maxTokens)
+	}
+	if _, err := s.Pool.Exec(ctx, `INSERT INTO run_tree_model_tokens (root_run_id, root_max_tokens) VALUES ($1, $2)
+		ON CONFLICT (root_run_id) DO UPDATE SET root_max_tokens = EXCLUDED.root_max_tokens`, root, maxTokens); err != nil {
+		return fmt.Errorf("store: keep the run tree's token budget: %w", err)
+	}
+	return nil
+}
+
+// RunTreeRootMax — see RunTrees.
+func (s PG) RunTreeRootMax(ctx context.Context, root uuid.UUID) (int64, error) {
+	var maxTokens *int64
+	err := s.Pool.QueryRow(ctx, `SELECT root_max_tokens FROM run_tree_model_tokens WHERE root_run_id = $1`, root).Scan(&maxTokens)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && maxTokens == nil) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("store: read the run tree's token budget: %w", err)
+	}
+	return *maxTokens, nil
 }

@@ -41,6 +41,9 @@ type childFakeStore struct {
 	tokens      int64
 	exhausted   bool
 	ledgerErr   error
+	// keptRootMax is the first run's token budget kept on the ledger, and rootMaxErr what keeping or reading it answers.
+	keptRootMax int64
+	rootMaxErr  error
 }
 
 func (f *childFakeStore) ListLaunchIntents(context.Context, string, int) ([]store.LaunchIntentRecord, error) {
@@ -82,6 +85,15 @@ func (f *childFakeStore) OrphanChildRuns(context.Context, int) ([]types.AgentRun
 
 func (f *childFakeStore) RunTreeLedger(context.Context, uuid.UUID) (int64, bool, error) {
 	return f.tokens, f.exhausted, f.ledgerErr
+}
+
+func (f *childFakeStore) SetRunTreeRootMax(_ context.Context, _ uuid.UUID, n int64) error {
+	f.keptRootMax = n
+	return f.rootMaxErr
+}
+
+func (f *childFakeStore) RunTreeRootMax(context.Context, uuid.UUID) (int64, error) {
+	return f.keptRootMax, f.rootMaxErr
 }
 
 var (

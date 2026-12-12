@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -91,6 +92,29 @@ func (s *Server) holdTreeIfSpent(runID uuid.UUID) {
 	})
 }
 
+// treeRootMax is the token budget of a tree's first run: from its stored proxy config while it has one, else the
+// budget kept on the tree's ledger when its first child started (childRunTreeBudget), since the config is dropped
+// when the first run ends. It is 0 when the tree has no token budget, or a deployment that keeps no config.
+func (s *Server) treeRootMax(ctx context.Context, rt store.RunTrees, rootID uuid.UUID) (int64, error) {
+	cfgJSON, err := s.loadRunProxyConfig(ctx, rootID)
+	switch {
+	case errors.Is(err, errRunProxyConfigNotKept):
+		return 0, nil
+	case errors.Is(err, store.ErrNotFound):
+		return rt.RunTreeRootMax(ctx, rootID)
+	case err != nil:
+		return 0, fmt.Errorf("read the first run's proxy config: %w", err)
+	}
+	var rootCfg childRunParentConfig
+	if err := json.Unmarshal(cfgJSON, &rootCfg); err != nil {
+		return 0, fmt.Errorf("decode the first run's proxy config: %w", err)
+	}
+	if rootCfg.ModelBudget == nil || rootCfg.ModelBudget.MaxTokens <= 0 {
+		return 0, nil
+	}
+	return rootCfg.ModelBudget.MaxTokens, nil
+}
+
 // holdTree is holdTreeIfSpent's body.
 func (s *Server) holdTree(ctx context.Context, runID uuid.UUID) {
 	log := func(what string, err error) {
@@ -112,23 +136,14 @@ func (s *Server) holdTree(ctx context.Context, runID uuid.UUID) {
 			return
 		}
 	}
-	cfgJSON, err := s.loadRunProxyConfig(ctx, root.ID)
-	if errors.Is(err, store.ErrNotFound) || errors.Is(err, errRunProxyConfigNotKept) {
-		return // no stored config, so no token budget to hold
-	}
+	rootMax, err := s.treeRootMax(ctx, rt, root.ID)
 	if err != nil {
-		log("read the first run's proxy config", err)
+		log("read the first run's token budget", err)
 		return
 	}
-	var rootCfg childRunParentConfig
-	if err := json.Unmarshal(cfgJSON, &rootCfg); err != nil {
-		log("decode the first run's proxy config", err)
-		return
+	if rootMax <= 0 {
+		return // no token budget to hold
 	}
-	if rootCfg.ModelBudget == nil || rootCfg.ModelBudget.MaxTokens <= 0 {
-		return
-	}
-	rootMax := rootCfg.ModelBudget.MaxTokens
 	tokens, exhausted, err := rt.RunTreeLedger(ctx, root.ID)
 	if err != nil {
 		log("read the tree's ledger", err)

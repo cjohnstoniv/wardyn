@@ -195,6 +195,8 @@ func (*withdrawnTreeStore) OrphanChildRuns(context.Context, int) ([]types.AgentR
 func (*withdrawnTreeStore) RunTreeLedger(context.Context, uuid.UUID) (int64, bool, error) {
 	return 0, false, nil
 }
+func (*withdrawnTreeStore) SetRunTreeRootMax(context.Context, uuid.UUID, int64) error { return nil }
+func (*withdrawnTreeStore) RunTreeRootMax(context.Context, uuid.UUID) (int64, error)  { return 0, nil }
 
 // A child run is judged through its first run's door, since its parent, not a portal, started it: a grant the owner
 // lost only on the portal's exchange withdraws the child's component as it does the first run's, whatever their own
