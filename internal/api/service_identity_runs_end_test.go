@@ -502,11 +502,15 @@ func (q *svcEndTx) QueryRow(context.Context, string, ...any) pgx.Row { return sv
 
 type svcEndRow struct{ si types.ServiceIdentity }
 
-// Scan fills the fourteen columns scanServiceIdentity reads, in its order.
+// Scan fills the columns a service identity read scans, in their order: serviceIdentityDests' fifteen, and the
+// co-sponsors as JSON (none) when the read asks for them too.
 func (r svcEndRow) Scan(dest ...any) error {
 	si := r.si
 	vals := []any{si.Name, si.Description, si.Sponsor, si.SponsorSince, si.UserType, si.SponsorCap, si.CreatedBy, si.CreatedAt,
-		si.SuspendedAt, si.SuspendedBy, si.RetiredAt, si.RetiredBy, si.PrewrappedPrefix, si.Controller}
+		si.SuspendedAt, si.SuspendedBy, si.RetiredAt, si.RetiredBy, si.PrewrappedPrefix, si.Controller, si.PrimarySince}
+	if len(dest) == len(vals)+1 {
+		vals = append(vals, []byte("[]"))
+	}
 	if len(dest) != len(vals) {
 		return errSCIMCovBoom
 	}

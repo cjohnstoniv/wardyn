@@ -16,9 +16,11 @@ import (
 
 // standingStore answers the service identity reads the standing checks make for one identity, as the real store
 // does: ServiceSponsorStanding by the Go mirror of the sponsorship rule (types.ServiceIdentity.SponsorshipOf).
-// The embedded double supplies tokens and runs.
+// The embedded double supplies tokens and runs; the embedded interface makes it a store.ServiceIdentityStore, which
+// the server asserts before any service identity read (a method not written here panics).
 type standingStore struct {
 	*scimCovStore
+	store.ServiceIdentityStore
 	svc types.ServiceIdentity
 }
 
