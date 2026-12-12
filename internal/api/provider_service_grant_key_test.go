@@ -175,6 +175,36 @@ func TestServiceGrant_KeyMintWithAnUnsignableKeySendsNothing(t *testing.T) {
 	if se := svcErr(t, err); se.reason != svcReasonUnavailable || se.definitive || f.idp.count() != 0 {
 		t.Errorf("reason %q definitive=%v with %d requests, want unavailable, not definitive, and none", se.reason, se.definitive, f.idp.count())
 	}
+	if n := f.srv.svcGrant.permits.Load(); n != 0 {
+		t.Errorf("permits held after a refusal that sent nothing = %d, want 0", n)
+	}
+	if rows := f.mintRows(); len(rows) != 0 {
+		t.Errorf("an unsignable key wrote %d mint rows, want none", len(rows))
+	}
+}
+
+// A request the identity provider refuses leaves a failure row that names the key it was signed with, and not the key.
+func TestServiceGrant_KeyMintFailureRowCarriesTheKeyID(t *testing.T) {
+	f := svcKeyFix(t, svcAssertionAudience, "")
+	f.idp.respond = func(int, svcReq) svcAnswer {
+		return svcAnswer{Status: 400, Body: `{"error":"invalid_client"}`}
+	}
+	ids := f.captureRowIDs()
+	if _, err := f.token(serviceGrantTriggerRefresh); err == nil {
+		t.Fatal("a refused token request minted a token")
+	}
+	f.awaitRows(t, ids()...)
+	rows := f.mintRows()
+	if len(rows) != 1 || rows[0].Outcome != "failure" {
+		t.Fatalf("mint rows = %d, want one failure row", len(rows))
+	}
+	var data map[string]any
+	if err := json.Unmarshal(rows[0].Data, &data); err != nil || data["key_id"] != svcTestKey(t).KeyID {
+		t.Errorf("failure row key_id = %v (%v), want %q", data["key_id"], err, svcTestKey(t).KeyID)
+	}
+	if strings.Contains(string(rows[0].Data), "PRIVATE KEY") {
+		t.Error("the failure row carries the private key")
+	}
 }
 
 // svcPeerStore is the fixture's store with a fixed list of database sessions, or a read error.

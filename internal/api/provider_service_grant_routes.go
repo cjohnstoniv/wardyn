@@ -262,6 +262,9 @@ func (s *Server) settleStagedServiceGrantSecret(w http.ResponseWriter, r *http.R
 			return rec, errServiceGrantNothingStaged
 		}
 		if rec.isKey() {
+			if p.OIDC.ServiceGrant.ClientAuth != types.ServiceGrantClientAuthPrivateKeyJWT {
+				return rec, errServiceGrantAuthMismatch
+			}
 			var err error
 			if keyID, err = settledServiceGrantKeyMeta(rec, promote, &next); err != nil {
 				return rec, err
@@ -290,6 +293,9 @@ func (s *Server) settleStagedServiceGrantSecret(w http.ResponseWriter, r *http.R
 			_ = s.putServiceGrantSecretMeta(ctx, p.UID, store.ServiceGrantSecretMeta{ValidUntil: meta.ValidUntil, Key: meta.Key})
 		}
 		writeErrorReason(w, http.StatusConflict, reasonServiceGrantNothingStaged, mpServiceGrantNothingStaged)
+		return
+	case errors.Is(err, errServiceGrantAuthMismatch):
+		writeErrorReason(w, http.StatusConflict, reasonServiceGrantClientAuthMismatch, mpServiceGrantWantsSecret)
 		return
 	case datesErr != nil:
 		// Neither the dates nor the record changed.
