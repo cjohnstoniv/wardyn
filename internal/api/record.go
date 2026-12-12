@@ -502,7 +502,7 @@ func (s *Server) handleRecordWorkspace(w http.ResponseWriter, r *http.Request) {
 
 // handlePromoteRecordEgress (POST /workspaces/{id}/record/{task}/promote-egress) merges one task's OBSERVED-ALLOWED hosts into
 // the workspace's operator-owned REQUIREMENTS overlay as egress:<host> · required · operator_set rows
-// (MergeWorkspaceRequirements; the legacy ApprovedEgress lane is READ-ONLY from here). Only hosts with at least one egress.allow
+// (one guarded PromoteWorkspaceEgress write that also sets the promotion marker; the legacy ApprovedEgress lane is READ-ONLY from here). Only hosts with at least one egress.allow
 // decision are promoted (recordmode.Synthesize's rule): a host only denied or pending would widen past what even the open run was
 // permitted. Additive, idempotent, never auto-applied: this endpoint IS the operator's click. Optional {"hosts": [...]} narrows
 // to a SUBSET; every requested host must be promotable or the request is rejected outright.
@@ -803,55 +803,42 @@ func (s *Server) handlePromoteRecordEgress(w http.ResponseWriter, r *http.Reques
 		add["egress:"+h] = types.WorkspaceRequirement{Level: "required", Provenance: "operator_set"}
 		promoted = append(promoted, h)
 	}
-	// Cap pre-check BEFORE the M4 CAS below: a cap trip after the marker CAS
-	// would leave EgressPromoted set with no rows landed. Merge's own WHERE
-	// guard stays the atomic backstop for the read-then-write race.
+	// Cap pre-check, answered before any write; the store's own guard stays the atomic backstop for the
+	// read-then-write race.
 	if len(ws.Requirements)+len(add) > maxWorkspaceRequirements {
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonRecordPromoteCapReached, "promotion would exceed the requirements cap (max 256) — prune the contract first")
 		return
 	}
 
-	// The record-entry CAS runs FIRST; only once it succeeds is the requirements widening below applied
-	// (MergeWorkspaceRequirements, not the ApprovedEgress lane). A CAS miss (the recording changed concurrently) must leave
-	// egress untouched, not widen-then-409. Guarded on `recorded`: if a re-record superseded this capture between the operator's
-	// read and the click, the marker and response must not resurrect the stale entry.
-	// OR'd with the PRIOR value, not overwritten: a click whose wantHosts are all already in `existing` (everything deduped,
-	// promoted empty) must not un-set a genuine earlier promotion. EgressPromoted means "this session HAS ever promoted something
-	// real", not "this click did".
-	priorPromoted := res.EgressPromoted
-	res.EgressPromoted = priorPromoted || len(promoted) > 0
-	updated, applied, perr := s.putRecordResult(r.Context(), id, taskKey, res, recordStatusRecorded, res.RunID)
-	if perr != nil {
-		writeServerError(w, r, "persist promotion marker", perr)
-		return
-	}
-	if !applied {
-		writeErrorReason(w, http.StatusConflict, reasonRecordPromoteConflict, "recording changed concurrently (re-record in progress?) — reload and retry")
-		return
-	}
-
+	// Promotion is ONE guarded store write (store.RecordPromoter): the requirements rows and the EgressPromoted marker land
+	// together, only while the entry is still the `recorded` one this click read, so a click that loses a race to the cap
+	// or to a re-record changes nothing — it can never clear a marker another click set. A click with nothing new to
+	// promote (everything deduped or plumbing) writes nothing at all: EgressPromoted means "this session HAS ever promoted
+	// something real", not "this click did", and a whole-entry rewrite from this click's earlier read could undo a marker a
+	// concurrent promotion set meanwhile.
+	updated := ws
 	if len(promoted) > 0 {
-		wsAfter, serr := s.cfg.Store.MergeWorkspaceRequirements(r.Context(), id, add)
-		if serr != nil {
-			// The CAS above already committed EgressPromoted=true,
-			// but the widening it claims did NOT land — compensate by writing
-			// the marker back to its pre-click value (best-effort; the CAS
-			// gate against a concurrent re-record already happened above, so
-			// this second write only ever restores what was already there).
-			res.EgressPromoted = priorPromoted
-			if _, _, cerr := s.putRecordResult(r.Context(), id, taskKey, res, recordStatusRecorded, res.RunID); cerr != nil {
-				slog.ErrorContext(r.Context(), "wardynd: promote-egress marker left set after a failed requirements merge",
-					slog.String("workspace_id", id.String()), slog.Any("err", cerr))
-			}
-			if errors.Is(serr, store.ErrConflict) {
-				writeErrorReason(w, http.StatusUnprocessableEntity, reasonRecordPromoteCapReached, "promotion would exceed the requirements cap (max 256) — prune the contract first")
-				return
-			}
-			writeServerError(w, r, "merge requirements", serr)
+		atomic, ok := s.cfg.Store.(store.RecordPromoter)
+		if !ok {
+			writeServerError(w, r, "promote egress", errors.New("store cannot promote egress in one guarded write"))
 			return
 		}
-		updated.Requirements = wsAfter.Requirements
-		updated.EffectiveRequirements = wsAfter.EffectiveRequirements
+		wsAfter, applied, perr := atomic.PromoteWorkspaceEgress(r.Context(), id, taskKey, res.RunID, add)
+		if errors.Is(perr, store.ErrConflict) {
+			writeErrorReason(w, http.StatusUnprocessableEntity, reasonRecordPromoteCapReached, "promotion would exceed the requirements cap (max 256) — prune the contract first")
+			return
+		}
+		if perr != nil {
+			writeServerError(w, r, "promote egress", perr)
+			return
+		}
+		if !applied {
+			writeErrorReason(w, http.StatusConflict, reasonRecordPromoteConflict, "recording changed concurrently (re-record in progress?) — reload and retry")
+			return
+		}
+		updated = wsAfter
+	}
+	if len(promoted) > 0 {
 		auditData := map[string]any{"domains": promoted, "source": "record:" + taskKey}
 		if len(skipped) > 0 {
 			auditData["skipped"] = skipped

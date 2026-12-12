@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -385,6 +386,181 @@ func TestPG_MergeWorkspaceRequirements_AtomicAndCapped(t *testing.T) {
 	}); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("merge on missing workspace = %v, want ErrNotFound", err)
 	}
+}
+
+// promoteFixture is a workspace with one `recorded` entry for task "build" under runID and `keys` requirement
+// rows already on the overlay.
+func promoteFixture(t *testing.T, s store.PG, runID uuid.UUID, status string, keys int) types.Workspace {
+	t.Helper()
+	ctx := context.Background()
+	ws, err := s.CreateWorkspace(ctx, types.Workspace{
+		ID: uuid.New(), Name: "p", Status: types.WorkspacePendingScan,
+		Sources:   []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeEphemeral}},
+		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	seed := map[string]types.WorkspaceRequirement{}
+	for i := 0; i < keys; i++ {
+		seed["egress:seed"+strconv.Itoa(i)+".example"] = types.WorkspaceRequirement{Level: "required", Provenance: "operator_set"}
+	}
+	if keys > 0 {
+		if _, err := s.MergeWorkspaceRequirements(ctx, ws.ID, seed); err != nil {
+			t.Fatalf("seed requirements: %v", err)
+		}
+	}
+	entry, _ := json.Marshal(map[string]any{"run_id": runID.String(), "status": status})
+	if _, applied, err := s.SetWorkspaceRecordResult(ctx, ws.ID, "build", entry, "", uuid.Nil); err != nil || !applied {
+		t.Fatalf("seed record entry: applied=%v err=%v", applied, err)
+	}
+	return ws
+}
+
+func promoteAdd(hosts ...string) map[string]types.WorkspaceRequirement {
+	add := map[string]types.WorkspaceRequirement{}
+	for _, h := range hosts {
+		add["egress:"+h] = types.WorkspaceRequirement{Level: "required", Provenance: "operator_set"}
+	}
+	return add
+}
+
+// promoteMarker is the stored egress_promoted of task "build".
+func promoteMarker(t *testing.T, s store.PG, id uuid.UUID) bool {
+	t.Helper()
+	ws, err := s.GetWorkspace(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]struct {
+		EgressPromoted bool `json:"egress_promoted"`
+	}
+	if err := json.Unmarshal(ws.RecordResults, &m); err != nil {
+		t.Fatalf("unmarshal record_results %s: %v", ws.RecordResults, err)
+	}
+	return m["build"].EgressPromoted
+}
+
+// TestPG_PromoteWorkspaceEgress pins the one-statement promotion: the requirements merge and the marker land
+// together or not at all, the cap is on the post-merge total, and a guard miss changes nothing.
+func TestPG_PromoteWorkspaceEgress(t *testing.T) {
+	s := hydrateStore(t)
+	ctx := context.Background()
+
+	t.Run("applied", func(t *testing.T) {
+		runID := uuid.New()
+		ws := promoteFixture(t, s, runID, "recorded", 0)
+		got, applied, err := s.PromoteWorkspaceEgress(ctx, ws.ID, "build", runID, promoteAdd("a.example"))
+		if err != nil || !applied {
+			t.Fatalf("promote: applied=%v err=%v, want applied", applied, err)
+		}
+		if _, ok := got.Requirements["egress:a.example"]; !ok {
+			t.Errorf("returned requirements = %v, want egress:a.example merged", got.Requirements)
+		}
+		if !promoteMarker(t, s, ws.ID) {
+			t.Error("egress_promoted not set after an applied promotion")
+		}
+		stored, err := s.GetWorkspace(ctx, ws.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := stored.Requirements["egress:a.example"]; !ok {
+			t.Errorf("stored requirements = %v, want egress:a.example merged", stored.Requirements)
+		}
+	})
+
+	t.Run("cap", func(t *testing.T) {
+		runID := uuid.New()
+		ws := promoteFixture(t, s, runID, "recorded", 255)
+		_, applied, err := s.PromoteWorkspaceEgress(ctx, ws.ID, "build", runID, promoteAdd("a.example", "b.example"))
+		if !errors.Is(err, store.ErrConflict) || applied {
+			t.Fatalf("promote past the cap: applied=%v err=%v, want ErrConflict", applied, err)
+		}
+		stored, gerr := s.GetWorkspace(ctx, ws.ID)
+		if gerr != nil {
+			t.Fatal(gerr)
+		}
+		if len(stored.Requirements) != 255 {
+			t.Errorf("requirements = %d keys after a refused promotion, want unchanged at 255", len(stored.Requirements))
+		}
+		if promoteMarker(t, s, ws.ID) {
+			t.Error("egress_promoted set by a refused promotion")
+		}
+	})
+
+	t.Run("guard miss", func(t *testing.T) {
+		runID := uuid.New()
+		for name, c := range map[string]struct {
+			status string
+			run    uuid.UUID
+		}{
+			"wrong run id": {"recorded", uuid.New()},
+			"not recorded": {"recording", runID},
+		} {
+			ws := promoteFixture(t, s, runID, c.status, 0)
+			_, applied, err := s.PromoteWorkspaceEgress(ctx, ws.ID, "build", c.run, promoteAdd("a.example"))
+			if err != nil || applied {
+				t.Errorf("%s: applied=%v err=%v, want applied=false and no error", name, applied, err)
+			}
+			stored, gerr := s.GetWorkspace(ctx, ws.ID)
+			if gerr != nil {
+				t.Fatal(gerr)
+			}
+			if len(stored.Requirements) != 0 || promoteMarker(t, s, ws.ID) {
+				t.Errorf("%s: row changed by a guard miss: requirements=%v marker=%v", name, stored.Requirements, promoteMarker(t, s, ws.ID))
+			}
+		}
+	})
+
+	t.Run("missing workspace", func(t *testing.T) {
+		if _, _, err := s.PromoteWorkspaceEgress(ctx, uuid.New(), "build", uuid.New(), promoteAdd("a.example")); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("promote on a missing workspace = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("two racing at the cap", func(t *testing.T) {
+		runID := uuid.New()
+		ws := promoteFixture(t, s, runID, "recorded", 255)
+		hosts := []string{"a.example", "b.example"}
+		errs := make([]error, len(hosts))
+		applied := make([]bool, len(hosts))
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i, h := range hosts {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				_, applied[i], errs[i] = s.PromoteWorkspaceEgress(ctx, ws.ID, "build", runID, promoteAdd(h))
+			}()
+		}
+		close(start)
+		wg.Wait()
+		won, lost := 0, 0
+		for i := range hosts {
+			switch {
+			case errs[i] == nil && applied[i]:
+				won++
+			case errors.Is(errs[i], store.ErrConflict) && !applied[i]:
+				lost++
+			default:
+				t.Errorf("request %d: applied=%v err=%v, want applied or ErrConflict", i, applied[i], errs[i])
+			}
+		}
+		if won != 1 || lost != 1 {
+			t.Fatalf("won=%d lost=%d, want exactly one of each", won, lost)
+		}
+		stored, err := s.GetWorkspace(ctx, ws.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(stored.Requirements) != 256 {
+			t.Errorf("requirements = %d keys, want 256", len(stored.Requirements))
+		}
+		if !promoteMarker(t, s, ws.ID) {
+			t.Error("the losing promotion left egress_promoted unset after the winner set it")
+		}
+	})
 }
 
 // Delete-in-use is loud: names, 409-shaped; force detaches.
