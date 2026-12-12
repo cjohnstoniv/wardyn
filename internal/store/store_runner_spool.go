@@ -125,13 +125,17 @@ func (s PG) IngestRunnerDecisionUsage(ctx context.Context, runnerID uuid.UUID, r
 }
 
 // runnerRunIdentity is the identity of run as its rows name it: its owner, its workload id, and for a run owned by a
-// service identity that identity's sponsor as the row stands in this transaction.
+// service identity the person it speaks for: the run's human author while they are a current co-sponsor, else the
+// identity's sponsor, as the rows stand in this transaction.
 func runnerRunIdentity(ctx context.Context, tx pgx.Tx, run types.AgentRun) (audit.RunIdentity, error) {
 	id := audit.RunIdentity{Owner: run.CreatedBy, Workload: run.SPIFFEID}
 	if !strings.HasPrefix(run.CreatedBy, types.ServicePrincipalPrefix) {
 		return id, nil
 	}
-	err := tx.QueryRow(ctx, `SELECT COALESCE(sponsor, '') FROM service_identities WHERE name = $1`, strings.TrimPrefix(run.CreatedBy, types.ServicePrincipalPrefix)).Scan(&id.Sponsor)
+	// A run started by a person who is a current co-sponsor names that person; anyone else, including a co-sponsor
+	// since removed, falls back to the sponsor.
+	err := tx.QueryRow(ctx, `SELECT CASE WHEN $2::text <> '' AND `+db.ServiceCoSponsorSQL("$2::text")+` THEN $2::text ELSE si.sponsor END
+		FROM service_identities si WHERE si.name = $1`, strings.TrimPrefix(run.CreatedBy, types.ServicePrincipalPrefix), run.HumanAuthor).Scan(&id.Sponsor)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return audit.RunIdentity{}, err
 	}

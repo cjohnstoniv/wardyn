@@ -147,7 +147,8 @@ type ServiceIdentityStore interface {
 	CreateServiceIdentity(ctx context.Context, si types.ServiceIdentity) (types.ServiceIdentity, error)
 	// GetServiceIdentity is the row named name, or ErrNotFound.
 	GetServiceIdentity(ctx context.Context, name string) (types.ServiceIdentity, error)
-	// ListServiceIdentities returns identities by name, narrowed to sponsor when it is not empty.
+	// ListServiceIdentities returns identities by name, narrowed to those sponsor sponsors or co-sponsors when it is not
+	// empty, with each one's co-sponsors.
 	ListServiceIdentities(ctx context.Context, sponsor string, p Page) ([]types.ServiceIdentity, error)
 	// UpdateServiceIdentity applies ch to a non-retired identity. A sponsor change sets sponsor_since and
 	// revokes every live token of the identity in the same transaction. ErrNotFound, ErrServiceIdentityInactive
@@ -164,6 +165,12 @@ type ServiceIdentityStore interface {
 	// since openedAt, an application-clock instant that is translated to the database clock sponsor_since
 	// is written on.
 	ServiceStillSponsored(ctx context.Context, name, sponsor string, openedAt time.Time) (bool, error)
+	// ServiceSponsorStanding reports whether name is usable, was not re-sponsored after asOf, and sponsor is a current
+	// sponsor of it. anchored asks for authority that belongs to one token, so the sponsor must also have held the
+	// sponsorship since asOf; not anchored asks for the identity's own authority (a run, a binding, a workload), so a
+	// current sponsor counts whenever they became one. asOf is an application-clock instant, translated as in
+	// ServiceStillSponsored.
+	ServiceSponsorStanding(ctx context.Context, name, sponsor string, asOf time.Time, anchored bool) (bool, error)
 }
 
 var _ ServiceIdentityStore = PG{}
@@ -335,7 +342,7 @@ func (s PG) GetServiceIdentity(ctx context.Context, name string) (types.ServiceI
 }
 
 func (s PG) ListServiceIdentities(ctx context.Context, sponsor string, p Page) ([]types.ServiceIdentity, error) {
-	q, args := p.appendTo(`SELECT `+serviceIdentityCols+`, `+coSponsorsCol+` FROM service_identities si WHERE ($1 = '' OR sponsor = $1) ORDER BY name`, []any{sponsor})
+	q, args := p.appendTo(`SELECT `+serviceIdentityCols+`, `+coSponsorsCol+` FROM service_identities si WHERE ($1 = '' OR si.sponsor = $1 OR `+db.ServiceCoSponsorSQL("$1")+`) ORDER BY si.name`, []any{sponsor})
 	return collect(ctx, s.Pool, "list", "service identities", q, args, scanServiceIdentityWithCoSponsors)
 }
 
@@ -447,7 +454,11 @@ func UpdateServiceIdentityQ(ctx context.Context, tx Querier, name string, ch Ser
 			return ServiceIdentityChanged{}, err
 		}
 	}
-	before, err := lockServiceIdentityForChange(ctx, tx, name, ch)
+	if _, err := lockServiceIdentityForChange(ctx, tx, name, ch); err != nil {
+		return ServiceIdentityChanged{}, err
+	}
+	// Read after the lock, with the co-sponsors, as a statement of its own.
+	before, err := getServiceIdentityQ(ctx, tx, name)
 	if err != nil {
 		return ServiceIdentityChanged{}, err
 	}
@@ -503,7 +514,7 @@ func UpdateServiceIdentityQ(ctx context.Context, tx Querier, name string, ch Ser
 	if err = writeSuspension(ctx, tx, name, before, ch); err != nil {
 		return ServiceIdentityChanged{}, err
 	}
-	if out.After, err = scanServiceIdentity(tx.QueryRow(ctx, `SELECT `+serviceIdentityCols+` FROM service_identities WHERE name = $1`, name)); err != nil {
+	if out.After, err = getServiceIdentityQ(ctx, tx, name); err != nil {
 		return ServiceIdentityChanged{}, err
 	}
 	return out, nil
@@ -518,15 +529,18 @@ func (s PG) RetireServiceIdentity(ctx context.Context, name, by string) (Service
 	if err := checkActingControllerOf(ctx, tx); err != nil {
 		return ServiceIdentityChanged{}, err
 	}
-	before, err := lockServiceIdentity(ctx, tx, name)
+	if _, err := lockServiceIdentity(ctx, tx, name); err != nil {
+		return ServiceIdentityChanged{}, err
+	}
+	// Read after the lock, with the co-sponsors, as a statement of its own.
+	before, err := getServiceIdentityQ(ctx, tx, name)
 	if err != nil {
 		return ServiceIdentityChanged{}, err
 	}
-	after, err := scanServiceIdentity(tx.QueryRow(ctx, `
+	if _, err = tx.Exec(ctx, `
 		UPDATE service_identities SET retired_at = clock_timestamp(), retired_by = $2,
-			prewrapped_prefix = '', prewrapped_prefix_since = NULL WHERE name = $1 RETURNING `+serviceIdentityCols, name, by))
-	if err != nil {
-		return ServiceIdentityChanged{}, err
+			prewrapped_prefix = '', prewrapped_prefix_since = NULL WHERE name = $1`, name, by); err != nil {
+		return ServiceIdentityChanged{}, fmt.Errorf("store: retire service identity: %w", err)
 	}
 	trusts, err := removeInboundTrustsOf(ctx, tx, name) // before the tokens: InboundTrustStore's lock order
 	if err != nil {
@@ -541,6 +555,10 @@ func (s PG) RetireServiceIdentity(ctx context.Context, name, by string) (Service
 		return ServiceIdentityChanged{}, fmt.Errorf("store: delete retired service identity's workload bindings: %w", err)
 	}
 	checks, err := endServicePrewrappedChecks(ctx, tx, name)
+	if err != nil {
+		return ServiceIdentityChanged{}, err
+	}
+	after, err := getServiceIdentityQ(ctx, tx, name)
 	if err != nil {
 		return ServiceIdentityChanged{}, err
 	}
@@ -601,6 +619,10 @@ func (s PG) CreateServiceToken(ctx context.Context, name, sponsor string, maxLiv
 }
 
 func (s PG) ServiceStillSponsored(ctx context.Context, name, sponsor string, openedAt time.Time) (bool, error) {
+	return s.ServiceSponsorStanding(ctx, name, sponsor, openedAt, true)
+}
+
+func (s PG) ServiceSponsorStanding(ctx context.Context, name, sponsor string, asOf time.Time, anchored bool) (bool, error) {
 	anchor, err := db.CaptureAppClock(ctx, s.Pool, s.now)
 	if err != nil {
 		return false, err
@@ -609,14 +631,21 @@ func (s PG) ServiceStillSponsored(ctx context.Context, name, sponsor string, ope
 	if err != nil {
 		return false, err
 	}
-	return si.Usable() && si.Sponsor == sponsor && !si.SponsorSince.After(anchor.Translate(openedAt)), nil
+	at := anchor.Translate(asOf)
+	since, held := si.SponsorshipOf(sponsor)
+	if !si.Usable() || !held || si.SponsorSince.After(at) {
+		return false, nil
+	}
+	return !anchored || !since.After(at), nil
 }
 
 // EraseServiceIdentityAttributionOf clears person as the creator, suspender and retirer of every service
 // identity, as the linker of every token move, and as the person who set inbound federation, added a trust or last
 // confirmed one, and returns how many service identity rows that changed
-// and, by name, the identities that are not retired and that person still sponsors. A sponsor is never cleared: tokens and runs are checked against it, so such an
-// identity is handed to another sponsor or retired first. A retired identity keeps its last sponsor.
+// and, by name, the identities that are not retired and that person still sponsors or co-sponsors. A sponsor is never
+// cleared: tokens and runs are checked against it, so such an identity is handed to another sponsor, has the person
+// removed or is retired first. A retired identity keeps its last sponsor. The tokens made under the person's
+// sponsorship are revoked and lose their sponsor, and the person's co-sponsor rows that no longer count are deleted.
 func (s PG) EraseServiceIdentityAttributionOf(ctx context.Context, person string) (cleared int, sponsored []string, err error) {
 	if person == "" {
 		return 0, nil, errors.New("store: erase service identity attribution: a person is required")
@@ -651,8 +680,20 @@ func (s PG) EraseServiceIdentityAttributionOf(ctx context.Context, person string
 			WHERE created_by = $1 OR confirmed_by = $1`, person); err != nil {
 			return err
 		}
+		// A co-sponsor row naming the person that no longer counts (an earlier sponsorship's, or a retired identity's)
+		// goes; a current one is refused below, like the sponsor's own.
+		if _, err := q.Exec(ctx, `DELETE FROM service_identity_sponsors cs USING service_identities si
+			WHERE cs.service_name = si.name AND cs.sponsor = $1 AND (cs.granted_under <> si.sponsor_since OR si.retired_at IS NOT NULL)`, person); err != nil {
+			return err
+		}
+		// A token the person's sponsorship minted no longer names them. It is revoked in the same statement, so the
+		// cleared row never reads as a legacy token, which is the sponsor's.
+		if _, err := q.Exec(ctx, `UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, clock_timestamp()), sponsor = '', sponsor_since = NULL
+			WHERE sponsor = $1`, person); err != nil {
+			return err
+		}
 		sponsored, err = collect(ctx, q, "list", "sponsored service identities",
-			`SELECT name FROM service_identities WHERE sponsor = $1 AND retired_at IS NULL ORDER BY name`, []any{person},
+			`SELECT si.name FROM service_identities si WHERE (si.sponsor = $1 OR `+db.ServiceCoSponsorSQL("$1")+`) AND si.retired_at IS NULL ORDER BY si.name`, []any{person},
 			func(row pgx.Row) (string, error) {
 				var name string
 				err := row.Scan(&name)

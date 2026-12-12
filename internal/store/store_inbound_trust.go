@@ -272,7 +272,10 @@ func (s PG) ConfirmInboundTrust(ctx context.Context, c InboundTrustConfirm) (typ
 	if err != nil {
 		return types.InboundTrust{}, err
 	}
-	if si.Sponsor != c.Sponsor {
+	// Read after the lock, as a statement of its own, so a removal that committed while this waited is seen.
+	if _, held, err := serviceSponsorshipSinceQ(ctx, tx, c.Service, c.Sponsor); err != nil {
+		return types.InboundTrust{}, err
+	} else if !held {
 		return types.InboundTrust{}, ErrNotFound
 	}
 	if !si.Usable() {
@@ -313,14 +316,17 @@ func (s PG) DeleteInboundTrust(ctx context.Context, d InboundTrustDelete) (types
 	}
 	defer db.Rollback(ctx, tx)
 	if d.Sponsor != "" {
-		si, err := lockServiceIdentity(ctx, tx, d.Service)
+		_, err := lockServiceIdentity(ctx, tx, d.Service)
 		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrServiceIdentityInactive) {
 			return types.InboundTrust{}, 0, ErrNotFound
 		}
 		if err != nil {
 			return types.InboundTrust{}, 0, err
 		}
-		if si.Sponsor != d.Sponsor {
+		// Read after the lock, as a statement of its own, so a removal that committed while this waited is seen.
+		if _, held, err := serviceSponsorshipSinceQ(ctx, tx, d.Service, d.Sponsor); err != nil {
+			return types.InboundTrust{}, 0, err
+		} else if !held {
 			return types.InboundTrust{}, 0, ErrNotFound
 		}
 	}
