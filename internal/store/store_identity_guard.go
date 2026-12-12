@@ -41,6 +41,10 @@ type IdentityGuard struct {
 	// by a request whose token was admitted while the identity's sponsor_since was ServiceSince. The write
 	// is also refused once that identity is suspended or retired, or its sponsor has changed since.
 	ServiceSince time.Time
+	// ServiceSponsor and ServiceSponsorSince, with ServiceSince, name the sponsor whose request this is and when that
+	// person began holding a sponsorship of the identity. The write is also refused once they no longer hold it.
+	ServiceSponsor      string
+	ServiceSponsorSince time.Time
 }
 
 type identityGuardKey struct{}
@@ -62,7 +66,8 @@ func identityGuardFrom(ctx context.Context) (IdentityGuard, bool) {
 // is deactivated, purged, past g.Epoch, or when g.Principal was cut after since, the revocation
 // sequence (ReadRevocationSeq) read before this transaction began, or, with g.CutAfter, after that.
 // With g.ServiceSince it also locks that service identity's row FOR SHARE and refuses when the
-// identity is suspended, retired or no longer on the sponsor it was admitted under.
+// identity is suspended, retired or no longer on the sponsorship it was admitted under; with g.ServiceSponsor, also
+// when that person no longer holds their sponsorship of it.
 func checkIdentityGuard(ctx context.Context, tx pgx.Tx, g IdentityGuard, since int64) error {
 	rows, err := tx.Query(ctx, `
 		SELECT deactivated_at IS NOT NULL OR purged_at IS NOT NULL, authority_epoch
@@ -102,6 +107,16 @@ func checkIdentityGuard(ctx context.Context, tx pgx.Tx, g IdentityGuard, since i
 			return fmt.Errorf("store: identity guard: %w", err)
 		case !usable || !sponsorSince.Equal(g.ServiceSince):
 			return ErrIdentityDeactivated
+		}
+		// Read after the lock above, as its own statement, so a removal that committed while this guard waited is seen.
+		if g.ServiceSponsor != "" {
+			held, err := holdsServiceSponsorshipQ(ctx, tx, strings.TrimPrefix(g.Principal, types.ServicePrincipalPrefix), g.ServiceSponsor, g.ServiceSponsorSince)
+			if err != nil {
+				return err
+			}
+			if !held {
+				return ErrIdentityDeactivated
+			}
 		}
 	}
 	// An unbind releases the principal while this guard waits for its row lock.

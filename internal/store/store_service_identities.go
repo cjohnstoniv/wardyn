@@ -62,8 +62,23 @@ func actingControllerFrom(ctx context.Context) (actingController, bool) {
 	return c, ok && c.name != ""
 }
 
+type actingControllerSponsorshipKey struct{}
+
+type actingControllerSponsorship struct {
+	sponsor string
+	since   time.Time
+}
+
+// WithActingControllerSponsorship records that the acting identity controller (WithActingController) was admitted
+// by a request of sponsor, who held a sponsorship of it since since. checkActingController then also refuses once
+// sponsor no longer holds that sponsorship of the controller.
+func WithActingControllerSponsorship(ctx context.Context, sponsor string, since time.Time) context.Context {
+	return context.WithValue(ctx, actingControllerSponsorshipKey{}, actingControllerSponsorship{sponsor: sponsor, since: since})
+}
+
 // checkActingController locks the identity controller name FOR SHARE in q's transaction and refuses with
-// ErrIdentityDeactivated unless it is usable, a controller and still on the sponsorship it was admitted under.
+// ErrIdentityDeactivated unless it is usable, a controller and still on the sponsorship it was admitted under. When
+// ctx records the sponsorship of the person that admitted it, that person must still hold it, read after the lock.
 func checkActingController(ctx context.Context, q Querier, name string, since time.Time) error {
 	var usable bool
 	var sponsorSince time.Time
@@ -76,6 +91,15 @@ func checkActingController(ctx context.Context, q Querier, name string, since ti
 		return fmt.Errorf("store: check identity controller: %w", err)
 	case !usable || !sponsorSince.Equal(since):
 		return ErrIdentityDeactivated
+	}
+	if sp, ok := ctx.Value(actingControllerSponsorshipKey{}).(actingControllerSponsorship); ok && sp.sponsor != "" {
+		held, err := holdsServiceSponsorshipQ(ctx, q, name, sp.sponsor, sp.since)
+		if err != nil {
+			return err
+		}
+		if !held {
+			return ErrIdentityDeactivated
+		}
 	}
 	return nil
 }
@@ -132,7 +156,7 @@ type ServiceIdentityStore interface {
 	// RetireServiceIdentity retires a non-retired identity and revokes its live tokens in one transaction.
 	RetireServiceIdentity(ctx context.Context, name, by string) (ServiceIdentityChanged, error)
 	// CreateServiceToken inserts t, a token of service:<name>, only while the identity is active, its
-	// sponsor is still sponsor and it holds fewer than maxLive live tokens, counted in the same
+	// sponsor still sponsors it and it holds fewer than maxLive live tokens, counted in the same
 	// transaction under a row lock that serialises concurrent mints: ErrNotFound for no such identity,
 	// ErrServiceIdentityInactive, or ErrServiceTokenCap.
 	CreateServiceToken(ctx context.Context, name, sponsor string, maxLive int, t types.APIToken, raw string) (types.APIToken, error)
@@ -175,12 +199,17 @@ type ServiceIdentityChanged struct {
 // was granted under the current sponsor_since: a sponsor change by any writer, an older server's included, ends it.
 const serviceIdentityCols = `name, description, sponsor, sponsor_since, user_type, sponsor_cap, created_by, created_at,
 	suspended_at, COALESCE(suspended_by, ''), retired_at, COALESCE(retired_by, ''),
-	CASE WHEN prewrapped_prefix_since = sponsor_since THEN prewrapped_prefix ELSE '' END, controller`
+	CASE WHEN prewrapped_prefix_since = sponsor_since THEN prewrapped_prefix ELSE '' END, controller, primary_since`
+
+// serviceIdentityDests are the scan targets of si, in serviceIdentityCols' order.
+func serviceIdentityDests(si *types.ServiceIdentity) []any {
+	return []any{&si.Name, &si.Description, &si.Sponsor, &si.SponsorSince, &si.UserType, &si.SponsorCap, &si.CreatedBy, &si.CreatedAt,
+		&si.SuspendedAt, &si.SuspendedBy, &si.RetiredAt, &si.RetiredBy, &si.PrewrappedPrefix, &si.Controller, &si.PrimarySince}
+}
 
 func scanServiceIdentity(row pgx.Row) (types.ServiceIdentity, error) {
 	var si types.ServiceIdentity
-	err := row.Scan(&si.Name, &si.Description, &si.Sponsor, &si.SponsorSince, &si.UserType, &si.SponsorCap, &si.CreatedBy, &si.CreatedAt,
-		&si.SuspendedAt, &si.SuspendedBy, &si.RetiredAt, &si.RetiredBy, &si.PrewrappedPrefix, &si.Controller)
+	err := row.Scan(serviceIdentityDests(&si)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return types.ServiceIdentity{}, ErrNotFound
 	}
@@ -302,12 +331,12 @@ func GetServiceIdentityForUpdateQ(ctx context.Context, tx Querier, name string) 
 }
 
 func (s PG) GetServiceIdentity(ctx context.Context, name string) (types.ServiceIdentity, error) {
-	return scanServiceIdentity(s.Pool.QueryRow(ctx, `SELECT `+serviceIdentityCols+` FROM service_identities WHERE name = $1`, name))
+	return getServiceIdentityQ(ctx, s.Pool, name)
 }
 
 func (s PG) ListServiceIdentities(ctx context.Context, sponsor string, p Page) ([]types.ServiceIdentity, error) {
-	q, args := p.appendTo(`SELECT `+serviceIdentityCols+` FROM service_identities WHERE ($1 = '' OR sponsor = $1) ORDER BY name`, []any{sponsor})
-	return collect(ctx, s.Pool, "list", "service identities", q, args, scanServiceIdentity)
+	q, args := p.appendTo(`SELECT `+serviceIdentityCols+`, `+coSponsorsCol+` FROM service_identities si WHERE ($1 = '' OR sponsor = $1) ORDER BY name`, []any{sponsor})
+	return collect(ctx, s.Pool, "list", "service identities", q, args, scanServiceIdentityWithCoSponsors)
 }
 
 // lockServiceIdentity reads name FOR UPDATE inside tx: ErrNotFound, or ErrServiceIdentityInactive when retired.
@@ -440,8 +469,13 @@ func UpdateServiceIdentityQ(ctx context.Context, tx Querier, name string, ch Ser
 	if moving {
 		// The cutoff is set in the same transaction as the revoke, so a mint whose row commits after the
 		// revoke's snapshot still carries a created_at at or before it and never authenticates.
-		if _, err = tx.Exec(ctx, `UPDATE service_identities SET sponsor = $2, sponsor_since = clock_timestamp() WHERE name = $1`, name, *ch.Sponsor); err != nil {
+		if _, err = tx.Exec(ctx, `UPDATE service_identities SET sponsor = $2, sponsor_since = clock_timestamp(), primary_since = NULL WHERE name = $1`, name, *ch.Sponsor); err != nil {
 			return ServiceIdentityChanged{}, fmt.Errorf("store: update service identity: %w", err)
+		}
+		// A new sponsor starts with no co-sponsors. Each row also stops counting by itself, because it was granted
+		// under the old sponsor_since; the delete keeps the table from filling with them.
+		if _, err = tx.Exec(ctx, `DELETE FROM service_identity_sponsors WHERE service_name = $1`, name); err != nil {
+			return ServiceIdentityChanged{}, fmt.Errorf("store: end the co-sponsors: %w", err)
 		}
 		// A trust names the identity, not its sponsor: a new sponsor starts with none, as with tokens. Trusts go
 		// before tokens, the lock order of InboundTrustStore, so an admin's trust delete cannot deadlock this.
@@ -454,10 +488,8 @@ func UpdateServiceIdentityQ(ctx context.Context, tx Querier, name string, ch Ser
 		// The previous sponsor's tickets on this identity's runs end with the sponsorship they were minted under,
 		// whatever the two clocks say (a support ticket's authority is its grant, so it is kept). A sponsor's mint
 		// holds this row FOR SHARE (MintAttachTicket), so none lands after this delete under the old sponsor.
-		if _, err = tx.Exec(ctx, `DELETE FROM attach_tickets t USING agent_runs r
-			WHERE t.run_id = r.id AND r.created_by = $1 AND t.principal = $2 AND t.support_grant IS NULL`,
-			types.ServicePrincipalPrefix+name, before.Sponsor); err != nil {
-			return ServiceIdentityChanged{}, fmt.Errorf("store: end the previous sponsor's attach tickets: %w", err)
+		if _, err = endSponsorAttachTickets(ctx, tx, name, before.Sponsor); err != nil {
+			return ServiceIdentityChanged{}, err
 		}
 	}
 	if out.ChecksEnded, err = updateServicePrewrappedPrefix(ctx, tx, name, before, ch, moving); err != nil {
@@ -531,9 +563,18 @@ func (s PG) CreateServiceToken(ctx context.Context, name, sponsor string, maxLiv
 	if err != nil {
 		return types.APIToken{}, err
 	}
-	if !si.Usable() || si.Sponsor != sponsor {
+	if !si.Usable() {
 		return types.APIToken{}, ErrServiceIdentityInactive
 	}
+	// Read after the lock, as its own statement, so a removal that committed while this mint waited is seen.
+	since, held, err := serviceSponsorshipSinceQ(ctx, tx, name, sponsor)
+	if err != nil {
+		return types.APIToken{}, err
+	}
+	if !held {
+		return types.APIToken{}, ErrServiceIdentityInactive
+	}
+	t.Sponsor, t.SponsorSince = sponsor, &since
 	var live int
 	// Exchanged tokens are capped per trust (CreateExchangedToken), never against the sponsor's own mints.
 	if err = tx.QueryRow(ctx, `SELECT count(*) FROM api_tokens WHERE principal = $1 AND `+apiTokenLive+
@@ -550,7 +591,7 @@ func (s PG) CreateServiceToken(ctx context.Context, name, sponsor string, maxLiv
 	}
 	// A token at or before sponsor_since never authenticates (verifyServiceToken): refuse it rather than
 	// hand back a credential that is dead on arrival.
-	if !out.CreatedAt.After(si.SponsorSince) {
+	if !out.CreatedAt.After(si.SponsorSince) || !out.CreatedAt.After(since) {
 		return types.APIToken{}, ErrServiceIdentityInactive
 	}
 	if err = tx.Commit(ctx); err != nil {

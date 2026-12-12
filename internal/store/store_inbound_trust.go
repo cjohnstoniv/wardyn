@@ -412,6 +412,24 @@ func (s PG) CreateExchangedToken(ctx context.Context, trust types.InboundTrust, 
 	if !si.Usable() {
 		return types.APIToken{}, ErrServiceIdentityInactive
 	}
+	// The token is made under the sponsorship the row names, the trust's authority. A row that names none stands for
+	// the identity's sponsor. That sponsorship is read again, after the lock and as its own statement, so a removal
+	// that committed while this exchange waited refuses it.
+	sponsor, sponsorSince := t.Sponsor, time.Time{}
+	if sponsor == "" {
+		sponsor = si.Sponsor
+		sponsorSince, _ = si.SponsorshipOf(si.Sponsor)
+	} else if t.SponsorSince != nil {
+		sponsorSince = *t.SponsorSince
+	}
+	held, err := holdsServiceSponsorshipQ(ctx, tx, trust.ServiceIdentity, sponsor, sponsorSince)
+	if err != nil {
+		return types.APIToken{}, err
+	}
+	if !held {
+		return types.APIToken{}, ErrServiceIdentityInactive
+	}
+	t.Sponsor, t.SponsorSince = sponsor, &sponsorSince
 	// No row: the trust was deleted, or its identity's sponsor changed, since the API matched it.
 	var maxLive int
 	var tooLong, runsTooLong bool
