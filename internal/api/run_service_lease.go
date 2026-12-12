@@ -302,5 +302,22 @@ func (s *Server) serviceRunLive(ctx context.Context, run types.AgentRun) (bool, 
 	if err != nil {
 		return false, err
 	}
-	return s.queueOwnerLive(ctx, serviceAuthority(si, serviceRunSponsor(si, run.HumanAuthor)), run.CreatedAt)
+	return s.serviceAuthorityLive(ctx, si, run.HumanAuthor, run.CreatedAt)
+}
+
+// serviceAuthorityLive judges the authority of service identity si acting under author, as of at
+// (queueOwnerLive, identity mode), for the sponsor serviceRunSponsor names. A co-sponsor removal or promotion that
+// commits after si was read can move the answer to another sponsor, so on a "no" it reads the identity once more
+// and judges again for the sponsor that read names, as runStillSponsored does. An error, or a "no" on the second
+// read, is returned as is.
+func (s *Server) serviceAuthorityLive(ctx context.Context, si types.ServiceIdentity, author string, at time.Time) (bool, error) {
+	live, err := s.queueOwnerLive(ctx, serviceAuthority(si, serviceRunSponsor(si, author)), at)
+	if err != nil || live {
+		return live, err
+	}
+	again, err := s.serviceRecord(ctx, si.Name)
+	if err != nil {
+		return false, err
+	}
+	return s.queueOwnerLive(ctx, serviceAuthority(again, serviceRunSponsor(again, author)), at)
 }

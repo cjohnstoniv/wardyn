@@ -919,7 +919,7 @@ func (s *Server) restartLaunch(r *http.Request, ws store.WorkloadStore, wl store
 	// launch is judged as of the binding's making: usable, not re-sponsored since, the sponsor still a sponsor, and
 	// the sponsor's access not revoked since (a sign-out that keeps tokens does not count). The sponsor is the
 	// launch's own, falling back to si's sponsor when they were removed (serviceLaunchRequest).
-	if live, err := s.queueOwnerLive(sr.Context(), serviceAuthority(si, serviceRunSponsor(si, sponsor)), wl.UpdatedAt); err != nil || !live {
+	if live, err := s.serviceAuthorityLive(sr.Context(), si, sponsor, wl.UpdatedAt); err != nil || !live {
 		return inactive, err
 	}
 	return s.launchWorkload(sr, ws, wl)
