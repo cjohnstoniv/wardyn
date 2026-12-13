@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
+	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -30,6 +31,9 @@ type ListSourceStore interface {
 	ListEgressListSourcesDue(ctx context.Context, now time.Time) ([]types.EgressListSource, error)
 	// ListEgressListCredentials returns a source name's credential versions, oldest first.
 	ListEgressListCredentials(ctx context.Context, sourceName string) ([]types.EgressListCredential, error)
+	// ReadEgressListsSnapshot runs fn on one read-only repeatable-read transaction: every read fn makes on q sees the
+	// same committed state, so a source's credential_id and its versions' states describe one rotation.
+	ReadEgressListsSnapshot(ctx context.Context, fn func(q Querier) error) error
 	// ListSourceSIEM is the sink the prepared audit rows of a source or credential change go to after their commit.
 	ListSourceSIEM() audit.Sink
 }
@@ -56,6 +60,15 @@ func (s PG) ListEgressListSourcesDue(ctx context.Context, now time.Time) ([]type
 
 func (s PG) ListEgressListCredentials(ctx context.Context, sourceName string) ([]types.EgressListCredential, error) {
 	return ListEgressListCredentialsQ(ctx, s.Pool, sourceName)
+}
+
+func (s PG) ReadEgressListsSnapshot(ctx context.Context, fn func(q Querier) error) error {
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return fmt.Errorf("store: begin egress list snapshot: %w", err)
+	}
+	defer db.Rollback(ctx, tx) // read only: nothing to commit
+	return fn(tx)
 }
 
 // EgressListHealth is what the console row and the gauge read of one source: its failure status and, for Azure
@@ -476,6 +489,14 @@ func GetEgressListCredentialForUpdateQ(ctx context.Context, q Querier, id uuid.U
 func ListEgressListCredentialsQ(ctx context.Context, q Querier, sourceName string) ([]types.EgressListCredential, error) {
 	return collect(ctx, q, "list", "egress list credentials", `SELECT `+egressListCredentialCols+`
 		FROM egress_list_credentials WHERE source_name = $1 ORDER BY created_at, id`, []any{sourceName}, scanEgressListCredential)
+}
+
+// ListLiveEgressListCredentialsQ returns every source's credential versions but the retired ones, by source_name,
+// created_at, id: one statement however many sources there are.
+func ListLiveEgressListCredentialsQ(ctx context.Context, q Querier) ([]types.EgressListCredential, error) {
+	return collect(ctx, q, "list", "live egress list credentials", `SELECT `+egressListCredentialCols+`
+		FROM egress_list_credentials WHERE state <> $1 ORDER BY source_name, created_at, id`,
+		[]any{types.ListCredentialRetired}, scanEgressListCredential)
 }
 
 // TransitionListCredentialQ moves a credential version to state to, only from a state in from (never retired), and

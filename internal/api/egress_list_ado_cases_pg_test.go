@@ -778,3 +778,81 @@ func TestListSourceADOActivateRefusedWhenVersionExpiresBeforeCommit(t *testing.T
 		t.Fatalf("source = generation %d credential %v, want %d and the first version", got.Generation, got.CredentialID, src.Generation)
 	}
 }
+
+// lsSnapHookStore runs *hook once inside the list-source collection read: before its first statement on the
+// credential versions, or else when the read's own transaction is done with, so a rotation commits between the
+// collection's read of the sources and its read of their versions.
+type lsSnapHookStore struct {
+	PG   store.PG
+	hook *func()
+}
+
+func (s lsSnapHookStore) fire() {
+	if f := *s.hook; f != nil {
+		*s.hook = nil
+		f()
+	}
+}
+
+// around runs fn on q, hooked only while the hook is still to run: the rotation's own reads get the bare transaction.
+func (s lsSnapHookStore) around(fn func(store.Querier) error) func(store.Querier) error {
+	return func(q store.Querier) error {
+		if *s.hook == nil {
+			return fn(q)
+		}
+		err := fn(lsSnapHookQ{q, s})
+		s.fire()
+		return err
+	}
+}
+
+func (s lsSnapHookStore) DryRunGovernance(ctx context.Context, fn func(store.Querier) error) error {
+	return s.PG.DryRunGovernance(ctx, s.around(fn))
+}
+
+func (s lsSnapHookStore) ReadEgressListsSnapshot(ctx context.Context, fn func(store.Querier) error) error {
+	return s.PG.ReadEgressListsSnapshot(ctx, s.around(fn))
+}
+
+type lsSnapHookQ struct {
+	store.Querier
+	s lsSnapHookStore
+}
+
+func (q lsSnapHookQ) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if strings.Contains(sql, "FROM egress_list_credentials") {
+		q.s.fire()
+	}
+	return q.Querier.Query(ctx, sql, args...)
+}
+
+// A collection read that a rotation overlaps answers one rotation state: the source's credential_id is the version
+// it lists as active.
+func TestListSourceADOCollectionReadIsOneRotationState(t *testing.T) {
+	e := newLSADOEnv(t, false)
+	first := e.stage(e.alice, lsTokenA)
+	e.putSource(first, lsUnit(e.unit.ID))
+	second := e.stage(e.alice, lsTokenB)
+	fired := false
+	hook := func() {
+		fired = true
+		if w := e.call(e.alice, http.MethodPut, lsPath+"/credential", `{"credential_id":"`+second.String()+`"}`); w.Code != http.StatusOK {
+			t.Errorf("activate during the read = %d %s", w.Code, w.Body)
+		}
+	}
+	e.srv.cfg.Store = overPG(lsSnapHookStore{PG: e.served, hook: &hook})
+	w := e.call(e.alice, http.MethodGet, "/api/v1/governance/list-sources", "")
+	var body struct{ Sources []listSourceView }
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &body) != nil || len(body.Sources) != 1 {
+		t.Fatalf("GET = %d %s", w.Code, w.Body)
+	}
+	if !fired {
+		t.Fatal("the rotation never ran inside the read")
+	}
+	v := body.Sources[0]
+	if v.CredentialID == nil || !slices.ContainsFunc(v.Credentials, func(c listCredView) bool {
+		return c.CredentialID == *v.CredentialID && c.State == types.ListCredentialActive
+	}) {
+		t.Fatalf("credential_id %v with versions %+v: the active version is not the one listed active", v.CredentialID, v.Credentials)
+	}
+}

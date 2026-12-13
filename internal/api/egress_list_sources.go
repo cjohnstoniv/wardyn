@@ -764,21 +764,33 @@ func listSourceViewOf(st listState, src types.EgressListSource, creds []types.Eg
 
 // handleListListSources is GET /governance/list-sources: every source with its status and bindings.
 func (s *Server) handleListListSources(w http.ResponseWriter, r *http.Request) {
-	st, err := s.readListState(r.Context(), "")
+	ctx := r.Context()
+	var st listState
+	var err error
+	creds := map[string][]types.EgressListCredential{}
+	if ls, ok := s.cfg.Store.(store.ListSourceStore); ok {
+		// One snapshot for the sources and their versions, so a rotation lands wholly before or after this read.
+		err = ls.ReadEgressListsSnapshot(ctx, func(q store.Querier) error {
+			var rerr error
+			if st, rerr = readListStateQ(ctx, q, ""); rerr != nil {
+				return rerr
+			}
+			live, rerr := store.ListLiveEgressListCredentialsQ(ctx, q)
+			for _, c := range live {
+				creds[c.SourceName] = append(creds[c.SourceName], c)
+			}
+			return rerr
+		})
+	} else {
+		st, err = s.readListState(ctx, "")
+	}
 	if err != nil {
 		writeServerError(w, r, "read list sources", err)
 		return
 	}
 	out := make([]listSourceView, 0, len(st.sources))
 	for _, src := range st.sources {
-		var creds []types.EgressListCredential
-		if ls, ok := s.cfg.Store.(store.ListSourceStore); ok && src.Kind == types.EgressListKindAzureDevOps {
-			if creds, err = ls.ListEgressListCredentials(r.Context(), src.Name); err != nil {
-				writeServerError(w, r, "read list source credentials", err)
-				return
-			}
-		}
-		out = append(out, listSourceViewOf(st, src, creds))
+		out = append(out, listSourceViewOf(st, src, creds[src.Name]))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sources": out})
 }

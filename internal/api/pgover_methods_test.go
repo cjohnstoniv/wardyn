@@ -827,6 +827,15 @@ func (p pgOver) QueueRecordingRunOutput(ctx context.Context, runID uuid.UUID, re
 	return p.PG.QueueRecordingRunOutput(ctx, runID, retention, retryAfter, newRecording)
 }
 
+func (p pgOver) ReadEgressListsSnapshot(ctx context.Context, fn func(q store.Querier) error) error {
+	if o, ok := p.o.(interface {
+		ReadEgressListsSnapshot(context.Context, func(q store.Querier) error) error
+	}); ok {
+		return o.ReadEgressListsSnapshot(ctx, fn)
+	}
+	return p.PG.ReadEgressListsSnapshot(ctx, fn)
+}
+
 func (p pgOver) RecordProxyPauses(ctx context.Context, start store.ProxyStart, pauses bool) (bool, error) {
 	if o, ok := p.o.(interface {
 		RecordProxyPauses(context.Context, store.ProxyStart, bool) (bool, error)

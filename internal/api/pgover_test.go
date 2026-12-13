@@ -121,6 +121,7 @@ var pgOverDispatched = map[string]bool{
 	"QueryAuditEvents":              true,
 	"QueueOwnerEntries":             true,
 	"QueueRecordingRunOutput":       true,
+	"ReadEgressListsSnapshot":       true,
 	"RecordProxyPauses":             true,
 	"RecordRunSchedule":             true,
 	"RefreshRunOutputClaim":         true,
