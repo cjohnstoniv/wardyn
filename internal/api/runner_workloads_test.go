@@ -306,7 +306,7 @@ func TestWorkloadRecoverySweep_ReportsItsTicksAndReadsStaleWhenPassesStopComplet
 	}
 
 	var clockMu sync.Mutex
-	clock := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	clock := time.Now().UTC()
 	now := func() time.Time { clockMu.Lock(); defer clockMu.Unlock(); return clock }
 	ticks := sweephealth.NewMemStore()
 	tr := sweephealth.New(ticks, "r1", now)
