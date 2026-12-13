@@ -1017,7 +1017,9 @@ func TestNarrowEdit_AnswerOnOwnContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	f.nr.afterNarrow = cancel
-	res, rerr := f.srv.editRunEgress(f.request().WithContext(ctx), f.run, liveEgressEdit{deny: []string{"evil.example"}})
+	ectx, cancelEdit := editCtx(ctx)
+	defer cancelEdit()
+	res, rerr := f.srv.editRunEgress(ectx, f.request().WithContext(ctx), f.run, liveEgressEdit{deny: []string{"evil.example"}})
 	if rerr != nil || res.PolicyGeneration != 2 {
 		t.Fatalf("edit = %+v, %v; want generation 2 confirmed", res, rerr)
 	}

@@ -147,16 +147,21 @@ func (s *Server) mountRunReviveRoutes(r chi.Router) {
 // handleEditRunEgress is PATCH /api/v1/runs/{id}/egress: the owner (or a super admin, acting with the
 // owner's authority, as for revive) narrows a live run's egress.
 func (s *Server) handleEditRunEgress(w http.ResponseWriter, r *http.Request) {
-	id, ok := parseIDParam(w, r, "id", "run")
+	// The edit's clock (editCtx) starts here, before the first admission read, so the reads that precede the revive
+	// count against the same budget. The request itself stays the audit row's and the outcome's.
+	ectx, cancel := editCtx(r.Context())
+	defer cancel()
+	rq := r.WithContext(ectx)
+	id, ok := parseIDParam(w, rq, "id", "run")
 	if !ok {
 		return
 	}
-	run, ok := s.getRunForAccess(w, r, id, s.ownsRunOrSuperAdmin)
-	if !ok || firstRefusal(windowsVMDoorRefusal(run, "egress edit"), s.adoptedRunDoorRefusal(r.Context(), run, "egress edit")).write(s, w, r) { // before an in-place narrow, which never revives
+	run, ok := s.getRunForAccess(w, rq, id, s.ownsRunOrSuperAdmin)
+	if !ok || firstRefusal(windowsVMDoorRefusal(run, "egress edit"), s.adoptedRunDoorRefusal(ectx, run, "egress edit")).write(s, w, rq) { // before an in-place narrow, which never revives
 		return
 	}
 	var req egressEditRequest
-	if !decodeStrict(w, r, &req) {
+	if !decodeStrict(w, rq, &req) {
 		return
 	}
 	edit, msg := req.validate()
@@ -164,7 +169,7 @@ func (s *Server) handleEditRunEgress(w http.ResponseWriter, r *http.Request) {
 		writeErrorReason(w, http.StatusBadRequest, reasonEgressEditInvalid, msg)
 		return
 	}
-	res, rerr := s.editRunEgress(r, run, edit)
+	res, rerr := s.editRunEgress(ectx, r, run, edit)
 	if rerr != nil {
 		writeErrorReason(w, rerr.status, rerr.reason, rerr.msg)
 		return
@@ -245,14 +250,12 @@ func editedHost(host string, entries []string) bool {
 
 // editRunEgress refuses an edit the run cannot take before anything changes, holds the edit's mark,
 // and replaces the run's proxy through the live revive path with the edit applied. Every outcome
-// past the body check writes one run.egress.edit row.
-func (s *Server) editRunEgress(r *http.Request, run types.AgentRun, edit liveEgressEdit) (egressEditResult, *reviveError) {
+// past the body check writes one run.egress.edit row. ectx is the edit's ctx (editCtx) from its first check:
+// its request-bound calls end by the first of the edit's ends, as when its caller stops waiting, and the
+// deadline and the hard end ride on it to every window and run's end the answer waits on. The audit row stays
+// on the request.
+func (s *Server) editRunEgress(ectx context.Context, r *http.Request, run types.AgentRun, edit liveEgressEdit) (egressEditResult, *reviveError) {
 	actorType, actor := actorFromRequest(r)
-	// The edit's ends (editCtx). Its request-bound calls end by the first, as when its caller stops waiting, and
-	// the deadline and the hard end ride on the ctx to every window and run's end the answer waits on. The audit
-	// row stays on the request.
-	ectx, cancel := editCtx(r.Context())
-	defer cancel()
 	res, rerr := s.editRunEgressOnce(r.WithContext(ectx), run, edit)
 	fctx, cancelFate := editDetached(ectx, killCascadeTimeout)
 	defer cancelFate()
