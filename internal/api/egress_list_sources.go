@@ -804,6 +804,9 @@ type unitListBinding struct {
 	Revision     string     `json:"revision"`
 	FetchedAt    time.Time  `json:"fetched_at"`
 	FailingSince *time.Time `json:"failing_since,omitempty"`
+	// FailureClass is the source's current failure class while it is failing: a fixed token, never a location or
+	// a credential detail.
+	FailureClass string `json:"failure_class,omitempty"`
 }
 
 // unitListBindings reads the sources once and returns the view of a unit's stamps. A store that keeps no sources
@@ -828,6 +831,10 @@ func (s *Server) unitListBindings(ctx context.Context) (func(types.ListStamps) [
 			b := unitListBinding{Knob: knob, Source: st.Source, Revision: st.Revision}
 			if src, ok := byID[st.SourceID]; ok {
 				b.FetchedAt, b.FailingSince = src.FetchedAt, src.FailingSince
+				if src.FailingSince != nil {
+					// A target_refused error carries the refused target after the class; the class alone is shown.
+					b.FailureClass, _, _ = strings.Cut(src.LastError, ":")
+				}
 			}
 			out = append(out, b)
 		}
