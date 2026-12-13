@@ -6,6 +6,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -239,12 +240,12 @@ func TestAgentExitOf_ClassifiesExit99ByThePolicyRecord(t *testing.T) {
 		enforced bool
 		readErr  error
 		want     *int
-		lost     bool
+		verdict  kernelVerdict
 	}{
-		{"verified", false, nil, intp(kernelEnforceLostExit), false},
-		{"lost", true, nil, nil, true},
-		{"unknown: the read failed", false, read, nil, false},
-		{"unknown: no record", false, store.ErrNotFound, nil, false},
+		{"verified", false, nil, intp(kernelEnforceLostExit), kernelEnforceNone},
+		{"lost", true, nil, nil, kernelEnforceLostVerdict},
+		{"unknown: the read failed", false, read, nil, kernelEnforceUnknown},
+		{"unknown: no record", false, store.ErrNotFound, nil, kernelEnforceUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, box := newExitReasonRun(t, kernelEnforceLostExit, runner.Status{State: types.RunStopped}, "")
@@ -254,9 +255,9 @@ func TestAgentExitOf_ClassifiesExit99ByThePolicyRecord(t *testing.T) {
 			box.mu.Lock()
 			box.specErr = tc.readErr
 			box.mu.Unlock()
-			got, lost := f.srv.agentExitOf(context.Background(), f.id, kernelEnforceLostExit)
-			if !codeIs(got, tc.want) || lost != tc.lost {
-				t.Errorf("agentExitOf = %v, lost %v; want %v, lost %v", got, lost, tc.want, tc.lost)
+			got, verdict := f.srv.agentExitOf(context.Background(), f.id, kernelEnforceLostExit)
+			if !codeIs(got, tc.want) || verdict != tc.verdict {
+				t.Errorf("agentExitOf = %v, verdict %v; want %v, verdict %v", got, verdict, tc.want, tc.verdict)
 			}
 			// The same answer at each end that stores it: the completion watcher, then the reconciler.
 			f.end(types.RunFailed)
@@ -411,5 +412,48 @@ func TestGetRun_ServesTheStoredExitCodeToTheClient(t *testing.T) {
 		if !codeIs(got.ExitCode, tc.code) {
 			t.Errorf("%s: client read exit_code %v, want %v", tc.name, got.ExitCode, tc.code)
 		}
+	}
+}
+
+// The completion watcher's run.complete row names the kernel verdict: exit 99 on an enforced run is
+// kernel_enforce_lost, on a run whose record reads plain it is the agent's own code with no reason, and on a run whose
+// record cannot be read it is kernel_enforce_unknown with no code stored. An enforced run's other exit is the agent's.
+func TestCompletionWatcher_RecordsTheKernelVerdict(t *testing.T) {
+	read := errors.New("store: the record could not be read")
+	for _, tc := range []struct {
+		name       string
+		code       int
+		enforced   bool
+		readErr    error
+		wantReason string
+		wantStored *int
+	}{
+		{"enforced and lost", kernelEnforceLostExit, true, nil, reasonKernelEnforceLost, nil},
+		{"plain spec, the agent's own 99", kernelEnforceLostExit, false, nil, "", intp(kernelEnforceLostExit)},
+		{"spec read error", kernelEnforceLostExit, true, read, reasonKernelEnforceUnknown, nil},
+		{"no spec record", kernelEnforceLostExit, false, store.ErrNotFound, reasonKernelEnforceUnknown, nil},
+		{"enforced, another exit", 1, true, nil, "", intp(1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, box := newExitReasonRun(t, tc.code, runner.Status{State: types.RunStopped}, "")
+			if err := f.srv.storeRunSandboxSpec(context.Background(), f.id, runSandboxSpecRecord{KernelEnforce: tc.enforced}); err != nil {
+				t.Fatal(err)
+			}
+			box.mu.Lock()
+			box.specErr = tc.readErr
+			box.mu.Unlock()
+			f.end(types.RunFailed)
+			var data map[string]any
+			row := lastAuditEvent(t, f.srv.cfg.Audit.(*recRecorder).snapshot(), "run.complete")
+			if err := json.Unmarshal(row.Data, &data); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := data["reason"].(string); got != tc.wantReason {
+				t.Errorf("run.complete reason = %q, want %q (data %v)", got, tc.wantReason, data)
+			}
+			if !codeIs(box.get(), tc.wantStored) {
+				t.Errorf("stored exit code = %v, want %v", box.get(), tc.wantStored)
+			}
+		})
 	}
 }
