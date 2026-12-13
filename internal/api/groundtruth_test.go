@@ -700,15 +700,15 @@ func TestGroundtruthUnknownRunIDDowngradesNotRejectsBatch(t *testing.T) {
 	}
 }
 
-// countingRunStore answers GetRun for one known run and ErrNotFound for every other id, counting the reads per id.
-type countingRunStore struct {
+// groundtruthRunReads answers GetRun for one known run and ErrNotFound for every other id, counting the reads per id.
+type groundtruthRunReads struct {
 	unsupportedRunStore
 	known uuid.UUID
 	mu    sync.Mutex
 	reads map[uuid.UUID]int
 }
 
-func (c *countingRunStore) GetRun(_ context.Context, id uuid.UUID) (types.AgentRun, error) {
+func (c *groundtruthRunReads) GetRun(_ context.Context, id uuid.UUID) (types.AgentRun, error) {
 	c.mu.Lock()
 	c.reads[id]++
 	c.mu.Unlock()
@@ -722,7 +722,7 @@ func (c *countingRunStore) GetRun(_ context.Context, id uuid.UUID) (types.AgentR
 // to unmapped and a known run's events keep their run.
 func TestGroundtruthBatchReadsEachDistinctRunOnce(t *testing.T) {
 	h := newHarness(t)
-	st := &countingRunStore{known: uuid.New(), reads: map[uuid.UUID]int{}}
+	st := &groundtruthRunReads{known: uuid.New(), reads: map[uuid.UUID]int{}}
 	srv := New(baseTestConfig(h, st))
 	stale := uuid.New()
 	event := func(run uuid.UUID, target string) types.AuditEvent {
