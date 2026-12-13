@@ -22,6 +22,7 @@ type outputForward struct {
 	refusedAt  time.Time     // the last refusal; zero for none
 	waitSince  time.Time     // the first LauncherWait read since the last other answer; zero for none
 	touched    time.Time     // the last open
+	ceiling    time.Duration // forwardWaitCeiling as read when the entry was made, for its expiry timers
 }
 
 // readyForward is a stream the launcher accepted for an open at offset, over its own peer WebSocket.
@@ -103,13 +104,13 @@ func (s *Substrate) attemptsRunning() int {
 
 // newForward adds run id's entry and arms its expiry, off the session's read loop. The caller holds s.mu.
 func (s *Substrate) newForward(id uuid.UUID) *outputForward {
-	f := &outputForward{touched: time.Now()}
+	f := &outputForward{touched: time.Now(), ceiling: forwardWaitCeiling}
 	s.forwards[id] = f
-	time.AfterFunc(forwardWaitCeiling, func() { s.expireForward(id, f) })
+	time.AfterFunc(f.ceiling, func() { s.expireForward(id, f) })
 	return f
 }
 
-// expireForward drops f once it has gone forwardWaitCeiling without an open and holds no attempt or stream, and
+// expireForward drops f once it has gone its ceiling without an open and holds no attempt or stream, and
 // otherwise looks again when it could first be due.
 func (s *Substrate) expireForward(id uuid.UUID, f *outputForward) {
 	s.mu.Lock()
@@ -117,9 +118,9 @@ func (s *Substrate) expireForward(id uuid.UUID, f *outputForward) {
 	if s.forwards[id] != f {
 		return
 	}
-	idle := forwardWaitCeiling - time.Since(f.touched)
+	idle := f.ceiling - time.Since(f.touched)
 	if f.attempting || f.ready != nil || idle > 0 {
-		time.AfterFunc(max(idle, forwardWaitCeiling/10), func() { s.expireForward(id, f) })
+		time.AfterFunc(max(idle, f.ceiling/10), func() { s.expireForward(id, f) })
 		return
 	}
 	delete(s.forwards, id)

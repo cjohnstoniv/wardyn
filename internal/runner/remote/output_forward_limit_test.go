@@ -14,10 +14,14 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 )
 
+func openForward(s *Substrate) error {
+	id := uuid.New()
+	return s.forwardOpen(&Link{}, nil, nil, id, runnerwire.Open{Kind: runnerwire.KindOutput, Target: id.String()})
+}
+
 // Sink-less output opens across many run ids stay within the tracked-run and concurrent-lookup limits: each open
-// returns at once, a run beyond the limit makes no entry and no store read, and entries age out with no later open.
+// returns at once, and a run beyond the limit makes no entry and no store read.
 func TestForwardOpenBoundsPendingRunsAndLookups(t *testing.T) {
-	shorten(t, &forwardWaitCeiling, 200*time.Millisecond)
 	oldPending, oldAttempts := forwardMaxPending, forwardMaxAttempts
 	forwardMaxPending, forwardMaxAttempts = 4, 2
 	t.Cleanup(func() { forwardMaxPending, forwardMaxAttempts = oldPending, oldAttempts })
@@ -34,14 +38,10 @@ func TestForwardOpenBoundsPendingRunsAndLookups(t *testing.T) {
 	}})
 	t.Cleanup(func() { close(release) })
 
-	open := func() error {
-		id := uuid.New()
-		return s.forwardOpen(&Link{}, nil, nil, id, runnerwire.Open{Kind: runnerwire.KindOutput, Target: id.String()})
-	}
 	done := make(chan error, 1)
 	go func() {
 		for range 10 {
-			if err := open(); err != runnerwire.ErrOpenCapacity {
+			if err := openForward(s); err != runnerwire.ErrOpenCapacity {
 				done <- err
 				return
 			}
@@ -64,14 +64,18 @@ func TestForwardOpenBoundsPendingRunsAndLookups(t *testing.T) {
 	eventually(t, func() bool { return reads.Load() == int32(forwardMaxAttempts) }, 2*time.Second, "launcher reads must reach the attempt limit")
 	time.Sleep(50 * time.Millisecond)
 	check(t, reads.Load() == int32(forwardMaxAttempts), "launcher reads exceeded the attempt limit")
+}
 
-	// The ceiling passes with no further open: the attempts end (their context's 5 s bound is far off, so release
-	// them) and the idle entries leave on their own.
-	release <- struct{}{}
-	release <- struct{}{}
+// An entry that no open touches leaves on its own timer, with no later open to sweep it.
+func TestForwardEntriesExpireWithoutAnotherOpen(t *testing.T) {
+	shorten(t, &forwardWaitCeiling, 100*time.Millisecond)
+	s := New(uuid.NewString(), &Link{}, Options{RunOutputLauncher: func(context.Context, uuid.UUID) (OutputLauncher, error) {
+		return OutputLauncher{State: LauncherNone}, nil
+	}})
+	check(t, openForward(s) != nil, "the open was not answered")
 	eventually(t, func() bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		return len(s.forwards) == 0
-	}, 3*time.Second, "idle entries stayed after the ceiling")
+	}, 3*time.Second, "the idle entry stayed after the ceiling")
 }
