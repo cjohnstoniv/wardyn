@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -117,6 +118,10 @@ func (s *Server) handleADOOrgCheck(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		class := ADOEntraClassify(err)
 		status, body := adoResolveFailureAnswer(class)
+		if len(res.Unrevoked) > 0 {
+			body += adoOrgCheckUnrevokedNote(res.Unrevoked)
+			s.recordADOOrgCheckFailure(ctx, subject, row.ID, org, res.Unrevoked)
+		}
 		writeErrorReason(w, status, string(class), body)
 		return
 	}
@@ -166,7 +171,8 @@ func (s *Server) runADOOrgCheck(ctx context.Context, cfg ADOEntraConfig, owner, 
 	refusal, err := s.adoOrgCheckCanary(ctx, cfg, owner, org, now.Add(time.Duration(hours)*time.Hour), &res)
 	switch {
 	case err != nil:
-		return adoOrgCheckResult{}, err
+		// A canary created before the failure and not revoked stays on the answer.
+		return adoOrgCheckResult{Unrevoked: res.Unrevoked}, err
 	case refusal == nil:
 		res.TokenLife = adoOrgCheckAccepted
 	case refusal.PatTokenError == adoPATErrLifespan:
@@ -191,6 +197,21 @@ func (s *Server) runADOOrgCheck(ctx context.Context, cfg ADOEntraConfig, owner, 
 		}
 	}
 	return res, nil
+}
+
+// adoOrgCheckUnrevokedNote is the sentence a failed check adds when a canary it created is still live at
+// Azure DevOps: the authorization ids to revoke by hand. An id names a token, it is not the token.
+func adoOrgCheckUnrevokedNote(ids []string) string {
+	return " A check token could not be revoked and is still live; revoke it under Personal access tokens: " + strings.Join(ids, ", ") + "."
+}
+
+// recordADOOrgCheckFailure records a failed check that left canaries unrevoked, on a context that outlives
+// the request, so the ids to revoke are on record whatever became of the request.
+func (s *Server) recordADOOrgCheckFailure(ctx context.Context, owner, rowID, org string, unrevoked []string) {
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), adoPATTimeout)
+	defer cancel()
+	s.recordAudit(actx, s.auditEvent(nil, types.ActorHuman, owner, adoPATAuditOrgCheck, rowID, "failure",
+		mustJSON(map[string]any{"organisation": org, "unrevoked": unrevoked})))
 }
 
 // adoOrgCheckAnswer is how a refused canary is named to the admin: Azure
@@ -236,7 +257,10 @@ func (s *Server) revokeADOOrgCheckCanary(ctx context.Context, cfg ADOEntraConfig
 	defer cancel()
 	if rerr := s.revokeADOPAT(rctx, cfg, owner, org, authorizationID); rerr != nil {
 		res.Unrevoked = append(res.Unrevoked, authorizationID)
-		s.recordAudit(rctx, s.auditEvent(nil, types.ActorHuman, owner, adoPATAuditRevokeFailed, cfg.RowID, "failure",
+		// A fresh context: rctx is spent when the revoke itself timed out.
+		actx, acancel := context.WithTimeout(context.WithoutCancel(ctx), adoPATTimeout)
+		defer acancel()
+		s.recordAudit(actx, s.auditEvent(nil, types.ActorHuman, owner, adoPATAuditRevokeFailed, cfg.RowID, "failure",
 			mustJSON(map[string]any{"authorization_id": authorizationID, "organisation": org, "reason": "org_check"})))
 	}
 }
