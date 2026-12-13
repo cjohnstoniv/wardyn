@@ -106,6 +106,30 @@ func TestValidateExtraRoutesRefusesTakenHosts(t *testing.T) {
 	}
 }
 
+func TestValidateExtraRoutesRefusesHeldHosts(t *testing.T) {
+	for _, tc := range []struct {
+		effect types.HostRuleEffect
+		host   string
+		refuse bool
+	}{
+		{types.HostRuleHold, "web", true},
+		{types.HostRuleApproveEach, "web", true},
+		{types.HostRuleDeny, "web", false},
+		{types.HostRuleAllow, "web", false},
+		{types.HostRuleHold, "db", false},
+	} {
+		c := &Config{ExtraRoutes: []ExtraRoute{goodExtraRoute()}}
+		c.Policy.HostRules = []types.HostRuleSet{{Rules: []types.HostRule{
+			{Host: tc.host, Paths: []string{"/"}, Effect: types.HostRuleAllow},
+			{Host: tc.host, Paths: []string{"/admin"}, Effect: tc.effect},
+		}}}
+		err := c.validateExtraRoutes()
+		if refused := err != nil && strings.Contains(err.Error(), "extra_routes[0].name: a host rule holds"); refused != tc.refuse || (err != nil && !refused) {
+			t.Errorf("%s on %s: err = %v, want refused %v", tc.effect, tc.host, err, tc.refuse)
+		}
+	}
+}
+
 // extraFixture is a proxy with one extra route at extraTestAddr. Its dial records the target and goes to a test
 // server standing in for the extra, which records each request it gets.
 type extraFixture struct {
