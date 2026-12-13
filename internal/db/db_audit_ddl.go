@@ -72,7 +72,8 @@ const (
 // audit_events' append-only guard. An empty slice means protected (what
 // AuditDDLProtected checks for). Named routes let the boot log tell an
 // operator which one to close, since the fix differs per route and a bare
-// bool would mislead. Fails safe: a missing table, or any error, is a bypass.
+// bool would mislead. Fails safe: a missing table, or any error, is a bypass; an
+// error comes with the routes found before it, an assessment that is incomplete.
 func AuditDDLBypassRoutes(ctx context.Context, pool *pgxpool.Pool) ([]string, error) {
 	// SECURITY: tree is every relation named audit_events and every partition
 	// under it: a row is stored in, and its clone of each trigger fires on, the
@@ -150,10 +151,19 @@ func AuditDDLBypassRoutes(ctx context.Context, pool *pgxpool.Pool) ([]string, er
 	if unpinned {
 		routes = append(routes, auditBypassUnpinned)
 	}
-	if len(routes) > 0 {
-		// Verdict already decided; don't fail fatally on the version probe below.
-		return routes, nil
+	replica, err := auditReplicaRoute(ctx, pool)
+	if err != nil {
+		// The routes found so far are returned with the error: the assessment is incomplete, not clean.
+		return routes, err
 	}
+	if replica {
+		routes = append(routes, auditBypassReplica)
+	}
+	return routes, nil
+}
+
+// auditReplicaRoute reports whether the session role can reach a role that may SET session_replication_role.
+func auditReplicaRoute(ctx context.Context, pool *pgxpool.Pool) (bool, error) {
 	// SECURITY: the last leg isn't DDL — SET session_replication_role =
 	// 'replica' stops every SIMPLY-ENABLED ('O') trigger for the session, so a
 	// role holding only INSERT appends rows past all three audit triggers,
@@ -170,10 +180,10 @@ func AuditDDLBypassRoutes(ctx context.Context, pool *pgxpool.Pool) ([]string, er
 	var granular bool
 	if err := pool.QueryRow(ctx,
 		`SELECT current_setting('server_version_num')::int >= 150000`).Scan(&granular); err != nil {
-		return nil, fmt.Errorf("db: read server version for the session_replication_role check: %w", err)
+		return false, fmt.Errorf("db: read server version for the session_replication_role check: %w", err)
 	}
 	if !granular {
-		return nil, nil
+		return false, nil
 	}
 	// Follows role membership like the other legs: has_parameter_privilege
 	// (current_user, …) alone misses the same admin-role-grant shape the
@@ -192,10 +202,7 @@ func AuditDDLBypassRoutes(ctx context.Context, pool *pgxpool.Pool) ([]string, er
 			 WHERE (pg_has_role(session_user, r.oid, 'MEMBER') OR pg_has_role(current_user, r.oid, 'MEMBER'))
 			   AND has_parameter_privilege(r.oid, 'session_replication_role', 'SET'))`,
 	).Scan(&canSilenceTriggers); err != nil {
-		return nil, fmt.Errorf("db: check session_replication_role privilege: %w", err)
+		return false, fmt.Errorf("db: check session_replication_role privilege: %w", err)
 	}
-	if canSilenceTriggers {
-		return []string{auditBypassReplica}, nil
-	}
-	return nil, nil
+	return canSilenceTriggers, nil
 }

@@ -120,6 +120,21 @@ func TestPG_AuditDDLBypassRoutesNamesTheRouteThatFired(t *testing.T) {
 		t.Errorf("AuditDDLProtected = %v, %v; want false, nil", ok, err)
 	}
 
+	// Two independent grants: both routes come back from one call, and revoking either leaves only the other.
+	must(`GRANT TRIGGER ON audit_events TO ` + app)
+	routes, err = AuditDDLBypassRoutes(ctx, appPool)
+	if err != nil {
+		t.Fatalf("AuditDDLBypassRoutes(two grants): %v", err)
+	}
+	if !slices.Contains(routes, auditBypassTrigger) || !slices.Contains(routes, auditBypassReplica) {
+		t.Fatalf("routes = %v, want both the TRIGGER route and the session_replication_role route", routes)
+	}
+	must(`REVOKE TRIGGER ON audit_events FROM ` + app)
+	routes, err = AuditDDLBypassRoutes(ctx, appPool)
+	if err != nil || !slices.Equal(routes, []string{auditBypassReplica}) {
+		t.Fatalf("after revoking TRIGGER: routes = %v, err = %v; want only the session_replication_role route", routes, err)
+	}
+
 	// The route text has to be actionable on its own: it names the capability
 	// AND the parameter, because the remedy is a REVOKE on a PARAMETER that no
 	// role-swapping reaches.
