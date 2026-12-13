@@ -32,7 +32,7 @@ const (
 	// sessionRetryEvery is how often a session whose access is unconfirmed asks again.
 	sessionRetryEvery = 5 * time.Second
 	// sessionBudgetReadEvery is how long this replica reuses the budget it last read from the site config, and
-	// sessionBudgetReadWait bounds that read. A read that fails keeps the last value, or the default before any.
+	// sessionBudgetReadWait bounds that read. A read that fails keeps the last value, or zero before any.
 	sessionBudgetReadEvery = time.Minute
 	sessionBudgetReadWait  = 2 * time.Second
 	// sessionUnconfirmedAuditWait bounds the session.unconfirmed write, which runs off the watch.
@@ -269,8 +269,9 @@ type sessionBudgetState struct {
 }
 
 // sessionUnconfirmedBudget is the budget a session whose watch starts now takes: the site config's, read at most
-// once per sessionBudgetReadEvery. A read that fails or runs out keeps the last value, or the default before any,
-// and never refuses the session.
+// once per sessionBudgetReadEvery. A read that fails or runs out keeps the last value, or zero before any: a site that
+// set a zero budget is not left with the default by a replica that has not yet read it. The default applies once a
+// read has answered and the setting is absent. The read never refuses the session.
 func (s *Server) sessionUnconfirmedBudget(ctx context.Context) time.Duration {
 	st := &s.sessionBudgets
 	if st.test != nil {
@@ -279,19 +280,17 @@ func (s *Server) sessionUnconfirmedBudget(ctx context.Context) time.Duration {
 	st.mu.Lock()
 	n, at := st.n, st.readAt
 	st.mu.Unlock()
-	if at.IsZero() {
-		n = types.SessionBudgetDefaultSec * time.Second
-	} else if time.Since(at) < sessionBudgetReadEvery {
+	if !at.IsZero() && time.Since(at) < sessionBudgetReadEvery {
 		return n
 	}
 	if s.cfg.Store == nil {
-		return n
+		return types.SessionBudgetDefaultSec * time.Second
 	}
 	rctx, cancel := context.WithTimeout(ctx, sessionBudgetReadWait)
 	defer cancel()
 	cfg, err := s.cfg.Store.GetSiteConfig(rctx)
 	if err != nil {
-		slog.WarnContext(ctx, "wardynd: the open-session budget could not be read; keeping the last one", "err", err)
+		slog.WarnContext(ctx, "wardynd: the open-session budget could not be read; keeping the last one, or zero before any", "err", err)
 		return n
 	}
 	n = min(max(cfg.Sessions.UnconfirmedBudget(), 0), types.SessionBudgetMaxSec*time.Second)
