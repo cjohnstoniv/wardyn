@@ -246,6 +246,32 @@ func TestReserveRefusedAnswers503RetryAfter(t *testing.T) {
 	}
 }
 
+// A reserve route that answers with a redirect kept no record, whatever the redirect's target answers: the send is
+// refused, and the redirect is never followed.
+func TestReserveRedirectRefuses(t *testing.T) {
+	for _, code := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		var followed atomic.Int32
+		cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/ok" {
+				followed.Add(1)
+				return
+			}
+			http.Redirect(w, r, "/ok", code)
+		}))
+		p, buf, _, hits := reservingProxy(t, &reserveEvents{})
+		p.reserve = newReserver(cp.URL, newTokenSource("tok"), cp.Client())
+		rec := serve(p, http.MethodPost, "http://allowed.test/write")
+		cp.Close()
+		if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("X-Wardyn-Reason") != reasonAuditUnavailable || hits.Load() != 0 || followed.Load() != 0 {
+			t.Errorf("%d: status %d reason %q upstream hits %d redirects followed %d, want a 503 audit_unavailable and nothing sent",
+				code, rec.Code, rec.Header().Get("X-Wardyn-Reason"), hits.Load(), followed.Load())
+		}
+		if !strings.Contains(buf.String(), ruleSourceReserveUnavailable) {
+			t.Errorf("%d: no %s row: %s", code, ruleSourceReserveUnavailable, buf.String())
+		}
+	}
+}
+
 func TestReserveTimeoutRefuses(t *testing.T) {
 	events := &reserveEvents{}
 	p, _, cp, hits := reservingProxy(t, events)

@@ -86,8 +86,9 @@ type reserveBody struct {
 	GatewayCallID string     `json:"gateway_call_id,omitempty"`
 }
 
-// post sends b and reports whether the control plane kept it: any 2xx. Nothing is retried here; the agent
-// retries on the answer's Retry-After.
+// post sends b and reports whether the control plane kept it: a 2xx from the reserve route itself. It never follows a
+// redirect, as tokenDoor does not: a 3xx is no record kept, and a redirect's target answering 2xx says nothing of
+// one. Nothing is retried here; the agent retries on the answer's Retry-After.
 func (rs *reserver) post(ctx context.Context, b reserveBody) error {
 	body, err := json.Marshal(b)
 	if err != nil {
@@ -102,7 +103,9 @@ func (rs *reserver) post(ctx context.Context, b reserveBody) error {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+rs.token.Get())
-	resp, err := rs.client.Do(req)
+	noRedirect := *rs.client
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := noRedirect.Do(req)
 	if err != nil {
 		return err
 	}
