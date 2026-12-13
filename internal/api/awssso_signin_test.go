@@ -663,7 +663,7 @@ func TestAWSServerSignIn_FromAdminView(t *testing.T) {
 }
 
 // An AWS CLI component's server sign-in lands under the row's own name, with
-// both capture rows.
+// both capture rows; another person naming its id gets none.
 func TestAWSServerSignIn_CLIComponent(t *testing.T) {
 	e := &serverSignIn{door: "/api/v1/components/" + cliAWSID + "/sign-in"}
 	var st *signInStore
@@ -690,6 +690,10 @@ func TestAWSServerSignIn_CLIComponent(t *testing.T) {
 	}()
 	if rec.DeviceCode == "" {
 		t.Fatal("no pending sign-in stored under the row's name")
+	}
+	other := ssoSession(t, "sub-other", "other@corp.example", oidc.RoleUser)
+	if st, w := e.poll(t, other, got.SignInID); st.State != awsSignInNone {
+		t.Fatalf("another person's GET = %d %s, want none", w.Code, w.Body.String())
 	}
 	e.fake.Approve()
 	if st, w := e.poll(t, e.member, got.SignInID); st.State != awsSignInDone {

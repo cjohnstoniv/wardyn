@@ -62,12 +62,15 @@ type queryIDRoute struct {
 // served beside the chi router, not on it).
 var queryIDMatrix = map[string]queryIDRoute{
 	// A server AWS sign-in's poll matches the id only against the pending sign-in stored under the caller's
-	// own name (findAWSSignIn), so another person's id answers the same none an unknown one does. The component
-	// route's poll is the same function under the same rule. The matrix's doubles cannot start a sign-in, so
-	// the dedicated test carries it.
+	// own name (findAWSSignIn), so another person's id answers the same none an unknown one does. The matrix's
+	// doubles cannot start a sign-in, so the dedicated tests carry it, one per route.
 	"GET /api/v1/model-providers/{id}/sign-in?sign_in": {
 		entity: entityAWSSignIn, readers: []string{"serveAWSSignInPoll"},
 		pinnedBy: "TestAWSServerSignIn_OwnAndLatestOnly",
+	},
+	"GET /api/v1/components/{id}/sign-in?sign_in": {
+		entity: entityAWSSignIn, readers: []string{"serveAWSSignInPoll"},
+		pinnedBy: "TestAWSServerSignIn_CLIComponent",
 	},
 	// The F4 row: never run for a member before this class existed. With ?decidable_by=me the run is only a
 	// filter on what the caller decides (listDecidableByMe), so a foreign run is the same empty 200 an
