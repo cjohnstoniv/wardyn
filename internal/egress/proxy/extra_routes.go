@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // ExtraRoute is one extra container of the run in a pod of its own: the agent's requests to http://Name:port, for a
@@ -43,13 +44,14 @@ const (
 
 var extraRouteNameRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?$`)
 
-// validateExtraRoutes refuses a route that is malformed, repeats another, or names a host a more specific route of
-// the config already owns: a via_org destination, an attached MCP server or a local model server.
+// validateExtraRoutes refuses a route that is malformed, repeats another, names a host a more specific route of
+// the config already owns (a via_org destination, an attached MCP server or a local model server), or names a host
+// a host rule holds for a person (extraRouteHeldHosts).
 func (c *Config) validateExtraRoutes() error {
 	if len(c.ExtraRoutes) > maxExtraRoutes {
 		return fmt.Errorf("config: extra_routes: %d routes, at most %d", len(c.ExtraRoutes), maxExtraRoutes)
 	}
-	taken := c.extraRouteTakenHosts()
+	taken, held := c.extraRouteTakenHosts(), c.extraRouteHeldHosts()
 	names, addrs := map[string]bool{}, map[string]bool{}
 	for i, rt := range c.ExtraRoutes {
 		addr, err := netip.ParseAddr(rt.Addr)
@@ -74,6 +76,8 @@ func (c *Config) validateExtraRoutes() error {
 			return fmt.Errorf("config: extra_routes[%d].name: also the host of a via_org destination, an MCP server or a local model server", i)
 		case taken[key]:
 			return fmt.Errorf("config: extra_routes[%d].addr: also the host of a via_org destination, an MCP server or a local model server", i)
+		case held[name]:
+			return fmt.Errorf("config: extra_routes[%d].name: a host rule holds this host for a person (hold or approve_each), and an extra container's route has no wait for one", i)
 		}
 		names[name], addrs[key] = true, true
 	}
@@ -114,6 +118,21 @@ func (c *Config) extraRouteTakenHosts() map[string]bool {
 		}
 	}
 	return taken
+}
+
+// extraRouteHeldHosts is the hostKey set of the hosts a rule of policy.host_rules holds for a person. serveExtraRoute
+// sends a route's request without the wait the plain lane and the outbound gate give a held request, so a route
+// may not take such a name; a deny rule needs no such check, as the plain lane's first look refuses it.
+func (c *Config) extraRouteHeldHosts() map[string]bool {
+	held := map[string]bool{}
+	for _, set := range c.Policy.HostRules {
+		for _, r := range set.Rules {
+			if r.Effect == types.HostRuleHold || r.Effect == types.HostRuleApproveEach {
+				held[hostKey(r.Host)] = true
+			}
+		}
+	}
+	return held
 }
 
 // compileExtraRoutes keys the routes by name; nil when there are none.

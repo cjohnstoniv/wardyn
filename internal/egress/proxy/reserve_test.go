@@ -152,6 +152,9 @@ func TestMustRecordClass(t *testing.T) {
 		{"a bare GET", http.MethodGet, withBareSend(bg), ""},
 		{"a bare HEAD", http.MethodHead, withBareSend(bg), ""},
 		{"a bare OPTIONS", http.MethodOptions, withBareSend(bg), ""},
+		{"a bare get, another method than GET", "get", withBareSend(bg), reserveCauseMutating},
+		{"a bare Head", "Head", withBareSend(bg), reserveCauseMutating},
+		{"a bare options", "options", withBareSend(bg), reserveCauseMutating},
 		{"a GET with a credential", http.MethodGet, bg, reserveCauseCredential},
 		{"a bare POST", http.MethodPost, withBareSend(bg), reserveCauseMutating},
 		{"a bare DELETE", http.MethodDelete, withBareSend(bg), reserveCauseMutating},
@@ -243,6 +246,45 @@ func TestReserveRefusedAnswers503RetryAfter(t *testing.T) {
 	}
 	if denies != 1 {
 		t.Fatalf("%d %s rows, want 1: %s", denies, ruleSourceReserveUnavailable, buf.String())
+	}
+}
+
+// A case-distinct method is reserved under the spelling the host receives.
+func TestReserveKeepsTheMethodSpelling(t *testing.T) {
+	events := &reserveEvents{}
+	p, _, cp, hits := reservingProxy(t, events)
+	rec := serve(p, "get", "http://allowed.test/x")
+	if rec.Code != http.StatusOK || hits.Load() != 1 {
+		t.Fatalf("status %d upstream hits %d, want the send made once reserved", rec.Code, hits.Load())
+	}
+	if posted := cp.posted(); len(posted) != 1 || posted[0].Method != "get" || posted[0].Cause != reserveCauseMutating {
+		t.Fatalf("reserves = %+v, want one naming method %q, cause %q", posted, "get", reserveCauseMutating)
+	}
+}
+
+// A reserve route that answers with a redirect kept no record, whatever the redirect's target answers: the send is
+// refused, and the redirect is never followed.
+func TestReserveRedirectRefuses(t *testing.T) {
+	for _, code := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		var followed atomic.Int32
+		cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/ok" {
+				followed.Add(1)
+				return
+			}
+			http.Redirect(w, r, "/ok", code)
+		}))
+		p, buf, _, hits := reservingProxy(t, &reserveEvents{})
+		p.reserve = newReserver(cp.URL, newTokenSource("tok"), cp.Client())
+		rec := serve(p, http.MethodPost, "http://allowed.test/write")
+		cp.Close()
+		if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("X-Wardyn-Reason") != reasonAuditUnavailable || hits.Load() != 0 || followed.Load() != 0 {
+			t.Errorf("%d: status %d reason %q upstream hits %d redirects followed %d, want a 503 audit_unavailable and nothing sent",
+				code, rec.Code, rec.Header().Get("X-Wardyn-Reason"), hits.Load(), followed.Load())
+		}
+		if !strings.Contains(buf.String(), ruleSourceReserveUnavailable) {
+			t.Errorf("%d: no %s row: %s", code, ruleSourceReserveUnavailable, buf.String())
+		}
 	}
 }
 

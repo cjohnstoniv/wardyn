@@ -61,9 +61,18 @@ func compileHardDeny(c *HardDenyConfig) (*hardDeny, error) {
 		if err != nil {
 			return nil, fmt.Errorf("hard_deny.cidrs[%d]: %w", i, err)
 		}
-		h.cidrs = append(h.cidrs, p.Masked())
+		h.cidrs = append(h.cidrs, unmapPrefix(p.Masked()))
 	}
 	return h, nil
+}
+
+// unmapPrefix is p as an IPv4 prefix when it lies wholly inside the IPv4-mapped range (::ffff:0:0/96), else p. ip
+// unmaps every address it checks, so a prefix left in its mapped form would never contain one.
+func unmapPrefix(p netip.Prefix) netip.Prefix {
+	if p.Addr().Is4In6() && p.Bits() >= 96 {
+		return netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+	}
+	return p
 }
 
 // name reports whether host (a name or an IP literal) is denied as spelled.
