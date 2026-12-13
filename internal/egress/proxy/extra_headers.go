@@ -142,6 +142,10 @@ const credentialNamePasswdSuffix = "passwd"
 // X-PortKey-Provider is refused because camelCase makes Key a whole token.
 func credentialNameRefusal(name string) error { return credentialNameCheck(name, true) }
 
+// CredentialNameRefusal is the credential-word part of ReservedExtraHeader alone, on name as written: why a
+// word of name reads as a credential, or nil.
+func CredentialNameRefusal(name string) error { return credentialNameRefusal(name) }
+
 // storedCredentialNameRefusal is credentialNameRefusal for a config already stored: the "passwd" suffix is left
 // out, since the rule a stored config passed when it was saved did not read it. A stored config is never refused
 // here for a spelling that rule did not see; the startup skip drops such an extra and a new save refuses it.

@@ -46,7 +46,9 @@ func normalizeProviderHeaders(mp *types.ModelProvider) {
 // before normalizeModelProviders puts the names in canonical case, since the credential-word rule reads the
 // spelling (X-DbPassword is two words, X-Dbpassword is one). The stored reading is used so that no name a
 // save leaves as stored is refused for a rule it did not pass; the current rule runs on the canonical names
-// afterwards.
+// afterwards. A name the current credential-word rule refuses as written and accepts in canonical case is
+// refused here too (X-PasswdHash is the words Passwd and Hash as written, the one word Passwdhash once
+// canonical). A stored name is canonical, so a name re-sent as stored is not refused by that check.
 func refuseReceivedHeaderNames(w http.ResponseWriter, p *types.ModelProviders, errPrefix string) bool {
 	if p == nil {
 		return false
@@ -56,7 +58,13 @@ func refuseReceivedHeaderNames(w http.ResponseWriter, p *types.ModelProviders, e
 			continue
 		}
 		for _, h := range mp.ExtraHeaders {
-			if err := proxy.StoredExtraHeaderRefusal(strings.TrimSpace(h.Name)); err != nil {
+			name := strings.TrimSpace(h.Name)
+			err := proxy.StoredExtraHeaderRefusal(name)
+			if written := proxy.CredentialNameRefusal(name); err == nil && written != nil &&
+				proxy.CredentialNameRefusal(textproto.CanonicalMIMEHeaderKey(name)) == nil {
+				err = written
+			}
+			if err != nil {
 				err = fmt.Errorf(mp400HeaderName, strings.TrimSpace(mp.ID), err)
 				writeErrorReasonField(w, http.StatusBadRequest, reasonSiteConfigInvalid, errPrefix+err.Error(), "")
 				return true
