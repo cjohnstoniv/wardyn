@@ -747,12 +747,19 @@ func TestLease_CancelOfAnUnpreparedRowIsRedone(t *testing.T) {
 }
 
 // TestLease_CancelStaysUnpreparedTwiceFailsClosed: when the retry is unprepared too, the mint is an unknown policy and
-// nothing is written or sent: no unprepared row is ever written.
+// nothing is written or sent: no unprepared row is ever written. The run starts revived, so its live token stamps
+// generation 2; each prepare flips generation 2 between a revive and an in-place edit, which moves that token's stamp
+// between (2, d2) and unknown while the current generation stays 2.
 func TestLease_CancelStaysUnpreparedTwiceFailsClosed(t *testing.T) {
 	b, db, prep, sink, ctx, runID, gid := cancelLeaseFixture(t, false)
+	db.runs[runID] = revivedRun()
 	prep.hook = func(call int) {
 		db.mu.Lock()
-		db.runs[runID].gens[0].Digest = "d1-moved-" + string(rune('a'+call))
+		if call%2 == 1 {
+			db.runs[runID].gens[1].TokenIDs = []string{types.InPlaceEditMarkerPrefix + "a"}
+		} else {
+			db.runs[runID].gens[1].TokenIDs = nil
+		}
 		db.mu.Unlock()
 	}
 	_, err := b.MintForGrant(ctx, callerFor(runID), gid)
