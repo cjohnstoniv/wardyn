@@ -53,9 +53,10 @@ var errDataOutGenerationUnread = errors.New("the run's current policy generation
 // error wrapping errDataOutGenerationUnread with the generation; a run with a rule on its row never reads the generation,
 // since a revive raises the row before its generation is current, and the migration leaves a run whose current
 // generation's row is missing NULL so that it reaches the read below. found is false when neither holds a rule. The rule
-// is then allowed, as for a run never dispatched, only at generation 1: dispatch writes the row before any sandbox
-// exists, so no content was kept in. On a store that keeps the column, a run past generation 1 with no envelope and no
-// rule on its row has lost the rows that said what its revive enforced, and is the same error. A run from before the
+// is then allowed, as for a run never dispatched, only at generation 1 and only for a run that has not reached a
+// sandbox (runReachedSandbox): dispatch writes the row before any sandbox exists, so no content was kept in. On a store
+// that keeps the column, a run that has reached a sandbox, or is past generation 1, with no envelope and no rule on its
+// row has lost the rows that said what it enforced, and is the same error. A run from before the
 // column that was dispatched but whose policy rows retention had pruned gets its row set to blocked by the migration, so
 // it never reaches this answer.
 func (s *Server) runDataOutRule(ctx context.Context, runID uuid.UUID) (rule types.TransferRule, found bool, err error) {
@@ -75,6 +76,9 @@ func (s *Server) runDataOutRule(ctx context.Context, runID uuid.UUID) (rule type
 	}
 	if !found {
 		if keeps {
+			if err := s.refuseDispatchedWithoutRule(ctx, runID); err != nil {
+				return types.TransferAllowed, false, err
+			}
 			if gs, ok := s.cfg.Store.(store.RunPolicyGenerations); ok {
 				st, _, err := gs.RunPolicyState(ctx, runID)
 				if err != nil {
@@ -88,6 +92,33 @@ func (s *Server) runDataOutRule(ctx context.Context, runID uuid.UUID) (rule type
 		return types.TransferAllowed, false, nil
 	}
 	return envelope.DataOut.DataOut(), true, nil
+}
+
+// runReachedSandbox reports whether durable state shows the run's dispatch may have created a sandbox: a sandbox
+// reference, or a state past the ones a run holds before it is dispatched (queued, pending) or ends without
+// one (failed, killed with no reference).
+func runReachedSandbox(run types.AgentRun) bool {
+	if run.SandboxRef != "" {
+		return true
+	}
+	switch run.State {
+	case types.RunQueued, types.RunPending, types.RunFailed, types.RunKilled:
+		return false
+	}
+	return true
+}
+
+// refuseDispatchedWithoutRule is the unreadable-rule error for a run that reached a sandbox and holds no rule on
+// its row or in its envelope: a dispatcher that kept no row stamped it, and retention has pruned its policy rows.
+func (s *Server) refuseDispatchedWithoutRule(ctx context.Context, runID uuid.UUID) error {
+	run, err := s.cfg.Store.GetRun(ctx, runID)
+	if err != nil {
+		return err
+	}
+	if runReachedSandbox(run) {
+		return fmt.Errorf("%w (no rule recorded for a dispatched run)", errDataOutGenerationUnread)
+	}
+	return nil
 }
 
 // dataOutUnrecorded is the rule a revive or an in-place edit carries for a run whose row and audit log both

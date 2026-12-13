@@ -444,18 +444,43 @@ func TestDataOutRunRowRuleOutlivesRetention(t *testing.T) {
 }
 
 // TestDataOutRunNeverStampedReadsAllowed: a run whose row and audit log hold no rule, on a store that keeps the
-// column, never reached dispatch's stamp, which writes the row before any sandbox exists: it is queued or
-// building, or failed or was killed before it. It holds no content, so every door reads it as allowed, as a
-// run with no recorded policy always has.
+// column, and that has not reached a sandbox, never reached dispatch's stamp, which writes the row before any
+// sandbox exists: it is queued or building, or failed or was killed before it. It holds no content, so it reads
+// as allowed, as a run with no recorded policy always has.
 func TestDataOutRunNeverStampedReadsAllowed(t *testing.T) {
-	if output, app, folder := dataOutDoors(t, nil, nil, true); output || app || folder {
-		t.Errorf("a run never stamped: output refused %v, web app refused %v, bring-back refused %v; want none", output, app, folder)
+	for _, state := range []types.RunState{types.RunQueued, types.RunPending, types.RunFailed, types.RunKilled} {
+		srv, _, seed := runOutputServer(t)
+		srv.cfg.Store = &dataOutRowStore{Store: &envelopeStore{Store: srv.cfg.Store, noEnvelope: true}}
+		id := seed(types.AgentRun{State: state})
+		if rule, found, err := srv.runDataOutRule(context.Background(), id); err != nil || found || rule != types.TransferAllowed {
+			t.Errorf("a %s run's rule = %q found %v err %v, want allowed, not found, no error", state, rule, found, err)
+		}
 	}
-	srv, _, seed := runOutputServer(t)
-	srv.cfg.Store = &dataOutRowStore{Store: &envelopeStore{Store: srv.cfg.Store, noEnvelope: true}}
-	id := seed(types.AgentRun{State: types.RunQueued})
-	if rule, found, err := srv.runDataOutRule(context.Background(), id); err != nil || found || rule != types.TransferAllowed {
-		t.Errorf("a queued run's rule = %q found %v err %v, want allowed, not found, no error", rule, found, err)
+}
+
+// TestDataOutDispatchedRunWithoutARuleIsUnreadable: a run that reached a sandbox (a recorded sandbox ref, or a
+// state past dispatch) and holds no rule on its row or in its log has lost what said what it enforced, so its
+// rule is unreadable: the content doors answer 503 and none opens it.
+func TestDataOutDispatchedRunWithoutARuleIsUnreadable(t *testing.T) {
+	for name, run := range map[string]types.AgentRun{
+		"a sandbox ref on a failed run": {State: types.RunFailed, SandboxRef: "sbx-1"},
+		"a running run":                 {State: types.RunRunning},
+		"a completed run":               {State: types.RunCompleted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, _, seed := runOutputServer(t)
+			srv.cfg.Store = &dataOutRowStore{Store: &envelopeStore{Store: srv.cfg.Store, noEnvelope: true}}
+			id := seed(run)
+			if rule, found, err := srv.runDataOutRule(context.Background(), id); !errors.Is(err, errDataOutGenerationUnread) || found || rule != types.TransferAllowed {
+				t.Errorf("rule = %q found %v err %v, want errDataOutGenerationUnread", rule, found, err)
+			}
+			if !run.State.IsTerminal() {
+				return
+			}
+			if code, _, refusal := getRunOutput(t, srv, id, "", outputOwnerCookie(t)); code != http.StatusServiceUnavailable || refusal.Reason != reasonDataOutUnreadable {
+				t.Errorf("output read = %d %q, want 503 %s", code, refusal.Reason, reasonDataOutUnreadable)
+			}
+		})
 	}
 }
 
