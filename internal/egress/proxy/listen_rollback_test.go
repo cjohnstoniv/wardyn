@@ -15,17 +15,15 @@ import (
 // agent's listener cannot bind, the sign-in lane's address, bound before it, is
 // free again at once and the readiness hook never ran.
 func TestListenAndServe_ALaterBindFailureReleasesTheEarlierListeners(t *testing.T) {
-	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	// The agent's address is held by the test; the sign-in lane's is the same port on another loopback
+	// address, which nothing holds, so no port is picked and freed.
+	taken, err := net.Listen("tcp", "127.0.0.2:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = taken.Close() })
-	probe, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	signin := probe.Addr().String()
-	_ = probe.Close()
+	_, port, _ := net.SplitHostPort(taken.Addr().String())
+	signin := net.JoinHostPort("127.0.0.3", port)
 
 	p, _ := newTestProxy(t, types.RunPolicySpec{}, "127.0.0.1:1", nil, nil)
 	ready := false
