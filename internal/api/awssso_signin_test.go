@@ -281,6 +281,10 @@ func TestAWSServerSignIn_ApproveStores(t *testing.T) {
 	if err != nil || !found || blob.SignInID != got.SignInID || blob.SourceRunID != "" || blob.AccountID != "111111111111" || blob.RefreshToken == "" {
 		t.Fatalf("stored blob = %+v, %v, %v", blob, found, err)
 	}
+	// Another person naming the finished sign-in's id reads none, not done.
+	if other, w := e.poll(t, ssoSession(t, "sub-other", "other@corp.example", oidc.RoleUser), got.SignInID); other.State != awsSignInNone {
+		t.Fatalf("another person's poll after done = %s, want none", w.Body.String())
+	}
 	// done names the stored pair and its renewal bound, and says so again on a later poll.
 	again, w2 := e.poll(t, e.member, got.SignInID)
 	for _, d := range []awsSignInReply{st, again} {
@@ -825,6 +829,25 @@ func TestAWSServerSignIn_UnreachableNamesTheHost(t *testing.T) {
 	} {
 		if got := e.srv.awsSignInHost("eu-west-1", &awssso.Error{Kind: awssso.KindUnreachable, Op: tc.op}); got != tc.want {
 			t.Errorf("host for %s = %q, want %q", tc.op, got, tc.want)
+		}
+	}
+}
+
+// A reply carries an AWS error code only in a code's shape: an exception
+// name, "status NNN" or the client's "unusable response"; any phrase that
+// could be AWS's message is dropped.
+func TestAWSSignInCode_Shape(t *testing.T) {
+	for code, want := range map[string]string{
+		"InvalidClientException": "InvalidClientException",
+		"status 403":             "status 403",
+		"unusable response":      "unusable response",
+		"Access denied for user": "",
+		"status 4033":            "",
+		"Invalid-Client":         "",
+		"":                       "",
+	} {
+		if got := awsSignInCode(&awssso.Error{Kind: awssso.KindRefused, Op: "create-token", Code: code}); got != want {
+			t.Errorf("awsSignInCode(%q) = %q, want %q", code, got, want)
 		}
 	}
 }

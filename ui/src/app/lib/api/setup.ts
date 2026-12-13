@@ -38,7 +38,8 @@ export const setup = {
   // drops its host-proxy memo before answering, so the reply comes from the host
   // rather than from up to 30s ago. Omitted on the mount fetch and on every
   // background refresh — a poll must not make the daemon sweep the host.
-  // `recheck: "aws_signin"` re-probes only the AWS sign-in reach rows (the Setup table's Check again).
+  // `recheck: "aws_signin"` re-probes only the AWS sign-in reach rows (the Setup table's Check again), and
+  // waits up to 3s for those probes; it leaves the host-proxy memo alone.
   async getSetupStatus(opts?: { recheck?: boolean | "aws_signin" }): Promise<SetupStatus> {
     try {
       const path = opts?.recheck === "aws_signin" ? "/setup/status?recheck=aws_signin" : opts?.recheck ? "/setup/status?recheck=1" : "/setup/status";

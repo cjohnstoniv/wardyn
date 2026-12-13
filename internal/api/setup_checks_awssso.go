@@ -69,8 +69,9 @@ func awsReachProbe(ctx context.Context, target string) error {
 
 // awsReachOf returns target's last probe, starting a new one in the background
 // when there is none or it is older than awsReachTTL, or, on a recheck, older
-// than awsReachRecheckGap.
-func (s *Server) awsReachOf(target string, recheck bool) awsReachResult {
+// than awsReachRecheckGap. done, set when it started one, closes once that
+// probe's result is in.
+func (s *Server) awsReachOf(target string, recheck bool) (last awsReachResult, done <-chan struct{}) {
 	m := &s.awsReach
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -89,7 +90,10 @@ func (s *Server) awsReachOf(target string, recheck bool) awsReachResult {
 		if probe == nil {
 			probe = awsReachDefaultProbe
 		}
+		finished := make(chan struct{})
+		done = finished
 		s.goBackground(func() {
+			defer close(finished)
 			ctx, cancel := context.WithTimeout(context.Background(), awsReachTimeout)
 			defer cancel()
 			start := time.Now()
@@ -100,7 +104,7 @@ func (s *Server) awsReachOf(target string, recheck bool) awsReachResult {
 			*res = awsReachResult{at: s.cfg.Now(), err: err, latency: latency, known: true}
 		})
 	}
-	return *res
+	return *res, done
 }
 
 // awsReachViaProxy reports whether wardynd's transport sends a request for
@@ -176,35 +180,67 @@ func (s *Server) awsSignInReachRows(sc types.SiteConfig, recheck bool) []SetupCh
 	if s.cfg.AWSSignInServer {
 		portalFail = "warn"
 	}
-	var rows []SetupCheck
+	type reachHost struct{ region, kind, host, failStatus, target string }
+	var hosts []reachHost
 	regions, inUse := awsSignInRegions(sc)
 	for _, region := range regions {
-		for _, h := range []struct{ kind, host, failStatus string }{
-			{"oidc", "oidc." + region + ".amazonaws.com", "warn"},
-			{"portal", "portal.sso." + region + ".amazonaws.com", portalFail},
+		for _, h := range []reachHost{
+			{region, "oidc", "oidc." + region + ".amazonaws.com", "warn", ""},
+			{region, "portal", "portal.sso." + region + ".amazonaws.com", portalFail, ""},
 		} {
-			target := "https://" + h.host + "/"
+			h.target = "https://" + h.host + "/"
 			if s.cfg.AWSSSOEndpointOverride != "" {
-				target = s.cfg.AWSSSOEndpointOverride + "/"
+				h.target = s.cfg.AWSSSOEndpointOverride + "/"
 				if u, err := url.Parse(s.cfg.AWSSSOEndpointOverride); err == nil {
 					h.host = u.Host
 				}
 			}
-			// A region only disabled providers name is never probed: its row
-			// reports the last probe, if any.
-			var res awsReachResult
-			if inUse[region] {
-				res = s.awsReachOf(target, recheck)
-			} else {
-				res = s.awsReachLast(target)
-			}
-			row := awsReachRow(h.kind, region, h.host, h.failStatus, res, inUse[region])
-			viaProxy := awsReachViaProxy(target)
-			row.ViaProxy = &viaProxy
-			rows = append(rows, row)
+			hosts = append(hosts, h)
 		}
 	}
+	// A recheck answers with the probes it started, waiting for them up to
+	// awsReachTimeout.
+	if recheck {
+		var started []<-chan struct{}
+		for _, h := range hosts {
+			if !inUse[h.region] {
+				continue
+			}
+			if _, done := s.awsReachOf(h.target, true); done != nil {
+				started = append(started, done)
+			}
+		}
+		awsReachWait(started, awsReachTimeout)
+	}
+	var rows []SetupCheck
+	for _, h := range hosts {
+		// A region only disabled providers name is never probed: its row
+		// reports the last probe, if any.
+		var res awsReachResult
+		if inUse[h.region] {
+			res, _ = s.awsReachOf(h.target, false)
+		} else {
+			res = s.awsReachLast(h.target)
+		}
+		row := awsReachRow(h.kind, h.region, h.host, h.failStatus, res, inUse[h.region])
+		viaProxy := awsReachViaProxy(h.target)
+		row.ViaProxy = &viaProxy
+		rows = append(rows, row)
+	}
 	return rows
+}
+
+// awsReachWait waits for every probe in started to finish, or for limit.
+func awsReachWait(started []<-chan struct{}, limit time.Duration) {
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	for _, done := range started {
+		select {
+		case <-done:
+		case <-timer.C:
+			return
+		}
+	}
 }
 
 func awsReachRow(kind, region, host, failStatus string, res awsReachResult, inUse bool) SetupCheck {

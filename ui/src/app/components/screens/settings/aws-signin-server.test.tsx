@@ -160,15 +160,30 @@ describe("AwsSignInServer waiting (state 1)", () => {
     expect(screen.getByTestId("aws-signin-code")).toBeVisible();
   });
 
-  it("a read that fails past the code's expiry ends as expired instead of asking again", async () => {
+  it("reads that keep failing past the server's expiry and a grace end as expired instead of asking again", async () => {
     poll.mockRejectedValue(new TypeError("Failed to fetch"));
     render(
       <AwsSignInServer modelProvider="acme-bedrock" start={{ ...WAITING, expiresAt: new Date(Date.now() + 3_000).toISOString() }} onDone={vi.fn()} onCancel={vi.fn()} onRetry={vi.fn()} />,
     );
+    // Past expires_at but inside the grace: still asking.
     await advance(5_100);
+    await advance(5_100);
+    expect(screen.queryByText(AWS_SIGNIN.EXPIRED_TITLE)).not.toBeInTheDocument();
+    for (let i = 0; i < 5; i++) await advance(5_100);
     expect(screen.getByText(AWS_SIGNIN.EXPIRED_TITLE)).toBeVisible();
+    const reads = poll.mock.calls.length;
     await advance(30_000);
-    expect(poll).toHaveBeenCalledTimes(1);
+    expect(poll).toHaveBeenCalledTimes(reads);
+  });
+
+  it("one failed read never declares the code expired, even long past expires_at", async () => {
+    poll.mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValueOnce(reply({})).mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValue(reply({}));
+    render(
+      <AwsSignInServer modelProvider="acme-bedrock" start={{ ...WAITING, expiresAt: new Date(Date.now() - 120_000).toISOString() }} onDone={vi.fn()} onCancel={vi.fn()} onRetry={vi.fn()} />,
+    );
+    for (let i = 0; i < 4; i++) await advance(5_100);
+    expect(screen.queryByText(AWS_SIGNIN.EXPIRED_TITLE)).not.toBeInTheDocument();
+    expect(poll).toHaveBeenCalledTimes(4);
   });
 
   it("unmounting stops the timer", async () => {
@@ -283,6 +298,22 @@ describe("AwsSignInServer choose and done (states 2 and 3)", () => {
     choose.mockResolvedValue(undefined);
     poll.mockResolvedValue(reply({ state: "done", accountId: "482109371156", accountName: "ml-platform-prod", roleName: "ReadOnly", renewsUntil: RENEWS }));
     setup();
+    await advance(5_100);
+    const user = userEvent.setup({ delay: null });
+    await user.click(screen.getByRole("radio", { name: "ml-platform-prod, ReadOnly" }));
+    await user.click(screen.getByRole("button", { name: AWS_SIGNIN.CHOOSE_BUTTON }));
+    expect(await screen.findByText(new RegExp(`until ${localTime(RENEWS)}`))).toBeVisible();
+  });
+
+  it("under StrictMode, the read after a choice still fills what was stored", async () => {
+    poll.mockResolvedValueOnce(reply({ state: "choose", accounts: ACCOUNTS }));
+    choose.mockResolvedValue(undefined);
+    poll.mockResolvedValue(reply({ state: "done", accountId: "482109371156", accountName: "ml-platform-prod", roleName: "ReadOnly", renewsUntil: RENEWS }));
+    render(
+      <StrictMode>
+        <AwsSignInServer modelProvider="acme-bedrock" start={WAITING} onDone={vi.fn()} onCancel={vi.fn()} onRetry={vi.fn()} />
+      </StrictMode>,
+    );
     await advance(5_100);
     const user = userEvent.setup({ delay: null });
     await user.click(screen.getByRole("radio", { name: "ml-platform-prod, ReadOnly" }));

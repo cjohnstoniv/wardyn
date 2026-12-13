@@ -61,8 +61,11 @@ function ReachRow({ check }: { check: SetupCheck }) {
 
 export function AwsSignInReach({ rows }: { rows: SetupCheck[] }) {
   // Check again re-probes these rows only; what it answers replaces what the page loaded with.
+  // A later page read replaces it in turn: rows that change drop the answer Check again got.
   const [fresh, setFresh] = React.useState<SetupCheck[] | null>(null);
   const [checking, setChecking] = React.useState(false);
+  const rowsKey = JSON.stringify(rows);
+  React.useEffect(() => setFresh(null), [rowsKey]);
   const shown = fresh ?? rows;
   const checkAgain = async () => {
     setChecking(true);

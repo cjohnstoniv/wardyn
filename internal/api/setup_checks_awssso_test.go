@@ -139,3 +139,32 @@ func TestAWSSignInReachRows_FieldsAndRecheck(t *testing.T) {
 		t.Fatalf("another row's JSON = %s carries the reach fields", b)
 	}
 }
+
+// A recheck answers with the result of the probe it started, not the memo
+// it replaces.
+func TestAWSSignInReachRows_RecheckAnswersTheNewProbe(t *testing.T) {
+	h := newHarness(t)
+	srv := h.srv
+	var fail atomic.Bool
+	fail.Store(true)
+	srv.awsReach.probe = func(context.Context, string) error {
+		if fail.Load() {
+			return errors.New("refused")
+		}
+		return nil
+	}
+	now := time.Now()
+	srv.cfg.Now = func() time.Time { return now }
+	site := credentialSite(ssoProvider())
+	srv.awsSignInReachRows(site, false)
+	srv.WaitBackground()
+	if rows := srv.awsSignInReachRows(site, false); rows[0].Status != "warn" {
+		t.Fatalf("oidc row after a failed probe = %+v, want warn", rows[0])
+	}
+	fail.Store(false)
+	now = now.Add(awsReachRecheckGap)
+	rows := srv.awsSignInReachRows(site, true)
+	if rows[0].Status != "ok" || rows[1].Status != "ok" {
+		t.Fatalf("rows on the recheck = %+v, want the new probe's ok", rows)
+	}
+}

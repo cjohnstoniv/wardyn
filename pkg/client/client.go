@@ -96,7 +96,9 @@
 //     for a person's own agent: a signed-in person, or an assistant token, which reaches nothing else
 //   - components (/api/v1/components):   ListComponents, PutComponent, DeleteComponent (the organisation's, admin),
 //     SetComponentOwningUnit (security tier) — and, on
-//     /api/v1/me/components, the caller's own: MyComponents, SaveMyComponent, UpdateMyComponent, DeleteMyComponent
+//     /api/v1/me/components, the caller's own: MyComponents, SaveMyComponent, UpdateMyComponent, DeleteMyComponent;
+//     and the caller's own AWS sign-in for an AWS CLI component (/api/v1/components/{id}/sign-in): StartComponentSignIn,
+//     ComponentSignIn, ChooseComponentSignIn
 //
 // NOT covered — drive these with the CLI or raw HTTP. This half is a CENSUS of
 // every registered route family the SDK does not wrap, not a list of

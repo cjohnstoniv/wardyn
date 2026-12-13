@@ -327,7 +327,9 @@ func unreachableStep(interval int, host string) awsSignInStep {
 
 // awsSignInCodeRe is the shape of an AWS error code a reply may carry: a
 // short plain token, so nothing of AWS's message rides along.
-var awsSignInCodeRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._:-]{0,63}$`)
+// An AWS exception name, the "status NNN" the client gives an unnamed refusal,
+// or the client's own "unusable response".
+var awsSignInCodeRe = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9]{0,63}|status [0-9]{3}|unusable response)$`)
 
 // awsSignInCode is err's AWS error code, or "" when it has none of that shape.
 func awsSignInCode(err error) string {

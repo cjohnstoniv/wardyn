@@ -25,8 +25,9 @@ const (
 
 // setupRecheckParam is the console's Re-check, spelled on the wire: any non-empty
 // value on GET /setup/status drops the host-proxy memo first, so the answer comes
-// from the host rather than from up to 30s ago. recheck=aws_signin also probes
-// the AWS sign-in hosts again (awsReachRecheck). Additive and ignorable — an older
+// from the host rather than from up to 30s ago. recheck=aws_signin instead
+// probes the AWS sign-in hosts again (awsReachRecheck) and leaves the host-proxy
+// memo alone. Additive and ignorable — an older
 // console omits it and gets exactly today's behaviour.
 const setupRecheckParam = "recheck"
 
@@ -403,8 +404,9 @@ func (s *Server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 	// made to appear no matter how many times they pressed the button. OPERATOR
 	// ONLY — the deployer funnel is the only surface that offers Re-check, and a
 	// member must not be able to make the daemon sweep the host on demand.
+	// recheck=aws_signin re-probes the AWS sign-in hosts only (awsReachRecheck).
 	hostProxy := s.hostProxy.cached()
-	if r.URL.Query().Get(setupRecheckParam) != "" && s.isOperator(ctx) {
+	if v := r.URL.Query().Get(setupRecheckParam); v != "" && v != awsReachRecheck && s.isOperator(ctx) {
 		hostProxy = s.hostProxy.recheck()
 	}
 	scmPosture := setup.DetectSCMPosture()

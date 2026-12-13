@@ -68,11 +68,17 @@ describe("AwsSignInReach", () => {
 
   it("Check again re-probes only the AWS rows and shows the new answer", async () => {
     get.mockResolvedValue({ checks: [row("aws_signin_reach:oidc:us-east-1", { latency_ms: 90 })] } as never);
-    render(<AwsSignInReach rows={ROWS} />);
+    const { rerender } = render(<AwsSignInReach rows={ROWS} />);
     await userEvent.click(screen.getByRole("button", { name: AWS_REACH.CHECK_AGAIN }));
     expect(get).toHaveBeenCalledWith({ recheck: "aws_signin" });
     expect(await screen.findByText(AWS_REACH.CONNECTED(false, 90))).toBeInTheDocument();
     expect(screen.getAllByRole("row")).toHaveLength(2);
+    // The same rows again keep the answer; a later page read with new rows replaces it.
+    rerender(<AwsSignInReach rows={[...ROWS]} />);
+    expect(screen.getByText(AWS_REACH.CONNECTED(false, 90))).toBeInTheDocument();
+    rerender(<AwsSignInReach rows={[row("aws_signin_reach:oidc:us-east-1", { latency_ms: 40 })]} />);
+    expect(await screen.findByText(AWS_REACH.CONNECTED(false, 40))).toBeInTheDocument();
+    expect(screen.queryByText(AWS_REACH.CONNECTED(false, 90))).not.toBeInTheDocument();
   });
 
   it("draws nothing without rows", () => {

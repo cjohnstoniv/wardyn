@@ -37,6 +37,10 @@ const DEFAULT_INTERVAL_S = 5;
 const MAX_INTERVAL_S = 60;
 // AWS unreachable on this many reads in a row ends the sign-in on the final 4d.
 const MAX_MISSES = 3;
+// A failed read declares the code expired only when the read before it failed too, and the server's
+// expires_at is this far behind the browser's clock.
+const EXPIRY_GRACE_MS = 30_000;
+const EXPIRY_FAILED_READS = 2;
 
 const isEnded = (s: AwsServerSignIn["state"]) => s !== "waiting" && s !== "choose";
 
@@ -532,6 +536,7 @@ export function AwsSignInServer({
   const expiresMs = view.expiresAt ? Date.parse(view.expiresAt) || 0 : 0;
   const expiresRef = React.useRef(expiresMs);
   expiresRef.current = expiresMs;
+  const failedReads = React.useRef(0);
   const stateRef = React.useRef(view.state);
   stateRef.current = view.state;
   if (view.state === "choose") sawChoose.current = true;
@@ -549,9 +554,16 @@ export function AwsSignInServer({
     const schedule = () => {
       timer = setTimeout(() => void tick(), Math.max(1, intervalS.current) * 1000);
     };
-    // A read that failed for a reason that is not AWS's: ask again, unless the code ran out meanwhile.
+    // A read that failed for a reason that is not AWS's: ask again, unless reads keep failing and the
+    // server's expires_at, with a grace for clock skew, has passed.
     const retry = () => {
-      if (stateRef.current === "waiting" && expiresRef.current > 0 && Date.now() > expiresRef.current) {
+      failedReads.current += 1;
+      if (
+        stateRef.current === "waiting" &&
+        failedReads.current >= EXPIRY_FAILED_READS &&
+        expiresRef.current > 0 &&
+        Date.now() > expiresRef.current + EXPIRY_GRACE_MS
+      ) {
         setView((prev) => (isEnded(prev.state) ? prev : { ...prev, state: "expired", reason: "device_code_expired" }));
         return;
       }
@@ -561,6 +573,7 @@ export function AwsSignInServer({
       try {
         const next = await modelProviderSignIn.pollSignIn(modelProvider, id);
         if (cancelled) return;
+        failedReads.current = 0;
         setMisses(0);
         intervalS.current = next.intervalSeconds > 0 ? next.intervalSeconds : baseIntervalS.current;
         baseIntervalS.current = intervalS.current;
@@ -609,14 +622,16 @@ export function AwsSignInServer({
   }, [modelProvider, id, polling, kick]);
 
   // A choice stores the session without a reply body: one read after it fetches what was stored.
+  // It counts as made only once it answered, so a StrictMode re-run of the effect still makes it.
   const fetchedAfterChoice = React.useRef(false);
   React.useEffect(() => {
     if (view.state !== "done" || !chosen || view.renewsUntil || fetchedAfterChoice.current) return;
-    fetchedAfterChoice.current = true;
     let cancelled = false;
     void modelProviderSignIn.pollSignIn(modelProvider, id).then(
       (next) => {
-        if (!cancelled && next.state === "done") setView((prev) => ({ ...prev, ...next, accounts: [] }));
+        if (cancelled) return;
+        fetchedAfterChoice.current = true;
+        if (next.state === "done") setView((prev) => ({ ...prev, ...next, accounts: [] }));
       },
       () => {},
     );
