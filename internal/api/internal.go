@@ -819,7 +819,7 @@ func (s *Server) approvalSubjectIs(ctx context.Context, ap types.ApprovalRequest
 	if ap.Kind == types.ApprovalEgressDomain { // only an MCP proxy's egress hold is labelled by its server; any other kind's scope is not ours
 		label = mcpSandboxKeyOf(ap)
 	}
-	stamped := approvalStamped(ap)
+	stamped := ap.PolicyGeneration >= 1 || ap.PolicyDigest != "" || ap.PolicyMCPServer != ""
 	switch {
 	case label != "":
 		return label == caller && (!stamped || ap.PolicyMCPServer == caller), nil
