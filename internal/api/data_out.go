@@ -76,9 +76,6 @@ func (s *Server) runDataOutRule(ctx context.Context, runID uuid.UUID) (rule type
 	}
 	if !found {
 		if keeps {
-			if err := s.refuseDispatchedWithoutRule(ctx, runID); err != nil {
-				return types.TransferAllowed, false, err
-			}
 			if gs, ok := s.cfg.Store.(store.RunPolicyGenerations); ok {
 				st, _, err := gs.RunPolicyState(ctx, runID)
 				if err != nil {
@@ -87,6 +84,9 @@ func (s *Server) runDataOutRule(ctx context.Context, runID uuid.UUID) (rule type
 				if gen := st.CurrentGeneration(); gen >= 2 {
 					return types.TransferAllowed, false, fmt.Errorf("%w (generation %d)", errDataOutGenerationUnread, gen)
 				}
+			}
+			if err := s.refuseDispatchedWithoutRule(ctx, runID); err != nil {
+				return types.TransferAllowed, false, err
 			}
 		}
 		return types.TransferAllowed, false, nil
