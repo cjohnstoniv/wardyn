@@ -6,6 +6,7 @@ package api
 import (
 	"fmt"
 	"maps"
+	"net/http"
 	"net/textproto"
 	"slices"
 	"strings"
@@ -38,6 +39,31 @@ func normalizeProviderHeaders(mp *types.ModelProvider) {
 	if len(mp.ExtraHeaders) == 0 {
 		mp.ExtraHeaders = nil
 	}
+}
+
+// refuseReceivedHeaderNames holds each custom endpoint's extra-header names, as the admin wrote them, to the
+// proxy's name rule for a header already stored, and answers 400 with errPrefix when one is refused. It runs
+// before normalizeModelProviders puts the names in canonical case, since the credential-word rule reads the
+// spelling (X-DbPassword is two words, X-Dbpassword is one). The stored reading is used so that no name a
+// save leaves as stored is refused for a rule it did not pass; the current rule runs on the canonical names
+// afterwards.
+func refuseReceivedHeaderNames(w http.ResponseWriter, p *types.ModelProviders, errPrefix string) bool {
+	if p == nil {
+		return false
+	}
+	for _, mp := range p.Providers {
+		if mp.Kind != types.ModelProviderCustomEndpoint {
+			continue
+		}
+		for _, h := range mp.ExtraHeaders {
+			if err := proxy.StoredExtraHeaderRefusal(strings.TrimSpace(h.Name)); err != nil {
+				err = fmt.Errorf(mp400HeaderName, strings.TrimSpace(mp.ID), err)
+				writeErrorReasonField(w, http.StatusBadRequest, reasonSiteConfigInvalid, errPrefix+err.Error(), "")
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // validateProviderHeaders holds a provider's extra headers to the proxy's name and value rules. No
