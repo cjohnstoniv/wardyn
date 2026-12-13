@@ -180,12 +180,28 @@ func TestRevive_FailsClosedOnGrantsStoreError(t *testing.T) {
 	if code != http.StatusServiceUnavailable {
 		t.Fatalf("revive with the grants store erroring = %d %s, want 503", code, body)
 	}
-	if len(f.rr.replaced) != 0 {
-		t.Error("a refused revive replaced the proxy")
+	f.assertReviveRefused(t, reasonReviveOwnerAuthorityUnreadable)
+}
+
+// membersUnreadableStore is poolReviveStore whose pool membership cannot be read.
+type membersUnreadableStore struct{ *poolReviveStore }
+
+func (membersUnreadableStore) ListRunnerPoolMembers(context.Context, uuid.UUID) ([]types.RunnerPoolMember, error) {
+	return nil, errors.New("members unreadable")
+}
+
+// TestRevive_AnUnreadableRunnerPoolMembershipIsAuditedOnce: a revive whose runner pool membership cannot be read
+// answers 503 owner_unverifiable and writes exactly one run.revive denied row naming that reason.
+func TestRevive_AnUnreadableRunnerPoolMembershipIsAuditedOnce(t *testing.T) {
+	const rid = "laptop-farm"
+	f, _ := newOwnerFixture(t)
+	f.reviveInPool(&store.RunnerPoolCatalogueRow{Pool: types.RunnerPool{Name: "Mine", Scope: types.RunnerPoolUser, Owner: f.run.CreatedBy}}, rid,
+		map[string]types.RemoteRunner{rid: {ID: rid, PeoplePools: types.PeoplePoolsEveryone}})
+	f.srv.cfg.Store = membersUnreadableStore{f.srv.cfg.Store.(*poolReviveStore)}
+	if code, body := f.reviveAs(t, false); code != http.StatusServiceUnavailable {
+		t.Fatalf("revive = %d %s, want 503", code, body)
 	}
-	if lostAt, _ := f.st.lost(); lostAt == nil {
-		t.Error("a refused revive cleared the lost mark")
-	}
+	f.assertReviveRefused(t, reasonOwnerUnverifiable)
 }
 
 // TestRevive_AnAdminCannotRuleOutTheOwnersGroups: an admin's revive knows the

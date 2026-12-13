@@ -675,11 +675,18 @@ func currentInternalHosts(stored []types.InternalHost, sc types.SiteConfig) []ty
 // strip comes after the refusals that do not read cfg's injections, so a
 // refused revive audits no drops, and before the credential re-check, which
 // must not refuse over a credential the strip removes. A refusal is audited as
-// run.revive denied; a check that cannot be answered refuses too.
+// run.revive denied; a check that cannot be answered refuses too, and is audited the same way.
 func (s *Server) reviveOwnerRecheck(ctx context.Context, run types.AgentRun, cfg *proxy.Config, actorType types.ActorType, actor string) *reviveError {
 	// A run on a runner is re-classified first, before any operator secret is resolved below; an own plan
 	// then meets the same owner rechecks as any run.
 	local := !remotePlacement(run.Placement)
+	// A check that cannot be answered refuses too, and is audited here, once, with the reason it answers: a policy
+	// refusal below writes its own row, so no refusal is written twice or not at all.
+	unanswered := func(rerr *reviveError) *reviveError {
+		s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.revive", run.ID.String(), "denied",
+			mustJSON(map[string]any{"subject": run.CreatedBy, "reason": rerr.reason})))
+		return rerr
+	}
 	if local {
 		err := s.refreshDeploymentConfig(ctx, run, cfg)
 		var denied *placement.Refusal
@@ -688,7 +695,7 @@ func (s *Server) reviveOwnerRecheck(ctx context.Context, run types.AgentRun, cfg
 			return reviveRefused(denied.Reason.Status(), string(denied.Reason), denied.Error())
 		}
 		if err != nil {
-			return reviveRefused(http.StatusServiceUnavailable, reasonReviveOwnerAuthorityUnreadable, loggedMsg(ctx, "re-check local placement authority", err))
+			return unanswered(reviveRefused(http.StatusServiceUnavailable, reasonReviveOwnerAuthorityUnreadable, loggedMsg(ctx, "re-check local placement authority", err)))
 		}
 	}
 	// First, so a provider edited after the run started reads as that, with the new-run step.
@@ -703,7 +710,7 @@ func (s *Server) reviveOwnerRecheck(ctx context.Context, run types.AgentRun, cfg
 		// An unreadable membership answers owner_unverifiable here as on a resume, not revive_owner_authority_unreadable.
 		var merr error
 		if ref, merr = s.runnerPoolMemberRefusal(ctx, run); merr != nil {
-			return reviveRefused(http.StatusServiceUnavailable, reasonOwnerUnverifiable, loggedMsg(ctx, "re-check the run's runner pool membership", merr))
+			return unanswered(reviveRefused(http.StatusServiceUnavailable, reasonOwnerUnverifiable, loggedMsg(ctx, "re-check the run's runner pool membership", merr)))
 		}
 	}
 	if err == nil && ref == nil {
@@ -711,7 +718,7 @@ func (s *Server) reviveOwnerRecheck(ctx context.Context, run types.AgentRun, cfg
 	}
 	if err == nil && ref == nil {
 		if rerr := s.stripRevivedModelInjections(ctx, run, cfg); rerr != nil {
-			return rerr
+			return unanswered(rerr)
 		}
 		s.pruneUnpairedInterception(cfg)
 		ref, err = s.modelCredentialRefusal(ctx, run, cfg)
@@ -720,7 +727,7 @@ func (s *Server) reviveOwnerRecheck(ctx context.Context, run types.AgentRun, cfg
 		err = s.refreshDeploymentConfig(ctx, run, cfg)
 	}
 	if err != nil {
-		return reviveRefused(http.StatusServiceUnavailable, reasonReviveOwnerAuthorityUnreadable, loggedMsg(ctx, "re-check the run owner's authority", err))
+		return unanswered(reviveRefused(http.StatusServiceUnavailable, reasonReviveOwnerAuthorityUnreadable, loggedMsg(ctx, "re-check the run owner's authority", err)))
 	}
 	if ref != nil {
 		s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.revive", run.ID.String(), "denied",
