@@ -106,7 +106,12 @@ func TestPatchOperationRules(t *testing.T) {
 			[]Op{{0, OpReplace, AttrEmail, "a@example.com"}}, ""},
 		{"work email selector case", `{"op":"replace","path":"Emails[TYPE eq \"Work\"].value","value":"a@example.com"}`,
 			[]Op{{0, OpReplace, AttrEmail, "a@example.com"}}, ""},
-		{"email filter on other type", `{"op":"replace","path":"emails[type eq \"home\"].value","value":"a@example.com"}`, nil, TypeInvalidPath},
+		{"email on other type is not acted on", `{"op":"replace","path":"emails[type eq \"other\"].value","value":"a@example.com"}`,
+			[]Op{{0, OpReplace, `emails[type eq "other"].value`, json.RawMessage(`"a@example.com"`)}}, ""},
+		{"email on home type is not acted on", `{"op":"replace","path":"emails[type eq \"home\"].value","value":"a@example.com"}`,
+			[]Op{{0, OpReplace, `emails[type eq "home"].value`, json.RawMessage(`"a@example.com"`)}}, ""},
+		{"bare email value filter is not acted on", `{"op":"replace","path":"emails[value eq \"old@example.com\"]","value":"a@example.com"}`,
+			[]Op{{0, OpReplace, `emails[value eq "old@example.com"]`, json.RawMessage(`"a@example.com"`)}}, ""},
 		{"email filter on current value", `{"op":"replace","path":"emails[value eq \"old@example.com\"].value","value":"a@example.com"}`, nil, TypeInvalidPath},
 		{"pathless email filter on current value", `{"op":"replace","value":{"emails[value eq \"old@example.com\"].value":"a@example.com"}}`, nil, TypeInvalidPath},
 		{"unknown op", `{"op":"move","path":"userName","value":"a"}`, nil, TypeInvalidSyntax},
@@ -143,6 +148,32 @@ func TestPatchOperationRules(t *testing.T) {
 				t.Fatalf("got %#v, %+v\nwant %#v", got, perr, c.want)
 			}
 		})
+	}
+}
+
+// TestPatchOtherEmailTypeRidesAlongsideActive: an address of another type is not acted on and does not stop
+// an active change in the same request.
+func TestPatchOtherEmailTypeRidesAlongsideActive(t *testing.T) {
+	ops, perr := ParsePatch(patchBody(`
+		{"op":"replace","path":"emails[type eq \"other\"].value","value":"a@example.com"},
+		{"op":"replace","path":"active","value":"False"}`))
+	if perr != nil {
+		t.Fatalf("refused: %+v", perr)
+	}
+	var active, email int
+	for _, o := range ops {
+		switch o.Attr {
+		case AttrActive:
+			if o.Value != false {
+				t.Fatalf("active value %v", o.Value)
+			}
+			active++
+		case AttrEmail:
+			email++
+		}
+	}
+	if active != 1 || email != 0 {
+		t.Fatalf("want one active op and no email op, got %#v", ops)
 	}
 }
 
