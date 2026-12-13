@@ -548,22 +548,25 @@ func (s *Server) listAPITokensFor(w http.ResponseWriter, r *http.Request, princi
 	})
 }
 
-// handleListAllAPITokens is GET /api/v1/tokens: every token in the deployment.
-// securityOps (routes.go) — admin OR security_admin. Token inventory is
+// handleListAllAPITokens is GET /api/v1/tokens: the deployment's tokens, paginated by ?limit=&offset= (see
+// parseListPage), newest first. securityOps (routes.go) — admin OR security_admin. Token inventory is
 // authority over the verdict, not reach into a run, which is the line that puts
 // a route on that tier; it names other humans, so it is not a member surface.
+//
+// The window is taken over the stored rows (with ?minted_for_others=true, over the rows that filter keeps),
+// then the owner-refusal check runs on that window only, so one request enriches at most limit rows. A page
+// whose owners are refused therefore holds fewer rows than limit. X-Wardyn-Truncated says another page
+// follows, and that page starts at offset+limit, whatever the count returned; walking every page lists each
+// qualifying token once.
 func (s *Server) handleListAllAPITokens(w http.ResponseWriter, r *http.Request) {
 	mintedForOthers := r.URL.Query().Get("minted_for_others") == "true"
 	withRevoked := r.URL.Query().Get("include_revoked") == "true"
-	now := s.cfg.Now()
-	var tokens []types.APIToken
-	var err error
-	lister, sqlFilter := s.cfg.Store.(store.APITokensMintedForOthersLister)
-	if mintedForOthers && sqlFilter {
-		tokens, err = lister.ListAPITokensMintedForOthers(r.Context(), withRevoked, now)
-	} else {
-		tokens, err = s.cfg.Store.ListAPITokens(r.Context())
+	page, ok := parseListPage(w, r, defaultListLimit)
+	if !ok {
+		return
 	}
+	now := s.cfg.Now()
+	tokens, truncated, err := s.tokenInventoryPage(r.Context(), page, mintedForOthers, withRevoked, now)
 	if err != nil {
 		writeServerError(w, r, "list api tokens", err)
 		return
@@ -574,12 +577,6 @@ func (s *Server) handleListAllAPITokens(w http.ResponseWriter, r *http.Request) 
 	// visible, as an expired one does. The route that created them is gone; they keep working until
 	// revoked or expired. Each admin-minted row carries its disposition (#1508).
 	if mintedForOthers {
-		if !sqlFilter {
-			tokens = slices.DeleteFunc(tokens, func(t types.APIToken) bool {
-				finished := t.RevokedAt != nil || (t.ExpiresAt != nil && !t.ExpiresAt.After(now))
-				return t.MintedBy == "" || t.MintedBy == t.Principal || (finished && !withRevoked)
-			})
-		}
 		// The still-work view drops a token authentication refuses for its owner; include_revoked lists every
 		// row, whoever owns it, and the row says so instead.
 		if err := s.markOwnerRefusals(r.Context(), tokens, now); err != nil {
@@ -597,7 +594,37 @@ func (s *Server) handleListAllAPITokens(w http.ResponseWriter, r *http.Request) 
 		writeServerError(w, r, "list api tokens", err)
 		return
 	}
+	if truncated {
+		w.Header().Set("X-Wardyn-Truncated", "true")
+	}
 	writeJSON(w, http.StatusOK, tokens)
+}
+
+// tokenInventoryPage reads one page of the inventory, from the store's own window when it has one
+// (store.APITokensPager) and by windowing the full read in Go when it has not.
+func (s *Server) tokenInventoryPage(ctx context.Context, page store.Page, mintedForOthers, withRevoked bool, now time.Time) ([]types.APIToken, bool, error) {
+	var pageFn func(store.Page) ([]types.APIToken, error)
+	if pg, ok := s.cfg.Store.(store.APITokensPager); ok {
+		pageFn = func(p store.Page) ([]types.APIToken, error) {
+			if mintedForOthers {
+				return pg.ListAPITokensMintedForOthersPage(ctx, withRevoked, now, p)
+			}
+			return pg.ListAPITokensPage(ctx, p)
+		}
+	}
+	return pagedItems(page, pageFn, func() ([]types.APIToken, error) {
+		if lister, ok := s.cfg.Store.(store.APITokensMintedForOthersLister); mintedForOthers && ok {
+			return lister.ListAPITokensMintedForOthers(ctx, withRevoked, now)
+		}
+		tokens, err := s.cfg.Store.ListAPITokens(ctx)
+		if err != nil || !mintedForOthers {
+			return tokens, err
+		}
+		return slices.DeleteFunc(tokens, func(t types.APIToken) bool {
+			finished := t.RevokedAt != nil || (t.ExpiresAt != nil && !t.ExpiresAt.After(now))
+			return t.MintedBy == "" || t.MintedBy == t.Principal || (finished && !withRevoked)
+		}), nil
+	})
 }
 
 // markOwnerRefusals sets OwnerRefused on each live token (neither revoked nor expired) that apiTokenAuth
@@ -747,7 +774,7 @@ func (s *Server) roleSnapshotDrops(stamped, derived string) bool {
 // token is re-derived from its OWN claims against the pre- and post-edit rows); the stamp must still carry what was lost
 // (member => member drops nothing). An unanswerable (nil or PARTIAL) group snapshot fails closed: elevated stamps are
 // revoked, member stamps are not. A TYPE CHANGE revokes too: a token stamped with the OLD type is revoked if it names the
-// value or its snapshot is unanswerable; a chart-made type change has no before/after edit and reaches a token at its
+// value or its snapshot is unanswerable, and only those tokens are revoked; a token past its expiry selects nothing; a chart-made type change has no before/after edit and reaches a token at its
 // holder's next sign-in (THREAT-MODEL #38). A store failure is logged at WARN and returned beside the count, never a quiet
 // zero (#622).
 func (s *Server) revokeDemotedRoleSnapshots(r *http.Request, value string, before, after []oidc.RoleMapping, userTypes []types.UserType) (int, error) {
@@ -771,23 +798,39 @@ func (s *Server) revokeDemotedRoleSnapshots(r *http.Request, value string, befor
 			"value", value, "error", err)
 		return 0, err
 	}
+	// One decision time for the whole selection: a token that has lapsed by it is no credential, so it neither
+	// selects its principal nor is named for revocation.
+	at := time.Now().UTC()
 	var principals []string
+	sweeps := map[string]*roleSnapshotSweep{}
 	for _, t := range toks {
-		if t.RevokedAt != nil {
+		if t.RevokedAt != nil || (t.ExpiresAt != nil && !t.ExpiresAt.After(at)) {
 			continue
 		}
-		if !(demoted && s.tokenLosesTier(t, before, after, userTypes)) &&
-			!(retyped && t.UserType == was.UserType && (!apiTokenSnapshotAnswerable(t) || apiTokenNamesValue(t, value))) {
+		losesTier := demoted && s.tokenLosesTier(t, before, after, userTypes)
+		retypedHere := retyped && t.UserType == was.UserType && (!apiTokenSnapshotAnswerable(t) || apiTokenNamesValue(t, value))
+		if !losesTier && !retypedHere {
 			continue
 		}
-		if !slices.Contains(principals, t.Principal) {
+		sw := sweeps[t.Principal]
+		if sw == nil {
+			sw = &roleSnapshotSweep{ids: map[uuid.UUID]bool{}}
+			sweeps[t.Principal] = sw
 			principals = append(principals, t.Principal)
 		}
+		// A lost tier retires every token of the principal, as a demotion always has; a type change retires
+		// only the tokens that carry the old type.
+		sw.all = sw.all || losesTier
+		sw.ids[t.ID] = true
 	}
 	revoked := 0
 	var failed error
 	for _, p := range principals {
-		n, rerr := s.revokeAPITokensFor(actorCtx, p)
+		var match func(types.APIToken) bool
+		if sw := sweeps[p]; !sw.all {
+			match = func(t types.APIToken) bool { return sw.ids[t.ID] }
+		}
+		n, rerr := s.revokeAPITokensMatching(actorCtx, p, match)
 		revoked += n
 		if rerr != nil {
 			slog.WarnContext(ctx, "api: could not revoke every api token of a demoted or re-typed principal",
@@ -801,6 +844,13 @@ func (s *Server) revokeDemotedRoleSnapshots(r *http.Request, value string, befor
 			"tokens_revoked", revoked, "principals", len(principals))
 	}
 	return revoked, failed
+}
+
+// roleSnapshotSweep is what a role edit revokes for one principal: every token they hold when a tier was lost,
+// otherwise only the tokens named in ids.
+type roleSnapshotSweep struct {
+	all bool
+	ids map[uuid.UUID]bool
 }
 
 // tokenLosesTier reports whether the edit from before to after takes a tier

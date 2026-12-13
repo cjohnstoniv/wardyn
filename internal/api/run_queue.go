@@ -445,7 +445,7 @@ func (q queuedCreate) waitReason() runnerpool.WaitReason {
 // no limit: this is the answer's wording when the run's own read gave none, and the promotion decides.
 func (q queuedCreate) runnerLimitSentence(s *Server, ctx context.Context) string {
 	pool := q.f.place.pool.Name
-	fits, err := s.runnerFits(ctx)
+	fits, err := s.runnerFitsFor(ctx, q.f.place.eligible)
 	if err != nil {
 		slog.WarnContext(ctx, "wardynd: read runner limits for the wait sentence", slog.Any("err", err))
 		return runnerpool.WaitRunnersAtCapacityMsg(pool)

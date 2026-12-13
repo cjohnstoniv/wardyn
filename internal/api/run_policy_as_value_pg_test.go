@@ -121,3 +121,22 @@ func TestRunPolicy_SecretsAsValueTruncatedAt50_PG(t *testing.T) {
 		})
 	}
 }
+
+// The newest row of each secret decides, whatever else the run placed since: a failure older than the newest 200
+// resolve rows is still listed, and a later success of the same secret clears it.
+func TestRunPolicy_SecretsAsValueOutlastsLaterRows_PG(t *testing.T) {
+	srv, run := asValuePGRun(t, types.RunPolicySpec{AllowedDomains: []string{placeholderHost}})
+	record := func(name, cause string) {
+		srv.recordPlaceholder(t.Context(), run, types.GrantEnvSecret, name, placeholderHost, cause, false)
+	}
+	record("old-failure", placeholderCauseNotAllowed)
+	record("cleared", placeholderCauseNotAllowed)
+	record("cleared", "")
+	for i := 0; i < 200; i++ {
+		record(fmt.Sprintf("placed-%03d", i), "")
+	}
+	resp := getAsValueView(t, srv, run.ID)
+	if len(resp.SecretsAsValue) != 1 || resp.SecretsAsValue[0].SecretName != "old-failure" || resp.SecretsAsValueTruncated {
+		t.Errorf("secrets_as_value = %+v (truncated %v), want only old-failure", resp.SecretsAsValue, resp.SecretsAsValueTruncated)
+	}
+}

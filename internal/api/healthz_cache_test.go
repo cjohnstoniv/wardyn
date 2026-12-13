@@ -140,8 +140,12 @@ func TestHealthz_ProbeReadIsSingleFlight(t *testing.T) {
 }
 
 // A read slower than the TTL still serves the requests that waited for it: the entry's start is older than the TTL
-// by the time they see it, and without this every queued request would read in turn.
+// by the time they see it, and without this every queued request would read in turn. The read also ends past the
+// /healthz budget while its request is alive, and is kept all the same.
 func TestHealthz_AReadSlowerThanTheTTLServesItsWaiters(t *testing.T) {
+	prevBudget := healthzReadBudget
+	healthzReadBudget = 50 * time.Millisecond
+	t.Cleanup(func() { healthzReadBudget = prevBudget })
 	srv, rn, clock := healthzCacheServer(t, 2*time.Second)
 	block := make(chan struct{})
 	rn.setBlock(block)

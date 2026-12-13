@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -150,10 +151,34 @@ func tokenState(t types.APIToken, now time.Time) string {
 // it is always returned as an *sdk.APIError rather than treated as
 // inconclusive.
 func listAllAPITokens(ctx context.Context, c *sdk.Client) ([]types.APIToken, error) {
-	target := strings.TrimRight(c.BaseURL, "/") + "/api/v1/tokens"
+	var all []types.APIToken
+	seen := map[uuid.UUID]bool{}
+	// The window is over stored rows, so a page can be short: the next one starts a whole page on. The pages
+	// are not a snapshot, so a token that moved between reads is listed once.
+	for offset := 0; ; offset += tokenPageLimit {
+		page, more, err := listAPITokensPage(ctx, c, offset)
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range page {
+			if !seen[t.ID] {
+				seen[t.ID] = true
+				all = append(all, t)
+			}
+		}
+		if !more {
+			return all, nil
+		}
+	}
+}
+
+// listAPITokensPage reads one page of GET /api/v1/tokens, starting at offset, and reports whether the
+// server marked it truncated (a further page exists).
+func listAPITokensPage(ctx context.Context, c *sdk.Client, offset int) ([]types.APIToken, bool, error) {
+	target := fmt.Sprintf("%s/api/v1/tokens?limit=%d&offset=%d", strings.TrimRight(c.BaseURL, "/"), tokenPageLimit, offset)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
@@ -161,7 +186,7 @@ func listAllAPITokens(ctx context.Context, c *sdk.Client) ([]types.APIToken, err
 	req.Header.Set("Accept", "application/json")
 	resp, err := rawHTTPClient(c).Do(req)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
@@ -171,11 +196,14 @@ func listAllAPITokens(ctx context.Context, c *sdk.Client) ([]types.APIToken, err
 		// a hostile or oversized one must not be read in full.
 		const maxSessionsErrBody = 2048
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxSessionsErrBody))
-		return nil, sdk.NewAPIError(resp.StatusCode, body)
+		return nil, false, sdk.NewAPIError(resp.StatusCode, body)
 	}
 	var toks []types.APIToken
 	if err := json.NewDecoder(resp.Body).Decode(&toks); err != nil {
-		return nil, fmt.Errorf("decode /api/v1/tokens response: %w", err)
+		return nil, false, fmt.Errorf("decode /api/v1/tokens response: %w", err)
 	}
-	return toks, nil
+	return toks, resp.Header.Get("X-Wardyn-Truncated") == "true", nil
 }
+
+// tokenPageLimit is the page size the token inventory reads ask for; the server's own cap is the same.
+const tokenPageLimit = 1000
