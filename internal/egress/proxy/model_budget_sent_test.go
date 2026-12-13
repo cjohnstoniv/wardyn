@@ -270,8 +270,21 @@ func serveFramesThenReset(tc *tls.Conn) {
 
 // A request written as HTTP/1 to a peer that speaks only HTTP/2 was not run, so its refusal is not charged. Only
 // the HTTP/2 resend's own write counts: one written in full and then reset ends the budget. A POST whose first
-// outcome is unknown is not resent, so there is no resend to charge.
+// outcome is unknown is not resent unless it carries an Idempotency-Key, so only that one has a resend to charge.
 func TestModelBudgetH2MismatchCharge(t *testing.T) {
+	t.Run("an HTTP/1 POST with an idempotency key to a peer that speaks only HTTP/2, resent and reset", func(t *testing.T) {
+		peer := startTLSPeer(t, noALPNConfig(t), serveFramesThenReset)
+		g := newBudgetRigWith(t, &ModelBudgetConfig{MaxTokens: 1000}, answer(budgetAnthropic), func(o *Options) {
+			o.Dial = redirectDial(peer)
+			o.Scanner = scanEngine(t, "alert", scanTestSecret) // a scanned body is sent from a buffer, so the resend can rebuild it
+		})
+		r := httptest.NewRequest(http.MethodPost, "https://"+anthropicHost+"/v1/messages", strings.NewReader(budgetMsgBody))
+		r.Header.Set("Idempotency-Key", "k1")
+		g.p.serveMITMRequest(httptest.NewRecorder(), r, anthropicHost, 443)
+		if done, cause := g.p.budget.exhausted(); !done || cause != budgetUncountedEarlierCause {
+			t.Fatalf("exhausted = %v (%q), want an ended budget: the resend was written in full", done, cause)
+		}
+	})
 	t.Run("an HTTP/1 POST to a peer that speaks only HTTP/2, not resent", func(t *testing.T) {
 		peer := startTLSPeer(t, noALPNConfig(t), serveFramesThenReset)
 		g := newBudgetRigWith(t, &ModelBudgetConfig{MaxTokens: 1000}, answer(budgetAnthropic), func(o *Options) {

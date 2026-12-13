@@ -504,12 +504,13 @@ func (b *shieldedBody) closeNow() {
 
 // resendable returns the request to send over HTTP/2, or false when this one
 // can't be sent again. A peer detected from its answer (isH2Preface) was
-// already written to and its answer says nothing of what the first send did,
-// so only a request that is safe to repeat (replaySafe) goes again. A body
-// net/http can rebuild is rebuilt; failing that, a sniffed peer's unread body
-// goes out as-is.
+// written to as HTTP/1 and speaks only HTTP/2, so it did not run the request
+// (forgetSent counts the write as not sent); even so the answer proves no
+// outcome, so only a request net/http may repeat after a write
+// (resentAfterWrite) goes again. A body net/http can rebuild is rebuilt;
+// failing that, a sniffed peer's unread body goes out as-is.
 func resendable(req *http.Request, shield *shieldedBody, sniffed bool) (*http.Request, bool) {
-	if !sniffed && !replaySafe(req) {
+	if !sniffed && !resentAfterWrite(req) {
 		return nil, false
 	}
 	out := req.Clone(req.Context())
@@ -530,18 +531,6 @@ func resendable(req *http.Request, shield *shieldedBody, sniffed bool) (*http.Re
 		return nil, false
 	}
 	return out, true
-}
-
-// replaySafe is net/http's own rule for repeating a request that may have been written: a method with no effect to
-// repeat, or the client's Idempotency-Key header.
-func replaySafe(req *http.Request) bool {
-	switch req.Method {
-	case "", http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
-		return true
-	}
-	_, key := req.Header["Idempotency-Key"]
-	_, xkey := req.Header["X-Idempotency-Key"]
-	return key || xkey
 }
 
 // alpnCapture attaches an httptrace.ClientTrace to ctx that records ONE

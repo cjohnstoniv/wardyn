@@ -118,7 +118,7 @@ func parseUpstreamProxy(raw string) (*upstreamProxy, error) {
 
 // maskValues returns the secret byte-strings that must be masked from any
 // decision-log / stdout output: the base64 credential as it appears on the
-// wire, the decoded user:pass, and the password half alone. Empty when no
+// wire, the decoded user:pass, and the password half alone (the username alone when there is no password). Empty when no
 // credential is configured.
 func (u *upstreamProxy) maskValues() [][]byte {
 	if u == nil || u.authHeader == "" {
@@ -130,6 +130,8 @@ func (u *upstreamProxy) maskValues() [][]byte {
 		vals = append(vals, dec)
 		if i := bytes.IndexByte(dec, ':'); i >= 0 && i+1 < len(dec) {
 			vals = append(vals, dec[i+1:]) // the password half, the most sensitive part
+		} else if i > 0 {
+			vals = append(vals, dec[:i]) // a username-only credential: the username is the secret
 		}
 	}
 	return vals

@@ -219,6 +219,13 @@ func TestParseUpstreamProxyUsernameOnlyKeepsTheSeparator(t *testing.T) {
 	if want := "Basic " + base64.StdEncoding.EncodeToString([]byte("tok:")); up.authHeader != want {
 		t.Fatalf("authHeader = %q, want %q", up.authHeader, want)
 	}
+	var masksUsername bool
+	for _, v := range up.maskValues() {
+		masksUsername = masksUsername || string(v) == "tok"
+	}
+	if !masksUsername {
+		t.Fatal("maskValues does not hold the username of a username-only credential")
+	}
 }
 
 // connectHead is a parent proxy's CONNECT answer of about n bytes: a 200 and filler header lines.
@@ -342,13 +349,13 @@ func TestUpstreamCONNECTSetupBudget(t *testing.T) {
 		wantErr(t, ch, 2*time.Second)
 	})
 	t.Run("a tunnel outlives the setup budget", func(t *testing.T) {
-		p, parent := setup(t, 100*time.Millisecond)
+		p, parent := setup(t, time.Second)
 		go func() {
 			if _, err := http.ReadRequest(bufio.NewReader(parent)); err != nil {
 				return
 			}
 			_, _ = parent.Write([]byte("HTTP/1.1 200 OK\r\n\r\n"))
-			time.Sleep(300 * time.Millisecond)
+			time.Sleep(1200 * time.Millisecond) // past the setup budget
 			_, _ = parent.Write([]byte("pong"))
 		}()
 		conn, err := p.dialThroughUpstream(context.Background(), "tls.test", 443)
