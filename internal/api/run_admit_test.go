@@ -222,6 +222,43 @@ func TestRunExecCutsAStartWhoseLockIsLostWhileItRuns(t *testing.T) {
 	}
 }
 
+// TestStartAdmitted_AReplyPastTheAbsoluteCutoffIsClosedAndRefused: a start whose runner answers with a session after
+// the start cutoff on its context is closed and refused as too slow, even when its budget timer has not run (held
+// here, as a delayed callback is); one that answers before the cutoff is handed on with its session open.
+// Catches: lateness judged only by the timer's callback, so a late session outlives the caller's deadline.
+func TestStartAdmitted_AReplyPastTheAbsoluteCutoffIsClosedAndRefused(t *testing.T) {
+	old := startAfterFunc
+	startAfterFunc = func(time.Duration, func()) *time.Timer { return time.AfterFunc(time.Hour, func() {}) }
+	t.Cleanup(func() { startAfterFunc = old })
+	for _, tc := range []struct {
+		name   string
+		cutoff time.Duration
+		wait   time.Duration
+		late   bool
+	}{{"answer after the cutoff", 30 * time.Millisecond, 120 * time.Millisecond, true}, {"answer before the cutoff", time.Hour, 0, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newExecHarness(t, nil)
+			var closed atomic.Bool
+			e.srv.cfg.Runner = ctxExecRunner{Runner: e.srv.cfg.Runner, exec: func(context.Context) (*runner.ExecSession, error) {
+				time.Sleep(tc.wait)
+				return &runner.ExecSession{Close: func() error { closed.Store(true); return nil }}, nil
+			}}
+			h, err := e.srv.lockStart(context.Background(), e.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := runner.WithStartCutoff(context.Background(), time.Now().Add(tc.cutoff))
+			sess, err := e.srv.execAdmitted(ctx, h, "sbx-1", runner.ExecSpec{Argv: []string{"id"}})
+			if tc.late && (!errors.Is(err, errStartTooSlow) || sess != nil || !closed.Load()) {
+				t.Fatalf("late answer: session %v, err %v, closed %v; want it closed and refused as too slow", sess, err, closed.Load())
+			}
+			if !tc.late && (err != nil || sess == nil || closed.Load()) {
+				t.Fatalf("on-time answer: session %v, err %v, closed %v; want it handed on open", sess, err, closed.Load())
+			}
+		})
+	}
+}
+
 // TestStartFence_AnEndBehindAStartLandsAfterTheStartIsHandedOn: a write that ends the run, arriving while a start
 // holds the fence, with 5 s left on its context, behind a runner call of 3 s (inside the start's budget), is
 // written only once the runner has returned the session, and the start is handed on.
