@@ -57,6 +57,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Security
 
 - Wardyn's binaries, in its downloads and its container images, now build with Go 1.27.5 and `golang.org/x/net` v0.64.0, which carry the fix for the HTTP/2 advisory GO-2026-7052. Go 1.27.4 and `x/net` v0.63.0 are affected.
+- **The egress proxy is stricter about held host calls, audit reservations and its in-cluster deny set.** A proxy config with an extra container route on a host that a `hold` or `approve_each` host rule names is refused at load. A must-record reservation counts only a 2xx from the reserve route itself and never follows a redirect. Only `GET`, `HEAD` and `OPTIONS`, spelled exactly so, skip a reservation, and a reservation names the method as sent. A hard-deny CIDR written in IPv4-mapped form now denies the IPv4 addresses it names. A credential hold's approval poll reads a bounded answer and ends only on three 404s in a row. A request whose own hold time runs out no longer takes the hold's one timeout row. An exact request body that cannot be read is recorded with a fixed cause.
 
 ### Changed
 
