@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // sealDirect seals token as jti for the fixture's run, expiring at expiresAt, without a mint.
@@ -129,7 +131,7 @@ func TestPG_GitHubRevokeWorker_RevokesSealedTokenAtTarget(t *testing.T) {
 	g := newGHServer(t, func(string, int) int { return http.StatusNoContent })
 	const token = "ghs_worker_target_token"
 	f.sealDirect(t, "jti-a", token, time.Now().Add(time.Hour))
-	if err := f.seal.queue(t.Context(), f.runID, nil); err != nil {
+	if _, err := f.seal.queue(t.Context(), f.runID, nil); err != nil {
 		t.Fatal(err)
 	}
 	f.workerBroker(t, g).githubRevokePass(t.Context())
@@ -160,7 +162,7 @@ func TestPG_GitHubRevokeWorker_RetriesAFailedDeleteWithBackoff(t *testing.T) {
 		return http.StatusNoContent
 	})
 	f.sealDirect(t, "jti-r", "ghs_retry", time.Now().Add(time.Hour))
-	if err := f.seal.queue(t.Context(), f.runID, nil); err != nil {
+	if _, err := f.seal.queue(t.Context(), f.runID, nil); err != nil {
 		t.Fatal(err)
 	}
 	b := f.workerBroker(t, g)
@@ -204,7 +206,7 @@ func TestPG_GitHubRevokeWorker_AbandonsAtExpiry(t *testing.T) {
 	f := newSealFixture(t, true)
 	g := newGHServer(t, func(string, int) int { return http.StatusBadGateway })
 	f.sealDirect(t, "jti-x", "ghs_abandon", time.Now().Add(20*time.Second))
-	if err := f.seal.queue(t.Context(), f.runID, nil); err != nil {
+	if _, err := f.seal.queue(t.Context(), f.runID, nil); err != nil {
 		t.Fatal(err)
 	}
 	f.workerBroker(t, g).githubRevokePass(t.Context())
@@ -239,7 +241,7 @@ func TestPG_GitHubRevoke_ExpiredRowIsNeverCalled(t *testing.T) {
 	}
 
 	f.sealDirect(t, "jti-late", "ghs_expires_in_queue", time.Now().Add(time.Hour))
-	if err := f.seal.queue(t.Context(), f.runID, []string{"jti-late"}); err != nil {
+	if _, err := f.seal.queue(t.Context(), f.runID, []string{"jti-late"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.pool.Exec(t.Context(), `UPDATE run_github_token_seals SET expires_at = now() - interval '1 second' WHERE run_id = $1 AND jti = 'jti-late'`, f.runID); err != nil {
@@ -266,7 +268,7 @@ func TestPG_GitHubRevokeWorker_PassBoundAndCancel(t *testing.T) {
 	for range githubRevokePage {
 		f.sealDirect(t, "jti-h"+uuid.NewString(), "ghs_hang_"+uuid.NewString(), time.Now().Add(time.Hour))
 	}
-	if err := f.seal.queue(t.Context(), f.runID, nil); err != nil {
+	if _, err := f.seal.queue(t.Context(), f.runID, nil); err != nil {
 		t.Fatal(err)
 	}
 	b := f.workerBroker(t, g)
@@ -322,7 +324,7 @@ func TestPG_GitHubRevokeWorker_ClassifiesAnswers(t *testing.T) {
 	})
 	f.sealDirect(t, "jti-401", "ghs_dead_401", time.Now().Add(time.Hour))
 	f.sealDirect(t, "jti-404", "ghs_wrong_base_404", time.Now().Add(time.Hour))
-	if err := f.seal.queue(t.Context(), f.runID, nil); err != nil {
+	if _, err := f.seal.queue(t.Context(), f.runID, nil); err != nil {
 		t.Fatal(err)
 	}
 	f.workerBroker(t, g).githubRevokePass(t.Context())
@@ -348,7 +350,7 @@ func TestPG_GitHubRevokeWorker_ClassifiesAnswers(t *testing.T) {
 func TestPG_GitHubRevokeWorker_NilMinterCallsNothing(t *testing.T) {
 	f := newSealFixture(t, true)
 	f.sealDirect(t, "jti-n", "ghs_no_app", time.Now().Add(time.Hour))
-	if err := f.seal.queue(t.Context(), f.runID, nil); err != nil {
+	if _, err := f.seal.queue(t.Context(), f.runID, nil); err != nil {
 		t.Fatal(err)
 	}
 	b := New(NewPgxStore(f.pool), nil, poolAudit{f.pool}, nil, nil).WithTokenSeal(f.seal)
@@ -374,7 +376,7 @@ func TestPG_GitHubRevokeWorker_TwoWorkersOneCall(t *testing.T) {
 		want[tok] = true
 		f.sealDirect(t, "jti-"+uuid.NewString(), tok, time.Now().Add(time.Hour))
 	}
-	if err := f.seal.queue(t.Context(), f.runID, nil); err != nil {
+	if _, err := f.seal.queue(t.Context(), f.runID, nil); err != nil {
 		t.Fatal(err)
 	}
 	b1 := f.workerBroker(t, g)
@@ -393,5 +395,84 @@ func TestPG_GitHubRevokeWorker_TwoWorkersOneCall(t *testing.T) {
 		if seen[tok] != 1 {
 			t.Fatalf("token presented %d times, want exactly once (calls %d)", seen[tok], len(g.calls()))
 		}
+	}
+}
+
+// expireOnRecord is an audit sink that, before its first credential.revoke row, moves every seal row of the run past
+// its expiry: a token that runs out while its revocation is under way.
+type expireOnRecord struct {
+	poolAudit
+	f    *sealFixture
+	t    *testing.T
+	done bool
+}
+
+func (a *expireOnRecord) Record(ctx context.Context, ev types.AuditEvent) error {
+	if ev.Action == "credential.revoke" && !a.done {
+		a.done = true
+		if _, err := a.f.pool.Exec(ctx, `UPDATE run_github_token_seals SET expires_at = now() - interval '1 second' WHERE run_id = $1`, a.f.runID); err != nil {
+			a.t.Error(err)
+		}
+	}
+	return a.poolAudit.Record(ctx, ev)
+}
+
+// queue answers each row's disposition from its own transaction: queued while held and unexpired, expired when the
+// database's clock says so, and the stored outcome of a row already ended.
+func TestPG_TokenSeal_QueueAnswersStoredDisposition(t *testing.T) {
+	f := newSealFixture(t, true)
+	f.sealDirect(t, "jti-live", "ghs_q_live", time.Now().Add(time.Hour))
+	f.sealDirect(t, "jti-old", "ghs_q_old", time.Now().Add(time.Hour))
+	f.sealDirect(t, "jti-done", "ghs_q_done", time.Now().Add(time.Hour))
+	if _, err := f.pool.Exec(t.Context(), `UPDATE run_github_token_seals SET expires_at = now() - interval '1 second' WHERE run_id = $1 AND jti = 'jti-old'`, f.runID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.seal.end(t.Context(), f.runID, "jti-done", sealHandedBack); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.seal.queue(t.Context(), f.runID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"jti-live": targetRevokeQueued, "jti-old": sealExpired, "jti-done": sealHandedBack}
+	if len(got) != len(want) {
+		t.Fatalf("queue = %v, want %v", got, want)
+	}
+	for jti, w := range want {
+		if got[jti] != w {
+			t.Fatalf("queue[%s] = %q, want %q (all: %v)", jti, got[jti], w, got)
+		}
+	}
+	if r := f.row(t, "jti-old"); r.outcome != sealExpired || r.due {
+		t.Fatalf("jti-old row = %+v, want ended expired", r)
+	}
+	if r := f.row(t, "jti-live"); r.outcome != "" || !r.due {
+		t.Fatalf("jti-live row = %+v, want held and due", r)
+	}
+}
+
+// A token that crosses its expiry while RevokeRun runs gets the target_revoke its committed seal row holds: queued
+// with the row due, not a label read before the queue.
+func TestPG_RevokeRun_AuditAgreesWithCommittedQueueState(t *testing.T) {
+	f := newSealFixture(t, true)
+	got, err := f.b.MintForGrant(t.Context(), callerFor(f.runID), f.grantID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := New(NewPgxStore(f.pool), nil, &expireOnRecord{poolAudit: poolAudit{f.pool}, f: f, t: t}, nil, f.gh).WithTokenSeal(f.seal)
+	if err := b.RevokeRun(t.Context(), f.runID); err != nil {
+		t.Fatal(err)
+	}
+	r := f.row(t, got.JTI)
+	state := r.outcome
+	if state == "" && r.due {
+		state = targetRevokeQueued
+	}
+	rows := auditRows(t, f.pool, f.runID, "credential.revoke")
+	if len(rows) != 1 || rows[0]["target_revoke"] != state {
+		t.Fatalf("credential.revoke rows = %v, want target_revoke %q as the committed seal row (%+v)", rows, state, r)
+	}
+	if state != targetRevokeQueued {
+		t.Fatalf("committed state = %q, want queued", state)
 	}
 }
