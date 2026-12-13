@@ -492,6 +492,20 @@ func TestImageRequestStaleWhenRuleRemoved(t *testing.T) {
 	}
 }
 
+// TestImageRequestStaleWhenHomeMoved: a request whose requester's home moved to a unit with no image rule
+// is stale on approval and writes no grant. An unmoved requester still gets the exact grant, as
+// TestImageRequestApproveCreatesExactGrant has it.
+func TestImageRequestStaleWhenHomeMoved(t *testing.T) {
+	e := newImgEnv(t)
+	moved := e.ask(e.req, imgRef, "")
+	treeMember(t, e.govEnv, e.b, types.CapabilitySubjectUser, imgReqSub, 1, true)
+	treeMember(t, e.govEnv, e.a1, types.CapabilitySubjectUser, imgReqSub, 1, false)
+	_ = e.call(e.adminA, http.MethodPost, requestPath(moved.Pending.ID, "approve"), "")
+	if s := e.changeState(moved.Pending.ID); s != types.GovernanceChangeStale || e.grantOf(imgReqSub, imgRef) != nil {
+		t.Errorf("a request whose requester's home moved = %s, grant %+v; want stale and no grant", s, e.grantOf(imgReqSub, imgRef))
+	}
+}
+
 func TestImageRequestPendingTwiceIs409(t *testing.T) {
 	e := newImgEnv(t)
 	e.ask(e.req, imgRef, "")
