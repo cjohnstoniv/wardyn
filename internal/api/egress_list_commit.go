@@ -546,6 +546,9 @@ func (s *Server) commitListPlan(ctx context.Context, q store.Querier, p *listPla
 	if err := checkListFence(st, p.fence); err != nil {
 		return err
 	}
+	if err := checkListCredExpiry(st, p, s.cfg.Now()); err != nil {
+		return err
+	}
 	if st.hash() != p.state {
 		return errListMoved
 	}
@@ -587,6 +590,20 @@ func checkListFence(st listState, f *listFence) error {
 		return &listFenceError{class: class}
 	case class != "" || fp != f.fp:
 		return &listFenceError{class: egresslist.ClassCredentialDestinationChanged}
+	}
+	return nil
+}
+
+// checkListCredExpiry refuses a plan that activates a version whose expiry has passed since the plan read it. Time
+// moves no row the state hash covers, so the activation is checked against the clock under the commit's locks.
+func checkListCredExpiry(st listState, p *listPlan, now time.Time) error {
+	for _, step := range p.credSteps {
+		if step.to != types.ListCredentialActive {
+			continue
+		}
+		if c, ok := findListCred(st.creds, step.id); ok && !now.Before(c.ExpiresOn) {
+			return &listFenceError{class: egresslist.ClassCredentialExpired}
+		}
 	}
 	return nil
 }
