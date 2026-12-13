@@ -49,7 +49,8 @@ describe("credentials.listAdminMintedTokens", () => {
   // The route windows stored rows, then drops the ones whose owner is refused: a truncated page can be short or empty,
   // and the next page starts a whole limit on, not at the count of rows received.
   it("reads every page, each starting a whole limit on, however short a truncated page is", async () => {
-    const row = (id: string) => ({ id, principal: "p", name: "ci", minted_by: "a", created_at: aheadByHours(-300) });
+    const created_at = aheadByHours(-300);
+    const row = (id: string) => ({ id, principal: "p", name: "ci", minted_by: "a", created_at });
     const reply = (rows: unknown[], truncated: boolean) =>
       new Response(JSON.stringify(rows), { status: 200, headers: { "Content-Type": "application/json", ...(truncated ? { "X-Wardyn-Truncated": "true" } : {}) } });
     const spy = vi
