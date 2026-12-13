@@ -432,13 +432,11 @@ resolves your drive the same way, in a dry run too:
 - **Signing in to AWS yourself.**
   - For a Bedrock SSO provider the AWS session a run authenticates with is YOURS, and you sign in for it.
   - The "Sign in to AWS" action beside your model-access chip shows AWS's verification link and code
-    against the ADMIN'S access portal (never one you choose). You approve it in your own browser, so check that
-    the code there matches the one on screen and approve only a sign-in you started.
-    Wardyn stores your AWS session (access token, refresh token and client registration) under your own principal.
-    Where the provider pins no account and role, the console lists the ones AWS assigns you and you choose one;
-    the limit to that one account and role is Wardyn's own.
-  - An operator who set `WARDYN_AWS_SIGNIN=sandbox` keeps the older sign-in, which opens a short-lived login sandbox
-    instead. That value is removed in 0.13.0.
+    for the ADMIN'S access portal (never one you choose).
+  - You approve it in your own browser: check that the code there matches the one on screen.
+  - Wardyn stores your AWS session under your own principal. Where the provider pins no account and role, you
+    choose one from the list AWS returns; that limit is Wardyn's own.
+  - `WARDYN_AWS_SIGNIN=sandbox` keeps the older login sandbox until 0.13.0.
   - Nobody else's runs can use it, and you
     are not served an admin's if you have none.
   - Renewal is Wardyn's while the session lasts; once the refresh token is spent or
