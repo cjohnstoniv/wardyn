@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -191,6 +192,34 @@ func abbreviateFingerprint(fp string) (string, bool) {
 	return fp[:fingerprintHead] + "…" + fp[len(fp)-fingerprintTail:], true
 }
 
+// A runners page reads its rows' capabilities under one shared budget with a bounded number in flight, so
+// holders that answer slowly cost the page at most the budget: past it a row keeps its stored fields and
+// shows no reported ones.
+var (
+	runnerCapsPageBudget  = 5 * time.Second
+	runnerCapsPageWorkers = 8
+)
+
+// runnerViewsOf renders rows in order under the page's capability budget.
+func (s *Server) runnerViewsOf(ctx context.Context, rows []types.Runner, used map[string]types.RunnerTally, admin bool) []types.RunnerView {
+	ctx, cancel := context.WithTimeout(ctx, runnerCapsPageBudget)
+	defer cancel()
+	out := make([]types.RunnerView, len(rows))
+	slots := make(chan struct{}, max(1, runnerCapsPageWorkers))
+	var wg sync.WaitGroup
+	for i, row := range rows {
+		slots <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-slots }()
+			out[i] = s.runnerView(ctx, row, used[row.ID.String()], admin)
+		}()
+	}
+	wg.Wait()
+	return out
+}
+
 // runnerViews is rows as views, each with its limits and usage.
 func (s *Server) runnerViews(w http.ResponseWriter, r *http.Request, rs store.RunnerInventoryStore, rows []types.Runner, admin bool) ([]types.RunnerView, bool) {
 	ids := make([]uuid.UUID, len(rows))
@@ -217,7 +246,7 @@ func (s *Server) runnerViews(w http.ResponseWriter, r *http.Request, rs store.Ru
 		writeServerError(w, r, "read runner drains", err)
 		return nil, false
 	}
-	out := make([]types.RunnerView, len(rows))
+	out := s.runnerViewsOf(r.Context(), rows, used, admin)
 	emails := map[string]string{}
 	// A name is a courtesy: a failed lookup leaves the opaque subject, never fails the read.
 	emailOf := func(principal string) string {
@@ -229,7 +258,6 @@ func (s *Server) runnerViews(w http.ResponseWriter, r *http.Request, rs store.Ru
 		return email
 	}
 	for i, row := range rows {
-		out[i] = s.runnerView(r.Context(), row, used[row.ID.String()], admin)
 		out[i].Pools = append([]types.RunnerPoolRef{}, pools[row.ID]...)
 		applyRunnerLabels(&out[i], labels[row.ID], admin)
 		if d := drains[row.ID]; d != nil {
