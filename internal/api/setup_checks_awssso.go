@@ -199,7 +199,8 @@ func (s *Server) awsSignInReachRows(sc types.SiteConfig, recheck bool) []SetupCh
 				res = s.awsReachLast(target)
 			}
 			row := awsReachRow(h.kind, region, h.host, h.failStatus, res, inUse[region])
-			row.SetupReach.ViaProxy = awsReachViaProxy(target)
+			viaProxy := awsReachViaProxy(target)
+			row.ViaProxy = &viaProxy
 			rows = append(rows, row)
 		}
 	}
@@ -207,7 +208,7 @@ func (s *Server) awsSignInReachRows(sc types.SiteConfig, recheck bool) []SetupCh
 }
 
 func awsReachRow(kind, region, host, failStatus string, res awsReachResult, inUse bool) SetupCheck {
-	chk := SetupCheck{ID: "aws_signin_reach:" + kind + ":" + region, Label: "AWS sign-in reach: " + host, SetupReach: &SetupReach{InUse: inUse}}
+	chk := SetupCheck{ID: "aws_signin_reach:" + kind + ":" + region, Label: "AWS sign-in reach: " + host, InUse: &inUse}
 	switch {
 	case !inUse:
 		chk.Status, chk.Detail = "info", "Only disabled providers sign in through "+region+", so wardynd does not check "+host+"."

@@ -84,7 +84,7 @@ func TestAWSSignInReachRows_ScopeAndOIDC(t *testing.T) {
 		t.Fatalf("rows for a disabled provider = %+v, want its region's two", rows)
 	}
 	for _, r := range rows {
-		if r.SetupReach == nil || r.InUse || r.Status != "info" || r.Fix != "" || !strings.Contains(r.Detail, "does not check") {
+		if r.InUse == nil || *r.InUse || r.Status != "info" || r.Fix != "" || !strings.Contains(r.Detail, "does not check") {
 			t.Fatalf("disabled-only row = %+v, want info, not in use, not checked", r)
 		}
 	}
@@ -114,7 +114,7 @@ func TestAWSSignInReachRows_FieldsAndRecheck(t *testing.T) {
 		t.Fatalf("probes after a recheck inside the gap = %d, want 2", n)
 	}
 	for _, r := range rows {
-		if r.SetupReach == nil || !r.InUse || r.ViaProxy != awsReachViaProxy("https://"+strings.TrimPrefix(r.Label, "AWS sign-in reach: ")+"/") ||
+		if r.InUse == nil || !*r.InUse || r.ViaProxy == nil || *r.ViaProxy != awsReachViaProxy("https://"+strings.TrimPrefix(r.Label, "AWS sign-in reach: ")+"/") ||
 			r.Status != "ok" || r.LatencyMS < 1 {
 			t.Fatalf("row = %+v, want ok, in use, with a latency", r)
 		}
