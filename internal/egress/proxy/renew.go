@@ -165,6 +165,15 @@ func renewErrClass(err error) string {
 	return renewCause(err)
 }
 
+// logClass is renewErrClass with this source's token and recovery key redacted from a non-status error.
+func (t *tokenSource) logClass(err error) string {
+	var se *renewStatusError
+	if errors.As(err, &se) {
+		return renewErrClass(err)
+	}
+	return t.cause(err)
+}
+
 // permanent reports whether the control plane has ANSWERED, post-auth, that this run may never renew
 // again. A 401 is deliberately NOT permanent.
 func (e *renewStatusError) permanent() bool { return e.Status == http.StatusForbidden }
@@ -378,7 +387,7 @@ func renewFailed(ctx context.Context, ts *tokenSource, g *lapseGate, tune renewe
 	var se *renewStatusError
 	if errors.As(err, &se) && se.permanent() {
 		slog.ErrorContext(ctx, "wardyn-proxy: run token renew refused permanently, giving up",
-			slog.Int("status", se.Status), slog.String("err", renewErrClass(err)))
+			slog.Int("status", se.Status), slog.String("err", ts.logClass(err)))
 		g.refuseIfClosed(ts.cause(err))
 		return 0, false, true
 	}
@@ -386,13 +395,13 @@ func renewFailed(ctx context.Context, ts *tokenSource, g *lapseGate, tune renewe
 	switch {
 	case held >= tune.giveUpAfter && g == nil:
 		slog.ErrorContext(ctx, "wardyn-proxy: run token renew has failed for longer than a token's lifetime, giving up",
-			slog.Duration("failing_for", held), slog.String("err", renewErrClass(err)))
+			slog.Duration("failing_for", held), slog.String("err", ts.logClass(err)))
 		return 0, false, true
 	case g != nil && (held >= tune.giveUpAfter || isRecoverStatus(err, http.StatusUnauthorized) && !heldExp.IsZero() && tune.now().After(heldExp)):
 		next = tune.recoverGap()
 		g.failed(ts.cause(err), addSat(g.clock.Now(), next))
 		slog.WarnContext(ctx, "wardyn-proxy: the held run token can no longer renew, asking to recover it",
-			slog.Duration("failing_for", held), slog.Duration("retry_in", next), slog.String("err", renewErrClass(err)))
+			slog.Duration("failing_for", held), slog.Duration("retry_in", next), slog.String("err", ts.logClass(err)))
 		return next, true, false
 	}
 	closed := g.isClosed()
@@ -406,7 +415,7 @@ func renewFailed(ctx context.Context, ts *tokenSource, g *lapseGate, tune renewe
 	}
 	// SECURITY: the log line carries the error's class, never a response body or the token.
 	slog.ErrorContext(ctx, "wardyn-proxy: run token renew failed, backing off (a refused Git request can bring the next try sooner)",
-		slog.Duration("retry_in", next), slog.String("err", renewErrClass(err)))
+		slog.Duration("retry_in", next), slog.String("err", ts.logClass(err)))
 	if !closed {
 		*backoff = min(*backoff*2, tune.maxInterval)
 	}

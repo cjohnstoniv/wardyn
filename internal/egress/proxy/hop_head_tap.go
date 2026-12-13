@@ -172,8 +172,8 @@ func tapResponseHead(ctx context.Context, limit int64) (context.Context, *headSl
 // folded that Connection away: resp.Close set, no Connection left, and the captured head's
 // Connection said "close" (the test net/http's shouldClose folds on). Any other response kept
 // its Connection header for the relay's removeHopByHop, and an h2 response folds none. A folded
-// response whose head outgrew the capture limit has names that cannot be read, so it is refused with
-// errHeadUninspected and the caller must not relay it.
+// response that closes the connection and has a head too long to read has names that cannot be read, so it is
+// refused with errHeadUninspected and the caller must not relay it.
 func (s *headSlot) stripFolded(resp *http.Response) error {
 	c := s.cur.Load()
 	if c == nil || !resp.Close || resp.Header["Connection"] != nil {

@@ -24,7 +24,7 @@ const rcDrop = -1
 // rcPlane is a control plane whose renew and recover doors answer what the test says. A renewal that succeeds returns
 // a token expiring at renewExp; a recovery that succeeds returns "recovered", expiring in an hour.
 // The renew door refuses a reply that has already expired, so a test that wants a token whose expiry passes soon sets
-// renewExp a couple of seconds ahead, with renewOnce when only the first renewal should be answered.
+// renewExp three seconds ahead, with renewOnce when only the first renewal should be answered.
 type rcPlane struct {
 	srv           *httptest.Server
 	renews        atomic.Int32
@@ -103,7 +103,7 @@ type rcLoop struct {
 // rcStart runs a renewer against p until the test ends. kind "gated" is runTokenRenewerGated on a plain gate that
 // serves from its start, with a renew that keeps answering 401 so the loop enters recover mode once the token has
 // been held for 20 ms; kind "self-lapse" is runSelfLapseRenewer on a k8s runner's gate, whose first renew opens it
-// with a token that has already expired, so the next try is a recovery. p's renew door answers accordingly.
+// with a token that expires 3 s later and whose later renews are refused, so once it expires the next try is a recovery. p's renew door answers accordingly.
 func rcStart(t *testing.T, kind string, p *rcPlane) *rcLoop {
 	t.Helper()
 	l := &rcLoop{ts: newTokenSource("seed"), ended: make(chan struct{})}
@@ -128,7 +128,7 @@ func rcStart(t *testing.T, kind string, p *rcPlane) *rcLoop {
 		}()
 	case "self-lapse":
 		p.renewStatus.Store(http.StatusOK)
-		p.renewExp.Store(time.Now().Add(2 * time.Second).Unix())
+		p.renewExp.Store(time.Now().Add(3 * time.Second).Unix())
 		p.renewOnce.Store(true)
 		l.g = newLapseGate(&fakeBoot{}, testLapseTTL, gateOpts{pausable: true, exitOnLapse: true})
 		tune := lapseRenewTuning{success: 5 * time.Millisecond, failure: 5 * time.Millisecond, recover: 5 * time.Millisecond,
@@ -326,7 +326,7 @@ func TestRenewer_RecoverModeCadence(t *testing.T) {
 
 	t.Run("self-lapse loop's gap does not grow", func(t *testing.T) {
 		p := rcNewPlane(t, http.StatusOK, http.StatusServiceUnavailable)
-		p.renewExp.Store(time.Now().Add(2 * time.Second).Unix())
+		p.renewExp.Store(time.Now().Add(3 * time.Second).Unix())
 		p.renewOnce.Store(true)
 		const every, spread = 30 * time.Millisecond, 10 * time.Millisecond
 		j := &rcJitter{script: []time.Duration{spread, -spread, 0}}
@@ -457,7 +457,7 @@ func TestRenewer_PauseEndsTheGatedLoopsBackoffWait(t *testing.T) {
 // a renew's 401 as the cue to recover, long before giveUpAfter (an hour here), and the recovery installs its token.
 func TestRenewer_401PastHeldExpiryRecoversBeforeGivingUp(t *testing.T) {
 	p := rcNewPlane(t, http.StatusOK, http.StatusOK)
-	p.renewExp.Store(time.Now().Add(2 * time.Second).Unix())
+	p.renewExp.Store(time.Now().Add(3 * time.Second).Unix())
 	g := newLapseGate(&fakeBoot{}, testLapseTTL, gateOpts{pausable: true, startOpen: true})
 	ts := newTokenSource("seed")
 	rcGo(t, func(ctx context.Context) {

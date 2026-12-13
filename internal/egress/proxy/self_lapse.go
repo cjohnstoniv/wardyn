@@ -382,7 +382,7 @@ func runSelfLapseRenewer(ctx context.Context, ts *tokenSource, base string, clie
 		case recover && isRecoverStatus(err, http.StatusConflict):
 			renewNext = true
 		case recover && recoverFinal(err):
-			slog.ErrorContext(ctx, "wardyn-proxy: run token recovery refused for good, lapsing", slog.String("err", renewErrClass(err)))
+			slog.ErrorContext(ctx, "wardyn-proxy: run token recovery refused for good, lapsing", slog.String("err", ts.logClass(err)))
 			g.mu.Lock()
 			g.cause = ts.cause(err)
 			g.lapseLocked(LapseRenewRefused)
@@ -399,7 +399,7 @@ func runSelfLapseRenewer(ctx context.Context, ts *tokenSource, base string, clie
 			g.mu.Unlock()
 			return
 		default:
-			slog.ErrorContext(ctx, "wardyn-proxy: run token renew failed, retrying", slog.Duration("retry_in", next), slog.String("err", renewErrClass(err)))
+			slog.ErrorContext(ctx, "wardyn-proxy: run token renew failed, retrying", slog.Duration("retry_in", next), slog.String("err", ts.logClass(err)))
 			g.failed(ts.cause(err), addSat(g.clock.Now(), next))
 		}
 		select {

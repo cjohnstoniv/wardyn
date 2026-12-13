@@ -127,6 +127,15 @@ func TestTokenDoorRefusesAnOversizeReply(t *testing.T) {
 	if err == nil || tok != "" {
 		t.Fatalf("token %q, error %v, want an error for a reply over %d bytes", tok, err, maxTokenReply)
 	}
+	// The loops install a token only from a successful door answer, so a refused reply leaves the held identity.
+	ts := newTokenSource("held")
+	atMs, atBoot := ts.atMs, ts.atBoot
+	if tok, _, err := renewToken(t.Context(), srv.URL, ts.Get(), srv.Client()); err == nil {
+		ts.Set(tok)
+	}
+	if ts.Get() != "held" || ts.atMs != atMs || ts.atBoot != atBoot {
+		t.Fatalf("held identity %q at %d/%d, want %q at %d/%d", ts.Get(), ts.atMs, ts.atBoot, "held", atMs, atBoot)
+	}
 }
 
 // TestTokenSourceQuietSurvivesTheWallClockSetBack: an install time moved ahead of the wall clock does not shorten

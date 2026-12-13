@@ -69,7 +69,7 @@ func recoverAnswer(ctx context.Context, ts *tokenSource, g *lapseGate, sent time
 	case isRecoverStatus(err, http.StatusConflict):
 		return tune.firstRetry, false
 	case recoverFinal(err):
-		slog.ErrorContext(ctx, "wardyn-proxy: run token recovery refused for good, lapsing", slog.String("err", renewErrClass(err)))
+		slog.ErrorContext(ctx, "wardyn-proxy: run token recovery refused for good, lapsing", slog.String("err", ts.logClass(err)))
 		g.mu.Lock()
 		g.cause = ts.cause(err)
 		g.lapseLocked(LapseRenewRefused)

@@ -281,7 +281,7 @@ func TestRenewer_TransientFailuresAlsoBackOff(t *testing.T) {
 // longer than one token lifetime would give up while perfectly healthy.
 func TestRenewer_SuccessfulRenewResetsTheGiveUpHorizon(t *testing.T) {
 	// ticket: B5
-	cp := &renewCP{ttl: 80 * time.Millisecond} // half-life 40ms => renews promptly
+	cp := &renewCP{ttl: time.Hour} // the gap is maxInterval (40ms) => renews promptly
 	srv := httptest.NewServer(cp.handler())
 	defer srv.Close()
 
@@ -319,7 +319,7 @@ func TestRenewer_SuccessfulRenewResetsTheGiveUpHorizon(t *testing.T) {
 // (StampRunTokenRenewed), is what the control plane's own dead-identity
 // window (internal/api/run_lost.go runTokenLapseAfter) is measured from.
 func TestRenewer_GiveUpCannotLeaveRenewedIdentity(t *testing.T) {
-	cp := &renewCP{ttl: 30 * time.Millisecond} // succeeds until flipped below
+	cp := &renewCP{ttl: time.Hour} // succeeds until flipped below; the gap is maxInterval
 	srv := httptest.NewServer(cp.handler())
 	defer srv.Close()
 
@@ -496,7 +496,7 @@ func TestRenewer_BackoffLandsBeforeTheHeldTokenExpires(t *testing.T) {
 			w.WriteHeader(http.StatusServiceUnavailable) // the control plane is down from here on
 			return
 		}
-		exp = time.Now().Add(100 * time.Millisecond)
+		exp = time.Now().Add(time.Hour)
 		_ = json.NewEncoder(w).Encode(map[string]any{"token": "renewed-1", "expires_at": exp.UTC().Format(time.RFC3339Nano)})
 	}))
 	defer srv.Close()
@@ -511,9 +511,9 @@ func TestRenewer_BackoffLandsBeforeTheHeldTokenExpires(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	// The healthy renew waits half the life (~50ms); without the expiry the failures would then back
-	// off 10, 20, 40, 80, 160, 320ms: eight tries in the window. With it they come every 10ms, some
-	// ninety, so even a loaded machine clears twelve.
+	// The healthy renew waits maxInterval (500ms); without the expiry the failures would then back
+	// off 10, 20, 40, 80, 160ms: five tries in the window. With it they come every 10ms, some
+	// fifty, so even a loaded machine clears twelve.
 	runTokenRenewerTuned(ctx, newTokenSource("startup-token"), srv.URL, srv.Client(), renewerTuning{
 		firstRetry: 10 * time.Millisecond, maxInterval: 500 * time.Millisecond,
 		giveUpAfter: 5 * time.Second, expiryMargin: 50 * time.Millisecond, now: clock,
