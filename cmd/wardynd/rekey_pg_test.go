@@ -310,6 +310,75 @@ func TestRotateAgeKeyMode_RefusesWhileTheRekeyLockIsHeld(t *testing.T) {
 	}
 }
 
+// TestRotateAgeKeyMode_RefusesWhileADaemonIsServing: the rotation is refused while
+// db.SingleInstanceLockKey is held by a serving daemon, before any key is staged,
+// and the held lock is not the rekey lock, so the refusal comes from the
+// single-instance check alone.
+func TestRotateAgeKeyMode_RefusesWhileADaemonIsServing(t *testing.T) {
+	dsn, pool := rotateDatabase(t)
+	oldID := newX25519Identity(t)
+	seedRotateStore(t, pool, oldID)
+	before := readEveryRow(t, pool, oldID)
+
+	keyPath := t.TempDir() + "/age.key"
+	if err := os.WriteFile(keyPath, []byte(oldID.String()+"\n"), 0o600); err != nil {
+		t.Fatalf("write the current key file: %v", err)
+	}
+
+	release, err := claimSingleInstance(context.Background(), pool, false)
+	if err != nil {
+		t.Fatalf("claim the single-instance lock as a serving daemon: %v", err)
+	}
+	defer release()
+
+	err = rotateAgeKeyMode(rekeyFlags(dsn, "pg", oldID.String()), keyPath)
+	if err == nil {
+		t.Fatal("rotateAgeKeyMode rotated while a daemon held the single-instance lock")
+	}
+	if !strings.Contains(err.Error(), "is serving this database") {
+		t.Errorf("refusal %q does not name the serving daemon", err)
+	}
+	for _, leftover := range []string{keyPath + ".new", keyPath + ".new.tmp", keyPath + ".bak"} {
+		if _, serr := os.Stat(leftover); !errors.Is(serr, os.ErrNotExist) {
+			t.Errorf("a refused rotation left %s behind (stat err = %v)", leftover, serr)
+		}
+	}
+	assertEveryRowReadsUnder(t, pool, before, oldID, newIdentity(t))
+	if rows := rekeyAuditRows(t, pool); len(rows) != 0 {
+		t.Errorf("a refused rotation wrote %d secret.rekey rows, want 0", len(rows))
+	}
+}
+
+// TestRotateAgeKeyMode_HoldsTheSingleInstanceLockWhileRotating: a non-HA daemon
+// that starts during the rotation cannot take the serving lock.
+func TestRotateAgeKeyMode_HoldsTheSingleInstanceLockWhileRotating(t *testing.T) {
+	dsn, pool := rotateDatabase(t)
+	oldID := newX25519Identity(t)
+	seedRotateStore(t, pool, oldID)
+
+	keyPath := t.TempDir() + "/age.key"
+	if err := os.WriteFile(keyPath, []byte(oldID.String()+"\n"), 0o600); err != nil {
+		t.Fatalf("write the current key file: %v", err)
+	}
+	prev := beforeLockedStagedKeyCheck
+	t.Cleanup(func() { beforeLockedStagedKeyCheck = prev })
+	var claimErr error
+	beforeLockedStagedKeyCheck = func() {
+		release, err := claimSingleInstance(context.Background(), pool, false)
+		if err == nil {
+			release()
+		}
+		claimErr = err
+	}
+
+	if err := rotateAgeKeyMode(rekeyFlags(dsn, "pg", oldID.String()), keyPath); err != nil {
+		t.Fatalf("rotateAgeKeyMode: %v", err)
+	}
+	if claimErr == nil || !strings.Contains(claimErr.Error(), "single-instance lock") {
+		t.Fatalf("a daemon starting during the rotation: err = %v, want the single-instance refusal", claimErr)
+	}
+}
+
 // TestRotateAgeKeyMode_RefusesAStagedKeyLeftAfterTheFirstCheck: a staged key
 // that appears after the first check passed (a racing run's) is caught by the
 // check under the rekey lock, which refuses before the file is overwritten or

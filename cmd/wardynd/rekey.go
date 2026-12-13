@@ -58,9 +58,11 @@ var rekeyStore = secretstorepg.Rekey
 //
 // The daemon must be OFFLINE. A serving wardynd holds the OLD identity in memory
 // for the life of the process: after this returns it would decrypt nothing and
-// would write any new secret under the retired key. db.SecretRekeyLockKey
-// refuses a second concurrent ROTATION but cannot see a serving daemon — see
-// that constant's honest ceiling, and the runbook in docs/operations/secrets-and-keys.md.
+// would write any new secret under the retired key. db.SingleInstanceLockKey
+// refuses the rotation while a non-HA daemon is serving, and db.SecretRekeyLockKey
+// refuses a second concurrent ROTATION. WARDYN_HA replicas hold no single-instance
+// lock, so the operator still stops them first — see the runbook in
+// docs/operations/secrets-and-keys.md.
 //
 // Deliberately NOT migrated on the way in (unlike the serving boot's
 // connectAndMigrate): "rotate my key" must not be a disguised schema upgrade. A
@@ -119,14 +121,25 @@ func rotateAgeKeyMode(f *bootFlags, keyPath string) error {
 	}
 	defer pool.Close()
 
-	release, ok, err := db.TryAdvisoryLock(ctx, pool, db.SecretRekeyLockKey)
+	// Each lock on a session of its own, in the order the boot-key rotation modes take them: the
+	// single-instance lock first, so a serving non-HA daemon refuses the rotation before any key is
+	// staged, and the rekey lock second.
+	_, releaseInstance, ok, err := db.TryAdvisoryLockDedicated(ctx, pool, db.SingleInstanceLockKey)
+	if err != nil {
+		return fmt.Errorf("take the single-instance lock: %w", err)
+	}
+	if !ok {
+		return fmt.Errorf("refusing to rotate: a wardynd is serving this database, and it would keep the age identity it loaded; stop it first")
+	}
+	defer releaseInstance()
+	_, releaseRekey, ok, err := db.TryAdvisoryLockDedicated(ctx, pool, db.SecretRekeyLockKey)
 	if err != nil {
 		return fmt.Errorf("take the rekey lock: %w", err)
 	}
 	if !ok {
-		return fmt.Errorf("refusing to rotate: another `wardynd -rotate-age-key` holds the rekey advisory lock on this database; wait for it to finish (this lock does NOT prove the daemon is stopped — stop it yourself first)")
+		return fmt.Errorf("refusing to rotate: another `wardynd -rotate-age-key` holds the rekey advisory lock on this database; wait for it to finish")
 	}
-	defer release()
+	defer releaseRekey()
 
 	maskReg := secretmask.NewRegistry()
 	rec, fan, _, _, err := buildAuditChain(ctx, *f.auditSinks, *f.auditSpool, *f.auditSource, pool, maskReg, newAuditSealSource(audit.SealOff))
