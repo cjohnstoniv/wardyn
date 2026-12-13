@@ -673,3 +673,41 @@ func TestGitHubAnswersAreCapped(t *testing.T) {
 		})
 	}
 }
+
+// recordingTransport notes each request's method and path, then sends it on the default transport.
+type recordingTransport struct {
+	mu   sync.Mutex
+	reqs []string
+}
+
+func (r *recordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.mu.Lock()
+	r.reqs = append(r.reqs, req.Method+" "+req.URL.Path)
+	r.mu.Unlock()
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+// A minter given a transport sends every request through it: the App client's installation lookup, token mint and
+// hand-back, and the token client's reads.
+func TestReadFileUsesTheConfiguredTransport(t *testing.T) {
+	f := &filesFake{entries: map[string][3]string{"lists/egress.txt": entry("file", 16, "a.example # why\n")}}
+	m := f.serve(t)
+	rec := &recordingTransport{}
+	m.cfg.Transport = rec
+	if _, err := m.ReadFile(context.Background(), "acme/widgets", "", "lists/egress.txt", 50); err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	for _, want := range []string{
+		"GET /repos/acme/widgets/installation",
+		"POST /app/installations/42/access_tokens",
+		"GET /repos/acme/widgets",
+		"GET /repos/acme/widgets/contents/lists/egress.txt",
+		"DELETE /installation/token",
+	} {
+		if !slices.Contains(rec.reqs, want) {
+			t.Errorf("the configured transport did not carry %q; it carried %v", want, rec.reqs)
+		}
+	}
+}

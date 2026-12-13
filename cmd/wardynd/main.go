@@ -15,6 +15,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"os/user"
@@ -322,7 +323,7 @@ func run() error {
 	// Token broker: GitHub minter only when the App credentials are present;
 	// otherwise github_token grants fail closed at mint with a clear error.
 	// The broker shares maskedRec so its credential.* events fan out to SIEM.
-	gh := buildGitHubMinter(secrets)
+	gh := buildGitHubMinter(secrets, newGuardedGitHubTransport(store.NewPG(pool)))
 	brk := buildBroker(pool, secrets, maskedRec, idp, gh, maskReg, *f.trustDomain, fan, func(ctx context.Context, ev types.AuditEvent) (types.AuditEvent, error) {
 		return prepareRunnerAudit(ctx, ev, maskingRecorder{reg: maskReg, scope: maskScopes}, sealSrc)
 	})
@@ -914,10 +915,12 @@ func defaultLocalOperator() string {
 // NAMES; an error there is logged, not fatal.
 // secrets is the raw (operator-namespace) store, never a caller's .For(owner)
 // view — the GitHub App credential is operator-provisioned, not per-member.
-func buildGitHubMinter(secrets secretstore.Store) broker.GitHubMinter {
+// rt carries every request the minter sends to GitHub.
+func buildGitHubMinter(secrets secretstore.Store, rt http.RoundTripper) broker.GitHubMinter {
 	gh, err := broker.NewGitHubMinter(secrets, broker.GitHubMinterConfig{
 		AppIDSecret:      secretGitHubAppID,
 		PrivateKeySecret: secretGitHubAppKey,
+		Transport:        rt,
 	})
 	if err != nil {
 		slog.Warn("wardynd: github minter unavailable (github_token grants will fail closed)", slog.Any("err", err))
