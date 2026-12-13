@@ -236,7 +236,9 @@ func (s *Server) refuseUnmasked(w http.ResponseWriter, r *http.Request, claims *
 // maskMintedValue is maskDispatchValue for a credential minted after dispatch
 // (a run token's renewal, widening or resume). A run with no manifest, one
 // dispatched before manifests existed, stays honestly uncovered and is not an
-// error: refusing its token would break a run that is running.
+// error here. A server with the run-token store (Config.ADORunPATs) refuses
+// such a run's token before it is created (mintRunPAT); one without the store
+// still mints it.
 func (s *Server) maskMintedValue(ctx context.Context, runID uuid.UUID, values ...[]byte) error {
 	err := s.maskDispatchValue(ctx, runID, values...)
 	if errors.Is(err, maskmanifest.ErrNoManifest) {
