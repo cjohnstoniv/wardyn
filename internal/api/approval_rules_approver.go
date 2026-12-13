@@ -329,9 +329,21 @@ func (s *Server) authorizePolicyDecision(w http.ResponseWriter, r *http.Request,
 // read only once a deny is found: most decisions have none to look for. Only rows of label count (an MCP server's
 // key, "" for the agent's): each proxy holds its own decisions, so one's approve never undoes the other's deny.
 func (s *Server) personDeniedHost(ctx context.Context, runID uuid.UUID, host, label string) (bool, error) {
-	now, err := s.dbNow(ctx) // the clock the rows' windows are stamped on
-	if err != nil {
-		return false, err
+	// The database's clock, which the rows' windows are stamped on, is read once, and only when an until row is met.
+	var now time.Time
+	haveNow := false
+	lapsedUntil := func(ap types.ApprovalRequest) (bool, error) {
+		if ap.DecisionScope != types.ScopeUntil || ap.DecisionExpiresAt == nil {
+			return false, nil
+		}
+		if !haveNow {
+			n, err := s.dbNow(ctx)
+			if err != nil {
+				return false, err
+			}
+			now, haveNow = n, true
+		}
+		return !now.Before(*ap.DecisionExpiresAt), nil
 	}
 	newest := func(state types.ApprovalState) (at time.Time, found bool, err error) {
 		rows, err := s.runApprovalsOfKinds(ctx, runID, state, []types.ApprovalKind{types.ApprovalEgressDomain})
@@ -339,7 +351,10 @@ func (s *Server) personDeniedHost(ctx context.Context, runID uuid.UUID, host, la
 			return at, false, err
 		}
 		for _, ap := range rows {
-			lapsed := ap.DecisionScope == types.ScopeUntil && ap.DecisionExpiresAt != nil && !now.Before(*ap.DecisionExpiresAt)
+			lapsed, err := lapsedUntil(ap)
+			if err != nil {
+				return at, false, err
+			}
 			byRule := state == types.ApprovalApproved && strings.HasPrefix(ap.DecidedBy, "policy:")
 			if ap.Kind != types.ApprovalEgressDomain || approvalHost(ap) != host || ap.DecisionScope.Normalize() == types.ScopeOnce || lapsed || byRule || mcpSandboxKeyOf(ap) != label {
 				continue
