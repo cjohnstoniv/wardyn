@@ -110,6 +110,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Documentation
 
 - **The Kubernetes agent-sandbox page names the supported controller release.** It says how to read which release a cluster runs, what Wardyn does on each older or newer release, and upstream's upgrade path to `v1.0.9`, the minimum and only supported release.
+- **The Kubernetes agent-sandbox page says what to do on a controller reporting `v0.6.x` to `v0.9.x`.** Upstream published no release with those numbers; it went from `v0.5.6` to `v1.0.0`. The page now says Wardyn's behaviour follows what the cluster serves, and how to read that and reach `v1.0.9`. Wardyn has not run the upgrade itself.
 
 ## [0.11.2] — 2026-12-09
 
