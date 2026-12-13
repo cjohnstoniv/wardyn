@@ -10,9 +10,10 @@
 // that key leaves the row undecryptable. Alongside it sit what the token was built from and the
 // run's pause and forced-mint marks: the state one replica's cache used to hold.
 //
-// A writer checks the run's masking manifest (migration 0109) is not fenced in its own
-// transaction, the same durable fence every replica honours when a person is erased, so no
-// replica can write a token back after the erasure removed it.
+// A writer reads the run's masking manifest (migration 0109) FOR SHARE in its own transaction
+// and refuses unless the row exists and is not fenced. That row is the one the erasure fence
+// updates, so a save and an erasure serialize on it and no replica can write a token back after
+// the erasure removed it.
 package adorunpat
 
 import (
@@ -35,6 +36,10 @@ import (
 
 // ErrFenced is a Save for a run whose person is being erased.
 var ErrFenced = maskmanifest.ErrFenced
+
+// ErrNoManifest is a Save for a run with no masking manifest: dispatch creates it before any
+// token is minted, and it is the row a save and an erasure serialize on.
+var ErrNoManifest = maskmanifest.ErrNoManifest
 
 // Keys is the subject-key service the token is sealed under.
 type Keys = maskmanifest.Keys
@@ -118,7 +123,8 @@ func (s *Store) Load(ctx context.Context, runID uuid.UUID) (Record, bool, error)
 }
 
 // Save writes runID's record for owner (the run's secret subject). ErrFenced when the run's
-// person is being erased; nothing is written then.
+// person is being erased and ErrNoManifest when the run has no masking manifest; nothing is
+// written then.
 func (s *Store) Save(ctx context.Context, runID uuid.UUID, owner string, r Record) error {
 	if owner == "" {
 		return maskmanifest.ErrNoOwner
@@ -153,6 +159,7 @@ func (s *Store) Save(ctx context.Context, runID uuid.UUID, owner string, r Recor
 	err = tx.QueryRow(ctx, `SELECT fenced_at IS NOT NULL FROM run_mask_manifest WHERE run_id = $1 FOR SHARE`, runID).Scan(&fenced)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
+		return ErrNoManifest
 	case err != nil:
 		return fmt.Errorf("adorunpat: read the run's fence: %w", err)
 	case fenced:

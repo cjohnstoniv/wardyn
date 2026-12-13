@@ -11,8 +11,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/adorunpat"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore/subjectkey"
@@ -27,6 +30,12 @@ func TestPG_ADORunPATState(t *testing.T) {
 	const owner, token = "alice", "the-run-token-value-0123456789abcdefghij"
 	run := manifestRun(t, pool, owner)
 	other := manifestRun(t, pool, "bob")
+	rep := newReplica(t, pool, localKEK(t))
+	for r, o := range map[uuid.UUID]string{run: owner, other: "bob"} {
+		if err := rep.m.Start(ctx, r, o); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	if _, found, err := b.Load(ctx, run); err != nil || found {
 		t.Fatalf("an empty state read found=%v err=%v", found, err)
@@ -79,10 +88,6 @@ func TestPG_ADORunPATState(t *testing.T) {
 
 	// An erasure fences the person's manifests and deletes their state; a write after it, from
 	// any replica, is refused and recreates nothing.
-	rep := newReplica(t, pool, localKEK(t))
-	if err := rep.m.Start(ctx, run, owner); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := rep.m.FenceSubject(ctx, owner); err != nil {
 		t.Fatal(err)
 	}
@@ -109,5 +114,66 @@ func TestPG_ADORunPATState(t *testing.T) {
 	}
 	if _, _, err := a.Load(ctx, other); err == nil {
 		t.Fatal("a value opened after its owner's key was destroyed")
+	}
+}
+
+// A run with no masking manifest has no row for a save and an erasure to serialize on, so a save
+// is refused and leaves nothing; once the manifest exists and an erasure fences it, saves racing
+// the erasure leave no token row.
+func TestPG_ADORunPATSaveNeedsTheMaskingManifest(t *testing.T) {
+	ctx := context.Background()
+	pool := runsPGPoolIsolated(t)
+	keys := subjectkeytest.Manager(pool, localKEK(t))
+	st := adorunpat.New(pool, keys)
+	const owner = "alice"
+	run := manifestRun(t, pool, owner)
+	rec := adorunpat.Record{Owner: owner, Token: "the-run-token-value-0123456789abcdefghij"}
+	rows := func() int {
+		var n int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM ado_run_pat_state WHERE run_id = $1`, run).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	if err := st.Save(ctx, run, owner, rec); !errors.Is(err, adorunpat.ErrNoManifest) {
+		t.Fatalf("a save with no manifest = %v, want ErrNoManifest", err)
+	}
+	if n := rows(); n != 0 {
+		t.Fatalf("%d token rows after a refused save, want 0", n)
+	}
+
+	rep := newReplica(t, pool, localKEK(t))
+	if err := rep.m.Start(ctx, run, owner); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					_ = st.Save(ctx, run, owner, rec)
+				}
+			}
+		}()
+	}
+	time.Sleep(100 * time.Millisecond)
+	_, err := rep.m.FenceSubject(ctx, owner)
+	if err == nil {
+		_, err = st.DeleteOwner(ctx, owner)
+	}
+	close(stop)
+	wg.Wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := rows(); n != 0 {
+		t.Fatalf("%d token rows after the erasure and the saves racing it, want 0", n)
 	}
 }
