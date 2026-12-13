@@ -22,6 +22,9 @@ import (
 const (
 	ackEvery = 8
 	ackBytes = 64 << 10
+	// ackFlush bounds how long a received frame goes unacknowledged on a link that sends nothing more: the
+	// sender may be waiting for that frame's replay room.
+	ackFlush = 50 * time.Millisecond
 )
 
 // MaxStreams bounds the byte streams a connection holds open, parked ones and
@@ -101,6 +104,7 @@ type Peer struct {
 	recvSeq   uint64
 	recvAcks  int
 	recvBytes int
+	ackTimer  *time.Timer // under mu: set while received frames await their ACK
 	connPend  int64
 	held      atomic.Int64 // received bytes not yet read by a stream's reader
 	err       error
@@ -408,6 +412,17 @@ func (p *Peer) acceptSequence(f Frame) {
 	ack := p.recvAcks%ackEvery == 0 || p.recvBytes >= ackBytes || (f.Type == TypeEvent && p.cfg.OnEventChecked != nil)
 	if ack {
 		p.recvBytes = 0
+		if p.ackTimer != nil {
+			p.ackTimer.Stop()
+			p.ackTimer = nil
+		}
+	} else if p.ackTimer == nil {
+		p.ackTimer = time.AfterFunc(ackFlush, func() {
+			p.mu.Lock()
+			p.ackTimer = nil
+			p.mu.Unlock()
+			p.wakeAck()
+		})
 	}
 	p.mu.Unlock()
 	if ack {
