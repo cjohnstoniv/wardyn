@@ -738,7 +738,7 @@ func TestGroundtruthBatchReadsEachDistinctRunOnce(t *testing.T) {
 		t.Fatalf("run reads = %v, want one read for each of the two distinct ids", st.reads)
 	}
 	kept, dropped := 0, 0
-	for _, ev := range h.audit.events {
+	for _, ev := range h.audit.snapshot() {
 		switch {
 		case strings.HasPrefix(ev.Target, "/known/") && ev.RunID != nil && *ev.RunID == st.known:
 			kept++
