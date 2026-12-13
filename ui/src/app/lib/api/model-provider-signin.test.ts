@@ -4,8 +4,10 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { aheadByHours } from "../test-clock";
 import { awsUnreachableHost, modelProviderSignIn } from "./model-provider-signin";
 
+const RENEWS = aheadByHours(10);
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
@@ -19,10 +21,10 @@ describe("the server sign-in's answers", () => {
 
   it("maps a done reply's account, role and renewal, and a failed one's AWS code", async () => {
     fetchMock.mockResolvedValueOnce(
-      json(200, { flow: "server", state: "done", account_id: "4821", account_name: "prod", role_name: "Invoke", renews_until: "2026-12-14T18:40:00Z" }),
+      json(200, { flow: "server", state: "done", account_id: "4821", account_name: "prod", role_name: "Invoke", renews_until: RENEWS }),
     );
     const done = await modelProviderSignIn.pollSignIn("p", "s1");
-    expect([done.state, done.accountId, done.accountName, done.roleName, done.renewsUntil]).toEqual(["done", "4821", "prod", "Invoke", "2026-12-14T18:40:00Z"]);
+    expect([done.state, done.accountId, done.accountName, done.roleName, done.renewsUntil]).toEqual(["done", "4821", "prod", "Invoke", RENEWS]);
     fetchMock.mockResolvedValueOnce(json(200, { flow: "server", state: "failed", reason: "aws_refused", aws_code: "InvalidGrantException" }));
     expect((await modelProviderSignIn.pollSignIn("p", "s1")).awsCode).toBe("InvalidGrantException");
   });

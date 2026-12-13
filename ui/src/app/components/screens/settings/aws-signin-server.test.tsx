@@ -18,6 +18,9 @@ import { modelProviderSignIn, type AwsServerSignIn } from "../../../lib/api/mode
 import { StrictMode } from "react";
 import { AwsSignInServer, AwsSignInStartRefused, localTime } from "./aws-signin-server";
 import { AWS_SIGNIN } from "./login-pane-copy";
+import { aheadByHours } from "../../../lib/test-clock";
+
+const RENEWS = aheadByHours(10);
 
 const poll = vi.mocked(modelProviderSignIn.pollSignIn);
 const choose = vi.mocked(modelProviderSignIn.chooseSignIn);
@@ -248,7 +251,7 @@ describe("AwsSignInServer choose and done (states 2 and 3)", () => {
   });
 
   it("state 3 reads the stored account, role and renewal off the done reply", async () => {
-    const renewsUntil = "2026-12-14T18:40:00Z";
+    const renewsUntil = aheadByHours(10);
     poll.mockResolvedValueOnce(reply({ state: "done", accountId: "482109371156", accountName: "ml-platform-prod", roleName: "BedrockInvoke", renewsUntil }));
     setup();
     await advance(5_100);
@@ -278,13 +281,13 @@ describe("AwsSignInServer choose and done (states 2 and 3)", () => {
   it("after a choice, one read fills what was stored from the done reply", async () => {
     poll.mockResolvedValueOnce(reply({ state: "choose", accounts: ACCOUNTS }));
     choose.mockResolvedValue(undefined);
-    poll.mockResolvedValue(reply({ state: "done", accountId: "482109371156", accountName: "ml-platform-prod", roleName: "ReadOnly", renewsUntil: "2026-12-14T18:40:00Z" }));
+    poll.mockResolvedValue(reply({ state: "done", accountId: "482109371156", accountName: "ml-platform-prod", roleName: "ReadOnly", renewsUntil: RENEWS }));
     setup();
     await advance(5_100);
     const user = userEvent.setup({ delay: null });
     await user.click(screen.getByRole("radio", { name: "ml-platform-prod, ReadOnly" }));
     await user.click(screen.getByRole("button", { name: AWS_SIGNIN.CHOOSE_BUTTON }));
-    expect(await screen.findByText(new RegExp(`until ${localTime("2026-12-14T18:40:00Z")}`))).toBeVisible();
+    expect(await screen.findByText(new RegExp(`until ${localTime(RENEWS)}`))).toBeVisible();
   });
 
   it("a read that lands in the same tick as the stored choice cannot undo it", async () => {
