@@ -21,6 +21,7 @@ vi.mock("sonner", () => ({
   toast: { success: (m: string) => toastSuccess(m), error: (m: string, o?: unknown) => toastError(m, o) },
 }));
 
+import { CARD_STATUS } from "../../wardyn/copy/card-status";
 import { ThemeProvider } from "../../wardyn/theme-provider";
 import { BrandingCard } from "./branding-card";
 import { BRANDING, BRANDING_FORM } from "../../../lib/branding-copy";
@@ -48,6 +49,7 @@ async function validDraft() {
   await waitFor(() => expect(getSettings).toHaveBeenCalled());
   // #1200 compact cards — collapsed by default; the form lives in the body.
   await expandCard(BRANDING.TITLE);
+  await screen.findAllByLabelText(BRANDING.ORG_NAME_LABEL);
   await fill(BRANDING.ORG_NAME_LABEL, "Example Corp");
   await fill(BRANDING.PRIMARY_LABEL, "#7c3aed");
   await fill(BRANDING.TEXT_LABEL, "#ffffff");
@@ -94,6 +96,22 @@ describe("Branding card: a failed read, worded", () => {
 });
 
 // #2550: a failed read is not "Default branding" with an empty form a Save would write over the stored document.
+describe("Branding card: before the first read answers", () => {
+  it("states no branding and offers no form to edit or save, then shows the stored brand", async () => {
+    let answer: ((b: unknown) => void) | undefined;
+    getSettings.mockReturnValue(new Promise((done) => (answer = done)));
+    renderCard();
+    await expandCard(BRANDING.TITLE);
+    expect(screen.queryByText("Default branding")).toBeNull();
+    expect(screen.queryByText(CARD_STATUS.DEFAULT)).toBeNull();
+    expect(screen.queryByLabelText(BRANDING.ORG_NAME_LABEL)).toBeNull();
+    expect(screen.queryByRole("button", { name: BRANDING.SAVE })).toBeNull();
+    await act(async () => answer?.({ org_name: "Acme", name_format: "suffix", primary: "#7c3aed", primary_text: "#ffffff", support_url: "https://status.example.com" }));
+    expect(await screen.findByText("Custom — Acme")).toBeInTheDocument();
+    expect(screen.getAllByLabelText(BRANDING.ORG_NAME_LABEL)[0]).toHaveValue("Acme");
+  });
+});
+
 describe("Branding card: a failed read", () => {
   it("says it could not read, offers no form to save, and Retry brings the stored brand back", async () => {
     getSettings.mockRejectedValueOnce(new Error("HTTP 502")).mockResolvedValue({ org_name: "Acme", name_format: "suffix", primary: "#7c3aed", primary_text: "#ffffff" });

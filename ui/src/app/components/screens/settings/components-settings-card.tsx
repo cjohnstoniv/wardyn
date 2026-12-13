@@ -42,11 +42,14 @@ const CAPS: { value: Cap; label: string; hint: string }[] = [
 ];
 
 // The block to send: only what differs from the default, so an all-default
-// choice sends an empty block, which the server stores as none.
-export function settingsBody(d: { cap: Cap; residentAllowed: boolean; vault: boolean; localMcp?: "off" | "on" }): ComponentSettings {
+// choice sends an empty block, which the server stores as none. A key left out
+// keeps the stored Local MCP servers value, so Enforced is sent explicitly
+// when the stored value is Off.
+export function settingsBody(d: { cap: Cap; residentAllowed: boolean; vault: boolean; localMcp?: "off" | "on"; storedLocalMcp?: "off" | "on" }): ComponentSettings {
   return {
     ...(d.cap ? { autonomy_cap: d.cap } : {}),
     ...(d.localMcp === "off" ? { local_mcp_servers: "off" as const } : {}),
+    ...(d.localMcp === "on" && d.storedLocalMcp === "off" ? { local_mcp_servers: "on" as const } : {}),
     ...(d.residentAllowed ? {} : { deny_resident_delivery: true }),
     ...(d.vault ? { require_vault_for_credentials: true } : {}),
   };
@@ -135,7 +138,7 @@ export function ComponentsSettingsCard() {
     setSavedElsewhere(false);
     setStaleKept(false);
     try {
-      const result = await health.putSiteConfig({ ...base, components: settingsBody(draft) }, etag);
+      const result = await health.putSiteConfig({ ...base, components: settingsBody({ ...draft, storedLocalMcp: saved.localMcp }) }, etag);
       const next = draftOf(result.siteConfig.components);
       setBase(result.siteConfig);
       setEtag(result.etag);
