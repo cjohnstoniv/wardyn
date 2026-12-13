@@ -58,6 +58,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 - Wardyn's binaries, in its downloads and its container images, now build with Go 1.27.5 and `golang.org/x/net` v0.64.0, which carry the fix for the HTTP/2 advisory GO-2026-7052. Go 1.27.4 and `x/net` v0.63.0 are affected.
 
+- On the Docker runner, a Vault (`CC3`) runtime pin other than `kata` or `krun` resolves only to a runtime registered under that exact name (a member of either family is pinned by its full name), and the removal of a run's resolver volume after a failed create runs on its own 30-second deadline.
+
 ### Changed
 
 - The console labels the default Local MCP servers choice "Enforced (default)" instead of "On (default)". The stored value is still `on`.
