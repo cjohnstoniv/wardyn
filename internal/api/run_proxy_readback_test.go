@@ -35,6 +35,8 @@ type memProxyStarts struct {
 	clock  time.Time
 	starts map[uuid.UUID]map[int]*store.ProxyStart
 	addrs  map[uuid.UUID]string
+	// pauses is each run's recorded proxy_pauses flag; a start's begin resets it, as BeginProxyStart does.
+	pauses map[uuid.UUID]bool
 	// lineage is the run's token lineage as agent_runs holds it: current jti, previous jti, renewed at.
 	lineage func(uuid.UUID) (string, string, time.Time)
 	// failReports is how many more ReportProxyStart calls fail, as a database blip would; failAnswers
@@ -45,7 +47,7 @@ type memProxyStarts struct {
 
 func newMemProxyStarts() *memProxyStarts {
 	return &memProxyStarts{clock: time.Now().UTC(),
-		starts: map[uuid.UUID]map[int]*store.ProxyStart{}, addrs: map[uuid.UUID]string{}}
+		starts: map[uuid.UUID]map[int]*store.ProxyStart{}, addrs: map[uuid.UUID]string{}, pauses: map[uuid.UUID]bool{}}
 }
 
 var _ store.RunProxyStarts = (*memProxyStarts)(nil)
@@ -103,7 +105,20 @@ func (m *memProxyStarts) BeginProxyStart(_ context.Context, runID uuid.UUID, gen
 	}
 	p := &store.ProxyStart{RunID: runID, Generation: gen, JTI: jti, Mode: mode, InPlace: inPlace, StartedAt: now, State: types.ProxyStartPending}
 	m.starts[runID][gen] = p
+	delete(m.pauses, runID)
 	return *p, nil
+}
+
+// RecordProxyPauses applies the flag only while start is the run's active one, as PG does.
+func (m *memProxyStarts) RecordProxyPauses(_ context.Context, start store.ProxyStart, pauses bool) (bool, error) {
+	m.pmu.Lock()
+	defer m.pmu.Unlock()
+	a := m.activeLocked(start.RunID)
+	if a == nil || a.Generation != start.Generation || !a.StartedAt.Equal(start.StartedAt) {
+		return false, nil
+	}
+	m.pauses[start.RunID] = pauses
+	return true, nil
 }
 
 func (m *memProxyStarts) AnswerProxyStart(_ context.Context, runID uuid.UUID, gen int, sha string, grace time.Duration) (store.ProxyStartChange, error) {

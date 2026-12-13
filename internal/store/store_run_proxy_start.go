@@ -90,6 +90,11 @@ type RunProxyStarts interface {
 	ActiveProxyStart(ctx context.Context, runID uuid.UUID) (start ProxyStart, found bool, err error)
 	// SetRunProxyAddr records the address the run's agent is pinned to for its proxy.
 	SetRunProxyAddr(ctx context.Context, runID uuid.UUID, addr string) error
+	// RecordProxyPauses records whether start's proxy pauses and recovers (run_outage_terms.proxy_pauses), only
+	// while start (its generation and begin time) is still the run's active one; applied is false for a start a
+	// newer one has replaced. It runs under the lock BeginProxyStart takes, so a report accepted before a
+	// replacement began can never set the flag that replacement starts from.
+	RecordProxyPauses(ctx context.Context, start ProxyStart, pauses bool) (applied bool, err error)
 }
 
 var _ RunProxyStarts = PG{}
@@ -123,22 +128,60 @@ func scanProxyStart(row pgx.Row, extra ...any) (ProxyStart, error) {
 	return p, err
 }
 
+// proxyPausesLockSQL serializes the writers of a run's proxy_pauses flag: a start's begin, which resets it, and a
+// report's record of it.
+const proxyPausesLockSQL = `SELECT pg_advisory_xact_lock(hashtextextended('proxy_pauses:' || $1::text, 0))`
+
 // BeginProxyStart — see RunProxyStarts.
 func (s PG) BeginProxyStart(ctx context.Context, runID uuid.UUID, gen int, jti, mode string, inPlace bool) (ProxyStart, error) {
 	// Every new start begins as "does not pause" (run_outage_terms.proxy_pauses), until its own loaded report says
 	// otherwise.
-	p, err := scanProxyStart(s.Pool.QueryRow(ctx, `
-		WITH cleared AS (UPDATE run_outage_terms SET proxy_pauses = false WHERE run_id = $1)
-		INSERT INTO run_proxy_starts (run_id, generation, jti, mode, in_place, started_at, state)
-		VALUES ($1, $2, $3, $4, $5, now(), 'pending')
-		ON CONFLICT (run_id, generation) DO UPDATE SET jti = EXCLUDED.jti, mode = EXCLUDED.mode, in_place = EXCLUDED.in_place,
-			started_at = now(), deadline = NULL, expected_sha256 = NULL, reported_sha256 = NULL,
-			state = 'pending', confirmed_at = NULL, contained_at = NULL, containment_error = NULL
-		RETURNING `+proxyStartCols, runID, gen, jti, mode, inPlace))
+	var p ProxyStart
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, proxyPausesLockSQL, runID); err != nil {
+			return err
+		}
+		var err error
+		p, err = scanProxyStart(tx.QueryRow(ctx, `
+			WITH cleared AS (UPDATE run_outage_terms SET proxy_pauses = false WHERE run_id = $1)
+			INSERT INTO run_proxy_starts (run_id, generation, jti, mode, in_place, started_at, state)
+			VALUES ($1, $2, $3, $4, $5, now(), 'pending')
+			ON CONFLICT (run_id, generation) DO UPDATE SET jti = EXCLUDED.jti, mode = EXCLUDED.mode, in_place = EXCLUDED.in_place,
+				started_at = now(), deadline = NULL, expected_sha256 = NULL, reported_sha256 = NULL,
+				state = 'pending', confirmed_at = NULL, contained_at = NULL, containment_error = NULL
+			RETURNING `+proxyStartCols, runID, gen, jti, mode, inPlace))
+		return err
+	})
 	if err != nil {
 		return ProxyStart{}, fmt.Errorf("store: begin proxy start: %w", err)
 	}
 	return p, nil
+}
+
+// RecordProxyPauses — see RunProxyStarts. The start is read after the lock, so a replacement that committed first
+// is seen and nothing is written.
+func (s PG) RecordProxyPauses(ctx context.Context, start ProxyStart, pauses bool) (bool, error) {
+	var applied bool
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, proxyPausesLockSQL, start.RunID); err != nil {
+			return err
+		}
+		p, _, found, err := lockActiveProxyStart(ctx, tx, start.RunID)
+		if err != nil || !found || p.Generation != start.Generation || !p.StartedAt.Equal(start.StartedAt) {
+			return err
+		}
+		// The insert arm serves a run dispatched before outage terms were kept: its values are the defaults.
+		if _, err := tx.Exec(ctx, `INSERT INTO run_outage_terms (run_id, allowance_s, strict, end_unattended, proxy_pauses) VALUES
+			($1, 3600, false, false, $2) ON CONFLICT (run_id) DO UPDATE SET proxy_pauses = EXCLUDED.proxy_pauses`, start.RunID, pauses); err != nil {
+			return err
+		}
+		applied = true
+		return nil
+	})
+	if err != nil {
+		return false, fmt.Errorf("store: record run proxy pauses: %w", err)
+	}
+	return applied, nil
 }
 
 // lockActiveProxyStart reads and locks the run's active start and the database's now.

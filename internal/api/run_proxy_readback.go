@@ -849,9 +849,7 @@ func (s *Server) handleInternalProxyLoaded(w http.ResponseWriter, r *http.Reques
 		data["switches"] = body.Switches
 	}
 	if !ch.Active {
-		data["jti"] = claims.JTI
-		s.auditReadback(ctx, claims.RunID, "run.policy.report_stale", "denied", ch.Start.Generation, data)
-		writeJSON(w, http.StatusOK, map[string]any{"state": "stale"})
+		s.staleProxyReport(ctx, w, claims.RunID, claims.JTI, ch.Start.Generation, data)
 		return
 	}
 	switch ch.Settled {
@@ -862,13 +860,17 @@ func (s *Server) handleInternalProxyLoaded(w http.ResponseWriter, r *http.Reques
 		ctx := context.WithoutCancel(ctx)
 		s.auditReadbackFailure(ctx, ch, s.containProxyStart(ctx, claims.RunID, ch.Start.Generation))
 	}
-	// The active start's proxy says whether it pauses and recovers (#4082); the flag is written both ways, and a
-	// failed write answers 503 so the proxy reports again (the repeat changes nothing else).
-	if rec, ok := s.cfg.Store.(store.RunTokenRecoverer); ok {
-		if err := rec.SetRunProxyPauses(ctx, claims.RunID, proxyReportsPause(body.Switches) && s.recoverySupported()); err != nil {
-			writeErrorReason(w, http.StatusServiceUnavailable, reasonProxyReportUnrecorded, loggedMsg(ctx, "record whether the run's proxy pauses", err))
-			return
-		}
+	// The active start's proxy says whether it pauses and recovers (#4082); the flag is written both ways, only
+	// while that start is still the run's active one, and a failed write answers 503 so the proxy reports again (the
+	// repeat changes nothing else). A start a replacement took over meanwhile leaves the replacement's flag alone.
+	applied, err := st.RecordProxyPauses(ctx, ch.Start, proxyReportsPause(body.Switches) && s.recoverySupported())
+	if err != nil {
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonProxyReportUnrecorded, loggedMsg(ctx, "record whether the run's proxy pauses", err))
+		return
+	}
+	if !applied {
+		s.staleProxyReport(ctx, w, claims.RunID, claims.JTI, ch.Start.Generation, data)
+		return
 	}
 	status := http.StatusOK
 	if ch.Start.State == types.ProxyStartPending {
@@ -884,6 +886,13 @@ func (s *Server) handleInternalProxyLoaded(w http.ResponseWriter, r *http.Reques
 	if s.closeApprovalsUnderEarlierPolicy(ctx, claims.RunID, ch.Start.Generation) > 0 {
 		s.approvalClosed(ctx, claims.RunID)
 	}
+}
+
+// staleProxyReport answers a report outside the active start: audited, changes nothing, 200 so the proxy stops retrying.
+func (s *Server) staleProxyReport(ctx context.Context, w http.ResponseWriter, runID uuid.UUID, jti string, gen int, data map[string]any) {
+	data["jti"] = jti
+	s.auditReadback(ctx, runID, "run.policy.report_stale", "denied", gen, data)
+	writeJSON(w, http.StatusOK, map[string]any{"state": "stale"})
 }
 
 // writeCompleteJSON is writeJSON with a Content-Length, flushed: the client reads the whole answer, and sees it end,
