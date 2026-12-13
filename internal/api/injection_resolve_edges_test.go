@@ -18,6 +18,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/adoscope"
+	"github.com/cjohnstoniv/wardyn/internal/broker"
+	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/identity"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/test/entrafake"
@@ -33,21 +36,63 @@ func (grantListFailsStore) ListGrantsByRun(context.Context, uuid.UUID) ([]types.
 
 // A grant list that did not answer is a transient 503, never a missing
 // snapshot: the proxy keeps its last-good header across a 503 and drops it on
-// a 403.
+// a 403. The arms are called directly: the HTTP door reads the grant list
+// first and answers the same 503 itself, so it never reaches the arm.
 func TestResolveAWSSSOInjection_GrantListErrorIsStoreUnavailable(t *testing.T) {
 	f := newReauthFixture(t, nil)
 	f.putBlob(t, "alice@example.com", liveSSOBlob())
 	f.srv.cfg.Store = grantListFailsStore{f.srv.cfg.Store}
 
-	w := f.resolve(t)
-	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"reason":"`+reasonSinkStoreUnavailable+`"`) {
-		t.Fatalf("resolve = %d %s, want 503 %s", w.Code, w.Body.String(), reasonSinkStoreUnavailable)
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/internal/injection/"+f.grantID.String(), nil)
+	handled := f.srv.resolveAWSSSOInjection(w, r,
+		&identity.Claims{RunID: f.runID, Sub: "alice@example.com", SPIFFEID: "spiffe://wardyn.local/run"},
+		f.brk.minted, f.grantID)
+	if !handled || w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"reason":"`+reasonSinkStoreUnavailable+`"`) {
+		t.Fatalf("resolve = handled %v %d %s, want 503 %s", handled, w.Code, w.Body.String(), reasonSinkStoreUnavailable)
 	}
 	if strings.Contains(w.Body.String(), reauthToken) {
 		t.Errorf("a refused resolve carries the token: %s", w.Body.String())
 	}
-	if !f.audit.hasReason("secret.read", reasonSinkStoreUnavailable) {
-		t.Error("no secret.read failure row naming store_unavailable")
+	if f.audit.secretReadFailures(reasonSinkStoreUnavailable) != 1 {
+		t.Error("want exactly one secret.read failure row naming store_unavailable")
+	}
+}
+
+// The provider key arm answers 503 for a grant list that could not be read.
+func TestProviderKeySink_GrantListErrorIsStoreUnavailable(t *testing.T) {
+	h, st, g := keySinkGrant(t)
+	h.srv.cfg.Store = grantListFailsStore{h.srv.cfg.Store}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/internal/injection/"+g.ID.String(), nil)
+	handled := h.srv.resolveProviderKeyInjection(w, r,
+		&identity.Claims{RunID: st.run.ID, Sub: mpOwner, SPIFFEID: "spiffe://wardyn.local/run"}, h.broker.minted, g.ID, &st.run)
+	if !handled || w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"reason":"`+reasonSinkStoreUnavailable+`"`) {
+		t.Fatalf("resolve = handled %v %d %s, want 503 %s", handled, w.Code, w.Body.String(), reasonSinkStoreUnavailable)
+	}
+}
+
+// The provider subscription arm answers 503 for a grant list that could not be read.
+func TestProviderSubscriptionSink_GrantListErrorIsStoreUnavailable(t *testing.T) {
+	h, st, _ := subHarness(t, subProvider("claude"))
+	if _, ok := dispatchSub(h, st, &types.RunPolicySpec{}, map[string]string{}, nil); !ok {
+		t.Fatal("dispatch failed")
+	}
+	g := st.grants[0]
+	var scope struct {
+		SecretName string `json:"secret_name"`
+	}
+	_ = json.Unmarshal(g.Spec.Scope, &scope)
+	minted := broker.Minted{Kind: types.GrantAPIKey, JTI: "jti-sub", Injection: &egress.InjectionRule{
+		Host: "api.anthropic.com", Header: "Authorization", SecretName: scope.SecretName, Format: "Bearer %s",
+	}}
+	h.srv.cfg.Store = grantListFailsStore{h.srv.cfg.Store}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/internal/injection/"+g.ID.String(), nil)
+	handled := h.srv.resolveProviderSubscriptionInjection(w, r,
+		&identity.Claims{RunID: st.run.ID, Sub: st.run.CreatedBy, SPIFFEID: "spiffe://wardyn.local/run"}, minted, g.ID)
+	if !handled || w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"reason":"`+reasonSinkStoreUnavailable+`"`) {
+		t.Fatalf("resolve = handled %v %d %s, want 503 %s", handled, w.Code, w.Body.String(), reasonSinkStoreUnavailable)
 	}
 }
 

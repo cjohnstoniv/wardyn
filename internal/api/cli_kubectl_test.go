@@ -443,6 +443,10 @@ func TestKubectlCLI_ResolveRefusals(t *testing.T) {
 	}
 	for _, c := range []tc{
 		{"another subject", func(*testing.T, *kubeFixture, *egress.InjectionRule) string { return "someone-else" }, http.StatusForbidden, reasonOwnerNotCaller},
+		{"a grant list that could not be read", func(_ *testing.T, f *kubeFixture, _ *egress.InjectionRule) string {
+			f.srv.cfg.Store = grantListFailsStore{f.srv.cfg.Store}
+			return kubeOwner
+		}, http.StatusServiceUnavailable, reasonSinkStoreUnavailable},
 		{"another host", func(_ *testing.T, _ *kubeFixture, r *egress.InjectionRule) string {
 			r.Host = "evil.example"
 			return kubeOwner
