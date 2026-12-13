@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"slices"
 	"sync"
@@ -213,6 +214,14 @@ func (s *Server) runnerViewsOf(ctx context.Context, rows []types.Runner, used ma
 		go func() {
 			defer wg.Done()
 			defer func() { <-slots }()
+			// A panic in one row's read costs that row its reported fields, never the process.
+			defer func() {
+				if rec := recover(); rec != nil {
+					slog.ErrorContext(ctx, "wardynd: runner view panicked", slog.String("runner_id", row.ID.String()), slog.Any("panic", rec))
+					out[i] = types.RunnerView{ID: row.ID, Name: row.Name, State: row.State, MintedBy: row.MintedBy,
+						Kind: types.RunnerKindSelfHosted, Version: row.Version, CreatedAt: row.CreatedAt, Limits: row.Limits}
+				}
+			}()
 			out[i] = s.runnerView(ctx, row, used[row.ID.String()], admin)
 		}()
 	}
