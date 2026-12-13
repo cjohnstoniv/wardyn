@@ -155,7 +155,12 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 	// Credential injection: plain HTTP only, exact-allow host only, and only on a transport
 	// that may carry the credential — see injectableTransport. A request nothing was added to is bare: the run
 	// reserves it only for its method (mustRecord).
-	if !p.applyInjection(outReq, host, port) {
+	injected, ierr := p.applyInjection(outReq, host, port)
+	if ierr != nil {
+		p.refusePlainInjection(w, r, host, port, ierr)
+		return
+	}
+	if !injected {
 		outReq = outReq.WithContext(withBareSend(outReq.Context()))
 	}
 
@@ -223,7 +228,10 @@ func (p *Proxy) forwardPlainGatewayRoute(w http.ResponseWriter, r, outReq *http.
 	scheme, defaultPort := p.upstreamSchemeFor(host, port)
 	outReq.URL.Scheme, outReq.URL.Host = scheme, upstreamURLHost(host, port, defaultPort)
 	outReq.Host = outReq.URL.Host
-	p.applyInjection(outReq, host, port)
+	if _, ierr := p.applyInjection(outReq, host, port); ierr != nil {
+		p.refusePlainInjection(w, r, host, port, ierr)
+		return
+	}
 	callID := uuid.NewString()
 	if !p.attachGatewayIdentity(w, r, outReq.Header, rt, host, port, ruleSource, callID) {
 		return
