@@ -48,7 +48,7 @@ func (c *renewCP) handler() http.Handler {
 		c.issued++
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"token":      "renewed-" + itoa(c.issued),
-			"expires_at": time.Now().Add(c.ttl).UTC().Format(time.RFC3339),
+			"expires_at": time.Now().Add(c.ttl).UTC().Format(time.RFC3339Nano),
 		})
 	})
 	mux.HandleFunc("/api/v1/internal/decisions", func(w http.ResponseWriter, r *http.Request) {
