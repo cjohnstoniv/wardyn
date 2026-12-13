@@ -88,7 +88,7 @@ func (s *Server) handleRunnerRegister(w http.ResponseWriter, r *http.Request) {
 		s.registerLimiter.refund(peerKey(r.RemoteAddr), now)
 	}
 	if errors.Is(err, store.ErrConflict) {
-		writeErrorReason(w, http.StatusConflict, reasonRunnerKeyAlreadyRegistered, "this key was already registered; generate a new identity and registration token")
+		writeErrorReason(w, http.StatusConflict, reasonRunnerKeyAlreadyRegistered, "this key was already registered; generate a new identity")
 		return
 	}
 	if err != nil {
