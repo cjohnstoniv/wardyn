@@ -65,18 +65,28 @@ func TestAWSSignInReachRows(t *testing.T) {
 	}
 }
 
-// No enabled bedrock_sso provider, no rows; a failed OIDC probe warns in
-// either mode.
+// No bedrock_sso provider, no rows; a disabled one's region is listed and
+// never probed; a failed OIDC probe warns in either mode.
 func TestAWSSignInReachRows_ScopeAndOIDC(t *testing.T) {
 	h := newHarness(t)
 	srv := h.srv
 	if rows := srv.awsSignInReachRows(credentialSite(openAIProvider()), false); len(rows) != 0 {
 		t.Fatalf("rows without a bedrock_sso provider = %+v", rows)
 	}
+	// A region only a disabled provider names gets its rows, not in use, and
+	// is never probed, recheck or not.
 	off := ssoProvider()
 	off.Disabled = true
-	if rows := srv.awsSignInReachRows(credentialSite(off), false); len(rows) != 0 {
-		t.Fatalf("rows for a disabled provider = %+v", rows)
+	srv.awsReach.probe = func(context.Context, string) error { t.Error("a disabled provider's region was probed"); return nil }
+	rows := srv.awsSignInReachRows(credentialSite(off), true)
+	srv.WaitBackground()
+	if len(rows) != 2 || rows[0].ID != "aws_signin_reach:oidc:us-east-1" {
+		t.Fatalf("rows for a disabled provider = %+v, want its region's two", rows)
+	}
+	for _, r := range rows {
+		if r.SetupReach == nil || r.InUse || r.Status != "info" || r.Fix != "" || !strings.Contains(r.Detail, "does not check") {
+			t.Fatalf("disabled-only row = %+v, want info, not in use, not checked", r)
+		}
 	}
 	srv.awsReach.probe = func(context.Context, string) error { return errors.New("refused") }
 	srv.awsSignInReachRows(credentialSite(ssoProvider()), false)

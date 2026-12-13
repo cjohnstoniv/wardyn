@@ -118,6 +118,17 @@ func awsReachViaProxy(target string) bool {
 	return err == nil && u != nil
 }
 
+// awsReachLast returns target's last probe, starting none.
+func (s *Server) awsReachLast(target string) awsReachResult {
+	m := &s.awsReach
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if res := m.hosts[target]; res != nil {
+		return *res
+	}
+	return awsReachResult{}
+}
+
 // awsReachErrorClass names what kind of failure err is, never its text.
 func awsReachErrorClass(err error) string {
 	var dnsErr *net.DNSError
@@ -135,23 +146,25 @@ func awsReachErrorClass(err error) string {
 	return "the connection failed"
 }
 
-// awsSignInRegions is every region an enabled bedrock_sso provider signs in
-// through, sorted.
-func awsSignInRegions(sc types.SiteConfig) []string {
+// awsSignInRegions is every region a bedrock_sso provider signs in through,
+// sorted, and which of them an enabled one uses.
+func awsSignInRegions(sc types.SiteConfig) (regions []string, inUse map[string]bool) {
 	if sc.ModelProviders == nil {
-		return nil
+		return nil, nil
 	}
-	var regions []string
+	inUse = map[string]bool{}
 	for _, p := range sc.ModelProviders.Providers {
-		if p.Disabled || p.Kind != types.ModelProviderBedrockSSO {
+		r := providerBedrockSettings(p).Region
+		if p.Kind != types.ModelProviderBedrockSSO || !awsSSORegionPattern.MatchString(r) {
 			continue
 		}
-		if r := providerBedrockSettings(p).Region; awsSSORegionPattern.MatchString(r) && !slices.Contains(regions, r) {
+		if !slices.Contains(regions, r) {
 			regions = append(regions, r)
 		}
+		inUse[r] = inUse[r] || !p.Disabled
 	}
 	slices.Sort(regions)
-	return regions
+	return regions, inUse
 }
 
 // awsSignInReachRows are the aws_signin_reach rows: per region, the OIDC host
@@ -164,7 +177,8 @@ func (s *Server) awsSignInReachRows(sc types.SiteConfig, recheck bool) []SetupCh
 		portalFail = "warn"
 	}
 	var rows []SetupCheck
-	for _, region := range awsSignInRegions(sc) {
+	regions, inUse := awsSignInRegions(sc)
+	for _, region := range regions {
 		for _, h := range []struct{ kind, host, failStatus string }{
 			{"oidc", "oidc." + region + ".amazonaws.com", "warn"},
 			{"portal", "portal.sso." + region + ".amazonaws.com", portalFail},
@@ -176,18 +190,34 @@ func (s *Server) awsSignInReachRows(sc types.SiteConfig, recheck bool) []SetupCh
 					h.host = u.Host
 				}
 			}
-			row := awsReachRow(h.kind, region, h.host, h.failStatus, s.awsReachOf(target, recheck))
-			// Every row's region is an enabled provider's (awsSignInRegions).
-			row.SetupReach.ViaProxy, row.SetupReach.InUse = awsReachViaProxy(target), true
+			// A region only disabled providers name is never probed: its row
+			// reports the last probe, if any.
+			var res awsReachResult
+			if inUse[region] {
+				res = s.awsReachOf(target, recheck)
+			} else {
+				res = s.awsReachLast(target)
+			}
+			row := awsReachRow(h.kind, region, h.host, h.failStatus, res, inUse[region])
+			row.SetupReach.ViaProxy = awsReachViaProxy(target)
 			rows = append(rows, row)
 		}
 	}
 	return rows
 }
 
-func awsReachRow(kind, region, host, failStatus string, res awsReachResult) SetupCheck {
-	chk := SetupCheck{ID: "aws_signin_reach:" + kind + ":" + region, Label: "AWS sign-in reach: " + host, SetupReach: &SetupReach{}}
+func awsReachRow(kind, region, host, failStatus string, res awsReachResult, inUse bool) SetupCheck {
+	chk := SetupCheck{ID: "aws_signin_reach:" + kind + ":" + region, Label: "AWS sign-in reach: " + host, SetupReach: &SetupReach{InUse: inUse}}
 	switch {
+	case !inUse:
+		chk.Status, chk.Detail = "info", "Only disabled providers sign in through "+region+", so wardynd does not check "+host+"."
+		if res.known && res.err == nil {
+			chk.Detail = "Only disabled providers sign in through " + region + "; wardynd reached " + host + " when it last checked."
+			chk.LatencyMS = max(int(res.latency.Milliseconds()), 1)
+		} else if res.known {
+			chk.Detail = "Only disabled providers sign in through " + region + "; wardynd could not reach " + host +
+				" when it last checked: " + awsReachErrorClass(res.err) + "."
+		}
 	case !res.known:
 		chk.Status, chk.Detail = "info", "wardynd has not reached "+host+" yet; the check is running."
 	case res.err == nil:
