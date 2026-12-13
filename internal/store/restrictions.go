@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -132,12 +133,21 @@ func GetRestrictionQ(ctx context.Context, q Querier, id uuid.UUID) (types.Restri
 
 // PutRestrictionQ writes r on q: the row, then its members replaced. ErrConflict when the name is taken.
 func PutRestrictionQ(ctx context.Context, q Querier, r types.Restriction, by string) (types.Restriction, error) {
+	var users []string
 	for _, m := range r.Members {
 		if m.SubjectType != types.CapabilitySubjectUser {
 			continue
 		}
 		if err := ruleDelegatePersonSubject(ctx, q, "governance_restriction_members.subject", m.Subject); err != nil {
 			return types.Restriction{}, err
+		}
+		users = append(users, strings.ToLower(m.Subject))
+	}
+	// UnbindIdentity takes the identity row FOR UPDATE and then counts the restrictions keyed on its principal, so
+	// a member written here either commits before that count or waits for the unbind to finish.
+	if len(users) > 0 {
+		if _, err := q.Exec(ctx, `SELECT 1 FROM principal_identities WHERE lower(principal) = ANY($1::text[]) ORDER BY id FOR KEY SHARE`, users); err != nil {
+			return types.Restriction{}, fmt.Errorf("store: lock restriction member identities: %w", err)
 		}
 	}
 	spec, err := json.Marshal(r.Spec)

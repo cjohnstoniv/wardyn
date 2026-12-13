@@ -47,8 +47,13 @@ var _ RunTrees = PG{}
 // maxChildDepth is how many runs a tree holds below its first run (the lineage CHECK of 0704).
 const maxChildDepth = 3
 
+// runLeaseEndedSQL is true for a run that reached its own end and is kept RUNNING for its files (lost_reason 'ended'). A
+// lost mark of any other reason (an outage) leaves a run able to parent a child.
+const runLeaseEndedSQL = `lost_at IS NOT NULL AND lost_reason = '` + string(types.LostEnded) + `'`
+
 // lockRunAncestors locks r's ancestors FOR SHARE, nearest first, and refuses a child whose parent or another
-// ancestor has ended, or whose lineage does not follow its parent's. It is nil for a run with no parent. It runs in
+// ancestor has ended (terminal, or its lease ended while it is kept RUNNING, as OrphanChildRuns reads it), or whose
+// lineage does not follow its parent's. It is nil for a run with no parent. It runs in
 // the child's insert transaction: the kill's compare-and-set updates the parent row, so either the child commits
 // first and the kill's descendants read sees it, or the kill commits first and this read sees the parent ended.
 func lockRunAncestors(ctx context.Context, q queryRower, r types.AgentRun) error {
@@ -63,7 +68,8 @@ func lockRunAncestors(ctx context.Context, q queryRower, r types.AgentRun) error
 		var parent, root *uuid.UUID
 		var depth int
 		var live bool
-		err := q.QueryRow(ctx, `SELECT parent_run_id, root_run_id, child_depth, state IN (`+nonTerminalRunStates+`) AS live
+		err := q.QueryRow(ctx, `SELECT parent_run_id, root_run_id, child_depth,
+				state IN (`+nonTerminalRunStates+`) AND NOT (`+runLeaseEndedSQL+`) AS live
 			FROM agent_runs WHERE id = $1 FOR SHARE`, id).Scan(&parent, &root, &depth, &live)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrRunParentEnded
