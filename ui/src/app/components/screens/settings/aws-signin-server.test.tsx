@@ -10,11 +10,13 @@ import { setField } from "../../../../test/set-field";
 
 vi.mock("../../../lib/api/model-provider-signin", () => ({
   modelProviderSignIn: { pollSignIn: vi.fn(), chooseSignIn: vi.fn() },
+  awsUnreachableHost: (e: { host?: string }) => e?.host ?? "",
 }));
 
 import { HttpError } from "../../../lib/api/core";
 import { modelProviderSignIn, type AwsServerSignIn } from "../../../lib/api/model-provider-signin";
-import { AwsSignInServer, AwsSignInStartRefused } from "./aws-signin-server";
+import { StrictMode } from "react";
+import { AwsSignInServer, AwsSignInStartRefused, localTime } from "./aws-signin-server";
 import { AWS_SIGNIN } from "./login-pane-copy";
 
 const poll = vi.mocked(modelProviderSignIn.pollSignIn);
@@ -30,6 +32,11 @@ const WAITING: AwsServerSignIn = {
   intervalSeconds: 5,
   accounts: [],
   reason: "",
+  awsCode: "",
+  accountId: "",
+  accountName: "",
+  roleName: "",
+  renewsUntil: "",
 };
 const reply = (over: Partial<AwsServerSignIn>): AwsServerSignIn => ({ ...WAITING, ...over });
 
@@ -82,17 +89,112 @@ describe("AwsSignInServer waiting (state 1)", () => {
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the sign-in when AWS cannot be reached: shows 4d, and returns to waiting on the next answer", async () => {
+  it("keeps the link and code on screen when AWS misses a read, and returns to plain waiting on the next answer", async () => {
     poll
       .mockRejectedValueOnce(new HttpError(503, "kept", "aws_signin_unreachable"))
       .mockResolvedValue(reply({}));
     setup();
     await advance(5_100);
-    expect(screen.getByText(AWS_SIGNIN.UNREACHABLE_TITLE)).toBeVisible();
+    expect(screen.getByTestId("aws-signin-missed")).toBeVisible();
+    expect(screen.getByTestId("aws-signin-code")).toHaveTextContent("WDJB-MJHT");
+    expect(screen.queryByText(AWS_SIGNIN.UNREACHABLE_TITLE)).toBeNull();
     await advance(5_100);
     expect(poll).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId("aws-signin-missed")).toBeNull();
+  });
+
+  it("ends on 4d, naming the host, after three misses in a row, and asks no more", async () => {
+    const miss = Object.assign(new HttpError(503, "kept", "aws_signin_unreachable"), { host: "oidc.us-east-1.amazonaws.com" });
+    poll.mockRejectedValue(miss);
+    setup();
+    await advance(5_100);
+    await advance(5_100);
     expect(screen.queryByText(AWS_SIGNIN.UNREACHABLE_TITLE)).toBeNull();
-    expect(screen.getByTestId("aws-signin-code")).toHaveTextContent("WDJB-MJHT");
+    await advance(5_100);
+    expect(screen.getByText(AWS_SIGNIN.UNREACHABLE_TITLE)).toBeVisible();
+    expect(screen.getByText("oidc.us-east-1.amazonaws.com")).toBeVisible();
+    await advance(20_000);
+    expect(poll).toHaveBeenCalledTimes(3);
+  });
+
+  it("a miss after the code ran out is the final 4d at once", async () => {
+    poll.mockRejectedValue(new HttpError(503, "kept", "aws_signin_unreachable"));
+    render(
+      <AwsSignInServer modelProvider="acme-bedrock" start={{ ...WAITING, expiresAt: new Date(Date.now() + 3_000).toISOString() }} onDone={vi.fn()} onCancel={vi.fn()} onRetry={vi.fn()} />,
+    );
+    await advance(5_100);
+    expect(screen.getByText(AWS_SIGNIN.UNREACHABLE_TITLE)).toBeVisible();
+  });
+
+  it("a 4xx ends the sign-in without asking again", async () => {
+    poll.mockRejectedValue(new HttpError(403, "no", "forbidden"));
+    setup();
+    await advance(5_100);
+    expect(screen.getByText(AWS_SIGNIN.FAILED_TITLE)).toBeVisible();
+    await advance(30_000);
+    expect(poll).toHaveBeenCalledTimes(1);
+  });
+
+  it("a 429 asks again at double the interval, and other 4xx are not retried", async () => {
+    poll.mockRejectedValueOnce(new HttpError(429, "slow", "rate_limited")).mockResolvedValue(reply({ intervalSeconds: 0 }));
+    setup();
+    await advance(5_100);
+    expect(poll).toHaveBeenCalledTimes(1);
+    await advance(9_000);
+    expect(poll).toHaveBeenCalledTimes(1);
+    await advance(1_200);
+    expect(poll).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("aws-signin-code")).toBeVisible();
+  });
+
+  it("retries a 5xx and a dropped connection", async () => {
+    poll.mockRejectedValueOnce(new HttpError(502, "bad gateway")).mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValue(reply({}));
+    setup();
+    await advance(5_100);
+    await advance(5_100);
+    await advance(5_100);
+    expect(poll).toHaveBeenCalledTimes(3);
+    expect(screen.getByTestId("aws-signin-code")).toBeVisible();
+  });
+
+  it("a read that fails past the code's expiry ends as expired instead of asking again", async () => {
+    poll.mockRejectedValue(new TypeError("Failed to fetch"));
+    render(
+      <AwsSignInServer modelProvider="acme-bedrock" start={{ ...WAITING, expiresAt: new Date(Date.now() + 3_000).toISOString() }} onDone={vi.fn()} onCancel={vi.fn()} onRetry={vi.fn()} />,
+    );
+    await advance(5_100);
+    expect(screen.getByText(AWS_SIGNIN.EXPIRED_TITLE)).toBeVisible();
+    await advance(30_000);
+    expect(poll).toHaveBeenCalledTimes(1);
+  });
+
+  it("unmounting stops the timer", async () => {
+    poll.mockResolvedValue(reply({}));
+    const { unmount } = render(<AwsSignInServer modelProvider="acme-bedrock" start={WAITING} onDone={vi.fn()} onCancel={vi.fn()} onRetry={vi.fn()} />);
+    await advance(5_100);
+    expect(poll).toHaveBeenCalledTimes(1);
+    unmount();
+    await advance(30_000);
+    expect(poll).toHaveBeenCalledTimes(1);
+  });
+
+  it("under StrictMode keeps one timer: one read per interval", async () => {
+    poll.mockResolvedValue(reply({}));
+    render(
+      <StrictMode>
+        <AwsSignInServer modelProvider="acme-bedrock" start={WAITING} onDone={vi.fn()} onCancel={vi.fn()} onRetry={vi.fn()} />
+      </StrictMode>,
+    );
+    await advance(5_100);
+    expect(poll).toHaveBeenCalledTimes(1);
+    await advance(5_000);
+    expect(poll).toHaveBeenCalledTimes(2);
+  });
+
+  it("names the provider, and does not repeat the dialog's title", () => {
+    render(<AwsSignInServer modelProvider="bedrock-prod" providerName="Bedrock (prod)" start={WAITING} onDone={vi.fn()} onCancel={vi.fn()} onRetry={vi.fn()} />);
+    expect(screen.getByText("Bedrock (prod)")).toBeVisible();
+    expect(screen.queryByRole("heading")).toBeNull();
   });
 });
 
@@ -104,6 +206,7 @@ describe("AwsSignInServer choose and done (states 2 and 3)", () => {
 
   it("lists accounts and roles, posts the picked pair, then ends on Signed in", async () => {
     poll.mockResolvedValueOnce(reply({ state: "choose", accounts: ACCOUNTS }));
+    poll.mockResolvedValue(reply({ state: "done" }));
     choose.mockResolvedValue(undefined);
     const { onDone } = setup();
     await advance(5_100);
@@ -144,11 +247,65 @@ describe("AwsSignInServer choose and done (states 2 and 3)", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(AWS_SIGNIN.CHOICE_REFUSED);
   });
 
-  it("ends on Signed in without a picker when the poll answers done", async () => {
+  it("state 3 reads the stored account, role and renewal off the done reply", async () => {
+    const renewsUntil = "2026-12-14T18:40:00Z";
+    poll.mockResolvedValueOnce(reply({ state: "done", accountId: "482109371156", accountName: "ml-platform-prod", roleName: "BedrockInvoke", renewsUntil }));
+    setup();
+    await advance(5_100);
+    const done = screen.getByTestId("aws-signin-done");
+    expect(done).toHaveTextContent("BedrockInvoke in ml-platform-prod");
+    expect(done).toHaveTextContent("4821 0937 1156");
+    expect(done).toHaveTextContent(`until ${localTime(renewsUntil)}`);
+    expect(done).toHaveTextContent("AWS may end it sooner");
+    expect(screen.queryByRole("radiogroup")).toBeNull();
+  });
+
+  it("state 3 names the account by id when the reply gives no name, and shows no rows when it gives nothing", async () => {
+    poll.mockResolvedValueOnce(reply({ state: "done", accountId: "482109371156", roleName: "Invoke" }));
+    setup();
+    await advance(5_100);
+    expect(screen.getByTestId("aws-signin-done")).toHaveTextContent("Invoke in 482109371156");
+  });
+
+  it("state 3 with an empty done reply keeps the note and the Done button", async () => {
     poll.mockResolvedValueOnce(reply({ state: "done" }));
     setup();
     await advance(5_100);
     expect(screen.getByTestId("aws-signin-done")).toHaveTextContent(/renews it/);
+    expect(screen.queryByText(AWS_SIGNIN.DONE_ACCOUNT)).toBeNull();
+  });
+
+  it("after a choice, one read fills what was stored from the done reply", async () => {
+    poll.mockResolvedValueOnce(reply({ state: "choose", accounts: ACCOUNTS }));
+    choose.mockResolvedValue(undefined);
+    poll.mockResolvedValue(reply({ state: "done", accountId: "482109371156", accountName: "ml-platform-prod", roleName: "ReadOnly", renewsUntil: "2026-12-14T18:40:00Z" }));
+    setup();
+    await advance(5_100);
+    const user = userEvent.setup({ delay: null });
+    await user.click(screen.getByRole("radio", { name: "ml-platform-prod, ReadOnly" }));
+    await user.click(screen.getByRole("button", { name: AWS_SIGNIN.CHOOSE_BUTTON }));
+    expect(await screen.findByText(new RegExp(`until ${localTime("2026-12-14T18:40:00Z")}`))).toBeVisible();
+  });
+
+  it("a read that lands in the same tick as the stored choice cannot undo it", async () => {
+    let late!: (r: AwsServerSignIn) => void;
+    let stored!: () => void;
+    poll.mockResolvedValueOnce(reply({ state: "choose", accounts: ACCOUNTS }));
+    poll.mockImplementationOnce(() => new Promise((r) => (late = r)));
+    poll.mockResolvedValue(reply({ state: "done" }));
+    choose.mockImplementation(() => new Promise<void>((r) => (stored = r)));
+    setup();
+    await advance(5_100);
+    await advance(5_100);
+    const user = userEvent.setup({ delay: null });
+    await user.click(screen.getByRole("radio", { name: "ml-platform-prod, ReadOnly" }));
+    await user.click(screen.getByRole("button", { name: AWS_SIGNIN.CHOOSE_BUTTON }));
+    // The choice's answer and the earlier read's answer settle before React has drawn either.
+    await act(async () => {
+      stored();
+      late(reply({ state: "choose", accounts: ACCOUNTS }));
+    });
+    expect(screen.getByTestId("aws-signin-done")).toBeVisible();
     expect(screen.queryByRole("radiogroup")).toBeNull();
   });
 });
@@ -184,10 +341,16 @@ describe("AwsSignInServer ended states (4a to 4c)", () => {
     expect(screen.getByRole("button", { name: AWS_SIGNIN.CLOSE })).toBeVisible();
   });
 
-  it("4c: aws_refused names the refusal, with Copy details", async () => {
-    await ended({ state: "failed", reason: "aws_refused" });
+  it("4c: aws_refused names the refusal and what AWS said, with Copy details", async () => {
+    await ended({ state: "failed", reason: "aws_refused", awsCode: "InvalidGrantException" });
     expect(screen.getByText(AWS_SIGNIN.REFUSED_TITLE)).toBeVisible();
+    expect(screen.getByText(AWS_SIGNIN.AWS_SAID("InvalidGrantException"))).toBeVisible();
     expect(screen.getByRole("button", { name: AWS_SIGNIN.COPY_DETAILS })).toBeVisible();
+  });
+
+  it("4c without a code says nothing about what AWS said", async () => {
+    await ended({ state: "failed", reason: "aws_refused" });
+    expect(screen.queryByText(/AWS said/)).toBeNull();
   });
 
   it("a pin mismatch gets its own sentence, and an unknown reason the plain one", async () => {
@@ -195,18 +358,31 @@ describe("AwsSignInServer ended states (4a to 4c)", () => {
     expect(screen.getByText(AWS_SIGNIN.FAILED_REASONS.account_role_pin_mismatch)).toBeVisible();
   });
 
-  it("an unknown reason and a lost sign-in read as not finished", async () => {
-    await ended({ state: "none", reason: "" });
+  it("an unknown reason reads as not finished", async () => {
+    await ended({ state: "failed", reason: "something_new" });
     expect(screen.getByText(AWS_SIGNIN.FAILED_TITLE)).toBeVisible();
     expect(screen.getByText(AWS_SIGNIN.FAILED_BODY)).toBeVisible();
+  });
+
+  it("a sign-in the server no longer holds says so without claiming nothing was stored", async () => {
+    await ended({ state: "none", reason: "" });
+    expect(screen.getByText(AWS_SIGNIN.NONE_TITLE)).toBeVisible();
+    expect(screen.getByText(AWS_SIGNIN.NONE_BODY)).toBeVisible();
+    expect(screen.queryByText(/Nothing was signed in/)).toBeNull();
   });
 });
 
 describe("AwsSignInStartRefused (4c, 4d at the POST)", () => {
-  it("4d: an unreachable AWS", () => {
-    render(<AwsSignInStartRefused reason="aws_signin_unreachable" message="m" onRetry={vi.fn()} onCancel={vi.fn()} />);
+  it("4d: an unreachable AWS, naming the host when the server does", () => {
+    render(<AwsSignInStartRefused reason="aws_signin_unreachable" message="m" host="oidc.eu-west-1.amazonaws.com" onRetry={vi.fn()} onCancel={vi.fn()} />);
     expect(screen.getByText(AWS_SIGNIN.UNREACHABLE_TITLE)).toBeVisible();
+    expect(screen.getByText("oidc.eu-west-1.amazonaws.com")).toBeVisible();
     expect(screen.getByText(AWS_SIGNIN.UNREACHABLE_FOOT)).toBeVisible();
+  });
+
+  it("4c: AWS's code from the envelope shows as what AWS said", () => {
+    render(<AwsSignInStartRefused reason="aws_refused" message="refused" awsCode="InvalidClientException" onRetry={vi.fn()} onCancel={vi.fn()} />);
+    expect(screen.getByText(AWS_SIGNIN.AWS_SAID("InvalidClientException"))).toBeVisible();
   });
 
   it("4c: AWS refusing the sign-in shows the server's sentence and retries", async () => {
