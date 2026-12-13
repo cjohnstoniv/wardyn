@@ -38,9 +38,10 @@ export const setup = {
   // drops its host-proxy memo before answering, so the reply comes from the host
   // rather than from up to 30s ago. Omitted on the mount fetch and on every
   // background refresh — a poll must not make the daemon sweep the host.
-  async getSetupStatus(opts?: { recheck?: boolean }): Promise<SetupStatus> {
+  // `recheck: "aws_signin"` re-probes only the AWS sign-in reach rows (the Setup table's Check again).
+  async getSetupStatus(opts?: { recheck?: boolean | "aws_signin" }): Promise<SetupStatus> {
     try {
-      const path = opts?.recheck ? "/setup/status?recheck=1" : "/setup/status";
+      const path = opts?.recheck === "aws_signin" ? "/setup/status?recheck=aws_signin" : opts?.recheck ? "/setup/status?recheck=1" : "/setup/status";
       const res = await wfetch(path, { method: "GET" });
       if (!res.ok) return READY_FALLBACK;
       return (await res.json()) as SetupStatus;

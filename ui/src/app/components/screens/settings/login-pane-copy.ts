@@ -126,3 +126,23 @@ export const AWS_SIGNIN = {
     cli_sign_in_capture_changed: "The AWS CLI setup changed while you were signing in. Nothing was signed in. Start the sign-in again.",
   } as Record<string, string>,
 } as const;
+
+// Setup's AWS sign-in reachability table (the approved Setup mock): the server itself must reach AWS's two hosts.
+export const AWS_REACH = {
+  TITLE: "AWS sign-in reachability",
+  LEAD: "AWS sign-in runs on the Wardyn server, so the server itself must reach these two AWS hosts. Checked when this page opens; never blocks a run.",
+  COL_CHECK: "Check",
+  COL_STATUS: "Status",
+  COL_DETAIL: "Detail",
+  NAME_OIDC: "AWS sign-in",
+  NAME_PORTAL: "AWS portal",
+  VIA_PROXY: "via daemon proxy",
+  REACHABLE: "Reachable",
+  UNREACHABLE: "Unreachable",
+  NOT_CHECKED: "Not checked",
+  NOT_IN_USE: "No provider uses this region yet.",
+  CONNECTED: (viaProxy: boolean, ms: number) => `Connected${viaProxy ? " through the daemon's proxy" : ""} in ${ms} ms.`,
+  CHECK_AGAIN: "Check again",
+  CHECKING: "Checking…",
+  FOOT: "One row pair per region a provider uses. The tag shows when the server reaches AWS through the proxy set by the operator.",
+} as const;
