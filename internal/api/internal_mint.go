@@ -311,21 +311,21 @@ func (s *Server) liveWithholding(ctx context.Context, run types.AgentRun) (withh
 // refuseWithheldGrant answers a mint or a redeem of a grant liveGrantWithheld keeps from the run:
 // 403 credential_withheld with a credential.mint denied row, or the door's own 503 (unread) when it
 // could not be read (never answered unchecked). Before MintForGrant, so nothing is minted or
-// consumed. True when it has answered; otherwise the run it judged with (nil when none), for the
-// door to use rather than read again.
+// consumed. True when it has answered; otherwise the grant it judged (its run and spec, zero when none was read), for
+// the door to use rather than read again.
 func (s *Server) refuseWithheldGrant(w http.ResponseWriter, r *http.Request, claims *identity.Claims, grantID uuid.UUID,
 	unread func(liveGrant, error),
-) (*types.AgentRun, bool) {
+) (liveGrant, bool) {
 	if s.cfg.Store == nil {
-		return nil, false
+		return liveGrant{}, false
 	}
 	lg, err := s.liveGrantWithheld(r.Context(), claims.RunID, grantID)
 	if err != nil {
 		unread(lg, err)
-		return nil, true
+		return liveGrant{}, true
 	}
 	if !lg.found || !lg.withheld {
-		return lg.run, false
+		return lg, false
 	}
 	reason, msg := componentCut(lg.pinned, lg.withdrawn)
 	if reason == "" {
@@ -339,7 +339,7 @@ func (s *Server) refuseWithheldGrant(w http.ResponseWriter, r *http.Request, cla
 			"reason":   reason,
 		})))
 	writeErrorReason(w, http.StatusForbidden, reason, msg)
-	return nil, true
+	return liveGrant{}, true
 }
 
 // withheldUnreadMsg is the logged text of a withheld check that could not be read.
