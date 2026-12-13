@@ -5,6 +5,7 @@ package proxy
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"maps"
 	"net"
@@ -791,5 +792,34 @@ func TestAllowsLiteralIPFollowsEveryDeny(t *testing.T) {
 	p := CompilePolicy(types.RunPolicySpec{AllowedDomains: allow, DeniedDomains: []string{"*.1.2.3:8443"}})
 	if !p.AllowsLiteralIP(ip, 443) {
 		t.Error("a port the wildcard deny does not name lost its exact allowance")
+	}
+}
+
+// At admission an exactly listed private literal that a live or wildcard deny covers is refused by the
+// policy, not the address guard; the same literal on an unaffected port is still admitted.
+func TestEvaluateDeniedExactLiteralIsAPolicyDenial(t *testing.T) {
+	const ip = "10.1.2.3"
+	for name, tc := range map[string]struct {
+		spec types.RunPolicySpec
+		live []string
+	}{
+		"live deny":                     {types.RunPolicySpec{AllowedDomains: []string{ip}}, []string{ip}},
+		"wildcard deny":                 {types.RunPolicySpec{AllowedDomains: []string{ip}, DeniedDomains: []string{"*.1.2.3"}}, nil},
+		"live deny, refuse_ip_literals": {types.RunPolicySpec{AllowedDomains: []string{ip}, AllowAllEgress: true, RefuseIPLiterals: true}, []string{ip}},
+		"wildcard deny, refuse_ip_literals": {types.RunPolicySpec{AllowedDomains: []string{ip}, DeniedDomains: []string{"*.1.2.3"},
+			AllowAllEgress: true, RefuseIPLiterals: true}, nil},
+	} {
+		p, _ := newTestProxy(t, tc.spec, "127.0.0.1:1", nil, nil)
+		if tc.live != nil {
+			p.policy.live.set(tc.live)
+		}
+		d, _, log := p.evaluate(context.Background(), ip, 443, "CONNECT", "")
+		if d != egress.Deny || log == nil || log.RuleSource != "policy:denied" {
+			t.Errorf("%s: evaluate = %s %v, want deny by policy:denied", name, d, log)
+		}
+	}
+	p, _ := newTestProxy(t, types.RunPolicySpec{AllowedDomains: []string{ip}, DeniedDomains: []string{"*.1.2.3:8443"}}, "127.0.0.1:1", nil, nil)
+	if d, _, log := p.evaluate(context.Background(), ip, 443, "CONNECT", ""); d != egress.Allow {
+		t.Errorf("unaffected port: evaluate = %s %v, want allow", d, log)
 	}
 }

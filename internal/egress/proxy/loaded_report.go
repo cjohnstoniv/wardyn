@@ -91,11 +91,14 @@ func (p *Proxy) reportLoaded(ctx context.Context, r LoadedReport, t reportTiming
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(retryWait(backoff)):
+		case <-time.After(reportWait(backoff)):
 		}
 		backoff = min(2*backoff, t.maxBackoff)
 	}
 }
+
+// reportWait is the wait before a retry. A variable, so a test can see what reportLoaded asks of it.
+var reportWait = retryWait
 
 // retryWait is a uniform wait in (0, backoff], so reporters that failed together do not retry together.
 func retryWait(backoff time.Duration) time.Duration {
