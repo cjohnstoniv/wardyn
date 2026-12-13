@@ -764,14 +764,108 @@ func TestADORunPATValidTo(t *testing.T) {
 	for name, tc := range map[string]struct {
 		endsAt *time.Time
 		want   time.Time
+		wantOK bool
 	}{
-		"no end":           {nil, now.Add(8 * time.Hour)},
-		"the run ends":     {&end, end.Add(adoRunPATEndGrace)},
-		"the run is ended": {&past, now.Add(adoRunPATEndGrace)},
+		"no end":           {nil, now.Add(8 * time.Hour), true},
+		"the run ends":     {&end, end.Add(adoRunPATEndGrace), true},
+		"the run is ended": {&past, time.Time{}, false},
 	} {
-		if got := adoRunPATValidTo(now, 8, tc.endsAt); !got.Equal(tc.want.UTC().Truncate(time.Second)) {
-			t.Errorf("%s: validTo = %v, want %v", name, got, tc.want)
+		got, ok := adoRunPATValidTo(now, 8, tc.endsAt)
+		if ok != tc.wantOK || !got.Equal(tc.want.UTC().Truncate(time.Second)) {
+			t.Errorf("%s: validTo = %v ok=%v, want %v ok=%v", name, got, ok, tc.want, tc.wantOK)
 		}
+	}
+}
+
+// A renewal that finds the sign-in ended is the answer: the cached token is not handed out.
+func TestMintedPAT_RenewalSignInEndedServesNoCachedToken(t *testing.T) {
+	fx := newADOPATFixture(t)
+	first := fx.ok(t, "dev.azure.com", nil)
+	fx.setClock(fx.validTo(t, first.JTI).Add(-time.Minute))
+	fx.pats.createErr = fmt.Errorf("%w: the sign-in ended while this token was created", ErrADOEntraNotCaptured)
+	if w, got := fx.resolve(t, "dev.azure.com", nil); w.Code == http.StatusOK {
+		t.Fatalf("resolve answered 200 with token %s after the sign-in ended", got.JTI)
+	}
+}
+
+// A dispatch whose run ended before it took the token lock creates no token.
+func TestMintedPAT_DispatchOfAnEndedRunCreatesNoToken(t *testing.T) {
+	fx := newADOPATLane(t)
+	fx.st.edit(fx.run.ID, func(r *types.AgentRun) { r.State = types.RunKilled })
+	if fx.dispatch(t) {
+		t.Fatal("dispatch went ahead for a killed run")
+	}
+	if n := fx.pats.createCount(); n != 0 {
+		t.Fatalf("creates = %d, want none", n)
+	}
+	if got := fx.st.runs[fx.run.ID].State; got != types.RunKilled {
+		t.Fatalf("run state = %q, want the kill left as it was", got)
+	}
+}
+
+// A run past its recorded end gets no new token, whatever asks for one; a run short of it stays bounded by the
+// end plus the grace.
+func TestMintedPAT_NoTokenPastTheRunsEnd(t *testing.T) {
+	fx := newADOPATFixture(t)
+	first := fx.ok(t, "dev.azure.com", nil)
+	end := *fx.run.EndsAt
+	if got := fx.validTo(t, first.JTI); got.After(end.Add(adoRunPATEndGrace)) {
+		t.Fatalf("validTo %v is past the end plus grace %v", got, end.Add(adoRunPATEndGrace))
+	}
+	fx.setClock(end.Add(time.Minute))
+	if w, got := fx.resolve(t, "dev.azure.com", stale(first.JTI)); w.Code == http.StatusOK {
+		t.Fatalf("resolve answered 200 with token %s for a run past its end", got.JTI)
+	}
+	if n := fx.pats.createCount(); n != 1 {
+		t.Fatalf("creates = %d, want only the dispatch's", n)
+	}
+}
+
+// cancelOnInsertStore cuts the mint's context as the token's row is written, and fails the write.
+type cancelOnInsertStore struct {
+	*adoPATStore
+	cancel context.CancelFunc
+}
+
+func (s cancelOnInsertStore) InsertRunPAT(context.Context, store.RunPAT) error {
+	s.cancel()
+	return context.Canceled
+}
+
+// revokeCtxPATs records the context its Revoke was handed.
+type revokeCtxPATs struct {
+	*fakeADOPATs
+	ctxErr      error
+	hasDeadline bool
+}
+
+func (c *revokeCtxPATs) Revoke(ctx context.Context, org, accessToken, id string) error {
+	_, c.hasDeadline = ctx.Deadline()
+	c.ctxErr = ctx.Err()
+	return c.fakeADOPATs.Revoke(context.WithoutCancel(ctx), org, accessToken, id)
+}
+
+// A token created and then not recorded is revoked on a live, bounded context even when the mint's own was cut.
+func TestMintedPAT_UnrecordedTokenIsRevokedOnALiveContext(t *testing.T) {
+	fx := newADOPATFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fx.srv.cfg.Store = cancelOnInsertStore{adoPATStore: fx.st, cancel: cancel}
+	rc := &revokeCtxPATs{fakeADOPATs: &fakeADOPATs{}}
+	fx.srv.adoPATs = rc
+	sn := fx.ado.snapshot()
+	cfg, status, _, _ := fx.srv.adoEntraConfigFor(ctx, sn)
+	if status != 0 {
+		t.Fatalf("config status %d", status)
+	}
+	if _, err := fx.srv.mintRunPAT(ctx, fx.run.ID, sn, cfg, fx.ado.caps, fx.clock().Add(time.Hour), adoPATMintDispatch); err == nil {
+		t.Fatal("mint succeeded though its row could not be written")
+	}
+	if rc.ctxErr != nil || !rc.hasDeadline {
+		t.Fatalf("revoke context err = %v, deadline = %v; want a live context with a deadline", rc.ctxErr, rc.hasDeadline)
+	}
+	if got := len(rc.revokedIDs()); got != 1 {
+		t.Fatalf("revoked %d tokens, want the unrecorded one", got)
 	}
 }
 

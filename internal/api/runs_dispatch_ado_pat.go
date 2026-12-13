@@ -61,6 +61,9 @@ const (
 	adoPATRevokeUnrecorded = "unrecorded"
 )
 
+// adoPATCleanupTimeout bounds the revoke of a token that was created and could not be recorded.
+const adoPATCleanupTimeout = 30 * time.Second
+
 // The launch and resolve refusals: the approved mock's sentences and the
 // owner-approved additions (2026-09-30).
 const (
@@ -100,19 +103,20 @@ func adoRunPATValue(token string) string {
 }
 
 // adoRunPATValidTo is when a token created now expires: the row's longest
-// token life, but never more than adoRunPATEndGrace past the run's own end,
-// and never less than adoRunPATEndGrace from now.
-func adoRunPATValidTo(now time.Time, hours int, endsAt *time.Time) time.Time {
+// token life, but never more than adoRunPATEndGrace past the run's own end.
+// ok is false when the run's end has already passed: no token is created
+// then, since any lifetime would sit past the end-time bound.
+func adoRunPATValidTo(now time.Time, hours int, endsAt *time.Time) (validTo time.Time, ok bool) {
 	v := now.Add(time.Duration(hours) * time.Hour)
 	if endsAt != nil {
+		if endsAt.Before(now) {
+			return time.Time{}, false
+		}
 		if end := endsAt.Add(adoRunPATEndGrace); end.Before(v) {
 			v = end
 		}
 	}
-	if floor := now.Add(adoRunPATEndGrace); v.Before(floor) {
-		v = floor
-	}
-	return v.UTC().Truncate(time.Second)
+	return v.UTC().Truncate(time.Second), true
 }
 
 // runPATClient is the token API a run's creates and revokes go to: the
@@ -294,8 +298,18 @@ func (s *Server) dispatchRunPAT(ctx context.Context, run types.AgentRun, ado ado
 		_, reason, body := adoRunPATRefusal(err)
 		return s.refuseADOEntraDispatch(ctx, run, reason, body)
 	}
-	pat, err := s.mintRunPAT(lctx, run.ID, sn, cfg, ado.caps,
-		adoRunPATValidTo(s.boundNow(ctx), ado.patHours, run.EndsAt), adoPATMintDispatch)
+	// The caller's snapshot may predate an end: the stored run is read under the lock, as every later mint does.
+	var pat adoPAT
+	live, err := s.cfg.Store.GetRun(lctx, run.ID)
+	validTo, ok := adoRunPATValidTo(s.boundNow(ctx), ado.patHours, live.EndsAt)
+	switch {
+	case err != nil:
+		err = fmt.Errorf("%w: %w", errADOPATRunUnread, err)
+	case live.State.IsTerminal(), !ok:
+		err = errADOPATRunEnded
+	default:
+		pat, err = s.mintRunPAT(lctx, run.ID, sn, cfg, ado.caps, validTo, adoPATMintDispatch)
+	}
 	if err == nil {
 		e.owner, e.cur, e.caps = sn.OwnerSubject, pat, slices.Clone(ado.caps)
 		if err = s.saveRunPAT(lctx, run.ID, e); err != nil {
@@ -395,7 +409,7 @@ func (s *Server) runPATFor(ctx context.Context, runID uuid.UUID, sn adoEntraScop
 	row, _ := gitProviderRowByID(sc, sn.ProviderRowID) // driftFrom proved it live with an Entra block
 	ceiling := effectiveADOCeiling(row.Entra, adoCapOf(s.outerLayers(ctx, run)))
 	now := s.boundNow(ctx)
-	validTo := adoRunPATValidTo(now, row.Entra.PATHours(), run.EndsAt)
+	validTo, withinEnd := adoRunPATValidTo(now, row.Entra.PATHours(), run.EndsAt)
 	stale := e.cur
 	var reason string
 	switch {
@@ -410,10 +424,13 @@ func (s *Server) runPATFor(ctx context.Context, runID uuid.UUID, sn adoEntraScop
 		e.forcedAt = now
 	case !e.covers(want):
 		reason = adoPATMintWiden
-	case e.cur.ValidTo.Sub(now) < adoRunPATRenewWindow && validTo.After(e.cur.ValidTo):
+	case e.cur.ValidTo.Sub(now) < adoRunPATRenewWindow && withinEnd && validTo.After(e.cur.ValidTo):
 		reason = adoPATMintRenewal
 	default:
 		return e.cur, nil
+	}
+	if !withinEnd {
+		return adoPAT{}, errADOPATRunEnded // a new token would outlive the run's end by more than the grace
 	}
 	// A new token never drops access the run already holds, only what the
 	// live ceiling no longer allows.
@@ -428,9 +445,10 @@ func (s *Server) runPATFor(ctx context.Context, runID uuid.UUID, sn adoEntraScop
 		if reason == adoPATMintUpstream401 {
 			_ = s.saveRunPAT(ctx, runID, e) // the forced-mint mark holds even when the mint failed
 		}
-		if reason == adoPATMintRenewal && e.cur.ValidTo.After(now) {
+		if reason == adoPATMintRenewal && e.cur.ValidTo.After(now) && adoRenewalTransient(err) {
 			// The current token still works until its validTo; the next resolve
-			// tries again. Past it, the failure is the answer.
+			// tries again. Past it, or when the failure is not a passing one
+			// (the sign-in ended, a refusal), the failure is the answer.
 			return e.cur, nil
 		}
 		return adoPAT{}, err
@@ -451,10 +469,29 @@ func (s *Server) runPATFor(ctx context.Context, runID uuid.UUID, sn adoEntraScop
 	return pat, nil
 }
 
+// adoRenewalTransient says a failed renewal is a passing outage, the only failure that leaves the cached
+// token in use: a provider answer that is not a refusal, or an unreachable provider. A sign-in that ended, a
+// refused or unauthorised create and a deployment that cannot mint are the answer.
+func adoRenewalTransient(err error) bool {
+	var pe *adoPATError
+	if errors.As(err, &pe) {
+		return adoPATTransientStatus(pe.Status)
+	}
+	switch {
+	case errors.Is(err, errADOPATUnavailable), errors.Is(err, ErrADOMintNeedsSecret):
+		return false
+	}
+	return ADOEntraClassify(err) == ADOEntraFailureUnavailable
+}
+
 // revokeNeverRecordedPAT is the best-effort revoke of a token that was created but could not be
 // recorded, so no row exists for the sweep to find. A failure is logged and audited with the
 // authorization id: otherwise a live token nobody recorded is untraceable (#2802).
 func (s *Server) revokeNeverRecordedPAT(ctx context.Context, runID uuid.UUID, client adoPATClient, org, accessToken, authorizationID, reason string) {
+	// The mint may have failed because ctx was cut: the compensating revoke and its failure row run on a
+	// context of their own, bounded.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), adoPATCleanupTimeout)
+	defer cancel()
 	err := client.Revoke(ctx, org, accessToken, authorizationID)
 	if err == nil {
 		return
