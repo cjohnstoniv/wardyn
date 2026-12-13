@@ -489,14 +489,15 @@ func (s *Server) runPATFor(ctx context.Context, runID uuid.UUID, sn adoEntraScop
 
 // adoRenewalTransient says a failed renewal is a passing outage, the only failure that leaves the cached
 // token in use: a provider answer that is not a refusal, or an unreachable provider. A sign-in that ended, a
-// refused or unauthorised create and a deployment that cannot mint are the answer.
+// refused or unauthorised create, a deployment that cannot mint and a run with no masking manifest are the
+// answer.
 func adoRenewalTransient(err error) bool {
 	var pe *adoPATError
 	if errors.As(err, &pe) {
 		return adoPATTransientStatus(pe.Status)
 	}
 	switch {
-	case errors.Is(err, errADOPATUnavailable), errors.Is(err, ErrADOMintNeedsSecret):
+	case errors.Is(err, errADOPATUnavailable), errors.Is(err, ErrADOMintNeedsSecret), errors.Is(err, errADOPATRunUnmasked):
 		return false
 	}
 	return ADOEntraClassify(err) == ADOEntraFailureUnavailable

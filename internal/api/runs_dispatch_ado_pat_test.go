@@ -1066,3 +1066,11 @@ func TestMintedPAT_PastTheRunsEndAnExpiredCachedTokenIsNotServed(t *testing.T) {
 		t.Fatalf("creates = %d, want only the dispatch's", n)
 	}
 }
+
+// A renewal refused because the run has no masking manifest is the answer, not a passing outage, so the
+// cached token is not kept in use.
+func TestADORenewalTransient_RunWithNoManifestIsTheAnswer(t *testing.T) {
+	if adoRenewalTransient(fmt.Errorf("renew: %w", errADOPATRunUnmasked)) {
+		t.Fatal("a run with no masking manifest was read as a passing outage")
+	}
+}
