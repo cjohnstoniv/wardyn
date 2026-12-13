@@ -211,3 +211,6 @@ ff1b8bb72f477ffbff37ba91f7e6d3fc18e87cf9:cmd/wardynd/recovery_target_pg_test.go:
 ff1b8bb72f477ffbff37ba91f7e6d3fc18e87cf9:internal/db/missing_migrations_test.go:generic-api-key:21
 # Age key parser tests: malformed placeholders (AGE-SECRET-KEY-PQ-1NOTAKEYATALL) the parser must refuse, not keys.
 e904f2315698f8e4893c9ec685b96e476afa7317:internal/secretstore/kek/agekey_test.go:generic-api-key:48
+# Extra header name rule tests: header names (X-PasswdHash, X-DbPasswdB64) the save rule refuses, not keys.
+26a3e3b85d1544344edd0c1000e8ba8e43e37d2e:internal/api/model_provider_headers_put_test.go:generic-api-key:142
+26a3e3b85d1544344edd0c1000e8ba8e43e37d2e:internal/egress/proxy/header_fold_test.go:generic-api-key:445
