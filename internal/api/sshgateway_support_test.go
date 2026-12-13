@@ -883,7 +883,13 @@ func TestSSHSupport_CompletionRowsNameTheGrant(t *testing.T) {
 		{"sftp", "ssh.sftp.transfer"},
 		{"sync", "ssh.sync.transfer"},
 	} {
-		completion := func(r *sshSupportRig) *types.AuditEvent {
+		// A completion row is written when the channel's bridge ends, and an sftp or sync channel ends only with its
+		// client: the client is closed once the bridge has started its process.
+		completion := func(r *sshSupportRig, client *ssh.Client) *types.AuditEvent {
+			for deadline := time.Now().Add(3 * time.Second); r.execs.Load() == 0 && time.Now().Before(deadline); {
+				time.Sleep(5 * time.Millisecond)
+			}
+			_ = client.Close()
 			deadline := time.Now().Add(3 * time.Second)
 			for time.Now().Before(deadline) {
 				for _, outcome := range []string{"success", "failure"} {
@@ -903,7 +909,7 @@ func TestSSHSupport_CompletionRowsNameTheGrant(t *testing.T) {
 			}
 			defer client.Close()
 			sshTryFor(tc.kind)(t, client)
-			ev := completion(r)
+			ev := completion(r, client)
 			if ev == nil {
 				t.Fatalf("no %s row; events=%s", tc.action, auditDump(r.h.audit.snapshot(), r.run.ID))
 			}
@@ -921,7 +927,7 @@ func TestSSHSupport_CompletionRowsNameTheGrant(t *testing.T) {
 			}
 			defer client.Close()
 			sshTryFor(tc.kind)(t, client)
-			ev := completion(r)
+			ev := completion(r, client)
 			if ev == nil {
 				t.Fatalf("no %s row; events=%s", tc.action, auditDump(r.h.audit.snapshot(), r.run.ID))
 			}

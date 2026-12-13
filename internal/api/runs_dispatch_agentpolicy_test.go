@@ -272,6 +272,8 @@ func TestAgentPolicyDispatchFailsTheRunWhenCapabilitiesAreUnknown(t *testing.T) 
 // written only once Exec has succeeded, and never for a refused one. Even
 // then it records delivered:false: libkrun may run the guest as root, which
 // the file's immutability depends on it not being, and that is unverified.
+// A refused Exec fails the run with the fixed agent-start hint; the driver's
+// text goes to the server log, not to the run's owner.
 func TestAgentPolicyDispatchExecLessRowWaitsForTheAgent(t *testing.T) {
 	krun := map[types.ConfinementClass]string{types.CC1: "oci/krun"}
 
@@ -299,8 +301,8 @@ func TestAgentPolicyDispatchExecLessRowWaitsForTheAgent(t *testing.T) {
 		if data != nil {
 			t.Errorf("run.agent_policy.write %+v recorded, but the driver refused the file at Exec and no agent ever ran", *data)
 		}
-		if st.state != types.RunFailed || !strings.Contains(st.failureHint, refusal) {
-			t.Errorf("run state %s hint %q, want FAILED carrying the driver's refusal", st.state, st.failureHint)
+		if st.state != types.RunFailed || st.failureHint != agentStartFailedHint {
+			t.Errorf("run state %s hint %q, want FAILED with the fixed start hint %q and none of the driver's text", st.state, st.failureHint, agentStartFailedHint)
 		}
 	})
 }

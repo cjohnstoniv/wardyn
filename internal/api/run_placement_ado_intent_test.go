@@ -81,9 +81,12 @@ func TestLocalCredentialIntentsRefuseTheAWSCLI(t *testing.T) {
 func TestRedirectIntentsRefuseAnUnreadableSecretInventory(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil).WithContext(operatorCtx(adoTestOwner, "m@corp.example", oidc.RoleUser))
 	feed := feedSite()
-	feed.WorkspaceProviders.Git[0].BaseURLs = []string{"https://dev.azure.com"} // lane off: the redirect carries its own token
-	npm := types.RunPolicySpec{AllowedDomains: []string{"registry.npmjs.org"}}
-	other := types.RunPolicySpec{AllowedDomains: []string{"example.org"}}
+	feed.WorkspaceProviders.Git[0].BaseURLs = []string{"https://dev.azure.com"}
+	// A run across two organisations: the per-person lane is off, so the redirect carries its own token. On a
+	// single-organisation run the lane carries the feed host and the redirect reads no inventory.
+	ws := []types.WorkspaceRepo{{Repo: adoTestRepo}}
+	npm := types.RunPolicySpec{AllowedDomains: []string{"registry.npmjs.org"}, WorkspaceRepos: ws}
+	other := types.RunPolicySpec{AllowedDomains: []string{"example.org"}, WorkspaceRepos: ws}
 	srv := func(sec secretstore.Store) *Server {
 		return &Server{cfg: Config{Store: &adoTestStore{site: feed}, Secrets: sec}}
 	}

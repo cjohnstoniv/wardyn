@@ -114,6 +114,9 @@ func (h *haADO) stateRows() int {
 // Azure DevOps is asked for a token: nothing is created, no mint row is written and no state is saved.
 func TestHALivePG_RunWithNoMaskingManifestIsRefusedBeforeAnyTokenIsCreated(t *testing.T) {
 	h := newHAADOManifest(t, false)
+	// Dispatch runs while the run is STARTING, the state its refusal fails the run from.
+	h.st.edit(h.run.ID, func(r *types.AgentRun) { r.State = types.RunStarting })
+	h.run.State = types.RunStarting
 	if h.dispatch(t) {
 		t.Fatal("a run with no masking manifest was dispatched a token")
 	}
