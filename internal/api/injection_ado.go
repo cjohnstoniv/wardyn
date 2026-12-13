@@ -149,13 +149,9 @@ func (s *Server) adoEntraAccessFor(ctx context.Context, cfg ADOEntraConfig, owne
 		parts = append(parts[:4], "ceiling", strings.Join(cfg.Scopes, " "))
 	}
 	key := strings.Join(parts, "\x00")
-	if a, ok := s.adoEntraTokens.get(key, s.cfg.Now()); ok && !fresh {
-		rev, guarded, err := s.entraRevision(ctx, owner, adoCapture(cfg))
-		if err == nil && (!guarded || (rev != "" && rev == a.rev)) {
-			return a.ADOEntraAccess, nil
-		}
-		if err == nil {
-			s.adoEntraTokens.forget(owner) // deleted or replaced on another replica: what is held here came from the old one
+	if !fresh {
+		if a, ok := s.cachedADOEntraAccess(ctx, cfg, owner, key); ok {
+			return a, nil
 		}
 	}
 	if scopes == nil {
@@ -172,6 +168,13 @@ func (s *Server) adoEntraAccessFor(ctx context.Context, cfg ADOEntraConfig, owne
 		return ADOEntraAccess{}, err
 	}
 	defer unlock()
+	// A caller ahead of this one may have just filled the key, so a miss is
+	// asked again under the lock before it redeems; fresh always redeems.
+	if !fresh {
+		if a, ok := s.cachedADOEntraAccess(lctx, cfg, owner, key); ok {
+			return a, nil
+		}
+	}
 	a, err := s.redeemADOEntraAccessLocked(lctx, cfg, owner, scopes)
 	if err != nil {
 		return ADOEntraAccess{}, err
@@ -184,6 +187,23 @@ func (s *Server) adoEntraAccessFor(ctx context.Context, cfg ADOEntraConfig, owne
 	}
 	s.adoEntraTokens.put(key, adoEntraCached{ADOEntraAccess: a, rev: rev, filled: s.cfg.Now()})
 	return a, nil
+}
+
+// cachedADOEntraAccess is the token held under key while it is comfortably live
+// and the stored sign-in is still the revision it was redeemed from.
+func (s *Server) cachedADOEntraAccess(ctx context.Context, cfg ADOEntraConfig, owner, key string) (ADOEntraAccess, bool) {
+	a, ok := s.adoEntraTokens.get(key, s.cfg.Now())
+	if !ok {
+		return ADOEntraAccess{}, false
+	}
+	rev, guarded, err := s.entraRevision(ctx, owner, adoCapture(cfg))
+	if err == nil && (!guarded || (rev != "" && rev == a.rev)) {
+		return a.ADOEntraAccess, true
+	}
+	if err == nil {
+		s.adoEntraTokens.forget(owner) // deleted or replaced on another replica: what is held here came from the old one
+	}
+	return ADOEntraAccess{}, false
 }
 
 // adoRequestScopes is what a resolve asks the authority for: the row's

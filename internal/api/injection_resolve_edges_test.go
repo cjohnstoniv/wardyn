@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/adoscope"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
+	"github.com/cjohnstoniv/wardyn/test/entrafake"
 )
 
 // grantListFailsStore answers every other call as the wrapped store does and
@@ -171,5 +173,42 @@ func TestADOCapability_OnceIsNotSpentWhenMaskingRefuses(t *testing.T) {
 	granted(t, f.ask(t, adoscope.CapPR, types.FirstUseWaitForReview, a, prPath))
 	if f.row(a).MintedJTI == "" {
 		t.Error("the retry did not spend the approval")
+	}
+}
+
+// Concurrent cold resolves for one sign-in share one redemption: each caller
+// that waited on the redemption lock finds the key the first filled. A fresh
+// ask still redeems.
+func TestADOEntraAccessFor_ConcurrentColdResolvesShareOneRedemption(t *testing.T) {
+	rf := newADOResolveFixture(t)
+	var issued atomic.Int32
+	rf.fake.OnIssue(func(entrafake.IssuedToken) { issued.Add(1) })
+
+	const callers = 8
+	var wg sync.WaitGroup
+	tokens := make([]string, callers)
+	errs := make([]error, callers)
+	for i := range callers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			a, err := rf.srv.adoEntraAccessFor(context.Background(), rf.cfg, rf.subject, nil, false)
+			tokens[i], errs[i] = a.AccessToken, err
+		}()
+	}
+	wg.Wait()
+	for i := range callers {
+		if errs[i] != nil || tokens[i] == "" || tokens[i] != tokens[0] {
+			t.Fatalf("caller %d: token %q err %v, want the one shared token %q", i, tokens[i], errs[i], tokens[0])
+		}
+	}
+	if n := issued.Load(); n != 1 {
+		t.Fatalf("redemptions = %d, want 1 shared by %d concurrent cold resolves", n, callers)
+	}
+	if _, err := rf.srv.adoEntraAccessFor(context.Background(), rf.cfg, rf.subject, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if n := issued.Load(); n != 2 {
+		t.Errorf("redemptions after a fresh ask = %d, want 2", n)
 	}
 }
