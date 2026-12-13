@@ -139,6 +139,32 @@ func TestRunnerProxyRunByIP(t *testing.T) {
 	}
 }
 
+// A source lookup asks the apiserver for the pods holding that address only, so unrelated proxies are never read; a
+// mapped IPv4 source is asked for in its plain form. What comes back is still checked: a deleting proxy is refused.
+func TestRunnerProxyRunByIPSelectsByAddress(t *testing.T) {
+	h := newRunnerHarness(t)
+	ctx := context.Background()
+	var fields []string
+	h.cs.PrependReactor("list", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		fields = append(fields, a.(clienttesting.ListAction).GetListRestrictions().Fields.String())
+		return false, nil, nil
+	})
+	if _, ok, err := h.d.ProxyRunByIP(ctx, netip.MustParseAddr("::ffff:10.244.1.8")); ok || err != nil {
+		t.Fatalf("ProxyRunByIP = %v, %v; want a miss", ok, err)
+	}
+	if !slices.Equal(fields, []string{"status.podIP=10.244.1.8"}) {
+		t.Fatalf("list field selectors = %q, want only status.podIP=10.244.1.8", fields)
+	}
+	deleting := h.proxyPod("n1")
+	deleting.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+	if _, err := h.cs.CoreV1().Pods(testNamespace).Create(ctx, deleting, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := h.d.ProxyRunByIP(ctx, netip.MustParseAddr(deleting.Status.PodIP)); ok {
+		t.Fatal("a deleting proxy was admitted")
+	}
+}
+
 func TestRunnerRelaySourceVerdict(t *testing.T) {
 	if err := relaySourceVerdict("10.244.1.7", netip.MustParseAddr("10.244.1.7")); err != nil {
 		t.Fatal(err)
