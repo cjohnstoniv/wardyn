@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"net"
 	"os"
@@ -481,6 +482,26 @@ func TestSpoolSinkSettlesOnAReplyReadToTheEnd(t *testing.T) {
 	want := runnerspool.Loss{Count: 1, Basis: runnerspool.LossExact}
 	if loss, err := h.gone(t.Context()); err != nil || loss != want {
 		t.Fatalf("loss = %+v, %v; want %+v, by the corrected reply", loss, err, want)
+	}
+}
+
+// A connection that ends where a new frame would begin but without the proxy's TLS close proves nothing, though the
+// sink read every frame on it: a proxy killed after its reply, or one that closed with a correction still unsent, ends
+// so. The settlement takes an estimate.
+func TestSpoolSinkSettlesARawEndAsAnEstimate(t *testing.T) {
+	ln := &stallListener{}
+	h := newSinkHarnessOn(t, ln.wrap)
+	c, gen, _ := h.drainedOnce(ln)
+	correct(t, c, gen)
+	// The raw end alone, as a killed process's: a half close, so a frame runnerd sent that this side never read
+	// cannot turn it into a reset.
+	if err := c.(*tls.Conn).NetConn().(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	h.waitEnded(1)
+	want := h.estimate()
+	if loss, err := h.gone(t.Context()); err != nil || loss != want {
+		t.Fatalf("loss = %+v, %v; want %+v", loss, err, want)
 	}
 }
 
