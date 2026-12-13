@@ -946,17 +946,14 @@ func (s *Server) RedeemEndpointOIDCAccess(ctx context.Context, owner string, row
 	return s.redeemEntraAccessLocked(lctx, ADOEntraConfig{}, ec, owner, ec.scopes)
 }
 
-// revokeEndpointOIDC asks the authority to revoke owner's refresh token (RFC 7009) when discovery lists a
-// revocation endpoint. Best effort: a person's disconnect deletes the stored sign-in whether or not this
-// worked, and nothing it logs carries a token.
-func (s *Server) revokeEndpointOIDC(ctx context.Context, owner string, row types.ModelProvider) {
+// revokeEndpointOIDC asks the authority to revoke blob's refresh token (RFC 7009) when discovery lists a
+// revocation endpoint. blob is what the caller read before it deleted the person's sign-in, so this runs with
+// no lock held. Best effort: a person's disconnect deletes the stored sign-in whether or not this worked, and
+// nothing it logs carries a token.
+func (s *Server) revokeEndpointOIDC(ctx context.Context, row types.ModelProvider, blob adoEntraBlob) {
 	// One assignment from the mark, so every read below is audited with this purpose.
 	rctx, cancel := context.WithTimeout(secretstore.WithPurpose(ctx, secretstore.PurposeProviderSignIn), 5*time.Second)
 	defer cancel()
-	blob, found, err := s.endpointOIDCBlob(rctx, owner, row)
-	if err != nil || !found {
-		return
-	}
 	ta, disc, err := s.endpointOIDCAuthority(rctx, row.OIDC)
 	if err != nil || disc.revocationURL == "" || blob.CaptureDigest != endpointOIDCCaptureDigest(row, ta.tokenURL) {
 		return

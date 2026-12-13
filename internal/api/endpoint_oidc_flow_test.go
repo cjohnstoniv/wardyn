@@ -99,7 +99,24 @@ func newOIDCFlow(t *testing.T, binding string) *oidcFlow {
 		t.Fatalf("parse the fake's URL: %v", err)
 	}
 	rp := httputil.NewSingleHostReverseProxy(target)
+	var proxyURL string
 	rp.ModifyResponse = func(resp *http.Response) error {
+		if strings.HasSuffix(resp.Request.URL.Path, "/.well-known/openid-configuration") {
+			// The authority lists a revocation endpoint, answered by the proxy below.
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				return err
+			}
+			var m map[string]any
+			if json.Unmarshal(body, &m) == nil {
+				m["revocation_endpoint"] = proxyURL + "/revoke"
+				body, _ = json.Marshal(m)
+			}
+			resp.Body = io.NopCloser(bytes.NewReader(body))
+			resp.ContentLength = int64(len(body))
+			resp.Header.Set("Content-Length", fmt.Sprint(len(body)))
+			return nil
+		}
 		if !strings.HasSuffix(resp.Request.URL.Path, "/token") {
 			return nil
 		}
@@ -129,9 +146,13 @@ func newOIDCFlow(t *testing.T, binding string) *oidcFlow {
 		if g := f.gate.Load(); g != nil {
 			(*g)(r)
 		}
+		if r.URL.Path == "/revoke" {
+			return
+		}
 		rp.ServeHTTP(w, r)
 	}))
 	t.Cleanup(proxy.Close)
+	proxyURL = proxy.URL
 	f.fake.SetBaseURL(proxy.URL)
 	f.fake.SetGenericMode(true)
 	f.fake.SetClientSecret(oidcClientSecret)
