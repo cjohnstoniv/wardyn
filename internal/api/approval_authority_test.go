@@ -296,3 +296,55 @@ func TestApprovalAuthority_AuditReadErrorWarnsAndDecides(t *testing.T) {
 		})
 	}
 }
+
+// authorityHostHold is a PENDING host rule hold on dcHost: an egress decision as an egress_domain approval is.
+func (f *dcFix) authorityHostHold() types.ApprovalRequest {
+	f.t.Helper()
+	sc := types.HostCallScope{Host: dcHost, Method: "POST", Path: "/admin", HoldSeconds: 90}
+	sc.CallSHA256 = sc.ComputeKey()
+	ap := f.hostHold()
+	f.aps.mu.Lock()
+	ap.RequestedScope = mustJSON(sc)
+	f.aps.byID[ap.ID] = ap
+	f.aps.mu.Unlock()
+	return ap
+}
+
+// TestApprovalAuthority_HostRuleHoldMeetsTheGrant: a host rule hold opens egress to its host, so every decider
+// meets the egress_host grant on it as on an egress_domain approval: the run's owner with no rule and under a rule
+// naming owner, and a group decider under enforce (refused) and audit (decided, with an alert).
+func TestApprovalAuthority_HostRuleHoldMeetsTheGrant(t *testing.T) {
+	t.Run("owner without a rule", func(t *testing.T) {
+		f := newDCFix(t)
+		f.st.enf = map[string]bool{capEgressHost: true}
+		ap := f.authorityHostHold()
+		if f.mayDecideAs(dcCtx(dcOwner, oidc.RoleUser, nil, false), ap) {
+			t.Error("mayDecide = true for an owner without the host's grant")
+		}
+		f.wantStatus("ungranted owner approve", f.decide(dcMember(t, dcOwner), ap, "approve", ""), http.StatusForbidden, "capability_egress_host", ap)
+		f.st.grants = []types.CapabilityGrant{grant(types.CapabilitySubjectUser, dcOwner, capEgressHost, dcHost, types.CapabilityAllow)}
+		f.wantStatus("granted owner approve", f.decide(dcMember(t, dcOwner), ap, "approve", ""), http.StatusOK, "", ap)
+	})
+	t.Run("owner under a rule", func(t *testing.T) {
+		t.Setenv(envIdentityNarrowing, "enforce")
+		f := authorityFix(t, types.DeciderOwner)
+		f.st.grants = nil
+		ap := f.authorityHostHold()
+		f.wantStatus("ungranted owner approve", f.decide(dcMember(t, dcOwner), ap, "approve", ""), http.StatusForbidden, "capability_egress_host", ap)
+	})
+	basis := types.DeciderGroupPrefix + dcGroup
+	t.Run("group decider under enforce", func(t *testing.T) {
+		t.Setenv(envIdentityNarrowing, "enforce")
+		f := authorityFix(t, basis)
+		ap := f.authorityHostHold()
+		f.wantStatus("group decider approve", f.decide(dcMember(t, dcLead, dcGroup), ap, "approve", ""), http.StatusForbidden, "capability_egress_host", ap)
+		f.wantAuthorityRefusal(ap, basis)
+	})
+	t.Run("group decider under audit", func(t *testing.T) {
+		t.Setenv(envIdentityNarrowing, "audit")
+		f := authorityFix(t, basis)
+		ap := f.authorityHostHold()
+		f.wantStatus("group decider approve", f.decide(dcMember(t, dcLead, dcGroup), ap, "approve", ""), http.StatusOK, "", ap)
+		f.wantAuthorityAlert(ap, dcLead, basis)
+	})
+}

@@ -68,7 +68,9 @@ func (s *Server) authorizeUserDecision(w http.ResponseWriter, r *http.Request, i
 		}
 		return ap, run, false, false
 	}
-	if isADO || isMCP { // ownership is the whole member rule; decide() holds the ADO ceiling and the MCP once
+	// Ownership is the whole member rule for the rest; decide() holds the ADO ceiling and the MCP once. A host rule
+	// hold opens egress, so it meets the egress_host grant below as an egress_domain approval does.
+	if isADO || (isMCP && !isHostCallRow(ap)) {
 		return ap, run, true, true
 	}
 

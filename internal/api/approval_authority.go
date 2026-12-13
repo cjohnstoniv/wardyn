@@ -26,6 +26,13 @@ func deciderAuthorityCapped(basis string) bool {
 	return ok
 }
 
+// isEgressDecision reports whether approving ap opens network egress to approvalHost(ap): an egress_domain
+// approval, or a host rule hold, which deciderKindOf already gives the egress_domain deciders. Every egress_host
+// grant check keys on it, so the two shapes meet the same grant.
+func isEgressDecision(ap types.ApprovalRequest) bool {
+	return ap.Kind == types.ApprovalEgressDomain || isHostCallRow(ap)
+}
+
 // deciderForDecideWithAuthority is deciderForDecide followed by admitDeciderAuthority, so decide takes both
 // with one refusal branch. It answers the verdict, the scope, and the host an audit alert names with whether
 // one is owed.
@@ -38,7 +45,7 @@ func (s *Server) deciderForDecideWithAuthority(w http.ResponseWriter, r *http.Re
 	return dv, scope, alertHost, alert, ok
 }
 
-// admitDeciderAuthority caps a unit or group decider's approve of an egress_domain hold by their own egress_host
+// admitDeciderAuthority caps a unit or group decider's approve of an egress decision by their own egress_host
 // grant on the approval's host, the check the run's owner meets in resolveDecider and a member meets with no
 // rule in authorizeUserDecision. The host is the approval's own RequestedScope, never the body; an absent or
 // malformed one is "", which only a `*` grant covers. A deny narrows and is never capped. With egress_host
@@ -50,7 +57,7 @@ func (s *Server) deciderForDecideWithAuthority(w http.ResponseWriter, r *http.Re
 // capability read error refuses under enforce; under audit it is logged and the decision goes ahead with no
 // alert, since a rule-named decider's approve made no capability read before this check.
 func (s *Server) admitDeciderAuthority(w http.ResponseWriter, r *http.Request, id uuid.UUID, ap types.ApprovalRequest, dv deciderVerdict, approve bool) (alertHost string, alert, ok bool) {
-	if !approve || ap.Kind != types.ApprovalEgressDomain || !deciderAuthorityCapped(dv.basis) {
+	if !approve || !isEgressDecision(ap) || !deciderAuthorityCapped(dv.basis) {
 		return "", false, true
 	}
 	enforce := identityNarrowingEnforced()
