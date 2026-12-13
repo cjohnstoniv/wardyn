@@ -289,6 +289,7 @@ func (p *Proxy) setTrace(t *TraceConfig) {
 // route through the forward proxy.
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r = trackNetworkBody(r)
+	armBodyRearm(w, r)                  // the listener sets no read time of its own: a stalled body is cut here
 	removeConnectionNominated(r.Header) // every gate below judges the headers the forward sends
 	// A self-lapsing proxy serves nothing while closed or lapsed (§6.2).
 	if !p.lapse.serving() {

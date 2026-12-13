@@ -554,6 +554,24 @@ func trackNetworkBody(r *http.Request) *http.Request {
 	return r
 }
 
+// armBodyRearm makes each read of r's tracked body that brings bytes give the rest of the body a fresh
+// mitmReadTimeout, so the read deadline counts from the last bytes that arrived: an upload that keeps
+// sending is never cut, and one that stalls is. Both the inner MITM server and the agent-facing listener
+// (whose own server sets no read time) enter through it.
+func armBodyRearm(w http.ResponseWriter, r *http.Request) {
+	state, ok := r.Context().Value(networkBodyKey{}).(*networkBody)
+	if !ok {
+		return
+	}
+	state.rearm = func() {
+		// The transport's write loop may read on after this handler returned, while net/http serves the
+		// next request on the connection: an ended request re-arms nothing, or it would cut that one.
+		if r.Context().Err() == nil {
+			rearmBodyDeadline(w, r)
+		}
+	}
+}
+
 // networkBodyUnread reports whether r's network body may still have bytes to read. A request no entry
 // tracked counts as unread unless it has no body.
 func networkBodyUnread(r *http.Request) bool {
@@ -572,18 +590,7 @@ func networkBodyUnread(r *http.Request) bool {
 // credential reaches whatever answers at the wrong port.
 func (p *Proxy) serveMITMRequest(w http.ResponseWriter, r *http.Request, host string, port int) {
 	r = trackNetworkBody(r)
-	// The body read deadline counts from the last bytes that arrived, so an upload that keeps sending
-	// is never cut, and one that stalls is.
-	if state, ok := r.Context().Value(networkBodyKey{}).(*networkBody); ok {
-		tracked := r
-		state.rearm = func() {
-			// The transport's write loop may read on after this handler returned, while net/http serves the
-			// next request on the connection: an ended request re-arms nothing, or it would cut that one.
-			if tracked.Context().Err() == nil {
-				rearmBodyDeadline(w, tracked)
-			}
-		}
-	}
+	armBodyRearm(w, r)
 	p.stripGatewayHeaders(r.Header)
 	removeConnectionNominated(r.Header) // every gate below judges the headers the forward sends
 	// A via_org destination: the inner request's own Host goes to the
