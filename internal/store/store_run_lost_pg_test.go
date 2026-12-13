@@ -188,3 +188,28 @@ func TestPG_RenewalStampRefusesAnEndedRun(t *testing.T) {
 		t.Errorf("token_renewed_at = %v (%v), want it kept at %v", after, err, before)
 	}
 }
+
+// TestPG_MarkRunLost_LapseRefusesAStoppedAgent: a token-lapse mark of a run whose paused agent is stopped (stopped or
+// resuming, agent_stopped_at set) returns false and leaves lost_at and lost_cut_gen as found, like the list that
+// proposed it; a reboot mark, which has no token condition, still lands.
+func TestPG_MarkRunLost_LapseRefusesAStoppedAgent(t *testing.T) {
+	pool := runsPGPool(t)
+	ctx := context.Background()
+	pg := store.NewPG(pool)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	run := persistRun(t, ctx, pool, newRun(types.RunRunning))
+	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET token_renewed_at = now() - interval '2 hours',
+		paused_at = now(), paused_reason = $2, agent_stopped_at = now() WHERE id = $1`, run.ID, string(types.PauseStopped)); err != nil {
+		t.Fatalf("stop the agent: %v", err)
+	}
+	if got, err := pg.MarkRunLost(ctx, run.ID, types.LostOutage, now, time.Hour); err != nil || got {
+		t.Fatalf("lapse mark of a stopped agent = %v, %v; want false", got, err)
+	}
+	var marked, cut bool
+	if err := pool.QueryRow(ctx, `SELECT lost_at IS NOT NULL, lost_cut_gen IS NOT NULL FROM agent_runs WHERE id = $1`, run.ID).Scan(&marked, &cut); err != nil || marked || cut {
+		t.Fatalf("after the refused mark: lost_at set %v, lost_cut_gen set %v, %v; want neither", marked, cut, err)
+	}
+	if got, err := pg.MarkRunLost(ctx, run.ID, types.LostReboot, now, 0); err != nil || !got {
+		t.Errorf("reboot mark of the same run = %v, %v; want true", got, err)
+	}
+}
