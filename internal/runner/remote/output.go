@@ -374,6 +374,12 @@ var (
 	// the holder's claim comes within 150 s of the launcher's last heartbeat (90 s stale, then a 60 s sweep), plus
 	// one 30 s heartbeat interval; it equals outputAckWait, the longest a full buffer parks the agent anyway.
 	forwardWaitCeiling = 180 * time.Second
+	// forwardMaxPending is the most runs whose sink-less opens a Substrate tracks at once; an open for another run is
+	// answered capacity until an entry ages out.
+	forwardMaxPending = 256
+	// forwardMaxAttempts is the most launcher reads and forwarded opens a Substrate runs at once; an open that would
+	// start another is answered capacity and the runner's retry tries again.
+	forwardMaxAttempts = 16
 	// outputSinkCheck is the sink check's period when Options.OutputSinkCheck is zero.
 	outputSinkCheck = 10 * time.Second
 	// outputStallAfter is how long a launcher's sink may have nothing attached, while its runner reads online,
@@ -423,20 +429,19 @@ func (s *Substrate) outputForwarder() (*Link, *PeerTransport) {
 
 // forwardOpen answers, at once, a runner's output open for run id that found no sink here. It never waits: it runs
 // on the session's read loop. A ready forward at the open's offset is taken and copied; a refusal in the last
-// forwardRefusedFor refuses; otherwise an attempt starts, unless one is running, and the open is answered capacity
-// so the runner retries at the same offset.
+// forwardRefusedFor refuses; otherwise an attempt starts, unless one is running or forwardMaxAttempts are, and the
+// open is answered capacity so the runner retries at the same offset. A run beyond forwardMaxPending tracked runs
+// is answered capacity at once, with no entry made.
 func (s *Substrate) forwardOpen(l *Link, pt *PeerTransport, st *runnerwire.Stream, id uuid.UUID, o runnerwire.Open) error {
 	now := time.Now()
 	s.mu.Lock()
-	for rid, f := range s.forwards {
-		if !f.attempting && f.ready == nil && now.Sub(f.touched) > forwardWaitCeiling {
-			delete(s.forwards, rid)
-		}
-	}
 	f := s.forwards[id]
 	if f == nil {
-		f = &outputForward{}
-		s.forwards[id] = f
+		if len(s.forwards) >= forwardMaxPending {
+			s.mu.Unlock()
+			return runnerwire.ErrOpenCapacity
+		}
+		f = s.newForward(id)
 	}
 	f.touched = now
 	r := f.ready
@@ -447,7 +452,7 @@ func (s *Substrate) forwardOpen(l *Link, pt *PeerTransport, st *runnerwire.Strea
 		return nil
 	}
 	refused := !f.refusedAt.IsZero() && now.Sub(f.refusedAt) < forwardRefusedFor
-	if !refused && !f.attempting {
+	if !refused && !f.attempting && s.attemptsRunning() < forwardMaxAttempts {
 		f.attempting = true
 		go s.forwardAttempt(l, pt, id, o)
 	}
@@ -459,6 +464,42 @@ func (s *Substrate) forwardOpen(l *Link, pt *PeerTransport, st *runnerwire.Strea
 	return runnerwire.ErrOpenCapacity
 }
 
+// attemptsRunning counts the forward attempts under way. The caller holds s.mu; the entries are bounded by
+// forwardMaxPending.
+func (s *Substrate) attemptsRunning() int {
+	n := 0
+	for _, f := range s.forwards {
+		if f.attempting {
+			n++
+		}
+	}
+	return n
+}
+
+// newForward adds run id's entry and arms its expiry, off the session's read loop. The caller holds s.mu.
+func (s *Substrate) newForward(id uuid.UUID) *outputForward {
+	f := &outputForward{touched: time.Now()}
+	s.forwards[id] = f
+	time.AfterFunc(forwardWaitCeiling, func() { s.expireForward(id, f) })
+	return f
+}
+
+// expireForward drops f once it has gone forwardWaitCeiling without an open and holds no attempt or stream, and
+// otherwise looks again when it could first be due.
+func (s *Substrate) expireForward(id uuid.UUID, f *outputForward) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.forwards[id] != f {
+		return
+	}
+	idle := forwardWaitCeiling - time.Since(f.touched)
+	if f.attempting || f.ready != nil || idle > 0 {
+		time.AfterFunc(max(idle, forwardWaitCeiling/10), func() { s.expireForward(id, f) })
+		return
+	}
+	delete(s.forwards, id)
+}
+
 // forwardAttempt runs one attempt for run id under forwardAttemptTimeout and records what it found: a ready
 // stream, a refusal, or nothing, so the next retry starts a new attempt.
 func (s *Substrate) forwardAttempt(l *Link, pt *PeerTransport, id uuid.UUID, o runnerwire.Open) {
@@ -468,8 +509,7 @@ func (s *Substrate) forwardAttempt(l *Link, pt *PeerTransport, id uuid.UUID, o r
 	s.mu.Lock()
 	f := s.forwards[id]
 	if f == nil {
-		f = &outputForward{touched: time.Now()}
-		s.forwards[id] = f
+		f = s.newForward(id)
 	}
 	f.attempting = false
 	if refused {
