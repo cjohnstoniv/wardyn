@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
+	"github.com/cjohnstoniv/wardyn/internal/secretstore"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/test/awsssofake"
 )
@@ -532,6 +533,9 @@ func TestAWSServerSignIn_RedeemWhileOtherReadsPortal(t *testing.T) {
 		t.Fatalf("second replica = %s", w.Body.String())
 	}
 	reached, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	free := func() { releaseOnce.Do(func() { close(release) }) }
+	defer free() // a failure below must not leave the first poll parked
 	var once sync.Once
 	e.onRoles(func() { once.Do(func() { close(reached); <-release }) })
 	e.fake.Approve()
@@ -545,7 +549,7 @@ func TestAWSServerSignIn_RedeemWhileOtherReadsPortal(t *testing.T) {
 	if st, w := other.poll(t, e.member, got.SignInID); st.State != awsSignInWaiting {
 		t.Fatalf("second replica while the first reads the portal = %s, want waiting", w.Body.String())
 	}
-	close(release)
+	free()
 	if ans := <-first; !strings.HasPrefix(ans, awsSignInDone+" ") {
 		t.Fatalf("first replica = %s, want done", ans)
 	}
@@ -557,10 +561,22 @@ func TestAWSServerSignIn_RedeemWhileOtherReadsPortal(t *testing.T) {
 	}
 }
 
-// A spent code with no session kept or stored ends the sign-in refused.
+// A spent code with no session kept or stored waits one interval, since the
+// poll that redeemed it may not have kept the session yet; spent again after
+// that, the sign-in ends refused.
 func TestAWSServerSignIn_InvalidGrantFails(t *testing.T) {
 	e := newServerSignIn(t, pinnedTo("111111111111", "AdministratorAccess"))
 	got := e.start(t)
+	e.faults.add("InvalidGrantException")
+	if st, w := e.poll(t, e.member, got.SignInID); st.State != awsSignInWaiting {
+		t.Fatalf("first spent answer = %s, want waiting", w.Body.String())
+	}
+	if rec := e.pendingRecord(t); rec.SpentSeenAt.IsZero() {
+		t.Fatal("the first spent answer did not mark the pending record")
+	}
+	if n := len(e.audit.find("harness.credential.refuse")); n != 0 {
+		t.Fatalf("refuse rows after the first spent answer = %d, want 0", n)
+	}
 	e.faults.add("InvalidGrantException")
 	st, w := e.poll(t, e.member, got.SignInID)
 	if st.State != awsSignInFailed || st.Reason != reasonAWSSignInRefused {
@@ -680,4 +696,56 @@ func TestAWSServerSignIn_CLIComponent(t *testing.T) {
 		t.Fatalf("capture rows = %d, cli.signin.capture rows = %d, want 1 each", c, cli)
 	}
 	e.assertNoLeak(t, rec.DeviceCode, rec.ClientSecret, e.fake.AccessToken())
+}
+
+// expiryRecorder records the expiry each Put carries (secretstore.WithExpiry).
+type expiryRecorder struct {
+	secretstore.Store
+	mu *sync.Mutex
+	at map[string][]time.Time
+}
+
+func (r expiryRecorder) Put(ctx context.Context, name string, v []byte) error {
+	if at, ok := secretstore.ExpiryFrom(ctx); ok {
+		r.mu.Lock()
+		r.at[name] = append(r.at[name], at)
+		r.mu.Unlock()
+	}
+	return r.Store.Put(ctx, name, v)
+}
+
+func (r expiryRecorder) For(owner string) secretstore.Store {
+	return expiryRecorder{Store: r.Store.For(owner), mu: r.mu, at: r.at}
+}
+
+// The pending record is written with the expiry the store's sweep deletes it
+// at: the device code's while waiting, 15 minutes once a session is kept, and
+// the choice's ten while choosing.
+func TestAWSServerSignIn_PendingExpiry(t *testing.T) {
+	e := newServerSignIn(t, pinnedTo("", ""))
+	rec := expiryRecorder{Store: e.sec, mu: &sync.Mutex{}, at: map[string][]time.Time{}}
+	e.srv.cfg.Secrets = rec
+	e.fake.SetAccounts([]awsssofake.Account{
+		{AccountID: "111111111111", Roles: []string{"BedrockRunner"}},
+		{AccountID: "222222222222", Roles: []string{"ReadOnly"}},
+	})
+	got := e.start(t)
+	waiting := e.pendingRecord(t)
+	e.fake.Approve()
+	if st, w := e.poll(t, e.member, got.SignInID); st.State != awsSignInChoose {
+		t.Fatalf("answer = %s, want choose", w.Body.String())
+	}
+	choosing := e.pendingRecord(t)
+	want := []time.Time{waiting.ExpiresAt, choosing.ChooseSince.Add(awsSignInTokensTTL), choosing.ChooseSince.Add(awsSignInChooseTTL)}
+	rec.mu.Lock()
+	gotAt := rec.at[providerSecretName(e.p.UID, providerSSOPendingPart)]
+	rec.mu.Unlock()
+	if len(gotAt) != len(want) {
+		t.Fatalf("pending writes carried expiries %v, want %v", gotAt, want)
+	}
+	for i := range want {
+		if !gotAt[i].Equal(want[i]) {
+			t.Errorf("write %d expires %v, want %v", i, gotAt[i], want[i])
+		}
+	}
 }

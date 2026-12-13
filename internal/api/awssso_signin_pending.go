@@ -53,6 +53,9 @@ type awsSignInPending struct {
 	TokenExpiresAt time.Time          `json:"token_expires_at,omitzero"`
 	Accounts       []awsSignInAccount `json:"accounts,omitempty"`
 	ChooseSince    time.Time          `json:"choose_since,omitzero"`
+	// SpentSeenAt is when a poll first found the device code spent with no
+	// session kept: another poll may have redeemed it and not kept it yet.
+	SpentSeenAt time.Time `json:"spent_seen_at,omitzero"`
 }
 
 func (p awsSignInPending) choosing() bool { return len(p.Accounts) > 0 }
@@ -254,7 +257,8 @@ func (s *Server) redeemAWSSignIn(ctx context.Context, t loginTarget, rec *awsSig
 // same sign-in redeemed it. Under the credential lock, so that poll's store
 // has landed or not: done when it did; the list when it waits for a choice;
 // waiting while that poll reads the portal with the session it kept, which
-// this replica takes up too; else refused.
+// this replica takes up too; waiting for one interval while that poll may
+// not have kept it yet; else refused.
 func (s *Server) awsSignInSpent(ctx context.Context, t loginTarget, rec *awsSignInPending) awsSignInStep {
 	lctx, unlock, err := s.lockAWSSSOCapture(ctx, t.scope)
 	if err != nil {
@@ -279,6 +283,18 @@ func (s *Server) awsSignInSpent(ctx context.Context, t loginTarget, rec *awsSign
 		s.awsSignIns.update(cur)
 		return awsSignInStep{state: awsSignInChoose}
 	case cur.AccessToken != "":
+		*rec = cur
+		s.awsSignIns.update(cur)
+		return awsSignInStep{state: awsSignInWaiting}
+	}
+	now := s.cfg.Now().UTC()
+	if cur.SpentSeenAt.IsZero() || now.Sub(cur.SpentSeenAt) < time.Duration(max(cur.IntervalSeconds, 1))*time.Second {
+		if cur.SpentSeenAt.IsZero() {
+			cur.SpentSeenAt = now
+			if err := s.putAWSSignInPending(lctx, t.scope, cur); err != nil {
+				return storeErrorStep(ctx, "mark aws sign-in", err)
+			}
+		}
 		*rec = cur
 		s.awsSignIns.update(cur)
 		return awsSignInStep{state: awsSignInWaiting}
