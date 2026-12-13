@@ -102,8 +102,8 @@ func policyMatchFrom(ctx context.Context) *types.ApprovalPolicyMatch {
 func policyActor(d *policyDecider) string { return "policy:" + d.m.RuleID.String() }
 
 // runApprovalRules is the raise hook. Only a row this raise created reaches it (never a dedup or a rejoin), and
-// only with the switch on: off reads no rule at all. The first rule by name that matches decides; the raise answer
-// is not changed, the proxy and toolgate see the decision on their next poll.
+// only with the switch on: off reads no rule at all. The raise answer is not changed, the proxy and toolgate see the
+// decision on their next poll.
 func (s *Server) runApprovalRules(created types.ApprovalRequest) {
 	sw := approvalRulesSwitch()
 	// One MCP call returns here too, before any rule is read: its tool rule asks for a person.
@@ -128,6 +128,10 @@ func (s *Server) runApprovalRules(created types.ApprovalRequest) {
 		s.recordPolicySkip(ctx, created, nil, "rules_unreadable")
 		return
 	}
+	// Every matching dry_run rule reports, and the first matching enforce rule by name decides, so staging a rule
+	// never changes what a live one decides. The dry runs go first: after the decision they would meet a decided row.
+	var deciders []*policyDecider
+	var enforce *policyDecider
 	for _, rule := range rules {
 		m, ok, err := s.matchApprovalRule(ctx, rule, created, run)
 		if err != nil {
@@ -138,10 +142,19 @@ func (s *Server) runApprovalRules(created types.ApprovalRequest) {
 			continue
 		}
 		d := &policyDecider{rule: rule, m: m, dryRun: sw == approvalRulesDryRun || rule.Mode != types.ApprovalRuleEnforce}
+		if d.dryRun {
+			deciders = append(deciders, d)
+		} else if enforce == nil {
+			enforce = d
+		}
+	}
+	if enforce != nil {
+		deciders = append(deciders, enforce)
+	}
+	for _, d := range deciders {
 		if code, reason := s.policyDecide(created.ID, d); code != http.StatusOK {
 			s.recordPolicySkip(ctx, created, d, reason)
 		}
-		return
 	}
 }
 

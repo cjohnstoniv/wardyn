@@ -15,6 +15,8 @@
 | `dry_run` | Every rule acts as `mode: dry_run`, whatever its own mode says. |
 | `on` | A rule in `mode: enforce` decides; a rule in `mode: dry_run` writes would-approve rows. |
 
+If several rules match, each `dry_run` rule writes its row and the first `enforce` rule by name decides.
+
 Any other value exits 2 at boot. The switch is env-only, so turning it on needs deploy access. Set `dry_run` first.
 
 ## Routes (security tier: admin or `security_admin`)
@@ -23,7 +25,7 @@ Any other value exits 2 at boot. The switch is env-only, so turning it on needs 
 | --- | --- |
 | `GET /governance/approval-rules` | Lists the rules by name, with the switch's value. |
 | `PUT /governance/approval-rules/{name}` | Creates or replaces a rule; the store raises `version` by one on every write. A new rule starts `dry_run` unless the body names `enforce`. Held for a second human under `WARDYN_GOVERNANCE_SECOND_HUMAN`, an edit included. |
-| `DELETE /governance/approval-rules/{name}` | Removes a rule. Never held: removing a rule only narrows. |
+| `DELETE /governance/approval-rules/{name}` | Removes a rule. Never held: each rule left was already approved as written. |
 | `POST /governance/approval-rules/dry-run` | Reports what a drafted rule (the body) or a stored one (a body holding only `name`) would do. See below. |
 
 The dry run writes nothing, not even an audit row.

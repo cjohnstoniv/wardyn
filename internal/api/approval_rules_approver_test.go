@@ -553,6 +553,37 @@ func TestApprovalRuleEnvDryRunOverridesEnforce(t *testing.T) {
 	ruleDryRunOnly(t, f, created.ID)
 }
 
+// TestApprovalRuleStagedRuleNeverDisplacesAnEnforceRule: a dry_run rule matching the same hold writes its
+// would_approve and the enforce rule still decides, whichever name sorts first.
+func TestApprovalRuleStagedRuleNeverDisplacesAnEnforceRule(t *testing.T) {
+	t.Setenv(envApprovalRules, approvalRulesOn)
+	for _, staged := range []string{"a-staged", "z-staged"} {
+		t.Run(staged, func(t *testing.T) {
+			var dry, live types.ApprovalRule
+			f := newRuleFix(t, func(f *ruleFix) {
+				live = f.st.rules[0]
+				live.Name = "b-live"
+				dry = testApprovalRule()
+				dry.Name, dry.Mode = staged, types.ApprovalRuleDryRun
+				f.st.rules = []types.ApprovalRule{live, dry}
+				slices.SortFunc(f.st.rules, func(a, b types.ApprovalRule) int { return strings.Compare(a.Name, b.Name) })
+			})
+			_, created := f.raise(types.ApprovalToolCall, ruleToolScope)
+			ap, _ := f.aps.Get(context.Background(), created.ID)
+			if ap.State != types.ApprovalApproved || ap.DecidedBy != "policy:"+live.ID.String() {
+				t.Fatalf("row = %s by %q; want APPROVED by the enforce rule policy:%s", ap.State, ap.DecidedBy, live.ID)
+			}
+			would := f.rows("approval.policy.would_approve")
+			if len(would) != 1 || would[0].Actor != "policy:"+dry.ID.String() {
+				t.Fatalf("would_approve rows = %+v; want one by the dry_run rule", would)
+			}
+			if n := len(f.rows("approval.policy.skip")); n != 0 {
+				t.Fatalf("approval.policy.skip rows = %d, want none", n)
+			}
+		})
+	}
+}
+
 func ruleDryRunOnly(t *testing.T, f *ruleFix, id uuid.UUID) {
 	t.Helper()
 	if s := f.state(id); s != types.ApprovalPending || f.aps.decides != 0 || len(f.rows("approval.decide")) != 0 {
