@@ -268,7 +268,7 @@ func (m *memProxyStarts) SetRunProxyAddr(_ context.Context, runID uuid.UUID, add
 // pagedOverdueStore serves a fixed backlog of overdue starts by the store's paging and counts each page read and
 // each start's expiry; no expiry settles its start, so every start stays overdue, as a persistently failing stop does.
 type pagedOverdueStore struct {
-	*memProxyStarts
+	*readbackStore
 	backlog []store.ProxyStart
 	reads   []int
 	expired []uuid.UUID
@@ -298,7 +298,7 @@ func TestSweepOverdueProxyStarts_PagesThroughABacklog(t *testing.T) {
 	overdueProxyStartsPage = 2
 	t.Cleanup(func() { overdueProxyStartsPage = old })
 	deadline := time.Now().Add(-time.Minute)
-	ps := &pagedOverdueStore{memProxyStarts: f.rb.memProxyStarts}
+	ps := &pagedOverdueStore{readbackStore: f.rb}
 	for range 5 {
 		ps.backlog = append(ps.backlog, store.ProxyStart{RunID: uuid.New(), Generation: 1, State: types.ProxyStartPending, Deadline: &deadline})
 	}
