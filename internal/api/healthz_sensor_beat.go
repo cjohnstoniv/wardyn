@@ -18,8 +18,8 @@ import (
 // sensorBeatCacheFor is how long one read of the sensor's latest beat answers
 // every caller on this replica. /healthz is anonymous and every open console
 // polls it, and the read can run to its bound passing over forwarded beats; a
-// read cut off at that bound also drops its pooled connection. A failed read is
-// kept as long, so a failing scan runs at most once per period.
+// read cut off at that bound also drops its pooled connection. A failed read that
+// had its full bound is kept as long, so such a scan runs at most once per period.
 const sensorBeatCacheFor = 30 * time.Second
 
 // errSensorBeatReadBusy answers a caller that arrives while the read is
@@ -72,7 +72,7 @@ type sensorBeatState struct {
 }
 
 // latestSensorBeat is the sensor's own latest beat, read at most once per
-// sensorBeatCacheFor and never waited on: a caller that arrives during the read
+// sensorBeatCacheFor (a failure under a shorter bound is not kept) and never waited on: a caller that arrives during the read
 // gets the kept answer, or errSensorBeatReadBusy when there is none.
 func (s *Server) latestSensorBeat(ctx context.Context) (types.AuditEvent, error) {
 	c := &s.sensorBeat
@@ -103,7 +103,7 @@ func (s *Server) latestSensorBeat(ctx context.Context) (types.AuditEvent, error)
 	// is the caller's own deadline too, when it has one nearer than the read's own.
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), bound)
 	defer cancel()
-	// Kept even when the read panics, as a failed read, so reading never stays set.
+	// Settled even when the read panics, as a failed read, so reading never stays set.
 	ev, err := types.AuditEvent{}, error(errSensorBeatReadBusy)
 	defer func() {
 		c.mu.Lock()
