@@ -593,7 +593,15 @@ func (s *Server) queueLaunch(st *queuedStart, req createRunRequest, ceiling gove
 	if !ok {
 		return &queueEnd{hint: createRunGrantAbortHint}
 	}
-	if cur, gerr := s.cfg.Store.GetRun(st.base, run.ID); gerr != nil || cur.State != types.RunPending {
+	// Only a state read as changed means a kill won. A read that failed says nothing about the run, so it
+	// ends through the failure CAS: it fails the run if it is still PENDING, frees its slot and revokes, and
+	// leaves a kill that already moved it as that kill left it.
+	cur, gerr := s.readStartedRun(st)
+	if gerr != nil {
+		slog.ErrorContext(st.base, queueStartFailedLogName+": read the run before dispatch", slog.String("run_id", run.ID.String()), slog.Any("err", gerr))
+		return &queueEnd{hint: queueStartFailedHint}
+	}
+	if cur.State != types.RunPending {
 		s.revokeKilledStart(st)
 		return nil
 	}
@@ -603,6 +611,18 @@ func (s *Server) queueLaunch(st *queuedStart, req createRunRequest, ceiling gove
 	s.metrics.queueWait(queueOutcomeStarted, run.AdmittedAt.Sub(st.entry.QueuedAt))
 	s.finishCreateRunLaunch(st.base, f.launch(req, spec, ceiling, gw, id.Token, started))
 	return nil
+}
+
+// readStartedRun reads the run on the start's daemon context, which survives a kill, within the deadline the
+// preparation holds.
+func (s *Server) readStartedRun(st *queuedStart) (types.AgentRun, error) {
+	ctx := st.base
+	if d, ok := st.prep.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, d)
+		defer cancel()
+	}
+	return s.cfg.Store.GetRun(ctx, st.run.ID)
 }
 
 // revokeKilledStart revokes what the start minted when a kill won the run first: the identity and
