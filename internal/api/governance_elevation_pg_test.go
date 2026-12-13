@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
@@ -297,6 +298,53 @@ func TestElevationSweepDeletesAndAudits(t *testing.T) {
 		t.Errorf("expire row data = %v", d)
 	}
 	_ = live
+}
+
+// TestElevationSweepAppendsItsEventWithTheDeletion: with the audit preparation configured, the sweep appends the
+// expire row on the transaction that deletes the membership, naming the approval that wrote the row and its
+// ticket, and a second sweep appends nothing.
+func TestElevationSweepAppendsItsEventWithTheDeletion(t *testing.T) {
+	e := newElevEnv(t)
+	e.srv.cfg.RunnerAuditPrepare = func(_ context.Context, ev types.AuditEvent) (types.AuditEvent, error) { return ev, nil }
+	got := e.ask(e.req, e.a1, "1h", "INC-4321")
+	if w := e.call(e.adminA1, http.MethodPost, requestPath(got.Pending.ID, "approve"), ""); w.Code != http.StatusOK {
+		t.Fatalf("approve = %d %s", w.Code, w.Body)
+	}
+	m := e.elevation(e.a1, elevReqSub)
+	if _, err := e.pool.Exec(context.Background(), `UPDATE governance_memberships SET expires_at = now() - interval '1 second' WHERE id = $1`, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	expireRows := func() []map[string]any {
+		rows, err := e.pool.Query(context.Background(), `SELECT data FROM audit_events WHERE action = 'governance.elevation.expire' AND target = $1`, m.ID.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		raws, err := pgx.CollectRows(rows, pgx.RowTo[json.RawMessage])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []map[string]any
+		for _, raw := range raws {
+			var d map[string]any
+			if err := json.Unmarshal(raw, &d); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, d)
+		}
+		return out
+	}
+	for range 2 {
+		if err := e.srv.sweepExpiredElevations(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := expireRows()
+	if len(rows) != 1 || rows[0]["change_id"] != got.Pending.ID.String() || rows[0]["ticket"] != "INC-4321" {
+		t.Errorf("expire rows after two sweeps = %v, want one carrying the approval and ticket", rows)
+	}
+	if e.elevation(e.a1, elevReqSub) != nil {
+		t.Error("the ended row survived the sweep")
+	}
 }
 
 func TestElevationRunCappedAtExpiry(t *testing.T) {
