@@ -81,9 +81,11 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Identity != nil {
 		idp = s.cfg.Identity.Name()
 	}
-	rctx, cancelReads := context.WithTimeout(r.Context(), healthzReadBudget)
+	// The budget is for the store reads; the runner's own capability read stays on the request.
+	deadline := time.Now().Add(healthzReadBudget)
+	probe := s.healthzProbeFor(r.Context(), deadline)
+	rctx, cancelReads := context.WithDeadline(r.Context(), deadline)
 	defer cancelReads()
-	probe := s.healthzProbeFor(rctx)
 	runnerName, caps, substrates, own, ownUnread := probe.runnerName, probe.caps, probe.substrates, probe.own, probe.ownUnread
 	// The worst of this daemon's verdict and its connected Kubernetes runners', with that one's time.
 	// When the daemon could not read its own, a runner's verdict shows only if it is at least as bad
@@ -336,7 +338,7 @@ func (healthzGateWriter) WriteHeader(int)             {}
 // TestSensorBeatReadTimeoutStaysInsideTheProbes pins the production value.
 var sensorBeatReadTimeout = 500 * time.Millisecond
 
-// healthzReadBudget bounds all of /healthz's reads together, from the start of the request: the Helm startup probe
+// healthzReadBudget bounds all of /healthz's store reads together, from the start of the request: the Helm startup probe
 // allows the whole answer one second, so the reads share this budget and leave room to serialize the body. A read
 // that has no time left is a failed one, the same as a read cut off at its own bound. A var so the stalled-store
 // test can pin the production value.

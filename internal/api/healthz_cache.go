@@ -40,10 +40,10 @@ type healthzProbeCache struct {
 // past the TTL except to a caller that waited for the read itself: a store that stops answering is read again on the
 // next probe, each read within its own bound (healthzStoreReadTimeout, sensorBeatReadTimeout). A read whose request
 // ended is not kept, since what it returned may be partial. A zero TTL reads every time.
-func (s *Server) healthzProbeFor(ctx context.Context) healthzProbe {
+func (s *Server) healthzProbeFor(ctx context.Context, deadline time.Time) healthzProbe {
 	ttl := s.cfg.HealthzProbeTTL
 	if ttl <= 0 {
-		return s.readHealthzProbe(ctx)
+		return s.readHealthzProbe(ctx, deadline)
 	}
 	c := &s.healthzCache
 	seen := c.reads.Load()
@@ -56,16 +56,18 @@ func (s *Server) healthzProbeFor(ctx context.Context) healthzProbe {
 	if c.ok && (c.reads.Load() != seen || (!now.Before(c.at) && now.Sub(c.at) < ttl)) {
 		return c.p
 	}
-	p := s.readHealthzProbe(ctx)
-	if ctx.Err() == nil {
+	p := s.readHealthzProbe(ctx, deadline)
+	// A probe read past its budget holds reads that had no time, so it is not kept either.
+	if ctx.Err() == nil && time.Now().Before(deadline) {
 		c.at, c.p, c.ok = now, p, true
 		c.reads.Add(1)
 	}
 	return p
 }
 
-// readHealthzProbe makes the probe's reads, in handleHealthz's order before the cache.
-func (s *Server) readHealthzProbe(ctx context.Context) healthzProbe {
+// readHealthzProbe makes the probe's reads, in handleHealthz's order before the cache. The store reads (the
+// sensor's status) end at deadline; the runner's capabilities are read on ctx alone.
+func (s *Server) readHealthzProbe(ctx context.Context, deadline time.Time) healthzProbe {
 	var p healthzProbe
 	if s.cfg.Runner != nil {
 		p.runnerName = s.cfg.Runner.Name()
@@ -81,6 +83,8 @@ func (s *Server) readHealthzProbe(ctx context.Context) healthzProbe {
 		}
 	}
 	p.runners = s.runnersNetPolCheck(ctx)
-	p.gtStatus = s.ebpfGroundtruthStatus(ctx)
+	gctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	p.gtStatus = s.ebpfGroundtruthStatus(gctx)
 	return p
 }
