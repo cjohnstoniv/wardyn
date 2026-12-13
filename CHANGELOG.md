@@ -11,6 +11,12 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Defaults changed by this upgrade
+
+These outcomes change without any setting. Each names the candidate that first ships it.
+
+- **An AWS sign-in runs in `wardynd`, with no sign-in sandbox (0.12.0-rc.1).** It reaches deployments with an enabled `bedrock_sso` model provider or an organisation AWS CLI component. `wardynd` itself now asks AWS IAM Identity Center for the link and code and reads the person's accounts and roles, so it must reach `oidc.<region>.amazonaws.com` and `portal.sso.<region>.amazonaws.com`, through `WARDYN_DAEMON_PROXY_URL` where its egress needs a proxy; setup status shows a reach row for each. Set `WARDYN_AWS_SIGNIN=sandbox` for the sign-in sandbox.
+
 ### Added
 
 - An AWS sign-in for a `bedrock_sso` model provider or an AWS CLI component can run without a sign-in sandbox. With `WARDYN_AWS_SIGNIN=server`, `wardynd` requests the device code from AWS IAM Identity Center itself, the person approves it in their own browser, and AWS returns the session to `wardynd`, which stores it in that person's own secret namespace as before. `POST /api/v1/model-providers/{id}/sign-in` answers the verification link and code, `GET` on the same path reports progress, and `wardyn provider sign-in <id>` does both from a shell. It is a device-code sign-in, as the sandbox sign-in is. `wardynd` must reach `oidc.<region>.amazonaws.com` and `portal.sso.<region>.amazonaws.com`, through `WARDYN_DAEMON_PROXY_URL` where one is set; Setup shows a row for each.

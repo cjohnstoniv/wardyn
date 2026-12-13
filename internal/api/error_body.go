@@ -32,8 +32,12 @@ type errorBody struct {
 	// Present only on a capability_feature refusal.
 	Feature string `json:"feature,omitempty"`
 	// Detail narrows a reason that covers several causes (attach_local_unavailable: flag_off,
-	// not_your_runner, runner_too_old, runner_offline, issuer_portal). Present only on such a reason.
+	// not_your_runner, runner_too_old, runner_offline, issuer_portal), or carries AWS's error code on an
+	// aws_refused AWS sign-in start. Present only on such a reason.
 	Detail string `json:"detail,omitempty"`
+	// Host is the host a refusal for an unreachable service names, so the
+	// console can say which one to let wardynd reach. Present only there.
+	Host string `json:"host,omitempty"`
 	// Policy (deny-f2) names the policy whose ceiling refused the request and how
 	// to ask for a change. Present only on a ceiling refusal that carries one.
 	Policy *policyref.Ref `json:"policy,omitempty"`

@@ -28,6 +28,10 @@ import (
 const (
 	awsReachTTL     = 10 * time.Minute
 	awsReachTimeout = 3 * time.Second
+	// awsReachRecheck is the ?recheck= value that probes again before the TTL,
+	// at most once per awsReachRecheckGap for a host.
+	awsReachRecheck    = "aws_signin"
+	awsReachRecheckGap = 10 * time.Second
 )
 
 // awsReachMemo holds the last probe of each host. The zero value is ready.
@@ -45,6 +49,7 @@ var awsReachDefaultProbe = awsReachProbe
 type awsReachResult struct {
 	at      time.Time
 	err     error
+	latency time.Duration
 	known   bool
 	probing bool
 }
@@ -63,8 +68,9 @@ func awsReachProbe(ctx context.Context, target string) error {
 }
 
 // awsReachOf returns target's last probe, starting a new one in the background
-// when there is none or it is older than awsReachTTL.
-func (s *Server) awsReachOf(target string) awsReachResult {
+// when there is none or it is older than awsReachTTL, or, on a recheck, older
+// than awsReachRecheckGap.
+func (s *Server) awsReachOf(target string, recheck bool) awsReachResult {
 	m := &s.awsReach
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -76,7 +82,8 @@ func (s *Server) awsReachOf(target string) awsReachResult {
 		res = &awsReachResult{}
 		m.hosts[target] = res
 	}
-	if !res.probing && (!res.known || s.cfg.Now().Sub(res.at) >= awsReachTTL) {
+	age := s.cfg.Now().Sub(res.at)
+	if !res.probing && (!res.known || age >= awsReachTTL || recheck && age >= awsReachRecheckGap) {
 		res.probing = true
 		probe := m.probe
 		if probe == nil {
@@ -85,13 +92,30 @@ func (s *Server) awsReachOf(target string) awsReachResult {
 		s.goBackground(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), awsReachTimeout)
 			defer cancel()
+			start := time.Now()
 			err := probe(ctx, target)
+			latency := time.Since(start)
 			m.mu.Lock()
 			defer m.mu.Unlock()
-			*res = awsReachResult{at: s.cfg.Now(), err: err, known: true}
+			*res = awsReachResult{at: s.cfg.Now(), err: err, latency: latency, known: true}
 		})
 	}
 	return *res
+}
+
+// awsReachViaProxy reports whether wardynd's transport sends a request for
+// target through a proxy.
+func awsReachViaProxy(target string) bool {
+	tr, ok := http.DefaultTransport.(*http.Transport)
+	if !ok || tr.Proxy == nil {
+		return false
+	}
+	req, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		return false
+	}
+	u, err := tr.Proxy(req)
+	return err == nil && u != nil
 }
 
 // awsReachErrorClass names what kind of failure err is, never its text.
@@ -134,7 +158,7 @@ func awsSignInRegions(sc types.SiteConfig) []string {
 // and the access portal host (the endpoint override's when set). Never
 // Blocking; a failed portal row is only info while sign-ins run in a sandbox,
 // whose own route reaches it.
-func (s *Server) awsSignInReachRows(sc types.SiteConfig) []SetupCheck {
+func (s *Server) awsSignInReachRows(sc types.SiteConfig, recheck bool) []SetupCheck {
 	portalFail := "info"
 	if s.cfg.AWSSignInServer {
 		portalFail = "warn"
@@ -152,19 +176,23 @@ func (s *Server) awsSignInReachRows(sc types.SiteConfig) []SetupCheck {
 					h.host = u.Host
 				}
 			}
-			rows = append(rows, awsReachRow(h.kind, region, h.host, h.failStatus, s.awsReachOf(target)))
+			row := awsReachRow(h.kind, region, h.host, h.failStatus, s.awsReachOf(target, recheck))
+			// Every row's region is an enabled provider's (awsSignInRegions).
+			row.SetupReach.ViaProxy, row.SetupReach.InUse = awsReachViaProxy(target), true
+			rows = append(rows, row)
 		}
 	}
 	return rows
 }
 
 func awsReachRow(kind, region, host, failStatus string, res awsReachResult) SetupCheck {
-	chk := SetupCheck{ID: "aws_signin_reach:" + kind + ":" + region, Label: "AWS sign-in reach: " + host}
+	chk := SetupCheck{ID: "aws_signin_reach:" + kind + ":" + region, Label: "AWS sign-in reach: " + host, SetupReach: &SetupReach{}}
 	switch {
 	case !res.known:
 		chk.Status, chk.Detail = "info", "wardynd has not reached "+host+" yet; the check is running."
 	case res.err == nil:
 		chk.Status, chk.Detail = "ok", "wardynd reaches "+host+"."
+		chk.LatencyMS = max(int(res.latency.Milliseconds()), 1)
 	default:
 		chk.Status = failStatus
 		chk.Detail = "wardynd could not reach " + host + ": " + awsReachErrorClass(res.err) + "."

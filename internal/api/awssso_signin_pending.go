@@ -166,6 +166,21 @@ func (s *Server) awsSignInStored(ctx context.Context, scope awsSSOScope, id stri
 	return found && blob.SourceRunID == "" && blob.SignInID == id, nil
 }
 
+// awsSignInDoneReply is done for sign-in id when scope's stored session is
+// the one it stored: the account, role and renewal bound read back from it,
+// with accountName when AWS listed it. ok=false: it stored none.
+func (s *Server) awsSignInDoneReply(ctx context.Context, scope awsSSOScope, id, accountName string) (awsSignInReply, bool) {
+	if id == "" || !scope.namespaced() {
+		return awsSignInReply{}, false
+	}
+	blob, found, err := s.readAWSSSOBlob(secretstore.WithPurpose(ctx, secretstore.PurposeStatus), scope)
+	if err != nil || !found || blob.SourceRunID != "" || blob.SignInID != id {
+		return awsSignInReply{}, false
+	}
+	return awsSignInReply{Flow: "server", SignInID: id, State: awsSignInDone, AccountID: blob.AccountID, RoleName: blob.RoleName,
+		AccountName: accountName, RenewsUntil: awsSignInExpiresAt(blob.lastUsable())}, true
+}
+
 // replaceAWSSignInPending writes rec over scope's pending sign-in while it is
 // still rec's. ok=false: a newer sign-in replaced it, and nothing was written.
 func (s *Server) replaceAWSSignInPending(ctx context.Context, scope awsSSOScope, rec awsSignInPending) (bool, error) {
@@ -214,6 +229,12 @@ func (s *Server) advanceAWSSignIn(w http.ResponseWriter, r *http.Request, t logi
 	default:
 		st = s.redeemAWSSignIn(ctx, t, &rec)
 	}
+	if st.status == 0 && st.state == awsSignInDone {
+		if reply, ok := s.awsSignInDoneReply(ctx, t.scope, rec.SignInID, st.accountName); ok {
+			writeJSON(w, http.StatusOK, reply)
+			return
+		}
+	}
 	st.write(w, rec)
 }
 
@@ -238,10 +259,12 @@ func (s *Server) redeemAWSSignIn(ctx context.Context, t loginTarget, rec *awsSig
 	case awssso.KindInvalidGrant:
 		return s.awsSignInSpent(ctx, t, rec)
 	case awssso.KindRefused:
-		return s.endAWSSignIn(ctx, t.scope, *rec, awsSignInFailed, reasonAWSSignInRefused)
+		st := s.endAWSSignIn(ctx, t.scope, *rec, awsSignInFailed, reasonAWSSignInRefused)
+		st.awsCode = awsSignInCode(err)
+		return st
 	}
 	if err != nil {
-		return unreachableStep(rec.IntervalSeconds)
+		return unreachableStep(rec.IntervalSeconds, s.awsSignInHost(rec.Stamp.SSORegion, err))
 	}
 	// AWS will not return this session again: finish it even if the caller
 	// goes away, and keep it before the portal is read, so another replica's
@@ -321,9 +344,11 @@ func (s *Server) settleAWSSignIn(ctx context.Context, t loginTarget, rec *awsSig
 		switch {
 		case awssso.KindOf(err) == awssso.KindUnreachable:
 			s.keepAWSSignInTokens(ctx, t, *rec)
-			return unreachableStep(rec.IntervalSeconds)
+			return unreachableStep(rec.IntervalSeconds, s.awsSignInHost(rec.Stamp.SSORegion, err))
 		case err != nil || !slices.Contains(roles, pin.RoleName):
-			return s.endAWSSignIn(ctx, t.scope, *rec, awsSignInFailed, reasonCaptureAccountRolePin)
+			st := s.endAWSSignIn(ctx, t.scope, *rec, awsSignInFailed, reasonCaptureAccountRolePin)
+			st.awsCode = awsSignInCode(err)
+			return st
 		}
 		return s.storeAWSSignIn(ctx, t, *rec, pin.AccountID, pin.RoleName)
 	}
@@ -334,13 +359,17 @@ func (s *Server) settleAWSSignIn(ctx context.Context, t loginTarget, rec *awsSig
 	switch {
 	case awssso.KindOf(err) == awssso.KindUnreachable:
 		s.keepAWSSignInTokens(ctx, t, *rec)
-		return unreachableStep(rec.IntervalSeconds)
+		return unreachableStep(rec.IntervalSeconds, s.awsSignInHost(rec.Stamp.SSORegion, err))
 	case err != nil:
-		return s.endAWSSignIn(ctx, t.scope, *rec, awsSignInFailed, reasonAWSSignInRefused)
+		st := s.endAWSSignIn(ctx, t.scope, *rec, awsSignInFailed, reasonAWSSignInRefused)
+		st.awsCode = awsSignInCode(err)
+		return st
 	case len(accounts) == 0:
 		return s.endAWSSignIn(ctx, t.scope, *rec, awsSignInFailed, reasonCaptureBlobShape)
 	case len(accounts) == 1 && len(accounts[0].Roles) == 1:
-		return s.storeAWSSignIn(ctx, t, *rec, accounts[0].AccountID, accounts[0].Roles[0])
+		st := s.storeAWSSignIn(ctx, t, *rec, accounts[0].AccountID, accounts[0].Roles[0])
+		st.accountName = accounts[0].AccountName
+		return st
 	}
 	rec.Accounts, rec.ChooseSince = accounts, s.cfg.Now().UTC()
 	s.awsSignIns.update(*rec)

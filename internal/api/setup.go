@@ -25,7 +25,8 @@ const (
 
 // setupRecheckParam is the console's Re-check, spelled on the wire: any non-empty
 // value on GET /setup/status drops the host-proxy memo first, so the answer comes
-// from the host rather than from up to 30s ago. Additive and ignorable — an older
+// from the host rather than from up to 30s ago. recheck=aws_signin also probes
+// the AWS sign-in hosts again (awsReachRecheck). Additive and ignorable — an older
 // console omits it and gets exactly today's behaviour.
 const setupRecheckParam = "recheck"
 
@@ -309,7 +310,7 @@ type SetupPlatform struct {
 }
 
 // operatorSetupRows is the rows only an operator's status call reads, in the order the wizard renders them.
-func (s *Server) operatorSetupRows(ctx context.Context, rnr SetupRunner, siteCfg types.SiteConfig, siteCfgOK bool) []SetupCheck {
+func (s *Server) operatorSetupRows(ctx context.Context, rnr SetupRunner, siteCfg types.SiteConfig, siteCfgOK, awsRecheck bool) []SetupCheck {
 	var checks []SetupCheck
 	if chk, ok := s.substrateHealthRow(ctx); ok {
 		checks = append(checks, chk)
@@ -348,7 +349,7 @@ func (s *Server) operatorSetupRows(ctx context.Context, rnr SetupRunner, siteCfg
 		// private_ip_refusals: hosts a run's proxy refused for resolving into liftable private space. Never Blocking.
 		checks = append(checks, s.privateIPRefusalsRows(ctx, siteCfg)...)
 		// aws_signin_reach:<oidc|portal>:<region>: whether wardynd reaches the AWS sign-in hosts. Never Blocking.
-		checks = append(checks, s.awsSignInReachRows(siteCfg)...)
+		checks = append(checks, s.awsSignInReachRows(siteCfg, awsRecheck)...)
 	}
 	// High availability rows: present only while WARDYN_HA is on, and read
 	// Postgres, so they share this operator-only gate.
@@ -433,7 +434,7 @@ func (s *Server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 	// discarded below and a member's poll must not trigger or wait on a
 	// substrate call. Never Blocking; see substrateHealthCheck.
 	if s.isOperator(ctx) {
-		checks = append(checks, s.operatorSetupRows(ctx, rnr, siteCfg, siteCfgOK)...)
+		checks = append(checks, s.operatorSetupRows(ctx, rnr, siteCfg, siteCfgOK, r.URL.Query().Get(setupRecheckParam) == awsReachRecheck)...)
 	}
 	// k8s_egress_containment: the boot-time NetworkPolicy canary verdict —
 	// absent (no row) on a non-k8s driver; see k8sEgressContainmentCheck.
