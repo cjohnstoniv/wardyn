@@ -71,10 +71,18 @@ func (s *Server) mintInjectionGrant(w http.ResponseWriter, r *http.Request) (*id
 	if !ok || s.refuseRelayedDelivery(w, r, claims, grantID, true) {
 		return nil, uuid.Nil, broker.Minted{}, nil, false
 	}
-	run, done := s.refuseWithheldGrant(w, r, claims, grantID, s.sinkWithheldUnread(w, r, claims, grantID))
+	lg, done := s.refuseWithheldGrant(w, r, claims, grantID, s.sinkWithheldUnread(w, r, claims, grantID))
 	if done {
 		return nil, uuid.Nil, broker.Minted{}, nil, false
 	}
+	// Only api_key grants resolve here: github/cloud credentials are minted via the regular mint endpoint and
+	// never resolved to raw platform secrets. A run's grant read above is refused before the broker issues a
+	// credential or spends an approval; a grant the store did not find is left to the broker's own refusal.
+	if lg.found && lg.spec.Kind != types.GrantAPIKey {
+		writeErrorReason(w, http.StatusUnprocessableEntity, reasonInjectionGrantNotAPIKey, "grant is not an api_key injection grant")
+		return nil, uuid.Nil, broker.Minted{}, nil, false
+	}
+	run := lg.run
 
 	// The broker enforces run ownership, kind dispatch, and audit (jti).
 	minted, err := s.cfg.Broker.MintForGrant(r.Context(), claims, grantID)
@@ -83,9 +91,7 @@ func (s *Server) mintInjectionGrant(w http.ResponseWriter, r *http.Request) (*id
 		return nil, uuid.Nil, broker.Minted{}, nil, false
 	}
 	if minted.Kind != types.GrantAPIKey || minted.Injection == nil {
-		// Only api_key grants resolve here: github/cloud credentials are
-		// minted via the regular mint endpoint and never resolved to raw
-		// platform secrets.
+		// A grant the store did not read above, or an api_key grant with no injection rule, is judged by what the broker returned.
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonInjectionGrantNotAPIKey, "grant is not an api_key injection grant")
 		return nil, uuid.Nil, broker.Minted{}, nil, false
 	}

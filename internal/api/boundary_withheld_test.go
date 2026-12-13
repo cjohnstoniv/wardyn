@@ -336,6 +336,35 @@ func (s mintBoundaryStore) PutBoundary(context.Context, types.BoundaryWrite, str
 	return s.b, s.err
 }
 
+// TestInternalInjection_WrongKindRefusedBeforeTheBroker: a run's github_token grant at the injection door is a 422
+// answered before the broker is asked, so nothing is issued and no approval is spent; an api_key grant resolves.
+func TestInternalInjection_WrongKindRefusedBeforeTheBroker(t *testing.T) {
+	h, _ := newSecretsHarness(t)
+	run := types.AgentRun{ID: uuid.New()}
+	github := types.CredentialGrant{ID: uuid.New(), RunID: run.ID, Spec: types.GrantSpec{Kind: types.GrantGitHubToken, Scope: json.RawMessage(`{}`)}}
+	key := types.CredentialGrant{ID: uuid.New(), RunID: run.ID, Spec: anthropicKey}
+	ast := newAuthzStore()
+	ast.runs[run.ID] = run
+	h.srv.cfg.Store = mintBoundaryStore{grantStore: grantStore{authzStore: ast, grants: []types.CredentialGrant{github, key}}, b: types.Boundary{Mode: types.BoundaryNoLimits}}
+	h.broker.minted = broker.Minted{Kind: types.GrantAPIKey, JTI: "jti-1",
+		Injection: &egress.InjectionRule{Host: "api.anthropic.com", Header: "x-api-key", SecretName: "anthropic-api-key", Format: "%s"}}
+	tok := h.mintRunToken(t, run.ID)
+
+	rr := do(t, h.srv, http.MethodGet, "/api/v1/internal/injection/"+github.ID.String(), tok, "")
+	if rr.Code != http.StatusUnprocessableEntity || !strings.Contains(rr.Body.String(), reasonInjectionGrantNotAPIKey) {
+		t.Fatalf("github_token grant: %d %s, want 422 %s", rr.Code, rr.Body, reasonInjectionGrantNotAPIKey)
+	}
+	if h.broker.lastCall != nil {
+		t.Error("the broker was asked to mint a grant of another kind")
+	}
+	if rr := do(t, h.srv, http.MethodGet, "/api/v1/internal/injection/"+key.ID.String(), tok, ""); rr.Code != http.StatusOK {
+		t.Fatalf("api_key grant: %d %s, want 200", rr.Code, rr.Body)
+	}
+	if h.broker.lastCall == nil {
+		t.Error("the api_key grant was not minted")
+	}
+}
+
 // TestBoundaryMintRefusesWithheldGrants: the mint and injection doors refuse, live and before the
 // broker is called, a grant the boundary now withholds — by its host or by eligible grants — and
 // answer 503 when the boundary cannot be read; a grant the boundary keeps is minted.

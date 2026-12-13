@@ -783,13 +783,13 @@ func (s *Server) handleInternalGetApproval(w http.ResponseWriter, r *http.Reques
 // pollPolicyStamp is the poll's policy steps for a bound row: the raiser's gate with plain reads, whatever the
 // row's state; a stamped row of another subject is not found; a PENDING row raised under a policy no longer in
 // force is closed under the raiser's own gate. On false it has answered. A service without the optional methods
-// answers as before.
+// answers as before for an unstamped row; a stamped one needs the gate (approvalPolicyServable).
 func (s *Server) pollPolicyStamp(w http.ResponseWriter, r *http.Request, runID uuid.UUID, ap types.ApprovalRequest) (types.ApprovalRequest, bool) {
-	if _, can := s.cfg.Approvals.(approvalPolicyGate); !can || types.PolicyExemptKind(ap.Kind) {
-		return ap, true
-	}
 	if !s.approvalPolicyServable(w, r, runID, ap) {
 		return ap, false
+	}
+	if _, can := s.cfg.Approvals.(approvalPolicyGate); !can || types.PolicyExemptKind(ap.Kind) {
+		return ap, true
 	}
 	rec, can := s.cfg.Approvals.(approvalPolicyReconciler)
 	if !can || ap.State != types.ApprovalPending || !ap.PolicyChanged {

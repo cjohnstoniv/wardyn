@@ -444,8 +444,8 @@ func validDecisionBatch(b proxy.DecisionBatch) bool {
 // Each record's rows take the record's id (its llm.scan.* row an id derived from it) and, inside the window
 // (wider for a replay from the proxy's spool), its queue time, and are recorded as decision replays
 // (store.WithDecisionReplay): a row an earlier attempt stored, found by its run and id, is held, not stored
-// or counted again. The answer is a 202 once every durable egress row was appended,
-// held or spooled, else the retryable 503. A decision is counted on the attempt that appended its row, or, for
+// or counted again. The answer is a 202 once every durable egress row, and the llm.scan row of one
+// that carries a scan, was appended, held or spooled, else the retryable 503. A decision is counted on the attempt that appended its row, or, for
 // a spooled row, on the attempt that answers 202. Sink emits of spooled rows wait for the attempt that answers
 // 202 or carries the final mark, so a row spooled on several attempts reaches the sinks once.
 func (s *Server) handlePostDecisionBatch(w http.ResponseWriter, r *http.Request, claims *identity.Claims) {
@@ -492,6 +492,15 @@ type decisionRow struct {
 	durable bool
 }
 
+// requiredIDs are the ids of the rows a durable decision must see stored, held or spooled: its primary row and,
+// when the decision carries a scan summary, the llm.scan row derived from it (decisionEvents).
+func (d decisionRow) requiredIDs() []uuid.UUID {
+	if d.dl.Scan == nil {
+		return []uuid.UUID{d.id}
+	}
+	return []uuid.UUID{d.id, llmScanEventID(d.id)}
+}
+
 // recordDecisionRows records evs, the rows of one decision post, as decision replays (store.WithDecisionReplay)
 // and settles each decision by what became of its row. A row that was appended on this attempt, or, for a
 // spooled row, on the attempt that answers 202, is new: its decision is counted if durable and its effects on
@@ -512,10 +521,14 @@ func (s *Server) recordDecisionRows(ctx context.Context, runID uuid.UUID, evs []
 		if !d.durable {
 			continue
 		}
-		switch out.Status(d.id) {
-		case audit.BatchAppended, audit.BatchHeld, audit.BatchSpooled:
-		default:
-			kept = false
+		// The inspection row is a separate row of a durable decision, so the post is kept only when it too was
+		// appended, held or spooled; the counters and run effects below read the primary row alone.
+		for _, id := range d.requiredIDs() {
+			switch out.Status(id) {
+			case audit.BatchAppended, audit.BatchHeld, audit.BatchSpooled:
+			default:
+				kept = false
+			}
 		}
 	}
 	kind, isOver := s.decisionRunOver(ctx) // the run is read once however many decisions are new
