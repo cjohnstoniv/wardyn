@@ -181,8 +181,7 @@ func (s *Server) handleADODisconnect(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// disconnectAuditStep is the step a failed disconnect names in its audit row: a backend error can carry
-// what the credential store holds, so the row says which step failed and the log keeps the cause.
+// disconnectAuditStep is the step a failed disconnect names in its audit row; the log keeps the cause.
 func disconnectAuditStep(ctx context.Context, subject, rowID string, err error) string {
 	step := auditStepForgetADOSignIn
 	if db.LockRefused(err) {

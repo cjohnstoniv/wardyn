@@ -152,10 +152,9 @@ func (s *Server) handleGovernanceCheck(w http.ResponseWriter, r *http.Request) {
 }
 
 // scopedEffectiveChoice is the one unit a unit admin's check resolves walls for, and whether that unit
-// is theirs to read. The home unit was picked before the walls are resolved, so the walls are asked
-// for that exact unit (a second pick could land elsewhere if the home changed between the reads), and
-// a unit outside the scope is never composed: its composition failing would otherwise answer
-// differently from its composing.
+// is theirs to read. The walls are asked for the exact unit the check scoped (the home pick, or run_in),
+// and a unit outside the scope is not composed, so a hidden home answers the same whether or not its
+// policy composes.
 func scopedEffectiveChoice(scope map[uuid.UUID]bool, runIn uuid.UUID, home contextPick) (contextChoice, bool) {
 	asked := cmp.Or(runIn, home.unit.ID)
 	if !scope[asked] {

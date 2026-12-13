@@ -257,7 +257,7 @@ func (s *Server) revokeADOOrgCheckCanary(ctx context.Context, cfg ADOEntraConfig
 	defer cancel()
 	if rerr := s.revokeADOPAT(rctx, cfg, owner, org, authorizationID); rerr != nil {
 		res.Unrevoked = append(res.Unrevoked, authorizationID)
-		// A fresh context: rctx is spent when the revoke itself timed out.
+		// A fresh bounded context, so the row is written whatever became of the revoke's own.
 		actx, acancel := context.WithTimeout(context.WithoutCancel(ctx), adoPATTimeout)
 		defer acancel()
 		s.recordAudit(actx, s.auditEvent(nil, types.ActorHuman, owner, adoPATAuditRevokeFailed, cfg.RowID, "failure",
