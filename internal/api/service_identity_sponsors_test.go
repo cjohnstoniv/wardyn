@@ -209,6 +209,41 @@ func TestAddRefusedWhenCapUnresolvable(t *testing.T) {
 	}
 }
 
+// capTurnsOnBeforeTheFirstWrite turns the identity's sponsor cap on just before the first governance write, as a
+// PATCH would between a route's admission read and its locked write.
+type capTurnsOnBeforeTheFirstWrite struct {
+	apiRunsPeers
+	name string
+	done *bool
+}
+
+func (s capTurnsOnBeforeTheFirstWrite) WriteGovernance(ctx context.Context, fn func(store.Querier) error) error {
+	if !*s.done {
+		*s.done = true
+		if _, err := s.PG.Pool.Exec(ctx, `UPDATE service_identities SET sponsor_cap = true WHERE name = $1`, s.name); err != nil {
+			return err
+		}
+	}
+	return s.PG.WriteGovernance(ctx, fn)
+}
+
+// An add admitted while the cap was off is rolled back when the cap is on in the locked row, and is admitted again
+// against the cap: an unreadable person is refused 422 and the sponsors stay as they were.
+func TestAddAdmittedAgainWhenTheCapTurnsOnMidWrite(t *testing.T) {
+	e := newCoSponsorEnv(t)
+	done := false
+	e.h.srv.cfg.Store = overPG(capTurnsOnBeforeTheFirstWrite{
+		apiRunsPeers: apiRunsPeers{PG: e.st, sessions: []store.DBClientSession{peerSession("wardynd/0.12.0-rc.1/wardyn-0-aaaa1111")}},
+		name:         svcName, done: &done})
+	w := e.add(t, svcName, svcSponsor2)
+	if w.Code != http.StatusUnprocessableEntity || errorReason(w) != reasonServiceIdentitySponsorCapUnresolved {
+		t.Fatalf("add during a cap turn-on: %d %s, want 422 %s", w.Code, w.Body.String(), reasonServiceIdentitySponsorCapUnresolved)
+	}
+	if si := e.stored(t, svcName); len(si.CoSponsors) != 0 || !si.SponsorCap {
+		t.Errorf("stored identity: co-sponsors %v cap %v, want none and the cap on", coSponsorNames(si), si.SponsorCap)
+	}
+}
+
 // A PATCH turning the cap on is refused while a co-sponsor's access cannot be read, the answer names no one and
 // the denied row names the co-sponsor; an identity with no co-sponsor turns it on as before.
 func TestCapTurnOnRefusedWhileCoSponsorUnresolvable(t *testing.T) {
