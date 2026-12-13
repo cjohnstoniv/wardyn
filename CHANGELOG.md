@@ -57,6 +57,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Security
 
 - Wardyn's binaries, in its downloads and its container images, now build with Go 1.27.5 and `golang.org/x/net` v0.64.0, which carry the fix for the HTTP/2 advisory GO-2026-7052. Go 1.27.4 and `x/net` v0.63.0 are affected.
+- A Vault Transit key is accepted at boot only when Vault refuses a wrap presented under another row's associated data as a failed authentication; any other answer to that check (access denied, a missing key, another error, a reply that is no data key) stops boot.
 
 ### Changed
 
