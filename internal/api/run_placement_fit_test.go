@@ -98,6 +98,13 @@ func TestRunnerFitsFor_ReadsOnlyTheCandidates(t *testing.T) {
 	}
 	read()
 
+	// The placement's own read of its limits takes the same candidates and lists no runner.
+	st.listed, st.usage = 0, nil
+	if d, refusal := srv.placementDemand(context.Background(), placementInput{req: &createRunRequest{}}, candidates); refusal != nil ||
+		len(d.fits) != 1 || st.listed != 0 || len(st.usage) != 1 || !slices.Equal(st.usage[0], []uuid.UUID{mine.ID}) {
+		t.Errorf("placementDemand: refusal %+v, fits %d, listed %d rows, usage %v; want no refusal, the candidate's fit and no list", refusal, len(d.fits), st.listed, st.usage)
+	}
+
 	// The fleet-wide read is the control: it does take every runner row, so the count above can tell.
 	if _, err := srv.runnerFits(context.Background()); err != nil || st.listed != 11 {
 		t.Errorf("runnerFits listed %d rows (err %v), want all 11", st.listed, err)
