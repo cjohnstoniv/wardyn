@@ -88,26 +88,26 @@ func TestInjector_LastGoodWarningOmitsTheResponseBody(t *testing.T) {
 	}
 }
 
-type countingBody struct {
+type resolveCountedBody struct {
 	io.ReadCloser
 	n *atomic.Int64
 }
 
-func (c countingBody) Read(b []byte) (int, error) {
+func (c resolveCountedBody) Read(b []byte) (int, error) {
 	n, err := c.ReadCloser.Read(b)
 	c.n.Add(int64(n))
 	return n, err
 }
 
-type countingTransport struct {
+type resolveCountedTransport struct {
 	rt http.RoundTripper
 	n  *atomic.Int64
 }
 
-func (c countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+func (c resolveCountedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := c.rt.RoundTrip(r)
 	if resp != nil {
-		resp.Body = countingBody{resp.Body, c.n}
+		resp.Body = resolveCountedBody{resp.Body, c.n}
 	}
 	return resp, err
 }
@@ -122,7 +122,7 @@ func resolveAgainst(t *testing.T, status int, body func(io.Writer)) (types.Resol
 	}))
 	t.Cleanup(srv.Close)
 	var read atomic.Int64
-	client := &http.Client{Transport: countingTransport{srv.Client().Transport, &read}}
+	client := &http.Client{Transport: resolveCountedTransport{srv.Client().Transport, &read}}
 	ri, err := resolveInjectionQuery(context.Background(), srv.URL, "tok", uuid.New(), nil, client)
 	return ri, err, read.Load()
 }
