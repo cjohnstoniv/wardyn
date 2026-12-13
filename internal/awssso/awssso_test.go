@@ -154,9 +154,8 @@ func TestRedeemErrorKinds(t *testing.T) {
 		}
 	}
 	t.Run("no answer", func(t *testing.T) {
-		srv := httptest.NewServer(http.NotFoundHandler())
-		srv.Close()
-		if _, err := New("us-east-1", srv.URL, time.Second).Redeem(context.Background(), Registration{}, "d"); KindOf(err) != KindUnreachable {
+		// Port 1 refuses the connection: AWS gave no answer at all.
+		if _, err := New("us-east-1", "http://127.0.0.1:1", time.Second).Redeem(context.Background(), Registration{}, "d"); KindOf(err) != KindUnreachable {
 			t.Fatalf("closed server = %v, want KindUnreachable", err)
 		}
 	})
