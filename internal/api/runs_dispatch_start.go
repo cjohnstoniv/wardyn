@@ -181,8 +181,8 @@ func (s *Server) startAgentsOrIdle(ctx context.Context, run types.AgentRun, harn
 
 // The failure hints of an agent start the run's owner reads: fixed sentences, the cause stays in the server log.
 const (
-	agentStartFailedHint = "the agent process could not be started in the sandbox, so the run was stopped. Start the run again."
-	agentTrackFailedHint = "the agent process started but could not be tracked, so the run was stopped. Start the run again."
+	agentStartFailedHint = "The agent process could not be started in the sandbox, so the run was stopped. Start the run again."
+	agentTrackFailedHint = "The agent process started but could not be tracked, so the run was stopped. Start the run again."
 )
 
 // statusDetailMacPrepDone is the run's status_detail once a macOS VM's interactive prep has succeeded: the
@@ -223,9 +223,9 @@ const macPrepCleanupTimeout = 2 * time.Minute
 // The sentences a failed prep ends the start with. Each is fixed: what the guest printed or a transport said
 // goes to the server log, never to the run's audit row or the hint its owner reads.
 const (
-	macPrepUnreachedMsg = "the machine could not be reached to prepare it, so the run was not started."
-	macPrepEndedMsg     = "the machine's preparation ended before it finished, so the run was not started."
-	macPrepRefusedMsg   = "the machine can't serve this run's setup in this release, so the run was not started."
+	macPrepUnreachedMsg = "The machine could not be reached to prepare it, so the run was not started."
+	macPrepEndedMsg     = "The machine's preparation ended before it finished, so the run was not started."
+	macPrepRefusedMsg   = "The machine can't serve this run's setup in this release, so the run was not started."
 )
 
 // macPrepareArgv is the guest launcher's prep-only mode (macos_agentrun.go, prepareOnly).
