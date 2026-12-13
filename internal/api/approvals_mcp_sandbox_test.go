@@ -226,10 +226,10 @@ func TestMCPApproveDoesNotUndoAgentDeny(t *testing.T) {
 	f.aps.byID[approveID] = types.ApprovalRequest{ID: approveID, RunID: f.run.ID, Kind: types.ApprovalEgressDomain, State: types.ApprovalApproved,
 		DecisionScope: types.ScopeRun, RequestedScope: mcpHoldScope(host, "files"), DecidedAt: &approvedAt, DecidedBy: "sub-person", RequestedAt: approvedAt}
 	ctx := context.Background()
-	if denied, err := f.srv.personDeniedHost(ctx, f.run.ID, host, ""); err != nil || !denied {
+	if denied, _, err := f.srv.personDeniedHost(ctx, f.run.ID, host, ""); err != nil || !denied {
 		t.Fatalf("the agent's deny: %v, %v; want it to stand", denied, err)
 	}
-	if denied, err := f.srv.personDeniedHost(ctx, f.run.ID, host, "files"); err != nil || denied {
+	if denied, _, err := f.srv.personDeniedHost(ctx, f.run.ID, host, "files"); err != nil || denied {
 		t.Fatalf("the MCP server's rows: %v, %v; want no deny", denied, err)
 	}
 	_, created := f.raise(types.ApprovalEgressDomain, ruleEgressScope)
@@ -240,7 +240,7 @@ func TestMCPApproveDoesNotUndoAgentDeny(t *testing.T) {
 	ap := f.aps.byID[approveID] // control: the same later approve on an agent row undoes the deny, as today
 	ap.RequestedScope = json.RawMessage(ruleEgressScope)
 	f.aps.byID[approveID] = ap
-	if denied, err := f.srv.personDeniedHost(ctx, f.run.ID, host, ""); err != nil || denied {
+	if denied, _, err := f.srv.personDeniedHost(ctx, f.run.ID, host, ""); err != nil || denied {
 		t.Fatalf("control: two agent rows, the later approve: denied %v, %v; want the deny undone", denied, err)
 	}
 }

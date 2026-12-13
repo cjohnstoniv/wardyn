@@ -388,6 +388,36 @@ func TestApprovalRuleLeavesARowWhenTheRunsDecisionsCannotBeRead(t *testing.T) {
 	}
 }
 
+// TestApprovalRuleNeverOutlivesAPersonsUntilAllow: a person's deny lifted only by their own until allow stands again
+// when the allow lapses, so a rule approving for the run, which would outlive it, leaves the row PENDING; a rule
+// approving once decides.
+func TestApprovalRuleNeverOutlivesAPersonsUntilAllow(t *testing.T) {
+	t.Setenv(envApprovalRules, approvalRulesOn)
+	for _, scope := range []types.ApprovalScope{types.ScopeRun, types.ScopeOnce} {
+		t.Run(string(scope), func(t *testing.T) {
+			f := newRuleFix(t, func(f *ruleFix) { f.st.rules[0].Approve.EgressScope = scope })
+			deniedAt, allowedAt, ends := time.Now().Add(-2*time.Minute), time.Now().Add(-time.Minute), time.Now().Add(time.Hour)
+			denyID, allowID := uuid.New(), uuid.New()
+			f.aps.byID[denyID] = types.ApprovalRequest{ID: denyID, RunID: f.run.ID, Kind: types.ApprovalEgressDomain, State: types.ApprovalDenied,
+				DecisionScope: types.ScopeRun, RequestedScope: json.RawMessage(ruleEgressScope), DecidedAt: &deniedAt, DecidedBy: "sub-person", RequestedAt: deniedAt}
+			f.aps.byID[allowID] = types.ApprovalRequest{ID: allowID, RunID: f.run.ID, Kind: types.ApprovalEgressDomain, State: types.ApprovalApproved,
+				DecisionScope: types.ScopeUntil, DecisionExpiresAt: &ends, RequestedScope: json.RawMessage(ruleEgressScope),
+				DecidedAt: &allowedAt, DecidedBy: "sub-person", RequestedAt: allowedAt}
+			_, created := f.raise(types.ApprovalEgressDomain, ruleEgressScope)
+			if scope == types.ScopeOnce {
+				if ap, _ := f.aps.Get(context.Background(), created.ID); ap.State != types.ApprovalApproved || ap.DecisionScope != types.ScopeOnce {
+					t.Fatalf("once rule: row %s scope %q, want APPROVED once", ap.State, ap.DecisionScope)
+				}
+				return
+			}
+			skips := f.pending(created.ID)
+			if len(skips) != 1 || skipReason(t, skips[0]) != reasonApprovalRuleHostDenied {
+				t.Fatalf("skip rows = %+v, want one naming %s", skips, reasonApprovalRuleHostDenied)
+			}
+		})
+	}
+}
+
 // TestApprovalRuleKindsAreClosed: the allow-list is exactly tool_call and egress_domain, and every kind Wardyn has
 // is classified here, so a kind added later is never decidable until someone decides it should be.
 func TestApprovalRuleKindsAreClosed(t *testing.T) {
