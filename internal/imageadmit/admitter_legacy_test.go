@@ -5,6 +5,7 @@ package imageadmit_test
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -100,4 +101,61 @@ func TestAdmitMalformedLegacyTagIsSkipped(t *testing.T) {
 		t.Fatalf("Admit: %v", err)
 	}
 	wantReason(t, v, "")
+}
+
+// A legacy layer past the bound is not read, and the check says it could not be made rather than keeping a
+// refusal: the next check reads again. A signature within the bound still admits, whatever follows it.
+func TestAdmitLegacyLayerPastTheBoundIsUncachedUnavailable(t *testing.T) {
+	s := releasesigtest.New(t)
+	junk := s.LegacySignature(releasesigtest.SimpleSigningPayload(dockerRef, "sha256:"+otherHex), ciOpts())
+	good := s.LegacySignature(sigPayload(), ciOpts())
+	build := func(goodAt int) (*fakeRegistry, *imageadmit.Admitter) {
+		var ls []releasesigtest.LegacyLayer
+		for i := range imageadmit.MaxCandidatesPerSigner + 4 {
+			if i == goodAt {
+				ls = append(ls, good)
+				continue
+			}
+			ls = append(ls, junk)
+		}
+		f := newFake()
+		f.image("1.4", digest)
+		f.legacyTag(".sig", layers(ls...)...)
+		return f, imageadmit.NewAdmitter(f, imageadmit.AdmitterOptions{})
+	}
+	p := compile(t, s, corpCI())
+	f, a := build(imageadmit.MaxCandidatesPerSigner)
+	for round := 1; round <= 2; round++ {
+		v, err := admit(t, a, p, ref)
+		wantReason(t, v, imageadmit.AdmissionUnavailable)
+		if !errors.Is(err, imageadmit.ErrIncomplete) || v.Cached {
+			t.Fatalf("round %d: verdict = %+v, err = %v; want an uncached unavailable check and ErrIncomplete", round, v, err)
+		}
+		if got := f.n("LegacyTag:" + digest + ".sig"); got != round {
+			t.Fatalf("round %d: .sig tag reads = %d: the second check reads again", round, got)
+		}
+	}
+	_, a = build(imageadmit.MaxCandidatesPerSigner - 1)
+	v, err := admit(t, a, p, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantReason(t, v, "")
+}
+
+// Bundles and legacy layers share one verification bound, so a legacy layer cut by it is unavailable, not refused.
+func TestAdmitLegacyLayerCutByTheSharedBoundIsUnavailable(t *testing.T) {
+	s := releasesigtest.New(t)
+	f := newFake()
+	f.image("1.4", digest)
+	for i := range imageadmit.MaxCandidatesPerSigner {
+		f.bundle([]byte(fmt.Sprintf(`{"junk":%d}`, i)))
+	}
+	f.legacyTag(".sig", layer(s.LegacySignature(sigPayload(), ciOpts())))
+	a := imageadmit.NewAdmitter(f, imageadmit.AdmitterOptions{})
+	v, err := admit(t, a, compile(t, s, corpCI()), ref)
+	wantReason(t, v, imageadmit.AdmissionUnavailable)
+	if !errors.Is(err, imageadmit.ErrIncomplete) || v.Cached {
+		t.Fatalf("verdict = %+v, err = %v; want an uncached unavailable check and ErrIncomplete", v, err)
+	}
 }
