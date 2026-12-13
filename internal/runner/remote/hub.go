@@ -498,9 +498,8 @@ const (
 )
 
 // inactiveOf asks Inactive once per person among rows' owners and once per organisation runner, skipping
-// revoked rows (recheckRow revokes those first). A runner whose check failed is left out: its owner's status is
-// unknown, which neither ends its session nor renews its authority. With no Inactive set every row's owner is
-// active.
+// revoked rows (recheckRow revokes those first). A runner whose check failed is recorded as unknown, which
+// neither ends its session nor renews its authority. With no Inactive set every row's owner is active.
 func (h *Hub) inactiveOf(ctx context.Context, rows map[uuid.UUID]types.Runner) map[uuid.UUID]ownerStatus {
 	out := map[uuid.UUID]ownerStatus{}
 	answer := func(rn types.Runner) ownerStatus {
@@ -535,13 +534,13 @@ func (h *Hub) inactiveOf(ctx context.Context, rows map[uuid.UUID]types.Runner) m
 	return out
 }
 
-// ownerConfirmed is rows without the runners whose owner is inactive or whose status is unknown, so
+// ownerConfirmed is rows without the runners whose owner is inactive, unknown or unanswered, so
 // confirmAuthority renews only a session whose owner check answered active; the others keep the deadline their last
 // confirmed read set, which bounds a GOAWAY that is delayed or skipped.
 func ownerConfirmed(rows map[uuid.UUID]types.Runner, owner map[uuid.UUID]ownerStatus) map[uuid.UUID]types.Runner {
 	out := make(map[uuid.UUID]types.Runner, len(rows))
 	for id, rn := range rows {
-		if st, checked := owner[id]; checked && st != ownerActive {
+		if owner[id] != ownerActive {
 			continue
 		}
 		out[id] = rn
