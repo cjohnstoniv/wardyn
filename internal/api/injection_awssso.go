@@ -257,7 +257,7 @@ func (s *Server) resolveAWSSSOInjection(w http.ResponseWriter, r *http.Request,
 	scope, drift := s.awsSSOScopeAt(ctx, siteCfg, run, snapshot, claims.Sub)
 	if drift != "" {
 		return fail(http.StatusForbidden, reasonScopeChanged, credentialReauthScopeChangedRefusal,
-			map[string]any{"drift": served, "owner": snapshot.OwnerSubject})
+			map[string]any{"drift": drift, "owner": snapshot.OwnerSubject})
 	}
 
 	// (4) read + renew through that scope — the SAME single-flight, skew, spent
