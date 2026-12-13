@@ -1864,6 +1864,11 @@ These hold for a pod a platform creates in a governed namespace ([B13b](#b13b--p
 - The process list is the sandbox's own, as the pane is.
 - A sandbox that forges both gets a `waiting` answer whose link is still held to the IAM Identity Center hosts.
 - No pane text or code is logged, stored or audited, and a run whose capture is audited answers `not_waiting` from that row, never from the stored blob.
+- **A sign-in `wardynd` runs itself (`WARDYN_AWS_SIGNIN=server`).** Its link and code are answered only to the person who started it: every read and choice is keyed to the caller's own namespace, and another person's `sign_in_id` answers `none`.
+- It is a device-code sign-in, as the sandbox sign-in is: whoever approves the code at AWS signs the session in, and the approval is not bound to the starter's Wardyn browser session.
+- AWS returns the session to `wardynd`, through `WARDYN_DAEMON_PROXY_URL` where one is set, never to a browser or a sandbox. Wardyn stores the person's AWS session (access token, refresh token and client registration) in that person's own namespace and renews it; the pending sign-in's device code and client secret are kept in the same namespace until it ends. None of them is in an answer or an audit row.
+- At AWS the session can reach every account and role assigned to the person; the limit to one account and role is Wardyn's own (the provider's pin, which AWS must list for the session before it is stored, or a pair from the list AWS returned). Wardyn cannot end the session at AWS, and role credentials already issued last up to 12 hours.
+- `wardynd` makes these AWS calls with no AWS credential of its own: anonymous, with no default credential chain.
 
 #### Residual 14: secrets
 
