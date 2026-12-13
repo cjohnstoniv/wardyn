@@ -109,6 +109,34 @@ func TestHardDenyAbsentLeavesGuardUnchanged(t *testing.T) {
 	}
 }
 
+// TestHardDenyMappedCIDRDeniesItsIPv4Addresses: a CIDR written in the IPv4-mapped form denies the same
+// literal and resolved addresses as the IPv4 prefix it names, and no address beside it.
+func TestHardDenyMappedCIDRDeniesItsIPv4Addresses(t *testing.T) {
+	hd, err := compileHardDeny(&HardDenyConfig{CIDRs: []string{"::ffff:10.96.0.0/108", "::ffff:192.0.2.7/128"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		addr string
+		deny bool
+	}{
+		{"10.96.0.1", true},
+		{"10.111.255.255", true},
+		{"::ffff:10.96.4.2", true},
+		{"192.0.2.7", true},
+		{"10.95.255.255", false},
+		{"10.112.0.0", false},
+		{"192.0.2.8", false},
+	} {
+		if got := hd.ip(net.ParseIP(tc.addr)); got != tc.deny {
+			t.Errorf("ip(%s) = %v, want %v", tc.addr, got, tc.deny)
+		}
+		if got := hd.name(tc.addr); got != tc.deny {
+			t.Errorf("name(%s) = %v, want %v", tc.addr, got, tc.deny)
+		}
+	}
+}
+
 // TestHardDenyRefusesAnUpstreamProxyInsideIt: an upstream proxy named by an address in the deny set is
 // refused at boot; one outside it, a name, or no deny set is accepted.
 func TestHardDenyRefusesAnUpstreamProxyInsideIt(t *testing.T) {
