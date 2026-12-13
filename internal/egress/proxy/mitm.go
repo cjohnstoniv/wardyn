@@ -351,11 +351,7 @@ func (p *Proxy) mitmConnect(w http.ResponseWriter, r *http.Request, host string,
 	// recorded, so a tunnel refused at the cap leaves only its deny row. A relayed flow takes
 	// none: the relay counted it before its ask.
 	if !relayed {
-		var req *egress.Request
-		if seen != nil {
-			req = &seen.Request
-		}
-		release, ok := p.takeTunnelSlot(w, req, host)
+		release, ok := p.takeTunnelSlot(w, seen, host)
 		if !ok {
 			return
 		}

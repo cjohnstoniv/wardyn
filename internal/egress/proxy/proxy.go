@@ -463,6 +463,10 @@ func (p *Proxy) evaluate(ctx context.Context, host string, port int, method stri
 				}
 			case apDenied:
 				log := decisionLog(req, egress.Deny, "approval:denied")
+				if r.ApprovalID != uuid.Nil {
+					id := r.ApprovalID
+					log.ApprovalID = &id
+				}
 				return egress.Deny, "", &log
 			default: // apPending / apNone / apCapped / apRefused / apExpired / apStale
 				log := decisionLog(req, egress.Pending, approvalPendingReason(r.State))
@@ -691,11 +695,7 @@ func (p *Proxy) openTunnel(w http.ResponseWriter, r *http.Request, host string, 
 	// tunnel reaches once either leg ends (a shutdown that closes it included).
 	// A relayed flow takes none: the relay counted it before its ask.
 	if !relayed {
-		var req *egress.Request
-		if log != nil {
-			req = &log.Request
-		}
-		release, ok := p.takeTunnelSlot(w, req, host)
+		release, ok := p.takeTunnelSlot(w, log, host)
 		if !ok {
 			return
 		}
@@ -744,7 +744,8 @@ func (p *Proxy) openTunnel(w http.ResponseWriter, r *http.Request, host string, 
 		_ = upstream.Close()
 		return
 	}
-	defer p.trackTunnel(clientConn)()
+	legs := &bothLegs{Conn: clientConn, upstream: upstream}
+	defer p.trackTunnel(legs)()
 	if _, err := clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
 		_ = upstream.Close()
 		_ = clientConn.Close()
@@ -765,5 +766,10 @@ func (p *Proxy) openTunnel(w http.ResponseWriter, r *http.Request, host string, 
 		client = count(client)
 	}
 	first, err := tunnel(client, watch)
+	if legs.closedByProxy.Load() {
+		// The proxy closed the tunnel: its end is the client side's, never the upstream's. An upstream that ended
+		// the tunnel just before such a close is read the same way, so the once approval is spent.
+		first = client
+	}
 	p.tunnelEnded(log, host, watch, first, err)
 }

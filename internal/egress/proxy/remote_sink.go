@@ -449,14 +449,58 @@ func (s *remoteSink) track(c net.Conn) func() {
 // the gate, which closes it on a pause or a lapse, and, when decisions go to a
 // runner sink (k8s runners), with that sink.
 func (p *Proxy) trackTunnel(c net.Conn) func() {
-	untrackGate := p.lapse.track(c)
-	if p.sink == nil || p.sink.remote == nil {
-		return untrackGate
+	p.tunnelMu.Lock()
+	if p.tunnelsClosing {
+		p.tunnelMu.Unlock()
+		_ = c.Close()
+		return func() {}
 	}
-	untrackSink := p.sink.remote.track(c)
+	if p.tunnelConns == nil {
+		p.tunnelConns = map[net.Conn]struct{}{}
+	}
+	p.tunnelConns[c] = struct{}{}
+	p.tunnelMu.Unlock()
+	untrackGate := p.lapse.track(c)
+	untrackSink := func() {}
+	if p.sink != nil && p.sink.remote != nil {
+		untrackSink = p.sink.remote.track(c)
+	}
 	return func() {
 		untrackSink()
 		untrackGate()
+		p.tunnelMu.Lock()
+		delete(p.tunnelConns, c)
+		if p.tunnelsClosing && len(p.tunnelConns) == 0 {
+			select {
+			case <-p.tunnelsIdle:
+			default:
+				close(p.tunnelsIdle)
+			}
+		}
+		p.tunnelMu.Unlock()
+	}
+}
+
+// waitTunnels stops admitting tunnels (trackTunnel closes a connection that arrives after), closes the ones
+// tracked, and waits for their handlers to return, for at most d. Called once, at Shutdown.
+func (p *Proxy) waitTunnels(d time.Duration) {
+	p.tunnelMu.Lock()
+	p.tunnelsClosing = true
+	p.tunnelsIdle = make(chan struct{})
+	open := make([]net.Conn, 0, len(p.tunnelConns))
+	for c := range p.tunnelConns {
+		open = append(open, c)
+	}
+	if len(open) == 0 {
+		close(p.tunnelsIdle)
+	}
+	p.tunnelMu.Unlock()
+	for _, c := range open {
+		_ = c.Close()
+	}
+	select {
+	case <-p.tunnelsIdle:
+	case <-time.After(d):
 	}
 }
 
