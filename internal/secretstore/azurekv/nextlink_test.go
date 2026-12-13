@@ -192,3 +192,31 @@ func TestNextLink_DefaultPortOnACustomPortVaultIsRefused(t *testing.T) {
 		t.Fatalf("Walk with a :443 link on a custom-port http vault = %v; want a refusal", err)
 	}
 }
+
+// A pointer recorded with the default port spelled out is read, and a save
+// through it returns the pointer in the same spelling, so the row store sees
+// the same object and never retires the value it just wrote.
+func TestPut_KeepsTheRecordedHostSpellingOfTheDefaultPort(t *testing.T) {
+	f := newFakeKV(t)
+	s := virtualStore(t, f)
+	ctx := t.Context()
+	first, err := s.Put(ctx, "alice", "pat", "", []byte("v1"), false)
+	if err != nil || !strings.HasPrefix(first, virtualVault+"/") {
+		t.Fatalf("first Put = (%q, %v); want a ref spelled without the port", first, err)
+	}
+	spelled := virtualVault + ":443/" + strings.TrimPrefix(first, virtualVault+"/")
+	second, err := s.Put(ctx, "alice", "pat", spelled, []byte("v2"), false)
+	if err != nil || !strings.HasPrefix(second, virtualVault+":443/") || !strings.HasSuffix(second, "#2") {
+		t.Fatalf("Put through a pointer spelled with :443 = (%q, %v); want the :443 spelling kept, at count 2", second, err)
+	}
+	for _, ref := range []string{first, second} {
+		if v, err := s.Get(ctx, "alice", "pat", ref); err != nil || string(v) != "v2" {
+			t.Errorf("Get(%q) = (%q, %v); want the latest value", ref, v, err)
+		}
+	}
+	a, errA := s.Ref("alice", "pat", first)
+	b, errB := s.Ref("alice", "pat", second)
+	if errA != nil || errB != nil || a != b {
+		t.Fatalf("Ref of the two spellings = (%q, %v), (%q, %v); want one object", a, errA, b, errB)
+	}
+}

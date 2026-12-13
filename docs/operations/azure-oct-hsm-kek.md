@@ -29,7 +29,7 @@ A generic `oct` key is refused: its metadata does not attest HSM custody. Check 
 | Topic | Behaviour |
 |---|---|
 | Row binding | Each wrap is signed over its row, and wardynd checks that signature before any `unwrapkey`. AES key wrap binds no associated data, so the signature is the whole binding. |
-| Binding check | The check is local ES256. A signing-key version not yet seen costs one `GET` (cached), so it precedes every unwrap, on a cold key cache and a warm one. |
+| Binding check | The check is local ES256. A signing-key version not yet seen costs one `GET` (cached for a minute), so it precedes every unwrap, on a cold key cache and a warm one. A version disabled at the vault is refused by every replica within that minute. |
 | Signature strength | ES256 is not post-quantum. A256KW and the retained ES256 signature are separate statements: the wrap holds no RSA, the signature stays classical. It protects the binding's integrity, not the data key's confidentiality. |
 | Envelope | The wrap is `wardyn/kek/azurekv/v2`, with its own signature label. The RSA wrap is `v1`. |
 | Rollback | A wardynd before this build refuses a `v2` row by name and never opens it. Do not roll back once `v2` rows exist. |
