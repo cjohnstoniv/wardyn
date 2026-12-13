@@ -68,8 +68,7 @@ func TestValidateOneLLMGateway(t *testing.T) {
 	}
 }
 
-// A refused gateway URL's error names the field's problem and never repeats the text it was given, so a pasted
-// credential is not reflected in a provider-write response.
+// A refused gateway URL's error names the field's problem and carries none of the text it was given.
 func TestValidateOneLLMGateway_ErrorOmitsInput(t *testing.T) {
 	const marker = "s3cret-marker"
 	for _, raw := range []string{

@@ -39,8 +39,8 @@ func validateOneLLMGateway(publicHost, raw string, allowPlainHTTP bool) (string,
 	if host == "" {
 		return "", fmt.Errorf("host is empty")
 	}
-	// A zone identifier ("fe80::1%eth0") names a local interface, which no gateway URL can use, and net.ParseIP
-	// does not read it, so a zoned literal is refused here rather than passed to rule 4 as a host name.
+	// A zone identifier ("fe80::1%eth0") names a local interface, which no gateway URL can use; a zoned host is
+	// refused here.
 	if strings.Contains(host, "%") {
 		return "", fmt.Errorf("host must not carry an IPv6 zone identifier")
 	}

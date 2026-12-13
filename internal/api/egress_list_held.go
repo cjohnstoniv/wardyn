@@ -428,9 +428,10 @@ func (s *Server) planListFailure(ctx context.Context, st listState, cur types.Eg
 	p := newRefreshPlan(st, cur, at)
 	p.failure = class
 	if cur.FailingSince == nil || cur.LastError != class {
-		since := at
+		// Microseconds are what the database keeps, so both rows of an outage carry the same value.
+		since := at.UTC().Truncate(time.Microsecond)
 		if cur.FailingSince != nil {
-			since = *cur.FailingSince
+			since = cur.FailingSince.UTC().Truncate(time.Microsecond)
 		}
 		if err := s.addListRow(ctx, p, systemListActor, listSourceRefreshAction, cur.Name, map[string]any{
 			"name": cur.Name, "outcome": "failing", "class": class, "failing_since": since,
