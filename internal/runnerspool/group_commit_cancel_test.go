@@ -56,12 +56,18 @@ func TestACancelledAppenderLeavesAndTheLiveOneIsCommittedOnce(t *testing.T) {
 	}
 }
 
-// The appender that commits a batch may be cancelled once it holds the batch: the others in the batch still
-// get their own outcome, and each record is written exactly when its appender is told so.
+// The appender that commits a batch may be cancelled once it holds the batch: both appenders are in the batch
+// before the cancel, so each waits for the batch's outcome and both records are written.
 func TestACommitterCancelledMidBatchDoesNotFailTheOthers(t *testing.T) {
 	for _, cancelFirst := range []bool{true, false} {
 		s, _, id := testSpool(t)
 		s.sem <- struct{}{} // the file lock is busy, so the batch waits inside the commit
+		semHeld := true
+		t.Cleanup(func() {
+			if semHeld {
+				<-s.sem
+			}
+		})
 		s.commitSem <- struct{}{}
 		ctxs := make([]context.Context, 2)
 		cancels := make([]context.CancelFunc, 2)
@@ -81,17 +87,15 @@ func TestACommitterCancelledMidBatchDoesNotFailTheOthers(t *testing.T) {
 		}
 		cancels[cancelled]()
 		<-s.sem
+		semHeld = false
 		if err := within(t, "the live appender", outs[live]); err != nil {
 			t.Fatalf("cancelFirst=%v: live append = %v, want nil", cancelFirst, err)
 		}
-		wrote := 1
-		if err := within(t, "the cancelled appender", outs[cancelled]); err == nil {
-			wrote++
-		} else if !errors.Is(err, context.Canceled) {
-			t.Fatalf("cancelFirst=%v: cancelled append = %v, want nil or context.Canceled", cancelFirst, err)
+		if err := within(t, "the cancelled appender", outs[cancelled]); err != nil {
+			t.Fatalf("cancelFirst=%v: cancelled append = %v, want nil (its record was already in the batch)", cancelFirst, err)
 		}
-		if n := replayed(t, s); n != wrote {
-			t.Fatalf("cancelFirst=%v: replayed %d records, appenders were told %d", cancelFirst, n, wrote)
+		if n := replayed(t, s); n != 2 {
+			t.Fatalf("cancelFirst=%v: replayed %d records, want both", cancelFirst, n)
 		}
 	}
 }
