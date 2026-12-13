@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -452,6 +453,48 @@ func TestSweepFindsAdoptedLeftovers(t *testing.T) {
 		if _, err := r.cs.NetworkingV1().NetworkPolicies(adoptionTestNS).Get(context.Background(), name, metav1.GetOptions{}); err != nil {
 			t.Fatalf("default-deny policy %s did not survive the sweep: %v", name, err)
 		}
+	}
+}
+
+// TestSweepGoesOnPastAnUnreadableGovernedNamespace: a governed namespace whose NetworkPolicies cannot be read is named
+// in the sweep's error, and the orphans found in the runs namespace are still reclaimed. A run that also holds governed
+// objects there keeps its governed pod and NetworkPolicy until a sweep can read the namespace.
+func TestSweepGoesOnPastAnUnreadableGovernedNamespace(t *testing.T) {
+	r := newGovernedRig(t)
+	ordinary := createdSandbox(t, r.d, r.cs)
+	governed := createdSandbox(t, r.d, r.cs)
+	agePodsOfRun(t, r.cs, ordinary.RunID, time.Hour)
+	agePodsOfRun(t, r.cs, governed.RunID, time.Hour)
+	r.governedPod(t, governed.RunID, "platform-pod", false, corev1.PodRunning)
+	r.governedObjects(t, governed.RunID)
+	var broken atomic.Bool
+	broken.Store(true)
+	r.cs.PrependReactor("*", "networkpolicies", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		if broken.Load() && a.GetNamespace() == adoptionTestNS {
+			return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "networkpolicies"}, "", errors.New("no"))
+		}
+		return false, nil, nil
+	})
+
+	swept, err := r.d.SweepOrphanedSandboxes(context.Background(), time.Minute, alwaysOrphan)
+	if err == nil || !strings.Contains(err.Error(), `"`+adoptionTestNS+`"`) {
+		t.Errorf("SweepOrphanedSandboxes error = %v, want one naming %q", err, adoptionTestNS)
+	}
+	if swept != 2 {
+		t.Errorf("swept %d runs, want 2", swept)
+	}
+	assertRunObjectsGone(t, r.cs, ordinary.RunID)
+	assertRunObjectsGone(t, r.cs, governed.RunID)
+	broken.Store(false)
+	if !r.netPolExists(t, governed.RunID) || r.podsIn(t, governed.RunID) != 1 {
+		t.Fatal("the governed pod or NetworkPolicy went while its namespace could not be read")
+	}
+
+	if swept, err = r.d.SweepOrphanedSandboxes(context.Background(), time.Minute, alwaysOrphan); err != nil || swept != 1 {
+		t.Fatalf("second sweep = %d, %v, want 1, nil", swept, err)
+	}
+	if r.netPolExists(t, governed.RunID) || r.podsIn(t, governed.RunID) != 0 {
+		t.Fatal("the governed objects survived a sweep that could read their namespace")
 	}
 }
 

@@ -325,7 +325,7 @@ func assertCanaryCleanedUp(t *testing.T, cs *fake.Clientset) {
 // TestApiserverHostPort_ParsesSchemeHost is a small unit check that the
 // canary's dial target is derived from rest.Config.Host without DNS/egress —
 // a bare host:port and a scheme+host both resolve; a missing port defaults
-// to 443.
+// to the scheme's, and an IPv6 address keeps its brackets.
 func TestApiserverHostPort_ParsesSchemeHost(t *testing.T) {
 	cases := []struct {
 		host string
@@ -334,6 +334,14 @@ func TestApiserverHostPort_ParsesSchemeHost(t *testing.T) {
 		{"https://10.96.0.1:443", "10.96.0.1:443"},
 		{"https://10.96.0.1", "10.96.0.1:443"},
 		{"http://apiserver.internal:6443", "apiserver.internal:6443"},
+		{"http://apiserver.internal", "apiserver.internal:80"},
+		{"https://[2001:db8::1]", "[2001:db8::1]:443"},
+		{"https://[2001:db8::1]:6443", "[2001:db8::1]:6443"},
+		{"[2001:db8::1]:6443", "[2001:db8::1]:6443"},
+		{"10.96.0.1:6443", "10.96.0.1:6443"},
+		{"apiserver.internal:6443", "apiserver.internal:6443"},
+		{"apiserver.internal", "apiserver.internal:443"},
+		{"//10.96.0.1:6443", "10.96.0.1:6443"},
 	}
 	for _, tc := range cases {
 		got, err := apiserverHostPort(&rest.Config{Host: tc.host})
