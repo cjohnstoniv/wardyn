@@ -316,10 +316,18 @@ func harnessModelRouteInspectable(harness string) bool { return harness != codex
 // modelCallHarnesses are the harnesses of pairs whose model calls Wardyn brokers in this run: none for a
 // run that starts no agent (a plain command, or a workspace-linked run nobody drives).
 func modelCallHarnesses(run types.AgentRun, p dispatchParams, pairs []types.RunHarness) []types.RunHarness {
-	if isModelRun(p.TaskMode, run.WorkspaceID, run.SourceID, p.Interactive) || (p.TaskMode == "exec" && len(p.Harnesses) > 0) {
+	if dispatchMakesModelCalls(run, p) {
 		return pairs
 	}
 	return nil
+}
+
+// dispatchMakesModelCalls reports whether the run's agents call a model through a credential Wardyn delivers: a
+// command that carries harnesses runs them, so it counts, and the harness sign-in task and the platform's own
+// adopted pod do not.
+func dispatchMakesModelCalls(run types.AgentRun, p dispatchParams) bool {
+	return (isModelRun(p.TaskMode, run.WorkspaceID, run.SourceID, p.Interactive) || (p.TaskMode == "exec" && len(p.Harnesses) > 0)) &&
+		run.Task != harnessLoginTask && run.PodAdoption == nil
 }
 
 // enforceInspectableLLM fails CLOSED at schedule time when inspection is REQUIRED

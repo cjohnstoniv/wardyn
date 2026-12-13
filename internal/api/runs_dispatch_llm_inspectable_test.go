@@ -133,20 +133,42 @@ func TestEnforceInspectableLLM_ResponsesRouteHarnessIsOpaque(t *testing.T) {
 	}
 }
 
-// Which harnesses the gate reads: a model run's whole set, none for a plain command.
+// Which harnesses the gate reads: a model run's whole set, none for a plain command, a sign-in task or an adopted pod.
 func TestModelCallHarnesses(t *testing.T) {
 	pairs := []types.RunHarness{{Harness: "codex-cli"}}
-	run := types.AgentRun{Agent: "codex-cli"}
 	for name, tc := range map[string]struct {
+		run  types.AgentRun
 		p    dispatchParams
 		want int
 	}{
-		"agent run":              {dispatchParams{}, 1},
-		"plain command":          {dispatchParams{TaskMode: "exec"}, 0},
-		"command with harnesses": {dispatchParams{TaskMode: "exec", Harnesses: []types.RunHarness{{Harness: "codex-cli"}}}, 1},
+		"agent run":              {types.AgentRun{Agent: "codex-cli"}, dispatchParams{}, 1},
+		"plain command":          {types.AgentRun{Agent: "codex-cli"}, dispatchParams{TaskMode: "exec"}, 0},
+		"command with harnesses": {types.AgentRun{Agent: "codex-cli"}, dispatchParams{TaskMode: "exec", Harnesses: pairs}, 1},
+		"sign-in task":           {types.AgentRun{Agent: "codex-cli", Task: harnessLoginTask}, dispatchParams{}, 0},
+		"adopted pod":            {types.AgentRun{Agent: "codex-cli", PodAdoption: &types.RunPodAdoption{}}, dispatchParams{}, 0},
 	} {
-		if got := modelCallHarnesses(run, tc.p, pairs); len(got) != tc.want {
+		if got := modelCallHarnesses(tc.run, tc.p, pairs); len(got) != tc.want {
 			t.Errorf("%s: %d harnesses, want %d", name, len(got), tc.want)
 		}
+	}
+}
+
+// The real LLM phase refuses a required-inspection run whose own agent is on the Responses route, before any
+// credential is authored, and admits the same policy for claude-code.
+func TestResolveLLMInjections_RefusesAResponsesRouteAgentUnderRequiredInspection(t *testing.T) {
+	strict := types.RunPolicySpec{LLMInspection: &types.LLMInspectionSpec{
+		Mode: "alert", DetectSecrets: true, RequireInspectableLLM: true, InterceptTLS: true,
+	}}
+	for agent, admitted := range map[string]bool{"codex-cli": false, "claude-code": true} {
+		t.Run(agent, func(t *testing.T) {
+			h, st, _ := subHarness(t, subProvider("claude"))
+			st.run.Agent, st.run.ModelProviderID, st.site = agent, "", types.SiteConfig{}
+			policy := strict
+			_, ok := h.srv.resolveLLMInjections(context.Background(), st.run, dispatchParams{}, &policy, map[string]string{}, nil, "",
+				artifactRedirectPlan{}, false, st.site, true, false, bedrockCredUngraded())
+			if ok != admitted || (!admitted && st.failed != inspectableRouteRefusal) {
+				t.Errorf("ok = %v, failure hint %q, want ok = %v and, if refused, the route refusal", ok, st.failed, admitted)
+			}
+		})
 	}
 }
