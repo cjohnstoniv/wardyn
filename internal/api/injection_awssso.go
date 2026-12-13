@@ -175,6 +175,25 @@ func (s *Server) pendingReauths(ctx context.Context) ([]types.ApprovalRequest, e
 	return s.cfg.Approvals.List(ctx, types.ApprovalPending)
 }
 
+// servedSessionDrift names how the session served, the one read after any renewal, no longer matches the grant's
+// snapshot, or "" when it matches.
+func servedSessionDrift(scope awsSSOScope, blob awsSSOBlob, snapshot awsSSOScopeSnapshot) string {
+	switch {
+	// One signed in again for another region answers at another portal than the host this run's grant pins.
+	case blob.Region != snapshot.Region:
+		return "region"
+	// A renewal can swap in a newer stored session than the one the early check saw, so the CLI row's whole
+	// pin is asked again of the session served.
+	case scope.cli != "" && !blob.bindsSnapshot(snapshot):
+		return "sso_pin"
+	// Nor may it be one from another access portal than the grant's (a provider's, kept equal to the live
+	// provider's by providerSSOScopeAt): launch refuses that session, and so does this.
+	case scope.cli == "" && !sameStartURL(blob.StartURL, snapshot.SSOStartURL):
+		return "sso_start_url"
+	}
+	return ""
+}
+
 // resolveAWSSSOInjection is the captured-AWS-SSO arm of handleInternalInjection (handled=false: not our grant, the
 // generic path must run; true: a response was written). The checks MUST run in this order; each is a refusal somebody
 // could otherwise walk through:
@@ -238,7 +257,7 @@ func (s *Server) resolveAWSSSOInjection(w http.ResponseWriter, r *http.Request,
 	scope, drift := s.awsSSOScopeAt(ctx, siteCfg, run, snapshot, claims.Sub)
 	if drift != "" {
 		return fail(http.StatusForbidden, reasonScopeChanged, credentialReauthScopeChangedRefusal,
-			map[string]any{"drift": drift, "owner": snapshot.OwnerSubject})
+			map[string]any{"drift": served, "owner": snapshot.OwnerSubject})
 	}
 
 	// (4) read + renew through that scope — the SAME single-flight, skew, spent
@@ -275,23 +294,11 @@ func (s *Server) resolveAWSSSOInjection(w http.ResponseWriter, r *http.Request,
 			reason = ""
 		}
 	}
-	// The session served is the one read after any renewal: one signed in again for another region
-	// answers at another portal than the host this run's grant pins.
-	if found && blob.Region != snapshot.Region {
-		return fail(http.StatusForbidden, reasonScopeChanged, credentialReauthScopeChangedRefusal,
-			map[string]any{"drift": "region", "owner": snapshot.OwnerSubject})
-	}
-	// A renewal can swap in a newer stored session than the one the early check
-	// saw, so the CLI row's whole pin is asked again of the session served.
-	if found && scope.cli != "" && !blob.bindsSnapshot(snapshot) {
-		return fail(http.StatusForbidden, reasonScopeChanged, credentialReauthScopeChangedRefusal,
-			map[string]any{"drift": "sso_pin", "owner": snapshot.OwnerSubject})
-	}
-	// Nor may it be one from another access portal than the grant's (a provider's, kept equal to the live
-	// provider's by providerSSOScopeAt): launch refuses that session, and so does this.
-	if found && scope.cli == "" && !sameStartURL(blob.StartURL, snapshot.SSOStartURL) {
-		return fail(http.StatusForbidden, reasonScopeChanged, credentialReauthScopeChangedRefusal,
-			map[string]any{"drift": "sso_start_url", "owner": snapshot.OwnerSubject})
+	if found {
+		if served := servedSessionDrift(scope, blob, snapshot); served != "" {
+			return fail(http.StatusForbidden, reasonScopeChanged, credentialReauthScopeChangedRefusal,
+				map[string]any{"drift": served, "owner": snapshot.OwnerSubject})
+		}
 	}
 
 	// (5) the host pin, checked for the LIVE and the DEAD path alike: a grant
