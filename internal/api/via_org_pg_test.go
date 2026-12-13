@@ -623,22 +623,26 @@ func TestViaOrg_TerminalRunRefusedWhateverThePath(t *testing.T) {
 	}
 }
 
-// The terminal-run gate reads the door, never the sandbox's path after a via_org grant id.
+// The terminal-run gate reads the door's method and whole route, never the sandbox's path after a via_org grant id.
 func TestInternalGateMatchesTheDoorNotTheSandboxPath(t *testing.T) {
 	via := proxy.ViaOrgPathPrefix + uuid.NewString()
 	for _, tc := range []struct {
-		path     string
-		segments []string
-		want     bool
+		method, path string
+		routes       []string
+		want         bool
 	}{
-		{"/api/v1/internal/token/renew", internalSelfGatedRoutes, true},
-		{"/api/v1/internal/recordings/" + uuid.NewString(), terminalGraceRoutes, true},
-		{via + "/internal/token/renew", internalSelfGatedRoutes, false},
-		{via + "/internal/recordings/x", terminalGraceRoutes, false},
-		{via + "/x/internal/sso-token/y", terminalGraceRoutes, false},
+		{http.MethodPost, "/api/v1/internal/token/renew", internalSelfGatedRoutes, true},
+		{http.MethodGet, "/api/v1/internal/token/renew", internalSelfGatedRoutes, false},
+		{http.MethodPut, "/api/v1/internal/recordings/" + uuid.NewString(), terminalGraceRoutes, true},
+		{http.MethodPut, "/api/v1/internal/recordings/" + uuid.NewString() + "/parts/2", terminalGraceRoutes, true},
+		{http.MethodPost, via + "/internal/token/renew", internalSelfGatedRoutes, false},
+		{http.MethodPut, via + "/internal/recordings/x", terminalGraceRoutes, false},
+		{http.MethodPut, via + "/x/internal/sso-token/y", terminalGraceRoutes, false},
+		{http.MethodPut, "/api/v1/internal/recordings/", terminalGraceRoutes, false},
+		{http.MethodPost, "/api/v1/internal/approvals/x%2Finternal%2Ftoken%2Frenew", internalSelfGatedRoutes, false},
 	} {
-		if got := pathHasAny(tc.path, tc.segments); got != tc.want {
-			t.Errorf("pathHasAny(%q) = %v, want %v", tc.path, got, tc.want)
+		if got := routeMatches(tc.method, tc.path, tc.routes); got != tc.want {
+			t.Errorf("routeMatches(%s %q) = %v, want %v", tc.method, tc.path, got, tc.want)
 		}
 	}
 }

@@ -39,11 +39,7 @@ import (
 // viaOrgMethods are the methods the via_org route serves: the sandbox request's own method is kept.
 var viaOrgMethods = []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions}
 
-const (
-	viaOrgRoutePattern = "/internal/via-org/{grantID}/*"
-	// viaOrgDoor is the route's own prefix; what follows its grant id is the sandbox's.
-	viaOrgDoor = "/internal/via-org/"
-)
+const viaOrgRoutePattern = "/internal/via-org/{grantID}/*"
 
 func (s *Server) mountViaOrgRoute(r chi.Router) {
 	for _, m := range viaOrgMethods {
@@ -184,9 +180,9 @@ func (s *Server) admitViaOrg(w http.ResponseWriter, r *http.Request, run *viaOrg
 // via_org grant (409 run_paused) until it is resumed. It reads the run only when internalAuth's gate carried none.
 func (s *Server) refuseViaOrgEndedRun(w http.ResponseWriter, r *http.Request, claims *identity.Claims) bool {
 	// internalAuth's liveness gate read this request's run a moment ago and carried it (contextWithLiveRun): its
-	// row is judged here, not a second read. On this route the gate never lets a terminal run through (pathHasAny
-	// cuts the path at the door), so this switch refuses what it refused when it read the run itself. A request
-	// that reached the handler without the gate reads the run.
+	// row is judged here, not a second read. On this route the gate never lets a terminal run through (no grace
+	// route is this one), so this switch refuses what it refused when it read the run itself. A request that reached the
+	// handler without the gate reads the run.
 	run, live := liveRunFromContext(r.Context())
 	var err error
 	if !live || run.ID != claims.RunID {
