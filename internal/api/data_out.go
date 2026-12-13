@@ -96,8 +96,10 @@ func (s *Server) runDataOutRule(ctx context.Context, runID uuid.UUID) (rule type
 
 // runReachedSandbox reports whether durable state shows the run's dispatch may have created a sandbox: a sandbox
 // reference, or a state past the ones a run holds before it is dispatched (queued, pending). An ended run
-// normally has no reference, which its terminal tail clears once the sandbox is stopped, so a failed or killed
-// run without one is read as having reached a sandbox: no stored field says none was asked for.
+// normally has no reference, which its terminal tail clears once the sandbox is stopped. A failed or killed run
+// can also have ended before dispatch stamped it (killed in the queue, or failed before the stamp), so one without
+// a reference reached a sandbox only when it holds a policy digest: dispatch records the digest just before the
+// stamp, the release before the data_out column recorded it before its resolve row, and nothing clears it.
 func runReachedSandbox(run types.AgentRun) bool {
 	if run.SandboxRef != "" {
 		return true
@@ -105,6 +107,8 @@ func runReachedSandbox(run types.AgentRun) bool {
 	switch run.State {
 	case types.RunQueued, types.RunPending:
 		return false
+	case types.RunFailed, types.RunKilled:
+		return run.PolicyDigest != ""
 	}
 	return true
 }
