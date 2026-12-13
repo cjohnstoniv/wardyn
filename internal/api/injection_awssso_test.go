@@ -133,6 +133,7 @@ func reauthSnapshotScope(t *testing.T, owner, region, account, role string) json
 			OwnerSubject: owner, CredentialSource: string(types.CredentialSourcePerUser),
 			Mechanism:    string(types.ModelProviderBedrockSSO),
 			SSOAccountID: account, SSORoleName: role, Region: region, ProviderUID: reauthProviderUID,
+			SSOStartURL: reauthProvider().Bedrock.SSOStartURL,
 		},
 	})
 	if err != nil {
