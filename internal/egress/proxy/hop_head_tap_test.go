@@ -84,13 +84,15 @@ func TestHeadCaptureFeed(t *testing.T) {
 		wire  string
 		limit int
 		want  string // "" == no head captured
+		// wantOver is a head that outgrew the bound, which the capture reports apart from a head not yet read.
+		wantOver bool
 	}{
 		{name: "one head", wire: final + "body", want: final},
 		{name: "bare LF lines", wire: "HTTP/1.1 200 OK\nX-A: 1\n\nbody", want: "HTTP/1.1 200 OK\nX-A: 1\n\n"},
 		{name: "interim heads are read past", wire: "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n" + final, want: final},
 		{name: "101 is final", wire: "HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\n\r\nframes", want: "HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\n\r\n"},
 		{name: "a head at the bound", wire: final + "body", limit: len(final), want: final},
-		{name: "a head over the bound", wire: final, limit: len(final) - 1},
+		{name: "a head over the bound", wire: final, limit: len(final) - 1, wantOver: true},
 	}
 	for _, tc := range cases {
 		for _, step := range []int{1, 2, 3, len(tc.wire)} {
@@ -106,9 +108,41 @@ func TestHeadCaptureFeed(t *testing.T) {
 			if h := c.head.Load(); h != nil {
 				got = string(*h)
 			}
-			if !over || got != tc.want {
-				t.Errorf("%s, %d-byte reads: over = %v, head = %q, want true, %q", tc.name, step, over, got, tc.want)
+			if !over || got != tc.want || c.over.Load() != tc.wantOver {
+				t.Errorf("%s, %d-byte reads: over = %v, head = %q, outgrew = %v, want true, %q, %v", tc.name, step, over, got, c.over.Load(), tc.want, tc.wantOver)
 			}
 		}
+	}
+}
+
+// TestRelayRefusesAHeadTooLongToCheck: a response whose Connection header net/http folded away and whose head is
+// longer than the capture bound is a 502, with none of its headers relayed; a head of the same length that folds no
+// Connection header is relayed whole.
+func TestRelayRefusesAHeadTooLongToCheck(t *testing.T) {
+	pad := "X-Pad: " + strings.Repeat("a", defaultHeadCaptureLimit)
+	for _, tc := range []struct {
+		name       string
+		connection string
+		want       int
+	}{
+		{"folded Connection", "Connection: close, X-Hop", http.StatusBadGateway},
+		{"no Connection header", "X-Plain: 1", http.StatusAccepted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				writeHopAnswers(t, w, r, []string{hopAnswer("HTTP/1.1 202 Accepted", tc.connection, pad)})
+			}))
+			defer up.Close()
+			inj := staticInj(map[string]injectedHeader{anthropicHost: {name: "X-Api-Key", value: "BROKERED-KEY"}})
+			p, _ := newLocalRouteProxy(t, "http://wardynd.test:8080", "RUNTOK", upstreamAddr(up), inj, testInsecureTLSConfig)
+			rec := httptest.NewRecorder()
+			p.ServeHTTP(rec, mustLocalReq(t, http.MethodPost, llmAnthropicPrefix+"v1/messages", strings.NewReader(`{}`)))
+			if rec.Code != tc.want {
+				t.Fatalf("status %d, want %d (body %q)", rec.Code, tc.want, rec.Body.String())
+			}
+			if tc.want == http.StatusBadGateway && (rec.Header().Get("X-Hop") != "" || rec.Header().Get("X-Other") != "" || strings.Contains(rec.Body.String(), "relayed")) {
+				t.Fatalf("headers %v body %q, want none of the upstream's response", rec.Header(), rec.Body.String())
+			}
+		})
 	}
 }

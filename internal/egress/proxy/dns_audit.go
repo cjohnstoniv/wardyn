@@ -343,6 +343,7 @@ func (s *Server) ListenDNS(ctx context.Context, addr string) error {
 
 func serveDNS(ctx context.Context, pc net.PacketConn, ln net.Listener, lim *dnsLimiter) error {
 	var wg sync.WaitGroup
+	var sessions dnsSessions
 	stop := make(chan struct{})
 	wg.Add(3)
 	go func() {
@@ -388,8 +389,16 @@ func serveDNS(ctx context.Context, pc net.PacketConn, ln net.Listener, lim *dnsL
 				_ = c.Close() // over the bound: the client sees a reset, as it would with no listener
 				continue
 			}
+			if !sessions.add(c) {
+				_ = c.Close()
+				<-slots
+				return
+			}
+			wg.Add(1)
 			go func() {
+				defer wg.Done()
 				defer func() { <-slots }()
+				defer sessions.remove(c)
 				serveDNSConn(c, lim)
 			}()
 		}
@@ -398,8 +407,47 @@ func serveDNS(ctx context.Context, pc net.PacketConn, ln net.Listener, lim *dnsL
 	close(stop)
 	_ = pc.Close()
 	_ = ln.Close()
+	sessions.closeAll()
 	wg.Wait()
 	return nil
+}
+
+// dnsSessions is the TCP connections serveDNS has accepted and not yet finished, so ending the service can close
+// them. Once closed it takes no more.
+type dnsSessions struct {
+	mu     sync.Mutex
+	conns  map[net.Conn]struct{}
+	closed bool
+}
+
+// add records c, and reports false once the set has been closed.
+func (s *dnsSessions) add(c net.Conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	if s.conns == nil {
+		s.conns = map[net.Conn]struct{}{}
+	}
+	s.conns[c] = struct{}{}
+	return true
+}
+
+func (s *dnsSessions) remove(c net.Conn) {
+	s.mu.Lock()
+	delete(s.conns, c)
+	s.mu.Unlock()
+}
+
+// closeAll closes every recorded connection and refuses later ones.
+func (s *dnsSessions) closeAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	for c := range s.conns {
+		_ = c.Close()
+	}
 }
 
 // serveDNSConn answers RFC 7766 length-prefixed queries on one TCP connection

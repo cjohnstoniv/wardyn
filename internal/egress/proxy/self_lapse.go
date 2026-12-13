@@ -382,25 +382,25 @@ func runSelfLapseRenewer(ctx context.Context, ts *tokenSource, base string, clie
 		case recover && isRecoverStatus(err, http.StatusConflict):
 			renewNext = true
 		case recover && recoverFinal(err):
-			slog.ErrorContext(ctx, "wardyn-proxy: run token recovery refused for good, lapsing", slog.Any("err", err))
+			slog.ErrorContext(ctx, "wardyn-proxy: run token recovery refused for good, lapsing", slog.String("err", ts.logClass(err)))
 			g.mu.Lock()
-			g.cause = renewCause(err, ts.Get())
+			g.cause = ts.cause(err)
 			g.lapseLocked(LapseRenewRefused)
 			g.mu.Unlock()
 			return
 		case recover:
 			next = tune.recover + tune.jitter(tune.recoverJitter)
-			g.failed(renewCause(err, ts.Get()), addSat(g.clock.Now(), next))
+			g.failed(ts.cause(err), addSat(g.clock.Now(), next))
 		case errors.As(err, &se) && se.permanent():
 			slog.ErrorContext(ctx, "wardyn-proxy: run token renew refused permanently, lapsing", slog.Int("status", se.Status))
 			g.mu.Lock()
-			g.cause = renewCause(err, ts.Get())
+			g.cause = ts.cause(err)
 			g.lapseLocked(LapseRenewRefused)
 			g.mu.Unlock()
 			return
 		default:
-			slog.ErrorContext(ctx, "wardyn-proxy: run token renew failed, retrying", slog.Duration("retry_in", next), slog.Any("err", err))
-			g.failed(renewCause(err, ts.Get()), addSat(g.clock.Now(), next))
+			slog.ErrorContext(ctx, "wardyn-proxy: run token renew failed, retrying", slog.Duration("retry_in", next), slog.String("err", ts.logClass(err)))
+			g.failed(ts.cause(err), addSat(g.clock.Now(), next))
 		}
 		select {
 		case <-ctx.Done():
@@ -424,9 +424,9 @@ const firstRenewWithin = time.Minute
 const maxRenewCause = 512
 
 // renewCause is a renew error fit to leave the proxy: one line of at most maxRenewCause bytes,
-// keeping the error's class and the organisation's scheme://host:port but never the token, the URL's
+// keeping the error's class and the organisation's scheme://host:port but never a secret, the URL's
 // path, query or user info.
-func renewCause(err error, token string) string {
+func renewCause(err error, secrets ...string) string {
 	msg := err.Error()
 	var ue *url.Error
 	var se *renewStatusError
@@ -442,8 +442,10 @@ func renewCause(err error, token string) string {
 		}
 		msg = ue.Op + " " + origin + ": " + ue.Err.Error()
 	}
-	if token != "" {
-		msg = strings.ReplaceAll(msg, token, "[redacted]")
+	for _, secret := range secrets {
+		if secret != "" {
+			msg = strings.ReplaceAll(msg, secret, "[redacted]")
+		}
 	}
 	msg = strings.Join(strings.Fields(msg), " ")
 	if len(msg) > maxRenewCause {
