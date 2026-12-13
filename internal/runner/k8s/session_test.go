@@ -6,13 +6,20 @@
 package k8s
 
 import (
+	"context"
+	"os/exec"
+	"strings"
 	"sync"
 	"testing"
+
+	"github.com/google/uuid"
+	"k8s.io/client-go/tools/remotecommand"
+
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 )
 
 // TestEnvWrapScript is M5's table test: embedded single-quote, spaces, and
-// an entry with no '=' (a malformed KEY=VALUE pair, passed through quoted
-// rather than dropped or panicking).
+// an entry with no '=' (a bare name, exported as is).
 func TestEnvWrapScript(t *testing.T) {
 	cases := []struct {
 		name string
@@ -42,7 +49,7 @@ func TestEnvWrapScript(t *testing.T) {
 			name: "entry with no =",
 			env:  []string{"MALFORMED"},
 			argv: []string{"true"},
-			want: "export 'MALFORMED'; exec 'true'",
+			want: "export MALFORMED; exec 'true'",
 		},
 		{
 			name: "multiple env vars",
@@ -53,10 +60,62 @@ func TestEnvWrapScript(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := envWrapScript(tc.env, tc.argv); got != tc.want {
-				t.Errorf("envWrapScript(%v, %v) = %q, want %q", tc.env, tc.argv, got, tc.want)
+			if got, err := envWrapScript(tc.env, tc.argv); err != nil || got != tc.want {
+				t.Errorf("envWrapScript(%v, %v) = %q, %v, want %q", tc.env, tc.argv, got, err, tc.want)
 			}
 		})
+	}
+}
+
+// An env name is written into the script unquoted, so anything but a shell
+// identifier is refused rather than run.
+func TestEnvWrapScript_RefusesNonIdentifierNames(t *testing.T) {
+	for _, kv := range []string{"=v", "1A=v", "A-B=v", "A B=v", "A;touch x=v", "$(id)=v", "A`id`", "A\nB=v", "\u00e9=v"} {
+		if got, err := envWrapScript([]string{"OK=1", kv}, []string{"true"}); err == nil {
+			t.Errorf("envWrapScript(%q) = %q, want an error", kv, got)
+		}
+	}
+}
+
+// Values with quotes, spaces, newlines and shell syntax reach the program
+// byte for byte when the script runs under a real /bin/sh.
+func TestEnvWrapScript_ValuesRoundTripThroughShell(t *testing.T) {
+	if _, err := exec.LookPath("/bin/sh"); err != nil {
+		t.Skip("no /bin/sh")
+	}
+	values := []string{"it's \"quoted\"", "two  spaces", "line1\nline2\n", "$(echo no); `echo no` *"}
+	env := make([]string, len(values))
+	for i, v := range values {
+		env[i] = "V" + string(rune('A'+i)) + "=" + v
+	}
+	script, err := envWrapScript(env, []string{"/bin/sh", "-c", `printf '%s\0' "$VA" "$VB" "$VC" "$VD"`})
+	if err != nil {
+		t.Fatalf("envWrapScript: %v", err)
+	}
+	out, err := exec.Command("/bin/sh", "-c", script).Output()
+	if err != nil {
+		t.Fatalf("run script: %v", err)
+	}
+	if got := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"); strings.Join(got, "|") != strings.Join(values, "|") {
+		t.Errorf("values = %q, want %q", got, values)
+	}
+}
+
+// ExecStream refuses an invalid env name before any executor is built.
+func TestExecStream_RefusesInvalidEnvNameBeforeExecutor(t *testing.T) {
+	d, cs := newTestDriver(t, Config{})
+	ref := createAgentPodFixture(t, cs, uuid.New(), "wardyn/conformance-agent:local", nil)
+	called := false
+	d.execFactory = func(string, string, []string, bool, bool) (remotecommand.Executor, error) {
+		called = true
+		return newFakeExecutor(), nil
+	}
+	_, err := d.ExecStream(context.Background(), ref, runner.ExecSpec{Argv: []string{"true"}, Env: []string{"A;id=1"}})
+	if err == nil || !strings.Contains(err.Error(), "not a shell identifier") {
+		t.Errorf("ExecStream err = %v, want a refusal naming the invalid name", err)
+	}
+	if called {
+		t.Error("an executor was built for an exec with an invalid env name")
 	}
 }
 
