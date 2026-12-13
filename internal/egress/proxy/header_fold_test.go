@@ -392,16 +392,16 @@ func TestStoredPunctuatedCredentialWordExtraHeaderIsSent(t *testing.T) {
 	}
 }
 
-// A name is a credential name when one of its tokens (cut at non-alphanumeric bytes and at camelCase steps)
-// is a credential word, with an optional trailing "s", or a listed compound. The same rule answers on a save,
+// A name is a credential name when one of its tokens (cut at non-alphanumeric bytes, between letters and
+// digits and at camelCase steps) is a credential word or a listed compound, with an optional trailing "s". The same rule answers on a save,
 // on a stored config's load, at the startup skip and on the send: a name is sent exactly when the save
 // accepts it and the load loads it.
 func TestCredentialNameRefusalIsWholeWords(t *testing.T) {
 	refused := []string{"X-Password", "X_Password", "x.password", "X-Api-Key", "x.api.key", "X-ApiKey", "X-APIKEY", "X-APIKey",
 		"X-AuthToken", "X-SecretKey", "X-Passwords", "X~Password", "X-Access-Tokens", "X-Secret", "X-Token", "X-Auth-Scope",
-		"X-Session-Cookie", "x-portkey-api-key", "X-Port-Key"}
+		"X-Session-Cookie", "x-portkey-api-key", "X-Port-Key", "X-Key2", "X-2Key", "X-Api2Key", "X-OAuth2Token", "X-APIKEYS", "X-Authtokens"}
 	accepted := []string{"X-Monkey", "X-Keyring", "X-Stack-Eyes", "Pass-Word", "Pass_Word", "X-Turkey", "X-Tokenizer-Version",
-		"X-Sec-Retry", "X.To.Ken", "X-Team", "X-Portkey-Provider"}
+		"X-Sec-Retry", "X.To.Ken", "X-Team", "X-Portkey-Provider", "X-Monkey2", "X-Tokenizer-V2"}
 	gwUp := map[string]string{anthropicHost: "https://" + portkeyGatewayHost + "/v1"}
 	for _, tc := range []struct {
 		names []string
@@ -434,10 +434,13 @@ func TestCredentialNameRefusalIsWholeWords(t *testing.T) {
 	}
 }
 
-// Token cuts: ApiKey and APIKey are two tokens, an all-caps run with no lower-case letter stays one.
+// Token cuts: ApiKey and APIKey are two tokens, an all-caps run with no lower-case letter stays one, and a
+// digit is cut from the letters beside it.
 func TestNameTokens(t *testing.T) {
 	for name, want := range map[string]string{"X-ApiKey": "X Api Key", "X-APIKey": "X API Key", "X-APIKEY": "X APIKEY",
-		"x.api~key": "x api key", "OpenAI-Project": "Open AI Project", "X-Tokenizer-Version": "X Tokenizer Version", "": ""} {
+		"x.api~key": "x api key", "OpenAI-Project": "Open AI Project", "X-Tokenizer-Version": "X Tokenizer Version", "": "",
+		"X-Key2": "X Key 2", "X-2Key": "X 2 Key", "X-Api2Key": "X Api 2 Key", "X-OAuth2Token": "X O Auth 2 Token",
+		"X-Monkey2": "X Monkey 2", "X-Tokenizer-V2": "X Tokenizer V 2"} {
 		if got := strings.Join(nameTokens(name), " "); got != want {
 			t.Errorf("nameTokens(%q) = %q, want %q", name, got, want)
 		}

@@ -125,41 +125,46 @@ func plainHeaderName(name string) bool {
 var credentialNameCompounds = []string{"apikey", "authtoken", "accesstoken", "secretkey", "privatekey", "clientsecret", "sessiontoken", "refreshtoken", "bearertoken"}
 
 // credentialNameRefusal says why name reads as a credential, or nil. The name is cut into tokens at every
-// byte that is not an ASCII letter or digit and at camelCase steps (ApiKey, APIKey), read as written. A name
-// is a credential name when a token, ignoring case, is a credential word (with an optional trailing "s") or
-// one of credentialNameCompounds. A word inside a longer token (Monkey, Keyring, Tokenizer) is not a match.
-// One rule for a save, a stored config's load, the startup skip and the send, so a name a save accepts
-// always loads. A product name such as portkey is one token that is no credential word, so x-portkey-provider
-// needs no exemption while x-portkey-api-key is still refused by "key".
+// byte that is not an ASCII letter or digit, between a letter and a digit, and at camelCase steps (ApiKey,
+// APIKey), read as written. A name is a credential name when a token, ignoring case and one trailing "s", is a
+// credential word or one of credentialNameCompounds. A word inside a longer token (Monkey, Keyring,
+// Tokenizer) is not a match, and a token of digits matches nothing. One rule for a save, a stored config's
+// load, the startup skip and the send, so a name a save accepts always loads. A product name such as portkey
+// is one token that is no credential word, so x-portkey-provider needs no exemption while x-portkey-api-key
+// is still refused by "key".
 func credentialNameRefusal(name string) error {
 	for _, tok := range nameTokens(name) {
 		lower := strings.ToLower(tok)
-		if slices.Contains(credentialNameWords, lower) || slices.Contains(credentialNameWords, strings.TrimSuffix(lower, "s")) ||
-			slices.Contains(credentialNameCompounds, lower) {
-			return fmt.Errorf("%q reads as a credential (its name has the word %q)", name, tok)
+		for _, form := range []string{lower, strings.TrimSuffix(lower, "s")} {
+			if slices.Contains(credentialNameWords, form) || slices.Contains(credentialNameCompounds, form) {
+				return fmt.Errorf("%q reads as a credential (its name has the word %q)", name, tok)
+			}
 		}
 	}
 	return nil
 }
 
-// nameTokens cuts name at bytes that are no ASCII letter or digit and before an upper-case letter that
-// follows a lower-case one (ApiKey) or that starts a capitalised word after an upper-case run (APIKey).
+// nameTokens cuts name at bytes that are no ASCII letter or digit, between a letter and a digit, and before
+// an upper-case letter that follows a lower-case one (ApiKey) or that starts a capitalised word after an
+// upper-case run (APIKey).
 func nameTokens(name string) []string {
 	upper := func(c byte) bool { return c >= 'A' && c <= 'Z' }
 	lower := func(c byte) bool { return c >= 'a' && c <= 'z' }
+	digit := func(c byte) bool { return c >= '0' && c <= '9' }
 	var toks []string
 	start := -1
 	for i := 0; i < len(name); i++ {
 		c := name[i]
 		switch {
-		case !upper(c) && !lower(c) && !(c >= '0' && c <= '9'):
+		case !upper(c) && !lower(c) && !digit(c):
 			if start >= 0 {
 				toks = append(toks, name[start:i])
 				start = -1
 			}
 		case start < 0:
 			start = i
-		case upper(c) && (lower(name[i-1]) || upper(name[i-1]) && i+1 < len(name) && lower(name[i+1])):
+		case digit(c) != digit(name[i-1]),
+			upper(c) && (lower(name[i-1]) || upper(name[i-1]) && i+1 < len(name) && lower(name[i+1])):
 			toks = append(toks, name[start:i])
 			start = i
 		}

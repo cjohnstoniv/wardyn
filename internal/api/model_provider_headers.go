@@ -40,6 +40,28 @@ func normalizeProviderHeaders(mp *types.ModelProvider) {
 	}
 }
 
+// receivedHeaderNameRefusal holds each custom endpoint's extra-header names, as the admin wrote them, to the
+// proxy's name rule for a header already stored. It runs before normalizeModelProviders puts the names in
+// canonical case, since the credential-word rule reads the spelling (X-DbPassword is two words, X-Dbpassword
+// is one). The stored reading is used so that no name a save leaves as stored is refused for a rule it did
+// not pass; the current rule runs on the canonical names afterwards.
+func receivedHeaderNameRefusal(p *types.ModelProviders) error {
+	if p == nil {
+		return nil
+	}
+	for _, mp := range p.Providers {
+		if mp.Kind != types.ModelProviderCustomEndpoint {
+			continue
+		}
+		for _, h := range mp.ExtraHeaders {
+			if err := proxy.StoredExtraHeaderRefusal(strings.TrimSpace(h.Name)); err != nil {
+				return fmt.Errorf(mp400HeaderName, strings.TrimSpace(mp.ID), err)
+			}
+		}
+	}
+	return nil
+}
+
 // validateProviderHeaders holds a provider's extra headers to the proxy's name and value rules. No
 // refusal carries a value: the field is non-secret, and a pasted secret must not come back in a response.
 func validateProviderHeaders(mp types.ModelProvider) error { return checkProviderHeaders(mp, false) }
