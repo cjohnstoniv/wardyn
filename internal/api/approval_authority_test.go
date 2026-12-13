@@ -257,8 +257,8 @@ func (s *grantsFaultStore) ListCapabilityGrantsFor(ctx context.Context, users, g
 }
 
 // TestApprovalAuthority_AuditReadErrorWarnsAndDecides: a decider's capability read that fails is logged under
-// audit and the decision goes ahead with no alert row; under enforce the same fault answers 500 and the
-// approval stays PENDING.
+// audit and the decision goes ahead with one alert row marked unchecked; under enforce the same fault answers 500,
+// writes no alert and the approval stays PENDING.
 func TestApprovalAuthority_AuditReadErrorWarnsAndDecides(t *testing.T) {
 	for _, mode := range []string{"audit", "enforce"} {
 		t.Run(mode, func(t *testing.T) {
@@ -275,14 +275,18 @@ func TestApprovalAuthority_AuditReadErrorWarnsAndDecides(t *testing.T) {
 
 			ap := f.hold(types.DeciderKindEgressDomain)
 			w := f.decide(dcMember(t, dcAdmin), ap, "approve", "")
-			f.wantNoRows("approval.authority.alert", ap)
 			if mode == "enforce" {
+				f.wantNoRows("approval.authority.alert", ap)
 				f.wantStatus("enforce read error", w, http.StatusInternalServerError, "", ap)
 				return
 			}
 			f.wantStatus("audit read error", w, http.StatusOK, "", ap)
 			if got := f.row(ap).State; got != types.ApprovalApproved {
 				t.Fatalf("state %s, want APPROVED", got)
+			}
+			if _, data := f.authorityData("approval.authority.alert", ap); data["basis"] != deciderBasisUnitAdminOf+f.team.ID.String() ||
+				data["unchecked"] != true || data["host"] != dcHost || data["mode"] != "audit" {
+				t.Errorf("alert data = %v, want the unit admin basis, unchecked true, host %s, mode audit", data, dcHost)
 			}
 			var warns []string
 			for _, line := range strings.Split(logged.String(), "\n") {
