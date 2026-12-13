@@ -310,7 +310,9 @@ func (s *Server) resolveAWSSSOInjection(w http.ResponseWriter, r *http.Request,
 	// set is what masks this one shared credential from every OTHER run's
 	// streams, and the per-run set is what the terminal-run sweeper can evict.
 	// Neither replaces the other.
-	value := formatInjectionValue(minted.Injection.Format, []byte(blob.AccessToken))
+	// One wire shape whatever the grant authored, as the other per-person arms
+	// answer: the sink's own header and the bare token, which is all dispatch writes.
+	value := blob.AccessToken
 	if s.refuseUnmasked(w, r, claims, "injection.resolve", []byte(blob.AccessToken), []byte(value)) {
 		return true
 	}
@@ -327,7 +329,7 @@ func (s *Server) resolveAWSSSOInjection(w http.ResponseWriter, r *http.Request,
 	// is sooner: a deleted sign-in stops being injected within storedKeyTTL (§2.8).
 	writeJSON(w, http.StatusOK, injectionResponse{
 		Host:                minted.Injection.Host,
-		Header:              minted.Injection.Header,
+		Header:              awsSSOInjectHeader,
 		Value:               value,
 		JTI:                 minted.JTI,
 		ExpiresAt:           s.subscriptionLease(minted, subscription.Token{ExpiresAt: blob.ExpiresAt}),

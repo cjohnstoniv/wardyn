@@ -128,3 +128,23 @@ func TestResolveAWSSSOInjection_CLIRenewalReplacementMustKeepThePin(t *testing.T
 		})
 	}
 }
+
+// The AWS sink answers its own header and the bare token whatever header and
+// format the grant's rule carries.
+func TestResolveAWSSSOInjection_AnswersOneWireShapeWhateverTheGrantAuthored(t *testing.T) {
+	f := newReauthFixture(t, nil)
+	f.putBlob(t, "alice@example.com", liveSSOBlob())
+	f.brk.minted.Injection.Header, f.brk.minted.Injection.Format = "X-Other", "Bearer %s"
+
+	w := f.resolve(t)
+	if w.Code != http.StatusOK {
+		t.Fatalf("resolve = %d %s, want 200", w.Code, w.Body.String())
+	}
+	var resp types.ResolvedInjection
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Header != awsSSOInjectHeader || resp.Value != reauthToken {
+		t.Errorf("answer = %q %q, want %q and the bare token", resp.Header, resp.Value, awsSSOInjectHeader)
+	}
+}
