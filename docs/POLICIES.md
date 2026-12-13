@@ -2215,7 +2215,7 @@ So an entry a pattern matches is judged one of two ways:
 | `inspect_forward_egress` | `bool` | `false` | Extend inspection from the LLM routes to the generic plaintext-HTTP forward path. HTTPS connectors tunnel via opaque CONNECT and stay uninspected unless MITM'd. |
 | `max_scan_bytes` | `int` | `1048576` (1 MiB) | Cap on a single scanned span. A larger span is skipped fail-open and recorded. Negative is rejected. |
 | `on_scanner_error` | `string` | `pass` | `pass` (fail-open, the request still flows) or `block` (fail-closed in block mode). |
-| `require_inspectable_llm` | `bool` | `false` | Refuse to schedule a run whose resolved LLM transport is opaque: Bedrock, SigV4 or bearer, or a run with a harness that calls its model over the OpenAI Responses route (the `codex-cli` harness), which has no prompt extractor. A Claude subscription is inspectable, on a route-through host too. Requires `intercept_tls` — only TLS-MITM gives a runtime guarantee. Default only warns. |
+| `require_inspectable_llm` | `bool` | `false` | Refuse to schedule a run whose LLM transport is opaque: Bedrock (SigV4 or bearer), or a harness on the OpenAI Responses route (`codex-cli`). A Claude subscription is inspectable. Requires `intercept_tls`, for a runtime guarantee. Default only warns. |
 | `intercept_tls` | `bool` | `false` | Opt the run into TLS-MITM of opaque CONNECT tunnels to known LLM hosts, making the subscription-OAuth path inspectable. |
 | `block_min_severity` | `string` | `low` | Minimum finding severity that blocks in `block` mode: `info`, `low`, `medium`, `high`, `critical`. `info` also blocks report-only findings. |
 
