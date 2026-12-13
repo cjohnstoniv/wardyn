@@ -599,6 +599,13 @@ func capabilityResolve(ctx context.Context, base string, token *tokenSource, gra
 	}
 }
 
+// maxApprovalReadBytes bounds an approval poll's answer: its requested scope is capped at 64 KiB where the
+// sidecar raises it, and the rest of the row is small.
+const maxApprovalReadBytes = 256 << 10
+
+// errApprovalTooLarge is an approval answer past maxApprovalReadBytes; the hold reads it as no answer yet.
+var errApprovalTooLarge = errors.New("approval answer larger than the proxy reads")
+
 // httpApprovalReader reads GET /internal/approvals/{id} and reports the
 // STATUS alongside the state, so this hold can tell a dead run from a slow one.
 type httpApprovalReader struct {
@@ -618,12 +625,22 @@ func (a httpApprovalReader) readApproval(ctx context.Context, id uuid.UUID) (typ
 	if err != nil {
 		return "", 0, err
 	}
-	defer func() { _, _ = io.Copy(io.Discard, resp.Body); _ = resp.Body.Close() }()
+	// Closed unread past the bound: the hold needs the status and the state, never the rest of a body.
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return "", resp.StatusCode, nil
 	}
-	var ar types.ApprovalRequest
-	if err := json.NewDecoder(resp.Body).Decode(&ar); err != nil {
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxApprovalReadBytes+1))
+	if err != nil {
+		return "", resp.StatusCode, err
+	}
+	if len(raw) > maxApprovalReadBytes {
+		return "", resp.StatusCode, errApprovalTooLarge
+	}
+	var ar struct {
+		State types.ApprovalState `json:"state"`
+	}
+	if err := json.Unmarshal(raw, &ar); err != nil {
 		return "", resp.StatusCode, err
 	}
 	return ar.State, resp.StatusCode, nil

@@ -445,6 +445,44 @@ func TestResolveInjectionHolding_InterruptedNotFoundKeepsWaiting(t *testing.T) {
 	}
 }
 
+// An approval poll reads a bounded answer: an oversized 200 gives no state, and a refusal whose body never
+// ends is answered at once, its body left unread.
+func TestHTTPApprovalReader_BoundsTheAnswer(t *testing.T) {
+	big := `{"state":"APPROVED","reason":"` + strings.Repeat("x", maxApprovalReadBytes) + `"}`
+	var oversized atomic.Bool
+	oversized.Store(true)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if oversized.Load() {
+			_, _ = w.Write([]byte(big))
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+		chunk := []byte(strings.Repeat("y", 32<<10))
+		for r.Context().Err() == nil {
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+			w.(http.Flusher).Flush()
+		}
+	}))
+	t.Cleanup(srv.Close)
+	reader := httpApprovalReader{base: srv.URL, token: newTokenSource("t"), client: srv.Client()}
+
+	if state, status, err := reader.readApproval(context.Background(), uuid.New()); state != "" || status != http.StatusOK || !errors.Is(err, errApprovalTooLarge) {
+		t.Errorf("an oversized answer read as (%q, %d, %v), want no state and errApprovalTooLarge", state, status, err)
+	}
+	oversized.Store(false)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	if state, status, err := reader.readApproval(ctx, uuid.New()); state != "" || status != http.StatusForbidden || err != nil {
+		t.Errorf("an endless refusal read as (%q, %d, %v), want (\"\", 403, nil)", state, status, err)
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("an endless refusal took %v to answer; its body must not be drained", took)
+	}
+}
+
 // A DENIED/CANCELLED/EXPIRED row gives up at once.
 func TestResolveInjectionHolding_TerminalRowGivesUpAtOnce(t *testing.T) {
 	fastPolls(t, 5*time.Millisecond)
