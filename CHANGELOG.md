@@ -57,6 +57,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Security
 
 - Wardyn's binaries, in its downloads and its container images, now build with Go 1.27.5 and `golang.org/x/net` v0.64.0, which carry the fix for the HTTP/2 advisory GO-2026-7052. Go 1.27.4 and `x/net` v0.63.0 are affected.
+- Approval decisions: a host rule hold now needs the host's `egress_host` grant from its owner, `unit_admins` and `group:` deciders, as an `egress_domain` approval does. Four-eyes now also counts a decider whose session email matches the run author's sign-in email as the author. When several approval rules match, a `dry_run` rule writes its would-approve row and the first `enforce` rule by name decides. While only a person's `until` allow lifts their deny of a host, a rule approves it `once` only. Under `WARDYN_IDENTITY_NARROWING=audit`, a decider grant that could not be read writes `approval.authority.alert` with `unchecked`. The person holding a take over can hand it back after their entry is withdrawn, and a take over answered after its hand back ends its recording pause.
 
 ### Changed
 
