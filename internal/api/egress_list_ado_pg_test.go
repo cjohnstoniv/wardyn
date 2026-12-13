@@ -643,3 +643,82 @@ func TestListSourceADOSealedOnOneConnection(t *testing.T) {
 		t.Fatalf("activate rows = %+v, want one, a person's", rows)
 	}
 }
+
+// lsAfterRequest runs after runs once each request has been answered.
+type lsAfterRequest struct {
+	inner http.RoundTripper
+	after func()
+}
+
+func (a lsAfterRequest) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := a.inner.RoundTrip(r)
+	a.after()
+	return resp, err
+}
+
+// lsRawAnswer answers every request 200 with the one body.
+type lsRawAnswer string
+
+func (b lsRawAnswer) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(b))), Header: http.Header{}, Request: r}, nil
+}
+
+func lsClass(err error) string {
+	var fe *egresslist.Error
+	if !errors.As(err, &fe) {
+		return fmt.Sprint(err)
+	}
+	return fe.Class
+}
+
+// A read with the version's expiry sends no request once the clock is past it: not the first, and not the item read
+// after a repository read that ended on the expiry. A read inside it is unchanged.
+func TestListSourceADOReadStopsAtExpiry(t *testing.T) {
+	fake := &lsADOFake{files: map[string]string{"/allow.txt": "a.example\n"}}
+	prev := listADOTransport
+	t.Cleanup(func() { listADOTransport = prev })
+	fp, class := resolveListADO(adoSite(ownPATTestRow()), ownPATRowID, lsADORepo)
+	if class != "" {
+		t.Fatalf("resolve = %q", class)
+	}
+	now := time.Now()
+	expires := now.Add(time.Hour)
+	s := &Server{cfg: Config{Now: func() time.Time { return now }}}
+	ctx := context.Background()
+	listADOTransport = lsAfterRequest{inner: fake, after: func() { now = expires }}
+	_, err := s.adoListReadUntil(ctx, fp, "", "allow.txt", lsTokenA, expires)
+	if got := lsClass(err); got != egresslist.ClassCredentialExpired || len(fake.requests()) != 1 {
+		t.Fatalf("expiry between the two reads = %q after %d requests, want credential_expired after 1", got, len(fake.requests()))
+	}
+	fake.reqs = nil
+	_, err = s.adoListReadUntil(ctx, fp, "main", "allow.txt", lsTokenA, expires)
+	if got := lsClass(err); got != egresslist.ClassCredentialExpired || len(fake.requests()) != 0 {
+		t.Fatalf("expiry before the first read = %q after %d requests, want credential_expired after none", got, len(fake.requests()))
+	}
+	now = expires.Add(-time.Minute)
+	listADOTransport = fake
+	if body, err := s.adoListReadUntil(ctx, fp, "main", "allow.txt", lsTokenA, expires); err != nil || string(body) != "a.example\n" {
+		t.Fatalf("read inside the expiry = %q, %v", body, err)
+	}
+}
+
+// An item answer that carries no content, or a null one, is not a file: the read fails and stages nothing. A file
+// that is present and empty is read as the empty file.
+func TestListSourceADOReadNeedsFileContent(t *testing.T) {
+	prev := listADOTransport
+	t.Cleanup(func() { listADOTransport = prev })
+	fp, _ := resolveListADO(adoSite(ownPATTestRow()), ownPATRowID, lsADORepo)
+	s := &Server{}
+	for _, tc := range []struct{ answer, want string }{
+		{`{}`, egresslist.ClassFetchFailed},
+		{`{"gitObjectType":"blob"}`, egresslist.ClassFetchFailed},
+		{`{"content":null,"gitObjectType":"blob"}`, egresslist.ClassFetchFailed},
+		{`{"content":"","gitObjectType":"blob"}`, ""},
+	} {
+		listADOTransport = lsRawAnswer(tc.answer)
+		body, err := s.adoListRead(context.Background(), fp, "main", "allow.txt", lsTokenA)
+		if tc.want == "" && (err != nil || len(body) != 0) || tc.want != "" && lsClass(err) != tc.want {
+			t.Errorf("answer %s = %q, %v; want class %q", tc.answer, body, err, tc.want)
+		}
+	}
+}
