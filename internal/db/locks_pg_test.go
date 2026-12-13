@@ -308,3 +308,83 @@ func TestPGLocker_LostConnectionEndsTheFencedContextAfterTheCallerEnded(t *testi
 		t.Errorf("cause = %v, want ErrLockLost", cause)
 	}
 }
+
+// Siblings that share an outer hold's context exclude each other on a nested key: the session's own advisory lock is
+// re-entrant, so the connection's gate is what keeps the second one out until the first releases.
+func TestPGLocker_SiblingsOfOneHoldExcludeOnANestedKey(t *testing.T) {
+	l := NewPGLocker(pgPool(t), 2)
+	octx, release, err := l.Lock(context.Background(), testKey(t, RunOpLockClass), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	k := testKey(t, SiteConfigLockClass)
+	actx, arelease, ok, err := l.TryLock(octx, k)
+	if err != nil || !ok {
+		t.Fatalf("first sibling TryLock = %v, %v; want true, nil", ok, err)
+	}
+	if _, _, ok, err := l.TryLock(octx, k); ok || err != nil {
+		t.Fatalf("second sibling TryLock of an occupied nested key = %v, %v; want false, nil", ok, err)
+	}
+	if _, _, err := l.Lock(octx, k, 100*time.Millisecond); !errors.Is(err, ErrLockBusy) {
+		t.Fatalf("second sibling Lock of an occupied nested key = %v; want ErrLockBusy", err)
+	}
+	if rctx, rrelease, ok, err := l.TryLock(actx, k); err != nil || !ok {
+		t.Fatalf("re-entry through the owning hold = %v, %v; want true, nil", ok, err)
+	} else {
+		rrelease()
+		if rctx.Err() != nil {
+			t.Fatal("re-entry's release ended the owning hold's context")
+		}
+	}
+	type result struct {
+		release func()
+		err     error
+	}
+	got := make(chan result, 1)
+	go func() {
+		_, r, err := l.Lock(octx, k, 5*time.Second)
+		got <- result{r, err}
+	}()
+	time.Sleep(200 * time.Millisecond)
+	arelease()
+	res := <-got
+	if res.err != nil {
+		t.Fatalf("waiting sibling after release: %v", res.err)
+	}
+	res.release()
+}
+
+// A released nested lock ends its context: the context cannot re-enter the key or confirm it to LockHeld, not even
+// once the same session holds the key again, while the outer hold still confirms its own.
+func TestPGLocker_ReleasedNestedLockCannotAuthorizeReentry(t *testing.T) {
+	l := NewPGLocker(pgPool(t), 2)
+	octx, release, err := l.Lock(context.Background(), testKey(t, RunOpLockClass), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	k := testKey(t, SiteConfigLockClass)
+	cctx, crelease, err := l.Lock(octx, k, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	crelease()
+	if cctx.Err() == nil {
+		t.Error("the nested lock's context outlived its release")
+	}
+	_, again, err := l.Lock(octx, k, time.Second)
+	if err != nil {
+		t.Fatalf("the same session taking the key again: %v", err)
+	}
+	defer again()
+	if _, _, ok, _ := l.TryLock(cctx, k); ok {
+		t.Error("a released nested lock's context re-entered its key")
+	}
+	if err := LockHeld(cctx); !errors.Is(err, ErrLockLost) {
+		t.Errorf("LockHeld on a released nested lock's context = %v, want ErrLockLost", err)
+	}
+	if err := LockHeld(octx); err != nil {
+		t.Errorf("LockHeld on the outer hold = %v, want nil", err)
+	}
+}
