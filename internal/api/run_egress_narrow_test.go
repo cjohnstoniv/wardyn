@@ -922,7 +922,7 @@ func TestNarrowEdit_InPlaceWording(t *testing.T) {
 	if !strings.Contains(got.msg, "the run's proxy did not confirm the narrowed policy") || strings.Contains(got.msg, "new proxy") || strings.Contains(got.msg, unconfirmedImageCause) {
 		t.Errorf("unconfirmed: %q", got.msg)
 	}
-	unresolved := f.srv.withNarrowFate(ctx, f.run, egressEditUnresolved("start_failed", nil))
+	unresolved := f.srv.withNarrowFate(ctx, f.run, egressEditUnresolved("start_failed"))
 	if !strings.HasSuffix(unresolved.msg, "; once that is done, the run will be ended") || !strings.Contains(unresolved.msg, "narrowed policy") {
 		t.Errorf("unresolved: %q", unresolved.msg)
 	}
