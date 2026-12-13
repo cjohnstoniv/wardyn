@@ -20,10 +20,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/approval"
@@ -127,6 +129,29 @@ func (s *Server) loadTakeover(w http.ResponseWriter, r *http.Request) (types.App
 	// The run profile's deny_interactive door, as on the attach WebSocket: a super admin's entry is
 	// exempt where the admin door is, a sponsor's never.
 	if (!operator || asSponsor || !s.adminDoorExempt(run)) && s.refuseInteractiveAttach(w, r, run) {
+		return ap, run, false
+	}
+	return ap, run, true
+}
+
+// loadHandBack is loadTakeover for a hand back, except that the person holding the take over releases it without
+// meeting the entry rule again: a hand back grants no entry, and a holder whose entry was withdrawn must still be
+// able to give control back so the agent and the recording resume. Every other caller meets loadTakeover
+// unchanged, so one who may not enter the run still gets the 404 a missing request gets.
+func (s *Server) loadHandBack(w http.ResponseWriter, r *http.Request) (types.ApprovalRequest, types.AgentRun, bool) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		return s.loadTakeover(w, r)
+	}
+	_, principal := actorFromRequest(r)
+	ap, err := s.cfg.Approvals.Get(r.Context(), id)
+	if err != nil || principal == "" || ap.Kind != types.ApprovalHumanTakeover || ap.State != types.ApprovalApproved ||
+		ap.HandedBackAt != nil || ap.TakeoverHolder != principal {
+		return s.loadTakeover(w, r)
+	}
+	run, err := s.cfg.Store.GetRun(r.Context(), ap.RunID)
+	if err != nil {
+		writeServerError(w, r, "get run", err)
 		return ap, run, false
 	}
 	return ap, run, true
@@ -313,7 +338,33 @@ func (s *Server) handleTakeOverApproval(w http.ResponseWriter, r *http.Request) 
 	if prev == "" && s.desktopRecorded(run) {
 		s.PauseDesktopRecording(r.Context(), run, desktopPauseTakeover, takeoverHold(got.ID))
 	}
+	if prev == "" {
+		s.endGapOfAHandBack(r.Context(), run, got.ID)
+	}
 	writeJSON(w, http.StatusOK, takeoverResponse{ApprovalRequest: got, Surface: surface, App: app})
+}
+
+// endGapOfAHandBack ends the gap a first take over just opened when a hand back of the same request committed
+// while the take over was still answering: that hand back's resume may have run before this pause, and a pause
+// must never outlive a committed hand back. The row is read after the hold is taken, so a hand back that commits
+// after this read sends its own resume after the hold exists, on this replica or over the live bus.
+func (s *Server) endGapOfAHandBack(ctx context.Context, run types.AgentRun, id uuid.UUID) {
+	cur, err := s.cfg.Approvals.Get(ctx, id)
+	if err != nil {
+		slog.WarnContext(ctx, "api: a take over's row could not be read again after its pause", "approval_id", id, "err", err)
+		return
+	}
+	if cur.HandedBackAt == nil {
+		return
+	}
+	if s.takeoverRecorded(run) {
+		var held int64
+		if cur.DecidedAt != nil {
+			held = cur.HandedBackAt.Sub(*cur.DecidedAt).Milliseconds()
+		}
+		s.recordingGap(ctx, cur, false, map[string]any{"gap_ms": held})
+	}
+	s.ResumeDesktopRecording(ctx, run, takeoverHold(cur.ID))
 }
 
 // handleHandBackApproval is POST /approvals/{id}/hand-back: the person holding control gives it back
@@ -324,7 +375,7 @@ func (s *Server) handleTakeOverApproval(w http.ResponseWriter, r *http.Request) 
 // could not thaw it (the run's lock in use, or an earlier failed thaw backing off); neither counts a
 // decision. The pause sweep's backstop reads handed_back_at for a hand back whose thaw did not run.
 func (s *Server) handleHandBackApproval(w http.ResponseWriter, r *http.Request) {
-	ap, run, ok := s.loadTakeover(w, r)
+	ap, run, ok := s.loadHandBack(w, r)
 	if !ok {
 		return
 	}
