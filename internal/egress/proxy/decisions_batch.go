@@ -161,6 +161,15 @@ func (s *decisionSink) pendingSummaryFor(relayed bool) *droppedSummary {
 // post never marks it relayed) and that first fits in beside it; otherwise first goes without it, so a record
 // near the cap is never held back by a summary, and the summary rides a later batch.
 func (s *decisionSink) postBatch(first batchRecord) *queuedDecision {
+	// One reading of the mode for the whole batch: a replay's answer may switch it off at any moment, and a
+	// batch built across that change could be left without its first record.
+	limit := int(s.batchMax.Load())
+	if limit < 2 {
+		if err := s.postQueued(first.q); err != nil {
+			s.dropped.Add(1)
+		}
+		return nil
+	}
 	var recs []batchRecord
 	size := batchWrapper
 	relayed := first.q.log.Request.Relayed
@@ -177,7 +186,7 @@ func (s *decisionSink) postBatch(first batchRecord) *queuedDecision {
 		if len(recs) > 0 {
 			extra++ // the comma
 		}
-		if size+extra > maxBatchBody || len(recs) >= int(s.batchMax.Load()) {
+		if size+extra > maxBatchBody || len(recs) >= limit {
 			return false
 		}
 		recs, size = append(recs, r), size+extra

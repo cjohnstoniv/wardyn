@@ -726,3 +726,25 @@ func TestDecisionSinkBatch_SummaryNeverHoldsBackARecord(t *testing.T) {
 		t.Fatalf("the next post came %v after a refused summary batch, want a wait of the first backoff", gap)
 	}
 }
+
+// A batch whose control plane stops taking them between the worker's reading of the mode and the batch's
+// construction posts its first record alone: no empty batch goes out and the record is not lost.
+func TestDecisionSinkBatch_ModeSwitchedOffUnderAFirstRecordPostsItAlone(t *testing.T) {
+	c := newStubCP(t, nil)
+	s, _ := pausedSink(c, 4, "tok")
+	s.batchMax.Store(0) // as a replay's answer without the advertisement leaves it
+	rec, err := encodeBatchRecord(s.queued(hostLog(1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next := s.postBatch(rec); next != nil {
+		t.Fatalf("postBatch left %v queued", next)
+	}
+	posts := c.got()
+	if got := shape(posts); got != "s" || posts[0].single.Request.Host != "h1.test" {
+		t.Fatalf("posts %q, want the record alone", got)
+	}
+	if d := s.droppedCount(); d != 0 {
+		t.Fatalf("dropped %d, want 0", d)
+	}
+}
