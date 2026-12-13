@@ -457,3 +457,43 @@ func TestSinkWithheldUnreadAuditTarget(t *testing.T) {
 		})
 	}
 }
+
+// TestWithheldGrantDropsOnlyItsOwnGitRoutes: withholding one of two scoped grants removes the repositories
+// mapped to it from the git broker and keeps the other's, still on its own grant. The default grant id in the
+// env goes only when it names the withheld grant.
+func TestWithheldGrantDropsOnlyItsOwnGitRoutes(t *testing.T) {
+	anthropicID, otherID := uuid.New(), uuid.New()
+	rows := []types.CredentialGrant{{ID: anthropicID, Spec: anthropicKey}, {ID: otherID, Spec: otherKey}}
+	withhold := func(g types.GrantSpec) withholding {
+		return withholding{layers: []sealLayer{{rec: policyref.Provenance{Layer: policyref.LayerRestriction}, withheldGrants: []types.GrantSpec{g}}}}
+	}
+	for _, tc := range []struct {
+		name     string
+		withheld types.GrantSpec
+		wantRepo string
+		wantID   uuid.UUID
+		wantEnv  bool
+	}{
+		{"the first grant", anthropicKey, "acme/lib", otherID, false},
+		{"the other grant", otherKey, "acme/app", anthropicID, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := dispatchParams{GitGrants: map[string]uuid.UUID{"acme/app": anthropicID, "acme/lib": otherID}}
+			env := map[string]string{"WARDYN_GITHUB_GRANT_ID": anthropicID.String()}
+			policy := types.RunPolicySpec{}
+			var injections []runner.InjectionGrant
+
+			kept, dropped := dropWithheldGrants(withhold(tc.withheld), rows, &injections, &p, &policy, env)
+
+			if len(kept) != 1 || len(dropped) != 1 {
+				t.Fatalf("kept %d rows, dropped %v; want one of each", len(kept), dropped)
+			}
+			if len(p.GitGrants) != 1 || p.GitGrants[tc.wantRepo] != tc.wantID {
+				t.Errorf("git broker = %v, want only %s on its own grant %s", p.GitGrants, tc.wantRepo, tc.wantID)
+			}
+			if _, has := env["WARDYN_GITHUB_GRANT_ID"]; has != tc.wantEnv {
+				t.Errorf("env grant id present = %t, want %t", has, tc.wantEnv)
+			}
+		})
+	}
+}

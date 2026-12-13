@@ -109,14 +109,19 @@ func (s *Server) authorizeUserDecision(w http.ResponseWriter, r *http.Request, i
 // Rules 2 and 3 — `until` and decision_expires_at imply each other, BOTH
 // directions. An expiry on a non-until scope is never silently ignored: a
 // client that sent one believes the grant is time-boxed, and it would not be.
-func validateDecisionScope(w http.ResponseWriter, scope types.ApprovalScope, expiresAt *time.Time) bool {
+func (s *Server) validateDecisionScope(w http.ResponseWriter, r *http.Request, scope types.ApprovalScope, expiresAt *time.Time) bool {
 	if !scope.Valid() {
 		writeErrorReason(w, http.StatusBadRequest, reasonInvalidDecisionScope, "invalid decision_scope (once|run|until|always)")
 		return false
 	}
 	switch {
 	case scope == types.ScopeUntil:
-		now := time.Now()
+		// The bounds are judged on the database's clock, as every other row window in decide is.
+		now, err := s.dbNow(r.Context())
+		if err != nil {
+			writeServerError(w, r, "read the database's clock", err)
+			return false
+		}
 		switch {
 		case expiresAt == nil:
 			writeErrorReason(w, http.StatusBadRequest, reasonDecisionScopeUntilNeedsExpiry, "decision_scope until requires decision_expires_at")

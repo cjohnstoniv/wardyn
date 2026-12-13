@@ -352,14 +352,36 @@ func (s *Server) authorizePolicyDecision(w http.ResponseWriter, r *http.Request,
 // exceptionEnds is non-nil when only until allows undo the deny: the latest of their expiries, after which the deny
 // stands again.
 func (s *Server) personDeniedHost(ctx context.Context, runID uuid.UUID, host, label string) (denied bool, exceptionEnds *time.Time, err error) {
-	now := s.cfg.Now()
+	// The database's clock, which the rows' windows are stamped on, is read once, and only when an until row is met.
+	var now time.Time
+	haveNow := false
+	clock := func() (time.Time, error) {
+		if !haveNow {
+			n, err := s.dbNow(ctx)
+			if err != nil {
+				return time.Time{}, err
+			}
+			now, haveNow = n, true
+		}
+		return now, nil
+	}
 	inForce := func(state types.ApprovalState) ([]types.ApprovalRequest, error) {
 		rows, err := s.runApprovalsOfKinds(ctx, runID, state, []types.ApprovalKind{types.ApprovalEgressDomain})
-		return slices.DeleteFunc(rows, func(ap types.ApprovalRequest) bool {
-			lapsed := ap.DecisionScope == types.ScopeUntil && ap.DecisionExpiresAt != nil && !now.Before(*ap.DecisionExpiresAt)
+		if err != nil {
+			return nil, err
+		}
+		var clockErr error
+		rows = slices.DeleteFunc(rows, func(ap types.ApprovalRequest) bool {
+			lapsed := false
+			if clockErr == nil && ap.DecisionScope == types.ScopeUntil && ap.DecisionExpiresAt != nil {
+				at, cerr := clock()
+				clockErr = cerr
+				lapsed = cerr == nil && !at.Before(*ap.DecisionExpiresAt)
+			}
 			byRule := state == types.ApprovalApproved && strings.HasPrefix(ap.DecidedBy, "policy:")
 			return ap.Kind != types.ApprovalEgressDomain || approvalHost(ap) != host || ap.DecisionScope.Normalize() == types.ScopeOnce || lapsed || byRule || mcpSandboxKeyOf(ap) != label
-		}), err
+		})
+		return rows, clockErr
 	}
 	denies, err := inForce(types.ApprovalDenied)
 	if err != nil || len(denies) == 0 {
@@ -384,6 +406,11 @@ func (s *Server) personDeniedHost(ctx context.Context, runID uuid.UUID, host, la
 			return false, nil, nil
 		}
 		undone = true
+		if ap.DecisionExpiresAt == nil { // an until allow with no expiry ends now, on the database's clock
+			if _, err := clock(); err != nil {
+				return false, nil, err
+			}
+		}
 		if ends := cmp.Or(ap.DecisionExpiresAt, &now); exceptionEnds == nil || ends.After(*exceptionEnds) {
 			exceptionEnds = ends
 		}
