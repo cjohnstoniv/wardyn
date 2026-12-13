@@ -201,16 +201,16 @@ func parseKeyID(setting, raw string) (*url.URL, string, error) {
 }
 
 // KeyIdentity is the normalised identity of a versionless key id: its
-// lowercase vault host and lowercase key name, which is how Key Vault tells
-// two keys apart. Two spellings that differ only by case name one key, so a
-// check that two settings name different keys compares these, never the raw
-// strings.
+// lowercase vault host (the default port left out) and lowercase key name,
+// which is how Key Vault tells two keys apart. Two spellings that differ only
+// by case or by the default port name one key, so a check that two settings
+// name different keys compares these, never the raw strings.
 func KeyIdentity(setting, raw string) (string, error) {
 	u, name, err := parseKeyID(setting, raw)
 	if err != nil {
 		return "", err
 	}
-	return strings.ToLower(u.Host) + "/" + name, nil
+	return vaultIdentity(u) + "/" + name, nil
 }
 
 func (k *KEK) start(ctx context.Context) error {

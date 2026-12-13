@@ -959,3 +959,65 @@ func TestPut_AnIdOffThisVaultIsNotAConfirmedWrite(t *testing.T) {
 		})
 	}
 }
+
+// A pointer written with the default port spelled out and one without it name
+// the same vault, whichever way this install's vault URL is spelled; another
+// port, or another case, is a different pointer.
+func TestParse_TheDefaultPortSpellingNamesTheSameVault(t *testing.T) {
+	mk := func(vaultURL string) *Store {
+		t.Helper()
+		s, err := build(Config{VaultURL: vaultURL, Auth: AuthManagedIdentity, Timeout: time.Second, Prefix: "ns1", MaxVersions: 100, Purge: PurgeAuto})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	for _, vaultURL := range []string{"https://kv.vault.azure.net", "https://kv.vault.azure.net:443"} {
+		s := mk(vaultURL)
+		sn := s.secretName("alice", "pat", 7)
+		want := "kv.vault.azure.net/" + sn
+		for _, host := range []string{"kv.vault.azure.net", "kv.vault.azure.net:443"} {
+			got, err := s.Ref("alice", "pat", host+"/"+sn+"#2")
+			if err != nil || got != want {
+				t.Errorf("vault %s: Ref of a pointer spelled %q = (%q, %v); want %q", vaultURL, host, got, err, want)
+			}
+			if _, _, n, err := s.parse("alice", "pat", host+"/"+sn+"#2"); err != nil || n != 2 {
+				t.Errorf("vault %s: parse of a pointer spelled %q = (%d, %v); want it read", vaultURL, host, n, err)
+			}
+		}
+		for _, host := range []string{"kv.vault.azure.net:8443", "kv.vault.azure.net:80", "kv.vault.azure.net:", "KV.vault.azure.net", "other.vault.azure.net:443"} {
+			if _, _, _, err := s.parse("alice", "pat", host+"/"+sn+"#2"); err == nil {
+				t.Errorf("vault %s: parse of a pointer spelled %q was accepted; want a refusal", vaultURL, host)
+			}
+		}
+	}
+	s := mk("https://kv.vault.azure.net:8443")
+	sn := s.secretName("alice", "pat", 7)
+	if _, _, _, err := s.parse("alice", "pat", "kv.vault.azure.net/"+sn+"#2"); err == nil {
+		t.Error("a pointer to the default port was read by a vault on port 8443")
+	}
+	if _, _, _, err := s.parse("alice", "pat", "kv.vault.azure.net:8443/"+sn+"#2"); err != nil {
+		t.Errorf("a pointer to the vault's own non-default port = %v; want it read", err)
+	}
+}
+
+// A save that keeps a row's secret returns the pointer spelled as the row
+// recorded it; one that moves to another secret spells the vault canonically.
+func TestKeepSpelling_AKeptSecretKeepsTheRecordedHostSpelling(t *testing.T) {
+	s, err := build(Config{VaultURL: "https://kv.vault.azure.net", Auth: AuthManagedIdentity, Timeout: time.Second, Prefix: "ns1", MaxVersions: 100, Purge: PurgeAuto})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sn, other := s.secretName("alice", "pat", 7), s.secretName("alice", "pat", 8)
+	for _, c := range []struct{ name, prev, ref, want string }{
+		{"same secret, port spelled", "kv.vault.azure.net:443/" + sn + "#1", s.ref(sn, 2), "kv.vault.azure.net:443/" + sn + "#2"},
+		{"same secret, no port", "kv.vault.azure.net/" + sn + "#1", s.ref(sn, 2), "kv.vault.azure.net/" + sn + "#2"},
+		{"another secret", "kv.vault.azure.net:443/" + sn + "#1", s.ref(other, 1), "kv.vault.azure.net/" + other + "#1"},
+		{"another vault", "other.vault.azure.net:443/" + sn + "#1", s.ref(sn, 2), "kv.vault.azure.net/" + sn + "#2"},
+		{"no previous ref", "", s.ref(sn, 1), "kv.vault.azure.net/" + sn + "#1"},
+	} {
+		if got := s.keepSpelling(c.ref, c.prev); got != c.want {
+			t.Errorf("%s: keepSpelling = %q; want %q", c.name, got, c.want)
+		}
+	}
+}

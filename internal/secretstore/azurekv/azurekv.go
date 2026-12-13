@@ -39,6 +39,7 @@ import (
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
+	"github.com/cjohnstoniv/wardyn/internal/secretstore/httpkv"
 )
 
 // Name is the registered store name and the kek_id prefix.
@@ -92,7 +93,10 @@ type Config struct {
 
 // Store is the Key Vault implementation of secretstore.External.
 type Store struct {
-	c           *client
+	c *client
+	// vault is the canonical identity of the vault (vaultIdentity): the host a
+	// new ref names it by.
+	vault       string
 	prefix      string
 	ours        *regexp.Regexp // a secret name this install derives
 	maxVersions int
@@ -135,7 +139,7 @@ func build(cfg Config) (*Store, error) {
 		return nil, err
 	}
 	ours := regexp.MustCompile(`^` + regexp.QuoteMeta(prefix) + `-(platform|operator|people)-[0-9a-f]{32}-g[0-9a-z]+$`)
-	return &Store{c: c, prefix: prefix, ours: ours, maxVersions: cfg.MaxVersions, purge: cfg.Purge == PurgeAuto, now: time.Now, pollEvery: time.Second}, nil
+	return &Store{c: c, vault: vaultIdentity(c.base), prefix: prefix, ours: ours, maxVersions: cfg.MaxVersions, purge: cfg.Purge == PurgeAuto, now: time.Now, pollEvery: time.Second}, nil
 }
 
 // Name implements secretstore.External.
@@ -170,7 +174,48 @@ func (s *Store) secretName(owner, name string, gen int64) string {
 }
 
 func (s *Store) ref(secretName string, n int) string {
-	return s.c.host + "/" + secretName + "#" + strconv.Itoa(n)
+	return s.vault + "/" + secretName + "#" + strconv.Itoa(n)
+}
+
+// vaultIdentity is the one spelling of a vault's host: lowercase, with the
+// scheme's default port left out. "v.vault.azure.net" and "v.vault.azure.net:443"
+// name one vault, and any other port names another.
+func vaultIdentity(u *url.URL) string {
+	host := strings.ToLower(u.Hostname())
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	def := "443"
+	if u.Scheme == "http" {
+		def = "80"
+	}
+	if p := httpkv.EffectivePort(u); p != def {
+		host += ":" + p
+	}
+	return host
+}
+
+// sameVault reports whether host, as a recorded ref spells it, names this
+// vault. A ref written with the default port spelled out stays valid.
+func (s *Store) sameVault(host string) bool {
+	if host == "" || host != strings.ToLower(host) || strings.HasSuffix(host, ":") {
+		return false
+	}
+	u, err := url.Parse(s.c.base.Scheme + "://" + host)
+	return err == nil && u.Host == host && vaultIdentity(u) == s.vault
+}
+
+// keepSpelling is ref with its vault host spelled as in prev when both name
+// the same object, so a save that keeps a row's secret does not change how the
+// row's pointer spells the vault: the row store tells a moved pointer from a
+// kept one by comparing the text.
+func (s *Store) keepSpelling(ref, prev string) string {
+	ph, prest, ok := strings.Cut(prev, "/")
+	_, rrest, ok2 := strings.Cut(ref, "/")
+	if !ok || !ok2 || !s.sameVault(ph) || secretstore.RefObject(prest) != secretstore.RefObject(rrest) {
+		return ref
+	}
+	return ph + "/" + rrest
 }
 
 // parse checks a recorded ref against the row and returns the secret name,
@@ -182,8 +227,8 @@ func (s *Store) parse(owner, name, ref string) (secretName string, gen int64, n 
 		return "", 0, 0, fmt.Errorf("refused: the row points to %q, which %s (a moved or forged pointer)", ref, why)
 	}
 	host, rest, ok := strings.Cut(ref, "/")
-	if !ok || host != s.c.host {
-		return refuse("is not in this vault (" + s.c.host + ")")
+	if !ok || !s.sameVault(host) {
+		return refuse("is not in this vault (" + s.vault + ")")
 	}
 	secretName, count, ok := strings.Cut(rest, "#")
 	genStr, found := strings.CutPrefix(secretName, s.stem(owner, name)+"-g")
@@ -207,7 +252,7 @@ func (s *Store) Ref(owner, name, ref string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return s.c.host + "/" + secretName, nil
+	return s.vault + "/" + secretName, nil
 }
 
 // binding is the tag set a value for (owner, name) carries. The operator's
@@ -325,9 +370,9 @@ func (s *Store) Put(ctx context.Context, owner, name, prev string, value []byte,
 			// older is only ever non-empty in the row's own generation, so the
 			// new value is already the one a Get of the row reads (rule 18): the
 			// ref goes back with the error, and the row records it.
-			return s.ref(sn, len(older)+1), fmt.Errorf("the new value is written to %s and served, but an earlier version is still enabled (the next save retries): %w: %w", sn, secretstore.ErrRowNotWritten, err)
+			return s.keepSpelling(s.ref(sn, len(older)+1), prev), fmt.Errorf("the new value is written to %s and served, but an earlier version is still enabled (the next save retries): %w: %w", sn, secretstore.ErrRowNotWritten, err)
 		}
-		return s.ref(sn, len(older)+1), nil
+		return s.keepSpelling(s.ref(sn, len(older)+1), prev), nil
 	}
 }
 
@@ -548,7 +593,7 @@ func (s *Store) walk(ctx context.Context, next string, deleted bool) ([]secretst
 			if !s.ours.MatchString(strings.ToLower(sn)) || b.Tags[tagFormat] != "v2" {
 				continue
 			}
-			e := secretstore.ExternalEntry{Owner: b.Tags[tagOwner], Name: b.Tags[tagName], Ref: s.c.host + "/" + strings.ToLower(sn), SoftDeleted: deleted}
+			e := secretstore.ExternalEntry{Owner: b.Tags[tagOwner], Name: b.Tags[tagName], Ref: s.vault + "/" + strings.ToLower(sn), SoftDeleted: deleted}
 			if left := time.Unix(b.ScheduledPurgeDate, 0).Sub(s.now()); deleted && b.ScheduledPurgeDate > 0 && left > 0 {
 				e.RecoverableDays = int((left + 24*time.Hour - 1) / (24 * time.Hour))
 			}
