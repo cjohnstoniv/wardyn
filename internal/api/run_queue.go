@@ -651,7 +651,11 @@ func (q queuedCreate) warnings(s *Server, r *http.Request, created types.AgentRu
 // swap or a failed kill (its wait for the run's start fence can spend the cascade's context) is tried
 // again, at most supersedeCASAttempts times, and a run that ended meanwhile is left as it is.
 func (s *Server) abortQueuedRun(ctx context.Context, runID uuid.UUID, hint string) {
-	ctx = context.WithoutCancel(ctx)
+	s.abortQueuedRunOn(context.WithoutCancel(ctx), runID, hint)
+}
+
+// abortQueuedRunOn is abortQueuedRun on a context its caller has already detached from the request, bounded or not.
+func (s *Server) abortQueuedRunOn(ctx context.Context, runID uuid.UUID, hint string) {
 	if applied, _ := s.exitQueued(ctx, runID, types.RunFailed, "", hint); applied {
 		return
 	}

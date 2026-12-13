@@ -11,12 +11,14 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/identity"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -591,5 +593,143 @@ func TestClaimImportStepLeavesTheWinnersSlot(t *testing.T) {
 		if st.slot == nil || *st.slot != winner {
 			t.Fatalf("%s: slot = %v; want the winner's %s untouched", name, st.slot, winner)
 		}
+	}
+}
+
+// hungStateStore is createFailStore whose state swap waits for its context to end, as a store that stops answering does.
+type hungStateStore struct{ createFailStore }
+
+func (hungStateStore) UpdateRunStateIf(ctx context.Context, _ uuid.UUID, _, _ types.RunState) (bool, error) {
+	<-ctx.Done()
+	return false, ctx.Err()
+}
+
+// A settlement whose store never answers returns within heldStoreCallBound for each of its two calls, and still
+// revokes the identity it was minted.
+func TestSettleRefusedInsert_AStoreThatNeverAnswersIsCutAtTheBound(t *testing.T) {
+	old := heldStoreCallBound
+	heldStoreCallBound = 50 * time.Millisecond
+	t.Cleanup(func() { heldStoreCallBound = old })
+	h := newHarness(t)
+	spy := &revokeSpy{Provider: h.idp}
+	cfg := baseTestConfig(h, hungStateStore{})
+	cfg.Identity = spy
+	srv := New(cfg)
+	id := uuid.New()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		srv.settleRefusedInsert(context.Background(), id, errInsertReplyLost, createRunInternalError)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the settlement was still waiting on the store long after heldStoreCallBound")
+	}
+	if !slices.Equal(spy.revoked, []uuid.UUID{id}) {
+		t.Fatalf("identities revoked %v; want the minted identity revoked once", spy.revoked)
+	}
+}
+
+// flakyRevoker is a provider whose RevokeRun fails its first failures calls with a message that must stay out of the
+// audit row.
+type flakyRevoker struct {
+	identity.Provider
+	mu       sync.Mutex
+	failures int
+	calls    int
+}
+
+func (f *flakyRevoker) RevokeRun(context.Context, uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	if f.calls <= f.failures {
+		return errors.New("provider refused token tok-secret-value")
+	}
+	return nil
+}
+
+// A minted identity whose revoke fails, with no run row to carry an owed mark, leaves a run.revoke failure row for
+// the run that names the step and no token, and is revoked again until it lands, which writes the success row.
+func TestSettleRefusedInsert_AFailedRevokeIsRecordedAndRetried(t *testing.T) {
+	old := unusedIdentityRevokeEvery
+	unusedIdentityRevokeEvery = 5 * time.Millisecond
+	t.Cleanup(func() { unusedIdentityRevokeEvery = old })
+	h := newHarness(t)
+	fl := &flakyRevoker{Provider: h.idp, failures: 2}
+	cfg := baseTestConfig(h, createFailStore{})
+	cfg.Identity = fl
+	srv := New(cfg)
+	id := uuid.New()
+	srv.settleRefusedInsert(context.Background(), id, store.ErrRunCapReached, createRunInternalError)
+	fail := findAudit(h.audit.snapshot(), id, "run.revoke", "failure")
+	if fail == nil || !strings.Contains(string(fail.Data), `"identity_error":"`+auditStepRevokeIdentity+`"`) || strings.Contains(string(fail.Data), "tok-secret-value") {
+		t.Fatalf("failure row = %+v; want one for the run naming the step and no token", fail)
+	}
+	srv.WaitBackground()
+	if findAudit(h.audit.snapshot(), id, "run.revoke", "success") == nil {
+		t.Fatalf("no success row after the retry landed (revoke calls %d)", fl.calls)
+	}
+	if fl.calls != 3 {
+		t.Fatalf("revoke calls = %d, want the first and two retries", fl.calls)
+	}
+}
+
+// lateQueuedStore is a queue store whose run becomes readable only at its visibleAt-th read, as a commit that lands
+// after the first read does, and which records the runs ended.
+type lateQueuedStore struct {
+	queueListStore
+	mu        sync.Mutex
+	visibleAt int
+	reads     int
+	exited    []uuid.UUID
+}
+
+func (s *lateQueuedStore) GetRun(_ context.Context, id uuid.UUID) (types.AgentRun, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.reads++; s.reads < s.visibleAt {
+		return types.AgentRun{}, store.ErrNotFound
+	}
+	return types.AgentRun{ID: id, State: types.RunQueued}, nil
+}
+
+func (s *lateQueuedStore) ExitQueuedRun(_ context.Context, id uuid.UUID, _ types.RunState, _, _ string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.exited = append(s.exited, id)
+	return true, nil
+}
+
+func shortLateWindow(t *testing.T) {
+	t.Helper()
+	oldWindow, oldPoll := queuedInsertLateWindow, queuedInsertLatePoll
+	queuedInsertLateWindow, queuedInsertLatePoll = 2*time.Second, time.Millisecond
+	t.Cleanup(func() { queuedInsertLateWindow, queuedInsertLatePoll = oldWindow, oldPoll })
+}
+
+// A queue insert that answered an error, whose row is not yet visible at the first read, still has that row ended
+// when it appears; a row that never appears ends nothing.
+func TestSettleRefusedQueuedInsert_ALateRowIsEnded(t *testing.T) {
+	shortLateWindow(t)
+	for _, tc := range []struct {
+		name      string
+		visibleAt int
+		ended     bool
+	}{{"row visible at the third read", 3, true}, {"row visible at the first read", 1, true}, {"row never visible", 1 << 30, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !tc.ended {
+				queuedInsertLateWindow = 30 * time.Millisecond
+			}
+			h := newHarness(t)
+			st := &lateQueuedStore{visibleAt: tc.visibleAt}
+			h.srv.cfg.Store = st
+			id := uuid.New()
+			h.srv.settleRefusedQueuedInsert(context.Background(), id, errInsertReplyLost)
+			if got := slices.Equal(st.exited, []uuid.UUID{id}); got != tc.ended {
+				t.Fatalf("runs ended %v after %d reads; want the late row ended: %v", st.exited, st.reads, tc.ended)
+			}
+		})
 	}
 }
