@@ -19,6 +19,7 @@ import (
 
 	"filippo.io/age"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/db"
@@ -121,25 +122,11 @@ func rotateAgeKeyMode(f *bootFlags, keyPath string) error {
 	}
 	defer pool.Close()
 
-	// Each lock on a session of its own, in the order the boot-key rotation modes take them: the
-	// single-instance lock first, so a serving non-HA daemon refuses the rotation before any key is
-	// staged, and the rekey lock second.
-	_, releaseInstance, ok, err := db.TryAdvisoryLockDedicated(ctx, pool, db.SingleInstanceLockKey)
+	release, err := takeRotationLocks(ctx, pool)
 	if err != nil {
-		return fmt.Errorf("take the single-instance lock: %w", err)
+		return err
 	}
-	if !ok {
-		return fmt.Errorf("refusing to rotate: a wardynd is serving this database, and it would keep the age identity it loaded; stop it first")
-	}
-	defer releaseInstance()
-	_, releaseRekey, ok, err := db.TryAdvisoryLockDedicated(ctx, pool, db.SecretRekeyLockKey)
-	if err != nil {
-		return fmt.Errorf("take the rekey lock: %w", err)
-	}
-	if !ok {
-		return fmt.Errorf("refusing to rotate: another `wardynd -rotate-age-key` holds the rekey advisory lock on this database; wait for it to finish")
-	}
-	defer releaseRekey()
+	defer release()
 
 	maskReg := secretmask.NewRegistry()
 	rec, fan, _, _, err := buildAuditChain(ctx, *f.auditSinks, *f.auditSpool, *f.auditSource, pool, maskReg, newAuditSealSource(audit.SealOff))
@@ -226,6 +213,33 @@ func rotateAgeKeyMode(f *bootFlags, keyPath string) error {
 		slog.String("rollback_copy", backupNote(prev, keyPath)),
 	)
 	return nil
+}
+
+// takeRotationLocks takes the single-instance lock and then the rekey lock, each
+// on a session of its own, in the order the boot-key rotation modes take them:
+// a serving non-HA daemon refuses the rotation before any key is staged, and a
+// second rotation is refused after it.
+func takeRotationLocks(ctx context.Context, pool *pgxpool.Pool) (release func(), err error) {
+	_, releaseInstance, ok, err := db.TryAdvisoryLockDedicated(ctx, pool, db.SingleInstanceLockKey)
+	if err != nil {
+		return nil, fmt.Errorf("take the single-instance lock: %w", err)
+	}
+	if !ok {
+		return nil, errors.New("refusing to rotate: a wardynd is serving this database, and it would keep the age identity it loaded; stop it first")
+	}
+	_, releaseRekey, ok, err := db.TryAdvisoryLockDedicated(ctx, pool, db.SecretRekeyLockKey)
+	if err != nil {
+		releaseInstance()
+		return nil, fmt.Errorf("take the rekey lock: %w", err)
+	}
+	if !ok {
+		releaseInstance()
+		return nil, errors.New("refusing to rotate: another `wardynd -rotate-age-key` holds the rekey advisory lock on this database; wait for it to finish")
+	}
+	return func() {
+		releaseRekey()
+		releaseInstance()
+	}, nil
 }
 
 // emitRekeyAudit writes the secret.rekey event. Data carries the row COUNT and
