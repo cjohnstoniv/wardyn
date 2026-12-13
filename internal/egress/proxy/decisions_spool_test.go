@@ -606,14 +606,147 @@ func TestDecisionSpool_OpenTerminatesALastRecordWithoutANewline(t *testing.T) {
 	if err := reopened.append([]batchRecord{second}); err != nil {
 		t.Fatal(err)
 	}
-	lines, consumed, bad, err := reopened.head(10, maxBatchBody)
-	if err != nil || len(lines) != 2 || consumed != 2 || bad != 0 {
-		t.Fatalf("head: %d lines, consumed %d, bad %d, %v; want both records", len(lines), consumed, bad, err)
+	lines, consumed, badLines, err := reopened.head(10, maxBatchBody)
+	if err != nil || len(lines) != 2 || consumed != 2 || badLines != 0 {
+		t.Fatalf("head: %d lines, consumed %d, bad %d, %v; want both records", len(lines), consumed, badLines, err)
 	}
 	for i, want := range []batchRecord{first, second} {
 		var got DecisionRecord
 		if err := json.Unmarshal(lines[i], &got); err != nil || got.ID != want.q.id {
 			t.Fatalf("line %d is %v (%v), want record %s", i, got.ID, err, want.q.id)
 		}
+	}
+}
+
+// spoolIDs is the record ids of the lines head returns, in order.
+func spoolIDs(t *testing.T, sp *decisionSpool) []uuid.UUID {
+	t.Helper()
+	lines, _, bad, err := sp.head(100, maxBatchBody)
+	if err != nil || bad != 0 {
+		t.Fatalf("head: bad %d, %v", bad, err)
+	}
+	var ids []uuid.UUID
+	for _, l := range lines {
+		var rec DecisionRecord
+		if err := json.Unmarshal(l, &rec); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, rec.ID)
+	}
+	return ids
+}
+
+func sameIDs(got []uuid.UUID, want ...batchRecord) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i, w := range want {
+		if got[i] != w.q.id {
+			return false
+		}
+	}
+	return true
+}
+
+// An acknowledgement moves a cursor and leaves the file as it is, so draining a backlog does not copy what is
+// left for every batch; the cursor is what a restart reads, and a cursor that is gone or off a line start
+// replays from the first record.
+func TestDecisionSpool_AckMovesACursorWithoutRewritingTheFile(t *testing.T) {
+	dir, runID := t.TempDir(), uuid.New()
+	sp, _, err := openDecisionSpool(dir, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs := []batchRecord{mustRecord(t, 0), mustRecord(t, 1), mustRecord(t, 2)}
+	if err := sp.append(recs); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(sp.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lost, err := sp.ack(1); err != nil || lost != 0 {
+		t.Fatalf("ack: lost %d, %v", lost, err)
+	}
+	if after, _ := os.ReadFile(sp.path); !bytes.Equal(before, after) {
+		t.Fatal("the acknowledgement rewrote the spool file")
+	}
+	if sp.pending() != 2 || !sameIDs(spoolIDs(t, sp), recs[1:]...) {
+		t.Fatalf("after the ack: %d held, ids %v; want the last two records", sp.pending(), spoolIDs(t, sp))
+	}
+	reopen := func() *decisionSpool {
+		t.Helper()
+		sp, bad, err := openDecisionSpool(dir, runID)
+		if err != nil || bad != 0 {
+			t.Fatalf("reopen: bad %d, %v", bad, err)
+		}
+		return sp
+	}
+	if re := reopen(); re.pending() != 2 || !sameIDs(spoolIDs(t, re), recs[1:]...) {
+		t.Fatalf("after a restart: %d held, ids %v; want the last two records", re.pending(), spoolIDs(t, re))
+	}
+	// An interrupted cut leaves no cursor beside the old file; a cursor off a line start is no cursor: either
+	// way every record is replayed.
+	if err := os.Remove(sp.ackPath()); err != nil {
+		t.Fatal(err)
+	}
+	if re := reopen(); re.pending() != 3 || !sameIDs(spoolIDs(t, re), recs...) {
+		t.Fatalf("with no cursor: %d held, want all three", re.pending())
+	}
+	if err := os.WriteFile(sp.ackPath(), []byte("5"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if re := reopen(); re.pending() != 3 || !sameIDs(spoolIDs(t, re), recs...) {
+		t.Fatalf("with a cursor inside a line: %d held, want all three", re.pending())
+	}
+	if _, err := sp.ack(3); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(sp.path); err != nil || st.Size() != 0 {
+		t.Fatalf("after every record is acknowledged the file is %v bytes, %v; want empty", st, err)
+	}
+	if _, err := os.Stat(sp.ackPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cursor after the file was emptied: %v", err)
+	}
+}
+
+// Once the acknowledged prefix is a megabyte and half the file it is cut away, the cursor with it, and what
+// was not acknowledged is the whole of the new file.
+func TestDecisionSpool_AckCutsAFilePastItsAcknowledgedPrefix(t *testing.T) {
+	dir, runID := t.TempDir(), uuid.New()
+	sp, _, err := openDecisionSpool(dir, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recs []batchRecord
+	for i := range 14 {
+		r, err := encodeBatchRecord(queuedDecision{log: decisionLog(egress.Request{RunID: runID, Host: "h.test", Method: "GET", Path: "/" + strings.Repeat("x", 100<<10)}, egress.Allow, "policy:allowed"), id: uuid.New(), at: time.Now()})
+		if err != nil {
+			t.Fatal(err, i)
+		}
+		recs = append(recs, r)
+	}
+	if err := sp.append(recs); err != nil {
+		t.Fatal(err)
+	}
+	full, _ := os.Stat(sp.path)
+	if _, err := sp.ack(8); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := os.Stat(sp.path); st.Size() != full.Size() {
+		t.Fatal("a prefix under a megabyte was cut away")
+	}
+	if _, err := sp.ack(3); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := os.Stat(sp.path); st.Size() >= full.Size() {
+		t.Fatalf("file is %d bytes after the cut, was %d", st.Size(), full.Size())
+	}
+	if _, err := os.Stat(sp.ackPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cursor after the cut: %v", err)
+	}
+	re, bad, err := openDecisionSpool(dir, runID)
+	if err != nil || bad != 0 || re.pending() != 3 || !sameIDs(spoolIDs(t, re), recs[11:]...) {
+		t.Fatalf("reopen after the cut: bad %d, %d held, %v; want the last three records", bad, re.pending(), err)
 	}
 }

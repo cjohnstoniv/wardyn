@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -47,11 +48,69 @@ var decisionDrainEvery = 5 * time.Second // how often the drain looks for record
 
 var decisionSpoolDir = func() string { return filepath.Join(os.TempDir(), "wardyn-decision-spool") }
 
+// decisionAckCompactMin is the acknowledged prefix below which the spool file is left as it is: past it, and
+// once the prefix is half the file, the file is rewritten without it.
+const decisionAckCompactMin = 1 << 20
+
+// decisionSpool is the file and the cursor in front of its acknowledged prefix: records and bytes count what
+// the cursor leaves. An acknowledgement moves the cursor, which is kept in the file at ackPath; the prefix is
+// cut away only by a rewrite, so replaying a backlog does not copy it again for every batch.
 type decisionSpool struct {
 	mu      sync.Mutex
 	path    string
 	records int
 	bytes   int64
+	acked   int64 // the offset of the first unacknowledged line
+}
+
+// ackPath is where the cursor is kept: the offset of the first unacknowledged line, in decimal. A cursor that
+// is missing, unreadable or not at a line start is taken as 0, which replays records the control plane
+// already holds, and it stores a record once by its id.
+func (sp *decisionSpool) ackPath() string { return sp.path + ".ack" }
+
+// readAck reads the cursor for a file of size bytes.
+func (sp *decisionSpool) readAck(size int64) int64 {
+	b, err := os.ReadFile(sp.ackPath())
+	if err != nil {
+		return 0
+	}
+	off, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil || off <= 0 || off > size {
+		return 0
+	}
+	f, err := os.Open(sp.path)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	var prev [1]byte
+	if _, err := f.ReadAt(prev[:], off-1); err != nil || prev[0] != '\n' {
+		return 0
+	}
+	return off
+}
+
+// writeAck moves the cursor to off. The write is not synced to the directory: a cursor that comes back older
+// after a crash replays records the control plane already holds.
+func (sp *decisionSpool) writeAck(off int64) error {
+	tmp, err := os.CreateTemp(filepath.Dir(sp.path), sp.tmpPrefix()+"-*.tmp")
+	if err != nil {
+		return err
+	}
+	_, err = tmp.WriteString(strconv.FormatInt(off, 10))
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), sp.ackPath())
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+	}
+	return err
 }
 
 // tmpPrefix names this spool's temporary files, so opening one run's spool never removes another's.
@@ -88,7 +147,7 @@ func openDecisionSpool(dir string, runID uuid.UUID) (*decisionSpool, uint64, err
 			_ = os.Remove(name)
 		}
 	}
-	lines, bad, err := sp.load()
+	lines, bad, off, err := sp.load()
 	if err != nil {
 		return nil, 0, err
 	}
@@ -97,8 +156,9 @@ func openDecisionSpool(dir string, runID uuid.UUID) (*decisionSpool, uint64, err
 		if err := sp.rewrite(lines); err != nil {
 			return nil, 0, err
 		}
+		off = 0
 	}
-	sp.records = len(lines)
+	sp.acked, sp.records = off, len(lines)
 	for _, l := range lines {
 		sp.bytes += int64(len(l)) + 1
 	}
@@ -196,8 +256,11 @@ func (sp *decisionSpool) read(n, maxBytes int) (lines [][]byte, consumed, bad in
 		return nil, 0, 0, err
 	}
 	defer f.Close()
+	if _, err := f.Seek(sp.acked, io.SeekStart); err != nil {
+		return nil, 0, 0, err
+	}
 	size := batchWrapper
-	err = eachLine(f, func(line []byte, tooLong bool) bool {
+	err = eachLine(f, func(line []byte, tooLong bool, _ int64) bool {
 		if len(lines) >= n {
 			return false
 		}
@@ -220,16 +283,26 @@ func (sp *decisionSpool) read(n, maxBytes int) (lines [][]byte, consumed, bad in
 	return lines, consumed, bad, nil
 }
 
-// load reads the whole file for open: the decodable lines up to the spool's caps, and how many lines were left
-// out, which is every line that does not decode, is longer than a batch may be, or comes after the caps are met.
-func (sp *decisionSpool) load() (lines [][]byte, dropped int, err error) {
+// load reads the file for open, from its cursor (off): the decodable lines up to the spool's caps, and how many
+// lines were left out, which is every line that does not decode, is longer than a batch may be, or comes after
+// the caps are met.
+func (sp *decisionSpool) load() (lines [][]byte, dropped int, off int64, err error) {
 	f, err := os.Open(sp.path)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	if off = sp.readAck(st.Size()); off > 0 {
+		if _, err = f.Seek(off, io.SeekStart); err != nil {
+			return nil, 0, 0, err
+		}
+	}
 	var size int64
-	err = eachLine(f, func(line []byte, tooLong bool) bool {
+	err = eachLine(f, func(line []byte, tooLong bool, _ int64) bool {
 		var rec DecisionRecord
 		if line = bytes.TrimSpace(line); tooLong || len(line) == 0 || json.Unmarshal(line, &rec) != nil ||
 			len(lines) >= decisionSpoolMaxRecords || size+int64(len(line))+1 > decisionSpoolMaxBytes {
@@ -240,17 +313,20 @@ func (sp *decisionSpool) load() (lines [][]byte, dropped int, err error) {
 		lines = append(lines, append([]byte(nil), line...))
 		return true
 	})
-	return lines, dropped, err
+	return lines, dropped, off, err
 }
 
-// eachLine calls fn with each line of r, without its newline. A line longer than maxBatchBody is not held: fn gets
-// it empty with tooLong true, so a reader moves past it. fn returns false to stop.
-func eachLine(r io.Reader, fn func(line []byte, tooLong bool) bool) error {
+// eachLine calls fn with each line of r, without its newline, and the offset in r just past it. A line longer
+// than maxBatchBody is not held: fn gets it empty with tooLong true, so a reader moves past it. fn returns
+// false to stop.
+func eachLine(r io.Reader, fn func(line []byte, tooLong bool, end int64) bool) error {
 	br := bufio.NewReaderSize(r, 64<<10)
 	var line []byte
+	var pos int64
 	tooLong := false
 	for {
 		chunk, err := br.ReadSlice('\n')
+		pos += int64(len(chunk))
 		if !tooLong {
 			line = append(line, chunk...)
 			if len(line) > maxBatchBody {
@@ -264,7 +340,7 @@ func eachLine(r io.Reader, fn func(line []byte, tooLong bool) bool) error {
 			return err
 		}
 		if len(line) > 0 || tooLong {
-			if !fn(bytes.TrimRight(line, "\r\n"), tooLong) {
+			if !fn(bytes.TrimRight(line, "\r\n"), tooLong, pos) {
 				return nil
 			}
 		}
@@ -275,8 +351,9 @@ func eachLine(r io.Reader, fn func(line []byte, tooLong bool) bool) error {
 	}
 }
 
-// ack removes the first consumed lines of the file, by writing the rest to a temporary file in the same
-// directory and renaming it over the spool. A later line too long to keep is left out, and counted in lost.
+// ack acknowledges the first consumed lines from the cursor by moving it past them, and cuts the file's
+// acknowledged prefix away once all of it is acknowledged, or it is a megabyte and half the file. A later line
+// too long to keep is left out by that cut, and counted in lost.
 func (sp *decisionSpool) ack(consumed int) (lost int, err error) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -284,18 +361,56 @@ func (sp *decisionSpool) ack(consumed int) (lost int, err error) {
 	if err != nil {
 		return 0, err
 	}
+	size, lines, off := int64(0), 0, sp.acked
+	st, err := f.Stat()
+	if err == nil {
+		size = st.Size()
+		_, err = f.Seek(sp.acked, io.SeekStart)
+	}
+	if err == nil {
+		err = eachLine(f, func(_ []byte, _ bool, end int64) bool {
+			if lines >= consumed {
+				return false
+			}
+			lines, off = lines+1, sp.acked+end
+			return true
+		})
+	}
+	_ = f.Close()
+	if err != nil {
+		return 0, err
+	}
+	if off >= size {
+		return 0, sp.rewrite(nil)
+	}
+	if off >= decisionAckCompactMin && 2*off >= size {
+		return sp.compact(off)
+	}
+	if err := sp.writeAck(off); err != nil {
+		return 0, err
+	}
+	sp.records, sp.bytes, sp.acked = max(sp.records-lines, 0), max(sp.bytes-(off-sp.acked), 0), off
+	return 0, nil
+}
+
+// compact rewrites the file from the lines after off. The caller holds sp.mu.
+func (sp *decisionSpool) compact(off int64) (lost int, err error) {
+	f, err := os.Open(sp.path)
+	if err != nil {
+		return 0, err
+	}
 	var rest [][]byte
-	i := 0
-	err = eachLine(f, func(line []byte, tooLong bool) bool {
-		if i++; i > consumed {
+	_, err = f.Seek(off, io.SeekStart)
+	if err == nil {
+		err = eachLine(f, func(line []byte, tooLong bool, _ int64) bool {
 			if tooLong {
 				lost++
 			} else {
 				rest = append(rest, append([]byte(nil), line...))
 			}
-		}
-		return true
-	})
+			return true
+		})
+	}
 	_ = f.Close()
 	if err != nil {
 		return 0, err
@@ -341,6 +456,16 @@ func (sp *decisionSpool) rewrite(lines [][]byte) error {
 		err = cerr
 	}
 	if err == nil {
+		// The cursor goes, durably, before the new file takes the old one's place: a cursor that outlived the
+		// swap would skip the first records of the new file. Gone before it, a crash replays the old file whole.
+		switch rerr := os.Remove(sp.ackPath()); {
+		case rerr == nil:
+			syncDir(filepath.Dir(sp.path))
+		case !errors.Is(rerr, os.ErrNotExist):
+			err = rerr
+		}
+	}
+	if err == nil {
 		err = os.Rename(tmp.Name(), sp.path)
 	}
 	if err == nil {
@@ -350,7 +475,7 @@ func (sp *decisionSpool) rewrite(lines [][]byte) error {
 		_ = os.Remove(tmp.Name())
 		return err
 	}
-	sp.records, sp.bytes = len(lines), size
+	sp.records, sp.bytes, sp.acked = len(lines), size, 0
 	return nil
 }
 
