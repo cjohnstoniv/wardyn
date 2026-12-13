@@ -364,7 +364,7 @@ func TestEgressEditBudget_CoversEveryWindowAfterTheClaim(t *testing.T) {
 		"run_revive_after_claim.go:reviveStartAgent":      {"killCascadeTimeout"},
 		"run_proxy_readback.go:watchProxyStart":           {"killCascadeTimeout"},
 		"run_proxy_readback.go:handleInternalProxyLoaded": {"context.WithoutCancel"},
-		"run_proxy_readback.go:abortUnconfirmedSandbox":   {"killCascadeTimeout"},
+		"run_proxy_readback.go:abortSandbox":              {"killCascadeTimeout"},
 	}
 	keys := slices.Sorted(maps.Keys(got))
 	for k := range want {

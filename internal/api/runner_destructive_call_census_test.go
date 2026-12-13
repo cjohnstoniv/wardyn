@@ -130,7 +130,7 @@ var destructiveCallCensus = map[destructiveSite]destructiveRow{
 	// that instead.
 	{"internal/api/run_kept_stop_forced.go", "Server.retryForcedStop", "stopSandboxOrAudit"}:        {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
 	{"internal/api/run_local_folder.go", "Server.failLocalFolderRun", "stopSandboxOrAudit"}:         {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
-	{"internal/api/run_proxy_readback.go", "Server.abortUnconfirmedSandbox", "stopSandboxOrAudit"}:  {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
+	{"internal/api/run_proxy_readback.go", "Server.abortSandbox", "stopSandboxOrAudit"}:             {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
 	{"internal/api/run_proxy_readback.go", "Server.stopTerminalSandbox", "stopSandboxOrAudit"}:      {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
 	{"internal/api/run_proxy_readback.go", "Server.stopUnconfirmedProxyAt", "stopSandboxOrAudit"}:   {3, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
 	{"internal/api/run_gated_release.go", "Server.failGatedRelease", "stopSandboxOrAudit"}:          {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},

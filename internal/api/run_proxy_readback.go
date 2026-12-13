@@ -981,8 +981,16 @@ func (s *Server) recordConfirmedSandbox(ctx context.Context, run types.AgentRun,
 
 // abortUnconfirmedSandbox stops a created sandbox whose start did not confirm (why), records that stop
 // on a failed start (and in its run.policy.unconfirmed row), and fails the run. An unconfirmed stop
-// is left to the sweep's retry.
+// is left to the sweep's retry. It states the run's agent never started, which every caller but the gate
+// check knows: a held pod, or no sandbox yet running, has started nothing.
 func (s *Server) abortUnconfirmedSandbox(ctx context.Context, runID uuid.UUID, ref string, start proxyStartRec, why string, failed *store.ProxyStartChange) {
+	s.abortSandbox(ctx, runID, ref, start, why, failed, true)
+}
+
+// abortSandbox is abortUnconfirmedSandbox with its claim about the agent: neverStarted is true only where the
+// runner's own evidence is that nothing ran (a pod it holds), and false where it cannot be known (a pod Wardyn asked
+// it to hold, that it did not).
+func (s *Server) abortSandbox(ctx context.Context, runID uuid.UUID, ref string, start proxyStartRec, why string, failed *store.ProxyStartChange, neverStarted bool) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killCascadeTimeout)
 	defer cancel()
 	s.recordAudit(ctx, s.auditEvent(&runID, types.ActorSystem, "wardynd", "run.create",
@@ -991,7 +999,7 @@ func (s *Server) abortUnconfirmedSandbox(ctx context.Context, runID uuid.UUID, r
 	if !stopped {
 		stopErr = errProxyStopUnconfirmed.Error()
 	}
-	s.failAndRevoke(ctx, runID, types.RunStarting, gateAbortHint(why, stopped))
+	s.failRun(ctx, runID, types.RunStarting, gateAbortHint(why, stopped), neverStarted)
 	if failed != nil {
 		c := proxyContainment{Contained: stopped}
 		if !stopped {
