@@ -6,12 +6,18 @@ package api
 // The run masking manifest's side of the API (ha-l2.0): committing it at
 // dispatch, and the five doors that refuse while a run is not covered by it.
 //
-// A door that relays or persists a run's output masks it against the registry,
-// and a registry that does not hold the run's values passes bytes through. After
-// a restart, or on a second replica, that is exactly what an empty registry is.
+// A registry that does not hold the run's values passes bytes through. After a
+// restart, or on a second replica, that is exactly what an empty registry is.
 // maskmanifest.Covered says whether this process can prove the run's corpus
 // whole; each door asks it, in Postgres, at admission, and refuses when it is
 // false. An in-flight consumer asks again at each beat and ends on a fence.
+//
+// What the registry masks differs by door. A door that persists output (the
+// stored attach recording, an upload) masks it before it is kept. A live attach
+// sends the terminal's bytes to the connected browser as the terminal produced
+// them; only the copy teed into the stored recording is masked. For an attach
+// the admission check and the fence therefore decide whether a session may be
+// open and recorded, not what the connected viewer sees.
 
 import (
 	"context"
