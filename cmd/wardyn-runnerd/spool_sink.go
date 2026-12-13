@@ -43,6 +43,12 @@ import (
 
 const sinkHelloTimeout = 10 * time.Second
 
+// sinkMaxPending is how many connections may be between accept and a finished hello (TLS handshake and first frame)
+// at once, across the whole runner: a connection beyond it is closed unread. Each holds a goroutine and TLS state, and
+// its socket I/O waits at most sinkHelloTimeout, so the bound is what unauthenticated peers can cost, whatever the run
+// count. A variable so a test can shorten it.
+var sinkMaxPending = 64
+
 // sinkDrainTimeout bounds Drain in all: the sink's lock, a reconnecting proxy, an accept still being written and every
 // write. A variable so a test can shorten it.
 var sinkDrainTimeout = 5 * time.Second
@@ -107,6 +113,9 @@ type spoolSink struct {
 	org orgSpoolVersion
 
 	handlers sync.WaitGroup // the session goroutines Serve started
+	// pending holds one slot per connection still in its hello; Serve takes it, handle gives it back as the hello
+	// ends, however it ends.
+	pending chan struct{}
 }
 
 type sinkRun struct {
@@ -272,7 +281,7 @@ func newSpoolSink(opts spoolSinkOptions) *spoolSink {
 			pin = hex.EncodeToString(sum[:])
 		}
 	}
-	s := &spoolSink{opts: opts, pin: pin, runs: map[uuid.UUID]*sinkRun{}, tls: hoptls.RequireHybrid(&tls.Config{
+	s := &spoolSink{opts: opts, pin: pin, runs: map[uuid.UUID]*sinkRun{}, pending: make(chan struct{}, sinkMaxPending), tls: hoptls.RequireHybrid(&tls.Config{
 		MinVersion: tls.VersionTLS13, NextProtos: []string{proxy.SinkALPN}, Certificates: []tls.Certificate{opts.Cert},
 	})}
 	s.org.onChange = func(int, int) { s.renegotiate() }
@@ -389,10 +398,16 @@ func (s *spoolSink) Serve(ln net.Listener) error {
 			}
 			return err
 		}
+		select {
+		case s.pending <- struct{}{}:
+		default:
+			c.Close()
+			continue
+		}
 		s.handlers.Add(1)
 		go func() {
 			defer s.handlers.Done()
-			s.handle(tls.Server(&hoptls.EndConn{Conn: c}, s.tls))
+			s.handle(tls.Server(&hoptls.EndConn{Conn: c}, s.tls), func() { <-s.pending })
 		}()
 	}
 }
@@ -429,9 +444,11 @@ func (s *spoolSink) hello(c *tls.Conn) (*sinkRun, [32]byte, string, error) {
 	return r, want, f.Instance, nil
 }
 
-func (s *spoolSink) handle(c *tls.Conn) {
+// handle runs one session. releaseSlot gives back the connection's pending slot once its hello has ended.
+func (s *spoolSink) handle(c *tls.Conn, releaseSlot func()) {
 	defer c.Close()
 	r, keyHash, instance, err := s.hello(c)
+	releaseSlot()
 	if err != nil {
 		// A refused hello is silent, but a classical-only peer is named, as at the other hybrid listeners.
 		if errors.Is(err, hoptls.ErrClassicalPeer) {
