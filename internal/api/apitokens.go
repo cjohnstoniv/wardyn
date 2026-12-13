@@ -800,11 +800,11 @@ func (s *Server) revokeDemotedRoleSnapshots(r *http.Request, value string, befor
 	}
 	// One decision time for the whole selection: a token that has lapsed by it is no credential, so it neither
 	// selects its principal nor is named for revocation.
-	now := time.Now().UTC()
+	at := time.Now().UTC()
 	var principals []string
 	sweeps := map[string]*roleSnapshotSweep{}
 	for _, t := range toks {
-		if t.RevokedAt != nil || (t.ExpiresAt != nil && !t.ExpiresAt.After(now)) {
+		if t.RevokedAt != nil || (t.ExpiresAt != nil && !t.ExpiresAt.After(at)) {
 			continue
 		}
 		losesTier := demoted && s.tokenLosesTier(t, before, after, userTypes)
