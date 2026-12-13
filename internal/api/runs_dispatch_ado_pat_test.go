@@ -874,7 +874,10 @@ func TestMintedPAT_UnrecordedTokenIsRevokedOnALiveContext(t *testing.T) {
 // as Basic and Azure DevOps accepts it, and the run's end revokes it there.
 func TestMintedPAT_ThroughTheVsspsClientAgainstAdofake(t *testing.T) {
 	fx := newADOPATLane(t)
-	fx.setClock(time.Now()) // adofake expires tokens on the wall clock
+	fx.setClock(time.Now())               // adofake expires tokens on the wall clock
+	end := time.Now().Add(24 * time.Hour) // the run must end after that clock: a run past its end gets no token
+	fx.run.EndsAt = &end
+	fx.st.edit(fx.run.ID, func(r *types.AgentRun) { r.EndsAt = &end })
 	row := &fx.st.site.WorkspaceProviders.Git[0]
 	row.Entra.CapabilityCeiling = append(row.Entra.CapabilityCeiling, adoscope.CapProjectRead)
 	row.Entra.DefaultProfile = append(row.Entra.DefaultProfile, adoscope.CapProjectRead)
@@ -1046,5 +1049,20 @@ func TestMintedPAT_RestartTokenDropsAndEndsAStaleStandingCapability(t *testing.T
 	}
 	if got, _ := fx.fa.Get(context.Background(), id); got.State != types.ApprovalCancelled || got.Reason != "policy_changed" {
 		t.Fatalf("the stale approval is %s/%s, want CANCELLED/policy_changed", got.State, got.Reason)
+	}
+}
+
+// Past the run's end a cached token is served only while it is itself unexpired.
+func TestMintedPAT_PastTheRunsEndAnExpiredCachedTokenIsNotServed(t *testing.T) {
+	fx := newADOPATFixture(t)
+	first := fx.ok(t, "dev.azure.com", nil)
+	fx.setClock(fx.validTo(t, first.JTI).Add(time.Minute))
+	end := fx.clock().Add(-time.Minute)
+	fx.st.edit(fx.run.ID, func(r *types.AgentRun) { r.EndsAt = &end })
+	if w, got := fx.resolve(t, "dev.azure.com", nil); w.Code == http.StatusOK {
+		t.Fatalf("resolve answered 200 with token %s past its validTo and the run's end", got.JTI)
+	}
+	if n := fx.pats.createCount(); n != 1 {
+		t.Fatalf("creates = %d, want only the dispatch's", n)
 	}
 }

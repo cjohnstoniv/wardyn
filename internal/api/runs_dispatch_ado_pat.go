@@ -427,6 +427,9 @@ func (s *Server) runPATFor(ctx context.Context, runID uuid.UUID, sn adoEntraScop
 	case e.cur.ValidTo.Sub(now) < adoRunPATRenewWindow && withinEnd && validTo.After(e.cur.ValidTo):
 		reason = adoPATMintRenewal
 	default:
+		if !withinEnd && !e.cur.ValidTo.After(now) {
+			return adoPAT{}, errADOPATRunEnded // past the run's end, a token past its own validTo is not served
+		}
 		return e.cur, nil
 	}
 	if !withinEnd {
