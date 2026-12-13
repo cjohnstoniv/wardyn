@@ -111,8 +111,8 @@ func TestAuditK8sNetpolIfUnenforced(t *testing.T) {
 
 // TestAuditK8sNetpolChange: a re-check that changes the verdict writes one
 // "k8s.netpol.update" row, in either direction, naming both verdicts and the
-// check time; an unchanged verdict, an unreadable one and the first one read
-// write nothing.
+// check time; an unchanged verdict, an unreadable one and a first one read that
+// is not "unenforced" or "acknowledged" write nothing.
 func TestAuditK8sNetpolChange(t *testing.T) {
 	at := time.Now().UTC().Truncate(time.Second)
 	rn := &k8sRecheckRunner{check: runner.NetPolCheck{Verdict: runner.NetPolEnforced, At: at}}
@@ -179,6 +179,43 @@ func TestAuditK8sNetpolChange(t *testing.T) {
 	rn.check.Verdict = runner.NetPolNotProven
 	if got := srv.auditK8sNetpolChange(ctx, ""); got != "not_proven" || len(updates()) != 2 {
 		t.Errorf("first read: %q with %d rows, want not_proven as the baseline and no new row", got, len(updates()))
+	}
+}
+
+// TestAuditK8sNetpolChange_FirstReadableVerdictAfterAnUnreadableBoot: a boot that could not read the verdict
+// leaves no baseline, so the first readable "unenforced" sample writes the boot-time "k8s.netpol.fail" row
+// once (a second identical sample is silent), and recovery to "enforced" writes one "k8s.netpol.update".
+func TestAuditK8sNetpolChange_FirstReadableVerdictAfterAnUnreadableBoot(t *testing.T) {
+	rn := &k8sRecheckRunner{k8sRunner: k8sRunner{capsErr: errors.New("k8s api unreachable")}}
+	audit := &recRecorder{}
+	srv := New(Config{BaseCtx: testBaseCtx(t), Runner: rn, Audit: audit})
+	ctx := context.Background()
+	count := func(action string) int {
+		n := 0
+		for _, ev := range audit.snapshot() {
+			if ev.Action == action {
+				n++
+			}
+		}
+		return n
+	}
+
+	last := srv.auditK8sNetpolIfUnenforced(ctx)
+	if last != "" || count("k8s.netpol.fail") != 0 {
+		t.Fatalf("unreadable boot: baseline %q with %d fail rows, want none of either", last, count("k8s.netpol.fail"))
+	}
+	rn.capsErr = nil
+	last = srv.auditK8sNetpolChange(ctx, last)
+	last = srv.auditK8sNetpolChange(ctx, last)
+	if last != "unenforced" || count("k8s.netpol.fail") != 1 || count("k8s.netpol.update") != 0 {
+		t.Fatalf("two unenforced samples: baseline %q, %d fail and %d update rows; want unenforced, 1 and 0",
+			last, count("k8s.netpol.fail"), count("k8s.netpol.update"))
+	}
+	rn.check = runner.NetPolCheck{Verdict: runner.NetPolEnforced, At: time.Now().UTC()}
+	last = srv.auditK8sNetpolChange(ctx, last)
+	if last != "enforced" || count("k8s.netpol.fail") != 1 || count("k8s.netpol.update") != 1 {
+		t.Fatalf("recovery: baseline %q, %d fail and %d update rows; want enforced, 1 and 1",
+			last, count("k8s.netpol.fail"), count("k8s.netpol.update"))
 	}
 }
 

@@ -13,11 +13,13 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/broker"
+	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -538,5 +540,60 @@ func TestModelProviderPurgeForgetsMaskedSignIns(t *testing.T) {
 	}
 	if !masksValue(reg, "sk-ant-alice-kept-0001") {
 		t.Error("a purge let go of another provider's credential")
+	}
+}
+
+// A person's disconnect deletes their sign-in under the site-config lock and then asks the authority to revoke
+// the refresh token with no lock held: another site-config write completes while the authority holds the
+// request, and the disconnect answers 204 once it lets go.
+func TestDeleteProviderCredential_RevocationRunsWithoutTheSiteConfigLock(t *testing.T) {
+	f := newOIDCFlow(t, types.OIDCBindingNone)
+	f.capture(t, oidcPersonSub)
+	blob, found := f.stored(t, oidcPersonSub)
+	if !found || blob.RefreshToken == "" {
+		t.Fatal("setup: no stored sign-in")
+	}
+
+	pause, reached, release := oidcPauseFirst("/revoke")
+	var revoked atomic.Value
+	gate := func(r *http.Request) {
+		if r.URL.Path == "/revoke" {
+			_ = r.ParseForm()
+			revoked.Store(r.PostForm.Get("token"))
+		}
+		pause(r)
+	}
+	f.gate.Store(&gate)
+
+	r := httptest.NewRequest(http.MethodDelete, "/model-providers/"+f.row.ID+"/credential", nil)
+	r = r.WithContext(withOIDCHuman(r.Context(), oidcPersonSub))
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		f.mux.ServeHTTP(w, r)
+		done <- w
+	}()
+	oidcWait(t, reached, "the disconnect to reach the authority's revocation endpoint")
+
+	_, unlock, free := f.srv.tryLock(context.Background(), db.SiteConfigLockClass)
+	if !free {
+		t.Fatal("the site-config lock is held while the authority holds the revocation request")
+	}
+	unlock()
+	if _, found := f.stored(t, oidcPersonSub); found {
+		t.Error("the sign-in is still stored while the revocation is in flight")
+	}
+
+	close(release)
+	select {
+	case w := <-done:
+		if w.Code != http.StatusNoContent {
+			t.Fatalf("DELETE = %d %s, want 204", w.Code, w.Body.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the disconnect never answered")
+	}
+	if got, _ := revoked.Load().(string); got != blob.RefreshToken {
+		t.Errorf("the authority was asked to revoke %q, want the stored refresh token", got)
 	}
 }

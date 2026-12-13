@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -309,25 +310,44 @@ func (s *Server) handleDeleteProviderCredential(w http.ResponseWriter, r *http.R
 	if owner == "" {
 		return
 	}
+	p, signIn, ok := s.deleteProviderCredentialLocked(w, r, owner)
+	if !ok {
+		return
+	}
+	// The authority is asked after the site-config lock is released: its answer never holds up another write.
+	if signIn != nil {
+		s.revokeEndpointOIDC(r.Context(), p, *signIn)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// deleteProviderCredentialLocked deletes the caller's credential under the site-config lock, and returns the
+// sign-in it removed (nil when there was none) for the revocation that follows.
+func (s *Server) deleteProviderCredentialLocked(w http.ResponseWriter, r *http.Request, owner string) (types.ModelProvider, *adoEntraBlob, bool) {
 	r, unlock, locked := s.lockDoor(w, r, db.SiteConfigLockClass)
 	if !locked {
-		return
+		return types.ModelProvider{}, nil, false
 	}
 	defer unlock()
 	p, ok := s.providerForCredential(w, r, owner, false)
 	if !ok {
-		return
+		return p, nil, false
 	}
+	var signIn *adoEntraBlob
 	if p.OIDC != nil {
-		s.revokeEndpointOIDC(r.Context(), owner, p)
+		rctx, cancel := context.WithTimeout(secretstore.WithPurpose(r.Context(), secretstore.PurposeProviderSignIn), 5*time.Second)
+		if blob, found, err := s.endpointOIDCBlob(rctx, owner, p); err == nil && found {
+			signIn = &blob
+		}
+		cancel()
 	}
 	if err := s.cfg.Secrets.For(owner).Delete(r.Context(), providerCredentialName(p)); err != nil {
 		writeServerError(w, r, "delete model provider credential", err)
-		return
+		return p, nil, false
 	}
 	s.recordAudit(r.Context(), s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
 		"model_provider.credential.delete", p.ID, "success", mustJSON(map[string]any{"provider": p.ID, "owner": owner})))
-	w.WriteHeader(http.StatusNoContent)
+	return p, signIn, true
 }
 
 // invalidatedProviderUIDs is rule 8's set: every stored provider whose
