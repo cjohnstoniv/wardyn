@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/sweephealth"
 )
 
@@ -224,7 +225,7 @@ func (s *Server) writeSubstrateGauges(ctx context.Context, w io.Writer) {
 
 // HealthSweeps returns the background sweeps this package owns whose start
 // condition holds on this install: the run watcher and the move sweep need a runner, and the
-// orphaned build sweep needs an image builder that can sweep. cmd/wardynd
+// orphaned build sweep needs an image builder that can sweep, and the workload recovery sweep needs a runner and a store that keeps workloads. cmd/wardynd
 // registers them with its own, on every replica, whether or not it holds the
 // sweeper lock.
 func (s *Server) HealthSweeps() []sweephealth.Sweep {
@@ -238,6 +239,9 @@ func (s *Server) HealthSweeps() []sweephealth.Sweep {
 	}
 	if _, ok := s.cfg.Store.(runUsageStore); ok {
 		out = append(out, sweephealth.Sweep{Name: sweephealth.RunUsage, Interval: runUsageInterval})
+	}
+	if _, ok := s.cfg.Store.(store.WorkloadStore); ok && s.cfg.Runner != nil {
+		out = append(out, sweephealth.Sweep{Name: sweephealth.WorkloadRecovery, Interval: workloadStatusEvery})
 	}
 	return out
 }

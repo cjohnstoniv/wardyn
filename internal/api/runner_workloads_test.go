@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +19,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire/runnertest"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/sweephealth"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
@@ -30,6 +33,31 @@ type workloadSweepStore struct {
 	mu     sync.Mutex
 	views  []store.WorkloadView
 	pushed map[uuid.UUID]string
+	// recoveryCalls counts the run end and launch reads; endedCalls those that arrived with a context already over.
+	recoveryCalls, endedCalls int
+	// endsErr fails the run end read.
+	endsErr error
+}
+
+func (f *workloadSweepStore) noteRecoveryRead(ctx context.Context) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.recoveryCalls++
+	if ctx.Err() != nil {
+		f.endedCalls++
+	}
+}
+
+func (f *workloadSweepStore) ListDueWorkloadRunEnds(ctx context.Context, _ time.Duration, after *store.WorkloadRunEndKey, _ int) ([]store.WorkloadRunEnd, *store.WorkloadRunEndKey, error) {
+	f.noteRecoveryRead(ctx)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return nil, after, f.endsErr
+}
+
+func (f *workloadSweepStore) ListLapsedK8sWorkloadLaunches(ctx context.Context, _ int) ([]store.Workload, error) {
+	f.noteRecoveryRead(ctx)
+	return nil, nil
 }
 
 func (f *workloadSweepStore) ListK8sWorkloadStatuses(context.Context) ([]store.WorkloadView, error) {
@@ -206,6 +234,137 @@ func TestWorkloadStatusSweep_PushesWhatMovedToItsOnlineRunner(t *testing.T) {
 	srv.pushRunnerWorkloadStatuses(context.Background(), online)
 	if got := fake.WorkloadStatuses(); len(got) != 3 || got[1].Name != "moved" || got[2].Name != "same" {
 		t.Fatalf("after READY the runner holds %+v, want both of its statuses sent again", got)
+	}
+}
+
+// stalledStatuses is a runner whose workload_status calls do not answer until release closes.
+type stalledStatuses struct {
+	*runnertest.Fake
+	release chan struct{}
+}
+
+func (r *stalledStatuses) WorkloadStatus(context.Context, runnerwire.WorkloadStatusArgs) error {
+	<-r.release
+	return nil
+}
+
+// Status pushes that never answer cost the sweep its own budget and no more: the run end and launch reads still
+// get live contexts in every pass, and each pass resumes after the workload the last one pushed to, so a healthy
+// workload late in the id order is reached within a few passes.
+func TestWorkloadSweeper_StalledStatusesStarveNeitherRecoveryNorLaterWorkloads(t *testing.T) {
+	srv, f := newWorkloadSweepServer(t)
+	stalled, healthy := uuid.New(), uuid.New()
+	srv.cfg.RunnerOnline = func(uuid.UUID) bool { return true }
+	srv.runnerStreams.heldHere = srv.runnerOnline
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	attachRunner(t, srv, stalled, &stalledStatuses{Fake: runnertest.NewFake(), release: release})
+	fake := runnertest.NewFake()
+	attachRunner(t, srv, healthy, fake)
+	for i := range 4 {
+		v := k8sView(fmt.Sprintf("down-%d", i), stalled, types.RunRunning)
+		v.ID = uuid.UUID{byte(i + 1)}
+		f.views = append(f.views, v)
+	}
+	late := k8sView("late", healthy, types.RunRunning)
+	late.ID = uuid.UUID{0xf0}
+	f.views = append(f.views, late)
+
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); srv.workloadStatusSweeper(ctx, 200*time.Millisecond) }()
+	defer func() { stop(); <-done }()
+	for deadline := time.Now().Add(10 * time.Second); len(fake.WorkloadStatuses()) == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the healthy workload behind four stalled ones was never sent its status")
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.recoveryCalls == 0 || f.endedCalls != 0 {
+		t.Errorf("%d run end and launch reads, %d of them with a context already over; want every read live", f.recoveryCalls, f.endedCalls)
+	}
+}
+
+// The workload recovery sweep is registered where a runner and a workload store exist, records each pass as a
+// tick, and reads stale once its passes stop finishing the run end and launch sweeps; a follower's pass is an
+// attempt only.
+func TestWorkloadRecoverySweep_ReportsItsTicksAndReadsStaleWhenPassesStopCompleting(t *testing.T) {
+	srv, f := newWorkloadSweepServer(t)
+	if got := srv.HealthSweeps(); slices.ContainsFunc(got, func(sw sweephealth.Sweep) bool { return sw.Name == sweephealth.WorkloadRecovery }) {
+		t.Fatalf("registered with no runner: %v", got)
+	}
+	srv.cfg.Runner = &fakeRunner{}
+	var registered []sweephealth.Sweep
+	for _, sw := range srv.HealthSweeps() {
+		if sw.Name == sweephealth.WorkloadRecovery {
+			registered = append(registered, sw)
+		}
+	}
+	if len(registered) != 1 || registered[0].Interval != workloadStatusEvery {
+		t.Fatalf("registered %v, want the workload recovery sweep at %v", registered, workloadStatusEvery)
+	}
+
+	var clockMu sync.Mutex
+	clock := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	now := func() time.Time { clockMu.Lock(); defer clockMu.Unlock(); return clock }
+	ticks := sweephealth.NewMemStore()
+	tr := sweephealth.New(ticks, "r1", now)
+	tr.Register(registered...)
+	srv.cfg.SweepHealth = tr
+	read := func() sweephealth.Status {
+		t.Helper()
+		st, err := tr.Status(context.Background())
+		if err != nil || len(st) != 1 {
+			t.Fatalf("status %v, %v", st, err)
+		}
+		return st[0]
+	}
+	runUntil := func(done func(sweephealth.Status) bool) {
+		t.Helper()
+		ctx, stop := context.WithCancel(t.Context())
+		finished := make(chan struct{})
+		go func() { defer close(finished); srv.workloadStatusSweeper(ctx, 10*time.Millisecond) }()
+		defer func() { stop(); <-finished }()
+		for deadline := time.Now().Add(10 * time.Second); !done(read()); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the sweep never reached the expected record: %+v", read())
+			}
+		}
+	}
+
+	runUntil(func(st sweephealth.Status) bool { return !st.SucceededAt.IsZero() })
+	if st := read(); st.Stale || st.AttemptedAt.IsZero() {
+		t.Fatalf("after finished passes: %+v, want an attempt and not stale", st)
+	}
+	succeeded := read().SucceededAt
+
+	f.mu.Lock()
+	f.endsErr = errors.New("the store is down")
+	f.mu.Unlock()
+	clockMu.Lock()
+	clock = clock.Add((sweephealth.StaleAfterIntervals + 1) * workloadStatusEvery)
+	clockMu.Unlock()
+	attemptAfter := now()
+	runUntil(func(st sweephealth.Status) bool { return !st.AttemptedAt.Before(attemptAfter) })
+	if st := read(); !st.Stale || !st.SucceededAt.Equal(succeeded) {
+		t.Fatalf("after passes that fail: %+v, want stale with the success left at %v", st, succeeded)
+	}
+
+	f.mu.Lock()
+	f.endsErr = nil
+	f.mu.Unlock()
+	srv.cfg.SweeperLease = &fakeLease{lead: false, termCtx: context.Background(), current: func(int64) bool { return true }}
+	followers := sweephealth.NewMemStore()
+	var after uuid.UUID
+	if err := sweephealth.New(followers, "follower", nil).Tick(context.Background(), sweephealth.WorkloadRecovery, func(ctx context.Context) error {
+		return srv.workloadSweepPass(ctx, time.Second, &after)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := followers.Ticks(context.Background())
+	if tk := got[sweephealth.WorkloadRecovery]; tk.AttemptedAt.IsZero() || !tk.SucceededAt.IsZero() {
+		t.Errorf("a follower's pass recorded %+v, want an attempt and no success", tk)
 	}
 }
 

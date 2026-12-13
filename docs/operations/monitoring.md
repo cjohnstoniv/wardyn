@@ -321,6 +321,7 @@ Each sweep and its interval:
 | `aws_sso_renewal` | 1m | Always: renews a live run's captured AWS SSO session inside `WARDYN_AWS_SSO_REFRESH_SKEW` of its expiry. Runs on the sweeper leader |
 | `egress_list_refresh` | 1m | Always: retires stale list-source credential versions and refreshes each list source whose interval has passed. A source's fetch failure is its own status, not a failed tick. Runs on the sweeper leader |
 | `run_usage` | 30s | Always: reads each live run's usage when `WARDYN_RUN_USAGE` is on (the default) and takes the observations of ended runs, counting a run with no reading as unmeasured. Runs on the sweeper leader |
+| `workload_recovery` | 30s | A runner exists and the store keeps workloads: ends the runs a workload replacement owes and retries lapsed workload launches; status pushes to runners are best effort and not part of the success. A pass that does not finish both has no success. Run end work runs on the sweeper leader |
 
 - Every replica registers every sweep whose condition holds, whichever replica holds the sweeper lock, so a follower notices a stopped leader.
 - A sweep whose condition does not hold has no series and can never be stale.
