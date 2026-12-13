@@ -19,7 +19,7 @@ func TestAppendersQueuedBehindACommitShareOneManifestWrite(t *testing.T) {
 	<-s.sem
 
 	const n = 8
-	s.commitMu.Lock() // a commit in progress
+	s.commitSem <- struct{}{} // a commit in progress
 	errs := make(chan error, n)
 	for range n {
 		go func() { errs <- s.Append(ctx, decision(id)) }()
@@ -35,7 +35,7 @@ func TestAppendersQueuedBehindACommitShareOneManifestWrite(t *testing.T) {
 			t.Fatalf("%d of %d appenders queued", queued, n)
 		}
 	}
-	s.commitMu.Unlock()
+	<-s.commitSem
 	for range n {
 		if err := <-errs; err != nil {
 			t.Fatal(err)
