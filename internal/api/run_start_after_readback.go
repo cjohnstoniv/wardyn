@@ -143,7 +143,7 @@ func (s *Server) awaitStartReadback(ctx context.Context, run types.AgentRun, ref
 				// then loses and stops the sandbox, as it does for a kill during the create.
 				return true
 			}
-			s.expireProxyStart(ctx, run.ID, start.gen) // a no-op before the deadline
+			s.expireProxyStart(wctx, run.ID, start.gen) // a no-op before the deadline; its store call ends with the hold
 		default: // unconfirmed, superseded or abandoned: never enforced
 			why = "start_" + string(p.State)
 			cancel()

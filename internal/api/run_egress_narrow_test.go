@@ -443,6 +443,29 @@ func TestNarrowEdit_OracleRefusesLaneDrops(t *testing.T) {
 	f.edit(t, `{"remove_hosts":["api.openai.com"],"deny_hosts":["evil.example","*.sub.example"]}`, http.StatusOK, "")
 }
 
+// A host an earlier confirmed edit removed stays off the allowlist of the next edit's generation, and both hosts stay
+// denied: the generation is built from the stored base, which still lists the first host.
+func TestNarrowOracle_ALaterEditKeepsAnEarlierRemovalOffTheAllowlist(t *testing.T) {
+	f := newNarrowFixture(t)
+	f.edit(t, `{"remove_hosts":["api.anthropic.com"]}`, http.StatusOK, "")
+	rd, rerr := f.srv.readNarrowSnapshot(context.Background(), f.nr, f.run)
+	if rerr != nil {
+		t.Fatalf("read: %v", rerr)
+	}
+	policy, rerr := narrowOracle(context.Background(), f.run, rd.stored, rd.cfg, liveEgressEdit{deny: []string{"evil.example"}})
+	if rerr != nil {
+		t.Fatalf("the second edit was refused: %+v", rerr)
+	}
+	if slices.Contains(policy.AllowedDomains, "api.anthropic.com") {
+		t.Errorf("allowed_domains = %v, want the removed host off it", policy.AllowedDomains)
+	}
+	for _, h := range []string{"api.anthropic.com", "evil.example"} {
+		if !slices.Contains(policy.DeniedDomains, h) {
+			t.Errorf("denied_domains = %v, want %s denied", policy.DeniedDomains, h)
+		}
+	}
+}
+
 func TestNarrowEdit_RemoveNotListedIs422(t *testing.T) {
 	f := newNarrowFixture(t)
 	f.edit(t, `{"remove_hosts":["not-listed.example"]}`, http.StatusUnprocessableEntity, reasonEgressEditHostNotListed)

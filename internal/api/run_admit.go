@@ -238,23 +238,30 @@ var startAfterFunc = time.AfterFunc
 // while it runs. start runs on a context of ctx's that is cut at budget, which also lets the fence go, or when h's
 // lock is lost. A value start returns after either, or once a check on the lock's own connection
 // (lockHeld) finds the lock gone, is ended (end) and refused (errStartTooSlow, errStartLockLost): a command the
-// fence did not cover is never handed on. That context is never ended once start has returned in time, so the
-// command outlives the fence.
+// fence did not cover is never handed on. A start cutoff on ctx (runner.WithStartCutoff) is an absolute time: the
+// budget timer is armed for the smaller of the budget and the time left to it, and a value that comes back at or past
+// it is late whether or not its timer has run yet. That context is never ended once start has returned in time, so
+// the command outlives the fence.
 func startAdmitted[T any](s *Server, ctx context.Context, h startHold, budget time.Duration, start func(context.Context) (T, error), end func(T)) (T, error) {
 	var zero T
 	if errors.Is(context.Cause(h.ctx), db.ErrLockLost) {
 		h.release()
 		return zero, errStartLockLost
 	}
+	by, cutoff := runner.StartCutoff(ctx)
+	armed := budget
+	if cutoff {
+		armed = min(budget, time.Until(by))
+	}
 	sctx, cut := context.WithCancelCause(ctx)
-	slow := startAfterFunc(budget, func() { cut(errStartTooSlow); h.release() })
+	slow := startAfterFunc(armed, func() { cut(errStartTooSlow); h.release() })
 	unwatch := context.AfterFunc(h.ctx, func() {
 		if errors.Is(context.Cause(h.ctx), db.ErrLockLost) {
 			cut(errStartLockLost)
 		}
 	})
 	v, err := start(sctx)
-	late := !slow.Stop()
+	late := !slow.Stop() || cutoff && !time.Now().Before(by)
 	unwatch()
 	var refused error
 	switch {
