@@ -9,13 +9,11 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"sync"
 	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
 
-	"github.com/cjohnstoniv/wardyn/internal/identity"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -68,24 +66,11 @@ func TestPG_QueuedStartFailsTheRunWhenItsFinalReadFails(t *testing.T) {
 	}
 }
 
-// revokeRecorder is an identity provider that remembers the runs whose identities were revoked.
-type revokeRecorder struct {
-	identity.Provider
-	mu   sync.Mutex
-	runs []uuid.UUID
-}
-
-func (r *revokeRecorder) RevokeRun(ctx context.Context, id uuid.UUID) error {
-	r.mu.Lock()
-	r.runs = append(r.runs, id)
-	r.mu.Unlock()
-	return r.Provider.RevokeRun(ctx, id)
-}
-
-func (r *revokeRecorder) revoked(id uuid.UUID) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Contains(r.runs, id)
+// revokedRun reports whether rec revoked the identity of run id.
+func revokedRun(rec *revokeRecorder, id uuid.UUID) bool {
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	return slices.Contains(rec.revoked, id)
 }
 
 // A kill that moves the run before the failed final read keeps its terminal state, and the identity the start
@@ -104,7 +89,7 @@ func TestPG_QueuedStartRevokesWhenAKillWinsBeforeItsFailedFinalRead(t *testing.T
 	defer func() { e.srv.cfg.Identity, e.srv.cfg.Store = prevID, prev }()
 
 	e.free(occupant)
-	e.eventually("the start to revoke the killed run's identity", func() bool { return rec.revoked(waiting.ID) })
+	e.eventually("the start to revoke the killed run's identity", func() bool { return revokedRun(rec, waiting.ID) })
 	got := e.run(waiting.ID)
 	if got.State != types.RunKilled || got.FailureHint != "" {
 		t.Errorf("run is %s with hint %q, want the kill's KILLED state left as it was", got.State, got.FailureHint)
