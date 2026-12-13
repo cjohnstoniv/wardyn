@@ -744,7 +744,8 @@ func (p *Proxy) openTunnel(w http.ResponseWriter, r *http.Request, host string, 
 		_ = upstream.Close()
 		return
 	}
-	defer p.trackTunnel(&bothLegs{Conn: clientConn, upstream: upstream})()
+	legs := &bothLegs{Conn: clientConn, upstream: upstream}
+	defer p.trackTunnel(legs)()
 	if _, err := clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
 		_ = upstream.Close()
 		_ = clientConn.Close()
@@ -765,5 +766,8 @@ func (p *Proxy) openTunnel(w http.ResponseWriter, r *http.Request, host string, 
 		client = count(client)
 	}
 	first, err := tunnel(client, watch)
+	if legs.closedByProxy.Load() {
+		first = client // the proxy closed the tunnel: its end is the client side's, never the upstream's
+	}
 	p.tunnelEnded(log, host, watch, first, err)
 }

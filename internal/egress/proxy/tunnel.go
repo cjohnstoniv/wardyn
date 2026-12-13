@@ -127,15 +127,20 @@ func tunnel(a, b net.Conn) (first net.Conn, err error) {
 var tunnelHalfCloseWait = 90 * time.Second
 
 // bothLegs is a tunnel's client connection whose Close also closes the upstream, so a close that reaches only
-// the client side (a pause, a sink drain, Shutdown) ends the tunnel even while its upstream is silent.
+// the client side (a pause, a sink drain, Shutdown) ends the tunnel even while its upstream is silent. Such a
+// close is the proxy's, not the upstream's: closedByProxy is set before either leg closes, and the tunnel's end
+// is then reported on the client side.
 type bothLegs struct {
 	net.Conn
-	upstream net.Conn
+	upstream      net.Conn
+	closedByProxy atomic.Bool
 }
 
 func (b *bothLegs) Close() error {
+	b.closedByProxy.Store(true)
+	err := b.Conn.Close()
 	_ = b.upstream.Close()
-	return b.Conn.Close()
+	return err
 }
 
 func canHalfClose(c net.Conn) bool {

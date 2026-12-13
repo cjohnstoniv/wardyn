@@ -676,10 +676,10 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	// their last records are written while the sink can still carry them (a runner sink waits for them).
 	s.live.closeAll()
 	// The handlers of those tunnels write their last rows as they return: close their legs and wait for them,
-	// within the time before the drain reserve, so none lands after the sink's final summary.
+	// for at most the drain reserve and never past the time before it, so none lands after the sink's final summary.
 	tunnelWait := reserve
 	if dl, ok := httpCtx.Deadline(); ok {
-		tunnelWait = max(time.Until(dl), 0)
+		tunnelWait = min(reserve, max(time.Until(dl), 0))
 	}
 	s.proxy.waitTunnels(tunnelWait)
 	// End any open credential re-auth hold: its poll loop is detached from the
