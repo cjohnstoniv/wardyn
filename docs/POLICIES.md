@@ -812,7 +812,7 @@ With `WARDYN_GOVERNANCE_SECOND_HUMAN` on, every PUT and DELETE is held for a sec
 
 `confinement_floors` is a limit on a governance profile, not a field of a run's policy. It raises a run's minimum confinement class by what the run does:
 
-- `own_image`: the run uses an image its launcher chose: `image`, an attached workspace's base image, a policy-carried workspace's image, an extra container's image, the images an adopted run's `workload.containers` declare, `devcontainer_repo`, or a workspace built from its repository's own devcontainer. It counts a workspace that builds its repository's devcontainer even when no image builder is configured and the run uses the convention image.
+- `own_image`: the run uses an image its launcher chose: `image`, an attached workspace's base image, a policy-carried workspace's image, `devcontainer_repo`, or a workspace built from its repository's own devcontainer. It counts a workspace that builds its repository's devcontainer even when no image builder is configured and the run uses the convention image.
 - `self_defined_component`: the run carries a component its launcher defined.
 - `data_out_open`: the run's `data_out` is `allowed` or unset.
 - `strongest_offered`: `true` makes every run under the profile take the strongest class its placement offers at or above its minimum that its pool allows (CC3 for a virtual machine run, where the pool allows CC3).
