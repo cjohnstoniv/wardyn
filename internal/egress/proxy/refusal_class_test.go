@@ -339,3 +339,45 @@ func TestRefusal_NoRequestContent(t *testing.T) {
 		t.Errorf("a malformed refusal reached the audit data: %v", fields)
 	}
 }
+
+// Every classification the proxy emits round-trips through AuditFields; an undocumented reason, a reason of
+// another source, and a layer on anything but a policy-decided refusal add no audit fields.
+func TestRefusalAuditFieldsClosedVocabulary(t *testing.T) {
+	good := []*egress.Refusal{
+		{By: "outside", Reason: "upstream_proxy_refused"}, {By: "outside", Reason: "connection_refused"},
+		{By: "outside", Reason: "connection_reset"}, {By: "outside", Reason: "tls_alert"}, {By: "outside", Reason: "upstream_not_tls"},
+		{By: "unknown", Reason: "timed_out"}, {By: "unknown", Reason: "tls_failed"}, {By: "unknown", Reason: "dial_failed"},
+		{By: "unknown", Reason: "resolve_failed"}, {By: "unknown", Reason: "connection_closed"},
+		{By: "wardyn", Reason: "private_address"}, {By: "wardyn", Reason: "vmnet"},
+		{By: "wardyn", Reason: "policy_denied", Layer: "unit", LayerName: "Team A"},
+		{By: "wardyn", Reason: "default_deny", Layer: "deployment"},
+		{By: "wardyn", Reason: "approval_denied"},
+	}
+	for _, rs := range egress.WardynRuleSources() {
+		good = append(good, egress.WardynRefusal(rs))
+	}
+	for _, r := range good {
+		fields := map[string]any{}
+		r.AuditFields(fields)
+		if fields["by"] != r.By || fields["refusal_reason"] != r.Reason {
+			t.Errorf("%+v did not round-trip: %v", *r, fields)
+		}
+	}
+	for _, bad := range []*egress.Refusal{
+		{By: "wardyn", Reason: "connection_refused"},
+		{By: "wardyn", Reason: "not_a_reason"},
+		{By: "outside", Reason: "policy_denied"},
+		{By: "outside", Reason: "timed_out"},
+		{By: "unknown", Reason: "connection_refused"},
+		{By: "wardyn", Reason: "private_address", Layer: "unit"},
+		{By: "wardyn", Reason: "vmnet", Layer: "deployment"},
+		{By: "wardyn", Reason: "policy_denied", LayerName: "Team A"},
+		{By: "wardyn", Reason: "policy_denied", Layer: "deployment", LayerName: "Team A"},
+	} {
+		fields := map[string]any{}
+		bad.AuditFields(fields)
+		if len(fields) != 0 {
+			t.Errorf("%+v reached the audit data: %v", *bad, fields)
+		}
+	}
+}

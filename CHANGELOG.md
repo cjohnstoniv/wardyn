@@ -56,6 +56,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Security
 
+- An egress refusal row records `by`, `refusal_reason` and the policy layer only for a documented combination: each source has its own reason tokens, and `layer` and `layer_name` ride a policy-decided refusal only, with a unit name only beside the unit layer.
 - Wardyn's binaries, in its downloads and its container images, now build with Go 1.27.5 and `golang.org/x/net` v0.64.0, which carry the fix for the HTTP/2 advisory GO-2026-7052. Go 1.27.4 and `x/net` v0.63.0 are affected.
 
 ### Changed

@@ -84,22 +84,39 @@ func WardynRefusal(ruleSource string) *Refusal {
 // reasonRe is the shape of every Refusal.Reason token.
 var reasonRe = regexp.MustCompile(`^[a-z_]{1,32}$`)
 
+// peerRefusalReasons are the Reason tokens the proxy gives a refusal of an allowed host, per By: a peer's
+// explicit refusal (outside) and a failure with no readable cause (unknown). The classifiers in
+// internal/egress/proxy (refusalOfDialError, tunnelWatch.failureClass, decisionSink.stampRefusal) emit exactly these.
+var peerRefusalReasons = map[string][]string{
+	RefusedByOutside: {"upstream_proxy_refused", "connection_refused", "connection_reset", "tls_alert", "upstream_not_tls"},
+	RefusedByUnknown: {"timed_out", "tls_failed", "dial_failed", "resolve_failed", "connection_closed"},
+}
+
+// validReason reports whether reason is one of the tokens by documents: the reasons of wardynRefusalReasons and
+// the desktop relay's "vmnet" for wardyn, peerRefusalReasons for the other two.
+func validReason(by, reason string) bool {
+	if !reasonRe.MatchString(reason) {
+		return false
+	}
+	if by == RefusedByWardyn {
+		return reason == "vmnet" || slices.Contains(slices.Collect(maps.Values(wardynRefusalReasons)), reason)
+	}
+	return slices.Contains(peerRefusalReasons[by], reason)
+}
+
 // valid is the shape check for a Refusal that arrived from a sidecar: the audit writers
-// run it so a compromised sidecar cannot put free text, or a By the console would
-// misread, on a row.
+// run it so a compromised sidecar cannot put free text, an undocumented reason, a By the
+// console would misread or a policy layer on a refusal the policy did not make on a row.
 func (r *Refusal) valid() bool {
-	switch r.By {
-	case RefusedByWardyn, RefusedByOutside, RefusedByUnknown:
-	default:
+	if !validReason(r.By, r.Reason) {
 		return false
 	}
-	if !reasonRe.MatchString(r.Reason) {
-		return false
+	if r.Layer == "" && r.LayerName == "" {
+		return true
 	}
-	if r.By != RefusedByWardyn && (r.Layer != "" || r.LayerName != "") {
-		return false
-	}
-	if r.Layer != "" && r.Layer != policyref.LayerUnit && r.Layer != "deployment" {
+	// Layer fields ride a policy-decided refusal only, and a unit's name only beside the unit layer.
+	if !PolicyDecided(r) || (r.Layer != policyref.LayerUnit && r.Layer != policyref.LayerDeployment) ||
+		(r.LayerName != "" && r.Layer != policyref.LayerUnit) {
 		return false
 	}
 	return len(r.LayerName) <= 128 && utf8.ValidString(r.LayerName) &&
