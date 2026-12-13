@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -120,5 +121,31 @@ func TestDispatch_UnrecordedSandboxRef(t *testing.T) {
 				t.Errorf("teardown_error row = %s %s, want run.create naming the stop step", ev.Action, ev.Data)
 			}
 		})
+	}
+}
+
+// TestDispatch_VMWithoutMachineReportNamesTheMachine: a VM run whose runner answers no machine fails from
+// STARTING with its sandbox stopped, and its run.create row and hint name the missing machine report; the
+// sandbox ref was written, so neither says the reference was lost.
+func TestDispatch_VMWithoutMachineReportNamesTheMachine(t *testing.T) {
+	rn := &killRaceRunner{fakeRunner: &fakeRunner{}}
+	srv, st, audit, run := dispatchTeardownFixture(t, rn, types.RunStarting)
+	run.MachineKind = types.MachineLinuxVM
+
+	if srv.recordConfirmedSandbox(context.Background(), run, runner.Sandbox{Ref: "sb-1"}, proxyStartRec{}) {
+		t.Fatal("recordConfirmedSandbox = true, want the VM refused")
+	}
+	if got := st.State(); got != types.RunFailed {
+		t.Errorf("state = %s, want FAILED", got)
+	}
+	if rn.stopCount() != 1 {
+		t.Errorf("sandbox stops = %d, want 1", rn.stopCount())
+	}
+	if hint := st.FailureHint(); !strings.Contains(hint, "did not report the VM's machine") || strings.Contains(hint, "reference") {
+		t.Errorf("failure hint = %q, want it to name the missing machine report, not the reference", hint)
+	}
+	ev := findAudit(audit.events, run.ID, "run.create", "failure")
+	if ev == nil || !strings.Contains(string(ev.Data), `"error":"`+auditStepRecordVMMachine+`"`) || strings.Contains(string(ev.Data), "set_sandbox_ref_error") {
+		t.Fatalf("run.create failure row = %v, want the machine step and no lost-reference field", ev)
 	}
 }
