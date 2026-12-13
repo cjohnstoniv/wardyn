@@ -65,7 +65,7 @@ func placeOne(t *testing.T, srv *Server, run types.AgentRun, policy types.RunPol
 	t.Helper()
 	env := map[string]string{"BREAK_TOKEN": value}
 	var injections []runner.InjectionGrant
-	srv.placeEnvSecrets(t.Context(), run, policy, dispatchParams{}, nil, []string{"BREAK_TOKEN"}, env, &injections)
+	srv.placeEnvSecrets(t.Context(), run, policy, dispatchParams{}, nil, policy.EligibleGrants, env, &injections)
 	return env["BREAK_TOKEN"]
 }
 

@@ -136,30 +136,23 @@ func (s *Server) recordPlaceholder(ctx context.Context, run types.AgentRun, kind
 }
 
 // placeEnvSecrets is WARDYN_ENV_SECRET_PLACEHOLDERS: each env_secret grant
-// with a host whose value resolveEnvSecretValues set (keys) gets a
-// placeholder in its variable instead. A runner-resident grant keeps the
+// with a host whose value resolveEnvSecretValues set gets a placeholder in its
+// variable instead, each from by[i], the grant that delivered the value: never
+// another grant naming the same variable. A runner-resident grant keeps the
 // runner's own placeholder. Returns the hosts to intercept; nil, and nothing
 // touched, with the switch off.
 func (s *Server) placeEnvSecrets(ctx context.Context, run types.AgentRun, policy types.RunPolicySpec, p dispatchParams, rows []types.CredentialGrant,
-	keys []string, sandboxEnv map[string]string, injections *[]runner.InjectionGrant) []string {
+	by []types.GrantSpec, sandboxEnv map[string]string, injections *[]runner.InjectionGrant) []string {
 	if !s.cfg.EnvSecretPlaceholders {
 		return nil
 	}
 	// The gate buildInjector applies, so an authored rule never fails the proxy's boot.
 	allowed := proxy.CompilePolicy(sidecarPolicy(policy, p)).AllowedExactHost
 	var mitm []string
-	seen := map[string]bool{}
-	for _, g := range policy.EligibleGrants {
-		if g.Kind != types.GrantEnvSecret {
-			continue
-		}
+	for _, g := range by {
 		name, secretName, err := envSecretScopeFields(g.Scope)
-		if err != nil || seen[name] {
-			continue
-		}
-		seen[name] = true // the first grant naming a variable is the one that set it
 		host, herr := secretScopeHost(g.Scope)
-		if _, resident := residentGrantRow(rows, g); herr != nil || host == "" || resident || !slices.Contains(keys, name) {
+		if _, resident := residentGrantRow(rows, g); err != nil || herr != nil || host == "" || resident {
 			continue
 		}
 		ph, inj, h, cause := s.authorSecretPlaceholder(ctx, run, g, host, secretName, sandboxEnv[name], allowed, *injections, false)
