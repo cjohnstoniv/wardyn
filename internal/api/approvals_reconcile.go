@@ -130,6 +130,7 @@ func (s *Server) egressDecisionsToReconcile(ctx context.Context) ([]egressDecisi
 		host      string
 	}
 	newest := map[listKey]egressDecision{}
+	tied := map[listKey]time.Time{} // when opposing verdicts last shared one stamp
 	edits := map[uuid.UUID]egressEdit{}
 	// APPROVED and DENIED only, and that is the whole list on purpose: a durable
 	// `always` verdict is something a human decided. EXPIRED and CANCELLED carry
@@ -163,15 +164,25 @@ func (s *Server) egressDecisionsToReconcile(ctx context.Context) ([]egressDecisi
 				if !edited.IsZero() && d.decidedAt.Before(edited) {
 					continue // the operator's own list edit is newer than this verdict
 				}
-				if prev, seen := newest[listKey{d.workspace, d.host}]; seen && !prev.decidedAt.Before(d.decidedAt) {
+				key := listKey{d.workspace, d.host}
+				if prev, seen := newest[key]; seen && !prev.decidedAt.Before(d.decidedAt) {
+					if prev.decidedAt.Equal(d.decidedAt) && prev.allow != d.allow {
+						tied[key] = d.decidedAt // the rows cannot say which verdict came last
+					}
 					continue
 				}
-				newest[listKey{d.workspace, d.host}] = d
+				newest[key] = d
 			}
 		}
 	}
 	out := make([]egressDecision, 0, len(newest))
-	for _, d := range newest {
+	for key, d := range newest {
+		if at, ok := tied[key]; ok && !at.Before(d.decidedAt) {
+			// Opposing verdicts share the newest stamp: the workspace's lists stay as they are.
+			slog.WarnContext(ctx, "api: opposing always egress decisions share one time; the workspace's lists are left as they are",
+				slog.String("workspace_id", key.workspace.String()), slog.String("host", key.host))
+			continue
+		}
 		out = append(out, d)
 	}
 	slices.SortFunc(out, func(a, b egressDecision) int {
