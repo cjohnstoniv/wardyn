@@ -129,8 +129,12 @@ func (s *Server) handleGovernanceCheck(w http.ResponseWriter, r *http.Request) {
 	if err == nil && scope != nil && runIn != uuid.Nil {
 		err = s.runInWithinScope(r.Context(), runIn)
 	}
-	if err == nil {
-		resp.Effective, err = s.checkEffective(r.Context(), q, contextChoice{RunIn: runIn})
+	choice, compose := contextChoice{RunIn: runIn}, true
+	if scope != nil {
+		choice, compose = scopedEffectiveChoice(scope, runIn, pick)
+	}
+	if err == nil && compose {
+		resp.Effective, err = s.checkEffective(r.Context(), q, choice)
 	}
 	if err != nil {
 		ceilingRunRefusal(err).write(s, w, r)
@@ -145,6 +149,22 @@ func (s *Server) handleGovernanceCheck(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// scopedEffectiveChoice is the one unit a unit admin's check resolves walls for, and whether that unit
+// is theirs to read. The home unit was picked before the walls are resolved, so the walls are asked
+// for that exact unit (a second pick could land elsewhere if the home changed between the reads), and
+// a unit outside the scope is never composed: its composition failing would otherwise answer
+// differently from its composing.
+func scopedEffectiveChoice(scope map[uuid.UUID]bool, runIn uuid.UUID, home contextPick) (contextChoice, bool) {
+	asked := cmp.Or(runIn, home.unit.ID)
+	if !scope[asked] {
+		return contextChoice{}, false
+	}
+	if runIn == uuid.Nil && !home.isDefault() {
+		return contextChoice{RunIn: asked}, true
+	}
+	return contextChoice{RunIn: runIn}, true
 }
 
 // runInWithinScope refuses a unit admin's run_in of a unit they do not govern with errUnitNotAContext,
