@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -474,4 +475,31 @@ func TestTunnelWatchRefusesAShortFirstRecord(t *testing.T) {
 	if got := w.failure(true, nil); got != "tunnel first bytes: the upstream closed without answering" {
 		t.Errorf("failure = %q", got)
 	}
+}
+
+// TestTunnelWatchRefusesAnUnsolicitedResponseWhereverItIsSegmented: an upstream that writes an HTTP
+// response before the client speaks is refused however the network splits the opening bytes, and a
+// server-first greeting that only starts like one is relayed.
+func TestTunnelWatchRefusesAnUnsolicitedResponseWhereverItIsSegmented(t *testing.T) {
+	for cut := 1; cut < len("HTTP/"); cut++ {
+		t.Run("cut_"+strconv.Itoa(cut), func(t *testing.T) {
+			w, clientPeer, upstreamPeer := pipedTunnel(t)
+			go func() {
+				_, _ = upstreamPeer.Write([]byte(hostile503[:cut]))
+				_, _ = upstreamPeer.Write([]byte(hostile503[cut:]))
+				_ = upstreamPeer.Close()
+			}()
+			_ = clientPeer.SetReadDeadline(time.Now().Add(5 * time.Second))
+			if got, err := io.ReadAll(clientPeer); len(got) != 0 || isTimeout(err) {
+				t.Fatalf("client read %q (err %v), want nothing relayed", got, err)
+			}
+			if got := w.failure(true, nil); !strings.Contains(got, "before the client sent anything") {
+				t.Errorf("failure = %q, want the unsolicited response refused", got)
+			}
+		})
+	}
+	t.Run("greeting_that_starts_like_one", func(t *testing.T) {
+		_, clientPeer, upstreamPeer := pipedTunnel(t)
+		relayThrough(t, upstreamPeer, clientPeer, "HELO mail.example\r\n")
+	})
 }

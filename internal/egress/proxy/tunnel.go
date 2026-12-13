@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 )
@@ -57,12 +58,17 @@ const resolveBypassedCause = "this name is on the upstream proxy's bypass list, 
 // per tunnel, inside a sidecar sized at 256 MiB.
 //
 // Closing on the first finisher bounds that to the lifetime of whichever
-// direction ends first, and costs nothing a CONNECT tunnel relies on: the
-// half-close below still fires first, so a peer that is merely done SENDING
-// sees EOF exactly as before, and a TLS session (every real user of this lane)
-// is over for both directions once either endpoint is gone. The second copy
-// goroutine returns as soon as Close unblocks its Read; done is buffered so it
-// can never block on a receiver that has already left.
+// direction ends first. The half-close below still fires first, so a peer that
+// is merely done SENDING sees EOF, and a TLS session (every real user of this
+// lane) is over for both directions once either endpoint is gone. The second
+// copy goroutine returns as soon as Close unblocks its Read; done is buffered
+// so it can never block on a receiver that has already left.
+//
+// One end is not closed at once: a client that half-closes after its request
+// (a clean end of the client-to-upstream copy, on a connection that can
+// half-close) still expects the upstream's reply. The upstream-to-client copy
+// then runs for at most tunnelHalfCloseWait more, and the upstream finishing
+// first, or any error, still closes both legs at once.
 //
 // It returns the SOURCE of the direction that finished first, and the error
 // that ended it (nil for a clean end of stream). That direction is claimed
@@ -104,10 +110,24 @@ func tunnel(a, b net.Conn) (first net.Conn, err error) {
 	go cp(a, b)
 	go cp(b, a)
 	<-done
+	if e := ended.Load(); e.src == a && e.err == nil && canHalfClose(a) {
+		bound := time.AfterFunc(tunnelHalfCloseWait, func() { _ = a.Close(); _ = b.Close() })
+		<-done
+		bound.Stop()
+	}
 	_ = a.Close()
 	_ = b.Close()
 	e := ended.Load()
 	return e.src, e.err
+}
+
+// tunnelHalfCloseWait bounds the upstream's reply after the client half-closed
+// (the listener's own idle timeout). A var only so a test can shorten it.
+var tunnelHalfCloseWait = 90 * time.Second
+
+func canHalfClose(c net.Conn) bool {
+	_, ok := c.(interface{ CloseWrite() error })
+	return ok
 }
 
 // writeFailed passes writes on and notes whether one failed, so a copy that
@@ -301,11 +321,35 @@ func (w *tunnelWatch) vet() error {
 	case clientSilent:
 		// Whatever arrived in this first flight, without waiting for more: a
 		// peer that speaks first (an ssh banner) must not be held back.
-		if flight, _ := w.br.Peek(w.br.Buffered()); bytes.HasPrefix(flight, []byte("HTTP/")) {
+		if flight := w.firstFlight(httpResponsePrefix); bytes.HasPrefix(flight, []byte(httpResponsePrefix)) {
 			return w.refuse(false)
 		}
 	}
 	return nil
+}
+
+// httpResponsePrefix opens every HTTP/1.x status line.
+const httpResponsePrefix = "HTTP/"
+
+// classifyWait bounds how long vet holds a first flight that is still a
+// proper prefix of the protocol it is checking for.
+const classifyWait = 2 * time.Second
+
+// firstFlight returns what the upstream has sent so far without waiting for
+// more, except that a flight which is a proper prefix of want is held until
+// the prefix completes, diverges, the stream ends or classifyWait passes. A
+// segmented HTTP response is then judged on its content, not on where the
+// network split it.
+func (w *tunnelWatch) firstFlight(want string) []byte {
+	flight, _ := w.br.Peek(w.br.Buffered())
+	if len(flight) >= len(want) || !strings.HasPrefix(want, string(flight)) {
+		return flight
+	}
+	_ = w.Conn.SetReadDeadline(time.Now().Add(classifyWait))
+	_, _ = w.br.Peek(len(want))
+	_ = w.Conn.SetReadDeadline(time.Time{})
+	flight, _ = w.br.Peek(w.br.Buffered())
+	return flight
 }
 
 // isTLSRecordHeader reports whether head opens a TLS record: a content type
@@ -452,14 +496,18 @@ func (p *Proxy) emitDialledAllow(dl egress.DecisionLog, host string) {
 
 // takeTunnelSlot takes one of the run's maxTunnels slots for a CONNECT tunnel, opaque
 // (openTunnel) or terminated (mitmConnect), before its dial or hijack. Past the cap it answers
-// w with a temporary 503 and a retry hint, records a builtin:tunnel-limit deny for req when
-// req is non-nil, and reports false; it never evicts an established tunnel. Temporary, so not
-// X-Wardyn-Egress: denied: a retry succeeds once a tunnel closes. release gives the slot back.
-func (p *Proxy) takeTunnelSlot(w http.ResponseWriter, req *egress.Request, host string) (release func(), ok bool) {
+// w with a temporary 503 and a retry hint, records a builtin:tunnel-limit deny for seen's
+// request when seen is non-nil, and reports false; it never evicts an established tunnel.
+// Temporary, so not X-Wardyn-Egress: denied: a retry succeeds once a tunnel closes, and so a
+// once grant that released seen is given back (refundOnceUse) as it is when the dial fails.
+// release gives the slot back.
+func (p *Proxy) takeTunnelSlot(w http.ResponseWriter, seen *egress.DecisionLog, host string) (release func(), ok bool) {
 	if p.openTunnels.Add(1) > p.maxTunnels {
 		p.openTunnels.Add(-1)
-		if req != nil && p.sink != nil {
-			p.sink.emit(decisionLog(*req, egress.Deny, ruleSourceTunnelLimit))
+		if seen != nil && p.sink != nil {
+			dl := decisionLog(seen.Request, egress.Deny, ruleSourceTunnelLimit)
+			p.refundOnceUse(&dl, seen, host)
+			p.sink.emit(dl)
 		}
 		w.Header().Set(egressHeaderReason, ruleSourceTunnelLimit)
 		w.Header().Set(egressHeaderHost, p.sandboxHost(host))
