@@ -283,12 +283,13 @@ func TestHubRecheckAllSkipsATickItCannotRead(t *testing.T) {
 	requireAuthorityReset(t, fa)
 }
 
-// A healthy row read with a failing owner check renews no authority for that owner's sessions: they end by the
-// deadline their last confirmed read set, while another owner whose check answers stays online.
+// A healthy row read with a failing owner check renews no authority for that owner's sessions, nor does a confirmed
+// deactivation whose GOAWAY has not run: they end by the deadline their last confirmed read set, while another owner
+// whose check answered active stays online.
 func TestHubRecheckAllRenewsOnlySessionsWhoseOwnerCheckAnswered(t *testing.T) {
 	setRecheckEvery(t, time.Hour)
-	a, b := personRunner("alice"), personRunner("bob")
-	rows := newRows(a, b)
+	a, b, c := personRunner("alice"), personRunner("bob"), personRunner("carol")
+	rows := newRows(a, b, c)
 	var aliceDown atomic.Bool
 	hub, clk := clockedHub(t, HubConfig{
 		LookupMany: rows.lookupMany,
@@ -296,21 +297,26 @@ func TestHubRecheckAllRenewsOnlySessionsWhoseOwnerCheckAnswered(t *testing.T) {
 			if rn.Owner == "alice" && aliceDown.Load() {
 				return false, errors.New("owner store down")
 			}
-			return false, nil
+			return rn.Owner == "carol", nil
 		},
 	})
-	fa, fb := addLiveSession(t, hub, a, nil), addLiveSession(t, hub, b, nil)
+	fa, fb, fc := addLiveSession(t, hub, a, nil), addLiveSession(t, hub, b, nil), addLiveSession(t, hub, c, nil)
+	// carol's stored-row action is still running, so her GOAWAY does not end the session in this tick.
+	check(t, hub.claimRecheck(fc.peer), "carol's session was already being rechecked")
+	carolDeadline, _ := authorityOf(hub, fc.peer)
 
 	clk.Advance(maxUnconfirmedAuthority / 2)
 	aliceDown.Store(true)
 	check(t, hub.recheckAll(t.Context()), "recheckAll reported a closed Hub")
-	waitRecheckIdle(t, hub)
 	requireOnline(t, fa)
 	requireOnline(t, fb)
+	got, _ := authorityOf(hub, fc.peer)
+	check(t, got.Equal(carolDeadline), "an inactive owner's deadline moved")
 
 	clk.Advance(maxUnconfirmedAuthority/2 + time.Nanosecond)
 	requireFenced(t, hub, fa)
 	requireAuthorityReset(t, fa)
+	requireFenced(t, hub, fc)
 	requireAuthorized(t, hub, fb)
 }
 

@@ -535,12 +535,13 @@ func (h *Hub) inactiveOf(ctx context.Context, rows map[uuid.UUID]types.Runner) m
 	return out
 }
 
-// ownerConfirmed is rows without the runners whose owner's status is unknown, so confirmAuthority renews only a
-// session whose owner check succeeded; the others keep the deadline their last confirmed read set.
+// ownerConfirmed is rows without the runners whose owner is inactive or whose status is unknown, so
+// confirmAuthority renews only a session whose owner check answered active; the others keep the deadline their last
+// confirmed read set, which bounds a GOAWAY that is delayed or skipped.
 func ownerConfirmed(rows map[uuid.UUID]types.Runner, owner map[uuid.UUID]ownerStatus) map[uuid.UUID]types.Runner {
 	out := make(map[uuid.UUID]types.Runner, len(rows))
 	for id, rn := range rows {
-		if st, checked := owner[id]; checked && st == ownerUnknown {
+		if st, checked := owner[id]; checked && st != ownerActive {
 			continue
 		}
 		out[id] = rn
