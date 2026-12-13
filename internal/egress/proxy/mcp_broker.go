@@ -200,6 +200,9 @@ type mcpExchange struct {
 	approvalID *uuid.UUID
 	// upstreamAnswered is set once the server answered what forward sent, with any status.
 	upstreamAnswered bool
+	// beforeSend, when set, runs as the last step before the request goes to the server and reports whether to
+	// send it; when it reports false it has answered.
+	beforeSend func() bool
 }
 
 func (x *mcpExchange) emit(decision egress.Decision, ruleSource string) {
@@ -605,6 +608,9 @@ func (x *mcpExchange) forward(w http.ResponseWriter, body []byte) {
 	}
 	// The tool list filter reads every answer, so it asks for identity bytes.
 	out.Header.Set("Accept-Encoding", "identity")
+	if x.beforeSend != nil && !x.beforeSend() {
+		return
+	}
 	resp, err := p.roundTripUpstream(out)
 	if err != nil {
 		p.failUpstream(w, err, &egress.DecisionLog{Request: x.req, GatewayCallID: callID, Scan: scan}, s.host, "MCP upstream error")
