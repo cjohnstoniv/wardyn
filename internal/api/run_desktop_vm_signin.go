@@ -827,7 +827,7 @@ func (s *Server) handleResumeDesktopAgent(w http.ResponseWriter, r *http.Request
 	// row saying the state is unknown, never paused. Another resume or a newer pause that took the mark is the answer.
 	began, err := st.BeginDesktopVMAgentResume(ctx, run.ID, *row.PausedAt, row.PauseGeneration)
 	if err != nil {
-		s.recordAudit(context.WithoutCancel(ctx), s.auditEvent(&run.ID, at, principal, auditDesktopSignIn, run.ID.String(), "failure",
+		s.recordAuditHeld(context.WithoutCancel(ctx), s.auditEvent(&run.ID, at, principal, auditDesktopSignIn, run.ID.String(), "failure",
 			mustJSON(map[string]any{"stage": "record", "paused_by": row.PausedBy, "paused_at": row.PausedAt, "error": auditStep(ctx, auditStepResumeAgent, err, slog.String("run_id", run.ID.String()))})))
 		writeErrorReason(w, http.StatusServiceUnavailable, reasonDesktopSignInsResumeFailed, "the agent could not be resumed; it is still paused. Try again")
 		return
@@ -849,7 +849,7 @@ func (s *Server) handleResumeDesktopAgent(w http.ResponseWriter, r *http.Request
 		unlock()
 		s.recordAudit(bg, s.auditEvent(&run.ID, at, principal, auditDesktopSignIn, run.ID.String(), "failure",
 			mustJSON(map[string]any{"stage": stage, "paused_by": row.PausedBy, "paused_at": row.PausedAt, "error": auditStep(bg, auditStepResumeAgent, err, slog.String("run_id", run.ID.String()))})))
-		writeErrorReason(w, http.StatusBadGateway, reasonDesktopSignInsResumeFailed, "the agent could not be resumed; it is still paused. Try again")
+		writeErrorReason(w, http.StatusBadGateway, reasonDesktopSignInsResumeFailed, "the resume did not complete, so the agent may still be stopped. Retry the resume")
 	}
 	// The agent runs again: clear its mark even if the person's tab has closed, or the run would say
 	// paused while its agent runs. Cleared only under the run's lock. One lost before or during the

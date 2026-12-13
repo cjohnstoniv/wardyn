@@ -57,6 +57,8 @@ export const DESKTOP = {
   agentPaused: "Agent paused",
   pausedNote: "The agent is paused while you sign in. Once you resume it, it can use what you signed into.",
   resume: "Resume the agent",
+  retryResume: "Retry the resume",
+  resumeUnconfirmedNote: "The resume did not complete, so the agent may still be stopped. Retry the resume to continue it.",
   signInsOff: (agent: string) => `Your admin doesn't allow sign-ins in this desktop while ${agent} runs, so this desktop keeps none.`,
   // macOS virtual machines (MV-D*): the approved canon, ids in the comments.
   kindMacOS: "macOS desktop VM", // MV-D01

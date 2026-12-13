@@ -812,9 +812,11 @@ func (s *Server) extendRefusal(ctx context.Context, run types.AgentRun, callerIs
 	return ref
 }
 
-// continuationPoolRefusal is the two pool decisions a revive and an extension share: the owner's pool use
-// policy and a remote-hosted runner's people policy (ownerPoolRefusal), and the run's runner still being a
-// member of the pool it was placed in (runnerPoolMemberRefusal). A membership that cannot be read is an error.
+// continuationPoolRefusal is the two pool decisions an extension of a run's end asks (a PATCH, a lease renewal
+// and the owner's own resume): the owner's pool use policy and a remote-hosted runner's people policy
+// (ownerPoolRefusal), and the run's runner still being a member of the pool it was placed in
+// (runnerPoolMemberRefusal). A membership that cannot be read is an error. A revive asks the same two
+// questions inline, since it answers an unreadable membership with its own reasons.
 func (s *Server) continuationPoolRefusal(ctx context.Context, run types.AgentRun) (*ownerRefusal, error) {
 	if ref, err := s.ownerPoolRefusal(ctx, run); ref != nil || err != nil {
 		return ref, err

@@ -682,8 +682,8 @@ func TestClaimSigninEnd_WorkStopsAtTheStoredDeadline(t *testing.T) {
 				if !errors.Is(err, errSigninEndUnclaimed) {
 					t.Fatalf("claim = %v, want errSigninEndUnclaimed", err)
 				}
-				if got := f.st.only(t).EndStage; signinEndClaimLive(got, now) {
-					t.Fatalf("end_stage = %q, want the late claim given back", got)
+				if got := f.st.only(t).EndStage; got != "" {
+					t.Fatalf("end_stage = %q, want the late claim given back (empty)", got)
 				}
 				return
 			}

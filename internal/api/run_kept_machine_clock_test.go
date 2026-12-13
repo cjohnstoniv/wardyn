@@ -54,7 +54,8 @@ func TestKeptMachineExpiryIsTheDatabasesWhateverTheReplicaClock(t *testing.T) {
 }
 
 // TestKeptMachineClaimRefusesOneThatExpiredAfterAdmission: a machine admitted while it was kept and expired on the
-// database's clock before its claim is refused as expired by the claim.
+// database's clock before its claim is refused as expired by the claim. The fake store answers this case too, so
+// the table in TestKeptMachineExpiryIsTheDatabasesWhateverTheReplicaClock is what pins the database clock.
 func TestKeptMachineClaimRefusesOneThatExpiredAfterAdmission(t *testing.T) {
 	dbNow := time.Now().UTC()
 	r := newKeptRig(t, keepingCaps())

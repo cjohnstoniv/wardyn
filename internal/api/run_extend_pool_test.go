@@ -92,3 +92,43 @@ func TestPatchRunEnd_ExtensionKeepsTheRevivePoolDecisions(t *testing.T) {
 		})
 	}
 }
+
+// resumeUsePolicyStore is a resume fixture's pool store with a catalogue that no longer lists the run's pool: the
+// owner may not use it now.
+type resumeUsePolicyStore struct{ *resumePoolStore }
+
+func (resumeUsePolicyStore) ListRunnerPoolCatalogue(context.Context, string, bool) ([]store.RunnerPoolCatalogueRow, error) {
+	return nil, nil
+}
+
+// TestResumeRun_OwnerSessionAsksThePoolUsePolicy: the owner's own Resume of a paused run asks the pool use
+// policy an extension asks, so a pool the owner may no longer use leaves the run paused, thaws nothing, answers
+// as a revive does and writes one denied run.resume row. A resume that is not the owner's (here the system's) does not ask
+// it: the runner is still a member, so the same run thaws.
+func TestResumeRun_OwnerSessionAsksThePoolUsePolicy(t *testing.T) {
+	f, ps := newResumePoolFixture(t, "laptop-farm")
+	f.srv.cfg.Store = resumeUsePolicyStore{ps}
+	owner := ssoSession(t, pauseOwner, "owner@corp.example", oidc.RoleUser)
+
+	w := doSSO(t, f.srv, http.MethodPost, "/api/v1/runs/"+f.run.ID.String()+"/resume", owner, "")
+	want := string(runnerpool.ReasonNotFound)
+	if w.Code != runnerpool.ReasonNotFound.Status() || reasonOf(t, w) != want {
+		t.Fatalf("owner's resume with the pool's use withdrawn = %d %s, want %d %s", w.Code, w.Body.String(), runnerpool.ReasonNotFound.Status(), want)
+	}
+	if _, thaws := f.rn.counts(); thaws != 0 {
+		t.Errorf("thaws = %d, want 0: a refused resume never thaws the agent", thaws)
+	}
+	if pausedAt, _ := f.st.paused(); pausedAt == nil {
+		t.Error("the pause was cleared by a refused resume")
+	}
+	if rows := f.rows("run.resume", "denied"); len(rows) != 1 || leaseAuditData(t, rows[0])["refusal"] != want {
+		t.Errorf("run.resume denied rows = %+v, want one with refusal %s", rows, want)
+	}
+
+	if err := f.srv.resumeRun(context.Background(), ps, f.st.run, types.ActorSystem, "wardynd", "request_closed"); err != nil {
+		t.Fatalf("a resume that is not the owner's = %v, want nil: the use policy is the owner's alone", err)
+	}
+	if _, thaws := f.rn.counts(); thaws != 1 {
+		t.Errorf("thaws = %d, want 1", thaws)
+	}
+}
