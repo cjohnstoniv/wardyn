@@ -47,7 +47,7 @@ func TestPlainLane_RefusedCredentialRefreshSendsNothingUpstream(t *testing.T) {
 	if n := atomic.LoadInt32(calls); n != 2 {
 		t.Errorf("control-plane calls = %d, want 2 (boot + one resolution attempt)", n)
 	}
-	if dl := findDecision(t, buf, ruleSourceLLMMITM); dl.Decision != egress.Deny {
+	if dl := findDecision(t, buf, ruleSourceArtifactMITM); dl.Decision != egress.Deny {
 		t.Errorf("decision = %q, want deny", dl.Decision)
 	}
 

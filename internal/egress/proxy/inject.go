@@ -736,14 +736,19 @@ func (p *Proxy) refusePlainInjection(w http.ResponseWriter, r *http.Request, hos
 	if r.Context().Err() != nil {
 		return
 	}
-	p.emitLLMDecision(r, host, port, egress.Deny, ruleSourceLLMMITM, nil)
+	source := ruleSourceLLMMITM // the MITM lane's choice: the model-host source only for a model host
+	if !p.isLLMHost(host) {
+		source = ruleSourceArtifactMITM
+	}
+	p.emitLLMDecision(r, host, port, egress.Deny, source, nil)
 	p.httpErrorShaped(w, p.shapeOfHost(host), host, "injected credential refresh failed", err, http.StatusBadGateway,
-		brokeredFault{port: port, ruleSource: ruleSourceLLMMITM, reason: reasonCredentialUnavailable})
+		brokeredFault{port: port, ruleSource: source, reason: reasonCredentialUnavailable})
 }
 
 // apply strips the sandbox's own credential headers and sets the injected one if an exactly-allowed
-// rule matches req's host (plain-HTTP path; a dynamic entry failing re-resolve just isn't injected —
-// dynamic credentials target the TLS-MITM path, which fails closed via resolve). It reports whether it injected.
+// rule matches req's host. A rule whose credential cannot be resolved is left unapplied here and reports false;
+// the plain lane resolves first and refuses that request (applyInjection) before it reaches this. It reports
+// whether it injected.
 func (i *injector) apply(req *http.Request, host string, port int) bool {
 	h, ok, err := i.resolve(host)
 	if err != nil || !ok {
