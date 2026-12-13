@@ -537,3 +537,52 @@ func TestOnceRefund_TheMITMHandshakeRowNamesAGivenBackUse(t *testing.T) {
 		})
 	}
 }
+
+// TestOnceRefund_AProxyCloseSpendsTheGrant: a tunnel released by a once approval, after the sandbox's TLS hello,
+// that the proxy itself closes (Shutdown's tunnel wait) while the upstream is silent ends on the client side:
+// its row says the client closed before any reply, and the approval is spent, so the retry raises a new one.
+func TestOnceRefund_AProxyCloseSpendsTheGrant(t *testing.T) {
+	gotHello := make(chan struct{})
+	var signalled atomic.Bool
+	serve := func(c net.Conn) {
+		if _, err := io.ReadFull(c, make([]byte, len(fakeClientHello))); err == nil && signalled.CompareAndSwap(false, true) {
+			close(gotHello)
+		}
+		_, _ = c.Read(make([]byte, 1)) // silent until the proxy closes the leg
+	}
+	id := uuid.New()
+	p, raises := onceProxy(t, id, redirectDial(upstreamThat(t, serve)))
+	proxyURL, done := serveTunnelProxy(t, p)
+
+	conn, resp := connectThrough(t, proxyURL, onceHost+":443")
+	if !strings.HasPrefix(resp, "HTTP/1.1 200") {
+		t.Fatalf("CONNECT answer = %q, want the once grant's 200", resp)
+	}
+	if _, err := conn.Write(fakeClientHello); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	select {
+	case <-gotHello:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the upstream never read the hello")
+	}
+	p.waitTunnels(2 * time.Second)
+	_ = conn.Close()
+	rows := tunnelFailedRows(awaitDecision(t, p, done))
+	if len(rows) != 1 {
+		t.Fatalf("%s rows = %d, want 1", tunnelFailedSource, len(rows))
+	}
+	if !strings.HasPrefix(rows[0].Cause, "tunnel first bytes: the client closed before any reply") || strings.HasSuffix(rows[0].Cause, onceRefundNote) {
+		t.Fatalf("cause = %q, want the client's close with the approval spent", rows[0].Cause)
+	}
+
+	conn, resp = connectThrough(t, proxyURL, onceHost+":443")
+	_ = conn.Close()
+	awaitDecision(t, p, done)
+	if strings.HasPrefix(resp, "HTTP/1.1 200") {
+		t.Fatalf("retry CONNECT answer = %q, want no 200: the approval was spent", resp)
+	}
+	if n := raises.Load(); n != 1 {
+		t.Fatalf("approvals raised by the retry = %d, want 1", n)
+	}
+}

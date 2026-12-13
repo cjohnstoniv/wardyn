@@ -767,7 +767,9 @@ func (p *Proxy) openTunnel(w http.ResponseWriter, r *http.Request, host string, 
 	}
 	first, err := tunnel(client, watch)
 	if legs.closedByProxy.Load() {
-		first = client // the proxy closed the tunnel: its end is the client side's, never the upstream's
+		// The proxy closed the tunnel: its end is the client side's, never the upstream's. An upstream that ended
+		// the tunnel just before such a close is read the same way, so the once approval is spent.
+		first = client
 	}
 	p.tunnelEnded(log, host, watch, first, err)
 }
