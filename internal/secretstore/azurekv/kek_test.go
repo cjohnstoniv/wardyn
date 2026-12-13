@@ -390,3 +390,21 @@ func TestKEK_DisabledSigningVersionIsRefusedByEveryReplica(t *testing.T) {
 		t.Fatalf("Unwrap after the version is enabled again and the refusal expired = %v", err)
 	}
 }
+
+// PairID is the id a KEK over the pair carries, with a spelled-out default port
+// kept, while KeyIdentity folds it away.
+func TestPairID_IsTheIDTheKEKCarries(t *testing.T) {
+	f := newFakeKV(t)
+	for _, host := range []string{"kv.vault.azure.net", "kv.vault.azure.net:443"} {
+		cfg := fakeKEKConfig(f, writeFile(t, "projected-sa-1\n"))
+		cfg.Key, cfg.SigningKey = "https://"+strings.ToUpper(host)+"/keys/Wrap", "https://"+host+"/keys/sig"
+		k, err := newKEK(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := PairID("K", cfg.Key, "S", cfg.SigningKey)
+		if err != nil || id != k.ID() || id != "azurekv-key:"+host+"/wrap/sig" {
+			t.Errorf("PairID for %s = (%q, %v); want %q, the KEK's own id", host, id, err, k.ID())
+		}
+	}
+}

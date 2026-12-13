@@ -177,7 +177,7 @@ func newKEK(cfg KEKConfig) (*KEK, error) {
 	}
 	return &KEK{
 		c: c, wrapName: wrapName, signName: signName, now: time.Now, readOnly: cfg.ReadOnly,
-		id:   kek.AzureKeyIDPrefix + c.host + "/" + wrapName + "/" + signName,
+		id:   pairID(wrapURL, wrapName, signName),
 		pubs: map[string]*sigKey{}, misses: map[string]miss{}, wvClass: map[string]kek.WrapClass{}, wvMiss: map[string]time.Time{},
 	}, nil
 }
@@ -219,6 +219,29 @@ func KeyIdentity(setting, raw string) (string, error) {
 		return "", err
 	}
 	return vaultIdentity(u) + "/" + name, nil
+}
+
+// pairID is the id a KEK over a key pair carries, and so the kek_id its rows
+// record: the vault host as the wrapping key's id spells it (lowercase, a
+// spelled-out port kept) and both key names.
+func pairID(wrapURL *url.URL, wrapName, signName string) string {
+	return kek.AzureKeyIDPrefix + strings.ToLower(wrapURL.Host) + "/" + wrapName + "/" + signName
+}
+
+// PairID is the id a KEK over the pair (key, sig) carries, for a check that
+// two configured pairs are one pair as their rows see it. Unlike KeyIdentity it
+// keeps a spelled-out default port: rows sealed under "v:443" are found only
+// by a pair spelled that way.
+func PairID(keySetting, key, sigSetting, sig string) (string, error) {
+	u, wrapName, err := parseKeyID(keySetting, key)
+	if err != nil {
+		return "", err
+	}
+	_, signName, err := parseKeyID(sigSetting, sig)
+	if err != nil {
+		return "", err
+	}
+	return pairID(u, wrapName, signName), nil
 }
 
 func (k *KEK) start(ctx context.Context) error {

@@ -649,7 +649,7 @@ Set the versionless ids, `https://<vault>.vault.azure.net/keys/wardyn-kek` and `
 5. Disable every older version of both keys: `az keyvault key set-attributes --vault-name <vault> --name <key> --version <v> --enabled false`.
 6. Wait a minute; every replica then refuses an older signing version.
 
-A row still wrapped under a disabled wrapping version is refused, naming the row, until that version is enabled again.
+A row still wrapped under a disabled wrapping version is refused, naming the row, until that version is enabled again. Rows record the vault host as the key id spells it, so adding or dropping `:443` needs the old spelling set as the previous key and a `-rewrap`.
 
 **A second key pair and a second identity (the platform split).** By default one pair and one Entra identity protect Wardyn's boot keys (signing, session and SSH host keys) and the credentials alike.
 
