@@ -774,7 +774,7 @@ func (s *Server) roleSnapshotDrops(stamped, derived string) bool {
 // token is re-derived from its OWN claims against the pre- and post-edit rows); the stamp must still carry what was lost
 // (member => member drops nothing). An unanswerable (nil or PARTIAL) group snapshot fails closed: elevated stamps are
 // revoked, member stamps are not. A TYPE CHANGE revokes too: a token stamped with the OLD type is revoked if it names the
-// value or its snapshot is unanswerable; a chart-made type change has no before/after edit and reaches a token at its
+// value or its snapshot is unanswerable, and only those tokens are revoked; a token past its expiry selects nothing; a chart-made type change has no before/after edit and reaches a token at its
 // holder's next sign-in (THREAT-MODEL #38). A store failure is logged at WARN and returned beside the count, never a quiet
 // zero (#622).
 func (s *Server) revokeDemotedRoleSnapshots(r *http.Request, value string, before, after []oidc.RoleMapping, userTypes []types.UserType) (int, error) {
@@ -798,23 +798,39 @@ func (s *Server) revokeDemotedRoleSnapshots(r *http.Request, value string, befor
 			"value", value, "error", err)
 		return 0, err
 	}
+	// One decision time for the whole selection: a token that has lapsed by it is no credential, so it neither
+	// selects its principal nor is named for revocation.
+	now := time.Now().UTC()
 	var principals []string
+	sweeps := map[string]*roleSnapshotSweep{}
 	for _, t := range toks {
-		if t.RevokedAt != nil {
+		if t.RevokedAt != nil || (t.ExpiresAt != nil && !t.ExpiresAt.After(now)) {
 			continue
 		}
-		if !(demoted && s.tokenLosesTier(t, before, after, userTypes)) &&
-			!(retyped && t.UserType == was.UserType && (!apiTokenSnapshotAnswerable(t) || apiTokenNamesValue(t, value))) {
+		losesTier := demoted && s.tokenLosesTier(t, before, after, userTypes)
+		retypedHere := retyped && t.UserType == was.UserType && (!apiTokenSnapshotAnswerable(t) || apiTokenNamesValue(t, value))
+		if !losesTier && !retypedHere {
 			continue
 		}
-		if !slices.Contains(principals, t.Principal) {
+		sw := sweeps[t.Principal]
+		if sw == nil {
+			sw = &roleSnapshotSweep{ids: map[uuid.UUID]bool{}}
+			sweeps[t.Principal] = sw
 			principals = append(principals, t.Principal)
 		}
+		// A lost tier retires every token of the principal, as a demotion always has; a type change retires
+		// only the tokens that carry the old type.
+		sw.all = sw.all || losesTier
+		sw.ids[t.ID] = true
 	}
 	revoked := 0
 	var failed error
 	for _, p := range principals {
-		n, rerr := s.revokeAPITokensFor(actorCtx, p)
+		var match func(types.APIToken) bool
+		if sw := sweeps[p]; !sw.all {
+			match = func(t types.APIToken) bool { return sw.ids[t.ID] }
+		}
+		n, rerr := s.revokeAPITokensMatching(actorCtx, p, match)
 		revoked += n
 		if rerr != nil {
 			slog.WarnContext(ctx, "api: could not revoke every api token of a demoted or re-typed principal",
@@ -828,6 +844,13 @@ func (s *Server) revokeDemotedRoleSnapshots(r *http.Request, value string, befor
 			"tokens_revoked", revoked, "principals", len(principals))
 	}
 	return revoked, failed
+}
+
+// roleSnapshotSweep is what a role edit revokes for one principal: every token they hold when a tier was lost,
+// otherwise only the tokens named in ids.
+type roleSnapshotSweep struct {
+	all bool
+	ids map[uuid.UUID]bool
 }
 
 // tokenLosesTier reports whether the edit from before to after takes a tier
