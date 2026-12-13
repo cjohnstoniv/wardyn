@@ -57,8 +57,7 @@ func (s *Server) healthzProbeFor(ctx context.Context, deadline time.Time) health
 		return c.p
 	}
 	p := s.readHealthzProbe(ctx, deadline)
-	// A probe read past its budget holds reads that had no time, so it is not kept either.
-	if ctx.Err() == nil && time.Now().Before(deadline) {
+	if ctx.Err() == nil {
 		c.at, c.p, c.ok = now, p, true
 		c.reads.Add(1)
 	}

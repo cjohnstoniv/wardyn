@@ -107,8 +107,13 @@ func (s *Server) latestSensorBeat(ctx context.Context) (types.AuditEvent, error)
 	ev, err := types.AuditEvent{}, error(errSensorBeatReadBusy)
 	defer func() {
 		c.mu.Lock()
-		c.reading, c.have, c.at, c.ev, c.err = false, true, now, ev, err
-		c.mu.Unlock()
+		defer c.mu.Unlock()
+		c.reading = false
+		// A failed read that had less than its own bound is not kept: the next caller with the full bound reads.
+		if err != nil && bound < sensorBeatReadTimeout {
+			return
+		}
+		c.have, c.at, c.ev, c.err = true, now, ev, err
 	}()
 	ev, err = s.cfg.Store.LatestOrganisationAuditEvent(rctx, groundtruth.ActionSensorHeartbeat, types.ActorSystem, groundtruth.SensorActor)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {

@@ -81,7 +81,8 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Identity != nil {
 		idp = s.cfg.Identity.Name()
 	}
-	// The budget is for the store reads; the runner's own capability read stays on the request.
+	// The store reads end at the budget's deadline; the runner reads stay on the request, and the time they and
+	// the wait for the probe cache take comes off the budget.
 	deadline := time.Now().Add(healthzReadBudget)
 	probe := s.healthzProbeFor(r.Context(), deadline)
 	rctx, cancelReads := context.WithDeadline(r.Context(), deadline)
@@ -338,7 +339,8 @@ func (healthzGateWriter) WriteHeader(int)             {}
 // TestSensorBeatReadTimeoutStaysInsideTheProbes pins the production value.
 var sensorBeatReadTimeout = 500 * time.Millisecond
 
-// healthzReadBudget bounds all of /healthz's store reads together, from the start of the request: the Helm startup probe
+// healthzReadBudget bounds all of /healthz's store reads together, from the start of the request (the runner reads
+// and the wait for the probe cache come off it too): the Helm startup probe
 // allows the whole answer one second, so the reads share this budget and leave room to serialize the body. A read
 // that has no time left is a failed one, the same as a read cut off at its own bound. A var so the stalled-store
 // test can pin the production value.
