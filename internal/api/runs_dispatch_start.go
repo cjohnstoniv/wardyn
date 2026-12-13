@@ -400,7 +400,7 @@ func (s *Server) failInterruptedMacPrep(ctx context.Context, run types.AgentRun)
 	defer unlock()
 	ctx, cancel := context.WithTimeout(ctx, reconcileFinalizeTimeout)
 	defer cancel()
-	applied, err := s.casRunState(ctx, run.ID, types.RunRunning, types.RunFailed)
+	applied, err := s.casRunStatePrepRunning(ctx, run.ID)
 	if err != nil {
 		slog.ErrorContext(ctx, "wardynd: reconcile finalize failed",
 			slog.String("run_id", run.ID.String()), slog.Any("err", err))
@@ -415,6 +415,26 @@ func (s *Server) failInterruptedMacPrep(ctx context.Context, run types.AgentRun)
 	}
 	s.finalizeRunTail(ctx, run.ID, run.SandboxRef, "run.reconcile", "success",
 		map[string]any{"to": string(types.RunFailed), "reason": macPrepInterruptedMsg})
+}
+
+// runStateDetailEnder is the store's RUNNING-to-terminal move that also requires the stored status_detail.
+type runStateDetailEnder interface {
+	UpdateRunStateIfDetail(ctx context.Context, id uuid.UUID, from, to types.RunState, detail string) (bool, error)
+}
+
+// casRunStatePrepRunning moves a run from RUNNING to FAILED only while its stored row still says its prep is
+// running: a prep that has since recorded done is not ended. The end holds the run's start lock around the
+// write, as casRunState does. A store without the conditional write ends on the state alone.
+func (s *Server) casRunStatePrepRunning(ctx context.Context, runID uuid.UUID) (bool, error) {
+	ender, ok := s.cfg.Store.(runStateDetailEnder)
+	if !ok {
+		return s.casRunState(ctx, runID, types.RunRunning, types.RunFailed)
+	}
+	release := s.FenceRunStarts(ctx, runID)
+	applied, err := ender.UpdateRunStateIfDetail(ctx, runID, types.RunRunning, types.RunFailed, statusDetailMacPrepRunning)
+	release()
+	s.runStateMoved(runID, types.RunRunning, types.RunFailed, applied)
+	return applied, err
 }
 
 // runResources is the runner's reservation for run: the settled policy limits, the soft-disk mark

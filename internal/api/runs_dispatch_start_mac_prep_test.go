@@ -454,3 +454,54 @@ func TestMacWindowAtStartWhen(t *testing.T) {
 		}
 	}
 }
+
+// prepDetailStore is the boot reconcile store with the conditional end that tests the stored status_detail,
+// the durable row, against the marker the end names.
+type prepDetailStore struct {
+	*bootReconcileStore
+	stored string
+}
+
+func (s prepDetailStore) UpdateRunStateIfDetail(ctx context.Context, id uuid.UUID, from, to types.RunState, detail string) (bool, error) {
+	if s.stored != detail {
+		return false, nil
+	}
+	return s.UpdateRunStateIf(ctx, id, from, to)
+}
+
+// A recovery candidate read while the prep was running ends the run only while the durable row still says so:
+// a prep that has recorded done since is not ended, revoked or stopped; one still marked running is.
+func TestFailInterruptedMacPrep_NeedsTheStoredMarker(t *testing.T) {
+	for _, tc := range []struct {
+		name, stored string
+		wantFail     bool
+	}{
+		{"still running", statusDetailMacPrepRunning, true},
+		{"done since", statusDetailMacPrepDone, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			run := execRun(t, "")
+			run.Interactive, run.MachineKind, run.StatusDetail = true, types.MachineMacOSVM, statusDetailMacPrepRunning
+			fr := &execExitRunner{fakeRunner: &fakeRunner{}}
+			fake := &bootReconcileStore{run: run}
+			audit := &syncAudit{}
+			cfg := baseTestConfig(h, prepDetailStore{bootReconcileStore: fake, stored: tc.stored})
+			cfg.Runner, cfg.Broker, cfg.Audit = fr, h.broker, audit
+			srv := testServer(t, cfg)
+
+			srv.failInterruptedMacPrep(context.Background(), run)
+
+			to, transitioned := fake.finalTransition()
+			if transitioned != tc.wantFail || (tc.wantFail && to != types.RunFailed) {
+				t.Fatalf("transitioned=%v to=%q, want transition=%v", transitioned, to, tc.wantFail)
+			}
+			if !tc.wantFail && (len(fr.stopped) != 0 || audit.has(run.ID, "run.reconcile", "success")) {
+				t.Errorf("a prep that was done was stopped %v or audited as reconciled", fr.stopped)
+			}
+			if tc.wantFail && !slices.Contains(fr.stopped, run.SandboxRef) {
+				t.Errorf("sandbox not stopped: %v", fr.stopped)
+			}
+		})
+	}
+}
