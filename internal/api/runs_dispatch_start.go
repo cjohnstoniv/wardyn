@@ -17,6 +17,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
+	"github.com/cjohnstoniv/wardyn/internal/vm/guestagent"
 )
 
 // startAgentOrIdle is dispatch's final phase, after the run is RUNNING.
@@ -103,19 +104,23 @@ func (s *Server) startAgentsOrIdle(ctx context.Context, run types.AgentRun, harn
 		}
 		argv := agentTaskArgv(run, harnesses)
 		execID, xerr := s.cfg.Runner.Exec(recordingOnlyCall(execution.bind(ctx), run), ref, argv)
+		step, reason, hint := auditStepStartAgentExec, "agent_start", agentStartFailedHint
 		if xerr == nil {
+			// The exec was created: a failure from here on is a started agent the control plane cannot track.
 			xerr = s.bindRunnerExecution(ctx, execution, execID)
+			step, reason, hint = auditStepPersistExecID, "agent_track", agentTrackFailedHint
 		}
 		if xerr != nil {
 			s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.exec",
-				run.ID.String(), "failure", mustJSON(map[string]any{"error": auditStep(ctx, auditStepStartAgentExec, xerr, slog.String("run_id", run.ID.String())), "reason": "agent_start"})))
+				run.ID.String(), "failure", mustJSON(map[string]any{"error": auditStep(ctx, step, xerr, slog.String("run_id", run.ID.String())), "reason": reason})))
 			s.stopSandboxOrAudit(ctx, run.ID, ref, "run.exec")
 			// Conditional: a concurrent kill may have moved RUNNING->KILLED; don't
 			// clobber it with FAILED.
 			// No never-started row: a failed Exec is not proof. A remote call that timed out or lost its link, a
 			// Kubernetes ephemeral-container update that timed out, and a Docker attach that failed after the exec
-			// was created can all follow an agent that started.
-			s.failAndRevoke(ctx, run.ID, types.RunRunning, "the agent process could not be started in the sandbox: "+xerr.Error())
+			// was created can all follow an agent that started. The cause is in the server log (auditStep), not
+			// in the hint the run's owner reads.
+			s.failAndRevoke(ctx, run.ID, types.RunRunning, hint)
 			return
 		}
 		if onAgentStarted != nil {
@@ -174,6 +179,12 @@ func (s *Server) startAgentsOrIdle(ctx context.Context, run types.AgentRun, harn
 	}
 }
 
+// The failure hints of an agent start the run's owner reads: fixed sentences, the cause stays in the server log.
+const (
+	agentStartFailedHint = "the agent process could not be started in the sandbox, so the run was stopped. Start the run again."
+	agentTrackFailedHint = "the agent process started but could not be tracked, so the run was stopped. Start the run again."
+)
+
 // statusDetailMacPrepDone is the run's status_detail once a macOS VM's interactive prep has succeeded: the
 // control plane's own stage line, as statusDetailBuilding is, in the "<stage>: <word>" shape. The projection
 // that serves a run blanks it for a RUNNING run, so it is read off the stored row (macPrepDone) and never
@@ -202,7 +213,20 @@ func macOSPrepRunning(stored types.AgentRun) bool {
 }
 
 // macPrepareTimeout bounds `agent-run --prepare`: a shallow clone of each repo and the harness setup.
-const macPrepareTimeout = 20 * time.Minute
+// A variable so a test can shorten it. It also bounds the two stage writes that frame the launcher.
+var macPrepareTimeout = 20 * time.Minute
+
+// macPrepCleanupTimeout bounds a failed prep's audit, sandbox stop and run failure, which run on a context
+// of their own so they still run once the prep's budget has expired.
+const macPrepCleanupTimeout = 2 * time.Minute
+
+// The sentences a failed prep ends the start with. Each is fixed: what the guest printed or a transport said
+// goes to the server log, never to the run's audit row or the hint its owner reads.
+const (
+	macPrepUnreachedMsg = "the machine could not be reached to prepare it, so the run was not started."
+	macPrepEndedMsg     = "the machine's preparation ended before it finished, so the run was not started."
+	macPrepRefusedMsg   = "the machine can't serve this run's setup in this release, so the run was not started."
+)
 
 // macPrepareArgv is the guest launcher's prep-only mode (macos_agentrun.go, prepareOnly).
 var macPrepareArgv = []string{"/usr/local/bin/agent-run", "--prepare"}
@@ -221,20 +245,23 @@ func (s *Server) prepareMacOSInteractive(ctx context.Context, run types.AgentRun
 	pctx, cancel := context.WithTimeout(ctx, macPrepareTimeout)
 	defer cancel()
 	exit := 0
-	sentence := s.recordMacPrepStage(ctx, run.ID, statusDetailMacPrepRunning)
+	sentence := s.recordMacPrepStage(pctx, run.ID, statusDetailMacPrepRunning)
 	if sentence == "" {
-		exit, sentence = s.runMacPrepare(pctx, ref)
+		exit, sentence = s.runMacPrepare(pctx, run.ID, ref)
 	}
 	if sentence == "" {
-		sentence = s.recordMacPrepStage(ctx, run.ID, statusDetailMacPrepDone)
+		sentence = s.recordMacPrepStage(pctx, run.ID, statusDetailMacPrepDone)
 	}
 	if sentence != "" {
-		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.exec",
+		// The prep's budget may be spent: the failure's own steps get a context that outlives it.
+		cctx, ccancel := context.WithTimeout(context.WithoutCancel(ctx), macPrepCleanupTimeout)
+		defer ccancel()
+		s.recordAudit(cctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.exec",
 			run.ID.String(), "failure", mustJSON(map[string]any{
 				"argv": macPrepareArgv, "error": sentence, "exit_code": exit, "reason": "interactive_prepare"})))
-		s.stopSandboxOrAudit(ctx, run.ID, ref, "run.exec")
-		s.failAndRevokeNeverStarted(ctx, run.ID, types.RunRunning, sentence)
-		s.macWindowForgetPending(ctx, run) // a window asked for at start is asked only after a prep that succeeded
+		s.stopSandboxOrAudit(cctx, run.ID, ref, "run.exec")
+		s.failAndRevokeNeverStarted(cctx, run.ID, types.RunRunning, sentence)
+		s.macWindowForgetPending(cctx, run) // a window asked for at start is asked only after a prep that succeeded
 		return false
 	}
 	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.exec",
@@ -243,11 +270,14 @@ func (s *Server) prepareMacOSInteractive(ctx context.Context, run types.AgentRun
 }
 
 // runMacPrepare runs the prep launcher to its exit and returns the sentence the start fails with: empty when
-// it exited 0, the launcher's own sentence when it printed one, else a plain account of how it ended.
-func (s *Server) runMacPrepare(ctx context.Context, ref string) (exit int, sentence string) {
+// it exited 0, else a fixed account of how it ended. What the guest printed and what the transport said are
+// logged for the operator and never returned.
+func (s *Server) runMacPrepare(ctx context.Context, runID uuid.UUID, ref string) (exit int, sentence string) {
 	sess, err := s.cfg.Runner.ExecStream(ctx, ref, runner.ExecSpec{Argv: macPrepareArgv, NoStdin: true})
 	if err != nil {
-		return -1, "the machine could not be prepared: " + err.Error()
+		slog.ErrorContext(ctx, "wardynd: could not open the macOS VM prep exec",
+			slog.String("run_id", runID.String()), slog.Any("err", err))
+		return -1, macPrepUnreachedMsg
 	}
 	defer func() { _ = sess.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = sess.Close() })
@@ -276,12 +306,18 @@ func (s *Server) runMacPrepare(ctx context.Context, ref string) (exit int, sente
 	case ctx.Err() != nil:
 		return -1, "the machine's preparation did not finish in time, so the run was not started."
 	case werr != nil:
-		return -1, "the machine could not be prepared: " + werr.Error()
+		slog.ErrorContext(ctx, "wardynd: the macOS VM prep exec did not report an exit",
+			slog.String("run_id", runID.String()), slog.Any("err", werr))
+		return -1, macPrepEndedMsg
 	case exit == 0:
 		return 0, ""
 	}
 	if line := launcherSentence(string(errOut.b) + "\n" + string(out.b)); line != "" {
-		return exit, line
+		slog.WarnContext(ctx, "wardynd: the macOS VM launcher refused or failed the prep",
+			slog.String("run_id", runID.String()), slog.Int("exit", exit), slog.String("guest_output", line))
+	}
+	if exit == guestagent.AgentRunRefused {
+		return exit, macPrepRefusedMsg
 	}
 	return exit, "the machine's preparation failed (agent-run --prepare exited " + strconv.Itoa(exit) + "), so the run was not started."
 }
