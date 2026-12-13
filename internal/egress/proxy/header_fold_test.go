@@ -392,37 +392,46 @@ func TestStoredPunctuatedCredentialWordExtraHeaderIsSent(t *testing.T) {
 	}
 }
 
-// The credential-word rule reads a name as written: a word written whole refuses (on a save, and on a stored
-// config's load), a word spelled across punctuation does not, and the save and the load agree on every name.
-func TestCredentialNameRefusalReadsTheNameAsWritten(t *testing.T) {
-	refused := []string{"X-Password", "X-Api-Key", "X_Password", "x.api.key", "X-Auth-Scope", "X-Monkey", "X-Passwords"}
-	sent := []string{"Pass-Word", "Pass_Word", "X-Sec-Retry", "X-Stack-Eyes", "X.To.Ken", "X-Team"}
-	for _, name := range refused {
-		if ReservedExtraHeader(name) == nil || StoredExtraHeaderRefusal(name) == nil {
-			t.Errorf("%q: save = %v, stored = %v, want both refused", name, ReservedExtraHeader(name), StoredExtraHeaderRefusal(name))
-		}
-		if _, err := LoadConfigBytes(llmHeadersConfig(t, map[string]string{anthropicHost: "https://" + portkeyGatewayHost + "/v1"},
-			map[string]map[string]string{portkeyGatewayHost: {name: "v"}})); err == nil {
-			t.Errorf("a stored config with %q loaded, want the strict rule to refuse it", name)
-		}
-	}
-	for _, name := range sent {
-		if err := ReservedExtraHeader(name); err != nil {
-			t.Errorf("save of %q = %v, want it accepted", name, err)
-		}
-		if err := StoredExtraHeaderRefusal(name); err != nil {
-			t.Errorf("stored %q = %v, want it accepted", name, err)
-		}
-		if _, err := LoadConfigBytes(llmHeadersConfig(t, map[string]string{anthropicHost: "https://" + portkeyGatewayHost + "/v1"},
-			map[string]map[string]string{portkeyGatewayHost: {name: "v"}})); err != nil {
-			t.Errorf("a stored config with %q = %v, want it loaded", name, err)
+// A name is a credential name when one of its words, split on '-', '_' and '.', is a credential word. The
+// same rule answers on a save, on a stored config's load and on the send, and a name is sent exactly when
+// the save accepts it and the load loads it. '~' is no word break.
+func TestCredentialNameRefusalIsWholeWords(t *testing.T) {
+	refused := []string{"X-Password", "X_Password", "x.password", "X-Api-Key", "x.api.key", "X-Secret", "X-Token",
+		"X-Auth-Scope", "X-Session-Cookie", "x-portkey-api-key"}
+	accepted := []string{"X-Monkey", "X-Keyring", "X-Passwords", "X-Stack-Eyes", "Pass-Word", "Pass_Word", "X-Sec-Retry",
+		"X.To.Ken", "X-Team", "X-Portkey-Provider", "X~Password"}
+	gwUp := map[string]string{anthropicHost: "https://" + portkeyGatewayHost + "/v1"}
+	for _, tc := range []struct {
+		names []string
+		ok    bool
+	}{{refused, false}, {accepted, true}} {
+		for _, name := range tc.names {
+			if got := ReservedExtraHeader(name) == nil; got != tc.ok {
+				t.Errorf("save of %q accepted = %v, want %v", name, got, tc.ok)
+			}
+			if got := StoredExtraHeaderRefusal(name) == nil; got != tc.ok {
+				t.Errorf("stored %q accepted = %v, want %v", name, got, tc.ok)
+			}
+			_, err := LoadConfigBytes(llmHeadersConfig(t, gwUp, map[string]map[string]string{portkeyGatewayHost: {name: "v"}}))
+			if got := err == nil; got != tc.ok {
+				t.Errorf("config load of %q accepted = %v (%v), want %v", name, got, err, tc.ok)
+			}
+			var p *Proxy
+			captureSlogDuring(t, func() {
+				p = foldedProxy(portkeyGatewayHost, map[string]map[string]string{portkeyGatewayHost: {name: "v"}}, false)
+			})
+			h := http.Header{}
+			p.applyExtraHeaders(h, portkeyGatewayHost, 443, true, "")
+			if got := len(rawEntry(h, http.CanonicalHeaderKey(name))) == 1; got != tc.ok {
+				t.Errorf("send of %q sent = %v (%v), want %v", name, got, h, tc.ok)
+			}
 		}
 	}
 }
 
-// "portkey" is exempt from the credential-word scan only as written: a name that spells port, then
-// punctuation, then key is a key. The exemption is applied before punctuation is dropped.
-func TestReservedExtraHeaderPortkeyExemptionIsAsWritten(t *testing.T) {
+// "portkey" is a word of its own: x-portkey-provider is no credential, and a key written beside it still is.
+// A key split across a break (Port-Key) is the word "key".
+func TestReservedExtraHeaderPortkeyIsOneWord(t *testing.T) {
 	for _, name := range []string{"X-Support-Key", "Export-Key", "X-Import-Key", "X-Port-Key", "Support_Key", "x.port.key"} {
 		if ReservedExtraHeader(name) == nil {
 			t.Errorf("ReservedExtraHeader(%q) = nil, want a refusal", name)

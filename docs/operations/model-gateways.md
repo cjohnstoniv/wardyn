@@ -62,7 +62,7 @@
 | Where | A `custom_endpoint` provider only. None by default. |
 | How many | At most 8, each value 1 to 2048 bytes |
 | Order on the wire | The stored credential, then the extra headers, which replace a sandbox header of the same name |
-| Refused names | Credential headers the proxy owns, hop-by-hop and framing headers, `X-Wardyn-*`, the provider's own auth header, and any name that reads as a credential (`key`, `token`, `secret`, `auth`, `password`, `cookie`, `credential`) |
+| Refused names | Credential headers the proxy owns, hop-by-hop and framing headers, `X-Wardyn-*`, the provider's auth header, and a name with a word (split on `-_.`) `key`, `token`, `secret`, `auth`, `password`, `cookie`, `credential` |
 | Refused values | A value that looks like an API key or matches a secret format |
 | On a change | Every person's stored credential for the provider is removed, as for a `base_url` change. A running run keeps the old headers, so its credential stops even after a key is saved again, unless started before this release (below): relaunch it |
 

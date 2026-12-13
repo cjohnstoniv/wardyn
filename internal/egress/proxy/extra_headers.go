@@ -42,7 +42,7 @@ var framingHeaders = []string{
 	"Accept-Encoding", "Range", "If-Range",
 }
 
-// credentialNameWords make a name read as a credential. The gateway's credential is the injected one; an
+// credentialNameWords are the words that make a name read as a credential. The gateway's credential is the injected one; an
 // admin who needs another secret on the wire uses a second integration, not a plain-text header.
 var credentialNameWords = []string{"key", "token", "secret", "auth", "password", "cookie", "credential"}
 
@@ -120,17 +120,16 @@ func plainHeaderName(name string) bool {
 	return true
 }
 
-// credentialNameRefusal says why name reads as a credential, or nil. The name is read as written, the same
-// way on a save, on a stored config's load and at startup, so a name a save accepts always loads; a word
-// spelled across punctuation (Pass-Word) is two words, not a credential word.
+// credentialNameRefusal says why name reads as a credential, or nil. A name is a credential name when one of
+// its words, split on '-', '_' and '.' and compared ignoring case, is a credential word. One rule for a save,
+// a stored config's load, the startup skip and the send, so a name a save accepts always loads. Other bytes
+// ("~") are not word breaks, and a word spelled across a break (Pass-Word) or inside a longer word
+// (Monkey, Keyring, Passwords) is not a credential word. A product name such as portkey is one word, so
+// x-portkey-provider needs no exemption while x-portkey-api-key is still refused by "key".
 func credentialNameRefusal(name string) error {
-	// "portkey" is a product name, not a key: without it the name of the gateway this exists for
-	// (x-portkey-provider) would read as a credential. x-portkey-api-key still does, by "key" in "api-key".
-	// It is removed from the name as written, so "x-port-key" is no portkey.
-	scan := strings.ReplaceAll(strings.ToLower(name), "portkey", "")
-	for _, word := range credentialNameWords {
-		if strings.Contains(scan, word) {
-			return fmt.Errorf("%q reads as a credential (its name contains %q)", name, word)
+	for _, word := range strings.FieldsFunc(strings.ToLower(name), func(r rune) bool { return r == '-' || r == '_' || r == '.' }) {
+		if slices.Contains(credentialNameWords, word) {
+			return fmt.Errorf("%q reads as a credential (its name has the word %q)", name, word)
 		}
 	}
 	return nil
