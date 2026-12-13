@@ -339,16 +339,18 @@ func TestFenceReleasedNestedHoldCannotAuthorizeReentry(t *testing.T) {
 	if cctx.Err() == nil {
 		t.Error("the nested hold's context outlived its release")
 	}
+	tries = stmts.tries.Load()
+	if _, rrelease, _, _ := l.TryLock(cctx, startKey(2)); rrelease != nil {
+		rrelease()
+	}
+	if stmts.tries.Load() == tries {
+		t.Error("a released nested hold's context re-entered its key without taking it")
+	}
 	_, again, err := l.Lock(octx, startKey(2), time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer again()
-	tries = stmts.tries.Load()
-	l.TryLock(cctx, startKey(2)) //nolint:errcheck // only whether it reached the session
-	if stmts.tries.Load() == tries {
-		t.Error("a released nested hold's context re-entered its key without taking it")
-	}
 	if err := LockHeld(cctx); !errors.Is(err, ErrLockLost) {
 		t.Errorf("LockHeld on a released nested hold's context = %v, want ErrLockLost", err)
 	}
