@@ -227,6 +227,49 @@ func TestInternalApprovalTellsTheSandboxAboutAHandBack(t *testing.T) {
 	}
 }
 
+// TestApprovalPolicyServable_NoGate: a service without the policy gate cannot name the caller's subject, so a
+// stamped row of a non-exempt kind is answered the retryable 503 on the poll and the expire, with no row state and
+// the row left as it was; an exempt kind and a row raised before stamps existed are served as before.
+func TestApprovalPolicyServable_NoGate(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		kind    types.ApprovalKind
+		stamped bool
+		want    int
+	}{
+		{"stamped tool call", types.ApprovalToolCall, true, http.StatusServiceUnavailable},
+		{"unstamped tool call", types.ApprovalToolCall, false, http.StatusOK},
+		{"stamped take over is exempt", types.ApprovalHumanTakeover, true, http.StatusOK},
+	} {
+		for _, op := range []struct{ name, method, suffix string }{{"poll", http.MethodGet, ""}, {"expire", http.MethodPost, "/expire"}} {
+			t.Run(tc.name+" "+op.name, func(t *testing.T) {
+				h := newHarness(t) // its approval service has no policy gate
+				runID := uuid.New()
+				tok := h.mintRunToken(t, runID)
+				id := uuid.New()
+				ap := types.ApprovalRequest{ID: id, RunID: runID, Kind: tc.kind, State: types.ApprovalPending,
+					RequestedScope: json.RawMessage(`{}`), RequestedAt: time.Now().UTC()}
+				if tc.stamped {
+					ap.PolicyGeneration, ap.PolicyDigest = 1, "d1"
+				}
+				h.approvals.byID[id] = ap
+				w := do(t, h.srv, op.method, "/api/v1/internal/approvals/"+id.String()+op.suffix, tok, "")
+				if w.Code != tc.want {
+					t.Fatalf("%s: %d %s; want %d", op.name, w.Code, w.Body.String(), tc.want)
+				}
+				if tc.want == http.StatusServiceUnavailable {
+					if policyStampReason(t, w) != reasonApprovalPolicyUnknown || strings.Contains(w.Body.String(), `"state"`) {
+						t.Errorf("refusal = %s, want %s with no row state", w.Body.String(), reasonApprovalPolicyUnknown)
+					}
+					if got := h.approvals.byID[id].State; got != types.ApprovalPending || len(h.approvals.expiredCalls()) != 0 {
+						t.Errorf("row state %s, expire calls %d; want the row untouched", got, len(h.approvals.expiredCalls()))
+					}
+				}
+			})
+		}
+	}
+}
+
 // TestHandleInternalExpireApproval_PolicyGate: the expire door runs the poll's gate and subject steps before the
 // row moves and again before its state is answered. A caller the poll would not serve, such as a proxy outgoing
 // after a revive, gets the poll's answer and no row state, so a row approved under the older generation is never
