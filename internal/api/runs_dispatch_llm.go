@@ -302,30 +302,57 @@ func llmInspectMITMEnabled(policy *types.RunPolicySpec) bool {
 const inspectableLLMRefusal = "require_inspectable_llm: the resolved LLM transport is opaque (Bedrock — both " +
 	"SigV4 and bearer, which Wardyn can decrypt but has no extractor for); choose an inspectable model provider"
 
+// inspectableRouteRefusal is the same refusal for a harness whose model route has no prompt extractor.
+const inspectableRouteRefusal = "require_inspectable_llm: a harness of this run calls its model over the OpenAI Responses route, " +
+	"which Wardyn has no prompt extractor for; choose a harness whose model route is inspectable"
+
+// harnessModelRouteInspectable reports whether the proxy has a prompt extractor for the route harness
+// calls its model over. The codex-cli harness uses the OpenAI Responses route, which the proxy's OpenAI
+// classifier (classifyOpenAILLM) marks uninspected; the other harnesses' routes are scanned. Drop the
+// harness from this list when its route gets an extractor.
+func harnessModelRouteInspectable(harness string) bool { return harness != codexHarness }
+
+// modelCallHarnesses are the harnesses of pairs whose model calls Wardyn brokers in this run: none for a
+// run that starts no agent (a plain command, or a workspace-linked run nobody drives).
+func modelCallHarnesses(run types.AgentRun, p dispatchParams, pairs []types.RunHarness) []types.RunHarness {
+	if isModelRun(p.TaskMode, run.WorkspaceID, run.SourceID, p.Interactive) || (p.TaskMode == "exec" && len(p.Harnesses) > 0) {
+		return pairs
+	}
+	return nil
+}
+
 // enforceInspectableLLM fails CLOSED at schedule time when inspection is REQUIRED
-// but the resolved LLM transport is OPAQUE: BEDROCK, both sub-modes.
+// but the run's LLM traffic is OPAQUE: the resolved transport is BEDROCK, both
+// sub-modes, or a selected harness (the started one or any other in the set)
+// calls its model over a route with no prompt extractor (harnessModelRouteInspectable).
 // require_inspectable_llm is a RUNTIME guarantee (policy.go), and MITM only makes
 // a body READABLE; scanning needs an extractor and a prompt-bearing channel,
 // and Bedrock has neither (contentscan.Extract handles anthropic.messages /
 // openai.chat / generic / mcp.jsonrpc; channelForHost gives bedrock-runtime
 // ChannelGeneric, not prompt-bearing), so an "inspectable" bearer run would get
 // ZERO scan coverage. When an extractor and channel exist, re-exempt the bearer
-// arm HERE and say so in THREAT-MODEL 5.1a. Every other provider kind is
-// inspectable (providerSubscriptionChannelHosts). The default
+// arm HERE and say so in THREAT-MODEL 5.1a. Every other provider kind on an
+// inspectable route is inspectable (providerSubscriptionChannelHosts). The default
 // (require_inspectable_llm=false) degrades visibly instead. Returns false when the
 // run was marked FAILED (CAS from STARTING) and dispatch must stop.
-func (s *Server) enforceInspectableLLM(ctx context.Context, run types.AgentRun, policy *types.RunPolicySpec, llm llmTransport) bool {
+func (s *Server) enforceInspectableLLM(ctx context.Context, run types.AgentRun, policy *types.RunPolicySpec, llm llmTransport, harnesses []types.RunHarness) bool {
 	li := policy.LLMInspection
 	if li == nil || !li.RequireInspectableLLM || !llmModeOn(li.Mode) {
 		return true
 	}
-	if llm.bedrockReady {
-		s.failAndRevoke(ctx, run.ID, types.RunStarting, inspectableLLMRefusal)
-		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
-			run.ID.String(), "failure", mustJSON(map[string]any{"error": inspectableLLMRefusal})))
-		return false
+	refusal := ""
+	switch {
+	case llm.bedrockReady:
+		refusal = inspectableLLMRefusal
+	case slices.ContainsFunc(harnesses, func(h types.RunHarness) bool { return !harnessModelRouteInspectable(h.Harness) }):
+		refusal = inspectableRouteRefusal
+	default:
+		return true
 	}
-	return true
+	s.failAndRevoke(ctx, run.ID, types.RunStarting, refusal)
+	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
+		run.ID.String(), "failure", mustJSON(map[string]any{"error": refusal})))
+	return false
 }
 
 // dispatchLLMPlan is what the LLM/credential-injection phase decides: the
@@ -528,7 +555,7 @@ func (s *Server) resolveLLMInjections(ctx context.Context, run types.AgentRun, p
 	// LLM transport is OPAQUE — see enforceInspectableLLM.
 	// A snapshot of this run is checked against facts its dispatch records next (recordDispatchSecretFacts), only
 	// once that check held; the two share one branch, so this function's complexity is unchanged.
-	inspectable := s.enforceInspectableLLM(ctx, run, policy, llm)
+	inspectable := s.enforceInspectableLLM(ctx, run, policy, llm, modelCallHarnesses(run, p, pairs))
 	if !s.recordDispatchSecretFacts(ctx, run, p, llm, siteCfg, siteCfgOK, inspectable) {
 		return dispatchLLMPlan{}, false
 	}

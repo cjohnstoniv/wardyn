@@ -51,7 +51,7 @@ func TestEnforceInspectableLLM_BedrockBearerIsOpaque(t *testing.T) {
 			srv := New(baseTestConfig(h, st))
 			run := types.AgentRun{ID: uuid.New(), Agent: "claude-code", State: types.RunStarting}
 
-			if srv.enforceInspectableLLM(context.Background(), run, strict, llm) {
+			if srv.enforceInspectableLLM(context.Background(), run, strict, llm, nil) {
 				t.Fatalf("%s: enforceInspectableLLM admitted an opaque Bedrock transport under require_inspectable_llm", name)
 			}
 			if !st.failed {
@@ -72,7 +72,7 @@ func TestEnforceInspectableLLM_InspectableStillAdmitted(t *testing.T) {
 		Mode: "alert", DetectSecrets: true, RequireInspectableLLM: true, InterceptTLS: true,
 	}}
 
-	if !srv.enforceInspectableLLM(context.Background(), run, strict, llmTransport{}) {
+	if !srv.enforceInspectableLLM(context.Background(), run, strict, llmTransport{}, []types.RunHarness{{Harness: "claude-code"}}) {
 		t.Fatal("the inspectable api-key transport must still be admitted")
 	}
 	if st.failed {
@@ -95,7 +95,58 @@ func TestLLMInspectionModeIsReadTrimmedAtDispatch(t *testing.T) {
 	st := &inspectableGateStore{}
 	srv := New(baseTestConfig(newHarness(t), st))
 	spec := &types.RunPolicySpec{LLMInspection: &types.LLMInspectionSpec{Mode: " off", RequireInspectableLLM: true}}
-	if !srv.enforceInspectableLLM(context.Background(), types.AgentRun{ID: uuid.New()}, spec, llmTransport{bedrockReady: true}) || st.failed {
+	if !srv.enforceInspectableLLM(context.Background(), types.AgentRun{ID: uuid.New()}, spec, llmTransport{bedrockReady: true}, nil) || st.failed {
 		t.Error(`require_inspectable_llm with mode " off" failed a Bedrock run, though inspection is off`)
+	}
+}
+
+// A harness whose model route has no prompt extractor is refused under require_inspectable_llm, whether it is the
+// run's own agent or another harness of the set; an inspectable harness, or the same harness without the policy,
+// is admitted. A run that starts no agent is not asked.
+func TestEnforceInspectableLLM_ResponsesRouteHarnessIsOpaque(t *testing.T) {
+	strict := &types.RunPolicySpec{LLMInspection: &types.LLMInspectionSpec{
+		Mode: "alert", DetectSecrets: true, RequireInspectableLLM: true, InterceptTLS: true,
+	}}
+	lenient := &types.RunPolicySpec{LLMInspection: &types.LLMInspectionSpec{Mode: "alert", InterceptTLS: true}}
+	for name, tc := range map[string]struct {
+		policy    *types.RunPolicySpec
+		harnesses []types.RunHarness
+		admitted  bool
+	}{
+		"primary":                {strict, []types.RunHarness{{Harness: "codex-cli"}}, false},
+		"secondary":              {strict, []types.RunHarness{{Harness: "claude-code"}, {Harness: "codex-cli", ModelProviderID: "p"}}, false},
+		"inspectable harnesses":  {strict, []types.RunHarness{{Harness: "claude-code"}}, true},
+		"policy does not ask":    {lenient, []types.RunHarness{{Harness: "codex-cli"}}, true},
+		"no model-calling agent": {strict, nil, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := &inspectableGateStore{}
+			srv := New(baseTestConfig(newHarness(t), st))
+			run := types.AgentRun{ID: uuid.New(), Agent: "codex-cli", State: types.RunStarting}
+			if got := srv.enforceInspectableLLM(context.Background(), run, tc.policy, llmTransport{}, tc.harnesses); got != tc.admitted {
+				t.Fatalf("admitted = %v, want %v", got, tc.admitted)
+			}
+			if st.failed == tc.admitted {
+				t.Errorf("run failed = %v, want %v", st.failed, !tc.admitted)
+			}
+		})
+	}
+}
+
+// Which harnesses the gate reads: a model run's whole set, none for a plain command.
+func TestModelCallHarnesses(t *testing.T) {
+	pairs := []types.RunHarness{{Harness: "codex-cli"}}
+	run := types.AgentRun{Agent: "codex-cli"}
+	for name, tc := range map[string]struct {
+		p    dispatchParams
+		want int
+	}{
+		"agent run":              {dispatchParams{}, 1},
+		"plain command":          {dispatchParams{TaskMode: "exec"}, 0},
+		"command with harnesses": {dispatchParams{TaskMode: "exec", Harnesses: []types.RunHarness{{Harness: "codex-cli"}}}, 1},
+	} {
+		if got := modelCallHarnesses(run, tc.p, pairs); len(got) != tc.want {
+			t.Errorf("%s: %d harnesses, want %d", name, len(got), tc.want)
+		}
 	}
 }
