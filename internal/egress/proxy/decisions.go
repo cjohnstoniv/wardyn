@@ -320,7 +320,9 @@ func (s *decisionSink) mirrorLoop() {
 		s.outMu.Lock()
 		_, _ = s.out.Write(l.b)
 		s.outMu.Unlock()
-		s.mirrorStalled.Store(false)
+		if s.mirrorStalled.Swap(false) {
+			slog.Warn("egress proxy: the decision output is draining again", slog.Uint64("lines_dropped", s.mirrorDropped.Load()))
+		}
 		close(l.done)
 	}
 }

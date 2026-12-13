@@ -682,32 +682,67 @@ func TestDecisionSpool_AckMovesACursorWithoutRewritingTheFile(t *testing.T) {
 		}
 		return sp
 	}
-	if re := reopen(); re.pending() != 2 || !sameIDs(spoolIDs(t, re), recs[1:]...) {
+	re := reopen()
+	if re.pending() != 2 || !sameIDs(spoolIDs(t, re), recs[1:]...) {
 		t.Fatalf("after a restart: %d held, ids %v; want the last two records", re.pending(), spoolIDs(t, re))
 	}
-	// An interrupted cut leaves no cursor beside the old file; a cursor off a line start is no cursor: either
-	// way every record is replayed.
-	if err := os.Remove(sp.ackPath()); err != nil {
+	if _, err := os.Stat(re.ackPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cursor after the restart cut the acknowledged prefix: %v", err)
+	}
+	// A cursor off a line start is no cursor: every record is replayed.
+	if err := os.WriteFile(re.ackPath(), []byte("5"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if re := reopen(); re.pending() != 3 || !sameIDs(spoolIDs(t, re), recs...) {
-		t.Fatalf("with no cursor: %d held, want all three", re.pending())
+	re = reopen()
+	if re.pending() != 2 || !sameIDs(spoolIDs(t, re), recs[1:]...) {
+		t.Fatalf("with a cursor inside a line: %d held, want both", re.pending())
 	}
-	if err := os.WriteFile(sp.ackPath(), []byte("5"), 0o600); err != nil {
+	if _, err := re.ack(2); err != nil {
 		t.Fatal(err)
 	}
-	if re := reopen(); re.pending() != 3 || !sameIDs(spoolIDs(t, re), recs...) {
-		t.Fatalf("with a cursor inside a line: %d held, want all three", re.pending())
-	}
-	if _, err := sp.ack(3); err != nil {
-		t.Fatal(err)
-	}
-	if st, err := os.Stat(sp.path); err != nil || st.Size() != 0 {
+	if st, err := os.Stat(re.path); err != nil || st.Size() != 0 {
 		t.Fatalf("after every record is acknowledged the file is %v bytes, %v; want empty", st, err)
 	}
-	if _, err := os.Stat(sp.ackPath()); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(re.ackPath()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("cursor after the file was emptied: %v", err)
 	}
+}
+
+// The acknowledged prefix counts against the caps, so a spool that was acknowledged in part and then filled
+// to its caps is still whole when its cursor is lost: a reopen reads the file from the start and drops nothing.
+func TestDecisionSpool_ReopenWithoutTheCursorDropsNothingAtTheCaps(t *testing.T) {
+	dir, runID := t.TempDir(), uuid.New()
+	sp, _, err := openDecisionSpool(dir, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	one := mustRecord(t, 0)
+	fill := func(n int) []batchRecord { return slicesRepeat(one, n) }
+	if err := sp.append(fill(100)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.ack(60); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.append(fill(decisionSpoolMaxRecords - 40)); err != nil {
+		t.Fatalf("append up to the cap after an acknowledgement: %v", err)
+	}
+	if err := sp.append(fill(1)); !errors.Is(err, errDecisionSpoolFull) {
+		t.Fatalf("append past the cap = %v, want the spool full", err)
+	}
+	_ = os.Remove(sp.ackPath())
+	re, bad, err := openDecisionSpool(dir, runID)
+	if err != nil || bad != 0 || re.pending() != decisionSpoolMaxRecords {
+		t.Fatalf("reopen without the cursor: bad %d, %d held, %v; want 0 and %d", bad, re.pending(), err, decisionSpoolMaxRecords)
+	}
+}
+
+func slicesRepeat(r batchRecord, n int) []batchRecord {
+	out := make([]batchRecord, n)
+	for i := range out {
+		out[i] = r
+	}
+	return out
 }
 
 // Once the acknowledged prefix is a megabyte and half the file it is cut away, the cursor with it, and what

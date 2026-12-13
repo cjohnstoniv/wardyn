@@ -29,7 +29,7 @@ const (
 	// batches' advertisement keeps each record's own time inside a wider window for it.
 	DecisionReplayHeader = "Wardyn-Decision-Replay"
 
-	// decisionSpoolMaxRecords and decisionSpoolMaxBytes bound the file; an append past either is refused.
+	// decisionSpoolMaxRecords and decisionSpoolMaxBytes bound the file, acknowledged prefix included; an append past either is refused.
 	decisionSpoolMaxRecords = 50_000
 	decisionSpoolMaxBytes   = 32 << 20
 
@@ -54,13 +54,15 @@ const decisionAckCompactMin = 1 << 20
 
 // decisionSpool is the file and the cursor in front of its acknowledged prefix: records and bytes count what
 // the cursor leaves. An acknowledgement moves the cursor, which is kept in the file at ackPath; the prefix is
-// cut away only by a rewrite, so replaying a backlog does not copy it again for every batch.
+// cut away only by a rewrite, so replaying a backlog does not copy it again for every batch. The prefix counts
+// against the file's caps (ackedRecords and acked), so a reopen that loses the cursor still holds every line.
 type decisionSpool struct {
-	mu      sync.Mutex
-	path    string
-	records int
-	bytes   int64
-	acked   int64 // the offset of the first unacknowledged line
+	mu           sync.Mutex
+	path         string
+	records      int
+	bytes        int64
+	acked        int64 // the offset of the first unacknowledged line
+	ackedRecords int   // the lines before it
 }
 
 // ackPath is where the cursor is kept: the offset of the first unacknowledged line, in decimal. A cursor that
@@ -151,14 +153,15 @@ func openDecisionSpool(dir string, runID uuid.UUID) (*decisionSpool, uint64, err
 	if err != nil {
 		return nil, 0, err
 	}
-	// A last record with no newline is rewritten with one: the next append would otherwise join onto it.
-	if bad > 0 || sp.unterminated() {
+	// A last record with no newline is rewritten with one: the next append would otherwise join onto it. A
+	// cursor past the start is cut away here, so the file holds only unacknowledged lines and the caps count it.
+	if bad > 0 || off > 0 || sp.unterminated() {
 		if err := sp.rewrite(lines); err != nil {
 			return nil, 0, err
 		}
 		off = 0
 	}
-	sp.acked, sp.records = off, len(lines)
+	sp.acked, sp.records, sp.bytes = off, len(lines), 0
 	for _, l := range lines {
 		sp.bytes += int64(len(l)) + 1
 	}
@@ -207,6 +210,13 @@ func (sp *decisionSpool) append(recs []batchRecord) error {
 	defer sp.mu.Unlock()
 	if sp.records+len(recs) > decisionSpoolMaxRecords || sp.bytes+size > decisionSpoolMaxBytes {
 		return errDecisionSpoolFull
+	}
+	// The file is bounded by the same caps, acknowledged prefix included: past them it is cut first, as a
+	// reopen without the cursor reads the whole file and keeps no more than the caps.
+	if sp.ackedRecords+sp.records+len(recs) > decisionSpoolMaxRecords || sp.acked+sp.bytes+size > decisionSpoolMaxBytes {
+		if _, err := sp.compact(sp.acked); err != nil {
+			return err
+		}
 	}
 	f, err := os.OpenFile(sp.path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {
@@ -389,7 +399,7 @@ func (sp *decisionSpool) ack(consumed int) (lost int, err error) {
 	if err := sp.writeAck(off); err != nil {
 		return 0, err
 	}
-	sp.records, sp.bytes, sp.acked = max(sp.records-lines, 0), max(sp.bytes-(off-sp.acked), 0), off
+	sp.records, sp.bytes, sp.acked, sp.ackedRecords = max(sp.records-lines, 0), max(sp.bytes-(off-sp.acked), 0), off, sp.ackedRecords+lines
 	return 0, nil
 }
 
@@ -475,7 +485,7 @@ func (sp *decisionSpool) rewrite(lines [][]byte) error {
 		_ = os.Remove(tmp.Name())
 		return err
 	}
-	sp.records, sp.bytes, sp.acked = len(lines), size, 0
+	sp.records, sp.bytes, sp.acked, sp.ackedRecords = len(lines), size, 0, 0
 	return nil
 }
 
