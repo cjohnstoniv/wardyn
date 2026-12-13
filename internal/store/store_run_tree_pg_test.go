@@ -117,6 +117,46 @@ func TestCreateChildRunRefusedUnderEndedAncestor(t *testing.T) {
 	}
 }
 
+// A child under a RUNNING parent or grandparent whose lease ended (lost_reason 'ended') is refused and leaves no row;
+// an outage mark alone does not refuse it.
+func TestCreateChildRunRefusedUnderLeaseEndedAncestor(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	ctx := context.Background()
+	st := store.NewPG(pool)
+	mark := func(id uuid.UUID, reason types.LostReason) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `UPDATE agent_runs SET lost_at = now(), lost_reason = $2 WHERE id = $1`, id, string(reason)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	parent := persistRun(t, ctx, pool, newRun(types.RunRunning))
+	mark(parent.ID, types.LostEnded)
+	child := childOf(parent, types.RunRunning)
+	if _, err := st.CreateRun(ctx, child); !errors.Is(err, store.ErrRunParentEnded) {
+		t.Fatalf("a child of a RUNNING parent whose lease ended: %v, want ErrRunParentEnded", err)
+	}
+	if runExists(t, pool, child.ID) {
+		t.Error("a refused child left its row")
+	}
+
+	chain := treeOf(t, ctx, pool)[:3]
+	mark(chain[0].ID, types.LostEnded)
+	deep := childOf(chain[2], types.RunRunning)
+	if _, err := st.CreateRun(ctx, deep); !errors.Is(err, store.ErrRunParentEnded) {
+		t.Fatalf("a child under a RUNNING parent with a lease-ended grandparent: %v, want ErrRunParentEnded", err)
+	}
+	if runExists(t, pool, deep.ID) {
+		t.Error("a refused grandchild left its row")
+	}
+
+	outage := persistRun(t, ctx, pool, newRun(types.RunRunning))
+	mark(outage.ID, types.LostOutage)
+	if _, err := st.CreateRun(ctx, childOf(outage, types.RunRunning)); err != nil {
+		t.Fatalf("a child of a parent kept in an outage: %v, want it admitted", err)
+	}
+}
+
 func TestCreateChildRunRefusesWrongLineage(t *testing.T) {
 	pool := runsPGPoolIsolated(t)
 	ctx := context.Background()

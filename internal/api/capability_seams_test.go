@@ -834,6 +834,7 @@ func TestMeCapabilities_HidesCreatedBy(t *testing.T) {
 
 	h := newHarness(t)
 	h.srv.cfg.OIDC = &oidc.Authenticator{}
+	h.srv.cfg.AllowEmailMappings = true // the email-keyed row is the caller's only with a trusted email
 	h.srv.cfg.Store = &capStore{grants: []types.CapabilityGrant{g}, enf: map[string]bool{capSecret: true}}
 	h.srv.router = h.srv.routes()
 
@@ -853,5 +854,56 @@ func TestMeCapabilities_HidesCreatedBy(t *testing.T) {
 	}
 	if len(got.Grants) != 1 || got.Grants[0].Value != "anthropic-api-key" {
 		t.Fatalf("grants = %+v, want the member's own row, minus the author", got.Grants)
+	}
+}
+
+// GET /me/capabilities lists what the caller holds the way the resolver counts it: an allow matched only by an
+// email sign-in does not vouch for is no row and no truncation signal, a deny on it still shows, and the same
+// allow shows once the email is trusted.
+func TestMeCapabilities_ListsEmailAllowsOnlyForATrustedEmail(t *testing.T) {
+	byEmail := grant(types.CapabilitySubjectUser, capEmail, capSecret, "email-keyed", types.CapabilityAllow)
+	byEmail.CreatedBy = "admin@corp.example"
+	bySub := grant(types.CapabilitySubjectUser, capSub, capSecret, "sub-keyed", types.CapabilityAllow)
+	denied := grant(types.CapabilitySubjectUser, capEmail, capSecret, "email-denied", types.CapabilityDeny)
+	for _, tc := range []struct {
+		name      string
+		trusted   bool
+		query     string
+		want      []string
+		truncated bool
+	}{
+		{"untrusted email, whole list", false, "?limit=2", []string{"email-denied", "sub-keyed"}, false},
+		{"untrusted email, page of one", false, "?limit=1", []string{"sub-keyed"}, true},
+		{"trusted email", true, "?limit=3", []string{"email-denied", "email-keyed", "sub-keyed"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.srv.cfg.OIDC = &oidc.Authenticator{}
+			h.srv.cfg.AllowEmailMappings = tc.trusted
+			h.srv.cfg.Store = &capStore{grants: []types.CapabilityGrant{byEmail, bySub, denied}, enf: map[string]bool{capSecret: true}}
+			h.srv.router = h.srv.routes()
+			w := doSSO(t, h.srv, http.MethodGet, "/api/v1/me/capabilities"+tc.query, ssoSession(t, capSub, capEmail, oidc.RoleUser), "")
+			if w.Code != http.StatusOK {
+				t.Fatalf("GET /me/capabilities = %d: %s", w.Code, w.Body.String())
+			}
+			var got meCapabilitiesResponse
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			var values []string
+			for _, g := range got.Grants {
+				values = append(values, g.Value)
+				if g.CreatedBy != "" {
+					t.Errorf("row %q names its author", g.Value)
+				}
+			}
+			slices.Sort(values)
+			if !slices.Equal(values, tc.want) {
+				t.Errorf("grants = %v, want %v", values, tc.want)
+			}
+			if gotTrunc := w.Header().Get("X-Wardyn-Truncated") == "true"; gotTrunc != tc.truncated {
+				t.Errorf("X-Wardyn-Truncated = %v, want %v", gotTrunc, tc.truncated)
+			}
+		})
 	}
 }

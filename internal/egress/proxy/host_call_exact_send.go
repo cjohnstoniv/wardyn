@@ -25,7 +25,10 @@ func (p *Proxy) sendExactOnce(req *http.Request) (*http.Response, error) {
 	ctx, head := tapResponseHead(ctx, p.exactTransport.MaxResponseHeaderBytes)
 	resp, err := sendExactOn(p.exactTransport, req.WithContext(ctx))
 	if err == nil {
-		head.stripFolded(resp)
+		if err = head.stripFolded(resp); err != nil {
+			_ = resp.Body.Close()
+			return nil, err
+		}
 		return resp, nil
 	}
 	sniffed := errors.Is(err, errPeerSpeaksH2)

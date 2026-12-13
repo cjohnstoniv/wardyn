@@ -1,0 +1,330 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// The AWS sign-in wardynd runs itself (WARDYN_AWS_SIGNIN=server). wardynd asks
+// AWS IAM Identity Center for a device code inside the person's own
+// authenticated POST, the person approves it in their own browser, and AWS
+// returns the session to wardynd when the person's next GET redeems it; it is
+// stored where a sandbox sign-in's is. Only wardynd holds the device code and
+// the client secret, so only wardynd can redeem it, into the namespace of the
+// person who asked. It is a device-code sign-in, as the sandbox's is: whoever
+// approves the code at AWS signs the session in, and nothing binds that to the
+// person's Wardyn browser session.
+package api
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/awssso"
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+// AWSSignInFlagDefault is WARDYN_AWS_SIGNIN's default: the sign-in sandbox.
+const AWSSignInFlagDefault = "sandbox"
+
+// ResolveAWSSignIn reads WARDYN_AWS_SIGNIN: server runs an AWS sign-in in
+// wardynd, sandbox in a sign-in sandbox (trimmed, any case). Empty takes the
+// default; any other value is an error naming both.
+func ResolveAWSSignIn(raw string) (server bool, err error) {
+	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
+	case "":
+		return AWSSignInFlagDefault == "server", nil
+	case "server", "sandbox":
+		return v == "server", nil
+	}
+	return false, fmt.Errorf("WARDYN_AWS_SIGNIN=%s is not server or sandbox", strings.TrimSpace(raw))
+}
+
+// The server sign-in's states, on the wire.
+const (
+	awsSignInWaiting = "waiting"
+	awsSignInChoose  = "choose"
+	awsSignInDone    = "done"
+	awsSignInExpired = "expired"
+	awsSignInDenied  = "denied"
+	awsSignInFailed  = "failed"
+	awsSignInNone    = "none"
+)
+
+const (
+	awsSignInRegionRefusal   = "The AWS region %q is not an AWS region — ask your admin to correct it before you sign in"
+	awsSignInRefusedSentence = "AWS IAM Identity Center refused the sign-in for this access portal — ask your admin to check the access portal URL and region"
+	awsSignInLinkSentence    = "AWS IAM Identity Center answered with a sign-in link Wardyn does not recognise, so it is not shown — start the sign-in again"
+	awsSignInUnreachableMsg  = "Wardyn could not reach AWS IAM Identity Center just now — the sign-in is kept; try again in a moment"
+	awsSignInChoiceBody      = `Body must be {"sign_in_id":"<the sign-in>","account_id":"<account>","role_name":"<role>"}`
+	awsSignInNotChoosingMsg  = "This sign-in is not waiting for an account and role — check its state first"
+	awsSignInNotListedMsg    = "AWS did not list that account and role for this sign-in — choose one from the list"
+)
+
+// awsSignInAccount is one account a session reaches, with the roles listed for
+// the person in it.
+type awsSignInAccount struct {
+	AccountID   string   `json:"account_id"`
+	AccountName string   `json:"account_name"`
+	Roles       []string `json:"roles"`
+}
+
+// awsSignInReply is the server sign-in's answer to POST and GET. It never
+// carries the device code, the client secret or a token.
+type awsSignInReply struct {
+	Flow            string             `json:"flow"`
+	SignInID        string             `json:"sign_in_id,omitempty"`
+	State           string             `json:"state"`
+	VerificationURL string             `json:"verification_url,omitempty"`
+	UserCode        string             `json:"user_code,omitempty"`
+	ExpiresAt       *time.Time         `json:"expires_at,omitempty"`
+	IntervalSeconds int                `json:"interval_seconds,omitempty"`
+	Accounts        []awsSignInAccount `json:"accounts,omitempty"`
+	Reason          string             `json:"reason,omitempty"`
+}
+
+// awsSignInChoice is POST …/sign-in/choice's body.
+type awsSignInChoice struct {
+	SignInID  string `json:"sign_in_id"`
+	AccountID string `json:"account_id"`
+	RoleName  string `json:"role_name"`
+}
+
+// awsSSOClient is the AWS client a sign-in for region uses: the renewal's
+// transport and timeout, and the endpoint override when it is set.
+func (s *Server) awsSSOClient(region string) *awssso.Client {
+	return awssso.New(region, s.cfg.AWSSSOEndpointOverride, s.awsSSOTuning().Timeout)
+}
+
+// awsSignInLinkOK reports whether link is one the console may show: all of it
+// an AWS sign-in link (signInURLRe), unless the test endpoint override is set.
+func (s *Server) awsSignInLinkOK(link string) bool {
+	if s.cfg.AWSSSOEndpointOverride != "" {
+		return link != ""
+	}
+	loc := signInURLRe.FindStringIndex(signInASCIILower(link))
+	return loc != nil && loc[0] == 0 && loc[1] == len(link)
+}
+
+// awsSignInStamp is the harness.login.start data of a server sign-in: the
+// sandbox launch's stamp without its egress, and the flow.
+func awsSignInStamp(t loginTarget) map[string]any {
+	stamp := map[string]any{
+		"provider": awsSSOProvider, "flow": "server",
+		"sso_start_url":     t.startURL,
+		"credential_source": awsSSOCredentialSourceLabel(t.scope),
+		"owner":             t.scope.owner,
+		"sso_account_id":    t.pin.AccountID,
+		"sso_role_name":     t.pin.RoleName,
+	}
+	t.stampProvider(stamp)
+	return stamp
+}
+
+// startAWSSignIn is the POST of a server sign-in: a device code from AWS, the
+// person's pending record replaced by it, and the link and code answered.
+func (s *Server) startAWSSignIn(w http.ResponseWriter, r *http.Request, t loginTarget) {
+	if !awsSSORegionPattern.MatchString(t.region) {
+		writeErrorReason(w, http.StatusUnprocessableEntity, reasonAWSSignInRefused, fmt.Sprintf(awsSignInRegionRefusal, t.region))
+		return
+	}
+	if s.cfg.Secrets == nil {
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonModelProviderCredentialNoStore, mpcNoStore)
+		return
+	}
+	ctx := r.Context()
+	d, err := s.awsSSOClient(t.region).Start(ctx, t.startURL)
+	if err != nil {
+		logAWSSignInError(ctx, "start", err)
+	}
+	switch {
+	case awssso.KindOf(err) == awssso.KindUnreachable:
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonAWSSignInUnreachable, awsSignInUnreachableMsg)
+		return
+	case err != nil:
+		writeErrorReason(w, http.StatusUnprocessableEntity, reasonAWSSignInRefused, awsSignInRefusedSentence)
+		return
+	}
+	link := cmp.Or(d.VerificationURIComplete, d.VerificationURI)
+	if !s.awsSignInLinkOK(link) {
+		writeErrorReason(w, http.StatusUnprocessableEntity, reasonAWSSignInRefused, awsSignInLinkSentence)
+		return
+	}
+	data := awsSignInStamp(t)
+	var stamp loginRunStamp
+	if err := json.Unmarshal(mustJSON(data), &stamp); err != nil {
+		writeServerError(w, r, "stamp aws sign-in", err)
+		return
+	}
+	now := s.cfg.Now().UTC()
+	rec := awsSignInPending{
+		SignInID: uuid.NewString(), DeviceCode: d.DeviceCode, ClientID: d.ClientID, ClientSecret: d.ClientSecret,
+		RegistrationExpiresAt: d.ExpiresAt, VerificationURL: link, UserCode: d.UserCode,
+		ExpiresAt: now.Add(d.ExpiresIn), IntervalSeconds: int(d.Interval / time.Second), StartedAt: now, Stamp: stamp,
+	}
+	lctx, unlock, err := s.lockAWSSSOCapture(ctx, t.scope)
+	if err != nil {
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonCaptureSignInBusy, signInBusyRefusal)
+		return
+	}
+	err = s.putAWSSignInPending(lctx, t.scope, rec)
+	unlock()
+	if err != nil {
+		writeServerError(w, r, "store aws sign-in", err)
+		return
+	}
+	s.awsSignIns.put(t.scope, rec)
+	s.recordAudit(ctx, s.auditEvent(nil, types.ActorSystem, "wardynd", "harness.login.start", rec.SignInID, "success", mustJSON(data)))
+	writeJSON(w, http.StatusOK, rec.reply(awsSignInWaiting))
+}
+
+// serveAWSSignInPoll is a server sign-in's GET ?sign_in=<id>: its state,
+// advanced at most once per interval by asking AWS once.
+func (s *Server) serveAWSSignInPoll(w http.ResponseWriter, r *http.Request, t loginTarget) {
+	id := r.URL.Query().Get("sign_in")
+	rec, ok := s.findAWSSignIn(r.Context(), t.scope, id)
+	if !ok {
+		writeJSON(w, http.StatusOK, awsSignInReply{Flow: "server", State: awsSignInNone})
+		return
+	}
+	now := s.cfg.Now().UTC()
+	rec, claimed := s.awsSignIns.claim(t.scope, rec, now)
+	if !claimed {
+		writeJSON(w, http.StatusOK, rec.reply(rec.state()))
+		return
+	}
+	defer s.awsSignIns.release(id, now)
+	s.advanceAWSSignIn(w, r, t, rec, now)
+}
+
+// serveAWSSignInChoice is a server sign-in's POST …/sign-in/choice: the
+// account and role the person chose from the list AWS returned, stored.
+func (s *Server) serveAWSSignInChoice(w http.ResponseWriter, r *http.Request, t loginTarget) {
+	var body awsSignInChoice
+	if err := types.DecodeOneJSON(http.MaxBytesReader(w, r.Body, 4<<10), &body, false); err != nil || body.SignInID == "" {
+		writeErrorReason(w, http.StatusBadRequest, reasonAWSSignInChoiceInvalid, awsSignInChoiceBody)
+		return
+	}
+	rec, ok := s.findAWSSignIn(r.Context(), t.scope, body.SignInID)
+	if !ok {
+		writeJSON(w, http.StatusOK, awsSignInReply{Flow: "server", State: awsSignInNone})
+		return
+	}
+	now := s.cfg.Now().UTC()
+	if rec.choosing() && rec.chooseExpired(now) {
+		s.endAWSSignIn(r.Context(), t.scope, rec, awsSignInExpired, reasonAWSSignInExpired)
+		rec.Accounts = nil
+	}
+	if !rec.choosing() {
+		writeErrorReason(w, http.StatusConflict, reasonAWSSignInNotChoosing, awsSignInNotChoosingMsg)
+		return
+	}
+	if !rec.listed(body.AccountID, body.RoleName) {
+		writeErrorReason(w, http.StatusUnprocessableEntity, reasonAWSSignInChoiceNotListed, awsSignInNotListedMsg)
+		return
+	}
+	res := s.storeAWSSignIn(r.Context(), t, rec, body.AccountID, body.RoleName)
+	switch {
+	case res.state == awsSignInDone:
+		w.WriteHeader(http.StatusNoContent)
+	case res.state == awsSignInNone:
+		writeErrorReason(w, http.StatusConflict, reasonAWSSignInNotChoosing, awsSignInNotChoosingMsg)
+	default:
+		res.write(w, rec)
+	}
+}
+
+// handleProviderSignInState is GET /api/v1/model-providers/{id}/sign-in.
+func (s *Server) handleProviderSignInState(w http.ResponseWriter, r *http.Request) {
+	if t, hl, ok := s.providerSignInTarget(w, r); ok && hl.regionalSSOEgress {
+		s.serveAWSSignInPoll(w, r, t)
+	} else if ok {
+		writeJSON(w, http.StatusOK, awsSignInReply{Flow: "server", State: awsSignInNone})
+	}
+}
+
+// handleProviderSignInChoice is POST /api/v1/model-providers/{id}/sign-in/choice.
+func (s *Server) handleProviderSignInChoice(w http.ResponseWriter, r *http.Request) {
+	if t, hl, ok := s.providerSignInTarget(w, r); ok && hl.regionalSSOEgress {
+		s.serveAWSSignInChoice(w, r, t)
+	} else if ok {
+		writeErrorReason(w, http.StatusConflict, reasonAWSSignInNotChoosing, awsSignInNotChoosingMsg)
+	}
+}
+
+// handleCLISignInState is GET /api/v1/components/{id}/sign-in.
+func (s *Server) handleCLISignInState(w http.ResponseWriter, r *http.Request) {
+	if t, ok := s.cliSignInTarget(w, r); ok {
+		s.serveAWSSignInPoll(w, r, t)
+	}
+}
+
+// handleCLISignInChoice is POST /api/v1/components/{id}/sign-in/choice.
+func (s *Server) handleCLISignInChoice(w http.ResponseWriter, r *http.Request) {
+	if t, ok := s.cliSignInTarget(w, r); ok {
+		s.serveAWSSignInChoice(w, r, t)
+	}
+}
+
+// awsSignInStep is where one step of a server sign-in ended: a state for the
+// reply, or a refusal to answer with (status set).
+type awsSignInStep struct {
+	state      string
+	reason     string
+	status     int
+	msg        string
+	retryAfter int
+}
+
+// write answers a step that is not a plain state: a refusal, or a terminal
+// state with its reason.
+func (st awsSignInStep) write(w http.ResponseWriter, rec awsSignInPending) {
+	if st.status == 0 {
+		reply := rec.reply(st.state)
+		reply.Reason = st.reason
+		writeJSON(w, http.StatusOK, reply)
+		return
+	}
+	if st.retryAfter > 0 {
+		w.Header().Set("Retry-After", fmt.Sprint(st.retryAfter))
+	}
+	writeErrorReason(w, st.status, st.reason, st.msg)
+}
+
+// unreachableStep is AWS giving no usable answer: 503, retry at the interval.
+func unreachableStep(interval int) awsSignInStep {
+	return awsSignInStep{status: http.StatusServiceUnavailable, reason: reasonAWSSignInUnreachable,
+		msg: awsSignInUnreachableMsg, retryAfter: max(interval, 1)}
+}
+
+// busyStep is the credential lock not taken: 503, nothing changed.
+func busyStep() awsSignInStep {
+	return awsSignInStep{status: http.StatusServiceUnavailable, reason: reasonCaptureSignInBusy, msg: signInBusyRefusal, retryAfter: 5}
+}
+
+// failedStep is a terminal refusal: the record is gone and the reply says why.
+func failedStep(state, reason string) awsSignInStep {
+	return awsSignInStep{state: state, reason: reason}
+}
+
+// awsSignInExpiresAt is the pointer the reply carries for t.
+func awsSignInExpiresAt(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
+}
+
+// keepAWSSignInTokens writes a session AWS already returned into the pending
+// record, so the next poll finishes it without redeeming the spent code again.
+// This replica's copy keeps it even when the write fails.
+func (s *Server) keepAWSSignInTokens(ctx context.Context, t loginTarget, rec awsSignInPending) {
+	s.awsSignIns.update(rec)
+	if _, err := s.replaceAWSSignInPending(ctx, t.scope, rec); err != nil {
+		slog.WarnContext(ctx, "wardynd: an aws sign-in's session could not be kept; this replica's next poll finishes it", slog.Any("err", err))
+	}
+}

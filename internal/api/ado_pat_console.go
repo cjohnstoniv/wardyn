@@ -156,7 +156,7 @@ func (s *Server) handleADODisconnect(w http.ResponseWriter, r *http.Request) {
 		}
 		data, outcome := map[string]any{"provider_row": rowID, "removed": removed}, "success"
 		if err != nil {
-			data["error"], outcome = err.Error(), "failure"
+			data["error"], outcome = disconnectAuditStep(ctx, subject, rowID, err), "failure"
 		}
 		s.recordAudit(ctx, s.auditEvent(nil, types.ActorHuman, subject, adoPATAuditDisconnect, rowID, outcome, mustJSON(data)))
 		if err != nil {
@@ -179,6 +179,15 @@ func (s *Server) handleADODisconnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// disconnectAuditStep is the step a failed disconnect names in its audit row; the log keeps the cause.
+func disconnectAuditStep(ctx context.Context, subject, rowID string, err error) string {
+	step := auditStepForgetADOSignIn
+	if db.LockRefused(err) {
+		step = auditStepADOSignInLock
+	}
+	return auditStep(ctx, step, err, slog.String("subject", subject), slog.String("provider_row", rowID))
 }
 
 // adoDisconnectRow is the Entra sign-in row the caller may use; ok=false when

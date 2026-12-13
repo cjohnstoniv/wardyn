@@ -690,13 +690,24 @@ func (s *Server) recordSandboxRef(ctx context.Context, runID uuid.UUID, ref stri
 	return err
 }
 
+// vmMachineError is recordStartedSandbox's error for a VM whose machine could not be recorded, as apart from
+// a ref that could not be written.
+type vmMachineError struct{ err error }
+
+func (e vmMachineError) Error() string { return e.err.Error() }
+func (e vmMachineError) Unwrap() error { return e.err }
+
+// auditStepRecordVMMachine is the run.create row's step for a VM whose machine report is missing, incomplete
+// or unwritable.
+const auditStepRecordVMMachine = "Record VM machine"
+
 // recordStartedSandbox records what CreateSandbox started: its ref, then a VM's machine.
 func (s *Server) recordStartedSandbox(ctx context.Context, run types.AgentRun, sb runner.Sandbox) error {
 	if err := s.recordSandboxRef(ctx, run.ID, sb.Ref); err != nil {
 		return err
 	}
 	if err := s.recordVMMachine(ctx, run, sb); err != nil {
-		return err
+		return vmMachineError{err}
 	}
 	s.recordProxyAddr(ctx, run.ID, sb.ProxyAddr)
 	s.recordDesktopVMSignIns(ctx, run, sb)
@@ -780,21 +791,30 @@ func (s *Server) recordVMMachine(ctx context.Context, run types.AgentRun, sb run
 	return st.SetRunVMMachine(ctx, run.ID, m)
 }
 
-// abortUnrecordedSandbox ends a dispatch whose sandbox ref could not be recorded, while this dispatch
-// still knows the ref: it stops the sandbox, then fails the run from STARTING, which leaves a kill that
-// won in the meantime as it stands. Its own row states the lost write and nothing about containment: a
-// stop that failed (stopSandboxOrAudit), a state write that failed (failAndRevoke) and a revocation that
-// failed (revokeRunCascade) are each their own row. Bounded as the kill cascade is.
+// abortUnrecordedSandbox ends a dispatch whose sandbox ref, or a VM's machine report (cause is a
+// vmMachineError), could not be recorded, while this dispatch still knows the ref: it stops the sandbox,
+// then fails the run from STARTING, which leaves a kill that won in the meantime as it stands. Its own row
+// states the lost write and nothing about containment: a stop that failed (stopSandboxOrAudit), a state
+// write that failed (failAndRevoke) and a revocation that failed (revokeRunCascade) are each their own row.
+// Bounded as the kill cascade is.
 func (s *Server) abortUnrecordedSandbox(ctx context.Context, runID uuid.UUID, ref string, cause error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killCascadeTimeout)
 	defer cancel()
-	slog.ErrorContext(ctx, "wardynd: SetSandboxRef failed; stopping the sandbox and failing the run",
+	data := map[string]any{"sandbox_ref": ref, "set_sandbox_ref_error": auditStepSetSandboxRef}
+	hint := "the sandbox was created but its reference could not be persisted, so the run could not be tracked"
+	logLine := "wardynd: SetSandboxRef failed; stopping the sandbox and failing the run"
+	var vmErr vmMachineError
+	if errors.As(cause, &vmErr) {
+		data = map[string]any{"sandbox_ref": ref, "error": auditStepRecordVMMachine}
+		hint = "the runner did not report the VM's machine, so the run could not be started"
+		logLine = "wardynd: recording the VM's machine failed; stopping the sandbox and failing the run"
+	}
+	slog.ErrorContext(ctx, logLine,
 		slog.String("run_id", runID.String()), slog.String("sandbox_ref", ref), slog.Any("err", cause))
 	s.recordAudit(ctx, s.auditEvent(&runID, types.ActorSystem, "wardynd", "run.create",
-		runID.String(), "failure", mustJSON(map[string]any{"sandbox_ref": ref, "set_sandbox_ref_error": auditStepSetSandboxRef})))
+		runID.String(), "failure", mustJSON(data)))
 	s.stopSandboxOrAudit(ctx, runID, ref, "run.create")
-	s.failAndRevoke(ctx, runID, types.RunStarting,
-		"the sandbox was created but its reference could not be persisted, so the run could not be tracked")
+	s.failAndRevoke(ctx, runID, types.RunStarting, hint)
 }
 
 // auditLostStart records a dispatch whose STARTING->RUNNING write did not apply: the run was killed or

@@ -29,6 +29,12 @@ type RunnerPoolStore interface {
 	// ListRunnerPoolCatalogue is the live organization pools and owner's own user pools; with all,
 	// every person's user pools too, for oversight.
 	ListRunnerPoolCatalogue(ctx context.Context, owner string, all bool) ([]RunnerPoolCatalogueRow, error)
+	// ListRunnerPoolCatalogueAfter is ListRunnerPoolCatalogue continuing after the pool a cursor names, in the
+	// same order, so successive pages list each live pool once.
+	ListRunnerPoolCatalogueAfter(ctx context.Context, owner string, all bool, after RunnerPoolCursor) ([]RunnerPoolCatalogueRow, error)
+	// GetRunnerPoolCatalogueRow is one pool's catalogue row under the same owner and oversight reach as
+	// ListRunnerPoolCatalogue, however many pools the list would hold. ErrNotFound: no such live pool in that reach.
+	GetRunnerPoolCatalogueRow(ctx context.Context, owner string, all bool, id uuid.UUID) (RunnerPoolCatalogueRow, error)
 	GetRunnerPool(ctx context.Context, id uuid.UUID) (types.RunnerPool, error)
 	// ListRunnerPoolMembers is every member of a pool: the admission fold reads it, through
 	// runnerpool.OwnRunnerCandidates and for an organization runner's runs namespace, and so does dispatch.
@@ -95,6 +101,13 @@ type RunnerPoolCatalogueRow struct {
 	OrgRunnerIDs []string
 	OwnRunners   int
 	OwnRunnerIDs []uuid.UUID
+}
+
+// RunnerPoolCursor is a catalogue position: the pool a page ended on, by the fields its order is built from.
+type RunnerPoolCursor struct {
+	Owner string
+	Name  string
+	ID    uuid.UUID
 }
 
 // RunnerPoolDeletion is what a delete removed, for its audit row: the pool as it was, the executors and
@@ -206,55 +219,6 @@ func (s PG) ListRunnerPoolsWithMember(ctx context.Context, runnerID uuid.UUID) (
 	return collect(ctx, s.Pool, "list", "pools with runner",
 		`SELECT `+runnerPoolCols+` FROM runner_pools WHERE id IN (SELECT pool_id FROM runner_pool_members WHERE runner_id = $1) ORDER BY id`,
 		[]any{runnerID}, scanRunnerPool)
-}
-
-// ListRunnerPoolCatalogue returns the live organization pools and owner's own live user pools
-// (with all, every person's: the organisation's first, then owner's own), by name, each with its use policy, remote-hosted
-// members, the count of owner's own claimed runners it holds and the ids of owner's runners in it.
-func (s PG) ListRunnerPoolCatalogue(ctx context.Context, owner string, all bool) ([]RunnerPoolCatalogueRow, error) {
-	const q = `
-		SELECT p.id, p.name, p.scope, COALESCE(p.owner, ''), p.state, p.revision, p.limits, p.created_at, p.updated_at, p.recording,
-		       u.subjects, u.revision, u.updated_by, u.updated_at,
-		       COALESCE((SELECT array_agg(m.remote_runner_id ORDER BY m.remote_runner_id) FROM runner_pool_members m
-		                 WHERE m.pool_id = p.id AND m.remote_runner_id IS NOT NULL), '{}'),
-		       COALESCE((SELECT array_agg(m.runner_id::text ORDER BY m.runner_id::text) FROM runner_pool_members m JOIN runners r ON r.id = m.runner_id
-		                 WHERE m.pool_id = p.id AND r.owner_kind = 'org'), '{}'),
-		       (SELECT count(*) FROM runner_pool_members m JOIN runners r ON r.id = m.runner_id
-		         WHERE m.pool_id = p.id AND r.owner = $1 AND r.state = 'claimed'),
-		       COALESCE((SELECT array_agg(m.runner_id ORDER BY m.runner_id) FROM runner_pool_members m JOIN runners r ON r.id = m.runner_id
-		                 WHERE m.pool_id = p.id AND r.owner = $1 AND $1 <> ''), '{}')
-		FROM runner_pools p LEFT JOIN runner_pool_use_policies u ON u.pool_id = p.id
-		WHERE p.state <> 'deleted' AND ($3 OR p.owner IS NULL OR p.owner = $1)
-		ORDER BY CASE WHEN p.owner IS NULL THEN 0 WHEN p.owner = $1 THEN 1 ELSE 2 END, lower(p.name), p.id LIMIT $2`
-	limit := RunnerPoolsMax + RunnerPoolsPerOwnerMax
-	if all {
-		limit = RunnerPoolsOversightMax + 1
-	}
-	return collect(ctx, s.Pool, "list", "runner pools", q, []any{owner, limit, all}, func(row pgx.Row) (RunnerPoolCatalogueRow, error) {
-		var r RunnerPoolCatalogueRow
-		var scope, state, recording string
-		var subjects, limits []byte
-		var polRev *int64
-		var polBy *string
-		var polAt *time.Time
-		if err := row.Scan(&r.Pool.ID, &r.Pool.Name, &scope, &r.Pool.Owner, &state, &r.Pool.Revision, &limits, &r.Pool.CreatedAt, &r.Pool.UpdatedAt, &recording,
-			&subjects, &polRev, &polBy, &polAt, &r.ExecutorIDs, &r.OrgRunnerIDs, &r.OwnRunners, &r.OwnRunnerIDs); err != nil {
-			return r, fmt.Errorf("store: scan runner pool catalogue: %w", err)
-		}
-		r.Pool.Scope, r.Pool.State, r.Pool.Recording = types.RunnerPoolScope(scope), types.RunnerPoolState(state), types.RecordingRequirement(recording)
-		var err error
-		if r.Pool.Limits, err = unmarshalPoolLimits(limits); err != nil {
-			return r, err
-		}
-		if subjects != nil {
-			pol := types.RunnerPoolUsePolicy{PoolID: r.Pool.ID, Revision: *polRev, UpdatedBy: *polBy, UpdatedAt: *polAt}
-			if err := json.Unmarshal(subjects, &pol.Subjects); err != nil {
-				return r, fmt.Errorf("store: unmarshal runner pool use policy: %w", err)
-			}
-			r.Policy = &pol
-		}
-		return r, nil
-	})
 }
 
 // CreateRunnerPool inserts an active pool at revision 1, owned by p.Owner when it is set. ErrConflict:

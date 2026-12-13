@@ -7,6 +7,7 @@ package k8s
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strings"
@@ -81,25 +82,26 @@ func resolveNamespace(envVal string) string {
 // package doc's canary contract).
 func apiserverHostPort(cfg *rest.Config) (string, error) {
 	u, err := url.Parse(cfg.Host)
+	if err != nil || u.Host == "" {
+		// A bare authority ("host:port", "[::1]:6443") has no scheme and either fails to parse or lands in
+		// u.Opaque/u.Path; client-go reads it as an https URL, and so does the canary.
+		u, err = url.Parse("https://" + strings.TrimPrefix(cfg.Host, "//"))
+	}
 	if err != nil {
 		return "", fmt.Errorf("k8s: parse apiserver host %q: %w", cfg.Host, err)
 	}
-	hostPort := u.Host
-	if hostPort == "" {
-		// A bare "host:port" with no scheme parses into u.Opaque/u.Path rather
-		// than u.Host; rest.Config.Host is documented as a URL but tolerate the
-		// bare form defensively rather than fail closed on a working config.
-		hostPort = strings.TrimPrefix(cfg.Host, "//")
-	}
-	if hostPort == "" {
+	if u.Hostname() == "" {
 		return "", fmt.Errorf("k8s: apiserver host %q has no host:port component", cfg.Host)
 	}
-	if !strings.Contains(hostPort, ":") {
-		// rest.Config.Host omits the port when it's the scheme default (443);
-		// DialTimeout requires an explicit port.
-		hostPort += ":443"
+	port := u.Port()
+	if port == "" {
+		// rest.Config.Host omits the port when it's the scheme default; DialTimeout requires an explicit one.
+		port = "443"
+		if u.Scheme == "http" {
+			port = "80"
+		}
 	}
-	return hostPort, nil
+	return net.JoinHostPort(u.Hostname(), port), nil
 }
 
 // spiffeWorkloadAPIDir is where a proxy pod mounts the SPIRE agent's Workload API socket, so the proxy dials

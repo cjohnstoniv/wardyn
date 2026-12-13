@@ -265,9 +265,10 @@ func startGroupRemoval(ctx context.Context, tx Querier, groupID, identityID uuid
 			identityID, JobKindGroupRemove, target, JobStepRefusalAudit); err != nil {
 			return fmt.Errorf("store: reset group removal ledger: %w", err)
 		}
-		existing = 0
 	}
-	if existing == 0 {
+	// Ordinary steps open when there are none (a refusal audit row alone does not count) or a recorded membership
+	// was removed just now; a finished repeat opens nothing.
+	if tag.RowsAffected() > 0 || removal == 0 {
 		for _, step := range GroupRemovalSteps {
 			if _, err = tx.Exec(ctx, `
 				INSERT INTO deprovision_jobs (identity_id, kind, step, target) VALUES ($1, $2, $3, $4)

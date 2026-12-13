@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -608,6 +609,9 @@ func LoadConfigBytes(b []byte) (*Config, error) {
 	if err := dec.Decode(&raw); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errors.New("parse config: data after the config object")
+	}
 	c := raw.Config
 	if err := c.validateRunTerms(); err != nil {
 		return nil, err
@@ -854,8 +858,9 @@ func (c *Config) applyDefaultsAndValidate() error {
 	// for real here" split as TrustedCAPEM/UpstreamProxyURL above); a failure
 	// here means a config authored outside that path.
 	for vendor, raw := range c.LLMUpstreams {
+		// The parser's error quotes the URL, which may carry a private path or query value.
 		if _, err := url.Parse(raw); err != nil {
-			return fmt.Errorf("config: llm_upstreams[%q]: %w", vendor, err)
+			return fmt.Errorf("config: llm_upstreams[%q]: not a valid URL", vendor)
 		}
 	}
 	if err := c.validateLocalModels(); err != nil {

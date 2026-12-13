@@ -250,6 +250,30 @@ func TestOverrides_DiffRecordsOnlyEditsThatTookEffect(t *testing.T) {
 	}
 }
 
+// A hold the ceiling strengthens to a deny took effect as the deny, not as the person's edit: it is shown as
+// clamped and nowhere in the applied block, so a request whose only edit was that hold is not an override.
+func TestOverrides_ClampedToolRuleIsNotAnAppliedEdit(t *testing.T) {
+	spec := types.RunPolicySpec{}
+	e := &overrideEdits{}
+	applyToolRuleOverrides(&spec, []types.ToolRule{{Tool: "Bash", Effect: types.ToolHold}}, e)
+	if len(e.applied.Agent.ToolRules) != 1 {
+		t.Fatalf("applied = %+v, want the hold before the ceiling has its say", e.applied.Agent)
+	}
+	resolved := spec.Clone()
+	resolved.ToolRules = []types.ToolRule{{Tool: "Bash", Effect: types.ToolDeny}}
+	src := policySourceRecord{}
+	e.finish(&src, resolved)
+	if src.OverridesDiff == nil || !slices.Equal(src.OverridesDiff.Clamped, []string{fieldToolRules + " Bash:hold"}) {
+		t.Fatalf("diff = %+v, want the hold shown as clamped", src.OverridesDiff)
+	}
+	if src.OverridesDiff.Agent != nil {
+		t.Errorf("applied = %+v, want no tool rule left in the applied block", src.OverridesDiff.Agent)
+	}
+	if src.overridden() {
+		t.Error("a request whose only edit was clamped is marked overridden")
+	}
+}
+
 // The apply step narrows and never widens: removed hosts and secrets go, a tool
 // rule keeps the stricter effect, a PAT keeps a subset of its repositories.
 func TestOverrides_ApplyNarrowsNeverWidens(t *testing.T) {

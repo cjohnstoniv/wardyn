@@ -24,6 +24,10 @@ type RunnerRegistrationStore interface {
 	RunnerStore
 	MintRunnerRegistrationToken(context.Context, string, types.RunnerRegistrationToken) (types.RunnerRegistrationToken, error)
 	ConsumeRunnerRegistrationToken(context.Context, string, string, time.Time) (types.RunnerRegistrationToken, bool, error)
+	// RegisterRunner spends a token and inserts the runner build makes from it in one transaction: any failure of
+	// the insert (ErrConflict on a key already registered included) leaves the token unspent. false: the token is
+	// unknown, expired, spent or bound to another organisation, and nothing was written.
+	RegisterRunner(ctx context.Context, raw, orgHash string, now time.Time, build func(types.RunnerRegistrationToken) types.Runner) (types.Runner, types.RunnerRegistrationToken, bool, error)
 }
 
 var _ RunnerRegistrationStore = PG{}
@@ -71,38 +75,56 @@ func (s PG) MintRunnerRegistrationToken(ctx context.Context, raw string, token t
 // owner is deactivated, purged or cut is refused with ErrIdentityDeactivated and left unspent: the spend
 // reads the owner's identity rows FOR SHARE in its own transaction (checkIdentityGuard), before it writes.
 func (s PG) ConsumeRunnerRegistrationToken(ctx context.Context, raw, orgHash string, now time.Time) (types.RunnerRegistrationToken, bool, error) {
+	_, token, ok, err := s.registerRunner(ctx, raw, orgHash, now, nil)
+	return token, ok, err
+}
+
+// RegisterRunner is ConsumeRunnerRegistrationToken with the runner's insert in the same transaction, under the
+// owner's identity rows the spend holds (RunnerRegistrationStore).
+func (s PG) RegisterRunner(ctx context.Context, raw, orgHash string, now time.Time, build func(types.RunnerRegistrationToken) types.Runner) (types.Runner, types.RunnerRegistrationToken, bool, error) {
+	return s.registerRunner(ctx, raw, orgHash, now, build)
+}
+
+// registerRunner spends the token and, when build is set, inserts the runner it makes, then commits both.
+func (s PG) registerRunner(ctx context.Context, raw, orgHash string, now time.Time, build func(types.RunnerRegistrationToken) types.Runner) (types.Runner, types.RunnerRegistrationToken, bool, error) {
 	since, err := ReadRevocationSeq(ctx, s.Pool)
 	if err != nil {
-		return types.RunnerRegistrationToken{}, false, err
+		return types.Runner{}, types.RunnerRegistrationToken{}, false, err
 	}
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return types.RunnerRegistrationToken{}, false, fmt.Errorf("store: begin runner registration token spend: %w", err)
+		return types.Runner{}, types.RunnerRegistrationToken{}, false, fmt.Errorf("store: begin runner registration token spend: %w", err)
 	}
 	defer db.Rollback(ctx, tx)
 	var owner string
 	err = tx.QueryRow(ctx, `SELECT owner FROM runner_registration_tokens
  WHERE token_sha256=$1 AND org_url_sha256=$2 AND consumed_at IS NULL AND expires_at>$3 FOR UPDATE`, hashToken(raw), orgHash, now).Scan(&owner)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return types.RunnerRegistrationToken{}, false, nil
+		return types.Runner{}, types.RunnerRegistrationToken{}, false, nil
 	}
 	if err != nil {
-		return types.RunnerRegistrationToken{}, false, fmt.Errorf("store: read runner registration token: %w", err)
+		return types.Runner{}, types.RunnerRegistrationToken{}, false, fmt.Errorf("store: read runner registration token: %w", err)
 	}
 	if owner != "" { // an organisation's token names no person
 		if err := checkIdentityGuard(ctx, tx, IdentityGuard{Principal: owner, Epoch: -1}, since); err != nil {
-			return types.RunnerRegistrationToken{}, false, err
+			return types.Runner{}, types.RunnerRegistrationToken{}, false, err
 		}
 	}
 	token, err := scanRunnerRegistrationToken(tx.QueryRow(ctx, `UPDATE runner_registration_tokens SET consumed_at=$2
  WHERE token_sha256=$1 RETURNING `+runnerRegistrationCols, hashToken(raw), now))
 	if err != nil {
-		return types.RunnerRegistrationToken{}, false, err
+		return types.Runner{}, types.RunnerRegistrationToken{}, false, err
+	}
+	var runner types.Runner
+	if build != nil {
+		if runner, err = insertRunner(ctx, tx, build(token)); err != nil {
+			return types.Runner{}, types.RunnerRegistrationToken{}, false, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return types.RunnerRegistrationToken{}, false, fmt.Errorf("store: commit runner registration token spend: %w", err)
+		return types.Runner{}, types.RunnerRegistrationToken{}, false, fmt.Errorf("store: commit runner registration token spend: %w", err)
 	}
-	return token, true, nil
+	return runner, token, true, nil
 }
 
 // GetRunnerRegistrationToken reads one token by id, spent or not. ErrNotFound when there is none.

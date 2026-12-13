@@ -371,7 +371,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 	scope := body.Scope
 
 	// Rules 1–3, which need no row at all (see validateDecisionScope).
-	if !validateDecisionScope(w, scope, body.ExpiresAt) {
+	if !s.validateDecisionScope(w, r, scope, body.ExpiresAt) {
 		return
 	}
 

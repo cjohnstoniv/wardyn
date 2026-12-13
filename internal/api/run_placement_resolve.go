@@ -168,7 +168,7 @@ func (s *Server) resolvePlacement(ctx context.Context, in placementInput) (_ run
 	// start. When no runner of any kind has room, the run waits in the pool's queue, whatever the pool's
 	// own cap (every pool can queue).
 	capped := row.Pool.Limits != nil && row.Pool.Limits.MaxConcurrentRuns != nil
-	demand, refusal := s.placementDemand(ctx, f)
+	demand, refusal := s.placementDemand(ctx, f, targets)
 	if refusal != nil {
 		return runPlacement{}, refusal
 	}

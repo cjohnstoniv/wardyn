@@ -418,6 +418,34 @@ func TestCapabilitiesFor_ByoVaultRuntime(t *testing.T) {
 	}
 }
 
+// A Vault pin outside the kata/krun families names one registered runtime exactly: a longer name that merely
+// starts with it is a different runtime, so neither the resolution nor the advertised class may take it. A pin
+// naming a built-in family still resolves to a registered member of that family.
+func TestResolveRuntime_VaultPinNamesItsRuntimeExactly(t *testing.T) {
+	pin := map[types.ConfinementClass]string{types.CC3: "firecracker"}
+	lookalike := infoWithRuntimes("firecracker-jailer")
+	name, needs, err := resolveRuntime(types.CC3, lookalike, pin)
+	if err == nil || !errors.Is(err, errRuntimeUnavailable) {
+		t.Fatalf("resolveRuntime(CC3=firecracker) with only firecracker-jailer = (%q, %v, %v), want errRuntimeUnavailable", name, needs, err)
+	}
+	if caps := capabilitiesForWith(lookalike, pin, true); slices.Contains(caps.ConfinementClasses, types.CC3) {
+		t.Fatalf("CC3 advertised for a pin whose runtime is absent: %v", caps.ConfinementClasses)
+	}
+
+	exact := infoWithRuntimes("firecracker", "firecracker-jailer")
+	if name, _, err = resolveRuntime(types.CC3, exact, pin); err != nil || name != "firecracker" {
+		t.Fatalf("resolveRuntime(CC3=firecracker) with it registered = (%q, %v), want (firecracker, nil)", name, err)
+	}
+	if caps := capabilitiesForWith(exact, pin, true); !slices.Contains(caps.ConfinementClasses, types.CC3) || caps.Resolved[types.CC3] != "oci/firecracker" {
+		t.Fatalf("CC3 = %v %v, want advertised on oci/firecracker", caps.ConfinementClasses, caps.Resolved[types.CC3])
+	}
+
+	family := map[types.ConfinementClass]string{types.CC3: "kata"}
+	if name, _, err = resolveRuntime(types.CC3, infoWithRuntimes("kata-qemu"), family); err != nil || name != "kata-qemu" {
+		t.Fatalf("resolveRuntime(CC3=kata) with kata-qemu = (%q, %v), want (kata-qemu, nil)", name, err)
+	}
+}
+
 // Only krun/libkrun gets /dev/kvm mapped into the agent container (its VMM opens
 // KVM from inside the container's namespaces). Kata must NOT — its containerd shim
 // opens /dev/kvm host-side and boots the VM outside the container, so handing the

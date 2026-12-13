@@ -129,7 +129,7 @@ func (s *Server) handleTokenExchange(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		slog.ErrorContext(r.Context(), "api: revocation order lookup failed; token exchange refused", "error", err)
 		s.metrics.authStoreErrorInc()
-		writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "session revocation lookup failed")
+		s.consoleExchangeFailed(w, r, d.ID, sess.Sub, http.StatusServiceUnavailable, "temporarily_unavailable", "session revocation lookup failed", "revocation_order_lookup")
 		return
 	}
 	if s.cfg.SessionRevocations != nil {
@@ -137,7 +137,7 @@ func (s *Server) handleTokenExchange(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			slog.ErrorContext(r.Context(), "api: session-revocation lookup failed; token exchange refused", "error", err)
 			s.metrics.authStoreErrorInc()
-			writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "session revocation lookup failed")
+			s.consoleExchangeFailed(w, r, d.ID, sess.Sub, http.StatusServiceUnavailable, "temporarily_unavailable", "session revocation lookup failed", "session_revocation_lookup")
 			return
 		}
 		if revoked {
@@ -181,7 +181,7 @@ func (s *Server) handleTokenExchange(w http.ResponseWriter, r *http.Request) {
 		if err := pw.PutPrincipalGroups(r.Context(), sess.Sub, d.ID.String(), sess.Email, sess.Groups, sess.GroupsTruncated, sess.IssuedAt); err != nil {
 			slog.ErrorContext(r.Context(), "api: record the exchange's groups failed; token exchange refused", "error", err)
 			s.metrics.authStoreErrorInc()
-			writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "sign-in record write failed")
+			s.consoleExchangeFailed(w, r, d.ID, sess.Sub, http.StatusServiceUnavailable, "temporarily_unavailable", "sign-in record write failed", "sign_in_record_write")
 			return
 		}
 	}
@@ -203,7 +203,7 @@ func (s *Server) handleTokenExchange(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		slog.ErrorContext(r.Context(), "api: mint delegated token failed", "error", err)
-		writeOAuthError(w, http.StatusInternalServerError, "server_error", "mint delegated token failed")
+		s.consoleExchangeFailed(w, r, d.ID, sess.Sub, http.StatusInternalServerError, "server_error", "mint delegated token failed", "mint_delegated_token")
 		return
 	}
 	s.cfg.OIDC.RecordAttach(r, sess)
@@ -222,6 +222,15 @@ func (s *Server) handleTokenExchange(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// consoleExchangeFailed answers a failure of this server's own read or write on the console-issuer exchange,
+// after the person's token verified, with the reply that step always gave and a delegation.exchange failure
+// row naming the portal, the person, the OAuth code and the step. The row never carries the error.
+func (s *Server) consoleExchangeFailed(w http.ResponseWriter, r *http.Request, portal uuid.UUID, target string, status int, code, desc, step string) {
+	s.recordAudit(r.Context(), s.auditEvent(nil, types.ActorSystem, delegateActor(portal), "delegation.exchange",
+		target, "failure", mustJSON(map[string]any{"reason": code, "cause": step})))
+	writeOAuthError(w, status, code, desc)
+}
+
 // narrowRefusedExchange narrows the record of the person's last exchange through portal to the groups a
 // verified subject token the portal's scope refused still carries, before the refusal: the token is the
 // freshest word on what they hold, and no later exchange of theirs through the portal can be admitted to
@@ -235,7 +244,7 @@ func (s *Server) narrowRefusedExchange(w http.ResponseWriter, r *http.Request, s
 	if err := pn.NarrowPrincipalGroups(r.Context(), sess.Sub, portal.String(), sess.Groups, sess.GroupsTruncated, sess.IssuedAt); err != nil {
 		slog.ErrorContext(r.Context(), "api: narrow the refused exchange's record failed; token exchange refused", "error", err)
 		s.metrics.authStoreErrorInc()
-		writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "sign-in record write failed")
+		s.consoleExchangeFailed(w, r, portal, sess.Sub, http.StatusServiceUnavailable, "temporarily_unavailable", "sign-in record write failed", "refused_record_narrowing")
 		return false
 	}
 	return true

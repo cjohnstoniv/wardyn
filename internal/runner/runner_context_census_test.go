@@ -40,7 +40,6 @@ type runnerContextRow struct {
 // internal/runner and the folders below it that is not the parent handed straight to context.WithTimeout or
 // context.WithDeadline, keyed by file (relative to internal/runner), function and kind.
 var runnerContextCensus = map[runnerContextSite]runnerContextRow{
-	{"docker/driver_dns.go", "Driver.mountProxyResolver", "Background"}:       {1, ctxCreate},
 	{"docker/driver_exec.go", "Driver.followMainProcessOutput", "Background"}: {1, ctxOwnLoop},
 	{"docker/driver_network.go", "Driver.CreateSandbox", "Background"}:        {1, ctxCreate},
 	{"docker/driver_network.go", "Driver.runNetworkAndProxy", "Background"}:   {3, ctxCreate},

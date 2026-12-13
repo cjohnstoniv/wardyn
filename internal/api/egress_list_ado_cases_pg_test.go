@@ -715,3 +715,66 @@ func TestListSourceADOReadMasksTheEncodedToken(t *testing.T) {
 		}
 	}
 }
+
+// lsClockSecrets moves the clock on every Get, as a slow secret store does.
+type lsClockSecrets struct {
+	*memSecrets
+	moved func()
+}
+
+func (s lsClockSecrets) For(owner string) secretstore.Store {
+	return lsClockSecrets{memSecrets: s.memSecrets.For(owner).(*memSecrets), moved: s.moved}
+}
+
+func (s lsClockSecrets) Get(ctx context.Context, name string) ([]byte, error) {
+	raw, err := s.memSecrets.Get(ctx, name)
+	s.moved()
+	return raw, err
+}
+
+// A refresh whose clock crosses the version's expiry while its secret is read sends no request: the source records
+// credential_expired and the provider double sees nothing.
+func TestListSourceADORefreshStopsWhenExpiryPassesDuringSecretRead(t *testing.T) {
+	e := newLSADOEnv(t, false)
+	ctx := context.Background()
+	src := e.putSource(e.stage(e.alice, lsTokenA), lsUnit(e.unit.ID))
+	var offset time.Duration
+	srv := e.otherServer(func(c *Config) {
+		c.Now = func() time.Time { return time.Now().Add(offset) }
+		c.Secrets = secretstore.Audited(lsClockSecrets{memSecrets: e.mem, moved: func() { offset = 40 * 24 * time.Hour }}, e.reads)
+	})
+	before := len(e.ado.requests())
+	if err := srv.refreshListSource(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.source(); got.LastError != egresslist.ClassCredentialExpired || len(e.ado.requests()) != before {
+		t.Fatalf("refresh whose expiry passed during the secret read = %q, %d requests; want credential_expired and none",
+			got.LastError, len(e.ado.requests())-before)
+	}
+}
+
+// An activation whose version expires after it was planned and before its commit is refused, and neither the active
+// version nor the source's generation moves.
+func TestListSourceADOActivateRefusedWhenVersionExpiresBeforeCommit(t *testing.T) {
+	e := newLSADOEnv(t, false)
+	first := e.stage(e.alice, lsTokenA)
+	src := e.putSource(first, lsUnit(e.unit.ID))
+	second := e.stage(e.alice, lsTokenB)
+	var hook func()
+	var offset time.Duration
+	srv := e.otherServer(func(c *Config) {
+		c.Now = func() time.Time { return time.Now().Add(offset) }
+		c.Store = overPG(beforeWriteGovernanceStore{PG: c.Store.(store.PG), hook: &hook})
+	})
+	hook = func() { offset = 40 * 24 * time.Hour }
+	w := doSSO(t, srv, http.MethodPut, lsPath+"/credential", e.alice, `{"credential_id":"`+second.String()+`"}`)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), egresslist.ClassCredentialExpired) {
+		t.Fatalf("activate a version that expired before the commit = %d %s, want 409 naming credential_expired", w.Code, w.Body)
+	}
+	if got := e.cred(first); got.State != types.ListCredentialActive {
+		t.Fatalf("the first version is %q, want active", got.State)
+	}
+	if got, _ := e.source(); got.Generation != src.Generation || got.CredentialID == nil || *got.CredentialID != first {
+		t.Fatalf("source = generation %d credential %v, want %d and the first version", got.Generation, got.CredentialID, src.Generation)
+	}
+}

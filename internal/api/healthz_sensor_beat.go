@@ -18,8 +18,8 @@ import (
 // sensorBeatCacheFor is how long one read of the sensor's latest beat answers
 // every caller on this replica. /healthz is anonymous and every open console
 // polls it, and the read can run to its bound passing over forwarded beats; a
-// read cut off at that bound also drops its pooled connection. A failed read is
-// kept as long, so a failing scan runs at most once per period.
+// read cut off at that bound also drops its pooled connection. A failed read that
+// had its full bound is kept as long, so such a scan runs at most once per period.
 const sensorBeatCacheFor = 30 * time.Second
 
 // errSensorBeatReadBusy answers a caller that arrives while the read is
@@ -72,7 +72,7 @@ type sensorBeatState struct {
 }
 
 // latestSensorBeat is the sensor's own latest beat, read at most once per
-// sensorBeatCacheFor and never waited on: a caller that arrives during the read
+// sensorBeatCacheFor (a failure under a shorter bound is not kept) and never waited on: a caller that arrives during the read
 // gets the kept answer, or errSensorBeatReadBusy when there is none.
 func (s *Server) latestSensorBeat(ctx context.Context) (types.AuditEvent, error) {
 	c := &s.sensorBeat
@@ -83,22 +83,37 @@ func (s *Server) latestSensorBeat(ctx context.Context) (types.AuditEvent, error)
 		c.mu.Unlock()
 		return ev, err
 	}
-	if c.reading {
+	bound := sensorBeatReadTimeout
+	if dl, ok := ctx.Deadline(); ok {
+		bound = min(bound, time.Until(dl))
+	}
+	// A caller with no budget left starts no read and records none: it takes the kept answer, if any, and
+	// otherwise is told a read is not possible now, so a read that never had time is never kept as a failure.
+	if c.reading || bound <= 0 {
+		ev, err, have := c.ev, c.err, c.have
 		c.mu.Unlock()
+		if have {
+			return ev, err
+		}
 		return types.AuditEvent{}, errSensorBeatReadBusy
 	}
 	c.reading = true
 	c.mu.Unlock()
-	// The answer is shared, so one caller going away must not end the read:
-	// only the bound does.
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sensorBeatReadTimeout)
+	// The answer is shared, so one caller going away must not end the read: only the bound does. That bound
+	// is the caller's own deadline too, when it has one nearer than the read's own.
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), bound)
 	defer cancel()
-	// Kept even when the read panics, as a failed read, so reading never stays set.
+	// Settled even when the read panics, as a failed read, so reading never stays set.
 	ev, err := types.AuditEvent{}, error(errSensorBeatReadBusy)
 	defer func() {
 		c.mu.Lock()
-		c.reading, c.have, c.at, c.ev, c.err = false, true, now, ev, err
-		c.mu.Unlock()
+		defer c.mu.Unlock()
+		c.reading = false
+		// A failed read that had less than its own bound is not kept: the next caller with the full bound reads.
+		if err != nil && bound < sensorBeatReadTimeout {
+			return
+		}
+		c.have, c.at, c.ev, c.err = true, now, ev, err
 	}()
 	ev, err = s.cfg.Store.LatestOrganisationAuditEvent(rctx, groundtruth.ActionSensorHeartbeat, types.ActorSystem, groundtruth.SensorActor)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {

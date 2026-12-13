@@ -563,3 +563,55 @@ func TestTakesDNS(t *testing.T) {
 		t.Fatal("a runner that accepted DNS rows does not take them")
 	}
 }
+
+// TestServeDNSEndsAcceptedTCPSessions: cancelling the service closes a TCP session it accepted before serveDNS
+// returns, and a query sent on it afterwards writes no row.
+func TestServeDNSEndsAcceptedTCPSessions(t *testing.T) {
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log dnsRowLog
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- serveDNS(ctx, pc, ln, newDNSLimiter(time.Now, log.record)) }()
+
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	q := dnsQueryWire(t, "session.example.com.", dnsmessage.TypeA)
+	if _, err := c.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(q))), q...)); err != nil {
+		t.Fatal(err)
+	}
+	var size [2]byte
+	if _, err := io.ReadFull(c, size[:]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(c, make([]byte, binary.BigEndian.Uint16(size[:]))); err != nil {
+		t.Fatal(err)
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("serveDNS did not return after its context ended")
+	}
+	// The session is closed by the time serveDNS has returned, so its next read ends at once, not at the deadline.
+	_ = c.SetReadDeadline(time.Now().Add(time.Second))
+	_, _ = c.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(q))), q...))
+	if _, err := io.ReadFull(c, size[:]); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("read on the accepted session after serveDNS returned: %v, want the connection closed", err)
+	}
+	if rows := log.get(); len(rows) != 1 {
+		t.Fatalf("%d rows, want only the one from before the cancel: %+v", len(rows), rows)
+	}
+}

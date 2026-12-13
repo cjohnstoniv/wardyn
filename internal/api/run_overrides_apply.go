@@ -132,6 +132,8 @@ func withoutClamped(o client.RunOverrides, row provenanceRow) client.RunOverride
 			c.AddSecrets = slices.DeleteFunc(slices.Clone(c.AddSecrets), func(sec client.SecretOverride) bool {
 				return "api_key:"+strings.ToLower(sec.Host) == row.Value
 			})
+		case fieldToolRules:
+			c.ToolRules = slices.DeleteFunc(slices.Clone(c.ToolRules), func(t types.ToolRule) bool { return t.Tool+":"+string(t.Effect) == row.Value })
 		}
 		o.Agent = &c
 	}

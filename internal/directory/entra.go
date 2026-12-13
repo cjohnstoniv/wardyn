@@ -285,9 +285,10 @@ func (d *entraDirectory) searchAppRoles(ctx context.Context, q string) ([]Entry,
 	// A plain $filter query — no $search, so no ConsistencyLevel/$count pair needed.
 	if err := d.graphGet(ctx, "approles", "/servicePrincipals", v, false, &body); err != nil {
 		var pe *ProviderError
-		// Only the servicePrincipals call itself says the registration lacks the permission; a token-phase
-		// 401 is a credential problem for every kind and must not latch App Roles off.
-		if errors.As(err, &pe) && pe.Op == "approles" && (pe.Status == http.StatusForbidden || pe.Status == http.StatusUnauthorized) {
+		// Only a 403 from the servicePrincipals call itself says the registration lacks the permission. A 401
+		// (at the token endpoint or on this call) is a credential problem for every kind: it is returned and
+		// does not latch App Roles off, so the next search tries Graph again.
+		if errors.As(err, &pe) && pe.Op == "approles" && pe.Status == http.StatusForbidden {
 			d.markAppRolesDenied(pe)
 			return nil, nil
 		}

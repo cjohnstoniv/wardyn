@@ -555,6 +555,11 @@
     "sentence": "fmt.Sprintf(\"adopted pods are not allowed by your governance profile %q: a pod your platform creates runs what its image runs, unattended, the way exec does\", name)"
   },
   {
+    "reason": "governance_unit",
+    "target": "target",
+    "sentence": "\"The governance profile this run was launched under no longer exists; start a new run.\""
+  },
+  {
     "reason": "groups_snapshot_stale",
     "target": "\"governance.ceiling\"",
     "sentence": "(audit only)"

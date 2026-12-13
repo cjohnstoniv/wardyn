@@ -327,6 +327,7 @@ type gateRig struct {
 	start        proxyStartRec
 	createCtx    context.Context
 	cancelCreate context.CancelFunc
+	started      func() // releaseGatedStart's auditHeldStart; nil for most tests
 }
 
 // gateDrives is one drive, so a drive-mount row shows whether it was written.
@@ -378,7 +379,7 @@ func newGateRig(t *testing.T, mode string, enforced bool) *gateRig {
 }
 
 func (g *gateRig) release() bool {
-	return g.srv.releaseGatedStart(context.Background(), g.createCtx, g.d.run, &g.sb, g.start, gateDrives)
+	return g.srv.releaseGatedStart(context.Background(), g.createCtx, g.d.run, &g.sb, g.start, gateDrives, g.started)
 }
 
 func (g *gateRig) setState(s types.RunState) {
@@ -493,6 +494,11 @@ func TestGatedRelease_P3HoldMatchesTheAsk(t *testing.T) {
 				return
 			}
 			g.wantAborted(t, ok, "gate_not_honoured")
+			// A pod held without being asked has started nothing, so the run says its agent never started; a pod asked
+			// for and not held may have, so no such row is written.
+			if got := findAudit(g.d.audit.snapshot(), g.d.run.ID, "run.complete", "failure") != nil; got != c.held {
+				t.Errorf("ask=%t, held=%t: exec_started=false row written = %t, want %t", c.ask, c.held, got, c.held)
+			}
 			// One sentence for both directions: it names each, and a start only for the missing hold.
 			hint := g.d.st.FailureHint()
 			for _, want := range []string{"held a pod Wardyn did not ask it to hold", "did not hold one Wardyn asked it to hold", "only in that second case may the containers have started"} {
@@ -711,7 +717,7 @@ func TestGatedRelease_S1bReleaseOnlyAfterTheHold(t *testing.T) {
 	confirm := func(g *gateRig) <-chan bool {
 		out := make(chan bool, 1)
 		go func() {
-			out <- g.srv.sandboxConfirmed(context.Background(), g.createCtx, g.d.run, spec, &g.sb, g.start, gateDrives)
+			out <- g.srv.sandboxConfirmed(context.Background(), g.createCtx, g.d.run, spec, &g.sb, g.start, gateDrives, nil)
 		}()
 		return out
 	}
@@ -1052,4 +1058,37 @@ func gateLoseHeldLocks(t *testing.T) {
 	old := lockLost
 	lockLost = func(ctx context.Context) bool { return len(db.HeldLocks(ctx)) > 0 }
 	t.Cleanup(func() { lockLost = old })
+}
+
+// The managed-settings row of a held pod is written once its containers have started, after AwaitGatedStart
+// answered: a release that failed, or a start that never came, writes none, and a start writes exactly one.
+func TestGatedRelease_HeldStartWritesItsManagedSettingsRowAfterTheStart(t *testing.T) {
+	for name, c := range map[string]struct {
+		set  func(g *gateRig)
+		want int
+	}{
+		"started":                {set: func(g *gateRig) {}, want: 1},
+		"release refused":        {set: func(g *gateRig) { g.rn.releaseErr = fmt.Errorf("%w: pod gone", runner.ErrGateNotReleased) }},
+		"release error":          {set: func(g *gateRig) { g.rn.releaseErr = errors.New("connection reset") }},
+		"containers never start": {set: func(g *gateRig) { g.rn.awaitErr = errors.New("agent never ran") }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newGateRig(t, store.ProxyStartExpected, true)
+			c.set(g)
+			g.started = func() { g.tr.add(context.Background(), "policy-row") }
+			ok := g.release()
+			if ok != (c.want == 1) {
+				t.Fatalf("releaseGatedStart = %t, want %t", ok, c.want == 1)
+			}
+			rows := g.tr.all("policy-row")
+			if len(rows) != c.want {
+				t.Fatalf("managed-settings rows = %d, want %d", len(rows), c.want)
+			}
+			if c.want == 1 {
+				if await := g.tr.first("await"); await.seq == 0 || rows[0].seq <= await.seq {
+					t.Errorf("row at step %d, await at step %d; want the row after the start was confirmed", rows[0].seq, await.seq)
+				}
+			}
+		})
+	}
 }

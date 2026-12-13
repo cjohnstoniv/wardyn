@@ -757,6 +757,36 @@ func TestPG_RunnerLease_EndChangeReLeases(t *testing.T) {
 	}
 }
 
+// A dispatch lease handed a copy of the run read before its end changed carries the end the row holds now,
+// shortened or extended, and an end that has passed since is refused instead of sent.
+func TestPG_RunnerLease_DispatchLeaseCarriesTheStoredEnd(t *testing.T) {
+	f := newRunnerLeaseFixture(t)
+	first := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	shortened, extended, passed := f.localRun(t, 0), f.localRun(t, 0), f.localRun(t, 0)
+	for _, run := range []*types.AgentRun{&shortened, &extended, &passed} {
+		f.running(t, run, &first)
+	}
+	stale := map[uuid.UUID]types.AgentRun{shortened.ID: shortened, extended.ID: extended, passed.ID: passed}
+	short, long, gone := first.Add(-30*time.Minute), first.Add(time.Hour), time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
+	for run, end := range map[*types.AgentRun]time.Time{&shortened: short, &extended: long, &passed: gone} {
+		f.running(t, run, &end)
+	}
+	if _, err := f.srv.leaseRunOnRunner(f.ctx, stale[passed.ID]); !errors.Is(err, errRunnerLeaseEnded) {
+		t.Errorf("lease from a copy whose stored end has passed = %v, want errRunnerLeaseEnded", err)
+	}
+	for _, tc := range []struct {
+		run  types.AgentRun
+		want time.Time
+	}{{shortened, short}, {extended, long}} {
+		if _, err := f.srv.leaseRunOnRunner(f.ctx, stale[tc.run.ID]); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.leaseEnd(tc.run.ID, tc.want); !got.Equal(tc.want) {
+			t.Errorf("the runner holds a lease ending %s, want the stored end %s", got, tc.want)
+		}
+	}
+}
+
 // End to end: after a run's end moves, the runner does not contain it at the old end, while a run whose
 // end did not move is contained there. Two runs only, with ends far enough ahead that placing both fits
 // before a lease is refused near its end; the test waits on the lease the runner accepts before the old

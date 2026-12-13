@@ -39,6 +39,7 @@ const (
 	reasonADOPATMintRefused    = "ado_pat_mint_refused"    // any other refusal from the token API
 	reasonADOPATUnavailable    = "ado_pat_unavailable"     // this deployment cannot create a run's personal access token
 	reasonADOPATRunInactive    = "ado_pat_run_inactive"    // the run is paused or has ended, so no token is created for it
+	reasonADOPATRunUnmasked    = "ado_pat_run_unmasked"    // the run started before runs kept a masking manifest, so no token is created for it
 
 	// AWS SSO resolve only.
 	reasonSSOHostNotPortal = "sso_host_not_portal" // the requested host is outside the credential's own SSO portal
@@ -415,6 +416,7 @@ const (
 	reasonGovernanceUnitNameConflict   = "governance_unit_name_conflict"   // a profile by that name already exists
 	reasonGovernanceUnitStale          = "governance_unit_stale"           // the unit was saved, or deleted, after the updated_at the PUT named as expected_updated_at
 	reasonGovernanceUnitInUse          = "governance_unit_in_use"          // the profile is still assigned; delete its assignments first
+	reasonGovernanceUnitHasLiveRuns    = "governance_unit_has_live_runs"   // runs that have not ended were launched under the profile; it stays until they end
 	reasonGovernanceMembershipInvalid  = "governance_membership_invalid"   // the assignment fails validation
 	// Composed profiles (migration 0125). The first three are write refusals. The fourth is the SAME
 	// string as authz's registered reason of that name: a 409 at a profile write that would leave a

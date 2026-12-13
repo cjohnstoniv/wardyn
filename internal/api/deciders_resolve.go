@@ -244,7 +244,7 @@ func (s *Server) resolveDecider(r *http.Request, ap types.ApprovalRequest, run t
 			if run.CreatedBy != principal {
 				continue
 			}
-			if ap.Kind == types.ApprovalEgressDomain {
+			if isEgressDecision(ap) {
 				allowed, err := s.capSeamAllowed(ctx, capEgressHost, approvalHost(ap))
 				if err != nil {
 					return v, err

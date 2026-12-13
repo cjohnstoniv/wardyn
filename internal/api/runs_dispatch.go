@@ -265,6 +265,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	withheldFrom := slices.Clone(injections) // the rules before the ceiling, for the gateway entries it leaves unpaired
 	allGrantRows := grantRows                // before the ceiling drops any: a withheld grant's read_refs still narrow
 	grantRows, unboundInjections := s.reassertCeilingDenies(ctx, run, &policy, &injections, ceiling, layers, grantRows, &p, sandboxEnv, &llm, &plan.bedrockMITMHosts, &p.Components.MITMHosts)
+	s.recordBedrockTransport(ctx, plan.bedrockRun, llm) // the lane as the ceiling left it: none when it withheld it
 	plan.bedrockMITMHosts = keepModelGatewayInterception(p.modelLimit.set() || p.modelBudget.set(), plan, pruneWithheldGatewayInterception(withheldFrom, injections, plan.bedrockMITMHosts))
 	withdrawADOLane(withholding{deny: ceiling.deny, layers: layers}, &ado, &policy, p.Policy.AllowedDomains) // no gate or interception entry ships for a withdrawn lane
 	plan.withdrawSigV4(signsBedrock, llm)
@@ -302,7 +303,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	orgConfigKeys := s.applyComponentConfigEnv(ctx, run, p.Components.Config, sandboxEnv)
 	// After the component config, which it overrides, and before the env-secret grants, which then refuse to override it.
 	orgConfigKeys = withoutKeys(orgConfigKeys, s.applyRunTraceEnv(run, proxyURL, s.runTraceExport(run, policy), sandboxEnv))
-	secretEnvKeys, resident, placedEnv := s.resolveEnvSecretValues(ctx, run, policy, grantRows, sandboxEnv)
+	secretEnvKeys, resident, placedEnv, envDeliveredBy := s.resolveEnvSecretValues(ctx, run, policy, grantRows, sandboxEnv)
 	addPlacedSecrets(&policy, placedEnv...) // before the sidecar policy and the audited snapshot copy it
 	// After every writer above, so a value an operator set for it stands.
 	applyClaudeToolSearchDefault(run, sandboxEnv)
@@ -321,7 +322,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	}
 	// Last of the env writers' credential work, after every injection above is
 	// authored, so its one-credential-per-host check sees them all.
-	placeholderMITM := s.placeEnvSecrets(ctx, run, policy, p, grantRows, secretEnvKeys, sandboxEnv, &injections)
+	placeholderMITM := s.placeEnvSecrets(ctx, run, policy, p, grantRows, envDeliveredBy, sandboxEnv, &injections)
 	resident = s.placeResidentEnvSecrets(ctx, run, policy, p, sandboxEnv, &injections, resident)
 	secretEnv := splitSecretEnv(sandboxEnv, dispatchSecretEnvKeys(secretEnvKeys, llm))
 
@@ -663,8 +664,15 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// A held start's row is written at its release instead (releaseGatedStart).
 	s.auditCreatedDrives(ctx, run, spec, sb, p)
 	auditAgentPolicy := func() { s.auditAgentPolicy(ctx, run, agentPolicy, spec) }
+	// A held pod's containers start at its release, so its row is written there, once the start is confirmed
+	// (releaseGatedStart).
+	var auditHeldStart func()
 	if !agentPolicy.execLess {
-		auditAgentPolicy()
+		if sb.GateUID != "" {
+			auditHeldStart = auditAgentPolicy
+		} else {
+			auditAgentPolicy()
+		}
 		auditAgentPolicy = nil
 	}
 
@@ -684,7 +692,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// The sandbox's ref, then the driver's hash of the bytes its proxy was handed: a start that must
 	// confirm and cannot is stopped here, before the run goes RUNNING (run_proxy_readback.go). With
 	// WARDYN_START_AFTER_READBACK=on the run also waits here for its proxy's report (run_start_after_readback.go).
-	if !s.sandboxConfirmed(ctx, createCtx, run, spec, &sb, start, p) {
+	if !s.sandboxConfirmed(ctx, createCtx, run, spec, &sb, start, p, auditHeldStart) {
 		return
 	}
 
@@ -833,10 +841,10 @@ func redirectPlanScope(sc types.SiteConfig, preDomains []string, probe *types.Eg
 // WARDYN_START_AFTER_READBACK=on, waits for its proxy's report, then releases a held agent (run_gated_release.go);
 // false means the run must not start: a failure and a stop were attempted, and a store or runner failure can
 // leave the run STARTING or its stop unconfirmed.
-func (s *Server) sandboxConfirmed(ctx, createCtx context.Context, run types.AgentRun, spec runner.SandboxSpec, sb *runner.Sandbox, start proxyStartRec, p dispatchParams) bool {
+func (s *Server) sandboxConfirmed(ctx, createCtx context.Context, run types.AgentRun, spec runner.SandboxSpec, sb *runner.Sandbox, start proxyStartRec, p dispatchParams, auditHeldStart func()) bool {
 	sb.GuestSensor, sb.GuestSensorReason = runner.VetGuestSensorReply(spec.ProxyConfig.GuestSensorToken != "", sb.GuestSensor, sb.GuestSensorReason)
 	return s.gateHonoured(ctx, run, spec, *sb) && s.recordConfirmedSandbox(ctx, run, *sb, start) &&
-		s.awaitStartReadback(ctx, run, sb.Ref, start) && s.releaseGatedStart(ctx, createCtx, run, sb, start, p)
+		s.awaitStartReadback(ctx, run, sb.Ref, start) && s.releaseGatedStart(ctx, createCtx, run, sb, start, p, auditHeldStart)
 }
 
 // createRunSandbox is dispatch's create: a fresh start's reset mark (keptMachineResetting), then
@@ -856,11 +864,13 @@ func (s *Server) createRunSandbox(ctx, createCtx context.Context, run types.Agen
 	}
 	if !s.keptMachineResetting(ctx, run, kept) {
 		done()
+		s.abandonProxyStart(ctx, run.ID, start) // no create was asked for: no report or answer can arrive
 		return runnerExecution{}, runner.Sandbox{}, start, false
 	}
 	execution, sb, refused, err := s.leaseDeliverCreate(ctx, createCtx, run, spec, resident)
 	done()
 	if refused {
+		s.abandonProxyStart(ctx, run.ID, start)
 		s.keptResetNotAsked(ctx, run, kept)
 		s.unoweAgentCast(ctx, run)
 		return execution, sb, start, false // deliverResident failed the run and recorded why; no create was asked for

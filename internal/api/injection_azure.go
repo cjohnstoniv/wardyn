@@ -115,7 +115,11 @@ func (s *Server) resolveAzureFoundryInjection(w http.ResponseWriter, r *http.Req
 		return true
 	}
 	var sn azureGrantSnapshot
-	if !s.grantSnapshot(ctx, claims.RunID, grantID, &sn) || !sn.authored() || sn.ProviderUID != uid {
+	found, gerr := s.grantSnapshot(ctx, claims.RunID, grantID, &sn)
+	if gerr != nil {
+		return fail(http.StatusServiceUnavailable, reasonSinkStoreUnavailable, sinkStoreUnreachable, nil)
+	}
+	if !found || !sn.authored() || sn.ProviderUID != uid {
 		return fail(http.StatusForbidden, reasonMissingScopeSnapshot, azureResolveNotRecorded, nil)
 	}
 	// The run token, not the grant, is authority for whose run this is.

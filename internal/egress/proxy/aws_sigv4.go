@@ -705,8 +705,12 @@ func (p *Proxy) getRoleCredentials(ctx context.Context, header, value string) (a
 	if rc.AccessKeyID == "" || rc.SecretAccessKey == "" || rc.SessionToken == "" || rc.Expiration == 0 {
 		return aws.Credentials{}, errRoleCredentials
 	}
+	expires := time.UnixMilli(rc.Expiration)
+	if !expires.After(time.Now()) { // already spent: a failed renewal, so it takes the retry interval
+		return aws.Credentials{}, errRoleCredentials
+	}
 	return aws.Credentials{AccessKeyID: rc.AccessKeyID, SecretAccessKey: rc.SecretAccessKey, SessionToken: rc.SessionToken,
-		Source: "wardyn-proxy", CanExpire: true, Expires: time.UnixMilli(rc.Expiration)}, nil
+		Source: "wardyn-proxy", CanExpire: true, Expires: expires}, nil
 }
 
 // refuseAWSSigV4 is the door's one refusal point: a decision row under

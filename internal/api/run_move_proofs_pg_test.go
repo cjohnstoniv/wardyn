@@ -145,11 +145,11 @@ func TestMove_DestinationPolicyFreshMintsOnly_PG(t *testing.T) {
 		t.Fatalf("the fresh token's mint = %d %s; want 200 with a github_token", code, body)
 	}
 	if code, body := injectionDoor(fresh.Token); code != http.StatusUnprocessableEntity || !strings.Contains(body, reasonInjectionGrantNotAPIKey) {
-		t.Fatalf("the fresh token's injection = %d %s; want the handler's 422 %s after its mint", code, body, reasonInjectionGrantNotAPIKey)
+		t.Fatalf("the fresh token's injection = %d %s; want the handler's 422 %s before any mint", code, body, reasonInjectionGrantNotAPIKey)
 	}
 	jtis := mintJTIs()
-	if len(jtis) != 3 || jtis[0] != srcMint || jtis[1] != minted.JTI {
-		t.Fatalf("credential.mint rows = %v; want the source's, the fresh mint door's %s and the fresh injection door's", jtis, minted.JTI)
+	if len(jtis) != 2 || jtis[0] != srcMint || jtis[1] != minted.JTI {
+		t.Fatalf("credential.mint rows = %v; want the source's and the fresh mint door's %s, none from the injection door", jtis, minted.JTI)
 	}
 	freshMints := jtis[1:]
 	for _, j := range freshMints {

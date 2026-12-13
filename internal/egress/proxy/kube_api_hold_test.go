@@ -363,6 +363,65 @@ func TestKubeApproveEachRestartRetrySpendsSameApproval(t *testing.T) {
 	}
 }
 
+// failMint points the injector at a control plane that answers every token request with an error.
+func failMint(t *testing.T, h *kubeHarness) {
+	t.Helper()
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "down", http.StatusInternalServerError)
+	}))
+	t.Cleanup(down.Close)
+	h.p.inject.base, h.p.inject.client = down.URL, down.Client()
+}
+
+// refusalRows returns the decision rows logged under the door's refusal source.
+func refusalRows(t *testing.T, h *kubeHarness) []egress.DecisionLog {
+	t.Helper()
+	var rows []egress.DecisionLog
+	for _, line := range strings.Split(strings.TrimSpace(h.log()), "\n") {
+		var d egress.DecisionLog
+		if err := json.Unmarshal([]byte(line), &d); err != nil {
+			t.Fatalf("decision row %q: %v", line, err)
+		}
+		if d.RuleSource == ruleSourceKubeAPIRefused {
+			rows = append(rows, d)
+		}
+	}
+	return rows
+}
+
+// A write a person approved whose cluster token cannot be minted is refused unsent, and its refusal row names the
+// approval it spent.
+func TestKubeApproveEachMintFailureNamesApproval(t *testing.T) {
+	h, cp := holdHarness(t, kubeOpts{write: true})
+	wantWaiting(t, "before a yes", h.tunnelBody(t, http.MethodPatch, holdTarget, holdBody, holdCT))
+	cp.decideAll(types.ApprovalApproved)
+	failMint(t, h)
+	rec := h.tunnelBody(t, http.MethodPatch, holdTarget, holdBody, holdCT)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"wardyn":"`+kubeAPICredentialUnavailable+`"`) {
+		t.Fatalf("status %d body %s, want 403 %s", rec.Code, rec.Body, kubeAPICredentialUnavailable)
+	}
+	if seen := h.upstreamSaw(); len(seen) != 0 {
+		t.Fatalf("the API server saw %q", seen)
+	}
+	rows := refusalRows(t, h)
+	if len(rows) != 1 || rows[0].ApprovalID == nil || *rows[0].ApprovalID != cp.snapshot()[0].id || rows[0].Cause == "" {
+		t.Fatalf("refusal rows %+v, want one naming approval %s with a cause", rows, cp.snapshot()[0].id)
+	}
+}
+
+// A write refused for want of a token before any approval carries no approval id.
+func TestKubeMintFailureWithoutApprovalNamesNone(t *testing.T) {
+	h := newKubeHarness(t, kubeOpts{write: true, trustCA: true})
+	failMint(t, h)
+	rec := h.tunnelBody(t, http.MethodPatch, holdTarget, holdBody, holdCT)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"wardyn":"`+kubeAPICredentialUnavailable+`"`) {
+		t.Fatalf("status %d body %s, want 403 %s", rec.Code, rec.Body, kubeAPICredentialUnavailable)
+	}
+	if rows := refusalRows(t, h); len(rows) != 1 || rows[0].ApprovalID != nil {
+		t.Fatalf("refusal rows %+v, want one with no approval id", rows)
+	}
+}
+
 // Reads are never held.
 func TestKubeApproveEachGETNotHeld(t *testing.T) {
 	h, cp := holdHarness(t, kubeOpts{write: true})

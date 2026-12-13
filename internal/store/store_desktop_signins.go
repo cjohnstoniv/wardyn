@@ -26,8 +26,9 @@ type DesktopSigninStore interface {
 	SetDesktopSigninPauseRecord(ctx context.Context, id uuid.UUID, rec json.RawMessage) error
 	// OpenDesktopSignin is the run's open sign-in, or ErrNotFound.
 	OpenDesktopSignin(ctx context.Context, runID uuid.UUID) (types.DesktopSignin, error)
-	// ListOpenDesktopSignins is every open sign-in, for the sweep.
-	ListOpenDesktopSignins(ctx context.Context) ([]types.DesktopSignin, error)
+	// ListOpenDesktopSignins is up to limit open sign-ins after the (began_at, id) cursor, oldest first, for the
+	// sweep: the zero time and nil id start at the first. A sign-in that closes between pages is simply not listed.
+	ListOpenDesktopSignins(ctx context.Context, afterBeganAt time.Time, afterID uuid.UUID, limit int) ([]types.DesktopSignin, error)
 	// DesktopSigninCredentialOpen reports whether hash is the credential of
 	// the run's open, unexpired sign-in.
 	DesktopSigninCredentialOpen(ctx context.Context, runID uuid.UUID, hash []byte, now time.Time) (bool, error)
@@ -112,21 +113,10 @@ func (s PG) OpenDesktopSignin(ctx context.Context, runID uuid.UUID) (types.Deskt
 }
 
 // ListOpenDesktopSignins — see DesktopSigninStore.
-func (s PG) ListOpenDesktopSignins(ctx context.Context) ([]types.DesktopSignin, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT `+desktopSigninCols+` FROM desktop_signins WHERE ended_at IS NULL ORDER BY began_at`)
-	if err != nil {
-		return nil, fmt.Errorf("store: list open desktop sign-ins: %w", err)
-	}
-	defer rows.Close()
-	var out []types.DesktopSignin
-	for rows.Next() {
-		si, err := scanDesktopSignin(rows)
-		if err != nil {
-			return nil, fmt.Errorf("store: list open desktop sign-ins: %w", err)
-		}
-		out = append(out, si)
-	}
-	return out, rows.Err()
+func (s PG) ListOpenDesktopSignins(ctx context.Context, afterBeganAt time.Time, afterID uuid.UUID, limit int) ([]types.DesktopSignin, error) {
+	return collect(ctx, s.Pool, "list", "open desktop sign-ins", `SELECT `+desktopSigninCols+` FROM desktop_signins
+		WHERE ended_at IS NULL AND (began_at, id) > ($1, $2) ORDER BY began_at, id LIMIT $3`,
+		[]any{afterBeganAt, afterID, limit}, scanDesktopSignin)
 }
 
 // DesktopSigninCredentialOpen — see DesktopSigninStore.

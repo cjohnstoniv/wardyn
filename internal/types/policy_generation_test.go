@@ -98,6 +98,43 @@ func TestRunPolicyState_AbandonedGenerationIsNeverReused(t *testing.T) {
 	}
 }
 
+// An in-place edit starts a generation on the proxy already running, so that proxy's tokens, its live
+// renewals and the ones a later revive retires, do not say which side of the edit a row came from: they
+// are unknown. A token of a proxy a revive replaced before the edit, the next revive's token, and the
+// control plane keep their generation; an abandoned edit leaves the proxy with one policy.
+func TestRunPolicyState_InPlaceEditTokensAreUnknown(t *testing.T) {
+	unknown := PolicyStamp{Digest: PolicyDigestUnknown}
+	revived, _ := dispatched().Advance("d2", []string{"jti-1b", "jti-1a"}, "jti-2")
+	revived.LiveTokenIDs = []string{"jti-2b", "jti-2"}
+	afterRevive, _ := revived.Advance("d3", nil, InPlaceEditMarkerPrefix+"a")
+	onDispatch, _ := dispatched().Advance("d2", nil, InPlaceEditMarkerPrefix+"a")
+	thenRevived, _ := onDispatch.Advance("d3", []string{"jti-1b", "jti-1a"}, "jti-3")
+	thenRevived.LiveTokenIDs = []string{"jti-3"}
+	abandonedRevive, _ := onDispatch.Advance("d3", nil, "jti-3")
+	abandonedRevive = abandonedRevive.Abandon(3)
+	for _, tc := range []struct {
+		name      string
+		s         RunPolicyState
+		fromProxy bool
+		token     string
+		want      PolicyStamp
+	}{
+		{"after a revive, the revive's token", afterRevive, true, "jti-2", unknown},
+		{"after a revive, its live renewal", afterRevive, true, "jti-2b", unknown},
+		{"after a revive, the replaced proxy's token", afterRevive, true, "jti-1a", PolicyStamp{Digest: "d1", Generation: 1}},
+		{"after a revive, the control plane", afterRevive, false, "", PolicyStamp{Digest: "d3", Generation: 3}},
+		{"on dispatch, the live token", onDispatch, true, "jti-1b", unknown},
+		{"on dispatch then revived, the retired token", thenRevived, true, "jti-1a", unknown},
+		{"on dispatch then revived, the revive's token", thenRevived, true, "jti-3", PolicyStamp{Digest: "d3", Generation: 3}},
+		{"abandoned revive, the kept proxy's token", abandonedRevive, true, "jti-1b", unknown},
+		{"abandoned edit, the live token", onDispatch.Abandon(2), true, "jti-1b", PolicyStamp{Digest: "d1", Generation: 1}},
+	} {
+		if got := tc.s.Stamp(tc.fromProxy, tc.token); got != tc.want {
+			t.Errorf("%s: stamp %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // CurrentGeneration is the generation the run's proxy enforces: 1 before any revive, the revive's once
 // it replaced the proxy, and the one before it again once it was abandoned.
 func TestRunPolicyState_CurrentGeneration(t *testing.T) {

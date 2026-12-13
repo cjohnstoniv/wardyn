@@ -407,6 +407,10 @@ func narrowOracle(ctx context.Context, run types.AgentRun, stored []byte, cfg *p
 	model.Policy.AllowedDomains = slices.DeleteFunc(model.Policy.AllowedDomains, func(d string) bool {
 		return slices.Contains(edit.remove, strings.ToLower(strings.TrimSpace(d)))
 	})
+	// The stored base keeps its allowlist, since its hash is the proxy's, so an earlier edit's removal is not in it:
+	// the generation's allowlist leaves out every entry an earlier edit denied, as the edit that denied it did.
+	dropAllowedDenied(&full.Policy, cfg.LiveDenies)
+	dropAllowedDenied(&model.Policy, cfg.LiveDenies)
 	unionCeilingDenies(&model.Policy, slices.Concat(edit.remove, edit.deny))
 	// The Azure CLI sign-in's key is the one change the running proxy keeps, and only where its policy refuses the
 	// door per request: a deny naming the Entra host with no port or 443, which evaluate applies before the key admits
@@ -433,6 +437,13 @@ func narrowOracle(ctx context.Context, run types.AgentRun, stored []byte, cfg *p
 				what, listHosts(slices.Concat(edit.remove, edit.deny))))
 	}
 	return model.Policy, nil
+}
+
+// dropAllowedDenied takes the entries of policy's allowlist that denied names off it.
+func dropAllowedDenied(policy *types.RunPolicySpec, denied []string) {
+	policy.AllowedDomains = slices.DeleteFunc(policy.AllowedDomains, func(d string) bool {
+		return slices.Contains(denied, strings.ToLower(strings.TrimSpace(d)))
+	})
 }
 
 // narrowTakenAway names the via_org routes, MCP servers and intercepted hosts the re-assertion dropped

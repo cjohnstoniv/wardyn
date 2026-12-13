@@ -156,25 +156,47 @@ func (s *TokenSeal) sealedJTIs(ctx context.Context, runID uuid.UUID) (map[string
 }
 
 // queue asks for the hand-back of runID's held tokens (jtis nil: every one): a row already expired and never asked
-// for ends as expired, the rest not yet asked for are due now.
-func (s *TokenSeal) queue(ctx context.Context, runID uuid.UUID, jtis []string) error {
+// for ends as expired, the rest not yet asked for are due now. It answers each row's disposition as the transaction
+// left it: queued, or the outcome the row ended with (expired included).
+func (s *TokenSeal) queue(ctx context.Context, runID uuid.UUID, jtis []string) (map[string]string, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer db.Rollback(ctx, tx)
 	if _, err := tx.Exec(ctx, `UPDATE run_github_token_seals SET ended_at = now(), ended_outcome = 'expired', sealed = '\x'::bytea,
 		revoke_due_at = NULL, next_attempt_at = NULL
 		WHERE run_id = $1 AND ($2::text[] IS NULL OR jti = ANY($2)) AND ended_at IS NULL AND revoke_due_at IS NULL AND expires_at <= now()`,
 		runID, jtis); err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE run_github_token_seals SET revoke_due_at = now(), next_attempt_at = now()
 		WHERE run_id = $1 AND ($2::text[] IS NULL OR jti = ANY($2)) AND ended_at IS NULL AND revoke_due_at IS NULL`,
 		runID, jtis); err != nil {
-		return err
+		return nil, err
 	}
-	return tx.Commit(ctx)
+	rows, err := tx.Query(ctx, `SELECT jti, COALESCE(ended_outcome, CASE WHEN revoke_due_at IS NOT NULL THEN 'queued' END)
+		FROM run_github_token_seals WHERE run_id = $1 AND ($2::text[] IS NULL OR jti = ANY($2))`, runID, jtis)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for rows.Next() {
+		var jti string
+		var disposition *string
+		if err := rows.Scan(&jti, &disposition); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if disposition != nil {
+			out[jti] = *disposition
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, tx.Commit(ctx)
 }
 
 // claimDue claims up to limit due rows for 2 minutes and answers them with the database's clock at the claim (zero

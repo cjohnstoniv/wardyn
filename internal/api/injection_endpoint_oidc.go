@@ -197,7 +197,11 @@ func (s *Server) resolveEndpointOIDCInjection(w http.ResponseWriter, r *http.Req
 		return true
 	}
 	var rec providerGrantSnapshot
-	if !s.grantSnapshot(ctx, claims.RunID, grantID, &rec) || rec.ProviderUID != uid || rec.OwnerSubject == "" || rec.AddressDigest == "" {
+	found, gerr := s.grantSnapshot(ctx, claims.RunID, grantID, &rec)
+	if gerr != nil {
+		return fail(http.StatusServiceUnavailable, reasonSinkStoreUnavailable, sinkStoreUnreachable, nil)
+	}
+	if !found || rec.ProviderUID != uid || rec.OwnerSubject == "" || rec.AddressDigest == "" {
 		return fail(http.StatusForbidden, reasonMissingScopeSnapshot, endpointOIDCResolveNotRecorded, nil)
 	}
 	// The run token, not the grant, is authority for whose run this is.

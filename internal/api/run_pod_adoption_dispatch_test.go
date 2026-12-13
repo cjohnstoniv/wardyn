@@ -98,7 +98,7 @@ func (w *waitFake) Wait(_ context.Context, ref string) (int, error) {
 // the sandbox's ref. (The rig stands in for Postgres.)
 func TestAdoptedRunDispatchesThroughGatedRelease_PG(t *testing.T) {
 	g, st, run := adoptedGateRig(t)
-	if !g.srv.releaseGatedStart(context.Background(), g.createCtx, run, &g.sb, g.start, dispatchParams{}) {
+	if !g.srv.releaseGatedStart(context.Background(), g.createCtx, run, &g.sb, g.start, dispatchParams{}, nil) {
 		t.Fatal("releaseGatedStart = false, want the held pod released")
 	}
 	if r, a, _ := g.rn.counts(); r != 1 || a != 1 {
@@ -176,7 +176,7 @@ func TestAdoptedRunRefusedPodFailsRun_PG(t *testing.T) {
 func TestAdoptedRunReleaseDriftAudited_PG(t *testing.T) {
 	g, st, run := adoptedGateRig(t)
 	g.rn.releaseErr = fmt.Errorf("%w: %w", runner.ErrGateNotReleased, &runner.AdoptionRefusal{Field: "spec.containers[0].image", Pod: "app-pod"})
-	ok := g.srv.releaseGatedStart(context.Background(), g.createCtx, run, &g.sb, g.start, dispatchParams{})
+	ok := g.srv.releaseGatedStart(context.Background(), g.createCtx, run, &g.sb, g.start, dispatchParams{}, nil)
 	g.wantFailedRelease(t, ok, "not_released", 1, 0)
 	if row := g.createRow(t); row["reason"] != reasonPodAdoptionRefused {
 		t.Errorf("run.create failure reason = %v, want %s", row["reason"], reasonPodAdoptionRefused)
@@ -200,7 +200,7 @@ func TestAdoptedRunReleaseHoldLostAudited_PG(t *testing.T) {
 	g, st, run := adoptedGateRig(t)
 	g.rn.releaseErr = fmt.Errorf("k8s: release gate: %w: %w (spec.schedulingGates): %w", runner.ErrGateNotReleased, runner.ErrGateHoldLost,
 		&runner.AdoptionRefusal{Field: "spec.schedulingGates", Pod: "app-pod"})
-	ok := g.srv.releaseGatedStart(context.Background(), g.createCtx, run, &g.sb, g.start, dispatchParams{})
+	ok := g.srv.releaseGatedStart(context.Background(), g.createCtx, run, &g.sb, g.start, dispatchParams{}, nil)
 	g.wantFailedRelease(t, ok, "not_held", 1, 0)
 	data := adoptionAuditData(t, g, "failure")
 	if data["gate"] != "not_held" || data["namespace"] != adoptNamespace || data["field"] != "spec.schedulingGates" {

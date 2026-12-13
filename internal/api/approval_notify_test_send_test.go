@@ -376,17 +376,18 @@ func TestApprovalNotifyTestSend_LimiterKeepsOneBucketPerChannel(t *testing.T) {
 }
 
 // At most cap(approvalNotifyAuditSlots) post-delivery audit writes are outstanding behind a stalled recorder: the
-// next test still sends and answers, but starts no further write.
+// next test is refused with 503 before it sends, so no delivered test is left without its audit row.
 func TestApprovalNotifyTestSend_OutstandingAuditWritesAreBounded(t *testing.T) {
 	old := approvalNotifyAuditBound
 	approvalNotifyAuditBound = 20 * time.Millisecond
 	rec := &stalledRecorder{release: make(chan struct{})}
 	urls := map[string]string{}
 	var ids []string
+	var lastGot func() []notifyReceived
 	for i := 0; i < cap(approvalNotifyAuditSlots)+1; i++ {
 		id := "c" + strconv.Itoa(i)
-		u, _ := notifyReceiver(t, http.StatusOK)
-		urls[id], ids = u, append(ids, id)
+		u, got := notifyReceiver(t, http.StatusOK)
+		urls[id], ids, lastGot = u, append(ids, id), got
 	}
 	now := time.Now()
 	srv, _ := notifyTestServerWith(t, urls, &now, rec)
@@ -395,8 +396,17 @@ func TestApprovalNotifyTestSend_OutstandingAuditWritesAreBounded(t *testing.T) {
 		srv.WaitBackground()
 		approvalNotifyAuditBound = old
 	})
-	for _, id := range ids {
+	for i, id := range ids {
 		w := doSSO(t, srv, http.MethodPost, "/api/v1/approval-notify/channels/"+id+"/test", secAdmin(t), "")
+		if i == cap(approvalNotifyAuditSlots) {
+			if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), reasonApprovalNotifyTestBusy) {
+				t.Fatalf("%s with every slot busy = %d %s, want 503 %s", id, w.Code, w.Body.String(), reasonApprovalNotifyTestBusy)
+			}
+			if n := len(lastGot()); n != 0 {
+				t.Fatalf("the refused test delivered %d posts, want 0", n)
+			}
+			continue
+		}
 		if w.Code != http.StatusOK {
 			t.Fatalf("%s = %d; body=%s", id, w.Code, w.Body.String())
 		}

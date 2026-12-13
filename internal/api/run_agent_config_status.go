@@ -121,6 +121,9 @@ func (s *Server) requestAgentConfigStatus(ctx context.Context, run types.AgentRu
 // Anything else is an error, and the caller counts the file invalid: a report that leaves a drive out is not
 // settled, so a later full one still can be, and a run that ends without one is not_reported for every drive.
 func decodeAgentConfigState(raw []byte, runID uuid.UUID, requested []string) (agentconfig.State, error) {
+	if len(raw) > agentConfigStateMaxBytes {
+		return agentconfig.State{}, errors.New("agent config state: larger than the byte cap")
+	}
 	var f agentconfig.State
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -180,7 +183,8 @@ func agentConfigCountsFit(d agentconfig.Drive) bool {
 }
 
 // readAgentConfigState runs `cat path` once on readCloneState's pattern (exec, drain, close), bounded by ctx and
-// agentConfigStateMaxBytes, and returns the bytes with cloneProbeRead. It decodes nothing.
+// agentConfigStateMaxBytes, and returns the bytes with cloneProbeRead. It decodes nothing: a file past the cap comes
+// back cut one byte over it, which decodeAgentConfigState refuses as invalid.
 func (s *Server) readAgentConfigState(ctx context.Context, ref, path string) ([]byte, cloneProbe) {
 	sess, err := s.cfg.Runner.ExecStream(ctx, ref, runner.ExecSpec{Argv: []string{"cat", path}, NoStdin: true})
 	if sess != nil && sess.Close != nil {
@@ -210,7 +214,7 @@ func (s *Server) readAgentConfigState(ctx context.Context, ref, path string) ([]
 	select {
 	case a := <-done:
 		switch {
-		case a.err != nil || len(a.raw) > agentConfigStateMaxBytes:
+		case a.err != nil:
 			return nil, cloneProbeUnreachable
 		case a.code != 0: // cat found no file (or could not read it)
 			return nil, cloneProbeMissing

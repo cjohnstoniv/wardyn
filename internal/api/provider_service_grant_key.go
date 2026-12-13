@@ -162,14 +162,6 @@ func serviceGrantKeyAudit(keyID string) map[string]any {
 	return map[string]any{"credential": serviceGrantCredentialKey, "key_id": keyID}
 }
 
-// withServiceGrantFields is base with more merged in.
-func withServiceGrantFields(base, more map[string]any) map[string]any {
-	for k, v := range more {
-		base[k] = v
-	}
-	return base
-}
-
 // settledServiceGrantKeyMeta sets next's key and end date from rec, the key record being settled, and returns the
 // id of the staged key the settlement promotes or discards. A promotion takes the staged key's public half and the end of its
 // certificate; a discard keeps the current key's. A certificate that does not parse is an error and changes nothing.

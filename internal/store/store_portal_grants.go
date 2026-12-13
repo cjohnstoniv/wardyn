@@ -199,24 +199,25 @@ func lockPortalForExchange(ctx context.Context, q Querier, portal uuid.UUID, adm
 	return key, nil
 }
 
-// GetPortalGrantByRaw is the delegated lane's lookup of a portal grant: unexpired at now, through a portal
-// that is still registered and has an issuer. It returns the portal's issuer pair for the reverse check (the
+// GetPortalGrantByRaw is the delegated lane's lookup of a portal grant: unexpired on the database clock (the one
+// the mint and PortalChainLive use; the caller's now is not read), through a portal that is still registered and
+// has an issuer. It returns the portal's issuer pair for the reverse check (the
 // principal must start with delegate:person:<IssuerKey>:). A revoked portal's grants answer ErrNotFound, so
 // revoking a portal ends them at their next request.
-func (s PG) GetPortalGrantByRaw(ctx context.Context, raw string, now time.Time) (types.PortalGrant, error) {
+func (s PG) GetPortalGrantByRaw(ctx context.Context, raw string, _ time.Time) (types.PortalGrant, error) {
 	return scanPortalGrant(s.Pool.QueryRow(ctx, `
 		SELECT `+portalGrantCols+`
 		  FROM portal_grants g JOIN delegates d ON d.id = g.delegate_id AND d.revoked_at IS NULL AND d.issuer <> ''
-		 WHERE g.token_sha256 = $1 AND g.expires_at > $2`, hashToken(raw), now))
+		 WHERE g.token_sha256 = $1 AND g.expires_at > clock_timestamp()`, hashToken(raw)))
 }
 
 // GetPortalGrantByID is GetPortalGrantByRaw by the grant's id, for a UI session or an attach ticket that
 // names the grant it was opened under.
-func (s PG) GetPortalGrantByID(ctx context.Context, id uuid.UUID, now time.Time) (types.PortalGrant, error) {
+func (s PG) GetPortalGrantByID(ctx context.Context, id uuid.UUID, _ time.Time) (types.PortalGrant, error) {
 	return scanPortalGrant(s.Pool.QueryRow(ctx, `
 		SELECT `+portalGrantCols+`
 		  FROM portal_grants g JOIN delegates d ON d.id = g.delegate_id AND d.revoked_at IS NULL AND d.issuer <> ''
-		 WHERE g.id = $1 AND g.expires_at > $2`, id, now))
+		 WHERE g.id = $1 AND g.expires_at > clock_timestamp()`, id))
 }
 
 // PortalChainLive answers whether a renewable session's chain is still live: end is the latest expires_at

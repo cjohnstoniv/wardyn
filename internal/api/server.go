@@ -397,6 +397,9 @@ type Config struct {
 	// key pair and the proxy re-signs its requests with role credentials the sandbox never
 	// holds (runs_dispatch_aws_sigv4.go). Read at dispatch; a running sandbox keeps its lane.
 	AWSSigV4AtProxy bool
+	// AWSSignInServer is WARDYN_AWS_SIGNIN=server (ResolveAWSSignIn): an AWS sign-in runs in wardynd, which asks AWS
+	// IAM Identity Center for the device code itself (awssso_signin.go); false launches a sign-in sandbox.
+	AWSSignInServer bool
 	// AWSSigV4Required is WARDYN_AWS_SIGV4_REQUIRED (ParseAWSSigV4Required): the placements whose run is
 	// refused at dispatch when its AWS lane is not re-signed, rather than falling back to role credentials
 	// in the sandbox. Empty, the default, refuses nothing.

@@ -791,23 +791,11 @@ func buildPreviousKEKs(ctx context.Context, v vaultFlags, az azureFlags, trusted
 	case cur == "" || curSig == "":
 		return nil, fmt.Errorf("refusing to start: %s needs WARDYN_AZURE_KEK_KEY and WARDYN_AZURE_KEK_SIGNING_KEY, the pair that replaced it", keySetting)
 	}
-	p, err := azurekv.KeyIdentity(keySetting, key)
+	same, err := previousIsCurrent(keySetting, key, sigSetting, sig, cur, curSig)
 	if err != nil {
 		return nil, fmt.Errorf("refusing to start: %w", err)
 	}
-	ps, err := azurekv.KeyIdentity(sigSetting, sig)
-	if err != nil {
-		return nil, fmt.Errorf("refusing to start: %w", err)
-	}
-	c, err := azurekv.KeyIdentity("WARDYN_AZURE_KEK_KEY", cur)
-	if err != nil {
-		return nil, fmt.Errorf("refusing to start: %w", err)
-	}
-	cs, err := azurekv.KeyIdentity("WARDYN_AZURE_KEK_SIGNING_KEY", curSig)
-	if err != nil {
-		return nil, fmt.Errorf("refusing to start: %w", err)
-	}
-	if p == c && ps == cs {
+	if same {
 		return nil, fmt.Errorf("refusing to start: %s and %s name the current pair; the previous pair is the one WARDYN_AZURE_KEK_KEY replaced", keySetting, sigSetting)
 	}
 	client := strings.TrimSpace(*az.clientIDPrevious)
@@ -821,6 +809,23 @@ func buildPreviousKEKs(ctx context.Context, v vaultFlags, az azureFlags, trusted
 		return nil, err
 	}
 	return []kek.KEK{k}, nil
+}
+
+// previousIsCurrent reports whether the previous pair is the current one by the
+// ids their rows carry (azurekv.PairID), not by key identity: a vault URL that
+// spells out the default port and one that does not name one vault but seal
+// rows under different ids, and the previous pair is how rows under the old
+// spelling stay readable until `wardynd -rewrap` moves them.
+func previousIsCurrent(keySetting, key, sigSetting, sig, cur, curSig string) (bool, error) {
+	prev, err := azurekv.PairID(keySetting, key, sigSetting, sig)
+	if err != nil {
+		return false, err
+	}
+	now, err := azurekv.PairID("WARDYN_AZURE_KEK_KEY", cur, "WARDYN_AZURE_KEK_SIGNING_KEY", curSig)
+	if err != nil {
+		return false, err
+	}
+	return prev == now, nil
 }
 
 // buildAzurePlatformKEK is buildPlatformKEK's Key Vault arm. The split only

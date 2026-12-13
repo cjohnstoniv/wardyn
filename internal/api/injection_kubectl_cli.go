@@ -81,7 +81,11 @@ func (s *Server) resolveKubectlCLIInjection(w http.ResponseWriter, r *http.Reque
 		return true
 	}
 	var sn kubectlGrantSnapshot
-	if !s.grantSnapshot(ctx, claims.RunID, grantID, &sn) || !sn.authored() || sn.ComponentID != id {
+	found, gerr := s.grantSnapshot(ctx, claims.RunID, grantID, &sn)
+	if gerr != nil {
+		return fail(http.StatusServiceUnavailable, reasonSinkStoreUnavailable, sinkStoreUnreachable, nil)
+	}
+	if !found || !sn.authored() || sn.ComponentID != id {
 		return fail(http.StatusForbidden, reasonMissingScopeSnapshot, kubectlResolveNotRecorded, nil)
 	}
 	if sn.OwnerSubject != claims.Sub {
@@ -113,7 +117,7 @@ func (s *Server) resolveKubectlCLIInjection(w http.ResponseWriter, r *http.Reque
 		return fail(http.StatusForbidden, reasonScopeChanged, kubectlResolveChanged, map[string]any{"drift": "registered_token"})
 	}
 	registered := rec.Value
-	token, expires, err := mintKubectlToken(ctx, *live, registered, s.cfg.Now())
+	token, expires, err := mintKubectlToken(ctx, *live, registered, s.cfg.Now)
 	if err != nil {
 		return fail(http.StatusBadGateway, reasonSinkResolveFailed, kubectlResolveMintFailed, map[string]any{"error": auditStep(ctx, auditStepKubectlMint, err, slog.String("run_id", claims.RunID.String()))})
 	}
@@ -141,11 +145,23 @@ var kubectlResolvePause = func() {}
 // kubectlMintTimeout bounds one TokenRequest round trip.
 const kubectlMintTimeout = 15 * time.Second
 
+// kubectlTokenSkew is how far past the requested lifetime a returned expiry may fall, for a clock that runs
+// differently from the API server's.
+const kubectlTokenSkew = time.Minute
+
+// kubectlStatusReasons are the Status reasons of the Kubernetes API that a refusal may name.
+var kubectlStatusReasons = map[string]bool{
+	"Unauthorized": true, "Forbidden": true, "NotFound": true, "Invalid": true, "BadRequest": true,
+	"TooManyRequests": true, "Timeout": true, "ServerTimeout": true, "ServiceUnavailable": true, "InternalError": true,
+}
+
 // mintKubectlToken asks the row's API server for a token of the row's service
 // account that lives kubectlTokenLifetimeSec, authenticating with the
 // registered token and trusting only the row's CA bundle (the system roots
-// when it has none). It returns the token and when it expires.
-func mintKubectlToken(ctx context.Context, k types.CLIKubectl, registered string, now time.Time) (string, time.Time, error) {
+// when it has none). It returns the token and when it expires, refusing a token that is already expired when
+// the answer arrives or that outlives the requested lifetime by more than kubectlTokenSkew.
+func mintKubectlToken(ctx context.Context, k types.CLIKubectl, registered string, now func() time.Time) (string, time.Time, error) {
+	asked := now()
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if k.CAPEM != "" {
 		tlsCfg.RootCAs = x509.NewCertPool()
@@ -177,13 +193,16 @@ func mintKubectlToken(ctx context.Context, k types.CLIKubectl, registered string
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		// The cluster's own Status message, never the body whole: it is the
-		// cluster's to word, and it carries no credential.
+		// The status and, for a reason the Kubernetes API defines, that reason; the cluster's own message is
+		// never copied, because nothing makes it free of a credential.
 		var st struct {
-			Message string `json:"message"`
+			Reason string `json:"reason"`
 		}
 		_ = json.Unmarshal(raw, &st)
-		return "", time.Time{}, fmt.Errorf("token request answered %d: %.200s", resp.StatusCode, st.Message)
+		if kubectlStatusReasons[st.Reason] {
+			return "", time.Time{}, fmt.Errorf("token request answered %d %s", resp.StatusCode, st.Reason)
+		}
+		return "", time.Time{}, fmt.Errorf("token request answered %d", resp.StatusCode)
 	}
 	var tr2 struct {
 		Status struct {
@@ -195,8 +214,11 @@ func mintKubectlToken(ctx context.Context, k types.CLIKubectl, registered string
 		return "", time.Time{}, errors.New("token request answered without a token")
 	}
 	exp := tr2.Status.ExpirationTimestamp
-	if exp.IsZero() || !exp.After(now) {
+	if exp.IsZero() || !exp.After(now()) {
 		return "", time.Time{}, errors.New("token request answered with a token that has no future expiry")
+	}
+	if exp.After(asked.Add(kubectlTokenLifetimeSec*time.Second + kubectlTokenSkew)) {
+		return "", time.Time{}, errors.New("token request answered with a token that outlives the requested lifetime")
 	}
 	return tr2.Status.Token, exp, nil
 }

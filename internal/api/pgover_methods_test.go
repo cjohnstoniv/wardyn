@@ -827,6 +827,15 @@ func (p pgOver) QueueRecordingRunOutput(ctx context.Context, runID uuid.UUID, re
 	return p.PG.QueueRecordingRunOutput(ctx, runID, retention, retryAfter, newRecording)
 }
 
+func (p pgOver) RecordProxyPauses(ctx context.Context, start store.ProxyStart, pauses bool) (bool, error) {
+	if o, ok := p.o.(interface {
+		RecordProxyPauses(context.Context, store.ProxyStart, bool) (bool, error)
+	}); ok {
+		return o.RecordProxyPauses(ctx, start, pauses)
+	}
+	return p.PG.RecordProxyPauses(ctx, start, pauses)
+}
+
 func (p pgOver) RecordRunSchedule(ctx context.Context, r store.RunScheduleRecord) (bool, bool, error) {
 	if o, ok := p.o.(interface {
 		RecordRunSchedule(context.Context, store.RunScheduleRecord) (bool, bool, error)

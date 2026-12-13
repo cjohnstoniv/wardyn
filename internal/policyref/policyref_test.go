@@ -84,6 +84,34 @@ func TestProjectDropsOnlyTheBadFields(t *testing.T) {
 	}
 }
 
+func TestProjectOmitsAnInvalidUnitName(t *testing.T) {
+	c := &Contact{Owner: "Platform", Email: "a@example.com"}
+	want := Ref{Source: SourceUnit, Owner: "Platform", Email: "a@example.com"}
+	for name, nm := range map[string]string{
+		"control character": "Team\nA",
+		"C1 control":        "Team\u0085A",
+		"over the byte cap": strings.Repeat("n", UnitNameMax+1),
+		"multibyte over":    strings.Repeat("é", UnitNameMax/2+1),
+	} {
+		if r := Project(SourceUnit, nm, c); r == nil || *r != want {
+			t.Errorf("%s: Project = %+v, want %+v", name, r, want)
+		}
+		if r := Project(SourceUnit, nm, nil); r == nil || *r != (Ref{Source: SourceUnit}) {
+			t.Errorf("%s, nil contact: Project = %+v, want an unnamed unit", name, r)
+		}
+	}
+	for _, nm := range []string{strings.Repeat("n", UnitNameMax), strings.Repeat("é", UnitNameMax/2), "Équipe ☂ 日本"} {
+		r := Project(SourceUnit, nm, nil)
+		if r == nil || r.Name != nm {
+			t.Fatalf("Project dropped the valid name %q: %+v", nm, r)
+		}
+	}
+	r := Project(SourceUnit, "Équipe ☂", nil)
+	if p, _ := r.HeaderValues(); p != `unit; name="%C3%89quipe%20%E2%98%82"` {
+		t.Errorf("valid Unicode name header = %q", p)
+	}
+}
+
 func TestPersonalNamesTheWallsOwner(t *testing.T) {
 	if r := Layered(Personal("ana@example.com")); r == nil || *r != (Ref{Source: LayerPersonal, Owner: "ana@example.com", Layer: LayerPersonal}) {
 		t.Fatalf("Layered(Personal) = %+v", r)

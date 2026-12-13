@@ -372,6 +372,29 @@ func TestPeerAcksTrimTheReplayBuffer(t *testing.T) {
 	}
 }
 
+// A small frame the peer has consumed is acknowledged on its own once the link goes quiet, so a following
+// frame of the largest valid size, which needs the whole replay buffer, is written without a reconnect.
+func TestPeerFlushesAPartialAckBatchSoAMaxFrameFits(t *testing.T) {
+	p := newPair(t, PeerConfig{OnEvent: func(Event) {}}, PeerConfig{})
+	small := Event{Kind: EventCaps}
+	if err := p.run.Event(ctxT(t), small); err != nil {
+		t.Fatal(err)
+	}
+	base, err := Marshal(Event{Kind: EventCaps, Data: json.RawMessage(`""`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	big := Event{Kind: EventCaps, Data: json.RawMessage(`"` + string(bytes.Repeat([]byte{'x'}, MaxControlFrame-len(base))) + `"`)}
+	if b, _ := Marshal(big); len(b) != MaxControlFrame {
+		t.Fatalf("the large event is %d bytes, want %d", len(b), MaxControlFrame)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := p.run.Event(ctx, big); err != nil {
+		t.Fatalf("a control frame of %d bytes after one small frame: %v", MaxControlFrame, err)
+	}
+}
+
 // A handler that panics ends only its own call or link: the call answers an internal error and the
 // peer keeps serving, and a panic on the read loop ends the link with an error instead of the process.
 func TestPeerContainsAHandlerPanic(t *testing.T) {

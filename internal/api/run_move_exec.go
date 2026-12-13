@@ -817,7 +817,7 @@ func (s *Server) RunMoveSweeper(ctx context.Context) {
 	}
 }
 
-// sweepRunMoves is one pass of the move sweep, keyed by run_moves rows, never by labels: an in-flight move whose
+// sweepRunMoves is one pass of the move sweep (one page, from where the last pass stopped), keyed by run_moves rows, never by labels: an in-flight move whose
 // hold went stale is failed move_orphaned, a committed move whose hold went stale is released, a failed move's
 // destination is torn down, a committed move's source is removed, and a committed move's second revoke is retried
 // once its executor is gone.
@@ -826,12 +826,16 @@ func (s *Server) sweepRunMoves(ctx context.Context) error {
 	if !ok {
 		return nil
 	}
-	due, err := ms.ListRunMovesDue(ctx, moveSweepBatch)
+	due, next, err := ms.ListRunMovesDue(ctx, s.moveSweepAfter.Load(), moveSweepBatch)
 	if err != nil {
 		return fmt.Errorf("list the moves due: %w", err)
 	}
 	for _, d := range due {
 		s.sweepRunMove(ctx, ms, d)
+	}
+	// A pass whose ctx ended keeps its position; a short page starts the next pass from the oldest.
+	if ctx.Err() == nil {
+		s.moveSweepAfter.Store(next)
 	}
 	return nil
 }

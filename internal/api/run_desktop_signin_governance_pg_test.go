@@ -43,7 +43,7 @@ func TestDesktopSigninSweep_GovernanceReason_PG(t *testing.T) {
 	if reason != signinEndGovernance {
 		t.Fatalf("end_reason = %q, want %q", reason, signinEndGovernance)
 	}
-	open, err := st.ListOpenDesktopSignins(ctx)
+	open, err := st.ListOpenDesktopSignins(ctx, time.Time{}, uuid.Nil, 100)
 	if err != nil {
 		t.Fatal(err)
 	}

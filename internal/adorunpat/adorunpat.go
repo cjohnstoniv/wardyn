@@ -10,9 +10,10 @@
 // that key leaves the row undecryptable. Alongside it sit what the token was built from and the
 // run's pause and forced-mint marks: the state one replica's cache used to hold.
 //
-// A writer checks the run's masking manifest (migration 0109) is not fenced in its own
-// transaction, the same durable fence every replica honours when a person is erased, so no
-// replica can write a token back after the erasure removed it.
+// A writer reads the run's masking manifest (migration 0109) FOR SHARE in its own transaction
+// and refuses unless the row exists and is not fenced. That row is the one the erasure fence
+// updates, so a save and an erasure serialize on it and no replica can write a token back after
+// the erasure removed it.
 package adorunpat
 
 import (
@@ -35,6 +36,10 @@ import (
 
 // ErrFenced is a Save for a run whose person is being erased.
 var ErrFenced = maskmanifest.ErrFenced
+
+// ErrNoManifest is a Save for a run with no masking manifest: dispatch creates it before any
+// token is minted, and it is the row a save and an erasure serialize on.
+var ErrNoManifest = maskmanifest.ErrNoManifest
 
 // Keys is the subject-key service the token is sealed under.
 type Keys = maskmanifest.Keys
@@ -118,24 +123,29 @@ func (s *Store) Load(ctx context.Context, runID uuid.UUID) (Record, bool, error)
 }
 
 // Save writes runID's record for owner (the run's secret subject). ErrFenced when the run's
-// person is being erased; nothing is written then.
+// person is being erased and ErrNoManifest when the run has no masking manifest; nothing is
+// written then. The manifest is read before the owner's key, so a run with no manifest or a
+// fenced one creates no key; a fence that lands between that read and the key read can leave
+// the owner's key, and the write is still refused. The key is read outside the transaction, so
+// Save holds one pool connection at a time.
 func (s *Store) Save(ctx context.Context, runID uuid.UUID, owner string, r Record) error {
 	if owner == "" {
 		return maskmanifest.ErrNoOwner
 	}
-	var version *int
-	var sealed []byte
-	if r.Token != "" {
-		v, key, err := s.keys.Current(ctx, owner, subjectkey.PurposeCred)
-		if err != nil {
-			return fmt.Errorf("adorunpat: the owner's key: %w", err)
-		}
-		defer clear(key)
-		blob, err := kek.Seal(key, []byte(r.Token), aad(runID, renderingToken, v))
-		if err != nil {
-			return fmt.Errorf("adorunpat: seal the run's token: %w", err)
-		}
-		version, sealed = &v, blob
+	if err := manifestOpen(ctx, s.pool, runID, false); err != nil {
+		return err
+	}
+	version, sealed, err := s.seal(ctx, runID, owner, r.Token)
+	if err != nil {
+		return err
+	}
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return fmt.Errorf("adorunpat: begin: %w", err)
+	}
+	defer db.Rollback(ctx, tx)
+	if err := manifestOpen(ctx, tx, runID, true); err != nil {
+		return err
 	}
 	var validTo, forced *time.Time
 	if !r.ValidTo.IsZero() {
@@ -143,20 +153,6 @@ func (s *Store) Save(ctx context.Context, runID uuid.UUID, owner string, r Recor
 	}
 	if !r.ForcedAt.IsZero() {
 		forced = &r.ForcedAt
-	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return fmt.Errorf("adorunpat: begin: %w", err)
-	}
-	defer db.Rollback(ctx, tx)
-	var fenced bool
-	err = tx.QueryRow(ctx, `SELECT fenced_at IS NOT NULL FROM run_mask_manifest WHERE run_id = $1 FOR SHARE`, runID).Scan(&fenced)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-	case err != nil:
-		return fmt.Errorf("adorunpat: read the run's fence: %w", err)
-	case fenced:
-		return ErrFenced
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO ado_run_pat_state (run_id, owner, authorization_id, scope, valid_to, key_version, sealed, capabilities, paused, forced_at)
@@ -172,6 +168,54 @@ func (s *Store) Save(ctx context.Context, runID uuid.UUID, owner string, r Recor
 		return fmt.Errorf("adorunpat: commit: %w", err)
 	}
 	return nil
+}
+
+// manifestOpen answers ErrNoManifest when runID has no masking manifest and ErrFenced when it is
+// fenced; share holds the row FOR SHARE until q's transaction ends.
+func manifestOpen(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, runID uuid.UUID, share bool) error {
+	query := `SELECT fenced_at IS NOT NULL FROM run_mask_manifest WHERE run_id = $1`
+	if share {
+		query += ` FOR SHARE`
+	}
+	var fenced bool
+	err := q.QueryRow(ctx, query, runID).Scan(&fenced)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return ErrNoManifest
+	case err != nil:
+		return fmt.Errorf("adorunpat: read the run's fence: %w", err)
+	case fenced:
+		return ErrFenced
+	}
+	return nil
+}
+
+// seal seals token under owner's current key; a state with no token has no key version and no value.
+func (s *Store) seal(ctx context.Context, runID uuid.UUID, owner, token string) (*int, []byte, error) {
+	if token == "" {
+		return nil, nil, nil
+	}
+	v, key, err := s.keys.Current(ctx, owner, subjectkey.PurposeCred)
+	if err != nil {
+		return nil, nil, fmt.Errorf("adorunpat: the owner's key: %w", err)
+	}
+	defer clear(key)
+	blob, err := kek.Seal(key, []byte(token), aad(runID, renderingToken, v))
+	if err != nil {
+		return nil, nil, fmt.Errorf("adorunpat: seal the run's token: %w", err)
+	}
+	return &v, blob, nil
+}
+
+// HasManifest reports whether runID has a masking manifest, the row Save requires.
+func (s *Store) HasManifest(ctx context.Context, runID uuid.UUID) (bool, error) {
+	var has bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_mask_manifest WHERE run_id = $1)`, runID).Scan(&has); err != nil {
+		return false, fmt.Errorf("adorunpat: read the run's masking manifest: %w", err)
+	}
+	return has, nil
 }
 
 // Delete removes runID's record: the run ended, or its tokens were revoked.

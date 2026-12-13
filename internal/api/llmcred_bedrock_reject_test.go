@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -57,7 +58,10 @@ func TestDenyAlwaysReject_BedrockLaneIsGuarded(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &Server{cfg: Config{Store: siteOnlyStore{sc: tc.sc}}}
-			why := s.denyAlwaysReject(context.Background(), types.Workspace{}, tc.host)
+			why, err := s.denyAlwaysReject(context.Background(), types.Workspace{}, tc.host)
+			if err != nil {
+				t.Fatalf("denyAlwaysReject(%q): %v", tc.host, err)
+			}
 			if refused := why != ""; refused != tc.refused {
 				t.Fatalf("denyAlwaysReject(%q) = %q (refused=%v), want refused=%v", tc.host, why, refused, tc.refused)
 			}
@@ -65,6 +69,38 @@ func TestDenyAlwaysReject_BedrockLaneIsGuarded(t *testing.T) {
 				t.Errorf("refusal for %q did not come from the model-provider arm: %q", tc.host, why)
 			}
 		})
+	}
+}
+
+// failingSiteStore is a store whose site config read fails.
+type failingSiteStore struct{ unsupportedRunStore }
+
+func (failingSiteStore) GetSiteConfig(context.Context) (types.SiteConfig, error) {
+	return types.SiteConfig{}, errors.New("site config unavailable")
+}
+
+// TestDenyAlwaysReject_SiteConfigErrorIsNotADecision: a site config that cannot be read
+// must surface as an error, not as "no model hosts", so no permanent deny is written
+// on it; once the read recovers the Bedrock host is refused and an ordinary host decidable.
+func TestDenyAlwaysReject_SiteConfigErrorIsNotADecision(t *testing.T) {
+	const bedrockHost = "bedrock-runtime.us-east-1.amazonaws.com"
+	failing := &Server{cfg: Config{Store: failingSiteStore{}}}
+	for _, host := range []string{bedrockHost, "api.example.com"} {
+		if why, err := failing.denyAlwaysReject(context.Background(), types.Workspace{}, host); err == nil {
+			t.Fatalf("denyAlwaysReject(%q) with a failing site config read = %q, nil; want an error", host, why)
+		}
+	}
+	sc := types.SiteConfig{ModelProviders: &types.ModelProviders{Providers: []types.ModelProvider{{
+		ID: "bedrock", UID: "uid-bedrock", Kind: types.ModelProviderBedrockBearer,
+		Bedrock:   &types.BedrockSettings{Region: "us-east-1"},
+		Harnesses: []types.ProviderHarness{{Harness: "claude-code", Model: "us.anthropic.claude-x"}},
+	}}}}
+	ok := &Server{cfg: Config{Store: siteOnlyStore{sc: sc}}}
+	if why, err := ok.denyAlwaysReject(context.Background(), types.Workspace{}, bedrockHost); err != nil || why == "" {
+		t.Errorf("recovered read: bedrock host = %q, %v; want a refusal", why, err)
+	}
+	if why, err := ok.denyAlwaysReject(context.Background(), types.Workspace{}, "api.example.com"); err != nil || why != "" {
+		t.Errorf("recovered read: ordinary host = %q, %v; want decidable", why, err)
 	}
 }
 

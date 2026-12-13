@@ -654,8 +654,8 @@ func dropWithheldGrants(w withholding, rows []types.CredentialGrant, injections 
 		return rows, nil
 	}
 	*injections = slices.DeleteFunc(slices.Clone(*injections), func(in runner.InjectionGrant) bool { return gone[in.GrantID] })
-	if slices.ContainsFunc(slices.Collect(maps.Values(p.GitGrants)), func(id uuid.UUID) bool { return gone[id] }) {
-		p.GitGrants = nil
+	p.GitGrants = keepGitGrants(p.GitGrants, gone)
+	if id, err := uuid.Parse(sandboxEnv["WARDYN_GITHUB_GRANT_ID"]); err == nil && gone[id] {
 		delete(sandboxEnv, "WARDYN_GITHUB_GRANT_ID")
 	}
 	p.GitPATGrants = keepGrantHosts(p.GitPATGrants, gone)
@@ -669,6 +669,22 @@ func dropWithheldGrants(w withholding, rows []types.CredentialGrant, injections 
 	}
 	slices.Sort(ids)
 	return kept, ids
+}
+
+// keepGitGrants is the git broker's {repo: grant_id} map without the grants in gone, as a new map; nil when
+// none is left. Each repository keeps the grant it was mapped to.
+func keepGitGrants(m map[string]uuid.UUID, gone map[uuid.UUID]bool) map[string]uuid.UUID {
+	var out map[string]uuid.UUID
+	for repo, id := range m {
+		if gone[id] {
+			continue
+		}
+		if out == nil {
+			out = map[string]uuid.UUID{}
+		}
+		out[repo] = id
+	}
+	return out
 }
 
 // keepGrantHosts is a {host: grant_id} map without the grants in gone, as a new map.

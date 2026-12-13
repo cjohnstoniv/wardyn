@@ -303,8 +303,8 @@ func (s *Server) scopeAvailable(r *http.Request, ap types.ApprovalRequest, run t
 
 // decidableKindAndOwner mirrors authorizeUserDecision's verdict (the 404/403 gates), given ap/run already in hand: a security
 // operator decides any kind (isSecurityOperator); otherwise only an egress_domain approval or a structural Azure DevOps escalation
-// (adoEscalationScope) or MCP call (isMCPCallRow) on a run the caller owns (ownsRunOrAdmin) is decidable, and for the plain
-// egress_domain case only the caller must also hold the row's own host as an egress_host capability grant (capSeamAllowed). An ADO
+// (adoEscalationScope) or MCP call (isMCPCallRow) on a run the caller owns (ownsRunOrAdmin) is decidable, and for an
+// egress decision (isEgressDecision) only the caller must also hold the row's own host as an egress_host capability grant (capSeamAllowed). An ADO
 // escalation needs no capability check here: ownership is authorizeUserDecision's whole member rule for that shape.
 //
 // Known gap, NOT reproduced here on purpose: decide()'s ADO rule (adoDecisionRule, injection_ado_capability.go) refuses an APPROVE
@@ -327,7 +327,7 @@ func (s *Server) decidableKindAndOwner(r *http.Request, ap types.ApprovalRequest
 	if !s.ownsRunOrAdmin(r, run) {
 		return false
 	}
-	if isADO || isMCP {
+	if isADO || (isMCP && !isHostCallRow(ap)) {
 		return true
 	}
 	allowed, err := s.capSeamAllowed(r.Context(), capEgressHost, approvalHost(ap))
@@ -365,6 +365,9 @@ func (s *Server) secondHumanAllows(r *http.Request, ap types.ApprovalRequest, ru
 	}
 	authored, err := s.runAuthoredBy(r.Context(), run, principal)
 	if err != nil || authored || askedForDownload(ap, principal) {
+		return false
+	}
+	if same, err := s.runAuthorSharesEmail(r.Context(), run, oidcEmailFromContext(r.Context())); err != nil || same {
 		return false
 	}
 	return !s.helperBlocksDecision(r, ap.RunID, time.Time{}) // requireSecondHumanUnder: a helper is never the second human

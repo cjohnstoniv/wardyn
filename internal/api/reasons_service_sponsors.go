@@ -13,6 +13,7 @@ const (
 	reasonServiceIdentitySponsorNotFound         = "service_identity_sponsor_not_found"         // the person does not sponsor the service identity
 	reasonServiceIdentitySponsorLast             = "service_identity_sponsor_last"              // the sponsor is removed and no co-sponsor is bound and active to take over
 	reasonServiceIdentitySponsorCapUnresolved    = "service_identity_sponsor_cap_unresolved"    // a person added to a capped identity, or a co-sponsor of an identity turning its cap on, whose access cannot be read
+	reasonServiceIdentitySponsorsChanged         = "service_identity_sponsors_changed"          // a write found the identity's co-sponsors or sponsor cap changed since its checks read them (409)
 	reasonServiceIdentitySponsorsPeerTooOld      = "service_identity_sponsors_peer_too_old"     // a connected server is older than the co-sponsor floor
 	reasonServiceIdentitySponsorsPeersUnreadable = "service_identity_sponsors_peers_unreadable" // the connected servers' releases cannot be read
 )

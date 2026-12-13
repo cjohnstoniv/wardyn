@@ -175,6 +175,25 @@ func (s *Server) pendingReauths(ctx context.Context) ([]types.ApprovalRequest, e
 	return s.cfg.Approvals.List(ctx, types.ApprovalPending)
 }
 
+// servedSessionDrift names how the session served, the one read after any renewal, no longer matches the grant's
+// snapshot, or "" when it matches.
+func servedSessionDrift(scope awsSSOScope, blob awsSSOBlob, snapshot awsSSOScopeSnapshot) string {
+	switch {
+	// One signed in again for another region answers at another portal than the host this run's grant pins.
+	case blob.Region != snapshot.Region:
+		return "region"
+	// A renewal can swap in a newer stored session than the one the early check saw, so the CLI row's whole
+	// pin is asked again of the session served.
+	case scope.cli != "" && !blob.bindsSnapshot(snapshot):
+		return "sso_pin"
+	// Nor may it be one from another access portal than the grant's (a provider's, kept equal to the live
+	// provider's by providerSSOScopeAt): launch refuses that session, and so does this.
+	case scope.cli == "" && !sameStartURL(blob.StartURL, snapshot.SSOStartURL):
+		return "sso_start_url"
+	}
+	return ""
+}
+
 // resolveAWSSSOInjection is the captured-AWS-SSO arm of handleInternalInjection (handled=false: not our grant, the
 // generic path must run; true: a response was written). The checks MUST run in this order; each is a refusal somebody
 // could otherwise walk through:
@@ -212,7 +231,12 @@ func (s *Server) resolveAWSSSOInjection(w http.ResponseWriter, r *http.Request,
 		return true
 	}
 
-	snapshot, ok := s.awsSSOGrantSnapshot(ctx, claims.RunID, grantID)
+	snapshot, ok, gerr := s.awsSSOGrantSnapshot(ctx, claims.RunID, grantID)
+	if gerr != nil {
+		// A grant list that did not answer is the store's, not the grant's: the
+		// proxy rides a 503 on its last-good header.
+		return fail(http.StatusServiceUnavailable, reasonSinkStoreUnavailable, sinkStoreUnreachable, nil)
+	}
 	if !ok {
 		// The grant exists (the broker just minted it) but its scope carries no
 		// snapshot: a 0.7.5-authored grant re-resolved by a 0.7.6 daemon, or a
@@ -270,11 +294,11 @@ func (s *Server) resolveAWSSSOInjection(w http.ResponseWriter, r *http.Request,
 			reason = ""
 		}
 	}
-	// The session served is the one read after any renewal: one signed in again for another region
-	// answers at another portal than the host this run's grant pins.
-	if found && blob.Region != snapshot.Region {
-		return fail(http.StatusForbidden, reasonScopeChanged, credentialReauthScopeChangedRefusal,
-			map[string]any{"drift": "region", "owner": snapshot.OwnerSubject})
+	if found {
+		if served := servedSessionDrift(scope, blob, snapshot); served != "" {
+			return fail(http.StatusForbidden, reasonScopeChanged, credentialReauthScopeChangedRefusal,
+				map[string]any{"drift": served, "owner": snapshot.OwnerSubject})
+		}
 	}
 
 	// (5) the host pin, checked for the LIVE and the DEAD path alike: a grant
@@ -291,7 +315,7 @@ func (s *Server) resolveAWSSSOInjection(w http.ResponseWriter, r *http.Request,
 		if snapshot.ComponentID != "" {
 			modelProvider = "" // a CLI row's hold names the row, never the run's model provider
 		}
-		return s.holdOrRefuseCredentialReauth(w, r, claims, snapshot, modelProvider, reason)
+		return s.holdOrRefuseCredentialReauth(w, r, claims, snapshot, modelProvider, reason, fail)
 	}
 
 	// (6) LIVE. Per-run masking is ADDITIVE to the global registration
@@ -299,7 +323,9 @@ func (s *Server) resolveAWSSSOInjection(w http.ResponseWriter, r *http.Request,
 	// set is what masks this one shared credential from every OTHER run's
 	// streams, and the per-run set is what the terminal-run sweeper can evict.
 	// Neither replaces the other.
-	value := formatInjectionValue(minted.Injection.Format, []byte(blob.AccessToken))
+	// One wire shape whatever the grant authored, as the other per-person arms
+	// answer: the sink's own header and the bare token, which is all dispatch writes.
+	value := blob.AccessToken
 	if s.refuseUnmasked(w, r, claims, "injection.resolve", []byte(blob.AccessToken), []byte(value)) {
 		return true
 	}
@@ -316,7 +342,7 @@ func (s *Server) resolveAWSSSOInjection(w http.ResponseWriter, r *http.Request,
 	// is sooner: a deleted sign-in stops being injected within storedKeyTTL (§2.8).
 	writeJSON(w, http.StatusOK, injectionResponse{
 		Host:                minted.Injection.Host,
-		Header:              minted.Injection.Header,
+		Header:              awsSSOInjectHeader,
 		Value:               value,
 		JTI:                 minted.JTI,
 		ExpiresAt:           s.subscriptionLease(minted, subscription.Token{ExpiresAt: blob.ExpiresAt}),
@@ -393,7 +419,7 @@ func (b awsSSOReauthScopeBody) raisedAs(ap types.ApprovalRequest) bool {
 // sweeper) answers TERMINAL at once, so the hold ends within one poll instead of
 // running its whole budget against a question nobody can answer.
 func (s *Server) holdOrRefuseCredentialReauth(w http.ResponseWriter, r *http.Request,
-	claims *identity.Claims, snapshot awsSSOScopeSnapshot, modelProvider, reason string,
+	claims *identity.Claims, snapshot awsSSOScopeSnapshot, modelProvider, reason string, fail adoFail,
 ) bool {
 	ctx := r.Context()
 	rows, lerr := s.runApprovals(ctx, claims.RunID, "")
@@ -401,8 +427,7 @@ func (s *Server) holdOrRefuseCredentialReauth(w http.ResponseWriter, r *http.Req
 		// Fail closed: an unbounded raise path is the thing being bounded, so
 		// "we could not tell how many this run has" must not read as "raise
 		// another one".
-		writeErrorReason(w, http.StatusServiceUnavailable, reasonApprovalsUnreadable, credentialReauthApprovalsUnreadableBody)
-		return true
+		return fail(http.StatusServiceUnavailable, reasonApprovalsUnreadable, credentialReauthApprovalsUnreadableBody, nil)
 	}
 	// The scope is the DEDUP KEY, so it carries identity and nothing else: the
 	// reason lives on the audit row, not here. A provider run's hold also names
@@ -454,12 +479,12 @@ func (s *Server) holdOrRefuseCredentialReauth(w http.ResponseWriter, r *http.Req
 		// the measured ~30 s SDK cadence one cancelled row would score dozens of
 		// "outcomes". expired and cancelled are counted where the state changes
 		// — the sweeper and cancelRunApprovals.
-		writeErrorReason(w, http.StatusForbidden, reasonSigninClosed, credentialReauthClosedRefusal(terminal.State))
-		return true
+		return fail(http.StatusForbidden, reasonSigninClosed, credentialReauthClosedRefusal(terminal.State),
+			map[string]any{"approval_id": terminal.ID, "owner": snapshot.OwnerSubject})
 	}
 	if workflows >= maxReauthHolds {
-		writeErrorReason(w, http.StatusForbidden, reasonSigninHoldsExhausted, credentialReauthTooManyRefusal)
-		return true
+		return fail(http.StatusForbidden, reasonSigninHoldsExhausted, credentialReauthTooManyRefusal,
+			map[string]any{"owner": snapshot.OwnerSubject})
 	}
 
 	reqScope, _ := json.Marshal(scope)
@@ -478,8 +503,8 @@ func (s *Server) holdOrRefuseCredentialReauth(w http.ResponseWriter, r *http.Req
 		ID: raisedID, RunID: claims.RunID, Kind: types.ApprovalCredentialReauth, RequestedScope: reqScope,
 	})
 	if aerr != nil {
-		writeErrorReason(w, http.StatusServiceUnavailable, reasonRaiseFailed, loggedMsg(ctx, credentialReauthRaiseFailedBody, aerr))
-		return true
+		return fail(http.StatusServiceUnavailable, reasonRaiseFailed, loggedMsg(ctx, credentialReauthRaiseFailedBody, aerr),
+			map[string]any{"owner": snapshot.OwnerSubject})
 	}
 	if created.ID != raisedID {
 		// We lost the race. The row is real, PENDING and ours to wait on — the
@@ -508,8 +533,8 @@ func (s *Server) holdOrRefuseCredentialReauth(w http.ResponseWriter, r *http.Req
 	// can answer, and refuse as the run's next resolve would.
 	if why := s.raisedSignInEndReason(ctx, snapshot); why != "" {
 		s.endSignInRequest(ctx, created.ID, why)
-		writeErrorReason(w, http.StatusForbidden, reasonScopeChanged, credentialReauthScopeChangedRefusal)
-		return true
+		return fail(http.StatusForbidden, reasonScopeChanged, credentialReauthScopeChangedRefusal,
+			map[string]any{"approval_id": created.ID, "owner": snapshot.OwnerSubject})
 	}
 	writeJSON(w, http.StatusLocked, reauthPendingResponse{State: reauthPendingState, ApprovalID: created.ID})
 	return true
@@ -517,25 +542,28 @@ func (s *Server) holdOrRefuseCredentialReauth(w http.ResponseWriter, r *http.Req
 
 // awsSSOGrantSnapshot reads the IMMUTABLE dispatch-time credential scope off
 // the grant itself (grantSnapshot).
-func (s *Server) awsSSOGrantSnapshot(ctx context.Context, runID, grantID uuid.UUID) (awsSSOScopeSnapshot, bool) {
+func (s *Server) awsSSOGrantSnapshot(ctx context.Context, runID, grantID uuid.UUID) (awsSSOScopeSnapshot, bool, error) {
 	var sn awsSSOScopeSnapshot
-	if !s.grantSnapshot(ctx, runID, grantID, &sn) || !sn.authored() {
-		return awsSSOScopeSnapshot{}, false
+	found, err := s.grantSnapshot(ctx, runID, grantID, &sn)
+	if err != nil || !found || !sn.authored() {
+		return awsSSOScopeSnapshot{}, false, err
 	}
-	return sn, true
+	return sn, true, nil
 }
 
 // grantSnapshot decodes the dispatch-time "snapshot" a grant's scope carries
-// into dst, false when the grant or its snapshot is absent. It looks the grant
-// up through the RUN's own grant list, which re-proves run binding (I1)
-// independently of the broker's own check.
-func (s *Server) grantSnapshot(ctx context.Context, runID, grantID uuid.UUID, dst any) bool {
+// into dst, found=false when the grant or its snapshot is absent and err when
+// the grant list could not be read: a read that failed is a transient store
+// answer, never an absent snapshot. It looks the grant up through the RUN's own
+// grant list, which re-proves run binding (I1) independently of the broker's own
+// check.
+func (s *Server) grantSnapshot(ctx context.Context, runID, grantID uuid.UUID, dst any) (bool, error) {
 	if s.cfg.Store == nil {
-		return false
+		return false, nil
 	}
 	grants, err := s.cfg.Store.ListGrantsByRun(ctx, runID)
 	if err != nil {
-		return false
+		return false, err
 	}
 	for _, g := range grants {
 		if g.ID != grantID {
@@ -545,9 +573,19 @@ func (s *Server) grantSnapshot(ctx context.Context, runID, grantID uuid.UUID, ds
 			Snapshot json.RawMessage `json:"snapshot"`
 		}
 		return json.Unmarshal(g.Spec.Scope, &sc) == nil && len(sc.Snapshot) > 0 &&
-			json.Unmarshal(sc.Snapshot, dst) == nil
+			json.Unmarshal(sc.Snapshot, dst) == nil, nil
 	}
-	return false
+	return false, nil
+}
+
+// grantSnapshotRefusal is the answer for a grant whose snapshot could not be
+// used: 503 when the grant list could not be read, else 403 with the arm's own
+// missing-snapshot body.
+func grantSnapshotRefusal(readErr error, missingBody string) (status int, reason, body string) {
+	if readErr != nil {
+		return http.StatusServiceUnavailable, reasonSinkStoreUnavailable, sinkStoreUnreachable
+	}
+	return http.StatusForbidden, reasonMissingScopeSnapshot, missingBody
 }
 
 // authored reports whether a snapshot is present at all. OwnerSubject is
@@ -560,17 +598,28 @@ func (sn awsSSOScopeSnapshot) authored() bool {
 
 // the resolution side: a sign-in answers the request
 
+// reauthRef names the sign-in a capture came from on its credential.reauth.resolve row: the login run an upload
+// came from, or the sign_in_id of a sign-in wardynd ran itself.
+type reauthRef struct {
+	captureRunID uuid.UUID
+	signInID     string
+}
+
+// loginRunRef is the reference of a capture uploaded from login run id.
+func loginRunRef(id uuid.UUID) reauthRef { return reauthRef{captureRunID: id} }
+
 // resolvePendingReauth moves every PENDING credential_reauth this capture satisfies to APPROVED. Best-effort and never
 // fatal to the capture: the credential is already stored, and a resolution that does not land is repaired by the
 // reconcile-on-read below rather than by asking the person to sign in twice. It returns the runs whose requests it
 // resolved, for the caller to resume once it has released the AWS owner lock.
-// Generation: a capture resolves a request only if its LOGIN RUN was CREATED AFTER the request was raised, so an older
-// sign-in cannot answer a newer question (an idle login sandbox must not resolve a hold with the session that lapsed).
+// Generation: a capture resolves a request only if its SIGN-IN STARTED AFTER the request was raised (an upload's login
+// run's creation, a server sign-in's start), so an older sign-in cannot answer a newer question (an idle login sandbox
+// must not resolve a hold with the session that lapsed).
 // Only rows whose scope owner is this capture's own owner resolve.
 // ORDERING: the caller runs this AFTER its own harness.credential.capture emit, never before: the chain is captured ->
 // resolved -> retry, and a resolve that preceded its capture row would be a credential-bearing retry with no auditable
 // predecessor.
-func (s *Server) resolvePendingReauth(ctx context.Context, scope awsSSOScope, capturedBy string, loginRun types.AgentRun) (closed []uuid.UUID) {
+func (s *Server) resolvePendingReauth(ctx context.Context, scope awsSSOScope, capturedBy string, startedAt time.Time, ref reauthRef) (closed []uuid.UUID) {
 	// A deployment with no approval FSM wired (and every test double that does
 	// not need one) has nothing to resolve. Nil-safe for the same reason the
 	// mask-registry calls around it are: this is a best-effort courtesy on a
@@ -585,10 +634,10 @@ func (s *Server) resolvePendingReauth(ctx context.Context, scope awsSSOScope, ca
 		return nil
 	}
 	for _, ap := range rows {
-		if !reauthResolvableBy(ap, scope, loginRun) {
+		if !reauthResolvableBy(ap, scope, startedAt) {
 			continue
 		}
-		if err := s.settleReauth(ctx, ap, capturedBy, loginRun.ID); err != nil {
+		if err := s.settleReauth(ctx, ap, capturedBy, ref); err != nil {
 			slog.WarnContext(ctx, "wardynd: could not resolve an AWS sign-in request after a capture; the next poll will",
 				slog.String("approval_id", ap.ID.String()), slog.Any("err", err))
 			continue
@@ -600,7 +649,7 @@ func (s *Server) resolvePendingReauth(ctx context.Context, scope awsSSOScope, ca
 
 // reauthResolvableBy is the WHOLE admission test, in one predicate, so the
 // eager path and the reconcile-on-read cannot drift apart.
-func reauthResolvableBy(ap types.ApprovalRequest, scope awsSSOScope, loginRun types.AgentRun) bool {
+func reauthResolvableBy(ap types.ApprovalRequest, scope awsSSOScope, startedAt time.Time) bool {
 	if ap.Kind != types.ApprovalCredentialReauth || ap.State != types.ApprovalPending {
 		return false
 	}
@@ -621,9 +670,9 @@ func reauthResolvableBy(ap types.ApprovalRequest, scope awsSSOScope, loginRun ty
 		sc.ComponentID != scope.cli {
 		return false
 	}
-	// I6 — generation. Strictly after: a login run created in the same instant
+	// I6 — generation. Strictly after: a sign-in started in the same instant
 	// as the raise is a coincidence nobody should resolve a credential on.
-	return loginRun.CreatedAt.After(ap.RequestedAt)
+	return startedAt.After(ap.RequestedAt)
 }
 
 // reauthResolver is the optional store seam that writes the APPROVED state and
@@ -645,8 +694,8 @@ var errReauthResolverUnavailable = errors.New("this store cannot resolve a re-au
 // resolveReauth settles ONE row and resumes the run it held. The capture's caller holds the AWS owner lock,
 // which the run's lock must precede (db.LockOrder), so it settles with settleReauth and resumes with
 // approvalsClosed once it has released the lock.
-func (s *Server) resolveReauth(ctx context.Context, ap types.ApprovalRequest, resolvedBy string, captureRunID uuid.UUID) error {
-	if err := s.settleReauth(ctx, ap, resolvedBy, captureRunID); err != nil {
+func (s *Server) resolveReauth(ctx context.Context, ap types.ApprovalRequest, resolvedBy string, ref reauthRef) error {
+	if err := s.settleReauth(ctx, ap, resolvedBy, ref); err != nil {
 		return err
 	}
 	s.approvalClosed(ctx, ap.RunID)
@@ -659,7 +708,7 @@ func (s *Server) resolveReauth(ctx context.Context, ap types.ApprovalRequest, re
 // Writing approval.decide here would put a decision in the trail that no human
 // made, on a kind Server.decide refuses to decide at all. The row still moves to
 // APPROVED so every existing list, count and sweeper reads it unchanged.
-func (s *Server) settleReauth(ctx context.Context, ap types.ApprovalRequest, resolvedBy string, captureRunID uuid.UUID) error {
+func (s *Server) settleReauth(ctx context.Context, ap types.ApprovalRequest, resolvedBy string, ref reauthRef) error {
 	resolver, ok := s.cfg.Store.(reauthResolver)
 	if !ok {
 		return errReauthResolverUnavailable
@@ -669,12 +718,14 @@ func (s *Server) settleReauth(ctx context.Context, ap types.ApprovalRequest, res
 		Provider string `json:"provider"`
 	}
 	_ = json.Unmarshal(ap.RequestedScope, &sc)
+	data := map[string]any{"approval_id": ap.ID, "owner": sc.Owner, "resolved_by": resolvedBy, "provider": awsSSOProvider}
+	if ref.signInID != "" {
+		data["sign_in_id"] = ref.signInID
+	} else {
+		data["capture_run_id"] = ref.captureRunID
+	}
 	ev := s.auditEvent(&ap.RunID, types.ActorHuman, resolvedBy,
-		"credential.reauth.resolve", ap.ID.String(), "success",
-		mustJSON(withModelProvider(map[string]any{
-			"approval_id": ap.ID, "owner": sc.Owner, "resolved_by": resolvedBy,
-			"capture_run_id": captureRunID, "provider": awsSSOProvider,
-		}, sc.Provider)))
+		"credential.reauth.resolve", ap.ID.String(), "success", mustJSON(withModelProvider(data, sc.Provider)))
 	if _, err := resolver.ResolveReauthApproval(ctx, ap.ID, types.ApprovalDecision{
 		State: types.ApprovalApproved, DecidedBy: resolvedBy, Reason: "signed in again",
 	}, ev); err != nil {
@@ -704,11 +755,31 @@ func (s *Server) reauthScopeForApproval(ctx context.Context, siteCfg types.SiteC
 	return cliAWSScope(sc.ComponentID, owner), true
 }
 
+// blobSignIn is the sign-in a stored blob came from: an upload's login run (its creation and creator), else a
+// sign-in wardynd ran itself (its start and the blob's owner). ok=false: neither is on the blob.
+func (s *Server) blobSignIn(ctx context.Context, blob awsSSOBlob, scope awsSSOScope) (time.Time, string, reauthRef, bool) {
+	if blob.SourceRunID == "" {
+		if blob.SignInID == "" || blob.SignInStartedAt.IsZero() {
+			return time.Time{}, "", reauthRef{}, false
+		}
+		return blob.SignInStartedAt, scope.owner, reauthRef{signInID: blob.SignInID}, true
+	}
+	captureRunID, perr := uuid.Parse(blob.SourceRunID)
+	if perr != nil {
+		return time.Time{}, "", reauthRef{}, false
+	}
+	loginRun, lerr := s.cfg.Store.GetRun(ctx, captureRunID)
+	if lerr != nil {
+		return time.Time{}, "", reauthRef{}, false
+	}
+	return loginRun.CreatedAt, loginRun.CreatedBy, loginRunRef(captureRunID), true
+}
+
 // reconcileReauthOnRead repairs a resolution that did not land. The capture and the resolution are two writes; a crash
 // between them, a failed list or a store blip would strand a VALID credential behind a PENDING row until the hold's
 // budget ended, and replaying the upload cannot repair it (handleUploadSSOToken refuses an already-captured SourceRunID).
 // So the resolution is ALSO derivable from state, idempotently, on the read the sidecar already makes: a PENDING row
-// whose owner's stored blob was captured by a login run created after the raise IS a resolved row not yet written down.
+// whose owner's stored blob was captured by a sign-in started after the raise IS a resolved row not yet written down.
 // Everything it re-checks is what the eager path checks (reauthResolvableBy), because it resolves through the same
 // ResolveReauthApproval transaction and must not be a second, weaker door.
 func (s *Server) reconcileReauthOnRead(ctx context.Context, ap types.ApprovalRequest) types.ApprovalRequest {
@@ -728,18 +799,11 @@ func (s *Server) reconcileReauthOnRead(ctx context.Context, ap types.ApprovalReq
 		return ap
 	}
 	blob, found, berr := s.readAWSSSOBlob(secretstore.WithPurpose(ctx, secretstore.PurposeStatus), scope)
-	if berr != nil || !found || blob.SourceRunID == "" {
+	if berr != nil || !found {
 		return ap
 	}
-	captureRunID, perr := uuid.Parse(blob.SourceRunID)
-	if perr != nil {
-		return ap
-	}
-	loginRun, lerr := s.cfg.Store.GetRun(ctx, captureRunID)
-	if lerr != nil {
-		return ap
-	}
-	if !reauthResolvableBy(ap, scope, loginRun) {
+	startedAt, resolvedBy, ref, ok := s.blobSignIn(ctx, blob, scope)
+	if !ok || !reauthResolvableBy(ap, scope, startedAt) {
 		return ap
 	}
 	// The credential must actually be usable: a blob captured after the raise
@@ -747,7 +811,7 @@ func (s *Server) reconcileReauthOnRead(ctx context.Context, ap types.ApprovalReq
 	if blob.expired(s.cfg.Now()) && !blob.renewable(s.cfg.Now()) {
 		return ap
 	}
-	if err := s.resolveReauth(ctx, ap, loginRun.CreatedBy, captureRunID); err != nil {
+	if err := s.resolveReauth(ctx, ap, resolvedBy, ref); err != nil {
 		if !errors.Is(err, errReauthResolverUnavailable) {
 			slog.WarnContext(ctx, "wardynd: could not reconcile an AWS sign-in request on read",
 				slog.String("approval_id", ap.ID.String()), slog.Any("err", err))

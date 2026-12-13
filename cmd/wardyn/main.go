@@ -423,6 +423,7 @@ func rootCmd() *cobra.Command {
 		sessionCmd(client),
 		peopleCmd(client),
 		personCmd(client),
+		providerCmd(client),
 		invitationCmd(client),
 		serviceIdentityCmd(client),
 		tokenCmd(client),

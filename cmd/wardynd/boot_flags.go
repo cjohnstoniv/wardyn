@@ -350,7 +350,10 @@ type bootFlags struct {
 	awsSigV4AtProxy *string
 	// awsSigV4Required is WARDYN_AWS_SIGV4_REQUIRED, the placements whose AWS lanes must be re-signed at the
 	// proxy (api.ParseAWSSigV4Required, resolveAWSSigV4Required).
-	awsSigV4Required   *string
+	awsSigV4Required *string
+	// awsSignIn is WARDYN_AWS_SIGNIN, where an AWS sign-in runs: server (in wardynd) or sandbox
+	// (api.ResolveAWSSignIn, resolveAWSSignIn).
+	awsSignIn          *string
 	allowTestEndpoints *bool
 	// ssoRefresh is the AWS SSO renewal tuning, validated at boot.
 	ssoRefresh awsSSORefreshFlags
@@ -711,6 +714,7 @@ func parseBootFlags() *bootFlags {
 		awsSSOProxyInject:      flagEnv("aws-sso-proxy-inject", "WARDYN_AWS_SSO_PROXY_INJECT", api.AWSSSOProxyInjectFlagDefault(), `"on": inject a captured AWS SSO session proxy-side, leaving only a placeholder in the sandbox. "off" was removed in 0.10.0 and refuses boot; an unrecognised value takes the default`),
 		awsSigV4AtProxy:        flagEnv("aws-sigv4-at-proxy", "WARDYN_AWS_SIGV4_AT_PROXY", api.AWSSigV4AtProxyFlagDefault, `"on" or "off": on, an AWS sign-in lane's sandbox holds a placeholder key pair and the proxy re-signs each AWS request with role credentials the sandbox never holds; a lane with a host the proxy cannot re-sign stays as it was. Applies to new dispatches only; anything but off, false, 0 or no is on`),
 		awsSigV4Required:       flagEnv("aws-sigv4-required", "WARDYN_AWS_SIGV4_REQUIRED", "", `a comma list of placements, remote and local: a run on a listed placement whose AWS lane the proxy cannot re-sign is refused at dispatch instead of getting role credentials in its sandbox. Needs -aws-sigv4-at-proxy on. Empty (default) refuses nothing`),
+		awsSignIn:              flagEnv("aws-signin", "WARDYN_AWS_SIGNIN", api.AWSSignInFlagDefault, `where an AWS sign-in runs: "server", wardynd asks AWS IAM Identity Center for the device code itself and needs to reach oidc.<region> and portal.sso.<region>, through -daemon-proxy-url where set; "sandbox", a sign-in sandbox runs the AWS CLI. Empty takes the default; any other value refuses boot`),
 		ssoRefresh:             registerAWSSSORefreshFlags(),
 		allowTestEndpoints:     flagBool("allow-test-endpoints", "WARDYN_ALLOW_TEST_ENDPOINTS", false, "acknowledge this is a TEST deployment; unlocks -aws-sso-endpoint-override and a model provider's unencrypted http:// bedrock.base_url, both refused otherwise. Never set on a deployment holding a real credential (default false)"),
 		// harnessLoginCPUMillis/harnessLoginMemoryMiB (#1100): see api.Config.HarnessLoginCPUMillis/HarnessLoginMemoryMiB.
@@ -916,4 +920,17 @@ func adminTokenStrengthRefusal(token, listen string) error {
 	return fmt.Errorf("refusing to start: WARDYN_ADMIN_TOKEN is %d bytes but the listen address %q is not loopback-only — "+
 		"the admin token is the super-admin credential and is reachable by anything that can connect, so it must be at least %d bytes; "+
 		"set a longer secret (e.g. `openssl rand -hex 32`) or bind loopback", len(token), listen, minAdminTokenLen)
+}
+
+// resolveAWSSignIn reads WARDYN_AWS_SIGNIN (api.ResolveAWSSignIn) and refuses boot for a value that is
+// neither server nor sandbox.
+func resolveAWSSignIn(f *bootFlags) (bool, error) {
+	if f.awsSignIn == nil {
+		return api.ResolveAWSSignIn("")
+	}
+	server, err := api.ResolveAWSSignIn(*f.awsSignIn)
+	if err != nil {
+		return false, fmt.Errorf("refusing to start: %w; set it to server or sandbox, or leave it empty for %s", err, api.AWSSignInFlagDefault)
+	}
+	return server, nil
 }

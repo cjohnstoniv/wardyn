@@ -166,6 +166,9 @@ type countingReader struct {
 
 func (c *countingReader) Read(b []byte) (int, error) { c.reads.Add(1); return c.r.Read(b) }
 
+// hxReadMarker is a reader's error text that no refusal or row may carry.
+const hxReadMarker = "reset-marker-5d1c"
+
 // TestHostExactQ2RefusedBeforeAsking: each request the gate cannot bind is refused exact-refused before any raise,
 // with its slot given back; the boundaries, a nil body and http.NoBody are admitted.
 func TestHostExactQ2RefusedBeforeAsking(t *testing.T) {
@@ -197,14 +200,14 @@ func TestHostExactQ2RefusedBeforeAsking(t *testing.T) {
 		{"a declared length over 1 MiB", "", declared, func(_ *Proxy, r *http.Request) { r.ContentLength = maxB + 1 }, exactSizeText},
 		{"a body read over 1 MiB", "", io.LimitReader(zeroReader{}, maxB+1), func(_ *Proxy, r *http.Request) { r.ContentLength = -1 }, exactSizeText},
 		{"a query over 1 MiB", "?" + strings.Repeat("q", maxB+1), nil, nil, exactSizeText},
-		{"a read error", "", iotest.ErrReader(errors.New("reset")), func(_ *Proxy, r *http.Request) { r.ContentLength = -1 }, exactReadText},
+		{"a read error", "", iotest.ErrReader(errors.New(hxReadMarker)), func(_ *Proxy, r *http.Request) { r.ContentLength = -1 }, exactReadText},
 		{"a host remembered as speaking HTTP/2 unasked", "https", nil, func(p *Proxy, _ *http.Request) {
 			p.h2.hosts.Store(memoKey(hrHost, "443"), true)
 		}, exactH2Text},
 		{"a Content-Type of 1 MiB + 1 bytes", "", nil, func(_ *Proxy, r *http.Request) { r.Header.Set("Content-Type", hxContentType(maxB+1)) }, exactHeaderText},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p, _, cp := hxProxy(t, types.HostRuleApproveEach)
+			p, buf, cp := hxProxy(t, types.HostRuleApproveEach)
 			cp.newState = types.ApprovalApproved
 			target := "http://" + hrHost + hxPath + tc.target
 			if tc.target == "https" {
@@ -221,6 +224,9 @@ func TestHostExactQ2RefusedBeforeAsking(t *testing.T) {
 			}
 			if _, raises, _ := cp.counts(); raises != 0 || len(p.exactSlots) != 0 {
 				t.Errorf("raises %d, slots held %d, want none", raises, len(p.exactSlots))
+			}
+			if strings.Contains(hr.log.Cause+hr.hold.cause+hr.hold.detail+buf.String(), hxReadMarker) {
+				t.Errorf("the reader's error text reached the refusal or its row: cause %q, rows %s", hr.log.Cause, buf.String())
 			}
 		})
 	}

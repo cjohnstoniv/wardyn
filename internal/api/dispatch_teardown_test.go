@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -334,6 +335,9 @@ func TestDispatch_ExecFailureTeardownFailure_AuditsTeardownError(t *testing.T) {
 	if !stamped {
 		t.Errorf("the Exec failure row must carry reason agent_start and the step, not the runner's text, got %s", auditDump(audit.events, run.ID))
 	}
+	if got := st.FailureHint(); got != agentStartFailedHint {
+		t.Errorf("the failure hint = %q, want the fixed sentence %q and none of the runner's text", got, agentStartFailedHint)
+	}
 	ev := findTeardownError(audit.events, run.ID)
 	if ev == nil {
 		t.Fatalf("a failed teardown on the exec-failure path must be audited with teardown_error; the run is FAILED (terminal) so no boot reconciles the live sandbox — events=%s", auditDump(audit.events, run.ID))
@@ -457,5 +461,32 @@ var (
 func TestReconcileWatchInterval_ProductionValueUnchanged(t *testing.T) {
 	if got := time.Duration(reconcileWatchIntervalNS.Load()); got != 5*time.Second {
 		t.Fatalf("reconcileWatch interval = %v, want the production 5s", got)
+	}
+}
+
+// An Exec that succeeds but whose execution cannot be bound leaves a started agent the control plane cannot
+// track: the run fails with the track hint and audit reason, never the start-failed ones, and the sandbox is
+// stopped. The bind's error text reaches neither the hint nor the row.
+func TestStartAgents_BindFailureAnswersTheTrackHint(t *testing.T) {
+	rn := &killRaceRunner{fakeRunner: &fakeRunner{}}
+	srv, st, audit, run := dispatchTeardownFixture(t, rn, types.RunRunning)
+	// A generation with a store that is not the PG store: the bind is refused after the Exec succeeded.
+	execution := runnerExecution{runnerID: uuid.New(), runID: run.ID, generation: uuid.New(), operation: "Exec"}
+
+	srv.startAgentsOrIdle(context.Background(), run, nil, "ref-1", "wardyn/claude-code:latest", false, execution, nil, nil)
+
+	if got := st.State(); got != types.RunFailed {
+		t.Fatalf("run state = %q, want FAILED", got)
+	}
+	if got := st.FailureHint(); got != agentTrackFailedHint {
+		t.Errorf("failure hint = %q, want %q", got, agentTrackFailedHint)
+	}
+	if rn.stopCount() != 1 {
+		t.Errorf("stops = %d, want the sandbox stopped once", rn.stopCount())
+	}
+	ev := findAudit(audit.snapshot(), run.ID, "run.exec", "failure")
+	if ev == nil || !strings.Contains(string(ev.Data), `"reason":"agent_track"`) ||
+		strings.Contains(string(ev.Data), store.ErrRunnerExecutionRefused.Error()) {
+		t.Errorf("run.exec failure row = %v, want reason agent_track without the error's text", ev)
 	}
 }

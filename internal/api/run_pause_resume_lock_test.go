@@ -246,7 +246,7 @@ func TestResolvePendingReauth_HandsBackTheRunsItClosedAndResumesNone(t *testing.
 		t.Fatalf("lockAWSSSOOwner: %v", err)
 	}
 	defer unlock()
-	closed := f.srv.resolvePendingReauth(ctx, reauthScope("alice@example.com"), "alice@example.com", loginRun)
+	closed := f.srv.resolvePendingReauth(ctx, reauthScope("alice@example.com"), "alice@example.com", loginRun.CreatedAt, loginRunRef(loginRun.ID))
 	if len(closed) != 1 || closed[0] != f.runID {
 		t.Fatalf("resolvePendingReauth returned %v, want the held run %s", closed, f.runID)
 	}

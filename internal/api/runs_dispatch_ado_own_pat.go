@@ -19,6 +19,7 @@ package api
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -150,6 +151,10 @@ func (s *Server) resolveADOOwnPATInjection(w http.ResponseWriter, r *http.Reques
 	blob, found, err := s.readADOOwnPAT(secretstore.WithPurpose(ctx, secretstore.PurposeDispatch), snapshot.OwnerSubject, snapshot.ProviderRowID)
 	boot := r.URL.Query().Get(adoResolvePhase) == adoResolvePhaseBoot
 	switch {
+	case errors.Is(err, secretstore.ErrUnavailable):
+		// The store did not answer: transient, so the proxy keeps its last-good header for a grace and retries.
+		return fail(http.StatusServiceUnavailable, reasonSinkStoreUnavailable, sinkStoreUnreachable,
+			map[string]any{"owner": snapshot.OwnerSubject})
 	case err != nil:
 		return fail(http.StatusForbidden, string(ADOEntraFailureStoreRefused), adoResolveStoreRefused,
 			map[string]any{"owner": snapshot.OwnerSubject})

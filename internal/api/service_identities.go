@@ -371,8 +371,12 @@ func (s *Server) handleUpdateServiceIdentity(w http.ResponseWriter, r *http.Requ
 	if req.SponsorCap != nil && *req.SponsorCap && !s.sponsorCapNeedsSSO(w) {
 		return
 	}
-	if req.SponsorCap != nil && *req.SponsorCap && !s.capTurnOnAdmitsCoSponsors(w, r, ss, chi.URLParam(r, "name"), req.Sponsor) {
-		return
+	if req.SponsorCap != nil && *req.SponsorCap {
+		checked, ok := s.capTurnOnAdmitsCoSponsors(w, r, ss, chi.URLParam(r, "name"), req.Sponsor)
+		if !ok {
+			return
+		}
+		r = r.WithContext(withCoSponsorsChecked(r.Context(), checked))
 	}
 	req, mode, done := s.serviceUpdateGate(w, r, ss, chi.URLParam(r, "name"), req)
 	if done {
@@ -394,6 +398,7 @@ func (s *Server) applyServiceIdentityUpdate(w http.ResponseWriter, r *http.Reque
 			ch.ResumeOnlyIfSuspendedBy = principalFromRequest(r)
 		}
 	}
+	ch.CoSponsorsChecked = coSponsorsCheckedFrom(ctx)
 	changed, err := ss.UpdateServiceIdentity(ctx, name, ch)
 	if control && s.writeControlError(w, r, name, err) {
 		return
@@ -480,6 +485,8 @@ func writeServiceUpdateError(w http.ResponseWriter, r *http.Request, err error) 
 		writeErrorReason(w, http.StatusConflict, reasonServiceIdentityInactive, "the service identity is retired")
 	case errors.Is(err, store.ErrServiceSponsorInvalid):
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonServiceIdentitySponsorInvalid, serviceSponsorMsg)
+	case errors.Is(err, store.ErrServiceSponsorsChanged):
+		writeErrorReason(w, http.StatusConflict, reasonServiceIdentitySponsorsChanged, serviceSponsorsChangedMsg)
 	default:
 		writeServerError(w, r, "update service identity", err)
 	}
