@@ -90,8 +90,13 @@ func (s *Server) latestSensorBeat(ctx context.Context) (types.AuditEvent, error)
 	c.reading = true
 	c.mu.Unlock()
 	// The answer is shared, so one caller going away must not end the read:
-	// only the bound does.
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sensorBeatReadTimeout)
+	// only the bound does. That bound is the caller's own deadline too, when it has one nearer than the read's
+	// own, so a caller on a response budget is not held past it.
+	bound := sensorBeatReadTimeout
+	if dl, ok := ctx.Deadline(); ok {
+		bound = max(min(bound, time.Until(dl)), 0)
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), bound)
 	defer cancel()
 	// Kept even when the read panics, as a failed read, so reading never stays set.
 	ev, err := types.AuditEvent{}, error(errSensorBeatReadBusy)
