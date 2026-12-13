@@ -49,8 +49,9 @@ const (
 )
 
 // providerSecretParts are every part a person's credential for one provider
-// may be stored under.
-var providerSecretParts = []string{providerKeyPart, providerOAuthPart, providerSSOPart, providerEntraPart, providerOIDCPart, providerSSOPendingPart}
+// may be stored under. A pending AWS sign-in (-ssopending) is no credential:
+// it never counts as connected, and only the purge names it.
+var providerSecretParts = []string{providerKeyPart, providerOAuthPart, providerSSOPart, providerEntraPart, providerOIDCPart}
 
 func providerSecretName(uid, part string) string { return providerSecretPrefix + uid + "-" + part }
 
@@ -389,11 +390,12 @@ func (s *Server) purgeProviderCredentials(ctx context.Context, before, after *ty
 	if len(uids) == 0 || s.cfg.Secrets == nil {
 		return 0, nil
 	}
-	names := make([]string, 0, len(providerSecretParts)*len(uids))
+	names := make([]string, 0, (len(providerSecretParts)+1)*len(uids))
 	for _, uid := range uids {
 		for _, part := range providerSecretParts {
 			names = append(names, providerSecretName(uid, part))
 		}
+		names = append(names, providerSecretName(uid, providerSSOPendingPart))
 	}
 	n, err := s.deleteCredentialsEverywhere(secretstore.WithProviderInvalidations(ctx, s.providerInvalidations(before, after)), names)
 	if err != nil {

@@ -818,6 +818,9 @@ var setupCheckNeverBlocks = map[string]bool{
 	"github_ref_ruleset":                 true, "platform_wsl": true, "platform_macos": true, "self_host_runner_grant": true, "defaults_changed": true,
 	// providerAccessCheck's llm_provider:<provider id>, as its test names it.
 	"llm_provider:corp-gateway": true,
+	// awsSignInReachRows' aws_signin_reach:<oidc|portal>:<region>: a sign-in host wardynd cannot reach refuses no run.
+	"aws_signin_reach:oidc:us-east-1": true, "aws_signin_reach:portal:us-east-1": true,
+	"aws_signin_reach:oidc:eu-west-2": true, "aws_signin_reach:portal:eu-west-2": true,
 }
 
 // assertSetupCheckBlocking is the one gate every case in TestSetupCheckBlocking

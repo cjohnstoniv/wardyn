@@ -34,9 +34,13 @@ const (
 type awsReachMemo struct {
 	mu    sync.Mutex
 	hosts map[string]*awsReachResult
-	// probe is the prober; nil means awsReachProbe. Tests set it.
+	// probe is the prober; nil means awsReachDefaultProbe. Tests set it.
 	probe func(ctx context.Context, target string) error
 }
+
+// awsReachDefaultProbe is the prober a memo with none uses. The package's
+// tests replace it, so no test dials AWS.
+var awsReachDefaultProbe = awsReachProbe
 
 type awsReachResult struct {
 	at      time.Time
@@ -76,7 +80,7 @@ func (s *Server) awsReachOf(target string) awsReachResult {
 		res.probing = true
 		probe := m.probe
 		if probe == nil {
-			probe = awsReachProbe
+			probe = awsReachDefaultProbe
 		}
 		s.goBackground(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), awsReachTimeout)

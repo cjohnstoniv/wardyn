@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"sync"
@@ -22,8 +23,12 @@ import (
 )
 
 // awsSignInChooseTTL is how long a session waits, untouched, for the person
-// to choose an account and role.
-const awsSignInChooseTTL = 10 * time.Minute
+// to choose an account and role. awsSignInTokensTTL is how long a pending
+// record keeps a session AWS returned while the portal could not be read.
+const (
+	awsSignInChooseTTL = 10 * time.Minute
+	awsSignInTokensTTL = 15 * time.Minute
+)
 
 // awsSignInPending is one person's server sign-in for one provider or AWS CLI
 // row, stored in their own namespace (awsSignInPendingName) so any replica can
@@ -95,28 +100,15 @@ func awsSignInPendingName(scope awsSSOScope) string {
 }
 
 // readAWSSignInPending reads scope's pending sign-in from the owner's own
-// namespace only: listed first, as readAWSSSOBlob does, because a namespaced
-// Get falls back to the operator's row.
+// namespace only (ownSecret): a namespaced Get falls back to the operator's row.
 func (s *Server) readAWSSignInPending(ctx context.Context, scope awsSSOScope) (awsSignInPending, bool, error) {
 	var rec awsSignInPending
-	if s.cfg.Secrets == nil || !scope.namespaced() {
+	if !scope.namespaced() {
 		return rec, false, nil
 	}
-	ctx = secretstore.WithPurpose(ctx, secretstore.PurposeStatus)
-	st, name := s.cfg.Secrets.For(scope.owner), awsSignInPendingName(scope)
-	own, err := st.List(ctx)
-	if err != nil {
-		return rec, false, fmt.Errorf("list own aws sign-in: %w", err)
-	}
-	if !slices.Contains(own, name) {
-		return rec, false, nil
-	}
-	raw, err := st.Get(ctx, name)
-	if errors.Is(err, secretstore.ErrNotFound) {
-		return rec, false, nil
-	}
-	if err != nil {
-		return rec, false, fmt.Errorf("read aws sign-in: %w", err)
+	raw, ok, err := s.ownSecret(secretstore.WithPurpose(ctx, secretstore.PurposeStatus), scope.owner, awsSignInPendingName(scope))
+	if err != nil || !ok {
+		return rec, false, err
 	}
 	if err := json.Unmarshal(raw, &rec); err != nil {
 		return rec, false, fmt.Errorf("parse aws sign-in: %w", err)
@@ -133,23 +125,42 @@ func (s *Server) putAWSSignInPending(ctx context.Context, scope awsSSOScope, rec
 	if err != nil {
 		return err
 	}
-	return s.putOwned(ctx, scope.owner, func(c context.Context) error {
+	// The store's sweep deletes a record nothing finished: at the device
+	// code's expiry while waiting, the choice's while choosing.
+	at := rec.ExpiresAt
+	switch {
+	case rec.choosing():
+		at = rec.ChooseSince.Add(awsSignInChooseTTL)
+	case rec.AccessToken != "":
+		at = s.cfg.Now().UTC().Add(awsSignInTokensTTL)
+	}
+	return s.putOwned(secretstore.WithExpiry(ctx, at), scope.owner, func(c context.Context) error {
 		return s.cfg.Secrets.For(scope.owner).Put(c, awsSignInPendingName(scope), raw)
 	})
 }
 
-// dropAWSSignInPending deletes scope's pending sign-in while it is still id's.
-// The caller holds lockAWSSSOCapture.
-func (s *Server) dropAWSSignInPending(ctx context.Context, scope awsSSOScope, id string) error {
+// dropAWSSignInPending deletes scope's pending sign-in while it is still id's,
+// and reports whether it did. The caller holds lockAWSSSOCapture.
+func (s *Server) dropAWSSignInPending(ctx context.Context, scope awsSSOScope, id string) (bool, error) {
 	cur, ok, err := s.readAWSSignInPending(ctx, scope)
 	if err != nil || !ok || cur.SignInID != id {
-		return err
+		return false, err
 	}
 	err = s.cfg.Secrets.For(scope.owner).Delete(ctx, awsSignInPendingName(scope))
 	if errors.Is(err, secretstore.ErrNotFound) {
-		return nil
+		return false, nil
 	}
-	return err
+	return err == nil, err
+}
+
+// awsSignInStored reports whether scope's stored session is the one sign-in
+// id stored. An uploaded session carries its login run and never matches.
+func (s *Server) awsSignInStored(ctx context.Context, scope awsSSOScope, id string) (bool, error) {
+	blob, found, err := s.readAWSSSOBlob(secretstore.WithPurpose(ctx, secretstore.PurposeStatus), scope)
+	if err != nil {
+		return false, err
+	}
+	return found && blob.SourceRunID == "" && blob.SignInID == id, nil
 }
 
 // replaceAWSSignInPending writes rec over scope's pending sign-in while it is
@@ -207,6 +218,9 @@ func (s *Server) advanceAWSSignIn(w http.ResponseWriter, r *http.Request, t logi
 func (s *Server) redeemAWSSignIn(ctx context.Context, t loginTarget, rec *awsSignInPending) awsSignInStep {
 	tok, err := s.awsSSOClient(rec.Stamp.SSORegion).Redeem(ctx,
 		awssso.Registration{ClientID: rec.ClientID, ClientSecret: rec.ClientSecret}, rec.DeviceCode)
+	if err != nil && awssso.KindOf(err) != awssso.KindPending && awssso.KindOf(err) != awssso.KindSlowDown {
+		logAWSSignInError(ctx, "redeem", err)
+	}
 	switch awssso.KindOf(err) {
 	case awssso.KindPending:
 		return awsSignInStep{state: awsSignInWaiting}
@@ -226,33 +240,55 @@ func (s *Server) redeemAWSSignIn(ctx context.Context, t loginTarget, rec *awsSig
 	if err != nil {
 		return unreachableStep(rec.IntervalSeconds)
 	}
+	// AWS will not return this session again: finish it even if the caller
+	// goes away, and keep it before the portal is read, so another replica's
+	// redeem of the spent code finds it (awsSignInSpent).
+	ctx = context.WithoutCancel(ctx)
 	rec.AccessToken, rec.RefreshToken = tok.AccessToken, tok.RefreshToken
 	rec.TokenExpiresAt = s.cfg.Now().UTC().Add(tok.ExpiresIn)
+	s.keepAWSSignInTokens(ctx, t, *rec)
 	return s.settleAWSSignIn(ctx, t, rec)
 }
 
 // awsSignInSpent answers a device code AWS says is spent: another poll of the
 // same sign-in redeemed it. Under the credential lock, so that poll's store
-// has landed or not: done when it did, the list when it is waiting for a
-// choice, else refused.
+// has landed or not: done when it did; the list when it waits for a choice;
+// waiting while that poll reads the portal with the session it kept, which
+// this replica takes up too; else refused.
 func (s *Server) awsSignInSpent(ctx context.Context, t loginTarget, rec *awsSignInPending) awsSignInStep {
 	lctx, unlock, err := s.lockAWSSSOCapture(ctx, t.scope)
 	if err != nil {
 		return busyStep()
 	}
 	defer unlock()
-	blob, found, _ := s.readAWSSSOBlob(secretstore.WithPurpose(lctx, secretstore.PurposeStatus), t.scope)
-	if found && blob.SourceRunID == "" && blob.SignInID == rec.SignInID {
+	if done, err := s.awsSignInStored(lctx, t.scope, rec.SignInID); err != nil {
+		return storeErrorStep(ctx, "read aws sign-in session", err)
+	} else if done {
 		s.awsSignIns.drop(rec.SignInID)
 		return awsSignInStep{state: awsSignInDone}
 	}
-	if cur, ok, _ := s.readAWSSignInPending(lctx, t.scope); ok && cur.SignInID == rec.SignInID && cur.choosing() {
+	cur, ok, err := s.readAWSSignInPending(lctx, t.scope)
+	switch {
+	case err != nil:
+		return storeErrorStep(ctx, "read aws sign-in", err)
+	case !ok || cur.SignInID != rec.SignInID:
+		s.awsSignIns.drop(rec.SignInID)
+		return awsSignInStep{state: awsSignInNone}
+	case cur.choosing():
 		*rec = cur
 		s.awsSignIns.update(cur)
 		return awsSignInStep{state: awsSignInChoose}
+	case cur.AccessToken != "":
+		*rec = cur
+		s.awsSignIns.update(cur)
+		return awsSignInStep{state: awsSignInWaiting}
 	}
-	_ = s.dropAWSSignInPending(lctx, t.scope, rec.SignInID)
-	s.refuseAWSSignIn(ctx, t.scope, rec.SignInID, reasonAWSSignInRefused)
+	if dropped, err := s.dropAWSSignInPending(lctx, t.scope, rec.SignInID); err != nil {
+		return storeErrorStep(ctx, "end aws sign-in", err)
+	} else if dropped {
+		s.refuseAWSSignIn(ctx, t.scope, rec.SignInID, reasonAWSSignInRefused)
+	}
+	s.awsSignIns.drop(rec.SignInID)
 	return failedStep(awsSignInFailed, reasonAWSSignInRefused)
 }
 
@@ -263,6 +299,9 @@ func (s *Server) settleAWSSignIn(ctx context.Context, t loginTarget, rec *awsSig
 	c := s.awsSSOClient(rec.Stamp.SSORegion)
 	if pin := (awsSSOPin{AccountID: rec.Stamp.SSOAccountID, RoleName: rec.Stamp.SSORoleName}); pin.set() {
 		roles, err := c.Roles(ctx, rec.AccessToken, pin.AccountID)
+		if err != nil {
+			logAWSSignInError(ctx, "roles", err)
+		}
 		switch {
 		case awssso.KindOf(err) == awssso.KindUnreachable:
 			s.keepAWSSignInTokens(ctx, t, *rec)
@@ -273,6 +312,9 @@ func (s *Server) settleAWSSignIn(ctx context.Context, t loginTarget, rec *awsSig
 		return s.storeAWSSignIn(ctx, t, *rec, pin.AccountID, pin.RoleName)
 	}
 	accounts, err := listAWSSignInAccounts(ctx, c, rec.AccessToken)
+	if err != nil {
+		logAWSSignInError(ctx, "list accounts", err)
+	}
 	switch {
 	case awssso.KindOf(err) == awssso.KindUnreachable:
 		s.keepAWSSignInTokens(ctx, t, *rec)
@@ -351,10 +393,16 @@ func (s *Server) storeAWSSignInLocked(ctx context.Context, scope awsSSOScope, re
 	cur, ok, err := s.readAWSSignInPending(ctx, scope)
 	if err != nil {
 		s.awsSignIns.update(rec)
-		return awsSignInStep{status: http.StatusInternalServerError, reason: reasonStoreError, msg: loggedMsg(ctx, "read aws sign-in", err)}
+		return storeErrorStep(ctx, "read aws sign-in", err)
 	}
 	if !ok || cur.SignInID != rec.SignInID {
 		s.awsSignIns.drop(rec.SignInID)
+		// Gone because another replica stored this same sign-in: done.
+		if done, err := s.awsSignInStored(ctx, scope, rec.SignInID); err != nil {
+			return storeErrorStep(ctx, "read aws sign-in session", err)
+		} else if done {
+			return awsSignInStep{state: awsSignInDone}
+		}
 		return awsSignInStep{state: awsSignInNone}
 	}
 	changedReason := reasonCaptureProviderChanged
@@ -367,8 +415,10 @@ func (s *Server) storeAWSSignInLocked(ctx context.Context, scope awsSSOScope, re
 	}
 	switch {
 	case changed:
-		_ = s.dropAWSSignInPending(ctx, scope, rec.SignInID)
-		s.refuseAWSSignIn(ctx, scope, rec.SignInID, changedReason)
+		if dropped, _ := s.dropAWSSignInPending(ctx, scope, rec.SignInID); dropped {
+			s.refuseAWSSignIn(ctx, scope, rec.SignInID, changedReason)
+		}
+		s.awsSignIns.drop(rec.SignInID)
 		return failedStep(awsSignInFailed, changedReason)
 	case db.LockRefused(err):
 		_ = s.putAWSSignInPending(ctx, scope, rec)
@@ -377,9 +427,9 @@ func (s *Server) storeAWSSignInLocked(ctx context.Context, scope awsSSOScope, re
 	case err != nil:
 		_ = s.putAWSSignInPending(ctx, scope, rec)
 		s.awsSignIns.update(rec)
-		return awsSignInStep{status: http.StatusInternalServerError, reason: reasonStoreError, msg: loggedMsg(ctx, "store aws sign-in", err)}
+		return storeErrorStep(ctx, "store aws sign-in", err)
 	}
-	_ = s.dropAWSSignInPending(ctx, scope, rec.SignInID)
+	_, _ = s.dropAWSSignInPending(ctx, scope, rec.SignInID)
 	s.awsSignIns.drop(rec.SignInID)
 	s.recordAudit(ctx, s.auditEvent(nil, types.ActorSystem, "wardynd", "harness.credential.capture", scope.ssoSecret(), "success",
 		mustJSON(map[string]any{
@@ -395,14 +445,39 @@ func (s *Server) storeAWSSignInLocked(ctx context.Context, scope awsSSOScope, re
 }
 
 // endAWSSignIn ends a sign-in AWS or the binding refused: its pending record
-// deleted and a refuse row written.
+// deleted, and a refuse row written by whichever poll deleted it.
 func (s *Server) endAWSSignIn(ctx context.Context, scope awsSSOScope, rec awsSignInPending, state, reason string) awsSignInStep {
-	if lctx, unlock, err := s.lockAWSSSOCapture(ctx, scope); err == nil {
-		_ = s.dropAWSSignInPending(lctx, scope, rec.SignInID)
-		unlock()
+	lctx, unlock, err := s.lockAWSSSOCapture(ctx, scope)
+	if err != nil {
+		return busyStep()
 	}
-	s.refuseAWSSignIn(ctx, scope, rec.SignInID, reason)
+	dropped, err := s.dropAWSSignInPending(lctx, scope, rec.SignInID)
+	unlock()
+	if err != nil {
+		return storeErrorStep(ctx, "end aws sign-in", err)
+	}
+	if dropped {
+		s.refuseAWSSignIn(ctx, scope, rec.SignInID, reason)
+	}
+	s.awsSignIns.drop(rec.SignInID)
 	return failedStep(state, reason)
+}
+
+// storeErrorStep is a store read or write that failed: 500, nothing changed.
+func storeErrorStep(ctx context.Context, what string, err error) awsSignInStep {
+	return awsSignInStep{status: http.StatusInternalServerError, reason: reasonStoreError, msg: loggedMsg(ctx, what, err)}
+}
+
+// logAWSSignInError logs which AWS call of a sign-in failed and AWS's error
+// code, never the request or response.
+func logAWSSignInError(ctx context.Context, step string, err error) {
+	var e *awssso.Error
+	if !errors.As(err, &e) {
+		slog.WarnContext(ctx, "wardynd: an aws sign-in call failed", slog.String("step", step))
+		return
+	}
+	slog.WarnContext(ctx, "wardynd: an aws sign-in call failed", slog.String("step", step), slog.String("op", e.Op),
+		slog.String("code", e.Code), slog.Int("kind", int(e.Kind)))
 }
 
 // refuseAWSSignIn writes a server sign-in's harness.credential.refuse row
@@ -453,12 +528,13 @@ func (m *awsSignInMemo) get(scope awsSSOScope, id string) (awsSignInPending, boo
 func (m *awsSignInMemo) put(scope awsSSOScope, rec awsSignInPending) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	key, now := awsSignInKey(scope), rec.StartedAt
+	key := awsSignInKey(scope)
 	for id, e := range m.byID {
-		if e.key == key || (now.After(e.rec.ExpiresAt) && now.After(e.rec.ChooseSince.Add(awsSignInChooseTTL))) {
+		if e.key == key {
 			delete(m.byID, id)
 		}
 	}
+	m.sweepLocked(rec.StartedAt)
 	if m.byID == nil {
 		m.byID = map[string]*awsSignInLive{}
 	}
@@ -470,6 +546,7 @@ func (m *awsSignInMemo) put(scope awsSSOScope, rec awsSignInPending) {
 func (m *awsSignInMemo) claim(scope awsSSOScope, rec awsSignInPending, now time.Time) (awsSignInPending, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.sweepLocked(now)
 	if m.byID == nil {
 		m.byID = map[string]*awsSignInLive{}
 	}
@@ -484,6 +561,18 @@ func (m *awsSignInMemo) claim(scope awsSSOScope, rec awsSignInPending, now time.
 	}
 	e.polling = true
 	return e.rec, true
+}
+
+// sweepLocked forgets every copy no poll holds whose code, choice and kept
+// session have all lapsed at now; the store's own copy stays authoritative.
+func (m *awsSignInMemo) sweepLocked(now time.Time) {
+	for id, e := range m.byID {
+		r := e.rec
+		if !e.polling && now.After(r.ExpiresAt) && now.After(r.ChooseSince.Add(awsSignInChooseTTL)) &&
+			(r.AccessToken == "" || now.After(e.lastPoll.Add(awsSignInTokensTTL))) {
+			delete(m.byID, id)
+		}
+	}
 }
 
 // release ends id's poll at now.

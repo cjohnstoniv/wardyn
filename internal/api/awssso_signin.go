@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -131,8 +132,15 @@ func (s *Server) startAWSSignIn(w http.ResponseWriter, r *http.Request, t loginT
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonAWSSignInRefused, fmt.Sprintf(awsSignInRegionRefusal, t.region))
 		return
 	}
+	if s.cfg.Secrets == nil {
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonModelProviderCredentialNoStore, mpcNoStore)
+		return
+	}
 	ctx := r.Context()
 	d, err := s.awsSSOClient(t.region).Start(ctx, t.startURL)
+	if err != nil {
+		logAWSSignInError(ctx, "start", err)
+	}
 	switch {
 	case awssso.KindOf(err) == awssso.KindUnreachable:
 		writeErrorReason(w, http.StatusServiceUnavailable, reasonAWSSignInUnreachable, awsSignInUnreachableMsg)
@@ -313,8 +321,10 @@ func awsSignInExpiresAt(t time.Time) *time.Time {
 
 // keepAWSSignInTokens writes a session AWS already returned into the pending
 // record, so the next poll finishes it without redeeming the spent code again.
+// This replica's copy keeps it even when the write fails.
 func (s *Server) keepAWSSignInTokens(ctx context.Context, t loginTarget, rec awsSignInPending) {
-	if _, err := s.replaceAWSSignInPending(ctx, t.scope, rec); err == nil {
-		s.awsSignIns.update(rec)
+	s.awsSignIns.update(rec)
+	if _, err := s.replaceAWSSignInPending(ctx, t.scope, rec); err != nil {
+		slog.WarnContext(ctx, "wardynd: an aws sign-in's session could not be kept; this replica's next poll finishes it", slog.Any("err", err))
 	}
 }

@@ -11,6 +11,12 @@ import (
 	"testing"
 )
 
+// No test in this package dials AWS: a reach row a test does not probe itself
+// reads as a failed probe.
+func init() {
+	awsReachDefaultProbe = func(context.Context, string) error { return errors.New("tests do not reach AWS") }
+}
+
 // The AWS sign-in reach rows: one per region for the OIDC host and the portal
 // host, info while the background probe runs, then ok or a failure whose
 // status follows WARDYN_AWS_SIGNIN for the portal.
