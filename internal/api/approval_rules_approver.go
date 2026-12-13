@@ -5,6 +5,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -102,8 +103,8 @@ func policyMatchFrom(ctx context.Context) *types.ApprovalPolicyMatch {
 func policyActor(d *policyDecider) string { return "policy:" + d.m.RuleID.String() }
 
 // runApprovalRules is the raise hook. Only a row this raise created reaches it (never a dedup or a rejoin), and
-// only with the switch on: off reads no rule at all. The first rule by name that matches decides; the raise answer
-// is not changed, the proxy and toolgate see the decision on their next poll.
+// only with the switch on: off reads no rule at all. The raise answer is not changed, the proxy and toolgate see the
+// decision on their next poll.
 func (s *Server) runApprovalRules(created types.ApprovalRequest) {
 	sw := approvalRulesSwitch()
 	// One MCP call returns here too, before any rule is read: its tool rule asks for a person.
@@ -128,6 +129,10 @@ func (s *Server) runApprovalRules(created types.ApprovalRequest) {
 		s.recordPolicySkip(ctx, created, nil, "rules_unreadable")
 		return
 	}
+	// Every matching dry_run rule reports, and the first matching enforce rule by name decides, so staging a rule
+	// never changes what a live one decides. The dry runs go first: after the decision they would meet a decided row.
+	var deciders []*policyDecider
+	var enforce *policyDecider
 	for _, rule := range rules {
 		m, ok, err := s.matchApprovalRule(ctx, rule, created, run)
 		if err != nil {
@@ -138,10 +143,19 @@ func (s *Server) runApprovalRules(created types.ApprovalRequest) {
 			continue
 		}
 		d := &policyDecider{rule: rule, m: m, dryRun: sw == approvalRulesDryRun || rule.Mode != types.ApprovalRuleEnforce}
+		if d.dryRun {
+			deciders = append(deciders, d)
+		} else if enforce == nil {
+			enforce = d
+		}
+	}
+	if enforce != nil {
+		deciders = append(deciders, enforce)
+	}
+	for _, d := range deciders {
 		if code, reason := s.policyDecide(created.ID, d); code != http.StatusOK {
 			s.recordPolicySkip(ctx, created, d, reason)
 		}
-		return
 	}
 }
 
@@ -299,13 +313,19 @@ func (s *Server) authorizePolicyDecision(w http.ResponseWriter, r *http.Request,
 	}
 	if ap.Kind == types.ApprovalEgressDomain {
 		host := approvalHost(ap)
-		denied, err := s.personDeniedHost(ctx, ap.RunID, host, mcpSandboxKeyOf(ap))
+		denied, exceptionEnds, err := s.personDeniedHost(ctx, ap.RunID, host, mcpSandboxKeyOf(ap))
 		if err != nil {
 			writeServerError(w, r, "read the run's denied hosts", err)
 			return ap, run, false, false
 		}
 		if denied {
 			writeErrorReason(w, http.StatusConflict, reasonApprovalRuleHostDenied, "a person denied this host for this run, so a rule does not decide it")
+			return ap, run, false, false
+		}
+		// A person's until allow lifts their deny only until it lapses; a rule's run approve would outlive it.
+		if exceptionEnds != nil && cur.Approve.EgressScope.Normalize() != types.ScopeOnce {
+			writeErrorReason(w, http.StatusConflict, reasonApprovalRuleHostDenied,
+				"a person denied this host for this run and allowed it only until "+exceptionEnds.UTC().Format(time.RFC3339)+", so a rule does not decide it for the run")
 			return ap, run, false, false
 		}
 		allowed, err := s.serviceEgressHostAllowed(ctx, run, host)
@@ -328,35 +348,47 @@ func (s *Server) authorizePolicyDecision(w http.ResponseWriter, r *http.Request,
 // over, as in the cache, so neither counts either way, and a rule's approve is not a person's. The approved rows are
 // read only once a deny is found: most decisions have none to look for. Only rows of label count (an MCP server's
 // key, "" for the agent's): each proxy holds its own decisions, so one's approve never undoes the other's deny.
-func (s *Server) personDeniedHost(ctx context.Context, runID uuid.UUID, host, label string) (bool, error) {
+//
+// exceptionEnds is non-nil when only until allows undo the deny: the latest of their expiries, after which the deny
+// stands again.
+func (s *Server) personDeniedHost(ctx context.Context, runID uuid.UUID, host, label string) (denied bool, exceptionEnds *time.Time, err error) {
 	now := s.cfg.Now()
-	newest := func(state types.ApprovalState) (at time.Time, found bool, err error) {
+	inForce := func(state types.ApprovalState) ([]types.ApprovalRequest, error) {
 		rows, err := s.runApprovalsOfKinds(ctx, runID, state, []types.ApprovalKind{types.ApprovalEgressDomain})
-		if err != nil {
-			return at, false, err
-		}
-		for _, ap := range rows {
+		return slices.DeleteFunc(rows, func(ap types.ApprovalRequest) bool {
 			lapsed := ap.DecisionScope == types.ScopeUntil && ap.DecisionExpiresAt != nil && !now.Before(*ap.DecisionExpiresAt)
 			byRule := state == types.ApprovalApproved && strings.HasPrefix(ap.DecidedBy, "policy:")
-			if ap.Kind != types.ApprovalEgressDomain || approvalHost(ap) != host || ap.DecisionScope.Normalize() == types.ScopeOnce || lapsed || byRule || mcpSandboxKeyOf(ap) != label {
-				continue
-			}
-			found = true
-			if ap.DecidedAt != nil && ap.DecidedAt.After(at) {
-				at = *ap.DecidedAt
-			}
+			return ap.Kind != types.ApprovalEgressDomain || approvalHost(ap) != host || ap.DecisionScope.Normalize() == types.ScopeOnce || lapsed || byRule || mcpSandboxKeyOf(ap) != label
+		}), err
+	}
+	denies, err := inForce(types.ApprovalDenied)
+	if err != nil || len(denies) == 0 {
+		return false, nil, err
+	}
+	var deniedAt time.Time
+	for _, ap := range denies {
+		if ap.DecidedAt != nil && ap.DecidedAt.After(deniedAt) {
+			deniedAt = *ap.DecidedAt
 		}
-		return at, found, nil
 	}
-	deniedAt, denied, err := newest(types.ApprovalDenied)
-	if err != nil || !denied {
-		return false, err
-	}
-	allowedAt, allowed, err := newest(types.ApprovalApproved)
+	allows, err := inForce(types.ApprovalApproved)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
-	return !allowed || !allowedAt.After(deniedAt), nil
+	undone := false
+	for _, ap := range allows {
+		if ap.DecidedAt == nil || !ap.DecidedAt.After(deniedAt) {
+			continue
+		}
+		if ap.DecisionScope != types.ScopeUntil {
+			return false, nil, nil
+		}
+		undone = true
+		if ends := cmp.Or(ap.DecisionExpiresAt, &now); exceptionEnds == nil || ends.After(*exceptionEnds) {
+			exceptionEnds = ends
+		}
+	}
+	return !undone, exceptionEnds, nil
 }
 
 // rereadApprovalRule is the rule as it stands now. The draft dry run judges the rule it was handed, which no store

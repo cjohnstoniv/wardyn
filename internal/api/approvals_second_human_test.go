@@ -4,6 +4,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -91,6 +93,46 @@ func TestSecondHuman_AdmitsADifferentHuman(t *testing.T) {
 	w := doSSO(t, f.srv, http.MethodPost, "/api/v1/approvals/"+id.String()+"/approve", other, `{}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("second human approves: status = %d, want 200; body=%s", w.Code, w.Body.String())
+	}
+}
+
+// signInRecordStore is authzStore with one sign-in record per principal.
+type signInRecordStore struct {
+	*authzStore
+	recs map[string]store.SignInRecord
+}
+
+func (s *signInRecordStore) GetSignInRecord(_ context.Context, principal string) (store.SignInRecord, error) {
+	if rec, ok := s.recs[principal]; ok {
+		return rec, nil
+	}
+	return store.SignInRecord{}, store.ErrNotFound
+}
+
+// TestSecondHuman_RefusesTheCreatorsEmailUnderAnotherPrincipal: one person with two principals and one mailbox is
+// one human. A second principal whose session email matches the creator's sign-in email, case-folded, is refused
+// and the row stays PENDING; a second principal with another email decides.
+func TestSecondHuman_RefusesTheCreatorsEmailUnderAnotherPrincipal(t *testing.T) {
+	t.Setenv(envEgressSecondHuman, "1")
+	f := newScopeFixture(t)
+	f.srv.cfg.Store = &signInRecordStore{authzStore: f.store, recs: map[string]store.SignInRecord{
+		f.memberID: {Principal: f.memberID, Email: "x@corp.example"},
+	}}
+	id := f.seedEgress(t, "registry.npmjs.org")
+	same := ssoSession(t, "sub-second-subject", "X@Corp.Example", oidc.RoleAdmin)
+	w := doSSO(t, f.srv, http.MethodPost, "/api/v1/approvals/"+id.String()+"/approve", same, `{}`)
+	if w.Code != http.StatusForbidden || wireReason(t, w) != "second_human_required" {
+		t.Fatalf("same email, other principal: %d %s, want 403 second_human_required", w.Code, w.Body)
+	}
+	f.approval.mu.Lock()
+	state := f.approval.byID[id].State
+	f.approval.mu.Unlock()
+	if state != types.ApprovalPending {
+		t.Fatalf("approval state = %q after a refused decision, want PENDING", state)
+	}
+	other := ssoSession(t, "sub-someone-else", "y@corp.example", oidc.RoleAdmin)
+	if w := doSSO(t, f.srv, http.MethodPost, "/api/v1/approvals/"+id.String()+"/approve", other, `{}`); w.Code != http.StatusOK {
+		t.Fatalf("another email: %d %s, want 200", w.Code, w.Body)
 	}
 }
 
