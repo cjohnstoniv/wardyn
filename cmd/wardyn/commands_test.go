@@ -2525,7 +2525,6 @@ func TestApprovalsGetCmd_PagesPastTheFirstPage(t *testing.T) {
 	})
 
 	var offsets []string
-	first := types.APIToken{ID: uuid.New(), Principal: "alice", Role: "member", Name: "first", CreatedAt: time.Now()}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		offsets = append(offsets, q.Get("offset"))
@@ -3178,6 +3177,7 @@ func TestSessionsListCmd_JSON(t *testing.T) {
 // page one whole limit further on.
 func TestSessionsListCmd_ReadsEveryPage(t *testing.T) {
 	var offsets []string
+	first := types.APIToken{ID: uuid.New(), Principal: "alice", Role: "member", Name: "first", CreatedAt: time.Now()}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		offsets = append(offsets, r.URL.Query().Get("offset"))
 		w.Header().Set("Content-Type", "application/json")
