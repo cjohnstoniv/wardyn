@@ -56,6 +56,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Security
 
+- A model gateway URL with an IPv6 zone identifier is refused, and its validation errors name the problem without repeating the URL. A list source's refresh writes one more audit row when its failure class changes during an outage, and a unit's list binding reports the current `failure_class`.
 - Wardyn's binaries, in its downloads and its container images, now build with Go 1.27.5 and `golang.org/x/net` v0.64.0, which carry the fix for the HTTP/2 advisory GO-2026-7052. Go 1.27.4 and `x/net` v0.63.0 are affected.
 
 ### Changed
