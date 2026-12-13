@@ -1518,6 +1518,7 @@ start.
 | `otlp_export_too_large` | `413`: the export is over 4 MiB. |
 | `approval_notify_channel_not_found` | `404` on `POST /approval-notify/channels/{id}/test`: notifications are off or no channel has that id. |
 | `approval_notify_test_rate_limited` | `429` on the same route: the channel was tested too recently (two at once, then one every five minutes). Nothing was sent. |
+| `approval_notify_test_busy` | `503` on the same route: audit writes are backed up, so no test was sent. Retry shortly. |
 | `otlp_export_invalid` | `422`: the export is not an OTLP trace export within the relay's limits; the message names one fixed rule. |
 | `otlp_export_other_trace` | `422`: a span is not in the run's trace. |
 | `otlp_export_holds_secret` | `422`: a value registered as one of the run's secrets is in the export, so none of it was sent. |
@@ -2423,7 +2424,8 @@ curl -sN -H 'Authorization: Bearer demo-admin-token' \
 - `POST /api/v1/approval-notify/channels/{id}/test` (security tier) sends a marked test message to one configured
   approval-notification channel and returns `{channel, accepted, error?, at}`; no body is read. `404`
   `approval_notify_channel_not_found` for an unknown id or notifications off, `429`
-  `approval_notify_test_rate_limited` when the channel was tested too recently (two at once, then one every five minutes). `accepted` means the
+  `approval_notify_test_rate_limited` when the channel was tested too recently (two at once, then one every five minutes), `503`
+  `approval_notify_test_busy` when audit writes are backed up (nothing is sent). `accepted` means the
   HTTP endpoint answered `2xx` or the SMTP relay accepted the message. The limit is per replica. An SMTP channel with no
   static recipients answers `no_recipient`, even where approvals with dynamic recipients can be delivered.
 - `GET /api/v1/post-quantum/posture` (security tier) returns `{links: [{id, link, configured, observed,
