@@ -329,6 +329,23 @@ func TestScan_DepthCap(t *testing.T) {
 	if slices.Contains(got.Languages, "Go") {
 		t.Errorf("a manifest below the depth cap should be skipped, got Languages = %v", got.Languages)
 	}
+	if got.Confidence != ConfidenceLow || !got.NeedsReview || got.Incomplete {
+		t.Errorf("pruning at the depth cap should give low confidence + NeedsReview and not Incomplete, got Confidence=%v NeedsReview=%v Incomplete=%v",
+			got.Confidence, got.NeedsReview, got.Incomplete)
+	}
+}
+
+// TestScan_ExcludedVendorDirKeepsConfidence: a vendor directory is left out on
+// purpose, so it alone does not lower confidence.
+func TestScan_ExcludedVendorDirKeepsConfidence(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "go.mod", "module x\n\ngo 1.22\n")
+	writeFile(t, root, "vendor/dep/go.mod", "module dep\n\ngo 1.22\n")
+	got := Scan(root)
+	if got.Confidence != ConfidenceHigh || got.NeedsReview {
+		t.Errorf("an excluded vendor directory should keep high confidence, got Confidence=%v NeedsReview=%v",
+			got.Confidence, got.NeedsReview)
+	}
 }
 
 func TestScan_ManifestCapTruncatesToLowConfidence(t *testing.T) {
