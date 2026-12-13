@@ -283,6 +283,37 @@ func TestHubRecheckAllSkipsATickItCannotRead(t *testing.T) {
 	requireAuthorityReset(t, fa)
 }
 
+// A healthy row read with a failing owner check renews no authority for that owner's sessions: they end by the
+// deadline their last confirmed read set, while another owner whose check answers stays online.
+func TestHubRecheckAllRenewsOnlySessionsWhoseOwnerCheckAnswered(t *testing.T) {
+	setRecheckEvery(t, time.Hour)
+	a, b := personRunner("alice"), personRunner("bob")
+	rows := newRows(a, b)
+	var aliceDown atomic.Bool
+	hub, clk := clockedHub(t, HubConfig{
+		LookupMany: rows.lookupMany,
+		Inactive: func(_ context.Context, rn types.Runner) (bool, error) {
+			if rn.Owner == "alice" && aliceDown.Load() {
+				return false, errors.New("owner store down")
+			}
+			return false, nil
+		},
+	})
+	fa, fb := addLiveSession(t, hub, a, nil), addLiveSession(t, hub, b, nil)
+
+	clk.Advance(maxUnconfirmedAuthority / 2)
+	aliceDown.Store(true)
+	check(t, hub.recheckAll(t.Context()), "recheckAll reported a closed Hub")
+	waitRecheckIdle(t, hub)
+	requireOnline(t, fa)
+	requireOnline(t, fb)
+
+	clk.Advance(maxUnconfirmedAuthority/2 + time.Nanosecond)
+	requireFenced(t, hub, fa)
+	requireAuthorityReset(t, fa)
+	requireAuthorized(t, hub, fb)
+}
+
 func TestHubRecheckAllFallsBackToLookup(t *testing.T) {
 	setRecheckEvery(t, time.Hour)
 	a, b := personRunner("alice"), personRunner("bob")
