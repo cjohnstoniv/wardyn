@@ -44,7 +44,7 @@ var framingHeaders = []string{
 
 // credentialNameWords are the words that make a name read as a credential. The gateway's credential is the injected one; an
 // admin who needs another secret on the wire uses a second integration, not a plain-text header.
-var credentialNameWords = []string{"key", "token", "secret", "auth", "password", "cookie", "credential"}
+var credentialNameWords = []string{"key", "token", "secret", "auth", "password", "cookie", "credential", "authorization", "authentication", "authenticate", "oauth"}
 
 // skKeyValue is the shape of the common "sk-" API keys, which the content scanner's catalog leaves out.
 var skKeyValue = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}`)
@@ -73,7 +73,7 @@ func StoredExtraHeaderRefusal(name string, own ...string) error {
 	if !egress.ValidHeaderName(name) {
 		return fmt.Errorf("%q is not a valid HTTP header name", name)
 	}
-	return cmp.Or(reservedHeaderName(name, own, false), credentialNameRefusal(name))
+	return cmp.Or(reservedHeaderName(name, own, false), storedCredentialNameRefusal(name))
 }
 
 // reservedHeaderName is ReservedExtraHeader's check against the lists of names the proxy owns. folded
@@ -122,21 +122,38 @@ func plainHeaderName(name string) bool {
 
 // credentialNameCompounds are credential words that run two words together; they match a whole token, which
 // catches the all-caps spellings (X-APIKEY) that camelCase cannot split.
-var credentialNameCompounds = []string{"apikey", "authtoken", "accesstoken", "secretkey", "privatekey", "clientsecret", "sessiontoken", "refreshtoken", "bearertoken"}
+var credentialNameCompounds = []string{"apikey", "authkey", "accesskey", "authtoken", "accesstoken", "secretkey", "privatekey", "clientsecret", "sessiontoken", "refreshtoken", "bearertoken"}
+
+// credentialNameSuffixes end a token that reads as a credential when the name is written in one case
+// (x-dbpassword, x-usertoken, x-sessioncookie). Only the end of a token counts, never its start or middle, so
+// Tokenizer is no match. credentialNamePasswdSuffix is the one suffix that the rule for a stored config leaves out.
+var credentialNameSuffixes = []string{"password", "token", "secret", "credential", "cookie"}
+
+const credentialNamePasswdSuffix = "passwd"
 
 // credentialNameRefusal says why name reads as a credential, or nil. The name is cut into tokens at every
 // byte that is not an ASCII letter or digit, between a letter and a digit, and at camelCase steps (ApiKey,
 // APIKey), read as written. A name is a credential name when a token, ignoring case and one trailing "s", is a
-// credential word or one of credentialNameCompounds. A word inside a longer token (Monkey, Keyring,
-// Tokenizer) is not a match, and a token of digits matches nothing. One rule for a save, a stored config's
-// load, the startup skip and the send, so a name a save accepts always loads. A product name such as portkey
-// is one token that is no credential word, so x-portkey-provider needs no exemption while x-portkey-api-key
-// is still refused by "key".
-func credentialNameRefusal(name string) error {
+// credential word or one of credentialNameCompounds, or ends with one of credentialNameSuffixes or "passwd". A
+// word inside a longer token (Monkey, Keyring, Tokenizer, Author) is not a match, "key" and "auth" need a whole
+// token, and a token of digits matches nothing. One rule for a save, the startup skip and the send, so a name
+// that is sent is one the save accepts. A product name such as portkey is one token that is no credential word,
+// so x-portkey-provider needs no exemption while x-portkey-api-key is still refused by "key", and
+// X-PortKey-Provider is refused because camelCase makes Key a whole token.
+func credentialNameRefusal(name string) error { return credentialNameCheck(name, true) }
+
+// storedCredentialNameRefusal is credentialNameRefusal for a config already stored: the "passwd" suffix is left
+// out, since the rule a stored config passed when it was saved did not read it. A stored config is never refused
+// here for a spelling that rule did not see; the startup skip drops such an extra and a new save refuses it.
+func storedCredentialNameRefusal(name string) error { return credentialNameCheck(name, false) }
+
+func credentialNameCheck(name string, passwdSuffix bool) error {
 	for _, tok := range nameTokens(name) {
 		lower := strings.ToLower(tok)
 		for _, form := range []string{lower, strings.TrimSuffix(lower, "s")} {
-			if slices.Contains(credentialNameWords, form) || slices.Contains(credentialNameCompounds, form) {
+			if slices.Contains(credentialNameWords, form) || slices.Contains(credentialNameCompounds, form) ||
+				slices.ContainsFunc(credentialNameSuffixes, func(suf string) bool { return strings.HasSuffix(form, suf) }) ||
+				passwdSuffix && strings.HasSuffix(form, credentialNamePasswdSuffix) {
 				return fmt.Errorf("%q reads as a credential (its name has the word %q)", name, tok)
 			}
 		}
@@ -215,11 +232,11 @@ func (c *Config) validateLLMHeaders() error {
 			}
 			seen[lower] = true
 			// A stored config passed the exact-name rule when it was saved: it is never refused here for a
-			// spelling that rule did not see. setLLMHeaders skips such an extra instead.
+			// spelling that rule did not see (the "passwd" suffix). setLLMHeaders skips such an extra instead.
 			if !egress.ValidHeaderName(name) {
 				return fmt.Errorf("config: llm_headers[%q]: %q is not a valid HTTP header name", host, name)
 			}
-			if err := cmp.Or(reservedHeaderName(name, nil, false), credentialNameRefusal(name)); err != nil {
+			if err := cmp.Or(reservedHeaderName(name, nil, false), storedCredentialNameRefusal(name)); err != nil {
 				return fmt.Errorf("config: llm_headers[%q]: %w", host, err)
 			}
 			if err := ExtraHeaderValueRefusal(hs[name]); err != nil {

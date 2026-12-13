@@ -393,15 +393,19 @@ func TestStoredPunctuatedCredentialWordExtraHeaderIsSent(t *testing.T) {
 }
 
 // A name is a credential name when one of its tokens (cut at non-alphanumeric bytes, between letters and
-// digits and at camelCase steps) is a credential word or a listed compound, with an optional trailing "s". The same rule answers on a save,
+// digits and at camelCase steps) is a credential word or a listed compound, or ends with a credential suffix
+// (password, token, secret, credential, cookie), with an optional trailing "s". The same rule answers on a save,
 // on a stored config's load, at the startup skip and on the send: a name is sent exactly when the save
 // accepts it and the load loads it.
 func TestCredentialNameRefusalIsWholeWords(t *testing.T) {
 	refused := []string{"X-Password", "X_Password", "x.password", "X-Api-Key", "x.api.key", "X-ApiKey", "X-APIKEY", "X-APIKey",
 		"X-AuthToken", "X-SecretKey", "X-Passwords", "X~Password", "X-Access-Tokens", "X-Secret", "X-Token", "X-Auth-Scope",
-		"X-Session-Cookie", "x-portkey-api-key", "X-Port-Key", "X-Key2", "X-2Key", "X-Api2Key", "X-OAuth2Token", "X-APIKEYS", "X-Authtokens"}
+		"X-Session-Cookie", "x-portkey-api-key", "X-Port-Key", "X-Key2", "X-2Key", "X-Api2Key", "X-OAuth2Token", "X-APIKEYS", "X-Authtokens",
+		"X-Authorization", "Cf-Aig-Authorization", "X-Upstream-Authorization", "X-Authentication", "X-Authenticate", "X-Oauth-Code",
+		"x-dbpassword", "x-usertoken", "x-authkey", "x-accesskey", "X-SessionCookie", "X-PortKey-Provider", "X-DbSecrets", "x-appcredential"}
 	accepted := []string{"X-Monkey", "X-Keyring", "X-Stack-Eyes", "Pass-Word", "Pass_Word", "X-Turkey", "X-Tokenizer-Version",
-		"X-Sec-Retry", "X.To.Ken", "X-Team", "X-Portkey-Provider", "X-Monkey2", "X-Tokenizer-V2"}
+		"X-Sec-Retry", "X.To.Ken", "X-Team", "X-Portkey-Provider", "X-Monkey2", "X-Tokenizer-V2",
+		"X-Author", "X-Authority-Id", "x-portkey-provider"}
 	gwUp := map[string]string{anthropicHost: "https://" + portkeyGatewayHost + "/v1"}
 	for _, tc := range []struct {
 		names []string
@@ -430,6 +434,35 @@ func TestCredentialNameRefusalIsWholeWords(t *testing.T) {
 			if got := len(rawEntry(h, http.CanonicalHeaderKey(name))) == 1; got != tc.ok {
 				t.Errorf("send of %q sent = %v (%v), want %v", name, got, h, tc.ok)
 			}
+		}
+	}
+}
+
+// A name whose only match is the "passwd" suffix is refused when an admin saves it and skipped at startup, but a
+// stored config holding it loads and is accepted by the stored-header rule: it passed the rule it was saved under.
+func TestPasswdSuffixIsRefusedOnSaveOnly(t *testing.T) {
+	gwUp := map[string]string{anthropicHost: "https://" + portkeyGatewayHost + "/v1"}
+	for _, name := range []string{"X-Dbpasswd", "X-Passwd", "x-dbpasswd"} {
+		if ReservedExtraHeader(name) == nil {
+			t.Errorf("save of %q accepted, want a refusal", name)
+		}
+		if err := StoredExtraHeaderRefusal(name); err != nil {
+			t.Errorf("stored %q refused = %v, want accepted", name, err)
+		}
+		if _, err := LoadConfigBytes(llmHeadersConfig(t, gwUp, map[string]map[string]string{portkeyGatewayHost: {name: "v"}})); err != nil {
+			t.Errorf("config load of %q = %v, want accepted", name, err)
+		}
+		var p *Proxy
+		logged := captureSlogDuring(t, func() {
+			p = foldedProxy(portkeyGatewayHost, map[string]map[string]string{portkeyGatewayHost: {name: "v"}}, false)
+		})
+		if !strings.Contains(logged, "extra gateway header is skipped") {
+			t.Errorf("startup of %q kept it (%q), want it skipped", name, logged)
+		}
+		h := http.Header{}
+		p.applyExtraHeaders(h, portkeyGatewayHost, 443, true, "")
+		if got := rawEntry(h, http.CanonicalHeaderKey(name)); len(got) != 0 {
+			t.Errorf("send of %q sent %v, want nothing", name, got)
 		}
 	}
 }

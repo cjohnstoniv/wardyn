@@ -136,8 +136,11 @@ func TestPutRefusesWhenTheLockedReadFails(t *testing.T) {
 // would join the words of X-DbPassword, so the credential-word rule runs on the name as received.
 func TestPutReadsExtraHeaderNamesAsWritten(t *testing.T) {
 	refused := []string{"X-DbPassword", "X-UserToken", "X-APIToken", "X-MyKey", "X-SessionCookie", "X-BasicAuth", "X-Password",
-		"X-Key2", "X-2Key", "X-Api2Key", "X-OAuth2Token", "X-APIKEYS", "X-Authtokens"}
-	accepted := []string{"X-Monkey", "X-Keyring", "X-Tokenizer-Version", "X-Portkey-Provider", "X-Monkey2", "X-Tokenizer-V2"}
+		"X-Key2", "X-2Key", "X-Api2Key", "X-OAuth2Token", "X-APIKEYS", "X-Authtokens",
+		"X-Authorization", "Cf-Aig-Authorization", "X-Upstream-Authorization", "X-Authentication", "X-Authenticate", "X-Oauth-Code",
+		"x-dbpassword", "x-usertoken", "x-authkey", "x-accesskey", "X-PortKey-Provider", "X-Dbpasswd"}
+	accepted := []string{"X-Monkey", "X-Keyring", "X-Tokenizer-Version", "X-Portkey-Provider", "X-Monkey2", "X-Tokenizer-V2",
+		"X-Author", "X-Authority-Id", "X-Turkey", "x-portkey-provider"}
 	for _, route := range extraHeaderPutRoutes {
 		for _, tc := range []struct {
 			names []string
