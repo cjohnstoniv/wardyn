@@ -724,7 +724,7 @@ func TestPolicyStampDryRunOnAStaleRow(t *testing.T) {
 			if err != nil || !ok {
 				t.Fatalf("the rule does not match the row: %v %v", ok, err)
 			}
-			code, reason := f.srv.policyDecide(created.ID, &policyDecider{rule: rule, m: m, dryRun: true, report: tc.report})
+			code, reason := f.srv.policyDecide(context.Background(), created.ID, &policyDecider{rule: rule, m: m, dryRun: true, report: tc.report})
 			if code != tc.wantCode || reason != tc.wantReason {
 				t.Fatalf("dry run answered %d %q; want %d %q", code, reason, tc.wantCode, tc.wantReason)
 			}
@@ -969,7 +969,7 @@ func (e *policyStampEnv) fire(d policyStampDecider, id uuid.UUID, run policyStam
 	if !ok {
 		m = types.ApprovalPolicyMatch{RuleID: rule.ID, RuleName: rule.Name, RuleVersion: rule.Version, Matched: map[string]string{"host": ruleRowsHost, "repo": run.repo}}
 	}
-	code, reason = e.srv.policyDecide(id, &policyDecider{rule: rule, m: m})
+	code, reason = e.srv.policyDecide(context.Background(), id, &policyDecider{rule: rule, m: m})
 	return code, reason, rule
 }
 

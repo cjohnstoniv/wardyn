@@ -190,7 +190,7 @@ func TestApprovalRuleSkipsMCPSandboxHold(t *testing.T) {
 	}
 	d := &policyDecider{rule: rule, m: types.ApprovalPolicyMatch{RuleID: rule.ID, RuleName: rule.Name, RuleVersion: rule.Version,
 		Matched: map[string]string{"host": "registry.npmjs.org", "repo": "org/repo"}}}
-	if code, body := f.srv.policyDecide(id, d); code != http.StatusForbidden || !strings.Contains(body, reasonApprovalRuleNotApplicable) {
+	if code, body := f.srv.policyDecide(context.Background(), id, d); code != http.StatusForbidden || !strings.Contains(body, reasonApprovalRuleNotApplicable) {
 		t.Fatalf("a decide sent as the rule = %d %s, want 403 %s", code, body, reasonApprovalRuleNotApplicable)
 	}
 	f.pending(id)

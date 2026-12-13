@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -271,6 +272,53 @@ func TestApprovalRuleDryRunStopsWhenTheCallerIsGone(t *testing.T) {
 	rep, err := f.srv.approvalRuleDryRun(ctx, testApprovalRule())
 	if !errors.Is(err, context.Canceled) || len(rep.Pending) != 0 {
 		t.Fatalf("dry run on a cancelled context = %d rows, err %v; want no rows and context.Canceled", len(rep.Pending), err)
+	}
+}
+
+// doneProbeApprovals cancels the dry run's caller at the first read a rule's decide makes, and reports whether that
+// read's context then ends.
+type doneProbeApprovals struct {
+	ApprovalService
+	cancel func()
+	ended  chan bool
+	once   sync.Once
+}
+
+func (p *doneProbeApprovals) Get(ctx context.Context, id uuid.UUID) (types.ApprovalRequest, error) {
+	if _, isPolicy := policyDeciderFrom(ctx); isPolicy {
+		p.once.Do(func() {
+			p.cancel()
+			select {
+			case <-ctx.Done():
+				p.ended <- true
+			case <-time.After(5 * time.Second):
+				p.ended <- false
+			}
+		})
+	}
+	return p.ApprovalService.Get(ctx, id)
+}
+
+// TestApprovalRuleDryRunDecideEndsWithTheCaller: the decide a dry run makes for a matched row reads on the caller's
+// lifetime, so a caller that goes away mid-row ends that decide's reads too.
+func TestApprovalRuleDryRunDecideEndsWithTheCaller(t *testing.T) {
+	f := newRuleFix(t)
+	if _, err := f.aps.Request(context.Background(), types.ApprovalRequest{ID: uuid.New(), RunID: f.run.ID, Kind: types.ApprovalToolCall,
+		RequestedScope: json.RawMessage(ruleToolScope)}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	probe := &doneProbeApprovals{ApprovalService: f.aps, cancel: cancel, ended: make(chan bool, 1)}
+	f.srv.cfg.Approvals = probe
+	_, _ = f.srv.approvalRuleDryRun(ctx, testApprovalRule())
+	select {
+	case ended := <-probe.ended:
+		if !ended {
+			t.Fatal("the rule's decide read on after the dry run's caller went away")
+		}
+	default:
+		t.Fatal("the dry run made no decide read")
 	}
 }
 

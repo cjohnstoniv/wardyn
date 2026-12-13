@@ -462,7 +462,7 @@ func TestApprovalRuleNeverDecides(t *testing.T) {
 			f.srv.runApprovalRules(ap)
 			rule := f.st.rules[0]
 			d := &policyDecider{rule: rule, m: types.ApprovalPolicyMatch{RuleID: rule.ID, RuleName: rule.Name, RuleVersion: rule.Version}}
-			if code, _ := f.srv.policyDecide(ap.ID, d); code == http.StatusOK {
+			if code, _ := f.srv.policyDecide(context.Background(), ap.ID, d); code == http.StatusOK {
 				t.Fatalf("decide() answered 200 for a %s row", name)
 			}
 			f.pending(ap.ID)
