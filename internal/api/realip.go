@@ -66,9 +66,9 @@ func (s *Server) trustedProxyClient(next http.Handler) http.Handler {
 // forwardedClient is the chain rule. Headers count only when the TCP peer is
 // trusted; the chain is walked right to left, from the hop the peer itself
 // appended, and the first address outside the trusted list is the client.
-// Everything left of it was written by that client and is never read. A
-// malformed or oversized chain, or one made only of trusted addresses, keeps
-// the peer (ok false).
+// Everything left of it was written by that client and is never read. An
+// oversized chain, a malformed hop met before the client, or a chain made only
+// of trusted addresses keeps the peer (ok false).
 func forwardedClient(peer string, xff []string, trusted []netip.Prefix) (string, bool) {
 	host := peer
 	if h, _, err := net.SplitHostPort(peer); err == nil {
@@ -83,17 +83,13 @@ func forwardedClient(peer string, xff []string, trusted []netip.Prefix) (string,
 	if len(raw) > maxForwardedBytes || len(hops) > maxForwardedHops {
 		return "", false
 	}
-	parsed := make([]netip.Addr, len(hops))
-	for i, h := range hops {
-		a, ok := forwardedHop(strings.TrimSpace(h))
+	for i := len(hops) - 1; i >= 0; i-- {
+		a, ok := forwardedHop(strings.TrimSpace(hops[i]))
 		if !ok {
 			return "", false
 		}
-		parsed[i] = a
-	}
-	for i := len(parsed) - 1; i >= 0; i-- {
-		if !inPrefixes(parsed[i], trusted) {
-			return parsed[i].String(), true
+		if !inPrefixes(a, trusted) {
+			return a.String(), true
 		}
 	}
 	return "", false
