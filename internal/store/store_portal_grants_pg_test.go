@@ -103,8 +103,22 @@ func TestPortalGrant_LookupReturnsIssuerPairAndJoinsRevoked_PG(t *testing.T) {
 	if _, err := st.GetPortalGrantByRaw(ctx, "wdg_"+uuid.NewString(), now); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("unknown secret = %v, want ErrNotFound", err)
 	}
-	if _, err := st.GetPortalGrantByRaw(ctx, raw, g.ExpiresAt.Add(time.Second)); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("expired grant = %v, want ErrNotFound", err)
+	// The caller's clock is not read: one a day behind the database still misses an expired grant, by raw and by id,
+	// and a later one does not expire a live grant.
+	if _, err := st.GetPortalGrantByRaw(ctx, raw, g.ExpiresAt.Add(time.Hour)); err != nil {
+		t.Fatalf("live grant looked up with a caller clock ahead of its expiry = %v, want found", err)
+	}
+	ended, endedRaw, _ := mintFor(t, st, p, "bob")
+	expireGrants(t, st, ended.ID)
+	behind := now.Add(-24 * time.Hour)
+	if _, err := st.GetPortalGrantByRaw(ctx, endedRaw, behind); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expired grant by raw = %v, want ErrNotFound", err)
+	}
+	if _, err := st.GetPortalGrantByID(ctx, ended.ID, behind); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expired grant by id = %v, want ErrNotFound", err)
+	}
+	if end, _, err := st.PortalChainLive(ctx, p.Delegate.ID, ended.Principal, ended.ChainID); err != nil || !end.IsZero() {
+		t.Fatalf("chain of an expired grant = %v, %v, want no live end", end, err)
 	}
 	if _, _, err := st.RevokeDelegate(ctx, p.Delegate.ID, now, false); err != nil {
 		t.Fatal(err)
