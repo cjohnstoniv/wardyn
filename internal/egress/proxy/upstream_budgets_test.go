@@ -157,6 +157,15 @@ func TestRoundTripUpstreamClosesTheBodyOnce(t *testing.T) {
 		p, _ := newLocalRouteProxy(t, "http://wardynd.test:8080", "RUNTOK", "127.0.0.1:1", nil, testInsecureTLSConfig)
 		run(t, p, false)
 	})
+	t.Run("answered with a head too long to check", func(t *testing.T) {
+		pad := "X-Pad: " + strings.Repeat("a", defaultHeadCaptureLimit)
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			writeHopAnswers(t, w, r, []string{hopAnswer("HTTP/1.1 202 Accepted", "Connection: close, X-Hop", pad)})
+		}))
+		defer srv.Close()
+		p, _ := newLocalRouteProxy(t, "http://wardynd.test:8080", "RUNTOK", upstreamAddr(srv), nil, testInsecureTLSConfig)
+		run(t, p, false)
+	})
 	for name, rebuild := range map[string]bool{"sniffed, body reused over HTTP/2": false, "sniffed, body rebuilt for HTTP/2": true} {
 		t.Run(name, func(t *testing.T) {
 			var c h2Counts

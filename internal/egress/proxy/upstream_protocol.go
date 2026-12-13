@@ -388,6 +388,7 @@ func (p *Proxy) roundTripUpstream(req *http.Request) (resp *http.Response, err e
 	resp, err = p.transport.RoundTrip(req.WithContext(ctx))
 	if err == nil {
 		if err = head.stripFolded(resp); err != nil {
+			shield.settle(false) // the transport answered: closing the body stays its own, now or later
 			_ = resp.Body.Close()
 			return nil, err
 		}
