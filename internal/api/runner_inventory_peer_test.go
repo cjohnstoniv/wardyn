@@ -177,6 +177,61 @@ func TestRunnersPageCapsReadsEndWithTheRequest(t *testing.T) {
 	}
 }
 
+// A runners page reads its rows' capabilities under one shared budget with a bounded number in flight: holders that
+// each answer slowly cost the page the budget once, not once per row, and every row still returns in order.
+func TestRunnersPageSharesOneCapsBudgetAcrossRows(t *testing.T) {
+	srv, f, _ := newRunnerRegistrationServer(t)
+	srv.runnerStreams.subs = map[uuid.UUID]runnerEndpoint{}
+	defer func(b time.Duration, w int) { runnerCapsPageBudget, runnerCapsPageWorkers = b, w }(runnerCapsPageBudget, runnerCapsPageWorkers)
+	runnerCapsPageBudget, runnerCapsPageWorkers = 150*time.Millisecond, 2
+	var mu sync.Mutex
+	inFlight, peak := 0, 0
+	h := newCapsHolder(t, func(ctx context.Context, _ uuid.UUID) error {
+		mu.Lock()
+		inFlight++
+		peak = max(peak, inFlight)
+		mu.Unlock()
+		defer func() { mu.Lock(); inFlight--; mu.Unlock() }()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(400 * time.Millisecond):
+			return errors.New("the holder answered late")
+		}
+	})
+	var rows []types.Runner
+	for _, name := range []string{"slow-1", "slow-2", "slow-3", "slow-4", "slow-5", "slow-6"} {
+		row := f.addRunner(srv, "alice", name, types.RunnerClaimed, time.Hour)
+		h.hold(t, srv, row.ID)
+		rows = append(rows, row)
+	}
+	rs, ok := srv.cfg.Store.(store.RunnerInventoryStore)
+	if !ok {
+		t.Fatal("the test store keeps no runner inventory")
+	}
+	start := time.Now()
+	views, ok := srv.runnerViews(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/me/runners", nil), rs, rows, false)
+	if !ok {
+		t.Fatal("the page failed")
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("the page took %v for six slow holders, want about the shared %v budget", took, runnerCapsPageBudget)
+	}
+	mu.Lock()
+	if peak > runnerCapsPageWorkers {
+		t.Errorf("%d caps reads in flight at once, want at most %d", peak, runnerCapsPageWorkers)
+	}
+	mu.Unlock()
+	if len(views) != len(rows) {
+		t.Fatalf("%d views, want %d", len(views), len(rows))
+	}
+	for i, row := range rows {
+		if views[i].ID != row.ID || views[i].Name != row.Name || views[i].Capacity != nil {
+			t.Errorf("view %d = %+v, want runner %s with its stored fields and no reported capacity", i, views[i], row.ID)
+		}
+	}
+}
+
 // A runners page shows a Kubernetes runner's own NetworkPolicy verdict and its check time: present for caps that
 // carry one (an old check time too, left to the reader to age), the verdict alone when the check time is ahead of
 // this server's clock, and absent for a runner that is not a Kubernetes runner, one that sent no verdict, one whose

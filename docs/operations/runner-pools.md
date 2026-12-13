@@ -180,7 +180,7 @@ With `WARDYN_SCHEDULED_RUNS` set, a person signed in with single sign-on keeps u
 ## Your own pools
 
 - You create, edit and delete your user pools, and nobody else sees or uses them; an admin lists them read-only with their owner.
-- That admin list holds at most 1,000 pools: the organisation's, then the admin's own, then everyone else's by name, with `X-Wardyn-Truncated` set when more exist.
+- That admin list holds at most 1,000 pools: the organisation's, then the admin's own, then everyone else's by name, with `X-Wardyn-Truncated` set when more exist and `X-Wardyn-Next-Cursor` carrying the `cursor` query value for the next page. Any pool is read by its id whatever its place in the list.
 - You put in only your own claimed runners and the remote-hosted runners available to you. No route adds another person's runner.
 - A user pool whose runners are all yours is available while one of them is online. With none online the pool list says `runner_pool_no_online_runner`, and a launch is refused `runner_offline`: "None of your runners in {pool} is online."
 - A remote-hosted runner stops taking your runs as soon as its people policy no longer admits you.

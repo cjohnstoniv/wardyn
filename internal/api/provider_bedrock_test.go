@@ -194,8 +194,8 @@ func TestProviderBedrockDispatch(t *testing.T) {
 			Snapshot awsSSOScopeSnapshot `json:"snapshot"`
 		}
 		_ = json.Unmarshal(st.grants[0].Spec.Scope, &scope)
-		if scope.Snapshot.ProviderUID != p.UID || scope.Snapshot.OwnerSubject != subOwner {
-			t.Errorf("snapshot = %+v", scope.Snapshot)
+		if scope.Snapshot.ProviderUID != p.UID || scope.Snapshot.OwnerSubject != subOwner || scope.Snapshot.SSOStartURL != brStartURL {
+			t.Errorf("snapshot = %+v, want the provider, its owner and its access portal %s", scope.Snapshot, brStartURL)
 		}
 		if env["AWS_REGION"] != "us-west-2" || env["ANTHROPIC_MODEL"] != brModel || env["ANTHROPIC_BEDROCK_BASE_URL"] != "" {
 			t.Errorf("env = %v", env)
@@ -442,6 +442,19 @@ func TestProviderBedrockSSOSink(t *testing.T) {
 	}{
 		{"the provider re-pinned another account mid-run", func(st *subStore, _ *memSecrets, _ types.ModelProvider) {
 			st.site.ModelProviders.Providers[0].Bedrock.SSOAccountID = "222222222222"
+		}, credentialReauthScopeChangedRefusal},
+		{"the provider moved to another access portal mid-run, its old session still live", func(st *subStore, _ *memSecrets, _ types.ModelProvider) {
+			st.site.ModelProviders.Providers[0].Bedrock.SSOStartURL = "https://other.awsapps.com/start"
+		}, credentialReauthScopeChangedRefusal},
+		{"the stored session is for another access portal than the grant's", func(_ *subStore, sec *memSecrets, p types.ModelProvider) {
+			var b awsSSOBlob
+			_ = json.Unmarshal(brBlob(brOwnerToken, "123456789012", "BedrockUser", time.Now().Add(8*time.Hour)), &b)
+			b.StartURL = "https://other.awsapps.com/start"
+			raw, _ := json.Marshal(b)
+			_ = sec.For(subOwner).Put(context.Background(), providerSecretName(p.UID, providerSSOPart), raw)
+		}, credentialReauthScopeChangedRefusal},
+		{"a grant that records no access portal", func(st *subStore, _ *memSecrets, _ types.ModelProvider) {
+			brRewriteSSOSnapshot(t, st, func(sn *awsSSOScopeSnapshot) { sn.SSOStartURL = "" })
 		}, credentialReauthScopeChangedRefusal},
 		{"the provider was turned off mid-run", func(st *subStore, _ *memSecrets, _ types.ModelProvider) {
 			st.site.ModelProviders.Providers[0].Disabled = true

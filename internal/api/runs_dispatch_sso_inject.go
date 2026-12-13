@@ -128,6 +128,8 @@ type awsSSOScopeSnapshot struct {
 	// provider's): the sink then re-derives the scope from that row
 	// (cliSSOScopeAt), whose start URL must still be SSOStartURL.
 	ComponentID string `json:"component_id,omitempty"`
+	// SSOStartURL is the access portal the session is for: a CLI row's, or on a provider's grant the
+	// provider's, which providerSSOScopeAt requires it to still name.
 	SSOStartURL string `json:"sso_start_url,omitempty"`
 }
 
@@ -165,7 +167,12 @@ func ssoPortalMITMEntry(ssoRegion, endpointOverride string) string {
 func (s *Server) authorBedrockSSOInjection(ctx context.Context, run types.AgentRun, t llmTransport,
 	sso awsSSOScope, injections []runner.InjectionGrant,
 ) ([]runner.InjectionGrant, []string, *proxy.AWSSigV4Config, bool) {
-	// I3, authored at dispatch. Every field resolveAWSSSOInjection compares.
+	// I3, authored at dispatch. Every field resolveAWSSSOInjection compares. The provider's access portal
+	// is part of it: a session from another portal is not this provider's.
+	var startURL string
+	if t.provider != nil {
+		startURL = providerBedrockSettings(t.provider.provider).SSOStartURL
+	}
 	return s.authorAWSSSOGrant(ctx, run, awsSSOScopeSnapshot{
 		OwnerSubject:     sso.owner,
 		CredentialSource: awsSSOCredentialSourceLabel(sso),
@@ -174,6 +181,7 @@ func (s *Server) authorBedrockSSOInjection(ctx context.Context, run types.AgentR
 		SSORoleName:      t.bedrock.ssoRoleName,
 		Region:           t.bedrock.ssoRegion,
 		ProviderUID:      sso.provider,
+		SSOStartURL:      startURL,
 	}, injections, t.bedrock.sigv4Hosts, t.bedrock.sigv4Gateway)
 }
 

@@ -287,6 +287,12 @@ func (s *Server) resolveAWSSSOInjection(w http.ResponseWriter, r *http.Request,
 		return fail(http.StatusForbidden, reasonScopeChanged, credentialReauthScopeChangedRefusal,
 			map[string]any{"drift": "sso_pin", "owner": snapshot.OwnerSubject})
 	}
+	// Nor may it be one from another access portal than the grant's (a provider's, kept equal to the live
+	// provider's by providerSSOScopeAt): launch refuses that session, and so does this.
+	if found && scope.cli == "" && !sameStartURL(blob.StartURL, snapshot.SSOStartURL) {
+		return fail(http.StatusForbidden, reasonScopeChanged, credentialReauthScopeChangedRefusal,
+			map[string]any{"drift": "sso_start_url", "owner": snapshot.OwnerSubject})
+	}
 
 	// (5) the host pin, checked for the LIVE and the DEAD path alike: a grant
 	// pointing somewhere else must be refused, never held.

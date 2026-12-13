@@ -210,6 +210,23 @@ func (s *Server) handleGroundtruthEvents(w http.ResponseWriter, r *http.Request)
 		}
 		return ok
 	}
+	// A batch usually names one run many times: each distinct id is read once. A missing row is kept as the
+	// answer for its id; a store failure ends the batch, so it is never kept.
+	type runRead struct {
+		run types.AgentRun
+		err error
+	}
+	reads := map[uuid.UUID]runRead{}
+	readRun := func(id uuid.UUID) (types.AgentRun, error) {
+		if got, ok := reads[id]; ok {
+			return got.run, got.err
+		}
+		run, err := s.cfg.Store.GetRun(r.Context(), id)
+		if err == nil || errors.Is(err, store.ErrNotFound) {
+			reads[id] = runRead{run, err}
+		}
+		return run, err
+	}
 	for i := range batch.Events {
 		ev := &batch.Events[i]
 		// Enforce the kernel.* namespace (fail closed): the host sensor may only
@@ -231,7 +248,7 @@ func (s *Server) handleGroundtruthEvents(w http.ResponseWriter, r *http.Request)
 		// values only; an unknown id never reaches the registry.
 		maskRun := uuid.Nil
 		if ev.RunID != nil {
-			run, err := s.cfg.Store.GetRun(r.Context(), *ev.RunID)
+			run, err := readRun(*ev.RunID)
 			switch {
 			case errors.Is(err, store.ErrNotFound):
 				ev.RunID = nil
