@@ -54,6 +54,9 @@ type desktopSignInsView struct {
 	Store    string     `json:"store"`
 	Paused   bool       `json:"paused"`
 	PausedAt *time.Time `json:"paused_at,omitempty"`
+	// PauseUnconfirmed is true when a resume of the pause was started and its outcome is not recorded: the agent may
+	// be running, so the run is not reported paused until a pause is acknowledged by the guest again.
+	PauseUnconfirmed bool `json:"pause_unconfirmed,omitempty"`
 	// CanPause is false when the store keeps none or the admin has since set Not allowed.
 	CanPause bool `json:"can_pause"`
 	// Agent is the run's agent by its display name, for "while {agent} runs".
@@ -124,7 +127,10 @@ func agentDisplay(agent string) string {
 }
 
 func (s *Server) desktopSignInsView(ctx context.Context, run types.AgentRun, row store.DesktopVMSignIns) desktopSignInsView {
-	v := desktopSignInsView{Store: row.Store, Paused: row.PausedAt != nil, PausedAt: row.PausedAt, Agent: agentDisplay(run.Agent)}
+	v := desktopSignInsView{Store: row.Store, Paused: row.PausedAt != nil && row.ResumingAt == nil, PausedAt: row.PausedAt, Agent: agentDisplay(run.Agent)}
+	if row.ResumingAt != nil {
+		v.PausedAt, v.PauseUnconfirmed = nil, true
+	}
 	if signInsKept(row.Store) {
 		sc, err := s.cfg.Store.GetSiteConfig(ctx)
 		v.CanPause = !desktopSignInsOff(sc, err, run.Agent)
@@ -325,7 +331,7 @@ func (s *Server) handlePauseDesktopAgent(w http.ResponseWriter, r *http.Request)
 		s.PauseDesktopRecording(bg, run, desktopPauseSignin, vmSignInHold(run.ID, now))
 	}
 	unlock()
-	v.Paused, v.PausedAt = true, &now
+	v.Paused, v.PausedAt, v.PauseUnconfirmed = true, &now, false
 	writeJSON(w, http.StatusOK, v)
 }
 
@@ -817,6 +823,25 @@ func (s *Server) handleResumeDesktopAgent(w http.ResponseWriter, r *http.Request
 		return
 	}
 	at, principal := actorFromRequest(r)
+	// Recorded before the guest is asked, so a continue that lands and a mark that then cannot be cleared leave the
+	// row saying the state is unknown, never paused. Another resume or a newer pause that took the mark is the answer.
+	began, err := st.BeginDesktopVMAgentResume(ctx, run.ID, *row.PausedAt, row.PauseGeneration)
+	if err != nil {
+		s.recordAudit(context.WithoutCancel(ctx), s.auditEvent(&run.ID, at, principal, auditDesktopSignIn, run.ID.String(), "failure",
+			mustJSON(map[string]any{"stage": "record", "paused_by": row.PausedBy, "paused_at": row.PausedAt, "error": auditStep(ctx, auditStepResumeAgent, err, slog.String("run_id", run.ID.String()))})))
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonDesktopSignInsResumeFailed, "the agent could not be resumed; it is still paused. Try again")
+		return
+	}
+	if !began {
+		cur, _, rerr := st.DesktopVMSignIns(ctx, run.ID)
+		unlock()
+		if rerr != nil {
+			writeErrorReason(w, http.StatusServiceUnavailable, reasonDesktopSignInsUnavailable, desktopSignInsUnreadableMsg)
+			return
+		}
+		s.resumeOvertaken(ctx, w, run, at, principal, row, cur)
+		return
+	}
 	fenced, err := p.ResumeAgent(ctx, run.SandboxRef, row.PauseGeneration)
 	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), desktopAgentCallWait)
 	defer cancel()
