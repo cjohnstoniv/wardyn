@@ -329,7 +329,10 @@ func (s *Server) authorizePolicyDecision(w http.ResponseWriter, r *http.Request,
 // read only once a deny is found: most decisions have none to look for. Only rows of label count (an MCP server's
 // key, "" for the agent's): each proxy holds its own decisions, so one's approve never undoes the other's deny.
 func (s *Server) personDeniedHost(ctx context.Context, runID uuid.UUID, host, label string) (bool, error) {
-	now := s.cfg.Now()
+	now, err := s.dbNow(ctx) // the clock the rows' windows are stamped on
+	if err != nil {
+		return false, err
+	}
 	newest := func(state types.ApprovalState) (at time.Time, found bool, err error) {
 		rows, err := s.runApprovalsOfKinds(ctx, runID, state, []types.ApprovalKind{types.ApprovalEgressDomain})
 		if err != nil {
