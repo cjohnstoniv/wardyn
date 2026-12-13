@@ -287,9 +287,9 @@ func brAuthored(t *testing.T, p types.ModelProvider) (*harness, *subStore, *memS
 	return h, st, sec
 }
 
-// #518 records run.bedrock.configure past dispatch's last gate, from the row
-// applyBedrockTransport computes; the provider arm has to hand its row over the
-// same way, and the row still names the provider the run chose (#530).
+// #518 records run.bedrock.configure from dispatchRun, past the last gate, from the row
+// applyBedrockTransport computes; the provider arm has to hand its row over through the plan
+// the same way, and the row still names the provider the run chose (#530).
 func TestProviderBedrockDispatchAuditsItsTransport(t *testing.T) {
 	for _, tc := range []struct {
 		p    types.ModelProvider
@@ -297,9 +297,11 @@ func TestProviderBedrockDispatchAuditsItsTransport(t *testing.T) {
 	}{{brBearerProvider(), "bearer"}, {brSSOProvider(), "sso-inject-proxy"}} {
 		t.Run(string(tc.p.Kind), func(t *testing.T) {
 			h, st, _ := brHarness(t, tc.p)
-			if _, ok := dispatchSub(h, st, &types.RunPolicySpec{}, map[string]string{}, nil); !ok {
+			plan, ok := dispatchSub(h, st, &types.RunPolicySpec{}, map[string]string{}, nil)
+			if !ok {
 				t.Fatalf("dispatch refused: %q", st.failed)
 			}
+			h.srv.recordBedrockTransport(context.Background(), plan.bedrockRun, plan.llm)
 			var rows []map[string]any
 			for _, ev := range h.srv.cfg.Audit.(*recRecorder).snapshot() {
 				if ev.Action != "run.bedrock.configure" {

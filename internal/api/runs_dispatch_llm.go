@@ -60,11 +60,11 @@ type llmTransport struct {
 	// readable pod spec.
 	secretEnvKeys []string
 	// bedrockAudit is the run.bedrock.configure row applyBedrockTransport computed but
-	// did NOT record — recording it is deferred to resolveLLMInjections, past
-	// every gate that can still refuse the run (bedrockCredGradeHolds, MITM CA
-	// provisioning, grant authoring, enforceInspectableLLM), so a run any of
-	// them refuses never gets a "success" injection row for a credential it
-	// was never handed (#518). Zero value unless bedrockReady.
+	// did NOT record — dispatchRun records it past every gate that can still refuse
+	// the run or withhold the lane (bedrockCredGradeHolds, MITM CA provisioning,
+	// grant authoring, enforceInspectableLLM, the ADO and PAT checks, the ceiling
+	// re-assertion), so a run any of them refuses never gets a "success" injection
+	// row for a credential it was never handed (#518). Zero value unless bedrockReady.
 	bedrockAudit bedrockTransportAudit
 }
 
@@ -181,8 +181,9 @@ func (s *Server) applyBedrockTransport(b bedrockAuth, policy *types.RunPolicySpe
 }
 
 // recordBedrockTransport records, for a Bedrock run, the run.bedrock.configure row
-// applyBedrockTransport computed, once resolveLLMInjections' gates have all
-// held (#518). `provider` names the model provider a provider run chose (#530).
+// applyBedrockTransport computed, once every gate that can refuse the run or
+// withhold its Bedrock lane has held (#518). A lane the ceiling withheld
+// (llm.bedrockReady cleared) writes no row. `provider` names the model provider a provider run chose (#530).
 func (s *Server) recordBedrockTransport(ctx context.Context, run types.AgentRun, llm llmTransport) {
 	if !llm.bedrockReady {
 		return
@@ -360,7 +361,9 @@ func (s *Server) enforceInspectableLLM(ctx context.Context, run types.AgentRun, 
 // the proxy sidecar needs. A struct because the phase produces six values and
 // threading six returns through dispatchRun is how one of them gets dropped.
 type dispatchLLMPlan struct {
-	llm        llmTransport
+	llm llmTransport
+	// bedrockRun is the run of the Bedrock lane's harness (laneRun), whose provider run.bedrock.configure names.
+	bedrockRun types.AgentRun
 	injections []runner.InjectionGrant
 	// mitmCACertPEM/mitmCAKeyPEM are the per-run CA; empty unless some consumer
 	// needs one. The PRIVATE key reaches ONLY the proxy sidecar.
@@ -560,20 +563,15 @@ func (s *Server) resolveLLMInjections(ctx context.Context, run types.AgentRun, p
 		return dispatchLLMPlan{}, false
 	}
 
-	// Only NOW — every gate above held, including the MITM CA provisioning and
-	// grant-authoring steps between here and bedrockCredGradeHolds, any one of
-	// which can still fail closed — is it true that this run actually gets the
-	// Bedrock credential applyBedrockTransport resolved. Recording the
-	// run.bedrock.configure row here is what keeps a run ANY later refusal
-	// takes from showing a "success" injection row for a credential it was
-	// never handed (#518).
-	s.recordBedrockTransport(ctx, bedrockRun, llm)
+	// The run.bedrock.configure row is not written here: the ceiling re-assertion and the refusals that follow in
+	// dispatchRun can still withhold the Bedrock lane or end the run, so dispatchRun records it from
+	// dispatchLLMPlan.bedrockRun once they have held (#518).
 	s.recordAWSCLIConfigure(ctx, run, p.Components.AWSCLI, cliSigning)
 	s.recordModelAllowlists(ctx, run.ID, prov.localAllowlists)
 	s.recordAllowedModels(ctx, run.ID, p.modelLimit)
 
 	return dispatchLLMPlan{
-		llm: llm, injections: injections,
+		llm: llm, bedrockRun: bedrockRun, injections: injections,
 		mitmCACertPEM: mitmCACertPEM, mitmCAKeyPEM: mitmCAKeyPEM,
 		bedrockMITMHosts:     slices.Concat(bedrockMITMHosts, hostRuleMITMHosts(policy), prov.prefixMITMHosts),
 		azure:                azure,
