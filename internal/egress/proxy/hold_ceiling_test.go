@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -316,22 +317,53 @@ func workflowsEndAtLeast(t *testing.T, c *reauthCoordinator, start time.Time, le
 	}
 }
 
-// A joiner's own request bounds its wait on a workflow that outlives it, and only the first observer
-// of an expiry reports it.
+// A joiner's own request bounds its wait on a workflow that outlives it, and its own time running out
+// claims no report: the hold's one report is for the hold's own expiry, to its first live observer.
 func TestHoldCeiling_AwaitBoundsAJoinerByItsOwnTime(t *testing.T) {
 	wf := &reauthWorkflow{done: make(chan struct{})}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	for i, want := range []error{errReauthTimedOut, errReauthTimedOutAgain} {
+	for i := range 2 {
 		req := withSpentBudget(httptest.NewRequest(http.MethodGet, "/", nil), holdCeilingTest, holdCeilingTest-300*time.Millisecond)
 		start := time.Now()
 		_, err := wf.await(context.WithValue(ctx, holdBudgetKey{}, req.Context().Value(holdBudgetKey{})))
-		if err != want || time.Since(start) > 2*time.Second {
-			t.Errorf("joiner %d: err %v after %s, want %v within its 300ms (the workflow is still open)", i, err, time.Since(start), want)
+		if err != errReauthCallerSpent || time.Since(start) > 2*time.Second {
+			t.Errorf("joiner %d: err %v after %s, want errReauthCallerSpent within its 300ms (the workflow is still open)", i, err, time.Since(start))
 		}
 	}
-	if wf.finished() {
-		t.Error("a joiner's timeout ended the shared workflow")
+	if wf.finished() || wf.reported.Load() {
+		t.Errorf("finished=%v reported=%v after the joiners left; want the shared workflow open and its report unclaimed", wf.finished(), wf.reported.Load())
+	}
+	wf.err = errReauthTimedOut // the hold's own expiry, as its goroutine would publish it
+	close(wf.done)
+	reports := 0
+	for range 2 {
+		if _, err := wf.await(ctx); !errors.Is(err, errReauthTimedOut) {
+			t.Fatalf("an observer of the expiry got %v, want the hold's expiry", err)
+		} else if !errors.Is(err, errReauthTimedOutAgain) {
+			reports++
+		}
+	}
+	if reports != 1 {
+		t.Errorf("the hold's expiry was reported %d times, want once", reports)
+	}
+}
+
+// A joiner whose own time runs out leaves without a report, so a later approval of the shared hold
+// writes no expiry row at all.
+func TestHoldCeiling_AnApprovalAfterAJoinerLeftReportsNoExpiry(t *testing.T) {
+	wf := &reauthWorkflow{done: make(chan struct{})}
+	short := withSpentBudget(httptest.NewRequest(http.MethodGet, "/", nil), holdCeilingTest, holdCeilingTest-100*time.Millisecond)
+	if _, err := wf.await(short.Context()); err != errReauthCallerSpent {
+		t.Fatalf("the short joiner got %v, want errReauthCallerSpent", err)
+	}
+	wf.resolved = types.ResolvedInjection{Host: "h.test", Header: "X-Test", Value: "v"}
+	close(wf.done)
+	if got, err := wf.await(context.Background()); err != nil || got.Value != "v" {
+		t.Fatalf("the waiter left got %v, %v; want the approved credential", got, err)
+	}
+	if wf.reported.Load() {
+		t.Error("an approved hold has its expiry report claimed")
 	}
 }
 

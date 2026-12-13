@@ -107,6 +107,11 @@ var errReauthTimedOut = fmt.Errorf("%w: the hold budget expired", errReauthNoCre
 // decision row is written once per hold rather than once per retry.
 var errReauthTimedOutAgain = fmt.Errorf("%w (already recorded)", errReauthTimedOut)
 
+// errReauthCallerSpent is one waiter's own hold time running out while the shared hold goes on: that waiter is
+// answered as timed out with no decision row, since the hold's one row is for the hold's own expiry, which a
+// later approval may never bring.
+var errReauthCallerSpent = fmt.Errorf("%w: this request's own hold time ran out", errReauthTimedOutAgain)
+
 // errReauthEnded is a hold that ended for a reason that is NOT its budget, so
 // it earns no reauth-timeout row or outcome=timeout count. The reason travels
 // for the log line.
@@ -205,6 +210,11 @@ func (w *reauthWorkflow) wait(ctx context.Context, limit time.Duration, report b
 	if limit > 0 && (!bounded || limit < left) {
 		left, bounded = limit, true
 	}
+	if bounded && !w.deadline.IsZero() && !time.Now().Add(left).Before(w.deadline) {
+		// The hold ends no later than this caller does, so the expiry this caller sees is the hold's own,
+		// which carries its report; its own timer would race it and leave that expiry with no observer.
+		bounded = false
+	}
 	if bounded {
 		t := time.NewTimer(left)
 		defer t.Stop()
@@ -215,11 +225,7 @@ func (w *reauthWorkflow) wait(ctx context.Context, limit time.Duration, report b
 	case <-ctx.Done():
 		return types.ResolvedInjection{}, ctx.Err()
 	case <-spent:
-		// This caller's time ran out first: the first observer of an expiry reports it, as below.
-		if report && w.reported.CompareAndSwap(false, true) {
-			return types.ResolvedInjection{}, errReauthTimedOut
-		}
-		return types.ResolvedInjection{}, errReauthTimedOutAgain
+		return types.ResolvedInjection{}, errReauthCallerSpent
 	}
 	if w.err == nil {
 		return w.resolved, nil
