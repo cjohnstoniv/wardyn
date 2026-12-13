@@ -95,12 +95,13 @@ func (s *Server) ownerCapabilityRefusal(ctx context.Context, run types.AgentRun,
 	if err != nil {
 		return nil, err
 	}
+	forSub := s.capReaderForSub(ctx, run.CreatedBy, run.UserType)
 	for _, d := range append(persistedLaunchDoors(run, rows, comps), harnessLaunchDoors(pairs)...) {
 		var allowed bool
 		if callerIsOwner {
 			allowed, err = s.capSeamAllowed(ctx, d.kind, d.value)
 		} else {
-			allowed, err = s.capAllowedForSub(ctx, run.CreatedBy, run.UserType, d.kind, d.value)
+			allowed, err = forSub.allowed(ctx, d.kind, d.value)
 		}
 		if err != nil {
 			return nil, err
@@ -322,23 +323,63 @@ func (s *Server) ownerProviderRows(ctx context.Context, repos []string) ([]types
 // built-in type always exists and is not read back. An empty stamp (a run
 // created before migration 0080) counts no type rows.
 func (s *Server) capAllowedForSub(ctx context.Context, sub, userType, kind, value string) (bool, error) {
-	if s.cfg.Store == nil {
-		return true, nil
+	return s.capReaderForSub(ctx, sub, userType).allowed(ctx, kind, value)
+}
+
+// subCapReader is capAllowedForSub for every door of one decision about one owner: the user type stamp and the
+// deployment's grant rows are read once, on the first door asked, and the batch keeps the restrictions and
+// switches it reads, so a recheck of a run with many workspaces and harnesses reads each once.
+type subCapReader struct {
+	s        *Server
+	sub      string
+	userType string
+	batch    *capBatch
+	loaded   bool
+	typeGone bool // the stamp names a user type that no longer exists
+	grants   []types.CapabilityGrant
+	err      error
+}
+
+func (s *Server) capReaderForSub(ctx context.Context, sub, userType string) *subCapReader {
+	return &subCapReader{s: s, sub: types.CanonicalUserSubject(sub), userType: userType, batch: s.newCapBatch(ctx)}
+}
+
+func (r *subCapReader) load(ctx context.Context) error {
+	if r.loaded {
+		return r.err
 	}
-	if userType != "" && userType != types.UserTypeStandard {
-		_, err := s.cfg.Store.GetUserType(ctx, userType)
+	r.loaded = true
+	if r.userType != "" && r.userType != types.UserTypeStandard {
+		_, err := r.s.cfg.Store.GetUserType(ctx, r.userType)
 		if errors.Is(err, store.ErrNotFound) {
-			return false, nil
+			r.typeGone = true
+			return nil
 		}
 		if err != nil {
-			return false, fmt.Errorf("api: resolve user type %q: %w", userType, err)
+			r.err = fmt.Errorf("api: resolve user type %q: %w", r.userType, err)
+			return r.err
 		}
 	}
-	grants, err := s.cfg.Store.ListCapabilityGrants(ctx)
+	grants, err := r.s.cfg.Store.ListCapabilityGrants(ctx)
 	if err != nil {
-		return false, fmt.Errorf("api: resolve capability %q: %w", kind, err)
+		r.err = fmt.Errorf("api: resolve capability grants: %w", err)
+		return r.err
 	}
-	batch := s.newCapBatch(ctx)
+	r.grants = grants
+	return nil
+}
+
+func (r *subCapReader) allowed(ctx context.Context, kind, value string) (bool, error) {
+	if r.s.cfg.Store == nil {
+		return true, nil
+	}
+	if err := r.load(ctx); err != nil {
+		return false, err
+	}
+	if r.typeGone {
+		return false, nil
+	}
+	batch, userType, sub := r.batch, r.userType, r.sub
 	restricted, err := batch.isRestricted(ctx, kind, value)
 	if err != nil {
 		return false, err
@@ -346,9 +387,8 @@ func (s *Server) capAllowedForSub(ctx context.Context, sub, userType, kind, valu
 	// A prefix allow does not open another tag or digest of a restricted
 	// repository (capRead.granted).
 	prefixBlocked := kind == capImage && batch.imageSiblingRestricted(value)
-	sub = types.CanonicalUserSubject(sub)
 	allow := false
-	for _, g := range grants {
+	for _, g := range r.grants {
 		if g.Capability != kind {
 			continue
 		}
@@ -635,11 +675,18 @@ func currentInternalHosts(stored []types.InternalHost, sc types.SiteConfig) []ty
 // strip comes after the refusals that do not read cfg's injections, so a
 // refused revive audits no drops, and before the credential re-check, which
 // must not refuse over a credential the strip removes. A refusal is audited as
-// run.revive denied; a check that cannot be answered refuses too.
+// run.revive denied; a check that cannot be answered refuses too, and is audited the same way.
 func (s *Server) reviveOwnerRecheck(ctx context.Context, run types.AgentRun, cfg *proxy.Config, actorType types.ActorType, actor string) *reviveError {
 	// A run on a runner is re-classified first, before any operator secret is resolved below; an own plan
 	// then meets the same owner rechecks as any run.
 	local := !remotePlacement(run.Placement)
+	// A check that cannot be answered refuses too, and is audited here, once, with the reason it answers: a policy
+	// refusal below writes its own row, so no refusal is written twice or not at all.
+	unanswered := func(rerr *reviveError) *reviveError {
+		s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.revive", run.ID.String(), "denied",
+			mustJSON(map[string]any{"subject": run.CreatedBy, "reason": rerr.reason})))
+		return rerr
+	}
 	if local {
 		err := s.refreshDeploymentConfig(ctx, run, cfg)
 		var denied *placement.Refusal
@@ -648,7 +695,7 @@ func (s *Server) reviveOwnerRecheck(ctx context.Context, run types.AgentRun, cfg
 			return reviveRefused(denied.Reason.Status(), string(denied.Reason), denied.Error())
 		}
 		if err != nil {
-			return reviveRefused(http.StatusServiceUnavailable, reasonReviveOwnerAuthorityUnreadable, loggedMsg(ctx, "re-check local placement authority", err))
+			return unanswered(reviveRefused(http.StatusServiceUnavailable, reasonReviveOwnerAuthorityUnreadable, loggedMsg(ctx, "re-check local placement authority", err)))
 		}
 	}
 	// First, so a provider edited after the run started reads as that, with the new-run step.
@@ -663,7 +710,7 @@ func (s *Server) reviveOwnerRecheck(ctx context.Context, run types.AgentRun, cfg
 		// An unreadable membership answers owner_unverifiable here as on a resume, not revive_owner_authority_unreadable.
 		var merr error
 		if ref, merr = s.runnerPoolMemberRefusal(ctx, run); merr != nil {
-			return reviveRefused(http.StatusServiceUnavailable, reasonOwnerUnverifiable, loggedMsg(ctx, "re-check the run's runner pool membership", merr))
+			return unanswered(reviveRefused(http.StatusServiceUnavailable, reasonOwnerUnverifiable, loggedMsg(ctx, "re-check the run's runner pool membership", merr)))
 		}
 	}
 	if err == nil && ref == nil {
@@ -671,7 +718,7 @@ func (s *Server) reviveOwnerRecheck(ctx context.Context, run types.AgentRun, cfg
 	}
 	if err == nil && ref == nil {
 		if rerr := s.stripRevivedModelInjections(ctx, run, cfg); rerr != nil {
-			return rerr
+			return unanswered(rerr)
 		}
 		s.pruneUnpairedInterception(cfg)
 		ref, err = s.modelCredentialRefusal(ctx, run, cfg)
@@ -680,7 +727,7 @@ func (s *Server) reviveOwnerRecheck(ctx context.Context, run types.AgentRun, cfg
 		err = s.refreshDeploymentConfig(ctx, run, cfg)
 	}
 	if err != nil {
-		return reviveRefused(http.StatusServiceUnavailable, reasonReviveOwnerAuthorityUnreadable, loggedMsg(ctx, "re-check the run owner's authority", err))
+		return unanswered(reviveRefused(http.StatusServiceUnavailable, reasonReviveOwnerAuthorityUnreadable, loggedMsg(ctx, "re-check the run owner's authority", err)))
 	}
 	if ref != nil {
 		s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.revive", run.ID.String(), "denied",
@@ -753,6 +800,9 @@ func (s *Server) extendRefusal(ctx context.Context, run types.AgentRun, callerIs
 	}
 	ref, err := s.ownerCapabilityRefusal(ctx, run, callerIsOwner, runRepos(run, cfg))
 	if err == nil && ref == nil {
+		ref, err = s.continuationPoolRefusal(ctx, run)
+	}
+	if err == nil && ref == nil {
 		ref, err = s.modelProviderRefusal(ctx, run)
 	}
 	if err != nil {
@@ -760,6 +810,18 @@ func (s *Server) extendRefusal(ctx context.Context, run types.AgentRun, callerIs
 			msg: loggedMsg(ctx, "re-check the run owner's authority", err)}
 	}
 	return ref
+}
+
+// continuationPoolRefusal is the two pool decisions an extension of a run's end asks (a PATCH, a lease renewal
+// and the owner's own resume): the owner's pool use policy and a remote-hosted runner's people policy
+// (ownerPoolRefusal), and the run's runner still being a member of the pool it was placed in
+// (runnerPoolMemberRefusal). A membership that cannot be read is an error. A revive asks the same two
+// questions inline, since it answers an unreadable membership with its own reasons.
+func (s *Server) continuationPoolRefusal(ctx context.Context, run types.AgentRun) (*ownerRefusal, error) {
+	if ref, err := s.ownerPoolRefusal(ctx, run); ref != nil || err != nil {
+		return ref, err
+	}
+	return s.runnerPoolMemberRefusal(ctx, run)
 }
 
 // ownerCeilingRefusal is extendRefusal's profile half: the captured profile as it stands now (ownerUnit), and

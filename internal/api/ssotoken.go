@@ -279,7 +279,7 @@ func (s *Server) handleUploadSSOToken(w http.ResponseWriter, r *http.Request) {
 	// stored, and an unresolved row is repaired by the idempotent
 	// reconcile-on-read rather than by asking the person to sign in twice.
 	if live, rerr := s.cfg.Store.GetRun(r.Context(), claims.RunID); rerr == nil {
-		resolved = s.resolvePendingReauth(r.Context(), scope, claims.Sub, live)
+		resolved = s.resolvePendingReauth(r.Context(), scope, claims.Sub, live.CreatedAt, loginRunRef(live.ID))
 	}
 	w.WriteHeader(http.StatusNoContent)
 	s.killSignInRunAfterCapture(r.Context(), claims.RunID, scope.owner)

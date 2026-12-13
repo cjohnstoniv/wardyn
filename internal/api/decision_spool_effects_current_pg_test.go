@@ -21,8 +21,8 @@ import (
 // retries the same batch directly; that is the decision's first database append, and its effects are applied a
 // second time. The spool's drain then finds both rows held and applies nothing.
 //
-// Expected change in 0.11.1: the spooled decision's effects are applied once, by whichever delivery first
-// reaches the database, and this test's counts and hint then change. The test does not prove effect
+// Expected change, not yet in any release: the spooled decision's effects are applied once, by whichever delivery
+// first reaches the database, and this test's counts and hint then change. The test does not prove effect
 // deduplication; it pins the double application so that the change shows up here. Rows are still stored once
 // (the lost-reply row-only tests cover that), and this test checks it too.
 func TestPG_DecisionSpoolThenDirectRetryAppliesEffectsTwice_Current(t *testing.T) {

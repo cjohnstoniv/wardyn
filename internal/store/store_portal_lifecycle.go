@@ -56,6 +56,13 @@ func markPortalLifecycle(ctx context.Context, q Querier) error {
 	return nil
 }
 
+// portalOwnedSQL is true for a principal_identities row (aliased i, $2 the portal person prefix) that is a bound
+// portal issuer's own person: its issuer has a binding and its principal is that issuer's. Every portal lifecycle
+// write that must leave a workforce row alone uses it.
+const portalOwnedSQL = `starts_with(i.issuer, $2)
+		       AND i.principal IS NOT NULL AND starts_with(i.principal, i.issuer || ':')
+		       AND EXISTS (SELECT 1 FROM portal_issuers b WHERE b.issuer_key = substr(i.issuer, length($2) + 1))`
+
 // MarkPortalIdentityPurged turns a portal person into a permanent tombstone (purged_at set, display_email
 // blanked, in one statement under the lifecycle marker) and records the purge's last step as pending, in one
 // transaction that holds the row FOR UPDATE. It reports whether this call marked it.
@@ -80,9 +87,7 @@ func (s PG) MarkPortalIdentityPurged(ctx context.Context, id uuid.UUID, mode Por
 	}
 	var owned, purged, deactivated, due bool
 	err = tx.QueryRow(ctx, `
-		SELECT starts_with(i.issuer, $2)
-		       AND i.principal IS NOT NULL AND starts_with(i.principal, i.issuer || ':')
-		       AND EXISTS (SELECT 1 FROM portal_issuers b WHERE b.issuer_key = substr(i.issuer, length($2) + 1)),
+		SELECT `+portalOwnedSQL+`,
 		       i.purged_at IS NOT NULL, i.deactivated_at IS NOT NULL,
 		       i.deactivated_at IS NOT NULL AND i.purge_after IS NOT NULL AND i.purge_after <= now() AND `+ownSuspension+`
 		  FROM principal_identities i WHERE i.id = $1 FOR UPDATE`, id, types.PortalPersonPrefix).Scan(&owned, &purged, &deactivated, &due)
@@ -120,8 +125,9 @@ func (s PG) MarkPortalIdentityPurged(ctx context.Context, id uuid.UUID, mode Por
 }
 
 // ReactivatePortalIdentity clears a portal person's deactivation and purge deadline, and their people row's
-// deactivation, in one marked transaction. A row that is purged, or not a portal person's, is left alone: it
-// reports false. The mirror of the SCIM reactivation, with the origin in the predicate.
+// deactivation, in one marked transaction. A row that is purged, or not a bound portal issuer's own person (the
+// purge's ownership test), is left alone: it reports false. The mirror of the SCIM reactivation, with the origin
+// in the predicate.
 func (s PG) ReactivatePortalIdentity(ctx context.Context, id uuid.UUID) (bool, error) {
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -133,8 +139,8 @@ func (s PG) ReactivatePortalIdentity(ctx context.Context, id uuid.UUID) (bool, e
 	}
 	var principal *string
 	err = tx.QueryRow(ctx, `
-		UPDATE principal_identities SET deactivated_at = NULL, purge_after = NULL
-		 WHERE id = $1 AND purged_at IS NULL AND starts_with(issuer, $2) RETURNING principal`, id, types.PortalPersonPrefix).Scan(&principal)
+		UPDATE principal_identities i SET deactivated_at = NULL, purge_after = NULL
+		 WHERE i.id = $1 AND i.purged_at IS NULL AND `+portalOwnedSQL+` RETURNING i.principal`, id, types.PortalPersonPrefix).Scan(&principal)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

@@ -354,6 +354,44 @@ func TestMCPOperationKeyUnrecordedIsNotSent(t *testing.T) {
 	}
 }
 
+// TestMCPOperationKeyIdentityRefusalLeavesNoSendRecord: an approved keyed call whose server's gateway identity
+// cannot be minted makes no send record and no upstream attempt, and once the identity is back the same key
+// is sent and recorded exactly once.
+func TestMCPOperationKeyIdentityRefusalLeavesNoSendRecord(t *testing.T) {
+	f, cp := newOpFixture(t)
+	t.Cleanup(func() { procRegistry.Evict(f.p.maskKey) })
+	withMCPGatewayRoute(f, "linear", "/mcp")
+	f.up.mintAud = gwidAudience
+	f.up.mu.Lock()
+	f.up.mintStatus = http.StatusServiceUnavailable
+	f.up.mu.Unlock()
+	cp.approve = true
+	f.post(t, mcpToken("codex-cli"), "linear", keyedCall(1, `{"id":"ENG-1"}`, `"step-1"`))
+	if recs, hits := cp.records(), f.up.hitCount(); len(recs) != 0 || hits != 0 || cp.send("step-1").id != uuid.Nil {
+		t.Fatalf("send records %+v, upstream hits %d, send %+v; want none of them", recs, hits, cp.send("step-1"))
+	}
+	f.up.mu.Lock()
+	f.up.mintStatus = 0
+	f.up.mu.Unlock()
+	for _, h := range f.p.gatewayHolders { // the failed mint's pacing is over
+		h.mu.Lock()
+		h.lastErr, h.nextAsk = nil, time.Time{}
+		h.mu.Unlock()
+	}
+	if rec := f.post(t, mcpToken("codex-cli"), "linear", keyedCall(2, `{"id":"ENG-1"}`, `"step-1"`)); rec.Code != http.StatusOK || f.up.hitCount() != 1 {
+		t.Fatalf("answer %d %q, upstream hits %d; want one send", rec.Code, rec.Body.String(), f.up.hitCount())
+	}
+	var unanswered int
+	for _, r := range cp.records() {
+		if !r.answered {
+			unanswered++
+		}
+	}
+	if s := cp.send("step-1"); s.id == uuid.Nil || !s.answered || unanswered != 1 {
+		t.Fatalf("send %+v, %d send records; want one recorded and answered", s, unanswered)
+	}
+}
+
 // TestMCPOperationKeyAlreadySentIsAnsweredWithItsSend: a keyed call whose key was already sent with this
 // call is answered with that send and neither asked about nor sent again, whether its server answered
 // (with any status) or not, and whether this proxy recorded the send or another did first.

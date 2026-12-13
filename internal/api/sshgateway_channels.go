@@ -661,6 +661,16 @@ func sshExecArgv(command string) []string {
 	return []string{"/bin/sh", "-c", sshExecFromHome, "sh", command}
 }
 
+// withSSHSupport adds a helper connection's grant and entry to data, the fields its sign-in and shell rows carry, and
+// returns data. A completion row is written on the daemon's context, so the fields are read from the connection's ctx
+// before that switch. An owner's connection adds nothing.
+func withSSHSupport(ctx context.Context, data map[string]any) map[string]any {
+	if e, ok := sshSupportOf(ctx); ok {
+		maps.Copy(data, supportEntryFields(e.grant))
+	}
+	return data
+}
+
 // bridgeSSHExec runs command through /bin/sh -c inside the sandbox via
 // ExecStream, from the sandbox user's $HOME (sshExecFromHome) — NO protocol
 // reimplementation: word-splitting/quoting is the SANDBOX's own shell's job,
@@ -690,7 +700,7 @@ func (s *Server) bridgeSSHExec(ctx context.Context, runID uuid.UUID, principal s
 	})
 	if err != nil {
 		s.recordStreamAuditDetached(ctx, run.SandboxRef, s.auditEvent(&runID, types.ActorHuman, principal, "ssh.exec",
-			runID.String(), "failure", mustJSON(map[string]any{"argv": command, "error": sshStartError(ctx, runID, auditStepSSHExec, err)})))
+			runID.String(), "failure", mustJSON(withSSHSupport(ctx, map[string]any{"argv": command, "error": sshStartError(ctx, runID, auditStepSSHExec, err)}))))
 		sendChannelError(channel, sshExecStreamErrorMessage(err))
 		return
 	}
@@ -705,7 +715,7 @@ func (s *Server) bridgeSSHExec(ctx context.Context, runID uuid.UUID, principal s
 	// configured. Use BaseCtx (daemon-lifetime) for a write that must outlive the
 	// connection it reports the end of, as attach.go's identical seam does.
 	s.recordStreamAudit(s.cfg.BaseCtx, run.SandboxRef, s.auditEvent(&runID, types.ActorHuman, principal, "ssh.exec",
-		runID.String(), "success", mustJSON(map[string]any{"argv": command, "exit": exit})))
+		runID.String(), "success", mustJSON(withSSHSupport(ctx, map[string]any{"argv": command, "exit": exit}))))
 }
 
 // handleSSHDirectTCPIP implements `-L` local forwarding: ExecStream of `socat
@@ -756,7 +766,7 @@ func (s *Server) handleSSHDirectTCPIP(ctx context.Context, runID uuid.UUID, prin
 	if err != nil {
 		s.recordStreamAuditDetached(ctx, run.SandboxRef, s.auditEvent(&runID, types.ActorHuman, principal, "ssh.forward",
 			fmt.Sprintf("127.0.0.1:%d", m.DestPort), "failure",
-			mustJSON(map[string]any{"port": m.DestPort, "error": sshStartError(ctx, runID, auditStepSSHForward, err)})))
+			mustJSON(withSSHSupport(ctx, map[string]any{"port": m.DestPort, "error": sshStartError(ctx, runID, auditStepSSHForward, err)}))))
 		_ = newCh.Reject(ssh.ConnectionFailed, sshExecStreamErrorMessage(err))
 		return
 	}
@@ -783,7 +793,7 @@ func (s *Server) handleSSHDirectTCPIP(ctx context.Context, runID uuid.UUID, prin
 	// the exact call the live e2e's -L forward step caught losing its
 	// ssh.forward row to a killed session (scripts/run-e2e-ssh.sh, step 5's
 	// comment); TestSSHGateway_ForwardAuditSurvivesKill pins it.
-	extra := map[string]any{"port": m.DestPort, "bytes": bytesOut}
+	extra := withSSHSupport(ctx, map[string]any{"port": m.DestPort, "bytes": bytesOut})
 	outcome := bridgeOutcome(exit, end, "the forward relay", extra)
 	s.recordStreamAudit(s.cfg.BaseCtx, run.SandboxRef, s.auditEvent(&runID, types.ActorHuman, principal, "ssh.forward",
 		fmt.Sprintf("127.0.0.1:%d", m.DestPort), outcome, mustJSON(extra)))

@@ -68,7 +68,9 @@ func (s *Server) authorizeUserDecision(w http.ResponseWriter, r *http.Request, i
 		}
 		return ap, run, false, false
 	}
-	if isADO || isMCP { // ownership is the whole member rule; decide() holds the ADO ceiling and the MCP once
+	// Ownership is the whole member rule for the rest; decide() holds the ADO ceiling and the MCP once. A host rule
+	// hold opens egress, so it meets the egress_host grant below as an egress_domain approval does.
+	if isADO || (isMCP && !isHostCallRow(ap)) {
 		return ap, run, true, true
 	}
 
@@ -245,9 +247,16 @@ func (s *Server) resolveAlwaysTarget(w http.ResponseWriter, r *http.Request, ap 
 				"(git broker, control plane, or this workspace's own contract) — a permanent approved-egress entry for it is never consulted")
 			return uuid.Nil, false
 		}
-	} else if msg := s.denyAlwaysReject(r.Context(), ws, host); msg != "" {
-		writeErrorReason(w, http.StatusBadRequest, reasonDecisionAlwaysHostDenied, msg)
-		return uuid.Nil, false
+	} else {
+		msg, err := s.denyAlwaysReject(r.Context(), ws, host)
+		if err != nil {
+			writeServerError(w, r, "check deny always against model provider hosts", err)
+			return uuid.Nil, false
+		}
+		if msg != "" {
+			writeErrorReason(w, http.StatusBadRequest, reasonDecisionAlwaysHostDenied, msg)
+			return uuid.Nil, false
+		}
 	}
 	return target, true
 }

@@ -304,14 +304,20 @@ func foldGroupCounts(ctx context.Context, tx pgx.Tx, out *ModelUsageSummary, que
 	return rows.Err()
 }
 
+// opaqueTunnelsPerRunSQL counts one run's opaque tunnels over the audit_events rows an opaqueTunnelEventsSQL
+// filter selects. Either row marks a tunnel: the allow the proxy marks model_tunnel, or the bypass row an older
+// runner (or a run with content inspection on) writes. One tunnel can write both, so the larger count, not the sum.
+const (
+	opaqueTunnelsPerRunSQL = `GREATEST(
+		count(*) FILTER (WHERE action='egress.allow' AND data->>'model_tunnel'='true'),
+		count(*) FILTER (WHERE action='llm.scan.bypass'))`
+	opaqueTunnelEventsSQL = `action IN ('egress.allow','llm.scan.bypass')`
+)
+
 func (s PG) RunOpaqueTunnels(ctx context.Context, runID uuid.UUID) (int64, error) {
 	var n int64
-	// Either row marks a tunnel: the allow the proxy marks model_tunnel, or the bypass row an older runner (or a
-	// run with content inspection on) writes. One tunnel can write both, so the larger count, not the sum.
-	if err := s.Pool.QueryRow(ctx, `SELECT GREATEST(
-		count(*) FILTER (WHERE action='egress.allow' AND data->>'model_tunnel'='true'),
-		count(*) FILTER (WHERE action='llm.scan.bypass'))
-		FROM audit_events WHERE run_id=$1 AND action IN ('egress.allow','llm.scan.bypass')`, runID).Scan(&n); err != nil {
+	if err := s.Pool.QueryRow(ctx, `SELECT `+opaqueTunnelsPerRunSQL+`
+		FROM audit_events WHERE run_id=$1 AND `+opaqueTunnelEventsSQL, runID).Scan(&n); err != nil {
 		return 0, fmt.Errorf("store: count opaque tunnels: %w", err)
 	}
 	return n, nil

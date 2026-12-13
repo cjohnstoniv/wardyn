@@ -617,6 +617,9 @@ func (s *Server) handlePutSiteConfig(w http.ResponseWriter, r *http.Request) {
 	// lowercase-host/no-trailing-slash form.
 	cfg.WorkspaceProviders = normalizeWorkspaceProviders(cfg.WorkspaceProviders)
 	cfg.AgentProviders = normalizeAgentProviders(cfg.AgentProviders)
+	if refuseReceivedHeaderNames(w, cfg.ModelProviders, "invalid site config: ") {
+		return
+	}
 	cfg.ModelProviders = normalizeModelProviders(cfg.ModelProviders)
 	cfg.Branding = normalizeSiteBranding(cfg.Branding)
 	// ScmHosts / EgressRedirects[].{From,To} / UpstreamProxyURL on the

@@ -4,6 +4,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -52,6 +53,10 @@ type kubeAPIServer struct {
 	mu     sync.Mutex
 	seen   []string // "METHOD path authorization body"
 	status int
+	// ttl is how far ahead the granted expiry lies (ten minutes when zero); refusal is the Status body of a
+	// refusal (a plain Forbidden when empty).
+	ttl     time.Duration
+	refusal string
 }
 
 func newKubeAPIServer(t *testing.T) *kubeAPIServer {
@@ -61,15 +66,15 @@ func newKubeAPIServer(t *testing.T) *kubeAPIServer {
 		body, _ := io.ReadAll(r.Body)
 		k.mu.Lock()
 		k.seen = append(k.seen, r.Method+" "+r.URL.Path+" "+r.Header.Get("Authorization")+" "+string(body))
-		status := k.status
+		status, ttl, refusal := k.status, cmp.Or(k.ttl, 10*time.Minute), k.refusal
 		k.mu.Unlock()
 		w.WriteHeader(status)
 		if status != http.StatusCreated {
-			_, _ = io.WriteString(w, `{"kind":"Status","message":"serviceaccounts \"runs\" is forbidden"}`)
+			_, _ = io.WriteString(w, cmp.Or(refusal, `{"kind":"Status","reason":"Forbidden","message":"serviceaccounts \"runs\" is forbidden"}`))
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"status": map[string]any{
-			"token": kubeMinted, "expirationTimestamp": time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339),
+			"token": kubeMinted, "expirationTimestamp": time.Now().Add(ttl).UTC().Format(time.RFC3339),
 		}})
 	}))
 	t.Cleanup(k.srv.Close)
@@ -353,6 +358,34 @@ func TestKubectlCLI_DispatchStagesConfigNotToken(t *testing.T) {
 	}
 }
 
+// The LLM and injection phase gives a run the CA the kubectl row's own step requires, with the row as the only
+// consumer; the same run without the row provisions none.
+func TestKubectlCLI_PhaseProvisionsTheRunCAForTheRowAlone(t *testing.T) {
+	f := newKubeFixture(t)
+	f.register(t, kubeRegistered)
+	attached := runComponents{attached: []attachedComponent{{snapshot: f.st.attached[0]}}}.kubectlCLI()
+	for name, tc := range map[string]struct {
+		cli    *kubectlCLIDispatch
+		wantCA bool
+	}{"with the row": {attached, true}, "without it": {nil, false}} {
+		t.Run(name, func(t *testing.T) {
+			env := map[string]string{}
+			plan, ok := f.srv.resolveLLMInjections(context.Background(), f.st.run,
+				dispatchParams{Components: componentDispatch{KubectlCLI: tc.cli}}, &types.RunPolicySpec{}, env, nil, "",
+				artifactRedirectPlan{}, false, types.SiteConfig{}, true, false, bedrockCredUngraded())
+			if !ok {
+				t.Fatalf("the phase refused the run: hint %q", f.st.hint)
+			}
+			if got := plan.mitmCACertPEM != "" && plan.mitmCAKeyPEM != ""; got != tc.wantCA {
+				t.Errorf("run CA provisioned = %v, want %v", got, tc.wantCA)
+			}
+			if got := plan.kubectlCLI.gate != nil && env[kubectlCLIConfigEnvVar] != "" && len(plan.injections) == 1; got != tc.wantCA {
+				t.Errorf("kubeconfig, door and injection authored = %v, want %v", got, tc.wantCA)
+			}
+		})
+	}
+}
+
 // A restart row dispatches a door that admits the restart and nothing a write
 // row does: Restart set, Write not. A row moved from restart to write is a
 // drift of its access.
@@ -443,6 +476,10 @@ func TestKubectlCLI_ResolveRefusals(t *testing.T) {
 	}
 	for _, c := range []tc{
 		{"another subject", func(*testing.T, *kubeFixture, *egress.InjectionRule) string { return "someone-else" }, http.StatusForbidden, reasonOwnerNotCaller},
+		{"a grant list that could not be read", func(_ *testing.T, f *kubeFixture, _ *egress.InjectionRule) string {
+			f.srv.cfg.Store = grantListFailsStore{f.srv.cfg.Store}
+			return kubeOwner
+		}, http.StatusServiceUnavailable, reasonSinkStoreUnavailable},
 		{"another host", func(_ *testing.T, _ *kubeFixture, r *egress.InjectionRule) string {
 			r.Host = "evil.example"
 			return kubeOwner
@@ -504,13 +541,78 @@ func TestKubectlCLI_ResolveStandsAside(t *testing.T) {
 func TestKubectlCLI_MintTrustsOnlyTheRowCA(t *testing.T) {
 	api := newKubeAPIServer(t)
 	k := kubectlRowDef(api.srv.URL, "", "team-a").CLI.Kubectl
-	if _, _, err := mintKubectlToken(context.Background(), *k, kubeRegistered, time.Now()); err == nil {
+	if _, _, err := mintKubectlToken(context.Background(), *k, kubeRegistered, time.Now); err == nil {
 		t.Fatal("minted against a server the row's trust does not cover")
 	}
 	api.mu.Lock()
 	defer api.mu.Unlock()
 	if len(api.seen) != 0 {
 		t.Errorf("the untrusted server saw %q", api.seen)
+	}
+}
+
+// The minted token's expiry is checked on receipt: a shorter lifetime than asked is taken, a longer one, and one
+// that has run out by the time the answer is read, are refused with no token in the error.
+func TestKubectlCLI_MintChecksTheGrantedExpiry(t *testing.T) {
+	base := time.Now()
+	later := func() func() time.Time { // the second read of the clock is eleven minutes on
+		n := 0
+		return func() time.Time {
+			n++
+			return base.Add(time.Duration(n-1) * 11 * time.Minute)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		ttl  time.Duration
+		now  func() func() time.Time
+		ok   bool
+	}{
+		{"shorter and still valid", 5 * time.Minute, func() func() time.Time { return func() time.Time { return base } }, true},
+		{"longer than asked", time.Hour, func() func() time.Time { return func() time.Time { return base } }, false},
+		{"expired during the round trip", 10 * time.Minute, later, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			api := newKubeAPIServer(t)
+			api.ttl = c.ttl
+			k := kubectlRowDef(api.srv.URL, api.caPEM(), "team-a").CLI.Kubectl
+			tok, _, err := mintKubectlToken(context.Background(), *k, kubeRegistered, c.now())
+			if (err == nil) != c.ok {
+				t.Fatalf("err = %v, want success %v", err, c.ok)
+			}
+			if err != nil && (tok != "" || strings.Contains(err.Error(), kubeMinted)) {
+				t.Errorf("a refusal carries the token: %q %v", tok, err)
+			}
+		})
+	}
+}
+
+// A refusal's Status message is the cluster's text and never reaches the error, the audit row or the answer; the
+// status and an API-defined reason do.
+func TestKubectlCLI_RefusalMessageNeverSurfaces(t *testing.T) {
+	const marker = "leaked-marker-9f3a"
+	f := newKubeFixture(t)
+	f.api.status = http.StatusForbidden
+	f.api.refusal = `{"kind":"Status","reason":"Forbidden","message":"` + marker + `"}`
+	k := kubectlRowDef(f.api.srv.URL, f.api.caPEM(), "team-a").CLI.Kubectl
+	_, _, err := mintKubectlToken(context.Background(), *k, kubeRegistered, time.Now)
+	if err == nil || strings.Contains(err.Error(), marker) || !strings.Contains(err.Error(), "403 Forbidden") {
+		t.Fatalf("err = %v, want the status and reason without the message", err)
+	}
+	f.register(t, kubeRegistered)
+	inj, _, _, _, _ := f.dispatch("run-ca-cert")
+	w := f.resolve(inj[0].Rule, inj[0].GrantID, kubeOwner)
+	if w.Code != http.StatusBadGateway || strings.Contains(w.Body.String(), marker) {
+		t.Fatalf("resolve = %d %s", w.Code, w.Body)
+	}
+	rows := f.audit.find("secret.read")
+	if len(rows) != 1 {
+		t.Fatalf("audit rows = %d, want the one refusal", len(rows))
+	}
+	for _, ev := range rows {
+		if strings.Contains(string(ev.Data), marker) {
+			t.Errorf("audit row carries the message: %s", ev.Data)
+		}
 	}
 }
 

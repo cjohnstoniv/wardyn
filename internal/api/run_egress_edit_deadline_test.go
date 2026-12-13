@@ -9,7 +9,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"go/types"
+	gotypes "go/types"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +23,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/db"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // An edit's ctx ends with its calls, and carries the edit's deadline and, as its end hold's deadline, its hard end:
@@ -177,9 +178,9 @@ func TestEditDetached_AStopInTheWaitKeepsTheHardEnd(t *testing.T) {
 	}
 }
 
-// stalledReadStore is the edit fixture's store with one read that answers only once its ctx is done ("agent", the
-// agent-start mark read before the revive's lock, or "ends", the run's end read for the answer's fate), which then
-// reports that ctx's error on ended.
+// stalledReadStore is the edit fixture's store with one read that answers only once its ctx is done ("access", the
+// handler's first read of the run, "agent", the agent-start mark read before the revive's lock, or "ends", the run's
+// end read for the answer's fate), which then reports that ctx's error on ended.
 type stalledReadStore struct {
 	*readbackStore
 	read  string
@@ -196,6 +197,16 @@ func (s *stalledReadStore) stalled(ctx context.Context, read string) error {
 	default:
 	}
 	return ctx.Err()
+}
+
+// GetRun stalls the "access" read: a read of the run under the edit's ctx, which only the edit's own reads carry.
+func (s *stalledReadStore) GetRun(ctx context.Context, id uuid.UUID) (types.AgentRun, error) {
+	if _, underEdit := editDeadline(ctx); underEdit {
+		if err := s.stalled(ctx, "access"); err != nil {
+			return types.AgentRun{}, err
+		}
+	}
+	return s.readbackStore.GetRun(ctx, id)
 }
 
 func (s *stalledReadStore) RunAgentStopped(ctx context.Context, _ uuid.UUID) (bool, error) {
@@ -246,6 +257,31 @@ func TestEgressEdit_AStalledReadBeforeTheClaimEndsWithTheEditsCalls(t *testing.T
 		}
 	default:
 		t.Error("the agent-start read never ran")
+	}
+	if n := len(f.rr.replaced); n != 0 {
+		t.Errorf("%d proxies replaced, want none", n)
+	}
+}
+
+// The handler's first read of the run, before any admission check, is on the edit's clock: one that never answers ends
+// with the edit's calls, the handler answers, and no edit is made.
+func TestEgressEdit_AStalledAccessReadEndsWithTheEditsCalls(t *testing.T) {
+	f := newEgressEditFixture(t)
+	calls := egressEditCallBudget
+	egressEditCallBudget = time.Second
+	t.Cleanup(func() { egressEditCallBudget = calls })
+	ended := stallRead(f, "access")
+	w := editWithin(t, f, `{"deny_hosts":["evil.example"]}`, 8*time.Second)
+	if w.Code < http.StatusInternalServerError {
+		t.Errorf("edit: %d %s, want a server error from the stalled read", w.Code, w.Body.String())
+	}
+	select {
+	case err := <-ended:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("the stalled read ended with %v, want the edit's calls' deadline", err)
+		}
+	default:
+		t.Error("the access read never ran under the edit's clock")
 	}
 	if n := len(f.rr.replaced); n != 0 {
 		t.Errorf("%d proxies replaced, want none", n)
@@ -317,11 +353,11 @@ func detachedWindows(t *testing.T, files []string) (map[string][]string, map[str
 				if !ok {
 					return true
 				}
-				switch callee := types.ExprString(call.Fun); {
+				switch callee := gotypes.ExprString(call.Fun); {
 				case (callee == "context.WithTimeout" || callee == "context.WithDeadline") && len(call.Args) == 2:
-					if in, ok := call.Args[0].(*ast.CallExpr); ok && detaches[types.ExprString(in.Fun)] {
+					if in, ok := call.Args[0].(*ast.CallExpr); ok && detaches[gotypes.ExprString(in.Fun)] {
 						bounded[in] = true
-						windows[key] = append(windows[key], types.ExprString(call.Args[1]))
+						windows[key] = append(windows[key], gotypes.ExprString(call.Args[1]))
 					}
 				case detaches[callee] && !bounded[call]:
 					windows[key] = append(windows[key], callee)
@@ -364,7 +400,7 @@ func TestEgressEditBudget_CoversEveryWindowAfterTheClaim(t *testing.T) {
 		"run_revive_after_claim.go:reviveStartAgent":      {"killCascadeTimeout"},
 		"run_proxy_readback.go:watchProxyStart":           {"killCascadeTimeout"},
 		"run_proxy_readback.go:handleInternalProxyLoaded": {"context.WithoutCancel"},
-		"run_proxy_readback.go:abortUnconfirmedSandbox":   {"killCascadeTimeout"},
+		"run_proxy_readback.go:abortSandbox":              {"killCascadeTimeout"},
 	}
 	keys := slices.Sorted(maps.Keys(got))
 	for k := range want {
@@ -387,7 +423,7 @@ func TestEgressEditBudget_CoversEveryWindowAfterTheClaim(t *testing.T) {
 	if fn := funcs["run_revive.go:reviveRunProxy"]; fn != nil {
 		ast.Inspect(fn, func(n ast.Node) bool {
 			if call, ok := n.(*ast.CallExpr); ok {
-				switch types.ExprString(call.Fun) {
+				switch gotypes.ExprString(call.Fun) {
 				case "s.claimReviveOwing":
 					claim = firstPos(claim, call.Pos())
 				case "context.WithoutCancel":
@@ -477,7 +513,7 @@ func sourceSeconds(t *testing.T, file, name string) time.Duration {
 				continue
 			}
 			be, ok := vs.Values[i].(*ast.BinaryExpr)
-			if !ok || be.Op != token.MUL || types.ExprString(be.Y) != "time.Second" {
+			if !ok || be.Op != token.MUL || gotypes.ExprString(be.Y) != "time.Second" {
 				continue
 			}
 			if lit, ok := be.X.(*ast.BasicLit); ok && lit.Kind == token.INT {

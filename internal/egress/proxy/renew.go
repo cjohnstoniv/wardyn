@@ -11,6 +11,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/identity"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -26,9 +27,13 @@ import (
 type tokenSource struct {
 	mu  sync.RWMutex
 	tok string
-	// atMs is when tok was installed, the start-up token's or a renewal's, in unix ms. It is read on the
-	// wall clock, as brokeredToken's expiry and inject.go's lastGood are, so a computer's sleep counts.
-	atMs int64
+	// atMs is when tok was installed, the start-up token's or a renewal's, in unix ms, on the wall clock.
+	// atBoot is the same instant on the boot clock (self_lapse.go's bootClock), which counts suspended time
+	// and cannot be set, so quiet never reports less than the time that really passed.
+	atMs   int64
+	atBoot time.Duration
+	// boot is that clock; nil is the system's.
+	boot bootClock
 	// nudge carries a request to renew sooner than the timed loop would; wake fills it, the plain loop drains it.
 	nudge chan struct{}
 	// recoveryKey is this proxy's recovery key (identity.RecoveryKeyHeader), drawn once and kept in memory only: a
@@ -37,7 +42,8 @@ type tokenSource struct {
 }
 
 func newTokenSource(tok string) *tokenSource {
-	return &tokenSource{tok: tok, atMs: time.Now().UnixMilli(), nudge: make(chan struct{}, 1), recoveryKey: identity.NewRecoveryKey()}
+	return &tokenSource{tok: tok, atMs: time.Now().UnixMilli(), atBoot: sysBootClock{}.Now(), nudge: make(chan struct{}, 1),
+		recoveryKey: identity.NewRecoveryKey()}
 }
 
 // wake asks the renew loop to try soon without blocking; a nil source or channel does nothing.
@@ -59,15 +65,36 @@ func (t *tokenSource) nudged() <-chan struct{} {
 	return t.nudge
 }
 
+// bootNow reads the source's boot clock.
+func (t *tokenSource) bootNow() time.Duration {
+	if t.boot != nil {
+		return t.boot.Now()
+	}
+	return sysBootClock{}.Now()
+}
+
 // quiet is how long ago the current token was installed: how long this proxy has gone without renewing
-// its run token. 0 for a nil source.
+// its run token. It is the longer of the wall-clock age and the boot-clock age, so a wall clock set back
+// never shortens it, and it is as long as can be when the boot clock cannot be read. 0 for a nil source.
 func (t *tokenSource) quiet(now time.Time) time.Duration {
 	if t == nil {
 		return 0
 	}
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return time.Duration(now.UnixMilli()-t.atMs) * time.Millisecond
+	boot := t.bootNow()
+	if boot == math.MaxInt64 || t.atBoot == math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return max(time.Duration(now.UnixMilli()-t.atMs)*time.Millisecond, boot-t.atBoot)
+}
+
+// cause is err as renewCause leaves the proxy, with this source's token and recovery key redacted.
+func (t *tokenSource) cause(err error) string {
+	if t == nil {
+		return renewCause(err)
+	}
+	return renewCause(err, t.Get(), t.recoveryKey)
 }
 
 // Get returns the current token; a nil source yields "" (safe when no token is configured).
@@ -86,7 +113,7 @@ func (t *tokenSource) Set(tok string) {
 		return
 	}
 	t.mu.Lock()
-	t.tok, t.atMs = tok, time.Now().UnixMilli()
+	t.tok, t.atMs, t.atBoot = tok, time.Now().UnixMilli(), t.bootNow()
 	t.mu.Unlock()
 }
 
@@ -126,6 +153,25 @@ type renewStatusError struct {
 
 func (e *renewStatusError) Error() string {
 	return fmt.Sprintf("renew status %d: %s", e.Status, e.Body)
+}
+
+// renewErrClass is err as the proxy's log carries it: a status's number and never its body, a transport
+// error's operation and the organisation's origin and never its URL's path, query or user info.
+func renewErrClass(err error) string {
+	var se *renewStatusError
+	if errors.As(err, &se) {
+		return fmt.Sprintf("renew status %d", se.Status)
+	}
+	return renewCause(err)
+}
+
+// logClass is renewErrClass with this source's token and recovery key redacted from a non-status error.
+func (t *tokenSource) logClass(err error) string {
+	var se *renewStatusError
+	if errors.As(err, &se) {
+		return renewErrClass(err)
+	}
+	return t.cause(err)
 }
 
 // permanent reports whether the control plane has ANSWERED, post-auth, that this run may never renew
@@ -230,6 +276,7 @@ func runTokenRenewerGated(ctx context.Context, ts *tokenSource, base string, cli
 	recovering := false
 	renewNext := false // a 409 from the recover door: the token is live, so renew it
 	for {
+		opened := false // this try's success reopened or opened g, so the pause read before it is stale
 		// A wake that came before this try is answered by it.
 		select {
 		case <-ts.nudged():
@@ -262,6 +309,7 @@ func runTokenRenewerGated(ctx context.Context, ts *tokenSource, base string, cli
 			if err == nil {
 				lastGood, heldExp = tune.now(), exp
 				next = renewSuccessGap(exp, tune)
+				opened = true
 			}
 		} else if tok, exp, err := renewToken(rctx, base, ts.Get(), client); err != nil {
 			cancel()
@@ -271,14 +319,17 @@ func runTokenRenewerGated(ctx context.Context, ts *tokenSource, base string, cli
 			}
 		} else {
 			cancel()
-			ts.Set(tok)
+			// A gate takes the token in its own critical section, so a result it refuses installs nothing.
+			if g == nil {
+				ts.Set(tok)
+			} else if !g.renewed(sent, func() { ts.Set(tok) }) {
+				return
+			}
+			opened = true
 			// A wake that arrived while this renewal was in flight is already answered.
 			select {
 			case <-ts.nudged():
 			default:
-			}
-			if g != nil && !g.renewed(sent, func() {}) {
-				return
 			}
 			lastGood, heldExp = tune.now(), exp
 			backoff = tune.firstRetry
@@ -290,6 +341,13 @@ func runTokenRenewerGated(ctx context.Context, ts *tokenSource, base string, cli
 		nudge := ts.nudged()
 		if recovering {
 			nudge = nil
+		}
+		if opened {
+			// The pause channel read before the try is not the opened gate's. A pause that came in between
+			// is answered by the next try, not after the timed wait.
+			if paused, pause = g.pauseState(); paused {
+				continue
+			}
 		}
 		timer := time.NewTimer(next)
 		select {
@@ -329,21 +387,21 @@ func renewFailed(ctx context.Context, ts *tokenSource, g *lapseGate, tune renewe
 	var se *renewStatusError
 	if errors.As(err, &se) && se.permanent() {
 		slog.ErrorContext(ctx, "wardyn-proxy: run token renew refused permanently, giving up",
-			slog.Int("status", se.Status), slog.Any("err", err))
-		g.refuseIfClosed(renewCause(err, ts.Get()))
+			slog.Int("status", se.Status), slog.String("err", ts.logClass(err)))
+		g.refuseIfClosed(ts.cause(err))
 		return 0, false, true
 	}
 	held := tune.now().Sub(lastGood)
 	switch {
 	case held >= tune.giveUpAfter && g == nil:
 		slog.ErrorContext(ctx, "wardyn-proxy: run token renew has failed for longer than a token's lifetime, giving up",
-			slog.Duration("failing_for", held), slog.Any("err", err))
+			slog.Duration("failing_for", held), slog.String("err", ts.logClass(err)))
 		return 0, false, true
 	case g != nil && (held >= tune.giveUpAfter || isRecoverStatus(err, http.StatusUnauthorized) && !heldExp.IsZero() && tune.now().After(heldExp)):
 		next = tune.recoverGap()
-		g.failed(renewCause(err, ts.Get()), addSat(g.clock.Now(), next))
+		g.failed(ts.cause(err), addSat(g.clock.Now(), next))
 		slog.WarnContext(ctx, "wardyn-proxy: the held run token can no longer renew, asking to recover it",
-			slog.Duration("failing_for", held), slog.Duration("retry_in", next), slog.Any("err", err))
+			slog.Duration("failing_for", held), slog.Duration("retry_in", next), slog.String("err", ts.logClass(err)))
 		return next, true, false
 	}
 	closed := g.isClosed()
@@ -353,11 +411,11 @@ func renewFailed(ctx context.Context, ts *tokenSource, g *lapseGate, tune renewe
 		next = tune.closedRetry
 	}
 	if g != nil {
-		g.failed(renewCause(err, ts.Get()), addSat(g.clock.Now(), next))
+		g.failed(ts.cause(err), addSat(g.clock.Now(), next))
 	}
-	// SECURITY: do not log the token; the error carries status + body only.
+	// SECURITY: the log line carries the error's class, never a response body or the token.
 	slog.ErrorContext(ctx, "wardyn-proxy: run token renew failed, backing off (a refused Git request can bring the next try sooner)",
-		slog.Duration("retry_in", next), slog.Any("err", err))
+		slog.Duration("retry_in", next), slog.String("err", ts.logClass(err)))
 	if !closed {
 		*backoff = min(*backoff*2, tune.maxInterval)
 	}
@@ -395,6 +453,13 @@ func renewToken(ctx context.Context, base, token string, client *http.Client) (s
 	return tokenDoor(ctx, base, "/api/v1/internal/token/renew", token, "", client)
 }
 
+const (
+	// maxTokenReply bounds a renew or recover reply: a token and its expiry are far shorter.
+	maxTokenReply = 16 << 10
+	// tokenDrainLimit bounds how much of a reply's remainder is read so the connection can be reused.
+	tokenDrainLimit = 4 << 10
+)
+
 // tokenDoor POSTs path (the renew or the recover door) with token, and recoveryKey in identity.RecoveryKeyHeader
 // when it is set, and returns the fresh token plus its expiry; any non-200 is a *renewStatusError. It never follows a
 // redirect: net/http copies custom headers to the redirect's target, so the recovery key could reach another origin,
@@ -414,7 +479,7 @@ func tokenDoor(ctx context.Context, base, path, token, recoveryKey string, clien
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("renew request: %w", err)
 	}
-	defer func() { _, _ = io.Copy(io.Discard, resp.Body); _ = resp.Body.Close() }()
+	defer func() { _, _ = io.CopyN(io.Discard, resp.Body, tokenDrainLimit); _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<12))
 		return "", time.Time{}, &renewStatusError{Status: resp.StatusCode, Body: strings.TrimSpace(string(b))}
@@ -423,7 +488,14 @@ func tokenDoor(ctx context.Context, base, path, token, recoveryKey string, clien
 		Token     string `json:"token"`
 		ExpiresAt string `json:"expires_at"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenReply+1))
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("read renew: %w", err)
+	}
+	if len(b) > maxTokenReply {
+		return "", time.Time{}, fmt.Errorf("renew reply is longer than %d bytes", maxTokenReply)
+	}
+	if err := json.Unmarshal(b, &out); err != nil {
 		return "", time.Time{}, fmt.Errorf("decode renew: %w", err)
 	}
 	if out.Token == "" {
@@ -432,6 +504,9 @@ func tokenDoor(ctx context.Context, base, path, token, recoveryKey string, clien
 	exp, err := time.Parse(time.RFC3339, out.ExpiresAt)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("parse renew expires_at: %w", err)
+	}
+	if !exp.After(time.Now()) {
+		return "", time.Time{}, errors.New("renew returned a token that has already expired")
 	}
 	return out.Token, exp, nil
 }

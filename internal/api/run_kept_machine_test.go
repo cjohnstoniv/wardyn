@@ -45,7 +45,11 @@ type keptStore struct {
 	unconfirmed map[uuid.UUID]bool
 	// claimErr, when set, is what BeginKeptMachineUse answers: a race dispatch could not see.
 	claimErr error
+	// dbClock, when set, is the database's clock (store.DatabaseClock): the one a claim judges a machine's expiry on.
+	dbClock time.Time
 }
+
+func (s *keptStore) DatabaseNow(context.Context) (time.Time, error) { return s.dbClock, nil }
 
 type keptRunRecord struct {
 	id   *uuid.UUID
@@ -200,6 +204,8 @@ func (s *keptStore) beginLocked(id uuid.UUID, owner string, runID uuid.UUID) (ty
 		return types.KeptMachine{}, store.ErrNotFound
 	case m.State == types.KeptMachineDeleting:
 		return types.KeptMachine{}, store.ErrKeptMachineDeleting
+	case !s.dbClock.IsZero() && !s.dbClock.Before(m.ExpiresAt):
+		return types.KeptMachine{}, store.ErrKeptMachineExpired
 	case m.State != types.KeptMachineKept && (m.RunID == nil || *m.RunID != runID):
 		return types.KeptMachine{}, store.ErrKeptMachineInUse
 	}

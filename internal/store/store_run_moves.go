@@ -139,8 +139,10 @@ type RunMoveStore interface {
 	SetRunMoveCleanup(ctx context.Context, id uuid.UUID, c types.MoveCleanup) error
 	SetRunMoveSourceRevoke(ctx context.Context, id uuid.UUID, r types.MoveSourceRevoke) error
 	// ListRunMovesDue is every row with sweep work: a held row (stale or not), a pending cleanup or a pending
-	// source revoke. At most limit rows, oldest first.
-	ListRunMovesDue(ctx context.Context, limit int) ([]RunMoveDue, error)
+	// source revoke. At most limit rows, oldest first, after the row after names (nil: from the oldest). The
+	// cursor is the last row's when the page is full, and nil when it is short: the sweep starts again from the
+	// oldest, so rows that stay pending on every pass cannot hold its first page.
+	ListRunMovesDue(ctx context.Context, after *SweepCursor, limit int) ([]RunMoveDue, *SweepCursor, error)
 	// ListRunMovesFromRunner is every committed move off runnerID whose cleanup is still pending.
 	ListRunMovesFromRunner(ctx context.Context, runnerID uuid.UUID) ([]types.RunMove, error)
 }
@@ -261,14 +263,22 @@ func (s PG) queryRunMoves(ctx context.Context, sql string, args ...any) ([]types
 }
 
 // ListRunMovesDue — see RunMoveStore.
-func (s PG) ListRunMovesDue(ctx context.Context, limit int) ([]RunMoveDue, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT `+runMoveCols+`, COALESCE(heartbeat_at, created_at) < now() - $1::interval
+func (s PG) ListRunMovesDue(ctx context.Context, after *SweepCursor, limit int) ([]RunMoveDue, *SweepCursor, error) {
+	const head = `SELECT ` + runMoveCols + `, COALESCE(heartbeat_at, created_at) < now() - $1::interval
 		FROM run_moves
-		WHERE state IN ('admitted','exporting','importing') OR (state = 'committed' AND released_at IS NULL)
-			OR cleanup = 'pending' OR source_revoke = 'pending'
-		ORDER BY created_at, id LIMIT $2`, RunMoveOrphanAfter.String(), limit)
+		WHERE (state IN ('admitted','exporting','importing') OR (state = 'committed' AND released_at IS NULL)
+			OR cleanup = 'pending' OR source_revoke = 'pending')`
+	const tail = ` ORDER BY created_at, id LIMIT `
+	var rows pgx.Rows
+	var err error
+	if after != nil {
+		rows, err = s.Pool.Query(ctx, head+` AND (created_at, id) > ($2, $3)`+tail+`$4`,
+			RunMoveOrphanAfter.String(), after.At, after.ID, limit)
+	} else {
+		rows, err = s.Pool.Query(ctx, head+tail+`$2`, RunMoveOrphanAfter.String(), limit)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("store: list run moves due: %w", err)
+		return nil, nil, fmt.Errorf("store: list run moves due: %w", err)
 	}
 	defer rows.Close()
 	var out []RunMoveDue
@@ -281,11 +291,18 @@ func (s PG) ListRunMovesDue(ctx context.Context, limit int) ([]RunMoveDue, error
 			&mv.Cleanup, &mv.SourceRevoke, &mv.RecordingLevel, &mv.MovedBy, &mv.ManifestSHA256, &mv.Bytes,
 			&mv.Skipped, &mv.Narrowed, &mv.Failure, &mv.HeartbeatAt, &mv.ReleasedAt, &mv.CreatedAt, &mv.UpdatedAt, &mv.CommittedAt,
 			&d.Stale); err != nil {
-			return nil, fmt.Errorf("store: list run moves due: %w", err)
+			return nil, nil, fmt.Errorf("store: list run moves due: %w", err)
 		}
 		out = append(out, d)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("store: list run moves due: %w", err)
+	}
+	if limit <= 0 || len(out) < limit {
+		return out, nil, nil
+	}
+	last := out[len(out)-1].Move
+	return out, &SweepCursor{At: last.CreatedAt, ID: last.ID}, nil
 }
 
 // ListRunPlacements — see RunMoveStore.

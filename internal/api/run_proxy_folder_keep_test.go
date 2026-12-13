@@ -241,6 +241,36 @@ func TestReadbackContainment_AnUnwrittenEndStaysUnresolvedUntilARetryEndsTheRun(
 	}
 }
 
+// A full sandbox stop whose run end was not written is not a contained start: the proxy's stop failed, so the sandbox
+// was stopped, the end write failed, and the containment stays unresolved for a retry to record the end.
+func TestReadbackContainment_AFullStopWithAnUnwrittenEndStaysUnresolved(t *testing.T) {
+	s, cs, _, run, sb := hangingFolderBack(t)
+	sb.proxyErr = errors.New("daemon down")
+	fs := &failEndOnceStore{computerFolderStore: cs}
+	fs.fail.Store(true)
+	s.cfg.Store = fs
+	run.State, run.SandboxRef = types.RunRunning, "sbx"
+	if err := s.stopUnconfirmedProxy(context.Background(), run); !errors.Is(err, errRunEndUnwritten) {
+		t.Fatalf("stopUnconfirmedProxy = %v, want errRunEndUnwritten", err)
+	}
+	if got := cs.State(); got != types.RunRunning {
+		t.Fatalf("state = %s, want the run still RUNNING", got)
+	}
+}
+
+// A run still dispatching whose failure write did not land (here it lost to the run's move to RUNNING) is still live
+// after its sandbox stop, so its containment is unresolved for the retry, which then takes the running run's path.
+func TestReadbackContainment_AStartingRunThatStaysLiveStaysUnresolved(t *testing.T) {
+	s, cs, _, run, _ := hangingFolderBack(t)
+	run.State, run.SandboxRef = types.RunStarting, "sbx" // the store's run is RUNNING: the write from STARTING loses
+	if err := s.stopUnconfirmedProxy(context.Background(), run); !errors.Is(err, errRunEndUnwritten) {
+		t.Fatalf("stopUnconfirmedProxy = %v, want errRunEndUnwritten", err)
+	}
+	if got := cs.State(); got != types.RunRunning {
+		t.Errorf("state = %s, want the run still RUNNING", got)
+	}
+}
+
 // A substrate that cannot stop a proxy alone keeps no sandbox for a copy back, so an ended run's
 // failed start has its sandbox stopped even when its folder record reads as kept.
 func TestReadbackContainment_ASubstrateThatCannotStopAProxyAloneStopsTheSandbox(t *testing.T) {
@@ -359,7 +389,7 @@ func TestReadback_SweepKeepsAKeptFolderSandbox(t *testing.T) {
 	if p := f.active(t); p.ContainedAt == nil || p.ContainmentError != "" {
 		t.Errorf("start contained %v, error %q; want contained by its proxy stop", p.ContainedAt, p.ContainmentError)
 	}
-	if overdue, err := f.rb.OverdueProxyStarts(context.Background()); err != nil || len(overdue) != 0 {
+	if overdue, err := f.rb.OverdueProxyStarts(context.Background(), store.ProxyStartKey{}, 100); err != nil || len(overdue) != 0 {
 		t.Errorf("overdue starts = %+v (%v), want none", overdue, err)
 	}
 }

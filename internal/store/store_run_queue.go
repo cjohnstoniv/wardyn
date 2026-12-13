@@ -224,6 +224,23 @@ func lockQueuePool(ctx context.Context, tx pgx.Tx, poolID uuid.UUID) error {
 	return nil
 }
 
+// QueuedRunAfterInsert reads run id, queued into pool poolID, once no queue insert into that pool is open. CreateQueuedRun
+// holds the pool row FOR NO KEY UPDATE from its lock to its commit, so taking the same lock waits for a commit still in
+// flight, and the read after it sees the row that commit wrote. ErrNotFound is a run that is not stored. A pool that is
+// gone has no insert open (its row lock would have kept it): the lock finds no row, which leaves the transaction usable,
+// and the run is read on it as it stands.
+func (s PG) QueuedRunAfterInsert(ctx context.Context, poolID, id uuid.UUID) (types.AgentRun, error) {
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return types.AgentRun{}, err
+	}
+	defer db.Rollback(ctx, tx)
+	if err := lockQueuePool(ctx, tx, poolID); err != nil && !errors.Is(err, ErrRunnerPoolStale) {
+		return types.AgentRun{}, err
+	}
+	return scanRun(tx.QueryRow(ctx, `SELECT `+runCols+` FROM agent_runs WHERE id = $1`, id))
+}
+
 // lockBookingSchedule takes FOR NO KEY UPDATE on a booking's schedule and reports whether it is gone; no booking is not
 // gone. A schedule no longer active at b's slot under b's authority is ErrScheduleBookingStale.
 func lockBookingSchedule(ctx context.Context, tx pgx.Tx, b *ScheduleBooking) (gone bool, err error) {

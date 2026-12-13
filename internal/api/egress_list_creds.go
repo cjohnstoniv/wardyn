@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -419,7 +420,7 @@ func (s *Server) handleActivateListCredential(w http.ResponseWriter, r *http.Req
 	switch {
 	case errors.Is(err, errListCredUnchanged):
 	case errors.As(err, &fenced):
-		answerListError(w, r, "activate list source credential", mismatch("the source's destination changed; nothing was activated ("+fenced.class+")"))
+		answerListError(w, r, "activate list source credential", mismatch("the source's destination or the version changed; nothing was activated ("+fenced.class+")"))
 		return
 	case err != nil:
 		answerListError(w, r, "activate list source credential", err)
@@ -543,6 +544,11 @@ func (s *Server) reconcileListSourceCredentials(ctx context.Context) error {
 	return s.listCredPass(ctx, true)
 }
 
+// agedStagedListCred is a staged version older than the sweep keeps it.
+func agedStagedListCred(c types.EgressListCredential, dbNow time.Time) bool {
+	return c.State == types.ListCredentialStaged && dbNow.Sub(c.CreatedAt) > listCredStagedMaxAge
+}
+
 // listCredPass is reconcileListSourceCredentials with sweep, and with sweep false only the mask half: it changes
 // nothing, so every replica runs it, and records only the secret.read of a version it reads (remaskListCred).
 func (s *Server) listCredPass(ctx context.Context, sweep bool) error {
@@ -556,16 +562,21 @@ func (s *Server) listCredPass(ctx context.Context, sweep bool) error {
 		return err
 	}
 	s.evictUnlistedListCreds(maskedBefore, creds)
-	named, err := s.heldListCredentials(ctx)
-	if err != nil {
-		return err
+	var named map[uuid.UUID]bool
+	if sweep && slices.ContainsFunc(creds, func(c types.EgressListCredential) bool { return agedStagedListCred(c, dbNow) }) {
+		// Only a sweep that may retire an aged staged version needs the versions pending changes name; a mask-only
+		// pass never reads them, so an unreadable change list cannot keep a replica from masking live versions.
+		var err error
+		if named, err = s.heldListCredentials(ctx); err != nil {
+			return err
+		}
 	}
 	sec, haveSecrets := s.serviceGrantOperatorSecrets()
 	for _, c := range creds {
 		switch {
 		case !sweep:
 		case c.State == types.ListCredentialWriting && dbNow.After(c.PutDeadline),
-			c.State == types.ListCredentialStaged && dbNow.Sub(c.CreatedAt) > listCredStagedMaxAge && !named[c.ID]:
+			agedStagedListCred(c, dbNow) && !named[c.ID]:
 			retired, err := s.sweepRetireCred(ctx, c)
 			if err != nil {
 				return err
@@ -683,7 +694,8 @@ func (s *Server) sweepRetireCred(ctx context.Context, c types.EgressListCredenti
 }
 
 // remaskListCred reads a version this process has not masked and masks it, and reports whether it did. A writing
-// version's secret may not exist yet; its writer masked it itself. A version it could not mask, or one another pass
+// version's secret may not exist yet, and a retired one's may be deleted, so their absence is quiet; the absence of
+// a staged or active version's secret is a failed read like any other. A version it could not mask, or one another pass
 // here is reading at that moment, is tried again by the next pass; one whose mask this process retired is not read
 // again.
 func (s *Server) remaskListCred(ctx context.Context, sec secretstore.Store, c types.EgressListCredential) bool {
@@ -703,8 +715,8 @@ func (s *Server) remaskListCred(ctx context.Context, sec secretstore.Store, c ty
 	sctx, row := secretstore.SiteAudited(ctx)
 	*row = secretstore.Row{Store: sec.Name(), Name: c.SecretName} // the version's name even when the store fails before it notes the row
 	raw, err := sec.Get(sctx, c.SecretName)
-	if errors.Is(err, secretstore.ErrNotFound) {
-		return false
+	if errors.Is(err, secretstore.ErrNotFound) && (c.State == types.ListCredentialWriting || c.State == types.ListCredentialRetired) {
+		return false // a writing version's secret may not exist yet, and a retired one's may be deleted
 	}
 	var blob listCredBlob
 	if err == nil && (json.Unmarshal(raw, &blob) != nil || !maskableServiceSecret(blob.Token)) {

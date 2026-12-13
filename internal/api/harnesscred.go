@@ -217,6 +217,11 @@ type awsSSOBlob struct {
 	RegistrationExpiresAt time.Time `json:"registration_expires_at,omitempty"`
 	CapturedAt            time.Time `json:"captured_at"`
 	SourceRunID           string    `json:"source_run_id,omitempty"`
+	// SignInID and SignInStartedAt are server-set on a sign-in wardynd ran
+	// itself (awssso_signin.go), which has no login run: what a held run's
+	// re-sign-in is answered by. Read only when SourceRunID is empty.
+	SignInID        string    `json:"sign_in_id,omitempty"`
+	SignInStartedAt time.Time `json:"sign_in_started_at,omitzero"`
 }
 
 // valid reports whether a captured blob is structurally usable. It replaces the

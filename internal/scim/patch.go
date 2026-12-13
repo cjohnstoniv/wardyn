@@ -39,7 +39,9 @@ const (
 // AttrExternalID, AttrDisplayName and AttrEmail are a non-empty string; AttrMembers is a []Member (a
 // filter-path remove becomes one member; nil on a remove means every member); any other attribute is its
 // json.RawMessage, unvalidated, for the caller to ignore. A remove carries a nil Value except for members.
-// The `emails[type eq "work"]` selector is dropped: Wardyn keeps one address per person.
+// The `emails[type eq "work"]` selector maps to AttrEmail and is dropped, because Wardyn keeps one address
+// per person; an emails path on another type comes back verbatim, and one filtered on value is refused as
+// invalidPath.
 type Op struct {
 	Index int
 	Kind  OpKind
@@ -237,7 +239,13 @@ func parsePath(path string) (attr string, sel *Filter, err *Error) {
 	case head == "members" && sub == "":
 		return AttrMembers, &f, nil
 	case head == "emails" && strings.EqualFold(sub, ".value"):
-		return AttrEmail, nil, nil
+		switch {
+		case f.Attr == "value":
+			return "", nil, badRequest(TypeInvalidPath, "an emails path filtered on value is not supported; use [type eq \"work\"]")
+		case strings.EqualFold(f.Value, "work"):
+			return AttrEmail, nil, nil
+		}
+		return path, nil, nil
 	case head == "members":
 		return "", nil, badRequest(TypeInvalidPath, "members has no sub-attribute "+sub)
 	}

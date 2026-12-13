@@ -73,11 +73,11 @@ func TestMiscCovSaveRunPAT(t *testing.T) {
 			t.Errorf("err = %v, want the delete's own error from the closed pool", err)
 		}
 	})
-	t.Run("a token the key service cannot seal is not saved", func(t *testing.T) {
+	t.Run("a token is not sealed when the run's manifest cannot be read", func(t *testing.T) {
 		e := &adoRunPATEntry{owner: "bob", cur: adoPAT{Token: "t", ValidTo: valid}, caps: []adoscope.Capability{adoscope.Capability("repo.read")}}
 		err := srv.saveRunPAT(t.Context(), run, e)
-		if !errors.Is(err, errADOPATStateUnavailable) || !errors.Is(err, keysDown) {
-			t.Errorf("err = %v, want errADOPATStateUnavailable wrapping the key error", err)
+		if !errors.Is(err, errADOPATStateUnavailable) || !errors.Is(err, closedErr) || errors.Is(err, keysDown) {
+			t.Errorf("err = %v, want errADOPATStateUnavailable wrapping the pool's error and not the key error", err)
 		}
 	})
 	t.Run("a paused entry with no token is saved, and its failure is the state's", func(t *testing.T) {

@@ -219,7 +219,7 @@ func captureSlogDuring(t *testing.T, fn func()) string {
 // When an admin saves a provider, a name that is reserved once punctuation is ignored is refused.
 func TestReservedExtraHeaderIgnoresPunctuation(t *testing.T) {
 	for _, name := range []string{"Content_Type", "content.type", "X_Wardyn_Identity", "X.Wardyn.Run", "Au_thorization",
-		"Proxy_Authorization", "Transfer~Encoding", "X_Api_Key", "X.Original.URL", "X_HTTP_Method_Override", "Pass_Word", "x_portkey_api_key"} {
+		"Proxy_Authorization", "Transfer~Encoding", "X_Api_Key", "X.Original.URL", "X_HTTP_Method_Override", "X_Password", "x.api.key", "x_portkey_api_key"} {
 		if ReservedExtraHeader(name) == nil {
 			t.Errorf("ReservedExtraHeader(%q) = nil, want a refusal", name)
 		}
@@ -227,7 +227,8 @@ func TestReservedExtraHeaderIgnoresPunctuation(t *testing.T) {
 	if err := ReservedExtraHeader("X.Gateway.Pass", "X-Gateway-Pass"); err == nil {
 		t.Error("a provider's own credential header in another spelling was accepted")
 	}
-	for _, name := range []string{"X_Team", "x.team", "X-Portkey-Provider", "x_portkey_provider", "X-Teams"} {
+	for _, name := range []string{"X_Team", "x.team", "X-Portkey-Provider", "x_portkey_provider", "X-Teams",
+		"Pass-Word", "Pass_Word", "X-Sec-Retry", "X-Stack-Eyes", "X.To.Ken", "x_au_th"} {
 		if err := ReservedExtraHeader(name); err != nil {
 			t.Errorf("ReservedExtraHeader(%q) = %v, want it accepted", name, err)
 		}
@@ -367,45 +368,121 @@ func TestADOCheckRefusesPunctuatedMethodOverride(t *testing.T) {
 	}
 }
 
-// A stored extra whose name reads as a credential once punctuation is ignored (Pass_Word) loads, and is
-// skipped at startup like the save rule would refuse it: it never goes out in any spelling, the warning
-// names the header and the reason but not the value, and an ordinary extra in the same config still does.
-func TestStoredCredentialLookingExtraHeaderIsSkipped(t *testing.T) {
+// A stored extra whose name spells a credential word only across punctuation (Pass_Word, X.To.Ken) loads and
+// is sent: only a credential word written whole in the name is refused, as the strict rule always read it.
+func TestStoredPunctuatedCredentialWordExtraHeaderIsSent(t *testing.T) {
 	const gw = portkeyGatewayHost
 	gwUp := map[string]string{anthropicHost: "https://" + gw + "/v1"}
-	stored := map[string]string{"Pass_Word": "hunter2-value", "X.To.Ken": "tok-value", "X-Team": "platform"}
+	stored := map[string]string{"Pass_Word": "plain-value", "X.To.Ken": "plain-value", "X-Team": "platform"}
 	cfg, err := LoadConfigBytes(llmHeadersConfig(t, gwUp, map[string]map[string]string{gw: stored}))
 	if err != nil {
 		t.Fatalf("LoadConfigBytes = %v, want a stored config accepted", err)
 	}
 	var p *Proxy
 	logged := captureSlogDuring(t, func() { p = foldedProxy(gw, cfg.LLMHeaders, false) })
-	if got := strings.Count(logged, "extra gateway header is skipped"); got != 2 {
-		t.Errorf("%d skip warnings at load, want 2:\n%s", got, logged)
-	}
-	for _, want := range []string{"Pass_Word", "X.To.Ken", "credential"} {
-		if !strings.Contains(logged, want) {
-			t.Errorf("the warnings do not name %q:\n%s", want, logged)
-		}
-	}
-	if strings.Contains(logged, "hunter2-value") || strings.Contains(logged, "tok-value") {
-		t.Errorf("a warning carries a value:\n%s", logged)
+	if strings.Contains(logged, "is skipped") {
+		t.Errorf("a load skipped an extra: %q", logged)
 	}
 	h := http.Header{}
 	p.applyExtraHeaders(h, gw, 443, true, "")
-	for k := range h {
-		if f := headerfold.Fold(k); strings.Contains(f, "password") || strings.Contains(f, "token") {
-			t.Errorf("the credential-looking extra went out as %q", k)
+	for name := range stored {
+		if got := rawEntry(h, http.CanonicalHeaderKey(name)); len(got) != 1 || got[0] != stored[name] {
+			t.Errorf("%s = %v, want it sent once", name, got)
 		}
-	}
-	if h.Get("X-Team") != "platform" {
-		t.Errorf("the ordinary extra did not go out: %v", h)
 	}
 }
 
-// "portkey" is exempt from the credential-word scan only as written: a name that spells port, then
-// punctuation, then key is a key. The exemption is applied before punctuation is dropped.
-func TestReservedExtraHeaderPortkeyExemptionIsAsWritten(t *testing.T) {
+// A name is a credential name when one of its tokens (cut at non-alphanumeric bytes, between letters and
+// digits and at camelCase steps) is a credential word or a listed compound, or ends with a credential suffix
+// (password, token, secret, credential, cookie), with an optional trailing "s". The same rule answers on a save,
+// on a stored config's load, at the startup skip and on the send: a name is sent exactly when the save
+// accepts it and the load loads it.
+func TestCredentialNameRefusalIsWholeWords(t *testing.T) {
+	refused := []string{"X-Password", "X_Password", "x.password", "X-Api-Key", "x.api.key", "X-ApiKey", "X-APIKEY", "X-APIKey",
+		"X-AuthToken", "X-SecretKey", "X-Passwords", "X~Password", "X-Access-Tokens", "X-Secret", "X-Token", "X-Auth-Scope",
+		"X-Session-Cookie", "x-portkey-api-key", "X-Port-Key", "X-Key2", "X-2Key", "X-Api2Key", "X-OAuth2Token", "X-APIKEYS", "X-Authtokens",
+		"X-Authorization", "Cf-Aig-Authorization", "X-Upstream-Authorization", "X-Authentication", "X-Authenticate", "X-Oauth-Code",
+		"x-dbpassword", "x-usertoken", "x-authkey", "x-accesskey", "X-SessionCookie", "X-PortKey-Provider", "X-DbSecrets", "x-appcredential"}
+	accepted := []string{"X-Monkey", "X-Keyring", "X-Stack-Eyes", "Pass-Word", "Pass_Word", "X-Turkey", "X-Tokenizer-Version",
+		"X-Sec-Retry", "X.To.Ken", "X-Team", "X-Portkey-Provider", "X-Monkey2", "X-Tokenizer-V2",
+		"X-Author", "X-Authority-Id", "x-portkey-provider"}
+	gwUp := map[string]string{anthropicHost: "https://" + portkeyGatewayHost + "/v1"}
+	for _, tc := range []struct {
+		names []string
+		ok    bool
+	}{{refused, false}, {accepted, true}} {
+		for _, name := range tc.names {
+			if got := ReservedExtraHeader(name) == nil; got != tc.ok {
+				t.Errorf("save of %q accepted = %v, want %v", name, got, tc.ok)
+			}
+			if got := StoredExtraHeaderRefusal(name) == nil; got != tc.ok {
+				t.Errorf("stored %q accepted = %v, want %v", name, got, tc.ok)
+			}
+			_, err := LoadConfigBytes(llmHeadersConfig(t, gwUp, map[string]map[string]string{portkeyGatewayHost: {name: "v"}}))
+			if got := err == nil; got != tc.ok {
+				t.Errorf("config load of %q accepted = %v (%v), want %v", name, got, err, tc.ok)
+			}
+			var p *Proxy
+			logged := captureSlogDuring(t, func() {
+				p = foldedProxy(portkeyGatewayHost, map[string]map[string]string{portkeyGatewayHost: {name: "v"}}, false)
+			})
+			if got := !strings.Contains(logged, "extra gateway header is skipped"); got != tc.ok {
+				t.Errorf("startup of %q kept it = %v (%q), want %v", name, got, logged, tc.ok)
+			}
+			h := http.Header{}
+			p.applyExtraHeaders(h, portkeyGatewayHost, 443, true, "")
+			if got := len(rawEntry(h, http.CanonicalHeaderKey(name))) == 1; got != tc.ok {
+				t.Errorf("send of %q sent = %v (%v), want %v", name, got, h, tc.ok)
+			}
+		}
+	}
+}
+
+// A name whose only match is the "passwd" suffix is refused when an admin saves it and skipped at startup, but a
+// stored config holding it loads and is accepted by the stored-header rule: it passed the rule it was saved under.
+func TestPasswdSuffixIsRefusedOnSaveOnly(t *testing.T) {
+	gwUp := map[string]string{anthropicHost: "https://" + portkeyGatewayHost + "/v1"}
+	for _, name := range []string{"X-Dbpasswd", "X-Passwd", "x-dbpasswd", "X-PasswdHash", "X-DbPasswdB64"} {
+		if ReservedExtraHeader(name) == nil {
+			t.Errorf("save of %q accepted, want a refusal", name)
+		}
+		if err := StoredExtraHeaderRefusal(name); err != nil {
+			t.Errorf("stored %q refused = %v, want accepted", name, err)
+		}
+		if _, err := LoadConfigBytes(llmHeadersConfig(t, gwUp, map[string]map[string]string{portkeyGatewayHost: {name: "v"}})); err != nil {
+			t.Errorf("config load of %q = %v, want accepted", name, err)
+		}
+		var p *Proxy
+		logged := captureSlogDuring(t, func() {
+			p = foldedProxy(portkeyGatewayHost, map[string]map[string]string{portkeyGatewayHost: {name: "v"}}, false)
+		})
+		if !strings.Contains(logged, "extra gateway header is skipped") {
+			t.Errorf("startup of %q kept it (%q), want it skipped", name, logged)
+		}
+		h := http.Header{}
+		p.applyExtraHeaders(h, portkeyGatewayHost, 443, true, "")
+		if got := rawEntry(h, http.CanonicalHeaderKey(name)); len(got) != 0 {
+			t.Errorf("send of %q sent %v, want nothing", name, got)
+		}
+	}
+}
+
+// Token cuts: ApiKey and APIKey are two tokens, an all-caps run with no lower-case letter stays one, and a
+// digit is cut from the letters beside it.
+func TestNameTokens(t *testing.T) {
+	for name, want := range map[string]string{"X-ApiKey": "X Api Key", "X-APIKey": "X API Key", "X-APIKEY": "X APIKEY",
+		"x.api~key": "x api key", "OpenAI-Project": "Open AI Project", "X-Tokenizer-Version": "X Tokenizer Version", "": "",
+		"X-Key2": "X Key 2", "X-2Key": "X 2 Key", "X-Api2Key": "X Api 2 Key", "X-OAuth2Token": "X O Auth 2 Token",
+		"X-Monkey2": "X Monkey 2", "X-Tokenizer-V2": "X Tokenizer V 2"} {
+		if got := strings.Join(nameTokens(name), " "); got != want {
+			t.Errorf("nameTokens(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
+// "portkey" is a word of its own: x-portkey-provider is no credential, and a key written beside it still is.
+// A key split across a break (Port-Key) is the word "key".
+func TestReservedExtraHeaderPortkeyIsOneWord(t *testing.T) {
 	for _, name := range []string{"X-Support-Key", "Export-Key", "X-Import-Key", "X-Port-Key", "Support_Key", "x.port.key"} {
 		if ReservedExtraHeader(name) == nil {
 			t.Errorf("ReservedExtraHeader(%q) = nil, want a refusal", name)

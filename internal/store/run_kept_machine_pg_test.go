@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -80,6 +81,31 @@ func TestClaimKeptMachineForRunRefusesAnExpiredMachine(t *testing.T) {
 	got, err := pg.GetKeptMachine(ctx, m.ID)
 	if err != nil || got.State != types.KeptMachineKept || (got.RunID != nil && *got.RunID == run) {
 		t.Fatalf("the refused claim changed the machine: %+v, %v", got, err)
+	}
+}
+
+// A delete the expiry starts takes only a machine whose expires_at has passed on the database's clock; a person's
+// own delete does not wait for it.
+func TestBeginKeptMachineDeleteByExpiryTakesOnlyAnExpiredMachine(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	pg := store.NewPG(pool)
+	ctx := context.Background()
+	runner := claimedRunnerOf(t, pg, "sub-a")
+	m := keptMachineOf(t, pg, "sub-a", runner, "web")
+	if _, err := pool.Exec(ctx, `UPDATE kept_machines SET expires_at = now() + interval '1 minute' WHERE id = $1`, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pg.BeginKeptMachineDelete(ctx, "", m.ID, runnerwire.KeptMachineByExpiry); !errors.Is(err, store.ErrKeptMachineInUse) {
+		t.Fatalf("an expiry delete of a machine that has not expired: %v, want ErrKeptMachineInUse", err)
+	}
+	if got, err := pg.GetKeptMachine(ctx, m.ID); err != nil || got.State != types.KeptMachineKept {
+		t.Fatalf("the refused delete changed the machine: %+v, %v", got, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE kept_machines SET expires_at = now() - interval '1 minute' WHERE id = $1`, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := pg.BeginKeptMachineDelete(ctx, "", m.ID, runnerwire.KeptMachineByExpiry); err != nil || d.Machine.State != types.KeptMachineDeleting {
+		t.Fatalf("an expiry delete of an expired machine: %+v, %v", d, err)
 	}
 }
 

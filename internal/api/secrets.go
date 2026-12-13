@@ -350,7 +350,7 @@ func (s *Server) deleteSecretFrom(w http.ResponseWriter, r *http.Request, name, 
 	if !s.writableSecretName(w, name, owner) {
 		return
 	}
-	if r.URL.Query().Get("owner") != "" && !s.crossOwnerDeleteHitsARow(w, r, owner, name) {
+	if r.URL.Query().Has("owner") && !s.crossOwnerDeleteHitsARow(w, r, owner, name) {
 		return
 	}
 	ctx, rep := secretstore.WithDeleteReport(r.Context())
@@ -398,8 +398,7 @@ func withSecretOwner(data map[string]any, owner string, known bool) json.RawMess
 // namespace nobody reads and the DELETE left the live secret in place. ?owner= names a HUMAN; a namespace is keyed by the
 // principal that human's own writes stamp (secretOwnerFromRequest), and resolveSecretOwner maps the one onto the other.
 func (s *Server) secretOwnerParam(w http.ResponseWriter, r *http.Request) (owner string, known, ok bool) {
-	q := strings.TrimSpace(r.URL.Query().Get("owner"))
-	if q == "" {
+	if !r.URL.Query().Has("owner") {
 		// The caller's own namespace: known by construction — it is the key
 		// their own writes already stamp.
 		return s.secretOwnerFromRequest(r), true, true
@@ -408,11 +407,12 @@ func (s *Server) secretOwnerParam(w http.ResponseWriter, r *http.Request) (owner
 		s.denyMemberOwnerParam(w, r)
 		return "", false, false
 	}
+	q := strings.TrimSpace(r.URL.Query().Get("owner"))
 	if isSubjectName(q) {
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonReservedPrincipal, "owner: "+subjectNameReservedMsg)
 		return "", false, false
 	}
-	resolved, known, refusal, err := s.resolveSecretOwner(r.Context(), q)
+	resolved, known, refusal, err := s.resolveExplicitSecretOwner(r.Context(), q)
 	if err != nil {
 		writeServerError(w, r, "resolve ?owner=", err)
 		return "", false, false
@@ -425,6 +425,18 @@ func (s *Server) secretOwnerParam(w http.ResponseWriter, r *http.Request) (owner
 		return "", false, false
 	}
 	return resolved, known, true
+}
+
+// secretOwnerBlankMsg is the refusal for an ?owner= that names nobody.
+const secretOwnerBlankMsg = "?owner= is empty; name the person's subject, or leave ?owner= off for your own namespace"
+
+// resolveExplicitSecretOwner is resolveSecretOwner for a value the caller supplied: a blank one is refused here, before
+// any namespace is selected.
+func (s *Server) resolveExplicitSecretOwner(ctx context.Context, v string) (owner string, known bool, refusal string, err error) {
+	if v == "" {
+		return "", false, secretOwnerBlankMsg, nil
+	}
+	return s.resolveSecretOwner(ctx, v)
 }
 
 // auditOwnerRefusal records an admin's request refused before it reached any
@@ -688,7 +700,7 @@ func (s *Server) handleListSecrets(w http.ResponseWriter, r *http.Request) {
 	// namespace without overclaiming disclosure. Only the EXPLICIT ?owner= surface is audited: a member listing their own
 	// namespace is the ordinary console poll, and auditing it would bury the cross-user reads this row exists for. Count only,
 	// never the names (the count/shape-only rule auditWorkspaceData follows).
-	if r.URL.Query().Get("owner") != "" {
+	if r.URL.Query().Has("owner") {
 		s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
 			"secret.list", owner, "success", mustJSON(map[string]any{
 				"secret_owner": owner,

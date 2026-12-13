@@ -27,14 +27,14 @@ func TestADropInAFailedBatchIsStillCounted(t *testing.T) {
 	big := decision(id)
 	big.Request.Host = strings.Repeat("a", MaxRecordBytes)
 
-	s.commitMu.Lock() // a commit in progress, so both appends land in one batch, the oversized one first
+	s.commitSem <- struct{}{} // a commit in progress, so both appends land in one batch, the oversized one first
 	errs := make([]chan error, 2)
 	for i, d := range []egress.DecisionLog{big, decision(id)} {
 		errs[i] = make(chan error, 1)
 		go func() { errs[i] <- s.Append(ctx, d) }()
 		waitQueued(t, s, i+1)
 	}
-	s.commitMu.Unlock()
+	<-s.commitSem
 	if err := <-errs[0]; !errors.Is(err, ErrFull) {
 		t.Fatalf("oversized append = %v, want ErrFull", err)
 	}

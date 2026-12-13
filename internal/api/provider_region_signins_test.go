@@ -186,7 +186,7 @@ func TestProviderWriteKeepsTheRequestOfARunOnTheNewPin(t *testing.T) {
 				if kept.State != types.ApprovalPending {
 					t.Errorf("the request of the run on the new pin is %s after the save, want PENDING", kept.State)
 				}
-				if !reauthResolvableBy(kept, scope, types.AgentRun{CreatedAt: time.Now().Add(time.Minute)}) {
+				if !reauthResolvableBy(kept, scope, time.Now().Add(time.Minute)) {
 					t.Errorf("a later sign-in for bedrock-prod does not answer the request of the run on the new pin")
 				}
 				if got, _ := approvals.Get(ctx, elsewhere); got.State != types.ApprovalExpired {

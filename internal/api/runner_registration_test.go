@@ -115,6 +115,25 @@ func (f *runnerRegistrationFake) CreateRunner(_ context.Context, row types.Runne
 	f.rows[row.ID] = row
 	return row, nil
 }
+
+// RegisterRunner is the spend and the insert as one step, as the store does it: a failed insert leaves the token unspent.
+func (f *runnerRegistrationFake) RegisterRunner(ctx context.Context, raw, hash string, now time.Time, build func(types.RunnerRegistrationToken) types.Runner) (types.Runner, types.RunnerRegistrationToken, bool, error) {
+	f.lock.Lock()
+	token, ok := f.tokens[raw]
+	f.lock.Unlock()
+	if !ok || token.ConsumedAt != nil || !token.ExpiresAt.After(now) || token.OrgURLSHA256 != hash {
+		return types.Runner{}, types.RunnerRegistrationToken{}, false, nil
+	}
+	row, err := f.CreateRunner(ctx, build(token))
+	if err != nil {
+		return types.Runner{}, types.RunnerRegistrationToken{}, false, err
+	}
+	f.lock.Lock()
+	token.ConsumedAt = &now
+	f.tokens[raw] = token
+	f.lock.Unlock()
+	return row, token, true, nil
+}
 func (f *runnerRegistrationFake) GetRunner(_ context.Context, id uuid.UUID) (types.Runner, error) {
 	f.lock.Lock()
 	defer f.lock.Unlock()

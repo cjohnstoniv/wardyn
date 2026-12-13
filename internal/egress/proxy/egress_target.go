@@ -500,7 +500,8 @@ func (p *Proxy) vetTrustedHost(host string, port int) (string, error) {
 			return "", errGatewayVet
 		}
 	}
-	return net.JoinHostPort(ips[0].String(), strconv.Itoa(port)), nil
+	// Every vetted answer goes on, so dialVetted can fall back past an address that does not answer.
+	return dialTarget(ips, port), nil
 }
 
 // vetHost is VetHost plus the operator-declared internal-host exception: an

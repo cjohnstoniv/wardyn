@@ -86,8 +86,9 @@ type reserveBody struct {
 	GatewayCallID string     `json:"gateway_call_id,omitempty"`
 }
 
-// post sends b and reports whether the control plane kept it: any 2xx. Nothing is retried here; the agent
-// retries on the answer's Retry-After.
+// post sends b and reports whether the control plane kept it: a 2xx from the reserve route itself. It never follows a
+// redirect, as tokenDoor does not: a 3xx is no record kept, and a redirect's target answering 2xx says nothing of
+// one. Nothing is retried here; the agent retries on the answer's Retry-After.
 func (rs *reserver) post(ctx context.Context, b reserveBody) error {
 	body, err := json.Marshal(b)
 	if err != nil {
@@ -102,7 +103,9 @@ func (rs *reserver) post(ctx context.Context, b reserveBody) error {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+rs.token.Get())
-	resp, err := rs.client.Do(req)
+	noRedirect := *rs.client
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := noRedirect.Do(req)
 	if err != nil {
 		return err
 	}
@@ -185,9 +188,10 @@ func (p *Proxy) mustRecord(req *http.Request) (cause string, ok bool) {
 	return "", false
 }
 
-// readOnlyMethod is the methods a send may carry and stay unreserved when it carries no credential.
+// readOnlyMethod is the methods a send may carry and stay unreserved when it carries no credential. A method token
+// is case-sensitive, so only these exact spellings are read-only: a host may read "get" as another method.
 func readOnlyMethod(method string) bool {
-	switch strings.ToUpper(method) {
+	switch method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return true
 	}
@@ -202,7 +206,7 @@ func (p *Proxy) reserveSend(req *http.Request, cause string) (uuid.UUID, error) 
 		ID:            uuid.New(),
 		Host:          clipUTF8(strings.ToLower(host), reserveHostBytes),
 		Port:          port,
-		Method:        clipUTF8(strings.ToUpper(req.Method), 16),
+		Method:        clipUTF8(req.Method, 16),                          // as sent: the host reads the token's case
 		Path:          clipUTF8(req.URL.EscapedPath(), reservePathBytes), // escaped: a decoded %3F would read as a query
 		Cause:         cause,
 		GatewayCallID: clipUTF8(req.Header.Get(gatewayCallIDHeader), 64),

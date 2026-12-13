@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -221,5 +222,120 @@ func TestOrchestrator_AddReplacesAndReroutesRefs(t *testing.T) {
 	}
 	if n := len(o.snapshot()); n != 2 {
 		t.Fatalf("%d substrates after a replace, want 2", n)
+	}
+}
+
+// holdsName parks the next Name call, which is how subForRef reads a registration
+// out of a snapshot, until the test lets it go.
+type holdsName struct {
+	*fakeSubstrate
+	armed            atomic.Bool
+	reached, release chan struct{}
+}
+
+func (h *holdsName) Name() string {
+	if h.armed.CompareAndSwap(true, false) {
+		close(h.reached)
+		<-h.release
+	}
+	return h.fakeSubstrate.Name()
+}
+
+// holdsCreate parks CreateSandbox after the runner has been chosen, before the ref is recorded.
+type holdsCreate struct {
+	*fakeSubstrate
+	reached, release chan struct{}
+}
+
+func (h *holdsCreate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (runner.Sandbox, error) {
+	close(h.reached)
+	<-h.release
+	return h.fakeSubstrate.CreateSandbox(ctx, spec)
+}
+
+// A runner's registration changes while a call for its ref has the old object in hand. The call in flight
+// may finish on what it resolved; every call after the change reaches the registration then current.
+func TestOrchestrator_RunnerRefFollowsRegistrationChangedMidResolve(t *testing.T) {
+	for name, change := range map[string]func(o *Orchestrator, old *holdsName) *fakeSubstrate{
+		"replacement": func(o *Orchestrator, _ *holdsName) *fakeSubstrate {
+			fresh := runnerSub("a")
+			o.Add(fresh)
+			return fresh
+		},
+		"removal": func(o *Orchestrator, old *holdsName) *fakeSubstrate { o.Remove(old); return nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			old := &holdsName{fakeSubstrate: runnerSub("a"), reached: make(chan struct{}), release: make(chan struct{})}
+			o := New(&fakeSubstrate{name: "docker", classes: []types.ConfinementClass{types.CC1}})
+			o.Add(old)
+			const ref = "runner:a/run-1"
+			old.armed.Store(true)
+			done := make(chan error, 1)
+			go func() { _, err := o.Status(ctx, ref); done <- err }()
+			<-old.reached
+			fresh := change(o, old)
+			close(old.release)
+			if err := <-done; err != nil {
+				t.Fatalf("the call in flight: %v", err)
+			}
+			_, err := o.Status(ctx, ref)
+			if fresh == nil {
+				if !errors.Is(err, runner.ErrRunnerOffline) {
+					t.Fatalf("a ref of a runner removed mid-resolve = %v, want ErrRunnerOffline", err)
+				}
+			} else if err != nil || len(fresh.statuses) != 1 {
+				t.Fatalf("a ref of a runner replaced mid-resolve: err=%v replacement statuses=%d, want 1", err, len(fresh.statuses))
+			}
+			if len(old.statuses) != 1 {
+				t.Fatalf("the old registration took %d statuses, want only the call in flight", len(old.statuses))
+			}
+		})
+	}
+}
+
+// A create on a runner finishes after that runner was replaced or removed: the ref it returns follows the
+// registration current when the ref is used.
+func TestOrchestrator_RunnerCreateFinishingAfterRegistrationChange(t *testing.T) {
+	for name, change := range map[string]func(o *Orchestrator, old substrate.Substrate) *fakeSubstrate{
+		"replacement": func(o *Orchestrator, _ substrate.Substrate) *fakeSubstrate {
+			fresh := runnerSub("a")
+			o.Add(fresh)
+			return fresh
+		},
+		"removal": func(o *Orchestrator, old substrate.Substrate) *fakeSubstrate { o.Remove(old); return nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			old := &holdsCreate{fakeSubstrate: runnerSub("a"), reached: make(chan struct{}), release: make(chan struct{})}
+			o := New(&fakeSubstrate{name: "docker", classes: []types.ConfinementClass{types.CC1}})
+			o.Add(old)
+			spec := specFor(types.CC1)
+			spec.RunnerID = "a"
+			type result struct {
+				sb  runner.Sandbox
+				err error
+			}
+			done := make(chan result, 1)
+			go func() { sb, err := o.CreateSandbox(ctx, spec); done <- result{sb, err} }()
+			<-old.reached
+			fresh := change(o, old)
+			close(old.release)
+			res := <-done
+			if res.err != nil {
+				t.Fatalf("CreateSandbox: %v", res.err)
+			}
+			_, err := o.Status(ctx, res.sb.Ref)
+			if fresh == nil {
+				if !errors.Is(err, runner.ErrRunnerOffline) {
+					t.Fatalf("a ref created on a runner removed meanwhile = %v, want ErrRunnerOffline", err)
+				}
+			} else if err != nil || len(fresh.statuses) != 1 {
+				t.Fatalf("a ref created on a runner replaced meanwhile: err=%v replacement statuses=%d, want 1", err, len(fresh.statuses))
+			}
+			if len(old.statuses) != 0 {
+				t.Fatalf("the old registration took %d statuses, want none", len(old.statuses))
+			}
+		})
 	}
 }

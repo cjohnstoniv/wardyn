@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -42,23 +43,28 @@ const (
 	providerEntraPart = "entra"
 	// providerOIDCPart is a custom_endpoint's own sign-in: the person's refresh token at the endpoint's authority.
 	providerOIDCPart = "oidc"
+	// providerSSOPendingPart is an AWS sign-in wardynd is running for the person (awssso_signin_pending.go):
+	// the device code and client registration until it is redeemed, and the session while they choose a role.
+	providerSSOPendingPart = "ssopending"
 )
 
 // providerSecretParts are every part a person's credential for one provider
-// may be stored under.
+// may be stored under. A pending AWS sign-in (-ssopending) is no credential:
+// it never counts as connected, and only the purge names it.
 var providerSecretParts = []string{providerKeyPart, providerOAuthPart, providerSSOPart, providerEntraPart, providerOIDCPart}
 
 func providerSecretName(uid, part string) string { return providerSecretPrefix + uid + "-" + part }
 
 // providerSignInSecret reports whether name is a per-person sign-in capture
-// (-oauth, -sso, -entra, -oidc). Those are reserved at every sink and API (reservedSecret): a
+// (-oauth, -sso, -entra, -oidc, -ssopending). Those are reserved at every sink and API (reservedSecret): a
 // sign-in blob is never a header value, so no grant may name one. A -key is
 // not: the injection sink resolves it by name from the namespace a grant
 // snapshots, so it is reserved only at the generic secrets API and the broker.
 func providerSignInSecret(name string) bool {
 	return strings.HasPrefix(name, providerSecretPrefix) &&
 		(strings.HasSuffix(name, "-"+providerOAuthPart) || strings.HasSuffix(name, "-"+providerSSOPart) ||
-			strings.HasSuffix(name, "-"+providerEntraPart) || strings.HasSuffix(name, "-"+providerOIDCPart))
+			strings.HasSuffix(name, "-"+providerEntraPart) || strings.HasSuffix(name, "-"+providerOIDCPart) ||
+			strings.HasSuffix(name, "-"+providerSSOPendingPart))
 }
 
 // cliSecretPrefix starts every person's CLI sign-in capture:
@@ -309,25 +315,44 @@ func (s *Server) handleDeleteProviderCredential(w http.ResponseWriter, r *http.R
 	if owner == "" {
 		return
 	}
+	p, signIn, ok := s.deleteProviderCredentialLocked(w, r, owner)
+	if !ok {
+		return
+	}
+	// The authority is asked after the site-config lock is released: its answer never holds up another write.
+	if signIn != nil {
+		s.revokeEndpointOIDC(r.Context(), p, *signIn)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// deleteProviderCredentialLocked deletes the caller's credential under the site-config lock, and returns the
+// sign-in it removed (nil when there was none) for the revocation that follows.
+func (s *Server) deleteProviderCredentialLocked(w http.ResponseWriter, r *http.Request, owner string) (types.ModelProvider, *adoEntraBlob, bool) {
 	r, unlock, locked := s.lockDoor(w, r, db.SiteConfigLockClass)
 	if !locked {
-		return
+		return types.ModelProvider{}, nil, false
 	}
 	defer unlock()
 	p, ok := s.providerForCredential(w, r, owner, false)
 	if !ok {
-		return
+		return p, nil, false
 	}
+	var signIn *adoEntraBlob
 	if p.OIDC != nil {
-		s.revokeEndpointOIDC(r.Context(), owner, p)
+		rctx, cancel := context.WithTimeout(secretstore.WithPurpose(r.Context(), secretstore.PurposeProviderSignIn), 5*time.Second)
+		if blob, found, err := s.endpointOIDCBlob(rctx, owner, p); err == nil && found {
+			signIn = &blob
+		}
+		cancel()
 	}
 	if err := s.cfg.Secrets.For(owner).Delete(r.Context(), providerCredentialName(p)); err != nil {
 		writeServerError(w, r, "delete model provider credential", err)
-		return
+		return p, nil, false
 	}
 	s.recordAudit(r.Context(), s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
 		"model_provider.credential.delete", p.ID, "success", mustJSON(map[string]any{"provider": p.ID, "owner": owner})))
-	w.WriteHeader(http.StatusNoContent)
+	return p, signIn, true
 }
 
 // invalidatedProviderUIDs is rule 8's set: every stored provider whose
@@ -365,11 +390,12 @@ func (s *Server) purgeProviderCredentials(ctx context.Context, before, after *ty
 	if len(uids) == 0 || s.cfg.Secrets == nil {
 		return 0, nil
 	}
-	names := make([]string, 0, len(providerSecretParts)*len(uids))
+	names := make([]string, 0, (len(providerSecretParts)+1)*len(uids))
 	for _, uid := range uids {
 		for _, part := range providerSecretParts {
 			names = append(names, providerSecretName(uid, part))
 		}
+		names = append(names, providerSecretName(uid, providerSSOPendingPart))
 	}
 	n, err := s.deleteCredentialsEverywhere(secretstore.WithProviderInvalidations(ctx, s.providerInvalidations(before, after)), names)
 	if err != nil {

@@ -902,3 +902,74 @@ func TestAttention_TakeoverLeadsAndIsTheOwners(t *testing.T) {
 		t.Fatalf("admin view: candidates = %+v, want takeover by owner first", got)
 	}
 }
+
+// TestTakeover_HolderHandsBackAfterLosingEntry: entry withdrawn while a person holds control (the run now belongs to
+// someone else) still lets the holder hand back: the hold closes and the recording resumes. A fresh take over by the
+// same person is refused.
+func TestTakeover_HolderHandsBackAfterLosingEntry(t *testing.T) {
+	f := newTakeoverFixture(t, true)
+	id := f.seed(types.ApprovalHumanTakeover, types.ApprovalPending, "")
+	if w := doSSO(t, f.srv, http.MethodPost, "/api/v1/approvals/"+id.String()+"/take-over", f.owner, ""); w.Code != http.StatusOK {
+		t.Fatalf("take over: %d %s", w.Code, w.Body.String())
+	}
+	ast := f.srv.cfg.Store.(*authzStore)
+	ast.mu.Lock()
+	run := ast.runs[f.run]
+	run.CreatedBy = "sub-new-owner"
+	ast.runs[f.run] = run
+	ast.mu.Unlock()
+	fresh := f.seed(types.ApprovalHumanTakeover, types.ApprovalPending, "")
+	if w := doSSO(t, f.srv, http.MethodPost, "/api/v1/approvals/"+fresh.String()+"/take-over", f.owner, ""); w.Code != http.StatusNotFound {
+		t.Fatalf("take over after entry was withdrawn: %d %s, want 404", w.Code, w.Body.String())
+	}
+	if w := doSSO(t, f.srv, http.MethodPost, "/api/v1/approvals/"+id.String()+"/hand-back", f.owner, ""); w.Code != http.StatusOK {
+		t.Fatalf("the holder's hand back after entry was withdrawn: %d %s, want 200", w.Code, w.Body.String())
+	}
+	got := takeoverRows(t, f.audit)
+	if n := len(got); n < 2 || got[n-2][0] != "recording.resume/system:wardyn" || got[n-1][0] != "takeover.close/human:"+takeoverOwnerSub {
+		t.Fatalf("audit rows = %v, want the hand back's recording.resume then takeover.close last", got)
+	}
+}
+
+// handBackDuringTakeOver commits a hand back right after the take over commits, before the take over's handler
+// writes its rows: a hand back on another replica landing in that window.
+type handBackDuringTakeOver struct{ takeoverApprovals }
+
+func (a handBackDuringTakeOver) TakeOver(ctx context.Context, id uuid.UUID, holder string) (types.ApprovalRequest, string, error) {
+	got, prev, err := a.takeoverApprovals.TakeOver(ctx, id, holder)
+	if err == nil {
+		_, err = a.HandBack(ctx, id, holder, time.Now().UTC())
+	}
+	return got, prev, err
+}
+
+// TestTakeover_AHandBackDuringTheTakeOverEndsItsGap: a pause the take over writes after a hand back already
+// committed is ended at once, so no desktop hold outlives the hand back and the trail's last recording row is a
+// resume.
+func TestTakeover_AHandBackDuringTheTakeOverEndsItsGap(t *testing.T) {
+	f := newTakeoverFixture(t, true)
+	ast := f.srv.cfg.Store.(*authzStore)
+	ast.mu.Lock()
+	run := ast.runs[f.run]
+	run.RecordingLevel = types.RecordingScreenActions
+	ast.runs[f.run] = run
+	ast.mu.Unlock()
+	liveDesktopRecorder(f.srv, f.run)
+	f.srv.cfg.Approvals = handBackDuringTakeOver{f.aap}
+	id := f.seed(types.ApprovalHumanTakeover, types.ApprovalPending, "")
+	if w := doSSO(t, f.srv, http.MethodPost, "/api/v1/approvals/"+id.String()+"/take-over", f.owner, ""); w.Code != http.StatusOK {
+		t.Fatalf("take over: %d %s", w.Code, w.Body.String())
+	}
+	if f.srv.desktopRecs.holds(f.run, takeoverHold(id)) {
+		t.Fatal("the take over's desktop hold outlived a hand back that committed first")
+	}
+	var last string
+	for _, row := range takeoverRows(t, f.audit) {
+		if strings.HasPrefix(row[0], "recording.") {
+			last = row[0]
+		}
+	}
+	if last != "recording.resume/system:wardyn" {
+		t.Fatalf("last recording row = %q, want recording.resume (rows %v)", last, takeoverRows(t, f.audit))
+	}
+}

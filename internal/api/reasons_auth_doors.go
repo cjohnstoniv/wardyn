@@ -143,3 +143,29 @@ const (
 	// refused rather than stored.
 	reasonCaptureSignInBusy = "signin_busy"
 )
+
+// The AWS sign-in wardynd runs itself (awssso_signin.go): AWS's own answers to
+// the device code, which harness.credential.refuse records beside the
+// vocabulary above, and the account and role choice's refusals.
+const (
+	// reasonAWSSignInExpired: the device code expired before the person
+	// approved it, or the account and role choice was left past its window.
+	reasonAWSSignInExpired = "device_code_expired"
+	// reasonAWSSignInDenied: the person declined the device code at AWS.
+	reasonAWSSignInDenied = "device_denied"
+	// reasonAWSSignInRefused: AWS refused the sign-in itself (the access
+	// portal, the client registration or the device code).
+	reasonAWSSignInRefused = "aws_refused"
+	// reasonAWSSignInUnreachable: wardynd got no usable answer from AWS IAM
+	// Identity Center; the sign-in is kept and the next poll asks again.
+	reasonAWSSignInUnreachable = "aws_signin_unreachable"
+	// reasonAWSSignInChoiceInvalid: a choice body that is not
+	// {"sign_in_id","account_id","role_name"}.
+	reasonAWSSignInChoiceInvalid = "signin_choice_invalid"
+	// reasonAWSSignInNotChoosing: a choice for a sign-in that is not waiting
+	// for one.
+	reasonAWSSignInNotChoosing = "signin_not_choosing"
+	// reasonAWSSignInChoiceNotListed: an account and role pair AWS did not list
+	// for this sign-in.
+	reasonAWSSignInChoiceNotListed = "signin_choice_not_listed"
+)

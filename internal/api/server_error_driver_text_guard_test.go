@@ -95,11 +95,6 @@ var serverErrorDriverTextAllowlist = map[string]string{
 	// sentinel staying in the 501 body so the console/operator can tell this
 	// case apart from the no-runner-configured guard beside it.
 	"run_resources.go:Server.handleRunResources:writeErrorReason": "fixed ErrExecStreamUnsupported sentinel, not driver text; pinned by TestRunResources_ExecStreamUnsupported_Returns501 (#656 slice 3: now carries reasonRunInspectExecStreamUnsupported too)",
-	// #445: the runner/substrate text in a failed dispatch's hint is
-	// deliberately operator-useful (ImagePullBackOff, a missing secret, a
-	// runtime's own refusal) and is not store/driver text;
-	// TestGetRun_TerminalStartupReasonSurvivesFailed pins that shape.
-	"runs_dispatch_start.go:Server.startAgentsOrIdle:failAndRevoke": "runner Exec text, operator-useful by design (#445)",
 	// adoscope.ScopesFor's only error is a fixed sentence naming the refused
 	// capability ("adoscope: %q is not a grantable capability ..."), never
 	// store/driver text.

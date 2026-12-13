@@ -105,9 +105,16 @@ func listCredDestination(c types.EgressListCredential) map[string]string {
 		"ref": c.Ref, "path": c.Path}
 }
 
-// adoListRead reads the one file: the repository's default branch when ref is empty, then the item. The error is
-// an *egresslist.Error, or a *listStoreError when the guard's configuration could not be read.
+// adoListRead reads the one file with no expiry bound: the read that verifies a token being staged.
 func (s *Server) adoListRead(ctx context.Context, fp listFingerprint, ref, path, token string) ([]byte, error) {
+	return s.adoListReadUntil(ctx, fp, ref, path, token, time.Time{})
+}
+
+// adoListReadUntil reads the one file: the repository's default branch when ref is empty, then the item. The error
+// is an *egresslist.Error, or a *listStoreError when the guard's configuration could not be read. A non-zero
+// expires is the token's expiry on the server's clock: it is checked before each request, bounds the reads'
+// lifetime, and a read that fails once it has passed is credential_expired.
+func (s *Server) adoListReadUntil(ctx context.Context, fp listFingerprint, ref, path, token string, expires time.Time) ([]byte, error) {
 	rt := listADOTransport
 	if rt == nil {
 		opts, err := s.listFetchOptions(ctx)
@@ -123,15 +130,35 @@ func (s *Server) adoListRead(ctx context.Context, fp listFingerprint, ref, path,
 		}
 		rt = guarded
 	}
-	ctx, cancel := context.WithTimeout(ctx, egresslist.FetchTimeout)
+	expired := func() error {
+		if !expires.IsZero() && !s.cfg.Now().Before(expires) {
+			return &egresslist.Error{Class: egresslist.ClassCredentialExpired}
+		}
+		return nil
+	}
+	bound := egresslist.FetchTimeout
+	if !expires.IsZero() {
+		bound = min(bound, expires.Sub(s.cfg.Now()))
+	}
+	ctx, cancel := context.WithTimeout(ctx, max(bound, 0))
 	defer cancel()
 	client := &http.Client{Transport: rt, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	get := func(target string, out any) error {
+		if err := expired(); err != nil {
+			return err
+		}
+		err := adoListGet(ctx, client, target, token, out)
+		if err != nil && expired() != nil {
+			return expired()
+		}
+		return err
+	}
 	repoURL := fp.Base + "/" + url.PathEscape(fp.Project) + "/_apis/git/repositories/" + url.PathEscape(fp.Repository)
 	if ref == "" {
 		var meta struct {
 			DefaultBranch string `json:"defaultBranch"`
 		}
-		if err := adoListGet(ctx, client, repoURL+"?api-version="+adoBranchAPIVersion, token, &meta); err != nil {
+		if err := get(repoURL+"?api-version="+adoBranchAPIVersion, &meta); err != nil {
 			return nil, err
 		}
 		if ref = strings.TrimPrefix(meta.DefaultBranch, "refs/heads/"); ref == "" {
@@ -140,21 +167,24 @@ func (s *Server) adoListRead(ctx context.Context, fp listFingerprint, ref, path,
 	}
 	q := url.Values{"path": {"/" + path}, "includeContent": {"true"}, "versionDescriptor.version": {ref},
 		"versionDescriptor.versionType": {"branch"}, "api-version": {adoBranchAPIVersion}}
+	// Content keeps whether the answer carried it: a file that is present and empty is not an answer with no file.
 	var item struct {
-		Content       string `json:"content"`
-		GitObjectType string `json:"gitObjectType"`
-		IsFolder      bool   `json:"isFolder"`
+		Content       *string `json:"content"`
+		GitObjectType string  `json:"gitObjectType"`
+		IsFolder      bool    `json:"isFolder"`
 	}
-	if err := adoListGet(ctx, client, repoURL+"/items?"+q.Encode(), token, &item); err != nil {
+	if err := get(repoURL+"/items?"+q.Encode(), &item); err != nil {
 		return nil, err
 	}
 	switch {
 	case item.IsFolder || (item.GitObjectType != "" && item.GitObjectType != "blob"):
 		return nil, &egresslist.Error{Class: egresslist.ClassADORefused}
-	case len(item.Content) > egresslist.MaxBodyBytes:
+	case item.Content == nil:
+		return nil, &egresslist.Error{Class: egresslist.ClassFetchFailed}
+	case len(*item.Content) > egresslist.MaxBodyBytes:
 		return nil, &egresslist.Error{Class: egresslist.ClassFetchTooLarge}
 	}
-	return []byte(item.Content), nil
+	return []byte(*item.Content), nil
 }
 
 // listCredMaskValues is every form of a list source token that is masked: the token, its encoded credential and
@@ -246,7 +276,7 @@ func (s *Server) fetchADOBody(ctx context.Context, name string, b listSourceBody
 			return nil, fence, err
 		}
 	}
-	body, err := s.adoListRead(ctx, fp, b.Ref, b.Path, blob.Token)
+	body, err := s.adoListReadUntil(ctx, fp, b.Ref, b.Path, blob.Token, c.ExpiresOn)
 	return body, fence, err
 }
 

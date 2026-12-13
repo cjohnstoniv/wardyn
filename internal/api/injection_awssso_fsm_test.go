@@ -70,7 +70,7 @@ func evCapture(offset time.Duration, owner string) fsmEvent {
 			fresh.SourceRunID = run.ID.String()
 			f.putBlob(t, owner, fresh)
 			f.srv.resolvePendingReauth(context.Background(),
-				reauthScope(owner), owner, run)
+				reauthScope(owner), owner, run.CreatedAt, loginRunRef(run.ID))
 		},
 		want: func(*testing.T, *reauthFixture) {},
 	}

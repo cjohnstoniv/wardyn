@@ -43,3 +43,35 @@ func TestBuildPreviousKEKs_FailsClosed(t *testing.T) {
 		t.Fatalf("buildPreviousKEKs with no previous setting = (%v, %v); want nil", ks, err)
 	}
 }
+
+// A previous pair that spells the default port differently from the current one
+// is another pair: its rows carry another kek_id, and the previous pair is the
+// way to keep them readable. The same spelling, in any case, is the same pair.
+func TestPreviousIsCurrent_ComparesTheIDsTheRowsCarry(t *testing.T) {
+	const (
+		bare   = "https://kv.vault.azure.net/keys/wardyn-kek"
+		bareS  = "https://kv.vault.azure.net/keys/wardyn-kek-sig"
+		port   = "https://kv.vault.azure.net:443/keys/wardyn-kek"
+		portS  = "https://kv.vault.azure.net:443/keys/wardyn-kek-sig"
+		upperP = "https://KV.vault.azure.net:443/keys/Wardyn-KEK"
+	)
+	for _, tc := range []struct {
+		name, key, sig, cur, curSig string
+		want                        bool
+	}{
+		{"previous spells :443, current does not", port, portS, bare, bareS, false},
+		{"previous does not, current spells :443", bare, bareS, port, portS, false},
+		{"the same spelling", bare, bareS, bare, bareS, true},
+		{"the same spelling with :443", port, portS, port, portS, true},
+		{"the same spelling, other case", upperP, portS, port, portS, true},
+		{"another key", "https://kv.vault.azure.net/keys/old", bareS, bare, bareS, false},
+	} {
+		got, err := previousIsCurrent("P", tc.key, "PS", tc.sig, tc.cur, tc.curSig)
+		if err != nil || got != tc.want {
+			t.Errorf("%s: previousIsCurrent = (%v, %v); want %v", tc.name, got, err, tc.want)
+		}
+	}
+	if _, err := previousIsCurrent("P", "https://old.vault.azure.cn/keys/x", "PS", bareS, bare, bareS); err == nil || !strings.Contains(err.Error(), `P "`) {
+		t.Fatalf("previousIsCurrent with a sovereign-cloud key = %v; want a refusal naming P", err)
+	}
+}

@@ -454,8 +454,9 @@ func (i *injector) reresolve(ctx context.Context, e *injEntry, key string, query
 	if e.lastGood(err, time.Now()) {
 		h, until := e.header, e.lastGoodDeadline()
 		e.reMu.Unlock()
+		class, status := transientClass(err)
 		slog.WarnContext(ctx, "wardyn-proxy: re-resolving an injected credential failed transiently; serving the last-good value",
-			slog.String("host", key), slog.Time("until", until), slog.Any("err", err))
+			slog.String("host", key), slog.Time("until", until), slog.String("class", class), slog.Int("status", status))
 		return h, true, nil
 	}
 	// Definitive, or grace spent: drop the header now so nothing later serves it as last-good (a 423 counts).
@@ -705,32 +706,59 @@ var tlsConventionalPorts = map[int]bool{443: true, 8443: true, 9443: true}
 // applyInjection is the plain forward lane's credential injection, split deliberately: the proxy
 // decides whether the transport may carry a brokered credential (needs policy/vendor table), the
 // injector decides whether a rule matches the host. A host with no rule is left untouched either way. It reports
-// whether it put a credential on req, or a header of a configured gateway's that may carry one.
-func (p *Proxy) applyInjection(req *http.Request, host string, port int) bool {
+// whether it put a credential on req, or a header of a configured gateway's that may carry one. The rule is resolved
+// once, with the request's context; a matched rule whose credential cannot be resolved returns that error and the
+// caller refuses the request, so the sandbox's own credential headers are never forwarded in its place.
+func (p *Proxy) applyInjection(req *http.Request, host string, port int) (bool, error) {
 	if req.URL == nil || !p.injectableTransport(req.URL.Scheme, host, port) {
-		return false
+		return false, nil
+	}
+	h, ok, err := p.inject.resolveCtx(req.Context(), host)
+	if err != nil {
+		return false, err
 	}
 	// The same routing-header strip the brokered and terminated-tunnel lanes run, before the
 	// rule's credential attaches: the rule's own header is the one it keeps.
 	owned := ""
-	if h, ok, err := p.inject.resolve(host); err == nil && ok {
+	if ok {
 		owned = h.name
 	}
 	p.stripGatewayRoutingHeaders(req.Header, host, owned)
-	injected := p.inject.apply(req, host, port)
+	injected := ok && p.inject.applyHeader(req, host, port, h)
 	extra := p.extraHeadersApply(host, port, req.URL.Scheme == "https")
 	p.applyExtraHeaders(req.Header, host, port, req.URL.Scheme == "https", owned)
-	return injected || extra
+	return injected || extra, nil
+}
+
+// refusePlainInjection answers a plain-lane request whose host-owned credential could not be resolved: a deny
+// row and a 502, nothing sent upstream. A caller that hung up was never refused, so it is answered with nothing.
+func (p *Proxy) refusePlainInjection(w http.ResponseWriter, r *http.Request, host string, port int, err error) {
+	if r.Context().Err() != nil {
+		return
+	}
+	source := ruleSourceLLMMITM // the MITM lane's choice: the model-host source only for a model host
+	if !p.isLLMHost(host) {
+		source = ruleSourceArtifactMITM
+	}
+	p.emitLLMDecision(r, host, port, egress.Deny, source, nil)
+	p.httpErrorShaped(w, p.shapeOfHost(host), host, "injected credential refresh failed", err, http.StatusBadGateway,
+		brokeredFault{port: port, ruleSource: source, reason: reasonCredentialUnavailable})
 }
 
 // apply strips the sandbox's own credential headers and sets the injected one if an exactly-allowed
-// rule matches req's host (plain-HTTP path; a dynamic entry failing re-resolve just isn't injected —
-// dynamic credentials target the TLS-MITM path, which fails closed via resolve). It reports whether it injected.
+// rule matches req's host. A rule whose credential cannot be resolved is left unapplied here and reports false;
+// the plain lane resolves first and refuses that request (applyInjection) before it reaches this. It reports
+// whether it injected.
 func (i *injector) apply(req *http.Request, host string, port int) bool {
 	h, ok, err := i.resolve(host)
 	if err != nil || !ok {
 		return false
 	}
+	return i.applyHeader(req, host, port, h)
+}
+
+// applyHeader is apply for an already resolved header h.
+func (i *injector) applyHeader(req *http.Request, host string, port int, h injectedHeader) bool {
 	tls := strings.EqualFold(req.URL.Scheme, "https")
 	if h.placeholder != "" {
 		if i.allowsInjection(host, port, tls, req.Method, req.URL.Path, req.URL.EscapedPath(), req.URL.RawQuery) {
@@ -764,6 +792,20 @@ func fillPlaceholder(h http.Header, hdr injectedHeader) {
 // bootResolveQuery marks the sidecar's boot-time resolves (mirrors adoResolvePhase/adoResolvePhaseBoot).
 var bootResolveQuery = url.Values{"phase": {"boot"}}
 
+// maxInjectionResponse bounds one resolve answer: the largest credential envelope (an AWS session token or a
+// signed JWT with its header name and metadata) is far below it.
+const maxInjectionResponse = 64 << 10
+
+// transientClass names a transient resolve failure for the log without its response body: "unavailable" for a
+// 503 (with its status), "no-answer" when nothing answered.
+func transientClass(err error) (string, int) {
+	var se injectionStatusError
+	if errors.As(err, &se) {
+		return "unavailable", se.status
+	}
+	return "no-answer", 0
+}
+
 // resolveInjectionQuery calls GET /api/v1/internal/injection/{grantID} with the run token. SECURITY: the
 // only place the proxy obtains secret values, structurally unreachable from the sandbox. query carries
 // the boot phase, the Azure DevOps capability hold's per-(host, capability) ask (ado_hold.go) or a
@@ -782,7 +824,8 @@ func resolveInjectionQuery(ctx context.Context, base, token string, grantID uuid
 	if err != nil {
 		return types.ResolvedInjection{}, fmt.Errorf("injection request: %w", err)
 	}
-	defer func() { _, _ = io.Copy(io.Discard, resp.Body); _ = resp.Body.Close() }()
+	// Closed without draining: an oversized answer is abandoned, never read to its end.
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		// Echo only a short slice: this error reaches the sandbox on the MITM refresh-failure path, so
 		// 1 KiB is enough to diagnose without a full relay (masked, see httpError).
@@ -796,8 +839,15 @@ func resolveInjectionQuery(ctx context.Context, base, token string, grantID uuid
 		}
 		return types.ResolvedInjection{}, injectionStatusError{status: resp.StatusCode, body: strings.TrimSpace(string(b))}
 	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxInjectionResponse+1))
+	if err != nil {
+		return types.ResolvedInjection{}, fmt.Errorf("read injection: %w", err)
+	}
+	if len(raw) > maxInjectionResponse {
+		return types.ResolvedInjection{}, fmt.Errorf("injection resolve answer exceeds %d bytes", maxInjectionResponse)
+	}
 	var ri types.ResolvedInjection
-	if err := json.NewDecoder(resp.Body).Decode(&ri); err != nil {
+	if err := json.Unmarshal(raw, &ri); err != nil {
 		return types.ResolvedInjection{}, fmt.Errorf("decode injection: %w", err)
 	}
 	if ri.Header == "" || ri.Value == "" {

@@ -6,6 +6,7 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/placement"
+	"github.com/cjohnstoniv/wardyn/internal/secretstore"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -70,5 +72,40 @@ func TestLocalCredentialIntentsRefuseTheAWSCLI(t *testing.T) {
 	_, _, _, ref := srv.localCredentialIntents(r, createRunRequest{}, types.RunPolicySpec{}, comps, nil, types.SiteConfig{})
 	if ref == nil || ref.body.Reason != string(placement.ReasonPlacementCredential) || ref.body.Error != localAWSCLIRefusal {
 		t.Fatalf("refusal = %+v, want %s with the AWS CLI sentence", ref, placement.ReasonPlacementCredential)
+	}
+}
+
+// A redirect that needs an existing listed secret answers a retryable refusal at the placement intents and the
+// adopted-run refusal when the inventory cannot be listed. A run no redirect applies to does not read it, and a
+// successful listing that lacks the secret still leaves the redirect without an intent.
+func TestRedirectIntentsRefuseAnUnreadableSecretInventory(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil).WithContext(operatorCtx(adoTestOwner, "m@corp.example", oidc.RoleUser))
+	feed := feedSite()
+	feed.WorkspaceProviders.Git[0].BaseURLs = []string{"https://dev.azure.com"}
+	// A run across two organisations: the per-person lane is off, so the redirect carries its own token. On a
+	// single-organisation run the lane carries the feed host and the redirect reads no inventory.
+	ws := []types.WorkspaceRepo{{Repo: adoTestRepo}}
+	npm := types.RunPolicySpec{AllowedDomains: []string{"registry.npmjs.org"}, WorkspaceRepos: ws}
+	other := types.RunPolicySpec{AllowedDomains: []string{"example.org"}, WorkspaceRepos: ws}
+	srv := func(sec secretstore.Store) *Server {
+		return &Server{cfg: Config{Store: &adoTestStore{site: feed}, Secrets: sec}}
+	}
+	broken := listFailSecrets{&memSecrets{m: map[string][]byte{feedToken: []byte("v")}}}
+	_, _, _, ref := srv(broken).localCredentialIntents(r, createRunRequest{Repo: adoFabrikamRepo}, npm, runComponents{}, nil, feed)
+	if ref == nil || ref.status != http.StatusServiceUnavailable || ref.body.Reason != reasonSinkStoreUnavailable {
+		t.Errorf("placement intents with an unreadable inventory = %+v, want the retryable 503", ref)
+	}
+	if ref = srv(broken).adoptedRedirectRefusal(r, createRunRequest{Repo: adoFabrikamRepo}, npm); ref == nil || ref.status != http.StatusServiceUnavailable {
+		t.Errorf("adopted refusal with an unreadable inventory = %+v, want the retryable 503", ref)
+	}
+	if _, _, _, ref = srv(broken).localCredentialIntents(r, createRunRequest{Repo: adoFabrikamRepo}, other, runComponents{}, nil, feed); ref != nil {
+		t.Errorf("a run no redirect applies to read the inventory: %+v", ref.body)
+	}
+	empty := &memSecrets{m: map[string][]byte{}}
+	out, _, _, ref := srv(empty).localCredentialIntents(r, createRunRequest{Repo: adoFabrikamRepo}, npm, runComponents{}, nil, feed)
+	if ref != nil || slices.ContainsFunc(out, func(i placement.CredentialIntent) bool {
+		return strings.HasPrefix(i.Field, "ProxyConfig.Injection[egress_redirect:")
+	}) {
+		t.Errorf("an empty successful listing: refusal %+v intents %+v, want the redirect left without an intent", ref, out)
 	}
 }

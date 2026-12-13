@@ -27,6 +27,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runnerpool"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/sweephealth"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
@@ -546,6 +547,7 @@ func (s *Server) sweepWorkloadRunEnds(ctx context.Context) error {
 	}
 	ctx, end, ok := s.beginLeaderSweep(ctx)
 	if !ok {
+		sweephealth.NotOwner(ctx) // a follower's empty pass is not the leader's success on the shared row
 		return nil
 	}
 	defer end()

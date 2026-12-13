@@ -100,3 +100,31 @@ func TestHealthzStoreReadTimeoutStaysInsideTheProbes(t *testing.T) {
 		t.Fatalf("healthzStoreReadTimeout = %v, want 500ms", healthzStoreReadTimeout)
 	}
 }
+
+// The Helm startup probe allows /healthz one second to answer. With the production bounds and every store
+// read stalled, the reads share one budget, so the degraded answer still arrives inside that second.
+func TestHealthzAnswersInsideTheStartupBudgetAgainstAStalledStore(t *testing.T) {
+	if healthzReadBudget >= time.Second {
+		t.Fatalf("healthzReadBudget = %v, want under the startup probe's one second", healthzReadBudget)
+	}
+	released := make(chan struct{})
+	defer close(released)
+	h := newHarness(t)
+	h.srv.cfg.Store = stalledHealthzStore{blockingHeartbeatStore{released: released}}
+
+	start := time.Now()
+	rr := do(t, h.srv, http.MethodGet, "/healthz", "", "")
+	if took := time.Since(start); took >= time.Second {
+		t.Errorf("GET /healthz took %s against a stalled store, want inside the startup probe's one second", took)
+	}
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /healthz = %d against a stalled store, want 200", rr.Code)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if gt, _ := body["ebpf_groundtruth"].(map[string]any); gt["state"] != "unavailable" {
+		t.Errorf("ebpf_groundtruth = %v, want state unavailable", gt)
+	}
+}

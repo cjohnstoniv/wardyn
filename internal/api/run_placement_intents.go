@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -93,8 +94,11 @@ func (s *Server) localCredentialIntents(r *http.Request, req createRunRequest, s
 		}
 		out = append(out, placement.CredentialIntent{Field: "ProxyConfig.ADOGrant[" + lane.rowID + "]", Origin: origin})
 	}
-	out = append(out, s.localRedirectIntents(r, spec, sc, resolvedLaneHosts(lane, on))...)
-	return out, upstreams, lanes, nil
+	redirects, ref := s.localRedirectIntents(r, spec, sc, resolvedLaneHosts(lane, on))
+	if ref != nil {
+		return nil, nil, providerDispatch{}, ref
+	}
+	return append(out, redirects...), upstreams, lanes, nil
 }
 
 // localProviderIntent is every credential the chosen provider's dispatch arm
@@ -157,16 +161,11 @@ type tokenedRedirect struct {
 // tokenedRedirects is the rows whose token dispatch's planArtifactRedirect injects for a run whose policy is spec:
 // each in scope for the run, used (not refused), not on a model-serving or lane-credentialed host, and with a token
 // that resolves, one per host. Placement reads it as intents (localRedirectIntents) and an adopted run's create reads
-// it to refuse, so neither can answer apart from dispatch.
-func (s *Server) tokenedRedirects(ctx context.Context, spec types.RunPolicySpec, sc types.SiteConfig, laneHosts []string) []tokenedRedirect {
-	present := map[string]bool{}
-	if s.cfg.Secrets != nil {
-		if names, err := s.cfg.Secrets.List(ctx); err == nil {
-			for _, name := range names {
-				present[name] = true
-			}
-		}
-	}
+// it to refuse, so neither can answer apart from dispatch. The secret inventory is read only once a row names a
+// token to resolve, and its failure is errSecretStoreUnavailable: a run cannot be told to carry no organisation
+// credential from a listing that did not happen.
+func (s *Server) tokenedRedirects(ctx context.Context, spec types.RunPolicySpec, sc types.SiteConfig, laneHosts []string) ([]tokenedRedirect, error) {
+	var present map[string]bool
 	have := artifactRunHostSet(spec.AllowedDomains)
 	seen := map[string]bool{}
 	decisions := decideRedirects(sc, have) // the verdicts dispatch takes: a row it refuses carries no credential here
@@ -176,6 +175,15 @@ func (s *Server) tokenedRedirects(ctx context.Context, spec types.RunPolicySpec,
 		if decisions[i].verdict != redirectUsed || host == "" || seen[host] || !artifactRedirectApplies(row, have) || s.modelServingHosts(sc)(host) || laneCarriesHost(laneHosts, host) {
 			continue
 		}
+		if row.TokenSecretRef == "" && row.TokenIntegrationRef == "" {
+			continue // names no token, so its presence needs no listing
+		}
+		if present == nil {
+			var err error
+			if present, err = s.secretNamePresence(ctx); err != nil {
+				return nil, err
+			}
+		}
 		token, why := s.resolveRedirectToken(ctx, row, present)
 		if why != "" || token.secretName == "" {
 			continue
@@ -183,15 +191,38 @@ func (s *Server) tokenedRedirects(ctx context.Context, spec types.RunPolicySpec,
 		seen[host] = true
 		out = append(out, tokenedRedirect{index: i, host: host})
 	}
-	return out
+	return out, nil
 }
 
-func (s *Server) localRedirectIntents(r *http.Request, spec types.RunPolicySpec, sc types.SiteConfig, laneHosts []string) []placement.CredentialIntent {
+// secretNamePresence is the set of secret names the store holds; a store with none configured holds none.
+func (s *Server) secretNamePresence(ctx context.Context) (map[string]bool, error) {
+	present := map[string]bool{}
+	if s.cfg.Secrets == nil {
+		return present, nil
+	}
+	names, err := s.cfg.Secrets.List(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "api: list secrets to classify an egress redirect's credential", slog.Any("err", err))
+		return nil, errSecretStoreUnavailable
+	}
+	for _, name := range names {
+		present[name] = true
+	}
+	return present, nil
+}
+
+// localRedirectIntents is the redirects' credential intents; a secret store that cannot be listed is
+// ownershipUnreadable.
+func (s *Server) localRedirectIntents(r *http.Request, spec types.RunPolicySpec, sc types.SiteConfig, laneHosts []string) ([]placement.CredentialIntent, *runRefusal) {
+	tokened, err := s.tokenedRedirects(r.Context(), spec, sc, laneHosts)
+	if err != nil {
+		return nil, ownershipUnreadable()
+	}
 	var out []placement.CredentialIntent
-	for _, t := range s.tokenedRedirects(r.Context(), spec, sc, laneHosts) {
+	for _, t := range tokened {
 		out = append(out, placement.CredentialIntent{Field: "ProxyConfig.Injection[egress_redirect:" + strconv.Itoa(t.index) + "]", Origin: placement.CredentialOrigin{Class: placement.ClassOperator, Stored: true, Delivery: placement.ClassAPIKey}})
 	}
-	return out
+	return out, nil
 }
 
 // localADOOrigin is the one origin of an Azure DevOps lane, at admission and at

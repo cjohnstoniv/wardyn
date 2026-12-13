@@ -22,9 +22,10 @@ import (
 // type for this person that is ambiguous, or that does not exist; the
 // person's subject is a reserved principal (isReservedPrincipal); or the email
 // policy refused it (#155: no email_verified claim, email_verified false, an
-// email outside the allowed domains). Equal to oidc.DenialUserTypeAmbiguous /
+// email outside the allowed domains); or a claim the role or user type depends
+// on was withheld or undecodable. Equal to oidc.DenialUserTypeAmbiguous /
 // DenialUserTypeUnknown / DenialReservedPrincipal / DenialEmailVerifiedAbsent /
-// DenialEmailUnverified / DenialEmailDomain;
+// DenialEmailUnverified / DenialEmailDomain / DenialClaimsOverage;
 // restated here so the reason enum stays readable from this package alone.
 // authFailedReservedPrincipal is also the reason a session or wdn_ token
 // carrying a reserved principal is refused with at request time.
@@ -35,10 +36,11 @@ const (
 	authFailedEmailVerifiedAbsent = oidc.DenialEmailVerifiedAbsent
 	authFailedEmailUnverified     = oidc.DenialEmailUnverified
 	authFailedEmailDomain         = oidc.DenialEmailDomain
+	authFailedClaimsOverage       = oidc.DenialClaimsOverage
 )
 
 // auditSignInDenied records a sign-in the callback refused over its user type,
-// a reserved subject or the email policy as auth.fail. Any other reason records nothing: the
+// a reserved subject, the email policy or a withheld claim as auth.fail. Any other reason records nothing: the
 // row's enum is closed.
 func (s *Server) auditSignInDenied(r *http.Request, reason string) {
 	switch reason {
@@ -54,6 +56,8 @@ func (s *Server) auditSignInDenied(r *http.Request, reason string) {
 		s.auditAuthFailedAs(r, oidcCallbackActor, authFailedEmailUnverified)
 	case oidc.DenialEmailDomain:
 		s.auditAuthFailedAs(r, oidcCallbackActor, authFailedEmailDomain)
+	case oidc.DenialClaimsOverage:
+		s.auditAuthFailedAs(r, oidcCallbackActor, authFailedClaimsOverage)
 	case oidc.DenialIdentityDeactivated:
 		s.auditAuthFailedAs(r, oidcCallbackActor, authFailedIdentityDeactivated)
 	}

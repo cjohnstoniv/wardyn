@@ -21,33 +21,35 @@ import (
 // the full no-widening matrix for clampGitHubPermissions.
 
 // minLevel is the primitive every clamp leans on: it must return the WEAKER of
-// two access levels and fail closed (read) for anything it does not recognize.
+// two access levels and grant nothing (ok false) for anything it does not recognize.
 func TestMinLevel(t *testing.T) {
 	tests := []struct {
-		name string
-		a, b string
-		want string
+		name   string
+		a, b   string
+		want   string
+		wantOK bool
 	}{
-		{"read_read", "read", "read", "read"},
-		{"write_write", "write", "write", "write"},
-		{"admin_admin", "admin", "admin", "admin"},
+		{"read_read", "read", "read", "read", true},
+		{"write_write", "write", "write", "write", true},
+		{"admin_admin", "admin", "admin", "admin", true},
 		// Asymmetric pairs both directions: the weaker wins regardless of order.
-		{"read_write", "read", "write", "read"},
-		{"write_read", "write", "read", "read"},
-		{"write_admin", "write", "admin", "write"},
-		{"admin_write", "admin", "write", "write"},
-		{"read_admin", "read", "admin", "read"},
-		{"admin_read", "admin", "read", "read"},
-		// Fail closed: an unknown level on either side collapses to read.
-		{"unknown_a_fails_closed", "superuser", "admin", "read"},
-		{"unknown_b_fails_closed", "admin", "superuser", "read"},
-		{"both_unknown_fails_closed", "", "", "read"},
-		{"empty_vs_write", "", "write", "read"},
+		{"read_write", "read", "write", "read", true},
+		{"write_read", "write", "read", "read", true},
+		{"write_admin", "write", "admin", "write", true},
+		{"admin_write", "admin", "write", "write", true},
+		{"read_admin", "read", "admin", "read", true},
+		{"admin_read", "admin", "read", "read", true},
+		// An unknown level on either side has no rank: nothing is granted.
+		{"unknown_a_grants_nothing", "superuser", "admin", "", false},
+		{"unknown_b_grants_nothing", "admin", "superuser", "", false},
+		{"both_unknown_grant_nothing", "", "", "", false},
+		{"empty_vs_write", "", "write", "", false},
+		{"none_vs_write", "none", "write", "", false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := minLevel(tc.a, tc.b); got != tc.want {
-				t.Fatalf("minLevel(%q,%q) = %q, want %q", tc.a, tc.b, got, tc.want)
+			if got, ok := minLevel(tc.a, tc.b); got != tc.want || ok != tc.wantOK {
+				t.Fatalf("minLevel(%q,%q) = %q, %v, want %q, %v", tc.a, tc.b, got, ok, tc.want, tc.wantOK)
 			}
 		})
 	}
@@ -105,10 +107,25 @@ func TestClampGitHubPermissions_NoWideningMatrix(t *testing.T) {
 			want:      map[string]string{"metadata": "read"},
 		},
 		{
-			// Unknown access level on an in-ceiling key fails closed to read.
-			name:      "unknown_level_fails_closed_to_read",
-			requested: map[string]string{"contents": "superuser"},
-			want:      map[string]string{"metadata": "read", "contents": "read"},
+			// An unrecognized, empty or disabled level on an in-ceiling key grants nothing:
+			// the key is left out and only metadata:read remains.
+			name: "unrecognized_levels_grant_nothing",
+			requested: map[string]string{
+				"contents":      "superuser",
+				"pull_requests": "",
+			},
+			want: map[string]string{"metadata": "read"},
+		},
+		{
+			name:      "none_level_grants_nothing",
+			requested: map[string]string{"contents": "none", "pull_requests": "none"},
+			want:      map[string]string{"metadata": "read"},
+		},
+		{
+			// A bad level on one key leaves the other key's recognized level as asked.
+			name:      "bad_level_does_not_disturb_a_good_key",
+			requested: map[string]string{"contents": "", "pull_requests": "read"},
+			want:      map[string]string{"metadata": "read", "pull_requests": "read"},
 		},
 		{
 			// Mixed: in-ceiling clamp + out-of-ceiling drop in one request.

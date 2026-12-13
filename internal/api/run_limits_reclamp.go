@@ -49,20 +49,35 @@ func (s *Server) sweepRunLimits(ctx context.Context) error {
 	return s.boundaryCapUnprofiledRuns(ctx, rc, capSec, now)
 }
 
-// reclampProfiledRuns takes each profile's current limits, held to the boundary's maximum capSec
-// (0 for none), into every live run that captured it.
-func (s *Server) reclampProfiledRuns(ctx context.Context, rc store.RunLimitsReclamper, capSec int, now time.Time) error {
-	runs, err := rc.ListProfiledLiveRuns(ctx)
-	if err != nil || len(runs) == 0 {
-		return err
+// reclampPageSize is how many live runs a re-clamp pass holds at once. A variable so a test can shorten it.
+var reclampPageSize = 500
+
+// eachLiveRunPage walks a live-run population in keyset pages by id, holding one page at a time. Each run is
+// handled by its own compare-and-set, so a run that changes between pages is read again next sweep.
+func eachLiveRunPage(ctx context.Context, list func(ctx context.Context, after uuid.UUID, limit int) ([]types.AgentRun, error), page func([]types.AgentRun) error) error {
+	for after := uuid.Nil; ; {
+		runs, err := list(ctx, after, reclampPageSize)
+		if err != nil || len(runs) == 0 {
+			return err
+		}
+		if err := page(runs); err != nil {
+			return err
+		}
+		if len(runs) < reclampPageSize {
+			return nil
+		}
+		after = runs[len(runs)-1].ID
 	}
+}
+
+// profileRunLimits is each profile's current effective limits: a child is tightened to what its base carries
+// today. A profile that cannot be composed (a loop, a path past the maximum depth, a composition nothing
+// satisfies) has no current limits to tighten to, as for a deleted one; its runs keep the limits they captured.
+func (s *Server) profileRunLimits(ctx context.Context) (map[uuid.UUID]types.RunLimits, error) {
 	profiles, err := s.resolveAllUnits(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	// The EFFECTIVE limits: a child is tightened to what its base carries today. A profile that
-	// cannot be composed (a loop, a path past the maximum depth, a composition nothing satisfies) has no
-	// current limits to tighten to, as for a deleted one; its runs keep the limits they captured.
 	current := make(map[uuid.UUID]types.RunLimits, len(profiles))
 	for _, p := range profiles {
 		if p.Err != nil {
@@ -72,29 +87,50 @@ func (s *Server) reclampProfiledRuns(ctx context.Context, rc store.RunLimitsRecl
 		}
 		current[p.Row.ID] = p.Resolved.Limits.RunLimits
 	}
-	for _, run := range runs {
-		// A deleted profile has no current limits to tighten to; the run keeps
-		// the ones it captured, held to the boundary's maximum.
-		l, ok := current[*run.UnitID]
-		if !ok {
-			if capSec == 0 && len(run.RestrictionIDs) == 0 {
-				continue
+	return current, nil
+}
+
+// reclampProfiledRuns takes each profile's current limits, held to the boundary's maximum capSec
+// (0 for none), into every live run that captured it. The profiles are read with the first page, so a pass over
+// no runs reads none.
+func (s *Server) reclampProfiledRuns(ctx context.Context, rc store.RunLimitsReclamper, capSec int, now time.Time) error {
+	var current map[uuid.UUID]types.RunLimits
+	return eachLiveRunPage(ctx, rc.ListProfiledLiveRuns, func(runs []types.AgentRun) error {
+		if current == nil {
+			var err error
+			if current, err = s.profileRunLimits(ctx); err != nil {
+				return err
 			}
-			l = run.RunLimits
 		}
-		// The restrictions the run captured bind it at their current limits, whatever its unit says.
-		l, err = s.restrictionRunLimits(ctx, run, l)
-		if err != nil {
-			slog.WarnContext(ctx, "wardynd: a run's restrictions could not be read, so its limits are not re-clamped to them",
-				slog.String("run_id", run.ID.String()), slog.Any("err", err))
-			continue
+		for _, run := range runs {
+			s.reclampProfiledRun(ctx, rc, run, current, capSec, now)
 		}
-		if capSec > 0 {
-			l.MaxEndAheadSec, l.AllowNoEnd = composer.TighterSec(l.MaxEndAheadSec, capSec), false
+		return nil
+	})
+}
+
+// reclampProfiledRun is reclampProfiledRuns for one run.
+func (s *Server) reclampProfiledRun(ctx context.Context, rc store.RunLimitsReclamper, run types.AgentRun, current map[uuid.UUID]types.RunLimits, capSec int, now time.Time) {
+	// A deleted profile has no current limits to tighten to; the run keeps
+	// the ones it captured, held to the boundary's maximum.
+	l, ok := current[*run.UnitID]
+	if !ok {
+		if capSec == 0 && len(run.RestrictionIDs) == 0 {
+			return
 		}
-		s.reclampRun(ctx, rc, run, l, now, "")
+		l = run.RunLimits
 	}
-	return nil
+	// The restrictions the run captured bind it at their current limits, whatever its unit says.
+	l, err := s.restrictionRunLimits(ctx, run, l)
+	if err != nil {
+		slog.WarnContext(ctx, "wardynd: a run's restrictions could not be read, so its limits are not re-clamped to them",
+			slog.String("run_id", run.ID.String()), slog.Any("err", err))
+		return
+	}
+	if capSec > 0 {
+		l.MaxEndAheadSec, l.AllowNoEnd = composer.TighterSec(l.MaxEndAheadSec, capSec), false
+	}
+	s.reclampRun(ctx, rc, run, l, now, "")
 }
 
 // boundaryCapUnprofiledRuns holds every live run that captured no profile (an operator's, a super
@@ -105,16 +141,14 @@ func (s *Server) boundaryCapUnprofiledRuns(ctx context.Context, rc store.RunLimi
 	if capSec == 0 || !ok {
 		return nil
 	}
-	runs, err := ul.ListUnprofiledLiveRuns(ctx)
-	if err != nil {
-		return err
-	}
-	for _, run := range runs {
-		l := run.RunLimits
-		l.MaxEndAheadSec, l.AllowNoEnd = composer.TighterSec(l.MaxEndAheadSec, capSec), false
-		s.reclampRun(ctx, rc, run, l, now, policyref.LayerBoundary)
-	}
-	return nil
+	return eachLiveRunPage(ctx, ul.ListUnprofiledLiveRuns, func(runs []types.AgentRun) error {
+		for _, run := range runs {
+			l := run.RunLimits
+			l.MaxEndAheadSec, l.AllowNoEnd = composer.TighterSec(l.MaxEndAheadSec, capSec), false
+			s.reclampRun(ctx, rc, run, l, now, policyref.LayerBoundary)
+		}
+		return nil
+	})
 }
 
 // reclampRun takes the profile's current limits into one run wherever they are

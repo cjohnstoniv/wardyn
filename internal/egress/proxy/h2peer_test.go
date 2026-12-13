@@ -287,7 +287,7 @@ func TestUpstreamProtocolMismatch_MITM_AWSLane(t *testing.T) {
 	})
 
 	rec := httptest.NewRecorder()
-	p.serveMITMRequest(rec, httptest.NewRequest(http.MethodPost, "https://"+awsHost+"/", nil), awsHost, 443)
+	p.serveMITMRequest(rec, httptest.NewRequest(http.MethodGet, "https://"+awsHost+"/", nil), awsHost, 443)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400 (body %q)", rec.Code, rec.Body.String())

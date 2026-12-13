@@ -41,6 +41,9 @@ type vmSignInTestStore struct {
 	markErr error
 	readErr error
 	nextErr error
+	// beginResumeErr fails BeginDesktopVMAgentResume; clearErr fails ResumeDesktopVMAgent.
+	beginResumeErr error
+	clearErr       error
 	// onRead, when set, runs as each DesktopVMSignIns begins, with the read's context, and what it
 	// returns runs once that read has taken its answer, before the answer is returned: writes landing
 	// just before and just after.
@@ -179,10 +182,23 @@ func (s *vmSignInTestStore) PauseDesktopVMAgent(_ context.Context, runID uuid.UU
 		return false, s.markErr
 	}
 	row, ok := s.rows[runID]
-	if !ok || !signInsKept(row.Store) || row.PausedAt != nil || row.PauseGeneration != gen { // as the store's SQL: memory or run_disk
+	if !ok || !signInsKept(row.Store) || row.PausedAt != nil && row.ResumingAt == nil || row.PauseGeneration != gen { // as the store's SQL: memory or run_disk
 		return false, nil
 	}
-	row.PausedBy, row.PausedAt = by, &at
+	row.PausedBy, row.PausedAt, row.ResumingAt = by, &at, nil
+	s.rows[runID] = row
+	return true, nil
+}
+
+func (s *vmSignInTestStore) BeginDesktopVMAgentResume(_ context.Context, runID uuid.UUID, pausedAt time.Time, gen int64) (bool, error) {
+	s.vmu.Lock()
+	defer s.vmu.Unlock()
+	row, ok := s.rows[runID]
+	if !ok || s.beginResumeErr != nil || row.PausedAt == nil || !row.PausedAt.Equal(pausedAt) || row.PauseGeneration != gen {
+		return false, s.beginResumeErr
+	}
+	now := time.Now()
+	row.ResumingAt = &now
 	s.rows[runID] = row
 	return true, nil
 }
@@ -191,11 +207,14 @@ func (s *vmSignInTestStore) ResumeDesktopVMAgent(_ context.Context, runID uuid.U
 	s.vmu.Lock()
 	defer s.vmu.Unlock()
 	row, ok := s.rows[runID]
+	if s.clearErr != nil {
+		return "", time.Time{}, false, s.clearErr
+	}
 	if !ok || row.PausedAt == nil || !row.PausedAt.Equal(pausedAt) || row.PauseGeneration != gen {
 		return "", time.Time{}, false, nil
 	}
 	by, at := row.PausedBy, *row.PausedAt
-	row.PausedBy, row.PausedAt = "", nil
+	row.PausedBy, row.PausedAt, row.ResumingAt = "", nil, nil
 	s.rows[runID] = row
 	return by, at, true, nil
 }
@@ -215,7 +234,7 @@ func (s *vmSignInTestStore) EndStoppedDesktopVMAgentPause(ctx context.Context, r
 		return "", time.Time{}, time.Time{}, false, nil
 	}
 	by, at := row.PausedBy, *row.PausedAt
-	row.PausedBy, row.PausedAt = "", nil
+	row.PausedBy, row.PausedAt, row.ResumingAt = "", nil, nil
 	s.rows[runID] = row
 	return by, at, stop.at, true, nil
 }

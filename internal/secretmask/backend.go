@@ -43,7 +43,7 @@ type Backend interface {
 	// It refuses an owner erased after generation and succeeds only after the
 	// committed rows are applied and the requested values are available to mask.
 	PutGlobal(generation int64, owner, name string, values []GlobalPut, merge bool, now time.Time) error
-	// EvictGlobal tombstones the credential's current values.
+	// EvictGlobal retires the credential's current values.
 	EvictGlobal(owner, name string, now time.Time) error
 	// RetireOwnerGlobals retires every current credential value of owner.
 	RetireOwnerGlobals(ctx context.Context, owner string, now time.Time) error

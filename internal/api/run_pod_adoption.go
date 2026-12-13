@@ -174,7 +174,10 @@ func (s *Server) adoptedRedirectRefusal(r *http.Request, req createRunRequest, s
 		return nil
 	}
 	lane, on := resolveADOEntraRun(sc, spec.WorkspaceRepos, req.Repo, adoLaneOwnerOf(r))
-	tokened := s.tokenedRedirects(r.Context(), spec, sc, resolvedLaneHosts(lane, on))
+	tokened, err := s.tokenedRedirects(r.Context(), spec, sc, resolvedLaneHosts(lane, on))
+	if err != nil {
+		return ownershipUnreadable()
+	}
 	if len(tokened) == 0 {
 		return nil
 	}

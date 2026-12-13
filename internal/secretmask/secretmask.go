@@ -305,7 +305,7 @@ func containsValue(set []globalValue, v []byte) bool {
 // EvictGlobal retires every current value of the credential (owner, name): the
 // credential was deleted. The values stay masked until SweepGlobals drops them.
 // Idempotent. now is read as on AddGlobal. With a Backend the committed rows
-// are tombstoned first, and an error means they are still there.
+// are retired first, and an error means they are still current.
 func (r *Registry) EvictGlobal(owner, name string, now time.Time) error {
 	if r == nil {
 		return nil

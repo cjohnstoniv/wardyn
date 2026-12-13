@@ -49,9 +49,9 @@ func fakeLocker(stmts fenceStmts) *PGLocker {
 func startKey(obj int32) LockKey { return LockKey{Class: RunStartLockClass, Obj: obj} }
 
 func gateSize(l *PGLocker) int {
-	l.fence.gateMu.Lock()
-	defer l.fence.gateMu.Unlock()
-	return len(l.fence.gate)
+	l.fence.gate.mu.Lock()
+	defer l.fence.gate.mu.Unlock()
+	return len(l.fence.gate.m)
 }
 
 // TestFenceInProcessGateExcludesSameKey: the fake session answers every try true, as a re-entrant advisory lock
@@ -311,5 +311,50 @@ func TestFenceLockHeldBusyPastItsCap(t *testing.T) {
 
 	if _, err := held(fenceHeldWait + time.Second); err != nil {
 		t.Fatalf("LockHeld beside a stream of statements = %v; want nil", err)
+	}
+}
+
+// TestFenceReleasedNestedHoldCannotAuthorizeReentry: releasing a nested start lock ends its context, which can then
+// neither re-enter its key (a further take reaches the session) nor confirm it to LockHeld once another hold has
+// taken the same key; the outer hold still confirms its own.
+func TestFenceReleasedNestedHoldCannotAuthorizeReentry(t *testing.T) {
+	stmts := &fakeFence{}
+	l := fakeLocker(stmts)
+	octx, release, err := l.Lock(context.Background(), startKey(1), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	cctx, crelease, err := l.Lock(octx, startKey(2), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tries := stmts.tries.Load()
+	if _, rrelease, ok, err := l.TryLock(cctx, startKey(2)); !ok || err != nil || stmts.tries.Load() != tries {
+		t.Fatalf("re-entry through the live nested hold = %v, %v, %d new tries; want true, nil, 0", ok, err, stmts.tries.Load()-tries)
+	} else {
+		rrelease()
+	}
+	crelease()
+	if cctx.Err() == nil {
+		t.Error("the nested hold's context outlived its release")
+	}
+	tries = stmts.tries.Load()
+	if _, rrelease, _, _ := l.TryLock(cctx, startKey(2)); rrelease != nil {
+		rrelease()
+	}
+	if stmts.tries.Load() == tries {
+		t.Error("a released nested hold's context re-entered its key without taking it")
+	}
+	_, again, err := l.Lock(octx, startKey(2), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again()
+	if err := LockHeld(cctx); !errors.Is(err, ErrLockLost) {
+		t.Errorf("LockHeld on a released nested hold's context = %v, want ErrLockLost", err)
+	}
+	if err := LockHeld(octx); err != nil {
+		t.Errorf("LockHeld on the outer hold = %v, want nil", err)
 	}
 }

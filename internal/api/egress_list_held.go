@@ -421,14 +421,20 @@ func newRefreshPlan(st listState, cur types.EgressListSource, at time.Time) *lis
 		credName: cur.Name, at: at}
 }
 
-// planListFailure records a failed attempt made at at. A row is written only on entering failing.
+// planListFailure records a failed attempt made at at. A row is written on entering failing and when the failure's
+// class changes during one outage; an attempt that fails the same way writes none.
 func (s *Server) planListFailure(ctx context.Context, st listState, cur types.EgressListSource, class string,
 	at time.Time) (*listPlan, error) {
 	p := newRefreshPlan(st, cur, at)
 	p.failure = class
-	if cur.FailingSince == nil {
+	if cur.FailingSince == nil || cur.LastError != class {
+		// Microseconds are what the database keeps, so both rows of an outage carry the same value.
+		since := at.UTC().Truncate(time.Microsecond)
+		if cur.FailingSince != nil {
+			since = cur.FailingSince.UTC().Truncate(time.Microsecond)
+		}
 		if err := s.addListRow(ctx, p, systemListActor, listSourceRefreshAction, cur.Name, map[string]any{
-			"name": cur.Name, "outcome": "failing", "class": class, "failing_since": at,
+			"name": cur.Name, "outcome": "failing", "class": class, "failing_since": since,
 		}); err != nil {
 			return nil, err
 		}

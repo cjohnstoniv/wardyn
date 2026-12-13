@@ -938,7 +938,7 @@ func TestSweepReachesRunByMCPRelayNetPol(t *testing.T) {
 			if err := cs.Tracker().Add(np); err != nil {
 				t.Fatal(err)
 			}
-			got, _, err := d.sweepCandidates(context.Background())
+			got, _, _, err := d.sweepCandidates(context.Background())
 			if err != nil {
 				t.Fatal(err)
 			}

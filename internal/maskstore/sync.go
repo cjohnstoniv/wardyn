@@ -393,6 +393,8 @@ func (s *Store) applyRow(ctx context.Context, r row, keys map[keyID][]byte) erro
 		delete(s.sync.rows, r.id)
 		s.sync.mu.Unlock()
 		if r.retiredAt != nil && rf.bucket == bucketGlobal {
+			// Only an earlier release's EvictGlobal tombstones a row with a
+			// retirement; EvictGlobal now retires a row and keeps it sealed.
 			// The registry keeps its own copy through the grace; this one is done.
 			// A row already retired there keeps the retirement it has.
 			s.reg.RetireGlobalValue(rf.id, *r.retiredAt)

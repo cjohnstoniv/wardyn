@@ -817,3 +817,58 @@ func TestSweepOrphanedSandboxes_OrphanedRunLosesItsDNSVolume(t *testing.T) {
 		t.Error("the orphan teardown left the run's DNS volume")
 	}
 }
+
+// resolverInspectDocker is fakeDocker whose VolumeInspect, once armed, records the time left on its context's
+// deadline and then answers as an unreachable daemon; a call with no deadline answers errNoDeadline.
+type resolverInspectDocker struct {
+	*fakeDocker
+	armed bool
+	left  []time.Duration
+}
+
+var errNoDeadline = errors.New("test: the resolver removal ran with no deadline")
+
+func (f *resolverInspectDocker) VolumeInspect(ctx context.Context, id string, o client.VolumeInspectOptions) (client.VolumeInspectResult, error) {
+	if !f.armed {
+		return f.fakeDocker.VolumeInspect(ctx, id, o)
+	}
+	dl, ok := ctx.Deadline()
+	if !ok {
+		return client.VolumeInspectResult{}, errNoDeadline
+	}
+	f.left = append(f.left, time.Until(dl))
+	return client.VolumeInspectResult{}, errors.New("daemon: connection reset")
+}
+
+// TestMountProxyResolver_RollbackRemovalHasItsOwnDeadline: the resolver's removal after a failed create runs on a
+// deadline of its own, driveSeedRemoveTimeout at most, and the create's error and the pending orphan cleanup both
+// reach the caller with the proxy kept.
+func TestMountProxyResolver_RollbackRemovalHasItsOwnDeadline(t *testing.T) {
+	f := newFakeDocker()
+	f.failVolumeCreate = true
+	rd := &resolverInspectDocker{fakeDocker: f}
+	d := newWithClient(rd, Config{ProxyImage: "wardyn-proxy:dev"})
+	netUndone := false
+	rb := &createRollback{undoNet: func() { netUndone = true }}
+	ctx, cancelCreate := context.WithCancel(context.Background())
+	undo, err := d.mountProxyResolver(ctx, uuid.New(), "172.20.0.2", "28.0.0", &container.HostConfig{})
+	if err == nil || undo == nil {
+		t.Fatalf("mountProxyResolver = (%v, %v), want an undo and the seed's error", undo != nil, err)
+	}
+	rb.addResolver(undo)
+	cancelCreate()
+	rd.armed = true
+	got := rb.run(err)
+	if errors.Is(got, errNoDeadline) {
+		t.Fatalf("rollback = %v, want the resolver removal on a deadline", got)
+	}
+	if !errors.Is(got, err) || !strings.Contains(got.Error(), "connection reset") || !strings.Contains(got.Error(), "kept for the orphan sweep") {
+		t.Fatalf("rollback = %v, want the create's error and the removal's, with the proxy kept", got)
+	}
+	if netUndone {
+		t.Error("the network was undone with a resolver volume pending")
+	}
+	if len(rd.left) != 1 || rd.left[0] <= 0 || rd.left[0] > driveSeedRemoveTimeout {
+		t.Fatalf("resolver removal had %v left on its deadline; want one within (0, %v]", rd.left, driveSeedRemoveTimeout)
+	}
+}

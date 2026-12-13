@@ -703,7 +703,9 @@ func (b *Broker) githubAPIPermissions(ctx context.Context, sc githubScope) (map[
 	out := map[string]string{"metadata": "read"}
 	for perm, level := range want {
 		if have, ok := app[perm]; ok && perm != "metadata" {
-			out[perm] = minLevel(level, have)
+			if lvl, ok := minLevel(level, have); ok {
+				out[perm] = lvl
+			}
 		}
 	}
 	return out, nil

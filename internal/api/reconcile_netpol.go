@@ -29,13 +29,19 @@ func (s *Server) auditK8sNetpolIfUnenforced(ctx context.Context) string {
 		return ""
 	}
 	verdict := k8sNetpolVerdict(driver, caps)
+	s.auditK8sNetpolFailIfAdverse(ctx, driver, verdict)
+	return verdict
+}
+
+// auditK8sNetpolFailIfAdverse writes the "k8s.netpol.fail" row when verdict is "unenforced" or "acknowledged"
+// and nothing otherwise: the first observation of a posture that runs sandboxes without a proven NetworkPolicy.
+func (s *Server) auditK8sNetpolFailIfAdverse(ctx context.Context, driver, verdict string) {
 	if verdict != "unenforced" && verdict != "acknowledged" {
-		return verdict
+		return
 	}
 	s.recordAudit(ctx, s.auditEvent(nil, types.ActorSystem, "wardyn/reconcile",
 		"k8s.netpol.fail", driver, "failure",
 		mustJSON(map[string]any{"verdict": verdict, "driver": driver})))
-	return verdict
 }
 
 // watchK8sNetpolVerdict reads the NetworkPolicy verdict every `every` until ctx
@@ -57,7 +63,9 @@ func (s *Server) watchK8sNetpolVerdict(ctx context.Context, every time.Duration,
 // last, in either direction: a failed re-check that refuses new sandboxes, and
 // the check that proves enforcement again. The outcome is "success" only when the
 // new verdict is "enforced". A verdict first read here (last == "", boot could
-// not read one) is the baseline, not a change; an unreadable one keeps last.
+// not read one) is the baseline, and is audited as the boot read is: an
+// "unenforced" or "acknowledged" one writes "k8s.netpol.fail". An unreadable
+// verdict keeps last.
 func (s *Server) auditK8sNetpolChange(ctx context.Context, last string) string {
 	driver := s.cfg.Runner.Name()
 	caps, err := s.cfg.Runner.Capabilities(ctx)
@@ -65,8 +73,12 @@ func (s *Server) auditK8sNetpolChange(ctx context.Context, last string) string {
 		return last
 	}
 	verdict := k8sNetpolVerdict(driver, caps)
-	if verdict == "" || verdict == last || last == "" {
+	if verdict == "" || verdict == last {
 		return cmp.Or(verdict, last)
+	}
+	if last == "" {
+		s.auditK8sNetpolFailIfAdverse(ctx, driver, verdict)
+		return verdict
 	}
 	s.auditNetpolUpdate(ctx, "wardyn/reconcile", driver, verdict, last, caps.NetworkPolicyCheck.At, map[string]any{"driver": driver})
 	return verdict

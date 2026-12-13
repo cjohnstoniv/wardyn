@@ -347,6 +347,8 @@ func (s *Server) operatorSetupRows(ctx context.Context, rnr SetupRunner, siteCfg
 		checks = append(checks, s.upgradeChecks(ctx, siteCfg)...)
 		// private_ip_refusals: hosts a run's proxy refused for resolving into liftable private space. Never Blocking.
 		checks = append(checks, s.privateIPRefusalsRows(ctx, siteCfg)...)
+		// aws_signin_reach:<oidc|portal>:<region>: whether wardynd reaches the AWS sign-in hosts. Never Blocking.
+		checks = append(checks, s.awsSignInReachRows(siteCfg)...)
 	}
 	// High availability rows: present only while WARDYN_HA is on, and read
 	// Postgres, so they share this operator-only gate.

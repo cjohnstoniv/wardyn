@@ -18,7 +18,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"maps"
 	"net/http"
 	"net/url"
@@ -149,13 +148,9 @@ func (s *Server) adoEntraAccessFor(ctx context.Context, cfg ADOEntraConfig, owne
 		parts = append(parts[:4], "ceiling", strings.Join(cfg.Scopes, " "))
 	}
 	key := strings.Join(parts, "\x00")
-	if a, ok := s.adoEntraTokens.get(key, s.cfg.Now()); ok && !fresh {
-		rev, guarded, err := s.entraRevision(ctx, owner, adoCapture(cfg))
-		if err == nil && (!guarded || (rev != "" && rev == a.rev)) {
-			return a.ADOEntraAccess, nil
-		}
-		if err == nil {
-			s.adoEntraTokens.forget(owner) // deleted or replaced on another replica: what is held here came from the old one
+	if !fresh {
+		if a, ok := s.cachedADOEntraAccess(ctx, cfg, owner, key); ok {
+			return a, nil
 		}
 	}
 	if scopes == nil {
@@ -172,6 +167,13 @@ func (s *Server) adoEntraAccessFor(ctx context.Context, cfg ADOEntraConfig, owne
 		return ADOEntraAccess{}, err
 	}
 	defer unlock()
+	// A caller ahead of this one may have just filled the key, so a miss is
+	// asked again under the lock before it redeems; fresh always redeems.
+	if !fresh {
+		if a, ok := s.cachedADOEntraAccess(lctx, cfg, owner, key); ok {
+			return a, nil
+		}
+	}
 	a, err := s.redeemADOEntraAccessLocked(lctx, cfg, owner, scopes)
 	if err != nil {
 		return ADOEntraAccess{}, err
@@ -184,6 +186,23 @@ func (s *Server) adoEntraAccessFor(ctx context.Context, cfg ADOEntraConfig, owne
 	}
 	s.adoEntraTokens.put(key, adoEntraCached{ADOEntraAccess: a, rev: rev, filled: s.cfg.Now()})
 	return a, nil
+}
+
+// cachedADOEntraAccess is the token held under key while it is comfortably live
+// and the stored sign-in is still the revision it was redeemed from.
+func (s *Server) cachedADOEntraAccess(ctx context.Context, cfg ADOEntraConfig, owner, key string) (ADOEntraAccess, bool) {
+	a, ok := s.adoEntraTokens.get(key, s.cfg.Now())
+	if !ok {
+		return ADOEntraAccess{}, false
+	}
+	rev, guarded, err := s.entraRevision(ctx, owner, adoCapture(cfg))
+	if err == nil && (!guarded || (rev != "" && rev == a.rev)) {
+		return a.ADOEntraAccess, true
+	}
+	if err == nil {
+		s.adoEntraTokens.forget(owner) // deleted or replaced on another replica: what is held here came from the old one
+	}
+	return ADOEntraAccess{}, false
 }
 
 // adoRequestScopes is what a resolve asks the authority for: the row's
@@ -240,11 +259,13 @@ func (s *Server) resolveADOInjection(w http.ResponseWriter, r *http.Request,
 		return true
 	}
 
-	snapshot, ok := s.adoEntraGrantSnapshot(ctx, claims.RunID, grantID)
+	snapshot, ok, gerr := s.adoEntraGrantSnapshot(ctx, claims.RunID, grantID)
 	if !ok {
 		// A grant naming this sentinel with no snapshot was hand-authored (a
-		// policy, an inline grant). The snapshot IS the authorization.
-		return fail(http.StatusForbidden, reasonMissingScopeSnapshot, adoResolveScopeChangedRefusal, nil)
+		// policy, an inline grant). The snapshot IS the authorization. A grant
+		// list that could not be read is the store's answer, not the grant's.
+		status, reason, body := grantSnapshotRefusal(gerr, adoResolveScopeChangedRefusal)
+		return fail(status, reason, body, nil)
 	}
 	if snapshot.OwnerSubject != claims.Sub {
 		return fail(http.StatusForbidden, reasonOwnerNotCaller, adoResolveScopeChangedRefusal,
@@ -346,15 +367,16 @@ func (s *Server) resolveADOInjection(w http.ResponseWriter, r *http.Request,
 				"provider_row": snapshot.ProviderRowID, "granted_scope": strings.Join(access.Scopes, " ")})))
 		return fail(http.StatusForbidden, why, adoResolveBearerMintScopes, map[string]any{"owner": snapshot.OwnerSubject})
 	}
-	if capAsk.capability != "" && s.settleADOCapability(w, r, claims, snapshot, cfg, grantID, minted.JTI, capAsk, need, access, fail) {
-		return true
-	}
-
 	// The ONE wire shape, forced whatever the grant authored — the subscription
 	// sentinel's rule: a crossed-wire grant must not put a live bearer in some
 	// other header.
 	value := formatInjectionValue(adoEntraInjectFormat, []byte(access.AccessToken))
+	// Masked before a once approval is spent, so the spend is the last step that
+	// can refuse this resolve.
 	if s.refuseUnmasked(w, r, claims, "injection.resolve", []byte(access.AccessToken), []byte(value)) {
+		return true
+	}
+	if capAsk.capability != "" && s.settleADOCapability(w, r, claims, snapshot, cfg, grantID, minted.JTI, capAsk, need, access, fail) {
 		return true
 	}
 	data := adoResolveSuccessAudit(grantID, minted.JTI, snapshot, responseCaps, access, capAsk)
@@ -450,24 +472,13 @@ func (s *Server) adoEntraConfigFor(ctx context.Context, sn adoEntraScopeSnapshot
 // adoEntraGrantSnapshot reads the dispatch-time snapshot off the grant itself,
 // through the RUN's own grant list — which re-proves run binding independently
 // of the broker's own check (awsSSOGrantSnapshot's rule).
-func (s *Server) adoEntraGrantSnapshot(ctx context.Context, runID, grantID uuid.UUID) (adoEntraScopeSnapshot, bool) {
-	grants, err := s.cfg.Store.ListGrantsByRun(ctx, runID)
-	if err != nil {
-		return adoEntraScopeSnapshot{}, false
+func (s *Server) adoEntraGrantSnapshot(ctx context.Context, runID, grantID uuid.UUID) (adoEntraScopeSnapshot, bool, error) {
+	var sn adoEntraScopeSnapshot
+	found, err := s.grantSnapshot(ctx, runID, grantID, &sn)
+	if err != nil || !found || !sn.authored() {
+		return adoEntraScopeSnapshot{}, false, err
 	}
-	for _, g := range grants {
-		if g.ID != grantID {
-			continue
-		}
-		var sc struct {
-			Snapshot adoEntraScopeSnapshot `json:"snapshot"`
-		}
-		if json.Unmarshal(g.Spec.Scope, &sc) != nil || !sc.Snapshot.authored() {
-			return adoEntraScopeSnapshot{}, false
-		}
-		return sc.Snapshot, true
-	}
-	return adoEntraScopeSnapshot{}, false
+	return sn, true, nil
 }
 
 // driftFrom compares the snapshot against the LIVE provider row, returning the

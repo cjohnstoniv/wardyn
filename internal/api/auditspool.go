@@ -10,7 +10,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -274,15 +273,21 @@ func (a *AuditSpool) appendLine(ev types.AuditEvent, decision bool) error {
 // safe fallback is to append exactly as before (a healthy or unreadable file is
 // never given a spurious separator).
 func (a *AuditSpool) endsUnterminated() bool {
-	fi, err := a.f.Stat()
+	torn, err := fileEndsUnterminated(a.f)
+	return err == nil && torn
+}
+
+// fileEndsUnterminated reports whether f's last byte is not '\n'. An empty file is terminated.
+func fileEndsUnterminated(f *os.File) (bool, error) {
+	fi, err := f.Stat()
 	if err != nil || fi.Size() == 0 {
-		return false
+		return false, err
 	}
 	var last [1]byte
-	if _, err := a.f.ReadAt(last[:], fi.Size()-1); err != nil {
-		return false
+	if _, err := f.ReadAt(last[:], fi.Size()-1); err != nil {
+		return false, err
 	}
-	return last[0] != '\n'
+	return last[0] != '\n', nil
 }
 
 // auditWriteTimedOut reports whether a store rejection was a WAIT the DATABASE
@@ -786,56 +791,6 @@ func (a *AuditSpool) strikeLine(line []byte) int {
 	a.poisonHits++
 	return a.poisonHits
 }
-
-// quarantineLine appends line verbatim to the sidecar quarantine file and fsyncs it BEFORE Drain consumes it from the
-// spool, so the event exists in two places at once rather than in none at any instant. Verbatim, so the file is a valid
-// JSONL spool an operator can move back once the cause is fixed; the reason lives in the log line and the /metrics
-// counter, not the payload. The move is not recorded as an audit event through rec: the store just refused a write from
-// this spool, and a report written through the failing path into the log it is about is the worst of both. The signals
-// are the log line below, wardyn_audit_spool_quarantined_total, and the file itself. The one row Drain does write first
-// is the run's note (noteRunEventSetAside), and Drain keeps the line when the store refuses that too.
-//
-// Caller must hold a.mu (Drain does); it takes a.qmu for the sidecar.
-func (a *AuditSpool) quarantineLine(ctx context.Context, line []byte, ev types.AuditEvent, cause error) error {
-	a.qmu.Lock()
-	defer a.qmu.Unlock()
-	qf, err := os.OpenFile(a.quarantinePath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return fmt.Errorf("open audit spool quarantine: %w", err)
-	}
-	if _, err := qf.Write(append(append([]byte{}, line...), '\n')); err != nil {
-		qf.Close()
-		return fmt.Errorf("write audit spool quarantine: %w", err)
-	}
-	if err := qf.Sync(); err != nil {
-		qf.Close()
-		return fmt.Errorf("sync audit spool quarantine: %w", err)
-	}
-	if err := qf.Close(); err != nil {
-		return fmt.Errorf("close audit spool quarantine: %w", err)
-	}
-	// The first move creates the file, and Drain gives the line up as soon as
-	// this returns, so the file's name must be durable before then too.
-	if err := a.syncDir(); err != nil {
-		return fmt.Errorf("sync audit spool directory: %w", err)
-	}
-	a.quarantined.Add(1)
-	// The event's identifying fields, never its data payload: this line is
-	// already being written to a file, and a log is not the place to widen who
-	// can read an audit event's contents.
-	slog.ErrorContext(ctx, "wardynd: audit spool line quarantined after repeated store rejection; the queryable trail is missing this event until it is re-fed",
-		slog.String("quarantine_file", a.quarantinePath()),
-		slog.String("event_id", ev.ID.String()),
-		slog.String("action", ev.Action),
-		slog.Int("attempts", a.poisonHits),
-		slog.String("store_error_class", storeErrorClass(cause)),
-		slog.String("sqlstate", storeErrorSQLState(cause)))
-	return nil
-}
-
-// quarantinePath is the sidecar the spool moves rejected lines to. Beside the
-// spool on purpose: same directory, same 0600, same operator.
-func (a *AuditSpool) quarantinePath() string { return a.path + ".quarantine" }
 
 // Lines reports how many events are sitting in the spool right now — the audit
 // backlog a store outage builds up, and the count that has to drain back before

@@ -85,7 +85,7 @@ func TestPG_RunProxyStarts(t *testing.T) {
 	// Containment: only the active failed start is retried; a failed stop keeps it there, a confirmed
 	// one takes it out and stays.
 	overdue := func() []int {
-		starts, err := pg.OverdueProxyStarts(ctx)
+		starts, err := pg.OverdueProxyStarts(ctx, store.ProxyStartKey{}, 100)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -206,5 +206,56 @@ func TestPG_LegacyStartNeverEnforces(t *testing.T) {
 	}
 	if p, ok, err := pg.ActiveProxyStart(ctx, run.ID); err != nil || !ok || p.State != types.ProxyStartUnconfirmed {
 		t.Fatalf("active start = %+v %v %v; want unconfirmed", p, ok, err)
+	}
+}
+
+// OverdueProxyStarts pages by (run, generation): each read holds at most the limit, a page's last start is the next
+// page's key, and the pages together list every overdue start once, in order.
+func TestPG_OverdueProxyStartsPaging(t *testing.T) {
+	pool := runsPGPool(t)
+	ctx := context.Background()
+	pg := store.NewPG(pool)
+	const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	mine := map[string]bool{}
+	for range 3 {
+		run := newRun(types.RunRunning)
+		persistRun(t, ctx, pool, run)
+		if _, err := pg.BeginProxyStart(ctx, run.ID, 1, "J0", store.ProxyStartExpected, false); err != nil {
+			t.Fatal(err)
+		}
+		if ch, err := pg.AnswerProxyStart(ctx, run.ID, 1, sha, -time.Second); err != nil || ch.Settled != types.ProxyStartFailed {
+			t.Fatalf("answer past its deadline = %+v, %v; want failed", ch, err)
+		}
+		mine[run.ID.String()] = true
+	}
+	var after store.ProxyStartKey
+	var seen []string
+	for {
+		page, err := pg.OverdueProxyStarts(ctx, after, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page) > 2 {
+			t.Fatalf("page of %d starts, want at most 2", len(page))
+		}
+		for _, p := range page {
+			if id := p.RunID.String(); len(seen) > 0 && id <= seen[len(seen)-1] {
+				t.Fatalf("start %s after %s: pages not in run order", id, seen[len(seen)-1])
+			}
+			seen = append(seen, p.RunID.String())
+		}
+		if len(page) < 2 {
+			break
+		}
+		after = store.ProxyStartKey{RunID: page[len(page)-1].RunID, Generation: page[len(page)-1].Generation}
+	}
+	got := 0
+	for _, id := range seen {
+		if mine[id] {
+			got++
+		}
+	}
+	if got != len(mine) {
+		t.Errorf("paged listing holds %d of the %d overdue starts", got, len(mine))
 	}
 }

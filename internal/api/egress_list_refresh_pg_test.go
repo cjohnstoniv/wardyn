@@ -131,3 +131,39 @@ func TestListSourceStaleFailureAfterARecoveryIsDropped(t *testing.T) {
 		t.Fatalf("refresh rows = %v, %d at the sink; want the failing row and the recovery only", outcomes, sent)
 	}
 }
+
+// A failing source writes one refresh row for an outage that keeps one class and one more when the class changes,
+// still naming the failing_since the outage began; the unit's binding shows the current class and no more.
+func TestListSourceRefreshFailureClassChange(t *testing.T) {
+	e := newLSEnv(t, false)
+	if w := e.call(e.alice, http.MethodPut, lsPath, lsBody("allowed_domains", lsUnit(e.unit.ID))); w.Code != http.StatusOK {
+		t.Fatalf("put = %d %s", w.Code, w.Body)
+	}
+	ctx := context.Background()
+	refresh := func(class string) {
+		t.Helper()
+		e.files.fail[lsURL] = &egresslist.Error{Class: class}
+		cur, _ := e.source()
+		if err := e.srv.refreshListSource(ctx, cur); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refresh(egresslist.ClassFetchStatus)
+	refresh(egresslist.ClassFetchStatus)
+	if n := len(e.rows(listSourceRefreshAction)); n != 1 {
+		t.Fatalf("refresh rows after two identical failures = %d, want 1", n)
+	}
+	refresh(egresslist.ClassFetchTLS)
+	rows := e.rows(listSourceRefreshAction)
+	if len(rows) != 2 || rows[1].Data["class"] != egresslist.ClassFetchTLS || rows[1].Data["failing_since"] != rows[0].Data["failing_since"] {
+		t.Fatalf("refresh rows = %+v, want a second failing row for the new class with the outage's start", rows)
+	}
+	bindings, err := e.srv.unitListBindings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := bindings(e.profile(e.unit.ID).ListStamps)
+	if len(got) != 1 || got[0].FailureClass != egresslist.ClassFetchTLS {
+		t.Fatalf("unit bindings = %+v, want failure_class %s", got, egresslist.ClassFetchTLS)
+	}
+}

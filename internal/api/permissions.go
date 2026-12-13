@@ -543,7 +543,8 @@ func (s *Server) handlePutCapabilityEnforcement(w http.ResponseWriter, r *http.R
 // ListCapabilityGrantsFor(users, groups, userType) — the same subject
 // resolution capAllowed itself uses — so the console can answer "am I
 // granted X" the identical way the server would, without a dedicated
-// per-value probe endpoint.
+// per-value probe endpoint. An allow the caller matches only through an email
+// sign-in does not vouch for is no grant there either (unverifiedEmailAllow).
 type meCapabilitiesResponse struct {
 	Grants              []types.CapabilityGrant `json:"grants"`
 	Enforcement         map[string]bool         `json:"enforcement"`
@@ -587,9 +588,22 @@ func (s *Server) handleMeCapabilities(w http.ResponseWriter, r *http.Request) {
 			return pg.ListCapabilityGrantsForPage(ctx, subj.users, subj.groups, subj.userType, p)
 		}
 	}
-	grants, truncated, err := pagedItems(page, pageFn, func() ([]types.CapabilityGrant, error) {
+	allFn := func() ([]types.CapabilityGrant, error) {
 		return s.cfg.Store.ListCapabilityGrantsFor(ctx, subj.users, subj.groups, subj.userType)
-	})
+	}
+	if subj.unverifiedEmail != "" {
+		// An allow matched only by an email sign-in does not vouch for is no grant (unverifiedEmailAllow), so it
+		// leaves the candidate set before the window is cut: the DB window cannot apply that rule.
+		pageFn = nil
+		allFn = func() ([]types.CapabilityGrant, error) {
+			rows, err := s.cfg.Store.ListCapabilityGrantsFor(ctx, subj.users, subj.groups, subj.userType)
+			b := &capBatch{s: s, subj: subj}
+			return slices.DeleteFunc(rows, func(g types.CapabilityGrant) bool {
+				return g.Effect == types.CapabilityAllow && b.unverifiedEmailAllow(ctx, g)
+			}), err
+		}
+	}
+	grants, truncated, err := pagedItems(page, pageFn, allFn)
 	if err != nil {
 		writeServerError(w, r, "list capability grants", err)
 		return

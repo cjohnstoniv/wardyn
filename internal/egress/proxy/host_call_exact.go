@@ -346,8 +346,8 @@ func readExactBody(req *http.Request) ([]byte, *hostHoldAnswer) {
 	defer func() { _ = req.Body.Close() }()
 	buf, err := io.ReadAll(io.LimitReader(req.Body, types.MaxHostExactBytes+1))
 	switch {
-	case err != nil:
-		return nil, exactRefusal("an exact request's body could not be read: "+err.Error(), exactReadText)
+	case err != nil: // a fixed cause: the row records that the read failed, never the reader's own text
+		return nil, exactRefusal("an exact request's body could not be read", exactReadText)
 	case len(buf) > types.MaxHostExactBytes:
 		return nil, exactRefusal("an exact request's body is over 1 MiB", exactSizeText)
 	}

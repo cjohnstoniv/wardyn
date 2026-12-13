@@ -220,6 +220,11 @@ var _ APITokensMintedForOthersLister = PG{}
 // ListAPITokensMintedForOthers returns, newest first, the tokens whose minter is set and is not their
 // owner. A finished token (revoked, or expired at now) is left out unless withFinished.
 func (s PG) ListAPITokensMintedForOthers(ctx context.Context, withFinished bool, now time.Time) ([]types.APIToken, error) {
+	q, args := mintedForOthersQuery(withFinished, now)
+	return queryAPITokens(ctx, s, q+` ORDER BY created_at DESC`, args...)
+}
+
+func mintedForOthersQuery(withFinished bool, now time.Time) (string, []any) {
 	q := `
 		SELECT ` + apiTokenCols + `
 		FROM api_tokens WHERE COALESCE(minted_by, '') <> '' AND minted_by <> principal`
@@ -228,7 +233,29 @@ func (s PG) ListAPITokensMintedForOthers(ctx context.Context, withFinished bool,
 		q += ` AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > $1)`
 		args = append(args, now)
 	}
-	q += ` ORDER BY created_at DESC`
+	return q, args
+}
+
+// APITokensPager is the paged form of the deployment-wide token inventory (GET /tokens): the same two
+// reads as ListAPITokens and ListAPITokensMintedForOthers, each bounded by a Page. The order is
+// created_at DESC with the id as tie-break, so consecutive pages neither repeat nor skip a row.
+type APITokensPager interface {
+	ListAPITokensPage(ctx context.Context, p Page) ([]types.APIToken, error)
+	ListAPITokensMintedForOthersPage(ctx context.Context, withFinished bool, now time.Time, p Page) ([]types.APIToken, error)
+}
+
+var _ APITokensPager = PG{}
+
+// ListAPITokensPage is ListAPITokens bounded by p.
+func (s PG) ListAPITokensPage(ctx context.Context, p Page) ([]types.APIToken, error) {
+	q, args := p.appendTo(`SELECT `+apiTokenCols+` FROM api_tokens ORDER BY created_at DESC, id`, nil)
+	return queryAPITokens(ctx, s, q, args...)
+}
+
+// ListAPITokensMintedForOthersPage is ListAPITokensMintedForOthers bounded by p.
+func (s PG) ListAPITokensMintedForOthersPage(ctx context.Context, withFinished bool, now time.Time, p Page) ([]types.APIToken, error) {
+	q, args := mintedForOthersQuery(withFinished, now)
+	q, args = p.appendTo(q+` ORDER BY created_at DESC, id`, args)
 	return queryAPITokens(ctx, s, q, args...)
 }
 

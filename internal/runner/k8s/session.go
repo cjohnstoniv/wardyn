@@ -218,6 +218,14 @@ func (d *Driver) ExecStream(ctx context.Context, ref string, spec runner.ExecSpe
 	if len(spec.Argv) == 0 {
 		return nil, errors.New("k8s: exec stream: empty argv")
 	}
+	cmd := spec.Argv
+	if len(spec.Env) > 0 {
+		script, err := envWrapScript(spec.Env, spec.Argv)
+		if err != nil {
+			return nil, fmt.Errorf("k8s: exec stream: %w", err)
+		}
+		cmd = []string{"/bin/sh", "-c", script}
+	}
 	ns, err := d.refNamespace(ctx, ref)
 	if err != nil {
 		return nil, fmt.Errorf("k8s: exec stream: %w", err)
@@ -232,11 +240,6 @@ func (d *Driver) ExecStream(ctx context.Context, ref string, spec runner.ExecSpe
 	}
 	if err != nil {
 		return nil, fmt.Errorf("k8s: exec stream: %w", err)
-	}
-
-	cmd := spec.Argv
-	if len(spec.Env) > 0 {
-		cmd = []string{"/bin/sh", "-c", envWrapScript(spec.Env, spec.Argv)}
 	}
 
 	// A caller that sends no input gets an exec with no stdin, so no stdin close ever reaches the node: Kata 3.32's shim
@@ -270,20 +273,23 @@ func (d *Driver) ExecStream(ctx context.Context, ref string, spec runner.ExecSpe
 
 // envWrapScript builds `export K='V' ...; exec 'argv0' 'argv1' ...` so
 // exec-scoped env survives the exec subresource's lack of an Env field. Every
-// value is single-quoted (the standard shQuote trick: an embedded quote is
-// closed, backslash-escaped, and reopened), so values containing spaces,
-// globs, or shell metacharacters pass through literally rather than
-// executing.
-func envWrapScript(env []string, argv []string) string {
+// value and argv element is single-quoted (cliutil.ShellQuote), so it passes
+// through literally. A name cannot be quoted inside an assignment, so each one
+// must be a shell identifier or the whole exec is refused.
+func envWrapScript(env []string, argv []string) (string, error) {
 	var b strings.Builder
 	b.WriteString("export")
 	for _, kv := range env {
+		name, value, hasValue := strings.Cut(kv, "=")
+		if !isShellName(name) {
+			// The value is left out: the error reaches audit rows and the caller's channel.
+			return "", fmt.Errorf("env name %q is not a shell identifier ([A-Za-z_][A-Za-z0-9_]*)", name)
+		}
 		b.WriteByte(' ')
-		if i := strings.IndexByte(kv, '='); i >= 0 {
-			b.WriteString(kv[:i+1])
-			b.WriteString(cliutil.ShellQuote(kv[i+1:]))
-		} else {
-			b.WriteString(cliutil.ShellQuote(kv)) // malformed (no '='): pass through quoted, harmless
+		b.WriteString(name)
+		if hasValue {
+			b.WriteByte('=')
+			b.WriteString(cliutil.ShellQuote(value))
 		}
 	}
 	b.WriteString("; exec")
@@ -291,7 +297,17 @@ func envWrapScript(env []string, argv []string) string {
 		b.WriteByte(' ')
 		b.WriteString(cliutil.ShellQuote(a))
 	}
-	return b.String()
+	return b.String(), nil
+}
+
+func isShellName(s string) bool {
+	for i, c := range s {
+		letter := c == '_' || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
+		if !letter && (i == 0 || c < '0' || c > '9') {
+			return false
+		}
+	}
+	return s != ""
 }
 
 // newExecutor builds the exec-subresource request and wraps it in a

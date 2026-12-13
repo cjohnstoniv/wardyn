@@ -47,6 +47,13 @@ const (
 // new one. Best-effort: a revoke that did not complete stays recorded for the
 // sweep. It reports the worst outcome among the run's tokens.
 func (s *Server) revokeRunPATs(ctx context.Context, runID uuid.UUID, reason string) adoRevoke {
+	return s.revokeRunPATsIf(ctx, runID, reason, nil)
+}
+
+// revokeRunPATsIf is revokeRunPATs for a caller that decided from an earlier read: still is asked once the
+// run's token lock is held, before any row is chosen or the cache touched, and false leaves the run alone.
+// The sweep's pause revoke uses it, so a resume that finished before the lock does not lose its new token.
+func (s *Server) revokeRunPATsIf(ctx context.Context, runID uuid.UUID, reason string, still func(context.Context) bool) adoRevoke {
 	st, ok := s.cfg.Store.(store.RunPATStore)
 	if !ok {
 		return adoRevoked
@@ -58,6 +65,9 @@ func (s *Server) revokeRunPATs(ctx context.Context, runID uuid.UUID, reason stri
 		return adoRevokeUnfinished
 	}
 	defer unlock()
+	if still != nil && !still(ctx) {
+		return adoRevoked
+	}
 	rows, err := st.ListUnrevokedRunPATs(ctx, store.RunPATFilter{RunID: runID})
 	out := adoRevoked
 	if err != nil {
@@ -227,7 +237,7 @@ func (s *Server) sweepRunPATs(ctx context.Context) error {
 		case run.State.IsTerminal() || run.LostAt != nil:
 			s.revokeRunPATs(ctx, runID, adoPATRevokeSweep)
 		case run.PausedAt != nil:
-			s.revokeRunPATs(ctx, runID, adoPATRevokePause)
+			s.revokeRunPATsIf(ctx, runID, adoPATRevokePause, s.runStillPaused(runID))
 		default:
 			s.sweepLiveRunPATs(ctx, st, runID, byRun[runID])
 		}
@@ -238,6 +248,15 @@ func (s *Server) sweepRunPATs(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// runStillPaused reads the run again and is true only while it is still paused. A read that fails is false:
+// the next pass judges the run again.
+func (s *Server) runStillPaused(runID uuid.UUID) func(context.Context) bool {
+	return func(ctx context.Context) bool {
+		run, err := s.cfg.Store.GetRun(ctx, runID)
+		return err == nil && run.PausedAt != nil
+	}
 }
 
 // erasedRunPATDeleter deletes the record an erase kept of a token Azure DevOps refused to revoke, once

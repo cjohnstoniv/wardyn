@@ -100,7 +100,11 @@ func (s *Server) resolveProviderKeyInjection(w http.ResponseWriter, r *http.Requ
 		return true
 	}
 	var rec providerGrantSnapshot
-	if !s.grantSnapshot(ctx, claims.RunID, grantID, &rec) || rec.ProviderUID == "" ||
+	found, gerr := s.grantSnapshot(ctx, claims.RunID, grantID, &rec)
+	if gerr != nil {
+		return fail(http.StatusServiceUnavailable, reasonSinkStoreUnavailable, sinkStoreUnreachable)
+	}
+	if !found || rec.ProviderUID == "" ||
 		name != providerSecretName(rec.ProviderUID, providerKeyPart) {
 		return fail(http.StatusForbidden, "missing_scope_snapshot", providerKeyNotRecorded)
 	}

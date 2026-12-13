@@ -133,6 +133,9 @@ func (x *mcpExchange) forwardRelay(w http.ResponseWriter, body []byte) {
 	stripSandboxRequestIDs(out.Header)
 	out.Header.Set("Accept-Encoding", "identity") // the tool list filter reads every answer
 	p.stampTrace(out, false)
+	if x.beforeSend != nil && !x.beforeSend() {
+		return
+	}
 	callOf(out.Context()).Sent(p.now())
 	resp, err := p.controlTransport.RoundTrip(out)
 	resp = p.traceAnswer(out, resp, err)

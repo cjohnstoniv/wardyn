@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -319,25 +320,56 @@ func TestInternalAuth_LiveRunIsUntouched(t *testing.T) {
 func TestInternalUploadWithinGrace(t *testing.T) {
 	now := time.Now().UTC()
 	for name, tc := range map[string]struct {
-		path string
-		run  types.AgentRun
-		want bool
+		method, path string
+		run          types.AgentRun
+		want         bool
 	}{
-		"a recording just after the run ended":  {"/api/v1/internal/recordings/x", types.AgentRun{UpdatedAt: now.Add(-time.Second)}, true},
-		"a recording long after the run ended":  {"/api/v1/internal/recordings/x", types.AgentRun{UpdatedAt: now.Add(-2 * terminalUploadGrace)}, false},
-		"a mint is never graced":                {"/api/v1/internal/credentials/mint", types.AgentRun{UpdatedAt: now}, false},
-		"a run row with no terminal timestamp":  {"/api/v1/internal/recordings/x", types.AgentRun{}, false},
-		"a terminal timestamp in the future":    {"/api/v1/internal/recordings/x", types.AgentRun{UpdatedAt: now.Add(time.Hour)}, false},
-		"a scan result just after the run ends": {"/api/v1/internal/scan-results/x", types.AgentRun{UpdatedAt: now}, true},
-		"a decision just after the run ended":   {"/api/v1/internal/decisions", types.AgentRun{UpdatedAt: now.Add(-time.Second)}, true},
-		"a decision long after the run ended":   {"/api/v1/internal/decisions", types.AgentRun{UpdatedAt: now.Add(-2 * terminalUploadGrace)}, false},
-		"a sandbox path naming the door":        {"/api/v1/internal/via-org/g/api/v1/internal/decisions", types.AgentRun{UpdatedAt: now}, false},
+		"a recording just after the run ended":  {http.MethodPut, "/api/v1/internal/recordings/x", types.AgentRun{UpdatedAt: now.Add(-time.Second)}, true},
+		"a recording long after the run ended":  {http.MethodPut, "/api/v1/internal/recordings/x", types.AgentRun{UpdatedAt: now.Add(-2 * terminalUploadGrace)}, false},
+		"a mint is never graced":                {http.MethodPost, "/api/v1/internal/credentials/mint", types.AgentRun{UpdatedAt: now}, false},
+		"a run row with no terminal timestamp":  {http.MethodPut, "/api/v1/internal/recordings/x", types.AgentRun{}, false},
+		"a terminal timestamp in the future":    {http.MethodPut, "/api/v1/internal/recordings/x", types.AgentRun{UpdatedAt: now.Add(time.Hour)}, false},
+		"a scan result just after the run ends": {http.MethodPut, "/api/v1/internal/scan-results/x", types.AgentRun{UpdatedAt: now}, true},
+		"a decision just after the run ended":   {http.MethodPost, "/api/v1/internal/decisions", types.AgentRun{UpdatedAt: now.Add(-time.Second)}, true},
+		"a decision long after the run ended":   {http.MethodPost, "/api/v1/internal/decisions", types.AgentRun{UpdatedAt: now.Add(-2 * terminalUploadGrace)}, false},
+		"a sandbox path naming the door":        {http.MethodPost, "/api/v1/internal/via-org/g/api/v1/internal/decisions", types.AgentRun{UpdatedAt: now}, false},
+		"another method on a graced route":      {http.MethodGet, "/api/v1/internal/recordings/x", types.AgentRun{UpdatedAt: now}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := internalUploadWithinGrace(tc.path, tc.run, now); got != tc.want {
+			if got := internalUploadWithinGrace(tc.method, tc.path, tc.run, now); got != tc.want {
 				t.Errorf("internalUploadWithinGrace = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// A parameter of another route that spells a graced or self-gated door's path does not take that door's treatment:
+// a terminal run reading an approval, or an injection, by an id that holds the text is refused as terminal, inside
+// the grace and past it, and renewal's own exemption is its method and route alone.
+func TestInternalAuth_ParameterTextDoesNotChooseTheRouteTreatment(t *testing.T) {
+	for _, age := range []time.Duration{time.Second, terminalUploadGrace + time.Minute} {
+		h := newHarness(t)
+		runID := uuid.New()
+		cfg := baseTestConfig(h, terminalRunStore{runID: runID, state: types.RunKilled, age: age})
+		cfg.Secrets = &memSecrets{m: map[string][]byte{}}
+		cfg.Approvals = h.approvals
+		srv := New(cfg)
+		tok := h.mintRunToken(t, runID)
+		for name, path := range map[string]string{
+			"approval by an id holding the renew path":      "/api/v1/internal/approvals/x%2Finternal%2Ftoken%2Frenew",
+			"approval by an id holding a recording path":    "/api/v1/internal/approvals/x%2Finternal%2Frecordings%2Fy",
+			"injection by an id holding the renew path":     "/api/v1/internal/injection/x%2Finternal%2Ftoken%2Frenew",
+			"injection by an id holding a decisions path":   "/api/v1/internal/injection/x%2Finternal%2Fdecisions",
+			"approval by an id holding a sso-token path":    "/api/v1/internal/approvals/x%2Finternal%2Fsso-token%2Fy",
+			"approval by an id holding a guest-sensor path": "/api/v1/internal/approvals/x%2Finternal%2Fguest-sensor",
+		} {
+			t.Run(fmt.Sprintf("%s, ended %v ago", name, age), func(t *testing.T) {
+				w := do(t, srv, http.MethodGet, path, tok, "")
+				if w.Code != http.StatusForbidden || errorReason(w) != "run_terminal" {
+					t.Fatalf("GET %s = %d %s, want 403 run_terminal", path, w.Code, w.Body)
+				}
+			})
+		}
 	}
 }
 

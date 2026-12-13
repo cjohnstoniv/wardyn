@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -36,25 +37,25 @@ import (
 // token cannot be replayed into the trail an hour later.
 const terminalUploadGrace = 5 * time.Minute
 
-// terminalGraceRoutes are the /internal/* doors a TERMINAL run may still use, inside terminalUploadGrace. Matched on the path
-// segment, not a chi route pattern, because this runs as middleware before the sub-router has bound one. The exemption is
-// explicit and short: every entry is an UPLOAD of something only the run produced (the asciicast, the scan facts, the captured
-// SSO cache, the egress proxy's last reports of decisions, DNS rows and model token counts). None mints, injects or decides
-// anything, so a terminal run cannot obtain a credential through one, which is why the other doors are shut. A report from a run
-// that is over (runIsOver) is kept on its trail, even on its revoked token (verifyRunToken), and moves no idle or presence clock;
-// one refused past the grace fails a confined replay of the run (runDecisionPostRefused), since it may have been a deny. Adding a
-// route here adds a door a dead run may open; the table in internal_live_run_test.go keeps that deliberate.
+// terminalGraceRoutes are the /internal/* doors a TERMINAL run may still use, inside terminalUploadGrace, each as
+// "METHOD pattern" as the router registers it (routeMatches). Matched by method and the router's own path, never by text
+// inside it, because this runs as middleware before the sub-router has bound a route and a parameter may spell anything.
+// The exemption is explicit and short: every entry is an UPLOAD of something only the run produced (the asciicast, the scan
+// facts, the captured SSO cache, the egress proxy's last reports of decisions, DNS rows and model token counts). None mints,
+// injects or decides anything, so a terminal run cannot obtain a credential through one, which is why the other doors are
+// shut. A report from a run that is over (runIsOver) is kept on its trail, even on its revoked token (verifyRunToken), and
+// moves no idle or presence clock; one refused past the grace fails a confined replay of the run (runDecisionPostRefused),
+// since it may have been a deny. Adding a route here adds a door a dead run may open; the table in internal_live_run_test.go
+// keeps that deliberate.
 var terminalGraceRoutes = []string{
-	decisionDoorSegment,
-	"/internal/recordings/",
-	"/internal/scan-results/",
-	"/internal/sso-token/",
-	"/internal/guest-sensor", // the in-guest kernel sensor's events and silence notices, relayed by the run's proxy
+	"POST " + decisionsDoor,
+	"PUT " + InternalPathPrefix + "recordings/{runID}",
+	"PUT " + InternalPathPrefix + "recordings/{runID}/parts/{part}",
+	"PUT " + InternalPathPrefix + "scan-results/{runID}",
+	"PUT " + InternalPathPrefix + "sso-token/{runID}",
+	"POST " + InternalPathPrefix + "guest-sensor", // the in-guest kernel sensor's events and silence notices, relayed by the run's proxy
+	"POST " + InternalPathPrefix + "guest-sensor/silence",
 }
-
-// decisionDoorSegment is the egress proxy's decision door (handlePostDecision): its decisions, DNS rows and
-// model token counts.
-const decisionDoorSegment = "/internal/decisions"
 
 // internalSelfGatedRoutes are the /internal/* doors that run their OWN, STRICTER
 // liveness check and therefore skip this one.
@@ -67,7 +68,7 @@ const decisionDoorSegment = "/internal/decisions"
 // run". Running this gate in front of it would replace that row with a generic
 // one and buy nothing, because renew's own check is stricter on every axis.
 // Pinned by TestTerminalRunRefusedFailClosed.
-var internalSelfGatedRoutes = []string{"/internal/token/renew"}
+var internalSelfGatedRoutes = []string{"POST " + InternalPathPrefix + "token/renew"}
 
 type liveRunCtxKey struct{}
 
@@ -97,7 +98,7 @@ func liveRunFromContext(ctx context.Context) (types.AgentRun, bool) {
 // blip must cost a retry, never a run's credentials. Called after Verify and AFTER the claims are on the context: the refusal
 // audits against the run the token names.
 func (s *Server) refuseTerminalRun(w http.ResponseWriter, r *http.Request, claims *identity.Claims) (*types.AgentRun, bool) {
-	if s.cfg.Store == nil || pathHasAny(r.URL.Path, internalSelfGatedRoutes) {
+	if s.cfg.Store == nil || routeMatches(r.Method, requestRoutePath(r), internalSelfGatedRoutes) {
 		return nil, true
 	}
 	run, err := s.cfg.Store.GetRun(r.Context(), claims.RunID)
@@ -145,7 +146,7 @@ func (s *Server) refuseTerminalRun(w http.ResponseWriter, r *http.Request, claim
 		if !clockRead() {
 			return nil, false
 		}
-		if internalUploadWithinGrace(r.URL.Path, run, now) {
+		if internalUploadWithinGrace(r.Method, requestRoutePath(r), run, now) {
 			return &run, true
 		}
 		s.auditInternalDenied(r, claims, authz.ReasonRunTerminal, "run_state", string(run.State))
@@ -165,7 +166,7 @@ func (s *Server) refuseTerminalRun(w http.ResponseWriter, r *http.Request, claim
 		return nil, false
 	}
 	if pastLifetimeCap(run, now) {
-		if pathHasAny(r.URL.Path, terminalGraceRoutes) && uploadGraceOpen(*run.LifetimeCapAt, now) {
+		if routeMatches(r.Method, requestRoutePath(r), terminalGraceRoutes) && uploadGraceOpen(*run.LifetimeCapAt, now) {
 			return &run, true
 		}
 		s.auditInternalDenied(r, claims, authz.ReasonRunTerminal, "lifetime_cap_at", run.LifetimeCapAt.UTC().Format(time.RFC3339))
@@ -183,7 +184,7 @@ func (s *Server) refuseTerminalRun(w http.ResponseWriter, r *http.Request, claim
 	// no mint, injection or decision is answered for it. The tail uploads keep
 	// their grace, counted from the mark: the agent stops before its proxy,
 	// and its last cast races both.
-	if pathHasAny(r.URL.Path, terminalGraceRoutes) {
+	if routeMatches(r.Method, requestRoutePath(r), terminalGraceRoutes) {
 		if !clockRead() {
 			return nil, false
 		}
@@ -256,8 +257,8 @@ func runIsOver(run types.AgentRun, now time.Time) bool {
 // stamp; (3) the caller still holds that run's own token (unrevoked except at the decision door, verifyRunToken), which lapses
 // about an hour after its last renewal (identity.RunTokenTTL), and renewal stops with the run.
 // Durable fix: a terminal_at column; until then the window is measured from the row's last write.
-func internalUploadWithinGrace(path string, run types.AgentRun, now time.Time) bool {
-	return pathHasAny(path, terminalGraceRoutes) && uploadGraceOpen(run.UpdatedAt, now)
+func internalUploadWithinGrace(method, path string, run types.AgentRun, now time.Time) bool {
+	return routeMatches(method, path, terminalGraceRoutes) && uploadGraceOpen(run.UpdatedAt, now)
 }
 
 // uploadGraceOpen reports whether now is within terminalUploadGrace of since.
@@ -355,20 +356,32 @@ func (s *Server) releaseDecisionRefusal(ctx context.Context, runID uuid.UUID, ac
 	g.mu.Unlock()
 }
 
-// pathHasAny reports whether path contains any of the segments. A substring
-// match rather than a chi route pattern because this runs as middleware, before
-// the sub-router has bound one; the segments all carry their surrounding
-// slashes so "/internal/recordings/" cannot match a suffix of some other route.
-// Only the door itself is matched: the via_org route carries the sandbox's own
-// request path after its grant id, and no sandbox path may name a door here.
-func pathHasAny(path string, segments []string) bool {
-	if i := strings.Index(path, viaOrgDoor); i >= 0 {
-		path = path[:i+len(viaOrgDoor)]
+// requestRoutePath is the path the router matches a request on: the escaped one when the request has it, as chi takes it.
+// A parameter that holds an encoded slash stays one segment here, as it does for the router.
+func requestRoutePath(r *http.Request) string {
+	if r.URL.RawPath != "" {
+		return r.URL.RawPath
 	}
-	for _, seg := range segments {
-		if strings.Contains(path, seg) {
-			return true
+	return r.URL.Path
+}
+
+// routeMatches reports whether method and path (as requestRoutePath gives it) are one of routes, each "METHOD pattern"
+// as the router registers it, where {name} stands for exactly one non-empty path segment. The whole path must match, so
+// text a parameter carries cannot make a different route look like a listed one.
+func routeMatches(method, path string, routes []string) bool {
+	segs := strings.Split(path, "/")
+	return slices.ContainsFunc(routes, func(route string) bool {
+		m, pattern, _ := strings.Cut(route, " ")
+		want := strings.Split(pattern, "/")
+		if m != method || len(want) != len(segs) {
+			return false
 		}
-	}
-	return false
+		for i, w := range want {
+			param := strings.HasPrefix(w, "{") && strings.HasSuffix(w, "}")
+			if param && segs[i] == "" || !param && w != segs[i] {
+				return false
+			}
+		}
+		return true
+	})
 }
