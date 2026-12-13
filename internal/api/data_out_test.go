@@ -445,10 +445,10 @@ func TestDataOutRunRowRuleOutlivesRetention(t *testing.T) {
 
 // TestDataOutRunNeverStampedReadsAllowed: a run whose row and audit log hold no rule, on a store that keeps the
 // column, and that has not reached a sandbox, never reached dispatch's stamp, which writes the row before any
-// sandbox exists: it is queued or building, or failed or was killed before it. It holds no content, so it reads
+// sandbox exists: it is queued or building. It holds no content, so it reads
 // as allowed, as a run with no recorded policy always has.
 func TestDataOutRunNeverStampedReadsAllowed(t *testing.T) {
-	for _, state := range []types.RunState{types.RunQueued, types.RunPending, types.RunFailed, types.RunKilled} {
+	for _, state := range []types.RunState{types.RunQueued, types.RunPending} {
 		srv, _, seed := runOutputServer(t)
 		srv.cfg.Store = &dataOutRowStore{Store: &envelopeStore{Store: srv.cfg.Store, noEnvelope: true}}
 		id := seed(types.AgentRun{State: state})
@@ -463,9 +463,11 @@ func TestDataOutRunNeverStampedReadsAllowed(t *testing.T) {
 // rule is unreadable: the content doors answer 503 and none opens it.
 func TestDataOutDispatchedRunWithoutARuleIsUnreadable(t *testing.T) {
 	for name, run := range map[string]types.AgentRun{
-		"a sandbox ref on a failed run": {State: types.RunFailed, SandboxRef: "sbx-1"},
-		"a running run":                 {State: types.RunRunning},
-		"a completed run":               {State: types.RunCompleted},
+		"a failed run with a sandbox ref": {State: types.RunFailed, SandboxRef: "sbx-1"},
+		"a failed run with no ref":        {State: types.RunFailed},
+		"a killed run with no ref":        {State: types.RunKilled},
+		"a running run":                   {State: types.RunRunning},
+		"a completed run":                 {State: types.RunCompleted},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv, _, seed := runOutputServer(t)
