@@ -302,7 +302,7 @@ func (s *Server) resolveAWSSSOInjection(w http.ResponseWriter, r *http.Request,
 		if snapshot.ComponentID != "" {
 			modelProvider = "" // a CLI row's hold names the row, never the run's model provider
 		}
-		return s.holdOrRefuseCredentialReauth(w, r, claims, snapshot, modelProvider, reason)
+		return s.holdOrRefuseCredentialReauth(w, r, claims, snapshot, modelProvider, reason, fail)
 	}
 
 	// (6) LIVE. Per-run masking is ADDITIVE to the global registration
@@ -404,7 +404,7 @@ func (b awsSSOReauthScopeBody) raisedAs(ap types.ApprovalRequest) bool {
 // sweeper) answers TERMINAL at once, so the hold ends within one poll instead of
 // running its whole budget against a question nobody can answer.
 func (s *Server) holdOrRefuseCredentialReauth(w http.ResponseWriter, r *http.Request,
-	claims *identity.Claims, snapshot awsSSOScopeSnapshot, modelProvider, reason string,
+	claims *identity.Claims, snapshot awsSSOScopeSnapshot, modelProvider, reason string, fail adoFail,
 ) bool {
 	ctx := r.Context()
 	rows, lerr := s.runApprovals(ctx, claims.RunID, "")
@@ -412,8 +412,7 @@ func (s *Server) holdOrRefuseCredentialReauth(w http.ResponseWriter, r *http.Req
 		// Fail closed: an unbounded raise path is the thing being bounded, so
 		// "we could not tell how many this run has" must not read as "raise
 		// another one".
-		writeErrorReason(w, http.StatusServiceUnavailable, reasonApprovalsUnreadable, credentialReauthApprovalsUnreadableBody)
-		return true
+		return fail(http.StatusServiceUnavailable, reasonApprovalsUnreadable, credentialReauthApprovalsUnreadableBody, nil)
 	}
 	// The scope is the DEDUP KEY, so it carries identity and nothing else: the
 	// reason lives on the audit row, not here. A provider run's hold also names
@@ -465,12 +464,12 @@ func (s *Server) holdOrRefuseCredentialReauth(w http.ResponseWriter, r *http.Req
 		// the measured ~30 s SDK cadence one cancelled row would score dozens of
 		// "outcomes". expired and cancelled are counted where the state changes
 		// — the sweeper and cancelRunApprovals.
-		writeErrorReason(w, http.StatusForbidden, reasonSigninClosed, credentialReauthClosedRefusal(terminal.State))
-		return true
+		return fail(http.StatusForbidden, reasonSigninClosed, credentialReauthClosedRefusal(terminal.State),
+			map[string]any{"approval_id": terminal.ID, "owner": snapshot.OwnerSubject})
 	}
 	if workflows >= maxReauthHolds {
-		writeErrorReason(w, http.StatusForbidden, reasonSigninHoldsExhausted, credentialReauthTooManyRefusal)
-		return true
+		return fail(http.StatusForbidden, reasonSigninHoldsExhausted, credentialReauthTooManyRefusal,
+			map[string]any{"owner": snapshot.OwnerSubject})
 	}
 
 	reqScope, _ := json.Marshal(scope)
@@ -489,8 +488,8 @@ func (s *Server) holdOrRefuseCredentialReauth(w http.ResponseWriter, r *http.Req
 		ID: raisedID, RunID: claims.RunID, Kind: types.ApprovalCredentialReauth, RequestedScope: reqScope,
 	})
 	if aerr != nil {
-		writeErrorReason(w, http.StatusServiceUnavailable, reasonRaiseFailed, loggedMsg(ctx, credentialReauthRaiseFailedBody, aerr))
-		return true
+		return fail(http.StatusServiceUnavailable, reasonRaiseFailed, loggedMsg(ctx, credentialReauthRaiseFailedBody, aerr),
+			map[string]any{"owner": snapshot.OwnerSubject})
 	}
 	if created.ID != raisedID {
 		// We lost the race. The row is real, PENDING and ours to wait on — the
@@ -519,8 +518,8 @@ func (s *Server) holdOrRefuseCredentialReauth(w http.ResponseWriter, r *http.Req
 	// can answer, and refuse as the run's next resolve would.
 	if why := s.raisedSignInEndReason(ctx, snapshot); why != "" {
 		s.endSignInRequest(ctx, created.ID, why)
-		writeErrorReason(w, http.StatusForbidden, reasonScopeChanged, credentialReauthScopeChangedRefusal)
-		return true
+		return fail(http.StatusForbidden, reasonScopeChanged, credentialReauthScopeChangedRefusal,
+			map[string]any{"approval_id": created.ID, "owner": snapshot.OwnerSubject})
 	}
 	writeJSON(w, http.StatusLocked, reauthPendingResponse{State: reauthPendingState, ApprovalID: created.ID})
 	return true
