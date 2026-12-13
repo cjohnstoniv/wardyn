@@ -57,6 +57,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Security
 
 - Wardyn's binaries, in its downloads and its container images, now build with Go 1.27.5 and `golang.org/x/net` v0.64.0, which carry the fix for the HTTP/2 advisory GO-2026-7052. Go 1.27.4 and `x/net` v0.63.0 are affected.
+- The content-scan detector service receives span text only at its configured URL: a redirect from it is refused and counts as a detector error under `on_scanner_error`.
 
 ### Changed
 
