@@ -57,6 +57,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Security
 
 - Wardyn's binaries, in its downloads and its container images, now build with Go 1.27.5 and `golang.org/x/net` v0.64.0, which carry the fix for the HTTP/2 advisory GO-2026-7052. Go 1.27.4 and `x/net` v0.63.0 are affected.
+- `GET /me/capabilities` lists only the allows the caller holds: an allow matched solely by an email that sign-in does not vouch for is left out before the page is cut. The forwarded-address chain from a trusted proxy is read from the right and ends at the first untrusted address, so entries left of the client never change the recorded client or proxy peer. The first readable NetworkPolicy verdict after an unreadable boot read writes a `k8s.netpol.fail` audit row when it is `unenforced` or `acknowledged`. A person's OIDC disconnect asks the authority to revoke their token after the site-config lock is released.
 
 ### Changed
 
