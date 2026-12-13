@@ -89,13 +89,44 @@ type dialFunc = func(ctx context.Context, network, addr string) (net.Conn, error
 // h2Fallback is the HTTP/2 path for a peer that speaks HTTP/2 without
 // negotiating it. hosts maps a memoKey to what this run learned: true, go
 // straight to the fallback transport; false, skip the sniff on later
-// connections. No TTL — a peer's protocol doesn't change mid-run. Uses x/net's
-// deprecated http2.Transport because net/http itself only speaks HTTP/2 over
-// TLS when ALPN selected h2, which these peers never do.
+// connections. No TTL — a peer's protocol doesn't change mid-run — but the
+// memo is bounded (h2Memo). Uses x/net's deprecated http2.Transport because
+// net/http itself only speaks HTTP/2 over TLS when ALPN selected h2, which
+// these peers never do.
 type h2Fallback struct {
 	//lint:ignore SA1019 net/http cannot speak HTTP/2 over TLS unless ALPN selected h2 (see h2Fallback)
 	transport *http2.Transport
-	hosts     sync.Map
+	hosts     h2Memo
+}
+
+// h2MemoMax bounds the peers h2Memo holds; past it the memo starts empty again, as dnsCacheMax does for the DNS
+// cache, and a forgotten peer is learned again on its next connection.
+const h2MemoMax = 4096
+
+// h2Memo maps a memoKey to a bool. Load and Store keep sync.Map's shape (the value is an any) so every
+// caller's type assertion stays as it was.
+type h2Memo struct {
+	mu sync.Mutex
+	m  map[string]bool
+}
+
+func (h *h2Memo) Load(key string) (any, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	v, ok := h.m[key]
+	return v, ok
+}
+
+func (h *h2Memo) Store(key string, v any) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, known := h.m[key]; !known && len(h.m) >= h2MemoMax {
+		h.m = nil
+	}
+	if h.m == nil {
+		h.m = make(map[string]bool)
+	}
+	h.m[key] = v.(bool)
 }
 
 // offerHTTP2 makes p.transport offer h2,http/1.1, sniffs a no-ALPN peer for
@@ -349,13 +380,8 @@ func (p *Proxy) roundTripUpstream(req *http.Request) (resp *http.Response, err e
 	// untouched body can still go out over HTTP/2.
 	var shield *shieldedBody
 	if req.Body != nil && req.Body != http.NoBody {
-		shield = &shieldedBody{rc: req.Body}
+		shield = &shieldedBody{rc: req.Body, deferClose: true}
 		req.Body = shield
-	}
-	closeBody := func() {
-		if shield != nil {
-			_ = shield.rc.Close()
-		}
 	}
 	ctx, alpnState := alpnCapture(req.Context())
 	ctx, head := tapResponseHead(ctx, p.transport.MaxResponseHeaderBytes)
@@ -365,6 +391,7 @@ func (p *Proxy) roundTripUpstream(req *http.Request) (resp *http.Response, err e
 	}
 	sniffed := errors.Is(err, errPeerSpeaksH2)
 	if err == nil || (!sniffed && !isH2Preface(err)) {
+		shield.settle(false) // the transport closes the body itself, now or later
 		return resp, err
 	}
 	// hadTLS comes from the request, not the trace: net/http records the
@@ -375,29 +402,58 @@ func (p *Proxy) roundTripUpstream(req *http.Request) (resp *http.Response, err e
 		mm.alpn, _ = alpnState()
 	}
 	if !tlsLane {
-		closeBody()
+		shield.closeNow()
 		return nil, mm
 	}
 	p.h2.hosts.Store(key, true)
 	retry, ok := resendable(req, shield, sniffed)
 	if !ok {
 		mm.notResent = true
-		closeBody()
+		shield.closeNow()
 		return nil, mm
 	}
+	reused := retry.Body == io.ReadCloser(shield)
+	shield.settle(reused) // a reused body is the HTTP/2 transport's to close; the original of a rebuilt one is closed below
 	//lint:ignore SA1019 see h2Fallback
-	if resp, mm.h2Err = p.h2.transport.RoundTrip(retry); mm.h2Err != nil {
-		closeBody()
+	resp, mm.h2Err = p.h2.transport.RoundTrip(retry)
+	if !reused {
+		shield.closeNow()
+	}
+	if mm.h2Err != nil {
+		var pq *pqOriginRefusal
+		if errors.As(mm.h2Err, &pq) {
+			return nil, &h2ResendPolicyRefusal{refusal: mm.h2Err, mismatch: mm}
+		}
 		return nil, mm
 	}
 	return resp, nil
 }
 
-// shieldedBody hides a request body's Close from an attempt that may have to
-// be made again, and records whether the transport read any of it.
+// h2ResendPolicyRefusal is the HTTP/2 resend's refusal by egress.tls.post_quantum. It unwraps to the refusal alone,
+// so failUpstream answers the policy's 403 and decision rather than the protocol mismatch; mismatch stays as the
+// diagnostic text.
+type h2ResendPolicyRefusal struct {
+	refusal  error
+	mismatch *h2MismatchError
+}
+
+func (e *h2ResendPolicyRefusal) Error() string {
+	return e.refusal.Error() + " (after " + e.mismatch.Error() + ")"
+}
+
+func (e *h2ResendPolicyRefusal) Unwrap() error { return e.refusal }
+
+// shieldedBody holds back a request body's Close from an attempt that may have to be made again (while deferClose
+// is set), and records whether the transport read any of it. The reader is closed once: by the transport's own Close
+// after settle, by settle for a Close that came earlier, or by closeNow when nothing will send the body again.
 type shieldedBody struct {
-	rc   io.ReadCloser
-	read atomic.Bool
+	rc         io.ReadCloser
+	read       atomic.Bool
+	deferClose bool
+
+	mu         sync.Mutex
+	closeAsked bool
+	once       sync.Once
 }
 
 func (b *shieldedBody) Read(p []byte) (int, error) {
@@ -405,14 +461,57 @@ func (b *shieldedBody) Read(p []byte) (int, error) {
 	return b.rc.Read(p)
 }
 
-func (b *shieldedBody) Close() error { return nil }
+func (b *shieldedBody) Close() error {
+	b.mu.Lock()
+	if b.deferClose {
+		b.closeAsked = true
+		b.mu.Unlock()
+		return nil
+	}
+	b.mu.Unlock()
+	return b.closeRC()
+}
+
+func (b *shieldedBody) closeRC() (err error) {
+	b.once.Do(func() { err = b.rc.Close() })
+	return err
+}
+
+// settle ends the deferral. A Close the transport already asked for reaches the reader now, unless the body goes
+// out again (reuse), when the next transport's Close is the one that counts. Nil-safe: no body, nothing to close.
+func (b *shieldedBody) settle(reuse bool) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.deferClose = false
+	asked := b.closeAsked
+	b.closeAsked = false
+	b.mu.Unlock()
+	if asked && !reuse {
+		_ = b.closeRC()
+	}
+}
+
+// closeNow releases the reader when nothing will send the body again.
+func (b *shieldedBody) closeNow() {
+	if b == nil {
+		return
+	}
+	b.settle(false)
+	_ = b.closeRC()
+}
 
 // resendable returns the request to send over HTTP/2, or false when this one
-// can't be sent again. A body net/http can rebuild is rebuilt; failing that,
-// a sniffed peer's unread body goes out as-is, but a peer detected from its
-// answer (isH2Preface) was already written to, so only a rebuildable body
-// qualifies.
+// can't be sent again. A peer detected from its answer (isH2Preface) was
+// already written to and its answer says nothing of what the first send did,
+// so only a request that is safe to repeat (replaySafe) goes again. A body
+// net/http can rebuild is rebuilt; failing that, a sniffed peer's unread body
+// goes out as-is.
 func resendable(req *http.Request, shield *shieldedBody, sniffed bool) (*http.Request, bool) {
+	if !sniffed && !replaySafe(req) {
+		return nil, false
+	}
 	out := req.Clone(req.Context())
 	switch {
 	case shield == nil: // no body, or http.NoBody
@@ -431,6 +530,18 @@ func resendable(req *http.Request, shield *shieldedBody, sniffed bool) (*http.Re
 		return nil, false
 	}
 	return out, true
+}
+
+// replaySafe is net/http's own rule for repeating a request that may have been written: a method with no effect to
+// repeat, or the client's Idempotency-Key header.
+func replaySafe(req *http.Request) bool {
+	switch req.Method {
+	case "", http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+		return true
+	}
+	_, key := req.Header["Idempotency-Key"]
+	_, xkey := req.Header["X-Idempotency-Key"]
+	return key || xkey
 }
 
 // alpnCapture attaches an httptrace.ClientTrace to ctx that records ONE
@@ -471,7 +582,7 @@ func h2MismatchSentence(e *h2MismatchError, h2Cause string) string {
 	case e.h2Err != nil:
 		s += "; the HTTP/2 resend also failed: " + h2Cause
 	case e.notResent:
-		s += "; not resent over HTTP/2 because the request had already been written and its body cannot be replayed; later requests to this host use HTTP/2"
+		s += "; not resent over HTTP/2 because the request had already been written and cannot be replayed safely; later requests to this host use HTTP/2"
 	}
 	return s
 }

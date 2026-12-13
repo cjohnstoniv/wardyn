@@ -6,6 +6,7 @@ package proxy
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"fmt"
@@ -33,11 +34,15 @@ func (p *Proxy) auditUpstreamHop() {
 }
 
 // upstreamConnectTimeout bounds the CONNECT handshake with the corporate
-// parent proxy (dial + reply). Matches the 15s dialer in newProxy: an
+// parent proxy (dial + write + reply). Matches the 15s dialer in newProxy: an
 // upstream that accepts TCP but never answers must surface as a dial
 // failure, never as a hang. A var, not a const, so a test can shrink it (see
 // TestUpstreamConnectTimeout_ProductionValueUnchanged).
 var upstreamConnectTimeout = 15 * time.Second
+
+// connectResponseHeadMax bounds the bytes read for the parent proxy's CONNECT reply head, the way the ordinary
+// transport's header budget bounds an origin's.
+const connectResponseHeadMax = 64 << 10
 
 // upstreamProxy is the OPTIONAL corporate parent proxy that wardyn-proxy
 // chains its egress through, since the only way out of a locked-down
@@ -104,10 +109,8 @@ func parseUpstreamProxy(raw string) (*upstreamProxy, error) {
 		// username/password, not u.User.String() (percent-encodes them,
 		// mangling a password like "p@ss/w0rd"). NewServer registers
 		// maskValues() so the cleartext credential is never logged.
-		cred := u.User.Username()
-		if pw, ok := u.User.Password(); ok {
-			cred += ":" + pw
-		}
+		pw, _ := u.User.Password()
+		cred := u.User.Username() + ":" + pw
 		up.authHeader = "Basic " + base64.StdEncoding.EncodeToString([]byte(cred))
 	}
 	return up, nil
@@ -153,10 +156,23 @@ func (p *Proxy) dialThroughUpstream(ctx context.Context, realHost string, realPo
 	if err != nil {
 		return nil, fmt.Errorf("resolve upstream proxy: %w", err)
 	}
-	conn, err := p.dial(ctx, "tcp", pinned)
+	// One setup budget covers the dial, the CONNECT write and the reply: a parent that accepts the connection and
+	// then stalls (the MITM path has already told the agent "200 Connection Established" before this dial) or a
+	// caller that gives up fails fast into the normal dial-failed DENY + 502. The deadline and the cancel hook come
+	// off before the tunnel is handed back.
+	sctx, cancel := context.WithTimeout(ctx, upstreamConnectTimeout)
+	defer cancel()
+	conn, err := p.dial(sctx, "tcp", pinned)
 	if err != nil {
 		return nil, fmt.Errorf("dial upstream proxy: %w", err)
 	}
+	deadline, _ := sctx.Deadline()
+	if err := conn.SetDeadline(deadline); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("set upstream CONNECT deadline: %w", err)
+	}
+	stop := context.AfterFunc(sctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
+	disarm := func() bool { return stop() && conn.SetDeadline(time.Time{}) == nil }
 	authority := net.JoinHostPort(realHost, strconv.Itoa(realPort))
 	var req strings.Builder
 	fmt.Fprintf(&req, "CONNECT %s HTTP/1.1\r\n", authority)
@@ -169,26 +185,22 @@ func (p *Proxy) dialThroughUpstream(ctx context.Context, realHost string, realPo
 		_ = conn.Close()
 		return nil, fmt.Errorf("write upstream CONNECT: %w", err)
 	}
-	// Bound the read: a proxy that accepts the TCP connection and never
-	// answers would otherwise hang forever — the MITM path has already told
-	// the agent "200 Connection Established" before this dial, so an approved
-	// request would hang instead of failing fast into the normal
-	// dial-failed DENY + 502.
-	if err := conn.SetReadDeadline(time.Now().Add(upstreamConnectTimeout)); err != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("set upstream CONNECT deadline: %w", err)
-	}
-	br := bufio.NewReader(conn)
+	// The reply's head is read through a byte budget: bufio's buffer size does not bound what ReadResponse
+	// accumulates. Bytes the proxy sent past the head are inside the budget and stay buffered for the tunnel.
+	head := &io.LimitedReader{R: conn, N: connectResponseHeadMax}
+	br := bufio.NewReader(head)
 	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
 	if err != nil {
 		_ = conn.Close()
+		if head.N <= 0 {
+			return nil, fmt.Errorf("read upstream CONNECT response: head exceeds %d bytes", connectResponseHeadMax)
+		}
 		return nil, fmt.Errorf("read upstream CONNECT response: %w", err)
 	}
 	_ = resp.Body.Close()
-	// Clear the deadline: the tunnel that follows is long-lived.
-	if err := conn.SetReadDeadline(time.Time{}); err != nil {
+	if !disarm() {
 		_ = conn.Close()
-		return nil, fmt.Errorf("clear upstream CONNECT deadline: %w", err)
+		return nil, fmt.Errorf("upstream CONNECT: setup ended before the tunnel was ready: %w", cmp.Or(ctx.Err(), context.DeadlineExceeded))
 	}
 	if resp.StatusCode/100 != 2 {
 		_ = conn.Close()

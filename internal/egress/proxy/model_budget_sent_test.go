@@ -269,20 +269,17 @@ func serveFramesThenReset(tc *tls.Conn) {
 }
 
 // A request written as HTTP/1 to a peer that speaks only HTTP/2 was not run, so its refusal is not charged. Only
-// the HTTP/2 resend's own write counts: one written in full and then reset ends the budget.
+// the HTTP/2 resend's own write counts: one written in full and then reset ends the budget. A POST whose first
+// outcome is unknown is not resent, so there is no resend to charge.
 func TestModelBudgetH2MismatchCharge(t *testing.T) {
-	// A scanned body is sent from a buffer, so the HTTP/2 resend can rebuild it.
-	scan := func(o *Options) { o.Scanner = scanEngine(t, "alert", scanTestSecret) }
-	t.Run("an HTTP/1 request to a peer that speaks only HTTP/2, resent and reset", func(t *testing.T) {
+	t.Run("an HTTP/1 POST to a peer that speaks only HTTP/2, not resent", func(t *testing.T) {
 		peer := startTLSPeer(t, noALPNConfig(t), serveFramesThenReset)
 		g := newBudgetRigWith(t, &ModelBudgetConfig{MaxTokens: 1000}, answer(budgetAnthropic), func(o *Options) {
 			o.Dial = redirectDial(peer)
-			scan(o)
+			o.Scanner = scanEngine(t, "alert", scanTestSecret)
 		})
 		g.post(anthropicHost, "/v1/messages", budgetMsgBody)
-		if done, cause := g.p.budget.exhausted(); !done || cause != budgetUncountedEarlierCause {
-			t.Fatalf("exhausted = %v (%q), want an ended budget: the resend was written in full", done, cause)
-		}
+		wantUntouchedBudget(t, g)
 	})
 	t.Run("an exact send that meets HTTP/2 frames", func(t *testing.T) {
 		peer := startTLSPeer(t, noALPNConfig(t), serveFramesThenReset)
