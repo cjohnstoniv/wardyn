@@ -945,7 +945,7 @@ func TestNarrowEdit_InPlaceWording(t *testing.T) {
 	if !strings.Contains(got.msg, "the run's proxy did not confirm the narrowed policy") || strings.Contains(got.msg, "new proxy") || strings.Contains(got.msg, unconfirmedImageCause) {
 		t.Errorf("unconfirmed: %q", got.msg)
 	}
-	unresolved := f.srv.withNarrowFate(ctx, f.run, egressEditUnresolved("start_failed", nil))
+	unresolved := f.srv.withNarrowFate(ctx, f.run, egressEditUnresolved("start_failed"))
 	if !strings.HasSuffix(unresolved.msg, "; once that is done, the run will be ended") || !strings.Contains(unresolved.msg, "narrowed policy") {
 		t.Errorf("unresolved: %q", unresolved.msg)
 	}
@@ -1040,7 +1040,9 @@ func TestNarrowEdit_AnswerOnOwnContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	f.nr.afterNarrow = cancel
-	res, rerr := f.srv.editRunEgress(f.request().WithContext(ctx), f.run, liveEgressEdit{deny: []string{"evil.example"}})
+	ectx, cancelEdit := editCtx(ctx)
+	defer cancelEdit()
+	res, rerr := f.srv.editRunEgress(ectx, f.request().WithContext(ctx), f.run, liveEgressEdit{deny: []string{"evil.example"}})
 	if rerr != nil || res.PolicyGeneration != 2 {
 		t.Fatalf("edit = %+v, %v; want generation 2 confirmed", res, rerr)
 	}
