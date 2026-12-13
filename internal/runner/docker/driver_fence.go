@@ -202,7 +202,7 @@ func (d *Driver) removeProxyAt(ctx context.Context, runID uuid.UUID, cid, produc
 		d.closeGoneLocalModels(ctx, runID)
 	} else {
 		d.closeLocalModels(runID, cid) // before the remove frees the proxy's addresses
-		if _, err := d.cli.ContainerRemove(ctx, cid, client.ContainerRemoveOptions{Force: true}); err != nil && !isNotFound(err) {
+		if err := d.removeProxyContainer(ctx, cid); err != nil && !isNotFound(err) {
 			return fmt.Errorf("docker: remove proxy: %w", err)
 		}
 	}
