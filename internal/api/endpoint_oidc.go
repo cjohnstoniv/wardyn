@@ -35,7 +35,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 
@@ -572,43 +571,16 @@ func (s *Server) endpointOIDCOpenStamp(v string) (endpointOIDCStamp, bool) {
 	return st, true
 }
 
-// endpointOIDCSpent holds the states this process has seen come back, so a state is single use even when a
-// browser replays its cookies. Only a state with a valid signature is ever put here, so a caller cannot grow it
-// without first completing a start leg. A full table drops its oldest entry rather than refuse: refusing would
-// let whoever fills it lock everyone out, and an entry is only needed until its attempt has expired anyway.
-var endpointOIDCSpent = struct {
-	sync.Mutex
-	until map[[sha256.Size]byte]time.Time
-}{until: map[[sha256.Size]byte]time.Time{}}
-
-const endpointOIDCSpentMax = 10000
-
-// spendEndpointOIDCState records state as used until the attempt that carries it expires, and reports whether
-// it was unused.
-func spendEndpointOIDCState(state string, until, now time.Time) bool {
-	key := sha256.Sum256([]byte(state))
-	endpointOIDCSpent.Lock()
-	defer endpointOIDCSpent.Unlock()
-	for k, u := range endpointOIDCSpent.until {
-		if now.After(u) {
-			delete(endpointOIDCSpent.until, k)
-		}
+// spendEndpointOIDCState records state as used until the attempt that carries it expires, in the store every replica
+// shares, and reports whether it was unused. The admission check keeps an attempt until its signed expiry second has
+// passed and the store keeps the record an hour longer, so a state that is admitted is always still recorded.
+func (s *Server) spendEndpointOIDCState(ctx context.Context, state string, expires int64) (bool, error) {
+	ss, ok := s.cfg.Store.(store.EndpointOIDCStateStore)
+	if !ok {
+		return false, errors.New("the store cannot record a spent endpoint sign-in state")
 	}
-	if _, used := endpointOIDCSpent.until[key]; used {
-		return false
-	}
-	if len(endpointOIDCSpent.until) >= endpointOIDCSpentMax {
-		var oldest [sha256.Size]byte
-		var first time.Time
-		for k, u := range endpointOIDCSpent.until {
-			if first.IsZero() || u.Before(first) {
-				oldest, first = k, u
-			}
-		}
-		delete(endpointOIDCSpent.until, oldest)
-	}
-	endpointOIDCSpent.until[key] = until
-	return true
+	digest := sha256.Sum256([]byte(state))
+	return ss.SpendEndpointOIDCState(ctx, hex.EncodeToString(digest[:]), time.Unix(expires, 0))
 }
 
 // endpointOIDCAuthorizeURL composes the authorization request: the code flow with an S256 challenge, the exact
@@ -714,7 +686,12 @@ func (s *Server) endpointOIDCCallbackFlow(w http.ResponseWriter, r *http.Request
 	if nerr != nil || perr != nil || nonceCookie.Value == "" || pkceCookie.Value == "" {
 		return bad()
 	}
-	if !spendEndpointOIDCState(stamp.State, time.Unix(stamp.Expires, 0), now) {
+	fresh, err := s.spendEndpointOIDCState(r.Context(), stamp.State, stamp.Expires)
+	if err != nil {
+		writeServerError(w, r, "spend the endpoint sign-in state", err)
+		return endpointOIDCStamp{}, "", "", false
+	}
+	if !fresh {
 		return bad()
 	}
 	s.clearADOCookie(w, endpointOIDCStateCookie)
