@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/adoscope"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -146,5 +147,29 @@ func TestResolveAWSSSOInjection_AnswersOneWireShapeWhateverTheGrantAuthored(t *t
 	}
 	if resp.Header != awsSSOInjectHeader || resp.Value != reauthToken {
 		t.Errorf("answer = %q %q, want %q and the bare token", resp.Header, resp.Value, awsSSOInjectHeader)
+	}
+}
+
+// A once approval is spent by the resolve that hands the token out, so a resolve
+// whose token masking cannot record spends nothing and the approval stays free
+// for the retry.
+func TestADOCapability_OnceIsNotSpentWhenMaskingRefuses(t *testing.T) {
+	f := newADOCapFixture(t)
+	a := pendingID(t, f.ask(t, adoscope.CapPR, types.FirstUseWaitForReview, uuid.Nil, prPath), adoCapabilityPendingState)
+	f.decide(t, a, types.ApprovalApproved, types.ScopeOnce)
+	f.srv.cfg.MaskRegistry.SetBackend(&gapCovMaskBackend{putRunErr: errors.New("mask store down")})
+
+	w := f.ask(t, adoscope.CapPR, types.FirstUseWaitForReview, a, prPath)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("resolve = %d %s, want 503", w.Code, w.Body.String())
+	}
+	if jti := f.row(a).MintedJTI; jti != "" {
+		t.Errorf("the once approval was spent (minted_jti %q) by a resolve that handed out nothing", jti)
+	}
+
+	f.srv.cfg.MaskRegistry.SetBackend(&gapCovMaskBackend{})
+	granted(t, f.ask(t, adoscope.CapPR, types.FirstUseWaitForReview, a, prPath))
+	if f.row(a).MintedJTI == "" {
+		t.Error("the retry did not spend the approval")
 	}
 }

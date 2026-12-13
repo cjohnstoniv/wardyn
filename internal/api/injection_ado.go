@@ -349,15 +349,16 @@ func (s *Server) resolveADOInjection(w http.ResponseWriter, r *http.Request,
 				"provider_row": snapshot.ProviderRowID, "granted_scope": strings.Join(access.Scopes, " ")})))
 		return fail(http.StatusForbidden, why, adoResolveBearerMintScopes, map[string]any{"owner": snapshot.OwnerSubject})
 	}
-	if capAsk.capability != "" && s.settleADOCapability(w, r, claims, snapshot, cfg, grantID, minted.JTI, capAsk, need, access, fail) {
-		return true
-	}
-
 	// The ONE wire shape, forced whatever the grant authored — the subscription
 	// sentinel's rule: a crossed-wire grant must not put a live bearer in some
 	// other header.
 	value := formatInjectionValue(adoEntraInjectFormat, []byte(access.AccessToken))
+	// Masked before a once approval is spent, so the spend is the last step that
+	// can refuse this resolve.
 	if s.refuseUnmasked(w, r, claims, "injection.resolve", []byte(access.AccessToken), []byte(value)) {
+		return true
+	}
+	if capAsk.capability != "" && s.settleADOCapability(w, r, claims, snapshot, cfg, grantID, minted.JTI, capAsk, need, access, fail) {
 		return true
 	}
 	data := adoResolveSuccessAudit(grantID, minted.JTI, snapshot, responseCaps, access, capAsk)
