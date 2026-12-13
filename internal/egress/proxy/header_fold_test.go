@@ -442,7 +442,7 @@ func TestCredentialNameRefusalIsWholeWords(t *testing.T) {
 // stored config holding it loads and is accepted by the stored-header rule: it passed the rule it was saved under.
 func TestPasswdSuffixIsRefusedOnSaveOnly(t *testing.T) {
 	gwUp := map[string]string{anthropicHost: "https://" + portkeyGatewayHost + "/v1"}
-	for _, name := range []string{"X-Dbpasswd", "X-Passwd", "x-dbpasswd"} {
+	for _, name := range []string{"X-Dbpasswd", "X-Passwd", "x-dbpasswd", "X-PasswdHash", "X-DbPasswdB64"} {
 		if ReservedExtraHeader(name) == nil {
 			t.Errorf("save of %q accepted, want a refusal", name)
 		}
