@@ -95,12 +95,13 @@ func (s *Server) ownerCapabilityRefusal(ctx context.Context, run types.AgentRun,
 	if err != nil {
 		return nil, err
 	}
+	forSub := s.capReaderForSub(ctx, run.CreatedBy, run.UserType)
 	for _, d := range append(persistedLaunchDoors(run, rows, comps), harnessLaunchDoors(pairs)...) {
 		var allowed bool
 		if callerIsOwner {
 			allowed, err = s.capSeamAllowed(ctx, d.kind, d.value)
 		} else {
-			allowed, err = s.capAllowedForSub(ctx, run.CreatedBy, run.UserType, d.kind, d.value)
+			allowed, err = forSub.allowed(ctx, d.kind, d.value)
 		}
 		if err != nil {
 			return nil, err
@@ -322,23 +323,63 @@ func (s *Server) ownerProviderRows(ctx context.Context, repos []string) ([]types
 // built-in type always exists and is not read back. An empty stamp (a run
 // created before migration 0080) counts no type rows.
 func (s *Server) capAllowedForSub(ctx context.Context, sub, userType, kind, value string) (bool, error) {
-	if s.cfg.Store == nil {
-		return true, nil
+	return s.capReaderForSub(ctx, sub, userType).allowed(ctx, kind, value)
+}
+
+// subCapReader is capAllowedForSub for every door of one decision about one owner: the user type stamp and the
+// deployment's grant rows are read once, on the first door asked, and the batch keeps the restrictions and
+// switches it reads, so a recheck of a run with many workspaces and harnesses reads each once.
+type subCapReader struct {
+	s        *Server
+	sub      string
+	userType string
+	batch    *capBatch
+	loaded   bool
+	typeGone bool // the stamp names a user type that no longer exists
+	grants   []types.CapabilityGrant
+	err      error
+}
+
+func (s *Server) capReaderForSub(ctx context.Context, sub, userType string) *subCapReader {
+	return &subCapReader{s: s, sub: types.CanonicalUserSubject(sub), userType: userType, batch: s.newCapBatch(ctx)}
+}
+
+func (r *subCapReader) load(ctx context.Context) error {
+	if r.loaded {
+		return r.err
 	}
-	if userType != "" && userType != types.UserTypeStandard {
-		_, err := s.cfg.Store.GetUserType(ctx, userType)
+	r.loaded = true
+	if r.userType != "" && r.userType != types.UserTypeStandard {
+		_, err := r.s.cfg.Store.GetUserType(ctx, r.userType)
 		if errors.Is(err, store.ErrNotFound) {
-			return false, nil
+			r.typeGone = true
+			return nil
 		}
 		if err != nil {
-			return false, fmt.Errorf("api: resolve user type %q: %w", userType, err)
+			r.err = fmt.Errorf("api: resolve user type %q: %w", r.userType, err)
+			return r.err
 		}
 	}
-	grants, err := s.cfg.Store.ListCapabilityGrants(ctx)
+	grants, err := r.s.cfg.Store.ListCapabilityGrants(ctx)
 	if err != nil {
-		return false, fmt.Errorf("api: resolve capability %q: %w", kind, err)
+		r.err = fmt.Errorf("api: resolve capability grants: %w", err)
+		return r.err
 	}
-	batch := s.newCapBatch(ctx)
+	r.grants = grants
+	return nil
+}
+
+func (r *subCapReader) allowed(ctx context.Context, kind, value string) (bool, error) {
+	if r.s.cfg.Store == nil {
+		return true, nil
+	}
+	if err := r.load(ctx); err != nil {
+		return false, err
+	}
+	if r.typeGone {
+		return false, nil
+	}
+	batch, userType, sub := r.batch, r.userType, r.sub
 	restricted, err := batch.isRestricted(ctx, kind, value)
 	if err != nil {
 		return false, err
@@ -346,9 +387,8 @@ func (s *Server) capAllowedForSub(ctx context.Context, sub, userType, kind, valu
 	// A prefix allow does not open another tag or digest of a restricted
 	// repository (capRead.granted).
 	prefixBlocked := kind == capImage && batch.imageSiblingRestricted(value)
-	sub = types.CanonicalUserSubject(sub)
 	allow := false
-	for _, g := range grants {
+	for _, g := range r.grants {
 		if g.Capability != kind {
 			continue
 		}
