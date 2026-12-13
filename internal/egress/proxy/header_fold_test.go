@@ -392,14 +392,16 @@ func TestStoredPunctuatedCredentialWordExtraHeaderIsSent(t *testing.T) {
 	}
 }
 
-// A name is a credential name when one of its words, split on '-', '_' and '.', is a credential word. The
-// same rule answers on a save, on a stored config's load and on the send, and a name is sent exactly when
-// the save accepts it and the load loads it. '~' is no word break.
+// A name is a credential name when one of its tokens (cut at non-alphanumeric bytes and at camelCase steps)
+// is a credential word, with an optional trailing "s", or a listed compound. The same rule answers on a save,
+// on a stored config's load, at the startup skip and on the send: a name is sent exactly when the save
+// accepts it and the load loads it.
 func TestCredentialNameRefusalIsWholeWords(t *testing.T) {
-	refused := []string{"X-Password", "X_Password", "x.password", "X-Api-Key", "x.api.key", "X-Secret", "X-Token",
-		"X-Auth-Scope", "X-Session-Cookie", "x-portkey-api-key"}
-	accepted := []string{"X-Monkey", "X-Keyring", "X-Passwords", "X-Stack-Eyes", "Pass-Word", "Pass_Word", "X-Sec-Retry",
-		"X.To.Ken", "X-Team", "X-Portkey-Provider", "X~Password"}
+	refused := []string{"X-Password", "X_Password", "x.password", "X-Api-Key", "x.api.key", "X-ApiKey", "X-APIKEY", "X-APIKey",
+		"X-AuthToken", "X-SecretKey", "X-Passwords", "X~Password", "X-Access-Tokens", "X-Secret", "X-Token", "X-Auth-Scope",
+		"X-Session-Cookie", "x-portkey-api-key", "X-Port-Key"}
+	accepted := []string{"X-Monkey", "X-Keyring", "X-Stack-Eyes", "Pass-Word", "Pass_Word", "X-Turkey", "X-Tokenizer-Version",
+		"X-Sec-Retry", "X.To.Ken", "X-Team", "X-Portkey-Provider"}
 	gwUp := map[string]string{anthropicHost: "https://" + portkeyGatewayHost + "/v1"}
 	for _, tc := range []struct {
 		names []string
@@ -417,14 +419,27 @@ func TestCredentialNameRefusalIsWholeWords(t *testing.T) {
 				t.Errorf("config load of %q accepted = %v (%v), want %v", name, got, err, tc.ok)
 			}
 			var p *Proxy
-			captureSlogDuring(t, func() {
+			logged := captureSlogDuring(t, func() {
 				p = foldedProxy(portkeyGatewayHost, map[string]map[string]string{portkeyGatewayHost: {name: "v"}}, false)
 			})
+			if got := !strings.Contains(logged, "extra gateway header is skipped"); got != tc.ok {
+				t.Errorf("startup of %q kept it = %v (%q), want %v", name, got, logged, tc.ok)
+			}
 			h := http.Header{}
 			p.applyExtraHeaders(h, portkeyGatewayHost, 443, true, "")
 			if got := len(rawEntry(h, http.CanonicalHeaderKey(name))) == 1; got != tc.ok {
 				t.Errorf("send of %q sent = %v (%v), want %v", name, got, h, tc.ok)
 			}
+		}
+	}
+}
+
+// Token cuts: ApiKey and APIKey are two tokens, an all-caps run with no lower-case letter stays one.
+func TestNameTokens(t *testing.T) {
+	for name, want := range map[string]string{"X-ApiKey": "X Api Key", "X-APIKey": "X API Key", "X-APIKEY": "X APIKEY",
+		"x.api~key": "x api key", "OpenAI-Project": "Open AI Project", "X-Tokenizer-Version": "X Tokenizer Version", "": ""} {
+		if got := strings.Join(nameTokens(name), " "); got != want {
+			t.Errorf("nameTokens(%q) = %q, want %q", name, got, want)
 		}
 	}
 }

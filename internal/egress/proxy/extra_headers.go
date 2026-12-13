@@ -120,19 +120,54 @@ func plainHeaderName(name string) bool {
 	return true
 }
 
-// credentialNameRefusal says why name reads as a credential, or nil. A name is a credential name when one of
-// its words, split on '-', '_' and '.' and compared ignoring case, is a credential word. One rule for a save,
-// a stored config's load, the startup skip and the send, so a name a save accepts always loads. Other bytes
-// ("~") are not word breaks, and a word spelled across a break (Pass-Word) or inside a longer word
-// (Monkey, Keyring, Passwords) is not a credential word. A product name such as portkey is one word, so
-// x-portkey-provider needs no exemption while x-portkey-api-key is still refused by "key".
+// credentialNameCompounds are credential words that run two words together; they match a whole token, which
+// catches the all-caps spellings (X-APIKEY) that camelCase cannot split.
+var credentialNameCompounds = []string{"apikey", "authtoken", "accesstoken", "secretkey", "privatekey", "clientsecret", "sessiontoken", "refreshtoken", "bearertoken"}
+
+// credentialNameRefusal says why name reads as a credential, or nil. The name is cut into tokens at every
+// byte that is not an ASCII letter or digit and at camelCase steps (ApiKey, APIKey), read as written. A name
+// is a credential name when a token, ignoring case, is a credential word (with an optional trailing "s") or
+// one of credentialNameCompounds. A word inside a longer token (Monkey, Keyring, Tokenizer) is not a match.
+// One rule for a save, a stored config's load, the startup skip and the send, so a name a save accepts
+// always loads. A product name such as portkey is one token that is no credential word, so x-portkey-provider
+// needs no exemption while x-portkey-api-key is still refused by "key".
 func credentialNameRefusal(name string) error {
-	for _, word := range strings.FieldsFunc(strings.ToLower(name), func(r rune) bool { return r == '-' || r == '_' || r == '.' }) {
-		if slices.Contains(credentialNameWords, word) {
-			return fmt.Errorf("%q reads as a credential (its name has the word %q)", name, word)
+	for _, tok := range nameTokens(name) {
+		lower := strings.ToLower(tok)
+		if slices.Contains(credentialNameWords, lower) || slices.Contains(credentialNameWords, strings.TrimSuffix(lower, "s")) ||
+			slices.Contains(credentialNameCompounds, lower) {
+			return fmt.Errorf("%q reads as a credential (its name has the word %q)", name, tok)
 		}
 	}
 	return nil
+}
+
+// nameTokens cuts name at bytes that are no ASCII letter or digit and before an upper-case letter that
+// follows a lower-case one (ApiKey) or that starts a capitalised word after an upper-case run (APIKey).
+func nameTokens(name string) []string {
+	upper := func(c byte) bool { return c >= 'A' && c <= 'Z' }
+	lower := func(c byte) bool { return c >= 'a' && c <= 'z' }
+	var toks []string
+	start := -1
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case !upper(c) && !lower(c) && !(c >= '0' && c <= '9'):
+			if start >= 0 {
+				toks = append(toks, name[start:i])
+				start = -1
+			}
+		case start < 0:
+			start = i
+		case upper(c) && (lower(name[i-1]) || upper(name[i-1]) && i+1 < len(name) && lower(name[i+1])):
+			toks = append(toks, name[start:i])
+			start = i
+		}
+	}
+	if start >= 0 {
+		toks = append(toks, name[start:])
+	}
+	return toks
 }
 
 // ExtraHeaderValueRefusal returns why value may not be an extra gateway header's value, or nil. The

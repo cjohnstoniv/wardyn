@@ -62,10 +62,11 @@
 | Where | A `custom_endpoint` provider only. None by default. |
 | How many | At most 8, each value 1 to 2048 bytes |
 | Order on the wire | The stored credential, then the extra headers, which replace a sandbox header of the same name |
-| Refused names | Credential headers the proxy owns, hop-by-hop and framing headers, `X-Wardyn-*`, the provider's auth header, and a name with a word (split on `-_.`) `key`, `token`, `secret`, `auth`, `password`, `cookie`, `credential` |
+| Refused names | Credential headers the proxy owns, hop-by-hop and framing headers, `X-Wardyn-*`, the provider's auth header, and any name that reads as a credential (below) |
 | Refused values | A value that looks like an API key or matches a secret format |
 | On a change | Every person's stored credential for the provider is removed, as for a `base_url` change. A running run keeps the old headers, so its credential stops even after a key is saved again, unless started before this release (below): relaunch it |
 
+- A name reads as a credential when a word in it, ignoring case and a plural, is `key`, `token`, `secret`, `auth`, `password`, `cookie`, `credential`, `apikey`, `authtoken`, `accesstoken`, `secretkey`, `privatekey`, `clientsecret`, `sessiontoken`, `refreshtoken` or `bearertoken`. Words are cut at non-alphanumerics and camelCase steps: `X-ApiKey` is refused, `X-Monkey` is not.
 - `extra_headers` values are stored in clear in the model-provider block. They are not secrets: put a credential in the auth header instead.
 - A run started before this release, on a provider with no `path_prefixes`, can pick up a key saved again after an `extra_headers` edit and send it with the old headers. Stop such a run before the key is saved again, then relaunch it.
 - The `model_provider.write` audit row lists the header names by provider, never a value ([audit actions](../AUDIT-ACTIONS.md)).
