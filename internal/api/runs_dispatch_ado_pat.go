@@ -152,7 +152,7 @@ func (s *Server) mintRunPAT(ctx context.Context, runID uuid.UUID, sn adoEntraSco
 		return adoPAT{}, errADOPATUnavailable
 	}
 	// The token's state is saved only against the run's masking manifest (adorunpat.Store.Save), so a run
-	// without one is refused here, before Azure DevOps creates a token that could not be recorded.
+	// without one is refused here, before Azure DevOps creates a token whose state cannot be saved.
 	if s.cfg.ADORunPATs != nil {
 		has, err := s.cfg.ADORunPATs.HasManifest(ctx, runID)
 		switch {

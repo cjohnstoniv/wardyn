@@ -124,28 +124,27 @@ func (s *Store) Load(ctx context.Context, runID uuid.UUID) (Record, bool, error)
 
 // Save writes runID's record for owner (the run's secret subject). ErrFenced when the run's
 // person is being erased and ErrNoManifest when the run has no masking manifest; nothing is
-// written then, the owner's key included: the manifest is read before the key is.
+// written then. The manifest is read before the owner's key, so a run with no manifest or a
+// fenced one creates no key; a fence that lands between that read and the key read can leave
+// the owner's key, and the write is still refused. The key is read outside the transaction, so
+// Save holds one pool connection at a time.
 func (s *Store) Save(ctx context.Context, runID uuid.UUID, owner string, r Record) error {
 	if owner == "" {
 		return maskmanifest.ErrNoOwner
+	}
+	if err := manifestOpen(ctx, s.pool, runID, false); err != nil {
+		return err
+	}
+	version, sealed, err := s.seal(ctx, runID, owner, r.Token)
+	if err != nil {
+		return err
 	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return fmt.Errorf("adorunpat: begin: %w", err)
 	}
 	defer db.Rollback(ctx, tx)
-	var fenced bool
-	err = tx.QueryRow(ctx, `SELECT fenced_at IS NOT NULL FROM run_mask_manifest WHERE run_id = $1 FOR SHARE`, runID).Scan(&fenced)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return ErrNoManifest
-	case err != nil:
-		return fmt.Errorf("adorunpat: read the run's fence: %w", err)
-	case fenced:
-		return ErrFenced
-	}
-	version, sealed, err := s.seal(ctx, runID, owner, r.Token)
-	if err != nil {
+	if err := manifestOpen(ctx, tx, runID, true); err != nil {
 		return err
 	}
 	var validTo, forced *time.Time
@@ -167,6 +166,28 @@ func (s *Store) Save(ctx context.Context, runID uuid.UUID, owner string, r Recor
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("adorunpat: commit: %w", err)
+	}
+	return nil
+}
+
+// manifestOpen answers ErrNoManifest when runID has no masking manifest and ErrFenced when it is
+// fenced; share holds the row FOR SHARE until q's transaction ends.
+func manifestOpen(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, runID uuid.UUID, share bool) error {
+	query := `SELECT fenced_at IS NOT NULL FROM run_mask_manifest WHERE run_id = $1`
+	if share {
+		query += ` FOR SHARE`
+	}
+	var fenced bool
+	err := q.QueryRow(ctx, query, runID).Scan(&fenced)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return ErrNoManifest
+	case err != nil:
+		return fmt.Errorf("adorunpat: read the run's fence: %w", err)
+	case fenced:
+		return ErrFenced
 	}
 	return nil
 }
