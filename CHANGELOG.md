@@ -57,6 +57,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Security
 
 - Wardyn's binaries, in its downloads and its container images, now build with Go 1.27.5 and `golang.org/x/net` v0.64.0, which carry the fix for the HTTP/2 advisory GO-2026-7052. Go 1.27.4 and `x/net` v0.63.0 are affected.
+- Deleting a stored credential keeps its values masked for the same time on every replica, one started after the deletion included: until the grace after the deletion, or after a token's own expiry when that is later.
 
 ### Changed
 
