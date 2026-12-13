@@ -106,3 +106,35 @@ func TestPG_TakeoverTakesHandsBackAndRefusesTheRest(t *testing.T) {
 		t.Fatalf("hand back an absent row: %v, want ErrNotFound", err)
 	}
 }
+
+// TestPG_TakeoverRefusesAPendingRequestPastItsExpiry pins that a PENDING human_takeover whose run end has
+// passed takes no holder while the run is still RUNNING, and that one inside its budget does.
+func TestPG_TakeoverRefusesAPendingRequestPastItsExpiry(t *testing.T) {
+	pool := runsPGPool(t)
+	ctx := context.Background()
+	pg := store.NewPG(pool)
+	st := approvalStore{pg}
+	raise := func(endsAt time.Time) types.ApprovalRequest {
+		t.Helper()
+		r := newRun(types.RunRunning)
+		r.EndsAt = &endsAt
+		run := persistRun(t, ctx, pool, r)
+		ap, err := approval.RequestApproval(ctx, st, types.ApprovalRequest{RunID: run.ID, Kind: types.ApprovalHumanTakeover,
+			RequestedScope: json.RawMessage(`{"reason":"the sign-in sends a code to a phone"}`)})
+		if err != nil {
+			t.Fatalf("raise: %v", err)
+		}
+		return ap
+	}
+	expired := raise(time.Now().UTC().Add(-time.Minute))
+	if _, _, err := pg.TakeOverApproval(ctx, expired.ID, "developer"); !errors.Is(err, store.ErrAlreadyDecided) {
+		t.Fatalf("take over a PENDING request past its expiry: %v, want ErrAlreadyDecided", err)
+	}
+	if read, err := pg.GetApproval(ctx, expired.ID); err != nil || read.State != types.ApprovalPending || read.TakeoverHolder != "" {
+		t.Fatalf("after the refused take over: %+v, %v; want PENDING with no holder", read, err)
+	}
+	live := raise(time.Now().UTC().Add(time.Hour))
+	if got, _, err := pg.TakeOverApproval(ctx, live.ID, "developer"); err != nil || got.TakeoverHolder != "developer" {
+		t.Fatalf("take over inside the budget: %+v, %v", got, err)
+	}
+}
