@@ -145,7 +145,7 @@ func (s PG) BeginProxyStart(ctx context.Context, runID uuid.UUID, gen int, jti, 
 	// otherwise.
 	var p ProxyStart
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, proxyPausesLockSQL, runID); err != nil {
+		if _, err := tx.Exec(ctx, proxyPausesLockSQL, runID.String()); err != nil {
 			return err
 		}
 		var err error
@@ -170,7 +170,7 @@ func (s PG) BeginProxyStart(ctx context.Context, runID uuid.UUID, gen int, jti, 
 func (s PG) RecordProxyPauses(ctx context.Context, start ProxyStart, pauses bool) (bool, error) {
 	var applied bool
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, proxyPausesLockSQL, start.RunID); err != nil {
+		if _, err := tx.Exec(ctx, proxyPausesLockSQL, start.RunID.String()); err != nil {
 			return err
 		}
 		p, _, found, err := lockActiveProxyStart(ctx, tx, start.RunID)
