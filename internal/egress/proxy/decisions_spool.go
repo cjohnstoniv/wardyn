@@ -92,7 +92,8 @@ func openDecisionSpool(dir string, runID uuid.UUID) (*decisionSpool, uint64, err
 	if err != nil {
 		return nil, 0, err
 	}
-	if bad > 0 {
+	// A last record with no newline is rewritten with one: the next append would otherwise join onto it.
+	if bad > 0 || sp.unterminated() {
 		if err := sp.rewrite(lines); err != nil {
 			return nil, 0, err
 		}
@@ -102,6 +103,22 @@ func openDecisionSpool(dir string, runID uuid.UUID) (*decisionSpool, uint64, err
 		sp.bytes += int64(len(l)) + 1
 	}
 	return sp, uint64(bad), nil
+}
+
+// unterminated says whether the file ends in a line with no newline.
+func (sp *decisionSpool) unterminated() bool {
+	f, err := os.Open(sp.path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || st.Size() == 0 {
+		return false
+	}
+	var last [1]byte
+	_, err = f.ReadAt(last[:], st.Size()-1)
+	return err == nil && last[0] != '\n'
 }
 
 // room reports whether n records of size bytes in all fit.

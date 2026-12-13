@@ -5,6 +5,7 @@ package proxy
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -583,5 +584,36 @@ func TestDecisionSpool_OpenRemovesStaleTemporaryFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(foreign); err != nil {
 		t.Errorf("another run's temporary file was removed: %v", err)
+	}
+}
+
+// A spool whose last record lost its newline (a write cut short after the record's bytes) is closed with one
+// at open, so the record after it is a line of its own and both replay.
+func TestDecisionSpool_OpenTerminatesALastRecordWithoutANewline(t *testing.T) {
+	dir, runID := t.TempDir(), uuid.New()
+	sp, _, err := openDecisionSpool(dir, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second := mustRecord(t, 0), mustRecord(t, 1)
+	if err := os.WriteFile(sp.path, first.body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reopened, bad, err := openDecisionSpool(dir, runID)
+	if err != nil || bad != 0 {
+		t.Fatalf("reopen: %v (bad %d), want the unterminated record kept", err, bad)
+	}
+	if err := reopened.append([]batchRecord{second}); err != nil {
+		t.Fatal(err)
+	}
+	lines, consumed, bad, err := reopened.head(10, maxBatchBody)
+	if err != nil || len(lines) != 2 || consumed != 2 || bad != 0 {
+		t.Fatalf("head: %d lines, consumed %d, bad %d, %v; want both records", len(lines), consumed, bad, err)
+	}
+	for i, want := range []batchRecord{first, second} {
+		var got DecisionRecord
+		if err := json.Unmarshal(lines[i], &got); err != nil || got.ID != want.q.id {
+			t.Fatalf("line %d is %v (%v), want record %s", i, got.ID, err, want.q.id)
+		}
 	}
 }
