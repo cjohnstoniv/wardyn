@@ -4,8 +4,6 @@
 package api
 
 import (
-	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -75,13 +73,6 @@ func TestLocalCredentialIntentsRefuseTheAWSCLI(t *testing.T) {
 	if ref == nil || ref.body.Reason != string(placement.ReasonPlacementCredential) || ref.body.Error != localAWSCLIRefusal {
 		t.Fatalf("refusal = %+v, want %s with the AWS CLI sentence", ref, placement.ReasonPlacementCredential)
 	}
-}
-
-// listFailSecrets is a secret store whose inventory cannot be read.
-type listFailSecrets struct{ *memSecrets }
-
-func (listFailSecrets) List(context.Context) ([]string, error) {
-	return nil, errors.New("store unavailable")
 }
 
 // A redirect that needs an existing listed secret answers a retryable refusal at the placement intents and the
