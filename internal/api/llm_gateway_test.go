@@ -44,6 +44,9 @@ func TestValidateOneLLMGateway(t *testing.T) {
 		{"rule 5 trailing-dot: equals the public host refused", "api.anthropic.com", "https://api.anthropic.com.", ""},
 		{"rule 6: query refused", "api.anthropic.com", "https://llm-gateway.corp.internal?x=1", ""},
 		{"rule 7: fragment refused", "api.anthropic.com", "https://llm-gateway.corp.internal#x", ""},
+		{"rule 4: zoned link-local literal refused", "api.anthropic.com", "https://[fe80::1%25eth0]", ""},
+		{"rule 4: zoned global literal refused", "api.anthropic.com", "https://[2600:1f18::5%25eth0]:8443/v1", ""},
+		{"rule 4 exception: global IPv6 literal allowed", "api.anthropic.com", "https://[2600:1f18::5]", "2600:1f18::5"},
 		{"malformed URL refused", "api.anthropic.com", "https://[::", ""},
 	}
 	for _, c := range cases {
@@ -62,6 +65,27 @@ func TestValidateOneLLMGateway(t *testing.T) {
 				t.Fatalf("gatewayHost(%q) = %q, want %q", out, h, c.wantHost)
 			}
 		})
+	}
+}
+
+// A refused gateway URL's error names the field's problem and never repeats the text it was given, so a pasted
+// credential is not reflected in a provider-write response.
+func TestValidateOneLLMGateway_ErrorOmitsInput(t *testing.T) {
+	const marker = "s3cret-marker"
+	for _, raw := range []string{
+		"https://[::" + marker,                            // malformed
+		"https://user:" + marker + "@[::",                 // malformed, with userinfo
+		"ftp://" + marker + "@llm-gateway.corp.internal",  // disallowed scheme
+		marker + ":x@llm-gateway.corp.internal",           // the marker parses as a scheme
+		"http://" + marker + "@llm-gateway.corp.internal", // plain http
+	} {
+		_, err := validateOneLLMGateway("api.anthropic.com", raw, false)
+		if err == nil {
+			t.Fatalf("%q: expected an error", raw)
+		}
+		if strings.Contains(err.Error(), marker) {
+			t.Fatalf("%q: error %q repeats the input", raw, err)
+		}
 	}
 }
 

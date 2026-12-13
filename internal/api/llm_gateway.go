@@ -22,13 +22,13 @@ import (
 func validateOneLLMGateway(publicHost, raw string, allowPlainHTTP bool) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return "", fmt.Errorf("invalid URL %q: %w", raw, err)
+		return "", fmt.Errorf("must be a valid URL")
 	}
 	// Rule 1: https:// only — no loopback exception. forwardInspectedLLM dials
 	// "https://"+host unconditionally, and a host-loopback gateway is
 	// unreachable from the sandbox netns anyway.
 	if u.Scheme != "https" && !(allowPlainHTTP && u.Scheme == "http") {
-		return "", fmt.Errorf("must be https:// (got %q)", raw)
+		return "", fmt.Errorf("must be https://")
 	}
 	// Rule 2: no userinfo (the site_config.go upstream-proxy-URL rule).
 	if u.User != nil {
@@ -38,6 +38,11 @@ func validateOneLLMGateway(publicHost, raw string, allowPlainHTTP bool) (string,
 	// Rule 3: host non-empty.
 	if host == "" {
 		return "", fmt.Errorf("host is empty")
+	}
+	// A zone identifier ("fe80::1%eth0") names a local interface, which no gateway URL can use, and net.ParseIP
+	// does not read it, so a zoned literal is refused here rather than passed to rule 4 as a host name.
+	if strings.Contains(host, "%") {
+		return "", fmt.Errorf("host must not carry an IPv6 zone identifier")
 	}
 	// Rule 4: an IP literal is allowed only OUTSIDE loopback/link-local/
 	// metadata/unspecified/multicast/NAT64 — RFC1918/CGNAT literals ARE
