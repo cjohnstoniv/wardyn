@@ -186,6 +186,7 @@ func (s *Server) bridgeSSHSync(ctx context.Context, runID uuid.UUID, principal s
 			extra["dir"] = dir
 		}
 		extra["laptop_deletes_reported"] = pass.laptopDeletes()
+		withSSHSupport(ctx, extra)
 		s.recordStreamAudit(s.cfg.BaseCtx, sandboxRef, s.auditEvent(&runID, types.ActorHuman, principal, "ssh.sync.transfer",
 			runID.String(), outcome, mustJSON(extra)))
 	}

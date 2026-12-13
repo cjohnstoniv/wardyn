@@ -2843,7 +2843,7 @@ Moved to [integrations.md](operations/integrations.md#integrations).
   unanswered one. A terminal or port forward takes no input meanwhile.
 - Set the budget with `"sessions": {"unconfirmed_budget_s": N}` in `PUT /site-config`. N is 0 to 120 seconds; the default is 30. With 0 a session ends at the first check that gets no answer;
   an owner's SSH connection, which before 0.10.4 never closed on one, now does too. Each wardynd reads the setting at most once a minute; a session keeps the budget it started
-  with.
+  with. A wardynd that has not yet had a read answer uses 0 until one does.
 - So a database outage ends an open session about 30 seconds plus the budget after its last good check: about 60
   seconds by default, 155 at 120. A terminal closes in a way the console reconnects on; a desktop viewer
   retries. An inbound stream also keeps its own 30-second grace since its last good check.

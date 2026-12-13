@@ -199,7 +199,7 @@ func (s *Server) bridgeSSHSFTP(ctx context.Context, runID uuid.UUID, principal s
 			outcome, data = "success", map[string]any{"bytes": 0, "bytes_in": 0, "bytes_out": 0}
 		}
 		s.recordStreamAuditDetached(ctx, run.SandboxRef, s.auditEvent(&runID, types.ActorHuman, principal, "ssh.sftp.transfer",
-			runID.String(), outcome, mustJSON(data)))
+			runID.String(), outcome, mustJSON(withSSHSupport(ctx, data))))
 		sendChannelError(channel, reason)
 		return
 	}
@@ -210,7 +210,7 @@ func (s *Server) bridgeSSHSFTP(ctx context.Context, runID uuid.UUID, principal s
 	// comment above (same shape, same connection-teardown race, same fix).
 	// "bytes" keeps its pre-0.9 meaning (sandbox to client); bytes_in/bytes_out
 	// are the explicit pair.
-	extra := map[string]any{"bytes": bytesOut, "bytes_in": bytesIn, "bytes_out": bytesOut}
+	extra := withSSHSupport(ctx, map[string]any{"bytes": bytesOut, "bytes_in": bytesIn, "bytes_out": bytesOut})
 	outcome := bridgeOutcome(exit, end, "sftp-server", extra)
 	s.recordStreamAudit(s.cfg.BaseCtx, run.SandboxRef, s.auditEvent(&runID, types.ActorHuman, principal, "ssh.sftp.transfer",
 		runID.String(), outcome, mustJSON(extra)))

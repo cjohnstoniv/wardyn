@@ -26,7 +26,9 @@ import (
 const (
 	serviceSponsorExistsMsg  = "That person already sponsors this service identity"
 	serviceSponsorMissingMsg = "That person does not sponsor this service identity"
-	serviceSponsorLastMsg    = "No co-sponsor is bound and active to take over as the sponsor: hand the identity to another person with PATCH /service-identities/{name}, or retire it"
+	// serviceSponsorsChangedMsg answers a write that found the sponsors, or the cap, changed since its checks read them.
+	serviceSponsorsChangedMsg = "The sponsors or the sponsor cap of this service identity changed while the request was checked: send it again"
+	serviceSponsorLastMsg     = "No co-sponsor is bound and active to take over as the sponsor: hand the identity to another person with PATCH /service-identities/{name}, or retire it"
 	// serviceSponsorCapAddMsg answers an add the sponsor cap refuses; the body's detail carries the cause.
 	serviceSponsorCapAddMsg = "This service identity has a sponsor cap, so every sponsor's access must be readable, and that person's access could not be read"
 	// serviceSponsorCapTurnOnMsg answers a PATCH turning sponsor_cap on while a co-sponsor's access cannot be read. It
@@ -58,22 +60,32 @@ func (s *Server) handleAddServiceSponsor(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	ctx, name := r.Context(), chi.URLParam(r, "name")
-	if s.refuseServiceSponsorsPeers(w, r) || !s.capAdmitsNewSponsor(w, r, ss, name, req.Sponsor) {
+	if s.refuseServiceSponsorsPeers(w, r) {
 		return
 	}
-	mode, ok := s.governanceWriteMode(w, r)
-	if !ok {
-		return
+	var (
+		changed store.ServiceIdentityChanged
+		mode    govWriteMode
+		err     error
+	)
+	// A cap turned on between the admission read and the locked write rolls the write back, and the add is admitted
+	// and routed again against the cap that is now on.
+	for attempt := 0; attempt < serviceSponsorAddAttempts; attempt++ {
+		capped, ok := s.capAdmitsNewSponsor(w, r, ss, name, req.Sponsor)
+		if !ok {
+			return
+		}
+		if mode, ok = s.governanceWriteMode(w, r); !ok {
+			return
+		}
+		if mode == govQueue {
+			s.holdServiceSponsorAdd(w, r, name, req.Sponsor)
+			return
+		}
+		if changed, err = s.addServiceSponsorNow(ctx, name, req.Sponsor, capped); !errors.Is(err, errServiceSponsorCapChanged) {
+			break
+		}
 	}
-	if mode == govQueue {
-		s.holdServiceSponsorAdd(w, r, name, req.Sponsor)
-		return
-	}
-	var changed store.ServiceIdentityChanged
-	err := s.writeGovernance(ctx, func(q store.Querier) (err error) {
-		changed, err = store.AddServiceIdentitySponsorQ(ctx, q, name, req.Sponsor)
-		return err
-	})
 	if writeServiceSponsorError(w, r, err) {
 		return
 	}
@@ -94,29 +106,64 @@ func (s *Server) handleAddServiceSponsor(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusCreated, after)
 }
 
+// coSponsorsCheckedCtxKey carries the co-sponsor set a PATCH's sponsor_cap turn-on validated to the write that commits it.
+type coSponsorsCheckedCtxKey struct{}
+
+func withCoSponsorsChecked(ctx context.Context, checked *[]string) context.Context {
+	return context.WithValue(ctx, coSponsorsCheckedCtxKey{}, checked)
+}
+
+func coSponsorsCheckedFrom(ctx context.Context) *[]string {
+	checked, _ := ctx.Value(coSponsorsCheckedCtxKey{}).(*[]string)
+	return checked
+}
+
+// serviceSponsorAddAttempts bounds how often a direct add is admitted again after the identity's sponsor cap changed.
+const serviceSponsorAddAttempts = 3
+
+// errServiceSponsorCapChanged rolls back a direct add whose locked identity has the sponsor cap on while the admission
+// decision was made with it off.
+var errServiceSponsorCapChanged = errors.New("api: the sponsor cap changed while the sponsor was admitted")
+
+// addServiceSponsorNow adds sponsor to the identity name in one governance transaction. capped is the sponsor_cap
+// state the admission decision used; the locked row must not have it on when the decision did not.
+func (s *Server) addServiceSponsorNow(ctx context.Context, name, sponsor string, capped bool) (store.ServiceIdentityChanged, error) {
+	var changed store.ServiceIdentityChanged
+	err := s.writeGovernance(ctx, func(q store.Querier) (err error) {
+		if changed, err = store.AddServiceIdentitySponsorQ(ctx, q, name, sponsor); err != nil {
+			return err
+		}
+		if changed.Before.SponsorCap && !capped {
+			return errServiceSponsorCapChanged
+		}
+		return nil
+	})
+	return changed, err
+}
+
 // capAdmitsNewSponsor reads the identity and, when it has sponsor_cap, asks sponsorCapAdmits of person. It reports
-// false after answering: the identity is missing, the cap needs sign-in, person's access cannot be read (422, and a
+// capped, whether the cap was on for that decision, and ok false after answering: the identity is missing, the cap needs sign-in, person's access cannot be read (422, and a
 // denied row naming them), or the read failed. A retired identity is left to the store's own refusal.
-func (s *Server) capAdmitsNewSponsor(w http.ResponseWriter, r *http.Request, ss store.ServiceIdentityStore, name, person string) bool {
+func (s *Server) capAdmitsNewSponsor(w http.ResponseWriter, r *http.Request, ss store.ServiceIdentityStore, name, person string) (capped, ok bool) {
 	ctx := r.Context()
 	cur, err := ss.GetServiceIdentity(ctx, name)
 	if notFoundIf(w, err, "service identity", reasonServiceIdentityNotFound) {
-		return false
+		return false, false
 	}
 	if err != nil {
 		writeServerError(w, r, "read service identity", err)
-		return false
+		return false, false
 	}
 	if !cur.SponsorCap || cur.RetiredAt != nil {
-		return true
+		return false, true
 	}
 	if !s.sponsorCapNeedsSSO(w) {
-		return false
+		return false, false
 	}
 	var unresolved *errServiceSponsorUnresolved
 	switch err := s.sponsorCapAdmits(ctx, person); {
 	case err == nil:
-		return true
+		return true, true
 	case errors.As(err, &unresolved):
 		s.recordCapDenied(r, "service_identity.sponsor.add", cur.Principal(), unresolved)
 		writeJSON(w, http.StatusUnprocessableEntity, errorBody{Error: serviceSponsorCapAddMsg,
@@ -124,7 +171,7 @@ func (s *Server) capAdmitsNewSponsor(w http.ResponseWriter, r *http.Request, ss 
 	default:
 		writeServerError(w, r, "read the new sponsor's access", err)
 	}
-	return false
+	return false, false
 }
 
 // capTurnOnAdmitsCoSponsors is the check of a PATCH that turns sponsor_cap on: every co-sponsor's access must be
@@ -132,17 +179,22 @@ func (s *Server) capAdmitsNewSponsor(w http.ResponseWriter, r *http.Request, ss 
 // same PATCH hands the identity to another sponsor (handTo), which ends every co-sponsor in the same write, and
 // reports false after answering. It names no one in the answer, and the denied service_identity.update row names
 // the first co-sponsor whose access could not be read. The primary sponsor is not read here, as before.
-func (s *Server) capTurnOnAdmitsCoSponsors(w http.ResponseWriter, r *http.Request, ss store.ServiceIdentityStore, name string, handTo *string) bool {
+// checked is the co-sponsor set that was read, which the PATCH's write must find unchanged; nil when none was.
+func (s *Server) capTurnOnAdmitsCoSponsors(w http.ResponseWriter, r *http.Request, ss store.ServiceIdentityStore, name string, handTo *string) (checked *[]string, ok bool) {
 	ctx := r.Context()
 	cur, err := ss.GetServiceIdentity(ctx, name)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return true // the store's own refusal answers the PATCH
+		return nil, true // the store's own refusal answers the PATCH
 	case err != nil:
 		writeServerError(w, r, "read service identity", err)
-		return false
+		return nil, false
 	case cur.SponsorCap || cur.RetiredAt != nil, handTo != nil && *handTo != cur.Sponsor:
-		return true
+		return nil, true
+	}
+	names := []string{}
+	for _, c := range cur.CoSponsors {
+		names = append(names, c.Sponsor)
 	}
 	for _, c := range cur.CoSponsors {
 		err := s.sponsorCapAdmits(ctx, c.Sponsor)
@@ -156,9 +208,9 @@ func (s *Server) capTurnOnAdmitsCoSponsors(w http.ResponseWriter, r *http.Reques
 		default:
 			writeServerError(w, r, "read a co-sponsor's access", err)
 		}
-		return false
+		return nil, false
 	}
-	return true
+	return &names, true
 }
 
 // recordCapDenied writes the denied row of a refusal for a sponsor whose access cannot be read, naming them.
@@ -305,6 +357,8 @@ func writeServiceSponsorError(w http.ResponseWriter, r *http.Request, err error)
 		writeErrorReason(w, http.StatusNotFound, reasonServiceIdentitySponsorNotFound, serviceSponsorMissingMsg)
 	case errors.Is(err, store.ErrServiceSponsorLast):
 		writeErrorReason(w, http.StatusConflict, reasonServiceIdentitySponsorLast, serviceSponsorLastMsg)
+	case errors.Is(err, errServiceSponsorCapChanged), errors.Is(err, store.ErrServiceSponsorsChanged):
+		writeErrorReason(w, http.StatusConflict, reasonServiceIdentitySponsorsChanged, serviceSponsorsChangedMsg)
 	case errors.Is(err, store.ErrServiceSponsorInvalid), errors.Is(err, store.ErrDelegatePersonNotAllowed):
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonServiceIdentitySponsorInvalid, serviceSponsorMsg)
 	case errors.Is(err, store.ErrNotFound):
