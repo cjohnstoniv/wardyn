@@ -254,6 +254,22 @@ func TestAWSRoleCredentialsFailedRefreshIsAskedOnce(t *testing.T) {
 	}
 }
 
+// TestAWSRoleCredentialsExpiredAnswerTakesTheRetryInterval: a portal answer whose credentials are already
+// expired is a failed renewal, so the next signing inside the retry interval is refused without another
+// portal call.
+func TestAWSRoleCredentialsExpiredAnswerTakesTheRetryInterval(t *testing.T) {
+	h := newSigV4Harness(t)
+	h.lifetime.Store(int64(-time.Minute)) // the answer's expiration is already past
+	for i := range 2 {
+		if _, err := h.p.awsSigV4Credentials(context.Background()); err == nil {
+			t.Fatalf("signing %d got credentials from an expired answer", i)
+		}
+	}
+	if n := h.portalCalls.Load(); n != 1 {
+		t.Errorf("%d portal calls for 2 signings, want 1", n)
+	}
+}
+
 // TestAWSRoleCredentialsWaiterLeavesWithItsRequest: with no usable credentials, a signing waits for the
 // refresh in flight, and leaves when its own request ends; the portal does not answer until the end.
 func TestAWSRoleCredentialsWaiterLeavesWithItsRequest(t *testing.T) {
