@@ -49,7 +49,9 @@ func TestPortalFetch_RefusedAddressAnywhereInAnswerPreventsEveryDial(t *testing.
 		mu      sync.Mutex
 	)
 	h := newPortalHarness(t, "example.com", true, "/oauth2/a", downFirst("8.8.4.4", &dialled, &mu))
-	h.setLookup(func(string) []net.IP { return []net.IP{net.ParseIP("8.8.4.4"), portalPublicIP, net.ParseIP("127.0.0.1")} })
+	h.setLookup(func(string) []net.IP {
+		return []net.IP{net.ParseIP("8.8.4.4"), portalPublicIP, net.ParseIP("127.0.0.1")}
+	})
 	h.wantUnavailable(h.token(h.accessClaims()), portalCauseAddressRefused)
 	if !slices.Equal(dialled, nil) {
 		t.Fatalf("dials = %v, want none when any address in the answer is refused", dialled)
