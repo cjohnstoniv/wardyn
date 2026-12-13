@@ -521,6 +521,9 @@ func holdForReauth(ctx context.Context, poll time.Duration, stop <-chan struct{}
 		case <-tick.C:
 		}
 		state, status, err := approvals.readApproval(ctx, approvalID)
+		if err != nil || status != http.StatusNotFound {
+			notFound = 0 // only an unbroken run of 404s ends the hold
+		}
 		switch {
 		case err != nil, status >= 500:
 			// Transient: a down control plane is not a decision.
@@ -537,7 +540,6 @@ func holdForReauth(ctx context.Context, poll time.Duration, stop <-chan struct{}
 			}
 			continue
 		}
-		notFound = 0
 		switch state {
 		case types.ApprovalApproved:
 			if query == nil {

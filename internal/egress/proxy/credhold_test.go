@@ -422,6 +422,29 @@ func TestResolveInjectionHolding_PersistentNotFoundIsTerminal(t *testing.T) {
 	}
 }
 
+// The 404s that end a hold are consecutive: a 5xx or a transport error between them starts the count again,
+// so 404s scattered through an outage never end a hold the approval then answers.
+func TestResolveInjectionHolding_InterruptedNotFoundKeepsWaiting(t *testing.T) {
+	fastPolls(t, 5*time.Millisecond)
+	shortBudget(t, "1800s")
+	is := newInjectionServer(t, 1)
+	notFound, down := approvalStep{status: http.StatusNotFound}, approvalStep{status: http.StatusServiceUnavailable}
+	reader := &fakeApprovalReader{steps: []approvalStep{
+		notFound, notFound, down,
+		notFound, notFound, {err: errors.New("connection refused")},
+		notFound, notFound,
+		{state: types.ApprovalApproved, status: http.StatusOK},
+	}}
+
+	out, _, err := holdInjectorCoord(t, is, reader).resolveCtx(context.Background(), holdHost)
+	if err != nil {
+		t.Fatalf("404s split by outages ended the hold: %v", err)
+	}
+	if out.value != "fresh-session-token" {
+		t.Errorf("resolved = %+v, want the session approved after the interrupted 404s", out)
+	}
+}
+
 // A DENIED/CANCELLED/EXPIRED row gives up at once.
 func TestResolveInjectionHolding_TerminalRowGivesUpAtOnce(t *testing.T) {
 	fastPolls(t, 5*time.Millisecond)
