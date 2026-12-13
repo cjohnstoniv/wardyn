@@ -9,7 +9,7 @@ import (
 )
 
 // WARDYN_AWS_SIGNIN boots as server or sandbox in any case; empty or unset
-// takes the default, sandbox; anything else refuses boot naming both values.
+// takes the default, server; anything else refuses boot naming both values.
 func TestResolveAWSSignIn(t *testing.T) {
 	ptr := func(s string) *string { return &s }
 	for _, tc := range []struct {
@@ -17,9 +17,9 @@ func TestResolveAWSSignIn(t *testing.T) {
 		raw    *string
 		server bool
 	}{
-		{"unset flag", nil, false},
-		{"empty", ptr(""), false},
-		{"blank", ptr("  "), false},
+		{"unset flag", nil, true},
+		{"empty", ptr(""), true},
+		{"blank", ptr("  "), true},
 		{"sandbox", ptr("sandbox"), false},
 		{"server", ptr("server"), true},
 		{"server in another case", ptr(" Server "), true},

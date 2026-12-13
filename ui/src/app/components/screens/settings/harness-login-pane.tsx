@@ -21,7 +21,7 @@
 // run unattended.
 import * as React from "react";
 import { HttpError } from "../../../lib/api/core";
-import { modelProviderSignIn } from "../../../lib/api/model-provider-signin";
+import { modelProviderSignIn, type AwsServerSignIn } from "../../../lib/api/model-provider-signin";
 import { audit as auditApi } from "../../../lib/api/audit";
 import { runs as runsApi } from "../../../lib/api/runs";
 import { isTerminalRunState, type AgentRun } from "../../../lib/types";
@@ -66,6 +66,7 @@ import {
   extractSetupToken,
 } from "./login-pty-extract";
 import { HarnessLoginView, type Phase } from "./harness-login-view";
+import { AwsSignInLaunching, AwsSignInServer, AwsSignInStartRefused } from "./aws-signin-server";
 export { SANDBOX_REFUSAL_LEAD_IN, extractAuthUrl, extractFailSentence, extractSetupToken } from "./login-pty-extract";
 
 // A provider door starts at once: the door around the pane (packet E) says
@@ -205,6 +206,10 @@ export function HarnessLoginPane({
   const [launchedAt, setLaunchedAt] = React.useState("");
   // Finding 7b: the CLI's own success line — a HINT (S-13's own reasoning), never trusted alone.
   const [signedIn, setSignedIn] = React.useState(false);
+  // An AWS sign-in wardynd runs itself answers its link and code as JSON: no run, no terminal, nothing scraped.
+  // `serverRefusal` is that launch refused by AWS itself (aws_refused) or an AWS that Wardyn could not reach.
+  const [serverSignIn, setServerSignIn] = React.useState<AwsServerSignIn | null>(null);
+  const [serverRefusal, setServerRefusal] = React.useState<{ reason: string; message: string } | null>(null);
 
   const termRef = React.useRef<AttachTerminalHandle>(null);
   // Aborts the background capture watch (Finding 7b) on unmount/relaunch/cancel.
@@ -298,8 +303,16 @@ export function HarnessLoginPane({
     setRunning(false);
     setImageFailed(false);
     setTabOpened(false);
+    setServerSignIn(null);
+    setServerRefusal(null);
     try {
-      const id = (await modelProviderSignIn.startSignIn(modelProvider)).runId;
+      const started = await modelProviderSignIn.startSignIn(modelProvider);
+      if (started.flow === "server") {
+        // Nothing to kill: the server holds no run for this sign-in.
+        if (!dismissedRef.current) setServerSignIn(started);
+        return;
+      }
+      const id = started.runId;
       // The id comes first, the terminal later. Holding the id from t≈0 is what
       // makes Cancel able to kill a sandbox that is still coming up — P5 fixed
       // the POST not answering until dispatch was done, which let a timed-out
@@ -313,6 +326,10 @@ export function HarnessLoginPane({
       setRunId(id);
       setPhase("starting");
     } catch (e) {
+      if (e instanceof HttpError && (e.reason === "aws_refused" || e.reason === "aws_signin_unreachable")) {
+        setServerRefusal({ reason: e.reason, message: e.message });
+        return;
+      }
       setError(e instanceof Error ? e.message : String(e));
       // U-11: a 409 is a REFUSAL, not a failure — the server declined this launch
       // for a reason still true a second later (a sign-in already running for
@@ -694,6 +711,23 @@ function startingSentenceOf(run: AgentRun | undefined): string {
     };
   }, [watchEligible, flow.capture, provider, modelProvider, runId]);
 
+  if (serverSignIn) {
+    return (
+      <AwsSignInServer
+        key={serverSignIn.signInId}
+        modelProvider={modelProvider}
+        start={serverSignIn}
+        onDone={() => onDoneRef.current()}
+        onCancel={cancel}
+        onRetry={() => void launch()}
+      />
+    );
+  }
+  if (serverRefusal) {
+    return <AwsSignInStartRefused {...serverRefusal} onRetry={() => void launch()} onCancel={cancel} />;
+  }
+  // A retry after a sandbox run keeps its step list (#3407): only a launch with no run behind it is neutral.
+  if (phase === "launching" && flow.capture === "helper" && !runId) return <AwsSignInLaunching onCancel={cancel} />;
   return (
     <HarnessLoginView
       phase={phase}

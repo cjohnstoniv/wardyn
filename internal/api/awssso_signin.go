@@ -28,8 +28,8 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// AWSSignInFlagDefault is WARDYN_AWS_SIGNIN's default: the sign-in sandbox.
-const AWSSignInFlagDefault = "sandbox"
+// AWSSignInFlagDefault is WARDYN_AWS_SIGNIN's default: the sign-in runs in wardynd.
+const AWSSignInFlagDefault = "server"
 
 // ResolveAWSSignIn reads WARDYN_AWS_SIGNIN: server runs an AWS sign-in in
 // wardynd, sandbox in a sign-in sandbox (trimmed, any case). Empty takes the
