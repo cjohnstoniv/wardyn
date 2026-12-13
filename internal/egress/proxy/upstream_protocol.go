@@ -361,7 +361,10 @@ func (p *Proxy) roundTripUpstream(req *http.Request) (resp *http.Response, err e
 	ctx, head := tapResponseHead(ctx, p.transport.MaxResponseHeaderBytes)
 	resp, err = p.transport.RoundTrip(req.WithContext(ctx))
 	if err == nil {
-		head.stripFolded(resp)
+		if err = head.stripFolded(resp); err != nil {
+			_ = resp.Body.Close()
+			return nil, err
+		}
 	}
 	sniffed := errors.Is(err, errPeerSpeaksH2)
 	if err == nil || (!sniffed && !isH2Preface(err)) {
