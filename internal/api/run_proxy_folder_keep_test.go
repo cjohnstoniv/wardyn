@@ -389,7 +389,7 @@ func TestReadback_SweepKeepsAKeptFolderSandbox(t *testing.T) {
 	if p := f.active(t); p.ContainedAt == nil || p.ContainmentError != "" {
 		t.Errorf("start contained %v, error %q; want contained by its proxy stop", p.ContainedAt, p.ContainmentError)
 	}
-	if overdue, err := f.rb.OverdueProxyStarts(context.Background()); err != nil || len(overdue) != 0 {
+	if overdue, err := f.rb.OverdueProxyStarts(context.Background(), store.ProxyStartKey{}, 100); err != nil || len(overdue) != 0 {
 		t.Errorf("overdue starts = %+v (%v), want none", overdue, err)
 	}
 }

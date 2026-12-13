@@ -299,25 +299,36 @@ func (s *Server) expireProxyStart(ctx context.Context, runID uuid.UUID, gen int)
 	}
 }
 
+// overdueProxyStartsPage is how many overdue starts the sweep holds at a time. A variable so a test can shorten it.
+var overdueProxyStartsPage = 100
+
 // sweepOverdueProxyStarts is the reconcile tick's deadline pass, and its retry of failed starts whose
-// proxy stop is not yet confirmed.
+// proxy stop is not yet confirmed. It reads the backlog a page at a time, by (run, generation), and carries on
+// from the last start it handled, so starts whose stop keeps failing cannot keep the later ones from their attempt.
 func (s *Server) sweepOverdueProxyStarts(ctx context.Context) error {
 	st, ok := s.cfg.Store.(store.RunProxyStarts)
 	if !ok {
 		return nil
 	}
-	starts, err := st.OverdueProxyStarts(ctx)
-	if err != nil {
-		return err
-	}
-	for _, p := range starts {
-		if p.State == types.ProxyStartFailed {
-			s.containProxyStart(ctx, p.RunID, p.Generation)
-			continue
+	var after store.ProxyStartKey
+	for {
+		starts, err := st.OverdueProxyStarts(ctx, after, overdueProxyStartsPage)
+		if err != nil {
+			return err
 		}
-		s.expireProxyStart(ctx, p.RunID, p.Generation)
+		for _, p := range starts {
+			if p.State == types.ProxyStartFailed {
+				s.containProxyStart(ctx, p.RunID, p.Generation)
+				continue
+			}
+			s.expireProxyStart(ctx, p.RunID, p.Generation)
+		}
+		if len(starts) < overdueProxyStartsPage {
+			return nil
+		}
+		last := starts[len(starts)-1]
+		after = store.ProxyStartKey{RunID: last.RunID, Generation: last.Generation}
 	}
-	return nil
 }
 
 // proxyContainment is what containProxyStart found for one failed start.

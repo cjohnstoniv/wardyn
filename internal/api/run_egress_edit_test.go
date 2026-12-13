@@ -1039,7 +1039,7 @@ func TestReadback_TornDownRunWithLostAtIsContained(t *testing.T) {
 	if err := f.srv.sweepOverdueProxyStarts(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if overdue, err := f.rb.OverdueProxyStarts(context.Background()); err != nil || len(overdue) != 0 {
+	if overdue, err := f.rb.OverdueProxyStarts(context.Background(), store.ProxyStartKey{}, 100); err != nil || len(overdue) != 0 {
 		t.Errorf("overdue starts = %+v (%v), want none: a contained start is not retried", overdue, err)
 	}
 	if n := f.lr.proxyStopCount() - stops; n != 0 {

@@ -4,6 +4,8 @@
 package api
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +13,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -222,7 +225,7 @@ func (m *memProxyStarts) ExpireProxyStart(_ context.Context, runID uuid.UUID, ge
 	return ch, nil
 }
 
-func (m *memProxyStarts) OverdueProxyStarts(context.Context) ([]store.ProxyStart, error) {
+func (m *memProxyStarts) OverdueProxyStarts(_ context.Context, after store.ProxyStartKey, limit int) ([]store.ProxyStart, error) {
 	now := m.tick()
 	m.pmu.Lock()
 	defer m.pmu.Unlock()
@@ -230,12 +233,20 @@ func (m *memProxyStarts) OverdueProxyStarts(context.Context) ([]store.ProxyStart
 	for _, gens := range m.starts {
 		for _, p := range gens {
 			uncontained := p.State == types.ProxyStartFailed && p.ContainedAt == nil && m.activeLocked(p.RunID) == p
-			if uncontained || p.State == types.ProxyStartPending && p.Deadline != nil && !now.Before(*p.Deadline) {
+			if (uncontained || p.State == types.ProxyStartPending && p.Deadline != nil && !now.Before(*p.Deadline)) && proxyStartKeyAfter(*p, after) {
 				out = append(out, *p)
 			}
 		}
 	}
-	return out, nil
+	slices.SortFunc(out, func(a, b store.ProxyStart) int {
+		return cmp.Or(bytes.Compare(a.RunID[:], b.RunID[:]), cmp.Compare(a.Generation, b.Generation))
+	})
+	return out[:min(len(out), limit)], nil
+}
+
+// proxyStartKeyAfter is the store's (run, generation) order: whether p comes after key.
+func proxyStartKeyAfter(p store.ProxyStart, key store.ProxyStartKey) bool {
+	return cmp.Or(bytes.Compare(p.RunID[:], key.RunID[:]), cmp.Compare(p.Generation, key.Generation)) > 0
 }
 
 func (m *memProxyStarts) ActiveProxyStart(_ context.Context, runID uuid.UUID) (store.ProxyStart, bool, error) {
@@ -252,6 +263,60 @@ func (m *memProxyStarts) SetRunProxyAddr(_ context.Context, runID uuid.UUID, add
 	defer m.pmu.Unlock()
 	m.addrs[runID] = addr
 	return nil
+}
+
+// pagedOverdueStore serves a fixed backlog of overdue starts by the store's paging and counts each page read and
+// each start's expiry; no expiry settles its start, so every start stays overdue, as a persistently failing stop does.
+type pagedOverdueStore struct {
+	*memProxyStarts
+	backlog []store.ProxyStart
+	reads   []int
+	expired []uuid.UUID
+}
+
+func (p *pagedOverdueStore) OverdueProxyStarts(_ context.Context, after store.ProxyStartKey, limit int) ([]store.ProxyStart, error) {
+	var out []store.ProxyStart
+	for _, s := range p.backlog {
+		if proxyStartKeyAfter(s, after) && len(out) < limit {
+			out = append(out, s)
+		}
+	}
+	p.reads = append(p.reads, len(out))
+	return out, nil
+}
+
+func (p *pagedOverdueStore) ExpireProxyStart(_ context.Context, runID uuid.UUID, _ int) (store.ProxyStartChange, error) {
+	p.expired = append(p.expired, runID)
+	return store.ProxyStartChange{}, nil
+}
+
+// The sweep reads a backlog larger than a page one bounded page at a time and tries every start in it, the later pages
+// included, though no earlier start ever leaves the backlog.
+func TestSweepOverdueProxyStarts_PagesThroughABacklog(t *testing.T) {
+	f := newReadbackFixture(t)
+	old := overdueProxyStartsPage
+	overdueProxyStartsPage = 2
+	t.Cleanup(func() { overdueProxyStartsPage = old })
+	deadline := time.Now().Add(-time.Minute)
+	ps := &pagedOverdueStore{memProxyStarts: f.rb.memProxyStarts}
+	for range 5 {
+		ps.backlog = append(ps.backlog, store.ProxyStart{RunID: uuid.New(), Generation: 1, State: types.ProxyStartPending, Deadline: &deadline})
+	}
+	slices.SortFunc(ps.backlog, func(a, b store.ProxyStart) int { return bytes.Compare(a.RunID[:], b.RunID[:]) })
+	f.srv.cfg.Store = ps
+	if err := f.srv.sweepOverdueProxyStarts(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(ps.reads, []int{2, 2, 1}) {
+		t.Errorf("page reads = %v, want [2 2 1]: each read bounded by the page", ps.reads)
+	}
+	want := make([]uuid.UUID, len(ps.backlog))
+	for i, p := range ps.backlog {
+		want[i] = p.RunID
+	}
+	if !slices.Equal(ps.expired, want) {
+		t.Errorf("expiries tried = %v, want every start in order %v", ps.expired, want)
+	}
 }
 
 // postLoaded posts a proxy report as the proxy whose run token carries jti, past internalAuth.

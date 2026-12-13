@@ -50,6 +50,12 @@ type ProxyStart struct {
 	ContainmentError string
 }
 
+// ProxyStartKey is a start's place in the order OverdueProxyStarts pages by.
+type ProxyStartKey struct {
+	RunID      uuid.UUID
+	Generation int
+}
+
 // ProxyStartChange is what one write did. Active says the write reached the run's active start (the
 // newest one not abandoned) and, for a report, that the presenting token is in that start's lineage;
 // false is a stale write that changed nothing. Settled is the state the write moved the start to,
@@ -80,9 +86,10 @@ type RunProxyStarts interface {
 	AbandonProxyStart(ctx context.Context, runID uuid.UUID, gen int) error
 	// ExpireProxyStart fails gen when it is the active pending start and its deadline has passed.
 	ExpireProxyStart(ctx context.Context, runID uuid.UUID, gen int) (ProxyStartChange, error)
-	// OverdueProxyStarts lists the pending starts whose deadline has passed, and the failed starts
-	// still each run's active one whose proxy stop is not yet confirmed.
-	OverdueProxyStarts(ctx context.Context) ([]ProxyStart, error)
+	// OverdueProxyStarts lists, in (run, generation) order, up to limit of the pending starts whose deadline has
+	// passed, and the failed starts still each run's active one whose proxy stop is not yet confirmed, that follow
+	// after. The zero key starts from the first; a page's last start is the next page's key.
+	OverdueProxyStarts(ctx context.Context, after ProxyStartKey, limit int) ([]ProxyStart, error)
 	// RecordProxyContainment records the proxy stop of failed start gen: confirmed when stopErr is
 	// empty, unresolved (stopErr) otherwise. A start already contained keeps that.
 	RecordProxyContainment(ctx context.Context, runID uuid.UUID, gen int, stopErr string) error
@@ -316,11 +323,13 @@ func (s PG) ExpireProxyStart(ctx context.Context, runID uuid.UUID, gen int) (Pro
 }
 
 // OverdueProxyStarts — see RunProxyStarts.
-func (s PG) OverdueProxyStarts(ctx context.Context) ([]ProxyStart, error) {
+func (s PG) OverdueProxyStarts(ctx context.Context, after ProxyStartKey, limit int) ([]ProxyStart, error) {
 	rows, err := s.Pool.Query(ctx, `SELECT `+proxyStartCols+` FROM run_proxy_starts
-		WHERE (state = 'pending' AND deadline IS NOT NULL AND deadline <= now())
+		WHERE ((state = 'pending' AND deadline IS NOT NULL AND deadline <= now())
 			OR (state = 'failed' AND contained_at IS NULL AND generation = (SELECT max(o.generation)
-				FROM run_proxy_starts o WHERE o.run_id = run_proxy_starts.run_id AND o.state <> 'abandoned'))`)
+				FROM run_proxy_starts o WHERE o.run_id = run_proxy_starts.run_id AND o.state <> 'abandoned')))
+			AND (run_id, generation) > ($1, $2)
+		ORDER BY run_id, generation LIMIT $3`, after.RunID, after.Generation, limit)
 	if err != nil {
 		return nil, fmt.Errorf("store: list overdue proxy starts: %w", err)
 	}
