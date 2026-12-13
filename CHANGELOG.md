@@ -151,6 +151,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A Vault Transit key is accepted at boot only when Vault refuses a wrap presented under another row's associated data as a failed authentication; any other answer to that check (access denied, a missing key, another error, a reply that is no data key) stops boot.
 - The content-scan detector service receives span text only at its configured URL: a redirect from it is refused and counts as a detector error under `on_scanner_error`.
 - The runner's decision sink admits at most 64 connections at a time that have not finished their hello. A connection past the bound is closed unread, and a slot returns the moment its hello ends, however it ends, so sessions already established are unaffected.
+- An egress refusal row records `by`, `refusal_reason` and the policy layer only for a documented combination: each source has its own reason tokens, and `layer` and `layer_name` ride a policy-decided refusal only, with a unit name only beside the unit layer.
 
 ### Documentation
 
