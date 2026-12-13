@@ -28,7 +28,7 @@ it honest, tokens for a person who never signs in, and the portals that act for 
 | `POST /api/v1/me/tokens` | any signed-in human | mint one for yourself — the response is the **only** time the plaintext exists |
 | `GET /api/v1/me/tokens` | any signed-in human | your own tokens, revoked ones included |
 | `DELETE /api/v1/me/tokens/{id}` | any signed-in human | revoke one of your own |
-| `GET /api/v1/tokens` | admin or `security_admin` | the deployment's tokens, a page of `?limit=&offset=` at a time; while `X-Wardyn-Truncated` is `true`, the next page starts at `offset` plus `limit` |
+| `GET /api/v1/tokens` | admin or `security_admin` | the deployment's tokens, a page of `?limit=&offset=` at a time; while `X-Wardyn-Truncated` is `true`, the next page starts at `offset` plus `limit`; the pages are not a snapshot, so de-duplicate by `id` |
 | `DELETE /api/v1/tokens/{id}` | admin or `security_admin` | revoke anyone's |
 
 - Revoking a human (`POST /api/v1/sessions/revoke`, `wardyn session revoke`) also revokes their API tokens, removes their registered SSH keys, and refuses their UI-app sessions at the next re-check, whether the revoke names the subject or the email.

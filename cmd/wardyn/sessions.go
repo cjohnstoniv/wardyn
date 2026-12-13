@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -151,13 +152,20 @@ func tokenState(t types.APIToken, now time.Time) string {
 // inconclusive.
 func listAllAPITokens(ctx context.Context, c *sdk.Client) ([]types.APIToken, error) {
 	var all []types.APIToken
-	// The window is over stored rows, so a page can be short: the next one starts a whole page on.
+	seen := map[uuid.UUID]bool{}
+	// The window is over stored rows, so a page can be short: the next one starts a whole page on. The pages
+	// are not a snapshot, so a token that moved between reads is listed once.
 	for offset := 0; ; offset += tokenPageLimit {
 		page, more, err := listAPITokensPage(ctx, c, offset)
 		if err != nil {
 			return nil, err
 		}
-		all = append(all, page...)
+		for _, t := range page {
+			if !seen[t.ID] {
+				seen[t.ID] = true
+				all = append(all, t)
+			}
+		}
 		if !more {
 			return all, nil
 		}

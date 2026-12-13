@@ -57,7 +57,7 @@ describe("credentials.listAdminMintedTokens", () => {
       .spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(reply([row("t-1")], true))
       .mockResolvedValueOnce(reply([], true))
-      .mockResolvedValueOnce(reply([row("t-2")], false));
+      .mockResolvedValueOnce(reply([row("t-1"), row("t-2")], false)); // t-1 moved onto a later page between reads
     await expect(credentials.listAdminMintedTokens()).resolves.toEqual([row("t-1"), row("t-2")]);
     expect(spy.mock.calls.map(([url]) => String(url).replace(/^.*\/tokens/, ""))).toEqual([
       "?minted_for_others=true&limit=1000&offset=0",

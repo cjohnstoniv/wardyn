@@ -145,17 +145,18 @@ export const credentials = {
     // The route pages newest first and sets X-Wardyn-Truncated while more remain, so this reads every page. The
     // window is over stored rows and rows whose owner is refused are then left out, so a page can be short: the
     // next one starts a whole limit on, not at the count of rows received.
-    const rows: AdminMintedToken[] = [];
+    // The pages are not a snapshot, so a token that moved between reads is kept once, by id.
+    const byId = new Map<string, AdminMintedToken>();
     for (let offset = 0; ; offset += LIST_LIMIT) {
       const res = await wfetch(`/tokens?minted_for_others=true${includeRevoked ? "&include_revoked=true" : ""}&limit=${LIST_LIMIT}&offset=${offset}`, { method: "GET" });
       if (!res.ok) throw new HttpError(res.status, await errText(res));
-      rows.push(...unwrapList<AdminMintedToken>(await asJson<unknown>(res)));
+      for (const t of unwrapList<AdminMintedToken>(await asJson<unknown>(res))) if (!byId.has(t.id)) byId.set(t.id, t);
       if (res.headers.get("X-Wardyn-Truncated") !== "true") break;
     }
     // The same older daemon lists expired tokens too, so with the toggle off both revoked and lapsed rows go.
     const now = Date.now();
     const lapsed = (t: AdminMintedToken) => !!t.expires_at && Date.parse(t.expires_at) <= now;
-    return rows.filter((t) => !!t.minted_by && t.minted_by !== t.principal && (includeRevoked || (!t.revoked_at && !lapsed(t))));
+    return [...byId.values()].filter((t) => !!t.minted_by && t.minted_by !== t.principal && (includeRevoked || (!t.revoked_at && !lapsed(t))));
   },
 
   // DELETE /api/v1/tokens/{id}: revoke anyone's token (the existing admin
