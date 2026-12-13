@@ -510,7 +510,7 @@ func (s *remoteSink) close(ctx context.Context) error {
 	unacked := len(s.buf)
 	s.closed = true
 	if s.conn != nil {
-		s.conn.Close()
+		s.endSessionLocked(s.conn)
 	}
 	s.haveGrant = false
 	s.cond.Broadcast()
@@ -578,8 +578,21 @@ func (s *remoteSink) session() error {
 	readErr := make(chan error, 1)
 	go func() { readErr <- s.read(conn) }()
 	werr := s.write(conn, acc.Gen)
-	conn.Close()
+	s.mu.Lock()
+	s.endSessionLocked(conn)
+	s.mu.Unlock()
 	return errors.Join(werr, <-readErr)
+}
+
+// endSessionLocked ends a session's connection. While the drained reply, or a correction of it, is still unsent
+// (drainedOwed) it ends it without a TLS close, which runnerd takes as proof that it holds the proxy's last word
+// on the loss; a session then settles as an estimate, never as an exact loss too small.
+func (s *remoteSink) endSessionLocked(conn net.Conn) {
+	if s.drainedOwed {
+		_ = hoptls.CloseRaw(conn)
+		return
+	}
+	_ = conn.Close()
 }
 
 func (s *remoteSink) ackLocked(seq int64) {

@@ -73,9 +73,13 @@ var (
 	errSinkRunUnknown = errors.New("decision sink: run not registered")
 	// errSessionNotReady: the session ended before its accept and first grant were written.
 	errSessionNotReady = errors.New("decision sink: the session ended before its accept")
-	// errStreamEnd: the proxy's stream ended where a new frame would begin, its normal end. pump returns it for that
-	// read alone, so it is the only end that proves a drained reply (sinkRun.proven).
+	// errStreamEnd: the proxy's stream ended where a new frame would begin, with its TLS close (close_notify), its
+	// normal end. pump returns it for that read alone, so it is the only end that proves a drained reply
+	// (sinkRun.proven).
 	errStreamEnd = errors.New("decision sink: the proxy ended its stream")
+	// errStreamCut: the connection ended where a new frame would begin but without a TLS close: a proxy killed, or one
+	// that closed with a correction of its drained reply still unsent (remoteSink.close).
+	errStreamCut = errors.New("decision sink: the proxy's connection ended without a TLS close")
 )
 
 type spoolSinkOptions struct {
@@ -388,7 +392,7 @@ func (s *spoolSink) Serve(ln net.Listener) error {
 		s.handlers.Add(1)
 		go func() {
 			defer s.handlers.Done()
-			s.handle(tls.Server(c, s.tls))
+			s.handle(tls.Server(&hoptls.EndConn{Conn: c}, s.tls))
 		}()
 	}
 }
@@ -515,7 +519,11 @@ func (s *spoolSink) pump(ctx context.Context, ss *sinkSession) error {
 	for {
 		f, err := proxy.ReadSinkFrame(ss.conn)
 		if errors.Is(err, io.EOF) { // only at a frame's boundary: a stream cut inside one is io.ErrUnexpectedEOF
-			return errStreamEnd
+			// crypto/tls answers io.EOF for a raw end between records too (hoptls.EndConn).
+			if ec, ok := ss.conn.NetConn().(*hoptls.EndConn); ok && !ec.RawEnd() {
+				return errStreamEnd
+			}
+			return errStreamCut
 		}
 		if err != nil {
 			return err
