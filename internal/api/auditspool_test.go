@@ -376,6 +376,42 @@ func TestAuditSpoolQuarantinedLineIsKeptOnDisk(t *testing.T) {
 	}
 }
 
+// A moved record lands on its own decodable line when the sidecar ends unterminated, so a
+// re-feed recovers its id.
+func TestAuditSpoolQuarantineSeparatesAnUnterminatedSidecar(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit-spool.jsonl")
+	sp, err := NewAuditSpool(path)
+	if err != nil {
+		t.Fatalf("NewAuditSpool: %v", err)
+	}
+	if err := os.WriteFile(sp.quarantinePath(), []byte(`{"id":"short-wri`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ev := newTestEvent("moved")
+	line, err := json.Marshal(spoolLine{AuditEvent: ev})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp.mu.Lock()
+	err = sp.quarantineLine(context.Background(), line, ev, errors.New("rejected"))
+	sp.mu.Unlock()
+	if err != nil {
+		t.Fatalf("quarantineLine: %v", err)
+	}
+	buf, err := os.ReadFile(sp.quarantinePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.Split(bytes.TrimRight(buf, "\n"), []byte("\n"))
+	if len(lines) != 2 {
+		t.Fatalf("sidecar holds %d lines, want the prefix and the moved record: %q", len(lines), buf)
+	}
+	var kept types.AuditEvent
+	if err := json.Unmarshal(lines[1], &kept); err != nil || kept.ID != ev.ID {
+		t.Fatalf("moved record = %+v, %v; want a decodable line for %s", kept, err, ev.ID)
+	}
+}
+
 // blockingRecorder blocks in Record until its ctx is done for ONE action and
 // serves every other event normally — the store call that waits forever on the
 // audit-chain advisory lock because an external session inserted into

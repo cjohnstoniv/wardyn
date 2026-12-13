@@ -274,15 +274,21 @@ func (a *AuditSpool) appendLine(ev types.AuditEvent, decision bool) error {
 // safe fallback is to append exactly as before (a healthy or unreadable file is
 // never given a spurious separator).
 func (a *AuditSpool) endsUnterminated() bool {
-	fi, err := a.f.Stat()
+	torn, err := fileEndsUnterminated(a.f)
+	return err == nil && torn
+}
+
+// fileEndsUnterminated reports whether f's last byte is not '\n'. An empty file is terminated.
+func fileEndsUnterminated(f *os.File) (bool, error) {
+	fi, err := f.Stat()
 	if err != nil || fi.Size() == 0 {
-		return false
+		return false, err
 	}
 	var last [1]byte
-	if _, err := a.f.ReadAt(last[:], fi.Size()-1); err != nil {
-		return false
+	if _, err := f.ReadAt(last[:], fi.Size()-1); err != nil {
+		return false, err
 	}
-	return last[0] != '\n'
+	return last[0] != '\n', nil
 }
 
 // auditWriteTimedOut reports whether a store rejection was a WAIT the DATABASE
@@ -799,11 +805,22 @@ func (a *AuditSpool) strikeLine(line []byte) int {
 func (a *AuditSpool) quarantineLine(ctx context.Context, line []byte, ev types.AuditEvent, cause error) error {
 	a.qmu.Lock()
 	defer a.qmu.Unlock()
-	qf, err := os.OpenFile(a.quarantinePath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	qf, err := os.OpenFile(a.quarantinePath(), os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
 		return fmt.Errorf("open audit spool quarantine: %w", err)
 	}
-	if _, err := qf.Write(append(append([]byte{}, line...), '\n')); err != nil {
+	// Start the line on its own when the sidecar ends unterminated; when the tail cannot be
+	// read, fail so Drain keeps the original in the spool.
+	torn, err := fileEndsUnterminated(qf)
+	if err != nil {
+		qf.Close()
+		return fmt.Errorf("probe audit spool quarantine tail: %w", err)
+	}
+	payload := append(append([]byte{}, line...), '\n')
+	if torn {
+		payload = append([]byte{'\n'}, payload...)
+	}
+	if _, err := qf.Write(payload); err != nil {
 		qf.Close()
 		return fmt.Errorf("write audit spool quarantine: %w", err)
 	}
