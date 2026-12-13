@@ -506,8 +506,9 @@ func TransitionListCredentialQ(ctx context.Context, q Querier, id uuid.UUID, fro
 }
 
 // RetireUnheldStagedListCredentialQ is the version sweep's retirement of a staged version: it retires the version
-// only while no pending list source change names it, so a change proposed after the sweep read the pending changes
-// keeps its version. It first locks the version, waiting out a proposal's transaction that holds it
+// only while no live pending list source change names it (a pending change past expires_at no longer counts, as a
+// governance read already shows it expired), so a change proposed after the sweep read the pending changes keeps its
+// version. It first locks the version, waiting out a proposal's transaction that holds it
 // (lockProposedListCredential), and only then judges the pending changes, in a statement of its own that sees that
 // proposal's change. ErrNotFound, with no audit row, when no row changed: the version left staged, or a pending
 // change names it.
@@ -527,7 +528,7 @@ func RetireUnheldStagedListCredentialQ(ctx context.Context, q Querier, id uuid.U
 	tag, err := q.Exec(ctx, `UPDATE egress_list_credentials SET state = 'retired', retired_at = now()
 		WHERE id = $1 AND state = 'staged' AND NOT EXISTS (
 			SELECT 1 FROM governance_changes
-			WHERE state = $2 AND target_kind = $3 AND payload->'body'->>'credential_id' = $4)`,
+			WHERE state = $2 AND expires_at > now() AND target_kind = $3 AND payload->'body'->>'credential_id' = $4)`,
 		id, types.GovernanceChangePending, types.GovernanceTargetEgressListSource, id.String())
 	if err != nil {
 		return fmt.Errorf("store: retire a staged egress list credential: %w", err)
