@@ -355,3 +355,38 @@ func TestKEK_IDAndDescribe(t *testing.T) {
 		t.Fatalf("ID over the fake = %q", k.ID())
 	}
 }
+
+// A signing-key version disabled at the vault is refused alike by a replica
+// that has never read it and by one that has it cached, once the cache's
+// window passes; a version enabled again is read again after the refusal's own
+// window.
+func TestKEK_DisabledSigningVersionIsRefusedByEveryReplica(t *testing.T) {
+	f := newFakeKV(t)
+	warm := newFakeKEK(t, f)
+	bind := kek.Bind("", "k")
+	row := kektest.Wrap(t, warm, kektest.DEK(t), bind)
+	if _, err := warm.Unwrap(t.Context(), row, bind); err != nil {
+		t.Fatalf("Unwrap before the version is disabled = %v", err)
+	}
+	f.disableAllBut(fakeSignKey, f.rotateKey(fakeSignKey)) // the row's signing version is now disabled
+	fresh := newFakeKEK(t, f)
+	_, freshErr := fresh.Unwrap(t.Context(), row, bind)
+	kektest.Definitive(t, "Unwrap on a replica that never read the disabled version", freshErr)
+	if !errors.Is(freshErr, kek.ErrKeyMissing) {
+		t.Fatalf("fresh replica = %v; want ErrKeyMissing", freshErr)
+	}
+	if _, err := warm.Unwrap(t.Context(), row, bind); err != nil {
+		t.Fatalf("Unwrap inside the window on a replica that has the version cached = %v; want it read until the window ends", err)
+	}
+	warm.now = func() time.Time { return time.Now().Add(enabledTTL + time.Second) }
+	_, warmErr := warm.Unwrap(t.Context(), row, bind)
+	kektest.Definitive(t, "Unwrap after the window on a replica that had the version cached", warmErr)
+	if !errors.Is(warmErr, kek.ErrKeyMissing) {
+		t.Fatalf("warm replica after the window = %v; want ErrKeyMissing, as the fresh one", warmErr)
+	}
+	f.enableAll(fakeSignKey)
+	warm.now = func() time.Time { return time.Now().Add(enabledTTL + missTTL + 2*time.Second) }
+	if _, err := warm.Unwrap(t.Context(), row, bind); err != nil {
+		t.Fatalf("Unwrap after the version is enabled again and the refusal expired = %v", err)
+	}
+}

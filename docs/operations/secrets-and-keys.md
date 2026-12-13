@@ -647,7 +647,7 @@ Set the versionless ids, `https://<vault>.vault.azure.net/keys/wardyn-kek` and `
 3. Run `wardynd -rewrap`. Every row not at the latest versions is unwrapped and wrapped again, bound to its row.
 4. Run `wardynd -rewrap` again. **It must report 0 rows.** A write, or an automatic rotation, during step 3 can leave a row on an older version. When a rotation lands mid-run, the command says so and prints no retirement step. Repeat until it reports 0.
 5. Disable every older version of both keys: `az keyvault key set-attributes --vault-name <vault> --name <key> --version <v> --enabled false`.
-6. Restart every replica, so none keeps an older signing version cached.
+6. Wait a minute; every replica then refuses an older signing version.
 
 A row still wrapped under a disabled wrapping version is refused, naming the row, until that version is enabled again.
 

@@ -77,8 +77,9 @@ type KEK struct {
 	readOnly           bool
 
 	mu sync.Mutex
-	// pubs are the signing-key versions seen enabled and usable, for the life
-	// of the process; misses are versions Key Vault refused, until retry.
+	// pubs are the signing-key versions seen enabled and usable, each until
+	// enabledTTL after it was last read; misses are versions Key Vault
+	// refused, until retry.
 	pubs   map[string]*sigKey
 	misses map[string]miss
 	// wvClass are wrapping-key versions whose type the service has answered
@@ -93,7 +94,8 @@ type KEK struct {
 // sigKey is one signing-key version: an EC P-256 public key, checked locally
 // (ES256).
 type sigKey struct {
-	pub *ecdsa.PublicKey
+	pub     *ecdsa.PublicKey
+	checked time.Time // when the vault last showed the version enabled
 }
 
 // ErrRoleMissing is a key service refusing a call because the identity's role
@@ -123,7 +125,13 @@ const (
 	// missTTL, not one per read.
 	missTTL   = time.Minute
 	maxMisses = 1024
-	probeName = "wardyn-kek-probe"
+	// enabledTTL is how long a signing-key version seen enabled is trusted
+	// without asking again. The public key never changes; whether the version
+	// may still be used does, so a replica that has the key cached refuses a
+	// version disabled at the vault within this window, as a replica that has
+	// not seen it refuses it at once.
+	enabledTTL = time.Minute
+	probeName  = "wardyn-kek-probe"
 )
 
 var (
@@ -676,7 +684,7 @@ func (k *KEK) sigKeyOf(v string, kb keyBundle) (*sigKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &sigKey{pub: pub}, nil
+	return &sigKey{pub: pub, checked: k.now()}, nil
 }
 
 // p256 is the version's public key, refused unless an EC P-256 key.
@@ -700,18 +708,20 @@ func (k *KEK) p256(v string, kb keyBundle) (*ecdsa.PublicKey, error) {
 }
 
 // signingVersion is the public key of signing-key version sv, from the cache
-// or one GET. A version Key Vault refuses, or that is disabled or not P-256,
-// is a definitive refusal remembered for missTTL; an unreachable vault is
-// transient and not remembered.
+// or one GET. The cached key is trusted for enabledTTL; after that the version
+// is read again, so every replica refuses a version disabled at the vault
+// within that window. A version Key Vault refuses, or that is disabled or not
+// P-256, is a definitive refusal remembered for missTTL (and dropped from the
+// cache); an unreachable vault is transient and not remembered.
 func (k *KEK) signingVersion(ctx context.Context, sv string) (*sigKey, error) {
 	now := k.now()
 	k.mu.Lock()
 	sk, m := k.pubs[sv], k.misses[sv]
 	k.mu.Unlock()
-	if sk != nil {
+	if sk != nil && now.Sub(sk.checked) < enabledTTL {
 		return sk, nil
 	}
-	if now.Before(m.until) {
+	if sk == nil && now.Before(m.until) {
 		return nil, m.err
 	}
 	kb, _, err := k.getKey(ctx, k.signName, sv)
@@ -728,6 +738,7 @@ func (k *KEK) signingVersion(ctx context.Context, sv string) (*sigKey, error) {
 		return nil, err
 	case err != nil:
 		err = fmt.Errorf("azurekv KEK %s: the wrap's signing key: %w", k.id, err)
+		delete(k.pubs, sv)
 		if len(k.misses) >= maxMisses {
 			maps.DeleteFunc(k.misses, func(_ string, m miss) bool { return !now.Before(m.until) })
 		}
