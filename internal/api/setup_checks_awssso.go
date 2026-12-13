@@ -1,0 +1,174 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package api
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"net"
+	"net/http"
+	"net/url"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/cjohnstoniv/wardyn/internal/awssso"
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+// The AWS sign-in reach rows: can wardynd itself reach the two AWS IAM
+// Identity Center hosts a sign-in in wardynd talks to? The renewal already
+// needs oidc.<region>; the server sign-in also needs portal.sso.<region>. A
+// probe is one GET over the sign-in's own client, so it follows
+// WARDYN_DAEMON_PROXY_URL; any HTTP answer passes. Probed in the background
+// and memoised per host, as hostProxyMemo is: a status poll never waits on one.
+const (
+	awsReachTTL     = 10 * time.Minute
+	awsReachTimeout = 3 * time.Second
+)
+
+// awsReachMemo holds the last probe of each host. The zero value is ready.
+type awsReachMemo struct {
+	mu    sync.Mutex
+	hosts map[string]*awsReachResult
+	// probe is the prober; nil means awsReachDefaultProbe. Tests set it.
+	probe func(ctx context.Context, target string) error
+}
+
+// awsReachDefaultProbe is the prober a memo with none uses. The package's
+// tests replace it, so no test dials AWS.
+var awsReachDefaultProbe = awsReachProbe
+
+type awsReachResult struct {
+	at      time.Time
+	err     error
+	known   bool
+	probing bool
+}
+
+// awsReachProbe GETs target once with the sign-in's client.
+func awsReachProbe(ctx context.Context, target string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := awssso.NewHTTPClient(awsReachTimeout).Do(req)
+	if err != nil {
+		return err
+	}
+	return resp.Body.Close()
+}
+
+// awsReachOf returns target's last probe, starting a new one in the background
+// when there is none or it is older than awsReachTTL.
+func (s *Server) awsReachOf(target string) awsReachResult {
+	m := &s.awsReach
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.hosts == nil {
+		m.hosts = map[string]*awsReachResult{}
+	}
+	res := m.hosts[target]
+	if res == nil {
+		res = &awsReachResult{}
+		m.hosts[target] = res
+	}
+	if !res.probing && (!res.known || s.cfg.Now().Sub(res.at) >= awsReachTTL) {
+		res.probing = true
+		probe := m.probe
+		if probe == nil {
+			probe = awsReachDefaultProbe
+		}
+		s.goBackground(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), awsReachTimeout)
+			defer cancel()
+			err := probe(ctx, target)
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			*res = awsReachResult{at: s.cfg.Now(), err: err, known: true}
+		})
+	}
+	return *res
+}
+
+// awsReachErrorClass names what kind of failure err is, never its text.
+func awsReachErrorClass(err error) string {
+	var dnsErr *net.DNSError
+	var netErr net.Error
+	var certErr *tls.CertificateVerificationError
+	var authErr x509.UnknownAuthorityError
+	switch {
+	case errors.As(err, &dnsErr):
+		return "the name did not resolve"
+	case errors.As(err, &certErr), errors.As(err, &authErr):
+		return "its TLS certificate was not trusted"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
+		return "the connection timed out"
+	}
+	return "the connection failed"
+}
+
+// awsSignInRegions is every region an enabled bedrock_sso provider signs in
+// through, sorted.
+func awsSignInRegions(sc types.SiteConfig) []string {
+	if sc.ModelProviders == nil {
+		return nil
+	}
+	var regions []string
+	for _, p := range sc.ModelProviders.Providers {
+		if p.Disabled || p.Kind != types.ModelProviderBedrockSSO {
+			continue
+		}
+		if r := providerBedrockSettings(p).Region; awsSSORegionPattern.MatchString(r) && !slices.Contains(regions, r) {
+			regions = append(regions, r)
+		}
+	}
+	slices.Sort(regions)
+	return regions
+}
+
+// awsSignInReachRows are the aws_signin_reach rows: per region, the OIDC host
+// and the access portal host (the endpoint override's when set). Never
+// Blocking; a failed portal row is only info while sign-ins run in a sandbox,
+// whose own route reaches it.
+func (s *Server) awsSignInReachRows(sc types.SiteConfig) []SetupCheck {
+	portalFail := "info"
+	if s.cfg.AWSSignInServer {
+		portalFail = "warn"
+	}
+	var rows []SetupCheck
+	for _, region := range awsSignInRegions(sc) {
+		for _, h := range []struct{ kind, host, failStatus string }{
+			{"oidc", "oidc." + region + ".amazonaws.com", "warn"},
+			{"portal", "portal.sso." + region + ".amazonaws.com", portalFail},
+		} {
+			target := "https://" + h.host + "/"
+			if s.cfg.AWSSSOEndpointOverride != "" {
+				target = s.cfg.AWSSSOEndpointOverride + "/"
+				if u, err := url.Parse(s.cfg.AWSSSOEndpointOverride); err == nil {
+					h.host = u.Host
+				}
+			}
+			rows = append(rows, awsReachRow(h.kind, region, h.host, h.failStatus, s.awsReachOf(target)))
+		}
+	}
+	return rows
+}
+
+func awsReachRow(kind, region, host, failStatus string, res awsReachResult) SetupCheck {
+	chk := SetupCheck{ID: "aws_signin_reach:" + kind + ":" + region, Label: "AWS sign-in reach: " + host}
+	switch {
+	case !res.known:
+		chk.Status, chk.Detail = "info", "wardynd has not reached "+host+" yet; the check is running."
+	case res.err == nil:
+		chk.Status, chk.Detail = "ok", "wardynd reaches "+host+"."
+	default:
+		chk.Status = failStatus
+		chk.Detail = "wardynd could not reach " + host + ": " + awsReachErrorClass(res.err) + "."
+		chk.Fix = "Let wardynd reach " + host + " on 443, through WARDYN_DAEMON_PROXY_URL where its egress needs a proxy."
+	}
+	return chk
+}

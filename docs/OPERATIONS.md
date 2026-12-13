@@ -3616,6 +3616,14 @@ The residuals an operator should plan for:
   - IAM Identity Center is the system of record, so terminating their Identity Center session (or removing their assignment) stops the refresh token redeeming and their console reads *sign in again* — the offboarding step.
   - The session also dies with its OIDC client registration.
 
+#### An AWS sign-in without a sandbox (`WARDYN_AWS_SIGNIN=server`)
+
+- With `WARDYN_AWS_SIGNIN=server` ([ENV.md](ENV.md#wardyn_aws_signin)), an AWS sign-in for a `bedrock_sso` provider or an AWS CLI component starts no sandbox. `wardynd` requests the device code from AWS IAM Identity Center itself, the person approves it in their own browser, and AWS returns the session to `wardynd`, which stores it in that person's own secret namespace as the sandbox sign-in does. The default is `sandbox`; a Claude sign-in keeps its sandbox on either value.
+- It is a device-code sign-in, as the sandbox sign-in is: whoever approves the code signs the session in, so a person approves only a code they started.
+- Wardyn stores the person's AWS session (access token, refresh token and client registration) and renews it. At AWS that session can reach every account and role assigned to the person; the limit to one account and role is Wardyn's own: the provider's pin, or the pair the person chooses from the list AWS returns when the provider pins none. Wardyn cannot end the session at AWS, and role credentials already issued last up to 12 hours.
+- `wardynd` itself must reach `oidc.<region>.amazonaws.com` and `portal.sso.<region>.amazonaws.com` on port 443, through `WARDYN_DAEMON_PROXY_URL` where one is set. Operator setup shows an `aws_signin_reach` row for each; fix a failed one before switching.
+- The routes and `wardyn provider sign-in <id>` are in [sdk.md](sdk.md#an-aws-sign-in-run-by-wardynd). The audit rows are the sandbox sign-in's own (`harness.login.start`, `harness.credential.capture`, `harness.credential.refuse`), written by `wardynd` with a `sign_in_id` and no run ([AUDIT-ACTIONS.md](AUDIT-ACTIONS.md)). A run held for a re-sign-in is released by the person's next server sign-in, as by a sandbox one.
+
 #### How long an AWS sign-in lasts
 
 A `bedrock_sso` sign-in lasts as long as IAM Identity Center's session for it. Wardyn renews the session's access token by itself, but it cannot extend the session. When that session ends, AWS refuses the renewal, the run asks its owner to sign in again, and the message says how long after sign-in it happened. When people sign in to Wardyn and to IAM Identity Center through the same identity provider, three settings outside Wardyn decide how often that happens:

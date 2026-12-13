@@ -35,8 +35,9 @@
 //   - shared-secrets (/api/v1/shared-secrets): ListSharedSecrets, ListSharedSecretsPage,
 //     ListSharedSecretItems, SetSharedSecret, SetSharedSecretUntil, DeleteSharedSecret
 //   - site-config (/api/v1/site-config): GetSiteConfig, PutSiteConfig, PutSiteConfigResult, PutSiteConfigClearing
-//   - model-providers (/api/v1/model-providers): GetModelProviders — the read only (admin); the PUT and the per-provider
-//     sign-in, credential and service-grant doors are NOT wrapped
+//   - model-providers (/api/v1/model-providers): GetModelProviders — the read (admin); the caller's own sign-in
+//     (/sign-in): StartProviderSignIn, ProviderSignIn, ChooseProviderSignIn. The PUT and the per-provider
+//     credential and service-grant doors are NOT wrapped
 //   - drives (/api/v1/drives):           GetDrives, ApplyDrives, ApplyDrivesResult, and people's own
 //     drives: ListMemberDrives, DeleteMemberDrive (/api/v1/drives/member, super admin) and the caller's
 //     CreateMyDrive, DeleteMyDrive, DeleteMyDriveResult (/api/v1/me/drives)

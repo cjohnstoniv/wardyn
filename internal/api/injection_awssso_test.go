@@ -676,7 +676,7 @@ func TestResolveAWSSSOInjection_CaptureResolvesAndTheRetrySucceeds(t *testing.T)
 	fresh := liveSSOBlob()
 	fresh.AccessToken = "the-freshly-captured-token"
 	f.putBlob(t, "alice@example.com", fresh)
-	f.srv.resolvePendingReauth(context.Background(), reauthScope("alice@example.com"), "alice@example.com", loginRun)
+	f.srv.resolvePendingReauth(context.Background(), reauthScope("alice@example.com"), "alice@example.com", loginRun.CreatedAt, loginRunRef(loginRun.ID))
 
 	got, err := f.srv.cfg.Approvals.Get(context.Background(), ap.ID)
 	if err != nil {
@@ -713,7 +713,7 @@ func TestResolveAWSSSOInjection_StaleCaptureDoesNotResolve(t *testing.T) {
 	ap := onlyReauthRow(t, f.srv)
 
 	old := types.AgentRun{ID: uuid.New(), CreatedBy: "alice@example.com", CreatedAt: ap.RequestedAt.Add(-time.Minute)}
-	f.srv.resolvePendingReauth(context.Background(), reauthScope("alice@example.com"), "alice@example.com", old)
+	f.srv.resolvePendingReauth(context.Background(), reauthScope("alice@example.com"), "alice@example.com", old.CreatedAt, loginRunRef(old.ID))
 
 	got, _ := f.srv.cfg.Approvals.Get(context.Background(), ap.ID)
 	if got.State != types.ApprovalPending {
@@ -731,7 +731,7 @@ func TestResolveAWSSSOInjection_WrongOwnerCaptureDoesNotResolve(t *testing.T) {
 	ap := onlyReauthRow(t, f.srv)
 
 	other := types.AgentRun{ID: uuid.New(), CreatedBy: "bob@corp.example", CreatedAt: time.Now().Add(time.Minute)}
-	f.srv.resolvePendingReauth(context.Background(), reauthScope("bob@corp.example"), "bob@corp.example", other)
+	f.srv.resolvePendingReauth(context.Background(), reauthScope("bob@corp.example"), "bob@corp.example", other.CreatedAt, loginRunRef(other.ID))
 
 	got, _ := f.srv.cfg.Approvals.Get(context.Background(), ap.ID)
 	if got.State != types.ApprovalPending {
@@ -751,7 +751,7 @@ func TestResolveAWSSSOInjection_AuditSinkFailureLeavesItPending(t *testing.T) {
 	f.st.auditFail = true
 
 	loginRun := types.AgentRun{ID: uuid.New(), CreatedBy: "alice@example.com", CreatedAt: time.Now().Add(time.Second)}
-	f.srv.resolvePendingReauth(context.Background(), reauthScope("alice@example.com"), "alice@example.com", loginRun)
+	f.srv.resolvePendingReauth(context.Background(), reauthScope("alice@example.com"), "alice@example.com", loginRun.CreatedAt, loginRunRef(loginRun.ID))
 
 	got, _ := f.srv.cfg.Approvals.Get(context.Background(), ap.ID)
 	if got.State != types.ApprovalPending {

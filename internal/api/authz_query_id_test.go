@@ -32,6 +32,9 @@ import (
 // Entities a query-param id can name beyond classOwner's run/approval/workspace.
 const entityPrincipal routeEntity = "principal"
 
+// entityAWSSignIn is a server AWS sign-in, named by the id its start answered.
+const entityAWSSignIn routeEntity = "aws_sign_in"
+
 type queryIDRoute struct {
 	// entity is what the parameter names: entityRun (seeded owned + foreign
 	// runs, each carrying a PENDING approval) or entityPrincipal (the member's
@@ -58,6 +61,17 @@ type queryIDRoute struct {
 // routeMatrix key unless the row is pinnedBy-only (the UI gateway enter lane is
 // served beside the chi router, not on it).
 var queryIDMatrix = map[string]queryIDRoute{
+	// A server AWS sign-in's poll matches the id only against the pending sign-in stored under the caller's
+	// own name (findAWSSignIn), so another person's id answers the same none an unknown one does. The matrix's
+	// doubles cannot start a sign-in, so the dedicated tests carry it, one per route.
+	"GET /api/v1/model-providers/{id}/sign-in?sign_in": {
+		entity: entityAWSSignIn, readers: []string{"serveAWSSignInPoll"},
+		pinnedBy: "TestAWSServerSignIn_OwnAndLatestOnly",
+	},
+	"GET /api/v1/components/{id}/sign-in?sign_in": {
+		entity: entityAWSSignIn, readers: []string{"serveAWSSignInPoll"},
+		pinnedBy: "TestAWSServerSignIn_CLIComponent",
+	},
 	// The F4 row: never run for a member before this class existed. With ?decidable_by=me the run is only a
 	// filter on what the caller decides (listDecidableByMe), so a foreign run is the same empty 200 an
 	// unknown one gets (TestDecidersNonDecider404Identical).

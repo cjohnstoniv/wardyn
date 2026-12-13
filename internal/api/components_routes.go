@@ -49,6 +49,8 @@ func (s *Server) mountComponentRoutes(r, operatorOnly, securityOps chi.Router) {
 	r.Put("/me/components/{id}", s.handleUpdateMyComponent)
 	r.Delete("/me/components/{id}", s.handleDeleteMyComponent)
 	r.Post("/components/{id}/sign-in", s.handleCLISignIn)
+	r.Get("/components/{id}/sign-in", s.handleCLISignInState)
+	r.Post("/components/{id}/sign-in/choice", s.handleCLISignInChoice)
 	operatorOnly.Get("/components", s.handleListComponents)
 	operatorOnly.Put("/components/{id}", s.handlePutComponent)
 	operatorOnly.Delete("/components/{id}", s.handleDeleteComponent)
