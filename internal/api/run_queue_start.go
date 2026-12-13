@@ -595,10 +595,12 @@ func (s *Server) queueLaunch(st *queuedStart, req createRunRequest, ceiling gove
 	}
 	// Only a state read as changed means a kill won. A read that failed says nothing about the run, so it
 	// ends through the failure CAS: it fails the run if it is still PENDING, frees its slot and revokes, and
-	// leaves a kill that already moved it as that kill left it.
+	// leaves a kill that already moved it as that kill left it. The failure CAS revokes only when it wins,
+	// so what this start minted and wired is revoked here for the run a kill may have moved first.
 	cur, gerr := s.readStartedRun(st)
 	if gerr != nil {
 		slog.ErrorContext(st.base, queueStartFailedLogName+": read the run before dispatch", slog.String("run_id", run.ID.String()), slog.Any("err", gerr))
+		s.revokeKilledStart(st)
 		return &queueEnd{hint: queueStartFailedHint}
 	}
 	if cur.State != types.RunPending {
