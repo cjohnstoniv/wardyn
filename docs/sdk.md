@@ -1517,7 +1517,8 @@ start.
 | `otlp_export_encoded` | `415`: the export has a `Content-Encoding` other than `identity`; send it uncompressed. |
 | `otlp_export_too_large` | `413`: the export is over 4 MiB. |
 | `approval_notify_channel_not_found` | `404` on `POST /approval-notify/channels/{id}/test`: notifications are off or no channel has that id. |
-| `approval_notify_test_rate_limited` | `429` on the same route: the channel was tested too recently (two at once, then one every five minutes). Nothing was sent. |
+| `approval_notify_test_rate_limited` | `429`: the channel was tested too recently. Nothing was sent. |
+| `approval_notify_test_busy` | `503`: audit writes are backed up; nothing was sent. |
 | `otlp_export_invalid` | `422`: the export is not an OTLP trace export within the relay's limits; the message names one fixed rule. |
 | `otlp_export_other_trace` | `422`: a span is not in the run's trace. |
 | `otlp_export_holds_secret` | `422`: a value registered as one of the run's secrets is in the export, so none of it was sent. |
