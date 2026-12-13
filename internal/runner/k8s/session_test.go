@@ -67,12 +67,15 @@ func TestEnvWrapScript(t *testing.T) {
 	}
 }
 
-// An env name is written into the script unquoted, so anything but a shell
-// identifier is refused rather than run.
+// An env name is written into the script unquoted, so only a shell identifier
+// is accepted. The refusal names the name and never the value.
 func TestEnvWrapScript_RefusesNonIdentifierNames(t *testing.T) {
-	for _, kv := range []string{"=v", "1A=v", "A-B=v", "A B=v", "A;touch x=v", "$(id)=v", "A`id`", "A\nB=v", "\u00e9=v"} {
-		if got, err := envWrapScript([]string{"OK=1", kv}, []string{"true"}); err == nil {
+	for _, kv := range []string{"=s3cr3t", "1A=s3cr3t", "A-B=s3cr3t", "A B=s3cr3t", "A;touch x=s3cr3t", "$(id)=s3cr3t", "A`id`", "A\nB=s3cr3t", "\u00e9=s3cr3t"} {
+		got, err := envWrapScript([]string{"OK=1", kv}, []string{"true"})
+		if err == nil {
 			t.Errorf("envWrapScript(%q) = %q, want an error", kv, got)
+		} else if strings.Contains(err.Error(), "s3cr3t") {
+			t.Errorf("envWrapScript(%q) error %q carries the value", kv, err)
 		}
 	}
 }
@@ -110,9 +113,9 @@ func TestExecStream_RefusesInvalidEnvNameBeforeExecutor(t *testing.T) {
 		called = true
 		return newFakeExecutor(), nil
 	}
-	_, err := d.ExecStream(context.Background(), ref, runner.ExecSpec{Argv: []string{"true"}, Env: []string{"A;id=1"}})
-	if err == nil || !strings.Contains(err.Error(), "not a shell identifier") {
-		t.Errorf("ExecStream err = %v, want a refusal naming the invalid name", err)
+	_, err := d.ExecStream(context.Background(), ref, runner.ExecSpec{Argv: []string{"true"}, Env: []string{"A;id=s3cr3t"}})
+	if err == nil || !strings.Contains(err.Error(), `"A;id" is not a shell identifier`) || strings.Contains(err.Error(), "s3cr3t") {
+		t.Errorf("ExecStream err = %v, want a refusal naming the invalid name and not its value", err)
 	}
 	if called {
 		t.Error("an executor was built for an exec with an invalid env name")

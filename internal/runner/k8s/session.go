@@ -282,7 +282,8 @@ func envWrapScript(env []string, argv []string) (string, error) {
 	for _, kv := range env {
 		name, value, hasValue := strings.Cut(kv, "=")
 		if !isShellName(name) {
-			return "", fmt.Errorf("env entry %q: name %q is not a shell identifier ([A-Za-z_][A-Za-z0-9_]*)", kv, name)
+			// The value is left out: the error reaches audit rows and the caller's channel.
+			return "", fmt.Errorf("env name %q is not a shell identifier ([A-Za-z_][A-Za-z0-9_]*)", name)
 		}
 		b.WriteByte(' ')
 		b.WriteString(name)
