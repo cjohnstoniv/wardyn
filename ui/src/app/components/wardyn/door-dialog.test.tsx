@@ -19,6 +19,7 @@ vi.mock("../screens/settings/harness-login-pane", () => ({
     modelProvider?: string;
     onDone: () => void;
     onCancel: () => void;
+    onFlow?: (flow: "server" | "sandbox") => void;
   }) => (
     <div
       data-testid="fake-pane"
@@ -30,6 +31,9 @@ vi.mock("../screens/settings/harness-login-pane", () => ({
       </button>
       <button type="button" onClick={p.onCancel}>
         fake cancel
+      </button>
+      <button type="button" onClick={() => p.onFlow?.("sandbox")}>
+        fake sandbox answer
       </button>
     </div>
   ),
@@ -92,10 +96,20 @@ describe("the AWS door for a provider (case a)", () => {
     await userEvent.click(screen.getByRole("button", { name: "entrance" }));
     const dialog = await screen.findByRole("dialog", { name: MODEL_ACCESS_BANNER.DIALOG_TITLE });
     expect(dialog).toHaveTextContent("For Bedrock (prod)");
-    expect(dialog).toHaveTextContent(MODEL_ACCESS_BANNER.DIALOG_CLEANUP_NOTE);
+    // The sandbox note belongs to the sandbox view, which draws it once a run answers (harness-login-pane-server.test.tsx).
+    expect(dialog).not.toHaveTextContent(MODEL_ACCESS_BANNER.DIALOG_CLEANUP_NOTE);
     const pane = await screen.findByTestId("fake-pane");
     expect(pane).toHaveAttribute("data-provider", "aws");
     expect(pane).toHaveAttribute("data-model-provider", "bedrock-prod");
+  });
+
+  it("is narrow for the server's sign-in, and widens for the terminal once a run answers", async () => {
+    renderDoor(providerStatus([{ provider: bedrock }]), { for: { provider: bedrock.id } });
+    await userEvent.click(screen.getByRole("button", { name: "entrance" }));
+    const dialog = await screen.findByRole("dialog", { name: MODEL_ACCESS_BANNER.DIALOG_TITLE });
+    expect(dialog.style.width).toContain("30rem");
+    await userEvent.click(await screen.findByRole("button", { name: "fake sandbox answer" }));
+    expect(dialog.style.width).toContain("72rem");
   });
 
   it("signed in: the door closes, the shell re-reads, and the toast says so", async () => {

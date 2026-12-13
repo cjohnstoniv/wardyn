@@ -18,6 +18,7 @@ vi.mock("../../attach-terminal", () => ({
 }));
 vi.mock("../../../lib/api/model-provider-signin", () => ({
   modelProviderSignIn: { startSignIn: vi.fn(), pollSignIn: vi.fn(), chooseSignIn: vi.fn(), captureSignIn: vi.fn() },
+  awsUnreachableHost: (e: { host?: string }) => e?.host ?? "",
 }));
 vi.mock("../../../lib/api/runs", () => ({ runs: { killRun: vi.fn(), getRun: vi.fn() } }));
 vi.mock("../../../lib/api/audit", () => ({ audit: { listAudit: vi.fn().mockResolvedValue([]) } }));
@@ -27,6 +28,7 @@ import { HttpError } from "../../../lib/api/core";
 import { modelProviderSignIn } from "../../../lib/api/model-provider-signin";
 import { runs as runsApi } from "../../../lib/api/runs";
 import { AWS_SIGNIN } from "./login-pane-copy";
+import { MODEL_ACCESS_BANNER } from "../../wardyn/model-access-copy";
 
 const start = vi.mocked(modelProviderSignIn.startSignIn);
 
@@ -40,10 +42,15 @@ const SERVER_ANSWER = {
   intervalSeconds: 5,
   accounts: [],
   reason: "",
+  awsCode: "",
+  accountId: "",
+  accountName: "",
+  roleName: "",
+  renewsUntil: "",
 };
 
-function pane(onCancel = vi.fn()) {
-  render(<HarnessLoginPane provider="aws" modelProvider="acme-bedrock" onDone={vi.fn()} onCancel={onCancel} />);
+function pane(onCancel = vi.fn(), onFlow = vi.fn()) {
+  render(<HarnessLoginPane provider="aws" modelProvider="acme-bedrock" modelProviderName="Acme Bedrock" onDone={vi.fn()} onCancel={onCancel} onFlow={onFlow} />);
   return onCancel;
 }
 
@@ -99,11 +106,30 @@ describe("a bedrock_sso door whose POST answers flow: server", () => {
     expect(await screen.findByText(AWS_SIGNIN.UNREACHABLE_TITLE)).toBeVisible();
   });
 
-  it("an answer that carries a run keeps today's sandbox pane", async () => {
+  it("an answer that carries a run keeps today's sandbox pane, with the sandbox note", async () => {
     start.mockResolvedValue({ runId: "run-1", state: "PENDING" });
     vi.mocked(runsApi.getRun).mockResolvedValue({ id: "run-1", state: "PENDING" } as never);
-    pane();
+    const onFlow = vi.fn();
+    pane(vi.fn(), onFlow);
     expect(await screen.findByTestId("harness-login-pane")).toBeVisible();
     expect(screen.queryByTestId("aws-signin-server")).toBeNull();
+    expect(screen.getByText(MODEL_ACCESS_BANNER.DIALOG_CLEANUP_NOTE)).toBeVisible();
+    expect(onFlow).toHaveBeenCalledWith("sandbox");
+  });
+
+  it("a server answer says so, names the provider and draws no sandbox note", async () => {
+    start.mockResolvedValue(SERVER_ANSWER);
+    const onFlow = vi.fn();
+    pane(vi.fn(), onFlow);
+    expect(await screen.findByTestId("aws-signin-code")).toBeVisible();
+    expect(screen.getByText("Acme Bedrock")).toBeVisible();
+    expect(screen.queryByText(MODEL_ACCESS_BANNER.DIALOG_CLEANUP_NOTE)).toBeNull();
+    expect(onFlow).toHaveBeenCalledWith("server");
+  });
+
+  it("a POST AWS refused shows the code AWS answered", async () => {
+    start.mockRejectedValueOnce(Object.assign(new HttpError(422, "refused", "aws_refused"), { detail: "InvalidClientException" }));
+    pane();
+    expect(await screen.findByText(AWS_SIGNIN.AWS_SAID("InvalidClientException"))).toBeVisible();
   });
 });

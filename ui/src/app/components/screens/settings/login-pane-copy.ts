@@ -84,6 +84,10 @@ export const AWS_SIGNIN = {
   DONE_TITLE: "Signed in to AWS",
   DONE_ACCOUNT: "Account",
   DONE_ROLE: "Role",
+  DONE_AS: "Signed in as",
+  DONE_AS_VALUE: (role: string, account: string) => `${role} in ${account}`,
+  DONE_RENEWS: "Renews",
+  DONE_RENEWS_VALUE: (time: string) => `Wardyn renews it on its own until ${time}. AWS may end it sooner; sign in again after that.`,
   DONE_NOTE:
     "Wardyn keeps your AWS session (access token, refresh token and client registration) in your own secret space and renews it. " +
     "At AWS the session can reach every account and role assigned to you; the limit to one account and role is Wardyn's own.",
@@ -103,6 +107,13 @@ export const AWS_SIGNIN = {
   FAILED_TITLE: "The sign-in did not finish.",
   UNREACHABLE_TITLE: "Wardyn couldn't reach AWS sign-in.",
   UNREACHABLE_BODY: "The Wardyn server could not connect to AWS. Nothing was signed in.",
+  UNREACHABLE_LEAD_HOST: "The Wardyn server could not connect to",
+  UNREACHABLE_TAIL: ". Nothing was signed in.",
+  MISSED_READ: "Wardyn couldn't reach AWS just now. The sign-in is kept, and Wardyn is asking again.",
+  AWS_SAID: (code: string) => `AWS said: ${code}`,
+  CHIP_ENDED: "Ended",
+  NONE_TITLE: "This sign-in is no longer open.",
+  NONE_BODY: "Check the provider's status, or start again.",
   UNREACHABLE_FOOT: "An operator can check Setup › AWS sign-in reachability.",
   CHOICE_REFUSED: "AWS did not list that account and role for this sign-in. Choose one from the list.",
   // The server's `reason` for a sign-in that ended `failed`, as a sentence. Anything else gets FAILED_BODY.
@@ -114,4 +125,24 @@ export const AWS_SIGNIN = {
     provider_changed: "The provider changed while you were signing in. Nothing was signed in. Start the sign-in again.",
     cli_sign_in_capture_changed: "The AWS CLI setup changed while you were signing in. Nothing was signed in. Start the sign-in again.",
   } as Record<string, string>,
+} as const;
+
+// Setup's AWS sign-in reachability table (the approved Setup mock): the server itself must reach AWS's two hosts.
+export const AWS_REACH = {
+  TITLE: "AWS sign-in reachability",
+  LEAD: "AWS sign-in runs on the Wardyn server, so the server itself must reach these two AWS hosts. Checked when this page opens; never blocks a run.",
+  COL_CHECK: "Check",
+  COL_STATUS: "Status",
+  COL_DETAIL: "Detail",
+  NAME_OIDC: "AWS sign-in",
+  NAME_PORTAL: "AWS portal",
+  VIA_PROXY: "via daemon proxy",
+  REACHABLE: "Reachable",
+  UNREACHABLE: "Unreachable",
+  NOT_CHECKED: "Not checked",
+  NOT_IN_USE: "No provider uses this region yet.",
+  CONNECTED: (viaProxy: boolean, ms: number) => `Connected${viaProxy ? " through the daemon's proxy" : ""} in ${ms} ms.`,
+  CHECK_AGAIN: "Check again",
+  CHECKING: "Checking…",
+  FOOT: "One row pair per region a provider uses. The tag shows when the server reaches AWS through the proxy set by the operator.",
 } as const;

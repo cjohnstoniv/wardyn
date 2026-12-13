@@ -21,7 +21,7 @@
 // run unattended.
 import * as React from "react";
 import { HttpError } from "../../../lib/api/core";
-import { modelProviderSignIn, type AwsServerSignIn } from "../../../lib/api/model-provider-signin";
+import { awsUnreachableHost, modelProviderSignIn, type AwsServerSignIn } from "../../../lib/api/model-provider-signin";
 import { audit as auditApi } from "../../../lib/api/audit";
 import { runs as runsApi } from "../../../lib/api/runs";
 import { isTerminalRunState, type AgentRun } from "../../../lib/types";
@@ -132,8 +132,10 @@ export interface HarnessLoginPaneHandle {
 export function HarnessLoginPane({
   provider = "anthropic",
   modelProvider,
+  modelProviderName,
   onDone,
   onCancel,
+  onFlow,
   paneRef,
 }: {
   provider?: string;
@@ -142,10 +144,15 @@ export function HarnessLoginPane({
   // portal, and the door around the pane carries packet E's framing — so the
   // pane starts at once and draws no title or blurb of its own.
   modelProvider: string;
+  // The provider's own name, for the server sign-in's header; the id when omitted.
+  modelProviderName?: string;
   // Called after the token is captured (parent refreshes setup status + closes).
   onDone: () => void;
   // Called when the operator backs out before capturing.
   onCancel: () => void;
+  // Called once the POST says where the sign-in runs: "server" (wardynd, no sandbox) or "sandbox" (a run). The door
+  // sizes itself and words its note by it.
+  onFlow?: (flow: "server" | "sandbox") => void;
   // Optional: a parent that can be dismissed from OUTSIDE the pane (the
   // model-access door's dialog) holds this to route that dismissal through the
   // pane's own cancellation. Omitted everywhere the pane's own Cancel is the
@@ -164,6 +171,10 @@ export function HarnessLoginPane({
   React.useEffect(() => {
     onDoneRef.current = onDone;
   }, [onDone]);
+  const onFlowRef = React.useRef(onFlow);
+  React.useEffect(() => {
+    onFlowRef.current = onFlow;
+  }, [onFlow]);
   const [phase, setPhase] = React.useState<Phase>("launching");
   const [runId, setRunId] = React.useState<string | null>(null);
   const [token, setToken] = React.useState("");
@@ -209,7 +220,7 @@ export function HarnessLoginPane({
   // An AWS sign-in wardynd runs itself answers its link and code as JSON: no run, no terminal, nothing scraped.
   // `serverRefusal` is that launch refused by AWS itself (aws_refused) or an AWS that Wardyn could not reach.
   const [serverSignIn, setServerSignIn] = React.useState<AwsServerSignIn | null>(null);
-  const [serverRefusal, setServerRefusal] = React.useState<{ reason: string; message: string } | null>(null);
+  const [serverRefusal, setServerRefusal] = React.useState<{ reason: string; message: string; awsCode: string; host: string } | null>(null);
 
   const termRef = React.useRef<AttachTerminalHandle>(null);
   // Aborts the background capture watch (Finding 7b) on unmount/relaunch/cancel.
@@ -309,9 +320,11 @@ export function HarnessLoginPane({
       const started = await modelProviderSignIn.startSignIn(modelProvider);
       if (started.flow === "server") {
         // Nothing to kill: the server holds no run for this sign-in.
+        onFlowRef.current?.("server");
         if (!dismissedRef.current) setServerSignIn(started);
         return;
       }
+      onFlowRef.current?.("sandbox");
       const id = started.runId;
       // The id comes first, the terminal later. Holding the id from t≈0 is what
       // makes Cancel able to kill a sandbox that is still coming up — P5 fixed
@@ -327,7 +340,7 @@ export function HarnessLoginPane({
       setPhase("starting");
     } catch (e) {
       if (e instanceof HttpError && (e.reason === "aws_refused" || e.reason === "aws_signin_unreachable")) {
-        setServerRefusal({ reason: e.reason, message: e.message });
+        setServerRefusal({ reason: e.reason, message: e.message, awsCode: e.detail ?? "", host: awsUnreachableHost(e) });
         return;
       }
       setError(e instanceof Error ? e.message : String(e));
@@ -716,6 +729,7 @@ function startingSentenceOf(run: AgentRun | undefined): string {
       <AwsSignInServer
         key={serverSignIn.signInId}
         modelProvider={modelProvider}
+        providerName={modelProviderName}
         start={serverSignIn}
         onDone={() => onDoneRef.current()}
         onCancel={cancel}

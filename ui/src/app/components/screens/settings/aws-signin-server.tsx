@@ -14,6 +14,7 @@ import * as React from "react";
 import { ChevronDown, ChevronRight, CircleCheck, ExternalLink, Loader2, Search, TriangleAlert } from "lucide-react";
 import { HttpError } from "../../../lib/api/core";
 import {
+  awsUnreachableHost,
   modelProviderSignIn,
   type AwsServerSignIn,
   type AwsSignInAccount,
@@ -32,6 +33,10 @@ const REASON_REFUSED = "aws_refused";
 
 // How often to ask when the server names no interval.
 const DEFAULT_INTERVAL_S = 5;
+// A 429 doubles the wait, up to this.
+const MAX_INTERVAL_S = 60;
+// AWS unreachable on this many reads in a row ends the sign-in on the final 4d.
+const MAX_MISSES = 3;
 
 const isEnded = (s: AwsServerSignIn["state"]) => s !== "waiting" && s !== "choose";
 
@@ -43,6 +48,12 @@ function mmss(ms: number): string {
 // 4821 0937 1156: an account id is twelve digits, read in fours.
 function groupAccountId(id: string): string {
   return /^\d{12}$/.test(id) ? id.replace(/(\d{4})(?=\d)/g, "$1 ") : id;
+}
+
+/** An RFC3339 time as the person's own clock reads it; "" for none. */
+export function localTime(iso: string): string {
+  const t = Date.parse(iso);
+  return t ? new Date(t).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
 }
 
 type Choice = { accountId: string; accountName: string; role: string };
@@ -62,7 +73,7 @@ function Outcome({
   tone: "warning" | "danger";
   chip: string;
   title: string;
-  body?: string;
+  body?: React.ReactNode;
   foot?: string;
   // The server's own words, shown in the wire-value style the sandbox's refusals use.
   detail?: string;
@@ -119,39 +130,62 @@ export function AwsSignInLaunching({ onCancel }: { onCancel: () => void }) {
   );
 }
 
+/** 4d: AWS gave Wardyn no answer. The server names the host it tried when it knows it. */
+function Unreachable({ host, details, onRetry, onClose }: { host: string; details: string; onRetry: () => void; onClose: () => void }) {
+  return (
+    <Outcome
+      tone="danger"
+      chip={AWS_SIGNIN.CHIP_UNREACHABLE}
+      title={AWS_SIGNIN.UNREACHABLE_TITLE}
+      body={
+        host ? (
+          <>
+            {AWS_SIGNIN.UNREACHABLE_LEAD_HOST} <span className="font-mono text-xs">{host}</span>
+            {AWS_SIGNIN.UNREACHABLE_TAIL}
+          </>
+        ) : (
+          AWS_SIGNIN.UNREACHABLE_BODY
+        )
+      }
+      foot={AWS_SIGNIN.UNREACHABLE_FOOT}
+      copyDetails={details}
+      onRetry={onRetry}
+      onClose={onClose}
+    />
+  );
+}
+
 /** The POST itself refused: AWS refused the sign-in (4c) or Wardyn could not reach AWS (4d). */
 export function AwsSignInStartRefused({
   reason,
   message,
+  awsCode = "",
+  host = "",
   onRetry,
   onCancel,
 }: {
   reason: string;
   message: string;
+  // The code AWS answered, from the envelope's detail.
+  awsCode?: string;
+  host?: string;
   onRetry: () => void;
   onCancel: () => void;
 }) {
+  const details = [reason, awsCode && `AWS said: ${awsCode}`, message].filter(Boolean).join(": ");
   return (
     <div className="space-y-3 rounded-lg border border-border bg-surface-2/40 p-4" data-testid="aws-signin-server">
       {reason === REASON_UNREACHABLE ? (
-        <Outcome
-          tone="danger"
-          chip={AWS_SIGNIN.CHIP_UNREACHABLE}
-          title={AWS_SIGNIN.UNREACHABLE_TITLE}
-          body={AWS_SIGNIN.UNREACHABLE_BODY}
-          foot={AWS_SIGNIN.UNREACHABLE_FOOT}
-          copyDetails={`${reason}: ${message}`}
-          onRetry={onRetry}
-          onClose={onCancel}
-        />
+        <Unreachable host={host} details={details} onRetry={onRetry} onClose={onCancel} />
       ) : (
         <Outcome
           tone="danger"
           chip={AWS_SIGNIN.CHIP_REFUSED}
           title={AWS_SIGNIN.REFUSED_TITLE}
-          detail={message}
+          body={message}
+          detail={awsCode ? AWS_SIGNIN.AWS_SAID(awsCode) : undefined}
           foot={AWS_SIGNIN.REFUSED_FOOT}
-          copyDetails={`${reason}: ${message}`}
+          copyDetails={details}
           onRetry={onRetry}
           onClose={onCancel}
         />
@@ -160,7 +194,20 @@ export function AwsSignInStartRefused({
   );
 }
 
-function ReadingCode({ view, expiresMs, totalMs, onCancel }: { view: AwsServerSignIn; expiresMs: number; totalMs: number; onCancel: () => void }) {
+function ReadingCode({
+  view,
+  expiresMs,
+  totalMs,
+  notice,
+  onCancel,
+}: {
+  view: AwsServerSignIn;
+  expiresMs: number;
+  totalMs: number;
+  // AWS could not be reached on the last read; the sign-in is kept and the code still works.
+  notice: boolean;
+  onCancel: () => void;
+}) {
   const [now, setNow] = React.useState(() => Date.now());
   React.useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
@@ -170,6 +217,7 @@ function ReadingCode({ view, expiresMs, totalMs, onCancel }: { view: AwsServerSi
   const pct = expiresMs && totalMs > 0 ? Math.min(100, (left / totalMs) * 100) : 0;
   return (
     <div className="space-y-3" data-testid="aws-signin-waiting">
+      {notice && <MissedRead />}
       <p className="text-body text-foreground">{AWS_SIGNIN.LEAD}</p>
       <Button size="default" className="w-full" onClick={() => openSignInTab(view.verificationUrl)}>
         {AWS_SIGNIN.OPEN} <ExternalLink className="size-3.5" aria-hidden />
@@ -343,17 +391,55 @@ function Picker({
   );
 }
 
-function SignedIn({ chosen, onDone }: { chosen: Choice | null; onDone: () => void }) {
+/** The last read could not reach AWS: the link, code or list stays and Wardyn asks again. */
+function MissedRead() {
+  return (
+    <p role="status" className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2 text-xs text-foreground" data-testid="aws-signin-missed">
+      <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden />
+      <span>{AWS_SIGNIN.MISSED_READ}</span>
+    </p>
+  );
+}
+
+function SignedIn({ view, chosen, onDone }: { view: AwsServerSignIn; chosen: Choice | null; onDone: () => void }) {
+  // The done reply names what was stored; the person's own pick fills what it does not say yet.
+  const accountId = view.accountId || chosen?.accountId || "";
+  const account = view.accountName || chosen?.accountName || accountId;
+  const role = view.roleName || chosen?.role || "";
+  const renews = localTime(view.renewsUntil);
   return (
     <div className="space-y-3" data-testid="aws-signin-done">
-      {chosen && (
+      {(account || role || renews) && (
         <dl className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-3.5 gap-y-2 text-body">
-          <dt className="text-muted-foreground">{AWS_SIGNIN.DONE_ACCOUNT}</dt>
-          <dd>
-            {chosen.accountName} <span className="font-mono text-xs text-muted-foreground">{groupAccountId(chosen.accountId)}</span>
-          </dd>
-          <dt className="text-muted-foreground">{AWS_SIGNIN.DONE_ROLE}</dt>
-          <dd>{chosen.role}</dd>
+          {role && account && (
+            <>
+              <dt className="text-muted-foreground">{AWS_SIGNIN.DONE_AS}</dt>
+              <dd>{AWS_SIGNIN.DONE_AS_VALUE(role, account)}</dd>
+            </>
+          )}
+          {account && (
+            <>
+              <dt className="text-muted-foreground">{AWS_SIGNIN.DONE_ACCOUNT}</dt>
+              <dd>
+                {account}
+                {accountId && account !== accountId && (
+                  <span className="ml-1.5 font-mono text-xs text-muted-foreground">{groupAccountId(accountId)}</span>
+                )}
+              </dd>
+            </>
+          )}
+          {role && (
+            <>
+              <dt className="text-muted-foreground">{AWS_SIGNIN.DONE_ROLE}</dt>
+              <dd>{role}</dd>
+            </>
+          )}
+          {renews && (
+            <>
+              <dt className="text-muted-foreground">{AWS_SIGNIN.DONE_RENEWS}</dt>
+              <dd>{AWS_SIGNIN.DONE_RENEWS_VALUE(renews)}</dd>
+            </>
+          )}
         </dl>
       )}
       <p className="text-xs text-muted-foreground">{AWS_SIGNIN.DONE_NOTE}</p>
@@ -383,14 +469,19 @@ function EndedOutcome({ view, sawChoose, onRetry, onClose }: { view: AwsServerSi
   if (view.state === "denied") {
     return <Outcome tone="danger" chip={AWS_SIGNIN.CHIP_DENIED} title={AWS_SIGNIN.DENIED_TITLE} body={AWS_SIGNIN.DENIED_BODY} {...common} />;
   }
+  if (view.state === "none") {
+    // The server no longer holds this sign-in: it may have finished, so the sentence does not say nothing was stored.
+    return <Outcome tone="warning" chip={AWS_SIGNIN.CHIP_ENDED} title={AWS_SIGNIN.NONE_TITLE} body={AWS_SIGNIN.NONE_BODY} {...common} />;
+  }
   if (view.reason === REASON_REFUSED) {
     return (
       <Outcome
         tone="danger"
         chip={AWS_SIGNIN.CHIP_REFUSED}
         title={AWS_SIGNIN.REFUSED_TITLE}
+        detail={view.awsCode ? AWS_SIGNIN.AWS_SAID(view.awsCode) : undefined}
         foot={AWS_SIGNIN.REFUSED_FOOT}
-        copyDetails={view.reason}
+        copyDetails={[view.reason, view.awsCode].filter(Boolean).join(": ")}
         {...common}
       />
     );
@@ -409,12 +500,15 @@ function EndedOutcome({ view, sawChoose, onRetry, onClose }: { view: AwsServerSi
 
 export function AwsSignInServer({
   modelProvider,
+  providerName,
   start,
   onDone,
   onCancel,
   onRetry,
 }: {
   modelProvider: string;
+  // The provider's own name; the id when none is known.
+  providerName?: string;
   // The POST's answer: waiting, with the link and code.
   start: AwsServerSignIn;
   onDone: () => void;
@@ -423,7 +517,9 @@ export function AwsSignInServer({
   onRetry: () => void;
 }) {
   const [view, setView] = React.useState(start);
-  const [unreachable, setUnreachable] = React.useState(false);
+  // AWS could not be reached on this many reads in a row, and the host the last one named.
+  const [misses, setMisses] = React.useState(0);
+  const [missedHost, setMissedHost] = React.useState("");
   const [chosen, setChosen] = React.useState<Choice | null>(null);
   const [choosing, setChoosing] = React.useState(false);
   const [choiceError, setChoiceError] = React.useState("");
@@ -432,35 +528,74 @@ export function AwsSignInServer({
   const sawChoose = React.useRef(false);
   const startedMs = React.useRef(Date.now());
   const intervalS = React.useRef(start.intervalSeconds || DEFAULT_INTERVAL_S);
+  const baseIntervalS = React.useRef(intervalS.current);
+  const expiresMs = view.expiresAt ? Date.parse(view.expiresAt) || 0 : 0;
+  const expiresRef = React.useRef(expiresMs);
+  expiresRef.current = expiresMs;
+  const stateRef = React.useRef(view.state);
+  stateRef.current = view.state;
   if (view.state === "choose") sawChoose.current = true;
 
   const id = start.signInId;
   const ended = isEnded(view.state);
+  // The final 4d: AWS missed MAX_MISSES reads in a row, or the code ran out with AWS still unreachable.
+  const pastExpiry = view.state === "waiting" && expiresMs > 0 && Date.now() > expiresMs;
+  const finalUnreachable = !ended && misses > 0 && (misses >= MAX_MISSES || pastExpiry);
+  const polling = !ended && !finalUnreachable;
   React.useEffect(() => {
-    if (ended) return;
+    if (!polling) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const schedule = () => {
       timer = setTimeout(() => void tick(), Math.max(1, intervalS.current) * 1000);
     };
+    // A read that failed for a reason that is not AWS's: ask again, unless the code ran out meanwhile.
+    const retry = () => {
+      if (stateRef.current === "waiting" && expiresRef.current > 0 && Date.now() > expiresRef.current) {
+        setView((prev) => (isEnded(prev.state) ? prev : { ...prev, state: "expired", reason: "device_code_expired" }));
+        return;
+      }
+      schedule();
+    };
     const tick = async () => {
       try {
         const next = await modelProviderSignIn.pollSignIn(modelProvider, id);
         if (cancelled) return;
-        setUnreachable(false);
-        if (next.intervalSeconds > 0) intervalS.current = next.intervalSeconds;
-        setView((prev) => ({ ...prev, ...next, accounts: next.accounts, verificationUrl: next.verificationUrl || prev.verificationUrl, userCode: next.userCode || prev.userCode, expiresAt: next.expiresAt || prev.expiresAt }));
+        setMisses(0);
+        intervalS.current = next.intervalSeconds > 0 ? next.intervalSeconds : baseIntervalS.current;
+        baseIntervalS.current = intervalS.current;
+        // An answer that lands after the sign-in ended (a choice stored while this read was in flight) is stale.
+        setView((prev) =>
+          isEnded(prev.state)
+            ? prev
+            : {
+                ...prev,
+                ...next,
+                verificationUrl: next.verificationUrl || prev.verificationUrl,
+                userCode: next.userCode || prev.userCode,
+                expiresAt: next.expiresAt || prev.expiresAt,
+              },
+        );
         if (isEnded(next.state)) return;
       } catch (e) {
         if (cancelled) return;
         if (e instanceof HttpError && e.reason === REASON_UNREACHABLE) {
-          setUnreachable(true);
-        } else if (e instanceof HttpError && e.status >= 400 && e.status < 500) {
-          // The server will not answer this read (a roster edit, a sign-out): asking again earns the same.
-          setView((prev) => ({ ...prev, state: "failed", reason: "" }));
+          setMisses((m) => m + 1);
+          setMissedHost(awsUnreachableHost(e));
+          // The effect re-runs when misses reaches the cap; until then keep asking.
+          schedule();
           return;
         }
-        // A dropped connection or a 5xx is not an outcome: the sign-in is kept, so ask again.
+        if (e instanceof HttpError && e.status === 429) {
+          intervalS.current = Math.min(MAX_INTERVAL_S, intervalS.current * 2);
+        } else if (e instanceof HttpError && e.status >= 400 && e.status < 500) {
+          // The server will not answer this read (a roster edit, a sign-out): asking again earns the same.
+          setView((prev) => (isEnded(prev.state) ? prev : { ...prev, state: "failed", reason: "" }));
+          return;
+        }
+        // A 429, a dropped connection or a 5xx is not an outcome: the sign-in is kept, so ask again.
+        retry();
+        return;
       }
       schedule();
     };
@@ -471,7 +606,24 @@ export function AwsSignInServer({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [modelProvider, id, ended, kick]);
+  }, [modelProvider, id, polling, kick]);
+
+  // A choice stores the session without a reply body: one read after it fetches what was stored.
+  const fetchedAfterChoice = React.useRef(false);
+  React.useEffect(() => {
+    if (view.state !== "done" || !chosen || view.renewsUntil || fetchedAfterChoice.current) return;
+    fetchedAfterChoice.current = true;
+    let cancelled = false;
+    void modelProviderSignIn.pollSignIn(modelProvider, id).then(
+      (next) => {
+        if (!cancelled && next.state === "done") setView((prev) => ({ ...prev, ...next, accounts: [] }));
+      },
+      () => {},
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [view.state, view.renewsUntil, chosen, modelProvider, id]);
 
   const choose = async (c: Choice) => {
     setChoosing(true);
@@ -479,6 +631,7 @@ export function AwsSignInServer({
     try {
       await modelProviderSignIn.chooseSignIn(modelProvider, id, c.accountId, c.role);
       setChosen(c);
+      // Stored: that wins over anything a read in flight says.
       setView((prev) => ({ ...prev, state: "done", accounts: [] }));
     } catch (e) {
       const refused = e instanceof HttpError && e.reason === "signin_choice_not_listed";
@@ -489,41 +642,37 @@ export function AwsSignInServer({
     }
   };
 
-  const expiresMs = view.expiresAt ? Date.parse(view.expiresAt) || 0 : 0;
+  const name = providerName || modelProvider;
   const chip =
     view.state === "done" ? { tone: "success" as const, label: AWS_SIGNIN.CHIP_SIGNED_IN }
     : view.state === "choose" ? { tone: "success" as const, label: AWS_SIGNIN.CHIP_APPROVED }
     : view.state === "waiting" ? { tone: "info" as const, label: AWS_SIGNIN.CHIP_WAITING }
     : null;
-  const title = view.state === "done" ? AWS_SIGNIN.DONE_TITLE : view.state === "choose" ? AWS_SIGNIN.CHOOSE_TITLE : AWS_SIGNIN.TITLE;
+  // The dialog already titles a waiting sign-in; the other states name where it has got to.
+  const title = view.state === "done" ? AWS_SIGNIN.DONE_TITLE : view.state === "choose" ? AWS_SIGNIN.CHOOSE_TITLE : "";
+  const details = [REASON_UNREACHABLE, missedHost].filter(Boolean).join(": ");
 
   return (
-    <section aria-label={title} className="space-y-3 rounded-lg border border-border bg-surface-2/40 p-4" data-testid="aws-signin-server">
-      {chip && (
+    <section aria-label={title || AWS_SIGNIN.TITLE} className="space-y-3 rounded-lg border border-border bg-surface-2/40 p-4" data-testid="aws-signin-server">
+      {chip && !finalUnreachable && (
         <div className="flex items-center gap-2">
           {view.state === "done" && <CircleCheck className="size-5 text-success" aria-hidden />}
-          <h3 className="flex-1 text-base font-semibold">{title}</h3>
-          {view.state !== "done" && <span className="text-xs text-muted-foreground">{modelProvider}</span>}
+          {title ? <h3 className="flex-1 text-base font-semibold">{title}</h3> : <span className="flex-1 text-body font-medium">{name}</span>}
+          {title && view.state !== "done" && <span className="text-xs text-muted-foreground">{name}</span>}
           <Chip tone={chip.tone}>{chip.label}</Chip>
         </div>
       )}
-      {unreachable && !ended ? (
-        <Outcome
-          tone="danger"
-          chip={AWS_SIGNIN.CHIP_UNREACHABLE}
-          title={AWS_SIGNIN.UNREACHABLE_TITLE}
-          body={AWS_SIGNIN.UNREACHABLE_BODY}
-          foot={AWS_SIGNIN.UNREACHABLE_FOOT}
-          copyDetails={REASON_UNREACHABLE}
-          onRetry={onRetry}
-          onClose={onCancel}
-        />
+      {finalUnreachable ? (
+        <Unreachable host={missedHost} details={details} onRetry={onRetry} onClose={onCancel} />
       ) : view.state === "waiting" ? (
-        <ReadingCode view={view} expiresMs={expiresMs} totalMs={expiresMs - startedMs.current} onCancel={onCancel} />
+        <ReadingCode view={view} expiresMs={expiresMs} totalMs={expiresMs - startedMs.current} notice={misses > 0} onCancel={onCancel} />
       ) : view.state === "choose" ? (
-        <Picker accounts={view.accounts} busy={choosing} error={choiceError} onChoose={(c) => void choose(c)} onCancel={onCancel} />
+        <>
+          {misses > 0 && <MissedRead />}
+          <Picker accounts={view.accounts} busy={choosing} error={choiceError} onChoose={(c) => void choose(c)} onCancel={onCancel} />
+        </>
       ) : view.state === "done" ? (
-        <SignedIn chosen={chosen} onDone={onDone} />
+        <SignedIn view={view} chosen={chosen} onDone={onDone} />
       ) : (
         <EndedOutcome view={view} sawChoose={sawChoose.current} onRetry={onRetry} onClose={onCancel} />
       )}

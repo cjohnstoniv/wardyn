@@ -366,6 +366,8 @@ test.describe("the AWS sign-in door, server flow (WARDYN_AWS_SIGNIN=server)", ()
     await expect(page.getByTestId("aws-signin-link")).toHaveText(SERVER_START.verification_url);
     await expect(page.getByTestId("harness-login-pane")).toHaveCount(0);
     await expect(page.getByTestId("signin-progress")).toHaveCount(0);
+    // No sandbox, so no sandbox note.
+    await expect(page.getByRole("dialog", { name: MODEL_ACCESS_BANNER.DIALOG_TITLE })).not.toContainText(MODEL_ACCESS_BANNER.DIALOG_CLEANUP_NOTE);
     expect(door.calls.posts).toBe(1);
     expect(door.calls.runReads).toBe(0);
     expect(tabs).toHaveLength(0);
@@ -383,6 +385,7 @@ test.describe("the AWS sign-in door, server flow (WARDYN_AWS_SIGNIN=server)", ()
     await page.getByRole("radio", { name: "ml-platform-prod, ReadOnly" }).click();
     await page.getByRole("button", { name: AWS_SIGNIN.CHOOSE_BUTTON }).click();
     await expect(page.getByTestId("aws-signin-done")).toBeVisible();
+    await expect(page.getByTestId("aws-signin-done")).toContainText("ReadOnly");
     expect(door.calls.choices).toEqual([{ sign_in_id: "si-1", account_id: "482109371156", role_name: "ReadOnly" }]);
     expect(door.calls.runReads).toBe(0);
   });

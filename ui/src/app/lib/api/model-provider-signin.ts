@@ -45,6 +45,14 @@ export interface AwsServerSignIn {
   intervalSeconds: number;
   accounts: AwsSignInAccount[];
   reason: string;
+  // The code AWS answered when a sign-in ended `failed` with aws_refused; "" when the reply carries none.
+  awsCode: string;
+  // Set on `done` once the server reports them: the account and role stored, and when the renewal runs out
+  // (an RFC3339 time). "" while the reply carries none.
+  accountId: string;
+  accountName: string;
+  roleName: string;
+  renewsUntil: string;
 }
 
 interface AwsServerSignInWire {
@@ -57,6 +65,11 @@ interface AwsServerSignInWire {
   interval_seconds?: number;
   accounts?: { account_id: string; account_name: string; roles?: string[] }[];
   reason?: string;
+  aws_code?: string;
+  account_id?: string;
+  account_name?: string;
+  role_name?: string;
+  renews_until?: string;
 }
 
 function awsServerSignIn(w: AwsServerSignInWire): AwsServerSignIn {
@@ -70,7 +83,31 @@ function awsServerSignIn(w: AwsServerSignInWire): AwsServerSignIn {
     intervalSeconds: w.interval_seconds ?? 0,
     accounts: (w.accounts ?? []).map((a) => ({ accountId: a.account_id, accountName: a.account_name, roles: a.roles ?? [] })),
     reason: w.reason ?? "",
+    awsCode: w.aws_code ?? "",
+    accountId: w.account_id ?? "",
+    accountName: w.account_name ?? "",
+    roleName: w.role_name ?? "",
+    renewsUntil: w.renews_until ?? "",
   };
+}
+
+// The host a 503 aws_signin_unreachable names, on the envelope beside `reason`; "" when it names none.
+export function awsUnreachableHost(e: unknown): string {
+  return e instanceof HttpError ? ((e as HttpError & { host?: string }).host ?? "") : "";
+}
+
+// asJson, but a 503 aws_signin_unreachable keeps the envelope's `host` on the error it throws.
+async function asAwsJson<T>(res: Response): Promise<T> {
+  const raw = res.ok ? null : res.clone();
+  try {
+    return await asJson<T>(res);
+  } catch (e) {
+    if (raw && e instanceof HttpError && e.reason === "aws_signin_unreachable") {
+      const host = await raw.json().then((j: { host?: unknown }) => (typeof j?.host === "string" ? j.host : ""), () => "");
+      if (host) Object.assign(e, { host });
+    }
+    throw e;
+  }
 }
 
 const signInPath = (id: string) => `/model-providers/${encodeURIComponent(id)}/sign-in`;
@@ -85,7 +122,7 @@ export const modelProviderSignIn = {
   // other answers the run its sign-in sandbox started in.
   async startSignIn(id: string): Promise<ProviderSignInStarted | AwsServerSignIn> {
     const res = await wfetch(signInPath(id), { method: "POST" });
-    const body = await asJson<AwsServerSignInWire & { run_id?: string }>(res);
+    const body = await asAwsJson<AwsServerSignInWire & { run_id?: string }>(res);
     if (body.flow === "server") return awsServerSignIn(body);
     return { runId: body.run_id ?? "", state: body.state };
   },
@@ -95,7 +132,7 @@ export const modelProviderSignIn = {
   // aws_signin_unreachable keeps the sign-in: ask again.
   async pollSignIn(id: string, signInId: string): Promise<AwsServerSignIn> {
     const res = await wfetch(`${signInPath(id)}?sign_in=${encodeURIComponent(signInId)}`, { method: "GET" });
-    return awsServerSignIn(await asJson<AwsServerSignInWire>(res));
+    return awsServerSignIn(await asAwsJson<AwsServerSignInWire>(res));
   },
 
   // POST /api/v1/model-providers/{id}/sign-in/choice -> 204 once stored. 409
