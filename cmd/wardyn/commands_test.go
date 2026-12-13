@@ -3173,6 +3173,42 @@ func TestSessionsListCmd_JSON(t *testing.T) {
 	}
 }
 
+// session list reads every page of GET /api/v1/tokens: a truncated page, however short, is followed by the
+// page one whole limit further on.
+func TestSessionsListCmd_ReadsEveryPage(t *testing.T) {
+	var offsets []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		offsets = append(offsets, r.URL.Query().Get("offset"))
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Query().Get("offset") {
+		case "0":
+			w.Header().Set("X-Wardyn-Truncated", "true")
+			_ = json.NewEncoder(w).Encode([]types.APIToken{{ID: uuid.New(), Principal: "alice", Role: "member", Name: "first", CreatedAt: time.Now()}})
+		case "1000":
+			w.Header().Set("X-Wardyn-Truncated", "true")
+			_ = json.NewEncoder(w).Encode([]types.APIToken{})
+		default:
+			_ = json.NewEncoder(w).Encode([]types.APIToken{{ID: uuid.New(), Principal: "bob", Role: "member", Name: "last", CreatedAt: time.Now()}})
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	root := rootCmd()
+	out := &strings.Builder{}
+	root.SetArgs([]string{"session", "list", "--url", srv.URL, "--token", "tok"})
+	root.SetOut(out)
+	root.SetErr(&strings.Builder{})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("session list returned error: %v", err)
+	}
+	if !strings.Contains(out.String(), "alice") || !strings.Contains(out.String(), "bob") {
+		t.Errorf("output = %q, want the tokens of both pages", out.String())
+	}
+	if want := []string{"0", "1000", "2000"}; !slices.Equal(offsets, want) {
+		t.Errorf("offsets asked for = %v, want %v", offsets, want)
+	}
+}
+
 // A non-2xx from GET /api/v1/tokens must surface as the same *sdk.APIError
 // every other CLI call maps to a process exit code, not a generic decode
 // error — pinning listAllAPITokens's decisive-error path.

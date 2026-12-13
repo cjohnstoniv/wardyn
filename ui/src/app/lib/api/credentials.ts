@@ -8,7 +8,7 @@
 // person's whole namespace (CS-5, design F-5/F-6 — internal/api/credential_erase.go).
 // Both admin tiers read/act (K5-A); a member is refused at the route.
 import type { TokenDisposition } from "../types/service-identities";
-import { asJson, errText, HttpError, unwrapList, wfetch } from "./core";
+import { asJson, errText, HttpError, LIST_LIMIT, unwrapList, wfetch } from "./core";
 
 export interface CredentialRow {
   person: string;
@@ -142,14 +142,20 @@ export const credentials = {
   // token, and the console must never call a person's own token one an admin
   // created for them.
   async listAdminMintedTokens(includeRevoked = false): Promise<AdminMintedToken[]> {
-    const res = await wfetch(`/tokens?minted_for_others=true${includeRevoked ? "&include_revoked=true" : ""}`, { method: "GET" });
-    if (!res.ok) throw new HttpError(res.status, await errText(res));
+    // The route pages newest first and sets X-Wardyn-Truncated while more remain, so this reads every page. The
+    // window is over stored rows and rows whose owner is refused are then left out, so a page can be short: the
+    // next one starts a whole limit on, not at the count of rows received.
+    const rows: AdminMintedToken[] = [];
+    for (let offset = 0; ; offset += LIST_LIMIT) {
+      const res = await wfetch(`/tokens?minted_for_others=true${includeRevoked ? "&include_revoked=true" : ""}&limit=${LIST_LIMIT}&offset=${offset}`, { method: "GET" });
+      if (!res.ok) throw new HttpError(res.status, await errText(res));
+      rows.push(...unwrapList<AdminMintedToken>(await asJson<unknown>(res)));
+      if (res.headers.get("X-Wardyn-Truncated") !== "true") break;
+    }
     // The same older daemon lists expired tokens too, so with the toggle off both revoked and lapsed rows go.
     const now = Date.now();
     const lapsed = (t: AdminMintedToken) => !!t.expires_at && Date.parse(t.expires_at) <= now;
-    return unwrapList<AdminMintedToken>(await asJson<unknown>(res)).filter(
-      (t) => !!t.minted_by && t.minted_by !== t.principal && (includeRevoked || (!t.revoked_at && !lapsed(t))),
-    );
+    return rows.filter((t) => !!t.minted_by && t.minted_by !== t.principal && (includeRevoked || (!t.revoked_at && !lapsed(t))));
   },
 
   // DELETE /api/v1/tokens/{id}: revoke anyone's token (the existing admin

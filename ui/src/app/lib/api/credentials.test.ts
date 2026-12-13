@@ -23,7 +23,7 @@ describe("credentials.listAdminMintedTokens", () => {
     const spy = respond(200, rows);
     await expect(credentials.listAdminMintedTokens()).resolves.toEqual(rows);
     const [url, init] = spy.mock.calls[0];
-    expect(String(url)).toMatch(/\/api\/v1\/tokens\?minted_for_others=true$/);
+    expect(String(url)).toMatch(/\/api\/v1\/tokens\?minted_for_others=true&limit=1000&offset=0$/);
     expect(init?.method).toBe("GET");
   });
   it("drops rows the server should have filtered: self-minted, revoked, or with no minter (an older daemon answers with every token)", async () => {
@@ -46,6 +46,24 @@ describe("credentials.listAdminMintedTokens", () => {
     respond(200, [live, lapsed]);
     await expect(credentials.listAdminMintedTokens(true)).resolves.toEqual([live, lapsed]);
   });
+  // The route windows stored rows, then drops the ones whose owner is refused: a truncated page can be short or empty,
+  // and the next page starts a whole limit on, not at the count of rows received.
+  it("reads every page, each starting a whole limit on, however short a truncated page is", async () => {
+    const row = (id: string) => ({ id, principal: "p", name: "ci", minted_by: "a", created_at: aheadByHours(-300) });
+    const reply = (rows: unknown[], truncated: boolean) =>
+      new Response(JSON.stringify(rows), { status: 200, headers: { "Content-Type": "application/json", ...(truncated ? { "X-Wardyn-Truncated": "true" } : {}) } });
+    const spy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(reply([row("t-1")], true))
+      .mockResolvedValueOnce(reply([], true))
+      .mockResolvedValueOnce(reply([row("t-2")], false));
+    await expect(credentials.listAdminMintedTokens()).resolves.toEqual([row("t-1"), row("t-2")]);
+    expect(spy.mock.calls.map(([url]) => String(url).replace(/^.*\/tokens/, ""))).toEqual([
+      "?minted_for_others=true&limit=1000&offset=0",
+      "?minted_for_others=true&limit=1000&offset=1000",
+      "?minted_for_others=true&limit=1000&offset=2000",
+    ]);
+  });
   it("is an error on a non-2xx, never an empty list", async () => {
     respond(403, { error: "no" });
     await expect(credentials.listAdminMintedTokens()).rejects.toMatchObject({ status: 403 });
@@ -56,7 +74,7 @@ describe("credentials.listAdminMintedTokens", () => {
     const gone = { ...live, id: "t-2", revoked_at: aheadByHours(-1), disposition: "revoked" };
     const spy = respond(200, [live, gone, { ...live, id: "t-3", minted_by: "p" }]);
     await expect(credentials.listAdminMintedTokens(true)).resolves.toEqual([live, gone]);
-    expect(String(spy.mock.calls[0][0])).toMatch(/\/api\/v1\/tokens\?minted_for_others=true&include_revoked=true$/);
+    expect(String(spy.mock.calls[0][0])).toMatch(/\/api\/v1\/tokens\?minted_for_others=true&include_revoked=true&limit=1000&offset=0$/);
   });
 });
 
