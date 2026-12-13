@@ -261,13 +261,12 @@ func (s *Server) resolveADOInjection(w http.ResponseWriter, r *http.Request,
 	}
 
 	snapshot, ok, gerr := s.adoEntraGrantSnapshot(ctx, claims.RunID, grantID)
-	if gerr != nil {
-		return fail(http.StatusServiceUnavailable, reasonSinkStoreUnavailable, sinkStoreUnreachable, nil)
-	}
 	if !ok {
 		// A grant naming this sentinel with no snapshot was hand-authored (a
-		// policy, an inline grant). The snapshot IS the authorization.
-		return fail(http.StatusForbidden, reasonMissingScopeSnapshot, adoResolveScopeChangedRefusal, nil)
+		// policy, an inline grant). The snapshot IS the authorization. A grant
+		// list that could not be read is the store's answer, not the grant's.
+		status, reason, body := grantSnapshotRefusal(gerr, adoResolveScopeChangedRefusal)
+		return fail(status, reason, body, nil)
 	}
 	if snapshot.OwnerSubject != claims.Sub {
 		return fail(http.StatusForbidden, reasonOwnerNotCaller, adoResolveScopeChangedRefusal,

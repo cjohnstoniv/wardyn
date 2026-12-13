@@ -565,6 +565,16 @@ func (s *Server) grantSnapshot(ctx context.Context, runID, grantID uuid.UUID, ds
 	return false, nil
 }
 
+// grantSnapshotRefusal is the answer for a grant whose snapshot could not be
+// used: 503 when the grant list could not be read, else 403 with the arm's own
+// missing-snapshot body.
+func grantSnapshotRefusal(readErr error, missingBody string) (status int, reason, body string) {
+	if readErr != nil {
+		return http.StatusServiceUnavailable, reasonSinkStoreUnavailable, sinkStoreUnreachable
+	}
+	return http.StatusForbidden, reasonMissingScopeSnapshot, missingBody
+}
+
 // authored reports whether a snapshot is present at all. OwnerSubject is
 // deliberately NOT part of the test: the shared lane's owner is legitimately the
 // empty string, so reading emptiness there as "absent" would refuse every
