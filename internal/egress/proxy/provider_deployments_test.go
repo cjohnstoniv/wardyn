@@ -759,8 +759,9 @@ func TestProviderDeployments_RunListAppliesWithoutHostClassification(t *testing.
 	}
 }
 
-// A declared deployment route's query must not name a deployment or a model: a gateway that takes the selector
-// from the query would serve an unmapped one with the brokered key. Other parameters stay allowed.
+// A deployment request's query, on a declared route or a known model route, must not name a deployment or a
+// model: a gateway that takes the selector from the query would serve an unmapped one with the brokered key.
+// Other parameters stay allowed.
 func TestProviderDeployments_QuerySelectorRefused(t *testing.T) {
 	for _, q := range []string{
 		"?deployment=dep-9", "?deployments=dep-9", "?engine=dep-9", "?model=other-9", "?model_id=other-9",
@@ -768,7 +769,10 @@ func TestProviderDeployments_QuerySelectorRefused(t *testing.T) {
 	} {
 		t.Run(q, func(t *testing.T) {
 			p, up, buf := deploymentProxy(t, nil, depConfig())
-			rec := callDep(t, p, http.MethodPost, declaredURL+q, `{"input":"x"}`)
+			// A known model route, with a body the model gates admit: only the query separates it from a forwarded call.
+			rec := callDep(t, p, http.MethodPost, knownURL+q, `{"model":"big-1","messages":[]}`)
+			wantDepRefused(t, rec, up, buf, http.StatusForbidden, ruleSourceProviderModels, deploymentQuerySelectorFor+providerModelsList)
+			rec = callDep(t, p, http.MethodPost, declaredURL+q, `{"input":"x"}`)
 			wantDepRefused(t, rec, up, buf, http.StatusForbidden, ruleSourceProviderModels, deploymentQuerySelectorFor+providerModelsList)
 			r := httptest.NewRequest(http.MethodPost, "/v1/deployments/dep-1/infer"+q, nil)
 			if _, _, ok := p.deploymentRouteUsage(r, modelGateHost, 443, "/v1/deployments/dep-1/infer"); ok {
@@ -776,6 +780,10 @@ func TestProviderDeployments_QuerySelectorRefused(t *testing.T) {
 			}
 		})
 	}
+	// Any other parameter is forwarded on a known model route as well.
+	pk, upk, _ := deploymentProxy(t, nil, depConfig())
+	knownBody := `{"model":"big-1","messages":[]}`
+	wantDepForwarded(t, callDep(t, pk, http.MethodPost, knownURL+"?api-version=2024-01-01", knownBody), upk, knownBody)
 	// Any other parameter is forwarded, and the call is metered.
 	p, up, _ := deploymentProxy(t, nil, depConfig())
 	wantDepForwarded(t, callDep(t, p, http.MethodPost, declaredURL+"?api-version=2024-01-01&stream=true", `{"input":"x"}`), up, `{"input":"x"}`)
