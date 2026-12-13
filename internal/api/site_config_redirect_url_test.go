@@ -390,7 +390,7 @@ func TestRedirectCredentialDoors_SkipInertTokenRow(t *testing.T) {
 			t.Errorf("%s: admissionCredentialHosts = %d hosts, want %d", name, got, c.want)
 		}
 		r := httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil)
-		if got := len(s.localRedirectIntents(r, spec, sc, nil)); got != c.want {
+		if got := redirectIntentCount(t, s, r, spec, sc); got != c.want {
 			t.Errorf("%s: localRedirectIntents = %d intents, want %d", name, got, c.want)
 		}
 	}
