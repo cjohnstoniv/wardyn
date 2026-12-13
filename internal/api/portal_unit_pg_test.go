@@ -199,6 +199,10 @@ func TestPortalPinnedUnitDeletedRefuses(t *testing.T) {
 	if _, err := e.st.DeleteGovernanceMembership(ctx, m.ID); err != nil {
 		t.Fatal(err)
 	}
+	// A unit with a live run is not deleted, so the run the POST started ends first.
+	if _, err := e.st.Pool.Exec(ctx, `UPDATE agent_runs SET state = 'COMPLETED', ended_at = now() WHERE unit_id = $1`, scratch.ID); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.st.DeleteGovernanceUnit(ctx, scratch.ID); err != nil {
 		t.Fatal(err)
 	}

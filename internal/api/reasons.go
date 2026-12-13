@@ -415,6 +415,7 @@ const (
 	reasonGovernanceUnitNameConflict   = "governance_unit_name_conflict"   // a profile by that name already exists
 	reasonGovernanceUnitStale          = "governance_unit_stale"           // the unit was saved, or deleted, after the updated_at the PUT named as expected_updated_at
 	reasonGovernanceUnitInUse          = "governance_unit_in_use"          // the profile is still assigned; delete its assignments first
+	reasonGovernanceUnitHasLiveRuns    = "governance_unit_has_live_runs"   // runs that have not ended were launched under the profile; it stays until they end
 	reasonGovernanceMembershipInvalid  = "governance_membership_invalid"   // the assignment fails validation
 	// Composed profiles (migration 0125). The first three are write refusals. The fourth is the SAME
 	// string as authz's registered reason of that name: a 409 at a profile write that would leave a

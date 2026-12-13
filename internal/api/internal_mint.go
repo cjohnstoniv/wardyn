@@ -229,8 +229,9 @@ type liveGrant struct {
 }
 
 // liveGrantWithheld reports whether the run is kept from grantID now (#3238): its captured profile as
-// it stands (runUnit: one that no longer exists adds nothing, as at the run's doors) or the Wardyn
-// boundary withholds the grant or a host it delivers to (withholding.credentialWithheld). A
+// it stands (runUnit: a live run whose profile is gone is an error, which the mint door answers with the
+// retryable 503 credential_withheld_unread) or the Wardyn boundary withholds the grant or a host it
+// delivers to (withholding.credentialWithheld). A
 // credential is judged when it is delivered, so a boundary narrowed after dispatch reaches a running
 // run here. found=false: the run or the grant is not this store's, for the broker to refuse.
 func (s *Server) liveGrantWithheld(ctx context.Context, runID, grantID uuid.UUID) (lg liveGrant, err error) {
