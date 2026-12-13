@@ -660,3 +660,39 @@ func TestLocalSinkNeverCountsItsCloseSummaryAsARefusal(t *testing.T) {
 		})
 	}
 }
+
+// Admission holds the record slots of every row an admitted request may emit, so a request admitted near the
+// spool's record cap lands all of them and the last slot stays free for the close summary; one whose rows
+// could not all land is refused at the door.
+func TestLocalSinkReservesTheRecordSlotsOfAFollowUpRows(t *testing.T) {
+	dir, id := filepath.Join(t.TempDir(), "spool"), uuid.New()
+	s, err := newLocalDecisionSink(dir, id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close(context.Background())
+	setSpoolFill(t, dir, runnerspool.MaxRecords-8, 0)
+	first, err := s.reserve(context.Background(), spoolRecordEnvelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	_, err = s.reserve(ctx, spoolRecordEnvelope)
+	cancel()
+	if !errors.Is(err, runnerspool.ErrFull) {
+		t.Fatalf("second reserve = %v; want the spool full, as its rows would not all fit beside the first request's", err)
+	}
+	for range 1 + spoolFollowUpRecords {
+		s.emit(decisionLog(egress.Request{RunID: id, Host: "served.test", Method: "GET", Path: "/", Time: time.Now(), AuditReservation: first}, egress.Allow, "policy:allowed"))
+	}
+	if s.localErr != nil || s.dropped.Load() != 0 {
+		t.Fatalf("a row of the admitted request was lost: %v, %d dropped", s.localErr, s.dropped.Load())
+	}
+	if depth, _ := spoolStats(t, s); depth != runnerspool.MaxRecords-8+1+spoolFollowUpRecords {
+		t.Fatalf("spool holds %d records, want every row of the admitted request", depth)
+	}
+	s.release(first)
+	if s.heldRecords != 0 {
+		t.Fatalf("%d record slots still held after release", s.heldRecords)
+	}
+}

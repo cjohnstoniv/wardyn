@@ -36,6 +36,7 @@ type decisionSink struct {
 	spoolCalls   bool        // Config.Trace.SpoolCalls: the run's runner may take call records (takesTrace)
 	reservations map[uuid.UUID]spoolReservation
 	heldBytes    int64 // the sum of the reservations' bytes
+	heldRecords  int   // the sum of the reservations' record slots
 	activityDir  string
 	localErr     error
 	endpoint     string
