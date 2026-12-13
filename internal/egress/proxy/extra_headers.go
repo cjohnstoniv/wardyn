@@ -62,7 +62,7 @@ func ReservedExtraHeader(name string, own ...string) error {
 	if err := reservedHeaderName(name, own, true); err != nil {
 		return err
 	}
-	return credentialNameRefusal(name, true)
+	return credentialNameRefusal(name)
 }
 
 // StoredExtraHeaderRefusal is the rule a header already stored passed when it was saved: names are compared
@@ -73,7 +73,7 @@ func StoredExtraHeaderRefusal(name string, own ...string) error {
 	if !egress.ValidHeaderName(name) {
 		return fmt.Errorf("%q is not a valid HTTP header name", name)
 	}
-	return cmp.Or(reservedHeaderName(name, own, false), credentialNameRefusal(name, false))
+	return cmp.Or(reservedHeaderName(name, own, false), credentialNameRefusal(name))
 }
 
 // reservedHeaderName is ReservedExtraHeader's check against the lists of names the proxy owns. folded
@@ -120,15 +120,14 @@ func plainHeaderName(name string) bool {
 	return true
 }
 
-// credentialNameRefusal says why name reads as a credential, or nil.
-func credentialNameRefusal(name string, folded bool) error {
+// credentialNameRefusal says why name reads as a credential, or nil. The name is read as written, the same
+// way on a save, on a stored config's load and at startup, so a name a save accepts always loads; a word
+// spelled across punctuation (Pass-Word) is two words, not a credential word.
+func credentialNameRefusal(name string) error {
 	// "portkey" is a product name, not a key: without it the name of the gateway this exists for
 	// (x-portkey-provider) would read as a credential. x-portkey-api-key still does, by "key" in "api-key".
-	// It is removed from the name as written, before punctuation is dropped, so "x-port-key" is no portkey.
+	// It is removed from the name as written, so "x-port-key" is no portkey.
 	scan := strings.ReplaceAll(strings.ToLower(name), "portkey", "")
-	if folded {
-		scan = headerfold.Fold(scan)
-	}
 	for _, word := range credentialNameWords {
 		if strings.Contains(scan, word) {
 			return fmt.Errorf("%q reads as a credential (its name contains %q)", name, word)
@@ -181,7 +180,7 @@ func (c *Config) validateLLMHeaders() error {
 			if !egress.ValidHeaderName(name) {
 				return fmt.Errorf("config: llm_headers[%q]: %q is not a valid HTTP header name", host, name)
 			}
-			if err := cmp.Or(reservedHeaderName(name, nil, false), credentialNameRefusal(name, false)); err != nil {
+			if err := cmp.Or(reservedHeaderName(name, nil, false), credentialNameRefusal(name)); err != nil {
 				return fmt.Errorf("config: llm_headers[%q]: %w", host, err)
 			}
 			if err := ExtraHeaderValueRefusal(hs[name]); err != nil {
@@ -204,9 +203,8 @@ func (c *Config) isLLMGatewayHost(host string) bool {
 }
 
 // setLLMHeaders keys Config.LLMHeaders by hostKey, like every host lookup. Called once, before the proxy serves.
-// An extra whose name the save rule (ReservedExtraHeader) refuses is skipped, whether reserved or reading as
-// a credential once punctuation is ignored (Content_Type, Pass_Word), since setting it would replace the
-// real header or send a credential in plain text; and of several names that differ only in punctuation or
+// An extra whose name the save rule (ReservedExtraHeader) refuses is skipped when it is reserved once
+// punctuation is ignored (Content_Type), since setting it would replace the real header; and of several names that differ only in punctuation or
 // case the first in sorted order of the raw names is kept: the result never depends on map order. Each
 // skip is logged once, here, naming the header and the reason, never the value and never per request.
 func (i *injector) setLLMHeaders(m map[string]map[string]string) {

@@ -219,7 +219,7 @@ func captureSlogDuring(t *testing.T, fn func()) string {
 // When an admin saves a provider, a name that is reserved once punctuation is ignored is refused.
 func TestReservedExtraHeaderIgnoresPunctuation(t *testing.T) {
 	for _, name := range []string{"Content_Type", "content.type", "X_Wardyn_Identity", "X.Wardyn.Run", "Au_thorization",
-		"Proxy_Authorization", "Transfer~Encoding", "X_Api_Key", "X.Original.URL", "X_HTTP_Method_Override", "Pass_Word", "x_portkey_api_key"} {
+		"Proxy_Authorization", "Transfer~Encoding", "X_Api_Key", "X.Original.URL", "X_HTTP_Method_Override", "X_Password", "x.api.key", "x_portkey_api_key"} {
 		if ReservedExtraHeader(name) == nil {
 			t.Errorf("ReservedExtraHeader(%q) = nil, want a refusal", name)
 		}
@@ -227,7 +227,8 @@ func TestReservedExtraHeaderIgnoresPunctuation(t *testing.T) {
 	if err := ReservedExtraHeader("X.Gateway.Pass", "X-Gateway-Pass"); err == nil {
 		t.Error("a provider's own credential header in another spelling was accepted")
 	}
-	for _, name := range []string{"X_Team", "x.team", "X-Portkey-Provider", "x_portkey_provider", "X-Teams"} {
+	for _, name := range []string{"X_Team", "x.team", "X-Portkey-Provider", "x_portkey_provider", "X-Teams",
+		"Pass-Word", "Pass_Word", "X-Sec-Retry", "X-Stack-Eyes", "X.To.Ken", "x_au_th"} {
 		if err := ReservedExtraHeader(name); err != nil {
 			t.Errorf("ReservedExtraHeader(%q) = %v, want it accepted", name, err)
 		}
@@ -367,39 +368,55 @@ func TestADOCheckRefusesPunctuatedMethodOverride(t *testing.T) {
 	}
 }
 
-// A stored extra whose name reads as a credential once punctuation is ignored (Pass_Word) loads, and is
-// skipped at startup like the save rule would refuse it: it never goes out in any spelling, the warning
-// names the header and the reason but not the value, and an ordinary extra in the same config still does.
-func TestStoredCredentialLookingExtraHeaderIsSkipped(t *testing.T) {
+// A stored extra whose name spells a credential word only across punctuation (Pass_Word, X.To.Ken) loads and
+// is sent: only a credential word written whole in the name is refused, as the strict rule always read it.
+func TestStoredPunctuatedCredentialWordExtraHeaderIsSent(t *testing.T) {
 	const gw = portkeyGatewayHost
 	gwUp := map[string]string{anthropicHost: "https://" + gw + "/v1"}
-	stored := map[string]string{"Pass_Word": "hunter2-value", "X.To.Ken": "tok-value", "X-Team": "platform"}
+	stored := map[string]string{"Pass_Word": "plain-value", "X.To.Ken": "plain-value", "X-Team": "platform"}
 	cfg, err := LoadConfigBytes(llmHeadersConfig(t, gwUp, map[string]map[string]string{gw: stored}))
 	if err != nil {
 		t.Fatalf("LoadConfigBytes = %v, want a stored config accepted", err)
 	}
 	var p *Proxy
 	logged := captureSlogDuring(t, func() { p = foldedProxy(gw, cfg.LLMHeaders, false) })
-	if got := strings.Count(logged, "extra gateway header is skipped"); got != 2 {
-		t.Errorf("%d skip warnings at load, want 2:\n%s", got, logged)
-	}
-	for _, want := range []string{"Pass_Word", "X.To.Ken", "credential"} {
-		if !strings.Contains(logged, want) {
-			t.Errorf("the warnings do not name %q:\n%s", want, logged)
-		}
-	}
-	if strings.Contains(logged, "hunter2-value") || strings.Contains(logged, "tok-value") {
-		t.Errorf("a warning carries a value:\n%s", logged)
+	if strings.Contains(logged, "is skipped") {
+		t.Errorf("a load skipped an extra: %q", logged)
 	}
 	h := http.Header{}
 	p.applyExtraHeaders(h, gw, 443, true, "")
-	for k := range h {
-		if f := headerfold.Fold(k); strings.Contains(f, "password") || strings.Contains(f, "token") {
-			t.Errorf("the credential-looking extra went out as %q", k)
+	for name := range stored {
+		if got := rawEntry(h, http.CanonicalHeaderKey(name)); len(got) != 1 || got[0] != stored[name] {
+			t.Errorf("%s = %v, want it sent once", name, got)
 		}
 	}
-	if h.Get("X-Team") != "platform" {
-		t.Errorf("the ordinary extra did not go out: %v", h)
+}
+
+// The credential-word rule reads a name as written: a word written whole refuses (on a save, and on a stored
+// config's load), a word spelled across punctuation does not, and the save and the load agree on every name.
+func TestCredentialNameRefusalReadsTheNameAsWritten(t *testing.T) {
+	refused := []string{"X-Password", "X-Api-Key", "X_Password", "x.api.key", "X-Auth-Scope", "X-Monkey", "X-Passwords"}
+	sent := []string{"Pass-Word", "Pass_Word", "X-Sec-Retry", "X-Stack-Eyes", "X.To.Ken", "X-Team"}
+	for _, name := range refused {
+		if ReservedExtraHeader(name) == nil || StoredExtraHeaderRefusal(name) == nil {
+			t.Errorf("%q: save = %v, stored = %v, want both refused", name, ReservedExtraHeader(name), StoredExtraHeaderRefusal(name))
+		}
+		if _, err := LoadConfigBytes(llmHeadersConfig(t, map[string]string{anthropicHost: "https://" + portkeyGatewayHost + "/v1"},
+			map[string]map[string]string{portkeyGatewayHost: {name: "v"}})); err == nil {
+			t.Errorf("a stored config with %q loaded, want the strict rule to refuse it", name)
+		}
+	}
+	for _, name := range sent {
+		if err := ReservedExtraHeader(name); err != nil {
+			t.Errorf("save of %q = %v, want it accepted", name, err)
+		}
+		if err := StoredExtraHeaderRefusal(name); err != nil {
+			t.Errorf("stored %q = %v, want it accepted", name, err)
+		}
+		if _, err := LoadConfigBytes(llmHeadersConfig(t, map[string]string{anthropicHost: "https://" + portkeyGatewayHost + "/v1"},
+			map[string]map[string]string{portkeyGatewayHost: {name: "v"}})); err != nil {
+			t.Errorf("a stored config with %q = %v, want it loaded", name, err)
+		}
 	}
 }
 
