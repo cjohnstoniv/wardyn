@@ -156,6 +156,7 @@ func moduleGoSources(t *testing.T) map[string][]byte {
 var unruledWrites = map[string]string{
 	"MoveGovernanceMembershipQ":         "moves an existing membership to another unit; the subject is unchanged",
 	"PromoteGovernanceMembershipQ":      "changes the membership's level; the subject is unchanged",
+	"SetMembershipChangeQ":              "records the change that wrote a membership (change_id only); the subject is unchanged",
 	"stripRunnerPoolUseSubjects":        "removes subjects from a list; removal is never ruled",
 	"stripRemoteRunnerPeopleSubjects":   "removes subjects from a list; removal is never ruled",
 	"EnsureRemoteRunners":               "writes the runner's limits; people_subjects is left at its default",

@@ -484,7 +484,7 @@ func TestStartAgents_BindFailureAnswersTheTrackHint(t *testing.T) {
 	if rn.stopCount() != 1 {
 		t.Errorf("stops = %d, want the sandbox stopped once", rn.stopCount())
 	}
-	ev := findAudit(audit.events, run.ID, "run.exec", "failure")
+	ev := findAudit(audit.snapshot(), run.ID, "run.exec", "failure")
 	if ev == nil || !strings.Contains(string(ev.Data), `"reason":"agent_track"`) ||
 		strings.Contains(string(ev.Data), store.ErrRunnerExecutionRefused.Error()) {
 		t.Errorf("run.exec failure row = %v, want reason agent_track without the error's text", ev)
