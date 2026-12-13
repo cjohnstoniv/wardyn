@@ -213,7 +213,7 @@ const (
 // DenialClaimsOverage is the refusal reported to onDenied when a claim the
 // role or user type depends on was withheld or undecodable and the answer
 // could widen the session. It is the auth_error code the browser sees.
-const DenialClaimsOverage = authErrorClaimsOverage
+const DenialClaimsOverage = "claims_overage"
 
 // CallbackHandlerWithDenials is CallbackHandler with a reserved-subject check
 // (DenialReservedPrincipal) and sign-in denials (including
