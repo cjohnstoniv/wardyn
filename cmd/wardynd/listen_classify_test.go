@@ -353,3 +353,60 @@ func TestUnresolvedSpecificBindCannotClearThePlaintextRefusal(t *testing.T) {
 		t.Errorf("the unspecified bind was refused: %v", err)
 	}
 }
+
+// TestPinnedListenFlagsStillCollide: every listener flag goes through the same pin, so two listeners
+// that name one host and port are the same address to the same-address guards, whether the name
+// resolved or not, and two names that resolve to one address collide too.
+func TestPinnedListenFlagsStillCollide(t *testing.T) {
+	stubListenLookup(t, map[string][]string{
+		"myhost.corp": {"10.0.0.9"},
+		"alias.corp":  {"10.0.0.9"},
+	})
+	for _, c := range []struct{ name, listen, other string }{
+		{"one resolvable name", "myhost.corp:8080", "myhost.corp:8080"},
+		{"two names for one address", "myhost.corp:8080", "alias.corp:8080"},
+		{"a name and its address", "myhost.corp:8080", "10.0.0.9:8080"},
+		{"one unresolved name", "nope.invalid:8080", "nope.invalid:8080"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			listen, ui, metrics, ssh, internal := c.listen, c.other, c.other, c.other, c.other
+			f := &bootFlags{listen: &listen, uiListen: &ui, metricsListen: &metrics, sshListen: &ssh, internalListen: &internal}
+			pinListenFlags(f)
+			if !sameListenAddress(*f.listen, *f.uiListen) {
+				t.Errorf("-listen %q and -ui-sandbox-listen %q are no longer the same address", *f.listen, *f.uiListen)
+			}
+			if err := validateMetricsListenConfig(*f.metricsListen, *f.listen, "", "", ""); err == nil {
+				t.Errorf("-metrics-listen %q passed the same-address guard against -listen %q", *f.metricsListen, *f.listen)
+			}
+		})
+	}
+	listen, other, empty := "myhost.corp:8080", "alias.corp:9090", ""
+	f := &bootFlags{listen: &listen, uiListen: &other, metricsListen: &empty, sshListen: &empty, internalListen: &empty}
+	pinListenFlags(f)
+	if sameListenAddress(*f.listen, *f.uiListen) || *f.metricsListen != "" {
+		t.Errorf("different ports collided, or an off listener was given an address: %q %q %q", *f.listen, *f.uiListen, *f.metricsListen)
+	}
+}
+
+// TestUnresolvedListenNameRefusalsSayTheNameDidNotResolve: the refusals that an unresolved name
+// triggers name the cause, and the resolvable-name refusals keep their own wording.
+func TestUnresolvedListenNameRefusalsSayTheNameDidNotResolve(t *testing.T) {
+	stubListenLookup(t, map[string][]string{"lan-host.corp": {"192.168.1.50"}})
+	err := refusePlaintextListen("-listen", "nope.invalid:8080", tlsPosture{}, false)
+	if err == nil || !strings.Contains(err.Error(), "did not resolve") || strings.Contains(err.Error(), "binds a specific") {
+		t.Errorf("plaintext refusal for an unresolved name = %v", err)
+	}
+	err = refusePlaintextListen("-listen", "lan-host.corp:8080", tlsPosture{}, false)
+	if err == nil || strings.Contains(err.Error(), "did not resolve") || !strings.Contains(err.Error(), "binds a specific") {
+		t.Errorf("plaintext refusal for a resolvable name = %v", err)
+	}
+
+	demo := testLocalModeFlags("nope.invalid:8080", false)
+	*demo.adminToken = demoAdminToken
+	if _, err := resolveLocalMode(demo); err == nil || !strings.Contains(err.Error(), "demo token") || !strings.Contains(err.Error(), "did not resolve") {
+		t.Errorf("demo token refusal for an unresolved name = %v", err)
+	}
+	if _, err := resolveLocalMode(testLocalModeFlags("nope.invalid:8080", false)); err == nil || !strings.Contains(err.Error(), "-local-mode") || !strings.Contains(err.Error(), "did not resolve") {
+		t.Errorf("-local-mode refusal for an unresolved name = %v", err)
+	}
+}

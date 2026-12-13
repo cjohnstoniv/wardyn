@@ -15,6 +15,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"net"
 	"strings"
 	"time"
@@ -124,8 +126,10 @@ func pinListenHost(listen string) string {
 	if err != nil || host == "" || net.ParseIP(host) != nil || loopback.Host(strings.ToLower(host)) {
 		return listen
 	}
-	addrs, ok := lookupListenHost(host)
-	if !ok {
+	addrs, err := lookupListenHost(host)
+	if err != nil {
+		slog.Warn("wardynd: a listen host name did not resolve, so it cannot be bound at a checked address; the boot refusals that depend on the address apply to it",
+			slog.String("host", host), slog.Any("err", err))
 		return listen
 	}
 	pick := addrs[0]
@@ -215,23 +219,42 @@ func classifyListenHost(host string) (ips []net.IP, ok, unresolved bool) {
 	if loopback.Host(strings.ToLower(host)) {
 		return []net.IP{net.IPv4(127, 0, 0, 1)}, true, false
 	}
-	addrs, found := lookupListenHost(host)
+	addrs, err := lookupListenHost(host)
 	for _, a := range addrs {
 		ips = append(ips, a.IP)
 	}
-	return ips, found, !found
+	return ips, err == nil, err != nil
+}
+
+// listenNameUnresolved reports whether listen's host is a name whose addresses could not be established,
+// so a refusal that rests on the address can say that, not that the bind is a specific interface.
+func listenNameUnresolved(listen string) bool {
+	_, _, unresolved := classifyListenHost(listenHost(listen))
+	return unresolved
 }
 
 // lookupListenHost resolves a host name through lookupListenIPs under
-// listenLookupTimeout; ok=false is a failed or empty answer.
-func lookupListenHost(host string) ([]net.IPAddr, bool) {
+// listenLookupTimeout; the error is the lookup's, or says the answer was empty.
+func lookupListenHost(host string) ([]net.IPAddr, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), listenLookupTimeout)
 	defer cancel()
 	addrs, err := lookupListenIPs(ctx, host)
-	if err != nil || len(addrs) == 0 {
-		return nil, false
+	if err == nil && len(addrs) == 0 {
+		err = errors.New("the lookup returned no addresses")
 	}
-	return addrs, true
+	if err != nil {
+		return nil, err
+	}
+	return addrs, nil
+}
+
+// pinListenFlags normalizes -listen and pins every other listener flag through the same function, so the
+// same-address guards compare addresses that were resolved once and the listeners bind what was compared.
+func pinListenFlags(f *bootFlags) {
+	*f.listen = normalizeListenAddr(*f.listen)
+	for _, addr := range []*string{f.internalListen, f.sshListen, f.uiListen, f.metricsListen} {
+		*addr = pinListenHost(*addr)
+	}
 }
 
 // listenLookupTimeout bounds the one boot-time DNS lookup above.

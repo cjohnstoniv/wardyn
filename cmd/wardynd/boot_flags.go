@@ -843,7 +843,7 @@ func parseBootFlags() *bootFlags {
 	// An empty -listen/WARDYN_LISTEN is not a bind — see normalizeListenAddr.
 	// Done HERE, once, so every listen classifier and the http.Server itself
 	// read the same real address instead of net/http's implicit 0.0.0.0:80.
-	*f.listen = normalizeListenAddr(*f.listen)
+	pinListenFlags(f)
 
 	finalizeBootFlags(f)
 	return f

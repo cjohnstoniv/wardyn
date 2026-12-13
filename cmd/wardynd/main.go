@@ -781,6 +781,11 @@ func refusePlaintextListen(flagName, listen string, posture tlsPosture, allowPla
 	if posture.secureCookies || allowPlaintextListen || !listenBindsSpecificRoutable(listen) {
 		return nil
 	}
+	if listenNameUnresolved(listen) {
+		return fmt.Errorf("refusing to start: serving plaintext HTTP but the host name in the %s address %q did not resolve, so it cannot be shown not to bind a specific non-loopback interface — "+
+			"use an IP address or a name that resolves, configure WARDYN_TLS_CERT/WARDYN_TLS_KEY for built-in TLS, set WARDYN_TLS_TERMINATED=true behind a TLS-terminating reverse proxy, "+
+			"or explicitly set WARDYN_LISTEN_ALLOW_PLAINTEXT=true to override", flagName, listen)
+	}
 	return fmt.Errorf("refusing to start: serving plaintext HTTP but the %s address %q binds a specific non-loopback interface — "+
 		"every credential and cookie it speaks would travel in cleartext to any LAN/WAN peer; "+
 		"configure WARDYN_TLS_CERT/WARDYN_TLS_KEY for built-in TLS, set WARDYN_TLS_TERMINATED=true behind a TLS-terminating reverse proxy, "+
