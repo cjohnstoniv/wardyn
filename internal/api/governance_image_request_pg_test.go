@@ -467,6 +467,11 @@ func TestImageRequestReasonAndTicketAudited(t *testing.T) {
 	if len(rows) != 1 || rows[0]["ticket"] != "CHG-9" || rows[0]["image"] != imgRef || rows[0]["reason"] != nil || rows[0]["withdrawn"] != nil {
 		t.Errorf("reject rows = %v, want the image and ticket, no reason, not withdrawn", rows)
 	}
+	for _, key := range []string{"users", "groups", "user_type"} {
+		if _, has := rows[0][key]; has {
+			t.Errorf("reject row carries the requester's %s: %v", key, rows[0])
+		}
+	}
 }
 
 func TestImageRequestStaleWhenGrantAppeared(t *testing.T) {
