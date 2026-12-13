@@ -55,7 +55,15 @@ func (s *Server) ReconcileWorkspaceEgressDecisions(ctx context.Context) (int, er
 		if ws.EgressEditedAt != nil && d.decidedAt.Before(*ws.EgressEditedAt) {
 			continue // the operator's own list edit overruled this verdict since the scan
 		}
-		if reason := s.healRejects(ctx, ws, d); reason != "" {
+		reason, rerr := s.healRejects(ctx, ws, d)
+		if rerr != nil {
+			// The model hosts are unknown, so a deny cannot be judged safe; the next boot retries.
+			slog.ErrorContext(ctx, "wardynd: judge a decided host against model provider hosts at boot",
+				slog.String("workspace_id", d.workspace.String()), slog.Any("err", rerr))
+			s.auditHealDecision(ctx, d, ws.OwnedBy, "failure", writebackAuditStoreError)
+			continue
+		}
+		if reason != "" {
 			s.auditHealDecision(ctx, d, ws.OwnedBy, "failure", reason)
 			continue
 		}
@@ -261,12 +269,12 @@ func (s *Server) lastEgressEdit(ctx context.Context, edits map[uuid.UUID]egressE
 // refuses. The asymmetry is theirs, not this function's: an approve is rejected
 // for a host already routed by construction, a deny for a host the workspace's
 // requirements contract marks required.
-func (s *Server) healRejects(ctx context.Context, ws types.Workspace, d egressDecision) string {
+func (s *Server) healRejects(ctx context.Context, ws types.Workspace, d egressDecision) (string, error) {
 	if d.allow {
 		if _, dead := s.approveAlwaysRejects(ctx, ws)[d.host]; dead {
-			return "host is already routed or wired in by construction; a permanent approved-egress entry for it is never consulted"
+			return "host is already routed or wired in by construction; a permanent approved-egress entry for it is never consulted", nil
 		}
-		return ""
+		return "", nil
 	}
 	return s.denyAlwaysReject(ctx, ws, d.host)
 }

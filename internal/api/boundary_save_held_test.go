@@ -5,8 +5,10 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -52,5 +54,18 @@ func TestGetBoundaryReportsWhetherTheCallersSaveIsHeld(t *testing.T) {
 				t.Errorf("save_held_for_approval = %s (present %v), want present=%v", got, present, tc.wantOn)
 			}
 		})
+	}
+}
+
+// TestBoundaryDryRunReportsAFailedBoundaryRead: the preview reads the stored boundary for the grants
+// an unchanged draft may keep; a store that implements the read and fails it answers a server error
+// before any draft validation, rather than previewing against an empty grant set.
+func TestBoundaryDryRunReportsAFailedBoundaryRead(t *testing.T) {
+	srv := &Server{cfg: Config{Store: mintBoundaryStore{err: errors.New("boundary read down")}}}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/governance/dry-run", strings.NewReader(`{"spec":{}}`))
+	w := httptest.NewRecorder()
+	srv.handleBoundaryDryRun(w, req)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status %d: %s; want 500", w.Code, w.Body)
 	}
 }

@@ -247,9 +247,16 @@ func (s *Server) resolveAlwaysTarget(w http.ResponseWriter, r *http.Request, ap 
 				"(git broker, control plane, or this workspace's own contract) — a permanent approved-egress entry for it is never consulted")
 			return uuid.Nil, false
 		}
-	} else if msg := s.denyAlwaysReject(r.Context(), ws, host); msg != "" {
-		writeErrorReason(w, http.StatusBadRequest, reasonDecisionAlwaysHostDenied, msg)
-		return uuid.Nil, false
+	} else {
+		msg, err := s.denyAlwaysReject(r.Context(), ws, host)
+		if err != nil {
+			writeServerError(w, r, "check deny always against model provider hosts", err)
+			return uuid.Nil, false
+		}
+		if msg != "" {
+			writeErrorReason(w, http.StatusBadRequest, reasonDecisionAlwaysHostDenied, msg)
+			return uuid.Nil, false
+		}
 	}
 	return target, true
 }

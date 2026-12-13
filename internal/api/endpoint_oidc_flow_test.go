@@ -801,17 +801,10 @@ func withCookieValue(cookies []*http.Cookie, name, value string) []*http.Cookie 
 	return append(out, &http.Cookie{Name: name, Value: value})
 }
 
-func oidcSpentLen() int {
-	endpointOIDCSpent.Lock()
-	defer endpointOIDCSpent.Unlock()
-	return len(endpointOIDCSpent.until)
-}
-
 func TestEndpointOIDC_ForgedCallbacksCannotFillTheSpentSet(t *testing.T) {
 	f := newOIDCFlow(t, "")
 	stateCookie := f.srv.consoleCookieName(endpointOIDCStateCookie)
-	base := oidcSpentLen()
-	for i := 0; i < endpointOIDCSpentMax+1; i++ {
+	for i := 0; i < 100; i++ {
 		state := fmt.Sprintf("forged-state-%d", i)
 		raw, _ := json.Marshal(endpointOIDCStamp{
 			State: state, RowUID: oidcUID, Digest: "d", Person: endpointOIDCPersonDigest(oidcPersonSub), Expires: adoTestNow.Add(time.Hour).Unix(),
@@ -826,50 +819,57 @@ func TestEndpointOIDC_ForgedCallbacksCannotFillTheSpentSet(t *testing.T) {
 			t.Fatalf("forged callback %d: status %d; want 400", i, w.Code)
 		}
 	}
-	if got := oidcSpentLen(); got != base {
-		t.Fatalf("forged callbacks left %d entries in the spent set (was %d)", got, base)
+	if got := f.site.spentCount(); got != 0 {
+		t.Fatalf("forged callbacks left %d entries in the spent record", got)
 	}
 	if _, w := f.capture(t, oidcPersonSub); w.Code != http.StatusFound || w.Header().Get("Location") != f.doneRedirect() {
 		t.Fatalf("a genuine sign-in after the forgeries: status %d Location %q", w.Code, w.Header().Get("Location"))
 	}
 }
 
-func TestEndpointOIDC_SpentSetDropsItsOldestEntryWhenFull(t *testing.T) {
-	endpointOIDCSpent.Lock()
-	saved := endpointOIDCSpent.until
-	endpointOIDCSpent.until = map[[sha256.Size]byte]time.Time{}
-	endpointOIDCSpent.Unlock()
-	t.Cleanup(func() {
-		endpointOIDCSpent.Lock()
-		endpointOIDCSpent.until = saved
-		endpointOIDCSpent.Unlock()
-	})
-	now := adoTestNow
-	for i := 0; i < endpointOIDCSpentMax; i++ {
-		if !spendEndpointOIDCState(fmt.Sprintf("s%d", i), now.Add(time.Duration(i+1)*time.Second), now) {
-			t.Fatalf("state %d refused while the set was filling", i)
+// A state is used once in the record every replica shares: a second callback is refused whether it reaches the
+// replica that admitted the first, another replica holding the same key, or a restarted process, and at the last
+// second of the attempt as well as before it. A record that cannot be written admits nothing.
+func TestEndpointOIDC_StateIsSingleUseAcrossReplicasAndRestarts(t *testing.T) {
+	// A replica is another process holding the same key and sharing the record: a fresh authenticator over the
+	// same store.
+	replica := func(f *oidcFlow) *oidcFlow {
+		f.srv.cfg.OIDC = newOIDCStampAuth(t, bytes.Repeat([]byte{9}, 32))
+		return f
+	}
+	t.Run("another replica refuses a state the first admitted", func(t *testing.T) {
+		f := newOIDCFlow(t, "")
+		at := f.begin(t, oidcPersonSub)
+		if w := f.callback(oidcPersonSub, at.q, at.cookies); w.Header().Get("Location") != f.doneRedirect() {
+			t.Fatalf("first callback: status %d Location %q", w.Code, w.Header().Get("Location"))
 		}
-	}
-	if !spendEndpointOIDCState("one-more", now.Add(time.Hour), now) {
-		t.Fatal("a full set refused a fresh state: whoever fills it could lock everyone out")
-	}
-	if got := oidcSpentLen(); got != endpointOIDCSpentMax {
-		t.Errorf("the set holds %d entries; want it capped at %d", got, endpointOIDCSpentMax)
-	}
-	if spendEndpointOIDCState("one-more", now.Add(time.Hour), now) {
-		t.Error("a state spent twice")
-	}
-	endpointOIDCSpent.Lock()
-	_, oldestKept := endpointOIDCSpent.until[sha256.Sum256([]byte("s0"))]
-	_, newerKept := endpointOIDCSpent.until[sha256.Sum256([]byte("s1"))]
-	endpointOIDCSpent.Unlock()
-	if oldestKept || !newerKept {
-		t.Errorf("eviction kept the oldest (%v) or dropped a newer one (kept=%v)", oldestKept, newerKept)
-	}
-	// An entry is forgotten once its attempt has expired.
-	if !spendEndpointOIDCState("s1", now.Add(time.Hour), now.Add(2*time.Hour)) {
-		t.Error("an expired entry still blocks its state")
-	}
+		if w := replica(f).callback(oidcPersonSub, at.q, at.cookies); w.Code != http.StatusBadRequest {
+			t.Fatalf("replayed callback on another replica: status %d; want 400", w.Code)
+		}
+	})
+	t.Run("a replay in the last second of the attempt is refused", func(t *testing.T) {
+		f := newOIDCFlow(t, "")
+		at := f.begin(t, oidcPersonSub)
+		f.srv.cfg.Now = func() time.Time { return adoTestNow.Add(10 * time.Minute) }
+		if w := f.callback(oidcPersonSub, at.q, at.cookies); w.Header().Get("Location") != f.doneRedirect() {
+			t.Fatalf("callback at the expiry second: status %d Location %q", w.Code, w.Header().Get("Location"))
+		}
+		if w := replica(f).callback(oidcPersonSub, at.q, at.cookies); w.Code != http.StatusBadRequest {
+			t.Fatalf("replay at the expiry second: status %d; want 400", w.Code)
+		}
+	})
+	t.Run("a record that cannot be written admits nothing", func(t *testing.T) {
+		f := newOIDCFlow(t, "")
+		at := f.begin(t, oidcPersonSub)
+		f.site.spendErr = errors.New("db down")
+		if w := f.callback(oidcPersonSub, at.q, at.cookies); w.Code != http.StatusInternalServerError {
+			t.Fatalf("status %d; want 500", w.Code)
+		}
+		f.site.spendErr = nil
+		if w := f.callback(oidcPersonSub, at.q, at.cookies); w.Header().Get("Location") != f.doneRedirect() {
+			t.Fatalf("retry after the record recovered: status %d Location %q", w.Code, w.Header().Get("Location"))
+		}
+	})
 }
 
 func TestEndpointOIDC_StampIsSignedBoundToTheSessionAndExpires(t *testing.T) {

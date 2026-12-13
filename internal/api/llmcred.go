@@ -168,16 +168,17 @@ func modelProviderRowHosts(sc types.SiteConfig) []string {
 }
 
 // isModelProviderRejectHost is modelServingHosts over the stored site config,
-// for a caller that holds none. A config that cannot be read contributes no
-// provider rows; the static half still answers.
-func (s *Server) isModelProviderRejectHost(ctx context.Context, h string) bool {
+// for a caller that holds none. A config that cannot be read is an error, never
+// "not a provider host": the caller must not make a permanent decision on it.
+func (s *Server) isModelProviderRejectHost(ctx context.Context, h string) (bool, error) {
 	var sc types.SiteConfig
 	if s.cfg.Store != nil {
-		if got, err := s.cfg.Store.GetSiteConfig(ctx); err == nil {
-			sc = got
+		var err error
+		if sc, err = s.cfg.Store.GetSiteConfig(ctx); err != nil {
+			return false, err
 		}
 	}
-	return s.modelServingHosts(sc)(h)
+	return s.modelServingHosts(sc)(h), nil
 }
 
 // composeLLMAccess is the structured model-access verdict for a run's resolved
