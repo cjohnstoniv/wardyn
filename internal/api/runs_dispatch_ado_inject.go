@@ -471,6 +471,10 @@ func adoOrganisationLabel(raw string) (string, bool) {
 	return org, true
 }
 
+// adoGlobalVSSPSHost is the organisation-less profile service. An organisation named "app" would build it as one of
+// its own service hosts, and nothing pins a request there to the organisation, so no host set names it.
+const adoGlobalVSSPSHost = "app.vssps.visualstudio.com"
+
 // adoEntraHosts is the EXACT host set one organisation's credential may ride
 // to, bare (what an injection rule's host binding takes — buildInjector keys
 // byHost verbatim).
@@ -483,7 +487,7 @@ func adoOrganisationLabel(raw string) (string, bool) {
 func adoEntraHosts(org string) []string {
 	hosts := make([]string, 0, 2*len(adoEntraServices)+2)
 	add := func(h string) {
-		if !slices.Contains(hosts, h) {
+		if h != adoGlobalVSSPSHost && !slices.Contains(hosts, h) {
 			hosts = append(hosts, h)
 		}
 	}

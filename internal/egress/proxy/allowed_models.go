@@ -92,7 +92,7 @@ type modelLimit struct {
 	// (allowed_models); provider_models.go sets its own.
 	source, notListed, list string
 	// pathModels holds a model named in the path (deployments/{model}, engines/{model}) to the list too.
-	// Set for a provider's list (provider_models.go).
+	// Set for the run's list (compileAllowedModels) and a provider's (provider_models.go).
 	pathModels bool
 }
 
@@ -123,7 +123,7 @@ func compileAllowedModels(list *[]string, routes map[string]string) *modelLimit 
 	if list == nil {
 		return nil
 	}
-	l := &modelLimit{models: make(map[string]bool, len(*list))}
+	l := &modelLimit{models: make(map[string]bool, len(*list)), pathModels: true}
 	for _, m := range *list {
 		l.models[m] = true
 	}
@@ -468,8 +468,10 @@ func (p *Proxy) modelLimitRefused(w http.ResponseWriter, r *http.Request, host s
 	return release, false
 }
 
-// shownModel is a model name cut to what a refusal repeats.
+// shownModel is a model name cut to what a refusal repeats. Registered secret values are masked in the
+// whole name before it is cut.
 func shownModel(m string) string {
+	m = string(maskDecisionBytes([]byte(m)))
 	if len(m) > maxModelNameShown {
 		return m[:maxModelNameShown] + "..."
 	}

@@ -275,3 +275,23 @@ func TestHealthzEbpfEvidenceIsSharedAcrossServers(t *testing.T) {
 	beat(8)
 	want(reader, "counts that rose again", "healthy", "")
 }
+
+// A caller whose response budget is spent starts no read of the beat and records none, so the failure of a read
+// that never had time is not kept for sensorBeatCacheFor: the next caller with time makes the read.
+func TestSensorBeatReadWithNoBudgetRecordsNothing(t *testing.T) {
+	st := &countingBeatStore{}
+	srv, clock := sensorBeatServer(t, st)
+	st.ev = groundtruth.HeartbeatEventWithDropped(0, 5, 0, nil)
+	st.ev.Time = clock.Now()
+	spent, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	if _, err := srv.latestSensorBeat(spent); !errors.Is(err, errSensorBeatReadBusy) {
+		t.Fatalf("a caller with no budget got %v, want errSensorBeatReadBusy", err)
+	}
+	if n := st.reads.Load(); n != 0 {
+		t.Fatalf("a caller with no budget made %d reads, want none", n)
+	}
+	if _, err := srv.latestSensorBeat(context.Background()); err != nil || st.reads.Load() != 1 {
+		t.Errorf("the next caller got %v after %d reads, want the beat from one read", err, st.reads.Load())
+	}
+}

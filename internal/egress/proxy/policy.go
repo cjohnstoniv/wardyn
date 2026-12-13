@@ -403,12 +403,19 @@ func (p *Policy) methodAllowed(method string) bool {
 func (p *Policy) AllowsLiteralIP(host string, port int) bool {
 	// Callers already pass ip.String(); domainmatch.CanonHost is idempotent on that.
 	host = domainmatch.CanonHost(host)
-	if _, ok := p.deniedExact[host]; ok {
-		return false
-	}
-	if _, ok := p.deniedExactPort[hostPortKey(host, port)]; ok {
-		return false
-	}
+	// The same deny predicate evalHost applies, so a live or wildcard deny also withdraws the exception.
+	return !p.deniesHost(host, port) && p.exactAllowsLiteral(host, port)
+}
+
+// DeniedExactLiteral reports whether an exact allow-list entry names the literal host for port while a deny
+// covers it: the case where the policy's own denial is the answer, not the address guard's.
+func (p *Policy) DeniedExactLiteral(host string, port int) bool {
+	host = domainmatch.CanonHost(host)
+	return p.deniesHost(host, port) && p.exactAllowsLiteral(host, port)
+}
+
+// exactAllowsLiteral reports whether an exact entry, bare or for port, names the canonical host.
+func (p *Policy) exactAllowsLiteral(host string, port int) bool {
 	if _, ok := p.allowedExact[host]; ok {
 		return true
 	}
@@ -452,7 +459,7 @@ func (p *Policy) ExceedsLiteralTrust(entry string) bool {
 // reads it that way (Proxy.injectableTransport), asked only AFTER its
 // unconditional clamp on port 443, so an authored `host:443` can never
 // re-admit a cleartext credential to the TLS port. Deny still beats allow, on
-// the same two lookups AllowsLiteralIP uses.
+// the static deny entries only: a live deny is not consulted here.
 func (p *Policy) AuthoredPortFor(host string, port int) bool {
 	if p == nil {
 		return false

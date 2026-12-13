@@ -257,7 +257,7 @@ Profiles narrow by omission: a profile that omits secret grants revokes them for
 
 ### Limits that reach a running run
 
-- These limits bind past create, keyed on the profile the run was created under as it stands now, so a limit set later reaches runs already going (a deleted profile binds nothing).
+- These limits bind past create, keyed on the profile the run was created under as it stands now, so a limit set later reaches runs already going (a deleted profile binds an ended run to nothing, and refuses a live run entry and credential delivery).
 - `deny_interactive` also refuses a terminal attach (`wardyn attach` and the console terminal) and every SSH-gateway connection into any run under the profile, exec runs and the run's owner included.
 - (A super admin enters only a run of their own or one with no personal owner, so the exemption below reaches no person's run.)
 - The attach is an `authz.denied` row (`governance_unit`, target `runs.attach`), the SSH refusal an `ssh.authenticate` failure naming the profile.

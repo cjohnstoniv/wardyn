@@ -65,12 +65,45 @@ func (s PG) SweepExpiredMemberships(ctx context.Context, now time.Time, limit in
 	return out, tx.Commit(ctx)
 }
 
+// ExpiredMembership is a membership past its end with the governance change that wrote it (nil when none was
+// recorded: a row written before the change id was kept, or by no elevation).
+type ExpiredMembership struct {
+	types.GovernanceMembership
+	ChangeID *uuid.UUID
+}
+
+func scanExpiredMembership(row pgx.Row) (ExpiredMembership, error) {
+	var e ExpiredMembership
+	a := &e.GovernanceMembership
+	err := row.Scan(&a.ID, &a.SubjectType, &a.Subject, &a.UnitID, &a.Priority, &a.CreatedAt, &a.CreatedBy, &a.Home,
+		&a.Legacy, &a.ExpiresAt, &e.ChangeID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ExpiredMembership{}, ErrNotFound
+	}
+	if err != nil {
+		return ExpiredMembership{}, fmt.Errorf("store: scan expired governance membership: %w", err)
+	}
+	return e, nil
+}
+
+// SetMembershipChangeQ records the governance change that wrote membership id, on the transaction that wrote it.
+func SetMembershipChangeQ(ctx context.Context, q Querier, id, changeID uuid.UUID) error {
+	tag, err := q.Exec(ctx, `UPDATE governance_memberships SET change_id = $2 WHERE id = $1`, id, changeID)
+	if err != nil {
+		return fmt.Errorf("store: record a governance membership's change: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // DeleteExpiredMembershipAtKeyQ deletes the membership at one natural key on q when its end has passed,
 // and returns it; nil when none was deleted. An approval clears an unswept row before it writes the new one.
-func DeleteExpiredMembershipAtKeyQ(ctx context.Context, q Querier, unitID uuid.UUID, subjectType, subject string) (*types.GovernanceMembership, error) {
-	m, err := scanGovernanceMembership(q.QueryRow(ctx, `DELETE FROM governance_memberships
+func DeleteExpiredMembershipAtKeyQ(ctx context.Context, q Querier, unitID uuid.UUID, subjectType, subject string) (*ExpiredMembership, error) {
+	m, err := scanExpiredMembership(q.QueryRow(ctx, `DELETE FROM governance_memberships
 		WHERE unit_id = $1 AND subject_type = $2 AND subject = $3 AND expires_at <= now()
-		RETURNING `+governanceMembershipCols, unitID, subjectType, subject))
+		RETURNING `+governanceMembershipCols+`, change_id`, unitID, subjectType, subject))
 	switch {
 	case errors.Is(err, ErrNotFound):
 		return nil, nil
@@ -78,6 +111,60 @@ func DeleteExpiredMembershipAtKeyQ(ctx context.Context, q Querier, unitID uuid.U
 		return nil, fmt.Errorf("store: delete an expired governance membership: %w", err)
 	}
 	return &m, nil
+}
+
+// AuditedElevationSweeper sweeps ended memberships and writes each one's expiry event in the transaction that
+// deletes it, so a stop between the two leaves neither or both.
+type AuditedElevationSweeper interface {
+	// ListExpiredMemberships is up to limit memberships whose end is at or before now, oldest first.
+	ListExpiredMemberships(ctx context.Context, now time.Time, limit int) ([]ExpiredMembership, error)
+	// SweepExpiredMembershipsAudited deletes the memberships named in events whose end is at or before now and that
+	// no other transaction holds, appends each one's prepared event on the same transaction, and returns the events
+	// appended (with the hashes their insert filled). A row not deleted here (renewed, cleared, held elsewhere)
+	// appends nothing.
+	SweepExpiredMembershipsAudited(ctx context.Context, now time.Time, events map[uuid.UUID]types.AuditEvent) ([]types.AuditEvent, error)
+}
+
+var _ AuditedElevationSweeper = PG{}
+
+func (s PG) ListExpiredMemberships(ctx context.Context, now time.Time, limit int) ([]ExpiredMembership, error) {
+	return collect(ctx, s.Pool, "list", "expired governance memberships", `
+		SELECT `+governanceMembershipCols+`, change_id FROM governance_memberships WHERE expires_at <= $1
+		ORDER BY expires_at LIMIT $2`, []any{now, limit}, scanExpiredMembership)
+}
+
+func (s PG) SweepExpiredMembershipsAudited(ctx context.Context, now time.Time, events map[uuid.UUID]types.AuditEvent) ([]types.AuditEvent, error) {
+	ids := make([]uuid.UUID, 0, len(events))
+	for id := range events {
+		ids = append(ids, id)
+	}
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return nil, err
+	}
+	defer db.Rollback(ctx, tx) // a no-op after Commit
+	if err := LockGovernanceGraph(ctx, tx); err != nil {
+		return nil, err
+	}
+	deleted, err := collect(ctx, tx, "sweep", "expired governance memberships", `
+		DELETE FROM governance_memberships WHERE id IN (
+			SELECT id FROM governance_memberships WHERE id = ANY($1::uuid[]) AND expires_at <= $2 ORDER BY expires_at FOR UPDATE SKIP LOCKED)
+		RETURNING id`, []any{ids, now}, func(row pgx.Row) (uuid.UUID, error) {
+		var id uuid.UUID
+		return id, row.Scan(&id)
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]types.AuditEvent, 0, len(deleted))
+	for _, id := range deleted {
+		ev := events[id]
+		if err := InsertAuditEventTx(ctx, tx, &ev); err != nil {
+			return nil, err
+		}
+		out = append(out, ev)
+	}
+	return out, tx.Commit(ctx)
 }
 
 // LastAppliedGovernanceChangeQ is the newest applied change at one target on q, by its decision; nil when

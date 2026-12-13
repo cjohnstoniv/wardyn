@@ -37,6 +37,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/headerfold"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -283,10 +285,10 @@ func (p *Proxy) serveKubeAPI(w http.ResponseWriter, r *http.Request, host string
 		return // the client hung up; nothing was refused
 	case err != nil:
 		slog.Warn("proxy: a kubectl cluster token could not be resolved", "host", host, "err", err)
-		p.refuseKubeAPI(w, r, host, port, kubeAPICredentialUnavailable, adoControlPlaneRefusal(err, kubeAPIMintFailed))
+		p.refuseKubeCredential(w, r, host, port, approvalID, adoControlPlaneRefusal(err, kubeAPIMintFailed))
 		return
 	case !ok:
-		p.refuseKubeAPI(w, r, host, port, kubeAPICredentialUnavailable, kubeAPINoCredential)
+		p.refuseKubeCredential(w, r, host, port, approvalID, kubeAPINoCredential)
 		return
 	}
 	rearmBodyDeadline(w, r)
@@ -301,6 +303,18 @@ func (p *Proxy) serveKubeAPI(w http.ResponseWriter, r *http.Request, host string
 func (p *Proxy) refuseKubeAPI(w http.ResponseWriter, r *http.Request, host string, port int, code, message string) {
 	p.emitPATAPIDecision(r, host, port, egress.Deny, ruleSourceKubeAPIRefused)
 	writeKubeStatus(w, code, message)
+}
+
+// refuseKubeCredential refuses a write whose cluster token could not be had. A write that already spent an
+// approval keeps that approval's id on its refusal row, with the cause that it was not sent, so an operator can
+// follow the yes to its outcome.
+func (p *Proxy) refuseKubeCredential(w http.ResponseWriter, r *http.Request, host string, port int, approvalID *uuid.UUID, message string) {
+	if approvalID == nil {
+		p.refuseKubeAPI(w, r, host, port, kubeAPICredentialUnavailable, message)
+		return
+	}
+	p.answerKubeHold(w, r, host, port, egress.Deny, ruleSourceKubeAPIRefused, *approvalID, kubeAPICredentialUnavailable, message,
+		"the approved change was not sent")
 }
 
 // writeKubeStatus answers with a 403 Kubernetes Status carrying the `wardyn` code.

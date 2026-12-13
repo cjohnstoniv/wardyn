@@ -395,6 +395,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_AWS_SSO_PROXY_INJECT` | enum | `on` | a captured AWS SSO session is injected **proxy-side** (flag `-aws-sso-proxy-inject`). `off` was removed in 0.10.0 and refuses boot. On a private-endpoint estate whose corporate proxy is also TLS-intercepting, the MITM re-origination fails closed unless `WARDYN_TRUSTED_CA_FILE` is ALSO staged. [Details](#wardyn_aws_sso_proxy_inject) |
 | `WARDYN_AWS_SIGV4_AT_PROXY` | enum | `on` | `on`: an AWS sign-in lane's sandbox profile holds a placeholder key pair and the proxy re-signs each AWS request with role credentials the sandbox never holds (flag `-aws-sigv4-at-proxy`). New dispatches only. [Details](#wardyn_aws_sigv4_at_proxy) |
 | `WARDYN_AWS_SIGV4_REQUIRED` | list | (empty) | `remote`, `local` or both, comma-separated: a run on a listed placement whose AWS lane the proxy does not re-sign is refused at dispatch, not given role credentials in its sandbox (flag `-aws-sigv4-required`). Needs `WARDYN_AWS_SIGV4_AT_PROXY` on. [Details](#wardyn_aws_sigv4_required) |
+| `WARDYN_AWS_SIGNIN` | enum | `sandbox` | where an AWS sign-in for a `bedrock_sso` model provider or an AWS CLI component runs: `sandbox` in a sign-in sandbox, `server` in `wardynd` itself with no sandbox (flag `-aws-signin`). Any other value refuses boot. [Details](#wardyn_aws_signin) |
 | `WARDYN_AWS_SSO_REFRESH_SKEW` | duration | `10m` | how long before a captured AWS SSO session's access token expires Wardyn renews it, at dispatch and for a live run (flag `-aws-sso-refresh-skew`); `5m` to `30m`. [Details](#wardyn_aws_sso_refresh_skew) |
 | `WARDYN_AWS_SSO_REFRESH_SERVE_FLOOR` | duration | `2m` | the validity an AWS SSO access token must keep to be served while another renewal of it is in flight (flag `-aws-sso-refresh-serve-floor`); `30s` to `10m`, below the skew. [Details](#wardyn_aws_sso_refresh_serve_floor) |
 | `WARDYN_AWS_SSO_REFRESH_RETRY_DELAY` | duration | `400ms` | the pause before an AWS SSO renewal's one retry after a throttle or a network failure (flag `-aws-sso-refresh-retry-delay`); `100ms` to `10s`. [Details](#wardyn_aws_sso_refresh_retry_delay) |
@@ -2163,6 +2164,16 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Its `run.create` failure row carries `reason` `aws_sigv4_required` and `aws_signing_reason`, with `aws_signing_host` when a host is the cause ([AUDIT-ACTIONS.md](AUDIT-ACTIONS.md)).
 - Operator setup (`aws_sigv4_fallback:<provider>`) says those runs are refused rather than warning that they fall back.
 - A re-signed lane, and a run on an unlisted placement, dispatch as before. New dispatches only. In the Helm chart, set it through the `env` map.
+
+### `WARDYN_AWS_SIGNIN`
+
+- `sandbox` (the default) or `server`, trimmed and in any case (flag `-aws-signin`; `api.ResolveAWSSignIn`). Empty takes the default; any other value refuses boot and names both values. A Claude sign-in runs in its sign-in sandbox on either value.
+- `server`: `wardynd` requests the device code from AWS IAM Identity Center itself, and the person approves it in their own browser. AWS returns the session to `wardynd`, which stores it in that person's own secret namespace, as the sandbox sign-in does.
+- It is a device-code sign-in, as the sandbox sign-in is: whoever approves the code signs the session in, and the approval is not tied to the person's Wardyn browser session.
+- Wardyn stores the person's AWS session (its access token, refresh token and client registration) and renews it.
+- At AWS that session can reach every account and role assigned to the person; Wardyn uses one account and role, the provider's pin or the one the person chooses from the list AWS returns. Wardyn cannot end the session at AWS, and role credentials already issued last up to 12 hours.
+- `wardynd` must reach `oidc.<region>.amazonaws.com` and `portal.sso.<region>.amazonaws.com` on port 443, through `WARDYN_DAEMON_PROXY_URL` where one is set. Operator setup shows a row for each region of an enabled `bedrock_sso` provider (`aws_signin_reach:oidc:<region>` and `aws_signin_reach:portal:<region>`), probed in the background and remembered for 10 minutes. A failed `oidc` row warns; a failed `portal` row warns on `server` and is information on `sandbox`.
+- `POST /api/v1/model-providers/{id}/sign-in` (or `/api/v1/components/{id}/sign-in`) answers the verification link and code, `GET` on the same path with `?sign_in=<id>` reports progress, and `POST …/sign-in/choice` stores the account and role the person chose. From a shell, `wardyn provider sign-in <id>` does the same. See [sdk.md](sdk.md#an-aws-sign-in-run-by-wardynd).
 
 ### `WARDYN_AWS_SSO_REFRESH_SKEW`
 

@@ -436,6 +436,10 @@ func TestAzureSink_RefusesAnythingTheSnapshotDoesNotBless(t *testing.T) {
 			o, r, _ := same(f, p)
 			return o, r, id
 		}, http.StatusForbidden, reasonMissingScopeSnapshot},
+		{"a grant list that could not be read", func(f *azA3Fixture, p dispatchLLMPlan) (string, egress.InjectionRule, uuid.UUID) {
+			f.srv.cfg.Store = grantListFailsStore{f.srv.cfg.Store}
+			return same(f, p)
+		}, http.StatusServiceUnavailable, reasonSinkStoreUnavailable},
 		{"a snapshot for another provider", func(f *azA3Fixture, p dispatchLLMPlan) (string, egress.InjectionRule, uuid.UUID) {
 			o, r, g := same(f, p)
 			r.SecretName = providerSecretName(azUIDOpenAI, providerEntraPart)

@@ -72,7 +72,7 @@ func TestPersonDeniedHost_UntilLapseFollowsTheDatabaseClock(t *testing.T) {
 		{"the database says the until lapsed", until.Add(time.Minute), true},
 	} {
 		f.srv.cfg.Store = clockedRuleStore{ruleStore: f.st, fixedDBClock: fixedDBClock{at: tc.dbAt}}
-		denied, err := f.srv.personDeniedHost(context.Background(), f.run.ID, host, "")
+		denied, _, err := f.srv.personDeniedHost(context.Background(), f.run.ID, host, "")
 		if err != nil || denied != tc.wantDenied {
 			t.Errorf("%s: personDeniedHost = %t, %v; want %t", tc.name, denied, err, tc.wantDenied)
 		}

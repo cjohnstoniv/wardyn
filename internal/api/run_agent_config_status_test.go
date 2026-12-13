@@ -428,7 +428,7 @@ func TestAgentConfigStatus_BadFileNotReportedAtEnd(t *testing.T) {
 		// An earlier run's file left in a home this run reuses is not this run's report.
 		"another run's": {agentConfigFileText("ctr-old", agentConfigDriveText("/home/agent/drive", agentconfig.OutcomeLoaded, "", 1)), store.AgentConfigReadInvalid},
 		"not asked for": {agentConfigFileText("ctr-b", agentConfigDriveText("/home/agent/drives/other", agentconfig.OutcomeLoaded, "", 1)), store.AgentConfigReadInvalid},
-		"oversize":      {agentConfigFileText("ctr-b") + strings.Repeat(" ", agentConfigStateMaxBytes), store.AgentConfigReadUnreachable},
+		"oversize":      {agentConfigFileText("ctr-b") + strings.Repeat(" ", agentConfigStateMaxBytes), store.AgentConfigReadInvalid},
 		// The installer writes every drive it was asked for, so a report that leaves one out is not its report.
 		"a drive left out": {agentConfigFileText("ctr-b"), store.AgentConfigReadInvalid},
 	}

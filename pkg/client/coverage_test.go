@@ -51,6 +51,8 @@ var (
 	_ client.RunFiles
 	_ client.RunOutput
 	_ client.RunSignIn
+	_ client.ProviderSignIn
+	_ client.ProviderSignInAccount
 	_ client.RunPolicyView
 	_ []client.Device
 	_ []client.RunnerView
@@ -155,7 +157,7 @@ func routeFamilies() map[string][]string {
 		"runner-pools":    {"ListRunnerPools", "ListRunnerPoolsPage", "ListRunnerPoolsFor", "ListMyRunnerPools", "GetRunnerPool", "CreateRunnerPool", "UpdateRunnerPool", "DeleteRunnerPool", "CreateMyRunnerPool", "UpdateMyRunnerPool", "DeleteMyRunnerPool", "OwnRunnerPool", "AddMyRunnerToPool", "RemoveMyRunnerFromPool", "AddRunnerPoolRunner", "RemoveRunnerPoolRunner", "GetOrgRunnerPoolDefaults", "SetOrgRunnerPoolDefaults", "GetMyRunnerPoolDefaults", "SetMyRunnerPoolDefaults", "ClearMyRunnerPoolDefaults", "AddRunnerPoolRemoteRunner", "RemoveRunnerPoolRemoteRunner", "AddMyPoolRemoteRunner", "RemoveMyPoolRemoteRunner", "ListRunnerPoolMembers", "GetRunnerPoolUsePolicy", "SetRunnerPoolUsePolicy", "ClearRunnerPoolUsePolicy"},
 		"remote-runners":  {"ListRemoteRunners", "GetRemoteRunner", "UpdateRemoteRunner", "SetRemoteRunnerPeoplePolicy", "ClearRemoteRunnerPeoplePolicy", "ListMyRemoteRunners"},
 		"devices":         {"MintDeviceEnrolmentToken", "ListDeviceEnrolmentTokens", "RevokeDeviceEnrolmentToken", "ListDevices", "RevokeDevice"},
-		"model-providers": {"GetModelProviders"},
+		"model-providers": {"GetModelProviders", "StartProviderSignIn", "ProviderSignIn", "ChooseProviderSignIn"},
 		"assistant":       {"AssistantTools", "AssistantCall"},
 	}
 }

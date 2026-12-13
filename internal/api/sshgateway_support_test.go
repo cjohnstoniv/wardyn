@@ -874,6 +874,64 @@ func TestSSHSupport_OwnerAndOverrideRowsUnchanged(t *testing.T) {
 	}
 }
 
+// A helper's completed exec, forward, sftp and sync rows name the grant and the entry the sign-in row names, and an
+// owner's rows omit both.
+func TestSSHSupport_CompletionRowsNameTheGrant(t *testing.T) {
+	for _, tc := range []struct{ kind, action string }{
+		{"exec", "ssh.exec"},
+		{"forward", "ssh.forward"},
+		{"sftp", "ssh.sftp.transfer"},
+		{"sync", "ssh.sync.transfer"},
+	} {
+		completion := func(r *sshSupportRig) *types.AuditEvent {
+			deadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadline) {
+				for _, outcome := range []string{"success", "failure"} {
+					if ev := findAudit(r.h.audit.snapshot(), r.run.ID, tc.action, outcome); ev != nil {
+						return ev
+					}
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			return nil
+		}
+		t.Run(tc.kind+"/helper", func(t *testing.T) {
+			r := newSSHSupportRig(t, sshAllSupportDoors)
+			client, err := r.dial(t)
+			if err != nil {
+				t.Fatalf("dial: %v", err)
+			}
+			defer client.Close()
+			sshTryFor(tc.kind)(t, client)
+			ev := completion(r)
+			if ev == nil {
+				t.Fatalf("no %s row; events=%s", tc.action, auditDump(r.h.audit.snapshot(), r.run.ID))
+			}
+			if d := sshAuditData(t, ev); d["support_grant"] != r.grant.ID.String() || d["entry"] != "support" {
+				t.Errorf("%s row data = %v, want support_grant %s and entry support", tc.action, d, r.grant.ID)
+			}
+		})
+		t.Run(tc.kind+"/owner", func(t *testing.T) {
+			r := newSSHSupportRig(t, sshAllSupportDoors)
+			ownerPriv, ownerPub := mustSSHKeypair(t)
+			r.st.putKey(types.SSHPublicKey{Fingerprint: ssh.FingerprintSHA256(ownerPub), Principal: sshSupportOwner, PublicKey: string(ssh.MarshalAuthorizedKey(ownerPub))})
+			client, err := sshDial(t, r.h, r.run.ID.String(), ownerPriv)
+			if err != nil {
+				t.Fatalf("dial: %v", err)
+			}
+			defer client.Close()
+			sshTryFor(tc.kind)(t, client)
+			ev := completion(r)
+			if ev == nil {
+				t.Fatalf("no %s row; events=%s", tc.action, auditDump(r.h.audit.snapshot(), r.run.ID))
+			}
+			if d := sshAuditData(t, ev); d["support_grant"] != nil || d["entry"] != nil {
+				t.Errorf("%s row data = %v, want no support_grant or entry", tc.action, d)
+			}
+		})
+	}
+}
+
 // sshSupportDoorOfKind and sshSupportDoorRefused fail closed: a kind with no door is refused to a helper even when
 // the grant's door list holds the empty name, an empty support_doors extension is no doors at all, and a
 // connection that is not a helper's is never refused here.

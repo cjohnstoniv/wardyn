@@ -60,11 +60,11 @@ type llmTransport struct {
 	// readable pod spec.
 	secretEnvKeys []string
 	// bedrockAudit is the run.bedrock.configure row applyBedrockTransport computed but
-	// did NOT record — recording it is deferred to resolveLLMInjections, past
-	// every gate that can still refuse the run (bedrockCredGradeHolds, MITM CA
-	// provisioning, grant authoring, enforceInspectableLLM), so a run any of
-	// them refuses never gets a "success" injection row for a credential it
-	// was never handed (#518). Zero value unless bedrockReady.
+	// did NOT record — dispatchRun records it past every gate that can still refuse
+	// the run or withhold the lane (bedrockCredGradeHolds, MITM CA provisioning,
+	// grant authoring, enforceInspectableLLM, the ADO and PAT checks, the ceiling
+	// re-assertion), so a run any of them refuses never gets a "success" injection
+	// row for a credential it was never handed (#518). Zero value unless bedrockReady.
 	bedrockAudit bedrockTransportAudit
 }
 
@@ -181,8 +181,9 @@ func (s *Server) applyBedrockTransport(b bedrockAuth, policy *types.RunPolicySpe
 }
 
 // recordBedrockTransport records, for a Bedrock run, the run.bedrock.configure row
-// applyBedrockTransport computed, once resolveLLMInjections' gates have all
-// held (#518). `provider` names the model provider a provider run chose (#530).
+// applyBedrockTransport computed, once every gate that can refuse the run or
+// withhold its Bedrock lane has held (#518). A lane the ceiling withheld
+// (llm.bedrockReady cleared) writes no row. `provider` names the model provider a provider run chose (#530).
 func (s *Server) recordBedrockTransport(ctx context.Context, run types.AgentRun, llm llmTransport) {
 	if !llm.bedrockReady {
 		return
@@ -302,30 +303,65 @@ func llmInspectMITMEnabled(policy *types.RunPolicySpec) bool {
 const inspectableLLMRefusal = "require_inspectable_llm: the resolved LLM transport is opaque (Bedrock — both " +
 	"SigV4 and bearer, which Wardyn can decrypt but has no extractor for); choose an inspectable model provider"
 
+// inspectableRouteRefusal is the same refusal for a harness whose model route has no prompt extractor.
+const inspectableRouteRefusal = "require_inspectable_llm: a harness of this run calls its model over the OpenAI Responses route, " +
+	"which Wardyn has no prompt extractor for; choose a harness whose model route is inspectable"
+
+// harnessModelRouteInspectable reports whether the proxy has a prompt extractor for the route harness
+// calls its model over. The codex-cli harness uses the OpenAI Responses route, which the proxy's OpenAI
+// classifier (classifyOpenAILLM) marks uninspected; the other harnesses' routes are scanned. Drop the
+// harness from this list when its route gets an extractor.
+func harnessModelRouteInspectable(harness string) bool { return harness != codexHarness }
+
+// modelCallHarnesses are the harnesses of pairs whose model calls Wardyn brokers in this run: none for a
+// run that starts no agent (a plain command, or a workspace-linked run nobody drives).
+func modelCallHarnesses(run types.AgentRun, p dispatchParams, pairs []types.RunHarness) []types.RunHarness {
+	if dispatchMakesModelCalls(run, p) {
+		return pairs
+	}
+	return nil
+}
+
+// dispatchMakesModelCalls reports whether the run's agents call a model through a credential Wardyn delivers: a
+// command that carries harnesses runs them, so it counts, and the harness sign-in task and the platform's own
+// adopted pod do not.
+func dispatchMakesModelCalls(run types.AgentRun, p dispatchParams) bool {
+	return (isModelRun(p.TaskMode, run.WorkspaceID, run.SourceID, p.Interactive) || (p.TaskMode == "exec" && len(p.Harnesses) > 0)) &&
+		run.Task != harnessLoginTask && run.PodAdoption == nil
+}
+
 // enforceInspectableLLM fails CLOSED at schedule time when inspection is REQUIRED
-// but the resolved LLM transport is OPAQUE: BEDROCK, both sub-modes.
+// but the run's LLM traffic is OPAQUE: the resolved transport is BEDROCK, both
+// sub-modes, or a selected harness (the started one or any other in the set)
+// calls its model over a route with no prompt extractor (harnessModelRouteInspectable).
 // require_inspectable_llm is a RUNTIME guarantee (policy.go), and MITM only makes
 // a body READABLE; scanning needs an extractor and a prompt-bearing channel,
 // and Bedrock has neither (contentscan.Extract handles anthropic.messages /
 // openai.chat / generic / mcp.jsonrpc; channelForHost gives bedrock-runtime
 // ChannelGeneric, not prompt-bearing), so an "inspectable" bearer run would get
 // ZERO scan coverage. When an extractor and channel exist, re-exempt the bearer
-// arm HERE and say so in THREAT-MODEL 5.1a. Every other provider kind is
-// inspectable (providerSubscriptionChannelHosts). The default
+// arm HERE and say so in THREAT-MODEL 5.1a. Every other provider kind on an
+// inspectable route is inspectable (providerSubscriptionChannelHosts). The default
 // (require_inspectable_llm=false) degrades visibly instead. Returns false when the
 // run was marked FAILED (CAS from STARTING) and dispatch must stop.
-func (s *Server) enforceInspectableLLM(ctx context.Context, run types.AgentRun, policy *types.RunPolicySpec, llm llmTransport) bool {
+func (s *Server) enforceInspectableLLM(ctx context.Context, run types.AgentRun, policy *types.RunPolicySpec, llm llmTransport, harnesses []types.RunHarness) bool {
 	li := policy.LLMInspection
 	if li == nil || !li.RequireInspectableLLM || !llmModeOn(li.Mode) {
 		return true
 	}
-	if llm.bedrockReady {
-		s.failAndRevoke(ctx, run.ID, types.RunStarting, inspectableLLMRefusal)
-		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
-			run.ID.String(), "failure", mustJSON(map[string]any{"error": inspectableLLMRefusal})))
-		return false
+	refusal := ""
+	switch {
+	case llm.bedrockReady:
+		refusal = inspectableLLMRefusal
+	case slices.ContainsFunc(harnesses, func(h types.RunHarness) bool { return !harnessModelRouteInspectable(h.Harness) }):
+		refusal = inspectableRouteRefusal
+	default:
+		return true
 	}
-	return true
+	s.failAndRevoke(ctx, run.ID, types.RunStarting, refusal)
+	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
+		run.ID.String(), "failure", mustJSON(map[string]any{"error": refusal})))
+	return false
 }
 
 // dispatchLLMPlan is what the LLM/credential-injection phase decides: the
@@ -333,7 +369,9 @@ func (s *Server) enforceInspectableLLM(ctx context.Context, run types.AgentRun, 
 // the proxy sidecar needs. A struct because the phase produces six values and
 // threading six returns through dispatchRun is how one of them gets dropped.
 type dispatchLLMPlan struct {
-	llm        llmTransport
+	llm llmTransport
+	// bedrockRun is the run of the Bedrock lane's harness (laneRun), whose provider run.bedrock.configure names.
+	bedrockRun types.AgentRun
 	injections []runner.InjectionGrant
 	// mitmCACertPEM/mitmCAKeyPEM are the per-run CA; empty unless some consumer
 	// needs one. The PRIVATE key reaches ONLY the proxy sidecar.
@@ -528,25 +566,20 @@ func (s *Server) resolveLLMInjections(ctx context.Context, run types.AgentRun, p
 	// LLM transport is OPAQUE — see enforceInspectableLLM.
 	// A snapshot of this run is checked against facts its dispatch records next (recordDispatchSecretFacts), only
 	// once that check held; the two share one branch, so this function's complexity is unchanged.
-	inspectable := s.enforceInspectableLLM(ctx, run, policy, llm)
+	inspectable := s.enforceInspectableLLM(ctx, run, policy, llm, modelCallHarnesses(run, p, pairs))
 	if !s.recordDispatchSecretFacts(ctx, run, p, llm, siteCfg, siteCfgOK, inspectable) {
 		return dispatchLLMPlan{}, false
 	}
 
-	// Only NOW — every gate above held, including the MITM CA provisioning and
-	// grant-authoring steps between here and bedrockCredGradeHolds, any one of
-	// which can still fail closed — is it true that this run actually gets the
-	// Bedrock credential applyBedrockTransport resolved. Recording the
-	// run.bedrock.configure row here is what keeps a run ANY later refusal
-	// takes from showing a "success" injection row for a credential it was
-	// never handed (#518).
-	s.recordBedrockTransport(ctx, bedrockRun, llm)
+	// The run.bedrock.configure row is not written here: the ceiling re-assertion and the refusals that follow in
+	// dispatchRun can still withhold the Bedrock lane or end the run, so dispatchRun records it from
+	// dispatchLLMPlan.bedrockRun once they have held (#518).
 	s.recordAWSCLIConfigure(ctx, run, p.Components.AWSCLI, cliSigning)
 	s.recordModelAllowlists(ctx, run.ID, prov.localAllowlists)
 	s.recordAllowedModels(ctx, run.ID, p.modelLimit)
 
 	return dispatchLLMPlan{
-		llm: llm, injections: injections,
+		llm: llm, bedrockRun: bedrockRun, injections: injections,
 		mitmCACertPEM: mitmCACertPEM, mitmCAKeyPEM: mitmCAKeyPEM,
 		bedrockMITMHosts:     slices.Concat(bedrockMITMHosts, hostRuleMITMHosts(policy), prov.prefixMITMHosts),
 		azure:                azure,
@@ -567,7 +600,7 @@ func (s *Server) resolveLLMInjections(ctx context.Context, run types.AgentRun, p
 func (s *Server) laneNeedsMITMCA(run types.AgentRun, p dispatchParams, policy *types.RunPolicySpec, llm llmTransport, llms []llmTransport, prov providerDispatch) bool {
 	return llm.injectBedrockBearer || llm.injectBedrockSSO ||
 		slices.ContainsFunc(llms, llmTransport.azureInject) || p.PATAPI || len(p.Components.MITMHosts)+len(prov.prefixMITMHosts) > 0 ||
-		p.Components.GitHubAPI != nil || p.Components.AWSCLI != nil || p.Components.AzureCLI != nil || s.placeholdersWanted(run, *policy) ||
+		p.Components.GitHubAPI != nil || p.Components.AWSCLI != nil || p.Components.AzureCLI != nil || p.Components.KubectlCLI != nil || s.placeholdersWanted(run, *policy) ||
 		hostRulesNeedCA(policy)
 }
 

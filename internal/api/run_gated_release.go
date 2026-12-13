@@ -62,7 +62,8 @@ func (s *Server) gateHonoured(ctx context.Context, run types.AgentRun, spec runn
 		s.abortUnrecordedSandbox(ctx, run.ID, sb.Ref, err)
 		return false
 	}
-	s.abortUnconfirmedSandbox(ctx, run.ID, sb.Ref, proxyStartRec{}, "gate_not_honoured", nil)
+	// A pod the runner holds has started nothing; one it was asked to hold and did not may have.
+	s.abortSandbox(ctx, run.ID, sb.Ref, proxyStartRec{}, "gate_not_honoured", nil, sb.GateUID != "")
 	return false
 }
 

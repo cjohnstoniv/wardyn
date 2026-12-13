@@ -722,8 +722,11 @@ func (d *Driver) waitPodGone(ctx context.Context, ns string, pod *corev1.Pod, ti
 // A drive PVC is never touched: it carries labelDrive, never labelRun, and
 // teardownByRunID only DeleteCollections pods, NetworkPolicies and Secrets; it
 // also deletes the run's Service and EndpointSlices (deleteKeepAddress).
+//
+// A governed namespace that cannot be listed does not stop the sweep: what was found elsewhere is still reclaimed,
+// and the returned error names that namespace.
 func (d *Driver) SweepOrphanedSandboxes(ctx context.Context, minAge time.Duration, isOrphan func(runID uuid.UUID) bool) (int, error) {
-	candidates, hasPod, err := d.sweepCandidates(ctx)
+	candidates, hasPod, unread, err := d.sweepCandidates(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -733,7 +736,7 @@ func (d *Driver) SweepOrphanedSandboxes(ctx context.Context, minAge time.Duratio
 	zeroGrace := int64(0)
 	swept := 0
 	seen := make(map[uuid.UUID]bool, len(candidates))
-	var errs []error
+	errs := unread
 	for _, c := range candidates {
 		if seen[c.runID] {
 			continue // its sibling already swept the whole run, or failed to
@@ -787,6 +790,11 @@ type sweepCandidate struct {
 // pod created in the window between the two lists would be invisible and its
 // run's older NetworkPolicy would decide the run's fate on stale age.
 //
+// A governed namespace whose NetworkPolicies cannot be listed adds an error to unread and names no run; the
+// lists already made stand. A run found elsewhere that also holds governed objects there is still torn down:
+// teardown's own per-run read of that namespace fails, so it reads the run as not governed and keeps its
+// governed pods and NetworkPolicy for a later sweep (adoptedNamespaceOrSkip).
+//
 // An MCP server's sandbox is found the same way: the run's relay policy and its deny-all policy over its MCP pods
 // are created before the MCP Services and deleted after them, so a surviving MCP Service always has a policy
 // the sweep can find.
@@ -800,7 +808,7 @@ type sweepCandidate struct {
 // too, before the pods: a Sandbox left with no NetworkPolicy or pod still names its
 // run, and its controller would otherwise keep making the pod. Not best-effort:
 // boot refuses the backend without `list` on sandboxes.
-func (d *Driver) sweepCandidates(ctx context.Context) ([]sweepCandidate, map[uuid.UUID]bool, error) {
+func (d *Driver) sweepCandidates(ctx context.Context) (candidates []sweepCandidate, hasPod map[uuid.UUID]bool, unread []error, err error) {
 	listOpts := metav1.ListOptions{
 		LabelSelector: labelComponent + " in (" + componentAgent + "," + componentProxy + "," + componentImageCheck + "," +
 			componentMCP + "," + componentMCPProxy + "," + componentMCPRelay + "," + componentMCPDeny + "," + componentExtra + ")",
@@ -809,20 +817,19 @@ func (d *Driver) sweepCandidates(ctx context.Context) ([]sweepCandidate, map[uui
 		// A runner sweeps only what it created (design K1 §3.1 RunnerID).
 		listOpts.LabelSelector += "," + runner.LabelRunnerID + "=" + d.cfg.RunnerID
 	}
-	hasPod := map[uuid.UUID]bool{}
-	var candidates []sweepCandidate
+	hasPod = map[uuid.UUID]bool{}
 	// Each namespace in turn: a run's objects all live in one, so the pods-last order holds per run.
 	// The namespace an object was listed in is noted, so its teardown finds a run no pod names.
 	for _, ns := range d.cfg.Namespaces {
 		netpols, netpolsErr := d.clientset.NetworkingV1().NetworkPolicies(ns).List(ctx, listOpts)
 		if netpolsErr != nil && !apierrors.IsForbidden(netpolsErr) {
-			return nil, nil, fmt.Errorf("k8s: list sandbox network policies for orphan sweep: %w", d.inNamespace(ns, netpolsErr))
+			return nil, nil, nil, fmt.Errorf("k8s: list sandbox network policies for orphan sweep: %w", d.inNamespace(ns, netpolsErr))
 		}
 		var sandboxes []unstructured.Unstructured
 		if d.cfg.AgentSandbox {
 			list, err := d.dynamic.Resource(sandboxesGVR).Namespace(ns).List(ctx, metav1.ListOptions{LabelSelector: labelManaged + "=true"})
 			if err != nil {
-				return nil, nil, fmt.Errorf("k8s: list agent sandboxes for orphan sweep: %w", d.inNamespace(ns, err))
+				return nil, nil, nil, fmt.Errorf("k8s: list agent sandboxes for orphan sweep: %w", d.inNamespace(ns, err))
 			}
 			sandboxes = list.Items
 		}
@@ -830,7 +837,7 @@ func (d *Driver) sweepCandidates(ctx context.Context) ([]sweepCandidate, map[uui
 		// since the substrate shipped, and without it there is no sweep at all.
 		pods, err := d.clientset.CoreV1().Pods(ns).List(ctx, listOpts)
 		if err != nil {
-			return nil, nil, fmt.Errorf("k8s: list sandbox pods for orphan sweep: %w", d.inNamespace(ns, err))
+			return nil, nil, nil, fmt.Errorf("k8s: list sandbox pods for orphan sweep: %w", d.inNamespace(ns, err))
 		}
 		if netpolsErr != nil {
 			warnSweepListForbidden(netpolsErr)
@@ -864,7 +871,8 @@ func (d *Driver) sweepCandidates(ctx context.Context) ([]sweepCandidate, map[uui
 	for _, ns := range d.cfg.AdoptionNamespaces {
 		netpols, err := d.clientset.NetworkingV1().NetworkPolicies(ns).List(ctx, metav1.ListOptions{LabelSelector: labelComponent + "=" + componentAdopted})
 		if err != nil {
-			return nil, nil, fmt.Errorf("k8s: list governed network policies for orphan sweep in %q: %w", ns, err)
+			unread = append(unread, fmt.Errorf("k8s: list governed network policies for orphan sweep in %q: %w", ns, err))
+			continue
 		}
 		for i := range netpols.Items {
 			meta := netpols.Items[i].ObjectMeta
@@ -880,7 +888,7 @@ func (d *Driver) sweepCandidates(ctx context.Context) ([]sweepCandidate, map[uui
 			candidates = append(candidates, sweepCandidate{runID: runID, createdAt: meta.CreationTimestamp.Time})
 		}
 	}
-	return candidates, hasPod, nil
+	return candidates, hasPod, unread, nil
 }
 
 // sweepListForbiddenOnce keeps the degraded-sweep warning to ONE line per

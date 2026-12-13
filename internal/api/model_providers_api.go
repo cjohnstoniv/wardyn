@@ -109,6 +109,9 @@ func (s *Server) handlePutModelProviders(w http.ResponseWriter, r *http.Request)
 	if !decodeStrict(w, r, &body) {
 		return
 	}
+	if refuseReceivedHeaderNames(w, &body, "invalid model providers: ") {
+		return
+	}
 	block := normalizeModelProviders(&body)
 	ctx := r.Context()
 	// The private-endpoint advisory reads the stored InternalHosts, which this door's body does not carry.

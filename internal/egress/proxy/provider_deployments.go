@@ -40,8 +40,8 @@ const (
 	deploymentBodyModelMalformed = "the request body's model must be a non-empty string"
 	// deploymentRouteAmbiguousFor starts the sentence of a path more than one deployment route matches.
 	deploymentRouteAmbiguousFor = "this path matches more than one of the model provider's deployment routes, so it cannot be checked against "
-	// deploymentQuerySelectorFor starts the sentence of a declared route whose query names a deployment or a model.
-	deploymentQuerySelectorFor = "a declared deployment route's query must not name a deployment or a model, so it cannot be checked against "
+	// deploymentQuerySelectorFor starts the sentence of a deployment request whose query names a deployment or a model.
+	deploymentQuerySelectorFor = "a deployment request's query must not name a deployment or a model, so it cannot be checked against "
 	// deploymentRouteBuiltin is the sentence of a route the gate already reads as a model or batch route.
 	deploymentRouteBuiltin = "is a model or batch route the gate already reads, for some deployment id; list only the gateway's own operations"
 )
@@ -301,12 +301,14 @@ func (p *Proxy) resolveDeployment(w http.ResponseWriter, r *http.Request, host s
 			return deployment{}, noopRelease, false
 		case len(routes) > 1:
 			return refuse(http.StatusForbidden, reasonEgressDenied, deploymentRouteAmbiguousFor+providerModelsList)
-		case queryNamesSelector(r.URL.RawQuery):
-			return refuse(http.StatusForbidden, reasonEgressDenied, deploymentQuerySelectorFor+providerModelsList)
 		}
 		id = rid
 	default:
 		return deployment{}, noopRelease, false
+	}
+	// Either form: a gateway that takes the selector from the query could serve another deployment than the path's.
+	if queryNamesSelector(r.URL.RawQuery) {
+		return refuse(http.StatusForbidden, reasonEgressDenied, deploymentQuerySelectorFor+providerModelsList)
 	}
 	if r.URL.RawPath != "" {
 		return refuse(http.StatusForbidden, reasonEgressDenied, deploymentPathRefusalFor+providerModelsList)

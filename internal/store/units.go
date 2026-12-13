@@ -62,6 +62,15 @@ func (e *ErrUnitPinned) Error() string {
 		"; components: " + strings.Join(e.Components, ", ")
 }
 
+// ErrUnitHasLiveRuns is DeleteGovernanceUnit's refusal while runs that have not ended were launched under the
+// unit (agent_runs.unit_id): Count is how many. Their entry limits are read from the unit, so it stays until
+// they end.
+type ErrUnitHasLiveRuns struct{ Count int }
+
+func (e *ErrUnitHasLiveRuns) Error() string {
+	return fmt.Sprintf("store: governance unit has %d live run(s) launched under it", e.Count)
+}
+
 // ErrGovernanceUnitRetired is a graph write's refusal to create a unit at a deleted unit's id
 // (retired_governance_units): a run, a saved schedule's request or a policy that still names that id
 // would be governed by the new unit.
@@ -494,6 +503,15 @@ func DeleteGovernanceUnitQ(ctx context.Context, q Querier, id uuid.UUID) error {
 	}
 	if len(names) > 0 || len(comps) > 0 {
 		return &ErrUnitPinned{Workspaces: names, Components: comps}
+	}
+	// The negation of the ended states, so a state added later counts as live (the refusal's safe side).
+	var live int
+	if err := q.QueryRow(ctx, `SELECT count(*) FROM agent_runs WHERE unit_id = $1 AND NOT (state = ANY($2))`,
+		id, terminalRunStates).Scan(&live); err != nil {
+		return fmt.Errorf("store: count live runs of a governance unit: %w", err)
+	}
+	if live > 0 {
+		return &ErrUnitHasLiveRuns{Count: live}
 	}
 	tag, err := q.Exec(ctx, `DELETE FROM governance_units WHERE id = $1`, id)
 	if err != nil {

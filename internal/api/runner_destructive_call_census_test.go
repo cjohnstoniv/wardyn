@@ -87,7 +87,7 @@ var destructiveCallCensus = map[destructiveSite]destructiveRow{
 	// The containment loop's stop of an ended run: the lock's loss is asked inside the call's own step.
 	{"internal/api/run_contain_d1.go", "Server.d1Stop", "StopSandbox"}: {1, guardChecked},
 	// The sign-in sweep's retry of a KILLED run's failed teardown (a stuck sign-in's kill owed, signinKillOwed).
-	{"internal/api/run_desktop_signin_sweep.go", "Server.sweepDesktopSignins", "KillSandbox"}: {1, guardNotReplaceable},
+	{"internal/api/run_desktop_signin_sweep.go", "Server.sweepOneDesktopSignin", "KillSandbox"}: {1, guardNotReplaceable},
 	// The lease sweep's re-stop of a kept run on every pass (leaseRun), and an ended lost run's (stopLostSandbox):
 	// the lock taken and the run re-read can be lost after.
 	{"internal/api/run_lease.go", "Server.endSandbox", "EndSandbox"}: {1, "unguarded: a slower attempt after a lost lock"},
@@ -130,7 +130,7 @@ var destructiveCallCensus = map[destructiveSite]destructiveRow{
 	// that instead.
 	{"internal/api/run_kept_stop_forced.go", "Server.retryForcedStop", "stopSandboxOrAudit"}:        {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
 	{"internal/api/run_local_folder.go", "Server.failLocalFolderRun", "stopSandboxOrAudit"}:         {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
-	{"internal/api/run_proxy_readback.go", "Server.abortUnconfirmedSandbox", "stopSandboxOrAudit"}:  {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
+	{"internal/api/run_proxy_readback.go", "Server.abortSandbox", "stopSandboxOrAudit"}:             {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
 	{"internal/api/run_proxy_readback.go", "Server.stopTerminalSandbox", "stopSandboxOrAudit"}:      {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
 	{"internal/api/run_proxy_readback.go", "Server.stopUnconfirmedProxyAt", "stopSandboxOrAudit"}:   {3, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
 	{"internal/api/run_gated_release.go", "Server.failGatedRelease", "stopSandboxOrAudit"}:          {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},

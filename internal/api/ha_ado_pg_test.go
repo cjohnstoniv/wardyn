@@ -31,6 +31,8 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/identity"
+	"github.com/cjohnstoniv/wardyn/internal/maskmanifest"
+	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	secretspg "github.com/cjohnstoniv/wardyn/internal/secretstore/pg"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -45,7 +47,13 @@ type haADO struct {
 	a, b *Server
 }
 
+// newHAADO is the fixture with the run's masking manifest started, as dispatch leaves it.
 func newHAADO(t *testing.T) *haADO {
+	t.Helper()
+	return newHAADOManifest(t, true)
+}
+
+func newHAADOManifest(t *testing.T, manifest bool) *haADO {
 	t.Helper()
 	fx := newADOPATLane(t)
 	pool := throwawayPGPool(t)
@@ -64,6 +72,11 @@ func newHAADO(t *testing.T) *haADO {
 		SPIFFEID: "spiffe://wardyn.test/agent-run/" + fx.run.ID.String(), RunnerTarget: "docker",
 	}); err != nil {
 		t.Fatal(err)
+	}
+	if manifest {
+		if err := maskmanifest.New(pool, sec.SubjectKeys(), secretmask.NewRegistry()).Start(context.Background(), fx.run.ID, fx.subject); err != nil {
+			t.Fatal(err)
+		}
 	}
 	locker := db.NewPGLocker(pool, 8)
 	fx.srv.cfg.ADORunPATs = adorunpat.New(pool, sec.SubjectKeys())
@@ -95,6 +108,24 @@ func (h *haADO) stateRows() int {
 		h.t.Fatal(err)
 	}
 	return n
+}
+
+// A run with no masking manifest (one started before runs kept them) is refused at every mint before
+// Azure DevOps is asked for a token: nothing is created, no mint row is written and no state is saved.
+func TestHALivePG_RunWithNoMaskingManifestIsRefusedBeforeAnyTokenIsCreated(t *testing.T) {
+	h := newHAADOManifest(t, false)
+	if h.dispatch(t) {
+		t.Fatal("a run with no masking manifest was dispatched a token")
+	}
+	if h.st.hint != adoRunPATUnmasked {
+		t.Fatalf("failure hint = %q, want %q", h.st.hint, adoRunPATUnmasked)
+	}
+	if n := h.pats.createCount(); n != 0 {
+		t.Fatalf("creates = %d, want 0: the refusal comes before Azure DevOps is asked", n)
+	}
+	if h.stateRows() != 0 {
+		t.Fatal("token state was saved for a run with no masking manifest")
+	}
 }
 
 // A run token created by A is served to a proxy that asks B, and the table holds it sealed.

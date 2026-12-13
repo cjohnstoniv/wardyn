@@ -494,6 +494,11 @@ func TestGatedRelease_P3HoldMatchesTheAsk(t *testing.T) {
 				return
 			}
 			g.wantAborted(t, ok, "gate_not_honoured")
+			// A pod held without being asked has started nothing, so the run says its agent never started; a pod asked
+			// for and not held may have, so no such row is written.
+			if got := findAudit(g.d.audit.snapshot(), g.d.run.ID, "run.complete", "failure") != nil; got != c.held {
+				t.Errorf("ask=%t, held=%t: exec_started=false row written = %t, want %t", c.ask, c.held, got, c.held)
+			}
 			// One sentence for both directions: it names each, and a start only for the missing hold.
 			hint := g.d.st.FailureHint()
 			for _, want := range []string{"held a pod Wardyn did not ask it to hold", "did not hold one Wardyn asked it to hold", "only in that second case may the containers have started"} {

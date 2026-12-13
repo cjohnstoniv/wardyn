@@ -485,7 +485,7 @@ func (s *scrubbedWriter) maskValueCut(v string) string {
 // gatewayTokenHolder is one provider's or MCP server's current token. Requests share one mint
 // at a time. From half-life on, the next request waits for a mint before it is forwarded, so a
 // cut is seen by the first call after it; a mint that fails but may pass keeps the held token
-// to exp, with no grace past that. A permanent cut ends the holder: it mints no more. The mask
+// to exp, with no grace past that. A permanent cut ends every holder of the run: none mints or serves a held token after it. The mask
 // set holds the two most recent tokens, each with its signature head: a new one
 // is registered before it is used, then the one before last is dropped, so the
 // set does not grow for the run's life.
@@ -512,6 +512,9 @@ type gatewayTokenHolder struct {
 // is asked again after the retry interval, or after half of what is left of
 // the token's life when that is shorter (settleLocked).
 func (h *gatewayTokenHolder) current(ctx context.Context, p *Proxy) (string, error) {
+	if err := p.gatewayAccessCut(); err != nil {
+		return "", err
+	}
 	h.mu.Lock()
 	if h.cut {
 		err := h.lastErr
@@ -539,6 +542,10 @@ func (h *gatewayTokenHolder) current(ctx context.Context, p *Proxy) (string, err
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
+	// A cut that landed on another holder while this mint was out stops this call too.
+	if err := p.gatewayAccessCut(); err != nil {
+		return "", err
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.cut {
@@ -548,6 +555,21 @@ func (h *gatewayTokenHolder) current(ctx context.Context, p *Proxy) (string, err
 		return h.token, nil
 	}
 	return "", cmp.Or(h.lastErr, errors.New("the run's gateway identity expired as it arrived"))
+}
+
+// gatewayAccessCut is the permanent refusal any of the run's holders has taken, or nil. The cut ends the
+// whole run's gateway access, so a holder with a warm token stops serving it once a sibling has seen the cut.
+// Each holder is locked on its own, never while the caller holds its lock.
+func (p *Proxy) gatewayAccessCut() error {
+	for _, h := range p.gatewayHolders {
+		h.mu.Lock()
+		cut, err := h.cut, h.lastErr
+		h.mu.Unlock()
+		if cut {
+			return err
+		}
+	}
+	return nil
 }
 
 // startMintLocked joins the mint that is out, or starts one. h.mu is held. The

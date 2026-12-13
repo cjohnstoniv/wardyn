@@ -81,7 +81,12 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Identity != nil {
 		idp = s.cfg.Identity.Name()
 	}
-	probe := s.healthzProbeFor(r.Context())
+	// The store reads end at the budget's deadline; the runner reads stay on the request, and the time they and
+	// the wait for the probe cache take comes off the budget.
+	deadline := time.Now().Add(healthzReadBudget)
+	probe := s.healthzProbeFor(r.Context(), deadline)
+	rctx, cancelReads := context.WithDeadline(r.Context(), deadline)
+	defer cancelReads()
 	runnerName, caps, substrates, own, ownUnread := probe.runnerName, probe.caps, probe.substrates, probe.own, probe.ownUnread
 	// The worst of this daemon's verdict and its connected Kubernetes runners', with that one's time.
 	// When the daemon could not read its own, a runner's verdict shows only if it is at least as bad
@@ -269,7 +274,7 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	// as such (validateSignInHelp). Each value is re-checked here and dropped
 	// if it no longer passes; an unreadable store, or one that does not answer
 	// within healthzStoreReadTimeout, omits both, like a store with none set.
-	sctx, cancel := context.WithTimeout(r.Context(), healthzStoreReadTimeout)
+	sctx, cancel := context.WithTimeout(rctx, healthzStoreReadTimeout)
 	sc, ok := s.siteConfigSnapshot(sctx)
 	cancel()
 	if ok {
@@ -333,6 +338,13 @@ func (healthzGateWriter) WriteHeader(int)             {}
 // so the stalled-store test need not wait it out;
 // TestSensorBeatReadTimeoutStaysInsideTheProbes pins the production value.
 var sensorBeatReadTimeout = 500 * time.Millisecond
+
+// healthzReadBudget bounds all of /healthz's store reads together, from the start of the request (the runner reads
+// and the wait for the probe cache come off it too): the Helm startup probe
+// allows the whole answer one second, so the reads share this budget and leave room to serialize the body. A read
+// that has no time left is a failed one, the same as a read cut off at its own bound. A var so the stalled-store
+// test can pin the production value.
+var healthzReadBudget = 700 * time.Millisecond
 
 // healthzStoreReadTimeout bounds each of /healthz's other store reads: the site settings (the sign-in help) and
 // the node sensors. Like sensorBeatReadTimeout it gives way inside the liveness probe's 3s: a read that ran to a

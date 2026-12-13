@@ -53,7 +53,8 @@ var errSealUnopenable = errors.New("broker: the sealed github token cannot be op
 
 // githubRevokeStates answers each sealed jti of runID (jtis nil: every one) with its target_revoke: queued (held,
 // unexpired), expired (held past its expiry, or ended expired: never called), handed_back or abandoned (ended so). A jti
-// with no row is absent; the caller reads that as none. Read only.
+// with no row is absent; the caller reads that as none. Read only: it tells a caller whether a hand-back is still to be
+// asked for, and the queue transaction (queueGitHubRevokes) answers what was stored.
 func (b *Broker) githubRevokeStates(ctx context.Context, runID uuid.UUID, jtis []string) (map[string]string, error) {
 	rows, err := b.tokenSeal.sealedJTIs(ctx, runID)
 	if err != nil {
@@ -82,16 +83,18 @@ func (b *Broker) githubRevokeStates(ctx context.Context, runID uuid.UUID, jtis [
 }
 
 // queueGitHubRevokes asks for the hand-back of runID's held tokens (jtis nil: every one) and wakes the worker. It
-// makes no GitHub call.
-func (b *Broker) queueGitHubRevokes(ctx context.Context, runID uuid.UUID, jtis []string) error {
-	if err := b.tokenSeal.queue(ctx, runID, jtis); err != nil {
-		return err
+// makes no GitHub call. It answers each row's disposition from the queue transaction itself (queued, or the outcome
+// the row ended with), the database's clock deciding expiry.
+func (b *Broker) queueGitHubRevokes(ctx context.Context, runID uuid.UUID, jtis []string) (map[string]string, error) {
+	got, err := b.tokenSeal.queue(ctx, runID, jtis)
+	if err != nil {
+		return nil, err
 	}
 	select {
 	case b.revokeKick <- struct{}{}:
 	default:
 	}
-	return nil
+	return got, nil
 }
 
 // RunGitHubTokenRevokes hands queued GitHub installation tokens back to GitHub until ctx ends: one pass at start, on

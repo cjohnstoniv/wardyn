@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -696,5 +697,56 @@ func TestGroundtruthUnknownRunIDDowngradesNotRejectsBatch(t *testing.T) {
 	}
 	if !sawGood {
 		t.Fatal("co-batched good event was lost (would indicate the whole batch was still rejected)")
+	}
+}
+
+// groundtruthRunReads answers GetRun for one known run and ErrNotFound for every other id, counting the reads per id.
+type groundtruthRunReads struct {
+	unsupportedRunStore
+	known uuid.UUID
+	mu    sync.Mutex
+	reads map[uuid.UUID]int
+}
+
+func (c *groundtruthRunReads) GetRun(_ context.Context, id uuid.UUID) (types.AgentRun, error) {
+	c.mu.Lock()
+	c.reads[id]++
+	c.mu.Unlock()
+	if id != c.known {
+		return types.AgentRun{}, store.ErrNotFound
+	}
+	return types.AgentRun{ID: id}, nil
+}
+
+// A batch naming the same runs many times reads each distinct run once; an id with no row is still downgraded
+// to unmapped and a known run's events keep their run.
+func TestGroundtruthBatchReadsEachDistinctRunOnce(t *testing.T) {
+	h := newHarness(t)
+	st := &groundtruthRunReads{known: uuid.New(), reads: map[uuid.UUID]int{}}
+	srv := New(baseTestConfig(h, st))
+	stale := uuid.New()
+	event := func(run uuid.UUID, target string) types.AuditEvent {
+		return types.AuditEvent{Action: groundtruth.ActionProcessExec, RunID: &run, Target: target, Outcome: "success",
+			Data: json.RawMessage(`{"stream":"ebpf","subtype":"process_exec","correlation":"mapped"}`)}
+	}
+	events := []types.AuditEvent{event(st.known, "/known/1"), event(stale, "/stale/1"), event(st.known, "/known/2"), event(stale, "/stale/2"), event(st.known, "/known/3")}
+	body, _ := json.Marshal(groundtruthBatch{Events: events})
+	if w := do(t, srv, http.MethodPost, "/api/v1/internal/groundtruth", h.mintGroundtruthToken(t), string(body)); w.Code != http.StatusAccepted {
+		t.Fatalf("batch code = %d, want 202; body=%s", w.Code, w.Body.String())
+	}
+	if st.reads[st.known] != 1 || st.reads[stale] != 1 || len(st.reads) != 2 {
+		t.Fatalf("run reads = %v, want one read for each of the two distinct ids", st.reads)
+	}
+	kept, dropped := 0, 0
+	for _, ev := range h.audit.events {
+		switch {
+		case strings.HasPrefix(ev.Target, "/known/") && ev.RunID != nil && *ev.RunID == st.known:
+			kept++
+		case strings.HasPrefix(ev.Target, "/stale/") && ev.RunID == nil:
+			dropped++
+		}
+	}
+	if kept != 3 || dropped != 2 {
+		t.Fatalf("recorded %d known-run events with their run and %d stale ones unmapped, want 3 and 2", kept, dropped)
 	}
 }

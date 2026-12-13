@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -165,5 +166,46 @@ func TestNarrowBudgetHoldExpires(t *testing.T) {
 	}
 	if ans := e.mustAsk([]byte(`{"deny":[]}`)); ans.BudgetHold != nil {
 		t.Fatalf("a read after the end still reports the hold: %+v", ans.BudgetHold)
+	}
+}
+
+// A hold whose directory sync failed is enforced and left unanswered, like a deny; the same request answers
+// once the sync works.
+func TestNarrowBudgetHoldDirSyncFailureAnswersNothing(t *testing.T) {
+	e, _ := budgetHoldEnv(t, shortDir(t), &ModelBudgetConfig{MaxTokens: 1000})
+	var fail atomic.Bool
+	fail.Store(true)
+	failDirSync(t, &fail)
+	body := budgetHoldBody(t, BudgetHoldTree, time.Time{})
+	if _, _, ok := ask(t, e.dir, body); ok {
+		t.Fatal("an answer came for a hold whose directory sync failed")
+	}
+	if _, refused := heldModelCall(e.p); !refused {
+		t.Fatal("the hold is not enforced after the failed directory sync")
+	}
+	fail.Store(false)
+	if ans := e.mustAsk(body); ans.State != "applied" || ans.BudgetHold == nil {
+		t.Fatalf("retry answer %+v, want applied with the hold", ans)
+	}
+}
+
+// A request whose merged deny list is refused leaves the budget hold as it was.
+func TestNarrowRefusedCombinedRequestLeavesHold(t *testing.T) {
+	e, _ := budgetHoldEnv(t, shortDir(t), &ModelBudgetConfig{MaxTokens: 1000})
+	if ans := e.mustAsk(narrowBody(manyHosts(MaxLiveDenies)...)); ans.State != "applied" {
+		t.Fatalf("filling the list: %+v", ans)
+	}
+	body, err := json.Marshal(map[string]any{"deny": []string{"extra.example"}, "budget_hold": BudgetHold{Cause: BudgetHoldTree}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ans := e.mustAsk(body); ans.State != "refused" || ans.BudgetHold != nil {
+		t.Fatalf("answer %+v hold %+v, want refused with no hold", ans, ans.BudgetHold)
+	}
+	if _, refused := heldModelCall(e.p); refused {
+		t.Fatal("a refused request installed the hold")
+	}
+	if _, err := os.Stat(filepath.Join(e.dir, budgetHoldFile)); !os.IsNotExist(err) {
+		t.Fatalf("hold file after a refusal: %v, want none", err)
 	}
 }

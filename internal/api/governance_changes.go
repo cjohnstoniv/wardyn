@@ -180,9 +180,9 @@ func (s *Server) readRejectReason(w http.ResponseWriter, r *http.Request) (strin
 }
 
 // sameGovernanceHuman reports whether the approver is the person who proposed the change: the same
-// principal, or the same non-empty email once case-folded. requireSecondHuman compares the principal
-// only; here one person holding two principals (an SSO session and an API token, or two identity
-// provider subjects with one mailbox) must not count as two humans. It is the conservative test and
+// principal, or the same non-empty email once case-folded, as requireSecondHuman refuses too: one person
+// holding two principals (an SSO session and an API token, or two identity provider subjects with one
+// mailbox) must not count as two humans. It is the conservative test and
 // serves refusals only: an email that sign-in does not vouch for is reason enough to refuse a second
 // approval, never evidence that the caller owns the change (ownsGovernanceChange decides that).
 func sameGovernanceHuman(ch types.GovernanceChange, principal, email string) bool {

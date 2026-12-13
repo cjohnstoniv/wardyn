@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -152,18 +153,21 @@ type Spool struct {
 	// dir is the path Open was given, which names the spool in an error (inDir).
 	dir string
 
-	// Group commit (append): appenders queue under qmu, and whichever holds commitMu writes every
-	// queued record under one manifest write. Each appender returns once the manifest covering its
-	// record is durable, so a burst of decisions shares the fsyncs one decision used to pay alone.
-	qmu      sync.Mutex
-	queue    []*queuedAppend
-	commitMu sync.Mutex
+	// Group commit (append): appenders queue under qmu, and whichever holds commitSem, a one-slot channel
+	// so a waiter can leave when its context ends, writes every queued record under one manifest write.
+	// Each appender returns once the manifest covering its record is durable, so a burst of decisions
+	// shares the fsyncs one decision used to pay alone. A record is admitted when a committer takes it
+	// off the queue; one still queued leaves with its own context's error.
+	qmu       sync.Mutex
+	queue     []*queuedAppend
+	commitSem chan struct{}
 	// manifestWrites counts this handle's manifest commits, under sem (the group-commit pin reads it).
 	manifestWrites uint64
 }
 
-// queuedAppend is one appender's record, what kind of record it is, and the channel its outcome is sent on.
+// queuedAppend is one appender's record, what kind of record it is, its context and the channel its outcome is sent on.
 type queuedAppend struct {
+	ctx      context.Context
 	decision egress.DecisionLog
 	kind     appendKind
 	done     chan error
@@ -202,7 +206,7 @@ func Open(dir string, runID uuid.UUID) (*Spool, error) {
 		root.Close()
 		return nil, errors.New("unsafe spool lock file")
 	}
-	s := &Spool{sem: make(chan struct{}, 1), root: root, lock: lock, runID: runID, dir: dir}
+	s := &Spool{sem: make(chan struct{}, 1), commitSem: make(chan struct{}, 1), root: root, lock: lock, runID: runID, dir: dir}
 	// After the checks above: only a regular 0600 file that is the name's own (and, in Keep, has no
 	// other link) is ever handed to the spool's owner.
 	if err := spoolowner.Keep(root, lock); err != nil {
@@ -411,14 +415,23 @@ func (s *Spool) AppendLoss(ctx context.Context, decision egress.DecisionLog) err
 // waits in Drops for replay to report it; it does not close a spool with room,
 // which a dropped runner link would otherwise keep closed until reconnect.
 func (s *Spool) append(ctx context.Context, decision egress.DecisionLog, kind appendKind) error {
-	q := &queuedAppend{decision: decision, kind: kind, done: make(chan error, 1)}
+	q := &queuedAppend{ctx: ctx, decision: decision, kind: kind, done: make(chan error, 1)}
 	s.qmu.Lock()
 	s.queue = append(s.queue, q)
 	s.qmu.Unlock()
-	s.commitMu.Lock()
-	defer s.commitMu.Unlock()
 	select {
+	case s.commitSem <- struct{}{}:
 	case err := <-q.done: // the committer before this one wrote it
+		return err
+	case <-ctx.Done():
+		if s.unqueue(q) {
+			return ctx.Err()
+		}
+		return <-q.done // admitted to a batch: its outcome is the batch's, not this request's cancellation
+	}
+	defer func() { <-s.commitSem }()
+	select {
+	case err := <-q.done:
 		return err
 	default:
 	}
@@ -427,11 +440,48 @@ func (s *Spool) append(ctx context.Context, decision egress.DecisionLog, kind ap
 	s.queue = nil
 	s.qmu.Unlock()
 	errs := make([]error, len(batch))
-	err := s.locked(ctx, func() error { return s.commit(batch, errs) })
+	bctx, stop := batchContext(batch)
+	err := s.locked(bctx, func() error { return s.commit(batch, errs) })
+	stop()
 	for i, b := range batch {
 		b.done <- errors.Join(err, errs[i])
 	}
 	return <-q.done
+}
+
+// unqueue takes q back off the queue and reports whether it was still there; false means a committer
+// has admitted it.
+func (s *Spool) unqueue(q *queuedAppend) bool {
+	s.qmu.Lock()
+	defer s.qmu.Unlock()
+	i := slices.Index(s.queue, q)
+	if i < 0 {
+		return false
+	}
+	s.queue = slices.Delete(s.queue, i, i+1)
+	return true
+}
+
+// batchContext bounds a batch's lock waits by its callers together: it ends only when every caller's
+// context has ended, so one cancelled request cannot fail the records of the others.
+func batchContext(batch []*queuedAppend) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var live atomic.Int64
+	live.Store(int64(len(batch)))
+	stops := make([]func() bool, len(batch))
+	for i, b := range batch {
+		stops[i] = context.AfterFunc(b.ctx, func() {
+			if live.Add(-1) == 0 {
+				cancel()
+			}
+		})
+	}
+	return ctx, func() {
+		for _, stop := range stops {
+			stop()
+		}
+		cancel()
+	}
 }
 
 // commit writes batch's records and then one manifest that covers them all; errs[i] is record i's own

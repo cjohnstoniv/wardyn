@@ -342,6 +342,10 @@ func (a *approvalClient) ResolveWait(ctx context.Context, host string) resolveRe
 	hold := holdFor(ctx, a.holdTimeout) // under a via_org engine, what is left of this request's hold time
 	ctx, cancel := context.WithTimeout(ctx, hold)
 	defer cancel()
+	// The raise and the rejoin tell the control plane how long this hold lasts: what is left of it, not the
+	// configured length.
+	deadline, _ := ctx.Deadline()
+	ctx = context.WithValue(ctx, holdDeadlineKey{}, deadline)
 
 	// First resolve raises the approval (or returns a cached terminal state).
 	r := a.resolve(ctx, host, true)
@@ -709,17 +713,27 @@ type raiseBody struct {
 }
 
 func (a *approvalClient) raise(ctx context.Context, host string) (uuid.UUID, error) {
-	body, err := json.Marshal(a.egressRaise(host))
+	body, err := json.Marshal(a.egressRaise(ctx, host))
 	if err != nil {
 		return uuid.Nil, err
 	}
 	return a.raiseBytes(ctx, body)
 }
 
-func (a *approvalClient) egressRaise(host string) raiseBody {
+// holdDeadlineKey carries, on ResolveWait's context, the moment its hold ends.
+type holdDeadlineKey struct{}
+
+// egressRaise is the raise body for host. A wait_for_review proxy stamps the hold it will keep: the time left
+// on ctx's hold when ctx carries one, rounded up to a whole second and never below one, else the configured
+// hold.
+func (a *approvalClient) egressRaise(ctx context.Context, host string) raiseBody {
 	scope := egressScope{Host: host, Mode: string(a.firstUseMode)}
 	if a.firstUseMode == types.FirstUseWaitForReview {
 		scope.HoldSeconds = int(a.holdTimeout / time.Second)
+		if end, ok := ctx.Value(holdDeadlineKey{}).(time.Time); ok {
+			left := (time.Until(end) + time.Second - 1) / time.Second
+			scope.HoldSeconds = min(scope.HoldSeconds, max(int(left), 1))
+		}
 	}
 	return raiseBody{Kind: string(types.ApprovalEgressDomain), RequestedScope: scope}
 }
@@ -742,7 +756,7 @@ func (a *approvalClient) claimRejoin(host string, id uuid.UUID) bool {
 // rejoin). The raise body names the row, so the control plane stamps it and never creates one, even
 // if it was decided meanwhile. Best effort: a failure leaves only the console's reading behind.
 func (a *approvalClient) rejoin(ctx context.Context, host string, id uuid.UUID) {
-	rb := a.egressRaise(host)
+	rb := a.egressRaise(ctx, host)
 	rb.RejoinID = id.String()
 	if body, err := json.Marshal(rb); err == nil {
 		_, _ = a.raiseBytes(ctx, body)

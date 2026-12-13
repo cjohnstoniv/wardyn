@@ -694,6 +694,29 @@ func TestEgressEdit_UnconfirmedStopIsUnresolvedNotStopped(t *testing.T) {
 	}
 }
 
+// An unresolved edit's answer names the stable why and never the backend's own words, whether the cause is the stored
+// containment error or a failed store read: those go to the operator log with the run and generation.
+func TestEgressEdit_UnresolvedAnswerCarriesNoBackendDetail(t *testing.T) {
+	const marker = "BACKEND-DETAIL-MARKER pq: connection refused 10.0.0.7"
+	for name, cause := range map[string]error{
+		"a stored containment error": errors.New(marker),
+		"a failed store read":        fmt.Errorf("store: read run: %w", errors.New(marker)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureSlog(t)
+			runID := uuid.New()
+			rerr := unresolvedEditStart(context.Background(), runID, 3, "start_failed", cause)
+			if rerr.reason != reasonEgressEditContainmentUnresolved || rerr.status != http.StatusServiceUnavailable ||
+				!strings.Contains(rerr.msg, "(start_failed)") || strings.Contains(rerr.msg, marker) {
+				t.Errorf("answer = %d %s %q, want 503 %s naming start_failed and no backend detail", rerr.status, rerr.reason, rerr.msg, reasonEgressEditContainmentUnresolved)
+			}
+			if got := logs.String(); !strings.Contains(got, marker) || !strings.Contains(got, runID.String()) || !strings.Contains(got, "generation=3") {
+				t.Errorf("log = %q, want the cause with the run and generation", got)
+			}
+		})
+	}
+}
+
 // A start another revive superseded is that start's to settle: the edit answers without stopping the
 // run's newer proxy.
 func TestEgressEdit_SupersededStartStopsNothing(t *testing.T) {
@@ -823,8 +846,8 @@ func TestEgressEdit_AnswerNamesTheRunsFate(t *testing.T) {
 		{"stored lost", func(f *readbackFixture) { f.st.run.LostAt = &now }, true, egressEditUnconfirmed("start_failed"), "is lost until revived", "ended"},
 		{"stored ended", func(f *readbackFixture) { f.st.state = types.RunFailed }, false, egressEditUnconfirmed("start_failed"), "is ended", "lost until revived"},
 		{"stop confirmed, nothing recorded", func(*readbackFixture) {}, false, egressEditUnconfirmed("start_failed"), "", "ended"},
-		{"unresolved, kept", func(*readbackFixture) {}, true, egressEditUnresolved("start_failed", nil), "will be lost until revived", "is lost"},
-		{"unresolved, not kept", func(*readbackFixture) {}, false, egressEditUnresolved("start_failed", nil), "will be ended", "is ended"},
+		{"unresolved, kept", func(*readbackFixture) {}, true, egressEditUnresolved("start_failed"), "will be lost until revived", "is lost"},
+		{"unresolved, not kept", func(*readbackFixture) {}, false, egressEditUnresolved("start_failed"), "will be ended", "is ended"},
 	} {
 		f := newEgressEditFixture(t)
 		c.stored(f)
@@ -1039,7 +1062,7 @@ func TestReadback_TornDownRunWithLostAtIsContained(t *testing.T) {
 	if err := f.srv.sweepOverdueProxyStarts(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if overdue, err := f.rb.OverdueProxyStarts(context.Background()); err != nil || len(overdue) != 0 {
+	if overdue, err := f.rb.OverdueProxyStarts(context.Background(), store.ProxyStartKey{}, 100); err != nil || len(overdue) != 0 {
 		t.Errorf("overdue starts = %+v (%v), want none: a contained start is not retried", overdue, err)
 	}
 	if n := f.lr.proxyStopCount() - stops; n != 0 {

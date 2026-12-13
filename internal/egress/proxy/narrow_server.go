@@ -305,47 +305,84 @@ func (n *narrowing) refused(err error) *NarrowAnswer {
 	}
 }
 
-// handle takes one request, with n.mu held. It answers nil when the request's outcome is uncertain.
+// handle takes one request, with n.mu held. It answers nil when the request's outcome is uncertain: once the
+// budget hold has been installed, a later failure leaves the request unanswered so wardynd probes and re-sends.
 func (n *narrowing) handle(deny []string, hold *BudgetHold) *NarrowAnswer {
 	req, err := NormalizeLiveDenies(deny)
 	if err != nil {
 		return n.refused(err)
 	}
-	if hold != nil {
-		if !n.s.proxy.budget.canHold() {
-			return n.refused(errNoBudgetToHold)
-		}
-		merged := longerHold(n.s.proxy.budget.held(), *hold)
-		renamed, err := persistBudgetHold(n.dir, merged)
-		if err != nil && !renamed {
-			return n.refused(fmt.Errorf("persist the budget hold: %w", err))
-		}
-		n.s.proxy.budget.setHold(merged)
-		if err != nil {
-			slog.Error("wardyn-proxy: sync the budget hold directory; the hold is enforced", slog.Any("err", err))
-		}
+	if hold != nil && !n.s.proxy.budget.canHold() {
+		return n.refused(errNoBudgetToHold)
 	}
-	if len(req) == 0 && hold != nil {
-		ans, err := n.answer("applied", false)
-		if err != nil {
+	// The merged list is checked before the hold changes, so a refusal changes nothing.
+	var next []string
+	if len(req) > 0 {
+		if next, err = NormalizeLiveDenies(append(append([]string{}, n.set...), req...)); err != nil {
 			return n.refused(err)
 		}
-		return ans
+	}
+	held, syncFailed := false, false
+	if hold != nil {
+		var ans *NarrowAnswer
+		if ans, syncFailed = n.applyHold(*hold); ans != nil {
+			return ans
+		}
+		held = true
 	}
 	if len(req) == 0 {
-		ans, err := n.answer("current", false)
-		if err != nil {
-			return n.refused(err)
-		}
-		return ans
+		return n.settle(held, syncFailed)
 	}
-	next, err := NormalizeLiveDenies(append(append([]string{}, n.set...), req...))
+	return n.applyDenies(next, held, syncFailed)
+}
+
+// applyHold persists and installs the longer of the current hold and h. It returns a refusal only when nothing
+// was written; syncFailed reports a rename whose directory sync failed, which is enforced but unconfirmed.
+func (n *narrowing) applyHold(h BudgetHold) (refusal *NarrowAnswer, syncFailed bool) {
+	merged := longerHold(n.s.proxy.budget.held(), h)
+	renamed, err := persistBudgetHold(n.dir, merged)
+	if err != nil && !renamed {
+		return n.refused(fmt.Errorf("persist the budget hold: %w", err)), false
+	}
+	n.s.proxy.budget.setHold(merged)
 	if err != nil {
+		slog.Error("wardyn-proxy: sync the budget hold directory; the hold is enforced", slog.Any("err", err))
+	}
+	return nil, err != nil
+}
+
+// settle answers a request with no deny list change: applied after a hold, current for a probe. After a hold the
+// outcome is left uncertain when its directory sync failed or the answer cannot be built.
+func (n *narrowing) settle(held, syncFailed bool) *NarrowAnswer {
+	if syncFailed {
+		slog.Error("wardyn-proxy: the budget hold directory sync failed; the request is left unanswered")
+		return nil
+	}
+	state := "current"
+	if held {
+		state = "applied"
+	}
+	ans, err := n.answer(state, false)
+	if err != nil {
+		if held {
+			slog.Error("wardyn-proxy: build the narrowed config; the request is left unanswered", slog.Any("err", err))
+			return nil
+		}
 		return n.refused(err)
 	}
+	return ans
+}
+
+// applyDenies persists and installs the merged list next. held says a budget hold of this request is already
+// installed, so a failure to write the list is left unanswered rather than refused.
+func (n *narrowing) applyDenies(next []string, held, holdSyncFailed bool) *NarrowAnswer {
 	changed := !slices.Equal(next, n.set)
 	renamed, err := persistLiveDenies(n.dir, next)
 	if err != nil && !renamed {
+		if held {
+			slog.Error("wardyn-proxy: persist the live deny list after the budget hold; the request is left unanswered", slog.Any("err", err))
+			return nil
+		}
 		return n.refused(fmt.Errorf("persist the live deny list: %w", err))
 	}
 	n.set = next
@@ -365,6 +402,10 @@ func (n *narrowing) handle(deny []string, hold *BudgetHold) *NarrowAnswer {
 		return nil
 	}
 	n.s.StartLoadedReport(n.ctx, n.report(n.eff))
+	if holdSyncFailed {
+		slog.Error("wardyn-proxy: the budget hold directory sync failed; the request is left unanswered")
+		return nil
+	}
 	return ans
 }
 

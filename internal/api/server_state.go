@@ -11,6 +11,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/store"
 )
 
 // Server is the control-plane HTTP server. It is safe for concurrent use.
@@ -31,11 +33,17 @@ type Server struct {
 	profileSynth       atomic.Int32 // profile syntheses running on this replica (profile.go); each holds a run's audit trail in memory
 	// sshUnbound is set by MarkSSHGatewayUnbound when the SSH gateway could not bind at boot; /healthz then omits ssh.
 	sshUnbound atomic.Bool
+	// moveSweepAfter is where the next move sweep pass starts: the last row of the pass before, nil for the oldest (run_move_exec.go).
+	moveSweepAfter atomic.Pointer[store.SweepCursor]
 	// viaOrg is the organisation's via_org egress state (via_org_streams.go); fleet is the 15-second capacity snapshot behind the /metrics capacity gauges (metrics_fleet.go).
 	viaOrg viaOrgState
 	fleet  fleetSnapshot
 	// hostProxy is the memo of the host-proxy sweep behind /setup/status (hostproxy_cache.go). Zero value is ready to use.
 	hostProxy hostProxyMemo
+	// awsSignIns is this replica's copy of the server AWS sign-ins it serves (awssso_signin_pending.go), and
+	// awsReach the memo of the AWS sign-in reach probes behind /setup/status (setup_checks_awssso.go). Zero values are ready to use.
+	awsSignIns awsSignInMemo
+	awsReach   awsReachMemo
 	// runUsage is the run usage metrics' 15-second read of run_usage_aggregates and the usage tick histogram (run_usage_metrics.go).
 	runUsage runUsageState
 	// revokedEndRetry and exitRetry space out the queue and exit sweep retries (runner_revoke.go, runner_exits.go); eventRefusals bounds each runner's workload events on this replica and keeps, until it ends, each refusal window the store reported full, so rate_limited refusals skip the store (runner_event_refuse.go).

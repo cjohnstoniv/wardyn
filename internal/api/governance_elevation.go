@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -436,8 +437,9 @@ func applyElevationChange(s *Server, r *http.Request, q store.Querier, ch types.
 	if err != nil {
 		return govApplied{}, err
 	}
+	// A row that names its change is read after the commit; an older one is read now, ahead of this approval's own apply.
 	var endedBy *types.GovernanceChange
-	if ended != nil {
+	if ended != nil && ended.ChangeID == nil {
 		if endedBy, err = store.LastAppliedGovernanceChangeQ(ctx, q, types.GovernanceTargetElevation, ch.TargetKey); err != nil {
 			return govApplied{}, err
 		}
@@ -456,6 +458,9 @@ func applyElevationChange(s *Server, r *http.Request, q store.Querier, ch types.
 	if err := store.InsertGovernanceMembershipQ(ctx, q, m); err != nil {
 		return govApplied{}, err
 	}
+	if err := store.SetMembershipChangeQ(ctx, q, m.ID, ch.ID); err != nil {
+		return govApplied{}, err
+	}
 	data := map[string]any{"unit_id": unit.ID, "units": []string{unit.ID.String()}, "subject_type": types.CapabilitySubjectUser,
 		"subject": p.Subject, "duration": p.Duration, "expires_at": end}
 	if ticket != "" {
@@ -469,7 +474,10 @@ func applyElevationChange(s *Server, r *http.Request, q store.Querier, ch types.
 				more["unit_scope"] = scope
 			}
 			if ended != nil {
-				s.auditElevationEnd(ctx, *ended, endedBy)
+				if ended.ChangeID != nil {
+					endedBy = s.elevationApproval(ctx, *ended)
+				}
+				s.auditElevationEnd(ctx, ended.GovernanceMembership, endedBy)
 				more["replaced_expired"] = ended.ID
 			}
 			return more
@@ -477,8 +485,14 @@ func applyElevationChange(s *Server, r *http.Request, q store.Querier, ch types.
 }
 
 // auditElevationEnd writes governance.elevation.expire for an elevation row that has ended, with the
-// ticket and change of the approval that wrote it when that is known.
+// approval that wrote it when known (a nil by is an expiry whose approval could not be read).
 func (s *Server) auditElevationEnd(ctx context.Context, m types.GovernanceMembership, by *types.GovernanceChange) {
+	s.recordAudit(ctx, s.elevationEndEvent(m, by))
+}
+
+// elevationEndEvent is the governance.elevation.expire row of m. No run id: the row is a membership's, named by
+// its target.
+func (s *Server) elevationEndEvent(m types.GovernanceMembership, by *types.GovernanceChange) types.AuditEvent {
 	data := map[string]any{"unit_id": m.UnitID, "units": []string{m.UnitID.String()}, "subject_type": m.SubjectType,
 		"subject": m.Subject, "expired_at": m.ExpiresAt}
 	if by != nil {
@@ -487,8 +501,30 @@ func (s *Server) auditElevationEnd(ctx context.Context, m types.GovernanceMember
 			data["ticket"] = by.Note.Ticket
 		}
 	}
-	// No run id: the row is a membership's, named by its target.
-	s.recordAudit(ctx, s.auditEvent(nil, types.ActorSystem, "wardynd", "governance.elevation.expire", m.ID.String(), "success", mustJSON(data)))
+	return s.auditEvent(nil, types.ActorSystem, "wardynd", "governance.elevation.expire", m.ID.String(), "success", mustJSON(data))
+}
+
+// elevationApproval is the approval that wrote an ended elevation: the change its row names, else (a row written
+// before the row named one) the latest applied change at its person and unit. A change that cannot be read is
+// logged and leaves the event without one.
+func (s *Server) elevationApproval(ctx context.Context, m store.ExpiredMembership) *types.GovernanceChange {
+	if m.ChangeID != nil {
+		ch, err := s.cfg.Store.GetGovernanceChange(ctx, *m.ChangeID)
+		if err != nil {
+			slog.WarnContext(ctx, "wardynd: read the approval of an ended elevation", slog.Any("err", err))
+			return nil
+		}
+		return &ch
+	}
+	var by *types.GovernanceChange
+	key := membershipKey(m.UnitID, m.SubjectType, m.Subject)
+	if err := s.cfg.Store.DryRunGovernance(ctx, func(q store.Querier) (err error) {
+		by, err = store.LastAppliedGovernanceChangeQ(ctx, q, types.GovernanceTargetElevation, key)
+		return err
+	}); err != nil {
+		slog.WarnContext(ctx, "wardynd: read the approval of an ended elevation", slog.Any("err", err))
+	}
+	return by
 }
 
 // elevationView is an elevation's own fields of a request view: the unit, the duration and, once

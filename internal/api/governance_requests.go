@@ -404,6 +404,12 @@ func (s *Server) requestApprovers(ctx context.Context, ch types.GovernanceChange
 func (s *Server) requestRejectData(ctx context.Context, ch types.GovernanceChange, withdrawn bool) map[string]any {
 	data := map[string]any{}
 	_ = json.Unmarshal(ch.Payload, &data)
+	if ch.TargetKind == types.GovernanceTargetImageRequest {
+		// The requester's sign-in claims are the approval's input, not part of the row.
+		delete(data, "users")
+		delete(data, "groups")
+		delete(data, "user_type")
+	}
 	data["subject_type"], data["change_id"] = types.CapabilitySubjectUser, ch.ID
 	if ch.Note != nil && ch.Note.Ticket != "" {
 		data["ticket"] = ch.Note.Ticket

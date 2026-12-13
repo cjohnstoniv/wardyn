@@ -129,40 +129,15 @@ func (a *approvalClient) markSent(ctx context.Context, id uuid.UUID, answered bo
 	}
 }
 
-// forwardKeyed sends an approved keyed call only once the control plane has recorded its send. A key
-// already sent is answered with that send (refuseSent), and any other failure sends nothing. The
-// server's address, the body's content scan and the credential are checked first, so a refusal there
-// leaves no record standing for a call that was never sent; forward checks them again. Once the
-// server answered, with any status, the record is stamped answered; that stamp is best-effort.
+// forwardKeyed sends an approved keyed call only once the control plane has recorded its send. The record
+// is made as the last step before the request goes to the server (beforeSend), after the server's address,
+// the body's content scan, the credential and any gateway identity are all in place, so a refusal at any of
+// them leaves no record standing for a call that was never sent. A key already sent is answered with that
+// send (refuseSent), and any other failure sends nothing. Once the server answered, with any status, the
+// record is stamped answered; that stamp is best-effort.
 func (x *mcpExchange) forwardKeyed(w http.ResponseWriter, c approveEachCall, id uuid.UUID) {
-	if _, ok := x.vetTarget(w); !ok {
-		return
-	}
-	// The body is scanned here as well as in forward, before the send is recorded, so a body the content scan
-	// blocks leaves no record that reads as possibly sent.
-	if _, ok := x.scanBody(w, c.body); !ok {
-		return
-	}
-	if x.server.grantID != nil {
-		if _, ok := x.credential(w); !ok {
-			return
-		}
-	}
-	ctx, cancel := context.WithTimeout(x.r.Context(), approvalCallTimeout)
-	err := x.p.approval.markSent(ctx, id, false)
-	cancel()
-	var sent *operationSentError
-	switch {
-	case errors.As(err, &sent):
-		x.refuseSent(w, c, sent)
-		return
-	case err != nil:
-		x.record(egress.Deny, ruleSourceMCPApprovalRefused, id, "the send could not be recorded")
-		writeToolError(w, c.id, mcpCallSendUnrecordedText)
-		return
-	}
-	x.p.mcp.calls.occurred(c.scope.CallSHA256, c.occurrence) // recorded: a repeat is the next occurrence
 	x.approvalID = &id
+	x.beforeSend = func() bool { return x.recordSend(w, c, id) }
 	x.forward(w, c.body)
 	if x.upstreamAnswered {
 		// The agent's answer is written; a stamp lost here leaves the send reading as unanswered.
@@ -170,6 +145,26 @@ func (x *mcpExchange) forwardKeyed(w http.ResponseWriter, c approveEachCall, id 
 		_ = x.p.approval.markSent(ctx, id, true)
 		cancel()
 	}
+}
+
+// recordSend posts the keyed call's send record and reports whether the call may go out. When it may not,
+// it has answered w.
+func (x *mcpExchange) recordSend(w http.ResponseWriter, c approveEachCall, id uuid.UUID) bool {
+	ctx, cancel := context.WithTimeout(x.r.Context(), approvalCallTimeout)
+	err := x.p.approval.markSent(ctx, id, false)
+	cancel()
+	var sent *operationSentError
+	switch {
+	case errors.As(err, &sent):
+		x.refuseSent(w, c, sent)
+		return false
+	case err != nil:
+		x.record(egress.Deny, ruleSourceMCPApprovalRefused, id, "the send could not be recorded")
+		writeToolError(w, c.id, mcpCallSendUnrecordedText)
+		return false
+	}
+	x.p.mcp.calls.occurred(c.scope.CallSHA256, c.occurrence) // recorded: a repeat is the next occurrence
+	return true
 }
 
 // refuseSent answers a keyed call whose key the control plane already has a send for: refused when that

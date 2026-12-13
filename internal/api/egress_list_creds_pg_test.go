@@ -863,3 +863,31 @@ func TestListSourceCredPassDuringAStageKeepsItsMask(t *testing.T) {
 		t.Fatalf("a version staged while passes ran: masked %v, retired %v; want its mask current", e.srv.listCredMasked(name), e.srv.listCreds.evictedName(name))
 	}
 }
+
+// lsNoChangesStore is the PG store whose pending-change list cannot be read.
+type lsNoChangesStore struct{ PG store.PG }
+
+func (lsNoChangesStore) ListGovernanceChanges(context.Context, string) ([]types.GovernanceChange, error) {
+	return nil, errors.New("pending changes unreadable")
+}
+
+// The mask-only pass registers a live version's value without reading the pending changes, so a replica whose
+// change list cannot be read still masks it.
+func TestListSourceCredMaskPassNeedsNoPendingChanges(t *testing.T) {
+	e := newLSADOEnv(t, false)
+	ctx := context.Background()
+	id := e.stage(e.alice, lsTokenA)
+	name := types.EgressListCredentialSecretName(id)
+	e.putSource(id, lsUnit(e.unit.ID))
+	reg := secretmask.NewRegistry()
+	restarted := e.otherServer(func(c *Config) {
+		c.MaskRegistry = reg
+		c.Store = overPG(lsNoChangesStore{PG: c.Store.(store.PG)})
+	})
+	if err := restarted.MaskListSourceCredentials(ctx); err != nil {
+		t.Fatalf("mask pass with unreadable pending changes: %v", err)
+	}
+	if !restarted.listCredMasked(name) {
+		t.Fatal("the active version was not masked on the replica")
+	}
+}

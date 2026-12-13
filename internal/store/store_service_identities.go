@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,6 +25,10 @@ var ErrServiceNameTaken = errors.New("store: that service identity name is alrea
 // ErrServiceSponsorInvalid is the refusal of a sponsor that is not exactly the principal of a bound,
 // non-deactivated identity.
 var ErrServiceSponsorInvalid = errors.New("store: the sponsor is not a bound, active identity")
+
+// ErrServiceSponsorsChanged is the refusal of a sponsor_cap turn-on whose validated co-sponsors are not the identity's
+// co-sponsors now.
+var ErrServiceSponsorsChanged = errors.New("store: the co-sponsors changed since sponsor_cap was checked")
 
 // ErrServiceUserTypeUnknown is CreateServiceIdentity's refusal for a user type with no user_types row.
 var ErrServiceUserTypeUnknown = errors.New("store: no such user type")
@@ -187,6 +192,9 @@ type ServiceIdentityChange struct {
 	// TargetNotController refuses the change with ErrServiceIdentityControlTarget when the identity is an identity
 	// controller.
 	TargetNotController bool
+	// CoSponsorsChecked, when set, is the co-sponsor set a sponsor_cap turn-on validated. The change is refused with
+	// ErrServiceSponsorsChanged when the locked identity's co-sponsors are a different set.
+	CoSponsorsChecked *[]string
 	// ResumeOnlyIfSuspendedBy, when set, refuses a resume of an identity whose suspension was made by anyone
 	// else, with ErrServiceSuspensionNotOwn. A resume of an identity that is not suspended is not refused.
 	ResumeOnlyIfSuspendedBy string
@@ -445,6 +453,15 @@ func writeSuspension(ctx context.Context, tx Querier, name string, before types.
 	return nil
 }
 
+// sameCoSponsors reports whether names are exactly the people of cos, in any order.
+func sameCoSponsors(names []string, cos []types.ServiceSponsorship) bool {
+	have := make([]string, 0, len(cos))
+	for _, c := range cos {
+		have = append(have, c.Sponsor)
+	}
+	return len(names) == len(have) && slices.Equal(slices.Sorted(slices.Values(names)), slices.Sorted(slices.Values(have)))
+}
+
 // UpdateServiceIdentityQ is UpdateServiceIdentity's statements on tx (a pgx.Tx), which a held governance
 // change applies inside the decision transaction. A sponsor change also deletes the previous sponsor's outstanding
 // attach tickets on the identity's runs.
@@ -465,6 +482,10 @@ func UpdateServiceIdentityQ(ctx context.Context, tx Querier, name string, ch Ser
 	out := ServiceIdentityChanged{Before: before}
 	// Every refusal comes before the first write, so a refused change has written nothing in tx.
 	moving := ch.Sponsor != nil && *ch.Sponsor != before.Sponsor
+	if turningCapOn := ch.SponsorCap != nil && *ch.SponsorCap && !before.SponsorCap; turningCapOn && ch.CoSponsorsChecked != nil && !moving &&
+		!sameCoSponsors(*ch.CoSponsorsChecked, before.CoSponsors) {
+		return ServiceIdentityChanged{}, ErrServiceSponsorsChanged
+	}
 	if moving {
 		if ok, err := sponsorBound(ctx, tx, *ch.Sponsor); err != nil {
 			return ServiceIdentityChanged{}, err

@@ -374,3 +374,59 @@ func TestPG_CreateQueuedRunCommitsItsSnapshots(t *testing.T) {
 		t.Errorf("after the refused write: run = %v, %d queue rows; want neither", err, queueRows(t, pool, bad.ID))
 	}
 }
+
+// QueuedRunAfterInsert waits for an insert into the pool that is still open, then reads the row it committed; a run
+// that was never stored is ErrNotFound once the pool is free, and a pool that is gone reads the run as it stands.
+func TestPG_QueuedRunAfterInsertWaitsForAnOpenInsert(t *testing.T) {
+	ctx := context.Background()
+	pool := runsPGPoolIsolated(t)
+	pg := store.NewPG(pool)
+	p := queuePool(t, pg)
+	run := poolRun(p, types.RunQueued, "alice")
+
+	// An insert in flight: it holds the pool row, has written its run and has not committed.
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // a no-op after Commit
+	var locked uuid.UUID
+	if err := tx.QueryRow(ctx, `SELECT id FROM runner_pools WHERE id = $1 FOR NO KEY UPDATE`, p.ID).Scan(&locked); err != nil {
+		t.Fatal(err)
+	}
+	type read struct {
+		run types.AgentRun
+		err error
+	}
+	got := make(chan read, 1)
+	go func() {
+		r, err := pg.QueuedRunAfterInsert(ctx, p.ID, run.ID)
+		got <- read{r, err}
+	}()
+	select {
+	case r := <-got:
+		t.Fatalf("the read answered (%v) while an insert held the pool", r.err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO agent_runs (id, created_at, created_by, agent, repo, task, confinement_class, state, spiffe_id, runner_target)
+		VALUES ($1, now(), 'alice', 'claude-code', 'acme/r', 't', 'CC1', 'PENDING', 'spiffe://x', 'docker')`, run.ID); err != nil {
+		t.Fatalf("insert the in-flight run: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-got:
+		if r.err != nil || r.run.ID != run.ID {
+			t.Fatalf("read after the commit = %v, %v; want the committed run", r.run.ID, r.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the read never answered after the insert committed")
+	}
+	if _, err := pg.QueuedRunAfterInsert(ctx, p.ID, uuid.New()); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("a run never stored: err = %v, want ErrNotFound", err)
+	}
+	if _, err := pg.QueuedRunAfterInsert(ctx, uuid.New(), run.ID); err != nil {
+		t.Fatalf("a pool that is gone: err = %v, want the run read as it stands", err)
+	}
+}

@@ -23,6 +23,10 @@ import (
 // ErrIdentityPurged is a reactivation's refusal: a purged identity is a permanent tombstone.
 var ErrIdentityPurged = errors.New("store: identity purged")
 
+// ErrScimExternalIDConflict is an identity update's refusal when the locked row already holds a different SCIM
+// externalId: the id is set once and never changes. Nothing is written.
+var ErrScimExternalIDConflict = errors.New("store: identity already holds another scim external id")
+
 // ErrIdentityBindingMismatch is a sign-in's refusal when the identity it names is already bound to
 // another principal: issuing its session under the new one would leave it outside the identity's
 // deactivation and epoch checks. Nothing is written.
@@ -57,6 +61,10 @@ type IdentityUpdate struct {
 	Reactivate bool
 	// PeoplePrincipals are the people rows whose deactivation a reactivation clears.
 	PeoplePrincipals []string
+	// Suspend begins the suspension in the projection's own transaction: an active identity is deactivated and
+	// its cutoff step is left pending on the ledger, so a crash after the commit still leaves the identity cut
+	// and the rest of the suspension for the sweeper. The caller runs the suspension itself after the commit.
+	Suspend bool
 }
 
 // SuspendPlan is what step 1 of a suspension writes, all in one transaction.
@@ -306,7 +314,11 @@ func applyIdentityUpdateTx(ctx context.Context, tx pgx.Tx, id uuid.UUID, u Ident
 	if u.Reactivate && row.PurgedAt != nil {
 		return PrincipalIdentity{}, ErrIdentityPurged
 	}
-	if u.ExternalID != "" {
+	// The immutability check reads the row this transaction holds locked, so two first links race to one id.
+	if u.ExternalID != "" && row.ScimExternalID != "" && !strings.EqualFold(row.ScimExternalID, u.ExternalID) {
+		return PrincipalIdentity{}, ErrScimExternalIDConflict
+	}
+	if u.ExternalID != "" && row.ScimExternalID == "" {
 		if _, err = tx.Exec(ctx, `UPDATE principal_identities SET scim_external_id = $2 WHERE id = $1`, id, u.ExternalID); err != nil {
 			return PrincipalIdentity{}, fmt.Errorf("store: set scim external id: %w", err)
 		}
@@ -350,7 +362,40 @@ func applyIdentityUpdateTx(ctx context.Context, tx pgx.Tx, id uuid.UUID, u Ident
 			return PrincipalIdentity{}, fmt.Errorf("store: reactivate person: %w", err)
 		}
 	}
+	if u.Suspend && !u.Reactivate && row.PurgedAt == nil && row.DeactivatedAt == nil {
+		if err = beginSuspensionTx(ctx, tx, id); err != nil {
+			return PrincipalIdentity{}, err
+		}
+	}
 	return scanPrincipalIdentity(tx.QueryRow(ctx, `SELECT `+principalIdentityCols+` FROM principal_identities WHERE id = $1`, id))
+}
+
+// CutoffPendingMsg is the last error of a cutoff step that a projection's transaction left pending for the
+// suspension's own first step to finish.
+const CutoffPendingMsg = "the suspension's first step is not yet run"
+
+// beginSuspensionTx deactivates the locked, active identity id and records its cutoff step as pending, as the
+// first step of SuspendIdentity does for an active identity, without the session cut: that step runs again
+// against the plan the caller or the sweeper makes, and finishes the step.
+func beginSuspensionTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM deprovision_jobs WHERE identity_id = $1 AND kind = $2 AND NOT starts_with(step, $3)`,
+		id, JobKindSuspend, JobStepRefusalAudit); err != nil {
+		return fmt.Errorf("store: reset deprovision jobs: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE principal_identities SET deactivated_at = clock_timestamp(), authority_epoch = authority_epoch + 1
+		 WHERE id = $1`, id); err != nil {
+		return fmt.Errorf("store: deactivate identity: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO deprovision_jobs (identity_id, kind, step, target, state, attempts, last_error)
+		VALUES ($1, $2, $3, '', 'pending', 0, $4)
+		ON CONFLICT (identity_id, kind, step, target) DO UPDATE
+		   SET state = 'pending', last_error = EXCLUDED.last_error, updated_at = now()`,
+		id, JobKindSuspend, JobStepCutoff, CutoffPendingMsg); err != nil {
+		return fmt.Errorf("store: record cutoff step: %w", err)
+	}
+	return nil
 }
 
 func upsertScimAlias(ctx context.Context, tx pgx.Tx, id uuid.UUID, kind, value string, now time.Time) error {

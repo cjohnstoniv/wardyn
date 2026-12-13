@@ -24,22 +24,22 @@ var errRefUntracked = errors.New("orchestrator: no substrate tracked for ref")
 // name no longer wired) does resolution fail. A runner's ref is routed by the
 // runner id it carries, never by either fallback.
 func (o *Orchestrator) subForRef(ctx context.Context, ref string) (substrate.Substrate, error) {
-	o.mu.Lock()
-	if s, ok := o.byRef[ref]; ok {
-		o.mu.Unlock()
-		return s, nil
-	}
-	o.mu.Unlock()
 	// A runner's ref names its runner, so it never meets the single-substrate
-	// fallback below: it routes to that runner or is offline.
+	// fallback below: it routes to that runner or is offline. It is resolved
+	// against the registration on every call and never cached in byRef, so a
+	// removed or replaced runner is never reached through a route that outlived
+	// its registration.
 	if name, ok := remoteNameOfRef(ref); ok {
 		s, ok := o.runnerSubstrate(name)
 		if !ok {
 			return nil, fmt.Errorf("%w: no registered substrate %s for ref %q", runner.ErrRunnerOffline, name, ref)
 		}
-		o.mu.Lock()
-		o.byRef[ref] = s
-		o.mu.Unlock()
+		return s, nil
+	}
+	o.mu.Lock()
+	s, ok := o.byRef[ref]
+	o.mu.Unlock()
+	if ok {
 		return s, nil
 	}
 	if locals := o.locals(); len(locals) == 1 {

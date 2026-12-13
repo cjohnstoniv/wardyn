@@ -536,3 +536,51 @@ func TestPG_RunSandboxSpecs_PurgedAtTerminal(t *testing.T) {
 		t.Errorf("a refused spec purge: %d proxy configs and %d specs left, want 0 and 1", configs(refused), specs(refused))
 	}
 }
+
+// TestPG_RunMoves_DueListContinuesAfterACursor: a full page of moves with sweep work hands back the cursor of its last
+// row, the next page starts after it, and a short page ends the walk (a nil cursor), so work behind a first page that
+// stays pending is reached within one walk.
+func TestPG_RunMoves_DueListContinuesAfterACursor(t *testing.T) {
+	g := newMoveRig(t)
+	ctx := t.Context()
+	var want []uuid.UUID
+	for i := range 3 {
+		mv, err := g.admit(g.src, g.dst, g.ref, g.gen, store.RunMoveLimits{})
+		if err != nil {
+			t.Fatalf("admit %d: %v", i, err)
+		}
+		if ok, err := g.st.EndRunMove(ctx, mv.ID, types.MoveFailed, "move_orphaned", types.MoveCleanupPending); err != nil || !ok {
+			t.Fatalf("end %d: %v %v", i, ok, err)
+		}
+		want = append(want, mv.ID)
+	}
+	seen := map[uuid.UUID]int{}
+	var after *store.SweepCursor
+	for pages := 0; ; pages++ {
+		if pages > 1000 {
+			t.Fatal("the walk never ended")
+		}
+		due, next, err := g.st.ListRunMovesDue(ctx, after, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range due {
+			seen[d.Move.ID]++
+		}
+		if len(due) == 2 && next == nil {
+			t.Fatal("a full page returned no cursor")
+		}
+		if len(due) < 2 && next != nil {
+			t.Fatal("a short page returned a cursor")
+		}
+		if next == nil {
+			break
+		}
+		after = next
+	}
+	for _, id := range want {
+		if seen[id] != 1 {
+			t.Errorf("move %s listed %d times in one walk, want 1", id, seen[id])
+		}
+	}
+}

@@ -81,54 +81,69 @@ func cliSignInItem(componentID, name string) SetupItem {
 		RequiredBy: name, Status: "missing", Fix: &SetupFix{Action: fixSignIn, Target: signInAWSCLI, ID: componentID}}
 }
 
-// handleCLISignIn launches the caller's own AWS sign-in for one AWS CLI row:
-//
-//	POST /api/v1/components/{id}/sign-in
-//
-// No body: the portal, region and pin are the row's. A row the caller may not
-// attach answers exactly as the run doors answer it, so whether it exists is
-// not observable.
-func (s *Server) handleCLISignIn(w http.ResponseWriter, r *http.Request) {
+// cliSignInTarget authorizes the caller's own AWS sign-in for one AWS CLI row
+// and reads what it is for: the portal, region and pin are the row's. A row
+// the caller may not attach answers exactly as the run doors answer it, so
+// whether it exists is not observable. Every door on the path runs it.
+// ok=false: the refusal is written.
+func (s *Server) cliSignInTarget(w http.ResponseWriter, r *http.Request) (loginTarget, bool) {
 	owner := s.credentialOwner(w, r)
 	if owner == "" {
-		return
+		return loginTarget{}, false
 	}
 	cs, ok := s.componentStoreOr501(w)
 	if !ok {
-		return
+		return loginTarget{}, false
 	}
 	id, ok := parseIDParam(w, r, "id", "component")
 	if !ok {
-		return
+		return loginTarget{}, false
 	}
 	if s.componentAttachRefusal(r, id.String()).write(s, w, r) {
-		return
+		return loginTarget{}, false
 	}
 	row, err := cs.GetComponent(r.Context(), id, "")
 	if errors.Is(err, store.ErrNotFound) {
 		// An id that names no row answers as a row the caller may not attach,
 		// so whether it exists is not observable.
 		runDenied(authz.Deny(authz.ReasonCapabilityComponent, "runs.component", componentUnavailableRefusal)).write(s, w, r)
-		return
+		return loginTarget{}, false
 	}
 	if err != nil {
 		writeServerError(w, r, "read component", err)
-		return
+		return loginTarget{}, false
 	}
 	aws := attachedAWSCLI(attachedComponent{snapshot: types.RunComponent{ComponentID: &id, Definition: row.Definition}})
 	if aws == nil {
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonCLISignInNotAWS, cliSignInNotAWS)
-		return
+		return loginTarget{}, false
 	}
 	if previewHidesOwnCredential(r.Context()) {
 		writeErrorReason(w, http.StatusConflict, reasonCLISignInPreviewBlocked, cliSignInPreview)
+		return loginTarget{}, false
+	}
+	return loginTarget{
+		startURL: aws.StartURL, region: aws.SSORegion, scope: cliAWSScope(id.String(), owner),
+		pin: awsSSOPin{AccountID: aws.AccountID, RoleName: aws.RoleName}, cliComponent: id.String(),
+	}, true
+}
+
+// handleCLISignIn starts the caller's own AWS sign-in for one AWS CLI row:
+//
+//	POST /api/v1/components/{id}/sign-in
+//
+// No body. On WARDYN_AWS_SIGNIN=server it runs in wardynd (startAWSSignIn);
+// otherwise a sign-in sandbox is launched.
+func (s *Server) handleCLISignIn(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.cliSignInTarget(w, r)
+	if !ok {
+		return
+	}
+	if s.cfg.AWSSignInServer {
+		s.startAWSSignIn(w, r, t)
 		return
 	}
 	hl, _ := harnessLoginByProvider(awsSSOProvider)
-	t := loginTarget{
-		startURL: aws.StartURL, region: aws.SSORegion, scope: cliAWSScope(id.String(), owner),
-		pin: awsSSOPin{AccountID: aws.AccountID, RoleName: aws.RoleName}, cliComponent: id.String(),
-	}
 	_, actor := actorFromRequest(r)
 	run, dispatch, err := s.launchHarnessLoginRun(r.Context(), actor, hl, t)
 	switch {
@@ -209,7 +224,8 @@ func (s *Server) purgeCLISignIns(ctx context.Context, componentID string) error 
 		return nil
 	}
 	_, err := s.deleteCredentialsEverywhere(ctx, []string{
-		cliSecretName(componentID, providerSSOPart), cliSecretName(componentID, providerEntraPart), kubectlTokenSecretName(componentID),
+		cliSecretName(componentID, providerSSOPart), cliSecretName(componentID, providerSSOPendingPart),
+		cliSecretName(componentID, providerEntraPart), kubectlTokenSecretName(componentID),
 	})
 	if err != nil {
 		return fmt.Errorf("purge cli sign-ins: %w", err)
@@ -220,10 +236,20 @@ func (s *Server) purgeCLISignIns(ctx context.Context, componentID string) error 
 // auditCLICapture records cli.signin.capture for a CLI sign-in's upload:
 // success when it landed, failure with the refusal's reason when it did not.
 func (s *Server) auditCLICapture(r *http.Request, runID uuid.UUID, actor string, scope awsSSOScope, outcome, reason string) {
+	s.recordAudit(r.Context(), s.auditEvent(&runID, types.ActorAgent, actor, "cli.signin.capture", scope.ssoSecret(), outcome, cliCaptureData(scope, reason)))
+}
+
+// auditCLIServerCapture is auditCLICapture for a sign-in wardynd ran itself:
+// no run, and wardynd the actor.
+func (s *Server) auditCLIServerCapture(ctx context.Context, scope awsSSOScope, outcome, reason string) {
+	s.recordAudit(ctx, s.auditEvent(nil, types.ActorSystem, "wardynd", "cli.signin.capture", scope.ssoSecret(), outcome, cliCaptureData(scope, reason)))
+}
+
+func cliCaptureData(scope awsSSOScope, reason string) []byte {
 	data := map[string]any{"cli": types.CLIKindAWS, "component_id": scope.cli, "owner": scope.owner,
 		"credential_source": awsSSOCredentialSourceLabel(scope)}
 	if reason != "" {
 		data["reason"] = reason
 	}
-	s.recordAudit(r.Context(), s.auditEvent(&runID, types.ActorAgent, actor, "cli.signin.capture", scope.ssoSecret(), outcome, mustJSON(data)))
+	return mustJSON(data)
 }

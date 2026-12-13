@@ -174,6 +174,45 @@ func TestDeleteSecret_MemberOtherOwner_204ByteIdenticalToMissing(t *testing.T) {
 	}
 }
 
+// TestDeleteSecret_BlankOwnerSelectorTouchesNothing: an ?owner= that is present but blank names nobody, so an admin's
+// delete is refused before any namespace is chosen and a member gets the same 403 as for any ?owner=. The absent selector
+// keeps its default.
+func TestDeleteSecret_BlankOwnerSelectorTouchesNothing(t *testing.T) {
+	for _, q := range []string{"?owner=", "?owner=%20", "?owner=%20%20"} {
+		t.Run(q, func(t *testing.T) {
+			sec := &memSecrets{m: map[string][]byte{"npm-token": []byte("shared")},
+				owned: map[string]map[string][]byte{"admin-1": {"npm-token": []byte("mine")}}}
+			_, srv := secretsRBACServer(t, sec)
+			admin := ssoSession(t, "admin-1", "admin@corp.example", oidc.RoleAdmin)
+			alice := ssoSession(t, "alice", "alice@corp.example", oidc.RoleUser)
+
+			if w := doSSO(t, srv, http.MethodDelete, "/api/v1/secrets/npm-token"+q, admin, ""); w.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("admin DELETE %s = %d, want 422: %s", q, w.Code, w.Body.String())
+			}
+			if w := doSSO(t, srv, http.MethodDelete, "/api/v1/secrets/npm-token"+q, alice, ""); w.Code != http.StatusForbidden {
+				t.Fatalf("member DELETE %s = %d, want 403: %s", q, w.Code, w.Body.String())
+			}
+			if w := doSSO(t, srv, http.MethodGet, "/api/v1/secrets"+q, admin, ""); w.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("admin LIST %s = %d, want 422: %s", q, w.Code, w.Body.String())
+			}
+			if string(sec.m["npm-token"]) != "shared" || string(sec.owned["admin-1"]["npm-token"]) != "mine" {
+				t.Fatalf("a refused blank selector changed rows: shared=%v owned=%v", sec.m, sec.owned)
+			}
+		})
+	}
+	t.Run("absent selector still deletes the caller's namespace", func(t *testing.T) {
+		sec := &memSecrets{m: map[string][]byte{"npm-token": []byte("shared")}}
+		_, srv := secretsRBACServer(t, sec)
+		admin := ssoSession(t, "admin-1", "admin@corp.example", oidc.RoleAdmin)
+		if w := doSSO(t, srv, http.MethodDelete, "/api/v1/secrets/npm-token", admin, ""); w.Code != http.StatusNoContent {
+			t.Fatalf("admin DELETE = %d: %s", w.Code, w.Body.String())
+		}
+		if len(sec.m) != 0 {
+			t.Fatalf("shared row survived an absent-selector admin delete: %v", sec.m)
+		}
+	})
+}
+
 // TestListSecrets_MemberOmitsOthersAndUnpairedOperatorNames: a member's
 // `names` is the operator-owned names an eligible ceiling grant actually
 // pairs with a host — never another member's own name, and never an

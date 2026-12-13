@@ -147,13 +147,13 @@ func (s *pausesFailOnceStore) RunRecoveryCheck(context.Context, uuid.UUID, bool)
 	return store.RecoveryCheck{}, nil
 }
 
-func (s *pausesFailOnceStore) SetRunProxyPauses(context.Context, uuid.UUID, bool) error {
+func (s *pausesFailOnceStore) RecordProxyPauses(ctx context.Context, start store.ProxyStart, pauses bool) (bool, error) {
 	if !s.failed {
 		s.failed = true
-		return errors.New("write failed")
+		return false, errors.New("write failed")
 	}
 	s.order.add("pauses")
-	return nil
+	return s.readbackStore.RecordProxyPauses(ctx, start, pauses)
 }
 
 func (s *pausesFailOnceStore) GetRun(ctx context.Context, id uuid.UUID) (types.AgentRun, error) {

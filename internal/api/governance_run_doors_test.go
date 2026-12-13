@@ -266,6 +266,27 @@ func TestDenyInteractiveRefusesTheTerminalAttach(t *testing.T) {
 		}
 	})
 
+	t.Run("a live run whose profile is gone is refused", func(t *testing.T) {
+		run := execRun(&profile.ID, "make test")
+		st := &profileListStore{}
+		srv, h := setup(t, run, st)
+		if w := attach(t, srv, st, run, "alice", oidc.RoleUser); !refusedByProfile(w) {
+			t.Fatalf("attach = %d %s, want 403 governance_unit", w.Code, w.Body.String())
+		}
+		if !recHasRefusal(h.audit, authz.ReasonGovernanceUnit, "runs.attach") {
+			t.Error("no authz.denied governance_unit row for runs.attach")
+		}
+	})
+
+	t.Run("an ended run whose profile is gone binds nothing", func(t *testing.T) {
+		srv, _ := setup(t, execRun(&profile.ID, "make test"), &profileListStore{})
+		run := execRun(&profile.ID, "make test")
+		run.State = types.RunCompleted
+		if p, err := srv.runUnit(context.Background(), run); p != nil || err != nil {
+			t.Errorf("runUnit of an ended run with no profile = %v, %v; want nil, nil", p, err)
+		}
+	})
+
 	t.Run("a profile read failure refuses rather than attaches", func(t *testing.T) {
 		run := execRun(&profile.ID, "make test")
 		st := &profileListStore{err: errors.New("conn closed by peer")}
@@ -286,7 +307,6 @@ func TestDenyInteractiveRefusesTheTerminalAttach(t *testing.T) {
 		{"a super admin is not bound", operatorOwned(execRun(&profile.ID, "make test")), "root", oidc.RoleAdmin, []types.GovernanceUnit{profile}},
 		{"the harness sign-in run is exempt", execRun(&profile.ID, harnessLoginTask), "alice", oidc.RoleUser, []types.GovernanceUnit{profile}},
 		{"a run under no profile is not bound", execRun(nil, "make test"), "alice", oidc.RoleUser, nil},
-		{"a deleted profile binds nothing", execRun(&profile.ID, "make test"), "alice", oidc.RoleUser, nil},
 		{"a profile without the limit is not bound", execRun(&profile.ID, "make test"), "alice", oidc.RoleUser,
 			[]types.GovernanceUnit{{ID: profile.ID, Name: "ci"}}},
 	} {

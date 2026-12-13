@@ -301,7 +301,8 @@ func TestUILimitWatch_UnreadKeepsTheSocketAndWritesNothing(t *testing.T) {
 				if fault.wait > 0 {
 					setSupportWatch(t, limitWatchEvery, fault.wait)
 				}
-				rig.setLimits(types.GovernanceLimits{}) // a profile with no limit, so its read has something to fail
+				rig.srv.sessionBudgets.retry = 10 * time.Millisecond // the watch asks again at once while a read has no answer
+				rig.setLimits(types.GovernanceLimits{})              // a profile with no limit, so its read has something to fail
 				conn, br := rig.upgradeSocket("code", cookie)
 				fault.apply(rig)
 				time.Sleep(10 * limitWatchEvery)
@@ -318,6 +319,48 @@ func TestUILimitWatch_UnreadKeepsTheSocketAndWritesNothing(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A read that has no answer for the whole session budget ends the stream and writes the budget's ended row, on the
+// session arm and the inbound arm alike; the denied rows stay unwritten, since nothing refused the session.
+func TestUILimitWatch_UnreadPastTheBudgetEndsTheStream(t *testing.T) {
+	for _, inbound := range []bool{false, true} {
+		name := "owner session"
+		if inbound {
+			name = "inbound browser session"
+		}
+		t.Run(name, func(t *testing.T) {
+			var rig *limitWatchRig
+			var cookie *http.Cookie
+			if inbound {
+				rig = newInboundLimitWatchRig(t)
+				cookie = rig.inboundCookie()
+			} else {
+				rig = newLimitWatchRig(t)
+				cookie = rig.openSession()
+			}
+			rig.srv.sessionBudgets.test, rig.srv.sessionBudgets.retry = ptr(200*time.Millisecond), 10*time.Millisecond
+			conn, br := rig.upgradeSocket("code", cookie)
+			if !echoes(conn, br) {
+				t.Fatal("the socket carried nothing before the fault")
+			}
+			rig.faults.mode.Store(limitFaultErr)
+			if !closesWithin(conn, br, limitWatchBound) {
+				t.Fatal("the socket outlived a read that never answered within the budget")
+			}
+			deadline := time.Now().Add(limitWatchBound)
+			for len(rig.audit.auditRows("session.unconfirmed", "failure")) == 0 && time.Now().Before(deadline) {
+				time.Sleep(5 * time.Millisecond)
+			}
+			rows := rig.audit.auditRows("session.unconfirmed", "failure")
+			if len(rows) != 1 || !strings.Contains(string(rows[0].Data), `"result":"ended"`) {
+				t.Fatalf("session.unconfirmed failure rows = %d (%v), want one ended row", len(rows), rows)
+			}
+			if n := anyDeniedRows(rig.uiHarness); n != 0 {
+				t.Fatalf("%d denied rows for a session nothing refused, want 0", n)
+			}
+		})
 	}
 }
 

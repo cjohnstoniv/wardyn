@@ -87,6 +87,22 @@ describe("Local MCP servers setting", () => {
     expect(settingsBody({ cap: "", residentAllowed: true, vault: false, localMcp: "off" })).toEqual({ local_mcp_servers: "off" });
   });
 
+  it("sends Enforced explicitly when the stored value is Off", () => {
+    const d = { cap: "" as const, residentAllowed: true, vault: false };
+    expect(settingsBody({ ...d, localMcp: "on", storedLocalMcp: "off" })).toEqual({ local_mcp_servers: "on" });
+    expect(settingsBody({ ...d, localMcp: "on", storedLocalMcp: "on" })).toEqual({});
+  });
+
+  it("a stored Off, saved as Enforced, sends on", async () => {
+    ownSandbox = true;
+    snapshotMock.mockResolvedValue({ siteConfig: { components: { local_mcp_servers: "off" } }, etag: '"v1"' });
+    const card = await open();
+    await userEvent.click(within(card).getByRole("radio", { name: /^Enforced \(default\)/ }));
+    await userEvent.click(within(card).getByRole("button", { name: "Save component settings" }));
+    await waitFor(() => expect(putSiteConfigMock).toHaveBeenCalled());
+    expect(putSiteConfigMock.mock.calls[0][0].components).toEqual({ local_mcp_servers: "on" });
+  });
+
   it("is hidden while the deployment flag is off", async () => {
     const card = await open();
     expect(within(card).queryByText(C.LOCAL_MCP_LABEL)).not.toBeInTheDocument();

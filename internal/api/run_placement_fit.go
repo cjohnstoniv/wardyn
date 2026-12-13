@@ -33,7 +33,8 @@ type runnerFit struct {
 	runner types.Runner
 }
 
-// runnerFits is every runner the caller's runs could be placed on, by target id: the caller's own
+// runnerFits is every runner the caller's runs could be placed on, by target id (the catalogue's and the queue's
+// read; a placement reads runnerFitsFor): the caller's own
 // self-hosted runners, the organization's own runners and every remote-hosted runner. A store that
 // cannot say answers none, so every candidate is then refused as declaring no limits: a runner is never
 // taken as unlimited. A read that fails is an error, so the caller answers a retryable failure, not
@@ -83,6 +84,51 @@ func (s *Server) runnerFits(ctx context.Context) (map[string]runnerFit, error) {
 	}
 	// A promoted run's start finds the run itself holding its place on its runner: that place, and what
 	// it reserves there, are this run's own, so they never count against it.
+	used, err := rs.RunnerUsage(ctx, ids, remotes, promotedRun(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("read runner usage: %w", err)
+	}
+	for k, f := range out {
+		f.used = used[k]
+		out[k] = f
+	}
+	return out, nil
+}
+
+// runnerFitsFor is runnerFits for the candidates of one placement: the limits come from the rows the
+// candidates were built from and only their usage is read, so what a run costs to place follows its pool and
+// not the deployment's runner count. A remote-hosted candidate's limits are read from the configured
+// remote-hosted rows, which the executors the deployment runs bound. The error and the none-answer are
+// runnerFits's.
+func (s *Server) runnerFitsFor(ctx context.Context, candidates []poolTarget) (map[string]runnerFit, error) {
+	out := map[string]runnerFit{}
+	rs, ok := s.cfg.Store.(store.RunnerInventoryStore)
+	if !ok {
+		return out, nil
+	}
+	var ids []uuid.UUID
+	var wantRemote []string
+	for _, t := range candidates {
+		if t.runnerID == nil {
+			wantRemote = append(wantRemote, t.id)
+			continue
+		}
+		ids = append(ids, *t.runnerID)
+		out[t.id] = runnerFit{limits: t.row.Limits, runner: t.row}
+	}
+	var remotes []string
+	if rr, ok := s.cfg.Store.(store.RemoteRunnerStore); ok && len(wantRemote) > 0 {
+		rows, err := rr.ListRemoteRunners(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("read remote runner limits: %w", err)
+		}
+		for _, row := range rows {
+			if slices.Contains(wantRemote, row.Runner.ID) {
+				remotes = append(remotes, row.Runner.ID)
+				out[row.Runner.ID] = runnerFit{limits: row.Runner.Limits}
+			}
+		}
+	}
 	used, err := rs.RunnerUsage(ctx, ids, remotes, promotedRun(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("read runner usage: %w", err)

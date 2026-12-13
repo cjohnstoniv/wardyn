@@ -443,6 +443,29 @@ func TestNarrowEdit_OracleRefusesLaneDrops(t *testing.T) {
 	f.edit(t, `{"remove_hosts":["api.openai.com"],"deny_hosts":["evil.example","*.sub.example"]}`, http.StatusOK, "")
 }
 
+// A host an earlier confirmed edit removed stays off the allowlist of the next edit's generation, and both hosts stay
+// denied: the generation is built from the stored base, which still lists the first host.
+func TestNarrowOracle_ALaterEditKeepsAnEarlierRemovalOffTheAllowlist(t *testing.T) {
+	f := newNarrowFixture(t)
+	f.edit(t, `{"remove_hosts":["api.anthropic.com"]}`, http.StatusOK, "")
+	rd, rerr := f.srv.readNarrowSnapshot(context.Background(), f.nr, f.run)
+	if rerr != nil {
+		t.Fatalf("read: %v", rerr)
+	}
+	policy, rerr := narrowOracle(context.Background(), f.run, rd.stored, rd.cfg, liveEgressEdit{deny: []string{"evil.example"}})
+	if rerr != nil {
+		t.Fatalf("the second edit was refused: %+v", rerr)
+	}
+	if slices.Contains(policy.AllowedDomains, "api.anthropic.com") {
+		t.Errorf("allowed_domains = %v, want the removed host off it", policy.AllowedDomains)
+	}
+	for _, h := range []string{"api.anthropic.com", "evil.example"} {
+		if !slices.Contains(policy.DeniedDomains, h) {
+			t.Errorf("denied_domains = %v, want %s denied", policy.DeniedDomains, h)
+		}
+	}
+}
+
 func TestNarrowEdit_RemoveNotListedIs422(t *testing.T) {
 	f := newNarrowFixture(t)
 	f.edit(t, `{"remove_hosts":["not-listed.example"]}`, http.StatusUnprocessableEntity, reasonEgressEditHostNotListed)
@@ -922,7 +945,7 @@ func TestNarrowEdit_InPlaceWording(t *testing.T) {
 	if !strings.Contains(got.msg, "the run's proxy did not confirm the narrowed policy") || strings.Contains(got.msg, "new proxy") || strings.Contains(got.msg, unconfirmedImageCause) {
 		t.Errorf("unconfirmed: %q", got.msg)
 	}
-	unresolved := f.srv.withNarrowFate(ctx, f.run, egressEditUnresolved("start_failed", nil))
+	unresolved := f.srv.withNarrowFate(ctx, f.run, egressEditUnresolved("start_failed"))
 	if !strings.HasSuffix(unresolved.msg, "; once that is done, the run will be ended") || !strings.Contains(unresolved.msg, "narrowed policy") {
 		t.Errorf("unresolved: %q", unresolved.msg)
 	}
@@ -1017,7 +1040,9 @@ func TestNarrowEdit_AnswerOnOwnContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	f.nr.afterNarrow = cancel
-	res, rerr := f.srv.editRunEgress(f.request().WithContext(ctx), f.run, liveEgressEdit{deny: []string{"evil.example"}})
+	ectx, cancelEdit := editCtx(ctx)
+	defer cancelEdit()
+	res, rerr := f.srv.editRunEgress(ectx, f.request().WithContext(ctx), f.run, liveEgressEdit{deny: []string{"evil.example"}})
 	if rerr != nil || res.PolicyGeneration != 2 {
 		t.Fatalf("edit = %+v, %v; want generation 2 confirmed", res, rerr)
 	}

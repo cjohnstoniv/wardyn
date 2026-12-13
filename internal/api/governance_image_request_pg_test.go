@@ -467,6 +467,11 @@ func TestImageRequestReasonAndTicketAudited(t *testing.T) {
 	if len(rows) != 1 || rows[0]["ticket"] != "CHG-9" || rows[0]["image"] != imgRef || rows[0]["reason"] != nil || rows[0]["withdrawn"] != nil {
 		t.Errorf("reject rows = %v, want the image and ticket, no reason, not withdrawn", rows)
 	}
+	for _, key := range []string{"users", "groups", "user_type"} {
+		if _, has := rows[0][key]; has {
+			t.Errorf("reject row carries the requester's %s: %v", key, rows[0])
+		}
+	}
 }
 
 func TestImageRequestStaleWhenGrantAppeared(t *testing.T) {
@@ -489,6 +494,20 @@ func TestImageRequestStaleWhenRuleRemoved(t *testing.T) {
 	_ = e.call(e.alice, http.MethodPost, requestPath(got.Pending.ID, "approve"), "")
 	if s := e.changeState(got.Pending.ID); s != types.GovernanceChangeStale || e.grantOf(imgReqSub, imgRef) != nil {
 		t.Errorf("a request whose rule was removed = %s, want stale and no grant", s)
+	}
+}
+
+// TestImageRequestStaleWhenHomeMoved: a request whose requester's home moved to a unit with no image rule
+// is stale on approval and writes no grant. An unmoved requester still gets the exact grant, as
+// TestImageRequestApproveCreatesExactGrant has it.
+func TestImageRequestStaleWhenHomeMoved(t *testing.T) {
+	e := newImgEnv(t)
+	moved := e.ask(e.req, imgRef, "")
+	treeMember(t, e.govEnv, e.b, types.CapabilitySubjectUser, imgReqSub, 1, true)
+	treeMember(t, e.govEnv, e.a1, types.CapabilitySubjectUser, imgReqSub, 1, false)
+	_ = e.call(e.adminA, http.MethodPost, requestPath(moved.Pending.ID, "approve"), "")
+	if s := e.changeState(moved.Pending.ID); s != types.GovernanceChangeStale || e.grantOf(imgReqSub, imgRef) != nil {
+		t.Errorf("a request whose requester's home moved = %s, grant %+v; want stale and no grant", s, e.grantOf(imgReqSub, imgRef))
 	}
 }
 

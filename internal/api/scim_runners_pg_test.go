@@ -213,3 +213,38 @@ func TestRunnerTokenRedeemsForAnActiveOwner(t *testing.T) {
 		t.Fatalf("redeem for an active owner = %d %s (spent %v, runners %d), want 201, spent, one runner", code, body, r.spent(t), r.owned(t))
 	}
 }
+
+// A redeem whose runner insert is refused leaves the token unspent and registers nothing, so the retry with a
+// fresh key spends it once and registers one runner.
+func TestRunnerTokenRedeemInsertFailureLeavesTheTokenForTheRetry(t *testing.T) {
+	r := newRedeemEnv(t)
+	redeemKey := func(raw string, pub ed25519.PublicKey) int {
+		t.Helper()
+		body, _ := json.Marshal(types.RunnerRegisterRequest{Token: raw, PublicKey: pub, Name: "laptop", Limits: roomyRunnerLimits(), MachineName: "m", Arch: "amd64"})
+		return do(t, r.e.a.srv, http.MethodPost, "/api/v1/runners/register", "", string(body)).Code
+	}
+	taken, _, _ := ed25519.GenerateKey(rand.Reader)
+	if code := redeemKey(r.raw, taken); code != http.StatusCreated {
+		t.Fatalf("the first redeem = %d, want 201", code)
+	}
+	now := time.Now().UTC()
+	raw := newBearer("wdr_")
+	tok, err := r.e.st.MintRunnerRegistrationToken(context.Background(), raw, types.RunnerRegistrationToken{ID: uuid.New(), Owner: redeemSub, MintedBy: "admin",
+		CreatedAt: now, ExpiresAt: now.Add(time.Hour), OrgURLSHA256: federation.OrgURLSHA256(admissionOrgURL)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := redeemKey(raw, taken); code != http.StatusConflict {
+		t.Fatalf("a redeem with a key already registered = %d, want 409", code)
+	}
+	if got, err := r.e.st.GetRunnerRegistrationToken(context.Background(), tok.ID); err != nil || got.ConsumedAt != nil || r.owned(t) != 1 {
+		t.Fatalf("after the refused insert: token %+v (%v), %d runners; want it unspent and no new runner", got, err, r.owned(t))
+	}
+	fresh, _, _ := ed25519.GenerateKey(rand.Reader)
+	if code := redeemKey(raw, fresh); code != http.StatusCreated || r.owned(t) != 2 {
+		t.Fatalf("the retry = %d with %d runners, want 201 and 2", code, r.owned(t))
+	}
+	if code := redeemKey(raw, fresh); code != http.StatusUnauthorized {
+		t.Fatalf("a second use of the token = %d, want 401", code)
+	}
+}

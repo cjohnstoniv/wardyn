@@ -260,3 +260,54 @@ func TestPendingReadsReachPastTheBound(t *testing.T) {
 		t.Errorf("the request list holds %d lapsed requests, %d as expired; want every one expired and at most %d", all, n, store.MaxGovernanceChangeList)
 	}
 }
+
+// TestSweepExpiredMembershipsAuditedKeepsTheRowAndItsEventTogether: the sweep that appends events deletes
+// exactly the ended rows it was given, appends one event for each in the same transaction and carries the
+// change id the row named; a row it was not given, a live row and a second sweep add nothing.
+func TestSweepExpiredMembershipsAuditedKeepsTheRowAndItsEventTogether(t *testing.T) {
+	pool := runsPGPool(t)
+	ctx := context.Background()
+	st := store.NewPG(pool)
+	u := elevationUnit(t, st)
+	ended := elevated(t, st, u, "sub-audited-"+uuid.NewString(), time.Now().UTC().Add(-time.Minute))
+	other := elevated(t, st, u, "sub-audited-other-"+uuid.NewString(), time.Now().UTC().Add(-time.Minute))
+	live := elevated(t, st, u, "sub-audited-live-"+uuid.NewString(), time.Now().UTC().Add(time.Hour))
+	change := uuid.New()
+	if err := store.SetMembershipChangeQ(ctx, pool, ended.ID, change); err != nil {
+		t.Fatal(err)
+	}
+	due, err := st.ListExpiredMemberships(ctx, time.Now().UTC(), 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got *store.ExpiredMembership
+	for i := range due {
+		if due[i].ID == ended.ID {
+			got = &due[i]
+		}
+	}
+	if got == nil || got.ChangeID == nil || *got.ChangeID != change {
+		t.Fatalf("listed ended row = %+v, want it with change %s", got, change)
+	}
+	event := func(m types.GovernanceMembership) types.AuditEvent {
+		return types.AuditEvent{ID: uuid.New(), Time: time.Now().UTC(), ActorType: types.ActorSystem, Actor: "wardynd",
+			Action: "governance.elevation.expire", Target: m.ID.String(), Outcome: "success", Data: json.RawMessage(`{}`)}
+	}
+	events := map[uuid.UUID]types.AuditEvent{ended.ID: event(ended), live.ID: event(live)}
+	written, err := st.SweepExpiredMembershipsAudited(ctx, time.Now().UTC(), events)
+	if err != nil || len(written) != 1 || written[0].Target != ended.ID.String() || written[0].RowHash == "" {
+		t.Fatalf("sweep wrote %+v, %v; want one hashed event for the ended row", written, err)
+	}
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM governance_memberships WHERE id = ANY($1::uuid[])`, []uuid.UUID{other.ID, live.ID}).Scan(&n); err != nil || n != 2 {
+		t.Errorf("rows left of the unlisted ended row and the live one = %d, %v; want 2", n, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE action = 'governance.elevation.expire' AND target = ANY($1)`,
+		[]string{ended.ID.String(), live.ID.String()}).Scan(&n); err != nil || n != 1 {
+		t.Errorf("expire events for the two given rows = %d, %v; want 1", n, err)
+	}
+	again, err := st.SweepExpiredMembershipsAudited(ctx, time.Now().UTC(), events)
+	if err != nil || len(again) != 0 {
+		t.Errorf("second sweep wrote %+v, %v; want nothing", again, err)
+	}
+}

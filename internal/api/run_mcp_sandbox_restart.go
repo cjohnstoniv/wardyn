@@ -47,38 +47,46 @@ var (
 	errMCPSandboxStore = errors.New("the run's MCP servers could not be read or written")
 )
 
-// mcpRestartRefused is the cause of a person's Restart refused on a run that is not live (outcome denied).
-const mcpRestartRefused = "run_ended"
+// The causes of a person's Restart refused (outcome denied): the run is not live, or its state could not be read.
+const (
+	mcpRestartRefused    = "run_ended"
+	mcpRestartUnreadable = "authority_unreadable"
+)
 
 // mcpCreateAllowed reports whether an MCP sandbox of run may be created now, with the run's
 // current policy generation it read: the run, read again, is RUNNING with no lost mark (so not kept) and not paused
 // with its agent stopped (only Resume brings a stopped pause's servers back, under fresh tokens), its
 // containment is not pending, no revive of it is in flight on this replica, and this replica's cut set does
-// not hold it (lostCutHolds). A read error answers false. A run read terminal or lost drops its cut entry: the
-// store refuses on every replica from then.
-func (s *Server) mcpCreateAllowed(ctx context.Context, run types.AgentRun) (int, bool) {
+// not hold it (lostCutHolds). A read error answers false with the error, so a caller can tell a state it could
+// not read from one it read and found closed. A run read terminal or lost drops its cut entry: the store
+// refuses on every replica from then.
+func (s *Server) mcpCreateAllowed(ctx context.Context, run types.AgentRun) (int, bool, error) {
 	cur, err := s.cfg.Store.GetRun(ctx, run.ID)
 	if err != nil {
-		return 0, false
+		return 0, false, fmt.Errorf("read the run: %w", err)
 	}
 	if isTerminalRunState(cur.State) || cur.LostAt != nil {
 		s.lostCuts.Delete(run.ID)
-		return 0, false
+		return 0, false, nil
 	}
 	if cur.State != types.RunRunning || cur.PausedReason == types.PauseStopped {
-		return 0, false
+		return 0, false, nil
 	}
 	if _, busy := s.reviving.Load(run.ID); busy {
-		return 0, false
+		return 0, false, nil
 	}
-	if pending, err := s.runContainmentPending(ctx, cur); pending || err != nil {
-		return 0, false
+	pending, err := s.runContainmentPending(ctx, cur)
+	if err != nil {
+		return 0, false, fmt.Errorf("read the run's containment: %w", err)
+	}
+	if pending {
+		return 0, false, nil
 	}
 	gen, err := s.currentPolicyGeneration(ctx, run.ID)
-	if err != nil || s.lostCutHolds(run.ID, gen) {
-		return gen, false
+	if err != nil {
+		return 0, false, fmt.Errorf("read the run's policy generation: %w", err)
 	}
-	return gen, true
+	return gen, !s.lostCutHolds(run.ID, gen), nil
 }
 
 // currentPolicyGeneration is the run's current policy generation, 0 on a store that keeps none.
@@ -274,7 +282,7 @@ func (s *Server) createAndStartMCP(ctx context.Context, run types.AgentRun, rc m
 }
 
 // restartMCPSandbox restarts the run's server key under the run's lock, which the caller holds:
-// mcpCreateAllowed first (false kills what may run and creates nothing), then for the watcher the window
+// mcpCreateAllowed first (false kills what may run and creates nothing; a read error creates and kills nothing), then for the watcher the window
 // (past mcpRestartMax in mcpRestartWindow the row is stopped, restart_limit), then the old sandbox killed, the
 // row moved to restarting with a fresh token only while it is as read here and the run is live, the sandbox
 // created and started, and the row moved to ready only while the run is still live; a false answer kills
@@ -295,7 +303,13 @@ func (s *Server) restartMCPSandbox(ctx context.Context, run types.AgentRun, key 
 	}
 	row := rows[i]
 	id := mcpSandboxIDIn(run, rows, row)
-	gen, allowed := s.mcpCreateAllowed(ctx, run)
+	gen, allowed, err := s.mcpCreateAllowed(ctx, run)
+	if err != nil { // nothing is created, and nothing is killed on a state this read could not see
+		if !auto {
+			s.auditMCPSandboxRestart(ctx, actorType, actor, row, "denied", mcpRestartUnreadable)
+		}
+		return fmt.Errorf("%w: %w", errMCPSandboxStore, err)
+	}
 	if !allowed {
 		_ = m.KillMCPSandbox(ctx, id)
 		if !auto { // the watcher retries each pass; a person's refusal is recorded once, with the person

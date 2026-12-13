@@ -285,6 +285,10 @@ func providerSSOScopeAt(sc types.SiteConfig, run types.AgentRun, sn awsSSOScopeS
 	switch {
 	case b.SSOAccountID != "" && (b.SSOAccountID != sn.SSOAccountID || b.SSORoleName != sn.SSORoleName):
 		return awsSSOScope{}, "sso_pin"
+	// The access portal is an identity constraint like the pin: a grant that records none cannot show
+	// its session is the provider's, so it is refused as one for another portal is.
+	case sn.SSOStartURL == "" || !sameStartURL(b.SSOStartURL, sn.SSOStartURL):
+		return awsSSOScope{}, "sso_start_url"
 	// The grant's region is its session's, and a sign-in stores a session for the provider's region
 	// only: once the provider moves, no sign-in can serve this run, so it is refused, never held.
 	case b.Region != sn.Region:

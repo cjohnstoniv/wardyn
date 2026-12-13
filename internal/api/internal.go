@@ -210,6 +210,23 @@ func (s *Server) handleGroundtruthEvents(w http.ResponseWriter, r *http.Request)
 		}
 		return ok
 	}
+	// A batch usually names one run many times: each distinct id is read once. A missing row is kept as the
+	// answer for its id; a store failure ends the batch, so it is never kept.
+	type runRead struct {
+		run types.AgentRun
+		err error
+	}
+	reads := map[uuid.UUID]runRead{}
+	readRun := func(id uuid.UUID) (types.AgentRun, error) {
+		if got, ok := reads[id]; ok {
+			return got.run, got.err
+		}
+		run, err := s.cfg.Store.GetRun(r.Context(), id)
+		if err == nil || errors.Is(err, store.ErrNotFound) {
+			reads[id] = runRead{run, err}
+		}
+		return run, err
+	}
 	for i := range batch.Events {
 		ev := &batch.Events[i]
 		// Enforce the kernel.* namespace (fail closed): the host sensor may only
@@ -231,7 +248,7 @@ func (s *Server) handleGroundtruthEvents(w http.ResponseWriter, r *http.Request)
 		// values only; an unknown id never reaches the registry.
 		maskRun := uuid.Nil
 		if ev.RunID != nil {
-			run, err := s.cfg.Store.GetRun(r.Context(), *ev.RunID)
+			run, err := readRun(*ev.RunID)
 			switch {
 			case errors.Is(err, store.ErrNotFound):
 				ev.RunID = nil
@@ -783,13 +800,13 @@ func (s *Server) handleInternalGetApproval(w http.ResponseWriter, r *http.Reques
 // pollPolicyStamp is the poll's policy steps for a bound row: the raiser's gate with plain reads, whatever the
 // row's state; a stamped row of another subject is not found; a PENDING row raised under a policy no longer in
 // force is closed under the raiser's own gate. On false it has answered. A service without the optional methods
-// answers as before.
+// answers as before for an unstamped row; a stamped one needs the gate (approvalPolicyServable).
 func (s *Server) pollPolicyStamp(w http.ResponseWriter, r *http.Request, runID uuid.UUID, ap types.ApprovalRequest) (types.ApprovalRequest, bool) {
-	if _, can := s.cfg.Approvals.(approvalPolicyGate); !can || types.PolicyExemptKind(ap.Kind) {
-		return ap, true
-	}
 	if !s.approvalPolicyServable(w, r, runID, ap) {
 		return ap, false
+	}
+	if _, can := s.cfg.Approvals.(approvalPolicyGate); !can || types.PolicyExemptKind(ap.Kind) {
+		return ap, true
 	}
 	rec, can := s.cfg.Approvals.(approvalPolicyReconciler)
 	if !can || ap.State != types.ApprovalPending || !ap.PolicyChanged {
