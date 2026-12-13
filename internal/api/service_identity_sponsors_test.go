@@ -244,6 +244,48 @@ func TestAddAdmittedAgainWhenTheCapTurnsOnMidWrite(t *testing.T) {
 	}
 }
 
+// addsACoSponsorAfterTheFirstRead adds person as a co-sponsor of the identity just after the first read of it, as a
+// direct add would between a PATCH's check of the co-sponsors and its write.
+type addsACoSponsorAfterTheFirstRead struct {
+	apiRunsPeers
+	name, person string
+	done         *bool
+}
+
+func (s addsACoSponsorAfterTheFirstRead) GetServiceIdentity(ctx context.Context, name string) (types.ServiceIdentity, error) {
+	si, err := s.PG.GetServiceIdentity(ctx, name)
+	if err != nil || *s.done || name != s.name {
+		return si, err
+	}
+	*s.done = true
+	err = s.PG.WriteGovernance(ctx, func(q store.Querier) error {
+		_, err := store.AddServiceIdentitySponsorQ(ctx, q, s.name, s.person)
+		return err
+	})
+	return si, err
+}
+
+// A PATCH that turns the cap on commits only against the co-sponsors it checked: one added after the check makes it
+// a 409, and the identity keeps the cap off with the new co-sponsor.
+func TestCapTurnOnRefusedWhenACoSponsorIsAddedAfterTheCheck(t *testing.T) {
+	e := newCoSponsorEnv(t)
+	done := false
+	e.h.srv.cfg.Store = overPG(addsACoSponsorAfterTheFirstRead{
+		apiRunsPeers: apiRunsPeers{PG: e.st, sessions: []store.DBClientSession{peerSession("wardynd/0.12.0-rc.1/wardyn-0-aaaa1111")}},
+		name:         svcName, person: svcSponsor2, done: &done})
+	w := doSSO(t, e.h.srv, http.MethodPatch, coSponsorPath+svcName, e.sec, `{"sponsor_cap":true}`)
+	if w.Code != http.StatusConflict || errorReason(w) != reasonServiceIdentitySponsorsChanged {
+		t.Fatalf("turn the cap on after a co-sponsor was added: %d %s, want 409 %s", w.Code, w.Body.String(), reasonServiceIdentitySponsorsChanged)
+	}
+	if si := e.stored(t, svcName); si.SponsorCap || len(si.CoSponsors) != 1 {
+		t.Errorf("stored identity: cap %v, co-sponsors %v, want the cap off and the one added co-sponsor", si.SponsorCap, coSponsorNames(si))
+	}
+	if w := doSSO(t, e.h.srv, http.MethodPatch, coSponsorPath+svcName, e.sec, `{"sponsor_cap":true}`); w.Code != http.StatusUnprocessableEntity ||
+		errorReason(w) != reasonServiceIdentitySponsorCapUnresolved {
+		t.Errorf("the same PATCH sent again: %d %s, want 422 %s", w.Code, w.Body.String(), reasonServiceIdentitySponsorCapUnresolved)
+	}
+}
+
 // A PATCH turning the cap on is refused while a co-sponsor's access cannot be read, the answer names no one and
 // the denied row names the co-sponsor; an identity with no co-sponsor turns it on as before.
 func TestCapTurnOnRefusedWhileCoSponsorUnresolvable(t *testing.T) {

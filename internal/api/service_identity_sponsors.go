@@ -26,7 +26,9 @@ import (
 const (
 	serviceSponsorExistsMsg  = "That person already sponsors this service identity"
 	serviceSponsorMissingMsg = "That person does not sponsor this service identity"
-	serviceSponsorLastMsg    = "No co-sponsor is bound and active to take over as the sponsor: hand the identity to another person with PATCH /service-identities/{name}, or retire it"
+	// serviceSponsorsChangedMsg answers a write that found the sponsors, or the cap, changed since its checks read them.
+	serviceSponsorsChangedMsg = "The sponsors or the sponsor cap of this service identity changed while the request was checked: send it again"
+	serviceSponsorLastMsg     = "No co-sponsor is bound and active to take over as the sponsor: hand the identity to another person with PATCH /service-identities/{name}, or retire it"
 	// serviceSponsorCapAddMsg answers an add the sponsor cap refuses; the body's detail carries the cause.
 	serviceSponsorCapAddMsg = "This service identity has a sponsor cap, so every sponsor's access must be readable, and that person's access could not be read"
 	// serviceSponsorCapTurnOnMsg answers a PATCH turning sponsor_cap on while a co-sponsor's access cannot be read. It
@@ -104,6 +106,18 @@ func (s *Server) handleAddServiceSponsor(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusCreated, after)
 }
 
+// coSponsorsCheckedCtxKey carries the co-sponsor set a PATCH's sponsor_cap turn-on validated to the write that commits it.
+type coSponsorsCheckedCtxKey struct{}
+
+func withCoSponsorsChecked(ctx context.Context, checked *[]string) context.Context {
+	return context.WithValue(ctx, coSponsorsCheckedCtxKey{}, checked)
+}
+
+func coSponsorsCheckedFrom(ctx context.Context) *[]string {
+	checked, _ := ctx.Value(coSponsorsCheckedCtxKey{}).(*[]string)
+	return checked
+}
+
 // serviceSponsorAddAttempts bounds how often a direct add is admitted again after the identity's sponsor cap changed.
 const serviceSponsorAddAttempts = 3
 
@@ -165,17 +179,22 @@ func (s *Server) capAdmitsNewSponsor(w http.ResponseWriter, r *http.Request, ss 
 // same PATCH hands the identity to another sponsor (handTo), which ends every co-sponsor in the same write, and
 // reports false after answering. It names no one in the answer, and the denied service_identity.update row names
 // the first co-sponsor whose access could not be read. The primary sponsor is not read here, as before.
-func (s *Server) capTurnOnAdmitsCoSponsors(w http.ResponseWriter, r *http.Request, ss store.ServiceIdentityStore, name string, handTo *string) bool {
+// checked is the co-sponsor set that was read, which the PATCH's write must find unchanged; nil when none was.
+func (s *Server) capTurnOnAdmitsCoSponsors(w http.ResponseWriter, r *http.Request, ss store.ServiceIdentityStore, name string, handTo *string) (checked *[]string, ok bool) {
 	ctx := r.Context()
 	cur, err := ss.GetServiceIdentity(ctx, name)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return true // the store's own refusal answers the PATCH
+		return nil, true // the store's own refusal answers the PATCH
 	case err != nil:
 		writeServerError(w, r, "read service identity", err)
-		return false
+		return nil, false
 	case cur.SponsorCap || cur.RetiredAt != nil, handTo != nil && *handTo != cur.Sponsor:
-		return true
+		return nil, true
+	}
+	names := []string{}
+	for _, c := range cur.CoSponsors {
+		names = append(names, c.Sponsor)
 	}
 	for _, c := range cur.CoSponsors {
 		err := s.sponsorCapAdmits(ctx, c.Sponsor)
@@ -189,9 +208,9 @@ func (s *Server) capTurnOnAdmitsCoSponsors(w http.ResponseWriter, r *http.Reques
 		default:
 			writeServerError(w, r, "read a co-sponsor's access", err)
 		}
-		return false
+		return nil, false
 	}
-	return true
+	return &names, true
 }
 
 // recordCapDenied writes the denied row of a refusal for a sponsor whose access cannot be read, naming them.
@@ -338,6 +357,8 @@ func writeServiceSponsorError(w http.ResponseWriter, r *http.Request, err error)
 		writeErrorReason(w, http.StatusNotFound, reasonServiceIdentitySponsorNotFound, serviceSponsorMissingMsg)
 	case errors.Is(err, store.ErrServiceSponsorLast):
 		writeErrorReason(w, http.StatusConflict, reasonServiceIdentitySponsorLast, serviceSponsorLastMsg)
+	case errors.Is(err, errServiceSponsorCapChanged), errors.Is(err, store.ErrServiceSponsorsChanged):
+		writeErrorReason(w, http.StatusConflict, reasonServiceIdentitySponsorsChanged, serviceSponsorsChangedMsg)
 	case errors.Is(err, store.ErrServiceSponsorInvalid), errors.Is(err, store.ErrDelegatePersonNotAllowed):
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonServiceIdentitySponsorInvalid, serviceSponsorMsg)
 	case errors.Is(err, store.ErrNotFound):
