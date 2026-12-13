@@ -44,9 +44,9 @@ import (
 const sinkHelloTimeout = 10 * time.Second
 
 // sinkMaxPending is how many connections may be between accept and a finished hello (TLS handshake and first frame)
-// at once, across the whole runner: a connection beyond it is closed unread. Each holds a goroutine and TLS state for
-// at most sinkHelloTimeout, so the bound is what unauthenticated peers can cost, whatever the run count. A variable
-// so a test can shorten it.
+// at once, across the whole runner: a connection beyond it is closed unread. Each holds a goroutine and TLS state, and
+// its socket I/O waits at most sinkHelloTimeout, so the bound is what unauthenticated peers can cost, whatever the run
+// count. A variable so a test can shorten it.
 var sinkMaxPending = 64
 
 // sinkDrainTimeout bounds Drain in all: the sink's lock, a reconnecting proxy, an accept still being written and every
