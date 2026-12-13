@@ -81,12 +81,13 @@ func (s *Server) componentWithdrawn(ctx context.Context, run types.AgentRun, com
 	// The owner's own batch, never the request's: the request is the run's, not the owner's.
 	b := s.newCapBatch(owner)
 	// The zero run and no provider rows leave the component doors alone.
+	forSub := s.capReaderForSub(ctx, run.CreatedBy, run.UserType)
 	for _, d := range persistedLaunchDoors(types.AgentRun{}, nil, comps) {
 		var allowed bool
 		if known {
 			allowed, err = b.allowed(owner, d.kind, d.value)
 		} else {
-			allowed, err = s.capAllowedForSub(ctx, run.CreatedBy, run.UserType, d.kind, d.value)
+			allowed, err = forSub.allowed(ctx, d.kind, d.value)
 		}
 		if errors.Is(err, errUserTypeUnknown) {
 			allowed, err = false, nil
