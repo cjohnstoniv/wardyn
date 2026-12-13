@@ -431,7 +431,7 @@ func (s *Server) secretOwnerParam(w http.ResponseWriter, r *http.Request) (owner
 const secretOwnerBlankMsg = "?owner= is empty; name the person's subject, or leave ?owner= off for your own namespace"
 
 // resolveExplicitSecretOwner is resolveSecretOwner for a value the caller supplied: a blank one is refused here, before
-// any namespace is selected, so it can never fall through to the shared namespace.
+// any namespace is selected.
 func (s *Server) resolveExplicitSecretOwner(ctx context.Context, v string) (owner string, known bool, refusal string, err error) {
 	if v == "" {
 		return "", false, secretOwnerBlankMsg, nil

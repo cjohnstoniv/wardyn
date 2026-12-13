@@ -269,9 +269,9 @@ type sessionBudgetState struct {
 }
 
 // sessionUnconfirmedBudget is the budget a session whose watch starts now takes: the site config's, read at most
-// once per sessionBudgetReadEvery. A read that fails or runs out keeps the last value, or zero before any: a site that
-// set a zero budget is not left with the default by a replica that has not yet read it. The default applies once a
-// read has answered and the setting is absent. The read never refuses the session.
+// once per sessionBudgetReadEvery. A read that fails or runs out keeps the last value, or zero before any read has
+// answered. The 30-second default applies once a read has answered and the setting is absent. The read never refuses
+// the session.
 func (s *Server) sessionUnconfirmedBudget(ctx context.Context) time.Duration {
 	st := &s.sessionBudgets
 	if st.test != nil {
