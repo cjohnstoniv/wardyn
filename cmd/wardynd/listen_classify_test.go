@@ -70,9 +70,9 @@ func TestListenClassifiersResolveHostnames(t *testing.T) {
 		// Fail closed on the routable question, and NOT loopback-only.
 		{"dual-stack: one loopback, one LAN", "dual.corp:8080", true, false,
 			"one LAN-reachable address is enough to re-open the surface; loopback-only is a claim about the whole set"},
-		// Quiet: cannot classify, and the bind will fail seconds later anyway.
-		{"hostname that does not resolve", "nope.invalid:8080", false, false,
-			"refusing boot on a resolver blip is the false alarm that gets a guard ignored"},
+		// Unknown is not permitted: a name with no known address may be the LAN interface.
+		{"hostname that does not resolve", "nope.invalid:8080", true, false,
+			"an unresolved name must not clear the refusals that rest on this answer"},
 		// The pre-existing rows, unchanged.
 		{"loopback literal", "127.0.0.1:8080", false, true, "unchanged"},
 		{"unspecified bind", "0.0.0.0:8080", false, false, "indistinguishable from the safe compose publish"},
@@ -106,7 +106,7 @@ func TestLocalTrustForwarderRefusesAHostnameBind(t *testing.T) {
 	}{
 		{"hostname on a LAN interface refuses", "lan-host.corp:8080", true},
 		{"hostname on loopback boots", "loop-alias.corp:8080", false},
-		{"unresolvable hostname boots (warn-only)", "nope.invalid:8080", false},
+		{"unresolvable hostname refuses", "nope.invalid:8080", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := testLocalModeFlags(c.listen, true)
@@ -234,8 +234,8 @@ func TestListenIsRoutablePublicResolvesHostnames(t *testing.T) {
 		{"hostname resolving only to loopback", "loop-alias.corp:8080", false, "safe"},
 		{"split private/public", "split.example.com:8080", true,
 			"ANY: one public address is enough to be serving no-auth on the internet"},
-		{"hostname that does not resolve", "nope.invalid:8080", false,
-			"a resolver blip must not refuse boot"},
+		{"hostname that does not resolve", "nope.invalid:8080", true,
+			"an unresolved name may be the public interface; the refusal applies"},
 		{"loopback literal", "127.0.0.1:8080", false, "unchanged"},
 		{"private literal", "10.0.0.5:8080", false, "unchanged"},
 		{"unspecified bind", "0.0.0.0:8080", false, "warned, never refused"},
@@ -258,6 +258,7 @@ func TestListenIsRoutablePublicResolvesHostnames(t *testing.T) {
 // empty bind states no intent, so it falls back to the same default the
 // -listen usage string advertises.
 func TestEmptyListenNeverReachesTheClassifiers(t *testing.T) {
+	stubListenLookup(t, map[string][]string{})
 	for _, raw := range []string{"", "   ", "\t"} {
 		got := normalizeListenAddr(raw)
 		if got != defaultListenAddr {
@@ -269,5 +270,86 @@ func TestEmptyListenNeverReachesTheClassifiers(t *testing.T) {
 		if got := normalizeListenAddr(raw); got != raw {
 			t.Errorf("normalizeListenAddr(%q) = %q, want it left alone", raw, got)
 		}
+	}
+}
+
+// TestListenNameIsPinnedToTheAddressItWasJudgedOn: the console's host name is
+// resolved once at parse time and replaced by the address the listener binds, so
+// the policy decision and the served socket are one address even when the
+// resolver answers differently on the next call.
+func TestListenNameIsPinnedToTheAddressItWasJudgedOn(t *testing.T) {
+	answers := [][]string{{"192.168.1.50"}, {"127.0.0.1"}}
+	calls := 0
+	prev := lookupListenIPs
+	t.Cleanup(func() { lookupListenIPs = prev })
+	lookupListenIPs = func(_ context.Context, _ string) ([]net.IPAddr, error) {
+		a := answers[min(calls, len(answers)-1)]
+		calls++
+		out := make([]net.IPAddr, 0, len(a))
+		for _, s := range a {
+			out = append(out, net.IPAddr{IP: net.ParseIP(s)})
+		}
+		return out, nil
+	}
+
+	got := normalizeListenAddr("flip.corp:8080")
+	if got != "192.168.1.50:8080" {
+		t.Fatalf("normalizeListenAddr(flip.corp:8080) = %q, want the resolved address", got)
+	}
+	// The next answer is loopback; the pinned address no longer asks the resolver.
+	if !listenBindsSpecificRoutable(got) {
+		t.Errorf("listenBindsSpecificRoutable(%q) = false; the pinned LAN address must be judged as a LAN address", got)
+	}
+	posture := tlsPosture{}
+	if err := refusePlaintextListen("-listen", got, posture, false); err == nil {
+		t.Errorf("plaintext on the pinned LAN address %q was not refused", got)
+	}
+	if calls != 1 {
+		t.Errorf("resolver called %d times, want 1: the pinned address is judged without another lookup", calls)
+	}
+}
+
+// TestListenPinPicksTheAddressTheListenerBinds: a name with both families is
+// pinned to its first IPv4 address, as net.Listen would pick it; a name that
+// does not resolve, a literal and a loopback name are left as they were.
+func TestListenPinPicksTheAddressTheListenerBinds(t *testing.T) {
+	stubListenLookup(t, map[string][]string{
+		"dual.corp": {"2001:db8::1", "10.0.0.7"},
+		"v6.corp":   {"2001:db8::2"},
+	})
+	for in, want := range map[string]string{
+		"dual.corp:8080":     "10.0.0.7:8080",
+		"v6.corp:8080":       "[2001:db8::2]:8080",
+		"nope.invalid:8080":  "nope.invalid:8080",
+		"10.1.2.3:8080":      "10.1.2.3:8080",
+		"localhost:8080":     "localhost:8080",
+		":8080":              ":8080",
+		"[::1]:8080":         "[::1]:8080",
+		"no-port-given.corp": "no-port-given.corp",
+	} {
+		if got := normalizeListenAddr(in); got != want {
+			t.Errorf("normalizeListenAddr(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestUnresolvedSpecificBindCannotClearThePlaintextRefusal: a console name that
+// does not resolve is refused as plaintext on a specific interface would be, and
+// boots when the operator has configured TLS, a TLS terminator or the override.
+func TestUnresolvedSpecificBindCannotClearThePlaintextRefusal(t *testing.T) {
+	stubListenLookup(t, map[string][]string{})
+	const listen = "wardyn.corp:8080"
+	if err := refusePlaintextListen("-listen", listen, tlsPosture{}, false); err == nil {
+		t.Error("plaintext on an unresolved name was not refused")
+	}
+	if err := refusePlaintextListen("-listen", listen, tlsPosture{secureCookies: true}, false); err != nil {
+		t.Errorf("secure-cookie posture refused: %v", err)
+	}
+	if err := refusePlaintextListen("-listen", listen, tlsPosture{}, true); err != nil {
+		t.Errorf("explicit plaintext override refused: %v", err)
+	}
+	// The wildcard stays its own policy: it is not an unknown address.
+	if err := refusePlaintextListen("-listen", ":8080", tlsPosture{}, false); err != nil {
+		t.Errorf("the unspecified bind was refused: %v", err)
 	}
 }

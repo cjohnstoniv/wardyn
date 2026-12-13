@@ -1353,6 +1353,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 - Override: allow boot on a specific non-loopback bind serving plain HTTP with no TLS posture configured — normally refused (`refusePlaintextListen`, [`cmd/wardynd/main.go`](../cmd/wardynd/main.go)), for **both** listeners: `WARDYN_LISTEN` and `WARDYN_UI_SANDBOX_LISTEN`, which share one TLS posture
 - Loopback and the unspecified bind (`:8080`, the compose topology) stay warn-only either way (flag `-allow-plaintext-listen`).
+- A host name in `WARDYN_LISTEN` is resolved once at boot and the console binds that address. A name that does not resolve is treated as a specific bind, so the refusal applies to it.
 
 ### `WARDYN_OIDC_INTERNAL_ISSUER`
 

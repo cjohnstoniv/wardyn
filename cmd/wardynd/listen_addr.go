@@ -59,7 +59,10 @@ func listenIsLoopback(listen string) bool {
 // include a public IP, so it earns a loud warning rather than a refusal (refusing
 // it would block the common docker-bridge/compose single-host case).
 func listenIsRoutablePublic(listen string) bool {
-	ips, ok := listenHostIPs(listenHost(listen))
+	ips, ok, unresolved := classifyListenHost(listenHost(listen))
+	if unresolved {
+		return true // a name with no known address may be a public one — see classifyListenHost
+	}
 	if !ok {
 		return false // nothing to classify — see listenHostIPs on why that is not a refusal
 	}
@@ -99,11 +102,40 @@ const defaultListenAddr = ":8080"
 // bare `-listen=`, none of which state an intent worth honouring. Normalising
 // once at parse time means the classifiers and the server see the same real
 // address.
+//
+// A host NAME is resolved here too, once, and replaced by the one address the
+// listener would bind (pinListenHost), so the answer the classifiers judge is
+// the socket that is served and a later change of DNS answer cannot move it.
 func normalizeListenAddr(listen string) string {
 	if strings.TrimSpace(listen) == "" {
 		return defaultListenAddr
 	}
-	return listen
+	return pinListenHost(listen)
+}
+
+// pinListenHost replaces the host name of a "host:port" listen address with the
+// address net.Listen would pick for it: the first IPv4 address the name resolves
+// to, else the first address. An IP literal, a loopback name, an empty host and
+// a name that does not resolve are returned as given; the last is judged
+// unresolved by the classifiers, which refuse where the answer matters.
+func pinListenHost(listen string) string {
+	host, port, err := net.SplitHostPort(listen)
+	host = strings.TrimSpace(host)
+	if err != nil || host == "" || net.ParseIP(host) != nil || loopback.Host(strings.ToLower(host)) {
+		return listen
+	}
+	addrs, ok := lookupListenHost(host)
+	if !ok {
+		return listen
+	}
+	pick := addrs[0]
+	for _, a := range addrs {
+		if a.IP.To4() != nil {
+			pick = a
+			break
+		}
+	}
+	return net.JoinHostPort(pick.String(), port)
 }
 
 // listenBindsSpecificRoutable reports whether the listen address binds a
@@ -117,7 +149,13 @@ func normalizeListenAddr(listen string) string {
 // catches private and link-local too: with the peer gate disabled, those are
 // LAN-reachable no-auth surfaces as well.
 func listenBindsSpecificRoutable(listen string) bool {
-	ips, ok := listenHostIPs(listenHost(listen))
+	ips, ok, unresolved := classifyListenHost(listenHost(listen))
+	if unresolved {
+		// An unknown answer must not read as a permitted one: a name whose
+		// addresses could not be established may bind a LAN interface, so the
+		// refusals that rest on this answer apply to it too.
+		return true
+	}
 	if !ok {
 		return false // nothing to classify — see listenHostIPs on why that is not a refusal
 	}
@@ -138,34 +176,36 @@ var lookupListenIPs = net.DefaultResolver.LookupIPAddr
 
 // listenHostIPs resolves a listen host to the addresses it actually binds: the
 // literal for an IP, and the RESOLVED set for a hostname. ok=false means "cannot
-// be classified", which both callers read as "do not refuse".
+// be classified"; classifyListenHost says which of the two ways that happens.
 //
-// Resolving the hostname matters. Both callers ask the same question — does
-// this address bind a specific non-loopback interface a LAN peer can reach —
-// and the answer for `lan-host.corp:8080` is yes, identically to the literal it
-// resolves to. Treating every hostname as unclassifiable ("a hostname we can't
-// classify — don't refuse") would let the -local-trust-forwarder refusal,
-// whose entire job is catching a LAN bind with the loopback-peer gate
-// disabled, be skipped by naming the interface instead of numbering it. The
-// plaintext-listen refusal has the same hole.
-//
-// A failed lookup stays quiet, deliberately, and this is where the line is
-// drawn: an unresolvable name is not a broken configuration this can diagnose —
-// the bind itself will fail seconds later with a better message — and refusing
-// boot on a transient resolver blip would be the false alarm that gets a boot
-// guard filtered out of the logs, so it is not there for the deployment that
-// needed it. Same for the empty host (an unspecified bind) and for a name that
-// resolves only to loopback, which is safe and merely unusual.
+// Resolving the hostname matters. The callers ask one question — does this
+// address bind a specific non-loopback interface a LAN peer can reach — and the
+// answer for `lan-host.corp:8080` is yes, identically to the literal it resolves
+// to. Treating every hostname as unclassifiable would let the
+// -local-trust-forwarder refusal, whose entire job is catching a LAN bind with
+// the loopback-peer gate disabled, be skipped by naming the interface instead of
+// numbering it. The plaintext-listen refusal has the same hole.
+func listenHostIPs(host string) ([]net.IP, bool) {
+	ips, ok, _ := classifyListenHost(host)
+	return ips, ok
+}
+
+// classifyListenHost is listenHostIPs with the unknown answer kept apart from
+// the harmless one. ok=false with unresolved=false is a bind that names no
+// interface to judge (the empty host), which the callers read as "do not
+// refuse". unresolved=true is a name whose addresses
+// could not be established (a failed or empty lookup): the classifiers that gate
+// a refusal read it as "may be the interface the refusal exists for", so a
+// resolver failure cannot clear one.
 //
 // Bounded so a slow or dead resolver cannot hang boot: a hung daemon is a worse
-// outcome than a missed refusal, and the loud error-level log below still fires
-// for the unclassified case.
-func listenHostIPs(host string) ([]net.IP, bool) {
+// outcome than a slow refusal.
+func classifyListenHost(host string) (ips []net.IP, ok, unresolved bool) {
 	if host == "" {
-		return nil, false
+		return nil, false, false
 	}
 	if ip := net.ParseIP(host); ip != nil {
-		return []net.IP{ip}, true
+		return []net.IP{ip}, true, false
 	}
 	// "localhost" is loopback BY DEFINITION (RFC 6761) and is answered without a
 	// lookup, exactly as it was before this function existed. Resolving it would
@@ -173,19 +213,25 @@ func listenHostIPs(host string) ([]net.IP, bool) {
 	// deployment whose /etc/hosts is odd would silently lose the loopback
 	// classification rather than gain a better one.
 	if loopback.Host(strings.ToLower(host)) {
-		return []net.IP{net.IPv4(127, 0, 0, 1)}, true
+		return []net.IP{net.IPv4(127, 0, 0, 1)}, true, false
 	}
+	addrs, found := lookupListenHost(host)
+	for _, a := range addrs {
+		ips = append(ips, a.IP)
+	}
+	return ips, found, !found
+}
+
+// lookupListenHost resolves a host name through lookupListenIPs under
+// listenLookupTimeout; ok=false is a failed or empty answer.
+func lookupListenHost(host string) ([]net.IPAddr, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), listenLookupTimeout)
 	defer cancel()
 	addrs, err := lookupListenIPs(ctx, host)
 	if err != nil || len(addrs) == 0 {
 		return nil, false
 	}
-	out := make([]net.IP, 0, len(addrs))
-	for _, a := range addrs {
-		out = append(out, a.IP)
-	}
-	return out, true
+	return addrs, true
 }
 
 // listenLookupTimeout bounds the one boot-time DNS lookup above.
