@@ -163,13 +163,15 @@ func (s *Server) leaseRunnerExecution(ctx context.Context, run types.AgentRun, p
 		}
 		run = fresh
 	} else {
-		// The caller's copy may be older than a cancel, and a move's names the destination runner, which the row
-		// does not yet: only the state is read again under the lock, so a run that ended since is never leased.
+		// The caller's copy may be older than a cancel or an end change, and a move's names the destination
+		// runner, which the row does not yet: the state and both deadlines are read again under the lock, so a
+		// run that ended since is never leased and the lease carries the end as it stands. Only the runner binding
+		// stays the caller's.
 		cur, err := heldRead(ctx, func(ctx context.Context) (types.AgentRun, error) { return st.GetRun(ctx, run.ID) })
 		if err != nil {
 			return runnerExecution{}, err
 		}
-		run.State = cur.State
+		run.State, run.EndsAt, run.LifetimeCapAt = cur.State, cur.EndsAt, cur.LifetimeCapAt
 	}
 	renewed, err := heldRead(ctx, func(ctx context.Context) (time.Time, error) { return s.leaseSendable(ctx, st, run) })
 	if err != nil {
