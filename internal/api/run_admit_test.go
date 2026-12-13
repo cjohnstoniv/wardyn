@@ -454,6 +454,45 @@ func TestAbortQueuedRun_AFailedKillIsTriedAgain(t *testing.T) {
 	}
 }
 
+// slowFirstLoginKill is failsFirstLoginKill whose failing write first waits out a long stall, as a kill's does when
+// its wait for the run's start fence spends its attempt.
+type slowFirstLoginKill struct {
+	*failsFirstLoginKill
+	stall time.Duration
+}
+
+func (s *slowFirstLoginKill) UpdateRunStateIf(ctx context.Context, id uuid.UUID, from, to types.RunState) (bool, error) {
+	if to == types.RunKilled && !s.failed.Load() {
+		time.Sleep(s.stall)
+	}
+	return s.failsFirstLoginKill.UpdateRunStateIf(ctx, id, from, to)
+}
+
+// TestAbortQueuedRun_ASlowFailedKillLeavesTheNextAttemptItsRead: each store call in the abort has a bound of its own,
+// so a kill that stalls past heldStoreCallBound before it fails does not spend the retry's read of the run.
+// Catches: one bound over the whole retry loop.
+func TestAbortQueuedRun_ASlowFailedKillLeavesTheNextAttemptItsRead(t *testing.T) {
+	old := heldStoreCallBound
+	heldStoreCallBound = 50 * time.Millisecond
+	t.Cleanup(func() { heldStoreCallBound = old })
+	runID := uuid.New()
+	st := &slowFirstLoginKill{stall: 150 * time.Millisecond, failsFirstLoginKill: &failsFirstLoginKill{killableLoginRunStore: &killableLoginRunStore{
+		ssoLoginRunStore: ssoLoginRunStore{run: types.AgentRun{
+			ID: runID, Task: harnessLoginTask, Agent: awsSSOAgent,
+			CreatedBy: "alice@example.com", UpdatedAt: time.Now().UTC(),
+		}},
+		state: types.RunRunning,
+	}}}
+	cfg := baseTestConfig(newHarness(t), st)
+	cfg.Audit = &memAudit{}
+	srv := New(cfg)
+	srv.abortQueuedRunOn(context.Background(), runID, createRunComponentsAbortHint)
+	srv.WaitBackground()
+	if got := st.stateNow(); got != types.RunKilled {
+		t.Fatalf("promoted run state = %s after a slow failed kill, want KILLED", got)
+	}
+}
+
 // TestStartFresh_AHungLastReadFreesTheStartLock: a start's last read of the run under its start lock runs on the
 // start's context, which may have no deadline (an SSH channel, a request). A read that never answers ends at
 // uiDesktopRecheckWait: the start fails as a failed read, not a refusal, nothing is started, and the run's start lock is free,

@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/lifecycle"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -62,13 +63,17 @@ var (
 	unusedIdentityRevokeEvery = revokeOwedTick
 )
 
-// queuedInsertLateWindow is how long settleRefusedQueuedInsert keeps reading for a queued row whose insert answered
-// an error, every queuedInsertLatePoll: a commit can become visible after the first read found no row. Variables
-// only so a test can shorten them.
+// queuedInsertLateWindow is how long readQueuedInsert keeps reading a store that cannot wait for an open insert, every
+// queuedInsertLatePoll. Variables only so a test can shorten them.
 var (
 	queuedInsertLateWindow = 2 * time.Second
 	queuedInsertLatePoll   = 200 * time.Millisecond
 )
+
+// queuedInsertReader is a store that reads a queued run after the pool's open insert has finished (PG.QueuedRunAfterInsert).
+type queuedInsertReader interface {
+	QueuedRunAfterInsert(ctx context.Context, poolID, id uuid.UUID) (types.AgentRun, error)
+}
 
 // settleRefusedInsert settles the PENDING run runID, whose identity was minted before its insert answered err. A
 // row the insert stored, its commit landed with the reply lost, is failed from PENDING with its revoke cascade,
@@ -106,7 +111,7 @@ func (s *Server) revokeUnusedIdentity(ctx context.Context, runID uuid.UUID) {
 		return
 	}
 	s.recordAudit(ctx, s.auditEvent(&runID, types.ActorSystem, "wardynd", "run.revoke", runID.String(), "failure",
-		mustJSON(map[string]any{"identity_error": auditStep(ctx, auditStepRevokeIdentity, err, slog.String("run_id", runID.String()))})))
+		mustJSON(lifecycle.WithFailedSteps(map[string]any{"identity_error": auditStep(ctx, auditStepRevokeIdentity, err, slog.String("run_id", runID.String()))}))))
 	base := s.cfg.BaseCtx
 	if base == nil {
 		return
@@ -120,7 +125,7 @@ func (s *Server) revokeUnusedIdentity(ctx context.Context, runID uuid.UUID) {
 			}
 			if revokeStep(base, func(ctx context.Context) error { return s.cfg.Identity.RevokeRun(ctx, runID) }) == nil {
 				s.recordAudit(base, s.auditEvent(&runID, types.ActorSystem, "wardynd", "run.revoke", runID.String(), "success",
-					mustJSON(map[string]any{"failed_steps": []string{}})))
+					mustJSON(lifecycle.WithFailedSteps(map[string]any{}))))
 				return
 			}
 		}
@@ -129,32 +134,34 @@ func (s *Server) revokeUnusedIdentity(ctx context.Context, runID uuid.UUID) {
 	})
 }
 
-// settleRefusedQueuedInsert ends the QUEUED run runID when its queue insert answered err after storing it, so a
-// create answered with an error leaves no run waiting, or starting, behind it. The row is read back first: a
-// refusal before the commit leaves nothing to end. No row at the first read is read again for queuedInsertLateWindow,
-// since the insert's commit can still become visible; a row found then, or a read that failed, is ended by
+// settleRefusedQueuedInsert ends the QUEUED run runID, bound to pool, when its queue insert answered err after storing
+// it, so a create answered with an error leaves no run waiting, or starting, behind it. The row is read back first
+// (readQueuedInsert): a refusal before the commit leaves nothing to end. A found row, or a read that failed, is ended by
 // abortQueuedRunOn, which also kills a run a promoter took first. The read and the end each run on their own
 // detachedBounded context.
-func (s *Server) settleRefusedQueuedInsert(ctx context.Context, runID uuid.UUID, err error) {
+func (s *Server) settleRefusedQueuedInsert(ctx context.Context, runID uuid.UUID, pool *uuid.UUID, err error) {
 	if insertRefusedBeforeCommit(err) {
 		return
 	}
 	rctx, cancelRead := detachedBounded(ctx)
-	gerr := s.readQueuedInsert(rctx, runID)
+	gerr := s.readQueuedInsert(rctx, runID, pool)
 	cancelRead()
 	if errors.Is(gerr, store.ErrNotFound) {
 		return
 	}
-	actx, cancel := detachedBounded(ctx)
-	defer cancel()
-	slog.WarnContext(actx, "wardynd: a queued run's insert answered an error; a row it stored is ended",
+	slog.WarnContext(ctx, "wardynd: a queued run's insert answered an error; a row it stored is ended",
 		slog.String("run_id", runID.String()), slog.Any("insert_err", err), slog.Any("read_err", gerr))
-	s.abortQueuedRunOn(actx, runID, createRunInternalError)
+	s.abortQueuedRunOn(context.WithoutCancel(ctx), runID, createRunInternalError)
 }
 
-// readQueuedInsert reads run runID until it is found, the read fails, or queuedInsertLateWindow passes with no row;
-// that last answer is store.ErrNotFound.
-func (s *Server) readQueuedInsert(ctx context.Context, runID uuid.UUID) error {
+// readQueuedInsert reads run runID after the insert that may have stored it has finished: a store that can wait for the
+// pool's open insert does (the insert holds the pool row until its commit), so the answer is final. Any other store is
+// read until the run is found, the read fails, or queuedInsertLateWindow passes. store.ErrNotFound is a run not stored.
+func (s *Server) readQueuedInsert(ctx context.Context, runID uuid.UUID, pool *uuid.UUID) error {
+	if r, ok := s.cfg.Store.(queuedInsertReader); ok && pool != nil {
+		_, err := r.QueuedRunAfterInsert(ctx, *pool, runID)
+		return err
+	}
 	until := time.Now().Add(queuedInsertLateWindow)
 	for {
 		_, err := s.cfg.Store.GetRun(ctx, runID)

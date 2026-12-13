@@ -726,10 +726,34 @@ func TestSettleRefusedQueuedInsert_ALateRowIsEnded(t *testing.T) {
 			st := &lateQueuedStore{visibleAt: tc.visibleAt}
 			h.srv.cfg.Store = st
 			id := uuid.New()
-			h.srv.settleRefusedQueuedInsert(context.Background(), id, errInsertReplyLost)
+			h.srv.settleRefusedQueuedInsert(context.Background(), id, nil, errInsertReplyLost)
 			if got := slices.Equal(st.exited, []uuid.UUID{id}); got != tc.ended {
 				t.Fatalf("runs ended %v after %d reads; want the late row ended: %v", st.exited, st.reads, tc.ended)
 			}
 		})
+	}
+}
+
+// waitingInsertStore is lateQueuedStore that can wait for the pool's open insert (queuedInsertReader): its run is
+// never visible to a plain read, only to the read that waits.
+type waitingInsertStore struct {
+	*lateQueuedStore
+	pools []uuid.UUID
+}
+
+func (s *waitingInsertStore) QueuedRunAfterInsert(_ context.Context, pool, id uuid.UUID) (types.AgentRun, error) {
+	s.pools = append(s.pools, pool)
+	return types.AgentRun{ID: id, State: types.RunQueued}, nil
+}
+
+// A store that waits for the pool's open insert answers once, with no polling: the row it finds is ended.
+func TestSettleRefusedQueuedInsert_AStoreThatWaitsForTheInsertIsReadOnce(t *testing.T) {
+	h := newHarness(t)
+	st := &waitingInsertStore{lateQueuedStore: &lateQueuedStore{visibleAt: 1 << 30}}
+	h.srv.cfg.Store = st
+	id, pool := uuid.New(), uuid.New()
+	h.srv.settleRefusedQueuedInsert(context.Background(), id, &pool, errInsertReplyLost)
+	if !slices.Equal(st.exited, []uuid.UUID{id}) || !slices.Equal(st.pools, []uuid.UUID{pool}) || st.reads != 0 {
+		t.Fatalf("runs ended %v, pools read %v, plain reads %d; want the run ended after one read of pool %s", st.exited, st.pools, st.reads, pool)
 	}
 }

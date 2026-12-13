@@ -331,7 +331,7 @@ func (q queuedCreate) answer(s *Server, w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err != nil {
-		s.settleRefusedQueuedInsert(ctx, q.run.ID, err)
+		s.settleRefusedQueuedInsert(ctx, q.run.ID, q.run.RunnerPoolID, err)
 	}
 	if writeQueuedInsertFailure(w, r, pool.Name, err) {
 		return
@@ -654,14 +654,20 @@ func (s *Server) abortQueuedRun(ctx context.Context, runID uuid.UUID, hint strin
 	s.abortQueuedRunOn(context.WithoutCancel(ctx), runID, hint)
 }
 
-// abortQueuedRunOn is abortQueuedRun on a context its caller has already detached from the request, bounded or not.
+// abortQueuedRunOn is abortQueuedRun on a context its caller has already detached from the request. Each store call
+// runs on its own detachedBounded context, so a kill that spends its attempt does not spend the next attempt's read.
 func (s *Server) abortQueuedRunOn(ctx context.Context, runID uuid.UUID, hint string) {
-	if applied, _ := s.exitQueued(ctx, runID, types.RunFailed, "", hint); applied {
+	ectx, cancel := detachedBounded(ctx)
+	applied, _ := s.exitQueued(ectx, runID, types.RunFailed, "", hint)
+	cancel()
+	if applied {
 		return
 	}
 	var err error
 	for attempt := 0; attempt < supersedeCASAttempts; attempt++ {
-		run, gerr := s.cfg.Store.GetRun(ctx, runID)
+		rctx, cancelRead := detachedBounded(ctx)
+		run, gerr := s.cfg.Store.GetRun(rctx, runID)
+		cancelRead()
 		if err = gerr; err != nil || isTerminalRunState(run.State) {
 			break
 		}
