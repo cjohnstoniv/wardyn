@@ -403,7 +403,7 @@ func (s *Server) containProxyStartLocked(ctx context.Context, runID uuid.UUID, g
 }
 
 // stopUnconfirmedProxy stops the proxy of a run whose start failed after its driver answered, and
-// answers nil only once that stop is confirmed. A run still being dispatched fails, its sandbox
+// answers nil only once that stop is confirmed and the run's end, where one is owed, is recorded. A run still being dispatched fails, its sandbox
 // stopped (the dispatch's own RUNNING write then loses); a running run is lost (outage) with its
 // proxy stopped, or ended when it cannot be kept, as the lapsed-token sweep does. A run kept lost
 // has its proxy stopped again, an ended run whose sandbox is kept for its computer folder's copy
@@ -431,7 +431,7 @@ func (s *Server) stopUnconfirmedProxyAt(ctx context.Context, run types.AgentRun,
 		if !ok {
 			return errProxyStopUnconfirmed
 		}
-		return nil
+		return s.runEndRecorded(ctx, run.ID) // a failed or lost end write leaves the run live: not contained yet
 	case runIsKept(run) && !isTerminalRunState(run.State):
 		return s.stopLostSandboxAt(ctx, run, gen)
 	case run.State == types.RunRunning:
@@ -450,13 +450,10 @@ func (s *Server) stopUnconfirmedProxyAt(ctx context.Context, run types.AgentRun,
 		left := run.RunnerID == nil && s.stopProxyOrAudit(ctx, run.ID, run.SandboxRef, "run.reconcile") == nil
 		ok := left || s.stopSandboxOrAudit(ctx, run.ID, run.SandboxRef, "run.reconcile")
 		s.reconcileFinalize(ctx, run.ID, types.RunFailed, run.SandboxRef, unconfirmedRunHint(runStopHint(ctx, s.startInPlace(ctx, run.ID, gen), ok), cni))
-		switch {
-		case !ok:
+		if !ok {
 			return errProxyStopUnconfirmed
-		case left:
-			return s.runEndRecorded(ctx, run.ID)
 		}
-		return nil
+		return s.runEndRecorded(ctx, run.ID) // whether the sandbox was kept or stopped, the end must have landed
 	}
 	if isTerminalRunState(run.State) {
 		// A sandbox kept for its computer folder's copy back (folderKeepVerdict) stays only on a confirmed cut,
