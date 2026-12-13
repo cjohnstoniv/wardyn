@@ -57,6 +57,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Security
 
 - Wardyn's binaries, in its downloads and its container images, now build with Go 1.27.5 and `golang.org/x/net` v0.64.0, which carry the fix for the HTTP/2 advisory GO-2026-7052. Go 1.27.4 and `x/net` v0.63.0 are affected.
+- Host rules and policy stamps: a request path that matches a `hold` or `approve_each` rule's path only when case is ignored (`/Admin` against a rule on `/admin`) is now refused, as one matching a `deny` rule's path that way already was, since some servers ignore case. Once a run's egress was edited in place, a row its proxy sends under a run token that proxy held across the edit carries `policy_digest` `unknown`, since that token does not say which of the two policies the row was made under.
 
 ### Changed
 
