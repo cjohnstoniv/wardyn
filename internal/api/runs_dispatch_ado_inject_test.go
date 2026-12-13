@@ -566,12 +566,15 @@ func TestAddGitBrokerHosts_Merges(t *testing.T) {
 // organisation, and the classifier has no exemption for it (adoscope refuses
 // it like any other organisation's host).
 func TestADOEntraHostsNeverIncludeTheOrganisationlessVSSPSHost(t *testing.T) {
-	for _, org := range []string{"acme", "fabrikam", "contoso-dev"} {
+	for _, org := range []string{"acme", "fabrikam", "contoso-dev", "app"} {
 		for _, h := range adoEntraHosts(org) {
 			if strings.HasPrefix(strings.ToLower(h), "app.vssps.") {
 				t.Errorf("adoEntraHosts(%q) includes %q", org, h)
 			}
 		}
+	}
+	if got := adoEntraHosts("app"); !slices.Contains(got, "app.visualstudio.com") || !slices.Contains(got, "app.feeds.visualstudio.com") {
+		t.Errorf("adoEntraHosts(%q) = %v, want the rest of the organisation's hosts kept", "app", got)
 	}
 }
 
