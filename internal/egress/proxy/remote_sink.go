@@ -449,14 +449,32 @@ func (s *remoteSink) track(c net.Conn) func() {
 // the gate, which closes it on a pause or a lapse, and, when decisions go to a
 // runner sink (k8s runners), with that sink.
 func (p *Proxy) trackTunnel(c net.Conn) func() {
+	p.tunnels.Add(1)
 	untrackGate := p.lapse.track(c)
 	if p.sink == nil || p.sink.remote == nil {
-		return untrackGate
+		return func() {
+			untrackGate()
+			p.tunnels.Done()
+		}
 	}
 	untrackSink := p.sink.remote.track(c)
 	return func() {
 		untrackSink()
 		untrackGate()
+		p.tunnels.Done()
+	}
+}
+
+// waitTunnels waits for the tunnel handlers trackTunnel counts to return, for at most d.
+func (p *Proxy) waitTunnels(d time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		p.tunnels.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(d):
 	}
 }
 

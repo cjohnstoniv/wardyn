@@ -339,6 +339,10 @@ type Proxy struct {
 	meterOff    bool // Config.DisableModelUsage: no model-token metering; the zero value meters
 	noNetwork   bool // Config.NoNetwork: refuse every sandbox request (literalIPGuard, noNetworkDial)
 	pqRequire   bool // Config.TLSPostQuantum is require (post_quantum.go)
+
+	// tunnels counts the hijacked CONNECT tunnels and terminated-tunnel handlers still running (trackTunnel),
+	// which Shutdown waits for, bounded, before the decision sink closes so their last rows are reported.
+	tunnels sync.WaitGroup
 	// reserve keeps a must-record send's record at the control plane before the send (reserve.go); nil is off. Only
 	// a run whose decisions go to the control plane's own endpoint has one.
 	reserve *reserver
