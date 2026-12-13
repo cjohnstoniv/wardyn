@@ -106,6 +106,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Erasing a person (`audit_personal_fields`) now blanks a list source's `created_by` and `updated_by` when they name the person; before, a source kept the account id of whoever created or last changed it.
 - A run's image-build failure hint and its `run.build` failure rows, and a revive's image admission refusal and its `run.revive` denied row, no longer print a workspace's saved base image reference; they name the saved image instead (#4669). The success rows of a build are unchanged. An image a member named in the request is still named in a build failure; the builder's own error stays in the server log. A revive cannot tell the two apart, so it never prints the stored reference.
 - A run's policy view now finds the help contact of the restriction that decided a value by the restriction's id, which the run's policy record stores beside its name, so a restriction that was renamed, or whose name was reused, no longer shows another restriction's contact on an older run. A run recorded before the id was stored shows no contact for a restriction (#4394).
+- A Microsoft Entra directory search returns an authentication error when Graph answers 401 to the service-principal read, and the next App Role search reaches Graph again once the credential works. Only a 403 (the missing `Application.Read.All` permission) leaves App Role suggestions out.
 
 ### Documentation
 
