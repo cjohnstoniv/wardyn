@@ -403,10 +403,8 @@ func (p *Policy) methodAllowed(method string) bool {
 func (p *Policy) AllowsLiteralIP(host string, port int) bool {
 	// Callers already pass ip.String(); domainmatch.CanonHost is idempotent on that.
 	host = domainmatch.CanonHost(host)
-	if _, ok := p.deniedExact[host]; ok {
-		return false
-	}
-	if _, ok := p.deniedExactPort[hostPortKey(host, port)]; ok {
+	// The same deny predicate evalHost applies, so a live or wildcard deny also withdraws the exception.
+	if p.deniesHost(host, port) {
 		return false
 	}
 	if _, ok := p.allowedExact[host]; ok {

@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
 	"net/http"
 	"time"
 )
@@ -90,10 +91,18 @@ func (p *Proxy) reportLoaded(ctx context.Context, r LoadedReport, t reportTiming
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(backoff):
+		case <-time.After(retryWait(backoff)):
 		}
 		backoff = min(2*backoff, t.maxBackoff)
 	}
+}
+
+// retryWait is a uniform wait in (0, backoff], so reporters that failed together do not retry together.
+func retryWait(backoff time.Duration) time.Duration {
+	if backoff <= 1 {
+		return backoff
+	}
+	return 1 + rand.N(backoff)
 }
 
 // postLoadedReport sends one report and answers the response status.

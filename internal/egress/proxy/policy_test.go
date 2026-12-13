@@ -762,3 +762,34 @@ func TestMemoedFlagIsRequiredForTheMemoedRefusal(t *testing.T) {
 		}
 	}
 }
+
+// A literal IP that evalHost denies, by a live deny or a wildcard deny, keeps no private-address exception;
+// a port the deny does not name keeps its exact allowance.
+func TestAllowsLiteralIPFollowsEveryDeny(t *testing.T) {
+	const ip = "10.1.2.3"
+	allow := []string{ip}
+	for name, tc := range map[string]struct {
+		spec types.RunPolicySpec
+		live []string
+		port int
+	}{
+		"live deny":                 {types.RunPolicySpec{AllowedDomains: allow}, []string{ip}, 443},
+		"wildcard deny":             {types.RunPolicySpec{AllowedDomains: allow, DeniedDomains: []string{"*.1.2.3"}}, nil, 443},
+		"wildcard deny on its port": {types.RunPolicySpec{AllowedDomains: allow, DeniedDomains: []string{"*.1.2.3:8443"}}, nil, 8443},
+	} {
+		p := CompilePolicy(tc.spec)
+		if tc.live != nil {
+			p.live.set(tc.live)
+		}
+		if got := p.evalHost(ip, tc.port); got != hostDeny {
+			t.Errorf("%s: evalHost = %s, want deny", name, got)
+		}
+		if p.AllowsLiteralIP(ip, tc.port) {
+			t.Errorf("%s: the literal kept its exception", name)
+		}
+	}
+	p := CompilePolicy(types.RunPolicySpec{AllowedDomains: allow, DeniedDomains: []string{"*.1.2.3:8443"}})
+	if !p.AllowsLiteralIP(ip, 443) {
+		t.Error("a port the wildcard deny does not name lost its exact allowance")
+	}
+}

@@ -190,3 +190,19 @@ func TestLoadedReport_StopsOnAnOlderControlPlane(t *testing.T) {
 		mu.Unlock()
 	}
 }
+
+// Reporters that failed together choose different waits, each within the capped backoff.
+func TestLoadedReport_RetryWaitSpreadsWithinBackoff(t *testing.T) {
+	const backoff = 30 * time.Second
+	seen := map[time.Duration]bool{}
+	for range 64 {
+		w := retryWait(backoff)
+		if w <= 0 || w > backoff {
+			t.Fatalf("wait %v outside (0, %v]", w, backoff)
+		}
+		seen[w] = true
+	}
+	if len(seen) < 2 {
+		t.Fatalf("64 reporters chose the same wait %v", seen)
+	}
+}
