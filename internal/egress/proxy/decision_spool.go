@@ -231,12 +231,17 @@ func (s *decisionSink) noRoom(depth int, bytes, size int64, records int) bool {
 }
 
 // refused ends an admission that did not reserve. A full spool's refusal (the spool was seen full and
-// the admission deadline ran out) is counted; anything else is returned as it is.
+// the admission deadline ran out) is counted; anything else is returned as it is. A refusal the spool
+// could not count is counted for closeLocal's summary instead, as emitLocal counts a record it lost.
 func (s *decisionSink) refused(ctx context.Context, sawFull bool, err error) error {
 	if !sawFull || !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, runnerspool.ErrFull) {
 		return err
 	}
-	return errors.Join(runnerspool.ErrFull, s.refuse(ctx))
+	countErr := s.refuse(ctx)
+	if countErr != nil {
+		s.dropped.Add(1)
+	}
+	return errors.Join(runnerspool.ErrFull, countErr)
 }
 
 // lockCtx takes s.mu unless ctx ends first. A decision may hold s.mu for up to spoolAppendTimeout while

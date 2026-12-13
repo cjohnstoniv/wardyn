@@ -696,3 +696,68 @@ func TestLocalSinkReservesTheRecordSlotsOfAFollowUpRows(t *testing.T) {
 		t.Fatalf("%d record slots still held after release", s.heldRecords)
 	}
 }
+
+// setSpoolDropsExhausted sets the spool manifest's refusal count to its largest value, so the spool cannot
+// count another refusal.
+func setSpoolDropsExhausted(t *testing.T, dir string) {
+	t.Helper()
+	state := filepath.Join(dir, "state.json")
+	b, err := os.ReadFile(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	m["drops"] = json.RawMessage("18446744073709551615")
+	if b, err = json.Marshal(m); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(state, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An admission refused for a full spool is counted once: in the spool's refusal count when the spool takes
+// it, and otherwise in the close summary.
+func TestLocalSinkCountsAFullAdmissionRefusalOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		countFails   bool
+		wantDropped  uint64
+		wantRefusals uint64
+	}{
+		{"counted by the spool", false, 0, 1},
+		{"spool cannot count it", true, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, id := filepath.Join(t.TempDir(), "spool"), uuid.New()
+			s, err := newLocalDecisionSink(dir, id, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.close(context.Background())
+			setSpoolFill(t, dir, runnerspool.MaxRecords-1, 0)
+			if tc.countFails {
+				setSpoolDropsExhausted(t, dir)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			_, err = s.reserve(ctx, spoolRecordEnvelope)
+			cancel()
+			if !errors.Is(err, runnerspool.ErrFull) {
+				t.Fatalf("reserve = %v; want the spool full", err)
+			}
+			_, _, refusals, statErr := s.local.Stats(context.Background())
+			if statErr != nil {
+				t.Fatal(statErr)
+			}
+			if got := s.dropped.Load(); got != tc.wantDropped {
+				t.Fatalf("%d refusals left for the close summary, want %d", got, tc.wantDropped)
+			}
+			if !tc.countFails && refusals != tc.wantRefusals {
+				t.Fatalf("spool counts %d refusals, want %d", refusals, tc.wantRefusals)
+			}
+		})
+	}
+}
