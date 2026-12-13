@@ -663,8 +663,15 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// A held start's row is written at its release instead (releaseGatedStart).
 	s.auditCreatedDrives(ctx, run, spec, sb, p)
 	auditAgentPolicy := func() { s.auditAgentPolicy(ctx, run, agentPolicy, spec) }
+	// A held pod's containers start at its release, so its row is written there, once the start is confirmed
+	// (releaseGatedStart).
+	var auditHeldStart func()
 	if !agentPolicy.execLess {
-		auditAgentPolicy()
+		if sb.GateUID != "" {
+			auditHeldStart = auditAgentPolicy
+		} else {
+			auditAgentPolicy()
+		}
 		auditAgentPolicy = nil
 	}
 
@@ -684,7 +691,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// The sandbox's ref, then the driver's hash of the bytes its proxy was handed: a start that must
 	// confirm and cannot is stopped here, before the run goes RUNNING (run_proxy_readback.go). With
 	// WARDYN_START_AFTER_READBACK=on the run also waits here for its proxy's report (run_start_after_readback.go).
-	if !s.sandboxConfirmed(ctx, createCtx, run, spec, &sb, start, p) {
+	if !s.sandboxConfirmed(ctx, createCtx, run, spec, &sb, start, p, auditHeldStart) {
 		return
 	}
 
@@ -833,10 +840,10 @@ func redirectPlanScope(sc types.SiteConfig, preDomains []string, probe *types.Eg
 // WARDYN_START_AFTER_READBACK=on, waits for its proxy's report, then releases a held agent (run_gated_release.go);
 // false means the run must not start: a failure and a stop were attempted, and a store or runner failure can
 // leave the run STARTING or its stop unconfirmed.
-func (s *Server) sandboxConfirmed(ctx, createCtx context.Context, run types.AgentRun, spec runner.SandboxSpec, sb *runner.Sandbox, start proxyStartRec, p dispatchParams) bool {
+func (s *Server) sandboxConfirmed(ctx, createCtx context.Context, run types.AgentRun, spec runner.SandboxSpec, sb *runner.Sandbox, start proxyStartRec, p dispatchParams, auditHeldStart func()) bool {
 	sb.GuestSensor, sb.GuestSensorReason = runner.VetGuestSensorReply(spec.ProxyConfig.GuestSensorToken != "", sb.GuestSensor, sb.GuestSensorReason)
 	return s.gateHonoured(ctx, run, spec, *sb) && s.recordConfirmedSandbox(ctx, run, *sb, start) &&
-		s.awaitStartReadback(ctx, run, sb.Ref, start) && s.releaseGatedStart(ctx, createCtx, run, sb, start, p)
+		s.awaitStartReadback(ctx, run, sb.Ref, start) && s.releaseGatedStart(ctx, createCtx, run, sb, start, p, auditHeldStart)
 }
 
 // createRunSandbox is dispatch's create: a fresh start's reset mark (keptMachineResetting), then
@@ -856,11 +863,13 @@ func (s *Server) createRunSandbox(ctx, createCtx context.Context, run types.Agen
 	}
 	if !s.keptMachineResetting(ctx, run, kept) {
 		done()
+		s.abandonProxyStart(ctx, run.ID, start) // no create was asked for: no report or answer can arrive
 		return runnerExecution{}, runner.Sandbox{}, start, false
 	}
 	execution, sb, refused, err := s.leaseDeliverCreate(ctx, createCtx, run, spec, resident)
 	done()
 	if refused {
+		s.abandonProxyStart(ctx, run.ID, start)
 		s.keptResetNotAsked(ctx, run, kept)
 		s.unoweAgentCast(ctx, run)
 		return execution, sb, start, false // deliverResident failed the run and recorded why; no create was asked for

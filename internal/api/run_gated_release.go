@@ -108,8 +108,9 @@ func (s *Server) gateStartHeld(lctx context.Context, runID uuid.UUID, ref string
 // ends or supersedes the start is fully before or fully after it. It counts only when the runner confirmed it
 // and the lock was held throughout the call, within the call's deadline; anything else attempts to fail the
 // run and stop its sandbox (failGatedRelease). false means the run must not start: a failure and a stop were
-// attempted, and a store or runner failure can leave the run STARTING or its stop unconfirmed.
-func (s *Server) releaseGatedStart(ctx, createCtx context.Context, run types.AgentRun, sb *runner.Sandbox, start proxyStartRec, p dispatchParams) bool {
+// attempted, and a store or runner failure can leave the run STARTING or its stop unconfirmed. auditHeldStart, when set, runs once
+// the pod's containers have started, after the drive-mount row.
+func (s *Server) releaseGatedStart(ctx, createCtx context.Context, run types.AgentRun, sb *runner.Sandbox, start proxyStartRec, p dispatchParams, auditHeldStart func()) bool {
 	if sb.GateUID == "" {
 		return true
 	}
@@ -157,6 +158,9 @@ func (s *Server) releaseGatedStart(ctx, createCtx context.Context, run types.Age
 	s.bindAdoptedPod(ctx, run, *sb, start.gen) // an adopted run's row, bound to the pod just released; a no-op for any other
 	s.auditSandboxStart(ctx, run, *sb)
 	s.auditDriveMount(ctx, run.ID, run.CreatedBy, run.MachineKind, p.Drives, p.PortalDrives)
+	if auditHeldStart != nil {
+		auditHeldStart() // the agent's containers are up: the managed settings row says what they were started with
+	}
 	return true
 }
 
