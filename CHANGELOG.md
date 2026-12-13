@@ -57,6 +57,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Security
 
 - Wardyn's binaries, in its downloads and its container images, now build with Go 1.27.5 and `golang.org/x/net` v0.64.0, which carry the fix for the HTTP/2 advisory GO-2026-7052. Go 1.27.4 and `x/net` v0.63.0 are affected.
+- Azure Key Vault: `https://<vault>.vault.azure.net` and the same URL with `:443` name one vault, in key identities and in the pointers a row records; a pointer written either way is read, and any other port is a different vault. A signing-key version disabled at the vault is refused by every replica within a minute. A replacement the vault stored without confirming it is reported as a partial save, so the row names it and its revision moves; when the outcome cannot be read, the error says it is unknown.
 
 ### Changed
 
