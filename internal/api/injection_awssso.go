@@ -212,7 +212,12 @@ func (s *Server) resolveAWSSSOInjection(w http.ResponseWriter, r *http.Request,
 		return true
 	}
 
-	snapshot, ok := s.awsSSOGrantSnapshot(ctx, claims.RunID, grantID)
+	snapshot, ok, gerr := s.awsSSOGrantSnapshot(ctx, claims.RunID, grantID)
+	if gerr != nil {
+		// A grant list that did not answer is the store's, not the grant's: the
+		// proxy rides a 503 on its last-good header.
+		return fail(http.StatusServiceUnavailable, reasonSinkStoreUnavailable, sinkStoreUnreachable, nil)
+	}
 	if !ok {
 		// The grant exists (the broker just minted it) but its scope carries no
 		// snapshot: a 0.7.5-authored grant re-resolved by a 0.7.6 daemon, or a
@@ -517,25 +522,28 @@ func (s *Server) holdOrRefuseCredentialReauth(w http.ResponseWriter, r *http.Req
 
 // awsSSOGrantSnapshot reads the IMMUTABLE dispatch-time credential scope off
 // the grant itself (grantSnapshot).
-func (s *Server) awsSSOGrantSnapshot(ctx context.Context, runID, grantID uuid.UUID) (awsSSOScopeSnapshot, bool) {
+func (s *Server) awsSSOGrantSnapshot(ctx context.Context, runID, grantID uuid.UUID) (awsSSOScopeSnapshot, bool, error) {
 	var sn awsSSOScopeSnapshot
-	if !s.grantSnapshot(ctx, runID, grantID, &sn) || !sn.authored() {
-		return awsSSOScopeSnapshot{}, false
+	found, err := s.grantSnapshot(ctx, runID, grantID, &sn)
+	if err != nil || !found || !sn.authored() {
+		return awsSSOScopeSnapshot{}, false, err
 	}
-	return sn, true
+	return sn, true, nil
 }
 
 // grantSnapshot decodes the dispatch-time "snapshot" a grant's scope carries
-// into dst, false when the grant or its snapshot is absent. It looks the grant
-// up through the RUN's own grant list, which re-proves run binding (I1)
-// independently of the broker's own check.
-func (s *Server) grantSnapshot(ctx context.Context, runID, grantID uuid.UUID, dst any) bool {
+// into dst, found=false when the grant or its snapshot is absent and err when
+// the grant list could not be read: a read that failed is a transient store
+// answer, never an absent snapshot. It looks the grant up through the RUN's own
+// grant list, which re-proves run binding (I1) independently of the broker's own
+// check.
+func (s *Server) grantSnapshot(ctx context.Context, runID, grantID uuid.UUID, dst any) (bool, error) {
 	if s.cfg.Store == nil {
-		return false
+		return false, nil
 	}
 	grants, err := s.cfg.Store.ListGrantsByRun(ctx, runID)
 	if err != nil {
-		return false
+		return false, err
 	}
 	for _, g := range grants {
 		if g.ID != grantID {
@@ -545,9 +553,9 @@ func (s *Server) grantSnapshot(ctx context.Context, runID, grantID uuid.UUID, ds
 			Snapshot json.RawMessage `json:"snapshot"`
 		}
 		return json.Unmarshal(g.Spec.Scope, &sc) == nil && len(sc.Snapshot) > 0 &&
-			json.Unmarshal(sc.Snapshot, dst) == nil
+			json.Unmarshal(sc.Snapshot, dst) == nil, nil
 	}
-	return false
+	return false, nil
 }
 
 // authored reports whether a snapshot is present at all. OwnerSubject is

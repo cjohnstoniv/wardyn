@@ -240,7 +240,10 @@ func (s *Server) resolveADOInjection(w http.ResponseWriter, r *http.Request,
 		return true
 	}
 
-	snapshot, ok := s.adoEntraGrantSnapshot(ctx, claims.RunID, grantID)
+	snapshot, ok, gerr := s.adoEntraGrantSnapshot(ctx, claims.RunID, grantID)
+	if gerr != nil {
+		return fail(http.StatusServiceUnavailable, reasonSinkStoreUnavailable, sinkStoreUnreachable, nil)
+	}
 	if !ok {
 		// A grant naming this sentinel with no snapshot was hand-authored (a
 		// policy, an inline grant). The snapshot IS the authorization.
@@ -450,24 +453,13 @@ func (s *Server) adoEntraConfigFor(ctx context.Context, sn adoEntraScopeSnapshot
 // adoEntraGrantSnapshot reads the dispatch-time snapshot off the grant itself,
 // through the RUN's own grant list — which re-proves run binding independently
 // of the broker's own check (awsSSOGrantSnapshot's rule).
-func (s *Server) adoEntraGrantSnapshot(ctx context.Context, runID, grantID uuid.UUID) (adoEntraScopeSnapshot, bool) {
-	grants, err := s.cfg.Store.ListGrantsByRun(ctx, runID)
-	if err != nil {
-		return adoEntraScopeSnapshot{}, false
+func (s *Server) adoEntraGrantSnapshot(ctx context.Context, runID, grantID uuid.UUID) (adoEntraScopeSnapshot, bool, error) {
+	var sn adoEntraScopeSnapshot
+	found, err := s.grantSnapshot(ctx, runID, grantID, &sn)
+	if err != nil || !found || !sn.authored() {
+		return adoEntraScopeSnapshot{}, false, err
 	}
-	for _, g := range grants {
-		if g.ID != grantID {
-			continue
-		}
-		var sc struct {
-			Snapshot adoEntraScopeSnapshot `json:"snapshot"`
-		}
-		if json.Unmarshal(g.Spec.Scope, &sc) != nil || !sc.Snapshot.authored() {
-			return adoEntraScopeSnapshot{}, false
-		}
-		return sc.Snapshot, true
-	}
-	return adoEntraScopeSnapshot{}, false
+	return sn, true, nil
 }
 
 // driftFrom compares the snapshot against the LIVE provider row, returning the
