@@ -140,7 +140,7 @@ func TestPutReadsExtraHeaderNamesAsWritten(t *testing.T) {
 		"X-Authorization", "Cf-Aig-Authorization", "X-Upstream-Authorization", "X-Authentication", "X-Authenticate", "X-Oauth-Code",
 		"x-dbpassword", "x-usertoken", "x-authkey", "x-accesskey", "X-PortKey-Provider", "X-Dbpasswd"}
 	accepted := []string{"X-Monkey", "X-Keyring", "X-Tokenizer-Version", "X-Portkey-Provider", "X-Monkey2", "X-Tokenizer-V2",
-		"X-Author", "X-Authority-Id", "X-Turkey", "x-portkey-provider"}
+		"X-Author", "X-Authority-Id", "X-Turkey", "X-Stack-Eyes", "x-portkey-provider"}
 	for _, route := range extraHeaderPutRoutes {
 		for _, tc := range []struct {
 			names []string
