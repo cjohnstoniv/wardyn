@@ -3611,7 +3611,7 @@ exactly these terms.
     - once per host, and capped at 64 distinct hosts per run (`maxBlindHosts`);
     - a suppression past that cap is COUNTED on the decision sink's drop counter (surfacing as `egress:dropped-decisions-<n>`) rather than silently omitted,
     - so the blind rows are a lower bound on uninspected model tunnels, never a claim that there were no others.
-  - The `require_inspectable_llm` policy fails an opaque-transport run **closed** at schedule time for strict operators, and that refusal covers **both** Bedrock sub-modes (SigV4 and bearer), not only SigV4 (`enforceInspectableLLM`, [`internal/api/runs_dispatch_llm.go`](../internal/api/runs_dispatch_llm.go)).
+  - The `require_inspectable_llm` policy fails an opaque-transport run **closed** at schedule time for strict operators, covering both Bedrock sub-modes and any harness on the extractor-less OpenAI Responses route (`enforceInspectableLLM`, [`internal/api/runs_dispatch_llm.go`](../internal/api/runs_dispatch_llm.go)).
 - Detections recorded **without storing the secret** — detector + field path + offset + count + masked placeholder only; never the matched bytes, never a reversible hash.
 
 **Wardyn may NOT claim:**

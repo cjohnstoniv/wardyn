@@ -126,6 +126,47 @@ func TestCeilingReassert_NoProfileLeavesBedrockAlone(t *testing.T) {
 	}
 }
 
+// Through the real dispatchRun, a Bedrock bearer run under a profile that denies the Bedrock host has its lane
+// withheld by the ceiling re-assertion and writes no run.bedrock.configure row; the same run with no profile
+// writes its one row, which also shows the fixture reaches the row.
+func TestDispatchRun_CeilingWithheldBedrockLaneWritesNoConfigureRow(t *testing.T) {
+	const host = "vpce-1.bedrock-runtime.us-west-2.vpce.amazonaws.com"
+	p := brBearerProvider()
+	for name, tc := range map[string]struct {
+		ceiling governanceCeiling
+		want    int
+	}{
+		"profile denies the Bedrock host": {governanceCeiling{Unit: &ResolvedUnit{Name: "walled"}, Spec: types.RunPolicySpec{DeniedDomains: []string{host}}}, 0},
+		"no profile":                      {governanceCeiling{}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rn := &fakeRunner{}
+			srv, st, audit, run := dispatchTeardownFixture(t, rn, types.RunPending)
+			run.Task, run.CreatedBy, run.ModelProviderID = "", subOwner, p.ID
+			st.run, st.site = run, types.SiteConfig{ModelProviders: providerBlock(p)}
+			sec := &memSecrets{m: map[string][]byte{}, owned: map[string]map[string][]byte{}}
+			if err := sec.For(subOwner).Put(context.Background(), providerSecretName(p.UID, providerKeyPart), []byte(brOwnerKey)); err != nil {
+				t.Fatal(err)
+			}
+			srv.cfg.Store, srv.cfg.Secrets, srv.cfg.MaskRegistry = &grantRecStore{dispatchTestStore: st}, sec, secretmask.NewRegistry()
+			srv.dispatchRun(context.Background(), run, ceilingForDispatch(tc.ceiling, adoEntraUngraded(), bedrockCredUngraded()),
+				dispatchParams{RunToken: "run-token", Image: "wardyn/claude-code:latest"})
+			if rn.createCalls != 1 {
+				t.Fatalf("the sandbox was not created; events: %s", auditDump(audit.snapshot(), run.ID))
+			}
+			n := 0
+			for _, ev := range audit.snapshot() {
+				if ev.Action == "run.bedrock.configure" {
+					n++
+				}
+			}
+			if n != tc.want {
+				t.Errorf("run.bedrock.configure rows = %d, want %d", n, tc.want)
+			}
+		})
+	}
+}
+
 // reassertDroppedLanes pulls dropped_broker_lanes out of the single
 // run.ceiling.reassert row.
 func reassertDroppedLanes(t *testing.T, audit *recRecorder) []string {

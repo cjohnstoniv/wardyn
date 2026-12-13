@@ -265,6 +265,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	withheldFrom := slices.Clone(injections) // the rules before the ceiling, for the gateway entries it leaves unpaired
 	allGrantRows := grantRows                // before the ceiling drops any: a withheld grant's read_refs still narrow
 	grantRows, unboundInjections := s.reassertCeilingDenies(ctx, run, &policy, &injections, ceiling, layers, grantRows, &p, sandboxEnv, &llm, &plan.bedrockMITMHosts, &p.Components.MITMHosts)
+	s.recordBedrockTransport(ctx, plan.bedrockRun, llm) // the lane as the ceiling left it: none when it withheld it
 	plan.bedrockMITMHosts = keepModelGatewayInterception(p.modelLimit.set() || p.modelBudget.set(), plan, pruneWithheldGatewayInterception(withheldFrom, injections, plan.bedrockMITMHosts))
 	withdrawADOLane(withholding{deny: ceiling.deny, layers: layers}, &ado, &policy, p.Policy.AllowedDomains) // no gate or interception entry ships for a withdrawn lane
 	plan.withdrawSigV4(signsBedrock, llm)
@@ -302,7 +303,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	orgConfigKeys := s.applyComponentConfigEnv(ctx, run, p.Components.Config, sandboxEnv)
 	// After the component config, which it overrides, and before the env-secret grants, which then refuse to override it.
 	orgConfigKeys = withoutKeys(orgConfigKeys, s.applyRunTraceEnv(run, proxyURL, s.runTraceExport(run, policy), sandboxEnv))
-	secretEnvKeys, resident, placedEnv := s.resolveEnvSecretValues(ctx, run, policy, grantRows, sandboxEnv)
+	secretEnvKeys, resident, placedEnv, envDeliveredBy := s.resolveEnvSecretValues(ctx, run, policy, grantRows, sandboxEnv)
 	addPlacedSecrets(&policy, placedEnv...) // before the sidecar policy and the audited snapshot copy it
 	// After every writer above, so a value an operator set for it stands.
 	applyClaudeToolSearchDefault(run, sandboxEnv)
@@ -321,7 +322,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	}
 	// Last of the env writers' credential work, after every injection above is
 	// authored, so its one-credential-per-host check sees them all.
-	placeholderMITM := s.placeEnvSecrets(ctx, run, policy, p, grantRows, secretEnvKeys, sandboxEnv, &injections)
+	placeholderMITM := s.placeEnvSecrets(ctx, run, policy, p, grantRows, envDeliveredBy, sandboxEnv, &injections)
 	resident = s.placeResidentEnvSecrets(ctx, run, policy, p, sandboxEnv, &injections, resident)
 	secretEnv := splitSecretEnv(sandboxEnv, dispatchSecretEnvKeys(secretEnvKeys, llm))
 

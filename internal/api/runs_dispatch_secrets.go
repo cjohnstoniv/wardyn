@@ -136,7 +136,7 @@ const envAllowMemberEnvSecret = "WARDYN_ALLOW_USER_ENV_SECRET"
 // model-credential variable (modelEnvNames; resolveProviderLane refuses that run). It REPORTS the names it
 // filled so splitSecretEnv moves them onto SandboxSpec.SecretEnv (k8s secretKeyRef, not the Pod spec).
 func (s *Server) resolveEnvSecretGrants(ctx context.Context, run types.AgentRun, policy types.RunPolicySpec, sandboxEnv map[string]string) []string {
-	names, _, _ := s.resolveEnvSecretValues(ctx, run, policy, nil, sandboxEnv)
+	names, _, _, _ := s.resolveEnvSecretValues(ctx, run, policy, nil, sandboxEnv)
 	return names
 }
 
@@ -146,9 +146,10 @@ func (s *Server) resolveEnvSecretGrants(ctx context.Context, run types.AgentRun,
 // grant's placeholder, which the runner fills from its keystore; the value is
 // returned, in grant-id order, for deliverResident and nothing else. placed is the
 // values it wrote into sandboxEnv (never a runner_resident one), for the known-secret
-// check (addPlacedSecrets).
+// check (addPlacedSecrets). by[i] is the grant that delivered resolvedNames[i], so a later pass reads the
+// delivering grant and never guesses it from policy order, as resolveFileSecretValues does for files.
 func (s *Server) resolveEnvSecretValues(ctx context.Context, run types.AgentRun, policy types.RunPolicySpec, rows []types.CredentialGrant,
-	sandboxEnv map[string]string) (resolvedNames []string, resident []residentValue, placed [][]byte) {
+	sandboxEnv map[string]string) (resolvedNames []string, resident []residentValue, placed [][]byte, by []types.GrantSpec) {
 	for _, g := range policy.EligibleGrants {
 		if g.Kind != types.GrantEnvSecret {
 			continue
@@ -181,7 +182,7 @@ func (s *Server) resolveEnvSecretValues(ctx context.Context, run types.AgentRun,
 				skip = "secret could not be resolved"
 			} else {
 				sandboxEnv[name] = placement.ResidentPlaceholder(row.ID)
-				resolvedNames = append(resolvedNames, name)
+				resolvedNames, by = append(resolvedNames, name), append(by, g)
 				resident = append(resident, v)
 			}
 		}
@@ -205,7 +206,7 @@ func (s *Server) resolveEnvSecretValues(ctx context.Context, run types.AgentRun,
 				skip = "the run's masking manifest could not record the value"
 			default:
 				sandboxEnv[name] = string(val)
-				resolvedNames = append(resolvedNames, name)
+				resolvedNames, by = append(resolvedNames, name), append(by, g)
 				placed = append(placed, val)
 			}
 		}
@@ -221,7 +222,7 @@ func (s *Server) resolveEnvSecretValues(ctx context.Context, run types.AgentRun,
 			run.ID.String(), outcome, mustJSON(data)))
 	}
 	slices.SortFunc(resident, residentByGrantID)
-	return resolvedNames, resident, placed
+	return resolvedNames, resident, placed, by
 }
 
 // residentGrantRow is the stored row an env_secret policy grant was written
