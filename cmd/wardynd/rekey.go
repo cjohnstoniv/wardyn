@@ -177,6 +177,13 @@ func rotateAgeKeyMode(f *bootFlags, keyPath string) error {
 	if err := refuseStagedKey(staged, keyPath); err != nil {
 		return err
 	}
+	// The rollback copy is written after the commit, so its temp name is checked
+	// now: an occupied one is refused before the store moves.
+	if prev != "" {
+		if _, err := os.Lstat(keyPath + ".bak.tmp"); err == nil || !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("refusing to rotate: %s.bak.tmp exists; move it aside and re-run", keyPath)
+		}
+	}
 	if err := writeKeyFile(staged, newID.String()); err != nil {
 		return fmt.Errorf("stage the new key file: %w", err)
 	}
@@ -324,14 +331,19 @@ func kekFingerprint(id age.Identity) string {
 	return fp
 }
 
-// writeKeyFile writes an age identity 0600 via a sibling temp + rename, so a
-// reader never sees a half-written key and the mode is never briefly wider.
+// writeKeyFile writes an age identity 0600 via an exclusively created sibling
+// temp + rename, so a reader never sees a half-written key and the mode is never
+// briefly wider.
 // Deliberately not gt_rotator.go's writeTokenFileAtomic: that one deletes its
 // temp file unconditionally, which is right for a regenerable token and wrong
 // for the only copy of a master key.
 func writeKeyFile(path, identity string) error {
 	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	// O_EXCL: the temp file is always a fresh 0600 inode of this call's own. An
+	// occupied name (a file, or a symlink, which O_EXCL does not follow) is
+	// refused and left exactly as it was, so it is never opened, truncated or
+	// removed here.
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}

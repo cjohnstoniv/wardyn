@@ -379,6 +379,42 @@ func TestRotateAgeKeyMode_HoldsTheSingleInstanceLockWhileRotating(t *testing.T) 
 	}
 }
 
+// TestRotateAgeKeyMode_RefusesAnOccupiedRollbackTempName: an entry already at the
+// rollback copy's temp name is refused before the store moves, and it keeps its
+// contents and mode.
+func TestRotateAgeKeyMode_RefusesAnOccupiedRollbackTempName(t *testing.T) {
+	dsn, pool := rotateDatabase(t)
+	oldID := newX25519Identity(t)
+	seedRotateStore(t, pool, oldID)
+	before := readEveryRow(t, pool, oldID)
+
+	keyPath := t.TempDir() + "/age.key"
+	if err := os.WriteFile(keyPath, []byte(oldID.String()+"\n"), 0o600); err != nil {
+		t.Fatalf("write the current key file: %v", err)
+	}
+	occupied := keyPath + ".bak.tmp"
+	if err := os.WriteFile(occupied, []byte("occupant\n"), 0o644); err != nil {
+		t.Fatalf("plant the occupant: %v", err)
+	}
+
+	err := rotateAgeKeyMode(rekeyFlags(dsn, "pg", oldID.String()), keyPath)
+	if err == nil || !strings.Contains(err.Error(), occupied) {
+		t.Fatalf("err = %v, want the refusal naming %s", err, occupied)
+	}
+	if b, _ := os.ReadFile(occupied); string(b) != "occupant\n" {
+		t.Errorf("the occupant's contents changed: %q", b)
+	}
+	if st, serr := os.Stat(occupied); serr != nil || st.Mode().Perm() != 0o644 {
+		t.Errorf("the occupant's mode changed or it was removed: %v, %v", st, serr)
+	}
+	for _, leftover := range []string{keyPath + ".new", keyPath + ".bak"} {
+		if _, serr := os.Stat(leftover); !errors.Is(serr, os.ErrNotExist) {
+			t.Errorf("a refused rotation left %s behind (stat err = %v)", leftover, serr)
+		}
+	}
+	assertEveryRowReadsUnder(t, pool, before, oldID, newIdentity(t))
+}
+
 // TestRotateAgeKeyMode_RefusesAStagedKeyLeftAfterTheFirstCheck: a staged key
 // that appears after the first check passed (a racing run's) is caught by the
 // check under the rekey lock, which refuses before the file is overwritten or
