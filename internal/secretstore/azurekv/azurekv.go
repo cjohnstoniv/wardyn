@@ -25,6 +25,7 @@ package azurekv
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
@@ -34,6 +35,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -58,12 +60,14 @@ const maxValue = 18 * 1024
 // contentType marks a value Wardyn wrote: the base64 of the bytes.
 const contentType = "application/octet-stream;base64"
 
-// The tags that bind a value to its row.
+// The tags that bind a value to its row. tagWrite is not part of the binding:
+// it names the one write that made a version (see resolveUnconfirmed).
 const (
 	tagOwner  = "wardyn-owner"
 	tagName   = "wardyn-name"
 	tagKind   = "wardyn-kind"
 	tagFormat = "wardyn-format"
+	tagWrite  = "wardyn-write"
 )
 
 // Config is the store's configuration (docs/ENV.md, WARDYN_AZURE_*).
@@ -339,10 +343,13 @@ func (s *Store) Put(ctx context.Context, owner, name, prev string, value []byte,
 	body := map[string]any{
 		"value":       base64.StdEncoding.EncodeToString(value),
 		"contentType": contentType,
-		"tags":        binding(owner, name),
 	}
 	for attempt := 0; ; attempt++ {
 		sn := s.secretName(owner, name, gen)
+		marker := writeMarker()
+		tags := binding(owner, name)
+		tags[tagWrite] = marker
+		body["tags"] = tags
 		if createOnly {
 			if err := s.refuseExisting(ctx, sn); err != nil {
 				return "", err
@@ -351,7 +358,9 @@ func (s *Store) Put(ctx context.Context, owner, name, prev string, value []byte,
 		var set bundle
 		status, err := s.c.call(ctx, http.MethodPut, "secrets/"+sn, body, &set)
 		if err == nil {
-			err = s.confirmWrite(status, set.ID, sn)
+			if err = s.confirmWrite(status, set.ID, sn); err != nil && status/100 == 2 {
+				return s.resolveUnconfirmed(ctx, sn, marker, prev, older, err)
+			}
 		}
 		if statusOf(err) == http.StatusConflict && attempt < 3 {
 			// Purge the deleted secret and reuse the name, or move on.
@@ -374,6 +383,39 @@ func (s *Store) Put(ctx context.Context, owner, name, prev string, value []byte,
 		}
 		return s.keepSpelling(s.ref(sn, len(older)+1), prev), nil
 	}
+}
+
+// writeMarker is a fresh random tag value that tells one write's version from
+// every other version of the same secret.
+func writeMarker() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// resolveUnconfirmed settles a write the vault answered 2xx without
+// confirming it: the vault may still have stored the version, and a Get
+// follows the latest version of the row's secret, so the old ref would read the
+// new value. The listing of the row-derived secret says which: a version
+// carrying this write's marker means the replacement is live, reported as a
+// partial save with its ref, so the row names it and its revision moves; no such
+// version means nothing was stored; a listing that cannot be read leaves the
+// outcome unknown, and says so. It runs detached from the caller's deadline,
+// as the retirement of the earlier versions does.
+func (s *Store) resolveUnconfirmed(ctx context.Context, sn, marker, prev string, older []bundle, unconfirmed error) (string, error) {
+	ctx = context.WithoutCancel(ctx)
+	all, err := s.versions(ctx, sn)
+	if err != nil {
+		return "", fmt.Errorf("%w; whether the vault stored the new value is unknown, because the versions of %s could not be listed: %w", unconfirmed, sn, err)
+	}
+	if !slices.ContainsFunc(all, func(b bundle) bool { return b.Tags[tagWrite] == marker }) {
+		return "", unconfirmed
+	}
+	err = fmt.Errorf("the new value is written to %s, but the vault's answer did not confirm it (%w): %w", sn, unconfirmed, secretstore.ErrRowNotWritten)
+	if derr := s.disable(ctx, sn, older); derr != nil {
+		err = fmt.Errorf("%w; an earlier version is still enabled (the next save retries): %w", err, derr)
+	}
+	return s.keepSpelling(s.ref(sn, len(older)+1), prev), err
 }
 
 // confirmWrite checks that a Set Secret answer is the vault's confirmation: a

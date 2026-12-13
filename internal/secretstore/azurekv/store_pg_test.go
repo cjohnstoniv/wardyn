@@ -1091,6 +1091,41 @@ func TestStoreMode_DisableFailureAdvancesTheRevision(t *testing.T) {
 	}
 }
 
+// A replacement the vault stored but did not confirm (its answer names no
+// version of this secret) still serves the new value through the old ref: the
+// row must name it and its revision must move, as for any partial save.
+func TestStoreMode_UnconfirmedAcknowledgmentAdvancesTheRevision(t *testing.T) {
+	pool := throwawayDB(t)
+	f := newFakeKV(t)
+	s := storeMode(t, pool, newFakeStore(t, f), nil)
+	ctx := t.Context()
+	if err := s.Put(ctx, "k", []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	rev0, err := s.Revision(ctx, "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.setID = func(_, version string) string { return f.id("secrets", "someone-else", version) }
+	f.mu.Unlock()
+	if err := s.Put(ctx, "k", []byte("new")); !errors.Is(err, secretstore.ErrRowNotWritten) {
+		t.Fatalf("Put with an unconfirmed acknowledgment = %v; want ErrRowNotWritten", err)
+	}
+	if rev1, err := s.Revision(ctx, "k"); err != nil || rev1 == rev0 {
+		t.Fatalf("Revision after the unconfirmed save = (%q, %v); want one that differs from %q", rev1, err, rev0)
+	}
+	if v, err := s.Get(ctx, "k"); err != nil || string(v) != "new" {
+		t.Fatalf("Get = (%q, %v); want the new value", v, err)
+	}
+	if err := s.Delete(secretstore.WithIfRevision(ctx, rev0), "k"); !errors.Is(err, secretstore.ErrRevisionChanged) {
+		t.Fatalf("Delete with the old revision = %v; want ErrRevisionChanged", err)
+	}
+	if v, err := s.Get(ctx, "k"); err != nil || string(v) != "new" {
+		t.Fatalf("Get after the refused delete = (%q, %v); want the new value", v, err)
+	}
+}
+
 // The caller's context ending after the vault accepted the new value, while
 // the earlier version is being retired, must not leave the revision behind.
 func TestStoreMode_CancelAfterTheVaultAcceptsStillMovesTheRevision(t *testing.T) {

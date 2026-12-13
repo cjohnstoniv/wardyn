@@ -885,8 +885,11 @@ func TestPut_A404ToTheWriteIsNotAConfirmedWrite(t *testing.T) {
 	}
 }
 
-// A 2xx whose id names another secret, or no version, does not confirm the write.
-func TestPut_AnIdThatIsNotTheSecretIsNotAConfirmedWrite(t *testing.T) {
+// A 2xx whose id names another secret, or no version, does not confirm the
+// write. The version it stored carries the write's marker, so the answer is a
+// partial save: the ref of the live replacement comes back with
+// ErrRowNotWritten.
+func TestPut_AnIdThatIsNotTheSecretIsAPartialSaveWhenTheWriteLanded(t *testing.T) {
 	for name, id := range map[string]func(f *fakeKV) func(name, version string) string{
 		"another secret": func(f *fakeKV) func(string, string) string {
 			return func(_, version string) string { return f.id("secrets", "someone-else", version) }
@@ -905,21 +908,71 @@ func TestPut_AnIdThatIsNotTheSecretIsNotAConfirmedWrite(t *testing.T) {
 			f.mu.Lock()
 			f.setID = id(f)
 			f.mu.Unlock()
-			got, err := s.Put(t.Context(), "", "k", "", []byte("v"), false)
-			if err == nil || got != "" {
-				t.Fatalf("Put = (%q, %v); want no ref and an error", got, err)
+			ref, err := s.Put(t.Context(), "", "k", "", []byte("v"), false)
+			if !errors.Is(err, secretstore.ErrRowNotWritten) || ref == "" {
+				t.Fatalf("Put = (%q, %v); want the live ref with ErrRowNotWritten", ref, err)
 			}
-			if errors.Is(err, secretstore.ErrRowNotWritten) {
-				t.Fatalf("Put error = %v; an unconfirmed write is not a partial one", err)
+			if v, err := s.Get(t.Context(), "", "k", ref); err != nil || string(v) != "v" {
+				t.Fatalf("Get(%q) = (%q, %v); want the value the write stored", ref, v, err)
 			}
 		})
 	}
 }
 
+// A 2xx without a confirming id for a write that stored nothing is a plain
+// failure: no ref, no ErrRowNotWritten, and the earlier version stays the one
+// the row reads.
+func TestPut_AnUnconfirmedWriteThatStoredNothingIsAPlainFailure(t *testing.T) {
+	f := newFakeKV(t)
+	s := newFakeStore(t, f)
+	ctx := t.Context()
+	ref, err := s.Put(ctx, "", "k", "", []byte("old"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.dropSet, f.setID = true, func(_, version string) string { return f.id("secrets", "someone-else", version) }
+	f.mu.Unlock()
+	got, err := s.Put(ctx, "", "k", ref, []byte("new"), false)
+	if err == nil || got != "" || errors.Is(err, secretstore.ErrRowNotWritten) {
+		t.Fatalf("Put = (%q, %v); want no ref and a plain error", got, err)
+	}
+	if v, err := s.Get(ctx, "", "k", ref); err != nil || string(v) != "old" {
+		t.Fatalf("Get = (%q, %v); want the old value", v, err)
+	}
+}
+
+// When the versions cannot be listed after an unconfirmed answer, the outcome
+// is unknown and the error says so: it is neither a partial save nor a clean
+// failure.
+func TestPut_AnUnconfirmedWriteWhoseOutcomeCannotBeReadIsUnknown(t *testing.T) {
+	f := newFakeKV(t)
+	s := newFakeStore(t, f)
+	ctx := t.Context()
+	ref, err := s.Put(ctx, "", "k", "", []byte("old"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.setID = func(_, version string) string { return f.id("secrets", "someone-else", version) }
+	f.after = func(r *http.Request) { // the listing that follows the write is refused
+		if r.Method == http.MethodPut {
+			f.mu.Lock()
+			f.force, f.after = []int{http.StatusForbidden}, nil
+			f.mu.Unlock()
+		}
+	}
+	f.mu.Unlock()
+	got, err := s.Put(ctx, "", "k", ref, []byte("new"), false)
+	if err == nil || got != "" || errors.Is(err, secretstore.ErrRowNotWritten) || !strings.Contains(err.Error(), "unknown") {
+		t.Fatalf("Put = (%q, %v); want no ref and an error that says the outcome is unknown", got, err)
+	}
+}
+
 // An id off this vault, a relative one, or one carrying a query or fragment
-// is no confirmation either: the earlier version stays enabled and no ref
-// comes back.
-func TestPut_AnIdOffThisVaultIsNotAConfirmedWrite(t *testing.T) {
+// is no confirmation either; the write landed, so the replacement comes back
+// as a partial save, with the earlier version retired.
+func TestPut_AnIdOffThisVaultIsAPartialSaveWhenTheWriteLanded(t *testing.T) {
 	for name, id := range map[string]func(f *fakeKV, name, version string) string{
 		"another vault": func(_ *fakeKV, name, version string) string {
 			return "https://other.vault.azure.net/secrets/" + name + "/" + version
@@ -945,16 +998,19 @@ func TestPut_AnIdOffThisVaultIsNotAConfirmedWrite(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			patches := f.count("PATCH")
 			f.mu.Lock()
 			f.setID = func(name, version string) string { return id(f, name, version) }
 			f.mu.Unlock()
 			got, err := s.Put(ctx, "", "k", ref, []byte("new"), false)
-			if err == nil || got != "" || errors.Is(err, secretstore.ErrRowNotWritten) {
-				t.Fatalf("Put = (%q, %v); want no ref and a plain error", got, err)
+			if !errors.Is(err, secretstore.ErrRowNotWritten) || !strings.HasSuffix(got, "#2") {
+				t.Fatalf("Put = (%q, %v); want the live ref at count 2 with ErrRowNotWritten", got, err)
 			}
-			if n := f.count("PATCH"); n != patches {
-				t.Fatalf("%d PATCH calls after the unconfirmed write; want none", n-patches)
+			sn, _, _, _ := s.parse("", "k", got)
+			if enabled, total := f.liveVersions(sn); enabled != 1 || total != 2 {
+				t.Fatalf("versions: %d enabled of %d; want 1 of 2", enabled, total)
+			}
+			if v, err := s.Get(ctx, "", "k", ref); err != nil || string(v) != "new" {
+				t.Fatalf("Get through the old ref = (%q, %v); want the replacement", v, err)
 			}
 		})
 	}

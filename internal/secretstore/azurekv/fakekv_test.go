@@ -71,6 +71,9 @@ type fakeKV struct {
 	// setID, when set, rewrites the id a Set Secret answer carries
 	// (name and version are the real ones).
 	setID func(name, version string) string
+	// dropSet, when set, answers a Set Secret as if it had stored the version
+	// but stores nothing.
+	dropSet bool
 
 	// keys are the Key Vault keys (fakekeys_test.go), by lowercase name;
 	// keyOps logs each crypto call as "<op> <alg>"; shortUnwrap makes
@@ -389,12 +392,14 @@ func (f *fakeKV) set(w http.ResponseWriter, r *http.Request, name string) {
 	_, _ = rand.Read(b)
 	f.tick++
 	v := &kvVersion{id: hex.EncodeToString(b), value: body.Value, contentType: body.ContentType, tags: body.Tags, enabled: true, created: time.Now().Unix()*1000 + int64(f.tick)}
-	s := f.secrets[name]
-	if s == nil {
-		s = &kvSecret{}
-		f.secrets[name] = s
+	if !f.dropSet {
+		s := f.secrets[name]
+		if s == nil {
+			s = &kvSecret{}
+			f.secrets[name] = s
+		}
+		s.versions = append(s.versions, v)
 	}
-	s.versions = append(s.versions, v)
 	m := f.item(name, v, true)
 	m["value"] = v.value
 	if f.setID != nil {
