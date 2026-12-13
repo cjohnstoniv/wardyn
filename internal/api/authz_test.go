@@ -989,9 +989,13 @@ var routeMatrix = map[string]classifiedRoute{
 	"DELETE /api/v1/model-providers/{id}/credential": {class: classMember},
 	// Each person's own sign-in for a provider (MP-13): who may sign in to a
 	// given provider is provider_signin_test.go's job.
-	"POST /api/v1/model-providers/{id}/sign-in": {class: classMember},
-	"PUT /api/v1/model-providers/{id}/sign-in":  {class: classMember},
-	"POST /api/v1/components/{id}/sign-in":      {class: classMember},
+	"POST /api/v1/model-providers/{id}/sign-in":        {class: classMember},
+	"GET /api/v1/model-providers/{id}/sign-in":         {class: classMember},
+	"POST /api/v1/model-providers/{id}/sign-in/choice": {class: classMember},
+	"PUT /api/v1/model-providers/{id}/sign-in":         {class: classMember},
+	"POST /api/v1/components/{id}/sign-in":             {class: classMember},
+	"GET /api/v1/components/{id}/sign-in":              {class: classMember},
+	"POST /api/v1/components/{id}/sign-in/choice":      {class: classMember},
 
 	// The workspace READS stay member-class: an operator-owned workspace — every
 	// pre-0048 row — is readable by any authenticated caller exactly as before.

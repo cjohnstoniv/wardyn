@@ -1,0 +1,469 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
+	"github.com/cjohnstoniv/wardyn/internal/types"
+	"github.com/cjohnstoniv/wardyn/test/awsssofake"
+)
+
+// tokenFaults answers the fake's next CreateToken calls with these AWS error
+// types, in order; "" lets one through.
+type tokenFaults struct {
+	mu    sync.Mutex
+	codes []string
+}
+
+func (f *tokenFaults) add(codes ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.codes = append(f.codes, codes...)
+}
+
+func (f *tokenFaults) next() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.codes) == 0 {
+		return ""
+	}
+	c := f.codes[0]
+	f.codes = f.codes[1:]
+	return c
+}
+
+// signInClock is the server's clock, moved by the test.
+type signInClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *signInClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *signInClock) step(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+type serverSignIn struct {
+	srv    *Server
+	st     *signInStore
+	audit  *memAudit
+	sec    *memSecrets
+	fake   *awsssofake.Server
+	faults *tokenFaults
+	clk    *signInClock
+	p      types.ModelProvider
+	member *http.Cookie
+}
+
+// newServerSignIn is a server sign-in for p against the AWS fake, as the
+// member, with WARDYN_AWS_SIGNIN=server.
+func newServerSignIn(t *testing.T, p types.ModelProvider) *serverSignIn {
+	t.Helper()
+	site := credentialSite(p)
+	e := &serverSignIn{p: site.ModelProviders.Providers[0], faults: &tokenFaults{}, clk: &signInClock{t: time.Now().UTC()}}
+	e.srv, e.st, e.audit, e.sec = signInFixture(t, nil, site)
+	fake, h := awsssofake.NewHandler()
+	e.fake = fake
+	aws := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			if code := e.faults.next(); code != "" {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("x-amzn-errortype", code)
+				status := http.StatusBadRequest
+				if code == "InternalServerException" {
+					status = http.StatusInternalServerError
+				}
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"error":"fault"}`))
+				return
+			}
+		}
+		h.ServeHTTP(w, r)
+	}))
+	t.Cleanup(aws.Close)
+	e.srv.cfg.AWSSignInServer = true
+	e.srv.cfg.AWSSSOEndpointOverride = aws.URL
+	e.srv.cfg.Now = e.clk.now
+	e.member = ssoSession(t, "sub-member", "member@corp.example", oidc.RoleUser)
+	return e
+}
+
+func (e *serverSignIn) path() string { return "/api/v1/model-providers/" + e.p.ID + "/sign-in" }
+
+// start POSTs a sign-in and returns its answer.
+func (e *serverSignIn) start(t *testing.T) awsSignInReply {
+	t.Helper()
+	w := doSSO(t, e.srv, http.MethodPost, e.path(), e.member, "{}")
+	var got awsSignInReply
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Flow != "server" || got.SignInID == "" ||
+		got.State != awsSignInWaiting || got.UserCode == "" || got.VerificationURL == "" || got.IntervalSeconds < 1 {
+		t.Fatalf("start = %d %s, want 200 waiting with a link and code", w.Code, w.Body.String())
+	}
+	return got
+}
+
+// poll moves the clock past the interval and GETs id as sess.
+func (e *serverSignIn) poll(t *testing.T, sess *http.Cookie, id string) (awsSignInReply, *httptest.ResponseRecorder) {
+	t.Helper()
+	e.clk.step(10 * time.Second)
+	w := doSSO(t, e.srv, http.MethodGet, e.path()+"?sign_in="+id, sess, "")
+	var got awsSignInReply
+	_ = json.Unmarshal(w.Body.Bytes(), &got)
+	return got, w
+}
+
+func (e *serverSignIn) choose(t *testing.T, id, account, role string) *httptest.ResponseRecorder {
+	t.Helper()
+	body, _ := json.Marshal(map[string]string{"sign_in_id": id, "account_id": account, "role_name": role})
+	return doSSO(t, e.srv, http.MethodPost, e.path()+"/choice", e.member, string(body))
+}
+
+// held reports whether the member holds the session and a pending record.
+func (e *serverSignIn) held() (session, pending bool) {
+	memSecretsMu.Lock()
+	defer memSecretsMu.Unlock()
+	for _, rows := range e.sec.owned {
+		_, s := rows[providerSecretName(e.p.UID, providerSSOPart)]
+		_, p := rows[providerSecretName(e.p.UID, providerSSOPendingPart)]
+		session, pending = session || s, pending || p
+	}
+	return session, pending
+}
+
+// pendingRecord reads the member's pending sign-in from the store.
+func (e *serverSignIn) pendingRecord(t *testing.T) awsSignInPending {
+	t.Helper()
+	memSecretsMu.Lock()
+	defer memSecretsMu.Unlock()
+	for _, rows := range e.sec.owned {
+		if raw, ok := rows[providerSecretName(e.p.UID, providerSSOPendingPart)]; ok {
+			var rec awsSignInPending
+			if err := json.Unmarshal(raw, &rec); err != nil {
+				t.Fatal(err)
+			}
+			return rec
+		}
+	}
+	t.Fatal("no pending sign-in stored")
+	return awsSignInPending{}
+}
+
+func pinnedTo(account, role string) types.ModelProvider {
+	p := ssoProvider()
+	p.Bedrock.SSOAccountID, p.Bedrock.SSORoleName = account, role
+	return p
+}
+
+func auditKeys(t *testing.T, ev types.AuditEvent) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(ev.Data, &m); err != nil {
+		t.Fatalf("%s data: %v", ev.Action, err)
+	}
+	return m
+}
+
+// Approved, the session is stored under the provider's own name in the
+// member's namespace, the pending record is gone, and no answer and no audit
+// row carries the device code, the client secret or a token.
+func TestAWSServerSignIn_ApproveStores(t *testing.T) {
+	e := newServerSignIn(t, pinnedTo("111111111111", "AdministratorAccess"))
+	got := e.start(t)
+	rec := e.pendingRecord(t)
+	var bodies []string
+	if st, w := e.poll(t, e.member, got.SignInID); st.State != awsSignInWaiting {
+		t.Fatalf("before approval = %s, want waiting", w.Body.String())
+	}
+	e.fake.Approve()
+	st, w := e.poll(t, e.member, got.SignInID)
+	bodies = append(bodies, w.Body.String())
+	if st.State != awsSignInDone {
+		t.Fatalf("after approval = %d %s, want done", w.Code, w.Body.String())
+	}
+	if session, pending := e.held(); !session || pending {
+		t.Fatalf("stored session %v, pending left %v; want the session and no pending record", session, pending)
+	}
+	blob, found, err := e.srv.readAWSSSOBlob(context.Background(), chosenProvider{provider: e.p, owner: "member@corp.example"}.awsScope())
+	if err != nil || !found || blob.SignInID != got.SignInID || blob.SourceRunID != "" || blob.AccountID != "111111111111" || blob.RefreshToken == "" {
+		t.Fatalf("stored blob = %+v, %v, %v", blob, found, err)
+	}
+
+	starts := e.audit.find("harness.login.start")
+	if len(starts) != 1 || starts[0].Target != got.SignInID {
+		t.Fatalf("login.start rows = %+v, want one on the sign-in id", starts)
+	}
+	if m := auditKeys(t, starts[0]); m["flow"] != "server" || m["egress"] != nil || m["model_provider"] != e.p.ID {
+		t.Errorf("login.start data = %v, want flow server, no egress, the provider", m)
+	}
+	caps := e.audit.find("harness.credential.capture")
+	if len(caps) != 1 {
+		t.Fatalf("capture rows = %d, want 1", len(caps))
+	}
+	if m := auditKeys(t, caps[0]); m["source"] != "server" || m["sign_in_id"] != got.SignInID {
+		t.Errorf("capture data = %v, want source server and the sign-in id", m)
+	}
+	secrets := []string{rec.DeviceCode, rec.ClientSecret, blob.AccessToken, blob.RefreshToken}
+	for _, ev := range e.audit.rows {
+		bodies = append(bodies, ev.Target+string(ev.Data))
+	}
+	for _, b := range bodies {
+		for _, s := range secrets {
+			if s != "" && strings.Contains(b, s) {
+				t.Fatalf("an answer or audit row carries a secret: %s", b)
+			}
+		}
+	}
+}
+
+// Another person's GET or choice with the member's id answers none; a second
+// POST replaces the first sign-in.
+func TestAWSServerSignIn_OwnAndLatestOnly(t *testing.T) {
+	e := newServerSignIn(t, pinnedTo("111111111111", "AdministratorAccess"))
+	first := e.start(t)
+	other := ssoSession(t, "sub-other", "other@corp.example", oidc.RoleUser)
+	if st, w := e.poll(t, other, first.SignInID); st.State != awsSignInNone {
+		t.Fatalf("another person's GET = %s, want none", w.Body.String())
+	}
+	body, _ := json.Marshal(map[string]string{"sign_in_id": first.SignInID, "account_id": "111111111111", "role_name": "AdministratorAccess"})
+	if w := doSSO(t, e.srv, http.MethodPost, e.path()+"/choice", other, string(body)); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"none"`) {
+		t.Fatalf("another person's choice = %d %s, want none", w.Code, w.Body.String())
+	}
+	second := e.start(t)
+	if st, w := e.poll(t, e.member, first.SignInID); st.State != awsSignInNone {
+		t.Fatalf("the replaced sign-in = %s, want none", w.Body.String())
+	}
+	if st, w := e.poll(t, e.member, second.SignInID); st.State != awsSignInWaiting {
+		t.Fatalf("the latest sign-in = %s, want waiting", w.Body.String())
+	}
+}
+
+// slow_down adds five seconds to the interval; an AWS answer with no usable
+// shape keeps the sign-in and answers 503 with Retry-After.
+func TestAWSServerSignIn_SlowDown(t *testing.T) {
+	e := newServerSignIn(t, pinnedTo("111111111111", "AdministratorAccess"))
+	got := e.start(t)
+	e.faults.add("SlowDownException")
+	if st, w := e.poll(t, e.member, got.SignInID); st.State != awsSignInWaiting || st.IntervalSeconds != got.IntervalSeconds+5 {
+		t.Fatalf("after slow_down = %s, want waiting at interval %d", w.Body.String(), got.IntervalSeconds+5)
+	}
+	e.faults.add("InternalServerException")
+	if _, w := e.poll(t, e.member, got.SignInID); w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" ||
+		!strings.Contains(w.Body.String(), reasonAWSSignInUnreachable) {
+		t.Fatalf("an AWS server fault = %d %s, want 503 %s with Retry-After", w.Code, w.Body.String(), reasonAWSSignInUnreachable)
+	}
+	if _, pending := e.held(); !pending {
+		t.Fatal("a slowed sign-in lost its pending record")
+	}
+}
+
+// Expiry and denial end the sign-in: the pending record deleted and one
+// refuse row with the reason.
+func TestAWSServerSignIn_Ends(t *testing.T) {
+	for _, tc := range []struct {
+		name, fault, state, reason string
+		lapse                      bool
+	}{
+		{"the code lapsed", "", awsSignInExpired, reasonAWSSignInExpired, true},
+		{"AWS says expired", "ExpiredTokenException", awsSignInExpired, reasonAWSSignInExpired, false},
+		{"the person denied it", "AccessDeniedException", awsSignInDenied, reasonAWSSignInDenied, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newServerSignIn(t, pinnedTo("111111111111", "AdministratorAccess"))
+			got := e.start(t)
+			if tc.lapse {
+				e.clk.step(time.Hour)
+			} else {
+				e.faults.add(tc.fault)
+			}
+			st, w := e.poll(t, e.member, got.SignInID)
+			if st.State != tc.state || st.Reason != tc.reason {
+				t.Fatalf("answer = %s, want %s %s", w.Body.String(), tc.state, tc.reason)
+			}
+			if session, pending := e.held(); session || pending {
+				t.Fatalf("session %v, pending %v; want neither", session, pending)
+			}
+			refuses := e.audit.find("harness.credential.refuse")
+			if len(refuses) != 1 || auditKeys(t, refuses[0])["reason"] != tc.reason || auditKeys(t, refuses[0])["sign_in_id"] != got.SignInID {
+				t.Fatalf("refuse rows = %+v, want one with %s", refuses, tc.reason)
+			}
+		})
+	}
+}
+
+// Two replicas redeem the same code: one stores, the other's invalid_grant
+// reads the stored session as done. One capture row.
+func TestAWSServerSignIn_TwoRedeemsDoneOnce(t *testing.T) {
+	e := newServerSignIn(t, pinnedTo("111111111111", "AdministratorAccess"))
+	got := e.start(t)
+	replica := New(e.srv.cfg)
+	if st, w := e.poll(t, e.member, got.SignInID); st.State != awsSignInWaiting {
+		t.Fatalf("first replica = %s", w.Body.String())
+	}
+	other := &serverSignIn{srv: replica, p: e.p, clk: e.clk}
+	if st, w := other.poll(t, e.member, got.SignInID); st.State != awsSignInWaiting {
+		t.Fatalf("second replica = %s", w.Body.String())
+	}
+	e.fake.Approve()
+	if st, w := e.poll(t, e.member, got.SignInID); st.State != awsSignInDone {
+		t.Fatalf("first replica after approval = %s, want done", w.Body.String())
+	}
+	e.faults.add("InvalidGrantException")
+	if st, w := other.poll(t, e.member, got.SignInID); st.State != awsSignInDone {
+		t.Fatalf("second replica after the code was spent = %s, want done", w.Body.String())
+	}
+	if n := len(e.audit.find("harness.credential.capture")); n != 1 {
+		t.Fatalf("capture rows = %d, want 1", n)
+	}
+}
+
+// A session AWS does not list for the pin, and a provider edited mid-flow,
+// store nothing.
+func TestAWSServerSignIn_StoresNothingOnMismatch(t *testing.T) {
+	t.Run("pin not listed", func(t *testing.T) {
+		e := newServerSignIn(t, pinnedTo("123456789012", "BedrockUser"))
+		got := e.start(t)
+		e.fake.Approve()
+		st, w := e.poll(t, e.member, got.SignInID)
+		if st.State != awsSignInFailed || st.Reason != reasonCaptureAccountRolePin {
+			t.Fatalf("answer = %s, want failed %s", w.Body.String(), reasonCaptureAccountRolePin)
+		}
+		if session, pending := e.held(); session || pending {
+			t.Fatalf("session %v, pending %v; want neither", session, pending)
+		}
+	})
+	t.Run("provider edited", func(t *testing.T) {
+		e := newServerSignIn(t, pinnedTo("111111111111", "AdministratorAccess"))
+		got := e.start(t)
+		live := credentialSite(pinnedTo("111111111111", "AdministratorAccess"))
+		live.ModelProviders.Providers[0].UID = e.p.UID
+		live.ModelProviders.Providers[0].Bedrock.BaseURL = brBaseURL
+		e.st.setSite(live)
+		e.fake.Approve()
+		st, w := e.poll(t, e.member, got.SignInID)
+		if st.State != awsSignInFailed || st.Reason != reasonCaptureProviderChanged {
+			t.Fatalf("answer = %s, want failed %s", w.Body.String(), reasonCaptureProviderChanged)
+		}
+		if session, _ := e.held(); session {
+			t.Fatal("a sign-in for the old provider stored a session")
+		}
+	})
+}
+
+// Unpinned and reaching two accounts, the sign-in lists them; a choice not
+// listed is refused, a listed one is stored.
+func TestAWSServerSignIn_ChooseRoundTrip(t *testing.T) {
+	e := newServerSignIn(t, pinnedTo("", ""))
+	e.fake.SetAccounts([]awsssofake.Account{
+		{AccountID: "111111111111", Roles: []string{"BedrockRunner"}},
+		{AccountID: "222222222222", Roles: []string{"ReadOnly"}},
+	})
+	got := e.start(t)
+	if w := e.choose(t, got.SignInID, "111111111111", "BedrockRunner"); w.Code != http.StatusConflict {
+		t.Fatalf("a choice while waiting = %d %s, want 409", w.Code, w.Body.String())
+	}
+	e.fake.Approve()
+	st, w := e.poll(t, e.member, got.SignInID)
+	if st.State != awsSignInChoose || len(st.Accounts) != 2 {
+		t.Fatalf("answer = %s, want choose with two accounts", w.Body.String())
+	}
+	if w := e.choose(t, got.SignInID, "111111111111", "ReadOnly"); w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("an unlisted pair = %d %s, want 422", w.Code, w.Body.String())
+	}
+	if w := e.choose(t, got.SignInID, "222222222222", "ReadOnly"); w.Code != http.StatusNoContent {
+		t.Fatalf("a listed pair = %d %s, want 204", w.Code, w.Body.String())
+	}
+	blob, found, err := e.srv.readAWSSSOBlob(context.Background(), chosenProvider{provider: e.p, owner: "member@corp.example"}.awsScope())
+	if err != nil || !found || blob.AccountID != "222222222222" || blob.RoleName != "ReadOnly" {
+		t.Fatalf("stored blob = %+v, %v, %v; want the chosen pair", blob, found, err)
+	}
+}
+
+// With the switch unset, the sign-in still answers a sandbox's run id.
+func TestAWSServerSignIn_SandboxUnchanged(t *testing.T) {
+	e := newServerSignIn(t, ssoProvider())
+	e.srv.cfg.AWSSignInServer = false
+	w := doSSO(t, e.srv, http.MethodPost, e.path(), e.member, "{}")
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"flow"`) {
+		t.Fatalf("sandbox sign-in = %d %s, want today's answer", w.Code, w.Body.String())
+	}
+	signInRunID(t, w.Body.String())
+}
+
+// A held run is released when a server sign-in started after the hold
+// stores: eagerly, and by the reconcile-on-read from the blob's own sign-in id.
+func TestAWSServerSignIn_ReleasesHeldRun(t *testing.T) {
+	t.Run("eagerly", func(t *testing.T) {
+		f, p := providerReauthFixture(t)
+		putProviderBlob(t, f, p, deadSSOBlob())
+		if w := f.resolve(t); w.Code != http.StatusLocked {
+			t.Fatalf("resolve on a lapsed session = %d, want 423", w.Code)
+		}
+		ap := onlyReauthRow(t, f.srv)
+		tgt := loginTarget{scope: chosenProvider{provider: p, owner: "alice@example.com"}.awsScope(), provider: &p,
+			startURL: p.Bedrock.SSOStartURL, region: p.Bedrock.Region,
+			pin: awsSSOPin{AccountID: p.Bedrock.SSOAccountID, RoleName: p.Bedrock.SSORoleName}}
+		var stamp loginRunStamp
+		if err := json.Unmarshal(mustJSON(awsSignInStamp(tgt)), &stamp); err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now().UTC()
+		rec := awsSignInPending{SignInID: uuid.NewString(), ClientID: "client", ClientSecret: "client-secret",
+			RegistrationExpiresAt: now.Add(24 * time.Hour), AccessToken: "access", RefreshToken: "refresh",
+			TokenExpiresAt: now.Add(time.Hour), StartedAt: now.Add(time.Minute), Stamp: stamp}
+		ctx := context.Background()
+		if err := f.srv.putAWSSignInPending(ctx, tgt.scope, rec); err != nil {
+			t.Fatal(err)
+		}
+		if st := f.srv.storeAWSSignIn(ctx, tgt, rec, p.Bedrock.SSOAccountID, p.Bedrock.SSORoleName); st.state != awsSignInDone {
+			t.Fatalf("store = %+v, want done", st)
+		}
+		if got, _ := f.srv.cfg.Approvals.Get(ctx, ap.ID); got.State != types.ApprovalApproved {
+			t.Fatalf("the hold is %s, want APPROVED", got.State)
+		}
+	})
+	t.Run("on read", func(t *testing.T) {
+		f := newReauthFixture(t, nil)
+		f.putBlob(t, "alice@example.com", deadSSOBlob())
+		if w := f.resolve(t); w.Code != http.StatusLocked {
+			t.Fatalf("first resolve = %d, want 423", w.Code)
+		}
+		ap := onlyReauthRow(t, f.srv)
+		fresh := liveSSOBlob()
+		fresh.SignInID, fresh.SignInStartedAt = "sign-in-1", time.Now().Add(time.Second).UTC()
+		f.putBlob(t, "alice@example.com", fresh)
+		w := do(t, f.srv, http.MethodGet, "/api/v1/internal/approvals/"+ap.ID.String(), f.token, "")
+		var got types.ApprovalRequest
+		_ = json.Unmarshal(w.Body.Bytes(), &got)
+		if w.Code != http.StatusOK || got.State != types.ApprovalApproved {
+			t.Fatalf("poll = %d %s, want APPROVED from the blob's sign-in", w.Code, got.State)
+		}
+		var found bool
+		for _, ev := range f.audit.events() {
+			if ev.Action == "credential.reauth.resolve" && strings.Contains(string(ev.Data), `"sign_in_id":"sign-in-1"`) {
+				found = true
+			}
+		}
+		if !found {
+			t.Error("the resolve row does not name the sign-in")
+		}
+	})
+}

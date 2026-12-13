@@ -43,23 +43,27 @@ const (
 	providerEntraPart = "entra"
 	// providerOIDCPart is a custom_endpoint's own sign-in: the person's refresh token at the endpoint's authority.
 	providerOIDCPart = "oidc"
+	// providerSSOPendingPart is an AWS sign-in wardynd is running for the person (awssso_signin_pending.go):
+	// the device code and client registration until it is redeemed, and the session while they choose a role.
+	providerSSOPendingPart = "ssopending"
 )
 
 // providerSecretParts are every part a person's credential for one provider
 // may be stored under.
-var providerSecretParts = []string{providerKeyPart, providerOAuthPart, providerSSOPart, providerEntraPart, providerOIDCPart}
+var providerSecretParts = []string{providerKeyPart, providerOAuthPart, providerSSOPart, providerEntraPart, providerOIDCPart, providerSSOPendingPart}
 
 func providerSecretName(uid, part string) string { return providerSecretPrefix + uid + "-" + part }
 
 // providerSignInSecret reports whether name is a per-person sign-in capture
-// (-oauth, -sso, -entra, -oidc). Those are reserved at every sink and API (reservedSecret): a
+// (-oauth, -sso, -entra, -oidc, -ssopending). Those are reserved at every sink and API (reservedSecret): a
 // sign-in blob is never a header value, so no grant may name one. A -key is
 // not: the injection sink resolves it by name from the namespace a grant
 // snapshots, so it is reserved only at the generic secrets API and the broker.
 func providerSignInSecret(name string) bool {
 	return strings.HasPrefix(name, providerSecretPrefix) &&
 		(strings.HasSuffix(name, "-"+providerOAuthPart) || strings.HasSuffix(name, "-"+providerSSOPart) ||
-			strings.HasSuffix(name, "-"+providerEntraPart) || strings.HasSuffix(name, "-"+providerOIDCPart))
+			strings.HasSuffix(name, "-"+providerEntraPart) || strings.HasSuffix(name, "-"+providerOIDCPart) ||
+			strings.HasSuffix(name, "-"+providerSSOPendingPart))
 }
 
 // cliSecretPrefix starts every person's CLI sign-in capture:
