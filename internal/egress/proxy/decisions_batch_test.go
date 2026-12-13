@@ -748,3 +748,38 @@ func TestDecisionSinkBatch_ModeSwitchedOffUnderAFirstRecordPostsItAlone(t *testi
 		t.Fatalf("dropped %d, want 0", d)
 	}
 }
+
+// An answer whose batch advertisement is not an integer from 2 through 4096 reads as no advertisement at all:
+// a success does not acknowledge the batch, and each record is posted again alone.
+func TestDecisionSinkBatch_InvalidAdvertisementIsNoAdvertisement(t *testing.T) {
+	for _, value := range []string{"1", "0", "-3", "4097", "many"} {
+		t.Run(value, func(t *testing.T) {
+			var mu sync.Mutex
+			var shapes []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				shapes = append(shapes, strconv.FormatBool(r.Header.Get("Content-Type") == DecisionBatchContentType))
+				mu.Unlock()
+				w.Header().Set(DecisionBatchHeader, value)
+				w.WriteHeader(http.StatusAccepted)
+			}))
+			defer srv.Close()
+			s := &decisionSink{endpoint: controlPlaneEndpoint(srv.URL, "/api/v1/internal/decisions"), token: newTokenSource("tok"), client: srv.Client()}
+			a, errA := encodeBatchRecord(s.queued(hostLog(1)))
+			b, errB := encodeBatchRecord(s.queued(hostLog(2)))
+			if errA != nil || errB != nil {
+				t.Fatal(errA, errB)
+			}
+			s.batchMax.Store(MaxDecisionBatch)
+			s.sendBatch([]batchRecord{a, b}, false, 0)
+			mu.Lock()
+			defer mu.Unlock()
+			if got := strings.Join(shapes, " "); got != "true false false" {
+				t.Fatalf("posts (batch?) %q, want the batch, then each record alone", got)
+			}
+			if m := s.batchMax.Load(); m != 0 {
+				t.Fatalf("mode %d, want single", m)
+			}
+		})
+	}
+}

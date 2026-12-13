@@ -86,10 +86,12 @@ func (s *decisionSink) queued(log egress.DecisionLog) queuedDecision {
 
 // noteAnswer reads what an answer of the control plane says: the batch mode from DecisionBatchHeader (an
 // integer in [2, 4096], capped at MaxDecisionBatch; anything else, or none, is single posts), and whether the
-// control plane was reached.
-func (s *decisionSink) noteAnswer(resp *http.Response) {
+// control plane was reached. It answers whether the advertisement was a valid one: callers that decide what
+// an answer acknowledges use it, not the header's presence.
+func (s *decisionSink) noteAnswer(resp *http.Response) (advertised bool) {
 	n, err := strconv.ParseInt(resp.Header.Get(DecisionBatchHeader), 10, 64)
-	if err != nil || n < 2 || n > 4096 {
+	advertised = err == nil && n >= 2 && n <= 4096
+	if !advertised {
 		n = 0
 	}
 	s.batchMax.Store(min(n, MaxDecisionBatch))
@@ -102,6 +104,7 @@ func (s *decisionSink) noteAnswer(resp *http.Response) {
 	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode/100 == 5:
 		s.failing.Store(true)
 	}
+	return advertised
 }
 
 // batchRecord is one encoded record of a batch, masked as it is posted.
@@ -333,6 +336,5 @@ func (s *decisionSink) postBatchBodyWith(body []byte, relayed, final, replay boo
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
-	s.noteAnswer(resp)
-	return resp.StatusCode, resp.Header.Get(DecisionBatchHeader) != "", nil
+	return resp.StatusCode, s.noteAnswer(resp), nil
 }
