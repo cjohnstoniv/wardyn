@@ -210,6 +210,20 @@ func (e *serverSignIn) held() (session, pending bool) {
 	return session, pending
 }
 
+// sessionOwner is the owner whose namespace holds the stored session.
+func (e *serverSignIn) sessionOwner(t *testing.T) string {
+	t.Helper()
+	memSecretsMu.Lock()
+	defer memSecretsMu.Unlock()
+	for owner, rows := range e.sec.owned {
+		if _, ok := rows[providerSecretName(e.p.UID, providerSSOPart)]; ok {
+			return owner
+		}
+	}
+	t.Fatal("no session stored")
+	return ""
+}
+
 // pendingRecord reads the member's pending sign-in from the store.
 func (e *serverSignIn) pendingRecord(t *testing.T) awsSignInPending {
 	t.Helper()
@@ -261,7 +275,7 @@ func TestAWSServerSignIn_ApproveStores(t *testing.T) {
 	if session, pending := e.held(); !session || pending {
 		t.Fatalf("stored session %v, pending left %v; want the session and no pending record", session, pending)
 	}
-	blob, found, err := e.srv.readAWSSSOBlob(context.Background(), chosenProvider{provider: e.p, owner: "member@corp.example"}.awsScope())
+	blob, found, err := e.srv.readAWSSSOBlob(context.Background(), chosenProvider{provider: e.p, owner: e.sessionOwner(t)}.awsScope())
 	if err != nil || !found || blob.SignInID != got.SignInID || blob.SourceRunID != "" || blob.AccountID != "111111111111" || blob.RefreshToken == "" {
 		t.Fatalf("stored blob = %+v, %v, %v", blob, found, err)
 	}
@@ -445,7 +459,7 @@ func TestAWSServerSignIn_ChooseRoundTrip(t *testing.T) {
 	if w := e.choose(t, got.SignInID, "222222222222", "ReadOnly"); w.Code != http.StatusNoContent {
 		t.Fatalf("a listed pair = %d %s, want 204", w.Code, w.Body.String())
 	}
-	blob, found, err := e.srv.readAWSSSOBlob(context.Background(), chosenProvider{provider: e.p, owner: "member@corp.example"}.awsScope())
+	blob, found, err := e.srv.readAWSSSOBlob(context.Background(), chosenProvider{provider: e.p, owner: e.sessionOwner(t)}.awsScope())
 	if err != nil || !found || blob.AccountID != "222222222222" || blob.RoleName != "ReadOnly" {
 		t.Fatalf("stored blob = %+v, %v, %v; want the chosen pair", blob, found, err)
 	}

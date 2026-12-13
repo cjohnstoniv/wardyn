@@ -1332,16 +1332,18 @@ func assertNotBlocked(t *testing.T, who string, w *httptest.ResponseRecorder) {
 	}
 }
 
-// componentSignInRoute is the one route whose handler answers an id that names no row exactly as a row the
-// caller may not attach (#2419): so whether the row exists is not observable.
+// componentSignInRoute is the one route whose handlers (the sign-in's start, its poll and its account
+// choice) answer an id that names no row exactly as a row the caller may not attach (#2419): so whether the
+// row exists is not observable.
 const componentSignInRoute = "/api/v1/components/{id}/sign-in"
 
 // absentRowSignInAnswer reports whether w is that handler's own 403 on that route. The exemption is the
 // route's alone: componentAttachRefusal also guards POST and PUT /components, the run component refs and
 // the Azure sign-in, and a member denial there must still fail the matrix.
 func absentRowSignInAnswer(method, pattern string, w *httptest.ResponseRecorder) bool {
-	return method == http.MethodPost && pattern == componentSignInRoute &&
-		w.Code == http.StatusForbidden && errorReason(w) == "capability_component"
+	onRoute := (method == http.MethodPost || method == http.MethodGet) && pattern == componentSignInRoute ||
+		method == http.MethodPost && pattern == componentSignInRoute+"/choice"
+	return onRoute && w.Code == http.StatusForbidden && errorReason(w) == "capability_component"
 }
 
 // unknownMCPServerAnswer reports whether w is an MCP server Restart's or Stop's own answer for a key the run
@@ -1380,7 +1382,10 @@ func TestAbsentRowSignInAnswer_IsScopedToTheSignInRoute(t *testing.T) {
 		{http.MethodPost, "/api/v1/components", false},
 		{http.MethodPut, "/api/v1/components/{id}", false},
 		{http.MethodPost, "/api/v1/runs", false},
-		{http.MethodGet, componentSignInRoute, false},
+		{http.MethodGet, componentSignInRoute, true},
+		{http.MethodPost, componentSignInRoute + "/choice", true},
+		{http.MethodPut, componentSignInRoute, false},
+		{http.MethodGet, componentSignInRoute + "/choice", false},
 	} {
 		if got := absentRowSignInAnswer(tc.method, tc.pattern, w); got != tc.want {
 			t.Errorf("%s %s: exempt = %v, want %v", tc.method, tc.pattern, got, tc.want)

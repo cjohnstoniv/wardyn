@@ -377,7 +377,10 @@ func listAWSSignInAccounts(ctx context.Context, c *awssso.Client, token string) 
 }
 
 // storeAWSSignIn stores the session for account and role, bound and stored as
-// an upload's is, and only while rec is still the person's pending sign-in.
+// an upload's is, and only while rec is still the person's pending sign-in:
+// under the credential lock, the pending record re-read, the session stored,
+// then the record deleted, the capture recorded and any held run's request
+// answered, in the upload's order.
 func (s *Server) storeAWSSignIn(ctx context.Context, t loginTarget, rec awsSignInPending, account, role string) awsSignInStep {
 	blob := awsSSOBlob{
 		AccessToken: rec.AccessToken, RefreshToken: rec.RefreshToken, ClientID: rec.ClientID, ClientSecret: rec.ClientSecret,
@@ -396,38 +399,47 @@ func (s *Server) storeAWSSignIn(ctx context.Context, t loginTarget, rec awsSignI
 	// The resume of a run a resolved request held takes the run's lock, which
 	// must follow the AWS owner lock's release (db.LockOrder).
 	var resolved []uuid.UUID
-	st := s.storeAWSSignInLocked(lctx, t.scope, rec, blob, &resolved)
+	st, pending := s.awsSignInStillPending(lctx, t.scope, rec)
+	if pending {
+		var changed bool
+		if t.scope.cli != "" {
+			changed, err = s.storeCLISignIn(lctx, rec.Stamp, t.scope, blob)
+		} else {
+			changed, err = s.storeProviderSignIn(lctx, rec.Stamp, t.scope, blob)
+		}
+		st = s.finishAWSSignInStore(lctx, t.scope, rec, changed, err, &resolved)
+	}
 	unlock()
 	s.approvalsClosed(ctx, resolved)
 	return st
 }
 
-// storeAWSSignInLocked is storeAWSSignIn under the credential lock: the
-// pending record re-read, the session stored, then the record deleted, the
-// capture recorded and any held run's request answered, in the upload's order.
-func (s *Server) storeAWSSignInLocked(ctx context.Context, scope awsSSOScope, rec awsSignInPending, blob awsSSOBlob, resolved *[]uuid.UUID) awsSignInStep {
+// awsSignInStillPending re-reads scope's pending record under the credential
+// lock. pending=false: the answer is st, and nothing is stored.
+func (s *Server) awsSignInStillPending(ctx context.Context, scope awsSSOScope, rec awsSignInPending) (awsSignInStep, bool) {
 	cur, ok, err := s.readAWSSignInPending(ctx, scope)
 	if err != nil {
 		s.awsSignIns.update(rec)
-		return storeErrorStep(ctx, "read aws sign-in", err)
+		return storeErrorStep(ctx, "read aws sign-in", err), false
 	}
-	if !ok || cur.SignInID != rec.SignInID {
-		s.awsSignIns.drop(rec.SignInID)
-		// Gone because another replica stored this same sign-in: done.
-		if done, err := s.awsSignInStored(ctx, scope, rec.SignInID); err != nil {
-			return storeErrorStep(ctx, "read aws sign-in session", err)
-		} else if done {
-			return awsSignInStep{state: awsSignInDone}
-		}
-		return awsSignInStep{state: awsSignInNone}
+	if ok && cur.SignInID == rec.SignInID {
+		return awsSignInStep{}, true
 	}
+	s.awsSignIns.drop(rec.SignInID)
+	// Gone because another replica stored this same sign-in: done.
+	if done, err := s.awsSignInStored(ctx, scope, rec.SignInID); err != nil {
+		return storeErrorStep(ctx, "read aws sign-in session", err), false
+	} else if done {
+		return awsSignInStep{state: awsSignInDone}, false
+	}
+	return awsSignInStep{state: awsSignInNone}, false
+}
+
+// finishAWSSignInStore answers a store attempt under the credential lock.
+func (s *Server) finishAWSSignInStore(ctx context.Context, scope awsSSOScope, rec awsSignInPending, changed bool, err error, resolved *[]uuid.UUID) awsSignInStep {
 	changedReason := reasonCaptureProviderChanged
-	var changed bool
 	if scope.cli != "" {
 		changedReason = reasonCLISignInCaptureChanged
-		changed, err = s.storeCLISignIn(ctx, rec.Stamp, scope, blob)
-	} else {
-		changed, err = s.storeProviderSignIn(ctx, rec.Stamp, scope, blob)
 	}
 	switch {
 	case changed:
