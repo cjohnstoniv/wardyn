@@ -156,11 +156,14 @@ func TestAppendHostRuleSetsKeepsEachSetAndIsOrderFree(t *testing.T) {
 	}
 }
 
-// A request path that a deny, hold or approve_each rule's path covers only when case is ignored is refused
-// as not in normal form, so a broader allow never reaches it; an exact match is the rule's own effect, and a
-// different path, or a method the rule does not name, is judged as written.
+// A request path that the path of a rule with any effect but allow covers only when case is ignored is
+// refused as not in normal form, so a broader allow never reaches it; an exact match is the rule's own effect
+// (a deny for an effect this build does not know), and a different path, or a method the rule does not name,
+// is judged as written.
 func TestEvalHostRulesRefusesACaseOnlyMatchOfAGuardedPath(t *testing.T) {
-	for _, guard := range []HostRuleEffect{HostRuleDeny, HostRuleHold, HostRuleApproveEach} {
+	for guard, exact := range map[HostRuleEffect]HostRuleEffect{
+		HostRuleDeny: HostRuleDeny, HostRuleHold: HostRuleHold, HostRuleApproveEach: HostRuleApproveEach, "review_later": HostRuleDeny,
+	} {
 		sets := []HostRuleSet{{Rules: []HostRule{
 			{Host: "h.example", Methods: []string{"GET"}, Paths: []string{"/admin"}, Effect: guard},
 			{Host: "h.example", Effect: HostRuleAllow},
@@ -173,7 +176,7 @@ func TestEvalHostRulesRefusesACaseOnlyMatchOfAGuardedPath(t *testing.T) {
 			{"GET", "/Admin", HostRuleDeny, true},
 			{"GET", "/ADMIN/users", HostRuleDeny, true},
 			{"get", "/aDmin", HostRuleDeny, true},
-			{"GET", "/admin", guard, false},
+			{"GET", "/admin", exact, false},
 			{"GET", "/Administrator", HostRuleAllow, false},
 			{"POST", "/Admin", HostRuleAllow, false},
 			{"GET", "/public", HostRuleAllow, false},
