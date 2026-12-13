@@ -626,3 +626,54 @@ func TestSpoolSinkTickForgetsErasedAndSealedRuns(t *testing.T) {
 		}
 	})
 }
+
+// TestSpoolSinkBoundsConnectionsInTheirHello pins the runner-wide bound on connections that have not finished their
+// hello: one beyond it is closed unread, a free slot returns as soon as a hello ends, and a live session goes on.
+func TestSpoolSinkBoundsConnectionsInTheirHello(t *testing.T) {
+	old := sinkMaxPending
+	sinkMaxPending = 2
+	t.Cleanup(func() { sinkMaxPending = old })
+	h := newSinkHarness(t)
+	live := h.dial(h.key, inst)
+	mustRead(t, live, proxy.FrameAccept)
+	mustRead(t, live, proxy.FrameGrant)
+
+	// Two peers that never speak fill every slot.
+	var idle []net.Conn
+	for range sinkMaxPending {
+		c, err := net.Dial("tcp", h.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		idle = append(idle, c)
+	}
+	over, err := net.Dial("tcp", h.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer over.Close()
+	_ = over.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := over.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("a connection past the bound read %v, want it closed", err)
+	}
+	if a := h.record(live, 1, 1, true); a.Disposition != string(runnerspool.Appended) {
+		t.Fatalf("a live session's ack %+v while the slots were full", a)
+	}
+
+	// A peer that gives up frees its slot, so the next hello is served.
+	for _, c := range idle {
+		c.Close()
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		c, err := tls.Dial("tcp", h.addr, &tls.Config{InsecureSkipVerify: true, NextProtos: []string{proxy.SinkALPN}, MinVersion: tls.VersionTLS13}) //nolint:gosec // test
+		if err == nil {
+			c.Close()
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no slot came back after the idle peers left: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
