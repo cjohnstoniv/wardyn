@@ -813,8 +813,11 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 	if e.BedrockSigV4Lane, e.AWSCLISigV4Lane, err = s.awsSigV4Lanes(ctx, site); err != nil {
 		return fail("list organisation components", err)
 	}
-	if e.AWSSignInDoor, err = s.awsSignInDoor(ctx, site); err != nil {
-		return fail("list organisation components", err)
+	// Read only where the entry can apply: with the server sign-in on.
+	if e.AWSSignInServer {
+		if e.AWSSignInDoor, err = s.awsSignInDoor(ctx, site); err != nil {
+			return fail("list organisation components", err)
+		}
 	}
 	return e, true
 }
