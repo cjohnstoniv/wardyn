@@ -109,8 +109,7 @@ func (s *Server) handlePutModelProviders(w http.ResponseWriter, r *http.Request)
 	if !decodeStrict(w, r, &body) {
 		return
 	}
-	if err := receivedHeaderNameRefusal(&body); err != nil {
-		writeErrorReasonField(w, http.StatusBadRequest, providerRefusalReason(err, reasonSiteConfigInvalid), "invalid model providers: "+err.Error(), refusalField(err))
+	if refuseReceivedHeaderNames(w, &body, "invalid model providers: ") {
 		return
 	}
 	block := normalizeModelProviders(&body)
