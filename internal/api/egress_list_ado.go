@@ -105,7 +105,7 @@ func listCredDestination(c types.EgressListCredential) map[string]string {
 		"ref": c.Ref, "path": c.Path}
 }
 
-// adoListRead reads the one file with a token that has no expiry of its own (a version being staged).
+// adoListRead reads the one file with no expiry bound: the read that verifies a token being staged.
 func (s *Server) adoListRead(ctx context.Context, fp listFingerprint, ref, path, token string) ([]byte, error) {
 	return s.adoListReadUntil(ctx, fp, ref, path, token, time.Time{})
 }

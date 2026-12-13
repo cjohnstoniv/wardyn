@@ -865,7 +865,7 @@ func TestListSourceCredPassDuringAStageKeepsItsMask(t *testing.T) {
 }
 
 // lsNoChangesStore is the PG store whose pending-change list cannot be read.
-type lsNoChangesStore struct{ store.PG }
+type lsNoChangesStore struct{ PG store.PG }
 
 func (lsNoChangesStore) ListGovernanceChanges(context.Context, string) ([]types.GovernanceChange, error) {
 	return nil, errors.New("pending changes unreadable")
@@ -882,7 +882,7 @@ func TestListSourceCredMaskPassNeedsNoPendingChanges(t *testing.T) {
 	reg := secretmask.NewRegistry()
 	restarted := e.otherServer(func(c *Config) {
 		c.MaskRegistry = reg
-		c.Store = lsNoChangesStore{c.Store.(store.PG)}
+		c.Store = overPG(lsNoChangesStore{PG: c.Store.(store.PG)})
 	})
 	if err := restarted.MaskListSourceCredentials(ctx); err != nil {
 		t.Fatalf("mask pass with unreadable pending changes: %v", err)

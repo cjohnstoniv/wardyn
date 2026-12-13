@@ -197,7 +197,7 @@ type listFence struct {
 }
 
 // listFenceError is a commit that found the destination or the version changed since its fetch. Nothing was
-// written. class is ado_row_missing, credential_destination_changed or source_changed.
+// written. class is ado_row_missing, credential_destination_changed, source_changed or credential_expired.
 type listFenceError struct{ class string }
 
 func (e *listFenceError) Error() string {
