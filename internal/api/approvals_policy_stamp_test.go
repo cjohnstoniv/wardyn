@@ -573,18 +573,44 @@ func TestPolicyStampMCPCredentialPoll(t *testing.T) {
 	})
 }
 
-// TestPolicyStampPollWithoutTheMethods: a service without the optional methods answers a poll as it did before.
+// TestPolicyStampPollWithoutTheMethods: a service without the optional methods cannot name the poller's subject, so
+// a stamped row is answered the retryable 503 approval_policy_unknown with no row state and the row is left as it
+// was; a row with no stamp has no subject to check and is served as it always was.
 func TestPolicyStampPollWithoutTheMethods(t *testing.T) {
-	h := newHarness(t)
-	runID := uuid.New()
-	tok := h.mintRunToken(t, runID)
-	id := uuid.New()
-	h.approvals.byID[id] = types.ApprovalRequest{ID: id, RunID: runID, Kind: types.ApprovalEgressDomain, State: types.ApprovalPending,
-		RequestedScope: json.RawMessage(policyStampEgressScope), PolicyGeneration: 1, PolicyDigest: "d1", PolicyChanged: true}
-	w := do(t, h.srv, http.MethodGet, "/api/v1/internal/approvals/"+id.String(), tok, "")
-	var got sandboxApproval
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || got.State != types.ApprovalPending {
-		t.Fatalf("poll: %d %s; want 200 PENDING", w.Code, w.Body.String())
+	for _, tc := range []struct {
+		name    string
+		stamped bool
+		want    int
+	}{
+		{"a stamped row", true, http.StatusServiceUnavailable},
+		{"a row with no stamp", false, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			runID := uuid.New()
+			tok := h.mintRunToken(t, runID)
+			id := uuid.New()
+			row := types.ApprovalRequest{ID: id, RunID: runID, Kind: types.ApprovalEgressDomain, State: types.ApprovalPending,
+				RequestedScope: json.RawMessage(policyStampEgressScope)}
+			if tc.stamped {
+				row.PolicyGeneration, row.PolicyDigest, row.PolicyChanged = 1, "d1", true
+			}
+			h.approvals.byID[id] = row
+			w := do(t, h.srv, http.MethodGet, "/api/v1/internal/approvals/"+id.String(), tok, "")
+			if w.Code != tc.want {
+				t.Fatalf("poll: %d %s; want %d", w.Code, w.Body.String(), tc.want)
+			}
+			if tc.want == http.StatusServiceUnavailable {
+				if policyStampReason(t, w) != reasonApprovalPolicyUnknown || strings.Contains(w.Body.String(), `"state"`) {
+					t.Errorf("refusal = %s, want %s with no row state", w.Body.String(), reasonApprovalPolicyUnknown)
+				}
+			} else if got := decodeState(t, w.Body.Bytes()); got != types.ApprovalPending {
+				t.Errorf("answered state = %s, want PENDING", got)
+			}
+			if got := h.approvals.byID[id]; got.State != types.ApprovalPending || got.PolicyChanged != tc.stamped {
+				t.Errorf("row after the poll = %+v, want it unchanged", got)
+			}
+		})
 	}
 }
 
