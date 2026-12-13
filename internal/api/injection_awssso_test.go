@@ -1202,9 +1202,9 @@ func TestResolveAWSSSOInjection_RaiseFailureCarriesReasonOnWire(t *testing.T) {
 	}
 }
 
-// #656: the re-auth hold's approvals_unreadable refusal answers outside fail(),
-// so it gets its own wire assertion like its three siblings: a dead session
-// whose run approvals cannot be listed is a 503 carrying that reason.
+// #656: the re-auth hold's approvals_unreadable refusal gets its own wire
+// assertion like its three siblings: a dead session whose run approvals cannot
+// be listed is a 503 carrying that reason.
 func TestResolveAWSSSOInjection_ApprovalsUnreadableCarriesReasonOnWire(t *testing.T) {
 	f := newReauthFixture(t, nil)
 	f.putBlob(t, "alice@example.com", deadSSOBlob())

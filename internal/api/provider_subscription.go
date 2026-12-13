@@ -261,7 +261,11 @@ func (s *Server) resolveProviderSubscriptionInjection(w http.ResponseWriter, r *
 		return true
 	}
 	var rec providerGrantSnapshot
-	if !s.grantSnapshot(ctx, claims.RunID, grantID, &rec) || rec.ProviderUID != uid || rec.OwnerSubject == "" {
+	found, gerr := s.grantSnapshot(ctx, claims.RunID, grantID, &rec)
+	if gerr != nil {
+		return fail(http.StatusServiceUnavailable, reasonSinkStoreUnavailable, sinkStoreUnreachable)
+	}
+	if !found || rec.ProviderUID != uid || rec.OwnerSubject == "" {
 		return fail(http.StatusForbidden, "missing_scope_snapshot", mpSubSinkNotRecorded)
 	}
 	// The run token, not the grant, is authority for whose run this is.

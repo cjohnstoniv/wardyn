@@ -212,7 +212,12 @@ func (s *Server) resolveAWSSSOInjection(w http.ResponseWriter, r *http.Request,
 		return true
 	}
 
-	snapshot, ok := s.awsSSOGrantSnapshot(ctx, claims.RunID, grantID)
+	snapshot, ok, gerr := s.awsSSOGrantSnapshot(ctx, claims.RunID, grantID)
+	if gerr != nil {
+		// A grant list that did not answer is the store's, not the grant's: the
+		// proxy rides a 503 on its last-good header.
+		return fail(http.StatusServiceUnavailable, reasonSinkStoreUnavailable, sinkStoreUnreachable, nil)
+	}
 	if !ok {
 		// The grant exists (the broker just minted it) but its scope carries no
 		// snapshot: a 0.7.5-authored grant re-resolved by a 0.7.6 daemon, or a
@@ -276,6 +281,12 @@ func (s *Server) resolveAWSSSOInjection(w http.ResponseWriter, r *http.Request,
 		return fail(http.StatusForbidden, reasonScopeChanged, credentialReauthScopeChangedRefusal,
 			map[string]any{"drift": "region", "owner": snapshot.OwnerSubject})
 	}
+	// A renewal can swap in a newer stored session than the one the early check
+	// saw, so the CLI row's whole pin is asked again of the session served.
+	if found && scope.cli != "" && !blob.bindsSnapshot(snapshot) {
+		return fail(http.StatusForbidden, reasonScopeChanged, credentialReauthScopeChangedRefusal,
+			map[string]any{"drift": "sso_pin", "owner": snapshot.OwnerSubject})
+	}
 
 	// (5) the host pin, checked for the LIVE and the DEAD path alike: a grant
 	// pointing somewhere else must be refused, never held.
@@ -291,7 +302,7 @@ func (s *Server) resolveAWSSSOInjection(w http.ResponseWriter, r *http.Request,
 		if snapshot.ComponentID != "" {
 			modelProvider = "" // a CLI row's hold names the row, never the run's model provider
 		}
-		return s.holdOrRefuseCredentialReauth(w, r, claims, snapshot, modelProvider, reason)
+		return s.holdOrRefuseCredentialReauth(w, r, claims, snapshot, modelProvider, reason, fail)
 	}
 
 	// (6) LIVE. Per-run masking is ADDITIVE to the global registration
@@ -299,7 +310,9 @@ func (s *Server) resolveAWSSSOInjection(w http.ResponseWriter, r *http.Request,
 	// set is what masks this one shared credential from every OTHER run's
 	// streams, and the per-run set is what the terminal-run sweeper can evict.
 	// Neither replaces the other.
-	value := formatInjectionValue(minted.Injection.Format, []byte(blob.AccessToken))
+	// One wire shape whatever the grant authored, as the other per-person arms
+	// answer: the sink's own header and the bare token, which is all dispatch writes.
+	value := blob.AccessToken
 	if s.refuseUnmasked(w, r, claims, "injection.resolve", []byte(blob.AccessToken), []byte(value)) {
 		return true
 	}
@@ -316,7 +329,7 @@ func (s *Server) resolveAWSSSOInjection(w http.ResponseWriter, r *http.Request,
 	// is sooner: a deleted sign-in stops being injected within storedKeyTTL (§2.8).
 	writeJSON(w, http.StatusOK, injectionResponse{
 		Host:                minted.Injection.Host,
-		Header:              minted.Injection.Header,
+		Header:              awsSSOInjectHeader,
 		Value:               value,
 		JTI:                 minted.JTI,
 		ExpiresAt:           s.subscriptionLease(minted, subscription.Token{ExpiresAt: blob.ExpiresAt}),
@@ -393,7 +406,7 @@ func (b awsSSOReauthScopeBody) raisedAs(ap types.ApprovalRequest) bool {
 // sweeper) answers TERMINAL at once, so the hold ends within one poll instead of
 // running its whole budget against a question nobody can answer.
 func (s *Server) holdOrRefuseCredentialReauth(w http.ResponseWriter, r *http.Request,
-	claims *identity.Claims, snapshot awsSSOScopeSnapshot, modelProvider, reason string,
+	claims *identity.Claims, snapshot awsSSOScopeSnapshot, modelProvider, reason string, fail adoFail,
 ) bool {
 	ctx := r.Context()
 	rows, lerr := s.runApprovals(ctx, claims.RunID, "")
@@ -401,8 +414,7 @@ func (s *Server) holdOrRefuseCredentialReauth(w http.ResponseWriter, r *http.Req
 		// Fail closed: an unbounded raise path is the thing being bounded, so
 		// "we could not tell how many this run has" must not read as "raise
 		// another one".
-		writeErrorReason(w, http.StatusServiceUnavailable, reasonApprovalsUnreadable, credentialReauthApprovalsUnreadableBody)
-		return true
+		return fail(http.StatusServiceUnavailable, reasonApprovalsUnreadable, credentialReauthApprovalsUnreadableBody, nil)
 	}
 	// The scope is the DEDUP KEY, so it carries identity and nothing else: the
 	// reason lives on the audit row, not here. A provider run's hold also names
@@ -454,12 +466,12 @@ func (s *Server) holdOrRefuseCredentialReauth(w http.ResponseWriter, r *http.Req
 		// the measured ~30 s SDK cadence one cancelled row would score dozens of
 		// "outcomes". expired and cancelled are counted where the state changes
 		// — the sweeper and cancelRunApprovals.
-		writeErrorReason(w, http.StatusForbidden, reasonSigninClosed, credentialReauthClosedRefusal(terminal.State))
-		return true
+		return fail(http.StatusForbidden, reasonSigninClosed, credentialReauthClosedRefusal(terminal.State),
+			map[string]any{"approval_id": terminal.ID, "owner": snapshot.OwnerSubject})
 	}
 	if workflows >= maxReauthHolds {
-		writeErrorReason(w, http.StatusForbidden, reasonSigninHoldsExhausted, credentialReauthTooManyRefusal)
-		return true
+		return fail(http.StatusForbidden, reasonSigninHoldsExhausted, credentialReauthTooManyRefusal,
+			map[string]any{"owner": snapshot.OwnerSubject})
 	}
 
 	reqScope, _ := json.Marshal(scope)
@@ -478,8 +490,8 @@ func (s *Server) holdOrRefuseCredentialReauth(w http.ResponseWriter, r *http.Req
 		ID: raisedID, RunID: claims.RunID, Kind: types.ApprovalCredentialReauth, RequestedScope: reqScope,
 	})
 	if aerr != nil {
-		writeErrorReason(w, http.StatusServiceUnavailable, reasonRaiseFailed, loggedMsg(ctx, credentialReauthRaiseFailedBody, aerr))
-		return true
+		return fail(http.StatusServiceUnavailable, reasonRaiseFailed, loggedMsg(ctx, credentialReauthRaiseFailedBody, aerr),
+			map[string]any{"owner": snapshot.OwnerSubject})
 	}
 	if created.ID != raisedID {
 		// We lost the race. The row is real, PENDING and ours to wait on — the
@@ -508,8 +520,8 @@ func (s *Server) holdOrRefuseCredentialReauth(w http.ResponseWriter, r *http.Req
 	// can answer, and refuse as the run's next resolve would.
 	if why := s.raisedSignInEndReason(ctx, snapshot); why != "" {
 		s.endSignInRequest(ctx, created.ID, why)
-		writeErrorReason(w, http.StatusForbidden, reasonScopeChanged, credentialReauthScopeChangedRefusal)
-		return true
+		return fail(http.StatusForbidden, reasonScopeChanged, credentialReauthScopeChangedRefusal,
+			map[string]any{"approval_id": created.ID, "owner": snapshot.OwnerSubject})
 	}
 	writeJSON(w, http.StatusLocked, reauthPendingResponse{State: reauthPendingState, ApprovalID: created.ID})
 	return true
@@ -517,25 +529,28 @@ func (s *Server) holdOrRefuseCredentialReauth(w http.ResponseWriter, r *http.Req
 
 // awsSSOGrantSnapshot reads the IMMUTABLE dispatch-time credential scope off
 // the grant itself (grantSnapshot).
-func (s *Server) awsSSOGrantSnapshot(ctx context.Context, runID, grantID uuid.UUID) (awsSSOScopeSnapshot, bool) {
+func (s *Server) awsSSOGrantSnapshot(ctx context.Context, runID, grantID uuid.UUID) (awsSSOScopeSnapshot, bool, error) {
 	var sn awsSSOScopeSnapshot
-	if !s.grantSnapshot(ctx, runID, grantID, &sn) || !sn.authored() {
-		return awsSSOScopeSnapshot{}, false
+	found, err := s.grantSnapshot(ctx, runID, grantID, &sn)
+	if err != nil || !found || !sn.authored() {
+		return awsSSOScopeSnapshot{}, false, err
 	}
-	return sn, true
+	return sn, true, nil
 }
 
 // grantSnapshot decodes the dispatch-time "snapshot" a grant's scope carries
-// into dst, false when the grant or its snapshot is absent. It looks the grant
-// up through the RUN's own grant list, which re-proves run binding (I1)
-// independently of the broker's own check.
-func (s *Server) grantSnapshot(ctx context.Context, runID, grantID uuid.UUID, dst any) bool {
+// into dst, found=false when the grant or its snapshot is absent and err when
+// the grant list could not be read: a read that failed is a transient store
+// answer, never an absent snapshot. It looks the grant up through the RUN's own
+// grant list, which re-proves run binding (I1) independently of the broker's own
+// check.
+func (s *Server) grantSnapshot(ctx context.Context, runID, grantID uuid.UUID, dst any) (bool, error) {
 	if s.cfg.Store == nil {
-		return false
+		return false, nil
 	}
 	grants, err := s.cfg.Store.ListGrantsByRun(ctx, runID)
 	if err != nil {
-		return false
+		return false, err
 	}
 	for _, g := range grants {
 		if g.ID != grantID {
@@ -545,9 +560,19 @@ func (s *Server) grantSnapshot(ctx context.Context, runID, grantID uuid.UUID, ds
 			Snapshot json.RawMessage `json:"snapshot"`
 		}
 		return json.Unmarshal(g.Spec.Scope, &sc) == nil && len(sc.Snapshot) > 0 &&
-			json.Unmarshal(sc.Snapshot, dst) == nil
+			json.Unmarshal(sc.Snapshot, dst) == nil, nil
 	}
-	return false
+	return false, nil
+}
+
+// grantSnapshotRefusal is the answer for a grant whose snapshot could not be
+// used: 503 when the grant list could not be read, else 403 with the arm's own
+// missing-snapshot body.
+func grantSnapshotRefusal(readErr error, missingBody string) (status int, reason, body string) {
+	if readErr != nil {
+		return http.StatusServiceUnavailable, reasonSinkStoreUnavailable, sinkStoreUnreachable
+	}
+	return http.StatusForbidden, reasonMissingScopeSnapshot, missingBody
 }
 
 // authored reports whether a snapshot is present at all. OwnerSubject is

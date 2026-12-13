@@ -81,7 +81,11 @@ func (s *Server) resolveAzureARMInjection(w http.ResponseWriter, r *http.Request
 		return true
 	}
 	var sn azureARMGrantSnapshot
-	if !s.grantSnapshot(ctx, claims.RunID, grantID, &sn) || !sn.authored() || sn.ComponentID != id {
+	found, gerr := s.grantSnapshot(ctx, claims.RunID, grantID, &sn)
+	if gerr != nil {
+		return fail(http.StatusServiceUnavailable, reasonSinkStoreUnavailable, sinkStoreUnreachable, nil)
+	}
+	if !found || !sn.authored() || sn.ComponentID != id {
 		return fail(http.StatusForbidden, reasonMissingScopeSnapshot, azureCLIResolveNotRecorded, nil)
 	}
 	owner := map[string]any{"owner": sn.OwnerSubject}

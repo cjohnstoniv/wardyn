@@ -81,7 +81,11 @@ func (s *Server) resolveKubectlCLIInjection(w http.ResponseWriter, r *http.Reque
 		return true
 	}
 	var sn kubectlGrantSnapshot
-	if !s.grantSnapshot(ctx, claims.RunID, grantID, &sn) || !sn.authored() || sn.ComponentID != id {
+	found, gerr := s.grantSnapshot(ctx, claims.RunID, grantID, &sn)
+	if gerr != nil {
+		return fail(http.StatusServiceUnavailable, reasonSinkStoreUnavailable, sinkStoreUnreachable, nil)
+	}
+	if !found || !sn.authored() || sn.ComponentID != id {
 		return fail(http.StatusForbidden, reasonMissingScopeSnapshot, kubectlResolveNotRecorded, nil)
 	}
 	if sn.OwnerSubject != claims.Sub {
