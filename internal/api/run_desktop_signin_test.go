@@ -5,6 +5,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -86,16 +87,20 @@ func (s *signinTestStore) OpenDesktopSignin(_ context.Context, runID uuid.UUID) 
 	return types.DesktopSignin{}, store.ErrNotFound
 }
 
-func (s *signinTestStore) ListOpenDesktopSignins(context.Context) ([]types.DesktopSignin, error) {
+func (s *signinTestStore) ListOpenDesktopSignins(_ context.Context, afterBeganAt time.Time, afterID uuid.UUID, limit int) ([]types.DesktopSignin, error) {
 	s.smu.Lock()
 	defer s.smu.Unlock()
 	var out []types.DesktopSignin
 	for _, si := range s.signins {
-		if si.EndedAt == nil {
+		after := si.BeganAt.After(afterBeganAt) || si.BeganAt.Equal(afterBeganAt) && bytes.Compare(si.ID[:], afterID[:]) > 0
+		if si.EndedAt == nil && after {
 			out = append(out, si)
 		}
 	}
-	return out, nil
+	slices.SortFunc(out, func(a, b types.DesktopSignin) int {
+		return cmp.Or(a.BeganAt.Compare(b.BeganAt), bytes.Compare(a.ID[:], b.ID[:]))
+	})
+	return out[:min(len(out), limit)], nil
 }
 
 func (s *signinTestStore) DesktopSigninCredentialOpen(_ context.Context, runID uuid.UUID, hash []byte, now time.Time) (bool, error) {
