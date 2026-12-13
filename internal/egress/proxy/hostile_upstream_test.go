@@ -502,4 +502,16 @@ func TestTunnelWatchRefusesAnUnsolicitedResponseWhereverItIsSegmented(t *testing
 		_, clientPeer, upstreamPeer := pipedTunnel(t)
 		relayThrough(t, upstreamPeer, clientPeer, "HELO mail.example\r\n")
 	})
+	t.Run("greeting_split_after_its_first_byte", func(t *testing.T) {
+		_, clientPeer, upstreamPeer := pipedTunnel(t)
+		go func() {
+			_, _ = upstreamPeer.Write([]byte("H"))
+			_, _ = upstreamPeer.Write([]byte("ELO mail.example\r\n"))
+		}()
+		_ = clientPeer.SetReadDeadline(time.Now().Add(5 * time.Second))
+		got := make([]byte, len("HELO mail.example\r\n"))
+		if _, err := io.ReadFull(clientPeer, got); err != nil || string(got) != "HELO mail.example\r\n" {
+			t.Fatalf("relayed %q (err %v), want the whole greeting", got, err)
+		}
+	})
 }

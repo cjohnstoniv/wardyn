@@ -340,9 +340,13 @@ type Proxy struct {
 	noNetwork   bool // Config.NoNetwork: refuse every sandbox request (literalIPGuard, noNetworkDial)
 	pqRequire   bool // Config.TLSPostQuantum is require (post_quantum.go)
 
-	// tunnels counts the hijacked CONNECT tunnels and terminated-tunnel handlers still running (trackTunnel),
-	// which Shutdown waits for, bounded, before the decision sink closes so their last rows are reported.
-	tunnels sync.WaitGroup
+	// tunnelConns is the hijacked CONNECT tunnels and terminated-tunnel handlers still running (trackTunnel).
+	// Shutdown closes them and waits, bounded, for their handlers (waitTunnels) before the decision sink closes,
+	// so their last rows are reported; tunnelsClosing then admits no more, and tunnelsIdle closes when none is left.
+	tunnelMu       sync.Mutex
+	tunnelConns    map[net.Conn]struct{}
+	tunnelsClosing bool
+	tunnelsIdle    chan struct{}
 	// reserve keeps a must-record send's record at the control plane before the send (reserve.go); nil is off. Only
 	// a run whose decisions go to the control plane's own endpoint has one.
 	reserve *reserver

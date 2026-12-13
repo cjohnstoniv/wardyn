@@ -313,14 +313,10 @@ func (c *closeHooks) Close() error {
 func TestOnceRefund_TheSandboxsCloseIsReportedAsTheFirst(t *testing.T) {
 	client, sandbox := net.Pipe()
 	upstream, peer := net.Pipe()
-	closed := make(chan struct{})
-	a := &closeHooks{Conn: client, onClose: func() { close(closed) }}
+	a := &closeHooks{Conn: client}
 	b := &closeHooks{Conn: upstream, onCloseWrite: func() {
 		_ = peer.Close()
-		select {
-		case <-closed:
-		case <-time.After(5 * time.Second):
-		}
+		time.Sleep(50 * time.Millisecond) // the upstream side's copy reports before this half-close returns
 	}}
 	_ = sandbox.Close()
 	if first, err := tunnel(a, b); first != net.Conn(a) || err != nil {

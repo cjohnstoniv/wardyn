@@ -744,7 +744,7 @@ func (p *Proxy) openTunnel(w http.ResponseWriter, r *http.Request, host string, 
 		_ = upstream.Close()
 		return
 	}
-	defer p.trackTunnel(clientConn)()
+	defer p.trackTunnel(&bothLegs{Conn: clientConn, upstream: upstream})()
 	if _, err := clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
 		_ = upstream.Close()
 		_ = clientConn.Close()

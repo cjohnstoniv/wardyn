@@ -66,7 +66,8 @@ const resolveBypassedCause = "this name is on the upstream proxy's bypass list, 
 //
 // One end is not closed at once: a client that half-closes after its request
 // (a clean end of the client-to-upstream copy, on a connection that can
-// half-close) still expects the upstream's reply. The upstream-to-client copy
+// half-close: every production client leg, which the type test only tells
+// from a bare test pipe) still expects the upstream's reply. The upstream-to-client copy
 // then runs for at most tunnelHalfCloseWait more, and the upstream finishing
 // first, or any error, still closes both legs at once.
 //
@@ -124,6 +125,18 @@ func tunnel(a, b net.Conn) (first net.Conn, err error) {
 // tunnelHalfCloseWait bounds the upstream's reply after the client half-closed
 // (the listener's own idle timeout). A var only so a test can shorten it.
 var tunnelHalfCloseWait = 90 * time.Second
+
+// bothLegs is a tunnel's client connection whose Close also closes the upstream, so a close that reaches only
+// the client side (a pause, a sink drain, Shutdown) ends the tunnel even while its upstream is silent.
+type bothLegs struct {
+	net.Conn
+	upstream net.Conn
+}
+
+func (b *bothLegs) Close() error {
+	_ = b.upstream.Close()
+	return b.Conn.Close()
+}
 
 func canHalfClose(c net.Conn) bool {
 	_, ok := c.(interface{ CloseWrite() error })
@@ -337,7 +350,7 @@ const classifyWait = 2 * time.Second
 
 // firstFlight returns what the upstream has sent so far without waiting for
 // more, except that a flight which is a proper prefix of want is held until
-// the prefix completes, diverges, the stream ends or classifyWait passes. A
+// len(want) bytes have arrived, the stream ends or classifyWait passes. A
 // segmented HTTP response is then judged on its content, not on where the
 // network split it.
 func (w *tunnelWatch) firstFlight(want string) []byte {
@@ -506,6 +519,7 @@ func (p *Proxy) takeTunnelSlot(w http.ResponseWriter, seen *egress.DecisionLog, 
 		p.openTunnels.Add(-1)
 		if seen != nil && p.sink != nil {
 			dl := decisionLog(seen.Request, egress.Deny, ruleSourceTunnelLimit)
+			dl.Cause = "the run holds the most tunnels it may open at once"
 			p.refundOnceUse(&dl, seen, host)
 			p.sink.emit(dl)
 		}

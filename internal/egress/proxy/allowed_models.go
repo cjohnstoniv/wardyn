@@ -469,7 +469,7 @@ func (p *Proxy) modelLimitRefused(w http.ResponseWriter, r *http.Request, host s
 }
 
 // shownModel is a model name cut to what a refusal repeats. Registered secret values are masked in the
-// whole name first: cutting first would leave a fragment no later exact-value mask can recognise.
+// whole name before it is cut.
 func shownModel(m string) string {
 	m = string(maskDecisionBytes([]byte(m)))
 	if len(m) > maxModelNameShown {

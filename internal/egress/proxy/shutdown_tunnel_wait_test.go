@@ -5,6 +5,7 @@ package proxy
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"sync"
@@ -76,5 +77,67 @@ func TestServer_ShutdownStopsWaitingForAHandlerThatNeverEnds(t *testing.T) {
 	_, took, _ := shutdownWithTunnel(t, 0, true, 4*time.Second)
 	if took > 3500*time.Millisecond {
 		t.Fatalf("Shutdown took %v, want it back within its deadline", took)
+	}
+}
+
+// A tunnel that reaches trackTunnel once Shutdown has begun waiting is closed and not counted:
+// it neither blocks the wait nor misuses it.
+func TestServer_TunnelAfterTheShutdownWaitBeganIsClosedAndNotCounted(t *testing.T) {
+	p, _ := newTestProxy(t, types.RunPolicySpec{}, "127.0.0.1:1", nil, nil)
+	held, heldPeer := net.Pipe()
+	t.Cleanup(func() { _ = held.Close(); _ = heldPeer.Close() })
+	release := p.trackTunnel(held)
+
+	waited := make(chan struct{})
+	go func() { p.waitTunnels(10 * time.Second); close(waited) }()
+	if !gateEventually(5*time.Second, func() bool {
+		p.tunnelMu.Lock()
+		defer p.tunnelMu.Unlock()
+		return p.tunnelsClosing
+	}) {
+		t.Fatal("waitTunnels never began")
+	}
+
+	late, latePeer := net.Pipe()
+	t.Cleanup(func() { _ = late.Close(); _ = latePeer.Close() })
+	p.trackTunnel(late)() // returns at once and counts nothing
+	_ = latePeer.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := latePeer.Read(make([]byte, 1)); isTimeout(err) {
+		t.Fatal("a tunnel tracked after the wait began was left open")
+	}
+	select {
+	case <-waited:
+		t.Fatal("the wait ended while a counted tunnel was still running")
+	default:
+	}
+	release()
+	select {
+	case <-waited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the wait did not end once the counted tunnel returned")
+	}
+}
+
+// A close that reaches only a tunnel's client side ends the upstream leg too, during the wait
+// after the client half-closed.
+func TestTunnelClientCloseEndsTheUpstreamDuringTheHalfCloseWait(t *testing.T) {
+	client, proxyClient := tcpPair(t)
+	proxyUpstream, upstream := tcpPair(t)
+	p, _ := newTestProxy(t, types.RunPolicySpec{}, "127.0.0.1:1", nil, nil)
+	untrack := p.trackTunnel(&bothLegs{Conn: proxyClient, upstream: proxyUpstream})
+	defer untrack()
+	ended := make(chan struct{})
+	go func() { _, _ = tunnel(proxyClient, proxyUpstream); close(ended) }()
+
+	if err := client.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	_ = upstream.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, _ = io.ReadAll(upstream) // the client's end of stream reached the silent upstream
+	p.waitTunnels(0)            // closes the tracked client connection, as a pause or a drain does
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the tunnel stayed open after its client socket was closed")
 	}
 }
