@@ -5,10 +5,14 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -54,5 +58,73 @@ func TestResolveADOInjection_GrantListErrorIsStoreUnavailable(t *testing.T) {
 	}
 	if d := rf.failureReason(t); d["reason"] != reasonSinkStoreUnavailable {
 		t.Errorf("reason = %v, want %s", d["reason"], reasonSinkStoreUnavailable)
+	}
+}
+
+// A renewal can swap in a newer stored session than the one the first read
+// saw. The AWS CLI row's whole pin is asked of the session actually served, not
+// only its region.
+func TestResolveAWSSSOInjection_CLIRenewalReplacementMustKeepThePin(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		edit    func(*awsSSOBlob)
+		code    int
+		reason  string
+		wantTok string
+	}{
+		{"a same-region session for another role", func(b *awsSSOBlob) { b.RoleName = "Admin" }, http.StatusForbidden, reasonScopeChanged, ""},
+		{"a session that keeps the whole pin", func(*awsSSOBlob) {}, http.StatusOK, "", "the-renewed-sessions-token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			live := cliAWSRowDef()
+			f, _ := cliResolveFixture(t, cliSnapshot(subOwner), &live, true)
+			due := cliAWSBlob()
+			due.ExpiresAt = time.Now().Add(time.Minute).UTC() // inside the skew: the renewal locks and re-reads
+			due.RefreshToken = "refresh-token-of-the-first-session"
+			due.ClientID, due.ClientSecret = "cid", "csec"
+			due.RegistrationExpiresAt = time.Now().Add(30 * 24 * time.Hour).UTC()
+			putCLIBlobIn(t, f, subOwner, due)
+
+			aws := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				t.Error("the first session's refresh token was redeemed; the renewal's re-read should have found the other session")
+				w.WriteHeader(http.StatusInternalServerError)
+			}))
+			defer aws.Close()
+			f.srv.cfg.AWSSSOEndpointOverride = aws.URL
+			f.brk.setHost(ssoPortalHost(cliAWSRow().SSORegion, aws.URL))
+
+			replaced := cliAWSBlob()
+			replaced.AccessToken = "the-renewed-sessions-token"
+			tc.edit(&replaced)
+			name := cliSecretName(cliAWSID, providerSSOPart)
+			var reads atomic.Int32
+			hook := func(got string) {
+				if got == name && reads.Add(1) == 1 { // after the resolve's own read, before the renewal's
+					putCLIBlobIn(t, f, subOwner, replaced)
+				}
+			}
+			f.srv.cfg.Secrets = hookedSecrets{Store: f.secrets, afterGet: &hook}
+
+			w := f.resolve(t)
+			if n := reads.Load(); n < 2 {
+				t.Fatalf("the session was read %d time(s), want the renewal's re-read too; code = %d", n, w.Code)
+			}
+			if w.Code != tc.code {
+				t.Fatalf("resolve = %d %s, want %d", w.Code, w.Body.String(), tc.code)
+			}
+			if tc.code == http.StatusOK {
+				var resp types.ResolvedInjection
+				if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.Value != tc.wantTok {
+					t.Fatalf("resolve = %+v (%v), want the replacement's token", resp, err)
+				}
+				return
+			}
+			if reasonOf(t, w) != tc.reason || strings.Contains(w.Body.String(), replaced.AccessToken) {
+				t.Errorf("refusal = %s, want reason %s and no token", w.Body.String(), tc.reason)
+			}
+			if f.audit.has("secret.read", "success") {
+				t.Error("a refused resolve recorded a successful read")
+			}
+		})
 	}
 }

@@ -281,6 +281,12 @@ func (s *Server) resolveAWSSSOInjection(w http.ResponseWriter, r *http.Request,
 		return fail(http.StatusForbidden, reasonScopeChanged, credentialReauthScopeChangedRefusal,
 			map[string]any{"drift": "region", "owner": snapshot.OwnerSubject})
 	}
+	// A renewal can swap in a newer stored session than the one the early check
+	// saw, so the CLI row's whole pin is asked again of the session served.
+	if found && scope.cli != "" && !blob.bindsSnapshot(snapshot) {
+		return fail(http.StatusForbidden, reasonScopeChanged, credentialReauthScopeChangedRefusal,
+			map[string]any{"drift": "sso_pin", "owner": snapshot.OwnerSubject})
+	}
 
 	// (5) the host pin, checked for the LIVE and the DEAD path alike: a grant
 	// pointing somewhere else must be refused, never held.
