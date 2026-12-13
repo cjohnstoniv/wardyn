@@ -39,6 +39,7 @@ const (
 	reasonADOPATMintRefused    = "ado_pat_mint_refused"    // any other refusal from the token API
 	reasonADOPATUnavailable    = "ado_pat_unavailable"     // this deployment cannot create a run's personal access token
 	reasonADOPATRunInactive    = "ado_pat_run_inactive"    // the run is paused or has ended, so no token is created for it
+	reasonADOPATRunUnmasked    = "ado_pat_run_unmasked"    // the run started before runs kept a masking manifest, so no token is created for it
 
 	// AWS SSO resolve only.
 	reasonSSOHostNotPortal = "sso_host_not_portal" // the requested host is outside the credential's own SSO portal

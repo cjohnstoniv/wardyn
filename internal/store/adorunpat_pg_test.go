@@ -142,10 +142,23 @@ func TestPG_ADORunPATSaveNeedsTheMaskingManifest(t *testing.T) {
 	if n := rows(); n != 0 {
 		t.Fatalf("%d token rows after a refused save, want 0", n)
 	}
+	var keyRows int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM principal_keys WHERE owner = $1`, owner).Scan(&keyRows); err != nil {
+		t.Fatal(err)
+	}
+	if keyRows != 0 {
+		t.Fatalf("%d key rows for the owner after a refused save, want 0", keyRows)
+	}
+	if has, err := st.HasManifest(ctx, run); err != nil || has {
+		t.Fatalf("HasManifest with no manifest = %v, %v, want false", has, err)
+	}
 
 	rep := newReplica(t, pool, localKEK(t))
 	if err := rep.m.Start(ctx, run, owner); err != nil {
 		t.Fatal(err)
+	}
+	if has, err := st.HasManifest(ctx, run); err != nil || !has {
+		t.Fatalf("HasManifest after Start = %v, %v, want true", has, err)
 	}
 	stop := make(chan struct{})
 	var wg sync.WaitGroup

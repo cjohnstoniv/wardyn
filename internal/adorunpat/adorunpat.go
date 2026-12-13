@@ -124,31 +124,10 @@ func (s *Store) Load(ctx context.Context, runID uuid.UUID) (Record, bool, error)
 
 // Save writes runID's record for owner (the run's secret subject). ErrFenced when the run's
 // person is being erased and ErrNoManifest when the run has no masking manifest; nothing is
-// written then.
+// written then, the owner's key included: the manifest is read before the key is.
 func (s *Store) Save(ctx context.Context, runID uuid.UUID, owner string, r Record) error {
 	if owner == "" {
 		return maskmanifest.ErrNoOwner
-	}
-	var version *int
-	var sealed []byte
-	if r.Token != "" {
-		v, key, err := s.keys.Current(ctx, owner, subjectkey.PurposeCred)
-		if err != nil {
-			return fmt.Errorf("adorunpat: the owner's key: %w", err)
-		}
-		defer clear(key)
-		blob, err := kek.Seal(key, []byte(r.Token), aad(runID, renderingToken, v))
-		if err != nil {
-			return fmt.Errorf("adorunpat: seal the run's token: %w", err)
-		}
-		version, sealed = &v, blob
-	}
-	var validTo, forced *time.Time
-	if !r.ValidTo.IsZero() {
-		validTo = &r.ValidTo
-	}
-	if !r.ForcedAt.IsZero() {
-		forced = &r.ForcedAt
 	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -165,6 +144,17 @@ func (s *Store) Save(ctx context.Context, runID uuid.UUID, owner string, r Recor
 	case fenced:
 		return ErrFenced
 	}
+	version, sealed, err := s.seal(ctx, runID, owner, r.Token)
+	if err != nil {
+		return err
+	}
+	var validTo, forced *time.Time
+	if !r.ValidTo.IsZero() {
+		validTo = &r.ValidTo
+	}
+	if !r.ForcedAt.IsZero() {
+		forced = &r.ForcedAt
+	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO ado_run_pat_state (run_id, owner, authorization_id, scope, valid_to, key_version, sealed, capabilities, paused, forced_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
@@ -179,6 +169,32 @@ func (s *Store) Save(ctx context.Context, runID uuid.UUID, owner string, r Recor
 		return fmt.Errorf("adorunpat: commit: %w", err)
 	}
 	return nil
+}
+
+// seal seals token under owner's current key; a state with no token has no key version and no value.
+func (s *Store) seal(ctx context.Context, runID uuid.UUID, owner, token string) (*int, []byte, error) {
+	if token == "" {
+		return nil, nil, nil
+	}
+	v, key, err := s.keys.Current(ctx, owner, subjectkey.PurposeCred)
+	if err != nil {
+		return nil, nil, fmt.Errorf("adorunpat: the owner's key: %w", err)
+	}
+	defer clear(key)
+	blob, err := kek.Seal(key, []byte(token), aad(runID, renderingToken, v))
+	if err != nil {
+		return nil, nil, fmt.Errorf("adorunpat: seal the run's token: %w", err)
+	}
+	return &v, blob, nil
+}
+
+// HasManifest reports whether runID has a masking manifest, the row Save requires.
+func (s *Store) HasManifest(ctx context.Context, runID uuid.UUID) (bool, error) {
+	var has bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_mask_manifest WHERE run_id = $1)`, runID).Scan(&has); err != nil {
+		return false, fmt.Errorf("adorunpat: read the run's masking manifest: %w", err)
+	}
+	return has, nil
 }
 
 // Delete removes runID's record: the run ended, or its tokens were revoked.

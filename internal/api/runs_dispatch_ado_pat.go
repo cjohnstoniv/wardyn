@@ -73,6 +73,7 @@ const (
 	adoRunPATUnavailable   = "This deployment can't create Azure DevOps tokens for runs, so this run can't reach Azure DevOps. Ask an administrator to choose another way to connect."
 	adoRunPATPaused        = "This run is paused, so Wardyn creates no Azure DevOps token for it until it resumes."
 	adoRunPATEnded         = "This run has ended, so Wardyn creates no Azure DevOps token for it."
+	adoRunPATUnmasked      = "This run started before Wardyn kept a record of its secrets for masking, so Wardyn creates no Azure DevOps token for it. Start the run again."
 	adoRunPATRunUnread     = "Could not read this run, so no Azure DevOps token was created for it"
 )
 
@@ -80,6 +81,7 @@ var (
 	errADOPATUnavailable = errors.New("azure devops personal access tokens: this deployment cannot create one")
 	errADOPATRunPaused   = errors.New("azure devops personal access tokens: the run is paused")
 	errADOPATRunEnded    = errors.New("azure devops personal access tokens: the run has ended")
+	errADOPATRunUnmasked = errors.New("azure devops personal access tokens: the run has no masking manifest")
 	errADOPATRunUnread   = errors.New("azure devops personal access tokens: the run could not be read")
 	// errADOPATStateUnavailable: the run's token state could not be read or written, so nothing
 	// is created or handed out from a guess.
@@ -148,6 +150,17 @@ func (s *Server) mintRunPAT(ctx context.Context, runID uuid.UUID, sn adoEntraSco
 	st, ok := s.cfg.Store.(store.RunPATStore)
 	if !ok {
 		return adoPAT{}, errADOPATUnavailable
+	}
+	// The token's state is saved only against the run's masking manifest (adorunpat.Store.Save), so a run
+	// without one is refused here, before Azure DevOps creates a token that could not be recorded.
+	if s.cfg.ADORunPATs != nil {
+		has, err := s.cfg.ADORunPATs.HasManifest(ctx, runID)
+		switch {
+		case err != nil:
+			return adoPAT{}, fmt.Errorf("%w: %w", errADOPATStateUnavailable, err)
+		case !has:
+			return adoPAT{}, errADOPATRunUnmasked
+		}
 	}
 	client, err := s.runPATClient(cfg)
 	if err != nil {
@@ -252,6 +265,8 @@ func adoRunPATRefusal(err error) (status int, reason, body string) {
 		return http.StatusConflict, reasonADOPATRunInactive, adoRunPATPaused
 	case errors.Is(err, errADOPATRunEnded):
 		return http.StatusConflict, reasonADOPATRunInactive, adoRunPATEnded
+	case errors.Is(err, errADOPATRunUnmasked):
+		return http.StatusConflict, reasonADOPATRunUnmasked, adoRunPATUnmasked
 	case errors.Is(err, errADOPATRunUnread):
 		return http.StatusServiceUnavailable, reasonRunUnreadable, adoRunPATRunUnread
 	case errors.As(err, &pe):
