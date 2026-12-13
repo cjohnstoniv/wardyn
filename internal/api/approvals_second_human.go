@@ -4,6 +4,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -217,6 +218,13 @@ func (s *Server) requireSecondHumanUnder(w http.ResponseWriter, r *http.Request,
 			sw+" is set, but the service identity that created this run could not be read to verify a second human decided it")
 		return "", false
 	}
+	if !authored {
+		if authored, aerr = s.runAuthorSharesEmail(r.Context(), run, oidcEmailFromContext(r.Context())); aerr != nil {
+			writeErrorReason(w, http.StatusServiceUnavailable, reasonRunUnreadable,
+				sw+" is set, but the sign-in record of this run's author could not be read to verify a second human decided it")
+			return "", false
+		}
+	}
 	helper, herr := s.supportHelperOf(r.Context(), ap.RunID, principal, time.Time{})
 	if herr != nil {
 		writeErrorReason(w, http.StatusServiceUnavailable, reasonRunUnreadable,
@@ -265,6 +273,29 @@ func (s *Server) requireSecondHumanUnder(w http.ResponseWriter, r *http.Request,
 		" is set: a second human must decide this — you created this run, so someone else approves or denies its egress").
 		OnRun(ap.RunID).With("host", approvalHost(ap)))
 	return "", false
+}
+
+// runAuthorSharesEmail reports whether email is one the run's author signed in with or is listed under, once
+// case-folded: its creator's, or for a service identity's run its recorded human author's. One person can hold
+// two principals with one mailbox, so the second-human rule counts an email match as the same person, as
+// sameHuman does. A store that keeps no sign-in records, or an author with none, has no email to match.
+func (s *Server) runAuthorSharesEmail(ctx context.Context, run types.AgentRun, email string) (bool, error) {
+	rs, ok := s.cfg.Store.(signInRecordReader)
+	if email == "" || !ok {
+		return false, nil
+	}
+	author := run.CreatedBy
+	if isServicePrincipal(author) {
+		author = run.HumanAuthor
+	}
+	rec, err := rs.GetSignInRecord(ctx, author)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return sameHuman("", rec.Email, "", email) || sameHuman("", rec.DirectoryEmail, "", email), nil
 }
 
 // secondHumanDownloadWhy is why a second-human rule refuses this decider a download: they asked for it or it is

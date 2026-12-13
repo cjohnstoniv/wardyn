@@ -367,5 +367,8 @@ func (s *Server) secondHumanAllows(r *http.Request, ap types.ApprovalRequest, ru
 	if err != nil || authored || askedForDownload(ap, principal) {
 		return false
 	}
+	if same, err := s.runAuthorSharesEmail(r.Context(), run, oidcEmailFromContext(r.Context())); err != nil || same {
+		return false
+	}
 	return !s.helperBlocksDecision(r, ap.RunID, time.Time{}) // requireSecondHumanUnder: a helper is never the second human
 }
