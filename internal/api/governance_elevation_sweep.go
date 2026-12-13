@@ -20,11 +20,14 @@ const elevationSweepBatch = 200
 // governance.elevation.expire per row, linked to the approval that wrote the row. The reads already ignore an
 // ended row, so the sweep only tidies and audits; a run launched under one ends at its own capped lifetime. The
 // row and its event commit together (store.AuditedElevationSweeper) when the store and the audit preparation
-// allow it, so a stop between the two leaves neither. A store without the sweep has nothing to do.
+// allow it, so a stop between the two leaves neither. An approval that replaces an ended row records that
+// row's event itself, after its commit. A store without the sweep has nothing to do.
 func (s *Server) sweepExpiredElevations(ctx context.Context) error {
 	if sw, ok := s.cfg.Store.(store.AuditedElevationSweeper); ok && s.cfg.RunnerAuditPrepare != nil {
 		return s.sweepElevationsWithEvents(ctx, sw)
 	}
+	// The fallback below is the path for a store that is not Postgres or a server with no audit preparation, which
+	// the daemon always sets: it deletes, then records, and finds the approval of an older row by person and unit.
 	sw, ok := s.cfg.Store.(store.ElevationSweeper)
 	if !ok {
 		return nil
