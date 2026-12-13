@@ -138,11 +138,16 @@ func (s *Server) stepDrive(f *runFold, rec *foldRecorder) bool {
 // gate, so every workspace a refusal names is one the caller may launch.
 func (s *Server) stepWorkspaces(f *runFold, rec *foldRecorder) bool {
 	// One read serves the referenced workspaces and the index the onboarding
-	// gate held each policy source to; a failed read references none, as
-	// referencedWorkspaces does.
+	// gate held each policy source to. A spec that names a mount or repo needs
+	// it complete: a failed read would drop that source's workspace from the
+	// requirements and egress folds, so it refuses as the onboarding gate does.
 	var all []types.Workspace
 	if s.cfg.Store != nil {
-		all, _ = s.listWorkspaces(f.r.Context())
+		var err error
+		if all, err = s.listWorkspaces(f.r.Context()); err != nil && (len(f.spec.WorkspaceMounts) > 0 || len(f.spec.WorkspaceRepos) > 0) {
+			return !runError(http.StatusInternalServerError, reasonWorkspaceSourcesListUnavailable,
+				workspaceListUnread(f.r.Context(), err).Error()).write(s, f.w, f.r)
+		}
 	}
 	// A repo a member's admission judged keeps the carrier it was admitted by.
 	rule := s.launchCarrierRule(f.r, f.seed.attached)
