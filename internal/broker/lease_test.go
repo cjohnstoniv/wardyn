@@ -684,13 +684,16 @@ func TestLease_PrepareErrorClosesNothing(t *testing.T) {
 
 // TestLease_CancelPreparedUnderAnotherStampIsRedone: the run's policy stamp moves between the prepare and the
 // transaction. The first attempt rolls back with nothing written or sent; the one retry prepares again under the new
-// stamp and its row carries that stamp.
+// stamp and its row carries that stamp. The run starts revived, so its live token stamps generation 2; the move
+// records generation 2 as an in-place edit instead, so that token's proxy enforced both and the stamp is unknown.
+// The current generation, and so the lease's own stamp check, is the same on both attempts.
 func TestLease_CancelPreparedUnderAnotherStampIsRedone(t *testing.T) {
 	b, db, prep, sink, ctx, runID, gid := cancelLeaseFixture(t, false)
+	db.runs[runID] = revivedRun()
 	prep.hook = func(call int) {
 		if call == 1 {
 			db.mu.Lock()
-			db.runs[runID].gens[0].Digest = "d1-moved"
+			db.runs[runID].gens[1].TokenIDs = []string{types.InPlaceEditMarkerPrefix + "a"}
 			db.mu.Unlock()
 		}
 	}
@@ -704,7 +707,7 @@ func TestLease_CancelPreparedUnderAnotherStampIsRedone(t *testing.T) {
 	if len(stored) != 1 || len(sent) != 1 {
 		t.Fatalf("%d stored rows, %d sent; want 1 and 1 (the first attempt left nothing)", len(stored), len(sent))
 	}
-	if d := decodedData(t, stored[0].Data); d[audit.PolicyDigestDatum] != "d1-moved" || d["prepared"] != true {
+	if d := decodedData(t, stored[0].Data); d[audit.PolicyDigestDatum] != types.PolicyDigestUnknown || d["prepared"] != true {
 		t.Fatalf("stored data %v, want the moved stamp and a prepared row", d)
 	}
 	if sent[0].ID != prep.calls[1].ID {
