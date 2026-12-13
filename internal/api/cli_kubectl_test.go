@@ -353,6 +353,34 @@ func TestKubectlCLI_DispatchStagesConfigNotToken(t *testing.T) {
 	}
 }
 
+// The LLM and injection phase gives a run the CA the kubectl row's own step requires, with the row as the only
+// consumer; the same run without the row provisions none.
+func TestKubectlCLI_PhaseProvisionsTheRunCAForTheRowAlone(t *testing.T) {
+	f := newKubeFixture(t)
+	f.register(t, kubeRegistered)
+	attached := runComponents{attached: []attachedComponent{{snapshot: f.st.attached[0]}}}.kubectlCLI()
+	for name, tc := range map[string]struct {
+		cli    *kubectlCLIDispatch
+		wantCA bool
+	}{"with the row": {attached, true}, "without it": {nil, false}} {
+		t.Run(name, func(t *testing.T) {
+			env := map[string]string{}
+			plan, ok := f.srv.resolveLLMInjections(context.Background(), f.st.run,
+				dispatchParams{Components: componentDispatch{KubectlCLI: tc.cli}}, &types.RunPolicySpec{}, env, nil, "",
+				artifactRedirectPlan{}, false, types.SiteConfig{}, true, false, bedrockCredUngraded())
+			if !ok {
+				t.Fatalf("the phase refused the run: hint %q", f.st.hint)
+			}
+			if got := plan.mitmCACertPEM != "" && plan.mitmCAKeyPEM != ""; got != tc.wantCA {
+				t.Errorf("run CA provisioned = %v, want %v", got, tc.wantCA)
+			}
+			if got := plan.kubectlCLI.gate != nil && env[kubectlCLIConfigEnvVar] != "" && len(plan.injections) == 1; got != tc.wantCA {
+				t.Errorf("kubeconfig, door and injection authored = %v, want %v", got, tc.wantCA)
+			}
+		})
+	}
+}
+
 // A restart row dispatches a door that admits the restart and nothing a write
 // row does: Restart set, Write not. A row moved from restart to write is a
 // drift of its access.

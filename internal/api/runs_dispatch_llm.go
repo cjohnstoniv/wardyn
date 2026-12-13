@@ -594,7 +594,7 @@ func (s *Server) resolveLLMInjections(ctx context.Context, run types.AgentRun, p
 func (s *Server) laneNeedsMITMCA(run types.AgentRun, p dispatchParams, policy *types.RunPolicySpec, llm llmTransport, llms []llmTransport, prov providerDispatch) bool {
 	return llm.injectBedrockBearer || llm.injectBedrockSSO ||
 		slices.ContainsFunc(llms, llmTransport.azureInject) || p.PATAPI || len(p.Components.MITMHosts)+len(prov.prefixMITMHosts) > 0 ||
-		p.Components.GitHubAPI != nil || p.Components.AWSCLI != nil || p.Components.AzureCLI != nil || s.placeholdersWanted(run, *policy) ||
+		p.Components.GitHubAPI != nil || p.Components.AWSCLI != nil || p.Components.AzureCLI != nil || p.Components.KubectlCLI != nil || s.placeholdersWanted(run, *policy) ||
 		hostRulesNeedCA(policy)
 }
 
