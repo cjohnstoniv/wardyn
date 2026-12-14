@@ -102,17 +102,26 @@ var upstreamProxyUnresolvedWords = map[string]string{
 	"unloadable-upstream-url": "its value is not an address the proxy can load",
 }
 
+// words is the failure in plain words.
+func (u *upstreamProxyUnresolved) words() string {
+	if w, ok := upstreamProxyUnresolvedWords[u.reason]; ok {
+		return w
+	}
+	return "its value could not be used"
+}
+
 // sentence is the refusal's fixed, actionable text; revive says the run is being revived, not started.
 func (u *upstreamProxyUnresolved) sentence(revive bool) string {
-	words, ok := upstreamProxyUnresolvedWords[u.reason]
-	if !ok {
-		words = "its value could not be used"
-	}
 	lead, again := "This run was not started", "start the run again"
 	if revive {
 		lead, again = "This run was not revived", "revive it again"
 	}
-	return lead + ": the site's upstream proxy could not be resolved (" + words + "). Fix the upstream proxy setting or its secret in Site settings, then " + again + "."
+	return lead + ": the site's upstream proxy could not be resolved (" + u.words() + "). Fix the upstream proxy setting or its secret in Site settings, then " + again + "."
+}
+
+// egressSentence is the answer to a request of a running run's via_org egress, which is not built until the setting is fixed.
+func (u *upstreamProxyUnresolved) egressSentence() string {
+	return "The organisation's egress for this run cannot be built: the site's upstream proxy could not be resolved (" + u.words() + "). Fix the upstream proxy setting or its secret in Site settings."
 }
 
 // reviveRefusal is the revive's refusal for u: 409, reasonUpstreamProxyUnresolved, before the claim.

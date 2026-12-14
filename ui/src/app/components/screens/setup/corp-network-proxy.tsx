@@ -409,7 +409,7 @@ export function HostProxyTab({
             secretRefDangling ? (
               <>
                 Secret <Mono className="text-xs">{siteConfig.upstream_proxy_secret_ref}</Mono> no longer exists in the
-                store — sandboxes go direct, not through a proxy, despite this looking configured
+                store — new runs do not start while this setting stands. Restore the secret or clear the setting.
               </>
             ) : (
               <>

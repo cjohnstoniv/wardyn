@@ -167,3 +167,26 @@ func TestReviveRefusesAnUnresolvedUpstreamProxy(t *testing.T) {
 		t.Errorf("a site with no upstream proxy: err %v, upstream %q, want a revive with direct egress", err, cfg.UpstreamProxyURL)
 	}
 }
+
+// reviveOwnerRecheck, the revive's pre-claim re-check, refuses a run on the organisation's own executor when the
+// site's upstream proxy secret cannot be read: 409 with the typed reason and the revive sentence, and a run.revive
+// denied row. A site with no upstream proxy is not refused for it.
+func TestReviveOwnerRecheckRefusesAnUnresolvedUpstreamProxy(t *testing.T) {
+	f := newComponentFixture(t)
+	f.srv.cfg.Store = reviveTrustStore{localPlanTestStore{f.st}}
+	f.st.siteConfig = types.SiteConfig{UpstreamProxySecretRef: upstreamSecretName}
+	f.srv.cfg.Secrets = readFailSecrets{memSecrets: f.srv.cfg.Secrets.(*memSecrets), err: errors.New("vault sealed: token abc123")}
+	run := types.AgentRun{ID: uuid.New(), CreatedBy: capSub, Placement: types.PlacementRemote}
+	ref := f.srv.reviveOwnerRecheck(context.Background(), run, &proxy.Config{RunID: run.ID}, types.ActorSystem, "wardynd")
+	if ref == nil || ref.status != http.StatusConflict || ref.reason != reasonUpstreamProxyUnresolved ||
+		!strings.HasPrefix(ref.msg, "This run was not revived: ") || strings.Contains(ref.msg, "abc123") {
+		t.Fatalf("revive recheck = %+v, want 409 %s with the revive sentence", ref, reasonUpstreamProxyUnresolved)
+	}
+	if ev := findAudit(f.rec.snapshot(), run.ID, "run.revive", "denied"); ev == nil || !strings.Contains(string(ev.Data), reasonUpstreamProxyUnresolved) {
+		t.Errorf("run.revive denied row = %+v, want reason %s; events=%s", ev, reasonUpstreamProxyUnresolved, auditDump(f.rec.snapshot(), run.ID))
+	}
+	f.st.siteConfig = types.SiteConfig{}
+	if ref := f.srv.reviveOwnerRecheck(context.Background(), run, &proxy.Config{RunID: run.ID}, types.ActorSystem, "wardynd"); ref != nil && ref.reason == reasonUpstreamProxyUnresolved {
+		t.Errorf("a site with no upstream proxy was refused for it: %+v", ref)
+	}
+}

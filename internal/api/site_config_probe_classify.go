@@ -77,8 +77,8 @@ type proxyProbeSubject struct {
 	// when something WAS configured (a URL or a secret ref) but did not resolve
 	// to a usable proxy — "" both when nothing is configured and when it
 	// resolved fine. upstream stays "" in the fail case (never claim a hop
-	// dispatch would drop), so classify uses this to say WHY the probe went
-	// direct instead of silently reading like an unconfigured proxy.
+	// that does not exist), so classify uses this to say that the probe's run
+	// was refused for the setting, instead of reading like a launch failure.
 	resolveFailReason string
 }
 
@@ -144,13 +144,6 @@ func classifyProxyProbe(res probeRunResult, subj proxyProbeSubject, controlPlane
 		case subj.upstream != "":
 			resp.Detail = fmt.Sprintf("Reached %s through wardyn-proxy chained to %s in %s — payloads matched, the full chain a run takes.",
 				subj.endpoints, subj.upstream, elapsed)
-		case subj.resolveFailReason != "":
-			// A proxy WAS configured but did not resolve to something dispatch can
-			// use — the probe went direct exactly like a real run would, and must
-			// say so rather than reading like an unconfigured proxy (the branch
-			// below).
-			resp.Detail = fmt.Sprintf("Reached %s directly in %s — payloads matched, but the configured upstream proxy was NOT used: %s. A run would not start with this setting.",
-				subj.endpoints, elapsed, upstreamFailDetail(subj.resolveFailReason))
 		default:
 			resp.Detail = fmt.Sprintf("Reached %s directly in %s — payloads matched. No proxy is configured and none was needed; sandboxes on this host go straight out.",
 				subj.endpoints, elapsed)
@@ -173,6 +166,12 @@ func classifyProxyProbe(res probeRunResult, subj proxyProbeSubject, controlPlane
 	case res.timedOut:
 		resp.State = "timed_out"
 		resp.Detail = timedOutDetail(res.agentStatus, controlPlaneURL)
+	case res.neverRan && subj.resolveFailReason != "" && subj.upstream == "":
+		// An upstream proxy WAS configured but does not resolve to something dispatch can use, so dispatch refuses the
+		// probe's run as it refuses any run: the verdict names the setting, not the sandbox.
+		resp.State = "blocked"
+		resp.Detail = fmt.Sprintf("The probe did not run: the configured upstream proxy could not be resolved (%s), so no run can start. "+
+			"Fix the upstream proxy setting or its secret in Site settings, then test again.", upstreamFailDetail(subj.resolveFailReason))
 	case res.neverRan:
 		// The sandbox that carries the probe never got to running it (a launch
 		// failure, e.g. an image pull or a confinement class this host can't
