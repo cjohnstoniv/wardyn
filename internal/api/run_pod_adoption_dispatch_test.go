@@ -602,14 +602,16 @@ func TestAdoptedRunDoorRefusals_PG(t *testing.T) {
 	}
 	// The create answers PENDING and its start then writes the run's proxy config, creates the sandbox and records its
 	// ref, and holds STARTING for the proxy's readback (which never comes here). Snapshot once the ref is recorded, so
-	// a change seen below is a door's, not the start's.
-	waitFor(t, "the start's sandbox ref", func() bool {
-		r, err := pg.GetRun(context.Background(), id)
-		return err == nil && r.State == types.RunStarting && r.SandboxRef == "fake-"+id.String()
-	})
-	runBefore, err := pg.GetRun(context.Background(), id)
-	if err != nil {
-		t.Fatal(err)
+	// a change seen below is a door's, not the start's. The start takes several seconds on a loaded runner.
+	var runBefore types.AgentRun
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		runBefore, err = pg.GetRun(context.Background(), id)
+		if err == nil && runBefore.State == types.RunStarting && runBefore.SandboxRef == "fake-"+id.String() {
+			break
+		}
+		if time.Now().After(deadline) || (err == nil && runBefore.State.IsTerminal()) {
+			t.Fatalf("the start did not record its sandbox ref: state %s, ref %q, read error %v", runBefore.State, runBefore.SandboxRef, err)
+		}
 	}
 	// Seed the stored policy the egress door would edit, so that comparing it is not comparing two empty reads.
 	srv.cfg.RunConfigKey = make([]byte, kek.DEKSize)

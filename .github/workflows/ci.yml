@@ -1007,7 +1007,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 25
+    timeout-minutes: 35 # a shard took 17-24 minutes on 0.12 trains, and 25+ when its setup ran slow
     strategy:
       fail-fast: false
       matrix:
