@@ -198,6 +198,7 @@ var ungovernedCallerCensus = map[string]struct {
 	"workspaces.go:handleListWorkspaces":                       {1, "authz-only: a list scope"},
 	"workloads.go:handleDeleteWorkload":                        {1, "authz-only: who may delete a custom resource's workload through the API; a delete ends a run and admits none"},
 	"workloads.go:mayReachWorkloadsOf":                         {2, "authz-only: workload reach, for workloadOwnerOf and for canRestartWorkload's display flag on every read; the flag grants nothing, as the restart route checks workloadOwnerOf itself, and a restart's launch is a run create, which meets the boundary at resolve"},
+	"workloads.go:restartRequester":                            {1, "authz-only: an operator's restart carries no sponsorship condition, as its reach is its own; it admits nothing, and the launch is a run create, which meets the boundary at resolve"},
 	"workloads.go:workloadListOwners":                          {1, "authz-only: a list scope"},
 	"workloads.go:workloadReadTier":                            {2, "authz-only: the workload read tier, what a reader is shown of another owner's workload"},
 	// The Walls view's projection, scope and detail checks.
