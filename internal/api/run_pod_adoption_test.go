@@ -288,9 +288,24 @@ func TestAdoptedStepPodAdoption(t *testing.T) {
 		f := &runFold{mode: foldCreate, w: w, r: httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil).WithContext(capsCtx), req: &req}
 		refused(t, w, s.stepPodAdoption(f, nil), "no governed namespace for adopted pods")
 	})
-	t.Run("a pool", func(t *testing.T) {
-		_, w, ok := stepAdopted(t, newServer(types.RunnerPoolDefaults{}, true), adoptedRequest(), foldCreate, runPlacement{pooled: true}, true)
+	t.Run("a pool that places it on a runner", func(t *testing.T) {
+		_, w, ok := stepAdopted(t, newServer(types.RunnerPoolDefaults{}, true), adoptedRequest(), foldCreate, runPlacement{pooled: true, placement: types.PlacementLocal}, true)
 		refused(t, w, ok, "runner pool")
+	})
+	t.Run("a pool that places it on this server's own executors", func(t *testing.T) {
+		_, w, ok := stepAdopted(t, newServer(types.RunnerPoolDefaults{}, true), adoptedRequest(), foldCreate, runPlacement{pooled: true, placement: types.PlacementRemote}, true)
+		if !ok {
+			t.Fatalf("refused: %d %s", w.Code, w.Body.String())
+		}
+	})
+	t.Run("a run that would wait in its pool's queue", func(t *testing.T) {
+		s := newServer(types.RunnerPoolDefaults{}, true)
+		s.adoptionReady = func(context.Context, runPlacement, string) (bool, string) { return true, "" }
+		w := httptest.NewRecorder()
+		req := adoptedRequest()
+		f := &runFold{mode: foldCreate, w: w, r: httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil).WithContext(capsCtx), req: &req,
+			place: runPlacement{pooled: true, placement: types.PlacementRemote}, queued: true}
+		refused(t, w, s.stepPodAdoption(f, nil), "cannot wait in its runner pool's queue")
 	})
 	t.Run("recording required", func(t *testing.T) {
 		_, w, ok := stepAdopted(t, newServer(types.RunnerPoolDefaults{Recording: types.RecordingRequired}, true), adoptedRequest(), foldCreate, runPlacement{}, true)

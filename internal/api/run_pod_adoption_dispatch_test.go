@@ -535,20 +535,24 @@ func adoptSupport(ready bool, refusal string) *runner.PodAdoptionSupport {
 }
 
 // TestAdoptedCreateLiveWhenNamespaceReady_PG: with the capability listing a ready namespace the create answers 201; a
-// namespace that is not ready answers 422 carrying its refusal; a pooled placement is refused too.
+// namespace that is not ready answers 422 carrying its refusal; a pool that places the run on a runner is refused too.
+// The harness's pool places it on this server's own executor.
 func TestAdoptedCreateLiveWhenNamespaceReady_PG(t *testing.T) {
 	srv, _ := adoptionReadyServer(t)
 	srv.adoptionReady = nil
-	srv.cfg.Runner = &adoptCapsRunner{fakeRunner: &fakeRunner{}, support: adoptSupport(true, "")}
+	// The harness's floor is CC2 and the fake offers up to CC3, which an untouched launch gets: the substrate serves both.
+	ready := adoptSupport(true, "")
+	ready.RuntimeClassNames[types.CC2], ready.RuntimeClassNames[types.CC3] = "gvisor", "kata"
+	srv.cfg.Runner = &adoptCapsRunner{fakeRunner: &fakeRunner{}, support: ready}
 	if w := do(t, srv, http.MethodPost, "/api/v1/runs", adminToken, adoptedRunBody); w.Code != http.StatusCreated {
 		t.Fatalf("ready namespace: %d %s, want 201", w.Code, w.Body)
 	}
 	srv.cfg.Runner = &adoptCapsRunner{fakeRunner: &fakeRunner{}, support: adoptSupport(false, "the admission policy is missing")}
 	w := do(t, srv, http.MethodPost, "/api/v1/runs", adminToken, adoptedRunBody)
 	wantFieldUnavailable(t, w.Code, w.Body.Bytes(), "workload.namespace", "the admission policy is missing")
-	ok, why := srv.podAdoptionReady(context.Background(), runPlacement{pooled: true}, adoptNamespace, types.CC1)
+	ok, why := srv.podAdoptionReady(context.Background(), runPlacement{pooled: true, placement: types.PlacementLocal}, adoptNamespace, types.CC1)
 	if ok || why == "" {
-		t.Errorf("pooled placement: ready = %v (%q), want a refusal", ok, why)
+		t.Errorf("a pool that places the run on a runner: ready = %v (%q), want a refusal", ok, why)
 	}
 	if ok, why = srv.podAdoptionReady(context.Background(), runPlacement{}, "elsewhere", types.CC1); ok || why == "" {
 		t.Errorf("a namespace the substrate does not list: ready = %v (%q), want a refusal", ok, why)

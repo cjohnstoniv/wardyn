@@ -177,7 +177,8 @@ func (s *Server) resolvePlacement(ctx context.Context, in placementInput) (_ run
 	if demand.requireRecording, refusal = s.poolRecordingDemand(org, row.Pool); refusal != nil {
 		return runPlacement{}, refusal
 	}
-	demand.requireRecording = runnerRecordingDemand(demand.requireRecording, types.MachineKind(f.req.MachineKind))
+	// An adopted run asks its runner for no recording: stepPodAdoption refuses it under any requirement, saying why.
+	demand.requireRecording = runnerRecordingDemand(demand.requireRecording, types.MachineKind(f.req.MachineKind)) && !isAdoptedRun(*f.req)
 	offered, offers, refusal := s.offerKinds(ctx, f, row.Pool, kinds, demand)
 	if refusal != nil {
 		return runPlacement{}, refusal
@@ -341,7 +342,8 @@ func (s *Server) offerKinds(ctx context.Context, f placementInput, pool types.Ru
 // runner alone and never the remote-hosted kind (placedDriveKinds). Any other run with drives keeps only the remote-hosted
 // kind when the pool has it, as no other drive mounts on a person's own runner (a pin naming that runner is refused, not dropped); with none it stays on the person's own runners for
 // the drive step to refuse. A waiting run the local-eligibility step refused on the person's own runners
-// (noLocal) keeps only the remote-hosted kind the same way. A macOS VM run never keeps the remote-hosted
+// (noLocal) keeps only the remote-hosted kind the same way, and so does an adopted run, whose pod only this
+// server's own cluster can hold (stepPodAdoption refuses it on a runner). A macOS VM run never keeps the remote-hosted
 // kind, so neither rule moves it off the person's own Macs. A kind the pool has no runner of is the kind
 // mismatch, and a pool whose every kind is denied is the deny sentence for the first of them. A run whose
 // workspace folders are bound to one runner keeps that runner alone (boundFolderTargets).
@@ -392,7 +394,7 @@ func (s *Server) kindTargets(ctx context.Context, f placementInput, pool types.R
 		kinds[types.PlacementLocal] = on
 		return kinds, nil
 	}
-	if _, remote := kinds[types.PlacementRemote]; remote && (f.drives || f.noLocal) {
+	if _, remote := kinds[types.PlacementRemote]; remote && (f.drives || f.noLocal || isAdoptedRun(*f.req)) {
 		// A pin names the person's own runner, which this run cannot use: say so, never route it elsewhere.
 		if pin := f.req.RunnerID; pin != "" && slices.ContainsFunc(kinds[types.PlacementLocal], func(t poolTarget) bool { return t.id == pin }) {
 			why := "it carries a drive, and no drive mounts on your own runner"
