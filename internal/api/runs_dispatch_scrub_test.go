@@ -252,7 +252,7 @@ func TestRevivedConfigKeepsEveryCredentialField(t *testing.T) {
 var (
 	proxyCredentialFields = []string{"Injection", "GitGrants", "PATGrants", "ADOGrant", "AzureGates", "GitHubAPI", "AzureARM",
 		"AWSSigV4", "KubeAPI", "BrokeredPATGrantIDs", "ResidentMints", "UpstreamProxyURL", "HarnessCredentials", "ViaOrgRoutes",
-		"MCPServers", "LLMHeaders", "GatewayIdentity", "DesktopSignins"}
+		"MCPServers", "LLMHeaders", "LLMSecretHeaders", "GatewayIdentity", "DesktopSignins"}
 	proxyOtherFields = []string{"RunToken", "ControlPlaneURL", "ControlPlaneCAPEM", "ControlPlanePeerID", "MITMCACertPEM",
 		"MITMCAKeyPEM", "MITMHosts", "MITMLLM", "GitPushWithheld", "TrustedCAPEM", "InternalHosts", "UpstreamProxyNoProxy",
 		"LLMUpstreams", "LLMChannelHosts", "LLMLaptopGateways", "LLMUnavailableDetail", "Unattended", "ScrubResponses", "CanonicalPushRepos",

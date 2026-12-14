@@ -448,6 +448,14 @@ var gates = map[string]func(LocalPlan) *Refusal{
 		}
 		return nil
 	},
+	// A gateway's secret-backed headers are values the organisation holds: root on a person's machine could read
+	// them from its runner, so a run carrying any is refused there, even where its gateway is admitted.
+	"ProxyConfig.LLMSecretHeaders": func(p LocalPlan) *Refusal {
+		if len(p.Spec.ProxyConfig.LLMSecretHeaders) == 0 {
+			return nil
+		}
+		return refuse(ReasonPlacementCredential, "ProxyConfig.LLMSecretHeaders", "a model provider's gateway header whose value the organisation holds is never sent to a person's runner")
+	},
 	// A local model server is the organisation's or the laptop host's network,
 	// never sent with the run, unless the admin allowed it on laptop runners (#2957).
 	"ProxyConfig.LocalModels": func(p LocalPlan) *Refusal {

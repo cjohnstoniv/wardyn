@@ -278,6 +278,8 @@ type Config struct {
 	// boundary as LLMUpstreams; omitempty because an older proxy refuses a key it does not know. Empty
 	// (the default) => a gateway request carries what it always has.
 	LLMHeaders map[string]map[string]string `json:"llm_headers,omitempty"`
+	// LLMSecretHeaders are a gateway's extra headers whose values the proxy resolves like a credential (secret_headers.go).
+	LLMSecretHeaders []InjectionConfig `json:"llm_secret_headers,omitempty"`
 	// LLMLaptopGateways are the LLMUpstreams values whose provider an admin allowed on a person's managed
 	// runner; the placement gate reads it and the proxy does not. omitempty because an older proxy refuses a
 	// key it does not know.
@@ -867,7 +869,7 @@ func (c *Config) applyDefaultsAndValidate() error {
 	if err := c.validateLocalModels(); err != nil {
 		return err
 	}
-	return cmp.Or(c.validateAllowedModels(), c.validateModelBudget(), c.validateBedrockRoutes(), c.validateChannelHosts(), c.validateLLMHeaders(), c.validateProviderModels(), c.validateInferencePaths(), c.validateProviderDeployments(), c.validateProviderNames())
+	return cmp.Or(c.validateAllowedModels(), c.validateModelBudget(), c.validateBedrockRoutes(), c.validateChannelHosts(), c.validateLLMHeaders(), c.validateLLMSecretHeaders(), c.validateProviderModels(), c.validateInferencePaths(), c.validateProviderDeployments(), c.validateProviderNames())
 }
 
 // validateInternalHostCIDRs parse-checks each internal host's CIDRs and that each lies inside

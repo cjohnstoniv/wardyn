@@ -318,11 +318,16 @@ func (p *Proxy) forwardInspectedLLM(w http.ResponseWriter, r *http.Request, host
 		removeHopByHop(outReq.Header)
 		p.stripGatewayHeaders(outReq.Header)
 		p.stripGatewayRoutingHeaders(outReq.Header, host, ownedHeader)
+		p.stripSecretHeaderNames(outReq.Header, host)
 		if gatewayRoute != nil {
 			stripSandboxRequestIDs(outReq.Header)
 		}
 		applyCredential(outReq.Header, ownedHeader, hdr)
 		p.applyExtraHeaders(outReq.Header, host, port, upstreamURL.Scheme == "https", ownedHeader)
+		if _, err := p.applySecretHeaders(r.Context(), outReq.Header, host, port, upstreamURL.Scheme == "https", upstreamURL.EscapedPath(), hdr != nil, ownedHeader); err != nil {
+			p.refuseSecretHeader(w, r, host, port, ruleSource, err)
+			return nil, false
+		}
 		if gatewayRoute != nil && !p.attachGatewayIdentity(w, r, outReq.Header, gatewayRoute, host, port, ruleSource, callID) {
 			return nil, false
 		}

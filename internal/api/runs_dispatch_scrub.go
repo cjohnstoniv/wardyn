@@ -59,6 +59,6 @@ func proxyMayHoldCredential(pc runner.ProxyConfig) bool {
 	return len(pc.Injection) != 0 || len(pc.GitGrants) != 0 || len(pc.PATGrants) != 0 || len(pc.BrokeredPATGrantIDs) != 0 ||
 		len(pc.ResidentMints) != 0 || pc.ADOGrant != nil || len(pc.AzureGates) != 0 || pc.GitHubAPI != nil ||
 		pc.AzureARM != nil || pc.AWSSigV4 != nil || pc.KubeAPI != nil || len(pc.MCPServers) != 0 ||
-		len(pc.LLMHeaders) != 0 || len(pc.GatewayIdentity) != 0 || len(pc.HarnessCredentials) != 0 ||
+		len(pc.LLMHeaders) != 0 || len(pc.LLMSecretHeaders) != 0 || len(pc.GatewayIdentity) != 0 || len(pc.HarnessCredentials) != 0 ||
 		len(pc.ViaOrgRoutes) != 0 || pc.DesktopSignins || pc.UpstreamProxyURL != "" || pc.Policy.LLMInspection != nil
 }

@@ -274,6 +274,9 @@ const (
 	// ProxySettingLLMHeaders is llm_headers: the headers a provider's gateway is given. Dropped, the gateway
 	// gets the request without them and may route it where its admin did not choose.
 	ProxySettingLLMHeaders = "llm_headers"
+	// ProxySettingLLMSecretHeaders is llm_secret_headers: a gateway's secret-backed headers. Dropped, the gateway
+	// gets the call without the second credential it requires.
+	ProxySettingLLMSecretHeaders = "llm_secret_headers"
 	// ProxySettingAWSSigV4Gateways is aws_sigv4.gateways, a field inside aws_sigv4: a runner that
 	// predates it decodes the grant without it, and its proxy then sends the gateway calls unsigned
 	// for AWS, so such a runner is refused a run that carries one.

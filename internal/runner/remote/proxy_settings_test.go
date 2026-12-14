@@ -66,6 +66,10 @@ var proxySettingCases = map[string]func(*runner.ProxyConfig){
 	runnerwire.ProxySettingLLMHeaders: func(pc *runner.ProxyConfig) {
 		pc.LLMHeaders = map[string]map[string]string{"gw.corp.example": {"X-Team": "platform"}}
 	},
+	runnerwire.ProxySettingLLMSecretHeaders: func(pc *runner.ProxyConfig) {
+		pc.LLMSecretHeaders = []proxy.InjectionConfig{{GrantID: uuid.New(), InjectionRule: egress.InjectionRule{
+			Host: "gw.corp.example", Header: "X-Upstream-Key", Format: "%s", RequireTLS: true}}}
+	},
 	runnerwire.ProxySettingProviderModels: func(pc *runner.ProxyConfig) {
 		pc.ProviderModels = map[string][]string{"https://gw.corp.example/inference": {"model-a"}}
 	},
@@ -720,6 +724,8 @@ func TestProxySettingError_NamesTheProxyImage(t *testing.T) {
 		{setting: runnerwire.ProxySettingTrace, version: "0.11.0-rc.12+abc123"},
 		{setting: runnerwire.ProxySettingTrace, version: "0.11.0-rc.12", none: true},
 		{setting: runnerwire.ProxySettingNoNetwork, version: "0.11.0-rc.12"},
+		{setting: runnerwire.ProxySettingLLMSecretHeaders, version: "0.12.0-rc.1", image: true, digest: true},
+		{setting: runnerwire.ProxySettingLLMSecretHeaders, version: "0.11.3"},
 	} {
 		caps := runnerwire.Caps{Version: c.version}
 		if !c.none {

@@ -187,6 +187,12 @@ func (c *Config) configHosts() []configHost {
 	}
 	keys("llm_channel_hosts", slices.Collect(maps.Keys(c.LLMChannelHosts)), false)
 	keys("llm_headers", slices.Collect(maps.Keys(c.LLMHeaders)), false)
+	for i, sh := range c.LLMSecretHeaders {
+		add(fmt.Sprintf("llm_secret_headers[%d].host", i), sh.Host, sh.Host, false)
+		for j, a := range sh.AliasHosts {
+			add(fmt.Sprintf("llm_secret_headers[%d].alias_hosts[%d]", i, j), a, a, false)
+		}
+	}
 	for _, raw := range slices.Sorted(maps.Keys(c.LocalModels)) {
 		urlHost(fmt.Sprintf("local_models[%s]", localModelRef(raw)), raw, true)
 	}
