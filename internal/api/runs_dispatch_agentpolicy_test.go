@@ -432,8 +432,8 @@ func TestAgentPolicyDispatchImposedHoldNeedsADeliveredFile(t *testing.T) {
 
 // TestHoldImposedByNamesWhatImposedTheHold: each site that puts a background run on the hold lane whatever the caller
 // sent is a cause, also when the caller sent tool_approvals=hold too. A policy's tool rules or inner walls count only
-// where an admin wrote them (the ceiling, or a stored or default policy) and the run carries them; a hold the person
-// chose, in their request or their own inline_policy, names none.
+// where an admin wrote them (the ceiling, a stored or default policy, or an agent rule that binds the run) and the run
+// carries them; a hold the person chose, in their request or their own inline_policy, names none.
 func TestHoldImposedByNamesWhatImposedTheHold(t *testing.T) {
 	held := createRunRequest{Agent: "claude-code", Task: "t", ToolApprovals: "hold"}
 	personal := held
@@ -450,6 +450,10 @@ func TestHoldImposedByNamesWhatImposedTheHold(t *testing.T) {
 	from := func(kind string, spec types.RunPolicySpec) policySourceRecord {
 		return policySourceRecord{Kind: kind, Spec: spec}
 	}
+	// An agent rule's part as agentRulesRunStep keeps it, on a run whose policy is the person's own.
+	rule := func(r types.AgentRules) policySourceRecord {
+		return policySourceRecord{Kind: policyKindInline, agentRulesHold: []types.RunPolicySpec{agentRulesHoldSpec(r)}}
+	}
 	for name, c := range map[string]struct {
 		req     createRunRequest
 		spec    types.RunPolicySpec
@@ -465,6 +469,8 @@ func TestHoldImposedByNamesWhatImposedTheHold(t *testing.T) {
 		"a stored policy's tool rules":               {held, rules, governanceCeiling{}, from(policyKindStored, rules), "", holdByPolicyRules},
 		"a stored policy's argument rules":           {held, argRules, governanceCeiling{}, from(policyKindStored, argRules), "", holdByPolicyRules},
 		"the deployment default's rules, clamped in": {held, rules, governanceCeiling{Spec: rules}, from(policyKindInline, none), "", holdByPolicyRules},
+		"an agent rule's tool rules":                 {held, rules, governanceCeiling{}, rule(types.AgentRules{Spec: types.PersonalWallsSpec{ToolRules: &rules.ToolRules}}), "", holdByPolicyRules},
+		"an agent rule's inner walls":                {held, walls, governanceCeiling{}, rule(types.AgentRules{InnerWalls: walls.HarnessInnerWalls}), "", holdByInnerWalls},
 		"the person's own inline tool rules":         {held, rules, governanceCeiling{}, from(policyKindInline, rules), "", ""},
 		"the person's own inline inner walls":        {held, walls, governanceCeiling{}, from(policyKindInline, walls), "", ""},
 		"an admin's rules the run does not carry":    {personal, none, governanceCeiling{Spec: rules}, from(policyKindStored, none), "", ""},

@@ -271,10 +271,10 @@ func holdCausePhrase(cause string) string {
 // governance profile's tool rules (effectiveToolApprovals), the autonomy level (autonomyDerive), the policy's
 // harness_inner_walls (applyInnerWallsHold) or the policy's own tool rules (applyToolPosture). Each test is the one its
 // site reads, so it holds when the caller also sent tool_approvals=hold. The policy's two count only where an admin
-// wrote them (governanceAuthored): the run's policy must carry them, and so must the ceiling or the stored or default
-// policy the run started from. "" when none holds: the hold, if any, is the person's own (tool_approvals=hold, their
-// own tool rules, or rules in their inline_policy, New Run edits, walls or wall preset). spec is the fold's, before
-// the person's rules are compiled into it (applyHarnessToolRules). A queued run reads the ceiling of its start, so a
+// wrote them (governanceAuthored): the run's policy must carry them, and so must the ceiling, the stored or default
+// policy the run started from, or an agent rule that binds the run. "" when none holds: the hold, if any, is the
+// person's own (tool_approvals=hold, their own tool rules, or rules in their inline_policy, New Run edits, walls or
+// wall preset). spec is the fold's, before the person's rules are compiled into it (applyHarnessToolRules). A queued run reads the ceiling of its start, so a
 // hold the profile derived when it was queued is the person's own at start if the profile no longer holds.
 func holdImposedBy(req createRunRequest, spec types.RunPolicySpec, ceiling governanceCeiling, source policySourceRecord, level types.AutonomyLevel) string {
 	authored := governanceAuthored(ceiling, source)
@@ -293,10 +293,12 @@ func holdImposedBy(req createRunRequest, spec types.RunPolicySpec, ceiling gover
 
 // governanceAuthored is the policy an admin wrote for a run: its governance ceiling (the profile's, or the deployment
 // default for a person in none), and the stored policy, profile default or deployment default it started from, as
-// policySourceRecord holds it before any overlay or card edit. Only an operator writes a stored policy
-// (handleCreatePolicy, handleUpdatePolicy). An inline_policy is the person's own.
+// policySourceRecord holds it before any overlay or card edit, and the rules of each agent the run includes
+// (agentRulesRunStep), whatever its policy. Only an operator writes a stored policy (handleCreatePolicy,
+// handleUpdatePolicy), and only a security admin an agent's rules (handlePutAgentRules). An inline_policy is the
+// person's own.
 func governanceAuthored(ceiling governanceCeiling, source policySourceRecord) []types.RunPolicySpec {
-	authored := []types.RunPolicySpec{ceiling.Spec}
+	authored := append([]types.RunPolicySpec{ceiling.Spec}, source.agentRulesHold...)
 	switch source.Kind {
 	case policyKindStored, policyKindDefault, policyKindUnit:
 		authored = append(authored, source.Spec)

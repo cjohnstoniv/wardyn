@@ -69,6 +69,9 @@ type policySourceRecord struct {
 	// AgentRules is what the rules of each agent the run includes narrowed, set only when they narrowed
 	// something (run_agent_rules.go).
 	AgentRules []agentRulesSourceRecord `json:"agent_rules,omitempty"`
+	// agentRulesHold stays in memory: the tool rules and harness_inner_walls of every agent rule that binds the run,
+	// narrowing or not, which a security admin wrote, so governanceAuthored counts a hold they impose as governance's.
+	agentRulesHold []types.RunPolicySpec
 	// wallPreset stays in memory: the frozen copy create and the queue's start put on the run.
 	wallPreset *types.WallPresetOnRun
 	// edits stays in memory: the person's provenance rows for this request.

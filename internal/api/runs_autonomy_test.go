@@ -1030,8 +1030,8 @@ func TestImposedHoldOnARunnerWithoutManagedSettingsIsRefused(t *testing.T) {
 		})
 	}
 
-	// The profile's own walls impose the hold too; the same rule in the person's own inline_policy is a hold they chose,
-	// which launches with the warning.
+	// The profile's own walls and an organisation's agent rules impose the hold too; the same rule in the person's own
+	// inline_policy is a hold they chose, which launches with the warning.
 	deny := []types.ToolRule{{Tool: "Bash", Effect: types.ToolDeny}}
 	krunCC2 := func() *fakeRunner {
 		return &fakeRunner{capsResolved: map[types.ConfinementClass]string{types.CC2: "oci/krun"}}
@@ -1042,18 +1042,24 @@ func TestImposedHoldOnARunnerWithoutManagedSettingsIsRefused(t *testing.T) {
 		walls      func(*types.RunPolicySpec)
 		runner     *fakeRunner
 		cause, gap string
+		rules      []types.AgentRules
 	}{
-		{"the profile's tool rules", background + `}`, func(c *types.RunPolicySpec) { c.ToolRules = deny }, krunCC2(), holdByProfile, krun},
+		{"the profile's tool rules", background + `}`, func(c *types.RunPolicySpec) { c.ToolRules = deny }, krunCC2(), holdByProfile, krun, nil},
 		{"the profile's inner walls", background + `}`, func(c *types.RunPolicySpec) {
 			c.HarnessInnerWalls = &types.HarnessInnerWalls{Approvals: types.InnerApprovalsWardyn}
-		}, &fakeRunner{noManagedFiles: true}, holdByInnerWalls, noFile},
+		}, &fakeRunner{noManagedFiles: true}, holdByInnerWalls, noFile, nil},
+		{"an agent rule's tool rules", background + `}`, func(*types.RunPolicySpec) {}, krunCC2(), holdByPolicyRules, krun,
+			[]types.AgentRules{claudeRules(types.PersonalWallsSpec{ToolRules: &[]types.ToolRule{{Tool: "Bash", Effect: types.ToolDeny}}})}},
 		{"the person's own inline rule", background + `,"inline_policy":{"min_confinement_class":"CC2","allowed_domains":["api.anthropic.com"],` +
-			`"tool_rules":[{"tool":"Bash","effect":"deny"}]}}`, func(*types.RunPolicySpec) {}, krunCC2(), "", krun},
+			`"tool_rules":[{"tool":"Bash","effect":"deny"}]}}`, func(*types.RunPolicySpec) {}, krunCC2(), "", krun, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := govProfile("autonomy-imposed-hold")
 			tc.walls(&p.Ceiling)
-			srv, _, _ := govEscapeFixture(t, autonomyCapStore(p))
+			srv, st, _ := govEscapeFixture(t, autonomyCapStore(p))
+			if tc.rules != nil {
+				srv.cfg.Store = &agentRulesTestStore{wallsStore: &wallsStore{integStore: &integStore{govEscapeStore: st}, prefs: map[string]json.RawMessage{}}, rules: tc.rules}
+			}
 			srv.cfg.Runner = tc.runner
 			w := doSSO(t, srv, http.MethodPost, "/api/v1/runs", govSession(t, "sub-autonomy", []string{"eng"}, false), tc.body)
 			if tc.cause == "" {
