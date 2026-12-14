@@ -120,10 +120,11 @@ func (s PG) ListLeasedRuns(ctx context.Context) ([]types.AgentRun, error) {
 	return collect(ctx, s.Pool, "list", "leased runs", q, []any{string(types.RunRunning)}, scanRun)
 }
 
-// MarkRunEnded — see RunLeaser.
+// MarkRunEnded — see RunLeaser. The mark opens a network cut in its own write, as a lost mark does (markRunLostSQL),
+// so the run reads as stopped (RunLostCutter) only once a stop of its sandbox is seen to succeed.
 func (s PG) MarkRunEnded(ctx context.Context, id uuid.UUID, now time.Time) (bool, error) {
 	tag, err := s.Pool.Exec(ctx, `
-		UPDATE agent_runs SET lost_at=$2, lost_reason=$3, paused_at=NULL, paused_reason=''
+		UPDATE agent_runs SET lost_at=$2, lost_reason=$3, lost_gen=lost_gen+1, lost_cut_gen=lost_gen+1, paused_at=NULL, paused_reason=''
 		WHERE id=$1 AND state=$4 AND lost_at IS NULL AND ends_at <= $2`,
 		id, now, string(types.LostEnded), string(types.RunRunning))
 	if err != nil {

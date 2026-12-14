@@ -131,14 +131,14 @@ func (s *Server) leaseRun(ctx context.Context, leaser store.RunLeaser, run types
 		if _, done := s.leaseEnded.LoadOrStore(run.ID, struct{}{}); !done {
 			s.revokeRunBroker(ctx, run.ID)
 		}
-		var cut int64
+		cut := s.lostCutOf(ctx, run.ID, *run.LostAt) // read under the run's lock, before the stop it confirms
 		if ended {
 			_, err = s.endSandbox(ctx, run)
 		} else {
-			cut = s.lostCutOf(ctx, run.ID, *run.LostAt) // read under the run's lock, before the stop it confirms
-			if err = s.stopLostSandbox(ctx, run); err == nil {
-				s.confirmLostCut(ctx, run.ID, cut)
-			}
+			err = s.stopLostSandbox(ctx, run)
+		}
+		if err == nil {
+			s.confirmLostCut(ctx, run.ID, cut)
 		}
 		if errors.Is(err, runner.ErrEndUnsupported) {
 			// The substrate cannot keep a sandbox, for good: tear the run down
@@ -264,6 +264,7 @@ func (s *Server) endRun(ctx context.Context, leaser store.RunLeaser, run types.A
 	// stopKeptRun below compares StopKeptRunIf against the SAME mark the row now
 	// carries, not the pre-claim (nil) one it read before MarkRunEnded.
 	run.LostAt, run.LostReason = &now, types.LostEnded
+	cut := s.lostCutOf(ctx, run.ID, now) // the cut the mark opened, confirmed only by an end that succeeds
 	data := map[string]any{"ends_at": run.EndsAt}
 	// A target known not to keep an ended sandbox is not asked to; the run is stopped instead. Known
 	// here means an online runner or a local executor: for an offline runner the facts are unknown,
@@ -274,6 +275,9 @@ func (s *Server) endRun(ctx context.Context, leaser store.RunLeaser, run types.A
 	}
 	if keeps || !known {
 		wipeFailed, err := s.endSandbox(ctx, run)
+		if err == nil {
+			s.confirmLostCut(ctx, run.ID, cut)
+		}
 		if !errors.Is(err, runner.ErrEndUnsupported) {
 			// Cancel/revoke only once the run is sure to be kept: on
 			// ErrEndUnsupported this falls through to stopKeptRun, whose

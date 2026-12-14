@@ -257,6 +257,45 @@ func TestMCPServerKeys_OrgRuleNamesTheOrgServerOnly(t *testing.T) {
 	}
 }
 
+// TestRunComponents_OwnKeyHeldByAnOrgServerRefused: the component gate refuses a run whose own MCP server's key an
+// organisation MCP server saved before the own- namespace also holds, 409 component_name_conflict with one
+// run.component.refuse row, and admits the run that attaches the organisation server too.
+func TestRunComponents_OwnKeyHeldByAnOrgServerRefused(t *testing.T) {
+	f := newComponentFixture(t)
+	orgID := uuid.MustParse(compOrgID)
+	f.st.components = append(f.st.components, types.Component{ID: orgID, Name: "Own Linear", Version: 1,
+		Definition: types.ComponentDefinition{Hosts: []string{"mcp.org-linear.test"},
+			MCP: &types.ComponentMCP{URL: "https://mcp.org-linear.test/mcp", Transport: types.ComponentMCPTransportHTTP}}})
+	r := httptest.NewRequest(http.MethodPost, componentDoors[0], nil).WithContext(memberCtx([]string{"eng"}))
+	for name, tc := range map[string]struct {
+		refs    []types.ComponentRef
+		refused bool
+	}{
+		"own server alone":                 {[]types.ComponentRef{mcpInline("Linear")}, true},
+		"organisation server attached too": {[]types.ComponentRef{mcpInline("Linear"), {ID: &orgID}}, false},
+	} {
+		before := len(f.rec.snapshot())
+		req := createRunRequest{Components: tc.refs}
+		req.Tools = harnessTools("claude-code")
+		spec := govDeployment()
+		_, refusal := f.srv.applyRunComponents(r, req, &spec, governanceCeiling{Spec: govDeployment()}, nil, true)
+		rows := f.componentAudit(before, "run.component.refuse")
+		if !tc.refused {
+			if refusal != nil || len(rows) != 0 {
+				t.Errorf("%s: refused %+v, rows %v; want a pass", name, refusal, rows)
+			}
+			continue
+		}
+		if refusal == nil || refusal.status != http.StatusConflict || refusal.body.Reason != reasonComponentNameConflict ||
+			!strings.Contains(refusal.body.Error, `"own-linear"`) {
+			t.Errorf("%s: %+v, want 409 %s naming own-linear", name, refusal, reasonComponentNameConflict)
+		}
+		if len(rows) != 1 || !strings.Contains(rows[0], `"reason":"component_name_conflict"`) {
+			t.Errorf("%s: run.component.refuse rows %v, want one naming the reason", name, rows)
+		}
+	}
+}
+
 // TestMCPServerKeys_OrgKeysFollowComponentIDNotAttachOrder: two organisation
 // servers whose names cut to one key (a row saved before orgMCPKeyFree) take
 // it in component-id order, so the key an organisation's rules name is the

@@ -176,7 +176,7 @@ func (s *Server) seedModelBudget(ctx context.Context, run types.AgentRun, cfg *p
 		if run.RootRunID != nil {
 			rootID = *run.RootRunID
 		}
-		_, spent, err := s.treeSpent(ctx, rt, rootID)
+		_, spent, err := s.treeSpent(ctx, rt, rootID, true)
 		if err != nil {
 			return refuse(http.StatusServiceUnavailable, reasonReviveModelBudgetUnread, modelBudgetUnreadMsg)
 		}

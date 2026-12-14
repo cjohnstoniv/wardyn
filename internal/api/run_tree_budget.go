@@ -116,8 +116,10 @@ func (s *Server) treeRootMax(ctx context.Context, rt store.RunTrees, rootID uuid
 }
 
 // treeSpent reports whether rootID's tree has reached its first run's token budget (rootMax, 0 when the tree has
-// none): its ledger, or the first run's own usage, at or past the budget, or an uncounted answer that ended it.
-func (s *Server) treeSpent(ctx context.Context, rt store.RunTrees, rootID uuid.UUID) (rootMax int64, spent bool, err error) {
+// none): its ledger, or the first run's own usage, at or past the budget, or an uncounted answer that ended it. With
+// strict, a failed read of the first run's own usage is an error, as a failed ledger read is; without it (the hold's
+// best effort) the ledger answers alone.
+func (s *Server) treeSpent(ctx context.Context, rt store.RunTrees, rootID uuid.UUID, strict bool) (rootMax int64, spent bool, err error) {
 	if rootMax, err = s.treeRootMax(ctx, rt, rootID); err != nil || rootMax <= 0 {
 		return 0, false, err
 	}
@@ -126,26 +128,46 @@ func (s *Server) treeSpent(ctx context.Context, rt store.RunTrees, rootID uuid.U
 		return 0, false, fmt.Errorf("read the tree's ledger: %w", err)
 	}
 	// The ledger starts at 0 for a first run that spent tokens before it existed, so its own usage counts too, as a
-	// child's create counts it (childRunTreeBudget). A read that fails leaves the ledger alone.
-	if own, ok := s.rootUsageTokens(ctx, rootID, rootMax); ok {
+	// child's create counts it (childRunTreeBudget).
+	own, ok := s.rootUsageTokens(ctx, rootID, rootMax)
+	switch {
+	case ok:
 		tokens = max(tokens, own)
+	case strict:
+		return 0, false, errors.New("read the first run's model usage")
 	}
 	return rootMax, exhausted || tokens >= rootMax, nil
 }
 
-// keptWithoutProxy reports whether a run is kept lost (run_lost.go, run_lease.go) with its proxy's stop confirmed:
-// it makes no model call, so the tree's hold neither pushes to it nor kills it for not answering, and a revive starts
-// its new proxy held instead (seedModelBudget). A kept run whose stop failed (containment_error) or whose loss's cut is
-// still pending, or read as unknown, may still have a proxy, so it is held as a live run is.
+// keptWithoutProxy reports whether a run is kept with its proxy's stop confirmed, so it makes no model call: the
+// tree's hold neither pushes to it nor kills it for not answering, and the revive or Resume that starts a new proxy
+// starts it held instead (seedModelBudget). Two states qualify, each only with no containment_error:
+//   - a lost or ended mark (run_lost.go, run_lease.go) whose network cut is confirmed (store.RunLostCutter);
+//   - a person's stopped pause (run_pause_stop.go) whose stop has settled: no pause settle record still owed.
+//
+// Anything else, a pending cut or settle, a read that fails, or a store that keeps neither record, may still have a
+// proxy, so it is held as a live run is.
 func (s *Server) keptWithoutProxy(ctx context.Context, run types.AgentRun) bool {
-	if run.LostAt == nil || run.ContainmentErrorAt != nil {
+	if run.ContainmentErrorAt != nil {
 		return false
 	}
-	if lc, ok := s.cfg.Store.(store.RunLostCutter); ok {
+	switch {
+	case run.LostAt != nil:
+		lc, ok := s.cfg.Store.(store.RunLostCutter)
+		if !ok {
+			return false
+		}
 		pending, err := lc.RunLostCutPending(ctx, run.ID)
 		return err == nil && !pending
+	case run.PausedReason == types.PauseStopped:
+		ps, ok := s.cfg.Store.(store.PauseSettler)
+		if !ok {
+			return false
+		}
+		due, err := ps.PauseSettleFor(ctx, run.ID)
+		return err == nil && due.IsZero()
 	}
-	return true
+	return false
 }
 
 // holdTree is holdTreeIfSpent's body.
@@ -169,7 +191,7 @@ func (s *Server) holdTree(ctx context.Context, runID uuid.UUID) {
 			return
 		}
 	}
-	rootMax, spent, err := s.treeSpent(ctx, rt, root.ID)
+	rootMax, spent, err := s.treeSpent(ctx, rt, root.ID, false)
 	if err != nil {
 		log("read the tree's token budget", err)
 		return
