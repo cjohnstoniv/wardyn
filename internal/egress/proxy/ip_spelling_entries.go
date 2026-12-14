@@ -109,25 +109,39 @@ type configHost struct {
 // sink hops, the runner's hard_deny (built from addresses it reads and its cluster's domain), and
 // activity_ignore_hosts (a list built into wardynd).
 func (c *Config) configHosts() []configHost {
-	var out []configHost
-	add := func(field, entry, host string, dialed bool) {
-		out = append(out, configHost{field: field, entry: entry, host: host, dialed: dialed})
+	var o hostList
+	c.grantHosts(&o)
+	c.modelHosts(&o)
+	return o
+}
+
+// hostList collects configHosts' entries.
+type hostList []configHost
+
+func (o *hostList) add(field, entry, host string, dialed bool) {
+	*o = append(*o, configHost{field: field, entry: entry, host: host, dialed: dialed})
+}
+
+func (o *hostList) list(field string, entries []string, dialed bool) {
+	for i, e := range entries {
+		o.add(fmt.Sprintf("%s[%d]", field, i), e, e, dialed)
 	}
-	list := func(field string, entries []string, dialed bool) {
-		for i, e := range entries {
-			add(fmt.Sprintf("%s[%d]", field, i), e, e, dialed)
-		}
+}
+
+func (o *hostList) keys(field string, entries []string, dialed bool) {
+	for _, e := range slices.Sorted(slices.Values(entries)) {
+		o.add(fmt.Sprintf("%s[%q]", field, e), e, e, dialed)
 	}
-	keys := func(field string, entries []string, dialed bool) {
-		for _, e := range slices.Sorted(slices.Values(entries)) {
-			add(fmt.Sprintf("%s[%q]", field, e), e, e, dialed)
-		}
+}
+
+func (o *hostList) urlHost(field, raw string, dialed bool) {
+	if u, err := url.Parse(raw); err == nil && u.Host != "" {
+		o.add(field, u.Host, u.Hostname(), dialed)
 	}
-	urlHost := func(field, raw string, dialed bool) {
-		if u, err := url.Parse(raw); err == nil && u.Host != "" {
-			add(field, u.Host, u.Hostname(), dialed)
-		}
-	}
+}
+
+// grantHosts is configHosts' first half: policy lists, grants, gates and the upstream proxy.
+func (c *Config) grantHosts(o *hostList) {
 	for _, l := range []struct {
 		field   string
 		entries []string
@@ -137,91 +151,94 @@ func (c *Config) configHosts() []configHost {
 		{"live_denies", c.LiveDenies},
 	} {
 		for i, d := range l.entries {
-			add(fmt.Sprintf("%s[%d]", l.field, i), d, domainEntryHost(d), false)
+			o.add(fmt.Sprintf("%s[%d]", l.field, i), d, domainEntryHost(d), false)
 		}
 	}
 	for i, s := range c.Policy.HostRules {
 		for j, r := range s.Rules {
-			add(fmt.Sprintf("policy.host_rules[%d].rules[%d].host", i, j), r.Host, r.Host, false)
+			o.add(fmt.Sprintf("policy.host_rules[%d].rules[%d].host", i, j), r.Host, r.Host, false)
 		}
 	}
 	for i, s := range c.MCPServers {
-		urlHost(fmt.Sprintf("mcp_servers[%d].url", i), s.URL, false)
+		o.urlHost(fmt.Sprintf("mcp_servers[%d].url", i), s.URL, false)
 	}
 	for i, inj := range c.Injection {
-		add(fmt.Sprintf("injection[%d].host", i), inj.Host, inj.Host, false)
+		o.add(fmt.Sprintf("injection[%d].host", i), inj.Host, inj.Host, false)
 		for j, a := range injectionHosts(inj)[1:] {
-			add(fmt.Sprintf("injection[%d].alias_hosts[%d]", i, j), a, a, false)
+			o.add(fmt.Sprintf("injection[%d].alias_hosts[%d]", i, j), a, a, false)
 		}
 	}
-	list("mitm_hosts", c.MITMHosts, false)
-	keys("git_push_withheld", slices.Collect(maps.Keys(c.GitPushWithheld)), false)
-	keys("pat_grants", slices.Collect(maps.Keys(c.PATGrants)), true)
+	o.list("mitm_hosts", c.MITMHosts, false)
+	o.keys("git_push_withheld", slices.Collect(maps.Keys(c.GitPushWithheld)), false)
+	o.keys("pat_grants", slices.Collect(maps.Keys(c.PATGrants)), true)
 	if c.ADOGrant != nil {
-		list("ado_grant.hosts", c.ADOGrant.Hosts, true)
+		o.list("ado_grant.hosts", c.ADOGrant.Hosts, true)
 	}
 	for i, g := range c.AzureGates {
-		add(fmt.Sprintf("azure_gates[%d].host", i), g.Host, g.Host, false)
+		o.add(fmt.Sprintf("azure_gates[%d].host", i), g.Host, g.Host, false)
 	}
 	if g := c.AWSSigV4; g != nil {
-		add("aws_sigv4.portal_host", g.PortalHost, g.PortalHost, true)
-		list("aws_sigv4.hosts", g.Hosts, false)
+		o.add("aws_sigv4.portal_host", g.PortalHost, g.PortalHost, true)
+		o.list("aws_sigv4.hosts", g.Hosts, false)
 		for i, gw := range g.Gateways {
-			add(fmt.Sprintf("aws_sigv4.gateways[%d].host", i), gw.Host, gw.Host, false)
+			o.add(fmt.Sprintf("aws_sigv4.gateways[%d].host", i), gw.Host, gw.Host, false)
 		}
 	}
 	if c.KubeAPI != nil {
-		add("kube_api.host", c.KubeAPI.Host, c.KubeAPI.Host, false)
+		o.add("kube_api.host", c.KubeAPI.Host, c.KubeAPI.Host, false)
 	}
-	urlHost("upstream_proxy_url", c.UpstreamProxyURL, true)
+	o.urlHost("upstream_proxy_url", c.UpstreamProxyURL, true)
 	for i, e := range c.UpstreamProxyNoProxy {
 		if _, _, err := net.ParseCIDR(normalizeNoProxyEntry(e)); err != nil {
-			add(fmt.Sprintf("upstream_proxy_no_proxy[%d]", i), e, normalizeNoProxyEntry(e), false)
+			o.add(fmt.Sprintf("upstream_proxy_no_proxy[%d]", i), e, normalizeNoProxyEntry(e), false)
 		}
 	}
 	for i, h := range c.InternalHosts {
-		add(fmt.Sprintf("internal_hosts[%d].host_suffix", i), h.HostSuffix, h.HostSuffix, false)
+		o.add(fmt.Sprintf("internal_hosts[%d].host_suffix", i), h.HostSuffix, h.HostSuffix, false)
 	}
+}
+
+// modelHosts is configHosts' second half: model upstreams and routes, then the identity and forge hops.
+func (c *Config) modelHosts(o *hostList) {
 	for _, v := range slices.Sorted(maps.Keys(c.LLMUpstreams)) {
-		urlHost(fmt.Sprintf("llm_upstreams[%q]", v), c.LLMUpstreams[v], true)
+		o.urlHost(fmt.Sprintf("llm_upstreams[%q]", v), c.LLMUpstreams[v], true)
 	}
-	keys("llm_channel_hosts", slices.Collect(maps.Keys(c.LLMChannelHosts)), false)
-	keys("llm_headers", slices.Collect(maps.Keys(c.LLMHeaders)), false)
+	o.keys("llm_channel_hosts", slices.Collect(maps.Keys(c.LLMChannelHosts)), false)
+	o.keys("llm_headers", slices.Collect(maps.Keys(c.LLMHeaders)), false)
 	for i, sh := range c.LLMSecretHeaders {
-		add(fmt.Sprintf("llm_secret_headers[%d].host", i), sh.Host, sh.Host, false)
+		o.add(fmt.Sprintf("llm_secret_headers[%d].host", i), sh.Host, sh.Host, false)
 		for j, a := range sh.AliasHosts {
-			add(fmt.Sprintf("llm_secret_headers[%d].alias_hosts[%d]", i, j), a, a, false)
+			o.add(fmt.Sprintf("llm_secret_headers[%d].alias_hosts[%d]", i, j), a, a, false)
 		}
 	}
 	for _, raw := range slices.Sorted(maps.Keys(c.LocalModels)) {
-		urlHost(fmt.Sprintf("local_models[%s]", localModelRef(raw)), raw, true)
+		o.urlHost(fmt.Sprintf("local_models[%s]", localModelRef(raw)), raw, true)
 	}
-	keys("bedrock_routes", slices.Collect(maps.Keys(c.BedrockRoutes)), false)
+	o.keys("bedrock_routes", slices.Collect(maps.Keys(c.BedrockRoutes)), false)
 	for _, raw := range slices.Sorted(maps.Keys(c.ProviderModels)) {
-		urlHost(fmt.Sprintf("provider_models[%s]", localModelRef(raw)), raw, true)
+		o.urlHost(fmt.Sprintf("provider_models[%s]", localModelRef(raw)), raw, true)
 	}
 	for _, raw := range slices.Sorted(maps.Keys(c.InferencePaths)) {
-		urlHost(fmt.Sprintf("inference_paths[%s]", localModelRef(raw)), raw, true)
+		o.urlHost(fmt.Sprintf("inference_paths[%s]", localModelRef(raw)), raw, true)
 	}
 	for _, raw := range slices.Sorted(maps.Keys(c.ProviderDeployments)) {
-		urlHost(fmt.Sprintf("provider_deployments[%s]", localModelRef(raw)), raw, true)
+		o.urlHost(fmt.Sprintf("provider_deployments[%s]", localModelRef(raw)), raw, true)
 	}
 	for _, raw := range slices.Sorted(maps.Keys(c.ProviderNames)) {
-		urlHost(fmt.Sprintf("provider_names[%s]", localModelRef(raw)), raw, true)
+		o.urlHost(fmt.Sprintf("provider_names[%s]", localModelRef(raw)), raw, true)
 	}
 	for i, rt := range c.GatewayIdentity {
-		add(fmt.Sprintf("gateway_identity[%d].host", i), rt.Host, rt.Host, false)
+		o.add(fmt.Sprintf("gateway_identity[%d].host", i), rt.Host, rt.Host, false)
 	}
-	list("forge_hosts", c.ForgeHosts, false)
+	o.list("forge_hosts", c.ForgeHosts, false)
 	for i, rt := range c.ViaOrgRoutes {
-		add(fmt.Sprintf("via_org_routes[%d].host", i), rt.Host, rt.Host, false)
+		o.add(fmt.Sprintf("via_org_routes[%d].host", i), rt.Host, rt.Host, false)
 	}
 	for i, m := range c.ResidentMints {
 		if m.Host != "" {
-			add(fmt.Sprintf("resident_mints[%d].host", i), m.Host, m.Host, false)
+			o.add(fmt.Sprintf("resident_mints[%d].host", i), m.Host, m.Host, false)
 		}
 	}
-	return out
 }
 
 // domainEntryHost is the host a domain list entry names, read as ValidDomainEntry reads it: through
