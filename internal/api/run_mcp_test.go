@@ -67,7 +67,7 @@ func TestRunComponents_MCPServerIsBrokerOnly(t *testing.T) {
 		t.Errorf("audit entry %v", e)
 	}
 	d := comps.dispatch()
-	if len(d.MITMHosts) != 0 || !slices.Equal(d.HeaderHosts, []string{"mcp.linear.test"}) || len(d.MCP) != 1 || d.MCP[0].Key != "linear" {
+	if len(d.MITMHosts) != 0 || !slices.Equal(d.HeaderHosts, []string{"mcp.linear.test"}) || len(d.MCP) != 1 || d.MCP[0].Key != "own-linear" {
 		t.Errorf("dispatch %+v", d)
 	}
 
@@ -213,30 +213,47 @@ func TestHarnessToolRules_CodexMCPBlockReachesTheBrokerSet(t *testing.T) {
 	}
 }
 
-// TestMCPServerKeys_OrgClaimsItsKeyFirst: a person's own server named like an
-// organisation's, placed first in the request, takes the suffix, so a policy
-// Block on mcp__linear__delete_issue holds the organisation's delete_issue at
-// the broker.
-func TestMCPServerKeys_OrgClaimsItsKeyFirst(t *testing.T) {
+// TestMCPServerKeys_OrgRuleNamesTheOrgServerOnly: an organisation's rule on
+// mcp__linear__delete_issue names its Linear server when that server is
+// attached alone or beside a person's own server of the same name, and names no
+// server of a run that omits it: the person's server is own-linear on every one
+// of these runs, so the rule never reaches it.
+func TestMCPServerKeys_OrgRuleNamesTheOrgServerOnly(t *testing.T) {
+	const orgURL, ownURL, rule = "https://mcp.org-linear.test/mcp", "https://mcp.linear.test/mcp", "mcp__linear__delete_issue"
 	f := newComponentFixture(t)
 	orgID := uuid.MustParse(compOrgID)
 	orgDef := types.ComponentDefinition{Hosts: []string{"mcp.org-linear.test"},
-		MCP: &types.ComponentMCP{URL: "https://mcp.org-linear.test/mcp", Transport: types.ComponentMCPTransportHTTP}}
+		MCP: &types.ComponentMCP{URL: orgURL, Transport: types.ComponentMCPTransportHTTP}}
 	f.st.components = append(f.st.components, types.Component{ID: orgID, Name: "Linear", Version: 1, Definition: orgDef})
 	r := httptest.NewRequest(http.MethodPost, componentDoors[0], nil).WithContext(memberCtx([]string{"eng"}))
-	req := createRunRequest{Components: []types.ComponentRef{mcpInline("linear!"), {ID: &orgID}}}
-	req.Tools = harnessTools("claude-code")
-	spec := govDeployment()
-	comps, refusal := f.srv.applyRunComponents(r, req, &spec, governanceCeiling{Spec: govDeployment()}, nil, true)
-	if refusal != nil {
-		t.Fatalf("refused: %+v", refusal.body)
-	}
-	byKey := map[string]string{}
-	for _, m := range comps.dispatch().MCP {
-		byKey[m.Key] = m.URL
-	}
-	if byKey["linear"] != "https://mcp.org-linear.test/mcp" || byKey["linear-2"] != "https://mcp.linear.test/mcp" {
-		t.Fatalf("keys %v: the organisation's server must keep linear", byKey)
+	for name, tc := range map[string]struct {
+		refs  []types.ComponentRef
+		named string // the URL of the server the rule names, "" for none
+	}{
+		"organisation server alone":       {[]types.ComponentRef{{ID: &orgID}}, orgURL},
+		"beside a person's own, first":    {[]types.ComponentRef{mcpInline("linear!"), {ID: &orgID}}, orgURL},
+		"organisation server omitted":     {[]types.ComponentRef{mcpInline("Linear")}, ""},
+		"a person's own of the same slug": {[]types.ComponentRef{mcpInline("linear!")}, ""},
+	} {
+		req := createRunRequest{Components: tc.refs}
+		req.Tools = harnessTools("claude-code")
+		spec := govDeployment()
+		comps, refusal := f.srv.applyRunComponents(r, req, &spec, governanceCeiling{Spec: govDeployment()}, nil, true)
+		if refusal != nil {
+			t.Fatalf("%s: refused: %+v", name, refusal.body)
+		}
+		named := ""
+		for _, m := range comps.dispatch().MCP {
+			if slices.ContainsFunc(proxy.MCPToolPrefixes(m.Key), func(p string) bool { return strings.HasPrefix(rule, p) }) {
+				named = m.URL
+			}
+			if m.URL == ownURL && m.Key != "own-linear" {
+				t.Errorf("%s: the person's server is keyed %q, want own-linear", name, m.Key)
+			}
+		}
+		if named != tc.named {
+			t.Errorf("%s: %s names the server at %q, want %q", name, rule, named, tc.named)
+		}
 	}
 }
 

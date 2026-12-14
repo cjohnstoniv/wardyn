@@ -364,6 +364,7 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	warnings = append(warnings, s.repoSourceWarnings(ctx, runID, spec, req)...)
 	// The fit warnings, then whether its runner will start it without call tracing (dispatchTraceDrop).
 	warnings = append(append(warnings, f.fitWarnings...), s.traceDropWarning(created)...)
+	warnings = append(warnings, s.ownMCPKeyWarnings(ctx, req, comps)...)
 	// The end as stored: the insert decides it again on the database's clock (store stampRunTimes).
 	warnings = append(append(warnings, f.end.warnings(created)...), serviceCreateWarnings(run)...)
 

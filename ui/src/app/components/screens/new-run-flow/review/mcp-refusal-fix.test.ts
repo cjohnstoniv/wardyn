@@ -91,9 +91,19 @@ describe("the fix beside a refused MCP server", () => {
     expect(remove.remove?.(intent).components).toEqual([{ id: "c-8" }]);
   });
 
-  it("before the server has answered, names the draft's own server by its slug", () => {
-    const intent: RunIntent = { components: [local("Docs Search")] };
-    expect(labels({ reason: "mcp_own_sandbox_off", text: OFF }, intent, undefined)).toEqual(["Remove docs-search"]);
+  it("before the server has answered, names the draft's own server by its own key", () => {
+    const intent: RunIntent = { components: [local("Docs Search"), local(`Docs ${"x".repeat(30)}`)] };
+    const servers = localServers(undefined, intent);
+    expect(servers.map((s) => s.key)).toEqual(["own-docs-search", `own-docs-${"x".repeat(19)}`]);
+    const ownOff = OFF.replace("docs-search", "own-docs-search");
+    expect(mcpRefusalFixes({ reason: "mcp_own_sandbox_off", text: ownOff }, undefined, intent).map((f) => f.label)).toEqual(["Remove own-docs-search"]);
+  });
+
+  it("Remove finds a renamed draft server by its own key", () => {
+    const intent: RunIntent = { components: [...REMOTE, local("Docs Search")] };
+    const answered: AccessRow = { ...row("Docs Search", 0), name: "Renamed", mcp: { ...MCP_LOCAL.mcp!, server_key: "own-docs-search" } };
+    const [remove] = mcpRefusalFixes({ reason: "mcp_own_sandbox_off", text: OFF.replace("docs-search", "own-docs-search") }, access(answered), intent);
+    expect(remove.remove?.(intent).components?.map((c) => c.name)).toEqual(["Linear"]);
   });
 
   it("uses the label strings the copy holds", () => {

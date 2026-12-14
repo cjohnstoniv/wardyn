@@ -49,6 +49,10 @@ const (
 	// mcpServerKeyMax leaves room for a numeric suffix within the broker's
 	// 32-byte key.
 	mcpServerKeyMax = 28
+	// mcpOwnKeyPrefix opens the key of a person's own MCP server (mcpOwnKey).
+	// No organisation server's key starts with it (orgMCPKeyFree), so an
+	// organisation's tool rules never name a person's server.
+	mcpOwnKeyPrefix = "own-"
 )
 
 // mcpIncludedHarnesses is the request's harness ids: its included harnesses,
@@ -136,18 +140,22 @@ func rawEgressHosts(def types.ComponentDefinition) []string {
 
 // mcpServerKeys names each attached MCP server, index-aligned with attached
 // ("" for any other component). It is the <server> of the tool names
-// mcp__<server>__<tool> rules name. Each is its name's slug ("mcp" without
-// one). An organisation's servers claim theirs first, in component-id order:
-// two organisation MCP components never share a key (orgMCPKeyFree), so an
-// organisation server's key is the same on every run that attaches it. A
-// person's own server takes a numeric suffix on a collision, and so can never
-// draw an organisation's rules for one of its servers onto itself.
+// mcp__<server>__<tool> rules name. An organisation server's key is its name's
+// slug ("mcp" without one), claimed first in component-id order: two
+// organisation MCP components never share a key (orgMCPKeyFree), so it is the
+// same on every run that attaches it, whatever else the run attaches. A
+// person's own server's key is mcpOwnKey, which no organisation server's key
+// can be, so an organisation's rules never name it. A person's server takes a
+// numeric suffix on a collision with another of the run's servers. A run
+// recorded before the own-server namespace (its rows lack OwnMCPKey) keeps the
+// keys it was created with: a person's server's plain slug, after the
+// organisation's.
 func mcpServerKeys(attached []attachedComponent) []string {
 	var org, own []int
 	for i, a := range attached {
 		switch {
 		case a.builtin != nil || a.snapshot.Definition.MCP == nil:
-		case !a.snapshot.SelfDefined && a.snapshot.ComponentID != nil:
+		case mcpOrgServer(a.snapshot):
 			org = append(org, i)
 		default:
 			own = append(own, i)
@@ -159,7 +167,7 @@ func mcpServerKeys(attached []attachedComponent) []string {
 	keys := make([]string, len(attached))
 	taken := map[string]bool{}
 	for _, i := range slices.Concat(org, own) {
-		base := mcpSlug(attached[i].snapshot.Name)
+		base := mcpKeyBase(attached[i].snapshot)
 		key := base
 		for n := 2; taken[key]; n++ {
 			key = base + "-" + strconv.Itoa(n)
@@ -169,25 +177,105 @@ func mcpServerKeys(attached []attachedComponent) []string {
 	return keys
 }
 
+// ownMCPKeyRenamedWarning is the 201's notice that a person's own rule names one of their MCP servers in this run
+// by the key it had before their own servers took mcpOwnKeyPrefix.
+const ownMCPKeyRenamedWarning = "Your tool rules name mcp__%s__, the old name of your own MCP server's tools. In this run its tools " +
+	"are mcp__%s__<tool>, so those rules do not apply to it. Change the rules to the new name."
+
+// ownMCPKeyWarnings is ownMCPKeyRenamedWarning for each of the person's own MCP servers in this run whose key
+// before mcpOwnKeyPrefix no server of the run holds now, and which a rule of their own names: a tool rule on one
+// of the request's harnesses, or one of their walls. Walls that cannot be read add none: the walls step has
+// already refused the run on that.
+func (s *Server) ownMCPKeyWarnings(ctx context.Context, req createRunRequest, comps runComponents) []string {
+	keys := mcpServerKeys(comps.attached)
+	plain := slices.Clone(comps.attached)
+	for i := range plain {
+		plain[i].snapshot.OwnMCPKey = false
+	}
+	was := mcpServerKeys(plain)
+	var renamed []int
+	for i := range keys {
+		if keys[i] != was[i] && !slices.Contains(keys, was[i]) {
+			renamed = append(renamed, i)
+		}
+	}
+	if len(renamed) == 0 {
+		return nil
+	}
+	var tools []string
+	for _, t := range req.Tools {
+		for _, r := range t.ToolRules {
+			tools = append(tools, r.Tool)
+		}
+	}
+	if walls, err := s.personalWalls(ctx, wallsPerson(ctx)); err == nil && walls.ToolRules != nil {
+		for _, r := range *walls.ToolRules {
+			tools = append(tools, r.Tool)
+		}
+	}
+	var out []string
+	for _, i := range renamed {
+		prefixes := proxy.MCPToolPrefixes(was[i])
+		if slices.ContainsFunc(tools, func(tool string) bool {
+			return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(tool, p) })
+		}) {
+			out = append(out, fmt.Sprintf(ownMCPKeyRenamedWarning, was[i], keys[i]))
+		}
+	}
+	return out
+}
+
+// mcpOrgServer reports whether rc is an organisation's component, whose server
+// keeps its plain slug as its key.
+func mcpOrgServer(rc types.RunComponent) bool {
+	return !rc.SelfDefined && rc.ComponentID != nil
+}
+
+// mcpKeyBase is rc's server key before a collision suffix: mcpOwnKey for a
+// person's own server on a run recorded with OwnMCPKey, else its name's slug.
+func mcpKeyBase(rc types.RunComponent) string {
+	if rc.OwnMCPKey && !mcpOrgServer(rc) {
+		return mcpOwnKey(rc.Name)
+	}
+	return mcpSlug(rc.Name)
+}
+
+// mcpOwnKey is a person's own server's key: mcpOwnKeyPrefix, then its name's
+// slug cut so the key stays within mcpServerKeyMax. The prefix is never cut.
+func mcpOwnKey(name string) string {
+	s := mcpSlug(name)
+	if n := mcpServerKeyMax - len(mcpOwnKeyPrefix); len(s) > n {
+		s = strings.TrimRight(s[:n], "-")
+	}
+	return mcpOwnKeyPrefix + s
+}
+
 // orgMCPKeyLockPart names the one lock (db.ComponentKeyLockClass) an organisation MCP server's save holds
 // across orgMCPKeyFree and its write.
 const orgMCPKeyLockPart = "org-mcp-key"
 
 // orgMCPKeyFree refuses an organisation MCP component whose server key (its
-// name's slug, as cut for the key) is another organisation MCP component's:
-// that key is what an organisation's rules name, so it must name one server
-// whichever of them a run attaches. 409 component_name_conflict; it reports
-// whether the save may go on.
+// name's slug, as cut for the key) starts with mcpOwnKeyPrefix, which only a
+// person's own server's key does, or is another organisation MCP component's:
+// that key is what an organisation's rules name, so it must name one
+// organisation server whichever of them a run attaches, and never a person's.
+// 409 component_name_conflict; it reports whether the save may go on.
 func orgMCPKeyFree(w http.ResponseWriter, r *http.Request, cs store.ComponentStore, c types.Component) bool {
 	if c.Definition.MCP == nil {
 		return true
+	}
+	key := mcpSlug(c.Name)
+	if strings.HasPrefix(key, mcpOwnKeyPrefix) {
+		writeErrorReason(w, http.StatusConflict, reasonComponentNameConflict, fmt.Sprintf(
+			"this organisation MCP server's name gives the server key %q, and a key that starts %q names a person's own server; "+
+				"choose a name that does not start with the word own", key, mcpOwnKeyPrefix))
+		return false
 	}
 	rows, err := cs.ListComponents(r.Context(), "")
 	if err != nil {
 		writeServerError(w, r, "list components", err)
 		return false
 	}
-	key := mcpSlug(c.Name)
 	for _, row := range rows {
 		if row.ID != c.ID && row.Definition.MCP != nil && mcpSlug(row.Name) == key {
 			writeErrorReason(w, http.StatusConflict, reasonComponentNameConflict, fmt.Sprintf(

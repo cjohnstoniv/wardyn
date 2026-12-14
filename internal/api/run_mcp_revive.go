@@ -58,7 +58,7 @@ func (s *Server) reviveMCPSandboxRefusal(ctx context.Context, run types.AgentRun
 			if sc, err := s.cfg.Store.GetSiteConfig(ctx); mcpOwnSandboxOff(sc, err) {
 				sentence = mcpReviveOffSentence
 			}
-			return mcpFence{}, s.refuseMCPRevive(ctx, run, actorType, actor, reasonComponentDefinitionInvalid, mcpSandboxSentence(sentence, mcpSlug(rc.Name), ""))
+			return mcpFence{}, s.refuseMCPRevive(ctx, run, actorType, actor, reasonComponentDefinitionInvalid, mcpSandboxSentence(sentence, mcpKeyBase(rc), ""))
 		}
 		if rc.Erased || (!rebooted && s.mcpRowLive(ctx, run, rows[i])) {
 			continue

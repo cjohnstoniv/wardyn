@@ -43,20 +43,23 @@ export interface LocalServer {
   remove: (intent: RunIntent) => RunIntent;
 }
 
-/** The server's key for a component name (mcpSlug in internal/api/run_mcp.go, without its length cap and collision suffix). */
+/** A component name's slug (mcpSlug in internal/api/run_mcp.go, without its length cap). */
 const slug = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "mcp";
+
+/** The server's key for a person's own server, as every server in a draft is (mcpOwnKey, without the collision suffix). */
+const ownKey = (name: string): string => `own-${slug(name).slice(0, 24).replace(/-+$/, "")}`;
 
 const isStdio = (c: NonNullable<RunIntent["components"]>[number] | undefined): boolean => c?.inline?.mcp?.transport === "stdio";
 
 /**
  * The draft's servers that start from a command. The access rows name them as the server does (the key in its
- * sentences); a draft the server has not answered yet gives its own inline ones, named by their slug. An inline one
+ * sentences); a draft the server has not answered yet gives its own inline ones, named by their key. An inline one
  * is removed by finding it in the draft as it is now, never by a position from an older answer.
  */
 export function localServers(access: AccessFacts | undefined, intent: RunIntent): LocalServer[] {
   const rows = (access?.rows ?? []).filter(isLocalMcp);
   if (rows.length === 0) {
-    return (intent.components ?? []).flatMap((c) => (isStdio(c) ? [{ key: slug(c.name ?? ""), remove: (i: RunIntent) => removeEntry(i, (x) => x === c) }] : []));
+    return (intent.components ?? []).flatMap((c) => (isStdio(c) ? [{ key: ownKey(c.name ?? ""), remove: (i: RunIntent) => removeEntry(i, (x) => x === c) }] : []));
   }
   return rows.map((row) => {
     const key = row.mcp?.server_key || row.name;
@@ -67,7 +70,7 @@ export function localServers(access: AccessFacts | undefined, intent: RunIntent)
       remove: (i: RunIntent) => {
         if (stored) return detachComponent(i, stored);
         const list = i.components ?? [];
-        const named = list.findIndex((c) => isStdio(c) && (c.name === row.name || slug(c.name ?? "") === key));
+        const named = list.findIndex((c) => isStdio(c) && (c.name === row.name || ownKey(c.name ?? "") === key));
         const index = named >= 0 ? named : at && isStdio(list[Number(at[1])]) ? Number(at[1]) : -1;
         return index < 0 ? i : detachComponent(i, `inline:${index}`, list);
       },
