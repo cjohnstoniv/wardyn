@@ -617,8 +617,10 @@ var _ KeptMachineStore = PG{}
 // under a named lock, and the revision compare-and-set.
 type TemplateStore interface {
 	// ListTemplatesVisible returns the current revision of every organisation
-	// template, of person's own, and of the groups' templates, by name.
-	ListTemplatesVisible(ctx context.Context, person string, groups []string) ([]types.RunTemplate, error)
+	// template, of person's own, and of the groups' templates, by name then id.
+	// page cuts the result in the store after that visibility test; the zero
+	// Page reads every row (internal callers only).
+	ListTemplatesVisible(ctx context.Context, person string, groups []string, page Page) ([]types.RunTemplate, error)
 	// GetTemplate returns the current revision; ErrNotFound when absent.
 	GetTemplate(ctx context.Context, id uuid.UUID) (types.RunTemplate, error)
 	// GetTemplateRevision returns one saved revision, with that revision's own

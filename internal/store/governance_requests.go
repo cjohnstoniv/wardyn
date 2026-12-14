@@ -18,7 +18,7 @@ import (
 
 // GovernanceRequestReader lists the held requests a caller may see: pending ones, and ones decided in the last day. Optional like Pager.
 type GovernanceRequestReader interface {
-	ListGovernanceRequests(ctx context.Context, kinds []string, decidedSince time.Time) ([]types.GovernanceChange, error)
+	ListGovernanceRequests(ctx context.Context, kinds []string, decidedSince time.Time, page Page) ([]types.GovernanceChange, error)
 }
 
 // ElevationSweeper deletes memberships past their end, under the graph lock, and returns them.
@@ -31,16 +31,19 @@ type ElevationSweeper interface {
 // them by who may see a request misses none; of the decided ones and the lapsed ones (pending past their
 // TTL, read as expired) at most the 500 most recent by decision or expiry. Both halves test expiry as the
 // read state does (expires_at <= now(), one database clock reading per statement), so a row is in exactly one.
-func (s PG) ListGovernanceRequests(ctx context.Context, kinds []string, decidedSince time.Time) ([]types.GovernanceChange, error) {
-	const stmt = `(SELECT ` + governanceChangeColsRead + ` FROM governance_changes
+// page cuts that candidate set, in the order proposed_at then id, both newest first: the id is the unique
+// tiebreak. The zero Page reads every candidate.
+func (s PG) ListGovernanceRequests(ctx context.Context, kinds []string, decidedSince time.Time, page Page) ([]types.GovernanceChange, error) {
+	const q = `(SELECT ` + governanceChangeColsRead + ` FROM governance_changes
 			WHERE target_kind = ANY($1) AND state = 'pending' AND expires_at > now())
 		UNION ALL
 		(SELECT ` + governanceChangeColsRead + ` FROM governance_changes
 			WHERE target_kind = ANY($1)
 				AND ((state <> 'pending' AND decided_at >= $2) OR (state = 'pending' AND expires_at <= now()))
 			ORDER BY COALESCE(decided_at, expires_at) DESC LIMIT 500)
-		ORDER BY proposed_at DESC`
-	return collect(ctx, s.Pool, "list", "governance requests", stmt, []any{kinds, decidedSince}, scanGovernanceChange)
+		ORDER BY proposed_at DESC, id DESC`
+	stmt, args := page.appendTo(q, []any{kinds, decidedSince})
+	return collect(ctx, s.Pool, "list", "governance requests", stmt, args, scanGovernanceChange)
 }
 
 // SweepExpiredMemberships deletes at most limit memberships whose end is at or before now, in one

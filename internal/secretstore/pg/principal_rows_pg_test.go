@@ -197,7 +197,7 @@ func TestMixedDatabase_EveryPathBehavesAsListed(t *testing.T) {
 			mustGetOwned(t, s, "alice", "pk-a", "alice-v3-replaced")
 
 			// metadata: pk is the principal-key format, not a store.
-			metas, err := s.MetadataEverywhere(t.Context(), []string{"pk-b", "v1-cred", "vault-cred"})
+			metas, err := s.MetadataEverywhere(t.Context(), []string{"pk-b", "v1-cred", "vault-cred"}, 0, 0)
 			if err != nil {
 				t.Fatal(err)
 			}

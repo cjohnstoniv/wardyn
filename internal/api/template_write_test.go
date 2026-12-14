@@ -214,7 +214,7 @@ func TestTemplateCopyRefusesARevisionSavedAfterReview(t *testing.T) {
 		t.Fatalf("update = %d %s", status, body)
 	}
 	listed := func() int {
-		rows, err := e.ts.ListTemplatesVisible(context.Background(), "root", []string{})
+		rows, err := e.ts.ListTemplatesVisible(context.Background(), "root", []string{}, store.Page{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -285,7 +285,7 @@ func TestGroupSharedTemplateHoldsReferencesNeverValues(t *testing.T) {
 			t.Errorf("audit %s carries the value", ev.Action)
 		}
 	}
-	rows, _ := e.ts.ListTemplatesVisible(context.Background(), "gary", []string{"eng"})
+	rows, _ := e.ts.ListTemplatesVisible(context.Background(), "gary", []string{"eng"}, store.Page{})
 	for _, r := range rows {
 		if strings.Contains(string(r.Document)+r.Name+r.Description, canary) {
 			t.Errorf("stored row %s carries the value", r.Name)

@@ -65,8 +65,12 @@ func (d *dateSecrets) Metadata(_ context.Context, names []string) ([]secretstore
 	return out, nil
 }
 
-func (d *dateSecrets) MetadataEverywhere(ctx context.Context, names []string) ([]secretstore.Meta, error) {
+func (d *dateSecrets) MetadataEverywhere(ctx context.Context, names []string, _, _ int) ([]secretstore.Meta, error) {
 	return d.Metadata(ctx, names)
+}
+
+func (d *dateSecrets) MetadataTotals(context.Context, []string) (secretstore.MetaTotals, error) {
+	return secretstore.MetaTotals{}, nil
 }
 
 func listSharedBody(t *testing.T, srv *Server, who *http.Cookie) (names []string, items []secretListItem) {

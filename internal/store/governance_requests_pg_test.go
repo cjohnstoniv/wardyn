@@ -169,7 +169,7 @@ func TestGovernanceRequestReads(t *testing.T) {
 	if got, err := store.LastAppliedGovernanceChangeQ(ctx, pool, types.GovernanceTargetElevation, key); err != nil || got != nil {
 		t.Errorf("last applied before any = %+v, %v; want nil", got, err)
 	}
-	list, err := st.ListGovernanceRequests(ctx, []string{types.GovernanceTargetElevation}, time.Now().UTC().Add(-24*time.Hour))
+	list, err := st.ListGovernanceRequests(ctx, []string{types.GovernanceTargetElevation}, time.Now().UTC().Add(-24*time.Hour), store.Page{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestGovernanceRequestReads(t *testing.T) {
 	if err != nil || got == nil || got.ID != saved.ID {
 		t.Errorf("last applied = %+v, %v; want %s", got, err, saved.ID)
 	}
-	if list, err = st.ListGovernanceRequests(ctx, []string{types.GovernanceTargetElevation}, time.Now().UTC().Add(-24*time.Hour)); err != nil {
+	if list, err = st.ListGovernanceRequests(ctx, []string{types.GovernanceTargetElevation}, time.Now().UTC().Add(-24*time.Hour), store.Page{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range list {
@@ -246,7 +246,7 @@ func TestPendingReadsReachPastTheBound(t *testing.T) {
 	if n := count(pending, "lapsed-", "") + count(pending, "at-", ""); n != 0 {
 		t.Errorf("the pending changes list holds %d changes past their expiry", n)
 	}
-	requests, err := st.ListGovernanceRequests(ctx, []string{types.GovernanceTargetElevation}, time.Now().UTC().Add(-24*time.Hour))
+	requests, err := st.ListGovernanceRequests(ctx, []string{types.GovernanceTargetElevation}, time.Now().UTC().Add(-24*time.Hour), store.Page{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,6 +258,64 @@ func TestPendingReadsReachPastTheBound(t *testing.T) {
 	}
 	if n, all := count(requests, "lapsed-", types.GovernanceChangeExpired), count(requests, "lapsed-", ""); n != all || all > store.MaxGovernanceChangeList {
 		t.Errorf("the request list holds %d lapsed requests, %d as expired; want every one expired and at most %d", all, n, store.MaxGovernanceChangeList)
+	}
+}
+
+// TestListGovernanceRequestsPagesInAStableOrder: the candidate set is cut by Page in the order proposed_at
+// then id, newest first, so rows proposed at the same instant are not repeated or skipped from one page to
+// the next, and a row past the first page is read on a later one.
+func TestListGovernanceRequestsPagesInAStableOrder(t *testing.T) {
+	pool := runsPGPool(t)
+	ctx := context.Background()
+	st := store.NewPG(pool)
+	prefix := "page-" + uuid.NewString() + "-"
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM governance_changes WHERE target_key LIKE $1`, prefix+"%")
+	})
+	// Seven pending requests proposed at one instant, so the id alone orders them.
+	if _, err := pool.Exec(ctx, `INSERT INTO governance_changes (id, target_kind, op, target_key, payload, diff, base_hash, deployment_hash,
+		proposed_by, proposed_at, expires_at)
+		SELECT gen_random_uuid(), $1::text, 'update', $2::text || g::text, '{}', '{}', '"b"', '"d"', 'seed', $3::timestamptz,
+			now() + interval '1 hour'
+		FROM generate_series(1, 7) g`, types.GovernanceTargetElevation, prefix, time.Now().UTC().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	kinds := []string{types.GovernanceTargetElevation}
+	since := time.Now().UTC().Add(-24 * time.Hour)
+	all, err := st.ListGovernanceRequests(ctx, kinds, since, store.Page{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var walked []types.GovernanceChange
+	for offset := 0; ; offset += 3 {
+		page, err := st.ListGovernanceRequests(ctx, kinds, since, store.Page{Limit: 3, Offset: offset})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page) > 3 {
+			t.Fatalf("a page of 3 holds %d rows", len(page))
+		}
+		walked = append(walked, page...)
+		if len(page) < 3 {
+			break
+		}
+	}
+	if len(walked) != len(all) {
+		t.Fatalf("the pages read %d requests, the whole set holds %d", len(walked), len(all))
+	}
+	for i := range all {
+		if walked[i].ID != all[i].ID {
+			t.Fatalf("row %d differs between the pages and the whole set: %s vs %s", i, walked[i].ID, all[i].ID)
+		}
+	}
+	seeded := 0
+	for _, c := range walked {
+		if strings.HasPrefix(c.TargetKey, prefix) {
+			seeded++
+		}
+	}
+	if seeded != 7 {
+		t.Errorf("the pages hold %d of the 7 seeded requests, want each once", seeded)
 	}
 }
 

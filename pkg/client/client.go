@@ -263,6 +263,28 @@ func appendListOpts(path string, opts []ListOpts) string {
 	return path + sep + q.Encode()
 }
 
+// maxListPage is the largest ?limit the server serves; a reader that wants every row asks for it.
+const maxListPage = 1000
+
+// readAllPages calls read for successive pages of maxListPage rows until the server's X-Wardyn-Truncated
+// clears. read returns how many rows the page held and whether another page follows. A page that says more
+// follows but holds no row is a server not paging the way this loop reads it; stopping there is what
+// bounds the loop.
+func readAllPages(read func(ListOpts) (rows int, more bool, err error)) error {
+	for offset := 0; ; offset += maxListPage {
+		rows, more, err := read(ListOpts{Limit: maxListPage, Offset: offset})
+		if err != nil {
+			return err
+		}
+		if !more {
+			return nil
+		}
+		if rows == 0 {
+			return fmt.Errorf("client: the server reports another page but sent no rows")
+		}
+	}
+}
+
 // Client is the Wardyn SDK client. Construct it with New or by filling the
 // fields directly. BaseURL and Token are required; HTTPClient defaults to a
 // client that never follows a redirect when nil.

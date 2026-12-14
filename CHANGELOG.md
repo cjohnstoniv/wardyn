@@ -57,6 +57,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Changed
 
+- `GET /api/v1/model-providers/credentials`, `GET /api/v1/templates` and `GET /api/v1/governance/requests` page by `?limit=&offset=` like the other lists (200 rows unless asked for more, at most 1000), and `X-Wardyn-Truncated` says another page follows. The credential inventory keeps its counts for the whole fleet on every page and decides key domains for the page's people only. The templates and requests are cut after the caller's visibility test, so only the page's templates are read and decoded. `ListTemplates`, `ListGovernanceRequests`, `wardyn template list` and the console read every page.
 - The console labels the default Local MCP servers choice "Enforced (default)" instead of "On (default)". The stored value is still `on`.
 - The refusal a workload launch meets when its namespace binding no longer carries authority now says that, when the service identity is suspended, an admin can resume it and the binding works again.
 - The 0.10 line is end-of-life: it gets no further fixes, security fixes included, and the nightly scan of published images no longer covers it. Upgrade to 0.11.2 or later.
