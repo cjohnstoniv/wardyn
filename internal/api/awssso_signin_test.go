@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -971,8 +972,9 @@ func TestAWSServerSignIn_StartsBounded(t *testing.T) {
 	}
 	w := doSSO(t, e.srv, http.MethodPost, e.path(), e.member, "{}")
 	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"reason":"`+reasonCaptureSignInBusy+`"`) ||
-		w.Header().Get("Retry-After") == "" {
-		t.Fatalf("start past the burst = %d %s, want 503 %s with Retry-After", w.Code, w.Body.String(), reasonCaptureSignInBusy)
+		w.Header().Get("Retry-After") != "12" || !strings.Contains(w.Body.String(), "too many AWS sign-ins") {
+		t.Fatalf("start past the burst = %d %s (Retry-After %q), want 503 %s naming the start limit, Retry-After 12",
+			w.Code, w.Body.String(), w.Header().Get("Retry-After"), reasonCaptureSignInBusy)
 	}
 	if n := len(e.audit.find("harness.login.start")); n != awsSignInStartBurst {
 		t.Fatalf("login.start rows = %d, want %d", n, awsSignInStartBurst)
@@ -983,4 +985,58 @@ func TestAWSServerSignIn_StartsBounded(t *testing.T) {
 	}
 	e.clk.step(13 * time.Second)
 	e.start(t)
+}
+
+// unavailableReads is a secret store whose reads fail as unreachable while down is set.
+type unavailableReads struct {
+	secretstore.Store
+	down *atomic.Bool
+}
+
+func (u unavailableReads) List(ctx context.Context) ([]string, error) {
+	if u.down.Load() {
+		return nil, secretstore.ErrUnavailable
+	}
+	return u.Store.List(ctx)
+}
+
+func (u unavailableReads) Get(ctx context.Context, name string) ([]byte, error) {
+	if u.down.Load() {
+		return nil, secretstore.ErrUnavailable
+	}
+	return u.Store.Get(ctx, name)
+}
+
+func (u unavailableReads) For(owner string) secretstore.Store {
+	return unavailableReads{Store: u.Store.For(owner), down: u.down}
+}
+
+// A secret store that does not answer the read before a redeem answers 503,
+// which clients poll through, and asks AWS nothing; once it answers, the
+// sign-in goes on.
+func TestAWSServerSignIn_StoreBlipBeforeRedeem(t *testing.T) {
+	e := newServerSignIn(t, pinnedTo("111111111111", "AdministratorAccess"))
+	down := &atomic.Bool{}
+	e.srv.cfg.Secrets = unavailableReads{Store: e.sec, down: down}
+	got := e.start(t)
+	e.fake.Approve()
+	e.faults.add("AuthorizationPendingException") // the next redeem's answer: left queued when none is made
+	down.Store(true)
+	if _, w := e.poll(t, e.member, got.SignInID); w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" ||
+		!strings.Contains(w.Body.String(), `"reason":"`+reasonCaptureSignInBusy+`"`) {
+		t.Fatalf("poll with the store down = %d %s, want 503 %s with Retry-After", w.Code, w.Body.String(), reasonCaptureSignInBusy)
+	}
+	e.faults.mu.Lock()
+	left := len(e.faults.codes)
+	e.faults.mu.Unlock()
+	if left != 1 {
+		t.Fatal("AWS was asked while the store did not answer")
+	}
+	down.Store(false)
+	if st, w := e.poll(t, e.member, got.SignInID); st.State != awsSignInWaiting {
+		t.Fatalf("poll once the store answers = %s, want waiting", w.Body.String())
+	}
+	if st, w := e.poll(t, e.member, got.SignInID); st.State != awsSignInDone {
+		t.Fatalf("next poll = %s, want done", w.Body.String())
+	}
 }

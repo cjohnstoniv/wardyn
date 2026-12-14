@@ -28,6 +28,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/awssso"
+	"github.com/cjohnstoniv/wardyn/internal/secretstore"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -107,10 +108,13 @@ type awsSignInChoice struct {
 	RoleName  string `json:"role_name"`
 }
 
-// A person may start awsSignInStartBurst server sign-ins at once, then one every 12 seconds, per replica.
+// A person may start awsSignInStartBurst server sign-ins at once, then one every
+// awsSignInStartEverySecs seconds, per replica.
 const (
-	awsSignInStartRatePerSec = 1.0 / 12
+	awsSignInStartEverySecs  = 12
+	awsSignInStartRatePerSec = 1.0 / awsSignInStartEverySecs
 	awsSignInStartBurst      = 5
+	awsSignInStartCapMsg     = "You have started too many AWS sign-ins in a short time, so this one was not started; try again in a few seconds"
 )
 
 // awsSSOClient is the AWS client a sign-in for region uses: the renewal's
@@ -158,7 +162,9 @@ func (s *Server) startAWSSignIn(w http.ResponseWriter, r *http.Request, t loginT
 	// Each start registers a client at AWS and writes a record and an audit row: a person's starts are
 	// bounded (per replica), as the sandbox door's launch lock and run cost bounded them.
 	if !s.awsSignInStartLimiter.allow(t.scope.owner, s.cfg.Now()) {
-		busyStep().write(w, awsSignInPending{})
+		// signin_busy, the reason clients already retry on, with the cap's own sentence and refill time.
+		awsSignInStep{status: http.StatusServiceUnavailable, reason: reasonCaptureSignInBusy, msg: awsSignInStartCapMsg,
+			retryAfter: awsSignInStartEverySecs}.write(w, awsSignInPending{})
 		return
 	}
 	ctx := r.Context()
@@ -236,9 +242,15 @@ func (s *Server) serveAWSSignInPoll(w http.ResponseWriter, r *http.Request, t lo
 	}
 	defer s.awsSignIns.release(id, now)
 	// This replica's copy may be one a POST on another replica has since replaced: the stored record is
-	// asked before AWS is, so a replaced sign-in answers none and is never redeemed.
+	// asked before AWS is, so a replaced sign-in answers none and is never redeemed. (A POST landing between
+	// this read and AWS's answer can still let the old code be redeemed; the store under the credential lock
+	// then refuses it, so nothing is stored.)
 	cur, ok, err := s.readAWSSignInPending(r.Context(), t.scope)
 	switch {
+	case errors.Is(err, secretstore.ErrUnavailable):
+		// A store blip: 503, which the console and the CLI poll through; AWS is not asked on this poll.
+		busyStep().write(w, rec)
+		return
 	case err != nil:
 		storeErrorStep(r.Context(), "read aws sign-in", err).write(w, rec)
 		return
