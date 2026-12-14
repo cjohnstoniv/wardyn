@@ -364,4 +364,11 @@ if run_dco "$r9" "$base9" DCO_EXEMPT="$TMP/exempt9.txt" 2>/dev/null; then
 	fail "case 9 (an unsigned commit not named in DCO_EXEMPT) expected non-zero exit, got 0"
 fi
 
+# An empty DCO_EXEMPT, or one naming no file, must still flag the unsigned commit.
+for ex in "" "$TMP/no-such-file"; do
+	if run_dco "$r9" "$base9" DCO_EXEMPT="$ex" 2>/dev/null; then
+		fail "case 9 (DCO_EXEMPT='$ex') expected non-zero exit, got 0"
+	fi
+done
+
 echo "All DCO cases behaved as expected."

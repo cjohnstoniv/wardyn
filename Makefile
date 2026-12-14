@@ -1828,7 +1828,8 @@ dco: ## Every commit in DCO_RANGE (merges included) carries a Signed-off-by trai
 	  || { echo "ERROR: git log failed for DCO_RANGE=$(DCO_RANGE) (bad/unreachable range) — failing closed"; exit 1; }; \
 	bad=$$(printf '%s\n' "$$signoffs" | awk -F'\t' -v gh=$(DCO_ALLOW_GITHUB_MERGES) -v exf="$(DCO_EXEMPT)" \
 	  'BEGIN { while ((getline l < exf) > 0) { split(l, x, /[ \t]/); if (length(x[1]) == 40 && x[1] ~ /^[0-9a-f]+$$/) skip[x[1]] = 1 } } \
-	  $$1=="" {next} ($$1 in skip) {next} gh==1 && split($$2,p," ")>1 && $$3=="noreply@github.com" && $$4=="B5690EEEBB952194" {next} $$5 !~ /.+ <.+@.+>/ {print $$1}'); \
+	  $$1=="" {next} ($$1 in skip) {next} gh==1 && split($$2,p," ")>1 && $$3=="noreply@github.com" && $$4=="B5690EEEBB952194" {next} $$5 !~ /.+ <.+@.+>/ {print $$1}') \
+	  || { echo "ERROR: the dco check's awk failed — failing closed"; exit 1; }; \
 	[ -z "$$bad" ] || { echo "ERROR: commit(s) lack a well-formed 'Signed-off-by: Name <email>' trailer:"; echo "$$bad"; echo "Add it with: git commit --signoff (or git commit -s)"; exit 1; }; \
 	echo "All commits carry Signed-off-by. DCO check passed."
 
