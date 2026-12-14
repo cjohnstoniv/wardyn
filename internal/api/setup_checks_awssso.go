@@ -28,6 +28,10 @@ import (
 const (
 	awsReachTTL     = 10 * time.Minute
 	awsReachTimeout = 3 * time.Second
+	// awsReachRecheck is the ?recheck= value that probes again before the TTL,
+	// at most once per awsReachRecheckGap for a host.
+	awsReachRecheck    = "aws_signin"
+	awsReachRecheckGap = 10 * time.Second
 )
 
 // awsReachMemo holds the last probe of each host. The zero value is ready.
@@ -45,6 +49,7 @@ var awsReachDefaultProbe = awsReachProbe
 type awsReachResult struct {
 	at      time.Time
 	err     error
+	latency time.Duration
 	known   bool
 	probing bool
 }
@@ -63,8 +68,10 @@ func awsReachProbe(ctx context.Context, target string) error {
 }
 
 // awsReachOf returns target's last probe, starting a new one in the background
-// when there is none or it is older than awsReachTTL.
-func (s *Server) awsReachOf(target string) awsReachResult {
+// when there is none or it is older than awsReachTTL, or, on a recheck, older
+// than awsReachRecheckGap. done, set when it started one, closes once that
+// probe's result is in.
+func (s *Server) awsReachOf(target string, recheck bool) (last awsReachResult, done <-chan struct{}) {
 	m := &s.awsReach
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -76,22 +83,54 @@ func (s *Server) awsReachOf(target string) awsReachResult {
 		res = &awsReachResult{}
 		m.hosts[target] = res
 	}
-	if !res.probing && (!res.known || s.cfg.Now().Sub(res.at) >= awsReachTTL) {
+	age := s.cfg.Now().Sub(res.at)
+	if !res.probing && (!res.known || age >= awsReachTTL || recheck && age >= awsReachRecheckGap) {
 		res.probing = true
 		probe := m.probe
 		if probe == nil {
 			probe = awsReachDefaultProbe
 		}
+		finished := make(chan struct{})
+		done = finished
 		s.goBackground(func() {
+			defer close(finished)
 			ctx, cancel := context.WithTimeout(context.Background(), awsReachTimeout)
 			defer cancel()
+			start := time.Now()
 			err := probe(ctx, target)
+			latency := time.Since(start)
 			m.mu.Lock()
 			defer m.mu.Unlock()
-			*res = awsReachResult{at: s.cfg.Now(), err: err, known: true}
+			*res = awsReachResult{at: s.cfg.Now(), err: err, latency: latency, known: true}
 		})
 	}
-	return *res
+	return *res, done
+}
+
+// awsReachViaProxy reports whether wardynd's transport sends a request for
+// target through a proxy.
+func awsReachViaProxy(target string) bool {
+	tr, ok := http.DefaultTransport.(*http.Transport)
+	if !ok || tr.Proxy == nil {
+		return false
+	}
+	req, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		return false
+	}
+	u, err := tr.Proxy(req)
+	return err == nil && u != nil
+}
+
+// awsReachLast returns target's last probe, starting none.
+func (s *Server) awsReachLast(target string) awsReachResult {
+	m := &s.awsReach
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if res := m.hosts[target]; res != nil {
+		return *res
+	}
+	return awsReachResult{}
 }
 
 // awsReachErrorClass names what kind of failure err is, never its text.
@@ -111,60 +150,116 @@ func awsReachErrorClass(err error) string {
 	return "the connection failed"
 }
 
-// awsSignInRegions is every region an enabled bedrock_sso provider signs in
-// through, sorted.
-func awsSignInRegions(sc types.SiteConfig) []string {
+// awsSignInRegions is every region a bedrock_sso provider signs in through,
+// sorted, and which of them an enabled one uses.
+func awsSignInRegions(sc types.SiteConfig) (regions []string, inUse map[string]bool) {
 	if sc.ModelProviders == nil {
-		return nil
+		return nil, nil
 	}
-	var regions []string
+	inUse = map[string]bool{}
 	for _, p := range sc.ModelProviders.Providers {
-		if p.Disabled || p.Kind != types.ModelProviderBedrockSSO {
+		r := providerBedrockSettings(p).Region
+		if p.Kind != types.ModelProviderBedrockSSO || !awsSSORegionPattern.MatchString(r) {
 			continue
 		}
-		if r := providerBedrockSettings(p).Region; awsSSORegionPattern.MatchString(r) && !slices.Contains(regions, r) {
+		if !slices.Contains(regions, r) {
 			regions = append(regions, r)
 		}
+		inUse[r] = inUse[r] || !p.Disabled
 	}
 	slices.Sort(regions)
-	return regions
+	return regions, inUse
 }
 
 // awsSignInReachRows are the aws_signin_reach rows: per region, the OIDC host
 // and the access portal host (the endpoint override's when set). Never
 // Blocking; a failed portal row is only info while sign-ins run in a sandbox,
 // whose own route reaches it.
-func (s *Server) awsSignInReachRows(sc types.SiteConfig) []SetupCheck {
+func (s *Server) awsSignInReachRows(sc types.SiteConfig, recheck bool) []SetupCheck {
 	portalFail := "info"
 	if s.cfg.AWSSignInServer {
 		portalFail = "warn"
 	}
-	var rows []SetupCheck
-	for _, region := range awsSignInRegions(sc) {
-		for _, h := range []struct{ kind, host, failStatus string }{
-			{"oidc", "oidc." + region + ".amazonaws.com", "warn"},
-			{"portal", "portal.sso." + region + ".amazonaws.com", portalFail},
+	type reachHost struct{ region, kind, host, failStatus, target string }
+	var hosts []reachHost
+	regions, inUse := awsSignInRegions(sc)
+	for _, region := range regions {
+		for _, h := range []reachHost{
+			{region, "oidc", "oidc." + region + ".amazonaws.com", "warn", ""},
+			{region, "portal", "portal.sso." + region + ".amazonaws.com", portalFail, ""},
 		} {
-			target := "https://" + h.host + "/"
+			h.target = "https://" + h.host + "/"
 			if s.cfg.AWSSSOEndpointOverride != "" {
-				target = s.cfg.AWSSSOEndpointOverride + "/"
+				h.target = s.cfg.AWSSSOEndpointOverride + "/"
 				if u, err := url.Parse(s.cfg.AWSSSOEndpointOverride); err == nil {
 					h.host = u.Host
 				}
 			}
-			rows = append(rows, awsReachRow(h.kind, region, h.host, h.failStatus, s.awsReachOf(target)))
+			hosts = append(hosts, h)
 		}
+	}
+	// A recheck answers with the probes it started, waiting for them up to
+	// awsReachTimeout.
+	if recheck {
+		var started []<-chan struct{}
+		for _, h := range hosts {
+			if !inUse[h.region] {
+				continue
+			}
+			if _, done := s.awsReachOf(h.target, true); done != nil {
+				started = append(started, done)
+			}
+		}
+		awsReachWait(started, awsReachTimeout)
+	}
+	var rows []SetupCheck
+	for _, h := range hosts {
+		// A region only disabled providers name is never probed: its row
+		// reports the last probe, if any.
+		var res awsReachResult
+		if inUse[h.region] {
+			res, _ = s.awsReachOf(h.target, false)
+		} else {
+			res = s.awsReachLast(h.target)
+		}
+		row := awsReachRow(h.kind, h.region, h.host, h.failStatus, res, inUse[h.region])
+		viaProxy := awsReachViaProxy(h.target)
+		row.ViaProxy = &viaProxy
+		rows = append(rows, row)
 	}
 	return rows
 }
 
-func awsReachRow(kind, region, host, failStatus string, res awsReachResult) SetupCheck {
-	chk := SetupCheck{ID: "aws_signin_reach:" + kind + ":" + region, Label: "AWS sign-in reach: " + host}
+// awsReachWait waits for every probe in started to finish, or for limit.
+func awsReachWait(started []<-chan struct{}, limit time.Duration) {
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	for _, done := range started {
+		select {
+		case <-done:
+		case <-timer.C:
+			return
+		}
+	}
+}
+
+func awsReachRow(kind, region, host, failStatus string, res awsReachResult, inUse bool) SetupCheck {
+	chk := SetupCheck{ID: "aws_signin_reach:" + kind + ":" + region, Label: "AWS sign-in reach: " + host, InUse: &inUse}
 	switch {
+	case !inUse:
+		chk.Status, chk.Detail = "info", "Only disabled providers sign in through "+region+", so wardynd does not check "+host+"."
+		if res.known && res.err == nil {
+			chk.Detail = "Only disabled providers sign in through " + region + "; wardynd reached " + host + " when it last checked."
+			chk.LatencyMS = max(int(res.latency.Milliseconds()), 1)
+		} else if res.known {
+			chk.Detail = "Only disabled providers sign in through " + region + "; wardynd could not reach " + host +
+				" when it last checked: " + awsReachErrorClass(res.err) + "."
+		}
 	case !res.known:
 		chk.Status, chk.Detail = "info", "wardynd has not reached "+host+" yet; the check is running."
 	case res.err == nil:
 		chk.Status, chk.Detail = "ok", "wardynd reaches "+host+"."
+		chk.LatencyMS = max(int(res.latency.Milliseconds()), 1)
 	default:
 		chk.Status = failStatus
 		chk.Detail = "wardynd could not reach " + host + ": " + awsReachErrorClass(res.err) + "."

@@ -49,6 +49,13 @@ type SetupCheck struct {
 	// #484's original no-role-map-and-no-admin-list warn leaves it empty), and so
 	// does substrate_health ("runner_unreachable", "runner_auth", "sweep_stale").
 	Cause string `json:"cause,omitempty"`
+	// On aws_signin_reach rows only: whether wardynd's probe of the host goes
+	// through a proxy (WARDYN_DAEMON_PROXY_URL), how long the probe took when
+	// the host answered, and whether an enabled provider signs in through the
+	// row's region. Absent from every other row.
+	ViaProxy  *bool `json:"via_proxy,omitempty"`
+	LatencyMS int   `json:"latency_ms,omitempty"`
+	InUse     *bool `json:"in_use,omitempty"`
 }
 
 // runnerCheck grades the sandbox runner: no runner (or no live class) is the one

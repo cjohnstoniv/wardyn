@@ -3502,7 +3502,8 @@ The residuals an operator should plan for:
 - There is no shared AWS session: since 0.8 the agent roster carries no model credential, and the upgrade converted a `per_user` or `shared` `bedrock_sso` roster row into such a provider (migration `0100_model_provider_conversion`; see the [CHANGELOG](../CHANGELOG.md)).
 - **How somebody signs in.**
   - They open Getting Started (or the New Run screen) and choose the provider's sign-in.
-  - Wardyn launches a throwaway container-login sandbox: default-deny egress pinned to the AWS SSO endpoints, a 30-minute idle cap, no workspace, no repo, no credential mounts, never recorded.
+  - By default `wardynd` runs the sign-in itself, with no sandbox ([below](#an-aws-sign-in-without-a-sandbox-wardyn_aws_signinserver)). The rest of this section is the sign-in sandbox that `WARDYN_AWS_SIGNIN=sandbox` keeps.
+  - With `WARDYN_AWS_SIGNIN=sandbox`, Wardyn launches a throwaway container-login sandbox: default-deny egress pinned to the AWS SSO endpoints, a 30-minute idle cap, no workspace, no repo, no credential mounts, never recorded.
   - The sandbox prints a device code; they finish the sign-in in their own browser.
   - If they are not already signed in to the AWS portal, the portal's sign-in redirect drops the `?user_code=` and lands on the portal home. They open the verification link a second time.
   - The route (`POST /model-providers/{id}/sign-in`, no body) admits anyone who may launch an agent the provider serves and is granted the provider — admins included, each capturing their OWN session.
@@ -3556,7 +3557,7 @@ The residuals an operator should plan for:
   - The first thing the new image prints is that announcement, before its own prep wait, so on a current image the console never types and a second sign-in is never started over a running one.
   - If you pin agent images, pull the 0.7.6 aws-sso image at the same upgrade.
 - **The launch answers before the sandbox is up.**
-  - Since 0.7.4 `POST /model-providers/{id}/sign-in` returns `{run_id, state: "PENDING"}` as soon as the run row exists and the launch is stamped; the pane then polls the run and attaches once it is RUNNING.
+  - With `WARDYN_AWS_SIGNIN=sandbox`, `POST /model-providers/{id}/sign-in` returns `{run_id, state: "PENDING"}` as soon as the run row exists and the launch is stamped; the pane then polls the run and attaches once it is RUNNING.
   - The reason is that a **first start may need to pull the image**: that pull, plus (on Kubernetes) the network-policy canary, can exceed the console's own request deadline.
   - It is not specific to an upgrade.
   - A first install pulls too, and a host that already has the image pulls nothing — which is why the console's own waiting copy hedges the same way.
@@ -3618,11 +3619,11 @@ The residuals an operator should plan for:
 
 #### An AWS sign-in without a sandbox (`WARDYN_AWS_SIGNIN=server`)
 
-- With `WARDYN_AWS_SIGNIN=server` ([ENV.md](ENV.md#wardyn_aws_signin)), an AWS sign-in for a `bedrock_sso` provider or an AWS CLI component starts no sandbox. `wardynd` requests the device code from AWS IAM Identity Center itself, the person approves it in their own browser, and AWS returns the session to `wardynd`, which stores it in that person's own secret namespace as the sandbox sign-in does. The default is `sandbox`; a Claude sign-in keeps its sandbox on either value.
+- By default (`WARDYN_AWS_SIGNIN=server`, [ENV.md](ENV.md#wardyn_aws_signin)), an AWS sign-in for a `bedrock_sso` provider or an AWS CLI component starts no sandbox. `wardynd` requests the device code from AWS IAM Identity Center itself, the person approves it in their own browser, and AWS returns the session to `wardynd`, which stores it in that person's own secret namespace as the sandbox sign-in does. The default is `server`; `WARDYN_AWS_SIGNIN=sandbox` keeps the sign-in sandbox until 0.13.0. A Claude sign-in keeps its sandbox on either value.
 - It is a device-code sign-in, as the sandbox sign-in is: whoever approves the code signs the session in, so a person approves only a code they started.
 - Wardyn stores the person's AWS session (access token, refresh token and client registration) and renews it. At AWS that session can reach every account and role assigned to the person; the limit to one account and role is Wardyn's own: the provider's pin, or the pair the person chooses from the list AWS returns when the provider pins none. Wardyn cannot end the session at AWS, and role credentials already issued last up to 12 hours.
-- `wardynd` itself must reach `oidc.<region>.amazonaws.com` and `portal.sso.<region>.amazonaws.com` on port 443, through `WARDYN_DAEMON_PROXY_URL` where one is set. Operator setup shows an `aws_signin_reach` row for each; fix a failed one before switching.
-- The routes and `wardyn provider sign-in <id>` are in [sdk.md](sdk.md#an-aws-sign-in-run-by-wardynd). The audit rows are the sandbox sign-in's own (`harness.login.start`, `harness.credential.capture`, `harness.credential.refuse`), written by `wardynd` with a `sign_in_id` and no run ([AUDIT-ACTIONS.md](AUDIT-ACTIONS.md)). A run held for a re-sign-in is released by the person's next server sign-in, as by a sandbox one.
+- `wardynd` itself must reach `oidc.<region>.amazonaws.com` and `portal.sso.<region>.amazonaws.com` on port 443, through `WARDYN_DAEMON_PROXY_URL` where one is set. Operator setup shows an `aws_signin_reach` row for each, with `via_proxy` (the probe goes through a proxy), `latency_ms` once the host answered and `in_use`; a region only disabled providers name is listed with `in_use: false` and is not checked; `GET /api/v1/setup/status?recheck=aws_signin` probes again, at most once per 10 seconds per host. Fix a failed row, or set `WARDYN_AWS_SIGNIN=sandbox`.
+- The routes, `wardyn provider sign-in <id>` and `wardyn provider sign-in --component <id>` are in [sdk.md](sdk.md#an-aws-sign-in-run-by-wardynd). The audit rows are the sandbox sign-in's own (`harness.login.start`, `harness.credential.capture`, `harness.credential.refuse`), written by `wardynd` with a `sign_in_id` and no run ([AUDIT-ACTIONS.md](AUDIT-ACTIONS.md)). A run held for a re-sign-in is released by the person's next server sign-in, as by a sandbox one.
 
 #### How long an AWS sign-in lasts
 

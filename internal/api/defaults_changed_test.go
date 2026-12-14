@@ -148,6 +148,10 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 		"ssh_print_proxy_form":         {on: upgradeEstate{SSHTickets: true}, off: upgradeEstate{}},
 		"k8s_class_canary_withdraws":   {on: upgradeEstate{K8sRunners: 1}, off: upgradeEstate{UnreportedRunners: 1}},
 		"service_token_expiring_audit": {on: upgradeEstate{ServiceTokenWarn: true}, off: upgradeEstate{}},
+		"aws_signin_server": {
+			on:  upgradeEstate{AWSSignInServer: true, AWSSignInDoor: true},
+			off: upgradeEstate{AWSSignInDoor: true},
+		},
 		"redirect_url_parts_refused": {
 			on:  upgradeEstate{Site: redirectTo("https://ci@npm.corp/")},
 			off: upgradeEstate{Site: redirectTo("https://npm.corp/")},

@@ -5,6 +5,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -28,12 +29,40 @@ func providerCmd(client clientFn) *cobra.Command {
 
 // providerSignInCmd returns `wardyn provider sign-in <provider-id>`: an AWS
 // sign-in wardynd runs itself, from a shell.
+// signInDoor is the sign-in a command drives: a model provider's, or an AWS
+// CLI component's with --component.
+type signInDoor struct {
+	id        string
+	component bool
+}
+
+func (d signInDoor) start(ctx context.Context, c *sdk.Client) (sdk.ProviderSignIn, error) {
+	if d.component {
+		return c.StartComponentSignIn(ctx, d.id)
+	}
+	return c.StartProviderSignIn(ctx, d.id)
+}
+
+func (d signInDoor) poll(ctx context.Context, c *sdk.Client, signInID string) (sdk.ProviderSignIn, error) {
+	if d.component {
+		return c.ComponentSignIn(ctx, d.id, signInID)
+	}
+	return c.ProviderSignIn(ctx, d.id, signInID)
+}
+
+func (d signInDoor) choose(ctx context.Context, c *sdk.Client, signInID, account, role string) (sdk.ProviderSignIn, error) {
+	if d.component {
+		return c.ChooseComponentSignIn(ctx, d.id, signInID, account, role)
+	}
+	return c.ChooseProviderSignIn(ctx, d.id, signInID, account, role)
+}
+
 func providerSignInCmd(client clientFn) *cobra.Command {
 	var wait bool
-	var account, role string
+	var account, role, component string
 	cmd := &cobra.Command{
-		Use:   "sign-in <provider-id>",
-		Short: "Sign in to a bedrock_sso model provider and print AWS's link and code",
+		Use:   "sign-in <provider-id> | --component <component-id>",
+		Short: "Sign in to a bedrock_sso model provider or an AWS CLI component and print AWS's link and code",
 		Long: `Start your own AWS sign-in for a bedrock_sso model provider and print AWS's
 verification page and code. Approve the code in your own browser: it is a
 device-code sign-in, and whoever approves the code signs the session in.
@@ -41,16 +70,25 @@ device-code sign-in, and whoever approves the code signs the session in.
 With --wait, wait for the approval at the interval the server gives. If the
 provider pins no account and role and the session reaches more than one, the
 choices are printed; give --account and --role (with --wait) to choose one.
+With --component <id> instead of a provider id, sign in for an organisation
+AWS CLI component the same way.
 Works when the server runs AWS sign-ins itself (WARDYN_AWS_SIGNIN=server); a
 server that runs them in a sign-in sandbox answers that sandbox's run id.
 A refusal exits non-zero and names its reason.`,
-		Args: cobra.ExactArgs(1),
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if (len(args) == 1) == (component != "") {
+				return errors.New("give a provider id or --component <id>, not both")
+			}
 			if (account == "") != (role == "") || (account != "" && !wait) {
 				return errors.New("--account and --role go together, with --wait")
 			}
+			door := signInDoor{id: component, component: component != ""}
+			if !door.component {
+				door.id = args[0]
+			}
 			c, out := client(), cmd.OutOrStdout()
-			s, err := c.StartProviderSignIn(cmd.Context(), args[0])
+			s, err := door.start(cmd.Context(), c)
 			if err != nil {
 				return withReason(err)
 			}
@@ -63,9 +101,10 @@ A refusal exits non-zero and names its reason.`,
 				escapeControls(s.VerificationURL), escapeControls(s.UserCode)); err != nil || !wait {
 				return err
 			}
-			return waitProviderSignIn(cmd, c, args[0], s, account, role)
+			return waitProviderSignIn(cmd, c, door, s, account, role)
 		},
 	}
+	cmd.Flags().StringVar(&component, "component", "", "sign in for this organisation AWS CLI component instead of a model provider")
 	cmd.Flags().BoolVar(&wait, "wait", false, "wait for the approval, asking at the server's interval")
 	cmd.Flags().StringVar(&account, "account", "", "the AWS account id to choose when the session reaches several")
 	cmd.Flags().StringVar(&role, "role", "", "the role name to choose in --account")
@@ -74,7 +113,7 @@ A refusal exits non-zero and names its reason.`,
 
 // waitProviderSignIn asks again at the server's interval until the sign-in
 // ends, choosing account and role if it asks for a choice.
-func waitProviderSignIn(cmd *cobra.Command, c *sdk.Client, providerID string, s sdk.ProviderSignIn, account, role string) error {
+func waitProviderSignIn(cmd *cobra.Command, c *sdk.Client, door signInDoor, s sdk.ProviderSignIn, account, role string) error {
 	out, id, interval := cmd.OutOrStdout(), s.SignInID, s.IntervalSeconds
 	for {
 		select {
@@ -82,7 +121,7 @@ func waitProviderSignIn(cmd *cobra.Command, c *sdk.Client, providerID string, s 
 			return cmd.Context().Err()
 		case <-time.After(time.Duration(max(interval, 1)) * time.Second):
 		}
-		next, err := c.ProviderSignIn(cmd.Context(), providerID, id)
+		next, err := door.poll(cmd.Context(), c, id)
 		var apiErr *sdk.APIError
 		if errors.As(err, &apiErr) && apiErr.Status == http.StatusServiceUnavailable {
 			continue
@@ -95,23 +134,36 @@ func waitProviderSignIn(cmd *cobra.Command, c *sdk.Client, providerID string, s 
 		case sdk.ProviderSignInWaiting:
 			continue
 		case sdk.ProviderSignInDone:
-			_, err = fmt.Fprintln(out, "signed in")
-			return err
+			return printSignedIn(out, next)
 		case sdk.ProviderSignInChoose:
-			return chooseProviderSignIn(cmd, c, providerID, next, account, role)
+			return chooseProviderSignIn(cmd, c, door, next, account, role)
+		}
+		if next.AWSCode != "" {
+			return fmt.Errorf("sign-in %s: %s (AWS: %s)", next.State, cmp.Or(next.Reason, next.State), escapeControls(next.AWSCode))
 		}
 		return fmt.Errorf("sign-in %s: %s", next.State, cmp.Or(next.Reason, next.State))
 	}
 }
 
+// printSignedIn says the sign-in is done, and for which account and role when
+// the server names them.
+func printSignedIn(out io.Writer, s sdk.ProviderSignIn) error {
+	if s.AccountID == "" {
+		_, err := fmt.Fprintln(out, "signed in")
+		return err
+	}
+	_, err := fmt.Fprintf(out, "signed in to account %s as %s\n", escapeControls(s.AccountID), escapeControls(s.RoleName))
+	return err
+}
+
 // chooseProviderSignIn stores account and role, or prints the choices.
-func chooseProviderSignIn(cmd *cobra.Command, c *sdk.Client, providerID string, s sdk.ProviderSignIn, account, role string) error {
+func chooseProviderSignIn(cmd *cobra.Command, c *sdk.Client, door signInDoor, s sdk.ProviderSignIn, account, role string) error {
 	out := cmd.OutOrStdout()
 	if account == "" {
 		printProviderSignInChoices(out, s.Accounts)
 		return errors.New("choose an account and role: sign in again with --wait --account <id> --role <name>")
 	}
-	done, err := c.ChooseProviderSignIn(cmd.Context(), providerID, s.SignInID, account, role)
+	done, err := door.choose(cmd.Context(), c, s.SignInID, account, role)
 	if err != nil {
 		printProviderSignInChoices(out, s.Accounts)
 		return withReason(err)

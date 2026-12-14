@@ -24,6 +24,7 @@ import {
 import { CAPTURE_HANDOFF, CAPTURE_VERIFYING } from "./capture-confirm";
 import { openSignInTab } from "./auth-tab-handle";
 import { SIGNIN_PROGRESS } from "./login-pane-copy";
+import { MODEL_ACCESS_BANNER } from "../../wardyn/model-access-copy";
 import RunSignInStrip from "../run-detail/run-sign-in-strip";
 import { SignInDoorState, SignInSteps, signInStepOf } from "./signin-progress";
 import { loginFlow } from "./login-flows";
@@ -86,6 +87,11 @@ export function HarnessLoginView({
     <div className="space-y-3 rounded-lg border border-border bg-surface-2/40 p-3" data-testid="harness-login-pane">
       {/* State 7: the list stops at the step that failed, above its reason. */}
       {phase === "error" && imageFailed && <SignInSteps step="download-failed" provider={flow.providerName} />}
+
+      {/* The door's note for a sign-in that runs in a sandbox: only once a run answered, never for a server sign-in. */}
+      {flow.capture === "helper" && runId && (
+        <p className="text-body text-muted-foreground">{MODEL_ACCESS_BANNER.DIALOG_CLEANUP_NOTE}</p>
+      )}
 
       {error && (
         <div

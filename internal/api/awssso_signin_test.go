@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
+	"github.com/cjohnstoniv/wardyn/internal/awssso"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/test/awsssofake"
@@ -278,6 +280,18 @@ func TestAWSServerSignIn_ApproveStores(t *testing.T) {
 	blob, found, err := e.srv.readAWSSSOBlob(context.Background(), chosenProvider{provider: e.p, owner: e.sessionOwner(t)}.awsScope())
 	if err != nil || !found || blob.SignInID != got.SignInID || blob.SourceRunID != "" || blob.AccountID != "111111111111" || blob.RefreshToken == "" {
 		t.Fatalf("stored blob = %+v, %v, %v", blob, found, err)
+	}
+	// Another person naming the finished sign-in's id reads none, not done.
+	if other, w := e.poll(t, ssoSession(t, "sub-other", "other@corp.example", oidc.RoleUser), got.SignInID); other.State != awsSignInNone {
+		t.Fatalf("another person's poll after done = %s, want none", w.Body.String())
+	}
+	// done names the stored pair and its renewal bound, and says so again on a later poll.
+	again, w2 := e.poll(t, e.member, got.SignInID)
+	for _, d := range []awsSignInReply{st, again} {
+		if d.State != awsSignInDone || d.AccountID != "111111111111" || d.RoleName != "AdministratorAccess" || d.AccountName != "" ||
+			!equalTimePtr(d.RenewsUntil, awsSignInExpiresAt(blob.lastUsable())) {
+			t.Fatalf("done = %+v (again: %s), want the stored pair renewable until %v", d, w2.Body.String(), blob.lastUsable())
+		}
 	}
 
 	starts := e.audit.find("harness.login.start")
@@ -764,6 +778,76 @@ func TestAWSServerSignIn_PendingExpiry(t *testing.T) {
 	for i := range want {
 		if !gotAt[i].Equal(want[i]) {
 			t.Errorf("write %d expires %v, want %v", i, gotAt[i], want[i])
+		}
+	}
+}
+
+// A session whose only account and role came from AWS's list answers done
+// with the account's listed name.
+func TestAWSServerSignIn_DoneNamesTheListedAccount(t *testing.T) {
+	e := newServerSignIn(t, pinnedTo("", ""))
+	e.fake.SetAccounts([]awsssofake.Account{{AccountID: "333333333333", Roles: []string{"BedrockRunner"}}})
+	got := e.start(t)
+	e.fake.Approve()
+	st, w := e.poll(t, e.member, got.SignInID)
+	if st.State != awsSignInDone || st.AccountID != "333333333333" || st.RoleName != "BedrockRunner" || st.AccountName != "fake-account-333333333333" {
+		t.Fatalf("done = %s, want the listed account by name", w.Body.String())
+	}
+}
+
+// AWS refusing the code ends the sign-in failed with AWS's error code, and
+// nothing of AWS's message.
+func TestAWSServerSignIn_FailedCarriesTheAWSCode(t *testing.T) {
+	e := newServerSignIn(t, pinnedTo("111111111111", "AdministratorAccess"))
+	got := e.start(t)
+	e.faults.add("InvalidClientException")
+	st, w := e.poll(t, e.member, got.SignInID)
+	if st.State != awsSignInFailed || st.Reason != reasonAWSSignInRefused || st.AWSCode != "InvalidClientException" {
+		t.Fatalf("answer = %s, want failed aws_refused with the code", w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "fault") {
+		t.Fatalf("answer = %s carries AWS's message", w.Body.String())
+	}
+}
+
+// AWS not answering is a 503 that names the host wardynd could not reach.
+func TestAWSServerSignIn_UnreachableNamesTheHost(t *testing.T) {
+	e := newServerSignIn(t, pinnedTo("111111111111", "AdministratorAccess"))
+	got := e.start(t)
+	e.faults.add("InternalServerException")
+	_, w := e.poll(t, e.member, got.SignInID)
+	var body errorBody
+	u, err := url.Parse(e.srv.cfg.AWSSSOEndpointOverride)
+	if err != nil || w.Code != http.StatusServiceUnavailable || json.Unmarshal(w.Body.Bytes(), &body) != nil ||
+		body.Reason != reasonAWSSignInUnreachable || body.Host == "" || body.Host != u.Host {
+		t.Fatalf("answer = %d %s, want 503 naming %s", w.Code, w.Body.String(), u.Host)
+	}
+	e.srv.cfg.AWSSSOEndpointOverride = ""
+	for _, tc := range []struct{ op, want string }{
+		{"create-token", "oidc.eu-west-1.amazonaws.com"},
+		{"list-accounts", "portal.sso.eu-west-1.amazonaws.com"},
+	} {
+		if got := e.srv.awsSignInHost("eu-west-1", &awssso.Error{Kind: awssso.KindUnreachable, Op: tc.op}); got != tc.want {
+			t.Errorf("host for %s = %q, want %q", tc.op, got, tc.want)
+		}
+	}
+}
+
+// A reply carries an AWS error code only in a code's shape: an exception
+// name, "status NNN" or the client's "unusable response"; any phrase that
+// could be AWS's message is dropped.
+func TestAWSSignInCode_Shape(t *testing.T) {
+	for code, want := range map[string]string{
+		"InvalidClientException": "InvalidClientException",
+		"status 403":             "status 403",
+		"unusable response":      "unusable response",
+		"Access denied for user": "",
+		"status 4033":            "",
+		"Invalid-Client":         "",
+		"":                       "",
+	} {
+		if got := awsSignInCode(&awssso.Error{Kind: awssso.KindRefused, Op: "create-token", Code: code}); got != want {
+			t.Errorf("awsSignInCode(%q) = %q, want %q", code, got, want)
 		}
 	}
 }

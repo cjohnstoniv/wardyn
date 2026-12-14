@@ -266,6 +266,18 @@ describe("step-bodies.tsx — smoke", () => {
     expect(onSwitchToUser).toHaveBeenCalledTimes(1);
   });
 
+  it("ReviewStep lists the AWS sign-in reach rows in their own table, not among the generic checks", () => {
+    const status = baseStatus({
+      checks: [
+        { id: "gvisor", label: "gVisor runtime", status: "ok", detail: "runsc detected" },
+        { id: "aws_signin_reach:oidc:us-east-1", label: "AWS sign-in reach: oidc.us-east-1.amazonaws.com", status: "ok", detail: "wardynd reaches it." },
+      ],
+    });
+    render(<ReviewStep status={status} readiness={{ ...deriveReadiness(status), ready: true, llmReady: true }} onJump={vi.fn()} />);
+    expect(screen.getByRole("table", { name: "AWS sign-in reachability" })).toBeInTheDocument();
+    expect(screen.queryByText("AWS sign-in reach: oidc.us-east-1.amazonaws.com")).not.toBeInTheDocument();
+  });
+
   it("ReviewStep renders the 'About this host' rollup", () => {
     const status = baseStatus();
     render(

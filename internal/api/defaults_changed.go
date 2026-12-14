@@ -98,6 +98,9 @@ type upgradeEstate struct {
 	ToolEnvComponent bool
 	// ServiceTokenWarn: the expiry sweep writes a service token's expiring row (the warn-days setting is above 0).
 	ServiceTokenWarn bool
+	// AWSSignInServer: WARDYN_AWS_SIGNIN is server; AWSSignInDoor: an enabled bedrock_sso provider or an
+	// organisation AWS CLI component signs in to AWS.
+	AWSSignInServer, AWSSignInDoor bool
 	// SSHTickets: WARDYN_SSH_TICKETS lets a person reach a run over the SSH gateway with a ticket.
 	SSHTickets bool
 }
@@ -523,6 +526,13 @@ var defaultChanges = []defaultChange{
 		Old:     "Set WARDYN_SERVICE_TOKEN_EXPIRY_WARN_DAYS=0 (flag -service-token-expiry-warn-days) to turn it off.",
 		Applies: func(e upgradeEstate) bool { return e.ServiceTokenWarn },
 	},
+	{
+		Release: "0.12.0-rc.1", Name: "aws_signin_server",
+		Changed: "An AWS sign-in for a bedrock_sso model provider or an AWS CLI component runs in wardynd, with no sign-in sandbox: wardynd asks " +
+			"AWS IAM Identity Center for the link and code, and needs to reach oidc.<region>.amazonaws.com and portal.sso.<region>.amazonaws.com itself.",
+		Old:     "Set WARDYN_AWS_SIGNIN=sandbox.",
+		Applies: func(e upgradeEstate) bool { return e.AWSSignInServer && e.AWSSignInDoor },
+	},
 }
 
 // vmUnreportedRunnerNote opens the VM entry when only a runner that has not reported here may offer virtual machines.
@@ -740,6 +750,7 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 		IgnoreVMBoundary: s.cfg.IgnoreVMBoundary,
 		ServiceTokenWarn: s.cfg.ServiceTokenWarnDays > 0,
 		SSHTickets:       s.cfg.SSHTickets,
+		AWSSignInServer:  s.cfg.AWSSignInServer,
 	}
 	// The k8s driver reads WARDYN_K8S_RUN_SERVICE when it registers, and boot exits on a value that is
 	// not a boolean; it is read here only where that driver is this server's executor.
@@ -802,7 +813,35 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 	if e.BedrockSigV4Lane, e.AWSCLISigV4Lane, err = s.awsSigV4Lanes(ctx, site); err != nil {
 		return fail("list organisation components", err)
 	}
+	// Read only where the entry can apply: with the server sign-in on.
+	if e.AWSSignInServer {
+		if e.AWSSignInDoor, err = s.awsSignInDoor(ctx, site); err != nil {
+			return fail("list organisation components", err)
+		}
+	}
 	return e, true
+}
+
+// awsSignInDoor reports whether an enabled bedrock_sso provider or an organisation AWS CLI component exists:
+// each has an AWS sign-in.
+func (s *Server) awsSignInDoor(ctx context.Context, site types.SiteConfig) (bool, error) {
+	if site.ModelProviders != nil && slices.ContainsFunc(site.ModelProviders.Providers, func(p types.ModelProvider) bool {
+		return p.Kind == types.ModelProviderBedrockSSO && !p.Disabled
+	}) {
+		return true, nil
+	}
+	cs, ok := s.cfg.Store.(store.ComponentStore)
+	if !ok {
+		return false, nil
+	}
+	rows, err := cs.ListComponents(ctx, "")
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(rows, func(c types.Component) bool {
+		snap := types.RunComponent{ComponentID: &c.ID, Definition: c.Definition}
+		return c.Owner == "" && runComponents{attached: []attachedComponent{{snapshot: snap}}}.awsCLI() != nil
+	}), nil
 }
 
 // runnerEstate counts the claimed runners the estate fields ask about.

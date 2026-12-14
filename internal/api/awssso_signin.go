@@ -16,9 +16,12 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -28,8 +31,8 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// AWSSignInFlagDefault is WARDYN_AWS_SIGNIN's default: the sign-in sandbox.
-const AWSSignInFlagDefault = "sandbox"
+// AWSSignInFlagDefault is WARDYN_AWS_SIGNIN's default: the sign-in runs in wardynd.
+const AWSSignInFlagDefault = "server"
 
 // ResolveAWSSignIn reads WARDYN_AWS_SIGNIN: server runs an AWS sign-in in
 // wardynd, sandbox in a sign-in sandbox (trimmed, any case). Empty takes the
@@ -85,6 +88,16 @@ type awsSignInReply struct {
 	IntervalSeconds int                `json:"interval_seconds,omitempty"`
 	Accounts        []awsSignInAccount `json:"accounts,omitempty"`
 	Reason          string             `json:"reason,omitempty"`
+	// AWSCode is AWS's error code on a failed sign-in: the code only, never
+	// AWS's message.
+	AWSCode string `json:"aws_code,omitempty"`
+	// On done: the account and role the stored session is for, the account's
+	// name when AWS listed it, and the last time the session can be used or
+	// renewed (unset when that is unknown).
+	AccountID   string     `json:"account_id,omitempty"`
+	RoleName    string     `json:"role_name,omitempty"`
+	AccountName string     `json:"account_name,omitempty"`
+	RenewsUntil *time.Time `json:"renews_until,omitempty"`
 }
 
 // awsSignInChoice is POST …/sign-in/choice's body.
@@ -143,10 +156,12 @@ func (s *Server) startAWSSignIn(w http.ResponseWriter, r *http.Request, t loginT
 	}
 	switch {
 	case awssso.KindOf(err) == awssso.KindUnreachable:
-		writeErrorReason(w, http.StatusServiceUnavailable, reasonAWSSignInUnreachable, awsSignInUnreachableMsg)
+		writeJSON(w, http.StatusServiceUnavailable, errorBody{Error: awsSignInUnreachableMsg, Reason: reasonAWSSignInUnreachable,
+			Host: s.awsSignInHost(t.region, err)})
 		return
 	case err != nil:
-		writeErrorReason(w, http.StatusUnprocessableEntity, reasonAWSSignInRefused, awsSignInRefusedSentence)
+		writeJSON(w, http.StatusUnprocessableEntity, errorBody{Error: awsSignInRefusedSentence, Reason: reasonAWSSignInRefused,
+			Detail: awsSignInCode(err)})
 		return
 	}
 	link := cmp.Or(d.VerificationURIComplete, d.VerificationURI)
@@ -188,6 +203,11 @@ func (s *Server) serveAWSSignInPoll(w http.ResponseWriter, r *http.Request, t lo
 	id := r.URL.Query().Get("sign_in")
 	rec, ok := s.findAWSSignIn(r.Context(), t.scope, id)
 	if !ok {
+		// A sign-in that stored its session answers done again.
+		if reply, done := s.awsSignInDoneReply(r.Context(), t.scope, id, ""); done {
+			writeJSON(w, http.StatusOK, reply)
+			return
+		}
 		writeJSON(w, http.StatusOK, awsSignInReply{Flow: "server", State: awsSignInNone})
 		return
 	}
@@ -278,6 +298,9 @@ type awsSignInStep struct {
 	status     int
 	msg        string
 	retryAfter int
+	// awsCode is AWS's error code on a failed state; host the AWS host an
+	// unreachable answer names; accountName the account's listed name on done.
+	awsCode, host, accountName string
 }
 
 // write answers a step that is not a plain state: a refusal, or a terminal
@@ -285,20 +308,53 @@ type awsSignInStep struct {
 func (st awsSignInStep) write(w http.ResponseWriter, rec awsSignInPending) {
 	if st.status == 0 {
 		reply := rec.reply(st.state)
-		reply.Reason = st.reason
+		reply.Reason, reply.AWSCode = st.reason, st.awsCode
 		writeJSON(w, http.StatusOK, reply)
 		return
 	}
 	if st.retryAfter > 0 {
 		w.Header().Set("Retry-After", fmt.Sprint(st.retryAfter))
 	}
-	writeErrorReason(w, st.status, st.reason, st.msg)
+	writeJSON(w, st.status, errorBody{Error: st.msg, Reason: st.reason, Host: st.host})
 }
 
-// unreachableStep is AWS giving no usable answer: 503, retry at the interval.
-func unreachableStep(interval int) awsSignInStep {
+// unreachableStep is AWS giving no usable answer: 503, retry at the interval,
+// naming the host that did not answer.
+func unreachableStep(interval int, host string) awsSignInStep {
 	return awsSignInStep{status: http.StatusServiceUnavailable, reason: reasonAWSSignInUnreachable,
-		msg: awsSignInUnreachableMsg, retryAfter: max(interval, 1)}
+		msg: awsSignInUnreachableMsg, retryAfter: max(interval, 1), host: host}
+}
+
+// awsSignInCodeRe is the shape of an AWS error code a reply may carry: a
+// short plain token, so nothing of AWS's message rides along.
+// An AWS exception name, the "status NNN" the client gives an unnamed refusal,
+// or the client's own "unusable response".
+var awsSignInCodeRe = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9]{0,63}|status [0-9]{3}|unusable response)$`)
+
+// awsSignInCode is err's AWS error code, or "" when it has none of that shape.
+func awsSignInCode(err error) string {
+	var e *awssso.Error
+	if errors.As(err, &e) && awsSignInCodeRe.MatchString(e.Code) {
+		return e.Code
+	}
+	return ""
+}
+
+// awsSignInHost is the AWS host the failed call of err dials: the access
+// portal's for the account and role lists, else the OIDC service's; the
+// endpoint override's host when that is set.
+func (s *Server) awsSignInHost(region string, err error) string {
+	if s.cfg.AWSSSOEndpointOverride != "" {
+		if u, perr := url.Parse(s.cfg.AWSSSOEndpointOverride); perr == nil {
+			return u.Host
+		}
+		return ""
+	}
+	var e *awssso.Error
+	if errors.As(err, &e) && strings.HasPrefix(e.Op, "list-") {
+		return "portal.sso." + region + ".amazonaws.com"
+	}
+	return "oidc." + region + ".amazonaws.com"
 }
 
 // busyStep is the credential lock not taken: 503, nothing changed.
