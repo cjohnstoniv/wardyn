@@ -333,7 +333,12 @@ func TestCreatePreflight_RefusesProxiedExtras(t *testing.T) {
 		"five extras":                       {errProxiedExtrasTooMany, Config{}, func(s *runner.SandboxSpec) { four(s, 5) }},
 	} {
 		t.Run(name, func(t *testing.T) {
-			d, cs, _ := newMCPTestDriver(t, c.cfg)
+			// Runner mode and the agent-sandbox backend are set after the boot, which would need an evidence store and the
+			// agent-sandbox API: the refusal reads only the config.
+			boot := c.cfg
+			boot.RunnerID, boot.AgentSandbox = "", false
+			d, cs, _ := newMCPTestDriver(t, boot)
+			d.cfg.RunnerID, d.cfg.AgentSandbox = c.cfg.RunnerID, c.cfg.AgentSandbox
 			spec := proxiedExtraSpec()
 			spec.Drives = nil
 			c.mutate(&spec)
@@ -745,8 +750,8 @@ func TestReleaseGateRefusesChangedExtraPod(t *testing.T) {
 func TestAwaitGatedStartWritesExtraSlices(t *testing.T) {
 	t.Run("the slice names the pod", func(t *testing.T) {
 		r := newHeldExtraRig(t)
-		installExtraPodReactor(r.cs)
 		r.release()
+		installExtraPodReactor(r.cs) // after the release: a kubelet runs no held pod, and the release refuses one running
 		r.running()
 		if _, err := r.await(); err != nil {
 			t.Fatalf("AwaitGatedStart = %v, want a start", err)
@@ -761,8 +766,8 @@ func TestAwaitGatedStartWritesExtraSlices(t *testing.T) {
 	})
 	t.Run("a pod that is not the one created ends the run", func(t *testing.T) {
 		r := newHeldExtraRig(t)
-		installExtraPodReactor(r.cs)
 		r.release()
+		installExtraPodReactor(r.cs)
 		r.running()
 		changeAgentPod(t, r.cs, r.extra, func(p *corev1.Pod) { p.UID = "another-uid" })
 		where, err := r.await()
