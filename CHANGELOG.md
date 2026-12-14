@@ -13,7 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Defaults changed by this upgrade
 
-- **A person's own MCP server's tools are `mcp__own-<name>__<tool>` in runs created after the upgrade.** A person's rules and walls that name such a server's tools as `mcp__<name>__<tool>` no longer apply to it in those runs; change them to the new name. Organisation MCP servers keep their names, and a run created before the upgrade keeps its names. An organisation MCP server whose name starts with the word "Own" keeps its key, and saving it again asks for a name that does not.
+- **A person's own MCP server's tools are `mcp__own-<name>__<tool>` in runs created after the upgrade.** A person's rules and walls that name such a server's tools as `mcp__<name>__<tool>` no longer apply to it in those runs; change them to the new name. Organisation MCP servers keep their names, and a run created before the upgrade keeps its names. Rename every organisation MCP server whose key starts `own-` (a name that starts with the word "Own"): until it is renamed, its key is in the namespace of people's own servers, and saving it again asks for another name.
 
 ### Added
 
@@ -166,7 +166,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - The runner's decision sink admits at most 64 connections at a time that have not finished their hello. A connection past the bound is closed unread, and a slot returns the moment its hello ends, however it ends, so sessions already established are unaffected.
 - An egress refusal row records `by`, `refusal_reason` and the policy layer only for a documented combination: each source has its own reason tokens, and `layer` and `layer_name` ride a policy-decided refusal only, with a unit name only beside the unit layer.
 - A model gateway URL with an IPv6 zone identifier is refused, and its validation errors name the problem without repeating the URL. A list source's refresh writes one more audit row when its failure class changes during an outage, and a unit's list binding reports the current `failure_class`.
-- A person's own MCP server is keyed `own-<name>` in a run, so its tools are `mcp__own-<name>__<tool>`, and no organisation MCP server's key starts with `own-`: saving an organisation MCP server whose name gives such a key answers `409` `component_name_conflict`. An organisation's tool rules name only organisation servers. A run created with a rule of the person's own, on a harness or in their walls, that names one of their servers by its key without `own-` gets a warning naming both names.
+- A person's own MCP server is keyed `own-<name>` in a run, so its tools are `mcp__own-<name>__<tool>`, and saving an organisation MCP server whose name gives a key starting `own-` answers `409` `component_name_conflict`. Once every organisation MCP server saved earlier with such a key is renamed, an organisation's tool rules name only organisation servers. A run created with a rule of the person's own, on a harness or in their walls, that names one of their servers by its key without `own-` gets a warning naming both names.
 
 ### Documentation
 
