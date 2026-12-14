@@ -193,7 +193,7 @@ Three names are still derived with SHA-1 under `only`: a kept work folder's driv
 Three properties:
 
 - **The daemon must be stopped.** A serving wardynd holds the OLD identity in memory for the life of the process; after a rotation it decrypts nothing and would write any newly-stored secret under the retired key.
-  - A Postgres advisory lock (`db.SecretRekeyLockKey`) refuses a second concurrent *rotation*, but it cannot see a serving daemon, so stopping it is **your** step, not one the tool enforces.
+  - Postgres advisory locks refuse a second concurrent *rotation* (`db.SecretRekeyLockKey`) and a rotation beside a serving non-HA daemon (`db.SingleInstanceLockKey`); stopping `WARDYN_HA` replicas is **your** step.
 - **All-or-nothing.** The whole rewrap runs in ONE transaction.
   - A row whose data key the current key cannot unwrap aborts everything, with an error naming that row and how far it got (`rekey ABORTED after 3 of 9 rows …`).
   - Nothing is committed — every secret is still readable with the old key, and there is no half-rotated state to diagnose.

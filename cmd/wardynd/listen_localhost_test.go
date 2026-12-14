@@ -5,8 +5,8 @@ package main
 
 import "testing"
 
-// "localhost" in any case is loopback with no lookup; "localhost." is a name like any other and goes to the resolver,
-// which here knows nothing.
+// "localhost" in any case is loopback with no lookup; "localhost." is a name like any other, which the classifier
+// does not look up and cannot classify.
 func TestListenHostIPsLocalhostAnyCase(t *testing.T) {
 	stubListenLookup(t, map[string][]string{})
 	for _, host := range []string{"localhost", "LOCALHOST", "LocalHost"} {
@@ -16,12 +16,12 @@ func TestListenHostIPsLocalhostAnyCase(t *testing.T) {
 		}
 	}
 	if ips, ok := listenHostIPs("localhost."); ok {
-		t.Errorf("listenHostIPs(\"localhost.\") = %v, true; want it sent to the resolver, which fails here", ips)
+		t.Errorf("listenHostIPs(\"localhost.\") = %v, true; want it unclassified, as any name is", ips)
 	}
-	// U+017F (long s) is not the letter s, so "localhoſt" is no loopback name: it goes to the resolver too.
+	// U+017F (long s) is not the letter s, so "localhoſt" is no loopback name and is unclassified too.
 	for _, host := range []string{"localhoſt", "LOCALHOſT"} {
 		if ips, ok := listenHostIPs(host); ok {
-			t.Errorf("listenHostIPs(%q) = %v, true; want it sent to the resolver, which fails here", host, ips)
+			t.Errorf("listenHostIPs(%q) = %v, true; want it unclassified, as any name is", host, ips)
 		}
 	}
 }

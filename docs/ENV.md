@@ -111,7 +111,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 | Variable | Type | Default | Notes |
 |---|---|---|---|
-| `WARDYN_LISTEN` | string | `:8080` | HTTP listen address (flag `-listen`) |
+| `WARDYN_LISTEN` | string | `:8080` | HTTP listen address (flag `-listen`). A host name in this or any other listener address is looked up once at boot and bound at that address (`localhost` at 127.0.0.1); a name that does not resolve is not bound. |
 | `WARDYN_ADMIN_TOKEN` 🔒 | string | **binary: empty**; compose: `demo-admin-token` | admin bearer gating the public API (flag `-admin-token`), at least 32 bytes unless the bind is loopback-only. An empty token with no OIDC issuer on a loopback bind turns the gate off. [Details](#wardyn_admin_token) |
 | `WARDYN_PG_DSN` 🔒 | string | (unset, required) | Postgres DSN (flag `-dsn`). Operators who set it should size it **at least 4**; the section gives the lock and listener connections to budget per replica. [Details](#wardyn_pg_dsn) |
 | `WARDYN_LOCK_POOL_MAX_CONNS` | int | `8` | connections each replica holds for cross-replica locks, and its guarded credential-write dials, at once; 1 to 64 (flag `-lock-pool-max-conns`). [Details](#wardyn_lock_pool_max_conns) |
@@ -1217,7 +1217,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 - The optional org control plane a managed user desktop enrols into.
 - Unset (the default) is no hybrid posture at all.
-- Set, boot is **refused** unless `WARDYN_USER_DESKTOP` is also on, and unless the URL is `https://` **or** names a loopback host (`WARDYN_LISTEN_ALLOW_PLAINTEXT=true` overrides the scheme check, the same escape hatch `-listen`'s own plaintext refusal uses)
+- Set, boot is **refused** unless `WARDYN_USER_DESKTOP` is also on, and unless the URL is `https://` **or** its host is `localhost` or a loopback address (`WARDYN_LISTEN_ALLOW_PLAINTEXT=true` overrides the scheme check, the same escape hatch `-listen`'s own plaintext refusal uses)
 - The enrolment token below travels to it once, and the `wdd_` device credential it buys travels with every request after.
 - See `validateHybridPosture` ([`cmd/wardynd/boot_posture.go`](../cmd/wardynd/boot_posture.go)).
 - Set, boot also enrols this device once (the credential lands in the secret store under the reserved name `wardyn-org-device-credential`, bound to the URL it was enrolled at

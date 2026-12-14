@@ -507,6 +507,10 @@ type bootFlags struct {
 	uiListen         *string
 	uiAdvertise      *string
 	uiOriginTemplate *string
+	// uiListenTyped is -ui-sandbox-listen as written, kept by pinListenFlags before it pins uiListen. The
+	// gateway's fallback URLs (api.Config.UIListenAddr) name that host, so a browser on localhost stays
+	// same-site with a console on localhost; the socket is bound at the pinned uiListen.
+	uiListenTyped string
 	// uiSessionTTL bounds the relay session cookie — see api.Config.UISessionTTL.
 	uiSessionTTL *time.Duration
 	// uiStripCookies is the relay's inbound cookie policy — see
@@ -847,7 +851,7 @@ func parseBootFlags() *bootFlags {
 	// An empty -listen/WARDYN_LISTEN is not a bind — see normalizeListenAddr.
 	// Done HERE, once, so every listen classifier and the http.Server itself
 	// read the same real address instead of net/http's implicit 0.0.0.0:80.
-	*f.listen = normalizeListenAddr(*f.listen)
+	pinListenFlags(f)
 
 	finalizeBootFlags(f)
 	return f

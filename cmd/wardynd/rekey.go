@@ -19,6 +19,7 @@ import (
 
 	"filippo.io/age"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/db"
@@ -58,9 +59,11 @@ var rekeyStore = secretstorepg.Rekey
 //
 // The daemon must be OFFLINE. A serving wardynd holds the OLD identity in memory
 // for the life of the process: after this returns it would decrypt nothing and
-// would write any new secret under the retired key. db.SecretRekeyLockKey
-// refuses a second concurrent ROTATION but cannot see a serving daemon — see
-// that constant's honest ceiling, and the runbook in docs/operations/secrets-and-keys.md.
+// would write any new secret under the retired key. db.SingleInstanceLockKey
+// refuses the rotation while a non-HA daemon is serving, and db.SecretRekeyLockKey
+// refuses a second concurrent ROTATION. WARDYN_HA replicas hold no single-instance
+// lock, so the operator still stops them first — see the runbook in
+// docs/operations/secrets-and-keys.md.
 //
 // Deliberately NOT migrated on the way in (unlike the serving boot's
 // connectAndMigrate): "rotate my key" must not be a disguised schema upgrade. A
@@ -119,12 +122,9 @@ func rotateAgeKeyMode(f *bootFlags, keyPath string) error {
 	}
 	defer pool.Close()
 
-	release, ok, err := db.TryAdvisoryLock(ctx, pool, db.SecretRekeyLockKey)
+	release, err := takeRotationLocks(ctx, pool)
 	if err != nil {
-		return fmt.Errorf("take the rekey lock: %w", err)
-	}
-	if !ok {
-		return fmt.Errorf("refusing to rotate: another `wardynd -rotate-age-key` holds the rekey advisory lock on this database; wait for it to finish (this lock does NOT prove the daemon is stopped — stop it yourself first)")
+		return err
 	}
 	defer release()
 
@@ -163,6 +163,13 @@ func rotateAgeKeyMode(f *bootFlags, keyPath string) error {
 	beforeLockedStagedKeyCheck()
 	if err := refuseStagedKey(staged, keyPath); err != nil {
 		return err
+	}
+	// The rollback copy is written after the commit, so its temp name is checked
+	// now: an occupied one is refused before the store moves.
+	if prev != "" {
+		if _, err := os.Lstat(keyPath + ".bak.tmp"); err == nil || !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("refusing to rotate: %s.bak.tmp exists; move it aside and re-run", keyPath)
+		}
 	}
 	if err := writeKeyFile(staged, newID.String()); err != nil {
 		return fmt.Errorf("stage the new key file: %w", err)
@@ -206,6 +213,33 @@ func rotateAgeKeyMode(f *bootFlags, keyPath string) error {
 		slog.String("rollback_copy", backupNote(prev, keyPath)),
 	)
 	return nil
+}
+
+// takeRotationLocks takes the single-instance lock and then the rekey lock, each
+// on a session of its own, in the order the boot-key rotation modes take them:
+// a serving non-HA daemon refuses the rotation before any key is staged, and a
+// second rotation is refused after it.
+func takeRotationLocks(ctx context.Context, pool *pgxpool.Pool) (release func(), err error) {
+	_, releaseInstance, ok, err := db.TryAdvisoryLockDedicated(ctx, pool, db.SingleInstanceLockKey)
+	if err != nil {
+		return nil, fmt.Errorf("take the single-instance lock: %w", err)
+	}
+	if !ok {
+		return nil, errors.New("refusing to rotate: a wardynd is serving this database, and it would keep the age identity it loaded; stop it first")
+	}
+	_, releaseRekey, ok, err := db.TryAdvisoryLockDedicated(ctx, pool, db.SecretRekeyLockKey)
+	if err != nil {
+		releaseInstance()
+		return nil, fmt.Errorf("take the rekey lock: %w", err)
+	}
+	if !ok {
+		releaseInstance()
+		return nil, errors.New("refusing to rotate: another `wardynd -rotate-age-key` holds the rekey advisory lock on this database; wait for it to finish")
+	}
+	return func() {
+		releaseRekey()
+		releaseInstance()
+	}, nil
 }
 
 // emitRekeyAudit writes the secret.rekey event. Data carries the row COUNT and
@@ -311,14 +345,19 @@ func kekFingerprint(id age.Identity) string {
 	return fp
 }
 
-// writeKeyFile writes an age identity 0600 via a sibling temp + rename, so a
-// reader never sees a half-written key and the mode is never briefly wider.
+// writeKeyFile writes an age identity 0600 via an exclusively created sibling
+// temp + rename, so a reader never sees a half-written key and the mode is never
+// briefly wider.
 // Deliberately not gt_rotator.go's writeTokenFileAtomic: that one deletes its
 // temp file unconditionally, which is right for a regenerable token and wrong
 // for the only copy of a master key.
 func writeKeyFile(path, identity string) error {
 	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	// O_EXCL: the temp file is always a fresh 0600 inode of this call's own. An
+	// occupied name (a file, or a symlink, which O_EXCL does not follow) is
+	// refused and left exactly as it was, so it is never opened, truncated or
+	// removed here.
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}

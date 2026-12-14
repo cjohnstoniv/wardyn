@@ -257,3 +257,51 @@ func TestWriteKeyFileIsOwnerOnly(t *testing.T) {
 		t.Errorf("%s.tmp survived the write (stat err = %v)", path, err)
 	}
 }
+
+// TestWriteKeyFileRefusesAnOccupiedTempName: the temp name is created
+// exclusively, so a file or a symlink already there is refused and left with its
+// contents, mode and link target as they were, and the key is not published.
+func TestWriteKeyFileRefusesAnOccupiedTempName(t *testing.T) {
+	t.Run("file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "age.key")
+		if err := os.WriteFile(path+".tmp", []byte("occupant\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeKeyFile(path, newIdentity(t).String()); err == nil {
+			t.Fatal("writeKeyFile wrote over an occupied temp name")
+		}
+		st, err := os.Stat(path + ".tmp")
+		if err != nil || st.Mode().Perm() != 0o644 {
+			t.Errorf("the occupant's mode changed or it was removed: %v, %v", st, err)
+		}
+		if b, _ := os.ReadFile(path + ".tmp"); string(b) != "occupant\n" {
+			t.Errorf("the occupant's contents changed: %q", b)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("the key was published despite the refusal (stat err = %v)", err)
+		}
+	})
+	t.Run("symlink", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "age.key")
+		target := filepath.Join(dir, "target")
+		if err := os.WriteFile(target, []byte("target\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, path+".tmp"); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeKeyFile(path, newIdentity(t).String()); err == nil {
+			t.Fatal("writeKeyFile followed a symlink at the temp name")
+		}
+		if b, _ := os.ReadFile(target); string(b) != "target\n" {
+			t.Errorf("the link target's contents changed: %q", b)
+		}
+		if st, err := os.Stat(target); err != nil || st.Mode().Perm() != 0o644 {
+			t.Errorf("the link target's mode changed: %v, %v", st, err)
+		}
+		if l, err := os.Readlink(path + ".tmp"); err != nil || l != target {
+			t.Errorf("the link was replaced or removed: %q, %v", l, err)
+		}
+	})
+}
