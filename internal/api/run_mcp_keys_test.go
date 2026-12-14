@@ -5,6 +5,8 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -183,6 +185,45 @@ func TestOwnMCPKeyWarnings(t *testing.T) {
 		}
 		if len(got) != 1 || !strings.Contains(got[0], "mcp__"+tc.want[0]+"__,") || !strings.Contains(got[0], "mcp__"+tc.want[1]+"__<tool>") {
 			t.Errorf("%s: warnings %q, want one naming %s and %s", tc.name, got, tc.want[0], tc.want[1])
+		}
+	}
+}
+
+// TestMCPServerKeys_OrgOwnKeySavedBeforeKeepsIt: an organisation server saved before the own-server namespace,
+// whose name gives an own- key, keeps that key and claims it first, so a person's server of the same slug on the
+// same run takes the suffix.
+func TestMCPServerKeys_OrgOwnKeySavedBeforeKeepsIt(t *testing.T) {
+	got := mcpServerKeys([]attachedComponent{ownMCP("Linear", true), orgMCP("Own Linear")})
+	if !slices.Equal(got, []string{"own-linear-2", "own-linear"}) {
+		t.Fatalf("keys %q, want own-linear-2 for the person's and own-linear for the organisation's", got)
+	}
+}
+
+// wallsToolRulesStore keeps tool rules as the signed-in person's walls.
+type wallsToolRulesStore struct {
+	store.Store
+	rules []types.ToolRule
+}
+
+func (w wallsToolRulesStore) GetPrincipalPref(context.Context, string, string) (json.RawMessage, error) {
+	return json.Marshal(types.PersonalWalls{Spec: types.PersonalWallsSpec{ToolRules: &w.rules}})
+}
+
+func (wallsToolRulesStore) PutPrincipalPref(context.Context, string, string, json.RawMessage) error {
+	return errors.New("unused")
+}
+
+// TestOwnMCPKeyWarnings_Walls: a wall of the signed-in person's that names their server by its plain key gives the
+// warning, with no rule on the request; a wall on the new key gives none.
+func TestOwnMCPKeyWarnings_Walls(t *testing.T) {
+	ctx := context.WithValue(context.Background(), oidcHumanCtxKey{}, "alice@example.com")
+	comps := runComponents{attached: []attachedComponent{ownMCP("Linear", true)}}
+	for tool, want := range map[string]int{"mcp__linear__delete_issue": 1, "mcp__own-linear__delete_issue": 0} {
+		s := &Server{}
+		s.cfg.Store = wallsToolRulesStore{rules: []types.ToolRule{{Tool: tool, Effect: types.ToolDeny}}}
+		got := s.ownMCPKeyWarnings(ctx, createRunRequest{}, comps)
+		if len(got) != want || want == 1 && !strings.Contains(got[0], "mcp__own-linear__<tool>") {
+			t.Errorf("wall on %s: warnings %q, want %d", tool, got, want)
 		}
 	}
 }
