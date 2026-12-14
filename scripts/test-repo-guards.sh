@@ -156,13 +156,13 @@ NIGHTLY=.github/workflows/nightly.yml
 # released-agent-base-run, cp-outage-kind (47671935003), kind-server-outage-walk (its ~112-minute walk is green on four hosted
 # runs and fits train-suites' 180-minute wait).
 # outage-recover-docker-weekly: the 70-minute docker outage walk, on Sundays and dispatches like cp-outage-weekly; same promotion rule, date below.
-# kind-readonly-root-operator-images: builds agent-claude-code and agent-full from the release recipe and runs them read-only on kind; new, never run on a hosted runner, so same promotion rule, date below.
+# kind-readonly-root-operator-images: builds agent-claude-code and agent-full from the release recipe and runs them read-only on kind; green on both legs on a dispatched hosted run (49180985720), not yet on a scheduled one, so same promotion rule, date below.
 NOTIFY_EXEMPT="e2e-live notify-new-lanes migration-merge-check test-e2e-concurrent ci-mode-dogfood-model-fake published-image-scan notify-published-image-scan k6-rerun-rate cp-outage-compose cp-outage-weekly kind-outage-recover-walk outage-recover-docker-weekly kind-readonly-root-operator-images"
 # A job waiting on the promotion rule above carries a date here, job=YYYY-MM-DD, at most 14 days out
 # (the e2e quarantine's rule, #3219). Past it this guard fails until the job joins notify-new-lanes.needs
 # and release.yml's watched= (green-by-tree.sh matches a matrix job's "name (leg)" rows, #3439), or the
 # date is renewed in a reviewed change. Empty while no job is waiting.
-NOTIFY_EXEMPT_UNTIL="cp-outage-compose=2026-12-25 cp-outage-weekly=2026-12-25 kind-outage-recover-walk=2026-12-25 outage-recover-docker-weekly=2026-12-25 kind-readonly-root-operator-images=2026-12-20"
+NOTIFY_EXEMPT_UNTIL="cp-outage-compose=2026-12-25 cp-outage-weekly=2026-12-25 kind-outage-recover-walk=2026-12-25 outage-recover-docker-weekly=2026-12-25 kind-readonly-root-operator-images=2026-12-28"
 # notify_exempt_until_problems "<job=date ...>" "<exempt jobs>" <today>: one line per bad entry.
 notify_exempt_until_problems() {
     local pair job until max
