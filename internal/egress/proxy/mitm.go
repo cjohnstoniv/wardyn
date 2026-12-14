@@ -494,11 +494,12 @@ func rearmBodyDeadlineAfter(w http.ResponseWriter, r *http.Request, wait time.Du
 
 // networkBody is the state of the body a request arrived with, kept in its context so it outlives a
 // gate replacing r.Body with a buffered copy (trackNetworkBody). rearm, when set, runs after each read
-// that brings bytes and is not the last; until is the read deadline last set, in unix nanoseconds.
+// that brings bytes and is not the last, and once before the first read; until is the read deadline last set, in unix nanoseconds.
 type networkBody struct {
-	done  atomic.Bool
-	rearm func()
-	until atomic.Int64
+	done    atomic.Bool
+	started atomic.Bool // the first read has armed rearm
+	rearm   func()
+	until   atomic.Int64
 }
 
 // later records d as the body's read deadline unless the one set before is later still, and returns the
@@ -525,6 +526,11 @@ type networkBodyReader struct {
 }
 
 func (b *networkBodyReader) Read(p []byte) (int, error) {
+	// A body whose first byte never comes is cut too: the read time starts when the read does, after any
+	// hold the request waited in, and never shortens a later deadline a hold granted.
+	if b.state.rearm != nil && b.state.started.CompareAndSwap(false, true) {
+		b.state.rearm()
+	}
 	n, err := b.ReadCloser.Read(p)
 	if err == io.EOF {
 		b.state.done.Store(true)
@@ -554,10 +560,10 @@ func trackNetworkBody(r *http.Request) *http.Request {
 	return r
 }
 
-// armBodyRearm makes each read of r's tracked body that brings bytes give the rest of the body a fresh
-// mitmReadTimeout, so the read deadline counts from the last bytes that arrived: an upload that keeps
-// sending is never cut, and one that stalls is. Both the inner MITM server and the agent-facing listener
-// (whose own server sets no read time) enter through it.
+// armBodyRearm gives the rest of r's tracked body a fresh mitmReadTimeout when its read starts and after
+// each read that brings bytes, so the read deadline counts from the last bytes that arrived: an upload that
+// keeps sending is never cut, and one that stalls, or never starts, is. Both the inner MITM server and the
+// agent-facing listener (whose own server sets no read time) enter through it.
 func armBodyRearm(w http.ResponseWriter, r *http.Request) {
 	state, ok := r.Context().Value(networkBodyKey{}).(*networkBody)
 	if !ok {
