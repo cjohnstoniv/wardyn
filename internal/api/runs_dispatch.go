@@ -277,10 +277,14 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// read-only mount) — operator-authored, never agent-chosen; see buildRunMounts.
 	mounts := buildRunMounts(policy, p.UserMounts)
 
-	// Operator-wide upstream/corp proxy (site-config → ProxyConfig.UpstreamProxyURL);
-	// fail SAFE to "" (direct egress) with an audit event — see resolveRunUpstreamProxy.
+	// Operator-wide upstream/corp proxy (site-config → ProxyConfig.UpstreamProxyURL); a configured one that cannot be
+	// resolved fails the run — see resolveRunUpstreamProxy.
 	// A No network run, and a run on a person's runner, get none.
-	upstreamProxyURL := s.resolveRunUpstreamProxy(ctx, run.ID, siteCfg, siteCfgErr, upstreamNoHopReason(run))
+	upstreamProxyURL, upstreamRefused := s.resolveRunUpstreamProxy(ctx, run.ID, siteCfg, siteCfgErr, upstreamNoHopReason(run))
+	if upstreamRefused != nil {
+		s.refuseUnresolvedUpstreamProxy(ctx, run, upstreamRefused)
+		return
+	}
 
 	// LLM-inspection detection corpus: resolve WorkspaceSecretNames -> VALUES
 	// from the secret store onto THIS dispatch's local policy copy only (never
@@ -663,18 +667,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// is written.
 	// A held start's row is written at its release instead (releaseGatedStart).
 	s.auditCreatedDrives(ctx, run, spec, sb, p)
-	auditAgentPolicy := func() { s.auditAgentPolicy(ctx, run, agentPolicy, spec) }
-	// A held pod's containers start at its release, so its row is written there, once the start is confirmed
-	// (releaseGatedStart).
-	var auditHeldStart func()
-	if !agentPolicy.execLess {
-		if sb.GateUID != "" {
-			auditHeldStart = auditAgentPolicy
-		} else {
-			auditAgentPolicy()
-		}
-		auditAgentPolicy = nil
-	}
+	auditHeldStart, auditAgentPolicy := agentPolicyAuditPlan(func() { s.auditAgentPolicy(ctx, run, agentPolicy, spec) }, agentPolicy.execLess, sb.GateUID)
 
 	// HOLD the run's watcher lease for the rest of dispatch, from the moment there
 	// is a sandbox to watch and BEFORE SetSandboxRef publishes its ref, so a run
@@ -835,6 +828,21 @@ func redirectPlanScope(sc types.SiteConfig, preDomains []string, probe *types.Eg
 	}
 	sc.EgressRedirects = []types.EgressRedirect{*probe}
 	return sc, redirectPublicHosts(*probe)
+}
+
+// agentPolicyAuditPlan decides when a run's agent policy row is written. A run with an agent of its own (not execLess) has it
+// written once the sandbox exists: a held pod's containers start at its release, so that row is returned as heldStart and
+// written there, once the start is confirmed (releaseGatedStart); any other is written now. Only an execLess run leaves the row
+// to startAgentsOrIdle, as forAgents.
+func agentPolicyAuditPlan(audit func(), execLess bool, gateUID string) (heldStart, forAgents func()) {
+	switch {
+	case execLess:
+		return nil, audit
+	case gateUID != "":
+		return audit, nil
+	}
+	audit()
+	return nil, nil
 }
 
 // sandboxConfirmed checks that a held start was held as asked, records the sandbox's confirmed start and, with

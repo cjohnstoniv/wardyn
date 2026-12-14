@@ -508,8 +508,8 @@ func (s *Server) handleTestSiteConfigProxy(w http.ResponseWriter, r *http.Reques
 	// upstream is a DISPLAY name only: the plain configured URL (validateSiteConfig guarantees no userinfo) or the secret's
 	// NAME. The resolved secret VALUE stays inside dispatch (resolveRunUpstreamProxy) and must never surface in a detail or
 	// audit line. Set ONLY when it actually RESOLVES: a configured but unresolvable upstream (an https:// URL from a pre-gate
-	// row, a dangling secret ref) must never claim "through wardyn-proxy chained to X", the chain dispatch would silently drop
-	// and run direct instead (same gate resolveRunUpstreamProxy applies at dispatch).
+	// row, a dangling secret ref) must never claim "through wardyn-proxy chained to X", a chain no run has: dispatch refuses
+	// the probe's run for it, as it refuses any run (same gate resolveRunUpstreamProxy applies at dispatch).
 	var getSecret func(context.Context, string) ([]byte, error)
 	if s.cfg.Secrets != nil {
 		// Operator namespace ONLY, matching resolveRunUpstreamProxy: the probe

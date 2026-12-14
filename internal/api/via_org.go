@@ -148,6 +148,12 @@ func (s *Server) admitViaOrg(w http.ResponseWriter, r *http.Request, run *viaOrg
 				level = slog.LevelDebug
 			}
 			slog.Log(r.Context(), level, "api: build the via_org engine", slog.String("run_id", claims.RunID.String()), slog.Any("err", err))
+			// An upstream proxy that cannot be resolved is an operator's to fix, so it is not answered as a retry either.
+			var unresolved *upstreamProxyUnresolved
+			if errors.As(err, &unresolved) {
+				writeErrorReason(w, http.StatusServiceUnavailable, reasonUpstreamProxyUnresolved, unresolved.egressSentence())
+				return nil, nil, "", false
+			}
 			// The site's upstream proxy host in a refused spelling is permanent, so it is not answered as a retry. The
 			// answer names no host: the organisation's network configuration is never sent to a person's runner.
 			if errors.Is(err, proxy.ErrUpstreamProxyHostRefused) {
@@ -333,7 +339,7 @@ func (s *Server) denyViaOrg(w http.ResponseWriter, r *http.Request, claims *iden
 // the run was dispatched with. The engine is kept while the run's policy generation slot stays the one it was
 // built at: every revive, on any replica, moves the slot in the write that stores its config, so a newer slot
 // retires the engine (viaOrgRun.retireStale) and the next one is built from the config as it stands now. A
-// build refused for the site's upstream proxy host is remembered for the setting that build used, when that
+// build refused for the site's upstream proxy host, or for an upstream proxy that cannot be resolved, is remembered for the setting that build used, when that
 // setting can be proved, so the run's later requests at that setting neither build it again nor audit its resolve
 // again; a request at any other setting builds. Any other build failure is tried again each time.
 func (s *Server) viaOrgEngine(ctx context.Context, run *viaOrgRun, runID uuid.UUID) (*viaOrgGen, []proxy.ViaOrgRoute, error) {
@@ -357,6 +363,16 @@ func (s *Server) viaOrgEngine(ctx context.Context, run *viaOrgRun, runID uuid.UU
 	}
 	cfg, used, usedNamed, err := s.viaOrgEngineConfigUsing(ctx, runID)
 	if err != nil {
+		// An upstream proxy that cannot be resolved stays refused for the setting that was refused, like a refused
+		// host, so the run's later requests neither read the secret nor audit the resolve again. A secret that could
+		// not be read may be back at the next request, so that one is tried again.
+		var unresolved *upstreamProxyUnresolved
+		if usedNamed && errors.As(err, &unresolved) && unresolved.reason != "secret-read-failed" {
+			if run.upstreamRefused == nil {
+				run.upstreamRefused = map[viaOrgUpstreamSetting]error{}
+			}
+			run.upstreamRefused[used] = err
+		}
 		return nil, nil, err
 	}
 	routes := cfg.ViaOrgRoutes
@@ -548,11 +564,15 @@ func (s *Server) viaOrgEngineConfigUsing(ctx context.Context, runID uuid.UUID) (
 	// remembered for the setting that was refused. A secret's revision stands for the value the resolve read only
 	// when it is the same before and after it; otherwise the build's setting cannot be named.
 	setting, named := s.viaOrgUpstreamSettingOf(ctx, sc)
-	cfg.UpstreamProxyURL = s.resolveRunUpstreamProxy(ctx, runID, sc, nil, noHop)
-	cfg.UpstreamProxyNoProxy = sc.UpstreamProxyNoProxy
+	upstream, refused := s.resolveRunUpstreamProxy(ctx, runID, sc, nil, noHop)
 	if after, ok := s.viaOrgUpstreamSettingOf(ctx, sc); !ok || after != setting {
 		named = false
 	}
+	if refused != nil {
+		return nil, setting, named, refused
+	}
+	cfg.UpstreamProxyURL = upstream
+	cfg.UpstreamProxyNoProxy = sc.UpstreamProxyNoProxy
 	return cfg, setting, named, nil
 }
 

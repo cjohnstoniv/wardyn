@@ -9,6 +9,7 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -21,6 +22,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/javatrust"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/secretstore"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -36,13 +38,16 @@ func mavenProxyOpts(proxyURL string) string { return javatrust.ProxyOptions(prox
 // preferring the plain plainURL (types.SiteConfig.UpstreamProxyURL), else resolving secretRef (types.SiteConfig.UpstreamProxySecretRef).
 // getSecret resolves a secret name to its plaintext (typically s.cfg.Secrets.Get); nil means no secret store is configured.
 //
-// Fail SAFE, never errors: an empty plainURL AND secretRef, a reserved platform-internal secret name (defense-in-depth: write-time
-// validation rejects it, this guards a row written before that check, as handleInternalInjection's sink-side guard does), a missing
-// store, an unresolvable secret, a non-http URL, or a URL the SIDECAR would refuse (from EITHER source) all return ("", <reason>); the
-// caller audits it and dispatches with direct egress instead of failing the run. A loadable http URL returns (url, ""). The one
-// exception, a URL refused for its host's spelling alone (loadableUpstreamProxyURL), returns (url, <reason>): delivered, and the run
-// does not start. Scheme is http only because the sidecar's parseUpstreamProxy (internal/egress/proxy/upstream.go) rejects https, but
-// the scheme is HALF the rule ("http://proxy.corp:0" and "http:///path" pass it), so the value then goes through loadableUpstreamProxyURL.
+// Every outcome but a loadable http URL or nothing configured returns ("", <reason>), and resolveRunUpstreamProxy
+// refuses the run on it: an empty plainURL AND secretRef is not a failure and returns ("", ""); the reasons are a
+// reserved platform-internal secret name (write-time validation rejects it, this guards a row written before that check, as
+// handleInternalInjection's sink-side guard does), a missing store, a secret that does not exist ("secret-not-found"), a
+// secret that could not be read ("secret-read-failed": the store is unavailable, the value does not decrypt, the read
+// was cancelled), a non-http URL, or a URL the SIDECAR would refuse (from EITHER source). A loadable http URL returns (url, "").
+// The one exception, a URL refused for its host's spelling alone (loadableUpstreamProxyURL), returns (url, <reason>): delivered,
+// and the run does not start. Scheme is http only because the sidecar's parseUpstreamProxy (internal/egress/proxy/upstream.go)
+// rejects https, but the scheme is HALF the rule ("http://proxy.corp:0" and "http:///path" pass it), so the value then goes
+// through loadableUpstreamProxyURL.
 func resolveUpstreamProxyURL(ctx context.Context, plainURL, secretRef string, getSecret func(context.Context, string) ([]byte, error)) (proxyURL, failReason string) {
 	if plainURL != "" {
 		if raw, ok := normalizedHTTPProxyURL(plainURL); ok {
@@ -61,7 +66,10 @@ func resolveUpstreamProxyURL(ctx context.Context, plainURL, secretRef string, ge
 	}
 	val, err := getSecret(ctx, secretRef)
 	if err != nil {
-		return "", "secret-not-found"
+		if errors.Is(err, secretstore.ErrNotFound) {
+			return "", "secret-not-found"
+		}
+		return "", "secret-read-failed"
 	}
 	if raw, ok := normalizedHTTPProxyURL(string(val)); ok {
 		return loadableUpstreamProxyURL(raw)

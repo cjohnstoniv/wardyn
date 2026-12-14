@@ -2929,8 +2929,8 @@ wardyn secret set upstream-proxy-url          # paste the full, credentialed URL
 
 A URL held in a secret is checked at
 DISPATCH instead, because no write-time validator can see inside the secret.
-It is dropped there with an audited reason (`unloadable-upstream-url`, a
-`run.upstream_proxy.resolve` failure) and the run falls back to direct egress rather than being delivered.
+It is refused there with an audited reason (`unloadable-upstream-url`, a
+`run.upstream_proxy.resolve` failure) and the run does not start, rather than being delivered.
 A URL refused only for its host's spelling, such as `http://010.0.0.1:3128`, is the exception: it is delivered with the reason `upstream-url-host-refused`.
 The run's proxy refuses its config, naming the entry, and the run does not start rather than go around the proxy you named.
 
@@ -2943,6 +2943,7 @@ The run's proxy refuses its config, naming the entry, and the run does not start
   - In Squid, add the ports to `acl SSL_ports port ...` (for example `acl SSL_ports port 80`), or allow `CONNECT` for those ports in a separate `acl`.
 - The hop from wardyn-proxy to your corporate proxy is a plaintext CONNECT + `Proxy-Authorization` header; an `https://` URL would need a TLS wrap the sidecar doesn't do, or would leak that Basic credential in cleartext.
 - Dispatch applies the same gate (`resolveUpstreamProxyURL`, [`internal/api/runs_bedrock.go`](../internal/api/runs_bedrock.go)), and a secret referenced via `upstream_proxy_secret_ref` carries the same restriction — store the plain `http://` proxy URL in the secret even when it embeds a credential.
+- When a configured upstream proxy cannot be resolved at dispatch or revive (a secret that cannot be read or does not exist, a reserved secret name, no secret store, or a value that is not a loadable `http://` URL), the run is not started and the revive is refused with `upstream_proxy_unresolved`. Clear `upstream_proxy_url` and `upstream_proxy_secret_ref` to run with direct egress.
 
 ### Upstream proxy: the bypass list (`upstream_proxy_no_proxy`)
 
@@ -3047,8 +3048,9 @@ Three things in a run's audit trail say which hop its connections took and why o
   - `in_effect: false` with `reason: no-network` (outcome `success`) means a No network run, which never uses one.
   - `in_effect: false` with `reason: not-sent-to-runner` (outcome `success`) means a run on a person's runner, never sent the organisation's upstream; a Docker runner's `--upstream-proxy` shows as the proxy's `builtin:upstream-proxy` row.
     - The organisation-side proxy for its `via_org` destinations writes its own row each time it is built (`in_effect: true` when the site's upstream resolves), then a `builtin:upstream-proxy` row.
-  - `in_effect: false` with outcome `failure` means the run's egress is direct although it may not have been meant to be.
-    - `site-config-read-error` says the site config could not be read, so whether an upstream is configured is unknown; `unsupported-scheme`, `unloadable-upstream-url`, `reserved-secret-name`, `no-secret-store` and `secret-not-found` say one was configured and was dropped.
+  - `in_effect: false` with outcome `failure` means the site names an upstream proxy that could not be resolved, so the run does not go ahead: a dispatch fails the run (a `run.dispatch` failure row with reason `upstream_proxy_unresolved`) and a revive is refused with that reason.
+    - `site-config-read-error` says the site config could not be read, so whether an upstream is configured is unknown; `secret-read-failed` (the store was unavailable, the value did not decrypt, or the read was cancelled), `secret-not-found`, `reserved-secret-name`, `no-secret-store`, `unsupported-scheme` and `unloadable-upstream-url` say one was configured and could not be used.
+    - Fix the upstream proxy URL, or its secret, in Site settings, then start or revive the run again.
     - `upstream-url-host-refused` is the exception: the URL was delivered, not dropped. A proxy given it refuses its config, so a dispatched run does not start and a revive is refused.
   - `in_effect` says what the run was given.
   - Which hop carried one connection is `via`.
