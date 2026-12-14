@@ -308,12 +308,15 @@ func (s *Server) handlePreflightRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// The create's window grant, after the fold as at create: refused as the create would be, stored by none; then the
+	// run's inputs and the create's managed-settings refusal, in create's order.
+	if s.macWindowRecordPending(w, r, uuid.Nil, req.DesktopWindow, "", "", false) {
+		return
+	}
+	inputsRefusal := s.runInputsRefusal(r.Context(), req, types.AgentRun{CreatedBy: principalFromRequest(r), ConfinementClass: f.enforced}, f.place)
 	settingsRefusal, settingsWarnings := s.reviewManagedSettings(ctx, managedSettingsRun{req: &req, ceiling: ceiling, source: f.source, spec: f.spec, harnesses: f.harnesses, level: f.autonomy.Level,
 		locked: ceilingForDispatch(ceiling, f.adoGrade, f.bedrockGrade).agentGuardrailLocks, class: f.enforced, place: f.place, comps: f.comps}, f.queued)
-	// The create's window grant, after the fold as at create: refused as the create would be, stored by none; then the
-	// create's managed-settings refusal.
-	if s.macWindowRecordPending(w, r, uuid.Nil, req.DesktopWindow, "", "", false) ||
-		cmp.Or(s.runInputsRefusal(r.Context(), req, types.AgentRun{CreatedBy: principalFromRequest(r), ConfinementClass: f.enforced}, f.place), settingsRefusal).write(s, w, r) {
+	if cmp.Or(inputsRefusal, settingsRefusal).write(s, w, r) {
 		return
 	}
 	spec, enforced, mpChoice, modelCred, autonomy := f.spec, f.enforced, f.mpChoice, f.modelCred, f.autonomy
