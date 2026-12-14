@@ -25,6 +25,7 @@ func TestPG_RunLimitsRoundTrip(t *testing.T) {
 	pg := store.NewPG(pool)
 
 	profileID := uuid.New()
+	persistUnitRows(t, ctx, pool, profileID)
 	endsAt := time.Now().UTC().Add(30 * 24 * time.Hour).Truncate(time.Microsecond)
 	limits := types.RunLimits{
 		MaxEndAheadSec: 30 * 86400, DefaultEndSec: 86400, AllowNoEnd: true,

@@ -67,11 +67,12 @@ func runInsertFor(r types.AgentRun, plain string) string {
 const runnerPoolFence = `(SELECT id FROM runner_pools WHERE id = $43 AND revision = $44 AND state = 'active' FOR SHARE)`
 
 // runUnitFence is the value of the id column in createRunSQL: the run's id ($1), or, when the run names a unit
-// ($28, unit_id's own placeholder), the id read through the unit's row locked FOR KEY SHARE, so NULL once the unit
-// is deleted, which the id's NOT NULL refuses (runInsertErr: ErrRunUnitGone). agent_runs.unit_id has no foreign
-// key, so this is the fence: a unit delete locks the row FOR UPDATE before it counts the unit's live runs
-// (DeleteGovernanceUnitQ), so it waits for an insert that holds the row and then counts its run, and an insert
-// that waited on the delete reads the row again and finds it gone. FOR KEY SHARE does not wait on a unit edit.
+// ($28, unit_id's own placeholder), the id read through the unit's row locked FOR KEY SHARE. An unknown unit id, one
+// with no governance_units row (never made, or deleted), is refused: the id is NULL, which its NOT NULL refuses
+// (runInsertErr: ErrRunUnitGone). agent_runs.unit_id has no foreign key, so this is the fence: a unit delete locks
+// the row FOR UPDATE before it counts the unit's live runs (DeleteGovernanceUnitQ), so it waits for an insert that
+// holds the row and then counts its run, and an insert that waited on the delete reads the row again and finds it
+// gone. FOR KEY SHARE does not wait on a unit edit.
 const runUnitFence = `(CASE WHEN $28::uuid IS NULL THEN $1::uuid ELSE (SELECT $1::uuid FROM governance_units WHERE id = $28 FOR KEY SHARE) END)`
 
 // runInsertErr names a pool-fence failure (ErrRunnerPoolStale, store_runner_pools.go), a portal-fence failure
@@ -152,8 +153,9 @@ func (s PG) CreateRun(ctx context.Context, r types.AgentRun) (types.AgentRun, er
 	return out, runInsertErr(err)
 }
 
-// ErrRunUnitGone is a run insert's refusal when the governance unit the run names was deleted (runUnitFence).
-var ErrRunUnitGone = errors.New("store: the run's governance unit was deleted")
+// ErrRunUnitGone is a run insert's refusal of an unknown unit id: the governance unit the run names has no
+// governance_units row, never made or deleted (runUnitFence).
+var ErrRunUnitGone = errors.New("store: the run's governance unit does not exist")
 
 // ErrRunCapReached is CreateRunUnderCap's refusal: the deployment already holds
 // its cap of non-terminal runs.

@@ -35,6 +35,10 @@ func TestPersonErasureReachesADeletedRunsRecordingPG(t *testing.T) {
 
 	const person = "erase-me@example.com"
 	unit := uuid.New()
+	// A run insert refuses an unknown unit id, one with no governance_units row (runUnitFence).
+	if _, err := pg.UpsertGovernanceUnit(ctx, types.GovernanceUnit{ID: unit, Name: "erasure-unit", Ceiling: govProfileSpec()}); err != nil {
+		t.Fatalf("seed unit: %v", err)
+	}
 	mk := func(daysAgo int) uuid.UUID {
 		t.Helper()
 		now := time.Now().UTC()

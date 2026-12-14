@@ -25,6 +25,7 @@ func TestModelUsageForUnitsPG(t *testing.T) {
 	pg := store.NewPG(pool)
 	var reader store.UnitModelUsageReader = pg
 	u1, u2, u3 := uuid.New(), uuid.New(), uuid.New()
+	persistUnitRows(t, ctx, pool, u1, u2, u3)
 	now := time.Now().UTC().Truncate(time.Second)
 
 	runAt := func(unit *uuid.UUID, created time.Time) uuid.UUID {
@@ -140,6 +141,7 @@ func TestModelUsageForUnitsPastInt64PG(t *testing.T) {
 	ctx := context.Background()
 	pg := store.NewPG(pool)
 	unit := uuid.New()
+	persistUnitRows(t, ctx, pool, unit)
 	now := time.Now().UTC().Truncate(time.Second)
 	r := newRun(types.RunRunning)
 	r.UnitID = &unit
@@ -167,6 +169,7 @@ func TestUnitOpaqueTunnelsMatchRunCountsPG(t *testing.T) {
 	ctx := context.Background()
 	pg := store.NewPG(pool)
 	unit, quiet := uuid.New(), uuid.New()
+	persistUnitRows(t, ctx, pool, unit, quiet)
 	now := time.Now().UTC().Truncate(time.Second)
 	runWith := func(u uuid.UUID, actions ...string) uuid.UUID {
 		t.Helper()
