@@ -138,7 +138,13 @@ export const credentials = {
       },
       (page) => unwrapList<CredentialRow>(page.credentials).length,
     );
-    return { ...pages[0], credentials: pages.flatMap((p) => unwrapList<CredentialRow>(p.credentials)) };
+    // The pages are not a snapshot, so a row a stored credential shifted onto the next page is kept once, by person and provider.
+    const byKey = new Map<string, CredentialRow>();
+    for (const r of pages.flatMap((p) => unwrapList<CredentialRow>(p.credentials))) {
+      const key = `${r.person}\u0000${r.provider}`;
+      if (!byKey.has(key)) byKey.set(key, r);
+    }
+    return { ...pages[0], credentials: [...byKey.values()] };
   },
 
   // GET /api/v1/tokens?minted_for_others=true (#1477): the unrevoked tokens an

@@ -174,6 +174,7 @@ When a pod appears, Wardyn checks it as a pod, from the pod's own fields:
 - The policies hold only as far as the configured identities are right. A cluster administrator can edit or delete them. Readiness re-reads them every 30 seconds, so a deletion takes the namespace out of service within that window. It does not read the policies' expressions or their `matchConditions`: an operator who adds narrowing `matchConditions` narrows enforcement.
 - Cluster-wide allow policies are not checked by readiness or by the NetworkPolicy policy: a CiliumClusterwideNetworkPolicy, a Calico GlobalNetworkPolicy, or an AdminNetworkPolicy with `Allow`, which is evaluated before NetworkPolicy. Do not grant such allows to a governed namespace.
 - A network annotation of a CNI other than Multus, one that adds an interface, is unknown to the verifier.
+- Deleting the governed namespace drops the run's NetworkPolicy at once, since the policy allows that delete while the namespace terminates. A released pod then keeps running outside the proxy until its own `terminationGracePeriodSeconds` ends, which the verifier does not bound.
 - Node placement is the platform's choice, within the run's RuntimeClass. The egress canary in the namespace runs on one node, as the runs-namespace canary does.
 - One run binds one pod. A Deployment that recreates its pod gets a new pod that stays gated forever.
 - Who may name a governed namespace is not decided per person: any principal that may create runs can name one the server lists as ready.

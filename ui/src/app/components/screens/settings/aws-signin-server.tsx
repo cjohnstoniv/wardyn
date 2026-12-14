@@ -644,7 +644,13 @@ export function AwsSignInServer({
     setChoosing(true);
     setChoiceError("");
     try {
-      await modelProviderSignIn.chooseSignIn(modelProvider, id, c.accountId, c.role);
+      const reply = await modelProviderSignIn.chooseSignIn(modelProvider, id, c.accountId, c.role);
+      if (reply && reply.state !== "done") {
+        // A 200 that is not done stored nothing (the provider changed, the store refused, the sign-in is gone):
+        // it ends through the same outcome a poll would show, never as signed in.
+        setView((prev) => ({ ...prev, state: reply.state, reason: reply.reason, awsCode: reply.awsCode, accounts: [] }));
+        return;
+      }
       setChosen(c);
       // Stored: that wins over anything a read in flight says.
       setView((prev) => ({ ...prev, state: "done", accounts: [] }));

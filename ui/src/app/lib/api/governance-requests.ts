@@ -24,8 +24,11 @@ export const requests = {
     );
     const first = pages[0];
     if (!first) return null;
+    // The pages are not a snapshot (newest first), so a request a new one shifted onto the next page is kept once, by id.
+    const byId = new Map<string, GovernanceRequest>();
+    for (const r of pages.flatMap((p) => unwrapList<GovernanceRequest>(p?.requests))) if (!byId.has(r.id)) byId.set(r.id, r);
     return {
-      requests: pages.flatMap((p) => unwrapList<GovernanceRequest>(p?.requests)),
+      requests: [...byId.values()],
       offered: unwrapList<ElevationOffer>(first.offered),
       image_offered: first.image_offered === true,
     };

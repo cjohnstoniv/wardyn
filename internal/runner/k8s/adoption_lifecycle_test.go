@@ -312,6 +312,66 @@ func TestTeardownNonAdoptedIgnoresBrokenGovernedNamespace(t *testing.T) {
 	}
 }
 
+// TestTeardownGovernedRunGoesOnPastARefusingNamespace: a governed run in the second of two governed namespaces still
+// has its pod, ConfigMaps and NetworkPolicy removed there when the first refuses the pod delete (a 403), the
+// run's own namespace is torn down before the refusing one, and the refusal is returned.
+func TestTeardownGovernedRunGoesOnPastARefusingNamespace(t *testing.T) {
+	const own = "team-b"
+	d, cs := newTestDriver(t, Config{})
+	d.cfg.AdoptionNamespaces = []string{adoptionTestNS, own}
+	id := uuid.New()
+	ctx := context.Background()
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "platform-pod", Namespace: own, Labels: wardynLabels(id, componentAdopted, nil)},
+		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	if _, err := cs.CoreV1().Pods(own).Create(ctx, pod, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	np := &networkingv1.NetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: adoptedNetPolName(id), Namespace: own, Labels: wardynLabels(id, componentAdopted, nil)},
+		Spec:       adoptedNetPolSpec(id, testNamespace),
+	}
+	if _, err := cs.NetworkingV1().NetworkPolicies(own).Create(ctx, np, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{adoptionEnvConfigMapName(id), adoptionCAConfigMapName(id)} {
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: own, Labels: wardynLabels(id, componentAdopted, nil)}}
+		if _, err := cs.CoreV1().ConfigMaps(own).Create(ctx, cm, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cs.PrependReactor("delete-collection", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		if a.GetNamespace() == adoptionTestNS {
+			return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "", errors.New("no deletecollection here"))
+		}
+		return false, nil, nil
+	})
+	calls := recordCalls(cs, nil)
+	cs.ClearActions()
+
+	zero := int64(0)
+	err := d.teardownByRunID(ctx, id, &zero)
+	if err == nil || !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), adoptionTestNS) {
+		t.Fatalf("teardownByRunID = %v, want the refusing namespace's Forbidden error", err)
+	}
+	if _, gerr := cs.CoreV1().Pods(own).Get(ctx, pod.Name, metav1.GetOptions{}); !apierrors.IsNotFound(gerr) {
+		t.Fatalf("the run's pod in %s: get = %v, want gone", own, gerr)
+	}
+	if _, gerr := cs.NetworkingV1().NetworkPolicies(own).Get(ctx, adoptedNetPolName(id), metav1.GetOptions{}); !apierrors.IsNotFound(gerr) {
+		t.Fatalf("the run's NetworkPolicy in %s: get = %v, want gone", own, gerr)
+	}
+	cms, lerr := cs.CoreV1().ConfigMaps(own).List(ctx, metav1.ListOptions{})
+	if lerr != nil || len(cms.Items) != 0 {
+		t.Fatalf("ConfigMaps left in %s: %v, %v", own, cms, lerr)
+	}
+	got := calls()
+	ownCall, refusedCall := indexOf(got, "delete-collection pods "+own), indexOf(got, "delete-collection pods "+adoptionTestNS)
+	if ownCall < 0 || refusedCall < 0 || ownCall > refusedCall {
+		t.Fatalf("the run's own namespace must be torn down before the refusing one; calls: %v", got)
+	}
+}
+
 // TestWaitAdopted: the released governed pod's end is the run's.
 func TestWaitAdopted(t *testing.T) {
 	failed := func(codes ...int32) func(*corev1.Pod) {

@@ -46,6 +46,24 @@ describe("paged list readers", () => {
     expect(urls(fetchMock)).toEqual(["/governance/requests", "/governance/requests?limit=1000&offset=2"]);
   });
 
+  it("keeps a credential once when a write between page reads shifts its row onto the next page", async () => {
+    const counts = { people: 2, credentials: 3, by_provider: { gw: 3 } };
+    const row = (person: string) => ({ person, provider: "gw" });
+    fetchMock
+      .mockResolvedValueOnce(page({ credentials: [row("a"), row("b")], counts }, true))
+      .mockResolvedValueOnce(page({ credentials: [row("b"), row("c")], counts }, false));
+    const inv = await credentials.listInventory();
+    expect(inv.credentials.map((r) => r.person)).toEqual(["a", "b", "c"]);
+  });
+
+  it("keeps a request once when a new one shifts the last row of a page onto the next", async () => {
+    fetchMock
+      .mockResolvedValueOnce(page({ requests: [{ id: "r1" }, { id: "r2" }], offered: [], image_offered: false }, true))
+      .mockResolvedValueOnce(page({ requests: [{ id: "r2" }, { id: "r3" }], offered: [], image_offered: false }, false));
+    const list = await requests.list();
+    expect(list?.requests.map((r) => r.id)).toEqual(["r1", "r2", "r3"]);
+  });
+
   it("reads every page of the templates and keeps where the first page says to publish", async () => {
     const publish = { org: true, groups: [], groups_unverified: false };
     fetchMock

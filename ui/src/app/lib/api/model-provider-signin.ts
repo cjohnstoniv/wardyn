@@ -135,14 +135,18 @@ export const modelProviderSignIn = {
     return awsServerSignIn(await asAwsJson<AwsServerSignInWire>(res));
   },
 
-  // POST /api/v1/model-providers/{id}/sign-in/choice -> 204 once stored. 409
-  // signin_not_choosing, 422 signin_choice_not_listed.
-  async chooseSignIn(id: string, signInId: string, accountId: string, roleName: string): Promise<void> {
+  // POST /api/v1/model-providers/{id}/sign-in/choice -> 204 once stored (resolves undefined). A 200
+  // carries the sign-in's state instead, and it is not always `done`: `failed` (the provider changed,
+  // or the store refused) and `none` (the sign-in is gone) mean nothing was stored, so the caller reads
+  // it. 409 signin_not_choosing, 422 signin_choice_not_listed.
+  async chooseSignIn(id: string, signInId: string, accountId: string, roleName: string): Promise<AwsServerSignIn | undefined> {
     const res = await wfetch(`${signInPath(id)}/choice`, {
       method: "POST", asPerson: true,
       body: JSON.stringify({ sign_in_id: signInId, account_id: accountId, role_name: roleName }),
     });
+    if (res.status === 200) return awsServerSignIn(await asAwsJson<AwsServerSignInWire>(res));
     await asNoContent(res);
+    return undefined;
   },
 
   // PUT /api/v1/model-providers/{id}/sign-in  {"run_id", "token"} -> 204.

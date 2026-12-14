@@ -5,6 +5,7 @@ package orchestrator
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runner/substrate"
@@ -49,4 +50,22 @@ func (o *Orchestrator) podAdoption(ctx context.Context, locals []substrate.Subst
 		}
 	}
 	return out
+}
+
+// refuseUnadoptable refuses, before any create, a spec that carries PodAdoption on a substrate that publishes no pod
+// adoption. Only the Kubernetes driver reads the field, so any other substrate would start an ordinary sandbox and
+// leave the platform's gated pod unreleased. The API refuses such a run at its create from the aggregate capability;
+// this is the backstop for a route that has drifted since (podAdoption skips a substrate whose classes cannot be read).
+func (o *Orchestrator) refuseUnadoptable(ctx context.Context, sub substrate.Substrate, spec runner.SandboxSpec) error {
+	if spec.PodAdoption == nil {
+		return nil
+	}
+	cs, err := o.classesFor(ctx, sub)
+	if err != nil {
+		return fmt.Errorf("orchestrator: %s classes: %w", sub.Name(), err)
+	}
+	if cs.PodAdoption == nil {
+		return fmt.Errorf("%w: %s publishes no pod adoption", runner.ErrExecutorUnavailable, sub.Name())
+	}
+	return nil
 }
