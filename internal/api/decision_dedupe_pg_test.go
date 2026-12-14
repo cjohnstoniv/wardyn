@@ -41,12 +41,32 @@ func (c dualChain) Record(ctx context.Context, ev types.AuditEvent) error {
 }
 
 // spoolDoorChain is the serving chain's spool stage over a real store: while fail is set the store is down and
-// every event goes to the spool, kept with what the post's ctx says of it (AuditSpool.AppendCtx).
+// every event goes to the spool, kept with what the post's ctx says of it (AuditSpool.AppendCtx). Its sink copies
+// are counted as the serving chain sends them (fanoutRecorder.RecordBatch): an appended row's at once, a spooled
+// row's held for the door to release.
 type spoolDoorChain struct {
-	pool  *pgxpool.Pool
-	spool *AuditSpool
-	fail  atomic.Bool
-	mu    sync.Mutex
+	pool   *pgxpool.Pool
+	spool  *AuditSpool
+	fail   atomic.Bool
+	mu     sync.Mutex
+	sentMu sync.Mutex
+	sent   map[uuid.UUID]int
+}
+
+func (c *spoolDoorChain) send(id uuid.UUID) {
+	c.sentMu.Lock()
+	defer c.sentMu.Unlock()
+	if c.sent == nil {
+		c.sent = map[uuid.UUID]int{}
+	}
+	c.sent[id]++
+}
+
+// sinkCopies is how many sink copies of id the chain, and a landedDrain over it, sent.
+func (c *spoolDoorChain) sinkCopies(id uuid.UUID) int {
+	c.sentMu.Lock()
+	defer c.sentMu.Unlock()
+	return c.sent[id]
 }
 
 func (c *spoolDoorChain) Record(ctx context.Context, ev types.AuditEvent) error {
@@ -58,6 +78,7 @@ func (c *spoolDoorChain) RecordBatch(ctx context.Context, evs []types.AuditEvent
 	defer c.mu.Unlock()
 	if c.fail.Load() {
 		for _, ev := range evs {
+			audit.DeferEmitFor(ctx, ev.ID, func(context.Context) { c.send(ev.ID) })
 			if err := c.spool.AppendCtx(ctx, ev); err != nil {
 				return err
 			}
@@ -79,7 +100,25 @@ func (c *spoolDoorChain) RecordBatch(ctx context.Context, evs []types.AuditEvent
 			audit.NoteBatch(ctx, ev.ID, audit.BatchHeld)
 		} else {
 			audit.NoteBatch(ctx, ev.ID, audit.BatchAppended)
+			c.send(ev.ID)
 		}
+	}
+	return nil
+}
+
+// landedDrain is the spool drain's recorder over the chain's store, with the serving drain's sink copy
+// (cmd/wardynd landedRecorder): a decision row is sent when the drain is its first append.
+type landedDrain struct{ c *spoolDoorChain }
+
+func (r landedDrain) Record(ctx context.Context, ev types.AuditEvent) error {
+	octx, out := audit.WithBatchOutcome(ctx)
+	if err := (store.Recorder{Pool: r.c.pool}).Record(octx, ev); err != nil {
+		return err
+	}
+	st := out.Status(ev.ID)
+	audit.NoteBatch(ctx, ev.ID, st)
+	if st == audit.BatchAppended {
+		r.c.send(ev.ID)
 	}
 	return nil
 }
