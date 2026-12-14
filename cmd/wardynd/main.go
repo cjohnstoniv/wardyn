@@ -15,7 +15,6 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"net/http"
 	"os"
 	"os/signal"
 	"os/user"
@@ -29,7 +28,6 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/adorunpat"
 	"github.com/cjohnstoniv/wardyn/internal/api"
 	"github.com/cjohnstoniv/wardyn/internal/audit"
-	"github.com/cjohnstoniv/wardyn/internal/broker"
 	"github.com/cjohnstoniv/wardyn/internal/cliutil"
 	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/hostcapacity"
@@ -38,7 +36,6 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/nodump"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
-	"github.com/cjohnstoniv/wardyn/internal/secretstore"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore/kek"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore/keydomain"
 	secretstorepg "github.com/cjohnstoniv/wardyn/internal/secretstore/pg" // also registers the "pg" secret store
@@ -919,52 +916,6 @@ func defaultLocalOperator() string {
 		}
 	}
 	return "local:operator"
-}
-
-// buildGitHubMinter arms the LAZY GitHub minter: it reads the App credentials
-// (github-app-id / github-app-key) on the FIRST mint, not here, so adding those
-// secrets after boot no longer needs a wardynd restart before github_token
-// grants can mint. A github_token grant that reaches mint with the secrets still
-// absent fails closed with a clear error. Construction only validates the secret
-// NAMES; an error there is logged, not fatal.
-// secrets is the raw (operator-namespace) store, never a caller's .For(owner)
-// view — the GitHub App credential is operator-provisioned, not per-member.
-func buildGitHubMinter(secrets secretstore.Store) broker.GitHubMinter {
-	gh, err := broker.NewGitHubMinter(secrets, githubMinterConfig(nil))
-	if err != nil {
-		slog.Warn("wardynd: github minter unavailable (github_token grants will fail closed)", slog.Any("err", err))
-		return nil
-	}
-	slog.Info("wardynd: lazy github minter armed; App credentials are read on first mint (no restart needed after adding them)",
-		slog.String("app_id_secret", secretGitHubAppID),
-		slog.String("app_key_secret", secretGitHubAppKey),
-	)
-	return gh
-}
-
-func githubMinterConfig(rt http.RoundTripper) broker.GitHubMinterConfig {
-	return broker.GitHubMinterConfig{
-		AppIDSecret:      secretGitHubAppID,
-		PrivateKeySecret: secretGitHubAppKey,
-		Transport:        rt,
-	}
-}
-
-// buildGitHubMinters is the shared minter and the egress list reader's. The reader is a minter of its own whose
-// requests all go through the list fetch's guard (guardedGitHubTransport); the shared one keeps the default
-// transport, so token mints, branch lists and ruleset checks travel through the daemon proxy as they always have.
-// The reader is nil when the minter is.
-func buildGitHubMinters(secrets secretstore.Store, st githubGuardStore) (broker.GitHubMinter, api.ListFileReader) {
-	shared := buildGitHubMinter(secrets)
-	if shared == nil {
-		return nil, nil
-	}
-	lm, err := broker.NewGitHubMinter(secrets, githubMinterConfig(newGuardedGitHubTransport(st)))
-	if err != nil {
-		return shared, nil
-	}
-	rd, _ := lm.(api.ListFileReader)
-	return shared, rd
 }
 
 // closeRunner stops the runner's background work, such as the k8s canary re-check loop, when the
