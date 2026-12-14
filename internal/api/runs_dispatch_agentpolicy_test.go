@@ -431,7 +431,9 @@ func TestAgentPolicyDispatchImposedHoldNeedsADeliveredFile(t *testing.T) {
 }
 
 // TestHoldImposedByNamesWhatImposedTheHold: each site that puts a background run on the hold lane whatever the caller
-// sent is a cause, also when the caller sent tool_approvals=hold too; a hold the person chose names none.
+// sent is a cause, also when the caller sent tool_approvals=hold too. A policy's tool rules or inner walls count only
+// where an admin wrote them (the ceiling, or a stored or default policy) and the run carries them; a hold the person
+// chose, in their request or their own inline_policy, names none.
 func TestHoldImposedByNamesWhatImposedTheHold(t *testing.T) {
 	held := createRunRequest{Agent: "claude-code", Task: "t", ToolApprovals: "hold"}
 	personal := held
@@ -440,28 +442,38 @@ func TestHoldImposedByNamesWhatImposedTheHold(t *testing.T) {
 	interactive.Interactive = true
 	exec := held
 	exec.TaskMode = "exec"
+	none := types.RunPolicySpec{}
 	rules := types.RunPolicySpec{ToolRules: []types.ToolRule{{Tool: "Bash", Effect: types.ToolHold}}}
 	argRules := types.RunPolicySpec{ToolArgRules: []types.ToolArgRule{{Tool: "mcp__fs__write"}}}
 	walls := types.RunPolicySpec{HarnessInnerWalls: &types.HarnessInnerWalls{Approvals: types.InnerApprovalsWardyn}}
 	profile := governanceCeiling{Unit: &ResolvedUnit{ID: uuid.New(), Name: "held"}, Spec: rules}
+	from := func(kind string, spec types.RunPolicySpec) policySourceRecord {
+		return policySourceRecord{Kind: kind, Spec: spec}
+	}
 	for name, c := range map[string]struct {
 		req     createRunRequest
 		spec    types.RunPolicySpec
 		ceiling governanceCeiling
+		source  policySourceRecord
 		level   types.AutonomyLevel
 		want    string
 	}{
-		"the profile's tool rules":             {held, rules, profile, "", holdByProfile},
-		"the autonomy level":                   {held, types.RunPolicySpec{}, governanceCeiling{}, types.AutonomyL1, holdByAutonomy},
-		"the policy's inner walls":             {held, walls, governanceCeiling{}, "", holdByInnerWalls},
-		"the policy's tool rules":              {held, rules, governanceCeiling{}, "", holdByPolicyRules},
-		"the policy's argument rules":          {held, argRules, governanceCeiling{}, "", holdByPolicyRules},
-		"a hold the person sent":               {held, types.RunPolicySpec{}, governanceCeiling{}, types.AutonomyL2, ""},
-		"the person's own tool rules":          {personal, types.RunPolicySpec{}, governanceCeiling{}, "", ""},
-		"an interactive run":                   {interactive, rules, profile, types.AutonomyL1, ""},
-		"an exec run under the policy's rules": {exec, rules, governanceCeiling{}, "", ""},
+		"the profile's tool rules":                   {held, rules, profile, from(policyKindUnit, rules), "", holdByProfile},
+		"the autonomy level":                         {held, none, governanceCeiling{}, from(policyKindDefault, none), types.AutonomyL1, holdByAutonomy},
+		"a default policy's inner walls":             {held, walls, governanceCeiling{}, from(policyKindDefault, walls), "", holdByInnerWalls},
+		"the ceiling's inner walls":                  {held, walls, governanceCeiling{Spec: walls}, from(policyKindInline, none), "", holdByInnerWalls},
+		"a stored policy's tool rules":               {held, rules, governanceCeiling{}, from(policyKindStored, rules), "", holdByPolicyRules},
+		"a stored policy's argument rules":           {held, argRules, governanceCeiling{}, from(policyKindStored, argRules), "", holdByPolicyRules},
+		"the deployment default's rules, clamped in": {held, rules, governanceCeiling{Spec: rules}, from(policyKindInline, none), "", holdByPolicyRules},
+		"the person's own inline tool rules":         {held, rules, governanceCeiling{}, from(policyKindInline, rules), "", ""},
+		"the person's own inline inner walls":        {held, walls, governanceCeiling{}, from(policyKindInline, walls), "", ""},
+		"an admin's rules the run does not carry":    {personal, none, governanceCeiling{Spec: rules}, from(policyKindStored, none), "", ""},
+		"a hold the person sent":                     {held, none, governanceCeiling{}, from(policyKindDefault, none), types.AutonomyL2, ""},
+		"the person's own tool rules":                {personal, none, governanceCeiling{}, from(policyKindDefault, none), "", ""},
+		"an interactive run":                         {interactive, rules, profile, from(policyKindUnit, rules), types.AutonomyL1, ""},
+		"an exec run under a stored policy's rules":  {exec, rules, governanceCeiling{}, from(policyKindStored, rules), "", ""},
 	} {
-		if got := holdImposedBy(c.req, c.spec, c.ceiling, c.level); got != c.want {
+		if got := holdImposedBy(c.req, c.spec, c.ceiling, c.source, c.level); got != c.want {
 			t.Errorf("%s: holdImposedBy = %q, want %q", name, got, c.want)
 		}
 	}

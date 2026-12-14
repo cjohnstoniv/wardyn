@@ -384,6 +384,18 @@ func TestMovePolicyNarrowsOrRefuses(t *testing.T) {
 	if spec := moveSandboxSpec(types.AgentRun{}, noRules, local, moveDestPlan{DropSettings: drop}); len(spec.ManagedFiles) != 0 {
 		t.Errorf("destination spec managed files = %v, want none", spec.ManagedFiles)
 	}
+	// A hold governance imposed refuses at a gap too, as dispatch does; a hold the person chose, or one recorded before
+	// the cause was, is left out as above.
+	imposed := noRules
+	imposed.AgentPolicy.Hold, imposed.AgentPolicy.HoldImposed = true, holdByAutonomy
+	if _, _, refusal := moveSettingsFallback(imposed, noFiles); !strings.Contains(refusal, settings) || !strings.Contains(refusal, holdByAutonomy) {
+		t.Errorf("an imposed hold at a gap: %q, want a refusal naming %s and the cause", refusal, settings)
+	}
+	chosen := imposed
+	chosen.AgentPolicy.HoldImposed = ""
+	if drop, _, refusal := moveSettingsFallback(chosen, noFiles); refusal != "" || !drop {
+		t.Errorf("a hold the person chose at a gap: drop %v refusal %q, want the file left out", drop, refusal)
+	}
 
 	// A narrowing destination is admitted: the owner's current denies are added and recorded.
 	f := newMoveFixture(t)

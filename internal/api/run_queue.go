@@ -634,7 +634,7 @@ func (q queuedCreate) warnings(s *Server, r *http.Request, created types.AgentRu
 		}
 	}
 	warnings = append(warnings, q.f.autonomyWarns...)
-	warnings = append(warnings, s.managedSettingsUndeliveredWarning(ctx, managedSettingsRun{req: &q.req, ceiling: q.f.ceiling, spec: q.f.spec, harnesses: q.f.harnesses, level: q.f.autonomy.Level,
+	warnings = append(warnings, s.managedSettingsUndeliveredWarning(ctx, managedSettingsRun{req: &q.req, ceiling: q.f.ceiling, source: q.f.source, spec: q.f.spec, harnesses: q.f.harnesses, level: q.f.autonomy.Level,
 		locked: ceilingForDispatch(q.f.ceiling, q.f.adoGrade, q.f.bedrockGrade).agentGuardrailLocks, class: q.f.enforced, place: q.f.place, comps: q.f.comps}, nil)...)
 	warnings = append(warnings, s.repoSourceWarnings(ctx, created.ID, q.f.spec, q.req)...)
 	warnings = append(warnings, q.f.fitWarnings...)

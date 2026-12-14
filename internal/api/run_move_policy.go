@@ -741,10 +741,12 @@ func moveKeepDrives(plan moveDestPlan) []types.DriveMount {
 	return out
 }
 
-// moveSettingsFallback judges each recorded managed file at the destination's capabilities, under dispatch's two
-// rules: Codex's managed requirements refuse at any gap; Claude Code's managed settings refuse at a gap only when the
-// run has tool rules, and otherwise follow dispatch's fallback (the file is left out where the destination delivers
-// none, and the agent policy row reads why). A refusal is the sentence that names the file, "" for none.
+// moveSettingsFallback judges each recorded managed file at the destination's capabilities, under dispatch's three
+// rules: Codex's managed requirements refuse at any gap; Claude Code's managed settings refuse at a gap when the run
+// has tool rules or a hold governance imposed (imposedHoldUndelivered), and otherwise follow dispatch's fallback (the
+// file is left out where the destination delivers none, and the agent policy row reads why). A record written before
+// the hold's cause was recorded carries none, so its hold takes the fallback. A refusal is the sentence that names the
+// file, "" for none.
 func moveSettingsFallback(rec runSandboxSpecRecord, caps runner.Capabilities) (drop bool, withheld, refusal string) {
 	reason, deliverable := managedFilesGap(caps, moveClass(rec))
 	gap := !deliverable || reason != ""
@@ -755,6 +757,9 @@ func moveSettingsFallback(rec runSandboxSpecRecord, caps runner.Capabilities) (d
 			return false, "", fmt.Sprintf("The destination cannot vouch for the managed file %s: %s", f.Path, reason)
 		case f.Path == rec.AgentPolicy.Path && rec.AgentPolicy.ToolRules > 0:
 			return false, "", fmt.Sprintf("The destination cannot vouch for the managed file %s, which holds the run's tool rules: %s", f.Path, reason)
+		case f.Path == rec.AgentPolicy.Path && imposedHoldUndelivered(rec.AgentPolicy.HoldImposed, rec.AgentPolicy.Hold, claudeCodeHarness, reason):
+			return false, "", fmt.Sprintf("The destination cannot vouch for the managed file %s, which this run's hold needs: its tool calls wait for a Wardyn approval because of %s: %s. "+
+				"Move it to a runner that delivers managed files, such as Docker or Kubernetes, or ask an admin to change %s.", f.Path, rec.AgentPolicy.HoldImposed, reason, rec.AgentPolicy.HoldImposed)
 		case f.Path == rec.AgentPolicy.Path:
 			drop, withheld = !deliverable, reason
 		}

@@ -42,6 +42,8 @@ type runAgentPolicy struct {
 	// toolRules counts the distinct tool names the interactive run's rules
 	// wrote into the document (agentpolicy.WithToolRules); 0 when none.
 	toolRules int
+	// imposed is the hold's cause (holdImposedBy), "" for a hold the person chose; recorded so a move judges it too.
+	imposed string
 }
 
 // agentPolicyRefusal is an agentPolicyFor error that is the run's failure hint
@@ -147,7 +149,7 @@ func (s *Server) agentPolicyFor(ctx context.Context, run types.AgentRun, harness
 	if !doc.ok {
 		return runAgentPolicy{}, nil
 	}
-	p := runAgentPolicy{path: doc.path, hold: hold, locked: doc.locked, toolRules: doc.toolRules, bytes: len(doc.content)}
+	p := runAgentPolicy{path: doc.path, hold: hold, locked: doc.locked, toolRules: doc.toolRules, bytes: len(doc.content), imposed: imposed}
 	caps, err := s.runCapabilities(ctx, run)
 	if err != nil {
 		return runAgentPolicy{}, fmt.Errorf("the runner's capabilities could not be read, so whether it can deliver this run's managed settings (%s) is unknown: %w",
@@ -252,21 +254,38 @@ const (
 // holdImposedBy names the first of the causes that put a background run on the hold lane whatever the person sent: the
 // governance profile's tool rules (effectiveToolApprovals), the autonomy level (autonomyDerive), the policy's
 // harness_inner_walls (applyInnerWallsHold) or the policy's own tool rules (applyToolPosture). Each test is the one its
-// site reads, so it holds when the caller also sent tool_approvals=hold. "" when none holds: the hold, if any, is the
-// person's own (tool_approvals=hold, or their own tool rules). spec is the fold's, before the person's rules are compiled
-// into it (applyHarnessToolRules).
-func holdImposedBy(req createRunRequest, spec types.RunPolicySpec, ceiling governanceCeiling, level types.AutonomyLevel) string {
+// site reads, so it holds when the caller also sent tool_approvals=hold. The policy's two count only where an admin
+// wrote them (governanceAuthored): the run's policy must carry them, and so must the ceiling or the stored or default
+// policy the run started from. "" when none holds: the hold, if any, is the person's own (tool_approvals=hold, their
+// own tool rules, or rules in their inline_policy, New Run edits, walls or wall preset). spec is the fold's, before
+// the person's rules are compiled into it (applyHarnessToolRules). A queued run reads the ceiling of its start, so a
+// hold the profile derived when it was queued is the person's own at start if the profile no longer holds.
+func holdImposedBy(req createRunRequest, spec types.RunPolicySpec, ceiling governanceCeiling, source policySourceRecord, level types.AutonomyLevel) string {
+	authored := governanceAuthored(ceiling, source)
 	switch {
 	case profileHoldsTools(req, ceiling):
 		return holdByProfile
 	case levelHoldsTools(level, requestIsInteractive(req)) && !isAdoptedRun(req):
 		return holdByAutonomy
-	case innerWallsHoldTools(req, spec):
+	case innerWallsHoldTools(req, spec) && slices.ContainsFunc(authored, innerWallsInWardyn):
 		return holdByInnerWalls
-	case toolLaneEligible(req) && policyRulesHoldTools(spec):
+	case toolLaneEligible(req) && policyRulesHoldTools(spec) && slices.ContainsFunc(authored, policyRulesHoldTools):
 		return holdByPolicyRules
 	}
 	return ""
+}
+
+// governanceAuthored is the policy an admin wrote for a run: its governance ceiling (the profile's, or the deployment
+// default for a person in none), and the stored policy, profile default or deployment default it started from, as
+// policySourceRecord holds it before any overlay or card edit. Only an operator writes a stored policy
+// (handleCreatePolicy, handleUpdatePolicy). An inline_policy is the person's own.
+func governanceAuthored(ceiling governanceCeiling, source policySourceRecord) []types.RunPolicySpec {
+	authored := []types.RunPolicySpec{ceiling.Spec}
+	switch source.Kind {
+	case policyKindStored, policyKindDefault, policyKindUnit:
+		authored = append(authored, source.Spec)
+	}
+	return authored
 }
 
 // imposedHoldUndelivered is the one decision dispatch (agentPolicyFor) and the create door (managedSettingsRefusal) make
@@ -288,6 +307,7 @@ func imposedHoldRefusal(imposed, gap string) agentPolicyRefusal {
 type managedSettingsRun struct {
 	req       *createRunRequest
 	ceiling   governanceCeiling // the fold's, which holdImposedBy reads
+	source    policySourceRecord
 	spec      types.RunPolicySpec
 	harnesses []types.RunHarness
 	level     types.AutonomyLevel
@@ -311,7 +331,7 @@ type managedSettingsRun struct {
 // a run waiting for a slot is refused at dispatch.
 func (s *Server) managedSettingsUndeliveredWarning(ctx context.Context, f managedSettingsRun, bound *types.AgentRun) []string {
 	doc, hold, reason, ok := s.managedSettingsGap(ctx, f, bound)
-	if !ok || imposedHoldUndelivered(holdImposedBy(*f.req, f.spec, f.ceiling, f.level), hold, doc.harness, reason) {
+	if !ok || imposedHoldUndelivered(holdImposedBy(*f.req, f.spec, f.ceiling, f.source, f.level), hold, doc.harness, reason) {
 		return nil
 	}
 	return []string{fmt.Sprintf(
@@ -324,7 +344,7 @@ func (s *Server) managedSettingsUndeliveredWarning(ctx context.Context, f manage
 // refuse it, or when nothing could be read.
 func (s *Server) managedSettingsRefusal(ctx context.Context, f managedSettingsRun, bound *types.AgentRun) *runRefusal {
 	doc, hold, reason, ok := s.managedSettingsGap(ctx, f, bound)
-	imposed := holdImposedBy(*f.req, f.spec, f.ceiling, f.level)
+	imposed := holdImposedBy(*f.req, f.spec, f.ceiling, f.source, f.level)
 	if !ok || !imposedHoldUndelivered(imposed, hold, doc.harness, reason) {
 		return nil
 	}

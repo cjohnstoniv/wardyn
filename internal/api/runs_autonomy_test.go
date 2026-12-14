@@ -1030,6 +1030,47 @@ func TestImposedHoldOnARunnerWithoutManagedSettingsIsRefused(t *testing.T) {
 		})
 	}
 
+	// The profile's own walls impose the hold too; the same rule in the person's own inline_policy is a hold they chose,
+	// which launches with the warning.
+	deny := []types.ToolRule{{Tool: "Bash", Effect: types.ToolDeny}}
+	krunCC2 := func() *fakeRunner {
+		return &fakeRunner{capsResolved: map[types.ConfinementClass]string{types.CC2: "oci/krun"}}
+	}
+	const background = `{"agent":"claude-code","task":"t","confinement_class":"CC2"`
+	for _, tc := range []struct {
+		name, body string
+		walls      func(*types.RunPolicySpec)
+		runner     *fakeRunner
+		cause, gap string
+	}{
+		{"the profile's tool rules", background + `}`, func(c *types.RunPolicySpec) { c.ToolRules = deny }, krunCC2(), holdByProfile, krun},
+		{"the profile's inner walls", background + `}`, func(c *types.RunPolicySpec) {
+			c.HarnessInnerWalls = &types.HarnessInnerWalls{Approvals: types.InnerApprovalsWardyn}
+		}, &fakeRunner{noManagedFiles: true}, holdByInnerWalls, noFile},
+		{"the person's own inline rule", background + `,"inline_policy":{"min_confinement_class":"CC2","allowed_domains":["api.anthropic.com"],` +
+			`"tool_rules":[{"tool":"Bash","effect":"deny"}]}}`, func(*types.RunPolicySpec) {}, krunCC2(), "", krun},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := govProfile("autonomy-imposed-hold")
+			tc.walls(&p.Ceiling)
+			srv, _, _ := govEscapeFixture(t, autonomyCapStore(p))
+			srv.cfg.Runner = tc.runner
+			w := doSSO(t, srv, http.MethodPost, "/api/v1/runs", govSession(t, "sub-autonomy", []string{"eng"}, false), tc.body)
+			if tc.cause == "" {
+				if w.Code != http.StatusCreated || !strings.Contains(w.Body.String(), "launch flags alone") || !strings.Contains(w.Body.String(), tc.gap) {
+					t.Errorf("create = %d %s, want 201 with the managed-settings warning", w.Code, w.Body.String())
+				}
+				return
+			}
+			var e errorBody
+			_ = json.Unmarshal(w.Body.Bytes(), &e)
+			if want := string(imposedHoldRefusal(tc.cause, tc.gap)); w.Code != http.StatusUnprocessableEntity || e.Error != want {
+				t.Errorf("create = %d %q, want 422 %q", w.Code, e.Error, want)
+			}
+		})
+	}
+
+	// This pins the strict decoder: the cause has no request field to arrive through.
 	t.Run("the cause cannot be sent in the request", func(t *testing.T) {
 		srv, _, _ := govEscapeFixture(t, autonomyCapStore(govProfile("autonomy-imposed-hold")))
 		srv.cfg.Runner = &fakeRunner{noManagedFiles: true}

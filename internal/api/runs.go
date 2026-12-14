@@ -250,7 +250,7 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	}
 	// A hold governance or the run's policy imposed is refused here, before anything is minted, when the runner chosen
 	// cannot deliver its managed settings, as dispatch would refuse it; a run that waits for a slot has no runner yet.
-	settings := managedSettingsRun{req: &req, ceiling: ceiling, spec: spec, harnesses: f.harnesses, level: autonomy.Level,
+	settings := managedSettingsRun{req: &req, ceiling: ceiling, source: f.source, spec: spec, harnesses: f.harnesses, level: autonomy.Level,
 		locked: ceilingForDispatch(ceiling, f.adoGrade, f.bedrockGrade).agentGuardrailLocks, class: enforced, place: f.place, comps: comps}
 	if s.runInputsRefusal(ctx, req, types.AgentRun{CreatedBy: createdBy, ConfinementClass: enforced}, f.place).write(s, w, r) ||
 		(!f.queued && s.managedSettingsRefusal(ctx, settings, &placed).write(s, w, r)) {

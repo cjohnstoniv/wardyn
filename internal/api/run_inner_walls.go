@@ -62,8 +62,13 @@ func applyInnerWallsHold(req *createRunRequest, spec types.RunPolicySpec) string
 // innerWallsHoldTools is applyInnerWallsHold's test, which holdImposedBy reads too: the policy keeps a background run's
 // approvals in Wardyn, whatever the caller sent.
 func innerWallsHoldTools(req createRunRequest, spec types.RunPolicySpec) bool {
+	return innerWallsInWardyn(spec) && toolLaneEligible(req)
+}
+
+// innerWallsInWardyn is a policy that keeps the harness's approvals in Wardyn (harness_inner_walls.approvals: wardyn).
+func innerWallsInWardyn(spec types.RunPolicySpec) bool {
 	w := spec.HarnessInnerWalls
-	return w != nil && w.Approvals == types.InnerApprovalsWardyn && toolLaneEligible(req)
+	return w != nil && w.Approvals == types.InnerApprovalsWardyn
 }
 
 // applyInnerWallsSeed keeps an interactive run's approvals in the harness when its policy says so:

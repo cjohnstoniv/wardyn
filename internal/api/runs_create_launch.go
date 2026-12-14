@@ -87,7 +87,7 @@ func (f *runFold) launch(req createRunRequest, spec types.RunPolicySpec, ceiling
 		wsRefs: f.wsRefs, driveMounts: f.driveMounts, memberDrives: memberDriveOwners(f.drives), portalDrives: portalDriveMounts(f.drives, created.CreatedVia), ephemeralDirs: f.ephemeralDirs, startFolder: f.startFolder, agentConfigDirs: agentConfigDirs(f.drives),
 		runToken: runToken, created: created, comps: f.comps, overridden: f.source.overridden(), provenance: f.source.knobs, localFolderLayers: f.source.localFolderLayers, pushSets: f.pushSets,
 		harnessRules: harnessRules, harnesses: f.harnesses, mainDrive: f.mainDrive.decision(),
-		signinImageUngranted: f.signinImageUngranted, machine: f.machine, holdImposed: holdImposedBy(req, f.spec, f.ceiling, f.autonomy.Level),
+		signinImageUngranted: f.signinImageUngranted, machine: f.machine, holdImposed: holdImposedBy(req, f.spec, f.ceiling, f.source, f.autonomy.Level),
 	}
 }
 

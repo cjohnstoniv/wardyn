@@ -308,7 +308,7 @@ func (s *Server) handlePreflightRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	settingsRefusal, settingsWarnings := s.reviewManagedSettings(ctx, managedSettingsRun{req: &req, ceiling: ceiling, spec: f.spec, harnesses: f.harnesses, level: f.autonomy.Level,
+	settingsRefusal, settingsWarnings := s.reviewManagedSettings(ctx, managedSettingsRun{req: &req, ceiling: ceiling, source: f.source, spec: f.spec, harnesses: f.harnesses, level: f.autonomy.Level,
 		locked: ceilingForDispatch(ceiling, f.adoGrade, f.bedrockGrade).agentGuardrailLocks, class: f.enforced, place: f.place, comps: f.comps}, f.queued)
 	// The create's window grant, after the fold as at create: refused as the create would be, stored by none; then the
 	// create's managed-settings refusal.
