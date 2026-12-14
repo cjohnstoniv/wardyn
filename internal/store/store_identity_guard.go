@@ -45,6 +45,11 @@ type IdentityGuard struct {
 	// person began holding a sponsorship of the identity. The write is also refused once they no longer hold it.
 	ServiceSponsor      string
 	ServiceSponsorSince time.Time
+	// ServiceRequester and ServiceRequesterSince, with ServiceSince, name the person who asked for this write when
+	// they reached the identity through their own sponsorship of it, and when they began holding it. The write is
+	// also refused once they no longer hold it, whoever the write speaks for.
+	ServiceRequester      string
+	ServiceRequesterSince time.Time
 }
 
 type identityGuardKey struct{}
@@ -66,8 +71,8 @@ func identityGuardFrom(ctx context.Context) (IdentityGuard, bool) {
 // is deactivated, purged, past g.Epoch, or when g.Principal was cut after since, the revocation
 // sequence (ReadRevocationSeq) read before this transaction began, or, with g.CutAfter, after that.
 // With g.ServiceSince it also locks that service identity's row FOR SHARE and refuses when the
-// identity is suspended, retired or no longer on the sponsorship it was admitted under; with g.ServiceSponsor, also
-// when that person no longer holds their sponsorship of it.
+// identity is suspended, retired or no longer on the sponsorship it was admitted under; with g.ServiceSponsor or
+// g.ServiceRequester, also when that person no longer holds their sponsorship of it.
 func checkIdentityGuard(ctx context.Context, tx pgx.Tx, g IdentityGuard, since int64) error {
 	rows, err := tx.Query(ctx, `
 		SELECT deactivated_at IS NOT NULL OR purged_at IS NOT NULL, authority_epoch
@@ -109,8 +114,15 @@ func checkIdentityGuard(ctx context.Context, tx pgx.Tx, g IdentityGuard, since i
 			return ErrIdentityDeactivated
 		}
 		// Read after the lock above, as its own statement, so a removal that committed while this guard waited is seen.
-		if g.ServiceSponsor != "" {
-			held, err := holdsServiceSponsorshipQ(ctx, tx, strings.TrimPrefix(g.Principal, types.ServicePrincipalPrefix), g.ServiceSponsor, g.ServiceSponsorSince)
+		name := strings.TrimPrefix(g.Principal, types.ServicePrincipalPrefix)
+		for _, p := range []struct {
+			person string
+			since  time.Time
+		}{{g.ServiceSponsor, g.ServiceSponsorSince}, {g.ServiceRequester, g.ServiceRequesterSince}} {
+			if p.person == "" {
+				continue
+			}
+			held, err := holdsServiceSponsorshipQ(ctx, tx, name, p.person, p.since)
 			if err != nil {
 				return err
 			}

@@ -221,7 +221,7 @@ type WorkloadStore interface {
 	WorkloadHoldsRun(ctx context.Context, owner, name string, runID uuid.UUID) (held, deferred bool, err error)
 	DropWorkloadRunEndIfHeld(ctx context.Context, owner, name string, runID uuid.UUID) (bool, error)
 	RecordWorkloadRefusal(ctx context.Context, id, claim uuid.UUID, r WorkloadRefusal) error
-	RestartWorkload(ctx context.Context, id uuid.UUID) (Workload, error)
+	RestartWorkload(ctx context.Context, id uuid.UUID, by ServiceRequester) (Workload, error)
 	SetWorkloadStatusPushed(ctx context.Context, id uuid.UUID, hash string) error
 	GetWorkload(ctx context.Context, owner, name string) (WorkloadView, error)
 	GetWorkloadByRun(ctx context.Context, runID uuid.UUID) (WorkloadView, error)
@@ -594,11 +594,44 @@ func (s PG) RecordWorkloadRefusal(ctx context.Context, id, claim uuid.UUID, r Wo
 	return ErrNotFound
 }
 
+// ServiceRequester is the sponsorship of service identity Service through which Person asked for a write, held
+// since Since. The zero value fences nothing.
+type ServiceRequester struct {
+	Service, Person string
+	Since           time.Time
+}
+
 // RestartWorkload marks the workload's spec as not launched, so the next claim starts a fresh run of it
 // (the old run is ended once that run is recorded). It leaves a claim in flight alone. ErrNotFound when
-// the workload is gone.
-func (s PG) RestartWorkload(ctx context.Context, id uuid.UUID) (Workload, error) {
-	return scanWorkload(s.Pool.QueryRow(ctx, `UPDATE workloads w SET current_generation = 0 WHERE w.id = $1 RETURNING `+workloadCols, id))
+// the workload is gone. With by.Person set, it is ErrIdentityDeactivated unless by.Person still holds that
+// sponsorship: the check takes the identity's row FOR SHARE, which a sponsor removal takes FOR UPDATE, so a
+// removal either commits first and refuses the restart or waits for its commit.
+func (s PG) RestartWorkload(ctx context.Context, id uuid.UUID, by ServiceRequester) (Workload, error) {
+	const restart = `UPDATE workloads w SET current_generation = 0 WHERE w.id = $1 RETURNING ` + workloadCols
+	if by.Person == "" {
+		return scanWorkload(s.Pool.QueryRow(ctx, restart, id))
+	}
+	var out Workload
+	err := s.inTx(ctx, func(q Querier) error {
+		var one int
+		err := q.QueryRow(ctx, `SELECT 1 FROM service_identities WHERE name = $1 FOR SHARE`, by.Service).Scan(&one)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrIdentityDeactivated
+		}
+		if err != nil {
+			return fmt.Errorf("store: restart workload: %w", err)
+		}
+		held, err := holdsServiceSponsorshipQ(ctx, q, by.Service, by.Person, by.Since)
+		if err != nil {
+			return err
+		}
+		if !held {
+			return ErrIdentityDeactivated
+		}
+		out, err = scanWorkload(q.QueryRow(ctx, restart, id))
+		return err
+	})
+	return out, err
 }
 
 // SetWorkloadStatusPushed records the hash of the status just sent to the workload's runner. It does not
