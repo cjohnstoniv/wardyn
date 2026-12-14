@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Defaults changed by this upgrade
+
+- **A person's own MCP server's tools are `mcp__own-<name>__<tool>` in runs created after the upgrade.** A person's rules and walls that name such a server's tools as `mcp__<name>__<tool>` no longer apply to it in those runs; change them to the new name. Organisation MCP servers keep their names, and a run created before the upgrade keeps its names. An organisation MCP server whose name starts with the word "Own" keeps its key, and saving it again asks for a name that does not.
+
 ### Added
 
 - An AWS sign-in for a `bedrock_sso` model provider or an AWS CLI component can run without a sign-in sandbox. With `WARDYN_AWS_SIGNIN=server`, `wardynd` requests the device code from AWS IAM Identity Center itself, the person approves it in their own browser, and AWS returns the session to `wardynd`, which stores it in that person's own secret namespace as before. `POST /api/v1/model-providers/{id}/sign-in` answers the verification link and code, `GET` on the same path reports progress, and `wardyn provider sign-in <id>` does both from a shell. It is a device-code sign-in, as the sandbox sign-in is. `wardynd` must reach `oidc.<region>.amazonaws.com` and `portal.sso.<region>.amazonaws.com`, through `WARDYN_DAEMON_PROXY_URL` where one is set; Setup shows a row for each. The default is `sandbox`.
@@ -162,6 +166,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - The runner's decision sink admits at most 64 connections at a time that have not finished their hello. A connection past the bound is closed unread, and a slot returns the moment its hello ends, however it ends, so sessions already established are unaffected.
 - An egress refusal row records `by`, `refusal_reason` and the policy layer only for a documented combination: each source has its own reason tokens, and `layer` and `layer_name` ride a policy-decided refusal only, with a unit name only beside the unit layer.
 - A model gateway URL with an IPv6 zone identifier is refused, and its validation errors name the problem without repeating the URL. A list source's refresh writes one more audit row when its failure class changes during an outage, and a unit's list binding reports the current `failure_class`.
+- A person's own MCP server is keyed `own-<name>` in a run, so its tools are `mcp__own-<name>__<tool>`, and no organisation MCP server's key starts with `own-`: saving an organisation MCP server whose name gives such a key answers `409` `component_name_conflict`. An organisation's tool rules name only organisation servers. A run created with a rule of the person's own, on a harness or in their walls, that names one of their servers by its key without `own-` gets a warning naming both names.
 
 ### Documentation
 
