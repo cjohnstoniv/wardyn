@@ -462,6 +462,7 @@ export const CHANGES = {
     user_type_priority: "User type priority",
     role_mapping: "Role mapping",
     delegate: "Portal registration",
+    console_portal: "Console portal registration",
     delegate_admission: "Portal admission change",
     portal_issuer_retire: "Portal issuer retirement",
     key_domain_assignment: "Key domain assignment",
