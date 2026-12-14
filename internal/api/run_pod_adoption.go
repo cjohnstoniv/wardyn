@@ -57,8 +57,9 @@ func (s *Server) podAdoptionSupport(ctx context.Context) *runner.PodAdoptionSupp
 }
 
 // podAdoptionReady says whether a pod in namespace can be adopted on the run's placement for the run's enforced class.
-// It is true only when the placement is this server's own Kubernetes substrate (not a runner pool, whose runners cannot
-// hold a pod in a governed namespace), that substrate lists namespace as governed and the namespace is ready, and the
+// It is true only when the placement is this server's own Kubernetes substrate (unpooled, or a pool's remote-hosted kind,
+// which is this server's own executors; never a runner, which cannot hold a pod in a governed namespace), that
+// substrate lists namespace as governed and the namespace is ready, and the
 // substrate serves class: a class another substrate takes (Docker, say) has no RuntimeClass name here, and the pod the
 // platform creates could not be held for it. Otherwise the sentence names which of those failed, and for a namespace
 // that is not ready it carries the refusal. A class of "" is read as CC1, as the substrate routing does. A test sets
@@ -67,7 +68,7 @@ func (s *Server) podAdoptionReady(ctx context.Context, place runPlacement, names
 	if s.adoptionReady != nil {
 		return s.adoptionReady(ctx, place, namespace)
 	}
-	if place.pooled {
+	if place.pooled && place.placement != types.PlacementRemote {
 		return false, "an adopted run runs on this server's own Kubernetes cluster, not on a runner"
 	}
 	if class == "" {
@@ -196,7 +197,7 @@ func (s *Server) adoptedRedirectRefusal(r *http.Request, req createRunRequest, s
 	return ref
 }
 
-// stepPodAdoption checks an adopted run's terms and keeps them on the fold: the placement can hold the pod, the
+// stepPodAdoption checks an adopted run's terms and keeps them on the fold: the placement can hold the pod at once, the
 // organisation and the run's own layers ask for no recording, the proxy is proven before the pod starts, and the containers fit the
 // run's size. At create it also reads the ticket, whose hash the run row stores and whose plain form rides the 201
 // once. Image admission is stepContainerAdmission's, after every cheaper gate. A run that is not adopted passes.
@@ -214,8 +215,12 @@ func (s *Server) stepPodAdoption(f *runFold, _ *foldRecorder) bool {
 	if adoptedGrantsRefusal(*f.req, f.spec).write(s, f.w, f.r) {
 		return false
 	}
-	if f.place.pooled {
+	if f.place.pooled && f.place.placement != types.PlacementRemote {
 		return refuse("an adopted run runs on this server's own Kubernetes cluster; its runner pool would place it on a runner, which cannot hold a pod in your namespace")
+	}
+	// Only the create's 201 carries the ticket, and a run that waits in its pool's queue is answered without one.
+	if f.queued {
+		return refuse("an adopted run cannot wait in its runner pool's queue, because its ticket is answered only when it is created; its pool caps its runs at once or has no room for it now")
 	}
 	if ok, why := s.podAdoptionReady(f.r.Context(), f.place, w.Namespace, f.enforced); !ok {
 		return refuse(why)
