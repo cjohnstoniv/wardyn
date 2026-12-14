@@ -43,8 +43,8 @@ func TestOperationsUpstreamProxyCheckNamesTheLaneThatIsCheckedWhere(t *testing.T
 		}
 	}
 
-	// (2) The secret lane's only check is at DISPATCH, and it degrades to direct
-	// egress with an audited reason rather than failing the run.
+	// (2) The secret lane's only check is at DISPATCH, and it refuses the run
+	// with an audited reason.
 	bedrock := upstreamDocSrc(t, "runs_bedrock.go")
 	for _, want := range []string{"func loadableUpstreamProxyURL(", `"unloadable-upstream-url"`, `upstreamURLHostRefused = "upstream-url-host-refused"`} {
 		if !strings.Contains(bedrock, want) {
@@ -66,7 +66,7 @@ func TestOperationsUpstreamProxyCheckNamesTheLaneThatIsCheckedWhere(t *testing.T
 		"`upstream_proxy_url` is checked at the write",
 		"A URL held in a secret is checked at\nDISPATCH instead, because no write-time validator can see inside the secret",
 		"`unloadable-upstream-url`, a\n`run.upstream_proxy.resolve` failure",
-		"the run falls back to direct egress",
+		"and the run does not start, rather than being delivered",
 		"it is delivered with the reason `upstream-url-host-refused`",
 	} {
 		if !strings.Contains(doc, want) {

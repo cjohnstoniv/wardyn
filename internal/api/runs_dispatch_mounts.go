@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"net/url"
 	"os"
 	"slices"
@@ -81,33 +82,81 @@ func boundRunnerOf(member userMountPosture, src string) string {
 	return ""
 }
 
+// upstreamProxyUnresolved is the refusal of a run whose site names an upstream proxy that cannot be resolved to a URL
+// the proxy can load. reason is the failure code resolveUpstreamProxyURL gives (the run.upstream_proxy.resolve row's
+// reason). Its sentence never carries a secret's value or the store's error text.
+type upstreamProxyUnresolved struct{ reason string }
+
+func (u *upstreamProxyUnresolved) Error() string {
+	return "the site's upstream proxy could not be resolved: " + u.reason
+}
+
+// upstreamProxyUnresolvedWords is each failure code in plain words, for the sentence a person reads.
+var upstreamProxyUnresolvedWords = map[string]string{
+	"site-config-read-error":  "the site settings could not be read",
+	"secret-read-failed":      "its secret could not be read",
+	"secret-not-found":        "its secret does not exist",
+	"reserved-secret-name":    "its secret name is reserved",
+	"no-secret-store":         "this server has no secret store",
+	"unsupported-scheme":      "its value is not an http proxy URL",
+	"unloadable-upstream-url": "its value is not an address the proxy can load",
+}
+
+// sentence is the refusal's fixed, actionable text; revive says the run is being revived, not started.
+func (u *upstreamProxyUnresolved) sentence(revive bool) string {
+	words, ok := upstreamProxyUnresolvedWords[u.reason]
+	if !ok {
+		words = "its value could not be used"
+	}
+	lead, again := "This run was not started", "start the run again"
+	if revive {
+		lead, again = "This run was not revived", "revive it again"
+	}
+	return lead + ": the site's upstream proxy could not be resolved (" + words + "). Fix the upstream proxy setting or its secret in Site settings, then " + again + "."
+}
+
+// reviveRefusal is the revive's refusal for u: 409, reasonUpstreamProxyUnresolved, before the claim.
+func (u *upstreamProxyUnresolved) reviveRefusal() *reviveError {
+	return reviveRefused(http.StatusConflict, reasonUpstreamProxyUnresolved, u.sentence(true))
+}
+
+// refuseUnresolvedUpstreamProxy fails the run at dispatch for an upstream proxy that cannot be resolved: a run.dispatch
+// failure row names reasonUpstreamProxyUnresolved and the run's failure hint is the fixed sentence.
+func (s *Server) refuseUnresolvedUpstreamProxy(ctx context.Context, run types.AgentRun, u *upstreamProxyUnresolved) {
+	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.dispatch", run.ID.String(), "failure",
+		mustJSON(map[string]any{"reason": reasonUpstreamProxyUnresolved})))
+	s.failAndRevoke(context.WithoutCancel(ctx), run.ID, types.RunStarting, u.sentence(false))
+}
+
 // resolveRunUpstreamProxy resolves the operator-wide upstream/corp proxy (site-config → ProxyConfig.UpstreamProxyURL)
 // from site_config.UpstreamProxyURL or, for a credential-bearing URL, the secret named by UpstreamProxySecretRef
 // (resolveUpstreamProxyURL prefers the plain URL). A cred-bearing URL lands only in the sidecar's rendered config and
 // the run's sealed stored config (#1176), like RunToken, never on the sandbox side.
-// Fail safe: no URL, an unresolvable secret, a non-http URL, or one the sidecar's own parser
-// (proxy.ValidUpstreamProxyURL) refuses returns "" (direct egress) plus an audit event, never a failed run or a config
-// that exits the sidecar at startup. A URL refused for its host's spelling alone (upstreamURLHostRefused) is returned
-// with the failure audited, so the sidecar refuses it and the run stops rather than bypass the named proxy.
+// A site that names an upstream proxy that cannot be resolved (a secret that cannot be read or does not exist, a reserved
+// secret name, no secret store, a value that is not an http URL or that the sidecar's own parser
+// (proxy.ValidUpstreamProxyURL) refuses, an unreadable site config) writes the run.upstream_proxy.resolve failure row
+// with its reason and returns *upstreamProxyUnresolved: the dispatch fails the run and the revive is refused, so no run
+// goes direct that was meant to use the proxy. A URL refused for its host's spelling alone (upstreamURLHostRefused) is
+// returned with the failure audited, so the sidecar refuses it and the run stops. Nothing configured is direct egress.
 //
 // noHop is why the run has no upstream hop whatever the site config holds (upstreamNoHopReason), or "": none is
 // resolved, no secret is read, and the row says so with that reason.
-func (s *Server) resolveRunUpstreamProxy(ctx context.Context, runID uuid.UUID, siteCfg types.SiteConfig, siteCfgErr error, noHop string) string {
+func (s *Server) resolveRunUpstreamProxy(ctx context.Context, runID uuid.UUID, siteCfg types.SiteConfig, siteCfgErr error, noHop string) (string, *upstreamProxyUnresolved) {
 	if noHop != "" {
 		s.recordAudit(ctx, s.auditEvent(&runID, types.ActorSystem, "wardynd", "run.upstream_proxy.resolve",
 			runID.String(), "success", mustJSON(map[string]any{"in_effect": false, "reason": noHop})))
-		return ""
+		return "", nil
 	}
 	if siteCfgErr != nil {
 		s.recordAudit(ctx, s.auditEvent(&runID, types.ActorSystem, "wardynd", "run.upstream_proxy.resolve",
 			runID.String(), "failure", mustJSON(map[string]any{"in_effect": false, "reason": "site-config-read-error"})))
-		return ""
+		return "", &upstreamProxyUnresolved{reason: "site-config-read-error"}
 	}
 	if siteCfg.UpstreamProxyURL == "" && siteCfg.UpstreamProxySecretRef == "" {
 		// Recorded too, so "no upstream configured" is told apart from "the event is missing".
 		s.recordAudit(ctx, s.auditEvent(&runID, types.ActorSystem, "wardynd", "run.upstream_proxy.resolve",
 			runID.String(), "success", mustJSON(map[string]any{"in_effect": false, "reason": "not-configured"})))
-		return ""
+		return "", nil
 	}
 	var getSecret func(context.Context, string) ([]byte, error)
 	if s.cfg.Secrets != nil {
@@ -124,7 +173,13 @@ func (s *Server) resolveRunUpstreamProxy(ctx context.Context, runID uuid.UUID, s
 		// can see it.
 		sec := s.cfg.Secrets.For("")
 		getSecret = func(ctx context.Context, name string) ([]byte, error) {
-			return sec.Get(secretstore.WithPurpose(ctx, secretstore.PurposeDispatch), name)
+			val, err := sec.Get(secretstore.WithPurpose(ctx, secretstore.PurposeDispatch), name)
+			if err != nil && !errors.Is(err, secretstore.ErrNotFound) {
+				// The store's error text stays in the log; the run's sentence and the audit row carry the reason alone.
+				slog.WarnContext(ctx, "wardynd: upstream proxy secret could not be read",
+					slog.String("run_id", runID.String()), slog.String("secret_ref", name), slog.Any("err", err))
+			}
+			return val, err
 		}
 	}
 	detail := map[string]any{
@@ -136,12 +191,15 @@ func (s *Server) resolveRunUpstreamProxy(ctx context.Context, runID uuid.UUID, s
 		detail["in_effect"] = false
 		s.recordAudit(ctx, s.auditEvent(&runID, types.ActorSystem, "wardynd", "run.upstream_proxy.resolve",
 			runID.String(), "failure", mustJSON(detail)))
-		return resolved // "" (direct egress), or a URL refused for its host's spelling, which stops the run
+		if failReason == upstreamURLHostRefused {
+			return resolved, nil // delivered: the proxy refuses its config and the run stops
+		}
+		return "", &upstreamProxyUnresolved{reason: failReason}
 	}
 	detail["in_effect"] = resolved != ""
 	s.recordAudit(ctx, s.auditEvent(&runID, types.ActorSystem, "wardynd", "run.upstream_proxy.resolve",
 		runID.String(), "success", mustJSON(detail)))
-	return resolved
+	return resolved, nil
 }
 
 // envEnabled reports whether an operator env-toggle named by env is truthy

@@ -649,7 +649,11 @@ func (s *Server) refreshDeploymentConfig(ctx context.Context, run types.AgentRun
 	if !remotePlacement(run.Placement) {
 		return s.refreshLocalDeploymentConfig(ctx, run, sc, cfg)
 	}
-	cfg.UpstreamProxyURL = s.resolveRunUpstreamProxy(ctx, run.ID, sc, nil, upstreamNoHopReason(run))
+	upstream, refused := s.resolveRunUpstreamProxy(ctx, run.ID, sc, nil, upstreamNoHopReason(run))
+	if refused != nil {
+		return refused
+	}
+	cfg.UpstreamProxyURL = upstream
 	cfg.UpstreamProxyNoProxy = sc.UpstreamProxyNoProxy
 	cfg.TrustedCAPEM = s.cfg.TrustedCAPEM
 	cfg.InternalHosts = currentInternalHosts(cfg.InternalHosts, sc)
@@ -694,6 +698,10 @@ func (s *Server) reviveOwnerRecheck(ctx context.Context, run types.AgentRun, cfg
 			s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.revive", run.ID.String(), "denied", mustJSON(map[string]any{"reason": denied.Reason})))
 			return reviveRefused(denied.Reason.Status(), string(denied.Reason), denied.Error())
 		}
+		var unresolved *upstreamProxyUnresolved
+		if errors.As(err, &unresolved) {
+			return unanswered(unresolved.reviveRefusal())
+		}
 		if err != nil {
 			return unanswered(reviveRefused(http.StatusServiceUnavailable, reasonReviveOwnerAuthorityUnreadable, loggedMsg(ctx, "re-check local placement authority", err)))
 		}
@@ -725,6 +733,10 @@ func (s *Server) reviveOwnerRecheck(ctx context.Context, run types.AgentRun, cfg
 	}
 	if err == nil && ref == nil && !local {
 		err = s.refreshDeploymentConfig(ctx, run, cfg)
+	}
+	var unresolved *upstreamProxyUnresolved
+	if errors.As(err, &unresolved) {
+		return unanswered(unresolved.reviveRefusal())
 	}
 	if err != nil {
 		return unanswered(reviveRefused(http.StatusServiceUnavailable, reasonReviveOwnerAuthorityUnreadable, loggedMsg(ctx, "re-check the run owner's authority", err)))

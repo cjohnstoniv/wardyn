@@ -149,7 +149,7 @@ func classifyProxyProbe(res probeRunResult, subj proxyProbeSubject, controlPlane
 			// use — the probe went direct exactly like a real run would, and must
 			// say so rather than reading like an unconfigured proxy (the branch
 			// below).
-			resp.Detail = fmt.Sprintf("Reached %s directly in %s — payloads matched, but the configured upstream proxy was NOT used: %s. A run would go direct too, not through the chain you configured.",
+			resp.Detail = fmt.Sprintf("Reached %s directly in %s — payloads matched, but the configured upstream proxy was NOT used: %s. A run would not start with this setting.",
 				subj.endpoints, elapsed, upstreamFailDetail(subj.resolveFailReason))
 		default:
 			resp.Detail = fmt.Sprintf("Reached %s directly in %s — payloads matched. No proxy is configured and none was needed; sandboxes on this host go straight out.",
@@ -300,6 +300,7 @@ var upstreamResolveFailDetail = map[string]string{
 	"reserved-secret-name":    "its secret ref names a reserved secret",
 	"no-secret-store":         "no secret store is configured",
 	"secret-not-found":        "its secret ref does not resolve to a stored secret",
+	"secret-read-failed":      "its secret could not be read",
 
 	// Delivered, not dropped: the run's proxy refuses its config, so no run starts until it is rewritten.
 	upstreamURLHostRefused: "its host is written in a spelling the proxy refuses in every request, so no run starts until it is rewritten",

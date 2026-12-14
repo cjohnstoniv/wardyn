@@ -548,7 +548,11 @@ func (s *Server) viaOrgEngineConfigUsing(ctx context.Context, runID uuid.UUID) (
 	// remembered for the setting that was refused. A secret's revision stands for the value the resolve read only
 	// when it is the same before and after it; otherwise the build's setting cannot be named.
 	setting, named := s.viaOrgUpstreamSettingOf(ctx, sc)
-	cfg.UpstreamProxyURL = s.resolveRunUpstreamProxy(ctx, runID, sc, nil, noHop)
+	upstream, refused := s.resolveRunUpstreamProxy(ctx, runID, sc, nil, noHop)
+	if refused != nil {
+		return nil, viaOrgUpstreamSetting{}, false, refused
+	}
+	cfg.UpstreamProxyURL = upstream
 	cfg.UpstreamProxyNoProxy = sc.UpstreamProxyNoProxy
 	if after, ok := s.viaOrgUpstreamSettingOf(ctx, sc); !ok || after != setting {
 		named = false

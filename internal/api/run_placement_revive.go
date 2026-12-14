@@ -56,7 +56,11 @@ func (s *Server) refreshLocalDeploymentConfig(ctx context.Context, run types.Age
 	cfg.Policy, cfg.MITMHosts = stripped.ProxyConfig.Policy, stripped.ProxyConfig.MITMHosts
 	cfg.ADOGrant = laptopADOGate(cfg, stripped.ProxyConfig.ADOGrant)
 	// "" for every run here (a person's runner, or No network), recorded as a dispatch records it; no secret is read.
-	cfg.UpstreamProxyURL = s.resolveRunUpstreamProxy(ctx, run.ID, sc, nil, upstreamNoHopReason(run))
+	upstream, refused := s.resolveRunUpstreamProxy(ctx, run.ID, sc, nil, upstreamNoHopReason(run))
+	if refused != nil {
+		return refused
+	}
+	cfg.UpstreamProxyURL = upstream
 	cfg.TrustedCAPEM = ""
 	cfg.UpstreamProxyNoProxy = nil
 	cfg.InternalHosts = currentInternalHosts(cfg.InternalHosts, sc)

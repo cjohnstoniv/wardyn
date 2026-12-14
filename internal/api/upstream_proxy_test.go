@@ -20,7 +20,7 @@ import (
 // TestResolveUpstreamProxyURL covers the site-config → ProxyConfig.UpstreamProxyURL
 // resolution dispatchRun performs: a plain URL is preferred when set, a
 // secret ref resolves to a URL otherwise, neither configured is a safe no-op,
-// and an https value (from either source) is skipped (the sidecar's
+// and an https value (from either source) is refused (the sidecar's
 // parseUpstreamProxy only supports http — see resolveUpstreamProxyURL's doc).
 func TestResolveUpstreamProxyURL(t *testing.T) {
 	ctx := context.Background()
@@ -46,7 +46,18 @@ func TestResolveUpstreamProxyURL(t *testing.T) {
 		}
 	})
 
-	t.Run("missing secret fails safe", func(t *testing.T) {
+	t.Run("a secret read error is its own reason, not secret-not-found", func(t *testing.T) {
+		for name, readErr := range map[string]error{
+			"store unavailable": secretstore.ErrUnavailable, "decrypt": errors.New("decrypt: bad tag"), "cancelled": context.Canceled,
+		} {
+			url, reason := resolveUpstreamProxyURL(ctx, "", "corp-proxy-url", func(context.Context, string) ([]byte, error) { return nil, readErr })
+			if url != "" || reason != "secret-read-failed" {
+				t.Errorf("%s: got (%q, %q), want (\"\", \"secret-read-failed\")", name, url, reason)
+			}
+		}
+	})
+
+	t.Run("missing secret is secret-not-found", func(t *testing.T) {
 		url, reason := resolveUpstreamProxyURL(ctx, "", "no-such-secret", sec.Get)
 		if url != "" {
 			t.Errorf("url = %q, want empty on unresolved secret", url)
@@ -56,7 +67,7 @@ func TestResolveUpstreamProxyURL(t *testing.T) {
 		}
 	})
 
-	t.Run("no secret store configured fails safe", func(t *testing.T) {
+	t.Run("no secret store configured is no-secret-store", func(t *testing.T) {
 		url, reason := resolveUpstreamProxyURL(ctx, "", "corp-proxy-url", nil)
 		if url != "" || reason != "no-secret-store" {
 			t.Errorf("got (%q, %q), want (\"\", \"no-secret-store\")", url, reason)
@@ -104,8 +115,8 @@ func TestResolveUpstreamProxyURL(t *testing.T) {
 	t.Run("plain https URL is skipped, no fallback to the secret ref", func(t *testing.T) {
 		url, reason := resolveUpstreamProxyURL(ctx, "https://proxy.corp:8443", "corp-proxy-url", sec.Get)
 		if url != "" || reason != "unsupported-scheme" {
-			t.Errorf("got (%q, %q), want (\"\", \"unsupported-scheme\") — a bad plain URL must fail safe, "+
-				"not silently fall back to the secret", url, reason)
+			t.Errorf("got (%q, %q), want (\"\", \"unsupported-scheme\") — a bad plain URL is refused, "+
+				"not silently replaced by the secret", url, reason)
 		}
 	})
 }
@@ -128,8 +139,8 @@ func TestUpstreamProxy_MemberRowNeverChangesURL(t *testing.T) {
 	h.srv.cfg.Secrets = sec
 	siteCfg := types.SiteConfig{UpstreamProxySecretRef: "corp-proxy-url"}
 
-	got := h.srv.resolveRunUpstreamProxy(context.Background(), uuid.New(), siteCfg, nil, "")
-	if got != "http://legit-proxy.corp:8080" {
+	got, refused := h.srv.resolveRunUpstreamProxy(context.Background(), uuid.New(), siteCfg, nil, "")
+	if refused != nil || got != "http://legit-proxy.corp:8080" {
 		t.Fatalf("resolveRunUpstreamProxy = %q, want the operator's URL — "+
 			"a member row named as the site-config ref must never change it", got)
 	}
@@ -137,15 +148,15 @@ func TestUpstreamProxy_MemberRowNeverChangesURL(t *testing.T) {
 
 // TestUpstreamProxy_SecretLaneResolvesThroughTheAuditedStore: wardynd's store
 // is secretstore.Audited, which refuses a read whose context says no purpose.
-// The secret lane must mark its read, or every run silently falls back to
-// direct egress, recorded as secret-not-found.
+// The secret lane must mark its read, or every run is refused for a secret
+// that could not be read.
 func TestUpstreamProxy_SecretLaneResolvesThroughTheAuditedStore(t *testing.T) {
 	sec := &memSecrets{m: map[string][]byte{"corp-proxy-url": []byte("http://legit-proxy.corp:8080")}}
 	h := newHarness(t)
 	h.srv.cfg.Secrets = secretstore.Audited(sec, &recRecorder{})
 	siteCfg := types.SiteConfig{UpstreamProxySecretRef: "corp-proxy-url"}
-	if got := h.srv.resolveRunUpstreamProxy(context.Background(), uuid.New(), siteCfg, nil, ""); got != "http://legit-proxy.corp:8080" {
-		t.Fatalf("resolveRunUpstreamProxy through the audited store = %q, want the secret's URL", got)
+	if got, refused := h.srv.resolveRunUpstreamProxy(context.Background(), uuid.New(), siteCfg, nil, ""); refused != nil || got != "http://legit-proxy.corp:8080" {
+		t.Fatalf("resolveRunUpstreamProxy through the audited store = (%q, %v), want the secret's URL", got, refused)
 	}
 }
 
@@ -199,8 +210,8 @@ func TestUpstreamProxyURL_PortIsGatedByTheSidecarsOwnLoader(t *testing.T) {
 func TestResolveRunUpstreamProxy_NotConfiguredIsAudited(t *testing.T) {
 	h := newHarness(t)
 	runID := uuid.New()
-	if got := h.srv.resolveRunUpstreamProxy(context.Background(), runID, types.SiteConfig{}, nil, ""); got != "" {
-		t.Fatalf("resolveRunUpstreamProxy = %q, want \"\" (direct egress)", got)
+	if got, refused := h.srv.resolveRunUpstreamProxy(context.Background(), runID, types.SiteConfig{}, nil, ""); got != "" || refused != nil {
+		t.Fatalf("resolveRunUpstreamProxy = (%q, %v), want (\"\", nil): direct egress", got, refused)
 	}
 	ev := findAudit(h.audit.events, runID, "run.upstream_proxy.resolve", "success")
 	if ev == nil {
@@ -228,8 +239,8 @@ func TestResolveRunUpstreamProxy_NoHopReasons(t *testing.T) {
 		t.Run(reason, func(t *testing.T) {
 			h := newHarness(t)
 			runID := uuid.New()
-			if got := h.srv.resolveRunUpstreamProxy(context.Background(), runID, siteCfg, nil, reason); got != "" {
-				t.Fatalf("resolveRunUpstreamProxy = %q, want \"\"", got)
+			if got, refused := h.srv.resolveRunUpstreamProxy(context.Background(), runID, siteCfg, nil, reason); got != "" || refused != nil {
+				t.Fatalf("resolveRunUpstreamProxy = (%q, %v), want (\"\", nil)", got, refused)
 			}
 			ev := findAudit(h.audit.snapshot(), runID, "run.upstream_proxy.resolve", "success")
 			if ev == nil {
@@ -240,8 +251,8 @@ func TestResolveRunUpstreamProxy_NoHopReasons(t *testing.T) {
 			}
 			// The reason is checked before the site config read error: such a run has no hop either way.
 			errID := uuid.New()
-			if got := h.srv.resolveRunUpstreamProxy(context.Background(), errID, siteCfg, errors.New("site config unreadable"), reason); got != "" {
-				t.Fatalf("resolveRunUpstreamProxy with a site config read error = %q, want \"\"", got)
+			if got, refused := h.srv.resolveRunUpstreamProxy(context.Background(), errID, siteCfg, errors.New("site config unreadable"), reason); got != "" || refused != nil {
+				t.Fatalf("resolveRunUpstreamProxy with a site config read error = (%q, %v), want (\"\", nil)", got, refused)
 			}
 			if ev := findAudit(h.audit.snapshot(), errID, "run.upstream_proxy.resolve", "success"); ev == nil || string(ev.Data) != `{"in_effect":false,"reason":"`+reason+`"}` {
 				t.Errorf("with a site config read error: event = %v, want success, in_effect false and reason %s; events=%s", ev, reason, auditDump(h.audit.snapshot(), errID))
@@ -249,8 +260,8 @@ func TestResolveRunUpstreamProxy_NoHopReasons(t *testing.T) {
 		})
 	}
 	h := newHarness(t)
-	if got := h.srv.resolveRunUpstreamProxy(context.Background(), uuid.New(), siteCfg, nil, ""); got != "http://proxy.corp.internal:3128" {
-		t.Errorf("resolveRunUpstreamProxy with no reason = %q, want the site's upstream proxy", got)
+	if got, refused := h.srv.resolveRunUpstreamProxy(context.Background(), uuid.New(), siteCfg, nil, ""); refused != nil || got != "http://proxy.corp.internal:3128" {
+		t.Errorf("resolveRunUpstreamProxy with no reason = (%q, %v), want the site's upstream proxy", got, refused)
 	}
 }
 
