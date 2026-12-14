@@ -51,11 +51,23 @@ type GovernanceRequestList struct {
 	ImageOffered bool `json:"image_offered"`
 }
 
-// ListGovernanceRequests lists the requests the caller may see and the elevations offered to them. GET
-// /api/v1/governance/requests. A server older than requests answers 404, returned as the *APIError.
+// ListGovernanceRequests lists the requests the caller may see and the elevations offered to them, reading
+// every page the server serves. GET /api/v1/governance/requests. A server older than requests answers 404,
+// returned as the *APIError.
 func (c *Client) ListGovernanceRequests(ctx context.Context) (GovernanceRequestList, error) {
-	var out GovernanceRequestList
-	err := c.do(ctx, http.MethodGet, "/api/v1/governance/requests", nil, &out)
+	out := GovernanceRequestList{Requests: []GovernanceRequest{}}
+	err := readAllPages(func(o ListOpts) (int, bool, error) {
+		var page GovernanceRequestList
+		var hdr http.Header
+		if err := c.do(ctx, http.MethodGet, appendListOpts("/api/v1/governance/requests", []ListOpts{o}), nil, &page, &hdr); err != nil {
+			return 0, false, err
+		}
+		if o.Offset == 0 {
+			out.Offered, out.ImageOffered = page.Offered, page.ImageOffered
+		}
+		out.Requests = append(out.Requests, page.Requests...)
+		return len(page.Requests), hdr.Get("X-Wardyn-Truncated") == "true", nil
+	})
 	return out, err
 }
 

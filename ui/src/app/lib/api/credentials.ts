@@ -9,6 +9,7 @@
 // Both admin tiers read/act (K5-A); a member is refused at the route.
 import type { TokenDisposition } from "../types/service-identities";
 import { asJson, errText, HttpError, LIST_LIMIT, unwrapList, wfetch } from "./core";
+import { readEveryPage } from "./pages";
 
 export interface CredentialRow {
   person: string;
@@ -125,12 +126,19 @@ export const credentials = {
   // GET /api/v1/model-providers/credentials -> the inventory. 503
   // (credInventoryNoMeta) when the configured secret store keeps no
   // credential metadata at all — the body's `error` names it verbatim.
+  // The route pages its rows by limit and offset, so this reads every page; the
+  // counts are the whole fleet's on each, so the first page's stand.
   async listInventory(): Promise<CredentialInventory> {
-    const res = await wfetch("/model-providers/credentials", { method: "GET" });
-    if (!res.ok) {
-      throw new HttpError(res.status, await errText(res));
-    }
-    return asJson<CredentialInventory>(res);
+    const pages = await readEveryPage<CredentialInventory>(
+      "/model-providers/credentials",
+      { method: "GET" },
+      async (res) => {
+        if (!res.ok) throw new HttpError(res.status, await errText(res));
+        return asJson<CredentialInventory>(res);
+      },
+      (page) => unwrapList<CredentialRow>(page.credentials).length,
+    );
+    return { ...pages[0], credentials: pages.flatMap((p) => unwrapList<CredentialRow>(p.credentials)) };
   },
 
   // GET /api/v1/tokens?minted_for_others=true (#1477): the unrevoked tokens an

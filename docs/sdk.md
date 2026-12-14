@@ -721,7 +721,7 @@ A template is a saved run setup, whole or partial, kept for yourself, published 
 
 | Method | Route | Who |
 |---|---|---|
-| `ListTemplates` | `GET /api/v1/templates` | any signed-in person; each row is one they may read |
+| `ListTemplates` | `GET /api/v1/templates` | any signed-in person; each row is one they may read. Paged by `?limit=` and `?offset=` (200 rows unless asked for more, at most 1000); `X-Wardyn-Truncated: true` says another page follows, and `ListTemplates` reads every page |
 | `GetTemplate` | `GET /api/v1/templates/{id}`, `/revisions/{revision}` | a reader of that template |
 | `SaveTemplate` | `POST /api/v1/templates`, `PUT /api/v1/templates/{id}` | the owner (personal), an organisation administrator (organisation), the group's template managers (group) |
 | `DeleteTemplate` | `DELETE /api/v1/templates/{id}` | as `SaveTemplate` |
@@ -2257,7 +2257,7 @@ applied only once another approver approves it. The SDK never reads it as a save
   image by digest; `ImageOffered` on the list says whether the caller may ask), `ApproveGovernanceRequest` and
   `RejectGovernanceRequest(ctx, id, reason)` (`POST /api/v1/governance/requests/{id}/approve` and `/reject`) are the
   held requests. Any signed-in person reaches them; the list holds the requests the caller asked or may decide
-  (pending, and decided in the last day) and `offered`, the units the caller may ask an elevation in. The
+  (pending, and decided in the last day) and `offered`, the units the caller may ask an elevation in. The requests page by `?limit=` and `?offset=` over the ones the caller may see (200 unless asked for more, at most 1000), with `X-Wardyn-Truncated: true` while another page follows; `ListGovernanceRequests` reads every page. The
   requester's own reject withdraws. A server without requests answers `404`, returned as the `*APIError`.
   `PlanGovernance` and `ApplyGovernanceResult` leave memberships with an `expires_at` (elevations) out of both
   sides, so a saved document never writes one back as permanent or prunes it.
