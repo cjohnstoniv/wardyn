@@ -1665,7 +1665,7 @@ In-kernel controls for the run. A layer below can only turn enforcement on, neve
 - Exact and case-sensitive on the tool name the harness reports.
 - There is no pattern matching — a glob over tool names invites a rule that reads narrower than it matches, and a harness exposes a small enumerable set.
 - The one wildcard is the literal `"*"`, which sets the default for unmatched tools; put `{"tool": "*", "effect": "deny"}` last for an allowlist-shaped policy.
-- An MCP tool is `mcp__<server>__<tool>`, where `<server>` is the server's key: an organisation server's name in lower-case letters, digits and hyphens, and a person's own server's the same behind `own-` (`mcp__own-linear__create_issue`). No organisation server's key starts with `own-`: a save that would give one is refused with `component_name_conflict`. So an organisation's rules never name a person's server. A run keeps the keys it was created with.
+- An MCP tool is `mcp__<server>__<tool>`. An organisation server's key is its name in lower-case letters, digits and hyphens; a person's own server's is the same behind `own-`. No organisation server's key starts with `own-`, so an organisation's rules never name a person's server.
 
 **Empty is today's behaviour**, exactly: every gated call under `hold` goes to a human. A policy written before this field behaves identically.
 
