@@ -139,12 +139,10 @@ func toolLaneDefault(req createRunRequest) types.ToolEffect {
 // before. A run already on the gated lane (an explicit hold, the profile's or the
 // autonomy level's) keeps its own default, a hold.
 func (s *Server) applyToolPosture(req *createRunRequest, spec *types.RunPolicySpec) {
-	if requestIsInteractive(*req) || req.TaskMode == "exec" || !slices.ContainsFunc(taskAgents(*req), agentHasHoldLane) || req.ToolApprovals == "hold" {
+	if !toolLaneEligible(*req) || req.ToolApprovals == "hold" {
 		return
 	}
-	if !slices.ContainsFunc(req.Tools, hasPersonalToolRules) && len(spec.ToolArgRules) == 0 && !slices.ContainsFunc(spec.ToolRules, func(r types.ToolRule) bool {
-		return r.Effect == types.ToolHold || r.Effect == types.ToolApproveEach || r.Effect == types.ToolDeny
-	}) {
+	if !slices.ContainsFunc(req.Tools, hasPersonalToolRules) && !policyRulesHoldTools(*spec) {
 		return
 	}
 	req.ToolApprovals = "hold"
@@ -152,6 +150,20 @@ func (s *Server) applyToolPosture(req *createRunRequest, spec *types.RunPolicySp
 		*spec = spec.Clone()
 		spec.ToolRules = append(spec.ToolRules, types.ToolRule{Tool: "*", Effect: types.ToolAllow})
 	}
+}
+
+// toolLaneEligible is a background run of a harness with Wardyn's gate: the only run a policy can put on the hold lane
+// (applyToolPosture, applyInnerWallsHold).
+func toolLaneEligible(req createRunRequest) bool {
+	return !requestIsInteractive(req) && req.TaskMode != "exec" && slices.ContainsFunc(taskAgents(req), agentHasHoldLane)
+}
+
+// policyRulesHoldTools is the policy's half of applyToolPosture's test, which holdImposedBy reads too: a rule that
+// holds, asks or blocks a tool, or any argument rule. A person's own rules (req.Tools) are not the policy's.
+func policyRulesHoldTools(spec types.RunPolicySpec) bool {
+	return len(spec.ToolArgRules) > 0 || slices.ContainsFunc(spec.ToolRules, func(r types.ToolRule) bool {
+		return r.Effect == types.ToolHold || r.Effect == types.ToolApproveEach || r.Effect == types.ToolDeny
+	})
 }
 
 // toolRulesWithinPolicyRefusal holds every allow a person sends to the policy: a

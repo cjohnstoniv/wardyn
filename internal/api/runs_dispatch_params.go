@@ -44,6 +44,10 @@ type dispatchParams struct {
 	InteractiveStart string                  // "agent" opens the attach shell in the image's agent CLI; "" / "shell" = a bare shell. Interactive runs only.
 	SeedAutoTools    bool                    // true lets an interactive run's boot seed use tools before attach (--dangerously-skip-permissions for that pre-attach span). Interactive + agent-started + non-empty seed only.
 	ToolApprovals    string                  // "hold" routes an AUTONOMOUS run's tool calls to a Wardyn approval instead of running unsupervised. "" / "auto" = today's skip-permissions. Non-interactive runs only.
+	// HoldImposed names what, other than the person launching the run, keeps its tool calls on the hold lane
+	// (holdImposedBy), "" for a hold the person chose. Set from the create fold only; no request field carries it,
+	// because it decides whether a runner without managed files refuses the run (agentPolicyFor).
+	HoldImposed string
 	// ApprovalExpiryAfter mirrors Config.ApprovalExpiryAfter (dispatchRun sets
 	// it from s.cfg) — the SAME ceiling the approval-expiry sweeper actually
 	// expires a PENDING approval at. Carried onto the sandbox env only when

@@ -17,6 +17,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/agentpolicy"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
+	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
 // TestDispatchModeEnvCarriesTheAutonomyLevel pins the announcement half: the
@@ -104,7 +105,7 @@ func agentPolicyDispatchCeiling(t *testing.T, fr *fakeRunner, agent string, leve
 	run.Task = task
 	srv.dispatchRun(context.Background(), run, ceilingForDispatch(c, adoEntraUngraded(), bedrockCredUngraded()), dispatchParams{
 		RunToken: "run-token", Image: "wardyn/claude-code:latest",
-		Interactive: p.Interactive, ToolApprovals: p.ToolApprovals, TaskMode: p.TaskMode,
+		Interactive: p.Interactive, ToolApprovals: p.ToolApprovals, TaskMode: p.TaskMode, HoldImposed: p.HoldImposed,
 	})
 	ev := findAudit(audit.snapshot(), run.ID, "run.agent_policy.write", "success")
 	if ev == nil {
@@ -370,6 +371,117 @@ func TestAgentPolicyDispatchHoldRunGetsTheGatedFile(t *testing.T) {
 				t.Errorf("spec.ManagedFiles = %+v, want no HOLD-LANE (L1) substitution on an exec run", spec.ManagedFiles)
 			}
 		})
+	}
+}
+
+// TestAgentPolicyDispatchImposedHoldNeedsADeliveredFile: a hold governance or the run's policy imposed needs Claude
+// Code's managed settings, so a runner that does not deliver them, or cannot vouch for them (krun), refuses the run
+// before any sandbox exists, naming the cause and what to change. The same hold on a capable runner gets the gated
+// file, and a hold the person chose still launches without it (A-Q3).
+func TestAgentPolicyDispatchImposedHoldNeedsADeliveredFile(t *testing.T) {
+	const noFile = `runner "fake" does not deliver managed files`
+	krun := map[types.ConfinementClass]string{types.CC1: "oci/krun"}
+	for _, cause := range []string{holdByProfile, holdByAutonomy, holdByInnerWalls, holdByPolicyRules} {
+		for name, c := range map[string]struct {
+			fr  *fakeRunner
+			gap string
+		}{
+			"no managed files": {&fakeRunner{noManagedFiles: true}, noFile},
+			"krun":             {&fakeRunner{capsResolved: krun}, krunManagedFilesUnverified},
+		} {
+			t.Run(cause+", "+name, func(t *testing.T) {
+				_, data, st := agentPolicyDispatchParams(t, c.fr, "claude-code", "", "", dispatchParams{ToolApprovals: "hold", HoldImposed: cause})
+				if c.fr.createCalls != 0 || st.state != types.RunFailed {
+					t.Fatalf("CreateSandbox calls = %d, state = %s, want 0 and FAILED", c.fr.createCalls, st.state)
+				}
+				if want := string(imposedHoldRefusal(cause, c.gap)); st.failureHint != want {
+					t.Errorf("failure hint = %q, want %q", st.failureHint, want)
+				}
+				if data != nil {
+					t.Errorf("run.agent_policy.write %+v recorded for a run that was not launched", *data)
+				}
+			})
+		}
+	}
+
+	t.Run("a capable runner gets the gated file", func(t *testing.T) {
+		golden, err := os.ReadFile("../agentpolicy/testdata/L1-managed-settings.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec, data, _ := agentPolicyDispatchParams(t, &fakeRunner{}, "claude-code", types.AutonomyL1, "", dispatchParams{ToolApprovals: "hold", HoldImposed: holdByAutonomy})
+		if len(spec.ManagedFiles) != 1 || !bytes.Equal(spec.ManagedFiles[0].Content, golden) {
+			t.Fatalf("spec.ManagedFiles = %+v, want the one L1 document", spec.ManagedFiles)
+		}
+		if data == nil || !data.Delivered || data.ToolApprovals != "hold" {
+			t.Errorf("row = %+v, want delivered with tool_approvals=hold", data)
+		}
+	})
+
+	t.Run("a hold the person chose launches without the file", func(t *testing.T) {
+		fr := &fakeRunner{noManagedFiles: true}
+		spec, data, _ := agentPolicyDispatchParams(t, fr, "claude-code", "", "", dispatchParams{ToolApprovals: "hold"})
+		if fr.createCalls != 1 || len(spec.ManagedFiles) != 0 {
+			t.Fatalf("CreateSandbox calls = %d, managed files = %d, want 1 and none", fr.createCalls, len(spec.ManagedFiles))
+		}
+		if data == nil || data.Delivered || data.Reason != noFile {
+			t.Errorf("row = %+v, want delivered:false with reason %q", data, noFile)
+		}
+	})
+}
+
+// TestHoldImposedByNamesWhatImposedTheHold: each site that puts a background run on the hold lane whatever the caller
+// sent is a cause, also when the caller sent tool_approvals=hold too. A policy's tool rules or inner walls count only
+// where an admin wrote them (the ceiling, a stored or default policy, or an agent rule that binds the run) and the run
+// carries them; a hold the person chose, in their request or their own inline_policy, names none.
+func TestHoldImposedByNamesWhatImposedTheHold(t *testing.T) {
+	held := createRunRequest{Agent: "claude-code", Task: "t", ToolApprovals: "hold"}
+	personal := held
+	personal.Tools = []client.IncludedTool{{ID: "claude-code", Kind: "harness", DefaultEffect: types.ToolHold}}
+	interactive := held
+	interactive.Interactive = true
+	exec := held
+	exec.TaskMode = "exec"
+	none := types.RunPolicySpec{}
+	rules := types.RunPolicySpec{ToolRules: []types.ToolRule{{Tool: "Bash", Effect: types.ToolHold}}}
+	argRules := types.RunPolicySpec{ToolArgRules: []types.ToolArgRule{{Tool: "mcp__fs__write"}}}
+	walls := types.RunPolicySpec{HarnessInnerWalls: &types.HarnessInnerWalls{Approvals: types.InnerApprovalsWardyn}}
+	profile := governanceCeiling{Unit: &ResolvedUnit{ID: uuid.New(), Name: "held"}, Spec: rules}
+	from := func(kind string, spec types.RunPolicySpec) policySourceRecord {
+		return policySourceRecord{Kind: kind, Spec: spec}
+	}
+	// An agent rule's part as agentRulesRunStep keeps it, on a run whose policy is the person's own.
+	rule := func(r types.AgentRules) policySourceRecord {
+		return policySourceRecord{Kind: policyKindInline, agentRulesHold: []types.RunPolicySpec{agentRulesHoldSpec(r)}}
+	}
+	for name, c := range map[string]struct {
+		req     createRunRequest
+		spec    types.RunPolicySpec
+		ceiling governanceCeiling
+		source  policySourceRecord
+		level   types.AutonomyLevel
+		want    string
+	}{
+		"the profile's tool rules":                   {held, rules, profile, from(policyKindUnit, rules), "", holdByProfile},
+		"the autonomy level":                         {held, none, governanceCeiling{}, from(policyKindDefault, none), types.AutonomyL1, holdByAutonomy},
+		"a default policy's inner walls":             {held, walls, governanceCeiling{}, from(policyKindDefault, walls), "", holdByInnerWalls},
+		"the ceiling's inner walls":                  {held, walls, governanceCeiling{Spec: walls}, from(policyKindInline, none), "", holdByInnerWalls},
+		"a stored policy's tool rules":               {held, rules, governanceCeiling{}, from(policyKindStored, rules), "", holdByPolicyRules},
+		"a stored policy's argument rules":           {held, argRules, governanceCeiling{}, from(policyKindStored, argRules), "", holdByPolicyRules},
+		"the deployment default's rules, clamped in": {held, rules, governanceCeiling{Spec: rules}, from(policyKindInline, none), "", holdByPolicyRules},
+		"an agent rule's tool rules":                 {held, rules, governanceCeiling{}, rule(types.AgentRules{Spec: types.PersonalWallsSpec{ToolRules: &rules.ToolRules}}), "", holdByPolicyRules},
+		"an agent rule's inner walls":                {held, walls, governanceCeiling{}, rule(types.AgentRules{InnerWalls: walls.HarnessInnerWalls}), "", holdByInnerWalls},
+		"the person's own inline tool rules":         {held, rules, governanceCeiling{}, from(policyKindInline, rules), "", ""},
+		"the person's own inline inner walls":        {held, walls, governanceCeiling{}, from(policyKindInline, walls), "", ""},
+		"an admin's rules the run does not carry":    {personal, none, governanceCeiling{Spec: rules}, from(policyKindStored, none), "", ""},
+		"a hold the person sent":                     {held, none, governanceCeiling{}, from(policyKindDefault, none), types.AutonomyL2, ""},
+		"the person's own tool rules":                {personal, none, governanceCeiling{}, from(policyKindDefault, none), "", ""},
+		"an interactive run":                         {interactive, rules, profile, from(policyKindUnit, rules), types.AutonomyL1, ""},
+		"an exec run under a stored policy's rules":  {exec, rules, governanceCeiling{}, from(policyKindStored, rules), "", ""},
+	} {
+		if got := holdImposedBy(c.req, c.spec, c.ceiling, c.source, c.level); got != c.want {
+			t.Errorf("%s: holdImposedBy = %q, want %q", name, got, c.want)
+		}
 	}
 }
 

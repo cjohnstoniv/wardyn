@@ -31,7 +31,7 @@ func (s *Server) readEgressCandidateOrFail(ctx context.Context, run types.AgentR
 // False when any of the three failed, which has failed the run.
 func (s *Server) resolveAgentPolicyFiles(ctx context.Context, run types.AgentRun, p dispatchParams, ceiling dispatchCeiling,
 	sandboxEnv map[string]string) (agentPolicy runAgentPolicy, codexFiles, browserFiles []runner.ManagedFile, ok bool) {
-	agentPolicy, apErr := s.agentPolicyFor(ctx, run, p.Harnesses, p.holdLane(), ceiling.agentGuardrailLocks, p.attendedToolRules())
+	agentPolicy, apErr := s.agentPolicyFor(ctx, run, p.Harnesses, p.holdLane(), ceiling.agentGuardrailLocks, p.attendedToolRules(), p.HoldImposed)
 	// Codex's own sandbox, when the run's walls froze one (#2822).
 	codexFiles, cxErr := s.codexSandbox(ctx, run, sandboxEnv)
 	browserFiles, brErr := s.browserLockdown(ctx, run)

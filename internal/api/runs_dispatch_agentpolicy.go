@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -41,6 +42,8 @@ type runAgentPolicy struct {
 	// toolRules counts the distinct tool names the interactive run's rules
 	// wrote into the document (agentpolicy.WithToolRules); 0 when none.
 	toolRules int
+	// imposed is the hold's cause (holdImposedBy), "" for a hold the person chose; recorded so a move judges it too.
+	imposed string
 }
 
 // agentPolicyRefusal is an agentPolicyFor error that is the run's failure hint
@@ -135,7 +138,10 @@ func agentPolicyBasis(level types.AutonomyLevel, hold, locked bool) string {
 // follows the harness set, not only the started agent. attended is attendedToolRules: in an interactive run Claude Code's
 // managed settings enforce them, so they are written into the document (into the attended base where the level brings none); a
 // run whose rules cannot be written exactly, or whose runner cannot deliver the document, is refused (agentPolicyRefusal).
-func (s *Server) agentPolicyFor(ctx context.Context, run types.AgentRun, harnesses []types.RunHarness, hold, locked bool, attended []types.ToolRule) (runAgentPolicy, error) {
+// imposed is dispatchParams.HoldImposed: a hold run whose hold governance or its policy imposed is refused on such a runner
+// too (imposedHoldUndelivered), since that hold is the organisation's and the approval gate relies on the document; a hold
+// the person chose keeps the fallback above.
+func (s *Server) agentPolicyFor(ctx context.Context, run types.AgentRun, harnesses []types.RunHarness, hold, locked bool, attended []types.ToolRule, imposed string) (runAgentPolicy, error) {
 	doc, err := agentPolicyDocument(run.Agent, run.AutonomyLevel, harnesses, hold, locked, attended)
 	if err != nil {
 		return runAgentPolicy{}, err
@@ -143,7 +149,7 @@ func (s *Server) agentPolicyFor(ctx context.Context, run types.AgentRun, harness
 	if !doc.ok {
 		return runAgentPolicy{}, nil
 	}
-	p := runAgentPolicy{path: doc.path, hold: hold, locked: doc.locked, toolRules: doc.toolRules, bytes: len(doc.content)}
+	p := runAgentPolicy{path: doc.path, hold: hold, locked: doc.locked, toolRules: doc.toolRules, bytes: len(doc.content), imposed: imposed}
 	caps, err := s.runCapabilities(ctx, run)
 	if err != nil {
 		return runAgentPolicy{}, fmt.Errorf("the runner's capabilities could not be read, so whether it can deliver this run's managed settings (%s) is unknown: %w",
@@ -155,6 +161,9 @@ func (s *Server) agentPolicyFor(ctx context.Context, run types.AgentRun, harness
 		// Withheld covers krun too: the file is placed there, but a guest that
 		// runs as root could rewrite the rules it carries.
 		return runAgentPolicy{}, agentPolicyRefusal("This run was not launched: Claude Code's managed settings enforce its tool rules in an interactive run, and this runner cannot vouch for them: " + p.withheld)
+	}
+	if imposedHoldUndelivered(imposed, hold, doc.harness, p.withheld) {
+		return runAgentPolicy{}, imposedHoldRefusal(imposed, p.withheld)
 	}
 	if !deliverable {
 		return p, nil
@@ -234,10 +243,90 @@ func managedFilesGap(caps runner.Capabilities, class types.ConfinementClass) (re
 	}
 }
 
+// The causes holdImposedBy names: tokens, since a run's sandbox spec record keeps one (hold_imposed), each rendered
+// into the refusal sentence by holdCausePhrase.
+const (
+	holdByProfile     = "profile_tool_rules"
+	holdByAutonomy    = "autonomy_l1"
+	holdByInnerWalls  = "policy_inner_walls"
+	holdByPolicyRules = "policy_tool_rules"
+)
+
+// holdCausePhrase is the words a refusal names a cause with; a token this release does not know reads as itself.
+func holdCausePhrase(cause string) string {
+	switch cause {
+	case holdByProfile:
+		return "your governance profile's tool rules"
+	case holdByAutonomy:
+		return "this run's autonomy level (L1)"
+	case holdByInnerWalls:
+		return "the run policy's harness_inner_walls.approvals"
+	case holdByPolicyRules:
+		return "the run policy's tool rules"
+	}
+	return cause
+}
+
+// holdImposedBy names the first of the causes that put a background run on the hold lane whatever the person sent: the
+// governance profile's tool rules (effectiveToolApprovals), the autonomy level (autonomyDerive), the policy's
+// harness_inner_walls (applyInnerWallsHold) or the policy's own tool rules (applyToolPosture). Each test is the one its
+// site reads, so it holds when the caller also sent tool_approvals=hold. The policy's two count only where an admin
+// wrote them (governanceAuthored): the run's policy must carry them, and so must the ceiling, the stored or default
+// policy the run started from, or an agent rule that binds the run. "" when none holds: the hold, if any, is the
+// person's own (tool_approvals=hold, their own tool rules, or rules in their inline_policy, New Run edits, walls or
+// wall preset). spec is the fold's, before the person's rules are compiled into it (applyHarnessToolRules). A queued run reads the ceiling of its start, so a
+// hold the profile derived when it was queued is the person's own at start if the profile no longer holds.
+func holdImposedBy(req createRunRequest, spec types.RunPolicySpec, ceiling governanceCeiling, source policySourceRecord, level types.AutonomyLevel) string {
+	authored := governanceAuthored(ceiling, source)
+	switch {
+	case profileHoldsTools(req, ceiling):
+		return holdByProfile
+	case levelHoldsTools(level, requestIsInteractive(req)) && !isAdoptedRun(req):
+		return holdByAutonomy
+	case innerWallsHoldTools(req, spec) && slices.ContainsFunc(authored, innerWallsInWardyn):
+		return holdByInnerWalls
+	case toolLaneEligible(req) && policyRulesHoldTools(spec) && slices.ContainsFunc(authored, policyRulesHoldTools):
+		return holdByPolicyRules
+	}
+	return ""
+}
+
+// governanceAuthored is the policy an admin wrote for a run: its governance ceiling (the profile's, or the deployment
+// default for a person in none), and the stored policy, profile default or deployment default it started from, as
+// policySourceRecord holds it before any overlay or card edit, and the rules of each agent the run includes
+// (agentRulesRunStep), whatever its policy. Only an operator writes a stored policy (handleCreatePolicy,
+// handleUpdatePolicy), and only a security admin an agent's rules (handlePutAgentRules). An inline_policy is the
+// person's own.
+func governanceAuthored(ceiling governanceCeiling, source policySourceRecord) []types.RunPolicySpec {
+	authored := append([]types.RunPolicySpec{ceiling.Spec}, source.agentRulesHold...)
+	switch source.Kind {
+	case policyKindStored, policyKindDefault, policyKindUnit:
+		authored = append(authored, source.Spec)
+	}
+	return authored
+}
+
+// imposedHoldUndelivered is the one decision dispatch (agentPolicyFor) and the create door (managedSettingsRefusal) make
+// about an imposed hold: Claude Code's document on the hold lane, for a hold holdImposedBy named, on a runner whose
+// managedFilesGap reason is set (it does not deliver the file, or cannot vouch for it).
+func imposedHoldUndelivered(imposed string, hold bool, harness, gap string) bool {
+	return imposed != "" && hold && harness == claudeCodeHarness && gap != ""
+}
+
+// imposedHoldRefusal is the sentence both refuse with: the cause, the runner's gap, and what to change.
+func imposedHoldRefusal(imposed, gap string) agentPolicyRefusal {
+	cause := holdCausePhrase(imposed)
+	return agentPolicyRefusal(fmt.Sprintf("This run was not launched: its tool calls wait for a Wardyn approval because of %s, "+
+		"and Claude Code needs its managed settings for that, which this runner cannot deliver or vouch for: %s. "+
+		"Launch it on a runner that delivers managed files, such as Docker or Kubernetes, or ask an admin to change %s.", cause, gap, cause))
+}
+
 // managedSettingsRun is what the 201's warning reads of a run: the create
 // fold's outputs, plus the dispatch ceiling's guardrail-locks term.
 type managedSettingsRun struct {
 	req       *createRunRequest
+	ceiling   governanceCeiling // the fold's, which holdImposedBy reads
+	source    policySourceRecord
 	spec      types.RunPolicySpec
 	harnesses []types.RunHarness
 	level     types.AutonomyLevel
@@ -257,27 +346,52 @@ type managedSettingsRun struct {
 // runner is not chosen yet, so the warning stands only when every runner it could be bound to has the same gap. The run is
 // read once the gate may have derived its hold and the tool lane has settled, through requestIsInteractive, so a task-less
 // run takes the same lane here as at launch.
+// A hold governance or the run's policy imposed says nothing here: create refuses it (managedSettingsRefusal), and
+// a run waiting for a slot is refused at dispatch.
 func (s *Server) managedSettingsUndeliveredWarning(ctx context.Context, f managedSettingsRun, bound *types.AgentRun) []string {
-	req := f.req
-	if req.TaskMode == "exec" {
-		return nil
-	}
-	interactive := requestIsInteractive(*req)
-	hold := holdLane(interactive, req.ToolApprovals, req.TaskMode)
-	locked := f.locked
-	spec, harnessRules := applyHarnessToolRules(f.spec, req.Tools, toolLaneDefault(*req))
-	attended := dispatchParams{Interactive: interactive, Policy: spec, HarnessToolRules: harnessRules, Components: f.comps.dispatch()}.attendedToolRules()
-	doc, err := agentPolicyDocument(req.Agent, f.level, f.harnesses, hold, locked, attended)
-	if err != nil || !doc.ok {
-		return nil
-	}
-	reason, ok := s.placementManagedFilesGap(ctx, f, bound)
-	if !ok || reason == "" || doc.toolRules > 0 {
+	doc, hold, reason, ok := s.managedSettingsGap(ctx, f, bound)
+	if !ok || imposedHoldUndelivered(holdImposedBy(*f.req, f.spec, f.ceiling, f.source, f.level), hold, doc.harness, reason) {
 		return nil
 	}
 	return []string{fmt.Sprintf(
 		"%s's managed settings for %s are not delivered: %s, so this run's agent runs under its launch flags alone and a repository's own settings can let it run tools without asking",
-		autonomyAgentLabel(doc.harness), agentPolicyBasis(f.level, hold, locked), reason)}
+		autonomyAgentLabel(doc.harness), agentPolicyBasis(f.level, hold, f.locked), reason)}
+}
+
+// managedSettingsRefusal is agentPolicyFor's imposed-hold refusal said by a door that knows the runner the run lands
+// on (bound, as managedSettingsUndeliveredWarning reads it), before the run is answered: nil when dispatch would not
+// refuse it, or when nothing could be read.
+func (s *Server) managedSettingsRefusal(ctx context.Context, f managedSettingsRun, bound *types.AgentRun) *runRefusal {
+	doc, hold, reason, ok := s.managedSettingsGap(ctx, f, bound)
+	imposed := holdImposedBy(*f.req, f.spec, f.ceiling, f.source, f.level)
+	if !ok || !imposedHoldUndelivered(imposed, hold, doc.harness, reason) {
+		return nil
+	}
+	return runError(http.StatusUnprocessableEntity, reasonManagedSettingsUndelivered, string(imposedHoldRefusal(imposed, reason)))
+}
+
+// managedSettingsGap is what the create doors read of a run's managed settings: the document agentPolicyDocument picks,
+// whether the run is on the hold lane, and the gap of the runner it lands on (placementManagedFilesGap). ok is false
+// when there is nothing to say: an exec run, no document, no gap, a run dispatch refuses over its attended tool rules,
+// or capabilities that could not be read.
+func (s *Server) managedSettingsGap(ctx context.Context, f managedSettingsRun, bound *types.AgentRun) (doc agentPolicyDoc, hold bool, reason string, ok bool) {
+	req := f.req
+	if req.TaskMode == "exec" {
+		return agentPolicyDoc{}, false, "", false
+	}
+	interactive := requestIsInteractive(*req)
+	hold = holdLane(interactive, req.ToolApprovals, req.TaskMode)
+	spec, harnessRules := applyHarnessToolRules(f.spec, req.Tools, toolLaneDefault(*req))
+	attended := dispatchParams{Interactive: interactive, Policy: spec, HarnessToolRules: harnessRules, Components: f.comps.dispatch()}.attendedToolRules()
+	doc, err := agentPolicyDocument(req.Agent, f.level, f.harnesses, hold, f.locked, attended)
+	if err != nil || !doc.ok {
+		return agentPolicyDoc{}, false, "", false
+	}
+	reason, ok = s.placementManagedFilesGap(ctx, f, bound)
+	if !ok || reason == "" || doc.toolRules > 0 {
+		return agentPolicyDoc{}, false, "", false
+	}
+	return doc, hold, reason, true
 }
 
 // placementManagedFilesGap is managedFilesGap for the runner a run lands on:

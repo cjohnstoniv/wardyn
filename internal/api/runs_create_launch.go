@@ -72,6 +72,8 @@ type createRunLaunch struct {
 	signinImageUngranted bool
 	// machine is the fold's kept machine plan (runFold.machine).
 	machine *keptMachinePlan
+	// holdImposed is holdImposedBy over the fold: what, other than the person, put the run on the hold lane.
+	holdImposed string
 }
 
 // launch is what both doors hand finishCreateRunLaunch for a run the fold admitted: create, and the pool
@@ -85,7 +87,7 @@ func (f *runFold) launch(req createRunRequest, spec types.RunPolicySpec, ceiling
 		wsRefs: f.wsRefs, driveMounts: f.driveMounts, memberDrives: memberDriveOwners(f.drives), portalDrives: portalDriveMounts(f.drives, created.CreatedVia), ephemeralDirs: f.ephemeralDirs, startFolder: f.startFolder, agentConfigDirs: agentConfigDirs(f.drives),
 		runToken: runToken, created: created, comps: f.comps, overridden: f.source.overridden(), provenance: f.source.knobs, localFolderLayers: f.source.localFolderLayers, pushSets: f.pushSets,
 		harnessRules: harnessRules, harnesses: f.harnesses, mainDrive: f.mainDrive.decision(),
-		signinImageUngranted: f.signinImageUngranted, machine: f.machine,
+		signinImageUngranted: f.signinImageUngranted, machine: f.machine, holdImposed: holdImposedBy(req, f.spec, f.ceiling, f.source, f.autonomy.Level),
 	}
 }
 
@@ -169,6 +171,7 @@ func (s *Server) finishCreateRunLaunch(ctx context.Context, l createRunLaunch) {
 			InteractiveStart:   l.req.InteractiveStart,
 			SeedAutoTools:      l.req.SeedAutoTools,
 			ToolApprovals:      l.req.ToolApprovals,
+			HoldImposed:        l.holdImposed,
 			EphemeralDirs:      l.ephemeralDirs,
 			ExtraEnv:           l.extraEnv(),
 			Toolchains:         runToolchainNeeds(l.wsRefs),

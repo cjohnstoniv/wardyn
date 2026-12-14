@@ -211,7 +211,7 @@ func (s *Server) autonomyDerive(w http.ResponseWriter, r *http.Request, req *cre
 	// WARDYN_TOOL_APPROVALS when !interactive alone, and an interactive run
 	// REFUSES an explicit hold (interactiveToolApprovalsError), so deriving one
 	// on that lane would answer 201 while delivering none of the supervision.
-	if level != types.AutonomyL1 || interactive {
+	if !levelHoldsTools(level, interactive) {
 		return warnings, true
 	}
 	// Scoped to exactly the case where the hold WOULD be derived: an agent with
@@ -233,6 +233,12 @@ func (s *Server) autonomyDerive(w http.ResponseWriter, r *http.Request, req *cre
 		"tool_approvals was set to hold: %s permits autonomy level %s for this run's posture (bound by %s), "+
 			"so this run's tool calls wait for your approval instead of running unsupervised",
 		src.phrase, level, bound)), true
+}
+
+// levelHoldsTools is autonomyDerive's test, which holdImposedBy reads too: at L1 an unattended run's tool calls wait
+// for a Wardyn approval, whatever the caller sent.
+func levelHoldsTools(level types.AutonomyLevel, interactive bool) bool {
+	return level == types.AutonomyL1 && !interactive
 }
 
 // autonomyBoundList renders the tied causes into the clause every refusal and the derived-hold warning
