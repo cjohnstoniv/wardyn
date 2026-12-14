@@ -655,13 +655,24 @@ func TestPG_PushPathListRepeatAtTheCapJoinsItsRow(t *testing.T) {
 func TestPG_PushPathListIsStoredWithItsApproval(t *testing.T) {
 	srv, pg, runID, token, actsAs := pgPathFixture(t)
 	ctx := context.Background()
-	tx, err := pg.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1, $2)`,
-		db.PushPathListLockClass, int32(crc32.ChecksumIEEE(runID[:]))); err != nil {
+	// The lock is held on its own goroutine, so this goroutine's pool reads below are not nested acquires.
+	locked, unlocked := make(chan error, 1), make(chan error, 1)
+	release := make(chan struct{})
+	unlock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unlock)
+	go func() {
+		tx, err := pg.Pool.Begin(ctx)
+		if err != nil {
+			locked <- err
+			return
+		}
+		_, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1, $2)`,
+			db.PushPathListLockClass, int32(crc32.ChecksumIEEE(runID[:])))
+		locked <- err
+		<-release
+		unlocked <- tx.Rollback(ctx)
+	}()
+	if err := <-locked; err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan *httptest.ResponseRecorder, 1)
@@ -682,7 +693,8 @@ func TestPG_PushPathListIsStoredWithItsApproval(t *testing.T) {
 	if pending, err := pg.ListPendingApprovalsForRuns(ctx, []uuid.UUID{runID}); err != nil || len(pending) != 0 {
 		t.Errorf("while the list's write waits, the run has %d PENDING rows (err %v), want none", len(pending), err)
 	}
-	if err := tx.Rollback(ctx); err != nil {
+	unlock()
+	if err := <-unlocked; err != nil {
 		t.Fatal(err)
 	}
 	w := <-done
