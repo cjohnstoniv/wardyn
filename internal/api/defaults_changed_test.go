@@ -153,7 +153,7 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 			off: upgradeEstate{AWSSignInDoor: true},
 		},
 		"groundtruth_node_counters":         {on: upgradeEstate{GroundtruthSeries: true}, off: upgradeEstate{}},
-		"own_mcp_server_keys":               {on: upgradeEstate{OwnPrefixedOrgMCP: true}, off: upgradeEstate{CustomComponentOpen: true}},
+		"own_mcp_server_keys":               {on: upgradeEstate{OwnPrefixedOrgMCP: true}, off: upgradeEstate{}},
 		"upstream_proxy_unresolved_refused": {on: upgradeEstate{UpstreamProxyUnresolved: true}, off: upgradeEstate{}},
 		"redirect_url_parts_refused": {
 			on:  upgradeEstate{Site: redirectTo("https://ci@npm.corp/")},

@@ -557,13 +557,8 @@ var defaultChanges = []defaultChange{
 			"namespace of people's own servers until it is renamed, and saving it again asks for another name.",
 		Old: "None: change the rules and walls to the new name, and rename every organisation MCP server whose key starts own- " +
 			"(a name that starts with the word Own).",
-		Applies: func(e upgradeEstate) bool { return e.OwnPrefixedOrgMCP },
-		MayApply: func(e upgradeEstate) string {
-			if e.CustomComponentOpen {
-				return ownMCPUnseenNote
-			}
-			return ""
-		},
+		Applies:  func(e upgradeEstate) bool { return e.OwnPrefixedOrgMCP },
+		MayApply: func(upgradeEstate) string { return ownMCPUnseenNote },
 	},
 	{
 		Release: "0.12.0-rc.1", Name: "upstream_proxy_unresolved_refused",
@@ -577,7 +572,7 @@ var defaultChanges = []defaultChange{
 }
 
 // ownMCPUnseenNote opens the own-server entry where no organisation server key is known to start own-: a person's own MCP server,
-// saved or defined on a run, is not listed by this server.
+// saved or defined on a run, is not listed by this server, and a person or group grant can allow one whatever the feature value says.
 const ownMCPUnseenNote = "A person's own MCP server, saved or defined on a run, is not listed by this server; if anyone has one, " +
 	"the following applies to the tool rules and walls that name it."
 
