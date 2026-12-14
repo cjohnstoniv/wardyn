@@ -219,6 +219,10 @@ type RunComponent struct {
 	// for at launch. Not personal data: it survives an erasure, so a revive
 	// still knows which harness reached which server.
 	MCPHarnesses []string `json:"mcp_harnesses,omitzero"`
+	// OwnMCPKey is set on every row of a run created since a person's own MCP server takes its key in a
+	// namespace of its own (api mcpServerKeys). A run recorded before keeps the keys it was created with.
+	// The store keeps it in the definition's JSON, so an erasure clears it with the content.
+	OwnMCPKey bool `json:"-"`
 }
 
 var (
