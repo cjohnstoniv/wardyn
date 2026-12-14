@@ -162,6 +162,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - The runner's decision sink admits at most 64 connections at a time that have not finished their hello. A connection past the bound is closed unread, and a slot returns the moment its hello ends, however it ends, so sessions already established are unaffected.
 - An egress refusal row records `by`, `refusal_reason` and the policy layer only for a documented combination: each source has its own reason tokens, and `layer` and `layer_name` ride a policy-decided refusal only, with a unit name only beside the unit layer.
 - A model gateway URL with an IPv6 zone identifier is refused, and its validation errors name the problem without repeating the URL. A list source's refresh writes one more audit row when its failure class changes during an outage, and a unit's list binding reports the current `failure_class`.
+- Registering a console portal (`POST /api/v1/admin/delegates` with no `issuer`) is now held for a second super admin when `WARDYN_GOVERNANCE_SECOND_HUMAN` is on, as an issuer portal's registration is: the answer is `202` with the pending change and the portal's credential once, and the portal exists only once another super admin approves. The break-glass admin token still registers it at once, with a `governance.change.bypass` row. With the switch off nothing changes.
 
 ### Documentation
 
