@@ -166,6 +166,16 @@ func (s *Server) awsSignInStored(ctx context.Context, scope awsSSOScope, id stri
 	return found && blob.SourceRunID == "" && blob.SignInID == id, nil
 }
 
+// awsSignInStoredPair reports whether the session sign-in id stored is for account and role. A read that
+// fails reports true: the store itself answered done, and only a pair read back can contradict it.
+func (s *Server) awsSignInStoredPair(ctx context.Context, scope awsSSOScope, id, account, role string) bool {
+	blob, found, err := s.readAWSSSOBlob(secretstore.WithPurpose(ctx, secretstore.PurposeStatus), scope)
+	if err != nil || !found || blob.SourceRunID != "" || blob.SignInID != id {
+		return true
+	}
+	return blob.AccountID == account && blob.RoleName == role
+}
+
 // awsSignInDoneReply is done for sign-in id when scope's stored session is
 // the one it stored: the account, role and renewal bound read back from it,
 // with accountName when AWS listed it. ok=false: it stored none.
@@ -391,16 +401,13 @@ func listAWSSignInAccounts(ctx context.Context, c *awssso.Client, token string) 
 	if err != nil {
 		return nil, err
 	}
-	var out []awsSignInAccount
-	for _, a := range accts {
-		roles, err := c.Roles(ctx, token, a.ID)
-		if awssso.KindOf(err) == awssso.KindRefused || (err == nil && len(roles) == 0) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, awsSignInAccount{AccountID: a.ID, AccountName: a.Name, Roles: roles})
+	listed, err := c.RolesByAccount(ctx, token, accts)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]awsSignInAccount, 0, len(listed))
+	for _, a := range listed {
+		out = append(out, awsSignInAccount{AccountID: a.ID, AccountName: a.Name, Roles: a.Roles})
 	}
 	return out, nil
 }

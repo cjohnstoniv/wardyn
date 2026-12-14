@@ -210,6 +210,9 @@ type Server struct {
 	// branchLimiter rate-bounds GET /workspaces/{id}/branches per person (workspace_branches.go): each
 	// call can use a forge credential. memberDriveLimiter bounds member drive changes (member_drives.go).
 	branchLimiter, memberDriveLimiter principalLimiter
+	// awsSignInStartLimiter bounds a person's server AWS sign-in starts (startAWSSignIn): each registers a
+	// client at AWS.
+	awsSignInStartLimiter principalLimiter
 	// backchannelLimiter bounds the logout tokens that fail to verify on POST /auth/backchannel-logout, and
 	// frontchannelLimiter the requests that cut nothing on GET /auth/frontchannel-logout (signin_denied.go).
 	backchannelLimiter, frontchannelLimiter principalLimiter

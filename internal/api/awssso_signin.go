@@ -28,6 +28,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/awssso"
+	"github.com/cjohnstoniv/wardyn/internal/secretstore"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -107,6 +108,15 @@ type awsSignInChoice struct {
 	RoleName  string `json:"role_name"`
 }
 
+// A person may start awsSignInStartBurst server sign-ins at once, then one every
+// awsSignInStartEverySecs seconds, per replica.
+const (
+	awsSignInStartEverySecs  = 12
+	awsSignInStartRatePerSec = 1.0 / awsSignInStartEverySecs
+	awsSignInStartBurst      = 5
+	awsSignInStartCapMsg     = "You have started too many AWS sign-ins in a short time, so this one was not started; try again in a few seconds"
+)
+
 // awsSSOClient is the AWS client a sign-in for region uses: the renewal's
 // transport and timeout, and the endpoint override when it is set.
 func (s *Server) awsSSOClient(region string) *awssso.Client {
@@ -147,6 +157,14 @@ func (s *Server) startAWSSignIn(w http.ResponseWriter, r *http.Request, t loginT
 	}
 	if s.cfg.Secrets == nil {
 		writeErrorReason(w, http.StatusServiceUnavailable, reasonModelProviderCredentialNoStore, mpcNoStore)
+		return
+	}
+	// Each start registers a client at AWS and writes a record and an audit row: a person's starts are
+	// bounded (per replica), as the sandbox door's launch lock and run cost bounded them.
+	if !s.awsSignInStartLimiter.allow(t.scope.owner, s.cfg.Now()) {
+		// signin_busy, the reason clients already retry on, with the cap's own sentence and refill time.
+		awsSignInStep{status: http.StatusServiceUnavailable, reason: reasonCaptureSignInBusy, msg: awsSignInStartCapMsg,
+			retryAfter: awsSignInStartEverySecs}.write(w, awsSignInPending{})
 		return
 	}
 	ctx := r.Context()
@@ -201,6 +219,11 @@ func (s *Server) startAWSSignIn(w http.ResponseWriter, r *http.Request, t loginT
 // advanced at most once per interval by asking AWS once.
 func (s *Server) serveAWSSignInPoll(w http.ResponseWriter, r *http.Request, t loginTarget) {
 	id := r.URL.Query().Get("sign_in")
+	if !s.cfg.AWSSignInServer {
+		s.dropAWSSignInOnSandbox(r.Context(), t.scope, id)
+		writeJSON(w, http.StatusOK, awsSignInReply{Flow: "server", State: awsSignInNone})
+		return
+	}
 	rec, ok := s.findAWSSignIn(r.Context(), t.scope, id)
 	if !ok {
 		// A sign-in that stored its session answers done again.
@@ -218,7 +241,48 @@ func (s *Server) serveAWSSignInPoll(w http.ResponseWriter, r *http.Request, t lo
 		return
 	}
 	defer s.awsSignIns.release(id, now)
+	// This replica's copy may be one a POST on another replica has since replaced: the stored record is
+	// asked before AWS is, so a replaced sign-in answers none and is never redeemed. (A POST landing between
+	// this read and AWS's answer can still let the old code be redeemed; the store under the credential lock
+	// then refuses it, so nothing is stored.)
+	cur, ok, err := s.readAWSSignInPending(r.Context(), t.scope)
+	switch {
+	case errors.Is(err, secretstore.ErrUnavailable):
+		// A store blip: 503, which the console and the CLI poll through; AWS is not asked on this poll.
+		busyStep().write(w, rec)
+		return
+	case err != nil:
+		storeErrorStep(r.Context(), "read aws sign-in", err).write(w, rec)
+		return
+	case !ok || cur.SignInID != id:
+		s.awsSignIns.drop(id)
+		if reply, done := s.awsSignInDoneReply(r.Context(), t.scope, id, ""); done {
+			writeJSON(w, http.StatusOK, reply)
+			return
+		}
+		writeJSON(w, http.StatusOK, awsSignInReply{Flow: "server", State: awsSignInNone})
+		return
+	}
 	s.advanceAWSSignIn(w, r, t, rec, now)
+}
+
+// dropAWSSignInOnSandbox ends the caller's pending server sign-in id once WARDYN_AWS_SIGNIN is sandbox:
+// its record is dropped, and nothing is redeemed or stored for it.
+func (s *Server) dropAWSSignInOnSandbox(ctx context.Context, scope awsSSOScope, id string) {
+	if id == "" || !scope.namespaced() {
+		return
+	}
+	if _, ok := s.awsSignIns.get(scope, id); ok {
+		s.awsSignIns.drop(id)
+	}
+	lctx, unlock, err := s.lockAWSSSOCapture(ctx, scope)
+	if err != nil {
+		return // the record expires on its own; no door redeems it on sandbox
+	}
+	defer unlock()
+	if _, err := s.dropAWSSignInPending(lctx, scope, id); err != nil {
+		slog.WarnContext(ctx, "wardynd: could not drop a pending AWS sign-in on sandbox; it expires on its own", slog.Any("err", err))
+	}
 }
 
 // serveAWSSignInChoice is a server sign-in's POST …/sign-in/choice: the
@@ -227,6 +291,11 @@ func (s *Server) serveAWSSignInChoice(w http.ResponseWriter, r *http.Request, t 
 	var body awsSignInChoice
 	if err := types.DecodeOneJSON(http.MaxBytesReader(w, r.Body, 4<<10), &body, false); err != nil || body.SignInID == "" {
 		writeErrorReason(w, http.StatusBadRequest, reasonAWSSignInChoiceInvalid, awsSignInChoiceBody)
+		return
+	}
+	if !s.cfg.AWSSignInServer {
+		s.dropAWSSignInOnSandbox(r.Context(), t.scope, body.SignInID)
+		writeErrorReason(w, http.StatusConflict, reasonAWSSignInNotChoosing, awsSignInNotChoosingMsg)
 		return
 	}
 	rec, ok := s.findAWSSignIn(r.Context(), t.scope, body.SignInID)
@@ -249,6 +318,9 @@ func (s *Server) serveAWSSignInChoice(w http.ResponseWriter, r *http.Request, t 
 	}
 	res := s.storeAWSSignIn(r.Context(), t, rec, body.AccountID, body.RoleName)
 	switch {
+	case res.state == awsSignInDone && !s.awsSignInStoredPair(r.Context(), t.scope, rec.SignInID, body.AccountID, body.RoleName):
+		// A second choice racing the first finds the sign-in stored for the first's pair, not this one.
+		writeErrorReason(w, http.StatusConflict, reasonAWSSignInNotChoosing, awsSignInNotChoosingMsg)
 	case res.state == awsSignInDone:
 		w.WriteHeader(http.StatusNoContent)
 	case res.state == awsSignInNone:

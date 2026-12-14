@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -849,5 +850,193 @@ func TestAWSSignInCode_Shape(t *testing.T) {
 		if got := awsSignInCode(&awssso.Error{Kind: awssso.KindRefused, Op: "create-token", Code: code}); got != want {
 			t.Errorf("awsSignInCode(%q) = %q, want %q", code, got, want)
 		}
+	}
+}
+
+// pendingOwner is the owner whose namespace holds the member's pending sign-in.
+func (e *serverSignIn) pendingOwner(t *testing.T) string {
+	t.Helper()
+	memSecretsMu.Lock()
+	defer memSecretsMu.Unlock()
+	for owner, rows := range e.sec.owned {
+		if _, ok := rows[providerSecretName(e.p.UID, providerSSOPendingPart)]; ok {
+			return owner
+		}
+	}
+	t.Fatal("no pending sign-in stored")
+	return ""
+}
+
+// A sign-in a POST on another replica replaced answers none on the replica
+// that still holds its copy, and AWS is not asked to redeem it.
+func TestAWSServerSignIn_ReplacedOnAnotherReplica(t *testing.T) {
+	e := newServerSignIn(t, pinnedTo("111111111111", "AdministratorAccess"))
+	first := e.start(t)
+	other := &serverSignIn{srv: New(e.srv.cfg), p: e.p, clk: e.clk, audit: e.audit, member: e.member}
+	second := other.start(t)
+	e.fake.Approve()
+	e.faults.add("AuthorizationPendingException") // the next redeem's answer: left queued when none is made
+	if st, w := e.poll(t, e.member, first.SignInID); st.State != awsSignInNone {
+		t.Fatalf("the replaced sign-in on the replica holding its copy = %s, want none", w.Body.String())
+	}
+	e.faults.mu.Lock()
+	left := len(e.faults.codes)
+	e.faults.mu.Unlock()
+	if left != 1 {
+		t.Fatal("the replaced sign-in's device code was redeemed at AWS")
+	}
+	if session, pending := e.held(); session || !pending {
+		t.Fatalf("session %v, pending %v; want no session and the latest sign-in still pending", session, pending)
+	}
+	if rec := e.pendingRecord(t); rec.SignInID != second.SignInID {
+		t.Fatalf("pending sign-in = %s, want the latest %s", rec.SignInID, second.SignInID)
+	}
+}
+
+// Once WARDYN_AWS_SIGNIN is back on sandbox, a pending server sign-in's GET
+// answers none and its choice 409; neither redeems nor stores, and the pending
+// record is dropped.
+func TestAWSServerSignIn_SandboxEndsPending(t *testing.T) {
+	t.Run("at a GET", func(t *testing.T) {
+		e := newServerSignIn(t, pinnedTo("111111111111", "AdministratorAccess"))
+		got := e.start(t)
+		e.fake.Approve()
+		e.srv.cfg.AWSSignInServer = false
+		if st, w := e.poll(t, e.member, got.SignInID); st.State != awsSignInNone {
+			t.Fatalf("GET on sandbox = %s, want none", w.Body.String())
+		}
+		if session, pending := e.held(); session || pending {
+			t.Fatalf("session %v, pending %v; want neither", session, pending)
+		}
+	})
+	t.Run("at a choice", func(t *testing.T) {
+		e := newServerSignIn(t, pinnedTo("", ""))
+		e.fake.SetAccounts([]awsssofake.Account{
+			{AccountID: "111111111111", Roles: []string{"BedrockRunner"}},
+			{AccountID: "222222222222", Roles: []string{"ReadOnly"}},
+		})
+		got := e.start(t)
+		e.fake.Approve()
+		if st, w := e.poll(t, e.member, got.SignInID); st.State != awsSignInChoose {
+			t.Fatalf("answer = %s, want choose", w.Body.String())
+		}
+		e.srv.cfg.AWSSignInServer = false
+		if w := e.choose(t, got.SignInID, "222222222222", "ReadOnly"); w.Code != http.StatusConflict {
+			t.Fatalf("choice on sandbox = %d %s, want 409", w.Code, w.Body.String())
+		}
+		if session, pending := e.held(); session || pending {
+			t.Fatalf("session %v, pending %v; want neither", session, pending)
+		}
+	})
+}
+
+// A second choice racing the first, for another pair, finds the sign-in
+// stored for the first's pair and answers 409; the same pair answers 204.
+func TestAWSServerSignIn_SecondChoiceConflicts(t *testing.T) {
+	e := newServerSignIn(t, pinnedTo("", ""))
+	e.fake.SetAccounts([]awsssofake.Account{
+		{AccountID: "111111111111", Roles: []string{"BedrockRunner"}},
+		{AccountID: "222222222222", Roles: []string{"ReadOnly"}},
+	})
+	got := e.start(t)
+	e.fake.Approve()
+	if st, w := e.poll(t, e.member, got.SignInID); st.State != awsSignInChoose {
+		t.Fatalf("answer = %s, want choose", w.Body.String())
+	}
+	rec, scope := e.pendingRecord(t), chosenProvider{provider: e.p, owner: e.pendingOwner(t)}.awsScope()
+	if w := e.choose(t, got.SignInID, "111111111111", "BedrockRunner"); w.Code != http.StatusNoContent {
+		t.Fatalf("first choice = %d %s, want 204", w.Code, w.Body.String())
+	}
+	// The racing request read the choosing record before the first stored.
+	e.srv.awsSignIns.put(scope, rec)
+	if w := e.choose(t, got.SignInID, "222222222222", "ReadOnly"); w.Code != http.StatusConflict {
+		t.Fatalf("second choice for another pair = %d %s, want 409", w.Code, w.Body.String())
+	}
+	e.srv.awsSignIns.put(scope, rec)
+	if w := e.choose(t, got.SignInID, "111111111111", "BedrockRunner"); w.Code != http.StatusNoContent {
+		t.Fatalf("second choice for the stored pair = %d %s, want 204", w.Code, w.Body.String())
+	}
+	blob, found, err := e.srv.readAWSSSOBlob(context.Background(), scope)
+	if err != nil || !found || blob.AccountID != "111111111111" || blob.RoleName != "BedrockRunner" {
+		t.Fatalf("stored blob = %+v, %v, %v; want the first choice's pair", blob, found, err)
+	}
+}
+
+// A person's server sign-in starts are bounded: past the burst a start answers
+// 503 signin_busy and asks AWS nothing; another person, and the same person a
+// little later, start as before.
+func TestAWSServerSignIn_StartsBounded(t *testing.T) {
+	e := newServerSignIn(t, pinnedTo("111111111111", "AdministratorAccess"))
+	for range awsSignInStartBurst {
+		e.start(t)
+	}
+	w := doSSO(t, e.srv, http.MethodPost, e.path(), e.member, "{}")
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"reason":"`+reasonCaptureSignInBusy+`"`) ||
+		w.Header().Get("Retry-After") != "12" || !strings.Contains(w.Body.String(), "too many AWS sign-ins") {
+		t.Fatalf("start past the burst = %d %s (Retry-After %q), want 503 %s naming the start limit, Retry-After 12",
+			w.Code, w.Body.String(), w.Header().Get("Retry-After"), reasonCaptureSignInBusy)
+	}
+	if n := len(e.audit.find("harness.login.start")); n != awsSignInStartBurst {
+		t.Fatalf("login.start rows = %d, want %d", n, awsSignInStartBurst)
+	}
+	other := ssoSession(t, "sub-other", "other@corp.example", oidc.RoleUser)
+	if w := doSSO(t, e.srv, http.MethodPost, e.path(), other, "{}"); w.Code != http.StatusOK {
+		t.Fatalf("another person's start = %d %s, want 200", w.Code, w.Body.String())
+	}
+	e.clk.step(13 * time.Second)
+	e.start(t)
+}
+
+// unavailableReads is a secret store whose reads fail as unreachable while down is set.
+type unavailableReads struct {
+	secretstore.Store
+	down *atomic.Bool
+}
+
+func (u unavailableReads) List(ctx context.Context) ([]string, error) {
+	if u.down.Load() {
+		return nil, secretstore.ErrUnavailable
+	}
+	return u.Store.List(ctx)
+}
+
+func (u unavailableReads) Get(ctx context.Context, name string) ([]byte, error) {
+	if u.down.Load() {
+		return nil, secretstore.ErrUnavailable
+	}
+	return u.Store.Get(ctx, name)
+}
+
+func (u unavailableReads) For(owner string) secretstore.Store {
+	return unavailableReads{Store: u.Store.For(owner), down: u.down}
+}
+
+// A secret store that does not answer the read before a redeem answers 503,
+// which clients poll through, and asks AWS nothing; once it answers, the
+// sign-in goes on.
+func TestAWSServerSignIn_StoreBlipBeforeRedeem(t *testing.T) {
+	e := newServerSignIn(t, pinnedTo("111111111111", "AdministratorAccess"))
+	down := &atomic.Bool{}
+	e.srv.cfg.Secrets = unavailableReads{Store: e.sec, down: down}
+	got := e.start(t)
+	e.fake.Approve()
+	e.faults.add("AuthorizationPendingException") // the next redeem's answer: left queued when none is made
+	down.Store(true)
+	if _, w := e.poll(t, e.member, got.SignInID); w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" ||
+		!strings.Contains(w.Body.String(), `"reason":"`+reasonCaptureSignInBusy+`"`) {
+		t.Fatalf("poll with the store down = %d %s, want 503 %s with Retry-After", w.Code, w.Body.String(), reasonCaptureSignInBusy)
+	}
+	e.faults.mu.Lock()
+	left := len(e.faults.codes)
+	e.faults.mu.Unlock()
+	if left != 1 {
+		t.Fatal("AWS was asked while the store did not answer")
+	}
+	down.Store(false)
+	if st, w := e.poll(t, e.member, got.SignInID); st.State != awsSignInWaiting {
+		t.Fatalf("poll once the store answers = %s, want waiting", w.Body.String())
+	}
+	if st, w := e.poll(t, e.member, got.SignInID); st.State != awsSignInDone {
+		t.Fatalf("next poll = %s, want done", w.Body.String())
 	}
 }
