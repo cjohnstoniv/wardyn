@@ -137,7 +137,7 @@ func agentPolicyBasis(level types.AutonomyLevel, hold, locked bool) string {
 // managed settings enforce them, so they are written into the document (into the attended base where the level brings none); a
 // run whose rules cannot be written exactly, or whose runner cannot deliver the document, is refused (agentPolicyRefusal).
 // imposed is dispatchParams.HoldImposed: a hold run whose hold governance or its policy imposed is refused on such a runner
-// too (imposedHoldUndelivered), since a repository's own settings could otherwise answer before the approval gate; a hold
+// too (imposedHoldUndelivered), since that hold is the organisation's and the approval gate relies on the document; a hold
 // the person chose keeps the fallback above.
 func (s *Server) agentPolicyFor(ctx context.Context, run types.AgentRun, harnesses []types.RunHarness, hold, locked bool, attended []types.ToolRule, imposed string) (runAgentPolicy, error) {
 	doc, err := agentPolicyDocument(run.Agent, run.AutonomyLevel, harnesses, hold, locked, attended)
