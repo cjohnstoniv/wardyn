@@ -1,10 +1,5 @@
 # Changelog
 
-- **The `wardyn_groundtruth_*_total` counters on `/metrics` are one series per node.** Each carries a `node` label (empty for the Compose sensor) and keeps its last value while the node is listed, up to 7 days after its last beat. A dashboard or alert on a bare name now reads one series per node: use the new `wardyn_groundtruth_observed_live`, `wardyn_groundtruth_dropped_live`, `wardyn_groundtruth_dropped_unmapped_live` or `wardyn_groundtruth_observed_by_kind_live{kind}` gauge for the sum over the live nodes, or `sum by (…)` over the counters. The same applies to the OTLP metrics export.
-
-### Defaults changed by this upgrade
-
-- **SCIM group reads list only the endpoint's own people.** `GET /scim/v2/Groups/{id}`, a filtered group list and a group change's answer leave out members another issuer or tenant provisioned. A group `DELETE` still removes every member of the group: on a deployment whose SCIM issuer or tenant changed, or that shares its database, it also removes the other issuer's members.
 All notable changes to Wardyn are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); Wardyn is **pre-alpha**
 and does not yet follow semantic versioning (interfaces are not stable).
@@ -21,6 +16,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 These outcomes change without any setting. Each names the candidate that first ships it.
 
 - **An AWS sign-in runs in `wardynd`, with no sign-in sandbox (0.12.0-rc.1).** It reaches deployments with an enabled `bedrock_sso` model provider or an organisation AWS CLI component. `wardynd` itself now asks AWS IAM Identity Center for the link and code and reads the person's accounts and roles, so it must reach `oidc.<region>.amazonaws.com` and `portal.sso.<region>.amazonaws.com`, through `WARDYN_DAEMON_PROXY_URL` where its egress needs a proxy; setup status shows a reach row for each. Set `WARDYN_AWS_SIGNIN=sandbox` for the sign-in sandbox.
+- **The `wardyn_groundtruth_*_total` counters on `/metrics` are one series per node.** Each carries a `node` label (empty for the Compose sensor) and keeps its last value while the node is listed, up to 7 days after its last beat. A dashboard or alert on a bare name now reads one series per node: use the new `wardyn_groundtruth_observed_live`, `wardyn_groundtruth_dropped_live`, `wardyn_groundtruth_dropped_unmapped_live` or `wardyn_groundtruth_observed_by_kind_live{kind}` gauge for the sum over the live nodes, or `sum by (…)` over the counters. The same applies to the OTLP metrics export.
 
 ### Added
 
@@ -166,6 +162,7 @@ These outcomes change without any setting. Each names the candidate that first s
 
 ### Security
 
+- **SCIM group reads list only the endpoint's own people.** `GET /scim/v2/Groups/{id}`, a filtered group list and a group change's answer leave out members another issuer or tenant provisioned. A group `DELETE` still removes every member of the group: on a deployment whose SCIM issuer or tenant changed, or that shares its database, it also removes the other issuer's members.
 - **An egress list's GitHub file read now goes through the list fetch's address guard.** The read uses a GitHub App minter of its own whose requests are https only, refuse a host the boundary's `denied_domains` deny and any address the guard refuses, and read the boundary and the site's internal hosts at each request. Token mints, branch lists and ruleset checks keep the daemon's default transport.
 - Wardyn's binaries, in its downloads and its container images, now build with Go 1.27.5 and `golang.org/x/net` v0.64.0, which carry the fix for the HTTP/2 advisory GO-2026-7052. Go 1.27.4 and `x/net` v0.63.0 are affected.
 - **The egress proxy is stricter about held host calls, audit reservations and its in-cluster deny set.** A proxy config with an extra container route on a host that a `hold` or `approve_each` host rule names is refused at load. A must-record reservation counts only a 2xx from the reserve route itself and never follows a redirect. Only `GET`, `HEAD` and `OPTIONS`, spelled exactly so, skip a reservation, and a reservation names the method as sent. A hard-deny CIDR written in IPv4-mapped form now denies the IPv4 addresses it names. A credential hold's approval poll reads a bounded answer and ends only on three 404s in a row. A request whose own hold time runs out no longer takes the hold's one timeout row. An exact request body that cannot be read is recorded with a fixed cause.
