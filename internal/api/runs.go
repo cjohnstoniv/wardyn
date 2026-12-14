@@ -180,6 +180,11 @@ func (s *Server) refuseCreatedRun(w http.ResponseWriter, r *http.Request, runID 
 		writeRunInputUnavailable(w)
 		return
 	}
+	// The run's unit was deleted between the checks and the insert: as an unknown unit is answered.
+	if errors.Is(err, store.ErrRunUnitGone) {
+		writeErrorReason(w, http.StatusForbidden, reasonUnitNotAContext, unitNotAContextMsg)
+		return
+	}
 	// The parent or an ancestor ended between the checks and the insert.
 	if errors.Is(err, store.ErrRunParentEnded) {
 		writeErrorReason(w, http.StatusConflict, reasonChildRunParentEnded, childRunParentEndedMsg)

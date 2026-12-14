@@ -504,6 +504,11 @@ func DeleteGovernanceUnitQ(ctx context.Context, q Querier, id uuid.UUID) error {
 	if len(names) > 0 || len(comps) > 0 {
 		return &ErrUnitPinned{Workspaces: names, Components: comps}
 	}
+	// The unit's row, locked before the count: a run insert holds it FOR KEY SHARE (runUnitFence) until it commits,
+	// so the count sees every run created in the unit, and an insert that comes later finds the row gone.
+	if _, err := q.Exec(ctx, `SELECT 1 FROM governance_units WHERE id = $1 FOR UPDATE`, id); err != nil {
+		return fmt.Errorf("store: lock governance profile: %w", err)
+	}
 	// The negation of the ended states, so a state added later counts as live (the refusal's safe side).
 	var live int
 	if err := q.QueryRow(ctx, `SELECT count(*) FROM agent_runs WHERE unit_id = $1 AND NOT (state = ANY($2))`,
