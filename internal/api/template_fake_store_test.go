@@ -25,11 +25,13 @@ import (
 // tests use: the same name, limit, revision and grant rules as the Postgres
 // store (store_run_templates_pg_test.go pins those against the real one).
 type fakeTemplateStore struct {
-	mu        sync.Mutex
-	rows      map[uuid.UUID]types.RunTemplate
-	revisions map[uuid.UUID][]types.RunTemplate
-	grants    []types.TemplateGroupAdmin
-	labels    map[string]string
+	mu sync.Mutex
+	// lastListPage is the page ListTemplatesVisible was last asked for.
+	lastListPage store.Page
+	rows         map[uuid.UUID]types.RunTemplate
+	revisions    map[uuid.UUID][]types.RunTemplate
+	grants       []types.TemplateGroupAdmin
+	labels       map[string]string
 	// tokens is the identity directory the grant route resolves a person in.
 	tokens []types.APIToken
 }
@@ -40,7 +42,7 @@ func newFakeTemplateStore() *fakeTemplateStore {
 
 var _ store.TemplateStore = (*fakeTemplateStore)(nil)
 
-func (f *fakeTemplateStore) ListTemplatesVisible(_ context.Context, person string, groups []string) ([]types.RunTemplate, error) {
+func (f *fakeTemplateStore) ListTemplatesVisible(_ context.Context, person string, groups []string, page store.Page) ([]types.RunTemplate, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []types.RunTemplate
@@ -51,8 +53,19 @@ func (f *fakeTemplateStore) ListTemplatesVisible(_ context.Context, person strin
 		}
 	}
 	slices.SortFunc(out, func(a, b types.RunTemplate) int {
-		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+		if c := strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID.String(), b.ID.String())
 	})
+	f.lastListPage = page
+	if page.Offset > len(out) {
+		page.Offset = len(out)
+	}
+	out = out[page.Offset:]
+	if page.Limit > 0 && page.Limit < len(out) {
+		out = out[:page.Limit]
+	}
 	return out, nil
 }
 

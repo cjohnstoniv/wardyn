@@ -105,15 +105,17 @@ const runTemplateCols = `t.id, t.scope, t.owner_id, t.group_id, t.kind, t.revisi
 const runTemplateSelect = `SELECT ` + runTemplateCols + `, r.name, r.description, r.document
 	FROM run_templates t JOIN run_template_revisions r ON r.template_id = t.id AND r.revision = t.revision`
 
-// ListTemplatesVisible — see TemplateStore.
-func (s PG) ListTemplatesVisible(ctx context.Context, person string, groups []string) ([]types.RunTemplate, error) {
+// ListTemplatesVisible — see TemplateStore. The page is cut in SQL after the visibility predicate, over
+// the name order with the template id as the unique tiebreak, so a document is read only for a row of the page.
+func (s PG) ListTemplatesVisible(ctx context.Context, person string, groups []string, page Page) ([]types.RunTemplate, error) {
 	if groups == nil {
 		groups = []string{}
 	}
 	const q = runTemplateSelect + `
 		WHERE t.scope = 'org' OR (t.scope = 'person' AND t.owner_id = $1) OR (t.scope = 'group' AND t.group_id = ANY($2))
 		ORDER BY lower(r.name), t.id`
-	return collect(ctx, s.Pool, "list", "run templates", q, []any{person, groups}, scanRunTemplate)
+	stmt, args := page.appendTo(q, []any{person, groups})
+	return collect(ctx, s.Pool, "list", "run templates", stmt, args, scanRunTemplate)
 }
 
 // GetTemplate — see TemplateStore.
