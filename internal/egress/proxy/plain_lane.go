@@ -147,6 +147,7 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 	removeHopByHop(outReq.Header)
 	p.stripGatewayHeaders(outReq.Header)
 	p.stripGatewayHeaders(outReq.Trailer) // r.Clone keeps the sandbox's trailers
+	p.stripSecretHeaderNames(outReq.Trailer, host)
 	if rt := p.gatewayRouteFor(host, port, r.URL.Path); rt != nil {
 		p.forwardPlainGatewayRoute(w, r, outReq, rt, host, port, log)
 		return

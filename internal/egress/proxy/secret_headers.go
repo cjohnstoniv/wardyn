@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -59,10 +61,11 @@ func (e *secretHeaderError) Error() string {
 func (e *secretHeaderError) Unwrap() error { return e.err }
 
 // validateLLMSecretHeaders holds each Config.LLMSecretHeaders rule to the rules the proxy sends it under: a
-// configured gateway's host that carries the gateway's credential rule, TLS, a name the proxy does not own, none
-// twice and none an llm_headers name of that host, at most MaxExtraHeaders plain and secret together per host,
-// and the credential rule's own port, path prefixes and alias hosts, so every secret header of a host goes on
-// exactly the requests its credential goes on.
+// configured gateway's host that carries the gateway's credential rule, TLS on every leg to it (no http:// upstream
+// and no plaintext origin on any of its names), a name the proxy does not own or replace, none twice and none an
+// llm_headers name of that host, at most MaxExtraHeaders plain and secret together per host, and the credential
+// rule's own port, path prefixes and alias hosts, so every secret header of a host goes on exactly the requests its
+// credential goes on.
 func (c *Config) validateLLMSecretHeaders() error {
 	perHost := map[string][]string{}
 	for i, sh := range c.LLMSecretHeaders {
@@ -76,16 +79,21 @@ func (c *Config) validateLLMSecretHeaders() error {
 			return fmt.Errorf("%s: host %q is not the host of any llm_upstreams entry", at, sh.Host)
 		case !sh.RequireTLS:
 			return fmt.Errorf("%s: require_tls is not set; a secret header is never sent in cleartext", at)
+		case c.cleartextLegTo(sh.Hosts()):
+			return fmt.Errorf("%s: host %q has an http:// llm_upstreams entry or a plaintext origin; a secret header is never sent in cleartext", at, sh.Host)
 		case cred == nil:
 			return fmt.Errorf("%s: host %q carries no injection rule; a secret header goes only with its gateway's credential", at, sh.Host)
 		case cred.Placeholder != "" || sh.Placeholder != "" || sh.Pinned() || len(sh.PinQuery) > 0:
-			return fmt.Errorf("%s: a secret header and its gateway's credential take no placeholder, pin_path, pin_query or pin_routes", at)
+			return fmt.Errorf("%s: a secret header takes no placeholder, pin_path, pin_query or pin_routes, and its gateway's credential no placeholder", at)
 		case sh.Port != cred.Port || !slices.Equal(sh.PathPrefixes, cred.PathPrefixes) ||
 			!slices.Equal(hostKeys(sh.AliasHosts), hostKeys(cred.AliasHosts)):
 			return fmt.Errorf("%s: port, path_prefixes and alias_hosts must be the gateway credential rule's own", at)
 		}
 		if err := ReservedSecretHeader(sh.Header, cred.Header); err != nil {
 			return fmt.Errorf("%s: %w", at, err)
+		}
+		if requestIDHeader(sh.Header) {
+			return fmt.Errorf("%s: %q is a request id the proxy removes on a gateway route", at, sh.Header)
 		}
 		f := headerfold.Fold(sh.Header)
 		plain := c.plainHeadersAt(host)
@@ -98,6 +106,33 @@ func (c *Config) validateLLMSecretHeaders() error {
 		}
 	}
 	return nil
+}
+
+// cleartextLegTo reports whether any of hosts has an http:// llm_upstreams entry or a plaintext (http://) MITM origin:
+// a leg to it the proxy would run in cleartext.
+func (c *Config) cleartextLegTo(hosts []string) bool {
+	for _, h := range hosts {
+		want := hostKey(h)
+		for _, raw := range c.LLMUpstreams {
+			if u, err := url.Parse(raw); err == nil && !strings.EqualFold(u.Scheme, "https") && sameHostIP(hostKey(u.Hostname()), want) {
+				return true
+			}
+		}
+		for _, e := range c.MITMHosts {
+			if mh, _, plaintext := parseMITMHostPort(e); plaintext && mh == want {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// requestIDHeader reports whether name is one of the request ids a gateway route removes after the credential
+// (stripSandboxRequestIDs): a secret header under such a name would be set and then dropped on that route alone.
+func requestIDHeader(name string) bool {
+	h := http.Header{name: nil}
+	stripSandboxRequestIDs(h)
+	return len(h) == 0
 }
 
 // credentialRuleAt is the injection rule whose host is host (a host key), or nil.
@@ -188,10 +223,12 @@ func (p *Proxy) stripSecretHeaderNames(h http.Header, host string) {
 	}
 }
 
-// applySecretHeaders sets host's secret headers on h, last, after the credential and the plain extra headers. A
-// header is set only when attached (the gateway's credential is on this request), the leg is the configured
-// gateway's own (extraHeadersTarget) and its rule's origin binding passes for wirePath (originAllows); it never
-// replaces ownedHeader. Every value is resolved before any is set: an error leaves h without any of them and
+// applySecretHeaders sets host's secret headers on h, last, after the credential and the plain extra headers. The
+// caller has already removed the sandbox's spellings of their names (stripSecretHeaderNames), before the credential
+// went on. A header is set only when attached (the gateway's credential is on this request), the leg is TLS and the
+// configured gateway's own (extraHeadersTarget), and its rule's origin binding passes for wirePath (originAllows).
+// One whose name is ownedHeader, the header the credential went under, refuses the request rather than replace the
+// credential or go without it. Every value is resolved before any is set: an error leaves h without any of them and
 // names the header, and the caller refuses the request. It reports whether it set any.
 func (p *Proxy) applySecretHeaders(ctx context.Context, h http.Header, host string, port int, tls bool, wirePath string, attached bool, ownedHeader string) (bool, error) {
 	origin := p.originHost(host)
@@ -199,13 +236,15 @@ func (p *Proxy) applySecretHeaders(ctx context.Context, h http.Header, host stri
 	if len(list) == 0 {
 		return false, nil
 	}
-	p.stripSecretHeaderNames(h, host)
-	if !attached || !p.extraHeadersTarget(host, port, tls) {
+	if !attached || !tls || !p.extraHeadersTarget(host, port, tls) {
 		return false, nil
 	}
 	values := make([]string, len(list))
 	for n, s := range list {
-		if (ownedHeader != "" && headerfold.Fold(s.name) == headerfold.Fold(ownedHeader)) || !originAllows(s.entry.rule, port, tls, wirePath) {
+		if ownedHeader != "" && headerfold.Fold(s.name) == headerfold.Fold(ownedHeader) {
+			return false, &secretHeaderError{header: s.name, err: errors.New("its name is the header the gateway's credential is sent under")}
+		}
+		if !originAllows(s.entry.rule, port, tls, wirePath) {
 			continue
 		}
 		got, _, err := p.inject.resolveEntry(ctx, s.entry, hostKey(origin), false)

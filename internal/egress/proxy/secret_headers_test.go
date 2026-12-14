@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -234,21 +236,39 @@ func TestSecretHeaders_ArriveOnEveryLane(t *testing.T) {
 	}
 }
 
-// A secret header never replaces the credential's own header, whatever spelling it has.
+// A secret header never replaces the credential's own header. Beside it, the credential arrives as brokered and the
+// secret header with it; one whose name is, ignoring punctuation and case, the header the credential was answered
+// under refuses the call, so neither goes without the credential nor stands in for it.
 func TestSecretHeaders_NeverReplaceTheCredentialHeader(t *testing.T) {
 	for _, lane := range portkeyLanes {
-		t.Run(lane.name, func(t *testing.T) {
+		t.Run(lane.name+"/beside", func(t *testing.T) {
 			up := captureUpstream(t, true, `{"ok":true}`)
-			inj := secretHeaderInj(injectedHeader{name: "X-Gateway-Pass", value: "BROKERED"}, staticSecret("x_gateway-PASS", secretHeaderValue))
+			inj := secretHeaderInj(injectedHeader{name: "X-Gateway-Pass", value: "BROKERED"}, staticSecret("X-Other-Key", secretHeaderValue))
 			p := extraHeaderProxy(up, portkeyGatewayHost, true, inj, nil)
-			rec := lane.send(t, p, portkeyGatewayHost, http.Header{"Content-Type": {"application/json"}})
+			h := http.Header{"Content-Type": {"application/json"}, "X_gateway-pass": {"SANDBOX-PASS"}}
+			rec := lane.send(t, p, portkeyGatewayHost, h)
 			if rec.Code != http.StatusOK || !up.reached {
 				t.Fatalf("status = %d reached = %v", rec.Code, up.reached)
 			}
+			var pass []string
 			for k, vs := range up.header {
-				if headerfold.Fold(k) == headerfold.Fold("X-Gateway-Pass") && (len(vs) != 1 || vs[0] != "BROKERED") {
-					t.Errorf("%s = %q, want the brokered credential alone", k, vs)
+				if headerfold.Fold(k) == headerfold.Fold("X-Gateway-Pass") {
+					pass = append(pass, vs...)
 				}
+			}
+			if len(pass) != 1 || pass[0] != "BROKERED" || up.header.Get("X-Other-Key") != secretHeaderValue {
+				t.Errorf("X-Gateway-Pass = %q, X-Other-Key = %q, want the brokered credential alone and the secret header", pass, up.header.Get("X-Other-Key"))
+			}
+		})
+		t.Run(lane.name+"/same name", func(t *testing.T) {
+			up := captureUpstream(t, true, `{"ok":true}`)
+			inj := secretHeaderInj(injectedHeader{name: "X-Gateway-Pass", value: "BROKERED"},
+				staticSecret("x_gateway-PASS", secretHeaderValue), staticSecret("X-Other-Key", "other-secret-value-0123"))
+			p := extraHeaderProxy(up, portkeyGatewayHost, true, inj, nil)
+			rec := lane.send(t, p, portkeyGatewayHost, http.Header{"Content-Type": {"application/json"}})
+			if up.reached || rec.Code != http.StatusBadGateway {
+				t.Fatalf("status = %d reached = %v (X-Gateway-Pass %q, X-Other-Key %q), want the call refused and nothing sent",
+					rec.Code, up.reached, up.header.Values("X-Gateway-Pass"), up.header.Values("X-Other-Key"))
 			}
 		})
 	}
@@ -293,6 +313,7 @@ func TestSecretHeaders_OnlyOnTheGatewayLeg(t *testing.T) {
 		"cleartext":         {443, false, "/v1/messages", false},
 	} {
 		h := sandboxSecretSpellings()
+		p.stripSecretHeaderNames(h, portkeyGatewayHost) // as every lane does, before the credential
 		set, err := p.applySecretHeaders(context.Background(), h, portkeyGatewayHost, tc.port, tc.tls, tc.path, true, "Authorization")
 		got := secretSpellings(h)
 		if err != nil || set != tc.want || (tc.want && (len(got) != 1 || got[0] != secretHeaderValue)) || (!tc.want && len(got) != 0) {
@@ -301,6 +322,7 @@ func TestSecretHeaders_OnlyOnTheGatewayLeg(t *testing.T) {
 	}
 	secret.entry.rule = egress.InjectionRule{Host: portkeyGatewayHost, RequireTLS: true, Port: 443, PathPrefixes: []string{"/inference/"}}
 	h := sandboxSecretSpellings()
+	p.stripSecretHeaderNames(h, portkeyGatewayHost)
 	if set, err := p.applySecretHeaders(context.Background(), h, portkeyGatewayHost, 443, true, "/v1/messages", true, "Authorization"); set || err != nil || len(secretSpellings(h)) != 0 {
 		t.Errorf("a path outside the prefixes: set %v err %v, headers %q", set, err, secretSpellings(h))
 	}
@@ -360,5 +382,122 @@ func TestSecretHeaders_RefreshBeforeTheLeaseEnds(t *testing.T) {
 	}
 	if got := maskDecisionBytes([]byte(`{"cause":"` + fresh + `"}`)); bytes.Contains(got, []byte(fresh)) {
 		t.Fatalf("the re-resolved value is not masked: %s", got)
+	}
+}
+
+// A secret header never goes out in cleartext: the proxy refuses a config whose gateway has an http:// upstream or a
+// plaintext origin, and a cleartext leg to the gateway gets no value even if a config got past that.
+func TestSecretHeaders_NeverInCleartext(t *testing.T) {
+	cred := []map[string]any{{"host": portkeyGatewayHost, "header": "Authorization", "secret_name": "k", "format": "Bearer %s", "grant_id": uuid.NewString()}}
+	_, err := LoadConfigBytes(baseConfigJSON(t, map[string]any{
+		"llm_upstreams": map[string]string{anthropicHost: "http://" + portkeyGatewayHost + ":8080/v1"},
+		"injection":     cred, "llm_secret_headers": []map[string]any{secretRule("X-Upstream-Key")},
+	}))
+	if err == nil || !strings.Contains(err.Error(), "cleartext") {
+		t.Errorf("an http:// upstream: LoadConfigBytes = %v, want a refusal", err)
+	}
+	// A plaintext origin (an http:// mitm_hosts entry, as a test sign-in fake is written) on any of the rule's names.
+	c := &Config{LLMUpstreams: map[string]string{anthropicHost: "https://" + portkeyGatewayHost + "/v1"},
+		MITMHosts: []string{"http://ALIAS.corp.test:443"}}
+	if !c.cleartextLegTo([]string{portkeyGatewayHost, "alias.corp.test"}) || c.cleartextLegTo([]string{portkeyGatewayHost}) {
+		t.Error("cleartextLegTo does not find exactly the plaintext origin")
+	}
+
+	up := captureUpstream(t, false, `{"ok":true}`)
+	secret := staticSecret("X-Upstream-Key", secretHeaderValue)
+	inj := secretHeaderInj(injectedHeader{name: "Authorization", value: "Bearer BROKERED"}, secret)
+	p := newProxy(Options{
+		RunID:        uuid.New(),
+		Policy:       CompilePolicy(types.RunPolicySpec{AllowedDomains: []string{portkeyGatewayHost}}),
+		Sink:         &decisionSink{out: &bytes.Buffer{}, ch: make(chan queuedDecision, 64)},
+		Resolver:     fakeResolver{m: map[string][]net.IP{portkeyGatewayHost: ips("93.184.216.10")}},
+		Dial:         redirectDial(upstreamAddr(up.srv)),
+		Injector:     inj,
+		LLMUpstreams: map[string]string{anthropicHost: "http://" + portkeyGatewayHost + ":8080/v1"},
+		MITMHosts:    []string{"http://" + portkeyGatewayHost + ":8080"},
+	})
+	h := sandboxSecretSpellings()
+	if set, err := p.applySecretHeaders(context.Background(), h, portkeyGatewayHost, 8080, false, "/v1/messages", true, "Authorization"); set || err != nil {
+		t.Errorf("a cleartext leg: set %v err %v, want nothing set", set, err)
+	}
+	rec := httptest.NewRecorder()
+	req := mustLocalReq(t, http.MethodPost, llmAnthropicPrefix+"messages", strings.NewReader(`{"hi":1}`))
+	req.Header = sandboxSecretSpellings()
+	p.ServeHTTP(rec, req)
+	if !up.reached || len(secretSpellings(up.header)) != 0 {
+		t.Errorf("brokered over cleartext: status %d reached %v, gateway saw %q under the secret header's name, want nothing", rec.Code, up.reached, secretSpellings(up.header))
+	}
+}
+
+// The sandbox's trailers under a secret header's name never reach the gateway on the plain lane.
+func TestSecretHeaders_TrailersStripped(t *testing.T) {
+	var gotTrailer, gotHeader http.Header
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		gotTrailer, gotHeader = r.Trailer.Clone(), r.Header.Clone()
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	t.Cleanup(srv.Close)
+	inj := secretHeaderInj(injectedHeader{name: "Authorization", value: "Bearer BROKERED"}, staticSecret("X-Upstream-Key", secretHeaderValue))
+	p := extraHeaderProxy(&capturedUpstream{srv: srv}, portkeyGatewayHost, true, inj, nil)
+	rec := httptest.NewRecorder()
+	req := mustAbsReq(t, http.MethodPost, "https://"+portkeyGatewayHost+"/v1/messages", `{"hi":1}`)
+	req.ContentLength = -1
+	req.TransferEncoding = []string{"chunked"}
+	req.Trailer = http.Header{"X-Upstream-Key": {"SANDBOX-TRAILER"}, "X_upstream_key": {"SANDBOX-TRAILER-2"}}
+	p.ServeHTTP(rec, req)
+	if gotHeader == nil || gotHeader.Get("X-Upstream-Key") != secretHeaderValue {
+		t.Fatalf("status %d: gateway header X-Upstream-Key = %q, want the configured value", rec.Code, gotHeader.Values("X-Upstream-Key"))
+	}
+	if len(secretSpellings(gotTrailer)) != 0 {
+		t.Errorf("the gateway received sandbox trailers under the secret header's name: %v", gotTrailer)
+	}
+}
+
+// Each difference between a secret header's rule and its gateway's credential rule, one at a time.
+func TestConfig_LLMSecretHeaderScope(t *testing.T) {
+	gid := uuid.NewString()
+	cred := func(edit ...func(map[string]any)) []map[string]any {
+		m := map[string]any{"host": portkeyGatewayHost, "header": "Authorization", "secret_name": "k", "format": "Bearer %s",
+			"require_tls": true, "grant_id": gid, "port": 443, "path_prefixes": []string{"/v1"}}
+		for _, e := range edit {
+			e(m)
+		}
+		return []map[string]any{m}
+	}
+	scoped := func(m map[string]any) { m["port"], m["path_prefixes"] = 443, []string{"/v1"} }
+	alias := func(a string) func(map[string]any) { return func(m map[string]any) { m["alias_hosts"] = []string{a} } }
+	for name, tc := range map[string]struct {
+		injection []map[string]any
+		secret    map[string]any
+		accept    bool
+	}{
+		"same scope":             {cred(), secretRule("X-K", scoped), true},
+		"other prefixes":         {cred(), secretRule("X-K", func(m map[string]any) { m["port"], m["path_prefixes"] = 443, []string{"/v2"} }), false},
+		"other port":             {cred(), secretRule("X-K", func(m map[string]any) { m["port"], m["path_prefixes"] = 8443, []string{"/v1"} }), false},
+		"no scope":               {cred(), secretRule("X-K"), false},
+		"extra prefix":           {cred(), secretRule("X-K", func(m map[string]any) { m["port"], m["path_prefixes"] = 443, []string{"/v1", "/v2"} }), false},
+		"alias only on secret":   {cred(), secretRule("X-K", scoped, alias("alias.corp.test")), false},
+		"alias only on cred":     {cred(alias("alias.corp.test")), secretRule("X-K", scoped), false},
+		"other alias":            {cred(alias("alias.corp.test")), secretRule("X-K", scoped, alias("alias2.corp.test")), false},
+		"same alias, other case": {cred(alias("alias.corp.test")), secretRule("X-K", scoped, alias("Alias.Corp.Test")), true},
+		"secret placeholder":     {cred(), secretRule("X-K", scoped, func(m map[string]any) { m["placeholder"] = "PLACEHOLDER-0123456789" }), false},
+		"cred placeholder":       {cred(func(m map[string]any) { m["placeholder"] = "PLACEHOLDER-0123456789" }), secretRule("X-K", scoped), false},
+		"secret pin_query":       {cred(), secretRule("X-K", scoped, func(m map[string]any) { m["pin_query"] = map[string]string{"a": "b"} }), false},
+		"secret pin_routes": {cred(), secretRule("X-K", scoped, func(m map[string]any) {
+			m["pin_routes"] = []map[string]string{{"method": "POST", "path": "/v1/messages"}}
+		}), false},
+		"secret pin_path": {cred(), secretRule("X-K", scoped, func(m map[string]any) { m["pin_path"] = "/v1/messages" }), false},
+		"cred pinned (routes)": {cred(func(m map[string]any) {
+			m["pin_routes"] = []map[string]string{{"method": "POST", "path": "/v1/messages"}}
+		}), secretRule("X-K", scoped), true},
+		"another format":          {cred(), secretRule("X-K", scoped, func(m map[string]any) { m["format"] = "Bearer %s" }), true},
+		"named X-Request-Id":      {cred(), secretRule("X-Request-Id", scoped), false},
+		"named Request_Id":        {cred(), secretRule("Request_Id", scoped), false},
+		"named X-Amzn-Request-Id": {cred(), secretRule("X-Amzn-Request-Id", scoped), false},
+	} {
+		if err := secretHeadersConfig(t, tc.injection, []map[string]any{tc.secret}, nil); (err == nil) != tc.accept {
+			t.Errorf("%s: LoadConfigBytes = %v, want accepted %v", name, err, tc.accept)
+		}
 	}
 }
