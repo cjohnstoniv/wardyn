@@ -27,7 +27,7 @@ func TestChildRunInsertRefusedAfterParentKilled(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
 	parent, err := pg.CreateRun(ctx, types.AgentRun{ID: uuid.New(), State: types.RunRunning, CreatedBy: "sub-owner", Agent: "claude-code",
-		ConfinementClass: types.CC2, CreatedAt: now, UpdatedAt: now})
+		ConfinementClass: types.CC2, RunnerTarget: "docker", CreatedAt: now, UpdatedAt: now})
 	if err != nil {
 		t.Fatalf("create the parent: %v", err)
 	}
@@ -35,7 +35,7 @@ func TestChildRunInsertRefusedAfterParentKilled(t *testing.T) {
 		t.Fatal(err)
 	}
 	child := types.AgentRun{ID: uuid.New(), State: types.RunPending, CreatedBy: "sub-owner", Agent: "claude-code", ConfinementClass: types.CC2,
-		CreatedAt: now, UpdatedAt: now}
+		RunnerTarget: "docker", CreatedAt: now, UpdatedAt: now}
 	(&childRunCreate{parent: parent}).stamp(&child)
 	if _, err := pg.CreateRun(ctx, child); !errors.Is(err, store.ErrRunParentEnded) {
 		t.Fatalf("the insert of a child of a killed parent = %v, want ErrRunParentEnded", err)
@@ -65,7 +65,7 @@ func TestChildRunInsertPastTheDeepestGenerationRefused(t *testing.T) {
 	now := time.Now().UTC()
 	row := func() types.AgentRun {
 		return types.AgentRun{ID: uuid.New(), State: types.RunRunning, CreatedBy: "sub-owner", Agent: "claude-code", ConfinementClass: types.CC2,
-			CreatedAt: now, UpdatedAt: now}
+			RunnerTarget: "docker", CreatedAt: now, UpdatedAt: now}
 	}
 	root, err := pg.CreateRun(ctx, row())
 	if err != nil {

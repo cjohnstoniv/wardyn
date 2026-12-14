@@ -78,7 +78,12 @@ func (e heldSponsorEnv) held(t *testing.T, w *httptest.ResponseRecorder) types.G
 	if ch := body.PendingChange; ch.TargetKind != govKindServiceIdentity || ch.Op != "put" || ch.TargetKey != svcName {
 		t.Fatalf("held change is %s %s on %s, want %s put on %s", ch.TargetKind, ch.Op, ch.TargetKey, govKindServiceIdentity, svcName)
 	}
-	return body.PendingChange
+	// The payload stays server-side (never in the 202), so the change is read back from the store.
+	stored, err := e.st.GetGovernanceChange(context.Background(), body.PendingChange.ID)
+	if err != nil {
+		t.Fatalf("read the held change: %v", err)
+	}
+	return stored
 }
 
 func (e heldSponsorEnv) approve(t *testing.T, as *http.Cookie, id uuid.UUID) *httptest.ResponseRecorder {

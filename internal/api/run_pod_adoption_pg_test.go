@@ -100,9 +100,10 @@ func TestAdoptedCreateRefusedUnderRecordingRequired_PG(t *testing.T) {
 	if _, _, err := pg.PutRunnerPoolOrgDefaults(context.Background(), org, "admin"); err != nil {
 		t.Fatal(err)
 	}
+	// The database is shared: put the setting back as it was, past the revision the write above bumped and the
+	// store's rule that an empty recording keeps the stored one, or every later create in the package is refused.
 	t.Cleanup(func() {
-		org.Recording = prior
-		if _, _, err := pg.PutRunnerPoolOrgDefaults(context.Background(), org, "admin"); err != nil {
+		if _, err := pg.Pool.Exec(context.Background(), `UPDATE runner_pool_org_defaults SET recording = $1`, string(prior)); err != nil {
 			t.Error(err)
 		}
 	})
@@ -255,6 +256,11 @@ func TestAdoptedCreateRefusedBelowL3Autonomy_PG(t *testing.T) {
 				SubjectType: types.CapabilitySubjectUserType, Subject: types.UserTypeStandard, UnitID: profile.ID,
 			}); err != nil {
 				t.Fatalf("seed assignment: %v", err)
+			}
+			// The workload's image is granted, so the image door passes and the posture is what answers.
+			if _, err := pg.UpsertCapabilityGrant(ctx, types.CapabilityGrant{SubjectType: types.CapabilitySubjectAll,
+				Capability: capImage, Value: adoptedImage, Effect: types.CapabilityAllow, CreatedBy: "seed"}); err != nil {
+				t.Fatalf("seed image grant: %v", err)
 			}
 			h := newHarness(t)
 			cfg := baseTestConfig(h, pg)

@@ -271,7 +271,7 @@ func (r *treeHoldRig) run(t *testing.T, parent *types.AgentRun, sandbox bool) ty
 	ctx := context.Background()
 	now := time.Now().UTC()
 	run := types.AgentRun{ID: uuid.New(), State: types.RunRunning, CreatedBy: "sub-owner", Agent: "claude-code",
-		ConfinementClass: types.CC2, CreatedAt: now, UpdatedAt: now}
+		ConfinementClass: types.CC2, RunnerTarget: "docker", CreatedAt: now, UpdatedAt: now}
 	if r.owner != nil {
 		run.RunnerID, run.CreatedBy, run.Placement, run.EvidenceSource = &r.owner.ID, r.owner.Owner, types.PlacementLocal, types.RunEvidenceRunnerAsserted
 	}
