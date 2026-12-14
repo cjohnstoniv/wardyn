@@ -527,7 +527,7 @@ func TestListSourceGitHubDeniedAPIHost(t *testing.T) {
 	e := newLSEnv(t, false)
 	gh := &broker.FakeGitHubMinter{RootFiles: []broker.File{{Name: "lists/allow.txt", Text: "a.example\n"}}}
 	e.srv.cfg.ListSourceFetch = nil
-	e.srv.cfg.GitHubBranches = gh
+	e.srv.cfg.GitHubListFiles = gh
 	b, _ := json.Marshal(map[string]any{"kind": "github", "knob": "allowed_domains", "repo": "acme/lists",
 		"path": "lists/allow.txt", "bindings": []any{lsUnit(e.unit.ID)}})
 	boundary := func(host string) {
@@ -557,7 +557,7 @@ func TestListSourceGitHubDeniedAPIHost(t *testing.T) {
 func TestListSourceGitHubAnswerTooLargeIsFetchTooLarge(t *testing.T) {
 	e := newLSEnv(t, false)
 	e.srv.cfg.ListSourceFetch = nil
-	e.srv.cfg.GitHubBranches = &broker.FakeGitHubMinter{RootFilesErr: fmt.Errorf("read: %w", broker.ErrGitHubAnswerTooLarge)}
+	e.srv.cfg.GitHubListFiles = &broker.FakeGitHubMinter{RootFilesErr: fmt.Errorf("read: %w", broker.ErrGitHubAnswerTooLarge)}
 	b, _ := json.Marshal(map[string]any{"kind": "github", "knob": "allowed_domains", "repo": "acme/lists",
 		"path": "lists/allow.txt", "bindings": []any{lsUnit(e.unit.ID)}})
 	w := e.call(e.alice, http.MethodPut, lsPath, string(b))

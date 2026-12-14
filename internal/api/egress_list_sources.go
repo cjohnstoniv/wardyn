@@ -126,7 +126,7 @@ func (s *Server) listLocationRefusal(b listSourceBody) (listSourceBody, string) 
 		if !listFilePathOK(b.Path) || (b.Ref != "" && !listRefOK(b.Ref)) {
 			return b, "path or ref: a file path in the repository and an optional branch, tag or commit"
 		}
-		if _, ok := s.cfg.GitHubBranches.(listFileReader); !ok {
+		if s.cfg.GitHubListFiles == nil {
 			return b, egresslist.ClassGitHubNotConfigured
 		}
 	case types.EgressListKindAzureDevOps:
@@ -175,8 +175,9 @@ func listSourceName(w http.ResponseWriter, r *http.Request) (string, bool) {
 	return name, true
 }
 
-// listFileReader is what a github source reads its file through; the minter satisfies it (cfg.GitHubBranches).
-type listFileReader interface {
+// ListFileReader is what a github source reads its file through (cfg.GitHubListFiles): a GitHub minter whose
+// requests all go through the list fetch's guard.
+type ListFileReader interface {
 	ReadFile(ctx context.Context, repo, ref, path string, maxBytes int) (broker.File, error)
 }
 
@@ -202,12 +203,13 @@ func (s *Server) fetchPlainListBody(ctx context.Context, b listSourceBody) ([]by
 		}
 		return egresslist.FetchHTTPS(ctx, b.URL, opts)
 	case types.EgressListKindGitHub:
-		rd, ok := s.cfg.GitHubBranches.(listFileReader)
-		if !ok || rd == nil {
+		rd := s.cfg.GitHubListFiles
+		if rd == nil {
 			return nil, &egresslist.Error{Class: egresslist.ClassGitHubNotConfigured}
 		}
-		// The GitHub App's client is not built on the guarded transport, so its API host is checked against the
-		// boundary's denied hosts here, before any token is minted. The fetch bound covers the mint too.
+		// The reader's client sits on the guarded transport, which checks each request. The API host is also
+		// checked here against the boundary's denied hosts, before any token is minted. The fetch bound covers the
+		// mint too.
 		opts, err := s.listFetchOptions(ctx)
 		if err != nil {
 			return nil, &listStoreError{err}

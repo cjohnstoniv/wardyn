@@ -30,6 +30,9 @@ type GitHubMinterConfig struct {
 	AppIDSecret string
 	// PrivateKeySecret is the secretstore name holding the PEM private key.
 	PrivateKeySecret string
+	// Transport carries every request the minter makes to GitHub, the App client's and the token clients'. Nil is
+	// http.DefaultTransport.
+	Transport http.RoundTripper
 }
 
 // githubMinter is the production GitHubMinter. It reads the App credentials
@@ -58,6 +61,14 @@ type githubMinter struct {
 // would otherwise hold the mint unbounded. Applied twice — as the http.Client Timeout (per round trip) and as
 // the derived ctx (per mint) — so a tighter caller deadline still wins.
 const githubClientTimeout = 15 * time.Second
+
+// transport is the round tripper under every GitHub client this minter builds.
+func (m *githubMinter) transport() http.RoundTripper {
+	if m.cfg.Transport != nil {
+		return m.cfg.Transport
+	}
+	return http.DefaultTransport
+}
 
 // timeout returns this minter's HTTP client budget: the test seam when set,
 // else the production const.
@@ -111,7 +122,7 @@ func (m *githubMinter) client(ctx context.Context) (*gh.Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("broker: parse github app id: %w", err)
 	}
-	atr, err := ghinstallation.NewAppsTransport(http.DefaultTransport, appID, pem)
+	atr, err := ghinstallation.NewAppsTransport(m.transport(), appID, pem)
 	if err != nil {
 		return nil, fmt.Errorf("broker: build github apps transport: %w", err)
 	}
@@ -225,7 +236,7 @@ func sameHostRedirect(req *http.Request, via []*http.Request) error {
 // tokenClient is a GitHub client authenticated as token, on the sameHostRedirect rule, its answers capped as the
 // App client's are.
 func (m *githubMinter) tokenClient(token string) (*gh.Client, error) {
-	sameHost := &http.Client{Transport: cappedAnswers{http.DefaultTransport}, CheckRedirect: sameHostRedirect}
+	sameHost := &http.Client{Transport: cappedAnswers{m.transport()}, CheckRedirect: sameHostRedirect}
 	opts := []gh.ClientOptionsFunc{gh.WithHTTPClient(sameHost), gh.WithAuthToken(token), gh.WithTimeout(m.timeout())}
 	if m.baseURL != "" {
 		opts = append(opts, gh.WithURLs(&m.baseURL, nil))

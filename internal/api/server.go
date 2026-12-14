@@ -74,6 +74,10 @@ type Config struct {
 	// organisation's GitHub App (workspace_branches.go). Nil: GitHub
 	// repositories answer the branch list with no_credential.
 	GitHubBranches BranchLister
+	// GitHubListFiles reads an egress list source's file from GitHub. It is a GitHub minter of its own, on the
+	// guarded transport the list fetch uses; GitHubBranches and GitHubRulesets are the unguarded shared one. Nil:
+	// a github source answers github_not_configured.
+	GitHubListFiles ListFileReader
 	// Audit records control-plane audit events through the shared masking → spooling → store/fanout chain
 	// (cmd/wardynd), so a failed durable write is masked, logged and spooled for EVERY writer. AuditStrict (WARDYN_AUDIT_STRICT, nil = off)
 	// masks and stores a covered change's audit.intent.record row with no spool, before its handler runs (audit_strict.go).
