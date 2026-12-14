@@ -25,6 +25,7 @@ var insertRefusals = []error{
 	store.ErrRunnerDraining,         // the runner's drain, read under its row lock in the insert's transaction
 	store.ErrRunnerPoolStale,        // the pool fence, a check constraint on the insert
 	store.ErrPortalRevoked,          // the portal fence, a check constraint on the insert
+	store.ErrRunUnitGone,            // the unit fence, the id's NOT NULL on the insert
 	store.ErrRunCreateKeySuperseded, // the Idempotency-Key bind, in the insert's transaction
 	store.ErrRunQueueFull,           // the queue insert's count of the owner's waiting runs, in its transaction
 	store.ErrRunInputUnavailable,    // a named run input, bound in the insert's transaction

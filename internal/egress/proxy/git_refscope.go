@@ -430,9 +430,19 @@ func refScopeArg(cmd, line string) (keep bool, want string, _ *refScopeRefusal) 
 	return false, "", unavailable("")
 }
 
+// refListAskHeaders are the agent's headers that can make a forge, or a cache in front of it, answer a ref list
+// with a part or a stored copy instead of a 200 the proxy filters; a ref-list request drops them.
+var refListAskHeaders = []string{"Range", "If-Range", "If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since"}
+
 // outbound sets the headers the forge sees: protocol version 2 (none for the push advertisement), an
-// identity-coded answer and, for a POST, the length of the re-encoded body (which is sent identity-coded).
+// identity-coded answer and, for a POST, the length of the re-encoded body (which is sent identity-coded). A
+// ref list (an advertisement or ls-refs) goes without the agent's range and conditional headers.
 func (s *refScopeReq) outbound(out *http.Request) {
+	if s.kind != refScopeFetch {
+		for _, h := range refListAskHeaders {
+			out.Header.Del(h)
+		}
+	}
 	if s.kind == refScopeReceiveAdvert {
 		// git pushes over the original protocol even when version 2 is configured, so the forge answers with
 		// the plain ref list the proxy filters.
@@ -450,10 +460,15 @@ func (s *refScopeReq) outbound(out *http.Request) {
 
 // relayRefScoped answers a cleared request from the forge's response, rewriting the advertisement and filtering
 // ls-refs. It returns false when the response is to be relayed unchanged: a fetch (the pack is not read) or a
-// forge answer that is not a 200.
+// forge answer that is not a 2xx. A 2xx other than 200 to a ref list (a 206, a 203) is a bad answer: its body may
+// hold ref lines, and only a 200 is filtered.
 func (p *Proxy) relayRefScoped(w http.ResponseWriter, resp *http.Response, s *refScopeReq, orgRepo string) bool {
-	if s.kind == refScopeFetch || resp.StatusCode != http.StatusOK {
+	if s.kind == refScopeFetch || resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return false
+	}
+	if resp.StatusCode != http.StatusOK {
+		p.refScopeBadAnswer(w, s)
+		return true
 	}
 	if _, coded := nonIdentityEncoding(resp.Header); coded {
 		p.refScopeBadAnswer(w, s)

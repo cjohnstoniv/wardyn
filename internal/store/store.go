@@ -39,7 +39,7 @@ func (s PG) Ping(ctx context.Context) error {
 // runReservedCols and runInsertOnlyCols column, in order (TestCreateRunBindsEveryInsertColumn).
 var createRunSQL = `
 		INSERT INTO agent_runs (` + runInsertCols + `, ` + runReservedCols + `, ` + runInsertOnlyCols + `)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,` + runnerPoolFence + `,$44,$45,$46,$47,$48,$49,$50,$51,$52,$53,$54,$55,$56,$57,$58,$59,$60,$61,$62,$63,$64,$65,$66,$67,$68,$69,$70,$71,$72,$73,$74,$75)
+		VALUES (` + runUnitFence + `,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,` + runnerPoolFence + `,$44,$45,$46,$47,$48,$49,$50,$51,$52,$53,$54,$55,$56,$57,$58,$59,$60,$61,$62,$63,$64,$65,$66,$67,$68,$69,$70,$71,$72,$73,$74,$75)
 		RETURNING ` + runCols
 
 // createPortalRunSQL is createRunSQL for a run that mounts a portal's drive (types.AgentRun.PortalDrives): the
@@ -66,11 +66,23 @@ func runInsertFor(r types.AgentRun, plain string) string {
 // admission and the row. $43 and $44 are the pool id and revision columns' own placeholders.
 const runnerPoolFence = `(SELECT id FROM runner_pools WHERE id = $43 AND revision = $44 AND state = 'active' FOR SHARE)`
 
+// runUnitFence is the value of the id column in createRunSQL: the run's id ($1), or, when the run names a unit
+// ($28, unit_id's own placeholder), the id read through the unit's row locked FOR KEY SHARE. An unknown unit id, one
+// with no governance_units row (never made, or deleted), is refused: the id is NULL, which its NOT NULL refuses
+// (runInsertErr: ErrRunUnitGone). agent_runs.unit_id has no foreign key, so this is the fence: a unit delete locks
+// the row FOR UPDATE before it counts the unit's live runs (DeleteGovernanceUnitQ), so it waits for an insert that
+// holds the row and then counts its run, and an insert that waited on the delete reads the row again and finds it
+// gone. FOR KEY SHARE does not wait on a unit edit.
+const runUnitFence = `(CASE WHEN $28::uuid IS NULL THEN $1::uuid ELSE (SELECT $1::uuid FROM governance_units WHERE id = $28 FOR KEY SHARE) END)`
+
 // runInsertErr names a pool-fence failure (ErrRunnerPoolStale, store_runner_pools.go), a portal-fence failure
-// (ErrPortalRevoked), a child run's lineage CHECK failure (ErrRunChildDepth) and a Windows licence fence failure
-// (windowsInsertErr); any other error passes through unchanged.
+// (ErrPortalRevoked), a child run's lineage CHECK failure (ErrRunChildDepth), a unit-fence failure (ErrRunUnitGone)
+// and a Windows licence fence failure (windowsInsertErr); any other error passes through unchanged.
 func runInsertErr(err error) error {
 	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.Code == "23502" && pe.TableName == "agent_runs" && pe.ColumnName == "id" {
+		return ErrRunUnitGone // runUnitFence
+	}
 	if errors.As(err, &pe) && pe.Code == "23514" {
 		switch cn := pe.ConstraintName; {
 		case cn == "agent_runs_runner_pool_binding":
@@ -140,6 +152,10 @@ func (s PG) CreateRun(ctx context.Context, r types.AgentRun) (types.AgentRun, er
 	}
 	return out, runInsertErr(err)
 }
+
+// ErrRunUnitGone is a run insert's refusal of an unknown unit id: the governance unit the run names has no
+// governance_units row, never made or deleted (runUnitFence).
+var ErrRunUnitGone = errors.New("store: the run's governance unit does not exist")
 
 // ErrRunCapReached is CreateRunUnderCap's refusal: the deployment already holds
 // its cap of non-terminal runs.

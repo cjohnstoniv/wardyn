@@ -345,6 +345,16 @@ func peerTextClass(err error) (string, bool) {
 // incomplete request returns as an error, so an allow decision always
 // follows a successful round trip.
 func (p *Proxy) roundTripUpstream(req *http.Request) (resp *http.Response, err error) {
+	return p.roundTripUpstreamGated(req, nil)
+}
+
+// errSendGated is roundTripUpstreamGated's answer when its gate refused the send and has answered the agent.
+var errSendGated = errors.New("the send was refused before it went out, and the agent was answered")
+
+// roundTripUpstreamGated is roundTripUpstream with gate, when set, run after every check that can refuse without
+// sending (the host rule, the post-quantum refusal and the must-record reserve) and before the call counts as
+// sent. A gate that reports false has answered the agent; nothing is sent and errSendGated is returned.
+func (p *Proxy) roundTripUpstreamGated(req *http.Request, gate func() bool) (resp *http.Response, err error) {
 	req, err = p.outboundHostRuleRefused(req) // every brokered route sends here (host_rules.go)
 	if err != nil {
 		return nil, err
@@ -357,6 +367,12 @@ func (p *Proxy) roundTripUpstream(req *http.Request) (resp *http.Response, err e
 	// After every check that can refuse without sending, before the trace is stamped and the call counts as sent.
 	if err = p.reserveOutbound(req); err != nil {
 		return nil, err
+	}
+	if gate != nil && !gate() {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, errSendGated
 	}
 	p.stampTrace(req, false)
 	callOf(req.Context()).Sent(p.now())

@@ -27,6 +27,7 @@ func TestPG_ReclampRunLimits(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	end := now.Add(20 * 24 * time.Hour)
 	profile := uuid.New()
+	persistUnitRows(t, ctx, pool, profile)
 	limits := types.RunLimits{MaxEndAheadSec: 30 * 86400, UserChangesLimits: true}
 
 	profiled := func(state types.RunState) types.AgentRun {

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -33,7 +34,7 @@ func TestInsertRefusedBeforeCommit(t *testing.T) {
 	for _, err := range []error{
 		&store.ConcurrentRunLimitError{Limit: 1, Active: 1}, &store.RunnerAtCapacityError{Runner: "alpha", Max: 1},
 		errOrgRevoked, store.ErrRunCapReached, store.ErrRunnerPoolStale, store.ErrPortalRevoked,
-		store.ErrRunCreateKeySuperseded, store.ErrRunQueueFull, store.ErrRunnerDraining,
+		store.ErrRunCreateKeySuperseded, store.ErrRunQueueFull, store.ErrRunnerDraining, store.ErrRunUnitGone,
 	} {
 		if wrapped := fmt.Errorf("create scan run: %w", err); !insertRefusedBeforeCommit(wrapped) {
 			t.Errorf("%v: read back, want a refusal before the commit", wrapped)
@@ -112,6 +113,34 @@ func TestCreateRunWhoseInsertLandedUnacknowledgedFailsTheRun(t *testing.T) {
 	if w.Code != http.StatusInternalServerError || !ok || state != types.RunFailed || !slices.Equal(spy.revoked, []uuid.UUID{id}) {
 		t.Fatalf("code %d, run %s %s (one kept: %v), revoked %v; want 500, the run FAILED and its identity revoked once",
 			w.Code, id, state, ok, spy.revoked)
+	}
+}
+
+// createRunUnitGoneStore is runWarnStore whose insert loses to a unit delete (store.ErrRunUnitGone).
+type createRunUnitGoneStore struct {
+	*runWarnStore
+}
+
+func (s *createRunUnitGoneStore) CreateRun(context.Context, types.AgentRun) (types.AgentRun, error) {
+	return types.AgentRun{}, fmt.Errorf("create run: %w", store.ErrRunUnitGone)
+}
+
+// A run insert refused by the unit fence is answered as an unknown unit is (403 unit_not_a_context), on the direct
+// create and on the queue insert, and the identity minted for the run is revoked once.
+func TestCreateRunUnitGoneAnswersUnknownUnit(t *testing.T) {
+	h := newHarness(t)
+	spy := &revokeSpy{Provider: h.idp}
+	cfg := baseTestConfig(h, &createRunUnitGoneStore{runWarnStore: &runWarnStore{capStore: &capStore{}}})
+	cfg.Identity = spy
+	cfg.DefaultPolicy = types.RunPolicySpec{MinConfinementClass: types.CC2, AllowedDomains: []string{"api.anthropic.com"}}
+	w := do(t, New(cfg), http.MethodPost, "/api/v1/runs", adminToken, `{"agent":"claude-code","task":"t"}`)
+	if w.Code != http.StatusForbidden || wireReason(t, w) != reasonUnitNotAContext || len(spy.revoked) != 1 {
+		t.Fatalf("create: %d %s, revoked %v; want 403 %s and the identity revoked once", w.Code, w.Body, spy.revoked, reasonUnitNotAContext)
+	}
+	q := httptest.NewRecorder()
+	if !writeQueuedInsertFailure(q, httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil), "pool", fmt.Errorf("queue run: %w", store.ErrRunUnitGone)) ||
+		q.Code != http.StatusForbidden || wireReason(t, q) != reasonUnitNotAContext {
+		t.Fatalf("queue insert: %d %s, want 403 %s", q.Code, q.Body, reasonUnitNotAContext)
 	}
 }
 

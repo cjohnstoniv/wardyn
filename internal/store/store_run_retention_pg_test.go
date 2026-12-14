@@ -75,6 +75,7 @@ func TestDeleteExpiredRunsCascadesPG(t *testing.T) {
 	st := store.NewPG(pool)
 
 	unit := uuid.New()
+	persistUnitRows(t, ctx, pool, unit)
 	old := newRun(types.RunRunning)
 	old.UnitID = &unit
 	old = persistRun(t, ctx, pool, old)
@@ -289,6 +290,7 @@ func TestQueryAuditEventsForUnitsReadsATombstonedRunPG(t *testing.T) {
 	ctx := context.Background()
 	st := store.NewPG(pool)
 	u1, u2 := uuid.New(), uuid.New()
+	persistUnitRows(t, ctx, pool, u1, u2)
 	runIn := func(unit uuid.UUID) uuid.UUID {
 		r := newRun(types.RunRunning)
 		r.UnitID = &unit
@@ -429,6 +431,7 @@ func TestPersonRunIDsReadsDeletedRunsUntilBlankedPG(t *testing.T) {
 	ctx := context.Background()
 	st := store.NewPG(pool)
 	unit := uuid.New()
+	persistUnitRows(t, ctx, pool, unit)
 	mk := func(by string, daysAgo int) uuid.UUID {
 		r := newRun(types.RunRunning)
 		r.CreatedBy, r.UnitID = by, &unit

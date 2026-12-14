@@ -397,6 +397,8 @@ func writeQueuedInsertFailure(w http.ResponseWriter, r *http.Request, poolName s
 		writePortalRevoked(w)
 	case errors.Is(err, store.ErrRunInputUnavailable):
 		writeRunInputUnavailable(w)
+	case errors.Is(err, store.ErrRunUnitGone):
+		writeErrorReason(w, http.StatusForbidden, reasonUnitNotAContext, unitNotAContextMsg)
 	case errors.Is(err, store.ErrRunCreateKeySuperseded):
 		writeRunCreateKeyInFlight(w)
 	case errors.Is(err, store.ErrScheduleBookingStale):

@@ -26,6 +26,7 @@ func TestRunHostDecisionsPG(t *testing.T) {
 	pg := store.NewPG(pool)
 	var reader store.RunHostDecisionReader = pg
 	u1, u2 := uuid.New(), uuid.New()
+	persistUnitRows(t, ctx, pool, u1, u2)
 	now := time.Now().UTC().Truncate(time.Second)
 	since, until := now.Add(-30*24*time.Hour), now.Add(time.Minute)
 
@@ -160,6 +161,7 @@ func TestRunHostDecisionsPG(t *testing.T) {
 
 	// Excluded runs (the assistant's own) are left out in SQL, before the total and before the cap.
 	u3 := uuid.New()
+	persistUnitRows(t, ctx, pool, u3)
 	carol := "carol-" + uuid.NewString() + "@example.com"
 	eNewest := runAt(u3, carol, now.Add(-10*time.Minute)) // excluded, has a row
 	eBare := runAt(u3, carol, now.Add(-20*time.Minute))   // excluded, no eligible audit row at all
@@ -244,6 +246,7 @@ func TestRunHostDecisionsLeavesOutMCPServerRowsPG(t *testing.T) {
 	ctx := context.Background()
 	reader := store.RunHostDecisionReader(store.NewPG(pool))
 	unit := uuid.New()
+	persistUnitRows(t, ctx, pool, unit)
 	now := time.Now().UTC().Truncate(time.Second)
 	owner := "carol-" + uuid.NewString() + "@example.com"
 	runAt := func(created time.Time) uuid.UUID {

@@ -7,10 +7,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -613,5 +615,35 @@ func TestReserveSkipsAProxyOwnSend(t *testing.T) {
 	_ = resp.Body.Close()
 	if n := len(cp.posted()); n != 0 || hits.Load() != 1 {
 		t.Fatalf("%d reserves, %d sends", n, hits.Load())
+	}
+}
+
+// A send gate (roundTripUpstreamGated, a keyed MCP call's send record) runs after the reserve and before the call
+// is stamped or counted as sent: a gate that refuses leaves the call's span unnamed, so it never reads as sent, and
+// nothing reaches the upstream.
+func TestSendGateRunsAfterReserveBeforeStampAndSent(t *testing.T) {
+	events := &reserveEvents{}
+	p, _, cp, hits := reservingProxy(t, events)
+	call := egress.NewCallSpan(time.Now(), uuid.Nil)
+	req, err := http.NewRequestWithContext(context.WithValue(context.Background(), callSpanKey{}, call),
+		http.MethodPost, "http://allowed.test/write", strings.NewReader("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var atGate []string
+	idAtGate := "unset"
+	resp, err := p.roundTripUpstreamGated(req, func() bool {
+		atGate, idAtGate = events.list(), call.ID()
+		return false
+	})
+	if resp != nil || !errors.Is(err, errSendGated) {
+		t.Fatalf("refused gate = %v, %v; want no answer and errSendGated", resp, err)
+	}
+	if !slices.Equal(atGate, []string{"reserve"}) || len(cp.posted()) != 1 {
+		t.Fatalf("events at the gate %v, reserves %d; want the reserve made before the gate", atGate, len(cp.posted()))
+	}
+	if idAtGate != "" || call.ID() != "" || hits.Load() != 0 {
+		t.Fatalf("span id at the gate %q, after %q, upstream hits %d; want the call never stamped, sent or reached",
+			idAtGate, call.ID(), hits.Load())
 	}
 }

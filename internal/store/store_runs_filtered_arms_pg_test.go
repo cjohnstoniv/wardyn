@@ -126,6 +126,7 @@ func seedArmsRuns(t *testing.T, ctx context.Context, pool *pgxpool.Pool) (unitA,
 	t.Helper()
 	seedMemberRuns(t, ctx, pool)
 	unitA, unitB, portalP, portalQ = uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	persistUnitRows(t, ctx, pool, unitA, unitB)
 	creators := []string{"sponsor@corp.example", types.ServicePrincipalPrefix + "deploy-bot", "other@corp.example",
 		types.ServicePrincipalPrefix + "nightly-bot", "lonely@corp.example", types.ServicePrincipalPrefix + "self-bot",
 		types.ServicePrincipalPrefix + "other-bot"}
