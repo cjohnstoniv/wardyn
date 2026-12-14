@@ -18,6 +18,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // Quarantined reports how many lines sit in the quarantine sidecar: lines moved aside as permanently rejected, less
@@ -50,6 +51,8 @@ var quarantineRetryRecordMax = 64 << 20
 // whole pass, against quarantineLine's append; a.mu is not taken, so live audit Append is never held up. The quarantine count is
 // set to left after a rename or removal that went through; a directory-sync failure after it is returned beside the true counts.
 func (a *AuditSpool) RetryQuarantine(ctx context.Context, rec audit.Recorder) (landed, left int, err error) {
+	var firsts []types.AuditEvent // decision rows this pass appended first; handed on as Drain hands its own
+	defer func() { a.handLanded(ctx, firsts) }()
 	a.qmu.Lock()
 	defer a.qmu.Unlock()
 
@@ -115,7 +118,7 @@ func (a *AuditSpool) RetryQuarantine(ctx context.Context, rec audit.Recorder) (l
 			if stopReason == "" && passCtx.Err() != nil {
 				stopReason = "the pass deadline passed"
 			}
-			if stopReason == "" && a.retryLine(passCtx, rec, body, &stopReason, &lastErr) {
+			if stopReason == "" && a.retryLine(passCtx, rec, body, &stopReason, &lastErr, &firsts) {
 				landed++
 				if out == nil { // the first line to land: the lines before it were all kept, and are copied now
 					if dst, out, err = startQuarantineRewrite(tmp, src, start); err != nil {
@@ -296,17 +299,20 @@ func readQuarantineRecord(in *bufio.Reader, rec []byte, limit int, w io.Writer) 
 
 // retryLine reports whether the store took the line. A line that does not parse is not sent. A refusal that
 // says nothing about the line sets *stopReason, so no later line is sent either; *lastErr is the store's refusal.
-func (a *AuditSpool) retryLine(ctx context.Context, rec audit.Recorder, line []byte, stopReason *string, lastErr *error) bool {
+// A decision line the store appended first is added to *firsts.
+func (a *AuditSpool) retryLine(ctx context.Context, rec audit.Recorder, line []byte, stopReason *string, lastErr *error, firsts *[]types.AuditEvent) bool {
 	var sl spoolLine
 	if json.Unmarshal(line, &sl) != nil {
 		return false
 	}
 	recCtx := store.WithAuditReplay(ctx)
+	var out *audit.BatchOutcome
 	if sl.DecisionReplay {
-		recCtx = store.WithDecisionReplay(ctx, decisionReplayPast)
+		recCtx, out = audit.WithBatchOutcome(store.WithDecisionReplay(ctx, decisionReplayPast))
 	}
 	err := rec.Record(recCtx, sl.AuditEvent)
 	if err == nil {
+		*firsts = appendLanded(*firsts, out, sl.AuditEvent)
 		return true
 	}
 	*lastErr = err

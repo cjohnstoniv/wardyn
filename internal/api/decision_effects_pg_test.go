@@ -11,17 +11,28 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // effectsStore is a run store that keeps what a decision does to its run: the idle clock's touches, the
-// agent-activity stamps (batchDoorStore) and the failure hint.
+// agent-activity stamps (batchDoorStore) and the failure hint. With auditPool set, the hint follows the stored rows'
+// order (store.PG.LaterUpstreamFault) as the real store's does; without it, arrival order.
 type effectsStore struct {
 	*batchDoorStore
-	hmu  sync.Mutex
-	hint string
+	hmu       sync.Mutex
+	hint      string
+	auditPool *pgxpool.Pool
+}
+
+func (s *effectsStore) LaterUpstreamFault(ctx context.Context, runID uuid.UUID, at, since time.Time) (bool, error) {
+	if s.auditPool == nil {
+		return false, nil
+	}
+	return store.NewPG(s.auditPool).LaterUpstreamFault(ctx, runID, at, since)
 }
 
 func (s *effectsStore) GetRun(ctx context.Context, id uuid.UUID) (types.AgentRun, error) {

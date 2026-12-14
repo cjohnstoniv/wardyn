@@ -190,7 +190,7 @@ func (s *Server) agentRulesRunStep(ctx context.Context, req createRunRequest, sp
 			source.AgentRules = append(source.AgentRules, agentRulesSourceRecord{Harness: rule.Harness, Version: rule.Version,
 				WallsSourceRecord: rec, policySetInnerWalls: policySet})
 		}
-		source.agentRulesHold = append(source.agentRulesHold, agentRulesHoldSpec(rule))
+		source.agentRulesHold = append(source.agentRulesHold, rule)
 		warns = append(warns, wallsWarnings(who, rec)...)
 	}
 	return warns, nil

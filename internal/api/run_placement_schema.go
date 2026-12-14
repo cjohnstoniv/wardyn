@@ -50,7 +50,9 @@ var localDispatchFields = map[reflect.Type][]string{
 	reflect.TypeFor[dispatchParams](): strings.Fields("TrustedOutput RunToken Image Policy FirstGitHubGrantID GitGrants PATBroker PATAPI GitPATGrants SSHGrants Injections Interactive TaskMode " +
 		"InteractiveStart SeedAutoTools ToolApprovals ApprovalExpiryAfter ExtraEnv Toolchains UserMounts EphemeralDirs Drives MemberDrives PortalDrives MainDrive Components " +
 		"GitPushWithheld PolicyOverridden Provenance PushRuleSets HarnessToolRules Harnesses ADOLaneRepo RedirectProbe " +
-		"SigninImageUngranted DesktopWindowAtStart Machine modelLimit modelBudget LocalFolderLayers"), // DesktopWindowAtStart: a bool asking for a window on the person's own Mac; LocalFolderLayers: which policy layer set each folder wall; no credential
+		"SigninImageUngranted DesktopWindowAtStart Machine modelLimit modelBudget LocalFolderLayers HoldImposed"), // DesktopWindowAtStart: a bool asking for a window on the person's own Mac; LocalFolderLayers: which policy layer set each folder wall; no credential
+	// dispatchParams.HoldImposed: the cause token of a tool-approval hold governance imposed (a fixed word such as
+	// policy_tool_rules or agent_rules_claude_code), no credential.
 	// keptMachinePlan: which kept machine dispatch inserts or claims, on which Mac, from which base; names and ids, no credential.
 	reflect.TypeFor[keptMachinePlan]():            strings.Fields("mode id name owner runner mac base prepared limit idleDays"),
 	reflect.TypeFor[modelBudgetLimit]():           strings.Fields("tokens rpm"),               // the run's token budget and calls per minute; no credential

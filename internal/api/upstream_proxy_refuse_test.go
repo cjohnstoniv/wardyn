@@ -111,6 +111,7 @@ func TestResolveRunUpstreamProxyRefusesAnUnreadableSiteConfig(t *testing.T) {
 // and no sandbox, so no proxy config of any kind, is created for it.
 func TestDispatchFailsARunWhoseUpstreamProxySecretCannotBeRead(t *testing.T) {
 	srv, ls, rec, run := localDispatchFixture(t, types.PlacementRemote)
+	ls.dispatchTestStore.state = types.RunPending
 	sc := types.SiteConfig{UpstreamProxySecretRef: upstreamSecretName}
 	srv.cfg.Store = siteConfigDispatchStore{localDispatchStore: ls, sc: &sc}
 	srv.cfg.Secrets = failingUpstreamSecret(errors.New("vault sealed: token abc123"))

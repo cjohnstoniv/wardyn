@@ -95,7 +95,13 @@ const (
 type BatchOutcome struct {
 	mu       sync.Mutex
 	m        map[uuid.UUID]BatchStatus
-	deferred []func(context.Context)
+	deferred []deferredEmit
+}
+
+// deferredEmit is a held sink emit and the event it sends; a zero id is an emit DeferEmit held for no event.
+type deferredEmit struct {
+	id uuid.UUID
+	fn func(context.Context)
 }
 
 type batchOutcomeKey struct{}
@@ -131,28 +137,40 @@ func (o *BatchOutcome) Status(id uuid.UUID) BatchStatus {
 
 // DeferEmit holds a sink emit until the door knows whether this attempt is the one that lands the row. With
 // no outcome in ctx (every caller but the batch door) it runs fn at once, as today.
-func DeferEmit(ctx context.Context, fn func(context.Context)) {
+func DeferEmit(ctx context.Context, fn func(context.Context)) { DeferEmitFor(ctx, uuid.Nil, fn) }
+
+// DeferEmitFor is DeferEmit for the emit of event id, which ReleaseLanded can tell apart by what became of it.
+func DeferEmitFor(ctx context.Context, id uuid.UUID, fn func(context.Context)) {
 	o := batchOutcomeFrom(ctx)
 	if o == nil {
 		fn(ctx)
 		return
 	}
 	o.mu.Lock()
-	o.deferred = append(o.deferred, fn)
+	o.deferred = append(o.deferred, deferredEmit{id: id, fn: fn})
 	o.mu.Unlock()
 }
 
 // Release runs the held emits when emit is true and drops them otherwise. Called once, by the door.
-func (o *BatchOutcome) Release(ctx context.Context, emit bool) {
+func (o *BatchOutcome) Release(ctx context.Context, emit bool) { o.release(ctx, emit, false) }
+
+// ReleaseLanded is Release for a door whose spooled rows reach the sinks from the spool's drain, on the drain
+// that is their first append: the held emit of an event noted BatchSpooled is dropped whatever emit says.
+func (o *BatchOutcome) ReleaseLanded(ctx context.Context, emit bool) { o.release(ctx, emit, true) }
+
+func (o *BatchOutcome) release(ctx context.Context, emit, dropSpooled bool) {
 	o.mu.Lock()
-	fns := o.deferred
+	held := o.deferred
 	o.deferred = nil
 	o.mu.Unlock()
 	if !emit {
 		return
 	}
-	for _, fn := range fns {
-		fn(ctx)
+	for _, d := range held {
+		if dropSpooled && d.id != uuid.Nil && o.Status(d.id) == BatchSpooled {
+			continue
+		}
+		d.fn(ctx)
 	}
 }
 

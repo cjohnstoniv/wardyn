@@ -94,6 +94,32 @@ type AuditSpool struct {
 	// noted is the event noteRunEventSetAside last wrote its note for, so a line whose move keeps failing
 	// is noted once rather than on every pass. Guarded by mu.
 	noted uuid.UUID
+	// decisionsLanded takes the decision post's rows a Drain pass appended first (OnDecisionsLanded). Set
+	// before the first pass.
+	decisionsLanded func(context.Context, []types.AuditEvent)
+}
+
+// OnDecisionsLanded has each Drain pass hand fn the rows of decision posts (AppendCtx under
+// store.WithDecisionReplay) that the pass was the first to append, once the pass let go of the spool, so their
+// effects on the run apply on that append and on no other. A line the store already held, stored by the
+// decision door's retry or another replica's drain, is not handed on. Call it before the drain starts.
+func (a *AuditSpool) OnDecisionsLanded(fn func(context.Context, []types.AuditEvent)) {
+	a.decisionsLanded = fn
+}
+
+// appendLanded adds ev to landed when out, a decision line's outcome, says this pass appended it first.
+func appendLanded(landed []types.AuditEvent, out *audit.BatchOutcome, ev types.AuditEvent) []types.AuditEvent {
+	if out != nil && out.Status(ev.ID) == audit.BatchAppended {
+		landed = append(landed, ev)
+	}
+	return landed
+}
+
+// handLanded hands a pass's first-appended decision rows to the OnDecisionsLanded hook, if one is set.
+func (a *AuditSpool) handLanded(ctx context.Context, landed []types.AuditEvent) {
+	if a.decisionsLanded != nil && len(landed) > 0 {
+		a.decisionsLanded(ctx, landed)
+	}
 }
 
 // spoolPoisonAttempts is how many consecutive Drain attempts one line gets
@@ -335,6 +361,8 @@ const (
 // index cannot be a boot migration without disabling what db.AuditDDLProtected verifies. A duplicate
 // is the benign direction; exactly-once would be an out-of-band CREATE UNIQUE INDEX CONCURRENTLY.
 func (a *AuditSpool) Drain(ctx context.Context, rec audit.Recorder, batch int) (int, error) {
+	var landed []types.AuditEvent // decision rows this pass appended first; handed on after the unlock below
+	defer func() { a.handLanded(ctx, landed) }()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
@@ -403,8 +431,9 @@ func (a *AuditSpool) Drain(ctx context.Context, rec audit.Recorder, batch int) (
 		// decision line is found by its run and id within the decision window, so a direct retry that stored
 		// the event under another time is found too.
 		recCtx := store.WithAuditReplay(passCtx)
+		var lineOut *audit.BatchOutcome // the store notes whether this pass appended a decision line or found it held
 		if sl.DecisionReplay {
-			recCtx = store.WithDecisionReplay(passCtx, decisionReplayPast)
+			recCtx, lineOut = audit.WithBatchOutcome(store.WithDecisionReplay(passCtx, decisionReplayPast))
 		}
 		if err := rec.Record(recCtx, ev); err != nil {
 			replayErr = err
@@ -448,6 +477,7 @@ func (a *AuditSpool) Drain(ctx context.Context, rec audit.Recorder, batch int) (
 		}
 		drop[i] = true
 		replayed++
+		landed = appendLanded(landed, lineOut, ev)
 		if suspectIdx >= 0 {
 			// The store just accepted a line from BEHIND the suspect: it is up,
 			// and the suspect is the problem.

@@ -117,9 +117,9 @@ var (
 	}
 	decisionRecordSeconds = histogramSpec{
 		name: "wardyn_egress_decision_record_seconds",
-		help: "Time from a run's proxy taking a request to wardynd saving its egress decision row (written to the " +
-			"audit log, or kept in the audit spool to be written later), by decision, for proxies that post to wardynd " +
-			"directly (a runner's spooled rows are not counted). A decision whose row could not be saved is not " +
+		help: "Time from a run's proxy taking a request to wardynd writing its egress decision row to the audit log, " +
+			"by decision, for proxies that post to wardynd directly (a runner's spooled rows, and a row kept in the " +
+			"audit spool and written by its drain, are not counted). A decision whose row could not be saved is not " +
 			"counted. A held request's wait for its approval is included. Clocks that disagree read as 0.",
 		label:   "decision",
 		buckets: []float64{0.01, 0.05, 0.25, 1, 5, 30, 120},

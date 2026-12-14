@@ -80,7 +80,7 @@
 - The held figures are summed per runner kind, never across kinds: the basis is requests for `k8s` and caps for `docker`. They are configured reservations, not observed use.
 - `wardyn_sso_refresh_total{outcome="spent"}` increments once per refresh token AWS retires, at the `CreateToken` call that discovers it. Later dispatches on that token short-circuit uncounted, so the series reads how many sessions AWS retired, not how many times people hit a dead one.
 - A climbing `transport_error` or `unavailable` series means the SSO-OIDC endpoint itself is in trouble.
-- `wardyn_egress_decision_record_seconds` counts a decision once its row is saved: written to the audit log, or kept in the audit spool to be written later. A decision whose row could not be saved is not counted.
+- `wardyn_egress_decision_record_seconds` counts a decision once its row is written to the audit log; not one the audit spool kept for its drain, nor one whose row could not be saved.
   - It covers stored decision rows only. A DNS query's row and a scan bypass's row are best-effort: a failure to store one is not itself answered 503, and it is not timed.
   - A batch that holds one of them beside a durable decision row that was not stored is answered 503 as a whole.
   - In server mode (wardynd's own Docker or Kubernetes driver), the proxy forwards a request without waiting for its decision row to be stored. A full queue drops rows and records a dropped-decisions count row. Only runs on a registered runner reserve the row before forwarding.
