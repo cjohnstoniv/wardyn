@@ -34,7 +34,7 @@ const (
 // snapshot names this exact secret, its header and source; (2) its owner is the run token's subject; (3) the live row
 // is the run's provider for the grant's harness, on, serving it, declaring the header with the same source, and the
 // key grant's scope still holds (providerKeyScopeHolds); (4) host, header and format are the live row's; (5) the
-// Wardyn boundary allows the header (absent allows none); (6) the stored record was written for the live row's
+// Wardyn boundary allows the header on base_url's host and every alias host (absent allows none); (6) the stored record was written for the live row's
 // address, alias hosts and header; (7) the value is registered for masking before it is answered. The answer lasts
 // providerKeyRecheck, so a rotation, a delete or any of the above changing reaches a running run within that window.
 // run is the one the withheld check read on this delivery (mintInjectionGrant); nil is a run it could not read.
@@ -85,7 +85,9 @@ func (s *Server) resolveProviderHeaderInjection(w http.ResponseWriter, r *http.R
 	if !declared || !providerKeyScopeHolds(rec, p) {
 		return fail(http.StatusForbidden, "provider_changed", providerHeaderChanged)
 	}
-	host, _, _, ok := providerKeyDestination(p, harness)
+	// The key lane's host, for a row that signs people in too (its credential is the -oidc sign-in), as that arm reads it.
+	lane, ok := providerKeyLaneFor(p, harness)
+	host := lane.host
 	if !ok || !hostEqual(minted.Injection.Host, host) || minted.Injection.Header != h.Name || minted.Injection.Format != "%s" {
 		return fail(http.StatusForbidden, "provider_changed", providerHeaderChanged)
 	}
@@ -93,7 +95,7 @@ func (s *Server) resolveProviderHeaderInjection(w http.ResponseWriter, r *http.R
 	if err != nil {
 		return fail(http.StatusServiceUnavailable, "boundary_unreadable", providerKeyRecordUnreadable)
 	}
-	if !secretHeaderCovered(b.Spec.ProviderSecretHeaders, gatewayHost(p.BaseURL), h.Name, h.Secret) {
+	if !secretHeaderCoversAll(b.Spec.ProviderSecretHeaders, providerSecretHeaderHosts(p), h.Name, h.Secret) {
 		return fail(http.StatusForbidden, reasonBoundarySecretHeader, providerHeaderBoundary)
 	}
 	raw, err := s.cfg.Secrets.For("").Get(rctx, name)

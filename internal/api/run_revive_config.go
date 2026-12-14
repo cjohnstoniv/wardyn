@@ -328,8 +328,7 @@ func (s *Server) reviveCarryRecordedRules(ctx context.Context, runID uuid.UUID, 
 // secretHeadersReviveRefusal is keepProviderSecretHeaders at a revive, after the drops above: a secret-backed gateway
 // header whose grant is withheld by kind, whose host is withheld, or whose gateway's credential injection was
 // dropped refuses the revive, so a call never goes with part of a gateway's headers. The boundary's
-// provider_secret_headers is judged live at each resolve (resolveProviderHeaderInjection), so a proxy it stops never
-// starts.
+// provider_secret_headers is judged after it (secretHeadersKnobRefusal), and live at each resolve.
 func secretHeadersReviveRefusal(cfg *proxy.Config, w withholding) *reviveError {
 	for _, sh := range cfg.LLMSecretHeaders {
 		spec := types.GrantSpec{Kind: types.GrantAPIKey, Scope: mustJSON(sh.InjectionRule)}
@@ -337,6 +336,24 @@ func secretHeadersReviveRefusal(cfg *proxy.Config, w withholding) *reviveError {
 		if w.credentialWithheld(spec) || slices.ContainsFunc(sh.Hosts(), w.withheld) || !credential {
 			return reviveRefused(http.StatusConflict, reasonProviderHeaderWithheld,
 				"the run's model gateway header "+sh.Header+" from the secret store, or its gateway's credential, is now withheld; a run never goes with part of a gateway's headers, so start a new run")
+		}
+	}
+	return nil
+}
+
+// secretHeadersKnobRefusal refuses a revive whose run sends a secret-backed gateway header the Wardyn boundary's
+// provider_secret_headers no longer allows on every host of its rule (base_url's and each alias host), or when the
+// boundary cannot be read: the revive answers provider_header_withheld rather than a proxy that cannot start. This
+// release serves only the shared source, so the rule is judged as one.
+func (s *Server) secretHeadersKnobRefusal(ctx context.Context, cfg *proxy.Config) *reviveError {
+	if len(cfg.LLMSecretHeaders) == 0 {
+		return nil
+	}
+	b, err := s.governanceBoundary(ctx)
+	for _, sh := range cfg.LLMSecretHeaders {
+		if err != nil || !secretHeaderCoversAll(b.Spec.ProviderSecretHeaders, sh.Hosts(), sh.Header, types.ProviderHeaderSecretShared) {
+			return reviveRefused(http.StatusConflict, reasonProviderHeaderWithheld,
+				"the Wardyn boundary does not allow the run's model gateway header "+sh.Header+" from the secret store on every host it goes to, or could not be read; start a new run")
 		}
 	}
 	return nil

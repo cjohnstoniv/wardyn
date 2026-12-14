@@ -841,15 +841,14 @@ func (s *Server) authorProviderKeyInjection(ctx context.Context, run types.Agent
 }
 
 // providerSecretHeaderGrant is one secret-backed gateway header a run sends: its proxy rule and grant, the grant's
-// spec for the withholding checks, and what a refusal names (the provider, the header and its source, and the
-// base_url host the boundary's provider_secret_headers is read for).
+// spec for the withholding checks, and what a refusal names (the provider, the header and its source). The hosts the
+// boundary's provider_secret_headers is read for are the rule's (cfg.Hosts: base_url's and each alias host).
 type providerSecretHeaderGrant struct {
 	cfg      proxy.InjectionConfig
 	spec     types.GrantSpec
 	provider string
 	header   string
 	source   string
-	baseHost string
 }
 
 // mpRunHeaderOnLaptop refuses a run on a person's own runner whose provider sends a header from the secret store.
@@ -868,8 +867,14 @@ func (s *Server) authorProviderHeaderGrants(ctx context.Context, run types.Agent
 	}
 	var out []providerSecretHeaderGrant
 	for _, h := range p.ExtraHeaders {
+		if h.Secret == "" {
+			continue
+		}
 		if h.Secret != types.ProviderHeaderSecretShared || !serviceGrantUIDPattern.MatchString(p.UID) {
-			continue // the other sources are refused at save in this release
+			// A source this build does not serve (a row another version wrote): the run is refused, never sent without it.
+			s.refuseProviderDispatch(ctx, run, p.Kind, stateDenial(p.ID, fmt.Sprintf(mpRunHeaderSourceUnserved, h.Name), mpRunRemedy),
+				map[string]any{"reason": reasonProviderHeaderWithheld, "header": h.Name})
+			return nil, false
 		}
 		scope := providerKeyGrantScope(run, lane)
 		snap, _ := scope["snapshot"].(providerGrantSnapshot)
@@ -895,7 +900,7 @@ func (s *Server) authorProviderHeaderGrants(ctx context.Context, run types.Agent
 			return nil, false
 		}
 		out = append(out, providerSecretHeaderGrant{cfg: proxy.InjectionConfig{InjectionRule: rule, GrantID: grantID}, spec: spec,
-			provider: p.ID, header: h.Name, source: h.Secret, baseHost: gatewayHost(p.BaseURL)})
+			provider: p.ID, header: h.Name, source: h.Secret})
 	}
 	return out, true
 }

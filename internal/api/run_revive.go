@@ -227,6 +227,9 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 	}
 	reassertDenyAllPushes(cfg, layers) // before revivePATNarrowing reads it
 	re, rerr := reassertProxyCeiling(run, cfg, c, layers, edits...)
+	if rerr == nil {
+		rerr = s.secretHeadersKnobRefusal(ctx, cfg) // after the drops: a header still in the config, judged by the boundary
+	}
 	if rerr != nil {
 		s.auditReviveCeilingRefusal(ctx, run, rerr, actorType, actor)
 		return reviveResult{}, rerr

@@ -85,13 +85,15 @@ func providerHeaderSecretNames(p types.ModelProvider) []string {
 	return out
 }
 
-// providerHeaderGrant reports whether g is a grant dispatch authored for a secret-backed header: the boundary's
-// eligible_grants cannot name one, so the boundary's provider_secret_headers judges it instead.
+// providerHeaderGrant reports whether g is a grant dispatch authored for a secret-backed header: an api_key grant
+// whose name has the header prefix and the reserved -oauth end, which no authored grant may name, so the boundary's
+// eligible_grants cannot name one and its provider_secret_headers judges it instead.
 func providerHeaderGrant(g types.GrantSpec) bool {
 	var sc struct {
 		SecretName string `json:"secret_name"`
 	}
-	return g.Kind == types.GrantAPIKey && json.Unmarshal(g.Scope, &sc) == nil && strings.HasPrefix(sc.SecretName, types.ProviderHeaderSecretPrefix)
+	return g.Kind == types.GrantAPIKey && json.Unmarshal(g.Scope, &sc) == nil &&
+		strings.HasPrefix(sc.SecretName, types.ProviderHeaderSecretPrefix) && strings.HasSuffix(sc.SecretName, "-oauth")
 }
 
 // providerHeaderRecord is a stored header value with the destination it was written for: the sink refuses a record
@@ -204,8 +206,8 @@ func validateBoundarySecretHeaders(list *[]types.BoundarySecretHeader) error {
 	return nil
 }
 
-// secretHeaderCovered reports whether the boundary's knob allows a header from source on a gateway whose base_url
-// host is host. Absent allows none: the one knob whose absence closes something, in either mode.
+// secretHeaderCovered reports whether the boundary's knob allows a header from source on host. Absent allows none:
+// the one knob whose absence closes something, in either mode.
 func secretHeaderCovered(knob *[]types.BoundarySecretHeader, host, header, source string) bool {
 	if knob == nil {
 		return false
@@ -216,34 +218,56 @@ func secretHeaderCovered(knob *[]types.BoundarySecretHeader, host, header, sourc
 	})
 }
 
-// uncoveredSecretHeaders is every secret-backed header of block the knob does not allow, as provider id, header and
-// host, in block order. keep, when set, leaves out a header it reports true for.
+// providerSecretHeaderHosts is every host p's secret-backed headers are sent to: base_url's and each alias host's.
+func providerSecretHeaderHosts(p types.ModelProvider) []string {
+	return append([]string{gatewayHost(p.BaseURL)}, p.AliasHosts...)
+}
+
+// secretHeaderCoversAll reports whether the knob allows the header from source on every one of hosts: a header goes
+// to each host of its rule, so the boundary must list each.
+func secretHeaderCoversAll(knob *[]types.BoundarySecretHeader, hosts []string, header, source string) bool {
+	return len(hosts) > 0 && !slices.ContainsFunc(hosts, func(h string) bool { return !secretHeaderCovered(knob, h, header, source) })
+}
+
+// sameHostSet reports whether a and b hold the same hosts, in any order and case.
+func sameHostSet(a, b []string) bool {
+	return len(a) == len(b) && !slices.ContainsFunc(a, func(h string) bool {
+		return !slices.ContainsFunc(b, func(o string) bool { return hostEqual(h, o) })
+	})
+}
+
+// uncoveredSecretHeaders is, for every secret-backed header of block, each host of its provider (base_url's and the
+// alias hosts) the knob does not allow it on, as provider id, header and host, in block order. keep, when set, leaves
+// out a header it reports true for.
 func uncoveredSecretHeaders(knob *[]types.BoundarySecretHeader, block *types.ModelProviders, keep func(types.ModelProvider, types.ProviderHeader) bool) [][3]string {
 	if block == nil {
 		return nil
 	}
 	var out [][3]string
 	for _, p := range block.Providers {
-		host := gatewayHost(p.BaseURL)
 		for _, h := range p.ExtraHeaders {
-			if h.Secret == "" || (keep != nil && keep(p, h)) || secretHeaderCovered(knob, host, h.Name, h.Secret) {
+			if h.Secret == "" || (keep != nil && keep(p, h)) {
 				continue
 			}
-			out = append(out, [3]string{p.ID, h.Name, host})
+			for _, host := range providerSecretHeaderHosts(p) {
+				if !secretHeaderCovered(knob, host, h.Name, h.Secret) {
+					out = append(out, [3]string{p.ID, h.Name, host})
+				}
+			}
 		}
 	}
 	return out
 }
 
 // refuseUncoveredSecretHeaders answers 409 boundary_secret_header, naming the boundary's contact, when a save adds a
-// secret-backed header, or changes its source or its gateway's host, that the Wardyn boundary does not allow. A
-// header the save leaves as stored is not judged here: its runs are refused instead. The caller holds the site-config
-// lock and passes the document it persists against.
+// secret-backed header, or changes its source or its gateway's hosts (base_url's or an alias), that the Wardyn
+// boundary does not allow on every one of them. A header the save leaves as stored is not judged here: its runs are
+// refused instead. The caller holds the site-config lock and passes the document it persists against.
 func (s *Server) refuseUncoveredSecretHeaders(w http.ResponseWriter, r *http.Request, next, stored *types.ModelProviders, errPrefix string) bool {
 	unchanged := func(p types.ModelProvider, h types.ProviderHeader) bool {
 		old, ok := modelProviderByID(stored, p.ID)
 		_, had := declaredSecretHeader(old, h.Name, h.Secret)
-		return ok && had && hostEqual(gatewayHost(old.BaseURL), gatewayHost(p.BaseURL))
+		return ok && had && sameHostSet(providerSecretHeaderHosts(old), providerSecretHeaderHosts(p))
 	}
 	if len(uncoveredSecretHeaders(nil, next, unchanged)) == 0 {
 		return false
@@ -374,13 +398,19 @@ func (s *Server) handleDeleteProviderHeaderSecret(w http.ResponseWriter, r *http
 	if !ok {
 		return
 	}
-	err := s.cfg.Secrets.For("").Delete(r.Context(), providerHeaderSecretName(p.UID, providerHeaderPartOrg, h.Name))
-	if err != nil && !errors.Is(err, secretstore.ErrNotFound) {
+	// Whether a value was there is read first, under the lock: a store's delete of a missing row answers success.
+	name := providerHeaderSecretName(p.UID, providerHeaderPartOrg, h.Name)
+	stored, err := s.providerHeaderSecretsStored(r.Context(), []string{name})
+	if err != nil {
+		writeServerError(w, r, "read the stored header values", err)
+		return
+	}
+	if err := s.cfg.Secrets.For("").Delete(r.Context(), name); err != nil && !errors.Is(err, secretstore.ErrNotFound) {
 		writeServerError(w, r, "delete the header value", err)
 		return
 	}
-	s.auditProviderHeaderSecret(r.Context(), r, "model_provider.header_secret.delete", p, h, "success",
-		map[string]any{"stored": err == nil})
+	_, had := stored[name]
+	s.auditProviderHeaderSecret(r.Context(), r, "model_provider.header_secret.delete", p, h, "success", map[string]any{"stored": had})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -472,15 +502,23 @@ func (s *Server) headerSecretReadFields(ctx context.Context, block *types.ModelP
 // mpRunHeaderValueMissing is the launch refusal of a provider whose organisation-held header value is not stored.
 const mpRunHeaderValueMissing = "an administrator has not stored the value for its %s header"
 
+// mpRunHeaderSourceUnserved refuses a provider whose header names a value source this release does not serve.
+const mpRunHeaderSourceUnserved = "its %s header takes its value from a source this release does not serve"
+
 // providerHeaderValueRefusal refuses a launch on p when it declares a header whose value the organisation stores
-// and none is stored: a status read of row metadata, as providerCredentialRefusal reads a person's key.
+// and none is stored: a status read of row metadata, as providerCredentialRefusal reads a person's key. A header
+// whose source this release does not serve (a row another version wrote) refuses the launch too.
 func (s *Server) providerHeaderValueRefusal(ctx context.Context, p types.ModelProvider) (providerDenial, error) {
-	if p.Kind != types.ModelProviderCustomEndpoint || !serviceGrantUIDPattern.MatchString(p.UID) {
+	if p.Kind != types.ModelProviderCustomEndpoint {
 		return providerDenial{}, nil
 	}
 	var names, headers []string
 	for _, h := range p.ExtraHeaders {
-		if h.Secret == types.ProviderHeaderSecretShared {
+		switch {
+		case h.Secret == "":
+		case h.Secret != types.ProviderHeaderSecretShared || !serviceGrantUIDPattern.MatchString(p.UID):
+			return stateDenial(p.ID, fmt.Sprintf(mpRunHeaderSourceUnserved, h.Name), mpRunRemedy), nil
+		default:
 			names = append(names, providerHeaderSecretName(p.UID, providerHeaderPartOrg, h.Name))
 			headers = append(headers, h.Name)
 		}

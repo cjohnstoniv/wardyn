@@ -615,10 +615,12 @@ func grantNamesOAuthSentinel(gs types.GrantSpec) bool {
 }
 
 // grantNamesProviderHeader reports whether an api_key grant's scope names a model gateway's secret-backed header
-// value (types.ProviderHeaderSecretPrefix), which dispatch authors for one provider and which no policy may name.
+// value (types.ProviderHeaderSecretPrefix and the reserved -oauth end), which dispatch authors for one provider and
+// which no policy may name.
 func grantNamesProviderHeader(gs types.GrantSpec) bool {
 	var scope struct {
 		SecretName string `json:"secret_name"`
 	}
-	return json.Unmarshal(gs.Scope, &scope) == nil && strings.HasPrefix(scope.SecretName, types.ProviderHeaderSecretPrefix)
+	return json.Unmarshal(gs.Scope, &scope) == nil && strings.HasPrefix(scope.SecretName, types.ProviderHeaderSecretPrefix) &&
+		strings.HasSuffix(scope.SecretName, "-oauth")
 }

@@ -894,7 +894,7 @@ func (s *Server) withheldSecretHeader(ctx context.Context, w withholding, inject
 	for _, h := range headers {
 		credential := slices.ContainsFunc(injections, func(in runner.InjectionGrant) bool { return hostEqual(in.Rule.Host, h.cfg.Host) })
 		if w.credentialWithheld(h.spec) || slices.ContainsFunc(h.cfg.Hosts(), w.withheld) || !credential ||
-			berr != nil || !secretHeaderCovered(b.Spec.ProviderSecretHeaders, h.baseHost, h.header, h.source) {
+			berr != nil || !secretHeaderCoversAll(b.Spec.ProviderSecretHeaders, h.cfg.Hosts(), h.header, h.source) {
 			return h, true
 		}
 	}
