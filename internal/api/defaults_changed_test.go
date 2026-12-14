@@ -152,6 +152,9 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 			on:  upgradeEstate{AWSSignInServer: true, AWSSignInDoor: true},
 			off: upgradeEstate{AWSSignInDoor: true},
 		},
+		"groundtruth_node_counters":         {on: upgradeEstate{GroundtruthSeries: true}, off: upgradeEstate{}},
+		"own_mcp_server_keys":               {on: upgradeEstate{OwnPrefixedOrgMCP: true}, off: upgradeEstate{CustomComponentOpen: true}},
+		"upstream_proxy_unresolved_refused": {on: upgradeEstate{UpstreamProxyUnresolved: true}, off: upgradeEstate{}},
 		"redirect_url_parts_refused": {
 			on:  upgradeEstate{Site: redirectTo("https://ci@npm.corp/")},
 			off: upgradeEstate{Site: redirectTo("https://npm.corp/")},
@@ -1005,7 +1008,7 @@ func TestDefaultChanges_MatchTheChangelog(t *testing.T) {
 				d.Name, d.Release, !ok)
 		}
 	}
-	for release, mapped := range map[string]int{"0.11.0-rc.13": 7, "0.11.0-rc.14": 1, "0.11.1": 1, "0.11.2-rc.1": 4, "0.11.2-rc.2": 2} {
+	for release, mapped := range map[string]int{"0.11.0-rc.13": 7, "0.11.0-rc.14": 1, "0.11.1": 1, "0.11.2-rc.1": 4, "0.11.2-rc.2": 2, "0.12.0-rc.1": 4} {
 		if count[release] < mapped {
 			t.Errorf("%s has %d registry entries, want at least the %d mapped from its CHANGELOG section", release, count[release], mapped)
 		}
