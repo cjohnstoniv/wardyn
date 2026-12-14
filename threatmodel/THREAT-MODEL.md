@@ -4387,12 +4387,14 @@ The labelled series, every label, and where its values come from:
 | `wardyn_approval_notify_failed_total`, `wardyn_approval_notify_suppressed_total` | `channel` | **the operator's** channel ids in `WARDYN_APPROVAL_NOTIFY` (`internal/notify`, grammar `[a-z0-9_-]{1,32}`) |
 | `wardyn_sweep_last_tick_seconds` | `sweep`, `result` | the `internal/sweephealth` sweep names; `attempt` or `success` |
 | the five `wardyn_audit_delivery_*` series | `destination` | the one checkpoint destination, `webhook` (`AckedDestination`) |
-| `wardyn_groundtruth_observed_by_kind_total` | `kind` | the closed `groundtruthKinds` list (process exec, network connect) |
+| the four `wardyn_groundtruth_*_total` series | `node` | the node name its sensor reports, empty for the Compose sensor |
+| `wardyn_groundtruth_observed_by_kind_total`, `wardyn_groundtruth_observed_by_kind_live` | `kind` | the closed `groundtruthKinds` list (process exec, network connect) |
 
 - Every other series is unlabelled.
-- **No label carries a person or a run identifier**, and none carries a secret, a URL or a host name: every value but one comes from a closed list in the code.
-- The exception is `channel`: Wardyn writes only the id the operator chose, never a person or run, but the grammar does not stop an operator naming a channel after a person or a team.
+- **No label carries a person or a run identifier**, and none carries a secret or a URL: every value but two comes from a closed list in the code.
+- One exception is `channel`: Wardyn writes only the id the operator chose, never a person or run, but the grammar does not stop an operator naming a channel after a person or a team.
   - And that name is then readable here.
+- The other is `node`, a cluster node's name. `/healthz` shows it to a signed-in caller only.
 - Choose neutral channel ids when the listener is on.
 
 **Who can reach it.**

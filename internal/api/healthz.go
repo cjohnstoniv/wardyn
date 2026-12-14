@@ -668,54 +668,148 @@ func ebpfGroundtruthPublic(status map[string]any) map[string]any {
 	return out
 }
 
-// writeEbpfGroundtruthCounters emits the sensor's cumulative counts on the
+// groundtruthNodeCounts is one node sensor's cumulative counts as the scrape
+// reads them. live is whether the node beat within groundtruthSensorGone.
+type groundtruthNodeCounts struct {
+	node                        string
+	live                        bool
+	observed, dropped, unmapped uint64
+	byKind                      map[string]uint64
+}
+
+// groundtruthCountFamilies are the three scalar families, each written as a
+// per-node counter (wardyn_groundtruth_<name>_total{node}) and as a gauge over
+// the live nodes (wardyn_groundtruth_<name>_live).
+var groundtruthCountFamilies = []struct {
+	name, help string
+	of         func(groundtruthNodeCounts) uint64
+}{
+	{"observed", "Kernel events the eBPF sensor mapped to a run since it started.",
+		func(n groundtruthNodeCounts) uint64 { return n.observed }},
+	{"dropped", "Kernel events the eBPF sensor dropped.",
+		func(n groundtruthNodeCounts) uint64 { return n.dropped }},
+	{"dropped_unmapped", "Kernel events the sensor saw but could bind to no run — a broken correlation, not a blind sensor.",
+		func(n groundtruthNodeCounts) uint64 { return n.unmapped }},
+}
+
+// groundtruthCountNodes is the per-node counts the scrape writes: every node
+// heard from within groundtruthSensorListed, by node name. A deployment with
+// no node rows reads the sensor's own latest beat as one node named "", which
+// is also the Compose sensor's name. Nothing is returned while no sensor is on
+// record or the node read fails: a scrape that cannot read the nodes shows a
+// gap, never a smaller number.
+func (s *Server) groundtruthCountNodes(ctx context.Context) []groundtruthNodeCounts {
+	rows, _, err := s.groundtruthNodeSensors(ctx)
+	if err != nil {
+		return nil
+	}
+	now := s.cfg.Now()
+	if len(rows) == 0 {
+		status := s.ebpfGroundtruthStatus(ctx)
+		if status["state"] == "unavailable" {
+			return nil
+		}
+		num := func(k string) uint64 {
+			v, _ := status[k].(uint64)
+			return v
+		}
+		beat, _ := status["last_heartbeat"].(string)
+		at, _ := time.Parse(time.RFC3339, beat)
+		byKind, _ := status["observed_by_kind"].(map[string]uint64)
+		return []groundtruthNodeCounts{{live: now.Sub(at) <= groundtruthSensorGone, observed: num("observed_total"),
+			dropped: num("dropped_total"), unmapped: num("dropped_unmapped"), byKind: byKind}}
+	}
+	out := make([]groundtruthNodeCounts, 0, len(rows))
+	for _, g := range rows {
+		out = append(out, groundtruthNodeCounts{node: g.Node, live: now.Sub(g.LastBeat) <= groundtruthSensorGone,
+			observed: g.ObservedTotal, dropped: g.DroppedTotal, unmapped: g.DroppedUnmapped, byKind: g.ObservedByKind})
+	}
+	slices.SortFunc(out, func(a, b groundtruthNodeCounts) int { return strings.Compare(a.node, b.node) })
+	return out
+}
+
+// promLabelValue escapes a label value as the Prometheus text format reads it:
+// a backslash, a double quote and a newline. Go's %q would write a tab as \t
+// and a control byte as \xNN, which that format does not accept, and one such
+// byte fails the whole scrape. A node name is sensor-supplied text (a Postgres
+// text column, so valid UTF-8), unlike the closed sets the other labels take.
+var promLabelValue = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace
+
+// writeEbpfGroundtruthCounters emits the sensors' cumulative counts on the
 // OPERATOR-GATED scrape rather than the anonymous /healthz: publishing them
 // there would be the fleet-volume disclosure /metrics is gated to prevent;
 // keeping them here loses nobody anything, it just requires the credential
-// every other volume series already requires.
+// every other volume series already requires. The node label is cluster
+// topology and sits behind the same gate.
 //
-// Read off the same heartbeat /healthz reads, so the two can never disagree.
-// Omitted entirely when no beat is on record (state "unavailable"): a
-// deployment with no eBPF sidecar carries no dead series.
+// Each wardyn_groundtruth_*_total is one counter series per node, kept while
+// the node is listed (heard from in the last groundtruthSensorListed), so a
+// node's series only moves up and rate() holds when another node ages out of
+// the live set. wardyn_groundtruth_*_live is the gauge over the live nodes
+// (heard from in the last groundtruthSensorGone), which falls when one leaves.
+//
+// Read off the same node rows and heartbeat /healthz reads, so the two can
+// never disagree. Omitted entirely when no beat is on record (state
+// "unavailable"): a deployment with no eBPF sidecar carries no dead series.
 func (s *Server) writeEbpfGroundtruthCounters(ctx context.Context, w io.Writer) {
-	status := s.ebpfGroundtruthStatus(ctx)
-	if status["state"] == "unavailable" {
+	nodes := s.groundtruthCountNodes(ctx)
+	if len(nodes) == 0 {
 		return
 	}
-	num := func(k string) uint64 {
-		v, _ := status[k].(uint64)
-		return v
+	for _, f := range groundtruthCountFamilies {
+		fmt.Fprintf(w, "# HELP wardyn_groundtruth_%s_total %s One series per node still listed.\n# TYPE wardyn_groundtruth_%s_total counter\n", f.name, f.help, f.name)
+		var live uint64
+		for _, n := range nodes {
+			fmt.Fprintf(w, "wardyn_groundtruth_%s_total{node=\"%s\"} %d\n", f.name, promLabelValue(n.node), f.of(n))
+			if n.live {
+				live += f.of(n)
+			}
+		}
+		fmt.Fprintf(w, "# HELP wardyn_groundtruth_%s_live %s Summed over the nodes that beat in the last 24 hours.\n# TYPE wardyn_groundtruth_%s_live gauge\nwardyn_groundtruth_%s_live %d\n",
+			f.name, f.help, f.name, f.name, live)
 	}
-	fmt.Fprintf(w, "# HELP wardyn_groundtruth_observed_total Kernel events the eBPF sensor mapped to a run since it started.\n"+
-		"# TYPE wardyn_groundtruth_observed_total counter\nwardyn_groundtruth_observed_total %d\n", num("observed_total"))
-	fmt.Fprintf(w, "# HELP wardyn_groundtruth_dropped_total Kernel events the eBPF sensor dropped.\n"+
-		"# TYPE wardyn_groundtruth_dropped_total counter\nwardyn_groundtruth_dropped_total %d\n", num("dropped_total"))
-	fmt.Fprintf(w, "# HELP wardyn_groundtruth_dropped_unmapped_total Kernel events the sensor saw but could bind to no run — a broken correlation, not a blind sensor.\n"+
-		"# TYPE wardyn_groundtruth_dropped_unmapped_total counter\nwardyn_groundtruth_dropped_unmapped_total %d\n", num("dropped_unmapped"))
-	// Closed set, filtered BEFORE the header so the family is emitted only when
-	// it has samples. This is a correctness guard, not tidiness: the map keys
-	// come straight out of the sensor's heartbeat audit row — a component that
-	// is not the control plane — and %q escapes a tab as \t, a control byte as
-	// \xNN and invalid UTF-8 as a \u escape, none of which the Prometheus text
-	// format accepts in a label value (only \\, \n and \"). ONE odd byte from
-	// the sensor would be a parse error that fails the WHOLE scrape, taking
-	// every wardyn_* series with it — including the store and auth gauges an
-	// operator is paging on. It bounds label cardinality too, and
-	// missingGroundtruthKinds already treats groundtruthKinds as closed.
-	byKind, _ := status["observed_by_kind"].(map[string]uint64)
-	kinds := make([]string, 0, len(groundtruthKinds))
-	for _, k := range slices.Sorted(maps.Keys(byKind)) {
-		if slices.Contains(groundtruthKinds, k) {
-			kinds = append(kinds, k)
+	writeGroundtruthByKind(w, nodes)
+}
+
+// writeGroundtruthByKind is the by-kind pair of families. Closed set, filtered
+// BEFORE the header so a family is emitted only when it has samples. This is a
+// correctness guard, not tidiness: the map keys come straight out of the
+// sensor's heartbeat audit row — a component that is not the control plane —
+// and %q escapes a tab as \t, a control byte as \xNN and invalid UTF-8 as a
+// \u escape, none of which the Prometheus text format accepts in a label value
+// (only \\, \n and \"). ONE odd byte from the sensor would be a parse error
+// that fails the WHOLE scrape, taking every wardyn_* series with it —
+// including the store and auth gauges an operator is paging on. It bounds
+// label cardinality too, and missingGroundtruthKinds already treats
+// groundtruthKinds as closed.
+func writeGroundtruthByKind(w io.Writer, nodes []groundtruthNodeCounts) {
+	kinds := slices.Sorted(slices.Values(groundtruthKinds))
+	var counters, live strings.Builder
+	liveSum := map[string]uint64{}
+	for _, n := range nodes {
+		for _, kind := range kinds {
+			v, ok := n.byKind[kind]
+			if !ok {
+				continue
+			}
+			fmt.Fprintf(&counters, "wardyn_groundtruth_observed_by_kind_total{node=\"%s\",kind=%q} %d\n", promLabelValue(n.node), kind, v)
+			if n.live {
+				liveSum[kind] += v
+			}
 		}
 	}
-	if len(kinds) == 0 {
-		return
-	}
-	fmt.Fprint(w, "# HELP wardyn_groundtruth_observed_by_kind_total Kernel events mapped to a run, by event kind.\n"+
-		"# TYPE wardyn_groundtruth_observed_by_kind_total counter\n")
 	for _, kind := range kinds {
-		fmt.Fprintf(w, "wardyn_groundtruth_observed_by_kind_total{kind=%q} %d\n", kind, byKind[kind])
+		if v, ok := liveSum[kind]; ok {
+			fmt.Fprintf(&live, "wardyn_groundtruth_observed_by_kind_live{kind=%q} %d\n", kind, v)
+		}
+	}
+	if counters.Len() > 0 {
+		fmt.Fprint(w, "# HELP wardyn_groundtruth_observed_by_kind_total Kernel events mapped to a run, by event kind. One series per node still listed.\n"+
+			"# TYPE wardyn_groundtruth_observed_by_kind_total counter\n"+counters.String())
+	}
+	if live.Len() > 0 {
+		fmt.Fprint(w, "# HELP wardyn_groundtruth_observed_by_kind_live Kernel events mapped to a run, by event kind, summed over the nodes that beat in the last 24 hours.\n"+
+			"# TYPE wardyn_groundtruth_observed_by_kind_live gauge\n"+live.String())
 	}
 }
 

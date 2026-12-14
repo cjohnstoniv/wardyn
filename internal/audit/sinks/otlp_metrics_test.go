@@ -345,3 +345,40 @@ wardyn_run_usage_tick_seconds_count 1
 		t.Errorf("tick histogram = %+v, want the process start", h)
 	}
 }
+
+// The ground-truth counters are one series per node, so each point carries its node as an attribute and, like
+// every carried counter, no start time; the live-sum gauge beside them is a gauge with no start time either.
+func TestOTLPMetrics_GroundtruthCountersCarryTheNode(t *testing.T) {
+	const text = `# TYPE wardyn_groundtruth_observed_total counter
+wardyn_groundtruth_observed_total{node="node-a"} 100
+wardyn_groundtruth_observed_total{node="node-b"} 50
+# TYPE wardyn_groundtruth_observed_live gauge
+wardyn_groundtruth_observed_live 100
+# TYPE wardyn_groundtruth_observed_by_kind_total counter
+wardyn_groundtruth_observed_by_kind_total{node="a\"b\\c\nd",kind="kernel.process.exec"} 7
+# TYPE wardyn_groundtruth_observed_by_kind_live gauge
+wardyn_groundtruth_observed_by_kind_live{kind="kernel.process.exec"} 7
+`
+	rcv := newOTLPReceiver(t, nil)
+	_, _, got := pushOnce(t, rcv, "", text)
+	c := got["wardyn_groundtruth_observed_total"].Sum
+	if c == nil || len(c.DataPoints) != 2 || !c.IsMonotonic {
+		t.Fatalf("observed counter = %+v, want a monotonic sum of two points", c)
+	}
+	for i, node := range []string{"node-a", "node-b"} {
+		if p := c.DataPoints[i]; p.attr("node") != node || p.StartTimeUnixNano != "" || p.AsDouble != []float64{100, 50}[i] {
+			t.Errorf("point %d = %+v, want node %s, no start time", i, p, node)
+		}
+	}
+	g := got["wardyn_groundtruth_observed_live"].Gauge
+	if g == nil || len(g.DataPoints) != 1 || g.DataPoints[0].AsDouble != 100 || g.DataPoints[0].StartTimeUnixNano != "" || len(g.DataPoints[0].Attributes) != 0 {
+		t.Errorf("live gauge = %+v, want one point of 100 with no attribute and no start time", g)
+	}
+	k := got["wardyn_groundtruth_observed_by_kind_total"].Sum
+	if k == nil || len(k.DataPoints) != 1 || k.DataPoints[0].attr("node") != "a\"b\\c\nd" || k.DataPoints[0].attr("kind") != "kernel.process.exec" || k.DataPoints[0].StartTimeUnixNano != "" {
+		t.Errorf("by-kind counter = %+v, want the escaped node name read back and its kind, no start time", k)
+	}
+	if kg := got["wardyn_groundtruth_observed_by_kind_live"].Gauge; kg == nil || len(kg.DataPoints) != 1 || kg.DataPoints[0].attr("kind") != "kernel.process.exec" {
+		t.Errorf("by-kind gauge = %+v, want one point by kind", kg)
+	}
+}
