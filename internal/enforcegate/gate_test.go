@@ -160,7 +160,9 @@ func TestGate_AgentPassThrough(t *testing.T) {
 	if err != nil || mask&0b110 != 0 {
 		t.Errorf("the agent starts with INT or QUIT ignored: %q", out)
 	}
-	cmd = gate("trap 'exit 42' TERM; echo up; while :; do sleep 0.1; done")
+	// The agent outlives INT (a no-op trap), so TERM always finds the gate still running: had sh died of INT, the
+	// gate could be exiting, its handlers stopped, when TERM came, and TERM would end the gate itself.
+	cmd = gate("trap : INT; trap 'exit 42' TERM; echo up; while :; do sleep 0.1; done")
 	stdout, _ := cmd.StdoutPipe()
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -170,8 +172,8 @@ func TestGate_AgentPassThrough(t *testing.T) {
 	_ = cmd.Process.Signal(os.Interrupt) // a forwarded signal other than TERM leaves the trap alone
 	time.Sleep(200 * time.Millisecond)
 	_ = cmd.Process.Signal(syscall.SIGTERM)
-	if code := exitCode(cmd.Wait()); code != 42 && code != 128+2 {
-		t.Errorf("forwarded signals: exit %d, want the agent's own (42, or 130 if sh took INT)", code)
+	if code := exitCode(cmd.Wait()); code != 42 {
+		t.Errorf("forwarded signals: exit %d, want the agent's own 42", code)
 	}
 }
 

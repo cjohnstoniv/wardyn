@@ -600,9 +600,13 @@ func TestAdoptedRunDoorRefusals_PG(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The create answers PENDING and its start moves the run to STARTING afterwards; snapshot after that, so a
-	// change seen below is a door's, not the start's.
-	waitForRunState(t, srv, id, types.RunStarting)
+	// The create answers PENDING and its start then writes the run's proxy config, creates the sandbox and records its
+	// ref, and holds STARTING for the proxy's readback (which never comes here). Snapshot once the ref is recorded, so
+	// a change seen below is a door's, not the start's.
+	waitFor(t, "the start's sandbox ref", func() bool {
+		r, err := pg.GetRun(context.Background(), id)
+		return err == nil && r.State == types.RunStarting && r.SandboxRef == "fake-"+id.String()
+	})
 	runBefore, err := pg.GetRun(context.Background(), id)
 	if err != nil {
 		t.Fatal(err)
