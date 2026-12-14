@@ -600,6 +600,9 @@ func TestAdoptedRunDoorRefusals_PG(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The create answers PENDING and its start moves the run to STARTING afterwards; snapshot after that, so a
+	// change seen below is a door's, not the start's.
+	waitForRunState(t, srv, id, types.RunStarting)
 	runBefore, err := pg.GetRun(context.Background(), id)
 	if err != nil {
 		t.Fatal(err)
