@@ -100,15 +100,17 @@ func adoptedPodMayHaveRun(p *corev1.Pod) bool {
 // ConfigMaps, then its NetworkPolicy. The NetworkPolicy is never deleted while a pod of the run may still exist in
 // that namespace: an unselected pod is default-allow, so it would hand a terminating pod open egress. A namespace
 // that fails stops there (its NetworkPolicy stays) but does not stop the others, so one governed namespace that
-// refuses a call never leaves the run's own objects up; the errors are joined and returned once every namespace has
-// been tried. A NetworkPolicy that is already gone is success.
-func (d *Driver) teardownAdoptedPods(ctx context.Context, runID uuid.UUID, own string, gracePeriodSeconds *int64) error {
+// refuses a call never leaves the run's own objects up. The errors come back apart: ownErr is from the run's own
+// namespace (every namespace's, when own is not a governed one), otherErr from the rest. A NetworkPolicy that is
+// already gone is success.
+func (d *Driver) teardownAdoptedPods(ctx context.Context, runID uuid.UUID, own string, gracePeriodSeconds *int64) (ownErr, otherErr error) {
 	// The bound comes from the grace asked for, before runnerGrace lifts a zero: never a force delete, or the
 	// wait below would prove nothing.
 	waitBound := teardownWaitFor(gracePeriodSeconds)
 	grace := runnerGrace(gracePeriodSeconds)
+	ownKnown := slices.Contains(d.cfg.AdoptionNamespaces, own)
 	order := make([]string, 0, len(d.cfg.AdoptionNamespaces))
-	if slices.Contains(d.cfg.AdoptionNamespaces, own) {
+	if ownKnown {
 		order = append(order, own)
 	}
 	for _, ns := range d.cfg.AdoptionNamespaces {
@@ -116,17 +118,27 @@ func (d *Driver) teardownAdoptedPods(ctx context.Context, runID uuid.UUID, own s
 			order = append(order, ns)
 		}
 	}
-	var errs []error
+	var ownErrs, otherErrs []error
 	for _, ns := range order {
 		if err := d.teardownAdoptedPodsIn(ctx, ns, runID, waitBound, grace); err != nil {
-			errs = append(errs, err)
+			if ns == own || !ownKnown {
+				ownErrs = append(ownErrs, err)
+			} else {
+				otherErrs = append(otherErrs, err)
+			}
 			if ctx.Err() != nil {
 				break
 			}
 		}
 	}
-	// A namespace still stopping is not a failure, but joined beside one that failed it must not make the whole
-	// answer read as "stopping": the stopping error keeps its text and loses its sentinel then.
+	return joinTeardownErrors(ownErrs...), joinTeardownErrors(otherErrs...)
+}
+
+// joinTeardownErrors joins the non-nil errors, nil when there are none. A namespace still stopping
+// (runner.ErrTeardownConfirming) is not a failure, but joined beside one that failed it must not make the whole
+// answer read as "stopping": the stopping error keeps its text and loses its sentinel then.
+func joinTeardownErrors(errs ...error) error {
+	errs = slices.DeleteFunc(slices.Clone(errs), func(e error) bool { return e == nil })
 	if slices.ContainsFunc(errs, func(e error) bool { return !errors.Is(e, runner.ErrTeardownConfirming) }) {
 		for i, e := range errs {
 			if errors.Is(e, runner.ErrTeardownConfirming) {

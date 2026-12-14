@@ -26,6 +26,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -312,15 +313,20 @@ func TestTeardownNonAdoptedIgnoresBrokenGovernedNamespace(t *testing.T) {
 	}
 }
 
-// TestTeardownGovernedRunGoesOnPastARefusingNamespace: a governed run in the second of two governed namespaces still
-// has its pod, ConfigMaps and NetworkPolicy removed there when the first refuses the pod delete (a 403), the
-// run's own namespace is torn down before the refusing one, and the refusal is returned.
-func TestTeardownGovernedRunGoesOnPastARefusingNamespace(t *testing.T) {
-	const own = "team-b"
-	d, cs := newTestDriver(t, Config{})
+// twoNamespaceRun is a governed run whose pod, ConfigMaps and NetworkPolicy are in team-b, the second of two governed
+// namespaces, beside its proxy pod, Secret and NetworkPolicies in the runs namespace. It has no agent pod there. The
+// first governed namespace, team-a, answers 403 to a delete of pods when refuse is set.
+func twoNamespaceRun(t *testing.T, refuse bool) (d *Driver, cs *fake.Clientset, id uuid.UUID, own string) {
+	t.Helper()
+	own = "team-b"
+	d, cs = newTestDriver(t, Config{})
 	d.cfg.AdoptionNamespaces = []string{adoptionTestNS, own}
-	id := uuid.New()
+	spec := createdSandbox(t, d, cs)
+	id = spec.RunID
 	ctx := context.Background()
+	if err := cs.CoreV1().Pods(testNamespace).Delete(ctx, agentPodName(id), metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "platform-pod", Namespace: own, Labels: wardynLabels(id, componentAdopted, nil)},
 		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
@@ -341,12 +347,24 @@ func TestTeardownGovernedRunGoesOnPastARefusingNamespace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cs.PrependReactor("delete-collection", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
-		if a.GetNamespace() == adoptionTestNS {
-			return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "", errors.New("no deletecollection here"))
-		}
-		return false, nil, nil
-	})
+	if refuse {
+		cs.PrependReactor("delete-collection", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+			if a.GetNamespace() == adoptionTestNS {
+				return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "", errors.New("no deletecollection here"))
+			}
+			return false, nil, nil
+		})
+	}
+	return d, cs, id, own
+}
+
+// TestTeardownGovernedRunGoesOnPastARefusingNamespace: a governed run in the second of two governed namespaces still
+// has everything removed when the first refuses the pod delete (a 403): its pod, ConfigMaps and NetworkPolicy there,
+// and its proxy pod, Secret and NetworkPolicies in the runs namespace. The run's own namespace is torn down before
+// the refusing one, and the refusal is returned, so the kill is not reported as done.
+func TestTeardownGovernedRunGoesOnPastARefusingNamespace(t *testing.T) {
+	d, cs, id, own := twoNamespaceRun(t, true)
+	ctx := context.Background()
 	calls := recordCalls(cs, nil)
 	cs.ClearActions()
 
@@ -355,8 +373,12 @@ func TestTeardownGovernedRunGoesOnPastARefusingNamespace(t *testing.T) {
 	if err == nil || !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), adoptionTestNS) {
 		t.Fatalf("teardownByRunID = %v, want the refusing namespace's Forbidden error", err)
 	}
-	if _, gerr := cs.CoreV1().Pods(own).Get(ctx, pod.Name, metav1.GetOptions{}); !apierrors.IsNotFound(gerr) {
-		t.Fatalf("the run's pod in %s: get = %v, want gone", own, gerr)
+	if errors.Is(err, runner.ErrTeardownConfirming) {
+		t.Fatalf("a refusal reads as stopping: %v", err)
+	}
+	pods, perr := cs.CoreV1().Pods(own).List(ctx, metav1.ListOptions{LabelSelector: adoptedPodSelector(id)})
+	if perr != nil || len(pods.Items) != 0 {
+		t.Fatalf("the run's pods in %s: %v, %v, want none", own, pods, perr)
 	}
 	if _, gerr := cs.NetworkingV1().NetworkPolicies(own).Get(ctx, adoptedNetPolName(id), metav1.GetOptions{}); !apierrors.IsNotFound(gerr) {
 		t.Fatalf("the run's NetworkPolicy in %s: get = %v, want gone", own, gerr)
@@ -365,10 +387,58 @@ func TestTeardownGovernedRunGoesOnPastARefusingNamespace(t *testing.T) {
 	if lerr != nil || len(cms.Items) != 0 {
 		t.Fatalf("ConfigMaps left in %s: %v, %v", own, cms, lerr)
 	}
+	assertRunObjectsGone(t, cs, id)
 	got := calls()
 	ownCall, refusedCall := indexOf(got, "delete-collection pods "+own), indexOf(got, "delete-collection pods "+adoptionTestNS)
 	if ownCall < 0 || refusedCall < 0 || ownCall > refusedCall {
 		t.Fatalf("the run's own namespace must be torn down before the refusing one; calls: %v", got)
+	}
+}
+
+// TestTeardownGovernedRunStoppingBesideARefusal: the run's own namespace still has its pod stopping (not a failure)
+// while another governed namespace refuses. The answer is the failure, never "stopping", which the API would retry
+// without recording an error; with no refusal beside it the same run reads as stopping.
+func TestTeardownGovernedRunStoppingBesideARefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		refusal  bool
+		stopping bool
+	}{
+		{"stopping beside a refusal", true, false},
+		{"stopping alone", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, cs, id, own := twoNamespaceRun(t, tc.refusal)
+			ctx := context.Background()
+			prev := teardownWaitFor
+			teardownWaitFor = func(*int64) time.Duration { return time.Second }
+			t.Cleanup(func() { teardownWaitFor = prev })
+			// The pod in the run's own namespace is held by its grace period: deleted, not yet gone.
+			cs.PrependReactor("delete-collection", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+				return a.GetNamespace() == own, nil, nil
+			})
+			pod, err := cs.CoreV1().Pods(own).Get(ctx, "platform-pod", metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := metav1.Now()
+			pod.DeletionTimestamp = &now
+			if _, err := cs.CoreV1().Pods(own).Update(ctx, pod, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+
+			zero := int64(0)
+			err = d.teardownByRunID(ctx, id, &zero)
+			if err == nil {
+				t.Fatal("teardownByRunID answered nil with a pod still stopping")
+			}
+			if got := errors.Is(err, runner.ErrTeardownConfirming); got != tc.stopping {
+				t.Fatalf("errors.Is(ErrTeardownConfirming) = %v, want %v: %v", got, tc.stopping, err)
+			}
+			if tc.refusal && !apierrors.IsForbidden(err) {
+				t.Fatalf("the refusal is missing from %v", err)
+			}
+		})
 	}
 }
 
