@@ -296,6 +296,53 @@ func TestRefScopeAdvertRefusesV0Answer(t *testing.T) {
 	}
 }
 
+// TestRefScopeRefListPartialAnswerRefused: a ref list (the advertisement, ls-refs, the push advertisement) asked
+// with the agent's range and conditional headers reaches the forge without them, and a forge that still answers it
+// with a 2xx other than 200 is a bad answer: 502, a ref-scope row, and no ref line reaches the agent.
+func TestRefScopeRefListPartialAnswerRefused(t *testing.T) {
+	ask := map[string]string{"Range": "bytes=0-", "If-Range": `"e1"`, "If-Match": `"e1"`, "If-None-Match": `"e1"`,
+		"If-Modified-Since": "Mon, 01 Jan 2024 00:00:00 GMT", "If-Unmodified-Since": "Mon, 01 Jan 2024 00:00:00 GMT"}
+	refs := pkt(tipMain+" refs/heads/main\n") + pkt(tipSecret+" refs/heads/secret\n") + "0000"
+	for _, status := range []int{http.StatusPartialContent, http.StatusNonAuthoritativeInfo} {
+		h := newRefScopeHarness(t, scopeMainRelease, func(forgeReq) (int, string) { return status, refs })
+		get := func(service string) *httptest.ResponseRecorder {
+			req := mustLocalReq(t, http.MethodGet, "/wardyn/gh/Octocat/Hello-World.git/info/refs?service="+service, nil)
+			if service == "git-upload-pack" {
+				req.Header.Set("Git-Protocol", "version=2")
+			}
+			for k, v := range ask {
+				req.Header.Set(k, v)
+			}
+			rec := httptest.NewRecorder()
+			h.p.ServeHTTP(rec, req)
+			return rec
+		}
+		for name, rec := range map[string]*httptest.ResponseRecorder{
+			"advert":         get("git-upload-pack"),
+			"ls-refs":        h.post(v2Request("ls-refs", v2Caps, nil), "version=2", ask),
+			"receive advert": get("git-receive-pack"),
+		} {
+			if rec.Code != http.StatusBadGateway || strings.Contains(rec.Body.String(), tipSecret) {
+				t.Errorf("%d %s = %d %q, want 502 with no ref line", status, name, rec.Code, rec.Body.String())
+			}
+		}
+		if n := h.refScopeRows(); n != 3 {
+			t.Errorf("%d: ref-scope rows = %d, want 3", status, n)
+		}
+		reqs := h.forge.seen()
+		if len(reqs) != 3 {
+			t.Fatalf("%d: forge saw %d requests, want 3", status, len(reqs))
+		}
+		for _, r := range reqs {
+			for k := range ask {
+				if v := r.header.Get(k); v != "" {
+					t.Errorf("%d %s %s: forge got %s: %q, want it dropped", status, r.method, r.query, k, v)
+				}
+			}
+		}
+	}
+}
+
 func TestRefScopeLsRefsFilters(t *testing.T) {
 	ns := "refs/heads/wardyn/"
 	h := newRefScopeHarness(t, scopeMainRelease, nil)
