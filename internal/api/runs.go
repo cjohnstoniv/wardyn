@@ -248,7 +248,12 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	if f.place.apply(&placed, enforced).write(s, w, r) || s.macWindowRecordPending(w, r, runID, req.DesktopWindow, createdByType, createdBy, true) {
 		return
 	}
-	if s.runInputsRefusal(ctx, req, types.AgentRun{CreatedBy: createdBy, ConfinementClass: enforced}, f.place).write(s, w, r) {
+	// A hold governance or the run's policy imposed is refused here, before anything is minted, when the runner chosen
+	// cannot deliver its managed settings, as dispatch would refuse it; a run that waits for a slot has no runner yet.
+	settings := managedSettingsRun{req: &req, ceiling: ceiling, spec: spec, harnesses: f.harnesses, level: autonomy.Level,
+		locked: ceilingForDispatch(ceiling, f.adoGrade, f.bedrockGrade).agentGuardrailLocks, class: enforced, place: f.place, comps: comps}
+	if s.runInputsRefusal(ctx, req, types.AgentRun{CreatedBy: createdBy, ConfinementClass: enforced}, f.place).write(s, w, r) ||
+		(!f.queued && s.managedSettingsRefusal(ctx, settings, &placed).write(s, w, r)) {
 		return
 	}
 	if childRunFrom(ctx).placementRefused(w, placed, f.queued) {
@@ -357,8 +362,7 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	warnings = append(warnings, f.autonomyWarns...)
 	// …and the managed-settings one, read off the run's bound runner and the
 	// settled tool lane, which the gate above could not see.
-	warnings = append(warnings, s.managedSettingsUndeliveredWarning(ctx, managedSettingsRun{req: &req, spec: spec, harnesses: f.harnesses, level: autonomy.Level,
-		locked: ceilingForDispatch(ceiling, f.adoGrade, f.bedrockGrade).agentGuardrailLocks, class: enforced, place: f.place, comps: comps}, &run)...)
+	warnings = append(warnings, s.managedSettingsUndeliveredWarning(ctx, settings, &run)...)
 	// The two things provider admission ADMITTED rather than refused; see
 	// repoSourceWarnings.
 	warnings = append(warnings, s.repoSourceWarnings(ctx, runID, spec, req)...)

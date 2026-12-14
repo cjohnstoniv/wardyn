@@ -285,10 +285,16 @@ func governanceHoldRules(ceiling governanceCeiling) bool {
 // non-interactive runs alone, so deriving on the interactive lane would brick the default console flow with no added
 // supervision. A profile that wants that lane closed uses limits.deny_interactive.
 func effectiveToolApprovals(req createRunRequest, ceiling governanceCeiling) string {
-	if requestIsInteractive(req) || isAdoptedRun(req) || !governanceHoldRules(ceiling) { // an adopted pod has no tool lane to hold
+	if !profileHoldsTools(req, ceiling) {
 		return req.ToolApprovals
 	}
 	return "hold"
+}
+
+// profileHoldsTools is effectiveToolApprovals' test, which holdImposedBy reads too: the profile puts the run on the
+// hold lane whatever the caller sent.
+func profileHoldsTools(req createRunRequest, ceiling governanceCeiling) bool {
+	return !requestIsInteractive(req) && !isAdoptedRun(req) && governanceHoldRules(ceiling) // an adopted pod has no tool lane to hold
 }
 
 // agentRequirementError reports why a request may not omit `agent`, or "" when it may. Exec mode runs the task as a

@@ -4,6 +4,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -307,9 +308,12 @@ func (s *Server) handlePreflightRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// The create's window grant, after the fold as at create: refused as the create would be, stored by none.
+	settingsRefusal, settingsWarnings := s.reviewManagedSettings(ctx, managedSettingsRun{req: &req, ceiling: ceiling, spec: f.spec, harnesses: f.harnesses, level: f.autonomy.Level,
+		locked: ceilingForDispatch(ceiling, f.adoGrade, f.bedrockGrade).agentGuardrailLocks, class: f.enforced, place: f.place, comps: f.comps}, f.queued)
+	// The create's window grant, after the fold as at create: refused as the create would be, stored by none; then the
+	// create's managed-settings refusal.
 	if s.macWindowRecordPending(w, r, uuid.Nil, req.DesktopWindow, "", "", false) ||
-		s.runInputsRefusal(r.Context(), req, types.AgentRun{CreatedBy: principalFromRequest(r), ConfinementClass: f.enforced}, f.place).write(s, w, r) {
+		cmp.Or(s.runInputsRefusal(r.Context(), req, types.AgentRun{CreatedBy: principalFromRequest(r), ConfinementClass: f.enforced}, f.place), settingsRefusal).write(s, w, r) {
 		return
 	}
 	spec, enforced, mpChoice, modelCred, autonomy := f.spec, f.enforced, f.mpChoice, f.modelCred, f.autonomy
@@ -369,18 +373,8 @@ func (s *Server) handlePreflightRun(w http.ResponseWriter, r *http.Request) {
 	// sentence naming the confinement floors that raised the run's minimum class (one statement: the handler is at
 	// the function-length gate).
 	warnings = append(append(warnings, f.autonomyWarns...), confinementRaisedWarning(f.confinementStrongest.warning(traitFloor(*f.req, f.carriedImage, f.wsRefs, f.comps, f.spec, f.ceiling)))...)
-	// …and create's managed-settings sentence. A pooled run is read as the queued path reads it, against
-	// every runner it could take; otherwise against the runner create would bind: the named one, or the
-	// deployment's executor.
-	var bound *types.AgentRun
-	if !f.place.pooled {
-		bound = &types.AgentRun{}
-		if id := requestRunnerID(req); id != uuid.Nil {
-			bound.RunnerID = &id
-		}
-	}
-	warnings = append(warnings, s.managedSettingsUndeliveredWarning(ctx, managedSettingsRun{req: &req, spec: spec, harnesses: f.harnesses, level: f.autonomy.Level,
-		locked: ceilingForDispatch(ceiling, f.adoGrade, f.bedrockGrade).agentGuardrailLocks, class: enforced, place: f.place, comps: f.comps}, bound)...)
+	// …and create's managed-settings sentence.
+	warnings = append(warnings, settingsWarnings...)
 	warnings = append(append(warnings, f.fitWarnings...), blastRadiusRaiseWarning(f.confinementRaised)...)
 	warnings = append(warnings, serviceWarnings(req.Service != nil, ceiling.Limits.PauseIdleAfterSec, f.end.capSec > 0, f.end.endSec != nil)...)
 
@@ -437,6 +431,24 @@ func (s *Server) handlePreflightRun(w http.ResponseWriter, r *http.Request) {
 	}
 	resp.Access = access
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// reviewManagedSettings is create's managed-settings answer at Review: the refusal create would make, else its warning.
+// A pooled run is read as the queued path reads it, against every runner it could take; otherwise against the runner
+// create would bind: the named one, or the deployment's executor. A run that waits for a slot is refused at dispatch,
+// so it gets no refusal here.
+func (s *Server) reviewManagedSettings(ctx context.Context, settings managedSettingsRun, queued bool) (*runRefusal, []string) {
+	var bound *types.AgentRun
+	if !settings.place.pooled {
+		bound = &types.AgentRun{}
+		if id := requestRunnerID(*settings.req); id != uuid.Nil {
+			bound.RunnerID = &id
+		}
+	}
+	if refusal := s.managedSettingsRefusal(ctx, settings, bound); refusal != nil && !queued {
+		return refusal, nil
+	}
+	return nil, s.managedSettingsUndeliveredWarning(ctx, settings, bound)
 }
 
 // preflightRunInput is the RunInput deriveSetupItems keys off: the scalar create-run fields, at the

@@ -8,7 +8,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/cjohnstoniv/wardyn/internal/agentpolicy"
@@ -45,9 +44,7 @@ func innerWallsSeedSkips(req createRunRequest) bool {
 // harness's approvals in Wardyn, as autonomy level L1 does, and says so. Every other shape is left
 // for innerWallsFor to answer.
 func applyInnerWallsHold(req *createRunRequest, spec types.RunPolicySpec) string {
-	w := spec.HarnessInnerWalls
-	if w == nil || w.Approvals != types.InnerApprovalsWardyn || requestIsInteractive(*req) || req.TaskMode == "exec" ||
-		!slices.ContainsFunc(taskAgents(*req), agentHasHoldLane) || req.ToolApprovals == "hold" {
+	if !innerWallsHoldTools(*req, spec) || req.ToolApprovals == "hold" {
 		return ""
 	}
 	req.ToolApprovals = "hold"
@@ -60,6 +57,13 @@ func applyInnerWallsHold(req *createRunRequest, spec types.RunPolicySpec) string
 		}
 	}
 	return "tool_approvals was set to hold: the run's policy keeps " + strings.Join(held, " and ") + " approvals in Wardyn (harness_inner_walls.approvals: wardyn)"
+}
+
+// innerWallsHoldTools is applyInnerWallsHold's test, which holdImposedBy reads too: the policy keeps a background run's
+// approvals in Wardyn, whatever the caller sent.
+func innerWallsHoldTools(req createRunRequest, spec types.RunPolicySpec) bool {
+	w := spec.HarnessInnerWalls
+	return w != nil && w.Approvals == types.InnerApprovalsWardyn && toolLaneEligible(req)
 }
 
 // applyInnerWallsSeed keeps an interactive run's approvals in the harness when its policy says so:
