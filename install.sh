@@ -717,8 +717,9 @@ offer_claude_image() {
         # `read -t` is not in every sh (dash has none): probe it, borrow bash for
         # the one read when it is missing, and wait without a limit only when
         # neither can time out.
+        rc=0
         # shellcheck disable=SC3045 # the probe: read -t is tried, not assumed
-        rc=0; ( read -t 0 </dev/null ) >/dev/null 2>&1 || rc=$?
+        ( read -t 0 </dev/null ) >/dev/null 2>&1 || rc=$?
         if [ "${rc}" != 2 ]; then
           # shellcheck disable=SC3045 # reached only when the probe found read -t
           { IFS= read -r -t 60 ans </dev/tty; } 2>/dev/null || ans=n
