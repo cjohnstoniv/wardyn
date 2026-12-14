@@ -43,8 +43,15 @@ export interface LocalServer {
   remove: (intent: RunIntent) => RunIntent;
 }
 
+/**
+ * A name lower-cased one code point at a time, as Go's strings.ToLower does (simple mapping). JS's own mapping
+ * expands U+0130 to "i" and a combining dot, which the slug turns into a hyphen; Go's gives plain "i". Keeping
+ * each code point's first lower-cased one is the same mapping (U+0130 is the only lower-case expansion).
+ */
+const lowerLikeGo = (name: string): string => Array.from(name, (ch) => Array.from(ch.toLowerCase())[0]).join("");
+
 /** A component name's slug (mcpSlug in internal/api/run_mcp.go, without its length cap). */
-const slug = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "mcp";
+const slug = (name: string): string => lowerLikeGo(name).replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "mcp";
 
 /** The server's key for a person's own server, as every server in a draft is (mcpOwnKey, without the collision suffix). */
 const ownKey = (name: string): string => `own-${slug(name).slice(0, 24).replace(/-+$/, "")}`;

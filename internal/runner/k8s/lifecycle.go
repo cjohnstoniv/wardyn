@@ -413,11 +413,20 @@ func (d *Driver) teardownRunHeld(ctx context.Context, runID uuid.UUID, drifted *
 	}
 	// A governed run's pods go first, and are waited on, before any NetworkPolicy goes. Only a run that holds a
 	// governed NetworkPolicy takes this step, so a governed namespace that cannot be read never fails the end of
-	// any other run. An error from a run that does hold one is returned, with its NetworkPolicy kept. A run with an
+	// any other run. An error from the run's own namespace is returned, with its NetworkPolicy kept. A run with an
 	// entry knows where its pod is, so a namespace lookup that fails does not skip its pods.
-	if _, adopted := d.adoptedNamespaceOrSkip(ctx, runID, "teardown"); adopted || ae != nil {
-		if err := d.teardownAdoptedPods(ctx, runID, gracePeriodSeconds); err != nil {
-			return err
+	if own, adopted := d.adoptedNamespaceOrSkip(ctx, runID, "teardown"); adopted || ae != nil {
+		if ae != nil {
+			own = ae.ns
+		}
+		ownErr, otherErr := d.teardownAdoptedPods(ctx, runID, own, gracePeriodSeconds)
+		if ownErr != nil {
+			return joinTeardownErrors(ownErr, otherErr)
+		}
+		// Another governed namespace that refused a call holds none of this run's pods, so the run's proxy, Secret
+		// and runs-namespace NetworkPolicies still go; its error is joined into the result, which keeps the entry.
+		if otherErr != nil {
+			defer func() { rerr = joinTeardownErrors(otherErr, rerr) }()
 		}
 	}
 	if d.runnerMode() {

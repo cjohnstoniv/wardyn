@@ -7,6 +7,7 @@ package k8s
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -94,40 +95,84 @@ func adoptedPodMayHaveRun(p *corev1.Pod) bool {
 	return p.Spec.NodeName != "" || !hasAdoptionGate(p)
 }
 
-// teardownAdoptedPods ends runID's governed pods in every governed namespace, in order. In each: the pods go and
-// are waited on until none is left, then the run's ConfigMaps, then its NetworkPolicy. The NetworkPolicy is never
-// deleted while a pod of the run may still exist in that namespace: an unselected pod is default-allow, so it would
-// hand a terminating pod open egress. The first error is returned and nothing after it runs. A NetworkPolicy
-// that is already gone is success.
-func (d *Driver) teardownAdoptedPods(ctx context.Context, runID uuid.UUID, gracePeriodSeconds *int64) error {
+// teardownAdoptedPods ends runID's governed pods in the governed namespaces: own (where the run is known to be)
+// first, then the rest in order. In each: the pods go and are waited on until none is left, then the run's
+// ConfigMaps, then its NetworkPolicy. The NetworkPolicy is never deleted while a pod of the run may still exist in
+// that namespace: an unselected pod is default-allow, so it would hand a terminating pod open egress. A namespace
+// that fails stops there (its NetworkPolicy stays) but does not stop the others, so one governed namespace that
+// refuses a call never leaves the run's own objects up. The errors come back apart: ownErr is from the run's own
+// namespace (every namespace's, when own is not a governed one), otherErr from the rest. A NetworkPolicy that is
+// already gone is success.
+func (d *Driver) teardownAdoptedPods(ctx context.Context, runID uuid.UUID, own string, gracePeriodSeconds *int64) (ownErr, otherErr error) {
 	// The bound comes from the grace asked for, before runnerGrace lifts a zero: never a force delete, or the
 	// wait below would prove nothing.
 	waitBound := teardownWaitFor(gracePeriodSeconds)
 	grace := runnerGrace(gracePeriodSeconds)
-	podOpts := metav1.ListOptions{LabelSelector: adoptedPodSelector(runID)}
+	ownKnown := slices.Contains(d.cfg.AdoptionNamespaces, own)
+	order := make([]string, 0, len(d.cfg.AdoptionNamespaces))
+	if ownKnown {
+		order = append(order, own)
+	}
 	for _, ns := range d.cfg.AdoptionNamespaces {
-		if err := d.clientset.CoreV1().Pods(ns).DeleteCollection(ctx, metav1.DeleteOptions{GracePeriodSeconds: grace}, podOpts); err != nil && !isNotFound(err) {
-			return fmt.Errorf("k8s: teardown: delete governed pods in %q: %w", ns, err)
+		if ns != own {
+			order = append(order, ns)
 		}
-		if err := d.waitPodsGoneWhere(ctx, ns, podOpts, waitBound, adoptedPodMayHaveRun); err != nil {
-			if cerr := d.stopConfirming(ctx, err, func() ([]corev1.Pod, error) {
-				pods, lerr := d.clientset.CoreV1().Pods(ns).List(ctx, podOpts)
-				if lerr != nil {
-					return nil, lerr
-				}
-				return slices.DeleteFunc(pods.Items, func(p corev1.Pod) bool { return !adoptedPodMayHaveRun(&p) }), nil
-			}); cerr != nil {
-				return cerr
+	}
+	var ownErrs, otherErrs []error
+	for _, ns := range order {
+		if err := d.teardownAdoptedPodsIn(ctx, ns, runID, waitBound, grace); err != nil {
+			if ns == own || !ownKnown {
+				ownErrs = append(ownErrs, err)
+			} else {
+				otherErrs = append(otherErrs, err)
 			}
-			return fmt.Errorf("k8s: teardown: waiting for governed pods in %q to terminate before dropping their NetworkPolicy: %w", ns, err)
+			if ctx.Err() != nil {
+				break
+			}
 		}
-		cmOpts := metav1.ListOptions{LabelSelector: labelRun + "=" + runID.String()}
-		if err := d.clientset.CoreV1().ConfigMaps(ns).DeleteCollection(ctx, metav1.DeleteOptions{}, cmOpts); err != nil && !isNotFound(err) {
-			return fmt.Errorf("k8s: teardown: delete the run's ConfigMaps in %q: %w", ns, err)
+	}
+	return joinTeardownErrors(ownErrs...), joinTeardownErrors(otherErrs...)
+}
+
+// joinTeardownErrors joins the non-nil errors, nil when there are none. A namespace still stopping
+// (runner.ErrTeardownConfirming) is not a failure, but joined beside one that failed it must not make the whole
+// answer read as "stopping": the stopping error keeps its text and loses its sentinel then.
+func joinTeardownErrors(errs ...error) error {
+	errs = slices.DeleteFunc(slices.Clone(errs), func(e error) bool { return e == nil })
+	if slices.ContainsFunc(errs, func(e error) bool { return !errors.Is(e, runner.ErrTeardownConfirming) }) {
+		for i, e := range errs {
+			if errors.Is(e, runner.ErrTeardownConfirming) {
+				errs[i] = errors.New(e.Error())
+			}
 		}
-		if err := d.clientset.NetworkingV1().NetworkPolicies(ns).Delete(ctx, adoptedNetPolName(runID), metav1.DeleteOptions{}); err != nil && !isNotFound(err) {
-			return fmt.Errorf("k8s: teardown: delete the run's NetworkPolicy in %q: %w", ns, err)
+	}
+	return errors.Join(errs...)
+}
+
+// teardownAdoptedPodsIn is teardownAdoptedPods for one governed namespace; the first error ends it there.
+func (d *Driver) teardownAdoptedPodsIn(ctx context.Context, ns string, runID uuid.UUID, waitBound time.Duration, grace *int64) error {
+	podOpts := metav1.ListOptions{LabelSelector: adoptedPodSelector(runID)}
+	if err := d.clientset.CoreV1().Pods(ns).DeleteCollection(ctx, metav1.DeleteOptions{GracePeriodSeconds: grace}, podOpts); err != nil && !isNotFound(err) {
+		return fmt.Errorf("k8s: teardown: delete governed pods in %q: %w", ns, err)
+	}
+	if err := d.waitPodsGoneWhere(ctx, ns, podOpts, waitBound, adoptedPodMayHaveRun); err != nil {
+		if cerr := d.stopConfirming(ctx, err, func() ([]corev1.Pod, error) {
+			pods, lerr := d.clientset.CoreV1().Pods(ns).List(ctx, podOpts)
+			if lerr != nil {
+				return nil, lerr
+			}
+			return slices.DeleteFunc(pods.Items, func(p corev1.Pod) bool { return !adoptedPodMayHaveRun(&p) }), nil
+		}); cerr != nil {
+			return cerr
 		}
+		return fmt.Errorf("k8s: teardown: waiting for governed pods in %q to terminate before dropping their NetworkPolicy: %w", ns, err)
+	}
+	cmOpts := metav1.ListOptions{LabelSelector: labelRun + "=" + runID.String()}
+	if err := d.clientset.CoreV1().ConfigMaps(ns).DeleteCollection(ctx, metav1.DeleteOptions{}, cmOpts); err != nil && !isNotFound(err) {
+		return fmt.Errorf("k8s: teardown: delete the run's ConfigMaps in %q: %w", ns, err)
+	}
+	if err := d.clientset.NetworkingV1().NetworkPolicies(ns).Delete(ctx, adoptedNetPolName(runID), metav1.DeleteOptions{}); err != nil && !isNotFound(err) {
+		return fmt.Errorf("k8s: teardown: delete the run's NetworkPolicy in %q: %w", ns, err)
 	}
 	return nil
 }

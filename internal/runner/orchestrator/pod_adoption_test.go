@@ -5,6 +5,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 
@@ -57,5 +58,39 @@ func TestOrchestratorPodAdoptionFromControlPlaneOnly(t *testing.T) {
 	}
 	if none.PodAdoption != nil {
 		t.Errorf("a deployment with no publishing substrate carries pod adoption %+v", none.PodAdoption)
+	}
+}
+
+// TestOrchestratorRefusesAdoptedSpecWhereNoPodAdoption: a spec carrying PodAdoption is refused, before any create, on a
+// substrate that publishes none (on every route), and created on one that does.
+func TestOrchestratorRefusesAdoptedSpecWhereNoPodAdoption(t *testing.T) {
+	plain := &adoptingFake{fakeSubstrate: &fakeSubstrate{name: "docker", classes: []types.ConfinementClass{types.CC1, types.CC2}}}
+	adopting := &adoptingFake{
+		fakeSubstrate: &fakeSubstrate{name: "k8s", classes: []types.ConfinementClass{types.CC1, types.CC3}},
+		support:       &runner.PodAdoptionSupport{Namespaces: []runner.PodAdoptionNamespace{{Name: "team-a", Ready: true}}},
+	}
+	o := New(plain, adopting)
+	ctx := context.Background()
+	adopted := func(class types.ConfinementClass) runner.SandboxSpec {
+		spec := specFor(class)
+		spec.PodAdoption = &runner.PodAdoption{}
+		return spec
+	}
+	if _, err := o.CreateSandboxOn(ctx, "docker", adopted(types.CC2)); !errors.Is(err, runner.ErrExecutorUnavailable) {
+		t.Fatalf("an executor without pod adoption: %v, want ErrExecutorUnavailable", err)
+	}
+	// CC2 routes to the first substrate that lists it, which publishes no pod adoption.
+	if _, err := o.CreateSandbox(ctx, adopted(types.CC2)); !errors.Is(err, runner.ErrExecutorUnavailable) {
+		t.Fatalf("a routed class without pod adoption: %v, want ErrExecutorUnavailable", err)
+	}
+	if len(plain.created) != 0 {
+		t.Fatalf("a refused create reached the substrate: %d", len(plain.created))
+	}
+	// Without the field nothing changes; with it, a substrate that publishes pod adoption creates it.
+	if _, err := o.CreateSandboxOn(ctx, "docker", specFor(types.CC2)); err != nil || len(plain.created) != 1 {
+		t.Fatalf("plain create on docker: err=%v created=%d", err, len(plain.created))
+	}
+	if _, err := o.CreateSandboxOn(ctx, "k8s", adopted(types.CC3)); err != nil || len(adopting.created) != 1 {
+		t.Fatalf("adopted create on k8s: err=%v created=%d", err, len(adopting.created))
 	}
 }

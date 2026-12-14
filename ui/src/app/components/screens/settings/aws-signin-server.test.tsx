@@ -242,6 +242,32 @@ describe("AwsSignInServer choose and done (states 2 and 3)", () => {
     expect(onDone).toHaveBeenCalledTimes(1);
   });
 
+  it("a 200 failed reply to the choice ends as failed, never as Signed in", async () => {
+    poll.mockResolvedValueOnce(reply({ state: "choose", accounts: ACCOUNTS }));
+    choose.mockResolvedValue(reply({ state: "failed", reason: "provider_changed" }));
+    setup();
+    await advance(5_100);
+    const user = userEvent.setup({ delay: null });
+    await user.click(screen.getByRole("radio", { name: "ml-platform-prod, ReadOnly" }));
+    await user.click(screen.getByRole("button", { name: AWS_SIGNIN.CHOOSE_BUTTON }));
+    expect(await screen.findByText(AWS_SIGNIN.FAILED_REASONS.provider_changed)).toBeVisible();
+    expect(screen.queryByTestId("aws-signin-done")).toBeNull();
+    expect(screen.queryByText(AWS_SIGNIN.CHIP_SIGNED_IN)).toBeNull();
+  });
+
+  it("a 200 none reply to the choice ends as a sign-in the server no longer holds", async () => {
+    poll.mockResolvedValueOnce(reply({ state: "choose", accounts: ACCOUNTS }));
+    choose.mockResolvedValue(reply({ state: "none", reason: "" }));
+    setup();
+    await advance(5_100);
+    const user = userEvent.setup({ delay: null });
+    await user.click(screen.getByRole("radio", { name: "ml-platform-prod, ReadOnly" }));
+    await user.click(screen.getByRole("button", { name: AWS_SIGNIN.CHOOSE_BUTTON }));
+    expect(await screen.findByText(AWS_SIGNIN.NONE_TITLE)).toBeVisible();
+    expect(screen.queryByTestId("aws-signin-done")).toBeNull();
+    expect(screen.queryByText(AWS_SIGNIN.CHIP_SIGNED_IN)).toBeNull();
+  });
+
   it("searches by account name or role, and says when nothing matches", async () => {
     poll.mockResolvedValueOnce(reply({ state: "choose", accounts: ACCOUNTS }));
     setup();
@@ -327,7 +353,7 @@ describe("AwsSignInServer choose and done (states 2 and 3)", () => {
     poll.mockResolvedValueOnce(reply({ state: "choose", accounts: ACCOUNTS }));
     poll.mockImplementationOnce(() => new Promise((r) => (late = r)));
     poll.mockResolvedValue(reply({ state: "done" }));
-    choose.mockImplementation(() => new Promise<void>((r) => (stored = r)));
+    choose.mockImplementation(() => new Promise<undefined>((r) => (stored = () => r(undefined))));
     setup();
     await advance(5_100);
     await advance(5_100);

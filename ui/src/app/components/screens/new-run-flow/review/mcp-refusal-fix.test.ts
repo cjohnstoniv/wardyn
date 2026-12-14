@@ -99,6 +99,12 @@ describe("the fix beside a refused MCP server", () => {
     expect(mcpRefusalFixes({ reason: "mcp_own_sandbox_off", text: ownOff }, undefined, intent).map((f) => f.label)).toEqual(["Remove own-docs-search"]);
   });
 
+  // Go's strings.ToLower (run in a scratch program) gives "istanbul" for "İstanbul"; JS's own gives "i" + a combining dot.
+  it("keys a name with U+0130 as the server does, one code point at a time", () => {
+    const servers = localServers(undefined, { components: [local("İstanbul")] });
+    expect(servers.map((s) => s.key)).toEqual(["own-istanbul"]);
+  });
+
   it("Remove finds a renamed draft server by its own key", () => {
     const intent: RunIntent = { components: [...REMOTE, local("Docs Search")] };
     const answered: AccessRow = { ...row("Docs Search", 0), name: "Renamed", mcp: { ...MCP_LOCAL.mcp!, server_key: "own-docs-search" } };
