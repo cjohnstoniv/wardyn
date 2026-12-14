@@ -35,6 +35,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/identity"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -231,7 +232,7 @@ func (s *Server) answerADOCapability(w http.ResponseWriter, r *http.Request, cla
 			return adoCapabilityGrant{}, false
 		}
 	}
-	s.raiseADOCapability(w, r, claims, sn, grantID, c, rows, fail)
+	s.raiseADOCapability(w, r, claims, sn, grantID, c, fail)
 	return adoCapabilityGrant{}, false
 }
 
@@ -289,24 +290,11 @@ func adoNamedApproval(rows []types.ApprovalRequest, raw string, grantID uuid.UUI
 	return types.ApprovalRequest{}, false
 }
 
-// adoRequestCount is how many Azure DevOps escalation and consent requests the
-// run has raised, in any state — the server-side cap's count.
-func adoRequestCount(rows []types.ApprovalRequest) int {
-	n := 0
-	for _, ap := range rows {
-		_, esc := adoEscalationScope(ap)
-		_, con := adoConsentScope(ap)
-		if esc || con {
-			n++
-		}
-	}
-	return n
-}
-
-// raiseADOCapability applies the run's first-use mode and the per-run cap, then
-// raises (or finds) the escalation request and answers 423 or 403.
+// raiseADOCapability applies the run's first-use mode, then raises (or finds) the
+// escalation request and answers 423 or 403. The per-run cap is the store's: it
+// counts a new request only, so a repeat of a PENDING one finds it at the cap.
 func (s *Server) raiseADOCapability(w http.ResponseWriter, r *http.Request, claims *identity.Claims,
-	sn adoEntraScopeSnapshot, grantID uuid.UUID, c adoscope.Capability, rows []types.ApprovalRequest, fail adoFail,
+	sn adoEntraScopeSnapshot, grantID uuid.UUID, c adoscope.Capability, fail adoFail,
 ) {
 	ctx := r.Context()
 	q := r.URL.Query()
@@ -319,18 +307,18 @@ func (s *Server) raiseADOCapability(w http.ResponseWriter, r *http.Request, clai
 			map[string]any{"capability": c})
 		return
 	}
-	if adoRequestCount(rows) >= maxADOCapabilityHoldsPerRun {
-		fail(http.StatusForbidden, reasonCapabilityHoldsExhausted, adoCapTooManyRefusal, map[string]any{"capability": c})
-		return
-	}
 	scope := adoScopeFor(sn, grantID, c, q)
 	raw, _ := json.Marshal(scope)
 	raisedID := uuid.New()
-	created, err := s.cfg.Approvals.Request(ctx, types.ApprovalRequest{
+	created, err := s.cfg.Approvals.Request(store.WithADOHoldAdmissionCap(ctx, maxADOCapabilityHoldsPerRun), types.ApprovalRequest{
 		ID: raisedID, RunID: claims.RunID, GrantID: &grantID, Kind: types.ApprovalToolCall, RequestedScope: raw,
 	})
 	if errors.Is(err, types.ErrApprovalPolicyUnknown) {
 		fail(http.StatusServiceUnavailable, reasonApprovalPolicyUnknown, approvalPolicyUnknownBody, nil)
+		return
+	}
+	if errors.Is(err, store.ErrApprovalADOHoldCap) {
+		fail(http.StatusForbidden, reasonCapabilityHoldsExhausted, adoCapTooManyRefusal, map[string]any{"capability": c})
 		return
 	}
 	if err != nil {
@@ -391,21 +379,17 @@ func (s *Server) raiseADOConsent(w http.ResponseWriter, r *http.Request, claims 
 	sn adoEntraScopeSnapshot, need []string, fail adoFail,
 ) bool {
 	ctx := r.Context()
-	rows, err := s.runApprovals(ctx, claims.RunID, "")
-	if err != nil {
-		return fail(http.StatusServiceUnavailable, reasonApprovalsUnreadable, adoCapApprovalsUnreadable, nil)
-	}
-	if adoRequestCount(rows) >= maxADOCapabilityHoldsPerRun {
-		return fail(http.StatusForbidden, reasonCapabilityHoldsExhausted, adoCapTooManyRefusal, nil)
-	}
 	raw, _ := json.Marshal(adoConsentScopeBody{
 		Lane: adoApprovalLane, Mechanism: adoConsentMechanism, Owner: sn.OwnerSubject,
 		ProviderID: sn.ProviderRowID, Scopes: need,
 	})
 	raisedID := uuid.New()
-	created, err := s.cfg.Approvals.Request(ctx, types.ApprovalRequest{
+	created, err := s.cfg.Approvals.Request(store.WithADOHoldAdmissionCap(ctx, maxADOCapabilityHoldsPerRun), types.ApprovalRequest{
 		ID: raisedID, RunID: claims.RunID, Kind: types.ApprovalCredentialReauth, RequestedScope: raw,
 	})
+	if errors.Is(err, store.ErrApprovalADOHoldCap) {
+		return fail(http.StatusForbidden, reasonCapabilityHoldsExhausted, adoCapTooManyRefusal, nil)
+	}
 	if err != nil {
 		return fail(http.StatusServiceUnavailable, reasonRaiseFailed, adoCapRaiseFailedBody, nil)
 	}
@@ -723,7 +707,7 @@ func (s *Server) spendADOOnce(w http.ResponseWriter, r *http.Request, claims *id
 		return false
 	}
 	// Another request spent it first, or it is no longer current: this one is a new attempt.
-	rows, _, refused, rerr := s.adoApprovals(ctx, claims.RunID)
+	_, _, refused, rerr := s.adoApprovals(ctx, claims.RunID)
 	if rerr != nil {
 		status, reason, body := adoApprovalsFailure(rerr)
 		return fail(status, reason, body, nil)
@@ -731,6 +715,6 @@ func (s *Server) spendADOOnce(w http.ResponseWriter, r *http.Request, claims *id
 	if refused {
 		return fail(http.StatusServiceUnavailable, reasonApprovalPolicyUnknown, approvalPolicyUnknownBody, nil)
 	}
-	s.raiseADOCapability(w, r, claims, snapshot, grantID, capAsk.capability, rows, fail)
+	s.raiseADOCapability(w, r, claims, snapshot, grantID, capAsk.capability, fail)
 	return true
 }

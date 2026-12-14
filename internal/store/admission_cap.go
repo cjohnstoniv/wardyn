@@ -30,7 +30,35 @@ var (
 	// ErrApprovalMCPSandboxCap refuses an MCP server's egress hold once that server holds its own cap
 	// (WithMCPSandboxAdmissionCap).
 	ErrApprovalMCPSandboxCap = errors.New("store: the MCP server holds its approval cap")
+	// ErrApprovalADOHoldCap refuses an Azure DevOps escalation or consent request once the run holds its
+	// cap of them (WithADOHoldAdmissionCap).
+	ErrApprovalADOHoldCap = errors.New("store: the run holds its Azure DevOps request cap")
 )
+
+// adoHoldApprovalSQL holds for an Azure DevOps request the control plane raised (internal/api's
+// adoEscalationScope and adoConsentScope): an escalation, a tool_call row against a grant whose
+// requested_scope names lane azure_devops and that grant, or a consent request, a credential_reauth row
+// whose requested_scope names lane azure_devops and mechanism entra_consent. It is never NULL.
+const adoHoldApprovalSQL = `COALESCE((kind = 'tool_call' AND grant_id IS NOT NULL AND grant_id <> '00000000-0000-0000-0000-000000000000'
+	AND requested_scope ->> 'lane' = 'azure_devops' AND requested_scope ->> 'grant_id' = grant_id::text)
+	OR (kind = 'credential_reauth' AND requested_scope ->> 'lane' = 'azure_devops'
+	AND requested_scope ->> 'mechanism' = 'entra_consent'), false)`
+
+type adoHoldCapKey struct{}
+
+// WithADOHoldAdmissionCap is WithAdmissionCap for an Azure DevOps escalation or consent request: CreateApproval
+// counts only the run's rows of those two shapes, in any state, against limit, under the run's cap lock, and
+// refuses with ErrApprovalADOHoldCap. A request that joins a PENDING row inserts nothing, so it is never counted.
+func WithADOHoldAdmissionCap(ctx context.Context, limit int) context.Context {
+	return context.WithValue(WithAdmissionCap(ctx, limit), adoHoldCapKey{}, limit)
+}
+
+// ADOHoldCapOf is the limit WithADOHoldAdmissionCap put on ctx, for a service double that stands in for
+// CreateApproval.
+func ADOHoldCapOf(ctx context.Context) (int, bool) {
+	limit, ok := ctx.Value(adoHoldCapKey{}).(int)
+	return limit, ok
+}
 
 // mcpSandboxApprovalSQL holds for an approval an MCP server's proxy raised: an egress hold whose
 // requested_scope has a top-level string mcp_sandbox that is not empty (internal/api's isMCPSandboxRow). It
@@ -97,7 +125,8 @@ func admitUnderCap(ctx context.Context, q queryRower, class int32, scope any, co
 // governance profile. With notifications on: the run's notification budget lock, and the profile, read
 // in this transaction so a concurrent profile change cannot route the approval by stale data. With a
 // cap on ctx: the run's cap lock and its count of approvals in any state, leaving out its MCP servers' holds,
-// or, under WithMCPSandboxAdmissionCap, that server's holds alone. Lock order: the budget lock, then the cap
+// or, under WithMCPSandboxAdmissionCap, that server's holds alone, or, under WithADOHoldAdmissionCap, its Azure
+// DevOps requests alone. Lock order: the budget lock, then the cap
 // lock, then rows.
 func admitApproval(ctx context.Context, tx pgx.Tx, runID uuid.UUID) (*uuid.UUID, error) {
 	var profileID *uuid.UUID
@@ -108,6 +137,10 @@ func admitApproval(ctx context.Context, tx pgx.Tx, runID uuid.UUID) (*uuid.UUID,
 		if err := tx.QueryRow(ctx, notify.UnitSQL, runID).Scan(&profileID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, fmt.Errorf("store: read run profile: %w", err)
 		}
+	}
+	if _, ado := ADOHoldCapOf(ctx); ado {
+		return profileID, admitUnderCap(ctx, tx, db.ApprovalRunCapLockClass, runID, `SELECT count(*) FROM approvals
+			WHERE run_id = $1 AND `+adoHoldApprovalSQL, ErrApprovalADOHoldCap)
 	}
 	if key, _ := ctx.Value(mcpSandboxCapKey{}).(string); key != "" {
 		return profileID, admitUnderCap(ctx, tx, db.ApprovalRunCapLockClass, runID, `SELECT count(*) FROM approvals
