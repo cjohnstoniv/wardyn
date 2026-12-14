@@ -578,6 +578,8 @@ func (x *mcpExchange) forward(w http.ResponseWriter, body []byte) {
 	copyHeader(out.Header, x.r.Header)
 	removeHopByHop(out.Header)
 	stripSandboxCredentials(out.Header, "")
+	// A server on a model gateway's host never gets the sandbox's own spelling of that gateway's secret headers.
+	p.stripSecretHeaderNames(out.Header, s.host)
 	// An MCP server gets the call id on a run with a gateway route, and the identity token only on its own route.
 	p.stripGatewayHeaders(out.Header)
 	if !x.mcpCallHeaders(w, out.Header, body) {

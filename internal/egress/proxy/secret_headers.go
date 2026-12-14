@@ -36,13 +36,18 @@ type secretHeader struct {
 // ReservedSecretHeader returns why name may not be a secret-backed extra gateway header, or nil. own is the
 // credential header names the provider and its harnesses send. The names the proxy owns, hop-by-hop and framing
 // headers, Wardyn headers and method or route overrides are refused in every spelling, as for a plain extra
-// header; a credential-like name is not refused, since the value lives in the secret store, not the config.
+// header; a credential-like name is not refused, since the value lives in the secret store, not the config. A
+// request id a gateway route removes after the credential (requestIDHeader) is refused too, so the save rule and
+// the load rule are this one predicate.
 func ReservedSecretHeader(name string, own ...string) error {
 	if !egress.ValidHeaderName(name) {
 		return fmt.Errorf("%q is not a valid HTTP header name", name)
 	}
 	if headerfold.Fold(name) == "" {
 		return fmt.Errorf("%q has no letter or digit", name)
+	}
+	if requestIDHeader(name) {
+		return fmt.Errorf("%q is a request id the proxy removes on a gateway route", name)
 	}
 	return reservedHeaderName(name, own, true)
 }
@@ -91,9 +96,6 @@ func (c *Config) validateLLMSecretHeaders() error {
 		}
 		if err := ReservedSecretHeader(sh.Header, cred.Header); err != nil {
 			return fmt.Errorf("%s: %w", at, err)
-		}
-		if requestIDHeader(sh.Header) {
-			return fmt.Errorf("%s: %q is a request id the proxy removes on a gateway route", at, sh.Header)
 		}
 		f := headerfold.Fold(sh.Header)
 		plain := c.plainHeadersAt(host)
@@ -291,4 +293,27 @@ func (p *Proxy) refuseSecretHeader(w http.ResponseWriter, r *http.Request, host 
 	p.emitSecretHeaderDeny(r, host, port, ruleSource, err)
 	p.httpErrorShaped(w, p.shapeOf(r, host), host, "llm credential refresh failed", err, http.StatusBadGateway,
 		brokeredFault{port: port, ruleSource: ruleSource, reason: reasonCredentialUnavailable})
+}
+
+// opaqueSecretHeaderTunnelRefusal is the detail of a CONNECT refused by refuseOpaqueSecretHeaderTunnel.
+const opaqueSecretHeaderTunnelRefusal = "this model gateway takes headers the run proxy sets, and this connection to it can't carry them"
+
+// refuseOpaqueSecretHeaderTunnel refuses a CONNECT to a gateway host (or alias) with secret headers that the proxy
+// would pass as an opaque tunnel: it could neither remove the sandbox's spelling of their names inside it nor set
+// them, so the gateway would get the sandbox's own values under those names.
+func (p *Proxy) refuseOpaqueSecretHeaderTunnel(w http.ResponseWriter, r *http.Request, host string, port int) bool {
+	if len(p.inject.secretHeadersFor(p.originHost(host))) == 0 {
+		return false
+	}
+	if p.sink != nil {
+		log := decisionLog(p.reqOf(r, host, port), egress.Deny, ruleSourceLLMBlind)
+		log.Cause = opaqueSecretHeaderTunnelRefusal
+		p.sink.emit(log)
+	}
+	setEgressRefusalHeadersWithReason(w, egressRefusalDenied, p.sandboxHost(host), ruleSourceLLMBlind)
+	w.Header().Set(egressHeaderDetail, opaqueSecretHeaderTunnelRefusal)
+	w.Header().Set(egressHeaderWardynReason, reasonEgressDenied)
+	writeJSONStatus(w, http.StatusForbidden, "application/json", map[string]any{"wardyn": map[string]string{
+		"reason": reasonEgressDenied, "host": p.sandboxHost(host), "rule_source": ruleSourceLLMBlind, "detail": opaqueSecretHeaderTunnelRefusal}})
+	return true
 }

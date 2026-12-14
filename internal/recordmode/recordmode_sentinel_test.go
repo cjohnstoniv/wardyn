@@ -69,3 +69,22 @@ func TestSynthesize_KeepsOrdinaryAPIKeyGrant(t *testing.T) {
 		t.Fatalf("ordinary api_key grant must survive, got %+v", got.EligibleGrants)
 	}
 }
+
+// A model gateway's secret-backed header grant holds an organisation's value for one provider: a stored profile
+// never carries it, and the omission is said.
+func TestSynthesize_OmitsAProviderHeaderGrant(t *testing.T) {
+	run := types.AgentRun{ID: uuid.New()}
+	id := uuid.New()
+	name := types.ProviderHeaderSecretPrefix + uuid.NewString() + "-org-0123456789abcdef-oauth"
+	grants := []types.CredentialGrant{{ID: id, RunID: run.ID, Spec: types.GrantSpec{
+		Kind:  types.GrantAPIKey,
+		Scope: json.RawMessage(`{"host":"gw.corp.example","header":"X-Upstream-Key","format":"%s","secret_name":"` + name + `"}`),
+	}}}
+	got, warns := Synthesize(Observations{MintedGrantIDs: []uuid.UUID{id}}, grants, run)
+	if len(got.EligibleGrants) != 0 {
+		t.Fatalf("a provider header grant was copied into the profile: %+v", got.EligibleGrants)
+	}
+	if !containsSubstr(warns, id.String()) {
+		t.Fatalf("the omission was not said: %v", warns)
+	}
+}

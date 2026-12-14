@@ -47,6 +47,18 @@ type ModelProvidersRead struct {
 	// grants whose secret is still to be deleted. Server facts, not stored and not in the ETag.
 	ServiceGrants        map[string]ServiceGrantStatus `json:"service_grants,omitempty"`
 	ServiceGrantCleanups []ServiceGrantCleanup         `json:"service_grant_cleanups,omitempty"`
+	// HeaderSecrets is, by provider id, each secret-backed extra header whose value the organisation stores: whether
+	// a value is stored and since when. A server fact from row metadata, never a value, not in the ETag.
+	HeaderSecrets map[string][]ProviderHeaderSecretStatus `json:"header_secrets,omitempty"`
+}
+
+// ProviderHeaderSecretStatus is one secret-backed extra header's stored state. AddedAt is when its value was first
+// stored, nil when none is or the store keeps no row metadata.
+type ProviderHeaderSecretStatus struct {
+	Name    string     `json:"name"`
+	Source  string     `json:"source"`
+	Stored  bool       `json:"stored"`
+	AddedAt *time.Time `json:"added_at,omitempty"`
 }
 
 // Empty reports whether p carries no provider — the shape a PUT uses to CLEAR the block, normalized back
@@ -180,11 +192,29 @@ type ModelProvider struct {
 	DeploymentRoutes []ProviderDeploymentRoute `json:"deployment_routes,omitempty"`
 }
 
-// ProviderHeader is one extra header of a custom_endpoint provider.
+// ProviderHeader is one extra header of a custom_endpoint provider. Secret is "" for a plain header, whose Value
+// is in site config, or where a secret-backed header's value lives (ProviderHeaderSecretShared): such a header's
+// Value is "" and is read from the secret store at each resolve. Value keeps no omitempty, so a server that does
+// not know Secret reads a secret-backed header as a plain one with an empty value, which it refuses.
 type ProviderHeader struct {
-	Name  string `json:"name"`
-	Value string `json:"value"`
+	Name   string `json:"name"`
+	Value  string `json:"value"`
+	Secret string `json:"secret,omitempty"`
 }
+
+// The sources of a secret-backed extra header's value (ProviderHeader.Secret). Shared is one value the organisation
+// stores for every run of the provider; Person is each person's own and ServiceGrant the organisation's value for
+// the service identities a service grant lists (neither is available in this release).
+const (
+	ProviderHeaderSecretShared       = "shared"
+	ProviderHeaderSecretPerson       = "person"
+	ProviderHeaderSecretServiceGrant = "service_grant"
+)
+
+// ProviderHeaderSecretPrefix starts the store name of every secret-backed extra header's value:
+// wardyn-harness-provhdr-<uid>-{org,svc,own}-<h>-oauth. It sits inside the reserved wardyn-harness-*-oauth
+// pattern, so no policy, grant or the generic secrets API can name one.
+const ProviderHeaderSecretPrefix = "wardyn-harness-provhdr-"
 
 // Serves reports whether harness is enabled for this provider; says nothing about Disabled.
 func (p ModelProvider) Serves(harness string) bool {

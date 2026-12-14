@@ -76,6 +76,20 @@ type BoundarySpec struct {
 	// GitHubCapabilities is AzureDevOpsCapabilities' GitHub twin, applied to the GitHub CLI's
 	// capabilities and to git pushes (code_write) at launch.
 	GitHubCapabilities *[]ghscope.Capability `json:"github_capabilities,omitempty"`
+	// ProviderSecretHeaders are the model gateways whose secret-backed extra headers a provider may declare
+	// and a run may send. Unlike every other knob, absent allows none, in either mode, and so does []. It
+	// never reaches Overlay(), and the break-glass test does not read it.
+	ProviderSecretHeaders *[]BoundarySecretHeader `json:"provider_secret_headers,omitempty"`
+}
+
+// BoundarySecretHeader allows secret-backed extra headers on one gateway host: Host is a provider base_url's host,
+// exactly (no wildcard, no port); Header, when set, the one header name allowed there (compared ignoring
+// punctuation and case), else any; Sources, when set, the value sources allowed (ProviderHeaderSecretShared and
+// the rest), else any.
+type BoundarySecretHeader struct {
+	Host    string   `json:"host"`
+	Header  string   `json:"header,omitempty"`
+	Sources []string `json:"sources,omitempty"`
 }
 
 // BoundaryLimits is the GovernanceLimits subset the boundary bounds. MaxEndAheadSec is also the cap

@@ -472,6 +472,10 @@ func Synthesize(obs Observations, runGrants []types.CredentialGrant, run types.A
 			warnings = append(warnings, fmt.Sprintf("minted grant %s injects a subscription OAuth sentinel; omitted from eligible_grants (a stored profile must not carry a live subscription credential)", id))
 			continue
 		}
+		if gs.Kind == types.GrantAPIKey && grantNamesProviderHeader(gs) {
+			warnings = append(warnings, fmt.Sprintf("minted grant %s sets a model gateway's header from the secret store; omitted from eligible_grants (the provider adds it at each launch)", id))
+			continue
+		}
 		// A `shared` grant is an organisation component's: the component gate
 		// sets the mark and the policy validator refuses it when authored, so a
 		// profile carrying one could be neither saved nor launched. The
@@ -608,4 +612,13 @@ func grantNamesOAuthSentinel(gs types.GrantSpec) bool {
 	}
 	return scope.SecretName == types.SubscriptionOAuthSecret || scope.SecretName == types.ManagedOAuthSecret ||
 		strings.HasPrefix(scope.SecretName, types.ModelProviderSecretPrefix) && strings.HasSuffix(scope.SecretName, "-oauth")
+}
+
+// grantNamesProviderHeader reports whether an api_key grant's scope names a model gateway's secret-backed header
+// value (types.ProviderHeaderSecretPrefix), which dispatch authors for one provider and which no policy may name.
+func grantNamesProviderHeader(gs types.GrantSpec) bool {
+	var scope struct {
+		SecretName string `json:"secret_name"`
+	}
+	return json.Unmarshal(gs.Scope, &scope) == nil && strings.HasPrefix(scope.SecretName, types.ProviderHeaderSecretPrefix)
 }

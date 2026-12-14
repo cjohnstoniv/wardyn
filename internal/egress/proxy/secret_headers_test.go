@@ -501,3 +501,38 @@ func TestConfig_LLMSecretHeaderScope(t *testing.T) {
 		}
 	}
 }
+
+// The save rule and the load rule are one predicate: a request id the gateway route removes is refused by the
+// exported rule the control plane saves against, not only at load.
+func TestReservedSecretHeader_RefusesRequestIDs(t *testing.T) {
+	for _, name := range []string{"X-Request-Id", "x_request_id", "Request-Id", "X-Amzn-Request-Id"} {
+		if err := ReservedSecretHeader(name); err == nil || !strings.Contains(err.Error(), "request id") {
+			t.Errorf("ReservedSecretHeader(%q) = %v, want the request-id refusal", name, err)
+		}
+	}
+	for _, name := range []string{"X-Upstream-Key", "X-Correlation-Id", "X-Client-Request-Id"} {
+		if err := ReservedSecretHeader(name); err != nil {
+			t.Errorf("ReservedSecretHeader(%q) = %v, want nil", name, err)
+		}
+	}
+}
+
+// An opaque CONNECT to a gateway host with secret headers is refused: inside it the proxy could neither remove the
+// sandbox's spelling of their names nor set them. A host without secret headers is left to the other checks.
+func TestSecretHeaders_OpaqueTunnelRefused(t *testing.T) {
+	up := captureUpstream(t, true, `{"ok":true}`)
+	inj := secretHeaderInj(injectedHeader{name: "Authorization", value: "Bearer BROKERED"}, staticSecret("X-Upstream-Key", secretHeaderValue))
+	p := extraHeaderProxy(up, portkeyGatewayHost, true, inj, nil)
+	rec := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodConnect, "http://"+portkeyGatewayHost+":443", nil)
+	if !p.refuseOpaqueSecretHeaderTunnel(rec, r, portkeyGatewayHost, 443) || rec.Code != http.StatusForbidden {
+		t.Fatalf("an opaque tunnel to the gateway was not refused: code %d", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), secretHeaderValue) {
+		t.Error("the refusal carries the secret header's value")
+	}
+	rec = httptest.NewRecorder()
+	if p.refuseOpaqueSecretHeaderTunnel(rec, r, "other.example.com", 443) {
+		t.Error("a host with no secret headers was refused")
+	}
+}

@@ -684,7 +684,7 @@ func (p *Proxy) openTunnel(w http.ResponseWriter, r *http.Request, host string, 
 	// A provider's listed address is never an opaque tunnel, whether or not the host reads as a model host:
 	// its list could not be held inside one (refuseOpaqueProviderTunnel). Under egress.tls.post_quantum:
 	// require no opaque tunnel opens: the proxy cannot see the key exchange inside one.
-	if p.refuseOpaqueProviderTunnel(w, r, host, port) || p.refuseOpaqueUnderPQRequire(w, r, host, port) {
+	if p.refuseOpaqueProviderTunnel(w, r, host, port) || p.refuseOpaqueSecretHeaderTunnel(w, r, host, port) || p.refuseOpaqueUnderPQRequire(w, r, host, port) {
 		return
 	}
 	hj, ok := w.(http.Hijacker)
