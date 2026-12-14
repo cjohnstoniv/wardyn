@@ -184,6 +184,9 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 		return reviveResult{}, rerr
 	}
 	defer unlockRun()
+	if rerr := s.editInProgressRefusal(ctx, run, edits); rerr != nil {
+		return reviveResult{}, rerr
+	}
 	// One deadline bounds every call the revive makes while it holds the run's lock before its claim, the proxy
 	// image pull and the reads among them, for a hosted run as for a run on a runner, so a substrate or a store that
 	// stops answering cannot hold the lock, or a lock connection, past it. After the claim the runner calls stay

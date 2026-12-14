@@ -137,6 +137,26 @@ type liveEgressEdit struct {
 // revive's run-id key in the same map.
 type egressEditMark uuid.UUID
 
+// editInProgressRefusal refuses an edit's revive while the run's active start is pending with a deadline, the rule
+// narrowStateRow holds an in-place edit to: another edit's start, on any replica, is still to be answered. Its caller
+// holds the run's lock, so a start recorded after this read is one this revive supersedes in order. A plain revive
+// (no edits) is not refused here.
+func (s *Server) editInProgressRefusal(ctx context.Context, run types.AgentRun, edits []liveEgressEdit) *reviveError {
+	starts, ok := s.cfg.Store.(store.RunProxyStarts)
+	if len(edits) == 0 || !ok {
+		return nil
+	}
+	active, found, err := starts.ActiveProxyStart(ctx, run.ID)
+	switch {
+	case err != nil:
+		return reviveRefused(http.StatusServiceUnavailable, reasonReviveConfigUnreadable, loggedMsg(ctx, "read the run's proxy start", err))
+	case found && active.State == types.ProxyStartPending && active.Deadline != nil:
+		return reviveRefused(http.StatusConflict, reasonEgressEditInProgress,
+			"an egress edit of this run is already in progress; try again when it answers")
+	}
+	return nil
+}
+
 // mountRunReviveRoutes registers a run's revive and its live egress edit: both owner or super admin,
 // and both replace the run's proxy. They open no shell, so #1476 leaves them.
 func (s *Server) mountRunReviveRoutes(r chi.Router) {
