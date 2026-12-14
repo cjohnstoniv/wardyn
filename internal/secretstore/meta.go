@@ -43,8 +43,22 @@ type MetaStore interface {
 	// fallback, never another owner's.
 	Metadata(ctx context.Context, names []string) ([]Meta, error)
 	// MetadataEverywhere returns every person's rows of names, whatever view
-	// it is called on; the operator's ("") namespace is left out.
-	MetadataEverywhere(ctx context.Context, names []string) ([]Meta, error)
+	// it is called on; the operator's ("") namespace is left out. The rows are
+	// ordered by owner then name (the table's primary key, so the order is
+	// total) and limited to limit rows from offset on; limit <= 0 reads every
+	// row, for internal callers only.
+	MetadataEverywhere(ctx context.Context, names []string, limit, offset int) ([]Meta, error)
+	// MetadataTotals counts, over the same rows MetadataEverywhere pages, how many
+	// each name has and how many distinct people hold any of them.
+	MetadataTotals(ctx context.Context, names []string) (MetaTotals, error)
+}
+
+// MetaTotals is what MetadataTotals counts: People is the distinct owners
+// holding a row of any of the names, ByName the rows per name (a name with
+// none is absent).
+type MetaTotals struct {
+	People int
+	ByName map[string]int
 }
 
 // ErrNoMetadata is a MetaStore method's answer from a wrapper whose store
