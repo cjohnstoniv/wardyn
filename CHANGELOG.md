@@ -1,5 +1,6 @@
 # Changelog
 
+- **SCIM group reads list only the endpoint's own people.** `GET /scim/v2/Groups/{id}`, a filtered group list and a group change's answer leave out members another issuer or tenant provisioned. A group `DELETE` still removes every member of the group: on a deployment whose SCIM issuer or tenant changed, or that shares its database, it also removes the other issuer's members.
 All notable changes to Wardyn are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); Wardyn is **pre-alpha**
 and does not yet follow semantic versioning (interfaces are not stable).
