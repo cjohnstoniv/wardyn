@@ -36,8 +36,10 @@ const (
 
 // proxiedExtraGet is the shell that sends the agent's or the extra's plain GET of url through the run's proxy and keeps
 // the whole answer, headers included, in $name. It speaks to the proxy's listener directly, so the verdict is the proxy's.
+// The request's side stays open while the answer comes: busybox nc half-closes at its input's end, and the proxy's HTTP
+// server reads that as the client gone and cancels the request, so a forward to the extra would answer "context canceled".
 func proxiedExtraGet(name, url, host string) string {
-	return fmt.Sprintf("%s=$(printf 'GET %s HTTP/1.1\\r\\nHost: %s\\r\\nConnection: close\\r\\n\\r\\n' | nc -w 5 wardyn-proxy %d | tr -d '\\r')\n",
+	return fmt.Sprintf("%s=$({ printf 'GET %s HTTP/1.1\\r\\nHost: %s\\r\\nConnection: close\\r\\n\\r\\n'; sleep 5; } | nc -w 5 wardyn-proxy %d | tr -d '\\r')\n",
 		name, url, host, runner.ProxyListenPort)
 }
 
