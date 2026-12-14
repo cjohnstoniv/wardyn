@@ -829,8 +829,8 @@ func TestHoldTreeLeavesAnEndedOrStoppedChildAloneOnceConfirmed(t *testing.T) {
 	r.wantKilledUnconfirmed(t, "a stopped child still owed a settle", stoppedOwed)
 }
 
-// cutUnreadPG is the store whose read of a lost run's cut fails.
-type cutUnreadPG struct{ store.PG }
+// cutUnreadPG is the store whose read of a lost run's cut fails (pass it through overPG).
+type cutUnreadPG struct{ PG store.PG }
 
 func (cutUnreadPG) RunLostCutPending(context.Context, uuid.UUID) (bool, error) {
 	return false, errors.New("read failed")
@@ -842,7 +842,7 @@ func TestHoldTreeLostCutUnreadAndALostFirstRun(t *testing.T) {
 	r := newTreeHoldRig(t, 1000)
 	spender, lost := r.run(t, &r.root, true), r.run(t, &r.root, true)
 	r.lose(t, lost, false, false)
-	r.srv.cfg.Store = cutUnreadPG{r.pg}
+	r.srv.cfg.Store = overPG(cutUnreadPG{PG: r.pg})
 	r.rn.answer = failingNarrow(spender.SandboxRef, r.root.SandboxRef)
 	r.spend(t, spender, 1000)
 	r.srv.holdTree(context.Background(), spender.ID)
@@ -860,9 +860,10 @@ func TestHoldTreeLostCutUnreadAndALostFirstRun(t *testing.T) {
 	}
 }
 
-// treeUnreadPG is the store whose reads of the tree's ledger, or of the first run's own usage, fail.
+// treeUnreadPG is the store whose reads of the tree's ledger, or of the first run's own usage, fail (pass it through
+// overPG).
 type treeUnreadPG struct {
-	store.PG
+	PG     store.PG
 	ledger bool
 	root   uuid.UUID
 }
@@ -887,7 +888,7 @@ func TestReviveSeedRefusesAnUnreadTree(t *testing.T) {
 	for name, ledger := range map[string]bool{"ledger": true, "first run's usage": false} {
 		r := newTreeHoldRig(t, 1000)
 		child := r.run(t, &r.root, true)
-		r.srv.cfg.Store = treeUnreadPG{PG: r.pg, ledger: ledger, root: r.root.ID}
+		r.srv.cfg.Store = overPG(treeUnreadPG{PG: r.pg, ledger: ledger, root: r.root.ID})
 		cfg := &proxy.Config{ModelBudget: &proxy.ModelBudgetConfig{MaxTokens: 600}}
 		rerr := r.srv.seedModelBudget(context.Background(), child, cfg, types.ActorHuman, "sub-owner")
 		if rerr == nil || rerr.status != http.StatusServiceUnavailable || rerr.reason != reasonReviveModelBudgetUnread {

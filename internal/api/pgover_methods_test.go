@@ -926,6 +926,24 @@ func (p pgOver) RunInputCount(ctx context.Context, runID uuid.UUID) (int, error)
 	return p.PG.RunInputCount(ctx, runID)
 }
 
+func (p pgOver) RunLostCutPending(ctx context.Context, id uuid.UUID) (bool, error) {
+	if o, ok := p.o.(interface {
+		RunLostCutPending(context.Context, uuid.UUID) (bool, error)
+	}); ok {
+		return o.RunLostCutPending(ctx, id)
+	}
+	return p.PG.RunLostCutPending(ctx, id)
+}
+
+func (p pgOver) RunModelUsage(ctx context.Context, runID uuid.UUID) (store.ModelUsageSummary, error) {
+	if o, ok := p.o.(interface {
+		RunModelUsage(context.Context, uuid.UUID) (store.ModelUsageSummary, error)
+	}); ok {
+		return o.RunModelUsage(ctx, runID)
+	}
+	return p.PG.RunModelUsage(ctx, runID)
+}
+
 func (p pgOver) RunTasksErased(ctx context.Context, runID uuid.UUID) (bool, error) {
 	if o, ok := p.o.(interface {
 		RunTasksErased(context.Context, uuid.UUID) (bool, error)
@@ -942,6 +960,15 @@ func (p pgOver) RunTokenLineage(ctx context.Context, id uuid.UUID) (bool, string
 		return o.RunTokenLineage(ctx, id)
 	}
 	return p.PG.RunTokenLineage(ctx, id)
+}
+
+func (p pgOver) RunTreeLedger(ctx context.Context, root uuid.UUID) (int64, bool, error) {
+	if o, ok := p.o.(interface {
+		RunTreeLedger(context.Context, uuid.UUID) (int64, bool, error)
+	}); ok {
+		return o.RunTreeLedger(ctx, root)
+	}
+	return p.PG.RunTreeLedger(ctx, root)
 }
 
 func (p pgOver) RunUsageAggregates(ctx context.Context) ([]types.RunUsageAggregate, error) {
