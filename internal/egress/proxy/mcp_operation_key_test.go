@@ -392,6 +392,36 @@ func TestMCPOperationKeyIdentityRefusalLeavesNoSendRecord(t *testing.T) {
 	}
 }
 
+// TestMCPOperationKeyReserveRefusalLeavesNoSendRecord: an approved keyed call whose must-record reserve the
+// control plane refuses makes no send record and no upstream attempt, so the key does not read as sent; once the
+// reserve is kept again the same key is reserved, then recorded, then sent, exactly once.
+func TestMCPOperationKeyReserveRefusalLeavesNoSendRecord(t *testing.T) {
+	f, cp := newOpFixture(t)
+	rcp := newReserveCP(t, &reserveEvents{})
+	f.p.reserve = rcp.reserver(spoolAdmitTimeout)
+	rcp.status.Store(http.StatusServiceUnavailable)
+	cp.approve = true
+	f.post(t, mcpToken("codex-cli"), "linear", keyedCall(1, `{"id":"ENG-1"}`, `"step-1"`))
+	if recs, hits := cp.records(), f.up.hitCount(); len(rcp.posted()) != 1 || len(recs) != 0 || hits != 0 || cp.send("step-1").id != uuid.Nil {
+		t.Fatalf("reserves %d, send records %+v, upstream hits %d, send %+v; want one reserve and none of the rest",
+			len(rcp.posted()), recs, hits, cp.send("step-1"))
+	}
+	rcp.status.Store(http.StatusAccepted)
+	if rec := f.post(t, mcpToken("codex-cli"), "linear", keyedCall(2, `{"id":"ENG-1"}`, `"step-1"`)); rec.Code != http.StatusOK || f.up.hitCount() != 1 {
+		t.Fatalf("answer %d %q, upstream hits %d; want one send", rec.Code, rec.Body.String(), f.up.hitCount())
+	}
+	var unanswered int
+	for _, r := range cp.records() {
+		if !r.answered {
+			unanswered++
+		}
+	}
+	if s := cp.send("step-1"); s.id == uuid.Nil || !s.answered || unanswered != 1 || len(rcp.posted()) != 2 {
+		t.Fatalf("send %+v, %d send records, %d reserves; want one recorded and answered after a second reserve",
+			s, unanswered, len(rcp.posted()))
+	}
+}
+
 // TestMCPOperationKeyAlreadySentIsAnsweredWithItsSend: a keyed call whose key was already sent with this
 // call is answered with that send and neither asked about nor sent again, whether its server answered
 // (with any status) or not, and whether this proxy recorded the send or another did first.

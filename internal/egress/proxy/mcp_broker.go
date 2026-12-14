@@ -608,10 +608,12 @@ func (x *mcpExchange) forward(w http.ResponseWriter, body []byte) {
 	}
 	// The tool list filter reads every answer, so it asks for identity bytes.
 	out.Header.Set("Accept-Encoding", "identity")
-	if x.beforeSend != nil && !x.beforeSend() {
+	// beforeSend runs after the host rule, the post-quantum refusal and the reserve, so none of them can refuse a
+	// call whose send is already recorded.
+	resp, err := p.roundTripUpstreamGated(out, x.beforeSend)
+	if errors.Is(err, errSendGated) {
 		return
 	}
-	resp, err := p.roundTripUpstream(out)
 	if err != nil {
 		p.failUpstream(w, err, &egress.DecisionLog{Request: x.req, GatewayCallID: callID, Scan: scan}, s.host, "MCP upstream error")
 		return
