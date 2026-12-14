@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
@@ -172,7 +173,12 @@ func (d *Driver) bindGoverned(ctx context.Context, ns string, runSvc *corev1.Ser
 	// have removed: the run's pods and ConfigMaps in every governed namespace go first here, whatever that read finds.
 	fail := func(err error) (runner.Sandbox, error) {
 		zero := int64(0)
-		if ownErr, otherErr := d.teardownAdoptedPods(context.Background(), in.spec.RunID, in.spec.PodAdoption.Namespace, &zero); ownErr != nil || otherErr != nil {
+		// Bounded by each governed namespace's pod wait plus room for its deletes, not by the create's own context,
+		// which may be what ended.
+		tctx, cancel := context.WithTimeout(context.Background(),
+			time.Duration(len(d.cfg.AdoptionNamespaces)+1)*(teardownWaitFor(&zero)+10*time.Second))
+		defer cancel()
+		if ownErr, otherErr := d.teardownAdoptedPods(tctx, in.spec.RunID, in.spec.PodAdoption.Namespace, &zero); ownErr != nil || otherErr != nil {
 			slog.Error("wardynd: k8s substrate: CreateSandbox rollback could not remove the run's objects from the governed namespaces",
 				slog.String("run_id", in.spec.RunID.String()), slog.String("create_err", err.Error()), slog.Any("teardown_err", errors.Join(ownErr, otherErr)))
 		}
