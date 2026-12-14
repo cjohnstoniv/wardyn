@@ -201,7 +201,7 @@ func TestPolicyDecisionRefusesMCPCall(t *testing.T) {
 	rule := f.st.rules[0]
 	d := &policyDecider{rule: rule, m: types.ApprovalPolicyMatch{RuleID: rule.ID, RuleName: rule.Name, RuleVersion: rule.Version,
 		Matched: map[string]string{"tool": "mcp__github__create_pull_request_review", "repo": "org/repo"}}}
-	code, body := f.srv.policyDecide(ap.ID, d)
+	code, body := f.srv.policyDecide(context.Background(), ap.ID, d)
 	if code != http.StatusForbidden || !strings.Contains(body, "approval_rule_not_applicable") {
 		t.Fatalf("policyDecide = %d %s, want 403 approval_rule_not_applicable", code, body)
 	}

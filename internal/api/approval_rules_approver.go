@@ -153,15 +153,16 @@ func (s *Server) runApprovalRules(created types.ApprovalRequest) {
 		deciders = append(deciders, enforce)
 	}
 	for _, d := range deciders {
-		if code, reason := s.policyDecide(created.ID, d); code != http.StatusOK {
+		if code, reason := s.policyDecide(ctx, created.ID, d); code != http.StatusOK {
 			s.recordPolicySkip(ctx, created, d, reason)
 		}
 	}
 }
 
 // policyDecide calls decide() as the rule, on a fresh context that carries no sidecar or human identity, and
-// returns the status and wire reason it answered.
-func (s *Server) policyDecide(id uuid.UUID, d *policyDecider) (int, string) {
+// returns the status and wire reason it answered. The fresh context ends when ctx does, so a dry run whose caller
+// went away stops its reads; it takes none of ctx's values.
+func (s *Server) policyDecide(ctx context.Context, id uuid.UUID, d *policyDecider) (int, string) {
 	var scope types.ApprovalScope // decide takes a scope on an egress_domain approval only
 	if _, isHost := d.m.Matched["host"]; isHost {
 		scope = d.rule.Approve.EgressScope
@@ -172,8 +173,11 @@ func (s *Server) policyDecide(id uuid.UUID, d *policyDecider) (int, string) {
 	})
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("id", id.String())
-	ctx := context.WithValue(withPolicyDecider(context.Background(), d), chi.RouteCtxKey, rctx)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/approvals/"+id.String()+"/approve", bytes.NewReader(body))
+	base, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	defer context.AfterFunc(ctx, cancel)()
+	dctx := context.WithValue(withPolicyDecider(base, d), chi.RouteCtxKey, rctx)
+	req, err := http.NewRequestWithContext(dctx, http.MethodPost, "/api/v1/approvals/"+id.String()+"/approve", bytes.NewReader(body))
 	if err != nil {
 		return http.StatusInternalServerError, "request_build_failed"
 	}

@@ -97,7 +97,7 @@ func newFakeApprovals() *fakeApprovals {
 	return &fakeApprovals{byID: map[uuid.UUID]types.ApprovalRequest{}}
 }
 
-func (f *fakeApprovals) Request(_ context.Context, req types.ApprovalRequest) (types.ApprovalRequest, error) {
+func (f *fakeApprovals) Request(ctx context.Context, req types.ApprovalRequest) (types.ApprovalRequest, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.requestErr != nil {
@@ -139,9 +139,27 @@ func (f *fakeApprovals) Request(_ context.Context, req types.ApprovalRequest) (t
 			return ap, nil
 		}
 	}
+	// The store's Azure DevOps request cap (store.WithADOHoldAdmissionCap), modelled: an insert alone is counted.
+	if limit, ok := store.ADOHoldCapOf(ctx); ok && adoHoldCount(f.byID) >= limit {
+		return types.ApprovalRequest{}, store.ErrApprovalADOHoldCap
+	}
 	f.requested = append(f.requested, req)
 	f.byID[req.ID] = req
 	return req, nil
+}
+
+// adoHoldCount is how many Azure DevOps escalation and consent requests rows holds, in any state: what
+// store.WithADOHoldAdmissionCap counts.
+func adoHoldCount(rows map[uuid.UUID]types.ApprovalRequest) int {
+	n := 0
+	for _, ap := range rows {
+		_, esc := adoEscalationScope(ap)
+		_, con := adoConsentScope(ap)
+		if esc || con {
+			n++
+		}
+	}
+	return n
 }
 
 func (f *fakeApprovals) Decide(_ context.Context, id uuid.UUID, byType types.ActorType, decision types.ApprovalDecision) (types.ApprovalRequest, error) {

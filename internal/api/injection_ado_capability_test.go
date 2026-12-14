@@ -487,6 +487,30 @@ func TestADOCapability_ServerCapRefusesTheNext(t *testing.T) {
 	}
 }
 
+// At the server-side cap, the same unnamed ask again finds its PENDING request (423, the same id) and a distinct ask
+// is refused: the cap counts a request only when one is raised.
+func TestADOCapability_ServerCapLetsARepeatFindItsRequest(t *testing.T) {
+	f := newADOCapFixture(t)
+	path := func(i int) string { return "/contoso/_apis/git/repositories/r" + strconv.Itoa(i) + "/pullrequests" }
+	var first uuid.UUID
+	for i := 0; i < maxADOCapabilityHoldsPerRun; i++ {
+		id := pendingID(t, f.ask(t, adoscope.CapPR, types.FirstUseWaitForReview, uuid.Nil, path(i)), adoCapabilityPendingState)
+		if i == 0 {
+			first = id
+		}
+	}
+	if id := pendingID(t, f.ask(t, adoscope.CapPR, types.FirstUseWaitForReview, uuid.Nil, path(0)), adoCapabilityPendingState); id != first {
+		t.Fatalf("the repeat at the cap held on %s, want its request %s", id, first)
+	}
+	w := f.ask(t, adoscope.CapPR, types.FirstUseWaitForReview, uuid.Nil, prPath)
+	if w.Code != http.StatusForbidden || f.failureReasonOf(t)["reason"] != "capability_holds_exhausted" {
+		t.Fatalf("a distinct ask at the cap: status %d body %s, want 403 capability_holds_exhausted", w.Code, w.Body.String())
+	}
+	if len(f.approvals.requested) != maxADOCapabilityHoldsPerRun {
+		t.Errorf("rows = %d, want the cap", len(f.approvals.requested))
+	}
+}
+
 // CONSENT: an approved capability the person has not consented to (Entra
 // refuses the whole redemption, AADSTS65001) is a consent request the hold
 // chains onto; a fresh sign-in resolves it and the SAME approval then spends.

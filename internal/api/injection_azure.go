@@ -357,18 +357,17 @@ func (s *Server) resolvePendingAzureReauth(ctx context.Context, lane, owner, row
 	if s.cfg.Approvals == nil {
 		return nil
 	}
-	rows, err := s.pendingReauths(ctx)
-	if err != nil {
-		slog.WarnContext(ctx, "wardynd: could not list pending Azure sign-in requests after a capture; the next poll will resolve them",
-			slog.Any("err", err))
-		return nil
-	}
-	for _, ap := range rows {
+	match := map[string]string{"lane": lane, "mechanism": adoSignInMechanism, "owner": owner, "provider_id": rowID}
+	err := s.eachPendingReauth(ctx, match, func(ap types.ApprovalRequest) {
 		if sc, ok := signInScopeFor(ap, lane); ok && sc.Owner == owner && sc.ProviderID == rowID {
 			if _, ok := s.reconcileAzureReauth(ctx, ap); ok {
 				closed = append(closed, ap.RunID)
 			}
 		}
+	})
+	if err != nil {
+		slog.WarnContext(ctx, "wardynd: could not list pending Azure sign-in requests after a capture; the next poll will resolve them",
+			slog.Any("err", err))
 	}
 	return closed
 }

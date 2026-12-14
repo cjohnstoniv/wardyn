@@ -335,7 +335,12 @@ func run() error {
 	// Approval FSM service (adapter over internal/approval + internal/store).
 	// FIX #5: wired with maskedRec (masked + SIEM fanout), matching idp/broker —
 	// approval.decide events now reach file/webhook/syslog sinks, not just Postgres.
-	approvals := &approvalService{st: approvalStore{PG: store.NewPG(pool), rec: maskedRec}}
+	// Its store carries the SIEM sink too: the rows it writes inside its own
+	// transactions (a held push's path list row among them) reach the sinks
+	// after their commit, as the server store's do.
+	approvalPG := store.NewPG(pool)
+	approvalPG.SIEM = siem
+	approvals := &approvalService{st: approvalStore{PG: approvalPG, rec: maskedRec}}
 
 	// Member local_dir + user-drive mount ceilings (the section-(c) ceiling and
 	// its one-level-up sibling). Parsed at boot so a malformed root fails closed

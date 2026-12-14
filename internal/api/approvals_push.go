@@ -37,9 +37,9 @@ import (
 const pushContentUnattendedBody = "This run is unattended, so a push that needs review is refused rather than held"
 
 // maxPushPathListsPerRun bounds the path lists one run may store, each up to
-// types.PushPathListMaxBytes (owner ruling, #1087). admitPushPathList checks
-// it before the approval exists; the store enforces it atomically when the
-// list is written, which is what holds under a burst.
+// types.PushPathListMaxBytes (owner ruling, #1087). The store charges it when
+// it writes a new approval with its list, in one locked step, so it holds
+// under a burst and a raise that joins a PENDING row is never charged.
 const maxPushPathListsPerRun = 32
 
 // pushPathsAuditAction is the row recordPushPathList writes and the audit
@@ -80,7 +80,7 @@ func (s *Server) admitPushContentRaise(w http.ResponseWriter, r *http.Request, c
 		writeErrorReason(w, http.StatusServiceUnavailable, reasonDecisionScopeAlwaysUnavailable, "run store unavailable")
 		return nil, false
 	}
-	if list != nil && !s.admitPushPathList(w, r, claims.RunID) {
+	if list != nil && !s.admitPushPathList(w) {
 		return nil, false
 	}
 	run, err := s.cfg.Store.GetRun(r.Context(), claims.RunID)
@@ -155,23 +155,13 @@ func (s *Server) pushActsAs(ctx context.Context, run types.AgentRun, subject str
 	return "", "", fmt.Errorf("acts_as %q is not a credential a push authenticates with", actsAs)
 }
 
-// admitPushPathList refuses a path list the store cannot keep, or one past the
-// run's maxPushPathListsPerRun, before any approval row exists.
-func (s *Server) admitPushPathList(w http.ResponseWriter, r *http.Request, runID uuid.UUID) bool {
-	lists, ok := s.cfg.Store.(store.PushPathListStore)
-	if !ok {
+// admitPushPathList refuses a path list the store cannot keep, before any
+// approval row exists.
+func (s *Server) admitPushPathList(w http.ResponseWriter) bool {
+	if _, ok := s.cfg.Store.(store.PushPathListStore); !ok {
 		// #656 L1: folded into push_path_lists_require_postgres — same cause
 		// (the store does not implement store.PushPathListStore), one reason.
 		writeErrorReason(w, http.StatusServiceUnavailable, reasonPushPathListsRequirePostgres, "push path list store unavailable")
-		return false
-	}
-	n, err := lists.CountPushPathLists(r.Context(), runID)
-	if err != nil {
-		writeErrorReason(w, http.StatusServiceUnavailable, reasonPushPathListCountUnavailable, loggedMsg(r.Context(), "count push path lists for run", err))
-		return false
-	}
-	if n >= maxPushPathListsPerRun {
-		writeErrorReason(w, http.StatusTooManyRequests, reasonPushPathListCapReached, pushPathListCapBody)
 		return false
 	}
 	return true
@@ -179,21 +169,41 @@ func (s *Server) admitPushPathList(w http.ResponseWriter, r *http.Request, runID
 
 const pushPathListCapBody = "This run has held too many pushes for review; no more will be accepted"
 
-// recordPushPathList keeps a raise's verified list with the approval it raised
-// or was deduplicated to (the same push, so the same list), and the first time
-// records it in the run's audit trail. The audit row carries the list's
-// digest, not the list: it is chained and fans out to every SIEM sink, so it
-// stays small, and the audit export fills the paths in from the stored row
-// (withPushPaths).
+// withPushPathList puts a raise's verified list on ctx for the store, which
+// writes it and its audit row with a new approval in one transaction, so no
+// question is PENDING without its list, and charges the run's limit there
+// (store.WithPushPathList).
+func (s *Server) withPushPathList(ctx context.Context, claims *identity.Claims, req types.ApprovalRequest, l types.PushPathList) context.Context {
+	return store.WithPushPathList(ctx, store.PushPathListRaise{List: l, Limit: maxPushPathListsPerRun,
+		Audit: s.pushPathsAuditRow(ctx, claims, req, l)})
+}
+
+// pushPathsAuditRow is the row that records ap's list in the run's audit
+// trail. It carries the list's digest, not the list: it is chained and fans
+// out to every SIEM sink, so it stays small, and the audit export fills the
+// paths in from the stored row (withPushPaths).
+func (s *Server) pushPathsAuditRow(ctx context.Context, claims *identity.Claims, ap types.ApprovalRequest, l types.PushPathList) types.AuditEvent {
+	var scope types.PushContentScope
+	_ = json.Unmarshal(ap.RequestedScope, &scope)
+	return s.stampAuditEvent(ctx, s.auditEvent(&ap.RunID, types.ActorAgent, claims.SPIFFEID, pushPathsAuditAction,
+		ap.ID.String(), "success", mustJSON(map[string]any{
+			"approval_id": ap.ID.String(), "truncated": l.Truncated, "paths_total": scope.PathsTotal,
+			"paths_digest": scope.PathsDigest, "stored_list_digest": types.PushPathsDigest(l.Paths),
+		})))
+}
+
+// recordPushPathList keeps a raise's verified list with the approval it was
+// answered with when the store did not write it with that row: a row raised
+// without a list that this raise joined, or a store that keeps lists apart
+// from rows. The list and its audit row are one write; a list already stored
+// is kept as it is.
 //
-// A raise that loses the per-run cap to a concurrent one expires the approval
-// it just raised, so no question is left in front of a human without its list.
-// Any other failure leaves the PENDING row without its list: the sidecar
-// refuses the push, and its next push dedups to the same row and records the
-// list then.
+// A raise whose list the run's limit refuses expires that approval, so no
+// question is left in front of a human without its list.
 func (s *Server) recordPushPathList(w http.ResponseWriter, r *http.Request, claims *identity.Claims,
 	ap types.ApprovalRequest, l types.PushPathList) bool {
-	stored, err := s.cfg.Store.(store.PushPathListStore).RecordPushPathList(r.Context(), ap.ID, ap.RunID, l, maxPushPathListsPerRun)
+	ev := s.pushPathsAuditRow(r.Context(), claims, ap, l)
+	_, err := s.cfg.Store.(store.PushPathListStore).RecordPushPathList(r.Context(), ap.ID, ap.RunID, l, maxPushPathListsPerRun, &ev)
 	if errors.Is(err, store.ErrPushPathListCap) {
 		if xerr := s.cfg.Approvals.ExpireOne(r.Context(), ap.ID, claims.SPIFFEID, "push_path_list_cap"); xerr != nil && !errors.Is(xerr, types.ErrApprovalAlreadyDecided) {
 			writeServerError(w, r, "expire a push_content approval past the path-list cap", xerr)
@@ -205,15 +215,6 @@ func (s *Server) recordPushPathList(w http.ResponseWriter, r *http.Request, clai
 	if err != nil {
 		writeServerError(w, r, "store push path list", err)
 		return false
-	}
-	if stored {
-		var scope types.PushContentScope
-		_ = json.Unmarshal(ap.RequestedScope, &scope)
-		s.recordAudit(r.Context(), s.auditEvent(&ap.RunID, types.ActorAgent, claims.SPIFFEID, pushPathsAuditAction,
-			ap.ID.String(), "success", mustJSON(map[string]any{
-				"approval_id": ap.ID.String(), "truncated": l.Truncated, "paths_total": scope.PathsTotal,
-				"paths_digest": scope.PathsDigest, "stored_list_digest": types.PushPathsDigest(l.Paths),
-			})))
 	}
 	return true
 }

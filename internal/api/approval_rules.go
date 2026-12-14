@@ -502,7 +502,7 @@ func (s *Server) approvalRuleDryRun(ctx context.Context, rule types.ApprovalRule
 			// decide() would cancel an ended run's approvals (refuseIfRunEnded), a write the report drop does not
 			// cover: answer its refusal here instead.
 			out, reason = "skip", reasonApprovalRunEnded
-		} else if code, why := s.policyDecide(ap.ID, &policyDecider{rule: rule, m: m, dryRun: true, report: true}); code != http.StatusOK {
+		} else if code, why := s.policyDecide(ctx, ap.ID, &policyDecider{rule: rule, m: m, dryRun: true, report: true}); code != http.StatusOK {
 			out, reason = "skip", why
 		}
 		r := approvalRuleRow(ap, m, out, reason)

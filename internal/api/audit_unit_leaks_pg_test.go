@@ -30,7 +30,7 @@ func TestAuditUnitViewAndExportServeNoPushPaths(t *testing.T) {
 		t.Fatalf("create approval: %v", err)
 	}
 	const held = "plans/acquisition-of-initech.md"
-	if ok, err := e.pg.RecordPushPathList(ctx, ap.ID, e.runA, types.PushPathList{Paths: []string{held}}, 10); !ok || err != nil {
+	if ok, err := e.pg.RecordPushPathList(ctx, ap.ID, e.runA, types.PushPathList{Paths: []string{held}}, 10, nil); !ok || err != nil {
 		t.Fatalf("record path list: %v %v", ok, err)
 	}
 	e.seedRow(&e.runA, pushPathsAuditAction, ap.ID.String(), map[string]any{"approval_id": ap.ID.String(), "paths_total": 1})
