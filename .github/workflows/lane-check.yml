@@ -1,10 +1,11 @@
 name: Lane check
 
-# A lane head's own hosted run, before it joins a train: go (lint), go (unit, 1/2 and 2/2) and the store and race Postgres shards,
+# A lane head's own hosted run, before it joins a train: go (lint), go (unit, 1/2 and 2/2), the store and race Postgres shards
+# and the shell regression tests (`make test-scripts`, as ci.yml's compose job runs them),
 # each step copied from ci.yml (scripts/test-repo-guards-release.sh guard 35 holds the copies equal).
 # Dispatch only, on a lane/* branch: `gh workflow run lane-check.yml --ref lane/<name>`. GitHub dispatches a workflow
 # only once its file is on the default branch, and runs the copy on the dispatched ref. Caches are restored, never saved.
-# With `-f sandbox_qual=true` the three jobs above are skipped and only sandbox-qual runs (the agent-sandbox qualification).
+# With `-f sandbox_qual=true` the jobs above are skipped and only sandbox-qual runs (the agent-sandbox qualification).
 # With `-f tetragon_qual=true` they are skipped too and tetragon-qual runs (the kernel.enforce qualification).
 on:
   workflow_dispatch:
