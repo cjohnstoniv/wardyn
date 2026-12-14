@@ -951,8 +951,10 @@ func TestViaOrg_AnUpstreamProxyThatCannotBeResolvedIsNotAnsweredAsARetry(t *test
 			t.Errorf("the answer asks for a retry or names the secret or its value: %s", body)
 		}
 	}
-	if n := resolveRows(); n != 1 {
-		t.Errorf("after 3 requests: %d run.upstream_proxy.resolve failure rows, want 1 (one per setting)", n)
+	// This store keeps no secret revision, so the setting cannot be named and the refusal is not
+	// remembered: each request resolves again and writes its own row.
+	if n := resolveRows(); n != 3 {
+		t.Errorf("after 3 requests: %d run.upstream_proxy.resolve failure rows, want 3 (an unnamed setting is not remembered)", n)
 	}
 	if hits, _, _ := f.up.seen(); hits != 0 {
 		t.Fatalf("a refused request reached the destination %d times", hits)

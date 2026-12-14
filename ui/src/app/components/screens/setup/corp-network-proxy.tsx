@@ -409,7 +409,8 @@ export function HostProxyTab({
             secretRefDangling ? (
               <>
                 Secret <Mono className="text-xs">{siteConfig.upstream_proxy_secret_ref}</Mono> no longer exists in the
-                store — new runs do not start while this setting stands. Restore the secret or clear the setting.
+                store — new runs that would use the proxy do not start while this setting stands. Restore the
+                secret or clear the setting.
               </>
             ) : (
               <>
