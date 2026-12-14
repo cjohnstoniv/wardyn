@@ -44,7 +44,8 @@ func stubListenLookup(t *testing.T, byHost map[string][]string) {
 // The table is the whole rule, and the SILENT rows matter as much as the loud
 // one: a boot guard that fires on a merely unusual configuration gets filtered
 // out of the logs within a week, and is then missing for the deployment that
-// needed it.
+// needed it. Each address goes through the boot pin first, as every listener
+// flag does (pinListenFlags).
 func TestListenClassifiersResolveHostnames(t *testing.T) {
 	stubListenLookup(t, map[string][]string{
 		"lan-host.corp":   {"192.168.1.50"},
@@ -67,9 +68,9 @@ func TestListenClassifiersResolveHostnames(t *testing.T) {
 		// Quiet: safe, merely unusual.
 		{"hostname resolving only to loopback", "loop-alias.corp:8080", false, true,
 			"an /etc/hosts alias for 127.0.0.1 is exactly as safe as the literal"},
-		// Fail closed on the routable question, and NOT loopback-only.
+		// Pinned to its IPv4 address, the one the listener binds: a LAN address.
 		{"dual-stack: one loopback, one LAN", "dual.corp:8080", true, false,
-			"one LAN-reachable address is enough to re-open the surface; loopback-only is a claim about the whole set"},
+			"the listener binds the IPv4 LAN address, which re-opens the surface"},
 		// Unknown is not permitted: a name with no known address may be the LAN interface.
 		{"hostname that does not resolve", "nope.invalid:8080", true, false,
 			"an unresolved name must not clear the refusals that rest on this answer"},
@@ -80,11 +81,12 @@ func TestListenClassifiersResolveHostnames(t *testing.T) {
 		{"empty", "", false, false, "unchanged"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := listenBindsSpecificRoutable(c.listen); got != c.wantRoutable {
-				t.Errorf("listenBindsSpecificRoutable(%q) = %v, want %v — %s", c.listen, got, c.wantRoutable, c.why)
+			listen := pinListenHost(c.listen, map[string]string{})
+			if got := listenBindsSpecificRoutable(listen); got != c.wantRoutable {
+				t.Errorf("listenBindsSpecificRoutable(%q pinned to %q) = %v, want %v — %s", c.listen, listen, got, c.wantRoutable, c.why)
 			}
-			if got := listenIsLoopback(c.listen); got != c.wantLoopback {
-				t.Errorf("listenIsLoopback(%q) = %v, want %v — %s", c.listen, got, c.wantLoopback, c.why)
+			if got := listenIsLoopback(listen); got != c.wantLoopback {
+				t.Errorf("listenIsLoopback(%q pinned to %q) = %v, want %v — %s", c.listen, listen, got, c.wantLoopback, c.why)
 			}
 		})
 	}
@@ -109,7 +111,7 @@ func TestLocalTrustForwarderRefusesAHostnameBind(t *testing.T) {
 		{"unresolvable hostname refuses", "nope.invalid:8080", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			f := testLocalModeFlags(c.listen, true)
+			f := testLocalModeFlags(pinListenHost(c.listen, map[string]string{}), true)
 			_, err := resolveLocalMode(f)
 			if c.wantRefuse && err == nil {
 				t.Fatalf("-local-trust-forwarder with listen %q booted; want a refusal — the loopback-peer gate is "+
@@ -210,14 +212,15 @@ func TestSecondHumanBootWarningFiresOnlyForTheBrokenCombination(t *testing.T) {
 // on a public IP" — so naming the public interface instead of numbering it
 // booted an UNAUTHENTICATED admin API on the internet with only a warning.
 //
-// ANY, not all, exactly like listenBindsSpecificRoutable: one publicly-routable
-// address is enough to be serving no-auth on the internet.
+// A name is judged at the address the boot pin gives it, the one the listener
+// binds: its first IPv4 address.
 func TestListenIsRoutablePublicResolvesHostnames(t *testing.T) {
 	stubListenLookup(t, map[string][]string{
 		"public-host.example.com": {"203.0.113.10"},
 		"lan-host.corp":           {"192.168.1.50"},
 		"loop-alias.corp":         {"127.0.0.1"},
 		"split.example.com":       {"10.0.0.7", "198.51.100.9"}, // private AND public
+		"split-public.example":    {"198.51.100.9", "10.0.0.7"},
 	})
 
 	for _, c := range []struct {
@@ -232,8 +235,10 @@ func TestListenIsRoutablePublicResolvesHostnames(t *testing.T) {
 		{"hostname resolving to a private IP", "lan-host.corp:8080", false,
 			"private is the -local-trust-forwarder classifier's business, not this one"},
 		{"hostname resolving only to loopback", "loop-alias.corp:8080", false, "safe"},
-		{"split private/public", "split.example.com:8080", true,
-			"ANY: one public address is enough to be serving no-auth on the internet"},
+		{"split, private first", "split.example.com:8080", false,
+			"the listener binds the first IPv4 address, the private one; the public one is never served"},
+		{"split, public first", "split-public.example:8080", true,
+			"the listener binds the first IPv4 address, the public one"},
 		{"hostname that does not resolve", "nope.invalid:8080", true,
 			"an unresolved name may be the public interface; the refusal applies"},
 		{"loopback literal", "127.0.0.1:8080", false, "unchanged"},
@@ -243,8 +248,9 @@ func TestListenIsRoutablePublicResolvesHostnames(t *testing.T) {
 		{"localhost", "localhost:8080", false, "unchanged"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := listenIsRoutablePublic(c.listen); got != c.want {
-				t.Errorf("listenIsRoutablePublic(%q) = %v, want %v — %s", c.listen, got, c.want, c.why)
+			listen := pinListenHost(c.listen, map[string]string{})
+			if got := listenIsRoutablePublic(listen); got != c.want {
+				t.Errorf("listenIsRoutablePublic(%q pinned to %q) = %v, want %v — %s", c.listen, listen, got, c.want, c.why)
 			}
 		})
 	}
@@ -273,62 +279,108 @@ func TestEmptyListenNeverReachesTheClassifiers(t *testing.T) {
 	}
 }
 
-// TestListenNameIsPinnedToTheAddressItWasJudgedOn: the console's host name is
-// resolved once at parse time and replaced by the address the listener binds, so
-// the policy decision and the served socket are one address even when the
-// resolver answers differently on the next call.
+// TestListenNameIsPinnedToTheAddressItWasJudgedOn: a resolver whose answer
+// changes on every call. Boot looks each host name up once for all its
+// listener flags; every flag, classifier, guard and bind then reads that one
+// answer, so the address judged is the address bound. A name whose one lookup
+// failed is judged unresolved and is not bound, though the next answer would
+// have been an address.
 func TestListenNameIsPinnedToTheAddressItWasJudgedOn(t *testing.T) {
-	answers := [][]string{{"192.168.1.50"}, {"127.0.0.1"}}
-	calls := 0
-	prev := lookupListenIPs
-	t.Cleanup(func() { lookupListenIPs = prev })
-	lookupListenIPs = func(_ context.Context, _ string) ([]net.IPAddr, error) {
-		a := answers[min(calls, len(answers)-1)]
-		calls++
-		out := make([]net.IPAddr, 0, len(a))
-		for _, s := range a {
-			out = append(out, net.IPAddr{IP: net.ParseIP(s)})
-		}
-		return out, nil
-	}
+	for _, c := range []struct {
+		name               string
+		answers            []string // one per call; "" fails that call
+		wantHost           string   // the pinned host; "" keeps the name
+		wantPublic, wantLo bool
+	}{
+		{"public first, loopback next", []string{"203.0.113.7", "127.0.0.1"}, "203.0.113.7", true, false},
+		{"loopback first, public next", []string{"127.0.0.1", "203.0.113.7"}, "127.0.0.1", false, true},
+		{"no answer first, public next", []string{"", "203.0.113.7"}, "", true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			calls := 0
+			prev := lookupListenIPs
+			t.Cleanup(func() { lookupListenIPs = prev })
+			lookupListenIPs = func(_ context.Context, _ string) ([]net.IPAddr, error) {
+				a := c.answers[min(calls, len(c.answers)-1)]
+				calls++
+				if a == "" {
+					return nil, errors.New("no such host")
+				}
+				return []net.IPAddr{{IP: net.ParseIP(a)}}, nil
+			}
+			listen, ui, metrics, ssh, internal, controlURL := "rot.corp:0", "rot.corp:0", "ROT.corp:9464", "rot.corp:2222", "rot.corp:8443", "https://wardynd:8443"
+			f := &bootFlags{listen: &listen, uiListen: &ui, metricsListen: &metrics, sshListen: &ssh, internalListen: &internal, controlURL: &controlURL}
+			pinListenFlags(f)
 
-	got := normalizeListenAddr("flip.corp:8080")
-	if got != "192.168.1.50:8080" {
-		t.Fatalf("normalizeListenAddr(flip.corp:8080) = %q, want the resolved address", got)
-	}
-	// The next answer is loopback; the pinned address no longer asks the resolver.
-	if !listenBindsSpecificRoutable(got) {
-		t.Errorf("listenBindsSpecificRoutable(%q) = false; the pinned LAN address must be judged as a LAN address", got)
-	}
-	posture := tlsPosture{}
-	if err := refusePlaintextListen("-listen", got, posture, false); err == nil {
-		t.Errorf("plaintext on the pinned LAN address %q was not refused", got)
-	}
-	if calls != 1 {
-		t.Errorf("resolver called %d times, want 1: the pinned address is judged without another lookup", calls)
+			wantListen := "rot.corp:0"
+			if c.wantHost != "" {
+				wantListen = net.JoinHostPort(c.wantHost, "0")
+			}
+			if *f.listen != wantListen || *f.uiListen != wantListen {
+				t.Fatalf("pinned -listen %q and -ui-sandbox-listen %q, want both %q", *f.listen, *f.uiListen, wantListen)
+			}
+			for _, other := range []string{*f.metricsListen, *f.sshListen, *f.internalListen} {
+				if !strings.EqualFold(listenHost(other), listenHost(wantListen)) {
+					t.Fatalf("pinned %q, want host %q as -listen has", other, listenHost(wantListen))
+				}
+			}
+			if !sameListenAddress(*f.listen, *f.uiListen) {
+				t.Errorf("-listen %q and -ui-sandbox-listen %q are not the same address", *f.listen, *f.uiListen)
+			}
+			if got := listenIsRoutablePublic(*f.listen); got != c.wantPublic {
+				t.Errorf("listenIsRoutablePublic(%q) = %v, want %v", *f.listen, got, c.wantPublic)
+			}
+			if got := listenIsLoopback(*f.listen); got != c.wantLo {
+				t.Errorf("listenIsLoopback(%q) = %v, want %v", *f.listen, got, c.wantLo)
+			}
+			if got := listenNameUnresolved(*f.listen); got != (c.wantHost == "") {
+				t.Errorf("listenNameUnresolved(%q) = %v, want %v", *f.listen, got, c.wantHost == "")
+			}
+			bindErr := unresolvedListenBindRefusal(f)
+			if (bindErr != nil) != (c.wantHost == "") {
+				t.Errorf("unresolvedListenBindRefusal = %v; want a refusal only for the name that did not resolve", bindErr)
+			}
+			if c.wantLo {
+				// The bind reads the pinned address, so the socket served is the loopback one judged.
+				ln, err := net.Listen("tcp", *f.listen)
+				if err != nil {
+					t.Fatalf("bind %q: %v", *f.listen, err)
+				}
+				defer ln.Close()
+				if ip := ln.Addr().(*net.TCPAddr).IP; !ip.Equal(net.ParseIP(c.wantHost)) {
+					t.Errorf("bound %v, judged %s", ip, c.wantHost)
+				}
+			}
+			if calls != 1 {
+				t.Errorf("resolver called %d times, want 1: one lookup per host name, every later reader uses its answer", calls)
+			}
+		})
 	}
 }
 
 // TestListenPinPicksTheAddressTheListenerBinds: a name with both families is
-// pinned to its first IPv4 address, as net.Listen would pick it; a name that
-// does not resolve, a literal and a loopback name are left as they were.
+// pinned to its first IPv4 address, as net.Listen would pick it, and localhost
+// to the 127.0.0.1 it is judged at; a name that does not resolve and a literal
+// (a zoned one included) are left as they were.
 func TestListenPinPicksTheAddressTheListenerBinds(t *testing.T) {
 	stubListenLookup(t, map[string][]string{
 		"dual.corp": {"2001:db8::1", "10.0.0.7"},
 		"v6.corp":   {"2001:db8::2"},
 	})
 	for in, want := range map[string]string{
-		"dual.corp:8080":     "10.0.0.7:8080",
-		"v6.corp:8080":       "[2001:db8::2]:8080",
-		"nope.invalid:8080":  "nope.invalid:8080",
-		"10.1.2.3:8080":      "10.1.2.3:8080",
-		"localhost:8080":     "localhost:8080",
-		":8080":              ":8080",
-		"[::1]:8080":         "[::1]:8080",
-		"no-port-given.corp": "no-port-given.corp",
+		"dual.corp:8080":      "10.0.0.7:8080",
+		"v6.corp:8080":        "[2001:db8::2]:8080",
+		"nope.invalid:8080":   "nope.invalid:8080",
+		"10.1.2.3:8080":       "10.1.2.3:8080",
+		"localhost:8080":      "127.0.0.1:8080",
+		"LocalHost:8080":      "127.0.0.1:8080",
+		":8080":               ":8080",
+		"[::1]:8080":          "[::1]:8080",
+		"[fe80::1%eth0]:8080": "[fe80::1%eth0]:8080",
+		"no-port-given.corp":  "no-port-given.corp",
 	} {
-		if got := normalizeListenAddr(in); got != want {
-			t.Errorf("normalizeListenAddr(%q) = %q, want %q", in, got, want)
+		if got := pinListenHost(in, map[string]string{}); got != want {
+			t.Errorf("pinListenHost(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
@@ -396,7 +448,7 @@ func TestUnresolvedListenNameRefusalsSayTheNameDidNotResolve(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "did not resolve") || strings.Contains(err.Error(), "binds a specific") {
 		t.Errorf("plaintext refusal for an unresolved name = %v", err)
 	}
-	err = refusePlaintextListen("-listen", "lan-host.corp:8080", tlsPosture{}, false)
+	err = refusePlaintextListen("-listen", pinListenHost("lan-host.corp:8080", map[string]string{}), tlsPosture{}, false)
 	if err == nil || strings.Contains(err.Error(), "did not resolve") || !strings.Contains(err.Error(), "binds a specific") {
 		t.Errorf("plaintext refusal for a resolvable name = %v", err)
 	}
@@ -408,5 +460,40 @@ func TestUnresolvedListenNameRefusalsSayTheNameDidNotResolve(t *testing.T) {
 	}
 	if _, err := resolveLocalMode(testLocalModeFlags("nope.invalid:8080", false)); err == nil || !strings.Contains(err.Error(), "-local-mode") || !strings.Contains(err.Error(), "did not resolve") {
 		t.Errorf("-local-mode refusal for an unresolved name = %v", err)
+	}
+}
+
+// TestUnresolvedListenNameIsNotBound: each listener that boot binds refuses a host name that did not resolve, and
+// names its flag; the internal listener only when it binds (an https control-plane URL), and an off listener never.
+func TestUnresolvedListenNameIsNotBound(t *testing.T) {
+	for _, c := range []struct {
+		name, flag, controlURL string
+		set                    func(f *bootFlags, addr string)
+	}{
+		{"console", "-listen", "https://wardynd:8443", func(f *bootFlags, a string) { *f.listen = a }},
+		{"internal listener", "-internal-listen", "https://wardynd:8443", func(f *bootFlags, a string) { *f.internalListen = a }},
+		{"internal listener off", "", "http://127.0.0.1:8080", func(f *bootFlags, a string) { *f.internalListen = a }},
+		{"ui-sandbox gateway", "-ui-sandbox-listen", "https://wardynd:8443", func(f *bootFlags, a string) { *f.uiListen = a }},
+		{"metrics listener", "-metrics-listen", "https://wardynd:8443", func(f *bootFlags, a string) { *f.metricsListen = a }},
+		{"ssh gateway: its failed bind does not stop boot", "", "https://wardynd:8443", func(f *bootFlags, a string) { *f.sshListen = a }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			listen, internal, ui, metrics, ssh, controlURL := "127.0.0.1:8080", ":8443", "", "", "", c.controlURL
+			f := &bootFlags{listen: &listen, internalListen: &internal, uiListen: &ui, metricsListen: &metrics, sshListen: &ssh, controlURL: &controlURL}
+			if err := unresolvedListenBindRefusal(f); err != nil {
+				t.Fatalf("literal and off listeners refused: %v", err)
+			}
+			c.set(f, "nope.invalid:9999")
+			err := unresolvedListenBindRefusal(f)
+			if c.flag == "" {
+				if err != nil {
+					t.Errorf("refused: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.flag+" address") || !strings.Contains(err.Error(), "did not resolve") {
+				t.Errorf("refusal = %v; want one naming %s and that the name did not resolve", err, c.flag)
+			}
+		})
 	}
 }

@@ -125,4 +125,31 @@ func TestSSHBindEarly(t *testing.T) {
 			t.Error("with the switch off /healthz must keep advertising ssh, as before")
 		}
 	})
+
+	// A -ssh-listen name that did not resolve at boot is the failed bind of either mode, and the name is not
+	// handed to a bind, which would look it up again.
+	t.Run("a name that did not resolve is not bound", func(t *testing.T) {
+		const name = "nope.invalid:2222"
+		var logs syncBuffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+		defer slog.SetDefault(prev)
+
+		srv := newSrv(name)
+		if ln := bindSSHGatewayEarly(flags(name, true), srv); ln != nil {
+			_ = ln.Close()
+			t.Fatal("bindSSHGatewayEarly bound a name that did not resolve")
+		}
+		if got := sshHealthzField(t, srv); got != nil {
+			t.Errorf("/healthz ssh = %v with the switch on, want it omitted", got)
+		}
+		off := newSrv(name)
+		startSSHGateway(context.Background(), flags(name, false), off, nil)
+		if n := strings.Count(logs.String(), "did not resolve at boot"); n != 2 {
+			t.Errorf("%d logs say the name did not resolve at boot, want one per mode; logs: %s", n, logs.String())
+		}
+		if sshHealthzField(t, off) == nil {
+			t.Error("with the switch off /healthz keeps advertising ssh, as for any failed bind in that mode")
+		}
+	})
 }

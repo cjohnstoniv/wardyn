@@ -16,8 +16,10 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -42,9 +44,8 @@ func listenIsLoopback(listen string) bool {
 		return false
 	}
 	// EVERY address, not any: "binds only loopback" is a claim about the whole
-	// set, so a name that resolves to 127.0.0.1 AND a LAN address is not
-	// loopback-only. The routable twin below asks the opposite question and so
-	// uses ANY — both fail closed, in opposite directions.
+	// set. The routable twin below asks the opposite question and so uses ANY —
+	// both fail closed, in opposite directions.
 	for _, ip := range ips {
 		if !ip.IsLoopback() {
 			return false
@@ -70,12 +71,10 @@ func listenIsRoutablePublic(listen string) bool {
 	}
 	// ANY address, not all — the same direction as listenBindsSpecificRoutable
 	// and the opposite of listenIsLoopback's "every". One publicly-routable
-	// address is enough to be serving a no-auth admin API on the internet, so a
-	// dual-stack name whose A record is private and whose AAAA is public must
-	// still refuse. Resolving the hostname AT ALL is the fix: this was the last
-	// of the three classifiers still doing a bare net.ParseIP, so naming the
-	// public interface instead of numbering it skipped the -local-mode refusal
-	// entirely.
+	// address is enough to be serving a no-auth admin API on the internet. A
+	// host name is judged at the address pinListenFlags pinned it to, the one
+	// the listener binds, so naming the public interface refuses as numbering
+	// it does.
 	for _, ip := range ips {
 		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
 			continue
@@ -104,33 +103,50 @@ const defaultListenAddr = ":8080"
 // bare `-listen=`, none of which state an intent worth honouring. Normalising
 // once at parse time means the classifiers and the server see the same real
 // address.
-//
-// A host NAME is resolved here too, once, and replaced by the one address the
-// listener would bind (pinListenHost), so the answer the classifiers judge is
-// the socket that is served and a later change of DNS answer cannot move it.
 func normalizeListenAddr(listen string) string {
 	if strings.TrimSpace(listen) == "" {
 		return defaultListenAddr
 	}
-	return pinListenHost(listen)
+	return listen
 }
 
-// pinListenHost replaces the host name of a "host:port" listen address with the
-// address net.Listen would pick for it: the first IPv4 address the name resolves
-// to, else the first address. An IP literal, a loopback name, an empty host and
-// a name that does not resolve are returned as given; the last is judged
-// unresolved by the classifiers, which refuse where the answer matters.
-func pinListenHost(listen string) string {
+// pinListenHost replaces the host of a "host:port" listen address with the one
+// address boot judges and binds for it: a name's first IPv4 address, else its
+// first address (the one net.Listen would pick), and 127.0.0.1 for localhost,
+// the address classifyListenHost gives it. pinned carries each lower-cased
+// name's answer from flag to flag, "" for a name that did not resolve, so a
+// name is looked up once however many flags give it. An IP literal, an empty
+// host, a value with no port and a name that did not resolve are returned as
+// given; classifyListenHost judges the last unresolved.
+func pinListenHost(listen string, pinned map[string]string) string {
 	host, port, err := net.SplitHostPort(listen)
 	host = strings.TrimSpace(host)
-	if err != nil || host == "" || net.ParseIP(host) != nil || loopback.Host(strings.ToLower(host)) {
+	if err != nil || host == "" || listenIPLiteral(host) != nil {
 		return listen
+	}
+	key := strings.ToLower(host)
+	ip, seen := pinned[key]
+	if !seen {
+		ip = resolveListenPin(key)
+		pinned[key] = ip
+	}
+	if ip == "" {
+		return listen
+	}
+	return net.JoinHostPort(ip, port)
+}
+
+// resolveListenPin is pinListenHost's lookup of one name: the address to bind,
+// or "" when the name did not resolve, logged once per name.
+func resolveListenPin(host string) string {
+	if loopback.Host(host) {
+		return "127.0.0.1"
 	}
 	addrs, err := lookupListenHost(host)
 	if err != nil {
-		slog.Warn("wardynd: a listen host name did not resolve, so it cannot be bound at a checked address; the boot refusals that depend on the address apply to it",
+		slog.Warn("wardynd: a listen host name did not resolve, so it has no checked address and is not bound; the boot refusals that depend on the address apply to it",
 			slog.String("host", host), slog.Any("err", err))
-		return listen
+		return ""
 	}
 	pick := addrs[0]
 	for _, a := range addrs {
@@ -139,7 +155,7 @@ func pinListenHost(listen string) string {
 			break
 		}
 	}
-	return net.JoinHostPort(pick.String(), port)
+	return pick.String()
 }
 
 // listenBindsSpecificRoutable reports whether the listen address binds a
@@ -164,8 +180,7 @@ func listenBindsSpecificRoutable(listen string) bool {
 		return false // nothing to classify — see listenHostIPs on why that is not a refusal
 	}
 	// ANY address, not all: one LAN-reachable address is enough to re-open the
-	// surface these two callers refuse for, so a dual-stack name whose A record
-	// is a LAN address and whose AAAA is ::1 must still refuse.
+	// surface these two callers refuse for.
 	for _, ip := range ips {
 		if !ip.IsLoopback() && !ip.IsUnspecified() {
 			return true
@@ -175,20 +190,17 @@ func listenBindsSpecificRoutable(listen string) bool {
 }
 
 // lookupListenIPs is net.DefaultResolver.LookupIPAddr, indirected so the boot
-// classifier can be tested without depending on the test host's DNS or /etc/hosts.
+// listen pin can be tested without depending on the test host's DNS or /etc/hosts.
 var lookupListenIPs = net.DefaultResolver.LookupIPAddr
 
-// listenHostIPs resolves a listen host to the addresses it actually binds: the
-// literal for an IP, and the RESOLVED set for a hostname. ok=false means "cannot
-// be classified"; classifyListenHost says which of the two ways that happens.
+// listenHostIPs is the address a listen host is judged at: the literal for an
+// IP and 127.0.0.1 for localhost. ok=false means "cannot be classified";
+// classifyListenHost says which of the two ways that happens.
 //
-// Resolving the hostname matters. The callers ask one question — does this
-// address bind a specific non-loopback interface a LAN peer can reach — and the
-// answer for `lan-host.corp:8080` is yes, identically to the literal it resolves
-// to. Treating every hostname as unclassifiable would let the
-// -local-trust-forwarder refusal, whose entire job is catching a LAN bind with
-// the loopback-peer gate disabled, be skipped by naming the interface instead of
-// numbering it. The plaintext-listen refusal has the same hole.
+// A host name is judged at the address pinListenFlags pinned it to, so the
+// answer for `lan-host.corp:8080` is the answer for the LAN address it resolved
+// to: naming the interface instead of numbering it leaves the
+// -local-trust-forwarder and plaintext-listen refusals where they were.
 func listenHostIPs(host string) ([]net.IP, bool) {
 	ips, ok, _ := classifyListenHost(host)
 	return ips, ok
@@ -197,36 +209,42 @@ func listenHostIPs(host string) ([]net.IP, bool) {
 // classifyListenHost is listenHostIPs with the unknown answer kept apart from
 // the harmless one. ok=false with unresolved=false is a bind that names no
 // interface to judge (the empty host), which the callers read as "do not
-// refuse". unresolved=true is a name whose addresses
-// could not be established (a failed or empty lookup): the classifiers that gate
-// a refusal read it as "may be the interface the refusal exists for", so a
-// resolver failure cannot clear one.
-//
-// Bounded so a slow or dead resolver cannot hang boot: a hung daemon is a worse
-// outcome than a slow refusal.
+// refuse". unresolved=true is any other host name. It is not looked up here:
+// pinListenFlags replaced every listener flag's name that resolved with its
+// address, so a name left in one is a name whose one lookup failed, and asking
+// again could judge an answer no listener binds. A name from elsewhere is judged
+// the same way. The classifiers that gate a refusal read unresolved as "may be
+// the interface the refusal exists for", so a resolver failure cannot clear one.
 func classifyListenHost(host string) (ips []net.IP, ok, unresolved bool) {
 	if host == "" {
 		return nil, false, false
 	}
-	if ip := net.ParseIP(host); ip != nil {
+	if ip := listenIPLiteral(host); ip != nil {
 		return []net.IP{ip}, true, false
 	}
 	// "localhost" is loopback BY DEFINITION (RFC 6761) and is answered without a
 	// lookup, exactly as it was before this function existed. Resolving it would
 	// make the most common local bind depend on the host's resolver — and a
 	// deployment whose /etc/hosts is odd would silently lose the loopback
-	// classification rather than gain a better one.
+	// classification rather than gain a better one. pinListenHost binds it at
+	// this same address.
 	if loopback.Host(strings.ToLower(host)) {
 		return []net.IP{net.IPv4(127, 0, 0, 1)}, true, false
 	}
-	addrs, err := lookupListenHost(host)
-	for _, a := range addrs {
-		ips = append(ips, a.IP)
-	}
-	return ips, err == nil, err != nil
+	return nil, false, true
 }
 
-// listenNameUnresolved reports whether listen's host is a name whose addresses could not be established,
+// listenIPLiteral parses host as an IP address, a zoned IPv6 one included
+// (net.ParseIP refuses the zone), or returns nil.
+func listenIPLiteral(host string) net.IP {
+	a, err := netip.ParseAddr(host)
+	if err != nil {
+		return nil
+	}
+	return net.IP(a.AsSlice())
+}
+
+// listenNameUnresolved reports whether listen's host is a name pinListenFlags could not resolve (classifyListenHost),
 // so a refusal that rests on the address can say that, not that the bind is a specific interface.
 func listenNameUnresolved(listen string) bool {
 	_, _, unresolved := classifyListenHost(listenHost(listen))
@@ -235,6 +253,8 @@ func listenNameUnresolved(listen string) bool {
 
 // lookupListenHost resolves a host name through lookupListenIPs under
 // listenLookupTimeout; the error is the lookup's, or says the answer was empty.
+// Bounded so a slow or dead resolver cannot hang boot: a hung daemon is a worse
+// outcome than a slow refusal.
 func lookupListenHost(host string) ([]net.IPAddr, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), listenLookupTimeout)
 	defer cancel()
@@ -248,14 +268,36 @@ func lookupListenHost(host string) ([]net.IPAddr, error) {
 	return addrs, nil
 }
 
-// pinListenFlags normalizes -listen and pins every other listener flag through the same function, so the
-// same-address guards compare addresses that were resolved once and the listeners bind what was compared.
+// pinListenFlags gives an empty -listen its default and pins every listener flag through one map, so each
+// distinct host name is looked up once: the classifiers, the same-address guards and the binds all read that
+// one answer, however the resolver answers later.
 func pinListenFlags(f *bootFlags) {
 	*f.listen = normalizeListenAddr(*f.listen)
-	for _, addr := range []*string{f.internalListen, f.sshListen, f.uiListen, f.metricsListen} {
-		*addr = pinListenHost(*addr)
+	pinned := map[string]string{}
+	for _, addr := range []*string{f.listen, f.internalListen, f.sshListen, f.uiListen, f.metricsListen} {
+		*addr = pinListenHost(*addr, pinned)
 	}
 }
 
-// listenLookupTimeout bounds the one boot-time DNS lookup above.
+// unresolvedListenBindRefusal is what a bind makes of a pin that found no address. Binding the name would look
+// it up again and serve on an address no boot check judged, so a listener whose name did not resolve is not
+// bound and boot stops, as it does when a bind's own lookup fails. It runs before the first bind and after the
+// boot checks, so refusePlaintextListen and resolveLocalMode name the cause first where they apply. The SSH
+// gateway is not here: a failed bind of it does not stop boot (bindSSHGatewayEarly).
+func unresolvedListenBindRefusal(f *bootFlags) error {
+	for _, l := range []struct{ flag, addr string }{
+		{"-listen", *f.listen},
+		{"-internal-listen", boundInternalListen(*f.internalListen, *f.controlURL)},
+		{"-ui-sandbox-listen", *f.uiListen},
+		{"-metrics-listen", *f.metricsListen},
+	} {
+		if listenNameUnresolved(l.addr) {
+			return fmt.Errorf("refusing to start: the host name in the %s address %q did not resolve at boot, so it has no checked address to bind; "+
+				"use an IP address or a name that resolves", l.flag, l.addr)
+		}
+	}
+	return nil
+}
+
+// listenLookupTimeout bounds the one boot-time lookup of each listen host name (resolveListenPin).
 const listenLookupTimeout = 2 * time.Second
