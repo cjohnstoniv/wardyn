@@ -21,7 +21,7 @@
 | `spec.allow_all_egress` | `false` turns allow-all off everywhere. Naming `allowed_domains` implies it. |
 | `spec.min_confinement_class` | Every run's confinement floor is raised to at least this class. |
 | `spec.eligible_grants` | A credential grant the boundary's grants do not cover is dropped from the run's eligible grants. |
-| `spec.provider_secret_headers` | Gateways whose secret-backed extra headers a run may send: entries `{host, header?, sources?}`, host exact and lower case, at most 64. Absent or `[]` allows none, `no_limits` too ([model gateways](model-gateways.md#secret-backed-headers)) |
+| `spec.provider_secret_headers` | `{host, header?, sources?}` entries: the hosts a secret-backed gateway header may go to, base_url's and every alias. Absent allows none, in either mode. `eligible_grants` does not judge it; the dry run lists what it stops. |
 | `spec.desktop` | Each direction it blocks (`paste_in`, `copy_out`, `upload`, `download`) is blocked for every run, at resolve and at the seal. An unset direction keeps its default: copy out and download blocked. |
 | `spec.data_out` | Every run's data_out rule is at least this strict ([POLICIES.md](../POLICIES.md#data_out)). `blocked` also denies drives, member drives, kept machines and git pushes. |
 | `spec.azure_devops_capabilities` | The only Azure DevOps capabilities a run may hold, checked at launch, at each request for a capability the run does not hold, at each approval and credential resolve. `pr` means its three parts. Later ones stay out until listed. |
@@ -51,14 +51,11 @@ After the seal, at dispatch and at revive, every credential lane that reaches a 
 
 - the git broker, when the boundary withholds any host it re-originates to (`github.com`, `api.github.com`, `codeload.github.com`, `*.githubusercontent.com`), with the grant id in the sandbox's env;
 - the PAT broker, per host; the GitHub CLI and Azure CLI doors; the Bedrock lane;
-- each header injection, a component's interception entry and an MCP server with its harness bindings;
-- a model provider's secret-backed gateway header the knob does not list; the run is refused (`provider_header_withheld`).
+- each header injection, a component's interception entry and an MCP server with its harness bindings.
 
 A revive whose git broker or Azure CLI the boundary no longer allows is refused (`409`); start a new run.
 
 `spec.eligible_grants` binds every grant a run holds, the ones its launch adds included (model provider, workspace, integration and source-control credentials). A grant outside it is dropped at dispatch with its injection, its broker entry and its env or file secret. The run's `run.ceiling.reassert` row carries `boundary: true` and the `withheld_grants` ids, also for a run no profile applies to. `withheld_grants` lists stored grant rows only. A withheld broker lane, the resident AWS SSO session's included, is listed in `dropped_broker_lanes`.
-
-`spec.eligible_grants` cannot name a secret-backed header's grant: `spec.provider_secret_headers` judges it, and `withheld_grants` still applies.
 
 A captured AWS SSO session held in the sandbox (`WARDYN_AWS_SSO_PROXY_INJECT` off) is judged as the `api_key` grant the proxy-injected session gets: its portal host, `x-amz-sso_bearer_token` and `aws-sso-access-token`. So a boundary admits or withholds it alike under either setting. A withheld session's Bedrock lane is dropped.
 
@@ -73,7 +70,6 @@ The mint and redeem doors check the same rules live, before anything is minted: 
 - GitHub: the cap bounds the GitHub CLI at launch and refuses the launch when it leaves none (`github_capabilities_capped`). A cap without `code_write` keeps git pushes from that forge, GitHub or Azure DevOps.
 - At launch, a boundary or restriction that cannot be read is a cap that lists nothing. At a credential resolve it is a retryable `503` (`run_unreadable`) and nothing is revoked.
 - The dry run lists `provider_rows`: per Azure DevOps provider row, the ceiling and default profile entries the drafted cap removes (`pr` as its parts). It lists no GitHub rows, since those lists live on components and policies.
-- The dry run lists `provider_secret_headers`: each provider's header the draft stops.
 - Break-glass never lifts the boundary's cap. A restriction's cap follows its people and is lifted for an admin-token run, which captures no restriction. The provider row's ceiling stays the super admin's.
 
 ## Changing it
@@ -88,7 +84,7 @@ The dry run calls the same function the resolve calls in `hard_limits`, so its r
 
 ## Break-glass
 
-- The boundary binds every run: the admin token's, local mode's and super admins' included. Break-glass lifts only a profile's walls, never the boundary, and never `spec.provider_secret_headers`.
+- The boundary binds every run: the admin token's, local mode's and super admins' included. Break-glass lifts only a profile's walls, never the boundary.
 - An admin-token run is a break-glass run when the boundary is in `hard_limits`, bounds something and a restriction or a unit with its own walls exists. The fresh-install seed bounds nothing and asks no reason. It must carry a reason in the `X-Wardyn-Break-Glass-Reason` header (`wardyn run --break-glass-reason`), at most 512 characters.
 - Without a reason the run is refused with `400 break_glass_reason_required`, and so are its preflight and policy preview. With neither the run lifts nothing, so it asks no reason and is not tagged.
 - The run record carries `break_glass: true`. The `run.break_glass.open` audit row and the `run.create` row record the reason.

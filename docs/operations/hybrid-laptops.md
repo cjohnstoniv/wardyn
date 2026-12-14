@@ -182,9 +182,8 @@ The bundle is read when `serve` starts; a bad file stops it and is named.
 ### A model gateway on a laptop runner
 
 - A run on your own runner may use a gateway provider when an administrator sets `allow_person_credential_on_laptop_runners: true` on it and a security admin has marked the runner as a managed device.
-- The provider must use your own credential (your key, or your sign-in to the gateway), not one the organisation holds for a service. It must not send the run identity (`gateway_identity`).
+- The provider must use your own credential (your key, or your sign-in to the gateway), not an organisation's service grant or secret-backed header. It must not send the run identity (`gateway_identity`).
 - The runner is sent that provider's gateway address and its extra headers, and nothing else of the organisation's network.
-- A run whose provider sends a secret-backed header is refused on your own runner, every source. `allow_person_credential_on_laptop_runners` does not lift it.
 - Your computer must reach the gateway: on the corporate network or VPN, through the runner's own upstream proxy if it has one.
 - The gateway's certificate must chain to the system roots or to the runner's `--trusted-ca-file` bundle: the organisation's own roots are not sent to the runner.
 - A gateway on a private address must be in `internal_hosts` (see [Private endpoints and `internal_hosts`](#private-endpoints-and-internal_hosts)).

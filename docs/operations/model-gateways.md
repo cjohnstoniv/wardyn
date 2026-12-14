@@ -70,7 +70,7 @@
 - A word also counts when it is, with or without one trailing `s`, `apikey`, `authkey`, `accesskey`, `authtoken`, `accesstoken`, `secretkey`, `privatekey`, `clientsecret`, `sessiontoken`, `refreshtoken` or `bearertoken`.
 - A word also counts when it ends, with or without one trailing `s`, with `password`, `passwd`, `token`, `secret`, `credential` or `cookie` (`x-dbpassword`, `x-usertoken`). Only the end counts: `X-Tokenizer-Version` is accepted.
 - Words are cut at non-alphanumerics, between letters and digits and at camelCase steps, as the admin wrote the name on save. `X-ApiKey`, `X-Key2`, `X-Authorization` and `X-PortKey-Provider` (camelCase makes `Key` a word) are refused. `X-Monkey`, `X-Author` and `x-portkey-provider` are not.
-- `extra_headers` values are stored in clear in the model-provider block. They are not secrets. For a value that is, use a secret-backed header (below).
+- `extra_headers` values are stored in clear in the model-provider block. They are not secrets; for one that is, see below.
 - Two harnesses of one run share a gateway host only through the same provider. Otherwise the run is refused, so give each harness's provider its own hostname.
 - On a gateway host the proxy drops every `x-portkey-*` header the sandbox sends, except the header the stored credential owns.
 - A run started before this release, on a provider with no `path_prefixes`, can pick up a key saved again after an `extra_headers` edit and send it with the old headers. Stop such a run before the key is saved again, then relaunch it.
@@ -78,25 +78,15 @@
 
 ### Secret-backed headers
 
-A header can take its value from the secret store. Only the `shared` source is served: one value for the organisation.
-
 | Step | How |
 |---|---|
-| Declare | `{"name": "X-Team-Secret", "value": "", "secret": "shared"}` in `extra_headers` |
-| Store or rotate | `PUT /api/v1/model-providers/{id}/headers/{name}/secret` with `{"value", "base_url"}`; `204`. A rotated value is taken within 15 minutes |
-| Remove | `DELETE` on the same path; `204` |
-| Read back | No route returns the value. `GET /model-providers` adds `header_secrets`: name, source, stored, since when |
+| Declare | `{"name": "X-Team-Secret", "value": "", "secret": "shared"}` |
+| Store, rotate, remove | `PUT` (`value`, `base_url`) or `DELETE` on `/api/v1/model-providers/{id}/headers/{name}/secret` |
+| Allow | [`provider_secret_headers`](boundary.md#what-the-boundary-holds) lists base_url's host and every alias host |
 
-- The boundary must list the gateway's host under [`provider_secret_headers`](boundary.md#what-the-boundary-holds). Until then a save is refused (`409 boundary_secret_header`, naming the contact) and so is a run.
-- It needs `https://`. The value is 8 to 2048 bytes. The name is not a request id such as `X-Request-Id`; credential-like names are allowed.
-- `person` and `service_grant` are refused at save as not available in this release.
-- Adding, removing or re-sourcing one is an address change, as any header edit is. Rotating the value is not.
-- A run is refused at launch while no value is stored, and as `provider_header_withheld` when the header or its gateway's credential is withheld.
-- The value is read from the secret store at each resolve, held in the run proxy's memory, and sent only to the gateway's own host, port and scheme, where the provider's credential goes. The sandbox is not given it. No Wardyn route returns it.
-- The proxy removes the sandbox's own header of that name, on the MCP route too, and refuses an opaque CONNECT to the gateway.
-- A gateway that echoes request headers returns the value into the sandbox unless the response scrub catches it ([residuals](../CREDENTIALS.md#residuals)).
-- A person's own runner refuses such a run ([laptops](hybrid-laptops.md#a-model-gateway-on-a-laptop-runner)).
-- Downgrade: remove every secret-backed header first. An older server reads one as a plain header with an empty value and refuses it.
+- Needs `https://`; adding, removing or re-sourcing one is an address change.
+- A run is refused while no value is stored, on a person's own runner, or when withheld. A change reaches a running run within 15 minutes.
+- The proxy strips the sandbox's own spelling and refuses an opaque CONNECT to the gateway ([residuals](../CREDENTIALS.md#residuals)).
 
 ## Models a provider lists
 
