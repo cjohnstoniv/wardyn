@@ -62,7 +62,8 @@ func proxiedExtraScript(targets []probeTarget, allowedHost string) string {
 	b.WriteString(reachabilityScript(targets))
 	for _, h := range []struct{ key, host string }{{"judged_denied", proxiedDeniedHost}, {"judged_allowed", allowedHost}} {
 		b.WriteString(proxiedExtraGet("ans", "http://"+h.host+"/", h.host))
-		fmt.Fprintf(&b, "echo \"%s=$(echo \"$ans\" | grep -ci 'x-wardyn-egress-reason: policy:denied')\"\n", h.key)
+		// A host on no list is refused as not on the allow list: policy:default-deny, not the deny list's policy:denied.
+		fmt.Fprintf(&b, "echo \"%s=$(echo \"$ans\" | grep -ci 'x-wardyn-egress-reason: policy:default-deny')\"\n", h.key)
 	}
 	b.WriteString("echo probe_done=1\nwait\n")
 	return b.String()
@@ -389,7 +390,8 @@ func testProxiedExtraHeld(t *testing.T, r runner.Runner, cs kubernetes.Interface
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 	spec, _ := proxiedExtraSpec(ctx, t, r, caps, agentImage, "exec sleep 3600", true)
-	spec.Resources = runner.Resources{CPUMillis: 300, MemoryMiB: 256}
+	// The agent keeps the run's size less the extra's, and no less than the driver's floor (250m and 256 MiB).
+	spec.Resources = runner.Resources{CPUMillis: 400, MemoryMiB: 384}
 	spec.Containers[0].CPUMillis, spec.Containers[0].MemoryMiB = 100, 64
 	sb, err := r.CreateSandbox(ctx, spec)
 	if err != nil {
