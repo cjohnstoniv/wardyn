@@ -45,6 +45,10 @@ type serviceIdentityCtx struct {
 	sponsorSince time.Time
 	// controller is set when the request's token was admitted for an identity controller (withServiceAdmitted).
 	controller bool
+	// requester and requesterSince are the sponsorship through which the person who asked for a launch reached the
+	// service (withServiceRequester); empty when they reached it on their own standing.
+	requester      string
+	requesterSince time.Time
 }
 
 // withServiceIdentity marks ctx as a request made by service identity name, speaking for sponsor. The
@@ -61,6 +65,24 @@ func withServiceAdmitted(ctx context.Context, si types.ServiceIdentity, sponsor 
 	ctx = context.WithValue(ctx, serviceIdentityCtxKey{}, serviceIdentityCtx{name: si.Name, sponsor: sponsor, since: si.SponsorSince,
 		sponsorSince: sponsorSince, controller: si.Controller})
 	return audit.WithSponsor(ctx, sponsor)
+}
+
+// withServiceRequester adds by, the sponsorship through which the person who asked reached the service, to ctx, a
+// service launch's (withServiceAdmitted): the launch's writes are held to it as well (ownerGuard). A zero by adds
+// nothing.
+func withServiceRequester(ctx context.Context, by store.ServiceRequester) context.Context {
+	v, ok := ctx.Value(serviceIdentityCtxKey{}).(serviceIdentityCtx)
+	if !ok || by.Person == "" {
+		return ctx
+	}
+	v.requester, v.requesterSince = by.Person, by.Since
+	return context.WithValue(ctx, serviceIdentityCtxKey{}, v)
+}
+
+// serviceRequesterFromContext reports the sponsorship withServiceRequester added to ctx, when it did.
+func serviceRequesterFromContext(ctx context.Context) (person string, since time.Time, ok bool) {
+	v, ok := ctx.Value(serviceIdentityCtxKey{}).(serviceIdentityCtx)
+	return v.requester, v.requesterSince, ok && v.requester != ""
 }
 
 // serviceSponsorshipFromContext reports the sponsor ctx's service request speaks for and since when they have held

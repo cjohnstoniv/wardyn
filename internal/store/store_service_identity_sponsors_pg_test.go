@@ -659,3 +659,65 @@ func TestPG_ActingControllerRefusedAfterItsSponsorRemoved(t *testing.T) {
 		t.Errorf("a controller admitted by a removed co-sponsor = %v, want ErrIdentityDeactivated", err)
 	}
 }
+
+// A write a co-sponsor asked for on the identity's own authority holds to the co-sponsor's sponsorship too: once
+// only they are removed, the guarded write is refused though the sponsor it speaks for still holds theirs.
+func TestPG_IdentityGuardRefusesRemovedRequester(t *testing.T) {
+	f := newSponsorFix(t)
+	p := f.people(t, 1)
+	f.mustAdd(t, f.svc, p[0])
+	si := f.get(t, f.svc)
+	sponsorSince, _ := si.SponsorshipOf(si.Sponsor)
+	asked, _ := si.SponsorshipOf(p[0])
+	g := store.IdentityGuard{Principal: types.ServicePrincipalPrefix + f.svc, Epoch: -1, ServiceSince: si.SponsorSince,
+		ServiceSponsor: si.Sponsor, ServiceSponsorSince: sponsorSince, ServiceRequester: p[0], ServiceRequesterSince: asked}
+	mint := func() error {
+		_, err := f.st.CreateAPIToken(store.WithIdentityGuard(f.ctx, g), types.APIToken{ID: uuid.New(), Principal: g.Principal, Role: "user",
+			UserType: types.UserTypeStandard, Name: "guarded-" + uuid.NewString()[:8]}, "wdn_"+uuid.NewString())
+		return err
+	}
+	if err := mint(); err != nil {
+		t.Fatalf("a guarded write while both hold their sponsorship = %v, want it written", err)
+	}
+	if _, err := f.remove(f.svc, p[0], ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := mint(); !errors.Is(err, store.ErrIdentityDeactivated) {
+		t.Fatalf("a guarded write after only the requester was removed = %v, want ErrIdentityDeactivated", err)
+	}
+}
+
+// A restart a co-sponsor asks for is refused once they no longer hold their sponsorship, and leaves the workload as
+// it was; while they hold it, or with no requester, it restarts.
+func TestPG_RestartWorkloadHoldsToTheRequesterSponsorship(t *testing.T) {
+	f := newSponsorFix(t)
+	p := f.people(t, 1)
+	f.mustAdd(t, f.svc, p[0])
+	asked, _ := f.get(t, f.svc).SponsorshipOf(p[0])
+	by := store.ServiceRequester{Service: f.svc, Person: p[0], Since: asked}
+	w := mustPutWorkload(t, f.st, workloadPut(types.ServicePrincipalPrefix+f.svc, "svc-wl", "d1"))
+	launched := func() {
+		t.Helper()
+		run := persistRun(t, f.ctx, f.pool, newRun(types.RunRunning)).ID
+		if _, err := f.st.SetWorkloadRun(f.ctx, w.ID, mustClaim(t, f.st, w.ID), w.Generation, run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	launched()
+	if r, err := f.st.RestartWorkload(f.ctx, w.ID, by); err != nil || r.CurrentGeneration != 0 {
+		t.Fatalf("restart by a holding co-sponsor = %+v, %v; want it restarted", r, err)
+	}
+	launched()
+	if _, err := f.remove(f.svc, p[0], ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.RestartWorkload(f.ctx, w.ID, by); !errors.Is(err, store.ErrIdentityDeactivated) {
+		t.Fatalf("restart by a removed co-sponsor = %v, want ErrIdentityDeactivated", err)
+	}
+	if v, err := f.st.GetWorkload(f.ctx, w.Owner, w.Name); err != nil || v.CurrentGeneration != w.Generation {
+		t.Fatalf("workload after a refused restart = %+v (%v), want current_generation %d", v, err, w.Generation)
+	}
+	if r, err := f.st.RestartWorkload(f.ctx, w.ID, store.ServiceRequester{}); err != nil || r.CurrentGeneration != 0 {
+		t.Fatalf("restart with no requester = %+v, %v", r, err)
+	}
+}

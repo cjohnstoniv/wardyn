@@ -78,7 +78,7 @@ func TestServiceLivenessRereadsTheIdentityOnANo(t *testing.T) {
 		{"restartLaunch", 2, func(t *testing.T, r *standingRig) bool {
 			t.Helper()
 			wl := store.Workload{Owner: types.ServicePrincipalPrefix + "bot", Generation: 1, CurrentGeneration: 1, UpdatedAt: r.run}
-			launch, err := r.srv.restartLaunch(httptest.NewRequest(http.MethodPost, "/", nil), nil, wl)
+			launch, err := r.srv.restartLaunch(httptest.NewRequest(http.MethodPost, "/", nil), nil, wl, store.ServiceRequester{})
 			if err != nil {
 				t.Fatalf("restartLaunch: %v", err)
 			}

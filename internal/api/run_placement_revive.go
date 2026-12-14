@@ -145,13 +145,30 @@ func reviveDeniedData(ctx context.Context, data map[string]any) json.RawMessage 
 	return mustJSON(data)
 }
 
+// narrowingAdmissionWalls names, in the run.revive row's admission_walls_skipped, the walls a narrowing edit's
+// fallback revive does not apply (reviveCeilingAdmittingFor): the ceiling's re-assertion is not among them.
+var narrowingAdmissionWalls = []string{"placement", "deny_lists", "boundary_floor", "recording_output"}
+
+// narrowingFallbackOf is whether edits are one egress edit's fallback revive that only narrows
+// (liveEgressEdit.narrowingFallback). No other revive, a move's included, takes it.
+func narrowingFallbackOf(edits []liveEgressEdit) bool {
+	return len(edits) > 0 && !slices.ContainsFunc(edits, func(e liveEgressEdit) bool { return !e.narrowingFallback })
+}
+
 // reviveCeilingAdmitting is the owner's ceiling, once it still admits the run where it is.
 func (s *Server) reviveCeilingAdmitting(ctx context.Context, run types.AgentRun, actorType types.ActorType, actor string) (ownerCeiling, *reviveError) {
+	return s.reviveCeilingAdmittingFor(ctx, run, actorType, actor, false)
+}
+
+// reviveCeilingAdmittingFor is reviveCeilingAdmitting; narrowing (narrowingFallbackOf) skips the four walls a
+// narrowing edit cannot widen (narrowingAdmissionWalls), since refusing it would leave the run on its wider egress.
+// The ceiling itself is still read, and its re-assertion still narrows.
+func (s *Server) reviveCeilingAdmittingFor(ctx context.Context, run types.AgentRun, actorType types.ActorType, actor string, narrowing bool) (ownerCeiling, *reviveError) {
 	c, rerr := s.reviveCeiling(ctx, run, actorType, actor)
-	if rerr == nil {
-		rerr = s.revivePlacementDenied(ctx, run, c, actorType, actor)
+	if rerr != nil || narrowing {
+		return c, rerr
 	}
-	if rerr == nil {
+	if rerr = s.revivePlacementDenied(ctx, run, c, actorType, actor); rerr == nil {
 		rerr = s.reviveDenyLists(ctx, run, c, actorType, actor)
 	}
 	if rerr == nil {

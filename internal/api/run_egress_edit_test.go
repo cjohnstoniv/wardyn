@@ -146,6 +146,30 @@ func TestEgressEdit_ConcurrentEditIsRefused(t *testing.T) {
 	}
 }
 
+// A second edit sent to another replica while the first waits for its readback is refused 409
+// egress_edit_in_progress, as on the first's own replica, and only the first replaces the proxy.
+func TestEgressEdit_ConcurrentEditOnAnotherReplicaIsRefused(t *testing.T) {
+	f := newEgressEditFixture(t)
+	handed := make(chan []byte, 1)
+	f.rr.onReplace = func(cfg []byte) { handed <- cfg }
+	first := make(chan int, 1)
+	go func() { first <- f.editEgress(t, `{"deny_hosts":["evil.example"]}`).Code }()
+	cfg := <-handed
+	f.answeredStart(t, 0) // the first edit now waits for its readback, its replica's lock released
+	other := New(f.srv.cfg)
+	w := do(t, other, http.MethodPatch, "/api/v1/runs/"+f.run.ID.String()+"/egress", adminToken, `{"deny_hosts":["other.example"]}`)
+	if w.Code != http.StatusConflict || errorReason(w) != reasonEgressEditInProgress {
+		t.Errorf("second edit on another replica: %d %s, want 409 %s", w.Code, w.Body.String(), reasonEgressEditInProgress)
+	}
+	postLoaded(t, f.srv, f.run.ID, f.tokenJTI(t, cfg), hashHex(cfg))
+	if code := <-first; code != http.StatusOK {
+		t.Fatalf("first edit: %d, want 200", code)
+	}
+	if n := len(f.rr.replaced); n != 1 {
+		t.Errorf("ReplaceProxy calls = %d, want 1", n)
+	}
+}
+
 // No report by the start's deadline: the edit's new proxy is stopped, the run has no proxy (lost),
 // and the answer is 503 egress_edit_unconfirmed.
 func TestEgressEdit_NoReadbackLeavesNoProxyAnd503(t *testing.T) {

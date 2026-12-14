@@ -847,9 +847,13 @@ func (s *Server) handleRestartWorkload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	wl, err := ws.RestartWorkload(ctx, v.ID)
+	var wl store.Workload
+	by, err := s.restartRequester(r, v.Owner)
+	if err == nil {
+		wl, err = ws.RestartWorkload(ctx, v.ID, by)
+	}
 	switch {
-	case errors.Is(err, store.ErrNotFound):
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrIdentityDeactivated):
 		writeErrorReason(w, http.StatusNotFound, reasonWorkloadNotFound, workloadNotFoundMsg)
 		return
 	case err != nil:
@@ -860,7 +864,7 @@ func (s *Server) handleRestartWorkload(w http.ResponseWriter, r *http.Request) {
 	s.recordAudit(ctx, s.auditEvent(nil, actorType, actor, "workload.restart", workloadTarget(wl), "success", mustJSON(map[string]any{
 		"name": wl.Name, "owner": wl.Owner, "generation": wl.Generation,
 	})))
-	launch, err := s.restartLaunch(r, ws, wl)
+	launch, err := s.restartLaunch(r, ws, wl, by)
 	if err != nil {
 		writeServerError(w, r, "launch workload", err)
 		return
@@ -868,10 +872,31 @@ func (s *Server) handleRestartWorkload(w http.ResponseWriter, r *http.Request) {
 	s.answerWorkload(w, r, ws, wl, client.WorkloadUnchanged, launch, http.StatusOK)
 }
 
+// restartRequester is the sponsorship through which the caller of r reaches the workloads of owner, a service
+// identity: the restart and its launch hold to it, since the caller's reach rests on it (mayReachWorkloadsOf). The
+// owner and an operator reach them on their own standing, and get the zero value. ErrNotFound when the caller holds
+// no sponsorship of the identity any more.
+func (s *Server) restartRequester(r *http.Request, owner string) (store.ServiceRequester, error) {
+	name, ok := strings.CutPrefix(owner, types.ServicePrincipalPrefix)
+	caller := principalFromRequest(r)
+	if !ok || caller == owner || s.isOperator(r.Context()) {
+		return store.ServiceRequester{}, nil
+	}
+	si, err := s.serviceRecord(r.Context(), name)
+	if err != nil {
+		return store.ServiceRequester{}, err
+	}
+	since, held := si.SponsorshipOf(caller)
+	if !held {
+		return store.ServiceRequester{}, store.ErrNotFound
+	}
+	return store.ServiceRequester{Service: name, Person: caller, Since: since}, nil
+}
+
 // restartLaunch launches a restarted workload as its owner (handleRestartWorkload says who that can be). A
 // custom resource's workload launches, whoever asks, as a report of its resource would: under the namespace
 // binding that holds now (launchUnderBinding), so a binding deleted since sends nothing to its pool.
-func (s *Server) restartLaunch(r *http.Request, ws store.WorkloadStore, wl store.Workload) (client.WorkloadLaunch, error) {
+func (s *Server) restartLaunch(r *http.Request, ws store.WorkloadStore, wl store.Workload, by store.ServiceRequester) (client.WorkloadLaunch, error) {
 	k8s := wl.Source == store.WorkloadSourceK8s
 	if principalFromRequest(r) == wl.Owner && !k8s {
 		return s.launchWorkload(r, ws, wl)
@@ -913,7 +938,7 @@ func (s *Server) restartLaunch(r *http.Request, ws store.WorkloadStore, wl store
 	defer cancel()
 	// The run is the service's; the workload rows and the replaced run's run.kill name who asked.
 	actorType, actor := actorFromRequest(r)
-	sr = sr.WithContext(withActor(sr.Context(), actorType, actor))
+	sr = sr.WithContext(withServiceRequester(withActor(sr.Context(), actorType, actor), by))
 	if k8s {
 		return s.launchUnderBinding(sr, ws, b, found, si, wl)
 	}

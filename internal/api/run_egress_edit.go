@@ -130,12 +130,41 @@ type liveEgressEdit struct {
 	// setting instead of applying dispatch's rule (raiseRevivedScrub). A runner that cannot narrow in place may predate
 	// the scrub, and refusing a narrowing is worse than leaving the run as unscrubbed as it already was.
 	keepStoredScrub bool
+	// narrowingFallback is set on an edit's fallback revive only, by editRunEgressOnce, once the edit is known to
+	// narrow (narrowsOnly): that revive skips the admission walls an edit cannot widen (reviveCeilingAdmittingFor)
+	// and keeps the ceiling's re-assertion. No request field sets it, and a move's edits never do.
+	narrowingFallback bool
 }
+
+// narrowsOnly is whether the edit can only subtract: it names at least one host to remove or deny, and
+// liveEgressEdit carries no field that adds one (egressEditRequest has none, and decodeStrict refuses any other).
+// A field that could widen must make this false.
+func (e liveEgressEdit) narrowsOnly() bool { return len(e.remove)+len(e.deny) > 0 }
 
 // egressEditMark is the key an edit holds in s.reviving for its whole request, readback included, so
 // a second edit of the run is refused (egress_edit_in_progress). Its own type keeps it apart from the
 // revive's run-id key in the same map.
 type egressEditMark uuid.UUID
+
+// editInProgressRefusal refuses an edit's revive while the run's active start is pending with a deadline, the rule
+// narrowStateRow holds an in-place edit to: another edit's start, on any replica, is still to be answered. Its caller
+// holds the run's lock, so a start recorded after this read is one this revive supersedes in order. A plain revive
+// (no edits) is not refused here.
+func (s *Server) editInProgressRefusal(ctx context.Context, run types.AgentRun, edits []liveEgressEdit) *reviveError {
+	starts, ok := s.cfg.Store.(store.RunProxyStarts)
+	if len(edits) == 0 || !ok {
+		return nil
+	}
+	active, found, err := starts.ActiveProxyStart(ctx, run.ID)
+	switch {
+	case err != nil:
+		return reviveRefused(http.StatusServiceUnavailable, reasonReviveConfigUnreadable, loggedMsg(ctx, "read the run's proxy start", err))
+	case found && active.State == types.ProxyStartPending && active.Deadline != nil:
+		return reviveRefused(http.StatusConflict, reasonEgressEditInProgress,
+			"an egress edit of this run is already in progress; try again when it answers")
+	}
+	return nil
+}
 
 // mountRunReviveRoutes registers a run's revive and its live egress edit: both owner or super admin,
 // and both replace the run's proxy. They open no shell, so #1476 leaves them.
@@ -315,6 +344,8 @@ func (s *Server) editRunEgressOnce(r *http.Request, run types.AgentRun, edit liv
 	if inPlace == nil {
 		fallback := edit
 		fallback.keepStoredScrub = true // a narrowing is never refused for the scrub (liveEgressEdit.keepStoredScrub)
+		// nor for a wall it cannot widen (liveEgressEdit.narrowingFallback)
+		fallback.narrowingFallback = edit.narrowsOnly()
 		res, rerr = s.reviveFromRequest(r, run, false, fallback)
 	}
 	// A revive that put the run back to lost words its own stop from a lost mark that may only have

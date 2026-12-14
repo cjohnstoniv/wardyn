@@ -1019,6 +1019,56 @@ func TestPG_Workload_LaunchRacingASuspendInsertsNoRun(t *testing.T) {
 	}
 }
 
+// coSponsorInsertHook is suspendBeforeInsert with the peer sessions newCoSponsorEnv's store answers.
+type coSponsorInsertHook struct {
+	suspendBeforeInsert
+	sessions []store.DBClientSession
+}
+
+func (h coSponsorInsertHook) DBClientSessions(context.Context) ([]store.DBClientSession, error) {
+	return h.sessions, nil
+}
+
+// TestPG_Workload_CoSponsorRestartHoldsToTheirSponsorship: a co-sponsor's restart of a service's workload launches
+// nothing when only that co-sponsor is removed between the restart and its run insert, though the sponsor the launch
+// speaks for still holds theirs; the sponsor's own restart then launches.
+func TestPG_Workload_CoSponsorRestartHoldsToTheirSponsorship(t *testing.T) {
+	e := newCoSponsorEnv(t)
+	e.mustAdd(t, svcName, svcSponsor2)
+	tok := e.mustMint(t, e.sponsor, svcName)
+	pol := e.plainPolicy(t, "wl-pol")
+	launchedRun(t, decodeApply(t, e.as(t, tok.Token, http.MethodPut, "/api/v1/workloads/web", workloadBody(pol, "t", "")), http.StatusCreated))
+	ctx := context.Background()
+	removeCoSponsor := func() {
+		tx, err := e.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := store.RemoveServiceIdentitySponsorQ(ctx, tx, svcName, svcSponsor2, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.h.srv.cfg.Store = overPG(coSponsorInsertHook{
+		suspendBeforeInsert: suspendBeforeInsert{PG: e.st, done: new(atomic.Bool), hook: removeCoSponsor},
+		sessions:            []store.DBClientSession{peerSession("wardynd/0.12.0-rc.1/wardyn-0-aaaa1111")},
+	})
+	path := "/api/v1/workloads/web/restart?owner=" + svcPrin
+	if res := decodeApply(t, doSSO(t, e.h.srv, http.MethodPost, path, e.sponsor2, ""), http.StatusOK); res.Launch.State == client.WorkloadLaunched {
+		t.Fatalf("a co-sponsor's restart whose run insert met their removal = %+v, want it refused", res.Launch)
+	}
+	var n int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM agent_runs WHERE created_by = $1`, svcPrin).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("runs of %s after the refused launch = %d (%v), want 1", svcPrin, n, err)
+	}
+	if res := decodeApply(t, doSSO(t, e.h.srv, http.MethodPost, path, e.sponsor, ""), http.StatusOK); res.Launch.State != client.WorkloadLaunched {
+		t.Fatalf("the sponsor's own restart = %+v, want it launched", res.Launch)
+	}
+}
+
 // TestPG_Workload_ListByRunFindsTheWorkloadOfThatRun: GET /workloads?run_id= answers the one workload whose
 // current run that is, whatever else is listed, and only to a reader who could list it.
 func TestPG_Workload_ListByRunFindsTheWorkloadOfThatRun(t *testing.T) {
