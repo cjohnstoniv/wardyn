@@ -395,7 +395,7 @@ func TestHealthzEbpfIdleNamesBrokenCorrelation(t *testing.T) {
 	}
 	var m strings.Builder
 	h.srv.writeEbpfGroundtruthCounters(context.Background(), &m)
-	if !strings.Contains(m.String(), "wardyn_groundtruth_dropped_unmapped_total 4812\n") {
+	if !strings.Contains(m.String(), "wardyn_groundtruth_dropped_unmapped_total{node=\"\"} 4812\n") {
 		t.Errorf("the gated scrape lacks the unmapped count:\n%s", m.String())
 	}
 }

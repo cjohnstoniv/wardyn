@@ -234,8 +234,8 @@ func TestGroundtruthByKindLabelsAreAClosedSet(t *testing.T) {
 
 	body := do(t, h.srv, http.MethodGet, "/metrics", adminToken, "").Body.String()
 	for _, want := range []string{
-		`wardyn_groundtruth_observed_by_kind_total{kind="` + groundtruth.ActionProcessExec + `"} 1`,
-		`wardyn_groundtruth_observed_by_kind_total{kind="` + groundtruth.ActionNetworkConnect + `"} 2`,
+		`wardyn_groundtruth_observed_by_kind_total{node="",kind="` + groundtruth.ActionProcessExec + `"} 1`,
+		`wardyn_groundtruth_observed_by_kind_total{node="",kind="` + groundtruth.ActionNetworkConnect + `"} 2`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("/metrics missing %q", want)

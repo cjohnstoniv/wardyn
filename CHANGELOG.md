@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Defaults changed by this upgrade
+
+- **The `wardyn_groundtruth_*_total` counters on `/metrics` are one series per node.** Each carries a `node` label (empty for the Compose sensor) and keeps its last value while the node is listed, up to 7 days after its last beat. A dashboard or alert on a bare name now reads one series per node: use the new `wardyn_groundtruth_observed_live`, `wardyn_groundtruth_dropped_live`, `wardyn_groundtruth_dropped_unmapped_live` or `wardyn_groundtruth_observed_by_kind_live{kind}` gauge for the sum over the live nodes, or `sum by (…)` over the counters. The same applies to the OTLP metrics export.
+
 ### Added
 
 - An AWS sign-in for a `bedrock_sso` model provider or an AWS CLI component can run without a sign-in sandbox. With `WARDYN_AWS_SIGNIN=server`, `wardynd` requests the device code from AWS IAM Identity Center itself, the person approves it in their own browser, and AWS returns the session to `wardynd`, which stores it in that person's own secret namespace as before. `POST /api/v1/model-providers/{id}/sign-in` answers the verification link and code, `GET` on the same path reports progress, and `wardyn provider sign-in <id>` does both from a shell. It is a device-code sign-in, as the sandbox sign-in is. `wardynd` must reach `oidc.<region>.amazonaws.com` and `portal.sso.<region>.amazonaws.com`, through `WARDYN_DAEMON_PROXY_URL` where one is set; Setup shows a row for each. The default is `sandbox`.
@@ -73,6 +77,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Extra containers that share the agent's sandbox are now also refused where the run's governance profile, the owner's walls, the run's own policy or the organisation's chosen default set a recording level above off. Set an extra's `network` to `proxied` to run it in its own pod behind the run's proxy, where its HTTP requests are in the run's egress audit.
 - New Run now says beside Callable from outside the run that a background run (Keep it running) has no browser access, so the switch must be on to reach that port (#3788).
 - The console's notices come in a compact size for a sentence or two inside a dialog, form, list row or pane, with a tone glyph, a border of one strength for every tone and the words in the foreground colour. The Record pane's session notices, the token claim warning, the pool and limits load errors, the stale Waiting note, the providers save notices and the support-ended strip now use it (#3071).
+- The eBPF ground-truth counters `wardyn_groundtruth_observed_total`, `wardyn_groundtruth_dropped_total`, `wardyn_groundtruth_dropped_unmapped_total` and `wardyn_groundtruth_observed_by_kind_total` on `/metrics` and in the OTLP metrics export are now one series per node (`node` label), so a node going silent no longer lowers a counter. The new gauges `wardyn_groundtruth_observed_live`, `wardyn_groundtruth_dropped_live`, `wardyn_groundtruth_dropped_unmapped_live` and `wardyn_groundtruth_observed_by_kind_live` carry the sum over the nodes that beat in the last 24 hours.
 
 ### Fixed
 
