@@ -300,7 +300,8 @@ export function draftFrom(p: ModelProvider, harnesses: HarnessRow[]): ProviderDr
     oidcIdToken: p.oidc?.require_id_token !== false,
     azureEndpoint: p.azure?.endpoint ?? "",
     azureRoute: p.azure?.route ?? AZURE_DEFAULT_ROUTE,
-    headers: (p.extra_headers ?? []).map((h) => ({ name: h.name, value: h.value })),
+    // A header whose value lives in the secret store is not an editable row: providerFrom puts it back unchanged.
+    headers: (p.extra_headers ?? []).filter((h) => !h.secret).map((h) => ({ name: h.name, value: h.value })),
     modelRows: modelRowsFrom(p.models),
     deploymentRows: deploymentRowsFrom(p.deployments),
     deploymentRoutes: deploymentRoutesFrom(p.deployment_routes),
@@ -341,7 +342,13 @@ export function providerFrom(draft: ProviderDraft, base: ModelProvider | null, t
   const sso = draft.kind === "bedrock_sso";
   const name = draft.name.trim();
   // Trimmed as the server trims them; the UI-only placeholder never goes. None, or any other kind, is no key.
-  const headers = endpoint ? draft.headers.map((h) => ({ name: h.name.trim(), value: h.value.trim() })) : [];
+  // The stored provider's secret-backed rows, which the editor does not show, go back exactly as stored.
+  const headers = endpoint
+    ? [
+        ...draft.headers.map((h) => ({ name: h.name.trim(), value: h.value.trim() })),
+        ...(base?.extra_headers ?? []).filter((h) => h.secret).map((h) => ({ ...h })),
+      ]
+    : [];
   // Sent as typed, trimmed: the server normalises and refuses ("/" included). Only a blank row is dropped.
   // None, or any other kind, is no key.
   const prefixes = endpoint ? draft.prefixes.map((p) => p.trim()).filter((p) => p !== "") : [];
@@ -493,13 +500,14 @@ const canonicalHeader = (n: string) =>
         .join("-")
     : n;
 
-// The server's extraHeadersAddress: the rows in name order, `name:value` a line each, after the server's
-// own trimming and canonical case. No headers is "".
+// The server's extraHeadersAddress: the rows in name order, `name:value` a line each, or `name;secret=<source>`
+// for a header whose value lives in the secret store, after the server's own trimming and canonical case. No
+// headers is "".
 const extraHeadersAddress = (p: ModelProvider): string =>
   (p.extra_headers ?? [])
-    .map((h) => ({ name: canonicalHeader(h.name.trim()), value: h.value.trim() }))
+    .map((h) => ({ name: canonicalHeader(h.name.trim()), value: h.value.trim(), secret: (h.secret ?? "").trim() }))
     .sort((x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : 0))
-    .map((h) => `${h.name}:${h.value}\n`)
+    .map((h) => (h.secret ? `${h.name};secret=${h.secret}\n` : `${h.name}:${h.value}\n`))
     .join("");
 
 // The server's pathPrefixesAddress: the prefixes, after the server's normalising, sorted. None is "".

@@ -495,6 +495,8 @@ export interface AzureSettings {
 export interface ProviderHeader {
   name: string;
   value: string;
+  // Where a secret-backed header's value lives (value is then ""); absent for a plain header.
+  secret?: "shared" | "person" | "service_grant";
 }
 
 // The org's workspace-provider policy. Hand-maintained mirror of Go's

@@ -6,7 +6,7 @@
 // The sign-in block in the editor's change check: addressChanged reads the terms the server's oidcAddress
 // digest reads, so a save that would delete everyone's sign-in asks first and one that would not, does not.
 import { describe, it, expect } from "vitest";
-import type { ModelProvider, ProviderOIDC } from "../../../lib/types/site";
+import type { ModelProvider, ProviderHeader, ProviderOIDC } from "../../../lib/types/site";
 import { addressChanged, draftFrom, oidcChange, providerFrom } from "./model-provider-draft";
 
 const OIDC: ProviderOIDC = {
@@ -146,7 +146,7 @@ describe("providerFrom: the sign-in block", () => {
 
 describe("extra headers: the address rule and the record a save writes", () => {
   const HARNESSES = [{ id: "claude-code", display: "Claude Code" }];
-  const withHeaders = (extra_headers?: { name: string; value: string }[]): ModelProvider => ({ ...base(), extra_headers });
+  const withHeaders = (extra_headers?: ProviderHeader[]): ModelProvider => ({ ...base(), extra_headers });
   const PK = [
     { name: "X-Portkey-Provider", value: "anthropic" },
     { name: "X-Team", value: "blue" },
@@ -213,5 +213,29 @@ describe("extra headers: the address rule and the record a save writes", () => {
   it("draftFrom reads the stored names as stored, in canonical case, with no placeholder", () => {
     expect(draftFrom(withHeaders(PK), HARNESSES).headers).toStrictEqual(PK);
     expect(draftFrom(base(), HARNESSES).headers).toStrictEqual([]);
+  });
+
+  // A header whose value lives in the secret store is not an editable row, and every save puts it back unchanged.
+  const SECRET = { name: "X-Upstream-Key", value: "", secret: "shared" as const };
+
+  it("a save keeps a secret-backed row exactly as stored, and is no address change", () => {
+    const stored = withHeaders([...PK, SECRET]);
+    const draft = draftFrom(stored, HARNESSES);
+    expect(draft.headers).toStrictEqual(PK);
+    const out = providerFrom({ ...draft, name: "Renamed" }, stored, []);
+    expect(out.extra_headers).toStrictEqual([...PK, SECRET]);
+    expect(addressChanged(stored, out)).toBe(false);
+    const cleared = providerFrom({ ...draft, headers: [] }, stored, []);
+    expect(cleared.extra_headers).toStrictEqual([SECRET]);
+  });
+
+  it.each<[string, ModelProvider, boolean]>([
+    ["the same secret row", withHeaders([SECRET]), false],
+    ["a secret row added", withHeaders([SECRET, PK[0]]), true],
+    ["a secret row removed", withHeaders([]), true],
+    ["the row re-sourced", withHeaders([{ ...SECRET, secret: "person" }]), true],
+    ["the row made plain", withHeaders([{ name: "X-Upstream-Key", value: "abc" }]), true],
+  ])("a secret-backed row: %s moves the address: %s", (_, next, moved) => {
+    expect(addressChanged(withHeaders([SECRET]), next)).toBe(moved);
   });
 });
