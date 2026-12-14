@@ -130,7 +130,16 @@ type liveEgressEdit struct {
 	// setting instead of applying dispatch's rule (raiseRevivedScrub). A runner that cannot narrow in place may predate
 	// the scrub, and refusing a narrowing is worse than leaving the run as unscrubbed as it already was.
 	keepStoredScrub bool
+	// narrowingFallback is set on an edit's fallback revive only, by editRunEgressOnce, once the edit is known to
+	// narrow (narrowsOnly): that revive skips the admission walls an edit cannot widen (reviveCeilingAdmittingFor)
+	// and keeps the ceiling's re-assertion. No request field sets it, and a move's edits never do.
+	narrowingFallback bool
 }
+
+// narrowsOnly is whether the edit can only subtract: it names at least one host to remove or deny, and
+// liveEgressEdit carries no field that adds one (egressEditRequest has none, and decodeStrict refuses any other).
+// A field that could widen must make this false.
+func (e liveEgressEdit) narrowsOnly() bool { return len(e.remove)+len(e.deny) > 0 }
 
 // egressEditMark is the key an edit holds in s.reviving for its whole request, readback included, so
 // a second edit of the run is refused (egress_edit_in_progress). Its own type keeps it apart from the
@@ -335,6 +344,8 @@ func (s *Server) editRunEgressOnce(r *http.Request, run types.AgentRun, edit liv
 	if inPlace == nil {
 		fallback := edit
 		fallback.keepStoredScrub = true // a narrowing is never refused for the scrub (liveEgressEdit.keepStoredScrub)
+		// nor for a wall it cannot widen (liveEgressEdit.narrowingFallback)
+		fallback.narrowingFallback = edit.narrowsOnly()
 		res, rerr = s.reviveFromRequest(r, run, false, fallback)
 	}
 	// A revive that put the run back to lost words its own stop from a lost mark that may only have

@@ -195,7 +195,7 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 	ctx, endRunnerCalls := context.WithDeadline(ctx, runnerDeadline)
 	defer endRunnerCalls()
 
-	c, rerr := s.reviveCeilingAdmitting(ctx, run, actorType, actor)
+	c, rerr := s.reviveCeilingAdmittingFor(ctx, run, actorType, actor, narrowingFallbackOf(edits))
 	if rerr != nil {
 		return reviveResult{}, rerr
 	}
@@ -316,7 +316,7 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 		"dropped_broker_lanes":    re.droppedLane,
 		"proxy_release":           version.Version,
 	}
-	maps.Copy(data, imageMark)
+	maps.Copy(data, reviveRowMarks(imageMark, edits))
 	s.stampLiveRevive(run)
 	// The old proxy's renewed token ids are read before the new proxy starts, in the same statement
 	// that makes the fresh token the only one a renewal may present: a renewal by the old proxy after
@@ -346,6 +346,17 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 	}
 	s.reviveSucceeded(ctx, lockCtx, reviver, run, gen, rebooted, len(edits) > 0, pqFloor, fence, data, actorType, actor)
 	return reviveResult{RunID: run.ID, DeniedAdded: nonNilStrings(re.added), ProxyRelease: version.Version, AgentStarted: rebooted, generation: gen}, nil
+}
+
+// reviveRowMarks is the run.revive row's image admission marks, with the walls a narrowing edit's fallback revive
+// skipped (narrowingAdmissionWalls), so the record shows what that edit was not held to.
+func reviveRowMarks(image map[string]any, edits []liveEgressEdit) map[string]any {
+	out := map[string]any{}
+	maps.Copy(out, image)
+	if narrowingFallbackOf(edits) {
+		out["admission_walls_skipped"] = narrowingAdmissionWalls
+	}
+	return out
 }
 
 // reviveSucceeded is a successful revive's last steps, in this order: this replica's lease-ended mark and
