@@ -41,8 +41,12 @@ const (
 // not be persisted (internal/api/runs_dispatch_start.go): no completion watcher ran, so no run.complete row follows.
 const trackingLostHint = "the agent started but its exec id could not be persisted"
 
-// kernelEnforceLostReason tags a run.complete row whose exit_code is Wardyn's own code for a lost kernel policy.
-const kernelEnforceLostReason = "kernel_enforce_lost"
+// kernelEnforceLostReason tags a run.complete row whose exit_code is Wardyn's own code for a lost kernel policy, and
+// kernelEnforceUnknownReason one whose exit_code may be, because the run's kernel policy record could not be read.
+const (
+	kernelEnforceLostReason    = "kernel_enforce_lost"
+	kernelEnforceUnknownReason = "kernel_enforce_unknown"
+)
 
 // missing is the clause of the FAILED error for a run with no agent exit code.
 func (k completionKind) missing() string {
@@ -113,7 +117,7 @@ func (f *completionFold) add(e types.AuditEvent) {
 		if f.kind != completionCode {
 			f.kind = completionNoAgent
 		}
-	case d.ExitCode == nil || *d.ExitCode < 0 || d.Reason == kernelEnforceLostReason:
+	case d.ExitCode == nil || *d.ExitCode < 0 || d.Reason == kernelEnforceLostReason || d.Reason == kernelEnforceUnknownReason:
 		if f.kind == completionAbsent || f.kind == completionUnreadable {
 			f.kind = completionNoExit
 		}

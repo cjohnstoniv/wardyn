@@ -165,8 +165,9 @@ export function demoAuditRows(events: AuditEvent[]): DemoAuditRow[] {
 // would then hide a code that WAS recorded. Not the agent's exit, so skipped: a
 // diagnostic row (an error or panic and no state: written without ending the
 // run), a row that says the agent never started (exec_started false), a driver's
-// negative stand-in, and the code of a lost kernel policy (reason
-// kernel_enforce_lost). A bare numeric code from an older writer still counts.
+// negative stand-in, and the code of a lost or unconfirmed kernel policy (reason
+// kernel_enforce_lost or kernel_enforce_unknown). A bare numeric code from an older
+// writer still counts.
 // undefined = never recorded (killed, or finalized by the boot reconciler, which
 // emits run.reconcile instead).
 export function exitCodeFromAudit(events: AuditEvent[]): number | undefined {
@@ -176,7 +177,7 @@ export function exitCodeFromAudit(events: AuditEvent[]): number | undefined {
     const d = e.data;
     const neverStarted = d?.exec_started === false;
     const diagnostic = !d?.state && (d?.error != null || d?.panic != null) && !neverStarted;
-    if (neverStarted || diagnostic || d?.reason === "kernel_enforce_lost") continue;
+    if (neverStarted || diagnostic || d?.reason === "kernel_enforce_lost" || d?.reason === "kernel_enforce_unknown") continue;
     const c = num(d?.exit_code);
     if (c !== undefined && c >= 0) code = c;
   }

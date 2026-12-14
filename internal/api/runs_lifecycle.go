@@ -171,8 +171,8 @@ func (s *Server) startCompletionWatcher(runID uuid.UUID, ref, agentExecID string
 		// moved the run to a terminal state, applied is false and we leave it be.
 		// The exit the run stores is the one this end saw, moved with the state in one write: never a driver's
 		// stand-in, and never the code Wardyn gives an agent whose kernel policy was lost (kernelEnforceLostExit),
-		// which is its own and has its own reason. exit is nil too when the policy record cannot be read.
-		exit, lost := s.agentExitOf(ctx, runID, exitCode)
+		// which is its own and has its own reason. exit is nil too when the policy record cannot be read, and that has its own reason.
+		exit, verdict := s.agentExitOf(ctx, runID, exitCode)
 		applied, uerr := s.casRunStateExitHeld(ctx, runID, types.RunRunning, terminal, exit)
 		if uerr != nil {
 			s.recordAuditHeld(ctx, s.auditEvent(&runID, types.ActorSystem, "wardynd", "run.complete",
@@ -195,8 +195,8 @@ func (s *Server) startCompletionWatcher(runID uuid.UUID, ref, agentExecID string
 		// reconciler runs the IDENTICAL sequence via finalizeRunTail. A non-zero exit
 		// carries no reason of its own; the agent's recording may (noteModelAccessFromRecording), else the driver's (stampAgentExitHint).
 		data := map[string]any{"exit_code": exitCode, "state": terminal}
-		if lost {
-			data["reason"] = reasonKernelEnforceLost
+		if reason := verdict.reason(); reason != "" {
+			data["reason"] = reason
 		}
 		if terminal == types.RunFailed {
 			heldCall(ctx, heldStoreCallBound, func(ctx context.Context) { s.noteModelAccessFromRecording(ctx, runID) })

@@ -120,8 +120,8 @@ func (s *Server) reconcileFinalizeWith(ctx context.Context, runID uuid.UUID, to 
 	// so the status's hint worded from that code is copied to neither, as the completion watcher stamps none.
 	var stored *int
 	if exit != nil {
-		var lost bool
-		if stored, lost = s.agentExitOf(ctx, runID, *exit); lost || (stored == nil && *exit == kernelEnforceLostExit) {
+		var verdict kernelVerdict
+		if stored, verdict = s.agentExitOf(ctx, runID, *exit); verdict != kernelEnforceNone {
 			hint = ""
 		}
 	}
