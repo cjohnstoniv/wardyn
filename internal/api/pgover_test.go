@@ -107,6 +107,7 @@ var pgOverDispatched = map[string]bool{
 	"MatchInboundTrust":             true,
 	"MemberDriveOwnerStarting":      true,
 	"MintAttachTicket":              true,
+	"MintDelegatedToken":            true,
 	"NarrowPrincipalGroups":         true,
 	"NextRunOutputCapture":          true,
 	"PendingGroupRemovals":          true,

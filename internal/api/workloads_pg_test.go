@@ -125,7 +125,7 @@ func TestPG_Workload_ChangeCreatesThenKills(t *testing.T) {
 }
 
 // TestPG_Workload_HealthReadsAsTheRunRoutesServeIt: a workload's state carries its run's service health
-// projected as the run routes project it: unknown while the run is paused or its last read is stale.
+// projected as the run routes project it: unknown while the run is paused (which reads PAUSED) or its last read is stale.
 func TestPG_Workload_HealthReadsAsTheRunRoutesServeIt(t *testing.T) {
 	e := newSvcEnv(t)
 	pol := e.plainPolicy(t, "wl-pol")
@@ -154,8 +154,8 @@ func TestPG_Workload_HealthReadsAsTheRunRoutesServeIt(t *testing.T) {
 		t.Fatalf("fresh health: GET %q, list %q; want RUNNING/healthy", got, listed)
 	}
 	set(`UPDATE agent_runs SET paused_at = now() WHERE id = $1`)
-	if got, listed := reads(); got != "RUNNING/unknown" || listed != got {
-		t.Fatalf("paused run: GET %q, list %q; want RUNNING/unknown", got, listed)
+	if got, listed := reads(); got != "PAUSED/unknown" || listed != got {
+		t.Fatalf("paused run: GET %q, list %q; want PAUSED/unknown", got, listed)
 	}
 	set(`UPDATE agent_runs SET paused_at = NULL,
 		service_status = jsonb_build_object('health', 'healthy', 'restarts', 0, 'observed_at', now() - interval '1 hour') WHERE id = $1`)

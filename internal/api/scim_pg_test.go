@@ -913,12 +913,17 @@ func TestSCIMReactivationRestoresNothing(t *testing.T) {
 	old := scimCookie(t, sub, email, 0)
 
 	e.suspendOn(e.a, email)
+	// The suspension raised the epoch (the projection write and the cut each raise it); the reactivation keeps it.
+	suspended := e.identity(id).AuthorityEpoch
+	if suspended < 1 {
+		t.Fatalf("epoch = %d after the suspension, want it raised", suspended)
+	}
 	if w := e.patch(e.b, id, patchOf("true")); w.Code != http.StatusOK || !decodeSCIMUser(t, w).Active {
 		t.Fatalf("reactivate = %d %s", w.Code, w.Body.String())
 	}
 	row := e.identity(id)
-	if row.DeactivatedAt != nil || row.PurgeAfter != nil || row.AuthorityEpoch != 1 {
-		t.Errorf("after reactivation: %+v, want active at epoch 1 (never lowered)", row)
+	if row.DeactivatedAt != nil || row.PurgeAfter != nil || row.AuthorityEpoch != suspended {
+		t.Errorf("after reactivation: %+v, want active at epoch %d (never lowered)", row, suspended)
 	}
 	if !e.tokenRevoked(tok) || e.tokenWorks(e.a, raw) || e.keyCount(sub) != 0 || e.runState(run) != types.RunKilled || e.cookieWorks(e.a, old) {
 		t.Error("the reactivation restored a token, key, run or session")
@@ -928,8 +933,8 @@ func TestSCIMReactivationRestoresNothing(t *testing.T) {
 	}
 	// The person signs in again: refused no more, at the new epoch.
 	epoch, err := e.st.IssueLoginIdentity(context.Background(), store.LoginIdentity{Principal: sub, Issuer: e.issuer, TenantID: e.tenant, ObjectID: oidPat, Email: email}, time.Now().UTC())
-	if err != nil || epoch != 1 {
-		t.Fatalf("sign-in after reactivation = %d, %v, want epoch 1", epoch, err)
+	if err != nil || epoch != suspended {
+		t.Fatalf("sign-in after reactivation = %d, %v, want epoch %d", epoch, err, suspended)
 	}
 	if !e.cookieWorks(e.a, scimCookie(t, sub, email, epoch)) {
 		t.Error("a session at the new epoch is refused")
@@ -940,8 +945,8 @@ func TestSCIMReactivationRestoresNothing(t *testing.T) {
 	if got := e.rows(e.b, "scim.user.deactivate"); len(got) != 1 || len(e.rows(e.a, "scim.user.deactivate")) != 1 {
 		t.Errorf("deactivate rows: node a %d, node b %d, want one each", len(e.rows(e.a, "scim.user.deactivate")), len(got))
 	}
-	if e.identity(id).AuthorityEpoch != 2 {
-		t.Errorf("epoch = %d after the second suspension, want 2", e.identity(id).AuthorityEpoch)
+	if got := e.identity(id).AuthorityEpoch; got <= suspended {
+		t.Errorf("epoch = %d after the second suspension, want above %d", got, suspended)
 	}
 }
 
