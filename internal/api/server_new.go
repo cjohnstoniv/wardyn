@@ -41,6 +41,7 @@ func New(cfg Config) *Server {
 		deviceRouteState:    newDeviceRouteState(),
 		cliSignInState:      newCLISignInState(),
 	}
+	s.awsSignInStartLimiter = principalLimiter{rate: awsSignInStartRatePerSec, burst: awsSignInStartBurst, max: branchListMaxPeople}
 	s.scimState = newSCIMState()
 	s.inboundExchangeState = newInboundExchangeState()
 	s.defaultRunnerHooks()

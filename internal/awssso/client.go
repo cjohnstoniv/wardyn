@@ -4,7 +4,8 @@
 // Package awssso is wardynd's own AWS IAM Identity Center client for the
 // server sign-in: the device authorization on the OIDC service and the account
 // and role listing on the access portal. Every call is unsigned (the services
-// model them so), goes once with no retry, and dials through
+// model them so), goes once with no SDK retry (a portal page AWS throttled or
+// failed on its side is read again, bounded: portalRead), and dials through
 // http.DefaultTransport, so it follows WARDYN_DAEMON_PROXY_URL as the session
 // renewal does.
 package awssso

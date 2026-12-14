@@ -284,6 +284,12 @@ func (s *Server) resolveAWSSSOInjection(w http.ResponseWriter, r *http.Request,
 		return fail(http.StatusForbidden, reasonScopeChanged, credentialReauthScopeChangedRefusal,
 			map[string]any{"drift": drift, "owner": snapshot.OwnerSubject})
 	}
+	if scope.provider != "" && snapshot.SSOStartURL == "" {
+		// A provider grant authored by 0.11.2 or 0.11.3 records no access portal: the session served
+		// must then be the live provider's portal's, as launch requires (sessionNotForProvider).
+		p, _ := modelProviderByID(siteCfg.ModelProviders, run.ModelProviderID)
+		snapshot.SSOStartURL = providerBedrockSettings(p).SSOStartURL
+	}
 
 	// (4) read + renew through that scope — the SAME single-flight, skew, spent
 	// map and harness.credential.refresh audit dispatch uses.

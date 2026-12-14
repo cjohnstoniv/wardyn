@@ -210,3 +210,120 @@ func TestListingsPage(t *testing.T) {
 		t.Fatalf("Roles = %d entries, %v; want %d across pages", len(roles), err, MaxEntries)
 	}
 }
+
+// A portal page AWS throttled or failed on its side is read again, a bounded
+// number of times; a refusal and a page that keeps failing answer at once.
+func TestPortalReadRetries(t *testing.T) {
+	was := portalPause
+	portalPause = time.Millisecond
+	t.Cleanup(func() { portalPause = was })
+	var mu sync.Mutex
+	fails := map[string]int{} // account id -> answers still to fail
+	calls := map[string]int{}
+	status := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("account_id")
+		mu.Lock()
+		calls[id]++
+		left := fails[id]
+		if left > 0 {
+			fails[id] = left - 1
+		}
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if left > 0 {
+			if status[id] == http.StatusTooManyRequests {
+				w.Header().Set("x-amzn-errortype", "TooManyRequestsException")
+			}
+			w.WriteHeader(status[id])
+			_, _ = w.Write([]byte(`{"message":"slow"}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"roleList": []map[string]string{{"roleName": "r-" + id}}})
+	}))
+	defer srv.Close()
+	c := New("us-east-1", srv.URL, 3*time.Second)
+	fails["throttled"], status["throttled"] = 2, http.StatusTooManyRequests
+	fails["broken"], status["broken"] = 1, http.StatusServiceUnavailable
+	fails["refused"], status["refused"] = 1, http.StatusForbidden
+	fails["down"], status["down"] = portalTries+5, http.StatusTooManyRequests
+	for _, tc := range []struct {
+		id    string
+		ok    bool
+		kind  Kind
+		calls int
+	}{
+		{"throttled", true, 0, 3},
+		{"broken", true, 0, 2},
+		{"refused", false, KindRefused, 1},
+		{"down", false, KindUnreachable, portalTries},
+	} {
+		roles, err := c.Roles(context.Background(), "tok", tc.id)
+		mu.Lock()
+		n := calls[tc.id]
+		mu.Unlock()
+		if (err == nil) != tc.ok || (!tc.ok && KindOf(err) != tc.kind) || n != tc.calls {
+			t.Errorf("%s: Roles = %v, %v after %d calls; want ok=%v kind %d after %d", tc.id, roles, err, n, tc.ok, tc.kind, tc.calls)
+		}
+		if tc.ok && (len(roles) != 1 || roles[0] != "r-"+tc.id) {
+			t.Errorf("%s: roles = %v", tc.id, roles)
+		}
+	}
+}
+
+// RolesByAccount keeps the accounts' order, leaves out an account the session
+// does not reach or that lists no role, and fails whole on any other failure.
+func TestRolesByAccount(t *testing.T) {
+	was := portalPause
+	portalPause = time.Millisecond
+	t.Cleanup(func() { portalPause = was })
+	var fail string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("account_id")
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case id == "refused":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{}`))
+		case id == fail:
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{}`))
+		case id == "empty":
+			_, _ = w.Write([]byte(`{"roleList":[]}`))
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"roleList": []map[string]string{{"roleName": "r-" + id}}})
+		}
+	}))
+	defer srv.Close()
+	c := New("us-east-1", srv.URL, 3*time.Second)
+	var accts []Account
+	var want []string
+	for i := range 30 {
+		id := fmt.Sprintf("%012d", i)
+		accts = append(accts, Account{ID: id, Name: "n" + id})
+		want = append(want, id)
+		if i == 7 {
+			accts = append(accts, Account{ID: "refused"}, Account{ID: "empty"})
+		}
+	}
+	got, err := c.RolesByAccount(context.Background(), "tok", accts)
+	var ids []string
+	for _, a := range got {
+		ids = append(ids, a.ID)
+		if len(a.Roles) != 1 || a.Roles[0] != "r-"+a.ID || a.Name != "n"+a.ID {
+			t.Fatalf("account %+v, want its own name and role", a)
+		}
+	}
+	if err != nil || !slices.Equal(ids, want) {
+		t.Fatalf("RolesByAccount = %v, %v; want %v in order", ids, err, want)
+	}
+	fail = "000000000012"
+	if got, err := c.RolesByAccount(context.Background(), "tok", accts); err == nil || KindOf(err) != KindUnreachable || got != nil {
+		t.Fatalf("with one account failing = %v, %v; want the listing failed unreachable", got, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got, err := c.RolesByAccount(ctx, "tok", accts); err == nil || got != nil {
+		t.Fatalf("with the caller gone = %v, %v; want an error, never a partial list", got, err)
+	}
+}
