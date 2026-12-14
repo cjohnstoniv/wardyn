@@ -17,6 +17,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/api"
 	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore/subjectkey"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -319,5 +320,18 @@ func TestAuditSpoolDrainsPastAnUnopenablePendingActor(t *testing.T) {
 func TestAuditSealPurposeIsTheSubjectKeyPurpose(t *testing.T) {
 	if audit.SealPurpose != subjectkey.PurposeAuditSeal {
 		t.Fatalf("audit.SealPurpose = %q, subjectkey.PurposeAuditSeal = %q: sealed rows would be read under another purpose's key", audit.SealPurpose, subjectkey.PurposeAuditSeal)
+	}
+}
+
+// In replay mode with resealed set, a decision post's line goes to resealed, which sends it to the sinks on its
+// first append, and a plain replayed line goes to inner, the store alone.
+func TestSealingRecorderReplaySendsADecisionLineToResealed(t *testing.T) {
+	inner, landed := &captureRecorder{}, &captureRecorder{}
+	r := sealingRecorder{inner: inner, replay: true, resealed: landed}
+	if err := r.Record(store.WithDecisionReplay(t.Context(), time.Hour), decideRow("words")); err != nil || len(landed.evs) != 1 || len(inner.evs) != 0 {
+		t.Fatalf("a decision line: err %v, %d to resealed, %d to inner; want 1 and 0", err, len(landed.evs), len(inner.evs))
+	}
+	if err := r.Record(store.WithAuditReplay(t.Context()), decideRow("words")); err != nil || len(landed.evs) != 1 || len(inner.evs) != 1 {
+		t.Fatalf("a plain line: err %v, %d to resealed, %d to inner; want 1 and 1", err, len(landed.evs), len(inner.evs))
 	}
 }

@@ -15,10 +15,10 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 )
 
-// A decision post whose rows are spooled is answered 202 and changes nothing about its run. Its effects (the deny
-// counter, the idle and agent-activity clocks, the upstream fault hint) and its sink copy apply once, on the row's
-// first append to the store: the proxy's direct retry, or the drain of one replica's spool. Guarded by
-// WARDYN_TEST_PG.
+// A decision post whose rows are spooled is answered 202 and moves only its run's idle and agent-activity clocks
+// then, to the row's time. Its counts (the deny counter), the upstream fault hint and its sink copy apply once, on
+// the row's first append to the store: the proxy's direct retry, or the drain of one replica's spool. The first
+// append moves the clocks again, which never moves them back. Guarded by WARDYN_TEST_PG.
 
 // spoolDoorServer is a decision door over st whose store is the chain's, with its own spool, the spool's drain
 // handing first appends to the server as New wires it.
@@ -73,7 +73,8 @@ func TestPG_DecisionSpoolThenDirectRetryAppliesEffectsOnce(t *testing.T) {
 	body, ids := batchBody(t, at, deny, bedrockDecision("AccessDeniedException"))
 	okBody, okIDs := batchBody(t, at.Add(time.Second), bedrockDecision("recovered"))
 
-	// 1. The store is down: the batch is spooled and answered 202, and nothing about the run changes.
+	// 1. The store is down: the batch is spooled and answered 202. Its activity moves the clocks; nothing else
+	// about the run changes.
 	chain.fail.Store(true)
 	if code := postBatchTo(t, srv, d.tok, body); code != http.StatusAccepted {
 		t.Fatalf("spooled batch = %d, want 202", code)
@@ -81,8 +82,8 @@ func TestPG_DecisionSpoolThenDirectRetryAppliesEffectsOnce(t *testing.T) {
 	if denies, _ := decisionCounters(srv); denies != 0 {
 		t.Fatalf("denies after the spooled batch = %d, want 0", denies)
 	}
-	if touches, stamps := st.writes(); touches != 0 || stamps != 0 || st.currentHint() != "" {
-		t.Fatalf("after the spooled batch: %d touches, %d stamps, hint %q; want none", touches, stamps, st.currentHint())
+	if touches, stamps := st.writes(); touches != 1 || stamps != 1 || st.currentHint() != "" {
+		t.Fatalf("after the spooled batch: %d touches, %d stamps, hint %q; want 1, 1 and none", touches, stamps, st.currentHint())
 	}
 	for _, id := range ids {
 		if n := chain.sinkCopies(id); n != 0 {
@@ -109,9 +110,10 @@ func TestPG_DecisionSpoolThenDirectRetryAppliesEffectsOnce(t *testing.T) {
 	if denies, _ := decisionCounters(srv); denies != 1 {
 		t.Fatalf("denies = %d, want 1", denies)
 	}
-	// One touch and stamp for the recovery's call, one for the decision's.
-	if touches, stamps := st.writes(); touches != 2 || stamps != 2 {
-		t.Fatalf("%d touches and %d stamps, want 2 and 2", touches, stamps)
+	// One touch and stamp at the spooled 202, one for the recovery's call, one at the decision's first append (the
+	// direct retry); the drain finds the rows held and writes none.
+	if touches, stamps := st.writes(); touches != 3 || stamps != 3 {
+		t.Fatalf("%d touches and %d stamps, want 3 and 3", touches, stamps)
 	}
 	if h := st.currentHint(); h != "" {
 		t.Fatalf("hint = %q; a fault older than the recovery put it back", h)
@@ -121,7 +123,7 @@ func TestPG_DecisionSpoolThenDirectRetryAppliesEffectsOnce(t *testing.T) {
 }
 
 // (b) One decision spooled twice on one replica (its answer lost) and once on a second, while the store is down:
-// no effects until it lands, then the two replicas drain at once and its effects and sink copy apply once.
+// only the clocks move until it lands, then the two replicas drain at once and its count and sink copy apply once.
 func TestPG_DecisionSpooledOnTwoReplicasAppliesEffectsOnce(t *testing.T) {
 	d := newDedupeDoor(t, 1)
 	st := &effectsStore{batchDoorStore: &batchDoorStore{}}
@@ -144,8 +146,9 @@ func TestPG_DecisionSpooledOnTwoReplicasAppliesEffectsOnce(t *testing.T) {
 	if n := denies(); n != 0 {
 		t.Fatalf("denies before any drain = %d, want 0", n)
 	}
-	if touches, stamps := st.writes(); touches != 0 || stamps != 0 {
-		t.Fatalf("before any drain: %d touches and %d stamps, want none", touches, stamps)
+	// One touch and stamp per replica: the second post on the first replica is inside its debounce.
+	if touches, stamps := st.writes(); touches != 2 || stamps != 2 {
+		t.Fatalf("before any drain: %d touches and %d stamps, want 2 and 2", touches, stamps)
 	}
 
 	chainA.fail.Store(false)
@@ -159,8 +162,9 @@ func TestPG_DecisionSpooledOnTwoReplicasAppliesEffectsOnce(t *testing.T) {
 	if n := denies(); n != 1 {
 		t.Fatalf("denies after both drains = %d, want 1", n)
 	}
-	if touches, stamps := st.writes(); touches != 1 || stamps != 1 {
-		t.Fatalf("after both drains: %d touches and %d stamps, want 1 and 1", touches, stamps)
+	// The first append adds one touch and stamp, from whichever replica's drain made it.
+	if touches, stamps := st.writes(); touches != 3 || stamps != 3 {
+		t.Fatalf("after both drains: %d touches and %d stamps, want 3 and 3", touches, stamps)
 	}
 	wantSentOnce(t, "two replicas", func(id uuid.UUID) int { return chainA.sinkCopies(id) + chainB.sinkCopies(id) }, ids)
 	d.wantOnce(t, "spooled on two replicas", ids...)

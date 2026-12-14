@@ -16,9 +16,10 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// A decision post whose rows the audit spool kept is answered 202 and changes nothing about its run then. Its
-// effects apply once, on the row's first append to the store: the door's own retry (recordDecisionRows), or the
-// drain of one replica's spool (landedDecisionEffects). The store's lookup of a decision row by its run and id
+// A decision post whose rows the audit spool kept is answered 202 and moves only its run's clocks then
+// (spooledClocks). Its other effects apply once, on the row's first append to the store: the door's own retry
+// (recordDecisionRows), or the drain of one replica's spool, or the start-up retry of its quarantined line
+// (landedDecisionEffects). The store's lookup of a decision row by its run and id
 // tells the first append from every later delivery, across replicas, so no delivery has to know of another.
 
 // landedRunClocks moves a run's clocks to a row's time rather than to now (store.PG.TouchRunAt, StampRunActiveAt).

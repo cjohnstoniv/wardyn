@@ -534,7 +534,7 @@ func (d decisionRow) requiredIDs() []uuid.UUID {
 // and settles each decision by what became of its row. A row that was appended on this attempt is new: its
 // decision is counted if durable and its effects on the run apply (decisionNewEffects). A row already stored is
 // held, and a spooled row waits for the drain that first appends it (landedDecisionEffects): neither does either
-// here. kept is whether every durable row was appended, held or spooled. The sinks' emits of rows that reached
+// here, except that a kept post's spooled activity moves the run's clocks (spooledClocks). kept is whether every durable row was appended, held or spooled. The sinks' emits of rows that reached
 // neither the store nor the spool wait for release, which sends them when the attempt was kept or is the last
 // (final); a held row emits nothing, and a spooled row's emit is the drain's (audit.BatchOutcome.ReleaseLanded).
 func (s *Server) recordDecisionRows(ctx context.Context, runID uuid.UUID, evs []types.AuditEvent, recs []decisionRow, final bool) (kept bool, release func()) {
@@ -562,16 +562,40 @@ func (s *Server) recordDecisionRows(ctx context.Context, runID uuid.UUID, evs []
 		}
 	}
 	kind, isOver := s.decisionRunOver(ctx) // the run is read once however many decisions are new
+	var spooledActive time.Time
 	for _, d := range recs {
-		if out.Status(d.id) != audit.BatchAppended {
-			continue
+		switch out.Status(d.id) {
+		case audit.BatchAppended:
+			if d.durable {
+				s.decisionAfter(ctx, d.dl, true)
+			}
+			s.decisionNewEffects(ctx, runID, kind, isOver, d.dl, d.at)
+		case audit.BatchSpooled:
+			if kept && d.dl.DNS == nil && decisionIsActivity(kind, d.dl) && d.at.After(spooledActive) {
+				spooledActive = d.at
+			}
 		}
-		if d.durable {
-			s.decisionAfter(ctx, d.dl, true)
-		}
-		s.decisionNewEffects(ctx, runID, kind, isOver, d.dl, d.at)
 	}
+	s.spooledClocks(ctx, runID, isOver, spooledActive)
 	return kept, func() { out.ReleaseLanded(rctx, kept || final) }
+}
+
+// spooledClocks moves the run's idle and presence clocks to at, the time of the latest activity among the
+// decisions a kept post spooled, so the idle reaper and the pause sweep see a working run while its rows wait in
+// the spool. Neither clock moves back, so the first append's writes repeat these harmlessly; the counts, the
+// fault hint and the sink copy wait for that append. The debounces and the run-over and MCP rules are
+// decisionTouch's. A zero at writes nothing.
+func (s *Server) spooledClocks(ctx context.Context, runID uuid.UUID, isOver func() bool, at time.Time) {
+	clocks, ok := s.cfg.Store.(landedRunClocks)
+	if at.IsZero() || !ok || mcpSandboxCaller(ctx) || isOver() {
+		return
+	}
+	if s.touchDue(runID) {
+		_ = clocks.TouchRunAt(ctx, runID, at)
+	}
+	if now := s.cfg.Now(); s.pause.stampDue(false, runID, now) && clocks.StampRunActiveAt(ctx, runID, at) == nil {
+		s.pause.stamped(false, runID, now)
+	}
 }
 
 // recordIdentifiedDecision records the rows of a single decision post that carries a batch record's identity

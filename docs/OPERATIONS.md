@@ -988,11 +988,11 @@ commands are the ones in "Back them up" and "Restore them", and in
     intent row cannot first be written to the store. It does not make event capture complete.
   - The spool is per-process by design: the fallback for one pod's failed write, each `wardynd` draining its own back
     on recovery (see [High availability](#high-availability)).
-  - A spooled decision the egress proxy posted is answered 202 and changes nothing about the run then. Its effects
-    (the denial count, the run's idle and agent-activity clocks, the upstream fault hint) and its audit sink copy apply
-    once, on its row's first database append: the proxy's direct retry or the drain of one replica's spool. A drained
-    row moves the clocks to its own time, never back, and the fault hint follows the latest fault or recovery by row
-    time. A drain more than 24 hours after the first append stores and applies the row again.
+  - A spooled decision the egress proxy posted is answered 202, and the clocks move then: its activity moves the
+    run's idle and agent-activity clocks to the row's time, never back. Its counts (denial, re-auth timeout), the
+    upstream fault hint and its audit sink copy move at its row's first database append: the proxy's direct retry or
+    one replica's drain. The hint follows the latest fault or recovery by row time, so a late fault leaves a cleared
+    hint alone. A drain more than 24 hours after the first append stores and applies the row again.
 
 > [!IMPORTANT]
 > **What the drain does not restore: the off-box hash series.**
@@ -1003,8 +1003,8 @@ commands are the ones in "Back them up" and "Restore them", and in
   - and the drain replays it through the RAW store recorder, deliberately not through the sink fanout (a replay into
     a still-down store has to be retryable, not re-spooled),
   - so it is never streamed a second time.
-- One exception: a row that waited in the spool under the pending key never reached the sinks.
-  - The drain streams it once, after the store takes it, with its hashes.
+- Two exceptions never reach the sinks while spooled: a row that waited under the pending key, and a decision post's row.
+  - The drain streams each once, after the store first takes it, with its hashes.
   - It arrives late and out of `seq` order, so a consumer that checks chain continuity in arrival order sees a gap, then the fill.
 - The queryable trail heals completely; the SIEM's head-hash series does not.
 - Across an outage window a SIEM holds those events unchained, and the rows they become are chained when the drain
