@@ -518,7 +518,7 @@ func TestStatusAdoptedGateState(t *testing.T) {
 	}{
 		{"held", func(t *testing.T, r *governedRig, id uuid.UUID) {
 			r.governedPod(t, id, "platform-pod", true, corev1.PodPending)
-		}, types.RunStarting, "held", ""},
+		}, types.RunStarting, "held", "pod: Pending"}, // a starting pod's message says what it waits on (waitingReason)
 		{"released and running", func(t *testing.T, r *governedRig, id uuid.UUID) {
 			r.governedPod(t, id, "platform-pod", false, corev1.PodRunning)
 		}, types.RunRunning, "released", ""},

@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"slices"
 	"strconv"
@@ -164,9 +165,19 @@ func (d *Driver) adoptedNetPolRefusal(ctx context.Context, ns string, runID uuid
 }
 
 // bindGoverned is CreateSandbox's end for a governed run, which has no agent pod of its own: once its proxy is Ready
-// and routed it waits for the platform's pod. A failure rolls the run back through fail. warm is the warm pool's
+// and routed it waits for the platform's pod. A failure rolls the run back through rollback. warm is the warm pool's
 // outcome, and runSvc the run's Service, when it has one.
-func (d *Driver) bindGoverned(ctx context.Context, ns string, runSvc *corev1.Service, warm string, fail func(error) (runner.Sandbox, error), in adoptedBind) (runner.Sandbox, error) {
+func (d *Driver) bindGoverned(ctx context.Context, ns string, runSvc *corev1.Service, warm string, rollback func(error) (runner.Sandbox, error), in adoptedBind) (runner.Sandbox, error) {
+	// The rollback's teardown reads the run as governed by its NetworkPolicy, which a Kill during the wait may already
+	// have removed: the run's pods and ConfigMaps in its governed namespace go first here, whatever that read finds.
+	fail := func(err error) (runner.Sandbox, error) {
+		zero := int64(0)
+		if terr := d.teardownAdoptedPodsIn(context.Background(), in.spec.PodAdoption.Namespace, in.spec.RunID, teardownWaitFor(&zero), runnerGrace(&zero)); terr != nil {
+			slog.Error("wardynd: k8s substrate: CreateSandbox rollback could not remove the run's objects from its governed namespace",
+				slog.String("run_id", in.spec.RunID.String()), slog.String("create_err", err.Error()), slog.String("teardown_err", terr.Error()))
+		}
+		return rollback(err)
+	}
 	if runSvc != nil && len(in.spec.Containers) == 0 { // createRunProxy waited for a run with extra containers, which this has none of
 		var err error
 		if in.proxyIP, err = d.pointRunService(ctx, in.clock, ns, in.spec, runSvc); err != nil {

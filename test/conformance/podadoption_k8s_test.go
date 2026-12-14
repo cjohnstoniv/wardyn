@@ -856,25 +856,22 @@ func TestAdoptedPodRefusedNeverRuns(t *testing.T) {
 	podName := "wardyn-conformance-wrong-" + id.String()[:8]
 	pod := a.heldPod(podName, id, run.ticket, run.runtimeClass, func(p *corev1.Pod) { p.Spec.Containers[0].Image = a.image + "-other" })
 
-	// Watch the pod from its creation: every sight of it must be a held, unscheduled, unstarted pod.
+	// Watch the pod from before its creation: every sight of it, the delete's last one included, must be a held,
+	// unscheduled, unstarted pod. A watch and not a poll: the refusal and its teardown can be over before a poll looks.
+	podWatch, err := a.cs.CoreV1().Pods(a.gov).Watch(ctx, metav1.ListOptions{FieldSelector: "metadata.name=" + podName})
+	if err != nil {
+		t.Fatalf("watch the governed pod: %v", err)
+	}
 	stop := make(chan struct{})
 	watched := make(chan []string, 1)
 	go func() {
+		defer podWatch.Stop()
 		var bad []string
 		seen := 0
-		for {
-			select {
-			case <-stop:
-				if seen == 0 {
-					bad = append(bad, "the pod was never seen")
-				}
-				watched <- bad
+		check := func(obj any) {
+			p, ok := obj.(*corev1.Pod)
+			if !ok {
 				return
-			case <-time.After(300 * time.Millisecond):
-			}
-			p, err := a.cs.CoreV1().Pods(a.gov).Get(context.Background(), podName, metav1.GetOptions{})
-			if err != nil {
-				continue
 			}
 			seen++
 			gated := false
@@ -887,6 +884,26 @@ func TestAdoptedPodRefusedNeverRuns(t *testing.T) {
 			}
 			if p.Status.Phase != corev1.PodPending || p.Spec.NodeName != "" || !gated || started {
 				bad = append(bad, fmt.Sprintf("phase %s node %q gated %v started %v", p.Status.Phase, p.Spec.NodeName, gated, started))
+			}
+		}
+		events, stopped := podWatch.ResultChan(), (<-chan struct{})(stop)
+		var drain <-chan time.Time // set at stop: the events already sent are read before the verdict
+		for {
+			select {
+			case <-stopped:
+				stopped, drain = nil, time.After(2*time.Second)
+			case <-drain:
+				if seen == 0 {
+					bad = append(bad, "the pod was never seen")
+				}
+				watched <- bad
+				return
+			case ev, ok := <-events:
+				if !ok {
+					events = nil // the watch ended; what it sent is judged
+					continue
+				}
+				check(ev.Object)
 			}
 		}
 	}()

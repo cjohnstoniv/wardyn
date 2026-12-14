@@ -902,8 +902,16 @@ func TestTeardownDropsMCPSlicesBeforePods(t *testing.T) {
 			acts := mcpActions(cs)
 			mcpDC := mcpSliceDeleteCollections(cs)
 			if row == "without MCP" {
-				if n := mcpCount(acts, "list", "networkpolicies", ""); n != 2 || len(mcpDC) != 0 {
-					t.Errorf("%d networkpolicies lists and %d MCP slice deletes, want 2 and 0", n, len(mcpDC))
+				// Only the MCP reads are counted: teardown also lists the run's proxied extra policies (runHasExtras).
+				n := 0
+				for _, a := range cs.Actions() {
+					if la, ok := a.(clienttesting.ListAction); ok && a.GetResource().Resource == "networkpolicies" &&
+						strings.Contains(la.GetListRestrictions().Labels.String(), componentMCPRelay) {
+						n++
+					}
+				}
+				if n != 2 || len(mcpDC) != 0 {
+					t.Errorf("%d MCP networkpolicies lists and %d MCP slice deletes, want 2 and 0", n, len(mcpDC))
 				}
 				return
 			}
