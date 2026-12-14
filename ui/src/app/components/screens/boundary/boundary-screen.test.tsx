@@ -40,7 +40,7 @@ import { DATA_OUT } from "../../wardyn/copy/data-out";
 const noLimits = { mode: "no_limits", spec: {}, limits: {}, etag: '"b1"' };
 // A boundary already in hard_limits (set through the store).
 const hardLimits = { mode: "hard_limits", spec: {}, limits: {}, etag: '"b1"' };
-const emptyReport: BoundaryReport = { target: "boundary", deployment: [], units: [], stored_policies: [], memberships: [], provider_rows: [] };
+const emptyReport: BoundaryReport = { target: "boundary", deployment: [], units: [], stored_policies: [], memberships: [], provider_rows: [], provider_secret_headers: [] };
 const REFUSED = "invalid Wardyn boundary: denied_domains: not a hostname";
 
 function renderScreen(securityOperator = true) {

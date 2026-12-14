@@ -31,6 +31,22 @@ export interface BoundarySpec {
   azure_devops_capabilities?: string[];
   /** The GitHub capabilities the GitHub CLI and git pushes may use, at launch. Absent is no cap. */
   github_capabilities?: string[];
+  /** The gateways whose secret-backed headers a run may send. Absent or [] allows none, in either mode. */
+  provider_secret_headers?: BoundarySecretHeader[];
+}
+
+/** One provider_secret_headers entry: an exact gateway host, and optionally one header and the sources allowed. */
+export interface BoundarySecretHeader {
+  host: string;
+  header?: string;
+  sources?: string[];
+}
+
+/** boundarySecretHeaderStop: a provider's secret-backed header the drafted boundary stops. */
+export interface BoundarySecretHeaderStop {
+  provider: string;
+  header: string;
+  host: string;
 }
 
 export interface BoundaryLimits {
@@ -103,6 +119,7 @@ export interface BoundaryReport {
   stored_policies: BoundaryReportRow[];
   memberships: BoundaryReportAssign[];
   provider_rows: BoundaryProviderCap[];
+  provider_secret_headers: BoundarySecretHeaderStop[];
 }
 
 /** listSourceView, only the fields the boundary page reads. */
@@ -153,6 +170,7 @@ export const boundary = {
   async dryRun(body: Pick<BoundaryWrite, "spec" | "limits">): Promise<BoundaryReport> {
     const res = await wfetch("/governance/dry-run", { method: "POST", asPerson: true, body: JSON.stringify(body) });
     const r = await asJson<Partial<BoundaryReport>>(res);
-    return { target: "boundary", deployment: r.deployment ?? [], units: r.units ?? [], stored_policies: r.stored_policies ?? [], memberships: r.memberships ?? [], provider_rows: r.provider_rows ?? [] };
+    return { target: "boundary", deployment: r.deployment ?? [], units: r.units ?? [], stored_policies: r.stored_policies ?? [], memberships: r.memberships ?? [], provider_rows: r.provider_rows ?? [],
+      provider_secret_headers: r.provider_secret_headers ?? [] };
   },
 };

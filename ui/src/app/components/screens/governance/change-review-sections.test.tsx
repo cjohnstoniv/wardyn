@@ -181,6 +181,7 @@ describe("ImpactSection", () => {
             stored_policies: [],
             memberships: [],
             provider_rows: [],
+            provider_secret_headers: [],
           },
         })}
       />,
@@ -196,7 +197,7 @@ describe("ImpactSection", () => {
         change={change(undefined, { target_kind: "governance_boundary" })}
         impact={impact({
           computed: "boundary",
-          boundary: { target: "boundary", deployment: [], units: [], stored_policies: [], memberships: [], provider_rows: [] },
+          boundary: { target: "boundary", deployment: [], units: [], stored_policies: [], memberships: [], provider_rows: [], provider_secret_headers: [] },
         })}
       />,
     );

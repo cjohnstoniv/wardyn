@@ -110,6 +110,15 @@ type GovernanceImpactBoundary struct {
 	StoredPolicies []GovernanceImpactRow    `json:"stored_policies"`
 	Memberships    []GovernanceImpactAssign `json:"memberships"`
 	ProviderRows   []GovernanceImpactCap    `json:"provider_rows"`
+	// ProviderSecretHeaders are the providers' secret-backed gateway headers the draft stops.
+	ProviderSecretHeaders []GovernanceImpactSecretHeader `json:"provider_secret_headers"`
+}
+
+// GovernanceImpactSecretHeader is one secret-backed gateway header a drafted boundary stops.
+type GovernanceImpactSecretHeader struct {
+	Provider string `json:"provider"`
+	Header   string `json:"header"`
+	Host     string `json:"host"`
 }
 
 // GovernanceImpactRow is a unit or stored policy a boundary narrows.

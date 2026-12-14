@@ -358,6 +358,8 @@ var docTierRows = []struct{ route, token string }{
 	{"POST /api/v1/model-providers/{id}/service-grant/key", "`POST /model-providers/{id}/service-grant/key`"},
 	{"POST /api/v1/model-providers/{id}/service-grant/secret/promote", "`POST /model-providers/{id}/service-grant/secret/promote`"},
 	{"DELETE /api/v1/model-providers/{id}/service-grant/secret/staged", "`DELETE /model-providers/{id}/service-grant/secret/staged`"},
+	{"PUT /api/v1/model-providers/{id}/headers/{name}/secret", "`PUT /model-providers/{id}/headers/{name}/secret`"},
+	{"DELETE /api/v1/model-providers/{id}/headers/{name}/secret", "`DELETE /model-providers/{id}/headers/{name}/secret`"},
 	{"DELETE /api/v1/model-providers/{id}/service-grant", "`DELETE /model-providers/{id}/service-grant`"},
 	{"POST /api/v1/service-grant-cleanups/{uid}/retry", "`POST /service-grant-cleanups/{uid}/retry`"},
 	{"DELETE /api/v1/people/{principal}/credentials", "`DELETE /people/{principal}/credentials`"},

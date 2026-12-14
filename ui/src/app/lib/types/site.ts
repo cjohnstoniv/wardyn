@@ -346,6 +346,16 @@ export interface ModelProvidersRead extends ModelProviders {
   // deleted (Go's types.ServiceGrantStatus and types.ServiceGrantCleanup).
   service_grants?: Record<string, ServiceGrantStatus>;
   service_grant_cleanups?: ServiceGrantCleanup[];
+  // Each provider's secret-backed headers by provider id: whether a value is stored, never the value
+  // (Go's types.ProviderHeaderSecretStatus).
+  header_secrets?: Record<string, ProviderHeaderSecretStatus[]>;
+}
+
+export interface ProviderHeaderSecretStatus {
+  name: string;
+  source: string;
+  stored: boolean;
+  added_at?: string;
 }
 
 // Closed set, server-validated.

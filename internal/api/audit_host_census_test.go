@@ -103,6 +103,8 @@ var auditHostReviewed = map[string]auditHostKeep{
 	"governance.unit.write":                      {[]string{"contact_request_url"}, "the contact link a profile shows its members"},
 	"harness.login.start":                        {[]string{"sso_start_url"}, "the identity provider's sign-in start URL, an egress destination"},
 	"llm.scan.*":                                 {[]string{"host"}, keepEgress},
+	"model_provider.header_secret.delete":        {[]string{"base_host"}, keepGrant},
+	"model_provider.header_secret.write":         {[]string{"base_host"}, keepGrant},
 	"model_provider.service_grant.secret_delete": {[]string{"base_host"}, keepGrant},
 	"model_provider.service_grant.secret_write":  {[]string{"base_host"}, keepGrant},
 	"model_provider.write":                       {[]string{"alias_hosts", "base_url_changed"}, "alias_hosts maps a provider id to how many alias hosts it lists, never a name (modelProviderAuditData); base_url_changed names provider ids, never an address"},
