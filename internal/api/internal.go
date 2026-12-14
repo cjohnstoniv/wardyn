@@ -76,7 +76,7 @@ func (s *Server) handlePostDecision(w http.ResponseWriter, r *http.Request) {
 		s.recordIdentifiedDecision(ctx, w, runID, dl, primary, extra)
 		return
 	}
-	s.decisionFault(ctx, runID, dl)
+	s.decisionFault(ctx, runID, dl, primary.Time)
 	if !decisionDurable(dl) {
 		s.recordAudit(ctx, *primary)
 		writeJSON(w, http.StatusAccepted, nil)

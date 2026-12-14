@@ -57,6 +57,7 @@ func New(cfg Config) *Server {
 	// to /audit and `wardyn audit`. Uses BaseCtx (daemon lifetime) so it survives
 	// individual requests and stops on shutdown. No-op unless both are wired.
 	if cfg.AuditSpool != nil && cfg.AuditDrainRecorder != nil {
+		cfg.AuditSpool.OnDecisionsLanded(s.landedDecisionEffects) // a spooled decision's effects apply on its first append
 		go cfg.AuditSpool.StartDrain(cfg.BaseCtx, cfg.AuditDrainRecorder, auditSpoolDrainInterval, auditSpoolDrainBatch)
 	}
 	return s

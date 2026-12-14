@@ -108,6 +108,30 @@ func TestBatchOutcome_ReleaseRunsOnlyOnTrue(t *testing.T) {
 	}
 }
 
+// TestBatchOutcome_ReleaseLandedDropsSpooledEmits: ReleaseLanded runs the held emits of events appended or refused
+// and drops those of events the spool kept, whose sinks copy is the drain's; Release still runs all of them.
+func TestBatchOutcome_ReleaseLandedDropsSpooledEmits(t *testing.T) {
+	spooled, refused := uuid.New(), uuid.New()
+	for _, landed := range []bool{true, false} {
+		ran := map[uuid.UUID]int{}
+		ctx, out := WithBatchOutcome(context.Background())
+		for _, id := range []uuid.UUID{spooled, refused} {
+			DeferEmitFor(ctx, id, func(context.Context) { ran[id]++ })
+		}
+		NoteBatch(ctx, spooled, BatchSpooled)
+		NoteBatch(ctx, refused, BatchRefused)
+		if landed {
+			out.ReleaseLanded(ctx, true)
+		} else {
+			out.Release(ctx, true)
+		}
+		want := map[bool]int{true: 0, false: 1}[landed]
+		if ran[spooled] != want || ran[refused] != 1 {
+			t.Fatalf("landed=%v: spooled emit ran %d times (want %d), refused %d (want 1)", landed, ran[spooled], want, ran[refused])
+		}
+	}
+}
+
 // TestDenialCoalescerBatch_NotesFromRecordError: under a dry run, a refused dry run in a batch goes through the
 // coalescer's Record and is noted from its error (nil and a spooled error are spooled, any other refused); the
 // rest of the batch is handed on as one.

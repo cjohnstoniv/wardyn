@@ -133,8 +133,8 @@ type sealingRecorder struct {
 	src    *auditSealSource
 	spool  *api.AuditSpool // where a pending row waits; live mode only
 	replay bool
-	// resealed takes a pending row once it is re-sealed, replay mode only: the row skipped the sinks
-	// while it waited, so this is where they get it. Nil sends it to inner.
+	// resealed takes a pending row once it is re-sealed, and a decision post's row, replay mode only: both
+	// skipped the sinks while they waited, so this is where they get them. Nil sends them to inner.
 	resealed audit.Recorder
 }
 
@@ -190,6 +190,9 @@ func (r sealingRecorder) record(ctx context.Context, ev types.AuditEvent) error 
 		if r.resealed != nil {
 			return r.resealed.Record(ctx, ev)
 		}
+	}
+	if r.resealed != nil && store.DecisionReplayFrom(ctx) {
+		return r.resealed.Record(ctx, ev)
 	}
 	return r.inner.Record(ctx, ev)
 }
