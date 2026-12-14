@@ -257,7 +257,11 @@ func TestAdoptedCreateRefusedBelowL3Autonomy_PG(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("seed assignment: %v", err)
 			}
-			// The workload's image is granted, so the image door passes and the posture is what answers.
+			// The workload's image is granted, so the image door passes and the posture is what answers. image is a
+			// widening kind: an allow counts only while the kind is enforced (capRead.steps step 4).
+			if _, err := pg.PutCapabilityEnforcement(ctx, map[string]bool{capImage: true}); err != nil {
+				t.Fatalf("enforce images: %v", err)
+			}
 			if _, err := pg.UpsertCapabilityGrant(ctx, types.CapabilityGrant{SubjectType: types.CapabilitySubjectAll,
 				Capability: capImage, Value: adoptedImage, Effect: types.CapabilityAllow, CreatedBy: "seed"}); err != nil {
 				t.Fatalf("seed image grant: %v", err)
