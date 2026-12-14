@@ -85,7 +85,8 @@ type Config struct {
 	DecisionBufferSize int `json:"decision_buffer_size,omitempty"`
 	// DecisionSpoolDir is a spool directory shared with runnerd, absent on org substrates. No runner
 	// sets it since runners send decisions to DecisionSink; a runnerd from before that change still
-	// does, with this proxy image when it follows the organisation's.
+	// does, with this proxy image when it follows the organisation's. That local spool writes no version-3
+	// record: its rows carry no policy version and no TLS groups.
 	DecisionSpoolDir string `json:"decision_spool_dir,omitempty"`
 	// SelfLapse (k8s runners only) closes the proxy until its first renew and
 	// ends it, terminally, at the last successful renew's send time plus
