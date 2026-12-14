@@ -347,17 +347,18 @@ func mcpHoldCases(t *testing.T) []mcpHoldCase {
 	if err := json.Unmarshal(example, &autonomous); err != nil {
 		t.Fatal(err)
 	}
+	// mcpInline is the person's own server, so its tools are mcp__own-linear__<tool>.
 	hold := func(tool string) types.ToolRule { return types.ToolRule{Tool: tool, Effect: types.ToolHold} }
 	allow := func(tool string) types.ToolRule { return types.ToolRule{Tool: tool, Effect: types.ToolAllow} }
 	return []mcpHoldCase{
-		{"a hold on a tool of the bound server", []types.ToolRule{hold("mcp__linear__create_issue")}, true, true},
+		{"a hold on a tool of the bound server", []types.ToolRule{hold("mcp__own-linear__create_issue")}, true, true},
 		{"a hold default with a bound server", autonomous.ToolRules, true, true},
 		{"a hold default with no MCP server", autonomous.ToolRules, false, false},
 		{"no rule at all with a bound server", nil, true, false},
-		{"an exact allow does not lift a hold default from the server's other tools", []types.ToolRule{allow("mcp__linear__create_issue"), hold("*")}, true, true},
-		{"an exact hold under an allow default", []types.ToolRule{hold("mcp__linear__create_issue"), allow("*")}, true, true},
+		{"an exact allow does not lift a hold default from the server's other tools", []types.ToolRule{allow("mcp__own-linear__create_issue"), hold("*")}, true, true},
+		{"an exact hold under an allow default", []types.ToolRule{hold("mcp__own-linear__create_issue"), allow("*")}, true, true},
 		{"an allow default with a bound server", []types.ToolRule{allow("*")}, true, false},
-		{"an exact allow over a block default", []types.ToolRule{allow("mcp__linear__create_issue"), {Tool: "*", Effect: types.ToolDeny}}, true, false},
+		{"an exact allow over a block default", []types.ToolRule{allow("mcp__own-linear__create_issue"), {Tool: "*", Effect: types.ToolDeny}}, true, false},
 		{"a hold on a server the run does not bind", []types.ToolRule{hold("mcp__github__create_issue")}, true, false},
 		{"a hold on an MCP tool with no MCP server", []types.ToolRule{hold("mcp__linear__create_issue")}, false, false},
 	}
