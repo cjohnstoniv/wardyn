@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/cliutil"
-	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/internal/version"
@@ -101,6 +100,13 @@ type upgradeEstate struct {
 	// AWSSignInServer: WARDYN_AWS_SIGNIN is server; AWSSignInDoor: an enabled bedrock_sso provider or an
 	// organisation AWS CLI component signs in to AWS.
 	AWSSignInServer, AWSSignInDoor bool
+	// GroundtruthSeries: /metrics writes the per-node wardyn_groundtruth_* counters (a sensor is on record).
+	GroundtruthSeries bool
+	// OwnPrefixedOrgMCP: an organisation MCP server's key starts with mcpOwnKeyPrefix, the namespace of people's own servers.
+	OwnPrefixedOrgMCP bool
+	// UpstreamProxyUnresolved: the site names an upstream proxy (URL or secret) that resolveUpstreamProxyURL cannot turn
+	// into a URL the proxy can load, so a new run is failed and a revive refused.
+	UpstreamProxyUnresolved bool
 	// SSHTickets: WARDYN_SSH_TICKETS lets a person reach a run over the SSH gateway with a ticket.
 	SSHTickets bool
 }
@@ -533,29 +539,46 @@ var defaultChanges = []defaultChange{
 		Old:     "Set WARDYN_AWS_SIGNIN=sandbox.",
 		Applies: func(e upgradeEstate) bool { return e.AWSSignInServer && e.AWSSignInDoor },
 	},
+	{
+		Release: "0.12.0-rc.1", Name: "groundtruth_node_counters",
+		Changed: "The wardyn_groundtruth_*_total counters on /metrics are one series per node. Each carries a node label (empty for the Compose " +
+			"sensor) and keeps its last value while the node is listed, up to 7 days after its last beat, so a dashboard or alert on a bare name " +
+			"now reads one series per node.",
+		Old: "None: read the new wardyn_groundtruth_observed_live, wardyn_groundtruth_dropped_live, wardyn_groundtruth_dropped_unmapped_live or " +
+			"wardyn_groundtruth_observed_by_kind_live{kind} gauge for the sum over the live nodes, or sum by (...) over the counters. " +
+			"The same applies to the OTLP metrics export.",
+		Applies: func(e upgradeEstate) bool { return e.GroundtruthSeries },
+	},
+	{
+		Release: "0.12.0-rc.1", Name: "own_mcp_server_keys",
+		Changed: "A person's own MCP server's tools are mcp__own-<name>__<tool> in runs created after the upgrade. A person's rules and walls " +
+			"that name such a server's tools as mcp__<name>__<tool> no longer apply to it in those runs; organisation MCP servers keep their " +
+			"names, and a run created before the upgrade keeps its names. An organisation MCP server whose key starts own- is in the " +
+			"namespace of people's own servers until it is renamed, and saving it again asks for another name.",
+		Old: "None: change the rules and walls to the new name, and rename every organisation MCP server whose key starts own- " +
+			"(a name that starts with the word Own).",
+		Applies:  func(e upgradeEstate) bool { return e.OwnPrefixedOrgMCP },
+		MayApply: func(upgradeEstate) string { return ownMCPUnseenNote },
+	},
+	{
+		Release: "0.12.0-rc.1", Name: "upstream_proxy_unresolved_refused",
+		Changed: "A run stops when the site's upstream proxy cannot be resolved. With upstream_proxy_url or upstream_proxy_secret_ref set and " +
+			"no http:// proxy URL the proxy can load, a new run is failed and a revive is refused with upstream_proxy_unresolved: a secret " +
+			"that cannot be read or does not exist, a reserved secret name, no secret store, or a value that is not a loadable http:// URL. " +
+			"The run.upstream_proxy.resolve audit row names the reason.",
+		Old:     "None: check Site settings, the upstream proxy URL or that its secret exists and holds an http:// URL with a host and port.",
+		Applies: func(e upgradeEstate) bool { return e.UpstreamProxyUnresolved },
+	},
 }
+
+// ownMCPUnseenNote opens the own-server entry where no organisation server key is known to start own-: a person's own MCP server,
+// saved or defined on a run, is not listed by this server, and a person or group grant can allow one whatever the feature value says.
+const ownMCPUnseenNote = "A person's own MCP server, saved or defined on a run, is not listed by this server; if anyone has one, " +
+	"the following applies to the tool rules and walls that name it."
 
 // vmUnreportedRunnerNote opens the VM entry when only a runner that has not reported here may offer virtual machines.
 const vmUnreportedRunnerNote = "At least one claimed runner has not reported to this server (it may be offline, or connected to another replica), " +
 	"so whether it offers virtual machines is unknown here; if this runner does, the following applies to its VM runs."
-
-// toolEnvNames are the variables the 0.11.2 change lets an organisation component's plain config set over dispatch's value.
-var toolEnvNames = []string{"GOTMPDIR", "GOCACHE", "GOMODCACHE", "MAVEN_OPTS", "GRADLE_OPTS"}
-
-// toolEnvComponent reports whether an organisation component's plain config names a variable of toolEnvNames.
-func (s *Server) toolEnvComponent(ctx context.Context) (bool, error) {
-	cs, ok := s.cfg.Store.(store.ComponentStore)
-	if !ok {
-		return false, nil
-	}
-	rows, err := cs.ListComponents(ctx, "")
-	if err != nil {
-		return false, err
-	}
-	return slices.ContainsFunc(rows, func(c types.Component) bool {
-		return c.Owner == "" && slices.ContainsFunc(toolEnvNames, func(n string) bool { _, set := c.Definition.Config[n]; return set })
-	}), nil
-}
 
 // secretPatternsOn reports whether li runs the secret-pattern catalog.
 func secretPatternsOn(li *types.LLMInspectionSpec) bool {
@@ -819,93 +842,12 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 			return fail("list organisation components", err)
 		}
 	}
+	// A store with no per-node sensor rows keeps no sensor record to read, as the metrics scrape reads it.
+	if _, ok := s.cfg.Store.(store.GroundtruthSensorStore); ok {
+		e.GroundtruthSeries = len(s.groundtruthCountNodes(ctx)) > 0
+	}
+	e.UpstreamProxyUnresolved = s.siteUpstreamProxyFails(ctx, site)
 	return e, true
-}
-
-// awsSignInDoor reports whether an enabled bedrock_sso provider or an organisation AWS CLI component exists:
-// each has an AWS sign-in.
-func (s *Server) awsSignInDoor(ctx context.Context, site types.SiteConfig) (bool, error) {
-	if site.ModelProviders != nil && slices.ContainsFunc(site.ModelProviders.Providers, func(p types.ModelProvider) bool {
-		return p.Kind == types.ModelProviderBedrockSSO && !p.Disabled
-	}) {
-		return true, nil
-	}
-	cs, ok := s.cfg.Store.(store.ComponentStore)
-	if !ok {
-		return false, nil
-	}
-	rows, err := cs.ListComponents(ctx, "")
-	if err != nil {
-		return false, err
-	}
-	return slices.ContainsFunc(rows, func(c types.Component) bool {
-		snap := types.RunComponent{ComponentID: &c.ID, Definition: c.Definition}
-		return c.Owner == "" && runComponents{attached: []attachedComponent{{snapshot: snap}}}.awsCLI() != nil
-	}), nil
-}
-
-// runnerEstate counts the claimed runners the estate fields ask about.
-func (s *Server) runnerEstate(ctx context.Context, e *upgradeEstate) error {
-	rs, ok := s.cfg.Store.(store.RunnerStore)
-	if !ok {
-		return nil
-	}
-	runners, err := rs.ListRunners(ctx)
-	if err != nil {
-		return err
-	}
-	for _, r := range runners {
-		if r.State != types.RunnerClaimed {
-			continue
-		}
-		e.ClaimedRunners++
-		if caps, ok := s.runnerLastCaps(r.ID); !ok {
-			e.UnreportedRunners++
-		} else if caps.EndsUnkept {
-			e.K8sRunners++
-		} else if caps.LinuxVM != nil || caps.WindowsVM != nil || caps.MacOSVM != nil {
-			e.VMRunners++
-		}
-		if runner.ReleaseAtLeast(r.Version, "0.11.0-rc.11") && !runner.ReleaseAtLeast(r.Version, "0.11.0-rc.12") {
-			e.ClaimedRC11Runners++
-		}
-		if r.OwnerKind != types.RunnerOwnerOrg {
-			e.ClaimedPersonal++
-		}
-	}
-	return nil
-}
-
-// policyEstate sets the estate fields that policies, units, restrictions and organisation components decide. A failed read
-// returns what it was reading and its error.
-func (s *Server) policyEstate(ctx context.Context, e *upgradeEstate) (string, error) {
-	policies, err := s.cfg.Store.ListPolicies(ctx)
-	if err != nil {
-		return "list policies", err
-	}
-	units, err := s.unitRowsForWrite(ctx)
-	if err != nil {
-		return "list governance units", err
-	}
-	var restrictions []types.Restriction
-	if rs, ok := s.cfg.Store.(store.RestrictionStore); ok {
-		if restrictions, err = rs.ListRestrictions(ctx); err != nil {
-			return "list restrictions", err
-		}
-	}
-	e.SecretPatternPolicies = secretPatternsOn(s.cfg.DefaultPolicy.LLMInspection) ||
-		slices.ContainsFunc(policies, func(p types.RunPolicy) bool { return secretPatternsOn(p.Spec.LLMInspection) })
-	for _, u := range units {
-		e.SecretPatternPolicies = e.SecretPatternPolicies || secretPatternsOn(u.Ceiling.LLMInspection) ||
-			(u.Overlay != nil && secretPatternsOn(u.Overlay.LLMInspection))
-	}
-	for _, r := range restrictions {
-		e.UnheldReviewPaths = e.UnheldReviewPaths || overlayUnheldReviewPaths(r.Spec.PushRules)
-	}
-	if e.ToolEnvComponent, err = s.toolEnvComponent(ctx); err != nil {
-		return "list organisation components", err
-	}
-	return "", nil
 }
 
 // awsSigV4Lanes reports whether an enabled bedrock_sso provider, and an organisation AWS CLI row,
