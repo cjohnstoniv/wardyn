@@ -362,15 +362,16 @@ func bindSSHGatewayEarly(f *bootFlags, srv *api.Server) net.Listener {
 // contains a panic the same as every other background goroutine here. early is
 // bindSSHGatewayEarly's listener: when the switch is on and the bind failed
 // there is none and nothing is served. With the switch off, a -ssh-listen name
-// that did not resolve at boot is logged as the gateway's failed bind is, and
-// not bound (bindSSHGatewayEarly).
+// that did not resolve at boot is not bound either (bindSSHGatewayEarly): it is
+// logged and /healthz stops advertising SSH, as after a failed early bind.
 func startSSHGateway(rootCtx context.Context, f *bootFlags, srv *api.Server, early net.Listener) {
 	if *f.sshListen == "" || (*f.sshBindEarly && early == nil) {
 		return
 	}
 	if listenNameUnresolved(*f.sshListen) {
-		slog.Error("wardynd: ssh gateway stopped: its host name did not resolve at boot, so it has no checked address to bind",
+		slog.Error("wardynd: ssh gateway stopped: its host name did not resolve at boot, so it has no checked address to bind; not advertising it on /healthz",
 			slog.String("listen", *f.sshListen))
+		srv.MarkSSHGatewayUnbound()
 		return
 	}
 	go goSafe("ssh.gateway", func() {

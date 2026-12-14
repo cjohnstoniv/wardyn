@@ -507,6 +507,10 @@ type bootFlags struct {
 	uiListen         *string
 	uiAdvertise      *string
 	uiOriginTemplate *string
+	// uiListenTyped is -ui-sandbox-listen as written, kept by pinListenFlags before it pins uiListen. The
+	// gateway's fallback URLs (api.Config.UIListenAddr) name that host, so a browser on localhost stays
+	// same-site with a console on localhost; the socket is bound at the pinned uiListen.
+	uiListenTyped string
 	// uiSessionTTL bounds the relay session cookie — see api.Config.UISessionTTL.
 	uiSessionTTL *time.Duration
 	// uiStripCookies is the relay's inbound cookie policy — see

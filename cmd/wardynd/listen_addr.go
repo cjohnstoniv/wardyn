@@ -270,9 +270,10 @@ func lookupListenHost(host string) ([]net.IPAddr, error) {
 
 // pinListenFlags gives an empty -listen its default and pins every listener flag through one map, so each
 // distinct host name is looked up once: the classifiers, the same-address guards and the binds all read that
-// one answer, however the resolver answers later.
+// one answer, however the resolver answers later. -ui-sandbox-listen is kept as written too (uiListenTyped).
 func pinListenFlags(f *bootFlags) {
 	*f.listen = normalizeListenAddr(*f.listen)
+	f.uiListenTyped = *f.uiListen
 	pinned := map[string]string{}
 	for _, addr := range []*string{f.listen, f.internalListen, f.sshListen, f.uiListen, f.metricsListen} {
 		*addr = pinListenHost(*addr, pinned)

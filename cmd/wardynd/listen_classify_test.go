@@ -497,3 +497,30 @@ func TestUnresolvedListenNameIsNotBound(t *testing.T) {
 		})
 	}
 }
+
+// TestUISandboxFallbackURLKeepsTheHostAsWritten: the UI-sandbox gateway binds its pinned address, while the value
+// boot hands api.Config.UIListenAddr keeps the host as written. With no advertise URL or origin template the
+// gateway's URLs are "http://" + that value, so localhost:8081 is published as http://localhost:8081 and a console
+// on localhost:8080 reaches it same-site.
+func TestUISandboxFallbackURLKeepsTheHostAsWritten(t *testing.T) {
+	stubListenLookup(t, map[string][]string{"ui.corp": {"10.0.0.9"}})
+	for _, c := range []struct{ ui, wantBind, wantURL string }{
+		{"localhost:8081", "127.0.0.1:8081", "http://localhost:8081"},
+		{"ui.corp:8081", "10.0.0.9:8081", "http://ui.corp:8081"},
+		{"", "", ""},
+	} {
+		listen, ui, empty := ":8080", c.ui, ""
+		f := &bootFlags{listen: &listen, uiListen: &ui, metricsListen: &empty, sshListen: &empty, internalListen: &empty}
+		pinListenFlags(f)
+		if *f.uiListen != c.wantBind {
+			t.Errorf("-ui-sandbox-listen %q is bound at %q, want %q", c.ui, *f.uiListen, c.wantBind)
+		}
+		url := ""
+		if f.uiListenTyped != "" {
+			url = "http://" + f.uiListenTyped
+		}
+		if url != c.wantURL {
+			t.Errorf("-ui-sandbox-listen %q publishes fallback %q, want %q", c.ui, url, c.wantURL)
+		}
+	}
+}

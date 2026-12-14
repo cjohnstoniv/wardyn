@@ -645,8 +645,9 @@ func run() error {
 		GovernanceMinApprovals: *f.governanceMinApprovals,
 		// UI-sandbox gateway (pillar 4): same "empty = off" shape as SSH above —
 		// UISessionKey is nil unless -ui-sandbox-listen is set, and the gateway
-		// checks both.
-		UIListenAddr:     *f.uiListen,
+		// checks both. The address as written names the fallback URLs' host;
+		// the socket is bound at the pinned one (pinListenFlags).
+		UIListenAddr:     f.uiListenTyped,
 		UIAdvertiseURL:   *f.uiAdvertise,
 		UIOriginTemplate: *f.uiOriginTemplate,
 		UISessionTTL:     *f.uiSessionTTL,
