@@ -665,6 +665,9 @@ func (s *Server) handlePutSiteConfig(w http.ResponseWriter, r *http.Request) {
 		writeErrorReasonField(w, http.StatusBadRequest, providerRefusalReason(err, reasonSiteConfigInvalid), "invalid site config: "+err.Error(), refusalField(err))
 		return
 	}
+	if s.refuseUncoveredSecretHeaders(w, r, cfg.ModelProviders, existing.ModelProviders, "invalid site config: ") {
+		return
+	}
 	// Checked under the site-config lock, against the SAME read this handler's own
 	// integrations-carry-forward uses below — no other writer can land between
 	// this check and the Put that follows it.

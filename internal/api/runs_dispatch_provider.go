@@ -12,6 +12,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
+	"github.com/cjohnstoniv/wardyn/internal/placement"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -108,6 +110,10 @@ func providerTakesNoCredential(p types.ModelProvider) bool {
 // model_credential. A human owner's sentence is untouched.
 func (s *Server) providerLiveness(ctx context.Context, p types.ModelProvider, agent, owner string, refresh bool) (awsSSOBlob, providerDenial, error) {
 	blob, d, err := s.providerLivenessByKind(ctx, p, agent, owner, refresh)
+	if err == nil && d.msg == "" {
+		// The organisation's value of a gateway header comes after the person's own credential: a status read.
+		d, err = s.providerHeaderValueRefusal(ctx, p)
+	}
 	if d.credential && !d.serviceGrant && isServicePrincipal(owner) && (!providerTypedKinds[p.Kind] || p.OIDC != nil) {
 		d.msg = fmt.Sprintf(mpRunRefusal, p.ID, d.state, mpRunRemedyService)
 	}
@@ -260,6 +266,8 @@ type providerDispatch struct {
 	gatewayRoutes []proxy.GatewayIdentityRoute
 	// extraHeaders is ProxyConfig.LLMHeaders: {gateway host → the non-secret headers its provider sets}.
 	extraHeaders map[string]map[string]string
+	// secretHeaders is ProxyConfig.LLMSecretHeaders: one grant per secret-backed gateway header, beside its key grant.
+	secretHeaders []providerSecretHeaderGrant
 	// laptopGateways is ProxyConfig.LLMLaptopGateways: the upstreams whose provider an admin allowed on a person's managed runner.
 	laptopGateways []string
 	// providerModels is ProxyConfig.ProviderModels: {lane address → the models its provider lists} (provider_models.go).
@@ -448,6 +456,12 @@ func (s *Server) authorKeyLane(ctx context.Context, lr types.AgentRun, lane prov
 			return injections, false
 		}
 		injections = append(injections, grant)
+		// Its secret-backed gateway headers go with the key grant, so two harnesses on one provider share one set.
+		headers, ok := s.authorProviderHeaderGrants(ctx, lr, lane.key)
+		if !ok {
+			return injections, false
+		}
+		prov.secretHeaders = append(prov.secretHeaders, headers...)
 		// An alias host is allowlisted exactly as base_url's host is: the grant's rule carries it.
 		unionAllowedDomains(policy, append([]string{lane.key.host}, lane.key.provider.AliasHosts...))
 	}
@@ -824,4 +838,64 @@ func (s *Server) authorProviderKeyInjection(ctx context.Context, run types.Agent
 		return runner.InjectionGrant{}, false
 	}
 	return runner.InjectionGrant{GrantID: grantID, Rule: rule}, true
+}
+
+// providerSecretHeaderGrant is one secret-backed gateway header a run sends: its proxy rule and grant, the grant's
+// spec for the withholding checks, and what a refusal names (the provider, the header and its source, and the
+// base_url host the boundary's provider_secret_headers is read for).
+type providerSecretHeaderGrant struct {
+	cfg      proxy.InjectionConfig
+	spec     types.GrantSpec
+	provider string
+	header   string
+	source   string
+	baseHost string
+}
+
+// mpRunHeaderOnLaptop refuses a run on a person's own runner whose provider sends a header from the secret store.
+const mpRunHeaderOnLaptop = "Model provider %s sends its gateway a header from the organisation's secret store, which a run on a " +
+	"person's own runner is never given, so nothing was started. Run it on an organisation runner."
+
+// authorProviderHeaderGrants writes one api_key grant per secret-backed extra header of the lane's provider whose
+// value the organisation stores: the key grant's scope (host, port, path prefixes, alias hosts and its snapshot,
+// scope digest included), under the header's own name and store name, with format %s and TLS required, and the
+// header and its source added to the snapshot the sink checks. Each is operator held, so a run on a person's own
+// runner is refused (createDispatchGrant). ok=false means the run is already FAILED.
+func (s *Server) authorProviderHeaderGrants(ctx context.Context, run types.AgentRun, lane providerKeyLane) ([]providerSecretHeaderGrant, bool) {
+	p := lane.provider
+	if p.Kind != types.ModelProviderCustomEndpoint {
+		return nil, true
+	}
+	var out []providerSecretHeaderGrant
+	for _, h := range p.ExtraHeaders {
+		if h.Secret != types.ProviderHeaderSecretShared || !serviceGrantUIDPattern.MatchString(p.UID) {
+			continue // the other sources are refused at save in this release
+		}
+		scope := providerKeyGrantScope(run, lane)
+		snap, _ := scope["snapshot"].(providerGrantSnapshot)
+		snap.Header, snap.HeaderSource = h.Name, h.Secret
+		scope["snapshot"], scope["header"], scope["format"], scope["require_tls"] = snap, h.Name, "%s", true
+		scope["secret_name"] = providerHeaderSecretName(p.UID, providerHeaderPartOrg, h.Name)
+		raw, _ := json.Marshal(scope)
+		spec := types.GrantSpec{Kind: types.GrantAPIKey, Scope: raw, TTLSeconds: 3600}
+		grantID := uuid.New()
+		if _, err := s.createDispatchGrant(ctx, run, types.CredentialGrant{ID: grantID, RunID: run.ID, CreatedAt: time.Now(), Spec: spec}, true); err != nil {
+			var refusal *placement.Refusal
+			if errors.As(err, &refusal) {
+				s.refuseProviderDispatch(ctx, run, p.Kind, providerDenial{msg: fmt.Sprintf(mpRunHeaderOnLaptop, p.ID)},
+					map[string]any{"reason": string(refusal.Reason), "header": h.Name})
+				return nil, false
+			}
+			s.refuseProviderDispatch(ctx, run, p.Kind, providerDenial{msg: loggedMsg(ctx, "could not author the model gateway header injection", err)}, nil)
+			return nil, false
+		}
+		rule, err := injectionRuleFromScope(raw)
+		if err != nil {
+			s.refuseProviderDispatch(ctx, run, p.Kind, providerDenial{msg: loggedMsg(ctx, "could not compile the model gateway header injection", err)}, nil)
+			return nil, false
+		}
+		out = append(out, providerSecretHeaderGrant{cfg: proxy.InjectionConfig{InjectionRule: rule, GrantID: grantID}, spec: spec,
+			provider: p.ID, header: h.Name, source: h.Secret, baseHost: gatewayHost(p.BaseURL)})
+	}
+	return out, true
 }

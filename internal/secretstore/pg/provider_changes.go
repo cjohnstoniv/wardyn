@@ -86,7 +86,7 @@ func lockProviderOwners(ctx context.Context, tx pgx.Tx, invalidations []secretst
 	for _, inv := range invalidations {
 		providers = append(providers, inv.Change.ProviderID)
 		if inv.Change.ProviderUID != "" {
-			names = append(names, providerSecretNames(inv.OldUID)...)
+			names = append(names, providerSecretNames(inv)...)
 		}
 	}
 	rows, err := tx.Query(ctx, `SELECT owner FROM (
@@ -111,13 +111,14 @@ func lockProviderOwners(ctx context.Context, tx pgx.Tx, invalidations []secretst
 	return owners, nil
 }
 
-// providerSecretNames are the credential names a provider uid's connections are stored under.
-func providerSecretNames(uid string) []string {
-	names := make([]string, 0, 5)
+// providerSecretNames are the credential names an invalidated provider's connections are stored under: its old
+// uid's five parts and each person's own extra header values.
+func providerSecretNames(inv secretstore.ProviderInvalidation) []string {
+	names := make([]string, 0, 5+len(inv.HeaderNames))
 	for _, part := range []string{"key", "oauth", "sso", "entra", "oidc"} {
-		names = append(names, types.ModelProviderSecretPrefix+uid+"-"+part)
+		names = append(names, types.ModelProviderSecretPrefix+inv.OldUID+"-"+part)
 	}
-	return names
+	return append(names, inv.HeaderNames...)
 }
 
 func recordProviderChanges(ctx context.Context, tx pgx.Tx) error {
@@ -145,7 +146,7 @@ func recordProviderChanges(ctx context.Context, tx pgx.Tx) error {
     ON CONFLICT (owner, provider_uid) DO UPDATE SET
      provider_id=EXCLUDED.provider_id, reason=EXCLUDED.reason,
      changed_at=EXCLUDED.changed_at, new_destination=EXCLUDED.new_destination`,
-				providerSecretNames(invalidation.OldUID), c.ProviderID, c.ProviderUID, c.Reason, c.ChangedAt, c.NewDestination, locked)
+				providerSecretNames(invalidation), c.ProviderID, c.ProviderUID, c.Reason, c.ChangedAt, c.NewDestination, locked)
 			if err != nil {
 				return fmt.Errorf("pg secretstore: record provider change: %w", err)
 			}

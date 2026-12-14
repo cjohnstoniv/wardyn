@@ -94,7 +94,7 @@ var localDispatchFields = map[reflect.Type][]string{
 	reflect.TypeFor[types.LocalModelSettings]():      strings.Fields("Models MaxContext MaxOutput KeepAliveSeconds AllowOnLaptopRunners"),
 	reflect.TypeFor[types.ModelProviders]():          strings.Fields("Providers"),
 	reflect.TypeFor[types.ProviderAuth]():            strings.Fields("Header Format"),
-	reflect.TypeFor[types.ProviderHeader]():          strings.Fields("Name Value"), // non-secret by validation (proxy.ReservedExtraHeader, ExtraHeaderValueRefusal): a secret-shaped value is refused
+	reflect.TypeFor[types.ProviderHeader]():          strings.Fields("Name Value Secret"), // Value is non-secret by validation (proxy.ReservedExtraHeader, ExtraHeaderValueRefusal), and "" with Secret, which names where the value lives, never the value
 	reflect.TypeFor[types.ProviderHarness]():         strings.Fields("Harness Model FastModel Path AuthHeader AuthFormat"),
 	reflect.TypeFor[types.ProviderModel]():           strings.Fields("ID ContextWindow"), // a model id and its context window, no credential
 	reflect.TypeFor[types.ProviderInferencePath]():   strings.Fields("Path Shape"),       // a route path and the usage dialect its answers are in, no credential

@@ -386,10 +386,13 @@ func (w withholding) binds() bool {
 // grantWithheld reports whether a grant is kept from the run whatever its host: a layer names the
 // grants a run may be given and none of them covers it (governanceGrantWithinCeiling, the comparator
 // the resolve meet uses). It binds every grant the run holds, the ones a launch adds (model
-// provider, workspace, integration and source-control credentials) included.
+// provider, workspace, integration and source-control credentials) included. A secret-backed gateway header's
+// grant skips the pairing: no eligible_grants entry can name one, so the boundary's provider_secret_headers judges
+// it instead (keepProviderSecretHeaders, and the sink live), and a withheld_grants entry still names it.
 func (w withholding) grantWithheld(g types.GrantSpec) bool {
+	header := providerHeaderGrant(g)
 	return slices.ContainsFunc(w.layers, func(l sealLayer) bool {
-		return (l.grants != nil && governanceGrantWithinCeiling(g, *l.grants) != nil) || grantWithheldBy(g, l.withheldGrants)
+		return (l.grants != nil && !header && governanceGrantWithinCeiling(g, *l.grants) != nil) || grantWithheldBy(g, l.withheldGrants)
 	})
 }
 
@@ -858,4 +861,51 @@ func narrowCeilingBedrockLane(w withholding, llm *llmTransport, mitmHosts *[]str
 		*injections = kept
 	}
 	return []string{bedrockCeilingLane}, droppedInjection
+}
+
+// mpRunHeaderWithheld refuses a run whose provider's gateway header from the secret store, or its gateway's
+// credential, is withheld.
+const mpRunHeaderWithheld = "Model provider %s sends its gateway a %s header from the secret store, which this run is not given " +
+	"(the Wardyn boundary, a restriction, your walls or your unit withholds it or its gateway), so nothing was started. " +
+	"A run never goes with only part of a gateway's headers; ask your admin."
+
+// keepProviderSecretHeaders refuses the run, and reports false, when any secret-backed gateway header it would send
+// is withheld: its grant by kind or scope (grantWithheld; eligible_grants never names one), a host of its rule
+// withheld, the gateway's own credential injection dropped (by the ceiling or as unbound), or the Wardyn boundary's
+// provider_secret_headers, read in either mode, not allowing it (absent allows none; an unread boundary allows
+// none). It runs after reassertCeilingDenies, on the injections it kept, so a call never goes with part of a
+// gateway's headers or without its credential. A revive applies the same rules (reassertProxyCeiling).
+func (s *Server) keepProviderSecretHeaders(ctx context.Context, run types.AgentRun, w withholding, injections []runner.InjectionGrant, headers []providerSecretHeaderGrant) bool {
+	h, withheld := s.withheldSecretHeader(ctx, w, injections, headers)
+	if !withheld {
+		return true
+	}
+	s.refuseProviderDispatch(ctx, run, types.ModelProviderCustomEndpoint, providerDenial{msg: fmt.Sprintf(mpRunHeaderWithheld, h.provider, h.header)},
+		map[string]any{"reason": reasonProviderHeaderWithheld, "header": h.header, "header_provider": h.provider})
+	return false
+}
+
+// withheldSecretHeader is keepProviderSecretHeaders' decision: the first header the run may not send.
+func (s *Server) withheldSecretHeader(ctx context.Context, w withholding, injections []runner.InjectionGrant, headers []providerSecretHeaderGrant) (providerSecretHeaderGrant, bool) {
+	if len(headers) == 0 {
+		return providerSecretHeaderGrant{}, false
+	}
+	b, berr := s.governanceBoundary(ctx)
+	for _, h := range headers {
+		credential := slices.ContainsFunc(injections, func(in runner.InjectionGrant) bool { return hostEqual(in.Rule.Host, h.cfg.Host) })
+		if w.credentialWithheld(h.spec) || slices.ContainsFunc(h.cfg.Hosts(), w.withheld) || !credential ||
+			berr != nil || !secretHeaderCovered(b.Spec.ProviderSecretHeaders, h.baseHost, h.header, h.source) {
+			return h, true
+		}
+	}
+	return providerSecretHeaderGrant{}, false
+}
+
+// providerSecretHeaderConfigs is ProxyConfig.LLMSecretHeaders: each header's rule and grant; nil with none.
+func providerSecretHeaderConfigs(headers []providerSecretHeaderGrant) []proxy.InjectionConfig {
+	var out []proxy.InjectionConfig
+	for _, h := range headers {
+		out = append(out, h.cfg)
+	}
+	return out
 }

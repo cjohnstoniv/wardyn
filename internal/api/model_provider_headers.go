@@ -35,6 +35,7 @@ func normalizeProviderHeaders(mp *types.ModelProvider) {
 	for i := range mp.ExtraHeaders {
 		h := &mp.ExtraHeaders[i]
 		h.Name, h.Value = textproto.CanonicalMIMEHeaderKey(strings.TrimSpace(h.Name)), strings.TrimSpace(h.Value)
+		h.Secret = strings.TrimSpace(h.Secret)
 	}
 	if len(mp.ExtraHeaders) == 0 {
 		mp.ExtraHeaders = nil
@@ -58,6 +59,9 @@ func refuseReceivedHeaderNames(w http.ResponseWriter, p *types.ModelProviders, e
 			continue
 		}
 		for _, h := range mp.ExtraHeaders {
+			if strings.TrimSpace(h.Secret) != "" {
+				continue // a secret-backed header may have a credential name: checkSecretProviderHeaders holds its rule
+			}
 			name := strings.TrimSpace(h.Name)
 			err := proxy.StoredExtraHeaderRefusal(name)
 			if written := proxy.CredentialNameRefusal(name); err == nil && written != nil &&
@@ -150,8 +154,14 @@ func checkProviderHeaders(mp types.ModelProvider, stored bool) error {
 	if stored {
 		refusal, key = proxy.StoredExtraHeaderRefusal, strings.ToLower
 	}
+	if err := checkSecretProviderHeaders(mp, own); err != nil {
+		return err
+	}
 	seen := map[string]bool{}
 	for _, h := range mp.ExtraHeaders {
+		if h.Secret != "" {
+			continue // held to its own rule above
+		}
 		lower := key(h.Name)
 		if seen[lower] {
 			return fmt.Errorf(mp400HeaderDup, mp.ID, h.Name)
@@ -168,11 +178,16 @@ func checkProviderHeaders(mp types.ModelProvider, stored bool) error {
 }
 
 // extraHeadersAddress is a provider's extra headers as one string, in name order, for the address rule: a
-// header changes where, and how, a person's credential is received.
+// header changes where, and how, a person's credential is received. A secret-backed header is its name and source,
+// never a value, so adding, removing or re-sourcing one moves it and a rotation of its value does not.
 func extraHeadersAddress(p types.ModelProvider) string {
 	hs := slices.SortedFunc(slices.Values(p.ExtraHeaders), func(a, b types.ProviderHeader) int { return strings.Compare(a.Name, b.Name) })
 	var b strings.Builder
 	for _, h := range hs {
+		if h.Secret != "" {
+			b.WriteString(h.Name + ";secret=" + h.Secret + "\n")
+			continue
+		}
 		b.WriteString(h.Name + ":" + h.Value + "\n")
 	}
 	return b.String()
@@ -207,7 +222,12 @@ func (d *providerDispatch) addExtraHeaders(l providerKeyLane) {
 	}
 	hs := make(map[string]string, len(l.provider.ExtraHeaders))
 	for _, h := range l.provider.ExtraHeaders {
-		hs[h.Name] = h.Value
+		if h.Secret == "" { // a secret-backed header rides its own grant (authorProviderHeaderGrants), never llm_headers
+			hs[h.Name] = h.Value
+		}
+	}
+	if len(hs) == 0 {
+		return
 	}
 	if d.extraHeaders == nil {
 		d.extraHeaders = map[string]map[string]string{}

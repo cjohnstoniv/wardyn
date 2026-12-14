@@ -75,6 +75,8 @@ var auditHostViews = map[string]auditHostView{
 	"model_provider.service_grant.mint":          {withhold: []string{"audience", "scope", "token_host"}},
 	"model_provider.service_grant.secret_write":  {withhold: []string{"body_base_host", "body_token_host", "token_host"}},
 	"model_provider.service_grant.secret_delete": {withhold: []string{"token_host"}},
+	// A refused value write names its form's gateway host, which no one configured.
+	"model_provider.header_secret.write": {withhold: []string{"body_base_host"}},
 }
 
 // withoutHostDetail is evs as a reader below the super-admin tier is served them (auditHostViews). Only the

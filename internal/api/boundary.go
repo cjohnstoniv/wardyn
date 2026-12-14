@@ -142,6 +142,9 @@ func validateBoundarySpec(sp types.BoundarySpec, limits types.BoundaryLimits, he
 	if err := validateVCSCaps(sp.AzureDevOpsCapabilities, sp.GitHubCapabilities); err != nil {
 		return err
 	}
+	if err := validateBoundarySecretHeaders(sp.ProviderSecretHeaders); err != nil {
+		return err
+	}
 	return validateAuthoredPolicySpecHolding(spec, held)
 }
 
@@ -399,6 +402,16 @@ type boundaryReport struct {
 	// ProviderRows are the Azure DevOps provider rows the drafted capability cap narrows; GitHub's lists
 	// live on components and policies, so none is listed here. Always a non-nil slice.
 	ProviderRows []boundaryProviderCap `json:"provider_rows"`
+	// ProviderSecretHeaders are the model providers' secret-backed gateway headers the drafted
+	// provider_secret_headers does not allow, whose runs it would refuse. Always a non-nil slice.
+	ProviderSecretHeaders []boundarySecretHeaderStop `json:"provider_secret_headers"`
+}
+
+// boundarySecretHeaderStop is one header the drafted boundary stops: its provider, name and gateway host.
+type boundarySecretHeaderStop struct {
+	Provider string `json:"provider"`
+	Header   string `json:"header"`
+	Host     string `json:"host"`
 }
 
 type boundaryReportRow struct {
@@ -476,13 +489,23 @@ func (s *Server) boundaryDryRun(ctx context.Context, b types.Boundary) (boundary
 		}
 		return boundaryChanges(redactSpecForRead(spec, tier), redactSpecForRead(after, tier), limits, afterLimits), nil
 	}
-	report := boundaryReport{Units: []boundaryReportRow{}, StoredPolicies: []boundaryReportRow{}, Memberships: []boundaryReportAssign{}, ProviderRows: []boundaryProviderCap{}}
+	report := boundaryReport{Units: []boundaryReportRow{}, StoredPolicies: []boundaryReportRow{}, Memberships: []boundaryReportAssign{},
+		ProviderRows: []boundaryProviderCap{}, ProviderSecretHeaders: []boundarySecretHeaderStop{}}
 	var err error
 	if report.Deployment, err = meet(s.cfg.DefaultPolicy, types.GovernanceLimits{}); err != nil {
 		return boundaryReport{}, err
 	}
 	if report.ProviderRows, err = s.boundaryProviderRows(ctx, b); err != nil {
 		return boundaryReport{}, err
+	}
+	if s.cfg.Store != nil {
+		sc, err := s.cfg.Store.GetSiteConfig(ctx)
+		if err != nil {
+			return boundaryReport{}, fmt.Errorf("read the model providers: %w", err)
+		}
+		for _, m := range uncoveredSecretHeaders(b.Spec.ProviderSecretHeaders, sc.ModelProviders, nil) {
+			report.ProviderSecretHeaders = append(report.ProviderSecretHeaders, boundarySecretHeaderStop{Provider: m[0], Header: m[1], Host: m[2]})
+		}
 	}
 	if s.cfg.Store == nil {
 		return report, nil

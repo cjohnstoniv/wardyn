@@ -52,7 +52,7 @@ func reassertProxyCeiling(run types.AgentRun, cfg *proxy.Config, c ownerCeiling,
 	w := withholding{deny: c.deny, layers: layers}
 	if !w.binds() {
 		re.droppedInjection = withholdUnboundInjections(cfg)
-		return re, nil
+		return re, secretHeadersReviveRefusal(cfg, w)
 	}
 	if len(cfg.GitGrants) > 0 && w.withheldAny(gitBrokerManagedHosts) {
 		return re, reviveRefused(http.StatusConflict, reasonReviveCeilingDeniesGitBroker,
@@ -113,6 +113,9 @@ func reassertProxyCeiling(run types.AgentRun, cfg *proxy.Config, c ownerCeiling,
 		return false
 	})
 	re.droppedInjection = append(re.droppedInjection, withholdUnboundInjections(cfg)...)
+	if rerr := secretHeadersReviveRefusal(cfg, w); rerr != nil {
+		return re, rerr
+	}
 	// An MCP server keeps its header credential on its broker entry, not in Injection, so the drop
 	// above never sees it. A server on a withheld host goes, as dispatch drops one (dispatchMCP), and so
 	// do the harness bindings that name it.
@@ -318,6 +321,23 @@ func (s *Server) reviveCarryRecordedRules(ctx context.Context, runID uuid.UUID, 
 		}
 	case !ok && keeps:
 		policy.DataOut = dataOutUnrecorded
+	}
+	return nil
+}
+
+// secretHeadersReviveRefusal is keepProviderSecretHeaders at a revive, after the drops above: a secret-backed gateway
+// header whose grant is withheld by kind, whose host is withheld, or whose gateway's credential injection was
+// dropped refuses the revive, so a call never goes with part of a gateway's headers. The boundary's
+// provider_secret_headers is judged live at each resolve (resolveProviderHeaderInjection), so a proxy it stops never
+// starts.
+func secretHeadersReviveRefusal(cfg *proxy.Config, w withholding) *reviveError {
+	for _, sh := range cfg.LLMSecretHeaders {
+		spec := types.GrantSpec{Kind: types.GrantAPIKey, Scope: mustJSON(sh.InjectionRule)}
+		credential := slices.ContainsFunc(cfg.Injection, func(in proxy.InjectionConfig) bool { return hostEqual(in.Host, sh.Host) })
+		if w.credentialWithheld(spec) || slices.ContainsFunc(sh.Hosts(), w.withheld) || !credential {
+			return reviveRefused(http.StatusConflict, reasonProviderHeaderWithheld,
+				"the run's model gateway header "+sh.Header+" from the secret store, or its gateway's credential, is now withheld; a run never goes with part of a gateway's headers, so start a new run")
+		}
 	}
 	return nil
 }

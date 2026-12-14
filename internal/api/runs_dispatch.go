@@ -265,6 +265,9 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	withheldFrom := slices.Clone(injections) // the rules before the ceiling, for the gateway entries it leaves unpaired
 	allGrantRows := grantRows                // before the ceiling drops any: a withheld grant's read_refs still narrow
 	grantRows, unboundInjections := s.reassertCeilingDenies(ctx, run, &policy, &injections, ceiling, layers, grantRows, &p, sandboxEnv, &llm, &plan.bedrockMITMHosts, &p.Components.MITMHosts)
+	if !s.keepProviderSecretHeaders(ctx, run, withholding{deny: ceiling.deny, layers: layers}, injections, plan.llmSecretHeaders) {
+		return // a gateway header or its credential withheld: never sent with part of them
+	}
 	s.recordBedrockTransport(ctx, plan.bedrockRun, llm) // the lane as the ceiling left it: none when it withheld it
 	plan.bedrockMITMHosts = keepModelGatewayInterception(p.modelLimit.set() || p.modelBudget.set(), plan, pruneWithheldGatewayInterception(withheldFrom, injections, plan.bedrockMITMHosts))
 	withdrawADOLane(withholding{deny: ceiling.deny, layers: layers}, &ado, &policy, p.Policy.AllowedDomains) // no gate or interception entry ships for a withdrawn lane
@@ -471,6 +474,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			// path (see dispatchLLMPlan.llmUpstreams). Empty => the vendor host.
 			LLMUpstreams: plan.llmUpstreams,
 			LLMHeaders:   plan.llmHeaders, LLMLaptopGateways: plan.llmLaptopGateways,
+			LLMSecretHeaders: providerSecretHeaderConfigs(plan.llmSecretHeaders),
 			// What each local_model upstream above may be asked for (#2957);
 			// nil, so no key is written, unless the run chose one.
 			LocalModels: plan.localModels,

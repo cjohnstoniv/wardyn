@@ -992,3 +992,8 @@ const (
 	reasonRunInputUnavailable = "run_input_unavailable"            // 422: an input is not the caller's, is already used by a run, or has expired
 	reasonRunInputNameDup     = "run_input_name_duplicate"         // 422: two named inputs share a name
 )
+
+const reasonBoundarySecretHeader = "boundary_secret_header"                      // 403/409: the Wardyn boundary's provider_secret_headers does not allow this gateway header from the secret store
+const reasonProviderHeaderWithheld = "provider_header_withheld"                  // a run's gateway header from the secret store, or its gateway's credential, is withheld, so the run is refused whole
+const reasonHeaderSecretNotDeclared = "header_secret_not_declared"               // 409: the provider declares no such header whose value the organisation stores
+const reasonHeaderSecretDestinationChanged = "header_secret_destination_changed" // 409: the body's base_url is not the provider's

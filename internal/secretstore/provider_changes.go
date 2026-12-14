@@ -24,10 +24,12 @@ type ProviderChangeStore interface {
 	DeleteProviderChanges(context.Context) error
 }
 
-// ProviderInvalidation describes a purge; an empty successor UID means deletion.
+// ProviderInvalidation describes a purge; an empty successor UID means deletion. HeaderNames are the store names of
+// the people's own values of the old provider's extra headers, so a person holding only one of those is told too.
 type ProviderInvalidation struct {
-	OldUID string
-	Change ProviderChange
+	OldUID      string
+	Change      ProviderChange
+	HeaderNames []string
 }
 
 type providerInvalidationsKey struct{}

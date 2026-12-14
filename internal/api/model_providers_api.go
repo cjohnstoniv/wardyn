@@ -35,7 +35,8 @@ const (
 func (s *Server) mountModelProviderRoutes(r, operatorOnly chi.Router) {
 	operatorOnly.Get("/model-providers", s.handleGetModelProviders)
 	operatorOnly.Put("/model-providers", s.handlePutModelProviders)
-	s.mountServiceGrantRoutes(operatorOnly) // provider_service_grant_routes.go
+	s.mountServiceGrantRoutes(operatorOnly)         // provider_service_grant_routes.go
+	s.mountProviderHeaderSecretRoutes(operatorOnly) // provider_header_secrets.go
 	s.mountModelProviderCredentialRoutes(r)
 	s.mountProviderSignInRoutes(r)
 }
@@ -81,9 +82,14 @@ func (s *Server) handleGetModelProviders(w http.ResponseWriter, r *http.Request)
 		writeServerError(w, r, "read service grants", err)
 		return
 	}
+	headerSecrets, err := s.headerSecretReadFields(r.Context(), sc.ModelProviders)
+	if err != nil {
+		writeServerError(w, r, "read the stored header values", err)
+		return
+	}
 	w.Header().Set("ETag", computeETag(block))
 	writeJSON(w, http.StatusOK, types.ModelProvidersRead{
-		ModelProviders: block, ConnectedPeople: connected, ServiceGrants: grants, ServiceGrantCleanups: cleanups,
+		ModelProviders: block, ConnectedPeople: connected, ServiceGrants: grants, ServiceGrantCleanups: cleanups, HeaderSecrets: headerSecrets,
 		EntraLoginConfigured: s.providerWriteEnv(nil).EntraLoginConfigured, KindsAvailable: kindsAvailable(),
 		GatewayIdentityIssuer: s.gatewayIdentityIssuer(), GatewayJWKSPath: s.cfg.BasePath + gatewayJWKSRoute,
 		GatewayIdentityBedrockSSO: s.gatewayBedrockSSOAvailable(),
@@ -148,6 +154,9 @@ func (s *Server) handlePutModelProviders(w http.ResponseWriter, r *http.Request)
 	// on the read this save persists against, since another save may have changed them since the body was checked.
 	if err := validateModelProviderHeaders(block, existing.ModelProviders); err != nil {
 		writeErrorReasonField(w, http.StatusBadRequest, providerRefusalReason(err, reasonSiteConfigInvalid), "invalid model providers: "+err.Error(), refusalField(err))
+		return
+	}
+	if s.refuseUncoveredSecretHeaders(w, r, block, existing.ModelProviders, "invalid model providers: ") {
 		return
 	}
 	if !ifMatchSatisfied(r, computeETag(storedModelProviders(existing))) {
@@ -321,6 +330,9 @@ func modelProviderAuditData(before, after types.ModelProviders) map[string]any {
 	}
 	if names := extraHeaderAuditNames(after); names != nil { // header names only, never a value; absent with none set
 		data["extra_headers"] = names
+	}
+	if sh := secretHeaderAuditData(after); sh != nil { // name and source only, never a value; absent with none
+		data["secret_headers"] = sh
 	}
 	if len(unbound) > 0 { // absent unless a row signs people in without tying it to their console sign-in
 		data["oidc_unbound"] = unbound

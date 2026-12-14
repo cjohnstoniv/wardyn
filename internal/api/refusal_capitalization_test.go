@@ -46,7 +46,7 @@ var sentenceConstFragments = map[string]string{
 	"mpBRUnset": whyRunRefusalClause, "mpBRPinned": whyRunRefusalClause, "mpBRPortal": whyRunRefusalClause,
 	"mpBRRenewing": whyRunRefusalClause, "mpBRRemedyRetry": whyRunRefusalClause, "mpBRPersistFailed": whyRunRefusalClause,
 	"mpRunRemedy": whyRunRefusalClause, "mpRunStateMissing": whyRunRefusalClause, "mpRunStateOff": whyRunRefusalClause,
-	"mpRunStateNotServing": whyRunRefusalClause, "mpRunNoKey": whyRunRefusalClause, "mpRunNoToken": whyRunRefusalClause,
+	"mpRunStateNotServing": whyRunRefusalClause, "mpRunNoKey": whyRunRefusalClause, "mpRunNoToken": whyRunRefusalClause, "mpRunHeaderValueMissing": whyRunRefusalClause,
 	"mpRunRemedyService": whyRunRefusalClause, "mpRunNotSignedIn": whyRunRefusalClause, "mpRunSignInEnded": whyRunRefusalClause,
 
 	"laneAppReason": whyLaneReason, "laneSSHReason": whyLaneReason, "adoSSHRetired": whyLaneReason, "adoPATRetired": whyLaneReason,

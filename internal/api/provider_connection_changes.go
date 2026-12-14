@@ -22,6 +22,7 @@ func (s *Server) providerInvalidations(before, after *types.ModelProviders) []se
 				continue
 			}
 			change.Change.ProviderID = old.ID
+			change.HeaderNames = providerHeaderOwnNames(old)
 			if next, ok := modelProviderByID(after, old.ID); ok {
 				reason := "destination_changed"
 				if old.Kind != next.Kind {
@@ -68,4 +69,17 @@ func (s *Server) missingProviderCause(ctx context.Context, row *SetupProviderAcc
 	if found && change.ProviderID == p.ID {
 		row.Cause, row.ChangedAt, row.NewDestination = change.Reason, &change.ChangedAt, change.NewDestination
 	}
+}
+
+// providerHeaderOwnNames is the store names of a person's own values of p's extra headers, every header, plain or
+// secret: a purge's notice tells a person their header value was removed too.
+func providerHeaderOwnNames(p types.ModelProvider) []string {
+	if !serviceGrantUIDPattern.MatchString(p.UID) {
+		return nil
+	}
+	var out []string
+	for _, h := range p.ExtraHeaders {
+		out = append(out, providerHeaderSecretName(p.UID, providerHeaderPartOwn, h.Name))
+	}
+	return out
 }

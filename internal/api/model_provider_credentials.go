@@ -396,6 +396,12 @@ func (s *Server) purgeProviderCredentials(ctx context.Context, before, after *ty
 			names = append(names, providerSecretName(uid, part))
 		}
 		names = append(names, providerSecretName(uid, providerSSOPendingPart))
+		// Every extra header's value names, plain or secret, so a header whose secret marking was stripped is purged too.
+		for _, old := range before.Providers {
+			if old.UID == uid {
+				names = append(names, providerHeaderSecretNames(old)...)
+			}
+		}
 	}
 	n, err := s.deleteCredentialsEverywhere(secretstore.WithProviderInvalidations(ctx, s.providerInvalidations(before, after)), names)
 	if err != nil {

@@ -165,6 +165,10 @@ type providerGrantSnapshot struct {
 	// identity, as it stood at dispatch. The resolve refuses when the live grant's digest differs. Empty on every
 	// other grant, so a person's run takes their own sign-in.
 	ServiceGrantDigest string `json:"service_grant_digest,omitempty"`
+	// Header and HeaderSource are the extra header, and its value's source, of a grant authored for a secret-backed
+	// header (authorProviderHeaderGrants). Empty on every other grant.
+	Header       string `json:"header,omitempty"`
+	HeaderSource string `json:"header_source,omitempty"`
 }
 
 // authorProviderSubscriptionInjection authors the per-person subscription
