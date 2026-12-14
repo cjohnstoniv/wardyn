@@ -323,7 +323,7 @@ func run() error {
 	// Token broker: GitHub minter only when the App credentials are present;
 	// otherwise github_token grants fail closed at mint with a clear error.
 	// The broker shares maskedRec so its credential.* events fan out to SIEM.
-	gh := buildGitHubMinter(secrets, newGuardedGitHubTransport(store.NewPG(pool)))
+	gh, ghListFiles := buildGitHubMinters(secrets, store.NewPG(pool))
 	brk := buildBroker(pool, secrets, maskedRec, idp, gh, maskReg, *f.trustDomain, fan, func(ctx context.Context, ev types.AuditEvent) (types.AuditEvent, error) {
 		return prepareRunnerAudit(ctx, ev, maskingRecorder{reg: maskReg, scope: maskScopes}, sealSrc)
 	})
@@ -459,8 +459,11 @@ func run() error {
 		// configured, which omits the row.
 		GitHubRulesets: gh,
 		GitHubBranches: gh,
-		Audit:          maskedRec,
-		AuditStrict:    strictAuditRecorder(*f.auditStrict, pool, fan, maskReg, sealSrc, maskScopes),
+		// The list reader is a minter of its own, on the guarded transport, so the shared one's mints, branch
+		// lists and ruleset checks travel as they always have.
+		GitHubListFiles: ghListFiles,
+		Audit:           maskedRec,
+		AuditStrict:     strictAuditRecorder(*f.auditStrict, pool, fan, maskReg, sealSrc, maskScopes),
 		RunnerAuditPrepare: func(ctx context.Context, ev types.AuditEvent) (types.AuditEvent, error) {
 			return prepareRunnerAudit(ctx, ev, maskingRecorder{reg: maskReg, scope: maskScopes}, sealSrc)
 		},
@@ -915,13 +918,8 @@ func defaultLocalOperator() string {
 // NAMES; an error there is logged, not fatal.
 // secrets is the raw (operator-namespace) store, never a caller's .For(owner)
 // view — the GitHub App credential is operator-provisioned, not per-member.
-// rt carries every request the minter sends to GitHub.
-func buildGitHubMinter(secrets secretstore.Store, rt http.RoundTripper) broker.GitHubMinter {
-	gh, err := broker.NewGitHubMinter(secrets, broker.GitHubMinterConfig{
-		AppIDSecret:      secretGitHubAppID,
-		PrivateKeySecret: secretGitHubAppKey,
-		Transport:        rt,
-	})
+func buildGitHubMinter(secrets secretstore.Store) broker.GitHubMinter {
+	gh, err := broker.NewGitHubMinter(secrets, githubMinterConfig(nil))
 	if err != nil {
 		slog.Warn("wardynd: github minter unavailable (github_token grants will fail closed)", slog.Any("err", err))
 		return nil
@@ -931,6 +929,31 @@ func buildGitHubMinter(secrets secretstore.Store, rt http.RoundTripper) broker.G
 		slog.String("app_key_secret", secretGitHubAppKey),
 	)
 	return gh
+}
+
+func githubMinterConfig(rt http.RoundTripper) broker.GitHubMinterConfig {
+	return broker.GitHubMinterConfig{
+		AppIDSecret:      secretGitHubAppID,
+		PrivateKeySecret: secretGitHubAppKey,
+		Transport:        rt,
+	}
+}
+
+// buildGitHubMinters is the shared minter and the egress list reader's. The reader is a minter of its own whose
+// requests all go through the list fetch's guard (guardedGitHubTransport); the shared one keeps the default
+// transport, so token mints, branch lists and ruleset checks travel through the daemon proxy as they always have.
+// The reader is nil when the minter is.
+func buildGitHubMinters(secrets secretstore.Store, st githubGuardStore) (broker.GitHubMinter, api.ListFileReader) {
+	shared := buildGitHubMinter(secrets)
+	if shared == nil {
+		return nil, nil
+	}
+	lm, err := broker.NewGitHubMinter(secrets, githubMinterConfig(newGuardedGitHubTransport(st)))
+	if err != nil {
+		return shared, nil
+	}
+	rd, _ := lm.(api.ListFileReader)
+	return shared, rd
 }
 
 // closeRunner stops the runner's background work, such as the k8s canary re-check loop, when the

@@ -20,11 +20,12 @@ type githubGuardStore interface {
 	store.BoundaryStore
 }
 
-// guardedGitHubTransport carries the GitHub minter's requests through the egress list fetch's guard: https only,
-// no host the boundary denies, and no address the guard refuses. The boundary's denied domains and the site's
+// guardedGitHubTransport carries the egress list reader's GitHub requests through the list fetch's guard: https
+// only, no host the boundary denies, and no address the guard refuses. The boundary's denied domains and the site's
 // internal hosts are read at each request, so a change to either applies without a restart. The guarded transport
-// is kept while they stay the same, so its connections are reused, and is replaced, its idle connections closed,
-// when they change.
+// is kept while they stay the same and is replaced, its idle connections closed, when they change. Its connections
+// are reused only on a direct dial: with a proxy chosen, the guard resolves the host itself, asks the proxy to
+// CONNECT to the checked address and opens a connection per request.
 type guardedGitHubTransport struct {
 	st githubGuardStore
 

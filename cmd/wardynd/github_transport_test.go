@@ -5,11 +5,16 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"net/http"
 	"testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/egresslist"
+	"github.com/cjohnstoniv/wardyn/internal/secretstore"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -71,5 +76,40 @@ func TestGuardedGitHubTransportFollowsTheBoundary(t *testing.T) {
 	if resp, err := tr.RoundTrip(req); err == nil {
 		_ = resp.Body.Close()
 		t.Error("a request went out although the guard's configuration could not be read")
+	}
+}
+
+// appSecrets answers the two App credential reads and nothing else.
+type appSecrets struct {
+	secretstore.Store
+	pem []byte
+}
+
+func (a appSecrets) Get(_ context.Context, name string) ([]byte, error) {
+	if name == secretGitHubAppID {
+		return []byte("12345"), nil
+	}
+	return a.pem, nil
+}
+
+// TestBuildGitHubMintersGuardsOnlyTheListReader: the egress list reader has a minter of its own on the guarded transport and leaves the
+// shared one on the default transport: with the boundary denying api.github.com, the reader's first request is
+// refused as fetch_denied_host, and the two are different minters.
+func TestBuildGitHubMintersGuardsOnlyTheListReader(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secrets := appSecrets{pem: pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})}
+	shared, reader := buildGitHubMinters(secrets, &fakeGuardStore{denied: []string{"api.github.com"}})
+	if shared == nil || reader == nil {
+		t.Fatalf("minters = %v, %v; want both", shared, reader)
+	}
+	if any(shared) == any(reader) {
+		t.Fatal("the list reader is the shared minter")
+	}
+	_, err = reader.ReadFile(context.Background(), "acme/lists", "", "lists/allow.txt", 1024)
+	if got := egresslist.Classify(err); got.Class != egresslist.ClassFetchDeniedHost {
+		t.Fatalf("the list reader answered %v (class %q), want %q", err, got.Class, egresslist.ClassFetchDeniedHost)
 	}
 }
