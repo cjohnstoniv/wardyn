@@ -280,7 +280,7 @@ describe("Name this run: an assistant's draft", () => {
 });
 
 describe("Name this run: an MCP server's refusal", () => {
-  const SENTENCE = "build-host-1 can't start an MCP server in its own sandbox. Choose a runner that can, or remove docs-search.";
+  const SENTENCE = "build-host-1 can't start an MCP server in its own sandbox. Choose a runner that can, or remove own-docs-search.";
   const WITH_SERVER: RunIntent = { ...INTENT, components: [mcpLocalRef("docs-search", "npx -y @example/mcp-server@1.4.2", ["docs.example.com"])] };
 
   async function refused() {
@@ -298,7 +298,7 @@ describe("Name this run: an MCP server's refusal", () => {
   it("puts the fixes under the sentence, each described by it", async () => {
     const { box } = await refused();
     const buttons = within(box).getAllByRole("button").filter((b) => b.getAttribute("aria-describedby") === "name-run-sentence");
-    expect(buttons.map((b) => b.textContent)).toEqual([NR_TOOLS.MCP_FIX_RUNNER, NR_TOOLS.MCP_FIX_REMOVE("docs-search")]);
+    expect(buttons.map((b) => b.textContent)).toEqual([NR_TOOLS.MCP_FIX_RUNNER, NR_TOOLS.MCP_FIX_REMOVE("own-docs-search")]);
   });
 
   it("Choose another runner closes the dialog and goes to the Run step", async () => {
@@ -311,7 +311,7 @@ describe("Name this run: an MCP server's refusal", () => {
   it("Remove takes the server out of the draft and closes the dialog", async () => {
     const { box } = await refused();
     expect(screen.getByTestId("components")).toHaveTextContent('["docs-search"]');
-    await userEvent.click(within(box).getByRole("button", { name: NR_TOOLS.MCP_FIX_REMOVE("docs-search") }));
+    await userEvent.click(within(box).getByRole("button", { name: NR_TOOLS.MCP_FIX_REMOVE("own-docs-search") }));
     expect(screen.getByTestId("components")).toHaveTextContent("[]");
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
