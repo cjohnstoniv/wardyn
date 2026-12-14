@@ -144,7 +144,7 @@ func TestDispatch_VMWithoutMachineReportNamesTheMachine(t *testing.T) {
 	if hint := st.FailureHint(); !strings.Contains(hint, "did not report the VM's machine") || strings.Contains(hint, "reference") {
 		t.Errorf("failure hint = %q, want it to name the missing machine report, not the reference", hint)
 	}
-	ev := findAudit(audit.events, run.ID, "run.create", "failure")
+	ev := findAudit(audit.snapshot(), run.ID, "run.create", "failure")
 	if ev == nil || !strings.Contains(string(ev.Data), `"error":"`+auditStepRecordVMMachine+`"`) || strings.Contains(string(ev.Data), "set_sandbox_ref_error") {
 		t.Fatalf("run.create failure row = %v, want the machine step and no lost-reference field", ev)
 	}
