@@ -93,6 +93,9 @@ var proxySettingOfField = map[string]string{
 	"GitReadRefs": ProxySettingGitReadRefs,
 	// Dropped, the run's proxy sends model calls past the run's token and request-rate budget.
 	"ModelBudget": ProxySettingModelBudget,
+	// Dropped, the gateway gets the call without the secret-backed headers its admin declared, and refuses it or
+	// routes it as the admin did not choose: an older remote executor must refuse the run.
+	"LLMSecretHeaders": ProxySettingLLMSecretHeaders,
 }
 
 // proxyNestedSettings maps each setting that gates a field inside a top-level one to that field.

@@ -21,7 +21,7 @@ import (
 var nestedFields = map[reflect.Type][]string{
 	reflect.TypeFor[proxy.Config](): strings.Fields("RunID ControlPlaneURL ControlPlaneCAPEM ControlPlanePeerID RunToken Policy Injection Listen DecisionBufferSize SelfLapse DecisionSink HardDeny MITMCACertPEM MITMCAKeyPEM MITMHosts GitGrants GitReadRefs GitPushWithheld PATGrants " +
 		"BrokeredPATGrantIDs ResidentMints ADOGrant AzureGates GitHubAPI AzureARM AWSSigV4 KubeAPI MITMLLM UpstreamProxyURL UpstreamProxyNoProxy AllowedPeers " +
-		"TrustedCAPEM InternalHosts LLMUpstreams LLMChannelHosts LLMHeaders LLMLaptopGateways LLMUnavailableDetail LocalModels GatewayIdentity RunnerLocalModels Unattended ScrubResponses CanonicalPushRepos PushHoldRemovals Attribution DecisionSpoolDir " +
+		"TrustedCAPEM InternalHosts LLMUpstreams LLMChannelHosts LLMHeaders LLMSecretHeaders LLMLaptopGateways LLMUnavailableDetail LocalModels GatewayIdentity RunnerLocalModels Unattended ScrubResponses CanonicalPushRepos PushHoldRemovals Attribution DecisionSpoolDir " +
 		"PushRuleSets PushRuleBase ForgeHosts ActivityIgnoreHosts HarnessToolRules AllowedModels BedrockRoutes ProviderModels InferencePaths ProviderDeployments ProviderNames AliasOrigins " +
 		"HarnessCredentials ViaOrgRoutes MCPServers MCPBindings MCPApproveEach ExtraRoutes DisableModelUsage GuestSensorToken GuestSensorProxyKey ReserveMustRecord ModelBudget " +
 		// ExtraRoutes is each proxied extra container's name, in-cluster address and ports; no credential.

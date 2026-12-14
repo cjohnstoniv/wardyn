@@ -46,7 +46,8 @@ func TestRunnerRuntimeAdvertisesEveryProxySetting(t *testing.T) {
 	}
 	// Extras that read no image name neither run_inputs nor trace.
 	bare := composedCaps(t, runtimeExtras{noPosture: true, arch: "amd64"}).ProxySettings
-	for _, s := range []string{runnerwire.ProxySettingRunInputs, runnerwire.ProxySettingTrace, runnerwire.ProxySettingADOCLITenant, runnerwire.ProxySettingTLSPostQuantum} {
+	for _, s := range []string{runnerwire.ProxySettingRunInputs, runnerwire.ProxySettingTrace, runnerwire.ProxySettingADOCLITenant, runnerwire.ProxySettingTLSPostQuantum,
+		runnerwire.ProxySettingLLMSecretHeaders} {
 		if slices.Contains(bare, s) {
 			t.Fatalf("extras with no proxy image advertise %s", s)
 		}
@@ -213,7 +214,7 @@ func TestCaps_OneImageReadPerSend(t *testing.T) {
 	if n := reads.Load(); n != 1 {
 		t.Fatalf("the image was read %d times for one send, want 1", n)
 	}
-	for _, s := range []string{runnerwire.ProxySettingRunInputs, runnerwire.ProxySettingTrace} {
+	for _, s := range []string{runnerwire.ProxySettingRunInputs, runnerwire.ProxySettingTrace, runnerwire.ProxySettingLLMSecretHeaders} {
 		if !slices.Contains(caps.ProxySettings, s) {
 			t.Errorf("%s missing from caps built on one read of the release image: %v", s, caps.ProxySettings)
 		}

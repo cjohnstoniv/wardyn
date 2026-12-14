@@ -91,6 +91,9 @@ type injector struct {
 	// llmHeaders is Config.LLMHeaders by host key: the non-secret headers set on a gateway host's requests
 	// (extra_headers.go). Immutable once the proxy is built, so no lock.
 	llmHeaders map[string]map[string]string
+	// secretHeaders is Config.LLMSecretHeaders by host key (secret_headers.go): filled once before the proxy
+	// serves, each value then guarded by its own entry's reMu.
+	secretHeaders map[string][]*secretHeader
 }
 
 type injectedHeader struct {
@@ -710,6 +713,8 @@ var tlsConventionalPorts = map[int]bool{443: true, 8443: true, 9443: true}
 // once, with the request's context; a matched rule whose credential cannot be resolved returns that error and the
 // caller refuses the request, so the sandbox's own credential headers are never forwarded in its place.
 func (p *Proxy) applyInjection(req *http.Request, host string, port int) (bool, error) {
+	// Before any early return: the sandbox's spelling of a gateway's secret header never rides to its host.
+	p.stripSecretHeaderNames(req.Header, host)
 	if req.URL == nil || !p.injectableTransport(req.URL.Scheme, host, port) {
 		return false, nil
 	}
@@ -727,6 +732,9 @@ func (p *Proxy) applyInjection(req *http.Request, host string, port int) (bool, 
 	injected := ok && p.inject.applyHeader(req, host, port, h)
 	extra := p.extraHeadersApply(host, port, req.URL.Scheme == "https")
 	p.applyExtraHeaders(req.Header, host, port, req.URL.Scheme == "https", owned)
+	if _, err := p.applySecretHeaders(req.Context(), req.Header, host, port, req.URL.Scheme == "https", req.URL.EscapedPath(), injected, owned); err != nil {
+		return false, err
+	}
 	return injected || extra, nil
 }
 
@@ -740,7 +748,9 @@ func (p *Proxy) refusePlainInjection(w http.ResponseWriter, r *http.Request, hos
 	if !p.isLLMHost(host) {
 		source = ruleSourceArtifactMITM
 	}
-	p.emitLLMDecision(r, host, port, egress.Deny, source, nil)
+	if !p.emitSecretHeaderDeny(r, host, port, source, err) {
+		p.emitLLMDecision(r, host, port, egress.Deny, source, nil)
+	}
 	p.httpErrorShaped(w, p.shapeOfHost(host), host, "injected credential refresh failed", err, http.StatusBadGateway,
 		brokeredFault{port: port, ruleSource: source, reason: reasonCredentialUnavailable})
 }

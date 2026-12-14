@@ -103,7 +103,7 @@ func adoptedCredentials(spec runner.SandboxSpec) []string {
 		{"BrokeredPATGrantIDs", len(pc.BrokeredPATGrantIDs) > 0}, {"ResidentMints", len(pc.ResidentMints) > 0},
 		{"HarnessCredentials", len(pc.HarnessCredentials) > 0}, {"ViaOrgRoutes", len(pc.ViaOrgRoutes) > 0},
 		{"MCPServers", len(pc.MCPServers) > 0}, {"LLMHeaders", len(pc.LLMHeaders) > 0}, {"GatewayIdentity", len(pc.GatewayIdentity) > 0},
-		{"DesktopSignins", pc.DesktopSignins},
+		{"LLMSecretHeaders", len(pc.LLMSecretHeaders) > 0}, {"DesktopSignins", pc.DesktopSignins},
 	} {
 		if c.set {
 			held = append(held, c.name)
@@ -122,11 +122,11 @@ const adoptedSettingsCredentialHint = "This run was not launched: it adopts a po
 
 // adoptedCredentialsHintFor is the failure hint for an adopted run that carried what (adoptedCredentials names it): the
 // settings sentence when every credential held is one the organisation's settings add (a proxy injection, the Azure
-// DevOps gate its sign-in lane sets, the gateway identity or the gateway headers of a provider), the grants sentence
-// otherwise, so a run that also holds a credential the person chose is told to remove it.
+// DevOps gate its sign-in lane sets, the gateway identity or the gateway headers of a provider, plain or secret-backed),
+// the grants sentence otherwise, so a run that also holds a credential the person chose is told to remove it.
 func adoptedCredentialsHintFor(what []string) string {
 	if len(what) > 0 && !slices.ContainsFunc(what, func(w string) bool {
-		return w != "Injection" && w != "ADOGrant" && w != "GatewayIdentity" && w != "LLMHeaders"
+		return w != "Injection" && w != "ADOGrant" && w != "GatewayIdentity" && w != "LLMHeaders" && w != "LLMSecretHeaders"
 	}) {
 		return adoptedSettingsCredentialHint
 	}
