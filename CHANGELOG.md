@@ -11,6 +11,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+## [0.12.0-rc.1] — 2026-12-14
+
 ### Defaults changed by this upgrade
 
 These outcomes change without any setting. Each names the candidate that first ships it.

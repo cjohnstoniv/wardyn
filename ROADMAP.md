@@ -61,6 +61,7 @@
 | **v0.11.2-rc.3** | rc.3: rc.2's changes, with a longer notarization wait for the macOS runner package | **Shipped (pre-alpha)** — `v0.11.2-rc.3`, 2026-12-08 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.11.2** | Service token expiry notices, secret end dates, a NetworkPolicy canary per confinement class, new timings on /metrics, VM runs that meet confinement floors, paused runs that read PAUSED, and fixes across runs and the console | **Shipped (pre-alpha)** — `v0.11.2`, 2026-12-09 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.11.3** | Identity controllers, which suspend, resume and retire other service identities, a Kubernetes NetworkPolicy canary that VM-backed runtimes can start, and a service identity's launch that no longer outlives its suspension | **Shipped (pre-alpha)** — `v0.11.3`, 2026-12-11 (see [CHANGELOG.md](CHANGELOG.md)) |
+| **v0.12.0-rc.1** | rc.1, the first 0.12.0 candidate: AWS sign-in in the control plane, run-only API tokens for CI, governed pods on Kubernetes, child runs, run clients and model budgets, pinned MCP tools, and hybrid post-quantum age keys. | **Shipped (pre-alpha)** — `v0.12.0-rc.1`, 2026-12-14 (see [CHANGELOG.md](CHANGELOG.md)) |
 
 ## Planned
 
