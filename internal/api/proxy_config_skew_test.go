@@ -31,7 +31,7 @@ import (
 // whose strict decoder refuses any key it does not know. Its key set was
 // generated at the tag by internal/egress/proxy's configKeyPaths; bump both at
 // each release.
-const previousProxyTag = "v0.11.2"
+const previousProxyTag = "v0.11.3"
 
 // refusedByPreviousProxy returns the first key in a proxy config that the
 // previous release's decoder refuses, or "" if that proxy loads it. It walks
@@ -90,7 +90,7 @@ func refusedByPreviousProxy(t *testing.T, raw []byte) string {
 // the previous proxy lacks is refused there naming the key (want), the
 // fail-closed half: dispatch hands the policy to the proxy whole, so an older
 // proxy stops the run instead of enforcing it without, say, its push rules.
-// Every key below reached v0.11.2 except the MCP tool pins and the laptop
+// Every key below reached v0.11.3 except the MCP tool pins and the laptop
 // gateway list, which load only while absent; add a case beside each key a
 // release adds.
 func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
