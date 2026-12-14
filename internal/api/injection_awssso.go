@@ -164,15 +164,40 @@ func (s *Server) runApprovalsOfKinds(ctx context.Context, runID uuid.UUID, state
 	return out, nil
 }
 
-// pendingReauths reads the PENDING credential_reauth approvals fleet-wide for a capture-time
-// resolver. The by-kind store read keeps a run's thousands of pending tool_call and egress rows out
-// of the sign-in lock; without it the fleet-wide list is returned and the caller's own kind test
-// selects the same rows.
-func (s *Server) pendingReauths(ctx context.Context) ([]types.ApprovalRequest, error) {
-	if pager, ok := s.cfg.Store.(store.PendingApprovalsByKindPager); ok {
-		return pager.ListPendingApprovalsByKind(ctx, types.ApprovalCredentialReauth)
+// pendingReauthPage is how many PENDING credential_reauth rows a capture-time resolver holds at once.
+const pendingReauthPage = 100
+
+// eachPendingReauth calls fn with each PENDING credential_reauth approval whose requested_scope holds match (each
+// non-empty value a top-level string field), a page at a time, so a capture under its sign-in lock reads only the
+// requests its credential can answer and never more than a page of them. fn's own checks still decide each row.
+// A store without the paged read lists the pending approvals and keeps the credential_reauth rows.
+func (s *Server) eachPendingReauth(ctx context.Context, match map[string]string, fn func(types.ApprovalRequest)) error {
+	pager, ok := s.cfg.Store.(store.PendingReauthPager)
+	if !ok {
+		rows, err := s.cfg.Approvals.List(ctx, types.ApprovalPending)
+		if err != nil {
+			return err
+		}
+		for _, ap := range rows {
+			if ap.Kind == types.ApprovalCredentialReauth {
+				fn(ap)
+			}
+		}
+		return nil
 	}
-	return s.cfg.Approvals.List(ctx, types.ApprovalPending)
+	for after := uuid.Nil; ; {
+		page, err := pager.ListPendingReauthsPage(ctx, match, after, pendingReauthPage)
+		if err != nil {
+			return err
+		}
+		for _, ap := range page {
+			fn(ap)
+		}
+		if len(page) < pendingReauthPage {
+			return nil
+		}
+		after = page[len(page)-1].ID
+	}
 }
 
 // servedSessionDrift names how the session served, the one read after any renewal, no longer matches the grant's
@@ -627,22 +652,22 @@ func (s *Server) resolvePendingReauth(ctx context.Context, scope awsSSOScope, ca
 	if s.cfg.Approvals == nil {
 		return nil
 	}
-	rows, err := s.pendingReauths(ctx)
-	if err != nil {
-		slog.WarnContext(ctx, "wardynd: could not list pending AWS sign-in requests after a capture; the next poll will resolve them",
-			slog.Any("err", err))
-		return nil
-	}
-	for _, ap := range rows {
+	match := map[string]string{"owner": scope.owner, "credential_source": awsSSOCredentialSourceLabel(scope),
+		"provider_uid": scope.provider, "component_id": scope.cli}
+	err := s.eachPendingReauth(ctx, match, func(ap types.ApprovalRequest) {
 		if !reauthResolvableBy(ap, scope, startedAt) {
-			continue
+			return
 		}
 		if err := s.settleReauth(ctx, ap, capturedBy, ref); err != nil {
 			slog.WarnContext(ctx, "wardynd: could not resolve an AWS sign-in request after a capture; the next poll will",
 				slog.String("approval_id", ap.ID.String()), slog.Any("err", err))
-			continue
+			return
 		}
 		closed = append(closed, ap.RunID)
+	})
+	if err != nil {
+		slog.WarnContext(ctx, "wardynd: could not list pending AWS sign-in requests after a capture; the next poll will resolve them",
+			slog.Any("err", err))
 	}
 	return closed
 }

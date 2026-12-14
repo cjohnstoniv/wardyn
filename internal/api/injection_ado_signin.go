@@ -274,18 +274,17 @@ func (s *Server) resolvePendingADOReauth(ctx context.Context, owner, rowID strin
 	if s.cfg.Approvals == nil {
 		return nil
 	}
-	rows, err := s.pendingReauths(ctx)
-	if err != nil {
-		slog.WarnContext(ctx, "wardynd: could not list pending Azure DevOps sign-in requests after a capture; the next poll will resolve them",
-			slog.Any("err", err))
-		return nil
-	}
-	for _, ap := range rows {
+	match := map[string]string{"lane": adoApprovalLane, "owner": owner, "provider_id": rowID}
+	err := s.eachPendingReauth(ctx, match, func(ap types.ApprovalRequest) {
 		if sc, ok := adoReauthScope(ap); ok && sc.Owner == owner && sc.ProviderID == rowID {
 			if _, ok := s.reconcileADOReauth(ctx, ap); ok {
 				closed = append(closed, ap.RunID)
 			}
 		}
+	})
+	if err != nil {
+		slog.WarnContext(ctx, "wardynd: could not list pending Azure DevOps sign-in requests after a capture; the next poll will resolve them",
+			slog.Any("err", err))
 	}
 	return closed
 }

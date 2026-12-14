@@ -10,6 +10,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -55,24 +56,37 @@ func (s PG) ListPendingApprovalsForRuns(ctx context.Context, runIDs []uuid.UUID)
 	return collect(ctx, s.Pool, "list", "pending approvals for runs", q, []any{runIDs}, scanApproval)
 }
 
-// PendingApprovalsByKindPager reads the PENDING approvals of one kind, fleet-wide: a capture-time
-// resolver wants only the few credential_reauth rows, never the thousands of tool_call or egress
-// rows a sandbox can leave pending. A capability interface like ApprovalsKeysetByRunPager.
-type PendingApprovalsByKindPager interface {
-	ListPendingApprovalsByKind(ctx context.Context, kind types.ApprovalKind) ([]types.ApprovalRequest, error)
+// PendingReauthPager pages the PENDING credential_reauth approvals a capture can answer: those whose
+// requested_scope holds every non-empty value of match as a top-level string field (an empty value matches any
+// row), in id order after afterID, at most limit. A capture-time resolver reads only those, a page at a time,
+// never the fleet's other pending rows. A capability interface like ApprovalsKeysetByRunPager.
+type PendingReauthPager interface {
+	ListPendingReauthsPage(ctx context.Context, match map[string]string, afterID uuid.UUID, limit int) ([]types.ApprovalRequest, error)
 }
 
-var _ PendingApprovalsByKindPager = PG{}
+var _ PendingReauthPager = PG{}
 
-// ListPendingApprovalsByKind — see PendingApprovalsByKindPager. The partial approvals_state_idx
-// bounds the read to the pending set; the kind test is a row filter over it.
-func (s PG) ListPendingApprovalsByKind(ctx context.Context, kind types.ApprovalKind) ([]types.ApprovalRequest, error) {
+// ListPendingReauthsPage — see PendingReauthPager. The partial approvals_state_idx bounds the read to the pending
+// set; the kind and scope tests are row filters over it.
+func (s PG) ListPendingReauthsPage(ctx context.Context, match map[string]string, afterID uuid.UUID, limit int) ([]types.ApprovalRequest, error) {
+	held := map[string]string{}
+	for k, v := range match {
+		if v != "" {
+			held[k] = v
+		}
+	}
+	contains, err := json.Marshal(held)
+	if err != nil {
+		return nil, fmt.Errorf("store: marshal the reauth match: %w", err)
+	}
 	q := `
 		SELECT ` + approvalCols + `
 		FROM approvals
-		WHERE state = 'PENDING' AND kind = $1
-		ORDER BY requested_at DESC`
-	return collect(ctx, s.Pool, "list", "pending approvals by kind", q, []any{string(kind)}, scanApproval)
+		WHERE state = 'PENDING' AND kind = $1 AND requested_scope @> $2::jsonb AND id > $3
+		ORDER BY id
+		LIMIT $4`
+	return collect(ctx, s.Pool, "list", "pending reauth approvals", q,
+		[]any{string(types.ApprovalCredentialReauth), string(contains), afterID, limit}, scanApproval)
 }
 
 // ListExpiredPendingApprovals — see approval.Store. Keyset on id, so a failed row never makes the next
