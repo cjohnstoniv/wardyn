@@ -169,12 +169,12 @@ func (d *Driver) adoptedNetPolRefusal(ctx context.Context, ns string, runID uuid
 // outcome, and runSvc the run's Service, when it has one.
 func (d *Driver) bindGoverned(ctx context.Context, ns string, runSvc *corev1.Service, warm string, rollback func(error) (runner.Sandbox, error), in adoptedBind) (runner.Sandbox, error) {
 	// The rollback's teardown reads the run as governed by its NetworkPolicy, which a Kill during the wait may already
-	// have removed: the run's pods and ConfigMaps in its governed namespace go first here, whatever that read finds.
+	// have removed: the run's pods and ConfigMaps in every governed namespace go first here, whatever that read finds.
 	fail := func(err error) (runner.Sandbox, error) {
 		zero := int64(0)
-		if terr := d.teardownAdoptedPodsIn(context.Background(), in.spec.PodAdoption.Namespace, in.spec.RunID, teardownWaitFor(&zero), runnerGrace(&zero)); terr != nil {
-			slog.Error("wardynd: k8s substrate: CreateSandbox rollback could not remove the run's objects from its governed namespace",
-				slog.String("run_id", in.spec.RunID.String()), slog.String("create_err", err.Error()), slog.String("teardown_err", terr.Error()))
+		if ownErr, otherErr := d.teardownAdoptedPods(context.Background(), in.spec.RunID, in.spec.PodAdoption.Namespace, &zero); ownErr != nil || otherErr != nil {
+			slog.Error("wardynd: k8s substrate: CreateSandbox rollback could not remove the run's objects from the governed namespaces",
+				slog.String("run_id", in.spec.RunID.String()), slog.String("create_err", err.Error()), slog.Any("teardown_err", errors.Join(ownErr, otherErr)))
 		}
 		return rollback(err)
 	}
