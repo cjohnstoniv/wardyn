@@ -800,7 +800,7 @@ A `wardyn/v1` document with `kind: Run` is a draft of one run. Its `intent` hold
 - A tree is its first run and at most three generations below it.
 - A child run's token names its parent runs in nested `act` claims, nearest first, under the run's own (the embedded identity provider). Its model-gateway token does too, with the first run's portal in `wardyn_delegate`; that portal's revoke with `cut_in_flight=true` cuts every run in the tree and refuses their revives. Under SPIRE the lineage is in the run's record and its audit rows only.
 - Under the first run's `max_run_model_tokens`, every run in the tree spends from that one budget.
-- Under a token budget on the first run, a child run starts only where the runner can hold a live run's model calls in place (Kubernetes); elsewhere it is refused `409` `child_run_budget_unsupported`. When the tree has used the budget, every run in it is held, and a run whose proxy does not confirm the hold, or that has no sandbox yet, is killed.
+- Under a token budget on the first run, a child run starts only where the runner can hold a live run's model calls in place (Kubernetes); elsewhere it is refused `409` `child_run_budget_unsupported`. When the tree has used the budget, every run in it is held, and a run whose proxy does not confirm the hold, or that has no sandbox yet, is killed. A run kept lost with its proxy stopped is neither held nor killed: a revive starts its new proxy with its token budget spent.
 - The child's model token budget, call rate and allowed models are never wider than the parent's own.
 - The child's ceiling is refused, never clamped: when the parent's current authority is wider anywhere than the owner's current ceiling, the create answers `403` `child_run_widens` and names the field.
 - The child's repositories and mounts must be within the parent's: a source the parent never had, from its `policy_overlay` or a workspace that gained it since the parent started, answers `403` `child_run_widens`. Once the child is dispatched, its whole policy is compared with the parent's again, and a child wider anywhere ends `failed` before its sandbox is created, with a failure that names the field.
@@ -1843,6 +1843,7 @@ sending `error` alone — completing the sweep this issue tracks:
 | `move_harness_login` | `409` on `POST /runs/{id}/move`: a run someone signed in to a harness inside does not move. |
 | `move_machine_kind_unsupported` | `409` on `POST /runs/{id}/move`: a macOS, Linux VM or Windows VM run. |
 | `move_gpu` | `409` on `POST /runs/{id}/move`: a run with a GPU does not move. |
+| `move_child_run` | `409` on `POST /runs/{id}/move`: a child run, or a run with a child run not yet ended, does not move. |
 | `run_move_inputs` | `409` on `POST /runs/{id}/move`: a run with inputs does not move; they are in memory in its sandbox. |
 | `move_spec_unrecorded` | `409` on `POST /runs/{id}/move`: the run has no recorded sandbox spec. |
 | `move_pause_refused` | `409` on `POST /runs/{id}/move`, and a failed move's reason: the run cannot be stopped, or its pause's revoke is not complete. |

@@ -169,6 +169,21 @@ func (s *Server) seedModelBudget(ctx context.Context, run types.AgentRun, cfg *p
 		return refuse(http.StatusServiceUnavailable, reasonReviveModelBudgetUnread, modelBudgetUnreadMsg)
 	}
 	cfg.ModelBudget.SpentTokens = max(cfg.ModelBudget.SpentTokens, spentModelTokens(sum, cfg.ModelBudget.MaxTokens))
+	// A run in a tree whose first run's budget is spent starts with its own budget spent: the tree's hold lived in
+	// the old proxy alone, and the tree's hold neither pushes to nor kills a run kept with its proxy stopped (holdTree).
+	if rt, ok := s.cfg.Store.(store.RunTrees); ok {
+		rootID := run.ID
+		if run.RootRunID != nil {
+			rootID = *run.RootRunID
+		}
+		_, spent, err := s.treeSpent(ctx, rt, rootID)
+		if err != nil {
+			return refuse(http.StatusServiceUnavailable, reasonReviveModelBudgetUnread, modelBudgetUnreadMsg)
+		}
+		if spent {
+			cfg.ModelBudget.SpentTokens = max(cfg.ModelBudget.SpentTokens, cfg.ModelBudget.MaxTokens)
+		}
+	}
 	return nil
 }
 

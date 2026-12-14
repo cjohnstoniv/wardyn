@@ -115,6 +115,39 @@ func (s *Server) treeRootMax(ctx context.Context, rt store.RunTrees, rootID uuid
 	return rootCfg.ModelBudget.MaxTokens, nil
 }
 
+// treeSpent reports whether rootID's tree has reached its first run's token budget (rootMax, 0 when the tree has
+// none): its ledger, or the first run's own usage, at or past the budget, or an uncounted answer that ended it.
+func (s *Server) treeSpent(ctx context.Context, rt store.RunTrees, rootID uuid.UUID) (rootMax int64, spent bool, err error) {
+	if rootMax, err = s.treeRootMax(ctx, rt, rootID); err != nil || rootMax <= 0 {
+		return 0, false, err
+	}
+	tokens, exhausted, err := rt.RunTreeLedger(ctx, rootID)
+	if err != nil {
+		return 0, false, fmt.Errorf("read the tree's ledger: %w", err)
+	}
+	// The ledger starts at 0 for a first run that spent tokens before it existed, so its own usage counts too, as a
+	// child's create counts it (childRunTreeBudget). A read that fails leaves the ledger alone.
+	if own, ok := s.rootUsageTokens(ctx, rootID, rootMax); ok {
+		tokens = max(tokens, own)
+	}
+	return rootMax, exhausted || tokens >= rootMax, nil
+}
+
+// keptWithoutProxy reports whether a run is kept lost (run_lost.go, run_lease.go) with its proxy's stop confirmed:
+// it makes no model call, so the tree's hold neither pushes to it nor kills it for not answering, and a revive starts
+// its new proxy held instead (seedModelBudget). A kept run whose stop failed (containment_error) or whose loss's cut is
+// still pending, or read as unknown, may still have a proxy, so it is held as a live run is.
+func (s *Server) keptWithoutProxy(ctx context.Context, run types.AgentRun) bool {
+	if run.LostAt == nil || run.ContainmentErrorAt != nil {
+		return false
+	}
+	if lc, ok := s.cfg.Store.(store.RunLostCutter); ok {
+		pending, err := lc.RunLostCutPending(ctx, run.ID)
+		return err == nil && !pending
+	}
+	return true
+}
+
 // holdTree is holdTreeIfSpent's body.
 func (s *Server) holdTree(ctx context.Context, runID uuid.UUID) {
 	log := func(what string, err error) {
@@ -136,26 +169,13 @@ func (s *Server) holdTree(ctx context.Context, runID uuid.UUID) {
 			return
 		}
 	}
-	rootMax, err := s.treeRootMax(ctx, rt, root.ID)
+	rootMax, spent, err := s.treeSpent(ctx, rt, root.ID)
 	if err != nil {
-		log("read the first run's token budget", err)
+		log("read the tree's token budget", err)
 		return
 	}
-	if rootMax <= 0 {
-		return // no token budget to hold
-	}
-	tokens, exhausted, err := rt.RunTreeLedger(ctx, root.ID)
-	if err != nil {
-		log("read the tree's ledger", err)
-		return
-	}
-	// The ledger starts at 0 for a first run that spent tokens before it existed, so its own usage counts too, as a
-	// child's create counts it (childRunTreeBudget). A read that fails leaves the ledger alone.
-	if own, ok := s.rootUsageTokens(ctx, root.ID, rootMax); ok {
-		tokens = max(tokens, own)
-	}
-	if !exhausted && tokens < rootMax {
-		return
+	if !spent {
+		return // no token budget to hold, or one not yet reached
 	}
 	if _, running := treeHolds.LoadOrStore(root.ID, struct{}{}); running {
 		return
@@ -169,14 +189,14 @@ func (s *Server) holdTree(ctx context.Context, runID uuid.UUID) {
 	}
 	var targets []types.AgentRun
 	for _, d := range live {
-		if !d.State.IsTerminal() {
+		if !d.State.IsTerminal() && !s.keptWithoutProxy(ctx, d) {
 			targets = append(targets, d)
 		}
 	}
 	if fresh, err := s.cfg.Store.GetRun(ctx, root.ID); err == nil {
 		root = fresh
 	}
-	if !root.State.IsTerminal() {
+	if !root.State.IsTerminal() && !s.keptWithoutProxy(ctx, root) {
 		targets = append(targets, root)
 	}
 	if len(targets) == 0 {
@@ -184,7 +204,7 @@ func (s *Server) holdTree(ctx context.Context, runID uuid.UUID) {
 	}
 	// A first run with no live child is held by its own proxy's count once its own usage has reached the budget, so
 	// the hold is skipped, and no kill follows a hold it could not confirm, only when all three hold:
-	//   (a) no descendant of the first run is non-terminal,
+	//   (a) no descendant of the first run is a target (non-terminal, and not kept with its proxy stopped),
 	//   (b) the first run is the only target, and
 	//   (c) its own usage, from its own stored rows, has reached the first run's own stored token budget.
 	// A usage read that fails is no proof of (c): the hold is pushed, and a run that cannot confirm it is killed.

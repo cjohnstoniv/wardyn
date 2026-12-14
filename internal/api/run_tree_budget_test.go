@@ -679,3 +679,71 @@ func TestHoldTreeWritesItsSuccessRowAsThePushRunsOut(t *testing.T) {
 		}
 	}
 }
+
+// lose marks run lost (an outage), with its cut confirmed (proxy stopped) unless cutPending, and with a stop failure
+// when stopFailed.
+func (r *treeHoldRig) lose(t *testing.T, run types.AgentRun, cutPending, stopFailed bool) {
+	t.Helper()
+	if _, err := r.pg.Pool.Exec(context.Background(), `UPDATE agent_runs SET lost_at = now(), lost_reason = 'outage',
+		lost_gen = lost_gen + 1, lost_cut_gen = CASE WHEN $2 THEN lost_gen + 1 ELSE NULL END,
+		containment_error = CASE WHEN $3 THEN 'stop failed' ELSE '' END,
+		containment_error_at = CASE WHEN $3 THEN now() ELSE NULL END WHERE id = $1`, run.ID, cutPending, stopFailed); err != nil {
+		t.Fatalf("mark the run lost: %v", err)
+	}
+}
+
+// A child kept lost with its proxy stopped makes no model call: the tree's hold neither pushes to it nor kills it
+// when its proxy cannot answer. A lost child whose cut is still pending, or whose stop failed, may still have a
+// proxy, so it is held as a live run is and killed when it cannot confirm.
+func TestHoldTreeLeavesALostChildAlone(t *testing.T) {
+	r := newTreeHoldRig(t, 1000)
+	spender := r.run(t, &r.root, true)
+	lost, pending, failed := r.run(t, &r.root, true), r.run(t, &r.root, true), r.run(t, &r.root, true)
+	r.lose(t, lost, false, false)
+	r.lose(t, pending, true, false)
+	r.lose(t, failed, false, true)
+	r.rn.answer = func(ref string, n *runner.ProxyNarrowing) (runner.ProxyNarrowState, error) {
+		if ref == spender.SandboxRef || ref == r.root.SandboxRef {
+			return echoHold(ref, n)
+		}
+		return runner.ProxyNarrowState{}, runner.ErrNarrowNotSent // no proxy pod to read
+	}
+	r.spend(t, spender, 1000)
+	r.srv.holdTree(context.Background(), spender.ID)
+	if got := r.state(t, lost.ID); got != types.RunRunning || r.pushes(lost.SandboxRef) != 0 {
+		t.Errorf("a lost child with its proxy stopped: state %s, %d pushes; want RUNNING and none", got, r.pushes(lost.SandboxRef))
+	}
+	if ev := findAudit(r.h.audit.snapshot(), lost.ID, "run.budget.hold", "failure"); ev != nil {
+		t.Errorf("a lost child with its proxy stopped has a hold failure row: %+v", ev)
+	}
+	r.wantKilledUnconfirmed(t, "a lost child whose cut is pending", pending)
+	r.wantKilledUnconfirmed(t, "a lost child whose stop failed", failed)
+	for name, run := range map[string]types.AgentRun{"the first run": r.root, "the spending child": spender} {
+		if r.pushes(run.SandboxRef) != 1 || r.state(t, run.ID) != types.RunRunning {
+			t.Errorf("%s: %d pushes, state %s; want one and RUNNING", name, r.pushes(run.SandboxRef), r.state(t, run.ID))
+		}
+	}
+}
+
+// A revived run of a tree that has reached its first run's budget starts with its own budget spent, though its own
+// usage is below it: its old proxy's hold is gone with that proxy. Below the tree's budget, the seed is its own usage.
+func TestReviveSeedStartsHeldInASpentTree(t *testing.T) {
+	for name, tc := range map[string]struct {
+		siblingSpent int64
+		want         int64
+	}{
+		"spent tree":     {1000, 600},
+		"tree below max": {999, 0},
+	} {
+		r := newTreeHoldRig(t, 1000)
+		revived, sibling := r.run(t, &r.root, true), r.run(t, &r.root, true)
+		r.spend(t, sibling, tc.siblingSpent)
+		cfg := &proxy.Config{ModelBudget: &proxy.ModelBudgetConfig{MaxTokens: 600}}
+		if rerr := r.srv.seedModelBudget(context.Background(), revived, cfg, types.ActorHuman, "sub-owner"); rerr != nil {
+			t.Fatalf("%s: seed refused: %+v", name, rerr)
+		}
+		if cfg.ModelBudget.SpentTokens != tc.want {
+			t.Errorf("%s: SpentTokens = %d, want %d", name, cfg.ModelBudget.SpentTokens, tc.want)
+		}
+	}
+}

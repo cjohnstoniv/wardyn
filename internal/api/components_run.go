@@ -158,6 +158,10 @@ func (s *Server) applyRunComponents(r *http.Request, req createRunRequest, spec 
 	if refusal := s.ownMCPKeysAsQueued(r.Context(), comps); refusal != nil {
 		return runComponents{}, refusal
 	}
+	if refused := s.ownMCPKeyOrgCollision(r.Context(), comps); refused != nil {
+		s.auditComponentRefusal(r, *refused)
+		return runComponents{}, refused.refusal
+	}
 	comps.expand(spec)
 	return comps, nil
 }
