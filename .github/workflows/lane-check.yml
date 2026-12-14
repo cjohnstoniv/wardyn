@@ -165,6 +165,22 @@ jobs:
         env:
           PUPPETEER_SKIP_DOWNLOAD: '1'
 
+  # The daemon-free shell regression tests, which ci.yml runs in its compose job. Without them a lane's tests/scripts reds only show on the train.
+  scripts:
+    name: shell regression tests
+    if: startsWith(github.ref, 'refs/heads/lane/') && !inputs.sandbox_qual && !inputs.tetragon_qual
+    runs-on: ubuntu-26.04
+    # The shell regression tests alone took over 9 minutes on 0.11 (claims-match-code is about 5).
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # node: test-check-managed-settings-drift.sh drives the probe's WebFetch stand-in offline.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - name: Shell regression tests (scripts/test-*.sh)
+        run: make test-scripts
+
   unit:
     name: go (unit, ${{ matrix.part }}/2)
     if: startsWith(github.ref, 'refs/heads/lane/') && !inputs.sandbox_qual && !inputs.tetragon_qual
