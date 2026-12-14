@@ -638,6 +638,7 @@ func (q queuedCreate) warnings(s *Server, r *http.Request, created types.AgentRu
 		locked: ceilingForDispatch(q.f.ceiling, q.f.adoGrade, q.f.bedrockGrade).agentGuardrailLocks, class: q.f.enforced, place: q.f.place, comps: q.f.comps}, nil)...)
 	warnings = append(warnings, s.repoSourceWarnings(ctx, created.ID, q.f.spec, q.req)...)
 	warnings = append(warnings, q.f.fitWarnings...)
+	warnings = append(warnings, s.ownMCPKeyWarnings(ctx, q.req, q.f.comps)...)
 	warnings = append(warnings, q.f.end.warnings(created)...)
 	warnings = append(warnings, queuedServiceWarnings(created, q.f.ceiling.Limits.RunLimits, q.f.end)...)
 	warnings, _ = appendCredentialConfinementAdvisory(warnings, q.f.spec, q.f.enforced, q.f.modelCred.Kind)

@@ -269,7 +269,7 @@ func TestMCPOwnSandboxSwitchAtSaveAndAdmission(t *testing.T) {
 			t.Errorf("%+v save: %q %q", tc, reason, msg)
 		}
 		if refusal == nil || refusal.status != http.StatusUnprocessableEntity || refusal.body.Reason != reasonMCPOwnSandboxOff ||
-			refusal.body.Error != "MCP servers that start from a command are turned off here. Remove files, or ask an administrator." {
+			refusal.body.Error != "MCP servers that start from a command are turned off here. Remove own-files, or ask an administrator." {
 			t.Errorf("%+v gate: %+v", tc, refusal)
 		}
 	}
