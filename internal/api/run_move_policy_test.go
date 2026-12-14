@@ -388,7 +388,7 @@ func TestMovePolicyNarrowsOrRefuses(t *testing.T) {
 	// the cause was, is left out as above.
 	imposed := noRules
 	imposed.AgentPolicy.Hold, imposed.AgentPolicy.HoldImposed = true, holdByAutonomy
-	if _, _, refusal := moveSettingsFallback(imposed, noFiles); !strings.Contains(refusal, settings) || !strings.Contains(refusal, holdByAutonomy) {
+	if _, _, refusal := moveSettingsFallback(imposed, noFiles); !strings.Contains(refusal, settings) || !strings.Contains(refusal, holdCausePhrase(holdByAutonomy)) {
 		t.Errorf("an imposed hold at a gap: %q, want a refusal naming %s and the cause", refusal, settings)
 	}
 	chosen := imposed

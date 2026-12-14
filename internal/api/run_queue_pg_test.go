@@ -286,9 +286,9 @@ func TestPG_QueuedImposedHoldIsRefusedAtStart(t *testing.T) {
 		r := e.run(waiting.ID)
 		return r.State == types.RunFailed && r.FailureHint != ""
 	})
-	const prefix = "This run was not launched: its tool calls wait for a Wardyn approval because of " + holdByPolicyRules
+	prefix := "This run was not launched: its tool calls wait for a Wardyn approval because of " + holdCausePhrase(holdByPolicyRules)
 	if got := e.run(waiting.ID); !strings.HasPrefix(got.FailureHint, prefix) || !strings.Contains(got.FailureHint, "does not deliver managed files") {
-		t.Errorf("failure hint = %q, want the imposed-hold refusal naming %q", got.FailureHint, holdByPolicyRules)
+		t.Errorf("failure hint = %q, want the imposed-hold refusal starting %q", got.FailureHint, prefix)
 	}
 	if n := e.runner.creates(); n != 0 {
 		t.Errorf("sandbox creates = %d, want none for a refused start", n)

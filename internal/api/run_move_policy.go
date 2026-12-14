@@ -758,8 +758,9 @@ func moveSettingsFallback(rec runSandboxSpecRecord, caps runner.Capabilities) (d
 		case f.Path == rec.AgentPolicy.Path && rec.AgentPolicy.ToolRules > 0:
 			return false, "", fmt.Sprintf("The destination cannot vouch for the managed file %s, which holds the run's tool rules: %s", f.Path, reason)
 		case f.Path == rec.AgentPolicy.Path && imposedHoldUndelivered(rec.AgentPolicy.HoldImposed, rec.AgentPolicy.Hold, claudeCodeHarness, reason):
+			cause := holdCausePhrase(rec.AgentPolicy.HoldImposed)
 			return false, "", fmt.Sprintf("The destination cannot vouch for the managed file %s, which this run's hold needs: its tool calls wait for a Wardyn approval because of %s: %s. "+
-				"Move it to a runner that delivers managed files, such as Docker or Kubernetes, or ask an admin to change %s.", f.Path, rec.AgentPolicy.HoldImposed, reason, rec.AgentPolicy.HoldImposed)
+				"Move it to a runner that delivers managed files, such as Docker or Kubernetes, or ask an admin to change %s.", f.Path, cause, reason, cause)
 		case f.Path == rec.AgentPolicy.Path:
 			drop, withheld = !deliverable, reason
 		}

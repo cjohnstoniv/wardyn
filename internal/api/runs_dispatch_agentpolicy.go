@@ -243,13 +243,29 @@ func managedFilesGap(caps runner.Capabilities, class types.ConfinementClass) (re
 	}
 }
 
-// The causes holdImposedBy names, each a phrase the refusal sentence ends on.
+// The causes holdImposedBy names: tokens, since a run's sandbox spec record keeps one (hold_imposed), each rendered
+// into the refusal sentence by holdCausePhrase.
 const (
-	holdByProfile     = "your governance profile's tool rules"
-	holdByAutonomy    = "this run's autonomy level (L1)"
-	holdByInnerWalls  = "the run policy's harness_inner_walls.approvals"
-	holdByPolicyRules = "the run policy's tool rules"
+	holdByProfile     = "profile_tool_rules"
+	holdByAutonomy    = "autonomy_l1"
+	holdByInnerWalls  = "policy_inner_walls"
+	holdByPolicyRules = "policy_tool_rules"
 )
+
+// holdCausePhrase is the words a refusal names a cause with; a token this release does not know reads as itself.
+func holdCausePhrase(cause string) string {
+	switch cause {
+	case holdByProfile:
+		return "your governance profile's tool rules"
+	case holdByAutonomy:
+		return "this run's autonomy level (L1)"
+	case holdByInnerWalls:
+		return "the run policy's harness_inner_walls.approvals"
+	case holdByPolicyRules:
+		return "the run policy's tool rules"
+	}
+	return cause
+}
 
 // holdImposedBy names the first of the causes that put a background run on the hold lane whatever the person sent: the
 // governance profile's tool rules (effectiveToolApprovals), the autonomy level (autonomyDerive), the policy's
@@ -297,9 +313,10 @@ func imposedHoldUndelivered(imposed string, hold bool, harness, gap string) bool
 
 // imposedHoldRefusal is the sentence both refuse with: the cause, the runner's gap, and what to change.
 func imposedHoldRefusal(imposed, gap string) agentPolicyRefusal {
+	cause := holdCausePhrase(imposed)
 	return agentPolicyRefusal(fmt.Sprintf("This run was not launched: its tool calls wait for a Wardyn approval because of %s, "+
 		"and Claude Code needs its managed settings for that, which this runner cannot deliver or vouch for: %s. "+
-		"Launch it on a runner that delivers managed files, such as Docker or Kubernetes, or ask an admin to change %s.", imposed, gap, imposed))
+		"Launch it on a runner that delivers managed files, such as Docker or Kubernetes, or ask an admin to change %s.", cause, gap, cause))
 }
 
 // managedSettingsRun is what the 201's warning reads of a run: the create
