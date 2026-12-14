@@ -136,6 +136,36 @@ func TestSecondHuman_RefusesTheCreatorsEmailUnderAnotherPrincipal(t *testing.T) 
 	}
 }
 
+// TestRunAuthorSharesEmailCountsEverySponsor: for a service identity's run the four-eyes mailbox check compares the
+// decider's email, case-folded, with the sign-in record of the recorded human author and of every current sponsor
+// and co-sponsor, the people runAuthoredBy counts by principal. Another mailbox does not match, and an identity
+// that cannot be read is an error, never "no match".
+func TestRunAuthorSharesEmailCountsEverySponsor(t *testing.T) {
+	f := newDCFix(t, func(f *dcFix) {
+		dcServiceRun("sub-sponsor", "sub-author")(f)
+		f.svc.CoSponsors = []types.ServiceSponsorship{{Sponsor: "sub-co"}}
+	})
+	f.withMailboxes(map[string]store.SignInRecord{
+		"sub-author":  {Principal: "sub-author", Email: "author@corp.example"},
+		"sub-sponsor": {Principal: "sub-sponsor", Email: "sponsor@corp.example"},
+		"sub-co":      {Principal: "sub-co", DirectoryEmail: "co@corp.example"},
+	})
+	ctx := context.Background()
+	for email, want := range map[string]bool{
+		"Author@Corp.Example": true, "SPONSOR@corp.example": true, "co@corp.example": true,
+		"outsider@corp.example": false, "": false,
+	} {
+		if got, err := f.srv.runAuthorSharesEmail(ctx, f.run, email); err != nil || got != want {
+			t.Errorf("runAuthorSharesEmail(%q) = %v, %v, want %v", email, got, err, want)
+		}
+	}
+	gone := f.run
+	gone.CreatedBy = types.ServicePrincipalPrefix + "gone"
+	if _, err := f.srv.runAuthorSharesEmail(ctx, gone, "outsider@corp.example"); err == nil {
+		t.Error("runAuthorSharesEmail on an unreadable service identity: nil error, want one")
+	}
+}
+
 // TestSecondHuman_AdminTokenBreakGlass pins the documented BYPASS, so the
 // exemption is a tested property rather than an accident someone later "fixes"
 // into a lockout. A bare admin-token caller is attributed system/admin-token
