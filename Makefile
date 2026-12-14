@@ -1818,12 +1818,18 @@ DCO_RANGE ?= origin/main..HEAD
 # own range, merges included, must carry Signed-off-by, even a GitHub-committed
 # one (e.g. from "Update branch") landed on the branch itself (#1070).
 DCO_ALLOW_GITHUB_MERGES ?= 0
+# DCO_EXEMPT names commits that carry no Signed-off-by and are accepted as they are: history already pushed, which
+# a rewrite and force push would be the only other fix for. Each line is a full commit id, then its reason; `#`
+# starts a comment. A new commit is signed, never added here.
+DCO_EXEMPT ?= $(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/dco-exempt.txt
 dco: ## Every commit in DCO_RANGE (merges included) carries a Signed-off-by trailer
 	@echo "Checking DCO sign-off (Signed-off-by) over: $(DCO_RANGE)..."
 	@signoffs=$$(git log $(DCO_RANGE) --format='%H%x09%P%x09%ce%x09%GK%x09%(trailers:key=Signed-off-by,valueonly,separator=%x2C)') \
 	  || { echo "ERROR: git log failed for DCO_RANGE=$(DCO_RANGE) (bad/unreachable range) — failing closed"; exit 1; }; \
-	bad=$$(printf '%s\n' "$$signoffs" | awk -F'\t' -v gh=$(DCO_ALLOW_GITHUB_MERGES) \
-	  '$$1=="" {next} gh==1 && split($$2,p," ")>1 && $$3=="noreply@github.com" && $$4=="B5690EEEBB952194" {next} $$5 !~ /.+ <.+@.+>/ {print $$1}'); \
+	bad=$$(printf '%s\n' "$$signoffs" | awk -F'\t' -v gh=$(DCO_ALLOW_GITHUB_MERGES) -v exf="$(DCO_EXEMPT)" \
+	  'BEGIN { while ((getline l < exf) > 0) { split(l, x, /[ \t]/); if (length(x[1]) == 40 && x[1] ~ /^[0-9a-f]+$$/) skip[x[1]] = 1 } } \
+	  $$1=="" {next} ($$1 in skip) {next} gh==1 && split($$2,p," ")>1 && $$3=="noreply@github.com" && $$4=="B5690EEEBB952194" {next} $$5 !~ /.+ <.+@.+>/ {print $$1}') \
+	  || { echo "ERROR: the dco check's awk failed — failing closed"; exit 1; }; \
 	[ -z "$$bad" ] || { echo "ERROR: commit(s) lack a well-formed 'Signed-off-by: Name <email>' trailer:"; echo "$$bad"; echo "Add it with: git commit --signoff (or git commit -s)"; exit 1; }; \
 	echo "All commits carry Signed-off-by. DCO check passed."
 

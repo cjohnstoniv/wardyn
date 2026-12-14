@@ -176,7 +176,7 @@ else
 fi
 [[ "$(y "$pol | .spec.matchConditions | length" "$TMP/on.out")" == 0 ]] \
   || die "released: the policy has a match condition, so the subresource refusals would not hold on a held pod"
-[[ "$(y "$pol | .spec.validations[0].expression + \" | \" + .spec.validations[1].expression" "$TMP/on.out")" == "request.subResource != 'ephemeralcontainers' | request.subResource != 'resize'" ]] \
+[[ "$(y "$pol | .spec.validations[0].expression + \" | \" + .spec.validations[1].expression" "$TMP/on.out")" == "!has(request.subResource) || request.subResource != 'ephemeralcontainers' | !has(request.subResource) || request.subResource != 'resize'" ]] \
   || die "released: the first two validations are not the ephemeralcontainers and resize refusals, with no gate test"
 [[ "$(y 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "default-r-wardyn-adoption-netpol") | .spec.matchConstraints.resourceRules | map(.apiGroups[0] + "/" + .resources[0]) | join(",")' "$TMP/on.out")" == "networking.k8s.io/networkpolicies,cilium.io/ciliumnetworkpolicies,crd.projectcalico.org/networkpolicies" ]] \
   || die "netpol: the policy does not match NetworkPolicy, CiliumNetworkPolicy and the Calico CRD policy"

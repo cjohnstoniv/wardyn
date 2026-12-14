@@ -163,9 +163,10 @@ spec:
     - name: released
       expression: "!(has(oldObject.spec.schedulingGates) && oldObject.spec.schedulingGates.exists(g, g.name == 'wardyn.dev/adopt'))"
   validations:
-    - expression: "request.subResource != 'ephemeralcontainers'"
+    # A plain pod update carries no subResource key at all, and CEL fails a read of a missing key, so has() comes first.
+    - expression: "!has(request.subResource) || request.subResource != 'ephemeralcontainers'"
       message: "a pod in a Wardyn governed namespace may not take an ephemeral container"
-    - expression: "request.subResource != 'resize'"
+    - expression: "!has(request.subResource) || request.subResource != 'resize'"
       message: "a pod in a Wardyn governed namespace may not be resized in place"
     - expression: "!variables.released || (has(oldObject.metadata.labels) == has(object.metadata.labels) && (!has(object.metadata.labels) || oldObject.metadata.labels == object.metadata.labels))"
       message: "a pod Wardyn has released may not change its labels"

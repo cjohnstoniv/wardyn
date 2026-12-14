@@ -114,7 +114,7 @@ func (c resolveCountedTransport) RoundTrip(r *http.Request) (*http.Response, err
 
 // resolveAgainst resolves one credential from a control plane answering status and body, and returns the result
 // and the bytes the proxy read from the response.
-func resolveAgainst(t *testing.T, status int, body func(io.Writer)) (types.ResolvedInjection, error, int64) {
+func resolveAgainst(t *testing.T, status int, body func(io.Writer)) (types.ResolvedInjection, int64, error) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(status)
@@ -124,7 +124,7 @@ func resolveAgainst(t *testing.T, status int, body func(io.Writer)) (types.Resol
 	var read atomic.Int64
 	client := &http.Client{Transport: resolveCountedTransport{srv.Client().Transport, &read}}
 	ri, err := resolveInjectionQuery(context.Background(), srv.URL, "tok", uuid.New(), nil, client)
-	return ri, err, read.Load()
+	return ri, read.Load(), err
 }
 
 // The largest supported answer resolves; an oversized success or error answer is refused after a bounded read.
@@ -134,13 +134,13 @@ func TestResolveInjection_ResponseIsBounded(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(types.ResolvedInjection{Host: "api.test", Header: "x-api-key", Value: value, JTI: "j"})
 		}
 	}
-	ri, err, _ := resolveAgainst(t, http.StatusOK, envelope(strings.Repeat("a", maxInjectionResponse-200)))
+	ri, _, err := resolveAgainst(t, http.StatusOK, envelope(strings.Repeat("a", maxInjectionResponse-200)))
 	if err != nil || len(ri.Value) != maxInjectionResponse-200 {
 		t.Fatalf("largest supported answer: value %d bytes, err %v", len(ri.Value), err)
 	}
 
 	const huge = 8 << 20
-	ri, err, read := resolveAgainst(t, http.StatusOK, envelope(strings.Repeat("a", huge)))
+	ri, read, err := resolveAgainst(t, http.StatusOK, envelope(strings.Repeat("a", huge)))
 	if err == nil || ri.Value != "" {
 		t.Errorf("oversized success: value %d bytes, err %v, want a refusal with no value", len(ri.Value), err)
 	}
@@ -148,7 +148,7 @@ func TestResolveInjection_ResponseIsBounded(t *testing.T) {
 		t.Errorf("oversized success: read %d bytes, want at most %d", read, maxInjectionResponse+1)
 	}
 
-	_, err, read = resolveAgainst(t, http.StatusBadGateway, func(w io.Writer) { _, _ = io.WriteString(w, strings.Repeat("e", huge)) })
+	_, read, err = resolveAgainst(t, http.StatusBadGateway, func(w io.Writer) { _, _ = io.WriteString(w, strings.Repeat("e", huge)) })
 	if err == nil {
 		t.Error("oversized error answer resolved")
 	}

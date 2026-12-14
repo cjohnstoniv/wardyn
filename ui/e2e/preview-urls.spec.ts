@@ -47,7 +47,9 @@ test.describe("Preview URLs", () => {
   test.beforeAll(async ({ request }) => {
     const created = await request.post("/api/v1/runs", { headers: auth, data: { agent: "claude-code", repo: "acme/widgets", task: RUN_TASK } });
     expect(created.status(), await created.text()).toBe(201);
-    sql(`UPDATE agent_runs SET state = 'RUNNING', created_by = '${MEMBER_PRINCIPAL}' WHERE task = '${RUN_TASK}'`);
+    // Dispatch records a run's data_out rule before its sandbox exists; this run skips dispatch, so it records the
+    // allowed rule a preview needs. A RUNNING run with no rule recorded is refused data_out_unreadable.
+    sql(`UPDATE agent_runs SET state = 'RUNNING', data_out = 'allowed', created_by = '${MEMBER_PRINCIPAL}' WHERE task = '${RUN_TASK}'`);
     const got = await request.get("/api/v1/site-config", { headers: auth });
     expect(got.status(), await got.text()).toBe(200);
     priorPreviewURLs = ((await got.json()) as { features?: Record<string, unknown> }).features?.preview_urls;
@@ -65,7 +67,8 @@ test.describe("Preview URLs", () => {
     const body = (await got.json()) as Record<string, unknown>;
     for (const k of SERVER_OWNED_SITE_CONFIG_KEYS) delete body[k];
     const features = { ...((body.features as Record<string, unknown> | undefined) ?? {}) };
-    if (priorPreviewURLs === undefined) delete features.preview_urls;
+    // A write that leaves the key out keeps the stored one, so a switch that was never set goes back off.
+    if (priorPreviewURLs === undefined) features.preview_urls = { enabled: false };
     else features.preview_urls = priorPreviewURLs;
     await request.put("/api/v1/site-config", { headers: auth, data: { ...body, features } });
   });

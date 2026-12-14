@@ -701,6 +701,15 @@ func (p pgOver) MintAttachTicket(ctx context.Context, token string, t store.Atta
 	return p.PG.MintAttachTicket(ctx, token, t, now, expiresAt)
 }
 
+func (p pgOver) MintDelegatedToken(ctx context.Context, t types.DelegatedToken, raw string, now time.Time) (types.DelegatedToken, error) {
+	if o, ok := p.o.(interface {
+		MintDelegatedToken(context.Context, types.DelegatedToken, string, time.Time) (types.DelegatedToken, error)
+	}); ok {
+		return o.MintDelegatedToken(ctx, t, raw, now)
+	}
+	return p.PG.MintDelegatedToken(ctx, t, raw, now)
+}
+
 func (p pgOver) NarrowPrincipalGroups(ctx context.Context, principal string, portal string, groups []string, truncated bool, issuedAt time.Time) error {
 	if o, ok := p.o.(interface {
 		NarrowPrincipalGroups(context.Context, string, string, []string, bool, time.Time) error

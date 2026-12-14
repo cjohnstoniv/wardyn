@@ -4,7 +4,7 @@
 
 - A platform's own controller (a Deployment, a Job, an operator) creates a pod in a namespace you name as governed. Wardyn holds the pod at admission, checks it against a run you created first, and releases it only if it matches.
 - Once released, the pod's egress goes only through that run's proxy, and the run ends when the pod ends. Wardyn never edits the pod: the one change it makes is removing its own scheduling gate.
-- The control plane's own Kubernetes only, on Kubernetes 1.30 or later. No runner, no pool, and no organisation that requires session recording.
+- The control plane's own Kubernetes only, 1.30 or later. No runner, no organisation or pool requiring session recording.
 - Read [What Wardyn does not do](#what-wardyn-does-not-do) first. It is short and it is the cost of the design.
 
 ## What is claimed
@@ -184,7 +184,7 @@ The threat model states the boundary and these residuals: [B13b](../../threatmod
 
 ## Not supported
 
-- Runners, runner pools and organisation runners. The setting is for wardynd's own cluster, and `wardyn-runnerd` refuses it.
+- Self-hosted and organisation runners, or waiting in a pool's queue. The setting is for wardynd's own cluster, and `wardyn-runnerd` refuses it.
 - More than one pod per run. The ticket holds one pod.
 - Organisations that require session recording, and runs whose policy sets a recording level above `off`.
 - An `Idempotency-Key` on the create.

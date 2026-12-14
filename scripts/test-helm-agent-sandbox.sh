@@ -345,7 +345,7 @@ ok "keep with the run Service off is refused whether set by value, env or extraE
 
 # A second render in the release namespace (no runsNamespace) binds that namespace.
 render -f "$ALLON" --set k8s.agentSandbox.enabled=true --set k8s.runsNamespace= --set k8s.allowRunsInReleaseNamespace=true -n relns >"$TMP/rel.out"
-[[ "$(y "$bind | .spec.matchResources.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]" "$TMP/rel.out")" == "relns" ]] \
+[[ "$(y "select(.kind == \"ValidatingAdmissionPolicyBinding\" and .spec.policyName == \"relns-r-wardyn-sandbox-pod-gate\") | .spec.matchResources.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]" "$TMP/rel.out")" == "relns" ]] \
   || die "on: with no runsNamespace the binding is not the release namespace"
 ok "on: no runsNamespace binds the release namespace"
 
