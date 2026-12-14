@@ -108,12 +108,11 @@ const (
 	reasonDecisionAlwaysHostDenied       = "decision_always_host_denied"       // the host is on this deployment's permanent-egress reject list
 
 	// Push-content review (approvals_push.go).
-	reasonInvalidPushScope             = "invalid_push_scope"               // requested_scope failed PushContentScope.Validate or set a server-only field
-	reasonInvalidPushPathList          = "invalid_push_path_list"           // path_list does not verify against the requested scope
-	reasonPushContentUnattended        = "push_content_unattended"          // the run is unattended, so a push needing review is refused rather than held
-	reasonPushPathListCountUnavailable = "push_path_list_count_unavailable" // the per-run path-list count could not be read
-	reasonPushPathListCapReached       = "push_path_list_cap_reached"       // the run already holds the maximum number of pending push path lists
-	reasonPushNotHeld                  = "push_not_held"                    // the named approval is not a held push_content approval
+	reasonInvalidPushScope       = "invalid_push_scope"         // requested_scope failed PushContentScope.Validate or set a server-only field
+	reasonInvalidPushPathList    = "invalid_push_path_list"     // path_list does not verify against the requested scope
+	reasonPushContentUnattended  = "push_content_unattended"    // the run is unattended, so a push needing review is refused rather than held
+	reasonPushPathListCapReached = "push_path_list_cap_reached" // the run already holds the maximum number of pending push path lists
+	reasonPushNotHeld            = "push_not_held"              // the named approval is not a held push_content approval
 	// reasonPushPathListsRequirePostgres also covers approvals_push.go's earlier
 	// "run store unavailable" arm (#656 L1 fold): both fire on the identical
 	// s.cfg.Store == nil / not-a-*Store cause, one route apart, so one reason.

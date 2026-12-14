@@ -709,9 +709,16 @@ func (s *Server) handleInternalRequestApproval(w http.ResponseWriter, r *http.Re
 		Kind:           body.Kind,
 		RequestedScope: body.RequestedScope,
 	}
+	if body.PathList != nil {
+		capped = s.withPushPathList(capped, claims, req, *body.PathList)
+	}
 	created, err := s.cfg.Approvals.Request(capped, req)
 	if errors.Is(err, types.ErrApprovalPolicyUnknown) {
 		writeErrorReason(w, http.StatusServiceUnavailable, reasonApprovalPolicyUnknown, approvalPolicyUnknownBody)
+		return
+	}
+	if errors.Is(err, store.ErrPushPathListCap) {
+		writeErrorReason(w, http.StatusTooManyRequests, reasonPushPathListCapReached, pushPathListCapBody)
 		return
 	}
 	if err != nil {

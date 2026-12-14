@@ -777,7 +777,8 @@ func scanGrant(row pgx.Row) (types.CredentialGrant, error) {
 
 // CreateApproval inserts a new approval request. With approval notifications configured it also
 // inserts the approval's outbox rows in the same transaction, so no crash can leave an approval nobody
-// was told about; without them the INSERT is the only write.
+// was told about; without them the INSERT is the only write. A push_content raise's path list on ctx
+// (WithPushPathList) is stored, with its audit row, in the same transaction.
 func (s PG) CreateApproval(ctx context.Context, a types.ApprovalRequest) (types.ApprovalRequest, error) {
 	scopeJSON, err := json.Marshal(a.RequestedScope)
 	if err != nil {
@@ -796,6 +797,14 @@ func (s PG) CreateApproval(ctx context.Context, a types.ApprovalRequest) (types.
 	stamp, err := raiseStampTx(ctx, tx, a.RunID, a.Kind)
 	if err != nil {
 		return types.ApprovalRequest{}, err
+	}
+	list, withList := pushPathListOf(ctx, a)
+	if withList {
+		if _, n, err := lockRunPushPathLists(ctx, tx, a.ID, a.RunID); err != nil {
+			return types.ApprovalRequest{}, fmt.Errorf("store: count push path lists: %w", err)
+		} else if n >= list.Limit {
+			return types.ApprovalRequest{}, ErrPushPathListCap
+		}
 	}
 	// A zero RequestedAt (pgx sends Go's zero time as 0001-01-01, never NULL) means the database's
 	// clock, so the raise and its rejoin stamp share one; an explicit time is stored as given.
@@ -820,6 +829,11 @@ func (s PG) CreateApproval(ctx context.Context, a types.ApprovalRequest) (types.
 		}
 		return types.ApprovalRequest{}, err
 	}
+	if withList {
+		if err := insertPushPathListTx(ctx, tx, out.ID, list.List, &list.Audit); err != nil {
+			return types.ApprovalRequest{}, fmt.Errorf("store: store push path list: %w", err)
+		}
+	}
 	enq := notify.NewEnqueue(out.Kind, profileID)
 	var raised, queued int64
 	if enq.On() {
@@ -833,6 +847,9 @@ func (s PG) CreateApproval(ctx context.Context, a types.ApprovalRequest) (types.
 		return types.ApprovalRequest{}, fmt.Errorf("store: commit approval: %w", err)
 	}
 	enq.Done(ctx, out.ID, out.RunID, raised, queued)
+	if withList {
+		s.emitPushPathListRow(ctx, &list.Audit)
+	}
 	return out, nil
 }
 

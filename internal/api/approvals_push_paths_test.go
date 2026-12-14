@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/approval"
 	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
+	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
@@ -49,15 +51,17 @@ func raiseBody(kind types.ApprovalKind, scope any, list *types.PushPathList) str
 }
 
 // pathListStore is grantStore plus the path-list capability store.PG has,
-// its cap held under one mutex as store.PG holds it under one lock.
+// its cap held under one mutex as store.PG holds it under one lock, and the
+// list's audit row written with the list.
 type pathListStore struct {
 	grantStore
 	mu    sync.Mutex
 	lists map[uuid.UUID]types.PushPathList
 	runOf func(uuid.UUID) uuid.UUID
+	rec   *recRecorder
 }
 
-func (s *pathListStore) RecordPushPathList(_ context.Context, id, runID uuid.UUID, l types.PushPathList, limit int) (bool, error) {
+func (s *pathListStore) RecordPushPathList(ctx context.Context, id, runID uuid.UUID, l types.PushPathList, limit int, ev *types.AuditEvent) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.lists[id]; ok {
@@ -67,6 +71,9 @@ func (s *pathListStore) RecordPushPathList(_ context.Context, id, runID uuid.UUI
 		return false, store.ErrPushPathListCap
 	}
 	s.lists[id] = l
+	if ev != nil {
+		_ = s.rec.Record(ctx, *ev)
+	}
 	return true, nil
 }
 
@@ -120,6 +127,7 @@ func newPathFixture(t *testing.T, owner string) *pathFixture {
 		}},
 		lists: map[uuid.UUID]types.PushPathList{},
 		runOf: func(id uuid.UUID) uuid.UUID { ap, _ := aap.Get(context.Background(), id); return ap.RunID },
+		rec:   h.audit,
 	}
 	cfg := baseTestConfig(h, st)
 	cfg.OIDC = &oidc.Authenticator{}
@@ -321,7 +329,9 @@ func burstRaise(t *testing.T, n int, raise func(body string) int, actsAs string)
 // TestPushPathListCapUnderBurst: 100 concurrent raises of distinct pushes on
 // one run store exactly maxPushPathListsPerRun lists; every other raise is a
 // 429 and leaves no PENDING question without its list. At rest, the next raise
-// is a 429 that writes nothing. (Adopted from the #1087 review's probes.)
+// is a 429 that leaves no PENDING row and no list: this service double keeps
+// lists apart from rows, so its row is expired (TestPG_PushPathListCapUnderBurst
+// pins that Postgres writes no row at all). (Adopted from the #1087 review's probes.)
 func TestPushPathListCapUnderBurst(t *testing.T) {
 	f := newPathFixture(t, "sub-owner")
 	got := burstRaise(t, 100, func(body string) int { c, _ := f.raise(t, body); return c }, f.actsAs)
@@ -347,8 +357,15 @@ func TestPushPathListCapUnderBurst(t *testing.T) {
 	if code, _ := f.raise(t, raiseBody(types.ApprovalPushContent, scope, &list)); code != http.StatusTooManyRequests {
 		t.Errorf("a raise at rest past the cap: %d, want 429", code)
 	}
-	if r, l := f.counts(); r != rows || l != lists {
+	if r, l := f.counts(); r > rows+1 || l != lists {
 		t.Errorf("the refused raise wrote rows: approvals %d -> %d, lists %d -> %d", rows, r, lists, l)
+	}
+	f.aap.mu.Lock()
+	defer f.aap.mu.Unlock()
+	for _, ap := range f.aap.byID {
+		if _, before := byID[ap.ID]; !before && ap.State == types.ApprovalPending {
+			t.Errorf("the refused raise left PENDING row %s", ap.ID)
+		}
 	}
 }
 
@@ -388,7 +405,7 @@ func (a pgApprovalService) CountForMCPSandbox(ctx context.Context, runID uuid.UU
 
 // pgPathFixture is a Server over a throwaway, migrated Postgres with one
 // attended run holding a github_token grant.
-func pgPathFixture(t *testing.T) (*Server, store.PG, uuid.UUID, string, string) {
+func pgPathFixture(t *testing.T, mutate ...func(*Config)) (*Server, store.PG, uuid.UUID, string, string) {
 	t.Helper()
 	pool := throwawayPGPool(t)
 	ctx := context.Background()
@@ -397,6 +414,9 @@ func pgPathFixture(t *testing.T) (*Server, store.PG, uuid.UUID, string, string) 
 	cfg := baseTestConfig(h, pg)
 	cfg.Audit = store.Recorder{Pool: pool}
 	cfg.Approvals = pgApprovalService{PG: pg, rec: cfg.Audit}
+	for _, m := range mutate {
+		m(&cfg)
+	}
 	now := time.Now().UTC()
 	runID, grantID := uuid.New(), uuid.New()
 	if _, err := pg.CreateRun(ctx, types.AgentRun{
@@ -577,6 +597,129 @@ func TestPG_PushPathListCapUnderBurst(t *testing.T) {
 	}
 	if after, _ := pg.CountApprovalsForRun(ctx, runID); after != before {
 		t.Errorf("the refused raise wrote an approval: %d -> %d", before, after)
+	}
+}
+
+// raiseNthPush raises distinct push i of a run with a path list.
+func raiseNthPush(t *testing.T, srv *Server, token, actsAs string, i int) *httptest.ResponseRecorder {
+	t.Helper()
+	scope, list := heldPush(5, actsAs)
+	scope.Commits = []string{fmt.Sprintf("%040d", i+1)} // not all zeros: that is a delete
+	scope.Updates[0].New = scope.Commits[0]
+	return do(t, srv, http.MethodPost, "/api/v1/internal/approvals", token, raiseBody(types.ApprovalPushContent, scope, &list))
+}
+
+// TestPG_PushPathListRepeatAtTheCapJoinsItsRow: at exactly maxPushPathListsPerRun stored lists, the same push
+// raised again answers its original approval and stores nothing; a distinct push is a 429 that writes no row.
+func TestPG_PushPathListRepeatAtTheCapJoinsItsRow(t *testing.T) {
+	srv, pg, runID, token, actsAs := pgPathFixture(t)
+	ctx := context.Background()
+	var first types.ApprovalRequest
+	for i := range maxPushPathListsPerRun {
+		w := raiseNthPush(t, srv, token, actsAs, i)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("raise %d: status %d body %s", i, w.Code, w.Body.String())
+		}
+		if i == 0 {
+			_ = json.Unmarshal(w.Body.Bytes(), &first)
+		}
+	}
+	counts := func() (int, int) {
+		rows, rerr := pg.CountApprovalsForRun(ctx, runID)
+		lists, lerr := pg.CountPushPathLists(ctx, runID)
+		if rerr != nil || lerr != nil {
+			t.Fatalf("count: %v %v", rerr, lerr)
+		}
+		return rows, lists
+	}
+	rows, lists := counts()
+	w := raiseNthPush(t, srv, token, actsAs, 0)
+	var again types.ApprovalRequest
+	if _ = json.Unmarshal(w.Body.Bytes(), &again); w.Code != http.StatusCreated || again.ID != first.ID {
+		t.Fatalf("the same push at the cap: status %d id %s body %s, want 201 and its row %s", w.Code, again.ID, w.Body.String(), first.ID)
+	}
+	if r, l := counts(); r != rows || l != lists {
+		t.Errorf("the repeat wrote: approvals %d -> %d, lists %d -> %d", rows, r, lists, l)
+	}
+	if w := raiseNthPush(t, srv, token, actsAs, maxPushPathListsPerRun); w.Code != http.StatusTooManyRequests {
+		t.Errorf("a distinct push at the cap: status %d, want 429", w.Code)
+	}
+	if r, l := counts(); r != rows || l != lists {
+		t.Errorf("the refused push wrote: approvals %d -> %d, lists %d -> %d", rows, r, lists, l)
+	}
+}
+
+// TestPG_PushPathListIsStoredWithItsApproval: a raise and its path list are one write. While the list's write waits
+// on the run's path-list lock, the run has no PENDING row for a person to decide; once the lock is free, the row
+// lands with its list.
+func TestPG_PushPathListIsStoredWithItsApproval(t *testing.T) {
+	srv, pg, runID, token, actsAs := pgPathFixture(t)
+	ctx := context.Background()
+	tx, err := pg.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1, $2)`,
+		db.PushPathListLockClass, int32(crc32.ChecksumIEEE(runID[:]))); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- raiseNthPush(t, srv, token, actsAs, 0) }()
+	waited := false
+	for deadline := time.Now().Add(10 * time.Second); !waited && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		var n int
+		if err := pg.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+			AND classid::bigint = $1 AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
+			int64(db.PushPathListLockClass)).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		waited = n > 0
+	}
+	if !waited {
+		t.Fatal("the raise never waited on the run's path-list lock")
+	}
+	if pending, err := pg.ListPendingApprovalsForRuns(ctx, []uuid.UUID{runID}); err != nil || len(pending) != 0 {
+		t.Errorf("while the list's write waits, the run has %d PENDING rows (err %v), want none", len(pending), err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w := <-done
+	var ap types.ApprovalRequest
+	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &ap) != nil {
+		t.Fatalf("raise: status %d body %s", w.Code, w.Body.String())
+	}
+	if _, err := pg.GetPushPathList(ctx, ap.ID); err != nil {
+		t.Errorf("the raised row has no list: %v", err)
+	}
+}
+
+// TestPG_PushPathListAuditRowIsWrittenWithTheList: the list's approval.push_paths.record row is written in the
+// list's own transaction, so with the server's audit recorder failing every row, a raise and its retry still leave
+// exactly one, naming the stored list's digest.
+func TestPG_PushPathListAuditRowIsWrittenWithTheList(t *testing.T) {
+	srv, pg, _, token, actsAs := pgPathFixture(t, func(c *Config) { c.Audit = failingAuditRecorder{} })
+	ctx := context.Background()
+	var ap types.ApprovalRequest
+	for range 2 {
+		w := raiseNthPush(t, srv, token, actsAs, 0)
+		if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &ap) != nil {
+			t.Fatalf("raise: status %d body %s", w.Code, w.Body.String())
+		}
+	}
+	stored, err := pg.GetPushPathList(ctx, ap.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	var digest string
+	if err := pg.Pool.QueryRow(ctx, `SELECT count(*), COALESCE(max(data->>'stored_list_digest'), '')
+		FROM audit_events WHERE action = $1 AND target = $2`, pushPathsAuditAction, ap.ID.String()).Scan(&n, &digest); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 || digest != types.PushPathsDigest(stored.Paths) {
+		t.Errorf("%d %s rows naming digest %q, want one naming the stored list's %q", n, pushPathsAuditAction, digest, types.PushPathsDigest(stored.Paths))
 	}
 }
 
