@@ -824,7 +824,7 @@ func TestDefaultsChangedRow_AWSLanesDispatchWouldReSign(t *testing.T) {
 			t.Errorf("%s: aws_sigv4_at_proxy shown = %v, want %v", c.name, got, c.want)
 		}
 		if len(f.owners) != c.reads+1 || slices.ContainsFunc(f.owners, func(o string) bool { return o != "" }) {
-			t.Errorf("%s: component reads for owners %q, want %d of the organisation's, and one more for the tool-variable entry", c.name, f.owners, c.reads)
+			t.Errorf("%s: component reads for owners %q, want %d of the organisation's, and one more for the tool-variable and own-server entries", c.name, f.owners, c.reads)
 		}
 	}
 }

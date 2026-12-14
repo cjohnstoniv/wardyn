@@ -81,6 +81,10 @@ func holdConfirmed(st runner.ProxyNarrowState, pushed proxy.BudgetHold) bool {
 // its first run's token budget, or an uncounted answer ended it. A run whose proxy does not confirm the hold is
 // killed (cause budget_hold_unconfirmed). Runs on a background goroutine; the caller has already answered.
 func (s *Server) holdTreeIfSpent(runID uuid.UUID) {
+	// A store that keeps no run trees has no tree to hold, so no goroutine is started for it.
+	if _, ok := s.cfg.Store.(store.RunTrees); !ok {
+		return
+	}
 	s.goBackground(func() {
 		base := s.cfg.BaseCtx
 		if base == nil {

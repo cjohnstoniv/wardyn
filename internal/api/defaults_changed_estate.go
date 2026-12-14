@@ -19,35 +19,26 @@ import (
 // toolEnvNames are the variables the 0.11.2 change lets an organisation component's plain config set over dispatch's value.
 var toolEnvNames = []string{"GOTMPDIR", "GOCACHE", "GOMODCACHE", "MAVEN_OPTS", "GRADLE_OPTS"}
 
-// toolEnvComponent reports whether an organisation component's plain config names a variable of toolEnvNames.
-func (s *Server) toolEnvComponent(ctx context.Context) (bool, error) {
-	cs, ok := s.cfg.Store.(store.ComponentStore)
-	if !ok {
-		return false, nil
-	}
-	rows, err := cs.ListComponents(ctx, "")
-	if err != nil {
-		return false, err
-	}
-	return slices.ContainsFunc(rows, func(c types.Component) bool {
-		return c.Owner == "" && slices.ContainsFunc(toolEnvNames, func(n string) bool { _, set := c.Definition.Config[n]; return set })
-	}), nil
-}
-
-// ownPrefixedOrgMCP reports whether an organisation MCP component's server key starts with mcpOwnKeyPrefix, as orgMCPKeyFree
+// orgComponentEstate sets the estate fields read off the organisation's components, from one list:
+// ToolEnvComponent, an organisation component whose plain config names a variable of toolEnvNames, and
+// OwnPrefixedOrgMCP, an organisation MCP component whose server key starts with mcpOwnKeyPrefix, as orgMCPKeyFree
 // refuses a save to.
-func (s *Server) ownPrefixedOrgMCP(ctx context.Context) (bool, error) {
+func (s *Server) orgComponentEstate(ctx context.Context, e *upgradeEstate) error {
 	cs, ok := s.cfg.Store.(store.ComponentStore)
 	if !ok {
-		return false, nil
+		return nil
 	}
 	rows, err := cs.ListComponents(ctx, "")
 	if err != nil {
-		return false, err
+		return err
 	}
-	return slices.ContainsFunc(rows, func(c types.Component) bool {
+	e.ToolEnvComponent = slices.ContainsFunc(rows, func(c types.Component) bool {
+		return c.Owner == "" && slices.ContainsFunc(toolEnvNames, func(n string) bool { _, set := c.Definition.Config[n]; return set })
+	})
+	e.OwnPrefixedOrgMCP = slices.ContainsFunc(rows, func(c types.Component) bool {
 		return c.Owner == "" && c.Definition.MCP != nil && strings.HasPrefix(mcpSlug(c.Name), mcpOwnKeyPrefix)
-	}), nil
+	})
+	return nil
 }
 
 // siteUpstreamProxyFails reports whether the site names an upstream proxy that dispatch would refuse a run for: the
@@ -147,10 +138,7 @@ func (s *Server) policyEstate(ctx context.Context, e *upgradeEstate) (string, er
 	for _, r := range restrictions {
 		e.UnheldReviewPaths = e.UnheldReviewPaths || overlayUnheldReviewPaths(r.Spec.PushRules)
 	}
-	if e.ToolEnvComponent, err = s.toolEnvComponent(ctx); err != nil {
-		return "list organisation components", err
-	}
-	if e.OwnPrefixedOrgMCP, err = s.ownPrefixedOrgMCP(ctx); err != nil {
+	if err = s.orgComponentEstate(ctx, e); err != nil {
 		return "list organisation components", err
 	}
 	return "", nil
