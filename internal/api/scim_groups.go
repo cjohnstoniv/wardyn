@@ -61,10 +61,14 @@ func (s *Server) scimGroupLoad(w http.ResponseWriter, r *http.Request) (scimStor
 	return st, g, true
 }
 
-// scimGroupResource renders a group, with the members Wardyn has recorded, as a SCIM Group.
-func scimGroupResource(ctx context.Context, st scimStore, g store.ScimGroup) (scim.Group, error) {
+// scimGroupResource renders a group as a SCIM Group, with the recorded members that are users of this endpoint's
+// issuer and tenant: a member another issuer or tenant provisioned is left out of the answer, as ownMembers leaves it.
+func (s *Server) scimGroupResource(ctx context.Context, st scimStore, g store.ScimGroup) (scim.Group, error) {
 	ids, err := st.ScimGroupMembers(ctx, g.ID)
 	if err != nil {
+		return scim.Group{}, err
+	}
+	if ids, err = s.ownMembers(ctx, st, ids); err != nil {
 		return scim.Group{}, err
 	}
 	return groupResource(g, ids), nil
@@ -112,7 +116,7 @@ func (s *Server) handleSCIMListGroups(w http.ResponseWriter, r *http.Request) {
 	}
 	groups := make([]scim.Group, 0, len(rows))
 	for _, row := range rows {
-		g, err := scimGroupResource(r.Context(), st, row)
+		g, err := s.scimGroupResource(r.Context(), st, row)
 		if err != nil {
 			s.scimServerError(w, r, "read the group", err)
 			return
@@ -131,7 +135,7 @@ func (s *Server) handleSCIMGetGroup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) writeSCIMGroup(w http.ResponseWriter, r *http.Request, st scimStore, g store.ScimGroup, status int) {
-	res, err := scimGroupResource(r.Context(), st, g)
+	res, err := s.scimGroupResource(r.Context(), st, g)
 	if err != nil {
 		s.scimServerError(w, r, "read the group", err)
 		return
@@ -143,7 +147,7 @@ func (s *Server) writeSCIMGroup(w http.ResponseWriter, r *http.Request, st scimS
 // cannot be read back, 204 No Content, which SCIM allows for a PATCH. A 5xx would tell the identity provider the
 // change failed and send it to retry one that happened.
 func (s *Server) answerSCIMGroupChange(w http.ResponseWriter, r *http.Request, st scimStore, g store.ScimGroup) {
-	res, err := scimGroupResource(r.Context(), st, g)
+	res, err := s.scimGroupResource(r.Context(), st, g)
 	if err != nil {
 		slog.WarnContext(r.Context(), "api: scim: a group change committed but its members could not be read back; answering 204", slog.String("group", g.ID.String()), slog.Any("err", err))
 		w.WriteHeader(http.StatusNoContent)
