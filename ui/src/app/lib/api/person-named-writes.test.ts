@@ -39,7 +39,7 @@ const NOT_A_DRAFT: Record<string, string> = {
   "/desktop/window`, { method": "action on a run (opens its window on the caller's Mac), no composed body",
   "}/restart": "action on a workload, no composed body",
   "/org-check": "probe, saves nothing",
-  "/sign-in`, { method": "starts a sign-in flow, no body",
+  "signInPath(id), { method": "starts a sign-in flow, no body",
   "/build`, {": "action on a workspace (Rebuild sends only refresh: true), no composed body",
   "/env-as-code/write": "action on a workspace, no composed body",
   "/scan`": "action on a workspace, no composed body",
