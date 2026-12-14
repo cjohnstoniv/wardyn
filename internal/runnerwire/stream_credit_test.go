@@ -312,13 +312,20 @@ func TestStreamDataAfterRemoteCloseIsDiscardedAndCreditReturned(t *testing.T) {
 	r.write(t, Frame{Type: TypeData, Stream: 1, Payload: []byte("before")})
 	r.write(t, Frame{Type: TypeClose, Stream: 1})
 	r.write(t, Frame{Type: TypeData, Stream: 1, Payload: bytes.Repeat([]byte{1}, 1000)})
-	// The read loop handles frames in order: the PONG means the late DATA has been handled.
+	// The read loop handles frames in order: the PONG means the late DATA has been handled. The credit can be
+	// flushed (ackFlush) before the PONG on a slow run, so a connection WINDOW read on the way counts too.
 	r.write(t, Frame{Type: TypePing, Payload: EncodePing(time.Now())})
-	r.readType(t, TypePong)
+	var early int64
+	for f := r.read(t); f.Type != TypePong; f = r.read(t) {
+		if f.Type == TypeWindow && f.Stream == 0 {
+			n, _ := DecodeWindow(f.Payload)
+			early += int64(n)
+		}
+	}
 	if got := readAllWithin(t, s, "stream 1"); string(got) != "before" {
 		t.Fatalf("read %d bytes, want only the 6 sent before the close", len(got))
 	}
-	if got := connWindowWithin(t, r, 1000, 2*time.Second); got != 1000 {
+	if got := early + connWindowWithin(t, r, 1000-early, 2*time.Second); got != 1000 {
 		t.Fatalf("connection WINDOW returned %d bytes, want 1000", got)
 	}
 	r.write(t, Frame{Type: TypeData, Stream: 3, Payload: []byte("alive")})
