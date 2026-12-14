@@ -2,3 +2,4 @@
 # Read by scripts/lib/split-role-band-files.sh for every open band below test-claims-match-code.sh's UNRELEASED_FROM.
 # Set a row when a final release of the receiving line is cut, beside UNRELEASED_FROM (RELEASING.md, step 1).
 0300	0302
+0400	0471

@@ -60,6 +60,7 @@
 | **v0.11.2-rc.2** | rc.2: a NetworkPolicy canary per confinement class, warm-start, exec and revocation timings on /metrics, service token expiry notices, and secret end dates | **Tagged, not published** — `v0.11.2-rc.2`: Apple's notarization of the macOS runner package outlasted the release job; rc.3 ships the same changes |
 | **v0.11.2-rc.3** | rc.3: rc.2's changes, with a longer notarization wait for the macOS runner package | **Shipped (pre-alpha)** — `v0.11.2-rc.3`, 2026-12-08 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.11.2** | Service token expiry notices, secret end dates, a NetworkPolicy canary per confinement class, new timings on /metrics, VM runs that meet confinement floors, paused runs that read PAUSED, and fixes across runs and the console | **Shipped (pre-alpha)** — `v0.11.2`, 2026-12-09 (see [CHANGELOG.md](CHANGELOG.md)) |
+| **v0.11.3** | Identity controllers, which suspend, resume and retire other service identities, a Kubernetes NetworkPolicy canary that VM-backed runtimes can start, and a service identity's launch that no longer outlives its suspension | **Shipped (pre-alpha)** — `v0.11.3`, 2026-12-11 (see [CHANGELOG.md](CHANGELOG.md)) |
 
 ## Planned
 

@@ -1,6 +1,6 @@
 # Post-quantum cryptography in Wardyn: hybrid key exchange, ML-KEM and ML-DSA
 
-- This page states what Wardyn 0.11.2 protects with post-quantum cryptography, and what stays classical.
+- This page states what Wardyn 0.11.3 protects with post-quantum cryptography, and what stays classical.
 - It is for a security team, an operator who wants to require hybrid post-quantum TLS, and anyone searching for sandbox ML-KEM, ML-DSA or PQC support.
 - Every row separates **configured policy** from **observed evidence**. Wardyn offers hybrid post-quantum key exchange (X25519MLKEM768 and two NIST-curve hybrids) and, where the build allows, hybrid Ed25519 plus ML-DSA-87 audit checkpoints. Certificates and several signatures stay classical.
 
