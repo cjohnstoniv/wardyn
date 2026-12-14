@@ -20,11 +20,12 @@
 #   idle through the outage with a 300 s idle limit (the recovery grace is 25 minutes).
 # T6, a Docker runner's wardyn-runnerd restarted while the organisation is down: no two successful fetches are more
 #   than 7 s apart (5 s of failure, the 1 s cadence, 1 s of stamp rounding), a run whose saved lapse time has passed
-#   has its proxy stopped within 15 s of the restart, and the running run's lease is renewed within 60 s of the
-#   organisation coming back.
-# T8, one server run's proxy removed while the rest are healthy: that headless run is torn down FAILED with a
-#   run.lost row (reason outage, kept false) by 65 minutes plus a sweep tick after the kill, and no
-#   run.lapse_sweep.hold row is written in the whole leg.
+#   has its proxy stopped within 15 s of the restart, and the running run's lease is renewed within 17 minutes of the
+#   organisation coming back (its proxy renews every 15 minutes; a renewal that fails is tried again a minute later).
+# T8, one server run's proxy removed while the rest are healthy: that headless run is torn down FAILED by 65 minutes
+#   plus a sweep tick after the kill, with one run.reconcile row (to FAILED, token lapsed) and no run.lost row (a
+#   lone dead proxy is not an outage, so the run is not kept), and no run.lapse_sweep.hold row is written in the
+#   whole leg.
 # T4, wardynd stopped 10 (compose) or 70 (weekly) minutes: no runner or server sandbox is deleted, the runner is
 #   online within 60 s of wardynd answering, server and runner fetches carry on (10 min: no failed server fetch, no
 #   gap over 7 s on the runner), and after 70 minutes the server's unattended run rides it out unmarked (#4082): its
@@ -496,6 +497,9 @@ start_run() {
   echo "${rid}"
 }
 
+# T6_RENEW_WAIT: how long T6 waits for a renewal after the organisation is back, in seconds: the proxy's 15 minute
+# renewal interval, a minute's retry and a minute's slack.
+T6_RENEW_WAIT=1020
 # t6 RUN_A RUN_C: wardyn-runnerd restarted while the organisation is down (RUN_A fetching, RUN_C to be aged).
 t6() {
   local run_a="$1" run_c="$2" before after t6_from i stopped="" renewed="" n f gap
@@ -524,17 +528,20 @@ t6() {
   for _ in $(seq 1 20); do sleep 1; done
   compose start wardynd >/dev/null 2>&1 || die "could not start wardynd"
   wait_healthy "${ADMIN_URL}" 90 2 || die "the organisation did not come back"
-  for i in $(seq 1 30); do
-    after="$(jq -r --arg id "${run_a}" '.runs[$id].lease.token_renewed_at // empty' "${STATE_FILE}")"
-    [[ -n "${after}" && "${after}" != "${before}" ]] && { renewed=$((i * 2)); break; }
-    sleep 2
-  done
-  [[ -n "${renewed}" ]] && pass "T6: run ${run_a}'s lease renewed within ${renewed} s of the organisation coming back" \
-    || fail "T6: run ${run_a}'s lease was not renewed within 60 s of the organisation coming back (still ${before})"
   read -r n f gap < <(fetch_window "$(fetch_log "${run_a}")" "${t6_from}" "$(date +%s)")
   [[ "${n}" -ge 30 && "${gap}" -le 7 ]] && pass "T6: ${n} fetches, ${f} failed, longest gap without a success ${gap} s" \
     || fail "T6: ${n} fetches, ${f} failed, longest gap without a success ${gap} s (want at least 30 fetches and at most 7 s)"
   [[ "$(run_field "${run_a}" .state)" == RUNNING ]] && pass "T6: run ${run_a} still RUNNING" || fail "T6: run ${run_a} is $(run_field "${run_a}" .state)"
+  # The proxy renews its token every 15 minutes and retries a failed renewal a minute later (internal/egress/proxy/
+  # renew.go), and the runner's lease stamp moves only with a renewal: the first one after the organisation is back
+  # lands within 15 minutes and a retry, not within a minute of it.
+  for i in $(seq 1 $((T6_RENEW_WAIT / 2))); do
+    after="$(jq -r --arg id "${run_a}" '.runs[$id].lease.token_renewed_at // empty' "${STATE_FILE}")"
+    [[ -n "${after}" && "${after}" != "${before}" ]] && { renewed=$((i * 2)); break; }
+    sleep 2
+  done
+  [[ -n "${renewed}" ]] && pass "T6: run ${run_a}'s lease renewed ${renewed} s after the organisation came back" \
+    || fail "T6: run ${run_a}'s lease was not renewed within ${T6_RENEW_WAIT} s of the organisation coming back (still ${before})"
 }
 
 # t4 MINUTES RUNNER_RUN SERVER_RUN [SERVER_HELD]: every wardynd replica stopped for MINUTES. With SERVER_HELD (an
@@ -643,7 +650,7 @@ t5() {
 # ── compose leg (nightly): T8, T6, T4 (10 min), T5 (10 min) ─────────────────────────────────────────────────
 compose_leg() {
   compose_setup
-  local leg_from run_a run_c run_k run_s run_p t8_from t8_due took state lost
+  local leg_from run_a run_c run_k run_s run_p t8_from t8_due took state lost rows
   leg_from="$(date +%s)"
   run_p="$(start_run p "${ADMIN_TOKEN}" server 'sleep 14400')" || exit 1
   run_a="$(start_run a "${MEMBER_TOKEN}" runner "${FETCH_SCRIPT}")" || exit 1
@@ -673,8 +680,12 @@ compose_leg() {
   took=$(($(date +%s) - t8_from))
   [[ "${state}" == FAILED ]] && pass "T8: run ${run_p} FAILED ${took} s after its proxy was removed" \
     || fail "T8: run ${run_p} is ${state} $((took / 60)) minutes after its proxy was removed, want FAILED by 68"
-  lost="$(audit_n "run_id = '${run_p}' AND action = 'run.lost' AND data->>'reason' = 'outage' AND data->>'kept' = 'false'")"
-  [[ "${lost}" == 1 ]] && pass "T8: one run.lost row (outage, not kept)" || fail "T8: ${lost} run.lost (outage, not kept) rows for run ${run_p}, want 1"
+  # A headless server run is held only in an outage; one dead proxy among healthy ones is not, so the run is ended on
+  # its run.reconcile row and never marked lost (docs/AUDIT-ACTIONS.md, run.lost).
+  rows="$(audit_n "run_id = '${run_p}' AND action = 'run.reconcile' AND data->>'to' = 'FAILED' AND data->>'reason' LIKE 'run token lapsed:%'")"
+  [[ "${rows}" == 1 ]] && pass "T8: one run.reconcile row (to FAILED, token lapsed)" || fail "T8: ${rows} run.reconcile (to FAILED, token lapsed) rows for run ${run_p}, want 1"
+  lost="$(audit_n "run_id = '${run_p}' AND action = 'run.lost'")"
+  [[ "${lost}" == 0 ]] && pass "T8: no run.lost row" || fail "T8: ${lost} run.lost rows for run ${run_p}, want 0"
   [[ "$(audit_n "action = 'run.lapse_sweep.hold' AND time >= to_timestamp(${leg_from})")" == 0 ]] \
     && pass "T8: no run.lapse_sweep.hold row in the whole leg" || fail "T8: a run.lapse_sweep.hold row was written: one dead proxy was taken for an outage"
   [[ "$(run_field "${run_s}" .state)" == RUNNING ]] && pass "T8: server run ${run_s} still RUNNING" || fail "T8: server run ${run_s} is $(run_field "${run_s}" .state)"
@@ -722,6 +733,10 @@ weekly_leg() {
   [[ "$(audit_n "run_id = '${run_u}' AND action = 'run.complete' AND data->>'state' = 'COMPLETED'")" == 1 ]] \
     && pass "T12: its run.complete row says COMPLETED" || fail "T12: no run.complete row saying COMPLETED for run ${run_u}"
 
+  # Postgres being down closed the runner's connection and it dials again on its own backoff, so it is not online the
+  # moment wardynd answers: the runner runs below start only once it is.
+  took="$(until_true 120 runner_online)" && pass "T3: the runner was online ${took} s after Postgres answered again" \
+    || die "the runner was not online 120 s after Postgres answered again"
   run_w="$(start_run w "${ADMIN_TOKEN}" server "${task}")" || exit 1
   run_r="$(start_run r "${MEMBER_TOKEN}" runner "${FETCH_SCRIPT}")" || exit 1
   t4 70 "${run_r}" "${run_w}" "${run_w}"

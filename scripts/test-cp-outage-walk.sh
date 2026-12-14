@@ -99,4 +99,15 @@ awk '/^compose_setup\(\) \{/ { f = 1 } f && /^  export WARDYN_AGE_KEY$/ { k = NR
   f && /^}/ { exit } END { exit !(k && u && k < u) }' "$ROOT/scripts/cp-outage-walk.sh" \
   || fail "compose_setup does not export WARDYN_AGE_KEY before org_up"
 
+# T8's lone dead proxy on the server's Docker ends on one run.reconcile row and no run.lost row (the lapse sweep holds a
+# headless server run only in an outage); T6 waits out the proxy's 15 minute renewal for the lease stamp to move; and the
+# weekly leg waits for the runner to dial back in after Postgres before its first runner run.
+walk="$ROOT/scripts/cp-outage-walk.sh"
+grep -q "action = 'run.reconcile' AND data->>'to' = 'FAILED'" "$walk" || fail "T8 does not look for the run.reconcile row that ends the run"
+grep -q "action = 'run.lost'\")\"" "$walk" || fail "T8 does not check that the run has no run.lost row"
+! grep -q "data->>'kept' = 'false'" "$walk" || fail "T8 still waits for a kept=false run.lost row, which a lone dead proxy does not write"
+[ "$(sed -n 's/^T6_RENEW_WAIT=//p' "$walk")" -ge 960 ] || fail "T6_RENEW_WAIT is under the proxy's 15 minute renewal interval plus a retry"
+awk '/^weekly_leg\(\) \{/ { f = 1 } f && /until_true 120 runner_online/ { o = NR } f && /start_run r "/ { r = NR } f && /^}/ { exit }
+  END { exit !(o && r && o < r) }' "$walk" || fail "the weekly leg starts a runner run before it waits for the runner to be online"
+
 echo "PASS: scripts/test-cp-outage-walk.sh"
