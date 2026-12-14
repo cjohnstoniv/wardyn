@@ -19,7 +19,7 @@ import (
 // shutdownWithTunnel runs Server.Shutdown on a proxy that has one tracked tunnel
 // handler. The handler waits for Shutdown to begin, lingers for linger, emits one
 // decision and returns; a handler that never returns waits for the test's end.
-func shutdownWithTunnel(t *testing.T, linger time.Duration, neverEnds bool, timeout time.Duration) (shutdownErr error, took time.Duration, reported func() int) {
+func shutdownWithTunnel(t *testing.T, linger time.Duration, neverEnds bool, timeout time.Duration) (took time.Duration, reported func() int, shutdownErr error) {
 	t.Helper()
 	p, _ := newTestProxy(t, types.RunPolicySpec{}, "127.0.0.1:1", nil, nil)
 	var mu sync.Mutex
@@ -57,13 +57,13 @@ func shutdownWithTunnel(t *testing.T, linger time.Duration, neverEnds bool, time
 	defer cancel()
 	start := time.Now()
 	err := srv.Shutdown(ctx)
-	return err, time.Since(start), func() int { mu.Lock(); defer mu.Unlock(); return got }
+	return time.Since(start), func() int { mu.Lock(); defer mu.Unlock(); return got }, err
 }
 
 // A decision a tunnel handler emits while Shutdown runs is reported: Shutdown waits for the
 // handler before the sink closes, so the row is neither lost nor counted as dropped.
 func TestServer_ShutdownWaitsForTunnelHandlers(t *testing.T) {
-	err, _, reported := shutdownWithTunnel(t, 200*time.Millisecond, false, 10*time.Second)
+	_, reported, err := shutdownWithTunnel(t, 200*time.Millisecond, false, 10*time.Second)
 	if err != nil {
 		t.Fatalf("Shutdown = %v, want nil: the handler's decision was dropped", err)
 	}
@@ -74,7 +74,7 @@ func TestServer_ShutdownWaitsForTunnelHandlers(t *testing.T) {
 
 // A handler that never ends does not hold Shutdown past the drain reserve.
 func TestServer_ShutdownStopsWaitingForAHandlerThatNeverEnds(t *testing.T) {
-	_, took, _ := shutdownWithTunnel(t, 0, true, 4*time.Second)
+	took, _, _ := shutdownWithTunnel(t, 0, true, 4*time.Second)
 	if took > 3500*time.Millisecond {
 		t.Fatalf("Shutdown took %v, want it back within its deadline", took)
 	}

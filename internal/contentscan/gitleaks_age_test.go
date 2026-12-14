@@ -14,6 +14,7 @@ import (
 // the tree for a repository scanner to find.
 func ageKeys(t *testing.T) (x25519, hybrid string) {
 	t.Helper()
+	//lint:ignore SA1019 the scanner must still find an X25519 key, the only kind releases before 0.12 minted
 	x, err := age.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
