@@ -140,12 +140,37 @@ func (s PG) RunLiveDescendants(ctx context.Context, id uuid.UUID) ([]types.Agent
 // OrphanChildRuns is up to limit child runs that are not ended while their own parent has: a parent in a terminal
 // state, or one still RUNNING that reached its own end (lost_reason 'ended', held for its files).
 func (s PG) OrphanChildRuns(ctx context.Context, limit int) ([]types.AgentRun, error) {
-	return collect(ctx, s.Pool, "list", "orphan child runs", `
-		SELECT `+runCols+` FROM agent_runs WHERE id IN (
+	runs, _, err := s.OrphanChildRunsAfter(ctx, nil, limit)
+	return runs, err
+}
+
+// OrphanChildRunPager pages the orphan child runs oldest first, so the sweep's next pass starts after the last row of
+// the one before and rows whose end keeps failing do not hold the page against newer ones. PG implements it.
+type OrphanChildRunPager interface {
+	// OrphanChildRunsAfter is OrphanChildRuns from after (nil for the oldest), in (created_at, id) order. next is
+	// the last row of a full page, nil after a short one, so the pass after it starts from the oldest again.
+	OrphanChildRunsAfter(ctx context.Context, after *SweepCursor, limit int) (runs []types.AgentRun, next *SweepCursor, err error)
+}
+
+var _ OrphanChildRunPager = PG{}
+
+// OrphanChildRunsAfter — see OrphanChildRunPager.
+func (s PG) OrphanChildRunsAfter(ctx context.Context, after *SweepCursor, limit int) ([]types.AgentRun, *SweepCursor, error) {
+	q := `SELECT ` + runCols + ` FROM agent_runs WHERE id IN (
 			SELECT c.id FROM agent_runs c JOIN agent_runs p ON p.id = c.parent_run_id
-			WHERE c.parent_run_id IS NOT NULL AND c.state IN (`+nonTerminalRunStates+`) AND (p.state NOT IN (`+nonTerminalRunStates+`)
-				OR (p.lost_at IS NOT NULL AND p.lost_reason = '`+string(types.LostEnded)+`')))
-		ORDER BY created_at LIMIT $1`, []any{limit}, scanRun)
+			WHERE c.parent_run_id IS NOT NULL AND c.state IN (` + nonTerminalRunStates + `) AND (p.state NOT IN (` + nonTerminalRunStates + `)
+				OR (p.lost_at IS NOT NULL AND p.lost_reason = '` + string(types.LostEnded) + `')))`
+	args := []any{limit}
+	if after != nil {
+		q += ` AND (created_at, id) > ($2, $3)`
+		args = append(args, after.At, after.ID)
+	}
+	runs, err := collect(ctx, s.Pool, "list", "orphan child runs", q+` ORDER BY created_at, id LIMIT $1`, args, scanRun)
+	if err != nil || limit <= 0 || len(runs) < limit {
+		return runs, nil, err
+	}
+	last := runs[len(runs)-1]
+	return runs, &SweepCursor{At: last.CreatedAt, ID: last.ID}, nil
 }
 
 // RunTreeLedger is the tokens a tree's runs have stored and whether an uncounted answer ended its budget; 0 and

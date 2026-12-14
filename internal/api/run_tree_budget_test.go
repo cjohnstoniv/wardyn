@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -676,6 +677,222 @@ func TestHoldTreeWritesItsSuccessRowAsThePushRunsOut(t *testing.T) {
 		}
 		if got := r.state(t, run.ID); got != types.RunRunning {
 			t.Errorf("%s: state = %s, want it still RUNNING", name, got)
+		}
+	}
+}
+
+// lose marks run lost (an outage), with its cut confirmed (proxy stopped) unless cutPending, and with a stop failure
+// when stopFailed.
+func (r *treeHoldRig) lose(t *testing.T, run types.AgentRun, cutPending, stopFailed bool) {
+	t.Helper()
+	if _, err := r.pg.Pool.Exec(context.Background(), `UPDATE agent_runs SET lost_at = now(), lost_reason = 'outage',
+		lost_gen = lost_gen + 1, lost_cut_gen = CASE WHEN $2 THEN lost_gen + 1 ELSE NULL END,
+		containment_error = CASE WHEN $3 THEN 'stop failed' ELSE '' END,
+		containment_error_at = CASE WHEN $3 THEN now() ELSE NULL END WHERE id = $1`, run.ID, cutPending, stopFailed); err != nil {
+		t.Fatalf("mark the run lost: %v", err)
+	}
+}
+
+// A child kept lost with its proxy stopped makes no model call: the tree's hold neither pushes to it nor kills it
+// when its proxy cannot answer. A lost child whose cut is still pending, or whose stop failed, may still have a
+// proxy, so it is held as a live run is and killed when it cannot confirm.
+func TestHoldTreeLeavesALostChildAlone(t *testing.T) {
+	r := newTreeHoldRig(t, 1000)
+	spender := r.run(t, &r.root, true)
+	lost, pending, failed := r.run(t, &r.root, true), r.run(t, &r.root, true), r.run(t, &r.root, true)
+	r.lose(t, lost, false, false)
+	r.lose(t, pending, true, false)
+	r.lose(t, failed, false, true)
+	r.rn.answer = func(ref string, n *runner.ProxyNarrowing) (runner.ProxyNarrowState, error) {
+		if ref == spender.SandboxRef || ref == r.root.SandboxRef {
+			return echoHold(ref, n)
+		}
+		return runner.ProxyNarrowState{}, runner.ErrNarrowNotSent // no proxy pod to read
+	}
+	r.spend(t, spender, 1000)
+	r.srv.holdTree(context.Background(), spender.ID)
+	if got := r.state(t, lost.ID); got != types.RunRunning || r.pushes(lost.SandboxRef) != 0 {
+		t.Errorf("a lost child with its proxy stopped: state %s, %d pushes; want RUNNING and none", got, r.pushes(lost.SandboxRef))
+	}
+	if ev := findAudit(r.h.audit.snapshot(), lost.ID, "run.budget.hold", "failure"); ev != nil {
+		t.Errorf("a lost child with its proxy stopped has a hold failure row: %+v", ev)
+	}
+	r.wantKilledUnconfirmed(t, "a lost child whose cut is pending", pending)
+	r.wantKilledUnconfirmed(t, "a lost child whose stop failed", failed)
+	for name, run := range map[string]types.AgentRun{"the first run": r.root, "the spending child": spender} {
+		if r.pushes(run.SandboxRef) != 1 || r.state(t, run.ID) != types.RunRunning {
+			t.Errorf("%s: %d pushes, state %s; want one and RUNNING", name, r.pushes(run.SandboxRef), r.state(t, run.ID))
+		}
+	}
+}
+
+// A revived run of a tree that has reached its first run's budget starts with its own budget spent, though its own
+// usage is below it: its old proxy's hold is gone with that proxy. Below the tree's budget, the seed is its own usage.
+func TestReviveSeedStartsHeldInASpentTree(t *testing.T) {
+	for name, tc := range map[string]struct {
+		siblingSpent int64
+		want         int64
+	}{
+		"spent tree":     {1000, 600},
+		"tree below max": {999, 0},
+	} {
+		r := newTreeHoldRig(t, 1000)
+		revived, sibling := r.run(t, &r.root, true), r.run(t, &r.root, true)
+		r.spend(t, sibling, tc.siblingSpent)
+		cfg := &proxy.Config{ModelBudget: &proxy.ModelBudgetConfig{MaxTokens: 600}}
+		if rerr := r.srv.seedModelBudget(context.Background(), revived, cfg, types.ActorHuman, "sub-owner"); rerr != nil {
+			t.Fatalf("%s: seed refused: %+v", name, rerr)
+		}
+		if cfg.ModelBudget.SpentTokens != tc.want {
+			t.Errorf("%s: SpentTokens = %d, want %d", name, cfg.ModelBudget.SpentTokens, tc.want)
+		}
+	}
+}
+
+// endRun marks run ended as the lease does (MarkRunEnded opens a cut), and confirms the cut when confirmed, as an end
+// that succeeded does.
+func (r *treeHoldRig) endRun(t *testing.T, run types.AgentRun, confirmed bool) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := r.pg.Pool.Exec(ctx, `UPDATE agent_runs SET ends_at = now() - interval '1 minute' WHERE id = $1`, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := r.pg.MarkRunEnded(ctx, run.ID, time.Now()); err != nil || !ok {
+		t.Fatalf("MarkRunEnded = %v, %v", ok, err)
+	}
+	if !confirmed {
+		return
+	}
+	cur, err := r.pg.GetRun(ctx, run.ID)
+	if err != nil || cur.LostAt == nil {
+		t.Fatalf("read the ended run: %+v, %v", cur, err)
+	}
+	gen, err := r.pg.RunLostCut(ctx, run.ID, *cur.LostAt)
+	if err != nil || gen == 0 {
+		t.Fatalf("the end mark opened no cut: gen %d, %v", gen, err)
+	}
+	if ok, err := r.pg.ConfirmRunLostCut(ctx, run.ID, gen); err != nil || !ok {
+		t.Fatalf("ConfirmRunLostCut = %v, %v", ok, err)
+	}
+}
+
+// pauseStopped marks run under a person's stopped pause, with its stop still owed a settle when owed.
+func (r *treeHoldRig) pauseStopped(t *testing.T, run types.AgentRun, owed bool) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := r.pg.Pool.Exec(ctx, `UPDATE agent_runs SET paused_at = now(), paused_reason = 'stopped' WHERE id = $1`, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if owed {
+		if _, err := r.pg.NotePauseSettle(ctx, run.ID, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// failingNarrow answers a push to any run but keep as a proxy that is gone.
+func failingNarrow(keep ...string) func(string, *runner.ProxyNarrowing) (runner.ProxyNarrowState, error) {
+	return func(ref string, n *runner.ProxyNarrowing) (runner.ProxyNarrowState, error) {
+		if slices.Contains(keep, ref) {
+			return echoHold(ref, n)
+		}
+		return runner.ProxyNarrowState{}, runner.ErrNarrowNotSent
+	}
+}
+
+// wantLeftAlone checks run was neither pushed to nor killed.
+func (r *treeHoldRig) wantLeftAlone(t *testing.T, what string, run types.AgentRun) {
+	t.Helper()
+	if got := r.state(t, run.ID); got != types.RunRunning || r.pushes(run.SandboxRef) != 0 {
+		t.Errorf("%s: state %s, %d pushes; want RUNNING and none", what, got, r.pushes(run.SandboxRef))
+	}
+}
+
+// An ended child is left alone only once its end is confirmed: the end mark opens a cut, and until a stop confirms it
+// the proxy may be up. A child under a person's stopped pause is left alone once its stop has settled; while a settle
+// is still owed it is held as a live run is.
+func TestHoldTreeLeavesAnEndedOrStoppedChildAloneOnceConfirmed(t *testing.T) {
+	r := newTreeHoldRig(t, 1000)
+	spender := r.run(t, &r.root, true)
+	endedDone, endedPending := r.run(t, &r.root, true), r.run(t, &r.root, true)
+	stoppedDone, stoppedOwed := r.run(t, &r.root, true), r.run(t, &r.root, true)
+	r.endRun(t, endedDone, true)
+	r.endRun(t, endedPending, false)
+	r.pauseStopped(t, stoppedDone, false)
+	r.pauseStopped(t, stoppedOwed, true)
+	r.rn.answer = failingNarrow(spender.SandboxRef, r.root.SandboxRef)
+	r.spend(t, spender, 1000)
+	r.srv.holdTree(context.Background(), spender.ID)
+	r.wantLeftAlone(t, "an ended child whose end is confirmed", endedDone)
+	r.wantLeftAlone(t, "a stopped child whose stop settled", stoppedDone)
+	r.wantKilledUnconfirmed(t, "an ended child whose end is not confirmed", endedPending)
+	r.wantKilledUnconfirmed(t, "a stopped child still owed a settle", stoppedOwed)
+}
+
+// cutUnreadPG is the store whose read of a lost run's cut fails (pass it through overPG).
+type cutUnreadPG struct{ PG store.PG }
+
+func (cutUnreadPG) RunLostCutPending(context.Context, uuid.UUID) (bool, error) {
+	return false, errors.New("read failed")
+}
+
+// A lost child whose cut cannot be read may still have a proxy: it is held as a live run is, and killed when it cannot
+// confirm. A first run kept lost with its cut confirmed is left alone while its live child is held.
+func TestHoldTreeLostCutUnreadAndALostFirstRun(t *testing.T) {
+	r := newTreeHoldRig(t, 1000)
+	spender, lost := r.run(t, &r.root, true), r.run(t, &r.root, true)
+	r.lose(t, lost, false, false)
+	r.srv.cfg.Store = overPG(cutUnreadPG{PG: r.pg})
+	r.rn.answer = failingNarrow(spender.SandboxRef, r.root.SandboxRef)
+	r.spend(t, spender, 1000)
+	r.srv.holdTree(context.Background(), spender.ID)
+	r.wantKilledUnconfirmed(t, "a lost child whose cut could not be read", lost)
+
+	r = newTreeHoldRig(t, 1000)
+	child := r.run(t, &r.root, true)
+	r.lose(t, r.root, false, false)
+	r.rn.answer = failingNarrow(child.SandboxRef)
+	r.spend(t, child, 1000)
+	r.srv.holdTree(context.Background(), child.ID)
+	r.wantLeftAlone(t, "a first run kept lost with its cut confirmed", r.root)
+	if r.pushes(child.SandboxRef) != 1 || r.state(t, child.ID) != types.RunRunning {
+		t.Errorf("the live child: %d pushes, state %s; want one and RUNNING", r.pushes(child.SandboxRef), r.state(t, child.ID))
+	}
+}
+
+// treeUnreadPG is the store whose reads of the tree's ledger, or of the first run's own usage, fail (pass it through
+// overPG).
+type treeUnreadPG struct {
+	PG     store.PG
+	ledger bool
+	root   uuid.UUID
+}
+
+func (s treeUnreadPG) RunTreeLedger(ctx context.Context, root uuid.UUID) (int64, bool, error) {
+	if s.ledger {
+		return 0, false, errors.New("read failed")
+	}
+	return s.PG.RunTreeLedger(ctx, root)
+}
+
+func (s treeUnreadPG) RunModelUsage(ctx context.Context, id uuid.UUID) (store.ModelUsageSummary, error) {
+	if !s.ledger && id == s.root {
+		return store.ModelUsageSummary{}, errors.New("read failed")
+	}
+	return s.PG.RunModelUsage(ctx, id)
+}
+
+// A revive's seed that cannot read the tree's ledger, or the first run's own usage, refuses 503: it cannot tell
+// whether the new proxy must start held.
+func TestReviveSeedRefusesAnUnreadTree(t *testing.T) {
+	for name, ledger := range map[string]bool{"ledger": true, "first run's usage": false} {
+		r := newTreeHoldRig(t, 1000)
+		child := r.run(t, &r.root, true)
+		r.srv.cfg.Store = overPG(treeUnreadPG{PG: r.pg, ledger: ledger, root: r.root.ID})
+		cfg := &proxy.Config{ModelBudget: &proxy.ModelBudgetConfig{MaxTokens: 600}}
+		rerr := r.srv.seedModelBudget(context.Background(), child, cfg, types.ActorHuman, "sub-owner")
+		if rerr == nil || rerr.status != http.StatusServiceUnavailable || rerr.reason != reasonReviveModelBudgetUnread {
+			t.Errorf("%s unread: %+v, want 503 %s", name, rerr, reasonReviveModelBudgetUnread)
 		}
 	}
 }

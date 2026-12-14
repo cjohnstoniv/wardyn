@@ -453,6 +453,28 @@ func TestMoveAdmit_SamePlaceRefused(t *testing.T) {
 	}
 }
 
+// treeMoveStore is moveStore whose run has the child runs kids not yet ended, or whose read of them fails.
+type treeMoveStore struct {
+	*moveStore
+	kids    []types.AgentRun
+	kidsErr error
+}
+
+func (treeMoveStore) RunAncestors(context.Context, uuid.UUID) ([]types.AgentRun, error) {
+	return nil, nil
+}
+func (s treeMoveStore) RunLiveDescendants(context.Context, uuid.UUID) ([]types.AgentRun, error) {
+	return s.kids, s.kidsErr
+}
+func (treeMoveStore) OrphanChildRuns(context.Context, int) ([]types.AgentRun, error) { return nil, nil }
+func (treeMoveStore) RunTreeLedger(context.Context, uuid.UUID) (int64, bool, error) {
+	return 0, false, nil
+}
+func (treeMoveStore) SetRunTreeRootMax(context.Context, uuid.UUID, int64) error { return nil }
+func (treeMoveStore) RunTreeRootMax(context.Context, uuid.UUID) (int64, error)  { return 0, nil }
+
+var _ store.RunTrees = treeMoveStore{}
+
 // TestMoveAdmit_StepOneRefusals: each step 1 term refuses before any run_moves row is written and before anything
 // is stopped, with one run.move denied row.
 func TestMoveAdmit_StepOneRefusals(t *testing.T) {
@@ -476,6 +498,16 @@ func TestMoveAdmit_StepOneRefusals(t *testing.T) {
 			f.ms.extrasErr = errors.New("read failed")
 		}},
 		{"gpu", "org", reasonMoveGPU, http.StatusConflict, func(_ *testing.T, f *moveFixture) { f.ms.run.GPU = types.GPUNvidia }},
+		{"child run", "org", reasonMoveChildRun, http.StatusConflict, func(_ *testing.T, f *moveFixture) {
+			parent := uuid.New()
+			f.ms.run.ParentRunID = &parent
+		}},
+		{"live child runs", "org", reasonMoveChildRun, http.StatusConflict, func(_ *testing.T, f *moveFixture) {
+			f.srv.cfg.Store = treeMoveStore{moveStore: f.ms, kids: []types.AgentRun{{ID: uuid.New(), State: types.RunRunning}}}
+		}},
+		{"child runs unreadable", "org", reasonMovePolicyUnreadable, http.StatusServiceUnavailable, func(_ *testing.T, f *moveFixture) {
+			f.srv.cfg.Store = treeMoveStore{moveStore: f.ms, kidsErr: errors.New("read failed")}
+		}},
 		{"unrecorded", "org", reasonMoveSpecUnrecorded, http.StatusConflict, func(_ *testing.T, f *moveFixture) { delete(f.ms.specs, f.run.ID) }},
 		{"resident value", "org", reasonMoveResidentCredential, http.StatusForbidden, func(t *testing.T, f *moveFixture) {
 			f.record(t, runSandboxSpecRecord{Image: "img", Interactive: true, Resident: true})

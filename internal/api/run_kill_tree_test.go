@@ -342,6 +342,61 @@ func TestOrphanSweepEndsChildOfEndedParent(t *testing.T) {
 	g.wantCause(t, g.child, "parent_ended", g.root)
 }
 
+// pagedTreeStore is treeStore paging its orphans one a page in order, as store.PG pages them, and recording the
+// cursor each pass asked from.
+type pagedTreeStore struct {
+	*treeStore
+	order  []uuid.UUID
+	afters []*store.SweepCursor
+}
+
+func (s *pagedTreeStore) OrphanChildRunsAfter(ctx context.Context, after *store.SweepCursor, _ int) ([]types.AgentRun, *store.SweepCursor, error) {
+	s.afters = append(s.afters, after)
+	i := 0
+	if after != nil {
+		i = slices.Index(s.order, after.ID) + 1
+	}
+	if i >= len(s.order) {
+		return nil, nil, nil
+	}
+	run, err := s.GetRun(ctx, s.order[i])
+	if err != nil || i == len(s.order)-1 {
+		return []types.AgentRun{run}, nil, err
+	}
+	return []types.AgentRun{run}, &store.SweepCursor{ID: run.ID}, nil
+}
+
+// The orphan sweep reads on from where its last pass stopped: a run whose end fails is passed over on the next pass,
+// so a newer orphan is ended; after the last page the sweep starts from the oldest again, and a pass whose ctx ended
+// keeps its position.
+func TestOrphanSweepPagesPastAStuckRun(t *testing.T) {
+	g := newTreeRig(t, nil)
+	stuck, newer := g.child, uuid.New()
+	g.st.runs[newer] = &types.AgentRun{ID: newer, State: types.RunRunning, SandboxRef: g.ref(newer), ParentRunID: &g.root, ChildDepth: 1}
+	g.st.runs[g.root].State = types.RunCompleted
+	g.rr.errs[g.ref(stuck)] = errors.New("the runner is away")
+	ps := &pagedTreeStore{treeStore: g.st, order: []uuid.UUID{stuck, newer}}
+	cfg := baseTestConfig(g.h, ps)
+	cfg.Runner = g.rr
+	srv := New(cfg)
+
+	_ = srv.sweepOrphanChildRuns(context.Background()) // the stuck run's page
+	if err := srv.sweepOrphanChildRuns(context.Background()); err != nil {
+		t.Fatalf("the second pass: %v", err)
+	}
+	if st := g.st.state(newer); st != types.RunKilled {
+		t.Errorf("the newer orphan is %s after two passes, want KILLED", st)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_ = srv.sweepOrphanChildRuns(ctx)
+	_ = srv.sweepOrphanChildRuns(context.Background())
+	a := ps.afters
+	if len(a) != 4 || a[0] != nil || a[1] == nil || a[1].ID != stuck || a[2] != nil || a[3] != nil {
+		t.Errorf("cursors asked from = %v, want none, the stuck run, then none twice (a pass whose ctx ended keeps its position)", a)
+	}
+}
+
 // A child run is not revived once a run above it has ended.
 func TestReviveRefusedUnderEndedAncestor(t *testing.T) {
 	g := newTreeRig(t, nil)

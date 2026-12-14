@@ -199,6 +199,63 @@ func TestMCPServerKeys_OrgOwnKeySavedBeforeKeepsIt(t *testing.T) {
 	}
 }
 
+// orgCatalogStore is a store whose organisation catalogue is listed's rows.
+type orgCatalogStore struct {
+	store.Store
+	listedComponents
+}
+
+// failingCatalog answers every listing with an error, so a test sees whether it was read.
+type failingCatalog struct{ store.ComponentStore }
+
+func (failingCatalog) ListComponents(context.Context, string) ([]types.Component, error) {
+	return nil, errors.New("listed")
+}
+
+// TestOwnMCPKeyOrgCollision: an organisation MCP server saved before the own-server namespace, whose name gives an
+// own- key, is not attached; a person's server whose key is that key is refused, since the organisation's rules on
+// it would apply to theirs. A run that attaches the organisation server too, a person's server with another key, one
+// recorded before the namespace, or an organisation component that is no MCP server, passes; a run with no own
+// server reads nothing, and a catalogue that cannot be read refuses.
+func TestOwnMCPKeyOrgCollision(t *testing.T) {
+	def := types.ComponentDefinition{MCP: &types.ComponentMCP{URL: "https://mcp.org.test/mcp"}}
+	catalog := []types.Component{{ID: uuid.New(), Name: "Own Linear", Definition: def}, {ID: uuid.New(), Name: "Own Notes"}}
+	s := New(Config{Store: orgCatalogStore{listedComponents: listedComponents{rows: catalog}}})
+	for _, tc := range []struct {
+		name     string
+		attached []attachedComponent
+		refused  bool
+	}{
+		{"own server alone", []attachedComponent{orgMCP("Jira"), ownMCP("Linear", true)}, true},
+		{"organisation server attached too", []attachedComponent{ownMCP("Linear", true), orgMCP("Own Linear")}, false},
+		{"another key", []attachedComponent{ownMCP("Jira", true)}, false},
+		{"recorded before", []attachedComponent{ownMCP("Linear", false)}, false},
+		{"not an MCP server", []attachedComponent{ownMCP("Notes", true)}, false},
+	} {
+		got := s.ownMCPKeyOrgCollision(context.Background(), runComponents{attached: tc.attached})
+		if !tc.refused {
+			if got != nil {
+				t.Errorf("%s: refused %+v, want a pass", tc.name, got.refusal)
+			}
+			continue
+		}
+		if got == nil || got.refusal == nil || got.refusal.status != http.StatusConflict || got.reason != reasonComponentNameConflict ||
+			got.refusal.body.Reason != reasonComponentNameConflict || got.ordinal != 1 || !strings.Contains(got.refusal.body.Error, `"own-linear"`) {
+			t.Errorf("%s: %+v, want a 409 %s naming own-linear at ordinal 1", tc.name, got, reasonComponentNameConflict)
+		}
+	}
+	unread := New(Config{Store: struct {
+		store.Store
+		failingCatalog
+	}{}})
+	if got := unread.ownMCPKeyOrgCollision(context.Background(), runComponents{attached: []attachedComponent{orgMCP("Own Linear")}}); got != nil {
+		t.Errorf("no own server: %+v, want nothing read", got)
+	}
+	if got := unread.ownMCPKeyOrgCollision(context.Background(), runComponents{attached: []attachedComponent{ownMCP("Linear", true)}}); got == nil || got.refusal == nil {
+		t.Error("a catalogue that cannot be read: a pass, want a refusal")
+	}
+}
+
 // wallsToolRulesStore keeps tool rules as the signed-in person's walls.
 type wallsToolRulesStore struct {
 	store.Store

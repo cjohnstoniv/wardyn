@@ -138,13 +138,29 @@ func (s *Server) confirmDescendantsGone(ctx context.Context, run types.AgentRun)
 	return nil
 }
 
-// sweepOrphanChildRuns ends each child run that is still live after its parent ended any other way than a kill.
+// sweepOrphanChildRuns ends each child run that is still live after its parent ended any other way than a kill. A
+// store that pages them is read one page a pass from where the last pass stopped, so a page of runs whose end keeps
+// failing does not hold newer orphans live; a pass whose ctx ended keeps its position.
 func (s *Server) sweepOrphanChildRuns(ctx context.Context) error {
 	rt, ok := s.cfg.Store.(store.RunTrees)
 	if !ok {
 		return nil
 	}
-	runs, err := rt.OrphanChildRuns(ctx, orphanChildRunBatch)
+	var runs []types.AgentRun
+	var err error
+	if pager, paged := s.cfg.Store.(store.OrphanChildRunPager); paged {
+		var next *store.SweepCursor
+		runs, next, err = pager.OrphanChildRunsAfter(ctx, s.orphanSweepAfter.Load(), orphanChildRunBatch)
+		if err == nil {
+			defer func() {
+				if ctx.Err() == nil {
+					s.orphanSweepAfter.Store(next)
+				}
+			}()
+		}
+	} else {
+		runs, err = rt.OrphanChildRuns(ctx, orphanChildRunBatch)
+	}
 	if err != nil {
 		return err
 	}

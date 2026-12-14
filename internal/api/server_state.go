@@ -35,6 +35,8 @@ type Server struct {
 	sshUnbound atomic.Bool
 	// moveSweepAfter is where the next move sweep pass starts: the last row of the pass before, nil for the oldest (run_move_exec.go).
 	moveSweepAfter atomic.Pointer[store.SweepCursor]
+	// orphanSweepAfter is where the next orphan child run sweep pass starts, as moveSweepAfter (run_kill_tree.go).
+	orphanSweepAfter atomic.Pointer[store.SweepCursor]
 	// viaOrg is the organisation's via_org egress state (via_org_streams.go); fleet is the 15-second capacity snapshot behind the /metrics capacity gauges (metrics_fleet.go).
 	viaOrg viaOrgState
 	fleet  fleetSnapshot

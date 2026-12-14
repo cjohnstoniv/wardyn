@@ -372,6 +372,9 @@ func (s *Server) reviveSucceeded(ctx, lockCtx context.Context, reviver store.Run
 			slog.String("run_id", run.ID.String()), slog.Any("err", err))
 	}
 	s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.revive", run.ID.String(), "success", mustJSON(data)))
+	// The seed read the tree before the claim: a usage row stored since then held the tree while this run was still
+	// kept, and skipped it (keptWithoutProxy), so the tree's hold is asked again for the new proxy.
+	s.holdTreeIfSpent(run.ID)
 	// The run's MCP servers last, on a bound of their own: nothing of theirs changes the revive's answer.
 	mcpCtx, endMCP := reviveMCPContext(ctx, lockCtx)
 	s.reviveMCPSandboxes(mcpCtx, run, gen, rebooted, edit, pq, fence) // pq: the floor the revive sealed

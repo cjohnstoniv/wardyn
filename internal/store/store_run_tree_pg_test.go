@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -296,6 +297,31 @@ func TestOrphanChildRuns(t *testing.T) {
 	}
 	if got, err = st.OrphanChildRuns(ctx, 1); err != nil || len(got) != 1 {
 		t.Fatalf("limit 1: %d rows, %v", len(got), err)
+	}
+
+	// Paged one a page, each orphan comes once in (created_at, id) order, and the page after the last full one is
+	// short with no cursor, so the next pass starts from the oldest.
+	all, err := st.OrphanChildRuns(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paged []uuid.UUID
+	var after *store.SweepCursor
+	for range len(all) + 1 {
+		page, next, err := st.OrphanChildRunsAfter(ctx, after, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range page {
+			paged = append(paged, r.ID)
+		}
+		if next == nil {
+			break
+		}
+		after = next
+	}
+	if want := runIDs(all); !slices.Equal(paged, want) {
+		t.Errorf("paged one a page: %v, want %v", paged, want)
 	}
 }
 

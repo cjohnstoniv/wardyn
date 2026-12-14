@@ -250,6 +250,47 @@ func mcpOwnKey(name string) string {
 	return mcpOwnKeyPrefix + s
 }
 
+// ownMCPKeyOrgCollision refuses a run in which a person's own MCP server's key is the key of an organisation MCP
+// server in the catalogue, attached or not. orgMCPKeyFree keeps a key that starts mcpOwnKeyPrefix out of the
+// organisation's names only from the save door on, so a server saved before it can still hold one, and the
+// organisation's tool rules on that key would apply to the person's server. 409 component_name_conflict, audited as
+// the component gate's refusals are; a run with no own server reads nothing.
+func (s *Server) ownMCPKeyOrgCollision(ctx context.Context, comps runComponents) *componentRefusal {
+	keys := mcpServerKeys(comps.attached)
+	var own []int
+	for i, a := range comps.attached {
+		if keys[i] != "" && !mcpOrgServer(a.snapshot) && strings.HasPrefix(keys[i], mcpOwnKeyPrefix) {
+			own = append(own, i)
+		}
+	}
+	if len(own) == 0 {
+		return nil
+	}
+	cs, ok := s.cfg.Store.(store.ComponentStore)
+	if !ok {
+		return nil
+	}
+	rows, err := cs.ListComponents(ctx, "")
+	if err != nil {
+		return &componentRefusal{refusal: runServerError("list the organisation's components", err), ordinal: -1}
+	}
+	for _, i := range own {
+		for _, row := range rows {
+			if row.Definition.MCP == nil || mcpSlug(row.Name) != keys[i] {
+				continue
+			}
+			a := comps.attached[i]
+			return &componentRefusal{ordinal: i, source: a.source, id: a.snapshot.ComponentID, reason: reasonComponentNameConflict,
+				refusal: runError(http.StatusConflict, reasonComponentNameConflict, fmt.Sprintf(ownMCPKeyOrgCollisionMsg, a.snapshot.Name, keys[i]))}
+		}
+	}
+	return nil
+}
+
+// ownMCPKeyOrgCollisionMsg is ownMCPKeyOrgCollision's refusal.
+const ownMCPKeyOrgCollisionMsg = "Your own MCP server %q takes the server key %q, which an organisation MCP server's name also gives, " +
+	"so the organisation's tool rules on that key would apply to yours. Rename your server, or ask an admin to rename the organisation one."
+
 // orgMCPKeyLockPart names the one lock (db.ComponentKeyLockClass) an organisation MCP server's save holds
 // across orgMCPKeyFree and its write.
 const orgMCPKeyLockPart = "org-mcp-key"
