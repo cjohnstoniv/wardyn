@@ -252,8 +252,20 @@ const (
 	holdByPolicyRules = "policy_tool_rules"
 )
 
+// holdByAgentRules is the cause for a hold an agent's rules carry, their tool rules or their harness_inner_walls: one
+// token per agent, since the phrase names the agent whose rules a security admin changes.
+func holdByAgentRules(harness string) string {
+	return "agent_rules_" + strings.ReplaceAll(harness, "-", "_")
+}
+
 // holdCausePhrase is the words a refusal names a cause with; a token this release does not know reads as itself.
 func holdCausePhrase(cause string) string {
+	for _, d := range harnessCatalog {
+		if cause == holdByAgentRules(d.ID) {
+			who, _ := agentRulesLabel(d.ID)
+			return who
+		}
+	}
 	switch cause {
 	case holdByProfile:
 		return "your governance profile's tool rules"
@@ -272,21 +284,40 @@ func holdCausePhrase(cause string) string {
 // harness_inner_walls (applyInnerWallsHold) or the policy's own tool rules (applyToolPosture). Each test is the one its
 // site reads, so it holds when the caller also sent tool_approvals=hold. The policy's two count only where an admin
 // wrote them (governanceAuthored): the run's policy must carry them, and so must the ceiling, the stored or default
-// policy the run started from, or an agent rule that binds the run. "" when none holds: the hold, if any, is the
-// person's own (tool_approvals=hold, their own tool rules, or rules in their inline_policy, New Run edits, walls or
-// wall preset). spec is the fold's, before the person's rules are compiled into it (applyHarnessToolRules). A queued run reads the ceiling of its start, so a
-// hold the profile derived when it was queued is the person's own at start if the profile no longer holds.
+// policy the run started from, or an agent rule that binds the run. An agent rule that carries the hold is named
+// ahead of the ceiling and the stored policy (agentRulesHoldCause), since its sentence names the agent whose rules to
+// change. "" when none holds: the hold, if any, is the person's own (tool_approvals=hold, their own tool rules, or
+// rules in their inline_policy, New Run edits, walls or wall preset). spec is the fold's, before the person's rules
+// are compiled into it (applyHarnessToolRules). A queued run reads the ceiling of its start, so a hold the profile
+// derived when it was queued is the person's own at start if the profile no longer holds.
 func holdImposedBy(req createRunRequest, spec types.RunPolicySpec, ceiling governanceCeiling, source policySourceRecord, level types.AutonomyLevel) string {
 	authored := governanceAuthored(ceiling, source)
+	byRule := agentRulesHoldCause(req, spec, source)
 	switch {
 	case profileHoldsTools(req, ceiling):
 		return holdByProfile
 	case levelHoldsTools(level, requestIsInteractive(req)) && !isAdoptedRun(req):
 		return holdByAutonomy
+	case byRule != "":
+		return byRule
 	case innerWallsHoldTools(req, spec) && slices.ContainsFunc(authored, innerWallsInWardyn):
 		return holdByInnerWalls
 	case toolLaneEligible(req) && policyRulesHoldTools(spec) && slices.ContainsFunc(authored, policyRulesHoldTools):
 		return holdByPolicyRules
+	}
+	return ""
+}
+
+// agentRulesHoldCause is holdImposedBy's inner-walls and tool-rules tests with an agent rule as the authored spec: the
+// cause naming the first rule that binds the run and carries its hold, in the order agentRulesRunStep met them, or "".
+func agentRulesHoldCause(req createRunRequest, spec types.RunPolicySpec, source policySourceRecord) string {
+	walls := innerWallsHoldTools(req, spec)
+	rules := toolLaneEligible(req) && policyRulesHoldTools(spec)
+	for _, rule := range source.agentRulesHold {
+		held := agentRulesHoldSpec(rule)
+		if walls && innerWallsInWardyn(held) || rules && policyRulesHoldTools(held) {
+			return holdByAgentRules(rule.Harness)
+		}
 	}
 	return ""
 }
@@ -298,7 +329,10 @@ func holdImposedBy(req createRunRequest, spec types.RunPolicySpec, ceiling gover
 // handleUpdatePolicy), and only a security admin an agent's rules (handlePutAgentRules). An inline_policy is the
 // person's own.
 func governanceAuthored(ceiling governanceCeiling, source policySourceRecord) []types.RunPolicySpec {
-	authored := append([]types.RunPolicySpec{ceiling.Spec}, source.agentRulesHold...)
+	authored := []types.RunPolicySpec{ceiling.Spec}
+	for _, rule := range source.agentRulesHold {
+		authored = append(authored, agentRulesHoldSpec(rule))
+	}
 	switch source.Kind {
 	case policyKindStored, policyKindDefault, policyKindUnit:
 		authored = append(authored, source.Spec)

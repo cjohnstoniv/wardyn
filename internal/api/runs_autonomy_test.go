@@ -1030,27 +1030,29 @@ func TestImposedHoldOnARunnerWithoutManagedSettingsIsRefused(t *testing.T) {
 		})
 	}
 
-	// The profile's own walls and an organisation's agent rules impose the hold too; the same rule in the person's own
-	// inline_policy is a hold they chose, which launches with the warning.
+	// The profile's own walls and an organisation's agent rules impose the hold too, at create and Review; the same rule
+	// in the person's own inline_policy is a hold they chose, which launches with the warning.
 	deny := []types.ToolRule{{Tool: "Bash", Effect: types.ToolDeny}}
 	krunCC2 := func() *fakeRunner {
 		return &fakeRunner{capsResolved: map[types.ConfinementClass]string{types.CC2: "oci/krun"}}
 	}
 	const background = `{"agent":"claude-code","task":"t","confinement_class":"CC2"`
 	for _, tc := range []struct {
-		name, body string
-		walls      func(*types.RunPolicySpec)
-		runner     *fakeRunner
-		cause, gap string
-		rules      []types.AgentRules
+		name, path, body string
+		walls            func(*types.RunPolicySpec)
+		runner           *fakeRunner
+		cause, gap       string
+		rules            []types.AgentRules
 	}{
-		{"the profile's tool rules", background + `}`, func(c *types.RunPolicySpec) { c.ToolRules = deny }, krunCC2(), holdByProfile, krun, nil},
-		{"the profile's inner walls", background + `}`, func(c *types.RunPolicySpec) {
+		{"the profile's tool rules", "/api/v1/runs", background + `}`, func(c *types.RunPolicySpec) { c.ToolRules = deny }, krunCC2(), holdByProfile, krun, nil},
+		{"the profile's inner walls", "/api/v1/runs", background + `}`, func(c *types.RunPolicySpec) {
 			c.HarnessInnerWalls = &types.HarnessInnerWalls{Approvals: types.InnerApprovalsWardyn}
 		}, &fakeRunner{noManagedFiles: true}, holdByInnerWalls, noFile, nil},
-		{"an agent rule's tool rules", background + `}`, func(*types.RunPolicySpec) {}, krunCC2(), holdByPolicyRules, krun,
+		{"an agent rule's tool rules", "/api/v1/runs", background + `}`, func(*types.RunPolicySpec) {}, krunCC2(), holdByAgentRules(claudeCodeHarness), krun,
 			[]types.AgentRules{claudeRules(types.PersonalWallsSpec{ToolRules: &[]types.ToolRule{{Tool: "Bash", Effect: types.ToolDeny}}})}},
-		{"the person's own inline rule", background + `,"inline_policy":{"min_confinement_class":"CC2","allowed_domains":["api.anthropic.com"],` +
+		{"an agent rule's tool rules, at Review", "/api/v1/runs/preflight", background + `}`, func(*types.RunPolicySpec) {}, krunCC2(),
+			holdByAgentRules(claudeCodeHarness), krun, []types.AgentRules{claudeRules(types.PersonalWallsSpec{ToolRules: &[]types.ToolRule{{Tool: "Bash", Effect: types.ToolDeny}}})}},
+		{"the person's own inline rule", "/api/v1/runs", background + `,"inline_policy":{"min_confinement_class":"CC2","allowed_domains":["api.anthropic.com"],` +
 			`"tool_rules":[{"tool":"Bash","effect":"deny"}]}}`, func(*types.RunPolicySpec) {}, krunCC2(), "", krun, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1061,7 +1063,7 @@ func TestImposedHoldOnARunnerWithoutManagedSettingsIsRefused(t *testing.T) {
 				srv.cfg.Store = &agentRulesTestStore{wallsStore: &wallsStore{integStore: &integStore{govEscapeStore: st}, prefs: map[string]json.RawMessage{}}, rules: tc.rules}
 			}
 			srv.cfg.Runner = tc.runner
-			w := doSSO(t, srv, http.MethodPost, "/api/v1/runs", govSession(t, "sub-autonomy", []string{"eng"}, false), tc.body)
+			w := doSSO(t, srv, http.MethodPost, tc.path, govSession(t, "sub-autonomy", []string{"eng"}, false), tc.body)
 			if tc.cause == "" {
 				if w.Code != http.StatusCreated || !strings.Contains(w.Body.String(), "launch flags alone") || !strings.Contains(w.Body.String(), tc.gap) {
 					t.Errorf("create = %d %s, want 201 with the managed-settings warning", w.Code, w.Body.String())
@@ -1072,6 +1074,9 @@ func TestImposedHoldOnARunnerWithoutManagedSettingsIsRefused(t *testing.T) {
 			_ = json.Unmarshal(w.Body.Bytes(), &e)
 			if want := string(imposedHoldRefusal(tc.cause, tc.gap)); w.Code != http.StatusUnprocessableEntity || e.Error != want {
 				t.Errorf("create = %d %q, want 422 %q", w.Code, e.Error, want)
+			}
+			if tc.rules != nil && !strings.HasSuffix(e.Error, "ask an admin to change your organisation's rules for Claude Code.") {
+				t.Errorf("refusal = %q, want it to send the person to the organisation's rules for Claude Code", e.Error)
 			}
 		})
 	}
