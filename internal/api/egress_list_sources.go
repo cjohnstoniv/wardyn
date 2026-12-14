@@ -572,8 +572,7 @@ func (s *Server) handlePutListSource(w http.ResponseWriter, r *http.Request) {
 		s.holdListSource(w, r, name, &body)
 		return
 	}
-	var was string
-	p, err := s.runListPlan(ctx, principalFromRequest(r), true, func() (*listPlan, error) {
+	_, err = s.runListPlan(ctx, principalFromRequest(r), true, func() (*listPlan, error) {
 		st, err := s.readListState(ctx, name)
 		if err != nil {
 			return nil, err
@@ -582,8 +581,14 @@ func (s *Server) handlePutListSource(w http.ResponseWriter, r *http.Request) {
 		if listWriteSuperseded(pre, cur, exists, &body) {
 			return nil, errListSuperseded
 		}
-		was = cur.Revision
-		return s.planListPut(ctx, st, name, body, list, fetchedAt, fence, requestListActor(r), false)
+		p, err := s.planListPut(ctx, st, name, body, list, fetchedAt, fence, requestListActor(r), false)
+		if err != nil {
+			return nil, err
+		}
+		own, err := s.directWriteRows(r, mode, govKindEgressListSource, listSourceWriteAction, name,
+			listWriteData(name, body, p.gen+1, list.Revision, cur.Revision))
+		p.rows = append(p.rows, own...)
+		return p, err
 	}, func(cur types.EgressListSource, exists bool) error {
 		if listWriteSuperseded(pre, cur, exists, &body) {
 			return errListSuperseded
@@ -593,11 +598,6 @@ func (s *Server) handlePutListSource(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		answerListError(w, r, "write list source", err)
 		return
-	}
-	s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r), listSourceWriteAction, name, "success",
-		mustJSON(listWriteData(name, body, p.gen+1, list.Revision, was))))
-	if mode == govBypass {
-		s.recordGovernanceBypass(r, govKindEgressListSource, name, "success", nil)
 	}
 	s.writeListSource(w, r, name)
 }
@@ -662,23 +662,24 @@ func (s *Server) handleDeleteListSource(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ctx := r.Context()
-	var cur types.EgressListSource
 	_, err := s.runListPlan(ctx, principalFromRequest(r), true, func() (*listPlan, error) {
 		st, err := s.readListState(ctx, name)
 		if err != nil {
 			return nil, err
 		}
-		cur, _ = st.source(name)
-		return s.planListDelete(ctx, st, name, requestListActor(r))
+		p, err := s.planListDelete(ctx, st, name, requestListActor(r))
+		if err != nil {
+			return nil, err
+		}
+		cur, _ := st.source(name)
+		own, err := s.directWriteRows(r, mode, govKindEgressListSource, listSourceDeleteAction, name,
+			map[string]any{"name": name, "bindings": listDefinition(cur).Bindings, "revision": cur.Revision})
+		p.rows = append(p.rows, own...)
+		return p, err
 	}, nil)
 	if err != nil {
 		answerListError(w, r, "delete list source", err)
 		return
-	}
-	s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r), listSourceDeleteAction, name, "success",
-		mustJSON(map[string]any{"name": name, "bindings": listDefinition(cur).Bindings, "revision": cur.Revision})))
-	if mode == govBypass {
-		s.recordGovernanceBypass(r, govKindEgressListSource, name, "success", nil)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

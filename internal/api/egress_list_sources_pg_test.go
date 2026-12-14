@@ -65,8 +65,9 @@ func newLSEnv(t *testing.T, secondHuman bool) *lsEnv {
 		pg := store.NewPG(c.Store.(store.PG).Pool)
 		pg.SIEM = sink
 		c.Store = pg
-		// A direct write's and an approval's governance.list_source.write row follows the commit through the audit
-		// recorder, not the commit's transaction, so the recorder writes the audit table, as production's does.
+		// An approval's governance.list_source.write row follows the commit through the audit recorder, not the
+		// commit's transaction (a direct write's rides that transaction), so the recorder writes the audit table, as
+		// production's does.
 		c.Audit = storedRecorder{pool: pg.Pool, mem: c.Audit.(*recRecorder)}
 		c.RunnerAuditPrepare = egcIdentityPrepare
 		c.ListSourceFetch = files.fetch
@@ -162,8 +163,8 @@ func TestListSourcePutMaterializesAndBindsTheKnob(t *testing.T) {
 	if rows := e.rows(listSourceWriteAction); len(rows) != 1 || rows[0].Data["generation"] != float64(1) {
 		t.Fatalf("write rows = %+v", rows)
 	}
-	if len(e.sink.sent()) != 1 {
-		t.Errorf("sink got %d rows, want the target row", len(e.sink.sent()))
+	if len(e.sink.sent()) != 2 {
+		t.Errorf("sink got %d rows, want the target row and the write row", len(e.sink.sent()))
 	}
 	var gov struct {
 		Units []struct {
@@ -298,8 +299,8 @@ func TestListSourceDirectWriteMovedState(t *testing.T) {
 	if w := e.call(e.alice, http.MethodPut, lsPath, lsBody("allowed_domains", lsUnit(e.unit.ID))); w.Code != http.StatusOK {
 		t.Fatalf("moved once = %d %s, want 200", w.Code, w.Body)
 	}
-	if *ran != 1 || len(e.listRows()) != 1 || len(e.rows(listSourceWriteAction)) != 1 || len(e.sink.sent()) != 1 {
-		t.Fatalf("moved once: moves %d, target rows %d, write rows %d, sent %d; want 1 each",
+	if *ran != 1 || len(e.listRows()) != 1 || len(e.rows(listSourceWriteAction)) != 1 || len(e.sink.sent()) != 2 {
+		t.Fatalf("moved once: moves %d, target rows %d, write rows %d, sent %d; want 1, 1, 1 and 2 (target and write rows)",
 			*ran, len(e.listRows()), len(e.rows(listSourceWriteAction)), len(e.sink.sent()))
 	}
 }
@@ -523,5 +524,41 @@ func TestListSourceHeldUpdateBeforeImageRedactsStoredURL(t *testing.T) {
 		if !strings.Contains(diff, "https://lists.example.com/x") {
 			t.Errorf("the %s change's before-image does not show the redacted location: %s", what, diff)
 		}
+	}
+}
+
+// A direct write and delete commit with their own rows: a write, delete or break-glass row the store cannot append
+// leaves the source as it was, and a committed break-glass write has exactly one write row and one bypass row.
+func TestListSourceDirectWriteCommitsWithItsRows(t *testing.T) {
+	e := newLSEnv(t, true)
+	var broken string
+	e.srv.cfg.RunnerAuditPrepare = func(_ context.Context, ev types.AuditEvent) (types.AuditEvent, error) {
+		if ev.Action == broken {
+			ev.Data = json.RawMessage("{") // not JSON: the append fails inside the write's transaction
+		}
+		return ev, nil
+	}
+	for _, action := range []string{listSourceWriteAction, "governance.change.bypass"} {
+		broken = action
+		if w := e.admin(http.MethodPut, lsPath, lsBody("allowed_domains", lsUnit(e.unit.ID))); w.Code != http.StatusInternalServerError {
+			t.Fatalf("break-glass write whose %s row cannot be appended = %d %s, want 500", action, w.Code, w.Body)
+		}
+		if _, ok := e.source(); ok || len(e.listRows()) != 0 {
+			t.Fatalf("a write whose %s row was not appended stored the source or its target rows", action)
+		}
+	}
+	broken = ""
+	if w := e.admin(http.MethodPut, lsPath, lsBody("allowed_domains", lsUnit(e.unit.ID))); w.Code != http.StatusOK {
+		t.Fatalf("break-glass write = %d %s", w.Code, w.Body)
+	}
+	if n, m := len(e.rows(listSourceWriteAction)), len(e.rows("governance.change.bypass")); n != 1 || m != 1 {
+		t.Fatalf("write rows %d, bypass rows %d; want 1 each", n, m)
+	}
+	broken = listSourceDeleteAction
+	if w := e.admin(http.MethodDelete, lsPath, ""); w.Code != http.StatusInternalServerError {
+		t.Fatalf("delete whose row cannot be appended = %d %s, want 500", w.Code, w.Body)
+	}
+	if _, ok := e.source(); !ok || len(e.rows(listSourceDeleteAction)) != 0 {
+		t.Fatal("a delete whose row was not appended removed the source or left its row")
 	}
 }

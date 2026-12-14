@@ -287,6 +287,8 @@ type fakeSiteConfigStore struct {
 	// maxDepth and maxPath answer MaxUnitDepth: the deepest unit path that exists.
 	maxDepth int
 	maxPath  []string
+	// audited receives the rows PutSiteConfigAudited appends with a stored config.
+	audited *recRecorder
 }
 
 func (s *fakeSiteConfigStore) MaxUnitDepth(context.Context) (int, []string, error) {
@@ -311,6 +313,18 @@ func (s *fakeSiteConfigStore) PutSiteConfig(_ context.Context, cfg types.SiteCon
 	s.putSeen = &cfg
 	s.cfg = cfg
 	return cfg, nil
+}
+
+// PutSiteConfigAudited is the store's one-transaction write: the rows land only with the config.
+func (s *fakeSiteConfigStore) PutSiteConfigAudited(ctx context.Context, cfg types.SiteConfig, rows []types.AuditEvent) (types.SiteConfig, error) {
+	out, err := s.PutSiteConfig(ctx, cfg)
+	if err != nil {
+		return out, err
+	}
+	for _, ev := range rows {
+		_ = s.audited.Record(ctx, ev)
+	}
+	return out, nil
 }
 
 // The grant reads a member's per-person lists make (capVisible): no rows, so

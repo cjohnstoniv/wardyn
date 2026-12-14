@@ -139,12 +139,18 @@ func (s *Server) refuseGovernanceLocalMode(w http.ResponseWriter) {
 // token wrote a covered target directly (target is the target's id) or approved a change (target is
 // the change id). outcome says whether the write it was spent on happened.
 func (s *Server) recordGovernanceBypass(r *http.Request, kind, target, outcome string, extra map[string]any) {
+	s.recordAudit(r.Context(), s.governanceBypassEvent(r, kind, target, outcome, extra))
+}
+
+// governanceBypassEvent is the break-glass row recordGovernanceBypass writes, for a write that appends it on its
+// own transaction (directWriteRows).
+func (s *Server) governanceBypassEvent(r *http.Request, kind, target, outcome string, extra map[string]any) types.AuditEvent {
 	data := map[string]any{"reason": "admin_token_break_glass", "switch": envGovernanceSecondHuman, "target_kind": kind}
 	for k, v := range extra {
 		data[k] = v
 	}
 	actorType, principal := actorFromRequest(r)
-	s.recordAudit(r.Context(), s.auditEvent(nil, actorType, principal, "governance.change.bypass", target, outcome, mustJSON(data)))
+	return s.auditEvent(nil, actorType, principal, "governance.change.bypass", target, outcome, mustJSON(data))
 }
 
 // govApprover is who may decide a change of one kind: the predicate of the tier the write was

@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -253,6 +254,23 @@ func (s *Server) addListRow(ctx context.Context, p *listPlan, a listActor, actio
 	}
 	p.rows = append(p.rows, ev)
 	return nil
+}
+
+// directWriteRows prepares the rows a direct governance write appends on its own transaction, so the write and its
+// attribution commit together: the human action, and the break-glass row when mode bypassed the second human.
+func (s *Server) directWriteRows(r *http.Request, mode govWriteMode, kind, action, target string, data any) ([]types.AuditEvent, error) {
+	evs := []types.AuditEvent{s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r), action, target, "success", mustJSON(data))}
+	if mode == govBypass {
+		evs = append(evs, s.governanceBypassEvent(r, kind, target, "success", nil))
+	}
+	for i := range evs {
+		ev, err := s.prepareListRow(r.Context(), evs[i])
+		if err != nil {
+			return nil, err
+		}
+		evs[i] = ev
+	}
+	return evs, nil
 }
 
 // targetRefused is a materialize that a target refused. It names the target, never the refusal's text.
