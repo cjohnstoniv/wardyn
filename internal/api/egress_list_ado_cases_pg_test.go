@@ -834,11 +834,18 @@ func TestListSourceADOCollectionReadIsOneRotationState(t *testing.T) {
 	e.putSource(first, lsUnit(e.unit.ID))
 	second := e.stage(e.alice, lsTokenB)
 	fired := false
+	// The rotation runs on a goroutine of its own, as a concurrent writer would: the read's goroutine holds the
+	// snapshot's connection, and a second acquire from it trips WARDYN_TEST_POOL_GUARD.
 	hook := func() {
 		fired = true
-		if w := e.call(e.alice, http.MethodPut, lsPath+"/credential", `{"credential_id":"`+second.String()+`"}`); w.Code != http.StatusOK {
-			t.Errorf("activate during the read = %d %s", w.Code, w.Body)
-		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if w := e.call(e.alice, http.MethodPut, lsPath+"/credential", `{"credential_id":"`+second.String()+`"}`); w.Code != http.StatusOK {
+				t.Errorf("activate during the read = %d %s", w.Code, w.Body)
+			}
+		}()
+		<-done
 	}
 	e.srv.cfg.Store = overPG(lsSnapHookStore{PG: e.served, hook: &hook})
 	w := e.call(e.alice, http.MethodGet, "/api/v1/governance/list-sources", "")

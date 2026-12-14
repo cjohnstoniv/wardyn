@@ -62,7 +62,8 @@ absent() { # <label> <render file>
 
 # The all-on values file is the render that has the Role, ClusterRole and Deployment env.
 render -f "$ALLON" >"$TMP/default.out"
-render -f "$ALLON" --set k8s.adoption.namespaces='{}' >"$TMP/empty.out"
+# --set-json, not --set '{}': current helm reads '{}' as a list holding one empty string.
+render -f "$ALLON" --set-json 'k8s.adoption.namespaces=[]' >"$TMP/empty.out"
 render -f "$ALLON" --set k8s.adoption=null >"$TMP/null.out"
 cmp -s "$TMP/default.out" "$TMP/empty.out" || die "an empty list renders differently from the default"
 cmp -s "$TMP/default.out" "$TMP/null.out" || die "an explicit null renders differently from the default (--reuse-values from a release without the key)"
