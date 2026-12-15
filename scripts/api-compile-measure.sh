@@ -14,13 +14,14 @@ vmstat 5 >"$vm" 2>&1 &
 vmpid=$!
 trap 'kill "$vmpid" 2>/dev/null' EXIT
 
-# name|command: the five compiles of API-SPLIT-PLAN.md section 3 P0.1.
+# name|command: the five compiles of API-SPLIT-PLAN.md section 3 P0.1, smallest first, because the
+# race + coverpkg build lost the hosted runner in run 49611450187 and a lost runner ends the job.
 cases=(
-  'race|go test -c -race -o /tmp/api-measure.bin ./internal/api'
-  'race-coverpkg|go test -c -race -coverpkg=./... -o /tmp/api-measure.bin ./internal/api'
   'plain|go test -c -o /tmp/api-measure.bin ./internal/api'
   'production|go build -o /tmp/api-measure.bin ./internal/api'
   'proxy-race-coverpkg|go test -c -race -coverpkg=./... -o /tmp/api-measure.bin ./internal/egress/proxy'
+  'race|go test -c -race -o /tmp/api-measure.bin ./internal/api'
+  'race-coverpkg|go test -c -race -coverpkg=./... -o /tmp/api-measure.bin ./internal/api'
 )
 
 for c in "${cases[@]}"; do
