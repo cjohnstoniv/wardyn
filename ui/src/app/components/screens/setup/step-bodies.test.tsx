@@ -73,6 +73,7 @@ import { baseStatus as sharedBaseStatus } from "../../../lib/test-fixtures";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import type { Workspace } from "../../../lib/types";
 import { aheadByHours } from "../../../lib/test-clock";
+import { makeWorkspace } from "../../../../test/factories";
 
 // This suite's own pin is its `checks` array (gvisor/loopback/kvm/platform_wsl).
 function baseStatus(overrides: Partial<SetupStatus> = {}): SetupStatus {
@@ -94,7 +95,7 @@ function baseStatus(overrides: Partial<SetupStatus> = {}): SetupStatus {
 }
 
 function ws(overrides: Partial<Workspace> = {}): Workspace {
-  return {
+  return makeWorkspace({
     id: "ws-1",
     name: "demo-workspace",
     kind: "local_dir",
@@ -103,7 +104,7 @@ function ws(overrides: Partial<Workspace> = {}): Workspace {
     created_at: aheadByHours(-1),
     updated_at: aheadByHours(-1),
     ...overrides,
-  };
+  });
 }
 
 describe("step-bodies.tsx — smoke", () => {
@@ -263,6 +264,18 @@ describe("step-bodies.tsx — smoke", () => {
     );
     await user.click(screen.getByRole("button", { name: "Switch to user view" }));
     expect(onSwitchToUser).toHaveBeenCalledTimes(1);
+  });
+
+  it("ReviewStep lists the AWS sign-in reach rows in their own table, not among the generic checks", () => {
+    const status = baseStatus({
+      checks: [
+        { id: "gvisor", label: "gVisor runtime", status: "ok", detail: "runsc detected" },
+        { id: "aws_signin_reach:oidc:us-east-1", label: "AWS sign-in reach: oidc.us-east-1.amazonaws.com", status: "ok", detail: "wardynd reaches it." },
+      ],
+    });
+    render(<ReviewStep status={status} readiness={{ ...deriveReadiness(status), ready: true, llmReady: true }} onJump={vi.fn()} />);
+    expect(screen.getByRole("table", { name: "AWS sign-in reachability" })).toBeInTheDocument();
+    expect(screen.queryByText("AWS sign-in reach: oidc.us-east-1.amazonaws.com")).not.toBeInTheDocument();
   });
 
   it("ReviewStep renders the 'About this host' rollup", () => {

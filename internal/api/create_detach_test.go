@@ -36,7 +36,7 @@ import (
 // ctx returns (false, wrapped context.Canceled) — never (true, nil). A fake that
 // ignored ctx would make the compensator look like it worked.
 type createDetachStore struct {
-	store.Store
+	unsupportedRunStore
 	mu   sync.Mutex
 	runs map[uuid.UUID]types.AgentRun
 }

@@ -120,7 +120,8 @@ type Workload struct {
 // WorkloadView is a workload with the state of its current run, as the reads report it: RunState is empty
 // while it has no run, and ServiceHealth when the run has no service health yet. RunPausedAt and
 // ServiceObservedAt are the run's paused_at and its service health's observed_at, for the API to project
-// that health as it projects a run's. ServiceProbe is the run's last reading of Wardyn's own check, nil for none;
+// that health as it projects a run's; RunLostReason is the run's lost_reason, empty for a run that is not lost,
+// for the API to answer the run's state as a run read does. ServiceProbe is the run's last reading of Wardyn's own check, nil for none;
 // ServiceProbeOn is whether the run's frozen spec opted in to that check, and RunStartedAt is when the run was
 // admitted (or created, before admission), so a missing reading reads as renewal reads it.
 type WorkloadView struct {
@@ -128,6 +129,7 @@ type WorkloadView struct {
 	RunState          types.RunState
 	ServiceHealth     string
 	RunPausedAt       *time.Time
+	RunLostReason     types.LostReason
 	ServiceObservedAt *time.Time
 	ServiceProbe      *types.RunServiceProbe
 	ServiceProbeOn    bool
@@ -219,7 +221,7 @@ type WorkloadStore interface {
 	WorkloadHoldsRun(ctx context.Context, owner, name string, runID uuid.UUID) (held, deferred bool, err error)
 	DropWorkloadRunEndIfHeld(ctx context.Context, owner, name string, runID uuid.UUID) (bool, error)
 	RecordWorkloadRefusal(ctx context.Context, id, claim uuid.UUID, r WorkloadRefusal) error
-	RestartWorkload(ctx context.Context, id uuid.UUID) (Workload, error)
+	RestartWorkload(ctx context.Context, id uuid.UUID, by ServiceRequester) (Workload, error)
 	SetWorkloadStatusPushed(ctx context.Context, id uuid.UUID, hash string) error
 	GetWorkload(ctx context.Context, owner, name string) (WorkloadView, error)
 	GetWorkloadByRun(ctx context.Context, runID uuid.UUID) (WorkloadView, error)
@@ -255,7 +257,7 @@ const workloadCols = `w.id, w.owner, w.name, w.source, w.source_pool_id, COALESC
 const (
 	workloadViewCols = workloadCols + `, COALESCE(r.state, ''), COALESCE(to_jsonb(r) -> 'service_status' ->> 'health', ''), r.paused_at,
 		(to_jsonb(r) -> 'service_status' ->> 'observed_at')::timestamptz, to_jsonb(r) -> 'service_status' -> 'probe',
-		COALESCE(to_jsonb(r) -> 'service' -> 'health' ->> 'probe', ''), COALESCE(r.admitted_at, r.created_at)`
+		COALESCE(to_jsonb(r) -> 'service' -> 'health' ->> 'probe', ''), COALESCE(r.admitted_at, r.created_at), COALESCE(r.lost_reason, '')`
 	workloadViewFrom = ` FROM workloads w LEFT JOIN agent_runs r ON r.id = w.current_run_id`
 )
 
@@ -290,7 +292,7 @@ func scanWorkloadView(row pgx.Row) (WorkloadView, error) {
 	var probe []byte
 	var probeSpec string
 	if err := scanWorkloadInto(row, &v.Workload, &v.RunState, &v.ServiceHealth, &v.RunPausedAt, &v.ServiceObservedAt, &probe,
-		&probeSpec, &v.RunStartedAt); err != nil {
+		&probeSpec, &v.RunStartedAt, &v.RunLostReason); err != nil {
 		return v, err
 	}
 	v.ServiceProbeOn = probeSpec == types.ServiceProbeControlPlane
@@ -592,11 +594,44 @@ func (s PG) RecordWorkloadRefusal(ctx context.Context, id, claim uuid.UUID, r Wo
 	return ErrNotFound
 }
 
+// ServiceRequester is the sponsorship of service identity Service through which Person asked for a write, held
+// since Since. The zero value fences nothing.
+type ServiceRequester struct {
+	Service, Person string
+	Since           time.Time
+}
+
 // RestartWorkload marks the workload's spec as not launched, so the next claim starts a fresh run of it
 // (the old run is ended once that run is recorded). It leaves a claim in flight alone. ErrNotFound when
-// the workload is gone.
-func (s PG) RestartWorkload(ctx context.Context, id uuid.UUID) (Workload, error) {
-	return scanWorkload(s.Pool.QueryRow(ctx, `UPDATE workloads w SET current_generation = 0 WHERE w.id = $1 RETURNING `+workloadCols, id))
+// the workload is gone. With by.Person set, it is ErrIdentityDeactivated unless by.Person still holds that
+// sponsorship: the check takes the identity's row FOR SHARE, which a sponsor removal takes FOR UPDATE, so a
+// removal either commits first and refuses the restart or waits for its commit.
+func (s PG) RestartWorkload(ctx context.Context, id uuid.UUID, by ServiceRequester) (Workload, error) {
+	const restart = `UPDATE workloads w SET current_generation = 0 WHERE w.id = $1 RETURNING ` + workloadCols
+	if by.Person == "" {
+		return scanWorkload(s.Pool.QueryRow(ctx, restart, id))
+	}
+	var out Workload
+	err := s.inTx(ctx, func(q Querier) error {
+		var one int
+		err := q.QueryRow(ctx, `SELECT 1 FROM service_identities WHERE name = $1 FOR SHARE`, by.Service).Scan(&one)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrIdentityDeactivated
+		}
+		if err != nil {
+			return fmt.Errorf("store: restart workload: %w", err)
+		}
+		held, err := holdsServiceSponsorshipQ(ctx, q, by.Service, by.Person, by.Since)
+		if err != nil {
+			return err
+		}
+		if !held {
+			return ErrIdentityDeactivated
+		}
+		out, err = scanWorkload(q.QueryRow(ctx, restart, id))
+		return err
+	})
+	return out, err
 }
 
 // SetWorkloadStatusPushed records the hash of the status just sent to the workload's runner. It does not

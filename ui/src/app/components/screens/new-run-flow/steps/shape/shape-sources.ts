@@ -7,12 +7,13 @@
 // intents. A failed read throws the server's own sentence (HttpError).
 
 import { asJson, wfetch } from "../../../../../lib/api/core";
+import { readTemplates } from "../../../../../lib/api/templates-list";
 import type { LaunchIntent, LaunchIntentList } from "../../../../../lib/types/launch-intents";
 import type { Template, TemplateList } from "../../../../../lib/types/templates";
 
 export const templateSource = {
   async list(signal?: AbortSignal): Promise<TemplateList> {
-    return asJson<TemplateList>(await wfetch("/templates", { method: "GET", signal }));
+    return readTemplates(signal);
   },
   /** A pinned revision, or the current one when the link names none. */
   async read(id: string, revision: number | undefined, signal?: AbortSignal): Promise<Template> {

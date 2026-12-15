@@ -135,7 +135,7 @@ func (f *forwardRelay) session() *runner.ExecSession {
 // forwardStore is the rig's store: the run's data_out rule and whether it can be read, and GetRun's failure, are
 // switches a test flips while a forward is open.
 type forwardStore struct {
-	store.Store
+	unsupportedRunStore
 	rule        atomic.Value // types.TransferRule
 	ruleErr     atomic.Bool
 	getRunErr   atomic.Bool
@@ -652,6 +652,10 @@ type sponsoringStore struct {
 
 func (s sponsoringStore) ServiceStillSponsored(_ context.Context, _, sponsor string, _ time.Time) (bool, error) {
 	return sponsor == s.sponsor, nil
+}
+
+func (s sponsoringStore) ServiceSponsorStanding(ctx context.Context, name, sponsor string, asOf time.Time, _ bool) (bool, error) {
+	return s.ServiceStillSponsored(ctx, name, sponsor, asOf)
 }
 
 func TestAttachForward_ServiceIdentityRunRefused(t *testing.T) {

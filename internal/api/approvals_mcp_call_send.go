@@ -103,8 +103,9 @@ type mcpCallSentRequest struct {
 // for an APPROVED MCP call row of the token's own run that carries an operation key; any other approval
 // is 404. The first record of a key in its namespace is a 200 naming it; any later one, this approval's
 // own included, is a 409 naming the first (writeOperationSent), and the proxy then sends nothing.
-// answered true stamps the record once the server answered: 204, or 404 when this approval recorded no
-// send for this run.
+// A proxy whose policy is no longer in force is refused the first record as it is refused a poll. answered
+// true stamps the record once the server answered: 204, or 404 when this approval recorded no send for
+// this run.
 func (s *Server) handleInternalMCPCallSent(w http.ResponseWriter, r *http.Request) {
 	claims, err := claimsFromContext(r)
 	if err != nil {
@@ -151,6 +152,11 @@ func (s *Server) handleInternalMCPCallSent(w http.ResponseWriter, r *http.Reques
 		default:
 			writeJSON(w, http.StatusNoContent, nil)
 		}
+		return
+	}
+	// The first send is recorded only for the proxy whose policy is in force, as its polls are answered:
+	// a retired proxy is refused here and sends nothing.
+	if !s.approvalPolicyServable(w, r, claims.RunID, ap) {
 		return
 	}
 	owner, scope := operationNamespace(run)

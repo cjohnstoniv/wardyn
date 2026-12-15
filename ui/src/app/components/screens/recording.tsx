@@ -4,6 +4,7 @@
  */
 
 import * as React from "react";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import {
   ArrowRight,
@@ -19,6 +20,7 @@ import type { AgentRun, Recording } from "../../lib/types";
 import { runHeadline } from "../../lib/types";
 import { recordings as api } from "../../lib/api/recordings";
 import { runs as runsApi } from "../../lib/api/runs";
+import { queryClient } from "../../lib/query-client";
 import { useRecordingDisabled } from "../../lib/hooks/use-recording-disabled";
 import { absoluteTime, fmtBytes, formatDuration, relativeTime } from "../../lib/format";
 import { Button } from "../ui/button";
@@ -86,129 +88,86 @@ const PAGE_SIZE = 100;
 // fixed threshold; make it configurable if it ever matters.
 const MIN_CARDS_FOR_FILTERS = 4;
 
+const LIST_KEY = ["recordings", "runs"];
+const CAST_LOAD_ERROR = "This run's recording could not be loaded.";
+
+interface RunsPage {
+  runs: AgentRun[];
+  truncated: boolean;
+  /** The raw row count this page's request started at. */
+  offset: number;
+}
+
+// A run that comes back on a later page replaces the held row in place (it may carry a recording it did not have
+// before), and a run not yet held is appended.
+function mergePages(pages: RunsPage[]): AgentRun[] {
+  let held: AgentRun[] = [];
+  pages.forEach((page, i) => {
+    if (i === 0) {
+      held = page.runs;
+      return;
+    }
+    const fresh = new Map(page.runs.map((r) => [r.id, r] as const));
+    const seen = new Set(held.map((r) => r.id));
+    held = [...held.map((r) => fresh.get(r.id) ?? r), ...page.runs.filter((r) => !seen.has(r.id))];
+  });
+  return held;
+}
+
 export function RecordingScreen() {
-  const [status, setStatus] = React.useState<"loading" | "error" | "ready">("loading");
-  const [runs, setRuns] = React.useState<AgentRun[]>([]);
+  // The runs table's pages, read through the shared query layer. Each page asks for the offset the last one ended
+  // at, counted in the raw rows the server handed back: the held rows are de-duplicated below, so a page of rows
+  // already shown still moves the offset on. A Refresh resets the read, so an older page that answers later is
+  // dropped and can never land after it.
+  const list = useInfiniteQuery(
+    {
+      queryKey: LIST_KEY,
+      initialPageParam: 0,
+      queryFn: async ({ pageParam }): Promise<RunsPage> => {
+        const got = await runsApi.listRuns({ includeRecordingMeta: true, limit: PAGE_SIZE, offset: pageParam });
+        return { runs: got.runs, truncated: got.truncated, offset: pageParam };
+      },
+      getNextPageParam: (last) => (last.truncated ? last.offset + last.runs.length : undefined),
+    },
+    queryClient,
+  );
+  const status: "loading" | "error" | "ready" = list.data !== undefined ? "ready" : list.isError ? "error" : "loading";
   // Whether the server told us (X-Wardyn-Truncated) that more rows exist past
   // the pages fetched so far. No total ever comes with it (#159) — this is a
   // yes/no, never a count of what's left.
-  const [truncated, setTruncated] = React.useState(false);
-  const [loadingMore, setLoadingMore] = React.useState(false);
+  const truncated = list.hasNextPage;
+  const loadingMore = list.isFetchingNextPage;
   // A failed LOAD MORE, not a failed first page (that's `status === "error"`,
   // unchanged below) — the rows already on screen stay put and Retry resumes
-  // from the same offset, because the failed fetch never touched `runs`.
-  const [pageError, setPageError] = React.useState(false);
+  // from the same offset, because the failed fetch never touched the rows held.
+  const pageError = list.isFetchNextPageError && !list.isFetchingNextPage;
+  const runs = React.useMemo(() => mergePages(list.data?.pages ?? []), [list.data]);
 
   const [query, setQuery] = React.useState("");
   const [agentFacet, setAgentFacet] = React.useState("all");
   const [stateFacet, setStateFacet] = React.useState("all");
   const [playing, setPlaying] = React.useState<AgentRun | null>(null);
-  // The ONE cast a viewer pressed play on — fetched (never at load time) by
-  // the effect below, which also owns the loading/error state for that fetch.
-  const [playingRecording, setPlayingRecording] = React.useState<Recording | null>(null);
-  const [playError, setPlayError] = React.useState<string | null>(null);
+  // The ONE cast a viewer pressed play on — fetched (never at load time) once `playing` is set. The read is keyed by
+  // the run, so an answer for a cast the viewer has moved off never shows over the one now open.
+  const cast = useQuery(
+    {
+      queryKey: ["recordings", "cast", playing?.id ?? ""],
+      enabled: playing !== null,
+      queryFn: async () => (await api.getRecording(playing?.id ?? "")) ?? null,
+    },
+    queryClient,
+  );
+  const playingRecording: Recording | null = playing ? (cast.data ?? null) : null;
+  const playError =
+    playing && !cast.isFetching && (cast.isError || (cast.isSuccess && cast.data === null)) ? CAST_LOAD_ERROR : null;
 
   // Now the shared hook: the same /healthz read the run cockpit and
   // the New Run rail make. See use-recording-disabled.ts.
   const recordingDisabled = useRecordingDisabled() === true;
 
-  // How many raw rows the server has handed back across the pages fetched so far: the next page's offset.
-  // Not `runs.length` — the held rows are de-duplicated, so a page of rows already shown would advance
-  // nothing, and every later click would ask for that same offset again.
-  const consumed = React.useRef(0);
-  // Only the newest read applies. A read started by the first load, a Refresh or a page request takes the
-  // next number, and an older read that answers later is dropped, so a slow page can never land after a
-  // Refresh and advance the offset past rows it never fetched.
-  const readGen = React.useRef(0);
-  const supersede = React.useCallback(() => ++readGen.current, []);
-
-  const load = React.useCallback(() => {
-    const gen = supersede();
-    setStatus("loading");
-    setPageError(false);
-    setLoadingMore(false);
-    consumed.current = 0;
-    runsApi
-      .listRuns({ includeRecordingMeta: true, limit: PAGE_SIZE, offset: 0 })
-      .then((got) => {
-        if (readGen.current !== gen) return;
-        consumed.current = got.runs.length;
-        setRuns(got.runs);
-        setTruncated(got.truncated);
-        setStatus("ready");
-      })
-      .catch(() => {
-        if (readGen.current === gen) setStatus("error");
-      });
-  }, [supersede]);
-
-  React.useEffect(() => {
-    load();
-    return () => {
-      supersede();
-    };
-  }, [load, supersede]);
-
-  // #159: fetch the next PAGE_SIZE rows starting where the last page ended.
-  // `consumed` is the next offset, advanced by the rows the server returned and
-  // left alone when a page fails. A run created since the last page shifts the
-  // window, so a row already held is replaced in place; that never moves the
-  // offset (ponytail: offset paging; keyset paging if a deleted run's skipped
-  // neighbour matters).
-  const loadMore = React.useCallback(() => {
-    const gen = supersede();
-    setLoadingMore(true);
-    setPageError(false);
-    runsApi
-      .listRuns({ includeRecordingMeta: true, limit: PAGE_SIZE, offset: consumed.current })
-      .then((got) => {
-        if (readGen.current !== gen) return;
-        consumed.current += got.runs.length;
-        setRuns((prev) => {
-          // A row already held is replaced by the fresh one in place: a run that comes back on a later page
-          // may carry a recording it did not have before.
-          const fresh = new Map(got.runs.map((r) => [r.id, r] as const));
-          const held = new Set(prev.map((r) => r.id));
-          return [...prev.map((r) => fresh.get(r.id) ?? r), ...got.runs.filter((r) => !held.has(r.id))];
-        });
-        setTruncated(got.truncated);
-      })
-      .catch(() => {
-        if (readGen.current === gen) setPageError(true);
-      })
-      .finally(() => {
-        if (readGen.current === gen) setLoadingMore(false);
-      });
-  }, [supersede]);
-
-  // Fetches the cast for `playing` — and ONLY `playing` — whenever it
-  // changes. Nothing here runs while the library is just being browsed.
-  React.useEffect(() => {
-    if (!playing) {
-      setPlayingRecording(null);
-      setPlayError(null);
-      return;
-    }
-    let cancelled = false;
-    setPlayingRecording(null);
-    setPlayError(null);
-    api
-      .getRecording(playing.id)
-      .then((rec) => {
-        if (cancelled) return;
-        if (!rec) {
-          setPlayError("This run's recording could not be loaded.");
-          return;
-        }
-        setPlayingRecording(rec);
-      })
-      .catch(() => {
-        if (!cancelled) setPlayError("This run's recording could not be loaded.");
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [playing]);
+  const load = React.useCallback(() => void queryClient.resetQueries({ queryKey: LIST_KEY, exact: true }), []);
+  const { fetchNextPage } = list;
+  const loadMore = React.useCallback(() => void fetchNextPage(), [fetchNextPage]);
 
   const library = React.useMemo(() => runs.filter((r) => r.has_recording), [runs]);
 
@@ -440,7 +399,7 @@ export function RecordingScreen() {
               </DialogDescription>
             </DialogHeader>
             {playError ? (
-              <ErrorState message={playError} onRetry={() => setPlaying({ ...playing })} />
+              <ErrorState message={playError} onRetry={() => void cast.refetch()} />
             ) : playingRecording ? (
               <TerminalPlayer recording={playingRecording} />
             ) : (

@@ -180,12 +180,28 @@ func TestRevive_FailsClosedOnGrantsStoreError(t *testing.T) {
 	if code != http.StatusServiceUnavailable {
 		t.Fatalf("revive with the grants store erroring = %d %s, want 503", code, body)
 	}
-	if len(f.rr.replaced) != 0 {
-		t.Error("a refused revive replaced the proxy")
+	f.assertReviveRefused(t, reasonReviveOwnerAuthorityUnreadable)
+}
+
+// membersUnreadableStore is poolReviveStore whose pool membership cannot be read.
+type membersUnreadableStore struct{ *poolReviveStore }
+
+func (membersUnreadableStore) ListRunnerPoolMembers(context.Context, uuid.UUID) ([]types.RunnerPoolMember, error) {
+	return nil, errors.New("members unreadable")
+}
+
+// TestRevive_AnUnreadableRunnerPoolMembershipIsAuditedOnce: a revive whose runner pool membership cannot be read
+// answers 503 owner_unverifiable and writes exactly one run.revive denied row naming that reason.
+func TestRevive_AnUnreadableRunnerPoolMembershipIsAuditedOnce(t *testing.T) {
+	const rid = "laptop-farm"
+	f, _ := newOwnerFixture(t)
+	f.reviveInPool(&store.RunnerPoolCatalogueRow{Pool: types.RunnerPool{Name: "Mine", Scope: types.RunnerPoolUser, Owner: f.run.CreatedBy}}, rid,
+		map[string]types.RemoteRunner{rid: {ID: rid, PeoplePools: types.PeoplePoolsEveryone}})
+	f.srv.cfg.Store = membersUnreadableStore{f.srv.cfg.Store.(*poolReviveStore)}
+	if code, body := f.reviveAs(t, false); code != http.StatusServiceUnavailable {
+		t.Fatalf("revive = %d %s, want 503", code, body)
 	}
-	if lostAt, _ := f.st.lost(); lostAt == nil {
-		t.Error("a refused revive cleared the lost mark")
-	}
+	f.assertReviveRefused(t, reasonOwnerUnverifiable)
 }
 
 // TestRevive_AnAdminCannotRuleOutTheOwnersGroups: an admin's revive knows the
@@ -824,5 +840,52 @@ func TestRecheck_OperatorOwnedIsTheRecordedFlagNotTheName(t *testing.T) {
 				f.assertReviveRefused(t, "capability_"+capAgent)
 			}
 		})
+	}
+}
+
+// grantCountStore is the end-wait fixture's store counting its reads of the grant list.
+type grantCountStore struct {
+	*leaseStore
+	reads *int
+}
+
+func (s grantCountStore) ListCapabilityGrants(ctx context.Context) ([]types.CapabilityGrant, error) {
+	*s.reads++
+	return s.leaseStore.ListCapabilityGrants(ctx)
+}
+
+// TestOwnerCapabilityRefusal_ReadsTheGrantListOnceForANonOwner: a recheck of a run with an agent, a model provider
+// and several workspaces, as an admin knows the owner, reads the deployment's grant list once and answers as each
+// door's own read did; an unreadable list still refuses the check.
+func TestOwnerCapabilityRefusal_ReadsTheGrantListOnceForANonOwner(t *testing.T) {
+	f := newEndWaitFixture(t, types.RunLimits{MaxEndAheadSec: 30 * 86400})
+	run := f.st.run
+	run.Agent, run.ModelProviderID = "claude-code", "private-provider"
+	run.WorkspaceIDs = []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}
+	f.st.caps = []types.CapabilityGrant{
+		grant(types.CapabilitySubjectAll, "", capAgent, run.Agent, types.CapabilityAllow),
+		grant(types.CapabilitySubjectAll, "", capModelProvider, run.ModelProviderID, types.CapabilityAllow),
+	}
+	for _, id := range run.WorkspaceIDs {
+		f.st.caps = append(f.st.caps, grant(types.CapabilitySubjectAll, "", capWorkspace, id.String(), types.CapabilityAllow))
+	}
+	reads := 0
+	f.srv.cfg.Store = grantCountStore{f.st, &reads}
+
+	ref, err := f.srv.ownerCapabilityRefusal(context.Background(), run, false, nil)
+	if err != nil || ref != nil {
+		t.Fatalf("recheck = %+v, %v; want it passed", ref, err)
+	}
+	if reads != 1 {
+		t.Errorf("grant list reads = %d, want 1 for %d doors", reads, 2+len(run.WorkspaceIDs))
+	}
+
+	f.st.caps = append(f.st.caps, grant(types.CapabilitySubjectAll, "", capWorkspace, run.WorkspaceIDs[2].String(), types.CapabilityDeny))
+	if ref, err = f.srv.ownerCapabilityRefusal(context.Background(), run, false, nil); err != nil || ref == nil || ref.reason != reasonOwnerCapabilityWorkspace {
+		t.Errorf("recheck with the last workspace denied = %+v, %v; want the workspace refusal", ref, err)
+	}
+	f.st.grantsErr = errors.New("grants store: connection reset")
+	if _, err = f.srv.ownerCapabilityRefusal(context.Background(), run, false, nil); err == nil {
+		t.Error("recheck with the grant list unreadable passed")
 	}
 }

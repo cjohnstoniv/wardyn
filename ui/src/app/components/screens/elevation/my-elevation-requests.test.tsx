@@ -228,7 +228,7 @@ describe("MyElevationRequests: Withdraw", () => {
     expect(onReload).not.toHaveBeenCalled();
     reject.resolve({});
     await vi.waitFor(() => expect(onReload).toHaveBeenCalledTimes(1));
-    expect(toastSuccess).toHaveBeenCalledWith("Request withdrawn");
+    expect(toastSuccess).toHaveBeenCalledWith(ELEV.TOAST_WITHDRAWN);
   });
 
   it("a refusal is a toast with the server's sentence, and does not reload", async () => {
@@ -236,7 +236,7 @@ describe("MyElevationRequests: Withdraw", () => {
     const { onReload } = setup(list([row()]));
     await userEvent.click(screen.getByRole("button", { name: "Withdraw" }));
     await vi.waitFor(() => expect(toastError).toHaveBeenCalledTimes(1));
-    expect(toastError).toHaveBeenCalledWith("Couldn't withdraw the request", { description: "That request was already decided." });
+    expect(toastError).toHaveBeenCalledWith(ELEV.WITHDRAW_FAILED, { description: "That request was already decided." });
     expect(toastSuccess).not.toHaveBeenCalled();
     expect(onReload).not.toHaveBeenCalled();
   });

@@ -26,15 +26,11 @@ import (
 // at boot (cmd/wardynd). ponytail: boot-only heals on the next restart; a periodic
 // tick would heal sooner on a laptop that rarely reboots — add one if that window
 // proves too wide.
-// The operator's newest action must win: per (workspace, host) only the latest
-// DecidedAt is kept, and a decision older than Workspace.EgressEditedAt (stamped
-// by the egress-list PUTs) is skipped — an undone `always` still reads APPROVED,
-// so a per-approval "applied" marker could not tell. Decided rows are never
-// deleted, so the decision set is read in bounded pages of a narrow projection
-// (egressDecisionsToReconcile). The edit rule is checked twice more where a
-// stale read could miss it: against the workspace row the apply loop reads, and
-// in the write itself (store.WithEgressDecidedAt), since a PUT can land between
-// the scan and the write.
+// The operator's newest action must win: per (workspace, host) only the latest DecidedAt is kept, and a decision older
+// than Workspace.EgressEditedAt (stamped by the egress-list PUTs) is skipped, since an undone `always` still reads
+// APPROVED and a per-approval "applied" marker could not tell. Decided rows are never deleted, so the decision set is
+// read in bounded pages of a narrow projection (egressDecisionsToReconcile). The edit rule is checked twice more where a
+// stale read could miss it: against the workspace row the apply loop reads, and in the write (store.WithEgressDecidedAt).
 func (s *Server) ReconcileWorkspaceEgressDecisions(ctx context.Context) (int, error) {
 	if s.cfg.Store == nil || s.cfg.Approvals == nil {
 		return 0, nil
@@ -59,7 +55,15 @@ func (s *Server) ReconcileWorkspaceEgressDecisions(ctx context.Context) (int, er
 		if ws.EgressEditedAt != nil && d.decidedAt.Before(*ws.EgressEditedAt) {
 			continue // the operator's own list edit overruled this verdict since the scan
 		}
-		if reason := s.healRejects(ctx, ws, d); reason != "" {
+		reason, rerr := s.healRejects(ctx, ws, d)
+		if rerr != nil {
+			// The model hosts are unknown, so a deny cannot be judged safe; the next boot retries.
+			slog.ErrorContext(ctx, "wardynd: judge a decided host against model provider hosts at boot",
+				slog.String("workspace_id", d.workspace.String()), slog.Any("err", rerr))
+			s.auditHealDecision(ctx, d, ws.OwnedBy, "failure", writebackAuditStoreError)
+			continue
+		}
+		if reason != "" {
 			s.auditHealDecision(ctx, d, ws.OwnedBy, "failure", reason)
 			continue
 		}
@@ -116,19 +120,14 @@ type egressDecision struct {
 // verdicts the table has accumulated.
 const egressReplayPage = 200
 
-// egressDecisionsToReconcile is the boot heal's decision set: for each
-// (workspace, host) the single NEWEST decided `always` egress verdict, minus any
-// verdict the operator has since overruled by editing that workspace's egress
-// lists directly. Ordered oldest-first so a boot log reads chronologically; the
-// entries are independent, so the order is for humans, not correctness.
+// egressDecisionsToReconcile is the boot heal's decision set: for each (workspace, host) the single NEWEST decided `always` egress
+// verdict, minus any verdict the operator has since overruled by editing that workspace's egress lists directly. Ordered
+// oldest-first so a boot log reads chronologically; the entries are independent, so the order is for humans, not correctness.
 //
-// It reads the store's narrow projection (store.DecidedAlwaysEgressPager), in
-// keyset pages: the kind and scope filter runs in SQL, and no reason or other
-// decided column is read, so a decided approval the heal cannot replay costs
-// nothing however large its reason. alwaysEgressDecision still applies the same
-// kind and scope test, so which verdict wins is decided exactly as before. A
-// backend without the projection is an error, never a fall back to reading every
-// decided row.
+// It reads the store's narrow projection (store.DecidedAlwaysEgressPager), in keyset pages: the kind and scope filter runs in SQL,
+// and no reason or other decided column is read, so a decided approval the heal cannot replay costs nothing however large its
+// reason. alwaysEgressDecision still applies the same kind and scope test, so which verdict wins is decided as before. A backend
+// without the projection is an error, never a fall back to reading every decided row.
 func (s *Server) egressDecisionsToReconcile(ctx context.Context) ([]egressDecision, error) {
 	pager, ok := s.cfg.Approvals.(store.DecidedAlwaysEgressPager)
 	if !ok {
@@ -139,6 +138,7 @@ func (s *Server) egressDecisionsToReconcile(ctx context.Context) ([]egressDecisi
 		host      string
 	}
 	newest := map[listKey]egressDecision{}
+	tied := map[listKey]time.Time{} // when opposing verdicts last shared one stamp
 	edits := map[uuid.UUID]egressEdit{}
 	// APPROVED and DENIED only, and that is the whole list on purpose: a durable
 	// `always` verdict is something a human decided. EXPIRED and CANCELLED carry
@@ -172,15 +172,25 @@ func (s *Server) egressDecisionsToReconcile(ctx context.Context) ([]egressDecisi
 				if !edited.IsZero() && d.decidedAt.Before(edited) {
 					continue // the operator's own list edit is newer than this verdict
 				}
-				if prev, seen := newest[listKey{d.workspace, d.host}]; seen && !prev.decidedAt.Before(d.decidedAt) {
+				key := listKey{d.workspace, d.host}
+				if prev, seen := newest[key]; seen && !prev.decidedAt.Before(d.decidedAt) {
+					if prev.decidedAt.Equal(d.decidedAt) && prev.allow != d.allow {
+						tied[key] = d.decidedAt // the rows cannot say which verdict came last
+					}
 					continue
 				}
-				newest[listKey{d.workspace, d.host}] = d
+				newest[key] = d
 			}
 		}
 	}
 	out := make([]egressDecision, 0, len(newest))
-	for _, d := range newest {
+	for key, d := range newest {
+		if at, ok := tied[key]; ok && !at.Before(d.decidedAt) {
+			// Opposing verdicts share the newest stamp: the workspace's lists stay as they are.
+			slog.WarnContext(ctx, "api: opposing always egress decisions share one time; the workspace's lists are left as they are",
+				slog.String("workspace_id", key.workspace.String()), slog.String("host", key.host))
+			continue
+		}
 		out = append(out, d)
 	}
 	slices.SortFunc(out, func(a, b egressDecision) int {
@@ -192,19 +202,14 @@ func (s *Server) egressDecisionsToReconcile(ctx context.Context) ([]egressDecisi
 	return out, nil
 }
 
-// alwaysEgressDecision resolves one decided approval row into the workspace write
-// it stands for, or reports false when it stands for none: a non-egress kind, a
-// scope short of `always`, a host that would not survive the write-time shape
-// or spelling check (logged), a run that no longer exists, or a run with no
-// recorded workspace link.
+// alwaysEgressDecision resolves one decided approval row into the workspace write it stands for, or reports false when it stands for
+// none: a non-egress kind, a scope short of `always`, a host that would not survive the write-time shape or spelling check (logged),
+// a run that no longer exists, or a run with no recorded workspace link.
 //
-// These are the predicates that need only the APPROVAL. The live decide path
-// applies two more that need the current workspace row — approveAlwaysRejects
-// and denyAlwaysReject — and this function deliberately does not: it is called
-// per approval, while the workspace is read once per decision in the caller's
-// loop, which is where healRejects asks them. Skipping these two predicates
-// here is deliberate, not an oversight: getting it wrong lets the heal
-// re-write, on every boot, a deny the live API answers 400 for.
+// These are the predicates that need only the APPROVAL. The live decide path applies two more that need the current workspace row,
+// approveAlwaysRejects and denyAlwaysReject, and this function deliberately does not: it is called per approval, while the workspace
+// is read once per decision in the caller's loop, which is where healRejects asks them. Getting this wrong lets the heal re-write,
+// on every boot, a deny the live API answers 400 for.
 func (s *Server) alwaysEgressDecision(ctx context.Context, ap types.ApprovalRequest, allow bool) (egressDecision, bool) {
 	if ap.Kind != types.ApprovalEgressDomain || ap.DecisionScope.Normalize() != types.ScopeAlways {
 		return egressDecision{}, false
@@ -275,12 +280,12 @@ func (s *Server) lastEgressEdit(ctx context.Context, edits map[uuid.UUID]egressE
 // refuses. The asymmetry is theirs, not this function's: an approve is rejected
 // for a host already routed by construction, a deny for a host the workspace's
 // requirements contract marks required.
-func (s *Server) healRejects(ctx context.Context, ws types.Workspace, d egressDecision) string {
+func (s *Server) healRejects(ctx context.Context, ws types.Workspace, d egressDecision) (string, error) {
 	if d.allow {
 		if _, dead := s.approveAlwaysRejects(ctx, ws)[d.host]; dead {
-			return "host is already routed or wired in by construction; a permanent approved-egress entry for it is never consulted"
+			return "host is already routed or wired in by construction; a permanent approved-egress entry for it is never consulted", nil
 		}
-		return ""
+		return "", nil
 	}
 	return s.denyAlwaysReject(ctx, ws, d.host)
 }

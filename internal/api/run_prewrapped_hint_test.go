@@ -16,7 +16,7 @@ import (
 
 // prewrapHintStore answers GetBaseImageByRef from its one row, or with err.
 type prewrapHintStore struct {
-	store.Store
+	unsupportedRunStore
 	row types.BaseImageEntry
 	err error
 }

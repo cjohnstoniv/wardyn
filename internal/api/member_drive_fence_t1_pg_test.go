@@ -72,7 +72,7 @@ func (e *queueEnv) fenceAgedClaim(run types.AgentRun, drive uuid.UUID) time.Time
 // of MemberDriveOwnerStarting (deleteMemberDrive's last read before the issue) waits for resume. While starting is
 // set every other caller is told the owner has a run starting.
 type fencePausedWorker struct {
-	store.PG
+	PG             store.PG
 	paused, resume chan struct{}
 	calls          atomic.Int32
 	starting       atomic.Bool
@@ -141,7 +141,7 @@ func TestPG_DriveFence_ResumedWorkerMakesNoCall(t *testing.T) {
 		var calls atomic.Int32
 		e.srv.cfg.Runner = reclaimCounts{&keepPoolRunner{e.runner}, &calls}
 		w := newFencePausedWorker(e.pg)
-		e.srv.cfg.Store = w
+		e.srv.cfg.Store = overPG(w)
 		return e, pool, &calls, w
 	}
 	// afterwards: the drive is there, unmarked, at the count the other holder left, and the resumed worker called nothing.
@@ -195,7 +195,7 @@ func TestPG_DriveFence_ResumedWorkerMakesNoCall(t *testing.T) {
 		started := e.fenceAgedClaim(run, drive)
 		e.fenceEndKept(run) // the run's end finds the owner's claim and takes none
 		done := make(chan struct{})
-		go func() { defer close(done); e.srv.deleteMemberDrive(ctx, w, d, started, memberDriveByOwner) }()
+		go func() { defer close(done); e.srv.deleteMemberDrive(ctx, overPG(w), d, started, memberDriveByOwner) }()
 		w.watch(t, done)
 		w.awaitPaused(t, done)
 		// K takes the claim over and fails before its call: the owner has a run starting, so it clears at its pre-flight.
@@ -204,7 +204,7 @@ func TestPG_DriveFence_ResumedWorkerMakesNoCall(t *testing.T) {
 			t.Fatal(err)
 		}
 		w.starting.Store(true)
-		e.srv.deleteMemberDrive(ctx, w, dk, sk, memberDriveByAdmin)
+		e.srv.deleteMemberDrive(ctx, overPG(w), dk, sk, memberDriveByAdmin)
 		w.starting.Store(false)
 		if got := e.askForKeptDrive(pool, run); got.Code != http.StatusCreated {
 			t.Fatalf("a later run asking for the cleared drive = %d %s, want 201", got.Code, got.Body)
@@ -219,7 +219,7 @@ func TestPG_DriveFence_ResumedWorkerMakesNoCall(t *testing.T) {
 // committed and before the call. The goroutine is ended there, so nothing after the issue (the call, the settle, the
 // audit) runs, as when the process dies.
 type fenceCrashAtIssue struct {
-	store.PG
+	PG          store.PG
 	afterCommit bool
 }
 
@@ -244,7 +244,7 @@ func TestPG_DriveFence_CrashOnEitherSideOfTheIssue(t *testing.T) {
 		e.srv.cfg.Runner = reclaimCounts{&keepPoolRunner{e.runner}, &calls}
 		run, drive := e.fenceKeptRun(pool)
 		e.fenceEndKept(run)
-		e.srv.cfg.Store = fenceCrashAtIssue{PG: e.pg, afterCommit: afterCommit}
+		e.srv.cfg.Store = overPG(fenceCrashAtIssue{PG: e.pg, afterCommit: afterCommit})
 		done := make(chan struct{})
 		go func() { defer close(done); e.srv.finishQueuedKeptDrive(ctx, run.ID) }()
 		awaitDone(t, done)
@@ -318,7 +318,7 @@ func TestPG_DriveFence_CrashOnEitherSideOfTheIssue(t *testing.T) {
 // the statement commits and the backend is then terminated. atLoss is what an independent connection read just
 // after the kill.
 type fenceLostSession struct {
-	store.PG
+	PG          store.PG
 	t           *testing.T
 	solo        store.PG
 	admin       *pgxpool.Pool
@@ -415,7 +415,7 @@ func TestPG_DriveFence_BackendLostOnEitherSideOfTheIssue(t *testing.T) {
 		}
 		t.Cleanup(soloPool.Close)
 		w.solo = store.NewPG(soloPool)
-		e.srv.cfg.Store = w
+		e.srv.cfg.Store = overPG(w)
 		done := make(chan struct{})
 		go func() { defer close(done); e.srv.finishQueuedKeptDrive(ctx, run.ID) }()
 		select {

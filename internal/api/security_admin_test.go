@@ -186,7 +186,7 @@ func TestSecurityAdminTokenGrantsNoForeignRunReach(t *testing.T) {
 // paths touch: one run, plus the ssh-key write. Every other method panics via
 // the embedded nil store.Store, this package's fake convention.
 type secAdminRunStore struct {
-	store.Store
+	unsupportedRunStore
 	mu   sync.Mutex
 	run  types.AgentRun
 	keys []types.SSHPublicKey
@@ -226,7 +226,7 @@ func (s *secAdminRunStore) MintAttachTicket(context.Context, string, store.Attac
 func TestSSHKeyNeverStampsSecurityAdmin(t *testing.T) {
 	h := newHarness(t)
 	// capStore: a security admin's POST asks the `feature` resolver.
-	cfg := baseTestConfig(h, &capStore{Store: &secAdminRunStore{}})
+	cfg := baseTestConfig(h, &capStore{unsupportedRunStore: unsupportedRunStore{Store: &secAdminRunStore{}}})
 	cfg.OIDC = &oidc.Authenticator{}
 	srv := New(cfg)
 
@@ -361,7 +361,7 @@ func TestCapabilityGrantsNeverReachTheAdminTier(t *testing.T) {
 // authorization questions below need: may this tier reach the record route, and
 // may it read the workspace it would be recording.
 type recordTierStore struct {
-	store.Store
+	unsupportedRunStore
 	ws types.Workspace
 }
 
@@ -422,7 +422,7 @@ func (s *recordTierStore) ListGroupDenyGrants(context.Context, string) ([]types.
 //
 // The second assertion is the one that settles it as a mistake rather than a
 // trade-off: the SAME tier is refused a plain GET of that workspace
-// (getWorkspaceReadable → ownsWorkspaceOrAdmin, deliberately isOperator). A
+// (getWorkspaceForRead → ownsWorkspaceOrAdmin, deliberately isOperator). A
 // surface that lets a principal launch a credentialed sandbox over a row they
 // are answered 404 for is not a considered delegation.
 func TestRecordWorkspaceIsSuperAdminOnly(t *testing.T) {

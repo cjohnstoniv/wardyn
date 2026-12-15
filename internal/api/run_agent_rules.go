@@ -190,9 +190,20 @@ func (s *Server) agentRulesRunStep(ctx context.Context, req createRunRequest, sp
 			source.AgentRules = append(source.AgentRules, agentRulesSourceRecord{Harness: rule.Harness, Version: rule.Version,
 				WallsSourceRecord: rec, policySetInnerWalls: policySet})
 		}
+		source.agentRulesHold = append(source.agentRulesHold, rule)
 		warns = append(warns, wallsWarnings(who, rec)...)
 	}
 	return warns, nil
+}
+
+// agentRulesHoldSpec is a rule's part in holding a run's tool calls, in a policy's shape so holdImposedBy reads it
+// with the policy's own tests: its tool rules and harness_inner_walls.
+func agentRulesHoldSpec(rule types.AgentRules) types.RunPolicySpec {
+	spec := types.RunPolicySpec{HarnessInnerWalls: rule.InnerWalls}
+	if rule.Spec.ToolRules != nil {
+		spec.ToolRules = *rule.Spec.ToolRules
+	}
+	return spec
 }
 
 var innerWallsAxisRE = regexp.MustCompile(`harness_inner_walls\.(sandbox_mode|approvals)`)

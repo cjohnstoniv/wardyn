@@ -644,7 +644,7 @@ func (f *assistantFake) reads() int {
 
 func (f *assistantFake) ListUserTypes(context.Context) ([]types.UserType, error) { return nil, nil }
 
-func (f *assistantFake) ListTemplatesVisible(_ context.Context, _ string, groups []string) ([]types.RunTemplate, error) {
+func (f *assistantFake) ListTemplatesVisible(_ context.Context, _ string, groups []string, _ store.Page) ([]types.RunTemplate, error) {
 	f.amu.Lock()
 	defer f.amu.Unlock()
 	var out []types.RunTemplate

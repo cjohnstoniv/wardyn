@@ -16,9 +16,9 @@ import (
 
 // The limit watch: a relayed request of a session no other watch holds (the run's owner, a run caller, a browser
 // inbound session, a super admin) is asked the re-check's profile arm again every uiReassertInterval, so a governance
-// limit set after the request began closes it, a WebSocket's back connection included (#3943). Only a definite
-// refusal ends it: a profile or run read that fails keeps the stream and asks again next tick, as such a stream had no
-// watch at all before. A helper's session keeps supportWatch, an issuer portal's its streamCut, and an inbound token's
+// limit set after the request began closes it, a WebSocket's back connection included (#3943). A definite
+// refusal ends it at once; a profile or run read that fails is asked again and ends the stream only once nothing has
+// answered for the site's session budget (session_budget.go). A helper's session keeps supportWatch, an issuer portal's its streamCut, and an inbound token's
 // stream watchInboundStream.
 
 // limitWatchCtx is the context a relayed request of a session with no grant runs under: ctx and a no-op for a request
@@ -33,22 +33,37 @@ func (s *Server) limitWatchCtx(ctx context.Context, sess uiSession) (context.Con
 	return ctx, cancel
 }
 
-// limitWatch asks limitWatchCheck every uiReassertInterval until ctx ends, and on a refusal cancels ctx first, then
-// writes the refusal's row.
+// limitWatch asks limitWatchCheck every uiReassertInterval until ctx ends. A definite refusal cancels ctx first, then
+// writes the refusal's row. A check with no answer rides the site's session budget, as the desktop and token watches
+// do: a brief failure recovers, and one that lasts the whole budget ends the relay with the budget's ended row.
 func (s *Server) limitWatch(ctx context.Context, cancel context.CancelFunc, sess uiSession) {
 	tick := time.NewTicker(time.Duration(cmp.Or(supportWatchEveryNS.Load(), int64(uiReassertInterval))))
 	defer tick.Stop()
+	surface := sessionSurfaceUIApp
+	if sess.Inbound {
+		surface = sessionSurfaceInbound
+	}
+	b := s.newSessionBudget(ctx, uiWatchID(sess, surface))
+	defer b.leave()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
+		case <-tickOrRetry(tick.C, b):
 		}
-		de, ended := s.limitWatchCheck(ctx, sess)
-		if !ended {
+		de, err := s.limitWatchCheck(ctx, sess)
+		if ctx.Err() != nil {
+			return // the stream ended on its own meanwhile
+		}
+		v := b.observe("authority", err)
+		if !v.ends() {
 			continue
 		}
 		cancel()
+		if v == budgetSpent {
+			b.end()
+			return
+		}
 		if de == nil { // the run is gone: nothing to name
 			return
 		}
@@ -64,22 +79,27 @@ func (s *Server) limitWatch(ctx context.Context, cancel context.CancelFunc, sess
 }
 
 // limitWatchCheck is one tick: the run read fresh and the profile arm the re-check asks, each bounded by
-// supportWatchWait. ended is true for a run that is gone (de nil) or a 403 from the arm (de the refusal); a read
-// that fails, a 503 from the arm, or the bound running out is not an end.
-func (s *Server) limitWatchCheck(ctx context.Context, sess uiSession) (de *uiDialError, ended bool) {
+// supportWatchWait. A run that is gone (de nil) or a 403 from the arm (de the refusal) answers errRelayAuthorityEnded;
+// a read that fails, any other answer from the arm or the bound running out answers an unconfirmed error, which
+// rides the session budget.
+func (s *Server) limitWatchCheck(ctx context.Context, sess uiSession) (de *uiDialError, err error) {
 	ctx, stop := context.WithTimeout(ctx, time.Duration(cmp.Or(supportWatchWaitNS.Load(), int64(supportWatchWait))))
 	defer stop()
 	run, err := s.cfg.Store.GetRun(ctx, sess.Run)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return nil, true
+		return nil, errRelayAuthorityEnded
 	case err != nil:
-		return nil, false
+		return nil, unconfirmed(err)
 	}
-	if de := s.uiSessionLimitDenial(ctx, sess, run); de != nil && de.status == http.StatusForbidden {
-		return de, true
+	switch de := s.uiSessionLimitDenial(ctx, sess, run); {
+	case de == nil:
+		return nil, nil
+	case de.status == http.StatusForbidden:
+		return de, errRelayAuthorityEnded
+	default:
+		return nil, unconfirmed(errRelayAuthorityEnded)
 	}
-	return nil, false
 }
 
 // uiSessionLimitDenial is the profile arm uiSessionArms asks for sess, with no row: the inbound arm for an inbound

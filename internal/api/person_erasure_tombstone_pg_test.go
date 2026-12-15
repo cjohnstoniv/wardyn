@@ -35,6 +35,10 @@ func TestPersonErasureReachesADeletedRunsRecordingPG(t *testing.T) {
 
 	const person = "erase-me@example.com"
 	unit := uuid.New()
+	// A run insert refuses an unknown unit id, one with no governance_units row (runUnitFence).
+	if _, err := pg.UpsertGovernanceUnit(ctx, types.GovernanceUnit{ID: unit, Name: "erasure-unit", Ceiling: govProfileSpec()}); err != nil {
+		t.Fatalf("seed unit: %v", err)
+	}
 	mk := func(daysAgo int) uuid.UUID {
 		t.Helper()
 		now := time.Now().UTC()
@@ -91,7 +95,7 @@ func TestPersonErasureReachesADeletedRunsRecordingPG(t *testing.T) {
 // midPassRetentionStore is PG whose person run list is followed at once by afterList, as a retention sweep that
 // commits during the erasure pass would follow it.
 type midPassRetentionStore struct {
-	store.PG
+	PG        store.PG
 	afterList func()
 }
 
@@ -134,7 +138,7 @@ func TestPersonErasureBlanksARunTombstonedMidPassPG(t *testing.T) {
 			t.Fatalf("DeleteExpiredRuns during the pass = %d, %v; want 1", n, err)
 		}
 	}
-	srv := New(Config{Store: midPassRetentionStore{PG: pg, afterList: sweep}, RecordingStore: fs})
+	srv := New(Config{Store: overPG(midPassRetentionStore{PG: pg, afterList: sweep}), RecordingStore: fs})
 	detail, err := srv.eraseRecordingsOf(ctx, person)
 	if err != nil {
 		t.Fatalf("eraseRecordingsOf: %v", err)

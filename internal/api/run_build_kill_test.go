@@ -75,7 +75,7 @@ func (a *liveCtxAudit) Record(ctx context.Context, ev types.AuditEvent) error {
 // dispatch the run.
 //
 // step is the failed step the door's row names in place of the build's error (the create doors that wrap a base
-// image or build a devcontainer repo), whose error is in the server log; "" for a door whose row keeps the builder's
+// image, build a devcontainer repo or build a workspace's saved image), whose error is in the server log; "" for a door whose row keeps the builder's
 // own output.
 var runBuildDoors = []struct {
 	name  string
@@ -90,7 +90,7 @@ var runBuildDoors = []struct {
 		_, _, failed := s.resolveCreateRunImage(ctx, createRunRequest{Agent: "claude-code", DevcontainerRepo: "https://github.com/acme/widgets"}, types.AgentRun{ID: id}, nil)
 		return !failed
 	}},
-	{"create builds a workspace's image", "", func(s *Server, ctx context.Context, id uuid.UUID) bool {
+	{"create builds a workspace's image", auditStepBuildRunImage, func(s *Server, ctx context.Context, id uuid.UUID) bool {
 		_, _, failed := s.resolveCreateRunImage(ctx, createRunRequest{Agent: "claude-code"}, types.AgentRun{ID: id}, []types.Workspace{buildDoorWorkspace()})
 		return !failed
 	}},

@@ -57,7 +57,7 @@ func nilFields(prefix string, v reflect.Value) []string {
 }
 
 // boundingPopulated is a fully populated authority whose flags are the ones that bound the other side: the
-// meet ANDs allow_all_egress, git_push_any_branch, local_self_defined_components, allow_no_end and
+// meet ANDs allow_all_egress, git_push_any_branch, local_self_defined_components, allow_child_runs, allow_no_end and
 // user_changes_limits, so only an off flag names a bound.
 func boundingPopulated() composer.Authority {
 	var a composer.Authority
@@ -65,6 +65,7 @@ func boundingPopulated() composer.Authority {
 	fill(reflect.ValueOf(&a.Limits).Elem())
 	a.Ceiling.AllowAllEgress, a.Ceiling.GitPushAnyBranch = false, false
 	a.Limits.LocalSelfDefinedComponents, a.Limits.AllowNoEnd, a.Limits.UserChangesLimits = false, false, false
+	a.Limits.AllowChildRuns = false
 	return a
 }
 
@@ -82,23 +83,24 @@ func TestOverlayOf_NoBoundStaysUnbounded(t *testing.T) {
 	// An authority that bounds nothing: no methods named, no int bound, no lists, the flags the meet ANDs on.
 	a := composer.Authority{
 		Ceiling: types.RunPolicySpec{AllowAllEgress: true, GitPushAnyBranch: true},
-		Limits:  types.GovernanceLimits{LocalSelfDefinedComponents: true, RunLimits: types.RunLimits{AllowNoEnd: true, UserChangesLimits: true}},
+		Limits:  types.GovernanceLimits{LocalSelfDefinedComponents: true, AllowChildRuns: true, RunLimits: types.RunLimits{AllowNoEnd: true, UserChangesLimits: true}},
 	}
 	ov := composer.OverlayOf(a)
 	c, l := ov.Ceiling, ov.Limits
 	for name, isNil := range map[string]bool{
 		"allowed_methods": c.AllowedMethods == nil, "allowed_domains": c.AllowedDomains == nil, "allow_all_egress": c.AllowAllEgress == nil,
 		"denied_domains": c.DeniedDomains == nil, "refuse_ip_literals": c.RefuseIPLiterals == nil, "auto_stop_after_sec": c.AutoStopAfterSec == nil,
-		"git_push_any_branch": c.GitPushAnyBranch == nil, "host_rules": c.HostRules == nil,
+		"git_push_any_branch": c.GitPushAnyBranch == nil, "host_rules": c.HostRules == nil, "tool_arg_rules": c.ToolArgRules == nil,
 		"azure_devops_capabilities": c.AzureDevOpsCapabilities == nil, "github_capabilities": c.GitHubCapabilities == nil,
 		"min_confinement_class": c.MinConfinementClass == nil, "llm_inspection": c.LLMInspection == nil, "recording": c.Recording == nil,
 		"recording_output": c.RecordingOutput == nil, "data_out": c.DataOut == nil, "desktop": c.Desktop == nil, "outage": c.Outage == nil, "local_folders": c.LocalFolders == nil,
 		"harness_inner_walls": c.HarnessInnerWalls == nil, "resources.disk_mib": c.Resources.DiskMiB == nil,
 		"max_concurrent_runs": l.MaxConcurrentRuns == nil, "max_cpu_millis": l.MaxCPUMillis == nil, "max_memory_mib": l.MaxMemoryMiB == nil,
-		"max_ephemeral_disk_mib": l.MaxEphemeralDiskMiB == nil, "max_drive_size_mib": l.MaxDriveSizeMiB == nil, "max_end_ahead_sec": l.MaxEndAheadSec == nil,
+		"max_ephemeral_disk_mib": l.MaxEphemeralDiskMiB == nil, "max_drive_size_mib": l.MaxDriveSizeMiB == nil,
+		"max_run_model_tokens": l.MaxRunModelTokens == nil, "max_run_model_requests_per_minute": l.MaxRunModelRequestsPerMinute == nil, "max_end_ahead_sec": l.MaxEndAheadSec == nil,
 		"default_end_sec": l.DefaultEndSec == nil, "max_wait_sec": l.MaxWaitSec == nil, "default_wait_sec": l.DefaultWaitSec == nil,
 		"pause_idle_after_sec": l.PauseIdleAfterSec == nil, "allow_no_end": l.AllowNoEnd == nil, "user_changes_limits": l.UserChangesLimits == nil,
-		"local_self_defined_components": l.LocalSelfDefinedComponents == nil, "deny_task_mode_exec": l.DenyTaskModeExec == nil,
+		"local_self_defined_components": l.LocalSelfDefinedComponents == nil, "allow_child_runs": l.AllowChildRuns == nil, "deny_task_mode_exec": l.DenyTaskModeExec == nil,
 		"deny_components": l.DenyComponents == nil, "deny_placements": l.DenyPlacements == nil, "allowed_macos_bases": l.AllowedMacOSBases == nil,
 		"allowed_models": l.AllowedModels == nil, "required_image_signers": l.RequiredImageSigners == nil,
 		"autonomy_rubric": l.AutonomyRubric == nil, "confinement_floors": l.ConfinementFloors == nil,

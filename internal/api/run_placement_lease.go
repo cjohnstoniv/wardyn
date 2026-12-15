@@ -74,6 +74,8 @@ var (
 	errRunnerLeaseLapsed = errors.New("the run's token lapsed before its lease reached its runner")
 	errRunnerLeaseEnded  = errors.New("the run's end passed before its lease reached its runner")
 	errRunnerNotReady    = errors.New("the run's runner is not connected")
+	// errRunnerLeaseTerminal: the run is already in a terminal state, so no lease is sent for it.
+	errRunnerLeaseTerminal = errors.New("the run has ended, so its lease is not sent")
 	// errRunnerLeaseBusy: the run's lock, or its owner's one LEASE-send slot, is held by a sender of a
 	// lease of its own. A renewal answers 503 only when it meets the owner's slot before anything is
 	// minted, and the run's proxy retries it a minute later (renewRetry), well inside the 65 minutes the
@@ -160,6 +162,16 @@ func (s *Server) leaseRunnerExecution(ctx context.Context, run types.AgentRun, p
 			return runnerExecution{}, store.ErrRunnerExecutionRefused // the run left this runner while the start waited
 		}
 		run = fresh
+	} else {
+		// The caller's copy may be older than a cancel or an end change, and a move's names the destination
+		// runner, which the row does not yet: the state and both deadlines are read again under the lock, so a
+		// run that ended since is never leased and the lease carries the end as it stands. Only the runner binding
+		// stays the caller's.
+		cur, err := heldRead(ctx, func(ctx context.Context) (types.AgentRun, error) { return st.GetRun(ctx, run.ID) })
+		if err != nil {
+			return runnerExecution{}, err
+		}
+		run.State, run.EndsAt, run.LifetimeCapAt = cur.State, cur.EndsAt, cur.LifetimeCapAt
 	}
 	renewed, err := heldRead(ctx, func(ctx context.Context) (time.Time, error) { return s.leaseSendable(ctx, st, run) })
 	if err != nil {
@@ -180,7 +192,7 @@ func (s *Server) leaseRunnerExecution(ctx context.Context, run types.AgentRun, p
 // leaseSendable is the run's token stamp when the runner would accept its lease now, else why not. The
 // runner ends its whole session on a LEASE it refuses, dropping every other run on it, so the organisation
 // never sends one: not for a run the runner holds contained, nor one whose token stamp or end is past, nor
-// to a session that is not READY.
+// to a session that is not READY. A run already in a terminal state is never leased at all.
 //
 // The stamp and the end are judged on this server's clock, not the database's, though the database stamps
 // both: the runner counts them from the time this server sent in the session's hello
@@ -189,6 +201,9 @@ func (s *Server) leaseRunnerExecution(ctx context.Context, run types.AgentRun, p
 // holds judges neither: its clock may differ from the holder's by more than leaseSkew, so it checks only the
 // stored state here and the holder judges the stamp and the end on its own clock (peerHolderAnswer).
 func (s *Server) leaseSendable(ctx context.Context, st store.PG, run types.AgentRun) (time.Time, error) {
+	if run.State.IsTerminal() {
+		return time.Time{}, errRunnerLeaseTerminal
+	}
 	switch held, err := st.RunHeldContainedOnRunner(ctx, run.ID); {
 	case err != nil:
 		return time.Time{}, err
@@ -264,7 +279,7 @@ func holderLeaseErr(err error) error {
 	if !errors.As(err, &we) {
 		return err
 	}
-	for _, sentinel := range []error{errRunnerContained, errRunnerLeaseLapsed, errRunnerLeaseEnded, errRunnerNotReady} {
+	for _, sentinel := range []error{errRunnerContained, errRunnerLeaseLapsed, errRunnerLeaseEnded, errRunnerNotReady, errRunnerLeaseTerminal} {
 		if we.Message == sentinel.Error() {
 			return sentinel
 		}
@@ -421,27 +436,18 @@ type leaseDeferral struct {
 	again    atomic.Bool // a renewal stamped a newer token since the owner's last try began
 }
 
-// deferRenewedLease sends the lease of a renewal whose stamp landed while the run's lock was held by
-// another holder. A 200 for that renewal never means the lease was delivered: the send is retried every
-// renewedLeaseRetry until it succeeds, the run has ended or is kept, the stamp has lapsed
-// (errRunnerLeaseLapsed), or the deadline passes. The deadline is renewedLeaseWindow (the stamp's lapse,
-// identity.RunTokenLapseAfter) after the clock now, which is read at the renewal and so is a little later
-// than the stamp the database wrote; leaseSendable still refuses a lapsed stamp under the lock. It bounds
-// when work starts and the work that takes a context: a try that finds it passed does nothing, no timer is
-// armed past it, and a running try's store reads and its wait for room on the runner link end at it. A
-// send stalled on the wire is not ended by the deadline: the runner link's own keepalive ends it. The renewal's own path reads nothing from the database for it. Any failure before the
-// deadline is retried too, the lock being held or not. No timer is armed once the process's context is
-// done, and one already armed stops when it finds that. One deferral is pending per run: a proxy that
-// retries every second while its gate is closed schedules a single send, not one per retry. A renewal that
-// arrives while one is pending marks it to send once more after its current try, since that try may have
-// read the stamp before the renewal wrote the newer one; a stop that finds the mark set (at the deadline
-// included) schedules a new deferral with a deadline of its own. Each try re-reads the run, the stamp and
-// the generation under the run's lock (renewRunnerLeaseHeld), and leaseSendable refuses a stamp or end
-// that has passed, so it sends what the organisation holds now; the run's state and lost mark are checked
-// here before the lock is taken, as an early exit, not as a guarantee on the locked re-read. If this
-// process exits before the deferred send, the deferral is lost: the runner keeps its last lease, which
-// ends short of the organisation's deadline and never after it, until the next renewal, a reconnect of
-// the runner, or an end change sends a newer one.
+// deferRenewedLease sends the lease of a renewal whose stamp landed while the run's lock was held by another holder. A 200 for
+// that renewal never means the lease was delivered: the send is retried every renewedLeaseRetry until it succeeds, the run has
+// ended or is kept, the stamp has lapsed, or the deadline passes. The deadline is renewedLeaseWindow (the stamp's lapse,
+// identity.RunTokenLapseAfter) after the clock now, read at the renewal; leaseSendable still refuses a lapsed stamp under the
+// lock. It bounds when work starts and the work that takes a context: a try that finds it passed does nothing, no timer is armed
+// past it, and a running try's store reads and its wait for room on the runner link end at it. One deferral is pending per run: a
+// renewal that arrives while one is pending marks it to send once more after its current try, since that try may have read the
+// stamp before the renewal wrote the newer one; a stop that finds the mark set schedules a new deferral with a deadline of its
+// own. Each try re-reads the run, the stamp and the generation under the run's lock (renewRunnerLeaseHeld), and leaseSendable
+// refuses a stamp or end that has passed, so it sends what the organisation holds now. If this process exits before the deferred
+// send, the deferral is lost: the runner keeps its last lease, which ends short of the organisation's deadline and never after
+// it, until the next renewal, a reconnect of the runner, or an end change sends a newer one.
 func (s *Server) deferRenewedLease(runID uuid.UUID) {
 	for s.renewedLeaseCtx().Err() == nil {
 		v, held := s.leaseDeferred.Load(runID)
@@ -503,11 +509,13 @@ func (s *Server) tryDeferredLease(runID uuid.UUID, d *leaseDeferral) {
 	defer cancel()
 	d.again.Store(false) // a renewal from here on may postdate the stamp this try reads
 	run, err := s.cfg.Store.GetRun(ctx, runID)
+	// The state and lost mark are checked here, before the lock, as an early exit; the locked re-read is the guarantee.
 	if err == nil && (isTerminalRunState(run.State) || runIsKept(run)) {
 		s.endLeaseDeferral(runID, d)
 		return
 	}
 	if err == nil {
+		// A send stalled on the wire is not ended by the deadline: the runner link's own keepalive ends it.
 		err = s.renewRunnerLease(ctx, run, 0)
 	}
 	switch {
@@ -517,6 +525,7 @@ func (s *Server) tryDeferredLease(runID uuid.UUID, d *leaseDeferral) {
 			return
 		}
 	case errors.Is(err, errRunnerLeaseLapsed):
+	// Any other failure before the deadline is retried, the lock held or not.
 	case s.cfg.Now().Before(d.deadline):
 		s.armRenewedLease(runID, d)
 		return

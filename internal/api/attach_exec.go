@@ -275,24 +275,18 @@ func (s *Server) attachOptionsFor(runID uuid.UUID, h *attachHolder, writer bool)
 	return opts
 }
 
-// establishExec makes h's exec match its role: it opens the first one, and
-// replaces an observer's by a writer's once h has been promoted. Calls are
-// serialised, so a promotion that lands during the first attach waits for it and
-// then re-attaches.
+// establishExec makes h's exec match its role: it opens the first one, and replaces an observer's by a writer's once
+// h has been promoted. Calls are serialised, so a promotion during the first attach waits, then re-attaches.
 //
-// Authority is decided around every Runner.Attach, never before it alone: a
-// session that comes back after the holder was evicted, released, or promoted
-// to the other role is closed here by its own identity (the object Attach
-// returned), and the loop opens again only if the role changed. A replacement
-// exec also re-proves the run's masking corpus whole. Each Attach is a start under
-// the run's start lock (startFresh), on the run as it stands there.
+// Authority is decided around every Runner.Attach, never before it alone: a session that comes back after the holder
+// was evicted, released, or promoted to the other role is closed here by its own identity; the loop opens again only
+// if the role changed. A replacement exec also re-proves the run's masking corpus whole. Each Attach is a start under
+// the run's start lock (startFresh).
 //
-// An issuer portal's ticket check covers the socket's first opening in the role
-// it was registered in, and nothing else. Every other opening, and a writer's
-// readiness after any promotion, waits on the socket's own check (h.recheck), run
-// here after the role and its promotion count were read; a check that does not
-// pass cuts the socket and opens nothing. Each Attach starts before its check's
-// start plus uiDispatchFresh (attachDispatchBy for the ticket's).
+// An issuer portal's ticket check covers the socket's first opening in the role it was registered in, and nothing
+// else. Every other opening, and a writer's readiness after any promotion, waits on the socket's own check
+// (h.recheck), run here after the role and its promotion count were read; a failing check cuts the socket and opens
+// nothing. Each Attach starts before its check's start plus uiDispatchFresh (attachDispatchBy for the ticket's).
 func (s *Server) establishExec(ctx context.Context, run types.AgentRun, h *attachHolder) error {
 	if rf := windowsVMDoorRefusal(run, "interactive exec"); rf != nil {
 		return errors.New(rf.body.Error)

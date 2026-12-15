@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/cjohnstoniv/wardyn/internal/db"
+	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -278,7 +279,9 @@ func (s PG) DropUnstartedKeptMachine(ctx context.Context, id, runID uuid.UUID) e
 
 // BeginKeptMachineDelete tombstones a kept machine of owner's (an empty owner
 // means any owner) for a delete by by, and returns the tombstone. A tombstone
-// older than a minute is taken over and keeps its first by and killer.
+// older than a minute is taken over and keeps its first by and killer. A delete by the expiry
+// (runnerwire.KeptMachineByExpiry) starts only once the machine's expires_at has passed on the database's clock;
+// before that the machine answers as one nothing may delete (ErrKeptMachineInUse).
 // Errors: ErrNotFound (not owner's), ErrKeptMachineInUse (a run holds it),
 // ErrKeptMachineDeleting (another delete holds it, or a kill intends one).
 func (s PG) BeginKeptMachineDelete(ctx context.Context, owner string, id uuid.UUID, by string) (KeptMachineDeletion, error) {
@@ -289,9 +292,9 @@ func (s PG) BeginKeptMachineDelete(ctx context.Context, owner string, id uuid.UU
 		  delete_by = CASE WHEN state = 'deleting' THEN delete_by ELSE $3 END,
 		  state = 'deleting', delete_started_at = now()
 		WHERE id = $1 AND ($2::text = '' OR owner_subject = $2)
-		  AND ((state = 'kept' AND delete_intent_at IS NULL)
+		  AND ((state = 'kept' AND delete_intent_at IS NULL AND ($3::text <> $4 OR expires_at <= now()))
 		    OR (state = 'deleting' AND delete_started_at < now() - interval '`+keptMachineTakeover+`'))
-		RETURNING `+keptMachineDeletionCols, id, owner, by))
+		RETURNING `+keptMachineDeletionCols, id, owner, by, runnerwire.KeptMachineByExpiry))
 	if !errors.Is(err, ErrNotFound) {
 		return d, err
 	}

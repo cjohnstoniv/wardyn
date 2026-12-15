@@ -41,11 +41,13 @@ func builtImage(b envbuild.Built, err error) (api.BuiltImage, error) {
 }
 
 func (e envBuilderAdapter) BuildDevcontainer(ctx context.Context, repoURL, ref, outputTag string, logSink io.Writer) (api.BuiltImage, error) {
+	sink, flush := buildLogSink(logSink)
+	defer flush()
 	return builtImage(e.b.Build(ctx, envbuild.BuildSpec{
 		RepoURL:        repoURL,
 		Ref:            ref,
 		OutputImageTag: outputTag,
-		LogSink:        e.tee(logSink),
+		LogSink:        sink,
 	}))
 }
 
@@ -53,13 +55,17 @@ func (e envBuilderAdapter) BuildDevcontainer(ctx context.Context, repoURL, ref, 
 // devcontainer files (workspacescan.GenerateDevcontainer's output) via the
 // git-free local-context envbuilder path. Same hardened builder, no git URL.
 func (e envBuilderAdapter) BuildFromDevcontainerFiles(ctx context.Context, files map[string]string, outputTag string, logSink io.Writer) (api.BuiltImage, error) {
-	return builtImage(e.b.BuildFromDevcontainerFiles(ctx, files, outputTag, e.tee(logSink)))
+	sink, flush := buildLogSink(logSink)
+	defer flush()
+	return builtImage(e.b.BuildFromDevcontainerFiles(ctx, files, outputTag, sink))
 }
 
 // FinalizeBase wraps a user-supplied base image (BYOI) with the runner tools +
 // a cleared ENTRYPOINT via the trusted finalize stage.
 func (e envBuilderAdapter) FinalizeBase(ctx context.Context, baseRef, outputTag string, logSink io.Writer, forcePull bool) (api.BuiltImage, error) {
-	return builtImage(e.b.FinalizeBase(ctx, baseRef, outputTag, e.tee(logSink), forcePull))
+	sink, flush := buildLogSink(logSink)
+	defer flush()
+	return builtImage(e.b.FinalizeBase(ctx, baseRef, outputTag, sink, forcePull))
 }
 
 // reuseOf is the builder's form of the api's reuse.
@@ -69,7 +75,9 @@ func reuseOf(r api.ImageReuse) envbuild.Reuse {
 
 // FinalizeBaseReused satisfies api.ReusingImageBuilder.
 func (e envBuilderAdapter) FinalizeBaseReused(ctx context.Context, baseRef string, reuse api.ImageReuse, logSink io.Writer) (api.BuiltImage, bool, error) {
-	b, reused, err := e.b.FinalizeBaseReused(ctx, baseRef, reuseOf(reuse), e.tee(logSink))
+	sink, flush := buildLogSink(logSink)
+	defer flush()
+	b, reused, err := e.b.FinalizeBaseReused(ctx, baseRef, reuseOf(reuse), sink)
 	built, err := builtImage(b, err)
 	return built, reused, err
 }
@@ -112,35 +120,25 @@ func (e envBuilderAdapter) SweepOrphanedBuilds(ctx context.Context) error {
 	return e.b.SweepOrphanedBuilds(ctx)
 }
 
-// tee combines a caller-supplied per-call log sink (e.g. the wizard Build
-// step's in-memory ring, threaded down from api.ImageBuilder) with the
-// builder's own DefaultLogSink (wardynd's slog, set below) so a caller
-// watching one build is ADDITIVE — operator logs must not regress just
-// because the wizard started watching too. A nil logSink passes through
-// unchanged: envbuild.Builder's own methods already fall back to
-// DefaultLogSink on nil, and teeing nil with DefaultLogSink here would just
-// duplicate that same fallback.
-func (e envBuilderAdapter) tee(logSink io.Writer) io.Writer {
+// buildLogSink is one build's log sink: a line writer of its own that forwards
+// the build's output to slog, teed with the caller-supplied per-call sink (e.g.
+// the wizard Build step's in-memory ring, threaded down from api.ImageBuilder)
+// so a caller watching one build is ADDITIVE to the operator logs. The returned
+// flush emits the build's final unfinished line and is deferred by the caller,
+// so no fragment waits for another build's output to complete it.
+func buildLogSink(logSink io.Writer) (io.Writer, func()) {
+	w := &slogLineWriter{}
 	if logSink == nil {
-		return nil
+		return w, w.Flush
 	}
-	if e.b.DefaultLogSink == nil {
-		return logSink
-	}
-	return io.MultiWriter(logSink, e.b.DefaultLogSink)
+	return io.MultiWriter(logSink, w), w.Flush
 }
 
-// newEnvBuilder constructs the devcontainer image builder. Compiled only with
-// `-tags docker`. The builder runs daemonless: envbuilder pushes to the registry
-// (cacheRepo) and Wardyn finalizes the image locally, so a missing cacheRepo
-// fails closed.
-// slogLineWriter forwards build output lines to slog so a failed build's
+// slogLineWriter forwards one build's output lines to slog so a failed build's
 // reason lands in wardynd's own logs instead of vanishing with the removed
-// container (without it, only "exit code 1" survives). One instance is
-// shared as Builder.DefaultLogSink for the process lifetime (see
-// newEnvBuilder below), and concurrent builds (two workspace builds, or a
-// build plus a BYOI FinalizeBase) both write through it, so buf is guarded by
-// mu rather than assuming single-writer use.
+// container (without it, only "exit code 1" survives). Each build has its own
+// (buildLogSink), so concurrent builds never share a pending line; mu guards buf
+// because the build's log stream and its Flush are different goroutines.
 type slogLineWriter struct {
 	mu  sync.Mutex
 	buf []byte
@@ -170,14 +168,27 @@ func (w *slogLineWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// Flush emits the pending partial line, if any, once.
+func (w *slogLineWriter) Flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if line := strings.TrimSpace(string(w.buf)); line != "" {
+		slog.Info("envbuild: " + line)
+	}
+	w.buf = nil
+}
+
 // maxSlogLineBytes caps slogLineWriter's pending partial line.
 const maxSlogLineBytes = 8 << 10
 
+// newEnvBuilder constructs the devcontainer image builder. Compiled only with
+// `-tags docker`. The builder runs daemonless: envbuilder pushes to the registry
+// (cacheRepo) and Wardyn finalizes the image locally, so a missing cacheRepo
+// fails closed.
 func newEnvBuilder(envbuilderImage, cacheRepo string) (api.ImageBuilder, error) {
 	b, err := envbuild.New(envbuilderImage, cacheRepo)
 	if err != nil {
 		return nil, err
 	}
-	b.DefaultLogSink = &slogLineWriter{}
 	return envBuilderAdapter{b: b}, nil
 }

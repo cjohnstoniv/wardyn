@@ -34,7 +34,7 @@ import (
 // store's write rules: a dispatch write ORs each boolean and replaces the jti, a revive write only updates a row
 // the dispatch wrote.
 type secretFactsStore struct {
-	store.Store
+	unsupportedRunStore
 	mu        sync.Mutex
 	facts     map[uuid.UUID]store.SecretFacts
 	grants    []types.CredentialGrant
@@ -505,7 +505,7 @@ func TestSecretsPresent_FailsClosedOnEveryUnreadableFact(t *testing.T) {
 
 // proxyOnlyStore keeps proxy configs and nothing of the secret facts.
 type proxyOnlyStore struct {
-	store.Store
+	unsupportedRunStore
 	st *secretFactsStore
 }
 
@@ -591,26 +591,36 @@ func TestDispatch_RecordsSecretFactsOnlyWhenOn(t *testing.T) {
 		t.Errorf("run.dispatch rows = %+v, want one failure naming %s", rows, reasonRunSecretFactsUnrecorded)
 	}
 
-	// The call's place: in resolveLLMInjections, once, before the Bedrock row.
-	parsed, err := parser.ParseFile(token.NewFileSet(), "runs_dispatch_llm.go", nil, parser.SkipObjectResolution)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var calls []string
-	for _, d := range parsed.Decls {
-		if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Name == "resolveLLMInjections" {
-			ast.Inspect(fd.Body, func(n ast.Node) bool {
-				if c, ok := n.(*ast.CallExpr); ok {
-					if sel, ok := c.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "recordDispatchSecretFacts" || sel.Sel.Name == "recordBedrockTransport") {
-						calls = append(calls, sel.Sel.Name)
-					}
-				}
-				return true
-			})
+	// The call's place: in resolveLLMInjections, once. The Bedrock row is dispatchRun's, written after the
+	// ceiling re-assertion, so neither a later refusal nor a withheld lane leaves a success row.
+	for file, want := range map[string]struct {
+		fn    string
+		calls []string
+	}{
+		"runs_dispatch_llm.go": {"resolveLLMInjections", []string{"recordDispatchSecretFacts"}},
+		"runs_dispatch.go":     {"dispatchRun", []string{"reassertCeilingDenies", "recordBedrockTransport"}},
+	} {
+		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if !slices.Equal(calls, []string{"recordDispatchSecretFacts", "recordBedrockTransport"}) {
-		t.Errorf("resolveLLMInjections calls %v, want the facts write once, before the Bedrock row", calls)
+		var calls []string
+		for _, d := range parsed.Decls {
+			if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Name == want.fn {
+				ast.Inspect(fd.Body, func(n ast.Node) bool {
+					if c, ok := n.(*ast.CallExpr); ok {
+						if sel, ok := c.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "recordDispatchSecretFacts" ||
+							sel.Sel.Name == "recordBedrockTransport" || sel.Sel.Name == "reassertCeilingDenies") {
+							calls = append(calls, sel.Sel.Name)
+						}
+					}
+					return true
+				})
+			}
+		}
+		if !slices.Equal(calls, want.calls) {
+			t.Errorf("%s calls %v, want %v", want.fn, calls, want.calls)
+		}
 	}
 }
 

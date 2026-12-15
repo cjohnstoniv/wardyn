@@ -22,18 +22,18 @@ var errCapsUnknown = errors.New("remote: the runner has not reported its capabil
 // no call, so the edit takes the revive path; one whose caps are not known yet answers ErrNarrowNotSent, so
 // the edit is tried again rather than refused as if the runner could not narrow.
 func (s *Substrate) ProxyNarrowState(ctx context.Context, ref string) (runner.ProxyNarrowState, error) {
-	return s.narrow(ctx, ref, nil, runner.ErrNarrowNotOffered)
+	return s.narrow(ctx, ref, runner.ProxyNarrowing{}, runner.ErrNarrowNotOffered)
 }
 
-// NarrowProxy adds denies to ref's proxy deny list. A runner that lost ProxyNarrow since the probe answers
+// NarrowProxy adds n's denies to ref's proxy deny list and passes its budget hold on. A runner that lost ProxyNarrow since the probe answers
 // ErrNarrowNotSent with no call.
-func (s *Substrate) NarrowProxy(ctx context.Context, ref string, denies []string) (runner.ProxyNarrowState, error) {
-	return s.narrow(ctx, ref, denies, runner.ErrNarrowNotSent)
+func (s *Substrate) NarrowProxy(ctx context.Context, ref string, n runner.ProxyNarrowing) (runner.ProxyNarrowState, error) {
+	return s.narrow(ctx, ref, n, runner.ErrNarrowNotSent)
 }
 
 // narrow sends narrow_proxy. Only an answer that proves nothing reached the proxy is definitive: a call lost
 // after it was sent may have been applied (runnerwire.Peer.Call cannot tell), so it is ErrNarrowUncertain.
-func (s *Substrate) narrow(ctx context.Context, ref string, deny []string, noCap error) (runner.ProxyNarrowState, error) {
+func (s *Substrate) narrow(ctx context.Context, ref string, n runner.ProxyNarrowing, noCap error) (runner.ProxyNarrowState, error) {
 	c, known := s.Caps()
 	if !known {
 		return runner.ProxyNarrowState{}, fmt.Errorf("%w: %w", runner.ErrNarrowNotSent, errCapsUnknown)
@@ -48,11 +48,12 @@ func (s *Substrate) narrow(ctx context.Context, ref string, deny []string, noCap
 		return runner.ProxyNarrowState{}, fmt.Errorf("%w: %w", runner.ErrNarrowNotSent, errOffline)
 	}
 	var res runnerwire.NarrowProxyResult
-	err := s.call(ctx, runnerwire.MethodNarrowProxy, runnerwire.NarrowProxyArgs{Ref: ref, Deny: deny}, &res)
+	err := s.call(ctx, runnerwire.MethodNarrowProxy, runnerwire.NarrowProxyArgs{Ref: ref, Deny: n.Denies, BudgetHold: n.BudgetHold}, &res)
 	switch {
 	case err == nil:
 		return runner.ProxyNarrowState{ConfigSHA256: res.ConfigSHA256, BaseSHA256: res.BaseSHA256,
-			LiveDenies: res.LiveDenies, Changed: res.Changed, BaseChecked: res.BaseChecked}, nil
+			LiveDenies: res.LiveDenies, Changed: res.Changed, BaseChecked: res.BaseChecked,
+			Holds: res.Holds, BudgetHold: res.BudgetHold}, nil
 	case errors.Is(err, runner.ErrNarrowUnsupported), errors.Is(err, runner.ErrNarrowRefused),
 		errors.Is(err, runner.ErrNarrowNotListening), errors.Is(err, runner.ErrNarrowNotSent),
 		errors.Is(err, runner.ErrNarrowUncertain):

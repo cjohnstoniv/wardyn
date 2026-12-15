@@ -80,6 +80,56 @@ func TestRecoverLineage_SentinelNotEmpty_PG(t *testing.T) {
 	}
 }
 
+// RecordProxyPauses lands only on the start it was read from: after a replacement began, the replaced start's write
+// changes nothing, and the same generation begun again is a new start too.
+func TestRecordProxyPauses_FencedOnStart_PG(t *testing.T) {
+	ctx := context.Background()
+	pool := runsPGPool(t)
+	pg := store.NewPG(pool)
+	run := persistRun(t, ctx, pool, newRun(types.RunRunning))
+	if _, err := pg.SetRunOutageTerms(ctx, run.ID, types.OutageTerms{AllowanceSec: 3600}); err != nil {
+		t.Fatal(err)
+	}
+	pauses := func() bool {
+		t.Helper()
+		terms, err := pg.RunOutageTerms(ctx, run.ID)
+		if err != nil {
+			t.Fatalf("RunOutageTerms: %v", err)
+		}
+		return terms.ProxyPauses
+	}
+	first, err := pg.BeginProxyStart(ctx, run.ID, 1, "J1", store.ProxyStartExpected, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := pg.RecordProxyPauses(ctx, first, true); err != nil || !applied || !pauses() {
+		t.Fatalf("write for the active start = applied %t, %v, flag %t; want applied and true", applied, err, pauses())
+	}
+	second, err := pg.BeginProxyStart(ctx, run.ID, 2, "J2", store.ProxyStartExpected, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pauses() {
+		t.Fatal("the replacement began with the flag set")
+	}
+	if applied, err := pg.RecordProxyPauses(ctx, first, true); err != nil || applied || pauses() {
+		t.Fatalf("write for the replaced start = applied %t, %v, flag %t; want not applied and false", applied, err, pauses())
+	}
+	if applied, err := pg.RecordProxyPauses(ctx, second, true); err != nil || !applied || !pauses() {
+		t.Fatalf("write for the replacement = applied %t, %v, flag %t; want applied and true", applied, err, pauses())
+	}
+	again, err := pg.BeginProxyStart(ctx, run.ID, 2, "J2b", store.ProxyStartExpected, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := pg.RecordProxyPauses(ctx, second, true); err != nil || applied || pauses() {
+		t.Fatalf("write for a generation begun again = applied %t, %v, flag %t; want not applied and false", applied, err, pauses())
+	}
+	if applied, err := pg.RecordProxyPauses(ctx, again, false); err != nil || !applied {
+		t.Fatalf("write for the restarted generation = applied %t, %v; want applied", applied, err)
+	}
+}
+
 // A new proxy start begins as "does not pause": it clears run_outage_terms.proxy_pauses until its own loaded report
 // says otherwise. It touches only that column, and writes no row for a run that has none.
 func TestBeginProxyStart_ClearsPauses_PG(t *testing.T) {

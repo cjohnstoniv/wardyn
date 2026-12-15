@@ -19,7 +19,7 @@ import (
 // workspaces, ?force=1 detaches them, and a genuinely-absent id 404s on BOTH
 // paths — the same properties DeleteSource pins for the tier-1 library.
 type baseImagesEndpointFake struct {
-	store.Store
+	unsupportedRunStore
 	used []string // WorkspacesUsingBaseImage answer
 	// lateUse points at the image after the handler's listing: a forced DeleteBaseImage detaches these too.
 	lateUse  []string

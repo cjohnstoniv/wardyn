@@ -20,6 +20,10 @@ func (m *meeter) meetLimits(o types.LimitsOverlay) {
 		m.widenIf("local_self_defined_components", *o.LocalSelfDefinedComponents && !l.LocalSelfDefinedComponents)
 		l.LocalSelfDefinedComponents = l.LocalSelfDefinedComponents && *o.LocalSelfDefinedComponents
 	}
+	if o.AllowChildRuns != nil {
+		m.widenIf("allow_child_runs", *o.AllowChildRuns && !l.AllowChildRuns)
+		l.AllowChildRuns = l.AllowChildRuns && *o.AllowChildRuns
+	}
 	// A denial is only ever added: one the overlay leaves off stays the base's.
 	for _, f := range []struct {
 		base *bool
@@ -61,6 +65,8 @@ func (m *meeter) meetLimits(o types.LimitsOverlay) {
 		{"max_memory_mib", &l.MaxMemoryMiB, o.MaxMemoryMiB},
 		{"max_ephemeral_disk_mib", &l.MaxEphemeralDiskMiB, o.MaxEphemeralDiskMiB},
 		{"max_drive_size_mib", &l.MaxDriveSizeMiB, o.MaxDriveSizeMiB},
+		{"max_run_model_tokens", &l.MaxRunModelTokens, o.MaxRunModelTokens},
+		{"max_run_model_requests_per_minute", &l.MaxRunModelRequestsPerMinute, o.MaxRunModelRequestsPerMinute},
 	} {
 		if f.ov == nil {
 			continue

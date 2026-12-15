@@ -91,7 +91,7 @@ func TestCreateAPIToken_FromAPIToken_ReasonLiteral(t *testing.T) {
 // personMintFakeStore is a minimal in-memory store.PersonStore, so
 // TestMintPersonAPIToken_Removed_ReasonLiteral runs with no Postgres.
 type personMintFakeStore struct {
-	store.Store
+	unsupportedRunStore
 	mu     sync.Mutex
 	people map[string]types.Person
 }

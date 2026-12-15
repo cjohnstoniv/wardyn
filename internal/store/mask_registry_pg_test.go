@@ -305,8 +305,9 @@ func TestPG_MaskRegistry_ARacedRunValueIsStillMaskedAfterAFullReload(t *testing.
 	}
 }
 
-// Every eviction is a tombstone with no ciphertext: EvictGlobal, retirement past
-// the grace, a run's purge, and an erasure each leave no row that can be opened,
+// A deleted credential is retired like a replaced one, and every eviction is a
+// tombstone with no ciphertext: retirement past the grace, a run's purge, and an
+// erasure each leave no row that can be opened,
 // replicas drop the value when they read it, and the row itself is gone after
 // the prune horizon, a replica that was away across the prune reloading the table.
 func TestPG_MaskRegistry_EvictionsAreTombstonesWithNoCiphertext(t *testing.T) {
@@ -341,10 +342,10 @@ func TestPG_MaskRegistry_EvictionsAreTombstonesWithNoCiphertext(t *testing.T) {
 		t.Fatal("the replaced credential value was not retired")
 	}
 
-	// EvictGlobal: the credential's current value is tombstoned at once.
+	// EvictGlobal: the credential's current value is retired, still sealed.
 	mustNil("EvictGlobal", a.reg.EvictGlobal(regAlice, "deleted-credential", now))
-	if n := liveRows(t, pool, `name = 'deleted-credential'`); n != 0 {
-		t.Fatalf("%d live rows after EvictGlobal", n)
+	if n := liveRows(t, pool, `name = 'deleted-credential' AND retired_at IS NOT NULL AND sealed IS NOT NULL`); n != 1 {
+		t.Fatalf("%d retired sealed rows after EvictGlobal, want 1", n)
 	}
 	assertNoCiphertext := func(what string) {
 		t.Helper()
@@ -359,13 +360,13 @@ func TestPG_MaskRegistry_EvictionsAreTombstonesWithNoCiphertext(t *testing.T) {
 		t.Error("an evicted credential's value stops being masked at once: it should stay masked until the grace")
 	}
 
-	// Retirement: past the grace the retired value is swept.
+	// Retirement: past the grace the retired values are swept.
 	swept, err := a.reg.SweepPersisted(ctx, now.Add(time.Hour))
-	if err != nil || swept != 1 {
-		t.Fatalf("SweepPersisted = %d, %v; want the one retired value", swept, err)
+	if err != nil || swept != 2 {
+		t.Fatalf("SweepPersisted = %d, %v; want the two retired values", swept, err)
 	}
 	b.read(t)
-	for _, v := range []string{"rotating-old-value-1"} {
+	for _, v := range []string{"rotating-old-value-1", "deleted-credential-value"} {
 		if regMasks(b, run, v) {
 			t.Errorf("B still masks %q after the sweep tombstoned it", v)
 		}

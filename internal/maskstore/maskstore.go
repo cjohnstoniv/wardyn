@@ -289,11 +289,9 @@ func (s *Store) PutGlobal(generation int64, owner, name string, values []secretm
 		if merge {
 			return nil
 		}
-		// Every other current value of the credential is retired, at its own
-		// expiry when that is later (a cached copy may still be served until it
-		// expires).
+		// Every other current value of the credential is retired.
 		_, err := tx.Exec(ctx,
-			`UPDATE mask_values SET retired_at = GREATEST($1::timestamptz, COALESCE(until, $1::timestamptz)), gen = $2, updated_at = now()
+			`UPDATE mask_values SET `+retireSet+`
 			 WHERE bucket = $3 AND owner = $4 AND name = $5 AND NOT tombstone AND retired_at IS NULL AND NOT (digest = ANY($6))`,
 			now, gen, bucketGlobal, owner, name, keep)
 		if err != nil {
@@ -394,8 +392,15 @@ func sameTime(a, b *time.Time) bool {
 // no owner or name survive in the row.
 const tombstoneSet = `tombstone = true, sealed = NULL, digest = NULL, owner = '', name = '', until = NULL, gen = $1, updated_at = now()`
 
-// EvictGlobal tombstones the credential's current values. A replica keeps one
-// masked in its cache until its own grace passes (retired_at is set to now).
+// retireSet is the one statement shape that retires a credential value: at $1,
+// or at the value's own expiry when that is later (a cached copy may still be
+// served until it expires). The row keeps its ciphertext, so every replica,
+// one that first reads it after the retirement included, masks it until that
+// one stored time, and SweepGlobals tombstones it once the grace past it ends.
+const retireSet = `retired_at = GREATEST($1::timestamptz, COALESCE(until, $1::timestamptz)), gen = $2, updated_at = now()`
+
+// EvictGlobal retires the credential's current values: the credential was
+// deleted, and each value stays masked through its grace (retireSet).
 func (s *Store) EvictGlobal(owner, name string, now time.Time) error {
 	if owner == "" {
 		return nil
@@ -413,9 +418,9 @@ func (s *Store) EvictGlobal(owner, name string, now time.Time) error {
 	}
 	_, err := s.commit(ctx, func(tx pgx.Tx, gen int64) error {
 		_, err := tx.Exec(ctx,
-			`UPDATE mask_values SET `+tombstoneSet+`, retired_at = $2
+			`UPDATE mask_values SET `+retireSet+`
 			 WHERE bucket=$3 AND owner=$4 AND name=$5 AND NOT tombstone AND retired_at IS NULL`,
-			gen, now, bucketGlobal, owner, name)
+			now, gen, bucketGlobal, owner, name)
 		if err != nil {
 			return fmt.Errorf("maskstore: evict the credential's values: %w", err)
 		}
@@ -446,7 +451,7 @@ func (s *Store) RetireOwnerGlobals(ctx context.Context, owner string, now time.T
 	}
 	_, err := s.commit(ctx, func(tx pgx.Tx, gen int64) error {
 		_, err := tx.Exec(ctx,
-			`UPDATE mask_values SET retired_at = GREATEST($1::timestamptz, COALESCE(until, $1::timestamptz)), gen = $2, updated_at = now()
+			`UPDATE mask_values SET `+retireSet+`
 			 WHERE bucket = $3 AND owner = $4 AND NOT tombstone AND retired_at IS NULL`,
 			now, gen, bucketGlobal, owner)
 		if err != nil {

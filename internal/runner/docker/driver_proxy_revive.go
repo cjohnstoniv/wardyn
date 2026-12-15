@@ -16,7 +16,6 @@ import (
 	"log/slog"
 	"maps"
 	"net/netip"
-	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -353,6 +352,9 @@ func (d *Driver) startProxyWithMAC(ctx context.Context, image string, runID uuid
 			}
 		}
 		return "", "", err
+	}
+	if producer != "" {
+		d.noteStarted(runID, resp.ID, producer)
 	}
 	// The rollback has a bound of its own: a revive reaches it under the run's lock (ReplaceProxy), and a remove
 	// that never answers would hold that lock with it.
@@ -740,7 +742,8 @@ func (d *Driver) ReplaceProxyHashed(ctx context.Context, ref string, cfgJSON []b
 // is none: ReplaceProxyHashed. With gen > 0 the replacement proxy is labelled with it, and a proxy, running or not,
 // labelled gen or newer refuses the replace with runner.ErrProxyGenerationNewer, nothing touched. The proxy
 // removed is the container inspected, never one that took the name since. An agent cut off its run network
-// (FenceProxy) is refused with runner.ErrProxyFenced before anything is removed.
+// (FenceProxy) is refused with runner.ErrProxyFenced before anything is removed. A second revive of the run
+// waits for the first to end (lockRevive).
 func (d *Driver) ReplaceProxyHashedAt(ctx context.Context, ref string, cfgJSON []byte, gen int) (string, error) {
 	if v, err := d.vmLookup(ctx, ref); err != nil {
 		return "", err
@@ -751,6 +754,11 @@ func (d *Driver) ReplaceProxyHashedAt(ctx context.Context, ref string, cfgJSON [
 	if err != nil {
 		return "", err
 	}
+	unlock, err := d.lockRevive(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	// A run whose network may have an address on the Docker host (one from before the upgrade) is
 	// refused while its proxy still runs; this error is not ErrProxyReplaceFailed either.
 	if err := d.checkRunNetwork(ctx, internalNetName(id), remedyNewRun); err != nil {
@@ -808,26 +816,72 @@ func (d *Driver) ReplaceProxyHashedAt(ctx context.Context, ref string, cfgJSON [
 	// A replacement serves only after a token renewal under its own token has landed, so a proxy
 	// started late by a superseded revive never serves. A create does not set it.
 	env = withFirstRenewGate(env)
-	proxyLabels := agentLabels
+	// The attempt's own mark: a create that errors may still have made the container, and the old proxy is already
+	// gone, so that leftover is this attempt's to remove and no other proxy's (removeOwnUnstartedProxy).
+	attempt := uuid.NewString()
+	proxyLabels := maps.Clone(agentLabels)
+	if proxyLabels == nil {
+		proxyLabels = map[string]string{}
+	}
+	proxyLabels[labelProxyAttempt] = attempt
 	if gen > 0 {
-		proxyLabels = maps.Clone(agentLabels)
-		if proxyLabels == nil {
-			proxyLabels = map[string]string{}
-		}
 		proxyLabels[labelProxyGeneration] = strconv.Itoa(gen)
 	}
-	_, sum, err := d.startProxy(ctx, id, d.labels(id, componentProxy, proxyLabels), env, prep, ip)
-	if isNameConflict(err) {
+	start := func() (string, error) {
+		_, sum, err := d.startProxy(ctx, id, d.labels(id, componentProxy, proxyLabels), env, prep, ip)
+		if err != nil {
+			if rerr := d.removeOwnUnstartedProxy(id, attempt); rerr != nil {
+				return "", fmt.Errorf("%w: %w; %w", runner.ErrProxyReplaceFailed, err, rerr)
+			}
+		}
+		return sum, err
+	}
+	sum, err := start()
+	if isNameConflict(err) && !errors.Is(err, runner.ErrProxyReplaceFailed) {
 		// A proxy took the name between the inspect and the create: look again, once, and apply the same rule.
+		// An unstarted proxy this attempt made is already removed above, so it is not the one that took it.
 		if rerr := d.removeProxyForReplace(ctx, id, gen); rerr != nil {
 			return "", rerr
 		}
-		_, sum, err = d.startProxy(ctx, id, d.labels(id, componentProxy, proxyLabels), env, prep, ip)
+		sum, err = start()
 	}
 	if err != nil {
+		if errors.Is(err, runner.ErrProxyReplaceFailed) {
+			return "", err
+		}
 		return "", fmt.Errorf("%w: %w", runner.ErrProxyReplaceFailed, err)
 	}
 	return sum, nil
+}
+
+// lockRevive waits for any other revive of runID in this driver to end, then holds the run until unlock is called.
+// Two revives of one run never overlap: neither settles the key the other was handed before its proxy exists, or
+// ends the relay admission it opens (#4712). A context that ends first is the error, with nothing touched.
+func (d *Driver) lockRevive(ctx context.Context, runID uuid.UUID) (unlock func(), err error) {
+	for {
+		d.reviveMu.Lock()
+		held, busy := d.reviving[runID]
+		if !busy {
+			if d.reviving == nil {
+				d.reviving = map[uuid.UUID]chan struct{}{}
+			}
+			done := make(chan struct{})
+			d.reviving[runID] = done
+			d.reviveMu.Unlock()
+			return func() {
+				d.reviveMu.Lock()
+				delete(d.reviving, runID)
+				d.reviveMu.Unlock()
+				close(done)
+			}, nil
+		}
+		d.reviveMu.Unlock()
+		select {
+		case <-held:
+		case <-ctx.Done():
+			return nil, fmt.Errorf("docker: replace proxy: wait for the run's other revive: %w", ctx.Err())
+		}
+	}
 }
 
 // withFirstRenewGate puts the flag last and drops any earlier setting of it, so nothing copied into env
@@ -898,78 +952,6 @@ func pinnedProxyIP(host *container.HostConfig) netip.Addr {
 		}
 	}
 	return netip.Addr{}
-}
-
-// relayHostsEntry names the run's control-plane hostname and the address the runner's relay
-// is reachable at (design 0.9 §4.2): the proxy's hosts map the name there, where the relay
-// listens and forwards the proxy's TLS, unread, to the org. The proxy keeps its URL and CA
-// exactly as dispatched; only the name resolves differently, and only in the proxy, never
-// the agent.
-func (d *Driver) relayHostsEntry(cfgJSON []byte) (name, target string, err error) {
-	var cp struct {
-		ControlPlaneURL string `json:"control_plane_url"`
-	}
-	if err := json.Unmarshal(cfgJSON, &cp); err != nil {
-		return "", "", fmt.Errorf("docker: relay: config: %w", err)
-	}
-	u, err := url.Parse(cp.ControlPlaneURL)
-	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" {
-		return "", "", fmt.Errorf("docker: relay: the control-plane URL %q is not an https URL with a hostname", cp.ControlPlaneURL)
-	}
-	if _, err := netip.ParseAddr(u.Hostname()); err == nil {
-		return "", "", fmt.Errorf("docker: relay: the control-plane URL %q names an IP address, which the runner cannot route to its relay; use a hostname", cp.ControlPlaneURL)
-	}
-	target, err = d.cfg.ControlPlaneRelay(u)
-	if err != nil {
-		return "", "", fmt.Errorf("docker: relay: %w", err)
-	}
-	if err := validRelayTarget(target); err != nil {
-		return "", "", fmt.Errorf("docker: relay: %w", err)
-	}
-	return u.Hostname(), target, nil
-}
-
-// checkRelayOutsideRunSubnet refuses a relay target inside the run's own bridge subnet. Docker may give a
-// per-run network a pool that contains the target (a VM engine's 192.168.5.2 sits in 192.168.0.0/20); the
-// proxy would then route the relay onto its own bridge, where nothing answers, and the run could never
-// reach the organisation. host-gateway names no address, so it cannot overlap.
-func (d *Driver) checkRelayOutsideRunSubnet(ctx context.Context, runID uuid.UUID, target string) error {
-	ip, err := netip.ParseAddr(target)
-	if err != nil {
-		return nil
-	}
-	name := internalNetName(runID)
-	insp, err := d.cli.NetworkInspect(ctx, name, client.NetworkInspectOptions{})
-	if err != nil {
-		return fmt.Errorf("docker: relay: inspect the run's network %s: %w", name, err)
-	}
-	for _, c := range insp.Network.IPAM.Config {
-		if c.Subnet.Contains(ip.Unmap()) {
-			return fmt.Errorf("docker: relay: this run's network %s was given the subnet %s, which contains the relay target %s, so the run's proxy would look for the relay on its own bridge. "+
-				"Move the engine's default-address-pools off %s, or point the runner's relay at an address outside %s (--relay-host-target)", name, c.Subnet, target, c.Subnet, c.Subnet)
-		}
-	}
-	return nil
-}
-
-// validRelayTarget accepts "host-gateway" or a unicast IP literal. Loopback is the
-// container's own, so it can never be the relay.
-func validRelayTarget(t string) error {
-	if t == "host-gateway" {
-		return nil
-	}
-	ip, err := netip.ParseAddr(t)
-	if err != nil {
-		return fmt.Errorf("the relay target %q is neither host-gateway nor an IP address", t)
-	}
-	if ip.Zone() != "" {
-		return fmt.Errorf("the relay target %q is a zoned address, which a hosts entry cannot carry", t)
-	}
-	// Unmap, so ::ffff:127.0.0.1 and ::ffff:0.0.0.0 are judged as the IPv4 they are.
-	if u := ip.Unmap(); u.IsUnspecified() || u.IsMulticast() || u.IsLoopback() {
-		return fmt.Errorf("the relay target %q is not a routable host address (unspecified, multicast or loopback)", t)
-	}
-	return nil
 }
 
 // withoutProxyConfigKey returns the proxy config b without key k, or b itself when it has none.

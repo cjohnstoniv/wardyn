@@ -9,7 +9,7 @@
 // preview column draws the header with the draft, next to the security cues
 // no brand can touch (B-3).
 import * as React from "react";
-import { AlertCircle } from "lucide-react";
+import { AlertCircle, Loader2 } from "lucide-react";
 import { toast } from "../../../lib/account-toasts";
 import { Button } from "../../ui/button";
 import { Checkbox } from "../../ui/checkbox";
@@ -164,14 +164,18 @@ export function BrandingCard() {
   // A failed read is not "Default branding": the form would start empty and a Save would replace the stored
   // document (support link, dark pair) the admin never saw. The card says it could not read, and offers Retry.
   const [loadFailed, setLoadFailed] = React.useState(false);
+  // Until the first read answers, the card states nothing and offers no form: "not yet read" is not "no branding",
+  // and an edit made now would be saved over the stored document.
+  const [loaded, setLoaded] = React.useState(false);
   const [loadMessage, setLoadMessage] = React.useState<string | undefined>();
   const [attempt, setAttempt] = React.useState(0);
   React.useEffect(() => {
     let live = true;
+    setLoadFailed(false);
     brandingApi.getSettings().then(
       (b) => {
         if (!live) return;
-        setLoadFailed(false);
+        setLoaded(true);
         setBrand(b.org_name ? b : null);
       },
       (e) => {
@@ -267,18 +271,21 @@ export function BrandingCard() {
   const ink = inDark ? (draft.darkOn ? draft.darkText : derived?.text) : draft.text;
   const swatch = fill && ink && isHexColour(fill) && isHexColour(ink) ? { background: fill, color: ink } : undefined;
   // #1200 compact cards — one line, collapsed or expanded.
-  const brandingSummary = loadFailed ? BRANDING.LOAD_FAILED_SUMMARY : brand ? `Custom — ${brand.org_name}` : "Default branding";
+  const loading = !loaded && !loadFailed;
+  const brandingSummary = loading ? undefined : loadFailed ? BRANDING.LOAD_FAILED_SUMMARY : brand ? `Custom — ${brand.org_name}` : "Default branding";
 
   return (
     <CollapsibleCard
       title={BRANDING.TITLE}
       summary={brandingSummary}
-      status={!loadFailed && !brand ? { tone: "neutral", label: CARD_STATUS.DEFAULT } : undefined}
+      status={!loading && !loadFailed && !brand ? { tone: "neutral", label: CARD_STATUS.DEFAULT } : undefined}
       headingId="branding-title"
       aria-labelledby="branding-title"
     >
       <p className="text-body leading-snug text-muted-foreground">{BRANDING.LEDE}</p>
-      {loadFailed ? (
+      {loading ? (
+        <Loader2 role="status" aria-label="Loading" className="mt-4 size-4 animate-spin text-muted-foreground" />
+      ) : loadFailed ? (
         <div className="mt-4">
           <ErrorState size="compact" title={BRANDING_FORM.LOAD_FAILED_TITLE} message={loadMessage} onRetry={() => setAttempt((n) => n + 1)} />
         </div>

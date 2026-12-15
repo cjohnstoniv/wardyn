@@ -7,6 +7,7 @@
 import { describe, it, expect } from "vitest";
 import { activeRunsFilters } from "./runs-active-filters";
 import { DEFAULT_RUNS_FILTERS, type RunsFilterState } from "./runs-filters";
+import { RUNS_INCLUDE_KILLED } from "../../wardyn/copy/runs-landing";
 
 const f = (over: Partial<RunsFilterState>): RunsFilterState => ({ ...DEFAULT_RUNS_FILTERS, ...over });
 
@@ -27,7 +28,7 @@ describe("activeRunsFilters", () => {
       "Workspace · acme/widgets",
       "Group · Workspace",
       "Mine",
-      "Include killed",
+      RUNS_INCLUDE_KILLED,
     ]);
   });
 

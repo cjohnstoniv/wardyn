@@ -16,7 +16,6 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/composer"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/setup"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/internal/workspacescan"
 )
@@ -29,7 +28,7 @@ import (
 // workspace's Sources) now that a workspace is a composition rather than one
 // row per kind+source.
 type setupTestStore struct {
-	store.Store
+	unsupportedRunStore
 	all []types.Workspace
 }
 

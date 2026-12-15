@@ -10,14 +10,13 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // killCASStore serves a run to handleKillRun / failAndRevoke and controls whether
 // the terminal CAS "wins".
 type killCASStore struct {
-	store.Store
+	unsupportedRunStore
 	run        types.AgentRun
 	casApplied bool
 }

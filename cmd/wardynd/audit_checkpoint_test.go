@@ -182,6 +182,49 @@ func TestRotateAuditReceiptKey_RetirePreviousMarksRetired(t *testing.T) {
 	}
 }
 
+// failHybridPut accepts every write but the hybrid value's.
+type failHybridPut struct{ *miscCovMemKeys }
+
+func (f failHybridPut) Put(ctx context.Context, name string, v []byte) error {
+	if name == secretAuditReceiptHybridKey {
+		return errors.New("secret store: hybrid write refused")
+	}
+	return f.miscCovMemKeys.Put(ctx, name, v)
+}
+
+// A store that takes the Ed25519 write and rejects the hybrid one leaves a rekey row with the old and the new
+// key ids, says the hybrid value was not stored, names no hybrid key, and the command still fails.
+func TestRotateAuditReceiptKey_HybridWriteFailureStillRecordsTheRotation(t *testing.T) {
+	ctx := context.Background()
+	m := &miscCovMemKeys{}
+	first, err := loadOrCreateAuditReceiptKey(ctx, miscCovBootKeys(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &capturingRecorder{}
+	boot := bootKeyStore{secretKeyStore: failHybridPut{m}, lockCreate: holdsSingleInstanceLock}
+	if err := boot.rotateAuditReceipt(ctx, rec, false, time.Now()); err == nil || !strings.Contains(err.Error(), "hybrid key was not stored") {
+		t.Fatalf("err = %v, want the hybrid write failure", err)
+	}
+	stored, err := auditsign.Load(m.vals[secretAuditReceiptKey])
+	if err != nil || stored.KeyID() == first.KeyID() {
+		t.Fatalf("the Ed25519 rotation was not stored: %v", err)
+	}
+	if len(rec.got) != 1 {
+		t.Fatalf("audit rows = %d, want 1", len(rec.got))
+	}
+	var data map[string]any
+	if err := json.Unmarshal(rec.got[0].Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	if data["kid"] != stored.KeyID() || data["replaced_kid"] != first.KeyID() || data["hybrid"] != "not_stored" {
+		t.Errorf("rekey data = %v", data)
+	}
+	if _, ok := data["hybrid_kid"]; ok {
+		t.Errorf("rekey data names a hybrid key that was not stored: %v", data)
+	}
+}
+
 // A hybrid value that cannot be read is a refusal: nothing is written over either key.
 func TestRotateAuditReceiptKey_UnreadableHybridRefuses(t *testing.T) {
 	ctx := context.Background()

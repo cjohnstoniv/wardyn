@@ -106,6 +106,10 @@ type Proxy struct {
 	// trust for the /wardyn/gh/ route — a repo absent here is 403. Empty/nil ==
 	// no repo brokered (the route always 403s). See git_broker.go.
 	gitGrants map[string]uuid.UUID
+	// gitReadRefs is Options.GitReadRefs, keys lowercased: a key present makes that repository ref-scoped
+	// (git_refscope.go). refTips holds the object ids the proxy has let through as tips of readable refs.
+	gitReadRefs map[string][]string
+	refTips     refTipCache
 	// gitPushWithheld is Options.GitPushWithheld, keys lowercased (refuseWithheldPush).
 	gitPushWithheld map[string]string
 	// viaOrgRoutes are the destinations forwarded to the organisation (via_org.go).
@@ -271,6 +275,8 @@ type Proxy struct {
 	localModels map[string]*localModel
 	// allowedModels is Config.AllowedModels and BedrockRoutes compiled (allowed_models.go). Nil == off.
 	allowedModels *modelLimit
+	// budget is Config.ModelBudget compiled (model_budget.go). Nil == no budget.
+	budget *modelBudget
 	// providerModels is Config.ProviderModels compiled, keyed by localModelKey (provider_models.go); nil when none.
 	providerModels map[string]*modelLimit
 	// inferencePaths is Config.InferencePaths compiled, keyed by localModelKey (inference_paths.go); nil when none.
@@ -306,6 +312,8 @@ type Proxy struct {
 	// mcp is the run's MCP servers and harness bindings (mcp_broker.go); nil
 	// for a run with none.
 	mcp *mcpBroker
+	// extras is the run's extra container routes by name (extra_routes.go); nil when it has none.
+	extras map[string]ExtraRoute
 	// gatewayVendor is the REVERSE of llmUpstreams (gateway host -> vendor
 	// public host), feeding isLLMHost/channelForHost so gateway traffic is
 	// recognised as LLM traffic (coverage/classification only — the SSRF vet
@@ -331,6 +339,17 @@ type Proxy struct {
 	meterOff    bool // Config.DisableModelUsage: no model-token metering; the zero value meters
 	noNetwork   bool // Config.NoNetwork: refuse every sandbox request (literalIPGuard, noNetworkDial)
 	pqRequire   bool // Config.TLSPostQuantum is require (post_quantum.go)
+
+	// tunnelConns is the hijacked CONNECT tunnels and terminated-tunnel handlers still running (trackTunnel).
+	// Shutdown closes them and waits, bounded, for their handlers (waitTunnels) before the decision sink closes,
+	// so their last rows are reported; tunnelsClosing then admits no more, and tunnelsIdle closes when none is left.
+	tunnelMu       sync.Mutex
+	tunnelConns    map[net.Conn]struct{}
+	tunnelsClosing bool
+	tunnelsIdle    chan struct{}
+	// reserve keeps a must-record send's record at the control plane before the send (reserve.go); nil is off. Only
+	// a run whose decisions go to the control plane's own endpoint has one.
+	reserve *reserver
 	// trace is the run's trace id and runSpanID its run span (tracectx.RunSpanID), both "" for an untraced run.
 	trace, runSpanID string
 }

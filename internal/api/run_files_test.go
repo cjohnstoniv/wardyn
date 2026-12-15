@@ -31,7 +31,7 @@ import (
 // runFilesStore is a one-run store.Store: every other method panics through the
 // embedded nil Store, the sshMemStore/notFoundStore convention in this package.
 type runFilesStore struct {
-	store.Store
+	unsupportedRunStore
 	run types.AgentRun
 }
 

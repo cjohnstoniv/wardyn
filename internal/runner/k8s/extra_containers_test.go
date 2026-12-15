@@ -530,3 +530,142 @@ func TestStatusFromPod_OneContainerPodReadsThePhase(t *testing.T) {
 		}
 	}
 }
+
+// An explicit run-level request is carved across the agent and the extras as the limits are: each extra gets the
+// share its limit has of the run's, the agent keeps the rest, and the sum is never more than the run's request.
+func TestCarveRequest(t *testing.T) {
+	for _, c := range []struct {
+		name            string
+		explicit, limit int64
+		limits          []int64
+		agent           int64
+		shares          []int64
+	}{
+		{"split by limit", 400, 1000, []int64{200, 100}, 280, []int64{80, 40}},
+		{"rounded down, remainder to the agent", 100, 1000, []int64{333, 333}, 34, []int64{33, 33}},
+		{"above the limit clamps to it", 5000, 1000, []int64{200, 100}, 700, []int64{200, 100}},
+		{"none explicit leaves the ratio to decide", 0, 1000, []int64{200, 100}, 0, []int64{0, 0}},
+		{"smaller than the containers still asks 1 each", 2, 1000, []int64{200, 100}, 1, []int64{1, 1}},
+		{"a share lifted to 1 comes off the largest", 50, 16000, []int64{15700, 50}, 1, []int64{48, 1}},
+		{"the same in memory units", 128, 65536, []int64{65024, 256}, 1, []int64{126, 1}},
+	} {
+		agent, shares := carveRequest(c.explicit, c.limit, c.limits)
+		if agent != c.agent || !slices.Equal(shares, c.shares) {
+			t.Errorf("%s: carveRequest(%d, %d, %v) = %d, %v; want %d, %v", c.name, c.explicit, c.limit, c.limits, agent, shares, c.agent, c.shares)
+		}
+	}
+	if agent, shares := carveRequest(math.MaxInt64, math.MaxInt64, []int64{math.MaxInt64 / 2}); agent < 1 || shares[0] < 1 || agent > math.MaxInt64-shares[0] {
+		t.Errorf("a request at MaxInt64 wrapped: agent %d, extra %v", agent, shares)
+	}
+}
+
+// Whatever the limits, the carved requests never sum above the run's request while it can give every container a 1,
+// and no share is below 1 or above its own limit.
+func TestCarveRequest_NeverExceedsTheRequest(t *testing.T) {
+	var walk func(limit, request int64, limits []int64)
+	walk = func(limit, request int64, limits []int64) {
+		if len(limits) > 0 {
+			agent, shares := carveRequest(request, limit, limits)
+			sum := agent
+			for i, sh := range shares {
+				sum += sh
+				if sh < 1 || sh > limits[i] {
+					t.Fatalf("carveRequest(%d, %d, %v): share %d of limit %d out of range", request, limit, limits, sh, limits[i])
+				}
+			}
+			if agent < 1 || (min(request, limit) >= int64(len(limits))+1 && sum > min(request, limit)) {
+				t.Fatalf("carveRequest(%d, %d, %v) = %d, %v: sum %d above the request", request, limit, limits, agent, shares, sum)
+			}
+		}
+		if len(limits) == 3 {
+			return
+		}
+		for l := int64(1); l <= limit; l++ {
+			walk(limit, request, append(limits[:len(limits):len(limits)], l))
+		}
+	}
+	for limit := int64(1); limit <= 14; limit++ {
+		for request := int64(1); request <= limit+2; request++ {
+			walk(limit, request, nil)
+		}
+	}
+}
+
+// With an explicit request the pod's containers' requests sum to it, and each stays within its own limit.
+func TestCreateSandbox_ExtraContainersCarveAnExplicitRequest(t *testing.T) {
+	d, cs := newTestDriver(t, Config{})
+	installProxyIPReactor(t, cs, "10.244.0.25")
+	installPodContainersReactor(t, cs, nil)
+	spec := testSandboxSpec()
+	spec.Resources = runner.Resources{CPUMillis: 1000, MemoryMiB: 1024, CPURequestMillis: 400, MemoryRequestMiB: 512}
+	spec.Containers = twoExtras()
+	pod := createExtrasPod(t, d, cs, spec)
+
+	var cpu, mem int64
+	for i, c := range pod.Spec.Containers {
+		req, lim := c.Resources.Requests, c.Resources.Limits
+		cpu += req.Cpu().MilliValue()
+		mem += req.Memory().Value()
+		if req.Cpu().Cmp(*lim.Cpu()) > 0 || req.Memory().Cmp(*lim.Memory()) > 0 {
+			t.Errorf("container %d (%s): requests %v above limits %v", i, c.Name, req, lim)
+		}
+	}
+	if cpu != 400 || mem != 512*1024*1024 {
+		t.Errorf("summed requests = %dm / %d bytes, want 400m / 512Mi", cpu, mem)
+	}
+	if got := pod.Spec.Containers[0].Resources.Requests.Cpu().MilliValue(); got != 280 {
+		t.Errorf("agent cpu request = %dm, want 280m (the run's 400m less the extras' 80m and 40m)", got)
+	}
+}
+
+// An extra's checked architectures narrow the run's pods with the agent image's; none shared refuses naming the extra.
+func TestPodArches(t *testing.T) {
+	extra := func(name string, arches ...string) runner.ExtraContainer {
+		return runner.ExtraContainer{Name: name, Image: "registry.example/" + name + "@sha256:" + strings.Repeat("c", 64), ImageArches: arches}
+	}
+	for _, c := range []struct {
+		name   string
+		agent  []string
+		extras []runner.ExtraContainer
+		want   []string
+	}{
+		{"no extras", []string{"amd64", "arm64"}, nil, []string{"amd64", "arm64"}},
+		{"an extra with none checked does not narrow", []string{"amd64", "arm64"}, []runner.ExtraContainer{extra("a")}, []string{"amd64", "arm64"}},
+		{"an extra narrows the agent's", []string{"amd64", "arm64"}, []runner.ExtraContainer{extra("a", "arm64")}, []string{"arm64"}},
+		{"an extra narrows an unchecked agent", nil, []runner.ExtraContainer{extra("a", "amd64", "arm64")}, []string{"amd64", "arm64"}},
+		{"two extras", []string{"amd64", "arm64"}, []runner.ExtraContainer{extra("a", "amd64", "arm64"), extra("b", "amd64")}, []string{"amd64"}},
+	} {
+		got, err := podArches(runner.SandboxSpec{ImageArches: c.agent, Containers: c.extras})
+		if err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("%s: podArches = %v, %v; want %v", c.name, got, err, c.want)
+		}
+	}
+	_, err := podArches(runner.SandboxSpec{ImageArches: []string{"amd64"}, Containers: []runner.ExtraContainer{extra("db", "arm64")}})
+	if !errors.Is(err, errExtraContainerArch) || !strings.Contains(err.Error(), `"db"`) || !strings.Contains(err.Error(), "registry.example/db@") {
+		t.Errorf("disjoint architectures: err = %v, want errExtraContainerArch naming the extra and its image", err)
+	}
+}
+
+// The agent pod lands on an architecture every checked image runs on, and a split with none is refused before
+// anything exists.
+func TestCreateSandbox_ExtraContainerArchitecturesPlaceTheAgentPod(t *testing.T) {
+	d, cs := newTestDriver(t, Config{})
+	installProxyIPReactor(t, cs, "10.244.0.26")
+	installPodContainersReactor(t, cs, nil)
+	spec := testSandboxSpec()
+	spec.Resources = runner.Resources{CPUMillis: 1000, MemoryMiB: 1024}
+	spec.ImageArches = []string{"amd64", "arm64"}
+	spec.Containers = twoExtras()
+	spec.Containers[0].ImageArches = []string{"arm64"}
+	pod := createExtrasPod(t, d, cs, spec)
+	if got := pod.Spec.NodeSelector[corev1.LabelArchStable]; got != "arm64" {
+		t.Errorf("agent pod architecture = %q, want arm64", got)
+	}
+
+	before := len(cs.Actions())
+	spec.ImageArches = []string{"amd64"}
+	if _, err := d.CreateSandbox(context.Background(), spec); !errors.Is(err, errExtraContainerArch) || !strings.Contains(err.Error(), `"kernel"`) {
+		t.Fatalf("err = %v, want errExtraContainerArch naming kernel", err)
+	}
+	assertNoCreates(t, cs, before)
+}

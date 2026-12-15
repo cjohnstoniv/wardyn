@@ -14,14 +14,13 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/recording"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // recordingRowStore keeps a run row's recording_level and not_recorded. The separate marker write
 // always fails; offErr fails the single off write, which otherwise lands both columns together.
 type recordingRowStore struct {
-	store.Store
+	unsupportedRunStore
 	level  map[uuid.UUID]types.RecordingLevel
 	marker map[uuid.UUID]types.RunNotRecorded
 	offErr error

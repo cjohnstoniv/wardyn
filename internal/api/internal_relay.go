@@ -50,6 +50,7 @@ var relayedInternalRoutes = map[string]bool{
 	"POST /api/v1/internal/token/renew":                    true,
 	"POST /api/v1/internal/token/recover":                  true, // a runner's proxy recovers through its relay
 	"POST /api/v1/internal/proxy/loaded":                   true, // the run proxy's readback, on its run token
+	"POST /api/v1/internal/mcp/tool-digests":               true, // a runner's proxy brokers MCP servers too; the run is the token's
 	"GET /api/v1/internal/injection/{grantID}":             true, // delivery = own only: refuseRelayedDelivery
 	"POST /api/v1/internal/credentials/mint":               true, // delivery = own only: refuseRelayedDelivery
 	"PUT /api/v1/internal/recordings/{runID}":              true,
@@ -66,6 +67,7 @@ var relayedInternalRoutes = map[string]bool{
 	"PUT /api/v1/internal/scan-results/{runID}":            false, // trusted output is cluster-only
 	"PUT /api/v1/internal/sso-token/{runID}":               false, // container login is cluster-only
 	"POST /api/v1/internal/groundtruth":                    false, // no host sensor on a laptop
+	"POST /api/v1/internal/egress/reserve":                 false, // a runner's proxy reserves in its own spool, never here
 	"POST /api/v1/internal/desktop-signin/check":           false, // sign-ins never run on a runner (signinTarget)
 	"POST /api/v1/internal/gateway-identity":               false, // placement refuses a gateway route on a person's runner
 	"GET /api/v1/internal/assistant/turns":                 false, // an assistant run is placed remote, never on a person's runner
@@ -74,6 +76,9 @@ var relayedInternalRoutes = map[string]bool{
 	"POST /api/v1/internal/assistant/tools/{name}":         false,
 	"GET /api/v1/internal/run-inputs/{runID}":              true,  // own run only: the token's run must be the path's
 	"GET /api/v1/internal/run-inputs/{runID}/{inputID}":    true,  // own run only: the token's run must be the path's
+	"POST /api/v1/internal/runs/children":                  true,  // a runner's proxy relays it too; the parent is the token's run
+	"GET /api/v1/internal/runs/children/{id}":              true,  // own children only: the child's parent must be the token's run
+	"POST /api/v1/internal/runs/children/{id}/kill":        true,  // own children only, as the status read
 	"GET /api/v1/internal/runner-peer":                     false, // replica to replica on the internal listener; never through a runner's relay
 }
 

@@ -5,6 +5,7 @@ package modelusage
 
 import (
 	"bytes"
+	"math"
 	"net/http"
 	"os"
 	"strings"
@@ -399,4 +400,27 @@ func TestBedrockConverseNonStream(t *testing.T) {
 	body := `{"output":{"message":{"role":"assistant","content":[]}},"stopReason":"end_turn","usage":{"inputTokens":30,"outputTokens":8,"totalTokens":38,"cacheReadInputTokens":11,"cacheWriteInputTokens":2},"metrics":{"latencyMs":300}}`
 	got := run(ShapeBedrockConverse, Options{RequestModel: "m"}, []byte(body), 0)
 	expect(t, got, Usage{Model: "m", Input: 30, Output: 8, CacheRead: 11, CacheWrite: 2, State: StateCounted})
+}
+
+func TestBudgetTokens(t *testing.T) {
+	u := Usage{Input: 10, Output: 20, CacheRead: 300, CacheWrite: 4000, Reasoning: 50000}
+	for _, c := range []struct {
+		vendor string
+		u      Usage
+		want   int64
+	}{
+		{"anthropic", u, 4330},
+		{"bedrock", u, 4330},
+		{"openai", u, 30},
+		{"ollama", u, 30},
+		{"other", u, 30},
+		{"anthropic", Usage{Input: -5, Output: 7, CacheRead: -1}, 7},
+		{"openai", Usage{Input: math.MaxInt64, Output: 1}, math.MaxInt64},
+		{"anthropic", Usage{Input: math.MaxInt64 - 1, Output: 1, CacheRead: 5}, math.MaxInt64},
+		{"openai", Usage{}, 0},
+	} {
+		if got := BudgetTokens(c.vendor, c.u); got != c.want {
+			t.Errorf("BudgetTokens(%q, %+v) = %d, want %d", c.vendor, c.u, got, c.want)
+		}
+	}
 }

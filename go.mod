@@ -2,15 +2,17 @@ module github.com/cjohnstoniv/wardyn
 
 go 1.27.0
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
-	filippo.io/age v1.3.2
+	filippo.io/age v1.4.0
 	github.com/Code-Hex/vz/v3 v3.8.0
 	github.com/aws/aws-sdk-go-v2 v1.49.0
 	github.com/aws/aws-sdk-go-v2/config v1.33.26
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.7
 	github.com/aws/aws-sdk-go-v2/service/kms v1.63.3
+	github.com/aws/aws-sdk-go-v2/service/sso v1.39.8
+	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.44.8
 	github.com/aws/smithy-go v1.28.13
 	github.com/blacktop/go-macho v1.1.298
 	github.com/bradleyfalzon/ghinstallation/v2 v2.19.0
@@ -49,7 +51,7 @@ require (
 	go.opentelemetry.io/proto/otlp v1.11.1
 	golang.org/x/crypto v0.60.0
 	golang.org/x/mod v0.43.0
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.50.0
@@ -81,8 +83,6 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.27 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.15 // indirect
 	github.com/aws/aws-sdk-go-v2/service/signin v1.14.3 // indirect
-	github.com/aws/aws-sdk-go-v2/service/sso v1.39.8 // indirect
-	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.44.8 // indirect
 	github.com/aws/aws-sdk-go-v2/service/sts v1.54.0 // indirect
 	github.com/blacktop/go-dwarf v1.1.0 // indirect
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect

@@ -40,7 +40,7 @@ func saveBodyWith(scope, group, name, kind, intent string) string {
 func TestTemplatePolicyKeysArePinned(t *testing.T) {
 	want := []string{"allow_all_egress", "allowed_domains", "allowed_methods", "data_out", "denied_domains", "eligible_grants",
 		"first_use_approval", "first_use_hold_seconds", "harness_inner_walls", "host_rules", "kernel", "llm_inspection", "local_folders", "max_holds", "outage", "recording",
-		"recording_output", "refuse_ip_literals"}
+		"recording_output", "refuse_ip_literals", "tool_arg_rules"}
 	got := templatePolicyKeys()
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
@@ -214,7 +214,7 @@ func TestTemplateCopyRefusesARevisionSavedAfterReview(t *testing.T) {
 		t.Fatalf("update = %d %s", status, body)
 	}
 	listed := func() int {
-		rows, err := e.ts.ListTemplatesVisible(context.Background(), "root", []string{})
+		rows, err := e.ts.ListTemplatesVisible(context.Background(), "root", []string{}, store.Page{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -285,7 +285,7 @@ func TestGroupSharedTemplateHoldsReferencesNeverValues(t *testing.T) {
 			t.Errorf("audit %s carries the value", ev.Action)
 		}
 	}
-	rows, _ := e.ts.ListTemplatesVisible(context.Background(), "gary", []string{"eng"})
+	rows, _ := e.ts.ListTemplatesVisible(context.Background(), "gary", []string{"eng"}, store.Page{})
 	for _, r := range rows {
 		if strings.Contains(string(r.Document)+r.Name+r.Description, canary) {
 			t.Errorf("stored row %s carries the value", r.Name)

@@ -13,6 +13,7 @@ import * as RL from "../../wardyn/copy/run-lifetime";
 import { setExpectedPrincipal } from "../../../lib/api/core";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { AdminOlderLimitsCard } from "./admin-older-limits-card";
+import { RESTART_WITH_CURRENT_LIMITS } from "../../wardyn/copy/run-lifetime";
 
 const getAdminProxyWindowMock = vi.fn();
 const restartAdminRunsMock = vi.fn();
@@ -62,7 +63,7 @@ describe("AdminOlderLimitsCard", () => {
     });
     renderCard();
     expect(await screen.findByText("Older limits · 2")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Restart with current limits" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: RESTART_WITH_CURRENT_LIMITS })).toBeInTheDocument();
     expect(
       screen.getByText("Restarts each run's network proxy with its owner's current limits. Terminals stay open; requests in flight fail once."),
     ).toBeInTheDocument();
@@ -78,7 +79,7 @@ describe("AdminOlderLimitsCard", () => {
     restartAdminRunsMock.mockResolvedValue({ results: [{ run_id: "r1", ok: true }] });
     renderCard();
     await screen.findByText("Older limits · 1");
-    await user.click(screen.getByRole("button", { name: "Restart with current limits" }));
+    await user.click(screen.getByRole("button", { name: RESTART_WITH_CURRENT_LIMITS }));
     await waitFor(() => expect(restartAdminRunsMock).toHaveBeenCalledWith(["r1"], 210_000, ""));
     expect(await screen.findByText(/Restarted/)).toBeInTheDocument();
     // Re-lists after a restart (best-effort refresh).
@@ -103,7 +104,7 @@ describe("AdminOlderLimitsCard", () => {
     });
     renderCard();
     await screen.findByText("Older limits · 2");
-    await user.click(screen.getByRole("button", { name: "Restart with current limits" }));
+    await user.click(screen.getByRole("button", { name: RESTART_WITH_CURRENT_LIMITS }));
     expect(await screen.findByText(/r1: Restarted/)).toHaveTextContent(
       `r1: Restarted ${RL.revivePolicy(2)}`,
     );
@@ -121,7 +122,7 @@ describe("AdminOlderLimitsCard", () => {
     restartAdminRunsMock.mockReturnValue(new Promise((resolve) => { settle = resolve; }));
     renderCard();
     await screen.findByText("Older limits · 1");
-    const button = screen.getByRole("button", { name: "Restart with current limits" });
+    const button = screen.getByRole("button", { name: RESTART_WITH_CURRENT_LIMITS });
     expect(button).not.toHaveAttribute("aria-busy", "true");
     await user.click(button);
     expect(button).toBeDisabled();
@@ -146,7 +147,7 @@ describe("AdminOlderLimitsCard", () => {
       .mockReturnValueOnce(new Promise((resolve) => { settleSecond = resolve; }));
     renderCard();
     await screen.findByText("Older limits · 6");
-    const button = screen.getByRole("button", { name: "Restart with current limits" });
+    const button = screen.getByRole("button", { name: RESTART_WITH_CURRENT_LIMITS });
     await user.click(button);
     expect(await screen.findAllByText(/Restarted/)).toHaveLength(5);
     expect(button).toHaveAttribute("aria-busy", "true");
@@ -173,12 +174,12 @@ describe("AdminOlderLimitsCard", () => {
     restartAdminRunsMock.mockResolvedValue({ results: [{ run_id: "r1", ok: true }] });
     renderCard();
     await screen.findByText("Older limits · 1");
-    await user.click(screen.getByRole("button", { name: "Restart with current limits" }));
+    await user.click(screen.getByRole("button", { name: RESTART_WITH_CURRENT_LIMITS }));
     await waitFor(() => expect(getAdminProxyWindowMock).toHaveBeenCalledTimes(2));
     // The chip and button are gone (nothing left outside), but the result of
     // what just happened is still on screen.
     expect(screen.queryByText(/Older limits/)).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Restart with current limits" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: RESTART_WITH_CURRENT_LIMITS })).not.toBeInTheDocument();
     expect(await screen.findByText(/Restarted/)).toBeInTheDocument();
   });
 
@@ -197,7 +198,7 @@ describe("AdminOlderLimitsCard", () => {
     }));
     renderCard();
     await screen.findByText("Older limits · 150");
-    await user.click(screen.getByRole("button", { name: "Restart with current limits" }));
+    await user.click(screen.getByRole("button", { name: RESTART_WITH_CURRENT_LIMITS }));
     await waitFor(() => expect(restartAdminRunsMock).toHaveBeenCalledTimes(30));
     expect(restartAdminRunsMock.mock.calls.every(([batch]) => batch.length === 5)).toBe(true);
     expect(restartAdminRunsMock.mock.calls.every(([batch, timeoutMs]) => timeoutMs === batch.length * 210_000)).toBe(true);
@@ -219,7 +220,7 @@ describe("AdminOlderLimitsCard", () => {
     renderCard();
     await screen.findByText("Older limits · 6");
     setExpectedPrincipal("a@example.com");
-    await user.click(screen.getByRole("button", { name: "Restart with current limits" }));
+    await user.click(screen.getByRole("button", { name: RESTART_WITH_CURRENT_LIMITS }));
     await waitFor(() => expect(restartAdminRunsMock).toHaveBeenCalledTimes(1));
 
     setExpectedPrincipal("b@example.com");
@@ -242,7 +243,7 @@ describe("AdminOlderLimitsCard", () => {
       .mockRejectedValueOnce(new Error("Could not reach the control plane."));
     renderCard();
     await screen.findByText("Older limits · 8");
-    await user.click(screen.getByRole("button", { name: "Restart with current limits" }));
+    await user.click(screen.getByRole("button", { name: RESTART_WITH_CURRENT_LIMITS }));
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalled());
     expect(await screen.findAllByText(/Restarted/)).toHaveLength(5);
     await waitFor(() => expect(getAdminProxyWindowMock).toHaveBeenCalledTimes(2));
@@ -261,7 +262,7 @@ describe("AdminOlderLimitsCard", () => {
     });
     renderCard();
     await screen.findByText("Older limits · 1");
-    await user.click(screen.getByRole("button", { name: "Restart with current limits" }));
+    await user.click(screen.getByRole("button", { name: RESTART_WITH_CURRENT_LIMITS }));
     expect(await screen.findByText(new RegExp(serverError))).toBeInTheDocument();
     expect(screen.queryByText(/still lost/)).not.toBeInTheDocument();
   });

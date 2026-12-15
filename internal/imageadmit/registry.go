@@ -739,11 +739,8 @@ func (c *RegistryClient) authorize(ctx context.Context, ref Ref, challenges []st
 	if ch.src != nil {
 		return c.identityToken(ctx, ch.src, ref, realm, scope)
 	}
-	// The token is cached under the scope fetch computed, whatever spelling the challenge asks for.
-	cacheScope := scope
-	if s := params["scope"]; s != "" {
-		scope = s
-	}
+	// The scope is the pull scope fetchURL computed for this repository, never the challenge's: a registry's
+	// challenge cannot widen what the credential is exchanged for, and the cache key names what was asked.
 	req, err := staticTokenRequest(ctx, realm, params["service"], scope, cred, have)
 	if err != nil {
 		return "", err
@@ -778,7 +775,7 @@ func (c *RegistryClient) authorize(ctx context.Context, ref Ref, challenges []st
 	}
 	header := "Bearer " + tok.Token
 	ttl := time.Duration(min(max(tok.ExpiresIn, 30), 300)) * time.Second
-	c.keepToken(ref.Registry+"|"+cacheScope, header, time.Now().Add(ttl))
+	c.keepToken(ref.Registry+"|"+scope, header, time.Now().Add(ttl))
 	return header, nil
 }
 

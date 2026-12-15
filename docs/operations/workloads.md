@@ -158,7 +158,12 @@ A Kubernetes organisation runner can watch namespaces for `WardynWorkload` resou
 A platform that can hand pod construction to Wardyn governs a workload by rendering a `WardynWorkload` in place of its
 own Deployment. Wardyn builds the pod, so every container in it is held by the run's walls. A workload made of
 several containers puts them in `intent.containers` ([Extra containers](../sdk.md#extra-containers)); the
-namespace's service identity needs an image grant for each image. Wardyn does not take over pods it did not create.
+namespace's service identity needs an image grant for each image.
+
+Wardyn does not take over pods it did not create, with one exception: a namespace the operator names as governed. There it
+holds each new pod at admission and checks it against a run created for it. It releases the pod only if it matches ([Adopted
+pods](kubernetes-adopted-pods.md)).
+
 What the platform gives up:
 
 - Its pod spec. An extra container takes a name, an image, a command, ports and a size: no env, probes, init
@@ -190,6 +195,7 @@ wardyn workload binding create --pool <pool> --namespace team-a --service web-bo
 
 - With `rbac.create=false`, apply the per-namespace Roles before the runner image starts. The runner refuses to boot without them.
 - `--pool` takes an organisation pool's id or name. A person's own pool is refused (`422` `workload_binding_pool_scope`): its runners are personal, and a personal runner must never launch as a service. A namespace is bound once per pool (`409` `workload_binding_conflict`).
+- The binding records the identity's sponsor and launches as them. It is refused (`409` `service_identity_inactive`) while the sponsor's access is revoked (a sign-out that keeps their tokens does not count), even if a co-sponsor's is not.
 - Bind only pools whose runners are all in the one cluster the namespace belongs to. The binding names a namespace, not a cluster: a runner of the pool in another cluster that reports a resource in a namespace of the same name launches as the service too.
 - A runner serves a pool in one runs namespace, `runs_namespace`, fixed when the runner is added to the pool ([Runner pools](runner-pools.md)). That is where the pods go; the binding's namespace is only where the resource lives.
 - The organisation finds a binding through the reporting runner's own pools. If a runner is in two pools that bind one namespace, the older binding wins.

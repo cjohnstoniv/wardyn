@@ -148,6 +148,8 @@ func (s *Server) storeProviderSignIn(ctx context.Context, stamp loginRunStamp, s
 func (s *Server) mountProviderSignInRoutes(r chi.Router) {
 	r.Post("/model-providers/{id}/sign-in", s.handleProviderSignIn)
 	r.Put("/model-providers/{id}/sign-in", s.handleProviderSignInCapture)
+	r.Get("/model-providers/{id}/sign-in", s.handleProviderSignInState)
+	r.Post("/model-providers/{id}/sign-in/choice", s.handleProviderSignInChoice)
 }
 
 // signInProvider reads the provider {id} names as this caller may sign in to
@@ -194,33 +196,30 @@ func (s *Server) signInProvider(w http.ResponseWriter, r *http.Request, sc types
 	return p, hl, launchable, true
 }
 
-// handleProviderSignIn launches the caller's own sign-in for one provider:
-//
-//	POST /api/v1/model-providers/{id}/sign-in
-//
-// No body: everything the sandbox is seeded with comes from the provider
-// record (an AWS start URL, region and pin are admin-owned), and the capture
-// is stamped for the caller's own namespace under the provider's UID. Answers
-// with the run id as soon as the run exists (harnesscred_launch.go).
-func (s *Server) handleProviderSignIn(w http.ResponseWriter, r *http.Request) {
+// providerSignInTarget authorizes the caller's own sign-in for one provider
+// and reads what it is for: everything comes from the provider record (an AWS
+// start URL, region and pin are admin-owned), for the caller's own namespace
+// under the provider's UID. Every door on the path runs it. ok=false: the
+// refusal is written.
+func (s *Server) providerSignInTarget(w http.ResponseWriter, r *http.Request) (loginTarget, harnessLogin, bool) {
 	owner := s.credentialOwner(w, r)
 	if owner == "" {
-		return
+		return loginTarget{}, harnessLogin{}, false
 	}
 	sc, err := s.cfg.Store.GetSiteConfig(r.Context())
 	if err != nil {
 		writeErrorReason(w, http.StatusServiceUnavailable, reasonProviderSignInConfigUnreadable, mpsUnreadable)
-		return
+		return loginTarget{}, harnessLogin{}, false
 	}
 	p, hl, launchable, ok := s.signInProvider(w, r, sc)
 	if !ok {
-		return
+		return loginTarget{}, harnessLogin{}, false
 	}
 	// After the authorization: a capture here would land on the previewing
 	// admin's own namespace.
 	if previewHidesOwnCredential(r.Context()) {
 		writeErrorReason(w, http.StatusConflict, reasonProviderSignInPreviewBlocked, mpsPreview)
-		return
+		return loginTarget{}, harnessLogin{}, false
 	}
 	model, oneAccount := signInModel(p, launchable)
 	t := loginTarget{scope: chosenProvider{provider: p, owner: owner}.awsScope(), provider: &p, model: model}
@@ -230,15 +229,36 @@ func (s *Server) handleProviderSignIn(w http.ResponseWriter, r *http.Request) {
 		t.pin = awsSSOPin{AccountID: b.SSOAccountID, RoleName: b.SSORoleName}
 		if t.region == "" || validateSSOStartURL(t.startURL) != nil {
 			writeErrorReason(w, http.StatusUnprocessableEntity, reasonProviderSignInNoPortal, fmt.Sprintf(mpsNoPortal, p.ID))
-			return
+			return loginTarget{}, harnessLogin{}, false
 		}
 		// A pin outranks the model's account (bindCaptureToPin); unpinned, one
 		// session must serve every model the caller may run here.
 		if !oneAccount && !t.pin.set() {
 			writeErrorReason(w, http.StatusUnprocessableEntity, reasonProviderSignInAccountAmbiguous, fmt.Sprintf(mpsAccounts, p.ID))
-			return
+			return loginTarget{}, harnessLogin{}, false
 		}
-	} else if !claudeSignInImageResolves(r.Context(), s.cfg.AgentImages, s.cfg.Runner) {
+	}
+	return t, hl, true
+}
+
+// handleProviderSignIn starts the caller's own sign-in for one provider:
+//
+//	POST /api/v1/model-providers/{id}/sign-in
+//
+// No body. An AWS sign-in on WARDYN_AWS_SIGNIN=server runs in wardynd
+// (startAWSSignIn) and answers the verification link and code; otherwise a
+// sign-in sandbox is launched and the answer is its run id as soon as the run
+// exists (harnesscred_launch.go).
+func (s *Server) handleProviderSignIn(w http.ResponseWriter, r *http.Request) {
+	t, hl, ok := s.providerSignInTarget(w, r)
+	if !ok {
+		return
+	}
+	if hl.regionalSSOEgress && s.cfg.AWSSignInServer {
+		s.startAWSSignIn(w, r, t)
+		return
+	}
+	if !hl.regionalSSOEgress && !claudeSignInImageResolves(r.Context(), s.cfg.AgentImages, s.cfg.Runner) {
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonProviderSignInNoImage, mpsNoImage)
 		return
 	}

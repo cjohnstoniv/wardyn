@@ -17,25 +17,17 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// PATCH /runs/{id}: the user changes a run's end and its wait (long-holds
-// design rev 4, §2.3, RL-4). Extending the end within the run's captured max is
-// always allowed — extending is the lease. Shortening it, setting No end and
-// changing the wait need the run's captured user_changes_limits gate. An
-// over-ask is capped at the limit and the response says so. The limit is the
-// earlier of the captured governance lease (now plus max_end_ahead_sec) and the
-// run's lifetime_cap_at, the pool's and the deployment's maximum measured from
-// launch; the response names which one bound it. A super admin skips governance
-// only (O10-A, #1319) and is still bounded by the captured cap, the way a super
-// admin's own run captures no profile limits; a security admin is bounded like
-// any user. A later end or No end also re-checks the owner's authority
-// (extendRefusal), whoever asks.
+// PATCH /runs/{id}: the user changes a run's end and its wait. Extending the end within the run's captured max is always allowed:
+// extending is the lease. Shortening it, setting No end and changing the wait need the run's captured user_changes_limits gate.
+// An over-ask is capped at the limit and the response says so. The limit is the earlier of the captured governance lease (now
+// plus max_end_ahead_sec) and the run's lifetime_cap_at, the pool's and the deployment's maximum measured from launch; the
+// response names which one bound it. A super admin skips governance only (#1319) and is still bounded by the captured cap, the
+// way a super admin's own run captures no profile limits; a security admin is bounded like any user. A later end or No end also
+// re-checks the owner's authority (extendRefusal), whoever asks.
 //
-// A run lost to a reboot or a control-plane outage is still extendable, even
-// past its end (F1, long-holds design rev 4 §2.3): extending is how it
-// becomes revivable again. So is a run whose OWN lease ended (LostEnded), but
-// only while its files are kept (#1061, design rev 4 "Extend + Revive"): it
-// stays ended and stopped until someone revives it, and its grace stays
-// counted from when it ended, so extending never keeps its files longer.
+// A run lost to a reboot or a control-plane outage is still extendable, even past its end: extending is how it becomes revivable
+// again. So is a run whose OWN lease ended (LostEnded), but only while its files are kept (#1061): it stays ended and stopped
+// until someone revives it, and its grace stays counted from when it ended, so extending never keeps its files longer.
 
 // runEndWaitRequest is the PATCH body. An absent field is left alone; an
 // explicit "ends_at": null is No end.
@@ -97,7 +89,7 @@ func (s *Server) handleSetRunEndAndWait(w http.ResponseWriter, r *http.Request) 
 	}
 	// Owner or SUPER admin: moving a foreign run's end keeps a sandbox and its
 	// credentials alive, a write outside the security tier's inspect-or-stop.
-	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrSuperAdmin)
+	run, ok := s.getRunForAccess(w, r, id, s.ownsRunOrSuperAdmin)
 	if !ok {
 		return
 	}
@@ -139,8 +131,7 @@ func (s *Server) handleSetRunEndAndWait(w http.ResponseWriter, r *http.Request) 
 		s.recordAudit(r.Context(), s.auditEvent(&run.ID, actorType, actor, p.refusedAction, run.ID.String(),
 			"denied", mustJSON(map[string]any{"reason": p.refusalReason})))
 	}
-	if p.refusal != "" {
-		writeErrorReason(w, p.status, p.refusalReason, p.refusal)
+	if s.endWaitPlanRefused(w, r, run, p) {
 		return
 	}
 	p.resp.EndsCapLoosened = s.endsCapLoosenedFor(r.Context(), planned, exempt, p.resp)
@@ -270,6 +261,16 @@ func (s *Server) endsCapLoosened(ctx context.Context, run types.AgentRun) bool {
 	}
 	live := p.Limits.RunLimits.MaxEndAheadSec
 	return live == 0 || live > captured
+}
+
+// endWaitPlanRefused writes p's refusal, or, for a child run whose end p moves, the one childRunEndRefusal gives,
+// and reports whether it wrote one.
+func (s *Server) endWaitPlanRefused(w http.ResponseWriter, r *http.Request, run types.AgentRun, p endWaitPlan) bool {
+	if p.refusal != "" {
+		writeErrorReason(w, p.status, p.refusalReason, p.refusal)
+		return true
+	}
+	return p.endChanged && s.childRunEndRefusal(r.Context(), run, p.resp.EndsAt).write(s, w, r)
 }
 
 // planRunEndWait decides a PATCH against the bounds the run captured at

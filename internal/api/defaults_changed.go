@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/cliutil"
-	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/internal/version"
@@ -81,6 +80,35 @@ type upgradeEstate struct {
 	RunUsageOn bool
 	// OTLPSpans: the otlp audit sink sends spans (traces: true).
 	OTLPSpans bool
+	// SSHGatewayOn: the SSH gateway listens (WARDYN_SSH_LISTEN) with a host key, as the post-quantum posture reads it.
+	SSHGatewayOn bool
+	// SecretPatternPolicies: the default policy, a stored policy, or a governance unit's ceiling or overlay has an
+	// llm_inspection that turns detect_secret_patterns on with a mode other than off. UnheldReviewPaths: a restriction
+	// names require_review_paths without hold_unattended: hold. Only restrictions count: a revive re-seals the outer
+	// layers alone, and a unit's review paths were already in the run's rules at its first dispatch. Both are read
+	// only where the defaults row can show (a store that keeps a boot record).
+	SecretPatternPolicies, UnheldReviewPaths bool
+	// VMRunners counts claimed runners that report a Linux, Windows or macOS virtual machine offer to this process.
+	// IgnoreVMBoundary: WARDYN_CONFINEMENT_IGNORE_VM_BOUNDARY holds a VM run to its runner's container classes.
+	VMRunners        int
+	IgnoreVMBoundary bool
+	// ToolEnvComponent: an organisation component's plain config sets one of the tool variables dispatch also sets
+	// (toolEnvNames).
+	ToolEnvComponent bool
+	// ServiceTokenWarn: the expiry sweep writes a service token's expiring row (the warn-days setting is above 0).
+	ServiceTokenWarn bool
+	// AWSSignInServer: WARDYN_AWS_SIGNIN is server; AWSSignInDoor: an enabled bedrock_sso provider or an
+	// organisation AWS CLI component signs in to AWS.
+	AWSSignInServer, AWSSignInDoor bool
+	// GroundtruthSeries: /metrics writes the per-node wardyn_groundtruth_* counters (a sensor is on record).
+	GroundtruthSeries bool
+	// OwnPrefixedOrgMCP: an organisation MCP server's key starts with mcpOwnKeyPrefix, the namespace of people's own servers.
+	OwnPrefixedOrgMCP bool
+	// UpstreamProxyUnresolved: the site names an upstream proxy (URL or secret) that resolveUpstreamProxyURL cannot turn
+	// into a URL the proxy can load, so a new run is failed and a revive refused.
+	UpstreamProxyUnresolved bool
+	// SSHTickets: WARDYN_SSH_TICKETS lets a person reach a run over the SSH gateway with a ticket.
+	SSHTickets bool
 }
 
 // defaultChange is one registry entry.
@@ -94,6 +122,10 @@ type defaultChange struct {
 	// server cannot tell whether the entry applies; "" leaves the entry out. Nil for an entry that is always known.
 	MayApply func(upgradeEstate) string
 }
+
+// inlinePolicyNote opens the secret-pattern entry where no stored policy turns the patterns on: an inline policy is not stored.
+const inlinePolicyNote = "A template's inline_policy or a POST /runs inline_policy may turn detect_secret_patterns on, which this server " +
+	"cannot see before a run; if one does, the following applies to its runs."
 
 // k8sUnreportedRunnerNote opens the recorded-output entry when only a runner that has not reported here may run on Kubernetes.
 const k8sUnreportedRunnerNote = "At least one claimed runner has not reported to this server (it may be offline, or connected to another replica), " +
@@ -353,6 +385,221 @@ var defaultChanges = []defaultChange{
 			return ""
 		},
 	},
+	{
+		Release: "0.11.0-rc.13", Name: "recovery_rehearsal_incomplete",
+		Changed: "A recovery rehearsal that passed before can now end incomplete (exit 5): when a drive home its allocations or run holds name " +
+			"is not in the set, or when the manifest was taken by an earlier release (it has no drive_homes_named).",
+		Old:     "None: take the manifest again with this release.",
+		Applies: func(upgradeEstate) bool { return false },
+		MayApply: func(upgradeEstate) string {
+			return "If you rehearse recovery with a manifest taken before this upgrade, the following applies; this server cannot see rehearsals."
+		},
+	},
+	{
+		Release: "0.11.0-rc.13", Name: "maven_proxy_settings",
+		Changed: "The full image no longer ships ~/.m2/settings.xml: it adds its proxy default (wardyn-proxy:3128, ids wardyn-http and wardyn-https) " +
+			"to Maven's packaged global settings, so a derived image that edits /home/agent/.m2/settings.xml must create it first. A run whose " +
+			"workspace scan found Maven or Gradle, or that has no scan, gets a ~/.m2/settings.xml naming the run's proxy where none exists.",
+		Old: "None: an existing ~/.m2/settings.xml stops Wardyn creating that file, but on the full image the global proxy entries still apply " +
+			"unless that file overrides the ids wardyn-http and wardyn-https.",
+		Applies: func(upgradeEstate) bool { return true },
+	},
+	{
+		Release: "0.11.0-rc.13", Name: "secret_patterns_gitleaks_rules",
+		Changed: "detect_secret_patterns also runs the 217 gitleaks v8.30.1 rules that apply to text: a block-mode policy blocks on what it blocked " +
+			"before plus providers' prefixed tokens and keys, and the keyword-then-value and generic rules report at the new level info. " +
+			"A span with more than a rule can judge is an incomplete rule pass, which blocks in block mode when the rule's severity is at or above " +
+			"block_min_severity, whatever on_scanner_error says.",
+		Old: "None: no setting runs the old catalog alone, and detect_secret_patterns: false turns off both. " +
+			"The info findings block only where a policy sets block_min_severity: info.",
+		Applies: func(e upgradeEstate) bool {
+			a := e.Site.Assistant // an assistant run's own policy scans for secret patterns in block mode
+			return e.SecretPatternPolicies || (a != nil && (a.Compose || a.Review))
+		},
+		MayApply: func(upgradeEstate) string { return inlinePolicyNote },
+	},
+	{
+		Release: "0.11.0-rc.13", Name: "prefixed_token_fields",
+		Changed: "Template fields, extra gateway headers and image records also refuse providers' prefixed tokens (GitLab, Anthropic, OpenAI, npm, " +
+			"PyPI, SendGrid and others): a value stored before that a prefixed token matches is refused when it is next saved, " +
+			"and an extra gateway header at proxy start.",
+		Old:     "None: such a value has to come out of the field before it is saved again, and out of the header before the proxy starts.",
+		Applies: func(upgradeEstate) bool { return true },
+	},
+	{
+		Release: "0.11.0-rc.13", Name: "hybrid_key_exchange_links",
+		Changed: "Links between Wardyn components (wardynd's internal listener, each proxy's control calls, the proxy's decision-sink session " +
+			"with wardyn-runnerd and a replica's peer dial) require a hybrid post-quantum key exchange and refuse a peer that negotiates none. " +
+			"Runners and proxies from v0.10.1 on offer one by default; a peer built with an explicit classical-only group list is refused.",
+		Old: "None: a peer built with a classical-only group list has to offer X25519MLKEM768, SecP256r1MLKEM768 or SecP384r1MLKEM1024; " +
+			"in Go's FIPS mode, one of the two SecP groups.",
+		Applies: func(upgradeEstate) bool { return true },
+	},
+	{
+		Release: "0.11.0-rc.13", Name: "ssh_gateway_no_group14_sha1",
+		Changed: "The SSH gateway no longer offers diffie-hellman-group14-sha1. Under GODEBUG=fips140=on, the -fips image's default, " +
+			"it offers no curve25519-sha256 or diffie-hellman-group14-sha256 either.",
+		Old: "None: a client has to offer mlkem768x25519-sha256, curve25519-sha256, a NIST curve or diffie-hellman-group14-sha256.",
+		Applies: func(e upgradeEstate) bool {
+			return e.SSHGatewayOn
+		},
+	},
+	{
+		Release: "0.11.0-rc.13", Name: "redirect_url_parts_refused",
+		Changed: "A redirect URL with userinfo, a query string or a fragment is refused on save, and a stored one is no longer used: a run goes on " +
+			"without that redirect's mirror, config files and token, and such an ecosystem row's public registry hosts are denied on every run, " +
+			"even under allow_all_egress.",
+		Old: "None: save the redirect again with a plain URL, and rotate any registry credential ever put in a redirect URL. " +
+			"A wardyn site-config set file or an MDM file that still holds such a URL is refused whole until it is changed.",
+		Applies: func(e upgradeEstate) bool {
+			return slices.ContainsFunc(e.Site.EgressRedirects, func(r types.EgressRedirect) bool { return unsafeRedirectReason(r) != "" })
+		},
+	},
+	{
+		Release: "0.11.0-rc.14", Name: "git_author_from_config",
+		Changed: "Inside a task, a repository's own user.name and user.email, and the home's global ones, name the commit author instead of " +
+			"the run's person. The run's person stays the default author, written at the start of git's XDG file instead of GIT_AUTHOR_*, " +
+			"and the committer stays the run.",
+		Old:     "None: where neither the repository's nor the home's git config sets user.name and user.email, the run's person is the author as before.",
+		Applies: func(upgradeEstate) bool { return true },
+	},
+	{
+		Release: "0.11.1", Name: "revived_task_unattended",
+		Changed: "A revived task run that gains review paths from a restriction is marked unattended, so with push_rules.hold_unattended unset " +
+			"the proxy refuses a push that would need review instead of holding it for an approval nobody is there to give.",
+		Old: "Set push_rules.hold_unattended to hold to keep the hold.",
+		Applies: func(e upgradeEstate) bool {
+			return e.UnheldReviewPaths
+		},
+	},
+	{
+		Release: "0.11.2-rc.1", Name: "vm_run_meets_cc3_floor",
+		Changed: "A virtual machine run meets a CC3 confinement floor or request with its own VM boundary: a macOS VM run on a Mac runner is no " +
+			"longer refused for one, and the run is recorded CC3. The runner is still asked to accept it at the strongest class it offers, which " +
+			"routes the run and does not change the VM's isolation.",
+		Old: "Set confinement_floors.ignore_vm_boundary in the governance profile, or WARDYN_CONFINEMENT_IGNORE_VM_BOUNDARY " +
+			"(chart runner.ignoreVMBoundary), to hold a VM run to its runner's container classes as before. A 0.11.1 server ignores " +
+			"ignore_vm_boundary in a stored profile, and saving the profile there drops it: set it again after upgrading back.",
+		Applies: func(e upgradeEstate) bool { return e.VMRunners > 0 && !e.IgnoreVMBoundary },
+		MayApply: func(e upgradeEstate) string {
+			if e.UnreportedRunners > 0 && !e.IgnoreVMBoundary {
+				return vmUnreportedRunnerNote
+			}
+			return ""
+		},
+	},
+	{
+		Release: "0.11.2-rc.1", Name: "run_state_paused",
+		Changed: "A paused run reads state PAUSED on GET /runs/{id} and GET /runs as soon as the pause has answered. The run is still stored " +
+			"as RUNNING, and paused_at and paused_reason still carry the pause.",
+		Old:     "None: read paused_at, or paused_reason, to tell a paused run from a running one, as before.",
+		Applies: func(upgradeEstate) bool { return true },
+	},
+	{
+		Release: "0.11.2-rc.1", Name: "component_tool_env_replaces",
+		Changed: "An organisation component's plain config replaces GOTMPDIR, GOCACHE and GOMODCACHE where dispatch set them, and puts its " +
+			"MAVEN_OPTS and GRADLE_OPTS options before dispatch's, so Wardyn's JVM proxy properties still win a conflict. The full agent image's " +
+			"login profile now keeps a Go cache path already set, so the three paths need the refreshed image; an older image's login shell " +
+			"still resets them.",
+		Old:     "Take the variable out of the component's config to keep dispatch's value.",
+		Applies: func(e upgradeEstate) bool { return e.ToolEnvComponent },
+	},
+	{
+		Release: "0.11.2-rc.1", Name: "ssh_print_proxy_form",
+		Changed: "With SSH tickets on, wardyn run ssh --print and --config show the wardyn run ssh-proxy form the connection itself uses, " +
+			"instead of the key form. --json and --key are unchanged.",
+		Old:     "None: pass --key to print the key form.",
+		Applies: func(e upgradeEstate) bool { return e.SSHTickets },
+	},
+	{
+		Release: "0.11.2-rc.2", Name: "k8s_class_canary_withdraws",
+		Changed: "On Kubernetes, a confinement class the NetworkPolicy canary does not prove is withdrawn: it is no longer offered, and a create of it " +
+			"is refused with the class and the reason, while the other classes keep starting. A create of a class not yet checked waits for its " +
+			"first check. Only the general canary still refuses boot.",
+		Old:     "None: fix what the canary reports for the class (the setup status row names it), and the class is offered again.",
+		Applies: func(e upgradeEstate) bool { return e.K8sExecutor || e.K8sRunners > 0 },
+		MayApply: func(e upgradeEstate) string {
+			if e.UnreportedRunners > 0 {
+				return k8sUnreportedRunnerNote
+			}
+			return ""
+		},
+	},
+	{
+		Release: "0.11.2-rc.2", Name: "service_token_expiring_audit",
+		Changed: "A service identity's API token gets one service_identity.token.expiring audit row 14 days before it expires, written once per " +
+			"token by an hourly sweep on the sweeper leader. No notice is sent unless a channel sets service_token_expiring.",
+		Old:     "Set WARDYN_SERVICE_TOKEN_EXPIRY_WARN_DAYS=0 (flag -service-token-expiry-warn-days) to turn it off.",
+		Applies: func(e upgradeEstate) bool { return e.ServiceTokenWarn },
+	},
+	{
+		Release: "0.12.0-rc.1", Name: "aws_signin_server",
+		Changed: "An AWS sign-in for a bedrock_sso model provider or an AWS CLI component runs in wardynd, with no sign-in sandbox: wardynd asks " +
+			"AWS IAM Identity Center for the link and code, and needs to reach oidc.<region>.amazonaws.com and portal.sso.<region>.amazonaws.com itself.",
+		Old:     "Set WARDYN_AWS_SIGNIN=sandbox.",
+		Applies: func(e upgradeEstate) bool { return e.AWSSignInServer && e.AWSSignInDoor },
+	},
+	{
+		Release: "0.12.0-rc.1", Name: "groundtruth_node_counters",
+		Changed: "The wardyn_groundtruth_*_total counters on /metrics are one series per node. Each carries a node label (empty for the Compose " +
+			"sensor) and keeps its last value while the node is listed, up to 7 days after its last beat, so a dashboard or alert on a bare name " +
+			"now reads one series per node.",
+		Old: "None: read the new wardyn_groundtruth_observed_live, wardyn_groundtruth_dropped_live, wardyn_groundtruth_dropped_unmapped_live or " +
+			"wardyn_groundtruth_observed_by_kind_live{kind} gauge for the sum over the live nodes, or sum by (...) over the counters. " +
+			"The same applies to the OTLP metrics export.",
+		Applies: func(e upgradeEstate) bool { return e.GroundtruthSeries },
+	},
+	{
+		Release: "0.12.0-rc.1", Name: "own_mcp_server_keys",
+		Changed: "A person's own MCP server's tools are mcp__own-<name>__<tool> in runs created after the upgrade. A person's rules and walls " +
+			"that name such a server's tools as mcp__<name>__<tool> no longer apply to it in those runs; organisation MCP servers keep their " +
+			"names, and a run created before the upgrade keeps its names. An organisation MCP server whose key starts own- is in the " +
+			"namespace of people's own servers until it is renamed, and saving it again asks for another name.",
+		Old: "None: change the rules and walls to the new name, and rename every organisation MCP server whose key starts own- " +
+			"(a name that starts with the word Own).",
+		Applies:  func(e upgradeEstate) bool { return e.OwnPrefixedOrgMCP },
+		MayApply: func(upgradeEstate) string { return ownMCPUnseenNote },
+	},
+	{
+		Release: "0.12.0-rc.1", Name: "upstream_proxy_unresolved_refused",
+		Changed: "A run stops when the site's upstream proxy cannot be resolved. With upstream_proxy_url or upstream_proxy_secret_ref set and " +
+			"no http:// proxy URL the proxy can load, a new run is failed and a revive is refused with upstream_proxy_unresolved: a secret " +
+			"that cannot be read or does not exist, a reserved secret name, no secret store, or a value that is not a loadable http:// URL. " +
+			"The run.upstream_proxy.resolve audit row names the reason.",
+		Old:     "None: check Site settings, the upstream proxy URL or that its secret exists and holds an http:// URL with a host and port.",
+		Applies: func(e upgradeEstate) bool { return e.UpstreamProxyUnresolved },
+	},
+}
+
+// ownMCPUnseenNote opens the own-server entry where no organisation server key is known to start own-: a person's own MCP server,
+// saved or defined on a run, is not listed by this server, and a person or group grant can allow one whatever the feature value says.
+const ownMCPUnseenNote = "A person's own MCP server, saved or defined on a run, is not listed by this server; if anyone has one, " +
+	"the following applies to the tool rules and walls that name it."
+
+// vmUnreportedRunnerNote opens the VM entry when only a runner that has not reported here may offer virtual machines.
+const vmUnreportedRunnerNote = "At least one claimed runner has not reported to this server (it may be offline, or connected to another replica), " +
+	"so whether it offers virtual machines is unknown here; if this runner does, the following applies to its VM runs."
+
+// secretPatternsOn reports whether li runs the secret-pattern catalog.
+func secretPatternsOn(li *types.LLMInspectionSpec) bool {
+	return li != nil && li.DetectSecretPatterns && llmModeOn(li.Mode)
+}
+
+// unheldReviewPaths reports whether a push-rules block names review paths without hold_unattended: hold.
+func unheldReviewPaths(paths []string, hold string) bool {
+	return len(paths) > 0 && hold != types.HoldUnattendedHold
+}
+
+// overlayUnheldReviewPaths is unheldReviewPaths for a restriction's or a composed unit's push-rules overlay.
+func overlayUnheldReviewPaths(p *types.PushRulesOverlay) bool {
+	if p == nil || p.RequireReviewPaths == nil {
+		return false
+	}
+	hold := ""
+	if p.HoldUnattended != nil {
+		hold = *p.HoldUnattended
+	}
+	return unheldReviewPaths(*p.RequireReviewPaths, hold)
 }
 
 func hasEnabledProvider(sc types.SiteConfig, kind types.ModelProviderKind) bool {
@@ -518,10 +765,15 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 		EnvSecretPlaceholders: s.cfg.EnvSecretPlaceholders, FileSecretPlaceholders: s.cfg.FileSecretPlaceholders,
 		RunnerSecretPlaceholders: s.cfg.RunnerSecretPlaceholders,
 		GitPATBrokerOff:          s.cfg.DisableGitPATBroker, RefuseGitPATBrokerOff: s.cfg.RefuseGitPATBrokerOff,
-		UIGatewayOn:  s.uiGatewayEnabled(),
-		ModelUsageOn: !s.cfg.ModelUsageOff,
-		RunUsageOn:   s.usageOn(),
-		OTLPSpans:    s.cfg.TraceSpans,
+		UIGatewayOn:      s.uiGatewayEnabled(),
+		ModelUsageOn:     !s.cfg.ModelUsageOff,
+		RunUsageOn:       s.usageOn(),
+		OTLPSpans:        s.cfg.TraceSpans,
+		SSHGatewayOn:     s.cfg.SSHListenAddr != "" && len(s.cfg.SSHHostKey) > 0,
+		IgnoreVMBoundary: s.cfg.IgnoreVMBoundary,
+		ServiceTokenWarn: s.cfg.ServiceTokenWarnDays > 0,
+		SSHTickets:       s.cfg.SSHTickets,
+		AWSSignInServer:  s.cfg.AWSSignInServer,
 	}
 	// The k8s driver reads WARDYN_K8S_RUN_SERVICE when it registers, and boot exits on a value that is
 	// not a boolean; it is read here only where that driver is this server's executor.
@@ -533,28 +785,8 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 		slog.WarnContext(ctx, "wardynd: setup status: "+what, slog.Any("err", err))
 		return upgradeEstate{}, false
 	}
-	if rs, ok := s.cfg.Store.(store.RunnerStore); ok {
-		runners, err := rs.ListRunners(ctx)
-		if err != nil {
-			return fail("list runners", err)
-		}
-		for _, r := range runners {
-			if r.State != types.RunnerClaimed {
-				continue
-			}
-			e.ClaimedRunners++
-			if caps, ok := s.runnerLastCaps(r.ID); !ok {
-				e.UnreportedRunners++
-			} else if caps.EndsUnkept {
-				e.K8sRunners++
-			}
-			if runner.ReleaseAtLeast(r.Version, "0.11.0-rc.11") && !runner.ReleaseAtLeast(r.Version, "0.11.0-rc.12") {
-				e.ClaimedRC11Runners++
-			}
-			if r.OwnerKind != types.RunnerOwnerOrg {
-				e.ClaimedPersonal++
-			}
-		}
+	if err := s.runnerEstate(ctx, &e); err != nil {
+		return fail("list runners", err)
 	}
 	// A store that keeps no boot record (store.PG always does; some test doubles do not) can show only
 	// the grant row, which needs a claimed runner: stop before the grant reads.
@@ -595,9 +827,26 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 		}
 	}
 	e.CustomComponentOpen = !componentDenied && (!enf[capFeature] || componentAllowed)
+	// Only the defaults row asks about policies, units and restrictions, and it shows only with a boot record.
+	if _, versioned := s.cfg.Store.(store.DeploymentVersionStore); versioned {
+		if what, err := s.policyEstate(ctx, &e); err != nil {
+			return fail(what, err)
+		}
+	}
 	if e.BedrockSigV4Lane, e.AWSCLISigV4Lane, err = s.awsSigV4Lanes(ctx, site); err != nil {
 		return fail("list organisation components", err)
 	}
+	// Read only where the entry can apply: with the server sign-in on.
+	if e.AWSSignInServer {
+		if e.AWSSignInDoor, err = s.awsSignInDoor(ctx, site); err != nil {
+			return fail("list organisation components", err)
+		}
+	}
+	// A store with no per-node sensor rows keeps no sensor record to read, as the metrics scrape reads it.
+	if _, ok := s.cfg.Store.(store.GroundtruthSensorStore); ok {
+		e.GroundtruthSeries = len(s.groundtruthCountNodes(ctx)) > 0
+	}
+	e.UpstreamProxyUnresolved = s.siteUpstreamProxyFails(ctx, site)
 	return e, true
 }
 

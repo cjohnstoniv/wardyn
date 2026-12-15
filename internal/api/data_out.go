@@ -46,19 +46,19 @@ func validateDataOut(r types.TransferRule) error {
 // thing. Answering blocked instead would stop an ended run's sandbox and lose its computer folder's changes.
 var errDataOutGenerationUnread = errors.New("the run's current policy generation could not be read")
 
-// runDataOutRule is the run's data_out rule. Its row's rule comes first (agent_runs.data_out, written at
-// dispatch before the run.policy.resolve row and raised by a revive), which audit retention cannot prune. A
-// row with none reads its policy envelope, "" read as allowed: a run from before the column that a previous
-// release dispatched after the upgrade's migration. Such a run whose current policy generation's row cannot be
-// read has no rule to give, and is an error wrapping errDataOutGenerationUnread with the generation; a run
-// with a rule on its row never reads the generation, since a revive raises the row before its generation is
-// current, and the migration (0292) leaves a run whose current generation's row is missing NULL so that it
-// reaches the read below. found is false when neither holds a rule. The rule is then allowed, as for a run
-// never dispatched, only at generation 1: dispatch writes the row before any sandbox exists, so no content was
-// kept in. On a store that keeps the column, a run past generation 1 with no envelope and no rule on its row
-// has lost the rows that said what its revive enforced, and is the same error. A run from before the column
-// that was dispatched but whose policy rows retention had pruned gets its row set to blocked by the migration
-// (0292), so it never reaches this answer.
+// runDataOutRule is the run's data_out rule. Its row's rule comes first (agent_runs.data_out, written at dispatch before
+// the run.policy.resolve row and raised by a revive), which audit retention cannot prune. A row with none reads its
+// policy envelope, "" read as allowed: a run from before the column that a previous release dispatched after the
+// upgrade's migration. Such a run whose current policy generation's row cannot be read has no rule to give, and is an
+// error wrapping errDataOutGenerationUnread with the generation; a run with a rule on its row never reads the generation,
+// since a revive raises the row before its generation is current, and the migration leaves a run whose current
+// generation's row is missing NULL so that it reaches the read below. found is false when neither holds a rule. The rule
+// is then allowed, as for a run never dispatched, only at generation 1 and only for a run that has not reached a
+// sandbox (runReachedSandbox): dispatch writes the row before any sandbox exists, so no content was kept in. On a store
+// that keeps the column, a run that has reached a sandbox, or is past generation 1, with no envelope and no rule on its
+// row has lost the rows that said what it enforced, and is the same error. A run from before the
+// column that was dispatched but whose policy rows retention had pruned gets its row set to blocked by the migration, so
+// it never reaches this answer.
 func (s *Server) runDataOutRule(ctx context.Context, runID uuid.UUID) (rule types.TransferRule, found bool, err error) {
 	stored, keeps, err := s.storedRunDataOut(ctx, runID)
 	if err != nil {
@@ -85,10 +85,45 @@ func (s *Server) runDataOutRule(ctx context.Context, runID uuid.UUID) (rule type
 					return types.TransferAllowed, false, fmt.Errorf("%w (generation %d)", errDataOutGenerationUnread, gen)
 				}
 			}
+			if err := s.refuseDispatchedWithoutRule(ctx, runID); err != nil {
+				return types.TransferAllowed, false, err
+			}
 		}
 		return types.TransferAllowed, false, nil
 	}
 	return envelope.DataOut.DataOut(), true, nil
+}
+
+// runReachedSandbox reports whether durable state shows the run's dispatch may have created a sandbox: a sandbox
+// reference, or a state past the ones a run holds before it is dispatched (queued, pending). An ended run
+// normally has no reference, which its terminal tail clears once the sandbox is stopped. A failed or killed run
+// can also have ended before dispatch stamped it (killed in the queue, or failed before the stamp), so one without
+// a reference reached a sandbox only when it holds a policy digest: dispatch records the digest just before the
+// stamp, the release before the data_out column recorded it before its resolve row, and nothing clears it.
+func runReachedSandbox(run types.AgentRun) bool {
+	if run.SandboxRef != "" {
+		return true
+	}
+	switch run.State {
+	case types.RunQueued, types.RunPending:
+		return false
+	case types.RunFailed, types.RunKilled:
+		return run.PolicyDigest != ""
+	}
+	return true
+}
+
+// refuseDispatchedWithoutRule is the unreadable-rule error for a run that reached a sandbox and holds no rule on
+// its row or in its envelope: a dispatcher that kept no row stamped it, and retention has pruned its policy rows.
+func (s *Server) refuseDispatchedWithoutRule(ctx context.Context, runID uuid.UUID) error {
+	run, err := s.cfg.Store.GetRun(ctx, runID)
+	if err != nil {
+		return err
+	}
+	if runReachedSandbox(run) {
+		return fmt.Errorf("%w (no rule recorded for a dispatched run)", errDataOutGenerationUnread)
+	}
+	return nil
 }
 
 // dataOutUnrecorded is the rule a revive or an in-place edit carries for a run whose row and audit log both

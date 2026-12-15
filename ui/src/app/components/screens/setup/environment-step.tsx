@@ -44,6 +44,7 @@ import { TIER_GUIDES, K8S_TIER_GUIDES, type SetupGuide } from "./setup-guide";
 import { CopyButton } from "../../wardyn/copy-button";
 import { CC_ORDER, type ConfinementClass, type SetupCheck, type SetupStatus } from "../../../lib/types";
 import { CheckRow } from "./step-bodies";
+import { RadioGroup, RadioGroupItem } from "../../ui/radio-group";
 
 type TierState = "ready" | "todo" | "incompatible";
 
@@ -302,34 +303,6 @@ export function EnvironmentStep({
   const selectable = (cc: ConfinementClass) => !noRunner && tierState(cc) === "ready";
   const selectCell = (cc: ConfinementClass) => selectable(cc) && onSelect(cc);
 
-  // WAI-ARIA radiogroup keyboard contract. Roving tabindex: the selected radio
-  // (or the first selectable one when none is picked) is the single tab stop;
-  // the rest are tabIndex=-1 and reached with arrows. Arrows move focus AND
-  // selection to the next/previous SELECTABLE tier, wrapping and skipping
-  // disabled ones. Refs let a keypress move DOM focus to the sibling radio.
-  const radioRefs = React.useRef<Partial<Record<ConfinementClass, HTMLButtonElement | null>>>({});
-  const selectableList = CC_ORDER.filter(selectable);
-  const tabStop =
-    selected && selectable(selected) ? selected : (selectableList[0] ?? CC_ORDER[0]);
-  const moveSelection = (from: ConfinementClass, dir: 1 | -1) => {
-    if (selectableList.length === 0) return;
-    const i = selectableList.indexOf(from);
-    const base = i === -1 ? 0 : i;
-    const next = selectableList[(base + dir + selectableList.length) % selectableList.length];
-    onSelect(next);
-    radioRefs.current[next]?.focus();
-  };
-  const onRadioKeyDown = (e: React.KeyboardEvent, cc: ConfinementClass) => {
-    if (noRunner) return;
-    if (e.key === "ArrowRight" || e.key === "ArrowDown") {
-      e.preventDefault();
-      moveSelection(cc, 1);
-    } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
-      e.preventDefault();
-      moveSelection(cc, -1);
-    }
-  };
-
   // Column cell classes — the selected column gets a teal (--primary) ring built
   // from cell borders; non-selectable columns dim.
   const col = (cc: ConfinementClass, pos: "head" | "mid" | "foot") => {
@@ -364,13 +337,13 @@ export function EnvironmentStep({
       </p>
 
       {/* The picker: a radiogroup whose radios are the three column headers. */}
-      <div
-        role="radiogroup"
+      <RadioGroup
         aria-label="Barrier tier"
+        value={noRunner ? "" : (selected ?? "")}
         // `relative` contains the sr-only (absolute) TierIllustration labels, which
         // otherwise widen the page at 390px (#2839). No extra dim for noRunner: the
         // radios are already disabled and the cells carry their own opacity (#2840).
-        className="relative overflow-x-auto rounded-xl border"
+        className="relative block overflow-x-auto rounded-xl border"
       >
         <table className="w-full min-w-[640px] table-fixed border-collapse text-sm">
           <thead>
@@ -397,23 +370,19 @@ export function EnvironmentStep({
                         tier name (meta.label) so `role=radio, name:/Fence/` selectors
                         resolve. Interactive controls (Show setup command / Copy) are
                         SIBLINGS below, never nested inside this button. */}
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={sel}
+                    <RadioGroupItem
+                      variant="plain"
+                      value={cc}
                       disabled={!canSelect}
                       aria-disabled={!canSelect}
-                      tabIndex={cc === tabStop ? 0 : -1}
-                      ref={(el) => {
-                        radioRefs.current[cc] = el;
-                      }}
+                      // A click on the radio selects even when it is already checked: the setup screen reads an
+                      // explicit pick as a pin over the resolved default, so the click is the one signal (Radix
+                      // clicks the radio an arrow key lands on). The th's dead-zone handler also selects, so stop
+                      // the bubble: a radio click selects exactly once.
                       onClick={(e) => {
-                        // The th's dead-zone handler also selects; stop the bubble so
-                        // a radio click fires onSelect exactly once.
                         e.stopPropagation();
-                        if (canSelect) onSelect(cc);
+                        selectCell(cc);
                       }}
-                      onKeyDown={(e) => onRadioKeyDown(e, cc)}
                       className={cn(
                         "w-full rounded-lg p-0 text-left",
                         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
@@ -435,7 +404,7 @@ export function EnvironmentStep({
                       <div className="mt-2">
                         <BarrierStrengthStrip tier={cc} />
                       </div>
-                    </button>
+                    </RadioGroupItem>
 
                     <ColumnState
                       state={st}
@@ -489,7 +458,7 @@ export function EnvironmentStep({
             </RowLabelled>
           </tbody>
         </table>
-      </div>
+      </RadioGroup>
 
       {/* #213 — says WHY the recommendation isn't the strongest class that
           exists, or that nothing is recommended at all. Only ever one of the

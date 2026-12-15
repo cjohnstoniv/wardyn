@@ -119,7 +119,7 @@ func (s *Server) assistantPersonTarget(w http.ResponseWriter, tr *http.Request, 
 		rt.template = &t
 		next(tr, rt)
 	case types.AssistantTargetRun:
-		run, ok := s.getRunAuthorizedBy(w, tr, id, s.ownsRunOrSponsorOrAdmin)
+		run, ok := s.getRunForAccess(w, tr, id, s.ownsRunOrSponsorOrAdmin)
 		if !ok {
 			return
 		}

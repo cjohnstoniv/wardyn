@@ -28,7 +28,6 @@ import (
 	"testing"
 	"time"
 
-	"filippo.io/age"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -131,7 +130,7 @@ func TestPG_UpgradeFrom_0_7_12(t *testing.T) {
 	// converted, a boot key and a person's credential it wrote as v1. Its
 	// secret store is this one (the #594 backport, format pinned by the kek
 	// golden vectors), so this package writes them.
-	id, _ := age.GenerateX25519Identity()
+	id, _ := genX25519()
 	signing, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	signingPEM, err := marshalECPrivateKeyPEM(signing)
 	if err != nil {

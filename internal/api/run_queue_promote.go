@@ -224,6 +224,11 @@ type queueRoom struct {
 // run a registered runner may take could start there, which this quota does not hold, so its fit is unknown.
 func (r queueRoom) fitJudged() bool { return len(r.runners) == 0 }
 
+// contextChoice is the launch's choice of context, as its start binds it (queuedStart.bind).
+func (l queuedLaunch) contextChoice() contextChoice {
+	return contextChoice{RunIn: l.RunIn, OwningUnits: l.OwningUnits, StrictPins: l.StrictPins}
+}
+
 // queueRunnerFree reports whether one of the owner's candidate targets in the pool can take a run now.
 // The candidates are the ones the start's fold would keep, by the fold's own filters, each then held to
 // room for the size the run would start with there. A pool the owner can no longer see, or a refusal of
@@ -257,7 +262,7 @@ func (s *Server) queueRunnerFree(ctx context.Context, pool types.RunnerPool, lau
 	// run against it again.
 	in := placementInput{req: &req, reqCC: launch.Barrier, reqCCOK: launch.Barrier != "", drives: launch.Drives, driveRunner: launch.DriveRunner, noLocal: launch.NoLocal,
 		mountRunner: launch.MountRunner}
-	if ceiling, err := s.queueCeiling(ctx); err == nil {
+	if ceiling, err := s.queueCeiling(ctx, launch.contextChoice()); err == nil {
 		in.ceiling = ceiling
 	}
 	org, err := queueOrgDefaults(ctx, ps)
@@ -510,7 +515,7 @@ func (s *Server) failStaleStart(ctx context.Context, qs queueStore, runID uuid.U
 	}
 	s.runStateMoved(runID, types.RunPending, types.RunFailed, applied)
 	if applied {
-		s.failedRunEffects(ctx, runID, types.RunPending, queueStartLostHint)
+		s.failedRunEffects(ctx, runID, types.RunPending, queueStartLostHint, true)
 	}
 	return applied, nil
 }

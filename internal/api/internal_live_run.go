@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -36,34 +37,25 @@ import (
 // token cannot be replayed into the trail an hour later.
 const terminalUploadGrace = 5 * time.Minute
 
-// terminalGraceRoutes are the /internal/* doors a TERMINAL run may still use,
-// inside terminalUploadGrace. Matched on the path segment rather than on a chi
-// route pattern because this runs as middleware, before the sub-router has
-// bound one.
-//
-// The exemption is explicit and short by design. Every one of these is
-// an UPLOAD of something the run produced and nothing else can produce: the
-// asciicast, the scan facts, the captured SSO cache, and the egress proxy's
-// last reports (its decisions, DNS rows and model token counts). None of them
-// mints, injects or decides anything, so a terminal run walking through one
-// cannot obtain a credential — which is the whole reason the other doors are
-// shut. A report from a run that is over (runIsOver) is kept on its trail, even
-// on its revoked token (verifyRunToken), and moves no idle or presence clock;
-// one refused past the grace fails a confined replay of the run
-// (runDecisionPostRefused), since it may have been a deny.
-// Adding a route here is adding a door a dead run may open; the test table in
-// internal_live_run_test.go exists so that stays a deliberate act.
+// terminalGraceRoutes are the /internal/* doors a TERMINAL run may still use, inside terminalUploadGrace, each as
+// "METHOD pattern" as the router registers it (routeMatches). Matched by method and the router's own path, never by text
+// inside it, because this runs as middleware before the sub-router has bound a route and a parameter may spell anything.
+// The exemption is explicit and short: every entry is an UPLOAD of something only the run produced (the asciicast, the scan
+// facts, the captured SSO cache, the egress proxy's last reports of decisions, DNS rows and model token counts). None mints,
+// injects or decides anything, so a terminal run cannot obtain a credential through one, which is why the other doors are
+// shut. A report from a run that is over (runIsOver) is kept on its trail, even on its revoked token (verifyRunToken), and
+// moves no idle or presence clock; one refused past the grace fails a confined replay of the run (runDecisionPostRefused),
+// since it may have been a deny. Adding a route here adds a door a dead run may open; the table in internal_live_run_test.go
+// keeps that deliberate.
 var terminalGraceRoutes = []string{
-	decisionDoorSegment,
-	"/internal/recordings/",
-	"/internal/scan-results/",
-	"/internal/sso-token/",
-	"/internal/guest-sensor", // the in-guest kernel sensor's events and silence notices, relayed by the run's proxy
+	"POST " + decisionsDoor,
+	"PUT " + InternalPathPrefix + "recordings/{runID}",
+	"PUT " + InternalPathPrefix + "recordings/{runID}/parts/{part}",
+	"PUT " + InternalPathPrefix + "scan-results/{runID}",
+	"PUT " + InternalPathPrefix + "sso-token/{runID}",
+	"POST " + InternalPathPrefix + "guest-sensor", // the in-guest kernel sensor's events and silence notices, relayed by the run's proxy
+	"POST " + InternalPathPrefix + "guest-sensor/silence",
 }
-
-// decisionDoorSegment is the egress proxy's decision door (handlePostDecision): its decisions, DNS rows and
-// model token counts.
-const decisionDoorSegment = "/internal/decisions"
 
 // internalSelfGatedRoutes are the /internal/* doors that run their OWN, STRICTER
 // liveness check and therefore skip this one.
@@ -76,7 +68,7 @@ const decisionDoorSegment = "/internal/decisions"
 // run". Running this gate in front of it would replace that row with a generic
 // one and buy nothing, because renew's own check is stricter on every axis.
 // Pinned by TestTerminalRunRefusedFailClosed.
-var internalSelfGatedRoutes = []string{"/internal/token/renew"}
+var internalSelfGatedRoutes = []string{"POST " + InternalPathPrefix + "token/renew"}
 
 type liveRunCtxKey struct{}
 
@@ -94,50 +86,19 @@ func liveRunFromContext(ctx context.Context) (types.AgentRun, bool) {
 	return run, ok
 }
 
-// refuseTerminalRun is internalAuth's liveness half: the run whose token
-// authenticated this call must still be non-terminal. It writes its own refusal
-// and returns false once it has; otherwise it returns the run it read (nil when
-// it read none), which the relay binding reuses rather than reading again.
-//
-// Why it lives in the middleware and not in the handlers. Exactly one
-// /internal/* door re-checked run state — handleInternalTokenRenew — and its own
-// doc comment explains why that check is not redundant with token verification:
-// revokeRunCascade is best-effort, Identity.RevokeRun's error is audited and
-// swallowed and Broker.RevokeRun is audit-only, so a run that went terminal
-// while its revocation write failed still presents a token that Verify accepts.
-// Renew closed that window for itself and left it open for the mint door, the
-// injection resolve door and the approval doors — i.e. for every door that hands
-// out a credential, including the operator's live Anthropic OAuth token, for up
-// to tokenTTL after the run was killed. One gate in the one place every door
-// passes through.
-//
-// No store configured is admitted, deliberately and the same way
-// handleInternalTokenRenew does NOT do it: renew answers 503 there, because a
-// renewal is a fresh grant of authority that must never be issued on an
-// unverifiable one. This gate is a different question — it is asked of every
-// call, including the ones that only report — and a deployment with no run store
-// has no run lifecycle at all, so there is no terminal state to be past. Refusing
-// would turn "no store" into "no internal surface", which is a behaviour change
-// for every test double and every store-less embedding, none of which has a run
-// that can die.
-//
-// A transient read failure is 503, not 403: renew's own reasoning applies
-// unchanged — a Postgres blip must cost a retry, never a run's credentials.
-//
-// CALLED FROM internalAuth, immediately after Verify and AFTER the claims are on
-// the context — the refusal audits against the run the token names, so it needs
-// them there first. The call site is four lines and carries only a pointer back
-// here, deliberately: http.go is at the file-size gate and the reasoning belongs
-// with the function that acts on it, not with the middleware that calls it.
-//
-// A run at its lifetime cap is refused as terminal is, before the lease sweep ends it (pastLifetimeCap).
-//
-// Liveness is not authenticity. Verify answers "was this token minted by us, for
-// this audience, unexpired and unrevoked". It cannot answer "is the run behind
-// it still running", and a run that went terminal while its revocation write
-// failed is exactly the case where those two answers differ.
+// refuseTerminalRun is internalAuth's liveness half: the run whose token authenticated this call must still be non-terminal. It
+// writes its own refusal and returns false; otherwise it returns the run it read (nil when none), which the relay binding reuses.
+// It lives in the middleware because revokeRunCascade is best-effort (Identity.RevokeRun's error is audited and swallowed,
+// Broker.RevokeRun is audit-only), so a run that went terminal while its revocation write failed still presents a token Verify
+// accepts. Renew closed that window for itself only; every door that hands out a credential (mint, injection resolve, approvals)
+// stayed open for up to tokenTTL after the kill. A run at its lifetime cap is refused as terminal is (pastLifetimeCap).
+// No store configured is admitted, deliberately and unlike handleInternalTokenRenew, which answers 503 because a renewal is a
+// fresh grant of authority: this gate is asked of every call including pure reports, and a store-less deployment has no run
+// lifecycle, so refusing would turn "no store" into "no internal surface". A transient read failure is 503, not 403: a Postgres
+// blip must cost a retry, never a run's credentials. Called after Verify and AFTER the claims are on the context: the refusal
+// audits against the run the token names.
 func (s *Server) refuseTerminalRun(w http.ResponseWriter, r *http.Request, claims *identity.Claims) (*types.AgentRun, bool) {
-	if s.cfg.Store == nil || pathHasAny(r.URL.Path, internalSelfGatedRoutes) {
+	if s.cfg.Store == nil || routeMatches(r.Method, requestRoutePath(r), internalSelfGatedRoutes) {
 		return nil, true
 	}
 	run, err := s.cfg.Store.GetRun(r.Context(), claims.RunID)
@@ -185,7 +146,7 @@ func (s *Server) refuseTerminalRun(w http.ResponseWriter, r *http.Request, claim
 		if !clockRead() {
 			return nil, false
 		}
-		if internalUploadWithinGrace(r.URL.Path, run, now) {
+		if internalUploadWithinGrace(r.Method, requestRoutePath(r), run, now) {
 			return &run, true
 		}
 		s.auditInternalDenied(r, claims, authz.ReasonRunTerminal, "run_state", string(run.State))
@@ -205,7 +166,7 @@ func (s *Server) refuseTerminalRun(w http.ResponseWriter, r *http.Request, claim
 		return nil, false
 	}
 	if pastLifetimeCap(run, now) {
-		if pathHasAny(r.URL.Path, terminalGraceRoutes) && uploadGraceOpen(*run.LifetimeCapAt, now) {
+		if routeMatches(r.Method, requestRoutePath(r), terminalGraceRoutes) && uploadGraceOpen(*run.LifetimeCapAt, now) {
 			return &run, true
 		}
 		s.auditInternalDenied(r, claims, authz.ReasonRunTerminal, "lifetime_cap_at", run.LifetimeCapAt.UTC().Format(time.RFC3339))
@@ -223,7 +184,7 @@ func (s *Server) refuseTerminalRun(w http.ResponseWriter, r *http.Request, claim
 	// no mint, injection or decision is answered for it. The tail uploads keep
 	// their grace, counted from the mark: the agent stops before its proxy,
 	// and its last cast races both.
-	if pathHasAny(r.URL.Path, terminalGraceRoutes) {
+	if routeMatches(r.Method, requestRoutePath(r), terminalGraceRoutes) {
 		if !clockRead() {
 			return nil, false
 		}
@@ -284,46 +245,20 @@ func runIsOver(run types.AgentRun, now time.Time) bool {
 	return isTerminalRunState(run.State) || runIsKept(run) || pastLifetimeCap(run, now)
 }
 
-// internalUploadWithinGrace reports whether this is one of the tail-upload doors
-// AND the run's row was written recently enough for its own tail to still be
-// arriving.
-//
-// UpdatedAt is not a terminal timestamp, and the distinction is the honest
-// caveat here. types.AgentRun carries only CreatedAt and UpdatedAt, and
-// every terminal transition does bump UpdatedAt — but so does any LATER
-// non-state write to the row. The boot reconciler clearing a dead run's
-// sandbox_ref is the real example: it re-opens this window hours after the run
-// died, for a run whose revocation write failed, which is exactly the case this
-// gate exists for.
-//
-// What is no longer an example is the activity keepalive. The UI relay,
-// both attach pumps and the SSH channel keepalives all called Store.TouchRun
-// before the door that refuses a non-RUNNING run, so an authenticated caller
-// could re-open this window on a cadence for as long as they liked — the one
-// re-opener that was driven by a request rather than by a rare internal write.
-// TouchRun now refuses a terminal run in SQL, so the remaining re-openers are
-// wardynd's own writes, on the paths named above.
-//
-// It is accepted rather than closed because the exposure is bounded on three
-// sides and closing it needs a schema column this lane does not own:
-//
-//   - all four graced doors are UPLOAD-ONLY. None mints, injects or decides
-//     anything, so a re-opened window cannot yield a credential.
-//   - each upload door re-checks the run for itself, and the decision door
-//     writes rows on the token's own run alone. The SSO-token door additionally
-//     requires the run to be an aws-sso container login AND binds the blob to
-//     the launch-time scope stamp, so a dead run cannot write anything the live
-//     run could not have written.
-//   - the caller still has to hold that run's own unexpired token, unrevoked
-//     but at the decision door (verifyRunToken). A run token lapses about an hour
-//     after its last renewal (identity.RunTokenTTL), and renewal stops with the
-//     run, so a re-opened window takes a revoked token for that hour at most.
-//
-// The durable fix is a terminal_at column (or having the reconciler skip the
-// sandbox_ref bump for already-terminal rows); until then the window is
-// measured from the row's last write and says so.
-func internalUploadWithinGrace(path string, run types.AgentRun, now time.Time) bool {
-	return pathHasAny(path, terminalGraceRoutes) && uploadGraceOpen(run.UpdatedAt, now)
+// internalUploadWithinGrace reports whether this is one of the tail-upload doors AND the run's row was written recently enough
+// for its own tail to still be arriving.
+// UpdatedAt is not a terminal timestamp: every terminal transition bumps it, but so does any LATER non-state write to the row.
+// The boot reconciler clearing a dead run's sandbox_ref re-opens this window hours after the run died, for a run whose revocation
+// write failed, which is exactly the case this gate exists for. The activity keepalives no longer re-open it (TouchRun refuses a
+// terminal run in SQL).
+// Accepted rather than closed because the exposure is bounded three ways and closing it needs a schema column this lane does not
+// own: (1) all four graced doors are UPLOAD-ONLY, so a re-opened window yields no credential; (2) each upload door re-checks the
+// run, the decision door writes only on the token's own run, and the SSO-token door binds the blob to the launch-time scope
+// stamp; (3) the caller still holds that run's own token (unrevoked except at the decision door, verifyRunToken), which lapses
+// about an hour after its last renewal (identity.RunTokenTTL), and renewal stops with the run.
+// Durable fix: a terminal_at column; until then the window is measured from the row's last write.
+func internalUploadWithinGrace(method, path string, run types.AgentRun, now time.Time) bool {
+	return routeMatches(method, path, terminalGraceRoutes) && uploadGraceOpen(run.UpdatedAt, now)
 }
 
 // uploadGraceOpen reports whether now is within terminalUploadGrace of since.
@@ -339,20 +274,13 @@ func uploadGraceOpen(since, now time.Time) bool {
 	return age >= 0 && age <= terminalUploadGrace
 }
 
-// auditInternalDenied records a REFUSED /internal/* call. A token outliving its
-// run's authority is security-relevant whether it is a dead sidecar or a
-// replayed steal, so the refusal is never silent — the same shape and the same
-// reasoning as auditRenewDenied, which this generalises.
-// The reason is a CLOSED value and the run's state rides beside it as its own
-// datum rather than being concatenated into it: a SIEM rule is written against
-// the enum docs/OPERATIONS.md publishes, and `run_terminal:KILLED` is not a
-// member of that enum — `run_terminal` is, with `run_state` saying which
-// terminal state was found (and `run_kept` with `lost_reason`). key is "" for
-// the reasons that have no such datum.
-//
-// The decision door's refusal of a run that is over, or of a post off its runner's relay binding, is the one
-// exception to a row per refusal: it is written once per run (claimDecisionRefusal), and given back when it
-// could not be written durably.
+// auditInternalDenied records a REFUSED /internal/* call. A token outliving its run's authority is security-relevant whether it
+// is a dead sidecar or a replayed steal, so the refusal is never silent (the shape of auditRenewDenied, which this generalises).
+// The reason is a CLOSED value and the run's state rides beside it as its own datum: a SIEM rule is written against the enum
+// docs/OPERATIONS.md publishes, and `run_terminal:KILLED` is not a member; `run_terminal` is, with `run_state` saying which
+// terminal state was found (and `run_kept` with `lost_reason`). key is "" for reasons with no such datum.
+// The decision door's refusal of a run that is over, or of a post off its runner's relay binding, is the one exception to a row
+// per refusal: it is written once per run (claimDecisionRefusal), and given back when it could not be written durably.
 func (s *Server) auditInternalDenied(r *http.Request, claims *identity.Claims, reason authz.Reason, key, val string) {
 	once := r.URL.Path == decisionsDoor &&
 		(reason == authz.ReasonRunTerminal || reason == authz.ReasonRunKept || placement.Reason(reason).Valid())
@@ -428,20 +356,32 @@ func (s *Server) releaseDecisionRefusal(ctx context.Context, runID uuid.UUID, ac
 	g.mu.Unlock()
 }
 
-// pathHasAny reports whether path contains any of the segments. A substring
-// match rather than a chi route pattern because this runs as middleware, before
-// the sub-router has bound one; the segments all carry their surrounding
-// slashes so "/internal/recordings/" cannot match a suffix of some other route.
-// Only the door itself is matched: the via_org route carries the sandbox's own
-// request path after its grant id, and no sandbox path may name a door here.
-func pathHasAny(path string, segments []string) bool {
-	if i := strings.Index(path, viaOrgDoor); i >= 0 {
-		path = path[:i+len(viaOrgDoor)]
+// requestRoutePath is the path the router matches a request on: the escaped one when the request has it, as chi takes it.
+// A parameter that holds an encoded slash stays one segment here, as it does for the router.
+func requestRoutePath(r *http.Request) string {
+	if r.URL.RawPath != "" {
+		return r.URL.RawPath
 	}
-	for _, seg := range segments {
-		if strings.Contains(path, seg) {
-			return true
+	return r.URL.Path
+}
+
+// routeMatches reports whether method and path (as requestRoutePath gives it) are one of routes, each "METHOD pattern"
+// as the router registers it, where {name} stands for exactly one non-empty path segment. The whole path must match, so
+// text a parameter carries cannot make a different route look like a listed one.
+func routeMatches(method, path string, routes []string) bool {
+	segs := strings.Split(path, "/")
+	return slices.ContainsFunc(routes, func(route string) bool {
+		m, pattern, _ := strings.Cut(route, " ")
+		want := strings.Split(pattern, "/")
+		if m != method || len(want) != len(segs) {
+			return false
 		}
-	}
-	return false
+		for i, w := range want {
+			param := strings.HasPrefix(w, "{") && strings.HasSuffix(w, "}")
+			if param && segs[i] == "" || !param && w != segs[i] {
+				return false
+			}
+		}
+		return true
+	})
 }

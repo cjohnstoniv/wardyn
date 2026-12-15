@@ -356,13 +356,13 @@ func TestServiceGrant_DatesWriteFailureStillAudits(t *testing.T) {
 		}, func(f *svcFix) *httptest.ResponseRecorder {
 			return f.serve(http.MethodDelete, f.secretPath()+"/staged", nil)
 		}, "success", "failed"},
-		// A promotion writes the dates first, so a dates failure leaves the record untouched.
+		// The dates are stored once the record has changed, so a promotion's dates failure is a success row too.
 		{"promote", func(f *svcFix) {
 			f.mustServe(http.MethodPut, f.secretPath(), f.putSecretBody(svcClientSecret), http.StatusNoContent)
 			f.mustServe(http.MethodPut, f.secretPath(), f.stageBody(svcSecretTwo, nil), http.StatusNoContent)
 		}, func(f *svcFix) *httptest.ResponseRecorder {
 			return f.serve(http.MethodPost, f.secretPath()+"/promote", nil)
-		}, "failure", "failed"},
+		}, "success", "failed"},
 	}
 	for _, c := range cases {
 		t.Run(c.op, func(t *testing.T) {
@@ -391,40 +391,56 @@ func TestServiceGrant_DatesWriteFailureStillAudits(t *testing.T) {
 	}
 }
 
-func TestServiceGrant_PromoteMovesDatesBeforeRecord(t *testing.T) {
-	f := newSvcFix(t)
-	f.mustServe(http.MethodPut, f.secretPath(), f.putSecretBody(svcClientSecret), http.StatusNoContent)
-	until := f.clock.Now().Add(90 * 24 * time.Hour)
-	f.mustServe(http.MethodPut, f.secretPath(), f.stageBody(svcSecretTwo, &until), http.StatusNoContent)
+// A promotion whose record write fails leaves both secrets with their own end dates, so the promotion retries
+// with the staged date and a discard keeps the current secret's date.
+func TestServiceGrant_FailedPromotionKeepsEachSecretsDate(t *testing.T) {
+	for _, retry := range []string{"promote", "discard"} {
+		t.Run(retry, func(t *testing.T) {
+			f := newSvcFix(t)
+			current := f.clock.Now().Add(20 * 24 * time.Hour)
+			staged := f.clock.Now().Add(90 * 24 * time.Hour)
+			body := f.putSecretBody(svcClientSecret)
+			body.ClientSecretValidUntil = &current
+			f.mustServe(http.MethodPut, f.secretPath(), body, http.StatusNoContent)
+			f.mustServe(http.MethodPut, f.secretPath(), f.stageBody(svcSecretTwo, &staged), http.StatusNoContent)
 
-	f.sec.putErr = errors.New("secret store down")
-	w := f.serve(http.MethodPost, f.secretPath()+"/promote", nil)
-	if w.Code != http.StatusInternalServerError {
-		t.Fatalf("a promotion with a failing record write = %d %s, want 500", w.Code, w.Body.String())
-	}
-	// The dates moved first and are not restored; the record still holds the staged secret.
-	m := f.secretMeta()
-	if m.ValidUntil == nil || !m.ValidUntil.Equal(until) || m.StagedAt != nil || m.StagedValidUntil != nil {
-		t.Fatalf("after a failed record write the dates are %+v, want the staged end date moved to current", m)
-	}
-	rec, _ := f.storedRecord()
-	if rec.ClientSecret != svcClientSecret || rec.StagedClientSecret != svcSecretTwo {
-		t.Fatalf("after a failed record write the record is %+v", rec)
-	}
-	rows := f.secretWriteRows("promote")
-	if len(rows) != 1 || rows[0]["outcome"] != "failure" || rows[0]["dates"] != "moved" {
-		t.Fatalf("promote rows after a failed record write: %+v", rows)
-	}
+			f.sec.putErr = errors.New("secret store down")
+			if w := f.serve(http.MethodPost, f.secretPath()+"/promote", nil); w.Code != http.StatusInternalServerError {
+				t.Fatalf("a promotion with a failing record write = %d %s, want 500", w.Code, w.Body.String())
+			}
+			m := f.secretMeta()
+			if m.ValidUntil == nil || !m.ValidUntil.Equal(current) || m.StagedAt == nil || m.StagedValidUntil == nil || !m.StagedValidUntil.Equal(staged) {
+				t.Fatalf("after a failed record write the dates are %+v, want each secret's own", m)
+			}
+			rec, _ := f.storedRecord()
+			if rec.ClientSecret != svcClientSecret || rec.StagedClientSecret != svcSecretTwo {
+				t.Fatalf("after a failed record write the record is %+v", rec)
+			}
+			if rows := f.secretWriteRows("promote"); len(rows) != 0 {
+				t.Fatalf("a promotion that changed nothing wrote rows: %+v", rows)
+			}
 
-	// The retry finds the dates in place and keeps them.
-	f.sec.putErr = nil
-	f.mustServe(http.MethodPost, f.secretPath()+"/promote", nil, http.StatusNoContent)
-	m = f.secretMeta()
-	if m.ValidUntil == nil || !m.ValidUntil.Equal(until) || m.StagedAt != nil {
-		t.Fatalf("after the retry the dates are %+v, want the moved end date kept", m)
-	}
-	rec, _ = f.storedRecord()
-	if rec.ClientSecret != svcSecretTwo || rec.StagedClientSecret != "" {
-		t.Fatalf("after the retry the record is %+v", rec)
+			f.sec.putErr = nil
+			if retry == "promote" {
+				f.mustServe(http.MethodPost, f.secretPath()+"/promote", nil, http.StatusNoContent)
+			} else {
+				f.mustServe(http.MethodDelete, f.secretPath()+"/staged", nil, http.StatusNoContent)
+			}
+			want, wantSecret := current, svcClientSecret
+			if retry == "promote" {
+				want, wantSecret = staged, svcSecretTwo
+			}
+			m = f.secretMeta()
+			if m.ValidUntil == nil || !m.ValidUntil.Equal(want) || m.StagedAt != nil || m.StagedValidUntil != nil {
+				t.Fatalf("after the %s the dates are %+v, want %v and no stage", retry, m, want)
+			}
+			if st := f.grantStatus(); st.Staged != nil || st.ClientSecretValidUntil == nil || !st.ClientSecretValidUntil.Equal(want) {
+				t.Fatalf("after the %s the status shows %+v", retry, st)
+			}
+			rec, _ = f.storedRecord()
+			if rec.ClientSecret != wantSecret || rec.StagedClientSecret != "" {
+				t.Fatalf("after the %s the record is %+v", retry, rec)
+			}
+		})
 	}
 }

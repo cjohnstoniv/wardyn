@@ -7,7 +7,7 @@ departed person: sessions, tokens, keys, runs, credentials, workspaces and drive
 
 **Ownership scoping — real, not just admin-vs-everyone.**
 
-- A member reaches their OWN resources the same way an admin reaches any of them (`ownsRunOrAdmin`/`getRunAuthorized`, [`internal/api/helpers.go`](../../internal/api/helpers.go)):
+- A member reaches their OWN resources the same way an admin reaches any of them (`ownsRunOrAdmin`/`getRunForInspectOrStop`, [`internal/api/helpers.go`](../../internal/api/helpers.go)):
   - `GET`/kill/profile/grants on a run, minting its attach ticket, its recording replay,
   - and `GET /runs`/`GET /approvals` (each scoped to the caller's own `created_by` rows) all answer a foreign resource with the **byte-identical 404** a truly-missing one gets
   - never a 403, so probing another user's run id learns nothing.
@@ -26,7 +26,7 @@ Workspaces and secrets are the second and third owned nouns after runs.
 
 `workspaces.owned_by` / `secrets.owned_by` hold the creating MEMBER's principal; `""` (every older row, and everything an admin writes) means **operator-owned**.
 
-- **Workspace CRUD/scan/build are owner-or-admin, not admin-only** (`getWorkspaceAuthorized`/`getWorkspaceReadable`, [`internal/api/helpers.go`](../../internal/api/helpers.go)).
+- **Workspace CRUD/scan/build are owner-or-admin, not admin-only** (`getWorkspaceForWrite`/`getWorkspaceForRead`, [`internal/api/helpers.go`](../../internal/api/helpers.go)).
   - Another member's owned workspace answers the **byte-identical 404** a missing id does.
   - An OPERATOR-owned workspace answers a member's mutation with a **403** — it is listable and readable by every member, so there is no existence to hide.
   - `GET /workspaces` returns the caller's own rows plus the operator-owned ones, never another member's.
@@ -118,10 +118,10 @@ Workspaces and secrets are the second and third owned nouns after runs.
     3. Remove their registered SSH keys and end established SSH connections: [SSH access revocation](../SSH.md#revoking-access-during-an-incident).
     4. Kill their running runs (`POST /runs/{id}/kill`).
     5. Revoke their runners (`DELETE /runners/{id}`) and unused registration tokens (`GET /runners/tokens?owner=`, `DELETE /runners/tokens/{id}`).
-    6. Re-sponsor (`PATCH /service-identities/{name}`) or retire (`DELETE`) each service identity they sponsor.
+    6. For each service identity they sponsor or co-sponsor, re-sponsor it (`PATCH /service-identities/{name}`, which ends the identity's running runs), retire it (`DELETE`), or remove them as a sponsor (`DELETE /service-identities/{name}/sponsors/{principal}`). Deactivate or sign them out first (steps 1 and 2), then remove: removing a person who is signed out or deactivated ends the runs they started as the identity, while removing a person who is still signed in lets those runs carry on under the identity's sponsor.
     7. Erase their credentials: `DELETE /people/{principal}/credentials`.
     7a. Erase what else they own, by scope, with `wardyn person erase` (`POST /people/{principal}/erasure`): run tasks, outputs, recordings, components, run setups, runner pools, their own drives and kept macOS VM machines, audit personal fields and masking copies. A disk drive kept on a Mac (`mac_disk`) is deleted by asking that Mac; if the Mac is away it stays and the scope fails, naming it ([Erasing a person](../OPERATIONS.md#erasing-a-person), [Drives](macos-vms.md#drives)).
-       - Erasure does not clear `created_by` on a governance unit they created: their principal stays there as the record of who made the unit. The governance changes they proposed or decided lose it when the `audit_personal_fields` scope is erased.
+       - Erasure does not clear `created_by` on a governance unit they created: their principal stays there as the record of who made the unit. The governance changes they proposed or decided lose it when the `audit_personal_fields` scope is erased, as does a list source's author and last changer, but a list credential's `created_by` stays.
     8. Hand back their workspaces (`POST /workspaces/{id}/reassign`) and their user drives (the two-halves order above).
     9. Revoke upstream what Wardyn cannot: their AWS, Anthropic and Azure DevOps sessions, a token they pasted in themselves and any gateway token.
   - With Entra SCIM on, a suspend does steps 2 to 4 for you, and a purge also revokes their runners, erases their stored credentials and masking copies, their saved components, their run setups and their own runner pools, and hands their workspaces to the operator ([Leavers and SCIM](../OPERATIONS.md#leavers-and-scim)). Hand over a run setup or pool you want to keep before the purge. Service identities, user drives, the other scopes of 7a and upstream revocation stay manual.

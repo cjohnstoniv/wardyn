@@ -43,6 +43,8 @@ type poolTarget struct {
 	trust types.RunnerTrustClass
 	// ownerKind is a registered runner's owner kind: a person's own runner, or an organization's.
 	ownerKind types.RunnerOwnerKind
+	// row is a registered runner's stored row, which carries its declared limits; zero for a remote-hosted one.
+	row types.Runner
 	// runsNamespace is the Kubernetes namespace the pool's membership has this organization runner serve
 	// it in; empty is the runner's default namespace.
 	runsNamespace string
@@ -95,8 +97,8 @@ func poolOwner(ctx context.Context) string {
 // own. A class no executor and no runner of the deployment enforces at all is left to the confinement
 // step, whose sentence is the long-standing one for it; only a class SOME target enforces is held
 // against each candidate here.
-func (s *Server) placementDemand(ctx context.Context, in placementInput) (placementDemand, *runRefusal) {
-	fits, err := s.runnerFits(ctx)
+func (s *Server) placementDemand(ctx context.Context, in placementInput, candidates []poolTarget) (placementDemand, *runRefusal) {
+	fits, err := s.runnerFitsFor(ctx, candidates)
 	if err != nil {
 		return placementDemand{}, runServerError("read runner limits", err)
 	}
@@ -314,7 +316,7 @@ func (s *Server) registeredRunnerTargets(ctx context.Context, ids []uuid.UUID, r
 			continue
 		}
 		full := runners[i].MaxRuns > 0 && held[id] >= runners[i].MaxRuns
-		out = append(out, poolTarget{id: id.String(), runnerID: &id, facts: facts, offline: !known || !s.runnerOnline(id), full: full, draining: drains[id] != nil, trust: runners[i].TrustClass, ownerKind: runners[i].OwnerKind})
+		out = append(out, poolTarget{id: id.String(), runnerID: &id, facts: facts, offline: !known || !s.runnerOnline(id), full: full, draining: drains[id] != nil, trust: runners[i].TrustClass, ownerKind: runners[i].OwnerKind, row: runners[i]})
 	}
 	slices.SortFunc(out, func(a, b poolTarget) int { return cmp.Compare(a.id, b.id) })
 	return out, nil
@@ -377,7 +379,7 @@ func (s *Server) executorFacts(ctx context.Context, executor string) (runner.Tar
 		return runner.TargetFacts{ProbeErr: err}, false
 	}
 	_, keeps := s.cfg.Runner.(runner.SandboxEnder)
-	return runner.TargetFacts{Classes: caps.ConfinementClasses, EphemeralDiskEnforcement: caps.EphemeralDiskEnforcement,
+	return runner.TargetFacts{Classes: caps.ConfinementClasses, EphemeralDiskEnforcement: caps.EphemeralDiskEnforcement, Freeze: runner.FreezeOf(s.cfg.Runner, caps.Freeze),
 		KeepsEnded: keeps, UserDrives: caps.UserDrives, Records: caps.SessionRecording, ExecOutputUncaptured: caps.ExecOutputUncaptured,
 		RecordingOnly: caps.SessionRecording && caps.RecordingOnly, StagesInputs: runner.SubstrateStagesInputs(executor),
 		ExecLessClasses: runner.ExecLessOf(caps.Resolved)}, true

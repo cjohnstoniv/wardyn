@@ -24,6 +24,7 @@ import { setField } from "../test/set-field";
 import { COMPOSER_PATH, composerHref } from "./lib/composer-url";
 import { ASSISTANT } from "./components/wardyn/copy/assistant";
 import { NR_START } from "./components/wardyn/copy/new-run/start";
+import { PAGE_NOT_FOUND } from "./components/wardyn/copy/refusal";
 
 // H1/H2/M2 — full App mount, real onUnauthorized wiring, mocked fetch. The
 // board itself (RunsScreen) is stubbed: these cases only care about the
@@ -745,7 +746,7 @@ describe("App — the AI composer route", () => {
   });
   const expectComposer = async () => {
     expect(await screen.findByRole("heading", { level: 1, name: ASSISTANT.COMPOSER_TITLE })).toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "Page not found" })).toBeNull();
+    expect(screen.queryByRole("region", { name: PAGE_NOT_FOUND.TITLE })).toBeNull();
   };
 
   it("opens from the AI composer card on the New run start screen", async () => {
@@ -770,7 +771,7 @@ describe("App — an unknown address", () => {
     const { fetch } = mockFetch({});
     vi.stubGlobal("fetch", fetch);
     renderApp(path);
-    expect(await screen.findByRole("region", { name: "Page not found" })).toHaveTextContent(`There's no page at ${path}.`);
+    expect(await screen.findByRole("region", { name: PAGE_NOT_FOUND.TITLE })).toHaveTextContent(`There's no page at ${path}.`);
   });
 });
 

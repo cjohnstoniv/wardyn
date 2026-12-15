@@ -509,7 +509,8 @@ func (d *Driver) StopProxy(ctx context.Context, ref string) error {
 // decisions, and nothing a revive needs is kept in the container. A kill refused because the proxy is
 // already stopped is that stop confirmed; a missing proxy is already gone. A failed remove is an
 // error to retry. Once the container is gone, its decisions are settled (removeProxy). It stops and
-// removes by name, but drains and settles only the producer of the proxy the name held at its start.
+// removes by name, but drains and settles only the producer of the proxy the name held at its start, and
+// that of a proxy a revive started since, which the remove by name took (settleRemovedByName).
 func (d *Driver) stopProxy(ctx context.Context, ref string) error {
 	id, err := d.proxyRunID(ctx, ref)
 	if err != nil {
@@ -525,7 +526,10 @@ func (d *Driver) stopProxy(ctx context.Context, ref string) error {
 			return fmt.Errorf("docker: stop proxy: %w; kill proxy: %w", err, kerr)
 		}
 	}
-	return d.removeProxy(ctx, id, producer)
+	if err := d.removeProxy(ctx, id, producer); err != nil {
+		return err
+	}
+	return d.settleRemovedByName(ctx, id, producer)
 }
 
 // proxyRunID resolves the run id of the agent ref's proxy sidecar: from the

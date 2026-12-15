@@ -271,6 +271,30 @@ func TestPG_QueuedLaunchSaysItsManagedSettingsAreUndelivered(t *testing.T) {
 	}
 }
 
+// A run whose hold the deployment's default policy imposes waits without a refusal (no runner is chosen yet), and is
+// refused when it starts on a runner that does not deliver managed files: the cause reaches dispatch from the start's
+// fold, and no sandbox is created.
+func TestPG_QueuedImposedHoldIsRefusedAtStart(t *testing.T) {
+	e := newQueueEnv(t)
+	pool := e.cappedPool("Plain", 1)
+	occupant := e.occupy(pool)
+	e.runner.noManagedFiles = true
+	e.srv.cfg.DefaultPolicy.ToolRules = append(slices.Clone(e.srv.cfg.DefaultPolicy.ToolRules), types.ToolRule{Tool: "Bash", Effect: types.ToolHold})
+	waiting := e.queuedLaunch(nil, pool, "")
+	e.free(occupant)
+	e.eventually("the started run to fail", func() bool {
+		r := e.run(waiting.ID)
+		return r.State == types.RunFailed && r.FailureHint != ""
+	})
+	prefix := "This run was not launched: its tool calls wait for a Wardyn approval because of " + holdCausePhrase(holdByPolicyRules)
+	if got := e.run(waiting.ID); !strings.HasPrefix(got.FailureHint, prefix) || !strings.Contains(got.FailureHint, "does not deliver managed files") {
+		t.Errorf("failure hint = %q, want the imposed-hold refusal starting %q", got.FailureHint, prefix)
+	}
+	if n := e.runner.creates(); n != 0 {
+		t.Errorf("sandbox creates = %d, want none for a refused start", n)
+	}
+}
+
 // A kill of a waiting run is 202 KILLED and writes no identity or broker revocation rows: nothing was
 // minted. A PATCH on it is 409 run_queued.
 func TestPG_QueueKillAndDoorsOfAWaitingRun(t *testing.T) {

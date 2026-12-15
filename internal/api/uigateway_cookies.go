@@ -84,19 +84,16 @@ func (p UICookiePolicy) forwards(name string) bool {
 	return matched == p.Allow
 }
 
-// uiSetCookieAllowed decides one upstream Set-Cookie. It splits the way a
-// browser does (RFC 6265 §5.2: on every ';', quoted or not), so an attribute
-// hidden inside a quoted value is seen exactly where the browser would see it,
-// and a "Domain=" that is only value text is not.
+// uiSetCookieAllowed decides one upstream Set-Cookie. It splits the way a browser does (RFC 6265 section 5.2: on every
+// ';', quoted or not), so an attribute hidden inside a quoted value is seen exactly where the browser would see it, and a
+// "Domain=" that is only value text is not.
 //
 // Dropped:
 //   - a wardyn_* name (cookie tossing onto the relay's own credential);
-//   - a pair with no '=' or an empty name. RFC 6265bis stores it as a NAMELESS
-//     cookie whose value is sent back verbatim, so "=wardyn_ui_sess=x" would
-//     come back as a wardyn_ui_sess cookie the name check above never saw;
-//   - any Domain attribute, whatever its case or value. An app confined to its
-//     own origin never needs one, and with one a sandbox could set a cookie
-//     every sibling host under the parent domain receives.
+//   - a pair with no '=' or an empty name. RFC 6265bis stores it as a NAMELESS cookie whose value is sent back verbatim,
+//     so "=wardyn_ui_sess=x" would come back as a wardyn_ui_sess cookie the name check above never saw;
+//   - any Domain attribute, whatever its case or value. An app confined to its own origin never needs one, and with one a
+//     sandbox could set a cookie every sibling host under the parent domain receives.
 func uiSetCookieAllowed(sc string) bool {
 	pair, attrs, _ := strings.Cut(sc, ";")
 	name, _, ok := strings.Cut(pair, "=")

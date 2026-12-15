@@ -443,9 +443,37 @@ func TestDaemonProxyAlways_RefusesUnusableProxyPort(t *testing.T) {
 			t.Errorf("environment proxy port %s: %v, %v; want a grant transport", port, grant, err)
 		}
 	}
-	// With no list the proxy's port is not this variable's business.
-	clearProxyEnv(t)
-	if _, _, err := bootDaemonProxy(freshTransport(), alwaysFlags("http://proxy.corp.example:70000", "", "")); err != nil {
-		t.Errorf("no list, port 70000: %v; the list's check must not apply", err)
+}
+
+// The port check belongs to the proxy URL, not to the always list: both forms refuse an unusable
+// port with an empty list and with a listed host, a default or boundary port is accepted, and no
+// refusal echoes the value.
+func TestDaemonProxy_RefusesUnusablePortWithOrWithoutAlwaysList(t *testing.T) {
+	for _, port := range []string{"0", "65536", "70000", "99999999999999999999", "abc"} {
+		for _, always := range []string{"", "login.corp.example"} {
+			for _, form := range []string{"url", "secret"} {
+				clearProxyEnv(t)
+				proxy := "http://proxy.corp.example:" + port
+				f := alwaysFlags(proxy, "", always)
+				if form == "secret" {
+					f = alwaysFlags("", "", always)
+					*f.daemonProxySecretFile = writeProxySecretFile(t, "http://alice:pw@proxy.corp.example:"+port+"\n", 0o600)
+				}
+				_, _, err := bootDaemonProxy(freshTransport(), f)
+				if err == nil {
+					t.Errorf("%s form, port %s, always %q: boot succeeded, want a refusal", form, port, always)
+					continue
+				}
+				if strings.Contains(err.Error(), "proxy.corp.example") || strings.Contains(err.Error(), "alice") || strings.Contains(err.Error(), port) {
+					t.Errorf("%s form, port %s: refusal %q echoes the value", form, port, err)
+				}
+			}
+		}
+	}
+	for _, proxy := range []string{"http://proxy.corp.example", "https://proxy.corp.example", "http://proxy.corp.example:1", "http://proxy.corp.example:65535"} {
+		clearProxyEnv(t)
+		if _, _, err := bootDaemonProxy(freshTransport(), alwaysFlags(proxy, "", "")); err != nil {
+			t.Errorf("%s with no list: %v; want it accepted", proxy, err)
+		}
 	}
 }

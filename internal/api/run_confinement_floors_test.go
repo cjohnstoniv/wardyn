@@ -35,6 +35,13 @@ func TestConfinementTraitsFireOnTheirSignal(t *testing.T) {
 		{"an extra container's image", func(f *runFold) {
 			f.req.Containers = []client.RunContainer{{Name: "db", Image: "registry.example/team/db:1"}}
 		}, composer.ConfinementTraits{OwnImage: true}},
+		{"an adopted pod's declared image", func(f *runFold) {
+			f.req.Workload = &client.RunWorkload{Kind: client.WorkloadAdopted, Namespace: "team-a",
+				Containers: []client.AdoptedContainer{{Name: "app", Image: "registry.example/team/app@sha256:" + strings.Repeat("a", 64)}}}
+		}, composer.ConfinementTraits{OwnImage: true}},
+		{"an adopted run declaring no container", func(f *runFold) {
+			f.req.Workload = &client.RunWorkload{Kind: client.WorkloadAdopted, Namespace: "team-a"}
+		}, composer.ConfinementTraits{}},
 		{"a devcontainer build", func(f *runFold) { f.req.DevcontainerRepo = "https://git.example/team/repo" }, composer.ConfinementTraits{OwnImage: true}},
 		{"a workspace built from its repository's own devcontainer", func(f *runFold) { f.wsRefs = []types.Workspace{devcontainerRepoWorkspace(t, true)} }, composer.ConfinementTraits{OwnImage: true}},
 		{"a workspace whose image Wardyn generates", func(f *runFold) { f.wsRefs = []types.Workspace{devcontainerRepoWorkspace(t, false)} }, composer.ConfinementTraits{}},
@@ -105,6 +112,12 @@ func TestConfinementFloorHoldsTheRunToTheTraitFloor(t *testing.T) {
 	f.req = &createRunRequest{Containers: []client.RunContainer{{Name: "db", Image: "registry.example/team/db:1"}}}
 	if got, by := floorOf().MinConfinementClass, raisedBy(); got != types.CC3 || !slices.Equal(by, []string{"own_image"}) {
 		t.Errorf("a run with an extra container: floor %q raised by %v, want CC3 raised by [own_image]", got, by)
+	}
+	// An adopted run declares its images in workload.containers, and its floor and recorded reason are the same.
+	f.req = &createRunRequest{Workload: &client.RunWorkload{Kind: client.WorkloadAdopted, Namespace: "team-a",
+		Containers: []client.AdoptedContainer{{Name: "app", Image: "registry.example/team/app@sha256:" + strings.Repeat("a", 64)}}}}
+	if got, by := floorOf().MinConfinementClass, raisedBy(); got != types.CC3 || !slices.Equal(by, []string{"own_image"}) {
+		t.Errorf("an adopted run: floor %q raised by %v, want CC3 raised by [own_image]", got, by)
 	}
 	f.ceiling.Limits.ConfinementFloors = nil
 	if got := floorOf().MinConfinementClass; got != types.CC1 || raisedBy() != nil {

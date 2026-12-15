@@ -69,6 +69,9 @@ type policySourceRecord struct {
 	// AgentRules is what the rules of each agent the run includes narrowed, set only when they narrowed
 	// something (run_agent_rules.go).
 	AgentRules []agentRulesSourceRecord `json:"agent_rules,omitempty"`
+	// agentRulesHold stays in memory: every agent rule that binds the run, narrowing or not, which a security admin
+	// wrote, so governanceAuthored counts a hold they impose as governance's and holdImposedBy names its agent.
+	agentRulesHold []types.AgentRules
 	// wallPreset stays in memory: the frozen copy create and the queue's start put on the run.
 	wallPreset *types.WallPresetOnRun
 	// edits stays in memory: the person's provenance rows for this request.
@@ -211,13 +214,13 @@ const (
 // handleGetRunPolicy serves the policy a run got: the envelope dispatch wrote
 // as run.policy.resolve (exactly what the proxy enforces), where it started
 // from, and why each difference exists. Read gate: owner or admin, foreign runs
-// 404 byte-identically (getRunAuthorized). Not on the delegation list.
+// 404 byte-identically (getRunForInspectOrStop). Not on the delegation list.
 func (s *Server) handleGetRunPolicy(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseIDParam(w, r, "id", "run")
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorized(w, r, id)
+	run, ok := s.getRunForInspectOrStop(w, r, id)
 	if !ok {
 		return
 	}

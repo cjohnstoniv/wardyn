@@ -29,7 +29,7 @@ func holdUnattendedSpec(holdSeconds int, v string) types.RunPolicySpec {
 }
 
 // newUnattendedAppLane is newAppLaneHold for an unattended run.
-func newUnattendedAppLane(t *testing.T, spec types.RunPolicySpec, state types.ApprovalState) (*Proxy, *bytes.Buffer, *gitBrokerUpstream, *pushCP) {
+func newUnattendedAppLane(t *testing.T, spec types.RunPolicySpec, state types.ApprovalState) (*Proxy, *syncBuf, *gitBrokerUpstream, *pushCP) {
 	t.Helper()
 	p, sink, up, cp, _ := newAppLaneHold(t, spec, state)
 	p.pushHolds.unattended = true
@@ -179,7 +179,7 @@ func TestCompilePushRules_HoldUnattended(t *testing.T) {
 }
 
 func TestPushHold_UnattendedKnobHoldsThroughARuleSet(t *testing.T) {
-	lane := func(t *testing.T, v string, state types.ApprovalState) (*Proxy, *bytes.Buffer, *gitBrokerUpstream, *pushCP, []byte) {
+	lane := func(t *testing.T, v string, state types.ApprovalState) (*Proxy, *syncBuf, *gitBrokerUpstream, *pushCP, []byte) {
 		t.Helper()
 		up := newPATBrokerUpstream(t, "pat-token", "oauth2")
 		// No policy push_rules: the rules come only from the entry's set.

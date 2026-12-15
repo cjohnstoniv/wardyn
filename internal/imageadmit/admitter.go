@@ -123,13 +123,22 @@ func (a *Admitter) check(ctx context.Context, req Requirements, ref Ref, key cac
 		return unavailable(ref, key.digest, err), err
 	}
 	legacy, err := ReadLegacy(ctx, a.reg, repo, key.digest)
-	if err != nil {
+	switch {
+	case errors.Is(err, ErrIncomplete):
+		if incomplete == nil {
+			incomplete = err
+		}
+	case err != nil:
 		return unavailable(ref, key.digest, err), err
+	}
+	if incomplete == nil && len(bundles)+len(legacy) > MaxCandidatesPerSigner {
+		// CheckCandidates verifies one bound over both sources, so the legacy layers past it go unexamined.
+		incomplete = fmt.Errorf("%w: more than %d signature candidates named", ErrIncomplete, MaxCandidatesPerSigner)
 	}
 	v := CheckCandidates(req, key.digest, Candidates{Bundles: bundles, Legacy: legacy})
 	if incomplete != nil && v.Reason != "" {
-		// A referrers listing that was not read to its end proves no absence, and what was read did not satisfy
-		// the policy: the check could not be made, which is not a refusal about the signatures. It is answered
+		// Evidence left unread (a referrers listing not read to its end, or candidates past the verification bound)
+		// proves no absence, and what was read did not satisfy the policy: the check could not be made, which is not a refusal about the signatures. It is answered
 		// as an unavailable check and never kept, so the next check reads again.
 		return unavailable(ref, key.digest, incomplete), incomplete
 	}
@@ -138,7 +147,8 @@ func (a *Admitter) check(ctx context.Context, req Requirements, ref Ref, key cac
 }
 
 // bundles reads the Sigstore bundles that refer to digest: from at most MaxReferrers referrers in all, and only
-// the first MaxCandidatesPerSigner bundles, since Check verifies no more. A referrer whose manifest or blob is
+// the first MaxCandidatesPerSigner bundles, since Check verifies no more; a referrer left unread at that bound
+// is reported as ErrIncomplete, as a listing cut short is. A referrer whose manifest or blob is
 // missing, too large or not its digest is skipped, as an unsigned one is; a registry that cannot be read fails
 // the whole check. A referrers index that does not parse lists none. A listing that could not be read to its end
 // (ErrIncomplete) keeps the referrers it did list, and the second result is that error; so is a list cut to
@@ -163,6 +173,9 @@ func (a *Admitter) bundles(ctx context.Context, repo Ref, digest string) (out []
 	}
 	for _, d := range refs {
 		if len(out) == MaxCandidatesPerSigner {
+			if incomplete == nil {
+				incomplete = fmt.Errorf("%w: more than %d bundles named", ErrIncomplete, MaxCandidatesPerSigner)
+			}
 			break
 		}
 		b, err := a.bundle(ctx, repo, d)

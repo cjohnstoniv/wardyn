@@ -129,14 +129,16 @@ var kindTestCensus = map[string]censusSite{
 	"api/run_recording.go:applyRunRecording":                              {1, kindNonMac, "a Windows run's recording level is off, so the runner records nothing"},
 	"api/run_recording.go:refuseDeclinedUpload":                           {1, kindNonMac, "a Windows run's level is off, so an upload is refused as for any unrecorded run"},
 	"api/run_resources.go:handleRunResources":                             {1, kindUnreachable, "resource usage is refused before any exec"},
+	"api/run_revive.go:reviveSourceConfig":                                {1, kindNonMac, "only a macOS VM is refused here before the token mint; a Windows run goes on to its runner's CanReplaceProxy answer, as before"},
 	"api/run_revive_image.go:reviveContainersAdmission":                   {1, kindUnreachable, "reviveFromRequest, reviveRunProxy's one caller, refuses a Windows VM run first"},
 	"api/run_revive_image.go:reviveImageAdmission":                        {1, kindUnreachable, "reviveFromRequest, reviveRunProxy's one caller, refuses a Windows VM run first"},
 	"api/run_secret_facts.go:recordDispatchSecretFacts":                   {1, kindNonMac, "not linux_vm: no row is written, so a Windows run can never be snapshotted"},
 	"api/run_terminal_effects.go:macOSVMRun":                              {1, kindNonMac, "false: the container budgets, as linux_vm"},
+	"api/runner_device_cert.go:mdmRenewalRefusal":                         {1, kindNonMac, "the Mac device certificate re-check when a token is renewed or recovered; a Windows run has no Mac to re-check and goes on"},
 	"api/runs_create_validate.go:machineKindRefusal":                      {3, kindEdited, "windows_vm is admitted whatever the macOS switch says; the fold refuses it while the site switch is off"},
-	"api/runs_dispatch.go:dispatchRun":                                    {1, kindNonMac, "no unstarted-end marker: it serves a macOS kept drive"},
 	"api/runs_dispatch_mounts.go:auditDriveMount":                         {1, kindUnreachable, "no drives, so the loop body never runs"},
 	"api/runs_dispatch_mounts.go:recordVMMachine":                         {1, kindNonMac, "a Windows run is never background-only"},
+	"api/runs_dispatch_phases.go:withUnstartedEndOnMacOSVM":               {1, kindNonMac, "no unstarted-end marker: it serves a macOS kept drive"},
 	"api/runs_dispatch_sensor_bypass.go:sensorBypassReason":               {2, kindEdited, "a Windows VM has its own case, windows-vm-host-ebpf-blind, beside the Linux and macOS ones"},
 	"api/runs_dispatch_start.go:startAgentsOrIdle":                        {1, kindNonMac, "interactive with no macOS prep: the run waits for its desktop"},
 	"api/runs_dispatch_start.go:macPrepInterrupted":                       {1, kindNonMac, "false: no prep"},
@@ -350,7 +352,7 @@ func TestMachineKindTestCensus(t *testing.T) {
 		sel, ok := n.(*ast.SelectorExpr)
 		return ok && (sel.Sel.Name == "MachineLinuxVM" || sel.Sel.Name == "MachineMacOSVM")
 	})
-	censusCompare(t, "kind test", got, kindTestCensus, 109)
+	censusCompare(t, "kind test", got, kindTestCensus, 111)
 }
 
 // Every Docker driver VM lookup is classified for the Windows VM's vmRun.

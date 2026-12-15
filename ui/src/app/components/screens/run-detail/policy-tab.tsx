@@ -11,7 +11,9 @@
 // the read repeats only when the run's state changes while it stays open.
 import * as React from "react";
 import { Loader2 } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
 import { runs } from "../../../lib/api/runs";
+import { queryClient } from "../../../lib/query-client";
 import { mediumDate } from "../../../lib/format";
 import type {
   ConfinementClass,
@@ -47,44 +49,54 @@ import { YOUR_WALLS } from "../../wardyn/copy/personal-walls";
 import { HiddenChip } from "../../wardyn/policy-document/hidden-chip";
 import { AS_VALUE, AS_VALUE_CAUSE, CHANGE_HEADING, FIELD_LABEL, IP_LITERALS, POLICY_TAB, SUMMARY, type PlainCause } from "./policy-tab-copy";
 
-type Load = { status: "loading" } | { status: "error" } | { status: "ready"; view: RunPolicyView };
-
 export function PolicyTab({ run }: { run: RunDetail }) {
   const principal = usePrincipal();
-  const [load, setLoad] = React.useState<Load>({ status: "loading" });
-  const [attempt, setAttempt] = React.useState(0);
   const [mode, setMode] = React.useState<PolicyView>("summary");
 
+  // The read is keyed by the run, so an answer for a run the tab has left never shows over the current one. A read
+  // for a state change cancels the one in flight (a read still waiting for its first answer included), and keeps the
+  // last answer on screen until it answers.
+  const instance = React.useId();
+  const key = React.useMemo(() => ["run", run.id, "policy", instance], [run.id, instance]);
+  const q = useQuery({ queryKey: key, queryFn: () => runs.getPolicy(run.id) }, queryClient);
+  const { refetch } = q;
+  const mounted = React.useRef(true);
   React.useEffect(() => {
-    let alive = true;
-    // A refetch on a state change keeps the last answer on screen, so the tab
-    // does not flash to a spinner while a live run moves between states.
-    setLoad((cur) => (cur.status === "ready" ? cur : { status: "loading" }));
-    runs
-      .getPolicy(run.id)
-      .then((view) => alive && setLoad({ status: "ready", view }))
-      .catch(() => alive && setLoad({ status: "error" }));
+    mounted.current = true;
     return () => {
-      alive = false;
+      mounted.current = false;
     };
-  }, [run.id, run.state, attempt]);
+  }, []);
+  const readAgain = React.useCallback(() => {
+    void queryClient.cancelQueries({ queryKey: key, exact: true }).then(() => {
+      if (mounted.current) void refetch();
+    });
+  }, [key, refetch]);
+  const readState = React.useRef(run.state);
+  React.useEffect(() => {
+    if (readState.current === run.state) return;
+    readState.current = run.state;
+    readAgain();
+  }, [run.state, readAgain]);
 
-  if (load.status === "loading") {
+  // A failed read shows the error until Retry reads again; a read in flight after a failure shows the spinner.
+  const view: RunPolicyView | undefined = q.isError ? undefined : q.data;
+  const failed = q.isError && !q.isFetching;
+
+  if (failed) {
+    return (
+      <div className="rounded-xl border border-border bg-card">
+        <ErrorState message={POLICY_TAB.loadError} onRetry={readAgain} />
+      </div>
+    );
+  }
+  if (!view) {
     return (
       <div className="flex h-[240px] items-center justify-center rounded-xl border border-border bg-card">
         <Loader2 className="size-5 animate-spin text-muted-foreground" />
       </div>
     );
   }
-  if (load.status === "error") {
-    return (
-      <div className="rounded-xl border border-border bg-card">
-        <ErrorState message={POLICY_TAB.loadError} onRetry={() => setAttempt((n) => n + 1)} />
-      </div>
-    );
-  }
-
-  const { view } = load;
   const sourceLine = sourceText(view.source);
   const recorded = view.state === "recorded" && !!view.spec;
   // A run that never reached its sandbox has no policy, so an "unknown" source

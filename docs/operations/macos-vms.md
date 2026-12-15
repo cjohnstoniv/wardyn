@@ -61,7 +61,7 @@
 | Agent task | The run's harness on the task: Claude Code (`claude -p`) or Codex CLI (`codex exec`) |
 | Command | The command, as `/bin/sh -c`, with no harness |
 | Self-test | `agent-run --selftest` checks the guest can start the harness or a command, and writes nothing |
-| Refused | Tasks for several agents, held tool approvals, a service, a workspace scan, and an interactive agent session. The launcher exits 64 with the reason |
+| Refused | Tasks for several agents, held tool approvals (a policy with `tool_arg_rules` counts, because it puts the run on that lane), a service, a workspace scan, and an interactive agent session. The launcher exits 64 with the reason |
 
 - **Managed files.** The runner moves each file a run's policy manages to where macOS reads it: Claude Code's managed settings and MCP servers to `/Library/Application Support/ClaudeCode`, Codex's requirements to `/etc/codex`. Paths under `/home/agent` move to `/Users/agent`. A managed file with no macOS location stops the run's start with a reason.
 - **Before the run starts.** The launcher checks each managed file is in place: root's at its mode, in a folder only root can change. A file that is not stops the run's start with a reason.
@@ -136,22 +136,31 @@ A run's VM is deleted when the run ends. With `macos_vm.allow_kept_machines` on 
 ### MDM device certificate
 
 - **Off until set.** With no MDM CA configured, nothing changes. A super admin sets one with `PUT /api/v1/runners/settings {"mdm_device_ca_pem": "...", "mdm_device_crl_url": "..."}`, both or neither. The bundle holds the CA that issues the device certificates and signs the CRL.
+- **Several issuing CAs.** Put each CA in the bundle and give each one's CRL URL: the first as `mdm_device_crl_url`, the others in `mdm_device_crl_urls` (at most 7 more, each once; `[]` clears them).
+- Each list is matched to its CA by its signature, so a URL can also be a second copy of one CA's list. A certificate needs a list in force from its own issuer, and is refused if any list from its issuer names it.
 - Once set, a Mac hosts a macOS sandbox only with a device certificate that chains to the CA, is inside its validity window and is not on the CA's current CRL. Its key must also have signed a statement naming this runner's key.
 - A certificate that is missing, expired, not yet valid, revoked or from another CA is refused with a sentence that says which.
-- Configure a CA that issues only device identities: any client-auth certificate, or one with no extended key usage, that the CA issues passes.
+- By default any client-auth certificate, or one with no extended key usage, that the CA issues passes. `mdm_device_cert_match` narrows that: `{"client_auth_required": true, "subject_o": ["..."], "subject_ou": ["..."]}`, any part left out, `{}` to clear.
+- Each part set must hold: client auth listed in the certificate itself, and a subject O or OU value in its list (exact, case included; at most 16 names of 1 to 64 bytes). A failing certificate is refused with a sentence naming the field; at renewal, `run_device_cert_unmatched`.
+- **Required mode.** With `"mdm_device_cert_required": true`, a macOS sandbox is refused at placement and at each token renewal while no CA is set. Turning it on, or clearing the CA while it is on, is refused. Both settings are off by default.
 - The CRL must be the CA's full CRL; a delta or partitioned CRL is refused. The control plane fetches it from its own network, follows at most 3 http or https redirects and refetches hourly.
 - Serve the CRL over https. Over http, a control plane that has just started takes as its first any CRL your CA signed that is in force: from its start time up to, but not including, its next-update time.
-- It fails closed. A CRL that cannot be fetched is used until its next-update time or 24 hours after the last good fetch, whichever comes first. Then every Mac is refused until a fetch succeeds.
+- It fails closed. A CRL that cannot be fetched is used until its next-update time or 24 hours after the last good fetch, whichever comes first. Then every Mac whose certificate needs that list is refused until a fetch succeeds; another copy of the same CA's list in force is enough.
 - A CRL is in force from its this-update time up to, but not including, its next-update time. A list not yet valid is not used and never replaces one still in force; with none in force every Mac is refused.
 - After a failed fetch the control plane retries after 1 minute, doubling to 10 minutes. The refusal names the cause: `timeout`, `network`, `status`, `size`, `redirect`, `parse`, `signature`, `unsupported`, `expired`, `not yet valid` or `older`. While it waits to retry, the refusal names the cause of the last fetch.
+- Each URL has its own list, back-off and cause. A Mac whose issuer has no list in force is refused with the cause of the first list that could not be used.
 - The macOS runner presents the device identities your MDM installed in the System keychain while a CA is set: when it connects and every 6 hours. A Mac that connects while no CA is set never reads the keychain. This has not yet been tried on a real Mac.
 - A Mac qualifies while the age of its last accepted report is at least 0 and under 12 hours. It is refused at exactly 12 hours. A report time ahead of the control plane's clock is refused until that clock reaches it.
 - Every placement checks this again. The refusal reads "Wardyn has no current device certificate report for this Mac." The Mac recovers with its next report from the helper, which repeats every 6 hours.
-- Setting a CA where none was set, or clearing it, ends each connected Mac runner's session once, at the next successful recheck (normally within about 5 seconds). The runner reconnects with the new setting, and its running sandboxes keep running; a terminal open to one of them is disconnected.
+- Setting a CA where none was set, or clearing it, ends each connected Mac runner's session once, at the next successful recheck (normally within about 5 seconds). The runner reconnects with the new setting, and its sandboxes keep running for now; a terminal open to one of them is disconnected.
 - Replacing one CA with another ends no session. Each Mac presents again at its next 6-hourly report or reconnect; until then, a Mac whose stored certificate is from the old CA is refused.
+- Setting or replacing a CA ends the token renewals of each running macOS sandbox whose Mac has no current chain from the new CA. That is a Mac with no report yet, a report from the old CA, every proof dropped, or a bundle that cannot be read. The sandbox is contained when its lease lapses.
+- To rotate without that, put both CAs in the bundle until every Mac has presented a chain from the new one.
 - A runner on 0.11.0-rc.2 or 0.11.0-rc.3 reads the keychain whether or not a CA is set. A newer runner presents nothing to an organisation on 0.11.0-rc.3 or earlier.
 - The trust class is still set by a security operator; a valid certificate is a further requirement, never a way to become `managed_device`.
-- Limits: a running sandbox is not stopped when its certificate is later revoked, and the device proves it holds the key when it reports, not at each run.
+- Each renewal of a running macOS sandbox's run token, at most 15 minutes apart, checks the Mac again. A certificate that fails, such as one revoked since, ends the renewals: the token runs out within the hour and the Mac contains the sandbox when its lease lapses.
+- While the check cannot be made, such as when the CRL cannot be read, the renewal is retried and no token is given.
+- Limits: the device proves it holds the key when it reports, not at each run.
 - The proof shows that a runner key was on a Mac holding the MDM identity when it reported. Root on a managed Mac that copies another runner's key there can present for that runner.
 - Rolling back to an earlier release and then writing site config there clears the MDM device CA; set it again after upgrading again.
 

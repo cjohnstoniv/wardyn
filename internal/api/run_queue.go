@@ -331,7 +331,7 @@ func (q queuedCreate) answer(s *Server, w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err != nil {
-		s.settleRefusedQueuedInsert(ctx, q.run.ID, err)
+		s.settleRefusedQueuedInsert(ctx, q.run.ID, q.run.RunnerPoolID, err)
 	}
 	if writeQueuedInsertFailure(w, r, pool.Name, err) {
 		return
@@ -397,6 +397,8 @@ func writeQueuedInsertFailure(w http.ResponseWriter, r *http.Request, poolName s
 		writePortalRevoked(w)
 	case errors.Is(err, store.ErrRunInputUnavailable):
 		writeRunInputUnavailable(w)
+	case errors.Is(err, store.ErrRunUnitGone):
+		writeErrorReason(w, http.StatusForbidden, reasonUnitNotAContext, unitNotAContextMsg)
 	case errors.Is(err, store.ErrRunCreateKeySuperseded):
 		writeRunCreateKeyInFlight(w)
 	case errors.Is(err, store.ErrScheduleBookingStale):
@@ -445,7 +447,7 @@ func (q queuedCreate) waitReason() runnerpool.WaitReason {
 // no limit: this is the answer's wording when the run's own read gave none, and the promotion decides.
 func (q queuedCreate) runnerLimitSentence(s *Server, ctx context.Context) string {
 	pool := q.f.place.pool.Name
-	fits, err := s.runnerFits(ctx)
+	fits, err := s.runnerFitsFor(ctx, q.f.place.eligible)
 	if err != nil {
 		slog.WarnContext(ctx, "wardynd: read runner limits for the wait sentence", slog.Any("err", err))
 		return runnerpool.WaitRunnersAtCapacityMsg(pool)
@@ -634,10 +636,11 @@ func (q queuedCreate) warnings(s *Server, r *http.Request, created types.AgentRu
 		}
 	}
 	warnings = append(warnings, q.f.autonomyWarns...)
-	warnings = append(warnings, s.managedSettingsUndeliveredWarning(ctx, managedSettingsRun{req: &q.req, spec: q.f.spec, harnesses: q.f.harnesses, level: q.f.autonomy.Level,
+	warnings = append(warnings, s.managedSettingsUndeliveredWarning(ctx, managedSettingsRun{req: &q.req, ceiling: q.f.ceiling, source: q.f.source, spec: q.f.spec, harnesses: q.f.harnesses, level: q.f.autonomy.Level,
 		locked: ceilingForDispatch(q.f.ceiling, q.f.adoGrade, q.f.bedrockGrade).agentGuardrailLocks, class: q.f.enforced, place: q.f.place, comps: q.f.comps}, nil)...)
 	warnings = append(warnings, s.repoSourceWarnings(ctx, created.ID, q.f.spec, q.req)...)
 	warnings = append(warnings, q.f.fitWarnings...)
+	warnings = append(warnings, s.ownMCPKeyWarnings(ctx, q.req, q.f.comps)...)
 	warnings = append(warnings, q.f.end.warnings(created)...)
 	warnings = append(warnings, queuedServiceWarnings(created, q.f.ceiling.Limits.RunLimits, q.f.end)...)
 	warnings, _ = appendCredentialConfinementAdvisory(warnings, q.f.spec, q.f.enforced, q.f.modelCred.Kind)
@@ -651,13 +654,23 @@ func (q queuedCreate) warnings(s *Server, r *http.Request, created types.AgentRu
 // swap or a failed kill (its wait for the run's start fence can spend the cascade's context) is tried
 // again, at most supersedeCASAttempts times, and a run that ended meanwhile is left as it is.
 func (s *Server) abortQueuedRun(ctx context.Context, runID uuid.UUID, hint string) {
-	ctx = context.WithoutCancel(ctx)
-	if applied, _ := s.exitQueued(ctx, runID, types.RunFailed, "", hint); applied {
+	s.abortQueuedRunOn(context.WithoutCancel(ctx), runID, hint)
+}
+
+// abortQueuedRunOn is abortQueuedRun on a context its caller has already detached from the request. Each store call
+// runs on its own detachedBounded context, so a kill that spends its attempt does not spend the next attempt's read.
+func (s *Server) abortQueuedRunOn(ctx context.Context, runID uuid.UUID, hint string) {
+	ectx, cancel := detachedBounded(ctx)
+	applied, _ := s.exitQueued(ectx, runID, types.RunFailed, "", hint)
+	cancel()
+	if applied {
 		return
 	}
 	var err error
 	for attempt := 0; attempt < supersedeCASAttempts; attempt++ {
-		run, gerr := s.cfg.Store.GetRun(ctx, runID)
+		rctx, cancelRead := detachedBounded(ctx)
+		run, gerr := s.cfg.Store.GetRun(rctx, runID)
+		cancelRead()
 		if err = gerr; err != nil || isTerminalRunState(run.State) {
 			break
 		}

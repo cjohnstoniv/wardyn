@@ -12,49 +12,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// selectByTier is the ONE stale-snapshot rule for the two precedence-selected
-// answers, the governance ceiling and the user drive (authz design K3). Both
-// pick a single winning row by tier, user > group > user_type > all, in one SQL
-// ranking (internal/store's subjectPrecedence), and both meet the same problem
-// when the caller's group snapshot is missing or truncated: the group tier
-// cannot be evaluated, so a lower-tier winner may be one a group row would have
-// outranked. ceilingWithUnusableGroups and driveWithUnusableGroups are the
-// rule's two entrances, one per target; the refusal is decided and recorded
-// only here.
-//
-// resolveUngrouped is the precedence-select made WITHOUT the unusable groups;
-// hasGroupTier reads whether any group-tier row exists in that answer's table;
-// stale is the entrance's own groups_snapshot_stale refusal, built there so each
-// target stays written at its door.
-// The answer is trustworthy in exactly two shapes, and the scoping is the whole
-// point (a blanket 403 would lock every pre-0.6 cookie out of every deployment,
-// including the ones that never adopted group rows):
-//
-//   - A USER-TIER row won. An explicitly named principal's answer is fully
-//     determined whatever their groups are, INCLUDING a paused drive grant,
-//     which is an answer and not an absence. The tier is the resolver's own
-//     rather than re-derived, since a user-tier and an all-tier match are
-//     otherwise indistinguishable, including when both name the same row.
-//   - No group-tier row exists at all. Nothing an unknown group could have
-//     matched, so nothing the snapshot could be hiding.
-//
-// A user_type-tier winner is NOT trustworthy: the type is stamped, not a
-// snapshot, so it is matched — but its tier sits below group, so a group row
-// could have outranked it, the same as an all-tier winner. Otherwise the
-// refusal is the honest answer: with the group tier unreadable, an `all`-tier
-// drive grant would win by default and could hand this person a WRITABLE drive
-// where their group's row says read-only — a widening decided by alphabetical
-// luck.
-//
-// Fail closed throughout: an error from either read is returned (the caller
-// 500s), never read as "no row". hasGroupTier stays a SEPARATE read, made only
-// after a non-user-tier answer, because the case that most needs it is the one
-// where the resolver matched nothing, and a zero-row result carries no columns
-// to piggyback the answer on.
-//
-// It returns the resolver's own answer unchanged when trustworthy, including
-// its store.ErrNotFound, so each entrance keeps its own absent-row doctrine
-// (the deployment ceiling, no drive).
+// selectByTier is the ONE stale-snapshot rule for the two precedence-selected answers, the governance ceiling and the user drive. Both pick one winning row by tier, user > group >
+// user_type > all, in one SQL ranking (internal/store's subjectPrecedence), and both meet the same problem when the caller's group snapshot is missing or truncated: the group tier cannot
+// be evaluated, so a lower-tier winner may be one a group row would have outranked. ceilingWithUnusableGroups and driveWithUnusableGroups are its two entrances; the refusal is decided and
+// recorded only here. resolveUngrouped is the precedence-select made WITHOUT the unusable groups; hasGroupTier reads whether any group-tier row exists in that answer's table; stale is the
+// entrance's own groups_snapshot_stale refusal.
+// The answer is trustworthy in exactly two shapes (a blanket 403 would lock every pre-0.6 cookie out of every deployment, including ones that never adopted group rows): a USER-TIER row
+// won (an explicitly named principal's answer is fixed whatever their groups are, INCLUDING a paused drive grant, which is an answer and not an absence; the tier is the resolver's own,
+// since a user-tier and an all-tier match are otherwise indistinguishable), or no group-tier row exists at all. A user_type-tier winner is NOT trustworthy: its tier sits below group, as
+// an all-tier winner's does, and with the group tier unreadable an `all`-tier drive grant would win by default and could hand this person a WRITABLE drive where their group's row says
+// read-only.
+// Fail closed throughout: an error from either read is returned (the caller 500s), never read as "no row". hasGroupTier stays a SEPARATE read, made only after a non-user-tier answer: a
+// zero-row result carries no columns to piggyback it on. A trustworthy answer is returned unchanged, including its store.ErrNotFound, so each entrance keeps its own absent-row doctrine.
 func selectByTier[T any](ctx context.Context, s *Server, stale authz.Decision,
 	resolveUngrouped func() (T, types.CapabilitySubjectType, error),
 	hasGroupTier func(context.Context) (bool, error),

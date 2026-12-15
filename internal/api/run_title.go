@@ -30,12 +30,12 @@ func (s *Server) handleSetRunTitle(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// Owner ONLY (ownsRun, via getRunAuthorizedBy) — deliberately NOT
-	// getRunAuthorized's own default (owner-or-admin) predicate: a foreign
+	// Owner ONLY (ownsRun, via getRunForAccess) — deliberately NOT
+	// getRunForInspectOrStop's own default (owner-or-admin) predicate: a foreign
 	// run gets the byte-identical 404 a truly-missing run would, the same
 	// 404 shape GET /runs/{id} answers, just with no admin/security_admin
 	// door through.
-	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRun)
+	run, ok := s.getRunForAccess(w, r, id, s.ownsRun)
 	if !ok {
 		return
 	}

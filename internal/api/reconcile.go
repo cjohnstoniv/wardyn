@@ -80,34 +80,18 @@ type SandboxOrphanHolder interface {
 	SweepOrphanedSandboxesHolding(ctx context.Context, minAge time.Duration, isOrphan, held func(runID uuid.UUID) bool) (swept, heldN int, err error)
 }
 
-// ReconcileOnBoot rebuilds the safety net that keeps a run from stranding
-// non-terminal forever with a live sandbox and un-revoked credentials (C3), then
-// keeps rebuilding it for the life of the daemon. Three parts, because they are
-// safe under different conditions:
+// ReconcileOnBoot rebuilds the safety net that keeps a run from stranding non-terminal forever with a live sandbox and
+// un-revoked credentials, then keeps rebuilding it for the life of the daemon. Three parts, safe under different conditions:
+//  1. finalizeUndispatchedRuns, at boot AND on a slow cadence: a non-terminal run older than undispatchedGrace with no sandbox
+//     ref cannot still be provisioning anywhere. It is the only reaper of that state and its process may never boot again.
+//  2. sweepRunWatchers, at boot AND every watcherSweepInterval: claims runs whose watcher lease has gone stale, so a run orphaned
+//     by a pod that never comes back is adopted by ANY live replica, which the per-run watcher goroutine cannot do alone.
+//  3. sweepOrphanedBuilds, at boot AND every buildSweepInterval, independent of s.cfg.Runner: reaps envbuild containers left by a
+//     crashed process (ImageBuildSweeper). Boot alone is NOT enough: the sweep's age gate (2*BuildTimeout, envbuild/reaper.go)
+//     leaves an orphan of a restart-in-seconds too young to reap, and its writable layer would leak until a boot weeks away.
 //
-//  1. finalizeUndispatchedRuns — at boot AND on a slow cadence after it. A
-//     non-terminal run older than undispatchedGrace with no sandbox ref cannot
-//     still be provisioning anywhere, so the process that was provisioning it is
-//     gone. It is the only reaper of that state, and the process that could
-//     reach it may never boot again, so boot-only would strand it forever.
-//  2. sweepRunWatchers — at boot AND every watcherSweepInterval after. It claims
-//     runs whose watcher lease has gone stale, so a run orphaned by a pod that
-//     never comes back is adopted by ANY live replica instead of waiting for that
-//     pod's own boot, which may never happen. This is what the per-run watcher
-//     goroutine (an in-process, un-persisted thing) could never provide alone.
-//  3. sweepOrphanedBuilds — at boot AND every buildSweepInterval after,
-//     independent of s.cfg.Runner: reaps envbuild build containers left behind
-//     by a crashed/restarted process (see ImageBuildSweeper). The boot pass
-//     alone is NOT enough, because the sweep's own safety gate is an age gate
-//     (2*BuildTimeout, envbuild/reaper.go): under systemd Restart=always or a
-//     k8s pod restart the process is back within seconds, so at the one moment
-//     anything looked, the orphan was too young to reap — and its writable
-//     layer would then leak until the next boot, which may be weeks away.
-//
-// Best-effort: errors are logged, never fatal. Adopted watchers run on the
-// daemon base context so they outlive this call, and observe the AGENT via the
-// persisted agent_exec_id rather than the container — an idle-container exec run
-// whose agent already exited is finalized instead of stranded.
+// Best-effort: errors are logged, never fatal. Adopted watchers run on the daemon base context so they outlive this call, and
+// observe the AGENT via the persisted agent_exec_id, so an idle-container run whose agent exited is finalized, not stranded.
 func (s *Server) ReconcileOnBoot(ctx context.Context) error {
 	// Coverage first: every live run's masking manifest is loaded here, so a
 	// restarted replica masks (and its doors admit) before the first request
@@ -135,49 +119,18 @@ func (s *Server) ReconcileOnBoot(ctx context.Context) error {
 	s.startRunEndLoops()
 	s.startWorkloadStatusSweeper() // custom-resource workloads' statuses, on their own faster cadence
 	s.startServicePrewrappedReaper()
-	// sweepOrphanedSandboxes runs LAST: finalizeUndispatchedRuns above has by now
-	// flipped every ref-empty abandoned run terminal, so those runs' leaked
-	// containers are visible to the label sweep as "row terminal, containers still
-	// alive" — the exact leak. It repeats on the same slow cadence in
-	// runWatcherSweeper.
-	// NOT wired here: SweepTerminalSandboxes.
-	//
-	// It looks like the missing boot sweep for "terminal run, ref still set,
-	// sandbox still alive" — but sweepOrphanedSandboxes above ALREADY tears that
-	// case down, via the label listing plus the store-state verdict.
-	// TestReconcileOnBoot_SweepsOrphanedTerminalSandbox asserts the teardown
-	// happens EXACTLY ONCE, and adding the sweep here makes it twice.
-	//
-	// So the primitive's value HERE is not a second boot pass; it is an
-	// ON-DEMAND retry surface for the shape a laptop actually produces —
-	// suspend for a week, wake with dead sandboxes, never reboot, so no boot
-	// pass ever runs. That is POST /api/v1/admin/sandboxes/sweep, which MDM can
-	// schedule like `wardyn support-bundle`.
-	//
-	// A periodic ticker DOES exist (cmd/wardynd's runTerminalSandboxSweeper,
-	// started in startBackgroundWorkers next to the lifecycle reaper and the
-	// approval-expiry sweeper) — it is simply not wired HERE, inside the boot
-	// pass, for the same reason as above: adding it to this Join would make
-	// TestReconcileOnBoot_SweepsOrphanedTerminalSandbox's teardown run twice.
-	// Its earlier rejection (unpaged ListRuns, so cost grows with run history
-	// forever; and needing leader election) is answered where it actually
-	// runs: SweepTerminalSandboxesAfter bounds each tick to one
-	// store.RunsKeysetPager.ListRunsKeyset page, so per-tick cost is constant regardless of
-	// run history. Election is NOT free, though: claimSingleInstance
-	// (cmd/wardynd/single_instance.go) holds db.SingleInstanceLockKey for the
-	// whole process lifetime only in the DEFAULT configuration — a deployment
-	// booted with WARDYN_HA skips that claim entirely, and a
-	// Postgres restart/failover can release its session under a still-running
-	// daemon while a second one boots and claims it (SingleInstanceLockKey's
-	// own HONEST CEILING). So the ticker takes its own per-tick advisory lock
-	// (terminalSandboxSweepTickLock, cmd/wardynd/adapters.go) the same way the
-	// lifecycle reaper's reapTickLock does, rather than relying on the
-	// single-instance claim: a control plane that loses skips the tick
-	// entirely instead of queuing it.
-	//
-	// sweepLapsedRunTokens runs after sweepRunWatchers: a run whose container a
-	// reboot stopped is then marked lost (reboot), which says its agent needs
-	// starting again, before the same downtime marks it lost (outage).
+	// sweepOrphanedSandboxes runs LAST: finalizeUndispatchedRuns above has flipped every ref-empty abandoned run terminal, so those
+	// runs' leaked containers show to the label sweep as "row terminal, containers still alive". It repeats on the same slow
+	// cadence in runWatcherSweeper. NOT wired here: SweepTerminalSandboxes. sweepOrphanedSandboxes ALREADY tears down "terminal run,
+	// ref still set, sandbox still alive" via the label listing plus the store-state verdict, and
+	// TestReconcileOnBoot_SweepsOrphanedTerminalSandbox asserts that teardown happens EXACTLY ONCE; adding the sweep to this Join
+	// would make it twice. Its value is an ON-DEMAND retry (POST /api/v1/admin/sandboxes/sweep, which MDM can schedule) for a laptop
+	// that suspends for a week and never reboots. The periodic ticker (cmd/wardynd's runTerminalSandboxSweeper) is not wired in
+	// the boot pass either; it bounds each tick to one store.RunsKeysetPager.ListRunsKeyset page. Election is NOT free:
+	// claimSingleInstance holds its lock only in the DEFAULT configuration (WARDYN_HA skips it; a Postgres failover can release it
+	// under a live daemon), so the ticker takes its own per-tick advisory lock (terminalSandboxSweepTickLock, adapters.go) like the
+	// lifecycle reaper's reapTickLock, and a control plane that loses skips the tick. sweepLapsedRunTokens runs after
+	// sweepRunWatchers: a run whose container a reboot stopped is then marked lost (reboot) before the same downtime marks it lost (outage).
 	return errors.Join(buildErr, s.finalizeUndispatchedRuns(ctx), s.sweepRunWatchers(ctx), s.sweepLapsedRunTokens(ctx), s.reconcileOrphanedSandbox(ctx), s.sweepOrphanedSandboxes(ctx), s.purgeTerminalRunProxyConfigs(ctx))
 }
 
@@ -328,36 +281,18 @@ func (s *Server) terminalSandboxOrphan(sctx context.Context, run types.AgentRun,
 	return v == folderKeepNone && vctx.Err() == nil
 }
 
-// reconcileOrphanedSandbox is ReconcileOnBoot's fourth pass: on the
-// finalizeRunTail path a terminal run's SandboxRef only survives non-empty
-// when THAT run's own StopSandbox call failed (the tail clears it on success). Kill and idle-stop tear down on
-// their own paths and never clear, so their runs also reach this sweep — a
-// safe no-op retry against an already-gone sandbox — and this file's other
-// three passes
-// deliberately skip terminal runs (they exist to finish an INCOMPLETE run,
-// not to retry a completed one's cleanup; isTerminalRunState guards below).
-// Nothing else ever revisits the abandoned container (and its proxy sidecar,
-// which resolved injected credential VALUES into memory at startup) after
-// the one failure audit at finalize time. Retry the teardown, every boot,
-// for every terminal run still carrying a ref — StopSandbox is idempotent on
-// an already-gone sandbox (Runner's own contract, handleKillRun's doc
-// comment), so retrying against a sandbox that in fact came down fine is a
-// safe no-op. Clears the ref on success so the run drops out of future
-// sweeps; a still-failing teardown leaves it set (stopSandboxOrAudit already
-// audits it with teardown_error) for the NEXT boot to retry. A runner run's
-// teardown follows the runner's last answer: an end it refused is retried as a
-// kill, an end or a kill it applied clears the ref, and a kill it refused is not
-// queued again, unless the runner has since reported that the kill or end it held
-// the run for finished after that refusal. With no answer yet it is a kill.
+// reconcileOrphanedSandbox is ReconcileOnBoot's fourth pass: on the finalizeRunTail path a terminal run's SandboxRef survives
+// non-empty only when THAT run's own StopSandbox failed. Kill and idle-stop tear down on their own paths and never clear, so their
+// runs also reach this sweep (a safe no-op retry); the other three passes skip terminal runs deliberately (isTerminalRunState
+// guards below). Nothing else revisits the abandoned container (and its proxy sidecar, which resolved injected credential VALUES
+// into memory) after the one failure audit at finalize time, so retry the teardown every boot for every terminal run still carrying
+// a ref: StopSandbox is idempotent on an already-gone sandbox (Runner's contract). Clears the ref on success; a failing teardown
+// leaves it set (stopSandboxOrAudit audits teardown_error) for the NEXT boot. A runner run's teardown follows the runner's last
+// answer: an end it refused is retried as a kill, an end or a kill it applied clears the ref, a kill it refused is not queued again
+// unless the runner has since reported that the held kill or end finished after the refusal. With no answer yet it is a kill.
 //
-// It also re-runs revokeRunCascade: a run that
-// reaches this pass may have had its ORIGINAL finalize/kill/idle-stop
-// teardown fail after its revoke ran — or its revoke itself fail — so it may
-// carry an un-revoked identity/broker credential regardless of the teardown
-// outcome. Retrying is
-// safe: revokeRunCascade's own doc marks it idempotent (a deny of an
-// already-denied token/credential is a no-op), so re-running it on an
-// already-revoked run costs one wasted call, never a double-effect.
+// It also re-runs revokeRunCascade: the original teardown may have failed after the revoke ran, or the revoke itself failed, so the
+// run may carry an un-revoked identity/broker credential. Retrying is idempotent (denying a denied token is a no-op).
 func (s *Server) reconcileOrphanedSandbox(ctx context.Context) error {
 	runs, err := s.terminalRunsWithSandbox(ctx)
 	if err != nil {
@@ -542,25 +477,16 @@ func (s *Server) orphanedBuildSweeper(ctx context.Context, every time.Duration) 
 // being early FAILS a healthy run mid-dispatch and tears its sandbox down.
 const undispatchedGrace = 2 * imageBuildTimeout
 
-// finalizeUndispatchedRuns finalizes every slot-holding run (types.SlotHoldingRunStates) that never got
-// a sandbox ref: the dispatch goroutine that would have provisioned it died with
-// the previous process, so nothing will ever start it — FAILED + revoke. A QUEUED run is never
-// here: it has no sandbox and waits past the grace by design.
+// finalizeUndispatchedRuns finalizes every slot-holding run (types.SlotHoldingRunStates) that never got a sandbox ref: the dispatch
+// goroutine that would have provisioned it died with the previous process, so nothing will ever start it. FAILED + revoke. A QUEUED
+// run is never here: it has no sandbox and waits past the grace by design.
 //
-// The age gate is what makes this safe to run PERIODICALLY as well as at boot,
-// and it has to be run periodically: this is the ONLY reaper of a sandbox-less
-// run. The watcher sweep requires a non-empty sandbox_ref and the idle reaper
-// only looks at RUNNING runs, so a crash inside a young run's build window
-// would otherwise strand it non-terminal forever — PENDING, with a live run
-// token and un-revoked grants — because the one boot that could have reaped it
-// saw it too young and no later boot is coming.
-//
-// Age gate: the scan is table-wide, and under multiple replicas "boot" is not
-// this process's private event — without the gate, ANY replica restarting would
-// FAIL every in-flight pre-dispatch run fleet-wide, including ones another live
-// replica is still building an image for. undispatchedGrace is the ceiling on
-// how long a healthy run can legitimately sit here, so past it nothing on any
-// replica is still provisioning the run and only a dead process can explain it.
+// The age gate is what makes this safe to run PERIODICALLY, and it has to be: this is the ONLY reaper of a sandbox-less run (the
+// watcher sweep requires a sandbox_ref and the idle reaper only looks at RUNNING runs), so a crash inside a young run's build window
+// would strand it PENDING with a live run token and un-revoked grants, the one boot that could reap it having seen it too young.
+// The scan is table-wide and under multiple replicas "boot" is not this process's private event: without the gate ANY replica
+// restarting would FAIL every in-flight pre-dispatch run fleet-wide. undispatchedGrace is the ceiling on how long a healthy run
+// can sit here, so past it only a dead process can explain it.
 func (s *Server) finalizeUndispatchedRuns(ctx context.Context) error {
 	runs, err := s.undispatchedRuns(ctx)
 	if err != nil {
@@ -634,31 +560,18 @@ func (s *Server) sweepRunWatchers(ctx context.Context) error {
 		if s.endInterruptedGatedStart(ctx, run, &finalized) { // a start held for the policy readback (run_gated_strand.go)
 			continue
 		}
-		// Strand guard: a crash between SetSandboxRef and Exec
-		// leaves a non-interactive task run with a sandbox_ref but no persisted
-		// agent_exec_id — no agent was ever exec'd and none ever will be. Probing the
-		// container with an empty exec id falls back to container Status, which reads
-		// the sleep-infinity holder as RUNNING forever, so this run would be babysat
-		// eternally (the exact C3 strand the sweep exists to close). Finalize it
-		// instead. An interactive run legitimately has no exec id, so it is exempt.
+		// Strand guard: a crash between SetSandboxRef and Exec leaves a non-interactive task run with a sandbox_ref but no persisted
+		// agent_exec_id. Probing the container with an empty exec id falls back to container Status, which reads the sleep-infinity
+		// holder as RUNNING forever, so the run would be babysat eternally (the strand the sweep exists to close). Finalize it
+		// instead; an interactive run legitimately has no exec id, so it is exempt.
 		//
-		// Keyed on a GENUINELY empty AgentExecID only — dispatch
-		// (runs_dispatch.go, mainProcessExecID) persists a non-empty sentinel
-		// for an exec-less (krun) launch, which legitimately has no separate exec
-		// id but IS a live, healthy run (the container's main process is the
-		// agent), so this guard can tell "never exec'd, stranded" apart from
-		// "exec-less, healthy". Do NOT widen this back to "AgentExecID doesn't
-		// look like a real exec id" or similar — "" must stay reserved for
-		// "SetRunAgentExecID was never called".
+		// Keyed on a GENUINELY empty AgentExecID only: dispatch (runs_dispatch.go, mainProcessExecID) persists a non-empty sentinel for an
+		// exec-less (krun) launch, which is a live, healthy run. Do NOT widen this to "AgentExecID doesn't look like a real exec id": ""
+		// must stay reserved for "SetRunAgentExecID was never called".
 		//
-		// No age gate: dispatch HOLDS this run's watcher lease continuously from just
-		// before SetSandboxRef until the completion watcher takes over its own hold
-		// (runs_dispatch.go), so a run that reached ClaimStaleRunWatchers with a STALE
-		// lease has PROVABLY lost its dispatcher — there is no live process still
-		// racing to exec the agent. The earlier age>undispatchedGrace gate was there
-		// only because a one-shot lease stamp could go stale mid-dispatch; it left the
-		// common fast-crash/multi-replica case (first stale claim well inside the
-		// grace) stranded forever, which is the case the continuous hold now closes.
+		// No age gate: dispatch HOLDS the watcher lease continuously from just before SetSandboxRef until the completion watcher takes over
+		// (runs_dispatch.go), so a run that reached ClaimStaleRunWatchers with a STALE lease has PROVABLY lost its dispatcher and nothing is
+		// still racing to exec the agent. (An age>undispatchedGrace gate left the fast-crash/multi-replica case stranded forever.)
 		if !run.Interactive && run.Task != "" && run.AgentExecID == "" {
 			s.reconcileFinalizeStranded(ctx, run.ID, types.RunFailed,
 				"reconciled: dispatched a sandbox but the agent was never exec'd (dispatcher lost mid-dispatch)",

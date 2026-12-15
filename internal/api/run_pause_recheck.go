@@ -29,8 +29,9 @@ const resumeServiceInactiveMsg = "The service identity that started this run is 
 // identity (IdentityBlocked for a person; for a service identity its record, its sponsorship and its
 // sponsor's IdentityBlocked; no session revoke is asked, resumeOwnerLive), and the authority an
 // extension of the run's end needs (extendRefusal): the captured profile, its placement walls, the
-// launch-door capabilities and the model provider. The capabilities are asked only of the owner's own
-// session (resumeAuthorityRefusal). An owner who is deactivated or suspended, or a service identity
+// launch-door capabilities, the owner's pool use policy, the runner's pool membership and the model provider.
+// The capabilities and the use policy are asked only of the owner's own session (resumeAuthorityRefusal);
+// the membership is asked of every resume. An owner who is deactivated or suspended, or a service identity
 // that is suspended or retired, ends the run through the kill cascade. Authority the owner no longer
 // holds leaves the run paused and refused, with one denied row per pause (pauseClocks.firstDenial). A
 // check that cannot be answered, within one heldStoreCallBound for all its reads (the run's lock is
@@ -85,8 +86,10 @@ func (s *Server) resumeRecheck(ctx context.Context, run types.AgentRun) (bool, *
 // and a resume is mostly not theirs: an approver's decision, the sweep, a gateway's wake-up or a super
 // admin's Resume. Without it the capabilities are not asked, since rows the owner holds through a group
 // would refuse a run they may still run; the profile, the run's organisation components and the model
-// provider, which read no capability rows, and the run's runner pool membership are asked of every resume. An operator-owned run is never the owner's session (created_by can
-// be spelled alike by an IdP sub).
+// provider, which read no capability rows, and the run's runner pool membership are asked of every resume.
+// The owner's own session also gets the pool use policy, through extendRefusal; another resume leaves it, since a
+// pool the owner may no longer use does not stop an approver's decision. An operator-owned run is never the owner's
+// session (created_by can be spelled alike by an IdP sub).
 func (s *Server) resumeAuthorityRefusal(ctx context.Context, run types.AgentRun) *ownerRefusal {
 	// Before the owner's authority: a runner that left the run's pool is refused whoever resumes, and nothing is thawed.
 	switch ref, err := s.runnerPoolMemberRefusal(ctx, run); {
@@ -163,8 +166,9 @@ func (s *Server) resumeOwnerLive(ctx context.Context, run types.AgentRun) (bool,
 }
 
 // resumeServiceLive is serviceRunLive's identity and sponsor reads without its session checks: the
-// service identity is neither suspended nor retired, is still sponsored by the person who sponsored it
-// when the run started (ServiceStillSponsored), and neither it nor that sponsor is blocked.
+// service identity is neither suspended nor retired, was not re-sponsored since the run started, its run's
+// sponsor (serviceRunSponsor) is still a sponsor of it (runStillSponsored), and neither it nor that sponsor is
+// blocked.
 func (s *Server) resumeServiceLive(ctx context.Context, run types.AgentRun, name string) (bool, error) {
 	si, err := s.serviceRecord(ctx, name)
 	switch {
@@ -173,17 +177,16 @@ func (s *Server) resumeServiceLive(ctx context.Context, run types.AgentRun, name
 	case err != nil || !si.Usable():
 		return false, err
 	}
-	// serviceRecord answered, so the store is a ServiceIdentityStore.
-	switch still, err := s.cfg.Store.(store.ServiceIdentityStore).ServiceStillSponsored(ctx, si.Name, si.Sponsor, run.CreatedAt); {
-	case errors.Is(err, store.ErrNotFound):
-		return false, nil
-	case err != nil || !still:
+	// runStillSponsored reads the identity again on a "no", so a co-sponsor removal or promotion that lands between
+	// the reads does not end a run that carries on under the identity's sponsor.
+	_, sponsor, still, err := s.runStillSponsored(ctx, si, run)
+	if err != nil || !still {
 		return false, err
 	}
 	if live, err := s.resumeNotBlocked(ctx, run.CreatedBy); err != nil || !live {
 		return false, err
 	}
-	return s.resumeNotBlocked(ctx, si.Sponsor)
+	return s.resumeNotBlocked(ctx, sponsor)
 }
 
 // resumeNotBlocked reports whether principal's identity is neither deactivated nor suspended.

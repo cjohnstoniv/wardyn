@@ -45,6 +45,20 @@ func (s *componentTestStore) ListComponentsByIDs(_ context.Context, owner string
 	return out, nil
 }
 
+// ListComponents is owner's rows, as the real store lists them: the gate reads the organisation's (owner "") for a
+// person's own MCP server's key (ownMCPKeyOrgCollision).
+func (s *componentTestStore) ListComponents(_ context.Context, owner string) ([]types.Component, error) {
+	s.cmu.Lock()
+	defer s.cmu.Unlock()
+	var out []types.Component
+	for _, c := range s.components {
+		if c.Owner == owner {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
 // GetComponent answers as the real store does: the row with id AND owner, else ErrNotFound.
 func (s *componentTestStore) GetComponent(_ context.Context, id uuid.UUID, owner string) (types.Component, error) {
 	s.cmu.Lock()

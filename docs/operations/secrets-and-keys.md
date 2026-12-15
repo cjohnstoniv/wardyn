@@ -165,7 +165,7 @@ Two statements about FIPS 140-3, kept apart:
 > **Wardyn itself is not certified.** No part of Wardyn holds a FIPS 140-3 certification, and nothing here claims one, or that a deployment running this image is compliant. Only the Go module is validated; the rest of wardynd is ordinary code around it.
 
 - The `-fips` build turns Go's FIPS mode on by default (`GODEBUG=fips140=on`); set `GODEBUG=fips140=only` (the chart's `env.GODEBUG`) to make a non-approved algorithm fail instead of run, with the three exceptions listed below.
-- Under `only` the age key cannot be used: the `local` key's id is taken over the age key's public recipient, which is X25519, and `only` forbids X25519.
+- Under `only` the age key cannot be used: both kinds of age key, the hybrid one and the older X25519 one, contain X25519, and `only` forbids X25519.
 - wardynd then refuses to start with a `WARDYN_AGE_KEY` (or an ephemeral one) and names a key service.
 - Run the image with non-age custody instead: Vault Transit (`WARDYN_KEK=transit`), Azure Key Vault or AWS KMS, alone or under store mode (`WARDYN_SECRET_STORE=vaultkv`, below).
 - None of them needs an age key; store mode without a key service does, and is refused.
@@ -186,13 +186,14 @@ Three names are still derived with SHA-1 under `only`: a kept work folder's driv
 `wardynd -rotate-age-key <key-file>` is the supported rotation: a **maintenance mode, not a server start**.
 
 - It mints a new identity and rewraps every row's data key onto the new key-encryption key, in ONE transaction (the sealed values are never decrypted and not rewritten).
+- The new identity is a hybrid post-quantum key (`AGE-SECRET-KEY-PQ-1…`), so rotating an X25519 key (`AGE-SECRET-KEY-1…`) is how a deployment moves to one. A release before 0.12 cannot read a hybrid key ([The secret store's age key](../POST-QUANTUM.md#the-secret-stores-age-key)).
 - Then it replaces the key file, writes a `secret.rekey` audit event, and exits.
 - It never opens a listener and never dispatches a run.
 
 Three properties:
 
 - **The daemon must be stopped.** A serving wardynd holds the OLD identity in memory for the life of the process; after a rotation it decrypts nothing and would write any newly-stored secret under the retired key.
-  - A Postgres advisory lock (`db.SecretRekeyLockKey`) refuses a second concurrent *rotation*, but it cannot see a serving daemon, so stopping it is **your** step, not one the tool enforces.
+  - Postgres advisory locks refuse a second concurrent *rotation* (`db.SecretRekeyLockKey`) and a rotation beside a serving non-HA daemon (`db.SingleInstanceLockKey`); stopping `WARDYN_HA` replicas is **your** step.
 - **All-or-nothing.** The whole rewrap runs in ONE transaction.
   - A row whose data key the current key cannot unwrap aborts everything, with an error naming that row and how far it got (`rekey ABORTED after 3 of 9 rows …`).
   - Nothing is committed — every secret is still readable with the old key, and there is no half-rotated state to diagnose.
@@ -265,6 +266,8 @@ docker exec -i wardyn-postgres psql -U wardyn -d wardyn \
 | Always | **Back the key up off-host.** Rotation re-encrypts what is there; it cannot recover a key you have already lost |
 
 Save the block below to a file and run it with `sh`, so your interactive shell does not change any of its characters.
+
+`age-keygen` 1.3 or later reads a hybrid key; an older one prints `could not check`. The refusal's own error also prints the fingerprint.
 
 ```sh
 staged=~/.wardyn/age.key.new   # the path the refusal names
@@ -644,9 +647,9 @@ Set the versionless ids, `https://<vault>.vault.azure.net/keys/wardyn-kek` and `
 3. Run `wardynd -rewrap`. Every row not at the latest versions is unwrapped and wrapped again, bound to its row.
 4. Run `wardynd -rewrap` again. **It must report 0 rows.** A write, or an automatic rotation, during step 3 can leave a row on an older version. When a rotation lands mid-run, the command says so and prints no retirement step. Repeat until it reports 0.
 5. Disable every older version of both keys: `az keyvault key set-attributes --vault-name <vault> --name <key> --version <v> --enabled false`.
-6. Restart every replica, so none keeps an older signing version cached.
+6. Wait a minute; every replica then refuses an older signing version.
 
-A row still wrapped under a disabled wrapping version is refused, naming the row, until that version is enabled again.
+A row still wrapped under a disabled wrapping version is refused, naming the row, until that version is enabled again. Rows record the vault host as the key id spells it, so adding or dropping `:443` needs the old spelling set as the previous key and a `-rewrap`.
 
 **A second key pair and a second identity (the platform split).** By default one pair and one Entra identity protect Wardyn's boot keys (signing, session and SSH host keys) and the credentials alike.
 

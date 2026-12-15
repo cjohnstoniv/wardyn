@@ -148,14 +148,16 @@ func (s PG) MarkRunLost(ctx context.Context, id uuid.UUID, reason types.LostReas
 	return tag.RowsAffected() > 0, nil
 }
 
-// Shared by the authenticated runner loss claim and the existing loss sweeper. The mark opens the loss's
+// Shared by the authenticated runner loss claim and the existing loss sweeper. A token-lapse mark (a non-zero
+// lifetime) applies the candidate list's own eligibility, stoppedPauseIdleSQL, so a stopped agent that owes a start
+// is never marked lost for a proxy that cannot renew; a zero lifetime marks on state alone. The mark opens the loss's
 // network cut in the same write (lost_gen, lost_cut_gen; migration 0431): RunLostCutter.
 const markRunLostSQL = `
 		UPDATE agent_runs SET lost_at=$2, lost_reason=$3, lost_gen=lost_gen+1, lost_cut_gen=lost_gen+1,
 			paused_at=CASE WHEN $3=$6 THEN NULL ELSE paused_at END,
 			paused_reason=CASE WHEN $3=$6 THEN '' ELSE paused_reason END
 		WHERE id=$1 AND state=$4 AND lost_at IS NULL
-		  AND ($5::interval = interval '0' OR token_renewed_at < now() - $5::interval)`
+		  AND ($5::interval = interval '0' OR (token_renewed_at < now() - $5::interval AND ` + stoppedPauseIdleSQL + `))`
 
 // RunLostCutter is a lost mark's network cut. Every mark markRunLostSQL writes starts a new loss generation
 // and holds its cut pending in the same write; only a stop of that loss the server saw succeed confirms it,

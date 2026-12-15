@@ -190,6 +190,9 @@ func CollectFactsIn(dir *os.Root) ScanFacts {
 				return fs.SkipDir
 			}
 			if pathutil.DepthUnder(rel) > maxDepth {
+				// Unlike a vendor directory, this one was not excluded on purpose: its
+				// contents were never seen, so the scan is not complete.
+				facts.Truncated = true
 				return fs.SkipDir
 			}
 			return nil

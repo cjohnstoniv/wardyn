@@ -44,7 +44,8 @@ func (p *Proxy) bedrockUpstreamFault(host, path string, resp *http.Response) str
 	case resp.StatusCode >= http.StatusBadRequest:
 		p.bedrockFaulted.Store(h, true)
 		return bedrockRefusal(resp.StatusCode, class)
-	case resp.StatusCode < http.StatusBadRequest:
+	case resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices:
+		// Only a 2xx model answer ends a fault; a redirect is handed back unfollowed and leaves the marker.
 		if _, was := p.bedrockFaulted.LoadAndDelete(h); was {
 			return bedrockFaultRecovered
 		}

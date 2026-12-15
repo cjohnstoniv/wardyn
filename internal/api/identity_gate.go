@@ -127,7 +127,9 @@ func (g storeIdentityGate) Bound(ctx context.Context, ref oidc.IdentityRef) (str
 // when the request is the owner's own, or is the sign-in being issued for them (no session yet, the
 // epoch from oidc.WithAuthorityEpoch): an admin writing for someone else carries an epoch that says
 // nothing about them. A service identity's request writing for itself is held to the identity's row as
-// its token was admitted against it (store.IdentityGuard.ServiceSince).
+// its token was admitted against it (store.IdentityGuard.ServiceSince), to the sponsorship of the person it
+// speaks for (ServiceSponsor), and to that of the person who asked for it, when they reached it through one
+// (ServiceRequester).
 func ownerGuard(ctx context.Context, owner string) store.IdentityGuard {
 	g := store.IdentityGuard{Principal: owner, Epoch: -1}
 	if e, ok := oidc.AuthorityEpochFromContext(ctx); ok {
@@ -137,6 +139,12 @@ func ownerGuard(ctx context.Context, owner string) store.IdentityGuard {
 	}
 	if name, since, ok := serviceAdmittedFromContext(ctx); ok && owner == types.ServicePrincipalPrefix+name {
 		g.ServiceSince = since
+		if sponsor, sponsorSince, ok := serviceSponsorshipFromContext(ctx); ok {
+			g.ServiceSponsor, g.ServiceSponsorSince = sponsor, sponsorSince
+		}
+		if person, since, ok := serviceRequesterFromContext(ctx); ok {
+			g.ServiceRequester, g.ServiceRequesterSince = person, since
+		}
 	}
 	return g
 }
@@ -188,19 +196,18 @@ func (s *Server) beginRequestWrite(w http.ResponseWriter, r *http.Request, owner
 	return r.WithContext(ctx), true
 }
 
-// putOwned runs put, a write of a credential into owner's secret namespace, while the owner's
-// identity rows are held and unchanged, so a suspension takes them before it or the write is
-// refused with store.ErrIdentityDeactivated. A store with no identity rows writes unguarded.
+// putOwned runs put, a write of a credential into owner's secret namespace, while the owner's identity rows are held and
+// unchanged, so a suspension takes them before it or the write is refused with store.ErrIdentityDeactivated. A store with
+// no identity rows writes unguarded.
 //
-// It is the one path every such write takes: put receives a context fenced to the owner's erase
-// generation, so a write that began before an erase is refused with secretstore.ErrGenerationChanged
-// (TestCredentialWritersRouteThroughPutOwned pins that no writer bypasses it).
+// It is the one path every such write takes: put receives a context fenced to the owner's erase generation, so a write
+// that began before an erase is refused with secretstore.ErrGenerationChanged (TestCredentialWritersRouteThroughPutOwned
+// pins that no writer bypasses it).
 //
-// The begin here is the fence for a read-free capture (a sign-in's first store, a provider capture):
-// it reads nothing before it writes, so this is the only begin it has. A writer that reads the
-// credential and writes a changed copy back must begin BEFORE its read (beginCredentialWrite); a
-// begin made here, after the read, reads the advanced generation and lets the stale copy land
-// (TestCredentialWriteBeginsBeforeItsRead_* pin each such writer).
+// The begin here is the fence for a read-free capture (a sign-in's first store, a provider capture): it reads nothing
+// before it writes, so this is the only begin it has. A writer that reads the credential and writes a changed copy back
+// must begin BEFORE its read (beginCredentialWrite); a begin made here, after the read, reads the advanced generation and
+// lets the stale copy land (TestCredentialWriteBeginsBeforeItsRead_* pin each such writer).
 func (s *Server) putOwned(ctx context.Context, owner string, put func(context.Context) error) error {
 	ctx, err := s.beginCredentialWrite(ctx, owner)
 	if err != nil {

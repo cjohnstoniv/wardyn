@@ -16,17 +16,21 @@ import (
 // RecordVersion is the newest spool record version this build writes, reads and replays. Version 1 (v omitted) is
 // every record before call spans; version 2 adds a call record (egress.CallEnded, DecisionLog.Call) or a span id
 // (DecisionLog.SpanID); version 3 adds the policy version (DecisionLog.PolicyVersion) and the TLS groups of a request's two legs
-// (DecisionLog.AgentTLSGroup, DecisionLog.OriginTLSGroup). A reader never decodes,
+// (DecisionLog.AgentTLSGroup, DecisionLog.OriginTLSGroup); version 4 adds a git transfer's byte counts
+// (DecisionLog.GitTransfer). A reader never decodes,
 // hashes or sends a record above the version it may handle.
-const RecordVersion = 3
+const RecordVersion = 4
 
 // TraceRecordVersion is the version a call record or a span id needs: the least an organisation must store for a
 // runner's proxy to write call spans.
 const TraceRecordVersion = 2
 
-// RecordVersionOf is the version a record holding d needs: 3 for a policy version or a TLS group, 2 for a call record
-// or a span id, else 1.
+// RecordVersionOf is the version a record holding d needs: 4 for a git transfer's byte counts, 3 for a policy version
+// or a TLS group, 2 for a call record or a span id, else 1.
 func RecordVersionOf(d egress.DecisionLog) int {
+	if d.GitTransfer != nil {
+		return 4
+	}
 	if d.PolicyVersion != "" || d.AgentTLSGroup != "" || d.OriginTLSGroup != "" {
 		return 3
 	}

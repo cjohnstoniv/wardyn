@@ -31,6 +31,7 @@ import { Switch } from "../../wardyn/form-primitives";
 import { ErrorState, failureSentence } from "../../wardyn/states";
 import { useUnsavedGuard } from "../../../lib/use-unsaved-guard";
 import { useShellSetupStatus } from "../../wardyn/model-access-context";
+import { LocalMcpOffConfirm } from "./local-mcp-off-confirm";
 
 type Cap = NonNullable<ComponentSettings["autonomy_cap"]>;
 
@@ -41,11 +42,14 @@ const CAPS: { value: Cap; label: string; hint: string }[] = [
 ];
 
 // The block to send: only what differs from the default, so an all-default
-// choice sends an empty block, which the server stores as none.
-export function settingsBody(d: { cap: Cap; residentAllowed: boolean; vault: boolean; localMcp?: "off" | "on" }): ComponentSettings {
+// choice sends an empty block, which the server stores as none. A key left out
+// keeps the stored Local MCP servers value, so Enforced is sent explicitly
+// when the stored value is Off.
+export function settingsBody(d: { cap: Cap; residentAllowed: boolean; vault: boolean; localMcp?: "off" | "on"; storedLocalMcp?: "off" | "on" }): ComponentSettings {
   return {
     ...(d.cap ? { autonomy_cap: d.cap } : {}),
     ...(d.localMcp === "off" ? { local_mcp_servers: "off" as const } : {}),
+    ...(d.localMcp === "on" && d.storedLocalMcp === "off" ? { local_mcp_servers: "on" as const } : {}),
     ...(d.residentAllowed ? {} : { deny_resident_delivery: true }),
     ...(d.vault ? { require_vault_for_credentials: true } : {}),
   };
@@ -95,6 +99,7 @@ export function ComponentsSettingsCard() {
   const [refused, setRefused] = React.useState<string | null>(null);
   const [savedElsewhere, setSavedElsewhere] = React.useState(false);
   const [staleKept, setStaleKept] = React.useState(false);
+  const [confirmOff, setConfirmOff] = React.useState(false);
 
   // The 412 path reloads too: the three settings are one block. It resolves to the settings just read, or null if the read failed.
   const load = React.useCallback((): Promise<ReturnType<typeof draftOf> | null> => {
@@ -123,6 +128,9 @@ export function ComponentsSettingsCard() {
   // Leaving with an edit that was not saved asks first, like Branding.
   useUnsavedGuard("components-settings-card", dirty, () => summaryOf(draft));
 
+  // Off refuses what is already saved, so Save says what first. Off to Enforced refuses nothing.
+  const goingOff = saved.localMcp === "on" && draft.localMcp === "off";
+
   const save = async () => {
     if (!base) return;
     setSaving(true);
@@ -130,7 +138,7 @@ export function ComponentsSettingsCard() {
     setSavedElsewhere(false);
     setStaleKept(false);
     try {
-      const result = await health.putSiteConfig({ ...base, components: settingsBody(draft) }, etag);
+      const result = await health.putSiteConfig({ ...base, components: settingsBody({ ...draft, storedLocalMcp: saved.localMcp }) }, etag);
       const next = draftOf(result.siteConfig.components);
       setBase(result.siteConfig);
       setEtag(result.etag);
@@ -245,11 +253,20 @@ export function ComponentsSettingsCard() {
             </p>
           )}
           <div className={`${INLINE_ACTIONS} py-3`}>
-            <Button onClick={() => void save()} disabled={saving || !dirty}>
+            <Button onClick={() => (goingOff ? setConfirmOff(true) : void save())} disabled={saving || !dirty}>
               {saving ? <Loader2 className="size-4 animate-spin" /> : null}
               {T.SETTINGS_SAVE}
             </Button>
           </div>
+
+          <LocalMcpOffConfirm
+            open={confirmOff}
+            onCancel={() => setConfirmOff(false)}
+            onConfirm={() => {
+              setConfirmOff(false);
+              void save();
+            }}
+          />
 
           <Row label={T.WHO_LABEL} hint={T.WHO_BODY}>
             <Button variant="outline" size="sm" onClick={() => navigate("/admin/permissions")}>

@@ -352,7 +352,7 @@ type epochMintLab struct {
 func newEpochMintLab(t *testing.T) *epochMintLab {
 	t.Helper()
 	pool := subjectkeytest.ThrowawayDB(t)
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

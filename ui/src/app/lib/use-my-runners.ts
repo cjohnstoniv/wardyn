@@ -4,7 +4,9 @@
  */
 
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { runners as runnersApi } from "./api/runners";
+import { queryClient } from "./query-client";
 import type { RunnerView } from "./types/runners";
 
 export interface MyRunners {
@@ -16,19 +18,13 @@ export interface MyRunners {
 
 /** The caller's own runners (GET /me/runners), read each time `enabled` turns on. */
 export function useMyRunners(enabled = true): MyRunners {
-  const [state, setState] = React.useState<MyRunners>({ runners: null, failed: false });
-  React.useEffect(() => {
-    if (!enabled) return;
-    let alive = true;
-    runnersApi.listMine().then(
-      (runners) => alive && setState({ runners, failed: false }),
-      () => alive && setState((prev) => ({ ...prev, failed: true })),
-    );
-    return () => {
-      alive = false;
-    };
-  }, [enabled]);
-  return state;
+  // The read is this hook's own, once per mount, keyed apart from every other caller's.
+  const readId = React.useId();
+  const key = React.useMemo(() => ["runners", "mine", readId], [readId]);
+  const read = useQuery({ queryKey: key, enabled, queryFn: () => runnersApi.listMine() }, queryClient);
+  const runners = read.data ?? null;
+  const failed = read.isError;
+  return React.useMemo(() => ({ runners, failed }), [runners, failed]);
 }
 
 /** A runner a folder can be put on: the caller's own, claimed and not revoked. */

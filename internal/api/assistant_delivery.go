@@ -87,7 +87,7 @@ func (s *Server) assistantTemplatesWithdrawn(tr *http.Request, sess types.Assist
 		return stale
 	}
 	ctx := tr.Context()
-	visible, err := ts.ListTemplatesVisible(ctx, sess.Principal, oidcGroupsFromContext(ctx))
+	visible, err := ts.ListTemplatesVisible(ctx, sess.Principal, oidcGroupsFromContext(ctx), store.Page{})
 	if err != nil {
 		return assistantRefusalFor(http.StatusInternalServerError, "", "Could not read the templates.")
 	}

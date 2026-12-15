@@ -6,11 +6,13 @@ package api
 import (
 	"bytes"
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/egresslist"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -66,5 +68,57 @@ func TestListCredLateClaimAfterAnotherPassRetiredReadsNothing(t *testing.T) {
 	}
 	if n := rec.count("success of " + name); n != 1 {
 		t.Fatalf("a late claim after another pass retired the name: %d success rows, want 1", n)
+	}
+}
+
+// A staged or active version whose secret is missing is a failed mask read, recorded once for the run and once more
+// when the secret is back. A writing version's secret may not exist yet, so its absence records nothing.
+func TestListCredMissingLiveSecretRecordedOnce(t *testing.T) {
+	ctx := context.Background()
+	for _, state := range []string{types.ListCredentialActive, types.ListCredentialStaged, types.ListCredentialWriting} {
+		rec := &lsReadAudit{reads: map[string]int{}}
+		s := &Server{cfg: Config{MaskRegistry: secretmask.NewRegistry(), Audit: rec, Now: time.Now}}
+		name := types.EgressListCredentialSecretName(uuid.New())
+		sec := &memSecrets{m: map[string][]byte{}}
+		c := types.EgressListCredential{ID: uuid.New(), SecretName: name, State: state}
+		wantFail := 1
+		if state == types.ListCredentialWriting {
+			wantFail = 0
+		}
+		for range 3 {
+			if s.remaskListCred(ctx, sec, c) {
+				t.Fatalf("%s: a missing secret reports the version masked", state)
+			}
+		}
+		if n := rec.count("failure of " + name); n != wantFail {
+			t.Fatalf("%s: three passes over a missing secret wrote %d failure rows, want %d", state, n, wantFail)
+		}
+		sec.m[name] = []byte(`{"v":1,"token":"listsrc-missing-token-mmmm-0007"}`)
+		if !s.remaskListCred(ctx, sec, c) {
+			t.Fatalf("%s: the pass after the secret returned did not mask the version", state)
+		}
+		if n := rec.count("success of " + name); n != 1 {
+			t.Fatalf("%s: restoration wrote %d success rows, want 1", state, n)
+		}
+	}
+}
+
+// A version that expires while its activation waits for the commit's locks is refused there, whatever the plan
+// read; a retirement of an expired version is not an activation.
+func TestCheckListCredExpiry(t *testing.T) {
+	expiry := time.Now().Add(time.Hour)
+	live, spent := uuid.New(), uuid.New()
+	st := listState{creds: []types.EgressListCredential{{ID: live, ExpiresOn: expiry}, {ID: spent, ExpiresOn: expiry.Add(-2 * time.Hour)}}}
+	activate := &listPlan{credSteps: []listCredStep{{id: live, to: types.ListCredentialActive}}}
+	if err := checkListCredExpiry(st, activate, expiry.Add(-time.Minute)); err != nil {
+		t.Fatalf("before the expiry: %v", err)
+	}
+	var fenced *listFenceError
+	if err := checkListCredExpiry(st, activate, expiry); !errors.As(err, &fenced) || fenced.class != egresslist.ClassCredentialExpired {
+		t.Fatalf("at the expiry = %v, want credential_expired", err)
+	}
+	retire := &listPlan{credSteps: []listCredStep{{id: spent, to: types.ListCredentialRetired}}}
+	if err := checkListCredExpiry(st, retire, expiry); err != nil {
+		t.Fatalf("retiring an expired version = %v, want none", err)
 	}
 }

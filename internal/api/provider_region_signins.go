@@ -76,27 +76,34 @@ func (s *Server) endUnanswerableSignIns(ctx context.Context, before, after *type
 	if len(ended) == 0 {
 		return
 	}
-	rows, err := s.pendingReauths(ctx)
-	if err != nil {
-		slog.WarnContext(ctx, "wardynd: could not list the AWS sign-in requests a provider write ends", slog.Any("err", err))
+	for uid := range ended { // never "": a provider with no UID is left out above
+		err := s.eachPendingReauth(ctx, map[string]string{"provider_uid": uid}, func(ap types.ApprovalRequest) {
+			s.endUnanswerableSignIn(ctx, ap, after, ended)
+		})
+		if err != nil {
+			slog.WarnContext(ctx, "wardynd: could not list the AWS sign-in requests a provider write ends", slog.Any("err", err))
+			return
+		}
+	}
+}
+
+// endUnanswerableSignIn ends ap if it is a pending AWS sign-in request for a provider in ended that its run's
+// grant cannot be answered for any more (endUnanswerableSignIns).
+func (s *Server) endUnanswerableSignIn(ctx context.Context, ap types.ApprovalRequest, after *types.ModelProviders, ended map[string]string) {
+	var sc struct {
+		ProviderUID string `json:"provider_uid"`
+		Lane        string `json:"lane"`
+	}
+	if ap.Kind != types.ApprovalCredentialReauth || ap.State != types.ApprovalPending ||
+		json.Unmarshal(ap.RequestedScope, &sc) != nil || sc.Lane != "" || ended[sc.ProviderUID] == "" {
 		return
 	}
-	for _, ap := range rows {
-		var sc struct {
-			ProviderUID string `json:"provider_uid"`
-			Lane        string `json:"lane"`
-		}
-		if ap.Kind != types.ApprovalCredentialReauth || ap.State != types.ApprovalPending ||
-			json.Unmarshal(ap.RequestedScope, &sc) != nil || sc.Lane != "" || ended[sc.ProviderUID] == "" {
-			continue
-		}
-		why := ended[sc.ProviderUID]
-		if held, ok := s.runSignInGrant(ctx, ap.RunID, sc.ProviderUID); ok {
-			why = signInEndReason(after, held)
-		}
-		if why != "" {
-			s.endSignInRequest(ctx, ap.ID, why)
-		}
+	why := ended[sc.ProviderUID]
+	if held, ok := s.runSignInGrant(ctx, ap.RunID, sc.ProviderUID); ok {
+		why = signInEndReason(after, held)
+	}
+	if why != "" {
+		s.endSignInRequest(ctx, ap.ID, why)
 	}
 }
 

@@ -6,8 +6,10 @@
 import * as React from "react";
 import { Link } from "react-router-dom";
 import { ArrowRight } from "lucide-react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import type { RunDetail } from "../../lib/types";
 import { runs as api } from "../../lib/api/runs";
+import { queryClient } from "../../lib/query-client";
 import { rowHeadline } from "../screens/runs/board-groups";
 import { AgentBadge, ConfinementChip } from "./primitives";
 import { runPath, useConsoleMode } from "./console-view";
@@ -36,31 +38,32 @@ export function RunContextRow({
    *  one run that can disagree. null = gone, or unreadable by this caller. */
   onRun?: (run: RunDetail | null) => void;
 }) {
-  // undefined = loading, null = fetch failed / run gone, RunDetail = loaded.
-  const [run, setRun] = React.useState<RunDetail | null | undefined>(undefined);
   const view = useConsoleMode();
-  // A ref, not a dependency: a fresh closure on every parent render must not
-  // re-fire the fetch (the reason attach-terminal.tsx keeps onClose in one).
+  // One read per row and run. Keeping the last run shown while another loads is what the row did before. A read that
+  // fails, or a run that is gone, is null.
+  const readId = React.useId();
+  const read = useQuery(
+    {
+      queryKey: ["run-context", readId, runId],
+      queryFn: () => api.getRun(runId).then((r) => r ?? null, () => null),
+      placeholderData: keepPreviousData,
+    },
+    queryClient,
+  );
+  // undefined = loading, null = fetch failed / run gone, RunDetail = loaded.
+  const run: RunDetail | null | undefined = read.data;
+  // onRun hears each answer once. A ref, not a dependency: a fresh closure on every parent render must not re-fire it
+  // (the reason attach-terminal.tsx keeps onClose in one). The run kept on screen while the next one loads is not an
+  // answer.
   const onRunRef = React.useRef(onRun);
   React.useEffect(() => {
     onRunRef.current = onRun;
   }, [onRun]);
-
+  // An answer is its run and the time it landed: two runs that are both gone are two answers.
+  const answer = read.isPlaceholderData || run === undefined ? "" : `${runId} ${read.dataUpdatedAt}`;
   React.useEffect(() => {
-    let alive = true;
-    const settle = (r: RunDetail | null) => {
-      if (!alive) return;
-      setRun(r);
-      onRunRef.current?.(r);
-    };
-    api
-      .getRun(runId)
-      .then((r) => settle(r ?? null))
-      .catch(() => settle(null));
-    return () => {
-      alive = false;
-    };
-  }, [runId]);
+    if (answer !== "") onRunRef.current?.(run ?? null);
+  }, [answer, run]);
 
   return (
     <Link

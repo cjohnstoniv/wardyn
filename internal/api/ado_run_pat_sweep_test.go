@@ -99,6 +99,27 @@ func TestRunPATSweepLeavesRetainedTokensOnLiveRun(t *testing.T) {
 	}
 }
 
+// The sweep's pause revoke is decided again under the run's token lock: a run that resumed, and minted a new
+// token, before the sweep took the lock keeps that token and an active cache; a run still paused loses it.
+func TestRunPATSweepPauseRevokeRechecksUnderTheLock(t *testing.T) {
+	ctx := context.Background()
+	fx := newADOPATFixture(t)
+	first := fx.ok(t, "dev.azure.com", nil)
+	fx.srv.revokeRunPATsIf(ctx, fx.run.ID, adoPATRevokePause, fx.srv.runStillPaused(fx.run.ID))
+	if _, live := fx.pats.live[first.JTI]; !live || len(fx.st.unrevoked(t)) != 1 {
+		t.Fatalf("token live=%v open rows=%d after a pause revoke on a run that is not paused, want it kept", live, len(fx.st.unrevoked(t)))
+	}
+	if again := fx.ok(t, "dev.azure.com", nil); again.JTI != first.JTI {
+		t.Fatalf("the cache was marked paused: next resolve minted %s, want the live token %s", again.JTI, first.JTI)
+	}
+	now := fx.srv.cfg.Now()
+	fx.st.edit(fx.run.ID, func(r *types.AgentRun) { r.PausedAt = &now })
+	fx.srv.revokeRunPATsIf(ctx, fx.run.ID, adoPATRevokePause, fx.srv.runStillPaused(fx.run.ID))
+	if _, live := fx.pats.live[first.JTI]; live || len(fx.st.unrevoked(t)) != 0 {
+		t.Fatalf("token live=%v open rows=%d after a pause revoke on a paused run, want it revoked", live, len(fx.st.unrevoked(t)))
+	}
+}
+
 // A create answered with a transient status is a 503 the proxy retries, not a
 // 403 refusal.
 func TestAdoRunPATRefusalTransientIs503(t *testing.T) {

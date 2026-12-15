@@ -8,9 +8,10 @@
       Each is ^(p1|p2|...) over name prefixes, so it stays a few kilobytes however many tests there are: a list of
       whole names passes the kernel's 128 KiB limit on one argument. The prefixes are prefix-free, so a name matches
       exactly one; the same input always gives the same output.
-  test_slices.py check <all.list> <skipped.list> <sel_1.list>,<out_1.json> [<sel_i.list>,<out_i.json>...]
+  test_slices.py check <all.list> <skipped.list> <sel_1.list>,<out_1.json>[,<i>] [<sel_i.list>,<out_i.json>[,<i>]...]
       all.list: every top-level name. skipped.list: names quarantined as whole tests. sel_i.list: what the binary's
-      own matcher selects for slice i (`-test.list=<pattern i>`). out_i.json: slice i's test2json stream.
+      own matcher selects for slice i (`-test.list=<pattern i>`). out_i.json: slice i's test2json stream. <i>, when
+      given, is the slice's number in messages (a part of a split checks slices 3 and 4, say); else its position.
       Exit 1 when a name is selected by no slice or by two, when a selected name (not quarantined, not a benchmark)
       has no pass, fail or skip in its own slice, or when a slice has an outcome for a name it did not select.
 """
@@ -83,10 +84,14 @@ def outcomes(path):
 def check(argv):
     listed = set(read_names(argv[0]))
     skipped = set(read_names(argv[1]))
-    slices = [pair.split(",", 1) for pair in argv[2:]]
+    slices = []
+    for pos, pair in enumerate(argv[2:], 1):
+        sel_path, out_path = pair.split(",", 1)
+        m = re.fullmatch(r"(.*),([1-9][0-9]*)", out_path)
+        slices.append((int(m.group(2)), sel_path, m.group(1)) if m else (pos, sel_path, out_path))
     bad = []
     owner = {}
-    for i, (sel_path, _) in enumerate(slices, 1):
+    for i, sel_path, _ in slices:
         for name in read_names(sel_path):
             if name not in listed:
                 bad.append(f"slice {i} selects {name}, which the binary does not list")
@@ -97,7 +102,7 @@ def check(argv):
     for name in sorted(listed - owner.keys()):
         bad.append(f"{name} is selected by no slice")
     ran = 0
-    for i, (sel_path, out_path) in enumerate(slices, 1):
+    for i, sel_path, out_path in slices:
         sel = set(read_names(sel_path))
         got = outcomes(out_path)
         want = {t for t in sel if t not in skipped and not t.startswith("Benchmark")}

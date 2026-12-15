@@ -106,7 +106,7 @@ func (s *Server) desktopRun(w http.ResponseWriter, r *http.Request) (types.Agent
 	if !ok {
 		return types.AgentRun{}, types.DesktopControls{}, false
 	}
-	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrAdmin)
+	run, ok := s.getRunForAccess(w, r, id, s.ownsRunOrAdmin)
 	if !ok {
 		return run, types.DesktopControls{}, false
 	}

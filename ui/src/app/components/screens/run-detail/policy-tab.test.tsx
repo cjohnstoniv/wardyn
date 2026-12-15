@@ -10,7 +10,7 @@
 // character, so this file asserts through the copy module for the sentences
 // and literally for the parts the mock fixes.
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { RunDetail, RunPolicyChange, RunPolicySpec, RunPolicyView } from "../../../lib/types";
 
@@ -26,11 +26,12 @@ vi.mock("../../wardyn/model-access-context", () => ({
 }));
 
 import { aheadByHours } from "../../../lib/test-clock";
-import { toYaml } from "../../wardyn/yaml-block";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { PolicyTab } from "./policy-tab";
-import { AS_VALUE, AS_VALUE_CAUSE, CHANGE_HEADING, POLICY_TAB } from "./policy-tab-copy";
-import { GIT_PAT_SCOPE } from "../../wardyn/copy";
+import { AS_VALUE, AS_VALUE_CAUSE, CHANGE_HEADING, POLICY_TAB, IP_LITERALS, SUMMARY } from "./policy-tab-copy";
+import { WALL_PRESETS } from "../../wardyn/copy/wall-presets";
+import { RUN_COMPUTER_FOLDER } from "../../wardyn/copy/runners";
+import { LOCAL_FOLDERS } from "../../wardyn/copy/local-folders";
 
 const RUN = {
   id: "run-1",
@@ -102,6 +103,16 @@ beforeEach(() => {
   getPolicyMock.mockReset();
 });
 
+function sectionFor(title: string): HTMLElement {
+  return screen.getByRole("heading", { name: title, level: 4 }).parentElement!;
+}
+
+function rowValue(section: string, label: string): HTMLElement {
+  // A section can share its title with its only row (Credentials, Traffic checks).
+  const dt = within(sectionFor(section)).getAllByText(label).find((el) => el.tagName === "DT");
+  return dt!.nextElementSibling as HTMLElement;
+}
+
 describe("PolicyTab — states", () => {
   it("shows the lead, the source line and the sentence for a recorded run", async () => {
     show(view());
@@ -123,7 +134,7 @@ describe("PolicyTab — states", () => {
   it("never: S-28 under the source line, with no policy and no scope sentence", async () => {
     show(view({ state: "never", spec: undefined, source: { kind: "inline" } }));
     await ready();
-    expect(screen.getByText("Started from a policy written for this run.")).toBeInTheDocument();
+    expect(screen.getByText(POLICY_TAB.sourceInline)).toBeInTheDocument();
     expect(screen.getByText("This run stopped before its sandbox was set up, so no policy was applied to it.")).toBeInTheDocument();
     expect(screen.queryByText(POLICY_TAB.scope)).not.toBeInTheDocument();
   });
@@ -177,12 +188,54 @@ describe("PolicyTab — states", () => {
   });
 });
 
+describe("PolicyTab — answers that arrive out of order", () => {
+  const sourceName = (name: string) => view({ source: { kind: "stored", policy_id: "p1", name } });
+  const hold = () => {
+    let release!: (v: RunPolicyView) => void;
+    const promise = new Promise<RunPolicyView>((ok) => (release = ok));
+    return { promise, release };
+  };
+
+  it("a read dropped by a state change never replaces the newer answer, however late it lands", async () => {
+    const stale = hold();
+    getPolicyMock.mockReturnValueOnce(stale.promise).mockResolvedValueOnce(sourceName("zeta"));
+    const tree = (run: RunDetail) => (
+      <OperatorProvider operator={false} principal="dana@acme.example">
+        <PolicyTab run={run} />
+      </OperatorProvider>
+    );
+    const { rerender } = render(tree(RUN));
+    rerender(tree({ ...RUN, state: "COMPLETED" }));
+    await screen.findByText(/zeta/);
+    await act(async () => stale.release(sourceName("omega")));
+    expect(screen.queryByText(/omega/)).not.toBeInTheDocument();
+    expect(screen.getByText(/zeta/)).toBeInTheDocument();
+  });
+
+  it("a read for a run the tab has left never shows over the run now read", async () => {
+    const first = hold();
+    const second = hold();
+    getPolicyMock.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const tree = (run: RunDetail) => (
+      <OperatorProvider operator={false} principal="dana@acme.example">
+        <PolicyTab run={run} />
+      </OperatorProvider>
+    );
+    const { rerender } = render(tree(RUN));
+    rerender(tree({ ...RUN, id: "run-2" }));
+    await act(async () => first.release(sourceName("alpha")));
+    expect(screen.queryByText(/alpha/)).not.toBeInTheDocument();
+    await act(async () => second.release(sourceName("beta")));
+    expect(await screen.findByText(/beta/)).toBeInTheDocument();
+  });
+});
+
 describe("PolicyTab — the source line for each kind (S-3..S-10)", () => {
   const cases: [string, RunPolicyView["source"], string][] = [
     ["saved", { kind: "stored", name: "ci" }, 'Started from the saved policy "ci".'],
     ["saved, deleted", { kind: "stored", name: "ci", deleted: true }, 'Started from the saved policy "ci", which has since been deleted.'],
     ["saved, deleted, no name", { kind: "stored", deleted: true }, "Started from a saved policy that has since been deleted."],
-    ["inline", { kind: "inline" }, "Started from a policy written for this run."],
+    ["inline", { kind: "inline" }, POLICY_TAB.sourceInline],
     ["default", { kind: "default" }, "Started from your organization's default policy."],
     ["profile", { kind: "unit", name: "walled" }, "Started from the walled governance profile."],
     ["unknown", { kind: "unknown" }, "Wardyn set this policy for this run."],
@@ -259,7 +312,7 @@ describe("PolicyTab — changes grouped by cause", () => {
     await ready();
     for (const h of [
       "Added for the workspace",
-      "Added so the run can reach its code",
+      CHANGE_HEADING.source_control,
       "Added for an attached component",
       "Added so the agent can reach its model",
       "Switched to your organization's package mirror",
@@ -269,12 +322,12 @@ describe("PolicyTab — changes grouped by cause", () => {
       expect(screen.getByRole("heading", { name: h })).toBeInTheDocument();
     }
     const mirror = screen.getByRole("heading", { name: "Switched to your organization's package mirror" }).parentElement!;
-    expect(within(mirror).getByText("npm.mirror.acme.example:443").parentElement).toHaveTextContent("Added at start");
-    expect(within(mirror).getByText("registry.npmjs.org").parentElement).toHaveTextContent("Removed at start");
+    expect(within(mirror).getByText("npm.mirror.acme.example:443").parentElement).toHaveTextContent(POLICY_TAB.chipAdded);
+    expect(within(mirror).getByText("registry.npmjs.org").parentElement).toHaveTextContent(POLICY_TAB.chipRemoved);
   });
 
   it("reads the IP-address switch as the setting, labelled, for an addition and a removal", async () => {
-    const ON = "When allow-all egress is on, refuse connections to IP addresses unless they are listed exactly in Allowed hosts.";
+    const ON = IP_LITERALS.on;
     show(
       view({
         changes: [
@@ -286,12 +339,12 @@ describe("PolicyTab — changes grouped by cause", () => {
     await ready();
     const set = screen.getByRole("heading", { name: CHANGE_HEADING.overlay }).parentElement!;
     const added = within(set).getByText(ON).parentElement!;
-    expect(added).toHaveTextContent("Added at start");
+    expect(added).toHaveTextContent(POLICY_TAB.chipAdded);
     expect(added).toHaveTextContent("IP addresses");
     expect(within(set).getByText(ON)).not.toHaveClass("font-mono");
     const launch = screen.getByRole("heading", { name: CHANGE_HEADING.launch }).parentElement!;
     const removed = within(launch).getByText(ON).parentElement!;
-    expect(removed).toHaveTextContent("Removed at start");
+    expect(removed).toHaveTextContent(POLICY_TAB.chipRemoved);
     expect(removed).toHaveTextContent("IP addresses");
     expect(removed).not.toHaveTextContent("Refuse IP addresses");
     expect(screen.queryByText("true")).not.toBeInTheDocument();
@@ -322,21 +375,21 @@ describe("PolicyTab — changes grouped by cause", () => {
     await ready();
     const h = screen.getByRole("heading", { name: /^Blocked when the run was restarted on / });
     expect(h.textContent).toMatch(/Sep 29, 2026/);
-    expect(within(h.parentElement!).getByText("paste.example").parentElement).not.toHaveTextContent("Added at start");
+    expect(within(h.parentElement!).getByText("paste.example").parentElement).not.toHaveTextContent(POLICY_TAB.chipAdded);
   });
 
   it("disk size (S-22): a bare number reads as MiB, with no chip", async () => {
     show(view({ changes: [change({ cause: "org_disk", field: "resources.disk_mib", added: ["20480"] })] }));
     await ready();
     const g = screen.getByRole("heading", { name: "Disk size set from your organization's default" }).parentElement!;
-    expect(within(g).getByText("20480 MiB").parentElement).not.toHaveTextContent("Added at start");
+    expect(within(g).getByText("20480 MiB").parentElement).not.toHaveTextContent(POLICY_TAB.chipAdded);
   });
 
   it("disk size from a pool's default reads as the pool's, with no chip", async () => {
     show(view({ changes: [change({ cause: "pool_disk", field: "resources.disk_mib", added: ["20480"] })] }));
     await ready();
     const g = screen.getByRole("heading", { name: "Disk size set from this pool's default" }).parentElement!;
-    expect(within(g).getByText("20480 MiB").parentElement).not.toHaveTextContent("Added at start");
+    expect(within(g).getByText("20480 MiB").parentElement).not.toHaveTextContent(POLICY_TAB.chipAdded);
   });
 
   describe("limits: whose limits", () => {
@@ -390,7 +443,7 @@ describe("PolicyTab — changes grouped by cause", () => {
       show(walls);
       await ready();
       const group = (heading: string) => screen.getByRole("heading", { name: heading }).parentElement!;
-      const rows = [within(group("Your walls")).getByText("pypi.org").closest("li")!, within(group("Added so the run can reach its code")).getByText("registry.example.com").closest("li")!];
+      const rows = [within(group("Your walls")).getByText("pypi.org").closest("li")!, within(group(CHANGE_HEADING.source_control)).getByText("registry.example.com").closest("li")!];
       expect(rows[0]).toHaveTextContent("pypi.orgAllowed hostsRemoved at start");
       expect(rows[1]).toHaveTextContent("registry.example.comAllowed hostsAdded at start");
       expect(rows[0].className).toBe(rows[1].className);
@@ -436,7 +489,7 @@ describe("PolicyTab — changes grouped by cause", () => {
       }),
     );
     await ready();
-    expect(rowValue("Files and code", "Repositories")).toHaveTextContent("acme/api at main → work/api" + "Added at start");
+    expect(rowValue(SUMMARY.files, "Repositories")).toHaveTextContent("acme/api at main → work/api" + POLICY_TAB.chipAdded);
   });
 
   it("reads single-value changes in the console's own words, never as wire codes", async () => {
@@ -466,7 +519,7 @@ describe("PolicyTab — changes grouped by cause", () => {
     await ready();
     const g = screen.getByRole("heading", { name: CHANGE_HEADING.limitsOwn }).parentElement!;
     expect(within(g).getByText("Any other host: Refused, then sent for approval")).toBeInTheDocument();
-    expect(within(g).queryByText("Refused, then sent for approval")).not.toBeInTheDocument();
+    expect(within(g).queryByText(SUMMARY.refusedThenApproval)).not.toBeInTheDocument();
   });
 
   it("a change to wait_for_review names the policy's own hold time, not the default", async () => {
@@ -486,8 +539,8 @@ describe("PolicyTab — changes grouped by cause", () => {
     show(view({ changes: [change({ cause: "workspace", field: "allowed_domains", added: ["registry.npmjs.org"] })] }));
     await ready();
     const row = rowValue("Network", "Allowed hosts");
-    expect(within(row).getByText("registry.npmjs.org").closest("li")).toHaveTextContent("Added at start");
-    expect(within(row).getByText("api.anthropic.com").closest("li")).not.toHaveTextContent("Added at start");
+    expect(within(row).getByText("registry.npmjs.org").closest("li")).toHaveTextContent(POLICY_TAB.chipAdded);
+    expect(within(row).getByText("api.anthropic.com").closest("li")).not.toHaveTextContent(POLICY_TAB.chipAdded);
   });
 
   it("lists a host launch removed among the allowed hosts, marked Removed at start", async () => {
@@ -502,248 +555,8 @@ describe("PolicyTab — changes grouped by cause", () => {
     );
     await ready();
     const row = rowValue("Network", "Allowed hosts");
-    expect(within(row).getByText("pypi.org").closest("li")).toHaveTextContent("Removed at start");
+    expect(within(row).getByText("pypi.org").closest("li")).toHaveTextContent(POLICY_TAB.chipRemoved);
     expect(within(row).queryByText("paste.example")).toBeNull();
-  });
-});
-
-function sectionFor(title: string): HTMLElement {
-  return screen.getByRole("heading", { name: title, level: 4 }).parentElement!;
-}
-
-function rowValue(section: string, label: string): HTMLElement {
-  // A section can share its title with its only row (Credentials, Traffic checks).
-  const dt = within(sectionFor(section)).getAllByText(label).find((el) => el.tagName === "DT");
-  return dt!.nextElementSibling as HTMLElement;
-}
-
-describe("PolicyTab — the Summary", () => {
-  it("renders every section from the policy, reusing the console's own wording", async () => {
-    show(view());
-    await ready();
-    expect(rowValue("Network", "Allowed hosts")).toHaveTextContent("api.anthropic.comregistry.npmjs.org");
-    expect(rowValue("Network", "Blocked hosts")).toHaveTextContent("corp.example");
-    expect(rowValue("Network", "Any other host")).toHaveTextContent("Refused, then sent for approval");
-    expect(rowValue("Barrier", "Minimum")).toHaveTextContent("Wall");
-    expect(rowValue("Barrier", "This run used")).toHaveTextContent("Wall");
-    expect(rowValue("Credentials", "GitHub access")).toHaveTextContent("acme/payments-api");
-    const pat = rowValue("Credentials", "Git access token");
-    expect(pat).toHaveTextContent("dev.azure.com");
-    expect(pat).toHaveTextContent("Needs approval");
-    expect(rowValue("Files and code", "Folders from the host")).toHaveTextContent(
-      "/home/agent/work/shared ← /srv/shared · Read-only",
-    );
-    expect(rowValue("Files and code", "Repositories")).toHaveTextContent("acme/payments-api → work/payments-api");
-    // One title, each rule listed beneath it.
-    expect(within(rowValue("Tools and pushes", "Tool rules")).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
-      "Bash — held",
-      "WebFetch — denied",
-    ]);
-    expect(rowValue("Tools and pushes", "Deny")).toHaveTextContent(".github/workflows/**");
-    expect(rowValue("Limits", "CPU")).toHaveTextContent("2 CPU");
-    expect(rowValue("Limits", "Memory")).toHaveTextContent("4096 MiB");
-    expect(rowValue("Limits", "Disk")).toHaveTextContent("10240 MiB");
-    expect(rowValue("Limits", "When idle")).toHaveTextContent("Stops after 60 minutes");
-    // A key the policy does not set has no row: no "None" or "Standard limit" filler.
-    for (const label of ["Request types", "Hold for review", "Pushes", "Processes", "Traffic checks", "UI apps"]) {
-      expect(screen.queryByText(label)).not.toBeInTheDocument();
-    }
-    expect(screen.queryByRole("heading", { name: "Apps" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Azure DevOps access" })).not.toBeInTheDocument();
-  });
-
-  it("describes allow-all in block-list terms, and draws no rows for what the policy does not set", async () => {
-    show(
-      view({
-        spec: {
-          allowed_domains: null,
-          allow_all_egress: true,
-          first_use_approval: "always_deny",
-          min_confinement_class: "CC1",
-          allowed_methods: ["GET", "POST"],
-        },
-      }),
-    );
-    await ready();
-    expect(rowValue("Network", "Allowed hosts")).toHaveTextContent("Allow-all egress (block-list only)");
-    expect(rowValue("Network", "Any other host")).toHaveTextContent("Refused");
-    expect(rowValue("Network", "Request types")).toHaveTextContent("GET, POST");
-    expect(rowValue("Barrier", "Minimum")).toHaveTextContent("Fence");
-    expect(screen.queryByText("Blocked hosts")).not.toBeInTheDocument();
-    for (const title of ["Credentials", "Files and code", "Tools and pushes", "Apps", "Limits"]) {
-      expect(screen.queryByRole("heading", { name: title })).not.toBeInTheDocument();
-    }
-    expect(screen.queryByText("None")).not.toBeInTheDocument();
-    expect(screen.queryByText("Standard limit")).not.toBeInTheDocument();
-  });
-
-  it("This run used is the run's actual barrier, not the policy's minimum", async () => {
-    show(view(), { run: { ...RUN, confinement_class: "CC3" } as RunDetail });
-    await ready();
-    expect(rowValue("Barrier", "Minimum")).toHaveTextContent("Wall");
-    expect(rowValue("Barrier", "This run used")).toHaveTextContent("Vault");
-    expect(screen.queryByText("This run requests")).not.toBeInTheDocument();
-  });
-
-  it("says how long a held connection waits, and shows apps, refs, any-branch pushes and traffic checks On", async () => {
-    show(
-      view({
-        spec: {
-          ...SPEC,
-          first_use_approval: "wait_for_review",
-          first_use_hold_seconds: 45,
-          git_push_any_branch: true,
-          ui_apps: [{ name: "vscode", port: 8080, path: "/" }],
-          workspace_repos: [{ repo: "acme/api", ref: "main", target: "work/api" }],
-          llm_inspection: { mode: "alert" },
-        },
-      }),
-    );
-    await ready();
-    expect(rowValue("Network", "Any other host")).toHaveTextContent("Held for up to 45 seconds while someone decides");
-    expect(rowValue("Tools and pushes", "Pushes")).toHaveTextContent("Any branch");
-    expect(rowValue("Apps", "UI apps")).toHaveTextContent("vscode → localhost:8080/");
-    expect(rowValue("Files and code", "Repositories")).toHaveTextContent("acme/api at main → work/api");
-    expect(rowValue("Network", "Traffic checks")).toHaveTextContent("On");
-  });
-
-  it("shows a git access token's narrowing: host, chips, and the repositories or every repository", async () => {
-    const grants = [
-      {
-        kind: "git_pat",
-        scope: { host: "gitlab.example.com", secret_name: "s", forge: "gitlab", repos: ["group/app", "group/libs/*"], access: "read", api: true },
-        requires_approval: false,
-      },
-      { kind: "git_pat", scope: { host: "git.example.com", secret_name: "t" }, requires_approval: false },
-      { kind: "git_pat", scope: { host: "none.example.com", secret_name: "u", repos: [] }, requires_approval: false },
-    ];
-    show(view({ spec: { ...SPEC, eligible_grants: grants } }));
-    await ready();
-    // One "Git access token" title; each grant is its host line, then what it is narrowed to.
-    expect(within(sectionFor("Credentials")).getAllByText("Git access token")).toHaveLength(1);
-    const rows = within(rowValue("Credentials", "Git access token")).getAllByRole("listitem");
-    expect(rows).toHaveLength(6);
-
-    expect(rows[0]).toHaveTextContent("gitlab.example.com");
-    expect(within(rows[0]).getByText("Read-only")).toBeInTheDocument();
-    expect(within(rows[0]).getByText(GIT_PAT_SCOPE.RUN_API)).toBeInTheDocument();
-    expect(rows[1]).toHaveTextContent("group/app, group/libs/*");
-    expect(rows[1]).not.toHaveTextContent(GIT_PAT_SCOPE.RUN_REPOS_ALL);
-    expect(within(rows[0]).getByText("Read-only").closest("[title]")).toHaveAttribute("title", GIT_PAT_SCOPE.HONESTY_TOKEN);
-
-    expect(rows[2]).toHaveTextContent("git.example.com");
-    expect(rows[3]).toHaveTextContent(GIT_PAT_SCOPE.RUN_REPOS_ALL);
-    expect(within(rows[2]).queryByText("Read-only")).not.toBeInTheDocument();
-    expect(within(rows[2]).queryByText(GIT_PAT_SCOPE.RUN_API)).not.toBeInTheDocument();
-
-    expect(rows[4]).toHaveTextContent("none.example.com");
-    expect(rows[5]).toHaveTextContent(GIT_PAT_SCOPE.REPOS_NONE);
-  });
-
-  it("shows Azure DevOps access only when the policy set capabilities", async () => {
-    show(view({ spec: { ...SPEC, azure_devops_capabilities: ["work_items.read"] } }));
-    await ready();
-    expect(screen.getByRole("heading", { name: "Azure DevOps access" })).toBeInTheDocument();
-  });
-});
-
-describe("PolicyTab — hidden values", () => {
-  const redactedSpec: RunPolicySpec = {
-    ...SPEC,
-    workspace_mounts: [{ source: "<redacted>", target: "/home/agent/work/shared", read_only: true }],
-  };
-
-  it("a member sees Hidden, with the reason on hover, in place of the folder source", async () => {
-    show(view({ spec: redactedSpec, redacted: true }));
-    await ready();
-    const hidden = within(sectionFor("Files and code")).getByRole("note", { name: "Hidden. Only a super admin can see this." });
-    expect(hidden).toHaveTextContent("Hidden");
-    expect(hidden).toHaveAttribute("title", "Only a super admin can see this.");
-    expect(sectionFor("Files and code")).not.toHaveTextContent("<redacted>");
-    expect(sectionFor("Files and code")).toHaveTextContent("/home/agent/work/shared");
-  });
-
-  it("a blanked source reads Hidden too", async () => {
-    show(view({ spec: { ...SPEC, workspace_mounts: [{ source: "", target: "/t" }] }, redacted: true }));
-    await ready();
-    expect(within(sectionFor("Files and code")).getByText("Hidden")).toBeInTheDocument();
-  });
-
-  it("an admin sees the folder, and no Hidden marker", async () => {
-    show(view());
-    await ready();
-    expect(within(sectionFor("Files and code")).queryByText("Hidden")).not.toBeInTheDocument();
-    expect(within(sectionFor("Files and code")).getByText(/← \/srv\/shared/)).toBeInTheDocument();
-  });
-
-  it("S-33 sits above the YAML only when values are hidden", async () => {
-    const user = userEvent.setup();
-    show(view({ spec: redactedSpec, redacted: true }));
-    await ready();
-    expect(screen.queryByText(POLICY_TAB.redacted)).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "YAML" }));
-    expect(screen.getByText("Values shown as <redacted> are hidden from you. Fill them in before using this as a policy.")).toBeInTheDocument();
-    expect(screen.getByText(/<redacted>/, { selector: "code *" })).toBeInTheDocument();
-  });
-
-  it("no S-33 for a reader who sees everything", async () => {
-    const user = userEvent.setup();
-    show(view());
-    await ready();
-    await user.click(screen.getByRole("button", { name: "YAML" }));
-    expect(screen.queryByText(POLICY_TAB.redacted)).not.toBeInTheDocument();
-  });
-});
-
-describe("PolicyTab — Summary / YAML switch and Copy YAML", () => {
-  it("opens on Summary, and the switch swaps it for the YAML block", async () => {
-    const user = userEvent.setup();
-    show(view());
-    await ready();
-    expect(screen.getByRole("button", { name: "Summary" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("heading", { name: "Network", level: 4 })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "YAML" }));
-    expect(screen.getByRole("button", { name: "YAML" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.queryByRole("heading", { name: "Network", level: 4 })).not.toBeInTheDocument();
-    // The block renders one div per line; joined back they are the document.
-    const lines = Array.from(document.querySelectorAll("pre code > div"), (d) => d.textContent);
-    expect(lines.join("\n")).toBe(toYaml(SPEC));
-    await user.click(screen.getByRole("button", { name: "Summary" }));
-    expect(screen.getByRole("heading", { name: "Network", level: 4 })).toBeInTheDocument();
-  });
-
-  it("the JSON view shows the same policy, with its own copy, and S-33 above it when values are hidden", async () => {
-    const user = userEvent.setup();
-    show(view({ redacted: true }));
-    await ready();
-    await user.click(screen.getByRole("button", { name: "JSON" }));
-    expect(screen.getByRole("button", { name: "JSON" })).toHaveAttribute("aria-pressed", "true");
-    const lines = Array.from(document.querySelectorAll("pre code > div"), (d) => d.textContent);
-    expect(lines.join("\n")).toBe(JSON.stringify(SPEC, null, 2));
-    expect(screen.getByRole("button", { name: "Copy JSON" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Copy YAML" })).not.toBeInTheDocument();
-    expect(screen.getByText(POLICY_TAB.redacted)).toBeInTheDocument();
-  });
-
-  it("Copy YAML writes exactly toYaml(spec), from either view, and confirms it", async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    // userEvent.setup() (earlier tests) leaves a getter-only clipboard stub behind.
-    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-    show(view());
-    await ready();
-    fireEvent.click(screen.getByRole("button", { name: "Copy YAML" }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
-    expect(writeText).toHaveBeenCalledWith(toYaml(SPEC));
-    expect(await screen.findByText("Copied")).toHaveAttribute("aria-live", "polite");
-  });
-
-  it("the scope sentence (S-32) foots both views", async () => {
-    const user = userEvent.setup();
-    show(view());
-    await ready();
-    expect(screen.getByText(POLICY_TAB.scope)).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "YAML" }));
-    expect(screen.getByText(POLICY_TAB.scope)).toBeInTheDocument();
   });
 });
 
@@ -760,7 +573,7 @@ describe("PolicyTab: the run's wall preset line", () => {
     show(view(), { run: withPreset({ scope: "person" }) });
     await ready();
     const line = screen.getByTestId("wall-preset-run-line");
-    expect(line).toHaveTextContent("Wall preset: a personal wall preset.");
+    expect(line).toHaveTextContent(WALL_PRESETS.RUN_LINE_PERSONAL);
     expect(line).not.toHaveTextContent("version");
   });
 
@@ -913,14 +726,14 @@ describe("PolicyTab — folders from your computer", () => {
     const run = { ...RUN, sync: { open: [], max_pull_bytes: 256 * 1024 * 1024, wall_layers: { max_pull_mib: { layer: "boundary" } } } } as RunDetail;
     show(view({ spec: { ...SPEC, local_folders: { max_pull_mib: 256 } } }), { run });
     const summary = within(await screen.findByTestId("policy-summary"));
-    expect(summary.getByText("Folders from your computer")).toBeInTheDocument();
+    expect(summary.getByText(RUN_COMPUTER_FOLDER.TITLE)).toBeInTheDocument();
     expect(summary.getByText("Wardyn boundary").closest("li")).toHaveTextContent("Brings back up to 256.0 MB per session");
   });
 
   it("a run whose sync view names no layer shows the walls with no chip", async () => {
     show(view({ spec: { ...SPEC, local_folders: { deny_pull: true } } }));
     const summary = within(await screen.findByTestId("policy-summary"));
-    expect(summary.getByText("Changes in the sandbox don't sync back to your computer")).toBeInTheDocument();
+    expect(summary.getByText(LOCAL_FOLDERS.DENY_PULL)).toBeInTheDocument();
     expect(summary.queryByText("Wardyn boundary")).toBeNull();
   });
 });

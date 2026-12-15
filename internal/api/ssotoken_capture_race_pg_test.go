@@ -33,7 +33,7 @@ import (
 // that swap then waits for the launch's move to land, so it runs against a
 // state it did not read and loses.
 type captureRaceStore struct {
-	store.PG
+	PG       store.PG
 	site     types.SiteConfig
 	audit    *memAudit
 	hold     types.RunState
@@ -135,7 +135,7 @@ func TestPG_SignInCapturedBeforeRunningIsKilled(t *testing.T) {
 			}
 			rn := &liveSandboxRunner{fakeRunner: &fakeRunner{}, live: map[string]bool{}}
 			h := newHarness(t)
-			cfg := baseTestConfig(h, st)
+			cfg := baseTestConfig(h, overPG(st))
 			cfg.Audit = audit
 			cfg.OIDC = &oidc.Authenticator{}
 			cfg.Runner = rn
@@ -156,7 +156,7 @@ func TestPG_SignInCapturedBeforeRunningIsKilled(t *testing.T) {
 			case <-time.After(30 * time.Second):
 				t.Fatalf("the sign-in launch never reached %s", hold)
 			}
-			if got, err := st.GetRun(context.Background(), runID); err != nil || got.State != hold {
+			if got, err := st.PG.GetRun(context.Background(), runID); err != nil || got.State != hold {
 				t.Fatalf("sign-in run before the capture = %s (%v), want %s", got.State, err, hold)
 			}
 
@@ -170,7 +170,7 @@ func TestPG_SignInCapturedBeforeRunningIsKilled(t *testing.T) {
 				t.Fatalf("the kill's swap from %s did not lose to the launch: the race was not forced", hold)
 			}
 
-			got, err := st.GetRun(context.Background(), runID)
+			got, err := st.PG.GetRun(context.Background(), runID)
 			if err != nil {
 				t.Fatal(err)
 			}

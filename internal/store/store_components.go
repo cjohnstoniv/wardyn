@@ -204,7 +204,7 @@ func insertRunComponents(ctx context.Context, q Querier, runID uuid.UUID, comps 
 		INSERT INTO run_components (run_id, ordinal, component_id, owner, name, version, definition, self_defined, mcp_harnesses)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`
 	for i, c := range comps {
-		def, err := marshalComponentDefinition(c.Definition)
+		def, err := marshalRunComponentDefinition(c)
 		if err != nil {
 			return err
 		}
@@ -270,6 +270,24 @@ func marshalComponentDefinition(d types.ComponentDefinition) ([]byte, error) {
 		return nil, fmt.Errorf("store: marshal component definition: %w", err)
 	}
 	return raw, nil
+}
+
+// runComponentOwnMCPKey is the member of a run component row's definition JSON that carries
+// RunComponent.OwnMCPKey: no definition field has that name, and the row needs no column of its own.
+const runComponentOwnMCPKey = "own_mcp_key"
+
+// marshalRunComponentDefinition is c's definition as its row stores it, with the OwnMCPKey member when set.
+func marshalRunComponentDefinition(c types.RunComponent) ([]byte, error) {
+	raw, err := marshalComponentDefinition(c.Definition)
+	if err != nil || !c.OwnMCPKey {
+		return raw, err
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, fmt.Errorf("store: mark run component definition: %w", err)
+	}
+	obj[runComponentOwnMCPKey] = json.RawMessage("true")
+	return json.Marshal(obj)
 }
 
 func scanComponent(row pgx.Row) (types.Component, error) {
@@ -346,5 +364,10 @@ func scanRunComponent(row pgx.Row) (types.RunComponent, error) {
 	if err := json.Unmarshal(def, &c.Definition); err != nil {
 		return types.RunComponent{}, fmt.Errorf("store: unmarshal run component definition: %w", err)
 	}
+	var mark map[string]json.RawMessage
+	if err := json.Unmarshal(def, &mark); err != nil {
+		return types.RunComponent{}, fmt.Errorf("store: unmarshal run component definition: %w", err)
+	}
+	c.OwnMCPKey = string(mark[runComponentOwnMCPKey]) == "true"
 	return c, nil
 }

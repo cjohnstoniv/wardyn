@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { DecisionBar } from "./decision-bar";
+import { RUNS_ROW_WORD } from "./copy/runs-landing";
 
 describe("DecisionBar", () => {
   it("says one decision needs you, then how many, and names the first request", () => {
@@ -25,7 +26,7 @@ describe("DecisionBar", () => {
 
   it("says an admin is needed, with no Review, when the viewer cannot decide", () => {
     render(<DecisionBar count={1} canDecide={false} onReview={() => {}} />);
-    expect(screen.getByTestId("decision-bar")).toHaveTextContent("Waiting for an admin");
+    expect(screen.getByTestId("decision-bar")).toHaveTextContent(RUNS_ROW_WORD.WAITING_FOR_ADMIN);
     expect(screen.queryByRole("button", { name: "Review" })).toBeNull();
   });
 });

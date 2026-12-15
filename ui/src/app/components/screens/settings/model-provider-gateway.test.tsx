@@ -22,6 +22,7 @@ import { OperatorProvider } from "../../wardyn/operator-context";
 import { AVAILABILITY } from "../../../lib/availability-copy";
 import { draftFrom, providerFrom, refusedField } from "./model-provider-draft";
 import { ModelProviderEditor } from "./model-provider-editor";
+import { OPERATOR_ONLY_REASON } from "../../wardyn/copy";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 const putMock = vi.fn();
@@ -167,7 +168,7 @@ describe("the switch, off", () => {
   it("an admin-only control: another person sees it dimmed with the reason", async () => {
     renderEditor(KEYS_ON, list([KEYS_ON]), false);
     expect(sw()).toBeDisabled();
-    expect(screen.getByText("Requires the admin role.")).toBeInTheDocument();
+    expect(screen.getByText(OPERATOR_ONLY_REASON)).toBeInTheDocument();
   });
 
   it("changes nothing a save writes: no gateway_identity key at all", async () => {

@@ -417,7 +417,7 @@ func TestPG_GovernanceChanges_RoleMappingConcurrentDeletesNeverEmptyTheMap(t *te
 
 // apiTokensDownPG is the store whose API tokens cannot be listed, the way an outage would leave it
 // after a held role-mapping change has committed.
-type apiTokensDownPG struct{ store.PG }
+type apiTokensDownPG struct{ PG store.PG }
 
 func (apiTokensDownPG) ListAPITokens(context.Context) ([]types.APIToken, error) {
 	return nil, errors.New("store unavailable")
@@ -445,7 +445,7 @@ func TestPG_GovernanceChanges_ApprovedRoleMappingDeleteSaysWhenTheTokensWereNotR
 		}
 		return got
 	}
-	if got := approve(e.otherServer(func(c *Config) { c.Store = apiTokensDownPG{e.pg} })); got.Failed == nil || !*got.Failed || got.Detail != roleTokensNotReached {
+	if got := approve(e.otherServer(func(c *Config) { c.Store = overPG(apiTokensDownPG{e.pg}) })); got.Failed == nil || !*got.Failed || got.Detail != roleTokensNotReached {
 		t.Errorf("approval with the tokens unreachable = %+v, want tokens_revocation_failed and the remedy", got)
 	}
 	if got := approve(e.srv); got.Failed != nil || got.Detail != "" {

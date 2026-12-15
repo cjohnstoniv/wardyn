@@ -32,6 +32,7 @@ func TestQueryAuditEventsForUnitsPG(t *testing.T) {
 	}
 
 	u1, u2, u3 := uuid.New(), uuid.New(), uuid.New()
+	persistUnitRows(t, ctx, pool, u1, u2, u3)
 	runIn := func(unit *uuid.UUID) uuid.UUID {
 		r := newRun(types.RunRunning)
 		r.UnitID = unit

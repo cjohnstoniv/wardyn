@@ -718,6 +718,10 @@ var auditActionGrammarAllow = map[string]bool{
 	// A sandbox's DNS lookup row (0.10), named by the DNS design before it met this grammar: "query" is a
 	// noun, the lookup the run made, with no imperative to stand in for it.
 	"run.dns.query": true,
+	// An adopted run's pod row (0.12), named by the adopted-pod design before it met this grammar: it says what
+	// Wardyn did with the pod a platform created (released it, or refused it), and "adoption" is the noun that
+	// design gave the whole workload kind.
+	"run.pod_adoption": true,
 	// #1428's per-person Azure DevOps token rows, named by its plan and its
 	// contract (ado_pat_contract.go) before they met this grammar; the docs lane
 	// settles the audit names against it, not the lane that first emits them.

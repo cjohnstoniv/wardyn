@@ -41,7 +41,7 @@ const gateway: ModelProvider = {
   kind: "custom_endpoint",
   harnesses: [{ harness: "claude-code" }, { harness: "codex-cli" }],
 };
-const sub: ModelProvider = { id: "claude-sub", name: "Claude subscription", kind: "anthropic_subscription", harnesses: [{ harness: "claude-code" }] };
+const sub: ModelProvider = { id: "claude-sub", name: M.KIND.anthropic_subscription, kind: "anthropic_subscription", harnesses: [{ harness: "claude-code" }] };
 const openai: ModelProvider = { id: "openai-key", kind: "openai_api_key", harnesses: [{ harness: "codex-cli" }] };
 
 function given(providers: ModelProvider[], connected: Record<string, number> = {}, roster: AgentProvider[] = []) {
@@ -99,7 +99,7 @@ describe("ModelProvidersList", () => {
 
   it.each([
     ["a Bedrock row", bedrock, "Bedrock (prod)", "Amazon Bedrock"],
-    ["a Claude subscription row", sub, "Claude subscription", "Claude subscription"],
+    ["a Claude subscription row", sub, M.KIND.anthropic_subscription, M.KIND.anthropic_subscription],
   ])("%s opens the editor on that provider (#538)", async (_, provider, name, kindChip) => {
     given([provider]);
     renderList();
@@ -155,10 +155,10 @@ describe("ModelProvidersList", () => {
     expect(row("corp-gateway").getByText(M.PROVIDES.TOKEN)).toBeInTheDocument();
     expect(row("corp-gateway").getByText("Default for Claude Code")).toBeInTheDocument();
     expect(row("corp-gateway").getByText("Used by Claude Code, Codex CLI")).toBeInTheDocument();
-    expect(row("anthropic-key").getAllByText("Anthropic API key")).toHaveLength(1);
+    expect(row("anthropic-key").getAllByText(M.KIND.anthropic_api_key)).toHaveLength(1);
     expect(row("anthropic-key").getByText(M.PROVIDES.KEY)).toBeInTheDocument();
     expect(row("anthropic-key").queryByText(/Default for/)).toBeNull();
-    expect(row("claude-sub").getAllByText("Claude subscription")).toHaveLength(1);
+    expect(row("claude-sub").getAllByText(M.KIND.anthropic_subscription)).toHaveLength(1);
     expect(row("claude-sub").getByText(PROVIDER_EDITOR.PROVIDES_CLAUDE)).toBeInTheDocument();
   });
 

@@ -11,11 +11,11 @@
 import * as React from "react";
 import { Button } from "../../../../ui/button";
 import { HttpError } from "../../../../../lib/api/core";
-import { walls as wallsApi, type PersonalWallsSpec } from "../../../../../lib/api/walls";
 import { useModelAccessDoor, useShellSetupStatus } from "../../../../wardyn/model-access-context";
 import { NR_SHARED } from "../../../../wardyn/copy/new-run/shared";
 import { NR_REVIEW } from "../../../../wardyn/copy/new-run/review";
 import { NR_TOOLS } from "../../../../wardyn/copy/new-run/tools";
+import { useWallsSpec } from "../../review/use-walls-spec";
 import { useAdoConnect } from "../../../../../lib/hooks/use-ado-connect";
 import { useOwnTokenRows } from "../../../../../lib/hooks/use-own-token-rows";
 import type { SCMAccessPAT } from "../../../../../lib/types/ado-pat";
@@ -93,12 +93,7 @@ export function ToolsStep({ go }: NewRunScreenProps) {
   const memory = rememberedPreset(presetId ?? "");
   const unavailable = presetUnavailable(presets, presetId, gone) ? { name: (gone && gone.id === presetId ? gone.name : memory?.name) ?? "", audience: memory?.audience ?? "" } : undefined;
   // The person's own walls, to name a host they leave out; a caller with none (or no way to read them) sees no such line.
-  const [walls, setWalls] = React.useState<PersonalWallsSpec>();
-  React.useEffect(() => {
-    let alive = true;
-    wallsApi.get().then((w) => alive && setWalls(w.spec), () => undefined);
-    return () => { alive = false; };
-  }, []);
+  const walls = useWallsSpec();
   // Connected: the shell reads the person's Azure DevOps answer again, and the server is asked about this run again.
   const connectAdo = async (connect: () => Promise<boolean | null>) => {
     if (await connect()) {

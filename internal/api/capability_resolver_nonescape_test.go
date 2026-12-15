@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -21,7 +20,7 @@ import (
 // so the table below can pin laziness (F7 rule 2) as well as answers. Its
 // subject filter mirrors the SQL, as capStore's does.
 type resolverTableStore struct {
-	store.Store
+	unsupportedRunStore
 	grants            []types.CapabilityGrant
 	enf               map[string]bool
 	grantsErr, enfErr error

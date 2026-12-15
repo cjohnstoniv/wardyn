@@ -113,10 +113,11 @@ export const approvals = {
   },
 
   // "Needs you" (#2963): a human_takeover request's three verbs (internal/api/approvals_takeover.go).
-  // POST /api/v1/approvals/{id}/take-over → the row and where the person drives.
-  async takeOver(id: string): Promise<ApprovalRequest & { surface: "desktop" | "terminal" }> {
+  // POST /api/v1/approvals/{id}/take-over → the row and where the person drives: the surface and, for a desktop, the UI app it
+  // means (a declared desktop app, or the built-in desktop of a VM run).
+  async takeOver(id: string): Promise<ApprovalRequest & { surface: "desktop" | "terminal"; app?: string }> {
     const res = await wfetch(`/approvals/${encodeURIComponent(id)}/take-over`, { method: "POST", asPerson: true });
-    return asJson<ApprovalRequest & { surface: "desktop" | "terminal" }>(res);
+    return asJson<ApprovalRequest & { surface: "desktop" | "terminal"; app?: string }>(res);
   },
 
   // POST /api/v1/approvals/{id}/hand-back

@@ -71,13 +71,15 @@ org_up() {
 }
 
 # register NAME RUNNERD CLI STATE: self-mint, register, then claim with the CLI of the runner's own version
-# (what `setup --claim` does). Sets RID.
+# (what `setup --claim` does). Sets RID. REGISTER_LIMITS, when set, is the runner's limit flags verbatim (default: only
+# --total-disk 20, the rest what the runner proposes for its computer: half its CPUs as Runs at once).
 register() {
-  local code
+  local code limits
+  read -ra limits <<<"${REGISTER_LIMITS:---total-disk 20}"
   code="$(api "${MEMBER_TOKEN}" POST /api/v1/me/runners/tokens '{}')"
   [[ "${code}" == 201 ]] || die "self-mint answered ${code} $(jq -c 'del(.token)' "${TMP}/resp.json")"
   jq -r .token "${TMP}/resp.json" >"${TMP}/reg-token" && chmod 600 "${TMP}/reg-token"
-  "$2" register --org "${ORG_URL}" --token-file "${TMP}/reg-token" --state-dir "$4" --name "$1" --total-disk 20 \
+  "$2" register --org "${ORG_URL}" --token-file "${TMP}/reg-token" --state-dir "$4" --name "$1" "${limits[@]}" \
     </dev/null >"${EVIDENCE_DIR}/register-$1.log" 2>&1 || { cat "${EVIDENCE_DIR}/register-$1.log"; die "$1: register failed"; }
   RID="$(jq -r .runner_id "$4/runner.json")"
   RIDS="${RIDS} ${RID}"

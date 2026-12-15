@@ -217,7 +217,35 @@ func lockRank(class int32) int { return slices.Index(LockOrder, class) }
 // one, so goroutines sharing a parent context never see each other's holds.
 type holds struct {
 	keys []LockKey
+	acqs []*acq    // each key's acquisition, parallel to keys; nil for the local locker's
 	conn *lockConn // nil for the local locker
+}
+
+// acq is the lifetime of one acquisition. Its holder ends it at release, so a context that outlives the release
+// cannot pass for the hold: not as a re-entry, and not as proof of the key to LockHeld, even when the same
+// session has taken the key again since.
+type acq struct{ ended atomic.Bool }
+
+// live is h without the keys their holders released: h itself when none was, nil when none is left.
+func (h *holds) live() *holds {
+	if h == nil || !h.released() {
+		return h
+	}
+	out := &holds{conn: h.conn}
+	for i, a := range h.acqs {
+		if !a.ended.Load() {
+			out.keys, out.acqs = append(out.keys, h.keys[i]), append(out.acqs, a)
+		}
+	}
+	if len(out.keys) == 0 {
+		return nil
+	}
+	return out
+}
+
+// released reports whether any key h carries was released by its holder.
+func (h *holds) released() bool {
+	return slices.ContainsFunc(h.acqs, func(a *acq) bool { return a.ended.Load() })
 }
 
 type holdsKey struct{}
@@ -418,6 +446,7 @@ type lockConn struct {
 	mu     sync.Mutex // serializes statements; the watcher only ever tries it
 	conn   *pgx.Conn
 	keys   []LockKey
+	gate   keyGate // the nested keys taken on this connection, one holder each (nestDedicated)
 	closed bool
 	// lost ends, with ErrLockLost as its cause, once the watcher finds the
 	// session no longer holds what it took. A release never ends it.
@@ -427,6 +456,69 @@ type lockConn struct {
 	fence     bool
 	stmts     fenceStmts
 	watchOnce sync.Once
+}
+
+// keyGate admits one holder of a key at a time within the process: a session's advisory lock is re-entrant, so the
+// session cannot tell two holders of one key apart.
+type keyGate struct {
+	mu sync.Mutex
+	m  map[LockKey]*gateEntry
+}
+
+// gateEntry is one key's turn in the gate: ch holds the holder's token, and refs counts the takes waiting for it or
+// holding it, so the entry is dropped when the last one leaves.
+type gateEntry struct {
+	ch   chan struct{}
+	refs int
+}
+
+// enter waits for k's turn until deadline (not at all for try), honouring ctx. ok is false, with a nil error, for a
+// try that found k held in this process.
+func (g *keyGate) enter(ctx context.Context, k LockKey, deadline time.Time, try bool) (_ *gateEntry, ok bool, _ error) {
+	g.mu.Lock()
+	if g.m == nil {
+		g.m = map[LockKey]*gateEntry{}
+	}
+	e := g.m[k]
+	if e == nil {
+		e = &gateEntry{ch: make(chan struct{}, 1)}
+		g.m[k] = e
+	}
+	e.refs++
+	g.mu.Unlock()
+	if try {
+		select {
+		case e.ch <- struct{}{}:
+			return e, true, nil
+		default:
+			g.leave(k, e, false)
+			return nil, false, nil
+		}
+	}
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	select {
+	case e.ch <- struct{}{}:
+		return e, true, nil
+	case <-timer.C:
+		g.leave(k, e, false)
+		return nil, false, fmt.Errorf("%w: %v", ErrLockBusy, k)
+	case <-ctx.Done():
+		g.leave(k, e, false)
+		return nil, false, fmt.Errorf("%w: waiting for %v: %w", ErrLockBusy, k, ctx.Err())
+	}
+}
+
+// leave gives k's turn back (when held) and drops the entry once no take waits for it or holds it.
+func (g *keyGate) leave(k LockKey, e *gateEntry, held bool) {
+	if held {
+		<-e.ch
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if e.refs--; e.refs == 0 {
+		delete(g.m, k)
+	}
 }
 
 func (c *lockConn) close() {
@@ -536,6 +628,9 @@ func LockHeld(ctx context.Context) error {
 	if h.conn == nil {
 		return nil
 	}
+	if h.released() {
+		return fmt.Errorf("%w: the hold was released", ErrLockLost)
+	}
 	c := h.conn
 	if c.fence {
 		return c.fenceHeld(h.keys)
@@ -592,7 +687,7 @@ func (l *PGLocker) LockQueued(ctx context.Context, k LockKey, wait time.Duration
 // lock takes k: nested on ctx's live hold, on the fence path for a run's start lock that is not queued, or on a
 // connection of its own.
 func (l *PGLocker) lock(ctx context.Context, k LockKey, wait time.Duration, try, queued bool) (context.Context, func(), bool, error) {
-	if h := heldFrom(ctx); h != nil && h.conn != nil && !h.conn.isClosed() {
+	if h := heldFrom(ctx).live(); h != nil && h.conn != nil && !h.conn.isClosed() {
 		return l.nest(ctx, h, k, wait, try)
 	}
 	// A hold whose connection is gone, or the local locker's, is not a hold
@@ -644,13 +739,15 @@ func (l *PGLocker) lock(ctx context.Context, k LockKey, wait time.Duration, try,
 		return ctx, nil, false, err
 	}
 
-	hctx, hcancel := context.WithCancelCause(withHolds(ctx, &holds{keys: []LockKey{k}, conn: lc}))
+	a := &acq{}
+	hctx, hcancel := context.WithCancelCause(withHolds(ctx, &holds{keys: []LockKey{k}, acqs: []*acq{a}, conn: lc}))
 	stop := make(chan struct{})
 	go lc.watch(hcancel, stop, LockWatchInterval)
 	endWatch := watchHold(k)
 	var once sync.Once
 	release := func() {
 		once.Do(func() {
+			a.ended.Store(true)
 			endWatch()
 			close(stop)
 			lc.close()
@@ -677,45 +774,69 @@ func (l *PGLocker) nest(ctx context.Context, h *holds, k LockKey, wait time.Dura
 	if h.conn.fence {
 		return l.fence.nest(ctx, h, k, wait, try)
 	}
+	return l.nestDedicated(ctx, h, k, wait, try)
+}
+
+// nestDedicated takes k on h's dedicated connection. A session's advisory lock is re-entrant, so the connection's
+// gate admits one acquisition of k at a time until its release: a sibling that shares the parent's context waits
+// for it, or is refused, as it would on another session. The returned context ends at release.
+func (l *PGLocker) nestDedicated(ctx context.Context, h *holds, k LockKey, wait time.Duration, try bool) (context.Context, func(), bool, error) {
 	budget := wait
 	if try || budget <= 0 {
 		budget = 10 * time.Second
 	}
-	nctx, cancel := context.WithTimeout(ctx, budget+lockTimeoutMargin)
-	defer cancel()
 	lc := h.conn
+	deadline := time.Now().Add(budget)
+	e, ok, err := lc.gate.enter(ctx, k, deadline, try)
+	if err != nil || !ok {
+		return ctx, nil, false, err
+	}
+	left := max(time.Until(deadline), time.Millisecond)
+	sctx, cancel := context.WithTimeout(ctx, left+lockTimeoutMargin)
+	defer cancel()
 	lc.mu.Lock()
 	defer lc.mu.Unlock()
 	if lc.closed {
+		lc.gate.leave(k, e, true)
 		return ctx, nil, false, fmt.Errorf("%w: the enclosing lock was released or lost", ErrLockUnavailable)
 	}
-	got, err := lc.take(nctx, k, try, budget)
-	if err != nil {
+	got, err := lc.take(sctx, k, try, left)
+	if err != nil || !got {
 		// A statement that failed for any reason but the wait means the
 		// session is suspect; the watcher confirms and cancels.
+		lc.gate.leave(k, e, true)
 		return ctx, nil, false, err
 	}
-	if !got {
-		return ctx, nil, false, nil
-	}
 	lc.keys = append(lc.keys, k)
+	a := &acq{}
+	nctx, ncancel := context.WithCancelCause(withHolds(ctx, &holds{
+		keys: append(slices.Clone(h.keys), k), acqs: append(slices.Clone(h.acqs), a), conn: lc,
+	}))
 	var once sync.Once
 	release := func() {
 		once.Do(func() {
-			lc.mu.Lock()
-			defer lc.mu.Unlock()
-			if lc.closed {
-				return
-			}
-			bg, bcancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer bcancel()
-			lc.conn.Exec(bg, `SELECT pg_advisory_unlock($1, $2)`, k.Class, k.Obj) //nolint:errcheck // best-effort; the session ending drops it
-			if i := slices.Index(lc.keys, k); i >= 0 {
-				lc.keys = slices.Delete(lc.keys, i, i+1)
-			}
+			a.ended.Store(true)
+			lc.release(k)
+			lc.gate.leave(k, e, true)
+			ncancel(context.Canceled)
 		})
 	}
-	return withHolds(ctx, &holds{keys: append(slices.Clone(h.keys), k), conn: lc}), release, true, nil
+	return nctx, release, true, nil
+}
+
+// release unlocks the nested k and drops it from the keys the watcher verifies.
+func (c *lockConn) release(k LockKey) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return
+	}
+	bg, bcancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer bcancel()
+	c.conn.Exec(bg, `SELECT pg_advisory_unlock($1, $2)`, k.Class, k.Obj) //nolint:errcheck // best-effort; the session ending drops it
+	if i := slices.Index(c.keys, k); i >= 0 {
+		c.keys = slices.Delete(c.keys, i, i+1)
+	}
 }
 
 // watch cancels the hold's context, and ends c.lost, with ErrLockLost when the

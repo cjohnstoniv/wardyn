@@ -610,7 +610,7 @@ func TestProviderSignInReauth(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, p, ap := raise(t)
-			f.srv.resolvePendingReauth(context.Background(), tc.scope(p), "alice@example.com", later())
+			f.srv.resolvePendingReauth(context.Background(), tc.scope(p), "alice@example.com", later().CreatedAt, loginRunRef(later().ID))
 			got, _ := f.srv.cfg.Approvals.Get(context.Background(), ap.ID)
 			if (got.State == types.ApprovalApproved) != tc.resolves {
 				t.Fatalf("state = %s, resolves = %v", got.State, tc.resolves)
@@ -626,7 +626,7 @@ func TestProviderSignInReauth(t *testing.T) {
 		}
 		ap := onlyReauthRow(t, f.srv)
 		f.srv.resolvePendingReauth(context.Background(),
-			awsSSOScope{perUser: true, owner: "alice@example.com", provider: uuid.NewString()}, "alice@example.com", later())
+			awsSSOScope{perUser: true, owner: "alice@example.com", provider: uuid.NewString()}, "alice@example.com", later().CreatedAt, loginRunRef(later().ID))
 		if got, _ := f.srv.cfg.Approvals.Get(context.Background(), ap.ID); got.State != types.ApprovalPending {
 			t.Fatalf("a provider sign-in resolved a roster hold: %s", got.State)
 		}

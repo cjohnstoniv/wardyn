@@ -42,9 +42,9 @@ var framingHeaders = []string{
 	"Accept-Encoding", "Range", "If-Range",
 }
 
-// credentialNameWords make a name read as a credential. The gateway's credential is the injected one; an
+// credentialNameWords are the words that make a name read as a credential. The gateway's credential is the injected one; an
 // admin who needs another secret on the wire uses a second integration, not a plain-text header.
-var credentialNameWords = []string{"key", "token", "secret", "auth", "password", "cookie", "credential"}
+var credentialNameWords = []string{"key", "token", "secret", "auth", "password", "cookie", "credential", "authorization", "authentication", "authenticate", "oauth"}
 
 // skKeyValue is the shape of the common "sk-" API keys, which the content scanner's catalog leaves out.
 var skKeyValue = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}`)
@@ -62,7 +62,7 @@ func ReservedExtraHeader(name string, own ...string) error {
 	if err := reservedHeaderName(name, own, true); err != nil {
 		return err
 	}
-	return credentialNameRefusal(name, true)
+	return credentialNameRefusal(name)
 }
 
 // StoredExtraHeaderRefusal is the rule a header already stored passed when it was saved: names are compared
@@ -73,7 +73,7 @@ func StoredExtraHeaderRefusal(name string, own ...string) error {
 	if !egress.ValidHeaderName(name) {
 		return fmt.Errorf("%q is not a valid HTTP header name", name)
 	}
-	return cmp.Or(reservedHeaderName(name, own, false), credentialNameRefusal(name, false))
+	return cmp.Or(reservedHeaderName(name, own, false), storedCredentialNameRefusal(name))
 }
 
 // reservedHeaderName is ReservedExtraHeader's check against the lists of names the proxy owns. folded
@@ -120,21 +120,80 @@ func plainHeaderName(name string) bool {
 	return true
 }
 
-// credentialNameRefusal says why name reads as a credential, or nil.
-func credentialNameRefusal(name string, folded bool) error {
-	// "portkey" is a product name, not a key: without it the name of the gateway this exists for
-	// (x-portkey-provider) would read as a credential. x-portkey-api-key still does, by "key" in "api-key".
-	// It is removed from the name as written, before punctuation is dropped, so "x-port-key" is no portkey.
-	scan := strings.ReplaceAll(strings.ToLower(name), "portkey", "")
-	if folded {
-		scan = headerfold.Fold(scan)
-	}
-	for _, word := range credentialNameWords {
-		if strings.Contains(scan, word) {
-			return fmt.Errorf("%q reads as a credential (its name contains %q)", name, word)
+// credentialNameCompounds are credential words that run two words together; they match a whole token, which
+// catches the all-caps spellings (X-APIKEY) that camelCase cannot split.
+var credentialNameCompounds = []string{"apikey", "authkey", "accesskey", "authtoken", "accesstoken", "secretkey", "privatekey", "clientsecret", "sessiontoken", "refreshtoken", "bearertoken"}
+
+// credentialNameSuffixes end a token that reads as a credential when the name is written in one case
+// (x-dbpassword, x-usertoken, x-sessioncookie). Only the end of a token counts, never its start or middle, so
+// Tokenizer is no match. credentialNamePasswdSuffix is the one suffix that the rule for a stored config leaves out.
+var credentialNameSuffixes = []string{"password", "token", "secret", "credential", "cookie"}
+
+const credentialNamePasswdSuffix = "passwd"
+
+// credentialNameRefusal says why name reads as a credential, or nil. The name is cut into tokens at every
+// byte that is not an ASCII letter or digit, between a letter and a digit, and at camelCase steps (ApiKey,
+// APIKey), read as written. A name is a credential name when a token, ignoring case and one trailing "s", is a
+// credential word or one of credentialNameCompounds, or ends with one of credentialNameSuffixes or "passwd". A
+// word inside a longer token (Monkey, Keyring, Tokenizer, Author) is not a match, "key" and "auth" need a whole
+// token, and a token of digits matches nothing. One rule for a save, the startup skip and the send, so a name
+// that is sent is one the save accepts. A product name such as portkey is one token that is no credential word,
+// so x-portkey-provider needs no exemption while x-portkey-api-key is still refused by "key", and
+// X-PortKey-Provider is refused because camelCase makes Key a whole token.
+func credentialNameRefusal(name string) error { return credentialNameCheck(name, true) }
+
+// CredentialNameRefusal is the credential-word part of ReservedExtraHeader alone, on name as written: why a
+// word of name reads as a credential, or nil.
+func CredentialNameRefusal(name string) error { return credentialNameRefusal(name) }
+
+// storedCredentialNameRefusal is credentialNameRefusal for a config already stored: the "passwd" suffix is left
+// out, since the rule a stored config passed when it was saved did not read it. A stored config is never refused
+// here for a spelling that rule did not see; the startup skip drops such an extra and a new save refuses it.
+func storedCredentialNameRefusal(name string) error { return credentialNameCheck(name, false) }
+
+func credentialNameCheck(name string, passwdSuffix bool) error {
+	for _, tok := range nameTokens(name) {
+		lower := strings.ToLower(tok)
+		for _, form := range []string{lower, strings.TrimSuffix(lower, "s")} {
+			if slices.Contains(credentialNameWords, form) || slices.Contains(credentialNameCompounds, form) ||
+				slices.ContainsFunc(credentialNameSuffixes, func(suf string) bool { return strings.HasSuffix(form, suf) }) ||
+				passwdSuffix && strings.HasSuffix(form, credentialNamePasswdSuffix) {
+				return fmt.Errorf("%q reads as a credential (its name has the word %q)", name, tok)
+			}
 		}
 	}
 	return nil
+}
+
+// nameTokens cuts name at bytes that are no ASCII letter or digit, between a letter and a digit, and before
+// an upper-case letter that follows a lower-case one (ApiKey) or that starts a capitalised word after an
+// upper-case run (APIKey).
+func nameTokens(name string) []string {
+	upper := func(c byte) bool { return c >= 'A' && c <= 'Z' }
+	lower := func(c byte) bool { return c >= 'a' && c <= 'z' }
+	digit := func(c byte) bool { return c >= '0' && c <= '9' }
+	var toks []string
+	start := -1
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case !upper(c) && !lower(c) && !digit(c):
+			if start >= 0 {
+				toks = append(toks, name[start:i])
+				start = -1
+			}
+		case start < 0:
+			start = i
+		case digit(c) != digit(name[i-1]),
+			upper(c) && (lower(name[i-1]) || upper(name[i-1]) && i+1 < len(name) && lower(name[i+1])):
+			toks = append(toks, name[start:i])
+			start = i
+		}
+	}
+	if start >= 0 {
+		toks = append(toks, name[start:])
+	}
+	return toks
 }
 
 // ExtraHeaderValueRefusal returns why value may not be an extra gateway header's value, or nil. The
@@ -177,11 +236,11 @@ func (c *Config) validateLLMHeaders() error {
 			}
 			seen[lower] = true
 			// A stored config passed the exact-name rule when it was saved: it is never refused here for a
-			// spelling that rule did not see. setLLMHeaders skips such an extra instead.
+			// spelling that rule did not see (the "passwd" suffix). setLLMHeaders skips such an extra instead.
 			if !egress.ValidHeaderName(name) {
 				return fmt.Errorf("config: llm_headers[%q]: %q is not a valid HTTP header name", host, name)
 			}
-			if err := cmp.Or(reservedHeaderName(name, nil, false), credentialNameRefusal(name, false)); err != nil {
+			if err := cmp.Or(reservedHeaderName(name, nil, false), storedCredentialNameRefusal(name)); err != nil {
 				return fmt.Errorf("config: llm_headers[%q]: %w", host, err)
 			}
 			if err := ExtraHeaderValueRefusal(hs[name]); err != nil {
@@ -204,9 +263,8 @@ func (c *Config) isLLMGatewayHost(host string) bool {
 }
 
 // setLLMHeaders keys Config.LLMHeaders by hostKey, like every host lookup. Called once, before the proxy serves.
-// An extra whose name the save rule (ReservedExtraHeader) refuses is skipped, whether reserved or reading as
-// a credential once punctuation is ignored (Content_Type, Pass_Word), since setting it would replace the
-// real header or send a credential in plain text; and of several names that differ only in punctuation or
+// An extra whose name the save rule (ReservedExtraHeader) refuses is skipped when it is reserved once
+// punctuation is ignored (Content_Type), since setting it would replace the real header; and of several names that differ only in punctuation or
 // case the first in sorted order of the raw names is kept: the result never depends on map order. Each
 // skip is logged once, here, naming the header and the reason, never the value and never per request.
 func (i *injector) setLLMHeaders(m map[string]map[string]string) {

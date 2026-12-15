@@ -28,49 +28,30 @@ import (
 // reasons_routes.go, not here (#656 review round: the docs guard only reads
 // the two reasons files).
 
-// createDoorIsModelRun answers isModelRun's own question for a create-door
-// REQUEST rather than a resolved run: workspace id AND source id are nil by
-// construction on this door (seedRequestWorkspace, runs_create.go, never sets
-// run.WorkspaceID from req.WorkspaceID — that column is the TRUSTED
-// scan/verify/record linkage a user-facing create must never claim — and a
-// source-bound run, record/verify/build, is launched by newStepRun, never
-// decoded from this door's body), so this door can never produce the
-// (workspace_id/source_id + non-interactive) shape isModelRun reads as a scan.
-// Passing req.WorkspaceID through used to tell a caller of this an ordinary
-// `--workspace` launch (docs/OPERATIONS.md, the console's workspace_id) was a
-// scan, while dispatch — reading the run's own, never-set WorkspaceID —
-// decided the opposite and dispatched it as a model run anyway. A login run
-// is also never a model run here, whatever isModelRun would answer.
-//
-// enforceRunModelProvider (run_model_provider.go) asks exactly this (#767 step
-// 2), so the create door and dispatch can never ask a different question.
-//
-// A run-mode command that includes a harness is a model run too: the command
+// createDoorIsModelRun answers isModelRun's own question for a create-door REQUEST rather than a resolved run.
+// Workspace id AND source id are nil by construction on this door: seedRequestWorkspace (runs_create.go) never sets
+// run.WorkspaceID from req.WorkspaceID, because that column is the TRUSTED scan/verify/record linkage a user-facing create
+// must never claim, and a source-bound run (record/verify/build) is launched by newStepRun, never decoded from this door's
+// body. So this door never produces the (workspace_id/source_id + non-interactive) shape isModelRun reads as a scan, and
+// passing req.WorkspaceID through would misclassify an ordinary `--workspace` launch as one. A login run is never a model
+// run here, whatever isModelRun would answer. A run-mode command that includes a harness is a model run too: the command
 // can start the harness, which needs its model access.
+// enforceRunModelProvider (run_model_provider.go) asks exactly this (#767), so the create door and dispatch can never ask a
+// different question.
 func createDoorIsModelRun(req createRunRequest) bool {
 	_, harness := primaryHarness(req)
 	return req.Task != harnessLoginTask && (isModelRun(req.TaskMode, nil, nil, req.Interactive) || (req.TaskMode == "exec" && harness))
 }
 
-// siteConfigForDispatch reads the operator-wide site config for ONE dispatch,
-// retrying a failed read exactly once.
+// siteConfigForDispatch reads the operator-wide site config for ONE dispatch, retrying a failed read exactly once.
 //
-// Why a retry belongs here and nowhere else. This one read decides three
-// things at once: which artifact redirects apply, which upstream proxy the run
-// gets, and — the one that matters — which model provider serves it. A failed
-// read refuses a model run outright (resolveProviderLane's mpRunUnreadable)
-// rather than guess. That is the right answer for a genuinely unreadable site
-// config and the wrong one for a single dropped connection, which is what a pgx
-// pool blip usually is.
-//
-// ONE retry, immediately, with no delay: a dead pool answers instantly so the
-// cost of the second attempt is nil, and a transient failure is very often gone
-// by the next call. A loop would turn one Postgres hiccup into a create request
-// that hangs; the sweep and the caller's own retry cover everything past that.
-//
-// It deliberately does NOT widen what is served on failure. The refusal
-// downstream is unchanged, so a deployment whose site config really cannot be
-// read still fails its model runs closed.
+// This one read decides which artifact redirects apply, which upstream proxy the run gets, and which model provider serves
+// it; a failed read refuses a model run outright (resolveProviderLane's mpRunUnreadable) rather than guess. That is right
+// for a really unreadable site config and wrong for one dropped connection (a pgx pool blip), hence the retry.
+// ONE retry, immediately, no delay: a dead pool answers instantly so the second attempt costs nothing, and a loop would
+// turn one Postgres hiccup into a create request that hangs; the sweep and the caller's own retry cover the rest.
+// It does NOT widen what is served on failure: the refusal downstream is unchanged, so a deployment whose site config
+// really cannot be read still fails its model runs closed.
 func (s *Server) siteConfigForDispatch(ctx context.Context) (types.SiteConfig, error) {
 	sc, err := s.cfg.Store.GetSiteConfig(ctx)
 	if err == nil {

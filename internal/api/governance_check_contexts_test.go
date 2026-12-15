@@ -19,7 +19,7 @@ import (
 
 // membershipListStore serves a fixed membership list and unit list.
 type membershipListStore struct {
-	store.Store
+	unsupportedRunStore
 	units []types.GovernanceUnit
 	ms    []store.MembershipMatch
 }
@@ -157,5 +157,30 @@ func TestCallerContextsReadsMembershipsOnceWithoutAnElevation(t *testing.T) {
 	with := &countingMembershipStore{membershipListStore: membershipListStore{units: []types.GovernanceUnit{def, team}, ms: []store.MembershipMatch{elevated}}}
 	if got, err = (&Server{cfg: Config{Store: with}}).callerContexts(ctx, true); err != nil || len(got) != 2 {
 		t.Fatalf("an elevation: contexts %+v, err %v; want two", got, err)
+	}
+}
+
+// TestScopedEffectiveChoicePinsTheHomeUnit: a unit admin's check asks for the walls of the exact unit
+// it scoped (the home pick, or run_in), and composes nothing for a unit outside the scope.
+func TestScopedEffectiveChoicePinsTheHomeUnit(t *testing.T) {
+	mine := types.GovernanceUnit{ID: uuid.New(), Name: "mine", Kind: types.UnitKindUnit}
+	hidden := types.GovernanceUnit{ID: uuid.New(), Name: "hidden", Kind: types.UnitKindUnit}
+	def := types.GovernanceUnit{ID: store.DefaultUnitID, Name: "Default", Kind: types.UnitKindDefault}
+	scope := map[uuid.UUID]bool{mine.ID: true}
+
+	if c, ok := scopedEffectiveChoice(scope, uuid.Nil, contextPick{unit: mine}); !ok || c.RunIn != mine.ID {
+		t.Errorf("home in scope: choice %+v ok=%v, want run_in pinned to the home unit", c, ok)
+	}
+	if _, ok := scopedEffectiveChoice(scope, uuid.Nil, contextPick{unit: hidden}); ok {
+		t.Error("a hidden home composed; want it left uncomposed")
+	}
+	if _, ok := scopedEffectiveChoice(scope, uuid.Nil, contextPick{unit: def}); ok {
+		t.Error("the Default home composed for a unit admin; want it left uncomposed")
+	}
+	if c, ok := scopedEffectiveChoice(scope, mine.ID, contextPick{unit: hidden}); !ok || c.RunIn != mine.ID {
+		t.Errorf("run_in in scope: choice %+v ok=%v, want run_in kept whatever the home is", c, ok)
+	}
+	if _, ok := scopedEffectiveChoice(scope, hidden.ID, contextPick{unit: mine}); ok {
+		t.Error("a run_in outside the scope composed")
 	}
 }

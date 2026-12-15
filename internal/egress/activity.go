@@ -20,14 +20,14 @@ const RuleSourceOTLP = "brokered:otlp"
 // CountsAsActivity reports whether a decision is the run doing something, and so moves the idle clock and
 // the pause's presence clock. Only an allowed request is: a refused or held one is the run being told no,
 // not the run working, and a run that is only being refused should still idle out. A model call's token
-// counts (Usage) are a count and not a request, and the toolgate's poll of the approval it is blocked on is
+// counts (Usage) and a git request's byte counts (GitTransfer) are a count and not a request, and the toolgate's poll of the approval it is blocked on is
 // waiting. The upstream proxy's start-up row (RuleSourceUpstreamProxy) records configuration, and a via_org
 // engine writes it again on every rebuild. A request that arrived on a VM run's relay listener (Request.Relayed) is a guest flow that ignored the
 // run's proxy settings, the guest OS's own services, and is not the run working either. A re-auth hold that timed out is a deny, so it needs no rule of its own. A span export (RuleSourceOTLP) is
 // telemetry, and a call-end record is not an Allow; neither is the agent working. Every ingest path that
 // moves an idle clock calls this one function.
 func CountsAsActivity(d DecisionLog) bool {
-	return d.Decision == Allow && d.Usage == nil && d.RuleSource != RuleSourceApprovals &&
+	return d.Decision == Allow && d.Usage == nil && d.GitTransfer == nil && d.RuleSource != RuleSourceApprovals &&
 		d.RuleSource != RuleSourceUpstreamProxy && d.RuleSource != RuleSourceOTLP && !d.Request.Relayed
 }
 

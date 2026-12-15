@@ -20,7 +20,7 @@ import (
 
 // failOweOnce fails the first insert of an owed refusal row, as a transient store error on that one statement.
 type failOweOnce struct {
-	store.PG
+	PG    store.PG
 	fired atomic.Bool
 }
 
@@ -33,7 +33,7 @@ func (s *failOweOnce) EnsureDeprovisionJobs(ctx context.Context, id uuid.UUID, k
 
 // failFinishOwed fails the completion write of an owed refusal row while fail is set.
 type failFinishOwed struct {
-	store.PG
+	PG   store.PG
 	fail atomic.Bool
 }
 
@@ -51,7 +51,7 @@ func TestSCIMSuspensionKeepsItsRefusalRowWhenTheOweInsertFails(t *testing.T) {
 	e := newSCIMEnv(t)
 	e.seedToken("sub-t1", email)
 	e.seedToken("sub-t2", email)
-	n := e.node(func(c *Config) { c.Store = &failOweOnce{PG: e.st} })
+	n := e.node(func(c *Config) { c.Store = overPG(&failOweOnce{PG: e.st}) })
 	n.audit.fail("person.deprovision", true)
 	id := e.postUserID(e.a, oidGhost, email, email)
 	if w := e.patch(n, id, patchOf("false")); w.Code != http.StatusInternalServerError {
@@ -69,7 +69,7 @@ func TestSCIMSuspensionKeepsItsRefusalRowWhenTheOweInsertFails(t *testing.T) {
 // The same for a group removal.
 func TestSCIMGroupRemovalKeepsItsRefusalRowWhenTheOweInsertFails(t *testing.T) {
 	e, _, g, patch := newAmbiguousGroupMember(t)
-	n := e.node(func(c *Config) { c.Store = &failOweOnce{PG: e.st} })
+	n := e.node(func(c *Config) { c.Store = overPG(&failOweOnce{PG: e.st}) })
 	n.audit.fail("person.deprovision", true)
 	if r := e.patchGroup(n, g.ID, patch); r.Code != http.StatusInternalServerError {
 		t.Fatalf("the removal = %d %s, want 5xx while the owner is ambiguous", r.Code, r.Body.String())
@@ -89,7 +89,7 @@ func TestSCIMOwedRefusalRowReplaysTheSameEvent(t *testing.T) {
 	e, id, _ := ambiguousLeaver(t)
 	led := &failFinishOwed{PG: e.st}
 	led.fail.Store(true)
-	n := e.node(func(c *Config) { c.Store = led })
+	n := e.node(func(c *Config) { c.Store = overPG(led) })
 	e.a.audit.fail("person.deprovision", false)
 	e.b.audit.fail("person.deprovision", false)
 	for range 3 {
@@ -130,7 +130,7 @@ func TestSCIMOwedRefusalRowLandsOnceWhileItsCompletionFails(t *testing.T) {
 	e, id, _ := ambiguousLeaver(t)
 	led := &failFinishOwed{PG: e.st}
 	led.fail.Store(true)
-	n := e.node(func(c *Config) { c.Store, c.Audit = led, store.Recorder{Pool: e.pool} })
+	n := e.node(func(c *Config) { c.Store, c.Audit = overPG(led), store.Recorder{Pool: e.pool} })
 	for range 3 {
 		e.sweepAs(n, id)
 	}

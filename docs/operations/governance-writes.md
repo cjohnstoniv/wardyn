@@ -123,13 +123,13 @@ an operator follows to turn one on and run the queue.
       - the proposer's own facts are not consulted (they may have been demoted since, and the second human is the safeguard against them).
     - The `admin-token` is exempt from the guard as it is on a direct write.
     - The tokens a demotion strands are revoked after the approval commits, as after a direct write.
-  - *Service identity* (`POST /service-identities`, and a `PATCH /service-identities/{name}` that changes the sponsor, or sets or changes the prewrapped image prefix): the target is the identity's name.
+  - *Service identity* (`POST /service-identities`, `POST /service-identities/{name}/sponsors`, a `DELETE /service-identities/{name}/sponsors/{principal}` on an identity with `sponsor_cap`, and a `PATCH /service-identities/{name}` that changes the sponsor, or sets or changes the prewrapped image prefix): the target is the identity's name.
     - A sponsor-changing PATCH is held whole: its description and suspend parts apply only with the approval.
     - Removing the prefix on its own applies directly; in the same PATCH as a held write it is held with it. A prefix changed after the proposal, by any server, makes it stale.
     - A description or suspend PATCH, a PATCH naming the current sponsor, unsuspend and retire apply directly; the user type never changes on a PATCH.
     - A create applies only while the name is free, the sponsor is bound and active and the type exists; a sponsor change only while the identity is not retired or recreated and its sponsor is the one reviewed.
     - On approval the identity's tokens are revoked as after a direct sponsor change, and `service_identity.create` or `.update` is written.
-    - A held PATCH that also suspends ends the identity's live runs on approval. When some cannot be ended, the row carries `runs_end_failed` and `runs_left`, and the answer carries `runs_end_failed` and a `detail`; a PATCH with `suspended` true ends them.
+    - A held PATCH that also suspends, or that changes the sponsor, ends the identity's live runs on approval. When some cannot be ended, the row carries `runs_end_failed` and `runs_left`, and the answer carries `runs_end_failed` and a `detail`; a PATCH with `suspended` true ends them.
 - **Audit.**
   - `governance.change.propose`, `.approve`, `.reject`, `.expire` and `.bypass` ([AUDIT-ACTIONS.md](../AUDIT-ACTIONS.md)).
   - On approval the target's own row (`governance.unit.write`, `governance.membership.write`, ...) is written too, its actor the approver, carrying `change_id` and `proposed_by`.

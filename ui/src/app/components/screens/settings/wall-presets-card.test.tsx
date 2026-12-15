@@ -25,6 +25,7 @@ const wallsGet = vi.fn();
 vi.mock("../../../lib/api/walls", async (orig) => ({ ...(await orig<typeof import("../../../lib/api/walls")>()), walls: { get: () => wallsGet() } }));
 
 import { WallPresetsCard } from "./wall-presets-card";
+import { YOUR_WALLS } from "../../wardyn/copy/personal-walls";
 
 const user = userEvent.setup();
 const GH = ["code_read", "issues_read", "actions_read", "packages_read", "org_read", "identity"];
@@ -126,7 +127,7 @@ describe("Wall presets card", () => {
     expect(dialog.getByLabelText(/^Name/)).toHaveValue("Docs triage (copy)");
     expect(dialog.getByLabelText(W.DESCRIPTION)).toHaveValue("Docs only.");
     expect(dialog.getByLabelText(W.AUDIENCE)).toHaveValue("person");
-    expect(dialog.getByRole("radio", { name: "Only these sites" })).toBeChecked();
+    expect(dialog.getByRole("radio", { name: YOUR_WALLS.SITES_ONLY })).toBeChecked();
     // The capability list is a control: Only these capabilities, one box checked.
     expect(within(dialog.getByTestId("walls-github")).getByRole("checkbox", { name: /Clone, fetch and browse/ })).toBeChecked();
     await user.click(dialog.getByRole("button", { name: W.SAVE }));
@@ -146,7 +147,7 @@ describe("Wall presets card", () => {
     const dialog = within(await screen.findByRole("dialog"));
     expect(dialog.getByText(W.COPY_OPEN)).toBeInTheDocument();
     expect(dialog.getByRole("button", { name: W.SAVE })).toBeDisabled();
-    await user.click(dialog.getByRole("switch", { name: "Refuse every push" }));
+    await user.click(dialog.getByRole("switch", { name: YOUR_WALLS.REFUSE_PUSH }));
     expect(dialog.queryByText(W.COPY_OPEN)).not.toBeInTheDocument();
     expect(dialog.getByRole("button", { name: W.SAVE })).toBeEnabled();
     await user.click(dialog.getByRole("button", { name: W.SAVE }));
@@ -164,7 +165,7 @@ describe("Wall presets card", () => {
     expect(dialog.getByText(W.HELP_ORG)).toBeInTheDocument();
     setField(dialog.getByLabelText(/^Name/), "Org wide");
     await user.selectOptions(select, "group:g-platform");
-    await user.click(dialog.getByRole("switch", { name: "Refuse every push" }));
+    await user.click(dialog.getByRole("switch", { name: YOUR_WALLS.REFUSE_PUSH }));
     await user.click(dialog.getByRole("button", { name: W.SAVE }));
     await waitFor(() => expect(createMock).toHaveBeenCalledWith({ name: "Org wide", scope: "group", group_id: "g-platform", spec: { push_rules: { deny_all: true } } }));
   });
@@ -240,12 +241,12 @@ describe("Wall presets card", () => {
     await user.click(screen.getByRole("button", { name: W.NEW_PRESET }));
     const dialog = within(await screen.findByRole("dialog"));
     setField(dialog.getByLabelText(/^Name/), "Tight");
-    await user.click(dialog.getByRole("switch", { name: "Refuse every push" }));
+    await user.click(dialog.getByRole("switch", { name: YOUR_WALLS.REFUSE_PUSH }));
     await user.click(dialog.getByRole("button", { name: W.SAVE }));
     const alert = await dialog.findByRole("alert");
     expect(alert).toHaveTextContent('denied_domains[1]: "https://pastebin.com" must be a DNS name');
     // Under "Never these sites", not above the buttons.
-    expect(alert.parentElement).toHaveTextContent("Never these sites");
+    expect(alert.parentElement).toHaveTextContent(YOUR_WALLS.NEVER);
     createMock.mockRejectedValueOnce(new HttpError(422, "invalid wall preset: the preset names no limit; Open is the built-in for no preset", "wall_preset_invalid"));
     await user.click(dialog.getByRole("button", { name: W.SAVE }));
     const above = await dialog.findByText("the preset names no limit; Open is the built-in for no preset");
@@ -259,7 +260,7 @@ describe("Wall presets card", () => {
     await user.click(screen.getByRole("button", { name: W.NEW_PRESET }));
     const dialog = within(await screen.findByRole("dialog"));
     setField(dialog.getByLabelText(/^Name/), "Sealed");
-    await user.click(dialog.getByRole("switch", { name: "Refuse every push" }));
+    await user.click(dialog.getByRole("switch", { name: YOUR_WALLS.REFUSE_PUSH }));
     await user.click(dialog.getByRole("button", { name: W.SAVE }));
     const alert = await dialog.findByRole("alert");
     expect(alert).toHaveTextContent("Sealed is the name of a built-in wall preset.");
@@ -273,7 +274,7 @@ describe("Wall presets card", () => {
     await user.click(screen.getByRole("button", { name: W.NEW_PRESET }));
     const dialog = within(await screen.findByRole("dialog"));
     setField(dialog.getByLabelText(/^Name/), "Tight");
-    await user.click(dialog.getByRole("switch", { name: "Refuse every push" }));
+    await user.click(dialog.getByRole("switch", { name: YOUR_WALLS.REFUSE_PUSH }));
     await user.click(dialog.getByRole("button", { name: W.SAVE }));
     const alert = await dialog.findByRole("alert");
     expect(alert).toHaveTextContent("description must be printable text");
@@ -352,7 +353,7 @@ describe("Wall presets card: every limit has a control", () => {
     const on = (id: string) => within(dialog.getByTestId(id)).getAllByRole("checkbox").filter((c) => c.getAttribute("aria-checked") === "true");
     expect(on("walls-github")).toHaveLength(6);
     expect(on("walls-ado")).toHaveLength(11);
-    expect(dialog.getByRole("switch", { name: "Refuse every push" })).toHaveAttribute("aria-checked", "true");
+    expect(dialog.getByRole("switch", { name: YOUR_WALLS.REFUSE_PUSH })).toHaveAttribute("aria-checked", "true");
     await user.click(dialog.getByRole("button", { name: W.SAVE }));
     await waitFor(() => expect(createMock).toHaveBeenCalledTimes(1));
     const spec = (createMock.mock.lastCall![0] as { spec: Record<string, unknown> }).spec;

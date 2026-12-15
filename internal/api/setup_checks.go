@@ -4,7 +4,6 @@
 package api
 
 import (
-	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -12,7 +11,6 @@ import (
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/setup"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -24,32 +22,18 @@ import (
 // below is the one exception to "pure": it needs the store to confirm a run was
 // actually brokered, not just guess from a Repo string.
 
-// SetupCheck is one environment/readiness row. Status is ok|warn|fail|info;
-// "info" is a permanent, non-fixable condition (e.g. no /dev/kvm on macOS) that
-// must render as informational, not as a clearable warning. Platform lets the UI
-// show environment-appropriate copy (linux|darwin|windows|wsl|any).
-//
-// Blocking decides ONE thing: whether the console must not open on
-// this install at all — setupGateActive (the console's setup gate) redirects
-// every route into the funnel while any row carries it, until onboarding
-// completes. It is set on exactly three arms: runnerCheck's fail (no runner configured, so
-// no run can happen; a configured runner whose Capabilities() errored is a
-// substrate fault and never blocks), confinementFloorCheck's warn (a floor the runner cannot
-// meet refuses every run before it launches), and ssoRBACCheck's warn (OIDC
-// with no role mapping makes every signed-in human an admin, and the funnel's
-// People step is where that is fixed).
-//
-// It is NOT "this needs fixing" — nearly every warn/fail row does — and NOT a
-// severity ranking. Two families must never carry it. Rows graded through the
-// CALLER's own credential rather than the install: llmProviderCheck's per_user
-// and provider arms, bedrockProviderCheck's per_user arm, providerAccessCheck and
-// awsSSOCredentialRow (the caller's own AWS SSO session). Confiscating the console
-// over a fact about one person is exactly what this flag exists to prevent. And advisory
-// install rows, whose grade belongs on every surface that renders them but
-// whose fix is nobody's emergency: the SCM safest-path ladder, an ephemeral age
-// key, TLS cookie posture, an acknowledged egress canary. (harnessCredential-
-// Check is install-wide, not per-person — its managed-subscription arm reads an
-// unscoped blob — and is advisory for the second reason, not the first.)
+// SetupCheck is one environment/readiness row. Status is ok|warn|fail|info; "info" is a permanent, non-fixable condition (e.g. no
+// /dev/kvm on macOS) that renders as informational, not as a clearable warning. Platform (linux|darwin|windows|wsl|any) selects
+// the UI's environment copy.
+// Blocking decides ONE thing: whether the console must not open on this install at all. setupGateActive redirects every route
+// into the funnel while any row carries it. It is set on exactly three arms (TestSetupCheckBlocking): runnerCheck's fail (no
+// runner configured; a runner whose Capabilities() errored is a substrate fault and never blocks), confinementFloorCheck's warn
+// (a floor the runner cannot meet refuses every run), and ssoRBACCheck's warn (OIDC with no role mapping makes every human an
+// admin).
+// It is NOT "this needs fixing" or a severity ranking. Never carried by: rows graded through the CALLER's own credential rather
+// than the install (llmProviderCheck's per_user and provider arms, bedrockProviderCheck's per_user arm, providerAccessCheck,
+// awsSSOCredentialRow), since confiscating the console over a fact about one person is what this flag prevents; and advisory
+// install rows (the SCM safest-path ladder, an ephemeral age key, TLS cookie posture, an acknowledged egress canary).
 type SetupCheck struct {
 	ID       string `json:"id"`
 	Label    string `json:"label"`
@@ -65,6 +49,13 @@ type SetupCheck struct {
 	// #484's original no-role-map-and-no-admin-list warn leaves it empty), and so
 	// does substrate_health ("runner_unreachable", "runner_auth", "sweep_stale").
 	Cause string `json:"cause,omitempty"`
+	// On aws_signin_reach rows only: whether wardynd's probe of the host goes
+	// through a proxy (WARDYN_DAEMON_PROXY_URL), how long the probe took when
+	// the host answered, and whether an enabled provider signs in through the
+	// row's region. Absent from every other row.
+	ViaProxy  *bool `json:"via_proxy,omitempty"`
+	LatencyMS int   `json:"latency_ms,omitempty"`
+	InUse     *bool `json:"in_use,omitempty"`
 }
 
 // runnerCheck grades the sandbox runner: no runner (or no live class) is the one
@@ -213,36 +204,18 @@ func formatStartDeadline(seconds int) string {
 	return fmt.Sprintf("%ds", seconds)
 }
 
-// k8sEgressContainmentCheck grades the k8s substrate's boot-time NetworkPolicy
-// canary verdict (netpolProven, computed in setupRunnerInfo from
-// ClassSupport.NetworkPolicy — a local value, not a wire field: nothing else
-// reads it). Absent entirely on a non-k8s driver: docker proves L0
-// (structural — no default route) and has no analogous row; only a
-// Kubernetes deployment's egress claim rests on a packet filter that needs
-// live proof.
-//
-// Graded FAIL, not warn, when unproven: this is the harder security claim
-// (substrate.go's package doc: "never render a green containment row the
-// canary didn't prove"), so an un-proven k8s deployment fails the setup
-// checklist's "ready to launch" verdict even though CC1 sandboxes still
-// create fine (runnerCheck's own separate, milder grade covers that).
-//
-// netpolProven is "enforced" | "unenforced" | "acknowledged" | "". A LIVE
-// wardynd can only ever report one of the first three — a genuinely
-// indeterminate canary (no override, no ack) refuses to boot entirely
-// (internal/runner/k8s's newWithClient). "" covers three real cases, not
-// two: a non-k8s driver; a k8s daemon build that predates this computation;
-// AND a genuine k8s driver whose Capabilities() call itself just errored
-// (setupRunnerInfo's own early-return path, which already leaves Driver
-// "k8s" with nothing else resolved). All three grade FAIL here: an honest
-// "can't confirm", never a silent Enforcing. The last (capsUnreadable) points at
-// substrate_health, since no upgrade changes a runner that did not answer.
-//
-// "refused" and "not_proven" are a later re-check of the canary that stopped
-// proving enforcement: FAIL, and never the "unenforced" row's claim that the
-// operator set the override. checkedAt is the check that produced the verdict;
-// a substrate that reports none (it predates the re-check) keeps the boot-time
-// rows.
+// k8sEgressContainmentCheck grades the k8s substrate's boot-time NetworkPolicy canary verdict (netpolProven, from
+// setupRunnerInfo; a local value, not a wire field). Absent on a non-k8s driver (docker proves L0 structurally, no default
+// route): only a Kubernetes egress claim rests on a packet filter that needs live proof.
+// Graded FAIL, not warn, when unproven: the harder security claim (substrate.go: never render a green containment row the canary
+// didn't prove), though sandboxes still create.
+// netpolProven is "enforced" | "unenforced" | "acknowledged" | "". A LIVE wardynd reports only the first three (an indeterminate
+// canary refuses to boot: internal/runner/k8s's newWithClient). "" covers three cases: a non-k8s driver, a daemon build that
+// predates this computation, and a k8s driver whose Capabilities() call errored (setupRunnerInfo's early return). All three grade
+// FAIL here, an honest "can't confirm", never a silent Enforcing; the last (capsUnreadable) points at substrate_health, since no
+// upgrade changes a runner that did not answer. "refused" and "not_proven" are a later re-check that stopped proving enforcement:
+// FAIL, and never the "unenforced" row's claim that the operator set the override. A substrate reporting no checkedAt keeps the
+// boot-time rows (TestK8sEgressContainmentCheck_ReCheckedRows).
 func k8sEgressContainmentCheck(driver, netpolProven string, capsUnreadable bool, checkedAt time.Time) (SetupCheck, bool) {
 	if driver != "k8s" {
 		return SetupCheck{}, false
@@ -382,23 +355,16 @@ func llmProviderCheck(access []SetupProviderAccess) SetupCheck {
 	}
 }
 
-// ageKeyCheck warns when the secret store's age key is EPHEMERAL: a fresh
-// identity is minted at every boot with none configured, so what is stored now
-// is lost at the next restart, and that boot refuses to start over the rows it
-// cannot decrypt (convertSecretStore). No earlier ephemeral key's rows can be
-// present while this row shows, since that same refusal kept them from booting;
-// the refusal is where the operator learns those are unrecoverable (#755).
-//
-// The Fix must never offer `helm: env.WARDYN_AGE_KEY` as the cluster
-// answer: it renders the secret store's MASTER key as a plaintext literal in
-// the Deployment object — readable by anything with `get deploy`, and captured
-// in every `helm get manifest`. The chart has two Secret-backed doors
-// (secrets.ageKeyFromSecret over the postgres.dsn.secretRef Secret's `age-key`
-// entry, or secrets.ageKeySecretRef.name for a separate one) and refuses a
-// render naming more than one, so the advice names them as an either/or in the
-// chart's own order. The host answer (-age-key, or the env var on a bare binary
-// with no Deployment to leak into) stays: it is what compose and install.sh
-// already write.
+// ageKeyCheck warns when the secret store's age key is EPHEMERAL: a fresh identity is minted at every boot with none configured,
+// so what is stored now is lost at the next restart, and that boot refuses to start over the rows it cannot decrypt
+// (convertSecretStore). No earlier ephemeral key's rows can be present while this row shows (that refusal kept them from
+// booting); the refusal is where the operator learns those are unrecoverable (#755).
+// The Fix must never offer `helm: env.WARDYN_AGE_KEY` as the cluster answer: it renders the secret store's MASTER key as a
+// plaintext literal in the Deployment object, readable by anything with `get deploy` and captured in every `helm get manifest`.
+// The chart has two Secret-backed doors (secrets.ageKeyFromSecret over the postgres.dsn.secretRef Secret's `age-key` entry, or
+// secrets.ageKeySecretRef.name) and refuses a render naming more than one, so the advice names them as an either/or in the
+// chart's order. The host answer (-age-key, or the env var on a bare binary with no Deployment to leak into) stays
+// (TestAgeKeyCheckFixSteersToASecretBackedKey).
 func ageKeyCheck(durable bool) SetupCheck {
 	if durable {
 		return SetupCheck{
@@ -519,19 +485,13 @@ func credentialStorageMode(external, keyService string) string {
 // but every credentialed path through it (the upstream proxy, a redirect's
 // token) is dead until the named secret is set.
 func siteConfigCheck(sc types.SiteConfig, present map[string]bool) SetupCheck {
-	// effectiveScmHosts, not ScmHosts: "is anything configured at all" has to
-	// answer yes for an install whose git hosts come from provider rows, and no
-	// for one whose only legacy entry is a host a disabled row has claimed
-	// (workspace_providers.go).
-	//
-	// InternalHosts and UpstreamProxyNoProxy must be checked here too: a
-	// document declaring ONLY InternalHosts (the one override that LIFTS the
-	// proxy's private/reserved-IP SSRF guard, loud-warned at write time by
-	// logWarnInternalHostsDeclared) would otherwise read as "No operator-wide
-	// site config yet".
-	// WorkspaceProviders is included too: an operator who explicitly configured
-	// (even all-disabled) git provider rows has touched this surface, whatever
-	// effectiveScmHosts currently derives from that state.
+	// effectiveScmHosts, not ScmHosts: "is anything configured at all" must answer yes for an install whose git hosts come from
+	// provider rows, and no for one whose only legacy entry is a host a disabled row has claimed (workspace_providers.go).
+	// InternalHosts and UpstreamProxyNoProxy must be checked too: a document declaring ONLY InternalHosts (the one override that
+	// LIFTS the proxy's private/reserved-IP SSRF guard, loud-warned at write time by logWarnInternalHostsDeclared) would
+	// otherwise read as "No operator-wide site config yet" (TestSiteConfigCheck_InternalHostsOnlyIsNotUnconfigured).
+	// WorkspaceProviders is included too: an operator who configured even all-disabled git provider rows has touched this
+	// surface, whatever effectiveScmHosts derives from that state.
 	if sc.UpstreamProxySecretRef == "" && sc.UpstreamProxyURL == "" && len(sc.EgressRedirects) == 0 &&
 		len(effectiveScmHosts(sc)) == 0 && len(sc.InternalHosts) == 0 && len(sc.UpstreamProxyNoProxy) == 0 &&
 		sc.WorkspaceProviders == nil {
@@ -558,20 +518,13 @@ func siteConfigCheck(sc types.SiteConfig, present map[string]bool) SetupCheck {
 	}
 }
 
-// internalHostsCheck is the dedicated row for an InternalHosts declaration —
-// the ONE operator override that LIFTS the proxy's private/
-// reserved-IP SSRF guard, and until now visible only as a boot-time log line
-// (logWarnInternalHostsDeclared, site_config.go) plus a bare count folded
-// into siteConfigCheck's generic sentence. Reuses that same sentence
-// (internalHostsDeclaredSentence) so an operator reads the identical claim on
-// the console that they'd read in the deployment log.
-//
-// Always "info", never "warn"/"fail": this states a fact about the
-// declaration an operator wrote down on purpose (Liftable-validated at
-// write time), not a problem — and setupGateActive only ever fires on
-// warn/fail, so an install with nothing else configured stays gate-inactive
-// with only this row present. (ok, bool) mirrors ssoRBACCheck/
-// tlsCookiePostureCheck's own "absent when not applicable" shape.
+// internalHostsCheck is the dedicated row for an InternalHosts declaration, the ONE operator override that LIFTS the proxy's
+// private/reserved-IP SSRF guard. It reuses the sentence (internalHostsDeclaredSentence) the boot-time log carries
+// (logWarnInternalHostsDeclared, site_config.go), so the console and the deployment log make the identical claim.
+// Always "info", never "warn"/"fail": this states a fact about a declaration an operator wrote down on purpose
+// (Liftable-validated at write time), not a problem, and setupGateActive only fires on warn/fail, so an install with nothing else
+// configured stays gate-inactive with only this row present (TestInternalHostsCheck). (ok, bool) mirrors
+// ssoRBACCheck/tlsCookiePostureCheck's "absent when not applicable" shape.
 func internalHostsCheck(sc types.SiteConfig) (SetupCheck, bool) {
 	if len(sc.InternalHosts) == 0 {
 		return SetupCheck{}, false
@@ -600,249 +553,6 @@ func platformChecks(plat setup.Platform) []SetupCheck {
 		})
 	}
 	return out
-}
-
-// refRulesetCheck grades one GitHub ref-confinement probe. Pure: the outbound
-// call and its cache live in Server.githubRefRulesetCheck.
-//
-// NEVER "fail" — the row is advisory, and grading a security regression from a
-// network error is exactly the failure mode this check has to avoid. err (any
-// error: timeout, rate limit, a 403 on the read permission, a repo the
-// installation cannot see, a ruleset whose bypass mode could not be read) is
-// "info"/unknown; an unconfined repo is "warn".
-func refRulesetCheck(repo string, confined bool, detail string, err error) SetupCheck {
-	const (
-		id    = "github_ref_ruleset"
-		label = "GitHub ref confinement (token-side)"
-		fix   = "Create the ruleset on the repo — the runnable `gh api` invocation is in docs/POLICIES.md under \"Bound the token itself: a GitHub ruleset\". It needs admin on the repo, which Wardyn does not have."
-	)
-	switch {
-	case err != nil:
-		return SetupCheck{
-			ID: id, Label: label, Status: "info",
-			Detail: "Could not read GitHub's rules for " + repo + ", so ref confinement is UNKNOWN — not known-bad: " + err.Error() +
-				" Both reads it makes — the branch rules and the ruleset's bypass mode — are documented to need only Metadata: read, which every GitHub App holds; Wardyn has not confirmed that against a live installation." +
-				" GHES is not supported here — the broker always talks to api.github.com.",
-			Fix: fix,
-		}
-	case !confined:
-		return SetupCheck{
-			ID: id, Label: label, Status: "warn",
-			Detail: detail +
-				" Wardyn's own branch-namespace enforcement still holds on the brokered route by default (the receive-pack parser refuses any ref outside refs/heads/wardyn/<run-id>/, unless WARDYN_GIT_BROKER_ENFORCE_BRANCH_NS=false); a ruleset is what would also hold for a token that escaped the proxy." +
-				" This reads RULESETS only — classic branch protection also bounds a token but does not appear in that endpoint, so a repo protected that way is graded here as unconfined.",
-			Fix: fix,
-		}
-	default:
-		return SetupCheck{
-			ID: id, Label: label, Status: "ok",
-			Detail: detail +
-				" Graded for " + repo + " only — the checklist probes one repo, while the WARDYN_GITHUB_REQUIRE_REF_RULESET gate grades every repo in the grant." +
-				" The bypass part of that verdict is read from current_user_can_bypass, which GitHub returns to the caller making the request; whether it is computed meaningfully for a GitHub App installation token is not something Wardyn has confirmed.",
-		}
-	}
-}
-
-// firstBrokeredRepoRunScan bounds firstBrokeredRepoFromRuns to the N most
-// recent runs — a fixed window, not a COUNT/EXISTS query (ponytail: widen it
-// if a real install's brokered runs turn out to sit consistently deeper).
-const firstBrokeredRepoRunScan = 20
-
-// firstBrokeredRepoFromRuns is firstBrokeredRepo's fallback for the common
-// case its own doc describes: shipped policies template scope.repos: [], so
-// the repo actually brokered for a run usually comes from the run's declared
-// --repo / workspace repos at CREATE time instead (augmentGitBrokerGrants,
-// runs_create.go), unioned into the git-broker map only when the run also
-// held a github_token grant — never recorded back onto the policy.
-//
-// This mirrors that exact pair of facts on the most recent runs: a declared
-// repo Wardyn resolves as a github.com clone (gitBrokerKeyFromSlug), AND an
-// actual github_token grant on that run (its persisted CredentialGrant rows,
-// not guessed from Repo being non-empty). So it can't over-claim a repo that
-// was only ever cloned read-only with no credential at all — a run with no
-// repo, or a repo but no github grant, contributes nothing to the broker map
-// either, and is skipped here the same way.
-//
-// Only run.Repo (the legacy single-repo field) is scanned; a run brokered
-// purely through workspace_repos, with no legacy --repo, falls through to "".
-// Bounded to firstBrokeredRepoRunScan runs — at the SQL level when the store
-// is a store.Pager (indexed, newest-first), else in Go over the unbounded
-// (but still newest-first) List — so an install with a GitHub App configured
-// and a long run history that never touches GitHub can't turn this
-// (5-minute-cached) check into a store round trip per run.
-func (s *Server) firstBrokeredRepoFromRuns(ctx context.Context) string {
-	if s.cfg.Store == nil {
-		return ""
-	}
-	var runs []types.AgentRun
-	var err error
-	if pg, ok := s.cfg.Store.(store.Pager); ok {
-		runs, err = pg.ListRunsPage(ctx, store.Page{Limit: firstBrokeredRepoRunScan})
-	} else {
-		runs, err = s.cfg.Store.ListRuns(ctx) // newest-first; only test doubles lack Pager
-	}
-	if err != nil {
-		return ""
-	}
-	for i, run := range runs {
-		if i >= firstBrokeredRepoRunScan {
-			break
-		}
-		key := gitBrokerKeyFromSlug(run.Repo)
-		if key == "" {
-			continue // no repo, or not a github.com slug/URL
-		}
-		if grants, gerr := s.cfg.Store.ListGrantsByRun(ctx, run.ID); gerr == nil &&
-			slices.ContainsFunc(grants, func(g types.CredentialGrant) bool { return g.Spec.Kind == types.GrantGitHubToken }) {
-			return key
-		}
-	}
-	return ""
-}
-
-// scmProviderCheck grades the SCM credential posture against the safest-path
-// ladder (GitHub App > fine-grained PAT > deploy key > classic PAT/gh token >
-// personal SSH key). NEVER a gate: warn means "a safer option exists", not
-// "broken" — the configured lane still clones fine, and public repos need no
-// SCM credential at all. Grading:
-//   - GitHub App configured        -> ok   (brokered ≤1h scoped tokens; the only
-//     rung Wardyn itself can expire — nothing safer to recommend)
-//   - any ssh-key-<host> secret    -> warn (a STANDING key, held by the run's proxy,
-//     that Wardyn can neither scope nor expire; auto-used by every future SSH clone)
-//   - git-pat-<host> only          -> info (could already be a fine-grained
-//     rung-2 token — server-side we cannot tell it from a classic one, so no
-//     warn; the detail carries the upgrade hint instead)
-//   - nothing configured           -> info (+ posture-aware Fix when the host
-//     shows loose habits: gh CLI login, credential.helper store/cache,
-//     ~/.git-credentials, ~/.netrc)
-//
-// a secret-NAME prefix scan, not a grant-usage check (grants are
-// per-run, not standing config) — the <host-slug> convention (dots→hyphens,
-// e.g. git-pat-github-com) is the contract the ScmProviderStep UI follows.
-// patResidencyNote is what the scm_provider row says about a stored PAT: the PAT broker (the default) sets it at
-// the proxy, and WARDYN_GIT_PAT_BROKER=off restores the in-sandbox lane where it is minted into the agent's process.
-func patResidencyNote(patBrokerOff bool) string {
-	if patBrokerOff {
-		return "minted into the sandbox for each clone (resident while git runs), because the PAT broker is off; turn it back on (WARDYN_GIT_PAT_BROKER) to keep the PAT at the proxy."
-	}
-	return "set at the proxy for each clone and never resident."
-}
-
-func scmProviderCheck(githubApp bool, secretNames []string, posture setup.SCMPosture, patBrokerOff bool) SetupCheck {
-	var pats, sshKeys []string
-	for _, n := range secretNames {
-		switch {
-		case strings.HasPrefix(n, "git-pat-"):
-			pats = append(pats, n)
-		case strings.HasPrefix(n, "ssh-key-"):
-			sshKeys = append(sshKeys, n)
-		}
-	}
-	loosePosture := posture.GhCLI || posture.GitCredentialsFile || posture.Netrc ||
-		strings.HasPrefix(posture.CredentialHelper, "store") || strings.HasPrefix(posture.CredentialHelper, "cache")
-	switch {
-	case githubApp:
-		via := append([]string{"GitHub App"}, pats...)
-		detail := "Safest lane configured: the GitHub App mints a brokered, ≤1h, contents-scoped token per run — the only SCM credential Wardyn itself can expire. (" + strings.Join(via, ", ") + ")"
-		if len(sshKeys) > 0 {
-			// Honesty: the App does NOT retire a standing ssh-key-* secret —
-			// SSH-protocol clones still auto-use it, resident, with no prompt.
-			detail += " Note: standing SSH key secret(s) also present (" + strings.Join(sshKeys, ", ") + ") — the App doesn't retire them; delete if unused."
-		}
-		return SetupCheck{
-			ID: "scm_provider", Label: "SCM provider credentials", Status: "ok",
-			Detail: detail,
-		}
-	case len(sshKeys) > 0:
-		detail := "SSH key secret(s) configured (" + strings.Join(sshKeys, ", ") + "): a STANDING credential, held by the run's proxy for each clone, that Wardyn can neither scope nor expire. It works — a safer rung exists."
-		if len(pats) > 0 {
-			detail += " PAT secret(s) also present (" + strings.Join(pats, ", ") + "): those are " + patResidencyNote(patBrokerOff)
-		}
-		return SetupCheck{
-			ID: "scm_provider", Label: "SCM provider credentials", Status: "warn",
-			Detail: detail,
-			Fix:    "Prefer a GitHub App (brokered, expirable) or a fine-grained repo-scoped PAT (github.com/settings/personal-access-tokens/new → Contents: Read-only). If SSH, make it a single-repo read-only deploy key, not a personal identity.",
-		}
-	case len(pats) > 0:
-		return SetupCheck{
-			ID: "scm_provider", Label: "SCM provider credentials", Status: "info",
-			Detail: "PAT secret(s) configured (" + strings.Join(pats, ", ") + "), " + patResidencyNote(patBrokerOff) + " If it is a classic whole-account PAT, re-issue it fine-grained + repo-scoped + short-expiry; a GitHub App is safer still.",
-		}
-	case loosePosture:
-		return SetupCheck{
-			ID: "scm_provider", Label: "SCM provider credentials", Status: "info",
-			Detail: "No SCM credential configured yet (optional). Host posture note: this machine keeps broad or plaintext git credentials (gh CLI session, credential.helper store/cache, ~/.git-credentials or ~/.netrc) — Wardyn never reads them.",
-			Fix:    "For private repos, prefer a GitHub App or a fine-grained repo-scoped PAT stored as git-pat-<host-slug> (e.g. git-pat-github-com) — or generate a read-only deploy key (make setup offers this).",
-		}
-	default:
-		return SetupCheck{
-			ID: "scm_provider", Label: "SCM provider credentials", Status: "info",
-			Detail: "No SCM credential configured yet (optional): cloning a private GitHub/Azure DevOps repo needs a GitHub App, a git-pat-<host-slug> secret (HTTPS/PAT), or an ssh-key-<host-slug> secret (SSH) referenced from a matching grant.",
-			Fix:    "Add a secret named git-pat-github-com / git-pat-dev-azure-com (or your GHES/ADO-Server host's slug) under Secrets and reference it from a git_pat grant — or configure a GitHub App.",
-		}
-	}
-}
-
-// hostProxyCheck summarizes host-proxy detection as a single non-blocking
-// "info" row — the HostProxy field itself carries the full per-source detail
-// the Host Proxy step renders. Always "info": detection never blocks setup,
-// it only surfaces what's already configured on the host so the step can
-// suggest matching settings.
-//
-// blind is true when this wardynd is containerized AND no host-side detection
-// was seeded in: every tier (shell profiles, git, tool configs, OS/PAC) is then
-// structurally unreachable, so an empty result must say "couldn't look there"
-// rather than assert "nothing is there". Same honesty rule as vaultKVMDetail.
-func hostProxyCheck(d setup.HostProxyDetection, blind bool) SetupCheck {
-	var found []string
-	if d.HTTPProxy != nil || d.HTTPSProxy != nil || d.AllProxy != nil {
-		found = append(found, "an env/shell/OS proxy setting")
-	}
-	if d.GitProxy != nil {
-		found = append(found, "a git config proxy")
-	}
-	if len(d.ToolConfigs) > 0 {
-		names := make([]string, len(d.ToolConfigs))
-		for i, tc := range d.ToolConfigs {
-			names[i] = tc.Tool
-		}
-		found = append(found, "tool configs ("+strings.Join(names, ", ")+")")
-	}
-	if d.PAC != nil {
-		found = append(found, "a PAC/WPAD auto-config URL (cannot be resolved automatically)")
-	}
-	if len(found) == 0 {
-		if blind {
-			return SetupCheck{
-				ID: "host_proxy", Label: "Host proxy", Status: "info",
-				Detail: "Detection ran inside the wardynd container, so it only sees this container's environment — not your host's shell profiles, git config, per-tool configs, or OS/PAC proxy settings. That is \"couldn't look there\", not \"nothing is there\".",
-				Fix:    "If your host uses a corporate proxy, store its URL as a secret and reference it below — or re-run `make setup` (it detects on the host and seeds the result in).",
-			}
-		}
-		return SetupCheck{
-			ID: "host_proxy", Label: "Host proxy", Status: "info",
-			Detail: "No host-side proxy configuration detected (env vars, shell profiles, git config, tool configs, or OS proxy settings).",
-		}
-	}
-	detail := "Detected " + strings.Join(found, "; ") + "."
-	if d.HasCredentials {
-		detail += " A detected proxy carries an embedded credential — store it as a secret rather than a plain URL."
-	}
-	// A loopback-bound proxy is reachable from host processes but from nothing
-	// else: a sandbox's 127.0.0.1 is its own, and on a VM-backed Docker host the
-	// runtime VM cannot reach the host's loopback either. Chaining sandbox egress
-	// through it therefore cannot work, and the failure lands late (at the first
-	// approved request) rather than at setup — so say it here, where the operator
-	// is still configuring. Warn, not fail: detection is never a gate, and a
-	// host-mode wardynd on the same machine CAN use it.
-	if a := d.LoopbackBound(); len(a) > 0 {
-		return SetupCheck{
-			ID: "host_proxy", Label: "Host proxy", Status: "warn",
-			Detail: detail + " " + strings.Join(a, ", ") + " is bound to loopback, which a sandbox cannot reach (its 127.0.0.1 is its own; a VM-backed Docker host can't reach the host's loopback either). Chaining sandbox egress through it will fail to connect.",
-			Fix:    "Point the upstream proxy at an address the sandbox can reach: run `wardyn setup proxy-relay <listen-port> <proxy-port>` on the host and store http://<host-gateway>:<listen-port> as the upstream-proxy secret — see docs/adoption/loopback-only-forward-proxy.md.",
-		}
-	}
-	return SetupCheck{ID: "host_proxy", Label: "Host proxy", Status: "info", Detail: detail}
 }
 
 // artifactRepoCheck reports whether the operator has configured egress

@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/placement"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runner/remote"
@@ -283,6 +284,7 @@ func TestDispatch_GenerationRoutesToAt(t *testing.T) {
 type narrowingFake struct {
 	*runnertest.Fake
 	read, narrowed [][]string
+	holds          []*proxy.BudgetHold
 	state          runner.ProxyNarrowState
 	err            error
 }
@@ -292,8 +294,9 @@ func (n *narrowingFake) ProxyNarrowState(context.Context, string) (runner.ProxyN
 	return n.state, n.err
 }
 
-func (n *narrowingFake) NarrowProxy(_ context.Context, _ string, denies []string) (runner.ProxyNarrowState, error) {
-	n.narrowed = append(n.narrowed, denies)
+func (n *narrowingFake) NarrowProxy(_ context.Context, _ string, nw runner.ProxyNarrowing) (runner.ProxyNarrowState, error) {
+	n.narrowed = append(n.narrowed, nw.Denies)
+	n.holds = append(n.holds, nw.BudgetHold)
 	return n.state, n.err
 }
 
@@ -341,6 +344,28 @@ func TestDispatch_NarrowProxyRoutes(t *testing.T) {
 	n.err = runner.ErrNarrowNotSent
 	if _, err := callRefArgs(t, d, runnerwire.MethodNarrowProxy, runnerwire.NarrowProxyArgs{Ref: ref, Deny: []string{"a.example"}}); !errors.Is(err, runner.ErrNarrowNotSent) {
 		t.Errorf("a substrate's ErrNarrowNotSent came back as %v", err)
+	}
+}
+
+// A hold with no deny is a narrowing, not a read: it reaches NarrowProxy, and the answer carries Holds and the hold the
+// substrate enforces.
+func TestDispatchNarrowHoldOnlyIsNotARead(t *testing.T) {
+	id := uuid.NewString()
+	ref := placement.RunnerRefPrefix(id) + "fake-ref"
+	hold := &proxy.BudgetHold{Cause: proxy.BudgetHoldTree}
+	n := &narrowingFake{Fake: runnertest.NewFake(), state: runner.ProxyNarrowState{ConfigSHA256: "cfg", Holds: true, BudgetHold: hold}}
+	d, err := newTestDispatcher(Config{RunnerID: id, Substrate: n,
+		BeforeCreate: func(context.Context, runner.SandboxSpec) error { return nil },
+		Created:      func(context.Context, runner.SandboxSpec, string) error { return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := callRefArgs(t, d, runnerwire.MethodNarrowProxy, runnerwire.NarrowProxyArgs{Ref: ref, BudgetHold: hold})
+	if err != nil || len(n.read) != 0 || len(n.narrowed) != 1 || n.holds[0] == nil || n.holds[0].Cause != proxy.BudgetHoldTree {
+		t.Fatalf("a hold with no deny: %v; reads %d, narrows %d, holds %v; want one narrow carrying the hold", err, len(n.read), len(n.narrowed), n.holds)
+	}
+	if got := res.(runnerwire.NarrowProxyResult); !got.Holds || got.BudgetHold == nil || got.BudgetHold.Cause != proxy.BudgetHoldTree {
+		t.Errorf("the answer = %+v; want Holds and the hold copied back", got)
 	}
 }
 

@@ -85,6 +85,19 @@ func TestCountsAsActivity_CallEndIsNot(t *testing.T) {
 	}
 }
 
+// A git transfer row is a request's byte counts, written after its allow row: the allow is the activity, the
+// counts are not a second request.
+func TestCountsAsActivity_GitTransferIsNot(t *testing.T) {
+	d := DecisionLog{Decision: Allow, RuleSource: "brokered:git", GitTransfer: &GitTransfer{BytesOut: 1, BytesIn: 2, Ending: GitTransferComplete}}
+	if CountsAsActivity(d) {
+		t.Fatal("a git transfer row counted as activity")
+	}
+	d.GitTransfer = nil
+	if !CountsAsActivity(d) {
+		t.Fatal("the same allow without counts stopped counting as activity")
+	}
+}
+
 func TestCountsAsActivity_OTLPExportIsNot(t *testing.T) {
 	if CountsAsActivity(DecisionLog{Decision: Allow, RuleSource: RuleSourceOTLP}) {
 		t.Fatal("a span export counted as activity")

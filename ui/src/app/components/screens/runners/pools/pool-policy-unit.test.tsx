@@ -32,6 +32,7 @@ import { DEFAULT_GOVERNANCE_UNIT_ID } from "../../../../lib/types/governance";
 import { aheadByHours } from "../../../../lib/test-clock";
 import { setField } from "../../../../../test/set-field";
 import { PoolPolicy } from "./pool-policy";
+import { POOL_DRAWER } from "../../../wardyn/copy/runner-pools";
 
 const PLATFORM = "c3a8f1d2-4b6e-4a70-9d15-8e2b7f0c6a39";
 const BUILD = "d4b9e2a3-5c7f-4b81-8e26-9f3c8a1d7b40";
@@ -68,7 +69,7 @@ function deferred<T>() {
 }
 
 const renderPolicy = () => render(<PoolPolicy poolId="p-ci" poolName="CI jobs" onChanged={vi.fn()} />);
-const edit = async () => userEvent.click(await screen.findByRole("button", { name: "Edit who may use it" }));
+const edit = async () => userEvent.click(await screen.findByRole("button", { name: POOL_DRAWER.EDIT_WHO }));
 const chooseUnitType = async () => {
   await userEvent.click(screen.getByRole("combobox", { name: "Add" }));
   await userEvent.click(await screen.findByRole("option", { name: "Unit" }));
@@ -144,7 +145,7 @@ describe("the pool policy's unit picker", () => {
     expect(added).toHaveTextContent("Platform A / build");
     expect(added).toHaveTextContent("and the units below it");
     expect(added).not.toHaveTextContent(BUILD);
-    await userEvent.click(screen.getByRole("button", { name: "Save who may use it" }));
+    await userEvent.click(screen.getByRole("button", { name: POOL_DRAWER.SAVE_WHO }));
     await waitFor(() =>
       expect(setUsePolicyMock).toHaveBeenCalledWith("p-ci", 3, [
         { subject_type: "user", subject: "lee@example.com" },
@@ -159,7 +160,7 @@ describe("the pool policy's unit picker", () => {
     await edit();
     await chooseUnitType();
     await userEvent.click(screen.getByRole("button", { name: "Add to list" }));
-    expect(screen.getByRole("alert")).toHaveTextContent("Name a person, group, role or unit to add.");
+    expect(screen.getByRole("alert")).toHaveTextContent(POOL_DRAWER.ERR_SUBJECT_EMPTY);
     const picker = screen.getByRole("combobox", { name: "Unit" });
     await waitFor(() => expect(picker).toBeEnabled());
     await userEvent.click(picker);
@@ -172,7 +173,7 @@ describe("the pool policy's unit picker", () => {
     renderPolicy();
     await edit();
     await userEvent.click(screen.getByRole("button", { name: "Add to list" }));
-    expect(screen.getByRole("alert")).toHaveTextContent("Name a person, group, role or unit to add.");
+    expect(screen.getByRole("alert")).toHaveTextContent(POOL_DRAWER.ERR_SUBJECT_EMPTY);
     setField(screen.getByLabelText("Name"), "lee@example.com");
   });
 });

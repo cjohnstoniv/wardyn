@@ -200,7 +200,7 @@ func intersectCapabilities(sets ...placementCaps) placementCaps {
 	out := placementCaps{Source: types.RunEvidenceSubstrate, Capabilities: runner.Capabilities{
 		Driver: sets[0].Driver, Resolved: map[types.ConfinementClass]string{}, Freeze: map[types.ConfinementClass]bool{},
 		StructuralEgress: true, NetworkPolicy: true, NetworkPolicyAcknowledged: true, SessionRecording: true,
-		UserDrives: true, ManagedFiles: true, ExtraContainers: true, GatedStart: true, EphemeralDiskEnforcement: sets[0].EphemeralDiskEnforcement, RecordingOnly: true,
+		UserDrives: true, ManagedFiles: true, ExtraContainers: true, ProxiedExtraContainers: true, GatedStart: true, EphemeralDiskEnforcement: sets[0].EphemeralDiskEnforcement, RecordingOnly: true,
 	}}
 	for _, c := range sets[0].ConfinementClasses {
 		if every(sets, func(s placementCaps) bool { return slices.Contains(s.ConfinementClasses, c) }) {
@@ -218,7 +218,7 @@ func intersectCapabilities(sets ...placementCaps) placementCaps {
 		out.SessionRecording = out.SessionRecording && s.SessionRecording
 		out.UserDrives = out.UserDrives && s.UserDrives
 		out.ManagedFiles = out.ManagedFiles && s.ManagedFiles
-		out.ExtraContainers, out.GatedStart = out.ExtraContainers && s.ExtraContainers, out.GatedStart && s.GatedStart
+		out.ExtraContainers, out.GatedStart, out.ProxiedExtraContainers = out.ExtraContainers && s.ExtraContainers, out.GatedStart && s.GatedStart, out.ProxiedExtraContainers && s.ProxiedExtraContainers
 		out.ExecOutputUncaptured, out.RecordingOnly = out.ExecOutputUncaptured || s.ExecOutputUncaptured, out.RecordingOnly && s.RecordingOnly
 		if diskEnforcementRank(s.EphemeralDiskEnforcement) < diskEnforcementRank(out.EphemeralDiskEnforcement) {
 			out.EphemeralDiskEnforcement = s.EphemeralDiskEnforcement
@@ -804,14 +804,14 @@ func (a *macOSVMAsk) askDrives(drives []runDrive, keep *keptWorkFolder) {
 
 // macOSVMHolds reports, for a run that starts agents unattended, whether it would launch the hold lane
 // (WARDYN_TOOL_APPROVALS=hold), which the macOS guest launcher refuses. It is the trigger applyToolPosture uses for
-// the lane (tool approvals already hold, a person's tool rules, a policy rule that holds or blocks); a
+// the lane (tool approvals already hold, a person's tool rules, a policy rule that holds or blocks, argument rules); a
 // hold only autonomy or the policy's inner walls derive is stepMacOSHold's, later in the fold.
 // An interactive run, an exec run and one whose agents have no hold lane never reach it.
 func macOSVMHolds(req createRunRequest, spec types.RunPolicySpec) bool {
 	if requestIsInteractive(req) || req.TaskMode == "exec" || !slices.ContainsFunc(taskAgents(req), agentHasHoldLane) {
 		return false
 	}
-	return req.ToolApprovals == "hold" || slices.ContainsFunc(req.Tools, hasPersonalToolRules) ||
+	return req.ToolApprovals == "hold" || slices.ContainsFunc(req.Tools, hasPersonalToolRules) || len(spec.ToolArgRules) > 0 ||
 		slices.ContainsFunc(spec.ToolRules, func(r types.ToolRule) bool {
 			return r.Effect == types.ToolHold || r.Effect == types.ToolApproveEach || r.Effect == types.ToolDeny
 		})

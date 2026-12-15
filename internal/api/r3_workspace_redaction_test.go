@@ -22,7 +22,7 @@ import (
 // member-forbidden: a local_dir HOST PATH, an internal registry image, a stored
 // secret NAME and an internal egress host.
 type r3TopologyStore struct {
-	store.Store
+	unsupportedRunStore
 	ws types.Workspace
 }
 
@@ -223,7 +223,7 @@ func TestWorkspaceReadRedaction(t *testing.T) {
 	})
 
 	// THE PLACEMENT, pinned structurally: redaction happens at the RESPONSE, not
-	// inside getWorkspaceReadable. workspace_build.go and workspace_envcode.go
+	// inside getWorkspaceForRead. workspace_build.go and workspace_envcode.go
 	// take the same struct from that getter and resolve images and mount paths
 	// with it, so a future "just redact in the getter" would fix a read by
 	// breaking a build. This arm fails if that ever happens.
@@ -234,17 +234,17 @@ func TestWorkspaceReadRedaction(t *testing.T) {
 			t.Fatal(err)
 		}
 		r = r.WithContext(operatorCtx("sub-plain-member", "m@corp.example", oidc.RoleUser))
-		ws, ok := srv.getWorkspaceReadable(httptest.NewRecorder(), r, st.ws.ID)
+		ws, ok := srv.getWorkspaceForRead(httptest.NewRecorder(), r, st.ws.ID)
 		if !ok {
-			t.Fatal("getWorkspaceReadable refused an operator-owned workspace for a member")
+			t.Fatal("getWorkspaceForRead refused an operator-owned workspace for a member")
 		}
 		if len(ws.Sources) == 0 || ws.Sources[0].Path != r3TopologyHostPath {
-			t.Errorf("getWorkspaceReadable returned a redacted document (sources=%v); the build and env-as-code "+
+			t.Errorf("getWorkspaceForRead returned a redacted document (sources=%v); the build and env-as-code "+
 				"paths consume this struct and need the real host path — redaction belongs at the response",
 				ws.Sources)
 		}
 		if ws.BaseImage == nil || ws.BaseImage.Image != r3TopologyImage {
-			t.Errorf("getWorkspaceReadable blanked base_image.image; resolveWorkspaceImage needs it")
+			t.Errorf("getWorkspaceForRead blanked base_image.image; resolveWorkspaceImage needs it")
 		}
 	})
 }

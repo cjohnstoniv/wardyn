@@ -28,6 +28,9 @@ const (
 	requestURLMax  = 2048 // bytes
 	requestTextMax = 1000 // characters, the sign-in help cap
 
+	// UnitNameMax is the longest governance profile name, in bytes, the unit writer accepts.
+	UnitNameMax = 128
+
 	// SourceUnit and SourceDeployment say what bound the person.
 	SourceUnit       = "unit"
 	SourceDeployment = "deployment"
@@ -132,6 +135,10 @@ type Provenance struct {
 	Name    string   `json:"name,omitempty"`
 	Contact *Contact `json:"contact,omitempty"`
 	Locked  bool     `json:"locked,omitempty"`
+	// RestrictionID is the id of the restriction a restriction record names, stored with its Name so a later read
+	// finds that restriction's contact by id, not by a name that may since have been changed or reused. It is
+	// stored with a run's policy record and not served: the policy view and the audit reads below the security tier drop it, and a record from before it has none.
+	RestrictionID string `json:"restriction_id,omitempty"`
 }
 
 // Layered is a copy of ref stamped with the layer kind its source names
@@ -177,13 +184,14 @@ func Validate(c Contact) error {
 // Project is the read-side re-validation: it keeps each field of c that still
 // passes and drops the rest, so one bad field never costs the good ones. It
 // returns nil for a source that is neither profile nor deployment. name is kept
-// for a profile only, and a nil contact yields a Ref that names the policy alone.
+// for a profile only, and only while ValidUnitName accepts it; an invalid name
+// leaves the profile unnamed. A nil contact yields a Ref that names the policy alone.
 func Project(source, name string, c *Contact) *Ref {
 	if source != SourceUnit && source != SourceDeployment {
 		return nil
 	}
 	ref := &Ref{Source: source}
-	if source == SourceUnit {
+	if source == SourceUnit && ValidUnitName(name) {
 		ref.Name = name
 	}
 	if c == nil {
@@ -202,6 +210,13 @@ func Project(source, name string, c *Contact) *Ref {
 		ref.RequestText = c.RequestText
 	}
 	return ref
+}
+
+// ValidUnitName reports whether name is one a governance profile may carry: at
+// most UnitNameMax bytes with no control character. The unit writer applies the
+// same rule, so a stored name that fails it was not written by the current rules.
+func ValidUnitName(name string) bool {
+	return len(name) <= UnitNameMax && !strings.ContainsFunc(name, unicode.IsControl)
 }
 
 // Personal is the policy a refusal by a person's own walls names: source personal, which Layered stamps as

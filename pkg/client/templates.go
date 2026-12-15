@@ -406,10 +406,21 @@ type TemplateGroupAdmins struct {
 	Grants []TemplateGroupAdmin `json:"grants"`
 }
 
-// ListTemplates returns the templates the caller may use.
+// ListTemplates returns the templates the caller may use, reading every page the server serves.
 func (c *Client) ListTemplates(ctx context.Context) (TemplateList, error) {
-	var out TemplateList
-	err := c.do(ctx, http.MethodGet, "/api/v1/templates", nil, &out)
+	out := TemplateList{Templates: []TemplateSummary{}}
+	err := readAllPages(func(o ListOpts) (int, bool, error) {
+		var page TemplateList
+		var hdr http.Header
+		if err := c.do(ctx, http.MethodGet, appendListOpts("/api/v1/templates", []ListOpts{o}), nil, &page, &hdr); err != nil {
+			return 0, false, err
+		}
+		if o.Offset == 0 {
+			out.Publish = page.Publish
+		}
+		out.Templates = append(out.Templates, page.Templates...)
+		return len(page.Templates), hdr.Get("X-Wardyn-Truncated") == "true", nil
+	})
 	return out, err
 }
 

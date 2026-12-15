@@ -477,7 +477,7 @@ func TestRunForward_TicketPathReportsAndMintsPerAttempt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantLine := "LocalCommand=" + strings.ReplaceAll(shellQuote(exe)+" run forward-ready", "%", "%%")
+	wantLine := "LocalCommand=" + strings.ReplaceAll(cliutil.ShellQuote(exe)+" run forward-ready", "%", "%%")
 	for i, argv := range argvs {
 		joined := "\x00" + strings.Join(argv, "\x00") + "\x00"
 		pins := append(slices.Clip(forwardSupervised), forwardForeground...)

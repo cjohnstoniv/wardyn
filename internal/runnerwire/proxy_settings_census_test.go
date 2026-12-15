@@ -89,6 +89,13 @@ var proxySettingOfField = map[string]string{
 	"Trace": ProxySettingTrace,
 	// Dropped, the run's proxy forwards to classical and unobservable origins under egress.tls.post_quantum: require.
 	"TLSPostQuantum": ProxySettingTLSPostQuantum,
+	// Dropped, a ref-scoped repository is fetched unscoped: every ref of it is readable.
+	"GitReadRefs": ProxySettingGitReadRefs,
+	// Dropped, the run's proxy sends model calls past the run's token and request-rate budget.
+	"ModelBudget": ProxySettingModelBudget,
+	// Dropped, the gateway gets the call without the secret-backed headers its admin declared, and refuses it or
+	// routes it as the admin did not choose: an older remote executor must refuse the run.
+	"LLMSecretHeaders": ProxySettingLLMSecretHeaders,
 }
 
 // proxyNestedSettings maps each setting that gates a field inside a top-level one to that field.
@@ -103,6 +110,10 @@ var proxyNestedSettings = map[string]string{
 	ProxySettingRefuseIPLiterals: "Policy",
 	// Dropped, an older proxy forwards what the rules deny, with no row.
 	ProxySettingHostRules: "Policy",
+	// Dropped, an older proxy sends an MCP call the rules refuse, with no row.
+	ProxySettingToolArgRules: "Policy",
+	// Dropped, an older proxy pins no admin-pinned tool and calls a changed one.
+	ProxySettingMCPToolPins: "MCPServers",
 	// Dropped, an older proxy adds the credential on every path of a host it terminates TLS for.
 	ProxySettingInjectionPathPrefixes: "Injection",
 	// Dropped, an older proxy refuses the rule's port without prefixes, or gives the alias hosts no credential.
@@ -116,6 +127,9 @@ var proxyNestedSettings = map[string]string{
 var proxyFieldExemptions = map[string]string{
 	"ActivityIgnoreHosts": "advisory: an older runner keeps counting boot-host traffic as activity",
 	"ControlPlanePeerID":  "a run's SPIFFE ID; an older runner drops the field, so its proxy presents no SVID and, with the switch on, is refused internal_peer_required: fail closed",
+	"ExtraRoutes":         "set only on a run this server's substrate starts (a proxied extra runs only there; remote.Substrate refuses one); a wardyn-runnerd never receives it set",
+	"ReserveMustRecord":   "set only on a run this server's substrate starts (serverProxyRun); a wardyn-runnerd never receives it set",
+	"LLMLaptopGateways":   "a placement marker the proxy never reads; dropped by an older runner, nothing changes on the runner (the address rides in LLMUpstreams, which the org admits only with it)",
 	"ProviderNames":       "a refusal's label and header; dropped, the run's proxy names a gateway by the vendor it fronts, as before",
 	"GuestSensorProxyKey": "set and cleared with GuestSensorToken, by the same two gates; never sent to the guest",
 	"GuestSensorToken": "a Linux VM run only, sent only where the runner's linux_vm caps name guest_sensor (remote.Substrate drops it otherwise) " +
@@ -272,6 +286,17 @@ func TestProxySettingsSet_HostRules(t *testing.T) {
 	}
 }
 
+func TestProxySettingsSet_MCPToolPins(t *testing.T) {
+	pc := runner.ProxyConfig{MCPServers: []proxy.MCPServerConfig{{Key: "a", URL: "https://a.example/"}, {Key: "b", URL: "https://b.example/"}}}
+	if got := ProxySettingsSet(pc); len(got) != 0 {
+		t.Errorf("servers without pins name %v, want none", got)
+	}
+	pc.MCPServers[1].ToolPins = map[string]string{"t": "sha256:" + strings.Repeat("0", 64)}
+	if got := ProxySettingsSet(pc); !slices.Equal(got, []string{ProxySettingMCPToolPins}) {
+		t.Errorf("a pinned server names %v, want [%s]", got, ProxySettingMCPToolPins)
+	}
+}
+
 // A revive reads its runner's caps against runner.ProxySettingsOf of the config it stored. Each run proxy
 // setting, set alone, must come back from that config as the same setting, so a setting the revive check
 // cannot see is a setting a runner that dropped it would not be refused for.
@@ -295,6 +320,12 @@ func TestProxySettingsSurviveTheStoredConfig(t *testing.T) {
 	hostRules := reflect.ValueOf(&rules.Policy).Elem().FieldByName("HostRules")
 	hostRules.Set(nonZero(hostRules.Type()))
 	fixtures[ProxySettingHostRules] = rules
+	var argRules runner.ProxyConfig
+	toolArgRules := reflect.ValueOf(&argRules.Policy).Elem().FieldByName("ToolArgRules")
+	toolArgRules.Set(nonZero(toolArgRules.Type()))
+	fixtures[ProxySettingToolArgRules] = argRules
+	fixtures[ProxySettingMCPToolPins] = runner.ProxyConfig{MCPServers: []proxy.MCPServerConfig{{Key: "k", URL: "https://mcp.example/",
+		ToolPins: map[string]string{"t": "sha256:" + strings.Repeat("0", 64)}}}}
 	fixtures[ProxySettingInjectionPathPrefixes] = runner.ProxyConfig{Injection: []runner.InjectionGrant{{GrantID: uuid.New(),
 		Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k", PathPrefixes: []string{"/inference", "/deployments"}}}}}
 	fixtures[ProxySettingInjectionAliasHosts] = runner.ProxyConfig{Injection: []runner.InjectionGrant{{GrantID: uuid.New(),

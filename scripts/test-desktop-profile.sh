@@ -395,7 +395,7 @@ grep -q 'git archive HEAD' "${PKGR}" \
 # narrower match stayed green with the real check deleted.
 grep -qF -e "-name '.env' -o -name '*.env'" "${PKGR}" \
   || fail "${PKGR} lost the literal '.env' assertion — a bare *.env glob does NOT match a file named '.env', which is the only one this stops"
-grep -q 'AGE-SECRET-KEY-1' "${PKGR}" \
+grep -qF 'AGE-SECRET-KEY-(PQ-)?1' "${PKGR}" \
   || fail "${PKGR} no longer scans the payload for a real age identity"
 # The `deploy/` level in the payload is load-bearing: wardyn-desktop.sh computes
 # REPO_ROOT as ../.. from itself, so a payload rooted at .../wardyn/desktop/

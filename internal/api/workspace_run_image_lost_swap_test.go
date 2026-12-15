@@ -13,21 +13,20 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/internal/workspacescan"
 )
 
 // lostSwapStore answers every compare-and-swap with applied=false: another
 // build moved image_ref first.
-type lostSwapStore struct{ store.Store }
+type lostSwapStore struct{ unsupportedRunStore }
 
 func (lostSwapStore) SetWorkspaceBuiltImage(context.Context, uuid.UUID, string, string, string, *types.ImageBuild) (bool, error) {
 	return false, nil
 }
 
 // errSwapStore fails every compare-and-swap with a store error.
-type errSwapStore struct{ store.Store }
+type errSwapStore struct{ unsupportedRunStore }
 
 func (errSwapStore) SetWorkspaceBuiltImage(context.Context, uuid.UUID, string, string, string, *types.ImageBuild) (bool, error) {
 	return false, errors.New("x")

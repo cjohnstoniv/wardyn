@@ -18,7 +18,7 @@ import { Input } from "../../ui/input";
 import { OPERATOR_ONLY_REASON } from "../../wardyn/copy";
 import { useCopyToClipboard } from "../../../lib/use-copy-to-clipboard";
 import { Field, Switch } from "../../wardyn/form-primitives";
-import { useRovingRadio } from "../../wardyn/use-roving-radio";
+import { RadioGroup, RadioGroupItem } from "../../ui/radio-group";
 import { ModelChips, type ChipCopy } from "./model-chips";
 import type { ProviderDraft } from "./model-provider-draft";
 
@@ -67,22 +67,23 @@ export function OidcChoice({
   note?: string;
 }) {
   const reasonId = React.useId();
-  const group = useRovingRadio(2, draft.oidcOn ? 1 : 0, (i) => operator && set({ oidcOn: i === 1 }));
   return (
     <Field label={T.CHOICE}>
-      <div role="radiogroup" aria-label={T.CHOICE} aria-describedby={operator ? undefined : reasonId} className="flex flex-wrap gap-2" {...group.containerProps}>
-        {CHOICES.map((c, i) => {
+      <RadioGroup
+        aria-label={T.CHOICE}
+        aria-describedby={operator ? undefined : reasonId}
+        value={draft.oidcOn ? "on" : "off"}
+        onValueChange={(v) => operator && set({ oidcOn: v === "on" })}
+        className="flex flex-wrap gap-2"
+      >
+        {CHOICES.map((c) => {
           const selected = draft.oidcOn === c.on;
           return (
-            <button
+            <RadioGroupItem
               key={c.label}
-              type="button"
-              role="radio"
-              aria-checked={selected}
+              variant="plain"
+              value={c.on ? "on" : "off"}
               disabled={!operator}
-              tabIndex={group.itemProps(i).tabIndex}
-              ref={group.itemProps(i).radioRef}
-              onClick={() => set({ oidcOn: c.on })}
               className={cn(
                 "inline-flex h-9 items-center gap-2 rounded-lg border px-3 text-sm font-medium outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
                 selected ? "border-primary bg-primary/10 text-foreground" : "border-border text-muted-foreground hover:enabled:border-border-strong",
@@ -91,10 +92,10 @@ export function OidcChoice({
               {selected && <Check className="size-4 text-primary" aria-hidden="true" />}
               {c.label}
               {selected && <span className="text-xs font-normal text-primary">{T.SELECTED}</span>}
-            </button>
+            </RadioGroupItem>
           );
         })}
-      </div>
+      </RadioGroup>
       {!operator && (
         <p id={reasonId} className="text-xs leading-snug text-muted-foreground">
           {OPERATOR_ONLY_REASON}

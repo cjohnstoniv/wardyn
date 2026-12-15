@@ -446,6 +446,55 @@ func TestApprovalGrantReleasesEveryPortOnTheHost(t *testing.T) {
 	}
 }
 
+// TestRaiseStampsTheRemainingHold: a held request whose parent hold budget is shorter than the configured hold
+// stamps what is left of that budget, in whole seconds rounded up, on its raise and on its rejoin.
+func TestRaiseStampsTheRemainingHold(t *testing.T) {
+	var mu sync.Mutex
+	var raised, rejoined []int
+	apID := uuid.New()
+	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			var body struct {
+				RequestedScope struct {
+					HoldSeconds int `json:"hold_seconds"`
+				} `json:"requested_scope"`
+				RejoinID string `json:"rejoin_id"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			if body.RejoinID != "" {
+				rejoined = append(rejoined, body.RequestedScope.HoldSeconds)
+			} else {
+				raised = append(raised, body.RequestedScope.HoldSeconds)
+			}
+			mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+		}
+		_ = json.NewEncoder(w).Encode(types.ApprovalRequest{ID: apID, State: types.ApprovalPending})
+	}))
+	defer cp.Close()
+	prev := holdPollInterval
+	holdPollInterval = 5 * time.Millisecond
+	defer func() { holdPollInterval = prev }()
+	ap := newApprovalClient(cp.URL, newTokenSource("tok"), uuid.New(), cp.Client())
+	ap.configureHold(types.FirstUseWaitForReview, 90*time.Second, 4)
+	for i := range 2 {
+		// A request whose hold time is 100 ms of the 90 s configured.
+		ctx := context.WithValue(context.Background(), holdBudgetKey{}, &holdBudget{ceiling: 100 * time.Millisecond})
+		if res := ap.ResolveWait(ctx, "egress.test"); res.State != apPending || res.ApprovalID != apID {
+			t.Fatalf("hold %d -> %+v, want pending on %s", i+1, res, apID)
+		}
+		ap.mu.Lock()
+		ap.hosts["egress.test"].holdStart = time.Now().Add(-2 * rejoinGap) // the retry comes after rejoinGap
+		ap.mu.Unlock()
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(raised) != 1 || raised[0] != 1 || len(rejoined) != 1 || rejoined[0] != 1 {
+		t.Fatalf("raised hold_seconds %v, rejoined %v; want one of each, 1 (the budget's 100 ms rounded up) not 90", raised, rejoined)
+	}
+}
+
 // TestRaiseStampsTheResolvedHold: a wait_for_review proxy puts the hold it resolved into the raise scope, so
 // the console reports the hold for as long as the proxy holds it; a passive proxy stamps none.
 func TestRaiseStampsTheResolvedHold(t *testing.T) {

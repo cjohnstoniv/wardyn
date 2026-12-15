@@ -1,28 +1,18 @@
 // Copyright 2025 The Wardyn Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// The UI-sandbox relay SESSION: what the wardyn_ui_sess cookie carries, which
-// URLs it is a credential for, and what is re-checked before it opens another
-// connection. uigateway.go is the transport (enter, relay, dial, launcher);
-// this file is the credential.
+// The UI-sandbox relay SESSION: what the wardyn_ui_sess cookie carries, which URLs it is a credential for,
+// and what is re-checked before it opens another connection. uigateway.go is the transport (enter, relay,
+// dial, launcher); this file is the credential. Two invariants live here and nowhere else:
 //
-// Two invariants live here and nowhere else:
-//
-//   - A session names ONE APP, so it is scoped to one app. The relay path is
-//     /r/<run-id>/<app>/… and the cookie's Path is /r/<run-id>/<app>/ — a run
-//     may declare up to 8 ui_apps, and a single per-run cookie meant entering
-//     the second app REPLACED the first app's session in the browser (one name,
-//     one Path), after which the first tab's own requests dialed the second
-//     app's port. Per-app Paths let the two coexist; the sess.App check in
-//     handleUIRelay is the server-side half, since a browser's path match is
-//     the only thing keeping them apart and a non-browser client has none.
-//
-//   - A session is BOUNDED-STALE, not a frozen bearer. It carries its own
-//     issued-at, so the operator's WARDYN_UI_SANDBOX_SESSION_TTL applies to
-//     cookies already in browsers (the relay's sibling of WARDYN_SSH_ROLE_TTL),
-//     and uiDial re-asserts role/ownership against the freshly-loaded run and
-//     asks SessionRevocations before every NEW connection. A cookie in the
-//     pre-0.7.4 format has no issued-at to bound or compare, so it fails CLOSED.
+//   - A session names ONE APP: the relay path is /r/<run-id>/<app>/… and the cookie's Path is
+//     /r/<run-id>/<app>/. A run may declare up to 8 ui_apps, and one per-run cookie let the second app's
+//     session REPLACE the first's, so the first tab dialed the second app's port. The sess.App check in
+//     handleUIRelay is the server-side half, since only a browser's path match keeps them apart.
+//   - A session is BOUNDED-STALE, not a frozen bearer. It carries its own issued-at, so
+//     WARDYN_UI_SANDBOX_SESSION_TTL applies to cookies already in browsers, and uiDial re-asserts
+//     role/ownership against the freshly-loaded run and asks SessionRevocations before every NEW connection.
+//     A cookie in the pre-0.7.4 format has no issued-at, so it fails CLOSED.
 package api
 
 import (
@@ -370,43 +360,18 @@ func (s *Server) decodeUISession(r *http.Request, now time.Time) (uiSession, boo
 	return sess, true
 }
 
-// uiSessionStillAuthorized is the re-check run against freshly-loaded state,
-// and the reason the cookie carries a principal, a role and an authority time
-// at all. It returns the typed refusal so both callers — uiDial, which needs it as
-// a transport error, and handleUIRelay, which writes it straight to the
-// browser — refuse identically.
-//
-// The cookie is valid for up to the session TTL, which is long enough for a
-// human to lose the run or be revoked outright inside one session. The console
-// session stops on its very next request when an admin revokes it, attach
-// re-checks while the terminal is open (attach_authority.go), and SSH bounds a stale admin
-// stamp with WARDYN_SSH_ROLE_TTL — the relay was the one lane where
-// "authorized at enter" meant "authorized until the cookie expires", while
-// holding an editor with an in-sandbox terminal.
-//
-// An inbound session (uigateway_inbound.go) skips the background-only arm, a named caller's skips the
-// ownership one (sess.Caller), and both answer to the run's profile's deny_ui_apps and deny_interactive.
-// Any other session answers to the profile as its door did (uiSessionUnitDenies), so a profile edit ends it
-// at its next re-check. A support helper's session answers to its grant in place of the ownership rule, and
-// never has the exemption: its role is member.
-//
-// Three arms are needed: the ownership re-assert catches a handed-over run but
-// NOT an off-boarded owner (they still equal run.CreatedBy), the revoke cutoff
-// is what catches that one, and a session opened through a portal is also
-// bound to the portal's grant (#1475). The ownership rule is mayEnterRun's, so
-// an admin cookie minted before the entry rule narrowed dies on a person's run
-// at its next re-assert. A sponsor's session rides the same call: it ends at the next
-// re-assert once the sponsor changed or the identity was suspended or retired.
-//
-// NOT covered, deliberately: a ROLE demotion. sess.Role is the cookie's
-// login-time snapshot and is never re-derived, exactly as the console session's
-// own role is not — WARDYN_UI_SANDBOX_SESSION_TTL is the bound on it, the same
-// bound WARDYN_SSH_ROLE_TTL is for the SSH admin override.
-//
-// Every refusal writes one ui.authorize/denied naming which arm refused: "someone is
-// driving a revoked relay credential" is exactly the thing an operator must be
-// able to see in the trail, and it is otherwise invisible between that
-// session's last ui.open and its ui.close.
+// uiSessionStillAuthorized is the re-check run against freshly-loaded state, and the reason the cookie
+// carries a principal, a role and an authority time. It returns the typed refusal so uiDial (a transport
+// error) and handleUIRelay (straight to the browser) refuse identically. The cookie lasts up to the session
+// TTL, long enough to lose the run or be revoked, so "authorized at enter" must not mean "until the cookie
+// expires". Arms: ownership (mayEnterRun's rule; catches a handed-over run and an admin cookie minted before
+// the entry rule narrowed, but NOT an off-boarded owner, which the revoke cutoff catches); a portal session
+// is also bound to the portal's grant (#1475); a sponsor's session ends when the sponsor changed or the
+// identity was suspended or retired. An inbound session skips the background-only arm, a named caller's the
+// ownership one (sess.Caller); both answer to deny_ui_apps and deny_interactive; any other answers to the
+// profile as its door did (uiSessionUnitDenies); a support helper answers to its grant and never has the
+// exemption (role member). NOT covered, deliberately: a ROLE demotion (sess.Role is a login-time snapshot;
+// WARDYN_UI_SANDBOX_SESSION_TTL bounds it). Every refusal writes one ui.authorize/denied naming the arm.
 func (s *Server) uiSessionStillAuthorized(ctx context.Context, sess uiSession, run types.AgentRun) *uiDialError {
 	_, de := s.uiSessionAuthority(ctx, sess, run)
 	return de
@@ -597,16 +562,13 @@ func (s *Server) uiDenyReassert(sess uiSession, reason string, status int, msg s
 	return &uiDialError{status: status, reason: reason, msg: msg}
 }
 
-// uiReassertRelay is the REQUEST-path half of the re-check, and it exists
-// because the connection-path half cannot see most requests: net/http dials
-// only when its idle pool has nothing reusable, and IdleConnTimeout restarts on
-// every reuse, so an editor polling faster than the idle window rode ONE warm
-// connection for the life of the session with uiDial never called again.
-//
-// Debounced per session to uiReassertInterval so this stays a couple of store
-// reads per session rather than a pair per relayed request — and so it never
-// turns a pooled request into a dial, which would undo the per-run connection
-// bound the pool exists to hold. A helper's session is not debounced (uiReassertDue).
+// uiReassertRelay is the REQUEST-path half of the re-check, which exists because the
+// connection-path half cannot see most requests: net/http dials only when its idle pool has nothing
+// reusable, and IdleConnTimeout restarts on every reuse, so an editor polling faster than the idle
+// window rode ONE warm connection for the life of the session with uiDial never called again.
+// Debounced per session to uiReassertInterval so this stays a couple of store reads per session,
+// and so it never turns a pooled request into a dial (which would undo the per-run connection
+// bound). A helper's session is not debounced (uiReassertDue).
 //
 // ponytail: the debounce map is pruned wholesale past a bound, like
 // shouldTouch's. Worst case is one extra re-check per live session.

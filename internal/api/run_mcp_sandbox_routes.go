@@ -74,7 +74,7 @@ func (s *Server) handleListRunMCPServers(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrAdmin)
+	run, ok := s.getRunForAccess(w, r, id, s.ownsRunOrAdmin)
 	if !ok {
 		return
 	}
@@ -88,7 +88,7 @@ func writeMCPServerUnknown(w http.ResponseWriter, key string) {
 
 // handleRestartRunMCPServer is POST /api/v1/runs/{id}/mcp-servers/{key}/restart: the owner or a super admin.
 // It takes the run's lock (503 lock_unavailable when another operation holds it), and answers 409
-// mcp_sandbox_run_ended when the run is not live (mcpCreateAllowed), 409 mcp_sandbox_starting for a server
+// mcp_sandbox_run_ended when the run is not live (mcpCreateAllowed), 503 mcp_sandbox_unavailable when that read fails, 409 mcp_sandbox_starting for a server
 // still starting, 404 mcp_sandbox_unknown for a key the run has no server for, and 503 mcp_sandbox_unavailable
 // when the run's MCP servers could not be read or written. A restart whose create fails answers the row, failed.
 func (s *Server) handleRestartRunMCPServer(w http.ResponseWriter, r *http.Request) {
@@ -96,7 +96,7 @@ func (s *Server) handleRestartRunMCPServer(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrSuperAdmin)
+	run, ok := s.getRunForAccess(w, r, id, s.ownsRunOrSuperAdmin)
 	if !ok {
 		return
 	}
@@ -149,7 +149,7 @@ func (s *Server) handleStopRunMCPServer(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrAdmin)
+	run, ok := s.getRunForAccess(w, r, id, s.ownsRunOrAdmin)
 	if !ok {
 		return
 	}

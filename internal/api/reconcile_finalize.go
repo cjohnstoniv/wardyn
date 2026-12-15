@@ -120,8 +120,8 @@ func (s *Server) reconcileFinalizeWith(ctx context.Context, runID uuid.UUID, to 
 	// so the status's hint worded from that code is copied to neither, as the completion watcher stamps none.
 	var stored *int
 	if exit != nil {
-		var lost bool
-		if stored, lost = s.agentExitOf(ctx, runID, *exit); lost || (stored == nil && *exit == kernelEnforceLostExit) {
+		var verdict kernelVerdict
+		if stored, verdict = s.agentExitOf(ctx, runID, *exit); verdict != kernelEnforceNone {
 			hint = ""
 		}
 	}
@@ -143,11 +143,9 @@ func (s *Server) reconcileFinalizeWith(ctx context.Context, runID uuid.UUID, to 
 		// uses: reconcileFinalize also finalizes successful terminal states, so
 		// the hint write is gated strictly on the FAILED transition — writing it
 		// unconditionally would paint a red reason chip on a completed run.
-		if setter, ok := s.cfg.Store.(runFailureHintSetter); ok {
-			if herr := setter.SetRunFailureHint(ctx, runID, hint); herr != nil {
-				slog.WarnContext(ctx, "wardynd: could not persist reconciled run failure hint",
-					slog.String("run_id", runID.String()), slog.Any("err", herr))
-			}
+		if herr := s.cfg.Store.SetRunFailureHint(ctx, runID, hint); herr != nil {
+			slog.WarnContext(ctx, "wardynd: could not persist reconciled run failure hint",
+				slog.String("run_id", runID.String()), slog.Any("err", herr))
 		}
 	}
 	// Shared terminal tail (audit run.reconcile → revoke cascade → sandbox

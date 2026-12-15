@@ -237,9 +237,9 @@ func TestPG_ApprovalRuleAndAPersonsDenyAcrossAProxyReplacement(t *testing.T) {
 	}
 }
 
-// TestPG_ApprovalRuleAfterAPersonsLaterAllow: a person can always undo their own deny. A later allow still in force
-// lets a rule answer the next row. A once allow released its one connection and a lapsed until is over, so the deny
-// stands again.
+// TestPG_ApprovalRuleAfterAPersonsLaterAllow: a person can always undo their own deny. A later run allow lets a rule
+// answer the next row. A once allow released its one connection and a lapsed until is over, so the deny stands again;
+// an until allow still in force ends too, so a rule approving for the run, which would outlive it, leaves the row.
 func TestPG_ApprovalRuleAfterAPersonsLaterAllow(t *testing.T) {
 	e := newRuleRowsEnv(t)
 	for _, tc := range []struct {
@@ -248,7 +248,7 @@ func TestPG_ApprovalRuleAfterAPersonsLaterAllow(t *testing.T) {
 	}{
 		{name: "run", allowBody: ruleRowsRunBody, undoes: true},
 		{name: "no scope named", allowBody: "", undoes: true},
-		{name: "until, not lapsed", allowBody: ruleRowsUntilBody(), undoes: true},
+		{name: "until, not lapsed", allowBody: ruleRowsUntilBody()},
 		{name: "until, lapsed", allowBody: ruleRowsUntilBody(), lapse: true},
 		{name: "once", allowBody: `{"decision_scope":"once"}`},
 	} {

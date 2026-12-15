@@ -6,8 +6,8 @@ package api
 import (
 	"cmp"
 	"context"
-	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 
@@ -15,48 +15,16 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// runUnattended reports whether nobody drives the run and its policy has review paths: the one case a
-// push held for review is refused instead. It is a function to keep dispatchRun under its complexity limit.
-func runUnattended(p dispatchParams, policy types.RunPolicySpec) bool {
-	return !p.Interactive && pushReviewRules(policy, p.PushRuleSets)
-}
-
 // dispatchRun launches the sandbox via the runner and advances run state. On any
-// failure it marks the run FAILED and audits — but never returns the failure to
-// the create caller (the run row exists and is queryable). p.RunToken is passed
-// to the proxy sidecar via ProxyConfig (verifiable, not a usable secret).
-// p.Image is the resolved sandbox OCI image (convention image or a devcontainer
-// build result). p.FirstGitHubGrantID, when non-nil, is surfaced in sandbox env
-// as WARDYN_GITHUB_GRANT_ID so the git-credential helper can request the token
-// via the proxy's local mint route without holding the run token directly.
-//
-// After Exec starts the agent, dispatchRun launches a DETACHED completion watcher
-// goroutine (see startCompletionWatcher): it blocks on Runner.Wait(ref) and,
-// when the agent process exits, transitions the run to COMPLETED (exit 0) or
-// FAILED (non-zero) and tears the sandbox down — but only if the run is still
-// RUNNING, so a concurrent kill/stop is never clobbered.
-//
-// Interactive mode: when p.Interactive is true, dispatchRun does CreateSandbox +
-// set RUNNING but SKIPS the agent Exec entirely (no `claude -p`) and does NOT
-// start the completion watcher (there is no agent process to wait on — the
-// watcher would otherwise mark the idle run COMPLETED the moment Wait failed).
-// The sandbox comes up idle (the container holds open via the TERM-aware idle
-// loop, AgentIdleScript / `agent-run --idle`) so a human can `wardyn attach
-// <id>` and drive it. A non-interactive run is
-// unchanged. Pair an interactive run with a never-reap policy (AutoStopAfterSec
-// < 0) or the idle reaper will stop the idle sandbox.
-//
-// Phase order is the contract: the policy phases below narrow `policy` in
-// sequence, and confineGitBrokerEgress runs LAST of the phases that touch the
-// ALLOWLIST so nothing above it can re-add a broker-managed host;
-// the final seal then meets the result with the outer layers, and
-// reassertCeilingDenies runs after the seal (it only adds denies and only
-// removes credentials, so it cannot un-confine anything, and it has to sit
-// below every WIDENING phase — see its own ordering argument), withholding
-// every credential the ceiling or a sealed layer walls off. The ProxyConfig
-// snapshot then captures that final policy, and the run.policy.resolve audit
-// event discloses it. Keep new phases inside this sequence, in the right place
-// — a phase hoisted into a caller silently loses the ordering guarantee.
+// failure it marks the run FAILED and audits, never returning the failure to the
+// create caller. p.RunToken reaches the proxy via ProxyConfig (verifiable, not a usable secret).
+// A DETACHED completion watcher (startCompletionWatcher) moves the run to COMPLETED
+// or FAILED when the agent exits, only if still RUNNING, so a kill/stop is never clobbered.
+// Interactive (p.Interactive): no agent Exec and no watcher (it would mark the idle run
+// COMPLETED); the sandbox idles for `wardyn attach <id>`; pair it with AutoStopAfterSec < 0.
+// Phase order is the contract: confineGitBrokerEgress runs LAST of the allowlist phases,
+// the seal follows, reassertCeilingDenies runs after the seal and below every WIDENING
+// phase; keep new phases inside this sequence, never hoisted into a caller.
 //
 //nolint:funlen // Deliberate: one linear provision → CAS → compensate sequence whose phase ORDER is the security contract (see above). Each phase already lives in its own helper; splitting the sequence would hide the ordering behind a call graph and make it unauditable in one scope. Low branching — passes gocyclo/gocognit, just long.
 func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling dispatchCeiling, p dispatchParams) {
@@ -67,7 +35,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	}
 	// The start's phases are timed from here (metrics_latency.go).
 	dispatchedAt := s.cfg.Now()
-	p.modelLimit = ceiling.modelLimit // from the ceiling alone, whatever the lane passed
+	p.modelLimit, p.modelBudget = ceiling.modelLimit, ceiling.modelBudget // from the ceiling alone, whatever the lane passed
 	// Only the values a phase below REBINDS get a local alias; everything else is
 	// read straight off p (the named-field struct is already self-documenting).
 	policy := p.Policy // local copy; the phases below mutate policy.AllowedDomains
@@ -95,6 +63,9 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// is no longer PENDING (killed/stopped) — abort without dispatching. Every
 	// dispatch caller passes a freshly-created PENDING run.
 	if !s.claimDispatch(ctx, run) {
+		return
+	}
+	if !s.loadPodAdoption(ctx, &run) { // an adopted run's terms, read once; a failed read fails the run
 		return
 	}
 
@@ -130,59 +101,40 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	sandboxEnv := buildBaseSandboxEnv(run, proxyURL, p.Toolchains)
 	// The withheld ssh_key / git_pat hosts are NEVER silent: the operator asked for
 	// a credential and is not getting it, so say why — same shape as the codex-cli
-	// drop (applySSHLaneWarnings, runs_create.go), minus the response warning,
-	// which dispatch has no caller to return one to.
-	// The never-resident git_pat lane, derived from the deployment's own flag and
-	// stamped onto p before the call rather than taken from whatever a lane
-	// happened to pass. See PATBroker's field doc for what the caller-supplied
-	// version cost: a documented security posture that no code path delivered.
-	//
-	// Assigning through p rather than a local is what the RC's parameter-object
-	// refactor of applyDispatchModeEnv asks for, and it is also the stronger
-	// shape: one authoritative write, read by both the env half below and the
-	// ProxyConfig half further down, with no second variable to fall out of step.
+	// drop (applySSHLaneWarnings, runs_create.go), minus the response warning.
+	// The never-resident git_pat lane is derived from the deployment's own flag and
+	// stamped onto p before the call, not taken from whatever a lane passed (see
+	// PATBroker's field doc). One authoritative write through p is read by both the
+	// env half below and the ProxyConfig half further down.
 	p.PATBroker = !s.cfg.DisableGitPATBroker
 	// The same ceiling the approval-expiry sweeper actually expires a PENDING
 	// approval at, mirrored to a hold-mode run's own sandbox (see the field
 	// doc above) — set here rather than by each caller, for the same "one
 	// authoritative write" reason PATBroker is.
 	p.ApprovalExpiryAfter = approvalExpiryCeiling(s.cfg.ApprovalExpiryAfter)
-	// And the same stamp for the grants themselves, for the same reason. A
-	// git_pat grant for a BROKERED forge is withheld from the sandbox and audited
-	// as withheld (dropBrokeredGrants, below) — but ProxyConfig.PATGrants was
-	// built further down from the UNFILTERED p.GitPATGrants, so the /wardyn/git/
-	// route still published that very host. Dispatch then answered "which PAT may
-	// this run use for this forge?" two ways: withheld on the sandbox half,
-	// granted on the proxy half, with nothing in this package closing the gap —
-	// only brokeredForgeMintKind's refusal one layer down in the mint handler,
-	// which is a guard in another package standing in for a computation that
-	// belongs here.
-	//
-	// Filtering ONCE, through p, is what makes "the git-broker route is its only
-	// route to that forge" a property of dispatch rather than of a downstream
-	// check: both halves now read the same map. applyDispatchModeEnv still runs
-	// the same filter on its own copy — it is idempotent on an already-filtered
-	// map, and it keeps that function correct (and pinned) when it is called
-	// directly rather than through dispatchRun.
+	// The same stamp for the grants themselves. A git_pat grant for a BROKERED
+	// forge is withheld from the sandbox and audited as withheld
+	// (dropBrokeredGrants, below), but ProxyConfig.PATGrants was built from the
+	// UNFILTERED p.GitPATGrants, so the /wardyn/git/ route still published that
+	// host: dispatch answered "which PAT may this run use for this forge?" two
+	// ways, with only brokeredForgeMintKind's refusal in the mint handler closing
+	// the gap. Filtering ONCE, through p, makes "the git-broker route is its only
+	// route to that forge" a property of dispatch: both halves read the same map.
+	// applyDispatchModeEnv still runs the same filter on its own copy (idempotent
+	// on an already-filtered map) so it stays correct when called directly.
 	patKept, droppedPAT := dropBrokeredGrants(p.GitPATGrants, p.GitGrants, brokeredForgeHost)
 	p.GitPATGrants = patKept
 	// The run's stored grants, read ONCE: the set of every git_pat grant id (see
 	// brokeredPATGrantIDs) and each winning grant's scope (dispatchPATGrants) both
 	// come from these rows.
-	grantRows, err := s.cfg.Store.ListGrantsByRun(ctx, run.ID)
-	if err != nil {
-		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
-			run.ID.String(), "failure", mustJSON(map[string]any{"error": auditStep(ctx, auditStepListRunGrants, err, slog.String("run_id", run.ID.String()))})))
-		s.failAndRevoke(ctx, run.ID, types.RunStarting, "This run was not launched: its credential grants could not be read. Launch it again.")
+	grantRows, ok := s.dispatchGrantRows(ctx, run)
+	if !ok {
 		return
 	}
 	// The unit's candidate allowlist (governance_egress_candidate.go) is read once, with the grants: a read that
 	// fails fails the dispatch, so a run never starts unchecked against a list its unit set.
-	candidate, err := s.runEgressCandidate(ctx, run)
-	if err != nil {
-		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
-			run.ID.String(), "failure", mustJSON(map[string]any{"error": auditStep(ctx, auditStepReadEgressCandidate, err, slog.String("run_id", run.ID.String()))})))
-		s.failAndRevoke(ctx, run.ID, types.RunStarting, "This run was not launched: its unit's candidate allowlist could not be read. Launch it again.")
+	candidate, ok := s.readEgressCandidateOrFail(ctx, run)
+	if !ok {
 		return
 	}
 	p.PATAPI = patAPIDoor(grantRows)
@@ -205,18 +157,8 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	applyEphemeralDirsEnv(sandboxEnv, p.EphemeralDirs)
 	applyUserDriveEnv(sandboxEnv, p.Drives)
 	// The agent-side half of this run's autonomy level — see agentPolicyFor.
-	agentPolicy, apErr := s.agentPolicyFor(ctx, run, p.Harnesses, p.holdLane(), ceiling.agentGuardrailLocks, p.attendedToolRules())
-	// Codex's own sandbox, when the run's walls froze one (#2822).
-	codexFiles, cxErr := s.codexSandbox(ctx, run, sandboxEnv)
-	browserFiles, brErr := s.browserLockdown(ctx, run)
-	if apErr = cmp.Or(apErr, cxErr, brErr); apErr != nil {
-		// apErr wraps s.cfg.Runner.Capabilities' own error, which can carry
-		// driver/substrate text (a Docker daemon socket error, a k8s API
-		// error) — logged here for the operator, never handed to the member
-		// as their FailureHint (the #445 class SD-4's guard exists to catch).
-		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
-			run.ID.String(), "failure", mustJSON(map[string]any{"error": agentPolicyAuditError(ctx, run.ID, apErr)})))
-		s.failAndRevoke(ctx, run.ID, types.RunStarting, agentPolicyFailureHint(apErr, run.AutonomyLevel, p.holdLane(), ceiling.agentGuardrailLocks))
+	agentPolicy, codexFiles, browserFiles, ok := s.resolveAgentPolicyFiles(ctx, run, p, ceiling, sandboxEnv)
+	if !ok {
 		return
 	}
 	// Caller-supplied non-secret env (p.ExtraEnv): the AWS harness login's
@@ -226,9 +168,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// scan/verify/exec. resolveLLMInjections below sees an ordinary
 	// (no-WorkspaceID) claude-code run and credentials it from the launcher's
 	// own model provider.
-	for k, v := range p.ExtraEnv {
-		sandboxEnv[k] = v
-	}
+	maps.Copy(sandboxEnv, p.ExtraEnv)
 
 	// Artifact Repository Redirection (operator-wide site-config): for each
 	// configured ecosystem, SUBSTITUTE the corp mirror host for the language's
@@ -297,30 +237,20 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// phases so nothing above can re-add a managed host. See
 	// confineGitBrokerEgress; the run.policy.resolve audit below records the
 	// narrowed envelope, so the removal is disclosed, not silent.
-	if confined := confineBrokerEgress(&policy, p, sandboxEnv); len(confined) > 0 {
-		slog.InfoContext(ctx, "wardynd: git-broker run — broker-managed hosts confined to the /wardyn/gh/ route",
-			slog.String("run_id", run.ID.String()), slog.Any("hosts", confined))
-		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.egress.confine",
-			run.ID.String(), "success", mustJSON(map[string]any{"hosts": confined})))
-	}
+	s.confineBrokerEgressAndAudit(ctx, run, &policy, p, sandboxEnv)
 
 	// Governance ceiling re-assertion: union the acting principal's assigned
 	// profile's denies into the policy, drop every injection rule and BROKERED
 	// credential lane that reaches a denied host (and, after the seal below, one
-	// the boundary withholds). Placed after
-	// confineGitBrokerEgress and after every widening phase above, because a
-	// create-time deny is defeated by those widenings — the artifact-redirect
-	// phase adds corp hosts AND authors token injections for them mid-dispatch.
-	// A no-op with no assigned profile. See reassertCeilingDenies.
-	//
-	// It is also handed the resolved LLM TRANSPORT and the plan's Bedrock MITM
-	// entries, because the bearer injection was only ever the never-resident half
-	// of that lane: the resident SigV4 keys in sandboxEnv, the secretEnvKeys that
-	// move them onto SandboxSpec.SecretEnv, and the operator's host ~/.aws
-	// bind-mount all survived a profile that walls off Bedrock. Narrowed
-	// here, before buildRunMounts and splitSecretEnv read them below.
-	//
-	// Ephemeral disk, above the re-assertion so its row carries the effective size.
+	// the boundary withholds). Placed after confineGitBrokerEgress and every
+	// widening phase above, because a create-time deny is defeated by those
+	// widenings (artifact-redirect adds corp hosts AND authors token injections
+	// mid-dispatch). A no-op with no assigned profile; see reassertCeilingDenies.
+	// It also gets the resolved LLM TRANSPORT and the plan's Bedrock MITM entries:
+	// the bearer injection was only the never-resident half of that lane, so the
+	// resident SigV4 keys in sandboxEnv, secretEnvKeys and the host ~/.aws bind-mount
+	// would survive a profile that walls off Bedrock. Narrowed before buildRunMounts
+	// and splitSecretEnv read them. Ephemeral disk goes above, so its row carries the effective size.
 	diskSoft := settleMainDrive(ctx, run, &policy, siteCfg, ceiling, p.MainDrive)
 	applySandboxSize(ctx, run, &policy, ceiling)
 	s.recordRunDiskCap(ctx, run.ID, policy.Resources)
@@ -333,8 +263,10 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	layers := s.sealRunPolicy(ctx, run, &policy, p.Provenance)
 	signsBedrock := llm.signsBedrock()
 	withheldFrom := slices.Clone(injections) // the rules before the ceiling, for the gateway entries it leaves unpaired
+	allGrantRows := grantRows                // before the ceiling drops any: a withheld grant's read_refs still narrow
 	grantRows, unboundInjections := s.reassertCeilingDenies(ctx, run, &policy, &injections, ceiling, layers, grantRows, &p, sandboxEnv, &llm, &plan.bedrockMITMHosts, &p.Components.MITMHosts)
-	plan.bedrockMITMHosts = keepModelGatewayInterception(p.modelLimit.set(), plan, pruneWithheldGatewayInterception(withheldFrom, injections, plan.bedrockMITMHosts))
+	s.recordBedrockTransport(ctx, plan.bedrockRun, llm) // the lane as the ceiling left it: none when it withheld it
+	plan.bedrockMITMHosts = keepModelGatewayInterception(p.modelLimit.set() || p.modelBudget.set(), plan, pruneWithheldGatewayInterception(withheldFrom, injections, plan.bedrockMITMHosts))
 	withdrawADOLane(withholding{deny: ceiling.deny, layers: layers}, &ado, &policy, p.Policy.AllowedDomains) // no gate or interception entry ships for a withdrawn lane
 	plan.withdrawSigV4(signsBedrock, llm)
 	azureARM := plan.azureCLI.closeWithheld(&policy, injections) // the door, decided once; one the ceiling withheld takes its hosts with it
@@ -345,10 +277,14 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// read-only mount) — operator-authored, never agent-chosen; see buildRunMounts.
 	mounts := buildRunMounts(policy, p.UserMounts)
 
-	// Operator-wide upstream/corp proxy (site-config → ProxyConfig.UpstreamProxyURL);
-	// fail SAFE to "" (direct egress) with an audit event — see resolveRunUpstreamProxy.
+	// Operator-wide upstream/corp proxy (site-config → ProxyConfig.UpstreamProxyURL); a configured one that cannot be
+	// resolved fails the run — see resolveRunUpstreamProxy.
 	// A No network run, and a run on a person's runner, get none.
-	upstreamProxyURL := s.resolveRunUpstreamProxy(ctx, run.ID, siteCfg, siteCfgErr, upstreamNoHopReason(run))
+	upstreamProxyURL, upstreamRefused := s.resolveRunUpstreamProxy(ctx, run.ID, siteCfg, siteCfgErr, upstreamNoHopReason(run))
+	if upstreamRefused != nil {
+		s.refuseUnresolvedUpstreamProxy(ctx, run, upstreamRefused)
+		return
+	}
 
 	// LLM-inspection detection corpus: resolve WorkspaceSecretNames -> VALUES
 	// from the secret store onto THIS dispatch's local policy copy only (never
@@ -371,7 +307,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	orgConfigKeys := s.applyComponentConfigEnv(ctx, run, p.Components.Config, sandboxEnv)
 	// After the component config, which it overrides, and before the env-secret grants, which then refuse to override it.
 	orgConfigKeys = withoutKeys(orgConfigKeys, s.applyRunTraceEnv(run, proxyURL, s.runTraceExport(run, policy), sandboxEnv))
-	secretEnvKeys, resident, placedEnv := s.resolveEnvSecretValues(ctx, run, policy, grantRows, sandboxEnv)
+	secretEnvKeys, resident, placedEnv, envDeliveredBy := s.resolveEnvSecretValues(ctx, run, policy, grantRows, sandboxEnv)
 	addPlacedSecrets(&policy, placedEnv...) // before the sidecar policy and the audited snapshot copy it
 	// After every writer above, so a value an operator set for it stands.
 	applyClaudeToolSearchDefault(run, sandboxEnv)
@@ -384,20 +320,13 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// MCP servers: their credentials move to the broker and each harness's
 	// token goes into its own configuration (run_mcp.go).
 	mcp := dispatchMCP(p.Components.MCP, withholding{deny: ceiling.deny, layers: layers}, &injections, proxyURL, p.Interactive, sandboxEnv)
-	gatewayRoutes, gatewayRefusal := gatewayMCPRoutesOf(plan.gatewayRoutes, mcp)
-	if gatewayRefusal != "" {
-		s.failAndRevoke(ctx, run.ID, types.RunStarting, gatewayRefusal)
-		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create", run.ID.String(), "failure", mustJSON(map[string]any{"error": gatewayRefusal})))
-		return
-	}
-	harnessCreds, credFiles, merr := s.holdLaneHarnessCredentials(ctx, run, p)
-	if merr != nil {
-		s.failAndRevoke(ctx, run.ID, types.RunStarting, "the run's tool-approval credential could not be made")
+	gatewayRoutes, harnessCreds, credFiles, ok := s.resolveGatewayAndHarnessCreds(ctx, run, p, plan.gatewayRoutes, mcp)
+	if !ok {
 		return
 	}
 	// Last of the env writers' credential work, after every injection above is
 	// authored, so its one-credential-per-host check sees them all.
-	placeholderMITM := s.placeEnvSecrets(ctx, run, policy, p, grantRows, secretEnvKeys, sandboxEnv, &injections)
+	placeholderMITM := s.placeEnvSecrets(ctx, run, policy, p, grantRows, envDeliveredBy, sandboxEnv, &injections)
 	resident = s.placeResidentEnvSecrets(ctx, run, policy, p, sandboxEnv, &injections, resident)
 	secretEnv := splitSecretEnv(sandboxEnv, dispatchSecretEnvKeys(secretEnvKeys, llm))
 
@@ -496,6 +425,8 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			// these "<org>/<repo>" keys (each -> its github_token grant), minting the
 			// scoped token proxy-side so it never enters the sandbox.
 			GitGrants: p.GitGrants,
+			// The ref-scoped repositories among them, from every stored grant.
+			GitReadRefs: gitReadRefs(allGrantRows, p.GitGrants),
 			// The hosts whose pushes the run's capabilities withhold (wireRunGrants).
 			GitPushWithheld: p.GitPushWithheld,
 			// git_pat per-HOST allowlist: the /wardyn/git/ route serves only these
@@ -539,7 +470,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			// legacy path, the chosen model provider's own address on the provider
 			// path (see dispatchLLMPlan.llmUpstreams). Empty => the vendor host.
 			LLMUpstreams: plan.llmUpstreams,
-			LLMHeaders:   plan.llmHeaders,
+			LLMHeaders:   plan.llmHeaders, LLMLaptopGateways: plan.llmLaptopGateways,
 			// What each local_model upstream above may be asked for (#2957);
 			// nil, so no key is written, unless the run chose one.
 			LocalModels: plan.localModels,
@@ -551,9 +482,9 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			ProviderDeployments: plan.providerDeployments,
 			ProviderNames:       plan.providerNames,
 			AliasOrigins:        plan.aliasOrigins, // each provider alias's gateway; nil without aliases
-			// The governed allowed-models list every hosted model request is held to; nil, so no key is
-			// written, when no limit binds the run. Never an empty list.
-			ModelLimit: plan.modelLimit,
+			// The governed allowed-models list every hosted model request is held to, and the governed model budget;
+			// nil, so no key is written, when none binds the run. Never an empty list.
+			ModelLimit: plan.modelLimit, ModelBudget: p.modelBudget.proxyConfig(),
 			// The routes that carry the run's signed identity; nil, so no key is written, with identity off.
 			GatewayIdentity: gatewayRoutes,
 			// What the brokered-LLM 404 says when this run reaches that route
@@ -591,6 +522,9 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			// The organisation's egress.tls.post_quantum when require; "", so no key is written, for report: an
 			// older proxy refuses the key, and an older runner is refused the run (ProxySettingTLSPostQuantum).
 			TLSPostQuantum: siteCfg.EgressPostQuantum(),
+			// Set only for a run this server's substrate starts, from a proxy image proven to load it: the proxy then
+			// reserves its must-record sends here before it sends them. An older proxy refuses the key.
+			ReserveMustRecord: s.reserveMustRecordFor(run),
 			// The person's sign-in listener; false, so no key is written,
 			// unless `signins` above.
 			DesktopSignins: signins,
@@ -622,23 +556,18 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// proxy serves the inputs' route; any other run has neither.
 	spec.InputBytes, spec.ProxyConfig.RunInputs = run.InputBytes, run.InputCount > 0
 
-	// Authorization envelope — the append-only answer to "what was this agent
-	// actually allowed to do?". The run row cannot answer it: agent_runs.policy_id
-	// has no FK and no spec column, run_policies.spec is overwritten in place, and
-	// an inline/default policy has no stored row at all. Snapshotted HERE, at the one
-	// funnel every dispatch flavour (agent/scan/verify/record/compose/exec) passes
-	// through, and AFTER every widening phase above (artifact substitution, LLM
-	// transport, subscription/Bedrock injection, the inspection gate) — so this is
-	// the envelope the proxy really enforces (ProxyConfig.Policy below), never a
-	// pre-union guess. One snapshot covers egress + first_use_approval +
-	// LLMInspection + mount read-only flags + resource caps. auditablePolicy
-	// redacts LLMInspection.WorkspaceSecretValues (which resolveLLMInspectionSecrets
-	// just populated with the REAL resolved corpus for the proxy above) — that
-	// field's own doc comment says NEVER logged, so the audited copy is a
-	// Clone with the values replaced by a count; the live `policy` the ProxyConfig
-	// snapshot below references still carries the real values.
-	// The snapshot is taken here, with the policy as it stands; it is recorded below, once the
-	// proxy config is final, so the host marks it carries describe the config the runner is sent.
+	// Authorization envelope, the append-only answer to "what was this agent
+	// actually allowed to do?": the run row cannot answer it (agent_runs.policy_id
+	// has no FK and no spec column, run_policies.spec is overwritten in place, an
+	// inline/default policy has no stored row). Snapshotted HERE, at the one funnel
+	// every dispatch flavour passes through, AFTER every widening phase above, so
+	// it is the envelope the proxy really enforces (ProxyConfig.Policy below).
+	// One snapshot covers egress + first_use_approval + LLMInspection + mount
+	// read-only flags + resource caps. auditablePolicy redacts
+	// LLMInspection.WorkspaceSecretValues (NEVER logged): the audited copy is a
+	// Clone with a count, while the live `policy` still carries the real values.
+	// The snapshot is taken here and recorded below, once the proxy config is
+	// final, so its host marks describe the config the runner is sent.
 	envelope := effectivePolicyDatum{
 		RunPolicySpec: auditablePolicy(policy), DiskMiBFilled: diskSoft, DiskMiBBasis: p.MainDrive.basis(), DiskMiBDefaultSource: p.MainDrive.defaultSource(),
 		Provenance: p.Provenance, LocalFolderLayers: p.LocalFolderLayers,
@@ -647,18 +576,20 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 		dispatchListRevisionsField:   dispatchListRevisionsField{ListRevisions: ceiling.listRevisions},
 	}
 
-	// Held BEFORE CreateSandbox, not after: the row still carries the
-	// heartbeat it was born with, which any image build/pull longer than the
-	// stale window has already let expire — so without an early lease the next
-	// reconcile sweep on any replica can adopt a run this dispatch is still
-	// setting up (reconcile.go). CreateSandbox can block for the whole of the
-	// sandbox start deadline plus the capacity wait (WARDYN_SANDBOX_START_TIMEOUT,
-	// WARDYN_SANDBOX_CAPACITY_WAIT: 18 minutes by default on k8s, far past the
-	// 90s stale window), on top of whatever image pull it was already doing, so
-	// the lease is HELD, heartbeating, for exactly as long as CreateSandbox
-	// blocks, not stamped once. It is released the moment CreateSandbox returns;
-	// the hold below takes over from there. holdRunWatcherLease only touches
-	// run.ID (no dependency on sb.Ref), so taking it earlier is safe.
+	// A child run's dispatched policy is held to its parent's, before anything below is kept or started (run_children.go).
+	if s.refuseChildRunWidening(ctx, run, envelope.RunPolicySpec) {
+		return
+	}
+
+	// Held BEFORE CreateSandbox, not after: the row still carries the heartbeat it
+	// was born with, which an image build/pull longer than the stale window has
+	// already let expire, so without an early lease another replica's reconcile
+	// sweep can adopt a run this dispatch is still setting up (reconcile.go).
+	// CreateSandbox can block for the sandbox start deadline plus the capacity wait
+	// (WARDYN_SANDBOX_START_TIMEOUT, WARDYN_SANDBOX_CAPACITY_WAIT: 18 minutes by
+	// default on k8s, far past the 90s stale window), so the lease is HELD,
+	// heartbeating, for as long as CreateSandbox blocks, not stamped once. It is
+	// released when CreateSandbox returns; the hold below takes over.
 	// sync.OnceFunc + defer: the explicit calls below stop it at the earliest point, and the
 	// defer stops the heartbeat if CreateSandbox panics (ctx is WithoutCancel, so nothing else would).
 	stopCreateLease := sync.OnceFunc(s.holdRunWatcherLease(ctx, run.ID))
@@ -670,10 +601,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// A macOS VM run that ends before its Mac is asked to create the sandbox claims the drive it kept in the
 	// statement that ends it (store.EndUnstartedRun); the cleanup below finishes that claim. The marker is on both
 	// contexts: the delivery's refusal fails the run on createCtx.
-	if run.MachineKind.IsMacOSVM() {
-		unstarted := &unstartedEnd{}
-		ctx, createCtx = withUnstartedEnd(ctx, unstarted), withUnstartedEnd(createCtx, unstarted)
-	}
+	ctx, createCtx = withUnstartedEndOnMacOSVM(ctx, createCtx, run)
 	defer s.dropUncreatedMacKeptDrive(ctx, run, &created) // after the lease release below: defers run last-in first-out
 	defer s.releaseUncreatedRunLease(ctx, run.ID, &created)
 	defer stopCreateLease()
@@ -700,6 +628,9 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	spec.OnWaiting = s.runEvents.onWaiting(run.ID, onWaiting)
 	// The file_secret files join the spec last, so the manifest completes over their values.
 	if !s.completeSpecKeepFinal(ctx, createCtx, run, policy, grantRows, p.PATBroker, &spec, &resident, mcpd, layers, ceiling, siteCfg, siteCfgErr, stopCreateLease) {
+		return
+	}
+	if !s.applyPodAdoption(ctx, &spec, run) { // after every writer of the spec: the platform's pod takes none of their additions
 		return
 	}
 	s.keepRunSandboxSpec(ctx, run.ID, spec, resident, orgConfigKeys, agentPolicy)
@@ -736,33 +667,25 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// is written.
 	// A held start's row is written at its release instead (releaseGatedStart).
 	s.auditCreatedDrives(ctx, run, spec, sb, p)
-	auditAgentPolicy := func() { s.auditAgentPolicy(ctx, run, agentPolicy, spec) }
-	if !agentPolicy.execLess {
-		auditAgentPolicy()
-		auditAgentPolicy = nil
-	}
+	auditHeldStart, auditAgentPolicy := agentPolicyAuditPlan(func() { s.auditAgentPolicy(ctx, run, agentPolicy, spec) }, agentPolicy.execLess, sb.GateUID)
 
-	// HOLD the run's watcher lease for the rest of dispatch — starting the moment
-	// there is a sandbox to watch and BEFORE SetSandboxRef publishes its ref, so a
-	// run whose sandbox_ref is set is ALWAYS backed by a fresh lease while its
+	// HOLD the run's watcher lease for the rest of dispatch, from the moment there
+	// is a sandbox to watch and BEFORE SetSandboxRef publishes its ref, so a run
+	// whose sandbox_ref is set is ALWAYS backed by a fresh lease while its
 	// dispatcher lives. A single stamp would go stale after watcherLeaseStaleAfter
-	// if the SetSandboxRef→completion-watcher window ran long (a slow BYOI
-	// selftest before Exec), and a stale lease on a still-dispatching run is what
-	// lets another replica's sweep adopt — and, with the strand guard's age gate
-	// removed, FINALIZE — a run this dispatch is still setting up.
-	// Holding it continuously makes a stale lease UNAMBIGUOUS: the dispatcher is
-	// gone. That is exactly what lets sweepRunWatchers' strand guard finalize a
-	// never-exec'd run with NO age gate — closing the fast-crash/multi-replica C3
-	// strand the age gate left open (GAP-RECONCILE-2). The completion watcher starts
-	// its OWN hold before this one stops (startCompletionWatcher), so lease coverage
-	// is continuous across the handoff; this hold is released when dispatch returns.
+	// if the SetSandboxRef→completion-watcher window ran long (a slow BYOI selftest
+	// before Exec). Holding it continuously makes a stale lease UNAMBIGUOUS: the
+	// dispatcher is gone, which is what lets sweepRunWatchers' strand guard finalize
+	// a never-exec'd run with NO age gate. The completion watcher starts its OWN hold
+	// before this one stops (startCompletionWatcher), so coverage is continuous
+	// across the handoff; this hold is released when dispatch returns.
 	stopDispatchLease := s.holdRunWatcherLease(ctx, run.ID)
 	defer stopDispatchLease()
 
 	// The sandbox's ref, then the driver's hash of the bytes its proxy was handed: a start that must
 	// confirm and cannot is stopped here, before the run goes RUNNING (run_proxy_readback.go). With
 	// WARDYN_START_AFTER_READBACK=on the run also waits here for its proxy's report (run_start_after_readback.go).
-	if !s.sandboxConfirmed(ctx, createCtx, run, spec, &sb, start, p) {
+	if !s.sandboxConfirmed(ctx, createCtx, run, spec, &sb, start, p, auditHeldStart) {
 		return
 	}
 
@@ -775,12 +698,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// tear the sandbox we just created back down and stop — never running Exec or
 	// the completion watcher. The kill path already revoked identity/broker; we
 	// must not undo its work.
-	applied, uerr := s.casRunState(ctx, run.ID, types.RunStarting, types.RunRunning)
-	if uerr != nil || !applied {
-		// Killed/stopped mid-dispatch (or a store error). Free the orphaned
-		// sandbox and bail without resurrecting the run.
-		s.stopSandboxOrAudit(ctx, run.ID, sb.Ref, "run.dispatch")
-		s.auditLostStart(ctx, run.ID, sb.Ref, uerr)
+	if !s.advanceToRunningOrStop(ctx, run.ID, sb.Ref) {
 		return
 	}
 	started = true
@@ -830,24 +748,6 @@ func (s *Server) admitAndStampPolicy(ctx context.Context, run types.AgentRun, ce
 	envelope.HostMarks = hostMarksOf(spec.ProxyConfig, envelope.AllowedDomains)
 	s.recordRunPolicyDigest(ctx, run.ID, envelope.RunPolicySpec)
 	return s.keepRunDataOut(ctx, run, envelope.DataOut, stopLease) && s.keepRunLocalFolderWalls(ctx, run, envelope.LocalFolders, envelope.Provenance["local_folders"], envelope.LocalFolderLayers, stopLease)
-}
-
-// auditablePolicy returns a Clone of policy safe to write to the append-only
-// audit log: LLMInspection.WorkspaceSecretValues (the real resolved corpus, whose
-// own doc comment says NEVER logged) is replaced by a redacted count.
-// Grant scopes are recorded whole, a `shared` grant's secret name included:
-// the security tier reads this row, on the audit feed and as the run's policy
-// view and its export. A run's owner is served it without that name
-// (sharedRefs on the audit reads, redactSpecForUser on the policy view).
-// The caller's live policy is never mutated.
-func auditablePolicy(policy types.RunPolicySpec) types.RunPolicySpec {
-	out := policy.Clone()
-	if out.LLMInspection != nil && len(out.LLMInspection.WorkspaceSecretValues) > 0 {
-		out.LLMInspection.WorkspaceSecretValues = []string{
-			fmt.Sprintf("<%d value(s) redacted>", len(out.LLMInspection.WorkspaceSecretValues)),
-		}
-	}
-	return out
 }
 
 // dispatchAdmitted refuses, before anything is claimed or written, a run no
@@ -930,14 +830,29 @@ func redirectPlanScope(sc types.SiteConfig, preDomains []string, probe *types.Eg
 	return sc, redirectPublicHosts(*probe)
 }
 
+// agentPolicyAuditPlan decides when a run's agent policy row is written. A run with an agent of its own (not execLess) has it
+// written once the sandbox exists: a held pod's containers start at its release, so that row is returned as heldStart and
+// written there, once the start is confirmed (releaseGatedStart); any other is written now. Only an execLess run leaves the row
+// to startAgentsOrIdle, as forAgents.
+func agentPolicyAuditPlan(audit func(), execLess bool, gateUID string) (heldStart, forAgents func()) {
+	switch {
+	case execLess:
+		return nil, audit
+	case gateUID != "":
+		return audit, nil
+	}
+	audit()
+	return nil, nil
+}
+
 // sandboxConfirmed checks that a held start was held as asked, records the sandbox's confirmed start and, with
 // WARDYN_START_AFTER_READBACK=on, waits for its proxy's report, then releases a held agent (run_gated_release.go);
 // false means the run must not start: a failure and a stop were attempted, and a store or runner failure can
 // leave the run STARTING or its stop unconfirmed.
-func (s *Server) sandboxConfirmed(ctx, createCtx context.Context, run types.AgentRun, spec runner.SandboxSpec, sb *runner.Sandbox, start proxyStartRec, p dispatchParams) bool {
+func (s *Server) sandboxConfirmed(ctx, createCtx context.Context, run types.AgentRun, spec runner.SandboxSpec, sb *runner.Sandbox, start proxyStartRec, p dispatchParams, auditHeldStart func()) bool {
 	sb.GuestSensor, sb.GuestSensorReason = runner.VetGuestSensorReply(spec.ProxyConfig.GuestSensorToken != "", sb.GuestSensor, sb.GuestSensorReason)
 	return s.gateHonoured(ctx, run, spec, *sb) && s.recordConfirmedSandbox(ctx, run, *sb, start) &&
-		s.awaitStartReadback(ctx, run, sb.Ref, start) && s.releaseGatedStart(ctx, createCtx, run, sb, start, p)
+		s.awaitStartReadback(ctx, run, sb.Ref, start) && s.releaseGatedStart(ctx, createCtx, run, sb, start, p, auditHeldStart)
 }
 
 // createRunSandbox is dispatch's create: a fresh start's reset mark (keptMachineResetting), then
@@ -957,11 +872,13 @@ func (s *Server) createRunSandbox(ctx, createCtx context.Context, run types.Agen
 	}
 	if !s.keptMachineResetting(ctx, run, kept) {
 		done()
+		s.abandonProxyStart(ctx, run.ID, start) // no create was asked for: no report or answer can arrive
 		return runnerExecution{}, runner.Sandbox{}, start, false
 	}
 	execution, sb, refused, err := s.leaseDeliverCreate(ctx, createCtx, run, spec, resident)
 	done()
 	if refused {
+		s.abandonProxyStart(ctx, run.ID, start)
 		s.keptResetNotAsked(ctx, run, kept)
 		s.unoweAgentCast(ctx, run)
 		return execution, sb, start, false // deliverResident failed the run and recorded why; no create was asked for
@@ -970,10 +887,11 @@ func (s *Server) createRunSandbox(ctx, createCtx context.Context, run types.Agen
 		// Conditional: only mark FAILED if still STARTING. A kill landing between the
 		// entry claim and this failure moved the run to KILLED — don't clobber that
 		// terminal state (mirrors the STARTING->RUNNING guard in dispatchRun).
-		hint, reason := sandboxCreateFailure(err)
+		hint, reason := createFailureHint(run, err)
 		s.failAndRevoke(ctx, run.ID, types.RunStarting, hint)
 		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
 			run.ID.String(), "failure", mustJSON(map[string]any{"error": auditStep(ctx, auditStepCreateSandbox, err, slog.String("run_id", run.ID.String())), "reason": reason})))
+		s.recordPodAdoptionFailure(ctx, run, err, "")
 		s.unoweAgentCast(ctx, run)
 		return execution, sb, start, false
 	}

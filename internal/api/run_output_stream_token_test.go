@@ -21,7 +21,7 @@ import (
 // liveTokenStore answers the reads a followed stream's re-check makes: the admitting token's liveness by id, and for
 // a service identity that it is still sponsored (always, here). Nothing else is asked.
 type liveTokenStore struct {
-	store.Store
+	unsupportedRunStore
 	store.ServiceIdentityStore
 	live map[uuid.UUID]bool
 	fail bool
@@ -41,6 +41,10 @@ func (s *liveTokenStore) ServiceStillSponsored(context.Context, string, string, 
 	return true, nil
 }
 
+func (s *liveTokenStore) ServiceSponsorStanding(context.Context, string, string, time.Time, bool) (bool, error) {
+	return true, nil
+}
+
 // A stream an API token admitted ends at its next re-check once that token can no longer authenticate (revoked,
 // expired, or its CLI session ended all read as not live) or the store cannot say, for a person's token and a
 // service identity's alike, while the principal's revocation cut, the sponsorship and the run all still hold. The
@@ -57,7 +61,8 @@ func TestStreamReaders_EndWhenTheAdmittingTokenDies(t *testing.T) {
 			return withAPITokenID(withHumanIdentity(ctx, person, "member@corp.example", oidc.RoleUser, "", nil, false), id)
 		}, person},
 		{"service token", func(ctx context.Context, id uuid.UUID) context.Context {
-			ctx = withServiceAdmitted(ctx, types.ServiceIdentity{Name: service, Sponsor: "sub-sponsor"})
+			si := types.ServiceIdentity{Name: service, Sponsor: "sub-sponsor"}
+			ctx = withServiceAdmitted(ctx, si, si.Sponsor, si.SponsorSince)
 			return withAPITokenID(ctx, id)
 		}, types.ServicePrincipalPrefix + service},
 	} {
@@ -92,7 +97,7 @@ func TestStreamReaders_EndWhenTheAdmittingTokenDies(t *testing.T) {
 		})
 	}
 	// A store that cannot re-read a token ends a token's stream; a stream no token admitted asks nothing of it.
-	srv := &Server{cfg: Config{Store: struct{ store.Store }{}, Now: time.Now}}
+	srv := &Server{cfg: Config{Store: unsupportedRunStore{}, Now: time.Now}}
 	if !srv.admittedTokenGone(withAPITokenID(context.Background(), uuid.New())) {
 		t.Fatal("a store without the token read kept a token's stream")
 	}

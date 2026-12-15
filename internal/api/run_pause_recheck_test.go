@@ -263,6 +263,11 @@ func (s *resumeServiceStore) ServiceStillSponsored(_ context.Context, name, spon
 	return s.svc.Usable() && s.svc.Sponsor == sponsor, nil
 }
 
+// ServiceSponsorStanding answers the same in identity mode.
+func (s *resumeServiceStore) ServiceSponsorStanding(ctx context.Context, name, sponsor string, asOf time.Time, _ bool) (bool, error) {
+	return s.ServiceStillSponsored(ctx, name, sponsor, asOf)
+}
+
 // TestResumeRun_ServiceRunResumesAfterSessionRevokes: a revoke of the service principal's or its
 // sponsor's sessions leaves a paused service-identity run resumable; a suspended service identity still
 // has the run ended with service_identity_inactive.

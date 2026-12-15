@@ -341,15 +341,16 @@ if [ -f "$LC" ]; then
             lc_pair "$ci" "$lane" lint go-lint "[$lc_save]"
             lc_pair "$ci" "$lane" unit go "[$lc_docs,$lc_save]"
             lc_pair "$ci" "$lane" pg test-pg-shard "[$lc_save]"
+            lc_pair "$ci" "$lane" scripts compose '["Pull Docker Hub images through mirror.gcr.io (Docker Hub 429s)","docker compose config (validate)"]'
             # Each job's own condition, by name: the lane jobs skip when sandbox_qual or tetragon_qual is true, and each
             # qualification job runs only on its own input. A set of conditions would let two jobs swap theirs, or a job lose
             # its condition, unseen.
             lc_pre="startsWith(github.ref, 'refs/heads/lane/')"
             lc_lane="$lc_pre && !inputs.sandbox_qual && !inputs.tetragon_qual"
             [ "$(yq -o=json '.jobs' "$lane" | jq -r 'to_entries[] | "\(.key)=\(.value.if)"' | sort)" \
-                = "$(printf '%s\n' "lint=$lc_lane" "pg=$lc_lane" "sandbox-qual=$lc_pre && inputs.sandbox_qual" \
+                = "$(printf '%s\n' "lint=$lc_lane" "pg=$lc_lane" "sandbox-qual=$lc_pre && inputs.sandbox_qual" "scripts=$lc_lane" \
                     "tetragon-qual=$lc_pre && inputs.tetragon_qual" "unit=$lc_lane")" ] \
-                || echo "lane-check jobs lint, unit and pg must each be $lc_lane, sandbox-qual must be $lc_pre && inputs.sandbox_qual, tetragon-qual must be $lc_pre && inputs.tetragon_qual, and there must be no other job"
+                || echo "lane-check jobs lint, unit, pg and scripts must each be $lc_lane, sandbox-qual must be $lc_pre && inputs.sandbox_qual, tetragon-qual must be $lc_pre && inputs.tetragon_qual, and there must be no other job"
             [ "$(yq -o=json -I0 '.on | keys' "$lane")" = '["workflow_dispatch"]' ] \
                 || echo "lane-check's on: must hold workflow_dispatch only"
             ! yq -r '.jobs[].steps[].uses // ""' "$lane" | grep -q '^actions/cache/save@' \

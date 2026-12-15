@@ -11,6 +11,8 @@ import { AddWorkspaceDialog } from "./add-workspace-dialog";
 import { OperatorProvider } from "../wardyn/operator-context";
 import type { RunnerView } from "../../lib/types/runners";
 import { aheadByHours } from "../../lib/test-clock";
+import { FOLDER_RUNNER } from "../../lib/workspace-copy";
+import { ADD_COMPUTER } from "../wardyn/copy/add-computer";
 
 const createWorkspaceMock = vi.fn();
 const listMineMock = vi.fn();
@@ -84,7 +86,7 @@ describe("Add workspace: where is this folder", () => {
     renderDialog();
     await pickLocalDir();
     await screen.findByRole("radio", { name: "On my runner: ec2-mac-rc9" });
-    expect(screen.getByLabelText("Path on this host")).toBeInTheDocument();
+    expect(screen.getByLabelText(FOLDER_RUNNER.PATH_LABEL_SERVER)).toBeInTheDocument();
     expect(screen.getByText("Mounted from this machine into the sandbox. Must be under /Users/dana/work — your admin set this boundary.")).toBeInTheDocument();
     expect(screen.queryByText(/The runner checks the folder when the run starts/)).not.toBeInTheDocument();
   });
@@ -95,8 +97,8 @@ describe("Add workspace: where is this folder", () => {
     await pickLocalDir();
     expect(screen.queryByText("Where is this folder?")).not.toBeInTheDocument();
     expect(screen.queryByRole("radio")).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Path on this host")).toBeInTheDocument();
-    await userEvent.type(screen.getByLabelText("Path on this host"), "/srv/payments");
+    expect(screen.getByLabelText(FOLDER_RUNNER.PATH_LABEL_SERVER)).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText(FOLDER_RUNNER.PATH_LABEL_SERVER), "/srv/payments");
     await userEvent.click(screen.getByRole("button", { name: /^add workspace/i }));
     expect(listMineMock).not.toHaveBeenCalled();
     expect(createWorkspaceMock.mock.calls[0][0].sources[0].runner_id).toBeUndefined();
@@ -108,7 +110,7 @@ describe("Add workspace: where is this folder", () => {
     await pickLocalDir();
     await userEvent.click(await screen.findByRole("radio", { name: "On my runner: ec2-mac-rc9" }));
     expect(screen.getByLabelText("Path on ec2-mac-rc9")).toBeInTheDocument();
-    expect(screen.queryByLabelText("Path on this host")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(FOLDER_RUNNER.PATH_LABEL_SERVER)).not.toBeInTheDocument();
     expect(screen.getByText(/^Mounted from ec2-mac-rc9 into the sandbox\./)).toBeInTheDocument();
     expect(screen.getByText("The runner checks the folder when the run starts. The run then runs only on that runner.")).toBeInTheDocument();
   });
@@ -127,7 +129,7 @@ describe("Add workspace: where is this folder", () => {
     await pickLocalDir();
     await userEvent.click(await screen.findByRole("radio", { name: "On my runner: ec2-mac-rc9" }));
     await userEvent.click(screen.getByRole("radio", { name: "On the Wardyn server (this host)" }));
-    expect(screen.getByLabelText("Path on this host")).toBeInTheDocument();
+    expect(screen.getByLabelText(FOLDER_RUNNER.PATH_LABEL_SERVER)).toBeInTheDocument();
     expect(screen.queryByText(/The runner checks the folder/)).not.toBeInTheDocument();
   });
 
@@ -146,7 +148,7 @@ describe("Add workspace: where is this folder", () => {
     renderDialog();
     await pickLocalDir();
     await screen.findByRole("radio", { name: "On my runner: ec2-mac-rc9" });
-    await userEvent.type(screen.getByLabelText("Path on this host"), "/srv/payments");
+    await userEvent.type(screen.getByLabelText(FOLDER_RUNNER.PATH_LABEL_SERVER), "/srv/payments");
     await userEvent.click(screen.getByRole("button", { name: /^add workspace/i }));
     expect(createWorkspaceMock.mock.calls[0][0].sources[0].runner_id).toBeUndefined();
   });
@@ -157,7 +159,7 @@ describe("Add workspace: where is this folder", () => {
     expect(await screen.findByText("You have no runner of your own. Add one in Settings → My runner with Add this computer.")).toBeInTheDocument();
     expect(screen.getAllByRole("radio")).toHaveLength(1);
     expect(screen.queryByText(/The runner checks the folder/)).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Path on this host")).toBeInTheDocument();
+    expect(screen.getByLabelText(FOLDER_RUNNER.PATH_LABEL_SERVER)).toBeInTheDocument();
   });
 
   it("with personal runners off, offers no runner even when the list holds some", async () => {
@@ -165,7 +167,7 @@ describe("Add workspace: where is this folder", () => {
     listMineMock.mockResolvedValue([MAC]);
     renderDialog();
     await pickLocalDir();
-    expect(await screen.findByText("Personal runners aren't turned on for you. Ask your admin.")).toBeInTheDocument();
+    expect(await screen.findByText(ADD_COMPUTER.SELF_HOST_OFF)).toBeInTheDocument();
     expect(screen.queryByRole("radio", { name: /On my runner/ })).not.toBeInTheDocument();
     expect(screen.getAllByRole("radio")).toHaveLength(1);
     expect(screen.queryByText(/You have no runner of your own/)).not.toBeInTheDocument();
@@ -176,7 +178,7 @@ describe("Add workspace: where is this folder", () => {
     listMineMock.mockRejectedValue(new Error("runners_disabled"));
     renderDialog();
     await pickLocalDir();
-    expect(await screen.findByText("Personal runners aren't turned on for you. Ask your admin.")).toBeInTheDocument();
+    expect(await screen.findByText(ADD_COMPUTER.SELF_HOST_OFF)).toBeInTheDocument();
     expect(screen.queryByText(/You have no runner of your own/)).not.toBeInTheDocument();
     expect(screen.getAllByRole("radio")).toHaveLength(1);
   });
@@ -186,7 +188,7 @@ describe("Add workspace: where is this folder", () => {
     renderDialog();
     await pickLocalDir();
     await waitFor(() => expect(listMineMock).toHaveBeenCalled());
-    await screen.findByLabelText("Path on this host");
+    await screen.findByLabelText(FOLDER_RUNNER.PATH_LABEL_SERVER);
     expect(screen.getAllByRole("radio")).toHaveLength(1);
     expect(screen.queryByText(/You have no runner of your own/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Personal runners aren't turned on/)).not.toBeInTheDocument();
@@ -202,7 +204,7 @@ describe("Add workspace: where is this folder", () => {
     expect(screen.queryByText(/You have no runner of your own/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Personal runners aren't turned on/)).not.toBeInTheDocument();
     answer({ may_self_host_runner: false });
-    expect(await screen.findByText("Personal runners aren't turned on for you. Ask your admin.")).toBeInTheDocument();
+    expect(await screen.findByText(ADD_COMPUTER.SELF_HOST_OFF)).toBeInTheDocument();
     expect(screen.queryByText(/You have no runner of your own/)).not.toBeInTheDocument();
   });
 
@@ -230,7 +232,7 @@ describe("Add workspace: where is this folder", () => {
     await userEvent.click(screen.getByRole("button", { name: /^local directory/i }));
     expect(await screen.findByText(/You have no runner of your own/)).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "On the Wardyn server (this host)" })).toBeChecked();
-    expect(screen.getByLabelText("Path on this host")).toBeInTheDocument();
+    expect(screen.getByLabelText(FOLDER_RUNNER.PATH_LABEL_SERVER)).toBeInTheDocument();
   });
 
   it("ties the visible label to the radio group, and the helper and the notice to it as its description", async () => {
@@ -274,7 +276,7 @@ describe("Add workspace on a Kubernetes control plane", () => {
     renderDialog();
     await pickLocalDir();
     await screen.findByRole("radio", { name: "On my runner: ec2-mac-rc9" });
-    expect(screen.queryByLabelText("Path on this host")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(FOLDER_RUNNER.PATH_LABEL_SERVER)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^add workspace/i })).toBeDisabled();
   });
 
@@ -308,7 +310,7 @@ describe("Add workspace on a Kubernetes control plane", () => {
     renderDialog();
     await pickLocalDir();
     expect(await screen.findByText(/You have no runner of your own/)).toBeInTheDocument();
-    expect(screen.queryByLabelText("Path on this host")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(FOLDER_RUNNER.PATH_LABEL_SERVER)).not.toBeInTheDocument();
   });
 
   it("offers an administrator no Local directory, as before", async () => {

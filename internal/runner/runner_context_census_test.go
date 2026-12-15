@@ -40,7 +40,6 @@ type runnerContextRow struct {
 // internal/runner and the folders below it that is not the parent handed straight to context.WithTimeout or
 // context.WithDeadline, keyed by file (relative to internal/runner), function and kind.
 var runnerContextCensus = map[runnerContextSite]runnerContextRow{
-	{"docker/driver_dns.go", "Driver.mountProxyResolver", "Background"}:       {1, ctxCreate},
 	{"docker/driver_exec.go", "Driver.followMainProcessOutput", "Background"}: {1, ctxOwnLoop},
 	{"docker/driver_network.go", "Driver.CreateSandbox", "Background"}:        {1, ctxCreate},
 	{"docker/driver_network.go", "Driver.runNetworkAndProxy", "Background"}:   {3, ctxCreate},
@@ -56,6 +55,7 @@ var runnerContextCensus = map[runnerContextSite]runnerContextRow{
 	{"docker/winvm.go", "Driver.ProbeWindowsVM", "Background"}:                {1, ctxProbe},
 	{"docker/winvm.go", "Driver.createWinVM", "Background"}:                   {2, ctxCreate},
 	{"docker/winvm.go", "Driver.newWinVMRun", "Background"}:                   {1, ctxOwnHandle},
+	{"k8s/adoption.go", "Driver.startAdoptionRecheck", "Background"}:          {1, ctxOwnLoop},
 	{"k8s/canary_recheck.go", "Driver.startCanaryRecheck", "Background"}:      {1, ctxOwnLoop},
 	{"k8s/driver.go", "New", "Background"}:                                    {1, ctxBoot},
 	{"k8s/exec.go", "Driver.followExecOutput", "Background"}:                  {1, ctxOwnLoop},

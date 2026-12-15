@@ -34,6 +34,9 @@ const inboundFederationOffMsg = "Inbound federation is off"
 // inboundFederationNeedsPersonMsg refuses a widening write that no signed-in person made.
 const inboundFederationNeedsPersonMsg = "Turning inbound federation on, adding a trust, confirming one and approving either need a signed-in person, never an API token"
 
+// inboundTrustScopeNeedsSecondHumanMsg answers an api_runs trust create that is not held for a second person.
+const inboundTrustScopeNeedsSecondHumanMsg = "An api_runs trust is added only with a second person's approval: turn on WARDYN_GOVERNANCE_SECOND_HUMAN"
+
 // inboundTrustUnconfirmedMsg refuses an exchange under a trust whose sponsor was revoked after its last confirm.
 const inboundTrustUnconfirmedMsg = "The sponsor's sessions were revoked after this trust was last confirmed; the sponsor must confirm it again"
 
@@ -315,6 +318,7 @@ type inboundTrustRequest struct {
 	RequiredClaim      string `json:"required_claim,omitempty"`
 	RequiredClaimValue string `json:"required_claim_value,omitempty"`
 	ServiceIdentity    string `json:"service_identity"`
+	Scope              string `json:"scope,omitempty"`
 	TokenTTLSeconds    int    `json:"token_ttl_seconds,omitempty"`
 	MaxTokenAgeSeconds int    `json:"max_token_age_seconds,omitempty"`
 	MaxLive            int    `json:"max_live,omitempty"`
@@ -322,10 +326,16 @@ type inboundTrustRequest struct {
 
 // inboundTrustRequestOf is the request a trust resolves to, defaults applied: a held create's payload and view.
 func inboundTrustRequestOf(t types.InboundTrust) inboundTrustRequest {
-	return inboundTrustRequest{Name: t.Name, Issuer: t.Issuer, InternalIssuer: t.InternalIssuer, Audience: t.Audience,
+	req := inboundTrustRequest{Name: t.Name, Issuer: t.Issuer, InternalIssuer: t.InternalIssuer, Audience: t.Audience,
 		Subject: t.Subject, RequiredClaim: t.RequiredClaim, RequiredClaimValue: t.RequiredClaimValue,
-		ServiceIdentity: t.ServiceIdentity, TokenTTLSeconds: t.TokenTTLSeconds, MaxTokenAgeSeconds: t.MaxTokenAgeSeconds,
-		MaxLive: t.MaxLive}
+		ServiceIdentity: t.ServiceIdentity, TokenTTLSeconds: t.TokenTTLSeconds,
+		MaxTokenAgeSeconds: t.MaxTokenAgeSeconds, MaxLive: t.MaxLive}
+	// Only an api_runs trust names its scope, so an older replica's strict decode still takes an ordinary held create
+	// during a rolling upgrade and refuses an api_runs one.
+	if t.Scope == types.InboundTrustScopeAPIRuns {
+		req.Scope = t.Scope
+	}
+	return req
 }
 
 // inboundTrustURL checks an issuer or internal issuer address: UTF-8 text with the shape a portal's issuer has.
@@ -380,6 +390,9 @@ func (s *Server) inboundTrustShape(req inboundTrustRequest) (types.InboundTrust,
 	}
 	if !serviceNameRE.MatchString(req.ServiceIdentity) || slices.Contains(inboundRoleNames, req.ServiceIdentity) {
 		return types.InboundTrust{}, "service_identity: the name of a service identity, never a role"
+	}
+	if req.Scope != "" && !slices.Contains(types.InboundTrustScopes, req.Scope) {
+		return types.InboundTrust{}, "scope: inbound or api_runs"
 	}
 	if _, msg := inboundTrustURL("issuer", req.Issuer); msg != "" {
 		return types.InboundTrust{}, msg
@@ -436,9 +449,13 @@ func (s *Server) inboundTrustBounds(req inboundTrustRequest) (types.InboundTrust
 	} else if live < 1 || live > types.InboundTrustMaxLiveMax {
 		return types.InboundTrust{}, fmt.Sprintf("max_live: between 1 and %d", types.InboundTrustMaxLiveMax)
 	}
+	scope := req.Scope
+	if scope == "" {
+		scope = types.InboundTrustScopeInbound
+	}
 	return types.InboundTrust{Name: req.Name, Issuer: req.Issuer, InternalIssuer: req.InternalIssuer, Audience: req.Audience,
 		Subject: req.Subject, RequiredClaim: req.RequiredClaim, RequiredClaimValue: req.RequiredClaimValue,
-		ServiceIdentity: req.ServiceIdentity, TokenTTLSeconds: ttl, MaxTokenAgeSeconds: age, MaxLive: live}, ""
+		ServiceIdentity: req.ServiceIdentity, Scope: scope, TokenTTLSeconds: ttl, MaxTokenAgeSeconds: age, MaxLive: live}, ""
 }
 
 // inboundTrustReserved is validateInboundTrust's reserved checks (step 7): an issuer this Wardyn serves, an audience
@@ -498,6 +515,9 @@ func (s *Server) confirmNewTrust(r *http.Request, q store.Querier, t *types.Inbo
 	return nil
 }
 
+// inboundTrustControllerMsg is the 422 sentence for a trust on an identity controller.
+const inboundTrustControllerMsg = "An identity controller holds no inbound trust"
+
 // writeInboundTrustCreateError answers a store create's refusal, shared by the direct create and the hold's dry
 // run, and reports whether it wrote one.
 func writeInboundTrustCreateError(w http.ResponseWriter, r *http.Request, err error) bool {
@@ -512,6 +532,8 @@ func writeInboundTrustCreateError(w http.ResponseWriter, r *http.Request, err er
 		writeErrorReason(w, http.StatusConflict, reasonInboundTrustExists, "a trust with that name, or with that issuer, audience and subject, exists")
 	case errors.Is(err, store.ErrInboundTrustAudienceReserved):
 		writeErrorReason(w, http.StatusBadRequest, reasonInboundTrustReserved, "audience: a live portal's client id or audience")
+	case errors.Is(err, store.ErrInboundTrustControllerIdentity):
+		writeErrorReason(w, http.StatusUnprocessableEntity, reasonInboundTrustControllerIdentity, inboundTrustControllerMsg)
 	default:
 		writeServerError(w, r, "create inbound trust", err)
 	}
@@ -522,7 +544,7 @@ func writeInboundTrustCreateError(w http.ResponseWriter, r *http.Request, err er
 func inboundTrustCreateData(t types.InboundTrust, sponsor string) map[string]any {
 	return map[string]any{"name": t.Name, "issuer": t.Issuer, "internal_issuer": t.InternalIssuer, "audience": t.Audience,
 		"subject": t.Subject, "required_claim": t.RequiredClaim, "service_identity": t.ServiceIdentity, "sponsor": sponsor,
-		"token_ttl_seconds": t.TokenTTLSeconds, "max_token_age_seconds": t.MaxTokenAgeSeconds, "max_live": t.MaxLive}
+		"scope": t.Scope, "token_ttl_seconds": t.TokenTTLSeconds, "max_token_age_seconds": t.MaxTokenAgeSeconds, "max_live": t.MaxLive}
 }
 
 // handleCreateInboundTrust is POST /api/v1/inbound-trusts: a signed-in person adds a trust, held for a second human
@@ -545,6 +567,18 @@ func (s *Server) handleCreateInboundTrust(w http.ResponseWriter, r *http.Request
 	mode, ok := s.governanceWriteMode(w, r)
 	if !ok {
 		return
+	}
+	if t.Scope == types.InboundTrustScopeAPIRuns {
+		// Only a held create makes one, because the second person is the point: with the switch off the create is
+		// refused here (the admin token never gets this far, needsPerson refuses it first). The peer guard runs
+		// before the hold so a mixed-version install is told at once.
+		if mode != govQueue {
+			writeErrorReason(w, http.StatusConflict, reasonInboundTrustScopeNeedsSecondHuman, inboundTrustScopeNeedsSecondHumanMsg)
+			return
+		}
+		if s.refuseAPIRunsPeers(w, r) {
+			return
+		}
 	}
 	if mode == govQueue {
 		s.holdInboundTrustCreate(w, r, t, now)
@@ -697,6 +731,10 @@ func (s *Server) handleConfirmInboundTrust(w http.ResponseWriter, r *http.Reques
 	}
 	_, si, ok := s.sponsoredIdentity(w, r, sub)
 	if !ok {
+		return
+	}
+	// An older replica does not know a co-sponsor, so a co-sponsor confirms no trust while one is connected.
+	if sub != si.Sponsor && s.refuseServiceSponsorsPeers(w, r) {
 		return
 	}
 	id, ok := parseIDParam(w, r, "id", "inbound trust")

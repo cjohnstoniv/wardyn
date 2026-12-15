@@ -469,7 +469,7 @@ func TestMigrate_BothWaysLeavesNothingBehind(t *testing.T) {
 	pool := throwawayDB(t)
 	f := newFakeKV(t)
 	ext := newFakeStore(t, f)
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	ctx := t.Context()
 	local, err := secretstore.New("pg", secretstore.Deps{Pool: pool, AgeIdentity: id, External: ext})
 	if err != nil {
@@ -522,7 +522,7 @@ func TestMigrate_AnUnconfirmedWriteLeavesTheLocalRowAlone(t *testing.T) {
 	pool := throwawayDB(t)
 	f := newFakeKV(t)
 	ext := newFakeStore(t, f)
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	ctx := t.Context()
 	local, err := secretstore.New("pg", secretstore.Deps{Pool: pool, AgeIdentity: id, External: ext})
 	if err != nil {
@@ -563,7 +563,7 @@ func TestMigrate_ToLocalWithPurgeWithheldReportsWhatItLeft(t *testing.T) {
 	f := newFakeKV(t)
 	f.purgeForbidden = true
 	ext := newFakeStore(t, f)
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	ctx := t.Context()
 	local, err := secretstore.New("pg", secretstore.Deps{Pool: pool, AgeIdentity: id, External: ext})
 	if err != nil {
@@ -836,7 +836,7 @@ func TestMigrate_ToLocalNeverLosesAResavedCredential(t *testing.T) {
 	f := newFakeKV(t)
 	barrier := &holdBeforeDelete{External: newFakeStore(t, f), reached: make(chan struct{}), resume: make(chan struct{})}
 	t.Cleanup(barrier.release)
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	st := storeMode(t, pool, barrier, id)
 	view := st.For("alice")
 	if err := view.Put(ctx, "review-key", []byte("v1")); err != nil {
@@ -895,7 +895,7 @@ func TestMigrate_ToLocalLeavesAnOrphanNamedWhenTheOldCopyCannotBeRemoved(t *test
 	ctx := t.Context()
 	pool := throwawayDB(t)
 	ext := newFakeStore(t, newFakeKV(t))
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	st := storeMode(t, pool, failDelete{ext}, id)
 	view := st.For("alice")
 	if err := view.Put(ctx, "review-key", []byte("v1")); err != nil {
@@ -927,7 +927,7 @@ func TestMigrate_ToLocalNeverRefusesAReadInFlight(t *testing.T) {
 	pool := throwawayDB(t)
 	barrier := &deleteBarrier{External: newFakeStore(t, newFakeKV(t)), deleted: make(chan struct{}), resume: make(chan struct{})}
 	t.Cleanup(barrier.release)
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	st := storeMode(t, pool, barrier, id)
 	view := st.For("alice")
 	if err := view.Put(ctx, "review-key", []byte("v1")); err != nil {
@@ -1079,6 +1079,41 @@ func TestStoreMode_DisableFailureAdvancesTheRevision(t *testing.T) {
 	}
 	if rev1, err := s.Revision(ctx, "k"); err != nil || rev1 == rev0 {
 		t.Fatalf("Revision after the partial save = (%q, %v); want one that differs from %q", rev1, err, rev0)
+	}
+	if v, err := s.Get(ctx, "k"); err != nil || string(v) != "new" {
+		t.Fatalf("Get = (%q, %v); want the new value", v, err)
+	}
+	if err := s.Delete(secretstore.WithIfRevision(ctx, rev0), "k"); !errors.Is(err, secretstore.ErrRevisionChanged) {
+		t.Fatalf("Delete with the old revision = %v; want ErrRevisionChanged", err)
+	}
+	if v, err := s.Get(ctx, "k"); err != nil || string(v) != "new" {
+		t.Fatalf("Get after the refused delete = (%q, %v); want the new value", v, err)
+	}
+}
+
+// A replacement the vault stored but did not confirm (its answer names no
+// version of this secret) still serves the new value through the old ref: the
+// row must name it and its revision must move, as for any partial save.
+func TestStoreMode_UnconfirmedAcknowledgmentAdvancesTheRevision(t *testing.T) {
+	pool := throwawayDB(t)
+	f := newFakeKV(t)
+	s := storeMode(t, pool, newFakeStore(t, f), nil)
+	ctx := t.Context()
+	if err := s.Put(ctx, "k", []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	rev0, err := s.Revision(ctx, "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.setID = func(_, version string) string { return f.id("secrets", "someone-else", version) }
+	f.mu.Unlock()
+	if err := s.Put(ctx, "k", []byte("new")); !errors.Is(err, secretstore.ErrRowNotWritten) {
+		t.Fatalf("Put with an unconfirmed acknowledgment = %v; want ErrRowNotWritten", err)
+	}
+	if rev1, err := s.Revision(ctx, "k"); err != nil || rev1 == rev0 {
+		t.Fatalf("Revision after the unconfirmed save = (%q, %v); want one that differs from %q", rev1, err, rev0)
 	}
 	if v, err := s.Get(ctx, "k"); err != nil || string(v) != "new" {
 		t.Fatalf("Get = (%q, %v); want the new value", v, err)

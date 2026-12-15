@@ -1,22 +1,18 @@
 // Copyright 2025 The Wardyn Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Agent providers: the org-level policy for WHICH coding agents this deployment
-// offers and the model provider each uses by default. This file owns the write
-// boundary — validation, the two endpoints, the audit row — and the predicates
-// every later site reads:
+// Agent providers: the org-level policy for WHICH coding agents this deployment offers and the model provider each
+// uses by default. This file owns the write boundary — validation, the two endpoints, the audit row — and the
+// predicates every later site reads:
 //
 //	agentProvidersConfigured(sc)       is this install in legacy open mode?
 //	agentProviderFor(sc, agentID)      the row governing this agent, if any
 //	(*Server) agentRosterRefusal(...)  the launch-path refusal, one spelling
 //
-// The predicates live here, next to the validation that shapes the rows they
-// read, so there is exactly ONE spelling of "is this agent offered" — the call
-// sites (run create, the record launcher, the setup roster) only ask.
-//
-// What this file does not do, so the seams are findable: it never chooses a
-// run's model provider (chooseModelProvider reads the default from here), never
-// captures a credential, and never renders a console surface.
+// The predicates live here, next to the validation that shapes the rows they read, so there is exactly ONE spelling
+// of "is this agent offered" — the call sites (run create, the record launcher, the setup roster) only ask. What this
+// file does not do, so the seams are findable: it never chooses a run's model provider (chooseModelProvider reads the
+// default from here), never captures a credential, and never renders a console surface.
 package api
 
 import (

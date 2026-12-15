@@ -6,7 +6,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -26,7 +25,9 @@ const (
 
 // setupRecheckParam is the console's Re-check, spelled on the wire: any non-empty
 // value on GET /setup/status drops the host-proxy memo first, so the answer comes
-// from the host rather than from up to 30s ago. Additive and ignorable — an older
+// from the host rather than from up to 30s ago. recheck=aws_signin instead
+// probes the AWS sign-in hosts again (awsReachRecheck) and leaves the host-proxy
+// memo alone. Additive and ignorable — an older
 // console omits it and gets exactly today's behaviour.
 const setupRecheckParam = "recheck"
 
@@ -310,7 +311,7 @@ type SetupPlatform struct {
 }
 
 // operatorSetupRows is the rows only an operator's status call reads, in the order the wizard renders them.
-func (s *Server) operatorSetupRows(ctx context.Context, rnr SetupRunner, siteCfg types.SiteConfig, siteCfgOK bool) []SetupCheck {
+func (s *Server) operatorSetupRows(ctx context.Context, rnr SetupRunner, siteCfg types.SiteConfig, siteCfgOK, awsRecheck bool) []SetupCheck {
 	var checks []SetupCheck
 	if chk, ok := s.substrateHealthRow(ctx); ok {
 		checks = append(checks, chk)
@@ -340,12 +341,16 @@ func (s *Server) operatorSetupRows(ctx context.Context, rnr SetupRunner, siteCfg
 	if chk, ok := gatedStartCheck(s.cfg.StartAfterReadback, rnr.gatedStartRefusal); ok {
 		checks = append(checks, chk)
 	}
+	// k8s_pod_adoption: one row per governed namespace, ready or not. Never Blocking.
+	checks = append(checks, s.podAdoptionSetupRows(ctx)...)
 	// self_host_runner_grant and defaults_changed: what an upgrade changed on this deployment's own
 	// configuration. Never Blocking. Both need the site config; a failed read leaves them out.
 	if siteCfgOK {
 		checks = append(checks, s.upgradeChecks(ctx, siteCfg)...)
 		// private_ip_refusals: hosts a run's proxy refused for resolving into liftable private space. Never Blocking.
 		checks = append(checks, s.privateIPRefusalsRows(ctx, siteCfg)...)
+		// aws_signin_reach:<oidc|portal>:<region>: whether wardynd reaches the AWS sign-in hosts. Never Blocking.
+		checks = append(checks, s.awsSignInReachRows(siteCfg, awsRecheck)...)
 	}
 	// High availability rows: present only while WARDYN_HA is on, and read
 	// Postgres, so they share this operator-only gate.
@@ -353,14 +358,6 @@ func (s *Server) operatorSetupRows(ctx context.Context, rnr SetupRunner, siteCfg
 		checks = append(checks, s.haChecks(ctx)...)
 	}
 	return checks
-}
-
-// llmPathExists is LLMReady: at least one enabled model provider serves an
-// agent. A deployment fact, never a person's.
-func llmPathExists(sc types.SiteConfig) bool {
-	return slices.ContainsFunc(modelProviderRows(sc), func(p types.ModelProvider) bool {
-		return !p.Disabled && len(p.Harnesses) > 0
-	})
 }
 
 // handleSetupStatus assembles the first-run readiness snapshot. It sits behind
@@ -407,9 +404,10 @@ func (s *Server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 	// made to appear no matter how many times they pressed the button. OPERATOR
 	// ONLY — the deployer funnel is the only surface that offers Re-check, and a
 	// member must not be able to make the daemon sweep the host on demand.
-	hostProxy := cachedHostProxy()
-	if r.URL.Query().Get(setupRecheckParam) != "" && s.isOperator(ctx) {
-		hostProxy = hostProxyRecheck()
+	// recheck=aws_signin re-probes the AWS sign-in hosts only (awsReachRecheck).
+	hostProxy := s.hostProxy.cached()
+	if v := r.URL.Query().Get(setupRecheckParam); v != "" && v != awsReachRecheck && s.isOperator(ctx) {
+		hostProxy = s.hostProxy.recheck()
 	}
 	scmPosture := setup.DetectSCMPosture()
 
@@ -438,7 +436,7 @@ func (s *Server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 	// discarded below and a member's poll must not trigger or wait on a
 	// substrate call. Never Blocking; see substrateHealthCheck.
 	if s.isOperator(ctx) {
-		checks = append(checks, s.operatorSetupRows(ctx, rnr, siteCfg, siteCfgOK)...)
+		checks = append(checks, s.operatorSetupRows(ctx, rnr, siteCfg, siteCfgOK, r.URL.Query().Get(setupRecheckParam) == awsReachRecheck)...)
 	}
 	// k8s_egress_containment: the boot-time NetworkPolicy canary verdict —
 	// absent (no row) on a non-k8s driver; see k8sEgressContainmentCheck.
@@ -599,102 +597,6 @@ func (s *Server) oidcDefaultRoleIsAdmin(oidcConfigured bool) bool {
 	return oidcConfigured && s.cfg.OIDC.DefaultRoleIsAdmin()
 }
 
-// redactSetupStatusForUser drops the operator/admin-facing DIAGNOSTIC detail
-// a member has no route to act on — the environment/credential checklist rows,
-// resident-CLI login detection, and secret NAMES — the explicit drop list
-// (checks/providers/secret names/runner detail), plus the integration rows' OWN
-// credential refs, egress hosts and operator config, which are secret names by
-// another name and were shipping in the same body — while keeping everything a
-// member's own console needs: Ready/Auth (App.tsx's reachability gate) and
-// HasRuns, plus every field the run-launch UI reads (Bedrock.Ready,
-// Harness*, Integrations, Platform, AgeKey) so a member can still launch runs
-// normally. This only ZEROES fields on an already-computed,
-// already-200 response — it can never itself produce an error state (no
-// non-401 error is possible for a member here, by construction).
-//
-// Runner.ConfinementClasses survives redaction: it is not diagnostic detail,
-// it is the barrier-count signal ui/lib/readiness.ts's deriveReadiness reads
-// verbatim to compute barrierReady, which gates the keyless demos' Start
-// button (demo-screen.tsx) for every role. Dropping it zeroed barrierReady
-// for every member regardless of the real runner state. Only Driver and the
-// per-class ConfinementSubstrates map — genuine diagnostic detail — are
-// dropped. So is EphemeralDiskEnforcement: which word binds a run's disk_mib
-// is an operator's sizing answer, actionable only on the providers/setup
-// surfaces a member has no route to. Kubernetes survives as a bare boolean
-// (#1238) — the anonymous /healthz already names the runner, so it discloses
-// nothing new. The strip is structural
-// (the SetupRunner below is rebuilt from ConfinementClasses and the Kubernetes bit alone, so a field
-// added later is dropped by default rather than by a line somebody remembered
-// to write); TestRedactSetupStatusForMember_DropsHostCredentialPosture pins it.
-// Secrets.Present keeps demoSecretNames' presence bits (#850): those are the
-// console demo catalog's own seed-secret names
-// (demo-catalog-secrets.ts's needsSecret values, e.g. "wardyn-demo-key"),
-// already public in the shipped client bundle — knowing one is stored says
-// nothing about the deployment's real credential posture, unlike a real
-// provider secret name. Without this, walkableDemos/stepOrder
-// (setup/steps.ts) never offer a demo whose secret an admin has in fact
-// stored, because their only signal is this same, otherwise fully redacted,
-// list.
-func redactSetupStatusForUser(st SetupStatus) SetupStatus {
-	st.Checks = []SetupCheck{}
-	// Say the strip happened, so a reader never takes [] for "nothing is wired".
-	st.ChecksRedacted = true
-	st.Providers = []SetupProvider{}
-	st.Secrets = SetupSecrets{Present: demoSecretPresence(st.Secrets.Present)}
-	st.Runner = SetupRunner{ConfinementClasses: st.Runner.ConfinementClasses, Kubernetes: st.Runner.Kubernetes, ComputerFolders: st.Runner.ComputerFolders, SandboxStart: st.Runner.SandboxStart}
-	// Host credential/environment posture — a description of the OPERATOR'S
-	// MACHINE, not of anything a member can act on, and the last place a member
-	// could read it off this endpoint. SCM names which git credentials sit on
-	// the wardynd host's disk (a gh session, ~/.git-credentials, ~/.netrc, a
-	// plaintext-ish "store"/"cache" helper); HostProxy carries the corporate
-	// proxy topology, host:port and a "the operator's proxy credentials live
-	// here" flag.
-	st.SCM = setup.SCMPosture{}
-	st.HostProxy = setup.HostProxyDetection{}
-	// The same rows /integrations publishes, and the same projection. Dropping
-	// SetupSecrets.Present as "secret NAMES" while shipping
-	// integrations[].secrets[].secret_name in the SAME response body was the
-	// contradiction: one credential-ref list withheld, an equivalent one beside
-	// it passed through, together with the internal egress hosts and the
-	// operator's connection config.
-	st.Integrations = userSafeIntegrations(st.Integrations)
-	return st
-}
-
-// demoSecretNames are ui/src/app/components/screens/demos/demo-catalog-secrets.ts's
-// needsSecret values verbatim — the console demo catalog's own seed-secret
-// names, kept here as the one server-side spelling so a renamed or added demo
-// secret is a single-line diff in both places, not a drift risk.
-var demoSecretNames = map[string]bool{
-	"wardyn-demo-key":       true,
-	"wardyn-demo-api-token": true,
-	"wardyn-demo-pat":       true,
-	"wardyn-demo-ssh-key":   true,
-}
-
-// demoSecretPresence narrows a secret-name list to the ones demoSecretNames
-// lists — see redactSetupStatusForUser's own comment for why this subset
-// alone survives redaction.
-func demoSecretPresence(present []string) []string {
-	out := make([]string, 0, len(present))
-	for _, n := range present {
-		if demoSecretNames[n] {
-			out = append(out, n)
-		}
-	}
-	return out
-}
-
-// setupProviders detects the resident coding-agent CLIs on the wardynd host.
-func (s *Server) setupProviders() []SetupProvider {
-	provs := setup.DetectCLIProviders()
-	providers := make([]SetupProvider, 0, len(provs))
-	for _, p := range provs {
-		providers = append(providers, SetupProvider{Tool: p.Tool, Installed: p.Installed})
-	}
-	return providers
-}
-
 // siteConfigSnapshot reads the one site-config document, reporting whether the
 // read SUCCEEDED — as opposed to a zero document, which is a legitimate stored
 // value. A nil store or a failed read is (zero, false): every consumer treats
@@ -710,24 +612,16 @@ func (s *Server) siteConfigSnapshot(ctx context.Context) (types.SiteConfig, bool
 	return sc, true
 }
 
-// setupRunnerInfo reports the live runner selection for /setup/status, copying
-// handleHealthz's Capabilities pattern: a nil runner (or one whose Capabilities
-// call fails) reads honestly as "none" with no classes rather than claiming
-// isolation this host cannot deliver.
+// setupRunnerInfo reports the live runner selection for /setup/status, copying handleHealthz's Capabilities pattern: a nil
+// runner (or one whose Capabilities call fails) reads honestly as "none" with no classes rather than claiming isolation
+// this host cannot deliver.
 //
-// The second return value is the k8s substrate's boot-time egress-canary
-// verdict ("enforced"/"unenforced"/"") — computed here (it needs the SAME
-// Capabilities() call this function already makes) but deliberately NOT part
-// of the SetupRunner struct: nothing on the wire reads it, only the caller's
-// k8sEgressContainmentCheck (setup_checks.go), fed directly, a local value is
-// enough. "" covers three real cases, not two: a non-k8s driver; a k8s daemon
-// build that predates this computation; AND a genuine k8s driver whose
-// Capabilities() call itself just errored (the `err != nil` return below) —
-// that third case is not hypothetical, it is this very function's own
-// early-return path, which already leaves Driver "k8s" with nothing else
-// filled in. k8sEgressContainmentCheck grades all three Indeterminate/FAIL, never
-// a silent Enforcing; the unreadable case (capsUnreadable) is told apart so its
-// fix points at substrate_health rather than an upgrade.
+// The second return value is the k8s substrate's boot-time egress-canary verdict ("enforced"/"unenforced"/""), computed
+// here from the same Capabilities() call but deliberately NOT part of SetupRunner: nothing on the wire reads it, only
+// k8sEgressContainmentCheck (setup_checks.go). "" covers three cases: a non-k8s driver; a k8s daemon build that predates
+// this computation; and a k8s driver whose Capabilities() call just errored (the early-return path below, which leaves
+// Driver "k8s" with nothing else filled in). k8sEgressContainmentCheck grades all three Indeterminate/FAIL, never a silent
+// Enforcing; the unreadable case (capsUnreadable) is told apart so its fix points at substrate_health, not an upgrade.
 func setupRunnerInfo(ctx context.Context, rn runner.Runner) (SetupRunner, string) {
 	out := SetupRunner{Driver: "none", ConfinementClasses: []string{}}
 	if rn == nil {
@@ -815,25 +709,17 @@ const refRulesetTTL = 5 * time.Minute
 // purpose: this row is advisory, and handleSetupStatus is a page load.
 const refRulesetTimeout = 5 * time.Second
 
-// githubRefRulesetCheck asks GitHub whether the App is actually ref-confined on
-// a granted repo, and caches the answer for refRulesetTTL.
+// githubRefRulesetCheck asks GitHub whether the App is actually ref-confined on a granted repo; cached for refRulesetTTL.
 //
-// This is the ONLY setup check that leaves the machine — every other row is
-// local inspection (secret NAMES, env/file detection, the control plane's own
-// Postgres, a runner capability probe). Three things keep that from being a
-// regression:
+// This is the ONLY setup check that leaves the machine; every other row is local inspection. Three things keep that so:
 //
-//   - It is skipped entirely unless a GitHub App is configured AND a verifier is
-//     wired AND a concrete repo is known — see firstBrokeredRepo for the two
-//     places that can come from. A deployment with neither signal never makes
-//     the call and never sees the row.
-//   - Every failure — timeout, rate limit, 403 on the permission, a repo the
-//     installation cannot see — grades "info"/unknown. A network blip must not
-//     read as a security regression.
+//   - It is skipped entirely unless a GitHub App is configured AND a verifier is wired AND a concrete repo is known (see
+//     firstBrokeredRepo); a deployment with neither signal never makes the call and never sees the row.
+//   - Every failure (timeout, rate limit, 403, a repo the installation cannot see) grades "info"/unknown, so a network
+//     blip never reads as a security regression.
 //   - The result is cached, so the wizard's polling cannot amplify it.
 //
-// It never grades "fail": like scmProviderCheck, it is not a gate. The gate is
-// the opt-in broker.envRequireRefRuleset, and it lives in the mint path.
+// It never grades "fail": like scmProviderCheck it is not a gate. The gate is the opt-in broker.envRequireRefRuleset.
 func (s *Server) githubRefRulesetCheck(ctx context.Context, githubApp bool) (SetupCheck, bool) {
 	if !githubApp || s.cfg.GitHubRulesets == nil {
 		return SetupCheck{}, false

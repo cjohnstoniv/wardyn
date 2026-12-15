@@ -137,7 +137,7 @@ func reviewSpec(holdSeconds int, review []string, deny ...string) types.RunPolic
 
 // newAppLaneHold is the App-lane broker with review rules, a fake control
 // plane and a forge, for one repo.
-func newAppLaneHold(t *testing.T, spec types.RunPolicySpec, state types.ApprovalState) (*Proxy, *bytes.Buffer, *gitBrokerUpstream, *pushCP, uuid.UUID) {
+func newAppLaneHold(t *testing.T, spec types.RunPolicySpec, state types.ApprovalState) (*Proxy, *syncBuf, *gitBrokerUpstream, *pushCP, uuid.UUID) {
 	t.Helper()
 	grant := uuid.New()
 	up := newGitBrokerUpstream(t, "gh-inst-token")
@@ -586,7 +586,7 @@ func TestPushHoldOnTheTokenLane(t *testing.T) {
 		{"dev.azure.com", "org/project/_git/repo", "dev.azure.com/org/project/_git/repo"},
 	} {
 		t.Run(c.host, func(t *testing.T) {
-			lane := func(t *testing.T, spec types.RunPolicySpec, state types.ApprovalState) (*Proxy, *bytes.Buffer, *gitBrokerUpstream, *pushCP, uuid.UUID) {
+			lane := func(t *testing.T, spec types.RunPolicySpec, state types.ApprovalState) (*Proxy, *syncBuf, *gitBrokerUpstream, *pushCP, uuid.UUID) {
 				grant := uuid.New()
 				up := newPATBrokerUpstream(t, "pat-token", "oauth2")
 				p, sink := newPATBrokerProxySpec(t, spec,

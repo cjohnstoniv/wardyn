@@ -196,6 +196,27 @@ func TestVetTrustedHost_LiteralIPs(t *testing.T) {
 	}
 }
 
+// TestVetTrustedHost_KeepsEveryVettedAnswer: a gateway name answering several admissible addresses is dialed
+// through all of them in order, so an unavailable first one leaves the others usable; one refused answer
+// refuses the whole name.
+func TestVetTrustedHost_KeepsEveryVettedAnswer(t *testing.T) {
+	p := newProxy(Options{
+		RunID:  uuid.New(),
+		Policy: CompilePolicy(types.RunPolicySpec{}),
+		Sink:   &decisionSink{out: &bytes.Buffer{}, ch: make(chan queuedDecision, 8)},
+		Resolver: fakeResolver{m: map[string][]net.IP{
+			"gw.corp.example":    ips("10.1.2.3", "10.1.2.4"),
+			"mixed.corp.example": ips("10.1.2.3", "127.0.0.1"),
+		}},
+	})
+	if got, err := p.vetTrustedHost("gw.corp.example", 443); err != nil || got != "10.1.2.3:443"+dialTargetSep+"10.1.2.4:443" {
+		t.Fatalf("vetTrustedHost(gw.corp.example) = (%q, %v), want both addresses in order", got, err)
+	}
+	if got, err := p.vetTrustedHost("mixed.corp.example", 443); !errors.Is(err, errGatewayVet) || got != "" {
+		t.Fatalf("vetTrustedHost(mixed.corp.example) = (%q, %v), want errGatewayVet and no target", got, err)
+	}
+}
+
 // TestADOCredentialRefusalFor_Mapping pins which sentence and which decision
 // source each credential failure gets. The reauth errors wrap one another
 // (timed-out-again ⊂ timed-out ⊂ no-credential), so the order of the checks is

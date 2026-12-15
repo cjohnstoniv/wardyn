@@ -56,6 +56,7 @@ literal_dates() {
 }
 
 declare -A ALLOWLIST=(
+  ["internal/api/service_identity_sponsors_held_test.go"]=3 # golden only: a fixed instant and its JSON in the base-hash pin, never compared to the clock
   ["internal/api/runner_inventory_peer_test.go"]=1 # injected clock only: srv.cfg.Now answers this instant and the check times are set from it, never compared to the wall clock
   ["ui/src/app/components/screens/run-detail/policy-tab.runner-walls.test.tsx"]=2 # passthrough only: the run row's created_at and updated_at, never compared to the clock
   ["ui/src/app/components/screens/walls/scrub.test.tsx"]=1 # label only: a beat's t keys its column and shows as the paused time (scrub.tsx), never compared to the clock
@@ -187,6 +188,7 @@ declare -A ALLOWLIST=(
   # change's `at` are display data rendered into the tab (S-21 prints the
   # restart date); nothing compares them against the clock.
   ["ui/src/app/components/screens/run-detail/policy-tab.test.tsx"]=3
+  ["ui/src/app/components/screens/run-detail/policy-tab.summary.test.tsx"]=2 # passthrough: the run row's created_at and updated_at, copied with the split (#195)
   # 0.8.6 W4: a run output's captured_at is printed as a clock time ("Captured
   # 14:02") or decoded and passed through (the CLI's --json), and a key-domain
   # assignment's set_at is passed through and never rendered; nothing compares
@@ -194,6 +196,7 @@ declare -A ALLOWLIST=(
   ["cmd/wardyn/run_output_test.go"]=1
   ["ui/e2e/run-output.spec.ts"]=1
   ["ui/src/app/components/screens/run-detail/output-tab.test.tsx"]=1
+  ["ui/src/app/components/screens/run-detail/output-tab.interactive.test.tsx"]=1 # passthrough: the same run row timestamp, copied with the split (#195)
   ["ui/src/app/components/screens/credentials-key-domains.test.tsx"]=2
   # #1649: the governance profile fixture's created_at/updated_at are passthrough
   # data on the Runner credentials tab; nothing renders or compares them.
@@ -279,8 +282,8 @@ declare -A ALLOWLIST=(
   ["ui/src/app/components/screens/schedules.test.tsx"]=6 # display only: next_at, due_at and paused.at formatted in the schedule's zone, never compared to the clock
   ["internal/api/run_schedule_repeat_test.go"]=16 # injected clock only: nextOccurrence and firstSlot take the instant as an argument, and the weekday-moved create runs on a fixed Config.Now and names its first start; the start_at one is a body refused for carrying the field, never parsed
   ["ui/src/app/components/screens/new-run-flow/launch/refusal-text.test.ts"]=2
-  ["ui/src/app/components/screens/new-run-flow/steps/run/run-step.test.tsx"]=1
-  ["ui/src/app/components/screens/run-detail-summary-header.test.tsx"]=1
+  ["ui/src/app/components/screens/new-run-flow/steps/run/run-step.schedule.test.tsx"]=1
+  ["ui/src/app/components/screens/run-detail-summary-header.lifecycle.test.tsx"]=1
   ["ui/src/app/components/screens/runs/run-row.test.tsx"]=3 # display only: a scheduled start and two end times, rendered as absolute dates, never compared to the clock
   ["ui/src/app/components/screens/runs/runs-model.test.ts"]=1
   ["ui/src/app/components/screens/runs/scheduled-state.test.ts"]=3

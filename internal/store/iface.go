@@ -44,6 +44,22 @@ type Store interface {
 	SetRunDiskMiB(ctx context.Context, id uuid.UUID, mib int) error
 	SetRunAgentExecID(ctx context.Context, id uuid.UUID, execID string) error
 	TouchRun(ctx context.Context, id uuid.UUID) error
+	// SetRunFailureHint scoped-writes ONLY failure_hint, the one-line reason a run FAILED. Best-effort
+	// at every call site; ErrNotFound when no row matched.
+	SetRunFailureHint(ctx context.Context, id uuid.UUID, hint string) error
+	// SetRunStatusDetail scoped-writes ONLY status_detail, what a STARTING run is waiting on or the
+	// control plane's own `image: Building` line. It does not bump updated_at.
+	SetRunStatusDetail(ctx context.Context, id uuid.UUID, detail string) error
+	// SetRunSizing scoped-writes ONLY the dispatch-time sizing columns; the record is not activity.
+	SetRunSizing(ctx context.Context, id uuid.UUID, z RunSizing) error
+	// KillRunAtLifetimeIf is the lifetime kill's compare-and-set: RUNNING to KILLED with status_detail
+	// written in the same statement, only while the reason still holds at now. False with a nil error
+	// is a no-op for the caller.
+	KillRunAtLifetimeIf(ctx context.Context, id uuid.UUID, reason types.RunEndReason, detail string, now time.Time) (bool, error)
+	// RunAgentStopped reports whether a kept run's agent stop was persisted (agent_stopped_at is set).
+	RunAgentStopped(ctx context.Context, id uuid.UUID) (bool, error)
+	// RunCapacity reads the fleet's configured reservations from the non-terminal rows in one query.
+	RunCapacity(ctx context.Context, o RunCapacityOpts) (RunCapacity, error)
 	// The run-watcher lease is NOT here on purpose — see RunWatcherLeaser
 	// (store_watcher.go), which follows Pager's type-assert seam.
 
@@ -601,8 +617,10 @@ var _ KeptMachineStore = PG{}
 // under a named lock, and the revision compare-and-set.
 type TemplateStore interface {
 	// ListTemplatesVisible returns the current revision of every organisation
-	// template, of person's own, and of the groups' templates, by name.
-	ListTemplatesVisible(ctx context.Context, person string, groups []string) ([]types.RunTemplate, error)
+	// template, of person's own, and of the groups' templates, by name then id.
+	// page cuts the result in the store after that visibility test; the zero
+	// Page reads every row (internal callers only).
+	ListTemplatesVisible(ctx context.Context, person string, groups []string, page Page) ([]types.RunTemplate, error)
 	// GetTemplate returns the current revision; ErrNotFound when absent.
 	GetTemplate(ctx context.Context, id uuid.UUID) (types.RunTemplate, error)
 	// GetTemplateRevision returns one saved revision, with that revision's own

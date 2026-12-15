@@ -81,7 +81,7 @@ describe("ProfileCeilingPolicy — withheld mount host paths", () => {
     expect(screen.getByText(GOVERNANCE.CEILING_MOUNTS_LOCKED)).toBeInTheDocument();
     expect(screen.getByRole("note", { name: `${POLICY_TAB.hidden}. ${POLICY_TAB.mountHiddenTip}` })).toHaveAttribute(
       "title",
-      "Only a super admin can see this.",
+      POLICY_TAB.mountHiddenTip,
     );
   });
 

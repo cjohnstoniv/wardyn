@@ -54,6 +54,9 @@ func ceilingRunRefusal(err error) *runRefusal {
 	if refusal := contextRunRefusal(err); refusal != nil {
 		return refusal
 	}
+	if errors.Is(err, errChildRunCeilingConflict) {
+		return runError(http.StatusForbidden, reasonChildRunCeilingConflict, childRunCeilingConflictMsg)
+	}
 	return runServerError("resolve governance ceiling", err)
 }
 

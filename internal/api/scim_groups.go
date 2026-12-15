@@ -61,10 +61,14 @@ func (s *Server) scimGroupLoad(w http.ResponseWriter, r *http.Request) (scimStor
 	return st, g, true
 }
 
-// scimGroupResource renders a group, with the members Wardyn has recorded, as a SCIM Group.
-func scimGroupResource(ctx context.Context, st scimStore, g store.ScimGroup) (scim.Group, error) {
+// scimGroupResource renders a group as a SCIM Group, with the recorded members that are users of this endpoint's
+// issuer and tenant: a member another issuer or tenant provisioned is left out of the answer, as ownMembers leaves it.
+func (s *Server) scimGroupResource(ctx context.Context, st scimStore, g store.ScimGroup) (scim.Group, error) {
 	ids, err := st.ScimGroupMembers(ctx, g.ID)
 	if err != nil {
+		return scim.Group{}, err
+	}
+	if ids, err = s.ownMembers(ctx, st, ids); err != nil {
 		return scim.Group{}, err
 	}
 	return groupResource(g, ids), nil
@@ -112,7 +116,7 @@ func (s *Server) handleSCIMListGroups(w http.ResponseWriter, r *http.Request) {
 	}
 	groups := make([]scim.Group, 0, len(rows))
 	for _, row := range rows {
-		g, err := scimGroupResource(r.Context(), st, row)
+		g, err := s.scimGroupResource(r.Context(), st, row)
 		if err != nil {
 			s.scimServerError(w, r, "read the group", err)
 			return
@@ -131,7 +135,7 @@ func (s *Server) handleSCIMGetGroup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) writeSCIMGroup(w http.ResponseWriter, r *http.Request, st scimStore, g store.ScimGroup, status int) {
-	res, err := scimGroupResource(r.Context(), st, g)
+	res, err := s.scimGroupResource(r.Context(), st, g)
 	if err != nil {
 		s.scimServerError(w, r, "read the group", err)
 		return
@@ -143,7 +147,7 @@ func (s *Server) writeSCIMGroup(w http.ResponseWriter, r *http.Request, st scimS
 // cannot be read back, 204 No Content, which SCIM allows for a PATCH. A 5xx would tell the identity provider the
 // change failed and send it to retry one that happened.
 func (s *Server) answerSCIMGroupChange(w http.ResponseWriter, r *http.Request, st scimStore, g store.ScimGroup) {
-	res, err := scimGroupResource(r.Context(), st, g)
+	res, err := s.scimGroupResource(r.Context(), st, g)
 	if err != nil {
 		slog.WarnContext(r.Context(), "api: scim: a group change committed but its members could not be read back; answering 204", slog.String("group", g.ID.String()), slog.Any("err", err))
 		w.WriteHeader(http.StatusNoContent)
@@ -403,27 +407,21 @@ func (s *Server) removeGroupMembers(ctx context.Context, st scimStore, g store.S
 	return fmt.Errorf("%w: %w", errDeprovisionIncomplete, errors.Join(errs...))
 }
 
-// A group removal is three steps, each idempotent and recorded in deprovision_jobs: the person's
-// browser sessions cut, their own API tokens that the group's removal can affect revoked, and the
-// scim.group.member_remove row written once both are done.
+// A group removal is three steps, each idempotent and recorded in deprovision_jobs: the person's browser sessions
+// cut, their own API tokens that the group's removal can affect revoked, and the scim.group.member_remove row written
+// once both are done.
 //
-// The sessions are cut without touching the person's other credentials (oidc.CutSessions), so a token
-// whose group snapshot does not hold the group keeps working. A token is revoked when its snapshot
-// holds the group's external id (compared lower-cased and trimmed, as the snapshot was normalised at
-// sign-in; never the display name) or when it cannot say, because the snapshot was truncated or never
-// recorded. Only the removed person's tokens are looked at: for a bound person, a token whose principal is
-// one of their forms, never another principal's under a shared email, and no session is cut under an email
-// another principal holds (leaverForms.shared).
-//
-// resume is the sweeper's recovery of a removal it selected earlier: it only goes on with a pending ledger
-// (store.ResumeGroupRemoval), and drops the candidate when the person has been added back since.
-//
-// anyIssuer is a group delete's: it removes another issuer's or tenant's person too, since the delete is the one
-// step that drops their membership and their own endpoint never sees it go. Every other caller leaves them alone.
+// The sessions are cut without touching the person's other credentials (oidc.CutSessions), so a token whose group
+// snapshot does not hold the group keeps working. A token is revoked when its snapshot holds the group's external id
+// (lower-cased and trimmed, never the display name) or when it cannot say, because the snapshot was truncated or
+// never recorded. Only the removed person's tokens are looked at: for a bound person, a token whose principal is one
+// of their forms, never another principal's under a shared email, and no session is cut under an email another
+// principal holds (leaverForms.shared).
 func (s *Server) removeGroupMember(ctx context.Context, st scimStore, g store.ScimGroup, identityID uuid.UUID, slot string, resume, anyIssuer bool) error {
 	ctx = withActor(ctx, types.ActorSystem, scimActor)
 	// An absent identity is nobody to remove. One of another issuer or tenant is removed only by a group delete
-	// (anyIssuer); otherwise nothing is started, resumed, cut, revoked or audited for them, a pending ledger row
+	// (anyIssuer): the delete is the one step that drops their membership, and their own endpoint never sees it go.
+	// For every other caller nothing is started, resumed, cut, revoked or audited for them, a pending ledger row
 	// they already hold is left as it is, and the sweeper does not select it while the group exists
 	// (PendingGroupRemovals lists only this endpoint's own people then).
 	ident, ok, err := s.groupRemovalIdentity(ctx, st, identityID, anyIssuer)
@@ -431,6 +429,8 @@ func (s *Server) removeGroupMember(ctx context.Context, st scimStore, g store.Sc
 		return err
 	}
 	if resume {
+		// The sweeper's recovery of a removal it selected earlier: it only goes on with a pending ledger, and drops
+		// the candidate when the person has been added back since.
 		if ok, err := st.ResumeGroupRemoval(ctx, g.ID, identityID); err != nil || !ok {
 			return err
 		}

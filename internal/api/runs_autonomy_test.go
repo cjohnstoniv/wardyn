@@ -889,11 +889,12 @@ func TestAutonomyWarningsOnTheCreatedRun(t *testing.T) {
 		{
 			// The exec-less krun ruling: the file is placed, but the row records
 			// delivered:false and the person launching the run is told the same.
+			// A hold the person chose; an imposed one is refused
+			// (TestImposedHoldOnARunnerWithoutManagedSettingsIsRefused).
 			name:    "a gated run on the exec-less krun runtime is told its managed settings are unverified",
-			level:   types.AutonomyL1,
 			body:    `{"agent":"claude-code","task":"t","confinement_class":"CC2","tool_approvals":"hold"}`,
 			krunCC2: true,
-			want:    []string{"claude-code's " + undelivered + " L1 are not delivered", "unverified on this runtime: libkrun may run the guest as root"},
+			want:    []string{holdUndelivered, "unverified on this runtime: libkrun may run the guest as root"},
 			absent:  []string{derived, noLane},
 		},
 		{
@@ -904,13 +905,14 @@ func TestAutonomyWarningsOnTheCreatedRun(t *testing.T) {
 			absent: []string{noLane, undelivered},
 		},
 		{
-			// The run launches (A-Q3), and the person launching it is told the
-			// managed layer will not be there, in the row's own words.
+			// A hold the person chose launches (A-Q3), and the person launching
+			// it is told the managed layer will not be there, in the row's own
+			// words. A hold governance imposed is refused instead
+			// (TestImposedHoldOnARunnerWithoutManagedSettingsIsRefused).
 			name:           "a gated run on a runner that cannot deliver managed settings says so",
-			level:          types.AutonomyL1,
 			body:           `{"agent":"claude-code","task":"t","confinement_class":"CC2","tool_approvals":"hold"}`,
 			noManagedFiles: true,
-			want:           []string{"claude-code's " + undelivered + " L1 are not delivered", `runner "fake" does not deliver managed files`, "launch flags alone"},
+			want:           []string{holdUndelivered, `runner "fake" does not deliver managed files`, "launch flags alone"},
 			absent:         []string{derived, noLane},
 		},
 		{
@@ -990,6 +992,105 @@ func TestAutonomyWarningsOnTheCreatedRun(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestImposedHoldOnARunnerWithoutManagedSettingsIsRefused: a hold the autonomy level imposes needs Claude Code's
+// managed settings, so a runner that cannot deliver them, or cannot vouch for them, refuses the run at create and
+// Review with the sentence dispatch fails it with, whether or not the caller also sent tool_approvals=hold. The
+// cause is the server's own: a request that names it is not decoded.
+func TestImposedHoldOnARunnerWithoutManagedSettingsIsRefused(t *testing.T) {
+	const noFile, krun = `runner "fake" does not deliver managed files`, "unverified on this runtime: libkrun may run the guest as root"
+	for _, tc := range []struct {
+		name, path, approvals string
+		runner                *fakeRunner
+		gap                   string
+	}{
+		{"a derived hold at create", "/api/v1/runs", "auto", &fakeRunner{noManagedFiles: true}, noFile},
+		{"a hold the caller also sent, at create", "/api/v1/runs", "hold", &fakeRunner{noManagedFiles: true}, noFile},
+		{"the exec-less krun runtime, at create", "/api/v1/runs", "hold", &fakeRunner{capsResolved: map[types.ConfinementClass]string{types.CC2: "oci/krun"}}, krun},
+		{"a derived hold at Review", "/api/v1/runs/preflight", "auto", &fakeRunner{noManagedFiles: true}, noFile},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := govProfile("autonomy-imposed-hold")
+			p.Limits = types.GovernanceLimits{AutonomyRubric: autonomyRubric(types.AutonomyL1)}
+			srv, _, _ := govEscapeFixture(t, autonomyCapStore(p))
+			srv.cfg.Runner = tc.runner
+			body := `{"agent":"claude-code","task":"t","confinement_class":"CC2","tool_approvals":"` + tc.approvals + `"}`
+			w := doSSO(t, srv, http.MethodPost, tc.path, govSession(t, "sub-autonomy", []string{"eng"}, false), body)
+			if w.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("%s = %d, want 422: %s", tc.path, w.Code, w.Body.String())
+			}
+			var e errorBody
+			if err := json.Unmarshal(w.Body.Bytes(), &e); err != nil {
+				t.Fatalf("decode refusal: %v", err)
+			}
+			if want := string(imposedHoldRefusal(holdByAutonomy, tc.gap)); e.Error != want || e.Reason != reasonManagedSettingsUndelivered {
+				t.Errorf("refusal = %q (%s), want %q (%s)", e.Error, e.Reason, want, reasonManagedSettingsUndelivered)
+			}
+		})
+	}
+
+	// The profile's own walls and an organisation's agent rules impose the hold too, at create and Review; the same rule
+	// in the person's own inline_policy is a hold they chose, which launches with the warning.
+	deny := []types.ToolRule{{Tool: "Bash", Effect: types.ToolDeny}}
+	krunCC2 := func() *fakeRunner {
+		return &fakeRunner{capsResolved: map[types.ConfinementClass]string{types.CC2: "oci/krun"}}
+	}
+	const background = `{"agent":"claude-code","task":"t","confinement_class":"CC2"`
+	for _, tc := range []struct {
+		name, path, body string
+		walls            func(*types.RunPolicySpec)
+		runner           *fakeRunner
+		cause, gap       string
+		rules            []types.AgentRules
+	}{
+		{"the profile's tool rules", "/api/v1/runs", background + `}`, func(c *types.RunPolicySpec) { c.ToolRules = deny }, krunCC2(), holdByProfile, krun, nil},
+		{"the profile's inner walls", "/api/v1/runs", background + `}`, func(c *types.RunPolicySpec) {
+			c.HarnessInnerWalls = &types.HarnessInnerWalls{Approvals: types.InnerApprovalsWardyn}
+		}, &fakeRunner{noManagedFiles: true}, holdByInnerWalls, noFile, nil},
+		{"an agent rule's tool rules", "/api/v1/runs", background + `}`, func(*types.RunPolicySpec) {}, krunCC2(), holdByAgentRules(claudeCodeHarness), krun,
+			[]types.AgentRules{claudeRules(types.PersonalWallsSpec{ToolRules: &[]types.ToolRule{{Tool: "Bash", Effect: types.ToolDeny}}})}},
+		{"an agent rule's tool rules, at Review", "/api/v1/runs/preflight", background + `}`, func(*types.RunPolicySpec) {}, krunCC2(),
+			holdByAgentRules(claudeCodeHarness), krun, []types.AgentRules{claudeRules(types.PersonalWallsSpec{ToolRules: &[]types.ToolRule{{Tool: "Bash", Effect: types.ToolDeny}}})}},
+		{"the person's own inline rule", "/api/v1/runs", background + `,"inline_policy":{"min_confinement_class":"CC2","allowed_domains":["api.anthropic.com"],` +
+			`"tool_rules":[{"tool":"Bash","effect":"deny"}]}}`, func(*types.RunPolicySpec) {}, krunCC2(), "", krun, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := govProfile("autonomy-imposed-hold")
+			tc.walls(&p.Ceiling)
+			srv, st, _ := govEscapeFixture(t, autonomyCapStore(p))
+			if tc.rules != nil {
+				srv.cfg.Store = &agentRulesTestStore{wallsStore: &wallsStore{integStore: &integStore{govEscapeStore: st}, prefs: map[string]json.RawMessage{}}, rules: tc.rules}
+			}
+			srv.cfg.Runner = tc.runner
+			w := doSSO(t, srv, http.MethodPost, tc.path, govSession(t, "sub-autonomy", []string{"eng"}, false), tc.body)
+			if tc.cause == "" {
+				if w.Code != http.StatusCreated || !strings.Contains(w.Body.String(), "launch flags alone") || !strings.Contains(w.Body.String(), tc.gap) {
+					t.Errorf("create = %d %s, want 201 with the managed-settings warning", w.Code, w.Body.String())
+				}
+				return
+			}
+			var e errorBody
+			_ = json.Unmarshal(w.Body.Bytes(), &e)
+			if want := string(imposedHoldRefusal(tc.cause, tc.gap)); w.Code != http.StatusUnprocessableEntity || e.Error != want {
+				t.Errorf("create = %d %q, want 422 %q", w.Code, e.Error, want)
+			}
+			if tc.rules != nil && !strings.HasSuffix(e.Error, "ask an admin to change your organisation's rules for Claude Code.") {
+				t.Errorf("refusal = %q, want it to send the person to the organisation's rules for Claude Code", e.Error)
+			}
+		})
+	}
+
+	// This pins the strict decoder: the cause has no request field to arrive through.
+	t.Run("the cause cannot be sent in the request", func(t *testing.T) {
+		srv, _, _ := govEscapeFixture(t, autonomyCapStore(govProfile("autonomy-imposed-hold")))
+		srv.cfg.Runner = &fakeRunner{noManagedFiles: true}
+		body := `{"agent":"claude-code","task":"t","confinement_class":"CC2","tool_approvals":"hold","hold_imposed":"` + holdByAutonomy + `"}`
+		w := doSSO(t, srv, http.MethodPost, "/api/v1/runs", govSession(t, "sub-autonomy", []string{"eng"}, false), body)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("create naming hold_imposed = %d, want 400 for a field the request does not have: %s", w.Code, w.Body.String())
+		}
+	})
 }
 
 // TestAutonomyWarningsOnPreflight: Review's warnings carry the gate's derived-hold sentence the

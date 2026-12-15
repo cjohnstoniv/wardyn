@@ -15,11 +15,11 @@ const publish = (p: Partial<TemplatePublish>): TemplatePublish => ({ org: false,
 
 describe("the policy keys a policy may hold", () => {
   it("are the run-wide network, credential and access-rule keys the server pins", () => {
-    // internal/api TestTemplatePolicyKeysArePinned lists the same fifteen.
+    // internal/api TestTemplatePolicyKeysArePinned lists the same nineteen.
     expect(Object.keys(POLICY_KEY_PART).sort()).toEqual([
       "allow_all_egress", "allowed_domains", "allowed_methods", "data_out", "denied_domains", "eligible_grants",
       "first_use_approval", "first_use_hold_seconds", "harness_inner_walls", "host_rules", "kernel", "llm_inspection", "local_folders", "max_holds", "outage", "recording",
-      "recording_output", "refuse_ip_literals",
+      "recording_output", "refuse_ip_literals", "tool_arg_rules",
     ]);
   });
 });

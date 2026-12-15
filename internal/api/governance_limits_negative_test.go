@@ -55,6 +55,16 @@ func TestGovernanceLimitsRefuseNegatives(t *testing.T) {
 			body: govLimitsBody(`"max_drive_size_mib":-1`),
 			want: "limits.max_drive_size_mib",
 		},
+		{
+			name: "a negative model token budget",
+			body: govLimitsBody(`"max_run_model_tokens":-1`),
+			want: "limits.max_run_model_tokens",
+		},
+		{
+			name: "a negative model request rate",
+			body: govLimitsBody(`"max_run_model_requests_per_minute":-1`),
+			want: "limits.max_run_model_requests_per_minute",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodPost, "/api/v1/governance/units", strings.NewReader(tc.body))

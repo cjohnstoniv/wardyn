@@ -34,7 +34,7 @@ import (
 // containStore is the containment loop's store over rows in memory, with the same keyset order and the
 // same stamp rule as the Postgres statements. Any other store call panics on the nil embedded Store.
 type containStore struct {
-	store.Store
+	unsupportedRunStore
 	mu      sync.Mutex
 	rows    map[uuid.UUID]*containRow
 	lag     time.Duration // each write takes this long on the clock

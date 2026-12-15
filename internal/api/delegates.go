@@ -127,20 +127,26 @@ func (s *Server) handleRegisterDelegate(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	mode, ok := s.governanceWriteMode(w, r)
+	if !ok {
+		return
+	}
+	row := types.Delegate{ID: uuid.New(), Name: name, IdPClientID: clientID, Group: group, RegisteredBy: principalFromRequest(r), RunInUnder: pin}
 	raw := newBearer(delegateCredentialPrefix)
-	d, err := ds.CreateDelegate(r.Context(), types.Delegate{
-		ID: uuid.New(), Name: name, IdPClientID: clientID, Group: group, RegisteredBy: principalFromRequest(r), RunInUnder: pin,
-	}, raw)
+	if mode == govQueue {
+		s.holdConsolePortal(w, r, row, raw)
+		return
+	}
+	d, err := ds.CreateDelegate(r.Context(), row, raw)
 	if err != nil {
 		writeServerError(w, r, "register delegate", err)
 		return
 	}
-	created := map[string]any{"name": d.Name, "idp_client_id": d.IdPClientID, "group": d.Group}
-	if d.RunInUnder != nil {
-		created["run_in_under"] = d.RunInUnder.String()
-	}
 	s.recordAudit(r.Context(), s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
-		"delegate.create", d.ID.String(), "success", mustJSON(created)))
+		"delegate.create", d.ID.String(), "success", mustJSON(consolePortalAudit(d))))
+	if mode == govBypass {
+		s.recordGovernanceBypass(r, govKindConsolePortal, d.ID.String(), "success", nil)
+	}
 	d.Credential = raw
 	writeJSON(w, http.StatusCreated, servedDelegate(d))
 }

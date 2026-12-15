@@ -22,6 +22,9 @@ import (
 const (
 	ackEvery = 8
 	ackBytes = 64 << 10
+	// ackFlush bounds how long a received frame goes unacknowledged on a link that sends nothing more: the
+	// sender may be waiting for that frame's replay room.
+	ackFlush = 50 * time.Millisecond
 )
 
 // MaxStreams bounds the byte streams a connection holds open, parked ones and
@@ -71,6 +74,14 @@ type PeerConfig struct {
 	StreamWindow int64
 }
 
+// writeLock is a link's writer: one frame on the connection at a time. It is a one-slot channel, not a
+// sync.Mutex, so a sender queued behind a stalled write (the ACK worker, a reply, a PING) is durably blocked:
+// in a synctest bubble the fake clock still advances to the stalled write's end.
+type writeLock chan struct{}
+
+func (l writeLock) Lock()   { l <- struct{}{} }
+func (l writeLock) Unlock() { <-l }
+
 // Peer multiplexes calls, events and byte streams over one established Conn
 // (the handshake has already run). It assigns sequence numbers, keeps the
 // replay buffer and answers PING; resume across connections is the session's.
@@ -81,7 +92,7 @@ type Peer struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	wmu    sync.Mutex
+	wmu    writeLock
 	replay *ReplayBuffer
 
 	connSend           *Credit
@@ -101,6 +112,7 @@ type Peer struct {
 	recvSeq   uint64
 	recvAcks  int
 	recvBytes int
+	ackTimer  *time.Timer // under mu: set while received frames await their ACK
 	connPend  int64
 	held      atomic.Int64 // received bytes not yet read by a stream's reader
 	err       error
@@ -141,7 +153,7 @@ func NewPeer(conn Conn, cfg PeerConfig) *Peer {
 		replay: replay, connSend: newCredit(connWindowFor(streamWin), nil), streamWin: streamWin, connWin: connWindowFor(streamWin), ids: NewIDAllocator(cfg.Org),
 		calls: map[uint32]*pendingCall{}, inCalls: map[uint32]context.CancelFunc{},
 		streams: map[uint32]*Stream{}, parked: map[uint32]*Stream{}, byCall: map[uint32][]uint32{},
-		done: make(chan struct{}), stopped: make(chan struct{}),
+		done: make(chan struct{}), stopped: make(chan struct{}), wmu: make(writeLock, 1),
 		ackWake: make(chan struct{}, 1), replyWake: make(chan struct{}, 1),
 	}
 	if cfg.NextID != 0 {
@@ -408,6 +420,17 @@ func (p *Peer) acceptSequence(f Frame) {
 	ack := p.recvAcks%ackEvery == 0 || p.recvBytes >= ackBytes || (f.Type == TypeEvent && p.cfg.OnEventChecked != nil)
 	if ack {
 		p.recvBytes = 0
+		if p.ackTimer != nil {
+			p.ackTimer.Stop()
+			p.ackTimer = nil
+		}
+	} else if p.ackTimer == nil {
+		p.ackTimer = time.AfterFunc(ackFlush, func() {
+			p.mu.Lock()
+			p.ackTimer = nil
+			p.mu.Unlock()
+			p.wakeAck()
+		})
 	}
 	p.mu.Unlock()
 	if ack {

@@ -251,20 +251,15 @@ func decideRedirects(sc types.SiteConfig, have map[string]bool) []redirectDecisi
 	return out
 }
 
-// mirrorRowsFor picks the one row per ecosystem whose To becomes that
-// ecosystem's tool config, under decisions, the verdicts decideRedirects gave sc's rows.
-// The console suggests several hosts per ecosystem
-// (pypi.org and files.pythonhosted.org, proxy.golang.org and sum.golang.org,
-// crates.io, static.crates.io and index.crates.io), each stamped with the same
-// ecosystem; only a row for the host with the index role (hostrules.RoleOfRegistryHost)
-// names the mirror's index, so it wins over its companion hosts, which stay
-// network-only. With no index row configured at all, the last row of the ecosystem
-// wins, as it always did. The rows that are used are the candidates:
-//   - an inert row leaves its ecosystem without a mirror;
-//   - a row refused for a conflicting credential, or for a second port on this run, is not a
-//     candidate; when it is a row for the ecosystem's index host and no other used row is one,
-//     the ecosystem has no mirror, since a companion (a download or checksum host) does not
-//     implement an index. The companion's own network entry and token are not touched by this.
+// mirrorRowsFor picks the one row per ecosystem whose To becomes that ecosystem's tool config, under decisions, the
+// verdicts decideRedirects gave sc's rows. The console suggests several hosts per ecosystem (pypi.org and
+// files.pythonhosted.org; proxy.golang.org and sum.golang.org; crates.io, static.crates.io and index.crates.io), each
+// stamped with the same ecosystem; only a row for the host with the index role (hostrules.RoleOfRegistryHost) names the
+// mirror's index, so it wins over its companion hosts, which stay network-only. With no index row at all, the last row of
+// the ecosystem wins. Candidates are the rows in use: an inert row leaves its ecosystem without a mirror; a row refused for
+// a conflicting credential, or for a second port on this run, is not a candidate, and when it is the ecosystem's index host
+// row with no other used index row the ecosystem has no mirror, since a companion (download or checksum host) does not
+// implement an index. The companion's own network entry and token are not touched.
 func mirrorRowsFor(sc types.SiteConfig, decisions []redirectDecision) map[string]types.EgressRedirect {
 	rows := map[string][]types.EgressRedirect{}
 	inert := map[string]bool{}
@@ -447,24 +442,17 @@ func effectiveGoSumDBOffSettings(sc types.SiteConfig) []goSumDBOffSetting {
 	return out
 }
 
-// planArtifactRedirect builds the dispatch-time egress-redirect plan for a run
-// from the operator-wide site-config: each Ecosystem-tier redirect's per-tool
-// config (URL-only) as a base64 env payload agent-run materializes under $HOME,
-// and, for each To host (BOTH tiers; a network-only row contributes no file)
-// whose token secret EXISTS, a stored-secret api_key grant + injection rule with
-// the host marked for TLS-MITM (the injector cannot rewrite an opaque CONNECT).
-// No token, a dangling token ref or a failed grant create (audited) degrades to
-// redirect-only, never failing the run: anonymous-read mirrors need no token.
+// planArtifactRedirect builds the dispatch-time egress-redirect plan for a run from the operator-wide site-config: each
+// Ecosystem-tier redirect's per-tool config (URL-only) as a base64 env payload agent-run materializes under $HOME, and,
+// for each To host (BOTH tiers; a network-only row contributes no file) whose token secret EXISTS, a stored-secret api_key
+// grant + injection rule with the host marked for TLS-MITM (the injector cannot rewrite an opaque CONNECT). No token, a
+// dangling token ref or a failed (audited) grant create degrades to redirect-only, never failing the run: anonymous-read
+// mirrors need no token.
 //
-// preDomains is the run's PRE-substitution allowlist: injection + TLS-MITM only
-// when the run reaches a public host the redirect fronts (artifactRedirectApplies,
-// as substituteArtifactEgress), so no run gets the token on a host it never named.
-//
-// laneHosts is the hosts the per-person Azure DevOps lane credentials on this
-// run, nil when it does not resolve. A redirect whose target is one of them is
-// applied without its token (laneCarriesHost): the lane carries that host's
-// credential, and a host carries one.
-//
+// preDomains is the run's PRE-substitution allowlist: injection + TLS-MITM only when the run reaches a public host the
+// redirect fronts (artifactRedirectApplies, as substituteArtifactEgress), so no run gets the token on a host it never named.
+// laneHosts is the hosts the per-person Azure DevOps lane credentials on this run, nil when it does not resolve; a redirect
+// whose target is one of them is applied without its token (laneCarriesHost), since a host carries one credential.
 // proxyURL is the run's proxy as the sandbox names it; Maven's settings.xml carries it.
 func (s *Server) planArtifactRedirect(ctx context.Context, run types.AgentRun, sc types.SiteConfig, preDomains, laneHosts []string, proxyURL string) artifactRedirectPlan {
 	var plan artifactRedirectPlan

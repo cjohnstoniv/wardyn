@@ -20,14 +20,8 @@
 // `finish` below dismisses the funnel's own "seen it" flag (setup-gate.ts), which
 // is per-browser cosmetic state and does not lift the gate.
 import * as React from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { toast } from "../../../lib/account-toasts";
-import type {
-  ConfinementClass,
-  SetupStatus,
-  SiteConfig,
-} from "../../../lib/types";
-import { health as healthApi } from "../../../lib/api/health";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import type { ConfinementClass, SetupStatus } from "../../../lib/types";
 import { secrets as secretsApi } from "../../../lib/api/secrets";
 import { setup as setupApi } from "../../../lib/api/setup";
 import { access as accessApi } from "../../../lib/api/access";
@@ -36,7 +30,12 @@ import { useWorkspaceList } from "../../../lib/use-workspace-list";
 import type { AccessResponse } from "../../../lib/types";
 import type { AccessLoadState } from "./access-panel";
 import { resolveDefaultCc } from "../../wardyn/default-confinement";
-import { deploymentMode, deriveReadiness, lastCheckedLabel, modelProviderCount } from "../../../lib/readiness";
+import {
+  deploymentMode,
+  deriveReadiness,
+  lastCheckedLabel,
+  modelProviderCount,
+} from "../../../lib/readiness";
 import { useOperator, useOperatorResolved } from "../../wardyn/operator-context";
 import { switchView, useViewAccess } from "../../wardyn/console-view";
 import { useShellSetupStatus } from "../../wardyn/model-access-context";
@@ -49,23 +48,16 @@ import {
   proxyDetected,
   type CorpStepActions,
 } from "./corp-network-step";
-import { T } from "../../../lib/integrations";
 import { IntegrationsStep } from "./integrations-step";
 import { ProvidersCard } from "./providers-card";
 import { providers as providersApi } from "../../../lib/api/providers";
-import { PROVIDERS, PROVIDERS_EXTRA } from "../../../lib/workspace-providers-copy";
-import { NO_BARRIER, SITE } from "../../wardyn/copy";
 import { DeploymentStep, ReviewStep, WorkspacesStep } from "./step-bodies";
 import {
-  OPTIONAL_STEPS,
   REQUIRED_STEPS,
   STEP_ORDER,
   corpNetworkGate,
   optionalStepCounts,
-  stepBadges,
-  stepDone,
   stepOrder,
-  type CorpGateActionKind,
   type CorpNetworkGate,
   type CorpNetworkState,
   type SetupStepId,
@@ -82,6 +74,13 @@ import {
   markIntegrationsSkipped,
   markStepVisited,
 } from "./setup-gate";
+import {
+  SetupUnreachable,
+  deriveStepView,
+  deriveNextGate,
+  deriveFinishGate,
+} from "./setup-screen-derive";
+import { useSetupSiteConfig } from "./use-setup-site-config";
 
 export function SetupScreen({
   onDone,
@@ -196,21 +195,7 @@ export function SetupScreen({
     error: wsError,
     reload: loadWorkspaces,
   } = useWorkspaceList();
-  // Site config feeds the Integrations step's own derivation (SCM/mirror/proxy
-  // rows) — read-only here now that the three corporate-baseline steps that
-  // used to write it (Host Proxy / SCM Provider / Artifact Redirect) are gone
-  // from the funnel; they're embedded in the Integrations "Add integration"
-  // dialog instead, which owns its own local copy for editing.
-  const [siteConfig, setSiteConfig] = React.useState<SiteConfig | null>(null);
-  // #492: the last GET's (or the last successful PUT's) ETag — sent back as
-  // If-Match on the one write path below, the same discipline
-  // sign-in-help-card.tsx already applies to its own two site-config fields.
-  // Without this, saveSiteConfig PUT the whole document from a GET that could
-  // already be stale (another tab's scm_hosts/egress_redirects save, or that
-  // card's own sign_in_help_* save) and silently reverted it.
-  const [siteConfigEtag, setSiteConfigEtag] = React.useState<string | null>(null);
-  // The last site-config read failed. The Host proxy editor shows it while no document has loaded yet.
-  const [siteConfigFailed, setSiteConfigFailed] = React.useState(false);
+  const { siteConfig, siteConfigFailed, reloadSiteConfig, saveSiteConfig } = useSetupSiteConfig(adminReads);
   // Role-mappings acting surface (0.7 SSO Phase 3) — People's multi-user
   // branch. Owned here, same split every other status-derived fetch on this
   // screen follows (siteConfig, secrets): DeploymentStep only renders it.
@@ -352,75 +337,6 @@ export function SetupScreen({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only param changes re-run this
   }, [searchParams]);
-
-  // Read-only fetch — the orchestrator only needs SiteConfig to derive the
-  // Integrations badge count; every WRITE to it now happens inside the
-  // embedded Integrations step's own "Add integration" dialog, which keeps
-  // its own local copy (see integrations/add-integration-dialog.tsx). Uses
-  // the ETag-carrying snapshot (not plain getSiteConfig) so the write path
-  // below always has the CURRENT document's ETag to send as If-Match, even
-  // though most callers of reloadSiteConfig never write anything themselves.
-  const reloadSiteConfig = React.useCallback(() => {
-    if (!adminReads) return Promise.resolve();
-    return healthApi
-      .getSiteConfigSnapshot()
-      .then(({ siteConfig, etag }) => {
-        setSiteConfig(siteConfig);
-        setSiteConfigEtag(etag);
-        setSiteConfigFailed(false);
-      })
-      .catch(() => setSiteConfigFailed(true));
-  }, [adminReads]);
-
-  // The one write path into SiteConfig from within Getting Started — today
-  // only Corporate network uses it (Host proxy / Egress redirection saves).
-  // PUTs then re-GETs so this orchestrator's own copy — and the rail badges
-  // derived from it — never goes stale after an in-step save.
-  //
-  // F6-F6 (Appendix A V8): the write's four advisory signals must reach the
-  // caller — a putSiteConfig that returned void would tell an admin naming a
-  // secret ref nothing stores that the save landed cleanly. These two
-  // warnings are ADDITIONAL toasts, stacked above whatever success toast the
-  // saving step itself already shows (corp-network-proxy.tsx /
-  // corp-network-egress.tsx) — never a replacement for it, so a clean save's
-  // plain success is untouched.
-  //
-  // #492: sends the last reload's ETag as If-Match (sign-in-help-card.tsx's
-  // own discipline, applied here) — a PUT built from a document that changed
-  // underneath since that reload is refused 412, not silently accepted. On a
-  // 412, reloadSiteConfig() refreshes this orchestrator's copy (and its ETag,
-  // for a retry) but the step's own draft is left exactly where the operator
-  // left it: the Host proxy fields seed from the `siteConfig` PROP once,
-  // in the first render that has a loaded snapshot, and the Egress add
-  // form / edit row clear or collapse
-  // only when mutate() reports the save landed. mutate() (step-bodies.tsx's
-  // useSiteConfigStep) still shows its own toast for the failure — thrown as
-  // a plain Error here only so its description is the human sentence, not the
-  // server's raw If-Match refusal text.
-  const saveSiteConfig = React.useCallback(
-    async (next: SiteConfig) => {
-      try {
-        const result = await healthApi.putSiteConfig(next, siteConfigEtag);
-        await reloadSiteConfig();
-        if (result.danglingSecretRefs.length > 0) {
-          toast.warning(PROVIDERS_EXTRA.SAVED_DANGLING_REFS(result.danglingSecretRefs));
-        }
-        // A POINTER on the wire: only a PRESENT positive number is a narrowed-
-        // sources warning — never `?? 0`, which would claim "narrowed nothing"
-        // for a save (this screen's own) that named no provider block at all.
-        if (typeof result.sourcesNoLongerAdmitted === "number" && result.sourcesNoLongerAdmitted > 0) {
-          toast.warning(PROVIDERS.SAVED_NARROWED(result.sourcesNoLongerAdmitted));
-        }
-      } catch (e) {
-        if (e instanceof HttpError && e.status === 412) {
-          await reloadSiteConfig();
-          throw new Error(SITE.SAVED_ELSEWHERE);
-        }
-        throw e;
-      }
-    },
-    [reloadSiteConfig, siteConfigEtag],
-  );
 
   const loadSecrets = React.useCallback(() => {
     if (!adminReads) return Promise.resolve();
@@ -662,32 +578,8 @@ export function SetupScreen({
     );
   }
 
-  // A manually-opened funnel whose setup status read failed: say THAT,
-  // instead of rendering step bodies (no-runner danger card, "Needs setup"
-  // badges) built from the synthetic fallback's made-up fields.
   if (status.unreachable) {
-    return (
-      <div className="mx-auto w-full max-w-[1200px] px-6 py-8">
-        <h1 className="text-page text-foreground">
-          Getting started
-        </h1>
-        <div className="mt-4 max-w-xl rounded-lg border border-border bg-muted/40 p-4">
-          <p className="text-sm text-foreground">Couldn&apos;t load setup status.</p>
-          <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-            The setup status request failed, so nothing on this page would be
-            accurate. Check that the Wardyn service is running and reachable
-            from this browser, then re-check.
-          </p>
-          <button
-            className="mt-3 rounded-md border border-border px-3 py-1.5 text-sm text-foreground hover:bg-muted disabled:opacity-50"
-            onClick={forceRecheck}
-            disabled={rechecking}
-          >
-            {rechecking ? "Re-checking…" : "Re-check"}
-          </button>
-        </div>
-      </div>
-    );
+    return <SetupUnreachable rechecking={rechecking} onRecheck={forceRecheck} />;
   }
 
   // The one number the Secrets rail badge needs: the model providers the server
@@ -715,7 +607,7 @@ export function SetupScreen({
   // rail nor the footer offers a step whose Start is closed. badges/done stay
   // keyed by the full STEP_ORDER: a dropped step just never gets rendered.
   const walkOrder = stepOrder(status);
-  const badges = stepBadges(
+  const { badges, done } = deriveStepView({
     status,
     readiness,
     workspaces,
@@ -723,132 +615,13 @@ export function SetupScreen({
     corpNetwork,
     corpRedirects,
     providerCount,
-  );
-  const done = stepDone(
-    status,
-    readiness,
-    workspaces,
-    integrationsCount,
-    corpNetwork,
-    corpRedirects,
-    providerCount,
-  );
-  // An explicitly-skipped (optional) Integrations step earns its checkmark — a
-  // deliberate "nothing connected" decision reads as done, not as an unfinished
-  // "Optional". A real connected integration always wins and shows its own
-  // "Ready · N connected" badge (stepBadges/stepDone already handle that case).
-  if (integrationsCount === 0 && skippedIntegrations) {
-    done.integrations = true;
-    badges.integrations = { text: "Skipped", tone: "neutral" };
-  }
-  // A failed provider read before any good one: the step's state is not known, which is not the same as "Skipped".
-  if (providersRead === "failed") badges.providers = { text: "Unavailable · re-check", tone: "warning" };
-  // Corporate network has no skip override any more: it's mandatory, and
-  // stepDone/stepBadges already read the real gate (corpNetworkGate)
-  // above — no_runner / not_run are the only honest bypasses, folded into that ladder.
-  // A4: an optional step the operator navigated away from without configuring it
-  // reads "Skipped" instead of a perpetual, un-acted-on "Optional" — a neutral
-  // "you saw this and moved on" marker. Scoped to the exact still-default badge
-  // (neutral "Optional") so anything the two overrides above (or stepBadges/
-  // stepDone themselves) already upgraded — Done · demo run, a connected
-  // integration's Ready, workspaces' In progress — wins outright and is left
-  // alone.
-  for (const id of OPTIONAL_STEPS) {
-    if (
-      visitedSteps.has(id) &&
-      !done[id] &&
-      badges[id].tone === "neutral" &&
-      badges[id].text === "Optional"
-    ) {
-      badges[id] = { text: "Skipped", tone: "neutral" };
-    }
-  }
+    skippedIntegrations,
+    providersRead,
+    visitedSteps,
+  });
+  const nextGate = deriveNextGate({ stepId, corpTab, corpNetwork, corpRedirects, corpActionsRef, setCorpTab });
 
-  // The Next-button gate — only Corporate network produces one today. Computed
-  // fresh from the SAME corpNetwork/corpRedirects stepDone.corp_network above
-  // already read, so the badge, the checkmark, and this can never disagree.
-  // While the gate is OFF, its ACTION is the footer's button (in place of a
-  // disabled Next — one launch point that names what it will do); while it is
-  // ON a head/reason can still be present (no_runner / a custom-endpoint
-  // pass) and renders as a neutral standing note beside the ENABLED button.
-  const corpGateResult =
-    stepId === "corp_network"
-      ? corpNetworkGate(corpNetwork, corpRedirects, corpTab)
-      : null;
-  const dispatchCorpAction = (kind: CorpGateActionKind) => {
-    const a = corpActionsRef.current;
-    if (!a) return;
-    if (kind === "probe") a.probe();
-    else if (kind === "probe_custom") a.probeCustom();
-    else if (kind === "open_egress") a.openEgress();
-    else a.testRedirects();
-  };
-  // The forward walk passes THROUGH Egress redirection rather than over it
-  // (navigation, not a gate — the visit rung stays deleted): from Host proxy
-  // a rendered Next reads "Next: Egress redirection" and switches the tab —
-  // including the disabled one while a probe is in flight, so the footer
-  // already names where a pass will go; from Egress redirection it hands off
-  // to Integrations as usual. Back mirrors it below.
-  const corpOnProxyTab = stepId === "corp_network" && corpTab === "proxy";
-  // The probe is launched from the Connectivity tile, which says what it found, so a
-  // blocked probe rung keeps only its headline in the footer, as Next's visible
-  // reason. An open gate's standing note and the redirect rungs' sentence (it names
-  // the rows to fix) stay, with the redirect rungs' action.
-  const corpRedirectRung =
-    corpGateResult?.head === T.GATE_HEAD_EGRESS_FAILING || corpGateResult?.head === T.GATE_HEAD_EGRESS_UNTESTED;
-  const corpFooterAction =
-    corpGateResult?.action && corpGateResult.action.kind !== "probe" && corpGateResult.action.kind !== "probe_custom"
-      ? corpGateResult.action
-      : undefined;
-  const nextGate = corpGateResult
-    ? {
-        blocked: !corpGateResult.on,
-        head: corpGateResult.head,
-        reason: corpGateResult.on || corpRedirectRung ? corpGateResult.reason : undefined,
-        tone: corpGateResult.tone,
-        action: corpFooterAction
-          ? {
-              label: corpFooterAction.label,
-              onClick: () => dispatchCorpAction(corpFooterAction.kind),
-            }
-          : undefined,
-        nextLabel: corpOnProxyTab ? "Next: Egress redirection" : undefined,
-        onNext: corpOnProxyTab ? () => setCorpTab("egress") : undefined,
-      }
-    : undefined;
-
-  // #214 — Setup cannot finish on a host with no barrier: this is the one
-  // decision the maintainer was most warned about, and it is deliberate.
-  // `readiness.barrierReady` (lib/readiness.ts's deriveReadiness) is NOT the
-  // same fact New Run's own noBarrierOnHost gates Launch on (#1328 review
-  // F3): that one folds a nil runner AND a member's redacted empty status to
-  // "unknown" and leaves Launch enabled rather than guess, where this is a
-  // deployment-wide fact that is always resolved once status has landed —
-  // the same one the shell banner, the top bar and environment-step.tsx's
-  // own danger card read. This funnel is the one surface that can genuinely
-  // trap someone (#214's own acceptance), so it stays the stricter of the
-  // two on purpose.
-  //
-  // The route is RELATIVE (`?step=environment`, #1328 review F2), not
-  // NO_BARRIER.ADMIN_ROUTE's absolute `/admin/setup?...`: this gate renders
-  // inside the funnel itself, which mounts at EITHER /setup or /admin/setup
-  // depending on which view sent an operator here (App.tsx's RequireSetup) —
-  // a query-only link resolves against whichever one is already current, so
-  // following it can never itself switch the view out from under an admin.
-  const finishGate = !readiness.barrierReady
-    ? {
-        head: NO_BARRIER.FINISH_GATE_HEAD,
-        reason: (
-          <>
-            {NO_BARRIER.FINISH_GATE_REASON}{" "}
-            <Link to={NO_BARRIER.RELATIVE_ROUTE} className="font-medium text-info hover:underline">
-              {NO_BARRIER.CTA}
-            </Link>
-            .
-          </>
-        ),
-      }
-    : undefined;
+  const finishGate = deriveFinishGate(readiness);
 
   return (
     <>

@@ -12,27 +12,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/db"
 )
 
-// handleSetupOnboardingComplete marks THIS INSTALL as having been through the
-// Getting Started funnel, by stamping SiteConfig.OnboardingCompletedAt.
+// handleSetupOnboardingComplete marks THIS INSTALL as having been through the Getting Started funnel, by stamping
+// SiteConfig.OnboardingCompletedAt. It is a server call, not a browser flag, because a browser flag outlives the install it
+// describes (a wiped database went on skipping its own funnel) and localStorage is ORIGIN-scoped (one console reached at
+// 127.0.0.1 and at localhost disagreed about whether onboarding had happened). Onboarding is a fact about the install, so the
+// install stores it.
 //
-// Why this is a server call and not a browser flag: a browser flag outlives
-// the install it describes, so a wiped database went on skipping its own
-// funnel; and localStorage is ORIGIN-scoped,
-// so one console reached at 127.0.0.1 and at localhost disagreed about whether
-// onboarding had happened at all. Onboarding is a fact about the install, so
-// the install stores it.
+// Idempotent by design: the FIRST completion is the interesting one (the landing, the hero and the gate read it), so a later call
+// must not move the timestamp. Returns 200 either way; a caller that raced another and lost has still achieved what it asked for.
 //
-// Idempotent by design: the FIRST completion is the interesting one (it is what
-// the landing, the hero and the gate read), so a later call must not move the
-// timestamp — an operator revisiting and re-finishing the funnel is not a new
-// onboarding. Returns 200 either way; a caller that raced another and lost has
-// still achieved what it asked for.
-// mountSetupMutationRoutes hangs the setup flow's mutating endpoints off the
-// operator-only group — split from routes() at the funlen gate, and a real
-// seam: these are the calls the Getting Started funnel makes on the
-// operator's behalf, as opposed to the read-only status the whole console
-// polls. Every person signs in to a model provider through that provider's own
-// door (POST /model-providers/{id}/sign-in, provider_signin.go).
+// mountSetupMutationRoutes hangs the setup flow's mutating endpoints off the operator-only group: the calls the Getting Started
+// funnel makes on the operator's behalf, as opposed to the read-only status the whole console polls. Every person signs in to a
+// model provider through that provider's own door (POST /model-providers/{id}/sign-in, provider_signin.go).
 func (s *Server) mountSetupMutationRoutes(operatorOnly chi.Router) {
 	// Install-side onboarding mark — why it exists is on the handler below.
 	operatorOnly.Post("/setup/onboarding-complete", s.handleSetupOnboardingComplete)

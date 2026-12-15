@@ -16,6 +16,8 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -34,8 +36,8 @@ var (
 	// each delete: an API server that takes a request and never answers must not hold up the next
 	// check or the driver's Close. A create that runs out is a check that cannot tell. The deletes run
 	// on a fresh context, so a check cut short still cleans up. A whole canary is at most two phases of
-	// canaryWaitTimeout plus three creates and three deletes: 2x180 + 3x10 + 3x10 = 420s, inside the
-	// chart's 450s startupProbe.
+	// canaryWaitTimeout, three creates, three deletes and the one read of the pod's events after a timeout:
+	// 2x180 + 3x10 + 3x10 + 10 = 430s, inside the chart's 450s startupProbe.
 	canaryCreateTimeout  = 10 * time.Second
 	canaryCleanupTimeout = 10 * time.Second
 )
@@ -196,41 +198,147 @@ func (d *Driver) runCanaryPhase(ctx context.Context, ns, phaseName string, denyA
 	// Same placement as the run pods: the canary must prove enforcement on the nodes runs use.
 	d.placement.apply(pod, runID, componentCanary, nil)
 	pod.Labels = d.stampRunner(pod.Labels)
-	wait := canaryWaitTimeout
+	wait, sandboxGrace := canaryWaitTimeout, time.Duration(0)
 	if t.runtimeClass != "" {
 		// A class's runs take its RuntimeClass, and with it the class's node selector and tolerations. The
 		// API server's RuntimeClass admission adds those to the pod; they are set here as it sets them too, so
 		// the pod's spec names the class's nodes itself.
 		pod.Spec.RuntimeClassName = &t.runtimeClass
+		pod.Spec.Containers[0].Resources = classCanaryResources()
 		admitted, err := d.runtimeClassAdmitted(ctx, pod)
 		if err != nil {
 			return canaryPhaseResult{err: fmt.Errorf("%s: %w", phaseName, err)}
 		}
 		pod.Spec.NodeSelector, pod.Spec.Tolerations = admitted.Spec.NodeSelector, admitted.Spec.Tolerations
-		wait = classCanaryWaitTimeout
+		wait, sandboxGrace = classCanaryWaitTimeout, classCanarySandboxGrace
 	}
 	defer deleteCanaryObject(func(ctx context.Context) error { // before the create, as for the policy
 		return d.clientset.CoreV1().Pods(ns).Delete(ctx, podName, metav1.DeleteOptions{})
 	})
+	var uid k8stypes.UID
 	if err := createCanaryObject(ctx, func(ctx context.Context) error {
-		_, err := d.clientset.CoreV1().Pods(ns).Create(ctx, pod, metav1.CreateOptions{})
+		created, err := d.clientset.CoreV1().Pods(ns).Create(ctx, pod, metav1.CreateOptions{})
+		if err == nil {
+			uid = created.UID
+		}
 		return err
 	}); err != nil {
 		return canaryPhaseResult{err: fmt.Errorf("%s: create canary pod: %w", phaseName, err)}
 	}
 
-	reached, code, err := d.waitCanaryTerminal(ctx, ns, podName, wait)
+	reached, code, err := d.waitCanaryTerminal(ctx, ns, podName, uid, wait, sandboxGrace)
 	if err != nil {
+		// A runtime that cannot create the pod's sandbox leaves it in ContainerCreating while the kubelet retries; its
+		// reason names the cause. It only words a failure the wait already decided: an event never decides a verdict.
+		if !reached && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			if reason := d.probeSandboxFailure(ctx, ns, podName, uid); reason != "" {
+				err = fmt.Errorf("the canary pod could not start; the cluster reported FailedCreatePodSandBox: %s; %w", reason, err)
+			}
+		}
 		return canaryPhaseResult{reachedRunning: reached, err: fmt.Errorf("%s: %w", phaseName, err)}
 	}
 	return canaryPhaseResult{reachedRunning: reached, exitCode: code}
 }
 
+// classCanarySandboxGrace is how long a class canary pod may go on failing to get a sandbox before the wait ends
+// early (see waitCanaryTerminal).
+const classCanarySandboxGrace = time.Minute
+
+// sandboxProbeEvery spaces the reads of the pod's events while it waits, so a stuck pod costs a read every few
+// seconds and not one per poll.
+const sandboxProbeEvery = 5 * time.Second
+
+// sandboxFailureFresh is how long ago the cluster's report of the failure may last have advanced for it to count
+// as recurring.
+const sandboxFailureFresh = 30 * time.Second
+
+// sandboxFailure is the newest FailedCreatePodSandBox event for a pod: how many times the cluster says it
+// happened, and when it last did.
+type sandboxFailure struct {
+	count int32
+	last  time.Time
+}
+
+// newestSandboxFailure reads the newest FailedCreatePodSandBox event the cluster reports for the pod, matched by
+// kind, name, UID and reason as probeSandboxFailure does (a fake or a proxying apiserver may ignore the selector,
+// and anything with events: create can write one). ok is false when there is none.
+func (d *Driver) newestSandboxFailure(ctx context.Context, ns, pod string, uid k8stypes.UID) (f sandboxFailure, ok bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	sel := fields.Set{"involvedObject.kind": "Pod", "involvedObject.name": pod, "involvedObject.uid": string(uid), "reason": "FailedCreatePodSandBox"}.AsSelector().String()
+	evs, err := d.clientset.CoreV1().Events(ns).List(ctx, metav1.ListOptions{FieldSelector: sel})
+	if err != nil {
+		return f, false, err
+	}
+	for i := range evs.Items {
+		e := &evs.Items[i]
+		if e.InvolvedObject.Kind != "Pod" || e.InvolvedObject.Name != pod || e.InvolvedObject.UID != uid || e.Reason != "FailedCreatePodSandBox" {
+			continue
+		}
+		at, n := eventTime(*e), e.Count
+		if e.Series != nil {
+			n = e.Series.Count
+		}
+		if !ok || !at.Before(f.last) {
+			f, ok = sandboxFailure{count: n, last: at}, true
+		}
+	}
+	return f, ok, nil
+}
+
+// sandboxWatch decides when a failure to create a pod's sandbox is recurring. The cluster keeps an event for about
+// an hour, so one that is there proves nothing: only one that keeps advancing (its count or its last time) does.
+// It reads d.now's times, never the event's own, so a kubelet's clock does not matter.
+type sandboxWatch struct {
+	first, lastAdvance time.Time // first sighting; the read that last saw the failure advance
+	prev               sandboxFailure
+	advances           int
+}
+
+// observe takes one read at time at (f, ok, readErr as newestSandboxFailure gave them) and reports whether the
+// failure has recurred for at least grace: first seen that long ago, advanced at least twice since, and advanced
+// last no more than sandboxFailureFresh ago. No event, a read error, or no advance for longer than
+// sandboxFailureFresh starts the count again.
+func (w *sandboxWatch) observe(at time.Time, f sandboxFailure, ok bool, readErr error, grace time.Duration) bool {
+	if readErr != nil || !ok {
+		*w = sandboxWatch{}
+		return false
+	}
+	if !w.first.IsZero() {
+		ref := w.lastAdvance
+		if ref.IsZero() {
+			ref = w.first
+		}
+		if at.Sub(ref) > sandboxFailureFresh {
+			*w = sandboxWatch{} // gone quiet: a failure the kubelet has stopped reporting, not one that recurs
+		}
+	}
+	if w.first.IsZero() {
+		*w = sandboxWatch{first: at, prev: f}
+		return false
+	}
+	if f.count > w.prev.count || f.last.After(w.prev.last) {
+		w.advances++
+		w.lastAdvance = at
+	}
+	w.prev = f
+	return at.Sub(w.first) >= grace && w.advances >= 2 && at.Sub(w.lastAdvance) <= sandboxFailureFresh
+}
+
 // waitCanaryTerminal polls until the canary container Terminates (returns its exit code) or hits a
 // fast-path terminal Waiting reason (returns an error), bounded by timeout.
-func (d *Driver) waitCanaryTerminal(ctx context.Context, ns, podName string, timeout time.Duration) (reachedRunning bool, exitCode int32, err error) {
+//
+// With sandboxGrace > 0 it also ends early, as an error, when the cluster keeps reporting FailedCreatePodSandBox for
+// the pod (uid): first reported at least sandboxGrace ago by d.now, advanced at least twice since, and advanced last
+// within sandboxFailureFresh, with the pod still not Running and holding no pod IP (sandboxWatch). The check is then
+// reported indeterminate, and the next check retries. The pod Running, a pod IP, a read error, or a report that stops
+// advancing starts the count again, and events the kubelet stops updating leave the timeout to end the wait. The wait
+// only ends sooner: like the timeout it decides no verdict, since an event is no evidence.
+func (d *Driver) waitCanaryTerminal(ctx context.Context, ns, podName string, uid k8stypes.UID, timeout, sandboxGrace time.Duration) (reachedRunning bool, exitCode int32, err error) {
 	b := d.podBell(ns, podName)
 	defer b.stop()
+	var watch sandboxWatch
+	var lastProbe time.Time
 	pollErr := pollUntil(ctx, b, k8sPollInterval, timeout, func(pollCtx context.Context) (bool, error) {
 		pod, gerr := d.clientset.CoreV1().Pods(ns).Get(pollCtx, podName, metav1.GetOptions{})
 		if gerr != nil {
@@ -253,13 +361,37 @@ func (d *Driver) waitCanaryTerminal(ctx context.Context, ns, podName string, tim
 				return false, fmt.Errorf("canary container stuck waiting (%s): %s", w.Reason, w.Message)
 			}
 		}
-		return false, nil
+		if sandboxGrace <= 0 || reachedRunning || uid == "" {
+			return false, nil
+		}
+		if pod.Status.PodIP != "" { // the sandbox exists
+			watch = sandboxWatch{}
+			return false, nil
+		}
+		at := d.now()
+		if !lastProbe.IsZero() && at.Sub(lastProbe) < sandboxProbeEvery {
+			return false, nil
+		}
+		lastProbe = at
+		f, ok, rerr := d.newestSandboxFailure(pollCtx, ns, podName, uid)
+		if !watch.observe(at, f, ok, rerr, sandboxGrace) {
+			return false, nil
+		}
+		reason := d.probeSandboxFailure(pollCtx, ns, podName, uid) // the message to quote
+		if reason == "" {
+			watch = sandboxWatch{}
+			return false, nil
+		}
+		return false, fmt.Errorf("the canary pod could not start; the cluster keeps reporting FailedCreatePodSandBox for it (first seen %s ago, last %s ago) and the pod is not running, "+
+			"so the wait ended early: %s — the pod's sandbox was not created: check the RuntimeClass's handler and overhead and its nodes' capacity, or the pod network (CNI) setup on them",
+			at.Sub(watch.first).Round(time.Second), at.Sub(watch.lastAdvance).Round(time.Second), reason)
 	})
 	if pollErr != nil {
 		// Name the remedy on timeout — "timed out" alone gives an operator nothing to act on.
 		if errors.Is(pollErr, context.DeadlineExceeded) {
 			return reachedRunning, 0, fmt.Errorf("timed out after %s waiting for the canary pod to reach a terminal state (reached_running=%v) — "+
-				"pre-pull the wardyn-proxy image onto this cluster's nodes, or check scheduling capacity (node resources, taints/tolerations), or a node selector or required node affinity that no node satisfies (a runner pins kubernetes.io/arch to its --arch; an affinity naming the other arch leaves every pod Pending): %w",
+				"pre-pull the wardyn-proxy image onto this cluster's nodes, or check scheduling capacity (node resources, taints/tolerations), or a node selector or required node affinity that no node satisfies (a runner pins kubernetes.io/arch to its --arch; an affinity naming the other arch leaves every pod Pending), "+
+				"or a pod sandbox the runtime would not create (FailedCreatePodSandBox in the pod's events): %w",
 				timeout, reachedRunning, pollErr)
 		}
 		return reachedRunning, 0, pollErr
@@ -274,4 +406,18 @@ func canaryResources() corev1.ResourceRequirements {
 		corev1.ResourceMemory: *resource.NewQuantity(32*1024*1024, resource.BinarySI),
 	}
 	return corev1.ResourceRequirements{Requests: list, Limits: list}
+}
+
+// classCanaryResources sizes a pinned class's canary as the smallest agent the driver keeps, requests equal to
+// limits. A VM runtime may size its guest from the pod's limits, and AKS's kata-vm-isolation boots no guest under
+// 128 MiB, so canaryResources' 32 MiB withdrew the class for the canary's own size. The RuntimeClass's overhead is
+// the API server's to add at admission: a pod that already sets spec.overhead is refused.
+func classCanaryResources() corev1.ResourceRequirements {
+	list := func() corev1.ResourceList {
+		return corev1.ResourceList{
+			corev1.ResourceCPU:    *resource.NewMilliQuantity(agentFloorCPUMillis, resource.DecimalSI),
+			corev1.ResourceMemory: *resource.NewQuantity(agentFloorMemoryMiB*1024*1024, resource.BinarySI),
+		}
+	}
+	return corev1.ResourceRequirements{Requests: list(), Limits: list()}
 }

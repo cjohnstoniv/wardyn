@@ -18,51 +18,17 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 )
 
-// attachPump runs the PTY relay and returns a short reason for the side that
-// ended first. Four goroutines share one context, and when any ends it cancels
-// it so the others unblock and the function returns:
-//
-//   - Session.Read -> client (and the recording tee);
-//   - the socket READER, which only parses frames: control frames (resize, pause
-//     and resume; pong and close are consumed by the library inside the same Read) are handled at
-//     once, and keystroke frames go to a bounded queue. It starts BEFORE the
-//     exec is opened, so a slow Runner.Attach never leaves a live peer's pong or
-//     close unprocessed (the library needs a concurrent reader for pong);
-//   - the DRAIN goroutine, the only one that writes keystrokes: it waits for the
-//     holder to be ready, then writes through holder.writeGated, which re-tests
-//     write authority per chunk;
-//   - the RESIZE worker, which applies the writer's latest size off the reader.
-//
-// attach opens the exec (establishExec) once the reader is running. Its error
-// ends the pump with the reason "attach failed".
-//
-// castTee, when non-nil, receives a copy of EVERY chunk of PTY output (before it
-// is written to the client) for the session recording. It is the masked
-// asciicast sink. A castTee write error never affects the live session — the
-// recording is best-effort provenance, not part of the data path.
-//
-// holder is this client's registry entry; canWrite (attach_holder.go) is what
-// says whether it may drive the PTY right now — false for an observer, true
-// from the instant one is promoted in place, on the same object. Both
-// client->server directions are dropped while it is false:
-//
-//   - binary frames (keystrokes), because two clients typing into one shared
-//     tmux session is the exact interleaving this registry exists to prevent;
-//   - resize frames (for the PTY), because an observer's size is not the
-//     terminal's. tmux sizes a shared window to its LATEST client, so an
-//     observer's window used to clamp the holder's terminal — that clamp is
-//     precisely the symptom the UI's Redraw button was invented to mop up (see
-//     refit in attach-terminal.tsx). Observers now attach with ignore-size and
-//     follow the writer's size instead (attach_exec.go); the size an observer's
-//     browser reports is kept as its own geometry, for its promotion.
-//
-// Dropping happens HERE, server-side, and never by asking the client to refrain
-// from sending: the client is the one component we do not control. A read-only
-// client still learns its mode from the attach-mode control frame the handler
-// sent on open, so it can grey out its input rather than type into a void. A
-// writer whose input is refused without a mode change (a lease fence check that
-// errors or finds the row lapsed) is told by an input-dropped frame instead
-// (tellDropped), since its client still shows it driving.
+// attachPump runs the PTY relay and returns a short reason for the side that ended first. Four goroutines share one
+// context; when any ends it cancels it so the others unblock: Session.Read -> client (and recording tee); the socket
+// READER, which only parses frames (control frames at once, keystrokes to a bounded queue) and starts BEFORE the exec is
+// opened, so a slow Runner.Attach never leaves a live peer's pong or close unprocessed; the DRAIN goroutine, the only one
+// writing keystrokes, through holder.writeGated, which re-tests write authority per chunk; and the RESIZE worker. attach
+// opens the exec (establishExec) once the reader runs; its error ends the pump with "attach failed". castTee, when non-nil,
+// gets a copy of EVERY chunk of PTY output; its write errors never affect the live session. canWrite says whether holder (this client's registry entry) may drive the PTY now (false for an observer, true once
+// promoted in place). While false, keystroke and resize frames are dropped HERE, never by asking the client to refrain: two clients typing into one tmux session interleave, and an observer's size must not clamp the holder's
+// terminal (observers attach with ignore-size and follow the writer; their size is kept for promotion). A read-only client
+// learns its mode from the attach-mode frame; a writer refused without a mode change (lease fence error or lapsed row) is
+// told by an input-dropped frame (tellDropped).
 func (s *Server) attachPump(ctx context.Context, c *websocket.Conn, runID uuid.UUID, holder *attachHolder, castTee io.Writer, attach func() error) string {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -239,19 +205,12 @@ func (p *attachPumpState) output() {
 		if rerr != nil {
 			if errors.Is(rerr, io.EOF) {
 				p.reasonC <- "shell exited"
-				// A real close handshake BEFORE cancelling ctx (#1112): the
-				// socket reader is blocked in c.Read(ctx) on the SAME ctx
-				// cancelled just below, and coder/websocket arms that Read call
-				// to forcibly tear down the raw connection (c.close(), no close
-				// frame) the instant ctx is Done — cancelling first would race
-				// that teardown and the client would see a bare EOF ("failed to
-				// read frame header: EOF") instead of a clean detach. c.Close
-				// writes the close frame, then blocks briefly for the peer's
-				// echo before tearing the connection down itself, so a normal
-				// shell exit reaches the client as an actual
-				// StatusNormalClosure. Best-effort: if the peer is already
-				// gone, this is a no-op and cancel() below still reaps the
-				// goroutines.
+				// A real close handshake BEFORE cancelling ctx (#1112): the socket reader is blocked in c.Read(ctx) on the SAME ctx
+				// cancelled just below, and coder/websocket arms that Read to forcibly tear down the raw connection (no close frame) the
+				// instant ctx is Done, so cancelling first would race that teardown and the client would see a bare EOF ("failed to read
+				// frame header: EOF") instead of a clean detach. c.Close writes the close frame, then blocks briefly for the peer's echo
+				// before tearing the connection down, so a normal shell exit reaches the client as StatusNormalClosure. Best-effort: if
+				// the peer is already gone it is a no-op and cancel() below still reaps the goroutines.
 				_ = p.c.Close(websocket.StatusNormalClosure, "shell exited")
 			} else {
 				p.reasonC <- "session read error"

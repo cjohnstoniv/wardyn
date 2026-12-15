@@ -228,7 +228,7 @@ func TestSSHKeysREST_AdminTokenRejectedWhenOIDCConfigured(t *testing.T) {
 	h := newHarness(t)
 	st := newSSHMemStore()
 	// capStore: a signed-in non-admin's POST asks the `feature` resolver.
-	cfg := baseTestConfig(h, &capStore{Store: st})
+	cfg := baseTestConfig(h, &capStore{unsupportedRunStore: unsupportedRunStore{Store: st}})
 	cfg.OIDC = &oidc.Authenticator{}
 	srv := New(cfg)
 
@@ -272,7 +272,7 @@ func TestSSHKeysREST_RoleStampedAtRegistration(t *testing.T) {
 	h := newHarness(t)
 	st := newSSHMemStore()
 	// capStore: a signed-in non-admin's POST asks the `feature` resolver.
-	cfg := baseTestConfig(h, &capStore{Store: st})
+	cfg := baseTestConfig(h, &capStore{unsupportedRunStore: unsupportedRunStore{Store: st}})
 	cfg.OIDC = &oidc.Authenticator{}
 	srv := New(cfg)
 

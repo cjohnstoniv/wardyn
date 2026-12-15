@@ -425,9 +425,13 @@ func (d *Driver) userNSFor(ctx context.Context, ns string, enforced types.Confin
 		}
 		return userNSPlan{}, fmt.Errorf("k8s: %w: namespace %q has no qualified node for the proxy pod: %s", ErrUserNamespacesUnqualified, ns, why)
 	}
-	// The probe runs where the agent pod will be required (CreateSandbox's withArches(enforceArches(spec))): under
+	// The probe runs where the agent pod will be required (CreateSandbox's withArches(podArches(spec))): under
 	// kernel.enforce that is the qualified architecture, not the image's. The import plan reaches here too.
-	base := userNSKey{ns: ns, rc: runtimeClassName, arches: strings.Join(enforceArches(spec), ",")}
+	arches, err := podArches(spec)
+	if err != nil {
+		return userNSPlan{}, err
+	}
+	base := userNSKey{ns: ns, rc: runtimeClassName, arches: strings.Join(arches, ",")}
 	bv := d.liveVerdict(ctx, base, nil)
 	if !bv.ok || len(bv.nodes) == 0 {
 		why := bv.why

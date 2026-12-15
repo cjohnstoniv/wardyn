@@ -25,6 +25,7 @@ import { SECRET_EXISTS_REASON } from "../../../lib/secret-refusals";
 import { getErrorMessage } from "../../../lib/format";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
+import { RadioGroupItem } from "../../ui/radio-group";
 import { Field } from "../../wardyn/form-primitives";
 import { PROVIDERS_EXTRA } from "../../../lib/workspace-providers-copy";
 import { DeleteConfirmDialog } from "../../wardyn/delete-confirm-dialog";
@@ -55,9 +56,9 @@ export const S = {
 // caller renders the active lane's body separately with LaneBody below,
 // OUTSIDE the radiogroup. Radio semantics
 // (not aria-pressed) because these are mutually-exclusive choices within one
-// group, which is what a screen reader needs to announce "2 of 3". `tabIndex`
-// / `radioRef` are the roving-tabindex wiring (wardyn/use-roving-radio.ts) —
-// optional so a caller with no group (there is none today) still compiles.
+// group, which is what a screen reader needs to announce "2 of 3". It is a
+// RadioGroupItem, so the caller wraps the lanes in a RadioGroup, which gives
+// the roving tab stop and the arrow keys.
 export function Lane({
   id,
   title,
@@ -66,10 +67,8 @@ export function Lane({
   connected,
   connectedDetail,
   selected,
-  onSelect,
+  value,
   disabled,
-  tabIndex,
-  radioRef,
 }: {
   id: string;
   title: string;
@@ -79,14 +78,13 @@ export function Lane({
   connected: boolean;
   connectedDetail?: string;
   selected: boolean;
-  onSelect: () => void;
+  /** The group value this lane stands for. */
+  value: string;
   /** Not selectable, and so never expandable — the Git tab passes this when the
    *  row names no host to key a credential by (git-tab.tsx's `host`). A lane
    *  that cannot be opened cannot Save, which is the point: the alternative was
    *  a Save that wrote the secret of a DIFFERENT host. */
   disabled?: boolean;
-  tabIndex?: number;
-  radioRef?: (el: HTMLButtonElement | null) => void;
 }) {
   return (
     <div
@@ -96,15 +94,11 @@ export function Lane({
         disabled && "opacity-60",
       )}
     >
-      <button
-        type="button"
-        role="radio"
-        aria-checked={selected}
+      <RadioGroupItem
+        variant="plain"
+        value={value}
         id={id}
         disabled={disabled}
-        onClick={onSelect}
-        tabIndex={tabIndex}
-        ref={radioRef}
         className="flex w-full items-start gap-2.5 p-3 text-left"
       >
         <span
@@ -131,7 +125,7 @@ export function Lane({
           </span>
           {note && <span className="mt-0.5 block text-meta leading-snug text-muted-foreground">{note}</span>}
         </span>
-      </button>
+      </RadioGroupItem>
     </div>
   );
 }

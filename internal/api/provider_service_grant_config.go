@@ -18,6 +18,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/cjohnstoniv/wardyn/internal/clientassertion"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -30,13 +31,15 @@ const (
 	serviceGrantMaxIdentities = 64
 	serviceGrantMaxAudience   = 512
 
-	mp400ServiceGrantType     = "model_providers: %q: oidc.service_grant.grant_type must be exactly %q"
-	mp400ServiceGrantURL      = "model_providers: %q: oidc.service_grant.token_url: %w"
-	mp400ServiceGrantClient   = "model_providers: %q: oidc.service_grant.client_id must be 1 to 256 printable characters with no spaces"
-	mp400ServiceGrantScope    = "model_providers: %q: oidc.service_grant.scope must name 1 to %d values, separated by single spaces, with no control character"
-	mp400ServiceGrantAudience = "model_providers: %q: oidc.service_grant.audience must be 1 to %d printable characters with no space"
-	mp400ServiceGrantAuth     = "model_providers: %q: oidc.service_grant.client_auth must be %q or %q"
-	mp400ServiceGrantServices = "model_providers: %q: oidc.service_grant.service_identities must list 1 to %d distinct service principals, each spelled exactly service:<name> in lower case"
+	mp400ServiceGrantType              = "model_providers: %q: oidc.service_grant.grant_type must be exactly %q"
+	mp400ServiceGrantURL               = "model_providers: %q: oidc.service_grant.token_url: %w"
+	mp400ServiceGrantClient            = "model_providers: %q: oidc.service_grant.client_id must be 1 to 256 printable characters with no spaces"
+	mp400ServiceGrantScope             = "model_providers: %q: oidc.service_grant.scope must name 1 to %d values, separated by single spaces, with no control character"
+	mp400ServiceGrantAudience          = "model_providers: %q: oidc.service_grant.audience must be 1 to %d printable characters with no space"
+	mp400ServiceGrantAuth              = "model_providers: %q: oidc.service_grant.client_auth must be %q, %q or %q"
+	mp400ServiceGrantAssertionAudience = "model_providers: %q: oidc.service_grant.client_assertion_audience must be an https URL of at most %d characters with client_auth %q, and absent with any other client_auth"
+	mp400ServiceGrantAssertionTyp      = "model_providers: %q: oidc.service_grant.client_assertion_typ must be %q or %q, and only with client_auth %q"
+	mp400ServiceGrantServices          = "model_providers: %q: oidc.service_grant.service_identities must list 1 to %d distinct service principals, each spelled exactly service:<name> in lower case"
 )
 
 // serviceIdentityNamePattern is the name part of a service principal (0157_invitations_service_identities.sql).
@@ -74,6 +77,7 @@ func normalizeServiceGrant(g *types.ProviderServiceGrant) {
 	}
 	g.GrantType, g.TokenURL, g.ClientID = strings.TrimSpace(g.GrantType), strings.TrimSpace(g.TokenURL), strings.TrimSpace(g.ClientID)
 	g.Scope, g.Audience, g.ClientAuth = strings.TrimSpace(g.Scope), strings.TrimSpace(g.Audience), strings.TrimSpace(g.ClientAuth)
+	g.ClientAssertionAudience, g.ClientAssertionTyp = strings.TrimSpace(g.ClientAssertionAudience), strings.TrimSpace(g.ClientAssertionTyp)
 }
 
 // validateServiceGrant holds a row's service grant to its rules. Always https for the token URL, whatever the
@@ -101,8 +105,27 @@ func validateServiceGrant(mp types.ModelProvider) error {
 	if g.Audience != "" && !validServiceGrantAudience(g.Audience) {
 		return atField("oidc.service_grant.audience", fmt.Errorf(mp400ServiceGrantAudience, mp.ID, serviceGrantMaxAudience))
 	}
-	if g.ClientAuth != "" && g.ClientAuth != types.ServiceGrantClientAuthBasic && g.ClientAuth != types.ServiceGrantClientAuthPost {
-		return atField("oidc.service_grant.client_auth", fmt.Errorf(mp400ServiceGrantAuth, mp.ID, types.ServiceGrantClientAuthBasic, types.ServiceGrantClientAuthPost))
+	switch g.ClientAuth {
+	case "", types.ServiceGrantClientAuthBasic, types.ServiceGrantClientAuthPost:
+		if g.ClientAssertionAudience != "" {
+			return atField("oidc.service_grant.client_assertion_audience", fmt.Errorf(mp400ServiceGrantAssertionAudience, mp.ID, serviceGrantMaxAudience, types.ServiceGrantClientAuthPrivateKeyJWT))
+		}
+		if g.ClientAssertionTyp != "" {
+			return atField("oidc.service_grant.client_assertion_typ", fmt.Errorf(mp400ServiceGrantAssertionTyp, mp.ID, clientassertion.TypJWT, clientassertion.TypClientAuthentication, types.ServiceGrantClientAuthPrivateKeyJWT))
+		}
+	case types.ServiceGrantClientAuthPrivateKeyJWT:
+		a := g.ClientAssertionAudience
+		if a == "" || len(a) > serviceGrantMaxAudience {
+			return atField("oidc.service_grant.client_assertion_audience", fmt.Errorf(mp400ServiceGrantAssertionAudience, mp.ID, serviceGrantMaxAudience, types.ServiceGrantClientAuthPrivateKeyJWT))
+		}
+		if _, err := validateOneLLMGateway("", a, false); err != nil {
+			return atField("oidc.service_grant.client_assertion_audience", fmt.Errorf(mp400ServiceGrantAssertionAudience, mp.ID, serviceGrantMaxAudience, types.ServiceGrantClientAuthPrivateKeyJWT))
+		}
+		if g.ClientAssertionTyp != "" && !clientassertion.ValidTyp(g.ClientAssertionTyp) {
+			return atField("oidc.service_grant.client_assertion_typ", fmt.Errorf(mp400ServiceGrantAssertionTyp, mp.ID, clientassertion.TypJWT, clientassertion.TypClientAuthentication, types.ServiceGrantClientAuthPrivateKeyJWT))
+		}
+	default:
+		return atField("oidc.service_grant.client_auth", fmt.Errorf(mp400ServiceGrantAuth, mp.ID, types.ServiceGrantClientAuthBasic, types.ServiceGrantClientAuthPost, types.ServiceGrantClientAuthPrivateKeyJWT))
 	}
 	if !validServiceIdentities(g.ServiceIdentities) {
 		return atField("oidc.service_grant.service_identities", fmt.Errorf(mp400ServiceGrantServices, mp.ID, serviceGrantMaxIdentities))
@@ -160,8 +183,16 @@ func serviceGrantDigest(p types.ModelProvider) string {
 	if p.Auth != nil {
 		format = p.Auth.Format
 	}
-	sum := sha256.Sum256(mustJSON([]any{p.UID, p.BaseURL, authHeader(p.Auth), format, lanes,
-		g.GrantType, g.TokenURL, g.ClientID, g.Scope, g.Audience, g.ClientAuth}))
+	parts := []any{p.UID, p.BaseURL, authHeader(p.Auth), format, lanes,
+		g.GrantType, g.TokenURL, g.ClientID, g.Scope, g.Audience, g.ClientAuth}
+	if g.ClientAuth == types.ServiceGrantClientAuthPrivateKeyJWT {
+		// Appended only for this method, the typ only when set, so every earlier grant keeps its digest byte for byte.
+		parts = append(parts, g.ClientAssertionAudience)
+		if g.ClientAssertionTyp != "" {
+			parts = append(parts, g.ClientAssertionTyp)
+		}
+	}
+	sum := sha256.Sum256(mustJSON(parts))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -172,30 +203,90 @@ func serviceGrantDigest(p types.ModelProvider) string {
 // until it is promoted to ClientSecret. V stays 1 and the current secret keeps its field: an older server
 // refuses a record whose v is not 1 (parseServiceGrantRecord) and ignores a field it does not know, so it
 // keeps reading the current secret from a record that also holds a staged one.
+//
+// V 2 is a key record: a signing key and its certificate in place of a client secret, for a private_key_jwt
+// grant. It is the source of truth for the key's public half as well. Every server before it refuses a record
+// whose v is not 1, so none of them sends a request for it.
 type serviceGrantRecord struct {
-	V                  int    `json:"v"`
-	TokenURL           string `json:"token_url"`
-	ClientID           string `json:"client_id"`
-	BaseURL            string `json:"base_url"`
-	ClientSecret       string `json:"client_secret"`
-	StagedClientSecret string `json:"staged_client_secret,omitempty"`
+	V                    int    `json:"v"`
+	TokenURL             string `json:"token_url"`
+	ClientID             string `json:"client_id"`
+	BaseURL              string `json:"base_url"`
+	ClientSecret         string `json:"client_secret"`
+	StagedClientSecret   string `json:"staged_client_secret,omitempty"`
+	PrivateKey           string `json:"private_key,omitempty"`
+	CertificatePEM       string `json:"certificate_pem,omitempty"`
+	KeyID                string `json:"key_id,omitempty"`
+	Alg                  string `json:"alg,omitempty"`
+	X5TS256              string `json:"x5t_s256,omitempty"`
+	StagedPrivateKey     string `json:"staged_private_key,omitempty"`
+	StagedCertificatePEM string `json:"staged_certificate_pem,omitempty"`
+	StagedKeyID          string `json:"staged_key_id,omitempty"`
+	StagedAlg            string `json:"staged_alg,omitempty"`
+	StagedX5TS256        string `json:"staged_x5t_s256,omitempty"`
+}
+
+// isKey reports whether this is a key record (v 2).
+func (r serviceGrantRecord) isKey() bool { return r.V == 2 }
+
+// credential is the value the record sends or masks: the private key of a key record, the client secret otherwise.
+func (r serviceGrantRecord) credential() string {
+	if r.isKey() {
+		return r.PrivateKey
+	}
+	return r.ClientSecret
+}
+
+// stagedCredential is credential's staged counterpart.
+func (r serviceGrantRecord) stagedCredential() string {
+	if r.isKey() {
+		return r.StagedPrivateKey
+	}
+	return r.StagedClientSecret
 }
 
 // parseServiceGrantRecord reads a stored record; ok is false for anything that is not this shape.
 func parseServiceGrantRecord(raw []byte) (serviceGrantRecord, bool) {
 	var rec serviceGrantRecord
-	if err := json.Unmarshal(raw, &rec); err != nil || rec.V != 1 || rec.TokenURL == "" || rec.ClientID == "" ||
-		rec.BaseURL == "" || rec.ClientSecret == "" {
+	if err := json.Unmarshal(raw, &rec); err != nil || rec.TokenURL == "" || rec.ClientID == "" || rec.BaseURL == "" {
+		return serviceGrantRecord{}, false
+	}
+	switch rec.V {
+	case 1:
+		if rec.ClientSecret == "" || rec.PrivateKey != "" || rec.StagedPrivateKey != "" {
+			return serviceGrantRecord{}, false
+		}
+	case 2:
+		if rec.ClientSecret != "" || rec.StagedClientSecret != "" ||
+			rec.PrivateKey == "" || rec.CertificatePEM == "" || rec.KeyID == "" || rec.X5TS256 == "" || !clientassertion.ValidAlg(rec.Alg) {
+			return serviceGrantRecord{}, false
+		}
+		staged := []string{rec.StagedPrivateKey, rec.StagedCertificatePEM, rec.StagedKeyID, rec.StagedAlg, rec.StagedX5TS256}
+		if n := countNonEmpty(staged); n != 0 && (n != len(staged) || !clientassertion.ValidAlg(rec.StagedAlg)) {
+			return serviceGrantRecord{}, false
+		}
+	default:
 		return serviceGrantRecord{}, false
 	}
 	return rec, true
 }
 
+// countNonEmpty is how many of vs are not "".
+func countNonEmpty(vs []string) int {
+	n := 0
+	for _, v := range vs {
+		if v != "" {
+			n++
+		}
+	}
+	return n
+}
+
 // maskValues are the record's secrets to mask: the current one and, when maskable, the staged one.
 func (r serviceGrantRecord) maskValues() [][]byte {
-	values := [][]byte{[]byte(r.ClientSecret)}
-	if r.StagedClientSecret != "" && maskableServiceSecret(r.StagedClientSecret) {
-		values = append(values, []byte(r.StagedClientSecret))
+	values := [][]byte{[]byte(r.credential())}
+	if staged := r.stagedCredential(); staged != "" && maskableServiceSecret(staged) {
+		values = append(values, []byte(staged))
 	}
 	return values
 }

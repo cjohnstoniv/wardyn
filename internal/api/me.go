@@ -85,23 +85,18 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		// choose which banner sentence to paint — the ceilings differ, and the
 		// one nobody may misread is that sign-in is refused until they exit.
 		"user_view_no_credential": oidc.MemberPreviewNoCredential(r.Context()),
-		// Whether the preview is worth offering on this deployment: the
-		// posture hides something only where the model-access agent's roster row
-		// is per_user, so on a `shared` install the console must not offer an
-		// entry whose banner would assert a state that deployment contradicts.
-		// The server refuses to GRANT it there either (handleSetUserView); this
-		// field is what keeps the control from appearing, and that refusal is the
-		// defence in depth behind it.
+		// Whether the preview is worth offering on this deployment: the posture
+		// hides something only where the model-access agent's roster row is
+		// per_user, so on a `shared` install the console must not offer an entry
+		// whose banner would assert a state the deployment contradicts. The server
+		// also refuses to GRANT it there (handleSetUserView) as defence in depth.
 		//
-		// ANDed with the two admin tiers — a user has nothing to pause — while
-		// the console still applies the "SSO session" half of the rule, the same
-		// predicate that hides the plain entry.
+		// ANDed with the two admin tiers (a user has nothing to pause); the console
+		// still applies the "SSO session" half of the rule.
 		//
-		// The tiers are the left operand, deliberately. They are context reads;
-		// userPreviewApplies is a GetSiteConfig. In this order the config is read
-		// only for the tier the key exists for — the other way round it put a store
-		// read on EVERY caller of the console's most-polled route, users included,
-		// to compute an answer that is false for them by construction.
+		// The tiers are the left operand on purpose: they are context reads and
+		// userPreviewApplies is a GetSiteConfig, so the config is read only for the
+		// tier the key exists for, not on every caller of the most-polled route.
 		"user_preview_available": (s.isOperator(r.Context()) || s.isSecurityOperator(r.Context())) &&
 			s.userPreviewApplies(r.Context()),
 	}
@@ -128,39 +123,33 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	// picker work from INSIDE the view too, where the effective role is
 	// clamped to user and GET /user-types (securityOps) would 403 it.
 	body["user_view_types"] = s.meUserViewTypes(r)
-	// The AddWorkspaceDialog root-constraint hint (member-role-desktop.md
-	// §DECISIONS O1, ui-batch2-mock.md's "New wire this mock assumes"). null for
-	// an operator (the dialog never renders the hint for one) and for a member
-	// with no configured root either way (RootsFor's own empty-means-unavailable
-	// contract). Presentational only — ValidateUserMountSource, not this
-	// value, is what actually enforces the boundary at bind time.
+	// The AddWorkspaceDialog root-constraint hint: null for an operator (the
+	// dialog never renders it) and for a member with no configured root either way
+	// (RootsFor's empty-means-unavailable contract). Presentational only:
+	// ValidateUserMountSource, not this value, enforces the boundary at bind time.
 	//
-	// Keyed on !isOperator, NOT on role == RoleUser: the constraint follows
-	// the workspace-OWNERSHIP namespace (secretOwnerFromRequest, deliberately
-	// still isOperator — see runs_policy.go), so a SECURITY ADMIN's workspaces
-	// are owner-stamped like a member's and are clamped by the same roots. This
-	// is byte-identical for the two pre-0.7 tiers; without it the third tier
-	// would be silently clamped at bind time with no hint ever shown.
+	// Keyed on !isOperator, NOT on role == RoleUser: the constraint follows the
+	// workspace-OWNERSHIP namespace (secretOwnerFromRequest, deliberately still
+	// isOperator, see runs_policy.go), so a SECURITY ADMIN's workspaces are
+	// owner-stamped like a member's and clamped by the same roots. Byte-identical
+	// for the two pre-0.7 tiers; without it the third tier would be clamped at
+	// bind time with no hint shown.
 	body["member_local_dir_root"] = nil
 	if !s.isOperator(r.Context()) {
 		body["member_local_dir_root"] = memberLocalDirRootLabel(s.cfg.UserMounts.RootsFor(principal))
 	}
-	// The caller's USER DRIVE (migration 0054), nil-means-none — the same
-	// convention member_local_dir_root above uses, so the console's "you have
-	// none" state needs no sentinel value to special-case.
+	// The caller's USER DRIVE (migration 0054), nil-means-none like
+	// member_local_dir_root above, so "you have none" needs no sentinel.
+	// NOT keyed on !isOperator, unlike the root hint above: a workspace root
+	// bounds a MEMBER's authoring, while a drive is allocated to a PRINCIPAL. A
+	// security admin's or SSO admin's drive resolves like a member's. An operator
+	// with no per-human identity (admin token, local mode) still gets nil, because
+	// the resolver refuses to name a home for a caller with no subject, not
+	// because of their tier.
 	//
-	// DELIBERATELY NOT keyed on !isOperator, unlike the root hint directly
-	// above, and the difference is the whole shape of the feature: a workspace
-	// root bounds a MEMBER's authoring, while a drive is allocated to a
-	// PRINCIPAL. A security admin's own drive resolves exactly like a member's,
-	// and so does an SSO admin's. An operator with no per-human identity (admin
-	// token, local mode) still gets nil, because the resolver itself refuses to
-	// name a home for a caller who has no subject — not because of their tier.
-	//
-	// A nil map value marshals as JSON null, but a nil *meUserDrive stored in an
-	// `any` does not — it becomes a typed nil that encoding/json still renders
-	// as null. Assigned through the typed local so that stays true by
-	// construction rather than by luck.
+	// A nil *meUserDrive stored in an `any` is a typed nil that encoding/json
+	// renders as null; assigned through the typed local so that holds by
+	// construction.
 	body["user_drive"] = nil
 	ud, unavailable := s.resolveMeUserDrive(r)
 	if ud != nil {
@@ -185,38 +174,18 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	// is told "I cannot answer", never "yes" to a question nobody answered.
 	if doorReason != "" {
 		body["user_drive"] = nil
-		// The widening yields to a different remedy, and only to that.
-		//
-		// The motivating case here is a TRUNCATED group snapshot, which fails
-		// BOTH resolves: the drive resolver names it groups_snapshot_stale — the
-		// same token the launch path's 403 carries — and the ceiling resolve
-		// then fails for the identical reason. Overwriting unconditionally
-		// replaced the specific token with the generic one, so /me told the
-		// member "governance is unavailable" (wait, or ask an operator) while
-		// POST /runs told them "sign in again (or re-mint your API token)". One
-		// of those is theirs to act on, and it was the one being discarded.
-		//
-		// Scoped to that token rather than to "any narrower reason", because the
-		// key exists for the CLIENT to pick a remedy: `unavailable` and
-		// `governance_unavailable` both mean "the server could not answer — wait
-		// or ask an operator", so preferring one over the other tells the member
-		// nothing new and would only churn a pinned answer.
-		// groups_snapshot_stale is the one token whose remedy is the member's
-		// own, which is exactly why it must survive.
-		//
-		// The SUPPRESSION above stays unconditional: an unknown door must never
-		// ship beside an allocation, whichever reason names it.
-		//
-		// From either half. The earlier form asked only
-		// whether the DRIVE resolver had said groups_snapshot_stale, which is
-		// true when the drive is allocated by group — and silently false on a
-		// deployment that assigns governance by group while allocating drives
-		// per user, where the drive resolves fine and the CEILING is the half
-		// that could not answer. userDriveDeniedByUnit now returns that
-		// reason instead of a bool, so the token survives from whichever
-		// resolver actually met it.
-		// The unknown user type survives the same way, for the same reason: its
-		// remedy (another type, then sign in again) is not "wait for an operator".
+		// The widening yields to a different remedy, and only to that: a TRUNCATED
+		// group snapshot fails BOTH resolves (the drive resolver names
+		// groups_snapshot_stale, the token the launch path's 403 carries). Overwriting with the generic token would tell
+		// the member "governance is unavailable" (wait, or ask an operator) while
+		// POST /runs says "sign in again (or re-mint your API token)"; only the
+		// latter is theirs to act on. Scoped to that token, not "any narrower
+		// reason": `unavailable` and `governance_unavailable` both mean wait, so
+		// preferring one tells the member nothing new.
+		// The SUPPRESSION above stays unconditional: an unknown door never ships
+		// beside an allocation. The token can come from either half
+		// (userDriveDeniedByUnit returns the reason), and the unknown user type
+		// survives the same way: its remedy is not "wait for an operator".
 		switch {
 		case unavailable == driveUnavailableGroups || doorReason == driveUnavailableGroups:
 			unavailable = driveUnavailableGroups
@@ -226,19 +195,16 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 			unavailable = driveUnavailableGovernance
 		}
 	}
-	// The third key, and the reason there are three rather than two. The door
-	// needed its own key because four states do not fit in one; this is the same
-	// argument one layer up. `user_drive: null` means "you have no allocation",
-	// which is ADVICE ("ask an admin for one") — and it was also what a member
-	// got when their group snapshot was stale, when their allocation could not
-	// name a directory, and when the store was down. Three states whose remedies
-	// differ, wearing the answer whose remedy is wrong for all of them.
+	// The third key, and why there are three rather than two. `user_drive: null`
+	// means "you have no allocation", which is ADVICE ("ask an admin for one"),
+	// and it was also what a member got when their group snapshot was stale, their
+	// allocation could not name a directory, or the store was down: states whose
+	// remedies differ, wearing the answer whose remedy is wrong for all of them.
 	//
-	// Always present, for the reason the door key is: an older daemon's missing
-	// key has to be distinguishable from a daemon that answered "nothing is
-	// wrong". "" is that answer; every other value is a token from the closed
-	// set beside writeDriveError, which composes the sentence a member meets if
-	// they launch anyway.
+	// Always present, so an older daemon's missing key is distinguishable from a
+	// daemon that answered "nothing is wrong". "" is that answer; every other value
+	// is a token from the closed set beside writeDriveError, which composes the
+	// sentence a member meets if they launch anyway.
 	body["user_drive_unavailable"] = unavailable
 	// The units this caller administers by a unit-admin grant (governance_unit_admin.go), so the console
 	// can show them the Governance screens. Always present: [] for none.

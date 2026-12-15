@@ -342,8 +342,9 @@ func TestListenBindsSpecificRoutable(t *testing.T) {
 		{":8080", false},          // unspecified — compose case (loud log, not refusal)
 		{"0.0.0.0:8080", false},   // unspecified v4
 		{"[::]:8080", false},      // unspecified v6
-		{"not-an-ip:8080", false}, // unclassifiable hostname — don't refuse
+		{"not-an-ip:8080", true},  // unresolved hostname — unknown is not permitted
 	}
+	stubListenLookup(t, map[string][]string{})
 	for _, tt := range tests {
 		if got := listenBindsSpecificRoutable(tt.listen); got != tt.want {
 			t.Errorf("listenBindsSpecificRoutable(%q) = %v, want %v", tt.listen, got, tt.want)

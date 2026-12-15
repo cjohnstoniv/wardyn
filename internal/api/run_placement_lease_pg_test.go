@@ -640,6 +640,43 @@ func TestPG_RunnerLease_NeverLeasesAContainedRun(t *testing.T) {
 	}
 }
 
+// A run already in a terminal state is never leased again: the renewal and the holder's answer to a peer's lease
+// both re-read the run and refuse it before any send, as does dispatch's first lease on a copy read before the
+// run ended, and the runner stays connected.
+func TestPG_RunnerLease_NeverLeasesATerminalRun(t *testing.T) {
+	f := newRunnerLeaseFixture(t)
+	run := f.localRun(t, 0)
+	f.placed(t, &run)
+	if _, err := f.st.Pool.Exec(f.ctx, `UPDATE agent_runs SET state = 'KILLED', ended_at = now() WHERE id = $1`, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.srv.renewRunnerLease(f.ctx, run, 0); !errors.Is(err, errRunnerLeaseTerminal) {
+		t.Fatalf("renewal of a terminal run = %v, want errRunnerLeaseTerminal", err)
+	}
+	raw, err := json.Marshal(peerLeaseArgs{RunID: run.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.srv.peerHolderAnswer(f.rn.ID, remote.PeerMethodLease)(f.ctx, raw); !errors.Is(err, errRunnerLeaseTerminal) {
+		t.Fatalf("the holder's lease of a terminal run = %v, want errRunnerLeaseTerminal", err)
+	}
+	// Dispatch's first lease is handed the caller's copy, read before a cancel: the state is read again under
+	// the lock, so the lease is refused and no generation is issued.
+	stale := f.localRun(t, 0)
+	if _, err := f.st.Pool.Exec(f.ctx, `UPDATE agent_runs SET state = 'KILLED', ended_at = now() WHERE id = $1`, stale.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.srv.leaseRunOnRunner(f.ctx, stale); !errors.Is(err, errRunnerLeaseTerminal) {
+		t.Fatalf("dispatch's lease of a run cancelled after its read = %v, want errRunnerLeaseTerminal", err)
+	}
+	if _, err := f.st.RunnerExecutionOf(f.ctx, stale.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a refused lease persisted a generation: %v", err)
+	}
+	if !f.srv.runnerEndpoint(f.rn.ID).link.Online() {
+		t.Fatal("the runner's session ended")
+	}
+}
+
 // running makes the run RUNNING with the given end, as dispatch and a set end leave it.
 func (f *runnerLeaseFixture) running(t *testing.T, run *types.AgentRun, end *time.Time) {
 	t.Helper()
@@ -717,6 +754,36 @@ func TestPG_RunnerLease_EndChangeReLeases(t *testing.T) {
 	}
 	if got := f.leaseEnd(control.ID, first); !got.Equal(first) {
 		t.Errorf("the run whose end did not change: the runner holds a lease ending %s, want %s", got, first)
+	}
+}
+
+// A dispatch lease handed a copy of the run read before its end changed carries the end the row holds now,
+// shortened or extended, and an end that has passed since is refused instead of sent.
+func TestPG_RunnerLease_DispatchLeaseCarriesTheStoredEnd(t *testing.T) {
+	f := newRunnerLeaseFixture(t)
+	first := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	shortened, extended, passed := f.localRun(t, 0), f.localRun(t, 0), f.localRun(t, 0)
+	for _, run := range []*types.AgentRun{&shortened, &extended, &passed} {
+		f.running(t, run, &first)
+	}
+	stale := map[uuid.UUID]types.AgentRun{shortened.ID: shortened, extended.ID: extended, passed.ID: passed}
+	short, long, gone := first.Add(-30*time.Minute), first.Add(time.Hour), time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
+	for run, end := range map[*types.AgentRun]time.Time{&shortened: short, &extended: long, &passed: gone} {
+		f.running(t, run, &end)
+	}
+	if _, err := f.srv.leaseRunOnRunner(f.ctx, stale[passed.ID]); !errors.Is(err, errRunnerLeaseEnded) {
+		t.Errorf("lease from a copy whose stored end has passed = %v, want errRunnerLeaseEnded", err)
+	}
+	for _, tc := range []struct {
+		run  types.AgentRun
+		want time.Time
+	}{{shortened, short}, {extended, long}} {
+		if _, err := f.srv.leaseRunOnRunner(f.ctx, stale[tc.run.ID]); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.leaseEnd(tc.run.ID, tc.want); !got.Equal(tc.want) {
+			t.Errorf("the runner holds a lease ending %s, want the stored end %s", got, tc.want)
+		}
 	}
 }
 

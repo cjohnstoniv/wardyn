@@ -175,15 +175,16 @@ func TestDesktopSignin_ASecondEndSendsNothingWhileTheFirstRuns(t *testing.T) {
 
 // TestDesktopSignin_AnEndWhoseClaimLapsedIsEndedByTheNext: a row an end claimed and never closed or gave back (wardynd
 // stopped mid-end) is left alone while the claim holds: the person's end answers 409 and sends nothing. Once the
-// claim's hold passed, the next end claims the row again and ends it.
+// claim's hold and the margin for another replica's clock passed, the next end claims the row again and ends it.
 func TestDesktopSignin_AnEndWhoseClaimLapsedIsEndedByTheNext(t *testing.T) {
 	for name, tc := range map[string]struct {
 		left  time.Duration // how long the earlier claim still holds
 		code  int
 		calls []string
 	}{
-		"the claim holds":  {left: time.Minute, code: http.StatusConflict},
-		"the claim lapsed": {left: -time.Second, code: http.StatusNoContent, calls: []string{"person:stop", "agent:resume-agent", "signal:SIGCONT"}},
+		"the claim holds":               {left: time.Minute, code: http.StatusConflict},
+		"the claim's skew margin holds": {left: -signinClaimSkew / 2, code: http.StatusConflict},
+		"the claim lapsed":              {left: -signinClaimSkew - time.Second, code: http.StatusNoContent, calls: []string{"person:stop", "agent:resume-agent", "signal:SIGCONT"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newSigninFixture(t)
@@ -638,5 +639,67 @@ func TestDesktopSignin_AnAbandonWhoseClaimCannotBeTakenStillContinuesTheAgent(t 
 	f.srv.abandonDesktopSignin(context.Background(), f.rn, f.run, si, signinOwner)
 	if got := f.rn.seen()[before:]; !slices.Equal(got, []string{"signal:SIGCONT"}) {
 		t.Fatalf("calls = %v, want signal:SIGCONT alone", got)
+	}
+}
+
+// signinLateAckStore is signinTestStore whose ClaimDesktopSigninEnd answers after the delay the test sets: the write
+// lands, then the clock moves on before the claimant hears of it.
+type signinLateAckStore struct {
+	*signinTestStore
+	late func()
+}
+
+func (s signinLateAckStore) ClaimDesktopSigninEnd(ctx context.Context, id uuid.UUID, read, claim string) (bool, error) {
+	ok, err := s.signinTestStore.ClaimDesktopSigninEnd(ctx, id, read, claim)
+	if ok && claim != "" && s.late != nil {
+		s.late()
+	}
+	return ok, err
+}
+
+// TestClaimSigninEnd_WorkStopsAtTheStoredDeadline: the context an end works under ends at the deadline its claim
+// stored, counted from before the write, so a write the store answers late leaves the end less time, and one answered
+// after the deadline is given back with nothing sent: no other end can claim the row while this one still holds
+// authority to signal the sandbox.
+func TestClaimSigninEnd_WorkStopsAtTheStoredDeadline(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ack     time.Duration // how long the store takes to answer the claim's write
+		claimed bool
+	}{
+		"prompt acknowledgement": {ack: 0, claimed: true},
+		"late acknowledgement":   {ack: 2 * time.Minute, claimed: true},
+		"after the deadline":     {ack: signinEndHold + time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSigninFixture(t)
+			f.begin(t)
+			si := f.st.only(t)
+			now := time.Now()
+			f.srv.cfg.Now = func() time.Time { return now }
+			st := signinLateAckStore{signinTestStore: f.st, late: func() { now = now.Add(tc.ack) }}
+			ctx, release, err := f.srv.claimSigninEnd(context.Background(), st, si)
+			if !tc.claimed {
+				if !errors.Is(err, errSigninEndUnclaimed) {
+					t.Fatalf("claim = %v, want errSigninEndUnclaimed", err)
+				}
+				if got := f.st.only(t).EndStage; got != "" {
+					t.Fatalf("end_stage = %q, want the late claim given back (empty)", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("claim: %v", err)
+			}
+			defer release()
+			stored, ok := strings.CutPrefix(f.st.only(t).EndStage, signinStageEnding+":")
+			until, perr := strconv.ParseInt(stored, 10, 64)
+			deadline, has := ctx.Deadline()
+			if !ok || perr != nil || !has {
+				t.Fatalf("end_stage %q, deadline %v %t; want a stored deadline and a bounded context", stored, deadline, has)
+			}
+			if got, want := time.Until(deadline), time.Unix(until, 0).Sub(now); got > want {
+				t.Errorf("work may run %v more, but the claim leaves %v: the end's authority outlasts its stored deadline", got, want)
+			}
+		})
 	}
 }

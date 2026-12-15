@@ -156,8 +156,8 @@ type GovernanceChange struct {
 	// TokensRevocationFailed is set on an approval's answer only: the change is applied, but it could
 	// not revoke every API token that may still hold the role it took away. Detail is the server's remedy.
 	TokensRevocationFailed bool `json:"tokens_revocation_failed,omitempty"`
-	// RunsEndFailed is set on an approval's answer only: a service identity suspension is applied, but
-	// it could not end every live run of the identity. Detail is the server's remedy.
+	// RunsEndFailed is set on an approval's answer only: a service identity suspension, hand-over or co-sponsor
+	// removal is applied, but it could not end every run it was to end. Detail is the server's remedy.
 	RunsEndFailed bool   `json:"runs_end_failed,omitempty"`
 	Detail        string `json:"detail,omitempty"`
 	// Warnings is set on a 202's pending_change only: advisory sentences for the proposer, such as a deciders

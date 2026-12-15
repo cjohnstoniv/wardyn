@@ -3,24 +3,18 @@
 
 package api
 
-// The Azure DevOps SIGN-IN HOLD: the per-person Azure DevOps lane's answer to a
-// refresh token that dies while a run is working — the AWS SSO lane's
-// credential_reauth hold (injection_awssso.go), with Azure DevOps sentences.
+// The Azure DevOps SIGN-IN HOLD: the per-person Azure DevOps lane's answer to a refresh token that dies while a run
+// is working — the AWS SSO lane's credential_reauth hold (injection_awssso.go), with Azure DevOps sentences.
 //
-// Mid-run, a renewal that meets a dead refresh token (invalid_grant) or a
-// Conditional Access policy that wants the person present
-// (interaction_required) raises a credential_reauth request for the run's
-// owner and answers 423; the proxy holds the request on it (credhold.go). The
-// person's next Azure DevOps capture — the console login or the dedicated
-// sign-in — resolves the request (resolvePendingADOReauth, eagerly, and
-// reconcileADOReauthOnRead on the proxy's own poll), and the held request is
-// re-resolved and forwarded.
+// Mid-run, a renewal that meets a dead refresh token (invalid_grant) or a Conditional Access policy that wants the
+// person present (interaction_required) raises a credential_reauth request for the run's owner and answers 423; the
+// proxy holds the request on it (credhold.go). The person's next Azure DevOps capture — the console login or the
+// dedicated sign-in — resolves the request (resolvePendingADOReauth, eagerly, and reconcileADOReauthOnRead on the
+// proxy's own poll), and the held request is re-resolved and forwarded.
 //
-// At the sidecar's BOOT there is no request to hold: the proxy marks that
-// resolve (phase=boot) and the run fails with a failure hint that names the
-// remedy. The redemption has already deleted a dead sign-in, or recorded a
-// Conditional Access end on it (noteEntraSignInEnded), so /me/scm-access and
-// the launch gate say so before the next launch.
+// At the sidecar's BOOT there is no request to hold: the proxy marks that resolve (phase=boot) and the run fails with
+// a failure hint that names the remedy. The redemption has already deleted a dead sign-in, or recorded a Conditional
+// Access end on it (noteEntraSignInEnded), so /me/scm-access and the launch gate say so before the next launch.
 
 import (
 	"context"
@@ -256,15 +250,14 @@ func signInScopeFor(ap types.ApprovalRequest, lane string) (adoSignInScopeBody, 
 // one durable line the person reads. projectFailureHint keeps it off any run
 // that does not end FAILED. Best-effort.
 func (s *Server) noteADOBootFailure(ctx context.Context, runID uuid.UUID, hint string) {
-	setter, ok := s.cfg.Store.(runFailureHintSetter)
-	if !ok {
+	if s.cfg.Store == nil {
 		return
 	}
 	run, err := s.cfg.Store.GetRun(ctx, runID)
 	if err != nil || (isTerminalRunState(run.State) && !(run.State == types.RunFailed && (run.FailureHint == "" || types.IsDriverExitHint(run.FailureHint)))) {
 		return
 	}
-	if err := setter.SetRunFailureHint(ctx, runID, hint); err != nil {
+	if err := s.cfg.Store.SetRunFailureHint(ctx, runID, hint); err != nil {
 		slog.WarnContext(ctx, "wardynd: could not persist the azure devops sign-in failure hint",
 			slog.String("run_id", runID.String()), slog.Any("err", err))
 	}
@@ -281,18 +274,17 @@ func (s *Server) resolvePendingADOReauth(ctx context.Context, owner, rowID strin
 	if s.cfg.Approvals == nil {
 		return nil
 	}
-	rows, err := s.pendingReauths(ctx)
-	if err != nil {
-		slog.WarnContext(ctx, "wardynd: could not list pending Azure DevOps sign-in requests after a capture; the next poll will resolve them",
-			slog.Any("err", err))
-		return nil
-	}
-	for _, ap := range rows {
+	match := map[string]string{"lane": adoApprovalLane, "owner": owner, "provider_id": rowID}
+	err := s.eachPendingReauth(ctx, match, func(ap types.ApprovalRequest) {
 		if sc, ok := adoReauthScope(ap); ok && sc.Owner == owner && sc.ProviderID == rowID {
 			if _, ok := s.reconcileADOReauth(ctx, ap); ok {
 				closed = append(closed, ap.RunID)
 			}
 		}
+	})
+	if err != nil {
+		slog.WarnContext(ctx, "wardynd: could not list pending Azure DevOps sign-in requests after a capture; the next poll will resolve them",
+			slog.Any("err", err))
 	}
 	return closed
 }

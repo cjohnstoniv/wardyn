@@ -58,7 +58,7 @@ func TestComponents_OrgMCPKeyCollisionRefused(t *testing.T) {
 // listBarrierStore holds the first component list until a second one is read, up to a second, so two
 // saves that check the server key without a lock both read the table before either writes.
 type listBarrierStore struct {
-	store.PG
+	PG     store.PG
 	mu     sync.Mutex
 	calls  int
 	second chan struct{}
@@ -85,7 +85,7 @@ func (b *listBarrierStore) ListComponents(ctx context.Context, owner string) ([]
 // Two concurrent saves of organisation MCP servers whose names give one key: exactly one is saved.
 func TestComponents_ConcurrentOrgMCPKeyCollisionSavesOne(t *testing.T) {
 	e := newComponentsPG(t)
-	e.h.srv.cfg.Store = &listBarrierStore{PG: e.st, second: make(chan struct{})}
+	e.h.srv.cfg.Store = overPG(&listBarrierStore{PG: e.st, second: make(chan struct{})})
 	codes := make([]int, 2)
 	var wg sync.WaitGroup
 	for i, name := range []string{"Linear", "Linear!"} {

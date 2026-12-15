@@ -118,8 +118,8 @@ type Store struct {
 
 // New constructs a Store whose KEKs are the local ones derived from identity
 // (kek.NewLocalPurpose, and kek.NewLocal for the rows written before the
-// purpose split). identity must be an *age.X25519Identity; it is used for that
-// derivation only — the one other use of the age key is ConvertV0.
+// purpose split). identity is either kind of age key (kek.ParseAgeKey); it is
+// used for that derivation only — the one other use of the age key is ConvertV0.
 func New(pool *pgxpool.Pool, identity age.Identity) (*Store, error) {
 	s := &Store{pool: pool}
 	if err := s.setLocalKeys(identity, nil); err != nil {
@@ -146,32 +146,19 @@ func (s *Store) withKEK(d secretstore.Deps) {
 // platform is not nil (WARDYN_PLATFORM_KEY_FILE), the platform KEK from that
 // second identity instead (design §2.13 c).
 func (s *Store) setLocalKeys(identity, platform age.Identity) error {
-	id, err := x25519(identity)
-	if err != nil {
+	var err error
+	if s.kek, err = kek.NewLocalPurpose(identity, kek.PurposeCred); err != nil {
 		return err
 	}
-	if s.kek, err = kek.NewLocalPurpose(id, kek.PurposeCred); err != nil {
-		return err
-	}
-	if s.legacy, err = kek.NewLocal(id); err != nil {
+	if s.legacy, err = kek.NewLocal(identity); err != nil {
 		return err
 	}
 	s.separate = platform != nil
 	if s.separate {
-		if id, err = x25519(platform); err != nil {
-			return err
-		}
+		identity = platform
 	}
-	s.platform, err = kek.NewLocalPurpose(id, kek.PurposePlatform)
+	s.platform, err = kek.NewLocalPurpose(identity, kek.PurposePlatform)
 	return err
-}
-
-func x25519(identity age.Identity) (*age.X25519Identity, error) {
-	x, ok := identity.(*age.X25519Identity)
-	if !ok {
-		return nil, fmt.Errorf("pg secretstore: identity is %T; use *age.X25519Identity", identity)
-	}
-	return x, nil
 }
 
 // writer is the KEK a new envelope for (owner, name) is wrapped under: the

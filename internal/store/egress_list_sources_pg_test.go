@@ -427,3 +427,52 @@ func TestPG_TransitionListCredential(t *testing.T) {
 		t.Fatalf("after two credential changes: generation %d credential %v, want 3 and none", after.Generation, after.CredentialID)
 	}
 }
+
+// TestPG_EgressListSource_ErasureClearsThePersonsName: erasing a person's governance personal fields blanks their
+// principal from created_by and updated_by of every list source and touches no other source, no other column and
+// no generation (fails on the old code at "ann's creator"); a retry changes nothing.
+func TestPG_EgressListSource_ErasureClearsThePersonsName(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	ctx := context.Background()
+	st := store.NewPG(pool)
+
+	both, err := store.PutEgressListSourceQ(ctx, pool, listSourceFixture("by-ann", "allowed_domains"), "ann")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// bob created it and ann last changed it.
+	mixed, err := store.PutEgressListSourceQ(ctx, pool, listSourceFixture("by-bob", "denied_domains"), "bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PutEgressListSourceQ(ctx, pool, mixed, "ann"); err != nil {
+		t.Fatal(err)
+	}
+	other, err := store.PutEgressListSourceQ(ctx, pool, listSourceFixture("by-cy", "allowed_domains", boundaryBinding()), "cy")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	read := func(id uuid.UUID) (createdBy, updatedBy string, generation int64) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT created_by, updated_by, generation FROM egress_list_sources WHERE id = $1`, id).
+			Scan(&createdBy, &updatedBy, &generation); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	for i := 0; i < 2; i++ { // the second pass is the idempotent retry
+		if _, err := st.EraseGovernanceChangePersonalFields(ctx, []string{"ann"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if c, u, g := read(both.ID); c != "" || u != "" || g != 1 {
+			t.Errorf("ann's creator = %q, %q generation %d, want both blank and generation 1", c, u, g)
+		}
+		if c, u, g := read(mixed.ID); c != "bob" || u != "" || g != 2 {
+			t.Errorf("a source bob created and ann changed = %q, %q generation %d, want bob and a blank updater, generation 2", c, u, g)
+		}
+		if c, u, g := read(other.ID); c != "cy" || u != "cy" || g != 1 {
+			t.Errorf("another person's source = %q, %q generation %d, want it untouched", c, u, g)
+		}
+	}
+}

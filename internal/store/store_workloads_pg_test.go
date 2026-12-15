@@ -233,7 +233,7 @@ func TestPG_Workload_RunRefusalAndRestart(t *testing.T) {
 	}
 
 	// A restart owes a launch of the same spec; the run it replaces comes back.
-	r, err := st.RestartWorkload(ctx, w.ID)
+	r, err := st.RestartWorkload(ctx, w.ID, store.ServiceRequester{})
 	if err != nil || r.CurrentGeneration != 0 || r.Generation != 3 || r.CurrentRunID == nil || *r.CurrentRunID != run3 {
 		t.Fatalf("restart = %+v (%v)", r, err)
 	}
@@ -241,7 +241,7 @@ func TestPG_Workload_RunRefusalAndRestart(t *testing.T) {
 	if prev, err := st.SetWorkloadRun(ctx, w.ID, claim, 3, run4); err != nil || prev == nil || *prev != run3 {
 		t.Fatalf("restarted run recorded = %v, %v; want %s back", prev, err, run3)
 	}
-	if _, err := st.RestartWorkload(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.RestartWorkload(ctx, uuid.New(), store.ServiceRequester{}); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("restart of an unknown workload = %v, want ErrNotFound", err)
 	}
 

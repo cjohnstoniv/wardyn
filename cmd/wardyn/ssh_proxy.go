@@ -22,6 +22,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/cjohnstoniv/wardyn/internal/cliutil"
 	"github.com/cjohnstoniv/wardyn/internal/loopback"
 	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
 )
@@ -344,7 +345,7 @@ func proxyCommandWords(goos, exe, runID, verb, base string) (string, error) {
 	if _, err := checkTicketBase(base); err != nil {
 		return "", err
 	}
-	quote, prog := shellQuote, shellQuote
+	quote, prog := cliutil.ShellQuote, cliutil.ShellQuote
 	if goos == "windows" {
 		quote, prog = windowsArgQuote, windowsProgQuote
 	}

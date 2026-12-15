@@ -42,7 +42,7 @@ func TestPG_LostLocalKeyRecoveryRestoresBoot(t *testing.T) {
 		return s, verifyKeyDomains(ctx, s)
 	}
 
-	lost, _ := age.GenerateX25519Identity()
+	lost, _ := age.GenerateHybridIdentity()
 	s, err := boot(lost.String())
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +59,7 @@ func TestPG_LostLocalKeyRecoveryRestoresBoot(t *testing.T) {
 	}
 	clear(key)
 
-	fresh, _ := age.GenerateX25519Identity()
+	fresh, _ := age.GenerateHybridIdentity()
 	if _, err := boot(fresh.String()); err == nil {
 		t.Fatal("a new key booted over principal keys only the lost key opens")
 	}
@@ -335,9 +335,9 @@ func secretSnapshot(t *testing.T, pool *pgxpool.Pool) map[string]string {
 	return out
 }
 
-func mustIdentity(t *testing.T) *age.X25519Identity {
+func mustIdentity(t *testing.T) *age.HybridIdentity {
 	t.Helper()
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

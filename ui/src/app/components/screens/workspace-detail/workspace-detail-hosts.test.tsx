@@ -61,9 +61,10 @@ import { clearAccountToasts } from "../../../lib/account-toasts";
 import { WorkspaceDetailScreen } from "./workspace-detail";
 import { WORKSPACE_HOSTS } from "../../wardyn/copy/workspace-hosts";
 import { HttpError, setExpectedPrincipal } from "../../../lib/api/core";
+import { makeWorkspace } from "../../../../test/factories";
 
 function ws(over: Partial<Workspace> = {}): Workspace {
-  return {
+  return makeWorkspace({
     id: "ws-1",
     name: "payments",
     kind: "repo",
@@ -73,7 +74,7 @@ function ws(over: Partial<Workspace> = {}): Workspace {
     created_at: "",
     updated_at: "rev-1",
     ...over,
-  };
+  });
 }
 
 function setupStatus(overrides: Partial<SetupStatus> = {}): SetupStatus {

@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/cjohnstoniv/wardyn/internal/cliutil"
 )
 
 // runExecCmd returns `wardyn run exec <run-id> -- <command> [args...]`: one
@@ -77,8 +79,5 @@ func remoteWord(w string) string {
 	if plainShellWord.MatchString(w) {
 		return w
 	}
-	return shellQuote(w)
+	return cliutil.ShellQuote(w)
 }
-
-// shellQuote single-quotes s for a POSIX shell.
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

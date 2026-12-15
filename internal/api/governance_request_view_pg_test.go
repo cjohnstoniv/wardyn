@@ -18,7 +18,7 @@ import (
 
 // membershipReadFails is the store with every rolled-back read transaction failing to start: the one read an
 // applied elevation's view makes for its end.
-type membershipReadFails struct{ store.PG }
+type membershipReadFails struct{ PG store.PG }
 
 func (membershipReadFails) DryRunGovernance(context.Context, func(store.Querier) error) error {
 	return errors.New("begin: connection reset")
@@ -36,7 +36,7 @@ func TestRequestListUnreadableMembershipIsAnError(t *testing.T) {
 	if l := e.list(e.req); len(l.Requests) != 1 || l.Requests[0].EndsAt == nil {
 		t.Fatalf("list = %+v, want the applied request with its end", l.Requests)
 	}
-	srv := e.otherServer(func(c *Config) { c.Store = membershipReadFails{e.pg} })
+	srv := e.otherServer(func(c *Config) { c.Store = overPG(membershipReadFails{e.pg}) })
 	if w := doSSO(t, srv, http.MethodGet, requestsPath, e.req, ""); w.Code != http.StatusInternalServerError {
 		t.Fatalf("GET %s with the membership unreadable = %d %s, want 500", requestsPath, w.Code, w.Body)
 	}

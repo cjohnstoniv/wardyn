@@ -20,36 +20,18 @@ import (
 // ANSWER, not the facts behind it: one derived bit per workspace, computed by
 // the identical decide path a launch runs.
 
-// workspaceAvailableToCaller is available_to_you: would the launch path admit
-// this workspace for the calling principal, over exactly the two values that
-// apply to EVERY run type —
-//
-//   - capWorkspace on the row's own id (denyUserRequest's own field);
-//   - the git-provider row every repo source's derived clone URL resolves to
-//     (workspace_providers.go's admitRepoURL — the SAME derivation
-//     denyUserWorkspaceProviders uses, including its "key on Provider, never
-//     Admitted" rule and its legacy-open-mode no-op).
-//
-// DELIBERATELY excludes the model-provider pin: enforceRunModelProvider only
-// ever asks capModelProvider for a run that actually needs a model
-// (createDoorIsModelRun/needsModel), so a Shell/exec launch never reaches
-// that check — a flag that folded it in unconditionally would read
-// "unavailable" for a run type the real launch door would happily admit.
-// The model-provider arm stays exactly where #1249 already puts it: client
-// side, gated on isAgent (workspaceModelProviderUnavailable, wizard-types.ts).
-//
-// decide's own step 1 exempts an operator before either of the above ever
-// reads a row, so this is always true for one. It carries no restriction
-// contents and no other caller's grants — a single derived bit, never the
-// "Only..." list itself.
-//
-// A resolution error answers false, never true: an error is never allowed to
-// read as availability, capAllowed's own rule. GetSiteConfig itself is the
-// caller's problem (see workspaceAvailabilitySiteConfig) — a site config that
-// could not be read degrades to "no providers configured", the same graceful
-// answer admissionStamper gives its own question, because this bit is
-// advisory (denyUserRequest is the real gate) and a degraded READ must not
-// turn into a failed LIST.
+// workspaceAvailableToCaller is available_to_you: would the launch path admit this workspace for the calling principal,
+// over exactly the two values that apply to EVERY run type: capWorkspace on the row's own id (denyUserRequest's field), and
+// the git-provider row every repo source's derived clone URL resolves to (admitRepoURL, the SAME derivation
+// denyUserWorkspaceProviders uses, including its "key on Provider, never Admitted" rule and legacy-open-mode no-op).
+// DELIBERATELY excludes the model-provider pin: enforceRunModelProvider asks capModelProvider only for a run that needs a
+// model (createDoorIsModelRun/needsModel), so a Shell/exec launch never reaches it and a flag folding it in would read
+// "unavailable" for a run type the real door admits; that arm stays client side, gated on isAgent (#1249).
+// decide's step 1 exempts an operator before either value reads a row, so this is always true for one. It carries no
+// restriction contents and no other caller's grants: a single derived bit.
+// A resolution error answers false, never true (capAllowed's own rule). A site config that could not be read degrades to
+// "no providers configured" (workspaceAvailabilitySiteConfig; as admissionStamper does) because this bit is advisory
+// (denyUserRequest is the real gate) and a degraded READ must not turn into a failed LIST.
 func (s *Server) workspaceAvailableToCaller(ctx context.Context, sc types.SiteConfig, ws types.Workspace) bool {
 	b := s.capBatchFor(ctx)
 	allowed, err := b.allowed(ctx, capWorkspace, ws.ID.String())

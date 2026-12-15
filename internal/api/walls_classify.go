@@ -53,7 +53,7 @@ func (v wallsVerdict) controlPlaneHost() bool {
 var wallsClassifyControl = wallsClassifySet(
 	"brokered:approvals", "brokered:mint", "brokered:recording", "brokered:scan-result",
 	"brokered:sso-token", "brokered:mcp:list-filtered", "brokered:assistant", "brokered:otlp", "brokered:run-input",
-	"brokered:guest-sensor",
+	"brokered:guest-sensor", "brokered:child-run",
 )
 
 // wallsClassifyToolAllow are the allow sources whose host is the control plane.
@@ -64,7 +64,8 @@ var wallsClassifyHoldRefused = wallsClassifySet("approval:expired", "approval:re
 
 // wallsClassifyFidelityDeny are the deny sources that report lost decisions. The marker
 // egress:dropped-decisions-<n> carries its count in the source, so it is matched by prefix.
-var wallsClassifyFidelityDeny = wallsClassifySet("builtin:spool-lost", "builtin:spool-full")
+// builtin:reserve-unavailable is a send the control plane kept no audit record for in time, so it was not made.
+var wallsClassifyFidelityDeny = wallsClassifySet("builtin:spool-lost", "builtin:spool-full", "builtin:reserve-unavailable")
 
 const wallsClassifyDroppedPrefix = "egress:dropped-decisions-"
 
@@ -79,7 +80,7 @@ var wallsClassifyFault = wallsClassifySet(
 // wallsClassifyToolDeny are the deny sources of a tool call refused by tool rules.
 var wallsClassifyToolDeny = wallsClassifySet(
 	"policy:tool-deny", "policy:tool-approve-each-unroutable", "policy:tool-approve-each-declined",
-	"brokered:mcp:tool-deny",
+	"brokered:mcp:tool-deny", "policy:tool-arg-deny", "brokered:mcp:tool-arg-deny",
 )
 
 // wallsClassifyRefusal are the deny sources that are a refusal by Wardyn, every one a guard or a rule.
@@ -99,6 +100,7 @@ var wallsClassifyRefusal = wallsClassifySet(
 	"brokered:git:push-rules", "brokered:git:push-too-large", "brokered:git:push-uninspectable",
 	"brokered:git:push-entry-underivable", "brokered:git:push-deny-all", "brokered:git:push-deny-all-forge",
 	"brokered:git:push-held", "brokered:git:push-held-unattended", "brokered:git:push-held-resend", "brokered:git:push-capability",
+	"brokered:git:ref-scope",
 	"brokered:git-pat", "brokered:git-pat:denied", "brokered:git-pat:repo", "brokered:git-pat:read-only",
 	"brokered:git-pat:api:denied", "brokered:ado:denied", "brokered:ado-git:denied",
 	// Doors.
@@ -106,12 +108,14 @@ var wallsClassifyRefusal = wallsClassifySet(
 	"brokered:kube-api:approval-denied", "brokered:kube-api:approval-closed",
 	"brokered:kube-api:approval-refused", "brokered:aws-sigv4:refused", "brokered:azure:denied",
 	// Models and MCP.
-	"brokered:local-model", "brokered:llm", "brokered:allowed-models", "brokered:provider-models",
+	"brokered:local-model", "brokered:llm", "brokered:allowed-models", "brokered:provider-models", "brokered:model-budget",
 	"brokered:mcp:unbound", "brokered:mcp:not-enabled", "brokered:mcp:encoding", "brokered:mcp:request",
 	"brokered:mcp:credential", "brokered:mcp:redirect", "brokered:mcp:direct",
 	"brokered:mcp:approval-denied", "brokered:mcp:approval-closed", "brokered:mcp:approval-refused",
-	"brokered:mcp:approval-sent", "brokered:mcp:list-unreadable", "brokered:mcp:header-mismatch",
+	"brokered:mcp:approval-sent", "brokered:mcp:list-unreadable", "brokered:mcp:descriptor-changed", "brokered:mcp:header-mismatch",
 	"brokered:mcp:relay-refused", "relay:mcp:unbound",
+	// An extra container: its name or address anywhere but its route.
+	"brokered:extra:direct",
 )
 
 func wallsClassifySet(sources ...string) map[string]struct{} {

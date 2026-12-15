@@ -133,3 +133,44 @@ func TestPG_DispatchNeverSendsTheBaselineMarkToTheSidecar(t *testing.T) {
 		t.Errorf("the rendered sidecar config carries the baseline mark: %s", raw)
 	}
 }
+
+// A direct baseline write commits with its own write row: one the store cannot append leaves the baseline as it
+// was, and a write that commits has exactly one write row in the audit table.
+func TestPG_EgressBaselineDirectWriteCommitsWithItsRow(t *testing.T) {
+	broken := true
+	e := newGovEnv(t, func(c *Config) {
+		c.RunnerAuditPrepare = func(_ context.Context, ev types.AuditEvent) (types.AuditEvent, error) {
+			if broken && ev.Action == egressBaselineWriteName {
+				ev.Data = json.RawMessage("{") // not JSON: the append fails inside the write's transaction
+			}
+			return ev, nil
+		}
+	})
+	t.Setenv(envGovernanceSecondHuman, "false")
+	ctx := context.Background()
+	const body = `{"baseline_hosts":["llm.corp.example"],"internal_host_suffixes":[]}`
+	if w := e.call(e.alice, http.MethodPut, egressBaselinePath, body); w.Code != http.StatusInternalServerError {
+		t.Fatalf("write whose row cannot be appended = %d %s, want 500", w.Code, w.Body)
+	}
+	stored := func() []string {
+		sc, err := e.pg.GetSiteConfig(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return egressBaselineState(sc).BaselineHosts
+	}
+	if got := stored(); len(got) != 0 {
+		t.Fatalf("baseline = %v after a write whose row was not appended, want it unchanged", got)
+	}
+	broken = false
+	if w := e.call(e.alice, http.MethodPut, egressBaselinePath, body); w.Code != http.StatusOK {
+		t.Fatalf("write = %d %s, want 200", w.Code, w.Body)
+	}
+	var n int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE action = $1`, egressBaselineWriteName).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("write rows in the audit table = %d, %v; want 1", n, err)
+	}
+	if got := stored(); !slices.Equal(got, []string{"llm.corp.example"}) {
+		t.Fatalf("baseline = %v, want the write", got)
+	}
+}

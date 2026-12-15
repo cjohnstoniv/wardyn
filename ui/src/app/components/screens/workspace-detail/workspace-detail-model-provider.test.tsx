@@ -37,9 +37,10 @@ vi.mock("../../../lib/api/permissions", async () => {
 
 import { DENIED } from "../../../lib/permissions-copy";
 import { WorkspaceDetailScreen } from "./workspace-detail";
+import { makeWorkspace } from "../../../../test/factories";
 
 function ws(over: Partial<Workspace> = {}): Workspace {
-  return { id: "ws-1", name: "payments", kind: "repo", source: "acme/payments", ref: "main", status: "scanned", created_at: "", updated_at: "", ...over };
+  return makeWorkspace({ id: "ws-1", name: "payments", kind: "repo", source: "acme/payments", ref: "main", status: "scanned", created_at: "", updated_at: "", ...over });
 }
 
 function setupStatus(overrides: Partial<SetupStatus> = {}): SetupStatus {

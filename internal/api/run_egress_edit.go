@@ -26,25 +26,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// A live egress edit (PATCH /runs/{id}/egress) narrows a running run's egress at once: it removes
-// allowlist entries and adds denies, and never adds a host, so widening a live run stays an approval.
-// It is applied by the live revive path (run_revive.go): a new proxy built from the run's stored
-// config under a fresh run token, with the edit applied after the final seal, at the owner-ceiling
-// re-assertion. Each removed or denied host is withheld there as a profile deny is, so the credential
-// lanes to it are dropped, or the edit is refused where a lane cannot go (the git broker, the Azure
-// CLI and kubectl doors). A removed host is denied as well, so a later first-use approval in this run
-// cannot reopen it; widening the run again is a new run or an approval of another host.
+// A live egress edit (PATCH /runs/{id}/egress) narrows a running run's egress at once: it removes allowlist entries and adds
+// denies, and never adds a host, so widening a live run stays an approval. It is applied by the live revive path: a new proxy
+// built from the run's stored config with the edit applied after the final seal. Each removed or denied host is withheld there as
+// a profile deny is, so the credential lanes to it are dropped, or the edit is refused where a lane cannot go (git broker, Azure
+// CLI, kubectl). A removed host is denied as well, so a later first-use approval cannot reopen it; widening again is a new run or
+// an approval of another host.
 //
-// Every 4xx refusal comes before the revive replaces anything. Past it, the edited
-// config is stored in the edit's own policy generation write, before the replace, so every
-// revive that reads that generation starts from it (advanceRunPolicyGeneration). The answer waits for the new proxy's own readback (run_proxy_readback.go) of the start the
-// edit recorded: 200 only once that start is enforced. Otherwise the answer names what is known:
-// egress_edit_unconfirmed once the new proxy's stop is confirmed (its containment recorded on the
-// start, or confirmed by the edit's own stop), egress_edit_containment_unresolved while it is not, and
-// egress_edit_superseded when another revive replaced the start. A config that could not be stored
-// takes no generation and no start, and the run keeps its current proxy. A report under the pre-edit
-// proxy's token is stale for that start, so it can never confirm the edit. An edit is never a legacy
-// start: a run whose runner or proxy image predates the readback is refused before anything changes.
+// Every 4xx refusal comes before the revive replaces anything. Past it, the edited config is stored in its own generation write,
+// before the replace; one that could not be stored takes no generation and no start. The answer waits for the new proxy's
+// readback of the start the edit recorded: 200 only once that start is enforced, else egress_edit_unconfirmed once the new
+// proxy's stop is confirmed, egress_edit_containment_unresolved while it is not, and egress_edit_superseded when another revive
+// replaced the start. An edit is never a legacy start: a run whose runner or proxy image predates the readback is refused first.
 
 // egressEditPoll is how often an edit reads its start while it waits for the readback, and
 // egressEditWait bounds that wait past the start's own deadline. Variables so a test can shorten them.
@@ -137,12 +130,41 @@ type liveEgressEdit struct {
 	// setting instead of applying dispatch's rule (raiseRevivedScrub). A runner that cannot narrow in place may predate
 	// the scrub, and refusing a narrowing is worse than leaving the run as unscrubbed as it already was.
 	keepStoredScrub bool
+	// narrowingFallback is set on an edit's fallback revive only, by editRunEgressOnce, once the edit is known to
+	// narrow (narrowsOnly): that revive skips the admission walls an edit cannot widen (reviveCeilingAdmittingFor)
+	// and keeps the ceiling's re-assertion. No request field sets it, and a move's edits never do.
+	narrowingFallback bool
 }
+
+// narrowsOnly is whether the edit can only subtract: it names at least one host to remove or deny, and
+// liveEgressEdit carries no field that adds one (egressEditRequest has none, and decodeStrict refuses any other).
+// A field that could widen must make this false.
+func (e liveEgressEdit) narrowsOnly() bool { return len(e.remove)+len(e.deny) > 0 }
 
 // egressEditMark is the key an edit holds in s.reviving for its whole request, readback included, so
 // a second edit of the run is refused (egress_edit_in_progress). Its own type keeps it apart from the
 // revive's run-id key in the same map.
 type egressEditMark uuid.UUID
+
+// editInProgressRefusal refuses an edit's revive while the run's active start is pending with a deadline, the rule
+// narrowStateRow holds an in-place edit to: another edit's start, on any replica, is still to be answered. Its caller
+// holds the run's lock, so a start recorded after this read is one this revive supersedes in order. A plain revive
+// (no edits) is not refused here.
+func (s *Server) editInProgressRefusal(ctx context.Context, run types.AgentRun, edits []liveEgressEdit) *reviveError {
+	starts, ok := s.cfg.Store.(store.RunProxyStarts)
+	if len(edits) == 0 || !ok {
+		return nil
+	}
+	active, found, err := starts.ActiveProxyStart(ctx, run.ID)
+	switch {
+	case err != nil:
+		return reviveRefused(http.StatusServiceUnavailable, reasonReviveConfigUnreadable, loggedMsg(ctx, "read the run's proxy start", err))
+	case found && active.State == types.ProxyStartPending && active.Deadline != nil:
+		return reviveRefused(http.StatusConflict, reasonEgressEditInProgress,
+			"an egress edit of this run is already in progress; try again when it answers")
+	}
+	return nil
+}
 
 // mountRunReviveRoutes registers a run's revive and its live egress edit: both owner or super admin,
 // and both replace the run's proxy. They open no shell, so #1476 leaves them.
@@ -154,16 +176,21 @@ func (s *Server) mountRunReviveRoutes(r chi.Router) {
 // handleEditRunEgress is PATCH /api/v1/runs/{id}/egress: the owner (or a super admin, acting with the
 // owner's authority, as for revive) narrows a live run's egress.
 func (s *Server) handleEditRunEgress(w http.ResponseWriter, r *http.Request) {
-	id, ok := parseIDParam(w, r, "id", "run")
+	// The edit's clock (editCtx) starts here, before the first admission read, so the reads that precede the revive
+	// count against the same budget. The request itself stays the audit row's and the outcome's.
+	ectx, cancel := editCtx(r.Context())
+	defer cancel()
+	rq := r.WithContext(ectx)
+	id, ok := parseIDParam(w, rq, "id", "run")
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrSuperAdmin)
-	if !ok || windowsVMDoorRefusal(run, "egress edit").write(s, w, r) { // before an in-place narrow, which never revives
+	run, ok := s.getRunForAccess(w, rq, id, s.ownsRunOrSuperAdmin)
+	if !ok || firstRefusal(windowsVMDoorRefusal(run, "egress edit"), s.adoptedRunDoorRefusal(ectx, run, "egress edit")).write(s, w, rq) { // before an in-place narrow, which never revives
 		return
 	}
 	var req egressEditRequest
-	if !decodeStrict(w, r, &req) {
+	if !decodeStrict(w, rq, &req) {
 		return
 	}
 	edit, msg := req.validate()
@@ -171,7 +198,7 @@ func (s *Server) handleEditRunEgress(w http.ResponseWriter, r *http.Request) {
 		writeErrorReason(w, http.StatusBadRequest, reasonEgressEditInvalid, msg)
 		return
 	}
-	res, rerr := s.editRunEgress(r, run, edit)
+	res, rerr := s.editRunEgress(ectx, r, run, edit)
 	if rerr != nil {
 		writeErrorReason(w, rerr.status, rerr.reason, rerr.msg)
 		return
@@ -252,14 +279,12 @@ func editedHost(host string, entries []string) bool {
 
 // editRunEgress refuses an edit the run cannot take before anything changes, holds the edit's mark,
 // and replaces the run's proxy through the live revive path with the edit applied. Every outcome
-// past the body check writes one run.egress.edit row.
-func (s *Server) editRunEgress(r *http.Request, run types.AgentRun, edit liveEgressEdit) (egressEditResult, *reviveError) {
+// past the body check writes one run.egress.edit row. ectx is the edit's ctx (editCtx) from its first check:
+// its request-bound calls end by the first of the edit's ends, as when its caller stops waiting, and the
+// deadline and the hard end ride on it to every window and run's end the answer waits on. The audit row stays
+// on the request.
+func (s *Server) editRunEgress(ectx context.Context, r *http.Request, run types.AgentRun, edit liveEgressEdit) (egressEditResult, *reviveError) {
 	actorType, actor := actorFromRequest(r)
-	// The edit's ends (editCtx). Its request-bound calls end by the first, as when its caller stops waiting, and
-	// the deadline and the hard end ride on the ctx to every window and run's end the answer waits on. The audit
-	// row stays on the request.
-	ectx, cancel := editCtx(r.Context())
-	defer cancel()
 	res, rerr := s.editRunEgressOnce(r.WithContext(ectx), run, edit)
 	fctx, cancelFate := editDetached(ectx, killCascadeTimeout)
 	defer cancelFate()
@@ -319,6 +344,8 @@ func (s *Server) editRunEgressOnce(r *http.Request, run types.AgentRun, edit liv
 	if inPlace == nil {
 		fallback := edit
 		fallback.keepStoredScrub = true // a narrowing is never refused for the scrub (liveEgressEdit.keepStoredScrub)
+		// nor for a wall it cannot widen (liveEgressEdit.narrowingFallback)
+		fallback.narrowingFallback = edit.narrowsOnly()
 		res, rerr = s.reviveFromRequest(r, run, false, fallback)
 	}
 	// A revive that put the run back to lost words its own stop from a lost mark that may only have
@@ -328,7 +355,7 @@ func (s *Server) editRunEgressOnce(r *http.Request, run types.AgentRun, edit liv
 	case rerr != nil && !lost:
 		return egressEditResult{}, egressEditRefusal(rerr, s.egressEditRunnerToUpdate(run))
 	case lost && res.generation < 1: // lost before a start was recorded: no start to fence a stop on
-		return egressEditResult{}, egressEditUnresolved(rerr.reason, nil)
+		return egressEditResult{}, egressEditUnresolved(rerr.reason)
 	}
 	// The wait outlives a caller who stops waiting: its end decides whether the proxy keeps running. It ends by
 	// the edit's deadline, so a stop it leads to keeps its whole window, and that stop's tail runs to the hard
@@ -350,7 +377,7 @@ func (s *Server) editRunEgressOnce(r *http.Request, run types.AgentRun, edit liv
 	case wait != nil:
 		return egressEditResult{}, wait
 	case rerr != nil: // never enforced after the revive failed it; read as unresolved, never as stopped
-		return egressEditResult{}, egressEditUnresolved("readback failed", nil)
+		return egressEditResult{}, egressEditUnresolved("readback failed")
 	}
 	return egressEditResult{PolicyGeneration: res.generation}, nil
 }
@@ -399,7 +426,8 @@ func (s *Server) egressEditSupported(ctx context.Context, run types.AgentRun) *r
 	return nil
 }
 
-// awaitEgressEditReadback waits for the run's start under gen to be enforced, and answers nil then.
+// awaitEgressEditReadback waits for the run's start under gen to be enforced, and answers nil then. A report under the
+// pre-edit proxy's token is stale for that start, so it can never confirm the edit.
 // Every other end answers why, and claims the proxy stopped only once ContainedAt is recorded for gen.
 // A failed start is contained under the run's lock, fenced on gen (containProxyStart): by its report's
 // handler, by expireProxyStart (which this wait runs past the database's deadline), or by this wait,
@@ -422,7 +450,7 @@ func (s *Server) awaitEgressEditReadback(ctx context.Context, runID uuid.UUID, g
 		case p.State == types.ProxyStartFailed && p.ContainedAt != nil:
 			return egressEditUnconfirmed("start_failed")
 		case p.State == types.ProxyStartFailed && p.ContainmentError != "":
-			return egressEditUnresolved("start_failed", errors.New(p.ContainmentError))
+			return unresolvedEditStart(ctx, runID, gen, "start_failed", errors.New(p.ContainmentError))
 		case p.State == types.ProxyStartFailed:
 			why = "start_failed"
 			egressEditSawUncontained()
@@ -439,7 +467,7 @@ func (s *Server) awaitEgressEditReadback(ctx context.Context, runID uuid.UUID, g
 		case <-time.After(egressEditPoll):
 		}
 	}
-	return egressEditUnresolved(why, ctx.Err())
+	return unresolvedEditStart(ctx, runID, gen, why, ctx.Err())
 }
 
 // egressEditSawUncontained runs when an edit reads its start failed with no containment recorded yet.
@@ -465,7 +493,7 @@ func (s *Server) containEditStart(ctx context.Context, runID uuid.UUID, gen int,
 	case errors.Is(c.Err, errRunOpBusy):
 		return nil, false
 	default:
-		return egressEditUnresolved("start_failed", c.Err), true
+		return unresolvedEditStart(ctx, runID, gen, "start_failed", c.Err), true
 	}
 }
 
@@ -478,19 +506,19 @@ func (s *Server) stopEditStart(ctx context.Context, runID uuid.UUID, gen int, pe
 	defer cancel()
 	lctx, unlock, err := s.lockRunOp(ctx, runID)
 	if err != nil {
-		return egressEditUnresolved(why, err)
+		return unresolvedEditStart(ctx, runID, gen, why, err)
 	}
 	defer unlock()
 	st, _ := s.cfg.Store.(store.RunProxyStarts) // egressEditSupported refused a store without starts
 	switch p, found, err := st.ActiveProxyStart(lctx, runID); {
 	case err != nil:
-		return egressEditUnresolved(why, err)
+		return unresolvedEditStart(ctx, runID, gen, why, err)
 	case found && p.Generation > gen:
 		return egressEditSuperseded(persisted)
 	}
 	run, err := s.cfg.Store.GetRun(lctx, runID)
 	if err != nil {
-		return egressEditUnresolved(why, err)
+		return unresolvedEditStart(ctx, runID, gen, why, err)
 	}
 	// An end whose write failed (errRunEndUnwritten) after a confirmed proxy stop: an abandoned start
 	// is in no start sweep, so the edit retries it (both stops are idempotent), and only a retry that
@@ -513,7 +541,7 @@ func (s *Server) stopEditStart(ctx context.Context, runID uuid.UUID, gen int, pe
 			strconv.Itoa(int(runTokenLapseAfter/time.Minute)) + " minutes after its last renewal"
 		return out
 	case err != nil:
-		return egressEditUnresolved(why, err)
+		return unresolvedEditStart(ctx, runID, gen, why, err)
 	}
 	return egressEditUnconfirmed(why)
 }
@@ -563,13 +591,22 @@ func egressEditSuperseded(persisted bool) *reviveError {
 }
 
 // egressEditUnresolved is the 503 of an edit whose new proxy did not confirm it and whose stop is not
-// confirmed yet: the run is lost or being stopped, and the readback sweep or the lease sweep retries it.
-func egressEditUnresolved(why string, err error) *reviveError {
-	msg := "the run's new proxy did not confirm the edited policy (" + why + "); stopping it is not confirmed yet, and the run is being stopped"
+// confirmed yet: the run is lost or being stopped, and the readback sweep or the lease sweep retries it. It names
+// the stable why only; the backend's own words stay in the log (unresolvedEditStart).
+func egressEditUnresolved(why string) *reviveError {
+	return &reviveError{status: http.StatusServiceUnavailable, reason: reasonEgressEditContainmentUnresolved, lost: true,
+		msg: "the run's new proxy did not confirm the edited policy (" + why + "); stopping it is not confirmed yet, and the run is being stopped"}
+}
+
+// unresolvedEditStart is egressEditUnresolved for the edit of run runID's start gen, with the cause (a store, lock or
+// stop error, or the stored containment error) written to the operator log with the run and generation, not to the
+// answer.
+func unresolvedEditStart(ctx context.Context, runID uuid.UUID, gen int, why string, err error) *reviveError {
 	if err != nil {
-		msg += ": " + err.Error()
+		slog.WarnContext(ctx, "wardynd: a live egress edit's new proxy is not confirmed stopped",
+			slog.String("run_id", runID.String()), slog.Int("generation", gen), slog.String("why", why), slog.Any("err", err))
 	}
-	return &reviveError{status: http.StatusServiceUnavailable, reason: reasonEgressEditContainmentUnresolved, lost: true, msg: msg}
+	return egressEditUnresolved(why)
 }
 
 // egressEditUnsupportedMsg is the 409 egress_edit_unsupported of an edit whose substrate cannot replace the run's proxy or confirm a new one's policy: what to do, not the runner's error.

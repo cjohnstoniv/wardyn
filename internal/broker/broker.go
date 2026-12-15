@@ -622,6 +622,10 @@ type githubScope struct {
 	// from Permissions or the git lane's clamp.
 	API          bool                 `json:"api,omitempty"`
 	Capabilities []ghscope.Capability `json:"capabilities,omitempty"`
+	// ReadRefs is the refs a ref-scoped repository may be fetched from,
+	// enforced by the run's proxy (types.GitHubReadRefAllowed). Nil: not
+	// ref-scoped. The minted installation token is not narrowed by it.
+	ReadRefs *[]string `json:"read_refs,omitempty"`
 }
 
 func (b *Broker) mintGitHub(ctx context.Context, caller *identity.Claims, spec types.GrantSpec, ttl time.Duration) (Minted, error) {
@@ -699,7 +703,9 @@ func (b *Broker) githubAPIPermissions(ctx context.Context, sc githubScope) (map[
 	out := map[string]string{"metadata": "read"}
 	for perm, level := range want {
 		if have, ok := app[perm]; ok && perm != "metadata" {
-			out[perm] = minLevel(level, have)
+			if lvl, ok := minLevel(level, have); ok {
+				out[perm] = lvl
+			}
 		}
 	}
 	return out, nil

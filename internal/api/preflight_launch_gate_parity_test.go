@@ -85,6 +85,7 @@ var preflightInlinedWrappers = map[string]string{
 	"authorizeRequestDrive":       "run_drive_authorization.go",
 	"authorizeRequestDrives":      "run_drives.go",
 	"authorizeRunModelProvider":   "run_provider_authorization.go",
+	"reviewManagedSettings":       "preflight.go",
 }
 
 var preflightGateExceptions = map[string]string{
@@ -119,10 +120,11 @@ var policyPreviewGateExceptions = map[string]string{
 	"imageAdmission":             "preview reads no registry; it reports image_admission \"checked at launch\" (imageAdmissionPreview) instead",
 	"imageAdmissionOf":           "preview reads no registry; it reports image_admission \"checked at launch\" (imageAdmissionPreview) instead",
 	"runTraceID":                 "preview writes no run row to carry a trace id, and the call never refuses a launch",
+	"managedSettingsRefusal":     "preview resolves no runner, so it cannot say whether the managed settings file reaches one; create and preflight refuse an imposed hold there",
 	"runInputsRefusal":           "preview judges a policy, not a launch: it reads no person's uploaded inputs, and a run's inputs have no bearing on what the policy allows; create and preflight refuse them",
 }
 
-const policyPreviewGateExceptionsMax = 15 // 15: runTraceID names a run row's trace id and refuses nothing, so the preview, which writes no row, has nothing to reproduce; 14: run inputs are read at create and preflight only (the preview reads no uploads); 13: the extra-containers admission step calls imageAdmissionOf directly; the preview reads no registry, as for imageAdmission.
+const policyPreviewGateExceptionsMax = 16 // 16: managedSettingsRefusal needs the runner the preview never resolves; 15: runTraceID names a run row's trace id and refuses nothing, so the preview, which writes no row, has nothing to reproduce; 14: run inputs are read at create and preflight only (the preview reads no uploads); 13: the extra-containers admission step calls imageAdmissionOf directly; the preview reads no registry, as for imageAdmission.
 
 // wantRunFoldSteps pins runFoldSteps: every step, in order, with the doors it
 // runs at. A lane adding a gate adds its step here in the same commit; a step
@@ -153,9 +155,11 @@ var wantRunFoldSteps = []pinnedStep{
 	{"stepResources", foldCreate | foldPreflight | foldPreview},
 	{"stepContainersBudget", foldCreate | foldPreflight | foldPreview},
 	{"stepContainersRecording", foldCreate | foldPreflight | foldPreview},
+	{"stepContainersNetwork", foldCreate | foldPreflight | foldPreview},
 	{"stepLocalEligibility", foldCreate | foldPreflight | foldPreview},
 	{"stepConfinement", foldCreate | foldPreflight | foldPreview},
 	{"stepPlacementCapability", foldCreate | foldPreflight | foldPreview},
+	{"stepPodAdoption", foldCreate | foldPreflight | foldPreview},
 	{"stepImageBuild", foldCreate | foldPreflight | foldPreview},
 	{"stepGPU", foldCreate | foldPreflight | foldPreview},
 	{"stepContainersPlacement", foldCreate | foldPreflight | foldPreview},
@@ -167,6 +171,7 @@ var wantRunFoldSteps = []pinnedStep{
 	{"stepDenyLists", foldCreate | foldPreflight | foldPreview},
 	{"stepAWSCLIProfile", foldCreate | foldPreflight | foldPreview},
 	{"stepAllowedModelsChecked", foldCreate | foldPreflight | foldPreview},
+	{"stepModelBudgetMetered", foldCreate | foldPreflight | foldPreview},
 	{"stepAutonomy", foldCreate | foldPreflight | foldPreview},
 	{"stepToolPolicy", foldCreate | foldPreflight | foldPreview},
 	{"stepNoNetwork", foldCreate | foldPreflight | foldPreview},

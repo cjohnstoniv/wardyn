@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -61,6 +62,32 @@ type Request struct {
 	// TLS is the key-exchange evidence of the connections this request crossed, proxy-local and never sent:
 	// the sink lifts it into DecisionLog.AgentTLSGroup and OriginTLSGroup. Nil outside a terminated tunnel.
 	TLS *TLSEvidence `json:"-"`
+	// Reserved is where the control-plane record kept for this request before it was sent is noted, shared by every
+	// row the request writes, proxy-local and never sent: the sink lifts its id into DecisionLog.Reservation when
+	// it emits the row. Nil when the run reserves nothing.
+	Reserved *Reservation `json:"-"`
+}
+
+// Reservation holds the id of the record the control plane kept for a request before the proxy sent it. A row is
+// built before the send and emitted after it, so the id is read when the row is emitted.
+type Reservation struct{ id atomic.Pointer[uuid.UUID] }
+
+// Set records id as the latest reservation of the request.
+func (r *Reservation) Set(id uuid.UUID) {
+	if r != nil {
+		r.id.Store(&id)
+	}
+}
+
+// ID is the latest reservation recorded, uuid.Nil when there is none or r is nil.
+func (r *Reservation) ID() uuid.UUID {
+	if r == nil {
+		return uuid.Nil
+	}
+	if id := r.id.Load(); id != nil {
+		return *id
+	}
+	return uuid.Nil
 }
 
 // DecisionLog is the structured record streamed to the control plane for
@@ -70,6 +97,9 @@ type DecisionLog struct {
 	Decision   Decision   `json:"decision"`
 	RuleSource string     `json:"rule_source"` // "policy" | "approval:<id>" | "builtin:private-ip" | "builtin:resolve-failed" | ...
 	ApprovalID *uuid.UUID `json:"approval_id,omitempty"`
+	// Reservation is the id of the egress.reserve row the send was reserved under; absent on a send that was not
+	// must-record, and on a run whose proxy does not reserve.
+	Reservation *uuid.UUID `json:"reservation,omitempty"`
 	// GivenBackUse marks an allow released by a once approval the proxy had given back (refundOnce): the request
 	// it describes is the second use of that approval, and the failure rows it leaves name the approval. It stays
 	// inside the proxy process and is never on the wire.
@@ -166,6 +196,10 @@ type DecisionLog struct {
 	// DNS, when non-nil, makes this row one DNS query from the run's sandbox,
 	// written as run.dns.query and never as an egress decision.
 	DNS *DNSQuery `json:"dns,omitempty"`
+	// GitTransfer, when non-nil, makes this row the byte counts of one brokered git request the forge answered,
+	// written as egress.git.transfer once the answer's relay ended. It is not a decision: the request's allow row
+	// was written before the answer.
+	GitTransfer *GitTransfer `json:"git_transfer,omitempty"`
 	// AgentTLSGroup and OriginTLSGroup are the key-exchange groups negotiated on the two legs of this request's
 	// connections, each as crypto/tls names it (X25519MLKEM768, X25519, ...), TLSGroupPlaintext for a leg without
 	// TLS, or TLSGroupUnknown for a leg the proxy did not observe (a tunnel it did not terminate, an https response with
@@ -229,6 +263,38 @@ func (q *DNSQuery) AuditOutcome() string {
 		return "success"
 	}
 	return "denied"
+}
+
+// GitTransfer is the byte counts of one brokered git request the forge answered. BytesOut is the request-body
+// bytes the proxy sent the forge, every attempt of the request included. BytesIn is the answer-body bytes the
+// proxy read from the forge, which a later filter may shrink before the run sees them. Ending is
+// GitTransferComplete when the answer was read to its end, else GitTransferCut.
+type GitTransfer struct {
+	BytesOut int64  `json:"bytes_out"`
+	BytesIn  int64  `json:"bytes_in"`
+	Ending   string `json:"ending"`
+}
+
+// The endings of a git transfer.
+const (
+	GitTransferComplete = "complete"
+	GitTransferCut      = "cut"
+)
+
+// GitTransferAction is the audit action of a git transfer row.
+const GitTransferAction = "egress.git.transfer"
+
+// AuditFields adds t's fields to an egress.git.transfer row's data.
+func (t *GitTransfer) AuditFields(data map[string]any) {
+	data["bytes_out"], data["bytes_in"], data["ending"] = t.BytesOut, t.BytesIn, t.Ending
+}
+
+// AuditOutcome is the row's outcome: success for an answer read to its end, failure for a relay that stopped early.
+func (t *GitTransfer) AuditOutcome() string {
+	if t.Ending == GitTransferComplete {
+		return "success"
+	}
+	return "failure"
 }
 
 // ModelUsage is one model call's token counts, read from the provider's own

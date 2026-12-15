@@ -28,41 +28,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/version"
 )
 
-// Revive and restart with current limits (long-holds design rev 4, §4.1,
-// RL-10 and RL-11). A run lost to a control-plane outage still has its agent
-// running and its proxy stopped and removed (run_lost.go). Revive gives it a
-// new proxy built from the run's stored config (run_proxy_config.go), with
-// only two things changed: a fresh
-// run token, and the owner's CURRENT profile denies unioned over the frozen
-// policy. The same path restarts a live run's proxy, which is how an admin
-// brings a standing run onto current limits and a current proxy release.
-//
-// A run lost to a reboot has its agent stopped too, its files kept in the
-// container's writable layer. Its revive is the same new proxy, and then the
-// agent started again behind it (runner.SandboxStarter): never before, so the
-// agent's first byte out goes through the rewritten config. The image's
-// agent-run sees it has booted before and revives rather than re-seeding
-// (`agent-run --revive`; Claude Code continues its conversation). Only the
-// run's own page does this; the admin bulk restart is proxy-only.
-//
-// An outage run's agent is stopped the same way once its end passes while it
-// is still lost, but its lost_reason stays outage (run_lost.go); this is
-// detected by probing the agent's own status rather than trusted from the
-// label, and takes the same start-again path a reboot does. The proxy image is pulled before the claim below, never after, so
-// the window a watcher sweep must leave the run alone in covers only a fast
-// create+start, not a pull; keepRebootedRun (run_lost.go) is the guard
-// that actually leaves it alone.
-//
-// Authority is the OWNER's, never the caller's: an admin's own ceiling is
-// empty (effectiveCeiling's operator short-circuit), so resolving the caller
-// would let an admin's click strip a member's limits. The ceiling comes from
-// the profile captured on the run at create, and a run whose profile no longer
-// exists is refused. The policy is never re-resolved; the rewrite only adds
-// denies and removes credential lanes, and the rest of the owner's authority
-// is re-checked as run_owner_authority.go describes. The old config comes
-// from the run's stored row (run_proxy_config.go), never from the proxy
-// container, and the per-run MITM CA inside it is carried over, so an agent
-// still running keeps trusting its proxy.
+// Revive and restart with current limits. A run lost to a control-plane outage keeps its agent but loses its proxy
+// (run_lost.go); revive builds a new proxy from the run's stored config (run_proxy_config.go) with a fresh run token and
+// the owner's CURRENT profile denies unioned over the frozen policy. The same path restarts a live run's proxy.
+// A run lost to a reboot (or an outage run whose end passed, probed from the agent's own status, lost_reason stays outage)
+// also has its agent stopped: after the new proxy it is started again (runner.SandboxStarter), never before, so its first
+// byte out uses the rewritten config; agent-run --revive resumes rather than re-seeds. Only the run's own page does this;
+// the admin bulk restart is proxy-only. The proxy image is pulled before the claim, so the window a watcher sweep must
+// leave the run alone covers only create+start; keepRebootedRun (run_lost.go) is the guard that leaves it alone.
+// Authority is the OWNER's, never the caller's: an admin's own ceiling is empty (effectiveCeiling's operator short-circuit),
+// so the caller's click would strip a member's limits. The ceiling comes from the profile captured on the run at create (a
+// run whose profile no longer exists is refused); the policy is never re-resolved. The old config comes from the stored row,
+// never the proxy container, and its per-run MITM CA is carried over so a running agent keeps trusting its proxy.
 
 // reviveBulkMax bounds one admin restart request.
 const reviveBulkMax = 100
@@ -88,31 +65,6 @@ type jtiRevoker interface {
 	RevokeJTI(ctx context.Context, jti string, runID uuid.UUID) error
 }
 
-// reviveError is a revive refusal: status is the HTTP answer, reason the
-// machine-readable wire reason (#656 slice 3 — the same one recordAudit
-// already wrote for every refusal below), lost says the revive failed after its claim with the run's
-// proxy gone or going (so an egress edit awaits its containment), and fate is what reloseRun persisted.
-type reviveError struct {
-	status int
-	msg    string
-	reason string // errorBody.Reason, and adminRestartResult.Reason in a bulk restart
-	lost   bool
-	fate   reloseFate // a bulk restart's lost_again is fate == relostLost, as the audit row's is
-}
-
-func (e *reviveError) Error() string { return e.msg }
-
-func reviveRefused(status int, reason, msg string) *reviveError {
-	return &reviveError{status: status, reason: reason, msg: msg}
-}
-
-// reviveUnsupported is the refusal for a run whose substrate cannot replace
-// its proxy (runner.ErrReviveUnsupported): a 409 with reasonReviveUnsupported,
-// the same on the single-run revive and in each bulk-restart result.
-func reviveUnsupported() *reviveError {
-	return &reviveError{status: http.StatusConflict, msg: runner.ErrReviveUnsupported.Error(), reason: reasonReviveUnsupported}
-}
-
 // reviveResult is what a revive or restart reports.
 type reviveResult struct {
 	RunID        uuid.UUID `json:"run_id"`
@@ -131,7 +83,7 @@ func (s *Server) handleReviveRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrSuperAdmin)
+	run, ok := s.getRunForAccess(w, r, id, s.ownsRunOrSuperAdmin)
 	if !ok {
 		return
 	}
@@ -146,7 +98,7 @@ func (s *Server) handleReviveRun(w http.ResponseWriter, r *http.Request) {
 // reviveFromRequest refuses a Windows VM run and applies the local-mode rule, then revives run. startAgent
 // allows a run lost to a reboot, whose agent must be started again. edits are an egress edit's (run_egress_edit.go).
 func (s *Server) reviveFromRequest(r *http.Request, run types.AgentRun, startAgent bool, edits ...liveEgressEdit) (reviveResult, *reviveError) {
-	if rf := windowsVMDoorRefusal(run, "revive"); rf != nil {
+	if rf := firstRefusal(windowsVMDoorRefusal(run, "revive"), s.adoptedRunDoorRefusal(r.Context(), run, "revive")); rf != nil {
 		return reviveResult{}, reviveRefused(rf.status, rf.body.Reason, rf.body.Error)
 	}
 	actorType, actor := actorFromRequest(r)
@@ -207,6 +159,11 @@ func (s *Server) reviveSupported(ctx context.Context, run types.AgentRun, startA
 // lost with its proxy and agent stopped, so it never runs without the proxy it
 // was promised. edits, from a live egress edit only, narrow the config at the ceiling's re-assertion.
 func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorType types.ActorType, actor string, startAgent bool, edits ...liveEgressEdit) (reviveResult, *reviveError) {
+	// The one function that replaces a run's proxy, so a pod the platform created never reaches it, whatever door
+	// called (reviveFromRequest refuses it first, with the local-mode rule's order).
+	if rerr := s.adoptedReviveRefusal(ctx, run); rerr != nil {
+		return reviveResult{}, rerr
+	}
 	reviver, rv, starter, rebooted, rerr := s.reviveSupported(ctx, run, startAgent)
 	if rerr != nil {
 		return reviveResult{}, rerr
@@ -234,8 +191,11 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 	runnerDeadline := time.Now().Add(reviveRunnerTimeout)
 	ctx, endRunnerCalls := context.WithDeadline(ctx, runnerDeadline)
 	defer endRunnerCalls()
+	if rerr := s.editInProgressRefusal(ctx, run, edits); rerr != nil {
+		return reviveResult{}, rerr
+	}
 
-	c, rerr := s.reviveCeilingAdmitting(ctx, run, actorType, actor)
+	c, rerr := s.reviveCeilingAdmittingFor(ctx, run, actorType, actor, narrowingFallbackOf(edits))
 	if rerr != nil {
 		return reviveResult{}, rerr
 	}
@@ -262,7 +222,7 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 	sealPerEntryRules(cfg, layers) // the restriction's push and tool rules, in the form the config carries
 	// A restriction can add review paths to a run stored without any, so the removal hold is raised here and
 	// the runner's settings are checked again for it, before the claim. It is never lowered.
-	if rerr := s.reviveRaisedHoldRefusal(run, cfg); rerr != nil {
+	if rerr := s.reviveHoldOrBudgetRefusal(ctx, run, cfg, actorType, actor); rerr != nil {
 		return reviveResult{}, rerr
 	}
 	reassertDenyAllPushes(cfg, layers) // before revivePATNarrowing reads it
@@ -285,13 +245,7 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 	if rerr != nil {
 		return reviveResult{}, rerr
 	}
-	if rerr := s.reviveCapPrecheck(ctx, run, rebooted); rerr != nil {
-		return reviveResult{}, rerr
-	}
-	if rerr := s.reviveLocalContained(ctx, run); rerr != nil {
-		return reviveResult{}, rerr
-	}
-	if rerr := s.reviveRecoverContainment(ctx, run, actorType, actor); rerr != nil {
+	if rerr := s.reviveCapAndContainment(ctx, run, rebooted, actorType, actor); rerr != nil {
 		return reviveResult{}, rerr
 	}
 	retiring := cfg.RunToken
@@ -362,7 +316,7 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 		"dropped_broker_lanes":    re.droppedLane,
 		"proxy_release":           version.Version,
 	}
-	maps.Copy(data, imageMark)
+	maps.Copy(data, reviveRowMarks(imageMark, edits))
 	s.stampLiveRevive(run)
 	// The old proxy's renewed token ids are read before the new proxy starts, in the same statement
 	// that makes the fresh token the only one a renewal may present: a renewal by the old proxy after
@@ -394,6 +348,17 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 	return reviveResult{RunID: run.ID, DeniedAdded: nonNilStrings(re.added), ProxyRelease: version.Version, AgentStarted: rebooted, generation: gen}, nil
 }
 
+// reviveRowMarks is the run.revive row's image admission marks, with the walls a narrowing edit's fallback revive
+// skipped (narrowingAdmissionWalls), so the record shows what that edit was not held to.
+func reviveRowMarks(image map[string]any, edits []liveEgressEdit) map[string]any {
+	out := map[string]any{}
+	maps.Copy(out, image)
+	if narrowingFallbackOf(edits) {
+		out["admission_walls_skipped"] = narrowingAdmissionWalls
+	}
+	return out
+}
+
 // reviveSucceeded is a successful revive's last steps, in this order: this replica's lease-ended mark and
 // lost cut cleared, the proxy release recorded, the run.revive success row, then the run's MCP servers under the floor it sealed.
 func (s *Server) reviveSucceeded(ctx, lockCtx context.Context, reviver store.RunReviver, run types.AgentRun, gen int,
@@ -407,6 +372,9 @@ func (s *Server) reviveSucceeded(ctx, lockCtx context.Context, reviver store.Run
 			slog.String("run_id", run.ID.String()), slog.Any("err", err))
 	}
 	s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.revive", run.ID.String(), "success", mustJSON(data)))
+	// The seed read the tree before the claim: a usage row stored since then held the tree while this run was still
+	// kept, and skipped it (keptWithoutProxy), so the tree's hold is asked again for the new proxy.
+	s.holdTreeIfSpent(run.ID)
 	// The run's MCP servers last, on a bound of their own: nothing of theirs changes the revive's answer.
 	mcpCtx, endMCP := reviveMCPContext(ctx, lockCtx)
 	s.reviveMCPSandboxes(mcpCtx, run, gen, rebooted, edit, pq, fence) // pq: the floor the revive sealed
@@ -475,6 +443,18 @@ func (s *Server) claimReviveOwing(ctx context.Context, reviver store.RunReviver,
 		return time.Time{}, reviveRefused(http.StatusConflict, reasonReviveRunChanged, "the run changed while it was being revived (it ended, was lost or was revived); try again")
 	}
 	return owedAt, nil
+}
+
+// reviveCapAndContainment is the revive's last refusals before its identity mint, in order: the cap precheck,
+// a local run's containment, then a lost run's recovered containment.
+func (s *Server) reviveCapAndContainment(ctx context.Context, run types.AgentRun, rebooted bool, actorType types.ActorType, actor string) *reviveError {
+	if rerr := s.reviveCapPrecheck(ctx, run, rebooted); rerr != nil {
+		return rerr
+	}
+	if rerr := s.reviveLocalContained(ctx, run); rerr != nil {
+		return rerr
+	}
+	return s.reviveRecoverContainment(ctx, run, actorType, actor)
 }
 
 // reviveCapPrecheck refuses, before an identity is minted or the proxy image pulled, a revive that
@@ -561,6 +541,11 @@ func (s *Server) reviveRecoverContainment(ctx context.Context, run types.AgentRu
 func (s *Server) reviveSourceConfig(ctx context.Context, rv runner.ProxyReviver, run types.AgentRun, actorType types.ActorType, actor string,
 	keepScrub bool,
 ) (*proxy.Config, []byte, *reviveError) {
+	// A macOS VM's proxy is never replaced. The control plane refuses it itself, before the token mint, as a
+	// substrate that cannot replace a proxy, rather than trusting the runner to still recognise the VM.
+	if run.MachineKind.IsMacOSVM() {
+		return nil, nil, reviveUnsupported()
+	}
 	if err := rv.CanReplaceProxy(ctx, run.SandboxRef); err != nil {
 		if errors.Is(err, runner.ErrReviveUnsupported) {
 			return nil, nil, reviveUnsupported()
@@ -669,20 +654,14 @@ func (s *Server) refuseRevive(ctx context.Context, run types.AgentRun, actorType
 	return reviveRefused(http.StatusConflict, reason, detail)
 }
 
-// stripRevivedModelInjections is dispatch's strip (dropLegacyModelInjections)
-// over a stored proxy config (#548). A revive or admin restart replays the
-// config the run was dispatched with, so a run dispatched before 0.8.2 can
-// still carry a model credential no provider authored: a policy's api_key
-// grant reading the operator's key, or a managed or subscription sentinel.
-// Every injection the strip would drop goes, audited as run.injection.drop,
-// unless its grant's snapshot names the UID, as it stands now, of a provider
-// the run was launched with for any harness of its set (runHarnessPairs) —
-// the grants the provider arms author — or an AWS CLI row the run carries,
-// whose portal grant names the AWS SSO sentinel without being a model
-// credential. A run left with no model
-// credential revives without one, as dispatch leaves a run no provider serves:
-// never a fallback to the operator's. A site config or grant list that cannot
-// be read refuses the revive.
+// stripRevivedModelInjections is dispatch's strip (dropLegacyModelInjections) over a stored proxy config (#548). A
+// revive or admin restart replays the config the run was dispatched with, so a run dispatched before 0.8.2 can still
+// carry a model credential no provider authored: a policy's api_key grant reading the operator's key, or a managed or
+// subscription sentinel. Every injection the strip would drop goes, audited as run.injection.drop, unless its grant's
+// snapshot names the UID of a provider the run was launched with for any harness of its set (runHarnessPairs), or an AWS
+// CLI row the run carries (its portal grant names the AWS SSO sentinel without being a model credential). A run left with
+// no model credential revives without one, never with a fallback to the operator's. A site config or grant list that
+// cannot be read refuses the revive.
 func (s *Server) stripRevivedModelInjections(ctx context.Context, run types.AgentRun, cfg *proxy.Config) *reviveError {
 	if len(cfg.Injection) == 0 {
 		return nil
@@ -812,6 +791,9 @@ func (s *Server) reviveEligible(ctx context.Context, run types.AgentRun, startAg
 	default:
 		return reviveRefused(http.StatusConflict, reasonReviveUnknownLostReason, "run was lost ("+string(run.LostReason)+") and cannot be revived")
 	}
+	if refused := s.reviveUnderEndedAncestor(ctx, run); refused != nil {
+		return refused
+	}
 	return s.reviveStrictSpent(ctx, run)
 }
 
@@ -844,23 +826,16 @@ func (s *Server) stampLiveRevive(run types.AgentRun) {
 	time.AfterFunc(reviveLiveEvery, func() { s.liveRevived.CompareAndDelete(run.ID, now) })
 }
 
-// reviveNeedsAgentStart reports whether a revive must start run's agent
-// again, behind its new proxy, before it can be called live: always true for
-// a reboot or an end (both stop the agent), and true for an outage run only
-// when the agent itself is not running (section 4.1 of the long-holds design).
-//
-// stopLostSandbox (run_lost.go) stops an outage run's agent too, once its end
-// passes while it is still lost, but leaves lost_reason=outage —
-// relabeling it there would add a second writer racing the very sweeps that
-// already set it. Trusting the agent's OWN status instead of the label is
-// smaller and safer: a probe is read-only and can never drift, where a
-// relabel CAS could land wrong and stay wrong.
-//
-// A probe error refuses (503) rather than silently answering false:
-// treating "could not observe" the same as "confirmed
-// running" would let a proxy-only revive of an outage run whose agent is
-// actually stopped report success while the agent stays dead behind a proxy
-// that now claims it is live.
+// reviveNeedsAgentStart reports whether a revive must start run's agent again, behind its new proxy, before it can be
+// called live: always true for a reboot or an end (both stop the agent), and true for an outage run only when the agent
+// itself is not running.
+// stopLostSandbox (run_lost.go) stops an outage run's agent too, once its end passes while it is still lost, but leaves
+// lost_reason=outage: relabeling it there would add a second writer racing the sweeps that already set it. Trusting the
+// agent's OWN status instead of the label is safer: a probe is read-only and cannot drift, where a relabel CAS could land
+// wrong and stay wrong.
+// A probe error refuses (503) rather than answering false: treating "could not observe" as "confirmed running" would let a
+// proxy-only revive of an outage run whose agent is stopped report success while the agent stays dead behind a proxy that
+// claims it is live.
 func (s *Server) reviveNeedsAgentStart(ctx context.Context, run types.AgentRun) (bool, *reviveError) {
 	if run.LostReason == types.LostReboot || run.LostReason == types.LostEnded {
 		return true, nil
@@ -870,11 +845,13 @@ func (s *Server) reviveNeedsAgentStart(ctx context.Context, run types.AgentRun) 
 		// (store.RunAgentStartOwed): a revive that reads the run live after one whose start never ran
 		// starts the agent itself, or a bulk restart or edit refuses (reasonReviveBulkCannotStartAgent).
 		// Only this mark and a person's stopped pause (MarkRunPausedBy) set agent_stopped_at on a live row.
-		rd, ok := s.cfg.Store.(runAgentStoppedReader)
-		if !ok {
+		if s.cfg.Store == nil {
 			return false, nil
 		}
-		owed, err := rd.RunAgentStopped(ctx, run.ID)
+		owed, err := s.cfg.Store.RunAgentStopped(ctx, run.ID)
+		if errors.Is(err, errStoreUnsupported) {
+			return false, nil
+		}
 		if err != nil {
 			return false, reviveRefused(http.StatusServiceUnavailable, reasonReviveAgentStatusUnreadable, loggedMsg(ctx, "read whether the run's agent start is still owed", err))
 		}
@@ -983,11 +960,12 @@ func (s *Server) handleAdminProxyWindow(w http.ResponseWriter, r *http.Request) 
 }
 
 // reviveMintIdentity mints the revived run's new identity. A service run's sponsor is read from the identity's
-// row, so a sponsor change reaches the new token.
+// row; a run of a retired or suspended identity, or one that started under an earlier sponsor, is refused
+// (liveRunSponsor).
 func (s *Server) reviveMintIdentity(ctx context.Context, run types.AgentRun) (identity.RunIdentity, *reviveError) {
-	sponsor, err := s.runSponsor(ctx, run.CreatedBy)
-	if errors.Is(err, errServiceRetired) {
-		return identity.RunIdentity{}, reviveRefused(http.StatusConflict, reasonServiceIdentityInactive, "the service identity that started this run is retired")
+	sponsor, err := s.liveRunSponsor(ctx, run)
+	if _, msg, refused := serviceRunRefusal(err); refused {
+		return identity.RunIdentity{}, reviveRefused(http.StatusConflict, reasonServiceIdentityInactive, msg)
 	}
 	if err != nil {
 		return identity.RunIdentity{}, reviveRefused(http.StatusInternalServerError, reasonReviveMintIdentityFailed, loggedMsg(ctx, "read run sponsor", err))

@@ -374,3 +374,60 @@ func TestDecisionSinkSummarizesDropsCountedAfterItsLastReport(t *testing.T) {
 		})
 	}
 }
+
+// blockedWriter is an output that takes nothing until release is closed.
+type blockedWriter struct {
+	release chan struct{}
+	mu      sync.Mutex
+	lines   int
+}
+
+func (w *blockedWriter) Write(p []byte) (int, error) {
+	<-w.release
+	w.mu.Lock()
+	w.lines++
+	w.mu.Unlock()
+	return len(p), nil
+}
+
+func (w *blockedWriter) written() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.lines
+}
+
+// An output that blocks does not hold up the sink: every decision is still queued for the control plane, the
+// lines past the output's buffer are counted, and the rest are written once it takes them.
+func TestDecisionSink_BlockedMirrorDoesNotStallEmit(t *testing.T) {
+	prev := mirrorWait
+	mirrorWait = 10 * time.Millisecond
+	t.Cleanup(func() { mirrorWait = prev })
+	const n = mirrorQueueLines + 40
+	out := &blockedWriter{release: make(chan struct{})}
+	s := &decisionSink{out: out, ch: make(chan queuedDecision, 2*n)}
+	emitted := make(chan struct{})
+	go func() {
+		defer close(emitted)
+		for i := range n {
+			s.emit(hostLog(i))
+		}
+	}()
+	select {
+	case <-emitted:
+	case <-time.After(10 * time.Second):
+		t.Fatal("emit stayed behind the blocked output")
+	}
+	if len(s.ch) != n {
+		t.Fatalf("%d decisions queued, want %d", len(s.ch), n)
+	}
+	dropped := int(s.mirrorDropped.Load())
+	if dropped < 1 || dropped > 40 {
+		t.Fatalf("%d mirrored lines dropped, want the few that found the buffer full", dropped)
+	}
+	close(out.release)
+	for deadline := time.Now().Add(5 * time.Second); out.written() != n-dropped; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d lines written, want the %d that were not dropped", out.written(), n-dropped)
+		}
+	}
+}

@@ -111,3 +111,22 @@ func TestSeedRequestWorkspace_OnlyAMissingWorkspaceIsUnprocessable(t *testing.T)
 		})
 	}
 }
+
+// The run fold's workspace step reads the catalog the policy's mounts and repos resolve against. A read that fails
+// refuses the run, so a policy-carried workspace is never missing from the requirements and egress folds; a spec
+// that names no source has nothing to resolve and goes on.
+func TestStepWorkspaces_AnUnreadableCatalogRefusesASpecThatNamesASource(t *testing.T) {
+	srv := New(Config{Store: listFailStore{newOwnerStore()}})
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil)
+	w := httptest.NewRecorder()
+	f := &runFold{w: w, r: r, req: &createRunRequest{},
+		spec: types.RunPolicySpec{WorkspaceRepos: []types.WorkspaceRepo{{Repo: "https://example.test/org/app.git"}}}}
+
+	if srv.stepWorkspaces(f, nil) {
+		t.Fatal("the fold went on after the workspace catalog could not be read")
+	}
+	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), reasonWorkspaceSourcesListUnavailable) ||
+		strings.Contains(w.Body.String(), "store down") {
+		t.Fatalf("answer %d %s; want 500 %s without the store's own error", w.Code, w.Body.String(), reasonWorkspaceSourcesListUnavailable)
+	}
+}

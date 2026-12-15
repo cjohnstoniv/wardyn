@@ -445,9 +445,12 @@ func (s *Server) handleBoundaryDryRun(w http.ResponseWriter, r *http.Request) {
 	}
 	var held []types.GrantSpec
 	if bs, ok := s.cfg.Store.(store.BoundaryStore); ok {
-		if cur, err := bs.GetBoundary(r.Context()); err == nil {
-			held = boundaryGrants(cur)
+		cur, err := bs.GetBoundary(r.Context())
+		if err != nil {
+			writeServerError(w, r, "read the Wardyn boundary", err)
+			return
 		}
+		held = boundaryGrants(cur)
 	}
 	if err := validateBoundarySpec(body.Spec, body.Limits, held); err != nil {
 		writeErrorReason(w, http.StatusBadRequest, reasonBoundaryInvalid, "invalid Wardyn boundary: "+err.Error())

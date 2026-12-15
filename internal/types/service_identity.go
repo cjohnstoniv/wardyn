@@ -28,6 +28,9 @@ type ServiceIdentity struct {
 	SponsorSince time.Time `json:"sponsor_since"`
 	UserType     string    `json:"user_type"`
 	SponsorCap   bool      `json:"sponsor_cap"`
+	// Controller marks an identity controller: its tokens may only suspend, resume and retire other service
+	// identities. It is set at create and never changes.
+	Controller bool `json:"controller,omitempty"`
 	// PrewrappedPrefix is the one registry prefix ("<host>/<path>/*") under which the identity may register a
 	// prewrapped image (POST /base-images), "" for none. Only the security tier sets it, and it reads as "" once the
 	// identity's sponsor changes after it was set (the store's read rule), whichever server made the change.
@@ -39,6 +42,14 @@ type ServiceIdentity struct {
 	RetiredAt        *time.Time           `json:"retired_at,omitempty"`
 	RetiredBy        string               `json:"retired_by,omitempty"`
 	State            ServiceIdentityState `json:"state"`
+
+	// PrimarySince is when Sponsor became the sponsor, when that is later than SponsorSince (a co-sponsor who took
+	// over when the sponsor was removed); nil otherwise.
+	PrimarySince *time.Time `json:"primary_since,omitempty"`
+	// CoSponsors are the people who sponsor the identity beside Sponsor, longest-standing first, of the current
+	// sponsorship only. A non-locking read fills it (GetServiceIdentity, ListServiceIdentities, and the After of every
+	// write); a locked read never does.
+	CoSponsors []ServiceSponsorship `json:"co_sponsors,omitempty"`
 }
 
 // Principal is the identity's principal, "service:<name>".

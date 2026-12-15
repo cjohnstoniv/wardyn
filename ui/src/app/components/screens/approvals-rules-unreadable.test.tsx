@@ -44,12 +44,13 @@ import { APPROVALS } from "../../lib/approvals-copy";
 import { HttpError } from "../../lib/api/core";
 import { SECURITY_ONLY_REASON } from "../wardyn/copy";
 import { decisionArgs } from "../../lib/types";
+import { makeApproval } from "../../../test/factories";
 
 const egress = (over: Partial<ApprovalRequest> = {}) =>
-  ({ id: "apr_1", run_id: "run_1", kind: "egress_domain", requested_scope: { host: "api.example.com" }, state: "PENDING", requested_at: new Date().toISOString(), ...over }) as ApprovalRequest;
+  makeApproval({ id: "apr_1", run_id: "run_1", kind: "egress_domain", requested_scope: { host: "api.example.com" }, state: "PENDING", requested_at: new Date().toISOString(), ...over });
 
 const kubeRow = (over: Partial<ApprovalRequest> = {}) =>
-  ({
+  makeApproval({
     id: "k1",
     run_id: "run_1",
     kind: "tool_call",
@@ -59,7 +60,7 @@ const kubeRow = (over: Partial<ApprovalRequest> = {}) =>
     held: true,
     call_text: { arguments: "{}" },
     ...over,
-  }) as ApprovalRequest;
+  });
 const handlerOf = (el: HTMLElement) => {
   const key = Object.keys(el).find((k) => k.startsWith("__reactProps$"))!;
   return (el as unknown as Record<string, { onClick: () => void }>)[key].onClick;

@@ -62,20 +62,14 @@ type runTextField struct {
 	multiline bool
 }
 
-// validateRunTextFields is the ONE loop over every caller-supplied free-text
-// field on a create-run request: a rune cap and a control-character check,
-// answering the 400 shape title/description already answered. It writes its own
-// error and returns false once it has responded.
+// validateRunTextFields is the ONE loop over every caller-supplied free-text field on a create-run request: a rune cap
+// and a control-character check, answering the 400 shape title/description already answered. It writes its own error and
+// returns false once it has responded.
 //
-// A method on Server, although it reads nothing from the receiver: preflight
-// parity is enforced structurally over `s.<Gate>(…)` calls
-// (TestPreflightMirrorsLaunchGates), so a package-level function would be a gate
-// that guard cannot see — which is exactly how the gap survived. Both doors
-// call this one; neither can drift.
-//
-// Runes, not bytes, for the reason the title cap already gives: the message says
-// "chars", and a CJK or emoji value well under the limit was refused with a byte
-// count the operator could not reconcile with what they typed.
+// A method on Server, although it reads nothing from the receiver: preflight parity is enforced structurally over
+// `s.<Gate>(…)` calls (TestPreflightMirrorsLaunchGates), so a package-level function would be a gate that guard cannot see.
+// Both doors call this one; neither can drift. Runes, not bytes, as the title cap already does: the message says "chars",
+// and a CJK or emoji value well under the limit was refused with a byte count the operator could not reconcile.
 func (s *Server) validateRunTextFields(w http.ResponseWriter, req createRunRequest) bool {
 	return !s.runTextFieldsRefusal(req).write(s, w, nil)
 }
@@ -109,21 +103,17 @@ func (s *Server) recordCreateFolds(ctx context.Context, runID uuid.UUID, reqEven
 	}
 }
 
-// abortHalfBuiltRun is the compensator every post-CreateRun early return in
-// handleCreateRun goes through: it fails the persisted run PENDING->FAILED with
-// an operator-facing hint and runs the revoke cascade, so a 500 answered after
-// the run row exists cannot leave a ghost PENDING run holding a live run token
-// until the undispatched sweep reaps it.
+// abortHalfBuiltRun is the compensator every post-CreateRun early return in handleCreateRun goes through: it fails the
+// persisted run PENDING->FAILED with an operator-facing hint and runs the revoke cascade, so a 500 answered after the run
+// row exists cannot leave a ghost PENDING run holding a live run token until the undispatched sweep reaps it.
 //
-// context.WithoutCancel is applied INSIDE the returned closure, not at the
-// client-disconnect detach further down handleCreateRun: the compensator runs on
-// the REQUEST's context, and a 500 is very often answered to a client that has
-// already gone — its cancelled context cannot write the FAILED state the
-// compensator exists to write, so the run would strand PENDING with un-revoked
+// context.WithoutCancel is applied INSIDE the returned closure, not at the client-disconnect detach further down
+// handleCreateRun: the compensator runs on the REQUEST's context, and a 500 is very often answered to a client that has
+// already gone, whose cancelled context cannot write the FAILED state, so the run would strand PENDING with un-revoked
 // credentials on exactly the path this exists for.
 //
-// keptDrive is a keep_work_folder run: it never started, so the drive made for it is claimed in the statement that
-// fails the run (store.EndUnstartedRun) and its cleanup finishes that claim, as it would only count against the person.
+// keptDrive is a keep_work_folder run: it never started, so the drive made for it is claimed in the statement that fails
+// the run (store.EndUnstartedRun) and its cleanup finishes that claim, as it would only count against the person.
 func (s *Server) abortHalfBuiltRun(ctx context.Context, runID uuid.UUID, keptDrive bool) func(hint string) {
 	return func(hint string) {
 		ctx := withUnstartedEnd(context.WithoutCancel(ctx), &unstartedEnd{})

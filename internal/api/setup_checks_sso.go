@@ -13,43 +13,18 @@ import (
 // setup_checks_sso.go holds the two OIDC-role-derivation /setup/status rows —
 // split out of setup_checks.go (#491) to keep it under the file-size gate.
 
-// ssoRBACCheck warns when OIDC is configured and either of two conditions
-// makes some signed-in human derive role "admin" by accident rather than by
-// name (internal/auth/oidc's deriveRole; accessRolePosture's `before` reads
-// the same arm):
+// ssoRBACCheck warns when OIDC is configured and either of two conditions makes some signed-in human derive role "admin"
+// by accident rather than by name (internal/auth/oidc's deriveRole; accessRolePosture's `before` reads the same arm).
+// (1) Nothing splits admins from members: no role mapping (chart WARDYN_OIDC_ROLE_MAP or a console-managed row, migration
+// 0051) and no admin list (WARDYN_OIDC_OPERATOR_EMAILS). Fine for one operator, but it silently grants admin to EVERY
+// signed-in human once a second appears. An admin list alone is ok: an unmatched person derives user. This arm wins over
+// the second, so one banner shows. (2) A role map IS set but WARDYN_OIDC_DEFAULT_ROLE=admin (defaultRoleAdmin), so every
+// sign-in the map misses falls through to admin (deriveRole's arm 3). Cause "default_role" picks the sentence
+// (everyone-admin-banner.tsx); Blocking is this row's own concern, so arm 2 blocks the console like arm 1. An admin list
+// ALONE does not trip it: deriveRole reads defaultRole only when the merged role map is non-empty.
 //
-//  1. Nothing splits admins from members at all: no role mapping — neither
-//     the chart's WARDYN_OIDC_ROLE_MAP nor a console-managed row (migration
-//     0051, the People step) — and no admin list (the operator allowlist,
-//     WARDYN_OIDC_OPERATOR_EMAILS). Fine for a single-operator deployment, but
-//     it silently grants admin to EVERY signed-in human the moment a second
-//     one shows up. An admin list alone is ok (Q457-5): an unmatched person
-//     then derives user. This arm takes priority over the second — a
-//     deployment with neither a role map nor an admin list reads this row's
-//     strings even if defaultRoleAdmin is also true (Q491-1: one banner, not
-//     two competing ones).
-//  2. A role map IS set (chart or People step), but WARDYN_OIDC_DEFAULT_ROLE=
-//     admin (defaultRoleAdmin) — so every sign-in the map doesn't match still
-//     falls through to admin (deriveRole's arm 3). Before #491 this read
-//     "ok": a role map being set was the only thing this check looked for,
-//     so a deployment could have named rows, a default role of admin, and no
-//     warning anywhere. Cause "default_role" tells the console which of the
-//     two sentences to show (everyone-admin-banner.tsx); Q457-6's canon
-//     already treats Blocking as this row's own concern, not the banner's,
-//     so this arm blocks the console the same as arm 1. An admin list ALONE
-//     (no role map) does not trip this arm: deriveRole only consults
-//     defaultRole when the merged role map is non-empty (derive.go's
-//     DefaultRole doc) — the admin list is never folded into that map, so an
-//     unmatched person there derives user regardless of defaultRoleAdmin.
-//
-// consoleRows is whether the store currently holds at least one People-step
-// row (the same nil-Store guard setup.go's own read of it applies —
-// unreadable/absent reads as false, the conservative direction: it surfaces
-// the warning rather than hiding it). Only surfaced when OIDC is configured
-// (mirrors bedrockProviderCheck's own "worth showing at all" gate).
-//
-// Wording per docs/design/admin-access-canon.md (frozen; the console's
-// everyone-is-an-admin banner carries the same warn sentence per cause).
+// consoleRows is whether the store holds a People-step row (a nil Store reads false, the conservative direction: it
+// surfaces the warning). Only surfaced when OIDC is configured. Wording per docs/design/admin-access-canon.md (frozen).
 func ssoRBACCheck(oidcConfigured, roleMapConfigured, consoleRows, adminList, defaultRoleAdmin bool) (SetupCheck, bool) {
 	if !oidcConfigured {
 		return SetupCheck{}, false

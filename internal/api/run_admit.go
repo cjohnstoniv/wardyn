@@ -140,10 +140,10 @@ type startHold struct {
 }
 
 // startGates lets one start per run ask for the run's start lock at a time in this process; the rest wait here,
-// holding no lock connection. A start takes a connection of the lock pool before it waits (db.LockPoolMaxConns), so
-// without the gate one run's page load, eight relay dials at once, would hold the whole pool while its starts queued
-// behind one another in the database, and every other run's lock would be refused meanwhile. It also keeps a write
-// that ends the run behind at most one waiting start of this process.
+// holding no lock. On Postgres a start lock rides the fence's shared connections and takes no lock-pool slot
+// (db.LockPoolMaxConns), so the gate no longer guards the pool. It keeps one run's page load, eight relay dials at
+// once, from queueing eight starts in the database, and a write that ends the run behind at most one waiting start
+// of this process.
 type startGates struct {
 	mu sync.Mutex
 	m  map[uuid.UUID]*startGate
@@ -238,23 +238,30 @@ var startAfterFunc = time.AfterFunc
 // while it runs. start runs on a context of ctx's that is cut at budget, which also lets the fence go, or when h's
 // lock is lost. A value start returns after either, or once a check on the lock's own connection
 // (lockHeld) finds the lock gone, is ended (end) and refused (errStartTooSlow, errStartLockLost): a command the
-// fence did not cover is never handed on. That context is never ended once start has returned in time, so the
-// command outlives the fence.
+// fence did not cover is never handed on. A start cutoff on ctx (runner.WithStartCutoff) is an absolute time: the
+// budget timer is armed for the smaller of the budget and the time left to it, and a value that comes back at or past
+// it is late whether or not its timer has run yet. That context is never ended once start has returned in time, so
+// the command outlives the fence.
 func startAdmitted[T any](s *Server, ctx context.Context, h startHold, budget time.Duration, start func(context.Context) (T, error), end func(T)) (T, error) {
 	var zero T
 	if errors.Is(context.Cause(h.ctx), db.ErrLockLost) {
 		h.release()
 		return zero, errStartLockLost
 	}
+	by, cutoff := runner.StartCutoff(ctx)
+	armed := budget
+	if cutoff {
+		armed = min(budget, time.Until(by))
+	}
 	sctx, cut := context.WithCancelCause(ctx)
-	slow := startAfterFunc(budget, func() { cut(errStartTooSlow); h.release() })
+	slow := startAfterFunc(armed, func() { cut(errStartTooSlow); h.release() })
 	unwatch := context.AfterFunc(h.ctx, func() {
 		if errors.Is(context.Cause(h.ctx), db.ErrLockLost) {
 			cut(errStartLockLost)
 		}
 	})
 	v, err := start(sctx)
-	late := !slow.Stop()
+	late := !slow.Stop() || cutoff && !time.Now().Before(by)
 	unwatch()
 	var refused error
 	switch {

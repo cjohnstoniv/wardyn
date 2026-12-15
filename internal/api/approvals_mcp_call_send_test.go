@@ -428,3 +428,38 @@ func TestMCPCallScopeKeysAreTheScopesFields(t *testing.T) {
 		t.Fatalf("mcpCallScopeKeys %v, want the scope's json keys %v", got, tags)
 	}
 }
+
+// stampGateApprovals is the fixture's approvals with the policy stamp gate, answering stampErr.
+type stampGateApprovals struct {
+	*authzApprovals
+	stampErr error
+}
+
+func (a *stampGateApprovals) ApprovalPolicyStamp(context.Context, uuid.UUID, types.ApprovalKind) (types.ApprovalPolicyStamp, error) {
+	return types.ApprovalPolicyStamp{}, a.stampErr
+}
+
+// A proxy the policy gate no longer serves is refused the first send record (503) and records nothing; the proxy
+// whose policy is in force records its send.
+func TestSendRecordIsRefusedToARetiredProxy(t *testing.T) {
+	f := newSendFixture(t)
+	_, tok := f.run(t, "alice", "job-7")
+	id := f.approved(t, tok, keyedScope(t, `{"id":1}`, "step-1"))
+	gate := &stampGateApprovals{authzApprovals: f.aap, stampErr: types.ErrApprovalPolicyUnknown}
+	f.srv.cfg.Approvals = gate
+
+	if w := f.sent(t, tok, id, false); w.Code != http.StatusServiceUnavailable || errorReason(w) != reasonApprovalPolicyUnknown {
+		t.Fatalf("send record by a retired proxy = %d %s, want 503 %s", w.Code, w.Body.String(), reasonApprovalPolicyUnknown)
+	}
+	if _, recs := f.st.count(); recs != 0 {
+		t.Fatalf("%d sends recorded for a retired proxy, want none", recs)
+	}
+
+	gate.stampErr = nil // the current proxy
+	if w := f.sent(t, tok, id, false); w.Code != http.StatusOK {
+		t.Fatalf("send record by the current proxy = %d %s, want 200", w.Code, w.Body.String())
+	}
+	if _, recs := f.st.count(); recs != 1 {
+		t.Errorf("%d sends recorded, want 1", recs)
+	}
+}

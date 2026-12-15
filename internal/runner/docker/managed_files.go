@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"path"
 	"slices"
 	"strconv"
@@ -207,7 +208,7 @@ func (d *Driver) managedFileUID(ctx context.Context, containerID, user string) (
 		return 0, nil
 	}
 	if uid, err := strconv.ParseUint(name, 10, 32); err == nil {
-		return uid, nil
+		return runtimeUID(user, uid)
 	}
 	_, passwd, err := d.firstArchiveEntry(ctx, containerID, "/etc/passwd", 1<<20)
 	if err != nil {
@@ -222,9 +223,19 @@ func (d *Driver) managedFileUID(ctx context.Context, containerID, user string) (
 		if err != nil {
 			return 0, fmt.Errorf("docker: managed files need an image whose USER is a non-root user; USER %q has uid %q in the image's /etc/passwd, which is not a number", user, f[2])
 		}
-		return uid, nil
+		return runtimeUID(user, uid)
 	}
 	return 0, userNotInPasswdError{user}
+}
+
+// runtimeUID refuses a uid above math.MaxInt32, which the container runtime
+// will not start a process as (runc's user lookup takes 0 to 1<<31-1), so a
+// uid it passes also fits an archive header's int on every platform.
+func runtimeUID(user string, uid uint64) (uint64, error) {
+	if uid > math.MaxInt32 {
+		return 0, fmt.Errorf("docker: managed files need an image whose USER is a non-root user; USER %q is uid %d, above %d, the highest uid a container runtime runs a process as", user, uid, math.MaxInt32)
+	}
+	return uid, nil
 }
 
 // userNotInPasswdError is managedFileUID's refusal of a USER name the image's

@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/cjohnstoniv/wardyn/internal/cliutil"
 )
 
 // setupCfg runs Setup on r's base as a root that cannot chown (tests run as one user).
@@ -1625,7 +1627,7 @@ func TestSetupStopsOnTheSystemImmutableFlagNamingTheCommand(t *testing.T) {
 		c.flagsOf = func(unix.Stat_t) uint32 { return flagSystemImmutable | flagUserImmutable }
 		c.fchflags = func(int, uint32) error { t.Fatal("fchflags ran on a schg file"); return nil }
 	}))
-	want := fmt.Sprintf("admission: %s carries the system immutable flag (schg), which setup does not clear; clear it as root with: chflags noschg %s, then reinstall the Wardyn runner package", path, shellQuote(path))
+	want := fmt.Sprintf("admission: %s carries the system immutable flag (schg), which setup does not clear; clear it as root with: chflags noschg %s, then reinstall the Wardyn runner package", path, cliutil.ShellQuote(path))
 	if err == nil || err.Error() != want {
 		t.Fatalf("Setup = %v, want %q", err, want)
 	}
@@ -1641,7 +1643,7 @@ func TestSetupStopsWhenTheUserImmutableFlagCannotBeCleared(t *testing.T) {
 		c.flagsOf = func(unix.Stat_t) uint32 { return flagUserImmutable }
 		c.fchflags = func(int, uint32) error { return errors.New("refused") }
 	}))
-	want := fmt.Sprintf("admission: clearing the user immutable flag (uchg) on %s failed (refused); clear it as root with: chflags nouchg %s, then reinstall the Wardyn runner package", path, shellQuote(path))
+	want := fmt.Sprintf("admission: clearing the user immutable flag (uchg) on %s failed (refused); clear it as root with: chflags nouchg %s, then reinstall the Wardyn runner package", path, cliutil.ShellQuote(path))
 	if err == nil || err.Error() != want {
 		t.Fatalf("Setup = %v, want %q", err, want)
 	}
@@ -1668,7 +1670,7 @@ func TestSetupNeverClearsAFlagOnAnEntryWithAnotherName(t *testing.T) {
 		c.flagsOf = func(unix.Stat_t) uint32 { return flagUserImmutable }
 		c.fchflags = func(int, uint32) error { t.Fatal("fchflags ran on a file with another name"); return nil }
 	}))
-	want := fmt.Sprintf("admission: %s carries the user immutable flag (uchg) and has another name, so setup does not clear it. Check whose file it is (ls -lOi %s); if it is a stray link, clear it as root with: chflags nouchg %s, then reinstall the Wardyn runner package", path, shellQuote(path), shellQuote(path))
+	want := fmt.Sprintf("admission: %s carries the user immutable flag (uchg) and has another name, so setup does not clear it. Check whose file it is (ls -lOi %s); if it is a stray link, clear it as root with: chflags nouchg %s, then reinstall the Wardyn runner package", path, cliutil.ShellQuote(path), cliutil.ShellQuote(path))
 	if err == nil || err.Error() != want {
 		t.Fatalf("Setup = %v, want %q", err, want)
 	}
@@ -1682,13 +1684,5 @@ func TestSetupKeepsTheLinkErrorForARefusalThatIsNotAFlag(t *testing.T) {
 	}))
 	if err == nil || !strings.HasPrefix(err.Error(), "admission: linking "+path) || !errors.Is(err, unix.EPERM) {
 		t.Fatalf("Setup = %v, want the link error for %s", err, path)
-	}
-}
-
-func TestShellQuote(t *testing.T) {
-	for in, want := range map[string]string{"a'b": `'a'\''b'`, "/plain/path": "'/plain/path'"} {
-		if got := shellQuote(in); got != want {
-			t.Errorf("shellQuote(%q) = %q, want %q", in, got, want)
-		}
 	}
 }

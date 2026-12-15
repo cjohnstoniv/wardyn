@@ -29,6 +29,21 @@ describe("serviceIdentities - request shape", () => {
     expect(sent()).toMatchObject({ url: "/api/v1/me/invitations?limit=1000", method: "GET" });
   });
 
+  it("listSponsoredBy asks the admin list for one sponsor, every page, with the principal escaped", async () => {
+    const sent = stub(json([{ name: "nightly-build" }]));
+    expect(await serviceIdentities.listSponsoredBy("dana@corp.example")).toEqual([{ name: "nightly-build" }]);
+    expect(sent()).toMatchObject({ url: "/api/v1/service-identities?sponsor=dana%40corp.example&limit=1000&offset=0", method: "GET" });
+  });
+
+  it("suspend PATCHes the existing suspend, and get reads the identity back", async () => {
+    const sentPatch = stub(json({ name: "nightly-build", state: "suspended" }));
+    expect(await serviceIdentities.suspend("nightly-build")).toMatchObject({ state: "suspended" });
+    expect(sentPatch()).toMatchObject({ url: "/api/v1/service-identities/nightly-build", method: "PATCH", body: '{"suspended":true}' });
+    const sentGet = stub(json({ name: "nightly-build", state: "active" }));
+    expect(await serviceIdentities.get("nightly-build")).toMatchObject({ state: "active" });
+    expect(sentGet()).toMatchObject({ url: "/api/v1/service-identities/nightly-build", method: "GET" });
+  });
+
   it("listMyTokens GETs /me/tokens", async () => {
     const sent = stub(json([{ id: "t1", name: "ci-old-key" }]));
     expect(await serviceIdentities.listMyTokens()).toEqual([{ id: "t1", name: "ci-old-key" }]);

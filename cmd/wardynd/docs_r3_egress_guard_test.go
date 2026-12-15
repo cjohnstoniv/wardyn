@@ -57,7 +57,7 @@ func TestApprovalScopeIsDocumentedAsPortWide(t *testing.T) {
 	}
 
 	// (3) The durable `always` entry cannot carry a port even in principle.
-	if !strings.Contains(readSrc(t, "internal", "api", "approvals.go"), "hostrules.ValidApprovedHost(host)") {
+	if !strings.Contains(readSrc(t, "internal", "api", "approvals_decision_scope.go"), "hostrules.ValidApprovedHost(host)") {
 		t.Error("the always-scope write no longer validates through hostrules.ValidApprovedHost — the doc's permanence claim rests on it")
 	}
 
@@ -116,7 +116,7 @@ func TestApprovalScopeIsDocumentedAsPortWide(t *testing.T) {
 func TestUpstreamGuardResidualIsDocumented(t *testing.T) {
 	// (1) The premise, read off the branch itself: it vets, and it excuses
 	// exactly one denial — the unresolvable one.
-	tgt := funcBody(t, readSrc(t, "internal", "egress", "proxy", "egress_target.go"), "(p *Proxy) egressTarget")
+	tgt := funcBody(t, readSrc(t, "internal", "egress", "proxy", "egress_target.go"), "(p *Proxy) vetEgressTarget")
 	for _, want := range []string{
 		"if p.upstream != nil && !p.bypassUpstream(host) {",
 		"guard := p.vetHost(host); guard.Denied && !guard.Unresolved",
@@ -432,7 +432,7 @@ func TestAllowAllPublicOnlyClaimNamesTheUpstreamResidual(t *testing.T) {
 	if !strings.Contains(funcBody(t, pol, "(p *Policy) evalHost"), "if p.allowAll {") {
 		t.Fatal("evalHost no longer has an allowAll branch — this guard is asserting nothing")
 	}
-	if !strings.Contains(funcBody(t, readSrc(t, "internal", "egress", "proxy", "egress_target.go"), "(p *Proxy) egressTarget"),
+	if !strings.Contains(funcBody(t, readSrc(t, "internal", "egress", "proxy", "egress_target.go"), "(p *Proxy) vetEgressTarget"),
 		"guard := p.vetHost(host); guard.Denied && !guard.Unresolved") {
 		t.Error("egressTarget's upstream branch no longer excuses only the unresolvable denial — evalHost's residual sentence is stale")
 	}

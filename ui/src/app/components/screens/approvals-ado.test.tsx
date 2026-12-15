@@ -59,8 +59,9 @@ vi.mock("../../lib/api/runs", () => ({
 
 import { ApprovalsScreen } from "./approvals";
 import { OperatorProvider } from "../wardyn/operator-context";
+import { makeApproval } from "../../../test/factories";
 
-const escalationRow: ApprovalRequest = {
+const escalationRow = makeApproval({
   id: "apr_1",
   run_id: "run_1",
   grant_id: "grant_1",
@@ -78,16 +79,16 @@ const escalationRow: ApprovalRequest = {
   },
   state: "PENDING",
   requested_at: new Date().toISOString(),
-};
+});
 
-const ordinaryToolCallRow: ApprovalRequest = {
+const ordinaryToolCallRow = makeApproval({
   id: "apr_3",
   run_id: "run_1",
   kind: "tool_call",
   requested_scope: { tool: "bash", cmd: "rm -rf build/" },
   state: "PENDING",
   requested_at: new Date().toISOString(),
-};
+});
 
 function renderScreen(operator: boolean, securityOperator: boolean, principal: string) {
   return render(
@@ -129,7 +130,7 @@ describe("ApprovalsScreen — the Azure DevOps capability card", () => {
     mockRow = escalationRow;
     renderScreen(false, false, "someone-else@acme.example");
     const card = await screen.findByTestId("ado-capability-card");
-    await waitFor(() => expect(card).toHaveTextContent("Not yours to decide"));
+    await waitFor(() => expect(card).toHaveTextContent(ADO.REQ_NOT_YOURS_CHIP));
     expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
   });
 

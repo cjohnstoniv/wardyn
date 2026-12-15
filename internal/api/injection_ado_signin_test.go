@@ -4,6 +4,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -282,26 +283,46 @@ func TestADOSignIn_AnotherPersonsCaptureResolvesNothing(t *testing.T) {
 	}
 }
 
-// byKindStore answers the by-kind pending read from the fake approvals.
-type byKindStore struct {
+// reauthPageStore answers the paged pending reauth read from the fake approvals as store.PG does: rows whose scope
+// holds the match's non-empty values as top-level strings, in id order after afterID, at most limit. reads records
+// each call's match.
+type reauthPageStore struct {
 	*adoSignInStore
 	approvals *fakeApprovals
+	reads     *[]map[string]string
 }
 
-func (s byKindStore) ListPendingApprovalsByKind(_ context.Context, kind types.ApprovalKind) ([]types.ApprovalRequest, error) {
+func (s reauthPageStore) ListPendingReauthsPage(_ context.Context, match map[string]string, after uuid.UUID, limit int) ([]types.ApprovalRequest, error) {
+	*s.reads = append(*s.reads, match)
 	s.approvals.mu.Lock()
 	defer s.approvals.mu.Unlock()
 	var out []types.ApprovalRequest
 	for _, ap := range s.approvals.byID {
-		if ap.State == types.ApprovalPending && ap.Kind == kind {
+		if ap.State == types.ApprovalPending && ap.Kind == types.ApprovalCredentialReauth &&
+			bytes.Compare(ap.ID[:], after[:]) > 0 && scopeHolds(ap.RequestedScope, match) {
 			out = append(out, ap)
 		}
 	}
-	return out, nil
+	slices.SortFunc(out, func(a, b types.ApprovalRequest) int { return bytes.Compare(a.ID[:], b.ID[:]) })
+	return out[:min(len(out), limit)], nil
 }
 
-// A capture reads the pending credential_reauth rows through the store's by-kind read, not the
-// fleet-wide pending list: that list holds every tool_call and egress row a sandbox can leave pending.
+// scopeHolds reports whether raw holds every non-empty value of match as a top-level string field.
+func scopeHolds(raw json.RawMessage, match map[string]string) bool {
+	var top map[string]any
+	if json.Unmarshal(raw, &top) != nil {
+		return false
+	}
+	for k, v := range match {
+		if got, _ := top[k].(string); v != "" && got != v {
+			return false
+		}
+	}
+	return true
+}
+
+// A capture reads only the pending credential_reauth rows its own sign-in can answer, through the store's paged
+// read, never the fleet-wide pending list: that list holds every tool_call and egress row a sandbox can leave pending.
 func TestADOSignIn_CaptureReadsOnlyPendingReauthRows(t *testing.T) {
 	f := newADOSignInFixture(t)
 	ctx := context.Background()
@@ -314,11 +335,53 @@ func TestADOSignIn_CaptureReadsOnlyPendingReauthRows(t *testing.T) {
 	if err := f.srv.storeADOEntraBlob(ctx, f.subject, f.cfg.RowID, blob); err != nil {
 		t.Fatal(err)
 	}
-	f.srv.cfg.Store = byKindStore{adoSignInStore: f.st, approvals: f.approvals}
+	var reads []map[string]string
+	f.srv.cfg.Store = reauthPageStore{adoSignInStore: f.st, approvals: f.approvals, reads: &reads}
 	f.approvals.listErr = errors.New("the fleet-wide pending list was read")
 	f.srv.resolvePendingADOReauth(ctx, f.subject, f.cfg.RowID)
 	if st := f.row(id).State; st != types.ApprovalApproved {
 		t.Fatalf("the sign-in request is %s after the capture, want APPROVED", st)
+	}
+	if len(reads) == 0 || reads[0]["owner"] != f.subject || reads[0]["provider_id"] != f.cfg.RowID {
+		t.Fatalf("the capture's reads = %v, want them to name its owner and provider", reads)
+	}
+}
+
+// A capture's paged read hands each of its own pending requests to the resolver once, across pages, and never
+// another owner's: their number does not change what it reads.
+func TestPendingReauth_PagesReadEachOwnRequestOnce(t *testing.T) {
+	f := newADOSignInFixture(t)
+	var reads []map[string]string
+	f.srv.cfg.Store = reauthPageStore{adoSignInStore: f.st, approvals: f.approvals, reads: &reads}
+	seed := func(owner string) uuid.UUID {
+		raw, _ := json.Marshal(adoSignInScopeBody{Lane: adoApprovalLane, Mechanism: adoSignInMechanism,
+			Reason: adoSignInReason, Owner: owner, ProviderID: f.cfg.RowID})
+		ap := types.ApprovalRequest{ID: uuid.New(), RunID: uuid.New(), Kind: types.ApprovalCredentialReauth,
+			State: types.ApprovalPending, RequestedScope: raw, RequestedAt: time.Now().UTC()}
+		f.approvals.mu.Lock()
+		f.approvals.byID[ap.ID] = ap
+		f.approvals.mu.Unlock()
+		return ap.ID
+	}
+	want := map[uuid.UUID]bool{}
+	for range 2*pendingReauthPage + 5 {
+		want[seed(f.subject)] = true
+	}
+	for range 3 * pendingReauthPage {
+		seed("someone-else")
+	}
+	seen := map[uuid.UUID]int{}
+	match := map[string]string{"lane": adoApprovalLane, "owner": f.subject, "provider_id": f.cfg.RowID}
+	if err := f.srv.eachPendingReauth(context.Background(), match, func(ap types.ApprovalRequest) { seen[ap.ID]++ }); err != nil {
+		t.Fatal(err)
+	}
+	for id, n := range seen {
+		if !want[id] || n != 1 {
+			t.Errorf("row %s handed over %d times (own request: %v), want each own request once", id, n, want[id])
+		}
+	}
+	if len(seen) != len(want) || len(reads) != 3 {
+		t.Errorf("handed over %d of %d own requests in %d reads, want all of them in 3", len(seen), len(want), len(reads))
 	}
 }
 

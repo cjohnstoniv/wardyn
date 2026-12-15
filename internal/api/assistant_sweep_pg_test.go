@@ -17,7 +17,7 @@ import (
 
 // sweepReadStore is the PG store that counts how often the sweep is handed each session.
 type sweepReadStore struct {
-	store.PG
+	PG    store.PG
 	mu    sync.Mutex
 	reads map[uuid.UUID]int
 }
@@ -41,16 +41,16 @@ func TestPG_AssistantSweepPassesALockedPageConcurrently(t *testing.T) {
 	st := &sweepReadStore{PG: store.NewPG(pool), reads: map[uuid.UUID]int{}}
 	ended := func(age time.Duration) uuid.UUID {
 		person := "sweep-" + uuid.NewString()
-		s, err := st.CreateAssistantSession(ctx, types.AssistantSession{ID: uuid.New(), Principal: person, Email: person + "@example.com",
+		s, err := st.PG.CreateAssistantSession(ctx, types.AssistantSession{ID: uuid.New(), Principal: person, Email: person + "@example.com",
 			Role: "user", Purpose: types.AssistantCompose, TargetKind: types.AssistantTargetTemplate,
 			Binding: types.AssistantBinding{ProviderID: "p", ProviderUID: "uid-1", Model: "m"}, State: types.AssistantSessionFetching})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := st.AppendAssistantEvent(ctx, s.ID, types.AssistantEventUserMessage, []byte(`{"turn":"hello"}`)); err != nil {
+		if _, err := st.PG.AppendAssistantEvent(ctx, s.ID, types.AssistantEventUserMessage, []byte(`{"turn":"hello"}`)); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := st.EndAssistantSession(ctx, s.ID, types.AssistantEndPerson); err != nil {
+		if _, _, err := st.PG.EndAssistantSession(ctx, s.ID, types.AssistantEndPerson); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := pool.Exec(ctx, `UPDATE assistant_sessions SET ended_at = $2 WHERE id = $1`, s.ID, time.Now().Add(-age)); err != nil {
@@ -74,7 +74,7 @@ func TestPG_AssistantSweepPassesALockedPageConcurrently(t *testing.T) {
 	}
 
 	h := newHarness(t)
-	cfg := baseTestConfig(h, st)
+	cfg := baseTestConfig(h, overPG(st))
 	cfg.RunOutputRetention = 72 * time.Hour
 	srv := New(cfg)
 	done := make(chan error, 1)

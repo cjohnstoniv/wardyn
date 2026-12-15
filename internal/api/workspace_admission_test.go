@@ -22,7 +22,6 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -191,7 +190,7 @@ func admitWorkspaceDoor(name string, fire func(t *testing.T, srv *Server, st *ow
 // need: a provider policy to read, and an upsert to count (so a refusal can be
 // shown to have written nothing).
 type admitSourcesStore struct {
-	store.Store
+	unsupportedRunStore
 	siteConfig types.SiteConfig
 	upserts    int
 }

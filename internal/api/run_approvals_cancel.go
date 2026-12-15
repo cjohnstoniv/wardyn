@@ -13,22 +13,18 @@ import (
 	"github.com/google/uuid"
 )
 
-// cancelRunApprovals is the approval half of the terminal cascade: every
-// still-PENDING approval of a run that has just ended is moved to CANCELLED, so
-// the operator's queue stops holding a decision nobody can act on and the
+// cancelRunApprovals is the approval half of the terminal cascade: every still-PENDING approval of a run that has
+// just ended is moved to CANCELLED, so the operator's queue stops holding a decision nobody can act on and the
 // console stops rendering live Approve/Deny buttons on a run it labels Killed.
 //
-// Nil-safe and best-effort like revokeRunCascade, and for the same reason: the
-// run is already terminal, and a failed cancel must not gate the caller's own
-// outcome. A failure is logged and audited (run.revoke/failure carries the
-// detail) and returned for durable receipt cleanup; the stale-PENDING sweeper (ExpireStale) is
-// still behind it as the backstop it has always been.
+// Nil-safe and best-effort like revokeRunCascade, and for the same reason: the run is already terminal, and a failed
+// cancel must not gate the caller's own outcome. A failure is logged and audited (run.revoke/failure carries the
+// detail) and returned for durable receipt cleanup; the stale-PENDING sweeper (ExpireStale) is still behind it as the
+// backstop.
 //
-// The reason recorded on each row is derived from the run's state, read back
-// from the store rather than passed in: finalizeRunTail's four callers do not
-// all know which terminal state they landed on (the reconciler passes `to` in
-// its audit data, the probe-reclaim path passes none), and the row is the
-// authority on the transition that just won. One read per terminal transition.
+// The reason recorded on each row is derived from the run's state, read back from the store rather than passed in:
+// finalizeRunTail's four callers do not all know which terminal state they landed on, and the row is the authority on
+// the transition that just won. One read per terminal transition.
 func (s *Server) cancelRunApprovals(ctx context.Context, runID uuid.UUID) error {
 	if s.cfg.Approvals == nil {
 		return nil

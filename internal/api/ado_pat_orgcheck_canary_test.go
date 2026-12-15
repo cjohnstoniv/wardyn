@@ -5,7 +5,9 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -57,5 +59,34 @@ func TestOrgCheck_CanaryRevokedWhenMaskingFails(t *testing.T) {
 	}
 	if c, r := mf.ado.Count(adofake.EndpointPatsCreate), mf.ado.Count(adofake.EndpointPatsRevoke); c != 1 || r != 1 || len(res.Unrevoked) != 0 {
 		t.Fatalf("creates = %d revokes = %d unrevoked = %v, want the created canary revoked", c, r, res.Unrevoked)
+	}
+}
+
+// A first canary created but not recordable for masking, whose revoke then fails, still tells the admin
+// which token to revoke by hand: the answer names its authorization id, and the check's own row records it,
+// on top of the revoke-failed row.
+func TestOrgCheck_FirstCanaryUnrevokedIsReported(t *testing.T) {
+	mf := newMintFixture(t)
+	mf.connect(t)
+	mf.srv.cfg.MaskRegistry.SetBackend(maskPutFails{})
+	mf.ado.SetOverride(adofake.EndpointPatsRevoke, http.StatusInternalServerError, nil)
+	w := mf.orgCheck(t, mf.cfg.RowID)
+	if w.Code == http.StatusOK {
+		t.Fatalf("org check = 200 %s, want the failure", w.Body)
+	}
+	failed := mf.audit.find(adoPATAuditRevokeFailed)
+	var data struct {
+		AuthorizationID string `json:"authorization_id"`
+	}
+	if len(failed) != 1 || json.Unmarshal(failed[0].Data, &data) != nil || data.AuthorizationID == "" {
+		t.Fatalf("revoke-failed rows = %+v, want one naming the canary", failed)
+	}
+	id := data.AuthorizationID
+	if !strings.Contains(w.Body.String(), id) {
+		t.Errorf("answer %s does not name unrevoked canary %s", w.Body, id)
+	}
+	rows := mf.audit.find(adoPATAuditOrgCheck)
+	if len(rows) != 1 || !strings.Contains(string(rows[0].Data), id) || rows[0].Outcome != "failure" {
+		t.Errorf("ado_pat.org_check rows = %+v, want one failure naming %s", rows, id)
 	}
 }

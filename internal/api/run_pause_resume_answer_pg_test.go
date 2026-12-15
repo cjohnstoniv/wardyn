@@ -24,7 +24,7 @@ import (
 // pauseLandsAfterClear is the PG store whose first successful ClearRunPaused is followed, at once, by a person's
 // pause: the pause that lands after a Resume's thaw has cleared the row.
 type pauseLandsAfterClear struct {
-	store.PG
+	PG    store.PG
 	pool  *pgxpool.Pool
 	armed atomic.Bool
 }
@@ -45,7 +45,7 @@ func TestPG_ResumeFrozen_AnswersTheRunsPausedFlagAfterTheThaw(t *testing.T) {
 	srv, pool := pgHarnessWithRunner(t, rn)
 	pg := store.NewPG(pool)
 	hook := &pauseLandsAfterClear{PG: pg, pool: pool}
-	srv.cfg.Store = hook
+	srv.cfg.Store = overPG(hook)
 	ctx := context.Background()
 	run := newFinalizeRun()
 	run.SandboxRef = "ref-resume-answer-" + run.ID.String()

@@ -27,6 +27,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/hoptls"
 	"github.com/cjohnstoniv/wardyn/internal/runnerspool"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -306,6 +307,62 @@ func TestRemoteSink_CloseWaitsForTheDrainedReplyOfARecordLostAfterIt(t *testing.
 	}
 	if err := <-closed; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestRemoteSink_CloseWithACorrectionUnsentSendsNoTLSClose: a sink that closes while a correction of its drained
+// reply is still unsent ends the session's connection without a TLS close, which runnerd would take as proof that
+// it holds the proxy's last word on the loss. With nothing owed it ends with one.
+func TestRemoteSink_CloseWithACorrectionUnsentSendsNoTLSClose(t *testing.T) {
+	cert, _ := selfSigned(t)
+	for _, tc := range []struct {
+		name string
+		owed bool
+	}{{"a correction unsent", true}, {"nothing owed", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			dialed := make(chan *tls.Conn, 1)
+			go func() {
+				raw, err := net.Dial("tcp", ln.Addr().String())
+				if err != nil {
+					dialed <- nil
+					return
+				}
+				c := tls.Client(raw, &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13}) //nolint:gosec // test
+				if c.Handshake() != nil {
+					c = nil
+				}
+				dialed <- c
+			}()
+			raw, err := ln.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer raw.Close()
+			_ = raw.SetDeadline(time.Now().Add(5 * time.Second))
+			ec := &hoptls.EndConn{Conn: raw}
+			// No ticket: one the proxy's side never reads would turn its close into a reset.
+			srv := tls.Server(ec, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13, SessionTicketsDisabled: true})
+			if err := srv.Handshake(); err != nil {
+				t.Fatal(err)
+			}
+			conn := <-dialed
+			if conn == nil {
+				t.Fatal("the proxy's side did not connect")
+			}
+			// No session goroutine writes here, so a correction owed stays unsent and close waits out its context.
+			rs := &remoteSink{live: true, conn: conn, drained: &SinkFrame{T: FrameDrained, Gen: 1, FinalSeq: 1, Consumed: 2},
+				drainedOwed: tc.owed, res: map[uuid.UUID]spoolReservation{}, granted: make(chan struct{})}
+			rs.cond = sync.NewCond(&rs.mu)
+			_ = rs.close(short(t))
+			if _, err := srv.Read(make([]byte, 1)); err != io.EOF || ec.RawEnd() != tc.owed { //nolint:errorlint // crypto/tls answers io.EOF itself
+				t.Fatalf("end %v, raw end %v; want io.EOF, raw end %v", err, ec.RawEnd(), tc.owed)
+			}
+		})
 	}
 }
 

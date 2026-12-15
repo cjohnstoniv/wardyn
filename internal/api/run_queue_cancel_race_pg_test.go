@@ -19,7 +19,7 @@ import (
 // queueCancelRace runs a hook at the two points the batch reads between listing a person's waiting runs and
 // claiming each one's kill.
 type queueCancelRace struct {
-	store.PG
+	PG        store.PG
 	afterList func()
 	afterRead func(uuid.UUID)
 }
@@ -73,7 +73,7 @@ func TestPG_QueueCancelOfAPersonLeavesARunThatTimedOutFirst(t *testing.T) {
 			}
 			tc.setup(race, expire, waiting.ID)
 			prev := e.srv.cfg.Store
-			e.srv.cfg.Store = race
+			e.srv.cfg.Store = overPG(race)
 			defer func() { e.srv.cfg.Store = prev }()
 
 			n, err := e.srv.cancelQueuedRunsOf(ctx, e.personP, queueCancelSessionRevoked)
@@ -106,7 +106,7 @@ func TestPG_QueueCancelOfAPersonStillKillsTheRunsStillWaiting(t *testing.T) {
 		}
 	}
 	prev := e.srv.cfg.Store
-	e.srv.cfg.Store = race
+	e.srv.cfg.Store = overPG(race)
 	defer func() { e.srv.cfg.Store = prev }()
 	n, err := e.srv.cancelQueuedRunsOf(ctx, e.personP, queueCancelSessionRevoked)
 	if err != nil || n != 1 {

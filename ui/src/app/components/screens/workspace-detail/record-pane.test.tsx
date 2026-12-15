@@ -36,6 +36,7 @@ vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.f
 import { RecordPane } from "./record-pane";
 import { setField } from "../../../../test/set-field";
 import { WORKSPACE_DETAIL_EXTRA } from "../../../lib/workspace-copy";
+import { makeWorkspace } from "../../../../test/factories";
 
 const obs = (over: Partial<ProfileObservations> = {}): ProfileObservations => ({
   domains: [],
@@ -48,7 +49,7 @@ const obs = (over: Partial<ProfileObservations> = {}): ProfileObservations => ({
 });
 
 function ws(over: Partial<Workspace> = {}): Workspace {
-  return {
+  return makeWorkspace({
     id: "ws-1",
     name: "payments",
     kind: "repo",
@@ -57,7 +58,7 @@ function ws(over: Partial<Workspace> = {}): Workspace {
     created_at: "",
     updated_at: "",
     ...over,
-  };
+  });
 }
 
 const noop = () => {};

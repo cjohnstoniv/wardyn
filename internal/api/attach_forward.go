@@ -113,7 +113,7 @@ func (s *Server) handleAttachForward(w http.ResponseWriter, r *http.Request) {
 		writeErrorReason(w, http.StatusBadRequest, reasonRunForwardTicketRequired, attachForwardNoTicketMsg)
 		return
 	}
-	run, ok := s.getRunOr404(w, r, id)
+	run, ok := s.getRunUnchecked(w, r, id)
 	if !ok {
 		return
 	}

@@ -86,3 +86,26 @@ func isTimeout(err error) bool {
 func isClosedPipe(err error) bool {
 	return err != nil && err.Error() == io.ErrClosedPipe.Error()
 }
+
+// A close of a tunnel's tracked connection is the proxy's: it is marked before the legs close, and both legs
+// end, so the upstream's read sees the close too.
+func TestBothLegsCloseMarksTheProxyAndEndsBothLegs(t *testing.T) {
+	client, clientPeer := net.Pipe()
+	upstream, upstreamPeer := net.Pipe()
+	defer clientPeer.Close()
+	defer upstreamPeer.Close()
+	legs := &bothLegs{Conn: client, upstream: upstream}
+	if legs.closedByProxy.Load() {
+		t.Fatal("marked as closed by the proxy before any close")
+	}
+	_ = legs.Close()
+	if !legs.closedByProxy.Load() {
+		t.Fatal("a close of the tracked connection was not marked as the proxy's")
+	}
+	for name, peer := range map[string]net.Conn{"client": clientPeer, "upstream": upstreamPeer} {
+		_ = peer.SetReadDeadline(time.Now().Add(2 * time.Second))
+		if _, err := peer.Read(make([]byte, 1)); err != io.EOF {
+			t.Errorf("%s leg read after the close = %v, want EOF", name, err)
+		}
+	}
+}

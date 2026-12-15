@@ -205,6 +205,7 @@
   masked cause. The destination is `host:port`, `model provider "<name>"` where the run's providers map deployments, or `the configured model gateway`; an address is never shown; `rule_source` matches the audit row. An audit refusal
   (`audit_record_too_large`, `audit_spool_unavailable`) reads
   `wardyn: <reason>: <sentence>`.
+- On a run this server started, `audit_spool_unavailable` also answers a `503` with `Retry-After: 1` when Wardyn did not keep a request's record. This holds for an added credential, a method other than GET, HEAD or OPTIONS, an approval release, or a tunnel the proxy cannot read. Other rows stay best-effort.
 - `X-Wardyn-Reason` carries the reason; so does the OpenAI `error.code`.
 - Any other plain host whose upstream certificate the proxy does not trust stays a plain-text `502`, with `X-Wardyn-Reason: tls_untrusted`; other failed upstream legs carry no such header.
 - A brokered route answers in its own vendor's shape; an AWS host in the AWS one.
@@ -227,9 +228,13 @@
 | `audit_spool_unavailable` | 503 `api_error` | 503 `ServiceUnavailableException` |
 | `gateway_access_cut` | 403 `permission_error` | 403 `AccessDeniedException` |
 | `gateway_component_cut` | 403 `permission_error` | 403 `AccessDeniedException` |
+| `budget_exhausted` | 403 `permission_error` | 403 `AccessDeniedException` |
+| `budget_rate_limited` | 429 `rate_limit_error`, with `Retry-After` | 429 `ThrottlingException` |
 
 - `gateway_access_cut`: the portal that started the run was revoked with `cut_in_flight=true`, so the run's gateway calls stop for good. The cut lands within half the token lifetime while the control plane is reachable, and up to the token's expiry if it is not. Requests already forwarded and open streams run to completion. Start a new run.
 - `gateway_component_cut`: a component the run carries was withdrawn from its owner, deleted, or pinned to a unit the run is not in, so the run's MCP servers get no gateway token. It holds until that changes; the proxy asks again on its own.
+- `budget_exhausted`: the run has spent the model tokens its governance profile allows, or an earlier answer could not be counted (for example a stream cut before its usage arrived). Calls already sent finish; every later model call is refused. Start a new run.
+- `budget_rate_limited`: the run is over the model calls per minute its governance profile allows. SDKs wait for `Retry-After` and retry.
 
 ## Extensions are not installable by default
 

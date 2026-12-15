@@ -79,6 +79,39 @@ func TestReconcileAppliesOnlyTheNewestDecisionPerHost(t *testing.T) {
 	}
 }
 
+// TestReconcileLeavesListsAloneWhenOpposingVerdictsShareATime: an approve and a deny of one host stamped at
+// the same instant cannot be ordered, so the workspace's lists stay as they are, whichever list holds the
+// host; a strictly newer verdict still decides.
+func TestReconcileLeavesListsAloneWhenOpposingVerdictsShareATime(t *testing.T) {
+	const host = "registry.npmjs.org"
+	at := time.Now().UTC().Add(-2 * time.Hour)
+
+	f := newScopeFixture(t)
+	ws := f.seedWorkspace(t, nil, []string{host}) // the host is denied now
+	rcSeedDecided(f, host, types.ApprovalApproved, at)
+	rcSeedDecided(f, host, types.ApprovalDenied, at)
+	n, err := f.srv.ReconcileWorkspaceEgressDecisions(t.Context())
+	if err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	approved, denied := f.egressLists(t, ws)
+	if n != 0 || slices.Contains(approved, host) || !slices.Contains(denied, host) {
+		t.Fatalf("reconciled %d, approved=%v denied=%v; want nothing written and %q still denied", n, approved, denied, host)
+	}
+
+	f = newScopeFixture(t)
+	ws = f.seedWorkspace(t, nil, nil)
+	rcSeedDecided(f, host, types.ApprovalApproved, at)
+	rcSeedDecided(f, host, types.ApprovalDenied, at)
+	rcSeedDecided(f, host, types.ApprovalApproved, at.Add(time.Hour)) // strictly newer than the tie
+	if n, err = f.srv.ReconcileWorkspaceEgressDecisions(t.Context()); err != nil || n != 1 {
+		t.Fatalf("reconcile with a newer verdict: %d, %v; want one write", n, err)
+	}
+	if approved, _ = f.egressLists(t, ws); !slices.Contains(approved, host) {
+		t.Errorf("approved=%v, want the strictly newer approve to win", approved)
+	}
+}
+
 // TestReconcileSkipsDecisionsOlderThanTheOperatorsListEdit is the resurrection
 // guard, in BOTH directions the two PUTs undo. The approval row reads
 // APPROVED/always (or DENIED/always) forever, so without the EgressEditedAt

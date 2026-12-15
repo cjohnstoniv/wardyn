@@ -299,9 +299,11 @@ func TestRunCmd_WaitClassifiesTheCompletionEvidence(t *testing.T) {
 		atOnce   bool   // ends at the first read, however long the window
 	}{
 		{"the agent never started", completionRow(`{"exec_started":false,"error":"the exec never started"}`), 1, "the agent never started", true},
+		{"a launch failure's own row", completionRow(`{"exec_started":false,"state":"FAILED"}`), 1, "the agent never started", true},
 		{"a row with no exit", completionRow(`{"state":"FAILED"}`), 1, "no agent exit code recorded;", true},
 		{"a driver's negative stand-in", completionRow(`{"exit_code":-1,"state":"FAILED"}`), 1, "no agent exit code recorded;", true},
 		{"a lost kernel policy", completionRow(`{"exit_code":99,"state":"FAILED","reason":"kernel_enforce_lost"}`), 1, "no agent exit code recorded;", true},
+		{"a kernel policy that could not be confirmed", completionRow(`{"exit_code":99,"state":"FAILED","reason":"kernel_enforce_unknown"}`), 1, "no agent exit code recorded;", true},
 		{"an untagged 99 the server did not confirm", completionRow(`{"exit_code":99,"state":"FAILED"}`), 99, "exit code 99 (the server did not confirm it as the agent's own)", true},
 		{"a diagnostic row and nothing else", thenHold(completionRow(`{"error":"Wait agent exec: probe failed"}`)), 1, "no terminal run.complete record arrived", false},
 		{"a watcher panic row and nothing else", thenHold(completionRow(`{"panic":"driver bug"}`)), 1, "no terminal run.complete record arrived", false},
@@ -378,9 +380,9 @@ func TestRunCmd_WaitReadsTheRunsOwnExitCode(t *testing.T) {
 	}
 }
 
-// A create or dispatch failure writes no run.complete row and nothing on the run proves its agent never started, so it
-// waits the bounded window whatever its record shows, then exits 1 naming the missing row; it never says the agent never
-// started. A legacy-shaped run, with an empty exec id and a real exit that lands later, reports that code.
+// A create or dispatch failure from a server that predates the exec_started:false row writes no run.complete row and
+// nothing on the run proves its agent never started, so it waits the bounded window whatever its record shows, then
+// exits 1 naming the missing row; it never says the agent never started. A legacy-shaped run, with an empty exec id and a real exit that lands later, reports that code.
 func TestRunCmd_WaitDoesNotJudgeTheAgentFromTheRunRecord(t *testing.T) {
 	setWaitPollInterval(t, time.Millisecond)
 	completionWait = 300 * time.Millisecond

@@ -51,6 +51,8 @@ var (
 	_ client.RunFiles
 	_ client.RunOutput
 	_ client.RunSignIn
+	_ client.ProviderSignIn
+	_ client.ProviderSignInAccount
 	_ client.RunPolicyView
 	_ []client.Device
 	_ []client.RunnerView
@@ -106,6 +108,7 @@ var (
 	_ client.ClaimInvitationRequest
 	_ client.CreateServiceIdentityRequest
 	_ client.UpdateServiceIdentityRequest
+	_ client.AddServiceIdentitySponsorRequest
 	_ client.MintServiceTokenRequest
 	_ client.CreateAPITokenRequest
 	_ client.MoveTokenRequest
@@ -143,18 +146,18 @@ func routeFamilies() map[string][]string {
 		"post-quantum":    {"PostQuantumPosture"},
 		"identity":        {"Me"},
 		"health":          {"Healthz"},
-		"sessions":        {"RevokeSessions"},
+		"sessions":        {"RevokeSessions", "RevokeSessionsOnly"},
 		"ssh-keys":        {"ListSSHKeys", "ListSSHKeysPage", "AddSSHKey", "DeleteSSHKey"},
 		"people":          {"ListPeople", "ErasePerson"},
 		"invitations":     {"CreateInvitation", "ListInvitations", "ListPersonInvitations", "ListPersonInvitationsPage", "ListMyInvitations", "RevokeInvitation", "ClaimInvitation"},
-		"service-ids":     {"CreateServiceIdentity", "ListServiceIdentities", "ListServiceIdentitiesPage", "GetServiceIdentity", "UpdateServiceIdentity", "RetireServiceIdentity", "ListMyServiceIdentities", "MintServiceToken", "ListServiceTokens", "ListServiceTokensPage", "RevokeServiceToken", "MoveToken", "CreateAPIToken", "RevokeAPIToken"},
+		"service-ids":     {"CreateServiceIdentity", "ListServiceIdentities", "ListServiceIdentitiesPage", "ListServiceIdentitiesSponsoredBy", "GetServiceIdentity", "UpdateServiceIdentity", "RetireServiceIdentity", "AddServiceIdentitySponsor", "RemoveServiceIdentitySponsor", "ListMyServiceIdentities", "MintServiceToken", "ListServiceTokens", "ListServiceTokensPage", "RevokeServiceToken", "MoveToken", "CreateAPIToken", "RevokeAPIToken"},
 		"workloads":       {"ApplyWorkload", "PreviewWorkload", "ListWorkloads", "ListWorkloadsPage", "GetWorkload", "WorkloadHistory", "WorkloadHistoryPage", "DeleteWorkload", "RestartWorkload", "PinWorkloadPolicy", "UnpinWorkloadPolicy", "CreateWorkloadBinding", "ListWorkloadBindings", "ListWorkloadBindingsPage", "DeleteWorkloadBinding"},
-		"components":      {"MyComponents", "SaveMyComponent", "UpdateMyComponent", "DeleteMyComponent", "ListComponents", "PutComponent", "DeleteComponent", "SetComponentOwningUnit"},
+		"components":      {"MyComponents", "SaveMyComponent", "UpdateMyComponent", "DeleteMyComponent", "ListComponents", "PutComponent", "DeleteComponent", "SetComponentOwningUnit", "StartComponentSignIn", "ComponentSignIn", "ChooseComponentSignIn"},
 		"runners":         {"MintRunnerToken", "RegisterRunner", "ClaimRunner", "ListRunners", "ListRunnersPage", "GetRunner", "ListMyRunners", "ListMyRunnersPage", "GetMyRunner", "SetMyRunnerLimits", "ListRunnerTokens", "ListRunnerTokensPage", "RevokeMyRunner", "RevokeRunnerToken", "GetRunnerSettings", "SetRunnersEnabled", "MintOrgRunnerToken", "ClaimOrgRunner", "SetRunnerTrust", "SetRunnerLabels", "DrainRunner", "UndrainRunner"},
 		"runner-pools":    {"ListRunnerPools", "ListRunnerPoolsPage", "ListRunnerPoolsFor", "ListMyRunnerPools", "GetRunnerPool", "CreateRunnerPool", "UpdateRunnerPool", "DeleteRunnerPool", "CreateMyRunnerPool", "UpdateMyRunnerPool", "DeleteMyRunnerPool", "OwnRunnerPool", "AddMyRunnerToPool", "RemoveMyRunnerFromPool", "AddRunnerPoolRunner", "RemoveRunnerPoolRunner", "GetOrgRunnerPoolDefaults", "SetOrgRunnerPoolDefaults", "GetMyRunnerPoolDefaults", "SetMyRunnerPoolDefaults", "ClearMyRunnerPoolDefaults", "AddRunnerPoolRemoteRunner", "RemoveRunnerPoolRemoteRunner", "AddMyPoolRemoteRunner", "RemoveMyPoolRemoteRunner", "ListRunnerPoolMembers", "GetRunnerPoolUsePolicy", "SetRunnerPoolUsePolicy", "ClearRunnerPoolUsePolicy"},
 		"remote-runners":  {"ListRemoteRunners", "GetRemoteRunner", "UpdateRemoteRunner", "SetRemoteRunnerPeoplePolicy", "ClearRemoteRunnerPeoplePolicy", "ListMyRemoteRunners"},
 		"devices":         {"MintDeviceEnrolmentToken", "ListDeviceEnrolmentTokens", "RevokeDeviceEnrolmentToken", "ListDevices", "RevokeDevice"},
-		"model-providers": {"GetModelProviders"},
+		"model-providers": {"GetModelProviders", "StartProviderSignIn", "ProviderSignIn", "ChooseProviderSignIn"},
 		"assistant":       {"AssistantTools", "AssistantCall"},
 	}
 }

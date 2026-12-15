@@ -45,6 +45,8 @@ services:
     environment:
       WARDYN_ALLOW_TEST_ENDPOINTS: "true"
       WARDYN_AWS_SSO_ENDPOINT_OVERRIDE: "${WARDYN_SURVIVAL_FAKE_URL}"
+      # This walk drives the sign-in sandbox, which the server sign-in replaces by default.
+      WARDYN_AWS_SIGNIN: "sandbox"
       WARDYN_CREDENTIAL_REAUTH_TIMEOUT: "${WARDYN_CREDENTIAL_REAUTH_TIMEOUT:-30s}"
     networks:
       - wardyn

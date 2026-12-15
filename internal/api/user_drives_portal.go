@@ -102,25 +102,16 @@ func portalDriveEditRefused(w http.ResponseWriter, err error) bool {
 	return true
 }
 
-// driveGrantConflictMsg is the ONE store.ErrConflict this write can raise, told
-// apart by the request's own tri-state rather than by a second read.
+// driveGrantConflictMsg is the ONE store.ErrConflict this write can raise, told apart by the request's own tri-state rather than
+// by a second read. The two causes are mutually exclusive by construction (see PG.UpsertUserDriveGrant): the uniqueness guard
+// short-circuits on an EMPTY home_override and an unstated one is always empty, while the re-home guard is disabled outright by a
+// stated one. So exactly one of them can have fired.
 //
-// The two causes are mutually exclusive by construction, which is what makes
-// this a decision and not a guess (see PG.UpsertUserDriveGrant): the
-// uniqueness guard short-circuits on an EMPTY home_override and an unstated one
-// is always empty, while the re-home guard is disabled outright by a stated
-// one. So exactly one of them can have fired.
-//
-// The RE-HOME half takes 409 for driveRehomeGuard's reason — "the state of this
-// resource makes that unsafe" — and names the act rather than the field, because
-// an admin who sent a priority edit has no idea they were about to move
-// somebody's storage. Re-sending the name they want is the confirmation; "" is
-// how they clear it deliberately.
-//
-// The UNIQUENESS half names NO subject, for handleDeleteUserDrive's reason: the
-// allocations table the admin is looking at already lists every override, and a
-// name read here would be a second, later answer from a read the refusal does
-// not need.
+// The RE-HOME half takes 409 for driveRehomeGuard's reason, "the state of this resource makes that unsafe", and names the act
+// rather than the field, because an admin who sent a priority edit has no idea they were about to move somebody's storage.
+// Re-sending the name they want is the confirmation; "" is how they clear it deliberately. The UNIQUENESS half names NO subject,
+// for handleDeleteUserDrive's reason: the allocations table the admin is looking at already lists every override, and a name read
+// here would be a second, later answer from a read the refusal does not need.
 func driveGrantConflictMsg(g types.UserDriveGrant, homeOverrideStated bool) string {
 	if !homeOverrideStated {
 		return "this allocation pins a directory name and your request did not mention home_override — writing it " +

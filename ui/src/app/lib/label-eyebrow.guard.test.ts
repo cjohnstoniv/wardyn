@@ -12,7 +12,7 @@ import { join, relative } from "node:path";
 // mock-pinned New Run label or a pseudo-element label belongs in ALLOWED with its reason.
 const ALLOWED: Record<string, string> = {
   "components/wardyn/primitives.tsx": "uppercase inside a Chip (run state badge)",
-  "components/wardyn/live-approvals.tsx": "the warning-coloured 'waiting' tag",
+  "components/wardyn/live-approvals-strip-row.tsx": "the warning-coloured 'waiting' tag",
   "components/screens/new-run-flow/review/barrier-chip.tsx": "the barrier chip's caps mode",
   "components/screens/setup/environment-step.tsx": "a Chip's own uppercase",
   "components/screens/top-bar.tsx": "a Chip's own uppercase",

@@ -15,6 +15,8 @@
 | `dry_run` | Every rule acts as `mode: dry_run`, whatever its own mode says. |
 | `on` | A rule in `mode: enforce` decides; a rule in `mode: dry_run` writes would-approve rows. |
 
+If several rules match, each `dry_run` rule writes its row and the first `enforce` rule by name decides.
+
 Any other value exits 2 at boot. The switch is env-only, so turning it on needs deploy access. Set `dry_run` first.
 
 ## Routes (security tier: admin or `security_admin`)
@@ -23,7 +25,7 @@ Any other value exits 2 at boot. The switch is env-only, so turning it on needs 
 | --- | --- |
 | `GET /governance/approval-rules` | Lists the rules by name, with the switch's value. |
 | `PUT /governance/approval-rules/{name}` | Creates or replaces a rule; the store raises `version` by one on every write. A new rule starts `dry_run` unless the body names `enforce`. Held for a second human under `WARDYN_GOVERNANCE_SECOND_HUMAN`, an edit included. |
-| `DELETE /governance/approval-rules/{name}` | Removes a rule. Never held: removing a rule only narrows. |
+| `DELETE /governance/approval-rules/{name}` | Removes a rule. Never held: each rule left was already approved as written. |
 | `POST /governance/approval-rules/dry-run` | Reports what a drafted rule (the body) or a stored one (a body holding only `name`) would do. See below. |
 
 The dry run writes nothing, not even an audit row.
@@ -49,6 +51,7 @@ The dry run writes nothing, not even an audit row.
   - A person's deny for a host holds for the run, across a replaced proxy: a rule leaves a later approval for that host `PENDING` for a person (`approval.policy.skip`, `approval_rule_host_denied`), and it expires as any other.
   - A `once` deny or a lapsed `until` deny does not stop a rule.
   - A person's later allow that replaces the standing decision undoes the deny: `run`, `always` or an unexpired `until`. A `once` allow releases that one connection, and the deny stands.
+  - While only an `until` allow undoes it, a rule approves `once` only.
   - A person's deny covers its run. A new run starts without it, so a rule may approve the same host there.
   - To close a host, an admin removes it from `approve.hosts`, which is live at the next raise, on a running run too, or denies it by policy. `denied_domains` reaches runs started after it, since a proxy keeps the policy it started with.
   - A profile, boundary or restriction deny also reaches a standing run when its proxy is replaced.

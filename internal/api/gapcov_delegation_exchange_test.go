@@ -28,7 +28,7 @@ var (
 // gapCovDelegateStore answers the portal lookup and counts the mints, so a refusal can be shown to
 // have minted nothing. The rest of the delegation store panics: the exchange must not reach it.
 type gapCovDelegateStore struct {
-	store.Store
+	unsupportedRunStore
 	byRaw  map[string]types.Delegate
 	getErr error
 	mints  int

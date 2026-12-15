@@ -96,6 +96,7 @@ func (s *Server) withHoldProjection(r *http.Request, fn func(store.Page) ([]type
 		s.projectEscalations(r.Context(), rows)
 		s.projectDecidable(r, rows)
 		s.projectWallsBlock(r.Context(), rows)
+		s.projectTakeoverSurface(r.Context(), rows)
 		projectCallText(rows)
 		return rows, nil
 	}
@@ -111,6 +112,7 @@ func (s *Server) withHoldProjectionAll(r *http.Request, fn func() ([]types.Appro
 		s.projectEscalations(r.Context(), rows)
 		s.projectDecidable(r, rows)
 		s.projectWallsBlock(r.Context(), rows)
+		s.projectTakeoverSurface(r.Context(), rows)
 		projectCallText(rows)
 		return rows, nil
 	}
@@ -220,31 +222,18 @@ func (s *Server) projectDecidableRow(r *http.Request, rd decidableRead, ap types
 	row.Decidable = &may
 }
 
-// mayDecide reports whether the caller may ACT on ap — approve or at least
-// deny it — WITHOUT loading either row again (both are already in hand from
-// the attention projection's own read) and WITHOUT writing a response. It
-// mirrors decide()'s own gates, in the same order decide() runs them,
-// restricted to the gates that depend only on WHO is asking and WHAT the
-// row is — never on the request BODY (decide's scope rules 1-7 all read the
-// POST body, which mayDecide has none of; a bodyless decide is exactly what
-// every attention-driven Approve/Deny button sends by default).
+// mayDecide reports whether the caller may ACT on ap (approve or at least deny it) WITHOUT loading either row again (both are in hand from the attention
+// projection's own read) and WITHOUT writing a response. It mirrors decide()'s own gates, in the same order, restricted to the gates that depend only on
+// WHO is asking and WHAT the row is, never on the request BODY (decide's scope rules 1-7 all read the POST body, which mayDecide has none of; a bodyless
+// decide is what every attention-driven Approve/Deny button sends).
 //
-// One known divergence: an Azure DevOps escalation outside the
-// administrator's ceiling. decide()'s own ADO rule (adoDecisionRule,
-// injection_ado_capability.go) refuses an APPROVE above the ceiling with a
-// 403 before Decide() is ever reached, but mayDecide does not repeat that
-// check (decidableKindAndOwner's own doc explains why) — so a member sees
-// "you" on a row they could still deny (deny is never ceiling-gated), just
-// not approve. This is why the doc above says "act (approve or at least
-// deny)" rather than "approve would succeed": the weaker claim is the one
-// that stays true.
+// One known divergence: an Azure DevOps escalation outside the administrator's ceiling. decide()'s ADO rule (adoDecisionRule,
+// injection_ado_capability.go) refuses an APPROVE above the ceiling with a 403 before Decide() is reached, but mayDecide does not repeat that check, so
+// a member sees "you" on a row they could still deny (deny is never ceiling-gated), just not approve. That is why the claim is "act (approve or at least
+// deny)", not "approve would succeed".
 //
-// Pinned by TestMayDecideAgreesWithDecide, which drives the SAME cases
-// through a real POST .../approve on the fake harness and asserts the two
-// never disagree over that verb — see that test's own comment for why a
-// hand-matched mirror of authorizeUserDecision/requireSecondHuman alone is
-// not enough: decide() can grow a gate neither of those two functions names,
-// and only replaying the real path catches it.
+// Pinned by TestMayDecideAgreesWithDecide, which drives the SAME cases through a real POST .../approve and asserts the two never disagree over that
+// verb: a hand-matched mirror of authorizeUserDecision/requireSecondHuman is not enough, since decide() can grow a gate neither names.
 func (s *Server) mayDecide(r *http.Request, ap types.ApprovalRequest, run types.AgentRun) bool {
 	// decide()'s rule 3b: nobody decides a credential_reauth, security
 	// operator included — 409 on every tier, unconditionally.
@@ -312,22 +301,15 @@ func (s *Server) scopeAvailable(r *http.Request, ap types.ApprovalRequest, run t
 	return ok
 }
 
-// decidableKindAndOwner mirrors authorizeUserDecision's verdict (the 404/403
-// gates), given ap/run already in hand: a security operator decides any kind
-// (isSecurityOperator); otherwise only an egress_domain approval or a
-// structural Azure DevOps escalation (adoEscalationScope) or MCP call
-// (isMCPCallRow) on a run the caller owns (ownsRunOrAdmin) — and, for the plain egress_domain case only,
-// the caller must additionally hold the row's own host as an egress_host
-// capability grant (capSeamAllowed). An ADO escalation needs no capability
-// check here: ownership is authorizeUserDecision's whole member rule for
-// that shape.
+// decidableKindAndOwner mirrors authorizeUserDecision's verdict (the 404/403 gates), given ap/run already in hand: a security
+// operator decides any kind (isSecurityOperator); otherwise only an egress_domain approval or a structural Azure DevOps escalation
+// (adoEscalationScope) or MCP call (isMCPCallRow) on a run the caller owns (ownsRunOrAdmin) is decidable, and for an
+// egress decision (isEgressDecision) only the caller must also hold the row's own host as an egress_host capability grant (capSeamAllowed). An ADO
+// escalation needs no capability check here: ownership is authorizeUserDecision's whole member rule for that shape.
 //
-// Known gap, NOT reproduced here on purpose: decide()'s own ADO rule
-// (adoDecisionRule, injection_ado_capability.go) refuses an APPROVE above
-// the administrator's ceiling with a 403, checked before Decide() runs. This
-// function says nothing about the ceiling, so a member's ADO escalation
-// outside it still passes here. See mayDecide's own doc for why that is an
-// acceptable weaker claim (the row can still be denied) rather than a bug.
+// Known gap, NOT reproduced here on purpose: decide()'s ADO rule (adoDecisionRule, injection_ado_capability.go) refuses an APPROVE
+// above the administrator's ceiling with a 403 before Decide() runs, and this function says nothing about the ceiling. See
+// mayDecide's doc for why that weaker claim is acceptable (the row can still be denied).
 func (s *Server) decidableKindAndOwner(r *http.Request, ap types.ApprovalRequest, run types.AgentRun) bool {
 	if s.isSecurityOperator(r.Context()) {
 		return true
@@ -345,7 +327,7 @@ func (s *Server) decidableKindAndOwner(r *http.Request, ap types.ApprovalRequest
 	if !s.ownsRunOrAdmin(r, run) {
 		return false
 	}
-	if isADO || isMCP {
+	if isADO || (isMCP && !isHostCallRow(ap)) {
 		return true
 	}
 	allowed, err := s.capSeamAllowed(r.Context(), capEgressHost, approvalHost(ap))
@@ -383,6 +365,9 @@ func (s *Server) secondHumanAllows(r *http.Request, ap types.ApprovalRequest, ru
 	}
 	authored, err := s.runAuthoredBy(r.Context(), run, principal)
 	if err != nil || authored || askedForDownload(ap, principal) {
+		return false
+	}
+	if same, err := s.runAuthorSharesEmail(r.Context(), run, oidcEmailFromContext(r.Context())); err != nil || same {
 		return false
 	}
 	return !s.helperBlocksDecision(r, ap.RunID, time.Time{}) // requireSecondHumanUnder: a helper is never the second human

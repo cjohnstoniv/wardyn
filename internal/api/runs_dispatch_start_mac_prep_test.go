@@ -29,6 +29,20 @@ type macPrepRunner struct {
 	exit      int
 	stderr    string
 	streamErr error
+	stops     int
+}
+
+func (r *macPrepRunner) StopSandbox(context.Context, string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.stops++
+	return nil
+}
+
+func (r *macPrepRunner) stopCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.stops
 }
 
 var _ runner.Runner = (*macPrepRunner)(nil)
@@ -65,9 +79,15 @@ type macPrepStore struct {
 	// setErr fails the write of failOn (every write when failOn is empty).
 	setErr error
 	failOn string
+	// blockOn holds the write of that stage until its context ends.
+	blockOn string
 }
 
-func (s *macPrepStore) SetRunStatusDetail(_ context.Context, _ uuid.UUID, detail string) error {
+func (s *macPrepStore) SetRunStatusDetail(ctx context.Context, _ uuid.UUID, detail string) error {
+	if s.blockOn == detail {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	s.dmu.Lock()
 	defer s.dmu.Unlock()
 	if s.setErr != nil && (s.failOn == "" || s.failOn == detail) {
@@ -177,25 +197,29 @@ func TestStartAgentsOrIdle_MacOSInteractiveRunsPrepareOverExecStream(t *testing.
 	}
 }
 
-// A prep that fails fails the start with the launcher's sentence, audited as a failed task start is: a
-// run.exec failure row, the sandbox stopped, the run FAILED. Prep is not on record and the run is never
-// awaiting attach.
+// A prep that fails fails the start with a fixed sentence, audited as a failed task start is: a run.exec
+// failure row, the sandbox stopped, the run FAILED. What the launcher printed reaches neither the row nor the
+// hint. Prep is not on record and the run is never awaiting attach.
 func TestStartAgentsOrIdle_MacOSInteractivePrepFailureFailsTheStart(t *testing.T) {
-	const sentence = "the starting folder /Users/agent/x is missing or isn't a plain folder, so the run was not started."
+	const guest = "the starting folder /Users/agent/x is missing or isn't a plain folder, so the run was not started."
+	const want = "the machine's preparation failed (agent-run --prepare exited 1), so the run was not started."
 	rig := newMacPrepRig(t, types.MachineMacOSVM)
-	rig.rn.exit, rig.rn.stderr = 1, "agent-run: cloning o/r into /Users/agent/work/r\nagent-run: "+sentence+"\n"
+	rig.rn.exit, rig.rn.stderr = 1, "agent-run: cloning o/r into /Users/agent/work/r\nagent-run: "+guest+"\n"
 	rig.start()
 
 	if got := rig.st.State(); got != types.RunFailed {
 		t.Fatalf("run state = %q, want FAILED", got)
 	}
-	if got := rig.st.FailureHint(); got != sentence {
-		t.Fatalf("failure reason = %q, want the launcher's sentence %q", got, sentence)
+	if got := rig.st.FailureHint(); got != want {
+		t.Fatalf("failure reason = %q, want %q", got, want)
 	}
 	rows := rig.audit.eventsFor(rig.run.ID, "run.exec")
 	if len(rows) != 1 || rows[0].Outcome != "failure" ||
 		!strings.Contains(string(rows[0].Data), `"reason":"interactive_prepare"`) || !strings.Contains(string(rows[0].Data), `"exit_code":1`) {
 		t.Fatalf("run.exec rows = %+v, want the one failure row for the prep", rows)
+	}
+	if strings.Contains(string(rows[0].Data), "/Users/agent") {
+		t.Errorf("the audit row carries the guest's output: %s", rows[0].Data)
 	}
 	if rig.audit.has(rig.run.ID, "run.interactive.start", "success") {
 		t.Error("a failed prep went on to await attach")
@@ -205,15 +229,16 @@ func TestStartAgentsOrIdle_MacOSInteractivePrepFailureFailsTheStart(t *testing.T
 	}
 }
 
-// A launcher that exits nonzero without a sentence, and an ExecStream that fails, both fail the start with
-// a plain account, not an empty reason.
+// A launcher that exits nonzero, a refusal and an ExecStream that fails each fail the start with a fixed
+// account; a transport error's text reaches neither the hint nor the audit row.
 func TestStartAgentsOrIdle_MacOSInteractivePrepFailsWithoutALauncherSentence(t *testing.T) {
 	for name, tc := range map[string]struct {
 		set  func(*macPrepRunner)
 		want string
 	}{
 		"exit without a sentence": {func(r *macPrepRunner) { r.exit = 127 }, "the machine's preparation failed (agent-run --prepare exited 127), so the run was not started."},
-		"stream refused":          {func(r *macPrepRunner) { r.streamErr = errors.New("guest unreachable") }, "the machine could not be prepared: guest unreachable"},
+		"stream refused":          {func(r *macPrepRunner) { r.streamErr = errors.New("dial tcp 10.1.2.3: guest unreachable") }, macPrepUnreachedMsg},
+		"launcher refusal":        {func(r *macPrepRunner) { r.exit, r.stderr = 64, "agent-run: /Users/agent/secret refused\n" }, macPrepRefusedMsg},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rig := newMacPrepRig(t, types.MachineMacOSVM)
@@ -224,6 +249,11 @@ func TestStartAgentsOrIdle_MacOSInteractivePrepFailsWithoutALauncherSentence(t *
 			}
 			if got := rig.st.FailureHint(); got != tc.want {
 				t.Fatalf("failure reason = %q, want %q", got, tc.want)
+			}
+			for _, ev := range rig.audit.eventsFor(rig.run.ID, "run.exec") {
+				if strings.Contains(string(ev.Data), "10.1.2.3") || strings.Contains(string(ev.Data), "/Users/agent") {
+					t.Errorf("the audit row carries private text: %s", ev.Data)
+				}
 			}
 			if macPrepDone(types.AgentRun{StatusDetail: rig.st.Detail()}) || !rig.audit.has(rig.run.ID, "run.exec", "failure") {
 				t.Errorf("detail %q, run.exec failure row %v", rig.st.Detail(), rig.audit.has(rig.run.ID, "run.exec", "failure"))
@@ -292,14 +322,45 @@ func TestStartAgentsOrIdle_NonMacOSInteractiveIsUnchanged(t *testing.T) {
 	}
 }
 
-// The launcher's sentence is read from the tail of its output, however much the launcher said before it.
-func TestRunMacPrepareReadsTheTailOfTheOutput(t *testing.T) {
+// However much the launcher said, its last sentence is not the run's hint.
+func TestRunMacPrepareKeepsTheGuestOutputOutOfTheHint(t *testing.T) {
 	rig := newMacPrepRig(t, types.MachineMacOSVM)
 	rig.rn.exit = 1
 	rig.rn.stderr = "agent-run: first\n" + strings.Repeat("noise noise noise\n", launcherSentenceMax/10) + "agent-run: the last one\n"
 	rig.start()
-	if got := rig.st.FailureHint(); got != "the last one" {
-		t.Fatalf("failure reason = %q, want the last sentence", got)
+	if got := rig.st.FailureHint(); strings.Contains(got, "the last one") || got == "" {
+		t.Fatalf("failure reason = %q, want a fixed sentence", got)
+	}
+}
+
+// A prep stage write that waits for its context is cut when the prep's budget ends, at either stage: the VM
+// is stopped, the run FAILED, and onPrepared never runs.
+func TestStartAgentsOrIdle_MacOSInteractiveStageWriteIsBounded(t *testing.T) {
+	for _, stage := range []string{statusDetailMacPrepRunning, statusDetailMacPrepDone} {
+		t.Run(stage, func(t *testing.T) {
+			old := macPrepareTimeout
+			macPrepareTimeout = 100 * time.Millisecond
+			t.Cleanup(func() { macPrepareTimeout = old })
+			rig := newMacPrepRig(t, types.MachineMacOSVM)
+			rig.st.blockOn = stage
+			called := false
+			done := make(chan struct{})
+			go func() { rig.startThen(func() { called = true }); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the start did not return: the stage write is unbounded")
+			}
+			if called {
+				t.Error("onPrepared ran after a prep that was not recorded")
+			}
+			if got := rig.st.State(); got != types.RunFailed {
+				t.Fatalf("run state = %q, want FAILED", got)
+			}
+			if rig.rn.stopCount() == 0 {
+				t.Error("the VM was not stopped")
+			}
+		})
 	}
 }
 
@@ -391,5 +452,56 @@ func TestMacWindowAtStartWhen(t *testing.T) {
 			t.Errorf("kind %q interactive %v asked %v: now %v after prep %v, want %v %v",
 				tc.kind, tc.interactive, tc.asked, now, after, tc.wantNow, tc.wantAfterPrep)
 		}
+	}
+}
+
+// prepDetailStore is the boot reconcile store with the conditional end that tests the stored status_detail,
+// the durable row, against the marker the end names.
+type prepDetailStore struct {
+	*bootReconcileStore
+	stored string
+}
+
+func (s prepDetailStore) UpdateRunStateIfDetail(ctx context.Context, id uuid.UUID, from, to types.RunState, detail string) (bool, error) {
+	if s.stored != detail {
+		return false, nil
+	}
+	return s.UpdateRunStateIf(ctx, id, from, to)
+}
+
+// A recovery candidate read while the prep was running ends the run only while the durable row still says so:
+// a prep that has recorded done since is not ended, revoked or stopped; one still marked running is.
+func TestFailInterruptedMacPrep_NeedsTheStoredMarker(t *testing.T) {
+	for _, tc := range []struct {
+		name, stored string
+		wantFail     bool
+	}{
+		{"still running", statusDetailMacPrepRunning, true},
+		{"done since", statusDetailMacPrepDone, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			run := execRun(t, "")
+			run.Interactive, run.MachineKind, run.StatusDetail = true, types.MachineMacOSVM, statusDetailMacPrepRunning
+			fr := &execExitRunner{fakeRunner: &fakeRunner{}}
+			fake := &bootReconcileStore{run: run}
+			audit := &syncAudit{}
+			cfg := baseTestConfig(h, prepDetailStore{bootReconcileStore: fake, stored: tc.stored})
+			cfg.Runner, cfg.Broker, cfg.Audit = fr, h.broker, audit
+			srv := testServer(t, cfg)
+
+			srv.failInterruptedMacPrep(context.Background(), run)
+
+			to, transitioned := fake.finalTransition()
+			if transitioned != tc.wantFail || (tc.wantFail && to != types.RunFailed) {
+				t.Fatalf("transitioned=%v to=%q, want transition=%v", transitioned, to, tc.wantFail)
+			}
+			if !tc.wantFail && (len(fr.stopped) != 0 || audit.has(run.ID, "run.reconcile", "success")) {
+				t.Errorf("a prep that was done was stopped %v or audited as reconciled", fr.stopped)
+			}
+			if tc.wantFail && !slices.Contains(fr.stopped, run.SandboxRef) {
+				t.Errorf("sandbox not stopped: %v", fr.stopped)
+			}
+		})
 	}
 }

@@ -96,6 +96,9 @@ func (s *svcEndStore) UpdateServiceIdentity(_ context.Context, name string, ch s
 		at := scimCovNow
 		si.SuspendedAt, si.SuspendedBy = &at, ch.By
 	}
+	if ch.Sponsor != nil {
+		si.Sponsor = *ch.Sponsor
+	}
 	return store.ServiceIdentityChanged{Before: before, After: *si}, nil
 }
 
@@ -280,6 +283,40 @@ func TestServiceIdentityRepeatSuspendEndsARunTheFirstLeft(t *testing.T) {
 	svcEndWant(t, e, live, ended, bystander, killReasonServiceSuspended, "sub-secadmin")
 }
 
+// A hand-over ends the identity's live runs as service_sponsor_changed. One whose kill failed answers 500 naming the
+// remedy: the same hand-over again moves nothing and ends nothing, and a PATCH with suspended true ends the run.
+func TestServiceIdentityHandoverEndsItsRuns(t *testing.T) {
+	st := newSvcEndStore(svcEndOpsBot())
+	live, ended, bystander := svcEndRuns(st)
+	e := svcEndEnv(t, st)
+	handover := `{"sponsor":"sub-next"}`
+
+	st.failNext("ListNonTerminalRunsBy", errSCIMCovBoom, 1)
+	w := svcEndCall(e, e.srv.handleUpdateServiceIdentity, http.MethodPatch, "ops-bot", handover)
+	var body errorBody
+	if w.Code != http.StatusInternalServerError || json.Unmarshal(w.Body.Bytes(), &body) != nil || body.Error != serviceRunsNotEnded {
+		t.Fatalf("hand-over with the run list failing = %d %s, want 500 %q", w.Code, w.Body.String(), serviceRunsNotEnded)
+	}
+	if si, _ := st.GetServiceIdentity(context.Background(), "ops-bot"); si.Sponsor != "sub-next" || e.st.runState(live) != types.RunRunning {
+		t.Fatalf("after the failed kill: sponsor %q, run %s; want sub-next with the run still RUNNING", si.Sponsor, e.st.runState(live))
+	}
+	if w := svcEndCall(e, e.srv.handleUpdateServiceIdentity, http.MethodPatch, "ops-bot", handover); w.Code != http.StatusOK || e.st.runState(live) != types.RunRunning {
+		t.Fatalf("repeat hand-over = %d, run %s; want 200 with the run still RUNNING (it moves nothing)", w.Code, e.st.runState(live))
+	}
+	if w := svcEndCall(e, e.srv.handleUpdateServiceIdentity, http.MethodPatch, "ops-bot", `{"suspended":true}`); w.Code != http.StatusOK {
+		t.Fatalf("PATCH suspended = %d %s", w.Code, w.Body.String())
+	}
+	svcEndWant(t, e, live, ended, bystander, killReasonServiceSuspended, "sub-secadmin")
+
+	st2 := newSvcEndStore(svcEndOpsBot())
+	live, ended, bystander = svcEndRuns(st2)
+	e = svcEndEnv(t, st2)
+	if w := svcEndCall(e, e.srv.handleUpdateServiceIdentity, http.MethodPatch, "ops-bot", handover); w.Code != http.StatusOK {
+		t.Fatalf("hand-over = %d %s", w.Code, w.Body.String())
+	}
+	svcEndWant(t, e, live, ended, bystander, killReasonServiceSponsorChanged, "sub-secadmin")
+}
+
 // Retiring an identity already suspended, whose suspend left a run live, ends that run.
 func TestServiceIdentityRetireOfASuspendedIdentityEndsItsRuns(t *testing.T) {
 	st := newSvcEndStore(svcEndOpsBot())
@@ -347,7 +384,7 @@ func TestApprovedSuspendRunsDataNamesTheRunsLeft(t *testing.T) {
 	st.scimCovStore.mu.Lock()
 	st.casLost = 10 // every kill loses its compare-and-swap
 	st.scimCovStore.mu.Unlock()
-	data := e.srv.approvedSuspendRunsData(req(), "service:ops-bot", change)
+	data := e.srv.approvedSuspendRunsData(req(), "service:ops-bot", change, killReasonServiceSuspended)
 	if data["runs_end_failed"] != true || !slices.Equal(data["runs_left"].([]string), []string{live.String()}) {
 		t.Errorf("data = %v, want runs_end_failed and the live run", data)
 	}
@@ -355,13 +392,30 @@ func TestApprovedSuspendRunsDataNamesTheRunsLeft(t *testing.T) {
 	st.scimCovStore.mu.Lock()
 	st.casLost = 0
 	st.scimCovStore.mu.Unlock()
-	if data := e.srv.approvedSuspendRunsData(req(), "service:ops-bot", change); data != nil || e.st.runState(live) != types.RunKilled {
+	if data := e.srv.approvedSuspendRunsData(req(), "service:ops-bot", change, killReasonServiceSuspended); data != nil || e.st.runState(live) != types.RunKilled {
 		t.Errorf("data = %v, run %s; want nothing added and the run KILLED", data, e.st.runState(live))
 	}
 
 	st.failNext("ListNonTerminalRunsBy", errSCIMCovBoom, 1)
-	if data := e.srv.approvedSuspendRunsData(req(), "service:ops-bot", change); data["runs_end_failed"] != true || len(data["runs_left"].([]string)) != 0 {
+	if data := e.srv.approvedSuspendRunsData(req(), "service:ops-bot", change, killReasonServiceSuspended); data["runs_end_failed"] != true || len(data["runs_left"].([]string)) != 0 {
 		t.Errorf("data with the run list failing = %v, want runs_end_failed and no run named", data)
+	}
+
+	// A hand-over's failed kill takes the same held path, and its log line says hand-over, not suspension.
+	handoverStore := newSvcEndStore(svcEndOpsBot())
+	handoverLive, _, _ := svcEndRuns(handoverStore)
+	he := svcEndEnv(t, handoverStore)
+	handoverStore.scimCovStore.mu.Lock()
+	handoverStore.casLost = 10
+	handoverStore.scimCovStore.mu.Unlock()
+	logs := captureSlog(t)
+	data = he.srv.approvedSuspendRunsData(req(), "service:ops-bot", change, killReasonServiceSponsorChanged)
+	if data["runs_end_failed"] != true || !slices.Equal(data["runs_left"].([]string), []string{handoverLive.String()}) {
+		t.Errorf("hand-over data = %v, want runs_end_failed and the live run", data)
+	}
+	const handoverLog = "api: an approved sponsor hand-over left service identity runs live; PATCH suspended true to end them"
+	if got := logs.String(); !strings.Contains(got, handoverLog) || strings.Contains(got, "an approved suspension") {
+		t.Errorf("log = %q, want the %q line and no suspension line", got, handoverLog)
 	}
 }
 
@@ -378,9 +432,9 @@ func TestAuditDecisionReportsRunsNotEnded(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/governance/changes/"+out.ID.String()+"/approve", nil)
 	r = r.WithContext(withOIDCHuman(r.Context(), "sub-approver"))
 
-	tokens, runs := e.srv.auditDecision(r, out, applied, true, false, types.ActorHuman, "sub-approver", "", "")
-	if tokens || !runs {
-		t.Errorf("auditDecision = tokens %v, runs %v; want runs not ended only", tokens, runs)
+	tokens, runs, named := e.srv.auditDecision(r, out, applied, true, false, types.ActorHuman, "sub-approver", "", "")
+	if tokens || !runs || !named {
+		t.Errorf("auditDecision = tokens %v, runs %v, named %v; want runs not ended and named only", tokens, runs, named)
 	}
 	rows := e.auditRows("service_identity.update")
 	if len(rows) != 1 {
@@ -389,6 +443,23 @@ func TestAuditDecisionReportsRunsNotEnded(t *testing.T) {
 	d := e.auditData(rows[0])
 	if d["runs_end_failed"] != true || d["change_id"] != out.ID.String() || !slices.Equal(anyStrings(d["runs_left"]), []string{left}) {
 		t.Errorf("row data = %v, want runs_end_failed, the change id and the run left", d)
+	}
+}
+
+// With the run list unreadable no run is left to name: runs_end_failed is set and the third return is false.
+func TestAuditDecisionDoesNotNameRunsWhenTheListIsUnreadable(t *testing.T) {
+	e := svcEndEnv(t, newSvcEndStore(svcEndOpsBot()))
+	out := types.GovernanceChange{ID: uuid.New(), TargetKind: govKindServiceIdentity, TargetKey: "ops-bot", ProposedBy: "sub-proposer"}
+	applied := govApplied{action: "service_identity.update", target: "service:ops-bot", data: map[string]any{"tokens_revoked": 0},
+		afterCommit: func() map[string]any {
+			return map[string]any{"state": "suspended", "runs_end_failed": true, "runs_left": []string{}}
+		}}
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/governance/changes/"+out.ID.String()+"/approve", nil)
+	r = r.WithContext(withOIDCHuman(r.Context(), "sub-approver"))
+
+	tokens, runs, named := e.srv.auditDecision(r, out, applied, true, false, types.ActorHuman, "sub-approver", "", "")
+	if tokens || !runs || named {
+		t.Errorf("auditDecision = tokens %v, runs %v, named %v; want runs not ended, none named", tokens, runs, named)
 	}
 }
 
@@ -448,11 +519,15 @@ func (q *svcEndTx) QueryRow(context.Context, string, ...any) pgx.Row { return sv
 
 type svcEndRow struct{ si types.ServiceIdentity }
 
-// Scan fills the thirteen columns scanServiceIdentity reads, in its order.
+// Scan fills the columns a service identity read scans, in their order: serviceIdentityDests' fifteen, and the
+// co-sponsors as JSON (none) when the read asks for them too.
 func (r svcEndRow) Scan(dest ...any) error {
 	si := r.si
 	vals := []any{si.Name, si.Description, si.Sponsor, si.SponsorSince, si.UserType, si.SponsorCap, si.CreatedBy, si.CreatedAt,
-		si.SuspendedAt, si.SuspendedBy, si.RetiredAt, si.RetiredBy, si.PrewrappedPrefix}
+		si.SuspendedAt, si.SuspendedBy, si.RetiredAt, si.RetiredBy, si.PrewrappedPrefix, si.Controller, si.PrimarySince}
+	if len(dest) == len(vals)+1 {
+		vals = append(vals, []byte("[]"))
+	}
 	if len(dest) != len(vals) {
 		return errSCIMCovBoom
 	}

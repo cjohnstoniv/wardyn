@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -188,6 +191,33 @@ func TestStartAfterReadback_WaitTimeoutStartsNoAgent(t *testing.T) {
 	startReadbackWait = 60 * time.Millisecond
 	t.Cleanup(func() { startReadbackWait = old })
 	d.dispatch()
+	d.failedNoAgent(t, rn)
+	d.wantCreateFailure(t, "readback_wait_timeout")
+}
+
+// hungExpireStore is the readback store whose expiry call waits for its context to end, as a database that stops
+// answering does.
+type hungExpireStore struct{ *readbackDispatchStore }
+
+func (hungExpireStore) ExpireProxyStart(ctx context.Context, _ uuid.UUID, _ int) (store.ProxyStartChange, error) {
+	<-ctx.Done()
+	return store.ProxyStartChange{}, ctx.Err()
+}
+
+// On: an expiry call that never answers ends with the hold, not past it: the run fails with no agent exec and its
+// sandbox stopped.
+func TestStartAfterReadback_AHungExpiryCallEndsWithTheHold(t *testing.T) {
+	d, rn := newStartGate(t, hashHex([]byte("bytes")), true)
+	old := startReadbackWait
+	startReadbackWait = 100 * time.Millisecond
+	t.Cleanup(func() { startReadbackWait = old })
+	d.srv.cfg.Store = hungExpireStore{d.st}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		d.dispatch()
+	}()
+	waitDone(t, done)
 	d.failedNoAgent(t, rn)
 	d.wantCreateFailure(t, "readback_wait_timeout")
 }
