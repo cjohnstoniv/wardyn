@@ -30,6 +30,7 @@ import { KEEP_SETTINGS as K } from "../../wardyn/copy/keep-machine";
 import { MAC_SETTINGS as T } from "../../wardyn/copy/mac-settings";
 import { INLINE_ACTIONS } from "../../wardyn/form-actions";
 import { Switch } from "../../wardyn/form-primitives";
+import { Notice } from "../../wardyn/notice";
 
 // What the field holds: empty, or a positive whole number of days. Anything else is not sent.
 export const parseMaxBaseAge = (text: string): number | "" | null => {
@@ -246,14 +247,14 @@ export function MacOSVMSettingsCard() {
           <KeptNumber id="macos-kept-per" label={K.PER_LABEL} hint={K.PER_HINT} value={kept.per} dim={!kept.on} disabled={saving}
             invalid={perPerson === null} error={K.PER_INVALID} onChange={(per) => setKept({ ...kept, per })} />
           {savedElsewhere && (
-            <p role="status" className="my-3 rounded-md border border-warning/30 bg-warning-subtle px-3 py-2 text-xs text-warning">
+            <Notice tone="warning" compact role="status" className="my-3">
               {C.SETTINGS_SAVED_ELSEWHERE}
-            </p>
+            </Notice>
           )}
           {staleKept && (
-            <p role="status" className="my-3 rounded-md border border-warning/30 bg-warning-subtle px-3 py-2 text-xs text-warning">
+            <Notice tone="warning" compact role="status" className="my-3">
               {C.SETTINGS_STALE_KEPT}
-            </p>
+            </Notice>
           )}
           {refused && (
             <p role="alert" className="mt-2 text-xs text-danger">

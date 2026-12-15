@@ -12,7 +12,7 @@
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { AlertTriangle, ChevronRight, Laptop, Trash2, XCircle } from "lucide-react";
+import { AlertTriangle, ChevronRight, Laptop, Trash2 } from "lucide-react";
 import { accountToast, signInGeneration } from "../../../lib/account-toasts";
 import type { ConfinementClass, Workspace } from "../../../lib/types";
 import { workspaces as workspacesApi } from "../../../lib/api/workspaces";
@@ -47,6 +47,7 @@ import { DeniedHostsCard } from "./denied-hosts-card";
 import { RecordPane } from "./record-pane";
 import { cleanVerdictMayMove, isRecording, newEgressHosts, sessionKeyOf } from "./session-helpers";
 import { PageContainer } from "../../wardyn/page-container";
+import { Notice } from "../../wardyn/notice";
 
 const POLL_MS = 2500;
 
@@ -534,10 +535,9 @@ function WorkspaceDetail({ id }: { id: string }) {
         </div>
 
         {runnerRefusal && (
-          <p role="alert" className="mt-3 flex items-start gap-2 rounded-lg border border-danger bg-danger-subtle px-3 py-2 text-xs text-foreground">
-            <XCircle className="mt-0.5 size-3.5 shrink-0 text-danger" aria-hidden />
+          <Notice tone="danger" compact role="alert" className="mt-3">
             {runnerRefusal}
-          </p>
+          </Notice>
         )}
         {/* A disabled button that doesn't say why is a dead end (M-ux-6) —
             the same rule New Run's own Launch button follows for its

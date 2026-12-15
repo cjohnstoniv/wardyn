@@ -28,6 +28,7 @@ import { X } from "lucide-react";
 import { AGENTS } from "../../../lib/workspace-providers-copy";
 import { RUN_DETAIL } from "../../wardyn/copy/run-cockpit";
 import { Button } from "../../ui/button";
+import { Notice } from "../../wardyn/notice";
 
 function useLaunchWarnings(): { warnings: string[]; dismiss: () => void } {
   const location = useLocation();
@@ -56,12 +57,12 @@ export function LaunchWarningsNote() {
   const { warnings, dismiss } = useLaunchWarnings();
   if (warnings.length === 0) return null;
   return (
-    <div
+    <Notice
+      tone="warning"
       data-testid="launch-warnings-note"
-      className="mx-4 mt-2 shrink-0 rounded-md border border-warning/30 bg-warning-subtle px-2.5 py-2 text-xs text-warning"
-    >
-      <div className="flex items-start justify-between gap-2">
-        <p className="font-medium text-foreground">{AGENTS.LAUNCH_WARNING_TITLE}</p>
+      className="mx-4 mt-2 shrink-0"
+      title={AGENTS.LAUNCH_WARNING_TITLE}
+      actions={
         <Button
           type="button"
           variant="ghost"
@@ -72,13 +73,14 @@ export function LaunchWarningsNote() {
           <X className="size-3.5" />
           {RUN_DETAIL.LAUNCH_WARNING_DISMISS}
         </Button>
-      </div>
-      <ul className="mt-1 list-disc space-y-0.5 pl-4">
+      }
+    >
+      <ul className="list-disc space-y-0.5 pl-4">
         {warnings.map((w, i) => (
           <li key={i}>{w}</li>
         ))}
       </ul>
-      <p className="mt-1.5 text-muted-foreground">{RUN_DETAIL.LAUNCH_WARNING_EPHEMERAL}</p>
-    </div>
+      <p className="mt-1.5">{RUN_DETAIL.LAUNCH_WARNING_EPHEMERAL}</p>
+    </Notice>
   );
 }

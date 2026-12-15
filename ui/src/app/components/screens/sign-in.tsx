@@ -4,18 +4,7 @@
  */
 
 import * as React from "react";
-import {
-  AlertCircle,
-  AlertTriangle,
-  ArrowRight,
-  DoorOpen,
-  Info,
-  KeyRound,
-  Loader2,
-  Moon,
-  ShieldCheck,
-  Sun,
-} from "lucide-react";
+import { ArrowRight, DoorOpen, Info, KeyRound, Loader2, Moon, ShieldCheck, Sun } from "lucide-react";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
@@ -34,8 +23,9 @@ import { SIGNIN_HELP_REFUSALS } from "../../lib/sign-in-copy";
 import { SignInHelp } from "../wardyn/sign-in-help";
 import { usePoll } from "../../lib/use-poll";
 import { routerPath, signInURL } from "../../lib/base-path";
-import { returnRunOf, SESSION_ENDED, type NoticeTone, type NoticeView } from "../../lib/session-continuity-copy";
+import { returnRunOf, SESSION_ENDED, type NoticeView } from "../../lib/session-continuity-copy";
 import { BrandSlot } from "../wardyn/branding-context";
+import { Notice } from "../wardyn/notice";
 
 // How often the gate re-asks /healthz for `sso` (R4/F027). Slower than the
 // shell's 5s health poll: nothing here is live data, this only has to notice a
@@ -53,17 +43,11 @@ export const SSO_SIGN_IN = "Sign in with SSO";
 // internal/auth/oidc's authErrorSignInExpired: the state cookie came back missing or replaced.
 const SIGN_IN_EXPIRED_CODE = "sign_in_expired";
 
-// The signed-out warning and the error box: one shape, two tones.
-const NOTE_BOX = "flex items-start gap-2 rounded-md border px-3 py-2 text-xs";
-
 // The signed-out notice, one tone per kind of ending (M12): a session that ran out is a warning, an
-// access that was turned off is a danger, and something the person did (a sign-out) is not a fault.
-const NOTICE_TONE: Record<NoticeTone, { box: string; Icon: typeof Info }> = {
-  warning: { box: "border-warning/30 bg-warning-subtle text-warning", Icon: AlertTriangle },
-  danger: { box: "border-danger/30 bg-danger-subtle text-danger", Icon: AlertCircle },
-  info: { box: "border-info/25 bg-info-subtle text-info", Icon: Info },
-  neutral: { box: "border-border bg-surface-2 text-muted-foreground", Icon: Info },
-};
+// access that was turned off is a danger, and something the person did (a sign-out) is not a fault, so
+// it is the one box that stays neutral and hand-built (Notice has no neutral tone).
+const NEUTRAL_NOTE_BOX =
+  "flex items-start gap-2 rounded-md border border-border bg-surface-2 px-3 py-2 text-xs text-muted-foreground";
 
 // The OIDC callback (internal/auth/oidc/oidc.go's CallbackHandler)
 // redirects a user-actionable login denial to "/?auth_error=<code>" instead
@@ -321,21 +305,30 @@ export function SignIn({
           </div>
 
           {notice && (
-            <div role="status" className={`mb-4 ${NOTE_BOX} ${NOTICE_TONE[notice.tone].box}`}>
-              {React.createElement(NOTICE_TONE[notice.tone].Icon, { className: "mt-0.5 size-4 shrink-0" })}
-              <div className="space-y-1">
-                {notice.lines.map((line) => (
-                  <p key={line}>{line}</p>
-                ))}
+            notice.tone === "neutral" ? (
+              <div role="status" className={`mb-4 ${NEUTRAL_NOTE_BOX}`}>
+                <Info className="mt-0.5 size-4 shrink-0" />
+                <div className="space-y-1">
+                  {notice.lines.map((line) => (
+                    <p key={line}>{line}</p>
+                  ))}
+                </div>
               </div>
-            </div>
+            ) : (
+              <Notice tone={notice.tone} compact role="status" className="mb-4">
+                <div className="space-y-1">
+                  {notice.lines.map((line) => (
+                    <p key={line}>{line}</p>
+                  ))}
+                </div>
+              </Notice>
+            )
           )}
 
           {expired && (
-            <div role="status" className={`mb-4 ${NOTE_BOX} ${NOTICE_TONE.info.box}`}>
-              <Info className="mt-0.5 size-4 shrink-0" />
+            <Notice tone="info" compact role="status" className="mb-4">
               <p>{SIGNIN.SIGN_IN_EXPIRED}</p>
-            </div>
+            </Notice>
           )}
 
           {/* #457 (Q457-1): before /healthz has answered even once, neither
@@ -475,14 +468,9 @@ export function SignIn({
           )}
 
           {error && (
-            <div
-              id="token-error"
-              role="alert"
-              className={`mt-3 ${NOTE_BOX} border-danger/30 bg-danger-subtle text-danger`}
-            >
-              <AlertCircle className="mt-0.5 size-4 shrink-0" />
-              <span>{error}</span>
-            </div>
+            <Notice tone="danger" compact role="alert" id="token-error" className="mt-3">
+              {error}
+            </Notice>
           )}
           {error && refusalCode && SIGNIN_HELP_REFUSALS.has(refusalCode) && (
             <SignInHelp text={help.text} url={help.url} />

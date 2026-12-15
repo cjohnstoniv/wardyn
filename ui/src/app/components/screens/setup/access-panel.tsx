@@ -48,6 +48,7 @@ import { Chip } from "../../wardyn/primitives";
 import { EmptyState } from "../../wardyn/states";
 import { SubmittedNote } from "../governance/submitted-note";
 import { AddMappingForm } from "./access-panel-add-mapping";
+import { Notice } from "../../wardyn/notice";
 
 // Backtick-mono rendering (people-access-copy.ts's header note): a frozen
 // string carries an env var name as plain text; this is the ONE place that
@@ -133,13 +134,16 @@ function roleLabelInSentence(role: string): string {
 // next to the control that raised it, never a toast that can scroll out of
 // frame. Mirrors permissions.tsx's own private Note.
 export function Note({ tone = "plain", children }: { tone?: "plain" | "red"; children: React.ReactNode }) {
+  // Plain stays hand-built: Notice has no neutral tone.
+  if (tone === "red") {
+    return (
+      <Notice tone="danger" compact className="mt-2 max-w-[78ch]">
+        {children}
+      </Notice>
+    );
+  }
   return (
-    <p
-      className={cn(
-        "mt-2 max-w-[78ch] rounded-lg px-3 py-2 text-xs leading-relaxed",
-        tone === "red" ? "bg-danger-subtle text-danger" : "bg-muted text-muted-foreground",
-      )}
-    >
+    <p className="mt-2 max-w-[78ch] rounded-lg bg-muted px-3 py-2 text-xs leading-relaxed text-muted-foreground">
       {children}
     </p>
   );

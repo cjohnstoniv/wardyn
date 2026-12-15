@@ -5,14 +5,7 @@
 
 // What the harness sign-in pane draws for each phase; the pane owns the state and the watch.
 import * as React from "react";
-import {
-  Loader2,
-  ShieldCheck,
-  TriangleAlert,
-  KeyRound,
-  Square,
-  CornerDownLeft,
-} from "lucide-react";
+import { Loader2, ShieldCheck, KeyRound, Square, CornerDownLeft } from "lucide-react";
 import { AttachTerminal, type AttachTerminalHandle } from "../../attach-terminal";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
@@ -28,6 +21,7 @@ import { MODEL_ACCESS_BANNER } from "../../wardyn/model-access-copy";
 import RunSignInStrip from "../run-detail/run-sign-in-strip";
 import { SignInDoorState, SignInSteps, signInStepOf } from "./signin-progress";
 import { loginFlow } from "./login-flows";
+import { Notice } from "../../wardyn/notice";
 
 // Force the login terminal wide so `claude setup-token` never hard-wraps the
 // OAuth URL (~250 chars) or the token across lines — a narrow PTY wrap mid-URL
@@ -94,14 +88,10 @@ export function HarnessLoginView({
       )}
 
       {error && (
-        <div
-          role="alert"
-          className={`flex items-start gap-2 rounded-lg px-3 py-2 text-xs ${imageFailed ? "border border-danger/30 bg-danger-subtle text-danger" : "border border-warning/30 bg-warning-subtle text-warning"}`}
-        >
-          <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+        <Notice tone={imageFailed ? "danger" : "warning"} compact role="alert">
           {/* The server's detail is a wire value, so it reads as one. */}
           <p className={imageFailed ? "break-all font-mono" : undefined}>{error}</p>
-        </div>
+        </Notice>
       )}
 
       {/* The wait, as the door's steps (#628) — the person stays here, not on

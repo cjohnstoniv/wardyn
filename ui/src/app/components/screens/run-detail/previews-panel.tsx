@@ -38,6 +38,7 @@ import { useOperatorResolved, usePrincipal } from "../../wardyn/operator-context
 import { Chip, WidgetCard } from "../../wardyn/primitives";
 import { RadioCard, RadioCardGroup } from "../../wardyn/radio-card";
 import { enterUIApp, openEnterTab } from "../run-detail-ssh";
+import { Notice } from "../../wardyn/notice";
 
 /** The name of the app the UI gateway presents for a preview of one port (types.PreviewAppPrefix + port). */
 const previewApp = (port: number) => `__preview-${port}`;
@@ -181,10 +182,9 @@ function PreviewRow({
         </div>
       </div>
       {failure && (
-        <div className="mt-2 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2.5">
-          <p className="text-xs font-medium text-foreground">{T.OPEN_FAILED(port)}</p>
-          <p className="mt-1.5 font-mono text-meta leading-relaxed text-muted-foreground">{failure}</p>
-        </div>
+        <Notice tone="warning" title={T.OPEN_FAILED(port)} className="mt-2">
+          <p className="font-mono text-meta leading-relaxed">{failure}</p>
+        </Notice>
       )}
     </div>
   );

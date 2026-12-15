@@ -30,6 +30,7 @@ import { CONTAINMENT as C, TEARDOWN as T } from "../../wardyn/copy/run-containme
 import { MCP_CONTAINMENT } from "../../wardyn/copy/run-detail/mcp-servers";
 import { useSecurityOperator } from "../../wardyn/operator-context";
 import { RunLifetimeBanner } from "./run-lifetime-banner";
+import { Notice } from "../../wardyn/notice";
 
 const SELECT_CLASS =
   "h-9 w-full max-w-[260px] rounded-md border border-border-strong bg-input-background px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring";
@@ -104,11 +105,11 @@ export function TeardownHold({ hold }: { hold?: RunTeardownHold }) {
     );
   }
   return (
-    <div data-testid="run-teardown-hold" className="mx-4 mt-2 shrink-0 rounded-md border border-warning/40 bg-warning-subtle px-3 py-2.5 text-xs">
-      <h3 className="text-sm font-medium text-foreground">{T.heldTitle(hold.kind)}</h3>
-      <p className="mt-1 text-muted-foreground">{T.heldBody(hold.kind)}</p>
-      <p className="mt-1 text-muted-foreground">{T.heldSince(absoluteTime(hold.since))}</p>
-    </div>
+    <Notice tone="warning" data-testid="run-teardown-hold" className="mx-4 mt-2 shrink-0">
+      <h3 className="font-medium">{T.heldTitle(hold.kind)}</h3>
+      <p className="mt-1">{T.heldBody(hold.kind)}</p>
+      <p className="mt-1">{T.heldSince(absoluteTime(hold.since))}</p>
+    </Notice>
   );
 }
 
@@ -118,9 +119,9 @@ export function ContainmentPending({ runId, containment, onChanged, failed = fal
   const records = containment?.records ?? [];
   if (!pending && records.length === 0 && !failed) return null;
   return (
-    <div data-testid="run-containment" className="mx-4 mt-2 shrink-0 rounded-md border border-danger/40 bg-danger-subtle px-3 py-2.5 text-xs">
+    <Notice tone="danger" data-testid="run-containment" className="mx-4 mt-2 shrink-0">
       {failed && (
-        <p data-testid="run-containment-stale" className="mb-1.5 flex flex-wrap items-center gap-2 text-muted-foreground">
+        <p data-testid="run-containment-stale" className="mb-1.5 flex flex-wrap items-center gap-2">
           <span>{pending || records.length > 0 ? C.STALE : C.LOAD_FAILED}</span>
           <Button variant="outline" size="sm" onClick={onChanged}>
             {C.RETRY}
@@ -129,10 +130,10 @@ export function ContainmentPending({ runId, containment, onChanged, failed = fal
       )}
       {pending && (
         <>
-          <h3 data-testid="run-containment-line" className="text-sm font-medium text-foreground">
+          <h3 data-testid="run-containment-line" className="font-medium">
             {pending.bound_passed ? C.PASSED_TITLE : C.pendingTitle(absoluteTime(pending.bound_until))}
           </h3>
-          <p className="mt-1 text-muted-foreground">{pending.bound_passed ? C.PASSED_BODY : C.PENDING_BODY}</p>
+          <p className="mt-1">{pending.bound_passed ? C.PASSED_BODY : C.PENDING_BODY}</p>
           {pending.mcp_sandboxes?.map((server) => (
             <p key={server} data-testid="run-containment-mcp" className="mt-1 text-foreground">
               {MCP_CONTAINMENT.waitingToStop(server)}
@@ -141,13 +142,13 @@ export function ContainmentPending({ runId, containment, onChanged, failed = fal
           {pending.name_reused && (
             <p data-testid="run-containment-name-reused" className="mt-1.5">
               <span className="font-medium text-foreground">{C.NAME_REUSED}.</span>{" "}
-              <span className="text-muted-foreground">{C.NAME_REUSED_BODY}</span>
+              <span>{C.NAME_REUSED_BODY}</span>
             </p>
           )}
           {pending.no_causal_association && (
             <p data-testid="run-containment-no-causal" className="mt-1.5">
               <span className="font-medium text-foreground">{C.NO_CAUSAL}.</span>{" "}
-              <span className="text-muted-foreground">{C.NO_CAUSAL_BODY}</span>
+              <span>{C.NO_CAUSAL_BODY}</span>
             </p>
           )}
           {securityOperator && pending.tuple && (
@@ -164,7 +165,7 @@ export function ContainmentPending({ runId, containment, onChanged, failed = fal
         </>
       )}
       {records.length > 0 && <NodeRecords records={records} />}
-    </div>
+    </Notice>
   );
 }
 

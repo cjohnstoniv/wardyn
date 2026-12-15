@@ -32,6 +32,7 @@ import { ErrorState, failureSentence } from "../../wardyn/states";
 import { useUnsavedGuard } from "../../../lib/use-unsaved-guard";
 import { useShellSetupStatus } from "../../wardyn/model-access-context";
 import { LocalMcpOffConfirm } from "./local-mcp-off-confirm";
+import { Notice } from "../../wardyn/notice";
 
 type Cap = NonNullable<ComponentSettings["autonomy_cap"]>;
 
@@ -238,14 +239,14 @@ export function ComponentsSettingsCard() {
           </Row>
 
           {savedElsewhere && (
-            <p role="status" className="my-3 rounded-md border border-warning/30 bg-warning-subtle px-3 py-2 text-xs text-warning">
+            <Notice tone="warning" compact role="status" className="my-3">
               {T.SETTINGS_SAVED_ELSEWHERE}
-            </p>
+            </Notice>
           )}
           {staleKept && (
-            <p role="status" className="my-3 rounded-md border border-warning/30 bg-warning-subtle px-3 py-2 text-xs text-warning">
+            <Notice tone="warning" compact role="status" className="my-3">
               {T.SETTINGS_STALE_KEPT}
-            </p>
+            </Notice>
           )}
           {refused && (
             <p role="alert" className="py-3 text-xs text-danger">

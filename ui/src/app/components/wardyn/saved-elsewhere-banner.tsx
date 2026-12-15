@@ -17,6 +17,7 @@ import { toast } from "../../lib/account-toasts";
 import { Button } from "../ui/button";
 import { useCopyToClipboard } from "../../lib/use-copy-to-clipboard";
 import { PROVIDERS, PROVIDERS_EXTRA } from "../../lib/workspace-providers-copy";
+import { Notice } from "./notice";
 
 // Q460-3's clipboard-failure fallback: select the text so the person can copy
 // it themselves with their own Ctrl/Cmd-C, rather than leaving them with
@@ -59,27 +60,28 @@ export function SavedElsewhereBanner({
   };
 
   return (
-    <div className="space-y-3 rounded-lg border border-warning/30 bg-warning-subtle p-4">
-      <p className="text-sm font-medium text-foreground">{PROVIDERS.SAVED_ELSEWHERE_TITLE}</p>
-      <p className="text-body text-muted-foreground">{reloaded ? PROVIDERS_EXTRA.SAVED_ELSEWHERE_RELOADED_BODY : PROVIDERS.SAVED_ELSEWHERE_BODY}</p>
-      <pre
-        ref={textRef}
-        className="scroll-thin max-h-36 overflow-auto rounded-md border border-border bg-surface-2 p-2.5 font-mono text-xs text-foreground"
-      >
-        {documentText}
-      </pre>
-      <div className="flex flex-wrap gap-2">
-        <Button variant="outline" size="sm" onClick={handleCopy}>
-          <Copy className="size-3.5" /> {PROVIDERS_EXTRA.CONFLICT_COPY}
-        </Button>
-        {/* #217: ghost, not outline — Copy is the one this banner wants
-            pressed first, and Discard is no longer its only exit. Never a
-            "save over theirs" arm — a security document is never
-            last-writer-wins from this banner. */}
-        <Button variant="ghost" size="sm" onClick={onDiscard} disabled={disabled}>
-          {reloaded ? PROVIDERS_EXTRA.DISCARD_RELOADED : PROVIDERS_EXTRA.DISCARD_AND_RELOAD}
-        </Button>
+    <Notice tone="warning" title={PROVIDERS.SAVED_ELSEWHERE_TITLE}>
+      <div className="space-y-3">
+        <p>{reloaded ? PROVIDERS_EXTRA.SAVED_ELSEWHERE_RELOADED_BODY : PROVIDERS.SAVED_ELSEWHERE_BODY}</p>
+        <pre
+          ref={textRef}
+          className="scroll-thin max-h-36 overflow-auto rounded-md border border-border bg-surface-2 p-2.5 font-mono text-xs text-foreground"
+        >
+          {documentText}
+        </pre>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" onClick={handleCopy}>
+            <Copy className="size-3.5" /> {PROVIDERS_EXTRA.CONFLICT_COPY}
+          </Button>
+          {/* #217: ghost, not outline — Copy is the one this banner wants
+              pressed first, and Discard is no longer its only exit. Never a
+              "save over theirs" arm — a security document is never
+              last-writer-wins from this banner. */}
+          <Button variant="ghost" size="sm" onClick={onDiscard} disabled={disabled}>
+            {reloaded ? PROVIDERS_EXTRA.DISCARD_RELOADED : PROVIDERS_EXTRA.DISCARD_AND_RELOAD}
+          </Button>
+        </div>
       </div>
-    </div>
+    </Notice>
   );
 }

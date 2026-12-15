@@ -7,10 +7,10 @@ import * as React from "react";
 import { INBOUND_ACCESS, KIND, PERM, type CapabilityKind } from "../../lib/permissions-copy";
 import type { CapabilitySubjectType } from "../../lib/types";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
-import { cn } from "../ui/utils";
 import { Mono } from "../wardyn/code-block";
 import { INBOUND_VALUE } from "./inbound-access-row";
 import { useUserTypes } from "../../lib/use-user-types";
+import { Notice } from "../wardyn/notice";
 
 // The subject-type segments, in the order the add form offers them, paired with
 // the hint each one puts under the Who field.
@@ -124,17 +124,19 @@ export function Note({
   children,
 }: {
   tone?: "plain" | "red";
-  role?: string;
+  role?: "alert" | "status" | "note";
   children: React.ReactNode;
 }) {
+  // Plain stays hand-built: Notice has no neutral tone.
+  if (tone === "red") {
+    return (
+      <Notice tone="danger" compact role={role} className="mt-2 max-w-[78ch]">
+        {children}
+      </Notice>
+    );
+  }
   return (
-    <p
-      role={role}
-      className={cn(
-        "mt-2 max-w-[78ch] rounded-lg px-3 py-2 text-xs leading-relaxed",
-        tone === "red" ? "bg-danger-subtle text-danger" : "bg-muted text-muted-foreground",
-      )}
-    >
+    <p role={role} className="mt-2 max-w-[78ch] rounded-lg bg-muted px-3 py-2 text-xs leading-relaxed text-muted-foreground">
       {children}
     </p>
   );

@@ -6,16 +6,7 @@
 import * as React from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import {
-  ArrowRight,
-  CircleX,
-  FilterX,
-  Loader2,
-  Play,
-  RotateCw,
-  Search,
-  SquareTerminal,
-} from "lucide-react";
+import { ArrowRight, FilterX, Loader2, Play, RotateCw, Search, SquareTerminal } from "lucide-react";
 import type { AgentRun, Recording } from "../../lib/types";
 import { runHeadline } from "../../lib/types";
 import { recordings as api } from "../../lib/api/recordings";
@@ -60,6 +51,7 @@ import {
 import { PageHeader } from "../wardyn/page-header";
 import { PageContainer } from "../wardyn/page-container";
 import { TerminalPlayer } from "../wardyn/terminal-player";
+import { Notice } from "../wardyn/notice";
 
 // #159: the server-side page size. `?limit=&offset=` has been supported by
 // /runs for a while; nothing here read it until this screen — the client-side
@@ -210,18 +202,17 @@ export function RecordingScreen() {
   const pager = (
     <div className="mt-4">
       {pageError ? (
-        <div className="flex items-start gap-2.5 rounded-xl border border-danger/30 bg-danger-subtle p-3.5">
-          <CircleX className="mt-0.5 size-4 shrink-0 text-danger" />
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-medium text-foreground">{RECORDINGS_PAGE_ERROR_TITLE}</p>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              {RECORDINGS_PAGE_ERROR_BODY(library.length)}
-            </p>
-          </div>
-          <Button variant="outline" size="sm" onClick={loadMore}>
-            <RotateCw className="size-3.5" /> Retry
-          </Button>
-        </div>
+        <Notice
+          tone="danger"
+          title={RECORDINGS_PAGE_ERROR_TITLE}
+          actions={
+            <Button variant="outline" size="sm" onClick={loadMore}>
+              <RotateCw className="size-3.5" /> Retry
+            </Button>
+          }
+        >
+          <p>{RECORDINGS_PAGE_ERROR_BODY(library.length)}</p>
+        </Notice>
       ) : truncated ? (
         <p className="text-center text-xs text-muted-foreground">
           {library.length === 0 ? RECORDINGS_NONE_SO_FAR(runs.length) : RECORDINGS_MORE_NOTE(library.length)}{" "}

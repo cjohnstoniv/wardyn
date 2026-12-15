@@ -473,7 +473,7 @@ describe("E6 — save refused", () => {
 
     const note = await screen.findByRole("alert");
     expect(within(note).getByText(PROVIDERS.SAVE_REFUSED_TITLE_ONE).textContent).toBe(PROVIDERS.SAVE_REFUSED_TITLE_ONE);
-    expect(note.querySelector("p")?.textContent).toBe(body);
+    expect(note.querySelectorAll("p")[1]?.textContent).toBe(body);
     expect(screen.getByLabelText(E.BASE_URL)).toHaveValue("http://gateway.corp.example");
     expect(onSaved).not.toHaveBeenCalled();
     expect(toast.success).not.toHaveBeenCalled();

@@ -32,7 +32,7 @@
 // same CC_META/CC_MATRIX_ROWS/CC_MATRIX_WHERE data (never a duplicate copy of
 // the wording, only of the table markup a read-only dialog needs).
 import * as React from "react";
-import { Info, AlertOctagon } from "lucide-react";
+import { Info } from "lucide-react";
 import { cn } from "../ui/utils";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../ui/dialog";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
@@ -46,6 +46,7 @@ import { RadioGroup, RadioGroupItem } from "../ui/radio-group";
 import { TIER_PICKER } from "../../lib/tier-picker-copy";
 import { CC_ORDER, type ConfinementClass } from "../../lib/types";
 import { PICK_WHEN } from "../screens/setup/environment-step";
+import { Notice } from "./notice";
 
 /** Every installed tier that is also allowed. `allowed` undefined/null means
  *  no floor at all — every installed tier is allowed. Order follows CC_ORDER
@@ -162,18 +163,11 @@ export function TierPicker({
   if (mode === "picker" && tiers.length === 0) {
     return (
       <div ref={ref} className={className}>
-        <div className="rounded-xl border border-danger/40 bg-danger-subtle p-4">
-          <div className="flex items-start gap-3">
-            <AlertOctagon className="mt-0.5 size-5 text-danger" aria-hidden />
-            {/* Reuses the same danger-card severity every no-runner/incompatible
-                state already renders (T-9) — the LINE itself is the caller's:
-                the frozen no-runner sentence when nothing was installed at
-                all, or the specific "your admin requires X, and this host
-                can't run it" line when a runner exists but not the required
-                tier. Never both at once — one honest cause, one sentence. */}
-            <div className="text-foreground">{requirementNote ?? TIER_PICKER.REQUIREMENT_TITLE}</div>
-          </div>
-        </div>
+        {/* The same danger severity every no-runner/incompatible state renders (T-9) — the LINE itself is the
+            caller's: the frozen no-runner sentence when nothing was installed at all, or the specific "your admin
+            requires X, and this host can't run it" line when a runner exists but not the required tier. Never both
+            at once — one honest cause, one sentence. */}
+        <Notice tone="danger">{requirementNote ?? TIER_PICKER.REQUIREMENT_TITLE}</Notice>
         {compareLink}
         <CompareBarriersDialog open={compareOpen} onOpenChange={setCompareOpen} />
       </div>

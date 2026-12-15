@@ -12,6 +12,7 @@ import type { AgentRun, SetupStatus } from "../../../lib/types";
 import { ProgressSteps } from "../../wardyn/progress-steps";
 import { setup as setupApi } from "../../../lib/api/setup";
 import { macOSStartOf, runStartupView, startOverdueMs, STATUS_REASON_BUILDING, type MacOSStart, type StartupLastStep } from "../run-status-detail";
+import { Notice } from "../../wardyn/notice";
 
 // Fast enough that the 60 s hint and the overdue bounds land within a second
 // of their deadline, without waiting for the next 4 s run poll.
@@ -82,12 +83,9 @@ export function StartupProgress({
           </p>
         )}
         {view.alert && (
-          <p
-            role="alert"
-            className="rounded-lg border border-danger bg-danger-subtle px-3 py-2 font-mono text-xs leading-relaxed text-danger [overflow-wrap:anywhere]"
-          >
-            {view.alert}
-          </p>
+          <Notice tone="danger" compact role="alert">
+            <span className="font-mono text-xs leading-relaxed [overflow-wrap:anywhere]">{view.alert}</span>
+          </Notice>
         )}
         {children}
       </div>

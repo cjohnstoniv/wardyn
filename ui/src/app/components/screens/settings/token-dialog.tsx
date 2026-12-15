@@ -310,14 +310,14 @@ export function TokenDialog(props: TokenDialogProps) {
               </fieldset>
             )}
             {!refusal?.final && !isClaim && !own && use === "api" && (
-              <p className="rounded-md border border-warning/25 bg-warning-subtle px-3 py-2 text-sm text-foreground">
+              <Notice tone="warning" compact>
                 {T.MINT_WARNING(service)}
-              </p>
+              </Notice>
             )}
             {refusal && (
-              <p role="alert" id={`${uid}-err`} className="rounded-md border border-danger/25 bg-danger-subtle px-3 py-2 text-sm text-danger">
+              <Notice tone="danger" compact role="alert" id={`${uid}-err`}>
                 {refusal.text}
-              </p>
+              </Notice>
             )}
             <Field label={T.NAME_LABEL} htmlFor={`${uid}-name`} hint={T.NAME_HINT} required>
               <Input

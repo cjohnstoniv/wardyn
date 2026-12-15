@@ -27,6 +27,7 @@ import { Field } from "../wardyn/form-primitives";
 import { Chip, SectionCard } from "../wardyn/primitives";
 import { ErrorState, failureSentence, TableSkeleton } from "../wardyn/states";
 import { ERASE, KEY_DOMAINS } from "../wardyn/copy/credentials";
+import { Notice } from "../wardyn/notice";
 
 type Load = { kind: "loading" } | { kind: "error"; message?: string } | { kind: "absent" } | { kind: "ready"; data: KeyDomains };
 
@@ -112,15 +113,14 @@ export function KeyDomainsSection() {
 
             <h3 className="mt-5 text-sm font-semibold text-foreground">{KEY_DOMAINS.ASSIGN_TITLE}</h3>
             {pending && (
-              <div role="status" className="mt-2 flex flex-col gap-1 rounded-lg bg-warning-subtle px-3 py-2 text-xs leading-relaxed text-warning">
-                <span className="font-semibold">{KEY_DOMAINS.SUBMITTED_TITLE}</span>
-                <span>
+              <Notice tone="warning" role="status" title={KEY_DOMAINS.SUBMITTED_TITLE} className="mt-2">
+                <p>
                   {KEY_DOMAINS.SUBMITTED_BODY}{" "}
                   <Link to="/admin/governance?tab=changes" className="underline">
                     {KEY_DOMAINS.SUBMITTED_LINK}
                   </Link>
-                </span>
-              </div>
+                </p>
+              </Notice>
             )}
             <p className="mt-1 text-xs text-muted-foreground">{KEY_DOMAINS.PRECEDENCE}</p>
             {load.data.assignments.length > 0 && (

@@ -299,14 +299,14 @@ export function MyPoolsSection({ pools, runners, bare = false }: { pools: Pools;
     <>
       <p className="mb-2 text-body text-muted-foreground">{MY_POOLS.LEDE}</p>
       {pools.defaultGone && (
-        <p role="alert" className="mb-2 rounded-lg border border-danger bg-danger-subtle p-2.5 text-body text-foreground">
+        <Notice tone="danger" compact role="alert" className="mb-2">
           {MY_POOLS.DEFAULT_GONE}
-        </p>
+        </Notice>
       )}
       {error && (
-        <p role="alert" className="mb-2 rounded-lg border border-danger bg-danger-subtle p-2.5 text-body text-foreground">
+        <Notice tone="danger" compact role="alert" className="mb-2">
           {error}
-        </p>
+        </Notice>
       )}
       {inner}
       <PoolDrawer

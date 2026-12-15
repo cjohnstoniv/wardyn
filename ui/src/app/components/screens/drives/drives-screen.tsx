@@ -67,7 +67,8 @@ import { EmptyState, TableSkeleton, loadFailStatus } from "../../wardyn/states";
 import { AllocationsBlock } from "./allocations";
 import { DriveEditor } from "./drive-editor";
 import { MemberDrives } from "./member-drives";
-import { Note, enforcementGloss, modeText, modeTone, noteClass, question, sizeText, withMono } from "./display";
+import { Note, enforcementGloss, modeText, modeTone, question, sizeText, withMono } from "./display";
+import { Notice } from "../../wardyn/notice";
 
 // A team drive's group names, as the Allocated to cell shows them: only when this
 // page of allocations holds every one, else the count the list already knows.
@@ -450,9 +451,13 @@ export function DrivesScreen() {
               // PRE-FILLED from the count the list already shows: there is
               // nothing to attempt, so the confirm below is disabled rather
               // than left to fail. This is the ONE path that names a count.
-              <AlertDialogDescription className={noteClass("red")}>
-                <b className="font-semibold">{DRIVES.DELETE_RESTRICT_TITLE}</b>
-                <span>{DRIVES.DELETE_RESTRICT_BODY(toDelete?.name ?? "", deleteCount)}</span>
+              <AlertDialogDescription asChild>
+                <Notice tone="danger" compact className="mt-2 max-w-[82ch]">
+                  <div className="flex flex-col gap-1">
+                    <b className="font-semibold">{DRIVES.DELETE_RESTRICT_TITLE}</b>
+                    <span>{DRIVES.DELETE_RESTRICT_BODY(toDelete?.name ?? "", deleteCount)}</span>
+                  </div>
+                </Notice>
               </AlertDialogDescription>
             ) : (
               <AlertDialogDescription>{deleteBody}</AlertDialogDescription>

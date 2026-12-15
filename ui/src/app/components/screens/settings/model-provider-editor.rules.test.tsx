@@ -338,7 +338,7 @@ describe("extra headers in the editor", () => {
 
     const note = await screen.findByRole("alert");
     expect(within(note).getByText(PROVIDERS.SAVE_REFUSED_TITLE_ONE)).toBeInTheDocument();
-    expect(note.querySelector("p")?.textContent).toBe(HEADER_BODY);
+    expect(note.querySelectorAll("p")[1]?.textContent).toBe(HEADER_BODY);
     expect(screen.getByPlaceholderText(E.HEADER_NAME_PLACEHOLDER)).toHaveValue("x-portkey-api-key");
     expect(screen.getByPlaceholderText(E.HEADER_VALUE_PLACEHOLDER)).toHaveValue("team");
     expect(screen.getByLabelText(E.BASE_URL)).toHaveValue("https://gateway.corp.example");

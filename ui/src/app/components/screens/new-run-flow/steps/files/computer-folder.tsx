@@ -30,6 +30,7 @@ import type { RunLocalFolderInput } from "../../../../../lib/types/run-create";
 import type { RunIntent } from "../../draft/run-intent";
 import { withKeys } from "../../lenses/lens-keys";
 import { KindTile, PathText } from "./kind-visuals";
+import { Notice as WardynNotice } from "../../../../wardyn/notice";
 
 /** Where the folder lands when the person names no other place (internal/api sshSyncDefaultDir). */
 export const COMPUTER_DEFAULT_DIR = "/home/agent/work";
@@ -106,12 +107,17 @@ export function clearLocalFolder(intent: RunIntent): RunIntent {
 }
 
 function Notice({ title, body, tone = "muted", children }: { title: string; body?: string; tone?: "muted" | "danger"; children?: React.ReactNode }) {
+  if (tone === "danger") {
+    return (
+      <WardynNotice tone="danger" role="alert" title={title}>
+        {body && <p>{body}</p>}
+        {children}
+      </WardynNotice>
+    );
+  }
   return (
-    <div role={tone === "danger" ? "alert" : "status"} className={cn("flex flex-col gap-1.5 rounded-[10px] border px-3.5 py-3", tone === "danger" ? "border-danger bg-danger-subtle" : "border-border bg-muted")}>
-      <strong className="flex items-center gap-1.5 text-sm font-semibold">
-        {tone === "danger" && <TriangleAlert className="size-3.5 flex-none text-danger" aria-hidden="true" />}
-        {title}
-      </strong>
+    <div role="status" className="flex flex-col gap-1.5 rounded-[10px] border border-border bg-muted px-3.5 py-3">
+      <strong className="flex items-center gap-1.5 text-sm font-semibold">{title}</strong>
       {body && <p className="text-body text-muted-foreground">{body}</p>}
       {children}
     </div>

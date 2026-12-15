@@ -377,7 +377,7 @@ describe("ConnectSSHCard — an advertised ProxyCommand", () => {
       advertise(bad);
       const { unmount } = renderCard();
       const warn = await screen.findByText(RUN_SSH.PROXY_REFUSED);
-      expect(warn.parentElement).toHaveClass("rounded-lg", "border", "border-warning/30", "bg-warning-subtle", "px-3", "py-2.5");
+      expect(warn.closest(".bg-warning-subtle")).toHaveClass("rounded-md", "border", "border-warning/25");
       expect(screen.getByText(`ssh ${baseRun.id}@ssh.example.com -p 2222`)).toBeInTheDocument();
       expect(screen.queryByText(RUN_SSH.PROXY_NOTE)).toBeNull();
       expect(document.body.textContent).not.toContain("ProxyCommand evil");

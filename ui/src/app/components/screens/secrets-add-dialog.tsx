@@ -5,7 +5,7 @@
 
 import * as React from "react";
 import { useInRouterContext } from "react-router-dom";
-import { AlertTriangle, Eye, EyeOff, GitBranch, Loader2, Lock } from "lucide-react";
+import { Eye, EyeOff, GitBranch, Loader2, Lock } from "lucide-react";
 import { HttpError } from "../../lib/api/core";
 import { secrets as secretsApi, type SecretScope } from "../../lib/api/secrets";
 import { SECRET_EXISTS_REASON } from "../../lib/secret-refusals";
@@ -33,6 +33,7 @@ import { useOperator } from "../wardyn/operator-context";
 import { useConsoleMode } from "../wardyn/console-view";
 import { useShellSetupStatus } from "../wardyn/model-access-context";
 import { PROVIDER_NAME_CHIPS, SECRET_NAME_RE } from "./secrets";
+import { Notice } from "../wardyn/notice";
 
 // What a locked name actually means. Not "the clone lane matches this name":
 // no Go code maps a host to a secret name. The only reader of the
@@ -374,13 +375,9 @@ export function AddSecretDialog({
               this fires on every rejected save, a far more common path than
               the operator-reason paragraph, but was previously visual-only. */}
           {error && (
-            <div
-              id="add-secret-error"
-              role="alert"
-              className="rounded-lg border border-danger/30 bg-danger-subtle px-3 py-2 text-xs text-danger"
-            >
+            <Notice tone="danger" compact role="alert" id="add-secret-error">
               {error}
-            </div>
+            </Notice>
           )}
           {!mayWrite && (
             <p id="add-secret-operator-reason" className="text-xs font-medium text-warning">
@@ -390,25 +387,30 @@ export function AddSecretDialog({
         </div>
 
         {confirmDiscard && (
-          <div role="alert" className="rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2 text-xs">
-            <p className="font-medium text-foreground">{DISCARD_DRAFT.TITLE}</p>
-            <p className="mt-1 text-muted-foreground">{DISCARD_DRAFT.BODY}</p>
-            <div className="mt-2 flex justify-end gap-2">
-              <Button size="sm" variant="ghost" onClick={() => setConfirmDiscard(false)}>
-                {UNSAVED_GUARD.STAY}
-              </Button>
-              <Button
-                size="sm"
-                variant="destructive"
-                onClick={() => {
-                  setConfirmDiscard(false);
-                  onOpenChange(false);
-                }}
-              >
-                {UNSAVED_GUARD.LEAVE}
-              </Button>
-            </div>
-          </div>
+          <Notice
+            tone="warning"
+            role="alert"
+            title={DISCARD_DRAFT.TITLE}
+            actions={
+              <>
+                <Button size="sm" variant="ghost" onClick={() => setConfirmDiscard(false)}>
+                  {UNSAVED_GUARD.STAY}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  onClick={() => {
+                    setConfirmDiscard(false);
+                    onOpenChange(false);
+                  }}
+                >
+                  {UNSAVED_GUARD.LEAVE}
+                </Button>
+              </>
+            }
+          >
+            <p>{DISCARD_DRAFT.BODY}</p>
+          </Notice>
         )}
         <DialogFooter>
           <Button variant="ghost" disabled={saving} onClick={requestClose}>
@@ -437,13 +439,10 @@ export function AddSecretDialog({
 // the same question when the server finds its secret name already taken.
 export function SecretOverwriteWarning({ name }: { name: string }) {
   return (
-    <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2 text-xs text-warning">
-      <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-      <span>
-        A secret named <span className="font-mono">{name}</span> already exists. Saving
-        will overwrite its value for every run that references it. This cannot be undone.
-      </span>
-    </div>
+    <Notice tone="warning" compact>
+      A secret named <span className="font-mono">{name}</span> already exists. Saving
+      will overwrite its value for every run that references it. This cannot be undone.
+    </Notice>
   );
 }
 

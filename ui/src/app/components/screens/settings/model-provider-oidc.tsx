@@ -21,6 +21,7 @@ import { Field, Switch } from "../../wardyn/form-primitives";
 import { RadioGroup, RadioGroupItem } from "../../ui/radio-group";
 import { ModelChips, type ChipCopy } from "./model-chips";
 import type { ProviderDraft } from "./model-provider-draft";
+import { Notice } from "../../wardyn/notice";
 
 const T = PROVIDER_EDITOR.OIDC;
 
@@ -103,9 +104,9 @@ export function OidcChoice({
       )}
       {draft.oidcOn && <p className="text-xs leading-snug text-muted-foreground">{T.CHOICE_HINT}</p>}
       {note && (
-        <p role="status" className="rounded-lg border border-warning/30 bg-warning-subtle p-3 text-body text-warning">
+        <Notice tone="warning" compact role="status">
           {note}
-        </p>
+        </Notice>
       )}
     </Field>
   );

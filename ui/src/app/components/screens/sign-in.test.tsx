@@ -633,7 +633,7 @@ describe("SignIn — the session-ended notice (M12)", () => {
     healthMock.mockResolvedValue(sso);
     renderWith(noticeView({ kind: "reason", reason: "expired_session" }));
     const box = (await screen.findByText(SESSION_ENDED.EXPIRED)).closest('[role="status"]');
-    expect(box?.className).toContain("text-warning");
+    expect(box?.className).toContain("bg-warning-subtle");
   });
 
   it("a deactivated person reads as a danger, and the Sign in button is quieter", async () => {
@@ -641,7 +641,7 @@ describe("SignIn — the session-ended notice (M12)", () => {
     healthMock.mockResolvedValue(sso);
     renderWith(noticeView({ kind: "reason", reason: "identity_deactivated" }));
     const box = (await screen.findByText(SESSION_ENDED.DEACTIVATED)).closest('[role="status"]');
-    expect(box?.className).toContain("text-danger");
+    expect(box?.className).toContain("bg-danger-subtle");
     expect(screen.getByRole("link", { name: /Sign in with Microsoft/ }).className).toContain("opacity-70");
   });
 
