@@ -336,6 +336,15 @@ Alert on:
 - `max(wardyn_egress_list_sources_failing) > 0 for 15m`: a list source keeps failing, and its last good list stays in force. Wardyn ships no alert rules, so configure this one yourself.
 - The same gauge absent while `wardyn_store_up` is 1. A stalled refresher shows as a stale `egress_list_refresh` sweep.
 
+## Where a Docker sandbox start spends its time
+
+The Docker runner logs one `sandbox start steps` line at Info for each container sandbox it creates, and for each kept agent it starts again. VM sandboxes log none.
+
+- `op` is `create` or `start`, `run_id` the run, `total_ms` the whole bring-up, and `<step>_ms` each step's milliseconds in the order it ran.
+- A create runs `image_check` (with any pull), `arch_check`, `proxy_image`, `network`, `proxy_start`, `seed`, `dns_seed`, `agent_create` and `agent_start`.
+- A start runs `network_check`, `proxy_check`, `volume_check` and `agent_start`.
+- `failed_step` names the step that returned an error; a step never reached is absent.
+
 ## Per-node sensor health
 
 With the [Kubernetes ground-truth sensor](kubernetes-ground-truth.md) on, each node's sensor sends a `kernel.sensor.ping` that names its node. A node counts as live while its last beat is under 24 hours old.

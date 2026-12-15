@@ -908,11 +908,16 @@ func (d *Driver) StartSandbox(ctx context.Context, ref string) error {
 	if err != nil {
 		return err
 	}
+	steps := newStartSteps()
+	defer func() { steps.log("start", id.String()) }()
 	// A kept agent goes back onto the network it was created on, so a network from before the upgrade,
 	// which may have an address on the Docker host, refuses the start.
+	netDone := steps.step("network_check")
 	if err := d.checkRunNetwork(ctx, internalNetName(id), remedyNewRun); err != nil {
 		return err
 	}
+	netDone()
+	proxyDone := steps.step("proxy_check")
 	p, err := d.cli.ContainerInspect(ctx, proxyContainerName(id), client.ContainerInspectOptions{})
 	if err != nil {
 		return fmt.Errorf("docker: inspect proxy before starting the agent: %w", err)
@@ -920,18 +925,23 @@ func (d *Driver) StartSandbox(ctx context.Context, ref string) error {
 	if p.Container.State == nil || !p.Container.State.Running {
 		return fmt.Errorf("docker: the proxy of agent %s is not running; refusing to start the agent", ref)
 	}
+	proxyDone()
 	// Read before the start, so an agent whose recording choice cannot be read never starts.
 	record, err := d.recordsAgent(ctx, ref)
 	if err != nil {
 		return err
 	}
 	// A container kept from before the create checked image volumes against the disk limit.
+	volumeDone := steps.step("volume_check")
 	if err := d.checkKeptVolumesUnderCap(ctx, ref); err != nil {
 		return err
 	}
+	volumeDone()
+	startDone := steps.step("agent_start")
 	if _, err := d.cli.ContainerStart(ctx, ref, client.ContainerStartOptions{}); err != nil {
 		return fmt.Errorf("docker: start agent: %w", err)
 	}
+	startDone()
 	if record {
 		d.prepareRecordingDirs(ctx, ref)
 	}

@@ -32,7 +32,7 @@ import (
 // teardown: anything created before an error is rolled back.
 //
 //nolint:funlen // Deliberate: one linear container-assembly sequence whose teardown-on-failure compensations must stay in one scope; low branching, just long.
-func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (runner.Sandbox, error) {
+func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (sb runner.Sandbox, err error) {
 	ctx = pinTracedProxyImage(ctx, spec)
 	if len(spec.Containers) > 0 {
 		return runner.Sandbox{}, runner.ErrExtraContainersUnsupported
@@ -46,6 +46,9 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if spec.MachineKind.Normalize() != "" {
 		return d.createVM(ctx, spec)
 	}
+	// Timed from here: the VM paths above bring up differently and are not timed.
+	steps := newStartSteps()
+	defer func() { steps.log("create", spec.RunID.String()) }()
 	infoRes, err := d.cli.Info(ctx, client.InfoOptions{})
 	if err != nil {
 		return runner.Sandbox{}, fmt.Errorf("docker: info: %w", err)
@@ -76,7 +79,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	}
 
 	// Best-effort image presence: pull the agent image if absent.
-	if err := d.ensureImage(ctx, spec.Image, runtimeName, func() { spec.NotifyWaiting("image: Pulling: " + spec.Image) }); err != nil {
+	if err := d.ensureImageTimed(ctx, spec.Image, runtimeName, func() { spec.NotifyWaiting("image: Pulling: " + spec.Image) }, steps); err != nil {
 		return runner.Sandbox{}, err
 	}
 	// ...and the proxy sidecar image, which nothing else fetches: only a repo checkout or CI (which
@@ -85,13 +88,15 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	// it — without this pull, the one-line install and desktop tier reach a healthy console and then
 	// fail the FIRST RUN with an unresolvable ref. No-ops where the image is already resident; k8s is
 	// untouched, since kubelet pulls the sidecar there.
+	proxyImgDone := steps.step("proxy_image")
 	proxyImg, err := d.ensureProxyImage(ctx, spec)
 	if err != nil {
 		return runner.Sandbox{}, err
 	}
+	proxyImgDone()
 
 	// (1) Per-run internal network and (2) the wardyn-proxy sidecar on it.
-	intNetID, proxyIP, proxySHA, undoNet, err := d.runNetworkAndProxy(ctx, spec, proxyImg, d.resolvConfMountSupported(info.ServerVersion), info.ServerVersion)
+	intNetID, proxyIP, proxySHA, undoNet, err := d.runNetworkAndProxyTimed(ctx, spec, proxyImg, d.resolvConfMountSupported(info.ServerVersion), info.ServerVersion, steps)
 	if err != nil {
 		return runner.Sandbox{}, err
 	}
@@ -159,21 +164,25 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	// container will actually run on declares support; under one that doesn't (gVisor, CC2), asking
 	// refuses the create outright — see driveBindOptions.
 	rb.add(func() { d.dropDrivePin(spec.RunID) })
+	seedDone := steps.step("seed")
 	agentMounts, err := d.agentMounts(ctx, spec, runtimeSupportsRecursiveReadOnly(info, runtimeName))
 	if err != nil {
 		return fail(err)
 	}
+	seedDone()
 	agentHost.Mounts = append(agentHost.Mounts, agentMounts...)
 	if d.cfg.TrustedCAFile != "" {
 		agentHost.Mounts = append(agentHost.Mounts, mount.Mount{Type: mount.TypeBind, Source: d.cfg.TrustedCAFile, Target: runner.TrustedCAMountPath, ReadOnly: true})
 	}
 	// The agent's only nameserver is its proxy. Added before the exec-less stash below, so a deferred
 	// agent carries the mount too.
+	dnsSeedDone := steps.step("dns_seed")
 	undoDNS, err := d.mountProxyResolver(ctx, spec.RunID, proxyIP, info.ServerVersion, agentHost)
 	rb.addResolver(undoDNS)
 	if err != nil {
 		return fail(err)
 	}
+	dnsSeedDone()
 	// Before the exec / exec-less split, so both paths answer an image VOLUME the disk limit cannot reach.
 	if err := d.checkImageVolumesUnderCap(ctx, spec.Image, spec.Resources, agentHost, info); err != nil {
 		return fail(err)
@@ -208,6 +217,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 		return runner.Sandbox{Ref: name, Driver: driverName, EnforcedClass: enforced, ProxyConfigSHA256: proxySHA, ProxyAddr: proxyIP}, nil
 	}
 
+	agentCreateDone := steps.step("agent_create")
 	agentResp, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Config:           agentCfg,
 		HostConfig:       agentHost,
@@ -217,6 +227,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if err != nil {
 		return fail(fmt.Errorf("docker: create agent: %w", err))
 	}
+	agentCreateDone()
 	rb.add(func() {
 		_, _ = d.cli.ContainerRemove(context.Background(), agentResp.ID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
 	})
@@ -235,9 +246,11 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 		}
 	}
 
+	agentStartDone := steps.step("agent_start")
 	if err := d.deliverManagedFilesAndStart(ctx, agentResp.ID, spec.ManagedFiles); err != nil {
 		return fail(err)
 	}
+	agentStartDone()
 
 	// Recording requires two agent-writable directories that do NOT exist writably for a non-root
 	// agent user: CastDir (root-owned 0755 under /var/log) and the RecordingMount target (a fresh
@@ -269,13 +282,20 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 // run whose agent resolver is mounted to point at it, since a proxy told to open the listener exits when it
 // cannot bind. engineVersion is the engine's version, read once by the caller for this create.
 func (d *Driver) runNetworkAndProxy(ctx context.Context, spec runner.SandboxSpec, proxyImage string, dnsListen bool, engineVersion string) (intNetID, proxyIP, proxySHA string, undo func(), err error) {
+	return d.runNetworkAndProxyTimed(ctx, spec, proxyImage, dnsListen, engineVersion, nil)
+}
+
+// runNetworkAndProxyTimed is runNetworkAndProxy that times its network and proxy steps on steps (nil times nothing).
+func (d *Driver) runNetworkAndProxyTimed(ctx context.Context, spec runner.SandboxSpec, proxyImage string, dnsListen bool, engineVersion string, steps *startSteps) (intNetID, proxyIP, proxySHA string, undo func(), err error) {
 	// (1) Per-run internal network. Internal=true takes away its route off the host, and the isolated
 	// gateway mode leaves no address on the host's side (run_network_shape.go): together these uphold
 	// L0 even though the agent is *connected* to it.
+	netDone := steps.step("network")
 	intNetID, err = d.createRunNetwork(ctx, spec.RunID, d.specLabels(spec, componentNetwork), engineVersion)
 	if err != nil {
 		return "", "", "", nil, err
 	}
+	netDone()
 	// rollback collects teardown steps to run on any later failure.
 	var rollback []func()
 	rollback = append(rollback, func() { _, _ = d.cli.NetworkRemove(context.Background(), intNetID, client.NetworkRemoveOptions{}) })
@@ -298,6 +318,7 @@ func (d *Driver) runNetworkAndProxy(ctx context.Context, spec runner.SandboxSpec
 	if dnsListen {
 		proxyEnvs = withDNSListen(proxyEnvs)
 	}
+	proxyDone := steps.step("proxy_start")
 	prep, err := d.prepareProxy(ctx, spec.RunID, proxyCfg, spec.MachineKind.IsVM())
 	prep.image = proxyImage
 	var proxyID string
@@ -313,6 +334,7 @@ func (d *Driver) runNetworkAndProxy(ctx context.Context, spec runner.SandboxSpec
 		return fail(err)
 	}
 	rollback = append(rollback, func() { _ = d.removeProxy(context.Background(), spec.RunID, "") })
+	proxyDone()
 
 	// Resolve the proxy's IP on the per-run internal network so the agent can reach it via a static
 	// /etc/hosts entry instead of Docker's embedded DNS: gVisor's netstack (CC2/runsc) does NOT

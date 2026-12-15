@@ -419,22 +419,33 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 // runtime is the runtime ref will run under ("" is the engine default): the image-architecture
 // check may start ref, and only ever under that runtime.
 func (d *Driver) ensureImage(ctx context.Context, ref, runtime string, onPulling func()) error {
+	return d.ensureImageTimed(ctx, ref, runtime, onPulling, nil)
+}
+
+// ensureImageTimed is ensureImage that times its presence check (with any pull) and its architecture check on steps (nil times nothing).
+func (d *Driver) ensureImageTimed(ctx context.Context, ref, runtime string, onPulling func(), steps *startSteps) error {
+	checkDone := steps.step("image_check")
 	present, err := d.imagePresent(ctx, ref)
 	if err != nil {
 		return err
 	}
-	if present {
-		return d.checkImageArch(ctx, ref, runtime)
+	if !present {
+		if onPulling != nil {
+			onPulling()
+		}
+		// imagePresent said false, so a pull failure means the image is genuinely
+		// absent (not a stale tag) — see pullFailure for what that error says.
+		if err := dockerutil.PullImage(ctx, d.cli, ref, "docker"); err != nil {
+			return pullFailure(ref, err)
+		}
 	}
-	if onPulling != nil {
-		onPulling()
+	checkDone()
+	archDone := steps.step("arch_check")
+	if err := d.checkImageArch(ctx, ref, runtime); err != nil {
+		return err
 	}
-	// imagePresent said false, so a pull failure means the image is genuinely
-	// absent (not a stale tag) — see pullFailure for what that error says.
-	if err := dockerutil.PullImage(ctx, d.cli, ref, "docker"); err != nil {
-		return pullFailure(ref, err)
-	}
-	return d.checkImageArch(ctx, ref, runtime)
+	archDone()
+	return nil
 }
 
 // ImagePresent implements runner.ImageChecker: exported imagePresent, so a
