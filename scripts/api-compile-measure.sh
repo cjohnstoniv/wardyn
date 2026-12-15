@@ -9,17 +9,18 @@
 set -u
 
 vm=/tmp/api-measure-vmstat.log
+out=/tmp/api-measure.bin
 vmstat 5 >"$vm" 2>&1 &
 vmpid=$!
 trap 'kill "$vmpid" 2>/dev/null' EXIT
 
 # name|command: the five compiles of API-SPLIT-PLAN.md section 3 P0.1.
 cases=(
-  'race|go test -c -race -o /dev/null ./internal/api'
-  'race-coverpkg|go test -c -race -coverpkg=./... -o /dev/null ./internal/api'
-  'plain|go test -c -o /dev/null ./internal/api'
-  'production|go build -o /dev/null ./internal/api'
-  'proxy-race-coverpkg|go test -c -race -coverpkg=./... -o /dev/null ./internal/egress/proxy'
+  'race|go test -c -race -o /tmp/api-measure.bin ./internal/api'
+  'race-coverpkg|go test -c -race -coverpkg=./... -o /tmp/api-measure.bin ./internal/api'
+  'plain|go test -c -o /tmp/api-measure.bin ./internal/api'
+  'production|go build -o /tmp/api-measure.bin ./internal/api'
+  'proxy-race-coverpkg|go test -c -race -coverpkg=./... -o /tmp/api-measure.bin ./internal/egress/proxy'
 )
 
 for c in "${cases[@]}"; do
@@ -31,6 +32,7 @@ for c in "${cases[@]}"; do
   # shellcheck disable=SC2086 # the command is a fixed word list above
   /usr/bin/time -v -o "$tlog" $cmd
   rc=$?
+  rm -f "$out"
   echo "::endgroup::"
   rss=$(sed -n 's/^[[:space:]]*Maximum resident set size (kbytes): //p' "$tlog")
   wall=$(sed -n 's/^[[:space:]]*Elapsed (wall clock) time (h:mm:ss or m:ss): //p' "$tlog")
