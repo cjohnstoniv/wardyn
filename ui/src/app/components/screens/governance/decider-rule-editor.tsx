@@ -282,10 +282,10 @@ export function DeciderRuleEditor({
 
       {scopeRowShown(rule) && (
         <fieldset className="mt-4">
-          <legend className="text-sm font-medium text-foreground">{DECIDERS.SCOPE_LABEL}</legend>
+          <legend id={id("scope-legend")} className="text-sm font-medium text-foreground">{DECIDERS.SCOPE_LABEL}</legend>
           <RadioGroup
             name={id("scope")}
-            aria-label={DECIDERS.SCOPE_LABEL}
+            aria-labelledby={id("scope-legend")}
             value={SCOPES.find((s) => s.value === rule.max_scope)?.label ?? ""}
             onValueChange={(label) => patch({ max_scope: SCOPES.find((s) => s.label === label)?.value })}
             className="mt-2 inline-flex gap-0 overflow-hidden rounded-md border border-border text-xs"

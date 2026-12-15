@@ -23,9 +23,10 @@ function sources(dir: string): string[] {
   });
 }
 
-// role="radio", role={"radio"}, role: "radio", type="radio", and the selectors [role="radio"] and input[type="radio"].
-const HAND_BUILT_RADIO = /(?:role|type)\s*[=:]\s*\{?\s*["'`]radio["'`]|\[(?:role|type)=["']radio["']\]/;
-const OPTION_CARD_IMPORT = /import[^;]*\bOptionCard\b/;
+// role="radio", role={"radio"}, role={cond ? "radio" : x}, role: "radio", type="radio", and the selectors [role="radio"] and input[type="radio"].
+const HAND_BUILT_RADIO =
+  /(?:role|type)\s*[=:]\s*\{?\s*["'`]radio["'`]|role=\{[^}]*["'`]radio["'`]|\[(?:role|type)=["']radio["']\]/;
+const OPTION_CARD_IMPORT = /^import\s[^;]*\bOptionCard\b/m;
 
 describe("radio groups", () => {
   it("finds the source files it is meant to scan", () => {
@@ -43,7 +44,7 @@ describe("radio groups", () => {
   });
 
   it("its patterns match what they are meant to catch", () => {
-    for (const bad of ['<div role="radio" />', "<div role={'radio'} />", '{ role: "radio" }', "q('[role=\"radio\"]')", '<input type="radio" name="x" />', "<input type={'radio'} />", "q('input[type=\"radio\"]')"]) {
+    for (const bad of ['<div role="radio" />', "<div role={'radio'} />", '{ role: "radio" }', "q('[role=\"radio\"]')", '<input type="radio" name="x" />', "<input type={'radio'} />", '<div role={on ? "radio" : undefined} />', "q('input[type=\"radio\"]')"]) {
       expect(HAND_BUILT_RADIO.test(bad), bad).toBe(true);
     }
     expect(HAND_BUILT_RADIO.test('<div role="radiogroup" />')).toBe(false);

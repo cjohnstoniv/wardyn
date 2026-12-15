@@ -410,7 +410,7 @@ export function AddWorkspaceDialog({
                 aria-label="Container image"
                 value={imageChoice}
                 onValueChange={(v) => setImageChoice(v as ImageChoice)}
-                className="gap-2"
+                className="block space-y-2"
               >
                 <RadioOption
                   value="auto"

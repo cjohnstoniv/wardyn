@@ -104,10 +104,10 @@ export function AddSecretDialog({ names, namesFailure, hosts, residentAllowed, m
         <NamesFailed failure={namesFailure} />
       </ToolField>
       <fieldset className="flex flex-col gap-2">
-        <legend className="text-sm font-medium">{NR_TOOLS.DELIVERY_LABEL}</legend>
+        <legend id={`${base}-mode-legend`} className="text-sm font-medium">{NR_TOOLS.DELIVERY_LABEL}</legend>
         <RadioGroup
           name={`${base}-mode`}
-          aria-label={NR_TOOLS.DELIVERY_LABEL}
+          aria-labelledby={`${base}-mode-legend`}
           value={mode}
           onValueChange={(v) => { setMode(v as Mode); setSubmitted(false); }}
           className="gap-2"

@@ -276,10 +276,10 @@ function NodeRecordForm({
       </ul>
       <Machines tuple={tuple} since={since} />
       <fieldset className="mt-2.5">
-        <legend className="font-medium text-foreground">{C.ATTEST_LABEL}</legend>
+        <legend id="node-record-attestation-legend" className="font-medium text-foreground">{C.ATTEST_LABEL}</legend>
         <RadioGroup
           name="node-record-attestation"
-          aria-label={C.ATTEST_LABEL}
+          aria-labelledby="node-record-attestation-legend"
           value={attestation}
           onValueChange={(v) => setAttestation(v as NodeRecordAttestation)}
           className="block"

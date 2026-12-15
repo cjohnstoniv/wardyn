@@ -105,13 +105,13 @@ export function DesktopGroupCard({
         {C.ROWS.map((r) => (
           <li key={r.key} className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border px-4 py-3 last:border-b-0">
             <fieldset disabled={disabled} className="flex flex-wrap items-center gap-x-4 gap-y-2">
-              <legend className="sr-only">{r.label}</legend>
+              <legend id={`boundary-desktop-${r.key}-legend`} className="sr-only">{r.label}</legend>
               <span aria-hidden="true" className="min-w-[13rem] text-sm font-medium text-foreground">
                 {r.label}
               </span>
               <RadioGroup
                 name={`boundary-desktop-${r.key}`}
-                aria-label={r.label}
+                aria-labelledby={`boundary-desktop-${r.key}-legend`}
                 value={rules[r.key]}
                 onValueChange={(v) => onChange({ ...rules, [r.key]: v as (typeof RULES)[number] })}
                 className="inline-flex gap-0 overflow-hidden rounded-md border border-border text-xs"

@@ -337,8 +337,8 @@ export function ComputerMount({ choice, path, onPath, direction, onDirection, er
 function Changes({ direction, onDirection, name }: { direction: "both" | "in"; onDirection: (d: "both" | "in") => void; name: string }) {
   return (
     <fieldset>
-      <legend className={cn(FIELD_LABEL, "mb-1.5")}>{NR_FILES.COMPUTER_CHANGES}</legend>
-      <RadioGroup name={name} aria-label={NR_FILES.COMPUTER_CHANGES} value={direction} onValueChange={(v) => onDirection(v as "both" | "in")} className="gap-1.5">
+      <legend id={`${name}-legend`} className={cn(FIELD_LABEL, "mb-1.5")}>{NR_FILES.COMPUTER_CHANGES}</legend>
+      <RadioGroup name={name} aria-labelledby={`${name}-legend`} value={direction} onValueChange={(v) => onDirection(v as "both" | "in")} className="gap-1.5">
       {([["both", NR_FILES.COMPUTER_BOTH, NR_FILES.COMPUTER_BOTH_BODY], ["in", NR_FILES.COMPUTER_COPY_IN, NR_FILES.COMPUTER_COPY_IN_BODY]] as const).map(([value, label, body]) => (
         <label key={value} className={cn("flex items-start gap-2.5 rounded-[9px] border border-border px-3 py-2 text-sm", direction === value && "border-primary bg-primary/10")}>
           <RadioGroupItem value={value} className="mt-0.5" />

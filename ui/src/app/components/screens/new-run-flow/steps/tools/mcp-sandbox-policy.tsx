@@ -220,10 +220,10 @@ export function McpSandboxPolicy({ idPrefix, value, onChange, hosts, outsideHost
   return (
     <div className="flex flex-col gap-3">
       <fieldset className="flex flex-col gap-2">
-        <legend className="mb-2 text-sm font-medium">{NR_TOOLS.MCP_POLICY_LEGEND}</legend>
+        <legend id={`${idPrefix}-mode-legend`} className="mb-2 text-sm font-medium">{NR_TOOLS.MCP_POLICY_LEGEND}</legend>
         <RadioGroup
           name={`${idPrefix}-mode`}
-          aria-label={NR_TOOLS.MCP_POLICY_LEGEND}
+          aria-labelledby={`${idPrefix}-mode-legend`}
           value={value.mode}
           onValueChange={(v) => set({ mode: v as McpPolicyMode })}
           className="gap-2"

@@ -6,6 +6,7 @@
 // The Data out card in the Wardyn boundary's hard limits: one row, the rule for content leaving a run, under a
 // header with the value at a glance. The boundary's value reaches every run, break-glass included, and a
 // profile below may only hold in more. "Lock for profiles below" adds data_out to the boundary's locked_knobs.
+import * as React from "react";
 import { BOUNDARY_DESKTOP as B } from "../../../lib/boundary-copy";
 import { DATA_OUT as C, type DataOutLevel } from "../../wardyn/copy/data-out";
 import { RadioGroup, RadioGroupItem } from "../../ui/radio-group";
@@ -25,6 +26,7 @@ export function DataOutCard({
   onChange: (v: DataOutLevel) => void;
   onLocksChange: (locks: string[]) => void;
 }) {
+  const legendId = React.useId();
   const shown = value ?? "allowed";
   const locked = locks.includes(LOCK);
   return (
@@ -45,13 +47,13 @@ export function DataOutCard({
       </header>
       <div className="px-4 py-3">
         <fieldset disabled={disabled} className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <legend className="sr-only">{C.BOUNDARY_ROW}</legend>
+          <legend id={legendId} className="sr-only">{C.BOUNDARY_ROW}</legend>
           <span aria-hidden="true" className="min-w-[13rem] text-sm font-medium text-foreground">
             {C.BOUNDARY_ROW}
           </span>
           <RadioGroup
             name="boundary-data-out"
-            aria-label={C.BOUNDARY_ROW}
+            aria-labelledby={legendId}
             value={shown}
             onValueChange={(v) => onChange(v as typeof shown)}
             className="inline-flex gap-0 overflow-hidden rounded-md border border-border text-xs"

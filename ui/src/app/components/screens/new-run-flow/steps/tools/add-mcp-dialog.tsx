@@ -168,10 +168,10 @@ export function AddMcpDialog({ names, namesFailure, localMode = "soon", resident
             <NamesFailed failure={namesFailure} />
           </ToolField>
           <fieldset className="flex flex-col gap-2">
-            <legend className="mb-2 text-sm font-medium">{NR_TOOLS.DELIVERY_LABEL}</legend>
+            <legend id={field("mode-legend")} className="mb-2 text-sm font-medium">{NR_TOOLS.DELIVERY_LABEL}</legend>
             <RadioGroup
               name={field("mode")}
-              aria-label={NR_TOOLS.DELIVERY_LABEL}
+              aria-labelledby={field("mode-legend")}
               value={mode}
               onValueChange={(v) => { setMode(v as Mode); setSubmitted(false); }}
               className="gap-2"

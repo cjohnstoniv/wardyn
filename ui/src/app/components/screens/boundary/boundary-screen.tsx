@@ -288,10 +288,10 @@ export function BoundaryScreen() {
 
           <section className="mt-4 rounded-xl border border-border bg-card px-5 py-4">
             <fieldset disabled={disabled}>
-              <legend className="text-sm font-medium text-foreground">{BOUNDARY.MODE}</legend>
+              <legend id="boundary-mode-legend" className="text-sm font-medium text-foreground">{BOUNDARY.MODE}</legend>
               <RadioGroup
                 name="boundary-mode"
-                aria-label={BOUNDARY.MODE}
+                aria-labelledby="boundary-mode-legend"
                 value={hard ? "hard_limits" : "no_limits"}
                 onValueChange={(v) => edit({ mode: v as "hard_limits" | "no_limits" })}
                 className="mt-2 gap-2 md:grid-cols-2"

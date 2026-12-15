@@ -174,6 +174,7 @@ const TYPES: { value: KeyDomainSubjectType; label: string }[] = [
 ];
 
 function AssignDialog({ domains, onClose, onWrote }: { domains: string[]; onClose: () => void; onWrote: (w: KeyDomainWrite) => void }) {
+  const uid = React.useId();
   const [type, setType] = React.useState<KeyDomainSubjectType>("user");
   const [subject, setSubject] = React.useState("");
   const [domain, setDomain] = React.useState(domains[0] ?? "default");
@@ -204,10 +205,10 @@ function AssignDialog({ domains, onClose, onWrote }: { domains: string[]; onClos
         {/* The fields are read-only while the write is in flight: it sends what they held at the click, and its
             answer closes the dialog, so a choice changed meanwhile would be lost. */}
         <fieldset disabled={busy} className="space-y-2">
-          <legend className="text-sm font-medium text-foreground">{KEY_DOMAINS.COL_SUBJECT}</legend>
+          <legend id={`${uid}-subject`} className="text-sm font-medium text-foreground">{KEY_DOMAINS.COL_SUBJECT}</legend>
           <RadioGroup
             name="key-domain-subject-type"
-            aria-label={KEY_DOMAINS.COL_SUBJECT}
+            aria-labelledby={`${uid}-subject`}
             value={type}
             onValueChange={(v) => setType(v as KeyDomainSubjectType)}
             className="flex flex-wrap gap-4"
