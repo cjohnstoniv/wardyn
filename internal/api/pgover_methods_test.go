@@ -107,6 +107,15 @@ func (p pgOver) ClearRunPaused(ctx context.Context, id uuid.UUID) (bool, error) 
 	return p.PG.ClearRunPaused(ctx, id)
 }
 
+func (p pgOver) ClearTeardownOwed(ctx context.Context, id uuid.UUID) error {
+	if o, ok := p.o.(interface {
+		ClearTeardownOwed(context.Context, uuid.UUID) error
+	}); ok {
+		return o.ClearTeardownOwed(ctx, id)
+	}
+	return p.PG.ClearTeardownOwed(ctx, id)
+}
+
 func (p pgOver) CreateExchangedToken(ctx context.Context, trust types.InboundTrust, t types.APIToken, raw string, replay *store.ExchangeReplay) (types.APIToken, error) {
 	if o, ok := p.o.(interface {
 		CreateExchangedToken(context.Context, types.InboundTrust, types.APIToken, string, *store.ExchangeReplay) (types.APIToken, error)
@@ -620,6 +629,15 @@ func (p pgOver) ListRunnersByOwner(ctx context.Context, owner string) ([]types.R
 	return p.PG.ListRunnersByOwner(ctx, owner)
 }
 
+func (p pgOver) ListRunsToEndBy(ctx context.Context, createdBy string) ([]types.AgentRun, error) {
+	if o, ok := p.o.(interface {
+		ListRunsToEndBy(context.Context, string) ([]types.AgentRun, error)
+	}); ok {
+		return o.ListRunsToEndBy(ctx, createdBy)
+	}
+	return p.PG.ListRunsToEndBy(ctx, createdBy)
+}
+
 func (p pgOver) ListUnitDeciders(ctx context.Context) ([]types.UnitDeciders, error) {
 	if o, ok := p.o.(interface {
 		ListUnitDeciders(context.Context) ([]types.UnitDeciders, error)
@@ -672,6 +690,15 @@ func (p pgOver) MarkRunUsageNoReading(ctx context.Context, id uuid.UUID, ref str
 		return o.MarkRunUsageNoReading(ctx, id, ref)
 	}
 	return p.PG.MarkRunUsageNoReading(ctx, id, ref)
+}
+
+func (p pgOver) MarkTeardownOwed(ctx context.Context, id uuid.UUID) error {
+	if o, ok := p.o.(interface {
+		MarkTeardownOwed(context.Context, uuid.UUID) error
+	}); ok {
+		return o.MarkTeardownOwed(ctx, id)
+	}
+	return p.PG.MarkTeardownOwed(ctx, id)
 }
 
 func (p pgOver) MatchInboundTrust(ctx context.Context, issuer string, audience string, subject string) (types.InboundTrust, error) {

@@ -374,6 +374,10 @@ func (sponsorRunsUnreadable) ListNonTerminalRunsBy(context.Context, string) ([]t
 	return nil, errors.New("the runs cannot be read")
 }
 
+func (sponsorRunsUnreadable) ListRunsToEndBy(context.Context, string) ([]types.AgentRun, error) {
+	return nil, errors.New("the runs cannot be read")
+}
+
 // runsUnreadable makes the rig's run reads fail from here on.
 func (e heldSponsorEnv) runsUnreadable() {
 	e.h.srv.cfg.Store = overPG(sponsorRunsUnreadable{apiRunsPeers{PG: e.st, sessions: []store.DBClientSession{peerSession(peerCurrent)}}})

@@ -196,6 +196,9 @@ func TestDeleteExpiredRunsKeepsLiveAndHeldPG(t *testing.T) {
 	containment := ended(types.RunKilled)
 	retentionExec(t, pool, `INSERT INTO run_containment_pending (run_id, runner_id, kind, since) VALUES ($1, $2, 'agent_only', now())`,
 		containment.ID, f.rn.ID)
+	// A kill whose teardown is still owed: a repeat of the service identity request that killed it finds it by this row.
+	teardownOwed := ended(types.RunKilled)
+	retentionExec(t, pool, `UPDATE agent_runs SET teardown_owed_at = now() WHERE id = $1`, teardownOwed.ID)
 
 	// An asserted subject's action (no run) supersedes one of this run's.
 	superseded := ended(types.RunFailed)

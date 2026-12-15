@@ -104,17 +104,19 @@ var afterRunRetentionLock func()
 // DeleteExpiredRuns deletes up to limit ended runs whose end time is older than olderThan, with every row that
 // cascades from them, and records a run_history_tombstones row for each in the same transaction. A run held by
 // runRetentionHeldSQL is kept, and so is one whose sandbox was never confirmed gone (sandbox_ref set): the
-// sandbox sweeps find it through its row. A run whose recordings an erasure has marked erased
-// (MarkRunRecordingsErased) gets a tombstone with no creator, unless the erasure's deletion from the recording store
-// is still owed (recording_erasure_pending): then the creator stays, so a retry of the erasure finds the run, and
-// blanks it (BlankRunTombstoneCreators). One statement locks the batch's runs, and the next, whose snapshot follows
-// those locks, reads the marks and writes the tombstones, so a mark committed before its run was locked is seen. The statements run under runRetentionStatementTimeout. It adds the count
+// sandbox sweeps find it through its row. So is one whose teardown is still owed (teardown_owed_at set,
+// TeardownOwed): a repeat of the service identity request that killed it finds it through its row. A run whose
+// recordings an erasure has marked erased (MarkRunRecordingsErased) gets a tombstone with no creator, unless the
+// erasure's deletion from the recording store is still owed (recording_erasure_pending): then the creator stays, so a
+// retry of the erasure finds the run, and blanks it (BlankRunTombstoneCreators). One statement locks the batch's runs,
+// and the next, whose snapshot follows those locks, reads the marks and writes the tombstones, so a mark committed
+// before its run was locked is seen. The statements run under runRetentionStatementTimeout. It adds the count
 // to run_retention_receipts in the same transaction, so the deletion and the count it owes an audit row commit
 // together (RecordRunRetentionReceipt writes the row). A count already owed keeps the window and the tick it was owed under;
 // a batch of another tick finds it and fails with ErrRunRetentionOwed, its delete rolled back. It returns how many runs it deleted.
 func (s PG) DeleteExpiredRuns(ctx context.Context, olderThan time.Duration, limit int) (int, error) {
 	lock := `SELECT r.id FROM agent_runs r
-		WHERE r.state = ANY($1) AND r.sandbox_ref = '' AND ` + runEndTimeR + ` < COALESCE($4::timestamptz, now()) - make_interval(secs => $2::bigint)
+		WHERE r.state = ANY($1) AND r.sandbox_ref = '' AND r.teardown_owed_at IS NULL AND ` + runEndTimeR + ` < COALESCE($4::timestamptz, now()) - make_interval(secs => $2::bigint)
 		  AND NOT ` + runRetentionHeldSQL + `
 		ORDER BY r.id LIMIT $3
 		FOR UPDATE OF r SKIP LOCKED`

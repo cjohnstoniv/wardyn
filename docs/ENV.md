@@ -773,6 +773,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Kept too: a terminal run with no end time, a run whose sandbox was never recorded gone or whose containment is pending, and the replacement run an owed workload end waits for.
 - A run dispatched to an enrolled runner since 0.9.3 is kept: its output watermark holds it. On an install whose runs go to runners, the sweep deletes only server-local runs.
 - Also kept: a run another run's pending action names (an action with no run holds it while it exists), a kept machine's run or fresh start, a workload's current run, a teardown hold's run.
+- A killed run whose teardown a service identity's suspension or retirement still owes is kept until a repeat confirms it.
 - The leader sweeps hourly, at most 10,000 runs an hour. A sweep that deleted anything writes a `run.retention.sweep` audit row.
 - A deleted run's recordings are not deleted with it; `WARDYN_RECORDING_RETENTION_DAYS` governs them. Erasing the run's creator still deletes them: the run's tombstone keeps its creator until then, and the erasure blanks it on each erased run's tombstone. Set it no longer than this window, or a recording outlives the run page it plays on.
 - A unit's model usage report and its opaque tunnel count (`llm.scan.bypass` rows) count only the runs still kept: a period that reaches before the window reads part of its data.
