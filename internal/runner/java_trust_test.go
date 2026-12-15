@@ -224,6 +224,7 @@ env | grep -E '^(JAVA_TOOL_OPTIONS|JDK_JAVA_OPTIONS|_JAVA_OPTIONS|CLASSPATH)=' >
 case " $* " in *" ${FAKE_HANG:-none} "*) FAKE_HANG=1;; esac
 if [ "${FAKE_HANG:-}" = 1 ]; then echo $$ > "$FAKE_LOG.pid"; exec sleep 100000; fi
 if [ -n "${FAKE_HOLD_ONCE:-}" ] && [ ! -e "$FAKE_LOG.held" ]; then : > "$FAKE_LOG.held"; sleep "$FAKE_HOLD_ONCE"; fi
+if [ -n "${FAKE_HOLD_UNTIL:-}" ] && [ ! -e "$FAKE_LOG.held" ]; then : > "$FAKE_LOG.held"; n=0; while [ ! -e "$FAKE_HOLD_UNTIL" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n+1)); done; fi
 ks=""; prev=""
 for a in "$@"; do if [ "$prev" = -keystore ]; then ks="$a"; fi; prev="$a"; done
 case " $* " in
@@ -838,9 +839,23 @@ func (h *harness) libEnv(extra ...string) []string {
 	return h.envList(append(extra, "WARDYN_MITM_CA_DIR="+h.dir, "WARDYN_TRUSTED_CA_PATH="+filepath.Join(h.root, "no-trusted-ca"), "HOME="+h.root)...)
 }
 
-func (h *harness) startLibBuilder() *exec.Cmd {
-	cmd := exec.Command("bash", "-c", h.libScript(true, "sleep 30\n"))
-	cmd.Env = h.libEnv()
+func (h *harness) startLibBuilder() *exec.Cmd { return h.startLibBuilderTail("sleep 30\n") }
+
+// overlapProbe is a bash startup file that wraps mkdir: a refused "$j"/.lock.* mkdir is the owner check a second
+// builder fails while the first holds the lock, and the wrapper writes "$FAKE_LOG.overlap" for it. The library
+// itself stays the real one.
+const overlapProbe = `mkdir() {
+  command mkdir "$@"; local rc=$?
+  case "${1:-}" in */.lock.*) if [ "$rc" -ne 0 ]; then : > "$FAKE_LOG.overlap"; fi;; esac
+  return "$rc"
+}
+`
+
+// startLibBuilderTail starts a builder that runs tail after install_mitm_ca; an empty tail makes it exit when the
+// build is done.
+func (h *harness) startLibBuilderTail(tail string, extra ...string) *exec.Cmd {
+	cmd := exec.Command("bash", "-c", h.libScript(true, tail))
+	cmd.Env = h.libEnv(extra...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		h.t.Error(err)
@@ -900,13 +915,29 @@ func TestInstallMitmCA_OnlyIdleBuilds(t *testing.T) {
 	})
 	t.Run("two-idle-entrypoints", func(t *testing.T) {
 		h := newHarness(t)
-		h.env["FAKE_HOLD_ONCE"] = "1"
-		a, b := h.startLibBuilder(), h.startLibBuilder()
-		_, _ = a, b
-		if !h.waitState("ok run1.c ", 10*time.Second) {
-			t.Fatalf("state %q", h.state())
+		// The first builder's keytool holds until the second builder's refused owner check writes the overlap marker, so
+		// the two overlap by construction; both then exit, and only then are the keytool calls counted.
+		overlap := h.log + ".overlap"
+		h.env["FAKE_HOLD_UNTIL"] = overlap
+		probe := filepath.Join(h.root, "overlap-probe.sh")
+		write(t, probe, overlapProbe, 0o644)
+		cmds := []*exec.Cmd{h.startLibBuilderTail("", "BASH_ENV="+probe), h.startLibBuilderTail("", "BASH_ENV="+probe)}
+		for i, c := range cmds {
+			done := make(chan error, 1)
+			go func() { done <- c.Wait() }()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("builder %d exited with %v", i, err)
+				}
+			case <-time.After(10 * time.Second):
+				_ = syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
+				t.Fatalf("builder %d did not exit within 10 s; state %q", i, h.state())
+			}
 		}
-		time.Sleep(300 * time.Millisecond)
+		if !exists(overlap) {
+			t.Error("the second builder never reached its owner check while the first held the lock")
+		}
 		if n := len(strings.Split(strings.TrimSpace(h.ktLog()), "\n")); n != 3 {
 			t.Errorf("keytool called %d times, want one owner's three calls: %s", n, h.ktLog())
 		}
