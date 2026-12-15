@@ -27,6 +27,7 @@ import { CopyButton } from "../../wardyn/copy-button";
 import { Chip } from "../../wardyn/primitives";
 import { openSignInTab } from "./auth-tab-handle";
 import { AWS_SIGNIN } from "./login-pane-copy";
+import { Notice } from "../../wardyn/notice";
 
 const REASON_UNREACHABLE = "aws_signin_unreachable";
 const REASON_REFUSED = "aws_refused";
@@ -89,19 +90,17 @@ function Outcome({
   const { copied, copy } = useCopyToClipboard();
   return (
     <div className="space-y-3" data-testid="aws-signin-outcome">
-      <div
-        role="alert"
-        className={`space-y-1.5 rounded-lg border p-3 text-body ${tone === "warning" ? "border-warning/30 bg-warning-subtle" : "border-danger/30 bg-danger-subtle"}`}
-      >
-        <div className="flex items-start gap-2">
-          <TriangleAlert className={`mt-0.5 size-4 shrink-0 ${tone === "warning" ? "text-warning" : "text-danger"}`} aria-hidden />
-          <p className="flex-1 font-semibold text-foreground">{title}</p>
-          <Chip tone={tone}>{chip}</Chip>
+      <Notice tone={tone} role="alert" className="text-body">
+        <div className="space-y-1.5">
+          <div className="flex items-start gap-2">
+            <p className="flex-1 font-semibold text-foreground">{title}</p>
+            <Chip tone={tone}>{chip}</Chip>
+          </div>
+          {body && <p className="text-foreground">{body}</p>}
+          {detail && <p className="break-words font-mono text-xs text-foreground">{detail}</p>}
+          {foot && <p className="text-xs text-muted-foreground">{foot}</p>}
         </div>
-        {body && <p className="text-foreground">{body}</p>}
-        {detail && <p className="break-words font-mono text-xs text-foreground">{detail}</p>}
-        {foot && <p className="text-xs text-muted-foreground">{foot}</p>}
-      </div>
+      </Notice>
       <div className="flex flex-wrap gap-2">
         <Button size="sm" onClick={onRetry}>
           {AWS_SIGNIN.TRY_AGAIN}
@@ -398,10 +397,9 @@ function Picker({
 /** The last read could not reach AWS: the link, code or list stays and Wardyn asks again. */
 function MissedRead() {
   return (
-    <p role="status" className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2 text-xs text-foreground" data-testid="aws-signin-missed">
-      <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden />
-      <span>{AWS_SIGNIN.MISSED_READ}</span>
-    </p>
+    <Notice tone="warning" compact role="status" data-testid="aws-signin-missed">
+      {AWS_SIGNIN.MISSED_READ}
+    </Notice>
   );
 }
 
