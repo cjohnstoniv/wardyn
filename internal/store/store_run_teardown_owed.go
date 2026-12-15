@@ -12,7 +12,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// TeardownOwed is the durable "teardown owed" mark on agent_runs.teardown_owed_at (migration 0711), set just before
+// TeardownOwed is the durable "teardown owed" mark on agent_runs.teardown_owed_at (migration 0712), set just before
 // the api kills a run of a service identity it is ending and cleared once that kill's teardown is confirmed. The kill
 // makes the run KILLED before its teardown, so a failed teardown leaves a terminal run that ListNonTerminalRunsBy no
 // longer returns; the mark keeps it on ListRunsToEndBy until a later kill confirms it. It is optional: the api reads
