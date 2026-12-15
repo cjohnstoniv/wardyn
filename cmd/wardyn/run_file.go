@@ -74,8 +74,6 @@ func adoptedRun(req sdk.CreateRunRequest) bool {
 	return req.Workload != nil && req.Workload.Kind == sdk.WorkloadAdopted
 }
 
-// printAdoption prints an adopted run's one-time ticket and its adoption view. The ticket is in the create's answer
-// only and cannot be read again, so this is the one place it is shown.
 // createRun creates the run, refusing --idempotency-key for an adopted workload before the create is sent.
 func createRun(ctx context.Context, c *sdk.Client, body sdk.CreateRunRequest, key string) (sdk.CreateRunResult, error) {
 	if key != "" && adoptedRun(body) {
@@ -93,6 +91,8 @@ func createdJSON(body sdk.CreateRunRequest, run sdk.CreateRunResult) any {
 	return run.AgentRun
 }
 
+// printAdoption prints an adopted run's one-time ticket and its adoption view. The ticket is in the create's answer
+// only and cannot be read again, so this is the one place it is shown.
 func printAdoption(w io.Writer, run sdk.CreateRunResult) {
 	if run.AdoptionTicket != "" {
 		fmt.Fprintf(w, "  adoption ticket (shown once; it cannot be read again): %s\n", run.AdoptionTicket)
