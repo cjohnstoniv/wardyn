@@ -37,6 +37,7 @@ import { withoutNamelessHarness } from "./tool-facts";
 import { Totals, WallPresetApplyLine } from "./totals";
 import { chosenPreset, presetUnavailable, WallPresetPicker } from "./wall-preset-picker";
 import { rememberedPreset, useWallPresets } from "./use-wall-presets";
+import { Notice } from "../../../../wardyn/notice";
 
 const STEP_LABELS = {
   shape: NR_SHARED.STEP_SHAPE, run: NR_SHARED.STEP_RUN, harnesses: NR_SHARED.STEP_HARNESSES, files: NR_SHARED.STEP_FILES, tools: NR_SHARED.STEP_TOOLS,
@@ -180,10 +181,15 @@ export function ToolsStep({ go }: NewRunScreenProps) {
           <HarnessSetup access={access} harnessSet={harnessSet} intent={draft.intent} answeredFor={answeredFor} answered={answered} names={names} onSignedIn={recheck} />
         </>
       ) : (
-        <div role="alert" className="flex flex-col items-start gap-2 rounded-lg border border-danger/40 bg-danger-subtle p-4 text-sm text-danger">
+        <Notice
+          tone="danger"
+          role="alert"
+          actions={
+            <Button type="button" variant="outline" aria-busy={asking || undefined} aria-disabled={asking || undefined} onClick={() => { if (!asking) void retry(); }}>{NR_REVIEW.CHECK_AGAIN}</Button>
+          }
+        >
           <p>{failure}</p>
-          <Button type="button" variant="outline" aria-busy={asking || undefined} aria-disabled={asking || undefined} onClick={() => { if (!asking) void retry(); }}>{NR_REVIEW.CHECK_AGAIN}</Button>
-        </div>
+        </Notice>
       )}
       <AddTools access={access} answered={answered} intent={draft.intent} answeredFor={answeredFor} githubRepos={repos} />
       {failure === null && (

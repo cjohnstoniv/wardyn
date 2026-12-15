@@ -7,7 +7,7 @@
 // The catalogue's create door says whether the organisation offers it. With the switch off the row is not drawn.
 
 import * as React from "react";
-import { Lock, TriangleAlert } from "lucide-react";
+import { Lock } from "lucide-react";
 import type { MemberDriveCreate } from "../../../../../lib/api/me-drives";
 import { InfoTip } from "../../../../wardyn/info-tip";
 import { MAC_DRIVES } from "../../../../wardyn/copy/mac-drives";
@@ -16,6 +16,7 @@ import { setKeepWorkFolder } from "../../lenses/files-lens";
 import { useNewRunDispatch, useNewRunDraft } from "../../new-run-route";
 import { useMacOSOffer } from "../run/macos-offer";
 import { createReasonText } from "./file-sources";
+import { Notice } from "../../../../wardyn/notice";
 
 export type KeepDoor =
   | { kind: "today" }
@@ -83,10 +84,9 @@ export function KeepWorkFolder({ door }: { door: KeepDoor }) {
       {asked && door.kind === "open" && (
         <div className="flex flex-col gap-2.5 pl-6" data-testid="nr-keep-work-folder">
           {what && <p className="text-sm">{withPaths(what)}</p>}
-          <div role="note" className="flex items-start gap-2 rounded-lg border border-[color-mix(in_srgb,var(--warning)_35%,var(--border))] bg-warning-subtle px-3 py-2.5 text-sm">
-            <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 flex-none text-warning" />
-            <span>{NR_FILES.KEEP_WARNING}</span>
-          </div>
+          <Notice tone="warning" compact role="note">
+            {NR_FILES.KEEP_WARNING}
+          </Notice>
           <p className="text-xs text-muted-foreground">
             {NR_FILES.KEEP_COUNTS(door.count, door.limit)}
             {door.unenforced && ` ${NR_FILES.KEEP_UNENFORCED}`}

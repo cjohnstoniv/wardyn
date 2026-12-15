@@ -507,7 +507,7 @@ describe("Review blockers", () => {
     expect(screen.getByText("Check needed")).toBeInTheDocument();
     expect(screen.queryByText(NR_REVIEW.BADGE_ATTENTION)).toBeNull();
     expect(screen.getByTestId("review-status-mark")).toHaveAttribute("data-tone", "warning");
-    expect(blockerList().className).toContain("warning");
+    expect(blockerList().firstElementChild?.className).toContain("warning");
     expect(document.querySelector("[data-review-group][data-blocked]")).toBeNull();
   });
 
@@ -520,6 +520,6 @@ describe("Review blockers", () => {
     expect(screen.getByTestId("review-status-mark")).toHaveTextContent(NR_REVIEW.BADGE_ATTENTION);
     expect(screen.queryByText("Check needed")).toBeNull();
     expect(within(blockerList()).queryByRole("button", { name: NR_REVIEW.CHECK_AGAIN })).toBeNull();
-    expect(blockerList().className).toContain("danger");
+    expect(blockerList().firstElementChild?.className).toContain("danger");
   });
 });
