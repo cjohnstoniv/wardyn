@@ -6,6 +6,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"testing"
@@ -195,5 +196,82 @@ func TestPG_FirstSuspendAfterTheUpgradeFinishesAnEarlierFailedTeardown(t *testin
 	}
 	if owed(left.ID) || e.runState(t, left.ID) != types.RunKilled {
 		t.Errorf("after the suspend the unfinished run is owed %v in state %s; want not owed and KILLED", owed(left.ID), e.runState(t, left.ID))
+	}
+}
+
+// A service run whose runner is revoked is sent no stop when a suspend or retire ends it, as the sweep's recovery
+// sends none: its sandbox went with the runner, which no longer answers. Otherwise every repeat fails on the
+// unreachable runner and the mark never clears. Two ways in: a run an earlier release's runner revocation left KILLED
+// with its ref set, which migration 0712 marks; and a run this release marked when its stop failed, whose runner is
+// revoked after. endServiceRuns returning no error is what lets the suspend and the retire answer 200.
+func TestPG_EndServiceRunsSendsNoStopToARevokedRunner(t *testing.T) {
+	const svc = "service:ops-bot"
+	for _, tc := range []struct {
+		name       string
+		backfilled bool
+	}{{"marked by the upgrade", true}, {"marked by a failed stop, runner revoked after", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAdmissionFixture(t)
+			audit := &syncAudit{}
+			unrouted := &unroutedKillRunner{fakeRunner: &fakeRunner{}}
+			f.srv.cfg.Audit, f.srv.cfg.Runner = audit, unrouted
+			exec := func(sql string, args ...any) {
+				t.Helper()
+				if _, err := f.pool.Exec(f.ctx, sql, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			revoke := func() {
+				t.Helper()
+				if _, err := f.st.RevokeRunner(f.ctx, f.rn.ID, time.Now().UTC(), "admin@example.com", ""); err != nil {
+					t.Fatalf("revoke the runner: %v", err)
+				}
+			}
+			owed := func() bool {
+				t.Helper()
+				var set bool
+				if err := f.pool.QueryRow(f.ctx, `SELECT teardown_owed_at IS NOT NULL FROM agent_runs WHERE id = $1`, f.run.ID).Scan(&set); err != nil {
+					t.Fatal(err)
+				}
+				return set
+			}
+			exec(`UPDATE agent_runs SET created_by = $2 WHERE id = $1`, f.run.ID, svc)
+			r := httptest.NewRequest(http.MethodPatch, "/api/v1/service-identities/ops-bot", nil).WithContext(withOIDCHuman(f.ctx, "sub-secadmin"))
+			if tc.backfilled {
+				exec(`UPDATE agent_runs SET state = 'KILLED', ended_at = now() WHERE id = $1`, f.run.ID)
+				revoke()
+				sql, err := os.ReadFile("../db/migrations/0712_agent_runs_teardown_owed.sql")
+				if err != nil {
+					t.Fatal(err)
+				}
+				exec(string(sql))
+			} else {
+				if _, err := f.srv.endServiceRuns(r, svc, killReasonServiceSuspended); err == nil {
+					t.Fatal("the first end succeeded with the runner unreachable")
+				}
+				revoke()
+			}
+			if !owed() {
+				t.Fatal("the run is not marked teardown owed before the repeat")
+			}
+
+			stops := unrouted.kills.Load()
+			if left, err := f.srv.endServiceRuns(r, svc, killReasonServiceSuspended); err != nil || len(left) != 0 {
+				t.Fatalf("the repeat = %v, %v; want no run left and no error", left, err)
+			}
+			if got := unrouted.kills.Load(); got != stops {
+				t.Errorf("stops sent to the revoked runner on the repeat = %d, want none", got-stops)
+			}
+			if owed() {
+				t.Error("the run is still marked teardown owed after the repeat")
+			}
+			kills := audit.eventsFor(f.run.ID, "run.kill")
+			if len(kills) == 0 || kills[len(kills)-1].Outcome != "success" {
+				t.Fatalf("run.kill rows = %+v, want the repeat's last one a success", kills)
+			}
+			if data := leaseAuditData(t, kills[len(kills)-1]); data["sandbox_stop"] != "runner_revoked" || data["reason"] != killReasonServiceSuspended {
+				t.Errorf("the repeat's run.kill data = %v, want sandbox_stop runner_revoked and reason %s", data, killReasonServiceSuspended)
+			}
+		})
 	}
 }

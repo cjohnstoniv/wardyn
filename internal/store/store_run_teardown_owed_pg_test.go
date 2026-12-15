@@ -80,8 +80,10 @@ func TestPG_TeardownOwedBackfillMarksUnfinishedKills(t *testing.T) {
 	}
 	kill := func(id uuid.UUID, outcome string) {
 		t.Helper()
-		if _, err := pool.Exec(ctx, `INSERT INTO audit_events (id, run_id, actor_type, actor, action, outcome, data)
-			VALUES (gen_random_uuid(), $1, 'human', 'sec-admin', 'run.kill', $2, '{}')`, id, outcome); err != nil {
+		// Through audit_append, the one way a row enters the log.
+		var seq int64
+		if err := pool.QueryRow(ctx, `SELECT seq FROM audit_append(gen_random_uuid(), now(), $1, 'human', 'sec-admin',
+			'run.kill', '', $2, '', '{}')`, id, outcome).Scan(&seq); err != nil {
 			t.Fatal(err)
 		}
 	}
