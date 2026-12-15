@@ -12,6 +12,7 @@ import { getErrorMessage } from "../../../lib/format";
 import { Button } from "../../ui/button";
 import { DESKTOP } from "../../wardyn/copy/desktop";
 import { KEEP_RUN } from "../../wardyn/copy/keep-machine";
+import { Notice } from "../../wardyn/notice";
 
 // Where a sign-in lives and when it is gone, by store; a desktop that keeps none says so instead.
 const SIGN_INS_NOTE: Partial<Record<DesktopSignInsView["store"], string>> = { memory: DESKTOP.signInsNote, run_disk: DESKTOP.signInsNoteRunDisk };
@@ -72,10 +73,9 @@ export function DesktopSignInsError({ s }: { s: DesktopSignIns }) {
 export function DesktopPausedNote({ s }: { s: DesktopSignIns }) {
   if (!s.view?.paused && !s.view?.pause_unconfirmed) return null;
   return (
-    <p className="mt-2 flex items-start gap-2 rounded-md border border-warning/40 bg-warning-subtle px-3 py-2 text-meta leading-relaxed text-warning">
-      <span aria-hidden="true" className="mt-1.5 size-1.5 shrink-0 rounded-full bg-warning" />
+    <Notice tone="warning" compact className="mt-2">
       {s.view?.pause_unconfirmed ? DESKTOP.resumeUnconfirmedNote : DESKTOP.pausedNote}
-    </p>
+    </Notice>
   );
 }
 

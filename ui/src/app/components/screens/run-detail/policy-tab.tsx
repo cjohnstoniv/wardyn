@@ -48,6 +48,7 @@ import { WallPresetRunLine } from "./wall-preset-run-lines";
 import { YOUR_WALLS } from "../../wardyn/copy/personal-walls";
 import { HiddenChip } from "../../wardyn/policy-document/hidden-chip";
 import { AS_VALUE, AS_VALUE_CAUSE, CHANGE_HEADING, FIELD_LABEL, IP_LITERALS, POLICY_TAB, SUMMARY, type PlainCause } from "./policy-tab-copy";
+import { Notice } from "../../wardyn/notice";
 
 export function PolicyTab({ run }: { run: RunDetail }) {
   const principal = usePrincipal();
@@ -194,12 +195,9 @@ function RecordedPolicy({
   return (
     <>
       {banner && (
-        <p
-          data-testid="policy-since-banner"
-          className="mt-3 max-w-[88ch] rounded-lg border border-l-[3px] border-border border-l-warning bg-warning-subtle px-3 py-2 text-body"
-        >
+        <Notice tone="warning" compact data-testid="policy-since-banner" className="mt-3 max-w-[88ch]">
           {banner(now?.name || view.source.name || "")}
-        </p>
+        </Notice>
       )}
 
       {/* S-13 says the run got the policy exactly as written, which a run from

@@ -7,7 +7,7 @@
 // sandbox-controlled, so they render as ONE React text node in a <pre>: never
 // HTML, never a markdown component, no escape-sequence interpretation.
 import * as React from "react";
-import { AlertTriangle, Loader2, Logs } from "lucide-react";
+import { Loader2, Logs } from "lucide-react";
 import { useRecordingDisabled } from "../../../lib/hooks/use-recording-disabled";
 import type { RunDetailAgent } from "../../../lib/types";
 import { RUN_AGENTS, RUN_COCKPIT, RUN_OUTPUT } from "../../wardyn/copy";
@@ -19,6 +19,7 @@ import { AgentsPanel, agentLines } from "./agents-panel";
 import { McpServersPanel } from "./mcp-servers-panel";
 import { emptyClaim, useRunOutput, type Refusal } from "./use-run-output";
 import { EmptyState, ErrorState, STATES } from "../../wardyn/states";
+import { Notice as WardynNotice } from "../../wardyn/notice";
 
 // The empty busy body stays empty this long before a loading line shows.
 const LOADING_LINE_MS = 1000;
@@ -28,10 +29,9 @@ const NOT_STOPPED = new Set(["KILLED", "FAILED", "COMPLETED"]);
 
 export function Notice({ id, children }: { id?: string; children: React.ReactNode }) {
   return (
-    <div id={id} className="flex items-center gap-2 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2 text-xs text-warning">
-      <AlertTriangle className="size-3.5 shrink-0" />
-      <span>{children}</span>
-    </div>
+    <WardynNotice tone="warning" compact id={id}>
+      {children}
+    </WardynNotice>
   );
 }
 
