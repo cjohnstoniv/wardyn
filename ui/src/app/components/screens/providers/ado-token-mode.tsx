@@ -26,6 +26,7 @@ import { Input } from "../../ui/input";
 import { Label } from "../../ui/label";
 import { RadioGroup, RadioGroupItem } from "../../ui/radio-group";
 import { Chip } from "../../wardyn/primitives";
+import { Notice } from "../../wardyn/notice";
 
 type Mode = "minted_pat" | "bearer" | "own_pat";
 
@@ -156,12 +157,9 @@ function OrgCheckCard({ result }: { result: ADOOrgCheck }) {
 
 function Alert({ children }: { children: React.ReactNode }) {
   return (
-    <div
-      role="alert"
-      className="mt-3 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2 text-body text-foreground"
-    >
+    <Notice tone="warning" compact role="alert" className="mt-3">
       {children}
-    </div>
+    </Notice>
   );
 }
 
@@ -307,9 +305,9 @@ export function AdoConvertedRow({
   const ceiling = (row.entra?.capability_ceiling ?? []).map(adoCapName).join(", ");
   return (
     <div className="space-y-3" data-testid="ado-converted-row">
-      <div role="status" className="rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2 text-body text-foreground">
+      <Notice tone="warning" compact role="status">
         {ADO_PAT.CONVERTED_NOTE}
-      </div>
+      </Notice>
       {row.entra && <AdoTokenMode row={row} operator={operator} onUpdate={onUpdate} check={result} checking={checking} onCheck={check} />}
       {ceiling && <p className="text-meta text-muted-foreground">{ADO_PAT.CONVERTED_CEILING(ceiling)}</p>}
       <div className="flex justify-end">

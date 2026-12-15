@@ -60,6 +60,7 @@ import { AVAILABILITY } from "../../lib/availability-copy";
 import { useOperator } from "../wardyn/operator-context";
 import { ErrorState, TableSkeleton } from "../wardyn/states";
 import { RUN_MODE } from "../wardyn/copy";
+import { Notice } from "../wardyn/notice";
 
 export function ProfileReview({
   runId,
@@ -268,16 +269,13 @@ function ProfileBody({
 
       {/* --- analyzer / clamp warnings --- */}
       {warnings && warnings.length > 0 && (
-        <div className="rounded-lg border border-warning/30 bg-warning-subtle p-3">
-          <div className="mb-1 text-meta font-medium uppercase tracking-wide text-warning">
-            Warnings
-          </div>
-          <ul className="list-disc space-y-0.5 pl-4 text-xs text-warning">
+        <Notice tone="warning" title="Warnings">
+          <ul className="list-disc space-y-0.5 pl-4">
             {warnings.map((w, i) => (
               <li key={i}>{w}</li>
             ))}
           </ul>
-        </div>
+        </Notice>
       )}
 
       {/* --- proposed inline_policy, verbatim --- */}
@@ -507,10 +505,9 @@ function SavePolicyDialog({
 
         <div className="space-y-2 py-1">
           {partial && (
-            <div role="alert" className="flex flex-col gap-1 rounded-lg bg-danger-subtle p-3 text-body text-danger">
-              <b className="font-semibold">{partial.held ? AVAILABILITY.CREATE_HELD_TITLE : AVAILABILITY.CREATE_PARTIAL_TITLE}</b>
-              <span>{partial.message}</span>
-              <span>
+            <Notice tone="danger" role="alert" title={partial.held ? AVAILABILITY.CREATE_HELD_TITLE : AVAILABILITY.CREATE_PARTIAL_TITLE}>
+              <p>{partial.message}</p>
+              <p>
                 {partial.held
                   ? audience.restricted
                     ? AVAILABILITY.CREATE_HELD_RESTRICTED
@@ -518,8 +515,8 @@ function SavePolicyDialog({
                   : audience.restricted
                     ? AVAILABILITY.CREATE_PARTIAL_RESTRICTED
                     : AVAILABILITY.CREATE_PARTIAL_EVERYONE}
-              </span>
-            </div>
+                </p>
+            </Notice>
           )}
           <Label htmlFor="profile-policy-name">Policy name</Label>
           <Input
@@ -548,9 +545,9 @@ function SavePolicyDialog({
             )}
           </div>
           {error && (
-            <div className="rounded-lg border border-danger/30 bg-danger-subtle px-3 py-2 text-xs text-danger">
+            <Notice tone="danger" compact>
               {error}
-            </div>
+            </Notice>
           )}
         </div>
 

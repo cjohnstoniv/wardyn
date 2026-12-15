@@ -18,6 +18,7 @@ import { getErrorMessage } from "../../lib/format";
 import { PREVIEW_REVOKED, PREVIEW_ROUTE as T, RUN_PREVIEWS } from "../wardyn/copy/run-previews";
 import { STATES } from "../wardyn/states";
 import { enterUIApp } from "./run-detail-ssh";
+import { Notice } from "../wardyn/notice";
 
 type Phase = { kind: "opening" } | { kind: "refused"; text: string };
 
@@ -88,10 +89,9 @@ export function PreviewOpenScreen() {
             {T.OPENING}
           </p>
         ) : (
-          <div role="alert" className="w-full rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2.5 text-left">
-            <p className="text-xs font-medium text-foreground">{RUN_PREVIEWS.OPEN_FAILED(Number(port))}</p>
-            <p className="mt-1.5 font-mono text-meta leading-relaxed text-muted-foreground">{phase.text}</p>
-          </div>
+          <Notice tone="warning" role="alert" title={RUN_PREVIEWS.OPEN_FAILED(Number(port))} className="w-full text-left">
+            <p className="font-mono text-meta leading-relaxed">{phase.text}</p>
+          </Notice>
         )}
       </section>
     </div>

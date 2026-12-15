@@ -43,6 +43,7 @@ import { SavedElsewhereBanner } from "../../wardyn/saved-elsewhere-banner";
 import { useDiscardReload } from "../../wardyn/use-discard-reload";
 import { EmptyState, TableSkeleton } from "../../wardyn/states";
 import { Segmented } from "../../wardyn/segmented";
+import { Notice } from "../../wardyn/notice";
 
 // The two catalog agents whose model credential folds to a coarse
 // ai-integration type harness.go's ProviderTypes checks against
@@ -473,10 +474,9 @@ export function AgentsTab({
           before Discard mine and reload — there is no "Save over theirs" arm. */}
       {savedElsewhere && <SavedElsewhereBanner documentText={JSON.stringify(draft, null, 2)} onDiscard={discard} />}
       {saveError && (
-        <div className="rounded-lg border border-danger/30 bg-danger-subtle p-3 text-body text-danger">
-          <b className="font-semibold">{PROVIDERS.SAVE_REFUSED_TITLE}</b>
-          <p className="mt-0.5">{saveError}</p>
-        </div>
+        <Notice tone="danger" title={PROVIDERS.SAVE_REFUSED_TITLE}>
+          <p>{saveError}</p>
+        </Notice>
       )}
 
       {/* Read-only while a save is in flight: its answer becomes the draft, so a switch flipped meanwhile

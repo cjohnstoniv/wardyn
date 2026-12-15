@@ -87,6 +87,7 @@ import { setup as setupApi } from "../../lib/api/setup";
 import { queryClient } from "../../lib/query-client";
 import { scmAccess as scmAccessApi } from "../../lib/api/scm-access";
 import { orgCeilings, unionCeiling, type OrgCeiling } from "../../lib/ado-ceilings";
+import { Notice } from "../wardyn/notice";
 
 // The starter spec that prefills the "create" editor IS the panel's Minimal
 // template — one const, no hand-maintained twin to drift.
@@ -695,10 +696,9 @@ function PolicyEditor({
 
         <fieldset disabled={reloading} inert={reloading} className="m-0 min-w-0 space-y-4 border-0 px-0 py-1">
           {partial && (
-            <div role="alert" className="flex flex-col gap-1 rounded-lg bg-danger-subtle p-3 text-body text-danger">
-              <b className="font-semibold">{partial.held ? AVAILABILITY.CREATE_HELD_TITLE : AVAILABILITY.CREATE_PARTIAL_TITLE}</b>
-              <span>{partial.message}</span>
-              <span>
+            <Notice tone="danger" role="alert" title={partial.held ? AVAILABILITY.CREATE_HELD_TITLE : AVAILABILITY.CREATE_PARTIAL_TITLE}>
+              <p>{partial.message}</p>
+              <p>
                 {partial.held
                   ? audience.restricted
                     ? AVAILABILITY.CREATE_HELD_RESTRICTED
@@ -706,8 +706,8 @@ function PolicyEditor({
                   : audience.restricted
                     ? AVAILABILITY.CREATE_PARTIAL_RESTRICTED
                     : AVAILABILITY.CREATE_PARTIAL_EVERYONE}
-              </span>
-            </div>
+                </p>
+            </Notice>
           )}
           {/* ui-secretsPolicies-3: required Name/Spec, marked via the shared
               Field's asterisk convention (same as secrets.tsx's AddSecretDialog)
@@ -759,13 +759,9 @@ function PolicyEditor({
               plus wiring into the Save button's aria-describedby below — a
               rejected save previously only ever showed visually. */}
           {error && (
-            <div
-              id="policy-editor-error"
-              role="alert"
-              className="rounded-lg border border-danger/30 bg-danger-subtle px-3 py-2 text-xs text-danger"
-            >
+            <Notice tone="danger" compact role="alert" id="policy-editor-error">
               {error}
-            </div>
+            </Notice>
           )}
           {!operator && (
             <p id="policy-editor-operator-reason" className="text-xs font-medium text-warning">

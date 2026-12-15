@@ -24,14 +24,7 @@
 import * as React from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import {
-  AlertTriangle,
-  FolderOpen,
-  KeyRound,
-  Rocket,
-  ShieldCheck,
-  Terminal,
-} from "lucide-react";
+import { FolderOpen, KeyRound, Rocket, ShieldCheck, Terminal } from "lucide-react";
 import { Button, buttonVariants } from "../../ui/button";
 import {
   Chip,
@@ -73,6 +66,7 @@ import { DEMOS, type Demo } from "../demos/demo-catalog";
 import { ceilingNarrows, walkableDemos } from "../setup/steps";
 import { vaultRequirementReason } from "../setup/environment-step";
 import { useViewAccess } from "../../wardyn/console-view";
+import { Notice } from "../../wardyn/notice";
 
 // M-6 (D5, admin-member-modes-design.md §4.8): a demo is a sandbox run, a
 // user act, so it renders here now — reusing the funnel's own DemoDetail
@@ -286,29 +280,18 @@ export function MemberGettingStarted() {
       <div className="mt-8 space-y-4">
         <SectionCard title={T.SETUP_SUMMARY_TITLE}>
           {unreachable ? (
-            <div
+            <Notice
+              tone="warning"
               role="alert"
-              className="rounded-lg border border-warning/40 bg-warning-subtle p-3 text-sm text-warning"
+              title={T.UNREACHABLE_TITLE}
+              actions={
+                <Button variant="outline" size="sm" onClick={() => void refetchStatus()}>
+                  {T.RETRY}
+                </Button>
+              }
             >
-              <div className="flex items-start gap-2">
-                <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-                <div>
-                  <p className="font-medium">{T.UNREACHABLE_TITLE}</p>
-                  {/* F7-F3/F7-F15: was warning text at 90% opacity — the
-                      dilution gate now forbids diluting any guarded semantic
-                      token. */}
-                  <p className="mt-1 text-warning">{T.UNREACHABLE_BODY}</p>
-                </div>
-              </div>
-              <Button
-                variant="outline"
-                size="sm"
-                className="mt-3"
-                onClick={() => void refetchStatus()}
-              >
-                {T.RETRY}
-              </Button>
-            </div>
+              <p>{T.UNREACHABLE_BODY}</p>
+            </Notice>
           ) : (
             <>
               {/* #1200 review P2-4 — the blocked case renders the SAME
