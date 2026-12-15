@@ -475,6 +475,56 @@ func TestAdoptedRecordingLevelRefusedAtCreate(t *testing.T) {
 	}
 }
 
+// TestAdoptedRecordingOutputRefusedAtCreate: an adopted run whose output its policy, or the ceiling that binds it, keeps in
+// its recording only is refused at create (422, field recording_output), with no recording level chosen and whether or not
+// the server keeps recordings; an operator's ceiling binds no one and streaming passes. Dispatch refuses the same
+// (TestAdoptedRecordingOffRefusesRecordingOnlyOutput).
+func TestAdoptedRecordingOutputRefusedAtCreate(t *testing.T) {
+	only := types.RecordingOutputOnly
+	member := func(o types.RecordingOutput) governanceCeiling {
+		return governanceCeiling{Unit: &ResolvedUnit{Name: "Platform"}, Spec: types.RunPolicySpec{RecordingOutput: o}}
+	}
+	for _, tc := range []struct {
+		name    string
+		output  types.RecordingOutput
+		ceiling governanceCeiling
+		store   bool
+		want    string // "" passes
+	}{
+		{"the policy asks", only, member(""), true, "this run's policy keeps its output in its recording only"},
+		{"the policy asks, no recording store", only, member(""), false, "this run's policy keeps its output in its recording only"},
+		{"the ceiling asks", types.RecordingOutputStream, member(only), true, "your governance profile keeps a run's output in its recording only"},
+		{"an operator's ceiling binds no one", "", governanceCeiling{Operator: true, Spec: types.RunPolicySpec{RecordingOutput: only}}, true, ""},
+		{"the output streams", types.RecordingOutputStream, member(types.RecordingOutputStream), true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := capsServer(&fakeRunner{})
+			s.cfg.Store = &macRecordingStore{ownedRunners: s.cfg.Store.(ownedRunners)}
+			s.cfg.StartAfterReadback = true
+			if tc.store {
+				s.cfg.RecordingStore = fsRecordingStore(t)
+			}
+			s.adoptionReady = func(context.Context, runPlacement, string) (bool, string) { return true, "" }
+			w := httptest.NewRecorder()
+			req := adoptedRequest()
+			f := &runFold{mode: foldCreate, w: w, r: httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil).WithContext(capsCtx), req: &req,
+				ceiling: tc.ceiling, spec: types.RunPolicySpec{RecordingOutput: tc.output, Resources: &types.ResourceLimits{CPUMillis: 2000, MemoryMiB: 4096}}}
+			ok := s.stepPodAdoption(f, nil)
+			if tc.want == "" {
+				if !ok {
+					t.Fatalf("refused: %d %s", w.Code, w.Body.String())
+				}
+				return
+			}
+			var b errorBody
+			if ok || w.Code != http.StatusUnprocessableEntity || json.Unmarshal(w.Body.Bytes(), &b) != nil ||
+				b.Reason != reasonRequestFieldUnavailable || b.Field != "recording_output" || !strings.Contains(b.Error, tc.want) {
+				t.Fatalf("ok=%v %d %s, want 422 %s naming recording_output and %q", ok, w.Code, w.Body.String(), reasonRequestFieldUnavailable, tc.want)
+			}
+		})
+	}
+}
+
 // adoptedCreateFold runs stepPodAdoption at create for an adopted run whose policy allows domains, on a server whose
 // site config is site and whose secret store holds secrets, and returns whether it passed and the response.
 func adoptedCreateFold(t *testing.T, site types.SiteConfig, secrets []string, domains ...string) (bool, *httptest.ResponseRecorder) {

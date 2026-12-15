@@ -224,11 +224,26 @@ func adoptedRecordingLevelRefusal(choice types.RecordingChoice) string {
 	return ""
 }
 
+// adoptedRecordingOutputRefusal is the sentence of an adopted run whose output is to be kept in its recording only: its
+// policy's recording_output, raised to the floor of a ceiling that binds the run (floor, "" when none binds it), as
+// applyRecordingOutput resolves it. The run cannot be recorded, so its output could be kept nowhere it may be, and it is
+// refused whether or not the server keeps recordings. "" when its output streams.
+func adoptedRecordingOutputRefusal(policy types.RunPolicySpec, floor types.RecordingOutput) string {
+	switch {
+	case policy.RecordingOutput.AtLeast("") == types.RecordingOutputOnly: // an unknown value reads as recording-only
+		return "this run's policy keeps its output in its recording only" + adoptedRecordingCannot + ". Set recording_output to stream in the policy."
+	case policy.RecordingOutput.AtLeast(floor) == types.RecordingOutputOnly:
+		return "your governance profile keeps a run's output in its recording only" + adoptedRecordingCannot + ". Use a governance profile that lets the output stream."
+	}
+	return ""
+}
+
 // adoptedRecordingOff settles recording for an adopted run: its pod is not one Wardyn starts, so no recorder runs in
 // it and no output tail is opened. The run's recording choice is resolved as any run's is (recordingChoice, with the
 // owner's walls' floor and the requirement read now, not as the create read it): a run something makes a minimum
 // level of recording for cannot be recorded, so it fails here as the create refuses it, and so does a run whose
-// policy or organisation default chooses a level above off (adoptedRecordingLevelRefusal). Otherwise the run is marked
+// policy or organisation default chooses a level above off (adoptedRecordingLevelRefusal), and so does one whose output
+// its policy or its ceiling, read now, keeps in its recording only (adoptedRecordingOutputRefusal). Otherwise the run is marked
 // as not recorded for the reason that fits, rather than left reading as a recorded run that has no recording:
 // org_off when the organisation keeps no recordings, policy_off when it does and nothing chose a level. False when
 // the run failed.
@@ -255,6 +270,16 @@ func (s *Server) adoptedRecordingOff(ctx context.Context, run *types.AgentRun, s
 		s.failAndRevoke(ctx, run.ID, types.RunStarting, msg)
 		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create", run.ID.String(), "failure",
 			mustJSON(map[string]any{"reason": reasonPodAdoptionRefused, "recording_level": string(choice.Resolve())})))
+		return false
+	}
+	var outputFloor types.RecordingOutput
+	if c.recordingBound {
+		outputFloor = c.recordingOutput
+	}
+	if msg := adoptedRecordingOutputRefusal(policy, outputFloor); msg != "" {
+		s.failAndRevoke(ctx, run.ID, types.RunStarting, msg)
+		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create", run.ID.String(), "failure",
+			mustJSON(map[string]any{"reason": reasonPodAdoptionRefused, "recording_output": string(types.RecordingOutputOnly)})))
 		return false
 	}
 	off := false

@@ -438,6 +438,49 @@ func TestAdoptedRecordingOffResolvesTheChoice(t *testing.T) {
 	})
 }
 
+// TestAdoptedRecordingOffRefusesRecordingOnlyOutput: the dispatch backstop refuses an adopted run whose output its policy,
+// or a ceiling that binds it (read now, so one tightened after the create), keeps in its recording only, whether or not
+// the server keeps recordings and with no recording level chosen; an operator's ceiling binds no one and streaming passes.
+func TestAdoptedRecordingOffRefusesRecordingOnlyOutput(t *testing.T) {
+	only := types.RecordingOutputOnly
+	for _, tc := range []struct {
+		name    string
+		policy  types.RunPolicySpec
+		ceiling dispatchCeiling
+		store   bool
+		want    string // "" passes
+	}{
+		{"the policy asks, no level chosen", types.RunPolicySpec{RecordingOutput: only}, dispatchCeiling{}, true, "this run's policy keeps its output in its recording only"},
+		{"the policy asks, no recording store", types.RunPolicySpec{RecordingOutput: only}, dispatchCeiling{}, false, "this run's policy keeps its output in its recording only"},
+		{"a tightened ceiling binds the run", types.RunPolicySpec{RecordingOutput: types.RecordingOutputStream}, dispatchCeiling{recordingBound: true, recordingOutput: only}, true, "your governance profile keeps a run's output in its recording only"},
+		{"a tightened ceiling, no recording store", types.RunPolicySpec{}, dispatchCeiling{recordingBound: true, recordingOutput: only}, false, "your governance profile keeps a run's output in its recording only"},
+		{"an operator's ceiling binds no one", types.RunPolicySpec{}, dispatchCeiling{recordingOutput: only}, true, ""},
+		{"the output streams", types.RunPolicySpec{RecordingOutput: types.RecordingOutputStream}, dispatchCeiling{recordingBound: true, recordingOutput: types.RecordingOutputStream}, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, st, audit, run := dispatchTeardownFixture(t, &fakeRunner{}, types.RunStarting)
+			if tc.store {
+				srv.cfg.RecordingStore = fsRecordingStore(t)
+			}
+			var spec runner.SandboxSpec
+			ok := srv.adoptedRecordingOff(context.Background(), &run, &spec, tc.policy, tc.ceiling, types.SiteConfig{}, nil)
+			if tc.want == "" {
+				if !ok || spec.Record == nil || *spec.Record {
+					t.Fatalf("adoptedRecordingOff = %v, record %v (state %s, hint %q); want the run to go on unrecorded", ok, spec.Record, st.State(), st.FailureHint())
+				}
+				return
+			}
+			if ok || st.State() != types.RunFailed || !strings.Contains(st.FailureHint(), tc.want) || spec.Record != nil || run.NotRecorded != "" {
+				t.Fatalf("ok %v, state %s, hint %q, record %v, not_recorded %q; want FAILED naming %q and no recording decision", ok, st.State(), st.FailureHint(), spec.Record, run.NotRecorded, tc.want)
+			}
+			if ev := findAudit(audit.snapshot(), run.ID, "run.create", "failure"); ev == nil || !strings.Contains(string(ev.Data), `"recording_output":"recording-only"`) ||
+				!strings.Contains(string(ev.Data), reasonPodAdoptionRefused) {
+				t.Errorf("run.create failure row = %v, want reason %s and recording_output recording-only", ev, reasonPodAdoptionRefused)
+			}
+		})
+	}
+}
+
 // TestAdoptedRecordingLevelRefusal: a level the policy or the organisation's default chooses above off is refused, whoever
 // chose it; off chosen, or nothing chosen (the level an organisation that chose none gives is nobody's choice), is not.
 func TestAdoptedRecordingLevelRefusal(t *testing.T) {
