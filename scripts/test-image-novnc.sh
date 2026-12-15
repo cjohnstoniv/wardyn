@@ -84,10 +84,11 @@ case $PAGE in
 esac
 # The desktop itself: a WebSocket through websockify reaches x11vnc over the unix socket and gets the RFB banner.
 WS=$(docker exec -i -u 1000:1000 wardyn-novnc-gate-l1-$$ python3 - <<'PY' 2>&1 || true
-import socket
+import base64, os, socket
+nonce = base64.b64encode(os.urandom(16))
 s = socket.create_connection(("127.0.0.1", 7000), timeout=15)
 s.sendall(b"GET /websockify HTTP/1.1\r\nHost: 127.0.0.1:7000\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-          b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: binary\r\n\r\n")
+          b"Sec-WebSocket-Key: " + nonce + b"\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: binary\r\n\r\n")
 buf = b""
 while b"RFB 003." not in buf and len(buf) < 4096:
     d = s.recv(4096)
