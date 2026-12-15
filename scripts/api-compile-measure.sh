@@ -5,8 +5,10 @@
 # api-compile-measure.sh: lane-check's api-measure job. Compiles internal/api (and one small package) five ways, each
 # under `/usr/bin/time -v` with `vmstat 5` logging in the background and an empty build cache, and prints one
 # `::notice` line per compile with its peak resident set and wall time. A failed compile (an OOM kill included) is
-# recorded with its exit code and the next one still runs. Hosted runners only; never run it locally.
+# recorded with its exit code and the next one still runs. With a case name as $1 it runs only that compile (the job
+# runs one case per runner). Hosted runners only; never run it locally.
 set -u
+only=${1:-}
 
 vm=/tmp/api-measure-vmstat.log
 out=/tmp/api-measure.bin
@@ -27,6 +29,7 @@ cases=(
 for c in "${cases[@]}"; do
   name=${c%%|*}
   cmd=${c#*|}
+  [ -z "$only" ] || [ "$only" = "$name" ] || continue
   go clean -cache
   tlog=/tmp/api-measure-time-$name.log
   echo "::group::api-measure $name: $cmd"

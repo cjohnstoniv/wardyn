@@ -766,11 +766,17 @@ jobs:
 
   # Only `-f api_measure=true` runs it: internal/api's compile peak, five ways, on the free hosted runner (API-SPLIT-PLAN.md
   # section 3 P0.1). Self-contained: no Postgres, no docker, no other job.
+  # One runner per compile: a compile that exhausts the runner's memory loses the runner and its log, which in a single
+  # job took the other readings with it (runs 49611450187 and 49628717284).
   api-measure:
-    name: api compile measurement
+    name: api compile measurement (${{ matrix.case }})
     if: startsWith(github.ref, 'refs/heads/lane/') && inputs.api_measure
     runs-on: ubuntu-26.04
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [plain, production, proxy-race-coverpkg, race, race-coverpkg]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -781,4 +787,4 @@ jobs:
         env:
           # DWARF off for internal/api, as ci.yml's go job sets it (ci.yml:384; scripts/ci-api-prebuild.sh has the figures).
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
-        run: scripts/api-compile-measure.sh
+        run: scripts/api-compile-measure.sh "${{ matrix.case }}"
