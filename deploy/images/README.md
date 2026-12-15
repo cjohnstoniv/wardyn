@@ -333,7 +333,7 @@ One image carrying Claude Code and Codex, for a run that carries both.
 | Requirement | What `vscode/`'s launcher (`deploy/images/vscode/wardyn-ui-vscode`) does |
 |---|---|
 | Path | `/usr/local/bin/wardyn-ui-vscode` (app name `vscode`, matching the policy's `ui_apps[].name`) |
-| Invocation | No args, no tty; reads nothing from stdin, discards stdout/stderr |
+| Invocation | No args, no tty; reads nothing from stdin, discards stdout/stderr. The declared port arrives as `WARDYN_UI_PORT`; serve that port, not a fixed one (a launcher may ignore it, and then a second app declared on the port it does serve reaches it) |
 | Must bind | `127.0.0.1:<declared port>` (`8080` here) within the gateway's polling window — it polls up to 20s before giving up |
 | Lifetime | Foreground process; the caller backgrounds it (`&`) and it is reparented to the sandbox's PID 1 — it must not `setsid`/daemonize itself, or it outlives the poll with nothing tracking it |
 | `--help` | Exits 0 (not part of the runtime contract — kept only so the image is sanity-checkable standalone: `docker run --rm --entrypoint /usr/local/bin/wardyn-ui-vscode <image> --help`) |

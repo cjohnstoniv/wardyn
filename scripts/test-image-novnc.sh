@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Copyright 2026 The Wardyn Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Image gate for the shipped desktop (issue #3397, part 0), run against the noVNC
+# UI-sandbox image (deploy/images/novnc): its launcher binds the port the policy
+# declares and nothing listens on the old fixed ports, TCP 6080 and TCP 5900.
+#
+# It runs the image with the runner's hardening (no capabilities, no-new-privileges,
+# /tmp tmpfs) and no network, and drives the launcher as the agent, one docker exec
+# per step:
+#   L1. WARDYN_UI_PORT=7000: the launcher listens on 7000 and nothing listens on
+#       6080 or 5900 (read from /proc/net/tcp, which is world-readable);
+#   L2. no variable: it listens on 6080, and still nothing on 5900; a value that is
+#       not a port (abc, 0, 65536) exits 2 and starts nothing;
+#   L4. a TCP connect to 5900 is refused, the unix socket answers the RFB
+#       banner, and a WebSocket through the declared port reaches it.
+#
+# Usage: scripts/test-image-novnc.sh   (exit 0 = PASS, non-zero = FAIL)
+#   IMAGE (default wardyn/agent-novnc:local), DOCKER_HOST (default the
+#   wardyn-docker daemon, unix:///run/wardyn-docker.sock).
+set -euo pipefail
+
+IMAGE="${IMAGE:-wardyn/agent-novnc:local}"
+export DOCKER_HOST="${DOCKER_HOST:-unix:///run/wardyn-docker.sock}"
+fail() { echo "test-image-novnc: FAIL: $*" >&2; exit 1; }
+pass() { echo "test-image-novnc: ok: $*"; }
+CONTAINERS=()
+trap 'for c in "${CONTAINERS[@]}"; do docker rm -f "$c" >/dev/null 2>&1 || true; done' EXIT
+
+# start NAME: a hardened, networkless container idling as pid 1's child.
+start() {
+	CONTAINERS+=("$1")
+	docker run -d --name "$1" --network none --memory 2g \
+		--cap-drop ALL --security-opt no-new-privileges \
+		--tmpfs /tmp:rw,nosuid,nodev,noexec,size=256m \
+		"$IMAGE" sh -c 'while :; do sleep 3600; done' >/dev/null
+}
+
+# listening C: the TCP ports in LISTEN state, one hex port per line, sorted.
+listening() {
+	docker exec -u 1000:1000 "$1" sh -c 'cat /proc/net/tcp /proc/net/tcp6 2>/dev/null' |
+		awk '$4 == "0A" { n = split($2, a, ":"); print toupper(a[n]) }' | sort -u
+}
+hex() { printf '%04X' "$1"; }
+has() { grep -qx "$(hex "$2")" <<<"$1"; }
+
+# wait_port C PORT: the launcher is up when PORT is listening, within the gateway's 20 s.
+wait_port() {
+	local i=0
+	while [ "$i" -lt 60 ]; do
+		has "$(listening "$1")" "$2" && return 0
+		i=$((i + 1))
+		sleep 0.5
+	done
+	return 1
+}
+
+# L1: the declared port, and no fixed port.
+start wardyn-novnc-gate-l1-$$
+docker exec -d -u 1000:1000 -e WARDYN_UI_PORT=7000 wardyn-novnc-gate-l1-$$ /usr/local/bin/wardyn-ui-novnc
+wait_port wardyn-novnc-gate-l1-$$ 7000 || fail "L1: nothing listens on 7000 after 30s"
+L=$(listening wardyn-novnc-gate-l1-$$)
+has "$L" 6080 && fail "L1: 6080 is listening with WARDYN_UI_PORT=7000"
+has "$L" 5900 && fail "L1: 5900 is listening"
+pass "L1: WARDYN_UI_PORT=7000 listens on 7000, not on 6080 or 5900"
+
+# L4: the TCP RFB port answers nothing; the unix socket answers the RFB banner.
+if docker exec -u 1000:1000 wardyn-novnc-gate-l1-$$ socat -u /dev/null TCP:127.0.0.1:5900 2>/dev/null; then
+	fail "L4: a TCP connect to 127.0.0.1:5900 succeeded"
+fi
+if docker exec -u 1000:1000 wardyn-novnc-gate-l1-$$ socat -u /dev/null TCP:127.0.0.1:6080 2>/dev/null; then
+	fail "L4: a TCP connect to 127.0.0.1:6080 succeeded"
+fi
+BANNER=$(docker exec -u 1000:1000 wardyn-novnc-gate-l1-$$ sh -c \
+	'sleep 0.5 | socat - UNIX-CONNECT:"${TMPDIR:-/tmp}/wardyn-novnc-$(id -u)/vnc.sock"' 2>/dev/null | head -c 12 || true)
+[ "$BANNER" = "RFB 003.008" ] || fail "L4: the unix socket answered '$BANNER', want 'RFB 003.008'"
+PAGE=$(docker exec -u 1000:1000 wardyn-novnc-gate-l1-$$ sh -c \
+	'printf "GET /vnc.html HTTP/1.0\r\n\r\n" | socat - TCP:127.0.0.1:7000' 2>/dev/null | head -n 1 || true)
+case $PAGE in
+"HTTP/1."*" 200"*) ;;
+*) fail "L4: GET /vnc.html on 7000 answered '$PAGE', want 200" ;;
+esac
+# The desktop itself: a WebSocket through websockify reaches x11vnc over the unix socket and gets the RFB banner.
+WS=$(docker exec -i -u 1000:1000 wardyn-novnc-gate-l1-$$ python3 - <<'PY' 2>&1 || true
+import socket
+s = socket.create_connection(("127.0.0.1", 7000), timeout=15)
+s.sendall(b"GET /websockify HTTP/1.1\r\nHost: 127.0.0.1:7000\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+          b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: binary\r\n\r\n")
+buf = b""
+while b"RFB 003." not in buf and len(buf) < 4096:
+    d = s.recv(4096)
+    if not d:
+        break
+    buf += d
+print("101" if b" 101 " in buf.split(b"\r\n")[0] else "no101", "RFB" if b"RFB 003." in buf else "noRFB")
+PY
+)
+[ "$WS" = "101 RFB" ] || fail "L4: a WebSocket on 7000 answered '$WS', want '101 RFB'"
+pass "L4: 5900 and 6080 refuse; the unix socket answers RFB 003.008; noVNC serves its page on 7000"
+
+# L2: no variable keeps 6080, with nothing on 5900.
+start wardyn-novnc-gate-l2-$$
+docker exec -d -u 1000:1000 wardyn-novnc-gate-l2-$$ /usr/local/bin/wardyn-ui-novnc
+wait_port wardyn-novnc-gate-l2-$$ 6080 || fail "L2: nothing listens on 6080 after 30s"
+has "$(listening wardyn-novnc-gate-l2-$$)" 5900 && fail "L2: 5900 is listening"
+pass "L2: no WARDYN_UI_PORT listens on 6080, not on 5900"
+
+# L2: a value that is not a port exits 2 and starts nothing.
+start wardyn-novnc-gate-bad-$$
+for v in abc 0 65536; do
+	set +e
+	docker exec -u 1000:1000 -e WARDYN_UI_PORT="$v" wardyn-novnc-gate-bad-$$ /usr/local/bin/wardyn-ui-novnc >/dev/null 2>&1
+	rc=$?
+	set -e
+	[ "$rc" -eq 2 ] || fail "L2: WARDYN_UI_PORT='$v' exited $rc, want 2"
+done
+[ -z "$(listening wardyn-novnc-gate-bad-$$)" ] || fail "L2: a refused launch left a TCP listener"
+pass "L2: abc, 0 and 65536 exit 2 and start nothing"
+
+echo "test-image-novnc: PASS"
