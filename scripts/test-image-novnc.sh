@@ -96,7 +96,11 @@ while b"RFB 003." not in buf and len(buf) < 4096:
     buf += d
 ports = set()
 for f in ("/proc/net/tcp", "/proc/net/tcp6"):
-    for line in open(f).read().split("\n")[1:]:
+    try:
+        rows = open(f).read().split("\n")[1:]
+    except FileNotFoundError:
+        continue  # IPv6 off: no tcp6 table, as listening() allows
+    for line in rows:
         c = line.split()
         if len(c) > 3 and c[3] == "0A":
             ports.add(c[1].rsplit(":", 1)[1].upper())

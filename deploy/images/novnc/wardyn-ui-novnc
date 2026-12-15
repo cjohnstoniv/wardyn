@@ -76,8 +76,8 @@ xterm -geometry 100x30+40+40 >/dev/null 2>&1 &
 
 # 4. x11vnc, unauthenticated, behind a unix socket in a 0700 directory and on
 #    no TCP port at all: the way in is websockify below, for which the
-#    gateway is the auth boundary (a process of this user can open the socket
-#    too) (a single-use ticket + the relay cookie),
+#    gateway is the auth boundary (a single-use ticket + the relay cookie;
+#    a process of this user can open the socket too),
 #    exactly as code-server runs --auth none beside it. x11vnc's own listener
 #    is not used: `-unixsock -rfbport 0` still opens a TCP listener on port
 #    5900 (on IPv6, and dual-stack when -localhost is absent), so socat owns

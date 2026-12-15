@@ -3372,15 +3372,15 @@ jobs:
         # would otherwise ship in an image CI built and never ran.
         if: env.TRIVY_IMAGE == 'agent-aws-sso' || env.TRIVY_IMAGE == 'agent-codex-cli'
         run: docker run --rm --entrypoint agent-run "wardyn/$TRIVY_IMAGE:trivy-scan" --selftest
-      # The sign-in image's own gate, against the image this job built: among
-      # other things it proves /usr/bin/Xwayland is absent, which is what the
-      # image's .trivyignore.novnc-signin entries rest on.
       - name: Desktop image gate against the built image
         if: env.TRIVY_IMAGE == 'agent-novnc'
         env:
           DOCKER_HOST: unix:///var/run/docker.sock
           IMAGE: wardyn/agent-novnc:trivy-scan
         run: ./scripts/test-image-novnc.sh
+      # The sign-in image's own gate, against the image this job built: among
+      # other things it proves /usr/bin/Xwayland is absent, which is what the
+      # image's .trivyignore.novnc-signin entries rest on.
       - name: Desktop sign-in image gate against the built image
         if: env.TRIVY_IMAGE == 'agent-novnc-signin'
         env:
