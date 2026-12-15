@@ -367,14 +367,18 @@ func TestRunLaunchClassHonoursIgnoreSwitches(t *testing.T) {
 // admitted at CC2 on a deployment that now offers only CC1 never asks the runner for CC1: a create it reaches is for CC2.
 func TestDispatchVMKeepsClassWithBoundaryIgnored(t *testing.T) {
 	rn := &fakeRunner{capsClasses: []types.ConfinementClass{types.CC1}}
-	srv, st, _, run := dispatchTeardownFixture(t, rn, types.RunPending)
+	srv, st, audit, run := dispatchTeardownFixture(t, rn, types.RunPending)
 	srv.cfg.IgnoreVMBoundary = true
 	run.MachineKind, run.ConfinementClass = types.MachineLinuxVM, types.CC2
 	st.run = run
 	srv.dispatchRun(context.Background(), run, ceilingForDispatch(governanceCeiling{}, adoEntraUngraded(), bedrockCredUngraded()), dispatchParams{
 		RunToken: "run-token", Image: "img", Policy: types.RunPolicySpec{MinConfinementClass: types.CC1},
 	})
-	if rn.createCalls > 0 && rn.lastSpec.ConfinementClass != types.CC2 {
+	// The fake runner takes any class: the orchestrator or a remote runner is what refuses an unoffered one.
+	if rn.createCalls != 1 {
+		t.Fatalf("the sandbox was not created; events: %s", auditDump(audit.snapshot(), run.ID))
+	}
+	if rn.lastSpec.ConfinementClass != types.CC2 {
 		t.Errorf("SandboxSpec.ConfinementClass = %q, want CC2", rn.lastSpec.ConfinementClass)
 	}
 }
