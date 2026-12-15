@@ -15,10 +15,10 @@ import { Check, Plus } from "lucide-react";
 import { modelProviders } from "../../../lib/api/model-providers";
 import { ALLOWED_MODELS as T } from "../../../lib/governance-copy";
 import type { ModelProvider } from "../../../lib/types/site";
-import { cn } from "../../ui/utils";
 import { Field } from "../../wardyn/form-primitives";
 import { useOperator, useOperatorResolved } from "../../wardyn/operator-context";
 import { Note } from "./display";
+import { Notice } from "../../wardyn/notice";
 
 export const ALLOWED_MODELS_KEY = "allowed_models";
 
@@ -176,8 +176,8 @@ export function ProviderModelStrip({ listed, disabled, onAdd }: { listed: string
 /** The composed row's error under the box: Narrow is on and nothing is listed. */
 export function NarrowEmptyError({ id }: { id: string }) {
   return (
-    <p id={id} role="alert" className={cn("mt-2 max-w-[34rem] rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger")}>
+    <Notice tone="danger" compact role="alert" id={id} className="mt-2 max-w-[34rem]">
       {T.NARROW_EMPTY}
-    </p>
+    </Notice>
   );
 }

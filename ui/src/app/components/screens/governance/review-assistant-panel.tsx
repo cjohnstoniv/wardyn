@@ -26,6 +26,7 @@ import { isTerminalAnswer, SessionLifecycle } from "../composer/composer-session
 import { EMPTY_COMPOSER, foldEvents, openComposerStream, restoreLetters, type ComposerState } from "../composer/composer-stream";
 import { ToolLine, usageAfter } from "../composer/composer-trail";
 import { answerTime, ReviewAssistantStamp, type TurnEnd } from "./review-assistant-stamp";
+import { Notice } from "../../wardyn/notice";
 
 // The server's reasons for a refusal that is one of the assistant's own unavailable states.
 const REASON_STATE: Record<string, AvailabilityState> = {
@@ -332,7 +333,7 @@ export function ReviewAssistantPanel({ change }: { change: GovernanceChange }) {
           </Button>
         )}
       </div>
-      <div role="note" className="mx-3.5 mt-3 rounded-lg border border-info/25 bg-info-subtle px-3 py-2 text-meta text-foreground">
+      <Notice tone="info" compact role="note" className="mx-3.5 mt-3">
         <b>{T.REVIEW_NOTE}</b> {T.REVIEW_AUDIT}
         {auditHref && securityOperator && (
           <>
@@ -342,7 +343,7 @@ export function ReviewAssistantPanel({ change }: { change: GovernanceChange }) {
             </Link>
           </>
         )}
-      </div>
+      </Notice>
       <div className="flex min-w-0 flex-col gap-3 p-3.5">
         {phase.name === "unavailable" && <AssistantAvailability state={phase.why.state} providerId={phase.why.providerId} providerName={phase.why.providerName} kindLabel={kindLabel(change.target_kind)} onRetry={begin} />}
         {phase.name === "failed" && (
@@ -358,9 +359,9 @@ export function ReviewAssistantPanel({ change }: { change: GovernanceChange }) {
         {phase.name === "ready" && (
           <>
             {phase.changed && (
-              <p role="status" className="rounded-lg border border-warning/35 bg-warning-subtle px-3 py-2 text-body text-foreground">
+              <Notice tone="warning" compact role="status">
                 {T.PREVIEW_CHANGED}
-              </p>
+              </Notice>
             )}
             <p className="text-body text-muted-foreground">{T.REVIEW_EMPTY}</p>
             <SentPreview preview={phase.preview} />
