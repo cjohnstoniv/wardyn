@@ -1470,13 +1470,14 @@ An admin can pin tools when attaching the server: `mcp.tool_pins` maps each tool
 - **Operator-authored, and never a command string** — an app is a name, a port and a path; what actually starts is the launcher convention `/usr/local/bin/wardyn-ui-<name>` inside the image.
 - The relay serves **only** a declared port; anything else is refused naming this field, and `ssh -L` stays the escape hatch for an undeclared port.
 - At most 8 apps per policy.
+- The launcher is started with the app's port in `WARDYN_UI_PORT`. The shipped `novnc` launcher binds it.
 - Declaring an app grants nothing on its own: the gateway is off unless the deployment sets `WARDYN_UI_SANDBOX_LISTEN`, and every relay session still needs an owner-or-admin single-use ticket.
 - See [UI-SANDBOXES.md](UI-SANDBOXES.md) for the gateway itself — how a session is opened, what the image has to ship, and what is (and is not) recorded.
 
 | Field | Type | Default | What it does |
 |---|---|---|---|
 | `name` | `string` | — (required) | Lower-case slug (`[a-z0-9-]`, 1–32 chars, alphanumeric at both ends), unique within the policy. It reaches a filesystem path (`/usr/local/bin/wardyn-ui-<name>`) and a URL query, so the shape is enforced at write time rather than sanitised later. |
-| `port` | `int` | — (required) | The port the app listens on **inside** the sandbox, on `127.0.0.1`. Unique within the policy. The sandbox has no other reachable address, and the relay dials nothing else. The launcher is started with this port in `WARDYN_UI_PORT`; the shipped `novnc` launcher binds it and no other, and serves 6080 only when the variable is absent. |
+| `port` | `int` | — (required) | The port the app listens on **inside** the sandbox, on `127.0.0.1`. Unique within the policy. The sandbox has no other reachable address, and the relay dials nothing else. |
 | `path` | `string` | `/` | Landing path after the gateway's ticket handoff. Must be an absolute same-origin path — a scheme, a host, a `//` prefix or a `..` is rejected, since that redirect would otherwise leave the UI origin. |
 | `inbound` | `bool` | `false` | Makes the port a service port: the run's owner and its `callers` reach it through the gateway on any run, a background run included. Declaring it needs the restricted `feature` value `inbound`. See [Inbound](UI-SANDBOXES.md#inbound-let-named-callers-reach-a-port). |
 | `callers` | `[]string` | `[]` | Who besides the owner may call an `inbound` app: `user:<sub or email>`, `group:<name>` or `service:<name>`, lower-case, each once, at most 32. Refused without `inbound`; `all` is not a caller. Fixed at create. |

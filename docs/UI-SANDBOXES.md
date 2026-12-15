@@ -84,9 +84,9 @@
 - Only those apps and the sign-in display (`_signin`) are filtered. A desktop declared under another name without the
   kind relays unfiltered, so declare the kind on it, or on the ceiling's entry for it (a policy under that ceiling
   keeps the kind).
-- The shipped `novnc` launcher binds the port the policy declares for it (it is told in `WARDYN_UI_PORT`) and listens
-  on no other TCP port: x11vnc is reached only through a unix socket, so a second app declared on 6080 or 5900 finds nothing
-  there. An older launcher in a derived image ignores the variable and keeps serving 6080.
+- The shipped `novnc` launcher binds the port the policy declares (`WARDYN_UI_PORT`) and no other TCP port.
+  x11vnc is reached through a unix socket, so a second app on 6080 or 5900 finds nothing there.
+  A derived image's older launcher ignores the variable and keeps serving 6080.
 - An SSH port forward to the VNC port is outside the relay. A ceiling that blocks copy out should list its `ui_apps`:
   a policy under a ceiling with no list may declare any app.
 - The desktop page comes from the sandbox, so these rules stop ordinary copy and paste; they are not a boundary against
