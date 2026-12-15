@@ -1568,7 +1568,6 @@ jobs:
   # digest>` per platform. wardynd and wardyn-runnerd stamp the list (internal/runner releaseReadOnlyRootImages). A run
   # that stages nothing lists none.
   agent-ro-digests:
-    name: List the staged agent images' digests
     runs-on: ubuntu-26.04
     needs: [proxy-image, agent-images]
     timeout-minutes: 15
