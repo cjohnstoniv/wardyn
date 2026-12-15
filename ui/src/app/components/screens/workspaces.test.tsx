@@ -462,7 +462,7 @@ describe("WorkspacesScreen — Add workspace dialog opens from both the header b
     renderScreen();
     await user.click(await screen.findByRole("button", { name: /add your first workspace/i }));
     expect(await screen.findByRole("heading", { name: "Add workspace" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Repository" })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Repository" })).toBeInTheDocument();
   });
 
   it("the header's '+ Add workspace' opens the SAME dialog", async () => {

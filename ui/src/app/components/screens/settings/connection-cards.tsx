@@ -52,7 +52,7 @@ export const S = {
 // One lane's RADIO button only: it must never also render the expanded form
 // (`children`) INSIDE itself, or a selected lane's Input + Save button ends
 // up nested inside the `role="radiogroup"` DOM subtree — an ARIA violation
-// (a radiogroup's children must be `role="radio"` nodes, never a form). The
+// (a radiogroup's children must be radio items, never a form). The
 // caller renders the active lane's body separately with LaneBody below,
 // OUTSIDE the radiogroup. Radio semantics
 // (not aria-pressed) because these are mutually-exclusive choices within one

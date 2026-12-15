@@ -70,6 +70,7 @@ These outcomes change without any setting. Each names the candidate that first s
 
 ### Changed
 
+- Every single-choice card list in the console (the Add workspace source and image, the drive backend and home folder, the image "How it runs" choice, the branding name format and the policy mode) is now one radio group: the arrow keys move and select, and Tab stops once. A screen reader announces each list as a radio group, and the cards look the same. (#3073)
 - `GET /api/v1/model-providers/credentials`, `GET /api/v1/templates` and `GET /api/v1/governance/requests` page by `?limit=&offset=` like the other lists (200 rows unless asked for more, at most 1000), and `X-Wardyn-Truncated` says another page follows. The credential inventory keeps its counts for the whole fleet on every page and decides key domains for the page's people only. The templates and requests are cut after the caller's visibility test, so only the page's templates are read and decoded. `ListTemplates`, `ListGovernanceRequests`, `wardyn template list` and the console read every page.
 - The console labels the default Local MCP servers choice "Enforced (default)" instead of "On (default)". The stored value is still `on`.
 - The refusal a workload launch meets when its namespace binding no longer carries authority now says that, when the service identity is suspended, an admin can resume it and the binding works again.

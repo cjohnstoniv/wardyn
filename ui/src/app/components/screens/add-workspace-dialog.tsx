@@ -28,7 +28,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../ui/dialog";
-import { Field, OptionCard } from "../wardyn/form-primitives";
+import { Field } from "../wardyn/form-primitives";
+import { RadioCardGroup, RadioOption } from "../wardyn/radio-card";
 import { useMemberLocalDirRoot, useOperator } from "../wardyn/operator-context";
 import { getErrorMessage } from "../../lib/format";
 import { adoRepoName } from "../../lib/scm-provider";
@@ -271,23 +272,24 @@ export function AddWorkspaceDialog({
               an administrator is not offered Local directory at all rather than
               accepting it and then failing at launch; a member still is, for a
               folder on their own runner. */}
-          <div
-            className={cn("grid gap-2", localDirOffered ? "grid-cols-3" : "grid-cols-2")}
-            role="group"
+          <RadioCardGroup
+            name="aw-source-kind"
             aria-label="Source"
+            value={kind}
+            onValueChange={(v) => setKind(v as SourceKind)}
+            className={cn("gap-2", localDirOffered ? "grid-cols-3" : "grid-cols-2")}
           >
-            <OptionCard selected={kind === "repo"} onClick={() => setKind("repo")} title="Repository" />
+            <RadioOption value="repo" title="Repository" />
             {localDirOffered && (
-              <OptionCard
-                selected={kind === "local_dir"}
-                onClick={() => setKind("local_dir")}
+              <RadioOption
+                value="local_dir"
                 title={localDirUnavailable ? MEMBER_WORKSPACE.LOCAL_DIR_UNAVAILABLE_OPTION : "Local directory"}
                 // Stays selectable (it explains itself below), but reads as unavailable (#2889).
                 className={localDirUnavailable ? "border-dashed text-muted-foreground" : undefined}
               />
             )}
-            <OptionCard selected={kind === "ephemeral"} onClick={() => setKind("ephemeral")} title="Empty" />
-          </div>
+            <RadioOption value="ephemeral" title="Empty" />
+          </RadioCardGroup>
 
           {kind === "repo" && (
             <Field
@@ -402,19 +404,25 @@ export function AddWorkspaceDialog({
           </div>
 
           <Disclosure summary={`${summaryImage}, ${mountPathOrDefault}`}>
-            <div className="space-y-2" role="group" aria-label="Container image">
-              <OptionCard
-                selected={imageChoice === "auto"}
-                onClick={() => setImageChoice("auto")}
-                title={WORKSPACE_COPY_EXTRA.ADD_WORKSPACE_IMAGE_AUTO_TITLE}
-                hint={WORKSPACE_COPY_EXTRA.ADD_WORKSPACE_IMAGE_AUTO_HINT}
-              />
-              <OptionCard
-                selected={imageChoice === "pinned"}
-                onClick={() => setImageChoice("pinned")}
-                title="Pinned image ref"
-                hint="An exact image Wardyn pulls as given — no build."
-              />
+            <div className="space-y-2">
+              <RadioCardGroup
+                name="aw-image-choice"
+                aria-label="Container image"
+                value={imageChoice}
+                onValueChange={(v) => setImageChoice(v as ImageChoice)}
+                className="gap-2"
+              >
+                <RadioOption
+                  value="auto"
+                  title={WORKSPACE_COPY_EXTRA.ADD_WORKSPACE_IMAGE_AUTO_TITLE}
+                  hint={WORKSPACE_COPY_EXTRA.ADD_WORKSPACE_IMAGE_AUTO_HINT}
+                />
+                <RadioOption
+                  value="pinned"
+                  title="Pinned image ref"
+                  hint="An exact image Wardyn pulls as given — no build."
+                />
+              </RadioCardGroup>
               {imageChoice === "pinned" && (
                 <Input
                   aria-label="Image ref"

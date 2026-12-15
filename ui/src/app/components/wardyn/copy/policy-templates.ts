@@ -30,6 +30,8 @@ export const POLICY_TEMPLATE_COPY = {
   DEFAULT_TITLE: "Use the default policy",
   DEFAULT_HINT: "Launch under the policy set for this deployment.",
   DEFAULT_HINT_PROFILE: (name: string) => `Launch under the policy set by your profile, ${name}.`,
+  // The accessible name of the three-card mode choice (no visible label sits above it).
+  MODE_LABEL: "Policy",
   // The other two modes' cards; the literals moved here unchanged from policy-panel.tsx.
   SAVED_TITLE: "Reuse a saved policy",
   SAVED_HINT: "One your operators already wrote and named.",

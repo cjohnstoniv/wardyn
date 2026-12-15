@@ -348,9 +348,9 @@ describe("PolicyPanel — run instance extras", () => {
     expect(screen.getByText("policy picker")).toBeInTheDocument();
     expect(screen.queryByLabelText(/^Spec \(/)).toBeNull();
 
-    await user.click(screen.getByRole("button", { name: /custom policy/i }));
+    await user.click(screen.getByRole("radio", { name: /custom policy/i }));
     expect(onModeChange).toHaveBeenCalledWith("custom");
-    await user.click(screen.getByRole("button", { name: /use the default policy/i }));
+    await user.click(screen.getByRole("radio", { name: /use the default policy/i }));
     expect(onModeChange).toHaveBeenCalledWith("default");
   });
 });

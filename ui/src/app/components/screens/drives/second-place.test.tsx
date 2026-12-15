@@ -99,7 +99,7 @@ describe("Drive editor, where a drive mounts from", () => {
     expect(editor().getByText(DRIVES.LABEL_TWO_PLACES)).toBeInTheDocument();
     expect(editor().getByText(DRIVES.LABEL_TWO_PLACES_BODY)).toBeInTheDocument();
     expect(editor().getByRole("button", { name: DRIVES.SECOND_PLACE_ADD })).toBeInTheDocument();
-    await userEvent.click(editor().getByRole("button", { name: DRIVES.BACKEND_DOCKER_VOLUME }));
+    await userEvent.click(editor().getByRole("radio", { name: DRIVES.BACKEND_DOCKER_VOLUME }));
     expect(editor().getByText(DRIVES.LABEL_ONE_PLACE)).toBeInTheDocument();
     expect(editor().getByText(DRIVES.LABEL_ONE_PLACE_DOCKER)).toBeInTheDocument();
     expect(editor().getByText(DRIVES.SECOND_PLACE_SHARE_ONLY)).toBeInTheDocument();

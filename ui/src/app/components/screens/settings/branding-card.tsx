@@ -25,7 +25,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "../../ui/alert-dialog";
-import { Field, fieldHintId, OptionCard } from "../../wardyn/form-primitives";
+import { Field, fieldHintId } from "../../wardyn/form-primitives";
+import { RadioCardGroup, RadioOption } from "../../wardyn/radio-card";
 import { ApprovalStateBadge } from "../../wardyn/primitives";
 import { DANGER_OUTLINE, INLINE_ACTIONS } from "../../wardyn/form-actions";
 import { cn } from "../../ui/utils";
@@ -300,18 +301,23 @@ export function BrandingCard() {
             {/* Not an alert: a first visit opens with the name empty, and that is a reason Save is off, not a fault. */}
             {nameBad && <p id="brand-org-needed" className="text-xs text-muted-foreground">{BRANDING_FORM.ERR_NAME}</p>}
             <Field label={BRANDING.NAME_FORMAT_LABEL}>
-              <div className="grid gap-2">
+              <RadioCardGroup
+                name="brand-name-format"
+                aria-label={BRANDING.NAME_FORMAT_LABEL}
+                value={draft.nameFormat}
+                onValueChange={(v) => set({ nameFormat: v as typeof draft.nameFormat })}
+                className="gap-2"
+              >
                 {(["prefix", "suffix"] as const).map((f) => (
-                  <OptionCard
+                  <RadioOption
                     key={f}
-                    selected={draft.nameFormat === f}
-                    onClick={() => set({ nameFormat: f })}
+                    value={f}
                     title={orgName ? (f === "prefix" ? BRAND_NAME.PREFIX(orgName) : BRAND_NAME.SUFFIX(orgName)) : (f === "prefix" ? BRANDING.FORMAT_PREFIX_HINT : BRANDING.FORMAT_SUFFIX_HINT)}
                     // With no name typed the title is already the placeholder shape; saying it twice adds nothing.
                     hint={orgName ? (f === "prefix" ? BRANDING.FORMAT_PREFIX_HINT : BRANDING.FORMAT_SUFFIX_HINT) : undefined}
                   />
                 ))}
-              </div>
+              </RadioCardGroup>
             </Field>
             <ColourField id="brand-primary" label={BRANDING.PRIMARY_LABEL} value={draft.primary} bad={light.fillBad}
               onChange={(primary) => set({ primary })} />

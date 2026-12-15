@@ -121,7 +121,7 @@ describe("WorkspacesScreen — member workspace access", () => {
 
     await user.click(within(dialog).getByRole("button", { name: /^Advanced/ }));
     await user.click(within(dialog).getByRole("checkbox", { name: /allow writes/i }));
-    await user.click(within(dialog).getByRole("button", { name: "Local directory" }));
+    await user.click(within(dialog).getByRole("radio", { name: "Local directory" }));
     setField(within(dialog).getByLabelText(FOLDER_RUNNER.PATH_LABEL_SERVER), "/home/agent-projects/payments");
     await user.click(within(dialog).getByRole("button", { name: "Add workspace" }));
 
