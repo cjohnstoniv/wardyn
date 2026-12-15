@@ -9,7 +9,7 @@ package api
 // Child runs (run_children.go).
 const (
 	reasonChildRunsOff = "child_runs_off" // 403: no profile, or the met limits leave allow_child_runs off
-	childRunsOffMsg    = "Child runs are not allowed: the owner's profile does not set allow_child_runs."
+	childRunsOffMsg    = "Child runs are not allowed: the owner's profile does not set allow_child_runs, or did not when this run started."
 
 	reasonChildRunFieldRefused = "child_run_field_refused" // 400: a field a child may not set, or a value wider than the parent's
 

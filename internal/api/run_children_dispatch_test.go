@@ -159,8 +159,20 @@ func (s *childHandlerStore) IdentityBlocked(context.Context, string, int64) (boo
 	return false, nil
 }
 
-func (s *childHandlerStore) RunAncestors(context.Context, uuid.UUID) ([]types.AgentRun, error) {
-	return nil, nil
+// RunAncestors walks the stored rows' parent_run_id, nearest first; a run not stored has none on record.
+func (s *childHandlerStore) RunAncestors(ctx context.Context, id uuid.UUID) ([]types.AgentRun, error) {
+	run, err := s.GetRun(ctx, id)
+	if err != nil {
+		return nil, nil
+	}
+	var out []types.AgentRun
+	for run.ParentRunID != nil {
+		if run, err = s.GetRun(ctx, *run.ParentRunID); err != nil {
+			return out, err
+		}
+		out = append(out, run)
+	}
+	return out, nil
 }
 
 func (s *childHandlerStore) RunLiveDescendants(context.Context, uuid.UUID) ([]types.AgentRun, error) {
@@ -395,6 +407,48 @@ func redactedValues(t *testing.T, spec types.RunPolicySpec) int {
 	}
 	n, _ := strconv.Atoi(m[1]) //nolint:errcheck // the pattern matched digits
 	return n
+}
+
+// A parent's dispatch records its own allow_child_runs on its run.policy.resolve row, as its owner's profile set it when
+// the parent started: the grant a child's start reads back (childRunParentSide).
+func TestChildRunGrantRecordedAtTheParentsDispatch(t *testing.T) {
+	for name, on := range map[string]bool{"a profile with allow_child_runs": true, "a profile without it": false} {
+		rig := newChildHandlerRigWith(t, func(_ *Server, st *childHandlerStore) { st.capStore.govProfile.Limits.AllowChildRuns = on }, "")
+		var env effectivePolicyDatum
+		if err := json.Unmarshal(waitForRecAudit(t, rig.audit, rig.parent, "run.policy.resolve", "success").Data, &env); err != nil {
+			t.Fatalf("%s: read the parent's envelope: %v", name, err)
+		}
+		if env.AllowChildRuns != on {
+			t.Errorf("%s: the parent's envelope has allow_child_runs %v, want %v", name, env.AllowChildRuns, on)
+		}
+	}
+}
+
+// A child's dispatch records the met grant on its own run.policy.resolve row, so under a granted parent and owner the
+// child may start a child of its own: the grandchild's start reads the child's recorded grant (childRunParentSide).
+func TestChildRunGrandchildStartsUnderTheMetGrant(t *testing.T) {
+	rig := newChildHandlerRig(t)
+	code, raw := rig.startChild(t)
+	var child childRunCreated
+	if err := json.Unmarshal(raw, &child); err != nil || code != http.StatusCreated {
+		t.Fatalf("start the child = %d %v: %s", code, err, raw)
+	}
+	rig.waitState(t, child.ID, types.RunRunning)
+	var env effectivePolicyDatum
+	if err := json.Unmarshal(waitForRecAudit(t, rig.audit, child.ID, "run.policy.resolve", "success").Data, &env); err != nil {
+		t.Fatalf("read the child's envelope: %v", err)
+	}
+	if !env.AllowChildRuns {
+		t.Errorf("the child's envelope does not record allow_child_runs: %s", auditDump(rig.audit.snapshot(), child.ID))
+	}
+	w := doSSO(t, rig.srv, http.MethodPost, "/api/v1/runs/"+child.ID.String()+"/children", ovCookie(t), `{"task":"grandchild task"}`)
+	var got childRunCreated
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusCreated {
+		t.Fatalf("start the grandchild = %d %v: %s", w.Code, err, w.Body.String())
+	}
+	if got.ParentRunID == nil || *got.ParentRunID != child.ID || got.RootRunID == nil || *got.RootRunID != rig.parent || got.ChildDepth != 2 {
+		t.Errorf("the 201 body = %s, want the child as parent, the first run as root, and depth 2", w.Body.String())
+	}
 }
 
 // An ordinary child, started through the handler, is created and dispatched: its dispatched policy is held to its parent's

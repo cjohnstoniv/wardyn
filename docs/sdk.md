@@ -793,7 +793,7 @@ A `wardyn/v1` document with `kind: Run` is a draft of one run. Its `intent` hold
 | `POST /api/v1/runs/{id}/children` | Start a child run under run `{id}`. Its owner only; an admin is refused `403` `run_owner_only`. Body: any of `task`, `title`, `description`, `correlation_id`, `policy_overlay`, `model`, `resources`, `ends_after_sec`; any other field is `400` `child_run_field_refused`. `201` `{id, state, parent_run_id, root_run_id, child_depth}` |
 
 - Inside a run, the agent calls `POST /wardyn/v1/runs/children` on its proxy with the same body, `GET /wardyn/v1/runs/children/{id}` for a child's `state`, `exit_code`, `status_reason` and `ended_at`, and `POST /wardyn/v1/runs/children/{id}/kill`.
-- A profile allows this only with `limits.allow_child_runs`.
+- A profile allows this only with `limits.allow_child_runs`, set both when the run started and now.
 - A run reads and kills only its own children; any other id answers `404` `child_run_not_found`.
 - The child has the parent's owner, agent, image, repositories, model provider, components, runner, pool, client and environment.
 - Its policy is the parent's current policy, with the parent's live denies and data_out rule, met with the owner's current ceiling. Its own `policy_overlay` may only narrow.
@@ -1482,7 +1482,7 @@ start.
 | `templates_unavailable` | `501`: this server's store keeps no templates. Every `/templates` route except `POST /templates/import`, and the `/admin/template-group-admins` routes, answer it; the Postgres store keeps them. |
 | `template_name_taken` / `template_limit_reached` | `409`: another template available to the same people already uses the name (compared case-insensitively, per person, per group and for the organisation), or that audience already holds its most templates (200 per person, 200 per group, 500 for the organisation). |
 | `launch_intent_not_found` | `404` on `GET /runs/{id}/launch-intent`: the run kept no setup. A run you did not create answers the `404` a missing run does. |
-| `child_runs_off` | `403` on a child run's start: the owner's profile does not set `limits.allow_child_runs`, or the met limits leave it off. |
+| `child_runs_off` | `403` on a child run's start: the owner's profile does not set `limits.allow_child_runs`, did not when the run started, or the met limits leave it off. |
 | `child_run_field_refused` | `400`: the request sets a field a child run may not set, or a size or end later than the parent's. |
 | `child_run_depth_exceeded` | `409`: the run is already three runs below the first run of its tree. |
 | `child_run_parent_ended` | `409`: the run or one of the runs above it has ended, or the run is not running. |

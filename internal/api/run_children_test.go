@@ -865,6 +865,41 @@ func TestChildRunParentSideReadsTheParentsOwnState(t *testing.T) {
 	}
 }
 
+// A parent's allow_child_runs is its own grant, the one its run.policy.resolve row recorded when it started, and the
+// owner's current one is the other side of the meet: a change to the owner's profile after the parent started opens
+// nothing either way, and an envelope recorded before the grant was carries none.
+func TestChildRunGrantIsTheParentsAndTheOwners(t *testing.T) {
+	key := make([]byte, kek.DEKSize)
+	for name, tc := range map[string]struct {
+		envelope string // the parent's run.policy.resolve row
+		ownerNow bool
+		status   int
+		reason   string
+	}{
+		"granted when it started and now":              {`{"allowed_domains":["a.example"],"allow_child_runs":true}`, true, 0, ""},
+		"granted when it started, turned off since":    {`{"allowed_domains":["a.example"],"allow_child_runs":true}`, false, http.StatusForbidden, reasonChildRunsOff},
+		"not granted when it started, turned on since": {`{"allowed_domains":["a.example"],"allow_child_runs":false}`, true, http.StatusForbidden, reasonChildRunsOff},
+		"recorded before the grant was, turned on now": {`{"allowed_domains":["a.example"]}`, true, http.StatusForbidden, reasonChildRunsOff},
+	} {
+		parent := childLiveParent()
+		sealed, err := kek.Seal(key, []byte(`{}`), runProxyConfigAAD(parent.ID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := &childSideStore{childFakeStore: &childFakeStore{}, sealed: sealed, run: parent,
+			events: []types.AuditEvent{{ID: uuid.New(), Time: time.Now(), RunID: &parent.ID, Action: "run.policy.resolve", Outcome: "success", Data: []byte(tc.envelope)}}}
+		srv := &Server{cfg: Config{Store: st, RunConfigKey: key}}
+		oc := childOwnerCeiling(types.RunPolicySpec{AllowedDomains: []string{"a.example"}})
+		oc.Limits.AllowChildRuns = tc.ownerNow
+		spec, limits, _, refusal := srv.childRunParentSide(context.Background(), parent, oc)
+		if refusal != nil {
+			t.Fatalf("%s: the parent's side was refused: %d %s", name, refusal.status, refusal.body.Error)
+		}
+		_, refusal = childRunMeet(oc, spec, limits)
+		wantChildRefusal(t, name, refusal, tc.status, tc.reason)
+	}
+}
+
 // asChildCeiling is limits as the owner's ceiling, for a test of the parent's side.
 func asChildCeiling(l types.GovernanceLimits) governanceCeiling { return governanceCeiling{Limits: l} }
 
