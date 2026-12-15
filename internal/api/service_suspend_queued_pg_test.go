@@ -6,6 +6,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -151,5 +152,48 @@ func TestPG_ListServiceIdentitiesNarrowsBySponsor(t *testing.T) {
 		if got := list(query); !slices.Equal(got, want) {
 			t.Errorf("GET /service-identities%s = %v, want %v", query, got, want)
 		}
+	}
+}
+
+// A run an earlier release killed whose teardown failed carries no teardown owed mark. Migration 0712 marks it from
+// what the database still shows (its sandbox never confirmed stopped) and leaves a killed run with nothing unfinished
+// alone, so the first suspend after the upgrade tears the unfinished one down again and clears its mark.
+func TestPG_FirstSuspendAfterTheUpgradeFinishesAnEarlierFailedTeardown(t *testing.T) {
+	e := newSponsorEnv(t)
+	left := e.seedRun(t, svcPrin, func(r *types.AgentRun) { r.State = types.RunKilled })
+	done := e.seedRun(t, svcPrin, func(r *types.AgentRun) { r.State, r.SandboxRef = types.RunKilled, "" })
+	owed := func(id uuid.UUID) bool {
+		t.Helper()
+		var set bool
+		if err := e.pool.QueryRow(t.Context(), `SELECT teardown_owed_at IS NOT NULL FROM agent_runs WHERE id = $1`, id).Scan(&set); err != nil {
+			t.Fatal(err)
+		}
+		return set
+	}
+	if owed(left.ID) || owed(done.ID) {
+		t.Fatal("a seeded run is marked before the migration runs")
+	}
+	sql, err := os.ReadFile("../db/migrations/0712_agent_runs_teardown_owed.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pool.Exec(t.Context(), string(sql)); err != nil {
+		t.Fatalf("running the migration: %v", err)
+	}
+	if !owed(left.ID) || owed(done.ID) {
+		t.Fatalf("after the migration: unfinished run owed %v, finished run owed %v; want true and false", owed(left.ID), owed(done.ID))
+	}
+
+	if w := doSSO(t, e.h.srv, http.MethodPatch, "/api/v1/service-identities/"+svcName, e.sec, `{"suspended":true}`); w.Code != http.StatusOK {
+		t.Fatalf("PATCH suspended = %d %s, want 200", w.Code, w.Body.String())
+	}
+	if got := e.killReasons(t, left.ID); len(got) != 1 || got[0] != killReasonServiceSuspended {
+		t.Errorf("run.kill rows for the unfinished run = %v, want one with reason %s", got, killReasonServiceSuspended)
+	}
+	if got := e.killReasons(t, done.ID); len(got) != 0 {
+		t.Errorf("run.kill rows for the finished run = %v, want none", got)
+	}
+	if owed(left.ID) || e.runState(t, left.ID) != types.RunKilled {
+		t.Errorf("after the suspend the unfinished run is owed %v in state %s; want not owed and KILLED", owed(left.ID), e.runState(t, left.ID))
 	}
 }

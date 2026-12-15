@@ -62,3 +62,67 @@ func TestPG_TeardownOwedKeepsAKilledRunListed(t *testing.T) {
 		t.Fatalf("after the clear: %v, want only the live run %s", got, live)
 	}
 }
+
+// Migration 0712 marks a service identity's KILLED run that an earlier release left with no mark when the database
+// still shows its teardown unfinished, by each of the four signs, and leaves every other run alone: a killed run
+// whose last run.kill row succeeded, one with nothing unfinished, a person's run and a service run that completed.
+func TestPG_TeardownOwedBackfillMarksUnfinishedKills(t *testing.T) {
+	ctx := context.Background()
+	pool := runsPGPoolIsolated(t)
+	pg := store.NewPG(pool)
+	run := func(owner string, state types.RunState, ref string) uuid.UUID {
+		t.Helper()
+		id := manifestRun(t, pool, owner)
+		if _, err := pool.Exec(ctx, `UPDATE agent_runs SET state = $2, sandbox_ref = $3 WHERE id = $1`, id, string(state), ref); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	kill := func(id uuid.UUID, outcome string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `INSERT INTO audit_events (id, run_id, actor_type, actor, action, outcome, data)
+			VALUES (gen_random_uuid(), $1, 'human', 'sec-admin', 'run.kill', $2, '{}')`, id, outcome); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const svc = "service:ops-bot"
+	sandboxLeft := run(svc, types.RunKilled, "sbx-left")
+	revokeOwed := run(svc, types.RunKilled, "")
+	if err := pg.MarkRevokeOwed(ctx, revokeOwed); err != nil {
+		t.Fatal(err)
+	}
+	proxyLeft := run(svc, types.RunKilled, "")
+	if _, err := pool.Exec(ctx, `INSERT INTO run_proxy_configs (run_id, sealed) VALUES ($1, '\x00')`, proxyLeft); err != nil {
+		t.Fatal(err)
+	}
+	killFailed := run(svc, types.RunKilled, "")
+	kill(killFailed, "failure")
+	repaired := run(svc, types.RunKilled, "")
+	kill(repaired, "failure")
+	kill(repaired, "success")
+	finished := run(svc, types.RunKilled, "")
+	kill(finished, "success")
+	person := run("alice", types.RunKilled, "sbx-person")
+	completed := run(svc, types.RunCompleted, "sbx-completed")
+
+	execMigrationFile(t, pool, "0712_agent_runs_teardown_owed.sql")
+
+	want := map[uuid.UUID]bool{sandboxLeft: true, revokeOwed: true, proxyLeft: true, killFailed: true,
+		repaired: false, finished: false, person: false, completed: false}
+	for id, w := range want {
+		var got bool
+		if err := pool.QueryRow(ctx, `SELECT teardown_owed_at IS NOT NULL FROM agent_runs WHERE id = $1`, id).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != w {
+			t.Errorf("run %s owed = %v after the migration, want %v", id, got, w)
+		}
+	}
+	runs, err := pg.ListRunsToEndBy(ctx, svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 4 {
+		t.Errorf("ListRunsToEndBy after the migration = %d runs, want the 4 marked", len(runs))
+	}
+}
