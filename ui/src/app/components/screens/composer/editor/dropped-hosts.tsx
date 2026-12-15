@@ -29,20 +29,22 @@ function Dropped({ item }: { item: DroppedItem }) {
   const unit = item.unit ?? "";
   const askable = !!item.host && typeof item.admin_change_approvals === "number";
   return (
-    <Notice tone={item.filled ? "info" : "warning"} compact data-testid="composer-left-out" className="space-y-1.5">
-      <p>{item.filled ? T.DEFAULT_FILLED(sectionLabel(item.field ?? "")) : T.LEFT_OUT(item.host ?? item.field ?? "", unit)}</p>
-      {askable && (
-        <>
-          <Button type="button" size="sm" variant="outline" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-            {T.ASK_ADMIN}
-          </Button>
-          {open && (
-            <p data-testid="composer-admin-note">
-              {T.ADMIN_ONLY(unit, item.admin_change_approvals ?? 0)}
-            </p>
-          )}
-        </>
-      )}
+    <Notice tone={item.filled ? "info" : "warning"} compact data-testid="composer-left-out">
+      <div className="space-y-1.5">
+        <p>{item.filled ? T.DEFAULT_FILLED(sectionLabel(item.field ?? "")) : T.LEFT_OUT(item.host ?? item.field ?? "", unit)}</p>
+        {askable && (
+          <>
+            <Button type="button" size="sm" variant="outline" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+              {T.ASK_ADMIN}
+            </Button>
+            {open && (
+              <p data-testid="composer-admin-note">
+                {T.ADMIN_ONLY(unit, item.admin_change_approvals ?? 0)}
+              </p>
+            )}
+          </>
+        )}
+      </div>
     </Notice>
   );
 }

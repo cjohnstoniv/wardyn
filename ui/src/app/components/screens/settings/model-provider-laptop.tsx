@@ -24,7 +24,8 @@ export function LaptopRunnersSwitch({ on, onChange }: { on: boolean; onChange: (
       {!operator && <p className="text-xs leading-snug text-muted-foreground">{OPERATOR_ONLY_REASON}</p>}
       {on && (
         <section aria-label={L.LAPTOP_DISCLOSURE}>
-          <Notice tone="warning" title={L.LAPTOP_DISCLOSURE}>
+          <Notice tone="warning">
+            <h4 className="font-medium">{L.LAPTOP_DISCLOSURE}</h4>
             <ul className="list-disc space-y-1.5 pl-4">
               {L.LAPTOP_BULLETS.map((b) => (
                 <li key={b}>{b}</li>
