@@ -67,13 +67,17 @@ type RetainedRunErasureStore interface {
 	// PersonRunIDs lists the runs created_by createdBy: those still kept, and those the retention sweep deleted
 	// (by their tombstones). One statement reads both, so a run the sweep moves meanwhile is in one of the lists.
 	PersonRunIDs(ctx context.Context, createdBy string) (kept, deleted []uuid.UUID, err error)
-	// BlankRunTombstoneCreators empties created_by on the tombstones of runIDs that still name createdBy, keeping
-	// their unit, and returns how many it changed.
+	// BlankRunTombstoneCreators records that runIDs' recordings are gone from the recording store (it deletes their
+	// recording_erasure_pending rows), then empties created_by on the tombstones of runIDs that still name
+	// createdBy, keeping their unit, and returns how many it changed. Call it only once the store's deletion
+	// succeeded. It runs in one transaction under a key-share lock on each run row still kept, as
+	// MarkRunRecordingsErased does: a retention batch deleting one of them is waited out, so its tombstone is
+	// blanked here, and a later batch writes that run's tombstone with no creator (DeleteExpiredRuns).
 	BlankRunTombstoneCreators(ctx context.Context, createdBy string, runIDs []uuid.UUID) (int, error)
 	// MarkRunRecordingsErased records, durably, that runIDs' recordings are being erased (recording_erasures, the
-	// recording fence), under a key-share lock on each run row still kept. The lock waits out a retention batch
-	// that is deleting one of them, so its tombstone is visible to the blank that follows; a later batch reads the
-	// mark and writes that run's tombstone with no creator (DeleteExpiredRuns).
+	// recording fence) and that their deletion is still owed (recording_erasure_pending), under a key-share lock on
+	// each run row still kept. While the deletion is owed, a retention batch keeps the creator on the run's
+	// tombstone, so a retry of a pass whose deletion failed still finds the run by its creator.
 	MarkRunRecordingsErased(ctx context.Context, runIDs []uuid.UUID) error
 }
 
@@ -249,6 +253,9 @@ func (s PG) MarkRunRecordingsErased(ctx context.Context, runIDs []uuid.UUID) err
 	if _, err := tx.Exec(ctx, `INSERT INTO recording_erasures (run_id) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING`, keys); err != nil {
 		return fmt.Errorf("store: mark recordings erased: %w", err)
 	}
+	if _, err := tx.Exec(ctx, `INSERT INTO recording_erasure_pending (run_id) SELECT unnest($1::uuid[]) ON CONFLICT DO NOTHING`, runIDs); err != nil {
+		return fmt.Errorf("store: mark recordings erased: record the deletion owed: %w", err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("store: mark recordings erased: %w", err)
 	}
@@ -259,9 +266,23 @@ func (s PG) BlankRunTombstoneCreators(ctx context.Context, createdBy string, run
 	if len(runIDs) == 0 {
 		return 0, nil
 	}
-	tag, err := s.Pool.Exec(ctx, `UPDATE run_history_tombstones SET created_by = '' WHERE created_by = $1 AND run_id = ANY($2)`,
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return 0, fmt.Errorf("store: blank deleted runs' creator: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // committed transaction is closed
+	if _, err := tx.Exec(ctx, `SELECT id FROM agent_runs WHERE id = ANY($1) ORDER BY id FOR KEY SHARE`, runIDs); err != nil {
+		return 0, fmt.Errorf("store: blank deleted runs' creator: lock runs: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM recording_erasure_pending WHERE run_id = ANY($1)`, runIDs); err != nil {
+		return 0, fmt.Errorf("store: blank deleted runs' creator: clear the deletion owed: %w", err)
+	}
+	tag, err := tx.Exec(ctx, `UPDATE run_history_tombstones SET created_by = '' WHERE created_by = $1 AND run_id = ANY($2)`,
 		createdBy, runIDs)
 	if err != nil {
+		return 0, fmt.Errorf("store: blank deleted runs' creator: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return 0, fmt.Errorf("store: blank deleted runs' creator: %w", err)
 	}
 	return int(tag.RowsAffected()), nil
