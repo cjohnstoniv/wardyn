@@ -12,6 +12,7 @@
 import * as React from "react";
 import type { ComponentDelivery, ComponentRef } from "../../../../../lib/types/components";
 import { Input } from "../../../../ui/input";
+import { RadioGroup, RadioGroupItem } from "../../../../ui/radio-group";
 import { NR_RUN } from "../../../../wardyn/copy/new-run/run";
 import { NR_TOOLS } from "../../../../wardyn/copy/new-run/tools";
 import { Notice } from "../../../../wardyn/notice";
@@ -168,12 +169,20 @@ export function AddMcpDialog({ names, namesFailure, localMode = "soon", resident
           </ToolField>
           <fieldset className="flex flex-col gap-2">
             <legend className="mb-2 text-sm font-medium">{NR_TOOLS.DELIVERY_LABEL}</legend>
-            {deliveries.map((d) => (
-              <label key={d.value} className={d.off ? "flex items-center gap-2 text-sm opacity-50" : "flex items-center gap-2 text-sm"}>
-                <input type="radio" name={field("mode")} value={d.value} checked={mode === d.value} disabled={d.off} onChange={() => { setMode(d.value); setSubmitted(false); }} />
-                {d.label}
-              </label>
-            ))}
+            <RadioGroup
+              name={field("mode")}
+              aria-label={NR_TOOLS.DELIVERY_LABEL}
+              value={mode}
+              onValueChange={(v) => { setMode(v as Mode); setSubmitted(false); }}
+              className="gap-2"
+            >
+              {deliveries.map((d) => (
+                <label key={d.value} className={d.off ? "flex items-center gap-2 text-sm opacity-50" : "flex items-center gap-2 text-sm"}>
+                  <RadioGroupItem value={d.value} disabled={d.off} />
+                  {d.label}
+                </label>
+              ))}
+            </RadioGroup>
             <p className="text-sm text-muted-foreground">{NR_TOOLS.MCP_DELIVERY_NOTE}</p>
             {!resident && residentOffReason && <p className="text-sm text-muted-foreground">{residentOffReason}</p>}
           </fieldset>

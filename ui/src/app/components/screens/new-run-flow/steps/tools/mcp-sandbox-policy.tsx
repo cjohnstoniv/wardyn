@@ -10,6 +10,7 @@
 
 import type { ComponentMCPSandboxPolicy } from "../../../../../lib/types/components";
 import { Input } from "../../../../ui/input";
+import { RadioGroup, RadioGroupItem } from "../../../../ui/radio-group";
 import { NR_RUN } from "../../../../wardyn/copy/new-run/run";
 import { NR_TOOLS } from "../../../../wardyn/copy/new-run/tools";
 import { Switch } from "../../../../wardyn/form-primitives";
@@ -220,18 +221,26 @@ export function McpSandboxPolicy({ idPrefix, value, onChange, hosts, outsideHost
     <div className="flex flex-col gap-3">
       <fieldset className="flex flex-col gap-2">
         <legend className="mb-2 text-sm font-medium">{NR_TOOLS.MCP_POLICY_LEGEND}</legend>
+        <RadioGroup
+          name={`${idPrefix}-mode`}
+          aria-label={NR_TOOLS.MCP_POLICY_LEGEND}
+          value={value.mode}
+          onValueChange={(v) => set({ mode: v as McpPolicyMode })}
+          className="gap-2"
+        >
         {CHOICES.map((c) => {
           const checked = value.mode === c.value;
           return (
             <div key={c.value} className={checked ? "flex flex-col gap-1.5 rounded-lg border border-primary bg-primary/10 px-3 py-2.5" : "flex flex-col gap-1.5 rounded-lg border border-border px-3 py-2.5"}>
               <label className="flex items-center gap-2 text-sm font-medium">
-                <input id={`${idPrefix}-mode-${c.value}`} type="radio" name={`${idPrefix}-mode`} checked={checked} aria-describedby={`${idPrefix}-mode-${c.value}-hint`} onChange={() => set({ mode: c.value })} />
+                <RadioGroupItem id={`${idPrefix}-mode-${c.value}`} value={c.value} aria-describedby={`${idPrefix}-mode-${c.value}-hint`} />
                 {c.label}
               </label>
               <p id={`${idPrefix}-mode-${c.value}-hint`} className="pl-6 text-sm text-muted-foreground">{c.hint}</p>
             </div>
           );
         })}
+        </RadioGroup>
       </fieldset>
 
       {value.mode === "narrower" && (

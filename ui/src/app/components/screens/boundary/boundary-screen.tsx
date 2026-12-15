@@ -24,6 +24,7 @@ import { ACCESS_STATE } from "../../../lib/people-access-copy";
 import { getErrorMessage } from "../../../lib/format";
 import { Button } from "../../ui/button";
 import { Label } from "../../ui/label";
+import { RadioGroup, RadioGroupItem } from "../../ui/radio-group";
 import { Textarea } from "../../ui/textarea";
 import { Chip } from "../../wardyn/primitives";
 import { PageContainer } from "../../wardyn/page-container";
@@ -288,14 +289,15 @@ export function BoundaryScreen() {
           <section className="mt-4 rounded-xl border border-border bg-card px-5 py-4">
             <fieldset disabled={disabled}>
               <legend className="text-sm font-medium text-foreground">{BOUNDARY.MODE}</legend>
-              <div className="mt-2 grid gap-2 md:grid-cols-2">
+              <RadioGroup
+                name="boundary-mode"
+                aria-label={BOUNDARY.MODE}
+                value={hard ? "hard_limits" : "no_limits"}
+                onValueChange={(v) => edit({ mode: v as "hard_limits" | "no_limits" })}
+                className="mt-2 gap-2 md:grid-cols-2"
+              >
                 <label className="flex gap-2 rounded-lg border border-border p-3">
-                  <input
-                    type="radio"
-                    name="boundary-mode"
-                    checked={hard}
-                    onChange={() => edit({ mode: "hard_limits" })}
-                  />
+                  <RadioGroupItem value="hard_limits" className="mt-0.5" />
                   <span className="flex flex-col gap-1">
                     <span className="flex flex-wrap items-center gap-1.5 font-medium">
                       <span>{BOUNDARY.MODE_HARD}</span>
@@ -305,13 +307,13 @@ export function BoundaryScreen() {
                   </span>
                 </label>
                 <label className="flex gap-2 rounded-lg border border-border p-3">
-                  <input type="radio" name="boundary-mode" checked={!hard} onChange={() => edit({ mode: "no_limits" })} />
+                  <RadioGroupItem value="no_limits" className="mt-0.5" />
                   <span className="flex flex-col gap-1">
                     <span className="font-medium">{BOUNDARY.MODE_ORG}</span>
                     <span className="text-xs text-muted-foreground">{BOUNDARY.MODE_ORG_BODY}</span>
                   </span>
                 </label>
-              </div>
+              </RadioGroup>
             </fieldset>
           </section>
 

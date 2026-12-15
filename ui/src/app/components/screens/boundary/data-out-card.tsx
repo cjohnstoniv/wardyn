@@ -8,6 +8,7 @@
 // profile below may only hold in more. "Lock for profiles below" adds data_out to the boundary's locked_knobs.
 import { BOUNDARY_DESKTOP as B } from "../../../lib/boundary-copy";
 import { DATA_OUT as C, type DataOutLevel } from "../../wardyn/copy/data-out";
+import { RadioGroup, RadioGroupItem } from "../../ui/radio-group";
 
 const LOCK = "data_out";
 
@@ -48,23 +49,22 @@ export function DataOutCard({
           <span aria-hidden="true" className="min-w-[13rem] text-sm font-medium text-foreground">
             {C.BOUNDARY_ROW}
           </span>
-          <span className="inline-flex overflow-hidden rounded-md border border-border text-xs">
+          <RadioGroup
+            name="boundary-data-out"
+            aria-label={C.BOUNDARY_ROW}
+            value={shown}
+            onValueChange={(v) => onChange(v as typeof shown)}
+            className="inline-flex gap-0 overflow-hidden rounded-md border border-border text-xs"
+          >
             {C.LEVELS.map((o) => (
               <label key={o.value} className="cursor-pointer">
-                <input
-                  type="radio"
-                  className="peer sr-only"
-                  name="boundary-data-out"
-                  value={o.value}
-                  checked={shown === o.value}
-                  onChange={() => onChange(o.value)}
-                />
-                <span className="block px-3 py-1.5 text-muted-foreground peer-checked:bg-primary peer-checked:text-primary-foreground peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-disabled:cursor-not-allowed peer-disabled:opacity-60">
+                <RadioGroupItem variant="plain" value={o.value} className="peer sr-only" />
+                <span className="block px-3 py-1.5 text-muted-foreground peer-data-[state=checked]:bg-primary peer-data-[state=checked]:text-primary-foreground peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-disabled:cursor-not-allowed peer-disabled:opacity-60">
                   {o.label}
                 </span>
               </label>
             ))}
-          </span>
+          </RadioGroup>
           <span className="text-xs text-muted-foreground">{C.BOUNDARY_BELOW}</span>
           <label className="flex basis-full items-center gap-2 text-xs text-foreground">
             <input
