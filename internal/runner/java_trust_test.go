@@ -316,9 +316,17 @@ func (l *lockedBuffer) String() string {
 	return l.b.String()
 }
 
-// startIdle starts the idle script in its own process group and kills the group at cleanup. Its stderr is a
-// lockedBuffer.
-func (h *harness) startIdle(extra ...string) *exec.Cmd {
+// idleProc is a started idle script. One goroutine waits on it: done closes when it has exited and been
+// reaped, and err is then its exit error. Never call Wait on it.
+type idleProc struct {
+	*exec.Cmd
+	done chan struct{}
+	err  error
+}
+
+// startIdle starts the idle script in its own process group and kills the group at cleanup unless it has
+// already exited. Its stderr is a lockedBuffer.
+func (h *harness) startIdle(extra ...string) *idleProc {
 	h.t.Helper()
 	cmd := exec.Command("sh", "-c", h.idleScript())
 	cmd.Env = h.envList(extra...)
@@ -327,8 +335,17 @@ func (h *harness) startIdle(extra ...string) *exec.Cmd {
 	if err := cmd.Start(); err != nil {
 		h.t.Fatal(err)
 	}
-	h.t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); _ = cmd.Wait() })
-	return cmd
+	p := &idleProc{Cmd: cmd, done: make(chan struct{})}
+	go func() { p.err = cmd.Wait(); close(p.done) }()
+	h.t.Cleanup(func() {
+		select {
+		case <-p.done:
+		default:
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		<-p.done
+	})
+	return p
 }
 
 func (h *harness) state() string {
@@ -521,12 +538,10 @@ func TestAgentIdleScript_TermDuringBuild(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	start := time.Now()
 	_ = cmd.Process.Signal(syscall.SIGTERM)
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
 	select {
-	case err := <-done:
-		if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 143 || time.Since(start) > time.Second {
-			t.Fatalf("exit %v after %v, want 143 within 1 s", err, time.Since(start))
+	case <-cmd.done:
+		if ee, ok := cmd.err.(*exec.ExitError); !ok || ee.ExitCode() != 143 || time.Since(start) > time.Second {
+			t.Fatalf("exit %v after %v, want 143 within 1 s", cmd.err, time.Since(start))
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("the script did not exit on TERM during the build")
