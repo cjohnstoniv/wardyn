@@ -303,3 +303,73 @@ func TestMCPRelaySkipsGatewayIdentity(t *testing.T) {
 		})
 	}
 }
+
+// relayReserveFixture is newMCPFixture on a run that reserves, with docs's publish under approve_each, approved.
+func relayReserveFixture(t *testing.T) (*mcpFixture, *opCP, *reserveCP) {
+	t.Helper()
+	f := newMCPFixture(t, types.RunPolicySpec{ToolRules: []types.ToolRule{{Tool: "mcp__docs__publish", Effect: types.ToolApproveEach}}}, nil, nil)
+	f.p.mcp.setApproveEach(&MCPApproveEachConfig{})
+	cp := newOpCP(t, f.relay.hitCount)
+	(&eachCP{srv: cp.srv}).wire(t, f.p)
+	cp.approve = true
+	rcp := newReserveCP(t, &reserveEvents{})
+	f.p.reserve = rcp.reserver(spoolAdmitTimeout)
+	return f, cp, rcp
+}
+
+// TestMCPApprovedRelayCallReservedBeforeFirstHop: an approved call to a server in its own sandbox is reserved
+// before it goes on the relay link, under the relay address, the redacted broker path and its approval, and
+// never with the relay token; its allow row names the reservation.
+func TestMCPApprovedRelayCallReservedBeforeFirstHop(t *testing.T) {
+	f, cp, rcp := relayReserveFixture(t)
+	rec := f.post(t, mcpToken("claude-code"), "docs", mcpCall(1, "publish"))
+	if rec.Code != http.StatusOK || f.relay.hitCount() != 1 {
+		t.Fatalf("answer %d %q, relay hits %d; want the server's answer", rec.Code, rec.Body.String(), f.relay.hitCount())
+	}
+	posted := rcp.posted()
+	if len(posted) != 1 {
+		t.Fatalf("%d reserves, want 1", len(posted))
+	}
+	b, id := posted[0], uuid.UUID(onlyRow(t, cp))
+	if b.Host != "10.77.0.5" || b.Port != 3130 || b.Method != http.MethodPost || b.Path != "/wardyn/mcp/<redacted:claude-code>/docs" ||
+		b.Cause != reserveCauseApproval || b.ApprovalID == nil || *b.ApprovalID != id || b.GatewayCallID != f.relay.callID {
+		t.Fatalf("reserve body = %+v, want the relay address, the redacted path, approval %s and the relay's call id %q", b, id, f.relay.callID)
+	}
+	if strings.Contains(rcp.raw[0], mcpRelayToken) || strings.Contains(rcp.raw[0], routeMCPRelay) {
+		t.Fatalf("the reserve carries the relay URL: %s", rcp.raw[0])
+	}
+	d := wantDecision(t, f.buf, egress.Allow, ruleSourceMCPApproved)
+	if d.Reservation == nil || *d.Reservation != b.ID {
+		t.Fatalf("allow row reservation %v, want %s", d.Reservation, b.ID)
+	}
+}
+
+// TestMCPRelayCallUnsentWhenReserveRefused: a relayed call the control plane kept no record for is answered 503
+// with a retry hint and one deny row, and nothing reaches the server's sandbox; a keyed call's send is not recorded.
+func TestMCPRelayCallUnsentWhenReserveRefused(t *testing.T) {
+	keyed := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"publish","arguments":{},"_meta":{"wardyn.dev/operation-key":"step-1"}}}`
+	for _, c := range []struct{ name, body, cause string }{
+		{"unapproved", mcpCall(1, "search"), reserveCauseCredential},
+		{"approved", mcpCall(1, "publish"), reserveCauseApproval},
+		{"keyed", keyed, reserveCauseApproval},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, cp, rcp := relayReserveFixture(t)
+			rcp.status.Store(http.StatusServiceUnavailable)
+			rec := f.post(t, mcpToken("claude-code"), "docs", c.body)
+			if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "1" ||
+				rec.Header().Get("X-Should-Retry") != "true" || rec.Header().Get("X-Wardyn-Reason") != reasonAuditUnavailable {
+				t.Fatalf("answer %d %v %q, want the audit-unavailable 503", rec.Code, rec.Header(), rec.Body.String())
+			}
+			if f.relay.hitCount() != 0 || len(f.dialled()) != 0 || len(cp.records()) != 0 {
+				t.Fatalf("relay hits %d, dials %v, send records %v; want none", f.relay.hitCount(), f.dialled(), cp.records())
+			}
+			if posted := rcp.posted(); len(posted) != 1 || posted[0].Cause != c.cause {
+				t.Fatalf("reserves %+v, want one with cause %s", posted, c.cause)
+			}
+			if d := wantDecision(t, f.buf, egress.Deny, ruleSourceReserveUnavailable); d.Request.Host != "10.77.0.5" || d.Reservation != nil {
+				t.Fatalf("deny row %+v, want the relay address and no reservation", d)
+			}
+		})
+	}
+}
