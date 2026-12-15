@@ -116,7 +116,7 @@ const BOX_RADIUS = /(?<![:\w-])rounded(?:-[a-z]+)?-(?:sm|md|lg|xl|2xl|3xl|\[)/;
 const BORDER = /(?<![:\w-])border(?:-[a-z]+)?(?=[\s"'`/]|$)|(?<![:\w-])border-(?:[a-z]+-)?\d/;
 const LEFT_ACCENT = /(?<![:\w-])border-l-\d/;
 const NOT_A_BOX = /\binline-flex\b|\bsize-\d|\brounded-full\b/;
-const ANNOUNCES = /\brole=(?:"(?:alert|status|note)"|\{)/;
+const ANNOUNCES = /\brole\s*=\s*(?:(["'])(?:alert|status|note)\1|\{)/;
 
 /** The 1-based line of every hand-built alert box in a .tsx source. */
 export function handBuiltBoxLines(src: string): number[] {
@@ -222,6 +222,8 @@ describe("hand-built alert boxes (#3071)", () => {
   it("flags a box with a radius and a tint but no border, and an announcing one with a tone border but no tint", () => {
     expect(handBuiltBoxLines('<div className="flex flex-col gap-1 rounded-lg bg-danger-subtle p-3 text-danger">x</div>')).toEqual([1]);
     expect(handBuiltBoxLines('<p role="alert" className="border border-danger/30 px-3">x</p>')).toEqual([1]);
+    expect(handBuiltBoxLines("<p role='alert' className=\"border border-danger/30 px-3\">x</p>")).toEqual([1]);
+    expect(handBuiltBoxLines('<p role = "alert" className="border border-danger/30 px-3">x</p>')).toEqual([1]);
   });
 
   it("flags the two boxes the first version of this guard scored 0 on, as they were at the lane's base", () => {

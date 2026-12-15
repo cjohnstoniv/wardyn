@@ -317,7 +317,7 @@ export function ProvidersScreen() {
               never last-writer-wins from this banner. */}
           {savedElsewhere && <SavedElsewhereBanner documentText={JSON.stringify(draft, null, 2)} onDiscard={discard} />}
           {narrowed !== null && (
-            <Notice tone="warning" live>
+            <Notice tone="warning" compact live>
               {PROVIDERS.SAVED_NARROWED(narrowed)}
             </Notice>
           )}
