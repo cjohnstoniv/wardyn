@@ -58,12 +58,9 @@ func TestTunnelRelaysTheReplyAfterTheClientHalfCloses(t *testing.T) {
 
 // After the client half-closes, a silent upstream holds the tunnel only for the wait.
 func TestTunnelEndsAfterTheWaitWhenTheUpstreamStaysSilent(t *testing.T) {
-	saved := tunnelHalfCloseWait
-	tunnelHalfCloseWait = 200 * time.Millisecond
-	t.Cleanup(func() { tunnelHalfCloseWait = saved })
 	client, proxyClient := tcpPair(t)
 	proxyUpstream, upstream := tcpPair(t)
-	go tunnel(proxyClient, proxyUpstream)
+	go tunnelWithin(proxyClient, proxyUpstream, 200*time.Millisecond)
 
 	if err := client.CloseWrite(); err != nil {
 		t.Fatal(err)

@@ -88,6 +88,11 @@ const resolveBypassedCause = "this name is on the upstream proxy's bypass list, 
 // (tunnelWatch.settled), then socket to socket (relayHalf), where the kernel
 // moves the bytes.
 func tunnel(a, b net.Conn) (first net.Conn, err error) {
+	return tunnelWithin(a, b, tunnelHalfCloseWait)
+}
+
+// tunnelWithin is tunnel with halfCloseWait in place of tunnelHalfCloseWait.
+func tunnelWithin(a, b net.Conn, halfCloseWait time.Duration) (first net.Conn, err error) {
 	type end struct {
 		src net.Conn
 		err error
@@ -112,7 +117,7 @@ func tunnel(a, b net.Conn) (first net.Conn, err error) {
 	go cp(b, a)
 	<-done
 	if e := ended.Load(); e.src == a && e.err == nil && canHalfClose(a) {
-		bound := time.AfterFunc(tunnelHalfCloseWait, func() { _ = a.Close(); _ = b.Close() })
+		bound := time.AfterFunc(halfCloseWait, func() { _ = a.Close(); _ = b.Close() })
 		<-done
 		bound.Stop()
 	}
@@ -123,8 +128,8 @@ func tunnel(a, b net.Conn) (first net.Conn, err error) {
 }
 
 // tunnelHalfCloseWait bounds the upstream's reply after the client half-closed
-// (the listener's own idle timeout). A var only so a test can shorten it.
-var tunnelHalfCloseWait = 90 * time.Second
+// (the listener's own idle timeout).
+const tunnelHalfCloseWait = 90 * time.Second
 
 // bothLegs is a tunnel's client connection whose Close also closes the upstream, so a close that reaches only
 // the client side (a pause, a sink drain, Shutdown) ends the tunnel even while its upstream is silent. Such a
