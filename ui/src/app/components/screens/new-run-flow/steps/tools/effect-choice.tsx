@@ -10,6 +10,7 @@
 import type { ToolEffect } from "../../../../../lib/tool-effect";
 import { NR_TOOLS } from "../../../../wardyn/copy/new-run/tools";
 import { cn } from "../../../../ui/utils";
+import { RadioGroup, RadioGroupItem } from "../../../../ui/radio-group";
 import type { ChoiceState } from "./tool-facts";
 
 export const EFFECT_LABEL: Record<ToolEffect, string> = { allow: NR_TOOLS.EFFECT_ALLOW, hold: NR_TOOLS.EFFECT_HOLD, approve_each: NR_TOOLS.EFFECT_APPROVE_EACH, deny: NR_TOOLS.EFFECT_DENY };
@@ -29,7 +30,13 @@ export function EffectChoice({ name, labelledBy, value, choices, onChange, notes
   const lines = choices.filter((c) => (!c.available && c.reason) || (c.available && notes?.[c.effect]));
   return (
     <div className="flex flex-col gap-2">
-      <div role="radiogroup" aria-labelledby={labelledBy} className="inline-flex w-fit flex-wrap gap-1 rounded-md border border-border p-1">
+      <RadioGroup
+        name={name}
+        aria-labelledby={labelledBy}
+        value={value ?? ""}
+        onValueChange={(v) => onChange(v as ToolEffect)}
+        className="inline-flex w-fit flex-wrap gap-1 rounded-md border border-border p-1"
+      >
         {choices.map((c) => (
           <label
             key={c.effect}
@@ -39,19 +46,11 @@ export function EffectChoice({ name, labelledBy, value, choices, onChange, notes
               !c.available && "cursor-not-allowed opacity-50",
             )}
           >
-            <input
-              type="radio"
-              name={name}
-              value={c.effect}
-              className="sr-only"
-              checked={c.effect === value}
-              disabled={!c.available}
-              onChange={() => onChange(c.effect)}
-            />
+            <RadioGroupItem variant="plain" value={c.effect} className="sr-only" disabled={!c.available} />
             {EFFECT_LABEL[c.effect]}
           </label>
         ))}
-      </div>
+      </RadioGroup>
       {lines.length > 0 && (
         <ul className="flex flex-col gap-1 text-sm text-muted-foreground">
           {lines.map((c) => (

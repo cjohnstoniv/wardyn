@@ -15,6 +15,7 @@ import { ChevronRight, Lock, TriangleAlert } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Button } from "../../../../ui/button";
 import { cn } from "../../../../ui/utils";
+import { RadioGroup, RadioGroupItem } from "../../../../ui/radio-group";
 import { Chip } from "../../../../wardyn/primitives";
 import { NR_FILES } from "../../../../wardyn/copy/new-run/files";
 import { NR_SHARED } from "../../../../wardyn/copy/new-run/shared";
@@ -225,7 +226,13 @@ export function ComputerChoose({ value, onChange, onNotNow }: {
         ))}
       </nav>
       {failure && failure.reason !== COMPUTER_RUNNER_OFFLINE && <p role="alert" className="text-sm text-danger">{failure.message}</p>}
-      <div role="radiogroup" aria-label={NR_FILES.COMPUTER_TITLE} className="overflow-hidden rounded-[9px] border border-border">
+      <RadioGroup
+        name="nr-computer-folder"
+        aria-label={NR_FILES.COMPUTER_TITLE}
+        value={picked}
+        onValueChange={(path) => { const f = (folders ?? []).find((x) => x.path === path); if (f) pick(f); }}
+        className="block overflow-hidden rounded-[9px] border border-border"
+      >
         <div className="grid grid-cols-[18px_minmax(0,1fr)_72px_80px_28px] gap-2.5 border-b border-border bg-muted px-[13px] py-1.5 text-xs font-semibold text-muted-foreground" aria-hidden="true">
           <span />
           <span>{NR_FILES.COMPUTER_COL_NAME}</span>
@@ -237,7 +244,7 @@ export function ComputerChoose({ value, onChange, onNotNow }: {
           <div key={f.path} className={cn("grid grid-cols-[18px_minmax(0,1fr)_72px_80px_28px] items-center gap-2.5 border-b border-border px-[13px] py-2 text-sm last:border-b-0", picked === f.path && "bg-primary/10")}>
             {/* A shared root is opened, never sent whole: the runner refuses it (folders.go folder). */}
             {roots.includes(f.path) ? <span aria-hidden="true" /> : (
-              <input type="radio" name="nr-computer-folder" aria-label={f.name} className="size-4 accent-primary" checked={picked === f.path} onChange={() => pick(f)} />
+              <RadioGroupItem value={f.path} aria-label={f.name} />
             )}
             <span className="truncate font-semibold">{f.name}</span>
             <span className="text-right tabular-nums text-muted-foreground">{count(f.files)}{f.more ? "+" : ""}</span>
@@ -247,7 +254,7 @@ export function ComputerChoose({ value, onChange, onNotNow }: {
             </button>
           </div>
         ))}
-      </div>
+      </RadioGroup>
       {picked && (
         <div className="flex flex-col gap-1 rounded-[10px] border border-border px-3.5 py-3 text-sm" data-testid="nr-computer-will-see">
           <span className={FIELD_LABEL}>{NR_FILES.COMPUTER_WILL_SEE}</span>
@@ -329,17 +336,19 @@ export function ComputerMount({ choice, path, onPath, direction, onDirection, er
 
 function Changes({ direction, onDirection, name }: { direction: "both" | "in"; onDirection: (d: "both" | "in") => void; name: string }) {
   return (
-    <fieldset className="flex flex-col gap-1.5">
-      <legend className={cn(FIELD_LABEL, "mb-1.5")}>{NR_FILES.COMPUTER_CHANGES}</legend>
+    <fieldset>
+      <legend id={`${name}-legend`} className={cn(FIELD_LABEL, "mb-1.5")}>{NR_FILES.COMPUTER_CHANGES}</legend>
+      <RadioGroup name={name} aria-labelledby={`${name}-legend`} value={direction} onValueChange={(v) => onDirection(v as "both" | "in")} className="gap-1.5">
       {([["both", NR_FILES.COMPUTER_BOTH, NR_FILES.COMPUTER_BOTH_BODY], ["in", NR_FILES.COMPUTER_COPY_IN, NR_FILES.COMPUTER_COPY_IN_BODY]] as const).map(([value, label, body]) => (
         <label key={value} className={cn("flex items-start gap-2.5 rounded-[9px] border border-border px-3 py-2 text-sm", direction === value && "border-primary bg-primary/10")}>
-          <input type="radio" name={name} className="mt-0.5 size-4 accent-primary" checked={direction === value} onChange={() => onDirection(value)} />
+          <RadioGroupItem value={value} className="mt-0.5" />
           <span className="flex flex-col gap-0.5">
             <strong className="font-semibold">{label}</strong>
             <span className="text-body text-muted-foreground">{body}</span>
           </span>
         </label>
       ))}
+      </RadioGroup>
     </fieldset>
   );
 }

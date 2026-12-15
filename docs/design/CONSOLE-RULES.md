@@ -13,7 +13,7 @@ theme lacks names the token to add — it never invents a value.
 | Element defaults | `theme.css` `@layer base` | `body`, `h1`–`h4`, `label`, `button`, `input` |
 | Utilities | `theme.css` `@layer utilities` | `.scroll-thin`, `.label-eyebrow`, `.label-eyebrow-primary` |
 | Primitives | `ui/src/app/components/ui/` | Role shells: `Button`, `Input`, `Dialog`, `DropdownMenu`, … |
-| Pattern layer | `ui/src/app/components/wardyn/` | Wardyn's vocabulary: `Chip`, `RunStateBadge`, `ConfinementChip`, `Field`, `OptionCard`, `EmptyState` |
+| Pattern layer | `ui/src/app/components/wardyn/` | Wardyn's vocabulary: `Chip`, `RunStateBadge`, `ConfinementChip`, `Field`, `RadioCardGroup`, `RadioOption`, `EmptyState` |
 
 - Never hard-code a hex, radius, or size when a token covers the role.
 - A new color goes into **both** `:root` and `.dark` and is bound in `@theme inline`
@@ -30,7 +30,7 @@ Teal is the only loud color, and it means *"press this."* Everything else is gre
 | Role | Token(s) | May appear on | Never on |
 |---|---|---|---|
 | Affirmative action | `--primary` / `--primary-foreground` | The **one** `default` Button per surface (`button.tsx#buttonVariants`) | Hover backgrounds, decoration, headings, ornamental icons |
-| Selected state | `--primary` at low alpha | `OptionCard` selected (`form-primitives.tsx#OptionCard`), `Checkbox`/`RadioGroup` checked, text `selection:` (`input.tsx#Input`) | Anything not actually selected |
+| Selected state | `--primary` at low alpha | `RadioOption` selected (`radio-card.tsx#RadioOption`), `Checkbox`/`RadioGroup` checked, text `selection:` (`input.tsx#Input`) | Anything not actually selected |
 | Focus ring | `--ring` | `focus-visible:border-ring focus-visible:ring-ring focus-visible:ring-[3px]` (`button.tsx#buttonVariants`, `input.tsx#Input`) — full alpha; a `/50` ring never met the 3:1 floor | Anything merely selected — the ring stays neutral so focus and selection read differently |
 | Active nav item | `--sidebar-accent` fill + `--sidebar-primary` rail | `navLinkClass` (`app-shell-nav.tsx#navLinkClass`) and the active rail (`app-shell-nav.tsx#SidebarNav`) | A third active treatment — use the shipped one |
 | Barrier tier | METALS: `--fence-*` bronze, `--wall-*` silver, `--vault-*` gold | `ConfinementChip` (`primitives.tsx#ConfinementChip`), `BarrierStrengthStrip`, `tier-illustration.tsx#WASH`, the tier matrix (`setup/environment-step.tsx#TIER_NAME_TINT`) | Card borders, run state, buttons, section headers |

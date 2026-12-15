@@ -11,6 +11,7 @@
 import * as React from "react";
 import { Lock } from "lucide-react";
 import { cn } from "../ui/utils";
+import { RadioGroup, RadioGroupItem } from "../ui/radio-group";
 import { BarrierArt } from "./barrier-art";
 import { BarrierStrengthStrip } from "./barrier-strength-strip";
 import { CAVEAT_PREFIX, CC_META, CC_MATRIX_ROWS, CC_MATRIX_WHERE } from "./cc-meta";
@@ -62,7 +63,7 @@ export function BarrierCompareTable({
   showWhere: boolean;
 }) {
   const uid = React.useId();
-  const shared = { uid, value, onChange, defaultBadge, badges };
+  const shared = { uid, value, defaultBadge, badges };
   // A click anywhere in an available column picks it, as in Make; the radios stay the keyboard path. A click on
   // the radio's own label or the info button (or in its popover, which React bubbles through) is theirs.
   const pick = (o: BarrierOption) => (e: React.MouseEvent<HTMLElement>) => {
@@ -70,7 +71,7 @@ export function BarrierCompareTable({
     if (o.available && e.currentTarget.contains(target) && !target.closest("label, button")) onChange(o.cc);
   };
   return (
-    <div role="radiogroup" aria-label={label}>
+    <RadioGroup aria-label={label} value={value ?? ""} onValueChange={(v) => onChange(v as ConfinementClass)} className="block">
       <div className="hidden overflow-hidden rounded-[10px] bg-border min-[521px]:block">
         <table className="w-full table-fixed border-separate border-spacing-px text-sm">
           <caption className="sr-only">{TIER_PICKER.COMPARE_BARRIERS_TITLE}</caption>
@@ -145,7 +146,7 @@ export function BarrierCompareTable({
           </section>
         ))}
       </div>
-    </div>
+    </RadioGroup>
   );
 }
 
@@ -168,7 +169,6 @@ function BarrierChoice({
   instance,
   uid,
   value,
-  onChange,
   defaultBadge,
   badges,
 }: {
@@ -176,7 +176,6 @@ function BarrierChoice({
   instance: "table" | "card";
   uid: string;
   value?: ConfinementClass;
-  onChange: (cc: ConfinementClass) => void;
   defaultBadge?: { cc: ConfinementClass; text: string };
   badges?: Partial<Record<ConfinementClass, string>>;
 }) {
@@ -198,13 +197,10 @@ function BarrierChoice({
         available ? "cursor-pointer" : "cursor-not-allowed",
       )}
     >
-      <input
-        type="radio"
-        name={`${uid}-${instance}-barrier`}
+      <RadioGroupItem
+        variant="plain"
         value={cc}
-        checked={selected}
         disabled={!available}
-        onChange={() => onChange(cc)}
         aria-labelledby={nameId}
         aria-describedby={!available && reason ? reasonId : undefined}
         className="sr-only"

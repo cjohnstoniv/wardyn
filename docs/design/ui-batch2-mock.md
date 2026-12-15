@@ -394,7 +394,7 @@ No root configured for this member (memberLocalDirRoot === null):
 └───────────────────────────────────────────────────────────────┘
 ```
 
-The "unavailable" `local_dir` `OptionCard` stays visible-but-disabled rather than removed
+The "unavailable" `local_dir` radio card stays visible-but-disabled rather than removed
 — the k8s-runner precedent (`add-workspace-dialog.tsx:117-118`) hides the option outright
 because it is *structurally* impossible there; a missing member root is an *admin
 configuration* gap the member should be told about, not a control that silently vanishes

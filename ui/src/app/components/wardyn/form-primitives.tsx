@@ -5,8 +5,7 @@
 
 // Shared form primitives. These lived in screens/new-run/step-shell.tsx, which
 // made them look wizard-specific — but Field is used by policies, secrets and
-// ssh-keys, none of which are wizards, and OptionCard is the radio-card shape
-// the 0.5 console is built on. Moved here so the New Run wizard can be deleted
+// ssh-keys, none of which are wizards. Moved here so the New Run wizard can be deleted
 // without taking three unrelated screens with it.
 //
 // StepIndicator deliberately did NOT come along: its only two callers are the
@@ -77,43 +76,6 @@ export function Field({
   );
 }
 
-// A selectable card (radio-style) lifted from the old confinement-class picker.
-export function OptionCard({
-  selected,
-  disabled,
-  onClick,
-  title,
-  hint,
-  className,
-}: {
-  selected: boolean;
-  disabled?: boolean;
-  onClick: () => void;
-  title: React.ReactNode;
-  hint?: React.ReactNode;
-  className?: string;
-}) {
-  return (
-    <button
-      type="button"
-      disabled={disabled}
-      onClick={onClick}
-      aria-pressed={selected}
-      className={cn(
-        "rounded-lg border p-2.5 text-left transition-colors",
-        selected ? "border-primary bg-primary/10" : "border-border hover:border-border-strong",
-        disabled && "cursor-not-allowed opacity-50 hover:border-border",
-        className,
-      )}
-    >
-      <div className="text-sm font-medium text-foreground">{title}</div>
-      {hint && (
-        <div className="mt-1 text-xs leading-snug text-muted-foreground">{hint}</div>
-      )}
-    </button>
-  );
-}
-
 // A two-state switch. Hoisted here from governance/profile-editor.tsx's
 // LimitRow the day a third screen wanted one — which is what that file's own
 // note said to do — so the governance limits, the drive editor's Writable, the
@@ -123,7 +85,7 @@ export function OptionCard({
 // It replaces no @radix-ui/react-switch: cb351ba9 dropped ui/switch.tsx AND
 // that dependency as never-imported, and a native button with role="switch" is
 // the same accessible contract the suites assert, in ten lines and no
-// dependency, following the aria-checked pattern Segmented and OptionCard use.
+// dependency, following the aria-checked pattern Segmented uses.
 //
 // role="switch" is load-bearing beyond semantics: it is what keeps a checked
 // switch (which paints bg-primary) out of the "exactly one teal BUTTON per

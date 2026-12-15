@@ -39,7 +39,8 @@ import {
   type AvailabilityDraftValue,
 } from "../../wardyn/availability-control";
 import { makeMono } from "../../wardyn/code-block";
-import { Field, OptionCard } from "../../wardyn/form-primitives";
+import { Field } from "../../wardyn/form-primitives";
+import { RadioCardGroup, RadioOption } from "../../wardyn/radio-card";
 import { useOperator } from "../../wardyn/operator-context";
 import { PageContainer } from "../../wardyn/page-container";
 import { PageHeader } from "../../wardyn/page-header";
@@ -316,24 +317,28 @@ function AddImageDialog({
               void submit();
             }}
           >
-            <div className="space-y-2" role="group" aria-label={PREWRAPPED.HOW_LABEL}>
-              <div className="text-sm font-medium text-foreground">{PREWRAPPED.HOW_LABEL}</div>
-              <div className="grid gap-2 sm:grid-cols-2">
-                <OptionCard
-                  selected={kind === "byo"}
+            <div className="space-y-2">
+              <div id="add-image-how" className="text-sm font-medium text-foreground">{PREWRAPPED.HOW_LABEL}</div>
+              <RadioCardGroup
+                name="add-image-kind"
+                aria-labelledby="add-image-how"
+                value={kind}
+                onValueChange={(v) => setKind(v as typeof kind)}
+                className="gap-2 sm:grid-cols-2"
+              >
+                <RadioOption
+                  value="byo"
                   disabled={!wrapOffered || saving}
-                  onClick={() => setKind("byo")}
                   title={PREWRAPPED.KIND_WRAP}
                   hint={!operator ? PREWRAPPED.KIND_WRAP_ADMINS_ONLY : !builder ? PREWRAPPED.KIND_WRAP_NO_BUILDER : PREWRAPPED.KIND_WRAP_HINT}
                 />
-                <OptionCard
-                  selected={kind === "prewrapped"}
+                <RadioOption
+                  value="prewrapped"
                   disabled={!!noCheck || saving}
-                  onClick={() => setKind("prewrapped")}
                   title={PREWRAPPED.KIND}
                   hint={noCheck ? PREWRAPPED.KIND_NO_CHECK(noCheck) : PREWRAPPED.KIND_HINT}
                 />
-              </div>
+              </RadioCardGroup>
             </div>
             <Field
               label={kind === "prewrapped" ? PREWRAPPED.REF : IMAGES.REF}

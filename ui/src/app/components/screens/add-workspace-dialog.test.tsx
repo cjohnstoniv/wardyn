@@ -32,10 +32,10 @@ function renderDialog(operator: boolean, root: string | null) {
   );
 }
 
-// OptionCard is an aria-pressed <button>, and its label grows the
+// The Local directory card is a radio, and its label grows the
 // "· unavailable" suffix in the no-root case — match the prefix.
 async function pickLocalDir() {
-  await userEvent.click(screen.getByRole("button", { name: /^local directory/i }));
+  await userEvent.click(screen.getByRole("radio", { name: /^local directory/i }));
 }
 
 describe("AddWorkspaceDialog — the local_dir root constraint follows !operator, not role", () => {
@@ -64,12 +64,12 @@ describe("AddWorkspaceDialog — the local_dir root constraint follows !operator
   // #2889: an unavailable source reads as unavailable but stays selectable, since selecting it is how the explainer shows.
   it("draws the unavailable Local directory card dashed and muted, still clickable; an available one is plain", async () => {
     const { unmount } = renderDialog(false, null);
-    const card = screen.getByRole("button", { name: /^local directory/i });
+    const card = screen.getByRole("radio", { name: /^local directory/i });
     expect(card).toBeEnabled();
     expect(card).toHaveClass("border-dashed", "text-muted-foreground");
     unmount();
     renderDialog(true, null);
-    expect(screen.getByRole("button", { name: /^local directory/i })).not.toHaveClass("border-dashed");
+    expect(screen.getByRole("radio", { name: /^local directory/i })).not.toHaveClass("border-dashed");
   });
 
   it("leaves a super admin (operator:true) the unconstrained hint — byte-identical to pre-0.7", async () => {
@@ -155,7 +155,7 @@ describe("AddWorkspaceDialog — Branch only where it's wired", () => {
 
   it("hides Branch for Empty — Name takes the full row", async () => {
     renderDialog(true, null);
-    await userEvent.click(screen.getByRole("button", { name: /^empty/i }));
+    await userEvent.click(screen.getByRole("radio", { name: /^empty/i }));
     expect(screen.queryByLabelText(/branch/i)).not.toBeInTheDocument();
     expect(screen.getByLabelText(/^name$/i)).toBeInTheDocument();
   });
@@ -170,7 +170,7 @@ describe("AddWorkspaceDialog — Branch only where it's wired", () => {
 describe("AddWorkspaceDialog — the Empty explanation follows the mount path", () => {
   it("names the path the workspace is created at, not a fixed literal", async () => {
     renderDialog(true, null);
-    await userEvent.click(screen.getByRole("button", { name: /^empty/i }));
+    await userEvent.click(screen.getByRole("radio", { name: /^empty/i }));
     expect(screen.getByText(/empty scratch directory at/i)).toHaveTextContent("/home/agent/work");
     await userEvent.click(screen.getByRole("button", { name: /advanced/i }));
     const mount = screen.getByLabelText("Mount path");
@@ -196,18 +196,16 @@ describe("AddWorkspaceDialog — one honest Auto image choice", () => {
   it("offers exactly Auto and Pinned image ref — no separate devcontainer/standard choices", async () => {
     renderDialog(true, null);
     await openImagePicker();
-    // The cards are aria-pressed toggle buttons, so the set is a group: a radiogroup must own role=radio items.
-    expect(screen.queryByRole("radiogroup")).toBeNull();
-    const group = screen.getByRole("group", { name: /container image/i });
-    expect(within(group).getAllByRole("button")).toHaveLength(2);
+    const group = screen.getByRole("radiogroup", { name: /container image/i });
+    expect(within(group).getAllByRole("radio")).toHaveLength(2);
     expect(
-      within(group).getByRole("button", {
+      within(group).getByRole("radio", {
         name: new RegExp(`^${WORKSPACE_DETAIL_EXTRA.ADD_WORKSPACE_IMAGE_AUTO_TITLE}`, "i"),
       }),
     ).toBeInTheDocument();
-    expect(within(group).getByRole("button", { name: /pinned image ref/i })).toBeInTheDocument();
-    expect(within(group).queryByRole("button", { name: /^devcontainer\.json$/i })).not.toBeInTheDocument();
-    expect(within(group).queryByRole("button", { name: /^standard sandbox image$/i })).not.toBeInTheDocument();
+    expect(within(group).getByRole("radio", { name: /pinned image ref/i })).toBeInTheDocument();
+    expect(within(group).queryByRole("radio", { name: /^devcontainer\.json$/i })).not.toBeInTheDocument();
+    expect(within(group).queryByRole("radio", { name: /^standard sandbox image$/i })).not.toBeInTheDocument();
   });
 
   it("Auto stores nothing — no base_image on the create call", async () => {

@@ -147,9 +147,9 @@ describe("Branding card (#1125)", () => {
     await validDraft();
     const preview = screen.getByTestId("branding-preview");
     expect(within(preview).getByText("Example Corp Wardyn")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: /^Wardyn for Example Corp/ }));
+    await userEvent.click(screen.getByRole("radio", { name: /^Wardyn for Example Corp/ }));
     expect(within(preview).getByText("Wardyn for Example Corp")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /^Example Corp Wardyn/ })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("radio", { name: /^Example Corp Wardyn/ })).not.toBeChecked();
   });
 
   // #2871: an untouched form opens on the default colour pair, not on two errors.
@@ -174,8 +174,8 @@ describe("Branding card (#1125)", () => {
     renderCard();
     await waitFor(() => expect(getSettings).toHaveBeenCalled());
     await expandCard(BRANDING.TITLE);
-    expect(screen.getByRole("button", { name: /^<Company> Wardyn/ })).toHaveTextContent(/^<Company> Wardyn$/);
-    expect(screen.getByRole("button", { name: /^Wardyn for <Company>/ })).toHaveTextContent(/^Wardyn for <Company>$/);
+    expect(screen.getByRole("radio", { name: /^<Company> Wardyn/ })).toHaveTextContent(/^<Company> Wardyn$/);
+    expect(screen.getByRole("radio", { name: /^Wardyn for <Company>/ })).toHaveTextContent(/^Wardyn for <Company>$/);
   });
 
   it("refuses an invalid colour, live, and holds the save", async () => {
@@ -253,7 +253,7 @@ describe("Branding card (#1125)", () => {
     await expandCard(BRANDING.TITLE);
     expect(await screen.findByDisplayValue("Example Corp")).toBeInTheDocument();
     expect(screen.getByDisplayValue("#a78bfa")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /^Wardyn for Example Corp/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("radio", { name: /^Wardyn for Example Corp/ })).toBeChecked();
   });
 
   // #1215 — Remove logo / Remove branding, approved 2026-09-30.

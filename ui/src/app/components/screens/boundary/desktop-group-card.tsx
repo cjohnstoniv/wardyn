@@ -10,6 +10,7 @@
 // team below may set it otherwise; the header's group lock sets or clears all four.
 import type { DesktopControls, TransferRule } from "../../../lib/types/policy";
 import { BOUNDARY_DESKTOP as C } from "../../../lib/boundary-copy";
+import { RadioGroup, RadioGroupItem } from "../../ui/radio-group";
 
 const RULES: TransferRule[] = ["allowed", "blocked"];
 
@@ -104,27 +105,26 @@ export function DesktopGroupCard({
         {C.ROWS.map((r) => (
           <li key={r.key} className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border px-4 py-3 last:border-b-0">
             <fieldset disabled={disabled} className="flex flex-wrap items-center gap-x-4 gap-y-2">
-              <legend className="sr-only">{r.label}</legend>
+              <legend id={`boundary-desktop-${r.key}-legend`} className="sr-only">{r.label}</legend>
               <span aria-hidden="true" className="min-w-[13rem] text-sm font-medium text-foreground">
                 {r.label}
               </span>
-              <span className="inline-flex overflow-hidden rounded-md border border-border text-xs">
+              <RadioGroup
+                name={`boundary-desktop-${r.key}`}
+                aria-labelledby={`boundary-desktop-${r.key}-legend`}
+                value={rules[r.key]}
+                onValueChange={(v) => onChange({ ...rules, [r.key]: v as (typeof RULES)[number] })}
+                className="inline-flex gap-0 overflow-hidden rounded-md border border-border text-xs"
+              >
                 {RULES.map((v) => (
                   <label key={v} className="cursor-pointer">
-                    <input
-                      type="radio"
-                      className="peer sr-only"
-                      name={`boundary-desktop-${r.key}`}
-                      value={v}
-                      checked={rules[r.key] === v}
-                      onChange={() => onChange({ ...rules, [r.key]: v })}
-                    />
-                    <span className="block px-3 py-1.5 text-muted-foreground peer-checked:bg-primary peer-checked:text-primary-foreground peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-disabled:cursor-not-allowed peer-disabled:opacity-60">
+                    <RadioGroupItem variant="plain" value={v} className="peer sr-only" />
+                    <span className="block px-3 py-1.5 text-muted-foreground peer-data-[state=checked]:bg-primary peer-data-[state=checked]:text-primary-foreground peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-disabled:cursor-not-allowed peer-disabled:opacity-60">
                       {v === "allowed" ? C.ALLOWED : C.BLOCKED}
                     </span>
                   </label>
                 ))}
-              </span>
+              </RadioGroup>
               <span className="text-xs text-muted-foreground">{C.BELOW}</span>
               <label className="flex items-center gap-2 text-xs text-foreground">
                 <input

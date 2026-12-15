@@ -11,6 +11,7 @@ import type { ElevationOffer, GovernanceRequest } from "../../../lib/types/gover
 import { IMG } from "../../wardyn/copy/image-request";
 import { ElevationRequestDialog } from "./elevation-request-dialog";
 import { ImageRequestDialog } from "./image-request-dialog";
+import { RadioGroup, RadioGroupItem } from "../../ui/radio-group";
 
 export type RequestKind = "elevation" | "image";
 
@@ -24,16 +25,22 @@ export function KindChoice({ kind, onKind }: { kind: RequestKind; onKind: (k: Re
   return (
     <div className="space-y-2">
       <p className="text-sm font-medium leading-none text-foreground">{IMG.KIND_LABEL}</p>
-      <div role="radiogroup" aria-label={IMG.KIND_LABEL} className="inline-flex overflow-hidden rounded-md border border-border text-xs">
+      <RadioGroup
+        name={name}
+        aria-label={IMG.KIND_LABEL}
+        value={kind}
+        onValueChange={(v) => onKind(v as RequestKind)}
+        className="inline-flex gap-0 overflow-hidden rounded-md border border-border text-xs"
+      >
         {KINDS.map((k) => (
           <label key={k.value} className="cursor-pointer">
-            <input type="radio" className="peer sr-only" name={name} checked={kind === k.value} onChange={() => onKind(k.value)} />
-            <span className="block px-3 py-1.5 text-muted-foreground peer-checked:bg-primary peer-checked:text-primary-foreground peer-focus-visible:ring-2 peer-focus-visible:ring-inset peer-focus-visible:ring-ring">
+            <RadioGroupItem variant="plain" value={k.value} className="peer sr-only" />
+            <span className="block px-3 py-1.5 text-muted-foreground peer-data-[state=checked]:bg-primary peer-data-[state=checked]:text-primary-foreground peer-focus-visible:ring-2 peer-focus-visible:ring-inset peer-focus-visible:ring-ring">
               {k.label}
             </span>
           </label>
         ))}
-      </div>
+      </RadioGroup>
     </div>
   );
 }

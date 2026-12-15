@@ -20,6 +20,7 @@ import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescript
 import { Button, buttonVariants } from "../ui/button";
 import { Input } from "../ui/input";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "../ui/dialog";
+import { RadioGroup, RadioGroupItem } from "../ui/radio-group";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../ui/table";
 import { cn } from "../ui/utils";
 import { Field } from "../wardyn/form-primitives";
@@ -173,6 +174,7 @@ const TYPES: { value: KeyDomainSubjectType; label: string }[] = [
 ];
 
 function AssignDialog({ domains, onClose, onWrote }: { domains: string[]; onClose: () => void; onWrote: (w: KeyDomainWrite) => void }) {
+  const uid = React.useId();
   const [type, setType] = React.useState<KeyDomainSubjectType>("user");
   const [subject, setSubject] = React.useState("");
   const [domain, setDomain] = React.useState(domains[0] ?? "default");
@@ -203,15 +205,21 @@ function AssignDialog({ domains, onClose, onWrote }: { domains: string[]; onClos
         {/* The fields are read-only while the write is in flight: it sends what they held at the click, and its
             answer closes the dialog, so a choice changed meanwhile would be lost. */}
         <fieldset disabled={busy} className="space-y-2">
-          <legend className="text-sm font-medium text-foreground">{KEY_DOMAINS.COL_SUBJECT}</legend>
-          <div className="flex flex-wrap gap-4">
+          <legend id={`${uid}-subject`} className="text-sm font-medium text-foreground">{KEY_DOMAINS.COL_SUBJECT}</legend>
+          <RadioGroup
+            name="key-domain-subject-type"
+            aria-labelledby={`${uid}-subject`}
+            value={type}
+            onValueChange={(v) => setType(v as KeyDomainSubjectType)}
+            className="flex flex-wrap gap-4"
+          >
             {TYPES.map((t) => (
               <label key={t.value} className="flex items-center gap-1.5 text-sm text-foreground">
-                <input type="radio" name="key-domain-subject-type" className="accent-primary" checked={type === t.value} onChange={() => setType(t.value)} />
+                <RadioGroupItem value={t.value} />
                 {t.label}
               </label>
             ))}
-          </div>
+          </RadioGroup>
         </fieldset>
         {type !== "all" && (
           <Field label={typeLabel} htmlFor="key-domain-subject">

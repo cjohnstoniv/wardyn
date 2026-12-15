@@ -25,6 +25,7 @@ import type {
 } from "../../../lib/types/run-containment";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
+import { RadioGroup, RadioGroupItem } from "../../ui/radio-group";
 import { CONTAINMENT as C, TEARDOWN as T } from "../../wardyn/copy/run-containment";
 import { MCP_CONTAINMENT } from "../../wardyn/copy/run-detail/mcp-servers";
 import { useSecurityOperator } from "../../wardyn/operator-context";
@@ -275,9 +276,16 @@ function NodeRecordForm({
       </ul>
       <Machines tuple={tuple} since={since} />
       <fieldset className="mt-2.5">
-        <legend className="font-medium text-foreground">{C.ATTEST_LABEL}</legend>
+        <legend id="node-record-attestation-legend" className="font-medium text-foreground">{C.ATTEST_LABEL}</legend>
+        <RadioGroup
+          name="node-record-attestation"
+          aria-labelledby="node-record-attestation-legend"
+          value={attestation}
+          onValueChange={(v) => setAttestation(v as NodeRecordAttestation)}
+          className="block"
+        >
         <label className="mt-1 flex items-start gap-2">
-          <input type="radio" name="node-record-attestation" checked={attestation === "node_powered_off"} onChange={() => setAttestation("node_powered_off")} />
+          <RadioGroupItem value="node_powered_off" className="mt-0.5" />
           <span>
             <span className="text-foreground">{C.ATTEST_POWERED_OFF}</span>
             <span className="block text-muted-foreground">{C.ATTEST_POWERED_OFF_HINT}</span>
@@ -285,13 +293,14 @@ function NodeRecordForm({
         </label>
         {noPriorOffered && (
           <label className="mt-1 flex items-start gap-2">
-            <input type="radio" name="node-record-attestation" checked={attestation === "no_prior_holder"} onChange={() => setAttestation("no_prior_holder")} />
+            <RadioGroupItem value="no_prior_holder" className="mt-0.5" />
             <span>
               <span className="text-foreground">{C.ATTEST_NO_PRIOR}</span>
               <span className="block text-muted-foreground">{C.ATTEST_NO_PRIOR_HINT}</span>
             </span>
           </label>
         )}
+        </RadioGroup>
       </fieldset>
       <div className="mt-2.5 grid gap-2 sm:grid-cols-2">
         <label className="block">

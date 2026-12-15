@@ -170,7 +170,7 @@ describe("step-bodies.tsx — smoke", () => {
     await user.click(screen.getByRole("button", { name: /onboard your first workspace/i }));
     // AddWorkspaceDialog — the same one /workspaces uses, never the retired wizard.
     expect(await screen.findByRole("heading", { name: "Add workspace" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Repository" })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Repository" })).toBeInTheDocument();
   });
 
   // UX-4: the row used to re-implement the single-source sub-line by hand
