@@ -7,6 +7,7 @@ name: Lane check
 # only once its file is on the default branch, and runs the copy on the dispatched ref. Caches are restored, never saved.
 # With `-f sandbox_qual=true` the jobs above are skipped and only sandbox-qual runs (the agent-sandbox qualification).
 # With `-f tetragon_qual=true` they are skipped too and tetragon-qual runs (the kernel.enforce qualification).
+# With `-f api_measure=true` they are skipped too and api-measure runs (internal/api compile memory and wall time).
 on:
   workflow_dispatch:
     inputs:
@@ -18,13 +19,17 @@ on:
         description: Run only the kernel.enforce qualification (scripts/kind-tetragon-enforce-qual.sh) instead of the go and Postgres jobs
         type: boolean
         default: false
+      api_measure:
+        description: Run only the internal/api compile measurement
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 # Each qualification has its own group, so a go and Postgres dispatch and a qualification dispatch on one lane never cancel each other.
 concurrency:
-  group: lane-check-${{ inputs.sandbox_qual && 'sandbox-qual-' || '' }}${{ inputs.tetragon_qual && 'tetragon-qual-' || '' }}${{ github.ref }}
+  group: lane-check-${{ inputs.sandbox_qual && 'sandbox-qual-' || '' }}${{ inputs.tetragon_qual && 'tetragon-qual-' || '' }}${{ inputs.api_measure && 'api-measure-' || '' }}${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -33,7 +38,7 @@ env:
 jobs:
   lint:
     name: go (lint)
-    if: startsWith(github.ref, 'refs/heads/lane/') && !inputs.sandbox_qual && !inputs.tetragon_qual
+    if: startsWith(github.ref, 'refs/heads/lane/') && !inputs.sandbox_qual && !inputs.tetragon_qual && !inputs.api_measure
     runs-on: ubuntu-26.04
     timeout-minutes: 40
     steps:
@@ -169,7 +174,7 @@ jobs:
   # The daemon-free shell regression tests, which ci.yml runs in its compose job. Without them a lane's tests/scripts reds only show on the train.
   scripts:
     name: shell regression tests
-    if: startsWith(github.ref, 'refs/heads/lane/') && !inputs.sandbox_qual && !inputs.tetragon_qual
+    if: startsWith(github.ref, 'refs/heads/lane/') && !inputs.sandbox_qual && !inputs.tetragon_qual && !inputs.api_measure
     runs-on: ubuntu-26.04
     # The shell regression tests alone took over 9 minutes on 0.11 (claims-match-code is about 5).
     timeout-minutes: 20
@@ -184,7 +189,7 @@ jobs:
 
   unit:
     name: go (unit, ${{ matrix.part }}/2)
-    if: startsWith(github.ref, 'refs/heads/lane/') && !inputs.sandbox_qual && !inputs.tetragon_qual
+    if: startsWith(github.ref, 'refs/heads/lane/') && !inputs.sandbox_qual && !inputs.tetragon_qual && !inputs.api_measure
     runs-on: ubuntu-26.04
     # 120, the cap of ci.yml's go matrix. Measured with four slice compiles in one job: 114.6 minutes (lane-check
     # 48240632965, 2026-12-09: 79.4 prebuild, 34.2 make). Expected, not yet measured, with two per part: about 76
@@ -386,7 +391,7 @@ jobs:
 
   pg:
     name: test-pg-shard (${{ matrix.shard }})
-    if: startsWith(github.ref, 'refs/heads/lane/') && !inputs.sandbox_qual && !inputs.tetragon_qual
+    if: startsWith(github.ref, 'refs/heads/lane/') && !inputs.sandbox_qual && !inputs.tetragon_qual && !inputs.api_measure
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -758,3 +763,22 @@ jobs:
             echo "::error title=tetragon-qual::the qualification did not pass (exit ${QUAL_RC:-none}, RESULT ${result})"
             exit 1
           fi
+
+  # Only `-f api_measure=true` runs it: internal/api's compile peak, five ways, on the free hosted runner (API-SPLIT-PLAN.md
+  # section 3 P0.1). Self-contained: no Postgres, no docker, no other job.
+  api-measure:
+    name: api compile measurement
+    if: startsWith(github.ref, 'refs/heads/lane/') && inputs.api_measure
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Measure the compiles
+        env:
+          # DWARF off for internal/api, as ci.yml's go job sets it (ci.yml:384; scripts/ci-api-prebuild.sh has the figures).
+          GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
+        run: scripts/api-compile-measure.sh
