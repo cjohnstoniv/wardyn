@@ -397,6 +397,21 @@ func redactedValues(t *testing.T, spec types.RunPolicySpec) int {
 	return n
 }
 
+// A parent's dispatch records its own allow_child_runs on its run.policy.resolve row, as its owner's profile set it when
+// the parent started: the grant a child's start reads back (childRunParentSide).
+func TestChildRunGrantRecordedAtTheParentsDispatch(t *testing.T) {
+	for name, on := range map[string]bool{"a profile with allow_child_runs": true, "a profile without it": false} {
+		rig := newChildHandlerRigWith(t, func(_ *Server, st *childHandlerStore) { st.capStore.govProfile.Limits.AllowChildRuns = on }, "")
+		var env effectivePolicyDatum
+		if err := json.Unmarshal(waitForRecAudit(t, rig.audit, rig.parent, "run.policy.resolve", "success").Data, &env); err != nil {
+			t.Fatalf("%s: read the parent's envelope: %v", name, err)
+		}
+		if env.AllowChildRuns != on {
+			t.Errorf("%s: the parent's envelope has allow_child_runs %v, want %v", name, env.AllowChildRuns, on)
+		}
+	}
+}
+
 // An ordinary child, started through the handler, is created and dispatched: its dispatched policy is held to its parent's
 // and passes, though dispatch confines, seals and withholds on each side and the child's own count of resolved secret values
 // can differ from the parent's.

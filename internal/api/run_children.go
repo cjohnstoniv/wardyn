@@ -520,7 +520,9 @@ func (s *Server) childRunOwnerStanding(ctx context.Context, parent, root types.A
 
 // childRunParentSide is the parent's own current authority: its policy in full (childRunParentPolicy) with its live
 // denies and data_out rule, and the owner's limits held to the parent's own model limits, so the child's budget, rate
-// and models are never wider than the parent's whatever the owner's profile allows now. pc is the parent's proxy config.
+// and models are never wider than the parent's whatever the owner's profile allows now. allow_child_runs is the
+// parent's own grant, recorded when it started (off when its envelope predates the grant), so the meet ANDs it with the
+// owner's current one. pc is the parent's proxy config.
 func (s *Server) childRunParentSide(ctx context.Context, parent types.AgentRun, oc governanceCeiling) (spec types.RunPolicySpec, limits types.GovernanceLimits, pc childRunParentConfig, refusal *runRefusal) {
 	env, gen, _, ok, _, err := s.runRecordedPolicies(ctx, parent.ID)
 	if err != nil {
@@ -550,6 +552,7 @@ func (s *Server) childRunParentSide(ctx context.Context, parent types.AgentRun, 
 		return spec, limits, pc, runError(http.StatusForbidden, reasonChildRunCeilingConflict, childRunCeilingConflictMsg)
 	}
 	limits.RunLimits = parent.RunLimits
+	limits.AllowChildRuns = env.AllowChildRuns
 	return spec, limits, pc, nil
 }
 

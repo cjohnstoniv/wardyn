@@ -111,6 +111,9 @@ type dispatchCeiling struct {
 	reasonLayers []domainReasonLayer
 	// listRevisions are the list-source stamps of the layers, for run.policy.resolve (listRevisionsOf).
 	listRevisions []dispatchListRevision
+	// allowChildRuns is the assigned profile's allow_child_runs, for run.policy.resolve: the run's own grant to start
+	// child runs, read back at each child's start (childRunParentSide). false for no profile.
+	allowChildRuns bool
 }
 
 // ceilingForDispatch is the ONE translation from a resolved ceiling into the dispatch value, so "absent row => absent
@@ -140,6 +143,7 @@ func ceilingForDispatch(c governanceCeiling, ado adoEntraGrade, bedrock bedrockC
 		agentGuardrailLocks: c.Limits.AutonomyRubric != nil && c.Limits.AutonomyRubric.AgentGuardrailLocks,
 		recording:           c.Spec.Recording, recordingOutput: c.Spec.RecordingOutput, recordingBound: !c.Operator,
 		modelLimit: modelLimitOf(c), modelBudget: modelBudgetOf(c), reasonLayers: domainReasonLayersOf(c), listRevisions: listRevisionsOf(c),
+		allowChildRuns: c.Limits.AllowChildRuns,
 	}
 }
 
@@ -166,6 +170,9 @@ type effectivePolicyDatum struct {
 	// HostMarks is which allowed hosts the run's proxy opens (run_host_marks.go). Nil on an envelope
 	// recorded before it existed, which means unknown.
 	HostMarks *hostMarks `json:"host_marks,omitempty"`
+	// AllowChildRuns is whether the run may start child runs, as its ceiling allowed when it started. Absent on an
+	// envelope recorded before it existed, which means no.
+	AllowChildRuns bool `json:"allow_child_runs,omitempty"`
 	dispatchEgressCandidateField
 	dispatchDomainReasonsField
 	dispatchListRevisionsField

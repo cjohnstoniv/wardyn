@@ -570,7 +570,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// final, so its host marks describe the config the runner is sent.
 	envelope := effectivePolicyDatum{
 		RunPolicySpec: auditablePolicy(policy), DiskMiBFilled: diskSoft, DiskMiBBasis: p.MainDrive.basis(), DiskMiBDefaultSource: p.MainDrive.defaultSource(),
-		Provenance: p.Provenance, LocalFolderLayers: p.LocalFolderLayers,
+		Provenance: p.Provenance, LocalFolderLayers: p.LocalFolderLayers, AllowChildRuns: ceiling.allowChildRuns,
 		dispatchEgressCandidateField: dispatchEgressCandidateField{EgressCandidate: egressCandidateDatum(candidate)},
 		dispatchDomainReasonsField:   dispatchDomainReasonsField{DomainReasons: s.dispatchDomainReasons(policy.AllowedDomains, ceiling.reasonLayers)},
 		dispatchListRevisionsField:   dispatchListRevisionsField{ListRevisions: ceiling.listRevisions},
