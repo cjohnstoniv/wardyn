@@ -497,6 +497,12 @@ type CreateRunResult struct {
 	// ResourcesApplied is the CPU and memory the run asked for and got, and
 	// which limit bound each.
 	ResourcesApplied *AppliedResources `json:"resources_applied,omitempty"`
+	// AdoptionTicket is an adopted run's one-time ticket, which releases the pod your platform
+	// creates: put it in the pod's wardyn.dev/run-ticket annotation. Only this answer carries it,
+	// and it cannot be read again.
+	AdoptionTicket string `json:"adoption_ticket,omitempty"`
+	// Adoption is an adopted run's view: where its pod stands and what the pod must carry.
+	Adoption *RunAdoption `json:"adoption,omitempty"`
 	// Replayed is true when the server answered from an earlier create with the same
 	// Idempotency-Key (the Idempotent-Replayed header) instead of making a run.
 	Replayed bool `json:"-"`
@@ -508,7 +514,8 @@ type CreateRunResult struct {
 // mismatch; 503 when the runner is unavailable.
 //
 // It sends a fresh Idempotency-Key and makes ONE attempt: a lost answer is returned as the error
-// and the call is never repeated. To retry, or to choose the key, use CreateRunWith.
+// and the call is never repeated. To retry, or to choose the key, use CreateRunWith. An adopted run
+// is sent with no key, and its one-time ticket is CreateRunResult.AdoptionTicket.
 func (c *Client) CreateRun(ctx context.Context, req CreateRunRequest) (CreateRunResult, error) {
 	return c.CreateRunWith(ctx, req, CreateRunOptions{})
 }

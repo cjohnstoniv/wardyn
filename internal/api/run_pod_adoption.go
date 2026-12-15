@@ -198,7 +198,7 @@ func (s *Server) adoptedRedirectRefusal(r *http.Request, req createRunRequest, s
 }
 
 // stepPodAdoption checks an adopted run's terms and keeps them on the fold: the placement can hold the pod at once, the
-// organisation and the run's own layers ask for no recording, the proxy is proven before the pod starts, and the containers fit the
+// organisation and the run's own layers ask for no recording and no recording-only output, the proxy is proven before the pod starts, and the containers fit the
 // run's size. At create it also reads the ticket, whose hash the run row stores and whose plain form rides the 201
 // once. Image admission is stepContainerAdmission's, after every cheaper gate. A run that is not adopted passes.
 func (s *Server) stepPodAdoption(f *runFold, _ *foldRecorder) bool {
@@ -238,6 +238,13 @@ func (s *Server) stepPodAdoption(f *runFold, _ *foldRecorder) bool {
 	}
 	if msg := adoptedRecordingLevelRefusal(choice); msg != "" && s.cfg.RecordingStore != nil { // a server that keeps no recordings records no run, whatever the level
 		return refuseAt("recording", msg)
+	}
+	var outputFloor types.RecordingOutput
+	if !f.ceiling.Operator {
+		outputFloor = f.ceiling.Spec.RecordingOutput
+	}
+	if msg := adoptedRecordingOutputRefusal(f.spec, outputFloor); msg != "" {
+		return refuseAt("recording_output", msg)
 	}
 	if s.adoptedRedirectRefusal(f.r, *f.req, f.spec).write(s, f.w, f.r) {
 		return false

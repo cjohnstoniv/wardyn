@@ -38,6 +38,10 @@ type CreateRunOptions struct {
 	// IdempotencyKey is sent as the Idempotency-Key header. Empty means a fresh UUID. Use your
 	// own stable value (a CI build and job id) when a re-run of the same job must not start a
 	// second run. 1 to 255 visible ASCII characters.
+	//
+	// An adopted run (Workload.Kind WorkloadAdopted) is created without a key: its answer carries a
+	// one-time ticket the server keeps for no replay. Its create sends no Idempotency-Key, and
+	// setting one is refused before any request is sent.
 	IdempotencyKey string
 
 	// Retry makes up to three attempts in all, with the same key and the same bytes, when the answer
@@ -49,8 +53,15 @@ type CreateRunOptions struct {
 	// error or a proxy 5xx, the client reads /healthz and does not retry unless the server reports
 	// idempotent_run_create. That check sees the replica that answers it, not the others behind
 	// a load balancer, so a mixed pair is still unsafe.
+	//
+	// An adopted create is one request and is never repeated: without a key a repeat could make a
+	// second run, and its ticket is answered once. Setting Retry for one is refused before any
+	// request is sent; a lost answer is returned as the error, so list your runs before creating again.
 	Retry bool
 }
+
+// errAdoptedCreateOptions refuses a key or a retry on an adopted create, which takes neither.
+var errAdoptedCreateOptions = errors.New("an adopted run's answer carries a one-time ticket, so its create takes no Idempotency-Key and is never retried: leave IdempotencyKey empty and Retry off")
 
 // CreateRunWith is CreateRun with a chosen key and optional retries. The body is encoded once and
 // every attempt sends the same bytes and key. CreateRunResult.Replayed reports an answer replayed
@@ -58,11 +69,24 @@ type CreateRunOptions struct {
 //
 // The retry waits 1 s then 2 s, and a 409 in-flight answer waits for its Retry-After (at most
 // 5 s). A create still being answered after the third attempt returns the 409. All waits end with ctx.
+//
+// An adopted run is created by one request with no key, and CreateRunResult.AdoptionTicket holds its
+// one-time ticket.
 func (c *Client) CreateRunWith(ctx context.Context, req CreateRunRequest, opts CreateRunOptions) (CreateRunResult, error) {
 	var zero CreateRunResult
 	body, err := json.Marshal(req)
 	if err != nil {
 		return zero, fmt.Errorf("marshal request body: %w", err)
+	}
+	if req.Workload != nil && req.Workload.Kind == WorkloadAdopted {
+		if opts.IdempotencyKey != "" || opts.Retry {
+			return zero, errAdoptedCreateOptions
+		}
+		out, _, err := c.createRunOnce(ctx, body, "")
+		if err != nil {
+			return zero, err
+		}
+		return out, nil
 	}
 	key := opts.IdempotencyKey
 	if key == "" {
@@ -138,8 +162,9 @@ func (c *Client) honoursRunCreateKey(ctx context.Context) bool {
 	return json.Unmarshal(raw, &h) == nil && h.IdempotentRunCreate
 }
 
-// createRunOnce sends one POST /api/v1/runs. It returns the response header on success and on a
-// non-2xx answer, so the caller can read Retry-After.
+// createRunOnce sends one POST /api/v1/runs, with key as its Idempotency-Key unless key is empty (an
+// adopted create). It returns the response header on success and on a non-2xx answer, so the caller can
+// read Retry-After.
 func (c *Client) createRunOnce(ctx context.Context, body []byte, key string) (CreateRunResult, http.Header, error) {
 	var out CreateRunResult
 	req, err := c.newRequest(ctx, http.MethodPost, "/api/v1/runs", bytes.NewReader(body), true)
@@ -147,7 +172,9 @@ func (c *Client) createRunOnce(ctx context.Context, body []byte, key string) (Cr
 		return out, nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set(IdempotencyKeyHeader, key)
+	if key != "" {
+		req.Header.Set(IdempotencyKeyHeader, key)
+	}
 	// The key would make net/http call this POST replayable, and on a reused connection that resets before the
 	// headers the transport would send it again by itself, even with Retry off or against a server that
 	// ignores the key. Without GetBody it cannot: every repeat is made by the loop in CreateRunWith.

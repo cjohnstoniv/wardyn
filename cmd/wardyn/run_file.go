@@ -4,7 +4,11 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -58,4 +62,38 @@ func runFileRequest(cmd *cobra.Command, c *sdk.Client, file, title, description 
 	}
 	req.Title, req.Description = title, description
 	return req, nil
+}
+
+// errAdoptedIdempotencyKey refuses --idempotency-key on a document whose workload is adopted, before anything is sent.
+var errAdoptedIdempotencyKey = errors.New("--idempotency-key cannot be used with an adopted workload: its answer carries a one-time ticket the server keeps for no replay, so the run is created once, without a key. Remove --idempotency-key")
+
+// adoptedRun reports whether req creates an adopted run, whose create takes no Idempotency-Key and whose answer
+// alone carries its ticket.
+func adoptedRun(req sdk.CreateRunRequest) bool {
+	return req.Workload != nil && req.Workload.Kind == sdk.WorkloadAdopted
+}
+
+// printAdoption prints an adopted run's one-time ticket and its adoption view. The ticket is in the create's answer
+// only and cannot be read again, so this is the one place it is shown.
+func printAdoption(w io.Writer, run sdk.CreateRunResult) {
+	if run.AdoptionTicket != "" {
+		fmt.Fprintf(w, "  adoption ticket (shown once; it cannot be read again): %s\n", run.AdoptionTicket)
+	}
+	a := run.Adoption
+	if a == nil {
+		return
+	}
+	fmt.Fprintf(w, "  adoption: namespace %s, state %s\n", a.Namespace, a.State)
+	if p := a.PodRequirements; p != nil {
+		labels := make([]string, 0, len(p.Labels))
+		for _, k := range slices.Sorted(maps.Keys(p.Labels)) {
+			labels = append(labels, k+"="+p.Labels[k])
+		}
+		fmt.Fprintf(w, "  the pod must carry: scheduling gate %s, the ticket in annotation %s, labels %s, config maps %s and %s",
+			p.SchedulingGate, p.TicketAnnotation, strings.Join(labels, ","), p.EnvConfigMap, p.CAConfigMap)
+		if p.RuntimeClassName != "" {
+			fmt.Fprintf(w, ", runtime class %s", p.RuntimeClassName)
+		}
+		fmt.Fprintln(w)
+	}
 }
