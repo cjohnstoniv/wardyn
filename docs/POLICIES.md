@@ -1470,6 +1470,7 @@ An admin can pin tools when attaching the server: `mcp.tool_pins` maps each tool
 - **Operator-authored, and never a command string** — an app is a name, a port and a path; what actually starts is the launcher convention `/usr/local/bin/wardyn-ui-<name>` inside the image.
 - The relay serves **only** a declared port; anything else is refused naming this field, and `ssh -L` stays the escape hatch for an undeclared port.
 - At most 8 apps per policy.
+- The launcher is started with the app's port in `WARDYN_UI_PORT`. The shipped `novnc` launcher binds it.
 - Declaring an app grants nothing on its own: the gateway is off unless the deployment sets `WARDYN_UI_SANDBOX_LISTEN`, and every relay session still needs an owner-or-admin single-use ticket.
 - See [UI-SANDBOXES.md](UI-SANDBOXES.md) for the gateway itself — how a session is opened, what the image has to ship, and what is (and is not) recorded.
 

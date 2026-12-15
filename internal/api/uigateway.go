@@ -743,6 +743,8 @@ func (s *Server) uiEnsureApp(ctx context.Context, run types.AgentRun, sess uiSes
 // an integer port, validateUIApps), so neither can carry a shell metacharacter; they are quoted anyway.
 // ponytail: no setsid/nohup. The exec has no TTY, so there is no SIGHUP to survive; the launched process is reparented to the
 // sandbox's PID 1 and dies with the sandbox — which is exactly the lifetime a relayed app should have.
+// The launcher gets the declared port as WARDYN_UI_PORT, so an image that serves the port it is told cannot be
+// reached on another one; a launcher that ignores the variable serves its own port as before.
 // seedPolls is how many half-second polls a missing launcher waits for the port before exit 3: 0 answers at once; a seeded run's
 // startup command may still be opening it, and then the answer is exit 0. Only a shell startup command is waited for: a harness
 // prompt seed (WARDYN_INTERACTIVE_START is agent) starts no server. After the wait an application run answers 6, not 3. The
@@ -769,7 +771,7 @@ if ! [ -x "$b" ]; then
   [ "${WARDYN_APPLICATION_RUN:-}" = 1 ] && exit 6
   exit 3
 fi
-"$b" >/dev/null 2>&1 </dev/null &
+WARDYN_UI_PORT="$p" "$b" >/dev/null 2>&1 </dev/null &
 i=0
 while [ "$i" -lt %[4]d ]; do
   sleep 0.5
