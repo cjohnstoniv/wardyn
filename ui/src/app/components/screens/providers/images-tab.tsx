@@ -45,6 +45,7 @@ import { PageContainer } from "../../wardyn/page-container";
 import { PageHeader } from "../../wardyn/page-header";
 import { Chip } from "../../wardyn/primitives";
 import { EmptyState, TableSkeleton } from "../../wardyn/states";
+import { Notice } from "../../wardyn/notice";
 
 const withMono = makeMono(["--image"]);
 
@@ -298,11 +299,10 @@ function AddImageDialog({
         </DialogHeader>
         {partial ? (
           <div className="space-y-4">
-            <div className="flex flex-col gap-1 rounded-lg bg-danger-subtle p-3 text-body text-danger">
-              <b className="font-semibold">{partial.held ? AVAILABILITY.CREATE_HELD_TITLE : AVAILABILITY.CREATE_PARTIAL_TITLE}</b>
-              <span>{partial.message}</span>
-              <span>{partial.held ? AVAILABILITY.CREATE_HELD_IMAGE : AVAILABILITY.CREATE_PARTIAL_IMAGE}</span>
-            </div>
+            <Notice tone="danger" title={partial.held ? AVAILABILITY.CREATE_HELD_TITLE : AVAILABILITY.CREATE_PARTIAL_TITLE}>
+              <p>{partial.message}</p>
+              <p>{partial.held ? AVAILABILITY.CREATE_HELD_IMAGE : AVAILABILITY.CREATE_PARTIAL_IMAGE}</p>
+            </Notice>
             <div className="border-t border-border pt-4">
               <AvailabilityControl kind="image" value={partial.entry.image} adminsOnly />
             </div>

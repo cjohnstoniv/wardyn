@@ -56,6 +56,7 @@ import { useRunDataOut } from "./run-detail/use-run-data-out";
 import { cn } from "../ui/utils";
 import { CliLane, GetTheCli } from "./run-detail/get-the-cli";
 import { orgCAFingerprints } from "../../lib/cli-install";
+import { Notice } from "../wardyn/notice";
 
 // Exported for run-detail-ssh.test.tsx: standalone-testable without mounting
 // the whole screen's run/grants/egress/approvals/audit/recording fetch graph.
@@ -289,34 +290,35 @@ export function ConnectSSHCard({ run }: { run: RunDetail }) {
         )}
 
       {sshOn && !hasKeys && (
-        <div className="mb-3 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2.5">
-          <p className="text-xs font-medium text-foreground">Add your SSH key first</p>
-          <p className="mt-0.5 text-meta leading-relaxed text-muted-foreground">
-            The command below is real, but no key is registered to connect with yet.
-          </p>
-          {/* Manage SSH keys leads to the member-mode account page and would end a helper's access: plain words for them. */}
-          {!asHelper && (
-            <Button asChild size="sm" className="mt-2">
-              <Link to="/account">
-                <KeyRound className="size-3.5" /> Manage SSH keys
-              </Link>
-            </Button>
-          )}
-        </div>
+        <Notice
+          tone="warning"
+          title="Add your SSH key first"
+          className="mb-3"
+          actions={
+            /* Manage SSH keys leads to the member-mode account page and would end a helper's access: plain words for them. */
+            !asHelper && (
+              <Button asChild size="sm">
+                <Link to="/account">
+                  <KeyRound className="size-3.5" /> Manage SSH keys
+                </Link>
+              </Button>
+            )
+          }
+        >
+          <p>The command below is real, but no key is registered to connect with yet.</p>
+        </Notice>
       )}
 
       {sshOn && helperKeysRefused && (
-        <div className="mb-3 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2.5">
-          <p className="text-meta leading-relaxed text-muted-foreground">
-            Your registered SSH keys cannot open this run: the gateway takes only a fresh, uncapped admin key for someone else&apos;s run.
-          </p>
-        </div>
+        <Notice tone="warning" compact className="mb-3">
+          Your registered SSH keys cannot open this run: the gateway takes only a fresh, uncapped admin key for someone else&apos;s run.
+        </Notice>
       )}
 
       {sshOn && proxyRefused && (
-        <div className="mb-3 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2.5">
-          <p className="text-meta leading-relaxed text-muted-foreground">{RUN_SSH.PROXY_REFUSED}</p>
-        </div>
+        <Notice tone="warning" compact className="mb-3">
+          {RUN_SSH.PROXY_REFUSED}
+        </Notice>
       )}
 
       {sshOn && (
@@ -451,12 +453,9 @@ export function ConnectSSHCard({ run }: { run: RunDetail }) {
                 helper={asHelper}
               >
                 {appError?.app === app.name && (
-                  <div className="mt-2 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2.5">
-                    <p className="text-xs font-medium text-foreground">
-                      {UI_APPS_LANE.errorTitle(appError.app)}
-                    </p>
+                  <Notice tone="warning" title={UI_APPS_LANE.errorTitle(appError.app)} className="mt-2">
                     {appError.message.startsWith(UI_APPS_LAUNCHER_MISSING_PREFIX) && (
-                      <p className="mt-0.5 text-meta leading-relaxed text-muted-foreground">
+                      <p className="text-meta leading-relaxed">
                         {monoTokens(
                           UI_APPS_LANE.errorLauncher(app.name),
                           `/usr/local/bin/wardyn-ui-${app.name}`,
@@ -464,10 +463,8 @@ export function ConnectSSHCard({ run }: { run: RunDetail }) {
                         )}
                       </p>
                     )}
-                    <p className="mt-1.5 font-mono text-meta leading-relaxed text-muted-foreground">
-                      {appError.message}
-                    </p>
-                  </div>
+                    <p className="mt-1.5 font-mono text-meta leading-relaxed">{appError.message}</p>
+                  </Notice>
                 )}
               </UIAppRow>
               ),
