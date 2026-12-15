@@ -248,23 +248,14 @@ func runCmd(client clientFn) *cobra.Command {
 			if dryRun {
 				return printPreflight(cmd.Context(), cmd.OutOrStdout(), client(), body, createJSON)
 			}
-			if idempotencyKey != "" && adoptedRun(body) {
-				return errAdoptedIdempotencyKey
-			}
-			run, err := client().CreateRunWith(cmd.Context(), body, sdk.CreateRunOptions{IdempotencyKey: idempotencyKey})
+			run, err := createRun(cmd.Context(), client(), body, idempotencyKey)
 			if err != nil {
 				return err
 			}
 			if createJSON {
 				// waitForRun prints and warnings go to stderr, so stdout stays
 				// exactly one JSON object (the created run) for scripts to parse.
-				// An adopted run's object also carries adoption_ticket and adoption:
-				// this answer is the only one with its ticket.
-				var created any = run.AgentRun
-				if adoptedRun(body) {
-					created = run
-				}
-				if err := emitJSON(cmd.OutOrStdout(), created); err != nil {
+				if err := emitJSON(cmd.OutOrStdout(), createdJSON(body, run)); err != nil {
 					return err
 				}
 			} else {
