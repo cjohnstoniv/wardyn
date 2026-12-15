@@ -432,14 +432,14 @@ test.describe("drives — the editor offers what this deployment can mount, and 
     await expect(editor.getByText(DRIVES.FIELD_BACKEND, { exact: true })).toBeVisible();
     const offered = target === "k8s" ? K8S_BACKENDS : DOCKER_BACKENDS;
     for (const label of BACKEND_LABELS) {
-      await expect(editor.getByRole("button", { name: label })).toHaveCount(offered.includes(label) ? 1 : 0);
+      await expect(editor.getByRole("radio", { name: label })).toHaveCount(offered.includes(label) ? 1 : 0);
     }
 
     // A share this deployment cannot bind is OFFERED WITH ITS REASON, never
     // offered and refused: with no WARDYN_USER_DRIVE_HOST_ROOTS set, the option
     // is disabled and the reason IS its hint.
     if (target === "docker") {
-      const share = editor.getByRole("button", { name: DRIVES.BACKEND_HOST_PATH });
+      const share = editor.getByRole("radio", { name: DRIVES.BACKEND_HOST_PATH });
       if (roots) {
         await expect(share).toBeEnabled();
         await expect(editor.getByText(DRIVES.BACKEND_UNAVAILABLE_DOCKER_ROOTS)).toHaveCount(0);
@@ -938,7 +938,7 @@ test.describe("drives — the admin's authoring walk (needs a runner that can mo
     // The managed volume this runner can mount. Selected explicitly rather
     // than trusted to be the default, because the default is whatever the
     // deployment offers first.
-    await editor.getByRole("button", { name: DRIVES.BACKEND_DOCKER_VOLUME }).click();
+    await editor.getByRole("radio", { name: DRIVES.BACKEND_DOCKER_VOLUME }).click();
     await page.locator("#drive-size").fill("10240");
     await editor.getByRole("switch", { name: DRIVES.FIELD_WRITABLE }).click();
     await page.locator("#drive-reclaim-retain").click();
@@ -1052,19 +1052,19 @@ test.describe("drives — the admin's authoring walk (needs a runner that can mo
     const editor = page.getByTestId("drives-drive-editor");
 
     // The derived id is offered for a MANAGED drive…
-    await expect(editor.getByRole("button", { name: DRIVES.HOME_HASH })).toBeEnabled();
+    await expect(editor.getByRole("radio", { name: DRIVES.HOME_HASH })).toBeEnabled();
 
     // …and a host share, if this deployment sets no roots, is offered with its
     // REASON rather than offered and refused. Whichever half this deployment
     // is in, the option and its explanation travel together.
-    const share = editor.getByRole("button", { name: DRIVES.BACKEND_HOST_PATH });
+    const share = editor.getByRole("radio", { name: DRIVES.BACKEND_HOST_PATH });
     if (await share.isDisabled()) {
       await expect(editor.getByText(DRIVES.BACKEND_UNAVAILABLE_DOCKER_ROOTS)).toBeVisible();
     } else {
       await share.click();
       // A share's directories are named by the corporation's own directory,
       // so the derived id cannot name one: disabled here, refused on the API.
-      await expect(editor.getByRole("button", { name: DRIVES.HOME_HASH })).toBeDisabled();
+      await expect(editor.getByRole("radio", { name: DRIVES.HOME_HASH })).toBeDisabled();
       await expect(page.locator("#drive-host-root")).toBeVisible();
       await expect(editor.getByText(DRIVES.HOST_ROOT_HINT)).toBeVisible();
     }
