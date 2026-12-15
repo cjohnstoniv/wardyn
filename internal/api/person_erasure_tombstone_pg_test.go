@@ -151,3 +151,77 @@ func TestPersonErasureBlanksARunTombstonedMidPassPG(t *testing.T) {
 		t.Fatalf("the tombstone the sweep wrote mid-pass names %q (%v), want no creator", by, err)
 	}
 }
+
+// failingRunsDeleter is an FSStore whose DeleteRuns fails before it touches the directory, as a filesystem that cannot
+// even open its root fails.
+type failingRunsDeleter struct{ *recording.FSStore }
+
+func (failingRunsDeleter) DeleteRuns(context.Context, []string) (int, error) {
+	return 0, errors.New("recording root unavailable")
+}
+
+// TestPersonErasureRetryAfterFailedDeletionAndRetentionPG: an erasure marks a kept run's recording erased, then the
+// filesystem deletion fails before it removes anything. The run history retention sweep then deletes the run. A
+// retry of the erasure still finds the run through its tombstone, deletes the cast, and only then blanks the
+// tombstone's creator.
+func TestPersonErasureRetryAfterFailedDeletionAndRetentionPG(t *testing.T) {
+	pool := throwawayPGPool(t)
+	ctx := context.Background()
+	pg := store.NewPG(pool)
+	dir := t.TempDir()
+	fs, err := recording.NewFSStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const person = "erase-me@example.com"
+	now := time.Now().UTC()
+	id := uuid.New()
+	if _, err := pg.CreateRun(ctx, types.AgentRun{ID: id, CreatedAt: now, UpdatedAt: now, CreatedBy: person,
+		Agent: "claude-code", Repo: "octocat/Hello-World", Task: "erasure", ConfinementClass: types.CC2, State: types.RunRunning,
+		SPIFFEID: "spiffe://wardyn.test/agent-run/" + id.String(), RunnerTarget: "docker"}); err != nil {
+		t.Fatalf("create run: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET state = 'COMPLETED', sandbox_ref = '', ended_at = now() - interval '1 day' WHERE id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	saveOutputCast(t, fs, id, `{"version":2}`+"\n")
+
+	failed := New(Config{Store: pg, RecordingStore: failingRunsDeleter{fs}})
+	if _, err := failed.eraseRecordingsOf(ctx, person); err == nil {
+		t.Fatal("eraseRecordingsOf with a failing recording store succeeded, want its error")
+	}
+	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET ended_at = now() - interval '40 days' WHERE id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := pg.DeleteExpiredRuns(ctx, 30*24*time.Hour, 100); err != nil || n != 1 {
+		t.Fatalf("DeleteExpiredRuns after the failed pass = %d, %v; want 1", n, err)
+	}
+
+	detail, err := New(Config{Store: pg, RecordingStore: fs}).eraseRecordingsOf(ctx, person)
+	if err != nil {
+		t.Fatalf("eraseRecordingsOf retry: %v", err)
+	}
+	if got, _ := detail.(map[string]any); got["recordings"] != 1 || got["runs_fenced"] != 1 || got["tombstoned_runs"] != 1 {
+		t.Fatalf("retry detail = %v, want 1 recording, 1 run fenced and its tombstone blanked", detail)
+	}
+	if _, err := fs.OpenCast(ctx, id.String()); !errors.Is(err, recording.ErrErased) {
+		t.Errorf("the recording after the retry: %v, want erased", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if ext := filepath.Ext(e.Name()); strings.HasPrefix(e.Name(), id.String()) && (ext == ".cast" || ext == ".log") {
+			t.Errorf("recording file %s survived the retry", e.Name())
+		}
+	}
+	var by string
+	if err := pool.QueryRow(ctx, `SELECT created_by FROM run_history_tombstones WHERE run_id = $1`, id).Scan(&by); err != nil || by != "" {
+		t.Fatalf("tombstone after the retry names %q (%v), want no creator", by, err)
+	}
+	var owed int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM recording_erasure_pending WHERE run_id = $1`, id).Scan(&owed); err != nil || owed != 0 {
+		t.Fatalf("deletion still owed after the retry: %d rows, %v; want none", owed, err)
+	}
+}
