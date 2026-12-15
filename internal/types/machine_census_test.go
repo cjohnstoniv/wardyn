@@ -78,7 +78,7 @@ var isVMCensus = map[string]censusSite{
 	"api/uigateway_desktop.go:uiEnterDesktop":                   {1, isVMAnyVM, "a VM's desktop is the one door a Windows run has"},
 	"api/via_org.go:handleViaOrg":                               {1, isVMAnyVM, "the relay mark counts for any VM guest's flow"},
 	"api/workspace_run.go:takeRecordCapture":                    {1, isVMAnyVM, "the host eBPF sensor is blind inside any VM guest, a Windows one too, so the recorded capture says so"},
-	"runner/docker/driver_network.go:runNetworkAndProxy":        {1, isVMAnyVM, "a VM's proxy serves the guest's relay"},
+	"runner/docker/driver_network.go:runNetworkAndProxyTimed":   {1, isVMAnyVM, "a VM's proxy serves the guest's relay"},
 	"runner/docker/naming.go:labelClass":                        {1, isVMAnyVM, "every VM path is enforced at CC3, a Windows VM too, so its objects are labelled CC3"},
 	"runner/remote/substrate.go:CreateSandbox":                  {2, isVMAnyVM, "a VM spec goes through the runner's VM caps check and is remembered as a VM"},
 	"runner/runneragent/dispatch.go:create":                     {1, isVMAnyVM, "create_vm starts any VM kind"},
