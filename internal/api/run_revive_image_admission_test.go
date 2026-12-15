@@ -397,6 +397,9 @@ func wantConventionNotAdmitted(t *testing.T, f *reviveFixture, a *fakeAdmitter, 
 		!strings.Contains(body, "Start a new run to use an allowed image") {
 		t.Fatalf("revive = %d %s; want 403 %s naming %q, with the revive sentence", code, body, reviveNotAdmitted, shown)
 	}
+	if shown == reviveSavedImage && strings.Contains(body, convRef) {
+		t.Errorf("revive body %s names the stored reference %q, want only %q", body, convRef, reviveSavedImage)
+	}
 	if r, n := a.calls(); r != 0 || n != 0 {
 		t.Errorf("admitter asked %d Require / %d Admit; an unrecorded convention image must not be checked by its tag", r, n)
 	}

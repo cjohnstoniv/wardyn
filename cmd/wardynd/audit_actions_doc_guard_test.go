@@ -5,6 +5,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -618,6 +619,51 @@ func TestAuditActionsDoc_PinnedRowsListTheirEmittedFields(t *testing.T) {
 		if !slices.Contains(dataFieldsCell(t, root, pin.action), pin.field) {
 			t.Errorf("%s passes data field %q but docs/AUDIT-ACTIONS.md's %s row does not list it", pin.file, pin.field, pin.action)
 		}
+	}
+}
+
+// TestAuditActionsDoc_ConditionalEmitKeysAreDocumented extends the "read it back out of the source" method of
+// TestAuditActionsDoc_UIOpenCloseDataFieldsMatchTheEmit to the conditional fields the pinned rows once left out:
+// for each row, every key of the emit site's map literal must be in that action's Data-fields cell. The emit is
+// found by its action string in its source file, and among that action's literals by a text only the row's own
+// emit carries (marker); must is a key that literal has to pass, so a literal that dropped it fails here instead of
+// passing with fewer keys. This checks keys against the doc one way only: a documented field the emit no longer
+// passes is the other guards' business.
+func TestAuditActionsDoc_ConditionalEmitKeysAreDocumented(t *testing.T) {
+	root := repoRoot(t)
+	keyLit := regexp.MustCompile(`"([a-z0-9_]+)":`)
+	for _, row := range []struct{ name, action, file, marker, must string }{
+		{"run.exec interactive_prepare", "run.exec", "internal/api/runs_dispatch_start.go", `"interactive_prepare"`, "exit_code"},
+		{"run.revive pool refusal", "run.revive", "internal/api/run_revive.go", `"pool_id"`, "pool_id"},
+		{"run.revive runner refusal", "run.revive", "internal/api/run_revive.go", `"runner_id"`, "runner_id"},
+		{"source.scan success", "source.scan", "internal/api/source_scan.go", `"suggested_egress"`, "suggested_egress"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			src, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(row.file)))
+			if err != nil {
+				t.Fatalf("read %s: %v — re-anchor this guard", row.file, err)
+			}
+			// The action literal, then the call's arguments (no brace among them), then the map literal.
+			call := regexp.MustCompile(`"` + regexp.QuoteMeta(row.action) + `",[^{]*mustJSON\(map\[string\]any\{([^}]*)\}`)
+			emitted := map[string]bool{}
+			for _, m := range call.FindAllSubmatch(src, -1) {
+				if !strings.Contains(string(m[1]), row.marker) {
+					continue
+				}
+				for _, kv := range keyLit.FindAllSubmatch(m[1], -1) {
+					emitted[string(kv[1])] = true
+				}
+			}
+			if len(emitted) == 0 || !emitted[row.must] {
+				t.Fatalf("found no %s emit in %s whose map literal passes %s (keys %v) — re-anchor this guard", row.action, row.file, row.must, slices.Sorted(maps.Keys(emitted)))
+			}
+			docSet := dataFieldsCell(t, root, row.action)
+			for _, k := range slices.Sorted(maps.Keys(emitted)) {
+				if !slices.Contains(docSet, k) {
+					t.Errorf("%s emits data field %q (%s) but docs/AUDIT-ACTIONS.md's row does not list it", row.action, k, row.file)
+				}
+			}
+		})
 	}
 }
 
