@@ -85,9 +85,11 @@
   kind relays unfiltered, so declare the kind on it, or on the ceiling's entry for it (a policy under that ceiling
   keeps the kind).
 - The shipped `novnc` launcher binds the port the policy declares (`WARDYN_UI_PORT`) and no other TCP port.
-  x11vnc is reached through a unix socket, so a second app on 6080 or 5900 finds nothing there.
-  A derived image's older launcher ignores the variable and keeps serving 6080.
-- An SSH port forward to the VNC port is outside the relay. A ceiling that blocks copy out should list its `ui_apps`:
+  x11vnc is reached through a unix socket, so a second app on 6080 or 5900 finds nothing there, unless something in the
+  sandbox listens there.
+- An image with an older launcher (a pre-0.12 `agent-novnc`, or a derived image carrying its own) keeps serving 6080
+  and TCP 5900.
+- An SSH port forward to the desktop's declared port is outside the relay (it needs the SSH grant). A ceiling that blocks copy out should list its `ui_apps`:
   a policy under a ceiling with no list may declare any app.
 - The desktop page comes from the sandbox, so these rules stop ordinary copy and paste; they are not a boundary against
   a run built to get data out.

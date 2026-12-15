@@ -9,8 +9,8 @@
 # It runs the image with the runner's hardening (no capabilities, no-new-privileges,
 # /tmp tmpfs) and no network, and drives the launcher as the agent, one docker exec
 # per step:
-#   L1. WARDYN_UI_PORT=7000: the launcher listens on 7000 and nothing listens on
-#       6080 or 5900 (read from /proc/net/tcp, which is world-readable);
+#   L1. WARDYN_UI_PORT=7000: the launcher listens on 7000 and the LISTEN set is only
+#       that port (read from /proc/net/tcp*, which is world-readable), also with x11vnc running;
 #   L2. no variable: it listens on 6080, and still nothing on 5900; a value that is
 #       not a port (abc, 0, 65536) exits 2 and starts nothing;
 #   L4. a TCP connect to 5900 is refused, the unix socket answers the RFB
@@ -44,6 +44,8 @@ listening() {
 }
 hex() { printf '%04X' "$1"; }
 has() { grep -qx "$(hex "$2")" <<<"$1"; }
+# only SET PORT: SET is exactly the one listener PORT.
+only() { [ "$1" = "$(hex "$2")" ]; }
 
 # wait_port C PORT: the launcher is up when PORT is listening, within the gateway's 20 s.
 wait_port() {
@@ -61,9 +63,8 @@ start wardyn-novnc-gate-l1-$$
 docker exec -d -u 1000:1000 -e WARDYN_UI_PORT=7000 wardyn-novnc-gate-l1-$$ /usr/local/bin/wardyn-ui-novnc
 wait_port wardyn-novnc-gate-l1-$$ 7000 || fail "L1: nothing listens on 7000 after 30s"
 L=$(listening wardyn-novnc-gate-l1-$$)
-has "$L" 6080 && fail "L1: 6080 is listening with WARDYN_UI_PORT=7000"
-has "$L" 5900 && fail "L1: 5900 is listening"
-pass "L1: WARDYN_UI_PORT=7000 listens on 7000, not on 6080 or 5900"
+only "$L" 7000 || fail "L1: the LISTEN set is [$(tr '\n' ' ' <<<"$L")], want only 1B58 (7000)"
+pass "L1: WARDYN_UI_PORT=7000 listens on 7000 and on nothing else"
 
 # L4: the TCP RFB port answers nothing; the unix socket answers the RFB banner.
 if docker exec -u 1000:1000 wardyn-novnc-gate-l1-$$ socat -u /dev/null TCP:127.0.0.1:5900 2>/dev/null; then
@@ -73,7 +74,7 @@ if docker exec -u 1000:1000 wardyn-novnc-gate-l1-$$ socat -u /dev/null TCP:127.0
 	fail "L4: a TCP connect to 127.0.0.1:6080 succeeded"
 fi
 BANNER=$(docker exec -u 1000:1000 wardyn-novnc-gate-l1-$$ sh -c \
-	'sleep 0.5 | socat - UNIX-CONNECT:"${TMPDIR:-/tmp}/wardyn-novnc-$(id -u)/vnc.sock"' 2>/dev/null | head -c 12 || true)
+	'sleep 0.5 | socat - UNIX-CONNECT:/tmp/wardyn-novnc-$(id -u)/vnc.sock' 2>/dev/null | head -c 12 || true)
 [ "$BANNER" = "RFB 003.008" ] || fail "L4: the unix socket answered '$BANNER', want 'RFB 003.008'"
 PAGE=$(docker exec -u 1000:1000 wardyn-novnc-gate-l1-$$ sh -c \
 	'printf "GET /vnc.html HTTP/1.0\r\n\r\n" | socat - TCP:127.0.0.1:7000' 2>/dev/null | head -n 1 || true)
@@ -93,22 +94,30 @@ while b"RFB 003." not in buf and len(buf) < 4096:
     if not d:
         break
     buf += d
-print("101" if b" 101 " in buf.split(b"\r\n")[0] else "no101", "RFB" if b"RFB 003." in buf else "noRFB")
+ports = set()
+for f in ("/proc/net/tcp", "/proc/net/tcp6"):
+    for line in open(f).read().split("\n")[1:]:
+        c = line.split()
+        if len(c) > 3 and c[3] == "0A":
+            ports.add(c[1].rsplit(":", 1)[1].upper())
+# The connection is still open here, so x11vnc is running: its listeners are in the sample.
+print("101" if b" 101 " in buf.split(b"\r\n")[0] else "no101", "RFB" if b"RFB 003." in buf else "noRFB", " ".join(sorted(ports)))
 PY
 )
-[ "$WS" = "101 RFB" ] || fail "L4: a WebSocket on 7000 answered '$WS', want '101 RFB'"
+[ "$WS" = "101 RFB 1B58" ] || fail "L4: a WebSocket on 7000 answered '$WS', want '101 RFB 1B58' (the LISTEN set with x11vnc running is only 7000)"
 pass "L4: 5900 and 6080 refuse; the unix socket answers RFB 003.008; noVNC serves its page on 7000"
 
 # L2: no variable keeps 6080, with nothing on 5900.
 start wardyn-novnc-gate-l2-$$
 docker exec -d -u 1000:1000 wardyn-novnc-gate-l2-$$ /usr/local/bin/wardyn-ui-novnc
 wait_port wardyn-novnc-gate-l2-$$ 6080 || fail "L2: nothing listens on 6080 after 30s"
-has "$(listening wardyn-novnc-gate-l2-$$)" 5900 && fail "L2: 5900 is listening"
-pass "L2: no WARDYN_UI_PORT listens on 6080, not on 5900"
+L=$(listening wardyn-novnc-gate-l2-$$)
+only "$L" 6080 || fail "L2: the LISTEN set is [$(tr '\n' ' ' <<<"$L")], want only 1798 (6080)"
+pass "L2: no WARDYN_UI_PORT listens on 6080 and on nothing else"
 
 # L2: a value that is not a port exits 2 and starts nothing.
 start wardyn-novnc-gate-bad-$$
-for v in abc 0 65536; do
+for v in abc 0 65536 99999999999999999999; do
 	set +e
 	docker exec -u 1000:1000 -e WARDYN_UI_PORT="$v" wardyn-novnc-gate-bad-$$ /usr/local/bin/wardyn-ui-novnc >/dev/null 2>&1
 	rc=$?
@@ -116,6 +125,6 @@ for v in abc 0 65536; do
 	[ "$rc" -eq 2 ] || fail "L2: WARDYN_UI_PORT='$v' exited $rc, want 2"
 done
 [ -z "$(listening wardyn-novnc-gate-bad-$$)" ] || fail "L2: a refused launch left a TCP listener"
-pass "L2: abc, 0 and 65536 exit 2 and start nothing"
+pass "L2: abc, 0, 65536 and a 20-digit value exit 2 and start nothing"
 
 echo "test-image-novnc: PASS"

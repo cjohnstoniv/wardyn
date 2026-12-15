@@ -34,7 +34,7 @@ if [ "${1:-}" = "--help" ]; then
 fi
 
 case $PORT in
-'' | *[!0-9]*)
+'' | *[!0-9]* | ??????*)
 	echo "wardyn-ui-novnc: WARDYN_UI_PORT must be a port number, got '$PORT'" >&2
 	exit 2
 	;;
@@ -75,18 +75,27 @@ openbox >/dev/null 2>&1 &
 xterm -geometry 100x30+40+40 >/dev/null 2>&1 &
 
 # 4. x11vnc, unauthenticated, behind a unix socket in a 0700 directory and on
-#    no TCP port at all: the only way in is websockify below, for which the
-#    gateway is the auth boundary (a single-use ticket + the relay cookie),
+#    no TCP port at all: the way in is websockify below, for which the
+#    gateway is the auth boundary (a process of this user can open the socket
+#    too) (a single-use ticket + the relay cookie),
 #    exactly as code-server runs --auth none beside it. x11vnc's own listener
 #    is not used: `-unixsock -rfbport 0` still opens a TCP listener on port
 #    5900 (on IPv6, and dual-stack when -localhost is absent), so socat owns
-#    the socket and runs one `x11vnc -inetd` per viewer connection. -shared
+#    the socket and runs one `x11vnc -inetd` per viewer connection. The path
+#    is fixed (a TMPDIR from a component could carry ',' or ':' into socat's
+#    address). -shared
 #    lets a reconnect attach to the same session; -safer, -norc and -nocmds
 #    shut the remote-control and rc-file channels. The display comes from
 #    $DISPLAY: socat splits an EXEC line on every ':', so "-display :1" breaks it.
-S="${TMPDIR:-/tmp}/wardyn-novnc-$(id -u)"
-mkdir -p "$S"
-chmod 0700 "$S"
+S="/tmp/wardyn-novnc-$(id -u)"
+if [ -e "$S" ] || [ -L "$S" ]; then
+	if [ -L "$S" ] || [ ! -d "$S" ] || [ "$(stat -c %a:%u "$S")" != "700:$(id -u)" ]; then
+		echo "wardyn-ui-novnc: $S exists and is not a 0700 directory owned by this user" >&2
+		exit 1
+	fi
+else
+	mkdir -m 0700 "$S"
+fi
 rm -f "$S/vnc.sock"
 socat "UNIX-LISTEN:$S/vnc.sock,fork,mode=0600" \
 	"EXEC:x11vnc -inetd -safer -norc -nocmds -shared -quiet -nopw" >/dev/null 2>&1 &
