@@ -406,6 +406,9 @@ func TestMCPOperationKeyReserveRefusalLeavesNoSendRecord(t *testing.T) {
 		t.Fatalf("reserves %d, send records %+v, upstream hits %d, send %+v; want one reserve and none of the rest",
 			len(rcp.posted()), recs, hits, cp.send("step-1"))
 	}
+	if b, id := rcp.posted()[0], uuid.UUID(onlyRow(t, cp)); b.Cause != reserveCauseApproval || b.ApprovalID == nil || *b.ApprovalID != id {
+		t.Fatalf("reserve body = %+v, want cause %s naming approval %s", b, reserveCauseApproval, id)
+	}
 	rcp.status.Store(http.StatusAccepted)
 	if rec := f.post(t, mcpToken("codex-cli"), "linear", keyedCall(2, `{"id":"ENG-1"}`, `"step-1"`)); rec.Code != http.StatusOK || f.up.hitCount() != 1 {
 		t.Fatalf("answer %d %q, upstream hits %d; want one send", rec.Code, rec.Body.String(), f.up.hitCount())

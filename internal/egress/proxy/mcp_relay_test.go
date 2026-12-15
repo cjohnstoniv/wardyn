@@ -373,3 +373,33 @@ func TestMCPRelayCallUnsentWhenReserveRefused(t *testing.T) {
 		})
 	}
 }
+
+// TestMCPRelayKeyedCallRetriedAfterRefusedReserve: a keyed relayed call whose reserve the control plane refuses
+// makes no send record and reaches no sandbox, so the key does not read as sent; once the reserve is kept again
+// the same key is reserved, then recorded, then relayed, exactly once.
+func TestMCPRelayKeyedCallRetriedAfterRefusedReserve(t *testing.T) {
+	call := func(id int) string {
+		return `{"jsonrpc":"2.0","id":` + string(rune('0'+id)) + `,"method":"tools/call","params":{"name":"publish","arguments":{},"_meta":{"wardyn.dev/operation-key":"step-1"}}}`
+	}
+	f, cp, rcp := relayReserveFixture(t)
+	rcp.status.Store(http.StatusServiceUnavailable)
+	f.post(t, mcpToken("claude-code"), "docs", call(1))
+	if recs, hits := cp.records(), f.relay.hitCount(); len(rcp.posted()) != 1 || len(recs) != 0 || hits != 0 || cp.send("step-1").id != uuid.Nil {
+		t.Fatalf("reserves %d, send records %+v, relay hits %d, send %+v; want one reserve and none of the rest",
+			len(rcp.posted()), recs, hits, cp.send("step-1"))
+	}
+	rcp.status.Store(http.StatusAccepted)
+	if rec := f.post(t, mcpToken("claude-code"), "docs", call(2)); rec.Code != http.StatusOK || f.relay.hitCount() != 1 {
+		t.Fatalf("answer %d %q, relay hits %d; want one relayed send", rec.Code, rec.Body.String(), f.relay.hitCount())
+	}
+	var unanswered int
+	for _, r := range cp.records() {
+		if !r.answered {
+			unanswered++
+		}
+	}
+	if s := cp.send("step-1"); s.id == uuid.Nil || !s.answered || unanswered != 1 || len(rcp.posted()) != 2 {
+		t.Fatalf("send %+v, %d send records, %d reserves; want one recorded and answered after a second reserve",
+			s, unanswered, len(rcp.posted()))
+	}
+}

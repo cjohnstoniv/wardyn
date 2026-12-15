@@ -565,7 +565,11 @@ func (x *mcpExchange) forward(w http.ResponseWriter, body []byte) {
 	if body != nil {
 		rdr = bytes.NewReader(body)
 	}
-	out, err := http.NewRequestWithContext(context.WithValue(x.r.Context(), vettedIPKey{}, target), x.r.Method, s.url, rdr)
+	ctx := context.WithValue(x.r.Context(), vettedIPKey{}, target)
+	if x.approvalID != nil {
+		ctx = withApprovalReleased(ctx, x.approvalID) // its reserve names the approval, as a relayed call's does
+	}
+	out, err := http.NewRequestWithContext(ctx, x.r.Method, s.url, rdr)
 	if err != nil {
 		x.deny(w, ruleSourceMCPRequest, "build the MCP request", http.StatusBadGateway)
 		return
