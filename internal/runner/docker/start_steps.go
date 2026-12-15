@@ -56,17 +56,41 @@ func (s *startSteps) step(name string) func() {
 	}
 }
 
-// failed is the name of the step still open, or "" when none is.
-func (s *startSteps) failed() string {
+// halt stops the clock of the step still open, keeping it open so it is still the one named as
+// failed. A caller whose step failed calls it before the compensation that follows (a rollback, a
+// proxy removal), so that work is not counted in the failed step's time.
+func (s *startSteps) halt() {
 	if s == nil || s.open < 0 {
+		return
+	}
+	if st := &s.steps[s.open]; !st.done {
+		st.elapsed, st.done = s.now().Sub(st.started), true
+	}
+}
+
+// failed is the name of the step that failed given the bring-up's final err: the step still open or,
+// when err is set with none open, the stretch the error came from: "setup" before the first step,
+// otherwise "after_<the last step that finished>". It is "" when err is nil and no step is open.
+func (s *startSteps) failed(err error) string {
+	if s == nil {
 		return ""
 	}
-	return s.steps[s.open].name
+	if s.open >= 0 {
+		return s.steps[s.open].name
+	}
+	if err == nil {
+		return ""
+	}
+	if len(s.steps) == 0 {
+		return "setup"
+	}
+	return "after_" + s.steps[len(s.steps)-1].name
 }
 
 // attrs is the record as slog attributes: one <name>_ms per step in the order they ran (an open
-// step counts up to now), total_ms, and failed_step when a step never finished.
-func (s *startSteps) attrs() []any {
+// step counts up to now unless halt stopped it), total_ms, and failed_step when the bring-up ended
+// in err or a step never finished.
+func (s *startSteps) attrs(err error) []any {
 	if s == nil {
 		return nil
 	}
@@ -80,16 +104,17 @@ func (s *startSteps) attrs() []any {
 		out = append(out, slog.Int64(st.name+"_ms", el.Milliseconds()))
 	}
 	out = append(out, slog.Int64("total_ms", end.Sub(s.begin).Milliseconds()))
-	if f := s.failed(); f != "" {
+	if f := s.failed(err); f != "" {
 		out = append(out, slog.String("failed_step", f))
 	}
 	return out
 }
 
-// log writes the one "sandbox start steps" line for run runID: op is "create" or "start".
-func (s *startSteps) log(op, runID string) {
+// log writes the one "sandbox start steps" line for run runID: op is "create" or "start", and err
+// is the error the bring-up returned, nil when it succeeded.
+func (s *startSteps) log(op, runID string, err error) {
 	if s == nil {
 		return
 	}
-	slog.Info("sandbox start steps", append([]any{slog.String("op", op), slog.String("run_id", runID)}, s.attrs()...)...)
+	slog.Info("sandbox start steps", append([]any{slog.String("op", op), slog.String("run_id", runID)}, s.attrs(err)...)...)
 }
