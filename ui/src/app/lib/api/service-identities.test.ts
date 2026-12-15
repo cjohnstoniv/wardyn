@@ -47,8 +47,8 @@ describe("serviceIdentities - request shape", () => {
       )
       .mockResolvedValueOnce(
         json([
-          { name: "later-other", sponsor: "sam@corp.example", co_sponsors: [{ sponsor: "lee@corp.example", since: "2026-11-01T00:00:00Z" }] },
-          { name: "later-co", sponsor: "sam@corp.example", co_sponsors: [{ sponsor: "dana@corp.example", since: "2026-11-01T00:00:00Z" }] },
+          { name: "later-other", sponsor: "sam@corp.example", co_sponsors: [{ sponsor: "lee@corp.example" }] },
+          { name: "later-co", sponsor: "sam@corp.example", co_sponsors: [{ sponsor: "dana@corp.example" }] },
           { name: "later-name-alike", sponsor: "dana@corp.example.evil" },
         ]),
       );
