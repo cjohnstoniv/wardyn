@@ -586,13 +586,24 @@ func (s *Server) endServiceRuns(r *http.Request, principal, reason string) (left
 
 // endServiceRunsWhere is endServiceRuns for the runs pick keeps (every run when it is nil). A run pick cannot judge
 // is left, as one whose kill failed is. ended counts the runs killed.
+//
+// Each run is marked teardown owed (store.TeardownOwed) before its kill and cleared once the kill confirms its
+// teardown. The kill makes the run KILLED before it stops the sandbox and revokes the credentials, so a run whose
+// teardown failed is no longer live; the mark keeps it on the list, and the same request again tears it down again
+// and answers success only once that is done.
 func (s *Server) endServiceRunsWhere(r *http.Request, principal, reason string, pick func(context.Context, types.AgentRun) (bool, error)) (ended int, left []uuid.UUID, err error) {
 	ls, ok := s.cfg.Store.(store.LeaverStore)
 	if !ok {
 		return 0, nil, nil
 	}
 	ctx := context.WithoutCancel(r.Context())
-	runs, err := ls.ListNonTerminalRunsBy(ctx, principal)
+	owed, _ := s.cfg.Store.(store.TeardownOwed)
+	var runs []types.AgentRun
+	if owed != nil {
+		runs, err = owed.ListRunsToEndBy(ctx, principal)
+	} else {
+		runs, err = ls.ListNonTerminalRunsBy(ctx, principal)
+	}
 	if err != nil {
 		return 0, nil, err
 	}
@@ -609,13 +620,36 @@ func (s *Server) endServiceRunsWhere(r *http.Request, principal, reason string, 
 				continue
 			}
 		}
-		if kerr := s.teardownRunAs(ctx, run.ID, killerType, killer, func(types.AgentRun) string { return reason }); kerr != nil {
+		if kerr := s.endServiceRun(ctx, owed, run.ID, killerType, killer, reason); kerr != nil {
 			left, errs = append(left, run.ID), append(errs, kerr)
 			continue
 		}
 		ended++
 	}
 	return ended, left, errors.Join(errs...)
+}
+
+// endServiceRun is endServiceRunsWhere's kill of one run, between its teardown owed mark and the mark's clear. A
+// mark that cannot be written does not hold the kill back: a confirmed teardown owes nothing, and a failed one is
+// marked again before its error is returned. A clear that fails is logged: the run is torn down, and the next end
+// of the identity's runs tears it down once more and clears it.
+func (s *Server) endServiceRun(ctx context.Context, owed store.TeardownOwed, runID uuid.UUID, killerType types.ActorType, killer, reason string) error {
+	var merr error
+	if owed != nil {
+		merr = owed.MarkTeardownOwed(ctx, runID)
+	}
+	if kerr := s.teardownRunAs(ctx, runID, killerType, killer, func(types.AgentRun) string { return reason }); kerr != nil {
+		if merr != nil {
+			merr = owed.MarkTeardownOwed(ctx, runID)
+		}
+		return errors.Join(kerr, merr)
+	}
+	if owed != nil {
+		if cerr := owed.ClearTeardownOwed(ctx, runID); cerr != nil {
+			slog.WarnContext(ctx, "api: clearing a run's teardown owed mark failed", slog.String("run_id", runID.String()), slog.Any("err", cerr))
+		}
+	}
+	return nil
 }
 
 // serviceRunsNotEnded is an approval's detail, and the direct PATCH's 500, when the suspension or hand-over it

@@ -562,3 +562,82 @@ func TestApprovedServiceSuspensionCarriesRunsEndFailed(t *testing.T) {
 		t.Errorf("after-commit data = %v, want suspended with runs_end_failed and the live run", data)
 	}
 }
+
+// svcOwedStore is svcEndStore with the teardown owed mark (store.TeardownOwed) the database carries.
+type svcOwedStore struct {
+	*svcEndStore
+	owed map[uuid.UUID]bool
+}
+
+func (s *svcOwedStore) MarkTeardownOwed(_ context.Context, id uuid.UUID) error {
+	s.scimCovStore.mu.Lock()
+	defer s.scimCovStore.mu.Unlock()
+	s.owed[id] = true
+	return nil
+}
+
+func (s *svcOwedStore) ClearTeardownOwed(_ context.Context, id uuid.UUID) error {
+	s.scimCovStore.mu.Lock()
+	defer s.scimCovStore.mu.Unlock()
+	delete(s.owed, id)
+	return nil
+}
+
+func (s *svcOwedStore) ListRunsToEndBy(_ context.Context, createdBy string) ([]types.AgentRun, error) {
+	s.scimCovStore.mu.Lock()
+	defer s.scimCovStore.mu.Unlock()
+	var out []types.AgentRun
+	for _, r := range s.runs {
+		if r.CreatedBy == createdBy && (!r.State.IsTerminal() || s.owed[r.ID]) {
+			out = append(out, *r)
+		}
+	}
+	return out, nil
+}
+
+func (s *svcOwedStore) isOwed(id uuid.UUID) bool {
+	s.scimCovStore.mu.Lock()
+	defer s.scimCovStore.mu.Unlock()
+	return s.owed[id]
+}
+
+// A suspend or retire whose kill made the run KILLED but whose teardown failed answers 500. The run is no longer live,
+// so only its teardown owed mark puts it on the repeat's list: the repeat tears it down again, answers 500 while the
+// teardown still fails and 200 once it is done, and a later repeat finds nothing owed.
+func TestServiceIdentityRepeatFinishesAFailedTeardown(t *testing.T) {
+	for _, c := range []struct {
+		name, method, body string
+		handler            func(*Server) http.HandlerFunc
+	}{
+		{"suspend", http.MethodPatch, `{"suspended":true}`, func(s *Server) http.HandlerFunc { return s.handleUpdateServiceIdentity }},
+		{"retire", http.MethodDelete, "", func(s *Server) http.HandlerFunc { return s.handleRetireServiceIdentity }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st := &svcOwedStore{svcEndStore: newSvcEndStore(svcEndOpsBot()), owed: map[uuid.UUID]bool{}}
+			live, ended, bystander := svcEndRuns(st.svcEndStore)
+			e := newSCIMCovEnv(t, st, func(c *Config) { c.Secrets = nil })
+			e.runner.setFailKills(2)
+
+			for i, want := range []int{http.StatusInternalServerError, http.StatusInternalServerError, http.StatusOK} {
+				if w := svcEndCall(e, c.handler(e.srv), c.method, "ops-bot", c.body); w.Code != want {
+					t.Fatalf("call %d = %d %s, want %d", i+1, w.Code, w.Body.String(), want)
+				}
+				if got := e.st.runState(live); got != types.RunKilled {
+					t.Fatalf("after call %d the run = %s, want KILLED", i+1, got)
+				}
+			}
+			if got := e.runner.killCount(); got != 3 {
+				t.Errorf("KillSandbox ran %d times, want the first kill and two repeats of its teardown", got)
+			}
+			if st.isOwed(live) {
+				t.Error("the run is still marked teardown owed after its teardown was confirmed")
+			}
+			if w := svcEndCall(e, c.handler(e.srv), c.method, "ops-bot", c.body); w.Code != http.StatusOK || e.runner.killCount() != 3 {
+				t.Errorf("a later repeat = %d with %d sandbox kills, want 200 and no kill", w.Code, e.runner.killCount())
+			}
+			if e.st.runState(ended) != types.RunCompleted || e.st.runState(bystander) != types.RunRunning {
+				t.Errorf("an ended run or another identity's run was touched: %s %s", e.st.runState(ended), e.st.runState(bystander))
+			}
+		})
+	}
+}
