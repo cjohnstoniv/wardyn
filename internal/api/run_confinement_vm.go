@@ -43,10 +43,10 @@ func vmBoundaryCounts(kind string, ceiling governanceCeiling, ignore bool) bool 
 }
 
 // launchClass is the class a run's sandbox is created at on a target offering classes: the recorded class, unless
-// the run is a virtual machine whose recorded class its target does not offer (vmClass raised it), when it is the
-// strongest class the target offers. It is the class the runner is asked to accept and routes the create; it does
-// not pick the VM's isolation (no VM driver reads it), and it is what a VM run reached its runner with before its
-// own boundary counted, so the drivers and runners see no change.
+// vm (the run is a virtual machine whose own boundary counts) and its target does not offer the recorded class
+// (vmClass raised it), when it is the strongest class the target offers. It is the class the runner is asked to
+// accept and routes the create; it does not pick the VM's isolation (no VM driver reads it), and it is what a VM run
+// reached its runner with before its own boundary counted, so the drivers and runners see no change.
 func launchClass(classes []types.ConfinementClass, class types.ConfinementClass, vm bool) types.ConfinementClass {
 	if !vm || class == "" || slices.Contains(classes, class) {
 		return class
@@ -59,7 +59,9 @@ func launchClass(classes []types.ConfinementClass, class types.ConfinementClass,
 
 // runLaunchClass is run's launchClass on the target its row names: its runner's classes, its pool executor's, else
 // the deployment's. A container run is its recorded class with nothing read. A target that cannot be read leaves
-// the recorded class, which the create then refuses as before.
+// the recorded class, which the create then refuses as before. So does a VM run its own boundary no longer counts
+// for (runVMBoundaryCounts): it is held to the class it was admitted at, as a container run is, and a target that
+// stopped offering that class refuses it rather than taking another.
 func (s *Server) runLaunchClass(ctx context.Context, run types.AgentRun) types.ConfinementClass {
 	if !run.MachineKind.IsVM() || run.ConfinementClass == "" {
 		return run.ConfinementClass
@@ -77,5 +79,22 @@ func (s *Server) runLaunchClass(ctx context.Context, run types.AgentRun) types.C
 			classes = caps.ConfinementClasses
 		}
 	}
-	return launchClass(classes, run.ConfinementClass, true)
+	// The boundary is read only when it decides: a target offering the recorded class, or none read, leaves it.
+	vm := len(classes) > 0 && !slices.Contains(classes, run.ConfinementClass) && s.runVMBoundaryCounts(ctx, run)
+	return launchClass(classes, run.ConfinementClass, vm)
+}
+
+// runVMBoundaryCounts is vmBoundaryCounts for a run already admitted: the deployment's switch, and the profile the
+// run was created under with its captured restrictions as they stand now (runUnit), so a switch either one sets
+// after admission binds too. A profile that cannot be read, or is gone from a live run, answers false.
+func (s *Server) runVMBoundaryCounts(ctx context.Context, run types.AgentRun) bool {
+	p, err := s.runUnit(ctx, run)
+	if err != nil {
+		return false
+	}
+	var c governanceCeiling
+	if p != nil {
+		c.Limits = p.Limits
+	}
+	return vmBoundaryCounts(string(run.MachineKind), c, s.cfg.IgnoreVMBoundary)
 }
