@@ -72,6 +72,7 @@ import {
   type ProviderDraft,
 } from "./model-provider-draft";
 import { KindStep, ProviderFields } from "./model-provider-fields";
+import { Notice } from "../../wardyn/notice";
 
 export interface ModelProviderEditorProps {
   // The GET /model-providers read the host rendered from: the document a save
@@ -292,10 +293,9 @@ export function ModelProviderEditor({
           <form className="space-y-4" onSubmit={onSubmit}>
             {partial?.warnings && <SavedWarning warnings={partial.warnings} />}
             {partial?.message && (
-              <div role="alert" className="flex flex-col gap-1 rounded-lg bg-danger-subtle p-3 text-body text-danger">
-                <b className="font-semibold">{partial.held ? AVAILABILITY.CREATE_HELD_TITLE : AVAILABILITY.CREATE_PARTIAL_TITLE}</b>
-                <span>{partial.message}</span>
-                <span>
+              <Notice tone="danger" role="alert" title={partial.held ? AVAILABILITY.CREATE_HELD_TITLE : AVAILABILITY.CREATE_PARTIAL_TITLE}>
+                <p>{partial.message}</p>
+                <p>
                   {partial.held
                     ? audience.restricted
                       ? AVAILABILITY.CREATE_HELD_RESTRICTED
@@ -303,8 +303,8 @@ export function ModelProviderEditor({
                     : audience.restricted
                       ? AVAILABILITY.CREATE_PARTIAL_RESTRICTED
                       : AVAILABILITY.CREATE_PARTIAL_EVERYONE}
-                </span>
-              </div>
+                  </p>
+              </Notice>
             )}
             <fieldset disabled={busy || reloading || saved} className="m-0 min-w-0 space-y-4 border-0 p-0">
               <ProviderFields
@@ -341,10 +341,9 @@ export function ModelProviderEditor({
               )}
             </div>
             {refused && (
-              <div role="alert" className="rounded-lg border border-danger/30 bg-danger-subtle p-3 text-body text-danger">
-                <b className="font-semibold">{PROVIDERS.SAVE_REFUSED_TITLE_ONE}</b>
-                <p className="mt-0.5">{refused}</p>
-              </div>
+              <Notice tone="danger" role="alert" title={PROVIDERS.SAVE_REFUSED_TITLE_ONE}>
+                <p>{refused}</p>
+              </Notice>
             )}
             {stale && <SavedElsewhereBanner documentText={stale} onDiscard={discard} />}
             {/* Sticky: on a phone the sign-in fields make this dialog scroll, and Save must stay in reach. */}
