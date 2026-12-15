@@ -839,7 +839,7 @@ func (h *harness) libEnv(extra ...string) []string {
 	return h.envList(append(extra, "WARDYN_MITM_CA_DIR="+h.dir, "WARDYN_TRUSTED_CA_PATH="+filepath.Join(h.root, "no-trusted-ca"), "HOME="+h.root)...)
 }
 
-func (h *harness) startLibBuilder() *exec.Cmd { return h.startLibBuilderTail("sleep 30\n") }
+func (h *harness) startLibBuilder() *libBuilder { return h.startLibBuilderTail("sleep 30\n") }
 
 // overlapProbe is a bash startup file that wraps mkdir: a refused "$j"/.lock.* mkdir is the owner check a second
 // builder fails while the first holds the lock, and the wrapper writes "$FAKE_LOG.overlap" for it. The library
@@ -851,18 +851,36 @@ const overlapProbe = `mkdir() {
 }
 `
 
+// libBuilder is a started builder with its one waiter: done closes once Wait has returned, and err is its result.
+type libBuilder struct {
+	cmd  *exec.Cmd
+	done chan struct{}
+	err  error
+}
+
 // startLibBuilderTail starts a builder that runs tail after install_mitm_ca; an empty tail makes it exit when the
-// build is done.
-func (h *harness) startLibBuilderTail(tail string, extra ...string) *exec.Cmd {
-	cmd := exec.Command("bash", "-c", h.libScript(true, tail))
-	cmd.Env = h.libEnv(extra...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
+// build is done. One goroutine reaps it; cleanup kills its group only while it still runs, then joins that waiter.
+func (h *harness) startLibBuilderTail(tail string, extra ...string) *libBuilder {
+	b := &libBuilder{cmd: exec.Command("bash", "-c", h.libScript(true, tail)), done: make(chan struct{})}
+	b.cmd.Env = h.libEnv(extra...)
+	b.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := b.cmd.Start(); err != nil {
 		h.t.Error(err)
-		return cmd
+		b.err = err
+		close(b.done)
+		return b
 	}
-	h.t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); _ = cmd.Wait() })
-	return cmd
+	go func() { b.err = b.cmd.Wait(); close(b.done) }()
+	h.t.Cleanup(func() {
+		select {
+		case <-b.done:
+			return
+		default:
+		}
+		_ = syscall.Kill(-b.cmd.Process.Pid, syscall.SIGKILL)
+		<-b.done
+	})
+	return b
 }
 
 func skipIfRoot(t *testing.T) {
@@ -921,17 +939,15 @@ func TestInstallMitmCA_OnlyIdleBuilds(t *testing.T) {
 		h.env["FAKE_HOLD_UNTIL"] = overlap
 		probe := filepath.Join(h.root, "overlap-probe.sh")
 		write(t, probe, overlapProbe, 0o644)
-		cmds := []*exec.Cmd{h.startLibBuilderTail("", "BASH_ENV="+probe), h.startLibBuilderTail("", "BASH_ENV="+probe)}
-		for i, c := range cmds {
-			done := make(chan error, 1)
-			go func() { done <- c.Wait() }()
+		builders := []*libBuilder{h.startLibBuilderTail("", "BASH_ENV="+probe), h.startLibBuilderTail("", "BASH_ENV="+probe)}
+		for i, b := range builders {
 			select {
-			case err := <-done:
-				if err != nil {
-					t.Fatalf("builder %d exited with %v", i, err)
+			case <-b.done:
+				if b.err != nil {
+					t.Fatalf("builder %d exited with %v", i, b.err)
 				}
 			case <-time.After(10 * time.Second):
-				_ = syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
+				// Cleanup kills the group and joins the waiter.
 				t.Fatalf("builder %d did not exit within 10 s; state %q", i, h.state())
 			}
 		}
