@@ -248,6 +248,9 @@ func runCmd(client clientFn) *cobra.Command {
 			if dryRun {
 				return printPreflight(cmd.Context(), cmd.OutOrStdout(), client(), body, createJSON)
 			}
+			if idempotencyKey != "" && adoptedRun(body) {
+				return errAdoptedIdempotencyKey
+			}
 			run, err := client().CreateRunWith(cmd.Context(), body, sdk.CreateRunOptions{IdempotencyKey: idempotencyKey})
 			if err != nil {
 				return err
@@ -255,11 +258,18 @@ func runCmd(client clientFn) *cobra.Command {
 			if createJSON {
 				// waitForRun prints and warnings go to stderr, so stdout stays
 				// exactly one JSON object (the created run) for scripts to parse.
-				if err := emitJSON(cmd.OutOrStdout(), run.AgentRun); err != nil {
+				// An adopted run's object also carries adoption_ticket and adoption:
+				// this answer is the only one with its ticket.
+				var created any = run.AgentRun
+				if adoptedRun(body) {
+					created = run
+				}
+				if err := emitJSON(cmd.OutOrStdout(), created); err != nil {
 					return err
 				}
 			} else {
 				printCreatedRun(cmd, client(), run.AgentRun, body, interactive, &wallPreset)
+				printAdoption(cmd.OutOrStdout(), run)
 			}
 			printRunNotes(cmd.ErrOrStderr(), run)
 			return seedThenWait(cmd, client(), run.ID, localFolder, localFolderRemote, wait, timeout)
