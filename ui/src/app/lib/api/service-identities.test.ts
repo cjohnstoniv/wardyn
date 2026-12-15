@@ -30,9 +30,32 @@ describe("serviceIdentities - request shape", () => {
   });
 
   it("listSponsoredBy asks the admin list for one sponsor, every page, with the principal escaped", async () => {
-    const sent = stub(json([{ name: "nightly-build" }]));
-    expect(await serviceIdentities.listSponsoredBy("dana@corp.example")).toEqual([{ name: "nightly-build" }]);
+    const sent = stub(json([{ name: "nightly-build", sponsor: "dana@corp.example" }]));
+    expect(await serviceIdentities.listSponsoredBy("dana@corp.example")).toEqual([{ name: "nightly-build", sponsor: "dana@corp.example" }]);
     expect(sent()).toMatchObject({ url: "/api/v1/service-identities?sponsor=dana%40corp.example&limit=1000&offset=0", method: "GET" });
+  });
+
+  // A daemon older than the ?sponsor= filter answers every identity, page by page. Only the person's own identities are
+  // kept, as sponsor or co-sponsor, whichever page they are on, so the sign-out never offers or suspends another's.
+  it("listSponsoredBy keeps only the person's identities when the daemon ignores the sponsor filter", async () => {
+    const others = Array.from({ length: 1000 }, (_, i) => ({ name: `other-${i}`, sponsor: "sam@corp.example" }));
+    others[3] = { name: "own-first-page", sponsor: "dana@corp.example" };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(others), { status: 200, headers: { "Content-Type": "application/json", "X-Wardyn-Truncated": "true" } }),
+      )
+      .mockResolvedValueOnce(
+        json([
+          { name: "later-other", sponsor: "sam@corp.example", co_sponsors: [{ sponsor: "lee@corp.example", since: "2026-11-01T00:00:00Z" }] },
+          { name: "later-co", sponsor: "sam@corp.example", co_sponsors: [{ sponsor: "dana@corp.example", since: "2026-11-01T00:00:00Z" }] },
+          { name: "later-name-alike", sponsor: "dana@corp.example.evil" },
+        ]),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    const got = await serviceIdentities.listSponsoredBy("dana@corp.example");
+    expect(got.map((r) => r.name)).toEqual(["own-first-page", "later-co"]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("suspend PATCHes the existing suspend, and get reads the identity back", async () => {

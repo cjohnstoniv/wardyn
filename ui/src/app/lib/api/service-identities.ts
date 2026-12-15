@@ -69,10 +69,13 @@ export const serviceIdentities = {
     return readAll<ServiceIdentity>("/service-identities");
   },
 
-  // GET /api/v1/service-identities?sponsor= -> every identity that person sponsors, retired ones included, every
-  // page (security tier): the People drawer's sign-out lists them beside the "Also suspend these services" box.
+  // GET /api/v1/service-identities?sponsor= -> every identity that person sponsors or co-sponsors, retired ones
+  // included, every page (security tier): the People drawer's sign-out lists them beside the "Also suspend these
+  // services" box and suspends them. A daemon older than the filter ignores ?sponsor= and answers every identity, so
+  // each row is kept only when the person is its sponsor or one of its co-sponsors.
   async listSponsoredBy(sponsor: string): Promise<ServiceIdentity[]> {
-    return readAll<ServiceIdentity>(`/service-identities?sponsor=${encodeURIComponent(sponsor)}`);
+    const rows = await readAll<ServiceIdentity>(`/service-identities?sponsor=${encodeURIComponent(sponsor)}`);
+    return rows.filter((r) => r.sponsor === sponsor || (r.co_sponsors ?? []).some((c) => c.sponsor === sponsor));
   },
 
   // GET /api/v1/service-identities/{name} -> the identity as it stands now (security tier).
