@@ -24,6 +24,7 @@ import { useOperator, useOperatorResolved, usePrincipal } from "./operator-conte
 import { RUN_SSH } from "./copy";
 import { NEEDS_YOU, askedAgo, heldClock, type TakeoverSurface } from "./copy/needs-you";
 import { toast } from "../../lib/account-toasts";
+import { Notice } from "./notice";
 
 /** The run's open takeover request: the newest human_takeover still waiting or still held. */
 export function activeTakeover(approvals: ApprovalRequest[]): ApprovalRequest | undefined {
@@ -108,18 +109,24 @@ export function NeedsYouBanner({
 
   if (doneId && (!ap || ap.id === doneId)) {
     return (
-      <section data-testid="needs-you-done" className="mx-4 mt-3 rounded-lg border border-success/40 bg-success-subtle px-4 py-3 text-sm">
-        <p className="font-semibold text-foreground">{NEEDS_YOU.done.title}</p>
-        <p className="text-muted-foreground">{NEEDS_YOU.done.working}</p>
-        <div className="mt-2 flex gap-2">
-          <Button size="sm" variant="outline" onClick={onGoAudit}>
-            {NEEDS_YOU.done.audit}
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => setDoneId(null)}>
-            {NEEDS_YOU.done.dismiss}
-          </Button>
-        </div>
-      </section>
+      <Notice
+        tone="success"
+        data-testid="needs-you-done"
+        className="mx-4 mt-3"
+        title={NEEDS_YOU.done.title}
+        actions={
+          <>
+            <Button size="sm" variant="outline" onClick={onGoAudit}>
+              {NEEDS_YOU.done.audit}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setDoneId(null)}>
+              {NEEDS_YOU.done.dismiss}
+            </Button>
+          </>
+        }
+      >
+        <p>{NEEDS_YOU.done.working}</p>
+      </Notice>
     );
   }
   if (!ap) return null;
@@ -273,13 +280,15 @@ export function NeedsYouBanner({
   if (ap.state === "APPROVED") {
     const who = ap.takeover_holder ?? "";
     return (
-      <section data-testid="needs-you-in-use" className="mx-4 mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-warning/40 bg-warning-subtle px-4 py-2.5 text-sm">
-        <div className="min-w-0 flex-1">
-          <p className="font-semibold text-foreground">{NEEDS_YOU.inUse.title(who, shortTime(ap.decided_at ?? ap.requested_at))}</p>
-          <p className="text-muted-foreground">{NEEDS_YOU.inUse.detail(who, surface)}</p>
-        </div>
-        {actions}
-      </section>
+      <Notice
+        tone="warning"
+        data-testid="needs-you-in-use"
+        className="mx-4 mt-3"
+        title={NEEDS_YOU.inUse.title(who, shortTime(ap.decided_at ?? ap.requested_at))}
+        actions={actions}
+      >
+        <p>{NEEDS_YOU.inUse.detail(who, surface)}</p>
+      </Notice>
     );
   }
 
@@ -306,25 +315,24 @@ export function NeedsYouBanner({
   }
 
   return (
-    <section
+    <Notice
+      tone="warning"
       data-testid="needs-you-banner"
-      className="mx-4 mt-3 flex flex-wrap items-start gap-3 rounded-lg border border-warning/40 bg-warning-subtle px-4 py-3 text-sm"
+      className="mx-4 mt-3"
+      title={NEEDS_YOU.banner.title}
+      actions={actions}
     >
-      <div className="min-w-0 flex-1">
-        <p className="font-semibold text-foreground">{NEEDS_YOU.banner.title}</p>
-        <blockquote data-testid="needs-you-reason" className="mt-1 text-foreground">
-          {reason}
-        </blockquote>
-        <p className="mt-1 text-muted-foreground">
-          {mayEnter ? NEEDS_YOU.banner.asked(askedAgo(now - Date.parse(ap.requested_at)), surface) : NEEDS_YOU.readOnly(run.created_by)}
+      <blockquote data-testid="needs-you-reason" className="mt-1 text-foreground">
+        {reason}
+      </blockquote>
+      <p className="mt-1">
+        {mayEnter ? NEEDS_YOU.banner.asked(askedAgo(now - Date.parse(ap.requested_at)), surface) : NEEDS_YOU.readOnly(run.created_by)}
+      </p>
+      {mayTake && macDesktopViewOnly(run) && (
+        <p data-testid="needs-you-mac-view-only" className="mt-1">
+          {NEEDS_YOU.banner.macViewOnly}
         </p>
-        {mayTake && macDesktopViewOnly(run) && (
-          <p data-testid="needs-you-mac-view-only" className="mt-1 text-muted-foreground">
-            {NEEDS_YOU.banner.macViewOnly}
-          </p>
-        )}
-      </div>
-      {actions}
-    </section>
+      )}
+    </Notice>
   );
 }
