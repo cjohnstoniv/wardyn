@@ -567,11 +567,16 @@ func TestApprovedServiceSuspensionCarriesRunsEndFailed(t *testing.T) {
 type svcOwedStore struct {
 	*svcEndStore
 	owed map[uuid.UUID]bool
+	// markErr, when set, is what every MarkTeardownOwed answers.
+	markErr error
 }
 
 func (s *svcOwedStore) MarkTeardownOwed(_ context.Context, id uuid.UUID) error {
 	s.scimCovStore.mu.Lock()
 	defer s.scimCovStore.mu.Unlock()
+	if s.markErr != nil {
+		return s.markErr
+	}
 	s.owed[id] = true
 	return nil
 }
@@ -634,6 +639,44 @@ func TestServiceIdentityRepeatFinishesAFailedTeardown(t *testing.T) {
 			}
 			if w := svcEndCall(e, c.handler(e.srv), c.method, "ops-bot", c.body); w.Code != http.StatusOK || e.runner.killCount() != 3 {
 				t.Errorf("a later repeat = %d with %d sandbox kills, want 200 and no kill", w.Code, e.runner.killCount())
+			}
+			if e.st.runState(ended) != types.RunCompleted || e.st.runState(bystander) != types.RunRunning {
+				t.Errorf("an ended run or another identity's run was touched: %s %s", e.st.runState(ended), e.st.runState(bystander))
+			}
+		})
+	}
+}
+
+// A run whose teardown owed mark cannot be written is not killed: a kill with no mark would leave a failed teardown
+// nothing to find it by. The suspend or retire answers 500 with the run still live, and the same request again, with
+// the mark written, ends it.
+func TestServiceIdentityRunIsNotKilledWithoutItsTeardownMark(t *testing.T) {
+	for _, c := range []struct {
+		name, method, body string
+		handler            func(*Server) http.HandlerFunc
+	}{
+		{"suspend", http.MethodPatch, `{"suspended":true}`, func(s *Server) http.HandlerFunc { return s.handleUpdateServiceIdentity }},
+		{"retire", http.MethodDelete, "", func(s *Server) http.HandlerFunc { return s.handleRetireServiceIdentity }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st := &svcOwedStore{svcEndStore: newSvcEndStore(svcEndOpsBot()), owed: map[uuid.UUID]bool{}, markErr: errSCIMCovBoom}
+			live, ended, bystander := svcEndRuns(st.svcEndStore)
+			e := newSCIMCovEnv(t, st, func(c *Config) { c.Secrets = nil })
+
+			if w := svcEndCall(e, c.handler(e.srv), c.method, "ops-bot", c.body); w.Code != http.StatusInternalServerError {
+				t.Fatalf("with the mark failing = %d %s, want 500", w.Code, w.Body.String())
+			}
+			if got := e.st.runState(live); got != types.RunRunning || e.runner.killCount() != 0 {
+				t.Fatalf("with the mark failing the run = %s after %d sandbox kills, want RUNNING and none", got, e.runner.killCount())
+			}
+			st.scimCovStore.mu.Lock()
+			st.markErr = nil
+			st.scimCovStore.mu.Unlock()
+			if w := svcEndCall(e, c.handler(e.srv), c.method, "ops-bot", c.body); w.Code != http.StatusOK {
+				t.Fatalf("repeat with the mark written = %d %s, want 200", w.Code, w.Body.String())
+			}
+			if got := e.st.runState(live); got != types.RunKilled || st.isOwed(live) {
+				t.Errorf("after the repeat the run = %s, owed %v; want KILLED and nothing owed", got, st.isOwed(live))
 			}
 			if e.st.runState(ended) != types.RunCompleted || e.st.runState(bystander) != types.RunRunning {
 				t.Errorf("an ended run or another identity's run was touched: %s %s", e.st.runState(ended), e.st.runState(bystander))
