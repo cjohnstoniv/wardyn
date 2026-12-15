@@ -24,8 +24,10 @@ import (
 // open it at once. Each browser runs a launcher probe, a relay dial and a desktop open, the three starts a UI
 // session makes under the lock (uiEnsureApp, uiDial's relay exec, openDesktopDisplay), on the Postgres lock the
 // production server takes, against a run whose runner is an in-process fake. The wait is read from outside the lock
-// code: from the moment an operation begins to the moment it reaches the runner, which a start does only once it
-// holds the lock and has read the run. The test logs the numbers and asserts only that every operation ends.
+// code: every operation is timed from the moment it begins to the moment it ends, the one interval every outcome has
+// (a refusal never reaches the runner), and the moment a start reaches the runner, which it does only once it holds
+// the lock and has read the run, is logged apart. The test logs the numbers and asserts only that every operation
+// ends within loadLimit of beginning, whatever it returns.
 
 const (
 	loadBrowsers = 50
@@ -68,13 +70,15 @@ func (r loadRunner) DialDesktop(ctx context.Context, _ string) (io.ReadWriteClos
 type loadResult struct {
 	kind     string
 	err      error
-	wait     time.Duration // begin to the runner, or to the operation's end when it never reached the runner
+	took     time.Duration // begin to the operation's end, for every outcome
+	arrival  time.Duration // begin to the runner; meaningful only when reached
 	reached  bool
 	finished bool
 }
 
 // TestUIStartLockLoad_PG logs how long 50 concurrent browsers' launcher probes, relay dials and desktop opens wait
-// for one run's start lock (#4064). Skipped under -short. It asserts liveness only.
+// for one run's start lock (#4064). Skipped under -short. It asserts liveness only: each operation ends within
+// loadLimit of beginning, whether it succeeded, was refused or timed out.
 func TestUIStartLockLoad_PG(t *testing.T) {
 	if testing.Short() {
 		t.Skip("a load measurement")
@@ -141,22 +145,19 @@ func TestUIStartLockLoad_PG(t *testing.T) {
 			done.Add(1)
 			go func() {
 				defer done.Done()
-				ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), loadStampKey{}, stamps[idx]), loadLimit)
-				defer cancel()
 				ready.Done()
 				<-gate
+				// The deadline runs from the barrier, so an operation the context stops has taken at least loadLimit.
 				stamps[idx].begin = time.Now()
+				ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), loadStampKey{}, stamps[idx]), loadLimit)
+				defer cancel()
 				err := k.do(ctx, b)
 				end := time.Now()
 				r := &results[idx]
 				r.err, r.finished = err, true
+				r.took = end.Sub(stamps[idx].begin)
 				if !stamps[idx].reached.IsZero() {
-					r.wait, r.reached = stamps[idx].reached.Sub(stamps[idx].begin), true
-				} else {
-					r.wait = end.Sub(stamps[idx].begin)
-				}
-				if ctx.Err() != nil && errors.Is(err, context.DeadlineExceeded) {
-					r.finished = false
+					r.arrival, r.reached = stamps[idx].reached.Sub(stamps[idx].begin), true
 				}
 			}()
 		}
@@ -173,28 +174,29 @@ func TestUIStartLockLoad_PG(t *testing.T) {
 	}
 	total := time.Since(began)
 
-	var all []time.Duration
+	var all, arrivals []time.Duration
 	byKind := map[string][]time.Duration{}
-	reached, refused := 0, 0
+	refused := 0
 	for _, r := range results {
-		if !r.finished {
-			t.Errorf("%s did not end within %v: %v", r.kind, loadLimit, r.err)
+		if late := lateOperation(r, loadLimit); late != "" {
+			t.Error(late)
 		}
 		if r.reached {
-			reached++
+			arrivals = append(arrivals, r.arrival)
 		}
 		if r.err != nil {
 			refused++
 		}
-		all = append(all, r.wait)
-		byKind[r.kind] = append(byKind[r.kind], r.wait)
+		all = append(all, r.took)
+		byKind[r.kind] = append(byKind[r.kind], r.took)
 	}
-	t.Logf("start-lock load: n=%d p50=%v p95=%v max=%v total=%v", len(all), quantile(all, 0.50), quantile(all, 0.95), quantile(all, 1), total)
+	t.Logf("start-lock load: end to end (begin to end of the operation, every outcome): n=%d p50=%v p95=%v max=%v total=%v", len(all), quantile(all, 0.50), quantile(all, 0.95), quantile(all, 1), total)
 	for _, k := range kinds {
 		w := byKind[k.name]
-		t.Logf("start-lock load: %s n=%d p50=%v p95=%v max=%v", k.name, len(w), quantile(w, 0.50), quantile(w, 0.95), quantile(w, 1))
+		t.Logf("start-lock load: end to end: %s n=%d p50=%v p95=%v max=%v", k.name, len(w), quantile(w, 0.50), quantile(w, 0.95), quantile(w, 1))
 	}
-	t.Logf("start-lock load: %d of %d operations reached the runner; %d ended in a refusal or error", reached, len(all), refused)
+	t.Logf("start-lock load: runner arrival (begin to the runner, only the operations that reached it): n=%d of %d p50=%v p95=%v max=%v", len(arrivals), len(all), quantile(arrivals, 0.50), quantile(arrivals, 0.95), quantile(arrivals, 1))
+	t.Logf("start-lock load: %d of %d operations ended in a refusal or error", refused, len(all))
 	for _, r := range results {
 		if r.err != nil {
 			t.Logf("start-lock load: first refusal: %s: %v", r.kind, r.err)
@@ -206,6 +208,19 @@ func TestUIStartLockLoad_PG(t *testing.T) {
 		buf := make([]byte, 1<<16)
 		t.Errorf("goroutines left behind: before=%d after=%d\n%s", before, after, buf[:runtime.Stack(buf, true)])
 	}
+}
+
+// lateOperation is why r broke the load test's one assertion, or "" when it kept it: it must have ended, and within
+// limit of beginning. It reads only the times, never r's error, so an operation that returns a success, a refusal or
+// a refusal turned into text after limit is as late as one the context stopped.
+func lateOperation(r loadResult, limit time.Duration) string {
+	if !r.finished {
+		return fmt.Sprintf("%s did not end: %v", r.kind, r.err)
+	}
+	if r.took > limit {
+		return fmt.Sprintf("%s ended %v after beginning, over the %v limit (returned: %v)", r.kind, r.took, limit, r.err)
+	}
+	return ""
 }
 
 // quantile is the q-th quantile of d by rank (q=1 is the maximum), 0 for none.
@@ -228,5 +243,30 @@ func settledGoroutines(want int, within time.Duration) int {
 			return n
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestUIStartLockLoadLateOperation: the load test's one assertion reads an operation's times, not its error. A
+// success, a refusal and a refusal turned into text (a nil error) that ended after the limit are all late; one
+// that ended on time, even with an error, is not; one that never ended is reported as such.
+func TestUIStartLockLoadLateOperation(t *testing.T) {
+	const limit = time.Minute
+	cases := []struct {
+		name string
+		r    loadResult
+		late bool
+	}{
+		{"late success", loadResult{kind: "probe", finished: true, took: limit + time.Second}, true},
+		{"late refusal", loadResult{kind: "relay", finished: true, took: limit + time.Second, err: errors.New("refused")}, true},
+		{"late refusal turned into text", loadResult{kind: "desktop", finished: true, took: 2 * limit, err: fmt.Errorf("desktop open refused (503): busy")}, true},
+		{"late deadline", loadResult{kind: "probe", finished: true, took: limit + time.Millisecond, err: context.DeadlineExceeded}, true},
+		{"on time", loadResult{kind: "probe", finished: true, took: limit}, false},
+		{"on time with a refusal", loadResult{kind: "relay", finished: true, took: time.Second, err: errors.New("refused")}, false},
+		{"never ended", loadResult{kind: "desktop"}, true},
+	}
+	for _, tc := range cases {
+		if got := lateOperation(tc.r, limit) != ""; got != tc.late {
+			t.Errorf("%s: late = %v (%q), want %v", tc.name, got, lateOperation(tc.r, limit), tc.late)
+		}
 	}
 }
