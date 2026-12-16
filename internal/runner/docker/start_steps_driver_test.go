@@ -107,10 +107,12 @@ func TestCreateSandbox_FailedStepTimeExcludesTheRollback(t *testing.T) {
 	if got := rec["failed_step"]; got != "agent_create" {
 		t.Fatalf("failed_step = %v, want agent_create (record %v)", got, rec)
 	}
-	if ms, _ := rec["agent_create_ms"].(float64); time.Duration(ms)*time.Millisecond >= cleanupDelay {
+	if ms, ok := rec["agent_create_ms"].(float64); !ok {
+		t.Errorf("agent_create_ms is absent or not a number (record %v)", rec)
+	} else if time.Duration(ms)*time.Millisecond >= cleanupDelay {
 		t.Errorf("agent_create_ms = %v, which includes the %v rollback", ms, cleanupDelay)
 	}
-	if ms, _ := rec["total_ms"].(float64); time.Duration(ms)*time.Millisecond < cleanupDelay {
+	if ms, ok := rec["total_ms"].(float64); !ok || time.Duration(ms)*time.Millisecond < cleanupDelay {
 		t.Errorf("total_ms = %v, want the rollback's %v in the total", ms, cleanupDelay)
 	}
 }
