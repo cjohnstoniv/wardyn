@@ -97,13 +97,13 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
       - if: matrix.build-mode == 'autobuild'
-        uses: github/codeql-action/autobuild@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
-      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/autobuild@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           category: /language:${{ matrix.language }}
           upload: never
@@ -127,7 +127,7 @@ jobs:
         if: matrix.language == 'actions'
         run: .wardyn-ci/scripts/codeql-sarif-drop.sh "${{ runner.temp }}/sarif"
       - name: Upload the analysis
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           sarif_file: ${{ runner.temp }}/sarif
           category: /language:${{ matrix.language }}
