@@ -234,7 +234,7 @@ env | grep -E '^(JAVA_TOOL_OPTIONS|JDK_JAVA_OPTIONS|_JAVA_OPTIONS|CLASSPATH)=' >
 case " $* " in *" ${FAKE_HANG:-none} "*) FAKE_HANG=1;; esac
 if [ "${FAKE_HANG:-}" = 1 ]; then echo $$ > "$FAKE_LOG.pid"; exec sleep 100000; fi
 if [ -n "${FAKE_HOLD_ONCE:-}" ] && [ ! -e "$FAKE_LOG.held" ]; then : > "$FAKE_LOG.held"; sleep "$FAKE_HOLD_ONCE"; fi
-if [ -n "${FAKE_HOLD_UNTIL:-}" ] && [ ! -e "$FAKE_LOG.held" ]; then : > "$FAKE_LOG.held"; n=0; while [ ! -e "$FAKE_HOLD_UNTIL" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n+1)); done; fi
+if [ -n "${FAKE_HOLD_UNTIL:-}" ] && [ ! -e "$FAKE_LOG.held" ]; then : > "$FAKE_LOG.held"; n=0; while [ ! -e "$FAKE_HOLD_UNTIL" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n+1)); done; [ -e "$FAKE_HOLD_UNTIL" ] || : > "$FAKE_LOG.hold-expired"; fi
 ks=""; prev=""
 for a in "$@"; do if [ "$prev" = -keystore ]; then ks="$a"; fi; prev="$a"; done
 case " $* " in
@@ -1010,6 +1010,9 @@ func TestInstallMitmCA_OnlyIdleBuilds(t *testing.T) {
 		write(t, probe, overlapProbe, 0o644)
 		builders := []*libBuilder{h.startLibBuilderTail("", "BASH_ENV="+probe), h.startLibBuilderTail("", "BASH_ENV="+probe)}
 		h.waitOneBuild(builders)
+		if exists(h.log + ".hold-expired") {
+			t.Error("the first builder's hold ran out before the second builder reached its owner check: the two did not overlap")
+		}
 		if !exists(overlap) {
 			t.Error("the second builder never reached its owner check while the first held the lock")
 		}
