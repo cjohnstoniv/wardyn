@@ -840,7 +840,7 @@ func uploadCast(srcPath, uploadURL, runToken string) error {
 	if err != nil {
 		return fmt.Errorf("read cast: %w", err)
 	}
-	return putCast(data, uploadURL, runToken)
+	return putCast(data, uploadURL, runToken, 1)
 }
 
 // maxLogUploadBytes is the control plane's single-PUT body cap
@@ -868,12 +868,12 @@ func uploadLog(srcPath, uploadURL, runToken string) error {
 	}
 	size := info.Size()
 	if size <= maxLogUploadBytes {
-		return putBody(io.NewSectionReader(f, 0, size), size, uploadURL, runToken, true)
+		return putBody(io.NewSectionReader(f, 0, size), size, uploadURL, runToken, true, 1)
 	}
 	keep := cutAtLine(f, int64(maxLogUploadBytes-logMarkerReserve))
 	marker := recording.LogCutMarker(keep, size)
 	return putBody(io.MultiReader(io.NewSectionReader(f, 0, keep), strings.NewReader(marker)),
-		keep+int64(len(marker)), uploadURL, runToken, true)
+		keep+int64(len(marker)), uploadURL, runToken, true, 1)
 }
 
 // logCutWindow is how far back cutAtLine looks for a line end.
@@ -895,15 +895,17 @@ func cutAtLine(f *os.File, keep int64) int64 {
 	return keep
 }
 
-// putCast is uploadCast's request, shared with the tail uploader's parts.
-func putCast(data []byte, uploadURL, runToken string) error {
-	return putBody(bytes.NewReader(data), int64(len(data)), uploadURL, runToken, false)
+// putCast is uploadCast's request, shared with the tail uploader's parts. finalPart, when above 0, marks
+// this upload as the cast's last and names its part number (recording.FinalHeader).
+func putCast(data []byte, uploadURL, runToken string, finalPart int) error {
+	return putBody(bytes.NewReader(data), int64(len(data)), uploadURL, runToken, false, finalPart)
 }
 
 // putBody PUTs n bytes from body. The length is declared, so the request is
 // never chunked, and the client deadline scales with it (uploadTimeout). plainLog says the body is
-// a plain log rather than a cast, so the server does not have to guess from its first bytes.
-func putBody(body io.Reader, n int64, uploadURL, runToken string, plainLog bool) error {
+// a plain log rather than a cast, so the server does not have to guess from its first bytes. finalPart,
+// when above 0, is this upload's part number and marks it as the last (recording.FinalHeader).
+func putBody(body io.Reader, n int64, uploadURL, runToken string, plainLog bool, finalPart int) error {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DialContext = (&net.Dialer{Timeout: uploadDialTimeout}).DialContext
 	client := &http.Client{Timeout: uploadTimeout(int(n)), Transport: transport}
@@ -915,6 +917,9 @@ func putBody(body io.Reader, n int64, uploadURL, runToken string, plainLog bool)
 	req.Header.Set("Content-Type", "application/x-asciicast")
 	if plainLog {
 		req.Header.Set(recording.FormatHeader, recording.FormatLog)
+	}
+	if finalPart > 0 {
+		req.Header.Set(recording.FinalHeader, strconv.Itoa(finalPart))
 	}
 	if runToken != "" {
 		req.Header.Set("Authorization", "Bearer "+runToken)

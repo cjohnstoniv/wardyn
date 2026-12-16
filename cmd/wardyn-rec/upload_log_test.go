@@ -251,7 +251,7 @@ func TestUploadLog_DeclaresItsFormat(t *testing.T) {
 	if err := uploadLog(path, srv.URL, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := putCast([]byte("{}\n"), srv.URL, ""); err != nil {
+	if err := putCast([]byte("{}\n"), srv.URL, "", 0); err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 2 || got[0] != recording.FormatLog || got[1] != "" {
