@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,6 +29,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/sys/unix"
 )
 
@@ -182,11 +184,53 @@ func (s *FSStore) saveFile(ctx context.Context, key, ext string, r io.Reader, in
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// A save with a guard (WithSaveGuard) asks it under the run's lock, around the write.
+	guard := saveGuardOf(ctx)
+	if guard != nil {
+		write, err := guard.Admit(ctx, nil, func() (bool, error) { return sameFile(root, key+ext, tmp) })
+		if err != nil || !write {
+			return err
+		}
+	}
+	placed := func() {}
+	if guard != nil {
+		placed = guard.Placed
+	}
+	if err := placeStaged(ctx, root, key+ext, tmpName, tmp, inPlace, placed); err != nil {
+		return err
+	}
+	if guard != nil {
+		return guard.Written(ctx, nil)
+	}
+	return nil
+}
+
+// FenceRun — see RunFence.
+func (s *FSStore) FenceRun(ctx context.Context, runID string, fn func(pgx.Tx) error) error {
+	if _, err := safeRunPath(s.root, runID); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(s.root)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	lock, err := lockFSRun(ctx, root, runID)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrRunLock, err)
+	}
+	defer lock.Close()
+	return fn(nil)
+}
+
+// placeStaged puts the staged file tmp in name's place: renamed over it, or copied into it in place. It calls placed
+// once name's bytes have changed (SaveGuard.Placed), whatever it returns after that.
+func placeStaged(ctx context.Context, root *os.Root, name, tmpName string, tmp *os.File, inPlace bool, placed func()) error {
 	if inPlace {
 		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 			return err
 		}
-		return copyRecordingFile(ctx, root, key+ext, tmp)
+		return copyRecordingFile(ctx, root, name, tmp, placed)
 	}
 	// The 204 acknowledges a recording, so make it durable: the bytes before the rename, the
 	// directory entry after it, or a host crash can leave the acknowledged cast empty or missing.
@@ -196,9 +240,10 @@ func (s *FSStore) saveFile(ctx context.Context, key, ext string, r io.Reader, in
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := root.Rename(tmpName, key+ext); err != nil {
+	if err := root.Rename(tmpName, name); err != nil {
 		return err
 	}
+	placed()
 	dir, err := root.Open(".")
 	if err != nil {
 		return err
@@ -207,6 +252,40 @@ func (s *FSStore) saveFile(ctx context.Context, key, ext string, r io.Reader, in
 	// The cast is stored once the rename returns. Some filesystems (FUSE, 9p, older CIFS) cannot fsync
 	// a directory and answer EINVAL or ENOTSUP; that must not turn a stored cast into an error.
 	return syncDirTolerant(dir)
+}
+
+// sameFile reports whether root's file name holds exactly what staged does; false when there is no such file.
+func sameFile(root *os.Root, name string, staged *os.File) (bool, error) {
+	cur, err := root.Open(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer cur.Close()
+	ci, err := cur.Stat()
+	if err != nil {
+		return false, err
+	}
+	si, err := staged.Stat()
+	if err != nil || ci.Size() != si.Size() {
+		return false, err
+	}
+	a, b := make([]byte, 32<<10), make([]byte, 32<<10)
+	for off := int64(0); off < si.Size(); off += int64(len(a)) {
+		n := min(int64(len(a)), si.Size()-off)
+		if _, err := cur.ReadAt(a[:n], off); err != nil {
+			return false, err
+		}
+		if _, err := staged.ReadAt(b[:n], off); err != nil {
+			return false, err
+		}
+		if !bytes.Equal(a[:n], b[:n]) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // createStaging makes saveFile's staging file under key's run lock, after the erasure check, and
@@ -239,7 +318,7 @@ func syncDirTolerant(dir *os.File) error {
 	return nil
 }
 
-func copyRecordingFile(ctx context.Context, root *os.Root, name string, src *os.File) error {
+func copyRecordingFile(ctx context.Context, root *os.Root, name string, src *os.File, placed func()) error {
 	// Replacing the inode would bypass write access and change owner/mode/ACL.
 	// Only the prepared private file is copied while holding the erasure lock.
 	dst, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0o666)
@@ -254,6 +333,7 @@ func copyRecordingFile(ctx context.Context, root *os.Root, name string, src *os.
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	placed()
 	if err := dst.Truncate(0); err != nil {
 		return err
 	}

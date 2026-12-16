@@ -187,7 +187,9 @@ func (j *joinedCast) Close() error {
 // (headStatter): a revive that replaces part 1 between two parts' reads leaves the answer a true snapshot of one
 // cast, never one part's header paired with another revision's size.
 //
-// A store that cannot read the three together keeps the sum over every stored part, header unread.
+// A store that cannot read the three together keeps the sum over every stored part, headers unread; a part short
+// enough to be a header line alone, whose tail could end one, is read whole, so wardyn-rec's final marker never takes
+// the tail's place.
 func StatJoined(ctx context.Context, s Store, runID string, tailBytes int64) (int64, []byte, error) {
 	hs, ok := s.(headStatter)
 	if !ok {
@@ -234,23 +236,42 @@ func statEveryPart(ctx context.Context, s Store, runID string, tailBytes int64) 
 		return 0, nil, err
 	}
 	for n := 2; n <= types.RecordingMaxParts; n++ {
-		ps, pt, err := s.StatAndTail(ctx, CastKey(runID, PartSuffix(n)), tailBytes)
+		key := CastKey(runID, PartSuffix(n))
+		ps, pt, err := s.StatAndTail(ctx, key, tailBytes)
 		if errors.Is(err, ErrNotFound) {
 			return size, tail, nil
 		}
 		if err != nil {
 			return 0, nil, err
 		}
+		header, err := headerOnlyPart(ctx, s, key, ps, pt, tailBytes)
+		if err != nil {
+			return 0, nil, err
+		}
 		size += ps
-		if !headerOnlyPart(ps, pt, tailBytes) {
+		if !header {
 			tail = pt
 		}
 	}
 	return size, tail, nil
 }
 
-// headerOnlyPart reports whether a part of ps bytes whose last tailBytes are pt holds only its header line:
-// wardyn-rec's final upload when nothing was left to send. Its tail would hide the cast's last events.
-func headerOnlyPart(ps int64, pt []byte, tailBytes int64) bool {
-	return ps <= tailBytes && int64(len(pt)) == ps && bytes.Count(pt, []byte("\n")) == 1 && bytes.HasSuffix(pt, []byte("\n"))
+// headerOnlyPart reports whether part key, of ps bytes whose last tailBytes are pt, holds only its header line:
+// wardyn-rec's final upload when nothing was left to send. Its tail would hide the cast's last events. A part longer
+// than the tail asked for, but no longer than a header line StatJoined compares (maxJoinHeaderBytes), whose tail could
+// end a header (a JSON object, where an event is an array), is read whole to tell; one gone by then is not
+// header-only, and so is one whose size changed between the reads. A part whose tail ends an event costs no second
+// read.
+func headerOnlyPart(ctx context.Context, s Store, key string, ps int64, pt []byte, tailBytes int64) (bool, error) {
+	if ps > tailBytes && ps <= maxJoinHeaderBytes && (len(pt) < 2 || bytes.HasSuffix(pt, []byte("}\n"))) {
+		size, whole, err := s.StatAndTail(ctx, key, ps)
+		if errors.Is(err, ErrNotFound) || (err == nil && size != ps) {
+			return false, nil // gone or replaced since the first read: its tail stands
+		}
+		if err != nil {
+			return false, err
+		}
+		pt = whole
+	}
+	return int64(len(pt)) == ps && bytes.Count(pt, []byte("\n")) == 1 && bytes.HasSuffix(pt, []byte("\n")), nil
 }

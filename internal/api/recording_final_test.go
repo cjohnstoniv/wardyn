@@ -6,15 +6,19 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/cjohnstoniv/wardyn/internal/recording"
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -85,63 +89,280 @@ func TestUploadRecording_FinalHeaderMustNameThePart(t *testing.T) {
 	}
 }
 
-// fakeSealer is a RecordingSealer in memory.
+// fakeSealer is a RecordingSealer in memory. It ignores q: its moves are compare-and-set, as PG's are.
 type fakeSealer struct {
-	part   int
-	sealed bool
-	calls  []string
+	seal  *store.RecordingSeal
+	moves int
+	// beforeMove, when set, runs before move n (from 1) and fails it with its error.
+	beforeMove func(n int) error
 }
 
-func (f *fakeSealer) SealRecording(_ context.Context, _ uuid.UUID, part int) (int, error) {
-	f.calls = append(f.calls, "seal")
-	if !f.sealed {
-		f.part, f.sealed = part, true
+func (f *fakeSealer) RecordingSeal(context.Context, store.Querier, uuid.UUID) (store.RecordingSeal, bool, error) {
+	if f.seal == nil {
+		return store.RecordingSeal{}, false, nil
 	}
-	return f.part, nil
+	return *f.seal, true, nil
 }
 
-func (f *fakeSealer) RecordingSealedPart(context.Context, uuid.UUID) (int, bool, error) {
-	return f.part, f.sealed, nil
+func (f *fakeSealer) MoveRecordingSeal(_ context.Context, _ store.Querier, _ uuid.UUID, was *store.RecordingSeal, part int) (store.RecordingSeal, bool, error) {
+	next := store.RecordingSeal{Part: part, Epoch: uuid.New()}
+	if f.beforeMove != nil {
+		if err := f.beforeMove(f.moves + 1); err != nil {
+			return store.RecordingSeal{}, false, err
+		}
+	}
+	if epochOf(f.seal) != epochOf(was) || (was == nil) != (f.seal == nil) {
+		return next, false, nil
+	}
+	f.seal = &next
+	f.moves++
+	return next, true, nil
 }
 
-func (f *fakeSealer) UnsealRecording(context.Context, uuid.UUID) error {
-	f.calls = append(f.calls, "unseal")
-	f.part, f.sealed = 0, false
+func (f *fakeSealer) UnsealRecording(context.Context, store.Querier, uuid.UUID) error {
+	f.seal = &store.RecordingSeal{Epoch: uuid.New()}
 	return nil
 }
 
 var _ store.RecordingSealer = (*fakeSealer)(nil)
 
-// A stored part 1 starts the cast again, so it removes the seal of the cast it replaces; a marked upload seals the
-// cast at its part, and a repeat keeps the first seal.
-func TestSealUpload_Part1StartsTheCastAgain(t *testing.T) {
+// What the upload guard makes of an upload as it commits, by the seal its check read (seen) and the seal it finds: an
+// open cast takes the upload unless a start moved it meanwhile; a sealed one refuses a part above it, keeps bytes it
+// already holds without a write or a move, refuses other bytes from an upload in flight across the seal, and takes
+// other bytes for part 1 sent under the seal as a new cast, moving the seal with them. A marked upload that wrote seals
+// the cast at its part.
+func TestUploadSeal_DecidesAtTheCommit(t *testing.T) {
 	ctx, id := context.Background(), uuid.New()
-	f := &fakeSealer{}
-	if err := sealUpload(ctx, f, id, 2, false); err != nil || f.sealed || len(f.calls) != 0 {
-		t.Fatalf("an unmarked part 2 touched the seal: %+v %v", f, err)
+	open := store.RecordingSeal{Epoch: uuid.New()}
+	sealed := store.RecordingSeal{Part: 2, Epoch: uuid.New()}
+	sealedOne := store.RecordingSeal{Part: 1, Epoch: uuid.New()}
+	ptr := func(s store.RecordingSeal) *store.RecordingSeal { return &s }
+	for _, tc := range []struct {
+		name       string
+		cur, seen  *store.RecordingSeal
+		part       int
+		final      bool
+		same       bool
+		write      bool
+		err        error
+		sealedErr  int
+		late       bool
+		resultPart int // the seal's part after the save; -1: no seal
+	}{
+		{name: "no seal", part: 1, write: true, resultPart: -1},
+		{name: "no seal, marked", part: 1, final: true, write: true, resultPart: 1},
+		{name: "open, read at the check", cur: &open, seen: &open, part: 3, final: true, write: true, resultPart: 3},
+		{name: "opened by a start since the check", cur: &open, part: 1, err: errUploadSuperseded, resultPart: 0},
+		{name: "started again since the check", cur: ptr(store.RecordingSeal{Epoch: uuid.New()}), seen: &open, part: 2, err: errUploadSuperseded, resultPart: 0},
+		{name: "a part above the seal", cur: &sealed, seen: &open, part: 3, sealedErr: 2, resultPart: 2},
+		{name: "the sealed part again, same bytes, in flight", cur: &sealed, seen: &open, part: 2, final: true, same: true, resultPart: 2},
+		{name: "an earlier part, same bytes, in flight", cur: &sealed, part: 1, same: true, resultPart: 2},
+		{name: "the sealed part, other bytes, in flight", cur: &sealed, seen: &open, part: 2, final: true, sealedErr: 2, resultPart: 2},
+		{name: "an earlier part, other bytes, in flight", cur: &sealed, seen: &open, part: 1, sealedErr: 2, resultPart: 2},
+		{name: "a marked one-part retry after the seal", cur: &sealedOne, seen: &sealedOne, part: 1, final: true, same: true, resultPart: 1},
+		{name: "a new single-part cast after the seal", cur: &sealedOne, seen: &sealedOne, part: 1, final: true, write: true, late: true, resultPart: 1},
+		{name: "a new cast's unmarked first part after the seal", cur: &sealed, seen: &sealed, part: 1, write: true, late: true, resultPart: 0},
+		{name: "an unmarked first part, same bytes, after the seal", cur: &sealed, seen: &sealed, part: 1, same: true, resultPart: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeSealer{}
+			if tc.cur != nil {
+				c := *tc.cur
+				f.seal = &c
+			}
+			u := &uploadSeal{sealer: f, runID: id, part: tc.part, final: tc.final, seen: tc.seen}
+			asked := false
+			write, err := u.Admit(ctx, nil, func() (bool, error) { asked = true; return tc.same, nil })
+			var se recordingSealedError
+			switch {
+			case tc.sealedErr != 0:
+				if !errors.As(err, &se) || se.part != tc.sealedErr {
+					t.Fatalf("err %v, want sealed at %d", err, tc.sealedErr)
+				}
+			case err != tc.err:
+				t.Fatalf("err %v, want %v", err, tc.err)
+			}
+			if write != tc.write || u.lateWrite != tc.late {
+				t.Fatalf("write %v late %v, want %v %v", write, u.lateWrite, tc.write, tc.late)
+			}
+			if asked && (tc.cur == nil || tc.cur.Part == 0 || tc.part > tc.cur.Part) {
+				t.Fatal("compared bytes the seal does not cover")
+			}
+			if write {
+				if err := u.Written(ctx, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch {
+			case tc.resultPart < 0 && f.seal != nil:
+				t.Fatalf("seal %+v, want none", f.seal)
+			case tc.resultPart >= 0 && (f.seal == nil || f.seal.Part != tc.resultPart):
+				t.Fatalf("seal %+v, want part %d", f.seal, tc.resultPart)
+			}
+			if tc.cur != nil && !write && f.seal.Epoch != tc.cur.Epoch {
+				t.Fatal("an upload that wrote nothing moved the seal")
+			}
+		})
 	}
-	if err := sealUpload(ctx, f, id, 3, true); err != nil || !f.sealed || f.part != 3 {
-		t.Fatalf("marked part 3: %+v %v", f, err)
+}
+
+// A seal that moved between Admit and Written (only an erasure can, since a start waits for the run's lock) fails the
+// save, which PGStore rolls back, rather than answering success for bytes the seal no longer describes.
+func TestUploadSeal_WrittenFailsWhenTheSealMoved(t *testing.T) {
+	ctx := context.Background()
+	open := store.RecordingSeal{Epoch: uuid.New()}
+	f := &fakeSealer{seal: &open}
+	u := &uploadSeal{sealer: f, runID: uuid.New(), part: 2, final: true, seen: &open}
+	if write, err := u.Admit(ctx, nil, func() (bool, error) { return false, nil }); err != nil || !write {
+		t.Fatalf("admit: %v %v", write, err)
 	}
-	if err := sealUpload(ctx, f, id, 3, true); err != nil || f.part != 3 {
-		t.Fatalf("repeat of part 3: %+v %v", f, err)
+	f.seal = nil
+	if err := u.Written(ctx, nil); err == nil {
+		t.Fatal("Written succeeded over a seal that moved")
 	}
-	if err := sealUpload(ctx, f, id, 1, false); err != nil || f.sealed {
-		t.Fatalf("a new part 1 kept the old cast's seal: %+v %v", f, err)
+	if f.seal != nil {
+		t.Fatalf("Written wrote a seal: %+v", f.seal)
 	}
-	if err := sealUpload(ctx, f, id, 1, true); err != nil || !f.sealed || f.part != 1 {
-		t.Fatalf("marked part 1: %+v %v", f, err)
+}
+
+// What a recording.upload row says of a late write, by how the save ended: a stored one, or an FSStore save that failed
+// after its rename, replaced the recording (late_write); an FSStore save that failed before its bytes were in place
+// lifted the seal only (seal_opened); a failed PGStore save rolled both back and says neither.
+func TestUploadSeal_LateWriteAudit(t *testing.T) {
+	var none *uploadSeal
+	if late, opened := none.lateWriteAudit(false); late || opened {
+		t.Fatal("no guard said something")
 	}
-	if err := sealUpload(ctx, nil, id, 1, true); err != nil {
-		t.Fatalf("a store without seals: %v", err)
+	for _, tc := range []struct {
+		name                     string
+		u                        uploadSeal
+		stored, late, sealOpened bool
+	}{
+		{name: "no late write", u: uploadSeal{placed: true}, stored: true},
+		{name: "stored", u: uploadSeal{lateWrite: true, inTx: true}, stored: true, late: true},
+		{name: "fs, failed after the rename", u: uploadSeal{lateWrite: true, placed: true}, late: true},
+		{name: "fs, failed before the rename", u: uploadSeal{lateWrite: true}, sealOpened: true},
+		{name: "pg, rolled back", u: uploadSeal{lateWrite: true, inTx: true}},
+	} {
+		if late, opened := tc.u.lateWriteAudit(tc.stored); late != tc.late || opened != tc.sealOpened {
+			t.Errorf("%s: late_write %v seal_opened %v, want %v %v", tc.name, late, opened, tc.late, tc.sealOpened)
+		}
+	}
+}
+
+// sealTestTx is a transaction no call reaches: what a PGStore save hands its guard, to a guard over fakeSealer.
+type sealTestTx struct{ pgx.Tx }
+
+// The guard's own steps decide what its row says of a new cast's part 1 over a sealed recording that then failed: an
+// opening inside the save's transaction (PGStore) went with it; one outside (FSStore) stands, as seal_opened until
+// Placed reports that the bytes replaced the recording.
+func TestUploadSeal_StepsDecideTheAudit(t *testing.T) {
+	differ := func() (bool, error) { return false, nil }
+	for _, tc := range []struct {
+		name         string
+		tx           pgx.Tx
+		placed       bool
+		late, opened bool
+	}{
+		{name: "pg, before its commit", tx: sealTestTx{}},
+		{name: "fs, before its rename", opened: true},
+		{name: "fs, after its rename", placed: true, late: true},
+	} {
+		sealed := store.RecordingSeal{Part: 1, Epoch: uuid.New()}
+		u := &uploadSeal{sealer: &fakeSealer{seal: &sealed}, runID: uuid.New(), part: 1, final: true, seen: &sealed}
+		if write, err := u.Admit(context.Background(), tc.tx, differ); err != nil || !write {
+			t.Fatalf("%s: Admit = %v %v, want the opening", tc.name, write, err)
+		}
+		if tc.placed {
+			u.Placed()
+		}
+		if late, opened := u.lateWriteAudit(false); late != tc.late || opened != tc.opened {
+			t.Errorf("%s: late_write %v seal_opened %v, want %v %v", tc.name, late, opened, tc.late, tc.opened)
+		}
+	}
+}
+
+// sealerOnly is a store whose only working methods are fakeSealer's.
+type sealerOnly struct {
+	store.Store
+	*fakeSealer
+}
+
+// A start on a recording store with no run lock opens the run's cast all the same and logs an error saying so; with
+// recording off it opens it without a word.
+func TestUnsealRunRecording_StoreWithoutARunLock(t *testing.T) {
+	for name, rs := range map[string]recording.Store{"recording off": nil, "store without a lock": &fakeRecordingStore{}} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureSlog(t)
+			f := &fakeSealer{}
+			s := &Server{cfg: Config{Store: sealerOnly{fakeSealer: f}, RecordingStore: rs}}
+			if err := s.unsealRunRecording(context.Background(), uuid.New()); err != nil || f.seal == nil || f.seal.Part != 0 {
+				t.Fatalf("start: %v, seal %+v; want an open cast", err, f.seal)
+			}
+			if logged := strings.Contains(logs.String(), "has no run lock"); logged != (rs != nil) {
+				t.Fatalf("logged %v, want %v: %q", logged, rs != nil, logs.String())
+			}
+		})
+	}
+}
+
+// A new cast's part 1 over a sealed recording on FSStore, whose seal moves are not undone with a failed save: a failure
+// before the rename leaves the bytes and reports the opened seal; one after it (the final seal fails) leaves the new
+// bytes and reports the late write.
+func TestUploadSeal_FSFailuresAroundTheRename(t *testing.T) {
+	for _, after := range []bool{false, true} {
+		ctx, id := context.Background(), uuid.New()
+		dir := t.TempDir()
+		fs, err := recording.NewFSStore(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := fs.SaveCast(ctx, id.String(), strings.NewReader("old cast")); err != nil {
+			t.Fatal(err)
+		}
+		sealed := store.RecordingSeal{Part: 1, Epoch: uuid.New()}
+		f := &fakeSealer{seal: &sealed}
+		f.beforeMove = func(n int) error {
+			switch {
+			case n == 1 && !after: // the opening, in Admit: take the staged file away so its rename fails
+				staged, _ := filepath.Glob(filepath.Join(dir, ".tmp-cast-"+id.String()+"*"))
+				for _, p := range staged {
+					_ = os.Remove(p)
+				}
+			case n == 2 && after: // the final seal, in Written, after the rename
+				return errors.New("seal write failed")
+			}
+			return nil
+		}
+		u := &uploadSeal{sealer: f, runID: id, part: 1, final: true, seen: &sealed}
+		if err := fs.SaveCast(recording.WithSaveGuard(ctx, u), id.String(), strings.NewReader("new cast")); err == nil {
+			t.Fatalf("after=%v: the save succeeded", after)
+		}
+		late, opened := u.lateWriteAudit(false)
+		want := "old cast"
+		if after {
+			want = "new cast"
+		}
+		rc, err := fs.OpenCast(ctx, id.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := io.ReadAll(rc)
+		_ = rc.Close()
+		if string(got) != want || late != after || opened == after {
+			t.Fatalf("after=%v: stored %q, late_write %v, seal_opened %v", after, got, late, opened)
+		}
+		if f.seal == nil || f.seal.Part != 0 || f.seal.Epoch == sealed.Epoch {
+			t.Fatalf("after=%v: seal %+v, want the opened cast", after, f.seal)
+		}
 	}
 }
 
 // flushed follows the row's source: final stdout neither incomplete nor a gap, a pane snapshot that is not a gap,
-// and recording output read from at least the sealed part.
+// and recording output read under the seal that stands now.
 func TestRunOutputFlushed(t *testing.T) {
 	at := time.Now()
-	n := func(v int) *int { return &v }
+	e, other := uuid.New(), uuid.New()
 	for _, tc := range []struct {
 		name string
 		row  store.RunOutput
@@ -154,13 +375,12 @@ func TestRunOutputFlushed(t *testing.T) {
 		{"stdout gap", store.RunOutput{Source: "stdout", CapturedAt: &at, CaptureGap: true}, false},
 		{"pane", store.RunOutput{Source: paneSnapshotSource, CapturedAt: &at}, true},
 		{"pane gap", store.RunOutput{Source: paneSnapshotSource, CapturedAt: &at, CaptureGap: true}, false},
-		{"recording unsealed", store.RunOutput{Source: recordingOutputSource, CapturedAt: &at, Incomplete: true, RecordingPartsRead: n(2)}, false},
-		{"recording read before the parts count was kept", store.RunOutput{Source: recordingOutputSource, CapturedAt: &at, Incomplete: true, SealedPart: n(1)}, false},
-		{"recording read from fewer parts", store.RunOutput{Source: recordingOutputSource, CapturedAt: &at, Incomplete: true, RecordingPartsRead: n(2), SealedPart: n(3)}, false},
-		{"recording read from the sealed part", store.RunOutput{Source: recordingOutputSource, CapturedAt: &at, Incomplete: true, RecordingPartsRead: n(3), SealedPart: n(3)}, true},
-		{"recording read past the sealed part", store.RunOutput{Source: recordingOutputSource, CapturedAt: &at, Incomplete: true, RecordingPartsRead: n(4), SealedPart: n(3)}, false},
-		{"recording that filled stdout", store.RunOutput{Source: recordingOutputSource, CapturedAt: &at, Incomplete: true, RecordingPartsRead: n(3), SealedPart: n(3), FillsStdout: true}, false},
-		{"recording gap", store.RunOutput{Source: recordingOutputSource, CapturedAt: &at, Incomplete: true, CaptureGap: true, RecordingPartsRead: n(3), SealedPart: n(3)}, false},
+		{"recording unsealed", store.RunOutput{Source: recordingOutputSource, CapturedAt: &at, Incomplete: true, ReadUnderSeal: &e}, false},
+		{"recording read before the seal", store.RunOutput{Source: recordingOutputSource, CapturedAt: &at, Incomplete: true, Seal: &e}, false},
+		{"recording read under the seal", store.RunOutput{Source: recordingOutputSource, CapturedAt: &at, Incomplete: true, ReadUnderSeal: &e, Seal: &e}, true},
+		{"recording read under a replaced seal", store.RunOutput{Source: recordingOutputSource, CapturedAt: &at, Incomplete: true, ReadUnderSeal: &e, Seal: &other}, false},
+		{"recording that filled stdout", store.RunOutput{Source: recordingOutputSource, CapturedAt: &at, Incomplete: true, ReadUnderSeal: &e, Seal: &e, FillsStdout: true}, false},
+		{"recording gap", store.RunOutput{Source: recordingOutputSource, CapturedAt: &at, Incomplete: true, CaptureGap: true, ReadUnderSeal: &e, Seal: &e}, false},
 		{"unknown source", store.RunOutput{Source: "other", CapturedAt: &at}, false},
 	} {
 		if got := runOutputFlushed(tc.row); got != tc.want {
@@ -219,8 +439,9 @@ func TestPartCounter_CountsThePartsJoined(t *testing.T) {
 	if got, n := read(); n != 3 || got != before {
 		t.Fatalf("a part of an earlier cast: counted %d, bytes %q", n, got)
 	}
-	// A limit (the sealed part) leaves every part above it out of the join.
-	limited := &partCounter{Store: rs, limit: 1}
+	// A seal leaves every part above the sealed one out of the join, and the join that reached the sealed part names it.
+	seal := store.RecordingSeal{Part: 1, Epoch: uuid.New()}
+	limited := &partCounter{Store: rs, seal: &seal}
 	lrc, err := recording.OpenJoined(ctx, limited, id)
 	if err != nil {
 		t.Fatal(err)
@@ -228,7 +449,20 @@ func TestPartCounter_CountsThePartsJoined(t *testing.T) {
 	lb, err := io.ReadAll(lrc)
 	_ = lrc.Close()
 	if err != nil || string(lb) != partsHeader+`[0.5,"o","one"]`+"\n" || limited.joined() != 1 {
-		t.Fatalf("limit 1: counted %d, bytes %q, err %v", limited.joined(), lb, err)
+		t.Fatalf("seal at 1: counted %d, bytes %q, err %v", limited.joined(), lb, err)
+	}
+	if got := limited.sealRead(); got == nil || *got != seal.Epoch {
+		t.Fatalf("a join up to the sealed part: sealRead %v", got)
+	}
+	below := &partCounter{Store: rs, seal: &store.RecordingSeal{Part: 4, Epoch: uuid.New()}}
+	src, err := recording.OpenJoined(ctx, below, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(src)
+	_ = src.Close()
+	if below.joined() != 3 || below.sealRead() != nil {
+		t.Fatalf("a join that stopped below the sealed part: counted %d, sealRead %v", below.joined(), below.sealRead())
 	}
 
 	short := uuid.New().String()

@@ -292,21 +292,45 @@ fmt.Println(out.Output, out.Truncated, out.Complete, out.Source)
   says the capture attempt is final.
   A later recording upload may improve a
   finalized recording result.
-- `flushed` says no later write can change `output`. Only a stored final row can be flushed; a live
-  tail is not.
+- `flushed` says no later upload to the capture `output` was read from will change it: once it is true, stop
+  polling. A new capture can still replace a flushed `recording` output: a later start of the run's agent (a resume
+  or revive by this server), or a new cast's part `1` from an agent this server did not start. Either turns `flushed`
+  false, audited as below, until the new capture is flushed in its turn. `flushed` says nothing of what `output`
+  lacks or of whether the run's task succeeded: check `truncated`, `incomplete` and `capture_gap` separately, and
+  keep a completion marker of your own in the output when you need proof that the task finished.
+  Only a stored final row can be flushed; a live tail is not.
   It is true for final `stdout` that is neither `incomplete` nor a `capture_gap`; for a `pane_snapshot` that is
   not a `capture_gap`; and for `recording` output that is not a `capture_gap` once the run's recorder has marked
-  its last upload and the output was read up to it. The recording does not change after that mark until the run's
-  agent is started again (a new cast): every later upload but a new cast's first part is refused.
+  its last upload and the output was read under that mark, every part up to the marked one joined.
+  After the mark, the marked part, when it is above `1`, sent again with its mark is answered `204` and stores
+  nothing, with no further check; part `1` sent again with the bytes already stored (compared as stored, after
+  masking) is answered `204` and stores nothing too. Every other upload of a part above `1`, and every upload checked
+  before the mark that would change a part it covers, is refused (`409 recording_sealed`). Part `1` with other bytes,
+  marked or not, checked after the mark, is taken as a new cast: it replaces the recording, and `flushed` is false
+  until that cast's own marked upload is read. The server takes it rather than refuse it because it cannot tell a cast
+  whose start it did not see (a server of an earlier release, during a rolling upgrade, starts agents without opening
+  a cast) from any other, and refusing it would lose that cast's recording.
+  When this server starts the run's agent it opens a new cast, after any upload already committing has committed. An
+  upload checked before that start that would store bytes is refused as it commits: `409 recording_superseded` while
+  the new cast is open, or by the rules above once the new cast is marked.
   `recording` output that filled an incomplete `stdout` is never flushed, since a complete `stdout` capture may
   still replace it.
-  `flushed` returns to false only when output arrived after the row was stored: the row is then marked
-  `incomplete`, and a `run.output.finalize` audit row carries `late_write`.
+  `flushed` returns to false only through an audited step: output that arrived after the row was stored marks the
+  row `incomplete` and its `run.output.finalize` audit row carries `late_write`; a new cast's part `1` over a
+  marked recording carries `late_write` on its `recording.upload` audit row; and a start of the run's agent is
+  audited as that start. That `recording.upload` row can be a `failure` and still carry `late_write`, with either
+  store, when a step after the bytes replaced the recording failed. With the `fs` store, which has no transaction, a
+  new cast's part `1` that failed before its bytes were in place carries `seal_opened` instead: the recording is as
+  it was, but its mark was lifted, so output read from it is no longer flushed. The `pg` store undoes an upload that
+  failed before its commit, mark included, and that row carries neither. When the server cannot tell whether a step
+  took effect (a lost database acknowledgement, or a request cut off mid-step), the row may carry neither.
   `incomplete` on `recording` keeps its meaning: `flushed` says the recording is whole as uploaded, not that it
   equals stdout byte for byte.
   `recording` output stays not flushed when the run's agent image or its proxy (a registered runner's proxy image,
-  or a server's pinned `WARDYN_PROXY_IMAGE`) is older than 0.12.0-rc.2, when the recorder was stopped before its
-  last upload or that upload failed, and when the recording reached its part limit.
+  or a server's pinned `WARDYN_PROXY_IMAGE`) is older than 0.12.0-rc.2, and when the recorder was stopped before
+  its last upload or that upload failed. A marked last upload at the part limit itself is stored and seals the
+  cast; a cast that needs a part beyond the limit is never flushed, since that part is refused (`413 part_limit`)
+  and its mark never lands.
   A macOS or Windows VM run uploads no recording of its own, so its `recording` output is never flushed.
   An older server sends no `flushed`, which an SDK reads as false.
 - `source` is `stdout` for direct command output,
@@ -1971,7 +1995,7 @@ sending `error` alone — completing the sweep this issue tracks:
 | `erasure_scope_unknown` / `erasure_self_refused` / `erasure_operator_namespace` / `erasure_incomplete` | `POST /people/{principal}/erasure` (`person_erasure.go`, security tier). `erasure_scope_unknown` (400): `scopes` is not a non-empty list of `mask_copies`, `run_outputs`, `recordings`, `run_tasks`, `components`, `run_setups`, `runner_pools`, `member_drives`, `audit_personal_fields` and `credentials`; nothing was erased. `erasure_operator_namespace` (400): the principal names the operator namespace, no person's; nothing was erased. `erasure_self_refused` (403): the person named is the caller and a scope other than `credentials` was asked for; nothing was erased (the admin token, no person, is never refused). `erasure_incomplete` (500): a scope failed part way; the body's `done` and `remaining` name the scopes, and retrying the same scopes finishes the rest. The principal also refuses `owner_unresolved` / `owner_ambiguous` (422) as the credential erase does. |
 | `explain_principal_invalid` | `GET /permissions/explain` (`capabilities_explain.go`). |
 | `credential_inventory_no_meta` | `GET /model-providers/credentials` (`credential_inventory.go`). |
-| `recording_off` / `recording_too_large` / `recording_invalid_part` / `recording_erased` / `part_limit` / `recording_final_invalid` / `recording_sealed` | `PUT /internal/recordings/{runID}` and `.../parts/{part}` (`recording.go`). `recording_off` (`409`) is an organisation that keeps no recordings, or a run marked `runner_declined`, its runner having declined to record it (only a recording runner older than 0.9.3 may still upload, which clears the mark); the routes are served either way, behind the run token and the relay binding. `recording_erased` is a durable per-run erasure fence (`410`), an upload streaming when the erase completed included; authentication, masking and size refusals keep precedence. `recording_invalid_part` is `{part}` failing to parse as canonical decimal >= 2; `part_limit` is the ONE name for a part above the limit, both on the wire and in the refusal's own `recording.upload` audit row's nested `reason` detail field. `recording_final_invalid` (`400`) is an `X-Wardyn-Recording-Final` header that does not name the upload's own part (`1` on the bare route); `recording_sealed` (`409`) is any part but `1` once a run's recording was marked final (a part `1` starts a new cast); the marked part sent again with its mark is answered `204` and stores nothing. Both are recorded in the refusal's `recording.upload` row's `reason`. |
+| `recording_off` / `recording_too_large` / `recording_invalid_part` / `recording_erased` / `part_limit` / `recording_final_invalid` / `recording_sealed` / `recording_superseded` | `PUT /internal/recordings/{runID}` and `.../parts/{part}` (`recording.go`). `recording_off` (`409`) is an organisation that keeps no recordings, or a run marked `runner_declined`, its runner having declined to record it (only a recording runner older than 0.9.3 may still upload, which clears the mark); the routes are served either way, behind the run token and the relay binding. `recording_erased` is a durable per-run erasure fence (`410`), an upload streaming when the erase completed included; authentication, masking and size refusals keep precedence. `recording_invalid_part` is `{part}` failing to parse as canonical decimal >= 2; `part_limit` is the ONE name for a part above the limit, both on the wire and in the refusal's own `recording.upload` audit row's nested `reason` detail field. `recording_final_invalid` (`400`) is an `X-Wardyn-Recording-Final` header that does not name the upload's own part (`1` on the bare route); `recording_sealed` (`409`) is, once a run's recording was marked final, any part above `1` but the marked part sent again with its mark (answered `204`, storing nothing, with no further check), and any upload checked before the mark that would change a part it covers; part `1` with the bytes already stored is answered `204` and stores nothing, and part `1` with other bytes, checked after the mark, starts a new cast (its `recording.upload` row carries `late_write`). `recording_superseded` (`409`) is an upload checked before the server started the run's agent again that would store bytes while the new cast is open, refused as it commits; nothing of it is stored. Once the new cast is marked, such an upload meets the `recording_sealed` rules instead. Each is recorded in the refusal's `recording.upload` row's `reason`. |
 | `ado_decision_scope_invalid` / `ado_access_above_ceiling` | The Azure DevOps escalation's decision rule (`injection_ado_capability.go`). |
 | `reserved_principal` | The same value as `authFailedReservedPrincipal` (`oidc.DenialReservedPrincipal`): a reserved identity (the admin token, the local-mode operator, a device, a portal delegate, a person's audit subject `subject:<id>`) attempted to authenticate as a human principal — the SSO callback, a session cookie, a `wdn_` token, and a portal's token exchange all refuse it. Also `422` on `POST /people/{principal}/erasure` and `DELETE /people/{principal}/credentials` when the principal names one: they erase a person, and these are none. |
 | `scan_facts_invalid` / `scan_upload_superseded` | `/internal/scan-results/{runID}` (`scanresult.go`). |
