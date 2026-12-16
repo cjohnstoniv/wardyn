@@ -48,7 +48,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (sb
 	}
 	// Timed from here: the VM paths above bring up differently and are not timed.
 	steps := newStartSteps()
-	defer func() { steps.log("create", spec.RunID.String()) }()
+	defer func() { steps.log("create", spec.RunID.String(), err) }()
 	infoRes, err := d.cli.Info(ctx, client.InfoOptions{})
 	if err != nil {
 		return runner.Sandbox{}, fmt.Errorf("docker: info: %w", err)
@@ -101,7 +101,10 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (sb
 		return runner.Sandbox{}, err
 	}
 	rb := &createRollback{undoNet: undoNet}
-	fail := func(err error) (runner.Sandbox, error) { return runner.Sandbox{}, rb.run(err) }
+	fail := func(err error) (runner.Sandbox, error) {
+		steps.halt() // the failed step ends here, not after the rollback
+		return runner.Sandbox{}, rb.run(err)
+	}
 
 	// (3) Agent container: attached ONLY to the per-run internal network, which (Internal=true) has
 	// NO gateway, so the agent gets no default route (L0) and its sole egress path is the
@@ -305,6 +308,7 @@ func (d *Driver) runNetworkAndProxyTimed(ctx context.Context, spec runner.Sandbo
 		}
 	}
 	fail := func(err error) (string, string, string, func(), error) {
+		steps.halt() // the failed step ends here, not after the rollback
 		undo()
 		return "", "", "", nil, err
 	}
@@ -330,6 +334,7 @@ func (d *Driver) runNetworkAndProxyTimed(ctx context.Context, spec runner.Sandbo
 		// startProxy's own exit-watch failure deliberately leaves the container behind so its logs
 		// still name the cause; it holds no config, so on CREATE nothing needs it kept, and THIS
 		// caller removes it before rolling back the rest.
+		steps.halt()
 		_ = d.removeProxy(context.Background(), spec.RunID, "")
 		return fail(err)
 	}

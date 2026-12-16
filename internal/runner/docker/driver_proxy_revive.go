@@ -898,7 +898,7 @@ func withFirstRenewGate(env []string) []string {
 // proxy sidecar is running: a stopped or removed proxy has given its address
 // back, and an agent started first could take the address its own hosts
 // entry pins as wardyn-proxy. Recording dirs are prepared again as at create.
-func (d *Driver) StartSandbox(ctx context.Context, ref string) error {
+func (d *Driver) StartSandbox(ctx context.Context, ref string) (err error) {
 	if v, err := d.vmLookup(ctx, ref); err != nil {
 		return err
 	} else if v != nil {
@@ -909,7 +909,7 @@ func (d *Driver) StartSandbox(ctx context.Context, ref string) error {
 		return err
 	}
 	steps := newStartSteps()
-	defer func() { steps.log("start", id.String()) }()
+	defer func() { steps.log("start", id.String(), err) }()
 	// A kept agent goes back onto the network it was created on, so a network from before the upgrade,
 	// which may have an address on the Docker host, refuses the start.
 	netDone := steps.step("network_check")
