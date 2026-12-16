@@ -247,7 +247,7 @@ func settledGoroutines(want int, within time.Duration) int {
 }
 
 // TestUIStartLockLoadLateOperation: the load test's one assertion reads an operation's times, not its error. A
-// success, a refusal and a refusal turned into text (a nil error) that ended after the limit are all late; one
+// success, a refusal and a refusal turned into text (an error that is no deadline) that ended after the limit are all late; one
 // that ended on time, even with an error, is not; one that never ended is reported as such.
 func TestUIStartLockLoadLateOperation(t *testing.T) {
 	const limit = time.Minute
