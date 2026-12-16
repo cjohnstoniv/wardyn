@@ -42,8 +42,14 @@ func TestPG_RecordingSealKeepsItsPartAndGoesWithTheRecording(t *testing.T) {
 	if err != nil || !found || got.RecordingPartsRead == nil || *got.RecordingPartsRead != 2 || got.SealedPart == nil || *got.SealedPart != 3 {
 		t.Fatalf("read: %+v found=%v err=%v", got, found, err)
 	}
+	if got.FillsStdout {
+		t.Fatal("a row that filled nothing reads as a stdout fill")
+	}
+	if _, err := pool.Exec(t.Context(), `UPDATE run_outputs SET fills_stdout=true WHERE run_id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
 	meta, found, err := pg.GetRunOutputMeta(t.Context(), id)
-	if err != nil || !found || meta.RecordingPartsRead == nil || *meta.RecordingPartsRead != 2 || meta.SealedPart == nil || *meta.SealedPart != 3 {
+	if err != nil || !found || meta.RecordingPartsRead == nil || *meta.RecordingPartsRead != 2 || meta.SealedPart == nil || *meta.SealedPart != 3 || !meta.FillsStdout {
 		t.Fatalf("meta read: %+v found=%v err=%v", meta, found, err)
 	}
 

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/recording"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -34,9 +35,10 @@ func (l *maskLab) uploadSealPart(rp replica, run types.AgentRun, part int, body,
 	return w
 }
 
-// The recorder's mark seals the cast: a later part is refused 409, the sealed part again is accepted, and output read
-// from the recording is flushed only once it was read from the sealed part. A row read from fewer parts is not, until
-// the next upload reads the recording again.
+// The recorder's mark seals the cast: a later part, and the sealed part again, are refused 409, and output read from
+// the recording is flushed only once it was read from exactly the sealed parts. A row read from fewer parts is not, a
+// part that slipped in above the seal is left out of the next read, and a row that filled stdout is not flushed until a
+// complete stdout capture replaces it.
 func TestRecordingSealPG_FlushedOnlyOnceReadFromTheSealedPart(t *testing.T) {
 	l := newMaskLab(t)
 	a := l.recordingReplica()
@@ -58,8 +60,8 @@ func TestRecordingSealPG_FlushedOnlyOnceReadFromTheSealedPart(t *testing.T) {
 	if w.Code != http.StatusConflict || json.Unmarshal(w.Body.Bytes(), &body) != nil || body.Reason != reasonRecordingSealed {
 		t.Fatalf("part above the seal: %d %s, want 409 %s", w.Code, w.Body, reasonRecordingSealed)
 	}
-	if w := l.uploadSealPart(a, run, 2, part2, "2"); w.Code != http.StatusNoContent {
-		t.Fatalf("the sealed part again: %d %s", w.Code, w.Body)
+	if w := l.uploadSealPart(a, run, 2, part2, "2"); w.Code != http.StatusConflict {
+		t.Fatalf("the sealed part again: %d %s, want 409", w.Code, w.Body)
 	}
 
 	run = l.recordingRunEnded(run)
@@ -79,12 +81,43 @@ func TestRecordingSealPG_FlushedOnlyOnceReadFromTheSealedPart(t *testing.T) {
 	if code, got, raw := l.readOutput(b, run.ID); code != http.StatusOK || got.Flushed {
 		t.Fatalf("row read from fewer parts than the seal: %d %s", code, raw)
 	}
-	// The recorder's retry of its last part reads the recording again.
-	if w := l.uploadSealPart(b, run, 2, part2, "2"); w.Code != http.StatusNoContent {
-		t.Fatalf("retry of the sealed part: %d %s", w.Code, w.Body)
+	reread := func() {
+		t.Helper()
+		st := b.srv.runOutputStore()
+		if err := b.srv.queueRecordingOutput(t.Context(), st, run, true); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.srv.recoverRecordingOutput(t.Context(), st, run); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if code, got, raw := l.readOutput(b, run.ID); code != http.StatusOK || !got.Flushed {
+	// A part stored past the seal check while the seal was written: the next read stops at the sealed part.
+	if err := b.srv.cfg.RecordingStore.SaveCastNamed(t.Context(), run.ID.String(), recording.PartSuffix(3),
+		strings.NewReader(partsHeader+`[2,"o","slipped in\n"]`+"\n")); err != nil {
+		t.Fatal(err)
+	}
+	reread()
+	if code, got, raw := l.readOutput(b, run.ID); code != http.StatusOK || !got.Flushed || got.Output != "one <secret-hidden>\ntwo\n" {
 		t.Fatalf("after the re-read: %d %s", code, raw)
+	}
+	if n := l.count(`SELECT count(*) FROM run_outputs WHERE run_id=$1 AND recording_parts_read=2`, run.ID); n != 1 {
+		t.Fatalf("rows read from the 2 sealed parts: %d, want 1", n)
+	}
+
+	// A row that filled incomplete stdout may still give way to a complete stdout capture.
+	if _, err := l.pool.Exec(t.Context(), `UPDATE run_outputs SET fills_stdout=true WHERE run_id=$1`, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if code, got, raw := l.readOutput(b, run.ID); code != http.StatusOK || got.Flushed {
+		t.Fatalf("a recording row that filled stdout: %d %s", code, raw)
+	}
+	stored, err := store.NewPG(l.pool).SaveFinalRunOutput(t.Context(), store.RunOutput{
+		RunID: run.ID, Output: []byte("complete stdout\n"), Source: "stdout", MaskScope: "run"})
+	if err != nil || !stored {
+		t.Fatalf("complete stdout over the fill: %v %v", stored, err)
+	}
+	if code, got, raw := l.readOutput(b, run.ID); code != http.StatusOK || got.Source != "stdout" || !got.Flushed {
+		t.Fatalf("the complete stdout that replaced it: %d %s", code, raw)
 	}
 }
 

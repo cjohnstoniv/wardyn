@@ -158,6 +158,8 @@ func TestRunOutputFlushed(t *testing.T) {
 		{"recording read before the parts count was kept", store.RunOutput{Source: recordingOutputSource, CapturedAt: &at, Incomplete: true, SealedPart: n(1)}, false},
 		{"recording read from fewer parts", store.RunOutput{Source: recordingOutputSource, CapturedAt: &at, Incomplete: true, RecordingPartsRead: n(2), SealedPart: n(3)}, false},
 		{"recording read from the sealed part", store.RunOutput{Source: recordingOutputSource, CapturedAt: &at, Incomplete: true, RecordingPartsRead: n(3), SealedPart: n(3)}, true},
+		{"recording read past the sealed part", store.RunOutput{Source: recordingOutputSource, CapturedAt: &at, Incomplete: true, RecordingPartsRead: n(4), SealedPart: n(3)}, false},
+		{"recording that filled stdout", store.RunOutput{Source: recordingOutputSource, CapturedAt: &at, Incomplete: true, RecordingPartsRead: n(3), SealedPart: n(3), FillsStdout: true}, false},
 		{"recording gap", store.RunOutput{Source: recordingOutputSource, CapturedAt: &at, Incomplete: true, CaptureGap: true, RecordingPartsRead: n(3), SealedPart: n(3)}, false},
 		{"unknown source", store.RunOutput{Source: "other", CapturedAt: &at}, false},
 	} {
@@ -216,6 +218,17 @@ func TestPartCounter_CountsThePartsJoined(t *testing.T) {
 	save(4, other+`[9,"o","earlier cast"]`+"\n")
 	if got, n := read(); n != 3 || got != before {
 		t.Fatalf("a part of an earlier cast: counted %d, bytes %q", n, got)
+	}
+	// A limit (the sealed part) leaves every part above it out of the join.
+	limited := &partCounter{Store: rs, limit: 1}
+	lrc, err := recording.OpenJoined(ctx, limited, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lb, err := io.ReadAll(lrc)
+	_ = lrc.Close()
+	if err != nil || string(lb) != partsHeader+`[0.5,"o","one"]`+"\n" || limited.joined() != 1 {
+		t.Fatalf("limit 1: counted %d, bytes %q, err %v", limited.joined(), lb, err)
 	}
 
 	short := uuid.New().String()

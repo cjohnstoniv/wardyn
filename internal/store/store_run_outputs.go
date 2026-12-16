@@ -58,6 +58,9 @@ type RunOutput struct {
 	// SealedPart is the part the run's recorder marked as the last of its cast (RecordingSealer), set by every read;
 	// nil when the recording has no seal. Never stored with the row.
 	SealedPart *int
+	// FillsStdout, set by every read, is the row's fills_stdout (0468): a recording row that filled incomplete direct
+	// stdout, which a later complete stdout capture may still replace (SaveFinalRunOutput). Never written from here.
+	FillsStdout bool
 }
 
 // RunOutputStore is the run-output record. Optional like RunWatcherLeaser: the
@@ -462,10 +465,10 @@ func (s PG) getRunOutput(ctx context.Context, runID uuid.UUID, withOutput bool) 
 		var scope *string
 		err := tx.QueryRow(ctx, `
 			SELECT run_id, CASE WHEN $2::bool THEN output END, octet_length(output), truncated, incomplete, capture_gap, source, mask_scope, captured_at, claimed_at,
-				capture_gen, total_bytes, recording_parts_read, (SELECT final_part FROM run_recording_seals WHERE run_id = $1)
+				capture_gen, total_bytes, recording_parts_read, (SELECT final_part FROM run_recording_seals WHERE run_id = $1), fills_stdout
 			FROM run_outputs WHERE run_id = $1`, runID, withOutput).
 			Scan(&o.RunID, &o.Output, &o.OutputLen, &o.Truncated, &o.Incomplete, &o.CaptureGap, &o.Source, &scope, &o.CapturedAt, &o.ClaimedAt,
-				&o.CaptureGen, &o.TotalBytes, &o.RecordingPartsRead, &o.SealedPart)
+				&o.CaptureGen, &o.TotalBytes, &o.RecordingPartsRead, &o.SealedPart, &o.FillsStdout)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return nil

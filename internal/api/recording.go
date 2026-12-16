@@ -311,7 +311,9 @@ func (s *Server) saveRecording(w http.ResponseWriter, r *http.Request, part int)
 	}
 
 	// The recorder marks the last upload of its cast (recording.FinalHeader) with that upload's own part; any other
-	// value is refused. Once the cast is sealed at a part, a part above it is refused, so the recording cannot grow.
+	// value is refused. Once the cast is sealed, every part but 1 (which starts a new cast) is refused, so the sealed
+	// cast cannot change. The check and the store are not one transaction: a part that slips in while the seal is
+	// written is above it, and the recording read stops at the sealed part (readRecordingOutput).
 	finalVals := r.Header.Values(recording.FinalHeader)
 	final := len(finalVals) > 0
 	if final && (len(finalVals) != 1 || finalVals[0] != strconv.Itoa(part)) {
@@ -326,9 +328,9 @@ func (s *Server) saveRecording(w http.ResponseWriter, r *http.Request, part int)
 			writeServerError(w, r, "read recording seal", err)
 			return
 		}
-		if found && part > sealed {
+		if found {
 			s.refuseRecordingUpload(w, r, claims, run, part, http.StatusConflict, reasonRecordingSealed,
-				"this run's recording ended at an earlier part")
+				"this run's recording ended at part "+strconv.Itoa(sealed))
 			return
 		}
 	}

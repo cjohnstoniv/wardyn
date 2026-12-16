@@ -442,7 +442,19 @@ func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdou
 	// reader below ends with it.
 	tail.mw = &liveMaskWriter{reg: s.cfg.MaskRegistry, runID: runID, dst: io.MultiWriter(tail.sink, begins),
 		guard: s.maskGuardUntil(readCtx, runID), ctx: readCtx}
+	// A sealed cast is read up to its sealed part only: a part above it slipped in while the seal was written.
 	parts := &partCounter{Store: s.cfg.RecordingStore}
+	if sealer, ok := s.cfg.Store.(store.RecordingSealer); ok {
+		sealed, found, err := sealer.RecordingSealedPart(readCtx, runID)
+		switch {
+		case err != nil && expired():
+			return gap, "recording_over_budget"
+		case err != nil:
+			return gap, "recording_unavailable"
+		case found:
+			parts.limit = sealed
+		}
+	}
 	done := make(chan error, 1)
 	go func() {
 		if err := readCtx.Err(); err != nil {
@@ -529,14 +541,19 @@ func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdou
 // partCounter is the recording store readRecordingOutput joins a cast through, counting the parts the join took: the
 // number a seal is measured against (runOutputFlushed). recording.OpenJoined opens part k on its k-th open and ends at
 // the first part that is missing or whose header line is not part 1's, so the parts joined are part 1 and each later
-// part opened whose first line, as read through it, is part 1's whole header line.
+// part opened whose first line, as read through it, is part 1's whole header line. With limit set (the sealed part),
+// no part above it is opened: to the join it is missing.
 type partCounter struct {
 	recording.Store
+	limit  int
 	opened []*headerTap
 }
 
 // OpenCast opens key through the store and watches its first line.
 func (c *partCounter) OpenCast(ctx context.Context, key string) (io.ReadCloser, error) {
+	if c.limit > 0 && len(c.opened) >= c.limit {
+		return nil, recording.ErrNotFound
+	}
 	rc, err := c.Store.OpenCast(ctx, key)
 	if err != nil {
 		return nil, err
