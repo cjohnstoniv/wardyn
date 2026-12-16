@@ -83,7 +83,11 @@
 - `wardyn_egress_decision_record_seconds` counts a decision once its row is written to the audit log; not one the audit spool kept for its drain, nor one whose row could not be saved.
   - It covers stored decision rows only. A DNS query's row and a scan bypass's row are best-effort: a failure to store one is not itself answered 503, and it is not timed.
   - A batch that holds one of them beside a durable decision row that was not stored is answered 503 as a whole.
-  - In server mode (wardynd's own Docker or Kubernetes driver), the proxy forwards a request without waiting for its decision row to be stored. A full queue drops rows and records a dropped-decisions count row. Only runs on a registered runner reserve the row before forwarding.
+  - In server mode (wardynd's own Docker or Kubernetes driver), a must-record send waits until wardynd has kept a record of it (`egress.reserve`, [AUDIT-ACTIONS.md](../AUDIT-ACTIONS.md)). When that does not happen in time, the request is not sent and is answered 503 with `Retry-After`.
+    - A must-record send carries a credential the proxy added, uses a method other than GET, HEAD or OPTIONS, was released by an approval, or opens a tunnel the proxy cannot read.
+    - This needs the server's proxy image to be proven to load it. Only the release image `ghcr.io/cjohnstoniv/wardyn-proxy:<release>`, of 0.12.0-rc.1 or later, is proven by its tag. A pinned digest is proven when this server's release build was stamped with it, or by its content. A mirror's tag proves nothing. Any other image reserves nothing.
+    - Every other request is forwarded without waiting for its decision row. A full queue drops rows and records a dropped-decisions count row.
+  - A registered runner's proxy admits each decision row to its runner's spool before forwarding the request.
 - `wardyn_audit_partitions_ahead` is left out when wardynd cannot read it (`/setup/status` then warns that it could not be checked), so alert on its absence while `wardyn_store_up` is 1, as well as on a value below 3.
 
 ## Model token usage

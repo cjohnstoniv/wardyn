@@ -171,7 +171,7 @@ A run's VM is deleted when the run ends. With `macos_vm.allow_kept_machines` on 
 - Apple's SCEP, ACME and PKCS12 certificate payloads have no setting that lets one named program use the identity's private key. Their one access setting, `AllowAllAppsAccess`, lets every app on the Mac use it.
 - With `AllowAllAppsAccess`, any program on the Mac, not only root, can make the proof for another runner's key, so that runner can present this Mac's certificate.
 - A hardware-bound ACME identity is kept in a keychain that third-party programs cannot use, so the runner cannot present it.
-- Until the release is signed with a Developer ID, the VM helper is signed ad hoc. An ad hoc signature identifies one build only, so a keychain access rule written for it stops matching at the next release.
+- Release packages are signed with a Developer ID, so the VM helper keeps one signing identity across releases. A build made without the signing secrets is signed ad hoc, which identifies one build only, so a keychain access rule written for it stops matching at the next build.
 - Not yet tried on a real Mac: whether `AllowAllAppsAccess` removes the prompt for the runner, and whether running the helper as root would. Until it is, once a CA is set, a Mac whose person cannot answer the prompt has its macOS sandboxes refused.
 
 ## Apple's licence and the two-VM limit
