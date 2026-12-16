@@ -290,6 +290,9 @@ func TestRunFileAdoptedShowsItsTicketOnce(t *testing.T) {
 			t.Errorf("text output lacks %q:\n%s", want, out)
 		}
 	}
+	if n := strings.Count(out, "tkt-once"); n != 1 {
+		t.Errorf("the ticket is printed %d times, want once:\n%s", n, out)
+	}
 
 	js := runFileRigAnswering(t, answer)
 	out, err = js.run(t, "run", "--file", file, "--json")
