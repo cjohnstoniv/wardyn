@@ -856,15 +856,59 @@ func (h *harness) libEnv(extra ...string) []string {
 
 func (h *harness) startLibBuilder() *libBuilder { return h.startLibBuilderTail("sleep 30\n") }
 
-// overlapProbe is a bash startup file that wraps mkdir: a refused "$j"/.lock.* mkdir is the owner check a second
-// builder fails while the first holds the lock, and the wrapper writes "$FAKE_LOG.overlap" for it. The library
-// itself stays the real one.
+// overlapProbe is a bash startup file that wraps mkdir. install_mitm_ca's first mkdir after its owner check is
+// mkdir -p "$WARDYN_MITM_CA_DIR"; a builder that gets there with a start identity (id) and a usable $j (jok) but no
+// lock (jown empty) had its claim on "$j"/.lock.$id refused, because another builder holds it, and the wrapper writes
+// "$FAKE_LOG.overlap" for it. The wrapper reads install_mitm_ca's own locals, which a function it calls sees; the
+// library itself stays the real one.
 const overlapProbe = `mkdir() {
-  command mkdir "$@"; local rc=$?
-  case "${1:-}" in */.lock.*) if [ "$rc" -ne 0 ]; then : > "$FAKE_LOG.overlap"; fi;; esac
-  return "$rc"
+  if [ "${1:-}" = -p ] && [ "${2:-}" = "${WARDYN_MITM_CA_DIR:-}" ] && [ -n "${id:-}" ] && [ -n "${jok:-}" ] && [ -z "${jown:-}" ]; then : > "$FAKE_LOG.overlap"; fi
+  command mkdir "$@"
 }
 `
+
+// nonExclusiveMkdir stands in for a mkdir that reports success when the directory already exists: it refuses a path
+// that exists when it looks, then creates it and takes any failure as success if a directory is there. At a
+// "$j"/.lock.* path it waits, at most 5 s, until two callers have looked, so two builders that both reach the lock both
+// pass the look. REAL_MKDIR is the host's mkdir.
+const nonExclusiveMkdir = `#!/bin/sh
+if [ "$#" -ne 1 ]; then exec REAL_MKDIR "$@"; fi
+case "$1" in -*) exec REAL_MKDIR "$@";; esac
+p="$1"
+if [ -e "$p" ]; then echo "mkdir: cannot create directory '$p': File exists" >&2; exit 1; fi
+case "$p" in */.lock.*)
+  : > "$FAKE_LOG.looked.$$"
+  n=0
+  while [ "$n" -lt 50 ]; do set -- "$FAKE_LOG".looked.*; if [ "$#" -ge 2 ]; then break; fi; sleep 0.1; n=$((n+1)); done;;
+esac
+REAL_MKDIR "$p" 2>/dev/null && exit 0
+[ -d "$p" ] && exit 0
+exit 1
+`
+
+// waitOneBuild waits for both builders to exit 0, then checks that exactly one of them built: one owner's three
+// keytool calls, and its store and state. The wait, 20 s, is twice the fake keytool's 10 s hold cap, so a builder
+// held to the cap still exits inside it.
+func (h *harness) waitOneBuild(builders []*libBuilder) {
+	h.t.Helper()
+	for i, b := range builders {
+		select {
+		case <-b.done:
+			if b.err != nil {
+				h.t.Fatalf("builder %d exited with %v; state %q", i, b.err, h.state())
+			}
+		case <-time.After(20 * time.Second):
+			// Cleanup kills the group and joins the waiter.
+			h.t.Fatalf("builder %d did not exit within 20 s; state %q", i, h.state())
+		}
+	}
+	if n := len(strings.Split(strings.TrimSpace(h.ktLog()), "\n")); n != 3 {
+		h.t.Errorf("keytool called %d times, want one owner's three calls: %s", n, h.ktLog())
+	}
+	if !exists(filepath.Join(h.j, "truststore.p12")) || h.state() != "ok run1.c "+h.bundle() {
+		h.t.Errorf("the owner's store or state did not survive: %q", h.state())
+	}
+}
 
 // libBuilder is a started builder with its one waiter: done closes once Wait has returned, and err is its result.
 type libBuilder struct {
@@ -948,33 +992,30 @@ func TestInstallMitmCA_OnlyIdleBuilds(t *testing.T) {
 	})
 	t.Run("two-idle-entrypoints", func(t *testing.T) {
 		h := newHarness(t)
-		// The first builder's keytool holds until the second builder's refused owner check writes the overlap marker, so
-		// the two overlap by construction; both then exit, and only then are the keytool calls counted.
+		// The first builder's keytool holds until the second builder, refused at its owner check, writes the overlap
+		// marker, so the two overlap by construction; both then exit, and only then are the keytool calls counted.
 		overlap := h.log + ".overlap"
 		h.env["FAKE_HOLD_UNTIL"] = overlap
 		probe := filepath.Join(h.root, "overlap-probe.sh")
 		write(t, probe, overlapProbe, 0o644)
 		builders := []*libBuilder{h.startLibBuilderTail("", "BASH_ENV="+probe), h.startLibBuilderTail("", "BASH_ENV="+probe)}
-		for i, b := range builders {
-			select {
-			case <-b.done:
-				if b.err != nil {
-					t.Fatalf("builder %d exited with %v", i, b.err)
-				}
-			case <-time.After(10 * time.Second):
-				// Cleanup kills the group and joins the waiter.
-				t.Fatalf("builder %d did not exit within 10 s; state %q", i, h.state())
-			}
-		}
+		h.waitOneBuild(builders)
 		if !exists(overlap) {
 			t.Error("the second builder never reached its owner check while the first held the lock")
 		}
-		if n := len(strings.Split(strings.TrimSpace(h.ktLog()), "\n")); n != 3 {
-			t.Errorf("keytool called %d times, want one owner's three calls: %s", n, h.ktLog())
+	})
+	t.Run("mkdir-not-exclusive", func(t *testing.T) {
+		// Where mkdir reports success when the directory already exists, two builders that reach the lock together
+		// must still yield one owner: the lock may not rest on mkdir.
+		h := newHarness(t)
+		realMkdir, err := exec.LookPath("mkdir")
+		if err != nil {
+			t.Fatal(err)
 		}
-		if !exists(filepath.Join(h.j, "truststore.p12")) || h.state() != "ok run1.c "+h.bundle() {
-			t.Errorf("the owner's store or state did not survive: %q", h.state())
-		}
+		shim := filepath.Join(h.root, "shim")
+		write(t, filepath.Join(shim, "mkdir"), strings.ReplaceAll(nonExclusiveMkdir, "REAL_MKDIR", realMkdir), 0o755)
+		h.env["PATH"] = shim + string(os.PathListSeparator) + h.env["PATH"]
+		h.waitOneBuild([]*libBuilder{h.startLibBuilderTail(""), h.startLibBuilderTail("")})
 	})
 }
 

@@ -293,8 +293,15 @@ if [ -n "$wid" ]; then wid="${WARDYN_RUN_ID:-norun}.$wid"; fi
 
 // ShPrepare runs on every start, with or without a CA, before the CA block writes anything. It verifies $j (not a
 // link, a directory, owned by the user running the shell or, on Kubernetes, the pod's own emptyDir marked
-// WARDYN_JAVA_VOLUME=1), takes this start's lock (jown=1 for the one process whose mkdir wins), and only then removes
-// Wardyn's own names from $j: state, .state, truststore.p12, other .lock.*, and .build.* staging by wardyn_rmstage.
+// WARDYN_JAVA_VOLUME=1), takes this start's lock (jown=1 for the one process whose create of $j/.lock.$id wins), and
+// only then removes Wardyn's own names from $j: state, .state, truststore.p12, other .lock.*, and .build.* staging by
+// wardyn_rmstage.
+// The lock is a file the shell creates under set -C, an exclusive open by the shell itself: a mkdir lock was not
+// exclusive where mkdir reports success when the directory already exists, and then two builders both owned a start.
+// Older images take the lock with mkdir, so on a shared $j either form refuses the other for the same id (set -C
+// opens no directory, mkdir creates nothing over a file), and the stale-lock sweep removes both forms. An older
+// image's sweep removes only directories and leaves a newer file lock of another start; every start has a fresh id
+// or, in a container, an empty $j, so that file blocks nothing.
 // It never lists or removes anything it did not name: no wildcard over $j, no recursive removal, no link followed.
 // WARDYN_JAVA_NOSTATE (set by the Docker driver when $j may be a mount or image volume that outlives a start) makes it
 // touch nothing at $j: no lock, no read, no write, no removal.
@@ -320,12 +327,12 @@ if [ -z "$jok" ] && { [ -e "$j" ] || [ -L "$j" ]; } && [ -n "${WARDYN_MITM_CA_P1
 fi
 if [ -z "$id" ]; then
   if [ -n "${WARDYN_MITM_CA_P12:-}" ]; then echo "wardyn: this sandbox's start identity is malformed, so it has no Java trust store; JVM clients trust only the JDK's own roots" >&2; fi
-elif [ -n "$jok" ] && mkdir "$j/.lock.$id" 2>/dev/null; then
+elif [ -n "$jok" ] && ( set -C; : > "$j/.lock.$id" ) 2>/dev/null; then
   jown=1
   rm -f "$j/state" "$j/.state" "$j/truststore.p12" 2>/dev/null
   for o in "$j"/.lock.*; do
     if [ "$o" = "$j/.lock.$id" ]; then continue; fi
-    if [ -L "$o" ]; then rm -f "$o" 2>/dev/null; elif [ -d "$o" ]; then rmdir "$o" 2>/dev/null || true; fi
+    if [ -L "$o" ] || [ -f "$o" ]; then rm -f "$o" 2>/dev/null; elif [ -d "$o" ]; then rmdir "$o" 2>/dev/null || true; fi
   done
   for o in "$j"/.build.*; do wardyn_rmstage "$o"; done
   if [ -n "${WARDYN_MITM_CA_P12:-}" ]; then

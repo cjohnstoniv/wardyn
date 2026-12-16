@@ -128,12 +128,12 @@ install_mitm_ca() {
     fi
     if [ -z "$id" ]; then
       if [ -n "${WARDYN_MITM_CA_P12:-}" ]; then echo "wardyn: this sandbox's start identity is malformed, so it has no Java trust store; JVM clients trust only the JDK's own roots" >&2; fi
-    elif [ -n "$jok" ] && mkdir "$j/.lock.$id" 2>/dev/null; then
+    elif [ -n "$jok" ] && ( set -C; : > "$j/.lock.$id" ) 2>/dev/null; then
       jown=1
       rm -f "$j/state" "$j/.state" "$j/truststore.p12" 2>/dev/null
       for o in "$j"/.lock.*; do
         if [ "$o" = "$j/.lock.$id" ]; then continue; fi
-        if [ -L "$o" ]; then rm -f "$o" 2>/dev/null; elif [ -d "$o" ]; then rmdir "$o" 2>/dev/null || true; fi
+        if [ -L "$o" ] || [ -f "$o" ]; then rm -f "$o" 2>/dev/null; elif [ -d "$o" ]; then rmdir "$o" 2>/dev/null || true; fi
       done
       for o in "$j"/.build.*; do wardyn_rmstage "$o"; done
       if [ -n "${WARDYN_MITM_CA_P12:-}" ]; then
