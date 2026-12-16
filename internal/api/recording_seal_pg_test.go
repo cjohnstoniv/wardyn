@@ -1,0 +1,115 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/cjohnstoniv/wardyn/internal/recording"
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+// uploadSealPart PUTs body as part (1: the bare route) of run's cast, with the final-part header set to final when
+// it is not "".
+func (l *maskLab) uploadSealPart(rp replica, run types.AgentRun, part int, body, final string) *httptest.ResponseRecorder {
+	l.t.Helper()
+	path := "/api/v1/internal/recordings/" + run.ID.String()
+	if part > 1 {
+		path += "/parts/" + strconv.Itoa(part)
+	}
+	r := httptest.NewRequest(http.MethodPut, path, strings.NewReader(body))
+	r.Header.Set("Authorization", "Bearer "+mintRunTokenAs(l.t, l.h, run.ID, maskOwner))
+	if final != "" {
+		r.Header.Set(recording.FinalHeader, final)
+	}
+	r.Host, r.RemoteAddr = "127.0.0.1", "127.0.0.1:54321"
+	w := httptest.NewRecorder()
+	panicFails(l.t, rp.srv.Handler()).ServeHTTP(deadlineRecorder{w}, r)
+	return w
+}
+
+// The recorder's mark seals the cast: a later part is refused 409, the sealed part again is accepted, and output read
+// from the recording is flushed only once it was read from the sealed part. A row read from fewer parts is not, until
+// the next upload reads the recording again.
+func TestRecordingSealPG_FlushedOnlyOnceReadFromTheSealedPart(t *testing.T) {
+	l := newMaskLab(t)
+	a := l.recordingReplica()
+	run := l.run()
+	a.dispatch(t, run, "seal-pg-secret-value")
+	part1 := partsHeader + `[0,"o","one seal-pg-secret-value\n"]` + "\n"
+	part2 := partsHeader + `[1,"o","two\n"]` + "\n"
+	if w := l.uploadSealPart(a, run, 1, part1, ""); w.Code != http.StatusNoContent {
+		t.Fatalf("part 1: %d %s", w.Code, w.Body)
+	}
+	if w := l.uploadSealPart(a, run, 2, part2, "2"); w.Code != http.StatusNoContent {
+		t.Fatalf("marked part 2: %d %s", w.Code, w.Body)
+	}
+	if n := l.count(`SELECT count(*) FROM run_recording_seals WHERE run_id=$1 AND final_part=2`, run.ID); n != 1 {
+		t.Fatalf("seals at part 2: %d, want 1", n)
+	}
+	w := l.uploadSealPart(a, run, 3, partsHeader+`[2,"o","late\n"]`+"\n", "")
+	var body errorBody
+	if w.Code != http.StatusConflict || json.Unmarshal(w.Body.Bytes(), &body) != nil || body.Reason != reasonRecordingSealed {
+		t.Fatalf("part above the seal: %d %s, want 409 %s", w.Code, w.Body, reasonRecordingSealed)
+	}
+	if w := l.uploadSealPart(a, run, 2, part2, "2"); w.Code != http.StatusNoContent {
+		t.Fatalf("the sealed part again: %d %s", w.Code, w.Body)
+	}
+
+	run = l.recordingRunEnded(run)
+	b := l.recordingReplica()
+	if err := b.srv.SweepRunOutputs(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	code, got, raw := l.readOutput(b, run.ID)
+	if code != http.StatusOK || got.Source != recordingOutputSource || got.Output != "one <secret-hidden>\ntwo\n" ||
+		!got.Complete || !got.Incomplete || !got.Flushed {
+		t.Fatalf("sealed recording read: %d %s", code, raw)
+	}
+
+	if _, err := l.pool.Exec(t.Context(), `UPDATE run_outputs SET recording_parts_read=1 WHERE run_id=$1`, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if code, got, raw := l.readOutput(b, run.ID); code != http.StatusOK || got.Flushed {
+		t.Fatalf("row read from fewer parts than the seal: %d %s", code, raw)
+	}
+	// The recorder's retry of its last part reads the recording again.
+	if w := l.uploadSealPart(b, run, 2, part2, "2"); w.Code != http.StatusNoContent {
+		t.Fatalf("retry of the sealed part: %d %s", w.Code, w.Body)
+	}
+	if code, got, raw := l.readOutput(b, run.ID); code != http.StatusOK || !got.Flushed {
+		t.Fatalf("after the re-read: %d %s", code, raw)
+	}
+}
+
+// A recording with no mark (a recorder or proxy from before the seal) is never flushed; a part 1 stored again starts
+// the cast again, so its mark seals the new cast.
+func TestRecordingSealPG_UnmarkedRecordingIsNotFlushed(t *testing.T) {
+	l := newMaskLab(t)
+	a := l.recordingReplica()
+	run := l.run()
+	a.dispatch(t, run, "unmarked-pg-secret-value")
+	cast := partsHeader + `[0,"o","only\n"]` + "\n"
+	if w := l.uploadSealPart(a, run, 1, cast, ""); w.Code != http.StatusNoContent {
+		t.Fatalf("part 1: %d %s", w.Code, w.Body)
+	}
+	run = l.recordingRunEnded(run)
+	if err := a.srv.SweepRunOutputs(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if code, got, raw := l.readOutput(a, run.ID); code != http.StatusOK || got.Source != recordingOutputSource || got.Flushed {
+		t.Fatalf("unmarked recording: %d %s", code, raw)
+	}
+	if w := l.uploadSealPart(a, run, 1, cast, "1"); w.Code != http.StatusNoContent {
+		t.Fatalf("marked part 1: %d %s", w.Code, w.Body)
+	}
+	if code, got, raw := l.readOutput(a, run.ID); code != http.StatusOK || !got.Flushed {
+		t.Fatalf("marked recording: %d %s", code, raw)
+	}
+}

@@ -31,6 +31,10 @@ const (
 	FormatLog    = "log"
 )
 
+// FinalHeader is the upload header wardyn-rec sets on the last upload of a cast, to that upload's part number in
+// canonical decimal (1 for the bare route). The control plane seals the recording at that part.
+const FinalHeader = "X-Wardyn-Recording-Final"
+
 // LogCutMarker is the line wardyn-rec appends to a plain log it uploads cut short: the first keep of size
 // bytes, then this.
 func LogCutMarker(keep, size int64) string {

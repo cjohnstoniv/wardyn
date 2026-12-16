@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"hash"
 	"io"
 	"log/slog"
 	"sync"
@@ -441,13 +442,14 @@ func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdou
 	// reader below ends with it.
 	tail.mw = &liveMaskWriter{reg: s.cfg.MaskRegistry, runID: runID, dst: io.MultiWriter(tail.sink, begins),
 		guard: s.maskGuardUntil(readCtx, runID), ctx: readCtx}
+	parts := &partCounter{Store: s.cfg.RecordingStore}
 	done := make(chan error, 1)
 	go func() {
 		if err := readCtx.Err(); err != nil {
 			done <- err // cut before the store was opened: nothing is written into tail
 			return
 		}
-		rc, err := recording.OpenJoined(readCtx, s.cfg.RecordingStore, runID.String())
+		rc, err := recording.OpenJoined(readCtx, parts, runID.String())
 		if err == nil {
 			// Each batch still refreshes after its bytes arrive; per-event
 			// freshness would cap a healthy recovery at 20 events per second.
@@ -509,9 +511,11 @@ func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdou
 		}
 		return gap, "recording_unavailable"
 	}
+	// The reader has returned (done), so the counter is no longer written.
+	joined := parts.joined()
 	row := store.RunOutput{
 		RunID: runID, Output: out, Truncated: truncated, Source: recordingOutputSource,
-		Incomplete: true, MaskScope: s.liveMaskScope(false),
+		Incomplete: true, MaskScope: s.liveMaskScope(false), RecordingPartsRead: &joined,
 	}
 	// A truncated row has lost its start, so the check is the stream's; the bytes the seal released last never pass
 	// it, and a stdout that reaches into them is not shown continued.
@@ -520,6 +524,69 @@ func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdou
 		row.Continues = sum[:]
 	}
 	return row, ""
+}
+
+// partCounter is the recording store readRecordingOutput joins a cast through, counting the parts the join took: the
+// number a seal is measured against (runOutputFlushed). recording.OpenJoined opens part k on its k-th open and ends at
+// the first part that is missing or whose header line is not part 1's, so the parts joined are part 1 and each later
+// part opened whose first line, as read through it, is part 1's whole header line.
+type partCounter struct {
+	recording.Store
+	opened []*headerTap
+}
+
+// OpenCast opens key through the store and watches its first line.
+func (c *partCounter) OpenCast(ctx context.Context, key string) (io.ReadCloser, error) {
+	rc, err := c.Store.OpenCast(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	t := &headerTap{ReadCloser: rc, h: sha256.New()}
+	c.opened = append(c.opened, t)
+	return t, nil
+}
+
+// joined is how many parts the join took, once its reader has returned.
+func (c *partCounter) joined() int {
+	if len(c.opened) == 0 {
+		return 0
+	}
+	first := c.opened[0]
+	if !first.whole {
+		return 1 // a cast without a complete header line is never split
+	}
+	n := 1
+	for _, t := range c.opened[1:] {
+		if !t.whole || t.sum != first.sum {
+			break
+		}
+		n++
+	}
+	return n
+}
+
+// headerTap digests the first line of what is read through it, newline included.
+type headerTap struct {
+	io.ReadCloser
+	h           hash.Hash
+	done, whole bool
+	sum         [sha256.Size]byte
+}
+
+func (t *headerTap) Read(p []byte) (int, error) {
+	n, err := t.ReadCloser.Read(p)
+	if !t.done {
+		b := p[:n]
+		if i := bytes.IndexByte(b, '\n'); i >= 0 {
+			t.h.Write(b[:i+1])
+			t.done, t.whole = true, true
+			t.h.Sum(t.sum[:0])
+		} else {
+			t.h.Write(b)
+			t.done = err != nil
+		}
+	}
+	return n, err
 }
 
 // stdoutToContinue is the bytes of run's final row, and when it was captured, when that row is direct stdout that came out

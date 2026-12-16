@@ -645,6 +645,10 @@ const (
 	reasonRecordingTooLarge    = "recording_too_large"
 	reasonRecordingErased      = "recording_erased"
 	reasonRecordingInvalidPart = "recording_invalid_part" // {part} is not canonical decimal >= 2 (handleUploadRecordingPart)
+	// reasonRecordingFinalInvalid is a recording.FinalHeader that does not name the upload's own part (400).
+	reasonRecordingFinalInvalid = "recording_final_invalid"
+	// reasonRecordingSealed is a part above the part the run's recording was sealed at (409).
+	reasonRecordingSealed = "recording_sealed"
 	// reasonRecordingPartLimit is recording.upload's ONLY name for a part
 	// above types.RecordingMaxParts — the wire reason AND the nested
 	// audit-detail field this refusal's own recording.upload row carries

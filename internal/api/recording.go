@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/authz"
+	"github.com/cjohnstoniv/wardyn/internal/identity"
 	"github.com/cjohnstoniv/wardyn/internal/recording"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -309,10 +310,36 @@ func (s *Server) saveRecording(w http.ResponseWriter, r *http.Request, part int)
 		return
 	}
 
+	// The recorder marks the last upload of its cast (recording.FinalHeader) with that upload's own part; any other
+	// value is refused. Once the cast is sealed at a part, a part above it is refused, so the recording cannot grow.
+	finalVals := r.Header.Values(recording.FinalHeader)
+	final := len(finalVals) > 0
+	if final && (len(finalVals) != 1 || finalVals[0] != strconv.Itoa(part)) {
+		s.refuseRecordingUpload(w, r, claims, run, part, http.StatusBadRequest, reasonRecordingFinalInvalid,
+			"the final-part header does not name this upload's part")
+		return
+	}
+	sealer, _ := s.cfg.Store.(store.RecordingSealer)
+	if sealer != nil && part > 1 {
+		sealed, found, err := sealer.RecordingSealedPart(r.Context(), claims.RunID)
+		if err != nil {
+			writeServerError(w, r, "read recording seal", err)
+			return
+		}
+		if found && part > sealed {
+			s.refuseRecordingUpload(w, r, claims, run, part, http.StatusConflict, reasonRecordingSealed,
+				"this run's recording ended at an earlier part")
+			return
+		}
+	}
+
 	saveErr := s.storeUpload(w, r, run, claims.RunID, part)
 	cleared := false
 	if saveErr == nil {
 		cleared = s.clearDeclinedOnUpload(r.Context(), run)
+		saveErr = sealUpload(r.Context(), sealer, claims.RunID, part, final)
+	}
+	if saveErr == nil {
 		saveErr = s.uploadedRecordingOutput(r.Context(), claims.RunID)
 	}
 
@@ -373,6 +400,34 @@ func (s *Server) saveRecording(w http.ResponseWriter, r *http.Request, part int)
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// refuseRecordingUpload answers an upload refused before its body is read, with the recording.upload failure row
+// that names the part and the reason.
+func (s *Server) refuseRecordingUpload(w http.ResponseWriter, r *http.Request, claims *identity.Claims, run types.AgentRun, part, status int, reason, msg string) {
+	runID := claims.RunID
+	s.recordAudit(r.Context(), s.auditEvent(&runID, types.ActorAgent, claims.SPIFFEID, "recording.upload",
+		runID.String(), "failure", mustJSON(labelRecordingEvidence(run, map[string]any{"part": part, "reason": reason}))))
+	writeErrorReason(w, status, reason, msg)
+}
+
+// sealUpload records what a stored upload says about the end of the run's cast. A part 1 starts the cast again (a
+// revived run's recorder starts over), so the seal of the cast it replaces goes; the recorder's mark on its last
+// upload (final) seals the cast at part. A store that keeps no seal (sealer nil) records nothing.
+func sealUpload(ctx context.Context, sealer store.RecordingSealer, runID uuid.UUID, part int, final bool) error {
+	if sealer == nil {
+		return nil
+	}
+	if part == 1 {
+		if err := sealer.UnsealRecording(ctx, runID); err != nil {
+			return err
+		}
+	}
+	if !final {
+		return nil
+	}
+	_, err := sealer.SealRecording(ctx, runID, part)
+	return err
 }
 
 func buildMaskingBody(src io.Reader, reg *secretmask.Registry, runID uuid.UUID) io.Reader {

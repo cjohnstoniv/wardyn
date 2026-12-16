@@ -111,7 +111,7 @@ func TestRunOutput_OwnerReadsCompletedExecRunWithRecordingsOff(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("owner: status %d, want 200", code)
 	}
-	want := runOutputResponse{Output: "go test ./...\nok  pkg 0.1s\n", Truncated: false, Complete: true, Source: "stdout"}
+	want := runOutputResponse{Output: "go test ./...\nok  pkg 0.1s\n", Truncated: false, Complete: true, Source: "stdout", Flushed: true}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("owner: got %+v, want %+v", got, want)
 	}

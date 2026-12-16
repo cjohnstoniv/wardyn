@@ -346,6 +346,12 @@ type runOutputResponse struct {
 	CaptureGap bool       `json:"capture_gap"`           // the output could not be captured (no tail held, nothing to recover)
 	MaskScope  string     `json:"mask_scope,omitempty"`  // "run": masked against the run's complete manifest throughout; "globals_only": not
 	CapturedAt *time.Time `json:"captured_at,omitempty"` // when the final row was written; omitted while live
+	// Flushed is true only when no later write can change the bytes served (runOutputFlushed): a final stdout capture
+	// that is neither incomplete nor a capture gap, as is a live tail whose drain barrier closed and that is not
+	// incomplete; a pane snapshot that is not a capture gap; output read from the recording, not a capture gap, from
+	// at least the part its recorder marked as the cast's last. Once true it stays true. On a recording row,
+	// incomplete keeps its meaning: flushed says the recording is whole as uploaded, not that it equals stdout.
+	Flushed bool `json:"flushed"`
 	// Agents is each agent's state in a run with several agents, as the last status
 	// line in this output reads (runOutputAgents); absent otherwise.
 	Agents []runAgentState `json:"agents,omitempty"`
@@ -423,7 +429,7 @@ func (s *Server) handleRunOutput(w http.ResponseWriter, r *http.Request) {
 		s.auditRunOutputRead(r, run, row.Source)
 		s.writeRunOutput(w, r, id, runOutputResponse{
 			Output: string(out), Truncated: truncated, Complete: true, Source: row.Source, Incomplete: row.Incomplete,
-			CaptureGap: row.CaptureGap, MaskScope: row.MaskScope, CapturedAt: row.CapturedAt,
+			CaptureGap: row.CaptureGap, MaskScope: row.MaskScope, CapturedAt: row.CapturedAt, Flushed: runOutputFlushed(row),
 		})
 		return
 	}
@@ -477,9 +483,26 @@ func (s *Server) serveLiveOutput(w http.ResponseWriter, r *http.Request, id uuid
 	}
 	s.writeRunOutput(w, r, id, runOutputResponse{
 		Output: string(v.out), Truncated: v.truncated, Complete: v.complete, Source: "stdout", Incomplete: v.incomplete,
-		MaskScope: s.liveMaskScope(v.uncovered),
+		MaskScope: s.liveMaskScope(v.uncovered), Flushed: v.complete && !v.incomplete,
 	})
 	return true
+}
+
+// runOutputFlushed is a stored final row's flushed (runOutputResponse.Flushed). A recording row needs the run's seal
+// (store.RecordingSealer): with none, as for a recorder or proxy from before the seal, it stays false.
+func runOutputFlushed(row store.RunOutput) bool {
+	if row.CapturedAt == nil || row.CaptureGap {
+		return false
+	}
+	switch row.Source {
+	case "stdout":
+		return !row.Incomplete
+	case paneSnapshotSource:
+		return true
+	case recordingOutputSource:
+		return row.SealedPart != nil && row.RecordingPartsRead != nil && *row.RecordingPartsRead >= *row.SealedPart
+	}
+	return false
 }
 
 // auditRunOutputRead is an operator's read of another person's terminal text through a run's output: the
