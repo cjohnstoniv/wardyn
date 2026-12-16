@@ -42,6 +42,8 @@
 - The break-glass switch `WARDYN_ALLOW_UNKNOWN_MIGRATIONS=true` boots an older binary on the new schema. After a break-glass downgrade, a non-exempt approval the old binary newly inserts can never be decided; the three exempt kinds are unaffected, and rows from before the downgrade keep their stamps.
 - The exempt kinds are `credential_reauth`, `human_takeover` and `file_download`. The supported rollback is to restore the pre-upgrade dump.
 
+In 0.12.0 the calls that [What B1 routes](#what-b1-routes) lists go through the replica that holds the runner's session, and tests with two replicas cover them. A Mac or local window's input holds on every replica. One replica still holds each runner's session, by design. If it stops, the session drops and the runner retries with a delay that grows to 60 seconds ([restart](#what-a-restart-or-an-upgrade-does)).
+
 ## What B1 routes
 
 - The holding replica runs these calls on the runner's session: a launch and its lease, attach, exec, SSH, app gateway connections, a desktop, a Mac or local window, a computer's folders and a revive.
