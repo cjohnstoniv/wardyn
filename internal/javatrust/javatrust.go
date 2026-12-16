@@ -302,7 +302,12 @@ if [ -n "$wid" ]; then wid="${WARDYN_RUN_ID:-norun}.$wid"; fi
 // opens no directory, mkdir creates nothing over a file), and the stale-lock sweep removes both forms. An older
 // image's sweep removes only directories and leaves a newer file lock of another start; every start has a fresh id
 // or, in a container, an empty $j, so that file blocks nothing.
-// It never lists or removes anything it did not name: no wildcard over $j, no recursive removal, no link followed.
+// A shell with no set -C fails the claim and takes no lock. The claim is the one open that follows a link: set -C
+// refuses an existing regular file, a directory or a dangling link, but opens a link to a device (one to /dev/null is
+// then claimed) and blocks on a FIFO. Only the sandbox's own user can plant either at $j/.lock.$id, and a container's
+// $j is fresh at each start.
+// It never lists or removes anything it did not name: no wildcard over $j, no recursive removal, and apart from that
+// claim no link followed.
 // WARDYN_JAVA_NOSTATE (set by the Docker driver when $j may be a mount or image volume that outlives a start) makes it
 // touch nothing at $j: no lock, no read, no write, no removal.
 // $j is created only when a CA is present, the start identity is well formed, and nothing, not even a dangling link,
@@ -327,12 +332,12 @@ if [ -z "$jok" ] && { [ -e "$j" ] || [ -L "$j" ]; } && [ -n "${WARDYN_MITM_CA_P1
 fi
 if [ -z "$id" ]; then
   if [ -n "${WARDYN_MITM_CA_P12:-}" ]; then echo "wardyn: this sandbox's start identity is malformed, so it has no Java trust store; JVM clients trust only the JDK's own roots" >&2; fi
-elif [ -n "$jok" ] && ( set -C; : > "$j/.lock.$id" ) 2>/dev/null; then
+elif [ -n "$jok" ] && ( set -C && : > "$j/.lock.$id" ) 2>/dev/null; then
   jown=1
   rm -f "$j/state" "$j/.state" "$j/truststore.p12" 2>/dev/null
   for o in "$j"/.lock.*; do
     if [ "$o" = "$j/.lock.$id" ]; then continue; fi
-    if [ -L "$o" ] || [ -f "$o" ]; then rm -f "$o" 2>/dev/null; elif [ -d "$o" ]; then rmdir "$o" 2>/dev/null || true; fi
+    if [ -L "$o" ] || [ -f "$o" ]; then rm -f "$o" 2>/dev/null || true; elif [ -d "$o" ]; then rmdir "$o" 2>/dev/null || true; fi
   done
   for o in "$j"/.build.*; do wardyn_rmstage "$o"; done
   if [ -n "${WARDYN_MITM_CA_P12:-}" ]; then

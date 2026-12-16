@@ -200,6 +200,16 @@ func TestPriorAgentIdleScript_Frozen(t *testing.T) {
 	}
 }
 
+func TestPriorAgentIdleScript011_Frozen(t *testing.T) {
+	sum := sha256.Sum256([]byte(runner.PriorAgentIdleScript011))
+	if got := fmt.Sprintf("%x", sum); got != "71ae1bd8e94ff156410ca7858d26c7643b22aebe68d837f77f2748d7b2828f57" {
+		t.Fatalf("PriorAgentIdleScript011 changed: sha256 %s", got)
+	}
+	if runner.PriorAgentIdleScript011 == runner.AgentIdleScript || runner.PriorAgentIdleScript011 == runner.PriorAgentIdleScript {
+		t.Fatal("the 0.11 idle script equals the current or the 0.10 one")
+	}
+}
+
 func TestAgentIdleScript_NoDollarParen(t *testing.T) {
 	for name, text := range map[string]string{"AgentIdleScript": runner.AgentIdleScript, "ExecJavaTrust": runner.ExecJavaTrust} {
 		for _, bad := range []string{"$(", "$$"} {
