@@ -17,7 +17,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/recording"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -48,6 +50,47 @@ func (h *heldCasts) SaveCast(ctx context.Context, key string, r io.Reader) error
 func (h *heldCasts) SaveCastNamed(ctx context.Context, runID, suffix string, r io.Reader) error {
 	h.hold()
 	return h.Store.SaveCastNamed(ctx, runID, suffix, r)
+}
+
+// FenceRun passes a start's fence to the store it holds, so a start through this double takes the run's lock as it
+// would without it.
+func (h *heldCasts) FenceRun(ctx context.Context, runID string, fn func(pgx.Tx) error) error {
+	return h.Store.(recording.RunFence).FenceRun(ctx, runID, fn)
+}
+
+// sealHold is a store double whose second seal read waits until release is closed. An upload reads the seal first at
+// its check, then in its guard's Admit, inside the save's hold on the run's recording lock (PGStore's transaction,
+// FSStore's file lock): the second read so holds the upload between its guard's read and its commit.
+type sealHold struct {
+	PG             store.PG
+	ready, release chan struct{}
+	mu             sync.Mutex
+	reads          int
+}
+
+func (h *sealHold) RecordingSeal(ctx context.Context, q store.Querier, runID uuid.UUID) (store.RecordingSeal, bool, error) {
+	seal, found, err := h.PG.RecordingSeal(ctx, q, runID)
+	h.mu.Lock()
+	h.reads++
+	second := h.reads == 2
+	h.mu.Unlock()
+	if second {
+		close(h.ready)
+		<-h.release
+	}
+	return seal, found, err
+}
+
+// awaitRecordingLockWaiter waits until a transaction in the lab's database waits for a run's recording lock.
+func (l *maskLab) awaitRecordingLockWaiter() {
+	l.t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if l.count(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND classid::bigint = $1
+			AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`, int64(db.RecordingLockClass)) > 0 {
+			return
+		}
+	}
+	l.t.Fatal("nothing waited for the run's recording lock")
 }
 
 // uploadHeld sends an upload through a store that holds it after its check, and returns the store and the answer to
@@ -323,4 +366,69 @@ func TestRecordingSealPG_FinalUploadAtThePartLimit(t *testing.T) {
 		t.Fatalf("seal %+v, want part %d", seal, types.RecordingMaxParts)
 	}
 	l.wantFlushedOutput(a, run.ID, "first\nlast\n")
+}
+
+// A start of the run's agent waits for an upload that is between its guard's read and its commit, on either recording
+// store, with or without a seal row: the upload commits first, as if the start came after it, and the start then opens
+// a new cast over it, so the upload's seal never stands for the new cast. On PGStore the two are transactions on the
+// run's advisory lock at once, and the start's is seen waiting.
+func TestRecordingSealPG_StartWaitsForAnUploadInItsCommit(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		fs, open bool
+	}{{"pg, no seal row", false, false}, {"pg, open cast", false, true}, {"fs, no seal row", true, false}, {"fs, open cast", true, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newMaskLab(t)
+			a := l.recordingReplica()
+			run := l.run()
+			a.dispatch(t, run, "fence-pg-secret-value")
+			if tc.fs {
+				fs, err := recording.NewFSStore(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				a.srv.cfg.RecordingStore = fs
+			}
+			if tc.open {
+				if err := a.srv.unsealRunRecording(t.Context(), run.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run = l.recordingRunEnded(run)
+			hold := &sealHold{PG: store.NewPG(l.pool), ready: make(chan struct{}), release: make(chan struct{})}
+			a.srv.cfg.Store = overPG(hold)
+			cast := partsHeader + `[0,"o","before the start\n"]` + "\n"
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() { done <- l.uploadSealPart(a, run, 1, cast, "1") }()
+			awaitRecordingSignal(t, hold.ready)
+			started := make(chan error, 1)
+			go func() { started <- a.srv.unsealRunRecording(context.WithoutCancel(t.Context()), run.ID) }()
+			if tc.fs {
+				time.Sleep(300 * time.Millisecond)
+			} else {
+				l.awaitRecordingLockWaiter()
+			}
+			select {
+			case err := <-started:
+				t.Fatalf("the start did not wait for the upload's commit: %v", err)
+			default:
+			}
+			close(hold.release)
+			if w := <-done; w.Code != http.StatusNoContent {
+				t.Fatalf("the upload: %d %s", w.Code, w.Body)
+			}
+			if err := <-started; err != nil {
+				t.Fatal(err)
+			}
+			if seal := l.seal(run.ID); seal.Part != 0 {
+				t.Fatalf("the upload's seal stands after the start: %+v", seal)
+			}
+			if got := castAt(t, a.srv.cfg.RecordingStore, run.ID.String()); got != cast {
+				t.Fatalf("part 1 holds %q", got)
+			}
+			if code, got, raw := l.readOutput(a, run.ID); code != http.StatusOK || got.Flushed {
+				t.Fatalf("read after the start: %d %s, want not flushed", code, raw)
+			}
+		})
+	}
 }

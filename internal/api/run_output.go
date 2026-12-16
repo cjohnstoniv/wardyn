@@ -346,7 +346,8 @@ type runOutputResponse struct {
 	CaptureGap bool       `json:"capture_gap"`           // the output could not be captured (no tail held, nothing to recover)
 	MaskScope  string     `json:"mask_scope,omitempty"`  // "run": masked against the run's complete manifest throughout; "globals_only": not
 	CapturedAt *time.Time `json:"captured_at,omitempty"` // when the final row was written; omitted while live
-	// Flushed is true only when no later upload can change the bytes served (runOutputFlushed), and only on a stored
+	// Flushed is true only when no later upload to the capture the row was read from can change the bytes served
+	// (runOutputFlushed): a new capture, from a later start or a new cast, may replace them. Only on a stored
 	// final row: a stdout capture that is neither incomplete nor a capture gap; a pane snapshot that is not a capture
 	// gap; output read from the recording, not a capture gap, under the seal that stands now, from every part up to
 	// the one its recorder marked as the cast's last, and not standing in for direct stdout. A live tail and shared

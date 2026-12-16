@@ -128,6 +128,7 @@ var pgOverDispatched = map[string]bool{
 	"ReadEgressListsSnapshot":       true,
 	"RecordProxyPauses":             true,
 	"RecordRunSchedule":             true,
+	"RecordingSeal":                 true,
 	"RefreshRunOutputClaim":         true,
 	"ReleaseLegacyMacDrives":        true,
 	"ReleaseServiceImageCheckWork":  true,

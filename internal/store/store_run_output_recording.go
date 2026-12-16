@@ -323,8 +323,8 @@ type RecordingSeal struct {
 }
 
 // RecordingSealer keeps a run's recording seal. Optional like RunOutputStore: the api layer type-asserts, and a store
-// without it keeps no seal, so no recording row it serves reads flushed. q, where a method takes one, is the transaction
-// of a recording save that holds the run's recording lock (recording.SaveGuard); nil runs the statement on the pool.
+// without it keeps no seal, so no recording row it serves reads flushed. q, where a method takes one, is a transaction
+// that holds the run's recording lock (recording.SaveGuard, recording.RunFence); nil runs the statement on the pool.
 type RecordingSealer interface {
 	// RecordingSeal reads runID's seal; found is false when it has none. Read in a transaction q, the row stays locked
 	// to the end of q.
@@ -334,7 +334,7 @@ type RecordingSealer interface {
 	MoveRecordingSeal(ctx context.Context, q Querier, runID uuid.UUID, was *RecordingSeal, part int) (seal RecordingSeal, moved bool, err error)
 	// UnsealRecording opens runID's cast under a new epoch, whatever its seal: the run's agent is about to start, and
 	// its recorder begins a new cast.
-	UnsealRecording(ctx context.Context, runID uuid.UUID) error
+	UnsealRecording(ctx context.Context, q Querier, runID uuid.UUID) error
 }
 
 var _ RecordingSealer = PG{}
@@ -388,8 +388,8 @@ func (s PG) MoveRecordingSeal(ctx context.Context, q Querier, runID uuid.UUID, w
 }
 
 // UnsealRecording — see RecordingSealer.
-func (s PG) UnsealRecording(ctx context.Context, runID uuid.UUID) error {
-	if _, err := s.Pool.Exec(ctx, `INSERT INTO run_recording_seals (run_id, final_part, epoch) VALUES ($1, NULL, $2)
+func (s PG) UnsealRecording(ctx context.Context, q Querier, runID uuid.UUID) error {
+	if _, err := s.sealQuerier(q).Exec(ctx, `INSERT INTO run_recording_seals (run_id, final_part, epoch) VALUES ($1, NULL, $2)
 		ON CONFLICT (run_id) DO UPDATE SET final_part = NULL, epoch = EXCLUDED.epoch, changed_at = now()`, runID, uuid.New()); err != nil {
 		return fmt.Errorf("store: unseal recording: %w", err)
 	}

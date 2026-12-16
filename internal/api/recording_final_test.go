@@ -109,7 +109,7 @@ func (f *fakeSealer) MoveRecordingSeal(_ context.Context, _ store.Querier, _ uui
 	return next, true, nil
 }
 
-func (f *fakeSealer) UnsealRecording(context.Context, uuid.UUID) error {
+func (f *fakeSealer) UnsealRecording(context.Context, store.Querier, uuid.UUID) error {
 	f.seal = &store.RecordingSeal{Epoch: uuid.New()}
 	return nil
 }
@@ -137,7 +137,6 @@ func TestUploadSeal_DecidesAtTheCommit(t *testing.T) {
 		err        error
 		sealedErr  int
 		late       bool
-		unchanged  bool
 		resultPart int // the seal's part after the save; -1: no seal
 	}{
 		{name: "no seal", part: 1, write: true, resultPart: -1},
@@ -146,14 +145,14 @@ func TestUploadSeal_DecidesAtTheCommit(t *testing.T) {
 		{name: "opened by a start since the check", cur: &open, part: 1, err: errUploadSuperseded, resultPart: 0},
 		{name: "started again since the check", cur: ptr(store.RecordingSeal{Epoch: uuid.New()}), seen: &open, part: 2, err: errUploadSuperseded, resultPart: 0},
 		{name: "a part above the seal", cur: &sealed, seen: &open, part: 3, sealedErr: 2, resultPart: 2},
-		{name: "the sealed part again, same bytes, in flight", cur: &sealed, seen: &open, part: 2, final: true, same: true, unchanged: true, resultPart: 2},
-		{name: "an earlier part, same bytes, in flight", cur: &sealed, part: 1, same: true, unchanged: true, resultPart: 2},
+		{name: "the sealed part again, same bytes, in flight", cur: &sealed, seen: &open, part: 2, final: true, same: true, resultPart: 2},
+		{name: "an earlier part, same bytes, in flight", cur: &sealed, part: 1, same: true, resultPart: 2},
 		{name: "the sealed part, other bytes, in flight", cur: &sealed, seen: &open, part: 2, final: true, sealedErr: 2, resultPart: 2},
 		{name: "an earlier part, other bytes, in flight", cur: &sealed, seen: &open, part: 1, sealedErr: 2, resultPart: 2},
-		{name: "a marked one-part retry after the seal", cur: &sealedOne, seen: &sealedOne, part: 1, final: true, same: true, unchanged: true, resultPart: 1},
+		{name: "a marked one-part retry after the seal", cur: &sealedOne, seen: &sealedOne, part: 1, final: true, same: true, resultPart: 1},
 		{name: "a new single-part cast after the seal", cur: &sealedOne, seen: &sealedOne, part: 1, final: true, write: true, late: true, resultPart: 1},
 		{name: "a new cast's unmarked first part after the seal", cur: &sealed, seen: &sealed, part: 1, write: true, late: true, resultPart: 0},
-		{name: "an unmarked first part, same bytes, after the seal", cur: &sealed, seen: &sealed, part: 1, same: true, unchanged: true, resultPart: 2},
+		{name: "an unmarked first part, same bytes, after the seal", cur: &sealed, seen: &sealed, part: 1, same: true, resultPart: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeSealer{}
@@ -173,8 +172,8 @@ func TestUploadSeal_DecidesAtTheCommit(t *testing.T) {
 			case err != tc.err:
 				t.Fatalf("err %v, want %v", err, tc.err)
 			}
-			if write != tc.write || u.lateWrite != tc.late || u.unchanged != tc.unchanged {
-				t.Fatalf("write %v late %v unchanged %v, want %v %v %v", write, u.lateWrite, u.unchanged, tc.write, tc.late, tc.unchanged)
+			if write != tc.write || u.lateWrite != tc.late {
+				t.Fatalf("write %v late %v, want %v %v", write, u.lateWrite, tc.write, tc.late)
 			}
 			if asked && (tc.cur == nil || tc.cur.Part == 0 || tc.part > tc.cur.Part) {
 				t.Fatal("compared bytes the seal does not cover")
@@ -194,6 +193,25 @@ func TestUploadSeal_DecidesAtTheCommit(t *testing.T) {
 				t.Fatal("an upload that wrote nothing moved the seal")
 			}
 		})
+	}
+}
+
+// A seal that moved between Admit and Written (only an erasure can, since a start waits for the run's lock) fails the
+// save, which PGStore rolls back, rather than answering success for bytes the seal no longer describes.
+func TestUploadSeal_WrittenFailsWhenTheSealMoved(t *testing.T) {
+	ctx := context.Background()
+	open := store.RecordingSeal{Epoch: uuid.New()}
+	f := &fakeSealer{seal: &open}
+	u := &uploadSeal{sealer: f, runID: uuid.New(), part: 2, final: true, seen: &open}
+	if write, err := u.Admit(ctx, nil, func() (bool, error) { return false, nil }); err != nil || !write {
+		t.Fatalf("admit: %v %v", write, err)
+	}
+	f.seal = nil
+	if err := u.Written(ctx, nil); err == nil {
+		t.Fatal("Written succeeded over a seal that moved")
+	}
+	if f.seal != nil {
+		t.Fatalf("Written wrote a seal: %+v", f.seal)
 	}
 }
 

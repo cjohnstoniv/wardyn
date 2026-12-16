@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/sys/unix"
 )
 
@@ -198,6 +199,24 @@ func (s *FSStore) saveFile(ctx context.Context, key, ext string, r io.Reader, in
 		return guard.Written(ctx, nil)
 	}
 	return nil
+}
+
+// FenceRun — see RunFence.
+func (s *FSStore) FenceRun(ctx context.Context, runID string, fn func(pgx.Tx) error) error {
+	if _, err := safeRunPath(s.root, runID); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(s.root)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	lock, err := lockFSRun(ctx, root, runID)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	return fn(nil)
 }
 
 // placeStaged puts the staged file tmp in name's place: renamed over it, or copied into it in place.

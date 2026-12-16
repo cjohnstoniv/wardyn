@@ -23,6 +23,20 @@ type SaveGuard interface {
 	Written(ctx context.Context, tx pgx.Tx) error
 }
 
+// RunFence is a store that can hold a run's saves off while fn runs: no save of runID is between its guard's Admit and
+// the end of its write while fn runs, and none starts one. PGStore runs fn in a transaction that holds the run's
+// advisory lock, and hands fn that transaction; FSStore runs it under the run's file lock, with tx nil. The control
+// plane opens a run's cast this way before it starts the run's agent (internal/api's unsealRunRecording), so a save
+// either commits before the start, or reads the state the start left.
+type RunFence interface {
+	FenceRun(ctx context.Context, runID string, fn func(tx pgx.Tx) error) error
+}
+
+var (
+	_ RunFence = (*PGStore)(nil)
+	_ RunFence = (*FSStore)(nil)
+)
+
 type saveGuardKey struct{}
 
 // WithSaveGuard returns ctx carrying g for the saves made with it. Only this package's stores ask it.

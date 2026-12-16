@@ -35,3 +35,9 @@ func (s *PGStore) runTx(ctx context.Context, key string, erase bool, fn func(pgx
 	}
 	return tx.Commit(ctx)
 }
+
+// FenceRun — see RunFence. It checks no erasure fence: a start opens the run's cast whether or not its recordings were
+// erased.
+func (s *PGStore) FenceRun(ctx context.Context, runID string, fn func(pgx.Tx) error) error {
+	return s.runTx(ctx, runID, true, fn)
+}

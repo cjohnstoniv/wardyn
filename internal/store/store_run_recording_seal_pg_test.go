@@ -78,14 +78,14 @@ func TestPG_RecordingSealMovesOnlyFromTheStateRead(t *testing.T) {
 	}
 
 	// A start opens the cast whatever its state, under a new epoch, and creates the state when there is none.
-	if err := pg.UnsealRecording(ctx, id); err != nil {
+	if err := pg.UnsealRecording(ctx, nil, id); err != nil {
 		t.Fatal(err)
 	}
 	if got, found, err := pg.RecordingSeal(ctx, nil, id); err != nil || !found || got.Part != 0 || got.Epoch == resealed.Epoch {
 		t.Fatalf("after the start: %+v %v %v", got, found, err)
 	}
 	other := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
-	if err := pg.UnsealRecording(ctx, other); err != nil {
+	if err := pg.UnsealRecording(ctx, nil, other); err != nil {
 		t.Fatal(err)
 	}
 	if got, found, err := pg.RecordingSeal(ctx, nil, other); err != nil || !found || got.Part != 0 {
@@ -107,7 +107,7 @@ func TestPG_RecordingSealReadInATransactionHoldsTheRow(t *testing.T) {
 	pg := store.NewPG(pool)
 	ctx := t.Context()
 	id := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
-	if err := pg.UnsealRecording(ctx, id); err != nil {
+	if err := pg.UnsealRecording(ctx, nil, id); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := pool.Begin(ctx)
@@ -120,7 +120,7 @@ func TestPG_RecordingSealReadInATransactionHoldsTheRow(t *testing.T) {
 		t.Fatalf("read in the transaction: %v %v", found, err)
 	}
 	started := make(chan error, 1)
-	go func() { started <- pg.UnsealRecording(ctx, id) }()
+	go func() { started <- pg.UnsealRecording(ctx, nil, id) }()
 	sealed, moved, err := pg.MoveRecordingSeal(ctx, tx, id, &open, 2)
 	if err != nil || !moved {
 		t.Fatalf("seal in the transaction: %v %v", moved, err)

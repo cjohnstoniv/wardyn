@@ -6,9 +6,13 @@ package recording_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -130,6 +134,169 @@ func TestFSStore_SaveGuard(t *testing.T) {
 
 func TestPGStore_SaveGuard(t *testing.T) {
 	guardContract(t, recording.NewPGStore(pgPool(t)), true)
+}
+
+// stepLog is the order in which saves and fences reach their steps.
+type stepLog struct {
+	mu    sync.Mutex
+	steps []string
+}
+
+func (l *stepLog) note(step string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.steps = append(l.steps, step)
+}
+
+func (l *stepLog) get() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.steps)
+}
+
+// heldGuard is a SaveGuard that notes its steps under name, says whether the key held its bytes already (same), and,
+// when admitted is set, closes it at Admit and answers only once release is closed.
+type heldGuard struct {
+	log               *stepLog
+	name              string
+	admitted, release chan struct{}
+	same              bool
+}
+
+func (g *heldGuard) Admit(_ context.Context, _ pgx.Tx, same func() (bool, error)) (bool, error) {
+	var err error
+	g.same, err = same()
+	g.log.note(g.name + " admit")
+	if g.admitted != nil {
+		close(g.admitted)
+		<-g.release
+	}
+	return true, err
+}
+
+func (g *heldGuard) Written(context.Context, pgx.Tx) error {
+	g.log.note(g.name + " written")
+	return nil
+}
+
+func within[T any](t *testing.T, ch <-chan T, what string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(10 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+	panic("unreachable")
+}
+
+// stillAt fails unless, a moment on, the steps are still want: the other party waits.
+func stillAt(t *testing.T, log *stepLog, want ...string) {
+	t.Helper()
+	time.Sleep(300 * time.Millisecond)
+	if got := log.get(); !slices.Equal(got, want) {
+		t.Fatalf("steps %v, want %v while the other waits", got, want)
+	}
+}
+
+// lockContract is what every RunFence store does with a run's lock: a fence waits for a save its guard admitted until
+// that save's write ends, a save waits for a fence, and a second save waits for one admitted before it and reads its
+// bytes. On PGStore those are transactions on the run's advisory lock at once. The fence's fn gets a transaction
+// exactly when wantTx.
+func lockContract(t *testing.T, s recording.Store, wantTx bool) {
+	ctx := context.Background()
+	fence, ok := s.(recording.RunFence)
+	if !ok {
+		t.Fatalf("%T is no recording.RunFence", s)
+	}
+	run := "run-lock-" + uuid.NewString()
+	save := func(g *heldGuard, body string, stream bool) <-chan error {
+		var r io.Reader = strings.NewReader(body)
+		if stream {
+			r = struct{ io.Reader }{r} // no Len: PGStore takes its stream slot, as for an upload body
+		}
+		done := make(chan error, 1)
+		go func() { done <- s.SaveCastNamed(recording.WithSaveGuard(ctx, g), run, recording.PartSuffix(2), r) }()
+		return done
+	}
+	fenced := func(log *stepLog, inside, leave chan struct{}) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			done <- fence.FenceRun(ctx, run, func(tx pgx.Tx) error {
+				if (tx != nil) != wantTx {
+					return fmt.Errorf("fn got a transaction: %v, want %v", tx != nil, wantTx)
+				}
+				log.note("fence")
+				if inside != nil {
+					close(inside)
+					<-leave
+				}
+				return nil
+			})
+		}()
+		return done
+	}
+	noErr := func(ch <-chan error, what string) {
+		t.Helper()
+		if err := within(t, ch, what); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+
+	log := &stepLog{}
+	held := &heldGuard{log: log, name: "save", admitted: make(chan struct{}), release: make(chan struct{})}
+	saved := save(held, "one", true)
+	within(t, held.admitted, "the save's Admit")
+	fenceDone := fenced(log, nil, nil)
+	stillAt(t, log, "save admit")
+	close(held.release)
+	noErr(saved, "the save")
+	noErr(fenceDone, "the fence")
+	if got := log.get(); !slices.Equal(got, []string{"save admit", "save written", "fence"}) {
+		t.Fatalf("a fence after an admitted save: steps %v", got)
+	}
+
+	log = &stepLog{}
+	inside, leave := make(chan struct{}), make(chan struct{})
+	fenceDone = fenced(log, inside, leave)
+	within(t, inside, "the fence")
+	saved = save(&heldGuard{log: log, name: "save"}, "two", true)
+	stillAt(t, log, "fence")
+	close(leave)
+	noErr(fenceDone, "the fence")
+	noErr(saved, "the save")
+	if got := log.get(); !slices.Equal(got, []string{"fence", "save admit", "save written"}) {
+		t.Fatalf("a save during a fence: steps %v", got)
+	}
+
+	log = &stepLog{}
+	first := &heldGuard{log: log, name: "first", admitted: make(chan struct{}), release: make(chan struct{})}
+	firstDone := save(first, "three", false) // in memory: PGStore's other slot, so the two meet only at the run's lock
+	within(t, first.admitted, "the first save's Admit")
+	second := &heldGuard{log: log, name: "second"}
+	secondDone := save(second, "three", true)
+	stillAt(t, log, "first admit")
+	close(first.release)
+	noErr(firstDone, "the first save")
+	noErr(secondDone, "the second save")
+	if got := log.get(); !slices.Equal(got, []string{"first admit", "first written", "second admit", "second written"}) {
+		t.Fatalf("two saves: steps %v", got)
+	}
+	if !second.same {
+		t.Fatal("the second save did not read the bytes the first one wrote")
+	}
+}
+
+func TestFSStore_RunLock(t *testing.T) {
+	s, err := recording.NewFSStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockContract(t, s, false)
+}
+
+func TestPGStore_RunLock(t *testing.T) {
+	lockContract(t, recording.NewPGStore(pgPool(t)), true)
 }
 
 // The every-part path keeps the cast's last events as its tail when the final part holds only the header line, also

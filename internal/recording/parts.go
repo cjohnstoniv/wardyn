@@ -260,12 +260,13 @@ func statEveryPart(ctx context.Context, s Store, runID string, tailBytes int64) 
 // wardyn-rec's final upload when nothing was left to send. Its tail would hide the cast's last events. A part longer
 // than the tail asked for, but no longer than a header line StatJoined compares (maxJoinHeaderBytes), whose tail could
 // end a header (a JSON object, where an event is an array), is read whole to tell; one gone by then is not
-// header-only. A part whose tail ends an event costs no second read.
+// header-only, and so is one whose size changed between the reads. A part whose tail ends an event costs no second
+// read.
 func headerOnlyPart(ctx context.Context, s Store, key string, ps int64, pt []byte, tailBytes int64) (bool, error) {
 	if ps > tailBytes && ps <= maxJoinHeaderBytes && (len(pt) < 2 || bytes.HasSuffix(pt, []byte("}\n"))) {
-		_, whole, err := s.StatAndTail(ctx, key, ps)
-		if errors.Is(err, ErrNotFound) {
-			return false, nil
+		size, whole, err := s.StatAndTail(ctx, key, ps)
+		if errors.Is(err, ErrNotFound) || (err == nil && size != ps) {
+			return false, nil // gone or replaced since the first read: its tail stands
 		}
 		if err != nil {
 			return false, err

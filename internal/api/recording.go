@@ -325,9 +325,11 @@ func (s *Server) saveRecording(w http.ResponseWriter, r *http.Request, part int)
 	} else {
 		saveErr = s.storeUpload(w, r, run, claims.RunID, part, guard)
 	}
-	cleared := false
+	// A late write is audited only once its commit stood: a save that failed after Admit stored nothing.
+	cleared, lateWrite := false, false
 	if saveErr == nil && !repeat {
 		cleared = s.clearDeclinedOnUpload(r.Context(), run)
+		lateWrite = guard != nil && guard.lateWrite
 	}
 	if saveErr == nil {
 		saveErr = s.uploadedRecordingOutput(r.Context(), claims.RunID)
@@ -345,7 +347,7 @@ func (s *Server) saveRecording(w http.ResponseWriter, r *http.Request, part int)
 	if cleared {
 		fields["not_recorded_cleared"] = types.NotRecordedRunnerDeclined
 	}
-	if guard != nil && guard.lateWrite {
+	if lateWrite {
 		fields["late_write"] = true
 	}
 	if saveErr != nil {
@@ -411,10 +413,11 @@ func uploadRefusal(err error) (status int, reason, msg string) {
 // checkRecordingSeal reads an upload's final-part header and the run's recording seal, before the body is read. The
 // recorder marks the last upload of its cast (recording.FinalHeader) with that upload's own part; any other value is
 // refused. Once the cast is sealed, every part but 1 is refused here, so the sealed cast cannot change, except the
-// marked part itself again (repeat): the recorder's retry after a reply it lost. Nothing of it is stored; the recording is
-// read again as after the first, which a failure there may have left unread, and it is answered as the first should have
-// been. A part 1, and every upload while the cast is open, goes on to the store with guard, which decides again as it
-// commits, under the run's recording lock (uploadSeal). guard is nil for a store that keeps no seal. ok is false when the
+// marked part, when it is above 1, sent again with its mark (repeat): the recorder's retry after a reply it lost. Nothing
+// of it is stored and no second check is made; the recording is read again as after the first, which a failure there
+// may have left unread, and it is answered as the first should have been. A part 1, marked or not, and every upload
+// while the cast is open, goes on to the store with guard, which decides again as it commits, under the run's
+// recording lock (uploadSeal). guard is nil for a store that keeps no seal. ok is false when the
 // upload has been answered.
 func (s *Server) checkRecordingSeal(w http.ResponseWriter, r *http.Request, claims *identity.Claims, run types.AgentRun, part int) (guard *uploadSeal, repeat, ok bool) {
 	finalVals := r.Header.Values(recording.FinalHeader)
@@ -465,16 +468,22 @@ var errUploadSuperseded = errors.New("recording upload: the run's agent was star
 // run's seal again and decides:
 //   - an open cast (or none) takes the upload if it is still the state the upload's check read (seen); else the run's
 //     agent was started again meanwhile, and the upload is refused (errUploadSuperseded);
-//   - a sealed cast refuses a part above the sealed one, and stores nothing of bytes it already holds (unchanged: a
-//     retry, or a duplicate that overlapped the first, keeps the seal and flushed as they are);
+//   - a sealed cast refuses a part above the sealed one, and stores nothing of bytes it already holds (a retry, or a
+//     duplicate that overlapped the first, keeps the seal and flushed as they are);
 //   - other bytes for a part the seal covers are a late write only from a part 1 whose check read this same seal: a new
 //     cast's first part after a restart no server start made. The seal goes in the same commit as the bytes (lateWrite,
 //     audited); its row's flushed reads false at once. Anything else was in flight when the cast was sealed, is older
 //     than what the seal covers, and is refused (recordingSealedError).
 //
+// A part 1 with other bytes is taken, not refused: nothing the recorder sends tells a new cast whose start this server
+// did not see (a server of an earlier release, during a rolling upgrade, opens no cast when it starts an agent) from a
+// stale one, and refusing it would lose that cast's recording, evidence the server keeps on purpose. flushed is final
+// for the cast it was read from, and the docs say so.
+//
 // A marked upload that was written seals the cast at its part (Written). Because PGStore asks both in the save's own
-// transaction, and FSStore under the run's file lock with the reopening before the rename and the seal after it, no
-// read ever finds a seal standing over bytes that change while it stands.
+// transaction, and FSStore under the run's file lock with the reopening before the rename and the seal after it, and a
+// start opens the cast only under that same lock (unsealRunRecording), no read ever finds a seal standing over bytes
+// that change while it stands.
 type uploadSeal struct {
 	sealer store.RecordingSealer
 	runID  uuid.UUID
@@ -482,8 +491,8 @@ type uploadSeal struct {
 	final  bool
 	seen   *store.RecordingSeal
 	// at is the state Admit leaves for Written.
-	at                   *store.RecordingSeal
-	lateWrite, unchanged bool
+	at        *store.RecordingSeal
+	lateWrite bool
 }
 
 // epochOf is seal's epoch, or the nil UUID for no seal.
@@ -513,10 +522,8 @@ func (u *uploadSeal) Admit(ctx context.Context, tx pgx.Tx, same func() (bool, er
 	if u.part > cur.Part {
 		return false, recordingSealedError{cur.Part}
 	}
-	eq, err := same()
-	if err != nil || eq {
-		u.unchanged = eq
-		return false, err
+	if eq, err := same(); err != nil || eq {
+		return false, err // eq: these bytes are stored already, so nothing changes and the seal stands
 	}
 	if u.part != 1 || epochOf(u.seen) != cur.Epoch {
 		return false, recordingSealedError{cur.Part}
@@ -532,13 +539,18 @@ func (u *uploadSeal) Admit(ctx context.Context, tx pgx.Tx, same func() (bool, er
 	return true, nil
 }
 
-// Written — see recording.SaveGuard. A seal that moved since Admit (an FSStore save, whose statements are not one
-// transaction, overtaken by a start) is left as it is: these bytes belong to the cast that start replaced.
+// Written — see recording.SaveGuard. Nothing moves the seal between Admit and Written: PGStore runs both in one
+// transaction that holds the run's lock, FSStore under the run's file lock, and a start opens the cast only under that
+// same lock (recording.RunFence). A seal that moved all the same (an erasure removes it) fails the save, which
+// PGStore rolls back; the recorder's retry is decided afresh.
 func (u *uploadSeal) Written(ctx context.Context, tx pgx.Tx) error {
 	if !u.final {
 		return nil
 	}
-	_, _, err := u.sealer.MoveRecordingSeal(ctx, tx, u.runID, u.at, u.part)
+	_, moved, err := u.sealer.MoveRecordingSeal(ctx, tx, u.runID, u.at, u.part)
+	if err == nil && !moved {
+		err = errors.New("recording upload: the run's recording seal moved while the upload was written")
+	}
 	return err
 }
 
@@ -564,14 +576,20 @@ func drainUpload(w http.ResponseWriter, r *http.Request) error {
 
 // unsealRunRecording opens runID's cast under a new epoch before the server starts an agent exec for the run: its
 // recorder starts a new cast, and a seal left by an earlier exec (a BYOI selftest's, or the agent's before a revive or
-// resume) would otherwise mark output read from that cast flushed before the new cast's part 1 lands. An upload of the
-// earlier exec still in flight is refused as it commits (uploadSeal). A store that keeps no seal has none to move.
+// resume) would otherwise mark output read from that cast flushed before the new cast's part 1 lands. It runs under
+// the recording store's run fence (recording.RunFence), the lock every save holds from its guard's Admit to the end of
+// its write: a save admitted before the start commits first, and one that reaches its commit after it finds the new
+// epoch and is refused (uploadSeal). A store that keeps no seal has none to move.
 func (s *Server) unsealRunRecording(ctx context.Context, runID uuid.UUID) error {
 	sealer, ok := s.cfg.Store.(store.RecordingSealer)
 	if !ok {
 		return nil
 	}
-	return sealer.UnsealRecording(ctx, runID)
+	fence, ok := s.cfg.RecordingStore.(recording.RunFence)
+	if !ok {
+		return sealer.UnsealRecording(ctx, nil, runID)
+	}
+	return fence.FenceRun(ctx, runID.String(), func(tx pgx.Tx) error { return sealer.UnsealRecording(ctx, tx, runID) })
 }
 
 func buildMaskingBody(src io.Reader, reg *secretmask.Registry, runID uuid.UUID) io.Reader {
