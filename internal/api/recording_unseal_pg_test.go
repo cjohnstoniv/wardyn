@@ -27,13 +27,33 @@ type sealingRunner struct {
 	sealReadError error
 }
 
+// sealRecordingAt seals runID's recording at part over whatever seal it has, as a marked upload's commit does.
+func sealRecordingAt(ctx context.Context, pg store.PG, runID uuid.UUID, part int) error {
+	cur, found, err := pg.RecordingSeal(ctx, nil, runID)
+	if err != nil {
+		return err
+	}
+	var was *store.RecordingSeal
+	if found {
+		was = &cur
+	}
+	_, _, err = pg.MoveRecordingSeal(ctx, nil, runID, was, part)
+	return err
+}
+
+// recordingSealed is whether runID's recording is sealed now.
+func recordingSealed(ctx context.Context, pg store.PG, runID uuid.UUID) (bool, error) {
+	seal, _, err := pg.RecordingSeal(ctx, nil, runID)
+	return seal.Part > 0, err
+}
+
 func (r *sealingRunner) Exec(ctx context.Context, ref string, argv []string) (string, error) {
 	if slices.Equal(argv, runner.SelftestArgv()) {
-		if _, err := r.pg.SealRecording(ctx, r.runID, 1); err != nil {
+		if err := sealRecordingAt(ctx, r.pg, r.runID, 1); err != nil {
 			return "", err
 		}
 	} else {
-		_, found, err := r.pg.RecordingSealedPart(ctx, r.runID)
+		found, err := recordingSealed(ctx, r.pg, r.runID)
 		r.stageRunner.mu.Lock()
 		r.sealAtTask, r.sealReadError = found, err
 		r.taskExecs++
@@ -69,11 +89,12 @@ func TestStartAgents_TaskExecStartsWithNoSealFromTheSelftest(t *testing.T) {
 	if sr.sealAtTask {
 		t.Fatal("the task exec started while the selftest's seal stood")
 	}
-	parts := 1
-	row := store.RunOutput{Source: recordingOutputSource, CapturedAt: &deadline, Incomplete: true, RecordingPartsRead: &parts}
-	if _, found, err := e.pg.RecordingSealedPart(context.Background(), run.ID); err != nil || found {
-		t.Fatalf("seal after the task started: %v %v", found, err)
+	seal, found, err := e.pg.RecordingSeal(context.Background(), nil, run.ID)
+	if err != nil || !found || seal.Part != 0 {
+		t.Fatalf("seal after the task started: %+v %v %v, want an open cast", seal, found, err)
 	}
+	selftest := uuid.New()
+	row := store.RunOutput{Source: recordingOutputSource, CapturedAt: &deadline, Incomplete: true, ReadUnderSeal: &selftest}
 	if runOutputFlushed(row) {
 		t.Fatal("selftest-only output read as flushed")
 	}
@@ -89,7 +110,7 @@ type recordingStarter struct {
 }
 
 func (s *recordingStarter) StartSandbox(ctx context.Context, _ string) error {
-	_, s.sealed, s.readFail = s.pg.RecordingSealedPart(ctx, s.runID)
+	s.sealed, s.readFail = recordingSealed(ctx, s.pg, s.runID)
 	s.started = true
 	return nil
 }
@@ -100,7 +121,7 @@ func TestStartRevivedAgent_RemovesTheStoppedAgentsSeal(t *testing.T) {
 	e := newInputsEnv(t, false)
 	run := e.seeded("tester", types.RunRunning, "x")
 	run.SandboxRef = "ref"
-	if _, err := e.pg.SealRecording(context.Background(), run.ID, 3); err != nil {
+	if err := sealRecordingAt(context.Background(), e.pg, run.ID, 3); err != nil {
 		t.Fatal(err)
 	}
 	st := &recordingStarter{pg: e.pg, runID: run.ID}

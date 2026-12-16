@@ -346,13 +346,16 @@ type runOutputResponse struct {
 	CaptureGap bool       `json:"capture_gap"`           // the output could not be captured (no tail held, nothing to recover)
 	MaskScope  string     `json:"mask_scope,omitempty"`  // "run": masked against the run's complete manifest throughout; "globals_only": not
 	CapturedAt *time.Time `json:"captured_at,omitempty"` // when the final row was written; omitted while live
-	// Flushed is true only when no later write can change the bytes served (runOutputFlushed), and only on a stored
+	// Flushed is true only when no later upload to the capture the row was read from can change the bytes served
+	// (runOutputFlushed): a new capture, from a later start or a new cast, may replace them. Only on a stored
 	// final row: a stdout capture that is neither incomplete nor a capture gap; a pane snapshot that is not a capture
-	// gap; output read from the recording, not a capture gap, from exactly the parts up to the one its recorder marked
-	// as the cast's last, and not standing in for direct stdout. A live tail and shared chunks answer false. It returns
-	// to false only when a byte arrived after the row was stored: the row is then marked incomplete, with a
-	// run.output.finalize row carrying late_write. On a recording row, incomplete keeps its meaning: flushed says the
-	// recording is whole as uploaded, not that it equals stdout.
+	// gap; output read from the recording, not a capture gap, under the seal that stands now, from every part up to
+	// the one its recorder marked as the cast's last, and not standing in for direct stdout. A live tail and shared
+	// chunks answer false. It returns to false only on a late write or a start: a byte that reached stdout after the
+	// row was stored (the row is marked incomplete, with a run.output.finalize row carrying late_write), a new cast's
+	// first part over a sealed recording (the seal goes, with a recording.upload row carrying late_write), or a start
+	// of the run's agent by this server, which opens a new cast. It says nothing of truncated, incomplete or
+	// capture_gap, which a client checks on their own; on a recording row, incomplete keeps its meaning.
 	Flushed bool `json:"flushed"`
 	// Agents is each agent's state in a run with several agents, as the last status
 	// line in this output reads (runOutputAgents); absent otherwise.
@@ -492,9 +495,9 @@ func (s *Server) serveLiveOutput(w http.ResponseWriter, r *http.Request, id uuid
 
 // runOutputFlushed is a stored final row's flushed (runOutputResponse.Flushed). A recording row needs the run's seal
 // (store.RecordingSealer): with none, as for a recorder or proxy from before the seal, it stays false. It needs to have
-// been read from exactly the sealed parts: a read from more took a part stored while the seal was being written, which
-// the next read leaves out (readRecordingOutput). A row that filled direct stdout may yet give way to a complete
-// stdout capture, so it is never flushed.
+// been read under the seal that stands now, every part up to the sealed one joined (partCounter.sealRead): a row read
+// before the seal, or under a seal a late write or a new start has since replaced, is not. A row that filled direct
+// stdout may yet give way to a complete stdout capture, so it is never flushed.
 func runOutputFlushed(row store.RunOutput) bool {
 	if row.CapturedAt == nil || row.CaptureGap {
 		return false
@@ -505,7 +508,7 @@ func runOutputFlushed(row store.RunOutput) bool {
 	case paneSnapshotSource:
 		return true
 	case recordingOutputSource:
-		return !row.FillsStdout && row.SealedPart != nil && row.RecordingPartsRead != nil && *row.RecordingPartsRead == *row.SealedPart
+		return !row.FillsStdout && row.Seal != nil && row.ReadUnderSeal != nil && *row.ReadUnderSeal == *row.Seal
 	}
 	return false
 }

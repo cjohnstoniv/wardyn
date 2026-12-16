@@ -890,6 +890,24 @@ func (p pgOver) RecordRunSchedule(ctx context.Context, r store.RunScheduleRecord
 	return p.PG.RecordRunSchedule(ctx, r)
 }
 
+func (p pgOver) MoveRecordingSeal(ctx context.Context, q store.Querier, runID uuid.UUID, was *store.RecordingSeal, part int) (store.RecordingSeal, bool, error) {
+	if o, ok := p.o.(interface {
+		MoveRecordingSeal(context.Context, store.Querier, uuid.UUID, *store.RecordingSeal, int) (store.RecordingSeal, bool, error)
+	}); ok {
+		return o.MoveRecordingSeal(ctx, q, runID, was, part)
+	}
+	return p.PG.MoveRecordingSeal(ctx, q, runID, was, part)
+}
+
+func (p pgOver) RecordingSeal(ctx context.Context, q store.Querier, runID uuid.UUID) (store.RecordingSeal, bool, error) {
+	if o, ok := p.o.(interface {
+		RecordingSeal(context.Context, store.Querier, uuid.UUID) (store.RecordingSeal, bool, error)
+	}); ok {
+		return o.RecordingSeal(ctx, q, runID)
+	}
+	return p.PG.RecordingSeal(ctx, q, runID)
+}
+
 func (p pgOver) RefreshRunOutputClaim(ctx context.Context, runID uuid.UUID) error {
 	if o, ok := p.o.(interface {
 		RefreshRunOutputClaim(context.Context, uuid.UUID) error

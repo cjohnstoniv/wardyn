@@ -301,7 +301,7 @@
 # docs/OPERATIONS.md 81848 = ours 81257 + theirs 80087 - base 79496 at the 0.11.1 join of audit-trail.
 # docs/OPERATIONS.md 82563 = ours 81848 + theirs 80211 - base 79496 at the 0.11.1 join of teams-entra.
 # docs/OPERATIONS.md 82901 = ours 82563 + theirs 79834 - base 79496 at the 0.11.1 join of notify-test-send.
-docs/OPERATIONS.md=85721 share=35 # 85721 = ours 85646 + theirs 85673 - base 85598 at the rc.2 join of the flushed output field.
+docs/OPERATIONS.md=85850 share=35 # 85850 = ours 85819 + theirs 85752 - base 85721 at the rc.2 join of the flushed seal fixes.
 # docs/OPERATIONS.md 61986 adds 26 over 61960, measured: the 0272 context-pins migration row.
 # docs/OPERATIONS.md 57751 = ours 57562 + theirs 57690 - base 57501 at the 0.10 merge of main (W4a) into the W4b train.
 # docs/OPERATIONS.md 57722 = ours + theirs - base at the 0.10 HYB-C merge of main onto VM-A, measured.

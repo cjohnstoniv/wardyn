@@ -442,7 +442,7 @@ func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdou
 	// reader below ends with it.
 	tail.mw = &liveMaskWriter{reg: s.cfg.MaskRegistry, runID: runID, dst: io.MultiWriter(tail.sink, begins),
 		guard: s.maskGuardUntil(readCtx, runID), ctx: readCtx}
-	// A sealed cast is read up to its sealed part only: a part above it slipped in while the seal was written.
+	// A sealed cast is read up to its sealed part only: a part above it was stored before the seal.
 	parts := &partCounter{Store: s.cfg.RecordingStore}
 	if reason := s.limitToSealedPart(readCtx, runID, parts, expired); reason != "" {
 		return gap, reason
@@ -508,10 +508,9 @@ func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdou
 		return gap, recordingReadErrReason(readErr, overBudget)
 	}
 	// The reader has returned (done), so the counter is no longer written.
-	joined := parts.joined()
 	row := store.RunOutput{
 		RunID: runID, Output: out, Truncated: truncated, Source: recordingOutputSource,
-		Incomplete: true, MaskScope: s.liveMaskScope(false), RecordingPartsRead: &joined,
+		Incomplete: true, MaskScope: s.liveMaskScope(false), ReadUnderSeal: parts.sealRead(),
 	}
 	// A truncated row has lost its start, so the check is the stream's; the bytes the seal released last never pass
 	// it, and a stdout that reaches into them is not shown continued.
@@ -522,21 +521,21 @@ func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdou
 	return row, ""
 }
 
-// limitToSealedPart sets parts.limit to the run's sealed part, if the cast is sealed. A failed seal read answers the gap
+// limitToSealedPart sets parts.seal to the run's seal, if the cast is sealed. A failed seal read answers the gap
 // reason; expired says the read's deadline ended it.
 func (s *Server) limitToSealedPart(ctx context.Context, runID uuid.UUID, parts *partCounter, expired func() bool) string {
 	sealer, ok := s.cfg.Store.(store.RecordingSealer)
 	if !ok {
 		return ""
 	}
-	sealed, found, err := sealer.RecordingSealedPart(ctx, runID)
+	seal, found, err := sealer.RecordingSeal(ctx, nil, runID)
 	switch {
 	case err != nil && expired():
 		return "recording_over_budget"
 	case err != nil:
 		return "recording_unavailable"
-	case found:
-		parts.limit = sealed
+	case found && seal.Part > 0:
+		parts.seal = &seal
 	}
 	return ""
 }
@@ -555,19 +554,19 @@ func recordingReadErrReason(readErr error, overBudget bool) string {
 }
 
 // partCounter is the recording store readRecordingOutput joins a cast through, counting the parts the join took: the
-// number a seal is measured against (runOutputFlushed). recording.OpenJoined opens part k on its k-th open and ends at
-// the first part that is missing or whose header line is not part 1's, so the parts joined are part 1 and each later
-// part opened whose first line, as read through it, is part 1's whole header line. With limit set (the sealed part),
-// no part above it is opened: to the join it is missing.
+// number a seal is measured against (sealRead). recording.OpenJoined opens part k on its k-th open and ends at the first
+// part that is missing or whose header line is not part 1's, so the parts joined are part 1 and each later part opened
+// whose first line, as read through it, is part 1's whole header line. With seal set (the run's seal, read before the
+// join), no part above the sealed one is opened: to the join it is missing.
 type partCounter struct {
 	recording.Store
-	limit  int
+	seal   *store.RecordingSeal
 	opened []*headerTap
 }
 
 // OpenCast opens key through the store and watches its first line.
 func (c *partCounter) OpenCast(ctx context.Context, key string) (io.ReadCloser, error) {
-	if c.limit > 0 && len(c.opened) >= c.limit {
+	if c.seal != nil && len(c.opened) >= c.seal.Part {
 		return nil, recording.ErrNotFound
 	}
 	rc, err := c.Store.OpenCast(ctx, key)
@@ -596,6 +595,16 @@ func (c *partCounter) joined() int {
 		n++
 	}
 	return n
+}
+
+// sealRead is the epoch of the seal the join was read under when it joined every part up to the sealed one, which the
+// row keeps (runOutputFlushed); nil otherwise. The seal was read before any part: one that still stands when the row is
+// read stood through the whole join, and no part it covers changed meanwhile (uploadSeal).
+func (c *partCounter) sealRead() *uuid.UUID {
+	if c.seal == nil || c.joined() != c.seal.Part {
+		return nil
+	}
+	return &c.seal.Epoch
 }
 
 // headerTap digests the first line of what is read through it, newline included.

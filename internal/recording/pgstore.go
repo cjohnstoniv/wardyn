@@ -6,6 +6,7 @@ package recording
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -325,28 +326,58 @@ func (s *PGStore) SaveCast(ctx context.Context, runID string, r io.Reader) error
 	// Written in castWriteChunk pieces in one transaction: pgx copies a bytea parameter twice more
 	// while sending it, so a whole 64 MiB payload in one statement peaked at three copies of it,
 	// and a chunk's copies are a fraction. A reader still sees the old row or the whole new one.
-	tail := data[max(len(data)-castTailKept, 0):]
+	// A save with a guard (WithSaveGuard) asks it in the same transaction, under the run's lock.
+	guard := saveGuardOf(ctx)
 	return s.runTx(ctx, runID, false, func(tx pgx.Tx) error {
-		first := data[:min(len(data), castWriteChunk)]
-		_, err := tx.Exec(ctx, `
-		INSERT INTO recordings (cast_key, payload, size_bytes, tail, stat_updated_at)
-		VALUES ($1, $2, $3, $4, now())
-		ON CONFLICT (cast_key) DO UPDATE
-			SET payload = EXCLUDED.payload, size_bytes = EXCLUDED.size_bytes, tail = EXCLUDED.tail,
-			    stat_updated_at = now(), updated_at = now()`,
-			runID, first, len(data), tail,
-		)
-		if err != nil {
-			return fmt.Errorf("recording: save cast %q: %w", runID, err)
-		}
-		for rest := data[len(first):]; len(rest) > 0; rest = rest[min(len(rest), castWriteChunk):] {
-			if _, err := tx.Exec(ctx, `UPDATE recordings SET payload = payload || $2 WHERE cast_key = $1`,
-				runID, rest[:min(len(rest), castWriteChunk)]); err != nil {
-				return fmt.Errorf("recording: save cast %q: %w", runID, err)
+		if guard != nil {
+			write, err := guard.Admit(ctx, tx, func() (bool, error) { return sameCastTx(ctx, tx, runID, data) })
+			if err != nil || !write {
+				return err
 			}
+		}
+		if err := writeCastTx(ctx, tx, runID, data); err != nil {
+			return err
+		}
+		if guard != nil {
+			return guard.Written(ctx, tx)
 		}
 		return nil
 	})
+}
+
+// writeCastTx writes data under key in tx, replacing what was there.
+func writeCastTx(ctx context.Context, tx pgx.Tx, key string, data []byte) error {
+	first := data[:min(len(data), castWriteChunk)]
+	_, err := tx.Exec(ctx, `
+	INSERT INTO recordings (cast_key, payload, size_bytes, tail, stat_updated_at)
+	VALUES ($1, $2, $3, $4, now())
+	ON CONFLICT (cast_key) DO UPDATE
+		SET payload = EXCLUDED.payload, size_bytes = EXCLUDED.size_bytes, tail = EXCLUDED.tail,
+		    stat_updated_at = now(), updated_at = now()`,
+		key, first, len(data), data[max(len(data)-castTailKept, 0):],
+	)
+	if err != nil {
+		return fmt.Errorf("recording: save cast %q: %w", key, err)
+	}
+	for rest := data[len(first):]; len(rest) > 0; rest = rest[min(len(rest), castWriteChunk):] {
+		if _, err := tx.Exec(ctx, `UPDATE recordings SET payload = payload || $2 WHERE cast_key = $1`,
+			key, rest[:min(len(rest), castWriteChunk)]); err != nil {
+			return fmt.Errorf("recording: save cast %q: %w", key, err)
+		}
+	}
+	return nil
+}
+
+// sameCastTx reports, in tx, whether key holds exactly data.
+func sameCastTx(ctx context.Context, tx pgx.Tx, key string, data []byte) (bool, error) {
+	sum := sha256.Sum256(data)
+	var same bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM recordings
+		WHERE cast_key = $1 AND octet_length(payload) = $2 AND sha256(payload) = $3)`, key, len(data), sum[:]).Scan(&same)
+	if err != nil {
+		return false, fmt.Errorf("recording: compare cast %q: %w", key, err)
+	}
+	return same, nil
 }
 
 // OpenCast returns a ReadCloser over the stored bytes for key (either a bare
