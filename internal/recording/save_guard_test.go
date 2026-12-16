@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -297,6 +299,128 @@ func TestFSStore_RunLock(t *testing.T) {
 
 func TestPGStore_RunLock(t *testing.T) {
 	lockContract(t, recording.NewPGStore(pgPool(t)), true)
+}
+
+// failGuard is a SaveGuard that lets every save write, runs admit at Admit, and fails Written with written.
+type failGuard struct {
+	admit   func()
+	written error
+	wrote   bool
+}
+
+func (g *failGuard) Admit(context.Context, pgx.Tx, func() (bool, error)) (bool, error) {
+	if g.admit != nil {
+		g.admit()
+	}
+	return true, nil
+}
+
+func (g *failGuard) Written(context.Context, pgx.Tx) error {
+	g.wrote = true
+	return g.written
+}
+
+// FSStore has no transaction to undo a save: one that fails before its rename leaves the key as it was and never
+// reaches Written; one whose Written fails after the rename fails the save with the new bytes in place.
+func TestFSStore_GuardFailuresAroundTheRename(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s, err := recording.NewFSStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := "run-rename-" + uuid.NewString()
+	key := recording.CastKey(run, recording.PartSuffix(2))
+	if err := s.SaveCastNamed(ctx, run, recording.PartSuffix(2), strings.NewReader("old")); err != nil {
+		t.Fatal(err)
+	}
+	before := &failGuard{admit: func() {
+		staged, _ := filepath.Glob(filepath.Join(dir, ".tmp-cast-"+run+"*"))
+		for _, p := range staged {
+			_ = os.Remove(p)
+		}
+	}}
+	if err := s.SaveCastNamed(recording.WithSaveGuard(ctx, before), run, recording.PartSuffix(2), strings.NewReader("new")); err == nil {
+		t.Fatal("a save whose staged file was gone succeeded")
+	}
+	if before.wrote || readKey(t, s, key) != "old" {
+		t.Fatalf("a failure before the rename: Written ran %v, key holds %q", before.wrote, readKey(t, s, key))
+	}
+	after := &failGuard{written: errors.New("seal write failed")}
+	if err := s.SaveCastNamed(recording.WithSaveGuard(ctx, after), run, recording.PartSuffix(2), strings.NewReader("new")); err == nil {
+		t.Fatal("a save whose Written failed succeeded")
+	}
+	if !after.wrote || readKey(t, s, key) != "new" {
+		t.Fatalf("a failure after the rename: Written ran %v, key holds %q", after.wrote, readKey(t, s, key))
+	}
+}
+
+// A fence whose context ends while a save holds the run's lock gives up with the context's error, without running fn.
+func TestFSStore_FenceRunGivesUpWithItsContext(t *testing.T) {
+	s, err := recording.NewFSStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := "run-stuck-" + uuid.NewString()
+	held := &heldGuard{log: &stepLog{}, name: "save", admitted: make(chan struct{}), release: make(chan struct{})}
+	saved := make(chan error, 1)
+	go func() {
+		saved <- s.SaveCastNamed(recording.WithSaveGuard(context.Background(), held), run, recording.PartSuffix(2), strings.NewReader("x"))
+	}()
+	within(t, held.admitted, "the save's Admit")
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	ran := false
+	err = s.FenceRun(ctx, run, func(pgx.Tx) error { ran = true; return nil })
+	close(held.release)
+	if !errors.Is(err, context.DeadlineExceeded) || ran {
+		t.Fatalf("FenceRun on a held lock: %v, fn ran %v", err, ran)
+	}
+	if err := within(t, saved, "the save"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// resizedPart is a store, with no header-and-tail read, whose second size read of key finds it one byte longer: a
+// part replaced between headerOnlyPart's two reads.
+type resizedPart struct {
+	recording.Store
+	key   string
+	reads int
+}
+
+func (r *resizedPart) StatAndTail(ctx context.Context, key string, tailBytes int64) (int64, []byte, error) {
+	size, tail, err := r.Store.StatAndTail(ctx, key, tailBytes)
+	if key == r.key {
+		r.reads++
+		if r.reads == 2 {
+			size++
+		}
+	}
+	return size, tail, err
+}
+
+// A short last part that changed size between the two reads is not taken for a header-only part: its own tail stands.
+func TestStatJoined_HeaderOnlyPartReplacedBetweenReads(t *testing.T) {
+	ctx := context.Background()
+	s, err := recording.NewFSStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	saveParts(t, s, "run-resized", partHeader+partEv1, partHeader+partEv2, partHeader)
+	const short = 16
+	resized := &resizedPart{Store: s, key: recording.CastKey("run-resized", recording.PartSuffix(3))}
+	_, tail, err := recording.StatJoined(ctx, resized, "run-resized", short)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resized.reads != 2 || string(tail) != partHeader[len(partHeader)-short:] {
+		t.Fatalf("reads %d, tail %q; want the second read and the part's own tail", resized.reads, tail)
+	}
+	steady := &resizedPart{Store: s}
+	if _, tail, err := recording.StatJoined(ctx, steady, "run-resized", short); err != nil || string(tail) != partEv2[len(partEv2)-short:] {
+		t.Fatalf("an unchanged header-only part: tail %q err %v, want the last event's", tail, err)
+	}
 }
 
 // The every-part path keeps the cast's last events as its tail when the final part holds only the header line, also

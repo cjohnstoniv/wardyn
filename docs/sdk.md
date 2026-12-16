@@ -318,7 +318,11 @@ fmt.Println(out.Output, out.Truncated, out.Complete, out.Source)
   `flushed` returns to false only through an audited step: output that arrived after the row was stored marks the
   row `incomplete` and its `run.output.finalize` audit row carries `late_write`; a new cast's part `1` over a
   marked recording carries `late_write` on its `recording.upload` audit row; and a start of the run's agent is
-  audited as that start.
+  audited as that start. With the `fs` recording store, which has no transaction to undo a failed upload, a new
+  cast's part `1` whose upload failed is recorded on its `failure` row too: `late_write` when its bytes had already
+  replaced the recording, `seal_opened` when the recording was left as it was but its mark was already lifted, so
+  output read from it is no longer flushed. The `pg` store undoes a failed upload whole, and its `failure` rows carry
+  neither.
   `incomplete` on `recording` keeps its meaning: `flushed` says the recording is whole as uploaded, not that it
   equals stdout byte for byte.
   `recording` output stays not flushed when the run's agent image or its proxy (a registered runner's proxy image,

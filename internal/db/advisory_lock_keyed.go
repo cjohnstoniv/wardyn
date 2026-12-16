@@ -46,9 +46,11 @@ const PushPathListLockClass int32 = 0x57505054 // ASCII "WPPT"
 // sits outside LockOrder.
 const RunOutputLockClass int32 = 0x57524F55 // ASCII "WROU"
 
-// RecordingLockClass serializes recording fence checks and commits against
-// erasure, keyed to the run's hashtext. A hash collision only serializes two
-// runs; the durable tombstone always names the complete run identity.
+// RecordingLockClass serializes a run's recording saves (their erasure fence
+// checks and commits) against its erasure, against each other, and against
+// the start that opens the run's cast (recording.RunFence), keyed to the
+// run's hashtext. A hash collision only serializes two runs; the durable
+// tombstone always names the complete run identity.
 const RecordingLockClass int32 = 0x57524344 // ASCII "WRCD"
 
 // RunCapLockClass is the classid of the TRANSACTION-scoped two-argument lock

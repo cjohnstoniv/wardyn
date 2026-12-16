@@ -432,3 +432,63 @@ func TestRecordingSealPG_StartWaitsForAnUploadInItsCommit(t *testing.T) {
 		})
 	}
 }
+
+// lockHolder is a recording.SaveGuard that keeps the run's recording lock held: its Admit waits for release, then the
+// save stores nothing.
+type lockHolder struct{ admitted, release chan struct{} }
+
+func (g *lockHolder) Admit(context.Context, pgx.Tx, func() (bool, error)) (bool, error) {
+	close(g.admitted)
+	<-g.release
+	return false, nil
+}
+
+func (g *lockHolder) Written(context.Context, pgx.Tx) error { return nil }
+
+// A start whose run's recording lock stays held (a save stuck in its commit, or another process using the file store's
+// directory) fails within its bound, with nothing written, though its context never ends; once the lock is free the
+// start goes through.
+func TestRecordingSealPG_StartGivesUpOnAHeldRunLock(t *testing.T) {
+	for _, fsStore := range []bool{false, true} {
+		t.Run(map[bool]string{false: "pg", true: "fs"}[fsStore], func(t *testing.T) {
+			l := newMaskLab(t)
+			a := l.recordingReplica()
+			run := l.run()
+			a.dispatch(t, run, "stuck-pg-secret-value")
+			if fsStore {
+				fs, err := recording.NewFSStore(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				a.srv.cfg.RecordingStore = fs
+			}
+			a.srv.recordingStartFenceWaitOverride = 300 * time.Millisecond
+			hold := &lockHolder{admitted: make(chan struct{}), release: make(chan struct{})}
+			saved := make(chan error, 1)
+			go func() {
+				saved <- a.srv.cfg.RecordingStore.SaveCastNamed(recording.WithSaveGuard(context.Background(), hold),
+					run.ID.String(), recording.PartSuffix(2), strings.NewReader("held"))
+			}()
+			awaitRecordingSignal(t, hold.admitted)
+			ctx := context.WithoutCancel(t.Context())
+			began := time.Now()
+			err := a.srv.unsealRunRecording(ctx, run.ID)
+			if took := time.Since(began); err == nil || !strings.Contains(err.Error(), "recording lock stayed held") || took > 10*time.Second {
+				t.Fatalf("a start on a held lock: %v after %s", err, took)
+			}
+			if _, found, err := store.NewPG(l.pool).RecordingSeal(t.Context(), nil, run.ID); err != nil || found {
+				t.Fatalf("the failed start wrote a seal: %v %v", found, err)
+			}
+			close(hold.release)
+			if err := <-saved; err != nil {
+				t.Fatal(err)
+			}
+			if err := a.srv.unsealRunRecording(ctx, run.ID); err != nil {
+				t.Fatal(err)
+			}
+			if seal := l.seal(run.ID); seal.Part != 0 || seal.Epoch == uuid.Nil {
+				t.Fatalf("seal after the start: %+v, want an open cast", seal)
+			}
+		})
+	}
+}

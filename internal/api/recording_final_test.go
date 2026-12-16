@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -90,6 +92,8 @@ func TestUploadRecording_FinalHeaderMustNameThePart(t *testing.T) {
 type fakeSealer struct {
 	seal  *store.RecordingSeal
 	moves int
+	// beforeMove, when set, runs before move n (from 1) and fails it with its error.
+	beforeMove func(n int) error
 }
 
 func (f *fakeSealer) RecordingSeal(context.Context, store.Querier, uuid.UUID) (store.RecordingSeal, bool, error) {
@@ -101,6 +105,11 @@ func (f *fakeSealer) RecordingSeal(context.Context, store.Querier, uuid.UUID) (s
 
 func (f *fakeSealer) MoveRecordingSeal(_ context.Context, _ store.Querier, _ uuid.UUID, was *store.RecordingSeal, part int) (store.RecordingSeal, bool, error) {
 	next := store.RecordingSeal{Part: part, Epoch: uuid.New()}
+	if f.beforeMove != nil {
+		if err := f.beforeMove(f.moves + 1); err != nil {
+			return store.RecordingSeal{}, false, err
+		}
+	}
 	if epochOf(f.seal) != epochOf(was) || (was == nil) != (f.seal == nil) {
 		return next, false, nil
 	}
@@ -212,6 +221,83 @@ func TestUploadSeal_WrittenFailsWhenTheSealMoved(t *testing.T) {
 	}
 	if f.seal != nil {
 		t.Fatalf("Written wrote a seal: %+v", f.seal)
+	}
+}
+
+// What a recording.upload row says of a late write, by how the save ended: a stored one, or an FSStore save that failed
+// after its rename, replaced the recording (late_write); an FSStore save that failed before its bytes were in place
+// lifted the seal only (seal_opened); a failed PGStore save rolled both back and says neither.
+func TestUploadSeal_LateWriteAudit(t *testing.T) {
+	var none *uploadSeal
+	if late, opened := none.lateWriteAudit(false); late || opened {
+		t.Fatal("no guard said something")
+	}
+	for _, tc := range []struct {
+		name                     string
+		u                        uploadSeal
+		stored, late, sealOpened bool
+	}{
+		{name: "no late write", u: uploadSeal{placed: true}, stored: true},
+		{name: "stored", u: uploadSeal{lateWrite: true, inTx: true}, stored: true, late: true},
+		{name: "fs, failed after the rename", u: uploadSeal{lateWrite: true, placed: true}, late: true},
+		{name: "fs, failed before the rename", u: uploadSeal{lateWrite: true}, sealOpened: true},
+		{name: "pg, rolled back", u: uploadSeal{lateWrite: true, inTx: true}},
+	} {
+		if late, opened := tc.u.lateWriteAudit(tc.stored); late != tc.late || opened != tc.sealOpened {
+			t.Errorf("%s: late_write %v seal_opened %v, want %v %v", tc.name, late, opened, tc.late, tc.sealOpened)
+		}
+	}
+}
+
+// A new cast's part 1 over a sealed recording on FSStore, whose seal moves are not undone with a failed save: a failure
+// before the rename leaves the bytes and reports the opened seal; one after it (the final seal fails) leaves the new
+// bytes and reports the late write.
+func TestUploadSeal_FSFailuresAroundTheRename(t *testing.T) {
+	for _, after := range []bool{false, true} {
+		ctx, id := context.Background(), uuid.New()
+		dir := t.TempDir()
+		fs, err := recording.NewFSStore(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := fs.SaveCast(ctx, id.String(), strings.NewReader("old cast")); err != nil {
+			t.Fatal(err)
+		}
+		sealed := store.RecordingSeal{Part: 1, Epoch: uuid.New()}
+		f := &fakeSealer{seal: &sealed}
+		f.beforeMove = func(n int) error {
+			switch {
+			case n == 1 && !after: // the opening, in Admit: take the staged file away so its rename fails
+				staged, _ := filepath.Glob(filepath.Join(dir, ".tmp-cast-"+id.String()+"*"))
+				for _, p := range staged {
+					_ = os.Remove(p)
+				}
+			case n == 2 && after: // the final seal, in Written, after the rename
+				return errors.New("seal write failed")
+			}
+			return nil
+		}
+		u := &uploadSeal{sealer: f, runID: id, part: 1, final: true, seen: &sealed}
+		if err := fs.SaveCast(recording.WithSaveGuard(ctx, u), id.String(), strings.NewReader("new cast")); err == nil {
+			t.Fatalf("after=%v: the save succeeded", after)
+		}
+		late, opened := u.lateWriteAudit(false)
+		want := "old cast"
+		if after {
+			want = "new cast"
+		}
+		rc, err := fs.OpenCast(ctx, id.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := io.ReadAll(rc)
+		_ = rc.Close()
+		if string(got) != want || late != after || opened == after {
+			t.Fatalf("after=%v: stored %q, late_write %v, seal_opened %v", after, got, late, opened)
+		}
+		if f.seal == nil || f.seal.Part != 0 || f.seal.Epoch == sealed.Epoch {
+			t.Fatalf("after=%v: seal %+v, want the opened cast", after, f.seal)
+		}
 	}
 }
 
