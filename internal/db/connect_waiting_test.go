@@ -93,21 +93,27 @@ func TestConnectWaitingStopsAtOnceOnADSNThatDoesNotParse(t *testing.T) {
 	}
 }
 
-// An attempt that outlasts its own bound is retried; when ctx ends the last attempt's error comes back.
+// Each attempt carries its own deadline; when ctx ends during an attempt, ConnectWaiting stops without a
+// further attempt and returns that attempt's error.
 func TestConnectWaitingBoundsEachAttemptAndReturnsTheLastErrorWhenCtxEnds(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var calls int
-	hang := func(c context.Context, _ string, _ ...ConnectOption) (*pgxpool.Pool, error) {
+	dial := func(c context.Context, _ string, _ ...ConnectOption) (*pgxpool.Pool, error) {
 		calls++
-		<-c.Done()
-		return nil, fmt.Errorf("db: ping: %w", c.Err())
+		if _, ok := c.Deadline(); !ok {
+			return nil, errors.New("attempt has no deadline of its own")
+		}
+		if calls == 3 {
+			cancel()
+		}
+		return nil, fmt.Errorf("db: ping: %w", context.DeadlineExceeded)
 	}
-	_, err := connectWaiting(ctx, testDSN, 20*time.Millisecond, time.Millisecond, hang)
+	_, err := connectWaiting(ctx, testDSN, time.Minute, time.Millisecond, dial)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v, want one wrapping the last attempt's deadline error", err)
 	}
-	if calls < 3 {
-		t.Errorf("dial calls = %d, want at least 3 attempts of 20ms inside 150ms", calls)
+	if calls != 3 {
+		t.Errorf("dial calls = %d, want 3", calls)
 	}
 }
