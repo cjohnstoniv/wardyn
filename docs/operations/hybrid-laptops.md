@@ -282,7 +282,7 @@ Drive roots:
 
 - Every release from 0.9.3 carries `wardyn-runnerd.pkg`, a universal (Apple silicon and Intel) installer for `wardyn-runnerd` (from 0.10.0 also the `wardyn` CLI), and a managed-preferences profile template, `deploy/runner/macos/wardyn-runnerd.mobileconfig` (also inside the package and `wardyn-runner-units.tar.gz`).
 - The package installs both binaries and a LaunchAgent. It is for managed Macs, listed under *Other ways to install* ([ranked install paths](../runner-registration.md#install-the-cli)); a person installs the CLI with `install-cli.sh`. It cannot register the laptop: that needs a person's single-use token ([Claiming a runner](#claiming-a-runner)).
-- **Release packages are signed with a Developer ID and notarized.** A package built without the signing secrets is unsigned, and Gatekeeper refuses a double-click on it.
+- **Current release packages are signed with a Developer ID and notarized; some earlier ones are unsigned.** A package built without the signing secrets is unsigned too, and Gatekeeper refuses a double-click on it.
   - For an unsigned build on macOS 15 and later, open **System Settings**, then **Privacy & Security**, and choose **Open Anyway** (right-click, **Open** no longer works there).
   - Apple's native MDM app install needs a Developer ID Installer signature, which a release package has. For an unsigned build, push the package from an MDM agent or script (a Jamf or Kandji policy, or `installer -pkg` run as root).
 
