@@ -39,7 +39,8 @@ start() {
 
 # listening C: the TCP ports in LISTEN state, one hex port per line, sorted.
 listening() {
-	docker exec -u 1000:1000 "$1" sh -c 'cat /proc/net/tcp /proc/net/tcp6 2>/dev/null' |
+	# tcp6 is read only where it exists (a kernel with IPv6 off has none); a failed read of either is fatal.
+	docker exec -u 1000:1000 "$1" sh -c 'cat /proc/net/tcp && { [ ! -e /proc/net/tcp6 ] || cat /proc/net/tcp6; }' |
 		awk '$4 == "0A" { n = split($2, a, ":"); print toupper(a[n]) }' | sort -u
 }
 hex() { printf '%04X' "$1"; }
@@ -50,7 +51,7 @@ only() { [ "$1" = "$(hex "$2")" ]; }
 # wait_port C PORT: the launcher is up when PORT is listening, within the gateway's 20 s.
 wait_port() {
 	local i=0
-	while [ "$i" -lt 60 ]; do
+	while [ "$i" -lt 40 ]; do # 40 half-second polls: the gateway's 20 x 2 (internal/api/uigateway.go)
 		has "$(listening "$1")" "$2" && return 0
 		i=$((i + 1))
 		sleep 0.5
@@ -61,7 +62,7 @@ wait_port() {
 # L1: the declared port, and no fixed port.
 start wardyn-novnc-gate-l1-$$
 docker exec -d -u 1000:1000 -e WARDYN_UI_PORT=7000 wardyn-novnc-gate-l1-$$ /usr/local/bin/wardyn-ui-novnc
-wait_port wardyn-novnc-gate-l1-$$ 7000 || fail "L1: nothing listens on 7000 after 30s"
+wait_port wardyn-novnc-gate-l1-$$ 7000 || fail "L1: nothing listens on 7000 after 20s"
 L=$(listening wardyn-novnc-gate-l1-$$)
 only "$L" 7000 || fail "L1: the LISTEN set is [$(tr '\n' ' ' <<<"$L")], want only 1B58 (7000)"
 pass "L1: WARDYN_UI_PORT=7000 listens on 7000 and on nothing else"
@@ -115,7 +116,7 @@ pass "L4: 5900 and 6080 refuse; the unix socket answers RFB 003.008; noVNC serve
 # L2: no variable keeps 6080, with nothing on 5900.
 start wardyn-novnc-gate-l2-$$
 docker exec -d -u 1000:1000 wardyn-novnc-gate-l2-$$ /usr/local/bin/wardyn-ui-novnc
-wait_port wardyn-novnc-gate-l2-$$ 6080 || fail "L2: nothing listens on 6080 after 30s"
+wait_port wardyn-novnc-gate-l2-$$ 6080 || fail "L2: nothing listens on 6080 after 20s"
 L=$(listening wardyn-novnc-gate-l2-$$)
 only "$L" 6080 || fail "L2: the LISTEN set is [$(tr '\n' ' ' <<<"$L")], want only 1798 (6080)"
 pass "L2: no WARDYN_UI_PORT listens on 6080 and on nothing else"

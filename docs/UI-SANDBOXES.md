@@ -87,8 +87,9 @@
 - The shipped `novnc` launcher binds the port the policy declares (`WARDYN_UI_PORT`) and no other TCP port.
   x11vnc is reached through a unix socket, so a second app on 6080 or 5900 finds nothing there, unless something in the
   sandbox listens there.
-- An image with an older launcher (a pre-0.12 `agent-novnc`, or a derived image carrying its own) keeps serving 6080
-  and TCP 5900.
+- The declared port needs this server, which passes it, and this image's launcher, which binds it. An older launcher
+  (0.12.0-rc.1's or earlier, or a derived image carrying its own) keeps serving 6080 and TCP 5900. This image under
+  an 0.12.0-rc.1 server, which passes no port, serves 6080 but no TCP 5900.
 - An SSH port forward to the desktop's declared port is outside the relay (it needs the SSH grant). A ceiling that blocks copy out should list its `ui_apps`:
   a policy under a ceiling with no list may declare any app.
 - The desktop page comes from the sandbox, so these rules stop ordinary copy and paste; they are not a boundary against
