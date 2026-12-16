@@ -682,16 +682,17 @@ func (r pid1Runner) ExecStream(_ context.Context, _ string, spec runner.ExecSpec
 	return nil, errors.New("unexpected exec")
 }
 
-// TestAgentStoppable_AcceptsPriorIdleScript: a sandbox whose PID 1 runs this release's idle script or the previous
-// release's is stoppable, so bring-back keeps working across an upgrade; a third text is not.
+// TestAgentStoppable_AcceptsPriorIdleScript: a sandbox whose PID 1 runs this release's idle script or one of the two
+// frozen earlier texts is stoppable, so bring-back keeps working across an upgrade; any other text is not.
 func TestAgentStoppable_AcceptsPriorIdleScript(t *testing.T) {
 	for name, c := range map[string]struct {
 		pid1 string
 		want bool
 	}{
-		"current": {"sh\x00-c\x00" + runner.AgentIdleScript + "\x00", true},
-		"prior":   {"sh\x00-c\x00" + runner.PriorAgentIdleScript + "\x00", true},
-		"other":   {"sh\x00-c\x00" + runner.AgentIdleScript + "\nexit 0\x00", false},
+		"current":  {"sh\x00-c\x00" + runner.AgentIdleScript + "\x00", true},
+		"prior":    {"sh\x00-c\x00" + runner.PriorAgentIdleScript + "\x00", true},
+		"prior011": {"sh\x00-c\x00" + runner.PriorAgentIdleScript011 + "\x00", true},
+		"other":    {"sh\x00-c\x00" + runner.AgentIdleScript + "\nexit 0\x00", false},
 	} {
 		s := &Server{cfg: Config{Runner: pid1Runner{pid1: c.pid1}}}
 		if got := s.agentStoppable(context.Background(), types.AgentRun{SandboxRef: "sbx"}); got != c.want {

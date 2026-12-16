@@ -180,9 +180,11 @@ const bringBackExecBound = 15 * time.Second
 
 // agentStoppable reports whether the sandbox's PID 1 is one of the idle main processes the Docker and
 // Kubernetes substrates start (the task idle script, or agent-run --idle), so that ending every other
-// process ends the agent and leaves the sandbox up for the pass. Anywhere else (an exec-less sandbox
-// whose main process is the agent, or a runner whose idle script is neither this release's nor the
-// previous one) the agent cannot be stopped this way, and the bring-back is refused.
+// process ends the agent and leaves the sandbox up for the pass. The task idle script is this release's or one of
+// the two frozen earlier texts (runner.PriorAgentIdleScript from 0.10.0, runner.PriorAgentIdleScript011 from
+// 0.11.0-rc.11 through 0.12.0-rc.1), so a sandbox started before an upgrade still qualifies. Anywhere else (an
+// exec-less sandbox whose main process is the agent, or an idle script that is none of these) the agent cannot be
+// stopped this way, and the bring-back is refused.
 func (s *Server) agentStoppable(ctx context.Context, run types.AgentRun) bool {
 	out, code, err := s.sandboxExecOutput(ctx, run.SandboxRef, "cat", "/proc/1/cmdline")
 	if err != nil || code != 0 {
@@ -191,7 +193,8 @@ func (s *Server) agentStoppable(ctx context.Context, run types.AgentRun) bool {
 	main := strings.TrimRight(out, "\x00")
 	// The interactive idle is a bash script, so the kernel names bash and the script's path.
 	interactive := strings.HasPrefix(main, "bash\x00") && strings.HasSuffix(main, "/agent-run\x00--idle")
-	return interactive || main == "sh\x00-c\x00"+runner.AgentIdleScript || main == "sh\x00-c\x00"+runner.PriorAgentIdleScript
+	return interactive || main == "sh\x00-c\x00"+runner.AgentIdleScript || main == "sh\x00-c\x00"+runner.PriorAgentIdleScript ||
+		main == "sh\x00-c\x00"+runner.PriorAgentIdleScript011
 }
 
 // agentLeftWalk sets left to the processes in the sandbox that are not PID 1, the script itself, its

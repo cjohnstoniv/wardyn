@@ -101,10 +101,22 @@ func (d *Driver) agentEndpoints(ctx context.Context, ref string) (nets []string,
 // taskIdleCmd is a task run's main process: the idle script, which holds the container open for the agent's exec.
 func taskIdleCmd() []string { return []string{"sh", "-c", runner.AgentIdleScript} }
 
+// isTaskIdleCmd reports whether cmd is a task run's main process as this release or an earlier one made it: the idle
+// script, or one of its two frozen earlier texts (runner.PriorAgentIdleScript, runner.PriorAgentIdleScript011), so a
+// container stopped before an upgrade still gets its fenced start. All three are Wardyn's own scripts.
+func isTaskIdleCmd(cmd []string) bool {
+	for _, script := range []string{runner.AgentIdleScript, runner.PriorAgentIdleScript, runner.PriorAgentIdleScript011} {
+		if slices.Equal(cmd, []string{"sh", "-c", script}) {
+			return true
+		}
+	}
+	return false
+}
+
 // StartFenced starts a stopped agent container again with no network (runner.FencedStarter), for a pass back over the
-// files a lease end kept. It starts only a container whose main process is the task idle script with no entrypoint,
-// so the start runs no agent and no image code; an interactive run's `agent-run --idle` re-runs its workspace prep
-// and is refused. It cuts the container off every network first (FenceProxy), and Docker does not reconnect a
+// files a lease end kept. It starts only a container whose main process is the task idle script (isTaskIdleCmd) with no
+// entrypoint, so the start runs no agent and no image code; an interactive run's `agent-run --idle` re-runs its
+// workspace prep and is refused. It cuts the container off every network first (FenceProxy), and Docker does not reconnect a
 // container on start (TestFenceProxy_StartAfterFenceStaysCut); an endpoint seen after the start stops the container
 // again and is an error. A running container is refused untouched: only a stopped one is asked for. A virtual machine
 // answers runner.ErrEndUnsupported.
@@ -122,7 +134,7 @@ func (d *Driver) StartFenced(ctx context.Context, ref string) error {
 	if c.State != nil && c.State.Running {
 		return fmt.Errorf("docker: start fenced: %s is running", ref)
 	}
-	if c.Config == nil || len(c.Config.Entrypoint) > 0 || !slices.Equal(c.Config.Cmd, taskIdleCmd()) {
+	if c.Config == nil || len(c.Config.Entrypoint) > 0 || !isTaskIdleCmd(c.Config.Cmd) {
 		return fmt.Errorf("docker: start fenced: %s's main process is not the task idle script", ref)
 	}
 	if err := d.FenceProxy(ctx, ref); err != nil {
