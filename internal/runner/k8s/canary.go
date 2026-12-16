@@ -29,7 +29,7 @@ const k8sPollInterval = 200 * time.Millisecond
 var (
 	// canaryWaitTimeout is generous: an image may need a cold pull on a node's first run. It is the
 	// boot canary's own budget, apart from a sandbox's start deadlines (WARDYN_SANDBOX_START_TIMEOUT):
-	// two phases of it must fit inside the chart's 450s startupProbe, so raising a run's start budget
+	// two phases of it must fit inside the chart's 510s startupProbe, so raising a run's start budget
 	// must never move it.
 	canaryWaitTimeout = 3 * time.Minute
 	// canaryCreateTimeout bounds each create of a canary's pod and policy, and canaryCleanupTimeout
@@ -37,7 +37,7 @@ var (
 	// check or the driver's Close. A create that runs out is a check that cannot tell. The deletes run
 	// on a fresh context, so a check cut short still cleans up. A whole canary is at most two phases of
 	// canaryWaitTimeout, three creates, three deletes and the one read of the pod's events after a timeout:
-	// 2x180 + 3x10 + 3x10 + 10 = 430s, inside the chart's 450s startupProbe.
+	// 2x180 + 3x10 + 3x10 + 10 = 430s, inside the chart's 510s startupProbe.
 	canaryCreateTimeout  = 10 * time.Second
 	canaryCleanupTimeout = 10 * time.Second
 )
