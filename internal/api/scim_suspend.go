@@ -734,8 +734,8 @@ func (s *Server) teardownRun(ctx context.Context, o leaverOrigin, _ scimStore, r
 // that has ended some other way than KILLED tore itself down. A KILLED run is killed again (the
 // KILLED to KILLED repair), which is how a failed teardown is repaired. The run.kill row is the killer's,
 // and carries the reason reasonOf gives for the run. A run whose runner reads revoked is sent no stop, as
-// revokedRunKillTail and the sweep's recovery send none: its sandbox went with the runner, which no longer
-// answers, and the rest of the teardown still runs.
+// revokedRunKillTail and the sweep's recovery send none: no stop reaches a revoked runner, which contains its
+// own sandboxes once it learns of the revocation, and the rest of the teardown still runs.
 func (s *Server) teardownRunAs(ctx context.Context, runID uuid.UUID, killerType types.ActorType, killer string, reasonOf func(types.AgentRun) string) error {
 	for range teardownAttempts {
 		run, err := s.cfg.Store.GetRun(ctx, runID)
