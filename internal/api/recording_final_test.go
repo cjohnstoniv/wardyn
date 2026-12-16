@@ -75,7 +75,7 @@ func TestUploadRecording_FinalHeaderMustNameThePart(t *testing.T) {
 			if rs.saved != nil {
 				t.Errorf("a refused upload was stored: %q", rs.saved)
 			}
-			ev := lastAuditEvent(t, h.audit.events, "recording.upload")
+			ev := lastAuditEvent(t, h.audit.snapshot(), "recording.upload")
 			var data map[string]any
 			_ = json.Unmarshal(ev.Data, &data)
 			if ev.Outcome != "failure" || data["reason"] != reasonRecordingFinalInvalid || data["part"] != float64(tc.part) {
