@@ -828,7 +828,7 @@ func TestListDevices_DecodesAndRevokeDeviceTargetsTheID(t *testing.T) {
 // TestRunOutput_DecodesEveryField decodes a recorded server body (wire names) so a renamed tag fails here.
 func TestRunOutput_DecodesEveryField(t *testing.T) {
 	at := time.Now().UTC().Truncate(time.Second)
-	recorded := `{"output":"tail","truncated":true,"complete":true,"source":"pane_snapshot","incomplete":true,"capture_gap":true,"mask_scope":"globals_only","captured_at":"` + at.Format(time.RFC3339) + `"}`
+	recorded := `{"output":"tail","truncated":true,"complete":true,"source":"pane_snapshot","incomplete":true,"capture_gap":true,"mask_scope":"globals_only","captured_at":"` + at.Format(time.RFC3339) + `","flushed":true}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(recorded))
@@ -840,7 +840,7 @@ func TestRunOutput_DecodesEveryField(t *testing.T) {
 	}
 	if got.Output != "tail" || !got.Truncated || !got.Complete || got.Source != "pane_snapshot" ||
 		!got.Incomplete || !got.CaptureGap || got.MaskScope != "globals_only" ||
-		got.CapturedAt == nil || !got.CapturedAt.Equal(at) {
+		got.CapturedAt == nil || !got.CapturedAt.Equal(at) || !got.Flushed {
 		t.Errorf("got %+v", got)
 	}
 }

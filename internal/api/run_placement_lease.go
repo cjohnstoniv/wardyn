@@ -657,6 +657,10 @@ func (s *Server) startRevivedAgent(ctx context.Context, starter runner.SandboxSt
 	if err != nil {
 		return err
 	}
+	// The started agent's recorder begins a new cast: the stopped agent's seal must not stand for it.
+	if err := s.unsealRunRecording(ctx, run.ID); err != nil {
+		return err
+	}
 	if run.RunnerID != nil {
 		return s.startRunOnRunner(ctx, starter, run)
 	}

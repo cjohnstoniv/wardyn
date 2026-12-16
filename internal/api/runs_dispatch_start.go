@@ -102,6 +102,16 @@ func (s *Server) startAgentsOrIdle(ctx context.Context, run types.AgentRun, harn
 		if !s.stageRunInputs(ctx, run, ref, execution) {
 			return
 		}
+		// The selftest's and any earlier exec's recorder may have sealed the run's recording; the task's recorder starts
+		// a new cast. Not started without the unseal: a stale seal could read the selftest's output as final.
+		if err := s.unsealRunRecording(ctx, run.ID); err != nil {
+			s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.exec",
+				run.ID.String(), "failure", mustJSON(map[string]any{
+					"error": auditStep(ctx, auditStepStartAgentExec, err, slog.String("run_id", run.ID.String())), "reason": "agent_start"})))
+			s.stopSandboxOrAudit(ctx, run.ID, ref, "run.exec")
+			s.failAndRevokeNeverStarted(ctx, run.ID, types.RunRunning, agentStartFailedHint)
+			return
+		}
 		argv := agentTaskArgv(run, harnesses)
 		execID, xerr := s.cfg.Runner.Exec(recordingOnlyCall(execution.bind(ctx), run), ref, argv)
 		step, reason, hint := auditStepStartAgentExec, "agent_start", agentStartFailedHint

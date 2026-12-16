@@ -220,14 +220,15 @@ func saveRecordingOutputRow(ctx context.Context, tx pgx.Tx, o RunOutput, retenti
 	// Advisory, manifest and conflicting-row locks can outlast retention.
 	// Recheck wall time at both write branches, not the transaction's start.
 	tag, err := tx.Exec(ctx, `INSERT INTO run_outputs
-		(run_id, output, truncated, incomplete, capture_gap, source, mask_scope, captured_at, claimed_at, capture_gen, total_bytes)
-		SELECT $1, $2, $3, true, $4, $7::text, NULLIF($5, ''), clock_timestamp(), clock_timestamp(), $8::bigint, $9::bigint
+		(run_id, output, truncated, incomplete, capture_gap, source, mask_scope, captured_at, claimed_at, capture_gen, total_bytes,
+			recording_parts_read)
+		SELECT $1, $2, $3, true, $4, $7::text, NULLIF($5, ''), clock_timestamp(), clock_timestamp(), $8::bigint, $9::bigint, $11::integer
 		FROM agent_runs WHERE id=$1 AND NOT interactive
 			AND ($6::double precision <= 0 OR ended_at IS NULL OR ended_at >= clock_timestamp() - make_interval(secs => $6))
 		ON CONFLICT (run_id) DO UPDATE SET output=EXCLUDED.output, truncated=EXCLUDED.truncated,
 			incomplete=true, capture_gap=EXCLUDED.capture_gap, source=EXCLUDED.source, mask_scope=EXCLUDED.mask_scope,
 			captured_at=EXCLUDED.captured_at, claimed_at=EXCLUDED.claimed_at,
-			capture_gen=EXCLUDED.capture_gen, total_bytes=EXCLUDED.total_bytes,
+			capture_gen=EXCLUDED.capture_gen, total_bytes=EXCLUDED.total_bytes, recording_parts_read=EXCLUDED.recording_parts_read,
 			fills_stdout = EXCLUDED.source='recording' AND NOT EXCLUDED.capture_gap AND run_outputs.captured_at IS NOT NULL
 				AND (run_outputs.source='stdout' AND NOT run_outputs.capture_gap OR run_outputs.source='recording' AND run_outputs.fills_stdout)
 		WHERE (run_outputs.captured_at IS NULL OR (NOT EXCLUDED.capture_gap
@@ -241,7 +242,8 @@ func saveRecordingOutputRow(ctx context.Context, tx pgx.Tx, o RunOutput, retenti
 						AND substring(EXCLUDED.output FROM 1 FOR octet_length(run_outputs.output)) = run_outputs.output)))))
 			AND EXISTS (SELECT 1 FROM agent_runs WHERE id=$1 AND NOT interactive
 				AND ($6::double precision <= 0 OR ended_at IS NULL OR ended_at >= clock_timestamp() - make_interval(secs => $6)))`,
-		o.RunID, o.Output, o.Truncated, o.CaptureGap, o.MaskScope, retention.Seconds(), o.Source, o.CaptureGen, o.TotalBytes, o.Continues)
+		o.RunID, o.Output, o.Truncated, o.CaptureGap, o.MaskScope, retention.Seconds(), o.Source, o.CaptureGen, o.TotalBytes, o.Continues,
+		o.RecordingPartsRead)
 	if err != nil || tag.RowsAffected() == 0 {
 		return false, err
 	}
@@ -304,5 +306,60 @@ func (s PG) EraseRecordingRunOutputs(ctx context.Context, runIDs []uuid.UUID) (i
 	if err != nil {
 		return 0, err
 	}
+	// The seal describes the recording that is being erased.
+	if _, err := tx.Exec(ctx, `DELETE FROM run_recording_seals WHERE run_id=ANY($1)`, ids); err != nil {
+		return 0, fmt.Errorf("store: erase recording seals: %w", err)
+	}
 	return int(tag.RowsAffected()), tx.Commit(ctx)
+}
+
+// RecordingSealer keeps the part a run's recorder marked as the last of its cast (run_recording_seals, 0713).
+// Optional like RunOutputStore: the api layer type-asserts, and a store without it keeps no seal, so no recording
+// row it serves reads flushed.
+type RecordingSealer interface {
+	// SealRecording seals runID's recording at part, and returns the part it is sealed at: part, or the part an
+	// earlier seal named, which it leaves unchanged.
+	SealRecording(ctx context.Context, runID uuid.UUID, part int) (finalPart int, err error)
+	// RecordingSealedPart returns the part runID's recording is sealed at; found is false when it has no seal.
+	RecordingSealedPart(ctx context.Context, runID uuid.UUID) (finalPart int, found bool, err error)
+	// UnsealRecording removes runID's seal. A part 1 stored again starts the run's cast again (a revived run's
+	// recorder starts over at part 1), so the seal of the cast it replaces no longer holds.
+	UnsealRecording(ctx context.Context, runID uuid.UUID) error
+}
+
+var _ RecordingSealer = PG{}
+
+// SealRecording — see RecordingSealer. Two statements, not one: the read after the insert takes a fresh snapshot,
+// so it sees a seal another replica committed while the insert waited on it.
+func (s PG) SealRecording(ctx context.Context, runID uuid.UUID, part int) (int, error) {
+	if _, err := s.Pool.Exec(ctx, `INSERT INTO run_recording_seals (run_id, final_part) VALUES ($1, $2)
+		ON CONFLICT (run_id) DO NOTHING`, runID, part); err != nil {
+		return 0, fmt.Errorf("store: seal recording: %w", err)
+	}
+	final, found, err := s.RecordingSealedPart(ctx, runID)
+	if err == nil && !found {
+		err = errors.New("store: seal recording: the seal is gone") // an erasure removed it in between
+	}
+	return final, err
+}
+
+// RecordingSealedPart — see RecordingSealer.
+func (s PG) RecordingSealedPart(ctx context.Context, runID uuid.UUID) (int, bool, error) {
+	var final int
+	err := s.Pool.QueryRow(ctx, `SELECT final_part FROM run_recording_seals WHERE run_id = $1`, runID).Scan(&final)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("store: read recording seal: %w", err)
+	}
+	return final, true, nil
+}
+
+// UnsealRecording — see RecordingSealer.
+func (s PG) UnsealRecording(ctx context.Context, runID uuid.UUID) error {
+	if _, err := s.Pool.Exec(ctx, `DELETE FROM run_recording_seals WHERE run_id = $1`, runID); err != nil {
+		return fmt.Errorf("store: unseal recording: %w", err)
+	}
+	return nil
 }
