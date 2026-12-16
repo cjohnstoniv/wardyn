@@ -444,16 +444,8 @@ func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdou
 		guard: s.maskGuardUntil(readCtx, runID), ctx: readCtx}
 	// A sealed cast is read up to its sealed part only: a part above it slipped in while the seal was written.
 	parts := &partCounter{Store: s.cfg.RecordingStore}
-	if sealer, ok := s.cfg.Store.(store.RecordingSealer); ok {
-		sealed, found, err := sealer.RecordingSealedPart(readCtx, runID)
-		switch {
-		case err != nil && expired():
-			return gap, "recording_over_budget"
-		case err != nil:
-			return gap, "recording_unavailable"
-		case found:
-			parts.limit = sealed
-		}
+	if reason := s.limitToSealedPart(readCtx, runID, parts, expired); reason != "" {
+		return gap, reason
 	}
 	done := make(chan error, 1)
 	go func() {
@@ -513,15 +505,7 @@ func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdou
 	}
 	if readErr != nil {
 		clear(out)
-		switch {
-		case errors.Is(readErr, recording.ErrNotFound):
-			return gap, "recording_missing"
-		case errors.Is(readErr, recording.ErrInvalidCast):
-			return gap, "recording_invalid"
-		case overBudget:
-			return gap, "recording_over_budget"
-		}
-		return gap, "recording_unavailable"
+		return gap, recordingReadErrReason(readErr, overBudget)
 	}
 	// The reader has returned (done), so the counter is no longer written.
 	joined := parts.joined()
@@ -536,6 +520,38 @@ func (s *Server) readRecordingOutput(ctx context.Context, runID uuid.UUID, stdou
 		row.Continues = sum[:]
 	}
 	return row, ""
+}
+
+// limitToSealedPart sets parts.limit to the run's sealed part, if the cast is sealed. A failed seal read answers the gap
+// reason; expired says the read's deadline ended it.
+func (s *Server) limitToSealedPart(ctx context.Context, runID uuid.UUID, parts *partCounter, expired func() bool) string {
+	sealer, ok := s.cfg.Store.(store.RecordingSealer)
+	if !ok {
+		return ""
+	}
+	sealed, found, err := sealer.RecordingSealedPart(ctx, runID)
+	switch {
+	case err != nil && expired():
+		return "recording_over_budget"
+	case err != nil:
+		return "recording_unavailable"
+	case found:
+		parts.limit = sealed
+	}
+	return ""
+}
+
+// recordingReadErrReason names the gap a failed recording read leaves.
+func recordingReadErrReason(readErr error, overBudget bool) string {
+	switch {
+	case errors.Is(readErr, recording.ErrNotFound):
+		return "recording_missing"
+	case errors.Is(readErr, recording.ErrInvalidCast):
+		return "recording_invalid"
+	case overBudget:
+		return "recording_over_budget"
+	}
+	return "recording_unavailable"
 }
 
 // partCounter is the recording store readRecordingOutput joins a cast through, counting the parts the join took: the

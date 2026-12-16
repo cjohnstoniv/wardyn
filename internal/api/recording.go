@@ -310,35 +310,9 @@ func (s *Server) saveRecording(w http.ResponseWriter, r *http.Request, part int)
 		return
 	}
 
-	// The recorder marks the last upload of its cast (recording.FinalHeader) with that upload's own part; any other
-	// value is refused. Once the cast is sealed, every part but 1 (which starts a new cast) is refused, so the sealed
-	// cast cannot change. The one exception is the marked part itself again: the recorder's retry after a reply it
-	// lost. Nothing of it is stored; the recording is read again as after the first, which a failure there may have
-	// left unread, and it is answered as the first should have been. The check and the store are not one transaction:
-	// a part that slips in while the seal is written is above it, and the recording read stops at the sealed part
-	// (readRecordingOutput).
-	finalVals := r.Header.Values(recording.FinalHeader)
-	final := len(finalVals) > 0
-	if final && (len(finalVals) != 1 || finalVals[0] != strconv.Itoa(part)) {
-		s.refuseRecordingUpload(w, r, claims, run, part, http.StatusBadRequest, reasonRecordingFinalInvalid,
-			"the final-part header does not name this upload's part")
+	sealer, final, repeat, ok := s.checkRecordingSeal(w, r, claims, run, part)
+	if !ok {
 		return
-	}
-	sealer, _ := s.cfg.Store.(store.RecordingSealer)
-	repeat := false
-	if sealer != nil && (part > 1 || final) {
-		sealed, found, err := sealer.RecordingSealedPart(r.Context(), claims.RunID)
-		if err != nil {
-			writeServerError(w, r, "read recording seal", err)
-			return
-		}
-		// A part 1 always stores: it starts a new cast and removes the seal.
-		repeat = found && final && part == sealed && part > 1
-		if found && part > 1 && !repeat {
-			s.refuseRecordingUpload(w, r, claims, run, part, http.StatusConflict, reasonRecordingSealed,
-				"this run's recording ended at part "+strconv.Itoa(sealed))
-			return
-		}
 	}
 
 	var saveErr error
@@ -413,6 +387,41 @@ func (s *Server) saveRecording(w http.ResponseWriter, r *http.Request, part int)
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// checkRecordingSeal reads an upload's final-part header and the run's recording seal. The recorder marks the last
+// upload of its cast (recording.FinalHeader) with that upload's own part; any other value is refused. Once the cast is
+// sealed, every part but 1 (which starts a new cast) is refused, so the sealed cast cannot change. The one exception is
+// the marked part itself again (repeat): the recorder's retry after a reply it lost. Nothing of it is stored; the
+// recording is read again as after the first, which a failure there may have left unread, and it is answered as the
+// first should have been. The check and the store are not one transaction: a part that slips in while the seal is
+// written is above it, and the recording read stops at the sealed part (readRecordingOutput). ok is false when the
+// upload has been answered.
+func (s *Server) checkRecordingSeal(w http.ResponseWriter, r *http.Request, claims *identity.Claims, run types.AgentRun, part int) (sealer store.RecordingSealer, final, repeat, ok bool) {
+	finalVals := r.Header.Values(recording.FinalHeader)
+	final = len(finalVals) > 0
+	if final && (len(finalVals) != 1 || finalVals[0] != strconv.Itoa(part)) {
+		s.refuseRecordingUpload(w, r, claims, run, part, http.StatusBadRequest, reasonRecordingFinalInvalid,
+			"the final-part header does not name this upload's part")
+		return nil, false, false, false
+	}
+	sealer, _ = s.cfg.Store.(store.RecordingSealer)
+	if sealer == nil || (part <= 1 && !final) {
+		return sealer, final, false, true
+	}
+	sealed, found, err := sealer.RecordingSealedPart(r.Context(), claims.RunID)
+	if err != nil {
+		writeServerError(w, r, "read recording seal", err)
+		return nil, false, false, false
+	}
+	// A part 1 always stores: it starts a new cast and removes the seal.
+	repeat = found && final && part == sealed && part > 1
+	if found && part > 1 && !repeat {
+		s.refuseRecordingUpload(w, r, claims, run, part, http.StatusConflict, reasonRecordingSealed,
+			"this run's recording ended at part "+strconv.Itoa(sealed))
+		return nil, false, false, false
+	}
+	return sealer, final, repeat, true
 }
 
 // refuseRecordingUpload answers an upload refused before its body is read, with the recording.upload failure row
