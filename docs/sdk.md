@@ -320,8 +320,9 @@ fmt.Println(out.Output, out.Truncated, out.Complete, out.Source)
   marked recording carries `late_write` on its `recording.upload` audit row; and a start of the run's agent is
   audited as that start. That `recording.upload` row can be a `failure` and still carry `late_write`, with either
   store, when a step after the bytes replaced the recording failed. With the `fs` store, which has no transaction, a
-  new cast's part `1` that failed before its bytes were in place carries `seal_opened` instead: the recording is as
-  it was, but its mark was lifted, so output read from it is no longer flushed. The `pg` store undoes an upload that
+  new cast's part `1` that failed after lifting the mark but before its bytes were in place carries `seal_opened`
+  instead: the recording is as it was, but its mark was lifted, so output read from it is no longer flushed. One
+  that failed before lifting the mark carries neither, and the mark stands. The `pg` store undoes an upload that
   failed before its commit, mark included, and that row carries neither. When the server cannot tell whether a step
   took effect (a lost database acknowledgement, or a request cut off mid-step), the row may carry neither.
   `incomplete` on `recording` keeps its meaning: `flushed` says the recording is whole as uploaded, not that it
