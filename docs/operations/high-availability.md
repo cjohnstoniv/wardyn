@@ -42,16 +42,16 @@
 - The break-glass switch `WARDYN_ALLOW_UNKNOWN_MIGRATIONS=true` boots an older binary on the new schema. After a break-glass downgrade, a non-exempt approval the old binary newly inserts can never be decided; the three exempt kinds are unaffected, and rows from before the downgrade keep their stamps.
 - The exempt kinds are `credential_reauth`, `human_takeover` and `file_download`. The supported rollback is to restore the pre-upgrade dump.
 
-In 0.12.0 the calls that [What B1 routes](#what-b1-routes) lists go through the replica that holds the runner's session, and tests with two replicas cover them. A Mac or local window's input holds on every replica. One replica still holds each runner's session, by design. If it stops, the session drops and the runner retries with a delay that grows to 60 seconds ([restart](#what-a-restart-or-an-upgrade-does)).
-
 ## What B1 routes
+
+In 0.12.0 the calls listed below go through the replica that holds the runner's session, and tests with two replicas cover them. A Mac or local window's input holds on every replica. One replica still holds each runner's session, by design. If it stops, the session drops and the runner retries with a delay that grows to 60 seconds ([restart](#what-a-restart-or-an-upgrade-does)).
 
 - The holding replica runs these calls on the runner's session: a launch and its lease, attach, exec, SSH, app gateway connections, a desktop, a Mac or local window, a computer's folders and a revive.
 - Every replica reads whether a runner is online from its holder row in Postgres, and its capabilities from the holder.
 - A replica that cannot reach the holder still lists the runner online in `GET /api/v1/runners`, with no capacity, classes or `network_policy`. Its calls for that runner fail as offline.
 - If so, check that the replica reaches the holder's `WARDYN_PEER_URL` and that both trust the same internal CA.
 - A request refused at the other replica's door logs `wardynd: runner peer request refused` there, with a class: `expired` for clocks, `bad_mac` for the peer key. A TLS or connection failure logs no class.
-- Tests with two replicas show that a replica reaches the runner through the replica that holds its session. They cover a launch and its lease, exec, attach, SSH, an app gateway connection, a desktop, a computer's folders, a revive and a capabilities read.
+- Tests with two replicas show that a replica reaches the runner through the replica that holds its session. They cover a launch and its lease, exec, attach, SSH, an app gateway connection, a desktop, a computer's folders, a revive and a capabilities read. The Mac and local window input lease is tested across replicas too.
 - A kept Mac machine's delete and a Mac disk drive's delete, asked of any replica, reach the Mac through the replica that holds its session. A run that ends on any replica has its runner erase the run's resident secrets at once, through that replica.
 - The sweeps that retry these, push workload statuses and take runner retirement steps run only on the replica that holds the runner's session, so one replica does each. They run as often as with one replica: workload statuses every 30 seconds, the rest every minute.
 - A Mac or local window holds the run's input on every replica. The replica that opens it records it in Postgres and tells the others: every browser desktop with control of the run ends, and one opened while the window is open only watches.
