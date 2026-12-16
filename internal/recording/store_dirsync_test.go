@@ -7,10 +7,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // A filesystem that cannot fsync a directory (FUSE, 9p, older CIFS) answers EINVAL or ENOTSUP after the
@@ -98,5 +101,45 @@ func TestFSStore_DeleteRunIgnoresDirectorySyncThatIsNotSupported(t *testing.T) {
 	syncDir = func(*os.File) error { return &os.PathError{Op: "sync", Path: ".", Err: syscall.EIO} }
 	if _, err := s.DeleteRun(context.Background(), runID); !errors.Is(err, syscall.EIO) {
 		t.Fatalf("a real directory-sync failure returned %v, want EIO", err)
+	}
+}
+
+// placedGuard is a SaveGuard that lets the save write and notes Placed and Written.
+type placedGuard struct{ placed, written bool }
+
+func (g *placedGuard) Admit(context.Context, pgx.Tx, func() (bool, error)) (bool, error) {
+	return true, nil
+}
+func (g *placedGuard) Placed()                               { g.placed = true }
+func (g *placedGuard) Written(context.Context, pgx.Tx) error { g.written = true; return nil }
+
+// A directory sync that fails after the rename fails the save, but the new bytes stand and the guard was told they
+// were placed before it: the save never reaches Written, so a guard that waited for Written would not know.
+func TestFSStore_DirectorySyncFailureAfterTheRenameIsPlaced(t *testing.T) {
+	const runID = "11111111-1111-4111-8111-111111111111"
+	ctx := context.Background()
+	s, err := NewFSStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveCast(ctx, runID, strings.NewReader("old")); err != nil {
+		t.Fatal(err)
+	}
+	orig := syncDir
+	t.Cleanup(func() { syncDir = orig })
+	syncDir = func(*os.File) error { return &os.PathError{Op: "sync", Path: ".", Err: syscall.EIO} }
+	g := &placedGuard{}
+	if err := s.SaveCast(WithSaveGuard(ctx, g), runID, strings.NewReader("new")); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("SaveCast = %v, want the directory sync's EIO", err)
+	}
+	syncDir = orig
+	rc, err := s.OpenCast(ctx, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if string(got) != "new" || !g.placed || g.written {
+		t.Fatalf("stored %q, Placed %v, Written %v; want the new bytes, Placed and no Written", got, g.placed, g.written)
 	}
 }

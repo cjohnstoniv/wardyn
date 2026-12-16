@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/cjohnstoniv/wardyn/internal/recording"
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -246,6 +247,62 @@ func TestUploadSeal_LateWriteAudit(t *testing.T) {
 		if late, opened := tc.u.lateWriteAudit(tc.stored); late != tc.late || opened != tc.sealOpened {
 			t.Errorf("%s: late_write %v seal_opened %v, want %v %v", tc.name, late, opened, tc.late, tc.sealOpened)
 		}
+	}
+}
+
+// sealTestTx is a transaction no call reaches: what a PGStore save hands its guard, to a guard over fakeSealer.
+type sealTestTx struct{ pgx.Tx }
+
+// The guard's own steps decide what its row says of a new cast's part 1 over a sealed recording that then failed: an
+// opening inside the save's transaction (PGStore) went with it; one outside (FSStore) stands, as seal_opened until
+// Placed reports that the bytes replaced the recording.
+func TestUploadSeal_StepsDecideTheAudit(t *testing.T) {
+	differ := func() (bool, error) { return false, nil }
+	for _, tc := range []struct {
+		name         string
+		tx           pgx.Tx
+		placed       bool
+		late, opened bool
+	}{
+		{name: "pg, before its commit", tx: sealTestTx{}},
+		{name: "fs, before its rename", opened: true},
+		{name: "fs, after its rename", placed: true, late: true},
+	} {
+		sealed := store.RecordingSeal{Part: 1, Epoch: uuid.New()}
+		u := &uploadSeal{sealer: &fakeSealer{seal: &sealed}, runID: uuid.New(), part: 1, final: true, seen: &sealed}
+		if write, err := u.Admit(context.Background(), tc.tx, differ); err != nil || !write {
+			t.Fatalf("%s: Admit = %v %v, want the opening", tc.name, write, err)
+		}
+		if tc.placed {
+			u.Placed()
+		}
+		if late, opened := u.lateWriteAudit(false); late != tc.late || opened != tc.opened {
+			t.Errorf("%s: late_write %v seal_opened %v, want %v %v", tc.name, late, opened, tc.late, tc.opened)
+		}
+	}
+}
+
+// sealerOnly is a store whose only working methods are fakeSealer's.
+type sealerOnly struct {
+	store.Store
+	*fakeSealer
+}
+
+// A start on a recording store with no run lock opens the run's cast all the same and logs an error saying so; with
+// recording off it opens it without a word.
+func TestUnsealRunRecording_StoreWithoutARunLock(t *testing.T) {
+	for name, rs := range map[string]recording.Store{"recording off": nil, "store without a lock": &fakeRecordingStore{}} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureSlog(t)
+			f := &fakeSealer{}
+			s := &Server{cfg: Config{Store: sealerOnly{fakeSealer: f}, RecordingStore: rs}}
+			if err := s.unsealRunRecording(context.Background(), uuid.New()); err != nil || f.seal == nil || f.seal.Part != 0 {
+				t.Fatalf("start: %v, seal %+v; want an open cast", err, f.seal)
+			}
+			if logged := strings.Contains(logs.String(), "has no run lock"); logged != (rs != nil) {
+				t.Fatalf("logged %v, want %v: %q", logged, rs != nil, logs.String())
+			}
+		})
 	}
 }
 

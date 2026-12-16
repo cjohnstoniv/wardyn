@@ -192,7 +192,11 @@ func (s *FSStore) saveFile(ctx context.Context, key, ext string, r io.Reader, in
 			return err
 		}
 	}
-	if err := placeStaged(ctx, root, key+ext, tmpName, tmp, inPlace); err != nil {
+	placed := func() {}
+	if guard != nil {
+		placed = guard.Placed
+	}
+	if err := placeStaged(ctx, root, key+ext, tmpName, tmp, inPlace, placed); err != nil {
 		return err
 	}
 	if guard != nil {
@@ -213,19 +217,20 @@ func (s *FSStore) FenceRun(ctx context.Context, runID string, fn func(pgx.Tx) er
 	defer root.Close()
 	lock, err := lockFSRun(ctx, root, runID)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrRunLock, err)
 	}
 	defer lock.Close()
 	return fn(nil)
 }
 
-// placeStaged puts the staged file tmp in name's place: renamed over it, or copied into it in place.
-func placeStaged(ctx context.Context, root *os.Root, name, tmpName string, tmp *os.File, inPlace bool) error {
+// placeStaged puts the staged file tmp in name's place: renamed over it, or copied into it in place. It calls placed
+// once name's bytes have changed (SaveGuard.Placed), whatever it returns after that.
+func placeStaged(ctx context.Context, root *os.Root, name, tmpName string, tmp *os.File, inPlace bool, placed func()) error {
 	if inPlace {
 		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 			return err
 		}
-		return copyRecordingFile(ctx, root, name, tmp)
+		return copyRecordingFile(ctx, root, name, tmp, placed)
 	}
 	// The 204 acknowledges a recording, so make it durable: the bytes before the rename, the
 	// directory entry after it, or a host crash can leave the acknowledged cast empty or missing.
@@ -238,6 +243,7 @@ func placeStaged(ctx context.Context, root *os.Root, name, tmpName string, tmp *
 	if err := root.Rename(tmpName, name); err != nil {
 		return err
 	}
+	placed()
 	dir, err := root.Open(".")
 	if err != nil {
 		return err
@@ -312,7 +318,7 @@ func syncDirTolerant(dir *os.File) error {
 	return nil
 }
 
-func copyRecordingFile(ctx context.Context, root *os.Root, name string, src *os.File) error {
+func copyRecordingFile(ctx context.Context, root *os.Root, name string, src *os.File, placed func()) error {
 	// Replacing the inode would bypass write access and change owner/mode/ACL.
 	// Only the prepared private file is copied while holding the erasure lock.
 	dst, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0o666)
@@ -327,6 +333,7 @@ func copyRecordingFile(ctx context.Context, root *os.Root, name string, src *os.
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	placed()
 	if err := dst.Truncate(0); err != nil {
 		return err
 	}

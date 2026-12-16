@@ -318,11 +318,12 @@ fmt.Println(out.Output, out.Truncated, out.Complete, out.Source)
   `flushed` returns to false only through an audited step: output that arrived after the row was stored marks the
   row `incomplete` and its `run.output.finalize` audit row carries `late_write`; a new cast's part `1` over a
   marked recording carries `late_write` on its `recording.upload` audit row; and a start of the run's agent is
-  audited as that start. With the `fs` recording store, which has no transaction to undo a failed upload, a new
-  cast's part `1` whose upload failed is recorded on its `failure` row too: `late_write` when its bytes had already
-  replaced the recording, `seal_opened` when the recording was left as it was but its mark was already lifted, so
-  output read from it is no longer flushed. The `pg` store undoes a failed upload whole, and its `failure` rows carry
-  neither.
+  audited as that start. That `recording.upload` row can be a `failure` and still carry `late_write`, with either
+  store, when a step after the bytes replaced the recording failed. With the `fs` store, which has no transaction, a
+  new cast's part `1` that failed before its bytes were in place carries `seal_opened` instead: the recording is as
+  it was, but its mark was lifted, so output read from it is no longer flushed. The `pg` store undoes an upload that
+  failed before its commit, mark included, and that row carries neither. When the server cannot tell whether a step
+  took effect (a lost database acknowledgement, or a request cut off mid-step), the row may carry neither.
   `incomplete` on `recording` keeps its meaning: `flushed` says the recording is whole as uploaded, not that it
   equals stdout byte for byte.
   `recording` output stays not flushed when the run's agent image or its proxy (a registered runner's proxy image,

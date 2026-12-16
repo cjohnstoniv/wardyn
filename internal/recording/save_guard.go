@@ -5,6 +5,7 @@ package recording
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -18,8 +19,13 @@ type SaveGuard interface {
 	// save's key now (false when none are). write false with no error stores nothing and the save succeeds; an error
 	// fails the save, which stores nothing.
 	Admit(ctx context.Context, tx pgx.Tx, same func() (bool, error)) (write bool, err error)
-	// Written follows a write Admit allowed, before the save returns: in the same transaction, or after the rename. Its
-	// error fails the save; a store that renamed already keeps the bytes.
+	// Placed is FSStore's alone: the save's bytes now stand under its key (its rename returned, or its in-place copy
+	// is about to truncate the file), outside any transaction. An error after it, making them durable or in Written,
+	// still fails the save but leaves the bytes. PGStore never calls it: its write goes with its transaction until the
+	// commit.
+	Placed()
+	// Written follows a write Admit allowed, before the save returns: in the same transaction, or after the rename and
+	// its directory sync. Its error fails the save; a store that renamed already keeps the bytes.
 	Written(ctx context.Context, tx pgx.Tx) error
 }
 
@@ -31,6 +37,10 @@ type SaveGuard interface {
 type RunFence interface {
 	FenceRun(ctx context.Context, runID string, fn func(tx pgx.Tx) error) error
 }
+
+// ErrRunLock is wrapped in the error of a FenceRun, or of a PGStore save, that could not take the run's lock: one
+// whose context ended while it waited names this step, not the write after it.
+var ErrRunLock = errors.New("recording: lock run")
 
 var (
 	_ RunFence = (*PGStore)(nil)

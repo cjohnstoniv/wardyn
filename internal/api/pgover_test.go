@@ -111,6 +111,7 @@ var pgOverDispatched = map[string]bool{
 	"MemberDriveOwnerStarting":      true,
 	"MintAttachTicket":              true,
 	"MintDelegatedToken":            true,
+	"MoveRecordingSeal":             true,
 	"NarrowPrincipalGroups":         true,
 	"NextRunOutputCapture":          true,
 	"PendingGroupRemovals":          true,

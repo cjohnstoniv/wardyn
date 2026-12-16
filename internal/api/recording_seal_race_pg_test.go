@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -443,11 +445,13 @@ func (g *lockHolder) Admit(context.Context, pgx.Tx, func() (bool, error)) (bool,
 	return false, nil
 }
 
+func (g *lockHolder) Placed() {}
+
 func (g *lockHolder) Written(context.Context, pgx.Tx) error { return nil }
 
 // A start whose run's recording lock stays held (a save stuck in its commit, or another process using the file store's
-// directory) fails within its bound, with nothing written, though its context never ends; once the lock is free the
-// start goes through.
+// directory) fails within its bound, with nothing written and the lock's step named, though its context never ends;
+// once the lock is free the start goes through.
 func TestRecordingSealPG_StartGivesUpOnAHeldRunLock(t *testing.T) {
 	for _, fsStore := range []bool{false, true} {
 		t.Run(map[bool]string{false: "pg", true: "fs"}[fsStore], func(t *testing.T) {
@@ -473,7 +477,8 @@ func TestRecordingSealPG_StartGivesUpOnAHeldRunLock(t *testing.T) {
 			ctx := context.WithoutCancel(t.Context())
 			began := time.Now()
 			err := a.srv.unsealRunRecording(ctx, run.ID)
-			if took := time.Since(began); err == nil || !strings.Contains(err.Error(), "recording lock stayed held") || took > 10*time.Second {
+			if took := time.Since(began); !errors.Is(err, recording.ErrRunLock) || !errors.Is(err, context.DeadlineExceeded) ||
+				!strings.Contains(err.Error(), "timed out after 300ms waiting for the run's recording lock") || took > 10*time.Second {
 				t.Fatalf("a start on a held lock: %v after %s", err, took)
 			}
 			if _, found, err := store.NewPG(l.pool).RecordingSeal(t.Context(), nil, run.ID); err != nil || found {
@@ -490,5 +495,69 @@ func TestRecordingSealPG_StartGivesUpOnAHeldRunLock(t *testing.T) {
 				t.Fatalf("seal after the start: %+v, want an open cast", seal)
 			}
 		})
+	}
+}
+
+// stagedDrop is a store double whose move of the run's seal to open (a new cast's part 1 over a sealed recording, in
+// its upload's Admit) first removes the upload's staged file in dir, so the file store's rename after it fails.
+type stagedDrop struct {
+	PG  store.PG
+	dir string
+}
+
+func (d *stagedDrop) MoveRecordingSeal(ctx context.Context, q store.Querier, runID uuid.UUID, was *store.RecordingSeal, part int) (store.RecordingSeal, bool, error) {
+	if was != nil && part == 0 {
+		staged, _ := filepath.Glob(filepath.Join(d.dir, ".tmp-cast-"+runID.String()+"*"))
+		for _, p := range staged {
+			_ = os.Remove(p)
+		}
+	}
+	return d.PG.MoveRecordingSeal(ctx, q, runID, was, part)
+}
+
+// On the file store a new cast's part 1 that opened a sealed recording and then failed before its rename leaves the
+// old cast and an open seal behind, which no transaction undoes: its recording.upload failure row says seal_opened,
+// not late_write, and the old cast's output no longer reads flushed.
+func TestRecordingSealPG_FSOpeningWithoutItsBytesIsAudited(t *testing.T) {
+	l := newMaskLab(t)
+	a := l.recordingReplica()
+	run := l.run()
+	a.dispatch(t, run, "opened-pg-secret-value")
+	dir := t.TempDir()
+	fs, err := recording.NewFSStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.srv.cfg.RecordingStore = fs
+	run = l.recordingRunEnded(run)
+	if w := l.uploadSealPart(a, run, 1, partsHeader+`[0,"o","first cast\n"]`+"\n", "1"); w.Code != http.StatusNoContent {
+		t.Fatalf("first cast: %d %s", w.Code, w.Body)
+	}
+	l.wantFlushedOutput(a, run.ID, "first cast\n")
+	before := l.seal(run.ID)
+	a.srv.cfg.Store = overPG(&stagedDrop{PG: store.NewPG(l.pool), dir: dir})
+	second := strings.Replace(partsHeader, "1700000000", "1700000500", 1) + `[0,"o","second cast\n"]` + "\n"
+	if w := l.uploadSealPart(a, run, 1, second, "1"); w.Code == http.StatusNoContent {
+		t.Fatal("an upload whose rename failed was acknowledged")
+	}
+	rows := l.uploadRows(run.ID)
+	last := rows[len(rows)-1]
+	if last["outcome"] != "failure" || last["seal_opened"] != true || last["late_write"] != nil {
+		t.Fatalf("the failed upload's row: %v, want a failure saying seal_opened and no late_write", last)
+	}
+	if seal := l.seal(run.ID); seal.Part != 0 || seal.Epoch == before.Epoch {
+		t.Fatalf("seal %+v after the failed upload, was %+v; want it opened", seal, before)
+	}
+	if l.storedFlushed(run.ID) {
+		t.Fatal("the old cast's row reads flushed after its seal was opened")
+	}
+	if rc, err := fs.OpenCast(t.Context(), run.ID.String()); err != nil {
+		t.Fatal(err)
+	} else {
+		got, _ := io.ReadAll(rc)
+		_ = rc.Close()
+		if !strings.Contains(string(got), "first cast") {
+			t.Fatalf("stored %q, want the first cast", got)
+		}
 	}
 }

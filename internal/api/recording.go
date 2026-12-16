@@ -495,16 +495,18 @@ type uploadSeal struct {
 	// at is the state Admit leaves for Written.
 	at *store.RecordingSeal
 	// lateWrite: Admit opened a sealed cast for a new cast's part 1. inTx: Admit ran in the save's transaction
-	// (PGStore), which a failure rolls back with the opening. placed: Written ran outside one (FSStore), so the bytes
-	// are in place whatever follows.
+	// (PGStore), which an error before its commit rolls back with the opening. placed: FSStore placed the bytes
+	// (recording.SaveGuard.Placed), so they stand whatever follows.
 	lateWrite, inTx, placed bool
 }
 
-// lateWriteAudit is what the upload's recording.upload row says of a late write; stored is whether the save
-// returned no error. late_write: the bytes replaced a recording marked final, in a stored save or in an FSStore save
-// that failed after its rename, which nothing undoes. seal_opened: an FSStore save that opened the seal and then
-// failed before its bytes were in place; the recording is unchanged, but output read from it is no longer flushed.
-// A failed PGStore save rolled its opening back with its bytes, so its row says neither.
+// lateWriteAudit is what the upload's recording.upload row says of a late write, as far as the server can tell;
+// stored is whether the save returned no error. late_write: the bytes replaced a recording marked final, in a save
+// that was stored (its row is a failure still when a step after the save fails), or in an FSStore save that failed
+// after its bytes were placed. seal_opened: an FSStore save that opened the seal and then failed before its bytes
+// were placed; the recording is unchanged, but output read from it is no longer flushed. A PGStore save that failed
+// before its commit rolled the opening back with its bytes, so its row says neither. A step whose outcome the server
+// cannot know, a lost commit acknowledgement or an opening cut off as the request ended, leaves both unset.
 func (u *uploadSeal) lateWriteAudit(stored bool) (lateWrite, sealOpened bool) {
 	if u == nil || !u.lateWrite {
 		return false, false
@@ -560,13 +562,15 @@ func (u *uploadSeal) Admit(ctx context.Context, tx pgx.Tx, same func() (bool, er
 	return true, nil
 }
 
+// Placed — see recording.SaveGuard.
+func (u *uploadSeal) Placed() { u.placed = true }
+
 // Written — see recording.SaveGuard. A start opens the cast only under the lock the save holds (recording.RunFence),
 // so no start moves the seal between Admit and Written. On PGStore nothing else does either: Admit holds an existing
 // seal row FOR UPDATE to the end of the transaction. On FSStore an erasure can delete the row meanwhile: the save then
 // fails after its rename, which nothing undoes, and the erasure removes the bytes. A failed PGStore save is rolled
 // back; either way the recorder's retry is decided afresh.
 func (u *uploadSeal) Written(ctx context.Context, tx pgx.Tx) error {
-	u.placed = tx == nil
 	if !u.final {
 		return nil
 	}
@@ -604,12 +608,12 @@ func drainUpload(w http.ResponseWriter, r *http.Request) error {
 // its write: a save admitted before the start commits first, and one that reaches its commit after it finds the new
 // epoch and is refused (uploadSeal). A store that keeps no seal has none to move.
 //
-// The wait for that lock is bounded (recordingStartFenceWait): a start's context may never end (dispatch runs on one
-// that outlives its request), and a lock held past the bound fails the start rather than stalling it. With recording
-// off there are no saves to order against, and the cast is opened without the lock. With a recording store that has
-// no lock, which none of this tree's is (FSStore and PGStore both have one), the cast is opened without it as well: a
-// store that does not ask the save guard never seals a cast. An error is logged, in case the store is a wrapper that
-// passes saves through but not the lock.
+// The whole step is bounded (recordingStartFenceWait): a start's context may never end (dispatch runs on one that
+// outlives its request), and a lock held, or a database that does not answer, past the bound fails the start rather
+// than stalling it. With recording off there are no saves to order against, and the cast is opened without the lock.
+// With a recording store that has no lock, which none of this tree's is (FSStore and PGStore both have one), the cast
+// is opened without it as well: a store that does not ask the save guard never seals a cast. An error is logged, in
+// case the store is a wrapper that passes saves through but not the lock.
 func (s *Server) unsealRunRecording(ctx context.Context, runID uuid.UUID) error {
 	sealer, ok := s.cfg.Store.(store.RecordingSealer)
 	if !ok {
@@ -630,16 +634,20 @@ func (s *Server) unsealRunRecording(ctx context.Context, runID uuid.UUID) error 
 	fctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	err := fence.FenceRun(fctx, runID.String(), func(tx pgx.Tx) error { return sealer.UnsealRecording(fctx, tx, runID) })
-	if err != nil && fctx.Err() != nil && ctx.Err() == nil {
-		return fmt.Errorf("open the run's recording cast: its recording lock stayed held for %s: %w", wait, err)
+	if err == nil || fctx.Err() == nil || ctx.Err() != nil {
+		return err
 	}
-	return err
+	if errors.Is(err, recording.ErrRunLock) {
+		return fmt.Errorf("opening the run's recording cast timed out after %s waiting for the run's recording lock: %w", wait, err)
+	}
+	return fmt.Errorf("opening the run's recording cast timed out after %s: %w", wait, err)
 }
 
-// recordingStartFenceWait bounds a start's wait for the run's recording lock. A save holds it from its guard's Admit
-// to its commit, seconds even for the largest upload. Held longer, it is a save that is stuck, or, on FSStore, another
-// process using the store's directory: wardyn-rec's out-dir delivery (internal/runner/docker RecordingMount) saves
-// into the same directory under the same lock file.
+// recordingStartFenceWait bounds a start's opening of the run's cast: the database connection, the run's recording
+// lock, the write and the commit. A save holds the lock from its guard's Admit to its commit, seconds even for the
+// largest upload. Held longer, it is a save that is stuck, or, on FSStore, another process using the store's directory:
+// wardyn-rec's out-dir delivery (internal/runner/docker RecordingMount) saves into the same directory under the same
+// lock file.
 const recordingStartFenceWait = time.Minute
 
 func buildMaskingBody(src io.Reader, reg *secretmask.Registry, runID uuid.UUID) io.Reader {

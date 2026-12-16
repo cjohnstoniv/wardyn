@@ -19,7 +19,7 @@ func (s *PGStore) runTx(ctx context.Context, key string, erase bool, fn func(pgx
 	}
 	defer db.Rollback(ctx, tx) // no-op after commit
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1, hashtext($2))`, db.RecordingLockClass, castRun(key)); err != nil {
-		return fmt.Errorf("recording: lock run: %w", err)
+		return fmt.Errorf("%w: %w", ErrRunLock, err)
 	}
 	if !erase {
 		var erased bool

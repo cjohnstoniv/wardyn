@@ -31,8 +31,11 @@ type noteGuard struct {
 	sameErr error
 	tx      bool
 	admits  int
+	placed  int
 	written int
 }
+
+func (g *noteGuard) Placed() { g.placed++ }
 
 func (g *noteGuard) Admit(_ context.Context, tx pgx.Tx, same func() (bool, error)) (bool, error) {
 	g.admits++
@@ -68,7 +71,8 @@ func readKey(t *testing.T, s recording.Store, key string) string {
 
 // guardContract is what every store that asks a SaveGuard does: same says whether the stored bytes are the save's,
 // write false keeps them and succeeds, an Admit error stores nothing and fails the save, and Written runs once the
-// bytes are stored. wantTx is whether the store hands the guard its transaction.
+// bytes are stored. wantTx is whether the store hands the guard its transaction; a store that does not tells the guard
+// its bytes are placed, and one that does never says so.
 func guardContract(t *testing.T, s recording.Store, wantTx bool) {
 	ctx := context.Background()
 	run := "run-guard-" + uuid.NewString()
@@ -81,7 +85,7 @@ func guardContract(t *testing.T, s recording.Store, wantTx bool) {
 	if err := save(first, "one"); err != nil {
 		t.Fatal(err)
 	}
-	if first.admits != 1 || first.written != 1 || first.same || first.tx != wantTx {
+	if first.admits != 1 || first.written != 1 || first.same || first.tx != wantTx || (first.placed == 1) == wantTx {
 		t.Fatalf("first save: %+v", first)
 	}
 	if got := readKey(t, s, key); got != "one" {
@@ -89,7 +93,7 @@ func guardContract(t *testing.T, s recording.Store, wantTx bool) {
 	}
 
 	again := &noteGuard{}
-	if err := save(again, "one"); err != nil || !again.same || again.written != 0 {
+	if err := save(again, "one"); err != nil || !again.same || again.written != 0 || again.placed != 0 {
 		t.Fatalf("the same bytes again, not written: %+v %v", again, err)
 	}
 	other := &noteGuard{}
@@ -105,7 +109,7 @@ func guardContract(t *testing.T, s recording.Store, wantTx bool) {
 	}
 
 	refused := &noteGuard{err: errors.New("refused")}
-	if err := save(refused, "three"); err == nil || refused.written != 0 {
+	if err := save(refused, "three"); err == nil || refused.written != 0 || refused.placed != 0 {
 		t.Fatalf("a refused save: %+v %v", refused, err)
 	}
 	if got := readKey(t, s, key); got != "one" {
@@ -175,6 +179,8 @@ func (g *heldGuard) Admit(_ context.Context, _ pgx.Tx, same func() (bool, error)
 	}
 	return true, err
 }
+
+func (g *heldGuard) Placed() {}
 
 func (g *heldGuard) Written(context.Context, pgx.Tx) error {
 	g.log.note(g.name + " written")
@@ -303,10 +309,12 @@ func TestPGStore_RunLock(t *testing.T) {
 
 // failGuard is a SaveGuard that lets every save write, runs admit at Admit, and fails Written with written.
 type failGuard struct {
-	admit   func()
-	written error
-	wrote   bool
+	admit         func()
+	written       error
+	placed, wrote bool
 }
+
+func (g *failGuard) Placed() { g.placed = true }
 
 func (g *failGuard) Admit(context.Context, pgx.Tx, func() (bool, error)) (bool, error) {
 	if g.admit != nil {
@@ -321,7 +329,8 @@ func (g *failGuard) Written(context.Context, pgx.Tx) error {
 }
 
 // FSStore has no transaction to undo a save: one that fails before its rename leaves the key as it was and never
-// reaches Written; one whose Written fails after the rename fails the save with the new bytes in place.
+// reaches Placed or Written; one whose Written fails after the rename fails the save with the new bytes in place, and
+// its guard was told so.
 func TestFSStore_GuardFailuresAroundTheRename(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -343,19 +352,20 @@ func TestFSStore_GuardFailuresAroundTheRename(t *testing.T) {
 	if err := s.SaveCastNamed(recording.WithSaveGuard(ctx, before), run, recording.PartSuffix(2), strings.NewReader("new")); err == nil {
 		t.Fatal("a save whose staged file was gone succeeded")
 	}
-	if before.wrote || readKey(t, s, key) != "old" {
-		t.Fatalf("a failure before the rename: Written ran %v, key holds %q", before.wrote, readKey(t, s, key))
+	if before.placed || before.wrote || readKey(t, s, key) != "old" {
+		t.Fatalf("a failure before the rename: Placed %v, Written %v, key holds %q", before.placed, before.wrote, readKey(t, s, key))
 	}
 	after := &failGuard{written: errors.New("seal write failed")}
 	if err := s.SaveCastNamed(recording.WithSaveGuard(ctx, after), run, recording.PartSuffix(2), strings.NewReader("new")); err == nil {
 		t.Fatal("a save whose Written failed succeeded")
 	}
-	if !after.wrote || readKey(t, s, key) != "new" {
-		t.Fatalf("a failure after the rename: Written ran %v, key holds %q", after.wrote, readKey(t, s, key))
+	if !after.placed || !after.wrote || readKey(t, s, key) != "new" {
+		t.Fatalf("a failure after the rename: Placed %v, Written %v, key holds %q", after.placed, after.wrote, readKey(t, s, key))
 	}
 }
 
-// A fence whose context ends while a save holds the run's lock gives up with the context's error, without running fn.
+// A fence whose context ends while a save holds the run's lock gives up with the context's error, named as the lock's
+// step (ErrRunLock), without running fn.
 func TestFSStore_FenceRunGivesUpWithItsContext(t *testing.T) {
 	s, err := recording.NewFSStore(t.TempDir())
 	if err != nil {
@@ -373,7 +383,7 @@ func TestFSStore_FenceRunGivesUpWithItsContext(t *testing.T) {
 	ran := false
 	err = s.FenceRun(ctx, run, func(pgx.Tx) error { ran = true; return nil })
 	close(held.release)
-	if !errors.Is(err, context.DeadlineExceeded) || ran {
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, recording.ErrRunLock) || ran {
 		t.Fatalf("FenceRun on a held lock: %v, fn ran %v", err, ran)
 	}
 	if err := within(t, saved, "the save"); err != nil {
