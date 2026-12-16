@@ -190,7 +190,7 @@ func TestUIStartLockLoad_PG(t *testing.T) {
 		all = append(all, r.took)
 		byKind[r.kind] = append(byKind[r.kind], r.took)
 	}
-	t.Logf("start-lock load: end to end (begin to end of the operation, every outcome): n=%d p50=%v p95=%v max=%v total=%v", len(all), quantile(all, 0.50), quantile(all, 0.95), quantile(all, 1), total)
+	t.Logf("start-lock load: n=%d p50=%v p95=%v max=%v total=%v (end to end: begin to end of the operation, every outcome)", len(all), quantile(all, 0.50), quantile(all, 0.95), quantile(all, 1), total)
 	for _, k := range kinds {
 		w := byKind[k.name]
 		t.Logf("start-lock load: end to end: %s n=%d p50=%v p95=%v max=%v", k.name, len(w), quantile(w, 0.50), quantile(w, 0.95), quantile(w, 1))
