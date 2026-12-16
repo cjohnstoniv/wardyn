@@ -192,14 +192,14 @@ func run() error {
 		return err
 	}
 	// (Validated before the DB connect on purpose: a typo'd path fails in
-	// milliseconds instead of after a 30s connect budget.)
+	// milliseconds instead of after the 90s connect budget.)
 
 	// Connect + migrate (Postgres is the only required dependency). See
 	// connectAndMigrate for the WARDYN_PG_MIGRATE_DSN role-split (DDL protection)
-	// and the separate connect/migrate timeout budgets — a fixed 30s
+	// and the separate connect/migrate timeout budgets — a fixed 90s
 	// bounds the connect, -migrate-timeout/WARDYN_MIGRATE_TIMEOUT (default 5m)
 	// bounds db.Migrate so a slow migration doesn't crash-loop the upgrade.
-	pool, err := connectAndMigrate(rootCtx, *f.dsn, *f.migrateDSN, 30*time.Second, *f.migrateTimeout, *f.allowUnknownMigrations)
+	pool, err := connectAndMigrate(rootCtx, *f.dsn, *f.migrateDSN, 90*time.Second, *f.migrateTimeout, *f.allowUnknownMigrations)
 	if err != nil {
 		return err
 	}

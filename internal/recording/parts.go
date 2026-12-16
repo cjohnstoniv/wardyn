@@ -31,6 +31,10 @@ const (
 	FormatLog    = "log"
 )
 
+// FinalHeader is the upload header wardyn-rec sets on the last upload of a cast, to that upload's part number in
+// canonical decimal (1 for the bare route). The control plane seals the recording at that part.
+const FinalHeader = "X-Wardyn-Recording-Final"
+
 // LogCutMarker is the line wardyn-rec appends to a plain log it uploads cut short: the first keep of size
 // bytes, then this.
 func LogCutMarker(keep, size int64) string {
@@ -208,7 +212,9 @@ func StatJoined(ctx context.Context, s Store, runID string, tailBytes int64) (in
 			return size, tail, nil // an earlier cast of the run: replay ends here too
 		}
 		size += ps
-		tail = pt
+		if ps > int64(len(ph)) { // a part holding only its header line (wardyn-rec's final marker) has no events
+			tail = pt
+		}
 	}
 	return size, tail, nil
 }
@@ -236,7 +242,15 @@ func statEveryPart(ctx context.Context, s Store, runID string, tailBytes int64) 
 			return 0, nil, err
 		}
 		size += ps
-		tail = pt
+		if !headerOnlyPart(ps, pt, tailBytes) {
+			tail = pt
+		}
 	}
 	return size, tail, nil
+}
+
+// headerOnlyPart reports whether a part of ps bytes whose last tailBytes are pt holds only its header line:
+// wardyn-rec's final upload when nothing was left to send. Its tail would hide the cast's last events.
+func headerOnlyPart(ps int64, pt []byte, tailBytes int64) bool {
+	return ps <= tailBytes && int64(len(pt)) == ps && bytes.Count(pt, []byte("\n")) == 1 && bytes.HasSuffix(pt, []byte("\n"))
 }

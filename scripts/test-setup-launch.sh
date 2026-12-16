@@ -58,18 +58,18 @@ finish_unhealthy_launch "${pidfile}" "${dead_wpid}" "${logfile}" >/dev/null
 [ -f "${pidfile}" ] && fail "finish_unhealthy_launch left a pidfile behind for a PID that already exited"
 
 # 3) The wait budget itself: B12b-F4 raised launch_wardynd's wait from a bare
-# 45s to wardynd's own connect(30s)+migrate(default 5m) boot budget — guard
+# 45s to wardynd's own connect(90s)+migrate(default 5m) boot budget — guard
 # the constant so it cannot quietly shrink back under the sum it must cover
 # (cmd/wardynd/main.go connectAndMigrate; the same sum
 # deploy/helm/wardyn/templates/deployment.yaml's startupProbe budgets for).
-grep -q 'seq 1 330' "${SETUP_SH}" \
-  || fail "launch_wardynd's wait loop is no longer 'seq 1 330' (330s = the fixed 30s connect + the default 300s WARDYN_MIGRATE_TIMEOUT) — a shorter wait hits finish_unhealthy_launch while wardynd is still working, not stuck"
+grep -q 'seq 1 390' "${SETUP_SH}" \
+  || fail "launch_wardynd's wait loop is no longer 'seq 1 390' (390s = the fixed 90s connect + the default 300s WARDYN_MIGRATE_TIMEOUT) — a shorter wait hits finish_unhealthy_launch while wardynd is still working, not stuck"
 
-# 4) R-10: the 330s wait (up from a bare 45s) needs a progress line, or the
-# operator watches total silence for up to 5.5 minutes with no signal
+# 4) R-10: the 390s wait (up from a bare 45s) needs a progress line, or the
+# operator watches total silence for up to 6.5 minutes with no signal
 # anything is happening.
 grep -q 'still waiting on.*healthz' "${SETUP_SH}" \
-  || fail "launch_wardynd's wait loop no longer prints a 'still waiting' progress line — a 330s wait with zero output looks hung, not busy (R-10)"
+  || fail "launch_wardynd's wait loop no longer prints a 'still waiting' progress line — a 390s wait with zero output looks hung, not busy (R-10)"
 
 # 5) local_build_needed: a built tree is left alone; a missing CLI or a Go source newer than ./bin/wardyn
 # (an old CLI lacks newer flags) asks for a rebuild; a test file or a docs change does not.

@@ -100,11 +100,13 @@ const (
 	maxToolName         = 128
 	maxToolEnvNames     = 32
 
-	// recordingFormatHeader and recordingFormatLog are internal/recording's FormatHeader and
-	// FormatLog: the header wardyn-rec sets, to "log", on a plain-log upload. Spelled here so the
-	// sidecar does not link the recording store; relay_flush_test.go sends recording's own spelling.
+	// recordingFormatHeader, recordingFormatLog and recordingFinalHeader are internal/recording's FormatHeader,
+	// FormatLog and FinalHeader: the headers wardyn-rec sets, the first to "log" on a plain-log upload and the
+	// last to the part number of a cast's final upload. Spelled here so the sidecar does not link the recording
+	// store; relay_flush_test.go sends recording's own spelling.
 	recordingFormatHeader = "X-Wardyn-Recording-Format"
 	recordingFormatLog    = "log"
+	recordingFinalHeader  = "X-Wardyn-Recording-Final"
 )
 
 // handleLocalRoute dispatches an origin-form /wardyn/... request to its
@@ -687,6 +689,20 @@ func hostPortFromURL(rawURL string) (host string, port int, err error) {
 	return host, port, nil
 }
 
+// recordingPartOf is the part number a recordings control-plane path names: n for .../parts/n, else 1.
+// handleBrokerRecording has already validated the part, so an unparsable one cannot reach here.
+func recordingPartOf(cpPath string) int {
+	_, part, isPart := strings.Cut(cpPath, "/parts/")
+	if !isPart {
+		return 1
+	}
+	n, err := strconv.Atoi(part)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
 // relayControlPlane is the shared tail of every brokered sandbox->control-plane
 // route: forward with the run token injected, capture the capped response
 // body, emit the brokered decision, and pass the response through verbatim.
@@ -702,6 +718,14 @@ func (p *Proxy) relayControlPlane(w http.ResponseWriter, r *http.Request, method
 		// The recorder says its body is a plain log, and the server believes it over a guess
 		// from the first bytes (internal/api's recording upload). Only that value is carried.
 		hdr.Set(recordingFormatHeader, recordingFormatLog)
+	}
+	if ruleSource == ruleSourceRecordings {
+		// The recorder's final-upload mark, carried only when it names the part this path names (1 on
+		// the bare route): the server seals the recording there, so a mark for any other part, or one
+		// not in canonical decimal, is dropped and the upload goes on without it.
+		if v := r.Header.Get(recordingFinalHeader); v != "" && v == strconv.Itoa(recordingPartOf(path)) {
+			hdr.Set(recordingFinalHeader, v)
+		}
 	}
 	resp, err := p.forwardToControlPlaneWith(r.Context(), method, path, body, hdr)
 	if err != nil {

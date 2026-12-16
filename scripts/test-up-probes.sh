@@ -235,7 +235,7 @@ got="$(llm_ready_from_probe "$(wardynd_probe "${env_file}" /api/v1/setup/status)
 [ "${got}" = "1" ] || fail "a healthy stack reporting llm_ready:true did not drive the post-boot policy re-pick (llm_ready_from_probe gave '${got}') — the re-pick is still unreachable (ADV2-02)"
 
 # ── 5) every host-side health probe is TIME-BOUNDED (perf-2:perf2-C1) ──────
-# cmd_up's health wait advertises a 330s deadline, and common.sh's
+# cmd_up's health wait advertises a 390s deadline, and common.sh's
 # wait_healthy/wait_down carry their own TRIES budgets — but an unbounded curl
 # against a peer that ACCEPTS the connection and never replies blocks forever,
 # so the loop never reaches its second attempt and the budget is fiction.
@@ -255,18 +255,18 @@ done
   fail "every host-side curl probe must carry a max-time bound (-m); a stalled-but-accepting peer otherwise blocks the poll loop past its advertised ceiling forever (perf2-C1)"
 }
 
-# #2223: the wait is wardynd's own boot budget (30s connect + the default 300s WARDYN_MIGRATE_TIMEOUT, the sum
+# #2223: the wait is wardynd's own boot budget (90s connect + the default 300s WARDYN_MIGRATE_TIMEOUT, the sum
 # setup.sh's host-mode wait and the chart's startupProbe use), not ~2 minutes: a shorter one fails the stack
 # while a slow migration is still working and skips the runner limits, probes and image builds after it.
-# The 330 is read from the source, not copied here, and the wait keeps time with `date +%s` (POSIX), never bash's
+# The 390 is read from the source, not copied here, and the wait keeps time with `date +%s` (POSIX), never bash's
 # SECONDS: under dash or busybox ash SECONDS is an ordinary unset variable, so `set -u` aborts the wait.
 _budget="$(sed -n 's/^  _deadline=\$(( \$(date +%s) + \([0-9][0-9]*\) ))$/\1/p' "${UP_SH}")"
-[ "${_budget}" = 330 ] \
-  || fail "cmd_up's health wait is no longer a 330s date-based deadline - it gives up before wardynd's 330s boot budget while a migration is still running (#2223)"
+[ "${_budget}" = 390 ] \
+  || fail "cmd_up's health wait is no longer a 390s date-based deadline - it gives up before wardynd's 390s boot budget while a migration is still running (#2223)"
 grep -q '^    _now=$(date +%s)$' "${UP_SH}" && grep -q '"${_now}" -ge "${_deadline}"' "${UP_SH}" \
   || fail "cmd_up's health wait no longer reads date +%s into _now (so set -e aborts if date fails) before comparing it with its deadline (#2223)"
 grep -q 'still waiting on wardynd' "${UP_SH}" \
-  || fail "cmd_up's 330s health wait prints no progress line, so a long migration reads as a hang (#2223)"
+  || fail "cmd_up's 390s health wait prints no progress line, so a long migration reads as a hang (#2223)"
 
 grep -q '_cid=$(compose ps -q wardynd 2>/dev/null || true)$' "${UP_SH}" || fail "cmd_up no longer reads the wardynd container id the way this guard expects"
 # CAPTURE, THEN MATCH — never `awk | grep -q` under `pipefail`: `grep -q`
@@ -277,7 +277,7 @@ grep -q 'compose ps -q wardynd' <<<"${_health_wait_loop}" \
   || fail "cmd_up's health-wait loop never re-reads _cid — an empty first capture (slow daemon, right after \`compose up -d\`) wedges the wait on the host-curl arm for its whole budget (perf2-C1)"
 
 # #3518: run the REAL health wait (extracted live from up.sh) under dash with SECONDS unset and `set -eu`, against a
-# stubbed docker/curl and a stub clock that sleep advances (no daemon, no network, no real 330s wait).
+# stubbed docker/curl and a stub clock that sleep advances (no daemon, no network, no real 390s wait).
 # CI must have dash (ubuntu runners ship it); a laptop without it skips only (a), (b) and (c).
 _have_dash=1
 command -v dash >/dev/null 2>&1 || {
@@ -323,8 +323,8 @@ if [ "${_have_dash}" = 1 ]; then
     || { echo "${_wait_out}" >&2; fail "(a) the health wait did not exit 0 and reach the post-wait marker when wardynd turned healthy on the 4th probe under dash -eu with SECONDS unset (#3518)"; }
   pass "(a) health wait under dash -eu: unhealthy probes, then healthy -> exit 0, post-wait marker reached"
   run_wait never
-  { [ "${_wait_rc}" != 0 ] && grep -q 'did not become healthy within 330s' <<<"${_wait_out}" && ! grep -q 'POST-WAIT-REACHED' <<<"${_wait_out}"; } \
-    || { echo "${_wait_out}" >&2; fail "(b) a stub clock past the 330s deadline did not die with the timeout message and skip the post-wait marker under dash -eu (#3518)"; }
+  { [ "${_wait_rc}" != 0 ] && grep -q 'did not become healthy within 390s' <<<"${_wait_out}" && ! grep -q 'POST-WAIT-REACHED' <<<"${_wait_out}"; } \
+    || { echo "${_wait_out}" >&2; fail "(b) a stub clock past the 390s deadline did not die with the timeout message and skip the post-wait marker under dash -eu (#3518)"; }
   pass "(b) health wait under dash -eu: clock past the deadline -> die (nonzero), post-wait marker not reached"
   run_wait never 5
   { [ "${_wait_rc}" != 0 ] && ! grep -q 'POST-WAIT-REACHED' <<<"${_wait_out}" && ! grep -q 'SLEEP-CEILING-HIT' <<<"${_wait_out}"; } \

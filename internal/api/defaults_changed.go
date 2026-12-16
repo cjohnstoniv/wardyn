@@ -562,11 +562,11 @@ var defaultChanges = []defaultChange{
 	},
 	{
 		Release: "0.12.0-rc.1", Name: "upstream_proxy_unresolved_refused",
-		Changed: "A run stops when the site's upstream proxy cannot be resolved. With upstream_proxy_url or upstream_proxy_secret_ref set and " +
+		Changed: "A run fails to start when the site's upstream proxy cannot be resolved. With upstream_proxy_url or upstream_proxy_secret_ref set and " +
 			"no http:// proxy URL the proxy can load, a new run is failed and a revive is refused with upstream_proxy_unresolved: a secret " +
 			"that cannot be read or does not exist, a reserved secret name, no secret store, or a value that is not a loadable http:// URL. " +
 			"The run.upstream_proxy.resolve audit row names the reason.",
-		Old:     "None: check Site settings, the upstream proxy URL or that its secret exists and holds an http:// URL with a host and port.",
+		Old:     "None: check Site settings, the upstream proxy URL or that its secret exists and holds an http:// URL with a host (the port defaults to 80).",
 		Applies: func(e upgradeEstate) bool { return e.UpstreamProxyUnresolved },
 	},
 }
