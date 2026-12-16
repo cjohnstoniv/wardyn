@@ -332,7 +332,8 @@ func (s *Server) saveRecording(w http.ResponseWriter, r *http.Request, part int)
 			writeServerError(w, r, "read recording seal", err)
 			return
 		}
-		repeat = found && final && part == sealed
+		// A part 1 always stores: it starts a new cast and removes the seal.
+		repeat = found && final && part == sealed && part > 1
 		if found && part > 1 && !repeat {
 			s.refuseRecordingUpload(w, r, claims, run, part, http.StatusConflict, reasonRecordingSealed,
 				"this run's recording ended at part "+strconv.Itoa(sealed))
