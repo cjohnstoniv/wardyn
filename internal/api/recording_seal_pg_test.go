@@ -35,10 +35,11 @@ func (l *maskLab) uploadSealPart(rp replica, run types.AgentRun, part int, body,
 	return w
 }
 
-// The recorder's mark seals the cast: a later part, and the sealed part again, are refused 409, and output read from
-// the recording is flushed only once it was read from exactly the sealed parts. A row read from fewer parts is not, a
-// part that slipped in above the seal is left out of the next read, and a row that filled stdout is not flushed until a
-// complete stdout capture replaces it.
+// The recorder's mark seals the cast: a later part, and the sealed part again without its mark, are refused 409; the
+// marked part again stores nothing, is answered 204 and reads the recording again. Output read from the recording is
+// flushed only once it was read from exactly the sealed parts. A row read from fewer parts is not, a part that slipped
+// in above the seal is left out of the next read, and a row that filled stdout is not flushed until a complete stdout
+// capture replaces it.
 func TestRecordingSealPG_FlushedOnlyOnceReadFromTheSealedPart(t *testing.T) {
 	l := newMaskLab(t)
 	a := l.recordingReplica()
@@ -60,8 +61,12 @@ func TestRecordingSealPG_FlushedOnlyOnceReadFromTheSealedPart(t *testing.T) {
 	if w.Code != http.StatusConflict || json.Unmarshal(w.Body.Bytes(), &body) != nil || body.Reason != reasonRecordingSealed {
 		t.Fatalf("part above the seal: %d %s, want 409 %s", w.Code, w.Body, reasonRecordingSealed)
 	}
-	if w := l.uploadSealPart(a, run, 2, part2, "2"); w.Code != http.StatusConflict {
-		t.Fatalf("the sealed part again: %d %s, want 409", w.Code, w.Body)
+	if w := l.uploadSealPart(a, run, 2, part2, ""); w.Code != http.StatusConflict {
+		t.Fatalf("the sealed part again without its mark: %d %s, want 409", w.Code, w.Body)
+	}
+	// The recorder's retry after a lost reply: nothing of it is stored, so other bytes never reach the output.
+	if w := l.uploadSealPart(a, run, 2, partsHeader+`[1,"o","retried bytes\n"]`+"\n", "2"); w.Code != http.StatusNoContent {
+		t.Fatalf("the marked part again: %d %s, want 204", w.Code, w.Body)
 	}
 
 	run = l.recordingRunEnded(run)
@@ -80,6 +85,17 @@ func TestRecordingSealPG_FlushedOnlyOnceReadFromTheSealedPart(t *testing.T) {
 	}
 	if code, got, raw := l.readOutput(b, run.ID); code != http.StatusOK || got.Flushed {
 		t.Fatalf("row read from fewer parts than the seal: %d %s", code, raw)
+	}
+	// A retry of the marked part after the run ended reads the recording again, as the lost first reply's read would
+	// have: nothing else queues a terminal run's row.
+	if w := l.uploadSealPart(b, run, 2, part2, "2"); w.Code != http.StatusNoContent {
+		t.Fatalf("the marked part again after the end: %d %s, want 204", w.Code, w.Body)
+	}
+	if code, got, raw := l.readOutput(b, run.ID); code != http.StatusOK || !got.Flushed || got.Output != "one <secret-hidden>\ntwo\n" {
+		t.Fatalf("after the retry's read: %d %s", code, raw)
+	}
+	if _, err := l.pool.Exec(t.Context(), `UPDATE run_outputs SET recording_parts_read=1 WHERE run_id=$1`, run.ID); err != nil {
+		t.Fatal(err)
 	}
 	reread := func() {
 		t.Helper()

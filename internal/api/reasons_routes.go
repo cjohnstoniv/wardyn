@@ -647,7 +647,8 @@ const (
 	reasonRecordingInvalidPart = "recording_invalid_part" // {part} is not canonical decimal >= 2 (handleUploadRecordingPart)
 	// reasonRecordingFinalInvalid is a recording.FinalHeader that does not name the upload's own part (400).
 	reasonRecordingFinalInvalid = "recording_final_invalid"
-	// reasonRecordingSealed is any part but 1 once the run's recording is sealed (409).
+	// reasonRecordingSealed is any part but 1 once the run's recording is sealed, other than the sealed part sent
+	// again with its mark (409).
 	reasonRecordingSealed = "recording_sealed"
 	// reasonRecordingPartLimit is recording.upload's ONLY name for a part
 	// above types.RecordingMaxParts — the wire reason AND the nested

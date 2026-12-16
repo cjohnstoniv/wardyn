@@ -312,8 +312,11 @@ func (s *Server) saveRecording(w http.ResponseWriter, r *http.Request, part int)
 
 	// The recorder marks the last upload of its cast (recording.FinalHeader) with that upload's own part; any other
 	// value is refused. Once the cast is sealed, every part but 1 (which starts a new cast) is refused, so the sealed
-	// cast cannot change. The check and the store are not one transaction: a part that slips in while the seal is
-	// written is above it, and the recording read stops at the sealed part (readRecordingOutput).
+	// cast cannot change. The one exception is the marked part itself again: the recorder's retry after a reply it
+	// lost. Nothing of it is stored; the recording is read again as after the first, which a failure there may have
+	// left unread, and it is answered as the first should have been. The check and the store are not one transaction:
+	// a part that slips in while the seal is written is above it, and the recording read stops at the sealed part
+	// (readRecordingOutput).
 	finalVals := r.Header.Values(recording.FinalHeader)
 	final := len(finalVals) > 0
 	if final && (len(finalVals) != 1 || finalVals[0] != strconv.Itoa(part)) {
@@ -322,22 +325,29 @@ func (s *Server) saveRecording(w http.ResponseWriter, r *http.Request, part int)
 		return
 	}
 	sealer, _ := s.cfg.Store.(store.RecordingSealer)
-	if sealer != nil && part > 1 {
+	repeat := false
+	if sealer != nil && (part > 1 || final) {
 		sealed, found, err := sealer.RecordingSealedPart(r.Context(), claims.RunID)
 		if err != nil {
 			writeServerError(w, r, "read recording seal", err)
 			return
 		}
-		if found {
+		repeat = found && final && part == sealed
+		if found && part > 1 && !repeat {
 			s.refuseRecordingUpload(w, r, claims, run, part, http.StatusConflict, reasonRecordingSealed,
 				"this run's recording ended at part "+strconv.Itoa(sealed))
 			return
 		}
 	}
 
-	saveErr := s.storeUpload(w, r, run, claims.RunID, part)
+	var saveErr error
+	if repeat {
+		saveErr = drainUpload(w, r)
+	} else {
+		saveErr = s.storeUpload(w, r, run, claims.RunID, part)
+	}
 	cleared := false
-	if saveErr == nil {
+	if saveErr == nil && !repeat {
 		cleared = s.clearDeclinedOnUpload(r.Context(), run)
 		saveErr = sealUpload(r.Context(), sealer, claims.RunID, part, final)
 	}
@@ -411,6 +421,29 @@ func (s *Server) refuseRecordingUpload(w http.ResponseWriter, r *http.Request, c
 	s.recordAudit(r.Context(), s.auditEvent(&runID, types.ActorAgent, claims.SPIFFEID, "recording.upload",
 		runID.String(), "failure", mustJSON(labelRecordingEvidence(run, map[string]any{"part": part, "reason": reason}))))
 	writeErrorReason(w, status, reason, msg)
+}
+
+// drainUpload reads an upload body the server keeps nothing of to its end, under the same read window and size cap
+// as a stored one, so the recorder sending it gets its answer rather than a connection closed mid-body.
+func drainUpload(w http.ResponseWriter, r *http.Request) error {
+	rc := http.NewResponseController(w)
+	if err := rc.SetReadDeadline(time.Time{}); err != nil {
+		return fmt.Errorf("recording upload: connection takes no read deadline: %w", err)
+	}
+	_, err := io.Copy(io.Discard, http.MaxBytesReader(w, &readWindow{ReadCloser: r.Body, rc: rc}, maxRecordingUploadBytes))
+	return err
+}
+
+// unsealRunRecording removes runID's seal before the server starts an agent exec for the run: its recorder starts a
+// new cast, and a seal left by an earlier exec (a BYOI selftest's, or the agent's before a revive or resume) would
+// otherwise mark output read from that cast flushed before the new cast's part 1 lands. A store that keeps no seal
+// has none to remove.
+func (s *Server) unsealRunRecording(ctx context.Context, runID uuid.UUID) error {
+	sealer, ok := s.cfg.Store.(store.RecordingSealer)
+	if !ok {
+		return nil
+	}
+	return sealer.UnsealRecording(ctx, runID)
 }
 
 // sealUpload records what a stored upload says about the end of the run's cast. A part 1 starts the cast again (a
