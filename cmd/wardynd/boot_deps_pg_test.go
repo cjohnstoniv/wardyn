@@ -28,7 +28,7 @@ func TestConnectAndMigrate_SeparateBudgets(t *testing.T) {
 		t.Skip("WARDYN_TEST_PG not set; skipping Postgres-backed boot-budget test")
 	}
 
-	// connectTimeout generous (30s, the production default), migrateTimeout
+	// connectTimeout generous (90s, the production default), migrateTimeout
 	// already-expired (0) — if the two shared one deadline, connect itself
 	// would fail too; they don't, so it must fail
 	// specifically inside Migrate.

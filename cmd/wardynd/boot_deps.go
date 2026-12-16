@@ -48,13 +48,14 @@ var afterMigrations = func() {}
 // not DDL-protected without the role split. Extracted verbatim from run().
 //
 // Connect and migrate get SEPARATE budgets, not one shared deadline.
-// connectTimeout bounds the (fast) pool-open + ping calls; migrateTimeout bounds
+// connectTimeout bounds the pool-open + ping calls, and the first connect retries within it
+// while the database is unreachable or still starting; migrateTimeout bounds
 // db.Migrate alone, on its own context derived from rootCtx — a slow migration
 // (a new index on the unbounded audit_events table, say) gets minutes to finish
 // rather than crash-looping the upgrade against the same budget a TCP connect
 // needs seconds for. rootCtx is the signal-bound context (main's SIGINT/SIGTERM),
-// not the 30s-bounded one — WithTimeout takes the EARLIEST of parent and its own
-// deadline, so deriving migrateCtx from an already-30s-bounded parent would have
+// not the connect-bounded one — WithTimeout takes the EARLIEST of parent and its own
+// deadline, so deriving migrateCtx from an already-connect-bounded parent would have
 // silently kept the old cap.
 //
 // The checks after the migration run on a fresh connect-sized budget, also from
@@ -77,7 +78,7 @@ func connectAndMigrate(rootCtx context.Context, dsn, migrateDSN string, connectT
 	}
 	connectCtx, cancelConnect := context.WithTimeout(rootCtx, connectTimeout)
 	defer cancelConnect()
-	pool, err := db.Connect(connectCtx, dsn, serverDBOption())
+	pool, err := db.ConnectWaiting(connectCtx, dsn, 10*time.Second, serverDBOption())
 	if err != nil {
 		return nil, fmt.Errorf("connect db: %w", err)
 	}
