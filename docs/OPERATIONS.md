@@ -1936,6 +1936,8 @@ erases one person's retained records by explicit scope, in one audited act
   run's tombstone creator, so a retry of the `recordings` scope finds and deletes the recording.
   The upgrade to `0711` takes a fence on a run still kept as owed. A fence whose run an older retention sweep
   wrote with no creator cannot be found by person: delete its recording by hand.
+  Stop every older replica before the upgrade (the chart's `Recreate` rollout does), or keep
+  `WARDYN_RUN_HISTORY_RETENTION_DAYS=0` until all run this release: an older replica's sweep blanks the creator.
 - The filesystem store syncs its `.erased/<key>.cast` marker before deleting casts and the shared-volume `.log`
   fallback; `<run>.lock` files retain their identities so waiting writers use the same lock.
 - Keep these metadata files with the recording root: retention never deletes them.
