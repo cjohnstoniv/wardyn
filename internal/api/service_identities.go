@@ -589,8 +589,9 @@ func (s *Server) endServiceRuns(r *http.Request, principal, reason string) (left
 //
 // Each run is marked teardown owed (store.TeardownOwed) before its kill and cleared once the kill confirms its
 // teardown. The kill makes the run KILLED before it stops the sandbox and revokes the credentials, so a run whose
-// teardown failed is no longer live; the mark keeps it on the list, and the same request again tears it down again
-// and answers success only once that is done. A run whose mark cannot be written is left live and unkilled.
+// teardown failed is no longer live; the mark keeps it on the list, and a repeated suspend or retire tears it down
+// again and answers success only once that is done (a repeated hand-over moves nothing and ends nothing). A run
+// whose mark cannot be written is left live and unkilled.
 func (s *Server) endServiceRunsWhere(r *http.Request, principal, reason string, pick func(context.Context, types.AgentRun) (bool, error)) (ended int, left []uuid.UUID, err error) {
 	ls, ok := s.cfg.Store.(store.LeaverStore)
 	if !ok {

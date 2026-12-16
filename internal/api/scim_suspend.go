@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
+	"github.com/cjohnstoniv/wardyn/internal/placement"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -732,7 +733,9 @@ func (s *Server) teardownRun(ctx context.Context, o leaverOrigin, _ scimStore, r
 // lost compare-and-swap is read as "someone else moved the run" and re-read, never as success. A run
 // that has ended some other way than KILLED tore itself down. A KILLED run is killed again (the
 // KILLED to KILLED repair), which is how a failed teardown is repaired. The run.kill row is the killer's,
-// and carries the reason reasonOf gives for the run.
+// and carries the reason reasonOf gives for the run. A run whose runner reads revoked is sent no stop, as
+// revokedRunKillTail and the sweep's recovery send none: no stop reaches a revoked runner, which contains its
+// own sandboxes once it learns of the revocation, and the rest of the teardown still runs.
 func (s *Server) teardownRunAs(ctx context.Context, runID uuid.UUID, killerType types.ActorType, killer string, reasonOf func(types.AgentRun) string) error {
 	for range teardownAttempts {
 		run, err := s.cfg.Store.GetRun(ctx, runID)
@@ -742,7 +745,12 @@ func (s *Server) teardownRunAs(ctx context.Context, runID uuid.UUID, killerType 
 		if run.State.IsTerminal() && run.State != types.RunKilled {
 			return nil
 		}
-		applied, killErrs, err := s.killRunCascade(ctx, run, killerType, killer, map[string]any{"reason": reasonOf(run)})
+		extra := map[string]any{"reason": reasonOf(run)}
+		if run.SandboxRef != "" && s.runnerProvenRevoked(ctx, run) {
+			run.SandboxRef = ""
+			extra["sandbox_stop"] = string(placement.ReasonRunnerRevoked)
+		}
+		applied, killErrs, err := s.killRunCascade(ctx, run, killerType, killer, extra)
 		if err != nil {
 			return fmt.Errorf("kill run %s: %w", runID, err)
 		}
