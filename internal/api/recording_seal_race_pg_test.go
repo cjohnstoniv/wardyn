@@ -1,0 +1,326 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/recording"
+	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+// heldCasts is a recording store whose first save waits, before it reaches the store, until release is closed: an
+// upload that passed its check and is on its way to its commit while the test moves the run's seal. Every later save
+// passes straight through.
+type heldCasts struct {
+	recording.Store
+	ready, release chan struct{}
+	once           sync.Once
+}
+
+func (h *heldCasts) hold() {
+	first := false
+	h.once.Do(func() { first = true; close(h.ready) })
+	if first {
+		<-h.release
+	}
+}
+
+func (h *heldCasts) SaveCast(ctx context.Context, key string, r io.Reader) error {
+	h.hold()
+	return h.Store.SaveCast(ctx, key, r)
+}
+
+func (h *heldCasts) SaveCastNamed(ctx context.Context, runID, suffix string, r io.Reader) error {
+	h.hold()
+	return h.Store.SaveCastNamed(ctx, runID, suffix, r)
+}
+
+// uploadHeld sends an upload through a store that holds it after its check, and returns the store and the answer to
+// come once the store is released.
+func (l *maskLab) uploadHeld(rp replica, run types.AgentRun, part int, body, final string) (*heldCasts, <-chan *httptest.ResponseRecorder) {
+	l.t.Helper()
+	h := &heldCasts{Store: rp.srv.cfg.RecordingStore, ready: make(chan struct{}), release: make(chan struct{})}
+	rp.srv.cfg.RecordingStore = h
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- l.uploadSealPart(rp, run, part, body, final) }()
+	awaitRecordingSignal(l.t, h.ready)
+	return h, done
+}
+
+func (l *maskLab) seal(runID uuid.UUID) store.RecordingSeal {
+	l.t.Helper()
+	seal, _, err := store.NewPG(l.pool).RecordingSeal(l.t.Context(), nil, runID)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	return seal
+}
+
+// storedFlushed is whether the run's stored row reads flushed now, read from the store alone.
+func (l *maskLab) storedFlushed(runID uuid.UUID) bool {
+	l.t.Helper()
+	row, found, err := store.NewPG(l.pool).GetRunOutput(l.t.Context(), runID)
+	if err != nil || !found {
+		l.t.Fatalf("stored row: found=%v err=%v", found, err)
+	}
+	return runOutputFlushed(row)
+}
+
+func (l *maskLab) wantFlushedOutput(rp replica, runID uuid.UUID, want string) {
+	l.t.Helper()
+	if code, got, raw := l.readOutput(rp, runID); code != http.StatusOK || got.Source != recordingOutputSource || got.Output != want || !got.Flushed {
+		l.t.Fatalf("read %d %s, want %q flushed", code, raw, want)
+	}
+}
+
+// uploadRows is the data of each recording.upload row of runID.
+func (l *maskLab) uploadRows(runID uuid.UUID) []map[string]any {
+	var rows []map[string]any
+	for _, ev := range l.rec.snapshot() {
+		if ev.Action != "recording.upload" || ev.RunID == nil || *ev.RunID != runID {
+			continue
+		}
+		data := map[string]any{"outcome": ev.Outcome}
+		_ = json.Unmarshal(ev.Data, &data)
+		rows = append(rows, data)
+	}
+	return rows
+}
+
+func (l *maskLab) lateWrites(runID uuid.UUID) int {
+	n := 0
+	for _, row := range l.uploadRows(runID) {
+		if row["late_write"] == true {
+			n++
+		}
+	}
+	return n
+}
+
+func wantUploadRefused(t *testing.T, w *httptest.ResponseRecorder, reason string) {
+	t.Helper()
+	var body errorBody
+	if w.Code != http.StatusConflict || json.Unmarshal(w.Body.Bytes(), &body) != nil || body.Reason != reason {
+		t.Fatalf("answer %d %s, want 409 %s", w.Code, w.Body, reason)
+	}
+}
+
+// A final one-part cast sent again after a lost reply stores nothing and leaves the seal alone: a read while the retry
+// is between its check and its commit, and every read after it, finds the output flushed under the first seal.
+func TestRecordingSealPG_OnePartRetryKeepsTheSeal(t *testing.T) {
+	l := newMaskLab(t)
+	a := l.recordingReplica()
+	run := l.run()
+	a.dispatch(t, run, "retry-pg-secret-value")
+	run = l.recordingRunEnded(run)
+	cast := partsHeader + `[0,"o","only retry-pg-secret-value\n"]` + "\n"
+	const want = "only <secret-hidden>\n"
+	if w := l.uploadSealPart(a, run, 1, cast, "1"); w.Code != http.StatusNoContent {
+		t.Fatalf("marked part 1: %d %s", w.Code, w.Body)
+	}
+	l.wantFlushedOutput(a, run.ID, want)
+	before := l.seal(run.ID)
+
+	h, done := l.uploadHeld(a, run, 1, cast, "1")
+	l.wantFlushedOutput(a, run.ID, want)
+	close(h.release)
+	if w := <-done; w.Code != http.StatusNoContent {
+		t.Fatalf("the retry: %d %s", w.Code, w.Body)
+	}
+	l.wantFlushedOutput(a, run.ID, want)
+	if after := l.seal(run.ID); after != before {
+		t.Fatalf("the retry moved the seal: %+v, was %+v", after, before)
+	}
+	if n := l.count(`SELECT count(*) FROM run_outputs WHERE run_id=$1 AND recording_seal=$2`, run.ID, before.Epoch); n != 1 {
+		t.Fatalf("rows read under the first seal: %d, want 1", n)
+	}
+	if n := l.lateWrites(run.ID); n != 0 {
+		t.Fatalf("late writes audited: %d", n)
+	}
+}
+
+// A new one-part cast sent after the run's recording was sealed at part 1 (its agent restarted with no start by this
+// server) is stored, not taken for a retry: the old seal goes in the same commit as the new bytes, so the old row reads
+// flushed false before any read of them, the upload's row says late_write, and the new cast is sealed and read.
+func TestRecordingSealPG_NewOnePartCastReplacesTheSeal(t *testing.T) {
+	l := newMaskLab(t)
+	a := l.recordingReplica()
+	run := l.run()
+	a.dispatch(t, run, "recast-pg-secret-value")
+	run = l.recordingRunEnded(run)
+	if w := l.uploadSealPart(a, run, 1, partsHeader+`[0,"o","first cast\n"]`+"\n", "1"); w.Code != http.StatusNoContent {
+		t.Fatalf("first cast: %d %s", w.Code, w.Body)
+	}
+	l.wantFlushedOutput(a, run.ID, "first cast\n")
+	before := l.seal(run.ID)
+
+	// Hold the new cast's read after its commit, so the row is still the first cast's.
+	gate := &heldRecordingCommit{PG: store.NewPG(l.pool), ready: make(chan struct{}), release: make(chan struct{})}
+	a.srv.cfg.Store = overPG(gate)
+	second := strings.Replace(partsHeader, "1700000000", "1700000500", 1) + `[0,"o","second cast\n"]` + "\n"
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- l.uploadSealPart(a, run, 1, second, "1") }()
+	awaitRecordingSignal(t, gate.ready)
+	if l.storedFlushed(run.ID) {
+		t.Fatal("the first cast's row reads flushed after the new cast's bytes were committed")
+	}
+	close(gate.release)
+	if w := <-done; w.Code != http.StatusNoContent {
+		t.Fatalf("second cast: %d %s", w.Code, w.Body)
+	}
+	after := l.seal(run.ID)
+	if after.Part != 1 || after.Epoch == before.Epoch {
+		t.Fatalf("seal %+v after the new cast, was %+v", after, before)
+	}
+	l.wantFlushedOutput(a, run.ID, "second cast\n")
+	if n := l.lateWrites(run.ID); n != 1 {
+		t.Fatalf("late writes audited: %d, want 1", n)
+	}
+}
+
+// An upload checked before the cast was sealed that reaches its commit after the seal cannot change what the seal
+// covers: other bytes for the sealed part are refused 409 and leave the output flushed, the same bytes (an overlapping
+// duplicate of the final upload) store nothing and keep the seal, and a part above the seal is refused.
+func TestRecordingSealPG_UploadInFlightAcrossTheSeal(t *testing.T) {
+	part1 := partsHeader + `[0,"o","one\n"]` + "\n"
+	final := partsHeader + `[1,"o","two\n"]` + "\n"
+	for _, tc := range []struct {
+		name   string
+		part   int
+		body   string
+		marked string
+		want   int
+	}{
+		{"other bytes for the sealed part", 2, partsHeader + `[1,"o","an earlier try\n"]` + "\n", "", http.StatusConflict},
+		{"the final upload again", 2, final, "2", http.StatusNoContent},
+		{"other bytes for an earlier part", 1, partsHeader + `[0,"o","an earlier one\n"]` + "\n", "", http.StatusConflict},
+		{"a part above the seal", 3, partsHeader + `[2,"o","late\n"]` + "\n", "", http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newMaskLab(t)
+			a := l.recordingReplica()
+			run := l.run()
+			a.dispatch(t, run, "inflight-pg-secret-value")
+			run = l.recordingRunEnded(run)
+			if w := l.uploadSealPart(a, run, 1, part1, ""); w.Code != http.StatusNoContent {
+				t.Fatalf("part 1: %d %s", w.Code, w.Body)
+			}
+			h, done := l.uploadHeld(a, run, tc.part, tc.body, tc.marked)
+			if w := l.uploadSealPart(a, run, 2, final, "2"); w.Code != http.StatusNoContent {
+				t.Fatalf("the final upload: %d %s", w.Code, w.Body)
+			}
+			l.wantFlushedOutput(a, run.ID, "one\ntwo\n")
+			sealed := l.seal(run.ID)
+			close(h.release)
+			w := <-done
+			if tc.want == http.StatusConflict {
+				wantUploadRefused(t, w, reasonRecordingSealed)
+			} else if w.Code != tc.want {
+				t.Fatalf("the held upload: %d %s, want %d", w.Code, w.Body, tc.want)
+			}
+			l.wantFlushedOutput(a, run.ID, "one\ntwo\n")
+			if got := l.seal(run.ID); got != sealed {
+				t.Fatalf("the held upload moved the seal: %+v, was %+v", got, sealed)
+			}
+			rs := recording.NewPGStore(l.pool)
+			if got := castAt(t, rs, recording.CastKey(run.ID.String(), recording.PartSuffix(2))); got != final {
+				t.Fatalf("part 2 holds %q", got)
+			}
+			if got := castAt(t, rs, run.ID.String()); got != part1 {
+				t.Fatalf("part 1 holds %q", got)
+			}
+			if _, err := rs.OpenCast(t.Context(), recording.CastKey(run.ID.String(), recording.PartSuffix(3))); !errors.Is(err, recording.ErrNotFound) {
+				t.Fatalf("part 3 was stored: %v", err)
+			}
+		})
+	}
+}
+
+func castAt(t *testing.T, rs recording.Store, key string) string {
+	t.Helper()
+	rc, err := rs.OpenCast(t.Context(), key)
+	if err != nil {
+		t.Fatalf("open %s: %v", key, err)
+	}
+	defer rc.Close()
+	b, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// An upload checked before the server started the run's agent again belongs to the cast that start replaced: it is
+// refused 409 as it commits, and nothing of it is stored.
+func TestRecordingSealPG_UploadFromBeforeAStartIsRefused(t *testing.T) {
+	l := newMaskLab(t)
+	a := l.recordingReplica()
+	run := l.run()
+	a.dispatch(t, run, "restart-pg-secret-value")
+	h, done := l.uploadHeld(a, run, 1, partsHeader+`[0,"o","the stopped agent\n"]`+"\n", "1")
+	if err := a.srv.unsealRunRecording(t.Context(), run.ID); err != nil {
+		t.Fatal(err)
+	}
+	close(h.release)
+	wantUploadRefused(t, <-done, reasonRecordingSuperseded)
+	if _, err := recording.NewPGStore(l.pool).OpenCast(t.Context(), run.ID.String()); !errors.Is(err, recording.ErrNotFound) {
+		t.Fatalf("the refused upload was stored: %v", err)
+	}
+	if seal := l.seal(run.ID); seal.Part != 0 {
+		t.Fatalf("the refused upload sealed the cast: %+v", seal)
+	}
+	rows := l.uploadRows(run.ID)
+	if len(rows) == 0 || rows[len(rows)-1]["outcome"] != "failure" || rows[len(rows)-1]["reason"] != reasonRecordingSuperseded {
+		t.Fatalf("upload rows %v", rows)
+	}
+}
+
+// A cast whose marked last upload is exactly the part limit is sealed there, and its output, read from every part, is
+// flushed; a marked upload beyond the limit is refused 413 and changes nothing.
+func TestRecordingSealPG_FinalUploadAtThePartLimit(t *testing.T) {
+	l := newMaskLab(t)
+	a := l.recordingReplica()
+	a.srv.runOutputRecoverWaitOverride = 2 * time.Minute
+	run := l.run()
+	a.dispatch(t, run, "limit-pg-secret-value")
+	run = l.recordingRunEnded(run)
+	if w := l.uploadSealPart(a, run, 1, partsHeader+`[0,"o","first\n"]`+"\n", ""); w.Code != http.StatusNoContent {
+		t.Fatalf("part 1: %d %s", w.Code, w.Body)
+	}
+	// Parts 2 to the limit's last but one, each the header line alone, written straight into the store.
+	if _, err := l.pool.Exec(t.Context(), `INSERT INTO recordings (cast_key, payload, size_bytes, tail, stat_updated_at)
+		SELECT $1 || '~part-' || n, $2::bytea, octet_length($2::bytea), $2::bytea, now() FROM generate_series(2, $3::int) n`,
+		run.ID.String(), []byte(partsHeader), types.RecordingMaxParts-1); err != nil {
+		t.Fatal(err)
+	}
+	if w := l.uploadSealPart(a, run, types.RecordingMaxParts+1, partsHeader+`[9,"o","beyond\n"]`+"\n",
+		strconv.Itoa(types.RecordingMaxParts+1)); w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("a marked upload beyond the limit: %d %s, want 413", w.Code, w.Body)
+	}
+	if seal := l.seal(run.ID); seal.Part != 0 {
+		t.Fatalf("the refused upload sealed the cast: %+v", seal)
+	}
+	last := partsHeader + `[2,"o","last\n"]` + "\n"
+	if w := l.uploadSealPart(a, run, types.RecordingMaxParts, last, strconv.Itoa(types.RecordingMaxParts)); w.Code != http.StatusNoContent {
+		t.Fatalf("the marked upload at the limit: %d %s", w.Code, w.Body)
+	}
+	if seal := l.seal(run.ID); seal.Part != types.RecordingMaxParts {
+		t.Fatalf("seal %+v, want part %d", seal, types.RecordingMaxParts)
+	}
+	l.wantFlushedOutput(a, run.ID, "first\nlast\n")
+}

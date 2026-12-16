@@ -37,9 +37,9 @@ func (l *maskLab) uploadSealPart(rp replica, run types.AgentRun, part int, body,
 
 // The recorder's mark seals the cast: a later part, and the sealed part again without its mark, are refused 409; the
 // marked part again stores nothing, is answered 204 and reads the recording again. Output read from the recording is
-// flushed only once it was read from exactly the sealed parts. A row read from fewer parts is not, a part that slipped
-// in above the seal is left out of the next read, and a row that filled stdout is not flushed until a complete stdout
-// capture replaces it.
+// flushed only once it was read under the seal, every part up to the sealed one joined. A row not read under it is not,
+// a part stored above the seal is left out of the next read, and a row that filled stdout is not flushed until a
+// complete stdout capture replaces it.
 func TestRecordingSealPG_FlushedOnlyOnceReadFromTheSealedPart(t *testing.T) {
 	l := newMaskLab(t)
 	a := l.recordingReplica()
@@ -80,11 +80,11 @@ func TestRecordingSealPG_FlushedOnlyOnceReadFromTheSealedPart(t *testing.T) {
 		t.Fatalf("sealed recording read: %d %s", code, raw)
 	}
 
-	if _, err := l.pool.Exec(t.Context(), `UPDATE run_outputs SET recording_parts_read=1 WHERE run_id=$1`, run.ID); err != nil {
+	if _, err := l.pool.Exec(t.Context(), `UPDATE run_outputs SET recording_seal=NULL WHERE run_id=$1`, run.ID); err != nil {
 		t.Fatal(err)
 	}
 	if code, got, raw := l.readOutput(b, run.ID); code != http.StatusOK || got.Flushed {
-		t.Fatalf("row read from fewer parts than the seal: %d %s", code, raw)
+		t.Fatalf("row not read under the seal: %d %s", code, raw)
 	}
 	// A retry of the marked part after the run ended reads the recording again, as the lost first reply's read would
 	// have: nothing else queues a terminal run's row.
@@ -94,7 +94,7 @@ func TestRecordingSealPG_FlushedOnlyOnceReadFromTheSealedPart(t *testing.T) {
 	if code, got, raw := l.readOutput(b, run.ID); code != http.StatusOK || !got.Flushed || got.Output != "one <secret-hidden>\ntwo\n" {
 		t.Fatalf("after the retry's read: %d %s", code, raw)
 	}
-	if _, err := l.pool.Exec(t.Context(), `UPDATE run_outputs SET recording_parts_read=1 WHERE run_id=$1`, run.ID); err != nil {
+	if _, err := l.pool.Exec(t.Context(), `UPDATE run_outputs SET recording_seal=NULL WHERE run_id=$1`, run.ID); err != nil {
 		t.Fatal(err)
 	}
 	reread := func() {
@@ -107,7 +107,7 @@ func TestRecordingSealPG_FlushedOnlyOnceReadFromTheSealedPart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// A part stored past the seal check while the seal was written: the next read stops at the sealed part.
+	// A part stored above the seal by a save that asks no guard: the next read stops at the sealed part.
 	if err := b.srv.cfg.RecordingStore.SaveCastNamed(t.Context(), run.ID.String(), recording.PartSuffix(3),
 		strings.NewReader(partsHeader+`[2,"o","slipped in\n"]`+"\n")); err != nil {
 		t.Fatal(err)
@@ -116,8 +116,9 @@ func TestRecordingSealPG_FlushedOnlyOnceReadFromTheSealedPart(t *testing.T) {
 	if code, got, raw := l.readOutput(b, run.ID); code != http.StatusOK || !got.Flushed || got.Output != "one <secret-hidden>\ntwo\n" {
 		t.Fatalf("after the re-read: %d %s", code, raw)
 	}
-	if n := l.count(`SELECT count(*) FROM run_outputs WHERE run_id=$1 AND recording_parts_read=2`, run.ID); n != 1 {
-		t.Fatalf("rows read from the 2 sealed parts: %d, want 1", n)
+	if n := l.count(`SELECT count(*) FROM run_outputs o JOIN run_recording_seals s ON s.run_id=o.run_id
+		WHERE o.run_id=$1 AND o.recording_seal=s.epoch AND s.final_part=2`, run.ID); n != 1 {
+		t.Fatalf("rows read under the seal at part 2: %d, want 1", n)
 	}
 
 	// A row that filled incomplete stdout may still give way to a complete stdout capture.
@@ -137,8 +138,8 @@ func TestRecordingSealPG_FlushedOnlyOnceReadFromTheSealedPart(t *testing.T) {
 	}
 }
 
-// A recording with no mark (a recorder or proxy from before the seal) is never flushed; a part 1 stored again starts
-// the cast again, so its mark seals the new cast.
+// A recording with no mark (a recorder or proxy from before the seal) is never flushed; the same cast sent again with
+// its mark seals it.
 func TestRecordingSealPG_UnmarkedRecordingIsNotFlushed(t *testing.T) {
 	l := newMaskLab(t)
 	a := l.recordingReplica()

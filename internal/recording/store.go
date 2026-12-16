@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -182,11 +183,30 @@ func (s *FSStore) saveFile(ctx context.Context, key, ext string, r io.Reader, in
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// A save with a guard (WithSaveGuard) asks it under the run's lock, around the write.
+	guard := saveGuardOf(ctx)
+	if guard != nil {
+		write, err := guard.Admit(ctx, nil, func() (bool, error) { return sameFile(root, key+ext, tmp) })
+		if err != nil || !write {
+			return err
+		}
+	}
+	if err := placeStaged(ctx, root, key+ext, tmpName, tmp, inPlace); err != nil {
+		return err
+	}
+	if guard != nil {
+		return guard.Written(ctx, nil)
+	}
+	return nil
+}
+
+// placeStaged puts the staged file tmp in name's place: renamed over it, or copied into it in place.
+func placeStaged(ctx context.Context, root *os.Root, name, tmpName string, tmp *os.File, inPlace bool) error {
 	if inPlace {
 		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 			return err
 		}
-		return copyRecordingFile(ctx, root, key+ext, tmp)
+		return copyRecordingFile(ctx, root, name, tmp)
 	}
 	// The 204 acknowledges a recording, so make it durable: the bytes before the rename, the
 	// directory entry after it, or a host crash can leave the acknowledged cast empty or missing.
@@ -196,7 +216,7 @@ func (s *FSStore) saveFile(ctx context.Context, key, ext string, r io.Reader, in
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := root.Rename(tmpName, key+ext); err != nil {
+	if err := root.Rename(tmpName, name); err != nil {
 		return err
 	}
 	dir, err := root.Open(".")
@@ -207,6 +227,40 @@ func (s *FSStore) saveFile(ctx context.Context, key, ext string, r io.Reader, in
 	// The cast is stored once the rename returns. Some filesystems (FUSE, 9p, older CIFS) cannot fsync
 	// a directory and answer EINVAL or ENOTSUP; that must not turn a stored cast into an error.
 	return syncDirTolerant(dir)
+}
+
+// sameFile reports whether root's file name holds exactly what staged does; false when there is no such file.
+func sameFile(root *os.Root, name string, staged *os.File) (bool, error) {
+	cur, err := root.Open(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer cur.Close()
+	ci, err := cur.Stat()
+	if err != nil {
+		return false, err
+	}
+	si, err := staged.Stat()
+	if err != nil || ci.Size() != si.Size() {
+		return false, err
+	}
+	a, b := make([]byte, 32<<10), make([]byte, 32<<10)
+	for off := int64(0); off < si.Size(); off += int64(len(a)) {
+		n := min(int64(len(a)), si.Size()-off)
+		if _, err := cur.ReadAt(a[:n], off); err != nil {
+			return false, err
+		}
+		if _, err := staged.ReadAt(b[:n], off); err != nil {
+			return false, err
+		}
+		if !bytes.Equal(a[:n], b[:n]) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // createStaging makes saveFile's staging file under key's run lock, after the erasure check, and

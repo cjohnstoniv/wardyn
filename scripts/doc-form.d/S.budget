@@ -423,7 +423,7 @@
 # docs/sdk.md 48860 measured at the 0.11.1 join notes commit (+75: attention.by none and max_scope as the kind and cap intersection).
 # docs/sdk.md 49093 = ours 48860 + theirs 48697 - base 48464 at the 0.11.1 join of resume-pool.
 # docs/sdk.md 49217 = ours 49093 + theirs 48588 - base 48464 at the 0.11.1 join of notify-test-send.
-docs/sdk.md=54491 share=21 # 54491 = ours 54181 + theirs 54459 - base 54149 at the rc.2 join of the flushed output field.
+docs/sdk.md=54765 share=21 # 54765 measured (+274: the flushed bullet's polling advice, the upload rules after a recording's last-part mark and at its part limit, and the recording_superseded reason); earlier: 54491 = ours 54181 + theirs 54459 - base 54149 at the rc.2 join of the flushed output field.
 # docs/sdk.md 28793 adds 34 over 28759, measured: the component_unit_pinned row and the two pin reasons beside the workspace pin's.
 # docs/sdk.md 20423 = ours 20195 + theirs 20288 - base 20060 at the 0.10 merge of main (W4a) into the W4b train.
 # docs/sdk.md 20315 = ours + theirs - base at the 0.10 HYB-C merge of main onto VM-A, measured.

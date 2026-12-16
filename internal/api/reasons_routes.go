@@ -648,8 +648,11 @@ const (
 	// reasonRecordingFinalInvalid is a recording.FinalHeader that does not name the upload's own part (400).
 	reasonRecordingFinalInvalid = "recording_final_invalid"
 	// reasonRecordingSealed is any part but 1 once the run's recording is sealed, other than the sealed part sent
-	// again with its mark (409).
+	// again with its mark, and an upload in flight when the cast was sealed that would change it (409).
 	reasonRecordingSealed = "recording_sealed"
+	// reasonRecordingSuperseded is an upload in flight when the run's agent was started again: it belongs to the cast
+	// that start replaced (409).
+	reasonRecordingSuperseded = "recording_superseded"
 	// reasonRecordingPartLimit is recording.upload's ONLY name for a part
 	// above types.RecordingMaxParts — the wire reason AND the nested
 	// audit-detail field this refusal's own recording.upload row carries
