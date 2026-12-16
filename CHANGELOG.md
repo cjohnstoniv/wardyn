@@ -205,6 +205,7 @@ These outcomes change without any setting. Each names the candidate that first s
 ### Documentation
 
 - **The Kubernetes agent-sandbox page says what to do on a controller reporting `v0.6.x` to `v0.9.x`.** Upstream published no release with those numbers; it went from `v0.5.6` to `v1.0.0`. The page now says Wardyn's behaviour follows what the cluster serves, and how to read that and reach `v1.0.9`. Wardyn has not run the upgrade itself.
+- **Monitoring now says which egress sends wait for their audit record in server mode, and where the run client and environment are not stored.** A send that must be recorded waits for wardynd to keep its record when the server's proxy image is a release of 0.12.0-rc.1 or later; the stored audit rows that `GET /api/v1/audit` serves do not carry a run's client or environment. The pod-hardening and high-availability pages now name the read-only root test for operator-built images and what 0.12.0 changed for registered runners.
 
 ### Known issues
 

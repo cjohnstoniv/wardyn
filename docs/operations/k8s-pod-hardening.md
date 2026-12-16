@@ -70,6 +70,8 @@ The release publishes agent-base, agent-codex-cli and agent-aws-sso, and lists t
 
 `test/conformance/readonly_root_k8s_test.go` runs the writable mounts and the read-only flag on a real node, with the conformance agent image, which is kind-loaded with no digest and so is qualified through a test-only setting of the driver, never an operator setting.
 
+The full nightly also builds agent-claude-code and agent-full from this release's recipe, never pushes them, loads each into a kind cluster and runs the same test on it read-only, with that image's writable mounts and home copy (the `read-only root (agent-claude-code)` and `read-only root (agent-full)` jobs in `.github/workflows/nightly.yml`). Those two jobs are not part of a release candidate's gate.
+
 ## Docker
 
 Docker's user namespace remapping is the daemon's setting (`userns-remap` in `daemon.json`), and Wardyn only reads it. The setup status's `docker_userns_remap` row says whether it is on. With it on, a drive or host folder bind-mounted into a run must be writable by the mapped id range, not by the agent's uid 1000.
