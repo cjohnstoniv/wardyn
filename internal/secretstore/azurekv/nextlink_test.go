@@ -4,11 +4,14 @@
 package azurekv
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/cjohnstoniv/wardyn/internal/secretstore"
 )
 
 func mustURL(t *testing.T, raw string) *url.URL {
@@ -148,6 +151,9 @@ func TestPut_FollowsDefaultPortNextLinkAcrossPages(t *testing.T) {
 	if enabled, total := f.liveVersions(sn); total != 27 || enabled != 1 {
 		t.Fatalf("versions = %d enabled of %d; want 1 of 27 (every older version listed and disabled)", enabled, total)
 	}
+	if v, err := s.Get(ctx, "alice", "pat", ref); err != nil || string(v) != "v26" {
+		t.Fatalf("Get(%q) = (%q, %v); want the last value, read by its pin", ref, v, err)
+	}
 }
 
 // Walk past one page of secrets follows a nextLink that spells out :443.
@@ -194,8 +200,9 @@ func TestNextLink_DefaultPortOnACustomPortVaultIsRefused(t *testing.T) {
 }
 
 // A pointer recorded with the default port spelled out is read, and a save
-// through it returns the pointer in the same spelling, so the row store sees
-// the same object and never retires the value it just wrote.
+// through it returns the pinned pointer in the same spelling, so the row store
+// sees the same object and never retires the value it just wrote. The first
+// pin is a version the second save replaced: it is gone.
 func TestPut_KeepsTheRecordedHostSpellingOfTheDefaultPort(t *testing.T) {
 	f := newFakeKV(t)
 	s := virtualStore(t, f)
@@ -206,13 +213,15 @@ func TestPut_KeepsTheRecordedHostSpellingOfTheDefaultPort(t *testing.T) {
 	}
 	spelled := virtualVault + ":443/" + strings.TrimPrefix(first, virtualVault+"/")
 	second, err := s.Put(ctx, "alice", "pat", spelled, []byte("v2"), false)
-	if err != nil || !strings.HasPrefix(second, virtualVault+":443/") || !strings.HasSuffix(second, "#2") {
-		t.Fatalf("Put through a pointer spelled with :443 = (%q, %v); want the :443 spelling kept, at count 2", second, err)
+	object, pin := secretstore.SplitVersion(second)
+	if err != nil || !strings.HasPrefix(second, virtualVault+":443/") || !strings.HasSuffix(object, "#2") || !versionRE.MatchString(pin) {
+		t.Fatalf("Put through a pointer spelled with :443 = (%q, %v); want the :443 spelling kept, at count 2, pinned", second, err)
 	}
-	for _, ref := range []string{first, second} {
-		if v, err := s.Get(ctx, "alice", "pat", ref); err != nil || string(v) != "v2" {
-			t.Errorf("Get(%q) = (%q, %v); want the latest value", ref, v, err)
-		}
+	if v, err := s.Get(ctx, "alice", "pat", second); err != nil || string(v) != "v2" {
+		t.Errorf("Get(%q) = (%q, %v); want the value it pins", second, v, err)
+	}
+	if v, err := s.Get(ctx, "alice", "pat", first); !errors.Is(err, secretstore.ErrVersionGone) {
+		t.Errorf("Get(%q) = (%q, %v); want ErrVersionGone (the second save replaced it)", first, v, err)
 	}
 	a, errA := s.Ref("alice", "pat", first)
 	b, errB := s.Ref("alice", "pat", second)
