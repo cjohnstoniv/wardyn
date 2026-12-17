@@ -1211,7 +1211,7 @@ Leave out `purge/action` to withhold purge (see "Removing a credential" below).
 | A 401 | A new token is fetched at most once every 30 s, failed attempts included; a 401 that cannot get one answers with that token failure |
 | A 403, a secret that is gone or disabled, or a binding that does not match | Definitive. Revoking wardynd's role at the vault bites at once; removing its federated credential bites when its cached token expires (within the hour) and the vault then refuses the call |
 
-A write, the wait for the credential's lock included, gives up after six times `WARDYN_SECRET_STORE_TIMEOUT` (30 s by default), so an outage never holds a database connection longer.
+A save has a pre-write budget of six times `WARDYN_SECRET_STORE_TIMEOUT` (30 s by default), the wait for the credential's lock included. After the vault accepts the value, the row write and clean-up run on a separate detached budget of the same size. The row transaction ends before versions are disabled, and removing an old Key Vault name can run afterwards, in the background.
 
 **Removing a credential, and the erasure horizon.** Removal is a soft delete of the secret (every version), then, with `WARDYN_AZURE_KV_PURGE=auto` (the default), a purge.
 
