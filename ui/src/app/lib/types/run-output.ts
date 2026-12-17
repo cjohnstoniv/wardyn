@@ -17,6 +17,8 @@ export interface RunOutput {
   /** "run": masked against the run's complete manifest; "globals_only": not. */
   mask_scope?: string;
   captured_at?: string;
+  /** No later upload to the capture this was read from will change it; a later start or new cast can replace it. Absent from an older server. */
+  flushed?: boolean;
   /** Each agent's state in a background run with several agents; absent otherwise. */
   agents?: RunAgentState[];
 }
