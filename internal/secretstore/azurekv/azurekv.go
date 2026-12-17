@@ -419,21 +419,14 @@ func (s *Store) PutVersion(ctx context.Context, owner, name, prev string, value 
 		var set bundle
 		status, retried, err := s.c.callRetried(ctx, http.MethodPut, "secrets/"+sn, body, &set)
 		if err == nil {
-			if err = s.confirmWrite(status, set.ID, sn); err == nil && !set.enabled() {
+			var v string
+			if v, err = s.confirmWrite(status, set.ID, sn, older); err == nil && !set.enabled() {
 				err = fmt.Errorf("key vault stored the write of %s disabled: the write is not confirmed", sn)
 			}
 			if err == nil {
-				w := s.written(sn, prev, set.version(), older)
+				w := s.written(sn, prev, v, older)
 				if retried {
-					// An earlier attempt of this same write may have landed too. A
-					// failed listing leaves that duplicate enabled, unread by any row.
-					if all, lerr := s.versions(ctx, sn); lerr == nil {
-						for _, b := range s.ownWrites(all, owner, name, marker) {
-							if b.version() != set.version() {
-								w.Extra = append(w.Extra, b.version())
-							}
-						}
-					}
+					w.Extra = s.duplicates(ctx, owner, name, sn, marker, v)
 				}
 				return w, nil
 			}
@@ -459,25 +452,53 @@ func (s *Store) PutVersion(ctx context.Context, owner, name, prev string, value 
 
 // written is the result of a save that pinned version v of sn: the ref, kept
 // in prev's spelling of the vault when the object is the same, and the
-// enabled versions the save replaced.
+// distinct enabled versions the save replaced (listed before the write, so
+// never v).
 func (s *Store) written(sn, prev, v string, older []bundle) secretstore.Written {
 	w := secretstore.Written{Ref: s.keepSpelling(s.ref(sn, len(older)+1), prev) + "@" + v}
 	for _, b := range older {
-		if b.enabled() && versionRE.MatchString(b.version()) {
+		if b.enabled() && versionRE.MatchString(b.version()) && !slices.Contains(w.Superseded, b.version()) {
 			w.Superseded = append(w.Superseded, b.version())
 		}
 	}
 	return w
 }
 
-// ownWrites are the versions in all that one write made: a valid version id,
-// enabled, bound to the row, and carrying the write's marker.
-func (s *Store) ownWrites(all []bundle, owner, name, marker string) []bundle {
-	var out []bundle
-	for _, b := range all {
-		if versionRE.MatchString(b.version()) && b.enabled() && b.Tags[tagWrite] == marker && bound(b.Tags, owner, name) == nil {
-			out = append(out, b)
+// duplicates are the versions of sn other than pin that the same write made:
+// a confirmed write that followed a retry may have landed more than once. A
+// failed listing leaves such a duplicate enabled, unread by any row.
+func (s *Store) duplicates(ctx context.Context, owner, name, sn, marker, pin string) []string {
+	all, err := s.versions(ctx, sn)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, w := range s.ownWrites(all, owner, name, sn, marker) {
+		if w.version != pin {
+			out = append(out, w.version)
 		}
+	}
+	return out
+}
+
+// ownWrite is one version a write made, as a listing reports it.
+type ownWrite struct {
+	version string
+	created int64
+}
+
+// ownWrites are the distinct versions in all that one write made: an id that
+// names a version of sn in this vault (versionIn), enabled, bound to the row,
+// and carrying the write's marker. A version listed twice counts once.
+func (s *Store) ownWrites(all []bundle, owner, name, sn, marker string) []ownWrite {
+	var out []ownWrite
+	for _, b := range all {
+		v, ok := s.versionIn(b.ID, sn)
+		if !ok || !b.enabled() || b.Tags[tagWrite] != marker || bound(b.Tags, owner, name) != nil ||
+			slices.ContainsFunc(out, func(w ownWrite) bool { return w.version == v }) {
+			continue
+		}
+		out = append(out, ownWrite{v, b.Attributes.Created})
 	}
 	return out
 }
@@ -492,16 +513,16 @@ func (s *Store) resolve(ctx context.Context, owner, name, sn, marker, prev strin
 	if err != nil {
 		return secretstore.Written{}, false, fmt.Errorf("%w; whether the vault stored the new value is unknown, because the versions of %s could not be listed: %w", failed, sn, err)
 	}
-	mine := s.ownWrites(all, owner, name, marker)
+	mine := s.ownWrites(all, owner, name, sn, marker)
 	if len(mine) == 0 {
 		return secretstore.Written{}, false, nil
 	}
-	slices.SortFunc(mine, func(a, b bundle) int {
-		return cmp.Or(cmp.Compare(b.Attributes.Created, a.Attributes.Created), strings.Compare(b.version(), a.version()))
+	slices.SortFunc(mine, func(a, b ownWrite) int {
+		return cmp.Or(cmp.Compare(b.created, a.created), strings.Compare(b.version, a.version))
 	})
-	w = s.written(sn, prev, mine[0].version(), older)
-	for _, b := range mine[1:] {
-		w.Extra = append(w.Extra, b.version())
+	w = s.written(sn, prev, mine[0].version, older)
+	for _, m := range mine[1:] { // distinct, so never the pin
+		w.Extra = append(w.Extra, m.version)
 	}
 	return w, true, nil
 }
@@ -514,23 +535,39 @@ func writeMarker() string {
 	return hex.EncodeToString(b)
 }
 
-// confirmWrite checks that a Set Secret answer is the vault's confirmation: a
-// 2xx status and an id that is exactly this vault's absolute
-// /secrets/<secretName>/<version>, the version a Key Vault version id, with no
-// query or fragment. call reports a 404 as a plain status, which a write must
+// confirmWrite checks that a Set Secret answer is the vault's confirmation of
+// a new version, and returns that version: a 2xx status and an id naming a
+// version of secretName in this vault (versionIn) that was not listed before
+// the write (older). call reports a 404 as a plain status, which a write must
 // never read as success.
-func (s *Store) confirmWrite(status int, id, secretName string) error {
+func (s *Store) confirmWrite(status int, id, secretName string, older []bundle) (string, error) {
 	if status/100 != 2 {
-		return fmt.Errorf("key vault answered %d to the write of %s: the write is not confirmed", status, secretName)
+		return "", fmt.Errorf("key vault answered %d to the write of %s: the write is not confirmed", status, secretName)
 	}
+	v, ok := s.versionIn(id, secretName)
+	if !ok {
+		return "", fmt.Errorf("key vault answered %d to the write of %s without an id naming that secret and a version in this vault: the write is not confirmed", status, secretName)
+	}
+	if slices.ContainsFunc(older, func(b bundle) bool { return b.version() == v }) {
+		return "", fmt.Errorf("key vault answered %d to the write of %s with version %s, which it held before the write: the write is not confirmed", status, secretName, v)
+	}
+	return v, nil
+}
+
+// versionIn returns the version an id names when the id is exactly this
+// vault's absolute /secrets/<secretName>/<version>, spelled without escapes,
+// query or fragment, and the version is a Key Vault version id. A version is
+// pinned or compared only as this returns it, never as a raw suffix.
+func (s *Store) versionIn(id, secretName string) (string, bool) {
 	u, err := url.Parse(id)
-	if err == nil && u.IsAbs() && sameOrigin(s.c.base, u) && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && u.Opaque == "" {
-		seg := strings.Split(u.Path, "/")
-		if len(seg) == 4 && seg[0] == "" && seg[1] == "secrets" && strings.EqualFold(seg[2], secretName) && versionRE.MatchString(seg[3]) {
-			return nil
-		}
+	if err != nil || !u.IsAbs() || !sameOrigin(s.c.base, u) || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
+		return "", false
 	}
-	return fmt.Errorf("key vault answered %d to the write of %s without an id naming that secret and a version in this vault: the write is not confirmed", status, secretName)
+	seg := strings.Split(u.Path, "/")
+	if len(seg) != 4 || seg[0] != "" || seg[1] != "secrets" || !strings.EqualFold(seg[2], secretName) || !versionRE.MatchString(seg[3]) {
+		return "", false
+	}
+	return seg[3], true
 }
 
 // refuseExisting refuses a name that already holds a version: the migrator's
@@ -625,7 +662,7 @@ func (s *Store) Get(ctx context.Context, owner, name, ref string) ([]byte, error
 	if status == http.StatusNotFound {
 		return nil, fmt.Errorf("refused: Key Vault no longer holds this credential (%s): %w", sn, secretstore.ErrVersionGone)
 	}
-	if v != "" && b.version() != v {
+	if got, ok := s.versionIn(b.ID, sn); v != "" && (!ok || got != v) {
 		return nil, fmt.Errorf("refused: Key Vault answered a read of version %s of %s with another version", v, sn)
 	}
 	if err := bound(b.Tags, owner, name); err != nil {

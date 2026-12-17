@@ -112,6 +112,12 @@ func TestLive_AzureKeyVault(t *testing.T) {
 	if _, err := s.Get(ctx, owner, "pat", two); !errors.Is(err, secretstore.ErrVersionGone) || innerCode(err) != "SecretDisabled" {
 		t.Fatalf("Get of the disabled newest version = %v; want ErrVersionGone from 403 SecretDisabled", err)
 	}
+	// An earlier release reads the newest version through the unpinned
+	// object: refused the same way while that version is disabled.
+	object, _ := secretstore.SplitVersion(two)
+	if _, err := s.Get(ctx, owner, "pat", object); !errors.Is(err, secretstore.ErrVersionGone) || innerCode(err) != "SecretDisabled" {
+		t.Fatalf("Get of the unpinned object while its newest version is disabled = %v; want ErrVersionGone from 403 SecretDisabled", err)
+	}
 	on := true
 	if _, err := s.c.call(ctx, http.MethodPatch, "secrets/"+sn+"/"+pin, map[string]any{"attributes": attributes{Enabled: &on}}, nil); err != nil {
 		t.Fatalf("enable the newest version again: %v", err)

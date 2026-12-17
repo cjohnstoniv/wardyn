@@ -70,7 +70,12 @@ type fakeKV struct {
 	// wardynd: a test holds a caller there to replay an interleaving.
 	before, after func(r *http.Request)
 	// hideVersions names versions a version list leaves out (a short listing).
+	// listTwice makes a version list name every version twice, one entry
+	// after the other (on the next page when a page holds one).
 	hideVersions map[string]bool
+	listTwice    bool
+	// served, when set, rewrites the answer to a read of a secret's version.
+	served func(m map[string]any)
 	// loseSetReplies is how many of the next Set Secret calls store the
 	// version, then drop the connection without an answer (a lost reply).
 	loseSetReplies int
@@ -81,6 +86,9 @@ type fakeKV struct {
 	// setID, when set, rewrites the id a Set Secret answer carries
 	// (name and version are the real ones).
 	setID func(name, version string) string
+	// idHost, when set, is the origin every id names (a vault reached
+	// through a mapped origin).
+	idHost string
 	// dropSet, when set, answers a Set Secret as if it had stored the version
 	// but stores nothing.
 	dropSet bool
@@ -288,7 +296,7 @@ func (f *fakeKV) issue() string {
 }
 
 func (f *fakeKV) id(parts ...string) string {
-	return f.srv.URL + "/" + strings.Join(parts, "/")
+	return cmp.Or(f.idHost, f.srv.URL) + "/" + strings.Join(parts, "/")
 }
 
 func (f *fakeKV) item(name string, v *kvVersion, withVersion bool) map[string]any {
@@ -323,6 +331,9 @@ func (f *fakeKV) secret(w http.ResponseWriter, r *http.Request, name string, res
 		for _, v := range s.versions {
 			if !f.hideVersions[v.id] {
 				items = append(items, f.item(name, v, true))
+				if f.listTwice {
+					items = append(items, f.item(name, v, true))
+				}
 			}
 		}
 		f.page(w, r, items)
@@ -344,6 +355,9 @@ func (f *fakeKV) secret(w http.ResponseWriter, r *http.Request, name string, res
 		}
 		m := f.item(name, v, true)
 		m["value"] = v.value
+		if f.served != nil {
+			f.served(m)
+		}
 		kvReply(w, 200, m)
 	case r.Method == http.MethodPatch && len(rest) == 1:
 		var v *kvVersion
