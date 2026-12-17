@@ -3,24 +3,15 @@
 
 package api
 
-// Record Mode for workspace import: per-task recording sandboxes, OPEN or
-// CONFINED. The pipeline is Source → Scan → Requirements → Record (recommended,
-// skippable): Record LEARNS what a task actually uses (an allow-all-egress run
-// whose audit events are captured server-side via recordmode.Capture), the
-// operator PROMOTES observed needs (egress → `egress:` requirement rows; the
-// legacy ApprovedEgress lane is read-only from here), and a CONFINED REPLAY of
-// the same session re-runs it under only what was approved, to PROVE
-// least-privilege — confinedEgressDomains unions the requirement rows with the
-// legacy lane, so promotion widens the next replay with zero extra wiring.
-// The confined replay is what survived the retired verify pipeline: it observes
-// real usage instead of replaying a curated command list.
-//
-// State model: no new WorkspaceStatus (record is per-task and skippable; the
-// workspace stays `scanned` throughout). Per-task state lives in the opaque
-// workspaces.record_results JSONB map, written only via the scoped
-// SetWorkspaceRecordResults; serial concurrency rides active_run_id (one
-// import step at a time — per-task parallelism is the named
-// upgrade path, not built).
+// Record Mode for workspace import: per-task recording sandboxes, OPEN or CONFINED. The pipeline is Source → Scan → Requirements
+// → Record (recommended, skippable): Record LEARNS what a task actually uses (an allow-all-egress run whose audit events are
+// captured server-side via recordmode.Capture), the operator PROMOTES observed needs (egress → `egress:` requirement rows; the
+// legacy ApprovedEgress lane is read-only from here), and a CONFINED REPLAY of the same session re-runs it under only what was
+// approved, to PROVE least-privilege: confinedEgressDomains unions the requirement rows with the legacy lane, so promotion widens
+// the next replay with no extra wiring.
+// State model: no new WorkspaceStatus (record is per-task and skippable; the workspace stays `scanned`). Per-task state lives in
+// the opaque workspaces.record_results JSONB map, written only via the scoped SetWorkspaceRecordResults; serial concurrency rides
+// active_run_id (one import step at a time; per-task parallelism is the named upgrade path, not built).
 
 import (
 	"context"
@@ -318,7 +309,7 @@ func (s *Server) handleRecordWorkspace(w http.ResponseWriter, r *http.Request) {
 	if !decodeStrict(w, r, &req) {
 		return
 	}
-	ws, ok := s.sessionWorkspaceOr404(w, r, id)
+	ws, ok := s.sessionWorkspaceUnchecked(w, r, id)
 	if !ok {
 		return
 	}
@@ -358,19 +349,13 @@ func (s *Server) handleRecordWorkspace(w http.ResponseWriter, r *http.Request) {
 		writeErrorReason(w, http.StatusServiceUnavailable, reasonRecordNoRunner, "record needs a configured runner (this control plane runs with -runner none; scan and configure still work)")
 		return
 	}
-	// A stale active_run_id (its run failed to upload, was killed, or idle-reaped)
-	// must not permanently 409-brick recording: only block on a genuinely live run.
-	// ws.ActiveRunID is CAS'd onto the workspace by ClaimWorkspaceActiveRun
-	// BEFORE Store.CreateRun persists the run row (workspaceSourceGrants needs
-	// the run row to exist first for its FK) — so a run that just claimed the
-	// slot but hasn't been CreateRun'd yet reads GetRun => ErrNotFound RIGHT
-	// NOW, not "run confirmed terminal". That indeterminate window must never
-	// read as "not busy", or a SECOND concurrent record request could jump the
-	// serial import-step gate into it — two open-egress sandboxes for one
-	// workspace. Only a GetRun that SUCCEEDS and proves the run definitively
-	// terminal may pass; any error (including ErrNotFound) is treated as busy.
-	// This is a pre-flight convenience check only — claimImportStep's CAS
-	// below remains the actual correctness guard.
+	// A stale active_run_id (its run failed to upload, was killed, or idle-reaped) must not permanently 409-brick recording: only
+	// block on a genuinely live run. ws.ActiveRunID is CAS'd on by ClaimWorkspaceActiveRun BEFORE Store.CreateRun persists the
+	// run row (workspaceSourceGrants needs the row for its FK), so a run that just claimed the slot reads GetRun => ErrNotFound
+	// RIGHT NOW, not "confirmed terminal". That window must never read as "not busy", or a SECOND record request could jump the
+	// serial gate and open two open-egress sandboxes for one workspace. Only a GetRun that SUCCEEDS and proves the run terminal
+	// may pass; any error (ErrNotFound included) is busy. A pre-flight convenience only: claimImportStep's CAS below is the
+	// correctness guard.
 	if ws.ActiveRunID != nil {
 		active, gerr := s.cfg.Store.GetRun(r.Context(), *ws.ActiveRunID)
 		if gerr != nil || !isTerminalRunState(active.State) {
@@ -450,19 +435,13 @@ func (s *Server) handleRecordWorkspace(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		// A governance LIMIT is a refusal, not a fault: 403, the same status
-		// denyUserGovernance answers when the identical limit refuses the
-		// identical principal's ordinary run. Both limits map here — the quota
-		// one too, even though the create path answers it 422 — because 422 on
-		// this route would mean "your request is malformed", and the request is
-		// not: it is a well-formed request this principal may not make right
-		// now. Answering the create path's own status would also make the two
-		// routes' 422s mean two different things.
-		//
-		// No existence oracle: this refusal is reached only after the caller has
-		// already cleared the route's own authorization and the workspace read,
-		// so it reveals nothing a principal who may launch here could not
-		// already see. The sentence is the create path's, verbatim.
+		// A governance LIMIT is a refusal, not a fault: 403, the status denyUserGovernance answers when the identical limit
+		// refuses the identical principal's ordinary run. Both limits map here, the quota one too although the create path
+		// answers it 422, because 422 on this route would mean "your request is malformed" and the request is well-formed, and
+		// the two routes' 422s must not mean different things.
+		// No existence oracle: this refusal is reached only after the caller cleared the route's own authorization and the
+		// workspace read, so it reveals nothing a principal who may launch here could not already see. The sentence is the create
+		// path's, verbatim.
 		if errors.Is(lerr, errRecordCeilingLimit) {
 			writeErrorReasonPolicy(w, http.StatusForbidden, reasonRecordCeilingLimit, strings.TrimPrefix(lerr.Error(), errRecordCeilingLimit.Error()+": "), recordCeilingRef(lerr), recordCeilingKnob(lerr))
 			return
@@ -490,20 +469,12 @@ func (s *Server) handleRecordWorkspace(w http.ResponseWriter, r *http.Request) {
 	// With the switch on, a launch that stood outside governance (the admin
 	// token, local mode, or the recording exemption) says so.
 	s.markGovernanceExempt(r.Context(), auditData)
-	// The cross-user audit marker, on both emits. workspace_owner.go states the
-	// decision as "the cross-user audit marker every workspace-scoped write
-	// stamps", and warns that "a second copy of the actor != owner comparison is
-	// exactly how the marker drifts onto some writes and off others". Every
-	// workspace-scoped sibling stamps it, including the one in THIS file
-	// (workspace.egress.approve), and record is the most privileged of them: it
-	// launches an interactive open-egress sandbox with the workspace's
-	// directory mounted and its credentials injected.
-	//
-	// The rationale, restated: an ADMIN recording a MEMBER-owned workspace is
-	// exactly the act this marker exists for — auditWorkspaceDataFor's own doc
-	// frames it as "an admin acting on a MEMBER's workspace stays visible" —
-	// and this route, now operatorOnly, sits squarely inside that class.
-	// ws.OwnedBy is already in hand from the load above.
+	// The cross-user audit marker, on both emits: every workspace-scoped write stamps it (workspace_owner.go: a second copy of
+	// the actor != owner comparison is how the marker drifts onto some writes and off others), including workspace.egress.approve
+	// in this file. Record is the most privileged of them, launching an interactive open-egress sandbox with the workspace's
+	// directory mounted and its credentials injected, and an ADMIN recording a MEMBER-owned workspace is exactly the act the
+	// marker exists for (auditWorkspaceDataFor: an admin acting on a MEMBER's workspace stays visible). ws.OwnedBy is already in
+	// hand from the load above.
 	s.recordAudit(r.Context(), s.auditEvent(&run.ID, actorType, actor,
 		"run.record.start", id.String(), "success", auditWorkspaceData(r, ws.OwnedBy, auditData)))
 
@@ -529,42 +500,17 @@ func (s *Server) handleRecordWorkspace(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, resp)
 }
 
-// handlePromoteRecordEgress merges one recorded task's OBSERVED-ALLOWED hosts
-// into the workspace's operator-owned REQUIREMENTS overlay as
-// egress:<host> · required · operator_set rows (MergeWorkspaceRequirements —
-// the legacy ApprovedEgress lane is READ-ONLY from here, deduped against but
-// never written):
-// POST /workspaces/{id}/record/{task}/promote-egress. Promotion follows
-// recordmode.Synthesize's own rule — only hosts with at least one egress.allow
-// decision; a host that was only denied or pending is never promoted (it would
-// widen past what even the open run was permitted). Additive and idempotent;
-// rides the same scoped merge + audit the verify approve hook lands, so the
-// subsequent confined Verify (whose confinedEgressDomains unions BOTH lanes)
-// is widened automatically.
-// Nothing is ever auto-applied: this endpoint IS the operator's click.
-//
-// Optional {"hosts": [...]} narrows promotion to a SUBSET the operator picked
-// (e.g. reviewing an allow-all recording's observed set and approving only
-// what they recognize instead of the whole thing wholesale): every requested
-// host must be a member of the recording's promotable set or the request is
-// rejected outright; omitted keeps promoting the full promotable set.
-// promoteSkipHosts is the set of hosts a recording must never offer for promotion
-// into a workspace's permanent ApprovedEgress: the LLM model-provider host(s)
-// (HARNESS plumbing modelProviderEgress unions into EVERY session), the baseline
-// clone hosts (scanEgressDomains, wired into every scan/verify for free), and the
-// GitHub clone hosts (git-broker-managed — routed through wardyn-proxy, never in a
-// run's egress allowlist; promoting one would re-open host-level github egress and
-// defeat the broker's repo-scoping) — plus the brokered forges' SSH endpoint hosts,
-// which confineGitBrokerEgress denies on every brokered run, so a promotion of one
-// is guaranteed DEAD there. None is a workspace-specific need.
-//
-// That last one is an honesty rule, not a hole: dispatch's confinement is a
-// per-run phase that runs after every union (ApprovedEgress included), so a
-// durable promotion could never outrank it. Offering it anyway would hand the
-// operator a permanent allowlist entry they believe is granting them something —
-// exactly what proxy.ValidDomainEntry refuses to do at the other write point
-// ("reject the dead entry at write time rather than ship a policy the operator
-// believes is guarding them").
+// handlePromoteRecordEgress (POST /workspaces/{id}/record/{task}/promote-egress) merges one task's OBSERVED-ALLOWED hosts into
+// the workspace's operator-owned REQUIREMENTS overlay as egress:<host> · required · operator_set rows
+// (one guarded PromoteWorkspaceEgress write that also sets the promotion marker; the legacy ApprovedEgress lane is READ-ONLY from here). Only hosts with at least one egress.allow
+// decision are promoted (recordmode.Synthesize's rule): a host only denied or pending would widen past what even the open run was
+// permitted. Additive, idempotent, never auto-applied: this endpoint IS the operator's click. Optional {"hosts": [...]} narrows
+// to a SUBSET; every requested host must be promotable or the request is rejected outright.
+// promoteSkipHosts is the set a recording must never offer for promotion: the model-provider host(s) (modelProviderEgress adds
+// them to EVERY session), the baseline clone hosts (scanEgressDomains), the GitHub clone hosts (git-broker-managed; promoting one
+// would re-open host-level github egress and defeat repo-scoping), and the brokered forges' SSH endpoints, which
+// confineGitBrokerEgress denies on every brokered run. The last is an honesty rule: dispatch's confinement runs after every
+// union, so a durable promotion could never outrank it.
 func (s *Server) promoteSkipHosts(ctx context.Context, ws types.Workspace) map[string]struct{} {
 	skip := map[string]struct{}{}
 	add := func(hosts []string) {
@@ -797,7 +743,7 @@ func (s *Server) handlePromoteRecordEgress(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
-	ws, ok := s.getWorkspaceOr404(w, r, id)
+	ws, ok := s.getWorkspaceUnchecked(w, r, id)
 	if !ok {
 		return
 	}
@@ -857,63 +803,42 @@ func (s *Server) handlePromoteRecordEgress(w http.ResponseWriter, r *http.Reques
 		add["egress:"+h] = types.WorkspaceRequirement{Level: "required", Provenance: "operator_set"}
 		promoted = append(promoted, h)
 	}
-	// Cap pre-check BEFORE the M4 CAS below: a cap trip after the marker CAS
-	// would leave EgressPromoted set with no rows landed. Merge's own WHERE
-	// guard stays the atomic backstop for the read-then-write race.
+	// Cap pre-check, answered before any write; the store's own guard stays the atomic backstop for the
+	// read-then-write race.
 	if len(ws.Requirements)+len(add) > maxWorkspaceRequirements {
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonRecordPromoteCapReached, "promotion would exceed the requirements cap (max 256) — prune the contract first")
 		return
 	}
 
-	// M4: the record-entry CAS runs FIRST — only once it succeeds do we apply
-	// the requirements widening below (MergeWorkspaceRequirements — NOT the
-	// ApprovedEgress lane, which promotion no longer writes). A CAS miss (the
-	// recording changed concurrently) must leave egress untouched, not
-	// widen-then-409. Guarded on `recorded`: if a re-record superseded this
-	// capture between the operator's read and the click, the marker (and the
-	// response) must not resurrect the stale entry.
-	//
-	// OR'd with the PRIOR value (not overwritten): a click whose entire
-	// wantHosts set is already in `existing` (every one deduped away above,
-	// promoted staying empty) must not flip the marker — a genuine earlier
-	// promotion must never be un-set by a later no-op click against the same
-	// (immutable-once-recorded) observations. EgressPromoted means "this
-	// session HAS ever promoted something real", not "this specific click
-	// did".
-	priorPromoted := res.EgressPromoted
-	res.EgressPromoted = priorPromoted || len(promoted) > 0
-	updated, applied, perr := s.putRecordResult(r.Context(), id, taskKey, res, recordStatusRecorded, res.RunID)
-	if perr != nil {
-		writeServerError(w, r, "persist promotion marker", perr)
-		return
-	}
-	if !applied {
-		writeErrorReason(w, http.StatusConflict, reasonRecordPromoteConflict, "recording changed concurrently (re-record in progress?) — reload and retry")
-		return
-	}
-
+	// Promotion is ONE guarded store write (store.RecordPromoter): the requirements rows and the EgressPromoted marker land
+	// together, only while the entry is still the `recorded` one this click read, so a click that loses a race to the cap
+	// or to a re-record changes nothing — it can never clear a marker another click set. A click with nothing new to
+	// promote (everything deduped or plumbing) writes nothing at all: EgressPromoted means "this session HAS ever promoted
+	// something real", not "this click did", and a whole-entry rewrite from this click's earlier read could undo a marker a
+	// concurrent promotion set meanwhile.
+	updated := ws
 	if len(promoted) > 0 {
-		wsAfter, serr := s.cfg.Store.MergeWorkspaceRequirements(r.Context(), id, add)
-		if serr != nil {
-			// The CAS above already committed EgressPromoted=true,
-			// but the widening it claims did NOT land — compensate by writing
-			// the marker back to its pre-click value (best-effort; the CAS
-			// gate against a concurrent re-record already happened above, so
-			// this second write only ever restores what was already there).
-			res.EgressPromoted = priorPromoted
-			if _, _, cerr := s.putRecordResult(r.Context(), id, taskKey, res, recordStatusRecorded, res.RunID); cerr != nil {
-				slog.ErrorContext(r.Context(), "wardynd: promote-egress marker left set after a failed requirements merge",
-					slog.String("workspace_id", id.String()), slog.Any("err", cerr))
-			}
-			if errors.Is(serr, store.ErrConflict) {
-				writeErrorReason(w, http.StatusUnprocessableEntity, reasonRecordPromoteCapReached, "promotion would exceed the requirements cap (max 256) — prune the contract first")
-				return
-			}
-			writeServerError(w, r, "merge requirements", serr)
+		atomic, ok := s.cfg.Store.(store.RecordPromoter)
+		if !ok {
+			writeServerError(w, r, "promote egress", errors.New("store cannot promote egress in one guarded write"))
 			return
 		}
-		updated.Requirements = wsAfter.Requirements
-		updated.EffectiveRequirements = wsAfter.EffectiveRequirements
+		wsAfter, applied, perr := atomic.PromoteWorkspaceEgress(r.Context(), id, taskKey, res.RunID, add)
+		if errors.Is(perr, store.ErrConflict) {
+			writeErrorReason(w, http.StatusUnprocessableEntity, reasonRecordPromoteCapReached, "promotion would exceed the requirements cap (max 256) — prune the contract first")
+			return
+		}
+		if perr != nil {
+			writeServerError(w, r, "promote egress", perr)
+			return
+		}
+		if !applied {
+			writeErrorReason(w, http.StatusConflict, reasonRecordPromoteConflict, "recording changed concurrently (re-record in progress?) — reload and retry")
+			return
+		}
+		updated = wsAfter
+	}
+	if len(promoted) > 0 {
 		auditData := map[string]any{"domains": promoted, "source": "record:" + taskKey}
 		if len(skipped) > 0 {
 			auditData["skipped"] = skipped

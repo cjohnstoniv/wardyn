@@ -265,6 +265,9 @@ type AgentRun struct {
 	// Containers are the run's extra containers (run_containers). Set on the row create returns and on the
 	// 201; a read of the run does not load them (store.RunContainers does).
 	Containers []RunExtraContainer `json:"containers,omitempty"`
+	// PodAdoption is the terms of a run that adopts a pod Wardyn released (run_pod_adoptions). Set on the row
+	// create returns; a read of the run does not load it (store.RunPodAdoption does).
+	PodAdoption *RunPodAdoption `json:"-"`
 	// Interactive marks a human-driven run: sandbox comes up RUNNING, no task exec'd, no completion watcher.
 	Interactive bool `json:"interactive"`
 	// Experience is the canonical run mode chosen at launch (0.9 New Run), frozen at create and never re-derived. Empty for a run from an older client or before 0.9;
@@ -276,6 +279,12 @@ type AgentRun struct {
 	// CorrelationID is the caller's own reference for the run (POST /runs correlation_id), stored once at create. It rides in the
 	// data of the run's audit rows as they reach the audit sinks, never in the stored row, and is never a metric label.
 	CorrelationID string `json:"correlation_id,omitempty"`
+	// Client and Environment are what the run's launcher declared at create (POST /runs client and environment), stored
+	// once and fixed for the run's life; a child run has its parent's. Each is "" or a Kubernetes label value (1 to 63
+	// letters, digits, '-', '_' or '.', starting and ending with a letter or digit). Declared, not verified. The audit
+	// sinks stamp them on the run's rows as data.run_client and data.run_environment, and its gateway tokens carry them.
+	Client      string `json:"client,omitempty"`
+	Environment string `json:"environment,omitempty"`
 	// PolicyDigest is the SHA-256 of the run's current effective policy (RunPolicySpec.Digest), written at dispatch, just before
 	// the run.policy.resolve row that records that policy, and moved by each revive to the policy its run.policy.generation row
 	// records. The run's later audit rows carry their own policy's digest as data.policy_digest. Empty for a run not yet
@@ -361,6 +370,9 @@ type AgentRun struct {
 	// CreatedViaActor is the agent that portal named when it launched the run (the subject and issuer of the
 	// identity provider token the portal held for it); nil when it named none. It is recorded, never authorised.
 	CreatedViaActor *DelegationActor `json:"created_via_actor,omitempty"`
+	// CreatedViaTrust is the inbound trust whose api_runs token created this run; set at create, never changed, never on
+	// the wire. Read by the own-trust rule.
+	CreatedViaTrust *uuid.UUID `json:"-"`
 	// PortalDrives marks a run that mounted a drive allocated to the portal in CreatedVia. Set at create, never
 	// changed, and not part of the wire: a run that carries it is reachable only through that portal.
 	PortalDrives bool `json:"-"`
@@ -415,6 +427,11 @@ type AgentRun struct {
 	// TraceID is a traced run's W3C trace id, 32 lowercase hex digits that wardynd minted once at create
 	// (features.run_tracing); "" for an untraced run.
 	TraceID string `json:"trace_id,omitempty"`
+	// ParentRunID is the run that started this one as a child run, RootRunID the tree's first run, and ChildDepth
+	// how many runs are above it (0 for a run no run started, at most 3). Written once at create.
+	ParentRunID *uuid.UUID `json:"parent_run_id,omitempty"`
+	RootRunID   *uuid.UUID `json:"root_run_id,omitempty"`
+	ChildDepth  int        `json:"child_depth,omitempty"`
 }
 
 // GrantKind enumerates broker-mintable credential kinds.
@@ -705,6 +722,11 @@ type ApprovalRequest struct {
 	// to take over), and HandedBackAt is when they handed control back. Empty/nil on every other kind.
 	TakeoverHolder string     `json:"takeover_holder,omitempty"`
 	HandedBackAt   *time.Time `json:"handed_back_at,omitempty"`
+	// Surface and App are where the person who holds an APPROVED human_takeover row drives ("desktop" or
+	// "terminal") and the UI app a desktop means, the server's own answer as the take over gave it, projected on
+	// the list read and never stored. Empty on every other row, and when the run cannot be read.
+	Surface string `json:"surface,omitempty"`
+	App     string `json:"app,omitempty"`
 }
 
 // The layers ApprovalRequest.WallsBlockLayer names, each with the reason an approve it blocks answers.
@@ -842,6 +864,10 @@ type APIToken struct {
 	RevokedAt       *time.Time `json:"revoked_at,omitempty"`
 	ExpiresAt       *time.Time `json:"expires_at,omitempty"` // nil = never expires; an expired token authenticates nothing
 	MintedBy        string     `json:"minted_by,omitempty"`  // admin who minted this for its owner; empty when the owner minted it
+	// Sponsor and SponsorSince are the sponsorship a service identity's token was made under; empty on every other
+	// token and on one an earlier release made, which stands for the identity's sponsor.
+	Sponsor      string     `json:"sponsor,omitempty"`
+	SponsorSince *time.Time `json:"sponsor_since,omitempty"`
 	// Disposition is where an admin-minted token stands, derived at read (#1508); empty on any other token.
 	Disposition TokenDisposition `json:"disposition,omitempty"`
 	// ServiceIdentity names the service identity an admin linked this token to, set with Disposition on

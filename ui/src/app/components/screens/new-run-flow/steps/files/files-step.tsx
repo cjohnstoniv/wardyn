@@ -287,10 +287,9 @@ export function FilesStep({ go, createUserDrive }: NewRunScreenProps & Pick<AddD
           )}
         </FilesGroup>
         {attempted && empty && (
-          <p className="flex items-start gap-1.5 rounded-lg border border-[color-mix(in_srgb,var(--danger)_40%,var(--border))] bg-danger-subtle px-[13px] py-[11px] text-sm text-danger">
-            <TriangleAlert className="mt-0.5 size-3.5 flex-none" aria-hidden="true" />
+          <Notice tone="danger" compact>
             {NR_FILES.CHOOSE_FILES}
-          </p>
+          </Notice>
         )}
         <StartingFolder
           items={items}

@@ -45,11 +45,13 @@ import { OperatorProvider } from "../../wardyn/operator-context";
 import { ComponentsScreen } from "./components-screen";
 import { aheadByHours } from "../../../lib/test-clock";
 import { STATES } from "../../wardyn/states";
+import { COMPONENTS_ADMIN } from "../../wardyn/copy/components-admin";
+import { OPERATOR_ONLY_REASON } from "../../wardyn/copy";
 
 const ID1 = "11111111-1111-4111-8111-111111111111";
 const ID2 = "22222222-2222-4222-8222-222222222222";
 const NEW_ID = "99999999-9999-4999-8999-999999999999";
-const NOBODY_YET = "Nobody yet. Add a person, group or user type below to let them use this component.";
+const NOBODY_YET = COMPONENTS_ADMIN.NOBODY_YET;
 
 const comp = (over: Partial<Component> = {}): Component => ({
   id: ID1,
@@ -155,7 +157,7 @@ describe("catalog", () => {
   it("a 403 is the tier, not an outage: no Retry, no Add", async () => {
     listMock.mockRejectedValue(new HttpError(403, "forbidden"));
     renderScreen();
-    expect(await screen.findByText("Requires the admin role.")).toBeInTheDocument();
+    expect(await screen.findByText(OPERATOR_ONLY_REASON)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Add component" })).toBeNull();
   });
@@ -379,7 +381,7 @@ describe("delete", () => {
     expect(within(dialog).getByText("Delete Payments API?")).toBeInTheDocument();
     expect(removeMock).not.toHaveBeenCalled();
     listMock.mockResolvedValue([]);
-    await userEvent.click(within(dialog).getByRole("button", { name: "Delete component" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: COMPONENTS_ADMIN.DELETE_CONFIRM }));
     await waitFor(() => expect(removeMock).toHaveBeenCalledWith(ID1));
     expect(await screen.findByText("No components yet")).toBeInTheDocument();
     expect(toastSuccess).toHaveBeenCalledWith("Component deleted.");
@@ -392,7 +394,7 @@ describe("delete", () => {
     renderScreen();
     await userEvent.click(await screen.findByRole("button", { name: "Delete Payments API" }));
     const dialog = await screen.findByRole("alertdialog");
-    const confirm = within(dialog).getByRole("button", { name: "Delete component" });
+    const confirm = within(dialog).getByRole("button", { name: COMPONENTS_ADMIN.DELETE_CONFIRM });
     await userEvent.click(confirm);
     expect(confirm).toBeDisabled();
     await userEvent.click(confirm);
@@ -408,7 +410,7 @@ describe("delete", () => {
     removeMock.mockRejectedValue(new HttpError(500, "boom"));
     renderScreen();
     await userEvent.click(await screen.findByRole("button", { name: "Delete Payments API" }));
-    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Delete component" }));
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: COMPONENTS_ADMIN.DELETE_CONFIRM }));
     await waitFor(() => expect(toastError).toHaveBeenCalled());
     expect(screen.getByText("Payments API")).toBeInTheDocument();
   });

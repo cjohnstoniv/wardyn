@@ -19,7 +19,7 @@ import (
 // (PF-21: nothing an unknown group could have been hiding means nothing to
 // refuse), so it is the control's own switch rather than a second fixture.
 type staleAuditStore struct {
-	store.Store
+	unsupportedRunStore
 	hasGroupTier bool
 }
 

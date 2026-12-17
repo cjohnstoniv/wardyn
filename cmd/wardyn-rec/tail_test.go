@@ -10,11 +10,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/cjohnstoniv/wardyn/internal/recording"
 )
 
 const tailHeader = `{"version":2,"width":80,"height":24,"timestamp":1700000000}` + "\n"
@@ -28,6 +31,7 @@ type upload struct {
 type partServer struct {
 	mu      sync.Mutex
 	got     []upload
+	finals  []string // recording.FinalHeader of each PUT in got, "" when absent
 	status  int
 	onFirst func()
 	srv     *httptest.Server
@@ -39,6 +43,7 @@ func newPartServer(t *testing.T) *partServer {
 		b, _ := io.ReadAll(r.Body)
 		ps.mu.Lock()
 		ps.got = append(ps.got, upload{r.URL.Path, string(b)})
+		ps.finals = append(ps.finals, r.Header.Get(recording.FinalHeader))
 		first := len(ps.got) == 1 && ps.onFirst != nil
 		status := ps.status
 		ps.mu.Unlock()
@@ -53,6 +58,13 @@ func newPartServer(t *testing.T) *partServer {
 	}))
 	t.Cleanup(ps.srv.Close)
 	return ps
+}
+
+// finalMarks is the final-part header of each upload so far, in order.
+func (ps *partServer) finalMarks() []string {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	return append([]string(nil), ps.finals...)
 }
 
 func (ps *partServer) uploads() []upload {
@@ -185,8 +197,8 @@ func TestTailUploader_IntervalTrigger(t *testing.T) {
 	if d := time.Until(tu.due); d > partWait(2) || d < partWait(2)-time.Minute {
 		t.Errorf("the next interval was not re-armed to part 2's wait %v: due in %v", partWait(2), d)
 	}
-	if err := tu.flush(true); err != nil || len(ps.uploads()) != 1 {
-		t.Fatalf("final flush with nothing new sent a part: err=%v parts=%d", err, len(ps.uploads()))
+	if err := tu.flush(true); err != nil || len(ps.uploads()) != 2 {
+		t.Fatalf("final flush with nothing new: err=%v parts=%d, want the header-only part 2", err, len(ps.uploads()))
 	}
 }
 
@@ -404,6 +416,9 @@ func TestTailUploader_EveryPartReprefixesTheHeader(t *testing.T) {
 	if got := joinParts(t, ups); got != string(file) {
 		t.Fatalf("joined parts =\n%q\nwant the cast file\n%q", got, file)
 	}
+	if got, want := ps.finalMarks(), []string{"", "", "", "4"}; !slices.Equal(got, want) {
+		t.Errorf("final marks = %q, want %q", got, want)
+	}
 }
 
 // faultServer stores parts by path, replacing on a repeat like the control
@@ -572,7 +587,7 @@ func TestPutCast_UsesTheBodysTimeout(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	body := make([]byte, uploadMinBytesPerSec/2) // earns 500ms on top of the floor
-	if err := putCast(body, srv.URL, ""); err != nil {
+	if err := putCast(body, srv.URL, "", 0); err != nil {
 		t.Fatalf("a PUT inside its body's deadline failed: %v", err)
 	}
 }

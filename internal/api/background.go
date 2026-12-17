@@ -52,30 +52,17 @@ func (s *Server) sshGoTracked(fn func()) {
 	})
 }
 
-// backgroundShutdownBudget bounds WaitBackground. killCascadeTimeout
-// (runs_lifecycle.go) is the longest bound most goroutines tracked by
-// goBackground give themselves internally (killTeardownTail's own
-// detach+bound, or finishHarnessLoginLaunch's dispatch). killSignInRunAfterCapture
-// (ssotoken.go) is the one exception with an inner bound of its OWN, and it
-// loops: each of up to supersedeCASAttempts passes is a run read
-// (signInCaptureReadTimeout) plus killRunCascade (killCascadeTimeout, claim and
-// teardown under one shared bound), so the strict ceiling is
-// supersedeCASAttempts * (signInCaptureReadTimeout + killCascadeTimeout), 105s.
-// This constant is one pass of that sum. The loop checks BaseCtx before every
-// pass and BaseCtx is cancelled before WaitBackground, so a shutdown lets the
-// pass under way finish and starts no further one: the goroutine outlives
-// shutdown by at most one pass, which this budget covers. A pass that loses its
-// swap to the launch moving the run forward tears nothing down, so the retries
-// the shutdown skips are the cheap ones; the run is then ended by its 30-minute
-// idle cap (harnessLoginIdleCap). A single pass whose store calls all ran to their full
-// timeouts can still pass the budget and is abandoned with the WARN below. The
-// budget is not sized to 105s because HTTPShutdownTimeout, this budget and the audit
-// flush must fit the 70s termination grace (TestShutdownGraceCoversTheBudget).
-//
-// finishCreateRunLaunch has no such inner bound: a devcontainer build may take
-// imageBuildTimeout (30 minutes). The budget still applies to it, so a shutdown
-// during a long build is abandoned with the WARN below, and the run it leaves
-// non-terminal is picked up by ReconcileOnBoot's passes (reconcile.go).
+// backgroundShutdownBudget bounds WaitBackground. killCascadeTimeout (runs_lifecycle.go) is the longest bound most goBackground
+// goroutines give themselves (killTeardownTail, finishHarnessLoginLaunch's dispatch). killSignInRunAfterCapture (ssotoken.go) is
+// the one exception with an inner bound of its OWN, and it loops: each of up to supersedeCASAttempts passes is a run read
+// (signInCaptureReadTimeout) plus killRunCascade (killCascadeTimeout), so the strict ceiling is supersedeCASAttempts *
+// (signInCaptureReadTimeout + killCascadeTimeout), 105s; this constant is one pass of that sum. BaseCtx is checked before every
+// pass and cancelled before WaitBackground, so shutdown lets the pass under way finish and starts no further one: the goroutine
+// outlives shutdown by at most one pass. A pass that loses its swap tears nothing down (the run ends by its idle cap,
+// harnessLoginIdleCap); one whose store calls all hit their timeouts can still pass the budget and is abandoned with the WARN
+// below. Not sized to 105s because HTTPShutdownTimeout, this budget and the audit flush must fit the 70s termination grace
+// (TestShutdownGraceCoversTheBudget). finishCreateRunLaunch has no inner bound (a devcontainer build may take imageBuildTimeout):
+// a shutdown mid-build is abandoned with the WARN below, and ReconcileOnBoot picks up the run it leaves non-terminal.
 const backgroundShutdownBudget = killCascadeTimeout + killRevokeTimeout + signInCaptureReadTimeout
 
 // BackgroundShutdownBudget is backgroundShutdownBudget. cmd/wardynd waits for

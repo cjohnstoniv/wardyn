@@ -21,7 +21,7 @@ import (
 // racedScheduleResumeStore runs race, another request's change, just before the resume it delegates, so the resume
 // finds nothing to change and reports false.
 type racedScheduleResumeStore struct {
-	store.PG
+	PG   store.PG
 	race func()
 }
 
@@ -39,11 +39,11 @@ func TestRunScheduleResume_DeletedMeanwhileIsNotFound_PG(t *testing.T) {
 	if code, body := e.routeAs(e.person, http.MethodPost, v.ID, "pause"); code != http.StatusOK {
 		t.Fatalf("pause = %d %s", code, body)
 	}
-	e.srv.cfg.Store = racedScheduleResumeStore{PG: e.pg, race: func() {
+	e.srv.cfg.Store = overPG(racedScheduleResumeStore{PG: e.pg, race: func() {
 		if gone, err := e.pg.DeleteRunSchedule(context.Background(), v.ID); err != nil || gone == nil {
 			t.Errorf("the concurrent delete = %v, %v", gone, err)
 		}
-	}}
+	}})
 	w := e.call(e.person, http.MethodPost, "/api/v1/run-schedules/"+v.ID.String()+"/resume", "")
 	if w.Code != http.StatusNotFound || errorReason(w) != reasonRunScheduleNotFound {
 		t.Fatalf("resume of a schedule deleted meanwhile = %d %s, want 404 %s", w.Code, w.Body, reasonRunScheduleNotFound)
@@ -58,13 +58,13 @@ func TestRunScheduleResume_ResumedMeanwhileAnswersTheCurrentRow_PG(t *testing.T)
 	if code, body := e.routeAs(e.person, http.MethodPost, v.ID, "pause"); code != http.StatusOK {
 		t.Fatalf("pause = %d %s", code, body)
 	}
-	e.srv.cfg.Store = racedScheduleResumeStore{PG: e.pg, race: func() {
+	e.srv.cfg.Store = overPG(racedScheduleResumeStore{PG: e.pg, race: func() {
 		sc := e.schedule(v.ID)
 		if _, ok, err := e.pg.ResumeRunSchedule(context.Background(), v.ID, sc.Authority, time.Now(),
 			func(cur store.RunSchedule) time.Time { return cur.NextAt }); err != nil || !ok {
 			t.Errorf("the concurrent resume = %v, %v", ok, err)
 		}
-	}}
+	}})
 	w := e.call(e.person, http.MethodPost, "/api/v1/run-schedules/"+v.ID.String()+"/resume", "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("resume = %d %s, want 200", w.Code, w.Body)

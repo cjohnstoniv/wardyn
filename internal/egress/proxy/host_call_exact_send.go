@@ -25,7 +25,10 @@ func (p *Proxy) sendExactOnce(req *http.Request) (*http.Response, error) {
 	ctx, head := tapResponseHead(ctx, p.exactTransport.MaxResponseHeaderBytes)
 	resp, err := sendExactOn(p.exactTransport, req.WithContext(ctx))
 	if err == nil {
-		head.stripFolded(resp)
+		if err = head.stripFolded(resp); err != nil {
+			_ = resp.Body.Close()
+			return nil, err
+		}
 		return resp, nil
 	}
 	sniffed := errors.Is(err, errPeerSpeaksH2)
@@ -34,6 +37,7 @@ func (p *Proxy) sendExactOnce(req *http.Request) (*http.Response, error) {
 	}
 	tlsLane := req.URL.Scheme == "https"
 	mm := &h2MismatchError{err: err, hadTLS: tlsLane, notResent: true}
+	forgetSent(req) // the HTTP/1 attempt reached a peer that speaks only HTTP/2, and it is not sent again
 	if !sniffed {
 		mm.alpn, _ = alpnState()
 	}

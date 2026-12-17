@@ -520,7 +520,7 @@ func TestSandboxConfirmed_VetsTheRunnersSensorReply(t *testing.T) {
 		spec.ProxyConfig.GuestSensorToken = tc.token
 		done := make(chan bool, 1)
 		go func() {
-			done <- g.srv.sandboxConfirmed(context.Background(), g.createCtx, g.d.run, spec, &g.sb, g.start, gateDrives)
+			done <- g.srv.sandboxConfirmed(context.Background(), g.createCtx, g.d.run, spec, &g.sb, g.start, gateDrives, nil)
 		}()
 		g.d.answered(t)
 		postLoaded(t, g.srv, g.d.run.ID, g.d.jti, fakeProxyConfigSHA256)

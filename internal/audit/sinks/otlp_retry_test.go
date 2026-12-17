@@ -109,6 +109,9 @@ func TestOTLPSink_RetryAfterDelaysTheNextAttempt(t *testing.T) {
 		for len(arrivals()) < 2 && time.Now().Before(deadline) {
 			time.Sleep(10 * time.Millisecond)
 		}
+		// The collector stamps an arrival before it answers, so let the 200 reach the
+		// sink: cancelling first fails the in-flight attempt and counts it as a drop.
+		time.Sleep(200 * time.Millisecond)
 		cancel()
 		<-done
 		at := arrivals()

@@ -21,7 +21,7 @@ import (
 // time left on its deadline and whether its context had ended, and answers
 // that no beat exists.
 type sensorAskStore struct {
-	store.Store
+	unsupportedRunStore
 	action, actor string
 	actorType     types.ActorType
 	left          time.Duration

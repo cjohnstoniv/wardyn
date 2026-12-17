@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import * as AsciinemaPlayer from "asciinema-player";
 import type { Recording } from "../../lib/types";
@@ -72,14 +72,20 @@ describe("TerminalPlayer", () => {
   it("makes the playback speed one Tab stop that the arrow keys move", async () => {
     render(<TerminalPlayer recording={rec()} />);
     const speed = (x: number) => screen.getByRole("radio", { name: `${x}x speed` });
-    expect(speed(1)).toHaveAttribute("tabindex", "0");
-    expect(speed(2)).toHaveAttribute("tabindex", "-1");
-    speed(1).focus();
-    await userEvent.keyboard("{ArrowRight}");
+    await userEvent.tab();
+    expect(speed(1)).toHaveFocus();
+    // Held, because Radix moves focus on a timer and only checks while the key is still down.
+    await userEvent.keyboard("{ArrowRight>}");
+    await waitFor(() => expect(speed(2)).toHaveAttribute("aria-checked", "true"));
+    await userEvent.keyboard("{/ArrowRight}");
     expect(speed(2)).toHaveFocus();
-    expect(speed(2)).toHaveAttribute("aria-checked", "true");
-    await userEvent.keyboard("{End}");
+    await userEvent.keyboard("{End>}");
+    await waitFor(() => expect(speed(4)).toHaveAttribute("aria-checked", "true"));
+    await userEvent.keyboard("{/End}");
     expect(speed(4)).toHaveFocus();
+    // One Tab stop for the whole group: the next Tab leaves it.
+    await userEvent.tab();
+    expect(screen.getByRole("button", { name: "Download recording (.cast)" })).toHaveFocus();
   });
 
   // A speed change rebuilds the player, which used to start again from the beginning, paused.

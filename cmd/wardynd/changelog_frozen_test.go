@@ -266,11 +266,10 @@ func (a changelogRelease) after(b changelogRelease) bool {
 
 // changelogMaintainedLines are the minor lines below this tree's own that still get patch releases. A tag of such a
 // line, like a tag of the tree's own line, needs its section only once this tree has merged it or a newer tag of its
-// line: a patch tagged since the last forward-port is not ported yet. "0.10" joins in the release commit that moves
-// this tree to 0.11 (0.11.0-rc.1) and leaves when 0.10.x stops getting patches, about four weeks after 0.11.0. When
-// the tree moves to 0.12, "0.11" joins in the commit that opens 0.12, with a case in
-// TestChangelogTagGuardFollowsVersionLines. A line forgotten here is loud: its next unported tag reds the guard.
-var changelogMaintainedLines = []string{"0.10"}
+// line: a patch tagged since the last forward-port is not ported yet. "0.10" left when 0.10.x stopped getting patches
+// (it is end of life); "0.11" joined for the 0.12 line (0.12.0-rc.1), whose patches come from release/0.11, with a case
+// in TestChangelogTagGuardFollowsVersionLines. A line forgotten here is loud: its next unported tag reds the guard.
+var changelogMaintainedLines = []string{"0.11"}
 
 // changelogLines parses this tree's version and the maintained list, which may name only lines below it.
 func changelogLines(own string, maintained []string) (changelogRelease, []changelogLine, error) {
@@ -455,6 +454,8 @@ func TestChangelogTagGuardFollowsVersionLines(t *testing.T) {
 		{"0.10 left off the list is loud", "0.11.0-rc.1", nil, "v0.10.4 v0.10.5 v0.11.0-rc.1", "v0.10.4 v0.11.0-rc.1", "0.10.4 0.11.0-rc.1", "v0.10.5"},
 		{"an own-line candidate below the watermark, not an ancestor, without its section", "0.10.2", nil, "v0.10.0-rc.26 v0.10.2", "v0.10.2", "0.10.2", "v0.10.0-rc.26"},
 		{"the release commit before its tag", "0.11.0-rc.1", []string{"0.10"}, "v0.10.4", "v0.10.4", "0.10.4", ""},
+		{"0.11 patches stay maintained under 0.12", "0.12.0-rc.1", []string{"0.11"}, "v0.10.9 v0.11.3 v0.11.4 v0.12.0-rc.1", "v0.11.3 v0.12.0-rc.1", "0.10.9 0.11.3 0.12.0-rc.1", ""},
+		{"0.11 left off the list is loud under 0.12", "0.12.0-rc.1", nil, "v0.11.3 v0.11.4 v0.12.0-rc.1", "v0.11.3 v0.12.0-rc.1", "0.11.3 0.12.0-rc.1", "v0.11.4"},
 		{"a final outranks its candidates", "0.10.2", nil, "v0.10.2-rc.1 v0.10.2", "v0.10.2-rc.1", "0.10.2-rc.1", ""},
 	}
 	for _, c := range cases {

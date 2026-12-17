@@ -25,6 +25,7 @@ vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 import { HttpError } from "../../../lib/api/core";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { MyRunnerCard } from "./my-runner-card";
+import { MY_RUNNER } from "../../wardyn/copy/runners";
 
 const WAITING = {
   id: "r-mbp",
@@ -94,7 +95,7 @@ describe("My runner failure hold", () => {
     await tick();
     expect(listMineMock).toHaveBeenCalledTimes(2);
     expect(screen.getByText("1 waiting for you to claim")).toBeInTheDocument();
-    expect(screen.queryByText("Couldn't load your runners.")).not.toBeInTheDocument();
+    expect(screen.queryByText(MY_RUNNER.FETCH_FAILED)).not.toBeInTheDocument();
   });
 
   it("after a failed first read, Retry keeps the error sentence on screen until the answer", async () => {

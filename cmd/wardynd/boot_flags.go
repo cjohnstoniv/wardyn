@@ -350,7 +350,10 @@ type bootFlags struct {
 	awsSigV4AtProxy *string
 	// awsSigV4Required is WARDYN_AWS_SIGV4_REQUIRED, the placements whose AWS lanes must be re-signed at the
 	// proxy (api.ParseAWSSigV4Required, resolveAWSSigV4Required).
-	awsSigV4Required   *string
+	awsSigV4Required *string
+	// awsSignIn is WARDYN_AWS_SIGNIN, where an AWS sign-in runs: server (in wardynd) or sandbox
+	// (api.ResolveAWSSignIn, resolveAWSSignIn).
+	awsSignIn          *string
 	allowTestEndpoints *bool
 	// ssoRefresh is the AWS SSO renewal tuning, validated at boot.
 	ssoRefresh awsSSORefreshFlags
@@ -504,6 +507,10 @@ type bootFlags struct {
 	uiListen         *string
 	uiAdvertise      *string
 	uiOriginTemplate *string
+	// uiListenTyped is -ui-sandbox-listen as written, kept by pinListenFlags before it pins uiListen. The
+	// gateway's fallback URLs (api.Config.UIListenAddr) name that host, so a browser on localhost stays
+	// same-site with a console on localhost; the socket is bound at the pinned uiListen.
+	uiListenTyped string
 	// uiSessionTTL bounds the relay session cookie — see api.Config.UISessionTTL.
 	uiSessionTTL *time.Duration
 	// uiStripCookies is the relay's inbound cookie policy — see
@@ -606,7 +613,7 @@ func parseBootFlags() *bootFlags {
 		cliArtifactBase:        flagEnv("cli-artifact-base", "WARDYN_CLI_ARTIFACT_BASE", "", "internal mirror (https://) of the release assets, published on the anonymous /healthz as cli_artifact_base so the console's install line and 'wardyn runner setup' fetch from it: <base>/v<version>/<asset>. Empty (default) publishes none"),
 		orgCAFingerprints:      flagEnv("org-ca-fingerprints", "WARDYN_ORG_CA_FINGERPRINTS", "", "comma-separated sha256:<hex> fingerprints of the organisation's CA certificates, published on the anonymous /healthz as org_ca_fingerprints for people to compare with what 'wardyn ca add' prints. Empty (default) publishes none"),
 		demoVideoBaseURL:       flagEnv("demo-video-base-url", "WARDYN_DEMO_VIDEO_BASE_URL", "", "mirror base URL (https://) re-pointing the Getting Started demo episodes for an air-gapped deployment where github.com is unreachable. Empty (default) uses the two GitHub hosts"),
-		ageKey:                 flagEnv("age-key", "WARDYN_AGE_KEY", "", "age X25519 identity (AGE-SECRET-KEY-...) for the secret store; generated and logged if empty"),
+		ageKey:                 flagEnv("age-key", "WARDYN_AGE_KEY", "", "age identity for the secret store: a hybrid post-quantum key (AGE-SECRET-KEY-PQ-1...) or an older X25519 one (AGE-SECRET-KEY-1...); generated and logged if empty"),
 		platformKeyFile:        flagEnv("platform-key-file", "WARDYN_PLATFORM_KEY_FILE", "", "path to a second age identity that alone protects wardynd's signing, session and SSH host keys, and the key that seals every run's stored proxy config, when secrets are sealed locally. Empty (default): WARDYN_AGE_KEY protects both. Set on an existing install, run wardynd -rewrap -rewrap-adopt-boot-keys once; see docs/operations/secrets-and-keys.md"),
 		proxyImage:             flagEnv("proxy-image", "WARDYN_PROXY_IMAGE", "", "OCI image for the wardyn-proxy sidecar (docker runner)"),
 		proxyImageAMD64:        flagEnv("proxy-image-amd64", "WARDYN_PROXY_IMAGE_AMD64", "", "OCI image for the wardyn-proxy sidecar handed to a self-hosted runner that reports amd64 when it registers; empty gives it -proxy-image"),
@@ -711,6 +718,7 @@ func parseBootFlags() *bootFlags {
 		awsSSOProxyInject:      flagEnv("aws-sso-proxy-inject", "WARDYN_AWS_SSO_PROXY_INJECT", api.AWSSSOProxyInjectFlagDefault(), `"on": inject a captured AWS SSO session proxy-side, leaving only a placeholder in the sandbox. "off" was removed in 0.10.0 and refuses boot; an unrecognised value takes the default`),
 		awsSigV4AtProxy:        flagEnv("aws-sigv4-at-proxy", "WARDYN_AWS_SIGV4_AT_PROXY", api.AWSSigV4AtProxyFlagDefault, `"on" or "off": on, an AWS sign-in lane's sandbox holds a placeholder key pair and the proxy re-signs each AWS request with role credentials the sandbox never holds; a lane with a host the proxy cannot re-sign stays as it was. Applies to new dispatches only; anything but off, false, 0 or no is on`),
 		awsSigV4Required:       flagEnv("aws-sigv4-required", "WARDYN_AWS_SIGV4_REQUIRED", "", `a comma list of placements, remote and local: a run on a listed placement whose AWS lane the proxy cannot re-sign is refused at dispatch instead of getting role credentials in its sandbox. Needs -aws-sigv4-at-proxy on. Empty (default) refuses nothing`),
+		awsSignIn:              flagEnv("aws-signin", "WARDYN_AWS_SIGNIN", api.AWSSignInFlagDefault, `where an AWS sign-in runs: "server", wardynd asks AWS IAM Identity Center for the device code itself and needs to reach oidc.<region> and portal.sso.<region>, through -daemon-proxy-url where set; "sandbox", a sign-in sandbox runs the AWS CLI. Empty takes the default; any other value refuses boot`),
 		ssoRefresh:             registerAWSSSORefreshFlags(),
 		allowTestEndpoints:     flagBool("allow-test-endpoints", "WARDYN_ALLOW_TEST_ENDPOINTS", false, "acknowledge this is a TEST deployment; unlocks -aws-sso-endpoint-override and a model provider's unencrypted http:// bedrock.base_url, both refused otherwise. Never set on a deployment holding a real credential (default false)"),
 		// harnessLoginCPUMillis/harnessLoginMemoryMiB (#1100): see api.Config.HarnessLoginCPUMillis/HarnessLoginMemoryMiB.
@@ -736,11 +744,11 @@ func parseBootFlags() *bootFlags {
 		// 1h TTL (operators re-mint on rotation).
 		printGroundtruthToken: flagBool("print-groundtruth-token", "WARDYN_PRINT_GROUNDTRUTH_TOKEN", false, "mint and print a host-sensor token for wardyn-tetragon-ingest, then exit (default false)"),
 
-		// genAgeKey, when set, prints a freshly-generated age X25519 identity
-		// (AGE-SECRET-KEY-...) to stdout and exits — BEFORE any DSN/DB work — so
+		// genAgeKey, when set, prints a freshly-generated hybrid post-quantum age
+		// identity (AGE-SECRET-KEY-PQ-1...) to stdout and exits — BEFORE any DSN/DB work — so
 		// `docker run --rm wardyn/wardynd:local -gen-age-key` can mint a durable
 		// WARDYN_AGE_KEY with no Postgres.
-		genAgeKey: flagBool("gen-age-key", "WARDYN_GEN_AGE_KEY", false, "generate a fresh age X25519 identity (AGE-SECRET-KEY-...) to stdout for WARDYN_AGE_KEY, then exit; no Postgres required (default false)"),
+		genAgeKey: flagBool("gen-age-key", "WARDYN_GEN_AGE_KEY", false, "generate a fresh hybrid post-quantum age identity (AGE-SECRET-KEY-PQ-1...) to stdout for WARDYN_AGE_KEY, then exit; no Postgres required (default false)"),
 
 		ha: flagBool("ha", "WARDYN_HA", false, "multi-replica mode: skip the single-instance lock so several wardynd replicas can serve one database. Refused unless the runner is Kubernetes and the recording store is pg or off; the Helm chart sets it with ha.enabled (default false)"),
 
@@ -843,7 +851,7 @@ func parseBootFlags() *bootFlags {
 	// An empty -listen/WARDYN_LISTEN is not a bind — see normalizeListenAddr.
 	// Done HERE, once, so every listen classifier and the http.Server itself
 	// read the same real address instead of net/http's implicit 0.0.0.0:80.
-	*f.listen = normalizeListenAddr(*f.listen)
+	pinListenFlags(f)
 
 	finalizeBootFlags(f)
 	return f
@@ -916,4 +924,17 @@ func adminTokenStrengthRefusal(token, listen string) error {
 	return fmt.Errorf("refusing to start: WARDYN_ADMIN_TOKEN is %d bytes but the listen address %q is not loopback-only — "+
 		"the admin token is the super-admin credential and is reachable by anything that can connect, so it must be at least %d bytes; "+
 		"set a longer secret (e.g. `openssl rand -hex 32`) or bind loopback", len(token), listen, minAdminTokenLen)
+}
+
+// resolveAWSSignIn reads WARDYN_AWS_SIGNIN (api.ResolveAWSSignIn) and refuses boot for a value that is
+// neither server nor sandbox.
+func resolveAWSSignIn(f *bootFlags) (bool, error) {
+	if f.awsSignIn == nil {
+		return api.ResolveAWSSignIn("")
+	}
+	server, err := api.ResolveAWSSignIn(*f.awsSignIn)
+	if err != nil {
+		return false, fmt.Errorf("refusing to start: %w; set it to server or sandbox, or leave it empty for %s", err, api.AWSSignInFlagDefault)
+	}
+	return server, nil
 }

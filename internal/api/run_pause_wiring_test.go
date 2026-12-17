@@ -517,7 +517,7 @@ func TestRunPause_AWSReauthResolveResumesAPausedRun(t *testing.T) {
 		RequestedScope: json.RawMessage(`{"owner":"` + pauseOwner + `","provider":"` + awsSSOProvider + `"}`),
 		State:          types.ApprovalPending, RequestedAt: time.Now().UTC(),
 	}
-	if err := f.srv.resolveReauth(context.Background(), ap, pauseOwner, uuid.Nil); err != nil {
+	if err := f.srv.resolveReauth(context.Background(), ap, pauseOwner, reauthRef{}); err != nil {
 		t.Fatalf("resolveReauth: %v", err)
 	}
 	if _, thaws := f.rn.counts(); thaws != 1 {

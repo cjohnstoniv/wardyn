@@ -47,9 +47,11 @@ type verifiedAPIToken struct {
 //
 // inbound names the surface. The API passes false and refuses an inbound token before any other check, so
 // one can never act on a console route; the app gateway passes true and takes nothing else, so no API, CLI,
-// admin or portal credential ever calls a port. A bearer without apiTokenPrefix is refused on both.
+// admin or portal credential ever calls a port. A bearer with neither apiTokenPrefix nor controllerTokenPrefix is
+// refused on both, and so is one whose prefix disagrees with its owner: controllerTokenPrefix belongs to an identity
+// controller's tokens alone, and an identity controller holds no other.
 func (s *Server) verifyAPIToken(w http.ResponseWriter, r *http.Request, raw string, inbound bool) (verifiedAPIToken, *http.Request, tokenVerdict) {
-	if !strings.HasPrefix(raw, apiTokenPrefix) || s.cfg.Store == nil {
+	if !(strings.HasPrefix(raw, apiTokenPrefix) || strings.HasPrefix(raw, controllerTokenPrefix)) || s.cfg.Store == nil {
 		return verifiedAPIToken{}, r, tokenRefused
 	}
 	t, err := s.cfg.Store.GetAPITokenByRaw(r.Context(), raw)
@@ -57,19 +59,14 @@ func (s *Server) verifyAPIToken(w http.ResponseWriter, r *http.Request, raw stri
 		return verifiedAPIToken{}, r, tokenRefused
 	}
 	if err != nil {
-		// Visible server-side, because this 500s an entire authentication
-		// lane — every CI job and script holding a wdn_ token — and the
-		// only other evidence is a client complaint. writeError does not
-		// log, no audit row is written (there is no authenticated principal
-		// to attribute one to), and wardyn_store_up keeps scraping 1: that
-		// gauge answers a PING, which a pool passes while one table denies
-		// a read or one statement times out. A health signal that stays
-		// green through the outage it appears to cover argues AGAINST the
-		// operator's own evidence, so the honest fix is to say what the
-		// gauge asserts and give this lane its own series.
+		// Visible server-side, because this 500s an entire authentication lane (every CI job and script holding a
+		// wdn_ token) and the only other evidence is a client complaint. writeError does not log, no audit row is
+		// written (there is no authenticated principal to attribute one to), and wardyn_store_up keeps scraping 1:
+		// that gauge answers a PING, which a pool passes while one table denies a read or one statement times out.
+		// So this lane gets its own series.
 		//
-		// ERROR level by internal/audit/sink.go's own rule: a lost event is
-		// an ERROR-level fact an operator can alert on.
+		// ERROR level by internal/audit/sink.go's own rule: a lost event is an ERROR-level fact an operator can
+		// alert on.
 		slog.ErrorContext(r.Context(), "api: api-token lookup failed; this request could not be authenticated",
 			"error", err, "path", r.URL.Path)
 		s.metrics.authStoreErrorInc()
@@ -121,6 +118,11 @@ func (s *Server) verifyAPIToken(w http.ResponseWriter, r *http.Request, raw stri
 			s.answerStaleRoleStamp(w, r, t)
 			return verifiedAPIToken{}, r, tokenAnswered
 		}
+	}
+	// A token's prefix says whether its owner is an identity controller, and a mismatch either way is an unknown token:
+	// an older replica never serves a controller's wdk_ token, and a newer one never serves a controller's wdn_ one.
+	if strings.HasPrefix(raw, controllerTokenPrefix) != (v.service != nil && v.service.Controller) {
+		return verifiedAPIToken{}, r, tokenRefused
 	}
 	// Best effort by contract (see Store.TouchAPIToken): a failed touch must
 	// never fail an otherwise-valid request. "Last used" is an operator
@@ -175,19 +177,15 @@ func (s *Server) personTokenRefusal(ctx context.Context, t types.APIToken, now t
 			return personCLISessionEnded, nil
 		}
 	}
-	// The same cutoff the session lane obeys, applied to the token's
-	// created_at. Without it POST /sessions/revoke was a race the sweep
-	// could lose FOREVER: revokeAPITokensFor takes a ListAPITokens snapshot,
-	// and a mint whose INSERT commits after that snapshot is never reachable
-	// by that revoke again — a token minted without an expiry never ages out, so the escaped row is
-	// a permanent credential. Closing it on the READ side rather than by
-	// locking the writer also removes the sweep's dependence on winning the
-	// race at all: the sweep still runs (it is what makes GET /api/v1/tokens
-	// show the row revoked), but a row it missed no longer authenticates.
+	// The same cutoff the session lane obeys, applied to the token's created_at. Without it POST /sessions/revoke
+	// was a race the sweep could lose FOREVER: revokeAPITokensFor takes a ListAPITokens snapshot, and a mint whose
+	// INSERT commits after that snapshot is never reachable by that revoke again; a token minted without an expiry
+	// never ages out, so the escaped row is a permanent credential. Closing it on the READ side, not by locking the
+	// writer, means a row the sweep missed no longer authenticates (the sweep still runs: it is what makes GET
+	// /api/v1/tokens show the row revoked).
 	//
-	// A token created at or before the cutoff is not a credential; one
-	// minted AFTER it is, which is correct — that is a new credential the
-	// principal minted from a session that itself cleared the cutoff.
+	// A token created at or before the cutoff is not a credential; one minted AFTER it is, correctly: that is a new
+	// credential minted from a session that itself cleared the cutoff.
 	if s.cfg.SessionRevocations != nil {
 		// The same read asks whether the owner's identity is deactivated (a token has no epoch of
 		// its own: a suspension revokes the tokens it can see, and the mint guard refuses the rest).

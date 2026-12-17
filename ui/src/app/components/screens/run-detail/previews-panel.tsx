@@ -12,11 +12,13 @@
 // run_not_found from the ticket route is the console's own, and it is worded neutrally: the server answers the same
 // whether the preview is gone or the caller is not admitted.
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Check, Copy, ExternalLink, Globe, Lock, Plus, Trash2, Users, X } from "lucide-react";
 import { HttpError } from "../../../lib/api/core";
 import { health as healthApi } from "../../../lib/api/health";
 import { previews as previewsApi } from "../../../lib/api/previews";
 import { basePath } from "../../../lib/base-path";
+import { queryClient } from "../../../lib/query-client";
 import { relativeTime } from "../../../lib/format";
 import { isBackgroundRun, isServiceRun } from "../../../lib/run-entry";
 import { ADMIN_TOKEN_PRINCIPAL } from "../run-detail-support";
@@ -36,6 +38,7 @@ import { useOperatorResolved, usePrincipal } from "../../wardyn/operator-context
 import { Chip, WidgetCard } from "../../wardyn/primitives";
 import { RadioCard, RadioCardGroup } from "../../wardyn/radio-card";
 import { enterUIApp, openEnterTab } from "../run-detail-ssh";
+import { Notice } from "../../wardyn/notice";
 
 /** The name of the app the UI gateway presents for a preview of one port (types.PreviewAppPrefix + port). */
 const previewApp = (port: number) => `__preview-${port}`;
@@ -179,10 +182,9 @@ function PreviewRow({
         </div>
       </div>
       {failure && (
-        <div className="mt-2 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2.5">
-          <p className="text-xs font-medium text-foreground">{T.OPEN_FAILED(port)}</p>
-          <p className="mt-1.5 font-mono text-meta leading-relaxed text-muted-foreground">{failure}</p>
-        </div>
+        <Notice tone="warning" title={T.OPEN_FAILED(port)} className="mt-2">
+          <p className="font-mono text-meta leading-relaxed">{failure}</p>
+        </Notice>
       )}
     </div>
   );
@@ -200,8 +202,6 @@ export function PreviewsPanel({ run }: { run: RunDetail }) {
   const maxVisibility = setup?.features?.preview_max_visibility;
   const ceiling: "private" | "org" = maxVisibility === "org" || maxVisibility === "public" ? "org" : "private";
 
-  const [rows, setRows] = React.useState<RunPreview[] | null>(null);
-  const [loadError, setLoadError] = React.useState<string | null>(null);
   const [revoked, setRevoked] = React.useState<ReadonlySet<number>>(new Set());
   const [formOpen, setFormOpen] = React.useState<boolean | null>(null);
   const [port, setPort] = React.useState("");
@@ -213,22 +213,18 @@ export function PreviewsPanel({ run }: { run: RunDetail }) {
   const [failure, setFailure] = React.useState<Failure | null>(null);
 
   const runId = run.id;
-  React.useEffect(() => {
-    if (background) return;
-    let alive = true;
-    setRows(null);
-    setLoadError(null);
-    previewsApi
-      .list(runId)
-      .then((list) => alive && setRows(list))
-      .catch((e: unknown) => alive && setLoadError(serverText(e)));
-    return () => {
-      alive = false;
-    };
-  }, [runId, background]);
+  // One list per tile and run, read afresh for another run. A create edits the list in place rather than re-reading it.
+  const readId = React.useId();
+  const listKey = React.useMemo(() => ["previews", readId, runId, background], [readId, runId, background]);
+  const list = useQuery({ queryKey: listKey, queryFn: () => previewsApi.list(runId), enabled: !background }, queryClient);
+  // null until the list answers, and while it cannot be read.
+  const rows = list.data ?? null;
+  const loadError = list.isError ? serverText(list.error) : null;
 
   const upsert = (p: RunPreview) =>
-    setRows((prev) => [...(prev ?? []).filter((r) => r.port !== p.port), p].sort((a, b) => a.port - b.port));
+    queryClient.setQueryData<RunPreview[]>(listKey, (prev) =>
+      [...(prev ?? []).filter((r) => r.port !== p.port), p].sort((a, b) => a.port - b.port),
+    );
 
   async function create(e: React.FormEvent) {
     e.preventDefault();

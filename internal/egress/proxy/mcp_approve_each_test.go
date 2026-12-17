@@ -270,6 +270,39 @@ func TestMCPApproveEachHoldsAndForwards(t *testing.T) {
 	}
 }
 
+// TestMCPApproveEachRechecksPinWhenReleased: a call that passed the pins when it was held is refused, with the
+// descriptor-changed answer and row, if its tool's list entry changed while it waited. Nothing is sent.
+func TestMCPApproveEachRechecksPinWhenReleased(t *testing.T) {
+	f, cp := newEachFixture(t)
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		done <- f.post(t, mcpToken("codex-cli"), "linear", eachCall(1, "delete_issue", `{"id":"ENG-1"}`))
+	}()
+	for deadline := time.Now().Add(5 * time.Second); cp.count() != 1; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for the call to be held")
+		}
+	}
+	srv := f.p.mcp.servers["linear"]
+	srv.seen.mu.Lock()
+	srv.seen.byName = map[string]*toolPin{"delete_issue": {first: "sha256:aaaaaaaaaaaaaaaa", lastDigest: "sha256:bbbbbbbbbbbbbbbb", changed: true}}
+	srv.seen.mu.Unlock()
+	cp.decide(0, types.ApprovalApproved)
+	var rec *httptest.ResponseRecorder
+	select {
+	case rec = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the held call never finished")
+	}
+	if !strings.Contains(rec.Body.String(), mcpDescriptorChangedMessage) || f.up.hitCount() != 0 {
+		t.Fatalf("answer %q, upstream hits %d; want the descriptor-changed refusal and nothing sent", rec.Body, f.up.hitCount())
+	}
+	if d := findDecision(t, f.buf, "brokered:mcp:descriptor-changed"); d.Decision != egress.Deny ||
+		!strings.Contains(d.Cause, "first sha256:aaaaaaaaaaaa, now sha256:bbbbbbbbbbbb") {
+		t.Fatalf("row %+v", d)
+	}
+}
+
 // TestMCPApproveEachWindowsByHarness: the window a scope states is the harness's (Claude Code
 // longer than Codex CLI's 60 s tool timeout allows), and the sealed config's windows win.
 func TestMCPApproveEachWindowsByHarness(t *testing.T) {

@@ -155,13 +155,14 @@ const reasonModelProviderDeploymentInvalid = "model_provider_deployment_invalid"
 // POST /internal/* (internal.go, internal_live_run.go): the sidecar/proxy
 // surface, not the member-facing API.
 const (
-	reasonInternalDecisionLogInvalid = "internal_decision_log_invalid" // the egress decision log body did not decode, or a call-end record carried a decision's fields
-	reasonInternalDecisionUnrecorded = "internal_decision_unrecorded"  // the decision's egress row was neither written nor spooled; retry
-	reasonGroundtruthBatchInvalid    = "groundtruth_batch_invalid"     // the ground-truth batch body did not decode
-	reasonGroundtruthBatchTooLarge   = "groundtruth_batch_too_large"   // the batch named more than 1000 events
-	reasonGroundtruthActionNotKernel = "groundtruth_action_not_kernel" // an event's action lacks the required kernel. prefix
-	reasonGroundtruthActionRefused   = "groundtruth_action_refused"    // a gVisor stream event's action is not one of the six the stream writes (groundtruthActionRefusal)
-	reasonGroundtruthWriteFailed     = "groundtruth_write_failed"      // persisting a ground-truth event failed
+	reasonInternalDecisionLogInvalid        = "internal_decision_log_invalid"         // the egress decision log body did not decode, or a call-end record carried a decision's fields; an egress reservation's body did not decode
+	reasonInternalDecisionUnrecorded        = "internal_decision_unrecorded"          // the decision's egress row was neither written nor spooled; retry
+	reasonInternalMCPToolDigestsUnavailable = "internal_mcp_tool_digests_unavailable" // no store keeps first-seen MCP tool digests; the proxy keeps them in memory
+	reasonGroundtruthBatchInvalid           = "groundtruth_batch_invalid"             // the ground-truth batch body did not decode
+	reasonGroundtruthBatchTooLarge          = "groundtruth_batch_too_large"           // the batch named more than 1000 events
+	reasonGroundtruthActionNotKernel        = "groundtruth_action_not_kernel"         // an event's action lacks the required kernel. prefix
+	reasonGroundtruthActionRefused          = "groundtruth_action_refused"            // a gVisor stream event's action is not one of the six the stream writes (groundtruthActionRefusal)
+	reasonGroundtruthWriteFailed            = "groundtruth_write_failed"              // persisting a ground-truth event failed
 	// reasonInternalApprovalRequestInvalid, reasonUnsupportedInternalApprovalKind,
 	// reasonMissingRequestedScope and reasonReservedScopeKey are
 	// handleInternalRequestApproval's own refusals (internal.go); the latter
@@ -191,6 +192,9 @@ const (
 	reasonRunRenewReadFailed                  = "run_renew_read_failed"       // reading the run for the renew gate failed
 	reasonRunRenewStampFailed                 = "run_renew_stamp_failed"      // stamping the run's token-renewed marker failed
 	reasonRunRenewLeaseBusy                   = "run_renew_lease_busy"        // the run's runner lease is being sent by another holder; retry
+	reasonDeviceCertRefused                   = "run_device_cert_refused"     // a macOS sandbox's Mac no longer passes the MDM device-certificate check; final
+	reasonDeviceCertUnchecked                 = "run_device_cert_unchecked"   // the Mac's MDM device certificate could not be checked now; retry
+	reasonDeviceCertUnmatched                 = "run_device_cert_unmatched"   // the Mac's MDM device certificate chains to the CA but fails mdm_device_cert_match; final
 	// reasonInternalLivenessReadFailed is refuseTerminalRun's own 503
 	// (internal_live_run.go) — the shared /internal/* liveness gate every
 	// sidecar door runs through.
@@ -370,7 +374,9 @@ const (
 	reasonAuditInvalidActorType            = "audit_invalid_actor_type"
 	reasonAuditInvalidOrigin               = "audit_invalid_origin"
 	reasonAuditInvalidDestCategory         = "audit_invalid_dest_category"
+	reasonAuditInvalidCPContact            = "audit_invalid_cp_contact"
 	reasonAuditUnitTargetFilter            = "audit_unit_target_filter"
+	reasonAuditUnitDataFilter              = "audit_unit_data_filter"
 	reasonAuditInvalidExportForm           = "audit_invalid_export_form"
 	reasonAuditPartitionNotFound           = "audit_partition_not_found"
 	reasonAuditPartitionOpen               = "audit_partition_open"
@@ -639,6 +645,14 @@ const (
 	reasonRecordingTooLarge    = "recording_too_large"
 	reasonRecordingErased      = "recording_erased"
 	reasonRecordingInvalidPart = "recording_invalid_part" // {part} is not canonical decimal >= 2 (handleUploadRecordingPart)
+	// reasonRecordingFinalInvalid is a recording.FinalHeader that does not name the upload's own part (400).
+	reasonRecordingFinalInvalid = "recording_final_invalid"
+	// reasonRecordingSealed is any part but 1 once the run's recording is sealed, other than the sealed part sent
+	// again with its mark, and an upload in flight when the cast was sealed that would change it (409).
+	reasonRecordingSealed = "recording_sealed"
+	// reasonRecordingSuperseded is an upload in flight when the run's agent was started again: it belongs to the cast
+	// that start replaced (409).
+	reasonRecordingSuperseded = "recording_superseded"
 	// reasonRecordingPartLimit is recording.upload's ONLY name for a part
 	// above types.RecordingMaxParts — the wire reason AND the nested
 	// audit-detail field this refusal's own recording.upload row carries
@@ -850,7 +864,7 @@ const (
 	reasonRunnerSessionRequired  = "runner_session_required"
 	reasonRunnersOrgURLInvalid   = "runners_org_url_invalid"
 	reasonRunnersEnabledRequired = "runners_enabled_required"
-	reasonRunnerMDMDeviceInvalid = "runner_mdm_device_invalid" // PUT /runners/settings: an MDM CA or CRL URL that is not valid, or only one of the two
+	reasonRunnerMDMDeviceInvalid = "runner_mdm_device_invalid" // PUT /runners/settings: a CA bundle, CRL URL or match name list that is not valid, the CA and first CRL URL not set together, too many or repeated CRL URLs, or a setting that needs a CA with none set
 	reasonRunnerLimitsInvalid    = "runner_limits_invalid"
 	reasonRunnerTrustInvalid     = "runner_trust_invalid"  // PUT /runners/{id}/trust: an unknown class, no reason, an unclaimed runner, or a class its owner kind cannot hold
 	reasonRunnerLabelsInvalid    = "runner_labels_invalid" // PUT /runners/{id}/labels: a key or value outside label syntax, more than 16, or an unclaimed runner

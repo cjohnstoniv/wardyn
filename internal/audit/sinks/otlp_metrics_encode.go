@@ -23,7 +23,7 @@ const temporalityCumulative = 2
 var processStart = strconv.FormatInt(time.Now().UnixNano(), 10)
 
 // carriedCounters are the counters the scrape reads from state that outlives a
-// wardynd restart: the eBPF sensor's counts since the sensor started, and the
+// wardynd restart: the eBPF sensor's counts since the sensor started (one series per node), and the
 // acknowledged-delivery checkpoint table. Their start is not known here, so their points carry no
 // start time, and a backend reads them as it reads a scraped counter.
 var carriedCounters = map[string]bool{

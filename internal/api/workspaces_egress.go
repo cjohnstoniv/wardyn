@@ -123,31 +123,18 @@ func (s *Server) handleSetApprovedEgress(w http.ResponseWriter, r *http.Request)
 		func(domains []string) map[string]any { return map[string]any{"domains": domains} })
 }
 
-// handleSetDeniedEgress replaces the workspace's operator-owned denied-egress
-// list (PUT semantics: the body is the FULL list; un-deny by omission — same
-// idempotent, no-per-host-delete shape as handleSetApprovedEgress). Backs
-// the revocation surface (SetWorkspaceDeniedEgress, store.go): this is
-// the ONLY way to undo a `deny · always` decision once made — including a
-// deny on a model-provider host, which permanently
-// defeats that workspace's credential injection (deny beats allow at the
-// proxy, policy.go), because api.anthropic.com/similar can only ever reach
-// AllowedDomains through modelProviderEgress, never through this handler's own
-// validator. So this route is also the only cure for an ALREADY-bricked
-// workspace, which is exactly why its validator is deliberately narrower than
-// handleSetApprovedEgress's:
+// handleSetDeniedEgress replaces the workspace's operator-owned denied-egress list (PUT semantics: the body is the FULL
+// list; un-deny by omission, same shape as handleSetApprovedEgress). Backs the revocation surface
+// (SetWorkspaceDeniedEgress): the ONLY way to undo a `deny · always` decision, including a deny on a model-provider host,
+// which permanently defeats that workspace's credential injection (deny beats allow at the proxy, and such a host reaches
+// AllowedDomains only through modelProviderEgress, never this validator). So this route is also the only cure for an
+// ALREADY-bricked workspace, hence a validator deliberately narrower than handleSetApprovedEgress's.
 //
-// Do NOT copy handleSetApprovedEgress's deadHosts set here. That set is
-// ALLOW-shaped — git-broker/control-plane hosts a real run's proxy never
-// consults as a plain ApprovedEgress entry, so promoting one is dead weight —
-// and it carries no model-provider guard. Copying it would make this PUT a
-// SECOND, unguarded door to that brick, on the one route whose entire job is
-// to be the escape hatch FROM that brick. So this validates only the host's
-// shape — hostrules.ValidApprovedHost (plain lowercase dotted host, no scheme/
-// port/wildcard) and proxy.ValidConfigHost (a spelling the proxy refuses in
-// every request, which stops each run of the workspace at load) — and nothing
-// else: no deny-direction guard, on purpose, because one here would remove the
-// only way to undo an over-broad one. A list that leaves such a host out always
-// passes, so the spelling check never blocks that undo.
+// Do NOT copy handleSetApprovedEgress's deadHosts set here: it is ALLOW-shaped with no model-provider guard, so copying
+// it would make this PUT a second, unguarded door to that brick, on the route that is the escape hatch from it. This
+// validates only the host's shape, hostrules.ValidApprovedHost (plain lowercase dotted host, no scheme/port/wildcard) and
+// proxy.ValidConfigHost (a spelling the proxy refuses in every request, which stops each run at load), and nothing else:
+// no deny-direction guard, because one would remove the only way to undo an over-broad deny.
 func (s *Server) handleSetDeniedEgress(w http.ResponseWriter, r *http.Request) {
 	type body struct {
 		Domains []string `json:"domains"`

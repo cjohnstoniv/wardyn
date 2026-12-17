@@ -125,6 +125,58 @@ func TestStatJoined_SumsPartsAndTailsTheLast(t *testing.T) {
 	}
 }
 
+// TestStatJoined_HeaderOnlyLastPartKeepsTheTail: a final part holding only the header line (wardyn-rec's marker
+// when nothing was left to send) changes neither the duration, the tail nor the replay bytes.
+func TestStatJoined_HeaderOnlyLastPartKeepsTheTail(t *testing.T) {
+	ctx := context.Background()
+	p1, p2 := partHeader+partEv1, partHeader+partEv2+partEv3
+	plain, _ := recording.NewFSStore(t.TempDir())
+	saveParts(t, plain, "run-h", p1, p2)
+	marked, _ := recording.NewFSStore(t.TempDir())
+	saveParts(t, marked, "run-h", p1, p2, partHeader)
+
+	wantSize, wantTail, err := recording.StatJoined(ctx, plain, "run-h", 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size, tail, err := recording.StatJoined(ctx, marked, "run-h", 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size != wantSize+int64(len(partHeader)) {
+		t.Errorf("size = %d, want %d", size, wantSize+int64(len(partHeader)))
+	}
+	if string(tail) != string(wantTail) {
+		t.Errorf("tail = %q, want %q", tail, wantTail)
+	}
+	if d, ok := recording.LastOutputElapsed(tail); !ok || d != 2.5 {
+		t.Errorf("duration = %v (ok=%v), want 2.5", d, ok)
+	}
+	// The path for a store that cannot read header and tail together.
+	size, tail, err = recording.StatJoined(ctx, noHeadStat{marked}, "run-h", 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(tail) != string(wantTail) || size != wantSize+int64(len(partHeader)) {
+		t.Errorf("every-part path: size %d tail %q, want %d %q", size, tail, wantSize+int64(len(partHeader)), wantTail)
+	}
+	read := func(s recording.Store) string {
+		rc, err := recording.OpenJoined(ctx, s, "run-h")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rc.Close()
+		b, _ := io.ReadAll(rc)
+		return string(b)
+	}
+	if got, want := read(marked), read(plain); got != want {
+		t.Errorf("replay = %q, want %q", got, want)
+	}
+}
+
+// noHeadStat hides a store's header-and-tail read, so StatJoined takes its every-part path.
+type noHeadStat struct{ recording.Store }
+
 // TestPGStore_JoinsParts: the join holds on the default store too, where every
 // part is its own row, and two parts join to one valid asciicast v2 document.
 func TestPGStore_JoinsParts(t *testing.T) {

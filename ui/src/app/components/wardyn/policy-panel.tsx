@@ -40,7 +40,7 @@ import { Button } from "../ui/button";
 import { cn } from "../ui/utils";
 import { Chip, ConfinementChip, SectionLabel } from "./primitives";
 import { SafetyMeter } from "./safety-meter";
-import { OptionCard } from "./form-primitives";
+import { RadioCardGroup, RadioOption } from "./radio-card";
 import { FIELD_HELP } from "./policy-field-help";
 import { ToolRulesSection } from "./policy-tool-rules";
 import { PushRulesSection } from "./policy-push-rules";
@@ -351,10 +351,15 @@ export function PolicyPanel({
   return (
     <div className={cn("space-y-4", className)}>
       {policyMode && (
-        <div className="grid gap-2 sm:grid-cols-3">
-          <OptionCard
-            selected={mode === "default"}
-            onClick={() => policyMode.onModeChange("default")}
+        <RadioCardGroup
+          name="policy-mode"
+          aria-label={C.MODE_LABEL}
+          value={mode}
+          onValueChange={(v) => policyMode.onModeChange(v as PolicyMode)}
+          className="gap-2 sm:grid-cols-3"
+        >
+          <RadioOption
+            value="default"
             title={C.DEFAULT_TITLE}
             hint={
               policyMode.defaultPolicy.profileName
@@ -362,19 +367,17 @@ export function PolicyPanel({
                 : C.DEFAULT_HINT
             }
           />
-          <OptionCard
-            selected={mode === "saved"}
-            onClick={() => policyMode.onModeChange("saved")}
+          <RadioOption
+            value="saved"
             title={C.SAVED_TITLE}
             hint={C.SAVED_HINT}
           />
-          <OptionCard
-            selected={mode === "custom"}
-            onClick={() => policyMode.onModeChange("custom")}
+          <RadioOption
+            value="custom"
             title={C.CUSTOM_TITLE}
             hint={C.CUSTOM_HINT}
           />
-        </div>
+        </RadioCardGroup>
       )}
 
       {mode === "default" ? (

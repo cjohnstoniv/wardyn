@@ -13,6 +13,7 @@ import { useParams } from "react-router-dom";
 import { getRunClones, type RunClones, type RunRepoClone } from "../../../lib/api/run-clones";
 import { Chip } from "../../wardyn/primitives";
 import { CLONE_CAUSE_SENTENCE, CLONE_NOTE } from "./clone-status-note-copy";
+import { Notice } from "../../wardyn/notice";
 
 export const CLONE_POLL_MS = 10_000;
 
@@ -69,11 +70,12 @@ export function CloneStatusNote() {
   return (
     <div role="status" data-testid="clone-status-note">
       {rows.length > 0 && (
-        <div className="mx-4 mt-2 shrink-0 rounded-md border border-warning/30 bg-warning-subtle px-2.5 py-2 text-xs">
-          <p className="font-medium text-foreground">
-            {onlyNotReported ? CLONE_NOTE.titleNotReported : CLONE_NOTE.titleSomeNotCloned}
-          </p>
-          <ul className="mt-1 space-y-1.5">
+        <Notice
+          tone="warning"
+          className="mx-4 mt-2 shrink-0"
+          title={onlyNotReported ? CLONE_NOTE.titleNotReported : CLONE_NOTE.titleSomeNotCloned}
+        >
+          <ul className="space-y-1.5">
             {rows.map((r) => (
               <li key={r.dest} className="min-w-0">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -81,12 +83,12 @@ export function CloneStatusNote() {
                   <span className="break-all font-mono text-muted-foreground">{r.dest}</span>
                   <RowChip outcome={r.outcome} />
                 </div>
-                <p className="mt-0.5 text-muted-foreground">{sentence(r)}</p>
+                <p className="mt-0.5">{sentence(r)}</p>
               </li>
             ))}
           </ul>
-          {hasSandboxRows && <p className="mt-1.5 text-muted-foreground">{CLONE_NOTE.footer}</p>}
-        </div>
+          {hasSandboxRows && <p className="mt-1.5">{CLONE_NOTE.footer}</p>}
+        </Notice>
       )}
     </div>
   );

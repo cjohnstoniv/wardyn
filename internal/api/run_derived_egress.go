@@ -26,22 +26,18 @@ const (
 	derivedGitPAT         = "git_pat"
 )
 
-// deriveRunEgress widens spec with the hosts dispatch adds from the
-// deterministic, operator-trusted sources, never the model: each referenced
-// workspace's registries and permanent denies, the clone hosts of the
-// repositories the run clones from it (runSelectedCloneEgress), the
-// site-config SCM hosts when the run declares a repository, and the extra hosts
-// each git_pat or ssh_key grant's lane needs (grantLaneEgress). It reads
-// nothing but its arguments, so the dry doors and create call it alike and
-// cannot disagree about which hosts a run gets.
+// deriveRunEgress widens spec with the hosts dispatch adds from the deterministic, operator-trusted sources, never
+// the model: each referenced workspace's registries and permanent denies, the clone hosts of the repositories the run
+// clones from it (runSelectedCloneEgress), the site-config SCM hosts when the run declares a repository, and the
+// extra hosts each git_pat or ssh_key grant's lane needs (grantLaneEgress). It reads nothing but its arguments, so
+// the dry doors and create call it alike and cannot disagree about which hosts a run gets.
 //
-// trusted is the run's ceiling allowlist, the authority a member-owned workspace's clone host is
-// bounded by (runCloneEgress).
+// trusted is the run's ceiling allowlist, the authority a member-owned workspace's clone host is bounded by
+// (runCloneEgress).
 //
-// grants are the grant specs whose lanes are wired: create passes the ones
-// persistRunGrants and applySSHLaneWarnings kept (wiredLaneGrants); the dry
-// doors pass lanesWiredFor's answer, from the same decisions. A github_token
-// grant adds no host and only counts toward declaring a repository.
+// grants are the grant specs whose lanes are wired: create passes the ones persistRunGrants and applySSHLaneWarnings
+// kept (wiredLaneGrants); the dry doors pass lanesWiredFor's answer, from the same decisions. A github_token grant
+// adds no host and only counts toward declaring a repository.
 func deriveRunEgress(spec *types.RunPolicySpec, wsRefs []types.Workspace, legacyRepo string,
 	scmSite types.SiteConfig, grants []types.GrantSpec, trusted []string,
 ) []derivedEgress {

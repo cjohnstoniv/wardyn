@@ -58,7 +58,7 @@ func (s lsHoldSecrets) Put(ctx context.Context, name string, v []byte) error {
 
 // lsFailWriteStore fails the next governance write transaction once fail is set.
 type lsFailWriteStore struct {
-	store.PG
+	PG   store.PG
 	fail *atomic.Bool
 }
 
@@ -259,7 +259,7 @@ func TestListSourceADOActivationTransactionFails(t *testing.T) {
 	src := e.putSource(a, lsUnit(e.unit.ID))
 	b := e.stage(e.alice, lsTokenB)
 	var fail atomic.Bool
-	e.srv.cfg.Store = lsFailWriteStore{PG: e.served, fail: &fail}
+	e.srv.cfg.Store = overPG(lsFailWriteStore{PG: e.served, fail: &fail})
 	e.ado.files["/allow.txt"] = "c.example\n"
 	e.ado.hook(func() {
 		e.ado.hook(nil)
@@ -508,7 +508,7 @@ func TestListSourceADONoHangAcrossTheDoor(t *testing.T) {
 					}
 				}
 			}
-			e.srv.cfg.Store = beforeWriteGovernanceStore{PG: e.served, hook: &hook}
+			e.srv.cfg.Store = overPG(beforeWriteGovernanceStore{PG: e.served, hook: &hook})
 			if w := e.call(e.alice, http.MethodPut, "/api/v1/governance/units/"+other.ID.String(), profileBody("ls-other", "q.example")); w.Code != http.StatusOK {
 				t.Fatalf("unit PUT = %d %s", w.Code, w.Body)
 			}
@@ -713,5 +713,153 @@ func TestListSourceADOReadMasksTheEncodedToken(t *testing.T) {
 		if strings.Contains(string(m.Mask([]byte("x "+v+" y"))), v) {
 			t.Errorf("%q is not masked after the read", v)
 		}
+	}
+}
+
+// lsClockSecrets moves the clock on every Get, as a slow secret store does.
+type lsClockSecrets struct {
+	*memSecrets
+	moved func()
+}
+
+func (s lsClockSecrets) For(owner string) secretstore.Store {
+	return lsClockSecrets{memSecrets: s.memSecrets.For(owner).(*memSecrets), moved: s.moved}
+}
+
+func (s lsClockSecrets) Get(ctx context.Context, name string) ([]byte, error) {
+	raw, err := s.memSecrets.Get(ctx, name)
+	s.moved()
+	return raw, err
+}
+
+// A refresh whose clock crosses the version's expiry while its secret is read sends no request: the source records
+// credential_expired and the provider double sees nothing.
+func TestListSourceADORefreshStopsWhenExpiryPassesDuringSecretRead(t *testing.T) {
+	e := newLSADOEnv(t, false)
+	ctx := context.Background()
+	src := e.putSource(e.stage(e.alice, lsTokenA), lsUnit(e.unit.ID))
+	var offset time.Duration
+	srv := e.otherServer(func(c *Config) {
+		c.Now = func() time.Time { return time.Now().Add(offset) }
+		c.Secrets = secretstore.Audited(lsClockSecrets{memSecrets: e.mem, moved: func() { offset = 40 * 24 * time.Hour }}, e.reads)
+	})
+	before := len(e.ado.requests())
+	if err := srv.refreshListSource(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.source(); got.LastError != egresslist.ClassCredentialExpired || len(e.ado.requests()) != before {
+		t.Fatalf("refresh whose expiry passed during the secret read = %q, %d requests; want credential_expired and none",
+			got.LastError, len(e.ado.requests())-before)
+	}
+}
+
+// An activation whose version expires after it was planned and before its commit is refused, and neither the active
+// version nor the source's generation moves.
+func TestListSourceADOActivateRefusedWhenVersionExpiresBeforeCommit(t *testing.T) {
+	e := newLSADOEnv(t, false)
+	first := e.stage(e.alice, lsTokenA)
+	src := e.putSource(first, lsUnit(e.unit.ID))
+	second := e.stage(e.alice, lsTokenB)
+	var hook func()
+	var offset time.Duration
+	srv := e.otherServer(func(c *Config) {
+		c.Now = func() time.Time { return time.Now().Add(offset) }
+		c.Store = overPG(beforeWriteGovernanceStore{PG: c.Store.(store.PG), hook: &hook})
+	})
+	hook = func() { offset = 40 * 24 * time.Hour }
+	w := doSSO(t, srv, http.MethodPut, lsPath+"/credential", e.alice, `{"credential_id":"`+second.String()+`"}`)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), egresslist.ClassCredentialExpired) {
+		t.Fatalf("activate a version that expired before the commit = %d %s, want 409 naming credential_expired", w.Code, w.Body)
+	}
+	if got := e.cred(first); got.State != types.ListCredentialActive {
+		t.Fatalf("the first version is %q, want active", got.State)
+	}
+	if got, _ := e.source(); got.Generation != src.Generation || got.CredentialID == nil || *got.CredentialID != first {
+		t.Fatalf("source = generation %d credential %v, want %d and the first version", got.Generation, got.CredentialID, src.Generation)
+	}
+}
+
+// lsSnapHookStore runs *hook once inside the list-source collection read: before its first statement on the
+// credential versions, or else when the read's own transaction is done with, so a rotation commits between the
+// collection's read of the sources and its read of their versions.
+type lsSnapHookStore struct {
+	PG   store.PG
+	hook *func()
+}
+
+func (s lsSnapHookStore) fire() {
+	if f := *s.hook; f != nil {
+		*s.hook = nil
+		f()
+	}
+}
+
+// around runs fn on q, hooked only while the hook is still to run: the rotation's own reads get the bare transaction.
+func (s lsSnapHookStore) around(fn func(store.Querier) error) func(store.Querier) error {
+	return func(q store.Querier) error {
+		if *s.hook == nil {
+			return fn(q)
+		}
+		err := fn(lsSnapHookQ{q, s})
+		s.fire()
+		return err
+	}
+}
+
+func (s lsSnapHookStore) DryRunGovernance(ctx context.Context, fn func(store.Querier) error) error {
+	return s.PG.DryRunGovernance(ctx, s.around(fn))
+}
+
+func (s lsSnapHookStore) ReadEgressListsSnapshot(ctx context.Context, fn func(store.Querier) error) error {
+	return s.PG.ReadEgressListsSnapshot(ctx, s.around(fn))
+}
+
+type lsSnapHookQ struct {
+	store.Querier
+	s lsSnapHookStore
+}
+
+func (q lsSnapHookQ) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if strings.Contains(sql, "FROM egress_list_credentials") {
+		q.s.fire()
+	}
+	return q.Querier.Query(ctx, sql, args...)
+}
+
+// A collection read that a rotation overlaps answers one rotation state: the source's credential_id is the version
+// it lists as active.
+func TestListSourceADOCollectionReadIsOneRotationState(t *testing.T) {
+	e := newLSADOEnv(t, false)
+	first := e.stage(e.alice, lsTokenA)
+	e.putSource(first, lsUnit(e.unit.ID))
+	second := e.stage(e.alice, lsTokenB)
+	fired := false
+	// The rotation runs on a goroutine of its own, as a concurrent writer would: the read's goroutine holds the
+	// snapshot's connection, and a second acquire from it trips WARDYN_TEST_POOL_GUARD.
+	hook := func() {
+		fired = true
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if w := e.call(e.alice, http.MethodPut, lsPath+"/credential", `{"credential_id":"`+second.String()+`"}`); w.Code != http.StatusOK {
+				t.Errorf("activate during the read = %d %s", w.Code, w.Body)
+			}
+		}()
+		<-done
+	}
+	e.srv.cfg.Store = overPG(lsSnapHookStore{PG: e.served, hook: &hook})
+	w := e.call(e.alice, http.MethodGet, "/api/v1/governance/list-sources", "")
+	var body struct{ Sources []listSourceView }
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &body) != nil || len(body.Sources) != 1 {
+		t.Fatalf("GET = %d %s", w.Code, w.Body)
+	}
+	if !fired {
+		t.Fatal("the rotation never ran inside the read")
+	}
+	v := body.Sources[0]
+	if v.CredentialID == nil || !slices.ContainsFunc(v.Credentials, func(c listCredView) bool {
+		return c.CredentialID == *v.CredentialID && c.State == types.ListCredentialActive
+	}) {
+		t.Fatalf("credential_id %v with versions %+v: the active version is not the one listed active", v.CredentialID, v.Credentials)
 	}
 }

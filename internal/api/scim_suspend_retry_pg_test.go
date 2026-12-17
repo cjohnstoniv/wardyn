@@ -22,7 +22,7 @@ import (
 // failDirectoryOnce fails the named directory read once (or times times in a row), after skip calls
 // of it succeed.
 type failDirectoryOnce struct {
-	store.PG
+	PG    store.PG
 	fail  string
 	skip  int
 	times int
@@ -76,7 +76,9 @@ func TestSCIMSuspendWhileTheDirectoryIsUnreadableCutsTheExactRow(t *testing.T) {
 			own, _ := e.seedToken(sub, email)
 			other, otherRaw := e.seedToken("sub-other", email)
 			id := e.postUserID(e.a, oidPat, email, email)
-			n := e.node(func(c *Config) { c.Store = &failDirectoryOnce{PG: e.st, fail: tc.read, skip: tc.skip, times: tc.times} })
+			n := e.node(func(c *Config) {
+				c.Store = overPG(&failDirectoryOnce{PG: e.st, fail: tc.read, skip: tc.skip, times: tc.times})
+			})
 
 			if w := e.patch(n, id, patchOf("false")); w.Code != http.StatusInternalServerError {
 				t.Fatalf("suspend = %d %s, want 5xx", w.Code, w.Body.String())
@@ -302,7 +304,7 @@ func TestSCIMSuspensionWritesAnOwedRefusalRowAfterItFinishes(t *testing.T) {
 // reason in between.
 func TestSCIMSuspensionWritesAnOwedRefusalRowAfterTheReasonChanges(t *testing.T) {
 	e, id, _ := ambiguousLeaver(t)
-	unreadable := e.node(func(c *Config) { c.Store = &failDirectoryOnce{PG: e.st, fail: "IdentityAliasValues"} })
+	unreadable := e.node(func(c *Config) { c.Store = overPG(&failDirectoryOnce{PG: e.st, fail: "IdentityAliasValues"}) })
 	unreadable.audit.fail("person.deprovision", true)
 	e.sweepAs(unreadable, id)
 	if j, _ := jobByKey(e.ledger(id), store.JobStepCutoff, ""); !strings.HasPrefix(j.LastError, reasonIdentityDirectoryUnreadable) {
@@ -310,7 +312,7 @@ func TestSCIMSuspensionWritesAnOwedRefusalRowAfterTheReasonChanges(t *testing.T)
 	}
 	e.a.audit.fail("person.deprovision", false)
 	e.b.audit.fail("person.deprovision", false)
-	recovered := e.node(func(c *Config) { c.Store = &failDirectoryOnce{PG: e.st, fail: "IdentityAliasValues"} })
+	recovered := e.node(func(c *Config) { c.Store = overPG(&failDirectoryOnce{PG: e.st, fail: "IdentityAliasValues"}) })
 	e.sweepAs(recovered, id)
 	want := map[string]int{reasonOwnerAmbiguous: 1, reasonIdentityDirectoryUnreadable: 1}
 	if got := refusalReasons(t, e, e.a, e.b, unreadable, recovered); !maps.Equal(got, want) {
@@ -375,7 +377,7 @@ func TestSCIMSweeperWritesAnOwedRefusalRowAfterReactivation(t *testing.T) {
 }
 
 // failOwedLedger fails every ledger write of an owed refusal row, as a ledger the drain cannot update.
-type failOwedLedger struct{ store.PG }
+type failOwedLedger struct{ PG store.PG }
 
 func (s *failOwedLedger) FinishDeprovisionJob(ctx context.Context, id uuid.UUID, kind string, k store.JobKey, detail map[string]int) error {
 	if strings.HasPrefix(k.Step, store.JobStepRefusalAudit) {
@@ -398,7 +400,7 @@ func TestSCIMSuspensionCutsWhileItsOwedRefusalRowCannotBeDrained(t *testing.T) {
 	if _, err := e.pool.Exec(context.Background(), `DELETE FROM api_tokens WHERE id = $1`, twin); err != nil {
 		t.Fatal(err)
 	}
-	n := e.node(func(c *Config) { c.Store = &failOwedLedger{PG: e.st} })
+	n := e.node(func(c *Config) { c.Store = overPG(&failOwedLedger{PG: e.st}) })
 	n.audit.fail("person.deprovision", true)
 	e.sweepAs(n, id)
 	jobs := e.ledger(id)

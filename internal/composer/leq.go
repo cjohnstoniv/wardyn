@@ -65,7 +65,8 @@ func leqEgress(a, b types.RunPolicySpec) bool {
 	return leqAllowedDomains(a.AllowedDomains, b.AllowedDomains) &&
 		leqDeniedDomains(a.DeniedDomains, b.DeniedDomains) &&
 		leqSubsetWhenSet(normMethods(a.AllowedMethods), normMethods(b.AllowedMethods)) &&
-		types.HostRuleSetsWithin(a.HostRules, b.HostRules)
+		types.HostRuleSetsWithin(a.HostRules, b.HostRules) &&
+		types.ToolArgRulesWithin(a.ToolArgRules, b.ToolArgRules)
 }
 
 // leqSubsetWhenSet is allowed_methods' shape: an empty b is the unrestricted
@@ -332,6 +333,9 @@ func leqLimits(a, b types.GovernanceLimits) bool {
 	if a.LocalSelfDefinedComponents && !b.LocalSelfDefinedComponents {
 		return false
 	}
+	if a.AllowChildRuns && !b.AllowChildRuns {
+		return false
+	}
 	for _, p := range [][2]bool{
 		{a.DenyTaskModeExec, b.DenyTaskModeExec}, {a.DenyInteractive, b.DenyInteractive},
 		{a.DenyUIApps, b.DenyUIApps}, {a.DenyUserDrive, b.DenyUserDrive},
@@ -363,7 +367,8 @@ func leqLimits(a, b types.GovernanceLimits) bool {
 	for _, p := range [][2]int{
 		{a.MaxConcurrentRuns, b.MaxConcurrentRuns}, {a.MaxCPUMillis, b.MaxCPUMillis},
 		{a.MaxMemoryMiB, b.MaxMemoryMiB}, {a.MaxEphemeralDiskMiB, b.MaxEphemeralDiskMiB},
-		{a.MaxDriveSizeMiB, b.MaxDriveSizeMiB},
+		{a.MaxDriveSizeMiB, b.MaxDriveSizeMiB}, {a.MaxRunModelTokens, b.MaxRunModelTokens},
+		{a.MaxRunModelRequestsPerMinute, b.MaxRunModelRequestsPerMinute},
 	} {
 		if !notLooser(p[0], p[1]) {
 			return false

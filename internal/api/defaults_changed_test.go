@@ -5,7 +5,12 @@ package api
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -27,6 +32,9 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 	ssoOff := types.SiteConfig{ModelProviders: &types.ModelProviders{Providers: []types.ModelProvider{{ID: "aws", Kind: types.ModelProviderBedrockSSO, Disabled: true}}}}
 	hosts := types.SiteConfig{InternalHosts: []types.InternalHost{{HostSuffix: "corp.internal"}}}
 	locked := types.SiteConfig{Components: &types.ComponentSettings{DenyResidentDelivery: true, AutonomyCap: "L1"}}
+	redirectTo := func(to string) types.SiteConfig {
+		return types.SiteConfig{EgressRedirects: []types.EgressRedirect{{From: "https://registry.npmjs.org/", To: to}}}
+	}
 	fixtures := map[string]struct{ on, off upgradeEstate }{
 		"run_components": {
 			on:  upgradeEstate{CustomComponentOpen: true},
@@ -126,8 +134,52 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 			on:  upgradeEstate{Site: traceSite(true), ClaimedRunners: 1, ClaimedRC11Runners: 1},
 			off: upgradeEstate{Site: traceSite(true), ClaimedRunners: 1},
 		},
+		"secret_patterns_gitleaks_rules": {
+			on:  upgradeEstate{SecretPatternPolicies: true},
+			off: upgradeEstate{Site: types.SiteConfig{Assistant: &types.AssistantSettings{RunHistoryCounts: true}}},
+		},
+		"ssh_gateway_no_group14_sha1": {on: upgradeEstate{SSHGatewayOn: true}, off: upgradeEstate{}},
+		"revived_task_unattended":     {on: upgradeEstate{UnheldReviewPaths: true}, off: upgradeEstate{}},
+		"vm_run_meets_cc3_floor": {
+			on:  upgradeEstate{VMRunners: 1},
+			off: upgradeEstate{VMRunners: 1, IgnoreVMBoundary: true},
+		},
+		"component_tool_env_replaces":  {on: upgradeEstate{ToolEnvComponent: true}, off: upgradeEstate{}},
+		"ssh_print_proxy_form":         {on: upgradeEstate{SSHTickets: true}, off: upgradeEstate{}},
+		"k8s_class_canary_withdraws":   {on: upgradeEstate{K8sRunners: 1}, off: upgradeEstate{UnreportedRunners: 1}},
+		"service_token_expiring_audit": {on: upgradeEstate{ServiceTokenWarn: true}, off: upgradeEstate{}},
+		"aws_signin_server": {
+			on:  upgradeEstate{AWSSignInServer: true, AWSSignInDoor: true},
+			off: upgradeEstate{AWSSignInDoor: true},
+		},
+		"groundtruth_node_counters":         {on: upgradeEstate{GroundtruthSeries: true}, off: upgradeEstate{}},
+		"own_mcp_server_keys":               {on: upgradeEstate{OwnPrefixedOrgMCP: true}, off: upgradeEstate{}},
+		"upstream_proxy_unresolved_refused": {on: upgradeEstate{UpstreamProxyUnresolved: true}, off: upgradeEstate{}},
+		"redirect_url_parts_refused": {
+			on:  upgradeEstate{Site: redirectTo("https://ci@npm.corp/")},
+			off: upgradeEstate{Site: redirectTo("https://npm.corp/")},
+		},
 	}
+	// Entries whose change reaches every deployment: no configuration keeps the old behaviour.
+	everywhere := map[string]bool{"maven_proxy_settings": true, "prefixed_token_fields": true, "hybrid_key_exchange_links": true,
+		"git_author_from_config": true, "run_state_paused": true}
 	for _, d := range defaultChanges {
+		if d.Changed == "" || d.Old == "" || !releaseNewer(d.Release, "0.8.8") {
+			t.Errorf("%s: entry incomplete or before the registry's window: %+v", d.Name, d)
+		}
+		if everywhere[d.Name] {
+			if !d.Applies(upgradeEstate{}) {
+				t.Errorf("%s: an entry that reaches every deployment does not apply to an empty estate", d.Name)
+			}
+			continue
+		}
+		// The recovery rehearsal is the operator's own: the server never knows it applies, and always says it may.
+		if d.Name == "recovery_rehearsal_incomplete" {
+			if d.Applies(upgradeEstate{}) || d.MayApply == nil || d.MayApply(upgradeEstate{}) == "" {
+				t.Errorf("%s: want never known to apply, and always shown as one that may", d.Name)
+			}
+			continue
+		}
 		f, ok := fixtures[d.Name]
 		if !ok {
 			t.Errorf("registry entry %s (%s) has no fixture", d.Name, d.Release)
@@ -139,8 +191,12 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 		if d.Applies(f.off) {
 			t.Errorf("%s: applies to an estate configured for the old behaviour", d.Name)
 		}
-		if d.Changed == "" || d.Old == "" || !releaseNewer(d.Release, "0.8.8") {
-			t.Errorf("%s: entry incomplete or before the registry's window: %+v", d.Name, d)
+	}
+	// An assistant purpose turned on reaches the secret-pattern entry too: its runs' own policy scans in block mode.
+	composes := upgradeEstate{Site: types.SiteConfig{Assistant: &types.AssistantSettings{Compose: true}}}
+	for _, d := range defaultChanges {
+		if d.Name == "secret_patterns_gitleaks_rules" && !d.Applies(composes) {
+			t.Error("secret_patterns_gitleaks_rules: does not apply where the assistant composes")
 		}
 	}
 	// Each switch alone is not enough: the code is asked only where CLI sign-in is available, and the
@@ -186,7 +242,18 @@ func TestDefaultChanges_RecordedOutputStdoutReachesEitherKubernetes(t *testing.T
 	}
 }
 
+// registryBefore cuts the registry to the entries shipped before release for the rest of t. From 0.11.0-rc.13 some
+// entries reach every deployment, with no setting to turn them off; a test that counts the entries of older releases
+// leaves them out this way. Tests in this package do not run in parallel.
+func registryBefore(t *testing.T, release string) {
+	t.Helper()
+	saved := defaultChanges
+	defaultChanges = slices.DeleteFunc(slices.Clone(saved), func(d defaultChange) bool { return !releaseNewer(release, d.Release) })
+	t.Cleanup(func() { defaultChanges = saved })
+}
+
 func TestDefaultChanges_ReleaseWindow(t *testing.T) {
+	registryBefore(t, "0.11.0-rc.13")
 	for _, c := range []struct {
 		a, b string
 		want bool
@@ -252,7 +319,7 @@ func TestDefaultChanges_ReleaseWindow(t *testing.T) {
 
 // upgradeFake is the store setup status reads for the two upgrade rows.
 type upgradeFake struct {
-	store.Store
+	unsupportedRunStore
 	store.RunnerStore
 	store.RunnerPoolStore
 	runners      []types.Runner
@@ -262,6 +329,9 @@ type upgradeFake struct {
 	origin       store.UpgradeOrigin
 	enforcement  map[string]bool
 	siteCfg      types.SiteConfig
+	policies     []types.RunPolicy
+	policiesErr  error
+	units        []types.GovernanceUnit
 	versionReads int
 }
 
@@ -277,6 +347,12 @@ func (f *upgradeFake) GetCapabilityEnforcement(context.Context) (map[string]bool
 }
 func (f *upgradeFake) ListCapabilityGrants(context.Context) ([]types.CapabilityGrant, error) {
 	return f.grants, nil
+}
+func (f *upgradeFake) ListPolicies(context.Context) ([]types.RunPolicy, error) {
+	return f.policies, f.policiesErr
+}
+func (f *upgradeFake) ListGovernanceUnits(context.Context) ([]types.GovernanceUnit, error) {
+	return f.units, nil
 }
 func (f *upgradeFake) UpgradeOrigin(_ context.Context, current string) (store.UpgradeOrigin, error) {
 	f.versionReads++
@@ -301,6 +377,7 @@ func upgradeRows(t *testing.T, f *upgradeFake) map[string]SetupCheck {
 // The defaults row lists what applies here since the release this deployment ran before, and goes away
 // when the operator sets the old behaviour back or the record says there is nothing to compare with.
 func TestDefaultsChangedRow_FollowsTheConfiguration(t *testing.T) {
+	registryBefore(t, "0.11.0-rc.13")
 	// enforce, the default since 0.11.0-rc.8, would add its own entry to every count below.
 	t.Setenv(envIdentityNarrowing, identityNarrowingAudit)
 	f := &upgradeFake{
@@ -394,6 +471,7 @@ func (f upgradeStatusFake) GetCredentialDeliveryPolicy(context.Context) (types.C
 // Both rows reach an operator's GET /setup/status, which `wardyn setup status` and the console's setup
 // review print, and leave it when the configuration no longer calls for them.
 func TestSetupStatus_ShowsTheUpgradeRows(t *testing.T) {
+	registryBefore(t, "0.11.0-rc.13")
 	// Under enforce, the default, its entry applies with no claimed runner and the row would stay.
 	t.Setenv(envIdentityNarrowing, identityNarrowingAudit)
 	f := &upgradeFake{
@@ -417,6 +495,7 @@ func TestSetupStatus_ShowsTheUpgradeRows(t *testing.T) {
 // defaults shipped in 0.9.3-rc.2, so an estate on rc.2 is not told again at rc.3 or at 0.9.3, and one
 // coming from 0.9.2 is told both.
 func TestDefaultChanges_CandidateLabels(t *testing.T) {
+	registryBefore(t, "0.11.0-rc.13")
 	storeOn := upgradeEstate{ClaimedPersonal: 1, RecordingStoreOn: true, JavaTrustOff: true} // the Java trust entry applies unless switched off
 	storeOff := upgradeEstate{ClaimedPersonal: 1, JavaTrustOff: true}
 	shown := func(prev, current string) (out []string) {
@@ -744,8 +823,8 @@ func TestDefaultsChangedRow_AWSLanesDispatchWouldReSign(t *testing.T) {
 		if got := rowShows(rowDetail(t, c.cfg, c.site), "aws_sigv4_at_proxy"); got != c.want {
 			t.Errorf("%s: aws_sigv4_at_proxy shown = %v, want %v", c.name, got, c.want)
 		}
-		if len(f.owners) != c.reads || slices.ContainsFunc(f.owners, func(o string) bool { return o != "" }) {
-			t.Errorf("%s: component reads for owners %q, want %d of the organisation's", c.name, f.owners, c.reads)
+		if len(f.owners) != c.reads+1 || slices.ContainsFunc(f.owners, func(o string) bool { return o != "" }) {
+			t.Errorf("%s: component reads for owners %q, want %d of the organisation's, and one more for the tool-variable and own-server entries", c.name, f.owners, c.reads)
 		}
 	}
 }
@@ -765,6 +844,173 @@ func TestUpgradeEstate_JavaTrustOff(t *testing.T) {
 		e, ok := s.upgradeEstate(context.Background(), types.SiteConfig{})
 		if !ok || e.JavaTrustOff == on {
 			t.Errorf("SandboxJavaTrust=%v: JavaTrustOff=%v ok=%v", on, e.JavaTrustOff, ok)
+		}
+	}
+}
+
+// TestUpgradeEstate_SecretPatternsAndReviewPaths: the estate reads the default policy, the stored policies and the governance
+// units for the secret-pattern entry and the restrictions for the review-path entry, and a failed policy or restriction
+// read leaves both rows out. A unit's review paths do not count: a revive does not re-seal a unit's walls.
+func TestUpgradeEstate_SecretPatternsAndReviewPaths(t *testing.T) {
+	li := func(mode string) *types.LLMInspectionSpec {
+		return &types.LLMInspectionSpec{Mode: mode, DetectSecretPatterns: true}
+	}
+	paths := []string{"deploy/**"}
+	hold := types.HoldUnattendedHold
+	for _, c := range []struct {
+		name            string
+		def             types.RunPolicySpec
+		policies        []types.RunPolicy
+		units           []types.GovernanceUnit
+		restrictions    []types.Restriction
+		patterns, paths bool
+	}{
+		{name: "nothing stored"},
+		{name: "a block-mode policy", policies: []types.RunPolicy{{Spec: types.RunPolicySpec{LLMInspection: li("block")}}}, patterns: true},
+		{name: "an off policy", policies: []types.RunPolicy{{Spec: types.RunPolicySpec{LLMInspection: li(" OFF ")}}}},
+		{name: "the default policy", def: types.RunPolicySpec{LLMInspection: li("alert")}, patterns: true},
+		{name: "a unit ceiling", units: []types.GovernanceUnit{{Ceiling: types.RunPolicySpec{LLMInspection: li("alert"),
+			PushRules: &types.PushRulesSpec{RequireReviewPaths: paths}}}}, patterns: true},
+		{name: "a unit ceiling that holds", units: []types.GovernanceUnit{{Ceiling: types.RunPolicySpec{
+			PushRules: &types.PushRulesSpec{RequireReviewPaths: paths, HoldUnattended: hold}}}}},
+		{name: "a unit overlay", units: []types.GovernanceUnit{{Overlay: &types.CeilingOverlay{LLMInspection: li("block"),
+			PushRules: &types.PushRulesOverlay{RequireReviewPaths: &paths}}}}, patterns: true},
+		{name: "a unit overlay that holds", units: []types.GovernanceUnit{{Overlay: &types.CeilingOverlay{
+			PushRules: &types.PushRulesOverlay{RequireReviewPaths: &paths, HoldUnattended: &hold}}}}},
+		{name: "a restriction", restrictions: []types.Restriction{{Spec: types.RestrictionSpec{
+			PushRules: &types.PushRulesOverlay{RequireReviewPaths: &paths}}}}, paths: true},
+		{name: "a restriction that holds", restrictions: []types.Restriction{{Spec: types.RestrictionSpec{
+			PushRules: &types.PushRulesOverlay{RequireReviewPaths: &paths, HoldUnattended: &hold}}}}},
+	} {
+		f := &upgradeRestrictionsFake{upgradeFake: &upgradeFake{restricted: map[string]map[string]bool{}, policies: c.policies,
+			units: c.units}, restrictions: c.restrictions}
+		s := &Server{cfg: Config{Store: f, DefaultPolicy: c.def}}
+		e, ok := s.upgradeEstate(context.Background(), types.SiteConfig{})
+		if !ok || e.SecretPatternPolicies != c.patterns || e.UnheldReviewPaths != c.paths {
+			t.Errorf("%s: SecretPatternPolicies=%v UnheldReviewPaths=%v ok=%v, want %v %v", c.name, e.SecretPatternPolicies,
+				e.UnheldReviewPaths, ok, c.patterns, c.paths)
+		}
+	}
+	f := &upgradeFake{restricted: map[string]map[string]bool{}, policiesErr: errors.New("boom")}
+	if _, ok := (&Server{cfg: Config{Store: f}}).upgradeEstate(context.Background(), types.SiteConfig{}); ok {
+		t.Error("a failed policy read still gave an estate")
+	}
+	rf := &upgradeRestrictionsFake{upgradeFake: &upgradeFake{restricted: map[string]map[string]bool{}}, err: errors.New("boom")}
+	if _, ok := (&Server{cfg: Config{Store: rf}}).upgradeEstate(context.Background(), types.SiteConfig{}); ok {
+		t.Error("a failed restriction read still gave an estate")
+	}
+}
+
+// upgradeRestrictionsFake adds the restrictions to upgradeFake.
+type upgradeRestrictionsFake struct {
+	*upgradeFake
+	store.RestrictionStore
+	restrictions []types.Restriction
+	err          error
+}
+
+func (f *upgradeRestrictionsFake) ListRestrictions(context.Context) ([]types.Restriction, error) {
+	return f.restrictions, f.err
+}
+
+// TestUpgradeEstate_SSHGatewayOn: the gateway counts only with both a listen address and a host key.
+func TestUpgradeEstate_SSHGatewayOn(t *testing.T) {
+	key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+	for _, c := range []struct {
+		addr string
+		key  ed25519.PrivateKey
+		want bool
+	}{{":2222", key, true}, {":2222", nil, false}, {"", key, false}} {
+		f := &upgradeFake{restricted: map[string]map[string]bool{}}
+		s := &Server{cfg: Config{Store: f, SSHListenAddr: c.addr, SSHHostKey: c.key, SSHTickets: true}}
+		if e, ok := s.upgradeEstate(context.Background(), types.SiteConfig{}); !ok || e.SSHGatewayOn != c.want {
+			t.Errorf("addr %q, key %v: SSHGatewayOn=%v ok=%v, want %v", c.addr, c.key != nil, e.SSHGatewayOn, ok, c.want)
+		}
+	}
+}
+
+// The 0.11.2 entries read their own estate fields: a runner that reports a VM offer, an organisation component's tool variables,
+// the SSH ticket switch and the expiry warning switch.
+func TestUpgradeEstate_ElevenTwoFields(t *testing.T) {
+	mac, linux, plain, silent := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	comp := func(owner string, cfg map[string]string) types.Component {
+		return types.Component{ID: uuid.New(), Owner: owner, Name: "c", Definition: types.ComponentDefinition{Hosts: []string{"a.example"}, Config: cfg}}
+	}
+	for _, c := range []struct {
+		name    string
+		rows    []types.Component
+		days    int
+		wantEnv bool
+		warn    bool
+	}{
+		{"organisation GOCACHE", []types.Component{comp("", map[string]string{"GOCACHE": "/x"})}, 14, true, true},
+		{"organisation MAVEN_OPTS", []types.Component{comp("", map[string]string{"MAVEN_OPTS": "-Xmx1g"})}, 0, true, false},
+		{"a person's GOCACHE", []types.Component{comp("alice", map[string]string{"GOCACHE": "/x"})}, 30, false, true},
+		{"an organisation's other variable", []types.Component{comp("", map[string]string{"FOO": "1"})}, 1, false, true},
+		{"no component", nil, 14, false, true},
+	} {
+		f := &upgradeComponentsFake{upgradeFake: &upgradeFake{restricted: map[string]map[string]bool{},
+			runners: []types.Runner{{ID: mac, State: types.RunnerClaimed}, {ID: linux, State: types.RunnerClaimed},
+				{ID: plain, State: types.RunnerClaimed}, {ID: silent, State: types.RunnerClaimed}, {ID: uuid.New(), State: types.RunnerRevoked}}}, rows: c.rows}
+		s := &Server{cfg: Config{Store: f, SSHTickets: true, IgnoreVMBoundary: true, ServiceTokenWarnDays: c.days}}
+		seedRunnerCaps(t, s, mac, runnerwire.Caps{MacOSVM: &runnerwire.MacVMCaps{}})
+		seedRunnerCaps(t, s, linux, runnerwire.Caps{LinuxVM: &runnerwire.VMCaps{}})
+		seedRunnerCaps(t, s, plain, runnerwire.Caps{})
+		e, ok := s.upgradeEstate(context.Background(), types.SiteConfig{})
+		if !ok || e.ToolEnvComponent != c.wantEnv || e.ServiceTokenWarn != c.warn || e.VMRunners != 2 || e.UnreportedRunners != 1 ||
+			!e.SSHTickets || !e.IgnoreVMBoundary {
+			t.Errorf("%s: ok=%v ToolEnvComponent=%v ServiceTokenWarn=%v VMRunners=%d UnreportedRunners=%d SSHTickets=%v IgnoreVMBoundary=%v",
+				c.name, ok, e.ToolEnvComponent, e.ServiceTokenWarn, e.VMRunners, e.UnreportedRunners, e.SSHTickets, e.IgnoreVMBoundary)
+		}
+	}
+}
+
+// From 0.11.0-rc.13 on, the registry and the CHANGELOG move together: every entry names a release whose section, in
+// CHANGELOG.md or in docs/releases once its minor line moves there, has a "Defaults changed by this upgrade" part, or whose
+// candidate a later section's part stamps on an item, and
+// no release keeps fewer entries than were mapped from that part.
+func TestDefaultChanges_MatchTheChangelog(t *testing.T) {
+	const from = "0.11.0-rc.13"
+	moved, err := filepath.Glob(filepath.Join("..", "..", "docs", "releases", "*.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// release -> a non-empty Defaults-changed part is its own, or an item of a later section's part is stamped "(<release>)",
+	// as the final release's part stamps the candidates that first shipped each change.
+	defaultsPart := map[string]bool{}
+	stamp := regexp.MustCompile(`\((0\.\d+\.\d+(?:-rc\.\d+)?)\)`)
+	for _, name := range append([]string{filepath.Join("..", "..", "CHANGELOG.md")}, moved...) {
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, section := range strings.Split(string(raw), "\n## [")[1:] {
+			release, body, _ := strings.Cut(section, "]")
+			_, part, found := strings.Cut(body, "\n### Defaults changed by this upgrade\n")
+			part, _, _ = strings.Cut(part, "\n### ")
+			if !found || strings.TrimSpace(part) == "" {
+				continue
+			}
+			defaultsPart[release] = true
+			for _, m := range stamp.FindAllStringSubmatch(part, -1) {
+				defaultsPart[m[1]] = true
+			}
+		}
+	}
+	count := map[string]int{}
+	for _, d := range defaultChanges {
+		if releaseNewer(from, d.Release) {
+			continue
+		}
+		count[d.Release]++
+		if has, ok := defaultsPart[d.Release]; !has {
+			t.Errorf("%s names %s, which has no Defaults changed by this upgrade part of its own (section missing: %v) and no item stamped with it",
+				d.Name, d.Release, !ok)
+		}
+	}
+	for release, mapped := range map[string]int{"0.11.0-rc.13": 7, "0.11.0-rc.14": 1, "0.11.1": 1, "0.11.2-rc.1": 4, "0.11.2-rc.2": 2, "0.12.0-rc.1": 4} {
+		if count[release] < mapped {
+			t.Errorf("%s has %d registry entries, want at least the %d mapped from its CHANGELOG section", release, count[release], mapped)
 		}
 	}
 }

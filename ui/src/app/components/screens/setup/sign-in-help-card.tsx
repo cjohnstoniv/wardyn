@@ -14,7 +14,7 @@
 // member never reaches the People step, and a resolved non-admin renders
 // nothing here rather than a form the server would refuse.
 import * as React from "react";
-import { AlertCircle, Loader2, RotateCw } from "lucide-react";
+import { Loader2, RotateCw } from "lucide-react";
 import { toast } from "../../../lib/account-toasts";
 
 import { HttpError } from "../../../lib/api/core";
@@ -31,6 +31,7 @@ import { cn } from "../../ui/utils";
 import { Field } from "../../wardyn/form-primitives";
 import { useOperator, useOperatorResolved } from "../../wardyn/operator-context";
 import { SignInHelp } from "../../wardyn/sign-in-help";
+import { Notice } from "../../wardyn/notice";
 
 // The server refuses control characters (line breaks included), line/paragraph
 // separators and invisible format characters (validateSignInHelp) — the text
@@ -187,18 +188,17 @@ export function SignInHelpCard() {
             <p className="label-eyebrow">
               {SIGNIN_HELP.PREVIEW_HEADING}
             </p>
-            <div className="mt-2 flex items-start gap-2 rounded-md border border-danger/30 bg-danger-subtle px-3 py-2 text-xs text-danger">
-              <AlertCircle className="mt-0.5 size-4 shrink-0" />
-              <span>{SIGNIN.NO_ROLE}</span>
-            </div>
+            <Notice tone="danger" compact className="mt-2">
+              {SIGNIN.NO_ROLE}
+            </Notice>
             <SignInHelp text={previewText} url={previewUrl} />
             <p className="mt-3 text-xs text-muted-foreground">{SIGNIN_HELP.APPLIES_NOTE}</p>
           </div>
 
           {savedElsewhere && (
-            <p role="status" className="rounded-md border border-warning/30 bg-warning-subtle px-3 py-2 text-xs text-warning">
+            <Notice tone="warning" compact role="status">
               {SIGNIN_HELP.SAVED_ELSEWHERE}
-            </p>
+            </Notice>
           )}
           {refused && (
             <p role="alert" className="text-xs text-danger">

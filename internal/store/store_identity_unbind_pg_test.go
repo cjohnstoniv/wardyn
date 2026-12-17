@@ -276,6 +276,43 @@ func TestPG_UnbindIdentity_RefusesWhileADenyNamesTheSub(t *testing.T) {
 	}
 }
 
+// TestPG_UnbindIdentity_RefusesWhileARestrictionNamesTheSub: a restriction with a direct user member on the old sub
+// refuses the unbind, once per restriction; restrictions that name the person's email, another user or a group do not.
+func TestPG_UnbindIdentity_RefusesWhileARestrictionNamesTheSub(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	ctx := context.Background()
+	st := store.NewPG(pool)
+	now := time.Now().UTC()
+	row, err := st.UpsertLoginIdentity(ctx, store.LoginIdentity{Principal: "Sub-Restricted", Issuer: "https://login.example/" + uuid.NewString() + "/v2.0",
+		TenantID: uuid.NewString(), ObjectID: uuid.NewString()}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(name string, members ...types.RestrictionMember) types.Restriction {
+		t.Helper()
+		r, err := st.PutRestriction(ctx, restrictionNamed(name+"-"+uuid.NewString(), members...), "admin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	put("email", userMember("restricted@corp.example"))
+	put("other-user", userMember("someone-else"))
+	put("group", types.RestrictionMember{SubjectType: types.CapabilitySubjectGroup, Subject: "sub-restricted"})
+	named := put("sub", userMember("sub-restricted")) // case differs from the principal: matched like a deny is
+
+	var inUse *store.PrincipalInUseError
+	if err := st.UnbindIdentity(ctx, row.ID, "Sub-Restricted"); !errors.As(err, &inUse) || *inUse != (store.PrincipalInUseError{Restrictions: 1}) {
+		t.Fatalf("unbind while a restriction names the sub = %v, want *PrincipalInUseError with exactly one restriction", err)
+	}
+	if _, err := st.DeleteRestriction(ctx, named.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UnbindIdentity(ctx, row.ID, "Sub-Restricted"); err != nil {
+		t.Fatalf("unbind once only restrictions on the email, another user and a group remain: %v", err)
+	}
+}
+
 // TestPG_MintRunnerRegistrationToken_RefusesADeactivatedOwner: with an identity guard on the context the
 // mint is refused for a deactivated owner and goes through for a live one.
 func TestPG_MintRunnerRegistrationToken_RefusesADeactivatedOwner(t *testing.T) {

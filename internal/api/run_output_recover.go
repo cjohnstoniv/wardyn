@@ -17,21 +17,16 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// Recovering a run's output from the substrate (out-o2r). A process that
-// finalises or adopts a run it holds no tail for (a restart, another replica)
-// reads the agent's output back from the substrate when it can, so the run keeps
-// its output, and writes a capture gap when it cannot. The agent is never
-// re-run to get it.
+// Recovering a run's output from the substrate (out-o2r). A process that finalises or adopts a run it holds no tail
+// for (a restart, another replica) reads the agent's output back from the substrate when it can, so the run keeps its
+// output, and writes a capture gap when it cannot. The agent is never re-run to get it.
 //
-// Coverage comes first. What a recovery reads is the agent's raw log, and it is
-// persisted masked against the run's registry: a process whose registry does not
-// hold the run's dispatch-time values would persist them verbatim. So the run's
-// manifest is certified (maskCovered, which any replica may do, without the
-// watcher lease) before the substrate is touched, and a run with no complete
-// manifest, one from before manifests existed or one whose manifest is
-// incomplete, gets a gap row and no read. A recovery whose coverage is lost
-// mid-read also ends as a gap: a row masked by the globals alone is never
-// written from a recovery.
+// Coverage comes first. What a recovery reads is the agent's raw log, and it is persisted masked against the run's
+// registry: a process whose registry does not hold the run's dispatch-time values would persist them verbatim. So the
+// run's manifest is certified (maskCovered, which any replica may do, without the watcher lease) before the substrate
+// is touched, and a run with no complete manifest, one from before manifests existed or one whose manifest is
+// incomplete, gets a gap row and no read. A recovery whose coverage is lost mid-read also ends as a gap: a row masked
+// by the globals alone is never written from a recovery.
 
 // runOutputRecoverWait bounds one RecoverOutput, taken from the caller's
 // deadline when that is sooner. A sandbox controls the size of its own log, so

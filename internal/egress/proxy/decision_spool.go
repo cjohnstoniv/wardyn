@@ -62,18 +62,23 @@ func newLocalDecisionSink(dir string, id uuid.UUID, out io.Writer) (*decisionSin
 }
 
 // spoolReservation is one admitted request's hold on the spool: the activity
-// epoch it was admitted under and the bytes its records may still take. used
-// is set once its first record has been charged.
+// epoch it was admitted under, the bytes its records may still take and the
+// record slots it may still fill. used is set once its first record has been charged.
 type spoolReservation struct {
-	epoch uuid.UUID
-	bytes int64
-	used  bool
+	epoch   uuid.UUID
+	bytes   int64
+	records int
+	used    bool
 }
 
 // spoolFollowUpBytes is what a request keeps reserved after its first record,
 // until release: room for the further records one served request may emit (a
 // namespace-off allow, a credential heal and its replayed request).
 const spoolFollowUpBytes = 16 << 10
+
+// spoolFollowUpRecords is how many records those further rows are: each reservation holds one slot for its
+// first record and this many for them, until release.
+const spoolFollowUpRecords = 3
 
 // errAuditLost is a latched refusal: a served request's record did not land.
 var errAuditLost = errors.New("runner audit spool unavailable")
@@ -203,7 +208,7 @@ func (s *decisionSink) tryReserve(ctx context.Context, need int64) (uuid.UUID, e
 		var depth int
 		var bytes int64
 		depth, bytes, _, err = s.local.Stats(ctx)
-		if err == nil && s.noRoom(depth, bytes, need) {
+		if err == nil && s.noRoom(depth, bytes, need, 1+spoolFollowUpRecords) {
 			err = runnerspool.ErrFull
 		}
 	}
@@ -211,25 +216,32 @@ func (s *decisionSink) tryReserve(ctx context.Context, need int64) (uuid.UUID, e
 		return uuid.Nil, err
 	}
 	id := uuid.New()
-	s.reservations[id] = spoolReservation{epoch: runneractivity.Capture(s.activityDir), bytes: need}
+	s.reservations[id] = spoolReservation{epoch: runneractivity.Capture(s.activityDir), bytes: need, records: 1 + spoolFollowUpRecords}
 	s.heldBytes += need
+	s.heldRecords += 1 + spoolFollowUpRecords
 	return id, nil
 }
 
-// noRoom reports whether a record of size bytes would take the room kept for closeLocal's summary: the
-// spool's last record slot and runnerspool.LossReserveBytes, which the spool gives only to its loss row
-// (AppendLoss), as the remote sink's grant keeps them for its builtin:spool-lost row. The caller holds s.mu.
-func (s *decisionSink) noRoom(depth int, bytes, size int64) bool {
-	return depth+len(s.reservations)+1 >= runnerspool.MaxRecords || bytes+s.heldBytes+size+runnerspool.LossReserveBytes > runnerspool.MaxBytes
+// noRoom reports whether size more bytes and records more record slots, beyond what the reservations
+// hold, would take the room kept for closeLocal's summary: the spool's last record slot and
+// runnerspool.LossReserveBytes, which the spool gives only to its loss row (AppendLoss), as the remote
+// sink's grant keeps them for its builtin:spool-lost row. The caller holds s.mu.
+func (s *decisionSink) noRoom(depth int, bytes, size int64, records int) bool {
+	return depth+s.heldRecords+records >= runnerspool.MaxRecords || bytes+s.heldBytes+size+runnerspool.LossReserveBytes > runnerspool.MaxBytes
 }
 
 // refused ends an admission that did not reserve. A full spool's refusal (the spool was seen full and
-// the admission deadline ran out) is counted; anything else is returned as it is.
+// the admission deadline ran out) is counted; anything else is returned as it is. A refusal the spool
+// could not count is counted for closeLocal's summary instead, as emitLocal counts a record it lost.
 func (s *decisionSink) refused(ctx context.Context, sawFull bool, err error) error {
 	if !sawFull || !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, runnerspool.ErrFull) {
 		return err
 	}
-	return errors.Join(runnerspool.ErrFull, s.refuse(ctx))
+	countErr := s.refuse(ctx)
+	if countErr != nil {
+		s.dropped.Add(1)
+	}
+	return errors.Join(runnerspool.ErrFull, countErr)
 }
 
 // lockCtx takes s.mu unless ctx ends first. A decision may hold s.mu for up to spoolAppendTimeout while
@@ -261,7 +273,9 @@ func (s *decisionSink) refuse(ctx context.Context) error {
 
 // drop ends a reservation; the caller holds s.mu.
 func (s *decisionSink) drop(id uuid.UUID) {
-	s.heldBytes -= s.reservations[id].bytes
+	held := s.reservations[id]
+	s.heldBytes -= held.bytes
+	s.heldRecords -= held.records
 	delete(s.reservations, id)
 }
 
@@ -285,6 +299,9 @@ func (p *Proxy) admitSpoolHTTP(w http.ResponseWriter, r *http.Request, mitmHost 
 		return nil, nil
 	}
 	if p.sink == nil || (p.sink.local == nil && p.sink.remote == nil) {
+		if p.reserve != nil {
+			r = r.WithContext(withReservationHolder(r.Context()))
+		}
 		return r, func() {}
 	}
 	// JSON can expand one control byte into six. Refuse an oversized target
@@ -306,10 +323,17 @@ func (p *Proxy) admitSpoolHTTP(w http.ResponseWriter, r *http.Request, mitmHost 
 	ctx, cancel := context.WithTimeout(r.Context(), spoolAdmitTimeout)
 	defer cancel()
 	id, err := p.sink.reserve(ctx, p.spoolReservationBytes(r))
-	usageID, callID := uuid.Nil, uuid.Nil
+	usageID, callID, gitID := uuid.Nil, uuid.Nil, uuid.Nil
 	if err == nil {
 		if usageID, err = p.reserveUsageRow(ctx, r, mitmHost, mitmPort); err != nil {
 			p.sink.release(id)
+		}
+	}
+	// A brokered git request's byte counts are a row of their own, written after the answer: its room is held now.
+	if err == nil && p.reservesGitTransfer(r, mitmHost) {
+		if gitID, err = p.sink.reserve(ctx, gitTransferRecordBytes(r)); err != nil {
+			p.sink.release(id)
+			p.releaseUsageRow(usageID)
 		}
 	}
 	// The call record's room is held before the send, whatever the policy then decides, so the record never meets
@@ -318,6 +342,7 @@ func (p *Proxy) admitSpoolHTTP(w http.ResponseWriter, r *http.Request, mitmHost 
 		if callID, err = p.sink.reserve(ctx, spoolCallRecordBytes); err != nil {
 			p.sink.release(id)
 			p.releaseUsageRow(usageID)
+			p.releaseGitTransfer(gitID)
 		}
 	}
 	if err != nil {
@@ -343,9 +368,13 @@ func (p *Proxy) admitSpoolHTTP(w http.ResponseWriter, r *http.Request, mitmHost 
 	if callID != uuid.Nil {
 		ctx = context.WithValue(ctx, callTicketKey{}, callID)
 	}
+	if gitID != uuid.Nil {
+		ctx = context.WithValue(ctx, gitTransferTicketKey{}, gitID)
+	}
 	return r.WithContext(ctx), func() {
 		p.sink.release(id)
 		p.releaseUsageRow(usageID)
+		p.releaseGitTransfer(gitID)
 		if callID != uuid.Nil { // a call record that went spent it already; one that did not is given back
 			p.sink.release(callID)
 		}
@@ -435,15 +464,17 @@ func (s *decisionSink) emitLocal(log egress.DecisionLog) {
 	defer cancel()
 	size := int64(len(b)) + 1024
 	charged := false
-	if err == nil && live && !pending && (!held.used || size <= held.bytes) {
+	if err == nil && live && !pending && held.records > 0 && (!held.used || size <= held.bytes) {
 		// The first record takes its reservation (sized for it); a follow-up record takes what is left,
-		// capped at spoolFollowUpBytes after the first. release drops the rest.
+		// capped at spoolFollowUpBytes after the first, and one of the record slots held for it.
+		// release drops the rest.
 		keep := held.bytes - size
 		if !held.used {
 			keep = min(max(keep, 0), spoolFollowUpBytes)
 		}
 		freed := held.bytes - keep
 		held.bytes, held.used = keep, true
+		held.records--
 		s.reservations[id] = held
 		charged = true
 		// The append runs without s.mu, so concurrent decisions share one spool commit (runnerspool's
@@ -455,12 +486,15 @@ func (s *decisionSink) emitLocal(log egress.DecisionLog) {
 		s.mu.Lock()
 		s.appending.Done()
 		s.heldBytes -= freed
+		s.heldRecords--
 	} else if err == nil {
 		depth, bytes, _, statErr := s.local.Stats(ctx)
+		// A live reservation's own slots are its to fill, so only the others' count against this record.
+		wantRecords := 1 - held.records
 		switch {
 		case statErr != nil:
 			err = statErr
-		case s.noRoom(depth, bytes, size):
+		case s.noRoom(depth, bytes, size, wantRecords):
 			// A served record that does not fit is lost, not a refused admission: it is not counted as one.
 			err = runnerspool.ErrFull
 			if !served {
@@ -554,7 +588,11 @@ func configuredDecisionSink(cfg *Config, token *tokenSource, client *http.Client
 		}
 		return s, err
 	}
-	return newRunDecisionSink(cfg.RunID, cfg.ControlPlaneURL, token, cfg.DecisionBufferSize, client, out), nil
+	s := newRunDecisionSink(cfg.RunID, cfg.ControlPlaneURL, token, cfg.DecisionBufferSize, client, out)
+	if cfg.ReserveMustRecord {
+		s.reserveAt = newReserver(cfg.ControlPlaneURL, token, client)
+	}
+	return s, nil
 }
 
 // preparedSpool refuses a spool directory wardyn-runnerd did not prepare. Only a wardyn-runnerd from 0.9.3-rc.2

@@ -15,7 +15,6 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/approval"
 	"github.com/cjohnstoniv/wardyn/internal/egress"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -311,7 +310,7 @@ func TestApprovalTallyKeyAgreesWithTheLanes(t *testing.T) {
 		Mechanism: string(types.ModelProviderBedrockSSO), CredentialSource: string(types.CredentialSourcePerUser), Owner: "alice",
 	}, nil)
 	if !reauthResolvableBy(types.ApprovalRequest{Kind: aws.Kind, State: types.ApprovalPending, RequestedScope: aws.RequestedScope},
-		awsSSOScope{perUser: true, owner: "alice"}, types.AgentRun{CreatedAt: time.Now().Add(time.Hour)}) {
+		awsSSOScope{perUser: true, owner: "alice"}, time.Now().Add(time.Hour)) {
 		t.Fatal("fixture: the AWS row is not one reauthResolvableBy accepts")
 	}
 	// A tool_call whose grant_id column is unset is a hook's, whatever its scope says.
@@ -404,7 +403,7 @@ func TestCredentialReauthMetrics_RequestedAndResolvedAtTheirOwnTransitions(t *te
 	f.st.loginRun = loginRun
 	fresh := liveSSOBlob()
 	f.putBlob(t, "alice@example.com", fresh)
-	f.srv.resolvePendingReauth(context.Background(), reauthScope("alice@example.com"), "alice@example.com", loginRun)
+	f.srv.resolvePendingReauth(context.Background(), reauthScope("alice@example.com"), "alice@example.com", loginRun.CreatedAt, loginRunRef(loginRun.ID))
 	if got := reauthCount(t, f.srv, "resolved"); strings.TrimSpace(got) != "1" {
 		t.Errorf("resolved = %s after one sign-in, want 1", got)
 	}
@@ -417,7 +416,7 @@ func TestCredentialReauthMetrics_RequestedAndResolvedAtTheirOwnTransitions(t *te
 
 // adoServerSiteStore answers the site config with one Azure DevOps Server row.
 type adoServerSiteStore struct {
-	store.Store
+	unsupportedRunStore
 	sc types.SiteConfig
 }
 
@@ -431,7 +430,7 @@ func (s adoServerSiteStore) GetSiteConfig(context.Context) (types.SiteConfig, er
 func TestCountReauthTimeout_AzureDevOpsServerHostIsNotAnAWSTimeout(t *testing.T) {
 	h := newHarness(t)
 	srv := h.srv
-	srv.cfg.Store = adoServerSiteStore{Store: srv.cfg.Store, sc: types.SiteConfig{WorkspaceProviders: &types.WorkspaceProviders{
+	srv.cfg.Store = adoServerSiteStore{unsupportedRunStore: unsupportedRunStore{Store: srv.cfg.Store}, sc: types.SiteConfig{WorkspaceProviders: &types.WorkspaceProviders{
 		Git: []types.GitProvider{{ID: "tfs", Kind: types.GitProviderAzureDevOps, BaseURLs: []string{"https://tfs.corp.example/tfs/DefaultCollection"}}},
 	}}}
 	timeout := func(host string) egress.DecisionLog {

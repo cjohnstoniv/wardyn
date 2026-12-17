@@ -327,7 +327,7 @@ func TestPG_QueueWaitsForARunnerThatWentAway(t *testing.T) {
 // midPassFillStore fills the pool while a promotion pass is judging: the pass reads its verdict with no
 // lock, so a launch or another pass can fill the pool before the pass writes what it found.
 type midPassFillStore struct {
-	store.PG
+	PG   store.PG
 	fill func()
 }
 
@@ -355,7 +355,7 @@ func TestPG_QueueHeldReasonYieldsToAFullPool(t *testing.T) {
 	if ok, err := e.pg.UpdateRunStateIf(context.Background(), occupant.ID, types.RunRunning, types.RunCompleted); err != nil || !ok {
 		t.Fatalf("end the occupant: %v %v", ok, err)
 	}
-	e.srv.cfg.Store = midPassFillStore{PG: e.pg, fill: func() { e.occupy(pool) }}
+	e.srv.cfg.Store = overPG(midPassFillStore{PG: e.pg, fill: func() { e.occupy(pool) }})
 	if err := e.srv.promoteQueue(context.Background(), pool.ID, queueSweepBound); err != nil {
 		t.Fatal(err)
 	}

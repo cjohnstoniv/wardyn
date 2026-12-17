@@ -63,14 +63,16 @@ type runSandboxSpecRecord struct {
 }
 
 // runSandboxSpecAgentPolicy is what dispatch decided about Claude Code's managed settings, without the document:
-// where it went, its size, whether the run is on the hold lane, whether it was the locked document, and how many
-// tool rules it wrote.
+// where it went, its size, whether the run is on the hold lane, whether it was the locked document, how many
+// tool rules it wrote, and what imposed its hold (holdImposedBy; "" for a hold the person chose, and on every record
+// written before the field existed).
 type runSandboxSpecAgentPolicy struct {
-	Path      string `json:"path,omitempty"`
-	Bytes     int    `json:"bytes,omitempty"`
-	Hold      bool   `json:"hold,omitempty"`
-	Locked    bool   `json:"locked,omitempty"`
-	ToolRules int    `json:"tool_rules,omitempty"`
+	Path        string `json:"path,omitempty"`
+	Bytes       int    `json:"bytes,omitempty"`
+	Hold        bool   `json:"hold,omitempty"`
+	Locked      bool   `json:"locked,omitempty"`
+	ToolRules   int    `json:"tool_rules,omitempty"`
+	HoldImposed string `json:"hold_imposed,omitempty"`
 }
 
 // moveRefusal is the one rule that keeps a recorded run from moving: a credential the sandbox holds (reason
@@ -94,7 +96,7 @@ func runSandboxSpecFor(spec runner.SandboxSpec, resident []residentValue, orgCon
 		Env: spec.Env, Mounts: spec.Mounts, Drives: spec.Drives, UserMountRoots: spec.UserMountRoots,
 		UserWritable: spec.UserWritable, Interactive: spec.Interactive, Resources: spec.Resources,
 		OrgConfigKeys: slices.Clone(orgConfigKeys),
-		AgentPolicy:   runSandboxSpecAgentPolicy{Path: ap.path, Bytes: ap.bytes, Hold: ap.hold, Locked: ap.locked, ToolRules: ap.toolRules},
+		AgentPolicy:   runSandboxSpecAgentPolicy{Path: ap.path, Bytes: ap.bytes, Hold: ap.hold, Locked: ap.locked, ToolRules: ap.toolRules, HoldImposed: ap.imposed},
 		// A binding exists only where dispatch minted a harness's MCP token.
 		MCPToken:      len(spec.ProxyConfig.MCPBindings) > 0,
 		Resident:      len(resident) > 0,

@@ -12,8 +12,10 @@
 // sign in and a personal token in WARDYN_TOKEN is the way (11.4 step 1). Nothing here shows a start command, a
 // proxy image or a token value.
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { health } from "../../lib/api/health";
 import { appURL } from "../../lib/base-path";
+import { queryClient } from "../../lib/query-client";
 import { installLines, mirrorRejected, viewerIsWindows } from "../../lib/cli-install";
 import { cn } from "../ui/utils";
 import { ADD_COMPUTER, ADD_COMPUTER_COMMANDS, INSTALL_DOCS_URL } from "./copy/add-computer";
@@ -29,20 +31,29 @@ interface Facts {
   cliSignIn: boolean;
 }
 
+const NOT_LOADED: Facts = { loaded: false, answered: false, cliSignIn: false };
+
 function useFacts(): [Facts, () => void] {
-  const [facts, setFacts] = React.useState<Facts>({ loaded: false, answered: false, cliSignIn: false });
-  const [attempt, setAttempt] = React.useState(0);
-  React.useEffect(() => {
-    let alive = true;
-    void health.health().then((h) => {
-      if (!alive) return;
-      setFacts({ loaded: true, answered: h.status === "ok", version: h.version, artifactBase: h.cli_artifact_base, cliSignIn: h.cli_sign_in === true });
-    });
-    return () => {
-      alive = false;
-    };
-  }, [attempt]);
-  return [facts, () => setAttempt((n) => n + 1)];
+  const readId = React.useId();
+  const key = React.useMemo(() => ["health", "add-computer", readId], [readId]);
+  // health() turns a failure into {}, so a read that settles is "loaded" even when it did not answer.
+  const read = useQuery(
+    {
+      queryKey: key,
+      queryFn: async (): Promise<Facts> => {
+        const h = await health.health();
+        return { loaded: true, answered: h.status === "ok", version: h.version, artifactBase: h.cli_artifact_base, cliSignIn: h.cli_sign_in === true };
+      },
+    },
+    queryClient,
+  );
+  const { refetch } = read;
+  // Drop a read still out, as the old effect did, or a retry joins it and waits out its timeout.
+  const retry = React.useCallback(
+    () => void queryClient.cancelQueries({ queryKey: key, exact: true }).then(() => refetch()),
+    [key, refetch],
+  );
+  return [read.data ?? NOT_LOADED, retry];
 }
 
 /**

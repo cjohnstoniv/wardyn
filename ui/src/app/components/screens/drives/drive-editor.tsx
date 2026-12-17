@@ -68,7 +68,8 @@ import { countChanged, FormActions } from "../../wardyn/form-actions";
 import { Input } from "../../ui/input";
 import { RadioGroup, RadioGroupItem } from "../../ui/radio-group";
 import { Label } from "../../ui/label";
-import { Field, OptionCard, Switch } from "../../wardyn/form-primitives";
+import { Field, Switch } from "../../wardyn/form-primitives";
+import { RadioCardGroup, RadioOption } from "../../wardyn/radio-card";
 import { useOperator } from "../../wardyn/operator-context";
 import { Note, withMono } from "./display";
 import { PlacesLabel, SecondPlace, type SecondPlaceValue } from "./second-place";
@@ -293,23 +294,28 @@ export function DriveEditor({
         </Field>
 
         <Field label={DRIVES.FIELD_BACKEND} hint={DRIVES.BACKEND_HINT}>
-          <div className="grid gap-2">
+          <RadioCardGroup
+            name="drive-backend"
+            aria-label={DRIVES.FIELD_BACKEND}
+            value={backend}
+            onValueChange={(v) => pickBackend(v as DriveBackend)}
+            className="gap-2"
+          >
             {offered.map((b) => {
               // Docker with no roots set: offered-and-explained, never
               // offered-and-refused. The reason is the option's hint.
               const off = b === "host_path" && !hostRootsConfigured;
               return (
-                <OptionCard
+                <RadioOption
                   key={b}
-                  selected={backend === b}
+                  value={b}
                   disabled={disabled || off}
-                  onClick={() => pickBackend(b)}
                   title={teamUI && b === "k8s_pvc_static" ? DRIVES.BACKEND_K8S_PVC_STATIC_TEAM : BACKEND_LABEL[b]}
                   hint={off ? withMono(DRIVES.BACKEND_UNAVAILABLE_DOCKER_ROOTS) : undefined}
                 />
               );
             })}
-          </div>
+          </RadioCardGroup>
           {!noBackend && <PlacesLabel backend={backend} />}
         </Field>
 
@@ -367,18 +373,23 @@ export function DriveEditor({
               </>
             }
           >
-            <div className="grid gap-2">
+            <RadioCardGroup
+              name="drive-home"
+              aria-label={DRIVES.FIELD_HOME}
+              value={home}
+              onValueChange={(v) => setHome(v as typeof home)}
+              className="gap-2"
+            >
               {HOME_OPTIONS.map((o) => (
-                <OptionCard
+                <RadioOption
                   key={o.value}
-                  selected={home === o.value}
+                  value={o.value}
                   disabled={disabled || homeDisabled(o.value)}
-                  onClick={() => setHome(o.value)}
                   title={o.label}
                   hint={homeDisabled(o.value) ? homeUnavailable(backend) : o.hint}
                 />
               ))}
-            </div>
+            </RadioCardGroup>
           </Field>
         )}
 

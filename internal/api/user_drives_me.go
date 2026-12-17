@@ -12,22 +12,13 @@ import (
 
 // /me
 
-// meUserDrive is the /me.user_drive object: what the caller would mount if they
-// asked for it on their next run, or nil when they would mount nothing.
-//
-// It is the MEMBER's view of the same resolution the run path takes, and it is
-// keyed on the resolver rather than on role: a security admin's own drive
-// resolves exactly like a member's, because a drive is per-principal and not
-// per-tier. An operator with no per-human subjects (admin token, local mode)
-// resolves to nil, which is the resolver's own step 2 and not a special case
-// here.
-//
-// It carries no door field, deliberately (owner ruling at the mock gate). This
-// object means ONE thing — "what is allocated to you" — and the door is a
-// property of the caller's PROFILE, not of the allocation. Folding them would
-// make the two states that matter inexpressible: a member who is denied and has
-// no allocation would be indistinguishable from a member who simply has none,
-// which is exactly the pair the console has to tell apart. The door rides
+// meUserDrive is the /me.user_drive object: what the caller would mount if they asked for it on their next run, or nil when they
+// would mount nothing. It is the MEMBER's view of the same resolution the run path takes, keyed on the resolver rather than on
+// role: a security admin's own drive resolves like a member's, because a drive is per-principal, not per-tier. An operator with
+// no per-human subjects (admin token, local mode) resolves to nil, the resolver's own step 2.
+// It carries no door field, deliberately. This object means ONE thing, "what is allocated to you", and the door is a property of
+// the caller's PROFILE, not of the allocation. Folding them would make the two states that matter inexpressible: a member who is
+// denied with no allocation would look like one who simply has none, the pair the console has to tell apart. The door rides
 // beside it as /me.user_drive_denied_by_unit.
 type meUserDrive struct {
 	Name        string                   `json:"name"`
@@ -45,23 +36,14 @@ type meUserDrive struct {
 	MountsFrom        string `json:"mounts_from,omitempty"`
 }
 
-// resolveMeUserDrive answers the /me.user_drive field, or nil.
-//
-// Every failure is nil, and that is the one place in this feature where failing
-// quiet is right: /me is a display read whose other fields the console needs to
-// render the shell at all, so a store hiccup must degrade the drive chip rather
-// than 500 the whole endpoint and log the human out of their own console. The
-// ENFORCEMENT path (seedRequestDrives) makes the opposite choice for the same
-// error, and must: mounting nothing where an admin allocated something is a
-// data loss, while showing nothing for a moment is a refresh.
-// A bare nil is not enough of an answer. Three distinct states the launch path
-// refuses with 403, 422 and 500 would otherwise arrive here as the SAME
-// `{"user_drive":null}` a genuinely unallocated member gets, and the console
-// renders that as no drive affordance at all — so a member could never reach the
-// refusal naming their remedy, and an admin-fixable home name would look exactly
-// like "you have no allocation". The reason string is the second half of the
-// answer, on the wire, so a client can tell them apart: the same argument the
-// door already won as its own sibling key.
+// resolveMeUserDrive answers the /me.user_drive field, or nil. Every failure is nil, the one place in this feature where failing
+// quiet is right: /me is a display read whose other fields the console needs to render at all, so a store hiccup must degrade the
+// drive chip rather than 500 the endpoint and log the human out of their console. The ENFORCEMENT path (seedRequestDrives) makes
+// the opposite choice for the same error: mounting nothing where an admin allocated something is a data loss.
+// A bare nil is not enough. The three states the launch path refuses with 403, 422 and 500 would arrive as the SAME
+// `{"user_drive":null}` an unallocated member gets, so the member could never reach the refusal naming their remedy and an
+// admin-fixable home name would look like "you have no allocation". The reason string is the second half of the answer, on the
+// wire, as the door already is as its own sibling key.
 func (s *Server) resolveMeUserDrive(r *http.Request) (*meUserDrive, string) {
 	// A display read (withDisplayRead, user_drives_resolve.go). The same
 	// argument the paragraph above makes about the metric and the WARN, applied
@@ -101,29 +83,16 @@ func (s *Server) resolveMeUserDrive(r *http.Request) (*meUserDrive, string) {
 	if resolved == nil {
 		return nil, "" // answered, and the answer is "no allocation"
 	}
-	// Would it actually bind here. driveIsMountableHere ran at the launch door
-	// and at the ADMIN preview and never on the member's own surface, so /me
-	// offered a mountable-looking allocation — name, size, writable, home_name,
-	// user_drive_unavailable "" — for a drive this deployment refuses 422 at
-	// launch ("directory carol does not exist on the share — ask an admin to
-	// create it"). The New Run card drew the checkbox and its writable sentence
-	// for a mount the create path was going to reject.
-	//
-	// The decision, not the refusal (driveBindFailureHere): a /me poll is a
-	// display read on a timer, so running the writer here — even against a
-	// throwaway ResponseWriter — would inflate wardyn_user_drive_refused_total
-	// and fill the log with WARNs for a member who never asked for a run.
-	//
-	// Skipped for a paused row, the same scoping the preview uses: nothing was
-	// derived above it, there is no object name to stat, and "paused" is already
-	// the answer the response carries.
-	//
-	// The existing `unmountable` token, not a new one. Its own doc reads "an
-	// allocation EXISTS and cannot be mounted — a home name that cannot name a
-	// directory, a share that is not there. 422 at launch, and the one state
-	// whose remedy is an admin's" — which is this state exactly. The 503 arm
-	// (the runner could not be asked) is not about the drive at all, so it takes
-	// `unavailable`, matching writeDriveError's own status mapping.
+	// Would it actually bind here. driveIsMountableHere ran at the launch door and the ADMIN preview but not on the member's own
+	// surface, so /me offered a mountable-looking allocation for a drive this deployment refuses 422 at launch, and the New Run
+	// card drew the checkbox for a mount the create path would reject.
+	// The decision, not the refusal (driveBindFailureHere): a /me poll is a display read on a timer, so running the writer, even
+	// against a throwaway ResponseWriter, would inflate wardyn_user_drive_refused_total and fill the log with WARNs for a member
+	// who never asked for a run. Skipped for a paused row, as the preview does: nothing was derived, there is no object name to
+	// stat, and "paused" is already the answer.
+	// The existing `unmountable` token, not a new one: it already means "an allocation EXISTS and cannot be mounted ... 422 at
+	// launch, and the one state whose remedy is an admin's". The 503 arm (the runner could not be asked) is not about the drive,
+	// so it takes `unavailable`, matching writeDriveError's status mapping.
 	if !resolved.Paused {
 		if f := s.driveBindFailureHere(ctx, *resolved, drivePlace{}); f != nil {
 			if f.status == http.StatusServiceUnavailable {
@@ -146,41 +115,18 @@ func (s *Server) resolveMeUserDrive(r *http.Request) (*meUserDrive, string) {
 	}, ""
 }
 
-// userDriveDeniedByUnit names the profile whose DenyUserDrive door is shut
-// for this caller, or "" when the door is open — the /me sibling field
-// user_drive_denied_by_unit.
-//
-// A string, not a bool, because the member-facing sentence quotes the profile
-// by name ("your governance profile %q does not allow…") and a bool would make
-// the console invent the rest of it or omit the one word that tells an admin
-// which profile to look at.
-//
-// Independent of the allocation, which is the point of the split: a member with
-// no drive AND a shut door is a real, distinct state — asking their admin for
-// an allocation would not help them, and a field folded into user_drive could
-// not have said so.
-//
-// The second return is "I cannot answer the door", and it now covers TWO
-// causes, both of which must not read as an open door: a ceiling that could not
-// be resolved, and a door that is shut under a profile with no name to quote.
-//
-// It is the reason, not a bool, and that is a fix's residue rather than a
-// refactor. A bool says "I could not answer" and throws away WHY, so the
-// ceiling's own groups_snapshot_stale could never reach the wire: on a
-// deployment that assigns governance profiles by group and allocates drives per
-// USER, the drive resolver succeeds and the ceiling is the only half that
-// failed — /me answered governance_unavailable ("wait for an operator") while
-// POST /runs answered 403 groups_snapshot_stale ("sign in again"), showing the
-// member the one remedy that is not theirs. The earlier fix compared the DRIVE
-// resolver's token in me.go, which closes that for the population where the
-// drive resolve also fails and changes nothing for this one.
-//
-// It reads driveDoorProfile — the SAME predicate userDriveDoorRefusal enforces with,
-// whose keying (operator exempt, unassigned member has no door) is documented
-// there. A ceiling that cannot be resolved reports "" for resolveMeUserDrive's
-// own reason — /me is a display read, and the ENFORCEMENT path answers the same
-// failure with a refusal. The operator short-circuit stays HERE too, ahead of
-// the resolve: a display read must not cost an operator a ceiling round-trip.
+// userDriveDeniedByUnit names the profile whose DenyUserDrive door is shut for this caller, or "" when the door is open: the /me
+// sibling field user_drive_denied_by_unit. A string, not a bool, because the member-facing sentence quotes the profile by name.
+// Independent of the allocation: a member with no drive AND a shut door is a distinct state (asking an admin for an allocation
+// would not help), which a field folded into user_drive could not say.
+// The second return is "I cannot answer the door", covering TWO causes that must not read as an open door: a ceiling that could
+// not be resolved, and a shut door under a profile with no name to quote. It is the reason, not a bool, so the ceiling's own
+// groups_snapshot_stale reaches the wire: /me must not say governance_unavailable ("wait for an operator") while POST /runs says
+// 403 groups_snapshot_stale ("sign in again").
+// It reads driveDoorProfile, the SAME predicate userDriveDoorRefusal enforces with (operator exempt, unassigned member has no
+// door). An unresolvable ceiling reports "" for resolveMeUserDrive's own reason: /me is a display read, and ENFORCEMENT answers
+// the same failure with a refusal. The operator short-circuit stays HERE, ahead of the resolve, so a display read costs an
+// operator no ceiling round-trip.
 func (s *Server) userDriveDeniedByUnit(r *http.Request) (name, unresolved string) {
 	if s.runUngoverned(r.Context()) {
 		return "", ""
@@ -200,23 +146,14 @@ func (s *Server) userDriveDeniedByUnit(r *http.Request) (name, unresolved string
 		// create the server would then refuse.
 		return "", ceilingUnavailableReason(err)
 	}
-	// The bool is the decision, and discarding it here was the same fail-open
-	// driveDoorShut's own bool was introduced to close, left standing at the
-	// sibling call site. governance_units.name is TEXT NOT NULL UNIQUE with
-	// no non-empty CHECK, so a profile with DenyUserDrive set and a blank name
-	// reports ("", true): the name key then shipped "" — which the documented
-	// contract reads as "no profile denies you" — beside a fully populated,
-	// writable user_drive, while POST /runs with drive.enabled answered 403
-	// 'mounting a user drive is not allowed by your governance profile ""'.
-	//
-	// Unnamed-but-shut takes the door-unknown path (the remediation's second
-	// option), rather than a new value on either key. The display key cannot say
-	// "shut" without a name to quote — that is what it is FOR — so the honest
-	// answer is the one /me already has for "I cannot answer the door": suppress
-	// the allocation so the card cannot offer a mount the launch refuses, and
-	// let the reason key carry it. A NAMED deny is untouched: it keeps shipping
-	// the profile name beside the allocation, which is the four-state doctrine
-	// working as designed (an allocation and a door are different facts).
+	// The bool is the decision; discarding it is the same fail-open driveDoorShut's own bool exists to close.
+	// governance_units.name is TEXT NOT NULL UNIQUE with no non-empty CHECK, so a profile with DenyUserDrive set and a blank name
+	// reports ("", true): the name key would ship "", which the contract reads as "no profile denies you", beside a writable
+	// user_drive, while POST /runs answered 403 for a blank profile name.
+	// Unnamed-but-shut takes the door-unknown path rather than a new value on either key: the display key cannot say "shut"
+	// without a name to quote, so suppress the allocation (the card cannot offer a mount the launch refuses) and let the reason
+	// key carry it. A NAMED deny is untouched: it keeps shipping the profile name beside the allocation (an allocation and a door
+	// are different facts).
 	name, shut := s.driveDoorProfile(ctx, ceiling)
 	if shut && name == "" {
 		// The ceiling RESOLVED here; what cannot be said is which profile shut

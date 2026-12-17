@@ -93,7 +93,7 @@ func (s *Server) handleRunExec(w http.ResponseWriter, r *http.Request) {
 	var grant store.SupportGrant
 	viaSupport := false
 	if s.supportCaller(r.Context()) {
-		if run, ok = s.getRunAuthorizedBy(w, r, id, s.ownsRunOrAdmin); !ok {
+		if run, ok = s.getRunForAccess(w, r, id, s.ownsRunOrAdmin); !ok {
 			return
 		}
 		if principal := principalFromRequest(r); run.CreatedBy != principal {
@@ -114,6 +114,9 @@ func (s *Server) handleRunExec(w http.ResponseWriter, r *http.Request) {
 		if run, ok = s.getRunForEntry(w, r, id); !ok {
 			return
 		}
+	}
+	if s.adoptedRunDoorRefusal(r.Context(), run, "exec").write(s, w, r) { // a pod the platform created takes no command from here
+		return
 	}
 	// The governance door, exempt for a super admin as sshAuth's deny_interactive door is: a super admin is
 	// past getRunForEntry only on their own run or an operator-owned one, so the exemption cannot reach a

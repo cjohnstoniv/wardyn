@@ -18,7 +18,7 @@ import (
 
 // failingRunStore's GetRun always fails, as a transient read fault on every pass does; every other store
 // method panics (embedded nil interface).
-type failingRunStore struct{ store.Store }
+type failingRunStore struct{ unsupportedRunStore }
 
 func (failingRunStore) GetRun(context.Context, uuid.UUID) (types.AgentRun, error) {
 	return types.AgentRun{}, errors.New("store unavailable")

@@ -38,12 +38,17 @@ type meReachWorkspace struct {
 }
 
 // meServiceReach builds the block from the same predicates the routes use: presetOpenTo (GET /presets)
-// and serviceLaunchableWorkspaces (GET /workspaces). A failed read is returned, never a shorter list;
+// and serviceWorkspacesForLaunch (GET /workspaces). A failed read is returned, never a shorter list;
 // writeServiceReachError answers it as those routes would.
 func (s *Server) meServiceReach(r *http.Request) (meServiceReach, error) {
 	name, sponsor, _ := serviceIdentityFromContext(r.Context())
 	reach := meServiceReach{Name: name, Sponsor: sponsor, TokenExpiresAt: serviceTokenExpiryFromContext(r.Context()),
 		Routes: slices.Sorted(maps.Keys(serviceAllowed)), Presets: []meReachPreset{}, Workspaces: []meReachWorkspace{}}
+	// An identity controller reaches three routes and launches nothing, so it reads no identity, preset or workspace.
+	if serviceControllerFromContext(r.Context()) {
+		reach.Routes = slices.Sorted(maps.Keys(controllerAllowed))
+		return reach, nil
+	}
 	if ss, ok := s.cfg.Store.(store.ServiceIdentityStore); ok {
 		si, err := ss.GetServiceIdentity(r.Context(), name)
 		if err != nil {
@@ -60,7 +65,7 @@ func (s *Server) meServiceReach(r *http.Request) (meServiceReach, error) {
 			reach.Presets = append(reach.Presets, meReachPreset{Name: p.Name, Version: p.Version})
 		}
 	}
-	rows, err := s.serviceLaunchableWorkspaces(r.WithContext(withCapBatch(r.Context())))
+	rows, err := s.serviceWorkspacesForLaunch(r.WithContext(withCapBatch(r.Context())))
 	if err != nil {
 		return meServiceReach{}, reachReadError{"list workspaces", err}
 	}

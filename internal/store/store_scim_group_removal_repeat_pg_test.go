@@ -16,7 +16,7 @@ import (
 
 // A repeat of a finished removal changes nothing, so it leaves a group a later sign-in recorded. A removal still
 // pending, and a pair whose only ledger rows are owed refusal rows (no removal step was ever recorded), are
-// narrowed as before.
+// narrowed as before, and open their ordinary steps beside the refusal row.
 func TestPG_StartGroupRemoval_ARepeatOfAFinishedRemovalNarrowsNothing(t *testing.T) {
 	pool := runsPGPoolIsolated(t)
 	st := store.NewPG(pool)
@@ -104,5 +104,15 @@ func TestPG_StartGroupRemoval_ARepeatOfAFinishedRemovalNarrowsNothing(t *testing
 	start(eng.ID, cy)
 	if got := record("sub-cy"); !slices.Equal(got, []string{"ops"}) {
 		t.Errorf("a pair with only refusal rows: %v, want ops alone", got)
+	}
+	// The pair's ordinary steps open beside the refusal row, which stays.
+	var ordinary, refusals int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE NOT starts_with(step, $4) AND state = 'pending'), count(*) FILTER (WHERE starts_with(step, $4))
+		FROM deprovision_jobs WHERE identity_id = $1 AND kind = $2 AND target = $3`,
+		cy, store.JobKindGroupRemove, eng.ID.String(), store.JobStepRefusalAudit).Scan(&ordinary, &refusals); err != nil {
+		t.Fatal(err)
+	}
+	if ordinary != len(store.GroupRemovalSteps) || refusals != 1 {
+		t.Errorf("a pair with only a refusal row: %d pending ordinary steps and %d refusal rows, want %d and 1", ordinary, refusals, len(store.GroupRemovalSteps))
 	}
 }

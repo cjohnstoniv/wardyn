@@ -41,7 +41,7 @@ import (
 // row in place (the store's own natural-key UNIQUE), DeleteRoleMapping is
 // ErrNotFound on a miss.
 type roleMapStore struct {
-	store.Store
+	unsupportedRunStore
 	rows    []types.RoleMapping
 	listErr error
 	// userTypes is the user_types table beyond the built-in row, which

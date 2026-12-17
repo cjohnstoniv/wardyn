@@ -73,13 +73,14 @@ var lateAddCensus = map[string]int{
 	"runs_dispatch_cli_aws.go authorAWSCLI":                     1,
 	"runs_dispatch_cli_azure.go authorAzureCLI":                 1,
 	"runs_dispatch_llm.go applyBedrockTransport":                1,
-	"runs_dispatch_provider.go resolveProviderLane":             1,
+	"runs_dispatch_provider.go authorKeyLane":                   1, // resolveProviderLane's key lane grant, moved out for the lint limits
 	"workspace_egress.go confinedEgressDomains":                 1,
 	"workspace_egress.go unionSiteConfigScmHosts":               1,
 	"workspace_egress.go unionWorkspaceEgress":                  3,
 	"workspace_egress_github.go unionDirectGitHubEgress":        1,
 	"workload_policy_pin.go launchPolicyDigest":                 1, // the pin's digest form of a copy of the fold's spec; it returns a digest, never a policy
 	"egress_list_commit.go unitMaterializePayload":              1, // a unit's stored ceiling rewritten to its list source's entries, for the governance write; no run's policy
+	"run_children.go childRunParentPolicy":                      1, // a parent's current policy, kept only as the bound a child run is measured against (policyWiderAt); no run is built from it, and the child's own create is sealed at its dispatch
 }
 
 // unionHelpers are the allowlist and denylist unions; their bodies, and the seal's own, are not sites.

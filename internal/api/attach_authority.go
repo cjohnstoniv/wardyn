@@ -67,26 +67,18 @@ func (s *Server) attachAuthorityLookupBound() time.Duration {
 // carries. The ticket lane's one role comparison, for the terminal's re-check and the SSH ticket door alike.
 func (a ticketActor) superAdmin() bool { return a.role == oidc.RoleAdmin }
 
-// attachAuthority returns the check an attach socket opened by r repeats while it is open, or nil for a
-// lane with nothing to repeat: the admin bearer token, local mode and a token presented directly on the
-// socket keep their handshake-only semantics. A ticket is checked whatever credential minted it, so a
-// ticket socket in local mode is handshake-only only while RoleStampTTL is unset: with it set, the
-// socket still ends at the ticket's issue time plus it.
+// attachAuthority returns the check an attach socket opened by r repeats while it is open, or nil for a lane with nothing to
+// repeat: the admin bearer token, local mode and a token presented directly on the socket keep their handshake-only semantics.
+// Both lanes also ask the door's deny_interactive again (attachUnitCheck), with the door's exemption: on the ticket lane a super
+// admin's ticket on a run adminDoorExempt exempts, on the cookie lane an ungoverned caller (runUngoverned) or an operator-owned
+// run (refuseNoTicketAttach).
 //
-// Both lanes also ask the door's deny_interactive again (attachUnitCheck), with the door's exemption: on
-// the ticket lane a super admin's ticket on a run adminDoorExempt exempts, on the cookie lane an ungoverned
-// caller (runUngoverned) or an operator-owned run (refuseNoTicketAttach).
-//
-//   - Ticket lane: what redemption asked (ticketAuthority), against the ticket's own issue time and
-//     sequence, the personal token or CLI session the ticket was minted under (still live: a revoke, an
-//     expiry or a sign-out of it ends the socket), and the run's entry rule (a service identity's sponsor
-//     still its sponsor since the ticket's authority time). The ticket's 30-second redemption window is not the terminal's lifetime; with
-//     RoleStampTTL set the socket ends at the ticket's issue time plus it, and when the handshake also
-//     carries the same person's session cookie, at that cookie's deadline too.
-//   - Session cookie lane: the cookie's owner check as the OIDC middleware asks it (identity, authority
-//     epoch, revocation sequence, session-only cuts included), and its deadline.
-//
-// A session cookie's deadline is the earlier of its expiry and its sign-in time plus RoleStampTTL.
+// Ticket lane: what redemption asked (ticketAuthority), against the ticket's own issue time and sequence, the personal token or
+// CLI session it was minted under (its end ends the socket), and the run's entry rule (a service identity's sponsor still its
+// sponsor). A ticket is checked whatever credential minted it; its 30-second redemption window is not the terminal's lifetime:
+// with RoleStampTTL set the socket ends at the ticket's issue time plus it, and at the same person's session cookie deadline when
+// the handshake carries one. Session cookie lane: the cookie's owner check as the OIDC middleware asks it (identity, authority
+// epoch, revocation sequence), and its deadline, the earlier of its expiry and sign-in time plus RoleStampTTL.
 func (s *Server) attachAuthority(r *http.Request, runID uuid.UUID) func(context.Context) error {
 	ctx := r.Context()
 	ttl := s.cfg.RoleStampTTL

@@ -13,7 +13,8 @@ import (
 // policy: generation 2, and so on. Each generation keeps the run tokens its proxy held, so a row the
 // proxy sent is stamped with the generation of the token it presented, even when it arrives after the
 // next revive. The token is the carrier: the proxy's config gains no key, so a proxy of any release
-// starts as before.
+// starts as before. An in-place edit also starts a generation but keeps the proxy and its tokens, so a
+// token of a proxy that enforced more than one generation names none of them, and its rows are unknown.
 
 // PolicyDigestUnknown is the policy_digest of a row from a run's proxy that no token ties to one of the
 // run's policies, once the run has had more than one. It is never the first policy's digest.
@@ -78,22 +79,52 @@ func (g PolicyGeneration) stamp() PolicyStamp {
 // Stamp returns the stamp for one of the run's rows. fromProxy says the run's proxy sent it, under the
 // run token whose id is token ("" when unknown); a row the control plane writes itself is under the
 // current generation. A run with one policy needs no token. Once it has had more, a proxy row is the
-// generation its token belongs to, the current one for the live lineage, and unknown otherwise.
+// generation its token belongs to, the current one for the live lineage, and unknown otherwise. It is
+// unknown too when the token's proxy enforced more than one generation (sharesProxy): the token does not
+// say on which side of an in-place edit the row was made.
 func (s RunPolicyState) Stamp(fromProxy bool, token string) PolicyStamp {
 	if !fromProxy || len(s.Generations) < 2 {
 		return s.current()
 	}
 	if token != "" {
-		for _, g := range s.Generations {
-			if slices.Contains(g.TokenIDs, token) {
-				return g.stamp()
+		if i := slices.IndexFunc(s.Generations, func(g PolicyGeneration) bool { return slices.Contains(g.TokenIDs, token) }); i >= 0 {
+			if s.sharesProxy(i) {
+				return PolicyStamp{Digest: PolicyDigestUnknown}
 			}
+			return s.Generations[i].stamp()
 		}
-		if slices.Contains(s.LiveTokenIDs, token) {
+		live := len(s.Generations) - 1 // the current generation: the newest not abandoned
+		for live > 0 && s.Generations[live].Abandoned {
+			live--
+		}
+		if slices.Contains(s.LiveTokenIDs, token) && !s.sharesProxy(live) {
 			return s.current()
 		}
 	}
 	return PolicyStamp{Digest: PolicyDigestUnknown}
+}
+
+// sharesProxy reports whether generation i was in force on a proxy that also enforced another generation.
+// A proxy starts at dispatch (generation 1) or a revive, and every in-place edit after it, up to the next
+// revive, runs on that same proxy. Abandoned generations were never in force, and one names only itself.
+func (s RunPolicyState) sharesProxy(i int) bool {
+	if s.Generations[i].Abandoned {
+		return false
+	}
+	start := i
+	for start > 0 && (s.Generations[start].Abandoned || s.Generations[start].hasEditMarker()) {
+		start--
+	}
+	inForce := 0
+	for j, g := range s.Generations[start:] {
+		if j > 0 && !g.Abandoned && !g.hasEditMarker() {
+			break // a revive replaced the proxy
+		}
+		if !g.Abandoned {
+			inForce++
+		}
+	}
+	return inForce > 1
 }
 
 // Advance returns the state after a revive starts the next generation under digest, its proxy on the

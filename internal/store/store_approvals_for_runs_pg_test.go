@@ -86,19 +86,21 @@ func TestPG_ListPendingApprovalsForRuns(t *testing.T) {
 	}
 }
 
-// TestPG_ListPendingApprovalsByKind pins PendingApprovalsByKindPager's contract: the PENDING rows of
-// the one kind, fleet-wide, and exactly the rows a Go filter over the whole pending list keeps.
-func TestPG_ListPendingApprovalsByKind(t *testing.T) {
+// TestPG_ListPendingReauthsPage pins PendingReauthPager's contract: only PENDING credential_reauth rows whose
+// scope holds the match's non-empty values, in id order, a page at a time; another owner's request, a decided one
+// and other kinds are never read.
+func TestPG_ListPendingReauthsPage(t *testing.T) {
 	pool := runsPGPool(t)
 	ctx := context.Background()
 	pg := store.NewPG(pool)
 
+	owner, other := "sub-"+uuid.NewString(), "sub-"+uuid.NewString()
 	runA := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
 	runB := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
-	mk := func(runID uuid.UUID, kind types.ApprovalKind, decide types.ApprovalState) types.ApprovalRequest {
+	mk := func(runID uuid.UUID, kind types.ApprovalKind, who string, decide types.ApprovalState) types.ApprovalRequest {
 		ap, err := pg.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, runID), types.ApprovalRequest{
 			ID: uuid.New(), RunID: runID, Kind: kind,
-			RequestedScope: json.RawMessage(`{"host":"h` + uuid.New().String() + `","mode":"wait_for_review"}`),
+			RequestedScope: json.RawMessage(`{"owner":"` + who + `","provider_uid":"p1","n":"` + uuid.NewString() + `"}`),
 			State:          types.ApprovalPending, RequestedAt: time.Now().UTC(),
 		})
 		if err != nil {
@@ -111,32 +113,36 @@ func TestPG_ListPendingApprovalsByKind(t *testing.T) {
 		}
 		return ap
 	}
-	mk(runA, types.ApprovalCredentialReauth, types.ApprovalApproved)
-	mk(runA, types.ApprovalEgressDomain, "")
-	mk(runA, types.ApprovalToolCall, "")
-	mk(runB, types.ApprovalCredentialReauth, "")
-	mk(runA, types.ApprovalCredentialReauth, "")
-
-	got, err := pg.ListPendingApprovalsByKind(ctx, types.ApprovalCredentialReauth)
-	if err != nil {
-		t.Fatalf("ListPendingApprovalsByKind: %v", err)
-	}
-	all, err := pg.ListApprovals(ctx, types.ApprovalPending)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var want []uuid.UUID
-	for _, ap := range all {
-		if ap.Kind == types.ApprovalCredentialReauth {
-			want = append(want, ap.ID)
-		}
+	for _, runID := range []uuid.UUID{runA, runB, runA} {
+		want = append(want, mk(runID, types.ApprovalCredentialReauth, owner, "").ID)
 	}
+	slices.SortFunc(want, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+	mk(runA, types.ApprovalCredentialReauth, owner, types.ApprovalApproved)
+	mk(runA, types.ApprovalCredentialReauth, other, "")
+	mk(runA, types.ApprovalToolCall, owner, "")
+
+	match := map[string]string{"owner": owner, "provider_uid": "p1", "component_id": ""}
 	var ids []uuid.UUID
-	for _, ap := range got {
-		ids = append(ids, ap.ID)
+	after := uuid.Nil
+	for pages := 0; ; pages++ {
+		page, err := pg.ListPendingReauthsPage(ctx, match, after, 2)
+		if err != nil {
+			t.Fatalf("ListPendingReauthsPage: %v", err)
+		}
+		if pages > 2 || len(page) > 2 {
+			t.Fatalf("page %d holds %d rows, want at most 2 and 2 pages", pages, len(page))
+		}
+		for _, ap := range page {
+			ids = append(ids, ap.ID)
+		}
+		if len(page) < 2 {
+			break
+		}
+		after = page[len(page)-1].ID
 	}
-	if len(want) != 2 || !slices.Equal(ids, want) {
-		t.Fatalf("by kind = %v, want the Go-filtered pending credential_reauth rows %v (2 of them)", ids, want)
+	if !slices.Equal(ids, want) {
+		t.Fatalf("paged reauths = %v, want this owner's three PENDING requests in id order %v", ids, want)
 	}
 }
 

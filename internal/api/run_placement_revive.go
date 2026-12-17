@@ -56,7 +56,11 @@ func (s *Server) refreshLocalDeploymentConfig(ctx context.Context, run types.Age
 	cfg.Policy, cfg.MITMHosts = stripped.ProxyConfig.Policy, stripped.ProxyConfig.MITMHosts
 	cfg.ADOGrant = laptopADOGate(cfg, stripped.ProxyConfig.ADOGrant)
 	// "" for every run here (a person's runner, or No network), recorded as a dispatch records it; no secret is read.
-	cfg.UpstreamProxyURL = s.resolveRunUpstreamProxy(ctx, run.ID, sc, nil, upstreamNoHopReason(run))
+	upstream, refused := s.resolveRunUpstreamProxy(ctx, run.ID, sc, nil, upstreamNoHopReason(run))
+	if refused != nil {
+		return refused
+	}
+	cfg.UpstreamProxyURL = upstream
 	cfg.TrustedCAPEM = ""
 	cfg.UpstreamProxyNoProxy = nil
 	cfg.InternalHosts = currentInternalHosts(cfg.InternalHosts, sc)
@@ -77,17 +81,17 @@ func localStoredSpec(c proxy.Config) runner.SandboxSpec {
 	pc := runner.ProxyConfig{
 		RunToken: c.RunToken, ControlPlaneURL: c.ControlPlaneURL, ControlPlaneCAPEM: c.ControlPlaneCAPEM,
 		Policy: c.Policy, MITMCACertPEM: c.MITMCACertPEM, MITMCAKeyPEM: c.MITMCAKeyPEM,
-		MITMHosts: c.MITMHosts, MITMLLM: c.MITMLLM, GitGrants: c.GitGrants, GitPushWithheld: c.GitPushWithheld, PATGrants: c.PATGrants,
+		MITMHosts: c.MITMHosts, MITMLLM: c.MITMLLM, GitGrants: c.GitGrants, GitReadRefs: c.GitReadRefs, GitPushWithheld: c.GitPushWithheld, PATGrants: c.PATGrants,
 		BrokeredPATGrantIDs: c.BrokeredPATGrantIDs, ResidentMints: c.ResidentMints, ADOGrant: c.ADOGrant, AzureGates: c.AzureGates, GitHubAPI: c.GitHubAPI, AzureARM: c.AzureARM, AWSSigV4: c.AWSSigV4, KubeAPI: c.KubeAPI,
 		UpstreamProxyURL: c.UpstreamProxyURL, TrustedCAPEM: c.TrustedCAPEM, InternalHosts: c.InternalHosts,
 		UpstreamProxyNoProxy: c.UpstreamProxyNoProxy, LLMUpstreams: c.LLMUpstreams,
-		LLMHeaders: c.LLMHeaders, LLMChannelHosts: c.LLMChannelHosts, LLMUnavailableDetail: c.LLMUnavailableDetail, LocalModels: c.LocalModels, GatewayIdentity: c.GatewayIdentity,
+		LLMHeaders: c.LLMHeaders, LLMSecretHeaders: c.LLMSecretHeaders, LLMLaptopGateways: c.LLMLaptopGateways, LLMChannelHosts: c.LLMChannelHosts, LLMUnavailableDetail: c.LLMUnavailableDetail, LocalModels: c.LocalModels, GatewayIdentity: c.GatewayIdentity,
 		ModelLimit: runner.ModelLimitOf(c.AllowedModels, c.BedrockRoutes), ProviderModels: c.ProviderModels, InferencePaths: c.InferencePaths, ProviderDeployments: runner.ProviderDeploymentsOf(c.ProviderDeployments), ProviderNames: runner.ProviderNamesFor(c.ProviderNames, runner.ProviderDeploymentsOf(c.ProviderDeployments)), Unattended: c.Unattended,
 		AliasOrigins: c.AliasOrigins, ScrubResponses: c.ScrubResponses, CanonicalPushRepos: c.CanonicalPushRepos, PushHoldRemovals: c.PushHoldRemovals, RunInputs: c.RunInputs, Attribution: c.Attribution,
 		PushRuleSets: c.PushRuleSets, PushRuleBase: c.PushRuleBase, ForgeHosts: c.ForgeHosts, HarnessToolRules: c.HarnessToolRules, HarnessCredentials: c.HarnessCredentials, ViaOrgRoutes: c.ViaOrgRoutes,
 		MCPServers: c.MCPServers, MCPBindings: c.MCPBindings, MCPApproveEach: c.MCPApproveEach, ActivityIgnoreHosts: c.ActivityIgnoreHosts,
 		GuestSensorToken: c.GuestSensorToken, GuestSensorProxyKey: c.GuestSensorProxyKey,
-		VM: c.VM, PortRule: c.PortRule, EgressCandidate: c.EgressCandidate, DesktopSignins: c.SigninListen != "", NoNetwork: c.NoNetwork, Outage: c.Outage,
+		VM: c.VM, PortRule: c.PortRule, EgressCandidate: c.EgressCandidate, DesktopSignins: c.SigninListen != "", NoNetwork: c.NoNetwork, Outage: c.Outage, ModelBudget: c.ModelBudget,
 		TLSPostQuantum: c.TLSPostQuantum,
 	}
 	for _, in := range c.Injection {
@@ -145,13 +149,30 @@ func reviveDeniedData(ctx context.Context, data map[string]any) json.RawMessage 
 	return mustJSON(data)
 }
 
+// narrowingAdmissionWalls names, in the run.revive row's admission_walls_skipped, the walls a narrowing edit's
+// fallback revive does not apply (reviveCeilingAdmittingFor): the ceiling's re-assertion is not among them.
+var narrowingAdmissionWalls = []string{"placement", "deny_lists", "boundary_floor", "recording_output"}
+
+// narrowingFallbackOf is whether edits are one egress edit's fallback revive that only narrows
+// (liveEgressEdit.narrowingFallback). No other revive, a move's included, takes it.
+func narrowingFallbackOf(edits []liveEgressEdit) bool {
+	return len(edits) > 0 && !slices.ContainsFunc(edits, func(e liveEgressEdit) bool { return !e.narrowingFallback })
+}
+
 // reviveCeilingAdmitting is the owner's ceiling, once it still admits the run where it is.
 func (s *Server) reviveCeilingAdmitting(ctx context.Context, run types.AgentRun, actorType types.ActorType, actor string) (ownerCeiling, *reviveError) {
+	return s.reviveCeilingAdmittingFor(ctx, run, actorType, actor, false)
+}
+
+// reviveCeilingAdmittingFor is reviveCeilingAdmitting; narrowing (narrowingFallbackOf) skips the four walls a
+// narrowing edit cannot widen (narrowingAdmissionWalls), since refusing it would leave the run on its wider egress.
+// The ceiling itself is still read, and its re-assertion still narrows.
+func (s *Server) reviveCeilingAdmittingFor(ctx context.Context, run types.AgentRun, actorType types.ActorType, actor string, narrowing bool) (ownerCeiling, *reviveError) {
 	c, rerr := s.reviveCeiling(ctx, run, actorType, actor)
-	if rerr == nil {
-		rerr = s.revivePlacementDenied(ctx, run, c, actorType, actor)
+	if rerr != nil || narrowing {
+		return c, rerr
 	}
-	if rerr == nil {
+	if rerr = s.revivePlacementDenied(ctx, run, c, actorType, actor); rerr == nil {
 		rerr = s.reviveDenyLists(ctx, run, c, actorType, actor)
 	}
 	if rerr == nil {

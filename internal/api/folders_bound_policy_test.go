@@ -24,7 +24,7 @@ import (
 
 // seedStore is the store a seed reads: each workspace by id and the whole list.
 type seedStore struct {
-	store.Store
+	unsupportedRunStore
 	ws []types.Workspace
 }
 

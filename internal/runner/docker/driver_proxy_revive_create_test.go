@@ -1,0 +1,144 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build docker
+
+package docker
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
+
+	"github.com/cjohnstoniv/wardyn/internal/runner"
+)
+
+// createsThenErrors is a daemon that makes the proxy container and then answers the create with an error, for the next
+// times creates, and refuses a create whose name is held, as a daemon does.
+type createsThenErrors struct {
+	*fakeDocker
+	name  string
+	times int
+}
+
+func (c *createsThenErrors) ContainerCreate(ctx context.Context, o client.ContainerCreateOptions) (client.ContainerCreateResult, error) {
+	if o.Name != c.name {
+		return c.fakeDocker.ContainerCreate(ctx, o)
+	}
+	c.mu.Lock()
+	held := c.containers[o.Name]
+	conflict := held != nil && !held.removed
+	c.mu.Unlock()
+	if conflict {
+		return client.ContainerCreateResult{}, fakeConflict{msg: "Conflict. The container name \"/" + o.Name + "\" is already in use"}
+	}
+	if c.times > 0 {
+		c.times--
+		_, _ = c.fakeDocker.ContainerCreate(ctx, o)
+		return client.ContainerCreateResult{}, errors.New("daemon: the create did not answer")
+	}
+	return c.fakeDocker.ContainerCreate(ctx, o)
+}
+
+// A revive whose proxy create errors after the daemon made the container has removed the old proxy, so a failure
+// is runner.ErrProxyReplaceFailed (no proxy serves) and never the newer-generation refusal a kept proxy gets. The
+// unstarted container it made does not block the retry: its own retry within the call, or a later revive at the same
+// generation, starts the proxy.
+func TestReplaceProxyHashedAt_ACreateThatErrorsAfterMakingTheProxy(t *testing.T) {
+	f := newFakeDocker()
+	f.images["busybox:latest"] = true
+	w := &createsThenErrors{fakeDocker: f, name: proxyContainerName(testSpec().RunID)}
+	d := newWithClient(w, Config{ProxyImage: "wardyn-proxy:dev"})
+	ctx := context.Background()
+	sb, err := d.CreateSandbox(ctx, testSpec())
+	if err != nil {
+		t.Fatalf("CreateSandbox: %v", err)
+	}
+	live := func() *createdContainer {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if c := f.containers[w.name]; c != nil && !c.removed {
+			return c
+		}
+		return nil
+	}
+
+	// Every create errors after making the container: the revive fails with the old proxy gone, and leaves none behind.
+	w.times = 100
+	_, err = d.ReplaceProxyHashedAt(ctx, sb.Ref, renderedTestConfig(t, "fresh"), 2)
+	if !errors.Is(err, runner.ErrProxyReplaceFailed) || errors.Is(err, runner.ErrProxyGenerationNewer) || runner.RefusedForNewerGeneration(err) {
+		t.Fatalf("a revive whose create errored after making the proxy = %v; want runner.ErrProxyReplaceFailed, not the kept proxy's refusal", err)
+	}
+	if c := live(); c != nil {
+		t.Fatalf("the failed revive left the unstarted proxy %q (generation %q) behind", c.name, c.cfg.Labels[labelProxyGeneration])
+	}
+
+	// A later revive at the same generation starts the proxy.
+	w.times = 0
+	if _, err := d.ReplaceProxyHashedAt(ctx, sb.Ref, renderedTestConfig(t, "fresh"), 2); err != nil {
+		t.Fatalf("the retry at the same generation = %v; want it to start the proxy", err)
+	}
+	if c := live(); c == nil || c.cfg.Labels[labelProxyGeneration] != "2" {
+		t.Fatalf("after the retry the proxy is %+v; want a running proxy for generation 2", c)
+	}
+
+	// One errored create, then the daemon answers: the call removes its own leftover and starts the proxy itself.
+	w.times = 1
+	if _, err := d.ReplaceProxyHashedAt(ctx, sb.Ref, renderedTestConfig(t, "fresh"), 3); err != nil {
+		t.Fatalf("a revive whose first create errored after making the proxy = %v; want its retry to start it", err)
+	}
+	if c := live(); c == nil || c.cfg.Labels[labelProxyGeneration] != "3" {
+		t.Fatalf("the proxy is %+v; want one for generation 3", c)
+	}
+}
+
+// A proxy another attempt made under the name, not started, is not the one a failed create removes.
+func TestRemoveOwnUnstartedProxy_LeavesAnotherAttemptsProxy(t *testing.T) {
+	f := newFakeDocker()
+	f.images["busybox:latest"] = true
+	d := newTestDriver(f)
+	sb, err := d.CreateSandbox(context.Background(), testSpec())
+	if err != nil {
+		t.Fatalf("CreateSandbox: %v", err)
+	}
+	name := proxyContainerName(testSpec().RunID)
+	f.mu.Lock()
+	c := f.containers[name]
+	c.cfg.Labels[labelProxyAttempt] = "another"
+	c.state.Status = "created"
+	f.mu.Unlock()
+	if err := d.removeOwnUnstartedProxy(testSpec().RunID, "mine"); err != nil {
+		t.Fatalf("removeOwnUnstartedProxy = %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if c.removed {
+		t.Fatalf("a proxy another attempt made was removed (agent %s)", sb.Ref)
+	}
+}
+
+// A proxy this attempt made that started and then exited is kept for its logs: only one that never started is removed.
+func TestRemoveOwnUnstartedProxy_KeepsAStartedProxyOfItsOwn(t *testing.T) {
+	f := newFakeDocker()
+	f.images["busybox:latest"] = true
+	d := newTestDriver(f)
+	if _, err := d.CreateSandbox(context.Background(), testSpec()); err != nil {
+		t.Fatalf("CreateSandbox: %v", err)
+	}
+	f.mu.Lock()
+	c := f.containers[proxyContainerName(testSpec().RunID)]
+	c.cfg.Labels[labelProxyAttempt] = "mine"
+	c.state = &container.State{Status: "exited", ExitCode: 1}
+	f.mu.Unlock()
+	if err := d.removeOwnUnstartedProxy(testSpec().RunID, "mine"); err != nil {
+		t.Fatalf("removeOwnUnstartedProxy = %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if c.removed {
+		t.Fatal("a proxy of this attempt that started and exited was removed; want it kept for its logs")
+	}
+}

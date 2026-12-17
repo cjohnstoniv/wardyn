@@ -253,9 +253,9 @@ describe("assignments", () => {
   });
 });
 
-// #2888: the subject-type radios take the design system's accent, not the browser's blue.
+// #2888: the subject-type radios are the design system's own radio, not the browser's blue one.
 describe("Assign a domain dialog — radios (#2888)", () => {
-  it("each subject type radio uses the primary accent", async () => {
+  it("each subject type radio is the design system radio, in one named group", async () => {
     listMock.mockResolvedValue(data());
     renderCard();
     await screen.findByText(KEY_DOMAINS.ASSIGN_TITLE);
@@ -263,6 +263,7 @@ describe("Assign a domain dialog — radios (#2888)", () => {
     const dialog = await screen.findByRole("dialog");
     const radios = within(dialog).getAllByRole("radio");
     expect(radios.length).toBeGreaterThan(1);
-    for (const r of radios) expect(r).toHaveClass("accent-primary");
+    expect(within(dialog).getByRole("radiogroup", { name: KEY_DOMAINS.COL_SUBJECT })).toBeInTheDocument();
+    for (const r of radios) expect(r).toHaveAttribute("data-slot", "radio-group-item");
   });
 });

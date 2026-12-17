@@ -17,6 +17,7 @@ import { intentToWire } from "../../draft/intent-to-wire";
 import type { RunIntent } from "../../draft/run-intent";
 import { NewRunDraftProvider, useNewRunDispatch, useNewRunDraft } from "../../new-run-route";
 import { HarnessSetup } from "./harness-setup";
+import { MODEL_PROVIDERS } from "../../../../../lib/model-providers-copy";
 
 const h = vi.hoisted(() => ({ providers: [] as unknown[] }));
 vi.mock("../../../../wardyn/model-access-context", () => ({
@@ -25,7 +26,7 @@ vi.mock("../../../../wardyn/model-access-context", () => ({
 }));
 
 const LISTED: SetupModelProvider = {
-  id: "anthropic-key", name: "Anthropic API key", kind: "api_key", harnesses: ["claude-code"], host: "api.anthropic.com",
+  id: "anthropic-key", name: MODEL_PROVIDERS.KIND.anthropic_api_key, kind: "api_key", harnesses: ["claude-code"], host: "api.anthropic.com",
   models: [{ id: "big-x", context_window: 200000 }, { id: "small-x" }], default_models: { "claude-code": "big-x" },
 };
 const PLAIN: SetupModelProvider = { id: "plain-key", name: "Plain key", kind: "api_key", harnesses: ["claude-code"], host: "api.example" };

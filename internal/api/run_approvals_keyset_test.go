@@ -10,14 +10,13 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // keysetApprovals is a store whose by-run keyset read serves a fixed newest-first list, and records
 // each call: the run, the kinds, the key it resumed from and the page size it asked for.
 type keysetApprovals struct {
-	store.Store
+	unsupportedRunStore
 	rows  []types.ApprovalRequest
 	calls []keysetCall
 }

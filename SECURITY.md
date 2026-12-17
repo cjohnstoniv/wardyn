@@ -141,3 +141,4 @@ disclose them — but a *more severe than documented* instance is in scope):
 - Wardyn is **pre-alpha**; interfaces are not stable and there is no LTS.
 - Security fixes land on the default branch and the most recent tagged release.
 - Do not run pre-alpha builds for production workloads.
+- The 0.10 line is end-of-life: it gets no further fixes, security fixes included. Upgrade to 0.11.2 or later.

@@ -14,7 +14,7 @@ import type { Workload } from "../../../lib/types/workloads";
 import { WORKLOADS as W } from "../../wardyn/copy/workloads";
 import { Chip } from "../../wardyn/primitives";
 
-export type WorkloadPhase = "running" | "unhealthy" | "queued" | "ended" | "refused" | "binding_inactive";
+export type WorkloadPhase = "running" | "paused" | "unhealthy" | "queued" | "ended" | "refused" | "binding_inactive";
 
 /** The reason a launch is refused with when the namespace binding no longer carries authority. */
 export const BINDING_INACTIVE_REASON = "workload_binding_inactive";
@@ -29,6 +29,7 @@ export function workloadPhase(w: Workload): WorkloadPhase {
   const [state = "", health = ""] = (w.state ?? "").split("/");
   if (!state || w.current_generation < w.generation || state === "QUEUED" || state === "PENDING" || state === "STARTING") return "queued";
   if (isTerminalRunState(state as RunState)) return "ended";
+  if (state === "PAUSED") return "paused";
   return health === "unhealthy" ? "unhealthy" : "running";
 }
 
@@ -36,6 +37,8 @@ export function WorkloadBadge({ workload }: { workload: Workload }) {
   switch (workloadPhase(workload)) {
     case "running":
       return <Chip tone="success" dot pulse>{W.RUNNING}</Chip>;
+    case "paused":
+      return <Chip tone="neutral" dot>{W.PAUSED}</Chip>;
     case "unhealthy":
       return <Chip tone="warning" dot pulse>{W.UNHEALTHY}</Chip>;
     case "queued":

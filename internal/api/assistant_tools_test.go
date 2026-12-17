@@ -45,12 +45,12 @@ func (f *assistantToolSpy) count(target bool) {
 	}
 }
 
-func (f *assistantToolSpy) ListTemplatesVisible(ctx context.Context, p string, g []string) ([]types.RunTemplate, error) {
+func (f *assistantToolSpy) ListTemplatesVisible(ctx context.Context, p string, g []string, pg store.Page) ([]types.RunTemplate, error) {
 	f.count(true)
 	f.smu.Lock()
 	f.templateReads++
 	f.smu.Unlock()
-	return f.assistantFake.ListTemplatesVisible(ctx, p, g)
+	return f.assistantFake.ListTemplatesVisible(ctx, p, g, pg)
 }
 
 func (f *assistantToolSpy) GetGovernanceChange(ctx context.Context, id uuid.UUID) (types.GovernanceChange, error) {

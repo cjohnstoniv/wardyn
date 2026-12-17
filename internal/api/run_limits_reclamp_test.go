@@ -4,8 +4,10 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -33,9 +35,9 @@ func (s *reclampStore) ListGovernanceMemberships(context.Context) ([]types.Gover
 	return allRowsFor(s.profiles), nil
 }
 
-func (s *reclampStore) ListProfiledLiveRuns(ctx context.Context) ([]types.AgentRun, error) {
+func (s *reclampStore) ListProfiledLiveRuns(ctx context.Context, after uuid.UUID, _ int) ([]types.AgentRun, error) {
 	run, _ := s.GetRun(ctx, s.run.ID)
-	if run.UnitID == nil || (run.LostAt != nil && run.LostReason == types.LostEnded) || run.State.IsTerminal() {
+	if after != uuid.Nil || run.UnitID == nil || (run.LostAt != nil && run.LostReason == types.LostEnded) || run.State.IsTerminal() {
 		return nil, nil
 	}
 	return []types.AgentRun{run}, nil
@@ -236,5 +238,43 @@ func TestRunLimitsReclamp_LocalRunIsReleasedWhenItsEndMoves(t *testing.T) {
 
 	if !strings.Contains(logs.String(), "re-leasing a run whose end changed failed") {
 		t.Fatalf("no re-lease attempted after the end moved; log = %q", logs.String())
+	}
+}
+
+// A pass walks the live runs in pages of at most reclampPageSize, each run once and in id order, and reads
+// the next page from the last id of the one before.
+func TestEachLiveRunPage_HoldsOnePageAtATime(t *testing.T) {
+	defer func(n int) { reclampPageSize = n }(reclampPageSize)
+	reclampPageSize = 3
+	var all []types.AgentRun
+	for range 7 {
+		all = append(all, types.AgentRun{ID: uuid.New()})
+	}
+	slices.SortFunc(all, func(a, b types.AgentRun) int { return bytes.Compare(a.ID[:], b.ID[:]) })
+	list := func(_ context.Context, after uuid.UUID, limit int) ([]types.AgentRun, error) {
+		var out []types.AgentRun
+		for _, r := range all {
+			if bytes.Compare(r.ID[:], after[:]) > 0 && len(out) < limit {
+				out = append(out, r)
+			}
+		}
+		return out, nil
+	}
+	var pages []int
+	var seen []uuid.UUID
+	err := eachLiveRunPage(context.Background(), list, func(runs []types.AgentRun) error {
+		pages = append(pages, len(runs))
+		for _, r := range runs {
+			seen = append(seen, r.ID)
+		}
+		return nil
+	})
+	if err != nil || !slices.Equal(pages, []int{3, 3, 1}) || len(seen) != len(all) {
+		t.Fatalf("pages %v (err %v), %d runs seen; want pages 3,3,1 covering all %d runs", pages, err, len(seen), len(all))
+	}
+	for i, r := range all {
+		if seen[i] != r.ID {
+			t.Fatalf("run %d is %s, want %s: a run was skipped or repeated", i, seen[i], r.ID)
+		}
 	}
 }

@@ -8,9 +8,11 @@ package api
 const (
 	reasonApprovalNotifyChannelNotFound = "approval_notify_channel_not_found" // 404: notifications are off or no channel has that id
 	reasonApprovalNotifyTestRateLimited = "approval_notify_test_rate_limited" // 429: the channel was tested too recently
+	reasonApprovalNotifyTestBusy        = "approval_notify_test_busy"         // 503: audit writes are backed up; nothing was sent
 )
 
 const (
 	approvalNotifyChannelNotFoundMsg = "No approval notification channel has that id."
 	approvalNotifyTestRateLimitedMsg = "This channel was tested a moment ago. Try again in a few minutes."
+	approvalNotifyTestBusyMsg        = "Audit writes are backed up, so no test was sent. Try again in a moment."
 )

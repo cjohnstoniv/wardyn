@@ -113,11 +113,17 @@ func (t *Transit) selfTest(ctx context.Context) error {
 	switch {
 	case err == nil:
 		return errors.New("refusing it: a probe data key unwrapped under associated data it was not wrapped under, so this key does not bind a wrap to its row — use a key of type aes256-gcm96")
-	case errors.Is(err, secretstore.ErrUnavailable):
-		return err
+	case errors.Is(err, kek.ErrRefused) && vaultSays(err, authFailed):
+		return nil
 	}
-	return nil
+	return fmt.Errorf("the probe under another row's associated data was not refused as a failed authentication, so the key's row binding is unproven: %w", err)
 }
+
+// authFailed is what Vault's aes256-gcm96 and chacha20-poly1305 keys say of a
+// ciphertext whose associated data is not the one it was sealed under. Any
+// other refusal of the moved-row probe (403, a missing key, another 400, a
+// decrypt answer that is no data key) proves nothing about the binding.
+const authFailed = "message authentication failed"
 
 // ID implements kek.KEK: "transit:<mount>/<key>".
 func (t *Transit) ID() string { return t.id }

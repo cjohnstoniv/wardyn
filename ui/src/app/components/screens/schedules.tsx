@@ -34,6 +34,7 @@ import { Chip } from "../wardyn/primitives";
 import { EmptyState, ErrorState, TableSkeleton } from "../wardyn/states";
 import { PAUSE_REASON, RESUME_OFF_SENTENCE, RUN_SCHEDULE, RUN_SCHEDULE_REFUSAL } from "../wardyn/copy/run-schedules";
 import { refusalSentence } from "./new-run-flow/launch/refusal-text";
+import { Notice } from "../wardyn/notice";
 
 const OFF_REASON = "scheduled_runs_off";
 const EN_DASH = "–";
@@ -150,9 +151,9 @@ export function SchedulesScreen() {
     <section className="flex flex-col gap-4">
       <PageHeader title={RUN_SCHEDULE.TITLE} description={admin ? RUN_SCHEDULE.LEDE_ADMIN : RUN_SCHEDULE.LEDE} />
       {off && (
-        <p role="status" className="rounded-md border border-warning/30 bg-warning-subtle p-3 text-sm">
+        <Notice tone="warning" role="status">
           {RUN_SCHEDULE.OFF_BANNER}
-        </p>
+        </Notice>
       )}
       {loadError !== null && rows === null ? (
         <ErrorState message={loadError} onRetry={() => void load()} />

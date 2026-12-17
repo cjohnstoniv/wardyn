@@ -63,6 +63,39 @@ func TestGatewayMintNamesAWorkloadsRun(t *testing.T) {
 	}
 }
 
+// A run that declared a client and environment mints a token carrying both as flat claims; one that declared none
+// carries neither key.
+func TestGatewayMintCarriesTheRunsClientAndEnvironment(t *testing.T) {
+	for _, tc := range []struct{ client, environment string }{{"acme", "prod"}, {"", ""}} {
+		f := newGatewayFixture(t)
+		f.st.run.Client, f.st.run.Environment = tc.client, tc.environment
+		w := f.mint(t)
+		if w.Code != http.StatusOK {
+			t.Fatalf("mint = %d %s", w.Code, w.Body)
+		}
+		var body struct {
+			Token string `json:"token"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := jwt.ParseSigned(body.Token, []jose.SignatureAlgorithm{jose.ES256})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var raw map[string]any
+		if err := parsed.Claims(testGatewayKeySet(t, f.signer), &raw); err != nil {
+			t.Fatal(err)
+		}
+		for key, want := range map[string]string{"wardyn_client": tc.client, "wardyn_environment": tc.environment} {
+			v, has := raw[key]
+			if want == "" && has || want != "" && v != want {
+				t.Errorf("%s = %v (present %v), want %q", key, v, has, want)
+			}
+		}
+	}
+}
+
 // An ad-hoc run's first-mint row carries no workload key.
 func TestGatewayMintRowOfAnAdHocRunNamesNoWorkload(t *testing.T) {
 	f := newGatewayFixture(t)

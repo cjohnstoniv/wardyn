@@ -129,34 +129,15 @@ func TestKernelEnforceRefusal_EveryValue(t *testing.T) {
 	}
 }
 
-// The run's sandbox spec record carries kernel.enforce: on; a run that has it never moves (move_kernel_enforce); and
-// its agent's exit 99, on such a run only, is recorded as the policy lost (kernel_enforce_lost).
-func TestKernelEnforce_RecordMoveAndLoss(t *testing.T) {
+// The run's sandbox spec record carries kernel.enforce: on, and a run that has it never moves (move_kernel_enforce). The
+// recording of its loss is tested at the live path, TestCompletionWatcher_RecordsTheKernelVerdict.
+func TestKernelEnforce_RecordAndMove(t *testing.T) {
 	if rec := runSandboxSpecFor(runner.SandboxSpec{KernelEnforce: true}, nil, nil, runAgentPolicy{}); !rec.KernelEnforce {
 		t.Error("the sandbox spec record dropped kernel.enforce")
 	}
 	_, refusal, err := (&Server{}).moveCapsRefusal(context.Background(), types.AgentRun{}, runSandboxSpecRecord{KernelEnforce: true}, moveDest{})
 	if err != nil || refusal == nil || refusal.reason != reasonMoveKernelEnforce {
 		t.Errorf("move of an enforced run: refusal %v, err %v; want %s", refusal, err, reasonMoveKernelEnforce)
-	}
-
-	f := newKnownSecretFixture(t)
-	f.srv.cfg.Store = &sandboxSpecStore{proxyConfigStore: f.ps, specs: map[uuid.UUID][]byte{}}
-	enforced, plain := uuid.New(), uuid.New()
-	for id, on := range map[uuid.UUID]bool{enforced: true, plain: false} {
-		if err := f.srv.storeRunSandboxSpec(context.Background(), id, runSandboxSpecRecord{KernelEnforce: on}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, tc := range []struct {
-		run  uuid.UUID
-		exit int
-		lost bool
-	}{{enforced, 99, true}, {enforced, 1, false}, {plain, 99, false}, {uuid.New(), 99, false}} {
-		data := f.srv.withKernelEnforceLost(context.Background(), tc.run, map[string]any{"exit_code": tc.exit})
-		if (data["reason"] == reasonKernelEnforceLost) != tc.lost {
-			t.Errorf("exit %d on run %v: data %v, want lost = %v", tc.exit, tc.run, data, tc.lost)
-		}
 	}
 }
 

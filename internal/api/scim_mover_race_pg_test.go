@@ -21,7 +21,7 @@ import (
 
 // afterCandidates runs hook once, after the sweeper has selected its pending group removals.
 type afterCandidates struct {
-	store.PG
+	PG   store.PG
 	hook func()
 }
 
@@ -48,7 +48,7 @@ func TestSCIMGroupRemovalSweeperDropsACandidateAddedBack(t *testing.T) {
 		}
 		_, _, raw = e.mintTokenAs(e.a, entrafake.Identity{Username: moverEmail, Subject: "sub-mover", Groups: []string{groupClaim}})
 	}}
-	n := e.node(func(c *Config) { c.Store = wrapped })
+	n := e.node(func(c *Config) { c.Store = overPG(wrapped) })
 
 	if err := n.srv.SweepSCIMPurge(context.Background()); err != nil {
 		t.Fatal(err)

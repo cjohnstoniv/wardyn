@@ -230,8 +230,8 @@ func TestGitleaksTOMLParserLosesNothing(t *testing.T) {
 		}
 	}
 	// Upgrade guard: the count the rest of this change was weighed against.
-	if got, want := len(loadGitleaks().rules), len(doc.rules)-5; got != want {
-		t.Errorf("compiled %d rules, want %d (the file's rules less the 5 that apply only to named file paths)", got, want)
+	if got, want := len(loadGitleaks().rules), len(doc.rules)-5+1; got != want {
+		t.Errorf("compiled %d rules, want %d (the file's rules less the 5 that apply only to named file paths, plus the 1 Wardyn rule)", got, want)
 	}
 }
 

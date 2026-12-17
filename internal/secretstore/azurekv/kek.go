@@ -77,8 +77,9 @@ type KEK struct {
 	readOnly           bool
 
 	mu sync.Mutex
-	// pubs are the signing-key versions seen enabled and usable, for the life
-	// of the process; misses are versions Key Vault refused, until retry.
+	// pubs are the signing-key versions seen enabled and usable, each until
+	// enabledTTL after it was last read; misses are versions Key Vault
+	// refused, until retry.
 	pubs   map[string]*sigKey
 	misses map[string]miss
 	// wvClass are wrapping-key versions whose type the service has answered
@@ -93,7 +94,8 @@ type KEK struct {
 // sigKey is one signing-key version: an EC P-256 public key, checked locally
 // (ES256).
 type sigKey struct {
-	pub *ecdsa.PublicKey
+	pub     *ecdsa.PublicKey
+	checked time.Time // when the vault last showed the version enabled
 }
 
 // ErrRoleMissing is a key service refusing a call because the identity's role
@@ -123,7 +125,13 @@ const (
 	// missTTL, not one per read.
 	missTTL   = time.Minute
 	maxMisses = 1024
-	probeName = "wardyn-kek-probe"
+	// enabledTTL is how long a signing-key version seen enabled is trusted
+	// without asking again. The public key never changes; whether the version
+	// may still be used does, so a replica that has the key cached refuses a
+	// version disabled at the vault within this window, as a replica that has
+	// not seen it refuses it at once.
+	enabledTTL = time.Minute
+	probeName  = "wardyn-kek-probe"
 )
 
 var (
@@ -169,7 +177,7 @@ func newKEK(cfg KEKConfig) (*KEK, error) {
 	}
 	return &KEK{
 		c: c, wrapName: wrapName, signName: signName, now: time.Now, readOnly: cfg.ReadOnly,
-		id:   kek.AzureKeyIDPrefix + c.host + "/" + wrapName + "/" + signName,
+		id:   pairID(wrapURL, wrapName, signName),
 		pubs: map[string]*sigKey{}, misses: map[string]miss{}, wvClass: map[string]kek.WrapClass{}, wvMiss: map[string]time.Time{},
 	}, nil
 }
@@ -201,16 +209,39 @@ func parseKeyID(setting, raw string) (*url.URL, string, error) {
 }
 
 // KeyIdentity is the normalised identity of a versionless key id: its
-// lowercase vault host and lowercase key name, which is how Key Vault tells
-// two keys apart. Two spellings that differ only by case name one key, so a
-// check that two settings name different keys compares these, never the raw
-// strings.
+// lowercase vault host (the default port left out) and lowercase key name,
+// which is how Key Vault tells two keys apart. Two spellings that differ only
+// by case or by the default port name one key, so a check that two settings
+// name different keys compares these, never the raw strings.
 func KeyIdentity(setting, raw string) (string, error) {
 	u, name, err := parseKeyID(setting, raw)
 	if err != nil {
 		return "", err
 	}
-	return strings.ToLower(u.Host) + "/" + name, nil
+	return vaultIdentity(u) + "/" + name, nil
+}
+
+// pairID is the id a KEK over a key pair carries, and so the kek_id its rows
+// record: the vault host as the wrapping key's id spells it (lowercase, a
+// spelled-out port kept) and both key names.
+func pairID(wrapURL *url.URL, wrapName, signName string) string {
+	return kek.AzureKeyIDPrefix + strings.ToLower(wrapURL.Host) + "/" + wrapName + "/" + signName
+}
+
+// PairID is the id a KEK over the pair (key, sig) carries, for a check that
+// two configured pairs are one pair as their rows see it. Unlike KeyIdentity it
+// keeps a spelled-out default port: rows sealed under "v:443" are found only
+// by a pair spelled that way.
+func PairID(keySetting, key, sigSetting, sig string) (string, error) {
+	u, wrapName, err := parseKeyID(keySetting, key)
+	if err != nil {
+		return "", err
+	}
+	_, signName, err := parseKeyID(sigSetting, sig)
+	if err != nil {
+		return "", err
+	}
+	return pairID(u, wrapName, signName), nil
 }
 
 func (k *KEK) start(ctx context.Context) error {
@@ -676,7 +707,7 @@ func (k *KEK) sigKeyOf(v string, kb keyBundle) (*sigKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &sigKey{pub: pub}, nil
+	return &sigKey{pub: pub, checked: k.now()}, nil
 }
 
 // p256 is the version's public key, refused unless an EC P-256 key.
@@ -700,18 +731,20 @@ func (k *KEK) p256(v string, kb keyBundle) (*ecdsa.PublicKey, error) {
 }
 
 // signingVersion is the public key of signing-key version sv, from the cache
-// or one GET. A version Key Vault refuses, or that is disabled or not P-256,
-// is a definitive refusal remembered for missTTL; an unreachable vault is
-// transient and not remembered.
+// or one GET. The cached key is trusted for enabledTTL; after that the version
+// is read again, so every replica refuses a version disabled at the vault
+// within that window. A version Key Vault refuses, or that is disabled or not
+// P-256, is a definitive refusal remembered for missTTL (and dropped from the
+// cache); an unreachable vault is transient and not remembered.
 func (k *KEK) signingVersion(ctx context.Context, sv string) (*sigKey, error) {
 	now := k.now()
 	k.mu.Lock()
 	sk, m := k.pubs[sv], k.misses[sv]
 	k.mu.Unlock()
-	if sk != nil {
+	if sk != nil && now.Sub(sk.checked) < enabledTTL {
 		return sk, nil
 	}
-	if now.Before(m.until) {
+	if sk == nil && now.Before(m.until) {
 		return nil, m.err
 	}
 	kb, _, err := k.getKey(ctx, k.signName, sv)
@@ -728,6 +761,7 @@ func (k *KEK) signingVersion(ctx context.Context, sv string) (*sigKey, error) {
 		return nil, err
 	case err != nil:
 		err = fmt.Errorf("azurekv KEK %s: the wrap's signing key: %w", k.id, err)
+		delete(k.pubs, sv)
 		if len(k.misses) >= maxMisses {
 			maps.DeleteFunc(k.misses, func(_ string, m miss) bool { return !now.Before(m.until) })
 		}

@@ -212,8 +212,25 @@ func TestMCPWatcherNoRestartAfterCut(t *testing.T) {
 		f.crash()
 		f.st.getRunErr.Store(true)
 		f.pass()
-		if _, ok := f.srv.mcpCreateAllowed(context.Background(), f.run); ok || f.sbx.count("create") != 1 {
+		if _, ok, err := f.srv.mcpCreateAllowed(context.Background(), f.run); ok || err == nil || f.sbx.count("create") != 1 {
 			t.Fatalf("a read error allowed a create (creates %d)", f.sbx.count("create"))
+		}
+	})
+	t.Run("restart on a read error", func(t *testing.T) {
+		f := newMCPRestartFixture(t)
+		f.crash()
+		kills := f.sbx.count("kill")
+		f.st.getRunErr.Store(true)
+		err := f.srv.restartMCPSandbox(context.Background(), f.run, f.st.mcpRowsMem.get(0).ServerKey, types.ActorHuman, f.run.CreatedBy, false)
+		if !errors.Is(err, errMCPSandboxStore) || errors.Is(err, errMCPRestartRunEnded) {
+			t.Fatalf("restart = %v, want the retryable store error, not a run that ended", err)
+		}
+		if f.sbx.count("create") != 1 || f.sbx.count("kill") != kills {
+			t.Errorf("creates %d kills %d -> %d: a read error must create and kill nothing", f.sbx.count("create"), kills, f.sbx.count("kill"))
+		}
+		evs := f.audit.eventsFor(f.run.ID, "run.mcp_sandbox.restart")
+		if len(evs) != 1 || evs[0].Outcome != "denied" || !strings.Contains(string(evs[0].Data), mcpRestartUnreadable) {
+			t.Errorf("audit rows %+v, want one denied with cause %s", evs, mcpRestartUnreadable)
 		}
 	})
 	t.Run("run lock held", func(t *testing.T) {
@@ -631,11 +648,11 @@ func TestMCPWatcherTwoReplicas(t *testing.T) {
 			for _, g := range tc.b {
 				b.lostCuts.Store(f.run.ID, g)
 			}
-			if _, ok := f.srv.mcpCreateAllowed(context.Background(), f.current()); ok != tc.restart {
+			if _, ok, err := f.srv.mcpCreateAllowed(context.Background(), f.current()); ok != tc.restart || err != nil {
 				t.Fatalf("A's mcpCreateAllowed = %v, want %v", ok, tc.restart)
 			}
 			if len(tc.b) > 0 {
-				if _, ok := b.mcpCreateAllowed(context.Background(), f.current()); ok {
+				if _, ok, _ := b.mcpCreateAllowed(context.Background(), f.current()); ok {
 					t.Error("B's mcpCreateAllowed = true under B's own cut")
 				}
 			}
@@ -664,7 +681,7 @@ func TestMCPCutEntryClearedOnceTheRunIsOver(t *testing.T) {
 			f := newMCPRestartFixture(t)
 			f.srv.lostCuts.Store(f.run.ID, 0)
 			f.setRun(tc.set)
-			if _, ok := f.srv.mcpCreateAllowed(context.Background(), f.current()); ok {
+			if _, ok, _ := f.srv.mcpCreateAllowed(context.Background(), f.current()); ok {
 				t.Fatal("a create was allowed under a cut")
 			}
 			if _, held := f.srv.lostCuts.Load(f.run.ID); held != tc.kept {

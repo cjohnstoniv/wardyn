@@ -23,6 +23,9 @@ vi.mock("../../../lib/api/setup", () => ({
 import { GettingStarted, OnboardingScreen, onboardingSeen, markOnboardingSeen } from "./onboarding-screen";
 import { MODEL_PROVIDERS, baseStatus } from "../../../lib/test-fixtures";
 import { RoleProvider } from "../../wardyn/operator-context";
+import { STATUS_LABEL } from "../../wardyn/copy";
+import { EPISODES_COPY } from "../../wardyn/copy/episodes";
+import { MEMBER_GETTING_STARTED } from "../../wardyn/copy/getting-started";
 
 // This suite's own pins: ready, CC1-only runner, a logged-in Claude CLI, and a
 // durable secret store.
@@ -86,7 +89,7 @@ describe("OnboardingScreen (welcome hero)", () => {
       />,
     );
     expect(screen.getByText("Barrier: needs setup")).toBeInTheDocument();
-    expect(screen.queryByText("Needs setup")).not.toBeInTheDocument();
+    expect(screen.queryByText(STATUS_LABEL["needs-setup"])).not.toBeInTheDocument();
   });
 
   it("no status yet (still resolving) reads as unknown, not a real 'needs setup'", () => {
@@ -121,8 +124,8 @@ describe("OnboardingScreen (welcome hero)", () => {
   // stuck on the single-user guess the null state rendered first.
   it("a status that resolves AFTER first render (e.g. a retried poll) switches the episode grouping — never wedges on the single-user guess", () => {
     const { rerender } = render(<OnboardingScreen onGetStarted={() => {}} status={null} />);
-    expect(screen.getByText("Your deployment — single-user")).toBeInTheDocument();
-    expect(screen.queryByText("Your deployment — multi-user")).not.toBeInTheDocument();
+    expect(screen.getByText(EPISODES_COPY.GROUP_DEPLOYMENT_SINGLE)).toBeInTheDocument();
+    expect(screen.queryByText(EPISODES_COPY.GROUP_DEPLOYMENT_MULTI)).not.toBeInTheDocument();
 
     rerender(
       <OnboardingScreen
@@ -130,8 +133,8 @@ describe("OnboardingScreen (welcome hero)", () => {
         status={status({ auth: { mode: "sso", local_loopback: false } })}
       />,
     );
-    expect(screen.getByText("Your deployment — multi-user")).toBeInTheDocument();
-    expect(screen.queryByText("Your deployment — single-user")).not.toBeInTheDocument();
+    expect(screen.getByText(EPISODES_COPY.GROUP_DEPLOYMENT_MULTI)).toBeInTheDocument();
+    expect(screen.queryByText(EPISODES_COPY.GROUP_DEPLOYMENT_SINGLE)).not.toBeInTheDocument();
   });
 
   it("is a single forward CTA (onGetStarted) — no skip, no demo side-door", async () => {
@@ -179,7 +182,7 @@ describe("GettingStarted (the view decides the page, not role)", () => {
         </RoleProvider>
       </MemoryRouter>,
     );
-    expect(await screen.findByText("Getting started")).toBeInTheDocument();
+    expect(await screen.findByText(MEMBER_GETTING_STARTED.TITLE)).toBeInTheDocument();
     expect(screen.getByText(/You're a member of this Wardyn/)).toBeInTheDocument();
     expect(screen.queryByText("Sandboxed. Governed. Self-hosted. Free.")).not.toBeInTheDocument();
   });
@@ -200,7 +203,7 @@ describe("GettingStarted (the view decides the page, not role)", () => {
         </RoleProvider>
       </MemoryRouter>,
     );
-    expect(await screen.findByText("Getting started")).toBeInTheDocument();
+    expect(await screen.findByText(MEMBER_GETTING_STARTED.TITLE)).toBeInTheDocument();
     expect(screen.queryByText("Sandboxed. Governed. Self-hosted. Free.")).not.toBeInTheDocument();
   });
 
@@ -219,7 +222,7 @@ describe("GettingStarted (the view decides the page, not role)", () => {
         </RoleProvider>
       </MemoryRouter>,
     );
-    expect(await screen.findByText("Getting started")).toBeInTheDocument();
+    expect(await screen.findByText(MEMBER_GETTING_STARTED.TITLE)).toBeInTheDocument();
     expect(screen.queryByText("Sandboxed. Governed. Self-hosted. Free.")).not.toBeInTheDocument();
   });
 
@@ -245,7 +248,7 @@ describe("GettingStarted (the view decides the page, not role)", () => {
         </RoleProvider>
       </MemoryRouter>,
     );
-    expect(await screen.findByText("Getting started")).toBeInTheDocument();
+    expect(await screen.findByText(MEMBER_GETTING_STARTED.TITLE)).toBeInTheDocument();
     expect(screen.queryByText("Sandboxed. Governed. Self-hosted. Free.")).not.toBeInTheDocument();
   });
 

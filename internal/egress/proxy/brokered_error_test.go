@@ -143,6 +143,16 @@ func TestBrokeredErrorsParseAsTheProviderSDKError(t *testing.T) {
 			func(w http.ResponseWriter, shape errShape, host string) {
 				p.writeBrokeredFault(w, shape, host, brokeredFault{port: 443, ruleSource: ruleSourceLLM, reason: reasonGatewayComponentCut}, errGatewayComponentCut)
 			}},
+		{"budget_exhausted", reasonBudgetExhausted, 403, 403, "permission_error", "permission_error", budgetExhaustedCause, "refresh",
+			func(w http.ResponseWriter, shape errShape, host string) {
+				r := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+				p.refuseModelLimit(w, r, host, 443, http.StatusForbidden, ruleSourceModelBudget, reasonBudgetExhausted, budgetExhaustedCause)
+			}},
+		{"budget_rate_limited", reasonBudgetRateLimited, 429, 429, "rate_limit_error", "rate_limit_error", budgetRateCause, "refresh",
+			func(w http.ResponseWriter, shape errShape, host string) {
+				r := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+				p.refuseModelLimit(w, r, host, 443, http.StatusTooManyRequests, ruleSourceModelBudget, reasonBudgetRateLimited, budgetRateCause)
+			}},
 		{"upstream_error", reasonUpstreamError, 502, 500, "api_error", "api_error", "the request to it failed", "answered",
 			func(w http.ResponseWriter, shape errShape, host string) {
 				p.writeBrokeredFault(w, shape, host, brokeredFault{port: 443, ruleSource: "builtin:dial-failed"}, errors.New("boom"))

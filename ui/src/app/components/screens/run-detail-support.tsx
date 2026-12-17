@@ -22,6 +22,7 @@ import { Textarea } from "../ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../ui/dialog";
 import { useOperator, usePrincipal, useSecurityOperator } from "../wardyn/operator-context";
 import { useShellSetupStatus } from "../wardyn/model-access-context";
+import { Notice } from "../wardyn/notice";
 import {
   SUPPORT_BANNER,
   SUPPORT_CONSENT,
@@ -197,8 +198,6 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
   );
 }
 
-const BANNER = "mb-0 flex flex-wrap items-start justify-between gap-3 rounded-lg border border-info/30 bg-info-subtle px-4 py-3";
-
 /** The run page's support strip: the Request help button, or the banner for the grant in front of the viewer. */
 export function RunSupportStrip({ run, sup }: { run: RunDetail; sup: RunSupport }) {
   const { viewer, open, status, refresh, applyEnded, applyAnswered } = sup;
@@ -249,23 +248,31 @@ export function RunSupportStrip({ run, sup }: { run: RunDetail; sup: RunSupport 
     const line = supportEndLine(ended, viewer);
     if (line) {
       body = (
-        <div className={BANNER} role="status" data-testid="support-ended">
-          <p className="min-w-0 flex-1 text-sm text-info">{line}</p>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              try {
-                window.localStorage.setItem(closedKey(ended.grant), "1");
-              } catch {
-                /* kept for this view only */
-              }
-              setClosed(ended.grant);
-            }}
-          >
-            {SUPPORT_BANNER.CLOSE}
-          </Button>
-        </div>
+        <Notice
+          tone="info"
+          compact
+          live
+          data-testid="support-ended"
+          actions={
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7"
+              onClick={() => {
+                try {
+                  window.localStorage.setItem(closedKey(ended.grant), "1");
+                } catch {
+                  /* kept for this view only */
+                }
+                setClosed(ended.grant);
+              }}
+            >
+              {SUPPORT_BANNER.CLOSE}
+            </Button>
+          }
+        >
+          {line}
+        </Notice>
       );
     }
   }
@@ -311,54 +318,60 @@ export function RunSupportStrip({ run, sup }: { run: RunDetail; sup: RunSupport 
 
 function RequestedBanner({ run, grant, viewer, busy, onReview, onCancel }: { run: RunDetail; grant: SupportGrantView; viewer: SupportViewer; busy: boolean; onReview: () => void; onCancel: () => void }) {
   return (
-    <div className={BANNER} role="status" data-testid="support-requested">
-      <div className="min-w-0 flex-1">
-        {viewer === "helper" ? (
-          <p className="text-base font-medium text-foreground">{SUPPORT_BANNER.WAITING(run.created_by)}</p>
-        ) : (
-          <p className="text-base font-medium text-foreground">{SUPPORT_BANNER.ASKED(grant.helper)}</p>
-        )}
-        <p className="mt-1 text-sm text-muted-foreground">{SUPPORT_CONSENT.REQUESTED(utcClock(grant.requested_at))}</p>
-      </div>
-      {viewer === "owner" && (
-        <Button size="sm" onClick={onReview} data-testid="support-review">
-          {SUPPORT_BANNER.REVIEW}
-        </Button>
-      )}
-      {viewer === "helper" && (
-        <Button variant="outline" size="sm" disabled={busy} onClick={onCancel} data-testid="support-cancel-request">
-          {SUPPORT_BANNER.CANCEL_REQUEST}
-        </Button>
-      )}
-      {viewer === "security" && (
-        <Button variant="outline" size="sm" disabled={busy} onClick={onCancel} className="text-danger" data-testid="support-end-now">
-          {SUPPORT_BANNER.END_NOW}
-        </Button>
-      )}
-    </div>
+    <Notice
+      tone="info"
+      role="status"
+      className="mb-0"
+      data-testid="support-requested"
+      title={viewer === "helper" ? SUPPORT_BANNER.WAITING(run.created_by) : SUPPORT_BANNER.ASKED(grant.helper)}
+      actions={
+        <>
+          {viewer === "owner" && (
+            <Button size="sm" onClick={onReview} data-testid="support-review">
+              {SUPPORT_BANNER.REVIEW}
+            </Button>
+          )}
+          {viewer === "helper" && (
+            <Button variant="outline" size="sm" disabled={busy} onClick={onCancel} data-testid="support-cancel-request">
+              {SUPPORT_BANNER.CANCEL_REQUEST}
+            </Button>
+          )}
+          {viewer === "security" && (
+            <Button variant="outline" size="sm" disabled={busy} onClick={onCancel} className="text-danger" data-testid="support-end-now">
+              {SUPPORT_BANNER.END_NOW}
+            </Button>
+          )}
+        </>
+      }
+    >
+      <p>{SUPPORT_CONSENT.REQUESTED(utcClock(grant.requested_at))}</p>
+    </Notice>
   );
 }
 
 function ActiveBanner({ grant, viewer, busy, onEnd }: { grant: SupportGrantView; viewer: SupportViewer; busy: boolean; onEnd: () => void }) {
   return (
-    <div className={BANNER} role="status" data-testid="support-active">
-      <div className="min-w-0 flex-1 space-y-3">
-        <p className="text-base font-medium text-foreground">
-          {viewer === "helper" ? SUPPORT_BANNER.ACTIVE_HELPER : SUPPORT_BANNER.ACTIVE_OTHERS(grant.helper)}
-        </p>
-        <dl className="grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4">
-          <Fact label={SUPPORT_BANNER.HELPER}>{grant.helper}</Fact>
-          <Fact label={SUPPORT_BANNER.DOORS}>
-            <DoorChips doors={grant.doors ?? []} />
-          </Fact>
-          <Fact label={SUPPORT_BANNER.UNTIL}>{utcClock(grant.expires_at)}</Fact>
-          <Fact label={SUPPORT_BANNER.LAST_SEEN}>{utcClock(grant.last_seen_at) || "—"}</Fact>
-        </dl>
-      </div>
-      <Button variant="outline" size="sm" disabled={busy} onClick={onEnd} className="text-danger" data-testid="support-end-now">
-        {SUPPORT_BANNER.END_NOW}
-      </Button>
-    </div>
+    <Notice
+      tone="info"
+      role="status"
+      className="mb-0"
+      data-testid="support-active"
+      title={viewer === "helper" ? SUPPORT_BANNER.ACTIVE_HELPER : SUPPORT_BANNER.ACTIVE_OTHERS(grant.helper)}
+      actions={
+        <Button variant="outline" size="sm" disabled={busy} onClick={onEnd} className="text-danger" data-testid="support-end-now">
+          {SUPPORT_BANNER.END_NOW}
+        </Button>
+      }
+    >
+      <dl className="mt-2 grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4">
+        <Fact label={SUPPORT_BANNER.HELPER}>{grant.helper}</Fact>
+        <Fact label={SUPPORT_BANNER.DOORS}>
+          <DoorChips doors={grant.doors ?? []} />
+        </Fact>
+        <Fact label={SUPPORT_BANNER.UNTIL}>{utcClock(grant.expires_at)}</Fact>
+        <Fact label={SUPPORT_BANNER.LAST_SEEN}>{utcClock(grant.last_seen_at) || "—"}</Fact>
+      </dl>
+    </Notice>
   );
 }
 

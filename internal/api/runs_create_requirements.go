@@ -62,68 +62,18 @@ func resolveWorkspaceSelections(req createRunRequest) map[string]client.Workspac
 	return out
 }
 
-// applyWorkspaceRequirementsFor folds each referenced workspace's requirements
-// contract (types.Workspace.Requirements) into the run's RESOLVED policy — the
-// per-workspace analogue of unionWorkspaceEgress/applyWorkspaceCreds, kept as
-// its OWN function and never inlined into either of those: a reviewer
-// specifically flagged that a folder inlined among the others is where
-// double-grants and dropped hosts hide.
+// applyWorkspaceRequirementsFor folds each referenced workspace's requirements contract into the run's
+// RESOLVED policy, apart from unionWorkspaceEgress/applyWorkspaceCreds (inlined, double-grants and dropped
+// hosts hide). Required always comes with the workspace; Optional only when enabled.
 //
-// Owner's contract, verbatim: "Any setting that is required always comes by
-// default with the workspace whenever it is used; anything optional is then
-// configurable / enabled when necessary." Concretely, per requirement type:
+//   - egress:<host>  Required unions into AllowedDomains; Optional only if the run enables the key.
+//   - secret:<NAME>  Grants nothing; operator_set is an audited skip, scan_seeded is ignored.
+//   - write:<path>  Required writable, Optional read-only unless enabled; ReadOnly may only NARROW.
+//   - integration:<id>  Unions its hosts and authors the proxy injection grant (the only way in).
 //
-//   - egress:<host>  Required unions host into AllowedDomains unconditionally
-//     (mirrors unionWorkspaceEgress's own unconditional append). Optional
-//     unions it ONLY when the run's selection lists the key in
-//     EnabledOptional.
-//   - secret:<NAME>  Grants nothing. It used to mint an api_key grant on the
-//     run's agent's model host from the named stored secret; model access is a
-//     model provider now, so an operator_set one is recorded as an audited skip
-//     (skipRequiredSecret) and a scan_seeded one is ignored, as before (the
-//     TRUST BOUNDARY comment below).
-//   - write:<path>   Resolves the SOURCE's effective writability onto every
-//     already-seeded mount at that path: Required defaults writable, Optional
-//     defaults read-only unless enabled — and the per-run ReadOnly selection
-//     may only NARROW that default (force read-only), never widen it (see
-//     applyWriteNarrowing).
-//   - integration:<id>  Unions the named integration's hosts into
-//     AllowedDomains and, when it delivers a credential by header, authors the
-//     proxy-side injection grant for each of them that serves no model
-//     (applyIntegrationRequirement, integrations_run.go). This is the ONLY way
-//     an integration reaches a run: configuring one grants nothing by itself.
-//
-// A workspace with NO requirements declared is architecturally a no-op here —
-// the loop below only ever visits declared keys — which is exactly what keeps
-// every pre-contract (or simply unconfigured) workspace's resolved spec
-// byte-identical to today's behavior.
-//
-// Must run BEFORE persistRunGrants, which snapshots spec.EligibleGrants into
-// persisted grants + proxy injections, and AFTER the workspace's own
-// mounts/repos are already seeded onto spec (seedRequestWorkspace / an
-// inline/stored policy) so the write-path narrowing below has a mount to
-// adjust.
-//
-// Returns one entry per auto-attached secret grant and one per workspace with
-// a non-empty egress addition, for the CALLER to audit (launch does; preflight
-// discards them — see requirementAuditEntry).
-//
-// A non-nil refusal means a write:<path> row made a mount writable that the
-// member mount gate does not allow (requirementWriteRefusal): the caller
-// answers it and neither persists nor dispatches the spec. The workspaces
-// folded here are the run's own attached ones: the record door's one workspace.
-// A workspace that is only in the run because it stores the same directory, and
-// whose write row is not enabled, leaves the mount alone (applyWriteNarrowing).
-//
-// present is the CALLER's presence map. A request handler passes the
-// owner-scoped map it already computed (presentSecretNamesFor with
-// secretOwnerFromRequest), so a workspace's integration requirement resolves a
-// member's own key exactly as their run will; nil means the operator
-// namespace, computed lazily — the record route and every existing test keep
-// that. attached is every workspace the request names, which a door that folds
-// one workspace at a time passes whole: a write row's mount is held to the
-// owners among them (requirementWriteRefusal). bound caps the egress rows a
-// requirement may add; every production door passes one.
+// Runs BEFORE persistRunGrants and AFTER mounts are seeded; returns audit entries for the CALLER. A non-nil
+// refusal (a write:<path> row made a mount writable that the member mount gate refuses) persists and
+// dispatches nothing. present: the CALLER's presence map (nil = operator namespace).
 func (s *Server) applyWorkspaceRequirementsFor(ctx context.Context, present map[string]bool, spec *types.RunPolicySpec, agent string, wsRefs, attached []types.Workspace, selections map[string]client.WorkspaceSelection, bound *egressBound) ([]requirementAuditEntry, *sourceRefusal) {
 	var events []requirementAuditEntry
 	// The member mount gate ran on these mounts as they stand now. One a
@@ -316,27 +266,18 @@ func writeGrantedElsewhere(attached []types.Workspace, selections map[string]cli
 	return false
 }
 
-// applyWriteNarrowing resolves ONE write:<path> requirement's effective mount
-// writability onto every spec.WorkspaceMounts entry whose Source is path (a
-// no-op when path isn't actually mounted this run — e.g. a multi-source
-// workspace attached only partially). grantedDefault is the contract's own
-// default BEFORE narrowing (true for Required, or an enabled Optional); narrow
-// is the run's OPTIONAL per-source override and is NARROW-ONLY: narrow=true
-// forces read-only regardless of grantedDefault (a run may drop a Required
-// write); narrow=false or nil never WIDENS past grantedDefault (a run may not
-// add an Optional write it never enabled by putting the key in
-// EnabledOptional — only Level/EnabledOptional can grant write, never this
-// field alone). It returns the index of every mount it left writable.
+// applyWriteNarrowing resolves ONE write:<path> requirement's effective mount writability onto every
+// spec.WorkspaceMounts entry whose Source is path. grantedDefault is the contract's default BEFORE
+// narrowing (true for Required, or an enabled Optional); narrow is the run's optional override and is
+// NARROW-ONLY: true forces read-only (a run may drop a Required write), false or nil never WIDENS past
+// grantedDefault — only Level/EnabledOptional can grant write.
 //
-// mayNarrow says whether a row that grants nothing may still make the mount
-// read-only: true for a workspace the run attaches, or one whose row is
-// required or enabled. A workspace that is only in the run because it stores
-// the same directory (referencedWorkspacesBy) and whose row is not enabled
-// neither grants a write nor removes one another workspace granted.
-//
-// A row that grants nothing and carries no explicit read_only also leaves the mount alone when
-// another attached workspace's row grants it (grantedElsewhere), so the answer does not depend on the
-// order workspaces fold in: only a read_only the run asked for takes a granted write away.
+// mayNarrow says whether a row that grants nothing may still make the mount read-only: true for a
+// workspace the run attaches, or one whose row is required or enabled. A workspace only in the run
+// because it stores the same directory (referencedWorkspacesBy), with its row not enabled, neither
+// grants a write nor removes one another workspace granted. A row that grants nothing and carries no
+// explicit read_only also leaves the mount alone when another attached workspace's row grants it
+// (grantedElsewhere), so fold order never matters.
 func applyWriteNarrowing(spec *types.RunPolicySpec, path string, grantedDefault bool, narrow *bool, mayNarrow, grantedElsewhere bool) []int {
 	explicit := narrow != nil && *narrow
 	granted := grantedDefault && !explicit

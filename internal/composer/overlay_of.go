@@ -47,6 +47,7 @@ func ceilingOverlayOf(c types.RunPolicySpec) types.CeilingOverlay {
 		ToolRules:           &c.ToolRules,
 		PushRules:           pushOverlayOf(c.PushRules),
 		HostRules:           hostRulesIfAny(c.HostRules),
+		ToolArgRules:        listIfAny(c.ToolArgRules),
 		AutoStopAfterSec:    positive(c.AutoStopAfterSec),
 	}
 	if c.AllowAllEgress {
@@ -101,40 +102,43 @@ func ceilingOverlayOf(c types.RunPolicySpec) types.CeilingOverlay {
 
 func limitsOverlayOf(l types.GovernanceLimits) types.LimitsOverlay {
 	o := types.LimitsOverlay{
-		DenyTaskModeExec:           boolIfOn(l.DenyTaskModeExec),
-		DenyInteractive:            boolIfOn(l.DenyInteractive),
-		DenyUIApps:                 boolIfOn(l.DenyUIApps),
-		DenyBackgroundDesktopWatch: boolIfOn(l.DenyBackgroundDesktopWatch),
-		DenyUserDrive:              boolIfOn(l.DenyUserDrive),
-		DenyMemberDrives:           boolIfOn(l.DenyMemberDrives),
-		DenyKeptMachines:           boolIfOn(l.DenyKeptMachines),
-		DenyScheduledRuns:          boolIfOn(l.DenyScheduledRuns),
-		DenyComponents:             listIfAny(l.DenyComponents),
-		DenyModelProviders:         listIfAny(l.DenyModelProviders),
-		AllowedMacOSBases:          listIfAny(l.AllowedMacOSBases),
-		AllowedModels:              listIfAny(l.AllowedModels),
-		RequiredImageSigners:       listIfAny(l.RequiredImageSigners),
-		MaxConcurrentRuns:          positive(l.MaxConcurrentRuns),
-		MaxCPUMillis:               positive(l.MaxCPUMillis),
-		MaxMemoryMiB:               positive(l.MaxMemoryMiB),
-		MaxEphemeralDiskMiB:        positive(l.MaxEphemeralDiskMiB),
-		MaxDriveSizeMiB:            positive(l.MaxDriveSizeMiB),
-		MaxEndAheadSec:             positive(l.MaxEndAheadSec),
-		DefaultEndSec:              positive(l.DefaultEndSec),
-		MaxWaitSec:                 positive(l.MaxWaitSec),
-		DefaultWaitSec:             positive(l.DefaultWaitSec),
-		PauseIdleAfterSec:          positive(l.PauseIdleAfterSec),
+		DenyTaskModeExec:             boolIfOn(l.DenyTaskModeExec),
+		DenyInteractive:              boolIfOn(l.DenyInteractive),
+		DenyUIApps:                   boolIfOn(l.DenyUIApps),
+		DenyBackgroundDesktopWatch:   boolIfOn(l.DenyBackgroundDesktopWatch),
+		DenyUserDrive:                boolIfOn(l.DenyUserDrive),
+		DenyMemberDrives:             boolIfOn(l.DenyMemberDrives),
+		DenyKeptMachines:             boolIfOn(l.DenyKeptMachines),
+		DenyScheduledRuns:            boolIfOn(l.DenyScheduledRuns),
+		DenyComponents:               listIfAny(l.DenyComponents),
+		DenyModelProviders:           listIfAny(l.DenyModelProviders),
+		AllowedMacOSBases:            listIfAny(l.AllowedMacOSBases),
+		AllowedModels:                listIfAny(l.AllowedModels),
+		RequiredImageSigners:         listIfAny(l.RequiredImageSigners),
+		MaxConcurrentRuns:            positive(l.MaxConcurrentRuns),
+		MaxCPUMillis:                 positive(l.MaxCPUMillis),
+		MaxMemoryMiB:                 positive(l.MaxMemoryMiB),
+		MaxEphemeralDiskMiB:          positive(l.MaxEphemeralDiskMiB),
+		MaxDriveSizeMiB:              positive(l.MaxDriveSizeMiB),
+		MaxRunModelTokens:            positive(l.MaxRunModelTokens),
+		MaxRunModelRequestsPerMinute: positive(l.MaxRunModelRequestsPerMinute),
+		MaxEndAheadSec:               positive(l.MaxEndAheadSec),
+		DefaultEndSec:                positive(l.DefaultEndSec),
+		MaxWaitSec:                   positive(l.MaxWaitSec),
+		DefaultWaitSec:               positive(l.DefaultWaitSec),
+		PauseIdleAfterSec:            positive(l.PauseIdleAfterSec),
 	}
 	if len(l.DenyPlacements) > 0 {
 		p := slices.Clone(l.DenyPlacements)
 		o.DenyPlacements = &p
 	}
-	// The meet ANDs these three, so only an off flag bounds the other side.
+	// The meet ANDs these four, so only an off flag bounds the other side.
 	for _, f := range []struct {
 		on  bool
 		set **bool
 	}{
 		{l.LocalSelfDefinedComponents, &o.LocalSelfDefinedComponents},
+		{l.AllowChildRuns, &o.AllowChildRuns},
 		{l.AllowNoEnd, &o.AllowNoEnd},
 		{l.UserChangesLimits, &o.UserChangesLimits},
 	} {

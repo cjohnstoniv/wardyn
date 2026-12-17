@@ -260,6 +260,8 @@ type providerDispatch struct {
 	gatewayRoutes []proxy.GatewayIdentityRoute
 	// extraHeaders is ProxyConfig.LLMHeaders: {gateway host → the non-secret headers its provider sets}.
 	extraHeaders map[string]map[string]string
+	// laptopGateways is ProxyConfig.LLMLaptopGateways: the upstreams whose provider an admin allowed on a person's managed runner.
+	laptopGateways []string
 	// providerModels is ProxyConfig.ProviderModels: {lane address → the models its provider lists} (provider_models.go).
 	providerModels map[string][]string
 	// inferencePaths is ProxyConfig.InferencePaths: {lane address → the model routes its provider declares}.
@@ -289,6 +291,21 @@ func (d *providerDispatch) addLocalModel(l providerKeyLane) {
 		d.localAllowlists = map[string][]string{}
 	}
 	d.localAllowlists[l.provider.ID] = slices.Clone(l.provider.Local.Models)
+}
+
+// addLaptopGateway records a lane's upstream as a gateway an admin allowed on a person's managed runner
+// (ModelProvider.AllowPersonCredentialOnLaptopRunners). Only a gateway that serves the person's own credential
+// counts: not a local model, not a provider that sends the run identity, and not a lane the person's own
+// credential does not serve (a service grant).
+func (d *providerDispatch) addLaptopGateway(l providerKeyLane) {
+	p := l.provider
+	if !p.AllowPersonCredentialOnLaptopRunners || l.upstream == "" || !providerKeyKind(p.Kind) || p.Kind == types.ModelProviderLocalModel ||
+		p.GatewayIdentity != nil || providerTakesNoCredential(p) || serviceGrantAppliesTo(p, l.owner) {
+		return
+	}
+	if !slices.Contains(d.laptopGateways, l.upstream) {
+		d.laptopGateways = append(d.laptopGateways, l.upstream)
+	}
 }
 
 // providerLane is what the chosen provider's arm resolved for one run before
@@ -327,29 +344,22 @@ func (l providerLane) hosts(s *Server) []string {
 	return append([]string{l.key.host}, l.key.provider.AliasHosts...) // a custom_endpoint's alias hosts share its credential
 }
 
-// resolveProviderLane is the LLM phase of every dispatch, for every kind. In
-// order: a model run whose site config could not be read is refused; the
-// operator's ~/.claude mounts go; each provider the run chose — its own
-// agent's, and each other harness's of its set (providerLanePairs) — is
-// re-read and its owner's credential checked live, refused naming it on any
-// miss; then ONE STRIP over every lane's hosts — every injection that would
-// credential the run's model (dropLegacyModelInjections) — and only after it
-// each lane's arm: its env, and the key arm's one grant. The subscription and
-// Bedrock arms author their grants later in resolveLLMInjections, also after
-// the strip, so nothing an arm authors is ever stripped. A run no provider
-// serves, or one that makes no model call, is stripped and credentialed by
-// nothing; a login box also gets the public vendor host its sign-in dials.
+// resolveProviderLane is the LLM phase of every dispatch, for every kind. In order: a model run whose site config could
+// not be read is refused; the operator's ~/.claude mounts go; each provider the run chose (its own agent's, and each other
+// harness's of its set, providerLanePairs) is re-read and its owner's credential checked live, refused naming it on any
+// miss; then ONE STRIP over every lane's hosts (dropLegacyModelInjections), and only after it each lane's arm: its env and
+// the key arm's one grant. The subscription and Bedrock arms author their grants later in resolveLLMInjections, also after
+// the strip, so nothing an arm authors is stripped. A run no provider serves, or one that makes no model call, is stripped
+// and credentialed by nothing; a login box also gets the public vendor host its sign-in dials.
 //
-// llms holds one transport per lane, pairs[i] naming lane i's harness and
-// provider; the run's own agent's lane is first, also when it chose none.
-// ok=false means the run was refused and is already marked FAILED.
+// llms holds one transport per lane, pairs[i] naming lane i's harness and provider; the run's own agent's lane is first,
+// also when it chose none. ok=false means the run was refused and is already marked FAILED.
 func (s *Server) resolveProviderLane(ctx context.Context, run types.AgentRun, p dispatchParams, policy *types.RunPolicySpec,
 	sandboxEnv map[string]string, injections []runner.InjectionGrant, proxyURL string,
 	siteCfg types.SiteConfig, siteCfgOK bool,
 ) (llms []llmTransport, pairs []types.RunHarness, _ []runner.InjectionGrant, _ providerDispatch, ok bool) {
 	// A command that carries harnesses runs them, so it is a model run too.
-	modelRun := (isModelRun(p.TaskMode, run.WorkspaceID, run.SourceID, p.Interactive) || (p.TaskMode == "exec" && len(p.Harnesses) > 0)) &&
-		run.Task != harnessLoginTask
+	modelRun := dispatchMakesModelCalls(run, p)
 	pairs = providerLanePairs(run, p.Harnesses)
 	needsModel := slices.ContainsFunc(pairs, func(h types.RunHarness) bool { _, ok := agentLLMProvider(h.Harness); return ok })
 	chose := slices.ContainsFunc(pairs, func(h types.RunHarness) bool { return h.ModelProviderID != "" })
@@ -417,35 +427,46 @@ func (s *Server) resolveProviderLane(ctx context.Context, run types.AgentRun, p 
 		if lane.chosen == nil || !providerKeyKind(lane.chosen.provider.Kind) {
 			continue
 		}
-		// Two harnesses sharing one key provider share its one grant. A local
-		// model with no auth has none, so its host is not allowlisted either;
-		// the proxy refuses it on every lane but the brokered route regardless.
-		if !sharesKeyGrant(pairs, lanes, i) && !providerTakesNoCredential(lane.chosen.provider) {
-			grant, ok := s.authorProviderKeyInjection(ctx, lr, lane.key)
-			if !ok {
-				return nil, nil, injections, providerDispatch{}, false
-			}
-			injections = append(injections, grant)
-			// An alias host is allowlisted exactly as base_url's host is: the grant's rule carries it.
-			unionAllowedDomains(policy, append([]string{lane.key.host}, lane.key.provider.AliasHosts...))
+		if injections, ok = s.authorKeyLane(ctx, lr, lane, pairs, lanes, i, policy, injections, &prov); !ok {
+			return nil, nil, injections, providerDispatch{}, false
 		}
-		prov.addLocalModel(lane.key)
-		prov.addProviderModels(lane.key)
-		prov.addInferencePaths(lane.key)
-		prov.addProviderDeployments(lane.key)
-		prov.addProviderName(lane.key)
-		if lane.key.upstream != "" {
-			if prov.upstreams == nil {
-				prov.upstreams = map[string]string{}
-			}
-			prov.upstreams[lane.key.vendorHost] = lane.key.upstream
-		}
-		prov.addExtraHeaders(lane.key)
-		prov.addPathPrefixMITM(lane.key)
-		prov.addAliasHosts(lane.key)
 	}
 	llmBase.apply(sandboxEnv)
 	return llms, lanePairs, injections, prov, true
+}
+
+// authorKeyLane authors a key lane's one grant, unless an earlier lane's already stands for it, and records what the
+// lane's provider adds to the run's proxy config in prov. False when the grant could not be authored, which has failed the run.
+func (s *Server) authorKeyLane(ctx context.Context, lr types.AgentRun, lane providerLane, pairs []types.RunHarness, lanes []providerLane, i int,
+	policy *types.RunPolicySpec, injections []runner.InjectionGrant, prov *providerDispatch) ([]runner.InjectionGrant, bool) {
+	// Two harnesses sharing one key provider share its one grant. A local
+	// model with no auth has none, so its host is not allowlisted either;
+	// the proxy refuses it on every lane but the brokered route regardless.
+	if !sharesKeyGrant(pairs, lanes, i) && !providerTakesNoCredential(lane.chosen.provider) {
+		grant, ok := s.authorProviderKeyInjection(ctx, lr, lane.key)
+		if !ok {
+			return injections, false
+		}
+		injections = append(injections, grant)
+		// An alias host is allowlisted exactly as base_url's host is: the grant's rule carries it.
+		unionAllowedDomains(policy, append([]string{lane.key.host}, lane.key.provider.AliasHosts...))
+	}
+	prov.addLocalModel(lane.key)
+	prov.addProviderModels(lane.key)
+	prov.addInferencePaths(lane.key)
+	prov.addProviderDeployments(lane.key)
+	prov.addProviderName(lane.key)
+	if lane.key.upstream != "" {
+		if prov.upstreams == nil {
+			prov.upstreams = map[string]string{}
+		}
+		prov.upstreams[lane.key.vendorHost] = lane.key.upstream
+	}
+	prov.addExtraHeaders(lane.key)
+	prov.addLaptopGateway(lane.key)
+	prov.addPathPrefixMITM(lane.key)
+	prov.addAliasHosts(lane.key)
+	return injections, true
 }
 
 // harnessLanes is resolveProviderLane's lane per pair: each provider re-read
@@ -653,20 +674,15 @@ func (s *Server) refuseProviderDispatch(ctx context.Context, run types.AgentRun,
 		run.ID.String(), "failure", mustJSON(data)))
 }
 
-// dropLegacyModelInjections is the provider path's one strip: it removes,
-// auditing each, every injection that would credential this run's model other
-// than the ones its arm authors after it — a provider key or sign-in name
-// (only an arm names one), the subscription, managed and AWS SSO sentinels,
-// bedrock-api-key, and any grant on a model vendor's host (every harness's,
-// not only this run's: an OpenAI key on a claude-code run is still a model
-// credential), on the boot gateway that re-points one, on a host the chosen
-// provider's arm credentials (laneHosts), or on any other host that serves a
-// model here — every provider row's, chosen or not (serving, modelServingHosts).
-// Such a grant comes from a stored or default policy, a recorded profile, a
-// workspace requirement or a legacy fold, and it reads the operator's
-// credential — or, on the arm's own host, would be a second injection for one
-// host, which fails the sidecar at startup. It must run before every arm
-// authors: it deletes the very names the arms write.
+// dropLegacyModelInjections is the provider path's one strip: it removes, auditing each, every injection that would
+// credential this run's model other than the ones its arm authors after it: a provider key or sign-in name (only an arm
+// names one), the subscription, managed and AWS SSO sentinels, bedrock-api-key, and any grant on a model vendor's host
+// (every harness's, not only this run's: an OpenAI key on a claude-code run is still a model credential), on the boot
+// gateway that re-points one, on a host the chosen provider's arm credentials (laneHosts), or on any other host that
+// serves a model here (every provider row's, chosen or not; modelServingHosts). Such a grant comes from a stored or
+// default policy, a recorded profile, a workspace requirement or a legacy fold, and it reads the operator's credential or,
+// on the arm's own host, would be a second injection for one host, which fails the sidecar at startup. It must run before
+// every arm authors: it deletes the very names the arms write.
 func (s *Server) dropLegacyModelInjections(ctx context.Context, run types.AgentRun, injections []runner.InjectionGrant, laneHosts []string, serving func(string) bool) []runner.InjectionGrant {
 	model := s.modelCredentialInjection(laneHosts, serving)
 	return slices.DeleteFunc(injections, func(ig runner.InjectionGrant) bool {

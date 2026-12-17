@@ -42,6 +42,12 @@ type CreateRunRequest struct {
 	// is 422 correlation_id_invalid. The run keeps it (AgentRun.CorrelationID), and the audit sinks carry it as
 	// data.correlation_id on the run's rows; the stored audit trail is unchanged.
 	CorrelationID string `json:"correlation_id,omitempty"`
+	// Client and Environment are the client and the environment this run is launched for, as the caller names them.
+	// Optional; each is trimmed, then must be 1 to 63 letters, digits, '-', '_' or '.', starting and ending with a
+	// letter or digit; anything else is 422 run_context_invalid. The run keeps them (AgentRun.Client,
+	// AgentRun.Environment) and a child run has its parent's. Wardyn checks their form only.
+	Client      string `json:"client,omitempty"`
+	Environment string `json:"environment,omitempty"`
 	// ConfinementClass, when set, requests a specific confinement class
 	// ("CC1"/"CC2"/"CC3"). Empty inherits the policy minimum; an unknown
 	// non-empty value is rejected by the server with 400.
@@ -330,7 +336,7 @@ type CreateRunRequest struct {
 	// Preset launches the named launch preset (see Preset): the server
 	// expands it into the equivalent explicit request and runs the unchanged
 	// create path under the caller's own ceiling. Alongside it only Title, CorrelationID,
-	// Task, PresetVersion and WallPreset may be set; any other field is refused.
+	// Client, Environment, Task, PresetVersion and WallPreset may be set; any other field is refused.
 	Preset string `json:"preset,omitempty"`
 	// PresetVersion, with Preset, pins the version the caller expects: a
 	// preset changed since is refused (409) rather than launched. 0 launches
@@ -491,6 +497,12 @@ type CreateRunResult struct {
 	// ResourcesApplied is the CPU and memory the run asked for and got, and
 	// which limit bound each.
 	ResourcesApplied *AppliedResources `json:"resources_applied,omitempty"`
+	// AdoptionTicket is an adopted run's one-time ticket, which releases the pod your platform
+	// creates: put it in the pod's wardyn.dev/run-ticket annotation. Only this answer carries it,
+	// and it cannot be read again.
+	AdoptionTicket string `json:"adoption_ticket,omitempty"`
+	// Adoption is an adopted run's view: where its pod stands and what the pod must carry.
+	Adoption *RunAdoption `json:"adoption,omitempty"`
 	// Replayed is true when the server answered from an earlier create with the same
 	// Idempotency-Key (the Idempotent-Replayed header) instead of making a run.
 	Replayed bool `json:"-"`
@@ -502,7 +514,8 @@ type CreateRunResult struct {
 // mismatch; 503 when the runner is unavailable.
 //
 // It sends a fresh Idempotency-Key and makes ONE attempt: a lost answer is returned as the error
-// and the call is never repeated. To retry, or to choose the key, use CreateRunWith.
+// and the call is never repeated. To retry, or to choose the key, use CreateRunWith. An adopted run
+// is sent with no key, and its one-time ticket is CreateRunResult.AdoptionTicket.
 func (c *Client) CreateRun(ctx context.Context, req CreateRunRequest) (CreateRunResult, error) {
 	return c.CreateRunWith(ctx, req, CreateRunOptions{})
 }
@@ -596,6 +609,7 @@ type RunContainer struct {
 	Image     string                `json:"image"`
 	Command   []string              `json:"command,omitempty"`
 	Ports     []int                 `json:"ports,omitempty"`
+	Network   string                `json:"network,omitempty"` // "" shares the agent's sandbox; "proxied" runs in a pod of its own behind the run's proxy
 	Resources RunContainerResources `json:"resources"`
 }
 

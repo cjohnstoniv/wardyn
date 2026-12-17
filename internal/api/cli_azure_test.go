@@ -945,6 +945,10 @@ func TestAzureARM_ResolveSnapshotPinned(t *testing.T) {
 			in.Rule.Host = "graph.microsoft.com"
 			return same(f, in)
 		}, http.StatusForbidden, reasonHostNotEndpoint},
+		{"a grant list that could not be read", func(f *azCLIFixture, in runner.InjectionGrant) (string, egress.InjectionRule, uuid.UUID) {
+			f.srv.cfg.Store = grantListFailsStore{f.srv.cfg.Store}
+			return same(f, in)
+		}, http.StatusServiceUnavailable, reasonSinkStoreUnavailable},
 		{"the row re-pinned to another subscription", row(azCLIRowDef(types.ComponentAccessRead, azCLISubA, azCLISubC)), http.StatusForbidden, reasonScopeChanged},
 		{"the row narrowed to one subscription", row(azCLIRowDef(types.ComponentAccessRead, azCLISubA)), http.StatusForbidden, reasonScopeChanged},
 		{"the row's access changed", row(azCLIRowDef(types.ComponentAccessWrite, azCLISubA, azCLISubB)), http.StatusForbidden, reasonScopeChanged},

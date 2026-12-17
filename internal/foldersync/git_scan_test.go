@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cjohnstoniv/wardyn/internal/cliutil"
 	"github.com/cjohnstoniv/wardyn/internal/filelock"
 )
 
@@ -184,7 +185,7 @@ func TestBundleCurrentBranch_RetriesOnceWhenTheBranchMoves(t *testing.T) {
 	deny := []string{"*.pem"}
 	once := func(g *gitRig) string {
 		mark := filepath.Join(t.TempDir(), "moved")
-		return "[ -e " + shellQuote(mark) + " ] && exit 0\ntouch " + shellQuote(mark) + "\n" + g.commitFileScript("late.txt")
+		return "[ -e " + cliutil.ShellQuote(mark) + " ] && exit 0\ntouch " + cliutil.ShellQuote(mark) + "\n" + g.commitFileScript("late.txt")
 	}
 	t.Run("one move", func(t *testing.T) {
 		g := newGitRig(t)
@@ -201,7 +202,7 @@ func TestBundleCurrentBranch_RetriesOnceWhenTheBranchMoves(t *testing.T) {
 	})
 	t.Run("every try moves", func(t *testing.T) {
 		g := newGitRig(t)
-		g.moveBranchAround("bundle create", false, "cd "+shellQuote(g.lap)+" && date +%s%N > late.txt && "+shellQuote(g.git)+" add late.txt && "+shellQuote(g.git)+" commit -q -m late\n")
+		g.moveBranchAround("bundle create", false, "cd "+cliutil.ShellQuote(g.lap)+" && date +%s%N > late.txt && "+cliutil.ShellQuote(g.git)+" add late.txt && "+cliutil.ShellQuote(g.git)+" commit -q -m late\n")
 		_, _, _, err := bundleCurrentBranch(t.Context(), g.lap, filepath.Join(t.TempDir(), "b.bundle"), nil, deny)
 		if err == nil || !strings.Contains(err.Error(), "moved") {
 			t.Fatalf("got %v; want a refusal saying the branch moved", err)

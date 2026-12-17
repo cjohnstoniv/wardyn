@@ -62,7 +62,7 @@ func (s *Server) handleRunModelUsage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorized(w, r, id)
+	run, ok := s.getRunForInspectOrStop(w, r, id)
 	if !ok {
 		return
 	}
@@ -202,6 +202,7 @@ func (s *Server) ingestModelUsage(w http.ResponseWriter, r *http.Request, runID 
 	}
 	if stored {
 		s.metrics.modelTokens(*u)
+		s.holdTreeIfSpent(runID)
 	}
 	writeJSON(w, http.StatusAccepted, nil)
 }

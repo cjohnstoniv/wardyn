@@ -21,7 +21,7 @@ import (
 
 // plainRunStore records which insert createRun used; it has no CreateRunUnderCap.
 type plainRunStore struct {
-	store.Store
+	unsupportedRunStore
 	plain int
 }
 

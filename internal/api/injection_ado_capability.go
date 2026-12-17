@@ -3,35 +3,18 @@
 
 package api
 
-// The Azure DevOps CAPABILITY ARM of the injection resolve: what the proxy asks
-// when a request needs access its run was not dispatched with.
-//
-//	GET /internal/injection/{grant}?capability=C&first_use=M[&approval=A]…
-//
-// answers 200 (C is held — the dispatch grant, or approved for this run, or
-// the named `once` approval, which this resolve spends), 403 (C is above the
-// administrator's ceiling, the run's first-use mode is always_deny, a person
-// denied it, or deny_with_review raised a request and refused this attempt) or
-// 423 {state:"capability_pending", approval_id} under wait_for_review, which
-// the proxy holds on.
-//
-// THE REQUEST IS RAISED HERE, never by the sidecar: the row is kind tool_call
-// (migration-free) and carries the grant it belongs to in grant_id, which the
-// sandbox's own approval route can never set. That column — not a key inside
-// the scope — is what makes the row decidable by the run's owner
-// (authorizeUserDecision). kind `credential` is deliberately NOT used:
-// selectGrantApprovalForUpdate adopts the newest credential row for a grant as
-// that grant's own mint approval.
-//
-// THE SCOPE IS CANONICAL. The pending-uniqueness index and findPendingDup hash
-// the whole requested_scope, so it carries identity only — the raw request path
-// rides the audit row, and `cmd` is composed from the identity fields.
-//
-// CONSENT. An approval widens what Wardyn lets through; it cannot widen what the
-// person consented to. If the capability's scopes are outside the person's
-// consent (Entra refuses the whole redemption — AADSTS65001 — or grants less
-// than asked), the answer is a credential_reauth 423 the proxy chains onto, and
-// the person's next sign-in resolves it (reconcileADOReauthOnRead).
+// The Azure DevOps CAPABILITY ARM of the injection resolve: what the proxy asks when a request needs access its run was
+// not dispatched with. GET /internal/injection/{grant}?capability=C&first_use=M[&approval=A]… answers 200 (C is held: the
+// dispatch grant, approved for this run, or the named `once` approval, which this resolve spends), 403 (C is above the
+// administrator's ceiling, the first-use mode is always_deny, a person denied it, or deny_with_review raised a request and
+// refused this attempt) or 423 {state:"capability_pending", approval_id} under wait_for_review, which the proxy holds on.
+// THE REQUEST IS RAISED HERE, never by the sidecar: the row is kind tool_call and carries its grant in grant_id, which the
+// sandbox's own approval route can never set; that column makes the row decidable by the run's owner
+// (authorizeUserDecision). kind `credential` is NOT used: selectGrantApprovalForUpdate adopts the newest credential row
+// for a grant as its own mint approval. THE SCOPE IS CANONICAL: the pending-uniqueness index and findPendingDup hash the
+// whole requested_scope, so it carries identity only (raw path in the audit row). CONSENT: an approval widens what Wardyn
+// lets through, not what the person consented to; scopes outside it (Entra refuses the redemption, AADSTS65001, or grants
+// less) answer a credential_reauth 423, resolved by the next sign-in (reconcileADOReauthOnRead).
 
 import (
 	"context"
@@ -52,6 +35,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/identity"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -248,7 +232,7 @@ func (s *Server) answerADOCapability(w http.ResponseWriter, r *http.Request, cla
 			return adoCapabilityGrant{}, false
 		}
 	}
-	s.raiseADOCapability(w, r, claims, sn, grantID, c, rows, fail)
+	s.raiseADOCapability(w, r, claims, sn, grantID, c, fail)
 	return adoCapabilityGrant{}, false
 }
 
@@ -306,24 +290,11 @@ func adoNamedApproval(rows []types.ApprovalRequest, raw string, grantID uuid.UUI
 	return types.ApprovalRequest{}, false
 }
 
-// adoRequestCount is how many Azure DevOps escalation and consent requests the
-// run has raised, in any state — the server-side cap's count.
-func adoRequestCount(rows []types.ApprovalRequest) int {
-	n := 0
-	for _, ap := range rows {
-		_, esc := adoEscalationScope(ap)
-		_, con := adoConsentScope(ap)
-		if esc || con {
-			n++
-		}
-	}
-	return n
-}
-
-// raiseADOCapability applies the run's first-use mode and the per-run cap, then
-// raises (or finds) the escalation request and answers 423 or 403.
+// raiseADOCapability applies the run's first-use mode, then raises (or finds) the
+// escalation request and answers 423 or 403. The per-run cap is the store's: it
+// counts a new request only, so a repeat of a PENDING one finds it at the cap.
 func (s *Server) raiseADOCapability(w http.ResponseWriter, r *http.Request, claims *identity.Claims,
-	sn adoEntraScopeSnapshot, grantID uuid.UUID, c adoscope.Capability, rows []types.ApprovalRequest, fail adoFail,
+	sn adoEntraScopeSnapshot, grantID uuid.UUID, c adoscope.Capability, fail adoFail,
 ) {
 	ctx := r.Context()
 	q := r.URL.Query()
@@ -336,18 +307,18 @@ func (s *Server) raiseADOCapability(w http.ResponseWriter, r *http.Request, clai
 			map[string]any{"capability": c})
 		return
 	}
-	if adoRequestCount(rows) >= maxADOCapabilityHoldsPerRun {
-		fail(http.StatusForbidden, reasonCapabilityHoldsExhausted, adoCapTooManyRefusal, map[string]any{"capability": c})
-		return
-	}
 	scope := adoScopeFor(sn, grantID, c, q)
 	raw, _ := json.Marshal(scope)
 	raisedID := uuid.New()
-	created, err := s.cfg.Approvals.Request(ctx, types.ApprovalRequest{
+	created, err := s.cfg.Approvals.Request(store.WithADOHoldAdmissionCap(ctx, maxADOCapabilityHoldsPerRun), types.ApprovalRequest{
 		ID: raisedID, RunID: claims.RunID, GrantID: &grantID, Kind: types.ApprovalToolCall, RequestedScope: raw,
 	})
 	if errors.Is(err, types.ErrApprovalPolicyUnknown) {
 		fail(http.StatusServiceUnavailable, reasonApprovalPolicyUnknown, approvalPolicyUnknownBody, nil)
+		return
+	}
+	if errors.Is(err, store.ErrApprovalADOHoldCap) {
+		fail(http.StatusForbidden, reasonCapabilityHoldsExhausted, adoCapTooManyRefusal, map[string]any{"capability": c})
 		return
 	}
 	if err != nil {
@@ -408,21 +379,17 @@ func (s *Server) raiseADOConsent(w http.ResponseWriter, r *http.Request, claims 
 	sn adoEntraScopeSnapshot, need []string, fail adoFail,
 ) bool {
 	ctx := r.Context()
-	rows, err := s.runApprovals(ctx, claims.RunID, "")
-	if err != nil {
-		return fail(http.StatusServiceUnavailable, reasonApprovalsUnreadable, adoCapApprovalsUnreadable, nil)
-	}
-	if adoRequestCount(rows) >= maxADOCapabilityHoldsPerRun {
-		return fail(http.StatusForbidden, reasonCapabilityHoldsExhausted, adoCapTooManyRefusal, nil)
-	}
 	raw, _ := json.Marshal(adoConsentScopeBody{
 		Lane: adoApprovalLane, Mechanism: adoConsentMechanism, Owner: sn.OwnerSubject,
 		ProviderID: sn.ProviderRowID, Scopes: need,
 	})
 	raisedID := uuid.New()
-	created, err := s.cfg.Approvals.Request(ctx, types.ApprovalRequest{
+	created, err := s.cfg.Approvals.Request(store.WithADOHoldAdmissionCap(ctx, maxADOCapabilityHoldsPerRun), types.ApprovalRequest{
 		ID: raisedID, RunID: claims.RunID, Kind: types.ApprovalCredentialReauth, RequestedScope: raw,
 	})
+	if errors.Is(err, store.ErrApprovalADOHoldCap) {
+		return fail(http.StatusForbidden, reasonCapabilityHoldsExhausted, adoCapTooManyRefusal, nil)
+	}
 	if err != nil {
 		return fail(http.StatusServiceUnavailable, reasonRaiseFailed, adoCapRaiseFailedBody, nil)
 	}
@@ -740,7 +707,7 @@ func (s *Server) spendADOOnce(w http.ResponseWriter, r *http.Request, claims *id
 		return false
 	}
 	// Another request spent it first, or it is no longer current: this one is a new attempt.
-	rows, _, refused, rerr := s.adoApprovals(ctx, claims.RunID)
+	_, _, refused, rerr := s.adoApprovals(ctx, claims.RunID)
 	if rerr != nil {
 		status, reason, body := adoApprovalsFailure(rerr)
 		return fail(status, reason, body, nil)
@@ -748,6 +715,6 @@ func (s *Server) spendADOOnce(w http.ResponseWriter, r *http.Request, claims *id
 	if refused {
 		return fail(http.StatusServiceUnavailable, reasonApprovalPolicyUnknown, approvalPolicyUnknownBody, nil)
 	}
-	s.raiseADOCapability(w, r, claims, snapshot, grantID, capAsk.capability, rows, fail)
+	s.raiseADOCapability(w, r, claims, snapshot, grantID, capAsk.capability, fail)
 	return true
 }

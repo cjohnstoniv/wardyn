@@ -237,8 +237,12 @@ func (p *Proxy) sendAPIDoor(d apiDoor, out *http.Request) (*http.Response, error
 		_ = out.Body.Close() // gives the exact slot back
 		return nil, errExactNoTransport
 	}
+	if err := p.reserveOutbound(out); err != nil {
+		return nil, err
+	}
 	p.stampTrace(out, false)
 	callOf(out.Context()).Sent(p.now())
+	out = withSentTrace(out)
 	var resp *http.Response
 	if exact {
 		resp, err = sendExactOn(d.exactRT, out)
@@ -253,42 +257,10 @@ func (p *Proxy) sendAPIDoor(d apiDoor, out *http.Request) (*http.Response, error
 // serveGitHubAPI), for a request the door already admitted.
 func (p *Proxy) forwardAPIDoor(w http.ResponseWriter, r *http.Request, host string, port int, d apiDoor) {
 	far := cmp.Or(d.upstream, "forge")
-	// The door returns before the generic forward-body scan in serveMITMRequest, so it runs the
-	// same scan here: a registered secret in an MR/PR body or query (the forge reads create params
-	// from either) must not leave with the credential attached. Before the mint, so a refused request
-	// never redeems a token.
-	var bodyReader io.Reader = r.Body
-	var scanSummary *egress.ScanSummary
-	if p.scanner != nil && p.scanner.Mode() != contentscan.ModeOff {
-		if p.scanner.InspectForwardEgress() {
-			if q, err := url.QueryUnescape(r.URL.RawQuery); err == nil && q != "" {
-				res, _, serr := p.scanner.ScanRequestContext(r.Context(), contentscan.ChannelGeneric, []byte(q))
-				if p.scanner.ShouldBlock(res) {
-					p.emitLLMDecision(r, host, port, egress.Deny, ruleSourceLLMBlocked, scanSummaryFrom(res, serr, p.scanner, "block", contentscan.ChannelGeneric))
-					writeScanBlocked(w, len(res.Findings), categoriesOf(res.Findings), res.SkipReason)
-					return
-				}
-				if len(res.Findings) > 0 || res.Skipped || serr != nil {
-					scanSummary = scanSummaryFrom(res, serr, p.scanner, "", contentscan.ChannelGeneric)
-				}
-			}
-			if hasScannableBody(r) {
-				var release func()
-				var blocked bool
-				var bodySummary *egress.ScanSummary
-				bodyReader, bodySummary, release, blocked = p.inspectForwardBody(w, r, host, port)
-				defer release()
-				if blocked {
-					return
-				}
-				if bodySummary != nil {
-					scanSummary = bodySummary
-				}
-			}
-		} else if hasScannableBody(r) {
-			// Say so on the allow row, as every other MITM'd generic host does.
-			scanSummary = p.skipSummary("skip", "uninspected_channel", contentscan.ChannelGeneric)
-		}
+	bodyReader, scanSummary, release, ok := p.scanAPIDoorRequest(w, r, host, port)
+	defer release()
+	if !ok {
+		return
 	}
 	var name, value string
 	if d.credential != nil {
@@ -304,7 +276,7 @@ func (p *Proxy) forwardAPIDoor(w http.ResponseWriter, r *http.Request, host stri
 
 	target, _, err := p.egressTarget(host, port)
 	if err != nil {
-		p.emitPATAPIDecision(r, host, port, egress.Deny, d.denied)
+		p.emitPATAPIDecision(r, host, port, egress.Deny, vetDenySource(d.denied, err))
 		p.httpError(w, "vet "+far+" host", err, http.StatusForbidden)
 		return
 	}
@@ -362,8 +334,12 @@ func (p *Proxy) forwardAPIDoor(w http.ResponseWriter, r *http.Request, host stri
 		}
 	}
 
+	out, sent := markSent(out)
 	resp, err := p.sendAPIDoor(d, out)
 	if err != nil {
+		if d.sign != nil && bedrockServiceLabel(p.sigv4.scopes[hostKey(host)].service) {
+			p.chargeUnanswered(r, host, port, out.URL.Path, false, sent) // the same call meterUsage reads below
+		}
 		p.failUpstream(w, err, &egress.DecisionLog{Request: p.reqOf(r, host, port), GatewayCallID: callID}, host, far+" api upstream error")
 		return
 	}
@@ -386,6 +362,47 @@ func (p *Proxy) forwardAPIDoor(w http.ResponseWriter, r *http.Request, host stri
 		return
 	}
 	p.relay(w, resp)
+}
+
+// scanAPIDoorRequest runs the content scan over an API door request's query and body, ahead of the credential
+// mint. It returns the body to forward, the scan summary for the allow row, and a release the caller defers. false:
+// it blocked the request and has answered.
+func (p *Proxy) scanAPIDoorRequest(w http.ResponseWriter, r *http.Request, host string, port int) (bodyReader io.Reader, scanSummary *egress.ScanSummary, release func(), ok bool) {
+	// The door returns before the generic forward-body scan in serveMITMRequest, so it runs the
+	// same scan here: a registered secret in an MR/PR body or query (the forge reads create params
+	// from either) must not leave with the credential attached. Before the mint, so a refused request
+	// never redeems a token.
+	bodyReader, release = r.Body, func() {}
+	if p.scanner != nil && p.scanner.Mode() != contentscan.ModeOff {
+		if p.scanner.InspectForwardEgress() {
+			if q, err := url.QueryUnescape(r.URL.RawQuery); err == nil && q != "" {
+				res, _, serr := p.scanner.ScanRequestContext(r.Context(), contentscan.ChannelGeneric, []byte(q))
+				if p.scanner.ShouldBlock(res) {
+					p.emitLLMDecision(r, host, port, egress.Deny, ruleSourceLLMBlocked, scanSummaryFrom(res, serr, p.scanner, "block", contentscan.ChannelGeneric))
+					writeScanBlocked(w, len(res.Findings), categoriesOf(res.Findings), res.SkipReason)
+					return bodyReader, scanSummary, release, false
+				}
+				if len(res.Findings) > 0 || res.Skipped || serr != nil {
+					scanSummary = scanSummaryFrom(res, serr, p.scanner, "", contentscan.ChannelGeneric)
+				}
+			}
+			if hasScannableBody(r) {
+				var blocked bool
+				var bodySummary *egress.ScanSummary
+				bodyReader, bodySummary, release, blocked = p.inspectForwardBody(w, r, host, port)
+				if blocked {
+					return bodyReader, scanSummary, release, false
+				}
+				if bodySummary != nil {
+					scanSummary = bodySummary
+				}
+			}
+		} else if hasScannableBody(r) {
+			// Say so on the allow row, as every other MITM'd generic host does.
+			scanSummary = p.skipSummary("skip", "uninspected_channel", contentscan.ChannelGeneric)
+		}
+	}
+	return bodyReader, scanSummary, release, true
 }
 
 func (p *Proxy) emitPATAPIDecision(r *http.Request, host string, port int, d egress.Decision, ruleSource string) {

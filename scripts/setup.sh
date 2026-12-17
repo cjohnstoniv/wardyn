@@ -283,7 +283,7 @@ say "  an API key, or AWS Bedrock)."
 # Ensure the local binaries + UI are built (host mode serves ./bin/wardynd + ui/dist).
 if local_build_needed; then
   hd "Building wardynd + UI (first run, or the sources changed)"
-  # go.mod pins `toolchain go1.27.4`, so the default GOTOOLCHAIN=auto tries to
+  # go.mod pins `toolchain go1.27.5`, so the default GOTOOLCHAIN=auto tries to
   # FETCH that toolchain — which a corporate proxy that blocks the public Go
   # proxy denies, even though the locally-installed Go already satisfies the
   # `go 1.27.0` directive. Retry with GOTOOLCHAIN=local (use the installed Go, no
@@ -413,7 +413,7 @@ ensure_postgres() {
 # launch_wardynd: start wardynd detached and wait for /healthz. Sets WPID + healthy.
 # nohup + </dev/null detaches; setsid (Linux only) adds a fresh session (macOS lacks it).
 #
-# Wait budget (B12b-F4): wardynd's own boot sequence is a fixed 30s connect
+# Wait budget (B12b-F4): wardynd's own boot sequence is a fixed 90s connect
 # PLUS -migrate-timeout/WARDYN_MIGRATE_TIMEOUT (default 5m) before /healthz ever
 # binds (cmd/wardynd/main.go connectAndMigrate) — the same sum
 # deploy/helm/wardyn/templates/deployment.yaml's startupProbe budgets for. The
@@ -431,11 +431,11 @@ launch_wardynd() {
   WPID=$!
   echo "$WPID" > "$PIDFILE"
   healthy=false
-  for _lw_i in $(seq 1 330); do
+  for _lw_i in $(seq 1 390); do
     if [ "$(curl -s -m2 -o /dev/null -w '%{http_code}' "$URL/healthz" 2>/dev/null)" = "200" ]; then healthy=true; break; fi
     kill -0 "$WPID" 2>/dev/null || break
     # R-10: the old 45s wait was short enough that the operator never needed a
-    # progress line — it was over before anyone would think to check. At 330s,
+    # progress line — it was over before anyone would think to check. At 390s,
     # total silence past the point a plain (non-migrating) boot would have
     # answered reads as "hung", not "still starting". One line, once.
     [ "${_lw_i}" = 45 ] && log "still waiting on wardynd's /healthz — a first migration can take up to WARDYN_MIGRATE_TIMEOUT (5m); watch $LOGFILE"

@@ -692,6 +692,7 @@ func TestShPrepare_KeepsUnrelatedData(t *testing.T) {
 				if err := os.MkdirAll(filepath.Join(j, ".lock.old"), 0o755); err != nil {
 					t.Fatal(err)
 				}
+				mustWrite(t, filepath.Join(j, ".lock.oldfile"), "")
 				for _, n := range []string{"src.out", "src.fps", "t.p12", "merge.out", "list.out", "dst.fps", "extra.txt"} {
 					mustWrite(t, filepath.Join(j, ".build.abc123", n), n)
 				}
@@ -710,7 +711,7 @@ func TestShPrepare_KeepsUnrelatedData(t *testing.T) {
 						t.Errorf("outside %s changed", p)
 					}
 				}
-				for _, gone := range []string{"truststore.p12", ".lock.old", ".build.abc123/src.out", ".build.abc123/t.p12", ".build.abc123/dst.fps"} {
+				for _, gone := range []string{"truststore.p12", ".lock.old", ".lock.oldfile", ".build.abc123/src.out", ".build.abc123/t.p12", ".build.abc123/dst.fps"} {
 					if exists(filepath.Join(j, gone)) {
 						t.Errorf("%s survived", gone)
 					}
@@ -769,6 +770,28 @@ func TestShPrepare_KeepsUnrelatedData(t *testing.T) {
 					t.Error("a lock was made in a foreign directory")
 				}
 			})
+			for _, form := range []string{"dir", "file"} {
+				// This start's lock in either form, an older image's directory or a file, refuses the claim.
+				t.Run(name+"/same-id-lock-"+form, func(t *testing.T) {
+					j := filepath.Join(t.TempDir(), "j")
+					lock := filepath.Join(j, ".lock.r1.c")
+					if form == "dir" {
+						if err := os.MkdirAll(lock, 0o755); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						mustWrite(t, lock, "")
+					}
+					mustWrite(t, filepath.Join(j, "state"), "ok r1.c QUJD\n")
+					out, errOut, code := run(t, sh, "j="+j+"\n"+ShPrepare+`printf 'jown=%s' "$jown"`, prepEnv(withCA))
+					if out != "jown=" || code != 0 {
+						t.Errorf("out %q code %d stderr %q, want no lock taken", out, code, errOut)
+					}
+					if b, _ := os.ReadFile(filepath.Join(j, "state")); string(b) != "ok r1.c QUJD\n" {
+						t.Errorf("state changed: %q", b)
+					}
+				})
+			}
 			t.Run(name+"/no-j", func(t *testing.T) {
 				root := t.TempDir()
 				j := filepath.Join(root, "j")

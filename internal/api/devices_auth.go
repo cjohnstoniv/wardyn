@@ -112,19 +112,15 @@ func peerKey(remoteAddr string) string {
 	return ip.Mask(net.CIDRMask(64, 128)).String()
 }
 
-// deviceAuth authenticates the device routes: a wdd_ bearer that resolves to a
-// LIVE device (store.PG.GetDeviceByRaw filters revoked rows, so revoked and
-// unknown are one 401) whose id is the path's {id}. Every other credential —
-// an SSO session, the admin token, a wdn_ token, none — is 401: a human is
-// not a device at any tier.
+// deviceAuth authenticates the device routes: a wdd_ bearer that resolves to a LIVE device (store.PG.GetDeviceByRaw
+// filters revoked rows, so revoked and unknown are one 401) whose id is the path's {id}. Every other credential (an SSO
+// session, the admin token, a wdn_ token, none) is 401: a human is not a device at any tier.
 //
-// A token on any id but its own is 404, byte-identical whether that id exists
-// or not; a 403 would confirm another device is enrolled.
+// A token on any id but its own is 404, byte-identical whether that id exists or not; a 403 would confirm another device
+// is enrolled.
 //
-// Without store.DeviceStore it fails closed with 401 — no device can prove
-// itself to a store that cannot hold one. A store FAILURE is 503, never 401:
-// the forwarder reads 401 as "revoked", and a database outage must not look
-// like a revocation.
+// Without store.DeviceStore it fails closed with 401: no device can prove itself to a store that cannot hold one. A store
+// FAILURE is 503, never 401: the forwarder reads 401 as "revoked", and a database outage must not look like a revocation.
 func (s *Server) deviceAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ds, ok := s.cfg.Store.(store.DeviceStore)

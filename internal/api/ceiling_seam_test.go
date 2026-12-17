@@ -22,7 +22,7 @@ import (
 // after it — what a concurrent profile edit or a transient store blip produces
 // between two reads, if a single create ever resolved more than once.
 type flakyCeilingStore struct {
-	store.Store
+	unsupportedRunStore
 	calls atomic.Int64
 }
 

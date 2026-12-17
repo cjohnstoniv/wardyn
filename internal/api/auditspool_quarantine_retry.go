@@ -18,6 +18,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // Quarantined reports how many lines sit in the quarantine sidecar: lines moved aside as permanently rejected, less
@@ -37,27 +38,21 @@ func (a *AuditSpool) Quarantined() int64 {
 // at peak (the buffer's growth, the parse's copy, the store's own encoding). A variable so a test can shrink it.
 var quarantineRetryRecordMax = 64 << 20
 
-// RetryQuarantine tries each line of the quarantine sidecar against rec once, in order. A line the store takes
-// (rec.Record returned nil, so it is stored or already was) leaves the sidecar and lowers the quarantine count; a
-// line still refused, one that does not parse and one over quarantineRetryRecordMax stay byte for byte. Drain never
-// replays the sidecar, so this is how a row refused by an older release, for a cause a newer one fixed, reaches the
-// queryable trail.
+// RetryQuarantine tries each line of the quarantine sidecar against rec once, in order. A line the store takes leaves the sidecar
+// and lowers the quarantine count; a line still refused, one that does not parse and one over quarantineRetryRecordMax stay byte
+// for byte. Drain never replays the sidecar, so this is how a row an older release refused, for a cause a newer one fixed,
+// reaches the queryable trail. A timeout, a lock-wait abort or a deferred re-seal says nothing about the line: no further store
+// call is made, and that line and every line after it are kept unattempted, to wait for the next start. One warning (counts,
+// reason, class of the store's last refusal, never a line) is logged when a pass stops early, lands nothing or copies a record
+// through.
 //
-// A timeout, a lock-wait abort or a deferred re-seal says nothing about the line: no further store call is made,
-// and that line and every line after it are kept unattempted, to wait for the next start. One warning with the
-// counts, the reason and the class of the store's last refusal is logged when a pass stops early, lands nothing or
-// copies a record through; it never carries a line.
-//
-// The sidecar is streamed: one record at a time in, through a 64 KiB reader, and kept lines out through a buffered
-// writer to a temporary file, so memory is bounded by the largest single record. The temporary file is created only
-// when the first line lands: a pass that lands nothing writes nothing, and the sidecar is left as it was. Then the
-// lines before it are copied once, the rest follow, and the file replaces the sidecar by rename, so a failure before
-// that leaves the original. a.qmu covers the sidecar for the whole pass, against quarantineLine's append; a.mu is not
-// taken, so live audit Append is never held up (Drain and this pass run on one goroutine in StartDrain, so they do
-// not wait on each other). The process-local qmu cannot serialise an operator's own edit of the file. landed and
-// left count the lines that went and the lines that remain; after a rename or removal that went through, the
-// quarantine count is set to left, and a directory-sync failure after it is returned beside the true counts.
+// The sidecar is streamed, so memory is bounded by the largest single record. The temporary file is created only when the first
+// line lands and replaces the sidecar by rename, so a failure before that leaves the original. a.qmu covers the sidecar for the
+// whole pass, against quarantineLine's append; a.mu is not taken, so live audit Append is never held up. The quarantine count is
+// set to left after a rename or removal that went through; a directory-sync failure after it is returned beside the true counts.
 func (a *AuditSpool) RetryQuarantine(ctx context.Context, rec audit.Recorder) (landed, left int, err error) {
+	var firsts []types.AuditEvent // decision rows this pass appended first; handed on as Drain hands its own
+	defer func() { a.handLanded(ctx, firsts) }()
 	a.qmu.Lock()
 	defer a.qmu.Unlock()
 
@@ -123,7 +118,7 @@ func (a *AuditSpool) RetryQuarantine(ctx context.Context, rec audit.Recorder) (l
 			if stopReason == "" && passCtx.Err() != nil {
 				stopReason = "the pass deadline passed"
 			}
-			if stopReason == "" && a.retryLine(passCtx, rec, body, &stopReason, &lastErr) {
+			if stopReason == "" && a.retryLine(passCtx, rec, body, &stopReason, &lastErr, &firsts) {
 				landed++
 				if out == nil { // the first line to land: the lines before it were all kept, and are copied now
 					if dst, out, err = startQuarantineRewrite(tmp, src, start); err != nil {
@@ -304,17 +299,20 @@ func readQuarantineRecord(in *bufio.Reader, rec []byte, limit int, w io.Writer) 
 
 // retryLine reports whether the store took the line. A line that does not parse is not sent. A refusal that
 // says nothing about the line sets *stopReason, so no later line is sent either; *lastErr is the store's refusal.
-func (a *AuditSpool) retryLine(ctx context.Context, rec audit.Recorder, line []byte, stopReason *string, lastErr *error) bool {
+// A decision line the store appended first is added to *firsts.
+func (a *AuditSpool) retryLine(ctx context.Context, rec audit.Recorder, line []byte, stopReason *string, lastErr *error, firsts *[]types.AuditEvent) bool {
 	var sl spoolLine
 	if json.Unmarshal(line, &sl) != nil {
 		return false
 	}
 	recCtx := store.WithAuditReplay(ctx)
+	var out *audit.BatchOutcome
 	if sl.DecisionReplay {
-		recCtx = store.WithDecisionReplay(ctx, decisionReplayPast)
+		recCtx, out = audit.WithBatchOutcome(store.WithDecisionReplay(ctx, decisionReplayPast))
 	}
 	err := rec.Record(recCtx, sl.AuditEvent)
 	if err == nil {
+		*firsts = appendLanded(*firsts, out, sl.AuditEvent)
 		return true
 	}
 	*lastErr = err

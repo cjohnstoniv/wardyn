@@ -12,13 +12,12 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // flakyRunStore answers GetRun from fail: true is a failed read, false the run live on its runner.
 type flakyRunStore struct {
-	store.Store
+	unsupportedRunStore
 	runner uuid.UUID
 	reads  atomic.Int32
 	fail   func(read int32) bool

@@ -76,6 +76,9 @@ func (d ComponentDefinition) validateMCP(personDefined bool) error {
 	if d.CLI != nil {
 		return errors.New("mcp: a component is an MCP server or a CLI credential, not both")
 	}
+	if err := m.validateToolPins(); err != nil {
+		return err
+	}
 	switch m.Transport {
 	case ComponentMCPTransportHTTP:
 		if m.Sandbox != nil {
@@ -233,6 +236,7 @@ func mcpSandboxSpecSetKnob(spec *RunPolicySpec) string {
 		{"llm_inspection", spec.LLMInspection != nil},
 		{"ui_apps", len(spec.UIApps) > 0},
 		{"tool_rules", len(spec.ToolRules) > 0},
+		{"tool_arg_rules", len(spec.ToolArgRules) > 0},
 		{"git_push_any_branch", spec.GitPushAnyBranch},
 		{"push_rules", spec.PushRules != nil},
 		{"azure_devops_capabilities", len(spec.AzureDevOpsCapabilities) > 0},
@@ -260,3 +264,28 @@ func mcpSandboxNoHold(field string, sets []HostRuleSet) error {
 	}
 	return nil
 }
+
+// LocalMCPUsage counts what an organisation that turns Local MCP servers off
+// would refuse from now on: the templates and components that hold an MCP
+// server that starts from a command (ComponentDefinition.LocalMCP).
+type LocalMCPUsage struct {
+	// Templates are the templates of every scope. Only the organisation's are
+	// named: a person's or a group's template is not the administrator's to read.
+	Templates LocalMCPUsageTemplates `json:"templates"`
+	// OrgComponents are the organisation's components.
+	OrgComponents int `json:"org_components"`
+	// PersonalComponents are the components people defined themselves: counted,
+	// never named.
+	PersonalComponents int `json:"personal_components"`
+}
+
+// LocalMCPUsageTemplates is how many templates of any scope hold such a server,
+// and the first few organisation ones by name (at most LocalMCPUsageNames,
+// alphabetical). Count can exceed len(Names).
+type LocalMCPUsageTemplates struct {
+	Count int      `json:"count"`
+	Names []string `json:"names"`
+}
+
+// LocalMCPUsageNames is the most template names LocalMCPUsage carries.
+const LocalMCPUsageNames = 3

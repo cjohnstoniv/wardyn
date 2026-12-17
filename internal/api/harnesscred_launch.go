@@ -12,31 +12,16 @@ import (
 
 // The login launch, split at the run id.
 //
-// A sign-in launch used to run the WHOLE launch inside the request:
-// CreateRun, the audit stamp, then dispatchRun — which blocks on CreateSandbox
-// for as long as the substrate needs. On k8s that is WARDYN_SANDBOX_START_TIMEOUT
-// (3 min) plus WARDYN_SANDBOX_CAPACITY_WAIT (15 min) for a full cluster
-// (internal/runner/start_deadlines.go) ON TOP of a cold image pull; the
-// reporting estate measured 131 s.
-// The console's own deadline is 60 s (WFETCH_TIMEOUT_MS, lib/api/core.ts), so
-// the pane showed the unreachable-daemon sentence, `setRunId` never ran, and
-// Cancel had nothing to kill: the sandbox was orphaned to harnessLoginIdleCap.
-//
-// The split point is the run id. Everything the CALLER needs — the id it polls,
-// attaches and cancels with, and the launch-time scope/pin stamp the capture
-// upload binds to — is written by launchHarnessLoginRun before this file
-// answers. Everything that can block is finishHarnessLoginLaunch's, on a
-// context.WithoutCancel so the client's own disconnect cannot strand a
-// half-provisioned sandbox.
-//
-// Why a kill landing during the pull is safe: dispatchRun claims
-// PENDING->STARTING with a CAS (runs_dispatch.go), so a POST /runs/{id}/kill
-// that wins the race makes dispatch ABORT rather than resurrect the run, and
-// stampRunWatcherLease runs before CreateSandbox, so no reconcile sweep adopts
-// a run that is merely pulling slowly.
-//
-// (This file exists rather than more of harnesscred.go because that file is one
-// line under the 1000-line cap: see scripts/check-file-size.sh.)
+// A sign-in launch must not run the WHOLE launch inside the request: CreateRun, the audit stamp, then dispatchRun, which blocks on
+// CreateSandbox as long as the substrate needs (on k8s WARDYN_SANDBOX_START_TIMEOUT plus WARDYN_SANDBOX_CAPACITY_WAIT,
+// internal/runner/start_deadlines.go, on top of a cold image pull). The console's own deadline is 60 s (WFETCH_TIMEOUT_MS, lib/api/core.ts),
+// so `setRunId` would never run and Cancel would have nothing to kill: the sandbox is orphaned to harnessLoginIdleCap.
+// The split point is the run id. Everything the CALLER needs (the id it polls, attaches and cancels with, and the launch-time scope/pin stamp
+// the capture upload binds to) is written by launchHarnessLoginRun before this file answers. Everything that can block is
+// finishHarnessLoginLaunch's, on a context.WithoutCancel so the client's disconnect cannot strand a half-provisioned sandbox. A kill landing
+// during the pull is safe: dispatchRun claims PENDING->STARTING with a CAS (runs_dispatch.go), so a kill that wins the race makes dispatch
+// ABORT, and stampRunWatcherLease runs before CreateSandbox, so no reconcile sweep adopts a run that is merely pulling slowly. This file
+// exists because harnesscred.go is one line under the 1000-line cap (scripts/check-file-size.sh).
 
 // harnessLoginDispatch is what launchHarnessLoginRun composed and the detached
 // tail below still needs. Named fields, not a second dispatchParams: these four
@@ -66,24 +51,17 @@ const harnessLoginCeilingUnresolved = "This sign-in sandbox was not launched: Wa
 // should read off a console banner.
 const harnessLoginInternalError = "This sign-in sandbox hit an internal error while starting — try again; if it repeats, check the daemon log."
 
-// finishHarnessLoginLaunch is the part of the launch that can block: resolve the
-// dispatch ceiling, then dispatchRun (CreateSandbox, the STARTING->RUNNING CAS,
-// run.interactive.start). It runs detached, after the caller already holds a 200 and
+// finishHarnessLoginLaunch is the part of the launch that can block: resolve the dispatch ceiling, then dispatchRun
+// (CreateSandbox, the STARTING->RUNNING CAS, run.interactive.start). It runs detached, after the caller already holds a 200 and
 // a run id.
 //
-// The ceiling error is the missed door. resolveDispatchCeiling errors AFTER the
-// run row and its audit stamp exist. Synchronously that was a 500 and the
-// caller knew the launch had failed; detached, returning would leave a 200
-// already answered, a run PENDING forever, no failure_hint for the pane to show
-// and no watcher lease for a sweep to adopt. So it fails the run the way
-// dispatchRun fails its own unresolved-ceiling arm — failAndRevoke from
-// PENDING, which revokes the run identity and writes the terminal state.
-//
-// Unreachable through the HTTP route as things stand (effectiveCeiling memoizes
-// per request and launchHarnessLoginRun already resolved it, so a second error
-// cannot appear out of a successful first), and kept anyway for the same reason
-// dispatchRun keeps its zero-ceiling arm: the cost of the guard is four lines
-// and the cost of its absence is a silently stranded run.
+// The ceiling error is the missed door. resolveDispatchCeiling errors AFTER the run row and its audit stamp exist.
+// Synchronously that was a 500; detached, returning would leave a 200 already answered, a run PENDING forever, no failure_hint
+// for the pane and no watcher lease for a sweep to adopt. So it fails the run the way dispatchRun fails its own
+// unresolved-ceiling arm: failAndRevoke from PENDING, which revokes the run identity and writes the terminal state. It is
+// unreachable through the HTTP route as things stand (effectiveCeiling memoizes per request and launchHarnessLoginRun already
+// resolved it), and kept for the reason dispatchRun keeps its zero-ceiling arm: the guard costs four lines and its absence a
+// silently stranded run.
 func (s *Server) finishHarnessLoginLaunch(ctx context.Context, run types.AgentRun, d harnessLoginDispatch) {
 	// Contain a panic in a detached goroutine so a launch bug cannot take the
 	// daemon down with it (same idiom as startCompletionWatcher).

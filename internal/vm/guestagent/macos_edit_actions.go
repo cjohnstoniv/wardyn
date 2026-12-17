@@ -24,6 +24,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/cjohnstoniv/wardyn/internal/cliutil"
 )
 
 // The edit-base window's guest actions, served in tools mode beside the requests macos_tools.go lists. The
@@ -239,9 +241,6 @@ func colonHex(b []byte) string {
 	return strings.Join(parts, ":")
 }
 
-// shellQuote is s as one single-quoted shell word.
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
-
 // trustScript prints each ca item's name, subject and SHA-256, then trusts it for SSL as the setup admin;
 // for an item with skip set it prints why instead, and asks nothing.
 // A subject is the CA's own text, so it is printed quoted (strconv.Quote leaves no newline) and as a
@@ -256,9 +255,9 @@ func (t *Tools) trustScript(cas []stagedCA, consoleUID uint32) string {
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\n")
 	line := func(c stagedCA, label string) {
-		fmt.Fprintf(&b, "printf '%%s\\n' '' %s %s %s\n", shellQuote(label), shellQuote("  subject  "+strconv.Quote(c.subject)), shellQuote("  SHA-256  "+c.sha256))
+		fmt.Fprintf(&b, "printf '%%s\\n' '' %s %s %s\n", cliutil.ShellQuote(label), cliutil.ShellQuote("  subject  "+strconv.Quote(c.subject)), cliutil.ShellQuote("  SHA-256  "+c.sha256))
 		if c.skip != "" {
-			fmt.Fprintf(&b, "printf '%%s\\n' %s\n", shellQuote("  "+c.skip))
+			fmt.Fprintf(&b, "printf '%%s\\n' %s\n", cliutil.ShellQuote("  "+c.skip))
 			return
 		}
 		fmt.Fprintf(&b, "/usr/bin/su - %s -c '/usr/bin/sudo /bin/launchctl asuser %d /usr/bin/security add-trusted-cert -d -r trustRoot -p ssl -k %s %s'\n",

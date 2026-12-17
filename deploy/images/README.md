@@ -339,6 +339,7 @@ One image carrying Claude Code and Codex, for a run that carries both.
 | `--help` | Exits 0 (not part of the runtime contract — kept only so the image is sanity-checkable standalone: `docker run --rm --entrypoint /usr/local/bin/wardyn-ui-vscode <image> --help`) |
 | Missing binary | Not this image's concern — the gateway's own probe exits 3 and the console shows a frozen "no UI launcher in this image" error naming the path ([`docs/design/ui-sandboxes-prompt.md`](../../docs/design/ui-sandboxes-prompt.md) §7) |
 
+- The gateway starts every launcher with the declared port in `WARDYN_UI_PORT`. The `novnc` launcher binds it (6080 when unset); the `vscode` launcher ignores it.
 - A BYOI image registers under its own agent name in `WARDYN_AGENT_IMAGES` (Raw path, see "[Bring your own image](#bring-your-own-image-byoi)" below)
   - and ships its own `/usr/local/bin/wardyn-ui-<name>` for whatever app it declares
   - the wrapped BYOI path does NOT add one for you, since the app name and port are policy authored per run, not fixed at wrap time.
@@ -364,6 +365,7 @@ You do not have to satisfy the full contract by hand. Two paths exist:
   - Pass a `image` on `POST /api/v1/runs` (the New Run wizard's *Custom sandbox image (advanced)* field) — any OCI base.
   - Wardyn WRAPS it with the trusted finalize stage (`FROM <your image>` + `COPY` the runner tools onto PATH + `ENTRYPOINT []`), so the recorder, git-brokering, verify, and the no-ENTRYPOINT rule are satisfied for you.
   - A per-run `agent-run --selftest` runs before the task and fails the run closed if the image can't meet the contract, so a broken image surfaces honestly instead of hanging.
+  - A warn-only interactive run with no task on a person's own runner does not run the selftest, so a broken image gives no warning there. Its `run.selftest` audit row says so: `ran` is `false` and `detail` is `not run: interactive`.
   - Requires wardynd built with `-tags docker` and `WARDYN_ENVBUILD_TOOLS_DIR` set (the `-envbuild` path).
 
 What the wrap does NOT add — your base must still provide:

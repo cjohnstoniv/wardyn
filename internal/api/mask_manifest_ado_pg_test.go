@@ -101,9 +101,9 @@ func TestMaskManifest_RunTokenRenderingsSurviveARestart(t *testing.T) {
 	}
 }
 
-// A run dispatched before manifests existed has none to append to: its token
-// still mints (refusing it would break a running run) and the run stays
-// honestly uncovered.
+// A run dispatched before manifests existed has none to append to. On a server
+// with no run-token store its token still mints and the run stays honestly
+// uncovered; with the store it is refused first (TestHALivePG_RunWithNoMaskingManifestIsRefusedBeforeAnyTokenIsCreated).
 func TestMaskManifest_LegacyRunTokenMintsAndStaysUncovered(t *testing.T) {
 	ml := newMaskedADOLane(t)
 	ctx := context.Background()

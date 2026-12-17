@@ -413,9 +413,9 @@ test("V00 act 1 — a workspace", async () => {
   // button, so a bare getByText is a strict-mode violation.
   await expect(dlg.getByRole("heading", { name: "Add workspace" })).toBeVisible();
 
-  // Source cards are OptionCards — aria-pressed buttons whose accessible name
+  // Source cards are radios whose accessible name
   // carries the hint text too, so match on a prefix.
-  await act(page, dlg.getByRole("button", { name: /Local directory/ }), "A directory that's already on this machine."); // C9
+  await act(page, dlg.getByRole("radio", { name: /Local directory/ }), "A directory that's already on this machine."); // C9
 
   const pathField = dlg.getByLabel("Path on this host");
   await spotlight(page, pathField);

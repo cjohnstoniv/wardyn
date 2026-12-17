@@ -486,6 +486,36 @@ func TestSCIMCovPatchActiveFalseSuspendsAndTrueReactivates(t *testing.T) {
 	}
 }
 
+// An externalId another request bound first is judged under the row lock, by the store: PATCH answers the same
+// 400 as the pre-check (and still suspends beside it), and POST the uniqueness 409.
+func TestSCIMCovExternalIDConflictFromTheStore(t *testing.T) {
+	other := "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	t.Run("patch", func(t *testing.T) {
+		st := newSCIMCovStore()
+		unlinked := scimCovBound()
+		unlinked.ObjectID = ""
+		pat := st.addIdentity(unlinked)
+		e := newSCIMCovEnv(t, st)
+		st.failNext("ApplyIdentityUpdate", store.ErrScimExternalIDConflict, 1)
+		w := e.scim(http.MethodPatch, "/scim/v2/Users/"+pat.ID.String(), scimCovPatch(scimCovReplace("externalId", `"`+other+`"`), scimCovReplace("active", "false")))
+		scimCovWantError(t, w, http.StatusBadRequest, scim.TypeInvalidValue)
+		rows := e.auditRows("scim.user.write")
+		if len(rows) != 1 || rows[0].Outcome != "denied" || e.auditData(rows[0])["reason"] != "external_id_immutable" {
+			t.Errorf("rows = %+v, want one denied external_id_immutable", rows)
+		}
+		if len(st.plans) != 1 {
+			t.Errorf("plans %v, want the suspension done beside the refusal", st.plans)
+		}
+	})
+	t.Run("post", func(t *testing.T) {
+		st := newSCIMCovStore()
+		st.addIdentity(scimCovBound())
+		e := newSCIMCovEnv(t, st)
+		st.failNext("ApplyIdentityUpdate", store.ErrScimExternalIDConflict, 1)
+		scimCovWantError(t, e.scim(http.MethodPost, "/scim/v2/Users", scimCovUserBody(scimCovOID, "pat", true)), http.StatusConflict, "uniqueness")
+	})
+}
+
 func TestSCIMCovPatchExternalIDIsImmutable(t *testing.T) {
 	other := "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 	setup := func(t *testing.T) (*scimCovStore, *scimCovEnv, string) {

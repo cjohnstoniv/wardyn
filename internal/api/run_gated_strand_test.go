@@ -89,7 +89,7 @@ func (r *strandGateProxyRunner) StopProxy(_ context.Context, ref string) error {
 // claimable is set again), and every state write is a compare-and-set. readErr fails the next read once; beforeCAS
 // runs once, before the stranded end's write is judged, so a test can land another writer's move first.
 type strandGateStore struct {
-	store.Store
+	unsupportedRunStore
 	mu          sync.Mutex
 	run         types.AgentRun
 	claimable   bool

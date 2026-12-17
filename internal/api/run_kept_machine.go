@@ -392,7 +392,13 @@ func (s *Server) keptResumeRefusal(ctx context.Context, st keptMachineStore, in 
 	if rf := s.keptStateRefusal(ctx, km); rf != nil {
 		return rf
 	}
-	now := s.cfg.Now().UTC()
+	// The stored deadline is judged on the database's clock, the one the claim and the expiry sweep read, so every
+	// replica admits or refuses one machine at the same instant.
+	now, err := s.dbNow(ctx)
+	if err != nil {
+		return runServerError("read the database's clock", err)
+	}
+	now = now.UTC()
 	if !now.Before(km.ExpiresAt) {
 		return s.keptExpiredRefusal(ctx, km, in.create)
 	}
@@ -684,14 +690,12 @@ func nextKeptMachineName(mine []types.KeptMachine) string {
 }
 
 // claimKeptMachine gives the plan's machine to run in one owner-bound compare-and-swap, then ends the run
-// that kept it in its grace, if one still does.
+// that kept it in its grace, if one still does. The claim decides whether the machine has expired, on the
+// database's clock (store.ErrKeptMachineExpired).
 func (s *Server) claimKeptMachine(ctx context.Context, st keptMachineStore, rs runKeptMachineStore, run types.AgentRun, plan *keptMachinePlan) (types.KeptMachine, string, string) {
 	before, err := st.GetKeptMachine(ctx, plan.id)
 	if err != nil || before.OwnerSubject != plan.owner {
 		return types.KeptMachine{}, reasonKeptMachineNotFound, keptMachineNotFoundMsg(plan.name)
-	}
-	if !s.cfg.Now().UTC().Before(before.ExpiresAt) {
-		return types.KeptMachine{}, reasonKeptMachineExpired, keptMachineExpiredMsg
 	}
 	km, err := rs.ClaimKeptMachineForRun(ctx, plan.id, plan.owner, run.ID, plan.mode)
 	switch {

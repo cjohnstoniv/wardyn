@@ -263,8 +263,9 @@ func (d *Driver) resolvConfMountSupported(engineVersion string) bool {
 // the run takes no mount and a warning: the agent keeps Docker's resolver, and
 // its lookups write no row. The undo is returned with the error, since a seed
 // that failed midway may have left the volume; it removes the volume only
-// after the same ownership check as any other removal, and reports a removal
-// that failed.
+// after the same ownership check as any other removal, on a deadline of its own
+// (driveSeedRemoveTimeout) that the caller's cancellation does not shorten, and
+// reports a removal that failed.
 func (d *Driver) mountProxyResolver(ctx context.Context, runID uuid.UUID, proxyIP, engineVersion string, host *container.HostConfig) (func() error, error) {
 	if !d.resolvConfMountSupported(engineVersion) {
 		slog.Warn("docker: this Docker Engine or API version cannot mount a single file from a volume, so the run's lookups are not recorded as DNS rows",
@@ -272,7 +273,11 @@ func (d *Driver) mountProxyResolver(ctx context.Context, runID uuid.UUID, proxyI
 			"needs_api", fmt.Sprintf("1.%d", minResolvConfSubpathAPIMinor))
 		return nil, nil
 	}
-	undo := func() error { return d.removeDNSVolume(context.Background(), runID) }
+	undo := func() error {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), driveSeedRemoveTimeout)
+		defer cancel()
+		return d.removeDNSVolume(rctx, runID)
+	}
 	if err := d.seedResolvConf(ctx, runID, proxyIP); err != nil {
 		return undo, err
 	}

@@ -65,6 +65,122 @@ trap 'exit 143' TERM
 trap 'exit 130' INT
 while :; do sleep 3600 & wait $!; done`
 
+// PriorAgentIdleScript011 is AgentIdleScript as 0.11.0-rc.11 through 0.12.0-rc.1 shipped it (0.11.0, 0.11.1, 0.11.2
+// and 0.11.3 among them), byte for byte: the first text with the Java trust store, whose lock was a directory. A
+// sandbox started by a runner or server of those releases still runs it as PID 1; agentStoppable accepts it so a folder
+// bring-back still works across an upgrade, and the Docker driver's fenced start accepts it as a stopped container's
+// command. Never edit it; TestPriorAgentIdleScript011_Frozen pins its hash.
+const PriorAgentIdleScript011 = `trap 'exit 143' TERM
+trap 'exit 130' INT
+d=/tmp/wardyn
+t=/etc/wardyn-trusted-ca.pem
+j="$d-java"
+jown=""; jok=""
+wid="${WARDYN_JAVA_BOOT:-c}"
+case "$wid" in ""|*[!0-9a-f]*) wid="";; esac
+if [ -n "$wid" ]; then wid="${WARDYN_RUN_ID:-norun}.$wid"; fi
+id="$wid"
+wardyn_rmstage() {
+  if [ -L "$1" ]; then rm -f "$1" 2>/dev/null
+  elif [ -d "$1" ] && [ -O "$1" ]; then
+    rm -f "$1/src.out" "$1/src.fps" "$1/t.p12" "$1/merge.out" "$1/list.out" "$1/dst.fps" 2>/dev/null
+    rmdir "$1" 2>/dev/null || true
+  fi
+  return 0
+}
+if [ -n "$id" ] && [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ -z "${WARDYN_JAVA_NOSTATE:-}" ] && [ ! -e "$j" ] && [ ! -L "$j" ]; then mkdir "$j" 2>/dev/null && chmod 0755 "$j" 2>/dev/null; fi
+if [ -L "$j" ]; then jok=""
+elif [ -d "$j" ] && { [ -O "$j" ] || [ "${WARDYN_JAVA_VOLUME:-}" = 1 ]; }; then jok=1
+fi
+if [ -n "${WARDYN_JAVA_NOSTATE:-}" ]; then jok=""; fi
+if [ -z "$jok" ] && { [ -e "$j" ] || [ -L "$j" ]; } && [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ -z "${WARDYN_JAVA_NOSTATE:-}" ]; then
+  echo "wardyn: the Java trust directory is a link or not this user's, so this sandbox has no Java trust store; JVM clients trust only the JDK's own roots" >&2
+fi
+if [ -z "$id" ]; then
+  if [ -n "${WARDYN_MITM_CA_P12:-}" ]; then echo "wardyn: this sandbox's start identity is malformed, so it has no Java trust store; JVM clients trust only the JDK's own roots" >&2; fi
+elif [ -n "$jok" ] && mkdir "$j/.lock.$id" 2>/dev/null; then
+  jown=1
+  rm -f "$j/state" "$j/.state" "$j/truststore.p12" 2>/dev/null
+  for o in "$j"/.lock.*; do
+    if [ "$o" = "$j/.lock.$id" ]; then continue; fi
+    if [ -L "$o" ]; then rm -f "$o" 2>/dev/null; elif [ -d "$o" ]; then rmdir "$o" 2>/dev/null || true; fi
+  done
+  for o in "$j"/.build.*; do wardyn_rmstage "$o"; done
+  if [ -n "${WARDYN_MITM_CA_P12:-}" ]; then
+    { printf 'pending %s %s\n' "$id" "$WARDYN_MITM_CA_P12" > "$j/.state"; } 2>/dev/null && mv -f "$j/.state" "$j/state" 2>/dev/null
+  fi
+fi
+if [ -n "${WARDYN_MITM_CA_PEM:-}" ] || [ -s "$t" ]; then
+  mkdir -p "$d" 2>/dev/null; chmod 1777 "$d" 2>/dev/null || true
+  n="$d/.ca-tmp"
+  { { [ -z "${WARDYN_MITM_CA_PEM:-}" ] || printf '%s\n' "$WARDYN_MITM_CA_PEM"; [ ! -s "$t" ] || cat "$t"; } > "$n" && chmod 0644 "$n" && mv -f "$n" "$d/mitm-ca.pem"; } 2>/dev/null || rm -f "$n" 2>/dev/null || true
+  sys=""
+  for c in /etc/ssl/certs/ca-certificates.crt /etc/ssl/cert.pem /etc/pki/tls/certs/ca-bundle.crt; do
+    [ -f "$c" ] && sys="$c" && break
+  done
+  if [ -n "$sys" ]; then
+    { cat "$sys" "$d/mitm-ca.pem" > "$n" && chmod 0644 "$n" && mv -f "$n" "$d/ca-bundle.pem"; } 2>/dev/null || rm -f "$n" 2>/dev/null || true
+  else
+    { cp "$d/mitm-ca.pem" "$n" && chmod 0644 "$n" && mv -f "$n" "$d/ca-bundle.pem"; } 2>/dev/null || rm -f "$n" 2>/dev/null || true
+    echo "wardyn: no system CA bundle found; ca-bundle.pem is proxy-CA-only (non-MITM TLS hosts will not verify)" >&2
+  fi
+  if command -v update-ca-certificates >/dev/null 2>&1; then
+    cp "$d/mitm-ca.pem" /usr/local/share/ca-certificates/wardyn-mitm.crt 2>/dev/null && update-ca-certificates >/dev/null 2>&1 || true
+  fi
+wardyn_kt() {
+  o="$1"; shift
+  ( unset JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS CLASSPATH; exec "$k" "$@" ) > "$o" 2>&1 < /dev/null &
+  p=$!; i=0
+  while kill -0 "$p" 2>/dev/null; do
+    if [ "$i" -ge 75 ]; then kill -9 "$p" 2>/dev/null; break; fi
+    if sleep 0.2 2>/dev/null; then i=` + "`" + `expr "$i" + 1` + "`" + `; else sleep 1; i=` + "`" + `expr "$i" + 5` + "`" + `; fi
+  done
+  wait "$p"
+}
+wardyn_fpset() {
+  awk '/^Certificate fingerprints:/ { f = 1; next }
+       f && /^[ \t]*SHA256: / { v = $0; sub(/^[ \t]*SHA256: */, "", v); sub(/[ \t]*$/, "", v)
+                                if (length(v) == 95 && v ~ /^[0-9A-F][0-9A-F](:[0-9A-F][0-9A-F])*$/) print v; f = 0; next }
+       /^$/ { f = 0 }' "$1"
+}
+wardyn_fps() {
+  [ -s "$1" ] || return 1
+  for f in $WARDYN_MITM_CA_SHA256; do grep -Fx "$f" "$2" >/dev/null 2>&1 || return 1; done
+  grep -Fxv -f "$2" "$1" >/dev/null 2>&1; [ "$?" = 1 ] || return 1
+  return 0
+}
+wardyn_noentry() { grep -E 'PrivateKeyEntry|SecretKeyEntry' "$1" >/dev/null 2>&1; [ "$?" = 1 ]; }
+if [ -n "${jown:-}" ] && [ -n "${WARDYN_MITM_CA_P12:-}" ] && [ -d "$j" ]; then
+  k="${WARDYN_KEYTOOL:-}"
+  if [ -z "$k" ]; then
+    if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/keytool" ]; then k="$JAVA_HOME/bin/keytool"; fi
+    [ -n "$k" ] || k=` + "`" + `command -v keytool 2>/dev/null` + "`" + ` || k=""
+  fi
+  st=none
+  if [ -n "$k" ] && [ -x "$k" ]; then
+    st=failed
+    h=` + "`" + `readlink -f "$k" 2>/dev/null` + "`" + ` || h="$k"; h="${h%/bin/keytool}"; if [ -d "$h/jre/lib/security" ]; then h="$h/jre"; fi
+    src=""; for f in "$h/lib/security/jssecacerts" "$h/lib/security/cacerts"; do if [ -f "$f" ]; then src="$f"; break; fi; done
+    s=` + "`" + `mktemp -d "$j/.build.XXXXXX" 2>/dev/null` + "`" + ` || s=""
+    if [ -n "$src" ] && [ -n "$s" ] && [ -n "${WARDYN_MITM_CA_SHA256:-}" ] \
+      && wardyn_kt "$s/src.out" -list -v -keystore "$src" -storepass changeit -J-Duser.language=en -J-Duser.country=US \
+      && wardyn_fpset "$s/src.out" > "$s/src.fps" \
+      && { printf '%s' "$WARDYN_MITM_CA_P12" | base64 -d > "$s/t.p12" 2>/dev/null || printf '%s' "$WARDYN_MITM_CA_P12" | base64 -D > "$s/t.p12" 2>/dev/null; } \
+      && wardyn_kt "$s/merge.out" -importkeystore -noprompt -srckeystore "$src" -srcstorepass changeit -destkeystore "$s/t.p12" -deststoretype PKCS12 -deststorepass changeit \
+           -J-Dkeystore.pkcs12.certProtectionAlgorithm=NONE -J-Dkeystore.pkcs12.macAlgorithm=NONE \
+      && wardyn_kt "$s/list.out" -list -v -keystore "$s/t.p12" -storetype PKCS12 -storepass wardyn-unused -J-Duser.language=en -J-Duser.country=US \
+      && wardyn_noentry "$s/list.out" \
+      && wardyn_fpset "$s/list.out" > "$s/dst.fps" \
+      && wardyn_fps "$s/src.fps" "$s/dst.fps" \
+      && chmod 0644 "$s/t.p12" && mv -f "$s/t.p12" "$j/truststore.p12"; then st=ok; fi
+    if [ -n "$s" ]; then wardyn_rmstage "$s"; fi
+    if [ "$st" != ok ]; then echo "wardyn: could not build the Java trust store; JVM clients in this sandbox trust only the JDK's own roots" >&2; fi
+  fi
+  { printf '%s %s %s\n' "$st" "$id" "$WARDYN_MITM_CA_P12" > "$j/.state"; } 2>/dev/null && mv -f "$j/.state" "$j/state" 2>/dev/null
+fi
+fi
+while :; do sleep 3600 & wait $!; done`
+
 // AgentIdleScript is the agent sandbox's main (idle) process for
 // non-interactive runs: installs the per-run TLS-MITM CA (when delivered),
 // required so claude trusts the proxy's TLS termination of api.anthropic.com,
@@ -273,6 +389,7 @@ func ProxyConfigOf(runID uuid.UUID, pc ProxyConfig, port int) proxy.Config {
 		MITMLLM:              pc.MITMLLM,
 		GitGrants:            pc.GitGrants,
 		GitPushWithheld:      pc.GitPushWithheld,
+		GitReadRefs:          pc.GitReadRefs,
 		PATGrants:            pc.PATGrants,
 		BrokeredPATGrantIDs:  pc.BrokeredPATGrantIDs,
 		ResidentMints:        pc.ResidentMints,
@@ -289,6 +406,8 @@ func ProxyConfigOf(runID uuid.UUID, pc ProxyConfig, port int) proxy.Config {
 		LLMUpstreams:         pc.LLMUpstreams,
 		LLMChannelHosts:      pc.LLMChannelHosts,
 		LLMHeaders:           pc.LLMHeaders,
+		LLMSecretHeaders:     pc.LLMSecretHeaders,
+		LLMLaptopGateways:    pc.LLMLaptopGateways,
 		ProviderModels:       pc.ProviderModels,
 		InferencePaths:       pc.InferencePaths,
 		ProviderDeployments:  proxyProviderDeployments(pc.ProviderDeployments),
@@ -297,6 +416,7 @@ func ProxyConfigOf(runID uuid.UUID, pc ProxyConfig, port int) proxy.Config {
 		LLMUnavailableDetail: pc.LLMUnavailableDetail,
 		LocalModels:          pc.LocalModels,
 		AllowedModels:        pc.ModelLimit.proxyList(),
+		ModelBudget:          pc.ModelBudget,
 		BedrockRoutes:        pc.ModelLimit.proxyRoutes(),
 		GatewayIdentity:      pc.GatewayIdentity,
 		Unattended:           pc.Unattended,
@@ -314,6 +434,7 @@ func ProxyConfigOf(runID uuid.UUID, pc ProxyConfig, port int) proxy.Config {
 		ViaOrgRoutes:         pc.ViaOrgRoutes,
 		HarnessCredentials:   pc.HarnessCredentials,
 		MCPServers:           pc.MCPServers,
+		ExtraRoutes:          pc.ExtraRoutes,
 		MCPBindings:          pc.MCPBindings,
 		MCPApproveEach:       pc.MCPApproveEach,
 		ActivityIgnoreHosts:  pc.ActivityIgnoreHosts,
@@ -324,6 +445,7 @@ func ProxyConfigOf(runID uuid.UUID, pc ProxyConfig, port int) proxy.Config {
 		EgressCandidate:      pc.EgressCandidate,
 		NoNetwork:            pc.NoNetwork,
 		TLSPostQuantum:       pc.TLSPostQuantum,
+		ReserveMustRecord:    pc.ReserveMustRecord,
 	}
 	if pc.DesktopSignins {
 		cfg.SigninListen = ":" + strconv.Itoa(SigninListenPort)
@@ -354,10 +476,14 @@ func ProxySettingsOf(c proxy.Config) ProxyConfig {
 		CanonicalPushRepos:  c.CanonicalPushRepos,
 		GatewayIdentity:     c.GatewayIdentity,
 		GitPushWithheld:     c.GitPushWithheld,
+		GitReadRefs:         c.GitReadRefs,
 		ForgeHosts:          c.ForgeHosts,
 		ModelLimit:          ModelLimitOf(c.AllowedModels, c.BedrockRoutes),
+		ModelBudget:         c.ModelBudget,
 		MCPApproveEach:      c.MCPApproveEach,
+		MCPServers:          c.MCPServers,
 		LLMHeaders:          c.LLMHeaders,
+		LLMSecretHeaders:    c.LLMSecretHeaders,
 		ProviderModels:      c.ProviderModels,
 		InferencePaths:      c.InferencePaths,
 		ProviderDeployments: ProviderDeploymentsOf(c.ProviderDeployments),
@@ -365,6 +491,7 @@ func ProxySettingsOf(c proxy.Config) ProxyConfig {
 		AliasOrigins:        c.AliasOrigins,
 		NoNetwork:           c.NoNetwork,
 		TLSPostQuantum:      c.TLSPostQuantum,
+		ReserveMustRecord:   c.ReserveMustRecord,
 		PushHoldRemovals:    c.PushHoldRemovals,
 		RunInputs:           c.RunInputs,
 		Outage:              c.Outage,

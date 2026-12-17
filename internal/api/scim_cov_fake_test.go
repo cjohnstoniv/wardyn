@@ -30,7 +30,7 @@ import (
 // what a test set up fails loudly. It keeps the arguments of every write, a call log, and one
 // injectable error per method.
 type scimCovStore struct {
-	store.Store
+	unsupportedRunStore
 	mu sync.Mutex
 
 	idents  map[uuid.UUID]*store.PrincipalIdentity

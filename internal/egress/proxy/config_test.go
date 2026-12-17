@@ -100,10 +100,32 @@ func TestProxyConfig_LLMUpstreams_EmptyRoundTrip(t *testing.T) {
 // outside that path (hand-edited file) still cannot carry garbage.
 func TestProxyConfig_LLMUpstreams_RejectsMalformedURL(t *testing.T) {
 	_, err := LoadConfigBytes(baseConfigJSON(t, map[string]any{
-		"llm_upstreams": map[string]string{anthropicHost: "://not a url"},
+		"llm_upstreams": map[string]string{anthropicHost: "://not a url/private-path?token=QUERYCANARY"},
 	}))
 	if err == nil {
 		t.Fatal("a malformed llm_upstreams URL must be rejected at config load")
+	}
+	if !strings.Contains(err.Error(), "llm_upstreams") {
+		t.Errorf("the error %q does not name llm_upstreams", err)
+	}
+	for _, leak := range []string{"QUERYCANARY", "private-path", "not a url"} {
+		if strings.Contains(err.Error(), leak) {
+			t.Errorf("the error %q carries %q from the URL", err, leak)
+		}
+	}
+}
+
+// TestProxyConfig_RejectsDataAfterTheObject: the document is exactly one config; trailing whitespace is fine.
+func TestProxyConfig_RejectsDataAfterTheObject(t *testing.T) {
+	one := baseConfigJSON(t, map[string]any{})
+	if cfg, err := LoadConfigBytes(append(append([]byte{}, one...), " \n\t"...)); err != nil || cfg == nil {
+		t.Fatalf("one config and whitespace: %v", err)
+	}
+	for name, suffix := range map[string]string{"second object": string(one), "garbage": " }{x", "scalar": " 1"} {
+		cfg, err := LoadConfigBytes(append(append([]byte{}, one...), suffix...))
+		if err == nil || cfg != nil {
+			t.Errorf("%s: loaded (%v, %v), want an error and no config", name, cfg != nil, err)
+		}
 	}
 }
 
@@ -311,6 +333,27 @@ func TestLoadConfigRefusesRulesCarriedTwoWays(t *testing.T) {
 		_, err := LoadConfigBytes(baseConfigJSON(t, tc.extra))
 		if (tc.wantErr == "") != (err == nil) || (tc.wantErr != "" && !strings.Contains(err.Error(), tc.wantErr)) {
 			t.Errorf("%s: err = %v, want one naming %q", name, err, tc.wantErr)
+		}
+	}
+}
+
+// A ref-scoped repository's read_refs list is held to the control plane's rule when the proxy loads its config:
+// a bad entry fails the load and names the repository and the entry.
+func TestLoadConfigRefusesBadGitReadRefs(t *testing.T) {
+	for name, tc := range map[string]struct {
+		refs    []string
+		wantErr string
+	}{
+		"exact and prefix": {[]string{"refs/heads/main", "refs/heads/release/*", "refs/tags/v1"}, ""},
+		"nothing readable": {[]string{}, ""},
+		"all refs":         {[]string{"refs/*"}, `"refs/*"`},
+		"pull requests":    {[]string{"refs/pull/*"}, `"refs/pull/*"`},
+		"run branches":     {[]string{"refs/heads/wardyn/*"}, `"refs/heads/wardyn/*"`},
+		"mid wildcard":     {[]string{"refs/heads/*/x"}, `"refs/heads/*/x"`},
+	} {
+		_, err := LoadConfigBytes(baseConfigJSON(t, map[string]any{"git_read_refs": map[string][]string{"octocat/hello-world": tc.refs}}))
+		if (tc.wantErr == "") != (err == nil) || (tc.wantErr != "" && (!strings.Contains(err.Error(), tc.wantErr) || !strings.Contains(err.Error(), "git_read_refs"))) {
+			t.Errorf("%s: err = %v, want one naming git_read_refs and %s", name, err, tc.wantErr)
 		}
 	}
 }

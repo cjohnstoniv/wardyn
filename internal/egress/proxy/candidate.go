@@ -73,7 +73,7 @@ func (p *Proxy) markCandidate(log *egress.DecisionLog, host string, port int) {
 // row it writes, whichever layer decided the row, at the one sink every row passes. A DNS query, a model usage
 // row, a call-end record and the upstream proxy hop's start-up row are not egress decisions, so they carry none.
 func (s *decisionSink) stampPolicyVersion(log *egress.DecisionLog) {
-	if s.policyVersion == "" || !s.takesV3() || log.PolicyVersion != "" || log.DNS != nil || log.Usage != nil || log.Call != nil ||
+	if s.policyVersion == "" || !s.takesV3() || log.PolicyVersion != "" || log.DNS != nil || log.Usage != nil || log.Call != nil || log.GitTransfer != nil ||
 		log.RuleSource == egress.RuleSourceUpstreamProxy {
 		return
 	}
@@ -81,10 +81,10 @@ func (s *decisionSink) stampPolicyVersion(log *egress.DecisionLog) {
 }
 
 // stampCandidate labels an allow no host check decided (a broker's) as brokered, at the one sink every row
-// passes. A candidate labels an allow and never changes the verdict. A DNS query, a model usage row and the
+// passes. A candidate labels an allow and never changes the verdict. A DNS query, a model usage row, a git transfer row and the
 // upstream proxy hop's start-up row are not egress decisions, so they carry no verdict.
 func (s *decisionSink) stampCandidate(log *egress.DecisionLog) {
-	if s.candidateRev == "" || log.Decision != egress.Allow || log.Candidate != nil || log.DNS != nil || log.Usage != nil ||
+	if s.candidateRev == "" || log.Decision != egress.Allow || log.Candidate != nil || log.DNS != nil || log.Usage != nil || log.GitTransfer != nil ||
 		log.RuleSource == egress.RuleSourceUpstreamProxy {
 		return
 	}

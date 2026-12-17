@@ -11,12 +11,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // brokenSiteStore is a store whose site config cannot be read.
-type brokenSiteStore struct{ store.Store }
+type brokenSiteStore struct{ unsupportedRunStore }
 
 func (brokenSiteStore) GetSiteConfig(context.Context) (types.SiteConfig, error) {
 	return types.SiteConfig{}, errors.New("site config unavailable")

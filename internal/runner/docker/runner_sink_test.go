@@ -16,6 +16,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -425,5 +426,44 @@ func TestDrainSinkLogsAFailedDrain(t *testing.T) {
 	d.drainSink(context.Background(), id, "")
 	if out := buf.String(); !strings.Contains(out, "not drained") || !strings.Contains(out, id.String()) || !strings.Contains(out, "no live session") {
 		t.Fatalf("a failed drain left the log %q; want the run and the cause", out)
+	}
+}
+
+// A teardown and a revive's replace each stop the run's proxy with the stop timeout before they remove it, so a
+// proxy on a runner can end its decision sink session with a TLS close instead of being killed by the removal.
+func TestEveryProxyRemovalStopsTheProxyFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		act  func(*testing.T, *Driver, string) error
+	}{
+		{"teardown", func(t *testing.T, d *Driver, ref string) error { return d.StopSandbox(t.Context(), ref) }},
+		{"a revive's replace", func(t *testing.T, d *Driver, ref string) error {
+			return d.ReplaceProxy(t.Context(), ref, renderedTestConfig(t, "fresh"))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeDocker()
+			f.images["busybox:latest"], f.images["wardyn-proxy:dev"] = true, true
+			var log []string
+			r := recordingDocker{fakeDocker: f, log: &log, mu: &sync.Mutex{}}
+			d := newWithClient(r, Config{ProxyImage: "wardyn-proxy:dev"})
+			sb, err := d.CreateSandbox(t.Context(), testSpec())
+			if err != nil {
+				t.Fatalf("CreateSandbox: %v", err)
+			}
+			r.mu.Lock()
+			log = nil
+			r.mu.Unlock()
+			if err := tc.act(t, d, sb.Ref); err != nil {
+				t.Fatal(err)
+			}
+			name := proxyContainerName(testSpec().RunID)
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			stop := slices.Index(log, "stop "+name+" "+strconv.Itoa(int(stopTimeout.Seconds())))
+			if remove := slices.Index(log, "remove "+name); stop < 0 || remove < stop {
+				t.Fatalf("calls = %q; want the proxy stopped with the stop timeout before its removal", log)
+			}
+		})
 	}
 }

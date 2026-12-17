@@ -148,7 +148,8 @@ function SignInHeader({ target, forHarnesses }: { target: DoorTarget & { kind: "
           <DialogDescription className="text-body">{CLAUDE_DOOR.DESCRIPTION}</DialogDescription>
         </>
       )}
-      <p>{MODEL_ACCESS_BANNER.DIALOG_CLEANUP_NOTE}</p>
+      {/* An AWS sign-in explains its own sandbox, and only when the POST answered a run (HarnessLoginView). */}
+      {target.login !== "aws" && <p>{MODEL_ACCESS_BANNER.DIALOG_CLEANUP_NOTE}</p>}
     </div>
   );
 }
@@ -390,10 +391,16 @@ export function DoorDialog({
   // A key door whose provider now signs people in (a stale tab: the server refused the pasted token) becomes that
   // provider's sign-in door, in place. Per open: a new target starts from what it is.
   const [swappedTo, setSwappedTo] = React.useState<string | null>(null);
+  // Where the last AWS sign-in said it runs, by provider. An AWS sign-in is drawn as the server's (narrow, no
+  // sandbox terminal) until the POST answers a run.
+  const [sandboxFor, setSandboxFor] = React.useState<string | null>(null);
   const swapped = shownTarget?.kind === "key" && swappedTo === shownTarget.provider.id;
   const t: DoorTarget | null = swapped
     ? { kind: "signin", login: "oidc", provider: { ...shownTarget.provider, sign_in: "oidc" } }
     : shownTarget;
+
+  // The terminal needs the width; Claude's pane always has one, and an AWS pane only when it runs in a sandbox.
+  const wide = t?.kind === "signin" && (t.login !== "aws" || sandboxFor === t.provider.id);
 
   // Lifted out of KeyDoor: the confirm needs its OWN
   // DialogTitle, which only THIS component can set (KeyDoor sits below it).
@@ -466,7 +473,7 @@ export function DoorDialog({
         className={signIn && !oidc ? "scroll-thin inset-0 top-0 left-0 m-auto h-fit max-h-[92vh] overflow-y-auto" : undefined}
         style={
           signIn && !oidc
-            ? { width: "min(96vw, 72rem)", maxWidth: "min(96vw, 72rem)", translate: "none", transform: "none" }
+            ? { width: `min(96vw, ${wide ? "72rem" : "30rem"})`, maxWidth: `min(96vw, ${wide ? "72rem" : "30rem"})`, translate: "none", transform: "none" }
             : undefined
         }
       >
@@ -520,6 +527,8 @@ export function DoorDialog({
               <HarnessLoginPane
                 provider={signIn.login}
                 modelProvider={signIn.provider.id}
+                modelProviderName={providerName(signIn.provider)}
+                onFlow={(flow) => setSandboxFor(flow === "sandbox" ? signIn.provider.id : null)}
                 paneRef={paneRef}
                 onDone={() => onDone(doorToast(signIn))}
                 onCancel={onCancel}

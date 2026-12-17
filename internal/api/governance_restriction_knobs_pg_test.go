@@ -42,7 +42,7 @@ func TestRestrictionKnobsBindInEveryUnit(t *testing.T) {
 	treeMember(t, e, b, types.CapabilitySubjectUser, "sub-rk-ctx", 1, false)
 	spec, limits := allKnobsRestriction()
 	r := seedRestriction(t, e, "rk-all", spec, limits, userMember("sub-rk-ctx"))
-	want := policyref.Provenance{Layer: policyref.LayerRestriction, Name: "rk-all"}
+	want := policyref.Provenance{Layer: policyref.LayerRestriction, Name: "rk-all", RestrictionID: r.ID.String()}
 	for name, unit := range map[string]types.GovernanceUnit{"a": a, "b": b} {
 		c := treeCeiling(t, e, withContextChoice(treeCtx("sub-rk-ctx", nil, ""), contextChoice{RunIn: unit.ID}))
 		if c.Spec.AllowAllEgress || !slices.Equal(c.Spec.AllowedDomains, []string{"b.example"}) {

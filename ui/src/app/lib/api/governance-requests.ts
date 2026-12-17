@@ -9,18 +9,28 @@
 import type { GovernanceChange } from "../types/governance-change";
 import type { ElevationOffer, GovernanceRequest, GovernanceRequestBody, GovernanceRequestList } from "../types/governance-requests";
 import { asJson, unwrapList, wfetch } from "./core";
+import { readEveryPage } from "./pages";
 
 export const requests = {
-  // GET /api/v1/governance/requests -> the requests the caller may see and what they may ask for. A 404 is an
-  // older server that has no such route: null, so a screen offers nothing instead of failing.
+  // GET /api/v1/governance/requests -> the requests the caller may see and what they may ask for. The route pages
+  // by limit and offset, so this reads every page; what they may ask for comes from the first. A 404 is an older
+  // server that has no such route: null, so a screen offers nothing instead of failing.
   async list(): Promise<GovernanceRequestList | null> {
-    const res = await wfetch("/governance/requests", { method: "GET" });
-    if (res.status === 404) return null;
-    const body = await asJson<GovernanceRequestList>(res);
+    const pages = await readEveryPage<GovernanceRequestList | null>(
+      "/governance/requests",
+      { method: "GET" },
+      async (res) => (res.status === 404 ? null : asJson<GovernanceRequestList>(res)),
+      (page) => unwrapList<GovernanceRequest>(page?.requests).length,
+    );
+    const first = pages[0];
+    if (!first) return null;
+    // The pages are not a snapshot (newest first), so a request a new one shifted onto the next page is kept once, by id.
+    const byId = new Map<string, GovernanceRequest>();
+    for (const r of pages.flatMap((p) => unwrapList<GovernanceRequest>(p?.requests))) if (!byId.has(r.id)) byId.set(r.id, r);
     return {
-      requests: unwrapList<GovernanceRequest>(body.requests),
-      offered: unwrapList<ElevationOffer>(body.offered),
-      image_offered: body.image_offered === true,
+      requests: [...byId.values()],
+      offered: unwrapList<ElevationOffer>(first.offered),
+      image_offered: first.image_offered === true,
     };
   },
 

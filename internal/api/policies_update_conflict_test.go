@@ -19,7 +19,7 @@ import (
 // renameConflictPolicyStore fakes the run_policies.name UNIQUE constraint on
 // the UPDATE door — the mirror of duplicateNamePolicyStore's CreatePolicy.
 type renameConflictPolicyStore struct {
-	store.Store
+	unsupportedRunStore
 	notFound, stale bool
 }
 

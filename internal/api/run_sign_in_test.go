@@ -68,7 +68,7 @@ func signInFixtures(t *testing.T) []signInFixtureCase {
 
 // captureProbeStore answers the capture-row probe the way the PG store does.
 type captureProbeStore struct {
-	store.Store
+	unsupportedRunStore
 	captured bool
 	err      error
 

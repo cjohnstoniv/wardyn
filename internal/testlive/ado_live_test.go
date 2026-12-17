@@ -10,11 +10,11 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/adoscope"
+	"github.com/cjohnstoniv/wardyn/internal/cliutil"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
@@ -61,7 +61,7 @@ code=$(curl -sS -o /dev/null -w '%%{http_code}' %s)
 echo "rest=$code"
 test "$code" = 200
 git ls-remote %s HEAD >/dev/null
-echo ls-remote=ok`, shellQuote(projectURL+"/_apis/git/repositories?api-version=7.1"), shellQuote(repoURL))
+echo ls-remote=ok`, cliutil.ShellQuote(projectURL+"/_apis/git/repositories?api-version=7.1"), cliutil.ShellQuote(repoURL))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
@@ -96,10 +96,4 @@ echo ls-remote=ok`, shellQuote(projectURL+"/_apis/git/repositories?api-version=7
 			run.ID, run.State, run.FailureHint)
 	}
 	Logf(t, "run %s COMPLETED: REST read 200 and git ls-remote ok", run.ID)
-}
-
-// shellQuote single-quotes s for sh: an Azure DevOps repository name may hold
-// an apostrophe.
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

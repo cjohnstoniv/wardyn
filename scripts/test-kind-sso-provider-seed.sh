@@ -107,7 +107,7 @@ PG_PORT="$(docker port "${PG_CONTAINER}" 5432/tcp | head -1 | cut -d: -f2)"
 #      substrate, no agent images, nothing else to isolate) ─────────────────
 step "building wardynd"
 go build -o "${WORKDIR}/wardynd" ./cmd/wardynd || die "go build wardynd failed"
-AGE_KEY="$("${WORKDIR}/wardynd" -gen-age-key | sed -n 's/^AGE-SECRET-KEY-1[A-Z0-9]*$/&/p')"
+AGE_KEY="$("${WORKDIR}/wardynd" -gen-age-key | grep -E '^AGE-SECRET-KEY-' | head -1)"
 [[ -n "${AGE_KEY}" ]] || die "could not generate an age key"
 
 HTTP_PORT="$(pick_free_port)"

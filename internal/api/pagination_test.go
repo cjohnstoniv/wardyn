@@ -35,7 +35,7 @@ import (
 var _ store.Pager = (*pagerFake)(nil)
 
 type pagerFake struct {
-	store.Store
+	unsupportedRunStore
 	runs        []types.AgentRun
 	auditByRun  map[uuid.UUID][]types.AuditEvent
 	recentAudit []types.AuditEvent

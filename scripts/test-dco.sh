@@ -350,4 +350,25 @@ if (cd "$r8" && make -f "$ROOT/Makefile" dco DCO_RANGE="$range8" >/dev/null 2>&1
 	fail "case 8 (unsigned commit under a signed release-branch tip, range '$range8') expected non-zero exit, got 0"
 fi
 
+# ── case 9: an unsigned commit named in DCO_EXEMPT passes; one not named still fails ──
+r9="$TMP/case9"
+mkrepo "$r9"
+base9="$(git -C "$r9" rev-parse HEAD)"
+echo a >"$r9/a.txt"; git -C "$r9" add a.txt; git -C "$r9" commit -q -m "unsigned, exempt"
+ex9="$(git -C "$r9" rev-parse HEAD)"
+printf '# comment\n%s accepted as pushed\n' "$ex9" >"$TMP/exempt9.txt"
+run_dco "$r9" "$base9" DCO_EXEMPT="$TMP/exempt9.txt" \
+	|| fail "case 9 (unsigned commit named in DCO_EXEMPT) expected exit 0"
+echo b >"$r9/b.txt"; git -C "$r9" add b.txt; git -C "$r9" commit -q -m "unsigned, not exempt"
+if run_dco "$r9" "$base9" DCO_EXEMPT="$TMP/exempt9.txt" 2>/dev/null; then
+	fail "case 9 (an unsigned commit not named in DCO_EXEMPT) expected non-zero exit, got 0"
+fi
+
+# An empty DCO_EXEMPT, or one naming no file, must still flag the unsigned commit.
+for ex in "" "$TMP/no-such-file"; do
+	if run_dco "$r9" "$base9" DCO_EXEMPT="$ex" 2>/dev/null; then
+		fail "case 9 (DCO_EXEMPT='$ex') expected non-zero exit, got 0"
+	fi
+done
+
 echo "All DCO cases behaved as expected."

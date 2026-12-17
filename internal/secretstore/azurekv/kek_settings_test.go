@@ -74,6 +74,14 @@ func TestKeyIdentity(t *testing.T) {
 	if other, _ := KeyIdentity("S", "https://myvault.vault.azure.net/keys/other"); other == a {
 		t.Fatal("two different keys share an identity")
 	}
+	// The default port spelled out names the same vault; another port names another.
+	port, err := KeyIdentity("S", "https://MyVault.vault.azure.net:443/keys/Wardyn-KEK")
+	if err != nil || port != a {
+		t.Fatalf("identity with :443 = (%q, %v); want %q", port, err, a)
+	}
+	if other, _ := KeyIdentity("S", "https://myvault.vault.azure.net:8443/keys/wardyn-kek"); other == a || other != "myvault.vault.azure.net:8443/wardyn-kek" {
+		t.Fatalf("identity with :8443 = %q; want a distinct one that keeps the port", other)
+	}
 	if _, err := KeyIdentity("MY_SETTING", "https://myvault.vault.azure.net/keys/a/version"); err == nil || !strings.Contains(err.Error(), "MY_SETTING") {
 		t.Fatalf("a versioned id = %v, want a refusal naming the setting", err)
 	}

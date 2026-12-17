@@ -30,15 +30,16 @@ vi.mock("../../lib/api/runs", () => ({
 }));
 
 import { ApprovalsScreen } from "./approvals";
+import { makeApproval } from "../../../test/factories";
 
-const base: ApprovalRequest = {
+const base = makeApproval({
   id: "apr_1",
   run_id: "run_1",
   kind: "egress_domain",
   requested_scope: { host: "api.example.com" },
   state: "PENDING",
   requested_at: new Date().toISOString(),
-};
+});
 
 function renderScreen() {
   return render(

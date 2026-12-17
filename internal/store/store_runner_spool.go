@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -42,12 +43,25 @@ func (s PG) IngestRunnerDecisionUsage(ctx context.Context, runnerID uuid.UUID, r
 	if runnerID == uuid.Nil || prepare == nil || !validRunnerDecision(row) {
 		return false, false, ErrRunnerSpoolRefused
 	}
+	// The replay waits for an append slot before it takes a connection, as InsertAuditEvent does, so runners
+	// replaying at once cannot hold every connection waiting on the chain lock. A busy slot is a transient
+	// error: no receipt moves and the runner replays the record. The wait for the slot and the chain lock wait
+	// share one bound: the insert below is given what the slot left, not a fresh bound. The slot is let go as
+	// soon as the commit lands, so the sinks' emit does not hold it.
+	release, left, err := takeAuditAppendSlot(ctx, s.Pool, db.AuditChainLockTimeout)
+	if err != nil {
+		return false, false, err
+	}
+	var releaseOnce sync.Once
+	releaseSlot := func() { releaseOnce.Do(release) }
+	defer releaseSlot()
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return false, false, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // rollback after a successful commit is harmless
-	if _, err := tx.Exec(ctx, db.AuditChainLockTimeoutSQL()); err != nil {
+	wait, waitArg := db.AuditChainLockWaitSQL(left)
+	if _, err := tx.Exec(ctx, wait, waitArg); err != nil {
 		return false, false, err
 	}
 	run, err := runnerSpoolRun(ctx, tx, runnerID, row.Decision.Request.RunID)
@@ -94,13 +108,14 @@ func (s PG) IngestRunnerDecisionUsage(ctx context.Context, runnerID uuid.UUID, r
 		return false, false, err
 	}
 	for i := range events {
-		if err := InsertAuditEventTx(ctx, tx, &events[i]); err != nil {
+		if err := insertAuditEventTxBound(ctx, tx, &events[i], wait, waitArg); err != nil {
 			return false, false, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, false, err
 	}
+	releaseSlot()
 	if s.SIEM != nil {
 		for _, ev := range events {
 			_ = s.SIEM.Emit(context.WithoutCancel(ctx), ev)
@@ -110,13 +125,17 @@ func (s PG) IngestRunnerDecisionUsage(ctx context.Context, runnerID uuid.UUID, r
 }
 
 // runnerRunIdentity is the identity of run as its rows name it: its owner, its workload id, and for a run owned by a
-// service identity that identity's sponsor as the row stands in this transaction.
+// service identity the person it speaks for: the run's human author while they are a current co-sponsor, else the
+// identity's sponsor, as the rows stand in this transaction.
 func runnerRunIdentity(ctx context.Context, tx pgx.Tx, run types.AgentRun) (audit.RunIdentity, error) {
 	id := audit.RunIdentity{Owner: run.CreatedBy, Workload: run.SPIFFEID}
 	if !strings.HasPrefix(run.CreatedBy, types.ServicePrincipalPrefix) {
 		return id, nil
 	}
-	err := tx.QueryRow(ctx, `SELECT COALESCE(sponsor, '') FROM service_identities WHERE name = $1`, strings.TrimPrefix(run.CreatedBy, types.ServicePrincipalPrefix)).Scan(&id.Sponsor)
+	// A run started by a person who is a current co-sponsor names that person; anyone else, including a co-sponsor
+	// since removed, falls back to the sponsor.
+	err := tx.QueryRow(ctx, `SELECT CASE WHEN $2::text <> '' AND `+db.ServiceCoSponsorSQL("$2::text")+` THEN $2::text ELSE si.sponsor END
+		FROM service_identities si WHERE si.name = $1`, strings.TrimPrefix(run.CreatedBy, types.ServicePrincipalPrefix), run.HumanAuthor).Scan(&id.Sponsor)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return audit.RunIdentity{}, err
 	}
@@ -132,6 +151,11 @@ func validRunnerDecision(r runnerspool.Record) bool {
 	// the usage and decision split, so such a record is refused under either WARDYN_MODEL_USAGE setting.
 	if (r.Decision.Call != nil && r.Decision.Decision != egress.CallEnded) ||
 		(r.Decision.Decision == egress.CallEnded && (r.Decision.Usage != nil || r.Decision.DNS != nil)) {
+		return false
+	}
+	// A git transfer's counts are their own row (runnerDecisionEvents): an allow with nothing a call, usage or DNS
+	// record carries, or it would be routed as one of those.
+	if t := r.Decision; t.GitTransfer != nil && (t.Call != nil || t.Usage != nil || t.DNS != nil || t.Decision != egress.Allow) {
 		return false
 	}
 	if _, err := r.Marshal(); err != nil {
@@ -292,6 +316,9 @@ func runnerDecisionEvents(ctx context.Context, tx pgx.Tx, runnerID, runID uuid.U
 	if d.Decision == egress.CallEnded {
 		return runnerCallEndEvents(runnerID, runID, runSpan, r, at, drop)
 	}
+	if d.GitTransfer != nil {
+		return runnerGitTransferEvents(runnerID, runID, runSpan, r, at)
+	}
 	data := map[string]any{"host": d.Request.Host, "port": d.Request.Port, "method": d.Request.Method, "path": d.Request.Path, "rule_source": d.RuleSource, "approval_id": d.ApprovalID, "observed_at": d.Request.Time, "spooled": true, "evidence_source": types.RunEvidenceRunnerAsserted, "spool_id": r.SpoolID, "spool_seq": r.Seq, "spool_hash": r.Hash}
 	if r.Count > 0 {
 		data["count"] = r.Count
@@ -407,4 +434,24 @@ func runnerCallEndEvents(runnerID, runID uuid.UUID, runSpan string, r runnerspoo
 	}
 	return []types.AuditEvent{{ID: uuid.New(), Time: at, RunID: &runID, ActorType: types.ActorAgent, Actor: "runner:" + runnerID.String(),
 		Target: d.Request.Host, Action: egress.CallEndAction, Outcome: call.AuditOutcome(at), Data: b}}, nil
+}
+
+// runnerGitTransferEvents is the one egress.git.transfer row a replayed git transfer record becomes: the byte counts of
+// a brokered git request, as the runner reported them (evidence runner_asserted, actor runner:<id>), never a decision.
+// Its fields are the ones the direct path writes, with the spool's own. A span id that is the run span's (runSpan) is
+// left off, as on a decision row.
+func runnerGitTransferEvents(runnerID, runID uuid.UUID, runSpan string, r runnerspool.Record, at time.Time) ([]types.AuditEvent, error) {
+	d := r.Decision
+	data := map[string]any{"host": d.Request.Host, "port": d.Request.Port, "method": d.Request.Method, "path": d.Request.Path, "rule_source": d.RuleSource,
+		"observed_at": d.Request.Time, "spooled": true, "evidence_source": types.RunEvidenceRunnerAsserted, "spool_id": r.SpoolID, "spool_seq": r.Seq, "spool_hash": r.Hash}
+	d.GitTransfer.AuditFields(data)
+	if tracectx.ValidSpanID(d.SpanID) && d.SpanID != runSpan {
+		data["span_id"] = d.SpanID
+	}
+	b, err := json.Marshal(data)
+	if err != nil {
+		return nil, err
+	}
+	return []types.AuditEvent{{ID: uuid.New(), Time: at, RunID: &runID, ActorType: types.ActorAgent, Actor: "runner:" + runnerID.String(),
+		Target: d.Request.Host, Action: egress.GitTransferAction, Outcome: d.GitTransfer.AuditOutcome(), Data: b}}, nil
 }

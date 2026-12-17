@@ -125,7 +125,7 @@ func TestPG_Workload_ChangeCreatesThenKills(t *testing.T) {
 }
 
 // TestPG_Workload_HealthReadsAsTheRunRoutesServeIt: a workload's state carries its run's service health
-// projected as the run routes project it: unknown while the run is paused or its last read is stale.
+// projected as the run routes project it: unknown while the run is paused (which reads PAUSED) or its last read is stale.
 func TestPG_Workload_HealthReadsAsTheRunRoutesServeIt(t *testing.T) {
 	e := newSvcEnv(t)
 	pol := e.plainPolicy(t, "wl-pol")
@@ -154,8 +154,8 @@ func TestPG_Workload_HealthReadsAsTheRunRoutesServeIt(t *testing.T) {
 		t.Fatalf("fresh health: GET %q, list %q; want RUNNING/healthy", got, listed)
 	}
 	set(`UPDATE agent_runs SET paused_at = now() WHERE id = $1`)
-	if got, listed := reads(); got != "RUNNING/unknown" || listed != got {
-		t.Fatalf("paused run: GET %q, list %q; want RUNNING/unknown", got, listed)
+	if got, listed := reads(); got != "PAUSED/unknown" || listed != got {
+		t.Fatalf("paused run: GET %q, list %q; want PAUSED/unknown", got, listed)
 	}
 	set(`UPDATE agent_runs SET paused_at = NULL,
 		service_status = jsonb_build_object('health', 'healthy', 'restarts', 0, 'observed_at', now() - interval '1 hour') WHERE id = $1`)
@@ -429,12 +429,44 @@ func TestPG_WorkloadBinding_RefusesAnInactiveSponsor(t *testing.T) {
 	}
 }
 
+// TestPG_WorkloadBinding_RefusesAnInactiveSponsorWhileACoSponsorIsLive: the binding launches as the identity's
+// sponsor, so it is refused 409 when the sponsor is deactivated, though a live co-sponsor keeps the identity active.
+func TestPG_WorkloadBinding_RefusesAnInactiveSponsorWhileACoSponsorIsLive(t *testing.T) {
+	e := newCoSponsorEnv(t)
+	e.mustAdd(t, svcName, svcSponsor2)
+	ctx := context.Background()
+	org, err := e.st.CreateRunnerPool(ctx, types.RunnerPool{ID: uuid.New(), Name: "Platform", Scope: types.RunnerPoolOrganization}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A cut before now does not revoke a session issued at now, so the sponsor is taken away by deactivation.
+	if _, err := e.pool.Exec(ctx, `UPDATE principal_identities SET deactivated_at = now() WHERE principal = $1`, svcSponsor); err != nil {
+		t.Fatal(err)
+	}
+	var si types.ServiceIdentity
+	if w := doSSO(t, e.h.srv, http.MethodGet, coSponsorPath+svcName, e.sec, ""); w.Code != http.StatusOK ||
+		json.Unmarshal(w.Body.Bytes(), &si) != nil || si.State != types.ServiceIdentityActive {
+		t.Fatalf("the identity with its co-sponsor live: %d %s, want 200 and state active", w.Code, w.Body.String())
+	}
+	w := doSSO(t, e.h.srv, http.MethodPost, "/api/v1/workload-bindings", e.sec, `{"pool":"`+org.Name+`","namespace":"apps","service":"`+svcName+`"}`)
+	if w.Code != http.StatusConflict || respReason(w) != reasonServiceIdentityInactive {
+		t.Fatalf("bind with the sponsor cut and a co-sponsor live: %d %s, want 409 %s", w.Code, w.Body.String(), reasonServiceIdentityInactive)
+	}
+	if left, err := e.st.ListWorkloadBindings(ctx, store.Page{}); err != nil || len(left) != 0 {
+		t.Fatalf("bindings after the refusal = %+v (%v), want none", left, err)
+	}
+}
+
 // TestPG_Workload_BindingLaunchMatchesTokenLaunch: a launch under the service's bound authority writes the
 // run.create row a launch with the service's token writes, apart from `via` (which neither carries here).
 func TestPG_Workload_BindingLaunchMatchesTokenLaunch(t *testing.T) {
 	e := newSvcEnv(t)
-	si := e.mustCreate(t, svcName, svcSponsor)
+	e.mustCreate(t, svcName, svcSponsor)
 	tok := e.mustMint(t, e.sponsor, svcName)
+	si, err := e.h.srv.serviceRecord(context.Background(), svcName) // after the mint, which ages sponsor_since
+	if err != nil {
+		t.Fatal(err)
+	}
 	pol := e.plainPolicy(t, "wl-pol")
 	tokenRun := launchedRun(t, decodeApply(t, e.as(t, tok.Token, http.MethodPut, "/api/v1/workloads/web-a", workloadBody(pol, "t", "")), http.StatusCreated))
 
@@ -483,7 +515,7 @@ func TestPG_Workload_BindingLaunchMatchesTokenLaunch(t *testing.T) {
 // recorded first, recording nothing), cancel is called before the run is read. With failReads set, every
 // run read fails from then on.
 type cutShort struct {
-	store.PG
+	PG        store.PG
 	cancel    context.CancelFunc
 	lose      bool
 	failReads *atomic.Bool
@@ -549,7 +581,7 @@ func TestPG_Workload_DeleteEndsTheRunWhenTheCallerGoesAway(t *testing.T) {
 	runID := launchedRun(t, decodeApply(t, doSSO(t, e.h.srv, http.MethodPut, "/api/v1/workloads/web", e.mem, workloadBody(pol, "t", "")), http.StatusCreated))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	e.h.srv.cfg.Store = cutShort{PG: e.st, cancel: cancel}
+	e.h.srv.cfg.Store = overPG(cutShort{PG: e.st, cancel: cancel})
 	if w := doSSOCtx(t, e.h.srv, ctx, http.MethodDelete, "/api/v1/workloads/web", e.mem, ""); w.Code != http.StatusNoContent {
 		t.Fatalf("delete: %d %s, want 204", w.Code, w.Body.String())
 	}
@@ -564,7 +596,7 @@ func TestPG_Workload_LostRecordEndsTheRunWhenTheCallerGoesAway(t *testing.T) {
 	oldRun := launchedRun(t, decodeApply(t, doSSO(t, e.h.srv, http.MethodPut, "/api/v1/workloads/web", e.mem, workloadBody(pol, "t", "")), http.StatusCreated))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	e.h.srv.cfg.Store = cutShort{PG: e.st, cancel: cancel, lose: true}
+	e.h.srv.cfg.Store = overPG(cutShort{PG: e.st, cancel: cancel, lose: true})
 	res := decodeApply(t, doSSOCtx(t, e.h.srv, ctx, http.MethodPut, "/api/v1/workloads/web", e.mem, workloadBody(pol, "t2", "")), http.StatusOK)
 	if res.Launch.State != client.WorkloadNoLaunch {
 		t.Fatalf("launch = %+v, want none: the record was lost", res.Launch)
@@ -591,7 +623,7 @@ func TestPG_Workload_UnreadableRunStaysOwedUntilTheSweepEndsIt(t *testing.T) {
 	e := newSvcEnv(t)
 	pol := e.plainPolicy(t, "wl-pol")
 	runID := launchedRun(t, decodeApply(t, doSSO(t, e.h.srv, http.MethodPut, "/api/v1/workloads/web", e.mem, workloadBody(pol, "t", "")), http.StatusCreated))
-	e.h.srv.cfg.Store = cutShort{PG: e.st, cancel: func() {}, failReads: new(atomic.Bool)}
+	e.h.srv.cfg.Store = overPG(cutShort{PG: e.st, cancel: func() {}, failReads: new(atomic.Bool)})
 	if w := doSSO(t, e.h.srv, http.MethodDelete, "/api/v1/workloads/web", e.mem, ""); w.Code != http.StatusNoContent {
 		t.Fatalf("delete: %d %s, want 204", w.Code, w.Body.String())
 	}
@@ -926,6 +958,114 @@ func TestPG_Workload_AdminRestartChecksTheSponsorSinceTheSpec(t *testing.T) {
 	res := decodeApply(t, doSSO(t, e.h.srv, http.MethodPost, path, e.super, ""), http.StatusOK)
 	if res.Launch.State != client.WorkloadRefused || res.Launch.Reason != reasonServiceIdentityInactive {
 		t.Fatalf("restart after the sponsor's access was revoked = %+v, want refused %s", res.Launch, reasonServiceIdentityInactive)
+	}
+}
+
+// suspendBeforeInsert runs hook once, just before a run row is inserted: the moment after a launch's
+// liveness check has passed and before the insert's transaction begins.
+type suspendBeforeInsert struct {
+	PG   store.PG
+	hook func()
+	done *atomic.Bool
+}
+
+func (s suspendBeforeInsert) fire() {
+	if s.done.CompareAndSwap(false, true) {
+		s.hook()
+	}
+}
+
+func (s suspendBeforeInsert) CreateRun(ctx context.Context, r types.AgentRun) (types.AgentRun, error) {
+	s.fire()
+	return s.PG.CreateRun(ctx, r)
+}
+
+func (s suspendBeforeInsert) CreateRunUnderCap(ctx context.Context, r types.AgentRun, limit int) (types.AgentRun, error) {
+	s.fire()
+	return s.PG.CreateRunUnderCap(ctx, r, limit)
+}
+
+// TestPG_Workload_LaunchRacingASuspendInsertsNoRun: a restart that launches as a service identity, whose
+// liveness check passed before a security admin suspended the identity, has its run insert refused, so the
+// suspension leaves no run it did not end. The suspension lands between the check and the insert.
+func TestPG_Workload_LaunchRacingASuspendInsertsNoRun(t *testing.T) {
+	e := newSvcEnv(t)
+	e.mustCreate(t, svcName, svcSponsor)
+	tok := e.mustMint(t, e.sponsor, svcName)
+	pol := e.plainPolicy(t, "wl-pol")
+	launchedRun(t, decodeApply(t, e.as(t, tok.Token, http.MethodPut, "/api/v1/workloads/web", workloadBody(pol, "t", "")), http.StatusCreated))
+	runs := func() int {
+		t.Helper()
+		var n int
+		if err := e.pool.QueryRow(context.Background(), `SELECT count(*) FROM agent_runs WHERE created_by = $1`, svcPrin).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := runs(); n != 1 {
+		t.Fatalf("runs of %s after the apply = %d, want 1", svcPrin, n)
+	}
+	e.h.srv.cfg.Store = overPG(suspendBeforeInsert{PG: e.st, done: new(atomic.Bool), hook: func() {
+		if w := doSSO(t, e.h.srv, http.MethodPatch, "/api/v1/service-identities/"+svcName, e.sec, `{"suspended":true}`); w.Code != http.StatusOK {
+			t.Errorf("suspend: %d %s, want 200", w.Code, w.Body.String())
+		}
+	}})
+	res := decodeApply(t, doSSO(t, e.h.srv, http.MethodPost, "/api/v1/workloads/web/restart?owner="+svcPrin, e.super, ""), http.StatusOK)
+	if res.Launch.State == client.WorkloadLaunched {
+		t.Fatalf("a launch whose insert met the suspension = %+v, want it refused", res.Launch)
+	}
+	if n := runs(); n != 1 {
+		t.Fatalf("runs of %s after the raced launch = %d, want 1 (the insert refused)", svcPrin, n)
+	}
+}
+
+// coSponsorInsertHook is suspendBeforeInsert with the peer sessions newCoSponsorEnv's store answers.
+type coSponsorInsertHook struct {
+	suspendBeforeInsert
+	sessions []store.DBClientSession
+}
+
+func (h coSponsorInsertHook) DBClientSessions(context.Context) ([]store.DBClientSession, error) {
+	return h.sessions, nil
+}
+
+// TestPG_Workload_CoSponsorRestartHoldsToTheirSponsorship: a co-sponsor's restart of a service's workload launches
+// nothing when only that co-sponsor is removed between the restart and its run insert, though the sponsor the launch
+// speaks for still holds theirs; the sponsor's own restart then launches.
+func TestPG_Workload_CoSponsorRestartHoldsToTheirSponsorship(t *testing.T) {
+	e := newCoSponsorEnv(t)
+	e.mustAdd(t, svcName, svcSponsor2)
+	tok := e.mustMint(t, e.sponsor, svcName)
+	pol := e.plainPolicy(t, "wl-pol")
+	launchedRun(t, decodeApply(t, e.as(t, tok.Token, http.MethodPut, "/api/v1/workloads/web", workloadBody(pol, "t", "")), http.StatusCreated))
+	ctx := context.Background()
+	removeCoSponsor := func() {
+		tx, err := e.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := store.RemoveServiceIdentitySponsorQ(ctx, tx, svcName, svcSponsor2, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.h.srv.cfg.Store = overPG(coSponsorInsertHook{
+		suspendBeforeInsert: suspendBeforeInsert{PG: e.st, done: new(atomic.Bool), hook: removeCoSponsor},
+		sessions:            []store.DBClientSession{peerSession("wardynd/0.12.0-rc.1/wardyn-0-aaaa1111")},
+	})
+	path := "/api/v1/workloads/web/restart?owner=" + svcPrin
+	if res := decodeApply(t, doSSO(t, e.h.srv, http.MethodPost, path, e.sponsor2, ""), http.StatusOK); res.Launch.State == client.WorkloadLaunched {
+		t.Fatalf("a co-sponsor's restart whose run insert met their removal = %+v, want it refused", res.Launch)
+	}
+	var n int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM agent_runs WHERE created_by = $1`, svcPrin).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("runs of %s after the refused launch = %d (%v), want 1", svcPrin, n, err)
+	}
+	if res := decodeApply(t, doSSO(t, e.h.srv, http.MethodPost, path, e.sponsor, ""), http.StatusOK); res.Launch.State != client.WorkloadLaunched {
+		t.Fatalf("the sponsor's own restart = %+v, want it launched", res.Launch)
 	}
 }
 

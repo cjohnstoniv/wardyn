@@ -21,7 +21,6 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/subscription"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -53,7 +52,7 @@ func subBlob(tok string) []byte {
 // captured, the run and the site config are fixed, and a failed run's hint is
 // kept.
 type subStore struct {
-	store.Store
+	unsupportedRunStore
 	run     types.AgentRun
 	site    types.SiteConfig
 	siteErr error

@@ -117,7 +117,7 @@ func TestKEK_PGSealReadAndMovedWrap(t *testing.T) {
 	if st := kekStore(t, pool, static); !st.KeyServiceStaticKey() {
 		t.Fatal("KeyServiceStaticKey = false under a long-lived access key")
 	}
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

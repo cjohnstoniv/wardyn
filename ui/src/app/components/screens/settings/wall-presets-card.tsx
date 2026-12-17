@@ -7,7 +7,7 @@
 // person picks per run at New Run. The list shows the built-ins, the organisation's, each group's and the person's own;
 // the card is absent for a caller who is no person (as Your walls is) and where the store keeps no wall presets.
 import * as React from "react";
-import { Check, ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { HttpError } from "../../../lib/api/core";
 import { wallPresets, wallPresetsAbsent } from "../../../lib/api/wall-presets";
 import { walls as wallsApi } from "../../../lib/api/walls";
@@ -23,6 +23,7 @@ import { Chip } from "../../wardyn/primitives";
 import { TableSkeleton } from "../../wardyn/states";
 import { WallPresetDetail } from "./wall-preset-detail";
 import { WallPresetDialog, type PresetDialogMode } from "./wall-preset-dialog";
+import { Notice } from "../../wardyn/notice";
 
 type State = "loading" | "absent" | "error" | "ready";
 
@@ -172,10 +173,9 @@ export function WallPresetsCard({ admin = false }: { admin?: boolean }) {
             </Button>
           </div>
           {saved && (
-            <p role="status" className="flex items-center gap-2 rounded-md border border-success/25 bg-success-subtle px-3 py-2 text-xs text-success">
-              <Check className="size-3.5" aria-hidden="true" />
+            <Notice tone="success" compact role="status">
               {W.SAVED}
-            </p>
+            </Notice>
           )}
         </div>
       )}

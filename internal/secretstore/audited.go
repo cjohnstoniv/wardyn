@@ -284,7 +284,7 @@ func (a *audited) DeleteExpired(ctx context.Context) ([]Expired, error) {
 	return nil, ErrNoExpirySweep
 }
 
-// MarkUsed, Metadata and MetadataEverywhere forward the wrapped store's row
+// MarkUsed, Metadata, MetadataEverywhere and MetadataTotals forward the wrapped store's row
 // metadata (MetaStore), or answer ErrNoMetadata. Not audited: none reads a
 // value.
 func (a *audited) MarkUsed(ctx context.Context, name string) error {
@@ -303,12 +303,20 @@ func (a *audited) Metadata(ctx context.Context, names []string) ([]Meta, error) 
 	return m.Metadata(ctx, names)
 }
 
-func (a *audited) MetadataEverywhere(ctx context.Context, names []string) ([]Meta, error) {
+func (a *audited) MetadataEverywhere(ctx context.Context, names []string, limit, offset int) ([]Meta, error) {
 	m, ok := a.inner.(MetaStore)
 	if !ok {
 		return nil, ErrNoMetadata
 	}
-	return m.MetadataEverywhere(ctx, names)
+	return m.MetadataEverywhere(ctx, names, limit, offset)
+}
+
+func (a *audited) MetadataTotals(ctx context.Context, names []string) (MetaTotals, error) {
+	m, ok := a.inner.(MetaStore)
+	if !ok {
+		return MetaTotals{}, ErrNoMetadata
+	}
+	return m.MetadataTotals(ctx, names)
 }
 
 // DestroyCredentialKey forwards to the wrapped store when it seals credentials

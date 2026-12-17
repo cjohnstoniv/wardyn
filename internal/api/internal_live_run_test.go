@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -26,7 +27,7 @@ import (
 // embedded rather than copied into each double so "this fake has a live run"
 // reads as one fact in one place, and so a double that wants a DIFFERENT answer
 // overrides GetRun explicitly rather than by omission.
-type anyRunLive struct{ store.Store }
+type anyRunLive struct{ unsupportedRunStore }
 
 // GetSiteConfig answers the zero document (no site config), so a handler that reads it for a side
 // check (countReauthTimeout) does not reach the nil embedded store.
@@ -41,7 +42,7 @@ func (anyRunLive) GetRun(_ context.Context, id uuid.UUID) (types.AgentRun, error
 // terminalRunStore serves one run in a terminal state, `age` after its terminal
 // transition.
 type terminalRunStore struct {
-	store.Store
+	unsupportedRunStore
 	runID uuid.UUID
 	state types.RunState
 	age   time.Duration
@@ -65,6 +66,8 @@ func internalDoors(runID, grantID uuid.UUID) []struct {
 	return []struct{ name, method, path, body string }{
 		{"decisions", http.MethodPost, "/api/v1/internal/decisions",
 			`{"request":{"host":"api.anthropic.com","method":"POST"},"decision":"allow"}`},
+		{"egress reserve", http.MethodPost, "/api/v1/internal/egress/reserve",
+			`{"id":"6f1d2a52-0f1c-4b0e-9a55-3c1c1f6a7b10","host":"api.example.com","port":443,"method":"POST","path":"/v1/x","cause":"mutating"}`},
 		{"approvals request", http.MethodPost, "/api/v1/internal/approvals",
 			`{"kind":"egress_domain","host":"evil.example"}`},
 		{"approvals get", http.MethodGet, "/api/v1/internal/approvals/" + uuid.New().String(), ""},
@@ -81,7 +84,12 @@ func internalDoors(runID, grantID uuid.UUID) []struct {
 		{"run-input manifest", http.MethodGet, "/api/v1/internal/run-inputs/" + runID.String(), ""},
 		{"otlp traces", http.MethodPost, "/api/v1/internal/otlp/v1/traces", ""},
 		{"run-input bytes", http.MethodGet, "/api/v1/internal/run-inputs/" + runID.String() + "/" + grantID.String(), ""},
+		{"child run start", http.MethodPost, "/api/v1/internal/runs/children", `{"task":"t"}`},
+		{"child run status", http.MethodGet, "/api/v1/internal/runs/children/" + runID.String(), ""},
+		{"child run kill", http.MethodPost, "/api/v1/internal/runs/children/" + runID.String() + "/kill", ""},
 		{"guest-sensor events", http.MethodPost, "/api/v1/internal/guest-sensor", `{"events":[]}`},
+		{"mcp tool digests", http.MethodPost, "/api/v1/internal/mcp/tool-digests",
+			`{"server":"files","tools":[{"name_sha256":"` + strings.Repeat("a", 64) + `","digest":"sha256:` + strings.Repeat("b", 64) + `"}]}`},
 		{"guest-sensor silence", http.MethodPost, "/api/v1/internal/guest-sensor/silence", `{}`},
 		// EXEMPT from refuseTerminalRun (internalSelfGatedRoutes) and in the table
 		// anyway: renew runs its own, stricter check, and the only structural proof
@@ -184,7 +192,7 @@ func TestInternalAuth_TailUploadsLandInsideTheGrace(t *testing.T) {
 // keptRunStore serves one run kept by its end or a loss, marked `age` ago:
 // RUNNING unless state says otherwise, updated `updatedAge` ago.
 type keptRunStore struct {
-	store.Store
+	unsupportedRunStore
 	runID      uuid.UUID
 	reason     types.LostReason
 	age        time.Duration
@@ -312,25 +320,56 @@ func TestInternalAuth_LiveRunIsUntouched(t *testing.T) {
 func TestInternalUploadWithinGrace(t *testing.T) {
 	now := time.Now().UTC()
 	for name, tc := range map[string]struct {
-		path string
-		run  types.AgentRun
-		want bool
+		method, path string
+		run          types.AgentRun
+		want         bool
 	}{
-		"a recording just after the run ended":  {"/api/v1/internal/recordings/x", types.AgentRun{UpdatedAt: now.Add(-time.Second)}, true},
-		"a recording long after the run ended":  {"/api/v1/internal/recordings/x", types.AgentRun{UpdatedAt: now.Add(-2 * terminalUploadGrace)}, false},
-		"a mint is never graced":                {"/api/v1/internal/credentials/mint", types.AgentRun{UpdatedAt: now}, false},
-		"a run row with no terminal timestamp":  {"/api/v1/internal/recordings/x", types.AgentRun{}, false},
-		"a terminal timestamp in the future":    {"/api/v1/internal/recordings/x", types.AgentRun{UpdatedAt: now.Add(time.Hour)}, false},
-		"a scan result just after the run ends": {"/api/v1/internal/scan-results/x", types.AgentRun{UpdatedAt: now}, true},
-		"a decision just after the run ended":   {"/api/v1/internal/decisions", types.AgentRun{UpdatedAt: now.Add(-time.Second)}, true},
-		"a decision long after the run ended":   {"/api/v1/internal/decisions", types.AgentRun{UpdatedAt: now.Add(-2 * terminalUploadGrace)}, false},
-		"a sandbox path naming the door":        {"/api/v1/internal/via-org/g/api/v1/internal/decisions", types.AgentRun{UpdatedAt: now}, false},
+		"a recording just after the run ended":  {http.MethodPut, "/api/v1/internal/recordings/x", types.AgentRun{UpdatedAt: now.Add(-time.Second)}, true},
+		"a recording long after the run ended":  {http.MethodPut, "/api/v1/internal/recordings/x", types.AgentRun{UpdatedAt: now.Add(-2 * terminalUploadGrace)}, false},
+		"a mint is never graced":                {http.MethodPost, "/api/v1/internal/credentials/mint", types.AgentRun{UpdatedAt: now}, false},
+		"a run row with no terminal timestamp":  {http.MethodPut, "/api/v1/internal/recordings/x", types.AgentRun{}, false},
+		"a terminal timestamp in the future":    {http.MethodPut, "/api/v1/internal/recordings/x", types.AgentRun{UpdatedAt: now.Add(time.Hour)}, false},
+		"a scan result just after the run ends": {http.MethodPut, "/api/v1/internal/scan-results/x", types.AgentRun{UpdatedAt: now}, true},
+		"a decision just after the run ended":   {http.MethodPost, "/api/v1/internal/decisions", types.AgentRun{UpdatedAt: now.Add(-time.Second)}, true},
+		"a decision long after the run ended":   {http.MethodPost, "/api/v1/internal/decisions", types.AgentRun{UpdatedAt: now.Add(-2 * terminalUploadGrace)}, false},
+		"a sandbox path naming the door":        {http.MethodPost, "/api/v1/internal/via-org/g/api/v1/internal/decisions", types.AgentRun{UpdatedAt: now}, false},
+		"another method on a graced route":      {http.MethodGet, "/api/v1/internal/recordings/x", types.AgentRun{UpdatedAt: now}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := internalUploadWithinGrace(tc.path, tc.run, now); got != tc.want {
+			if got := internalUploadWithinGrace(tc.method, tc.path, tc.run, now); got != tc.want {
 				t.Errorf("internalUploadWithinGrace = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// A parameter of another route that spells a graced or self-gated door's path does not take that door's treatment:
+// a terminal run reading an approval, or an injection, by an id that holds the text is refused as terminal, inside
+// the grace and past it, and renewal's own exemption is its method and route alone.
+func TestInternalAuth_ParameterTextDoesNotChooseTheRouteTreatment(t *testing.T) {
+	for _, age := range []time.Duration{time.Second, terminalUploadGrace + time.Minute} {
+		h := newHarness(t)
+		runID := uuid.New()
+		cfg := baseTestConfig(h, terminalRunStore{runID: runID, state: types.RunKilled, age: age})
+		cfg.Secrets = &memSecrets{m: map[string][]byte{}}
+		cfg.Approvals = h.approvals
+		srv := New(cfg)
+		tok := h.mintRunToken(t, runID)
+		for name, path := range map[string]string{
+			"approval by an id holding the renew path":      "/api/v1/internal/approvals/x%2Finternal%2Ftoken%2Frenew",
+			"approval by an id holding a recording path":    "/api/v1/internal/approvals/x%2Finternal%2Frecordings%2Fy",
+			"injection by an id holding the renew path":     "/api/v1/internal/injection/x%2Finternal%2Ftoken%2Frenew",
+			"injection by an id holding a decisions path":   "/api/v1/internal/injection/x%2Finternal%2Fdecisions",
+			"approval by an id holding a sso-token path":    "/api/v1/internal/approvals/x%2Finternal%2Fsso-token%2Fy",
+			"approval by an id holding a guest-sensor path": "/api/v1/internal/approvals/x%2Finternal%2Fguest-sensor",
+		} {
+			t.Run(fmt.Sprintf("%s, ended %v ago", name, age), func(t *testing.T) {
+				w := do(t, srv, http.MethodGet, path, tok, "")
+				if w.Code != http.StatusForbidden || errorReason(w) != "run_terminal" {
+					t.Fatalf("GET %s = %d %s, want 403 run_terminal", path, w.Code, w.Body)
+				}
+			})
+		}
 	}
 }
 

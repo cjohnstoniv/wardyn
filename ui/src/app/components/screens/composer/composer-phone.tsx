@@ -8,6 +8,7 @@
 import * as React from "react";
 import { Button } from "../../ui/button";
 import { ASSISTANT as T } from "../../wardyn/copy/assistant";
+import { Notice } from "../../wardyn/notice";
 
 const PHONE_QUERY = "(max-width: 759px)";
 
@@ -33,15 +34,18 @@ export function useIsPhone(): boolean {
 /** The one bar the draft folds into: how many lines it holds and how many hosts were left out. */
 export function PhoneDraftBar({ lines, left, onShow }: { lines: number; left: number; onShow: () => void }) {
   return (
-    <div
+    <Notice
+      tone="warning"
+      compact
       data-testid="composer-draft-bar"
-      className="flex items-center justify-between gap-2 rounded-lg border border-warning/35 bg-warning-subtle px-2.5 py-2"
+      actions={
+        <Button type="button" variant="outline" size="sm" onClick={onShow}>
+          {T.SHOW_DRAFT}
+        </Button>
+      }
     >
-      <span className="min-w-0 text-body text-foreground">{T.DRAFT_BAR(lines, left)}</span>
-      <Button type="button" variant="outline" size="sm" onClick={onShow}>
-        {T.SHOW_DRAFT}
-      </Button>
-    </div>
+      {T.DRAFT_BAR(lines, left)}
+    </Notice>
   );
 }
 

@@ -73,6 +73,15 @@ const (
 	// ReasonServiceImageChecksBusy: a service identity already has the most prewrapped image checks that may be
 	// running. 409, audited; retry once one settles.
 	ReasonServiceImageChecksBusy Reason = "service_image_checks_busy"
+	// ReasonIdentityControlField: an identity controller's PATCH of a service identity named a field other than
+	// suspended. 403, audited with the field (data.field).
+	ReasonIdentityControlField Reason = "identity_control_field"
+	// ReasonIdentityControlTarget: an identity controller asked to suspend, resume or retire an identity controller,
+	// itself included. 403, audited with the target (data.target).
+	ReasonIdentityControlTarget Reason = "identity_control_target"
+	// ReasonIdentityControlResume: an identity controller asked to resume a suspension it did not make. 403, audited
+	// with the target (data.target).
+	ReasonIdentityControlResume Reason = "identity_control_resume"
 	// ReasonAssistantScope: an assistant token asked for a route outside its
 	// allow-list (the tool list, one tool call and the person's availability).
 	ReasonAssistantScope Reason = "assistant_scope"
@@ -214,6 +223,9 @@ var refusals = map[Reason]Refusal{
 	ReasonServiceScope:                   {Effect: EffectDeny, Audit: true},
 	ReasonServiceImagePrefix:             {Effect: EffectDeny, Audit: true},
 	ReasonServiceImageChecksBusy:         {Effect: EffectConflict, Audit: true},
+	ReasonIdentityControlField:           {Effect: EffectDeny, Audit: true},
+	ReasonIdentityControlTarget:          {Effect: EffectDeny, Audit: true},
+	ReasonIdentityControlResume:          {Effect: EffectDeny, Audit: true},
 	ReasonAssistantScope:                 {Effect: EffectDeny, Audit: true},
 	ReasonEventStreamCap:                 {Effect: EffectUnprocessable},
 	ReasonMaskStateUnavailable:           {Effect: EffectUnavailable, Audit: true},

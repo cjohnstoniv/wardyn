@@ -354,6 +354,77 @@ func TestMCPOperationKeyUnrecordedIsNotSent(t *testing.T) {
 	}
 }
 
+// TestMCPOperationKeyIdentityRefusalLeavesNoSendRecord: an approved keyed call whose server's gateway identity
+// cannot be minted makes no send record and no upstream attempt, and once the identity is back the same key
+// is sent and recorded exactly once.
+func TestMCPOperationKeyIdentityRefusalLeavesNoSendRecord(t *testing.T) {
+	f, cp := newOpFixture(t)
+	t.Cleanup(func() { procRegistry.Evict(f.p.maskKey) })
+	withMCPGatewayRoute(f, "linear", "/mcp")
+	f.up.mintAud = gwidAudience
+	f.up.mu.Lock()
+	f.up.mintStatus = http.StatusServiceUnavailable
+	f.up.mu.Unlock()
+	cp.approve = true
+	f.post(t, mcpToken("codex-cli"), "linear", keyedCall(1, `{"id":"ENG-1"}`, `"step-1"`))
+	if recs, hits := cp.records(), f.up.hitCount(); len(recs) != 0 || hits != 0 || cp.send("step-1").id != uuid.Nil {
+		t.Fatalf("send records %+v, upstream hits %d, send %+v; want none of them", recs, hits, cp.send("step-1"))
+	}
+	f.up.mu.Lock()
+	f.up.mintStatus = 0
+	f.up.mu.Unlock()
+	for _, h := range f.p.gatewayHolders { // the failed mint's pacing is over
+		h.mu.Lock()
+		h.lastErr, h.nextAsk = nil, time.Time{}
+		h.mu.Unlock()
+	}
+	if rec := f.post(t, mcpToken("codex-cli"), "linear", keyedCall(2, `{"id":"ENG-1"}`, `"step-1"`)); rec.Code != http.StatusOK || f.up.hitCount() != 1 {
+		t.Fatalf("answer %d %q, upstream hits %d; want one send", rec.Code, rec.Body.String(), f.up.hitCount())
+	}
+	var unanswered int
+	for _, r := range cp.records() {
+		if !r.answered {
+			unanswered++
+		}
+	}
+	if s := cp.send("step-1"); s.id == uuid.Nil || !s.answered || unanswered != 1 {
+		t.Fatalf("send %+v, %d send records; want one recorded and answered", s, unanswered)
+	}
+}
+
+// TestMCPOperationKeyReserveRefusalLeavesNoSendRecord: an approved keyed call whose must-record reserve the
+// control plane refuses makes no send record and no upstream attempt, so the key does not read as sent; once the
+// reserve is kept again the same key is reserved, then recorded, then sent, exactly once.
+func TestMCPOperationKeyReserveRefusalLeavesNoSendRecord(t *testing.T) {
+	f, cp := newOpFixture(t)
+	rcp := newReserveCP(t, &reserveEvents{})
+	f.p.reserve = rcp.reserver(spoolAdmitTimeout)
+	rcp.status.Store(http.StatusServiceUnavailable)
+	cp.approve = true
+	f.post(t, mcpToken("codex-cli"), "linear", keyedCall(1, `{"id":"ENG-1"}`, `"step-1"`))
+	if recs, hits := cp.records(), f.up.hitCount(); len(rcp.posted()) != 1 || len(recs) != 0 || hits != 0 || cp.send("step-1").id != uuid.Nil {
+		t.Fatalf("reserves %d, send records %+v, upstream hits %d, send %+v; want one reserve and none of the rest",
+			len(rcp.posted()), recs, hits, cp.send("step-1"))
+	}
+	if b, id := rcp.posted()[0], uuid.UUID(onlyRow(t, cp)); b.Cause != reserveCauseApproval || b.ApprovalID == nil || *b.ApprovalID != id {
+		t.Fatalf("reserve body = %+v, want cause %s naming approval %s", b, reserveCauseApproval, id)
+	}
+	rcp.status.Store(http.StatusAccepted)
+	if rec := f.post(t, mcpToken("codex-cli"), "linear", keyedCall(2, `{"id":"ENG-1"}`, `"step-1"`)); rec.Code != http.StatusOK || f.up.hitCount() != 1 {
+		t.Fatalf("answer %d %q, upstream hits %d; want one send", rec.Code, rec.Body.String(), f.up.hitCount())
+	}
+	var unanswered int
+	for _, r := range cp.records() {
+		if !r.answered {
+			unanswered++
+		}
+	}
+	if s := cp.send("step-1"); s.id == uuid.Nil || !s.answered || unanswered != 1 || len(rcp.posted()) != 2 {
+		t.Fatalf("send %+v, %d send records, %d reserves; want one recorded and answered after a second reserve",
+			s, unanswered, len(rcp.posted()))
+	}
+}
+
 // TestMCPOperationKeyAlreadySentIsAnsweredWithItsSend: a keyed call whose key was already sent with this
 // call is answered with that send and neither asked about nor sent again, whether its server answered
 // (with any status) or not, and whether this proxy recorded the send or another did first.

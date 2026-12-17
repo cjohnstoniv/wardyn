@@ -605,6 +605,27 @@ func TestStartFenced_StartsAStoppedTaskAgentWithNoNetwork(t *testing.T) {
 	}
 }
 
+// A stopped task agent that an earlier release made, whose main process is one of the frozen earlier idle scripts, is
+// started fenced too, so a pass back still works across an upgrade.
+func TestStartFenced_StartsAStoppedAgentOfAnEarlierRelease(t *testing.T) {
+	for name, script := range map[string]string{"0.10": runner.PriorAgentIdleScript, "0.11": runner.PriorAgentIdleScript011} {
+		t.Run(name, func(t *testing.T) {
+			r := newFencedRun(t)
+			r.stopAgent(t)
+			r.f.mu.Lock()
+			r.f.containers[r.ref].cfg.Cmd = []string{"sh", "-c", script}
+			r.f.mu.Unlock()
+			before := r.starts()
+			if err := r.d.StartFenced(context.Background(), r.ref); err != nil {
+				t.Fatalf("StartFenced: %v", err)
+			}
+			if r.starts() != before+1 || r.endpoints(t, r.ref) != 0 {
+				t.Errorf("starts %d -> %d, endpoints %d; want one start and no endpoint", before, r.starts(), r.endpoints(t, r.ref))
+			}
+		})
+	}
+}
+
 // A container whose main process is not the task idle script, one with an entrypoint, one running, or one that cannot
 // be cut off a network is refused and not started.
 func TestStartFenced_RefusesAnythingButAStoppedTaskAgent(t *testing.T) {
@@ -612,6 +633,11 @@ func TestStartFenced_RefusesAnythingButAStoppedTaskAgent(t *testing.T) {
 		"an interactive idle": func(r fencedRun) {
 			r.f.mu.Lock()
 			r.f.containers[r.ref].cfg.Cmd = []string{"agent-run", "--idle"}
+			r.f.mu.Unlock()
+		},
+		"an idle script of no release": func(r fencedRun) {
+			r.f.mu.Lock()
+			r.f.containers[r.ref].cfg.Cmd = []string{"sh", "-c", runner.AgentIdleScript + "\nexit 0"}
 			r.f.mu.Unlock()
 		},
 		"an entrypoint": func(r fencedRun) {

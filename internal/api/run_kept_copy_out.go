@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"errors"
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -41,10 +42,6 @@ func (s *Server) keptCopyOutRefusal(ctx context.Context, run types.AgentRun, pri
 	if run.Placement != types.PlacementLocal || run.RunnerID == nil || !s.runOnKubernetes(run) {
 		return ended
 	}
-	stops, ok := s.cfg.Store.(runAgentStoppedReader)
-	if !ok {
-		return ended
-	}
 	if _, ok := s.cfg.Store.(runContainmentStore); !ok {
 		return ended
 	}
@@ -72,7 +69,9 @@ func (s *Server) keptCopyOutRefusal(ctx context.Context, run types.AgentRun, pri
 	case pending:
 		return keptCopyOutNotCut
 	}
-	switch stopped, err := stops.RunAgentStopped(ctx, run.ID); {
+	switch stopped, err := s.cfg.Store.RunAgentStopped(ctx, run.ID); {
+	case errors.Is(err, errStoreUnsupported):
+		return ended
 	case err != nil:
 		return keptCopyOutUnreadable
 	case stopped:

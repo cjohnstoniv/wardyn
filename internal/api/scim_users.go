@@ -290,7 +290,7 @@ func (s *Server) handleSCIMCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	upd := store.IdentityUpdate{ExternalID: oid, UserName: u.UserName, Emails: emailValues(u.Emails), PrimaryEmail: primaryEmail(u.Emails)}
+	upd := store.IdentityUpdate{ExternalID: oid, UserName: u.UserName, Emails: emailValues(u.Emails), PrimaryEmail: primaryEmail(u.Emails), Suspend: !u.Active}
 	ident, found, err := s.scimMatch(ctx, st, oid, scimNames(u.UserName, upd.Emails))
 	created := false
 	switch {
@@ -305,6 +305,10 @@ func (s *Server) handleSCIMCreateUser(w http.ResponseWriter, r *http.Request) {
 			upd.ExternalID = ""
 		}
 		ident, err = st.ApplyIdentityUpdate(ctx, ident.ID, upd, s.cfg.Now().UTC())
+	}
+	if errors.Is(err, store.ErrScimExternalIDConflict) {
+		writeSCIMError(w, scim.NewError(http.StatusConflict, "uniqueness", "this user is already linked to another externalId"))
+		return
 	}
 	if err != nil {
 		s.scimServerError(w, r, "create the user", err)
@@ -416,6 +420,20 @@ func externalIDAllowed(ident store.PrincipalIdentity, requested string) bool {
 	return ident.ScimExternalID == "" || strings.EqualFold(oid, ident.ScimExternalID)
 }
 
+// refuseExternalIDChange answers a PATCH or PUT that would change a bound identity's externalId: the 400, after
+// the suspension a beside-it active=false still owes.
+func (s *Server) refuseExternalIDChange(w http.ResponseWriter, r *http.Request, st scimStore, ident store.PrincipalIdentity, suspend bool) {
+	ctx := r.Context()
+	s.scimAudit(ctx, "denied", ident, map[string]any{"reason": "external_id_immutable"})
+	if suspend {
+		if err := s.suspendIdentity(ctx, st, ident.ID, scimSlot(ctx)); err != nil {
+			s.scimServerError(w, r, "suspend the user", err)
+			return
+		}
+	}
+	writeSCIMError(w, scim.NewError(http.StatusBadRequest, scim.TypeInvalidValue, "externalId cannot change on a bound identity"))
+}
+
 // applySCIMChange is the one rule set PATCH and PUT share. The request is validated in full and
 // applied in one transaction, with one exception: a refused externalId change beside active=false
 // still suspends, because removal outranks atomicity, and the response is then the 400.
@@ -423,14 +441,7 @@ func (s *Server) applySCIMChange(w http.ResponseWriter, r *http.Request, st scim
 	ctx := r.Context()
 	suspend := ch.active != nil && !*ch.active
 	if ch.externalID != "" && !externalIDAllowed(ident, ch.externalID) {
-		s.scimAudit(ctx, "denied", ident, map[string]any{"reason": "external_id_immutable"})
-		if suspend {
-			if err := s.suspendIdentity(ctx, st, ident.ID, scimSlot(ctx)); err != nil {
-				s.scimServerError(w, r, "suspend the user", err)
-				return
-			}
-		}
-		writeSCIMError(w, scim.NewError(http.StatusBadRequest, scim.TypeInvalidValue, "externalId cannot change on a bound identity"))
+		s.refuseExternalIDChange(w, r, st, ident, suspend)
 		return
 	}
 	reactivate := ch.active != nil && *ch.active
@@ -446,7 +457,7 @@ func (s *Server) applySCIMChange(w http.ResponseWriter, r *http.Request, st scim
 		s.scimServerError(w, r, "read the user", err)
 		return
 	}
-	upd := store.IdentityUpdate{UserName: ch.userName, Emails: ch.emails, PrimaryEmail: ch.primaryEmail, Reactivate: reactivate}
+	upd := store.IdentityUpdate{UserName: ch.userName, Emails: ch.emails, PrimaryEmail: ch.primaryEmail, Reactivate: reactivate, Suspend: suspend}
 	if ch.externalID != "" && ident.ScimExternalID == "" {
 		upd.ExternalID, _ = normalizeExternalID(ch.externalID)
 	}
@@ -459,6 +470,11 @@ func (s *Server) applySCIMChange(w http.ResponseWriter, r *http.Request, st scim
 		upd.PeoplePrincipals = forms.bound
 	}
 	updated, err := st.ApplyIdentityUpdate(ctx, ident.ID, upd, s.cfg.Now().UTC())
+	if errors.Is(err, store.ErrScimExternalIDConflict) {
+		// Another request bound a different id after the check above; the locked row decides.
+		s.refuseExternalIDChange(w, r, st, ident, suspend)
+		return
+	}
 	if errors.Is(err, store.ErrIdentityPurged) {
 		s.scimAudit(ctx, "denied", ident, map[string]any{"reason": "purged"})
 		writeSCIMError(w, scim.NewError(http.StatusBadRequest, scim.TypeInvalidValue, "this identity was purged and cannot be reactivated; a re-hired person needs a new identity"))

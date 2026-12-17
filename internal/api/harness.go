@@ -3,20 +3,13 @@
 
 package api
 
-// harness.go is the single catalog of coding-agent "harnesses" Wardyn knows
-// how to run. Before this file, the same knowledge was spread across three
-// independent string-matches that had to be kept in sync by hand: agentImage's
-// ghcr.io convention (runs_policy.go), agentLLMProvider's api-key switch
-// (llmcred.go), and agentHarnessLogin's container-login switch
-// (harnesscred.go). Adding a harness — or teaching an ai-integration TYPE
-// (internal/api/integrations.go) which harnesses it can/cannot drive — is now
-// one row/entry here; those three functions are thin lookups into
-// harnessCatalog.
+// harness.go is the single catalog of coding-agent "harnesses" Wardyn knows how to run. agentImage's ghcr.io convention
+// (runs_policy.go), agentLLMProvider's api-key switch (llmcred.go) and agentHarnessLogin's container-login switch
+// (harnesscred.go) are thin lookups into harnessCatalog, so adding a harness, or teaching an ai-integration TYPE
+// (internal/api/integrations.go) which harnesses it can/cannot drive, is one row/entry here.
 //
-// aws-sso is deliberately NOT a row here: it is a login-only auxiliary
-// provider (Bedrock credential capture) that names no coding-agent harness a
-// run's --agent selects, so agentHarnessLogin keeps it as a direct case
-// exactly as before — see harnesscred.go.
+// aws-sso is deliberately NOT a row here: it is a login-only auxiliary provider (Bedrock credential capture) that names
+// no coding-agent harness a run's --agent selects, so agentHarnessLogin keeps it as a direct case, see harnesscred.go.
 
 // harnessDef is one catalog row: everything Wardyn statically knows about a
 // coding agent it can run.

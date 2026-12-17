@@ -690,7 +690,7 @@ func TestWallsStreamStaleBeatIsMarked(t *testing.T) {
 
 // wallsGateStore is a store that holds runs and can read no decision rows.
 type wallsGateStore struct {
-	store.Store
+	unsupportedRunStore
 	run types.AgentRun
 }
 

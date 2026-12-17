@@ -189,9 +189,11 @@ var envDocShellOnly = map[string]bool{
 	"WARDYN_SETUP_RUNNER_DISK_GB": true, "WARDYN_SETUP_RUNNER_LIMITS": true,
 	"WARDYN_UP_SKIP_RUN_IMAGES": true, "WARDYN_SCM_SSH_HOSTS": true,
 	"WARDYN_GEN_DEPLOY_KEY": true, "WARDYN_DEPLOY_KEY_HOST": true,
-	// install.sh's own three: the one-line installer's version pin, its target
-	// directory, and the loopback port it publishes.
+	// install.sh's own four: the one-line installer's version pin, its target
+	// directory, the loopback port it publishes, and its answer to the closing
+	// offer to build the Claude Code image.
 	"WARDYN_VERSION": true, "WARDYN_HOME": true, "WARDYN_PORT": true,
+	"WARDYN_BUILD_CLAUDE_IMAGE": true,
 	// The desktop tier's MDM-managed directory: docker-compose.yaml bind-mounts
 	// it read-only at /etc/wardyn and wardyn-desktop.sh exports it. Go never reads
 	// it; it reads the POLICY FILE at the path inside that mount (WARDYN_DEFAULT_POLICY)
@@ -248,7 +250,7 @@ var envDocShellOnly = map[string]bool{
 	"WARDYN_AWS_SSO_SELFRUN_DONE": true, "WARDYN_AWS_SSO_SELFRUN_FAILED": true,
 	"WARDYN_AWS_SSO_SELFRUN_PREP_STUCK": true, "WARDYN_CODEX_BIN_URL": true, "WARDYN_AGENT_ARCH": true,
 	"WARDYN_CODEX_BIN_SHA256": true, "WARDYN_IDLE_PID": true,
-	"WARDYN_NOVNC_GEOMETRY": true, "WARDYN_REC_WRAP": true,
+	"WARDYN_NOVNC_GEOMETRY": true, "WARDYN_UI_PORT": true, "WARDYN_REC_WRAP": true,
 	"WARDYN_SESSION_START": true, "WARDYN_SSH_AGENT_DIR": true,
 	"WARDYN_WALK_ADO_MEMBER_EMAIL": true, "WARDYN_WALK_ADO_PROXY_URL": true,
 }

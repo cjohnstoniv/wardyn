@@ -17,7 +17,7 @@ import (
 // queueInsertLandedStore is the PG store whose queue insert stores its rows and then answers errInsertReplyLost,
 // as one whose commit landed with its reply lost does. landed is the run it stored.
 type queueInsertLandedStore struct {
-	store.PG
+	PG     store.PG
 	landed uuid.UUID
 }
 
@@ -38,7 +38,7 @@ func TestPG_QueuedLaunchWhoseInsertLandedUnacknowledgedIsEnded(t *testing.T) {
 	occupant := e.occupy(pool)
 	defer e.free(occupant)
 	st := &queueInsertLandedStore{PG: e.pg}
-	e.srv.cfg.Store = st
+	e.srv.cfg.Store = overPG(st)
 	if _, w := e.launch(e.person, e.reread(pool), ""); w.Code != http.StatusInternalServerError || st.landed == uuid.Nil {
 		t.Fatalf("launch = %d %s, stored %s; want 500 after the queue insert stored a run", w.Code, w.Body, st.landed)
 	}

@@ -26,6 +26,7 @@ import { AdoTokenMode } from "./ado-token-mode";
 // clsx, not cn: tailwind-merge doesn't know the text-meta/text-body size
 // tokens, so cn() drops them whenever a text colour class is merged in.
 import { clsx } from "clsx";
+import { Notice } from "../../wardyn/notice";
 
 // An empty default_profile reads as ADO_DEFAULT_PROFILE on the server
 // (ADOEntraConfig.Profile), so the checklist shows that.
@@ -175,10 +176,12 @@ function Groups({
 // The High-risk legend: the badge, then what it means.
 function RiskLegend() {
   return (
-    <p className="mt-2.5 flex flex-wrap items-baseline gap-2 rounded-lg bg-danger-subtle px-3 py-2 text-meta text-danger">
-      <RiskBadge className="" />
-      <span>{E.HIGH_RISK_WARN}</span>
-    </p>
+    <Notice tone="danger" compact className="mt-2.5">
+      <p className="flex flex-wrap items-baseline gap-2">
+        <RiskBadge className="" />
+        <span>{E.HIGH_RISK_WARN}</span>
+      </p>
+    </Notice>
   );
 }
 
@@ -354,12 +357,11 @@ export function EntraEditor({
           }
         </Groups>
         {offCeiling.length > 0 && (
-          <div role="alert" className="mt-2.5 rounded-lg bg-danger-subtle px-3 py-2 text-body text-danger">
-            <b className="font-semibold">{E.ERROR_TITLE}</b>
+          <Notice tone="danger" role="alert" title={E.ERROR_TITLE} className="mt-2.5">
             {offCeiling.map((cap) => (
-              <span key={cap}> {E.ERROR_DEFAULT_OFF_CEILING(nameOf(cap))}</span>
+              <p key={cap}>{E.ERROR_DEFAULT_OFF_CEILING(nameOf(cap))}</p>
             ))}
-          </div>
+          </Notice>
         )}
         {operator && (
           <p className="mt-2.5 rounded-lg bg-muted/40 px-3 py-2 text-body text-muted-foreground">

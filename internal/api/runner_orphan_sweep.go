@@ -20,24 +20,22 @@ import (
 // chance was the cadence sweep, an undispatchedGrace later.
 var readySweepRetries = []time.Duration{10 * time.Second, 30 * time.Second, 90 * time.Second}
 
-// sweepRunnerOrphansOnReady sweeps one runner's orphans the moment its session is READY, so a run
-// whose create died with runnerd (its proxy pod left Running, renewing against a run token the org
-// already ended) is reclaimed on reconnect instead of on the next undispatchedGrace sweep.
+// sweepRunnerOrphansOnReady sweeps one runner's orphans the moment its session is READY, so a run whose create died
+// with runnerd is reclaimed on reconnect instead of on the next undispatchedGrace sweep.
 //
-// It takes no age gate, and so a narrower rule than the cadence sweep: only a run that is terminal,
-// or has no row at all, is an orphan. A non-terminal run without a ref may be a create still in
-// flight on this runner across a reconnect, which only the cadence sweep's age gate may judge. The
-// runs are read only after the runner lists its candidates, so any run whose objects it listed was
-// already inserted: "no row" is a leak, never a run created after the read. A terminal run gets the
-// cadence sweep's own verdict (terminalSandboxOrphan): a sandbox kept for its computer folder's copy
-// back, or whose run's lock is held, is left, and each pass runs under that sweep's bound,
-// orphanSweepBound.
+// It takes no age gate, and so a narrower rule than the cadence sweep: only a run that is terminal, or has no row at
+// all, is an orphan. A non-terminal run without a ref may be a create still in flight on this runner across a
+// reconnect, which only the cadence sweep's age gate may judge. The runs are read only after the runner lists its
+// candidates, so any run whose objects it listed was already inserted: "no row" is a leak, never a run created after
+// the read. A terminal run gets the cadence sweep's own verdict (terminalSandboxOrphan): a sandbox kept for its
+// computer folder's copy back, or whose run's lock is held, is left; each pass runs under orphanSweepBound.
 //
-// A pass that errs is tried again after each of waits, while ctx lives and sameSession holds. A retry
-// only repeats the call: a held candidate meets the runner's own proof-of-stop hold on every pass and
-// goes only once the runner has that proof. Every pass logs one line, swept=0 included.
+// A pass that errs is tried again after each of waits, while ctx lives and sameSession holds. Every pass logs one
+// line, swept=0 included.
 func (s *Server) sweepRunnerOrphansOnReady(ctx context.Context, runnerID uuid.UUID, sub SandboxOrphanSweeper, sameSession func() bool, waits []time.Duration) {
 	for attempt := 0; ; attempt++ {
+		// A retry only repeats the call: a held candidate meets the runner's own proof-of-stop hold on every pass and
+		// goes only once the runner has that proof.
 		if !s.sweepRunnerOrphansOnce(ctx, runnerID, sub, attempt+1) || attempt == len(waits) {
 			return
 		}

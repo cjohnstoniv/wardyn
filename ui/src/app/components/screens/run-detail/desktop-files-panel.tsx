@@ -23,6 +23,7 @@ import { DATA_OUT_RUN } from "../../wardyn/copy/data-out-run";
 import { SUPPORT_HELPER } from "../../wardyn/copy/support";
 import { DesktopReviewRow } from "./desktop-review-row";
 import { useRunDataOut } from "./use-run-data-out";
+import { Notice } from "../../wardyn/notice";
 
 type UploadRow = {
   key: number;
@@ -54,11 +55,10 @@ const message = (e: unknown) =>
 
 function Blocked({ title, why }: { title: string; why?: string }) {
   return (
-    <div className="mt-2 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2.5">
-      <p className="text-xs font-medium text-foreground">{title}</p>
-      <p className="mt-0.5 text-meta text-muted-foreground">{C.refused}</p>
-      {why && <p className="mt-0.5 text-meta text-muted-foreground">{why}</p>}
-    </div>
+    <Notice tone="warning" title={title} className="mt-2">
+      <p>{C.refused}</p>
+      {why && <p className="mt-0.5">{why}</p>}
+    </Notice>
   );
 }
 

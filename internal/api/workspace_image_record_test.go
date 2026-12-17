@@ -35,7 +35,7 @@ type builtWrite struct {
 
 // recordingBuildStore captures every SetWorkspaceBuiltImage call and applies it.
 type recordingBuildStore struct {
-	store.Store
+	unsupportedRunStore
 	mu     sync.Mutex
 	writes []builtWrite
 	err    error

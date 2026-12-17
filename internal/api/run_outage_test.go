@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -86,6 +88,61 @@ func TestEncodeRevivedConfigDropsEveryControlPlaneKey(t *testing.T) {
 	}
 	if cfg.Policy.Outage == nil || cfg.Policy.LocalFolders == nil || cfg.Policy.Kernel == nil || cfg.Policy.RecordingOutput == "" {
 		t.Errorf("encoding blanked the caller's policy: %+v", cfg.Policy)
+	}
+}
+
+// TestSidecarPolicyAndRevivedConfigStripTheSameKeys: dispatch (sidecarPolicy) and a revive (encodeRevivedConfig)
+// hand the proxy the same policy for the same run policy, so neither path can keep a key the other leaves off. The
+// policy sets every key the control plane keeps for itself, with the owner-only refs of a grant among them, and one
+// key the proxy reads (allowed_domains) to show the strip is not a blanking of the policy.
+func TestSidecarPolicyAndRevivedConfigStripTheSameKeys(t *testing.T) {
+	in := types.RunPolicySpec{
+		AllowedDomains: []string{"api.example"},
+		Recording:      types.RecordingTerminal, RecordingOutput: types.RecordingOutputOnly, DataOut: types.TransferBlocked,
+		Outage:         &types.OutageControls{AllowanceMinutes: 30},
+		LocalFolders:   &types.LocalFolderRules{DenyPull: true},
+		Kernel:         &types.KernelControls{Enforce: types.KernelEnforceOn},
+		EligibleGrants: []types.GrantSpec{{Kind: types.GrantSSHKey, Scope: json.RawMessage(`{}`), OwnerOnlyRefs: []string{"key"}}},
+	}
+	dispatched, err := json.Marshal(sidecarPolicy(in, dispatchParams{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &proxy.Config{RunID: uuid.New(), RunToken: "tok", ControlPlaneURL: "https://wardynd:8443",
+		ControlPlaneCAPEM: string(testHopCA(t).CertPEM), Policy: in}
+	b, rerr := encodeRevivedConfig(context.Background(), cfg)
+	if rerr != nil {
+		t.Fatalf("encode: %+v", rerr)
+	}
+	var doc struct {
+		Policy json.RawMessage `json:"policy"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	var viaDispatch, viaRevive map[string]any
+	if err := json.Unmarshal(dispatched, &viaDispatch); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(doc.Policy, &viaRevive); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(viaDispatch, viaRevive) {
+		t.Errorf("dispatch and revive write different policies:\n dispatch %s\n revive   %s", dispatched, doc.Policy)
+	}
+	for _, k := range []string{"recording", "recording_output", "data_out", "outage", "local_folders", "kernel"} {
+		if _, ok := viaDispatch[k]; ok {
+			t.Errorf("the proxy's policy carries %s: %s", k, dispatched)
+		}
+	}
+	if strings.Contains(string(dispatched), "owner_only_refs") || strings.Contains(string(doc.Policy), "owner_only_refs") {
+		t.Errorf("the proxy's policy carries owner_only_refs:\n dispatch %s\n revive   %s", dispatched, doc.Policy)
+	}
+	if _, ok := viaDispatch["allowed_domains"]; !ok {
+		t.Errorf("the strip dropped allowed_domains: %s", dispatched)
+	}
+	if !slices.Equal(in.EligibleGrants[0].OwnerOnlyRefs, []string{"key"}) || !slices.Equal(cfg.Policy.EligibleGrants[0].OwnerOnlyRefs, []string{"key"}) {
+		t.Errorf("a strip blanked the owner-only refs of the caller's grants: %+v", in.EligibleGrants)
 	}
 }
 

@@ -12,18 +12,21 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // RunLimitsReclamper is the re-clamp surface. Optional like RunLeaser and for
 // the same reason; the api layer runs no re-clamp when a store lacks it.
 type RunLimitsReclamper interface {
-	// ListProfiledLiveRuns returns every non-terminal run that captured a
-	// governance profile at create and is not kept by its own end (LostEnded).
+	// ListProfiledLiveRuns returns, in id order, up to limit of the non-terminal runs after id after (the nil
+	// id starts) that captured a governance profile at create and are not kept by their own end (LostEnded).
+	// A page shorter than limit is the last.
 	// A run lost to a reboot or a control-plane outage is still profiled-live:
 	// tightening its limits must still land, the same way extending its end
 	// still does (F1, long-holds design rev 4 §2.3).
-	ListProfiledLiveRuns(ctx context.Context) ([]types.AgentRun, error)
+	ListProfiledLiveRuns(ctx context.Context, after uuid.UUID, limit int) ([]types.AgentRun, error)
 	// ReclampRunLimits writes run id's tightened limits, end and wait, but only
 	// while the run still has the limits, end and wait in from (the run as the
 	// caller read it), is not terminal and is not kept by its own end
@@ -41,23 +44,25 @@ var _ RunLimitsReclamper = PG{}
 // RunLimitsReclamper; a store without it holds only profiled runs to the boundary.
 type UnprofiledLiveRunLister interface {
 	// ListUnprofiledLiveRuns is ListProfiledLiveRuns for the runs with no governance profile.
-	ListUnprofiledLiveRuns(ctx context.Context) ([]types.AgentRun, error)
+	ListUnprofiledLiveRuns(ctx context.Context, after uuid.UUID, limit int) ([]types.AgentRun, error)
 }
 
 var _ UnprofiledLiveRunLister = PG{}
 
 // ListProfiledLiveRuns — see RunLimitsReclamper.
-func (s PG) ListProfiledLiveRuns(ctx context.Context) ([]types.AgentRun, error) {
+func (s PG) ListProfiledLiveRuns(ctx context.Context, after uuid.UUID, limit int) ([]types.AgentRun, error) {
 	q := `SELECT ` + runCols + ` FROM agent_runs
-		WHERE unit_id IS NOT NULL AND (lost_at IS NULL OR lost_reason <> $2) AND state = ANY($1)`
-	return collect(ctx, s.Pool, "list", "profiled live runs", q, []any{slotHoldingStateNames(), string(types.LostEnded)}, scanRun)
+		WHERE unit_id IS NOT NULL AND (lost_at IS NULL OR lost_reason <> $2) AND state = ANY($1) AND id > $3
+		ORDER BY id LIMIT $4`
+	return collect(ctx, s.Pool, "list", "profiled live runs", q, []any{slotHoldingStateNames(), string(types.LostEnded), after, limit}, scanRun)
 }
 
 // ListUnprofiledLiveRuns — see UnprofiledLiveRunLister.
-func (s PG) ListUnprofiledLiveRuns(ctx context.Context) ([]types.AgentRun, error) {
+func (s PG) ListUnprofiledLiveRuns(ctx context.Context, after uuid.UUID, limit int) ([]types.AgentRun, error) {
 	q := `SELECT ` + runCols + ` FROM agent_runs
-		WHERE unit_id IS NULL AND (lost_at IS NULL OR lost_reason <> $2) AND state = ANY($1)`
-	return collect(ctx, s.Pool, "list", "unprofiled live runs", q, []any{slotHoldingStateNames(), string(types.LostEnded)}, scanRun)
+		WHERE unit_id IS NULL AND (lost_at IS NULL OR lost_reason <> $2) AND state = ANY($1) AND id > $3
+		ORDER BY id LIMIT $4`
+	return collect(ctx, s.Pool, "list", "unprofiled live runs", q, []any{slotHoldingStateNames(), string(types.LostEnded), after, limit}, scanRun)
 }
 
 // ReclampRunLimits — see RunLimitsReclamper. The compare on the limits read is

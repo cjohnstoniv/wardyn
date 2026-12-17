@@ -49,7 +49,7 @@ func newReplicaPair(t *testing.T) *replicaPair {
 		t.Fatalf("second pool: %v", err)
 	}
 	t.Cleanup(poolB.Close)
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

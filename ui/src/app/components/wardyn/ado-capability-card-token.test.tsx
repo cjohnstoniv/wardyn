@@ -9,11 +9,11 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import type { ApprovalRequest } from "../../lib/types";
 import { ADO_PAT } from "../../lib/ado-pat-copy";
 import { AdoCapabilityCard } from "./ado-capability-card";
+import { makeApproval } from "../../../test/factories";
 
-const item: ApprovalRequest = {
+const item = makeApproval({
   id: "apr_1",
   run_id: "run_1",
   grant_id: "grant_1",
@@ -31,7 +31,7 @@ const item: ApprovalRequest = {
   },
   state: "PENDING",
   requested_at: new Date().toISOString(),
-};
+});
 
 function draw(tokenWidens?: boolean) {
   render(

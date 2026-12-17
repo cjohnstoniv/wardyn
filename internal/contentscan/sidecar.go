@@ -30,7 +30,12 @@ type sidecarDetector struct {
 
 func newSidecarDetector(url string, client *http.Client) *sidecarDetector {
 	if client == nil {
-		client = &http.Client{Timeout: 2 * time.Second}
+		client = &http.Client{
+			Timeout: 2 * time.Second,
+			// The configured URL is the only recipient of a span's text, so a redirect is
+			// returned as the response, and its non-200 status is a sidecar error.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
 	}
 	return &sidecarDetector{url: url, client: client}
 }

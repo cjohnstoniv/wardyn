@@ -11,6 +11,9 @@ package api
 // policy preview write the plain 400. Review's 400 also names the class the run would get and why it was
 // raised, so the caller sees the floor the image would then have to meet.
 func (s *Server) stepImageBuild(f *runFold, rec *foldRecorder) bool {
+	if isAdoptedRun(*f.req) {
+		return true // no image of the request's to build or register
+	}
 	if f.mode == foldPreflight {
 		return !writePreflightImageRefusal(f.w, f.imageBuildRefusal, f.enforced,
 			blastRadiusRaiseCause(f.confinementRaised),

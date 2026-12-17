@@ -257,8 +257,9 @@ func TestPG_RunComponents_SnapshotAndCascade(t *testing.T) {
 	rows := []types.RunComponent{
 		// RunID and Ordinal are the store's to set, whatever the caller left in them.
 		{RunID: uuid.New(), Ordinal: 7, ComponentID: &saved.ID, Owner: alice, Name: saved.Name, Version: saved.Version,
-			Definition: saved.Definition, SelfDefined: true},
-		{Owner: alice, Name: "", Definition: types.ComponentDefinition{}, SelfDefined: true},
+			Definition: saved.Definition, SelfDefined: true, OwnMCPKey: true},
+		{Owner: alice, Name: "", Definition: types.ComponentDefinition{}, SelfDefined: true, OwnMCPKey: true},
+		// A row recorded without the own-server key mark reads back without it.
 		{ComponentID: &orgID, Name: "org component", Version: 4, Definition: testComponentDefinition()},
 	}
 	if err := st.PutRunComponents(ctx, run.ID, rows); err != nil {

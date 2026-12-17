@@ -1425,6 +1425,23 @@ func TestUIGateway_LauncherScriptShape(t *testing.T) {
 	}
 }
 
+// TestUILauncherScriptPassesPort: the launcher is started with the declared port in WARDYN_UI_PORT (#3397), for every
+// machine kind, and the port it is given is the one the probe checks.
+func TestUILauncherScriptPassesPort(t *testing.T) {
+	for _, kind := range []types.MachineKind{"", types.MachineContainer, types.MachineLinuxVM, types.MachineMacOSVM} {
+		script := uiLauncherScriptFor(kind, "/usr/local/bin/wardyn-ui-novnc", 7000, 0)
+		if !strings.Contains(script, "p=7000\n") {
+			t.Errorf("%q: the script does not set p to the declared port:\n%s", kind, script)
+		}
+		if n := strings.Count(script, `WARDYN_UI_PORT="$p" "$b" >/dev/null 2>&1 </dev/null &`); n != 1 {
+			t.Errorf("%q: %d launches pass WARDYN_UI_PORT=\"$p\", want 1:\n%s", kind, n, script)
+		}
+		if n := strings.Count(script, `"$b"`); n != 2 {
+			t.Errorf("%q: %d uses of the launcher path, want the -x test and the one launch:\n%s", kind, n, script)
+		}
+	}
+}
+
 // TestUIGateway_SeededAppIsWaitedFor runs the probe under a real sh with a fake
 // socat on PATH: the port opens on the third probe and the image has no
 // launcher. A seeded run's startup command is bringing its own app up (#1994),

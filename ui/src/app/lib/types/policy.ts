@@ -160,6 +160,24 @@ export interface ToolRule {
   effect: ToolEffect;
 }
 
+// One argument rule (mirrors types.ToolArgRule / types.ArgPredicate). It names one MCP tool by its exact
+// name, mcp__<server>__<tool>, and lists conditions its call's arguments must meet: `arg` is an RFC 6901
+// JSON pointer into the arguments object, `op` the test and `value` its operand (a scalar for eq, a list of
+// scalars for in, a string for prefix, a number for min and max). It only refuses: a call that passes is
+// then decided by tool_rules.
+export type ArgOp = "eq" | "in" | "prefix" | "min" | "max";
+
+export interface ArgPredicate {
+  arg: string;
+  op: ArgOp;
+  value: unknown;
+}
+
+export interface ToolArgRule {
+  tool: string;
+  when: ArgPredicate[];
+}
+
 // Per-host method and path rules (mirrors types.HostRuleSet / types.HostRule). host_rules is a list of
 // sets, one per layer: every set that names a host must allow a request on it, by first match inside
 // that set. Empty methods or paths match all. "hold" waits for a person to decide the request's host,
@@ -323,6 +341,9 @@ export interface RunPolicySpec {
   // a human more often, or refuse a call the agent wanted. Omitted/empty is
   // today's behaviour exactly — every gated call goes to a human.
   tool_rules?: ToolRule[];
+  // Argument rules that refuse an MCP tool call by its arguments (mirrors Go's RunPolicySpec.ToolArgRules).
+  // They only refuse, and every layer's rules apply.
+  tool_arg_rules?: ToolArgRule[];
   // Declared in-sandbox loopback HTTP apps the UI gateway may relay to the
   // browser (mirrors Go's RunPolicySpec.UIApps). Read-only in the console —
   // ui_apps is operator-authored via the API/YAML, with no editor here.

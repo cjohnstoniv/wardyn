@@ -40,8 +40,9 @@ vi.mock("../../../lib/api/approvals", () => ({ approvals: { listApprovals: () =>
 import { toast } from "sonner";
 import { clearAccountToasts } from "../../../lib/account-toasts";
 import { WorkspaceDetailScreen } from "./workspace-detail";
+import { makeWorkspace } from "../../../../test/factories";
 
-const ws = (over: Partial<Workspace> = {}): Workspace => ({
+const ws = (over: Partial<Workspace> = {}): Workspace => makeWorkspace({
   id: "ws-1",
   name: "payments",
   kind: "repo",

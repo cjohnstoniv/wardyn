@@ -75,22 +75,17 @@ func modelServingDestinations(sc types.SiteConfig) []types.Destination {
 	return parseDestinations(hosts)
 }
 
-// credentialedDestinations is every host that carries a proxy-injected
-// credential on this run from a source other than a component: a grant already
-// on the spec (a policy's, a workspace requirement's), the per-person Azure
-// DevOps lane when it resolves for this caller, and every corporate redirect's
-// target and the public hosts it stands in for. The proxy keeps one credential
-// per bare host and the last one written wins, so a component may never add a
-// second.
+// credentialedDestinations is every host that carries a proxy-injected credential on this run from a source other
+// than a component: a grant already on the spec (a policy's, a workspace requirement's), the per-person Azure DevOps
+// lane when it resolves for this caller, and every corporate redirect's target and the public hosts it stands in for.
+// The proxy keeps one credential per bare host and the last one written wins, so a component may never add a second.
 //
-// A model credential's hosts are not listed: no component host may overlap one
-// at all (servesModel). A credential dispatch authors from a person's captured
-// sign-in on a host no configuration names — the AWS access-portal host of a
-// Bedrock sign-in — is not visible here; dispatch compares again.
+// A model credential's hosts are not listed: no component host may overlap one at all (servesModel). A credential
+// dispatch authors from a person's captured sign-in on a host no configuration names — the AWS access-portal host of
+// a Bedrock sign-in — is not visible here; dispatch compares again.
 //
-// repo and owner are what the Azure DevOps lane resolves from beside the
-// workspace repositories: the run's own repository and adoLaneOwner's answer.
-// The gate asks with the request's; dispatch asks again with the run's, over
+// repo and owner are what the Azure DevOps lane resolves from beside the workspace repositories: the run's own
+// repository and adoLaneOwner's answer. The gate asks with the request's; dispatch asks again with the run's, over
 // the site config it reads then (settleCredentialHosts).
 func credentialedDestinations(sc types.SiteConfig, spec types.RunPolicySpec, repo, owner string) []types.Destination {
 	var hosts []string

@@ -23,7 +23,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/cjohnstoniv/wardyn/internal/db"
-	"github.com/cjohnstoniv/wardyn/internal/notify"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/internal/version"
 )
@@ -40,7 +39,7 @@ func (s PG) Ping(ctx context.Context) error {
 // runReservedCols and runInsertOnlyCols column, in order (TestCreateRunBindsEveryInsertColumn).
 var createRunSQL = `
 		INSERT INTO agent_runs (` + runInsertCols + `, ` + runReservedCols + `, ` + runInsertOnlyCols + `)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,` + runnerPoolFence + `,$44,$45,$46,$47,$48,$49,$50,$51,$52,$53,$54,$55,$56,$57,$58,$59,$60,$61,$62,$63,$64,$65,$66,$67,$68,$69)
+		VALUES (` + runUnitFence + `,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,` + runnerPoolFence + `,$44,$45,$46,$47,$48,$49,$50,$51,$52,$53,$54,$55,$56,$57,$58,$59,$60,$61,$62,$63,$64,$65,$66,$67,$68,$69,$70,$71,$72,$73,$74,$75)
 		RETURNING ` + runCols
 
 // createPortalRunSQL is createRunSQL for a run that mounts a portal's drive (types.AgentRun.PortalDrives): the
@@ -67,16 +66,31 @@ func runInsertFor(r types.AgentRun, plain string) string {
 // admission and the row. $43 and $44 are the pool id and revision columns' own placeholders.
 const runnerPoolFence = `(SELECT id FROM runner_pools WHERE id = $43 AND revision = $44 AND state = 'active' FOR SHARE)`
 
+// runUnitFence is the value of the id column in createRunSQL: the run's id ($1), or, when the run names a unit
+// ($28, unit_id's own placeholder), the id read through the unit's row locked FOR KEY SHARE. An unknown unit id, one
+// with no governance_units row (never made, or deleted), is refused: the id is NULL, which its NOT NULL refuses
+// (runInsertErr: ErrRunUnitGone). agent_runs.unit_id has no foreign key, so this is the fence: a unit delete locks
+// the row FOR UPDATE before it counts the unit's live runs (DeleteGovernanceUnitQ), so it waits for an insert that
+// holds the row and then counts its run, and an insert that waited on the delete reads the row again and finds it
+// gone. FOR KEY SHARE does not wait on a unit edit.
+const runUnitFence = `(CASE WHEN $28::uuid IS NULL THEN $1::uuid ELSE (SELECT $1::uuid FROM governance_units WHERE id = $28 FOR KEY SHARE) END)`
+
 // runInsertErr names a pool-fence failure (ErrRunnerPoolStale, store_runner_pools.go), a portal-fence failure
-// (ErrPortalRevoked) and a Windows licence fence failure (windowsInsertErr); any other error passes through unchanged.
+// (ErrPortalRevoked), a child run's lineage CHECK failure (ErrRunChildDepth), a unit-fence failure (ErrRunUnitGone)
+// and a Windows licence fence failure (windowsInsertErr); any other error passes through unchanged.
 func runInsertErr(err error) error {
 	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.Code == "23502" && pe.TableName == "agent_runs" && pe.ColumnName == "id" {
+		return ErrRunUnitGone // runUnitFence
+	}
 	if errors.As(err, &pe) && pe.Code == "23514" {
 		switch cn := pe.ConstraintName; {
 		case cn == "agent_runs_runner_pool_binding":
 			return ErrRunnerPoolStale
 		case cn == "agent_runs_portal_drive_fence":
 			return ErrPortalRevoked
+		case cn == "agent_runs_child_lineage_check":
+			return ErrRunChildDepth
 		case strings.HasPrefix(cn, "windows_"):
 			return windowsInsertErr(cn)
 		}
@@ -122,6 +136,7 @@ func (s PG) CreateRun(ctx context.Context, r types.AgentRun) (types.AgentRun, er
 			return e
 		}
 		out.Containers = r.Containers
+		out.PodAdoption = r.PodAdoption
 		if !keep {
 			return nil
 		}
@@ -130,13 +145,17 @@ func (s PG) CreateRun(ctx context.Context, r types.AgentRun) (types.AgentRun, er
 	}
 	// A run with an Idempotency-Key or extra containers takes the transaction path too, so the key and the
 	// containers bind with the insert.
-	if r.LaunchIntent != nil || len(r.Containers) > 0 || len(r.InputIDs) > 0 || hasRunCreateKey(ctx) {
+	if r.LaunchIntent != nil || len(r.Containers) > 0 || len(r.InputIDs) > 0 || r.PodAdoption != nil || r.ParentRunID != nil || hasRunCreateKey(ctx) {
 		err = s.createRunWithIntent(ctx, write)
 	} else {
 		err = s.guarded(ctx, write)
 	}
 	return out, runInsertErr(err)
 }
+
+// ErrRunUnitGone is a run insert's refusal of an unknown unit id: the governance unit the run names has no
+// governance_units row, never made or deleted (runUnitFence).
+var ErrRunUnitGone = errors.New("store: the run's governance unit does not exist")
 
 // ErrRunCapReached is CreateRunUnderCap's refusal: the deployment already holds
 // its cap of non-terminal runs.
@@ -231,6 +250,7 @@ func (s PG) CreateRunUnderCap(ctx context.Context, r types.AgentRun, limit int) 
 		return types.AgentRun{}, err
 	}
 	created.Containers = r.Containers
+	created.PodAdoption = r.PodAdoption
 	if keep {
 		if created, err = insertLaunchIntent(ctx, tx, created, r.LaunchIntent); err != nil {
 			return types.AgentRun{}, err
@@ -329,7 +349,8 @@ func (s PG) createRunArgs(r types.AgentRun) ([]any, error) {
 		r.Preset, r.PresetVersion, r.OperatorOwned, r.CreatedVia, r.DiskMiB,
 		string(r.Placement), r.PlacementFilled, r.RunnerID, string(r.EvidenceSource), string(r.Experience),
 		r.LifetimeCapAt, string(r.LifetimeCapSource), r.RunnerPoolID, r.RunnerPoolRevision, string(r.RunnerPoolSelection), r.RunnerPoolExecutor, r.HumanAuthor, walls,
-		string(r.MachineKind.Normalize()), r.BreakGlass, restrictionIDsParam(r.RestrictionIDs), serviceJSON, string(r.Shape), r.ImageInput, r.CorrelationID, viaActor, r.SiteID, string(r.GPU), r.Model, r.TraceID,
+		string(r.MachineKind.Normalize()), r.BreakGlass, restrictionIDsParam(r.RestrictionIDs), serviceJSON, string(r.Shape), r.ImageInput, r.CorrelationID, viaActor, r.SiteID, string(r.GPU), r.Model, r.TraceID, r.CreatedViaTrust,
+		r.ParentRunID, r.RootRunID, r.ChildDepth, r.Client, r.Environment,
 		r.Reserved.CPUMillis, r.Reserved.MemoryMiB, r.Reserved.DiskMiB,
 		localFolder, vmMachine, wallPreset, imageAdmission, r.PortalDrives, r.LaunchGoverned,
 	}, nil
@@ -538,7 +559,8 @@ func (s PG) TouchRun(ctx context.Context, id uuid.UUID) error {
 // so a column appended to runInsertCols reaches both lists at once.
 const runInsertCols = `id, created_at, updated_at, created_by, agent, repo, task, policy_id, confinement_class, state, spiffe_id, runner_target, sandbox_ref, interactive, workspace_path, workspace_id, source_id, image, auto_stop_after_sec, agent_exec_id, title, description, workspace_ids, autonomy_level, ` +
 	`ends_at, wait_budget_sec, run_limits, unit_id, model_provider_id, user_type, preset, preset_version, operator_owned, created_via, disk_mib, placement, placement_filled, runner_id, ` +
-	`evidence_source, experience, lifetime_cap_at, lifetime_cap_source, runner_pool_id, runner_pool_revision, runner_pool_selection, runner_pool_executor, human_author, inner_walls, machine_kind, break_glass, restriction_ids, service, shape, image_input, correlation_id, created_via_actor, site_id, gpu, model, trace_id`
+	`evidence_source, experience, lifetime_cap_at, lifetime_cap_source, runner_pool_id, runner_pool_revision, runner_pool_selection, ` +
+	`runner_pool_executor, human_author, inner_walls, machine_kind, break_glass, restriction_ids, service, shape, image_input, correlation_id, created_via_actor, site_id, gpu, model, trace_id, created_via_trust, parent_run_id, root_run_id, child_depth, client, environment`
 
 // runReservedCols are what a run holds on its runner (0174, types.AgentRun.Reserved): written at
 // insert and summed by runnerUsageSQL, never read back into a run.
@@ -558,9 +580,9 @@ const runCols = runInsertCols + `, failure_hint, status_detail, lost_at, lost_re
 	`COALESCE(proxy_addr, '') AS proxy_addr, data_out, portal_drives, launch_governed, ` +
 	`usage_cpu_seconds, usage_peak_memory_bytes, usage_source, usage_sampled_at, usage_final, usage_overflow, exit_code, recording_output`
 
-// scanRun is the ONE reader for runCols. A new column is appended to
-// runInsertCols/runCols and to the end of this Scan — appending is the one edit
-// that can't silently transpose two same-typed columns past the compiler.
+// scanRun is the ONE reader for runCols. A new column is appended to runInsertCols/runCols
+// and to the Scan at the same position (runInsertCols' columns first, then the runCols-only
+// ones), so the Scan's order is runCols' order.
 func scanRun(row pgx.Row) (types.AgentRun, error) {
 	var r types.AgentRun
 	var cc, state, autonomyLevel, lostReason, pausedReason, placement, evidenceSource, experience, capSource, poolSelection, notRecorded, machineKind, recordingLevel, shape, gpu string
@@ -576,7 +598,8 @@ func scanRun(row pgx.Row) (types.AgentRun, error) {
 		&r.EndsAt, &r.WaitBudgetSec, &limitsRaw, &r.UnitID, &r.ModelProviderID, &r.UserType,
 		&r.Preset, &r.PresetVersion, &r.OperatorOwned, &r.CreatedVia, &r.DiskMiB,
 		&placement, &r.PlacementFilled, &r.RunnerID, &evidenceSource, &experience, &r.LifetimeCapAt, &capSource,
-		&r.RunnerPoolID, &r.RunnerPoolRevision, &poolSelection, &r.RunnerPoolExecutor, &r.HumanAuthor, &wallsRaw, &machineKind, &r.BreakGlass, &r.RestrictionIDs, &serviceRaw, &shape, &r.ImageInput, &r.CorrelationID, &viaActorRaw, &r.SiteID, &gpu, &r.Model, &r.TraceID,
+		&r.RunnerPoolID, &r.RunnerPoolRevision, &poolSelection, &r.RunnerPoolExecutor, &r.HumanAuthor, &wallsRaw, &machineKind, &r.BreakGlass, &r.RestrictionIDs, &serviceRaw, &shape, &r.ImageInput, &r.CorrelationID, &viaActorRaw, &r.SiteID, &gpu, &r.Model, &r.TraceID, &r.CreatedViaTrust,
+		&r.ParentRunID, &r.RootRunID, &r.ChildDepth, &r.Client, &r.Environment,
 		&r.FailureHint, &r.StatusDetail, &r.LostAt, &lostReason, &containmentErr, &r.ContainmentErrorAt, &r.EndedAt,
 		&r.PausedAt, &pausedReason, &r.ActiveAt, &r.EndTightenedAt, &r.AdmittedAt, &notRecorded, &vmMachineRaw, &recordingLevel, &r.ImageArches, &serviceStatusRaw,
 		&wallPresetRaw, &r.PolicyDigest, &imageAdmissionRaw, &r.ProxyAddr, &dataOut, &r.PortalDrives, &r.LaunchGoverned,
@@ -766,67 +789,6 @@ func scanGrant(row pgx.Row) (types.CredentialGrant, error) {
 }
 
 // ApprovalRequest
-
-// CreateApproval inserts a new approval request. With approval notifications configured it also
-// inserts the approval's outbox rows in the same transaction, so no crash can leave an approval nobody
-// was told about; without them the INSERT is the only write.
-func (s PG) CreateApproval(ctx context.Context, a types.ApprovalRequest) (types.ApprovalRequest, error) {
-	scopeJSON, err := json.Marshal(a.RequestedScope)
-	if err != nil {
-		return types.ApprovalRequest{}, fmt.Errorf("store: marshal approval scope: %w", err)
-	}
-	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return types.ApprovalRequest{}, fmt.Errorf("store: begin approval tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	profileID, err := admitApproval(ctx, tx, a.RunID)
-	if err != nil {
-		return types.ApprovalRequest{}, err
-	}
-	// The store names the policy the raiser enforces, under the subject's lock; a caller's stamp is never kept.
-	stamp, err := raiseStampTx(ctx, tx, a.RunID, a.Kind)
-	if err != nil {
-		return types.ApprovalRequest{}, err
-	}
-	// A zero RequestedAt (pgx sends Go's zero time as 0001-01-01, never NULL) means the database's
-	// clock, so the raise and its rejoin stamp share one; an explicit time is stored as given.
-	// INSERT omits decision_scope/decision_expires_at: their SQL DEFAULTs already
-	// mean "no decision"; RETURNING names them so the caller sees those defaults.
-	const q = `
-		INSERT INTO approvals (` + approvalInsertCols + `)
-		VALUES ($1,$2,$3,$4,$5,$6,COALESCE(NULLIF($7::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),$8,$9,$10,$11,$12,$13,$14)
-		RETURNING ` + approvalCols
-	out, err := scanApproval(tx.QueryRow(ctx, q,
-		a.ID, a.RunID, a.GrantID, string(a.Kind), scopeJSON, string(a.State), a.RequestedAt,
-		a.DecidedAt, a.DecidedBy, a.MintedJTI, a.Reason, stamp.Generation, stamp.Digest, stamp.MCPServer,
-	))
-	if err != nil {
-		// A partial unique index rejecting the insert means a concurrent raise
-		// already persisted the open PENDING row; surface a sentinel so
-		// RequestApproval can dedup to the winner instead of erroring. The deferred
-		// rollback is what makes the loser enqueue nothing.
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-			return types.ApprovalRequest{}, ErrDuplicatePending
-		}
-		return types.ApprovalRequest{}, err
-	}
-	enq := notify.NewEnqueue(out.Kind, profileID)
-	var raised, queued int64
-	if enq.On() {
-		const src = `WITH ins AS (SELECT $1::uuid AS id, $2::uuid AS run_id, $3::timestamptz AS requested_at)`
-		args := append([]any{out.ID, out.RunID, out.RequestedAt}, enq.Args()...)
-		if err := tx.QueryRow(ctx, src+enq.Tail(4), args...).Scan(&raised, &queued); err != nil {
-			return types.ApprovalRequest{}, fmt.Errorf("store: enqueue approval notifications: %w", err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return types.ApprovalRequest{}, fmt.Errorf("store: commit approval: %w", err)
-	}
-	enq.Done(ctx, out.ID, out.RunID, raised, queued)
-	return out, nil
-}
 
 // GetApproval returns the approval for id, or ErrNotFound.
 func (s PG) GetApproval(ctx context.Context, id uuid.UUID) (types.ApprovalRequest, error) {

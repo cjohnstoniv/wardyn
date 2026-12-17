@@ -159,15 +159,33 @@ func readableTemplate(w http.ResponseWriter, r *http.Request, ts store.TemplateS
 	return t, true
 }
 
+// handleListTemplates is GET /templates, paginated by ?limit=&offset= (see parseListPage) in name order.
+// The store cuts the page after the visibility test, so only the page's documents are read and decoded.
+// X-Wardyn-Truncated says another page follows.
 func (s *Server) handleListTemplates(w http.ResponseWriter, r *http.Request) {
 	ts, c, _, ok := s.templateRoute(w, r, false)
 	if !ok {
 		return
 	}
-	rows, err := ts.ListTemplatesVisible(r.Context(), c.actor.Person, c.actor.Groups)
+	page, ok := parseListPage(w, r, defaultListLimit)
+	if !ok {
+		return
+	}
+	// A group snapshot that cannot be verified reads no group template (types.TemplateAuthorize), so the
+	// store is not asked for any: the page then holds only rows the caller may read.
+	groups := c.actor.Groups
+	if c.actor.GroupsTruncated {
+		groups = nil
+	}
+	rows, truncated, err := pagedItems(page, func(p store.Page) ([]types.RunTemplate, error) {
+		return ts.ListTemplatesVisible(r.Context(), c.actor.Person, groups, p)
+	}, nil)
 	if err != nil {
 		writeServerError(w, r, "list templates", err)
 		return
+	}
+	if truncated {
+		w.Header().Set("X-Wardyn-Truncated", "true")
 	}
 	out := client.TemplateList{Templates: []client.TemplateSummary{}, Publish: c.publish()}
 	labelled := slices.Clone(out.Publish.Groups)

@@ -11,23 +11,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// The Claude sign-in image is a core prerequisite for the anthropic_subscription
-// model-provider kind (multi-provider design 2.2): the container-login sandbox
-// needs the vendor CLI image (agent-claude-code), which Wardyn does not publish
-// (deploy/images/THIRD-PARTY-TERMS.md) and cannot: an operator who wants the
-// kind must build it locally and pin it via WARDYN_AGENT_IMAGES.
+// The Claude sign-in image is a core prerequisite for the anthropic_subscription model-provider kind (multi-provider
+// design 2.2): the container-login sandbox needs the vendor CLI image (agent-claude-code), which Wardyn does not
+// publish (deploy/images/THIRD-PARTY-TERMS.md) and cannot: an operator who wants the kind must build it locally and
+// pin it via WARDYN_AGENT_IMAGES.
 //
-// "Resolves" is two-part: the pin must be SET (WARDYN_AGENT_IMAGES["claude-code"]),
-// and, when the wired Runner can confirm its own local image store
-// (runner.ImageChecker — the docker substrate), the pinned ref must actually be
-// PRESENT there. A pin alone is not enough on this repo's own compose/run-host
-// defaults, which bake in a claude-code pin unconditionally (deploy/compose/
-// docker-compose.yaml, scripts/run-host.sh) whether or not the image has ever
-// been built — the live check is what tells "pinned" from "built". A Runner
-// that cannot answer (unwired, or a substrate with no local cache notion — k8s
-// pulls fresh per launch) is trusted: a missing image there surfaces at the
-// login run itself, naming the image, which is cheaper than a false warning on
-// every k8s install.
+// "Resolves" is two-part: the pin must be SET (WARDYN_AGENT_IMAGES["claude-code"]), and, when the wired Runner can
+// confirm its own local image store (runner.ImageChecker — the docker substrate), the pinned ref must actually be
+// PRESENT there. A pin alone is not enough on this repo's own compose/run-host defaults, which bake in a claude-code
+// pin unconditionally (deploy/compose/ docker-compose.yaml, scripts/run-host.sh) whether or not the image has ever
+// been built — the live check is what tells "pinned" from "built". A Runner that cannot answer (unwired, or a
+// substrate with no local cache notion — k8s pulls fresh per launch) is trusted: a missing image there surfaces at
+// the login run itself, naming the image, which is cheaper than a false warning on every k8s install.
 
 // claudeSignInBaseImageFix is the row's next step for the installer's agent-base pin:
 // a one-line install has no clone, so no make target.

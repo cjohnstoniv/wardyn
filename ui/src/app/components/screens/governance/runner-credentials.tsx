@@ -50,6 +50,7 @@ import type { GovernanceChange } from "../../../lib/types";
 import { Ban } from "lucide-react";
 import { Note } from "./display";
 import { SubmittedNote } from "./submitted-note";
+import { Notice } from "../../wardyn/notice";
 
 // The credential, the three options, then what people see: one grid for the header and every row.
 // Joined from single tokens: the no-own-copy scan reads any quoted run of words as prose.
@@ -435,20 +436,22 @@ function ClassRow({
         </div>
       </RadioGroup>
       {exceptions.length > 0 && (
-        <div data-testid={`dc-${cls}-exceptions`} className="mx-6 mb-4 flex flex-col gap-1 rounded-r-lg border-l-2 border-warning/50 bg-warning-subtle px-2.5 py-1.5">
-          {exceptions.map(({ trust, cp }) => (
-            <div key={trust} className="flex flex-col gap-0.5">
-              <div className="flex flex-wrap items-center gap-2 text-sm">
-                <Chip tone="warning">{DELIVERY.EXCEPTION_CHIP}</Chip>
-                <span className="font-medium text-foreground">{TRUST_LABEL[trust]}</span>
-                <span className="text-muted-foreground">·</span>
-                <span className="text-foreground">{DELIVERY.MODE[cp.mode as EditableMode]}</span>
+        <Notice tone="warning" compact data-testid={`dc-${cls}-exceptions`} className="mx-6 mb-4">
+          <div className="flex flex-col gap-1">
+            {exceptions.map(({ trust, cp }) => (
+              <div key={trust} className="flex flex-col gap-0.5">
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <Chip tone="warning">{DELIVERY.EXCEPTION_CHIP}</Chip>
+                  <span className="font-medium text-foreground">{TRUST_LABEL[trust]}</span>
+                  <span className="text-muted-foreground">·</span>
+                  <span className="text-foreground">{DELIVERY.MODE[cp.mode as EditableMode]}</span>
+                </div>
+                {postureText(cp) && <p className="text-xs">{postureText(cp)}</p>}
               </div>
-              {postureText(cp) && <p className="text-xs text-muted-foreground">{postureText(cp)}</p>}
-            </div>
-          ))}
-          <p className="text-xs text-muted-foreground">{DELIVERY.EXCEPTION_KEPT}</p>
-        </div>
+            ))}
+            <p className="text-xs">{DELIVERY.EXCEPTION_KEPT}</p>
+          </div>
+        </Notice>
       )}
       {resident && (
         <div className="px-6 pb-4">

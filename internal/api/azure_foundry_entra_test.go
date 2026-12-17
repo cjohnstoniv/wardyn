@@ -20,7 +20,6 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/broker"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/test/entrafake"
 )
@@ -41,9 +40,34 @@ const (
 // azureSiteStore serves a mutable site config, so a row can change, move or
 // vanish under a live sign-in. Everything else is the nil embedded Store.
 type azureSiteStore struct {
-	store.Store
+	unsupportedRunStore
 	mu sync.Mutex
 	sc types.SiteConfig
+	// spent is the shared single-use record of endpoint sign-in states; spendErr fails the write.
+	spent    map[string]time.Time
+	spendErr error
+}
+
+func (s *azureSiteStore) SpendEndpointOIDCState(_ context.Context, digest string, expires time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.spendErr != nil {
+		return false, s.spendErr
+	}
+	if _, used := s.spent[digest]; used {
+		return false, nil
+	}
+	if s.spent == nil {
+		s.spent = map[string]time.Time{}
+	}
+	s.spent[digest] = expires
+	return true, nil
+}
+
+func (s *azureSiteStore) spentCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.spent)
 }
 
 // azureSiteStore: a paused run's resume re-checks the owner's capabilities (extendRefusal), with no grant rows and every kind off.

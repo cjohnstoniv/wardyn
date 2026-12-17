@@ -18,7 +18,7 @@ import (
 // sweep. It embeds store.Store (nil) so it does NOT satisfy RunWatcherLeaser —
 // hasLease is false, exactly the single-process demo path.
 type sandboxOrphanStore struct {
-	store.Store
+	unsupportedRunStore
 	runs      []types.AgentRun
 	listCalls int
 }

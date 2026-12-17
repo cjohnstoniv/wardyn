@@ -22,6 +22,7 @@ import { Chip } from "../../wardyn/primitives";
 import { EmptyState, TableSkeleton } from "../../wardyn/states";
 import { CollapsibleCard } from "../../wardyn/collapsible-card";
 import { ModelProviderEditor } from "./model-provider-editor";
+import { Notice } from "../../wardyn/notice";
 
 // The GET snapshot is kept whole: the editor (#537, #538) writes the whole
 // document back with its ETag.
@@ -200,15 +201,15 @@ function Rows({
   return (
     <div className="space-y-2">
       {unserved.map((h) => (
-        <p key={h.id} className="rounded-lg border border-info/25 bg-info-subtle px-3 py-2 text-meta text-info">
+        <Notice key={h.id} tone="info" compact>
           {M.HARNESS_UNSERVED(h.display)}
-        </p>
+        </Notice>
       ))}
       <ul className="divide-y divide-border rounded-lg border border-border">{rows}</ul>
       {offDefaults.map((line) => (
-        <p key={line} className="rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2 text-meta text-warning">
+        <Notice key={line} tone="warning" compact>
           {line}
-        </p>
+        </Notice>
       ))}
     </div>
   );

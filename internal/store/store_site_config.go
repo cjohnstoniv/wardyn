@@ -55,6 +55,24 @@ func (s PG) PutSiteConfig(ctx context.Context, cfg types.SiteConfig) (types.Site
 	return PutSiteConfigQ(ctx, s.Pool, cfg)
 }
 
+// PutSiteConfigAudited is PutSiteConfig that appends rows, already prepared, on the same transaction: the config is
+// stored only with its audit rows, and a row that cannot be appended leaves it as it was.
+func (s PG) PutSiteConfigAudited(ctx context.Context, cfg types.SiteConfig, rows []types.AuditEvent) (types.SiteConfig, error) {
+	var out types.SiteConfig
+	err := s.inTx(ctx, func(q Querier) (err error) {
+		if out, err = PutSiteConfigQ(ctx, q, cfg); err != nil {
+			return err
+		}
+		for i := range rows {
+			if err = AppendPreparedAuditQ(ctx, q, &rows[i]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
 // PutSiteConfigQ is PutSiteConfig on q. A held governance change applies
 // through it inside the decision transaction. Each provider row's service grant is lifted out into its own
 // stored key and attached again on every read (store_service_grant.go).

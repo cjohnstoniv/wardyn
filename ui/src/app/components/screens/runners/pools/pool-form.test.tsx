@@ -30,6 +30,7 @@ import { HttpError } from "../../../../lib/api/core";
 import { setField } from "../../../../../test/set-field";
 import { member, pool, remoteRunner } from "./pool-test-fixtures";
 import { PoolFormScreen } from "./pool-form";
+import { POOL_FORM, POOL_DRAWER } from "../../../wardyn/copy/runner-pools";
 
 const MINE = pool({ id: "p-lap", name: "Laptop", scope: "user", owner: "dana@example.com", limits: { background: { lifetime: { default_sec: 7200, max_sec: 43200 } }, barriers: ["CC1", "CC2"] } });
 
@@ -127,7 +128,7 @@ describe("new user pool", () => {
   it("refuses an empty name, a missing half of an amount and fractional disk, and sends nothing", async () => {
     renderAt("/account/pools/new", "mine");
     await userEvent.click(screen.getByRole("button", { name: "Create pool" }));
-    expect(screen.getAllByRole("alert")[0]).toHaveTextContent("Name the pool in 1 to 64 characters, without leading or trailing spaces.");
+    expect(screen.getAllByRole("alert")[0]).toHaveTextContent(POOL_FORM.ERR_NAME);
     expect(field("Name")).toHaveAttribute("aria-invalid", "true");
     setField(field("Name"), "Laptop");
     setField(field("Background tasks, CPU (CPUs), Default"), "2");
@@ -142,13 +143,13 @@ describe("new user pool", () => {
   it("needs a run type and a barrier", async () => {
     renderAt("/account/pools/new", "mine");
     setField(field("Name"), "Laptop");
-    await userEvent.click(screen.getByRole("checkbox", { name: "Background tasks" }));
+    await userEvent.click(screen.getByRole("checkbox", { name: POOL_DRAWER.BACKGROUND }));
     await userEvent.click(screen.getByRole("checkbox", { name: "Interactive environments" }));
     await userEvent.click(screen.getByRole("checkbox", { name: "Fence" }));
     await userEvent.click(screen.getByRole("checkbox", { name: "Wall" }));
     await userEvent.click(screen.getByRole("button", { name: "Create pool" }));
-    expect(screen.getByText("A pool allows at least one run type: choose background, interactive or both.", { selector: "p[role=alert]" })).toBeInTheDocument();
-    expect(screen.getByText("A pool allows at least one barrier.", { selector: "p[role=alert]" })).toBeInTheDocument();
+    expect(screen.getByText(POOL_FORM.ERR_TYPES, { selector: "p[role=alert]" })).toBeInTheDocument();
+    expect(screen.getByText(POOL_FORM.ERR_BARRIERS, { selector: "p[role=alert]" })).toBeInTheDocument();
   });
 });
 

@@ -31,28 +31,65 @@ const (
 	authFailedServiceSponsorInactive  = "service_sponsor_inactive"
 )
 
-// serviceIdentityCtxKey carries the service identity that authenticated the request and its sponsor.
+// serviceIdentityCtxKey carries the service identity that authenticated the request and the sponsor it speaks for.
 type serviceIdentityCtxKey struct{}
 
 type serviceIdentityCtx struct {
+	// sponsor is the person the request speaks for: the sponsor its token was made under.
 	name, sponsor string
 	// since is the sponsor_since of the row the request's token was admitted against. It is zero on a
 	// context rebuilt for a queued launch, whose start checks the identity itself (queueOwnerLive).
 	since time.Time
+	// sponsorSince is when sponsor began holding the sponsorship the token was made under; zero, like since,
+	// on a context rebuilt for a queued launch.
+	sponsorSince time.Time
+	// controller is set when the request's token was admitted for an identity controller (withServiceAdmitted).
+	controller bool
+	// requester and requesterSince are the sponsorship through which the person who asked for a launch reached the
+	// service (withServiceRequester); empty when they reached it on their own standing.
+	requester      string
+	requesterSince time.Time
 }
 
-// withServiceIdentity marks ctx as a request made by service identity name, sponsored by sponsor. The
+// withServiceIdentity marks ctx as a request made by service identity name, speaking for sponsor. The
 // sponsor rides audit.WithSponsor too, so the recorder chain stamps data.sponsor on every row.
 func withServiceIdentity(ctx context.Context, name, sponsor string) context.Context {
-	return withServiceAdmitted(ctx, types.ServiceIdentity{Name: name, Sponsor: sponsor})
+	return withServiceAdmitted(ctx, types.ServiceIdentity{Name: name}, sponsor, time.Time{})
 }
 
 // withServiceAdmitted is withServiceIdentity for a request whose token was admitted against si, the
-// identity's live row. It also keeps si's sponsor_since, which the request's own writes are held to
-// (ownerGuard), so one that reaches the store after a suspension, retirement or sponsor change is refused.
-func withServiceAdmitted(ctx context.Context, si types.ServiceIdentity) context.Context {
-	ctx = context.WithValue(ctx, serviceIdentityCtxKey{}, serviceIdentityCtx{name: si.Name, sponsor: si.Sponsor, since: si.SponsorSince})
-	return audit.WithSponsor(ctx, si.Sponsor)
+// identity's live row, speaking for sponsor, who has held a sponsorship of si since sponsorSince. It also
+// keeps si's sponsor_since, which the request's own writes are held to (ownerGuard), so one that reaches the
+// store after a suspension, retirement, sponsor change or the end of sponsor's sponsorship is refused.
+func withServiceAdmitted(ctx context.Context, si types.ServiceIdentity, sponsor string, sponsorSince time.Time) context.Context {
+	ctx = context.WithValue(ctx, serviceIdentityCtxKey{}, serviceIdentityCtx{name: si.Name, sponsor: sponsor, since: si.SponsorSince,
+		sponsorSince: sponsorSince, controller: si.Controller})
+	return audit.WithSponsor(ctx, sponsor)
+}
+
+// withServiceRequester adds by, the sponsorship through which the person who asked reached the service, to ctx, a
+// service launch's (withServiceAdmitted): the launch's writes are held to it as well (ownerGuard). A zero by adds
+// nothing.
+func withServiceRequester(ctx context.Context, by store.ServiceRequester) context.Context {
+	v, ok := ctx.Value(serviceIdentityCtxKey{}).(serviceIdentityCtx)
+	if !ok || by.Person == "" {
+		return ctx
+	}
+	v.requester, v.requesterSince = by.Person, by.Since
+	return context.WithValue(ctx, serviceIdentityCtxKey{}, v)
+}
+
+// serviceRequesterFromContext reports the sponsorship withServiceRequester added to ctx, when it did.
+func serviceRequesterFromContext(ctx context.Context) (person string, since time.Time, ok bool) {
+	v, ok := ctx.Value(serviceIdentityCtxKey{}).(serviceIdentityCtx)
+	return v.requester, v.requesterSince, ok && v.requester != ""
+}
+
+// serviceSponsorshipFromContext reports the sponsor ctx's service request speaks for and since when they have held
+// that sponsorship, when its token was admitted. A context rebuilt for a queued launch carries none.
+func serviceSponsorshipFromContext(ctx context.Context) (sponsor string, since time.Time, ok bool) {
+	v, ok := ctx.Value(serviceIdentityCtxKey{}).(serviceIdentityCtx)
+	return v.sponsor, v.sponsorSince, ok && !v.sponsorSince.IsZero()
 }
 
 // serviceAdmittedFromContext reports the service identity ctx's request was admitted as and the
@@ -62,7 +99,14 @@ func serviceAdmittedFromContext(ctx context.Context) (name string, since time.Ti
 	return v.name, v.since, ok && !v.since.IsZero()
 }
 
-// serviceIdentityFromContext reports the service identity ctx's request was made by, when it was.
+// serviceControllerFromContext reports whether ctx's request was admitted for an identity controller.
+func serviceControllerFromContext(ctx context.Context) bool {
+	v, ok := ctx.Value(serviceIdentityCtxKey{}).(serviceIdentityCtx)
+	return ok && v.controller
+}
+
+// serviceIdentityFromContext reports the service identity ctx's request was made by, and the sponsor it speaks
+// for, when it was.
 func serviceIdentityFromContext(ctx context.Context) (name, sponsor string, ok bool) {
 	v, ok := ctx.Value(serviceIdentityCtxKey{}).(serviceIdentityCtx)
 	return v.name, v.sponsor, ok
@@ -120,11 +164,21 @@ var serviceAllowed = map[string]bool{
 	"POST /api/v1/base-images": true,
 }
 
+// controllerAllowed is the whole of what an identity controller's token may reach: its own reach, and the
+// suspend, resume and retire of a service identity (identityControlDoor serves the last two). Anything else,
+// including any route added later, answers 403 service_scope.
+var controllerAllowed = map[string]bool{
+	"GET /api/v1/me": true,
+	"PATCH /api/v1/service-identities/{name}":  true,
+	"DELETE /api/v1/service-identities/{name}": true,
+}
+
 // serviceScopeRefusal is the 403 body a service identity's token gets on any other route.
 const serviceScopeRefusal = "A service identity cannot reach this action"
 
 // verifyServiceToken is verifyAPIToken's check of a token whose principal is a service identity's: the
-// identity's live record and its sponsor's session. A refusal is tokenRefused with its auth.fail reason on
+// identity's live record and the session of the sponsor the token was made under, who must still hold that
+// sponsorship. A refusal is tokenRefused with its auth.fail reason on
 // the returned request, so every refusal is the one 401 of an unknown token (no oracle for which check
 // failed); a store failure is a written 503.
 func (s *Server) verifyServiceToken(w http.ResponseWriter, r *http.Request, t types.APIToken) (*types.ServiceIdentity, *http.Request, tokenVerdict) {
@@ -149,18 +203,21 @@ func (s *Server) verifyServiceToken(w http.ResponseWriter, r *http.Request, t ty
 	if err != nil {
 		return unavailable("service identity", err)
 	}
-	// A token at or before sponsor_since is not a credential: a mint whose row committed after a sponsor
-	// change's revoke snapshot still never authenticates, the cutoff rule apiTokenAuth applies to a session.
-	if !si.Usable() || !t.CreatedAt.After(si.SponsorSince) {
+	// A token at or before sponsor_since, or before its sponsor's own sponsorship began, is not a credential: a
+	// mint whose row committed after a sponsor change's revoke snapshot still never authenticates, the cutoff
+	// rule apiTokenAuth applies to a session. A token whose sponsor no longer holds the sponsorship it was made
+	// under is not one either.
+	p, since := si.TokenSponsorship(t)
+	if !si.Usable() || !t.CreatedAt.After(si.SponsorSince) || !t.CreatedAt.After(since) || !si.HoldsSponsorship(p, since) {
 		return reject(authFailedServiceIdentityInactive)
 	}
-	// The sponsor's session state, read on every request (epoch -1: a session-only cut leaves a token
+	// The token's sponsor's session state, read on every request (epoch -1: a session-only cut leaves a token
 	// working, as for the sponsor's own). A deployment with no revocation store has no sponsor to ask:
 	// fail closed.
 	if s.cfg.SessionRevocations == nil {
 		return reject(authFailedServiceSponsorInactive)
 	}
-	status, rerr := oidc.CheckSession(ctx, s.cfg.SessionRevocations, si.Sponsor, "", oidc.Issue{At: t.CreatedAt, Seq: t.RevSeq}, -1)
+	status, rerr := oidc.CheckSession(ctx, s.cfg.SessionRevocations, p, "", oidc.Issue{At: t.CreatedAt, Seq: t.RevSeq}, -1)
 	if rerr != nil {
 		return unavailable("session-revocation", rerr)
 	}
@@ -178,14 +235,30 @@ func (s *Server) serviceTokenAuth(w http.ResponseWriter, r *http.Request, t type
 	// sequence rides the request as an API token's does, so a queued launch, an event stream or a terminal
 	// this request opens is ordered against the sponsor's cuts by that sequence and not by two clocks.
 	ctx := oidc.WithRevocationSeq(withHumanIdentity(r.Context(), t.Principal, "", oidc.RoleUser, si.UserType, []string{}, false), t.Principal, t.RevSeq)
-	r = r.WithContext(withServiceTokenExpiry(withAPITokenID(withServiceAdmitted(ctx, si), t.ID), t.ExpiresAt))
-	if rctx := chi.RouteContext(r.Context()); rctx == nil || !serviceAllowed[r.Method+" "+rctx.RoutePattern()] {
-		d := authz.Deny(authz.ReasonServiceScope, r.URL.Path, serviceScopeRefusal)
-		writeErrorReason(w, d.Status, string(d.Reason), d.Sentence)
-		s.recordRefusal(r.Context(), r, d)
+	sponsor, since := si.TokenSponsorship(t)
+	r = r.WithContext(withServiceTokenExpiry(withAPITokenID(withServiceAdmitted(ctx, si, sponsor, since), t.ID), t.ExpiresAt))
+	allowed := serviceAllowed
+	if si.Controller {
+		allowed = controllerAllowed
+	}
+	if rctx := chi.RouteContext(r.Context()); rctx == nil || !allowed[r.Method+" "+rctx.RoutePattern()] {
+		s.refuseServiceScope(w, r)
 		return
 	}
+	if t.Kind == types.APITokenKindAPIRuns {
+		var ok bool
+		if r, ok = s.apiRunsTokenScope(w, r, t); !ok {
+			return
+		}
+	}
 	next.ServeHTTP(w, r)
+}
+
+// refuseServiceScope answers a route a service token may not reach: the 403 service_scope, recorded.
+func (s *Server) refuseServiceScope(w http.ResponseWriter, r *http.Request) {
+	d := authz.Deny(authz.ReasonServiceScope, r.URL.Path, serviceScopeRefusal)
+	writeErrorReason(w, d.Status, string(d.Reason), d.Sentence)
+	s.recordRefusal(r.Context(), r, d)
 }
 
 // serviceTokenExpiryCtxKey carries the expiry of the service token that authenticated the request
@@ -214,8 +287,8 @@ func isServicePrincipal(p string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(p)), types.ServicePrincipalPrefix)
 }
 
-// requestSponsor is the sponsor claim of a run created by this request: the sponsor of the service
-// identity that made it, else creator itself.
+// requestSponsor is the sponsor claim of a run created by this request: the sponsor the service identity's
+// request speaks for (the one its token was made under), else creator itself.
 func requestSponsor(ctx context.Context, creator string) string {
 	if _, sponsor, ok := serviceIdentityFromContext(ctx); ok {
 		return sponsor
@@ -223,25 +296,100 @@ func requestSponsor(ctx context.Context, creator string) string {
 	return creator
 }
 
-// errServiceRetired is runSponsor's refusal for a run of a retired service identity: it stops renewing and
+// errServiceRetired is liveRunSponsor's refusal for a run of a retired service identity: it stops renewing and
 // cannot be revived, as the identity's tokens and credentials are gone.
 var errServiceRetired = errors.New("the service identity is retired")
 
-// runSponsor is the sponsor a re-minted run identity for creator carries, read from the service identity's
-// row so a sponsor change reaches it; creator itself for a person. A retired service has none: errServiceRetired.
-func (s *Server) runSponsor(ctx context.Context, creator string) (string, error) {
-	name, isService := strings.CutPrefix(creator, types.ServicePrincipalPrefix)
+// errServiceSuspended is liveRunSponsor's refusal for a run of a suspended service identity. A suspend ends the
+// identity's runs; this holds a mint that lands before the kill does, or after a kill that failed.
+var errServiceSuspended = errors.New("the service identity is suspended")
+
+// errServiceHandedOver is liveRunSponsor's refusal for a run that started before its service identity's current
+// sponsor took over: the run belongs to the outgoing sponsorship and mints nothing under the incoming one.
+var errServiceHandedOver = errors.New("the service identity has a new sponsor since the run started")
+
+// liveRunSponsor is the sponsor a re-minted identity of run carries, read from its service identity's row: the
+// run's author while they still sponsor the identity, else its sponsor (serviceRunSponsor); the creator itself for
+// a person. It refuses a service run whose identity is retired (errServiceRetired) or suspended
+// (errServiceSuspended), as the gateway identity mint does (gatewayMintPerson), and one created before the
+// identity's current sponsor_since (errServiceHandedOver), the test a resume makes too (runStillSponsored). A suspend or a hand-over ends the identity's runs; this holds a mint that lands before
+// the kill does, so no run started before a hand-over gets a token under the new sponsor, suspended or not.
+// The sponsor it returns is the one the last standing read confirmed, and the refusal is judged on the identity
+// that read came from.
+func (s *Server) liveRunSponsor(ctx context.Context, run types.AgentRun) (string, error) {
+	name, isService := strings.CutPrefix(run.CreatedBy, types.ServicePrincipalPrefix)
 	if !isService {
-		return creator, nil
+		return run.CreatedBy, nil
 	}
 	si, err := s.serviceRecord(ctx, name)
-	if err != nil {
+	sponsor, still := "", false
+	if err == nil && si.Usable() {
+		si, sponsor, still, err = s.runStillSponsored(ctx, si, run)
+	}
+	switch {
+	case err != nil:
 		return "", err
-	}
-	if si.RetiredAt != nil {
+	case si.RetiredAt != nil:
 		return "", errServiceRetired
+	case si.SuspendedAt != nil:
+		return "", errServiceSuspended
+	case !still:
+		return "", errServiceHandedOver
 	}
-	return si.Sponsor, nil
+	return sponsor, nil
+}
+
+// serviceRunSponsor is the sponsor a run of si authored by author speaks for: author while they hold a current
+// sponsorship of si, else si's sponsor, as when author was removed or the run has none recorded.
+func serviceRunSponsor(si types.ServiceIdentity, author string) string {
+	if _, ok := si.SponsorshipOf(author); ok {
+		return author
+	}
+	return si.Sponsor
+}
+
+// runStillSponsored is whether the service identity si still has the sponsorship run was created under: it was
+// not handed over since and the run's sponsor (serviceRunSponsor) still sponsors it, whenever they became one
+// (ServiceSponsorStanding, identity mode), so promoting a co-sponsor ends no run. An identity that is gone is not.
+// The standing check reads the identity again, so a co-sponsor removal or a promotion that commits after si was
+// read can move the run to another sponsor in between: on a "no", it reads the identity once more and asks again
+// for the sponsor that read names. It returns the identity as last read and the sponsor the last standing check
+// confirmed. si came from serviceRecord, so the store is a ServiceIdentityStore.
+func (s *Server) runStillSponsored(ctx context.Context, si types.ServiceIdentity, run types.AgentRun) (types.ServiceIdentity, string, bool, error) {
+	ss, ok := s.cfg.Store.(store.ServiceIdentityStore)
+	if !ok {
+		return si, "", false, errors.New("service identities require the Postgres store backend")
+	}
+	sponsor := serviceRunSponsor(si, run.HumanAuthor)
+	still, err := ss.ServiceSponsorStanding(ctx, si.Name, sponsor, run.CreatedAt, false)
+	if err == nil && !still {
+		var again types.ServiceIdentity
+		if again, err = ss.GetServiceIdentity(ctx, si.Name); err == nil {
+			si, sponsor = again, serviceRunSponsor(again, run.HumanAuthor)
+			still, err = ss.ServiceSponsorStanding(ctx, si.Name, sponsor, run.CreatedAt, false)
+		}
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		return si, "", false, nil
+	}
+	if err != nil || !still {
+		return si, "", false, err
+	}
+	return si, sponsor, true, nil
+}
+
+// serviceRunRefusal is the refusal's audit reason and message for a liveRunSponsor error that refuses the mint
+// (a retired or suspended identity, or a hand-over since the run started); refused is false for any other error.
+func serviceRunRefusal(err error) (audit, msg string, refused bool) {
+	switch {
+	case errors.Is(err, errServiceRetired):
+		return "service_identity_retired", "the service identity that started this run is retired", true
+	case errors.Is(err, errServiceSuspended):
+		return "service_identity_suspended", "the service identity that started this run is suspended", true
+	case errors.Is(err, errServiceHandedOver):
+		return "service_sponsor_changed", "the service identity that started this run has a new sponsor", true
+	}
+	return "", "", false
 }
 
 func (s *Server) serviceRecord(ctx context.Context, name string) (types.ServiceIdentity, error) {
@@ -257,7 +405,7 @@ func (s *Server) serviceRecord(ctx context.Context, name string) (types.ServiceI
 var errRunAuthorUnrecorded = errors.New("the run has no recorded human author")
 
 // runAuthoredBy reports whether principal is the author of run for the second-human rule: its creator, or,
-// for a service identity's run, the person sponsoring that service now (retired or not) or the sponsor
+// for a service identity's run, any person sponsoring that service now (retired or not) or the sponsor
 // recorded when the run was created, so neither launching through a service nor a later sponsor change
 // makes that person a second human. A service whose sponsor cannot be read is an error, and a service run
 // with no recorded author is errRunAuthorUnrecorded; the callers treat both as a refusal.
@@ -276,7 +424,7 @@ func (s *Server) runAuthoredBy(ctx context.Context, run types.AgentRun, principa
 	if err != nil {
 		return false, err
 	}
-	if si.Sponsor == principal || run.HumanAuthor == principal {
+	if _, sponsors := si.SponsorshipOf(principal); sponsors || run.HumanAuthor == principal {
 		return true, nil
 	}
 	if run.HumanAuthor == "" {

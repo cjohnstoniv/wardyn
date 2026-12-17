@@ -128,10 +128,10 @@ func TestAvailability_RestrictedWorkspaceRepoIsDropped(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _ := newSecretsHarness(t)
 			h.srv.cfg.Store = &capStore{
-				Store:      wsRefStore{ws: []types.Workspace{ws}},
-				grants:     []types.CapabilityGrant{grant(types.CapabilitySubjectUserType, tc.listType, capWorkspace, ws.ID.String(), types.CapabilityAllow)},
-				restricted: restrictedOne(capWorkspace, ws.ID.String()),
-				userTypes:  utKnown,
+				unsupportedRunStore: unsupportedRunStore{Store: wsRefStore{ws: []types.Workspace{ws}}},
+				grants:              []types.CapabilityGrant{grant(types.CapabilitySubjectUserType, tc.listType, capWorkspace, ws.ID.String(), types.CapabilityAllow)},
+				restricted:          restrictedOne(capWorkspace, ws.ID.String()),
+				userTypes:           utKnown,
 			}
 			h.srv.cfg.DefaultPolicy = types.RunPolicySpec{MinConfinementClass: types.CC2}
 			if tc.wantKept {

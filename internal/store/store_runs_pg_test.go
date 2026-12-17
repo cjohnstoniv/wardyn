@@ -118,6 +118,23 @@ func persistRun(t *testing.T, ctx context.Context, pool *pgxpool.Pool, r types.A
 	return created
 }
 
+// persistUnitRows gives each id a governance_units row and registers a cleanup that deletes it. A run insert refuses
+// an unknown unit id, one with no governance_units row (runUnitFence), so a run frozen to a unit needs the row first.
+func persistUnitRows(t *testing.T, ctx context.Context, pool *pgxpool.Pool, ids ...uuid.UUID) {
+	t.Helper()
+	st := store.NewPG(pool)
+	for _, id := range ids {
+		u := newGovernanceUnit("run-unit-" + id.String())
+		u.ID = id
+		if _, err := st.UpsertGovernanceUnit(ctx, u); err != nil {
+			t.Fatalf("seed unit %s: %v", id, err)
+		}
+		t.Cleanup(func() {
+			_, _ = pool.Exec(context.Background(), `DELETE FROM governance_units WHERE id = $1`, id)
+		})
+	}
+}
+
 // TestPG_CreateGetRun_RoundTrip asserts CreateRun persists EVERY field and
 // GetRun reads them back identically, including the nullable policy_id snapshot,
 // the confinement class, the lifecycle state, and the sandbox_ref. This is the

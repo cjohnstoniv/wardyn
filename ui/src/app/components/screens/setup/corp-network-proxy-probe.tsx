@@ -12,6 +12,7 @@ import { cn } from "../../ui/utils";
 import { Field } from "../../wardyn/form-primitives";
 import { Chip } from "../../wardyn/primitives";
 import type { ProbeUiState } from "./corp-network-egress";
+import { Notice } from "../../wardyn/notice";
 
 // A verdict's own headline and tone sit beside the verdict itself, closing the
 // gap where a non-reached verdict would otherwise render as a bare chip inside
@@ -215,9 +216,9 @@ export function ProxyTestBlock({
                     above, reused rather than a new component. Never changes
                     the gate: reached still unlocks Next either way. */}
                 {state.result.state === "reached" && state.result.warning && (
-                  <div className="rounded-lg border border-warning/30 bg-warning-subtle p-2">
-                    <p className="text-meta leading-snug text-warning">{state.result.warning}</p>
-                  </div>
+                  <Notice tone="warning" compact>
+                    {state.result.warning}
+                  </Notice>
                 )}
                 {state.result.intercepted && (
                   <>
@@ -268,9 +269,9 @@ export function ProxyTestBlock({
                 </div>
                 {customReject && (
                   <div className="space-y-1.5">
-                    <div className="rounded-md border border-danger/30 bg-danger-subtle px-2.5 py-2">
-                      <p className="text-xs leading-snug text-danger">{customReject}</p>
-                    </div>
+                    <Notice tone="danger" compact>
+                      {customReject}
+                    </Notice>
                     <p className="text-meta leading-snug text-muted-foreground">{T.CUSTOM_REJECT_WHY}</p>
                   </div>
                 )}

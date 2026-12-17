@@ -86,7 +86,7 @@ func TestRecordingOutputPG_CommittedUploadRestartAndSingleConnection(t *testing.
 	}
 }
 
-type failRecordingQueue struct{ store.PG }
+type failRecordingQueue struct{ PG store.PG }
 
 func (failRecordingQueue) QueueRecordingRunOutput(context.Context, uuid.UUID, time.Duration, time.Duration, bool) error {
 	return errors.New("output work commit unavailable")
@@ -98,7 +98,7 @@ func TestRecordingOutputPG_UploadReceiptRequiresDurableWorkAndReadRepairsGap(t *
 	run := l.run()
 	a.dispatch(t, run, "receipt-secret-value")
 	run = l.recordingRunEnded(run)
-	a.srv.cfg.Store = failRecordingQueue{PG: store.NewPG(l.pool)}
+	a.srv.cfg.Store = overPG(failRecordingQueue{PG: store.NewPG(l.pool)})
 	if w := l.upload(a, run, partsHeader+`[0,"o","kept receipt-secret-value\n"]`+"\n"); w.Code != http.StatusInternalServerError {
 		t.Fatalf("work failure was acknowledged: %d %s", w.Code, w.Body)
 	}
@@ -127,7 +127,7 @@ func TestRecordingOutputPG_UploadReceiptRequiresDurableWorkAndReadRepairsGap(t *
 }
 
 type heldRecordingCommit struct {
-	store.PG
+	PG             store.PG
 	ready, release chan struct{}
 	once           sync.Once
 }
@@ -161,7 +161,7 @@ func TestRecordingOutputPG_ErasureAndRetentionFenceAlreadyDecodedBytes(t *testin
 			run = l.recordingRunEnded(run)
 			saveOutputCast(t, a.srv.cfg.RecordingStore, run.ID, partsHeader+`[0,"o","fence-secret-value kept\n"]`+"\n")
 			gate := &heldRecordingCommit{PG: store.NewPG(l.pool), ready: make(chan struct{}), release: make(chan struct{})}
-			a.srv.cfg.Store = gate
+			a.srv.cfg.Store = overPG(gate)
 			a.srv.cfg.RunOutputRetention = 24 * time.Hour
 			done := make(chan struct{})
 			go func() { defer close(done); a.srv.FinishRunOutput(t.Context(), run.ID) }()
@@ -546,7 +546,7 @@ func TestRecordingOutputPG_ChunkAppendedBeforeARecordingGapIsKept(t *testing.T) 
 	run := l.stalePendingRecordingRun("appended-chunk-secret-value")
 	b := l.erasedRecordingReplica()
 	st := &appendsBeforeGap{PG: store.NewPG(l.pool)}
-	b.srv.cfg.Store = st
+	b.srv.cfg.Store = overPG(st)
 	if err := b.srv.SweepRunOutputs(t.Context()); err != nil {
 		t.Fatal(err)
 	}

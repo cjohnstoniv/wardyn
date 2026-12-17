@@ -9,7 +9,7 @@ import userEvent from "@testing-library/user-event";
 import type { SetupStatus, AgentRun } from "../../../lib/types";
 import { makeRun } from "../../../../test/factories";
 import { WithDoor } from "../../../../test/door-harness";
-import { MODEL_PROVIDERS, baseMe, baseMeDrive, baseStatus, providerStatus } from "../../../lib/test-fixtures";
+import { baseMe, baseMeDrive, baseStatus } from "../../../lib/test-fixtures";
 
 const getSetupStatusMock = vi.fn();
 vi.mock("../../../lib/api/setup", () => ({
@@ -117,7 +117,6 @@ import { DRIVES, DRIVE_MEMBER as DM } from "../../../lib/user-drives-copy";
 import { ADO } from "../../../lib/ado-entra-copy";
 import { ADO_PAT } from "../../../lib/ado-pat-copy";
 import { MEMBER_GETTING_STARTED as T } from "../../wardyn/copy";
-import { CONNECTIONS } from "../../wardyn/copy/door";
 
 function status(overrides: Partial<SetupStatus> = {}): SetupStatus {
   return baseStatus({
@@ -268,6 +267,27 @@ describe("MemberGettingStarted", () => {
     expect(
       await screen.findByRole("link", { name: "New run" }),
     ).toBeInTheDocument();
+  });
+
+  it("a run and key read that answers after the page was left never marks the next visit's steps done", async () => {
+    let lateRuns: (v: unknown) => void = () => {};
+    let lateKeys: (v: unknown) => void = () => {};
+    listRunsMock.mockImplementationOnce(() => new Promise((resolve) => (lateRuns = resolve)));
+    listKeysMock.mockImplementationOnce(() => new Promise((resolve) => (lateKeys = resolve)));
+    const first = renderPage();
+    await waitFor(() => expect(listKeysMock).toHaveBeenCalledTimes(1));
+    first.unmount();
+    lateRuns([run("r1")]);
+    lateKeys([{ fingerprint: "SHA256:abc", principal: "p", name: "k", public_key: "" }]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // The next visit reads its own answers: no runs, no keys.
+    const second = renderPage();
+    await waitFor(() => expect(listKeysMock).toHaveBeenCalledTimes(2));
+    await screen.findByRole("heading", { name: "Your first run" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryAllByText("Done")).toHaveLength(0);
+    second.unmount();
   });
 
   it("#2513: reads only the caller's own runs, so other people's runs never mark 'Your first run' done", async () => {
@@ -422,108 +442,6 @@ describe("MemberGettingStarted", () => {
     expect(screen.queryByText(/^Drive · /)).not.toBeInTheDocument();
   });
 
-  // #541 (§5.4, packet MP-D): the page's own passive summary chip — no
-  // in-page action any more (that lives on Your model connections, reached
-  // through the link below it). computed by connectionsSummary
-  // (lib/model-connections.ts), the SAME predicate that page's own header
-  // chip reads, so the two can never disagree.
-  describe("the connections summary chip reads status.model_providers/provider_access", () => {
-    it("no provider block: Not set up by your admin, and no sign-in button anywhere", async () => {
-      renderPage();
-      expect(await screen.findByText(CONNECTIONS.SUMMARY_NOT_SET_UP)).toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "Sign in to AWS" })).not.toBeInTheDocument();
-    });
-
-    it("a provider block with every default connected: Ready", async () => {
-      const s = providerStatus([{ provider: MODEL_PROVIDERS.bedrock, defaultFor: ["claude-code"], state: "live" }]);
-      getSetupStatusMock.mockResolvedValue(s);
-      renderPage(baseMe(), s);
-      expect(await screen.findByText(CONNECTIONS.SUMMARY_READY)).toBeInTheDocument();
-    });
-
-    // "expiring" still signs today — Ready, not Needs you (model-connections.ts's
-    // own CONNECTED_STATES).
-    it("the default provider expiring still reads Ready", async () => {
-      const s = providerStatus([
-        { provider: MODEL_PROVIDERS.bedrock, defaultFor: ["claude-code"], state: "expiring" },
-      ]);
-      getSetupStatusMock.mockResolvedValue(s);
-      renderPage(baseMe(), s);
-      expect(await screen.findByText(CONNECTIONS.SUMMARY_READY)).toBeInTheDocument();
-    });
-
-    it("the default provider not connected: Needs you", async () => {
-      const s = providerStatus([
-        { provider: MODEL_PROVIDERS.bedrock, defaultFor: ["claude-code"], state: "not_configured" },
-      ]);
-      getSetupStatusMock.mockResolvedValue(s);
-      renderPage(baseMe(), s);
-      expect(await screen.findByText(CONNECTIONS.SUMMARY_NEEDS_YOU)).toBeInTheDocument();
-    });
-
-    // Packet MP-D case (d): a non-default row sitting unconnected raises no
-    // alarm — only the default's own state counts.
-    it("a non-default row unconnected does not turn Ready into Needs you", async () => {
-      const s = providerStatus([
-        { provider: MODEL_PROVIDERS.bedrock, defaultFor: ["claude-code"], state: "live" },
-        { provider: MODEL_PROVIDERS.anthropicKey, state: "not_configured" },
-      ]);
-      getSetupStatusMock.mockResolvedValue(s);
-      renderPage(baseMe(), s);
-      expect(await screen.findByText(CONNECTIONS.SUMMARY_READY)).toBeInTheDocument();
-    });
-
-    // Every provider disabled: the row list is empty even though the block
-    // itself is present — the same "No providers" state packet MP-D draws.
-    it("every provider disabled reads Not set up by your admin, not Needs you", async () => {
-      const s = providerStatus([
-        { provider: { ...MODEL_PROVIDERS.bedrock, disabled: true }, defaultFor: ["claude-code"], state: "not_configured" },
-      ]);
-      getSetupStatusMock.mockResolvedValue(s);
-      renderPage(baseMe(), s);
-      expect(await screen.findByText(CONNECTIONS.SUMMARY_NOT_SET_UP)).toBeInTheDocument();
-    });
-
-    // `model_providers: []` is a REAL block that grants this caller nothing.
-    it("model_providers: [] (a block granting nothing): Not set up", async () => {
-      const s = status({ model_providers: [], provider_access: [] });
-      getSetupStatusMock.mockResolvedValue(s);
-      renderPage(baseMe(), s);
-      expect(await screen.findByText(CONNECTIONS.SUMMARY_NOT_SET_UP)).toBeInTheDocument();
-    });
-
-    // Since 0.8 (#548) no install carries a model credential outside a
-    // provider: with no block at all there is nothing connected, whatever the
-    // deployment-wide llm_ready says.
-    it("no model-providers block reads Not set up, even with llm_ready", async () => {
-      getSetupStatusMock.mockResolvedValue(status({ llm_ready: true }));
-      renderPage();
-      expect(await screen.findByText(CONNECTIONS.SUMMARY_NOT_SET_UP)).toBeInTheDocument();
-      expect(screen.queryByText(CONNECTIONS.SUMMARY_READY)).not.toBeInTheDocument();
-    });
-
-    it("renders no chip at all before status has loaded", () => {
-      renderPage();
-      expect(screen.queryByText(CONNECTIONS.SUMMARY_NOT_SET_UP)).not.toBeInTheDocument();
-      expect(screen.queryByText(CONNECTIONS.SUMMARY_READY)).not.toBeInTheDocument();
-      expect(screen.queryByText(CONNECTIONS.SUMMARY_NEEDS_YOU)).not.toBeInTheDocument();
-    });
-
-    // Every model credential is the person's own since 0.8 (#548), so the lede is CONNECTIONS.LEDE for any
-    // provider block, and it is left out under the "Not set up by your admin" chip, which it would contradict (#2906).
-    it("the lede is CONNECTIONS.LEDE with a provider block, and absent when the chip says Not set up", async () => {
-      const s = providerStatus([{ provider: MODEL_PROVIDERS.bedrock, defaultFor: ["claude-code"], state: "live" }]);
-      getSetupStatusMock.mockResolvedValue(s);
-      const { unmount } = renderPage(baseMe(), s);
-      expect(await screen.findByText(CONNECTIONS.LEDE)).toBeInTheDocument();
-      unmount();
-      getSetupStatusMock.mockResolvedValue(status());
-      renderPage();
-      expect(await screen.findByText(CONNECTIONS.SUMMARY_NOT_SET_UP)).toBeInTheDocument();
-      expect(screen.queryByText(CONNECTIONS.LEDE)).not.toBeInTheDocument();
-    });
-  });
-
   describe("the Azure DevOps chip reads status.scm_access", () => {
     beforeEach(() => {
       adoConnectMock.mockReset();
@@ -571,6 +489,28 @@ describe("MemberGettingStarted", () => {
       await userEvent.click(await screen.findByRole("button", { name: ADO.CONNECT_ADO }));
       expect(adoConnectMock).toHaveBeenCalledTimes(1);
       await waitFor(() => expect(getSetupStatusMock).toHaveBeenCalledTimes(2));
+    });
+
+    it("a status re-read that answers after a newer one does not put the older answer back", async () => {
+      adoConnectMock.mockResolvedValue(true);
+      getSetupStatusMock.mockResolvedValueOnce(
+        status({ scm_access: { state: "not_configured", cause: "row_is_newer" } }),
+      );
+      renderPage();
+      const connect = await screen.findByRole("button", { name: ADO.CONNECT_ADO });
+      // The first re-read is held; the second answers at once. The held one lands last and is dropped.
+      let held: (v: unknown) => void = () => {};
+      getSetupStatusMock
+        .mockImplementationOnce(() => new Promise((resolve) => (held = resolve)))
+        .mockResolvedValueOnce(status({ scm_access: { state: "live", source: "org" } }));
+      await userEvent.click(connect);
+      await waitFor(() => expect(getSetupStatusMock).toHaveBeenCalledTimes(2));
+      await userEvent.click(connect);
+      expect(await screen.findByText(ADO.ACCESS_LIVE_ORG)).toBeInTheDocument();
+      held(status({ scm_access: { state: "not_configured", cause: "row_is_newer" } }));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(screen.getByText(ADO.ACCESS_LIVE_ORG)).toBeInTheDocument();
+      expect(screen.queryByText(ADO.ACCESS_NOT_CONNECTED)).not.toBeInTheDocument();
     });
 
     // Review follow-ups F9/N1: a blocked popup shows the canon sentence and

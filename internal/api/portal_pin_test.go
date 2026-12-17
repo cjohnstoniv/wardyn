@@ -191,7 +191,7 @@ func (unreadablePortalFake) GetDelegateByID(context.Context, uuid.UUID) (types.D
 
 // noPortalReader is a store with no portal row read at all: it carries only store.Store's methods, and
 // GetDelegateByID is not one of them.
-type noPortalReader struct{ store.Store }
+type noPortalReader struct{ unsupportedRunStore }
 
 // A store with no portal row read refuses the pin's read 503 portal_unit_unavailable, never as if the portal
 // were unpinned.

@@ -19,19 +19,15 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// The RFC 8693 token exchange a registered portal calls (#1142): POST
-// /api/v1/token, authenticated by the portal's own credential (HTTP Basic,
-// client_id = the portal id, client_secret = its wdp_ credential), with the
-// signed-in person's identity-provider token as subject_token. What comes back
-// is an opaque delegated token (wdg_) that acts for that person for
-// delegatedTokenTTL and cannot be refreshed or exchanged again.
+// The RFC 8693 token exchange a registered portal calls (#1142): POST /api/v1/token, authenticated by the portal's own
+// credential (HTTP Basic, client_id = the portal id, client_secret = its wdp_ credential), with the signed-in person's
+// identity-provider token as subject_token. What comes back is an opaque delegated token (wdg_) that acts for that person
+// for delegatedTokenTTL and cannot be refreshed or exchanged again.
 //
-// The portal may name the agent acting for the person with actor_token, a token
-// the identity provider issued to the portal for that agent. It is on by
-// default, with no setting, because it grants nothing: the agent is recorded on
-// the delegated token and in data.via.actor of every row it writes, never
-// authorised, and the person stays the owner at user reach. A request that
-// names an actor was refused before, and one that names none is unchanged.
+// The portal may name the agent acting for the person with actor_token, a token the identity provider issued to the
+// portal for that agent. It is on by default, with no setting, because it grants nothing: the agent is recorded on the
+// delegated token and in data.via.actor of every row it writes, never authorised, and the person stays the owner at user
+// reach. A request that names an actor was refused before, and one that names none is unchanged.
 
 // delegatedTokenTTL is the delegated token's whole life (owner decision Q4:
 // ten minutes, no refresh). A portal that needs longer exchanges the person's
@@ -133,7 +129,7 @@ func (s *Server) handleTokenExchange(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		slog.ErrorContext(r.Context(), "api: revocation order lookup failed; token exchange refused", "error", err)
 		s.metrics.authStoreErrorInc()
-		writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "session revocation lookup failed")
+		s.consoleExchangeFailed(w, r, d.ID, sess.Sub, http.StatusServiceUnavailable, "temporarily_unavailable", "session revocation lookup failed", "revocation_order_lookup")
 		return
 	}
 	if s.cfg.SessionRevocations != nil {
@@ -141,7 +137,7 @@ func (s *Server) handleTokenExchange(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			slog.ErrorContext(r.Context(), "api: session-revocation lookup failed; token exchange refused", "error", err)
 			s.metrics.authStoreErrorInc()
-			writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "session revocation lookup failed")
+			s.consoleExchangeFailed(w, r, d.ID, sess.Sub, http.StatusServiceUnavailable, "temporarily_unavailable", "session revocation lookup failed", "session_revocation_lookup")
 			return
 		}
 		if revoked {
@@ -185,7 +181,7 @@ func (s *Server) handleTokenExchange(w http.ResponseWriter, r *http.Request) {
 		if err := pw.PutPrincipalGroups(r.Context(), sess.Sub, d.ID.String(), sess.Email, sess.Groups, sess.GroupsTruncated, sess.IssuedAt); err != nil {
 			slog.ErrorContext(r.Context(), "api: record the exchange's groups failed; token exchange refused", "error", err)
 			s.metrics.authStoreErrorInc()
-			writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "sign-in record write failed")
+			s.consoleExchangeFailed(w, r, d.ID, sess.Sub, http.StatusServiceUnavailable, "temporarily_unavailable", "sign-in record write failed", "sign_in_record_write")
 			return
 		}
 	}
@@ -207,7 +203,7 @@ func (s *Server) handleTokenExchange(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		slog.ErrorContext(r.Context(), "api: mint delegated token failed", "error", err)
-		writeOAuthError(w, http.StatusInternalServerError, "server_error", "mint delegated token failed")
+		s.consoleExchangeFailed(w, r, d.ID, sess.Sub, http.StatusInternalServerError, "server_error", "mint delegated token failed", "mint_delegated_token")
 		return
 	}
 	s.cfg.OIDC.RecordAttach(r, sess)
@@ -226,6 +222,15 @@ func (s *Server) handleTokenExchange(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// consoleExchangeFailed answers a failure of this server's own read or write on the console-issuer exchange,
+// after the person's token verified, with the reply that step always gave and a delegation.exchange failure
+// row naming the portal, the person, the OAuth code and the step. The row never carries the error.
+func (s *Server) consoleExchangeFailed(w http.ResponseWriter, r *http.Request, portal uuid.UUID, target string, status int, code, desc, step string) {
+	s.recordAudit(r.Context(), s.auditEvent(nil, types.ActorSystem, delegateActor(portal), "delegation.exchange",
+		target, "failure", mustJSON(map[string]any{"reason": code, "cause": step})))
+	writeOAuthError(w, status, code, desc)
+}
+
 // narrowRefusedExchange narrows the record of the person's last exchange through portal to the groups a
 // verified subject token the portal's scope refused still carries, before the refusal: the token is the
 // freshest word on what they hold, and no later exchange of theirs through the portal can be admitted to
@@ -239,7 +244,7 @@ func (s *Server) narrowRefusedExchange(w http.ResponseWriter, r *http.Request, s
 	if err := pn.NarrowPrincipalGroups(r.Context(), sess.Sub, portal.String(), sess.Groups, sess.GroupsTruncated, sess.IssuedAt); err != nil {
 		slog.ErrorContext(r.Context(), "api: narrow the refused exchange's record failed; token exchange refused", "error", err)
 		s.metrics.authStoreErrorInc()
-		writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "sign-in record write failed")
+		s.consoleExchangeFailed(w, r, portal, sess.Sub, http.StatusServiceUnavailable, "temporarily_unavailable", "sign-in record write failed", "refused_record_narrowing")
 		return false
 	}
 	return true

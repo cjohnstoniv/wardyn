@@ -19,7 +19,7 @@ import (
 // topologyStore holds one populated row of each admin-authored document, spelled
 // with values a reader can recognise as the operator's own estate.
 type topologyStore struct {
-	store.Store
+	unsupportedRunStore
 	cfg    types.SiteConfig
 	srcs   []types.Source
 	images []types.BaseImageEntry

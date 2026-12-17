@@ -616,7 +616,7 @@ describe("dispatch failures in plain words (M2)", () => {
 // run.kill row naming the reason and whether the runner was connected; that is not an operator's kill, so it
 // has no killer and its own arms. A clean kill of a local run says what the computer reported.
 describe("RunFailureBlock: a run on a person's computer", () => {
-  const localRun = (over: Partial<AgentRun> = {}): AgentRun => ({
+  const localRun = (over: Partial<AgentRun> = {}): AgentRun => makeRun({
     ...run("KILLED"),
     placement: "local",
     runner_id: "11111111-2222-3333-4444-555555555555",

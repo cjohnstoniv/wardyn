@@ -17,7 +17,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -607,7 +606,7 @@ func TestPolicy_RejectsBedrockResidentSecretAtSinks(t *testing.T) {
 // fine here since resolveRunPolicy's secret check fires before any other
 // store call in handleCreateRun) and overrides ONLY GetPolicy.
 type stubPolicyStore struct {
-	store.Store
+	unsupportedRunStore
 	policy types.RunPolicy
 }
 

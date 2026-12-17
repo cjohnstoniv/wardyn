@@ -169,24 +169,18 @@ func decisionDurable(dl egress.DecisionLog) bool {
 	return dl.DNS == nil && (dl.Scan == nil || dl.Scan.Action != "bypass")
 }
 
-// decisionTouch moves the run's idle clock and the pause's presence clock for one decision. Not called for a
-// DNS query: a run that only asks names idles out.
+// decisionTouch moves the run's idle clock and the pause's presence clock for one decision. Not called for a DNS
+// query: a run that only asks names idles out.
 //
-// An egress decision means the agent actually did something, so it resets the
-// idle clock the reaper reads (agent_runs.updated_at) — the seam
-// internal/lifecycle documents. Best-effort like the attach keepalive; a nil
-// Store (test harness) and an unknown run id are both non-events.
+// An egress decision means the agent did something, so it resets the idle clock the reaper reads
+// (agent_runs.updated_at). Best-effort: a nil Store (test harness) and an unknown run id are both non-events.
 // ponytail: only runs that make egress calls stay alive — a pure-local-compute
 // run is still wall-clocked. Runner-reported liveness is the upgrade path.
-// Debounced: a chatty agent can emit many decisions a second, and each touch
-// is an UPDATE on the same agent_runs row; the reaper thresholds are minutes,
-// so one touch per touchDebounce per run loses nothing.
-// An allowed request is activity, a refused one is not (egress.CountsAsActivity): a run that is only
-// being refused idles out. The run's kind comes from the liveness gate's read, for the macOS boot hosts.
-// A run that is over reaches this door only inside its tail grace (terminalGraceRoutes): its last
-// decisions are kept on its trail and, as on the runner spool, are not activity.
-// An MCP proxy's decision moves neither clock (mcpSandboxCaller), and is judged so ahead of shouldTouch, so it
-// never takes the agent's debounce slot.
+// Debounced to one touch per touchDebounce per run (the reaper thresholds are minutes). An allowed request is
+// activity, a refused one is not (egress.CountsAsActivity); the run's kind comes from the liveness gate's read, for
+// the macOS boot hosts. A run that is over reaches this door only inside its tail grace (terminalGraceRoutes): its
+// decisions are kept on its trail but are not activity. An MCP proxy's decision moves neither clock (mcpSandboxCaller)
+// and is judged ahead of shouldTouch, so it never takes the agent's debounce slot.
 func (s *Server) decisionTouch(ctx context.Context, runID uuid.UUID, kind types.MachineKind, isOver func() bool, dl egress.DecisionLog) {
 	if s.cfg.Store != nil && !mcpSandboxCaller(ctx) && s.shouldTouch(runID, kind, dl) && !isOver() {
 		_ = s.cfg.Store.TouchRun(ctx, runID)
@@ -200,21 +194,40 @@ func (s *Server) decisionTouch(ctx context.Context, runID uuid.UUID, kind types.
 // decisionFault sets the run's hint for a Bedrock data-plane refusal the proxy relayed
 // (bedrock_dataplane_fault.go). A run that is over takes its hint on a write that leaves updated_at, which the
 // terminal tail grace is counted from, so a post kept inside the grace cannot open it again.
-func (s *Server) decisionFault(ctx context.Context, runID uuid.UUID, dl egress.DecisionLog) {
-	if dl.DNS == nil && !(dl.Scan != nil && dl.Scan.Action == "bypass") && dl.UpstreamFault != "" {
-		s.noteBedrockDataPlaneFault(ctx, runID, dl.UpstreamFault)
+//
+// at is the decision row's time. The hint follows the run's latest fault or recovery by row time, not by arrival:
+// a row that reaches the store after a later one (a spooled post's drain, or the retry of a post whose answer was
+// lost) leaves the hint alone. A store without that read writes the hint in arrival order; one whose read fails
+// leaves it for the next report.
+func (s *Server) decisionFault(ctx context.Context, runID uuid.UUID, dl egress.DecisionLog, at time.Time) {
+	if dl.DNS != nil || (dl.Scan != nil && dl.Scan.Action == "bypass") || dl.UpstreamFault == "" {
+		return
 	}
+	if order, ok := s.cfg.Store.(upstreamFaultOrder); ok {
+		if later, err := order.LaterUpstreamFault(ctx, runID, at, at.Add(-decisionBatchSkew)); err != nil || later {
+			return
+		}
+	}
+	s.noteBedrockDataPlaneFault(ctx, runID, dl.UpstreamFault)
 }
 
+// upstreamFaultOrder is the store's read of a run's later fault or recovery row (store.PG.LaterUpstreamFault). since
+// is at less decisionBatchSkew, the furthest ahead of its recording the decision door stores a row's time.
+type upstreamFaultOrder interface {
+	LaterUpstreamFault(ctx context.Context, runID uuid.UUID, at, since time.Time) (bool, error)
+}
+
+var _ upstreamFaultOrder = store.PG{}
+
 // decisionNewEffects is what a decision with an identity does to its run, and only when its row is new: the
-// idle clock and the pause's presence clock (decisionTouch) and the failure hint (decisionFault). A delivery
-// that finds the row already stored, a delayed duplicate or a fault delivered again after a recovery, changes
-// nothing about the run.
-func (s *Server) decisionNewEffects(ctx context.Context, runID uuid.UUID, kind types.MachineKind, isOver func() bool, dl egress.DecisionLog) {
+// idle clock and the pause's presence clock (decisionTouch) and the failure hint (decisionFault, ordered by at,
+// the row's time). A delivery that finds the row already stored, a delayed duplicate or a fault delivered again
+// after a recovery, changes nothing about the run.
+func (s *Server) decisionNewEffects(ctx context.Context, runID uuid.UUID, kind types.MachineKind, isOver func() bool, dl egress.DecisionLog, at time.Time) {
 	if dl.DNS == nil {
 		s.decisionTouch(ctx, runID, kind, isOver, dl)
 	}
-	s.decisionFault(ctx, runID, dl)
+	s.decisionFault(ctx, runID, dl, at)
 }
 
 // decisionEvents builds, without recording them, the rows one decision writes: the DNS query's row, the scan
@@ -229,6 +242,25 @@ func (s *Server) decisionEvents(ctx context.Context, claims *identity.Claims, so
 		dl.DNS.AuditFields(fields)
 		data, _ := json.Marshal(fields)
 		ev := s.auditEvent(&runID, types.ActorAgent, claims.SPIFFEID, egress.DNSQueryAction, dl.DNS.Name, dl.DNS.AuditOutcome(), data)
+		ev.SourceIP = sourceIP
+		return &ev, nil
+	}
+	// A brokered git request's byte counts (egress.GitTransfer) are its own row, written once the answer was
+	// relayed: never a decision, and the request's allow row came before it.
+	if dl.GitTransfer != nil {
+		fields := map[string]any{
+			"host":        dl.Request.Host,
+			"port":        dl.Request.Port,
+			"method":      dl.Request.Method,
+			"path":        dl.Request.Path,
+			"rule_source": dl.RuleSource,
+		}
+		dl.GitTransfer.AuditFields(fields)
+		if tracectx.ValidSpanID(dl.SpanID) {
+			fields["span_id"], fields["evidence_source"] = dl.SpanID, decisionOrigin(ctx)
+		}
+		data, _ := json.Marshal(fields)
+		ev := s.auditEvent(&runID, types.ActorAgent, claims.SPIFFEID, egress.GitTransferAction, dl.Request.Host, dl.GitTransfer.AuditOutcome(), data)
 		ev.SourceIP = sourceIP
 		return &ev, nil
 	}
@@ -269,6 +301,10 @@ func (s *Server) decisionEvents(ctx context.Context, claims *identity.Claims, so
 		return &ev, nil
 	}
 
+	// This row is also what a spooled decision's effects on the run are rebuilt from, by the drain that first
+	// appends it (landedDecision): its action carries the decision; host, rule_source, upstream_fault, relayed
+	// and mcp_sandbox carry every other field the deny count, the re-auth timeout count, the clocks and the fault
+	// hint read; its time is the time they apply at. A field one of them comes to read must be written here too.
 	fields := map[string]any{
 		"host":        dl.Request.Host,
 		"port":        dl.Request.Port,
@@ -276,6 +312,10 @@ func (s *Server) decisionEvents(ctx context.Context, claims *identity.Claims, so
 		"path":        dl.Request.Path,
 		"rule_source": dl.RuleSource,
 		"approval_id": dl.ApprovalID,
+	}
+	// A VM guest's flow that came in on the relay lane (egress.Request.Relayed), which is never run activity.
+	if dl.Request.Relayed {
+		fields["relayed"] = true
 	}
 	// Streak-summary only: an ordinary decision's data column stays as it was.
 	if dl.Repeat > 0 {
@@ -308,6 +348,10 @@ func (s *Server) decisionEvents(ctx context.Context, claims *identity.Claims, so
 	// a run whose unit has none, and on every row that is not an allow.
 	if dl.Candidate != nil {
 		fields["candidate_rev"], fields["candidate_verdict"] = dl.Candidate.Rev, dl.Candidate.Verdict
+	}
+	// The egress.reserve row the send was reserved under; absent on a send that was not reserved.
+	if dl.Reservation != nil {
+		fields["reservation"] = dl.Reservation
 	}
 	// The id the gateway's access log shares with this row; absent on a run with no gateway route.
 	if dl.GatewayCallID != "" {
@@ -371,7 +415,7 @@ func (s *Server) llmScanAuditEvent(runID uuid.UUID, actor, sourceIP string, sc *
 // only the counter is scoped. llm_routes.go's gatewayTarget GUARD refusal
 // has its own rule_source, so it counts here like any other guard denial.
 func (s *Server) decisionAfter(ctx context.Context, dl egress.DecisionLog, kept bool) {
-	if dl.Decision == egress.CallEnded { // a call record is no decision: no metric, no deny count
+	if dl.Decision == egress.CallEnded || dl.GitTransfer != nil { // a call record or a git transfer's counts are no decision: no metric, no deny count
 		return
 	}
 	if dl.Decision == egress.Deny && isPolicyDeny(dl.RuleSource) {
@@ -383,12 +427,18 @@ func (s *Server) decisionAfter(ctx context.Context, dl egress.DecisionLog, kept 
 	s.countReauthTimeout(ctx, dl)
 }
 
-// consistentDecision is false for a call-end record that carries anything a decision carries beyond what the proxy
+// consistentDecision is false for a git transfer row that is not an allow or that also carries a call, usage, DNS or
+// scan, and for a call-end record that carries anything a decision carries beyond what the proxy
 // writes into one (the decision "call.end", the request's run, host, port, method and time, the rule source, the span
 // id and the call), and for a call on any other decision. A call-end post then has one route, one durability and no side effect, whichever
 // door (single, identified single or batch) it comes through: the sibling fields that would route it elsewhere (usage,
 // DNS, scan, upstream fault) are refused, as is any field a later release adds to the record.
 func consistentDecision(dl egress.DecisionLog) bool {
+	if dl.GitTransfer != nil {
+		// A git transfer is an allow with its counts and nothing a DNS, usage, scan or call row carries, or
+		// the DNS branch of decisionEvents would route it as another row.
+		return dl.Decision == egress.Allow && dl.Call == nil && dl.Usage == nil && dl.DNS == nil && dl.Scan == nil
+	}
 	if dl.Decision != egress.CallEnded {
 		return dl.Call == nil
 	}
@@ -421,10 +471,11 @@ func validDecisionBatch(b proxy.DecisionBatch) bool {
 // Each record's rows take the record's id (its llm.scan.* row an id derived from it) and, inside the window
 // (wider for a replay from the proxy's spool), its queue time, and are recorded as decision replays
 // (store.WithDecisionReplay): a row an earlier attempt stored, found by its run and id, is held, not stored
-// or counted again. The answer is a 202 once every durable egress row was appended,
-// held or spooled, else the retryable 503. A decision is counted on the attempt that appended its row, or, for
-// a spooled row, on the attempt that answers 202. Sink emits of spooled rows wait for the attempt that answers
-// 202 or carries the final mark, so a row spooled on several attempts reaches the sinks once.
+// or counted again. The answer is a 202 once every durable egress row, and the llm.scan row of one
+// that carries a scan, was appended, held or spooled, else the retryable 503. A decision is counted, and its
+// rows sent to the sinks, by the delivery that first appended its row: this door, or for a spooled row the
+// spool's drain (landedDecisionEffects), so a row spooled on several attempts or replicas, or spooled and then
+// retried directly, does each once.
 func (s *Server) handlePostDecisionBatch(w http.ResponseWriter, r *http.Request, claims *identity.Claims) {
 	var b proxy.DecisionBatch
 	if err := types.DecodeOneJSONRows(http.MaxBytesReader(w, r.Body, maxDecisionBatchBody), &b, false, "records", proxy.MaxDecisionBatch); err != nil || !validDecisionBatch(b) {
@@ -453,7 +504,7 @@ func (s *Server) handlePostDecisionBatch(w http.ResponseWriter, r *http.Request,
 			ev.ID, ev.Time = llmScanEventID(rec.ID), at
 			evs = append(evs, s.stampAuditEvent(ctx, ev))
 		}
-		recs = append(recs, decisionRow{rec.ID, dl, decisionDurable(dl)})
+		recs = append(recs, decisionRow{rec.ID, at, dl, decisionDurable(dl)})
 	}
 
 	kept, release := s.recordDecisionRows(ctx, runID, evs, recs, r.Header.Get(proxy.DecisionFinalHeader) == "1")
@@ -461,20 +512,31 @@ func (s *Server) handlePostDecisionBatch(w http.ResponseWriter, r *http.Request,
 	release()
 }
 
-// decisionRow is one decision of a post with identity: the id of its primary row, and whether that row is the
-// post's durable egress row.
+// decisionRow is one decision of a post with identity: the id and time of its primary row, and whether that row
+// is the post's durable egress row.
 type decisionRow struct {
 	id      uuid.UUID
+	at      time.Time
 	dl      egress.DecisionLog
 	durable bool
 }
 
+// requiredIDs are the ids of the rows a durable decision must see stored, held or spooled: its primary row and,
+// when the decision carries a scan summary, the llm.scan row derived from it (decisionEvents).
+func (d decisionRow) requiredIDs() []uuid.UUID {
+	if d.dl.Scan == nil {
+		return []uuid.UUID{d.id}
+	}
+	return []uuid.UUID{d.id, llmScanEventID(d.id)}
+}
+
 // recordDecisionRows records evs, the rows of one decision post, as decision replays (store.WithDecisionReplay)
-// and settles each decision by what became of its row. A row that was appended on this attempt, or, for a
-// spooled row, on the attempt that answers 202, is new: its decision is counted if durable and its effects on
-// the run apply (decisionNewEffects). A row already stored is held, and does neither. kept is whether every
-// durable row was appended, held or spooled. The sinks' emits of rows that did not reach the store wait for
-// release, which sends them when the attempt was kept or is the last (final); a held row emits nothing.
+// and settles each decision by what became of its row. A row that was appended on this attempt is new: its
+// decision is counted if durable and its effects on the run apply (decisionNewEffects). A row already stored is
+// held, and a spooled row waits for the drain that first appends it (landedDecisionEffects): neither does either
+// here, except that a kept post's spooled activity moves the run's clocks (spooledClocks). kept is whether every durable row was appended, held or spooled. The sinks' emits of rows that reached
+// neither the store nor the spool wait for release, which sends them when the attempt was kept or is the last
+// (final); a held row emits nothing, and a spooled row's emit is the drain's (audit.BatchOutcome.ReleaseLanded).
 func (s *Server) recordDecisionRows(ctx context.Context, runID uuid.UUID, evs []types.AuditEvent, recs []decisionRow, final bool) (kept bool, release func()) {
 	rctx, out := audit.WithBatchOutcome(store.WithDecisionReplay(ctx, decisionReplayPast))
 	if s.cfg.Audit == nil {
@@ -489,35 +551,64 @@ func (s *Server) recordDecisionRows(ctx context.Context, runID uuid.UUID, evs []
 		if !d.durable {
 			continue
 		}
-		switch out.Status(d.id) {
-		case audit.BatchAppended, audit.BatchHeld, audit.BatchSpooled:
-		default:
-			kept = false
+		// The inspection row is a separate row of a durable decision, so the post is kept only when it too was
+		// appended, held or spooled; the counters and run effects below read the primary row alone.
+		for _, id := range d.requiredIDs() {
+			switch out.Status(id) {
+			case audit.BatchAppended, audit.BatchHeld, audit.BatchSpooled:
+			default:
+				kept = false
+			}
 		}
 	}
 	kind, isOver := s.decisionRunOver(ctx) // the run is read once however many decisions are new
+	var spooledActive time.Time
 	for _, d := range recs {
-		if st := out.Status(d.id); st == audit.BatchAppended || (st == audit.BatchSpooled && kept) {
+		switch out.Status(d.id) {
+		case audit.BatchAppended:
 			if d.durable {
 				s.decisionAfter(ctx, d.dl, true)
 			}
-			s.decisionNewEffects(ctx, runID, kind, isOver, d.dl)
+			s.decisionNewEffects(ctx, runID, kind, isOver, d.dl, d.at)
+		case audit.BatchSpooled:
+			if kept && d.dl.DNS == nil && decisionIsActivity(kind, d.dl) && d.at.After(spooledActive) {
+				spooledActive = d.at
+			}
 		}
 	}
-	return kept, func() { out.Release(rctx, kept || final) }
+	s.spooledClocks(ctx, runID, isOver, spooledActive)
+	return kept, func() { out.ReleaseLanded(rctx, kept || final) }
+}
+
+// spooledClocks moves the run's idle and presence clocks to at, the time of the latest activity among the
+// decisions a kept post spooled, so the idle reaper and the pause sweep see a working run while its rows wait in
+// the spool. Neither clock moves back, so the first append's writes repeat these harmlessly; the counts, the
+// fault hint and the sink copy wait for that append. The debounces and the run-over and MCP rules are
+// decisionTouch's. A zero at writes nothing.
+func (s *Server) spooledClocks(ctx context.Context, runID uuid.UUID, isOver func() bool, at time.Time) {
+	clocks, ok := s.cfg.Store.(landedRunClocks)
+	if at.IsZero() || !ok || mcpSandboxCaller(ctx) || isOver() {
+		return
+	}
+	if s.touchDue(runID) {
+		_ = clocks.TouchRunAt(ctx, runID, at)
+	}
+	if now := s.cfg.Now(); s.pause.stampDue(false, runID, now) && clocks.StampRunActiveAt(ctx, runID, at) == nil {
+		s.pause.stamped(false, runID, now)
+	}
 }
 
 // recordIdentifiedDecision records the rows of a single decision post that carries a batch record's identity
 // as a batch of that one record is recorded: the primary row and each derived row are one call, a row already
 // stored is held, and the decision is counted and its rows sent to the sinks only for what this post appended.
-// A single post is not sent again by the proxy, so a row that did not reach the store is released to the sinks
-// at once, as every single post's is.
+// A single post is not sent again by the proxy, so a row that reached neither the store nor the spool is released
+// to the sinks at once, as every single post's is; a spooled row is counted and sent by the drain.
 func (s *Server) recordIdentifiedDecision(ctx context.Context, w http.ResponseWriter, runID uuid.UUID, dl egress.DecisionLog, primary *types.AuditEvent, extra []types.AuditEvent) {
 	evs := []types.AuditEvent{s.stampAuditEvent(ctx, *primary)}
 	for _, ev := range extra {
 		evs = append(evs, s.stampAuditEvent(ctx, ev))
 	}
-	kept, release := s.recordDecisionRows(ctx, runID, evs, []decisionRow{{primary.ID, dl, decisionDurable(dl)}}, true)
+	kept, release := s.recordDecisionRows(ctx, runID, evs, []decisionRow{{primary.ID, primary.Time, dl, decisionDurable(dl)}}, true)
 	if !decisionDurable(dl) {
 		writeJSON(w, http.StatusAccepted, nil) // a DNS query's or a scan bypass's row is best-effort
 	} else {

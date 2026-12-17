@@ -6,6 +6,7 @@ package sinks
 
 import (
 	"context"
+	"fmt"
 	"log/syslog"
 	"net"
 	"runtime"
@@ -529,5 +530,47 @@ func TestSyslogSink_OneWriteInFlightAgainstABlockedCollector(t *testing.T) {
 	}
 	if got := s.Drops(); got != events {
 		t.Errorf("Drops() = %d after recovery, want still %d", got, events)
+	}
+}
+
+// closeCountingWriter numbers each Close and returns that number in its error, so a test sees both how
+// many times the connection was closed and which result each caller got.
+type closeCountingWriter struct{ closes atomic.Int64 }
+
+func (w *closeCountingWriter) Info(string) error { return nil }
+func (w *closeCountingWriter) Close() error {
+	return fmt.Errorf("closed #%d", w.closes.Add(1))
+}
+
+// Simultaneous and later Closes run one shutdown: the connection closes once and every caller gets its result.
+func TestSyslogSink_ConcurrentCloseRunsOneShutdown(t *testing.T) {
+	w := &closeCountingWriter{}
+	s := newSyslogSinkWith(w, "tcp", "collector.invalid:514")
+
+	const callers = 8
+	start := make(chan struct{})
+	errs := make(chan error, callers)
+	for i := 0; i < callers; i++ {
+		go func() { <-start; errs <- s.Close() }()
+	}
+	close(start)
+	errs2 := make([]error, 0, callers+1)
+	for i := 0; i < callers; i++ {
+		select {
+		case err := <-errs:
+			errs2 = append(errs2, err)
+		case <-time.After(3 * time.Second):
+			t.Fatal("a concurrent Close did not return")
+		}
+	}
+	errs2 = append(errs2, s.Close())
+
+	if n := w.closes.Load(); n != 1 {
+		t.Errorf("the connection was closed %d times, want 1", n)
+	}
+	for i, err := range errs2 {
+		if err == nil || err.Error() != "closed #1" {
+			t.Errorf("Close call %d returned %v, want the one shutdown's result \"closed #1\"", i, err)
+		}
 	}
 }

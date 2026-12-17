@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/cjohnstoniv/wardyn/internal/cliutil"
 )
 
 // SetupConfig configures Setup, the installer's half of the ledger. The
@@ -586,7 +588,7 @@ func (s *setup) renameFlagged(dir *os.File, n string, rename func() error) error
 	var st unix.Stat_t
 	if unix.Fstatat(int(dir.Fd()), n, &st, unix.AT_SYMLINK_NOFOLLOW) == nil && s.c.flagsOf(st)&(flagUserImmutable|flagUserAppend) != 0 {
 		path := filepath.Join(dir.Name(), n)
-		return fmt.Errorf("admission: %s carries the user immutable or append-only flag (uchg or uappnd), which setup does not clear on it; clear it as root with: chflags nouchg,nouappnd %s, then reinstall the Wardyn runner package", path, shellQuote(path))
+		return fmt.Errorf("admission: %s carries the user immutable or append-only flag (uchg or uappnd), which setup does not clear on it; clear it as root with: chflags nouchg,nouappnd %s, then reinstall the Wardyn runner package", path, cliutil.ShellQuote(path))
 	}
 	return err
 }

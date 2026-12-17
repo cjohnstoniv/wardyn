@@ -13,6 +13,7 @@ import { Link } from "react-router-dom";
 import { Button } from "../../../../ui/button";
 import { Dialog, DialogContent, DialogTitle } from "../../../../ui/dialog";
 import { Input } from "../../../../ui/input";
+import { RadioGroup, RadioGroupItem } from "../../../../ui/radio-group";
 import { cn } from "../../../../ui/utils";
 import { InfoTip } from "../../../../wardyn/info-tip";
 import { Chip } from "../../../../wardyn/primitives";
@@ -468,7 +469,13 @@ function DialogBody({ open, onClose, intent, src, items, folderReason, computerA
           )}
           {s.kind === "folder" && options.length === 0 && <p className="text-sm text-muted-foreground">{NR_FILES.FOLDERS_NONE}</p>}
           {options.length > 0 && (
-            <div role="radiogroup" aria-label={KIND_INFO[attachKind].title} className="grid overflow-hidden rounded-[9px] border border-border">
+            <RadioGroup
+              name="nr-pick-source"
+              aria-label={KIND_INFO[attachKind].title}
+              value={s.sourceKey ?? ""}
+              onValueChange={(key) => { const o = options.find((x) => x.key === key); if (o) choose(o); }}
+              className="gap-0 overflow-hidden rounded-[9px] border border-border"
+            >
               {options.map((o) => {
                 const reason = o.reason ?? (taken(choiceKey({ kind: attachKind, sourceKey: o.key })) ? NR_FILES.ALREADY_ADDED : undefined);
                 const selected = s.sourceKey === o.key;
@@ -485,7 +492,7 @@ function DialogBody({ open, onClose, intent, src, items, folderReason, computerA
                         reason ? "cursor-not-allowed" : "cursor-pointer",
                       )}
                     >
-                      <input type="radio" name="nr-pick-source" className="mt-0.5 size-4 accent-primary" checked={selected} disabled={!!reason} onChange={() => choose(o)} />
+                      <RadioGroupItem value={o.key} className="mt-0.5" disabled={!!reason} />
                       <span className="grid min-w-0 gap-1">
                         <span className="flex flex-wrap items-center gap-1.5">
                           <strong id={nameId} className="font-semibold">{o.name}</strong>
@@ -532,7 +539,7 @@ function DialogBody({ open, onClose, intent, src, items, folderReason, computerA
                   </div>
                 );
               })}
-            </div>
+            </RadioGroup>
           )}
           {s.kind === "repo" && source?.workspaceId && (
             <div className="mt-3.5 flex flex-col items-start gap-1.5">

@@ -36,6 +36,7 @@ vi.mock("../../lib/api/health", () => ({
 }));
 
 import { AuditScreen } from "./audit";
+import { AUDIT } from "./audit-copy";
 
 function ev(partial: Partial<AuditEvent> & { id: string }): AuditEvent {
   return {
@@ -89,7 +90,7 @@ describe("AuditScreen — the liveness chip stops claiming a feed that stopped a
     renderScreen();
     expect(await screen.findByText("Added a person — Erased")).toBeInTheDocument();
     const field = screen.getByText("email: Erased");
-    expect(field).toHaveAttribute("title", "Erased on request. The event and its place in the log remain.");
+    expect(field).toHaveAttribute("title", AUDIT.ERASED_HINT);
     expect(field).toHaveClass("text-muted-foreground");
     expect(screen.queryByText(/\[erased\]/)).toBeNull();
     expect(screen.queryByText(/note:/)).toBeNull();

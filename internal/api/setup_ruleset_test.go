@@ -15,7 +15,6 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -184,7 +183,7 @@ func TestGithubRefRulesetCheck_GatedAndCached(t *testing.T) {
 // the non-Pager fallback path every real deployment (which always uses PG, a
 // Pager) never takes.
 type firstBrokeredRepoStore struct {
-	store.Store
+	unsupportedRunStore
 	runs   []types.AgentRun
 	grants map[uuid.UUID][]types.CredentialGrant
 }
@@ -280,7 +279,7 @@ func TestFirstBrokeredRepo_RunFallback(t *testing.T) {
 // policy the caller cannot see never reaches them.
 func TestGithubRefRulesetRowNeverReachesAUser(t *testing.T) {
 	const repo = "acme/restricted-only"
-	cfg := baseTestConfig(newHarness(t), rulesetPinStore{&capStore{Store: r3IntegStore{}}})
+	cfg := baseTestConfig(newHarness(t), rulesetPinStore{&capStore{unsupportedRunStore: unsupportedRunStore{Store: r3IntegStore{}}}})
 	cfg.OIDC = &oidc.Authenticator{}
 	cfg.MaskRegistry = secretmask.NewRegistry()
 	cfg.Secrets = &memSecrets{m: map[string][]byte{secretGitHubAppID: []byte("1"), secretGitHubAppKey: []byte("k")}}

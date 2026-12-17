@@ -3,26 +3,18 @@
 
 package api
 
-// entra_capture.go is the part of a per-person Entra sign-in that differs by
-// kind. The capture itself (the authorization-code leg, the identity binding,
-// the sealed refresh-token blob, the single-flight redemption) is one
-// implementation; what a kind owns is its SCOPE POLICY and the names it stores
-// under.
+// entra_capture.go is the part of a per-person Entra sign-in that differs by kind. The capture itself (the authorization-code
+// leg, the identity binding, the sealed refresh-token blob, the single-flight redemption) is one implementation; what a kind owns
+// is its SCOPE POLICY and the names it stores under.
 //
-//   - Azure DevOps asks for and keeps exact scope literals (`vso.code`, ...)
-//     and refuses `.default` everywhere. That policy is the one this package
-//     has always had and is unchanged.
-//   - azure_foundry asks for ONE resource, as `<resource>/.default`, and keeps
-//     whatever delegated permissions Entra expands it to. Entra answers a
-//     `.default` request with the permissions it expands to (for the Foundry
-//     audience, `<resource>/user_impersonation`), never with the `.default`
-//     string, so an exact-literal intersect would store nothing and every
-//     redemption would fail its consent check. The ceiling is therefore a
-//     RESOURCE: a capture is usable when the grant holds at least one scope
-//     under it.
-//   - azure_arm is an Azure CLI row's capture, for Azure Resource Manager: the
-//     same one-resource policy as azure_foundry, under the one audience below,
-//     stored under the row's own name in the CLI sign-in namespace.
+//   - Azure DevOps asks for and keeps exact scope literals (`vso.code`, ...) and refuses `.default` everywhere.
+//   - azure_foundry asks for ONE resource, as `<resource>/.default`, and keeps whatever delegated permissions Entra expands
+//     it to. Entra answers a `.default` request with those permissions (for the Foundry audience,
+//     `<resource>/user_impersonation`), never the `.default` string, so an exact-literal intersect would store nothing and
+//     every redemption would fail its consent check. The ceiling is therefore a RESOURCE: a capture is usable when the grant
+//     holds at least one scope under it.
+//   - azure_arm is an Azure CLI row's capture, for Azure Resource Manager: the same one-resource policy as azure_foundry,
+//     under the one audience below, stored under the row's own name in the CLI sign-in namespace.
 
 import (
 	"context"

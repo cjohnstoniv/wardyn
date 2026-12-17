@@ -322,9 +322,11 @@ func (s *Stream) deliver(b []byte) error {
 		s.p.returnCredit(int64(len(b))) // discarded, so it is the sender's again
 		return nil
 	}
-	if s.readClosed {
+	if s.readClosed || s.remoteClosed {
+		// Nobody will read it (the reader is done, or the peer already closed its write half), so it is the
+		// sender's again; the bytes buffered before the close stay readable.
 		s.mu.Unlock()
-		s.p.returnCredit(int64(len(b))) // nobody will read it, so it is the sender's again
+		s.p.returnCredit(int64(len(b)))
 		return nil
 	}
 	defer s.mu.Unlock()

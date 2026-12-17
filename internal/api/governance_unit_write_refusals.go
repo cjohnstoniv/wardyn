@@ -56,6 +56,11 @@ func (s *Server) writeUnitDeleteError(w http.ResponseWriter, r *http.Request, er
 		writeErrorReason(w, http.StatusConflict, reasonGovernanceUnitInUse, unitPinnedMsg(pinned))
 		return true
 	}
+	var live *store.ErrUnitHasLiveRuns
+	if errors.As(err, &live) {
+		writeErrorReason(w, http.StatusConflict, reasonGovernanceUnitHasLiveRuns, unitLiveRunsMsg(live))
+		return true
+	}
 	if errors.Is(err, store.ErrConflict) {
 		writeErrorReason(w, http.StatusConflict, reasonGovernanceUnitInUse,
 			"this governance profile is still assigned — delete its assignments first "+
@@ -81,4 +86,10 @@ func unitPinnedMsg(e *store.ErrUnitPinned) string {
 		names = strings.Join(parts, " and ")
 	}
 	return "this governance profile is pinned by " + names + "; unpin them first"
+}
+
+// unitLiveRunsMsg is the 409 a unit delete gets while runs that have not ended were launched under it: their
+// entry limits are read from the unit.
+func unitLiveRunsMsg(e *store.ErrUnitHasLiveRuns) string {
+	return fmt.Sprintf("this governance profile has %d live run(s) launched under it; delete it after they end", e.Count)
 }

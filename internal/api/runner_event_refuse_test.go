@@ -25,7 +25,7 @@ import (
 
 // refuseStoreFake answers each event handler's store call with a fixed error and records every RefuseRunnerEvent.
 type refuseStoreFake struct {
-	store.Store
+	unsupportedRunStore
 	store.RunnerStore
 	resultErr, spoolErr, runErr, refuseErr error
 	run                                    types.AgentRun

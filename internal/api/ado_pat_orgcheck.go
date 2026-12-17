@@ -3,31 +3,22 @@
 
 package api
 
-// ado_pat_orgcheck.go is "Check organisation settings" for a minted_pat row:
-// the evidence an admin needs before people's runs depend on it.
-//
-// Wardyn cannot read an organisation's token policies, so the check tries
-// them with the admin's own connection:
-//
-//  1. the stored grant must hold both token permissions;
-//  2. canary 1, a vso.profile token for the row's longest token life, must be
-//     created (then revoked at once) — refused with the lifespan violation, the
-//     row's life is above the organisation's maximum;
-//  3. canary 2, the same for 364 days, is the lifespan probe. The organisation
-//     policy is "on" ONLY when Azure DevOps answers patLifespanPolicyViolation;
-//     a created token means "off" (and is revoked at once); anything else,
-//     invalidValidTo included, is "unknown" — never read as on. 364 rather
-//     than 366 days: a year is Azure DevOps' own ceiling on every tenant, so a
-//     longer canary is refused whatever the policy says.
-//
-// Each canary is one "token created" email to the admin (D16), which is why the
-// check runs only when an admin asks for it.
+// ado_pat_orgcheck.go is "Check organisation settings" for a minted_pat row: the evidence an admin needs before people's runs
+// depend on it. Wardyn cannot read an organisation's token policies, so the check tries them with the admin's own connection: (1)
+// the stored grant must hold both token permissions; (2) canary 1, a vso.profile token for the row's longest token life, must be
+// created (then revoked at once); refused with the lifespan violation means the row's life is above the organisation's maximum;
+// (3) canary 2, the same for 364 days, is the lifespan probe: the organisation policy is "on" ONLY when Azure DevOps answers
+// patLifespanPolicyViolation; a created token means "off" (and is revoked at once); anything else, invalidValidTo included, is
+// "unknown", never read as on. 364 rather than 366 days: a year is Azure DevOps' own ceiling on every tenant, so a longer canary
+// is refused whatever the policy says. Each canary is one "token created" email to the admin, which is why the check runs only
+// when an admin asks for it.
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -127,6 +118,10 @@ func (s *Server) handleADOOrgCheck(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		class := ADOEntraClassify(err)
 		status, body := adoResolveFailureAnswer(class)
+		if len(res.Unrevoked) > 0 {
+			body += adoOrgCheckUnrevokedNote(res.Unrevoked)
+			s.recordADOOrgCheckFailure(ctx, subject, row.ID, org, res.Unrevoked)
+		}
 		writeErrorReason(w, status, string(class), body)
 		return
 	}
@@ -176,7 +171,8 @@ func (s *Server) runADOOrgCheck(ctx context.Context, cfg ADOEntraConfig, owner, 
 	refusal, err := s.adoOrgCheckCanary(ctx, cfg, owner, org, now.Add(time.Duration(hours)*time.Hour), &res)
 	switch {
 	case err != nil:
-		return adoOrgCheckResult{}, err
+		// A canary created before the failure and not revoked stays on the answer.
+		return adoOrgCheckResult{Unrevoked: res.Unrevoked}, err
 	case refusal == nil:
 		res.TokenLife = adoOrgCheckAccepted
 	case refusal.PatTokenError == adoPATErrLifespan:
@@ -201,6 +197,21 @@ func (s *Server) runADOOrgCheck(ctx context.Context, cfg ADOEntraConfig, owner, 
 		}
 	}
 	return res, nil
+}
+
+// adoOrgCheckUnrevokedNote is the sentence a failed check adds when a canary it created is still live at
+// Azure DevOps: the authorization ids to revoke by hand. An id names a token, it is not the token.
+func adoOrgCheckUnrevokedNote(ids []string) string {
+	return " A check token could not be revoked and is still live; revoke it under Personal access tokens: " + strings.Join(ids, ", ") + "."
+}
+
+// recordADOOrgCheckFailure records a failed check that left canaries unrevoked, on a context that outlives
+// the request, so the ids to revoke are on record whatever became of the request.
+func (s *Server) recordADOOrgCheckFailure(ctx context.Context, owner, rowID, org string, unrevoked []string) {
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), adoPATTimeout)
+	defer cancel()
+	s.recordAudit(actx, s.auditEvent(nil, types.ActorHuman, owner, adoPATAuditOrgCheck, rowID, "failure",
+		mustJSON(map[string]any{"organisation": org, "unrevoked": unrevoked})))
 }
 
 // adoOrgCheckAnswer is how a refused canary is named to the admin: Azure
@@ -246,7 +257,10 @@ func (s *Server) revokeADOOrgCheckCanary(ctx context.Context, cfg ADOEntraConfig
 	defer cancel()
 	if rerr := s.revokeADOPAT(rctx, cfg, owner, org, authorizationID); rerr != nil {
 		res.Unrevoked = append(res.Unrevoked, authorizationID)
-		s.recordAudit(rctx, s.auditEvent(nil, types.ActorHuman, owner, adoPATAuditRevokeFailed, cfg.RowID, "failure",
+		// A fresh bounded context, so the row is written whatever became of the revoke's own.
+		actx, acancel := context.WithTimeout(context.WithoutCancel(ctx), adoPATTimeout)
+		defer acancel()
+		s.recordAudit(actx, s.auditEvent(nil, types.ActorHuman, owner, adoPATAuditRevokeFailed, cfg.RowID, "failure",
 			mustJSON(map[string]any{"authorization_id": authorizationID, "organisation": org, "reason": "org_check"})))
 	}
 }

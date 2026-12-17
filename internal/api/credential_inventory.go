@@ -17,6 +17,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore/keydomain"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -147,9 +148,18 @@ type credentialInventory struct {
 // K5-A: offboarding and incident response are both tiers' jobs); a member is
 // refused at the group. The operator namespace is never listed.
 //
+// The rows are paginated by ?limit=&offset= (see parseListPage) in owner then
+// name order, and X-Wardyn-Truncated says another page follows. The counts are
+// the whole fleet's, not the page's, and key domains are decided for the page's
+// people only.
+//
 //	GET /api/v1/model-providers/credentials
 func (s *Server) handleCredentialInventory(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	page, ok := parseListPage(w, r, defaultListLimit)
+	if !ok {
+		return
+	}
 	sc, err := s.cfg.Store.GetSiteConfig(ctx)
 	if err != nil {
 		writeServerError(w, r, "get site config", err)
@@ -169,7 +179,7 @@ func (s *Server) handleCredentialInventory(w http.ResponseWriter, r *http.Reques
 			writeErrorReason(w, http.StatusServiceUnavailable, reasonCredentialInventoryNoMeta, credInventoryNoMeta)
 			return
 		}
-		metas, err := m.MetadataEverywhere(ctx, sortedKeys(providerOf))
+		metas, totals, truncated, err := readCredentialMeta(ctx, m, sortedKeys(providerOf), page)
 		if errors.Is(err, secretstore.ErrNoMetadata) {
 			writeErrorReason(w, http.StatusServiceUnavailable, reasonCredentialInventoryNoMeta, credInventoryNoMeta)
 			return
@@ -179,9 +189,28 @@ func (s *Server) handleCredentialInventory(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		inv.fill(metas, providerOf, providerNames, s.emailsByPrincipal(ctx), s.cfg.Now())
+		inv.applyTotals(totals, providerOf)
 		s.annotateKeyDomains(ctx, &inv)
+		if truncated {
+			w.Header().Set("X-Wardyn-Truncated", "true")
+		}
 	}
 	writeJSON(w, http.StatusOK, inv)
+}
+
+// readCredentialMeta reads one page of the names' rows, one row past it to tell whether another page
+// follows, and the whole set's counts.
+func readCredentialMeta(ctx context.Context, m secretstore.MetaStore, names []string, page store.Page) ([]secretstore.Meta, secretstore.MetaTotals, bool, error) {
+	metas, err := m.MetadataEverywhere(ctx, names, page.Limit+1, page.Offset)
+	if err != nil {
+		return nil, secretstore.MetaTotals{}, false, err
+	}
+	truncated := len(metas) > page.Limit
+	if truncated {
+		metas = metas[:page.Limit]
+	}
+	totals, err := m.MetadataTotals(ctx, names)
+	return metas, totals, truncated, err
 }
 
 // emailsByPrincipal pairs each principal ?owner= already resolves against
@@ -235,7 +264,6 @@ func (s *Server) annotateKeyDomains(ctx context.Context, inv *credentialInventor
 }
 
 func (inv *credentialInventory) fill(metas []secretstore.Meta, providerOf, providerNames, emailOf map[string]string, now time.Time) {
-	people := map[string]bool{}
 	for _, md := range metas {
 		id, ok := providerOf[md.Name]
 		if !ok || md.Owner == "" {
@@ -250,8 +278,16 @@ func (inv *credentialInventory) fill(metas []secretstore.Meta, providerOf, provi
 			State: state, Store: md.Store,
 			AddedAt: md.AddedAt, LastUsedAt: md.LastUsedAt, ExpiresAt: md.ExpiresAt,
 		})
-		inv.Counts.ByProvider[id]++
-		people[md.Owner] = true
 	}
-	inv.Counts.People, inv.Counts.Credentials = len(people), len(inv.Credentials)
+}
+
+// applyTotals sets the counts from the whole set's totals, so a page of rows never shrinks them.
+func (inv *credentialInventory) applyTotals(t secretstore.MetaTotals, providerOf map[string]string) {
+	for name, n := range t.ByName {
+		if id, ok := providerOf[name]; ok {
+			inv.Counts.ByProvider[id] += n
+			inv.Counts.Credentials += n
+		}
+	}
+	inv.Counts.People = t.People
 }

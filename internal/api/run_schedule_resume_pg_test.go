@@ -88,7 +88,7 @@ func staleBooking(t *testing.T, older bool) {
 
 // failOneRecord fails the sweep's next record, as a store fault after the booking's commit would.
 type failOneRecord struct {
-	store.PG
+	PG   store.PG
 	fail bool
 }
 
@@ -130,7 +130,7 @@ func TestRunSchedule_ResumeKeepsAnUnsettledBooking_PG(t *testing.T) {
 		t.Run(fmt.Sprintf("record failed, resumed at the slot %+v", off), func(t *testing.T) {
 			e := newSchedEnv(t)
 			v, due := e.dailySoon(t)
-			e.srv.cfg.Store = &failOneRecord{PG: e.pg, fail: true}
+			e.srv.cfg.Store = overPG(&failOneRecord{PG: e.pg, fail: true})
 			if err := e.srv.RunScheduleSweep(context.Background()); err == nil {
 				t.Fatal("a tick whose record failed answered clean")
 			}
@@ -186,7 +186,7 @@ func TestRunSchedule_ResumeKeepsAnUnsettledBooking_PG(t *testing.T) {
 // pauseWhenShown is the owner's pause as soon as the schedule shows its booking: the sweep's read after its booking's
 // insert finds the schedule paused.
 type pauseWhenShown struct {
-	store.PG
+	PG store.PG
 }
 
 func (p *pauseWhenShown) GetRunSchedule(ctx context.Context, id uuid.UUID) (store.RunSchedule, error) {
@@ -207,7 +207,7 @@ func TestRunSchedule_PauseAfterTheBookingShowsKeepsIt_PG(t *testing.T) {
 	e := newSchedEnv(t)
 	v := e.createAs(e.person, "")
 	due := e.dueIn(v.ID, time.Minute)
-	e.srv.cfg.Store = &pauseWhenShown{PG: e.pg}
+	e.srv.cfg.Store = overPG(&pauseWhenShown{PG: e.pg})
 	e.tick()
 	runs, sc := e.bookedRuns(), e.schedule(v.ID)
 	if len(runs) != 1 || sc.PausedAt == nil || sc.LastRunID == nil || *sc.LastRunID != runs[0] || sc.LastOutcome != scheduleOutcomeBooked || !sc.NextAt.After(due) {
@@ -224,7 +224,7 @@ func TestRunSchedule_PauseAfterTheBookingShowsKeepsIt_PG(t *testing.T) {
 // deleteAfterASettle is a second sweep that settles the booking as soon as the schedule shows it, then the owner's
 // Delete, both before the booking sweep reads the schedule again.
 type deleteAfterASettle struct {
-	store.PG
+	PG   store.PG
 	srv  *Server
 	t    *testing.T
 	done bool
@@ -254,7 +254,7 @@ func TestRunSchedule_DeleteAfterASettledBookingKeepsTheRun_PG(t *testing.T) {
 	v := e.createAs(e.person, "")
 	e.dueIn(v.ID, time.Minute)
 	d := &deleteAfterASettle{PG: e.pg, srv: e.srv, t: t}
-	e.srv.cfg.Store = d
+	e.srv.cfg.Store = overPG(d)
 	e.tick()
 	runs := e.bookedRuns()
 	if !d.done || len(runs) != 1 {

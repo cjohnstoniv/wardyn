@@ -259,6 +259,7 @@ func (s *Server) localAdmittedPlan(r *http.Request, req createRunRequest,
 		return placement.LocalPlan{}, refusal
 	}
 	p.CredentialIntents, p.Spec.ProxyConfig.LLMUpstreams, p.Spec.ProxyConfig.LocalModels = intents, upstreams, lanes.localModels
+	p.Spec.ProxyConfig.LLMLaptopGateways = lanes.laptopGateways
 	p.Spec.ProxyConfig.GatewayIdentity = localGatewayRoutes(lanes.gatewayRoutes, comps)
 	return p, nil
 }

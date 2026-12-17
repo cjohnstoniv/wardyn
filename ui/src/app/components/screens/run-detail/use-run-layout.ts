@@ -20,7 +20,9 @@
 //     load would give every human a "saved layout" the instant they opened a
 //     run, and they would never see a default improve again.
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { getExpectedPrincipal, HttpError } from "../../../lib/api/core";
+import { queryClient } from "../../../lib/query-client";
 import {
   runLayout as runLayoutApi,
   type RunLayoutPreset,
@@ -73,6 +75,9 @@ export type RunLayoutState = {
   /** Back to the preset default, and clear the saved row (PUT []). */
   reset: () => void;
 };
+
+// Counts the requests for a saved layout, so each one is a read of its own.
+let layoutReads = 0;
 
 /** `service`: the run is a service, so its live layout carries the Service panel. `vm`: the run is a VM run, so a saved layout carries the Desktop tile. `machine`: the run keeps or resumed a kept machine, so a layout carries the Machine tile. */
 export function useRunLayout(preset: RunLayoutPreset, service = false, vm = false, machine = false): RunLayoutState {
@@ -258,8 +263,13 @@ export function useRunLayout(preset: RunLayoutPreset, service = false, vm = fals
     void enqueue(preset, wire([]));
   }, [preset, service, vm, machine, enqueue, wire]);
 
+  // Each request for a (possibly new) preset, or for a changed service, VM or machine, is a read of its own: the key is
+  // new every time, so an answer for a request the page has moved past lands in a query nobody reads, and is never
+  // laid over the arrangement now on screen.
+  const request = React.useMemo(() => ({ id: ++layoutReads, preset, service, vm, machine }), [preset, service, vm, machine]);
+  const read = useQuery({ queryKey: ["run-layout", "read", request.id], queryFn: () => runLayoutApi.getLayout(request.preset) }, queryClient);
+
   React.useEffect(() => {
-    let alive = true;
     // A fresh request for a (possibly new) preset: nothing has been arranged
     // against THIS load yet, so a gesture made under the previous preset must
     // not suppress this one's answer.
@@ -270,40 +280,40 @@ export function useRunLayout(preset: RunLayoutPreset, service = false, vm = fals
     machineRemoved.current = false;
     previewsRemoved.current = false;
     setLoaded(false);
-    runLayoutApi
-      .getLayout(preset)
-      .then((res) => {
-        if (!alive || dirty.current) {
-          if (alive) setLoaded(true);
-          return;
-        }
-        serviceRemoved.current = res.layout.some(isServiceRemoved);
-        desktopRemoved.current = res.layout.some(isDesktopRemoved);
-        machineRemoved.current = res.layout.some(isMachineRemoved);
-        previewsRemoved.current = res.layout.some(isPreviewsRemoved);
-        const saved = res.layout.filter((w) => !isServiceRemoved(w) && !isDesktopRemoved(w) && !isMachineRemoved(w) && !isPreviewsRemoved(w));
-        const shown = normalizeLayout(saved, preset);
-        const base = saved.length === 0 ? presetLayout(preset, service && !serviceRemoved.current, vm, machine) : serviceRemoved.current ? shown : forRun(shown, preset, service);
-        // Saved with the tile taken out: the preset's own tile (nothing saved but the marker) goes too.
-        const withDesk = desktopRemoved.current ? base.filter((w) => w.widget !== "desktop") : saved.length === 0 ? base : forVMRun(base, vm);
-        // Saved with the Machine tile taken out: the preset's own goes too. A saved layout with no entry gets it on a run that has a machine.
-        const withMach = machineRemoved.current ? withDesk.filter((w) => w.widget !== "machine") : saved.length === 0 ? withDesk : forMachineRun(withDesk, machine);
-        // Saved with the Preview URLs tile taken out: the preset's own goes too. A saved live layout with no entry gets it.
-        commit(previewsRemoved.current ? withMach.filter((w) => w.widget !== "previews") : saved.length === 0 ? withMach : forPreviews(withMach, preset));
+  }, [request]);
+
+  // Takes the request's one answer, when it settles.
+  React.useEffect(() => {
+    if (read.status === "pending") return;
+    if (read.status === "error" || !Array.isArray(read.data?.layout)) {
+      if (dirty.current) {
         setLoaded(true);
-      })
-      .catch(() => {
-        if (!alive || dirty.current) {
-          if (alive) setLoaded(true);
-          return;
-        }
-        commit(presetLayout(preset, service, vm, machine));
-        setLoaded(true);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [preset, service, vm, machine]);
+        return;
+      }
+      commit(presetLayout(request.preset, request.service, request.vm, request.machine));
+      setLoaded(true);
+      return;
+    }
+    if (dirty.current) {
+      setLoaded(true);
+      return;
+    }
+    const res = read.data;
+    serviceRemoved.current = res.layout.some(isServiceRemoved);
+    desktopRemoved.current = res.layout.some(isDesktopRemoved);
+    machineRemoved.current = res.layout.some(isMachineRemoved);
+    previewsRemoved.current = res.layout.some(isPreviewsRemoved);
+    const saved = res.layout.filter((w) => !isServiceRemoved(w) && !isDesktopRemoved(w) && !isMachineRemoved(w) && !isPreviewsRemoved(w));
+    const shown = normalizeLayout(saved, request.preset);
+    const base = saved.length === 0 ? presetLayout(request.preset, request.service && !serviceRemoved.current, request.vm, request.machine) : serviceRemoved.current ? shown : forRun(shown, request.preset, request.service);
+    // Saved with the tile taken out: the preset's own tile (nothing saved but the marker) goes too.
+    const withDesk = desktopRemoved.current ? base.filter((w) => w.widget !== "desktop") : saved.length === 0 ? base : forVMRun(base, request.vm);
+    // Saved with the Machine tile taken out: the preset's own goes too. A saved layout with no entry gets it on a run that has a machine.
+    const withMach = machineRemoved.current ? withDesk.filter((w) => w.widget !== "machine") : saved.length === 0 ? withDesk : forMachineRun(withDesk, request.machine);
+    // Saved with the Preview URLs tile taken out: the preset's own goes too. A saved live layout with no entry gets it.
+    commit(previewsRemoved.current ? withMach.filter((w) => w.widget !== "previews") : saved.length === 0 ? withMach : forPreviews(withMach, request.preset));
+    setLoaded(true);
+  }, [request, read.status, read.data]);
 
   // Finish a debounced write the human never saw land — on unmount (they
   // navigated away mid-debounce) and on a preset switch, where the cleanup

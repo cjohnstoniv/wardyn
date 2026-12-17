@@ -244,7 +244,7 @@ func (s *Server) resolveDecider(r *http.Request, ap types.ApprovalRequest, run t
 			if run.CreatedBy != principal {
 				continue
 			}
-			if ap.Kind == types.ApprovalEgressDomain {
+			if isEgressDecision(ap) {
 				allowed, err := s.capSeamAllowed(ctx, capEgressHost, approvalHost(ap))
 				if err != nil {
 					return v, err
@@ -291,14 +291,18 @@ func (s *Server) callerInGroup(ctx context.Context, g string) bool {
 	})
 }
 
-// isRunsOwnPerson reports whether principal is one of run's own people: its creator, its recorded human author,
-// or the sponsor of the service identity that created it. A read that cannot answer counts as yes.
+// isRunsOwnPerson reports whether the caller, principal, is one of run's own people: its creator, its recorded
+// human author, or a sponsor of the service identity that created it, by principal or by the caller's session
+// mailbox (runAuthorSharesEmail), as the second-human rule compares people. A read that cannot answer counts as yes.
 func (s *Server) isRunsOwnPerson(ctx context.Context, run types.AgentRun, principal string) bool {
 	if run.HumanAuthor != "" && run.HumanAuthor == principal {
 		return true
 	}
-	authored, err := s.runAuthoredBy(ctx, run, principal)
-	return authored || err != nil
+	if authored, err := s.runAuthoredBy(ctx, run, principal); authored || err != nil {
+		return true
+	}
+	same, err := s.runAuthorSharesEmail(ctx, run, oidcEmailFromContext(ctx))
+	return same || err != nil
 }
 
 // memberDecidesWithoutRules reports the kinds a run's owner decides with no deciders rule.

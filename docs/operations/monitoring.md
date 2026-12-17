@@ -16,6 +16,7 @@
 | `wardyn_sweep_last_tick_seconds{sweep,result}` | Gauge, Unix seconds. `result="attempt"` is when the sweep last started a tick, `result="success"` when it last finished one without error. A follower reports the leader's ticks. See [Substrate and sweep health](#substrate-and-sweep-health). |
 | `wardyn_audit_partitions_ahead` | Gauge. Months past the current one with an attached audit partition, counted up to the first missing month. A write into a month with none fails and waits in the spool; `/setup/status` warns (`audit_partitions`) below 3. See [Audit retention](../OPERATIONS.md#audit-retention-the-attested-partition-drop). |
 | `wardyn_audit_spool_lines` | Gauge. Audit events waiting in the local JSONL fallback spool. A value that never returns to 0 means the drain loop isn't working; mid-drain it can read lower than the file's line count. |
+| `wardyn_audit_spool_bytes` | Gauge. Size in bytes of that spool file on disk. It can read above what the lines imply until a drain compacts the file; one that keeps growing while the lines do is a spool filling its volume. |
 | `wardyn_portal_issuer_refresh_failures_total{issuer_key,portal,source,cause}` | Counter. A failed refresh of an issuer portal's discovery document or keys. `portal` is the live portals' delegate id (empty if none), `source` is `scheduled` or `unknown_kid`; `cause` is the coarse cause. Meanwhile its exchanges answer 503. |
 | `wardyn_audit_spool_quarantined_total` | Gauge. Events the store permanently refused, still in the quarantine file. Non-zero means the trail is missing them. It falls when a start re-feeds lines (a counter before 0.11.1: read the value, not a rate). |
 | `wardyn_audit_spool_torn_total` | Spool lines dropped as unparseable, such as a torn tail from an ENOSPC or a partial write. Distinct from a store refusal: these never parsed far enough to be replayed, so they are not in the quarantine count. |
@@ -49,12 +50,16 @@
 | `wardyn_http_request_seconds{route}` | Histogram. Time to answer a request, by the route pattern it matched, or `unmatched`. An attach or stream counts its whole session, so read those routes apart. Per replica. |
 | `wardyn_run_exec_overhead_seconds{phase}` | Histogram. Wardyn's own time on a `POST /runs/{id}/exec`, apart from the command: `start` (request to the command starting; on Kubernetes it includes the exec container's start), `reply` (command's end to the answer) and `total`. Per replica. |
 | `wardyn_revocation_seconds{kind}` | Histogram. Time to confirm a change that takes access away. Kind `narrowing_readback` is a live egress edit that narrowed a proxy in place; a revive-path, refused or undone edit is not counted. Per replica. |
+| `wardyn_revocation_seconds{kind="kill"}` | Histogram. A person's kill (`POST /runs/{id}/kill`): from the request until the run's credentials were revoked and its sandbox and that sandbox's proxy were confirmed stopped. MCP sandboxes are ended, not confirmed. Per replica. |
+| `kill` timing: what it leaves out | On Kubernetes the time can include the background confirm, up to 60 seconds later. Not counted: a stop queued for an offline runner, a queued or sandbox-less run, a repeat kill, a failed step, an unconfirmed stop. |
+| `wardyn_revocation_seconds{kind="suspend"}` | Histogram. A person's suspension (SCIM or portal), from its start until this replica dropped the sessions it reuses without a database read. Read the highest. Includes clock difference. A replica that missed the notice stops within 30 seconds. |
 | `wardyn_egress_decision_record_seconds{decision}` | Histogram. From a proxy taking a request to wardynd saving its decision row, for proxies that post directly. Stored rows only: see below. Includes any approval wait. A negative time reads as 0; a proxy clock behind wardynd's inflates it. |
 | `wardyn_run_start_wait_seconds{reason}` | Summary (sum and count). Time a sandbox still being created spent waiting on each substrate reason, such as pulling an image, waiting for a node, or a reference that will not pull. See [Start deadlines](../OPERATIONS.md#the-start-deadlines). |
 | `wardyn_sso_refresh_total{outcome}` | Control-plane AWS SSO `CreateToken` renewal attempts (`awssso_refresh.go`), by `success`, `spent`, `transport_error` or `unavailable`. It graphs the same distinction the `harness.credential.refresh` audit row's `spent` field and expiry check make. |
 | `wardyn_credential_reauth_total{outcome}` | Counter. Mid-run model-credential re-auth workflows, by outcome: `requested`, `resolved`, `expired`, `cancelled` or `timeout`. The timeout series is the one to watch for a sign-in nobody answered; the egress deny counter does not count it. |
 | `wardyn_credential_reauth_wait_seconds` | Summary (sum and count). How long a re-auth request stayed open, from the raise to the sign-in that answered it. |
-| `wardyn_groundtruth_observed_total`, `wardyn_groundtruth_dropped_total`, `wardyn_groundtruth_dropped_unmapped_total`, `wardyn_groundtruth_observed_by_kind_total{kind=…}` | The eBPF ground-truth sensor's cumulative counts. They are only here: `/healthz` publishes the verdict only (`state`, `last_heartbeat`, `reason`, `missing_kinds`), and `reason` omits the unmapped-drop count. Omitted while `ebpf_groundtruth` reads `unavailable`. |
+| `wardyn_groundtruth_observed_total{node}`, `wardyn_groundtruth_dropped_total{node}`, `wardyn_groundtruth_dropped_unmapped_total{node}`, `wardyn_groundtruth_observed_by_kind_total{node,kind=…}` | Counters. The eBPF ground-truth sensor's cumulative counts, one series per node, kept while the node is listed. `/healthz` publishes the verdict only. Omitted while `ebpf_groundtruth` reads `unavailable`. |
+| `wardyn_groundtruth_observed_live`, `wardyn_groundtruth_dropped_live`, `wardyn_groundtruth_dropped_unmapped_live`, `wardyn_groundtruth_observed_by_kind_live{kind=…}` | Gauges. The same counts summed over the live nodes. Alert on them as levels, and use `sum by (…) (rate(…_total[5m]))` for a fleet rate. |
 | `wardyn_auth_failed_suppressed_total` | Audit rows a rate limiter dropped: `auth.fail` and SSH or ticket refusals. The trail stops describing the volume, so a credential-stuffing run reads quieter than a few typos. Alert on this series, not the audit row count. |
 | `wardyn_auth_store_errors_total` | Requests an authentication path couldn't decide because its store read failed and answered `503`. The SSO path records `auth.fail`; every other path records nothing. |
 | `wardyn_ssh_connections_refused_total{bound}` | SSH gateway connections closed at a [bound](../SSH.md#bounds): `handshake`, `source`, `established` or `principal`; per replica. |
@@ -75,10 +80,14 @@
 - The held figures are summed per runner kind, never across kinds: the basis is requests for `k8s` and caps for `docker`. They are configured reservations, not observed use.
 - `wardyn_sso_refresh_total{outcome="spent"}` increments once per refresh token AWS retires, at the `CreateToken` call that discovers it. Later dispatches on that token short-circuit uncounted, so the series reads how many sessions AWS retired, not how many times people hit a dead one.
 - A climbing `transport_error` or `unavailable` series means the SSO-OIDC endpoint itself is in trouble.
-- `wardyn_egress_decision_record_seconds` counts a decision once its row is saved: written to the audit log, or kept in the audit spool to be written later. A decision whose row could not be saved is not counted.
+- `wardyn_egress_decision_record_seconds` counts a decision once its row is written to the audit log; not one the audit spool kept for its drain, nor one whose row could not be saved.
   - It covers stored decision rows only. A DNS query's row and a scan bypass's row are best-effort: a failure to store one is not itself answered 503, and it is not timed.
   - A batch that holds one of them beside a durable decision row that was not stored is answered 503 as a whole.
-  - In server mode (wardynd's own Docker or Kubernetes driver), the proxy forwards a request without waiting for its decision row to be stored. A full queue drops rows and records a dropped-decisions count row. Only runs on a registered runner reserve the row before forwarding.
+  - In server mode (wardynd's own Docker or Kubernetes driver), a must-record send waits until wardynd has kept a record of it (`egress.reserve`, [AUDIT-ACTIONS.md](../AUDIT-ACTIONS.md)). When that does not happen in time, the request is not sent and is answered 503 with `Retry-After`.
+    - A must-record send carries a credential the proxy added, uses a method other than GET, HEAD or OPTIONS, was released by an approval, or opens a tunnel the proxy cannot read.
+    - This needs the server's proxy image to be proven to load it. Only the release image `ghcr.io/cjohnstoniv/wardyn-proxy:<release>`, of 0.12.0-rc.1 or later, is proven by its tag. A pinned digest is proven when this server's release build was stamped with it, or by its content. A mirror's tag proves nothing. Any other image reserves nothing.
+    - Every other request is forwarded without waiting for its decision row. A full queue drops rows and records a dropped-decisions count row.
+  - A registered runner's proxy admits each decision row to its runner's spool before forwarding the request.
 - `wardyn_audit_partitions_ahead` is left out when wardynd cannot read it (`/setup/status` then warns that it could not be checked), so alert on its absence while `wardyn_store_up` is 1, as well as on a value below 3.
 
 ## Model token usage
@@ -106,10 +115,12 @@
 - The `otlp` audit sink sends each audit row to an OpenTelemetry collector as an OTLP/HTTP JSON log record; setup and the record shape are in [ENV.md](../ENV.md#opentelemetry-logs-otlp).
 - It is best-effort logs, not lossless: a full queue or a batch that fails every retry is dropped and shows in `wardyn_audit_sink_drops_total{sink="otlp"}`. The drop says nothing about the database copy; the spool gauges do.
 - A 2xx reply that reports rejected records in `partialSuccess` adds that count to the same counter; the accepted records are not resent and the collector's message is not logged.
-- Spans are opt-in. With `"traces": true` on the sink, each run-scoped audit row also goes to `<endpoint>/v1/traces` as one zero-length span named for its action, with `wardyn.run_id`, `wardyn.correlation_id` and `wardyn.outcome`. The row's log record then carries the same `traceId` and `spanId`. A traced run's spans are zero-length, except its call spans (see [Call spans](#call-spans)).
+- Spans are opt-in. With `"traces": true` on the sink, each run-scoped audit row also goes to `<endpoint>/v1/traces` as one zero-length span named for its action, with `wardyn.run_id`, `wardyn.correlation_id`, `wardyn.outcome`, plus `wardyn.client` and `wardyn.environment` when declared. The row's log record then carries the same `traceId` and `spanId`. A traced run's spans are zero-length, except its call spans (see [Call spans](#call-spans)).
   - A correlation id that is a valid W3C `traceparent` puts the span in the caller's trace, under the caller's span. Valid means `00-<32 hex>-<16 hex>-<2 hex>`, lowercase, with a trace id and parent id that are not all zeros.
   - Any other correlation id gives a trace id derived from it. A run with none uses its run id. A row with no run has no span.
   - Spans use the logs' batching, retries and drop counter, counted per span. A row's ids are fixed by the row, so a retry sends the same ones.
+- Every run-scoped row an audit sink receives carries the run's declared client and environment as `data.run_client` and `data.run_environment`, while the exporting replica holds the run's complete masking. A value that holds a registered secret is left off. Wardyn owns both keys: a row's own key of either name is removed. The stored trail does not carry them.
+- The rows written before the masking is complete (`run.create`, `run.ceiling.reassert`, `run.upstream_proxy.resolve`) carry the client and environment unmasked, so never put a secret in either.
 - With a Collector in front of the `otlp` sink, redact there with the `redaction` processor and leave the sink's `redact` unset. With no Collector in front, use the sink's `redact` block.
 
 ```yaml
@@ -315,6 +326,7 @@ Each sweep and its interval:
 | `aws_sso_renewal` | 1m | Always: renews a live run's captured AWS SSO session inside `WARDYN_AWS_SSO_REFRESH_SKEW` of its expiry. Runs on the sweeper leader |
 | `egress_list_refresh` | 1m | Always: retires stale list-source credential versions and refreshes each list source whose interval has passed. A source's fetch failure is its own status, not a failed tick. Runs on the sweeper leader |
 | `run_usage` | 30s | Always: reads each live run's usage when `WARDYN_RUN_USAGE` is on (the default) and takes the observations of ended runs, counting a run with no reading as unmeasured. Runs on the sweeper leader |
+| `workload_recovery` | 30s | Ends the runs a workload replacement owes and retries lapsed workload launches. Status pushes to runners are best effort. A pass that does not finish both has no success. Runs on the sweeper leader once a runner exists |
 
 - Every replica registers every sweep whose condition holds, whichever replica holds the sweeper lock, so a follower notices a stopped leader.
 - A sweep whose condition does not hold has no series and can never be stale.
@@ -328,6 +340,15 @@ Alert on:
 - `max(wardyn_egress_list_sources_failing) > 0 for 15m`: a list source keeps failing, and its last good list stays in force. Wardyn ships no alert rules, so configure this one yourself.
 - The same gauge absent while `wardyn_store_up` is 1. A stalled refresher shows as a stale `egress_list_refresh` sweep.
 
+## Where a Docker sandbox start spends its time
+
+The Docker runner logs one `sandbox start steps` line at Info for each container sandbox it creates, and for each kept agent it starts again. VM sandboxes log none.
+
+- `op` is `create` or `start`, `run_id` the run, `total_ms` the whole bring-up, and `<step>_ms` each step's milliseconds in the order it ran.
+- A create runs `image_check` (with any pull), `arch_check`, `proxy_image`, `network`, `proxy_start`, `seed`, `dns_seed`, `agent_create` and `agent_start`.
+- A start runs `network_check`, `proxy_check`, `volume_check` and `agent_start`.
+- `failed_step` names the step that returned an error, `setup` for an error before the first step, or `after_<step>` for one between steps. A failed step's `<step>_ms` ends at the failure, before any undo.
+
 ## Per-node sensor health
 
 With the [Kubernetes ground-truth sensor](kubernetes-ground-truth.md) on, each node's sensor sends a `kernel.sensor.ping` that names its node. A node counts as live while its last beat is under 24 hours old.
@@ -340,7 +361,8 @@ With the [Kubernetes ground-truth sensor](kubernetes-ground-truth.md) on, each n
 
 - With two or more live nodes, `sensors[]` has one entry per node: `node`, `state` and `last_heartbeat`. A node silent for 24 hours to 7 days is listed as `gone` and left out of the verdict. After 7 days it is not read.
 - A signed-in caller gets `sensors[]`, because node names describe your cluster. An anonymous caller gets the verdict, `last_heartbeat`, `reason` and `missing_kinds`, and no node list.
-- The counters never reach `/healthz`. With two or more live nodes the `wardyn_groundtruth_*` series on `/metrics` sum the live nodes.
+- The counters never reach `/healthz`. On `/metrics` each `wardyn_groundtruth_*_total` is one series per listed node, `gone` ones included, and each `_live` gauge sums the live nodes. Node names stay behind the operator sign-in.
+- A `gone` node keeps its last counts for the 7 days it is listed, so its counter never falls. `node` is empty for the Compose sensor. A scrape that cannot read the node list omits the series.
 - When the worst state is not `healthy`, `reason` reads like "1 of 2 node sensors degraded", so an anonymous caller sees a node count only then.
 - If the node list cannot be read, the failure is logged. If a heartbeat is on record, `/healthz` reports `degraded` with "Node sensor health could not be read", to anonymous callers too. With no heartbeat on record it reports `unavailable`.
 - With 0 or 1 live nodes the verdict comes from the newest node row of the last 7 days. With no such row the sensor's latest heartbeat is read, at most once every 30 seconds per server.

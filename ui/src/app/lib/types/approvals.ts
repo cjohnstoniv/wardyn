@@ -95,6 +95,10 @@ export interface ApprovalRequest {
   // human_takeover only: who has control (the latest to take over) and when they handed back.
   takeover_holder?: string;
   handed_back_at?: string;
+  // human_takeover only, while someone holds control: where they drive and the UI app a desktop means, the server's
+  // own answer as the take over gave it. Absent on every other row, and when the server could not read the run.
+  surface?: "desktop" | "terminal";
+  app?: string;
   // When a PENDING request stops waiting and the sweep moves it to EXPIRED:
   // min(requested_at + the run's wait, the run's end), computed server-side
   // from the run row (#567). Absent for a run created before run limits; the
@@ -166,7 +170,7 @@ export interface ApprovalRequest {
 // operator's own ceiling). Both callers (approvals.tsx, run-detail.tsx) already
 // only ever render rows the caller owns (the list itself is server-scoped —
 // see handleListApprovals's creator-pager branch / a run-detail page's
-// getRunAuthorized gate), so ownership is a precondition of the row existing
+// getRunForInspectOrStop gate), so ownership is a precondition of the row existing
 // at all, not something this predicate needs to re-check. It does NOT know the
 // egress_host capability: when an admin withholds that grant the server refuses
 // a member's egress_domain decision with capability_egress_host, and the strip

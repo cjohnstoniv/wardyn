@@ -34,10 +34,11 @@ vi.mock("../../lib/api/permissions", async () => {
 });
 
 import { AvailabilityControl } from "./availability-control";
+import { COMPONENTS_ADMIN } from "./copy/components-admin";
 
 const ID = "5b1f3c1e-7f0a-4a52-9d57-0c1d2e3f4a5b";
-const NOBODY_YET = "Nobody yet. Add a person, group or user type below to let them use this component.";
-const ADD_FIRST = "Add at least one person, group or user type before choosing Only, or nobody could use this.";
+const NOBODY_YET = COMPONENTS_ADMIN.NOBODY_YET;
+const ADD_FIRST = COMPONENTS_ADMIN.ADD_FIRST;
 const view = (restricted: boolean, allowed_by: unknown[] = []) => ({ kind: "component", value: ID, restricted, allowed_by });
 const DEV = {
   id: "g1",

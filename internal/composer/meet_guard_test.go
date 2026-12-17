@@ -46,6 +46,7 @@ var meetRules = map[string]meetRule{
 	"first_use_hold_seconds":           {"30 s, cut to 600 s", "smaller after normalising"},
 	"max_holds":                        {"16, cut to 256", "smaller after normalising"},
 	"host_rules":                       {"no rules: nothing imposed", "each side's sets appended, never merged; de-duplicated and sorted (meetHostRules)"},
+	"tool_arg_rules":                   {"no rules: nothing imposed", "each side's rules appended, never merged; de-duplicated and sorted (meetToolArgRules)"},
 	"allowed_methods":                  {"all methods", "intersection; empty on one side yields the other; disjoint is unsatisfiable; empty overlay refused"},
 	"min_confinement_class":            {"lowest rank", "higher by confinementRank"},
 	"eligible_grants":                  {"none", "the overlay's pass through; the resolver re-intersects against the resolved base"},
@@ -87,6 +88,7 @@ var meetRules = map[string]meetRule{
 
 	// GovernanceLimits
 	"local_self_defined_components":         {"false; default deny", "AND"},
+	"allow_child_runs":                      {"false; default deny", "AND"},
 	"deny_task_mode_exec":                   {"false", "OR"},
 	"deny_interactive":                      {"false", "OR"},
 	"deny_ui_apps":                          {"false", "OR"},
@@ -104,6 +106,8 @@ var meetRules = map[string]meetRule{
 	"max_memory_mib":                        {"0 unlimited", "smaller positive"},
 	"max_ephemeral_disk_mib":                {"0 unlimited", "smaller positive"},
 	"max_drive_size_mib":                    {"0 unlimited", "smaller positive"},
+	"max_run_model_tokens":                  {"0 unlimited", "smaller positive"},
+	"max_run_model_requests_per_minute":     {"0 unlimited", "smaller positive"},
 	"autonomy_rubric.egress_open":           {"caps nothing", "the lower level"},
 	"autonomy_rubric.egress_reviewed":       {"caps nothing", "the lower level"},
 	"autonomy_rubric.egress_sealed":         {"caps nothing", "the lower level"},
@@ -145,6 +149,7 @@ var atomicMeetTypes = map[reflect.Type]bool{
 	reflect.TypeOf(types.UIApp{}):             true,
 	reflect.TypeOf(types.ToolRule{}):          true,
 	reflect.TypeOf(types.HostRuleSet{}):       true,
+	reflect.TypeOf(types.ToolArgRule{}):       true,
 	reflect.TypeOf(types.LocalFolderRules{}):  true,
 }
 

@@ -212,7 +212,7 @@ func TestSessionBudget_FenceOpensAndCloses(t *testing.T) {
 
 // siteReadStore answers GetSiteConfig and counts the reads.
 type siteReadStore struct {
-	store.Store
+	unsupportedRunStore
 	cfg   types.SiteConfig
 	err   error
 	reads atomic.Int32
@@ -253,10 +253,15 @@ func TestSessionUnconfirmedBudget_SiteValueCachedAndKeptOnFailure(t *testing.T) 
 			t.Fatalf("after a failed read: budget %v after %d reads, want 45s kept from 2 reads", got, st.reads.Load())
 		}
 	})
-	t.Run("a first read that fails reads the default", func(t *testing.T) {
-		srv := newSrv(t, &siteReadStore{err: errors.New("store down")})
-		if got := srv.sessionUnconfirmedBudget(ctx); got != 30*time.Second {
-			t.Fatalf("budget = %v, want 30s", got)
+	t.Run("a first read that fails reads zero, and the next read that answers sets the value", func(t *testing.T) {
+		st := &siteReadStore{err: errors.New("store down"), cfg: types.SiteConfig{Sessions: &types.SiteSessions{UnconfirmedBudgetSec: ptr(45)}}}
+		srv := newSrv(t, st)
+		if got := srv.sessionUnconfirmedBudget(ctx); got != 0 {
+			t.Fatalf("budget = %v, want 0", got)
+		}
+		st.err = nil
+		if got := srv.sessionUnconfirmedBudget(ctx); got != 45*time.Second {
+			t.Fatalf("budget after a read that answered = %v, want 45s", got)
 		}
 	})
 	t.Run("a stored value outside 0 to 120 is clamped", func(t *testing.T) {

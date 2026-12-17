@@ -23,19 +23,16 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// Console branding through the site config (#1215): `branding.logo_path` names
-// a file on the wardynd host. The daemon reads it when the document is applied,
-// checks it exactly as a console upload is checked (validateLogo: the same
-// size cap, the PNG decode, the SVG rebuild), and stores it as the branding
-// logo, marked file-delivered (types.Branding.LogoFromFile).
+// Console branding through the site config (#1215): `branding.logo_path` names a file on the wardynd host. The daemon
+// reads it when the document is applied, checks it exactly as a console upload is checked (validateLogo: the same size
+// cap, the PNG decode, the SVG rebuild), and stores it as the branding logo, marked file-delivered
+// (types.Branding.LogoFromFile).
 //
-// A bad file REFUSES the apply (400, like every other invalid block). What is
-// only REPORTED, never refused, is a logo with no branding record to attach it
-// to yet: the name and colours live on the Branding card, and an MDM file is
-// re-applied on every boot of a laptop whose admin may not have saved them, so
-// refusing there would block the rest of the document (proxy, providers) until
-// someone did. The response says branding_logo_pending; the next apply after
-// the card is saved attaches the file.
+// A bad file REFUSES the apply (400, like every other invalid block). What is only REPORTED, never refused, is a logo
+// with no branding record to attach it to yet: the name and colours live on the Branding card, and an MDM file is
+// re-applied on every boot of a laptop whose admin may not have saved them, so refusing there would block the rest of the
+// document (proxy, providers) until someone did. The response says branding_logo_pending; the next apply after the card
+// is saved attaches the file.
 
 // siteBrandingLogoPathMax bounds the stored path (PATH_MAX on Linux).
 const siteBrandingLogoPathMax = 4096

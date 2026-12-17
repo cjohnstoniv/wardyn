@@ -27,21 +27,17 @@ import (
 // cut whatever its cause, and its pass back is lost with it.
 const keptEndHoldOffLimit = 5 * time.Minute
 
-// forceKeptStop is stopKeptRun's answer to a lock it found held (a refusal to take it is not that, and
-// does not reach here). Until the run's due end is keptEndHoldOffLimit past, it does nothing, and the next
-// pass retries the end. Whether the limit has passed is the database's answer (the forced claim,
-// StopKeptRunForcedIf, compares it with now()), never this server's clock. The due end is read from the run's fresh row,
-// so neither a slow sweep, a chain of lock holders nor a restart moves it; only a change to the stored end
-// does (an extension, or a revive that claimed before expiry). A gone run, or a lost one with no end, is due when it was lost.
+// forceKeptStop is stopKeptRun's answer to a lock it found held. Until the run's due end is keptEndHoldOffLimit past, it does nothing and
+// the next pass retries the end. Whether the limit has passed is the database's answer (StopKeptRunForcedIf compares it with now()),
+// never this server's clock. The due end is read from the run's fresh row, so only a change to the stored end moves it (an extension, or
+// a revive that claimed before expiry). A gone run, or a lost one with no end, is due when it was lost.
 //
-// Past it, the end is taken without the lock, by the one terminal claim every end competes for: it goes on
-// only when the fresh row still carries the listing row's lost mark and end, and StopKeptRunForcedIf then
-// wins the run's RUNNING state (and marks the forced stop in the same statement). A loser stops nothing and
-// writes nothing: the holder, or whoever else ended the run, owns what follows. The winner publishes the
-// terminal state and cuts egress first (the proxy), settles the run's computer folder record as not brought
-// back, and runs the terminal tail without a pass back (forcedEnd): the revoke cascade, the approval
-// cancel, and the sandbox stop unless forcedKeepsSandbox keeps it. One failure row (sandbox_ref,
-// past_due_sec, sandbox_stopped, forced) records it. The mark stays until the sandbox is confirmed stopped;
+// Past it, the end is taken without the lock, by the one terminal claim every end competes for: it goes on only when the fresh row still
+// carries the listing row's lost mark and end, and StopKeptRunForcedIf then wins the run's RUNNING state (and marks the forced stop in
+// the same statement). A loser stops and writes nothing: whoever else ended the run owns what follows. The winner publishes the terminal
+// state and cuts egress first, settles the run's computer folder record as not brought back, and runs the terminal tail without a pass
+// back (forcedEnd): the revoke cascade, the approval cancel, and the sandbox stop unless forcedKeepsSandbox keeps it. One failure row
+// (sandbox_ref, past_due_sec, sandbox_stopped, forced) records it; the mark stays until the sandbox is confirmed stopped, and
 // sweepForcedStops retries it on every watcher tick.
 func (s *Server) forceKeptStop(ctx context.Context, leaser store.RunLeaser, run types.AgentRun, terminal types.RunState, action string, data map[string]any) {
 	fs, ok := leaser.(store.ForcedStopper)
@@ -324,29 +320,18 @@ func (s *Server) sweepForcedStops(ctx context.Context) error {
 	return nil
 }
 
-// retryForcedStop retries one marked run's sandbox stop. It never takes a Status probe for a stopped sandbox: a
-// Docker agent that was only ended is exited and still present, and still holds the run's files and its network.
-// The stop itself is the check for a sandbox that is gone, because Docker and Kubernetes answer a stop of a
-// missing sandbox with success. The mark clears (clearForcedMarkIf) only once the run's revoke has also
-// succeeded or is owed to the revoke worker, and then in exactly these cases:
-//   - the sandbox stop is confirmed (a success row, once);
-//   - the sandbox is kept with its proxy stopped for its computer folder's resume (the locked path, the lock
-//     free; a held lock with a folder that still owes its copy back, or a record that may belong to a pass in
-//     flight, keeps the mark until the lock is free);
-//   - the run's ref is already empty;
-//   - the run's runner is gone (runnerGoneReason): nothing can confirm the stop, and the failure row says so.
-//
-// Every other failure, a failed revoke the worker does not own included, keeps the mark, and its first row is
-// the only one this process writes. A proxy stop that failed on a kept sandbox leaves a cause (withStopCause) and so keeps it too.
-// A record the forced end left unsettled is settled before anything is stopped: owed (a resume) when the cut
-// is observed and the sandbox keepable, otherwise as not brought back. A final record (brought back or given
-// up) is left as it is (folderFinal). A run on a runner that is not here, and can come back, has nothing
-// settled, stopped, queued or given up, and the mark waits for it. Once its keep has run out, and while its mark is
-// still set, a copy back still owed is given up first, before the settle and whatever the stop then does
-// (giveUpForcedPastKeep): the tail owner gives up a marked run only on a replica its runner is away from, so a stop
-// that never succeeds would otherwise show the changes as kept for good. A sandbox this server stopped whose copy
-// back could not be given up is stopped again only once its wait has run out (forcedRestopWaiting); the revoke runs
-// on every tick.
+// retryForcedStop retries one marked run's sandbox stop. It never takes a Status probe for a stopped sandbox: a Docker agent that was
+// only ended is exited and still present, holding the run's files and network, and Docker and Kubernetes answer a stop of a missing
+// sandbox with success, so the stop itself is the check. The mark clears (clearForcedMarkIf) only once the run's revoke has succeeded or
+// is owed to the revoke worker, and then only when the sandbox stop is confirmed (a success row, once); the sandbox is kept with its
+// proxy stopped for its folder's resume (lock free; a held lock, or a folder still owing its copy back, keeps the mark); the run's ref is
+// already empty; or its runner is gone (runnerGoneReason) and the failure row says so. Every other failure, a failed revoke the worker
+// does not own included, keeps the mark and only its first row is written; so does a proxy stop that failed on a kept sandbox
+// (withStopCause). A record left unsettled is settled before anything is stopped: owed when the cut is observed and the sandbox keepable,
+// otherwise not brought back; a final record (folderFinal) is left as it is, and a run whose runner is away has nothing done. Once its
+// keep has run out, an owed copy back is given up first (giveUpForcedPastKeep), since a stop that never succeeds would otherwise show the
+// changes as kept; a sandbox stopped whose give-up failed is stopped again only once its wait has run out (forcedRestopWaiting); the
+// revoke runs on every tick.
 func (s *Server) retryForcedStop(ctx context.Context, fs store.ForcedStopper, m store.ForcedStop) {
 	ctx = forcedCtx(ctx)
 	run, err := s.cfg.Store.GetRun(ctx, m.RunID)
@@ -482,19 +467,18 @@ func (s *Server) retryForcedStop(ctx context.Context, fs store.ForcedStopper, m 
 	s.clearForcedMarkIf(ctx, fs, run.ID, m.At, false, nil)
 }
 
-// giveUpForcedPastKeep gives up a marked run's owed copy back once its keep has run out, as the tail owner decides
-// and writes it (tailGiveUpOwed), and only while mark m is still set. Whether the keep has run out is the database's
-// answer (RunDueFlags), asked first, so inside the keep nothing more is read or logged; a read that fails is asked
-// again on the next tick. The mark is then read again (forcedMarkHeld): m comes from the tick's one listing, and
-// another replica may have cleared it since, after which the tail owner owns the run and a pass it started inside the
-// keep may have brought the changes back. The order makes the re-read enough. A mark is never set again once it
-// clears, since only a RUNNING run is marked, and the keep never comes back once it has run out, since the forced
-// claim set the run's end. So a mark still set after the keep has run out means no pass has started since the forced
-// end, and none can start: the tail owner starts one only on a run that is not marked and is still inside its keep.
-// It takes no lock, since a holder that never lets go would block it for good: the statement moves the record's
-// generation on, so a pass from before the forced end that still holds the record writes nothing. It stops nothing
-// and leaves the mark alone. The statement applies only to a record that is not final yet, and only an applied
-// statement writes the audit row, so a give-up raced by another replica or loop writes one row.
+// giveUpForcedPastKeep gives up a marked run's owed copy back once its keep has run out, as the tail owner decides and
+// writes it (tailGiveUpOwed), and only while mark m is still set. Whether the keep has run out is the database's answer
+// (RunDueFlags), asked first, so inside the keep nothing more is read or logged; a read that fails is asked again on the
+// next tick. The mark is then read again (forcedMarkHeld): m comes from the tick's one listing, and another replica may
+// have cleared it since, after which the tail owner owns the run and a pass it started inside the keep may have brought
+// the changes back. The order makes the re-read enough: a mark is never set again once it clears (only a RUNNING run is
+// marked), and the keep never comes back once it has run out (the forced claim set the run's end), so a mark still set
+// after the keep means no pass has started since the forced end and none can start (the tail owner starts one only on an
+// unmarked run inside its keep). It takes no lock, since a holder that never lets go would block it for good: the
+// statement moves the record's generation on, so a pass from before the forced end writes nothing. It stops nothing and
+// leaves the mark alone. The statement applies only to a record that is not final yet, and only an applied statement
+// writes the audit row, so a give-up raced by another replica or loop writes one row.
 func (s *Server) giveUpForcedPastKeep(ctx context.Context, fs store.ForcedStopper, m store.ForcedStop) {
 	flags, ok := s.cfg.Store.(runDueReader)
 	if !ok {

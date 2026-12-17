@@ -9,9 +9,11 @@
 // sandbox); sessions open now are `RunDetail.sync.open`, read on the replica that answers. Plain sftp
 // transfers are their own row. A local run has no Sync rows: its disk link is the bind through its runner.
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { audit as auditApi } from "../../../../lib/api/audit";
 import { health as healthApi } from "../../../../lib/api/health";
 import { absoluteTime, fmtBytes, shortTime } from "../../../../lib/format";
+import { queryClient } from "../../../../lib/query-client";
 import type { AuditEvent, RunDetail } from "../../../../lib/types";
 import { RUN_SYNC } from "../../../wardyn/copy/runners";
 
@@ -73,16 +75,13 @@ function when(iso: string): string {
 
 /** Whether /healthz reports SSH on; false until it answers, so the empty row never speaks off a guess. */
 function useSshOn(enabled: boolean): boolean {
-  const [on, setOn] = React.useState(false);
-  React.useEffect(() => {
-    if (!enabled) return;
-    let alive = true;
-    void healthApi.health().then((h) => alive && setOn(h.status === "ok" && !!h.ssh?.enabled));
-    return () => {
-      alive = false;
-    };
-  }, [enabled]);
-  return on;
+  const readId = React.useId();
+  const key = React.useMemo(() => ["health", "ssh-on", readId], [readId]);
+  const read = useQuery(
+    { queryKey: key, queryFn: () => healthApi.health().then((h) => h.status === "ok" && !!h.ssh?.enabled), enabled },
+    queryClient,
+  );
+  return read.data ?? false;
 }
 
 /**

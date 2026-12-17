@@ -34,6 +34,7 @@ import {
 import { cn } from "../../ui/utils";
 import * as RL from "../../wardyn/copy/run-lifetime";
 import { ChangeEndDialog } from "./change-end-dialog";
+import { Notice } from "../../wardyn/notice";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const WEEK_MS = 7 * DAY_MS;
@@ -292,9 +293,9 @@ export function RunEndsControls({ run, onChanged }: { run: RunDetail; onChanged:
 
       {/* basis-full: the header's facts row wraps, so the line takes its own row under the pills. */}
       {failure !== null && (
-        <p role="alert" data-testid="run-ends-failure" className="basis-full rounded-md border border-danger/40 bg-danger-subtle px-2.5 py-2 text-xs text-danger">
+        <Notice tone="danger" compact role="alert" data-testid="run-ends-failure" className="basis-full">
           {failure}
-        </p>
+        </Notice>
       )}
       <ChangeEndDialog
         open={changeOpen}

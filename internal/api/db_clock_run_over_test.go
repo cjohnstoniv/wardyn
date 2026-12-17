@@ -22,7 +22,7 @@ import (
 
 // capClockRun holds store.Store one level below capClockStore's own methods and its RunPauser, so those win any
 // name the two interfaces share.
-type capClockRun struct{ store.Store }
+type capClockRun struct{ unsupportedRunStore }
 
 // capClockStore serves one RUNNING run with a lifetime cap, on a fake database clock off from the server's: DatabaseNow
 // answers time.Now().Add(off), and fails from its failFrom-th read on (0: never). It counts its clock reads and what

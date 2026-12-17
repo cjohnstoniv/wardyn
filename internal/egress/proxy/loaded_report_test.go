@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -188,5 +189,52 @@ func TestLoadedReport_StopsOnAnOlderControlPlane(t *testing.T) {
 			t.Fatalf("status %d: %d posts, want 1", code, posts)
 		}
 		mu.Unlock()
+	}
+}
+
+// Reporters that failed together choose different waits, each within the capped backoff.
+func TestLoadedReport_RetryWaitSpreadsWithinBackoff(t *testing.T) {
+	const backoff = 30 * time.Second
+	seen := map[time.Duration]bool{}
+	for range 64 {
+		w := retryWait(backoff)
+		if w <= 0 || w > backoff {
+			t.Fatalf("wait %v outside (0, %v]", w, backoff)
+		}
+		seen[w] = true
+	}
+	if len(seen) < 2 {
+		t.Fatalf("64 reporters chose the same wait %v", seen)
+	}
+}
+
+// reportLoaded waits through reportWait, asking it for the doubling backoff capped at the maximum.
+func TestLoadedReport_RetriesWaitThroughReportWait(t *testing.T) {
+	shortReportBackoff(t)
+	cp := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer cp.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var mu sync.Mutex
+	var asked []time.Duration
+	old := reportWait
+	reportWait = func(d time.Duration) time.Duration {
+		mu.Lock()
+		defer mu.Unlock()
+		asked = append(asked, d)
+		if len(asked) == 3 {
+			cancel()
+		}
+		return time.Millisecond
+	}
+	t.Cleanup(func() { reportWait = old })
+	reportProxy(t, cp).reportLoaded(ctx, LoadedReport{ConfigSHA256: "x"}, loadedReportTiming())
+	mu.Lock()
+	defer mu.Unlock()
+	want := []time.Duration{loadedReportMinBackoff, loadedReportMaxBackoff, loadedReportMaxBackoff}
+	if !slices.Equal(asked, want) {
+		t.Fatalf("reportWait asked for %v, want %v", asked, want)
 	}
 }

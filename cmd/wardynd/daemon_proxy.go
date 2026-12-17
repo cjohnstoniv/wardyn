@@ -26,7 +26,7 @@ import (
 const (
 	// daemonProxyInvalidRefusal is the BOOT REFUSAL for a WARDYN_DAEMON_PROXY_URL
 	// that fails to parse as a proxy. %s is a CLASSIFICATION of the failure
-	// ("not a URL", "an unsupported scheme", "missing a host") — NEVER the raw
+	// ("not a URL", "an unsupported scheme", "missing a host", an unusable port) — NEVER the raw
 	// value or the url.Parse error text, either of which could echo a
 	// credential-bearing URL into the boot log.
 	daemonProxyInvalidRefusal = "refusing to start: WARDYN_DAEMON_PROXY_URL is %s — " +
@@ -79,10 +79,6 @@ const (
 	daemonProxyAlwaysDirectHostRefusal = "refusing to start: WARDYN_DAEMON_PROXY_ALWAYS lists hosts, but one of the hosts wardynd " +
 		"always reaches directly (the Kubernetes API, the AWS SSO override, the internal issuer or a portal internal issuer host) is not a valid host name, " +
 		"so the list cannot be checked against it; fix that setting or unset the list"
-	// daemonProxyAlwaysPortRefusal is the BOOT REFUSAL when the daemon proxy the list uses names a
-	// port outside 1 to 65535: every listed host would fail at dial. Never the proxy's text.
-	daemonProxyAlwaysPortRefusal = "refusing to start: WARDYN_DAEMON_PROXY_ALWAYS lists hosts, but the daemon proxy's port " +
-		"is not a number from 1 to 65535; fix it or unset the list"
 	// daemonProxyAlwaysEntryRefusal is the BOOT REFUSAL for one unusable entry. %d is its
 	// 1-based position and %s says why. Never the entry's text: a pasted proxy URL carries a
 	// credential, and the refusal is written to the daemon log.
@@ -211,7 +207,7 @@ func daemonProxySecretMode(path string, perm os.FileMode, owner, euid int) error
 // host) is a usable proxy target, shared by installDaemonProxy and
 // installDaemonProxySecret so both refuse the same malformed shapes the same
 // way. The returned classification ("not a URL", "an unsupported scheme",
-// "missing a host") is safe to embed in a boot refusal — never the raw value
+// "missing a host", a port outside 1 to 65535) is safe to embed in a boot refusal — never the raw value
 // or the url.Parse error text, either of which could echo a credential.
 // Userinfo is NOT judged here — each caller decides whether to allow it.
 func classifyProxyURLShape(rawURL string) (u *url.URL, classification string) {
@@ -224,6 +220,9 @@ func classifyProxyURLShape(rawURL string) (u *url.URL, classification string) {
 	}
 	if proxyHostEmpty(pu) {
 		return nil, "missing a host"
+	}
+	if !proxyPortUsable(pu) {
+		return nil, "a URL whose port is not a number from 1 to 65535"
 	}
 	return pu, ""
 }
@@ -584,9 +583,6 @@ func resolveAlwaysRoute(tr *http.Transport, daemonProxy *url.URL, always map[str
 	// usable proxy or boot is refused: httpproxy's own function drops a value it
 	// cannot parse and then answers "direct".
 	proxy := daemonProxy
-	if proxy != nil && !proxyPortUsable(proxy) {
-		return nil, errors.New(daemonProxyAlwaysPortRefusal)
-	}
 	if proxy == nil {
 		env := httpproxy.FromEnvironment().HTTPSProxy
 		if env == "" {

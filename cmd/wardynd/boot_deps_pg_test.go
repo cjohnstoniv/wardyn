@@ -6,7 +6,7 @@ package main
 // TestConnectAndMigrate_SeparateBudgets pins that connect and migrate get
 // independent timeout budgets, not one shared deadline. With a single ctx
 // bounding both db.Connect and db.Migrate, a slow migration (e.g. an index
-// build on the unbounded audit table) has no knob separate from the fixed 30s
+// build on the unbounded audit table) has no knob separate from the fixed 90s
 // connect budget and crash-loops the upgrade. A migrateTimeout of 0 forces
 // db.Migrate to fail on its own already-expired deadline while connectTimeout
 // stays generous, proving the two are independently controllable.
@@ -28,7 +28,7 @@ func TestConnectAndMigrate_SeparateBudgets(t *testing.T) {
 		t.Skip("WARDYN_TEST_PG not set; skipping Postgres-backed boot-budget test")
 	}
 
-	// connectTimeout generous (30s, the production default), migrateTimeout
+	// connectTimeout generous (90s, the production default), migrateTimeout
 	// already-expired (0) — if the two shared one deadline, connect itself
 	// would fail too; they don't, so it must fail
 	// specifically inside Migrate.

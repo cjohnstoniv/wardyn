@@ -6,8 +6,9 @@
 import { describe, it, expect } from "vitest";
 import type { AgentRun, RunState } from "../../../lib/types";
 import { INTERACTIVE_HEADLINE, NO_REPO, repoLabel, rowHeadline } from "./board-groups";
+import { makeRun } from "../../../../test/factories";
 
-const run = (over: Partial<AgentRun> = {}): AgentRun => ({
+const run = (over: Partial<AgentRun> = {}): AgentRun => makeRun({
   id: "run-1",
   created_at: new Date().toISOString(),
   updated_at: new Date().toISOString(),

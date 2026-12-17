@@ -26,6 +26,7 @@ import { OnlineDot } from "../resource-table";
 import { barriersText, membersOf, narrowShort, poolRes, runTypesText } from "../resources";
 import { DEFAULT_CHIP, PoolDrawer } from "./pool-drawer";
 import { usePoolsData, type PoolEntry } from "./use-pools-data";
+import { Notice } from "../../../wardyn/notice";
 
 const GRID_ORG = "grid-cols-[minmax(150px,1.2fr)_minmax(130px,1fr)_minmax(190px,1.6fr)_minmax(120px,.9fr)_minmax(104px,.8fr)]";
 const GRID_USER = "grid-cols-[minmax(120px,1fr)_minmax(150px,1.3fr)_minmax(130px,1fr)_minmax(110px,.8fr)_minmax(130px,1.2fr)]";
@@ -304,9 +305,9 @@ export function PoolsTab({
           </Note>
           {!superAdmin && <Note>{POOLS.ORG_SECURITY}</Note>}
           {defaultsError && (
-            <div role="alert" className="mb-3 rounded-lg border border-danger bg-danger-subtle p-3 text-body">
+            <Notice tone="danger" compact role="alert" className="mb-3">
               {defaultsError}
-            </div>
+            </Notice>
           )}
           <p className="mb-1 text-xs text-muted-foreground">{POOLS.ORG_RUNS_ON}</p>
           {defaultId ? <p className="mb-2 text-xs text-muted-foreground">{POOLS.ORG_DEFAULT_NOTE}</p> : <Note>{POOLS.ORG_NO_DEFAULT}</Note>}

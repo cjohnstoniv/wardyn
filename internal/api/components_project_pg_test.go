@@ -19,7 +19,7 @@ import (
 // racingStore runs one write immediately before a named read: an admin's change
 // committing between two statements of one member request, made deterministic.
 type racingStore struct {
-	store.PG
+	PG                                store.PG
 	once                              sync.Once
 	beforeOrgList, beforeRestrictions func()
 }
@@ -63,7 +63,7 @@ func TestPG_Components_ListJudgesNoRowOnAnOlderSnapshot(t *testing.T) {
 			} else {
 				rs.beforeRestrictions = create
 			}
-			e.h.srv.cfg.Store = rs
+			e.h.srv.cfg.Store = overPG(rs)
 			e.h.srv.router = e.h.srv.routes()
 
 			w := e.do(t, http.MethodGet, "/api/v1/me/components", e.member, "")

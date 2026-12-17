@@ -171,3 +171,48 @@ func TestRoleMappingTypeChangeRevokesTokensCarryingTheOldType(t *testing.T) {
 		assertRevoked(t, st, nil)
 	})
 }
+
+// A type edit retires the tokens that carry the old type and name the value, and only those: a lapsed token
+// does not select its owner, and a person's token on another type keeps working beside a retired one.
+func TestRoleMappingTypeChangeRetiresOnlyTheLiveTokensCarryingTheOldType(t *testing.T) {
+	const pmGroup = "pm-group"
+	complete := false
+	now := time.Now().UTC()
+	lapsed := now.Add(-time.Hour)
+	tok := func(sub, userType string, expires *time.Time) types.APIToken {
+		return types.APIToken{ID: uuid.New(), Principal: sub, Email: sub + "@corp.example", Role: oidc.RoleUser, UserType: userType,
+			Groups: []string{pmGroup}, GroupsTruncated: &complete, CreatedAt: now, ExpiresAt: expires}
+	}
+	lapsedOld := tok("sub-alice", "portfolio-manager", &lapsed)
+	aliceOther := tok("sub-alice", "analyst", nil)
+	bobOld := tok("sub-bob", "portfolio-manager", nil)
+	bobOther := tok("sub-bob", "analyst", nil)
+	st := &roleMapTokenStore{toks: []types.APIToken{lapsedOld, aliceOther, bobOld, bobOther}}
+	st.rows = []types.RoleMapping{{ID: uuid.New(), Value: pmGroup, Role: oidc.RoleUser, UserType: "portfolio-manager"}}
+	st.userTypes = accessOrgTypes
+	cfg := baseTestConfig(newHarness(t), st)
+	cfg.OIDC = newAccessAuth(t, map[string]string{"chart-admin": oidc.RoleAdmin}, oidc.RoleUser, nil, &st.roleMapStore)
+
+	w := do(t, New(cfg), http.MethodPost, "/api/v1/access/mappings", adminToken,
+		`{"value":"`+pmGroup+`","role":"user","user_type":"analyst","acknowledge_access_change":true}`)
+	if w.Code != http.StatusOK && w.Code != http.StatusCreated {
+		t.Fatalf("upsert = %d %s", w.Code, w.Body.String())
+	}
+	revoked := map[uuid.UUID]bool{}
+	for _, row := range st.toks {
+		revoked[row.ID] = row.RevokedAt != nil
+	}
+	for name, c := range map[string]struct {
+		id   uuid.UUID
+		want bool
+	}{
+		"the lapsed old-type token (not selected)":               {lapsedOld.ID, false},
+		"the live analyst token beside it":                       {aliceOther.ID, false},
+		"the live old-type token that names the value":           {bobOld.ID, true},
+		"the live analyst token beside the retired old-type one": {bobOther.ID, false},
+	} {
+		if revoked[c.id] != c.want {
+			t.Errorf("%s: revoked = %v, want %v", name, revoked[c.id], c.want)
+		}
+	}
+}

@@ -28,7 +28,7 @@ import { Checkbox } from "../../ui/checkbox";
 import { AvailabilityControl } from "../../wardyn/availability-control";
 import { Field, Switch } from "../../wardyn/form-primitives";
 import { Chip } from "../../wardyn/primitives";
-import { useRovingRadio } from "../../wardyn/use-roving-radio";
+import { RadioGroup } from "../../ui/radio-group";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -202,19 +202,6 @@ function Row({
     return "pat";
   });
 
-  // F4-F13 (Appendix A V8): every hook call stays unconditional (above the
-  // `!row` early return below) — the lanes actually rendered, in DOM order
-  // (app/ssh are conditional on kind/base_urls, so the roving group's item
-  // count and index must track exactly what's on screen, not the full
-  // GitLane union). `row?.base_urls ?? []` because `row` can still be
-  // undefined here (the absent-row early return hasn't run yet).
-  const credLanes: GitLane[] = [
-    "pat",
-    ...(row && kind === "github" && appLaneAvailable(kind, row.base_urls) ? (["app"] as const) : []),
-    ...(row && sshLaneAvailable(row.base_urls) ? (["ssh"] as const) : []),
-  ];
-  const credGroup = useRovingRadio(credLanes.length, Math.max(0, credLanes.indexOf(credLane)), (i) => setCredLane(credLanes[i]));
-
   if (!row) {
     return (
       <div className="rounded-lg border border-border opacity-70">
@@ -386,13 +373,18 @@ function Row({
                 secret. The moment a valid address exists the lanes key off its
                 host.
 
-                F4-F13 (Appendix A V8): the group needs roving tabindex and
-                arrow keys (wardyn/use-roving-radio.ts) over the lanes actually
-                rendered for this row's kind/base_urls. A `role="radiogroup"`
+                The group needs roving tabindex and arrow keys over the lanes
+                actually rendered for this row's kind/base_urls (the shared
+                RadioGroup). A `role="radiogroup"`
                 nesting a Save button is an ARIA violation, so the selected
                 lane's body renders as a sibling below the group, not inside
                 it. */}
-            <div role="radiogroup" aria-label={`${KIND_LABEL[kind]} credentials`} className="space-y-2" {...credGroup.containerProps}>
+            <RadioGroup
+              aria-label={`${KIND_LABEL[kind]} credentials`}
+              value={host ? credLane : ""}
+              onValueChange={(v) => setCredLane(v as GitLane)}
+              className="block space-y-2"
+            >
               {!host && <p className="text-xs leading-snug text-muted-foreground">{PROVIDERS.LANES_NEED_ADDRESS}</p>}
               <CredentialLane
                 id={`${uid}lane-${kind}-pat`}
@@ -407,8 +399,7 @@ function Row({
                 connectedDetail={`${host} · stored as ${patName}`}
                 selected={!!host && credLane === "pat"}
                 disabled={!host}
-                onSelect={() => setCredLane("pat")}
-                {...credGroup.itemProps(credLanes.indexOf("pat"))}
+                value="pat"
               />
 
               {kind === "github" && appLaneAvailable(kind, row.base_urls) && (
@@ -420,8 +411,7 @@ function Row({
                   connectedDetail="Installation credentials stored"
                   selected={!!host && credLane === "app"}
                   disabled={!host}
-                  onSelect={() => setCredLane("app")}
-                  {...credGroup.itemProps(credLanes.indexOf("app"))}
+                  value="app"
                 />
               )}
 
@@ -434,11 +424,10 @@ function Row({
                   connectedDetail={`${host} · stored as ${sshName}`}
                   selected={!!host && credLane === "ssh"}
                   disabled={!host}
-                  onSelect={() => setCredLane("ssh")}
-                  {...credGroup.itemProps(credLanes.indexOf("ssh"))}
+                  value="ssh"
                 />
               )}
-            </div>
+            </RadioGroup>
 
             {host && credLane === "pat" && (
               <LaneBody>

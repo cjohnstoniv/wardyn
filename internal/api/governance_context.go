@@ -680,24 +680,18 @@ func (s *Server) admitGovernanceMaxDepth(w http.ResponseWriter, r *http.Request,
 	return true
 }
 
-// ownerMembershipRefusal is a revive's or an extension's check that the run's owner still holds a
-// membership placing them in p, the unit the run was launched in (B4): a membership of p or of a
-// unit above it. The owner's own session re-resolves their memberships in full. Anyone else knows
-// the owner only by the sub and the user type stamped on the run, so the check passes while a
-// membership row on p's path could still match the owner: a user row naming their sub, a row for
-// their stamped type, an `all` row, or, unless the owner is an issuer-portal person, any group row (a
-// restart or revive of a group-keyed owner's run keeps today's reach). An email-keyed user row never counts here: the run does not record the
-// owner's email, so such a row could only admit a guess. A run an issuer portal started for its own
-// person also passes while that portal is registered and its pin covers the run's unit, unless the run
-// carries a strict workspace or a pinned organisation component (portalPinHoldsOwner). The refusal names the arm
-// taken (owner_session or row_can_match), which a revive audits.
+// ownerMembershipRefusal is a revive's or an extension's check that the run's owner still holds a membership placing
+// them in p, the unit the run was launched in: a membership of p or of a unit above it. The owner's own session
+// re-resolves their memberships in full. Anyone else knows the owner only by the sub and user type stamped on the run,
+// so the check passes while a membership row on p's path could still match the owner: a user row naming their sub, a
+// row for their stamped type, an `all` row, or, unless the owner is an issuer-portal person, any group row. An
+// email-keyed user row never counts: the run does not record the owner's email, so it could only admit a guess. The
+// refusal names the arm taken (owner_session or row_can_match), which a revive audits.
 //
-// p is the unit the run is placed in, nil for a run that needs none to be placed (no unit, or the Default unit a
-// restriction put it in). Every run first has its recorded workspaces and organisation components read
-// (runStrictPins): one that is gone refuses it, whoever owns it. A run launched governed also needs, for each strict
-// workspace and each organisation component with a unit pin it carries, a membership in that resource's unit or a
-// unit under it, on the same arm and, when p is set, on p's path, as at launch. A run launched ungoverned
-// (runLaunchedUngoverned) is held to no pin.
+// p is nil for a run that needs no unit (no unit, or the Default unit a restriction put it in). Every run first has its
+// recorded workspaces and organisation components read (runStrictPins): one that is gone refuses it, whoever owns it.
+// A run launched governed also needs a membership at or below each strict pin it carries, on p's path when p is set
+// (membershipCounts); a run launched ungoverned (runLaunchedUngoverned) is held to no pin.
 func (s *Server) ownerMembershipRefusal(ctx context.Context, run types.AgentRun, p *ResolvedUnit) (*ownerRefusal, error) {
 	// Before the exemption: a recorded resource that is gone refuses every run.
 	pins, gone, err := s.runStrictPins(ctx, run)
@@ -755,6 +749,8 @@ func (s *Server) ownerMembershipRefusal(ctx context.Context, run types.AgentRun,
 		}
 	}
 	if !found && p != nil {
+		// A run an issuer portal started for its own person also passes while that portal is registered and its
+		// pin covers the run's unit, unless the run carries a strict workspace or a pinned organisation component.
 		held, err := s.portalPinHoldsOwner(ctx, run, path)
 		if err != nil {
 			return nil, err

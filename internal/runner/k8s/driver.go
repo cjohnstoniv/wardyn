@@ -153,18 +153,33 @@ type Config struct {
 	// hostUsers: false, after a boot probe has shown that the cluster honours it and a probe per drive storage class
 	// has shown its volume type does (userns.go). A probe that fails refuses to boot, and a run it fails is refused.
 	UserNamespaces bool
-	// ReadOnlyRoot is WARDYN_K8S_READONLY_ROOT (off by default): the agent container of a run on an image in
-	// readOnlyRootImages gets readOnlyRootFilesystem and that image's writable mounts. Any other image is unchanged
-	// (readonly_root.go).
+	// ReadOnlyRoot is WARDYN_K8S_READONLY_ROOT (off by default): the agent container of a run on an agent image this
+	// release verified, pinned by digest in any registry, gets readOnlyRootFilesystem, that image's writable mounts and
+	// a home copied from the image. Any other image is unchanged (readonly_root.go).
 	ReadOnlyRoot bool
+	// ReadOnlyRootImages is WARDYN_K8S_READONLY_ROOT_IMAGES: the digests of agent-claude-code or agent-full images the
+	// operator built from this release's recipe, each "<name>@sha256:<64 hex>". A listed digest gets that name's recipe,
+	// in any registry; the writable paths always come from the recipe (readonly_root.go).
+	ReadOnlyRootImages []string
 	// ReadOnlyRootTestImages is a test seam, never read from the environment or the chart: exact image references (a
 	// kind-loaded tag has no digest) that the conformance suite has run read-only, each with its writable paths. The
-	// shipped list (readOnlyRootImages) is empty and takes only digests.
+	// release's own images match by digest alone, and a tag never matches outside this seam.
 	ReadOnlyRootTestImages map[string][]string
+	// ReadOnlyRootTestSeed is the test seam's other half: the writable path an image of ReadOnlyRootTestImages has
+	// filled from the image at pod start, as an agent image's home is. An image with no entry is not seeded.
+	ReadOnlyRootTestSeed map[string]string
 	// ReadNamespaceLabels is WARDYN_K8S_READ_NAMESPACE_LABELS (off by default): read each runs namespace's Pod Security
 	// labels (a `get` on the namespace, which the chart grants only under k8s.readNamespaceLabels) so the setup status
 	// can name the level (pod_security.go). Off or denied, the status says it did not look.
 	ReadNamespaceLabels bool
+	// AdoptionNamespaces is WARDYN_K8S_ADOPTION_NAMESPACES (off when empty, server mode only): namespaces dedicated to pods
+	// a platform's own controller creates, which the chart's admission policies hold until Wardyn has checked each against
+	// a run (adoption.go). Boot refuses it beside either NetworkPolicy override, under wardyn-runnerd, or for a name that
+	// is not a namespace name, is repeated, or is also a runs namespace.
+	AdoptionNamespaces []string
+	// AdoptionPolicyPrefix is WARDYN_K8S_ADOPTION_POLICY_PREFIX: the prefix of the four admission policies the chart
+	// renders for AdoptionNamespaces. Required while that list is not empty.
+	AdoptionPolicyPrefix string
 
 	// Runner mode (wardyn-runnerd, design K1 §3). Only runnerd sets these; with RunnerID empty every
 	// one is ignored and server mode is unchanged.
@@ -328,6 +343,10 @@ type Driver struct {
 	stopRecheck func()
 	// stopGated stops the gated-start loop and waits for it; nil until it starts.
 	stopGated func()
+	// adoption is the last readiness answer per governed namespace; stopAdoption stops the loop that reads it and waits
+	// for it, nil until it starts (adoption.go).
+	adoption     adoptionReadiness
+	stopAdoption func()
 
 	warm warmState // warm pool reconcile state (warm_reconcile.go)
 
@@ -362,6 +381,9 @@ type Driver struct {
 	// gates maps a run ID to the *heldPod of its agent pod created held (gated_start.go): its cleanup identity,
 	// kept from the create until a teardown in this process completes or the held pod's start is reported.
 	gates sync.Map
+	// adoptions maps a run ID to the *adoptedEntry of the governed pod it bound (adoption_create.go): kept from the
+	// bind until a teardown in this process completes or the pod's start is reported.
+	adoptions sync.Map
 	// gated is the last gatedStartRefusal (gatedStartReason), read again every gatedStartTTL by the gated-start loop.
 	gated gatedStartAnswer
 	// runLocks serialise each run's evidence read-modify-write (runner mode).
@@ -379,6 +401,8 @@ type Driver struct {
 	podWatch *podWatch
 	// hardDeny is Config.HardDeny with the substrate's own apiserver added (runner mode).
 	hardDeny *HardDeny
+	// readOnlyRootListed is Config.ReadOnlyRootImages parsed once at start: digest -> recipe name (readonly_root.go).
+	readOnlyRootListed map[string]string
 	// now is the wall clock evidence bounds and stamps read; a test seam.
 	now func() time.Time
 }
@@ -392,6 +416,9 @@ var _ runner.ActivitySampler = (*Driver)(nil)
 // one proving NetworkPolicy unenforced without AllowUnenforcedNetPol, refuses
 // construction entirely (see canary.go).
 func New(cfg Config) (*Driver, error) {
+	if _, err := parseReadOnlyRootImages(cfg.ReadOnlyRootImages); err != nil {
+		return nil, err
+	}
 	restCfg, err := loadRestConfig()
 	if err != nil {
 		return nil, err
@@ -411,6 +438,12 @@ func New(cfg Config) (*Driver, error) {
 	}
 	d.startCanaryRecheck()
 	d.startGatedRecheck()
+	if len(d.cfg.AdoptionNamespaces) > 0 {
+		for _, ns := range d.cfg.AdoptionNamespaces {
+			d.podWatch.start(ns)
+		}
+		d.startAdoptionRecheck()
+	}
 	d.startWarmPools()
 	return d, nil
 }
@@ -445,6 +478,9 @@ func newWithClient(ctx context.Context, cs kubernetes.Interface, restCfg *rest.C
 		return nil, errUserNSSPIFFE
 	}
 	cfg.withDefaults()
+	if err := checkAdoptionConfig(cfg); err != nil {
+		return nil, err
+	}
 	if cfg.ProxyImage == "" {
 		return nil, errProxyImageUnset
 	}
@@ -467,7 +503,11 @@ func newWithClient(ctx context.Context, cs kubernetes.Interface, restCfg *rest.C
 			return nil, err
 		}
 	}
-	d := &Driver{clientset: cs, restConfig: restCfg, cfg: cfg, dynamic: dyn, placement: placement, apiserverHostPort: hostPort, now: time.Now}
+	listed, err := parseReadOnlyRootImages(cfg.ReadOnlyRootImages)
+	if err != nil {
+		return nil, err
+	}
+	d := &Driver{clientset: cs, restConfig: restCfg, cfg: cfg, dynamic: dyn, placement: placement, apiserverHostPort: hostPort, now: time.Now, readOnlyRootListed: listed}
 	if cfg.KernelEnforce {
 		if err := bootKernelEnforce(ctx, cs, d); err != nil {
 			return nil, err
@@ -480,32 +520,19 @@ func newWithClient(ctx context.Context, cs kubernetes.Interface, restCfg *rest.C
 	d.untaintedPools = d.readUntaintedPools(ctx, selectors)
 	d.anyNodeClasses = anyNode
 
-	// The canary runs in every namespace: each is where some run's NetworkPolicies must hold.
-	// NetworkPolicy reads as enforced only when every namespace proved it.
-	enforced := true
-	live := &netPolVerdict{byNS: make(map[string]nsVerdict, len(cfg.Namespaces))}
-	for _, ns := range cfg.Namespaces {
-		verdict, cerr := d.runEgressCanary(ctx, ns)
-		live.byNS[ns] = nsVerdict{state: stateOf(verdict), verdictAt: d.now()}
-		switch verdict {
-		case canaryIndeterminate:
-			return nil, fmt.Errorf("k8s: refusing to boot: %w", d.inNamespace(ns, cerr))
-		case canaryUnenforced:
-			if !cfg.AllowUnenforcedNetPol {
-				return nil, fmt.Errorf("k8s: refusing to boot: %w (set WARDYN_K8S_ALLOW_UNENFORCED_NETPOL=1 to override on a TRUSTED cluster)", d.inNamespace(ns, errNetworkPolicyUnenforced))
-			}
-			logWarnUnenforcedNetPolOptOut()
-			d.netPolOptedOut, enforced = true, false
-		case canaryEnforced:
-		case canaryAcknowledged:
-			logWarnAckAmbientDefaultDeny()
-			d.netPolAcked, enforced = true, false
-		}
+	if err := d.bootNetPolCanary(ctx, cfg); err != nil {
+		return nil, err
 	}
-	d.netPolEnforced = enforced
-	d.netPol.Store(live)
 	if cfg.AgentSandbox && !d.netPolEnforced {
 		return nil, errAgentSandboxNetPol
+	}
+	if len(cfg.AdoptionNamespaces) > 0 {
+		if !d.netPolEnforced {
+			return nil, errAdoptionNetPol
+		}
+		if err := bootAdoption(ctx, cs, cfg); err != nil {
+			return nil, err
+		}
 	}
 	if d.runnerMode() {
 		if !d.netPolEnforced {
@@ -521,6 +548,36 @@ func newWithClient(ctx context.Context, cs kubernetes.Interface, restCfg *rest.C
 	// The first read: logs a refusal once, at Info.
 	d.refreshGatedStart(ctx)
 	return d, nil
+}
+
+// bootNetPolCanary runs the egress canary in each namespace and records the NetworkPolicy verdict. It refuses to
+// boot on an indeterminate or unenforced answer unless the operator opted out of enforcement.
+func (d *Driver) bootNetPolCanary(ctx context.Context, cfg Config) error {
+	// The canary runs in every namespace: each is where some run's NetworkPolicies must hold.
+	// NetworkPolicy reads as enforced only when every namespace proved it.
+	enforced := true
+	live := &netPolVerdict{byNS: make(map[string]nsVerdict, len(cfg.Namespaces))}
+	for _, ns := range cfg.Namespaces {
+		verdict, cerr := d.runEgressCanary(ctx, ns)
+		live.byNS[ns] = nsVerdict{state: stateOf(verdict), verdictAt: d.now()}
+		switch verdict {
+		case canaryIndeterminate:
+			return fmt.Errorf("k8s: refusing to boot: %w", d.inNamespace(ns, cerr))
+		case canaryUnenforced:
+			if !cfg.AllowUnenforcedNetPol {
+				return fmt.Errorf("k8s: refusing to boot: %w (set WARDYN_K8S_ALLOW_UNENFORCED_NETPOL=1 to override on a TRUSTED cluster)", d.inNamespace(ns, errNetworkPolicyUnenforced))
+			}
+			logWarnUnenforcedNetPolOptOut()
+			d.netPolOptedOut, enforced = true, false
+		case canaryEnforced:
+		case canaryAcknowledged:
+			logWarnAckAmbientDefaultDeny()
+			d.netPolAcked, enforced = true, false
+		}
+	}
+	d.netPolEnforced = enforced
+	d.netPol.Store(live)
+	return nil
 }
 
 // runnerModePlacement refuses a runner-mode Config that lacks what a runner needs, then pins
@@ -632,6 +689,8 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 		UntaintedPools:  d.untaintedPools,
 		AnyNodeClasses:  d.anyNodeClasses,
 		Hardening:       d.hardening(ctx),
+		// The governed namespaces and each one's readiness, read from the cached answers: no call to the cluster.
+		PodAdoption: d.podAdoptionSupport(classes),
 		// Exec (exec.go's recordCmd) wraps the ephemeral-container argv with
 		// wardyn-rec via the masked brokered proxy upload — the only path
 		// this substrate supports, since mounts (and shared-volume delivery)
@@ -658,6 +717,8 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 		// Runs SandboxSpec.Containers in the agent pod (extra_containers.go). True only while that path
 		// exists; TestCreateSandbox_ExtraContainersShape pins the two together.
 		ExtraContainers: true,
+		// Runs a proxied extra in a pod of its own (extra_pods.go); TestClassesProxiedExtraContainers pins it.
+		ProxiedExtraContainers: !d.runnerMode() && netPol.enforced() && !d.cfg.AgentSandbox && d.makesRunService(),
 		// Holds an extra-container run's agent pod until its release (gated_start.go), from the gated-start loop's last read.
 		GatedStart:        reason == "",
 		GatedStartRefusal: reason,

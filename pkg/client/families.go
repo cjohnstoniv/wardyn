@@ -703,6 +703,9 @@ type RunOutput struct {
 	MaskScope string `json:"mask_scope,omitempty"`
 	// CapturedAt is when the final row was written; nil while the run is live.
 	CapturedAt *time.Time `json:"captured_at,omitempty"`
+	// Flushed: no later upload to the capture Output was read from will change it, so stop polling; a later agent start
+	// or new cast can replace it (Flushed turns false). It says nothing of Truncated, Incomplete, CaptureGap or success.
+	Flushed bool `json:"flushed"`
 	// Agents is each agent's state in a background run with several agents, as
 	// the last status line in Output reads; absent on any other run, and when no
 	// status line is in Output.

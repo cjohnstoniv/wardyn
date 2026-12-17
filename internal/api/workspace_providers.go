@@ -4,16 +4,14 @@
 // Workspace providers: the org-level policy for WHERE work may come from (git
 // providers and their allowed base URLs) and HOW BIG it may get (the storage
 // ceilings). This file owns the write boundary — validation, the two endpoints,
-// the audit row — and the two PREDICATES every admission site reads:
+// the audit row — and the PREDICATES every admission site reads:
 //
 //	providersConfigured(sc)      is this install in legacy open mode?
 //	providerFor(sc, cloneURL)    is this repo admitted, and by which row?
 //	effectiveScmHosts(sc)        which git hosts does this deployment admit?
 //
-// The predicates live here, next to the validation that shapes the rows they
-// read, so there is exactly ONE spelling of the match rule and of the host-claim
-// precedence — the call sites (workspace create, POST /sources, run create, the
-// record/scan launchers, the Build step) only ask.
+// They live beside the validation that shapes the rows they read, so there is ONE
+// spelling of the match rule and of the host-claim precedence; call sites only ask.
 package api
 
 import (
@@ -225,17 +223,13 @@ func normalizeWorkspaceProviders(p *types.WorkspaceProviders) *types.WorkspacePr
 // (PUT /workspace-providers and PUT /site-config) — a nil block is valid (legacy
 // open mode), so the common "not configured" case costs nothing.
 //
-// refuseSSHPathScope (#380 F2) is the ONE rule this shared gate does NOT apply
-// identically at both doors: an explicit SSH lane on a path-scoped row is
-// refused on the console door (a human is choosing, in the moment, with an
-// undo) but NOT on the site-config door (an unattended MDM/CLI re-apply of
-// /etc/wardyn/site-config.json on every boot). A managed desktop that cannot
-// re-apply its own stored document is a worse failure than the over-admission
-// #380 closes — that config predates the rule and has no migration path, so
-// the site-config door calls this with false, keeps applying the rest of the
-// document, and reports the affected rows instead (sshLaneWidePastPathRows,
-// surfaced by handlePutSiteConfig and warned about there) rather than 400ing
-// the whole write. handlePutWorkspaceProviders (the console) calls with true.
+// refuseSSHPathScope (#380) is the one rule applied differently: an explicit SSH
+// lane on a path-scoped row is refused on the console door (a human choosing,
+// with an undo) but not on the site-config door (an unattended MDM/CLI re-apply
+// on every boot, whose stored config has no migration path). That door passes
+// false, applies the rest, and reports the rows (sshLaneWidePastPathRows,
+// surfaced by handlePutSiteConfig) instead of 400ing the whole write; the console
+// calls with true (TestSiteConfigDoorGrandfathersExplicitSSHPathScope).
 func validateWorkspaceProviders(p *types.WorkspaceProviders, refuseSSHPathScope bool) error {
 	if p == nil {
 		return nil
@@ -332,19 +326,14 @@ func validateProviderLanes(i int, row types.GitProvider, refuseSSHPathScope bool
 			return fmt.Errorf(providers400Lane, string(types.GitLaneSSH), string(row.Kind), laneSSHReason)
 		}
 		// EXPLICIT SSH only: an empty Lanes list also carries the SSH lane
-		// (laneAllowed's default-allow), and that case keeps admitting host-level
-		// with only the admitSSHHostLevel WARNING, exactly as it does today — an
-		// operator who never touched Lanes must not have a stored row start
-		// refusing writes or PUTs on managed-desktop re-apply. An operator who
-		// TICKED the SSH lane on a row an org path also scopes gets refused here
-		// instead: SSH carries no path to bound (cloneTarget, sshAdmittedAbovePath),
-		// so the org scoping the row's own addresses claim to have is fiction for
-		// that lane, and admitting it silently is the bug #380 reports.
-		//
-		// refuseSSHPathScope is false ONLY on the site-config door (see
-		// validateWorkspaceProviders's doc) — a stored document written before
-		// this rule existed must keep re-applying; the console door always
-		// passes true.
+		// (laneAllowed's default-allow) and keeps admitting host-level with only
+		// the admitSSHHostLevel WARNING, so a stored row never starts refusing on
+		// managed-desktop re-apply. An operator who TICKED the SSH lane on a row an
+		// org path also scopes is refused here: SSH carries no path to bound
+		// (cloneTarget, sshAdmittedAbovePath), so the row's org scoping is fiction
+		// for that lane. refuseSSHPathScope is false ONLY on the site-config door
+		// (see validateWorkspaceProviders): a stored document written before this
+		// rule must keep re-applying; the console door always passes true.
 		if refuseSSHPathScope && sshLaneExceedsPathScope(row) {
 			//lint:ignore ST1005 the text is the sentence the refused person reads
 			return fmt.Errorf(providers400LaneSSHPath, row.ID)
@@ -479,17 +468,13 @@ func providerFor(sc types.SiteConfig, cloneURL string) (types.GitProvider, bool)
 // admit": the legacy ScmHosts list MINUS every host a PRESENT provider row
 // claims, UNION the hosts of every ENABLED row's base URLs.
 //
-// The subtraction is what keeps the three read-side consumers honest. Without
-// it, scm_hosts: ["github.com"] plus a DISABLED github row would still union
-// github.com into every run's egress and show GitHub "Connected" while admission
-// refused it; and scm_hosts: ["dev.azure.com"] plus an ENABLED azure_devops row
-// for https://acme.visualstudio.com would union dev.azure.com while the kind-wide
-// claim refused every dev.azure.com repo.
-//
-// Read-side only. Nothing folds this back into ScmHosts: that list stays legacy,
-// keeps its own validator and audit count, and is never written by this feature —
-// a fold would turn github.com entries into provider rows and flip
-// providersConfigured on the first PUT with no admin action at all.
+// The subtraction keeps the read-side consumers honest: scm_hosts: ["github.com"]
+// plus a DISABLED github row would otherwise union github.com into every run's
+// egress and show GitHub "Connected" while admission refused it (likewise
+// dev.azure.com against an enabled row for acme.visualstudio.com). Read-side
+// only: nothing folds this back into ScmHosts, which stays legacy with its own
+// validator and audit count — a fold would turn github.com entries into provider
+// rows and flip providersConfigured on the first PUT with no admin action.
 func effectiveScmHosts(sc types.SiteConfig) []string {
 	rows := gitProviderRows(sc)
 	var out []string
@@ -819,33 +804,18 @@ func storageProvidersConfigured(sc types.SiteConfig) bool {
 const capProvider403 = "You are not granted this deployment's %s provider — ask an admin to grant it, " +
 	"or launch against a repository on a provider you hold"
 
-// denyUserWorkspaceProviders is the member half of provider admission: of the
-// repositories this request brings in, is every one on a provider row the
-// caller holds? Reports true — having written the 403 and an authz.denied row
-// carrying `capability_workspace_provider` — when the caller must stop.
-//
-// It asks admitRepoURL ONLY to learn WHICH ROW a repository belongs to, and
-// keys on `Provider` — NEVER on `Admitted`. The two differ on exactly the case
-// org-path scoping exists for: a row that CLAIMS the host and refuses anyway (a
-// disabled row, or an enabled one whose base paths did not match) answers
-// Admitted=false while naming the row that decided. Keying on the admission bit
-// would skip the capability check there and leave the refusal to the admission
-// site alone, which is the opposite of what this helper's contract says.
-//
-// The admission verdict itself (is this repository admissible at all?) is a
-// separate, operator-binding question wired at the admission sites; a
-// repository NO row matches — legacy open mode, or a host still admitted
-// through the legacy scm_hosts list — is a NO-OP here, because there is no row
-// for a grant to name and the capability has nothing to say about it.
-//
-// Operators are exempt in one line, before the site-config read, exactly as
-// denyUserRequest is: nothing below ever costs them a store round-trip. A
-// build with no store at all answers "allowed", which is capSeamAllowed's own
-// documented rule for a seam running in a harness that holds no rows.
-//
-// repos are RAW sources (a slug, an https URL or an scp-form SSH target); the
-// derived clone URL is computed HERE, once, so no call site can compare a bare
-// <org>/<name> against a base URL and miss.
+// denyUserWorkspaceProviders is the member half of provider admission: is every
+// repository this request brings in on a provider row the caller holds? Reports
+// true — having written the 403 and an authz.denied row carrying
+// `capability_workspace_provider` — when the caller must stop.
+// It asks admitRepoURL only to learn WHICH ROW a repository belongs to and keys
+// on `Provider`, never `Admitted`: a row that claims the host and refuses anyway
+// (disabled, or base paths did not match) answers Admitted=false while naming the
+// row, and keying on the bit would skip the capability check there. A repository
+// NO row matches (legacy open mode, or legacy scm_hosts) is a no-op: no row for a
+// grant to name. Operators are exempt before the site-config read; no store
+// answers "allowed". repos are RAW sources; the clone URL is derived HERE, once,
+// so no call site compares a bare <org>/<name> to a base URL.
 func (s *Server) denyUserWorkspaceProviders(w http.ResponseWriter, r *http.Request, target string, repos ...string) bool {
 	return s.workspaceProvidersRefusal(r, target, repos...).write(s, w, r)
 }

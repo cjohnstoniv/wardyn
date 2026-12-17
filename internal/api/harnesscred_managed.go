@@ -21,19 +21,16 @@ import (
 // store; with it, one read a minute per wardynd, whatever the number of runs.
 const managedTokenCacheTTL = 60 * time.Second
 
-// managedCredProvider serves a person's own captured Claude sign-in (a
-// managedCredBlob under their wardyn-provider-<uid>-oauth row) through the
-// subscription.Provider interface the injection sink resolves a sentinel with.
-// Built per resolve by ownerSubscriptionToken, over srv's strict read of the
-// owner's own row — never the operator's.
+// managedCredProvider serves a person's own captured Claude sign-in (a managedCredBlob under their
+// wardyn-provider-<uid>-oauth row) through the subscription.Provider interface the injection sink resolves a sentinel
+// with. Built per resolve by ownerSubscriptionToken, over srv's strict read of the owner's own row, never the operator's.
 //
-// No refresh path: setup-token tokens are long-lived and Wardyn is not their
-// owner, so Current never mutates state — it returns the stored token and lets
-// Anthropic reject it on the wire if it has been revoked (fail closed at the
-// sink, surfaced as a run failure + an aging warning in setup status).
+// No refresh path: setup-token tokens are long-lived and Wardyn is not their owner, so Current never mutates state; it
+// returns the stored token and lets Anthropic reject it on the wire if it has been revoked (fail closed at the sink,
+// surfaced as a run failure + an aging warning in setup status).
 //
-// It is the one value cache wardynd keeps for a stored credential, and it
-// caches only a successful read: a failure is never served twice.
+// It is the one value cache wardynd keeps for a stored credential, and it caches only a successful read: a failure is
+// never served twice.
 type managedCredProvider struct {
 	provider    string
 	srv         *Server

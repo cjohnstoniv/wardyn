@@ -28,7 +28,7 @@ var _ store.RunCloneStatusStore = (*cloneStatusStore)(nil)
 // nil on purpose: a pass that called any other store method would panic and fail its test. A run is "recorded"
 // when it has a policy: the audit read answers its run.policy.resolve row.
 type cloneStatusStore struct {
-	store.Store
+	unsupportedRunStore
 	mu       sync.Mutex
 	runs     map[uuid.UUID]types.AgentRun
 	policies map[uuid.UUID][]types.WorkspaceRepo

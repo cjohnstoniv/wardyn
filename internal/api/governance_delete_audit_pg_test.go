@@ -77,15 +77,15 @@ func TestPG_DirectDeletesRecordWhatTheyRemoved(t *testing.T) {
 
 // flipBeforeDelete is another admin's upsert landing on the grant's natural key just before
 // the direct delete runs: the row removed is then the flipped one.
-type flipBeforeDelete struct{ store.PG }
+type flipBeforeDelete struct{ PG store.PG }
 
 func (f flipBeforeDelete) DeleteCapabilityGrant(ctx context.Context, id uuid.UUID) (types.CapabilityGrant, error) {
-	cur, err := store.GetCapabilityGrantQ(ctx, f.Pool, id, false)
+	cur, err := store.GetCapabilityGrantQ(ctx, f.PG.Pool, id, false)
 	if err != nil {
 		return types.CapabilityGrant{}, err
 	}
 	cur.Effect = types.CapabilityAllow
-	if _, err := f.UpsertCapabilityGrant(ctx, cur); err != nil {
+	if _, err := f.PG.UpsertCapabilityGrant(ctx, cur); err != nil {
 		return types.CapabilityGrant{}, err
 	}
 	return f.PG.DeleteCapabilityGrant(ctx, id)
@@ -97,7 +97,7 @@ func TestPG_DirectGrantDeleteAuditsTheRowItRemoved(t *testing.T) {
 	ctx := context.Background()
 	pg := store.NewPG(throwawayPGPool(t))
 	h := newHarness(t)
-	srv := New(baseTestConfig(h, flipBeforeDelete{pg}))
+	srv := New(baseTestConfig(h, overPG(flipBeforeDelete{pg})))
 	grant, err := pg.UpsertCapabilityGrant(ctx, types.CapabilityGrant{
 		SubjectType: types.CapabilitySubjectUser, Subject: "carol@corp.example", Capability: capAgent, Value: govAgentVal,
 		Effect: types.CapabilityDeny, CreatedBy: "seed",

@@ -4,11 +4,13 @@
 package secretstoretest
 
 import (
+	"context"
 	"crypto/fips140"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 )
 
 const fipsChildEnv = "WARDYN_TEST_FIPS_CHILD"
@@ -28,7 +30,10 @@ func UnderFIPSOnly(t *testing.T) bool {
 		}
 		return true
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1", "-test.v")
+	// A child that hangs fails the test in two minutes instead of the suite.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1", "-test.v")
 	cmd.Env = append(os.Environ(), "GODEBUG=fips140=only", fipsChildEnv+"=1")
 	out, err := cmd.CombinedOutput()
 	if err != nil {

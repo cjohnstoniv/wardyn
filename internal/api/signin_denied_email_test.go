@@ -41,3 +41,14 @@ func TestAuditSignInDenied_EmailPolicy(t *testing.T) {
 		t.Errorf("auth.fail reasons = %v, want the three email-policy refusals", got)
 	}
 }
+
+// TestAuditSignInDenied_ClaimsOverage: a claims_overage refusal the callback
+// reports is one auth.fail row from the callback's own boundary.
+func TestAuditSignInDenied_ClaimsOverage(t *testing.T) {
+	h := newHarness(t)
+	srv := New(baseTestConfig(h, &roleMapStore{}))
+	srv.auditSignInDenied(httptest.NewRequest(http.MethodGet, "/auth/callback", nil), oidc.DenialClaimsOverage)
+	if got := authFailReasons(h.audit.snapshot(), oidcCallbackActor); !slices.Equal(got, []string{"claims_overage"}) {
+		t.Errorf("auth.fail reasons = %v, want exactly claims_overage", got)
+	}
+}

@@ -185,6 +185,13 @@ func TestAuditPartitionExport_OtherFiltersAreRefused(t *testing.T) {
 	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "audit_export_partition_filter") {
 		t.Errorf("?partition=&run_id=: %d %s, want the filter refusal", w.Code, w.Body.String())
 	}
+	// The outage filter is refused by name too, with its one valid value.
+	w = doSSO(t, srv, http.MethodGet, "/api/v1/audit/export?partition=audit_events_p202610&cp_contact=lost", sec, "")
+	var eb struct{ Reason string }
+	_ = json.Unmarshal(w.Body.Bytes(), &eb)
+	if w.Code != http.StatusBadRequest || eb.Reason != "audit_export_partition_filter" {
+		t.Errorf("?partition=&cp_contact=lost: %d %s, want 400 audit_export_partition_filter", w.Code, w.Body.String())
+	}
 	if n := fake.reads.Load(); n != 0 {
 		t.Errorf("a refused request read the partition %d time(s)", n)
 	}

@@ -49,16 +49,16 @@ func newPATBrokerUpstreamTTL(t *testing.T, token, username string, ttl time.Dura
 // allowlist wired, with the control plane and the forge both reachable at the
 // single upstream (HTTPS, so the mint forward and the re-origination share one
 // TLS server).
-func newPATBrokerProxy(t *testing.T, grants map[string]PATGrant, upstreamAddr string) (*Proxy, *bytes.Buffer) {
+func newPATBrokerProxy(t *testing.T, grants map[string]PATGrant, upstreamAddr string) (*Proxy, *syncBuf) {
 	t.Helper()
 	return newPATBrokerProxySpec(t, types.RunPolicySpec{}, grants, upstreamAddr)
 }
 
 // newPATBrokerProxySpec is newPATBrokerProxy with the run policy under test —
 // the branch-namespace cases need git_push_any_branch.
-func newPATBrokerProxySpec(t *testing.T, spec types.RunPolicySpec, grants map[string]PATGrant, upstreamAddr string) (*Proxy, *bytes.Buffer) {
+func newPATBrokerProxySpec(t *testing.T, spec types.RunPolicySpec, grants map[string]PATGrant, upstreamAddr string) (*Proxy, *syncBuf) {
 	t.Helper()
-	buf := &bytes.Buffer{}
+	buf := &syncBuf{}
 	sink := &decisionSink{out: buf, ch: make(chan queuedDecision, 64)}
 	p := newProxy(Options{
 		RunID:           uuid.New(),

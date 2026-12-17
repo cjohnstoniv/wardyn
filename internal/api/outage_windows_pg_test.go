@@ -79,7 +79,7 @@ func newServerOutageFixture(t *testing.T) *lapseSweepFixture {
 }
 
 // censusFailPG is a store whose lapse census read fails.
-type censusFailPG struct{ store.PG }
+type censusFailPG struct{ PG store.PG }
 
 func (censusFailPG) LapseCensus(context.Context, time.Duration, time.Duration) (store.LapseCensus, error) {
 	return store.LapseCensus{}, errors.New("census read failed")
@@ -121,7 +121,7 @@ func TestServerOutageWindow_FailedReadKeepsItOpen_PG(t *testing.T) {
 	f.serverRun(t, false, 21*time.Minute)
 	f.sweepTokens(t)
 	wantServerWindowAbout(t, f.st, 21*time.Minute)
-	f.srv.cfg.Store = censusFailPG{f.st}
+	f.srv.cfg.Store = overPG(censusFailPG{f.st})
 	f.sweepTokens(t)
 	wantServerWindowAbout(t, f.st, 21*time.Minute)
 }
@@ -264,14 +264,14 @@ func newLinkFixture(t *testing.T) *linkFixture {
 }
 
 // getRunnerFailPG is a store whose runner read fails.
-type getRunnerFailPG struct{ store.PG }
+type getRunnerFailPG struct{ PG store.PG }
 
 func (getRunnerFailPG) GetRunner(context.Context, uuid.UUID) (types.Runner, error) {
 	return types.Runner{}, errors.New("runner read failed")
 }
 
 // siteConfigFailPG is a server store whose site settings read fails.
-type siteConfigFailPG struct{ store.PG }
+type siteConfigFailPG struct{ PG store.PG }
 
 func (siteConfigFailPG) GetSiteConfig(context.Context) (types.SiteConfig, error) {
 	return types.SiteConfig{}, errors.New("site settings read failed")
@@ -313,7 +313,7 @@ func TestRunnerLinkWindow_ServerEndedSessionOpensNothing_PG(t *testing.T) {
 			return f.st
 		}},
 		{"runner read fails", func(t *testing.T, f *linkFixture) store.RunnerStore {
-			return getRunnerFailPG{f.st}
+			return overPG(getRunnerFailPG{f.st})
 		}},
 		// The owner read fails while the runner and site settings still read: it fails if that error is ignored.
 		{"owner read fails", func(t *testing.T, f *linkFixture) store.RunnerStore {
@@ -324,7 +324,7 @@ func TestRunnerLinkWindow_ServerEndedSessionOpensNothing_PG(t *testing.T) {
 		}},
 		// The site settings read fails while the runner reads: it fails if that error counts as runners switched on.
 		{"site settings read fails", func(t *testing.T, f *linkFixture) store.RunnerStore {
-			f.srv.cfg.Store = siteConfigFailPG{f.st}
+			f.srv.cfg.Store = overPG(siteConfigFailPG{f.st})
 			return f.st
 		}},
 	}
@@ -371,7 +371,7 @@ func TestRunnerLink_ConnectedClosesWindow_PG(t *testing.T) {
 
 // swapBeatPG beats through whichever store cur holds: the live one, or one over a closed pool.
 type swapBeatPG struct {
-	store.PG
+	PG    store.PG
 	cur   atomic.Pointer[store.PG]
 	beats atomic.Int32
 }
@@ -403,7 +403,7 @@ func TestOutageWindows_DatabaseStop45s_PG(t *testing.T) {
 	stopped := store.NewPG(closedPool)
 	sw := &swapBeatPG{PG: live}
 	sw.cur.Store(&live)
-	srv := testServer(t, baseTestConfig(newHarness(t), sw))
+	srv := testServer(t, baseTestConfig(newHarness(t), overPG(sw)))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { srv.runCPHeartbeat(ctx); close(done) }()

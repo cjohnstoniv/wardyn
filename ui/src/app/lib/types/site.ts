@@ -9,29 +9,27 @@
 // included on the wire — only the ref NAMES the broker/proxy resolve at
 // dispatch/injection time.
 
-import type { RecordingLevel } from "./policy";
 import type { RunnerTrustClass } from "./runners";
+import type {
+  EgressRedirect,
+  InternalHost,
+  SiteEgress,
+  SiteImages,
+  SiteRecording,
+} from "./site-egress-images";
+import type {
+  BedrockSettings,
+  ModelProviderGatewayIdentity,
+  ProviderAuth,
+  ProviderHarness,
+  ProviderModel,
+  ProviderServiceGrant,
+  ServiceGrantCleanup,
+  ServiceGrantStatus,
+} from "./site-model-provider-parts";
 
-// One outbound redirect: requests to `from` are substituted to `to` (from's
-// host dropped from egress, to's host allowed), with an optional token
-// injected proxy-side. `ecosystem` set (one of the six package-manager keys)
-// ALSO emits that ecosystem's per-tool config file, in addition to the egress
-// substitution + token injection every redirect gets; empty means
-// NETWORK-ONLY — egress + token only, no config file (there's no ".npmrc
-// equivalent" for an arbitrary host like a container registry or a telemetry
-// endpoint).
-export interface EgressRedirect {
-  from: string;
-  to: string;
-  token_secret_ref?: string;
-  // The token sourced from a stored Integration's credential instead of a
-  // bare secret ref — mutually exclusive with token_secret_ref (WIRE-3;
-  // internal/api/site_config.go 400s a body setting both).
-  token_integration_ref?: string;
-  ecosystem?: string;
-  // A go row only: turn Go checksum-database verification off for runs through this mirror.
-  go_checksum_db_off?: boolean;
-}
+export type { EgressRedirect, InternalHost, SiteEgress, EgressBaseline, SiteRecording, SiteImages, SiteImageAdmission, ImageTrustedRoot, ImageSigner, ImageKeyless } from "./site-egress-images";
+export type { ServiceGrantStatus, ServiceGrantReplicaStatus, ServiceGrantCleanup, ModelProviderGatewayIdentity, ProviderServiceGrant, ProviderModel, ProviderAuth, BedrockSettings, ProviderHarness } from "./site-model-provider-parts";
 
 export interface RunnerSettings {
   enabled: boolean;
@@ -42,9 +40,27 @@ export interface RunnerSettings {
   // certificate that chains to it. Both or neither; set only by PUT /runners/settings. Omitted when unset.
   mdm_device_ca_pem?: string;
   mdm_device_crl_url?: string;
+  // Further CRL URLs, for a bundle with more than one issuing CA (each list is matched to its CA by its
+  // signature). At most 7; omitted when none.
+  mdm_device_crl_urls?: readonly string[];
+  // A macOS sandbox is refused while no MDM device CA is set, instead of placed with no certificate check.
+  // Needs a CA set; omitted when off.
+  mdm_device_cert_required?: boolean;
+  // Narrows which device certificates from the CA pass; omitted when unset.
+  mdm_device_cert_match?: MDMDeviceCertMatch;
   // Machine kinds a new local run may not take on a runner of a trust class (deny-only; a macOS VM still needs a
   // managed_device runner). Always on the wire, [] when none; set only by PUT /runners/settings.
   machine_kind_denials?: readonly MachineKindDenial[];
+}
+
+/** Go: types.MDMDeviceCertMatch. A part left out checks nothing; names match exactly, case included. */
+export interface MDMDeviceCertMatch {
+  // The certificate must list the client-auth extended key usage itself.
+  client_auth_required?: boolean;
+  // One of its subject O values must be in this list (at most 16 names of 1 to 64 bytes).
+  subject_o?: readonly string[];
+  // One of its subject OU values must be in this list (the same bounds).
+  subject_ou?: readonly string[];
 }
 
 export interface MachineKindDenial {
@@ -233,6 +249,15 @@ export interface ComponentSettings {
   local_mcp_servers?: "off" | "on";
 }
 
+// types.LocalMCPUsage — GET /site-config/local-mcp-usage: what turning Local MCP
+// servers off would refuse. templates.count is every scope; names are the first
+// three organisation templates, alphabetical. People's components are only counted.
+export interface LocalMcpUsage {
+  templates: { count: number; names: string[] };
+  org_components: number;
+  personal_components: number;
+}
+
 // policyref.Contact — who owns a policy and how a person it refuses asks for a
 // change. Mirrors the Go json tags; every field is optional.
 export interface PolicyContact {
@@ -323,37 +348,6 @@ export interface ModelProvidersRead extends ModelProviders {
   service_grant_cleanups?: ServiceGrantCleanup[];
 }
 
-export interface ServiceGrantStatus {
-  client_id: string;
-  client_secret_ref: string;
-  // ok, failing or not_yet, read from the live replicas' rows with the live digest only.
-  state: string;
-  replicas: ServiceGrantReplicaStatus[];
-}
-
-// One replica's last outcome for a service grant (Go's types.ServiceGrantReplicaStatus).
-export interface ServiceGrantReplicaStatus {
-  host: string;
-  live: boolean;
-  state: string;
-  attempted_at: string;
-  last_ok_at?: string;
-  valid_until?: string;
-  reason?: string;
-  oauth_error?: string;
-  http_status?: number;
-  egress?: string;
-}
-
-// A pending clean-up of a removed grant's secret (Go's types.ServiceGrantCleanup).
-export interface ServiceGrantCleanup {
-  uid: string;
-  provider_id: string;
-  reason: string;
-  since: string;
-  client_secret_ref: string;
-}
-
 // Closed set, server-validated.
 export type ModelProviderKind =
   | "anthropic_subscription"
@@ -364,17 +358,6 @@ export type ModelProviderKind =
   | "custom_endpoint"
   | "local_model"
   | "azure_foundry";
-
-// A provider's opt-in to run identity. audience is the token's aud: what this
-// provider's gateway looks for, and no other address's.
-export interface ModelProviderGatewayIdentity {
-  audience: string;
-  // A token's life in seconds, 60 to 600; absent is 600.
-  token_lifetime_seconds?: number;
-  // "gateway": this gateway checks prompts itself, and Wardyn checks them only for
-  // the run's own secret values. Absent: Wardyn checks them as the policy says.
-  inspection?: "gateway";
-}
 
 // A custom_endpoint's sign-in (Go's types.ProviderOIDC): where each person signs in and as which
 // client. PKCE and offline_access are always on and are not settings; openid is on unless require_id_token is false.
@@ -397,19 +380,6 @@ export interface ProviderOIDC {
   // Set through the API or the policy file only (Go's types.ProviderServiceGrant): the client credentials a
   // listed service identity's runs get a token with. The editor shows no control for it and keeps what is stored.
   service_grant?: ProviderServiceGrant;
-}
-
-// A provider's service grant. The client's secret is never part of it: it is written through its own route.
-export interface ProviderServiceGrant {
-  grant_type: "client_credentials";
-  token_url: string;
-  client_id: string;
-  scope?: string;
-  audience?: string;
-  // client_secret_basic (also absent) or client_secret_post.
-  client_auth?: "client_secret_basic" | "client_secret_post" | (string & {});
-  // The service principals (service:<name>) that may use the grant.
-  service_identities: string[];
 }
 
 // One provider. No credential lives here — each person supplies their own.
@@ -451,6 +421,9 @@ export interface ModelProvider {
   // naming the person, the run and the runner. custom_endpoint, or an Anthropic
   // or OpenAI key kind with a base_url.
   gateway_identity?: ModelProviderGatewayIdentity;
+  // A run on a person's managed-device runner may reach this gateway (base_url) with the person's own
+  // credential. Admin-set; false (the default) refuses such a run on every person's runner.
+  allow_person_credential_on_laptop_runners?: boolean;
   // custom_endpoint, or local_model when its server wants a token: how each
   // person's token is sent. The server fills Authorization / "Bearer %s" when
   // absent; a local_model with no auth has no token at all.
@@ -492,12 +465,6 @@ export interface ModelProvider {
   harnesses?: ProviderHarness[];
 }
 
-// One listed model: its id as the provider names it, and the context window in tokens when the admin knows it.
-export interface ProviderModel {
-  id: string;
-  context_window?: number;
-}
-
 // Go's types.LocalModelSettings (internal/types/model_provider.go). A zero
 // (absent) cap is the default below.
 export interface LocalModelSettings {
@@ -518,20 +485,6 @@ export const LOCAL_MODEL_LIMITS = { models: 64, bound: 1048576, keep_alive_secon
 // The server's rules for a provider's list of models (`ModelProvider.models`): entries, id length and context window.
 export const MODEL_LIST_LIMITS = { models: 64, id: 256, window: 10000000 } as const;
 
-export interface ProviderAuth {
-  header?: string;
-  format?: string;
-}
-
-export interface BedrockSettings {
-  region?: string;
-  base_url?: string;
-  // bedrock_sso only, and ADMIN-OWNED: a sign-in never chooses another.
-  sso_start_url?: string;
-  sso_account_id?: string;
-  sso_role_name?: string;
-}
-
 /** Go: types.AzureSettings (ModelProvider.azure). */
 export interface AzureSettings {
   endpoint?: string;
@@ -542,19 +495,6 @@ export interface AzureSettings {
 export interface ProviderHeader {
   name: string;
   value: string;
-}
-
-export interface ProviderHarness {
-  // A harness-catalog id ("claude-code", "codex-cli").
-  harness: string;
-  // Admin-set, no member override; required on a Bedrock kind.
-  model?: string;
-  // The small model Claude Code's background work asks for; azure_foundry and custom_endpoint only.
-  fast_model?: string;
-  // custom_endpoint only: where the endpoint serves this agent's API dialect.
-  path?: string;
-  auth_header?: string;
-  auth_format?: string;
 }
 
 // The org's workspace-provider policy. Hand-maintained mirror of Go's
@@ -699,94 +639,6 @@ export interface MemberDrivePolicy {
   // Lets a person make a team drive shared with their governance unit and the units below it. Absent = off; it also
   // needs storage.user_drive.team_drives and a Docker deployment.
   team_drives?: boolean;
-}
-
-// One SiteConfig.internal_hosts entry — see that field's doc.
-export interface InternalHost {
-  // Matches a request host by label suffix: host_suffix itself, or any host
-  // ending in "."+host_suffix (never a substring/mid-label match).
-  host_suffix: string;
-  // Scopes the lift to these CIDRs only (each must lie inside RFC1918,
-  // fc00::/7, or 100.64.0.0/10 — validated server-side). Empty means the full
-  // liftable set for a matching host.
-  cidrs?: string[];
-  // Grades this host (and its subdomains) as baseline egress, like
-  // SiteEgress.baseline_hosts. Absent is false: declaring an internal host
-  // never changes a grade on its own. Changed only through
-  // PUT /governance/egress-baseline; PUT /site-config refuses a changed set.
-  baseline?: boolean;
-}
-
-// types.SiteEgress. baseline_hosts are exact lowercase hostnames the composer
-// grades as baseline egress beside its built-in public set: grading only, never
-// an allow.
-export interface SiteEgress {
-  baseline_hosts?: string[];
-}
-
-// The body of GET/PUT /governance/egress-baseline: the whole declaration, the
-// only writer of both lists. internal_host_suffixes are the host_suffix values of
-// the internal_hosts entries marked baseline; each must name a stored entry.
-export interface EgressBaseline {
-  baseline_hosts: string[];
-  internal_host_suffixes: string[];
-}
-
-/** Go: types.SiteRecording (SiteConfig.recording). */
-export interface SiteRecording {
-  level?: RecordingLevel;
-  locked?: boolean;
-}
-
-/** Go: types.SiteImages (SiteConfig.images). */
-export interface SiteImages {
-  /** Refuse a member's run whose image is not pinned by digest (image@sha256:<digest>). Absent reads off. Operators are not bound. */
-  require_digest?: boolean;
-  /** Signature admission for member-chosen images. Absent reads off. */
-  admission?: SiteImageAdmission;
-}
-
-/** Go: types.SiteImageAdmission (SiteImages.admission). */
-export interface SiteImageAdmission {
-  /** Absent reads off. audit records a would-refuse and refuses nothing. */
-  mode?: "off" | "audit" | "enforce";
-  /** Absent reads member; all also covers the convention, harness and architecture images. */
-  scope?: "member" | "all";
-  /** Extra Sigstore trust roots a keyless signer may name; public-good always exists. */
-  trusted_roots?: ImageTrustedRoot[];
-  signers?: ImageSigner[];
-}
-
-/** Go: types.ImageTrustedRoot. */
-export interface ImageTrustedRoot {
-  name: string;
-  /** Absolute path of a Sigstore trusted-root JSON file in /etc/wardyn/sigstore on the control plane. */
-  path: string;
-}
-
-/** Go: types.ImageSigner. Exactly one of keyless and public_key is set. */
-export interface ImageSigner {
-  name: string;
-  /** Registry prefixes (registry.example.com/team/*) and exact references this signer covers. */
-  images: string[];
-  keyless?: ImageKeyless;
-  /** PEM public key: ECDSA P-256/P-384, Ed25519, or RSA of at least 2048 bits. */
-  public_key?: string;
-  /** Absent reads true. */
-  transparency_log?: boolean;
-  require_attestations?: string[];
-  signature_predicates?: string[];
-}
-
-/** Go: types.ImageKeyless. Exactly one of identity and identity_regexp is set. */
-export interface ImageKeyless {
-  issuer: string;
-  identity?: string;
-  /** Anchored: starts with ^ and ends with $. */
-  identity_regexp?: string;
-  source_repository?: string;
-  /** Absent reads public-good. */
-  trusted_root?: string;
 }
 
 /** Go: types.SiteMacOSVM (SiteConfig.macos_vm). */

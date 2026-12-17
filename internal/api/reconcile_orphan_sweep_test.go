@@ -37,7 +37,7 @@ import (
 // Deliberately NOT the PG harness — this invariant must be provable without
 // WARDYN_TEST_PG.
 type orphanSweepStore struct {
-	store.Store
+	unsupportedRunStore
 	mu          sync.Mutex
 	runs        []types.AgentRun
 	clearedRefs []uuid.UUID

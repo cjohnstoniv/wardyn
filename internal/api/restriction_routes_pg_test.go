@@ -323,7 +323,7 @@ func TestRestrictionProvenance(t *testing.T) {
 	c := treeCeiling(t, e, treeCtx("sub-pv", nil, ""))
 	knobs := startProvenance(c.provenance())
 	c.restrictionRunStep(knobs)
-	want := policyref.Provenance{Layer: policyref.LayerRestriction, Name: "pv-r"}
+	want := policyref.Provenance{Layer: policyref.LayerRestriction, Name: "pv-r", RestrictionID: r.ID.String()}
 	if knobs["denied_domains"] != want {
 		t.Errorf("denied_domains recorded %+v, want %+v", knobs["denied_domains"], want)
 	}

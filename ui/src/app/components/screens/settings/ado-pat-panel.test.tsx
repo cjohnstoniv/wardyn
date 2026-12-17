@@ -422,7 +422,7 @@ describe("Remove from Wardyn (own token)", () => {
     expect(within(dialog).getByText(ADO_PAT.OWN_REMOVE_TITLE("wardyn-live-test"))).toBeInTheDocument();
     expect(within(dialog).getByText(ADO_PAT.OWN_REMOVE_BODY)).toBeInTheDocument();
     expect(within(dialog).getByText(ADO_PAT.OWN_REMOVE_RUNS)).toBeInTheDocument();
-    expect(within(dialog).queryByText("Your runs can't reach Azure DevOps until you add a new token.")).not.toBeInTheDocument();
+    expect(within(dialog).queryByText(ADO_PAT.OWN_EXPIRED_BODY)).not.toBeInTheDocument();
     const link = within(dialog).getByRole("link", { name: ADO_PAT.OWN_OPEN_TOKENS });
     expect(link).toHaveAttribute("href", "https://dev.azure.com/wardyn-live-test/_usersSettings/tokens");
     expect(link).toHaveAttribute("rel", "noopener noreferrer");

@@ -21,6 +21,7 @@ vi.mock("sonner", () => ({
   toast: { success: (m: string) => toastSuccess(m), error: (m: string, o?: unknown) => toastError(m, o) },
 }));
 
+import { CARD_STATUS } from "../../wardyn/copy/card-status";
 import { ThemeProvider } from "../../wardyn/theme-provider";
 import { BrandingCard } from "./branding-card";
 import { BRANDING, BRANDING_FORM } from "../../../lib/branding-copy";
@@ -48,6 +49,7 @@ async function validDraft() {
   await waitFor(() => expect(getSettings).toHaveBeenCalled());
   // #1200 compact cards — collapsed by default; the form lives in the body.
   await expandCard(BRANDING.TITLE);
+  await screen.findAllByLabelText(BRANDING.ORG_NAME_LABEL);
   await fill(BRANDING.ORG_NAME_LABEL, "Example Corp");
   await fill(BRANDING.PRIMARY_LABEL, "#7c3aed");
   await fill(BRANDING.TEXT_LABEL, "#ffffff");
@@ -94,6 +96,22 @@ describe("Branding card: a failed read, worded", () => {
 });
 
 // #2550: a failed read is not "Default branding" with an empty form a Save would write over the stored document.
+describe("Branding card: before the first read answers", () => {
+  it("states no branding and offers no form to edit or save, then shows the stored brand", async () => {
+    let answer: ((b: unknown) => void) | undefined;
+    getSettings.mockReturnValue(new Promise((done) => (answer = done)));
+    renderCard();
+    await expandCard(BRANDING.TITLE);
+    expect(screen.queryByText("Default branding")).toBeNull();
+    expect(screen.queryByText(CARD_STATUS.DEFAULT)).toBeNull();
+    expect(screen.queryByLabelText(BRANDING.ORG_NAME_LABEL)).toBeNull();
+    expect(screen.queryByRole("button", { name: BRANDING.SAVE })).toBeNull();
+    await act(async () => answer?.({ org_name: "Acme", name_format: "suffix", primary: "#7c3aed", primary_text: "#ffffff", support_url: "https://status.example.com" }));
+    expect(await screen.findByText("Custom — Acme")).toBeInTheDocument();
+    expect(screen.getAllByLabelText(BRANDING.ORG_NAME_LABEL)[0]).toHaveValue("Acme");
+  });
+});
+
 describe("Branding card: a failed read", () => {
   it("says it could not read, offers no form to save, and Retry brings the stored brand back", async () => {
     getSettings.mockRejectedValueOnce(new Error("HTTP 502")).mockResolvedValue({ org_name: "Acme", name_format: "suffix", primary: "#7c3aed", primary_text: "#ffffff" });
@@ -129,9 +147,9 @@ describe("Branding card (#1125)", () => {
     await validDraft();
     const preview = screen.getByTestId("branding-preview");
     expect(within(preview).getByText("Example Corp Wardyn")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: /^Wardyn for Example Corp/ }));
+    await userEvent.click(screen.getByRole("radio", { name: /^Wardyn for Example Corp/ }));
     expect(within(preview).getByText("Wardyn for Example Corp")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /^Example Corp Wardyn/ })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("radio", { name: /^Example Corp Wardyn/ })).not.toBeChecked();
   });
 
   // #2871: an untouched form opens on the default colour pair, not on two errors.
@@ -156,8 +174,8 @@ describe("Branding card (#1125)", () => {
     renderCard();
     await waitFor(() => expect(getSettings).toHaveBeenCalled());
     await expandCard(BRANDING.TITLE);
-    expect(screen.getByRole("button", { name: /^<Company> Wardyn/ })).toHaveTextContent(/^<Company> Wardyn$/);
-    expect(screen.getByRole("button", { name: /^Wardyn for <Company>/ })).toHaveTextContent(/^Wardyn for <Company>$/);
+    expect(screen.getByRole("radio", { name: /^<Company> Wardyn/ })).toHaveTextContent(/^<Company> Wardyn$/);
+    expect(screen.getByRole("radio", { name: /^Wardyn for <Company>/ })).toHaveTextContent(/^Wardyn for <Company>$/);
   });
 
   it("refuses an invalid colour, live, and holds the save", async () => {
@@ -235,7 +253,7 @@ describe("Branding card (#1125)", () => {
     await expandCard(BRANDING.TITLE);
     expect(await screen.findByDisplayValue("Example Corp")).toBeInTheDocument();
     expect(screen.getByDisplayValue("#a78bfa")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /^Wardyn for Example Corp/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("radio", { name: /^Wardyn for Example Corp/ })).toBeChecked();
   });
 
   // #1215 — Remove logo / Remove branding, approved 2026-09-30.

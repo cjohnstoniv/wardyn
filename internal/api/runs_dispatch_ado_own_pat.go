@@ -3,26 +3,23 @@
 
 package api
 
-// The run-time half of token_mode own_pat: a run on such a row is DISPATCHED by
-// the per-person Azure DevOps lane unchanged (authorADOEntraLane: the same
-// organisation-pinned hosts, REST gate, git broker and inert placeholder; its
-// snapshot names token_mode own_pat and no tenant or client), and RESOLVED
-// here, ahead of the Entra arm, from the run owner's own stored token.
+// The run-time half of token_mode own_pat: a run on such a row is DISPATCHED by the per-person Azure DevOps lane
+// unchanged (authorADOEntraLane: the same organisation-pinned hosts, REST gate, git broker and inert placeholder; its
+// snapshot names token_mode own_pat and no tenant or client), and RESOLVED here, ahead of the Entra arm, from the run
+// owner's own stored token.
 //
-// The resolve keeps the Entra arm's rule: it may hand the proxy fresh MATERIAL,
-// never a different person's, row's, organisation's or capability set's. What
-// differs is only where the material comes from and how it is presented —
-// Basic with the token as the password, the one shape a personal access token
-// has — and that it stops at the expiry the person entered: past it the run is
-// held on the existing sign-in request until the person adds a new token.
+// The resolve keeps the Entra arm's rule: it may hand the proxy fresh MATERIAL, never a different person's, row's,
+// organisation's or capability set's. What differs is only where the material comes from and how it is presented —
+// Basic with the token as the password, the one shape a personal access token has — and that it stops at the expiry
+// the person entered: past it the run is held on the existing sign-in request until the person adds a new token.
 //
-// An Azure DevOps Server run (ado_own_pat_server.go) resolves here too, held to
-// its row's Server shape and its one host instead of the Services checks, and
-// asks for no capability beyond the git lane's fixed set.
+// An Azure DevOps Server run (ado_own_pat_server.go) resolves here too, held to its row's Server shape and its one
+// host instead of the Services checks, and asks for no capability beyond the git lane's fixed set.
 
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -154,6 +151,10 @@ func (s *Server) resolveADOOwnPATInjection(w http.ResponseWriter, r *http.Reques
 	blob, found, err := s.readADOOwnPAT(secretstore.WithPurpose(ctx, secretstore.PurposeDispatch), snapshot.OwnerSubject, snapshot.ProviderRowID)
 	boot := r.URL.Query().Get(adoResolvePhase) == adoResolvePhaseBoot
 	switch {
+	case errors.Is(err, secretstore.ErrUnavailable):
+		// The store did not answer: transient, so the proxy keeps its last-good header for a grace and retries.
+		return fail(http.StatusServiceUnavailable, reasonSinkStoreUnavailable, sinkStoreUnreachable,
+			map[string]any{"owner": snapshot.OwnerSubject})
 	case err != nil:
 		return fail(http.StatusForbidden, string(ADOEntraFailureStoreRefused), adoResolveStoreRefused,
 			map[string]any{"owner": snapshot.OwnerSubject})

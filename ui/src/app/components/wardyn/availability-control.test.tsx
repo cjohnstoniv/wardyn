@@ -47,10 +47,11 @@ import {
   type AvailabilityDraftValue,
 } from "./availability-control";
 import { OperatorProvider } from "./operator-context";
+import { COMPONENTS_ADMIN } from "./copy/components-admin";
 
 const KIND = "policy";
 const ID = "pol-7f3a2c";
-const EMPTY_ONLY = "Add at least one person, group or user type before choosing Only, or nobody could use this.";
+const EMPTY_ONLY = COMPONENTS_ADMIN.ADD_FIRST;
 const UNKNOWN_TYPE = 'The user type "analyst" doesn\'t exist. Create it under User types first.';
 
 const grant = (id: string, subject_type: "user_type" | "group" | "user", subject: string) => ({

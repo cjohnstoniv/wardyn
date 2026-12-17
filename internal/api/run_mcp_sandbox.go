@@ -492,7 +492,7 @@ func (s *Server) resolveMCPServerOwn(ctx context.Context, run types.AgentRun, sr
 	all := maps.Clone(own.env)
 	// The resolve rows name the server they are for, so a run's trail tells its secrets from the agent's.
 	rctx := audit.WithMCPSandbox(ctx, srv.key)
-	names, envResident, placed := s.resolveEnvSecretValues(rctx, run, types.RunPolicySpec{EligibleGrants: g.env}, rows, all)
+	names, envResident, placed, _ := s.resolveEnvSecretValues(rctx, run, types.RunPolicySpec{EligibleGrants: g.env}, rows, all)
 	if len(envResident) > 0 {
 		return mcpOwn{}, "the MCP server " + srv.key + " has a secret kept on the runner, which its sandbox cannot be given" // PROPOSED
 	}
@@ -573,7 +573,7 @@ func mcpRelayToken() (token, digest string) {
 
 // mintMCPSandboxToken is a fresh MCP-audience token of run, under its SPIFFE ID, for one sandbox's proxy.
 func (s *Server) mintMCPSandboxToken(ctx context.Context, run types.AgentRun) (identity.RunIdentity, error) {
-	sponsor, err := s.runSponsor(ctx, run.CreatedBy)
+	sponsor, err := s.liveRunSponsor(ctx, run)
 	if err != nil {
 		return identity.RunIdentity{}, err
 	}
@@ -600,7 +600,7 @@ func (s *Server) renderMCPProxyConfig(run types.AgentRun, pol types.RunPolicySpe
 		ControlPlanePeerID: s.proxyPeerID(run), RunToken: token, ControlPlaneAudience: mcpSandboxAudience, Policy: pol, Injection: inj,
 		Listen: ":" + strconv.Itoa(runner.ProxyListenPort), MITMCACertPEM: string(caCert), MITMCAKeyPEM: string(caKey),
 		MITMHosts: own.mitm, MCPRelayInbound: &proxy.MCPRelayInboundConfig{Listen: mcpRelayListen, TokenSHA256: relaySHA},
-		RelayScrubValues: own.values, TLSPostQuantum: pq,
+		RelayScrubValues: own.values, TLSPostQuantum: pq, ReserveMustRecord: s.reserveMustRecordFor(run),
 	})
 }
 
@@ -744,6 +744,7 @@ func (s *Server) mcpPolicyBaseAt(ctx context.Context, d *mcpSandboxDispatch, pRu
 func (s *Server) keepFinalWithMCPSandboxes(ctx, createCtx context.Context, run types.AgentRun, spec *runner.SandboxSpec, d *mcpSandboxDispatch, layers []sealLayer,
 	ceiling dispatchCeiling, site types.SiteConfig, siteErr error, stopCreateLease func()) bool {
 	return s.createRunMCPSandboxesAt(ctx, createCtx, run, spec, d, layers, ceiling, site, siteErr, stopCreateLease) &&
+		s.reserveExtraRoutes(ctx, run, spec, stopCreateLease) &&
 		s.keepFinalRunProxyConfig(ctx, run, spec.ProxyConfig, stopCreateLease)
 }
 

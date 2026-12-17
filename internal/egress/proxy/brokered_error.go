@@ -55,6 +55,10 @@ const (
 	// its owner, deleted, or pinned to a unit the run is not in. Answered 403 on every shape, since asking again
 	// is refused the same until that changes.
 	reasonGatewayComponentCut = "gateway_component_cut"
+	// The run's model budget (model_budget.go). Spent tokens answer 403 on every shape, since asking again
+	// fails the same way; over the calls per minute is a 429, which SDKs wait out and retry.
+	reasonBudgetExhausted   = "budget_exhausted"
+	reasonBudgetRateLimited = "budget_rate_limited"
 )
 
 // egressHeaderWardynReason carries the fixed reason on the forward lane, where
@@ -221,7 +225,7 @@ func classifyUpstreamErr(err error) string {
 // precedent) and any other fault 500, AWS's own InternalServerException.
 func reasonStatus(shape errShape, reason string) int {
 	switch {
-	case reason == reasonEgressDenied || reason == reasonTLSUntrusted || reason == reasonGatewayAccessCut || reason == reasonGatewayComponentCut:
+	case reason == reasonEgressDenied || reason == reasonTLSUntrusted || reason == reasonGatewayAccessCut || reason == reasonGatewayComponentCut || reason == reasonBudgetExhausted:
 		return http.StatusForbidden
 	case shape != shapeAWS:
 		return http.StatusBadGateway
@@ -248,6 +252,8 @@ func faultHint(host, reason, ruleSource string, err error) string {
 			return "declare it in internal_hosts"
 		case kind != blockNone:
 			return "its address is in a range no internal_hosts entry lifts"
+		case errors.Is(err, errExtraDirect):
+			return "reach an extra container as http://<name>:<port> through the proxy"
 		}
 		return "add it to the egress allowlist"
 	case reasonTLSUntrusted:
@@ -291,6 +297,8 @@ func awsErrorType(status int) string {
 		return "AccessDeniedException"
 	case http.StatusNotFound:
 		return "ResourceNotFoundException"
+	case http.StatusTooManyRequests:
+		return "ThrottlingException"
 	case http.StatusServiceUnavailable:
 		return "ServiceUnavailableException"
 	}
@@ -358,6 +366,8 @@ func providerStatusType(status int) string {
 		return "permission_error"
 	case http.StatusNotFound:
 		return "not_found_error"
+	case http.StatusTooManyRequests:
+		return "rate_limit_error"
 	}
 	return "api_error"
 }
@@ -416,7 +426,7 @@ func (p *Proxy) writeBrokeredFault(w http.ResponseWriter, shape errShape, host s
 func vetFault(port int, ruleSource string, err error) brokeredFault {
 	f := brokeredFault{port: port, ruleSource: ruleSource, reason: reasonUpstreamError}
 	switch {
-	case blockKindOf(err) != blockNone:
+	case blockKindOf(err) != blockNone, errors.Is(err, errExtraDirect):
 		f.reason = reasonEgressDenied
 	case errors.Is(err, errHostUnresolved):
 		f.reason = reasonUpstreamUnreachable

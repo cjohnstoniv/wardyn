@@ -632,7 +632,7 @@ func TestJavaTrustDocker_RestartStartsClean(t *testing.T) {
 				t.Fatalf("the first start's state = %q, want ok for run %s", state, runID)
 			}
 			const stale = `printf x > /tmp/wardyn/mitm-ca.pem; printf x > /tmp/wardyn/ca-bundle.pem; printf 'ok %s.c %s\n' "$WARDYN_RUN_ID" "$WARDYN_MITM_CA_P12" > /tmp/wardyn-java/state; ` +
-				`printf garbage > /tmp/wardyn-java/truststore.p12; mkdir -p /tmp/wardyn-java/.lock."$WARDYN_RUN_ID".c; printf x > /tmp/wardyn-java/stale-marker`
+				`printf garbage > /tmp/wardyn-java/truststore.p12; : > /tmp/wardyn-java/.lock."$WARDYN_RUN_ID".c; printf x > /tmp/wardyn-java/stale-marker`
 			if code, out := javaExec(t, cli, id, nil, stale); code != 0 {
 				t.Fatalf("write the stale set: exit %d\n%s", code, out)
 			}

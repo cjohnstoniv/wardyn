@@ -38,8 +38,8 @@ func (s *Server) handleMoveRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrSuperAdmin)
-	if !ok {
+	run, ok := s.getRunForAccess(w, r, id, s.ownsRunOrSuperAdmin)
+	if !ok || s.adoptedRunDoorRefusal(r.Context(), run, "move").write(s, w, r) {
 		return
 	}
 	if !s.moveOn(r.Context()) {
@@ -86,7 +86,7 @@ func (s *Server) handleRunPlacements(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrSuperAdmin); !ok {
+	if _, ok := s.getRunForAccess(w, r, id, s.ownsRunOrSuperAdmin); !ok {
 		return
 	}
 	ms, isMoveStore := s.cfg.Store.(store.RunMoveStore)
@@ -300,6 +300,16 @@ func (s *Server) moveRunRefusal(ctx context.Context, run types.AgentRun) (*moveR
 		return refuseMove(http.StatusConflict, reasonMoveMachineKindUnsupported, "Only a container run can be moved; a VM run cannot."), nil
 	case run.GPU != types.GPUNone:
 		return refuseMove(http.StatusConflict, reasonMoveGPU, "A run with a GPU cannot be moved; start a new run."), nil
+	case run.ParentRunID != nil:
+		// A tree's hold, lineage checks and orphan end follow its runs' refs on one runner: no run of a tree moves.
+		return refuseMove(http.StatusConflict, reasonMoveChildRun, "A child run cannot be moved."), nil
+	}
+	if rt, ok := s.cfg.Store.(store.RunTrees); ok {
+		if kids, err := rt.RunLiveDescendants(ctx, run.ID); err != nil {
+			return nil, err
+		} else if len(kids) > 0 {
+			return refuseMove(http.StatusConflict, reasonMoveChildRun, "A run with child runs not yet ended cannot be moved."), nil
+		}
 	}
 	if extras, err := s.dispatchContainers(ctx, run.ID); err != nil {
 		return nil, err

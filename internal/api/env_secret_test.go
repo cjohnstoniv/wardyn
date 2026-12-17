@@ -149,7 +149,7 @@ func TestResolveEnvSecretGrants(t *testing.T) {
 // deployment that has not adopted 0.7 governance profiles and every pre-0.7
 // deployment upgrading into it.
 type envSecretCeilingStore struct {
-	store.Store
+	unsupportedRunStore
 	profile *types.GovernanceUnit
 	policy  types.RunPolicy
 }

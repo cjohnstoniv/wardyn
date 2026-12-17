@@ -1,21 +1,18 @@
 // Copyright 2026 The Wardyn Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// "Needs you" (#2963): the run's agent asks a person to take over its desktop or terminal
-// (`wardyn needs-you <reason>`, raised as a human_takeover approval through the proxy). A person
-// takes over, drives what the agent already has while the agent waits, and hands back in one click.
-// The request is never approved or denied: its three verbs are here, behind the same entry rule as
-// an attach ticket (admitRunEntry), because taking over IS interactive entry.
+// "Needs you" (#2963): the run's agent asks a person to take over its desktop or terminal (`wardyn needs-you
+// <reason>`, raised as a human_takeover approval through the proxy). A person takes over, drives what the agent
+// already has, and hands back in one click. The request is never approved or denied: its three verbs are here, behind
+// the same entry rule as an attach ticket (admitRunEntry), because taking over IS interactive entry.
 //
-// Nothing here lets the run reach more. No credential is stored, brokered or handed to the agent;
-// the person types into the desktop or terminal the run already has, and what they type is never
-// recorded as input: the boot seed's cast is output only (wardyn-rec runs asciinema without
-// --stdin), so is the console terminal's session cast (attach.go), the desktop relay records the
-// sandbox's side only (uigateway_record.go), and every row below carries a closed set of keys. What
-// the terminal shows, echoed characters included, is output, and a recorded run keeps it:
-// recording.pause marks the gap, but no terminal recorder acts on recording_gap yet. A recorded
-// desktop keeps no screen frames from take over to hand back (PauseDesktopRecording) on the replica
-// that answers the take over, and a hand back on another replica ends it there over the live bus.
+// Nothing here lets the run reach more. No credential is stored, brokered or handed to the agent; the person types
+// into the run's own desktop or terminal, and what they type is never recorded as input: the boot seed's cast is
+// output only (wardyn-rec runs asciinema without --stdin), so is the console terminal's session cast, the desktop
+// relay records the sandbox's side only, and every row below carries a closed set of keys. What the terminal shows,
+// echoed characters included, is output a recorded run keeps: recording.pause marks the gap, but no terminal recorder
+// acts on recording_gap yet. A recorded desktop keeps no screen frames from take over to hand back
+// (PauseDesktopRecording) on the replica that takes over, and a hand back on another replica ends it on the live bus.
 package api
 
 import (
@@ -23,10 +20,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/approval"
@@ -135,12 +134,39 @@ func (s *Server) loadTakeover(w http.ResponseWriter, r *http.Request) (types.App
 	return ap, run, true
 }
 
+// loadHandBack is loadTakeover for a hand back, except that the person holding the take over releases it without
+// meeting the entry rule again: a hand back grants no entry, and a holder whose entry was withdrawn must still be
+// able to give control back so the agent and the recording resume. Every other caller meets loadTakeover
+// unchanged, so one who may not enter the run still gets the 404 a missing request gets.
+func (s *Server) loadHandBack(w http.ResponseWriter, r *http.Request) (types.ApprovalRequest, types.AgentRun, bool) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		return s.loadTakeover(w, r)
+	}
+	_, principal := actorFromRequest(r)
+	ap, err := s.cfg.Approvals.Get(r.Context(), id)
+	if err != nil || principal == "" || ap.Kind != types.ApprovalHumanTakeover || ap.State != types.ApprovalApproved ||
+		ap.HandedBackAt != nil || ap.TakeoverHolder != principal {
+		return s.loadTakeover(w, r)
+	}
+	run, err := s.cfg.Store.GetRun(r.Context(), ap.RunID)
+	if err != nil {
+		writeServerError(w, r, "get run", err)
+		return ap, run, false
+	}
+	return ap, run, true
+}
+
 // takeoverResponse is a take over / hand back answer: the row, and where the person drives.
 type takeoverResponse struct {
 	types.ApprovalRequest
-	// Surface is "desktop" when the run declares a novnc UI app or is a VM run whose built-in desktop the
+	// Surface is "desktop" when the run declares a desktop UI app (types.UIApp.IsDesktop) the gateway lets the person in to (the
+	// app named novnc always, any other only while the run's data_out rule is allowed), or is a VM run whose built-in desktop the
 	// browser can drive (the UI gateway on), else "terminal".
 	Surface string `json:"surface"`
+	// App is the UI app the desktop surface means: the declared desktop app, or the gateway's built-in desktop on a VM run.
+	// Empty for the terminal.
+	App string `json:"app,omitempty"`
 }
 
 // takeoverSurface is where a takeover of run puts the person: its declared desktop, or a desktop VM
@@ -148,26 +174,70 @@ type takeoverResponse struct {
 // A run whose desktop is view only in the browser (desktopViewOnly: a macOS VM the Mac keeps view only, or a run
 // while a window onto it is open on the person's own computer) keeps the terminal, as does one whose agent
 // allows no desktop sign-ins (the door the desktop would open is refused), as does a run whose governance
-// profile denies UI apps.
-func (s *Server) takeoverSurface(ctx context.Context, run types.AgentRun) string {
+// profile denies UI apps, as does a desktop app declared under a name other than novnc while the run's data_out
+// rule is not allowed (or cannot be read). The second value names the UI app a desktop surface enters (the app named
+// novnc before any other declared desktop, else the built-in desktop of a VM run), and is empty for the terminal.
+func (s *Server) takeoverSurface(ctx context.Context, run types.AgentRun) (surface, app string) {
 	if !s.uiGatewayEnabled() {
-		return "terminal"
+		return "terminal", ""
 	}
 	// The desktop door refuses a run under deny_ui_apps; an unreadable profile gets the terminal, which that limit does not refuse.
 	if p, err := s.runUnit(ctx, run); err != nil || (p != nil && p.Limits.DenyUIApps) {
-		return "terminal"
+		return "terminal", ""
 	}
 	if apps, err := s.effectiveUIApps(ctx, run.ID); err == nil {
-		for _, app := range apps {
-			if app.Name == "novnc" {
-				return "desktop"
+		// The gateway refuses a desktop app declared under another name when the run's data_out rule is not allowed
+		// (refuseAppDataOut exempts only the name novnc), so an unreadable or stricter rule keeps the terminal for it.
+		rule, _, rerr := s.runDataOutRule(ctx, run.ID)
+		open := rerr == nil && rule == types.TransferAllowed
+		var declared string
+		for _, a := range apps {
+			if !a.IsDesktop() || (a.Name != types.UIAppDesktopName && !open) {
+				continue
+			}
+			if a.Name == types.UIAppDesktopName {
+				declared = a.Name
+				break
+			}
+			if declared == "" {
+				declared = a.Name
 			}
 		}
+		if declared != "" {
+			return "desktop", declared
+		}
 	}
-	if run.MachineKind.IsVM() && !run.BackgroundOnly() && !s.desktopViewOnly(run) && !s.macOSDesktopSignInsOff(ctx, run) {
-		return "desktop"
+	if run.MachineKind.IsVM() && !run.BackgroundOnly() && !s.desktopViewOnly(ctx, run) && !s.macOSDesktopSignInsOff(ctx, run) {
+		return "desktop", uiDesktopAppName
 	}
-	return "terminal"
+	return "terminal", ""
+}
+
+// projectTakeoverSurface sets Surface and App on every take over row someone still holds (APPROVED, not handed
+// back), from the same takeoverSurface the take over answered with, so a page that reloads while the person holds
+// control enters what the server chose and not a guess. The run is read once per run id; a run that cannot be read
+// leaves the row's two fields empty, and the console then falls back to its own reading of the run.
+func (s *Server) projectTakeoverSurface(ctx context.Context, rows []types.ApprovalRequest) {
+	runs := map[uuid.UUID]*types.AgentRun{}
+	type served struct{ surface, app string }
+	answers := map[uuid.UUID]served{}
+	for i := range rows {
+		ap := rows[i]
+		if ap.Kind != types.ApprovalHumanTakeover || ap.State != types.ApprovalApproved || ap.HandedBackAt != nil {
+			continue
+		}
+		// An ended run's take-over stays approved with no hand-back; there is nothing left to enter.
+		run := s.projectedRun(ctx, runs, ap.RunID)
+		if run == nil || run.State.IsTerminal() {
+			continue
+		}
+		a, ok := answers[ap.RunID]
+		if !ok {
+			a.surface, a.app = s.takeoverSurface(ctx, *run)
+			answers[ap.RunID] = a
+		}
+		rows[i].Surface, rows[i].App = a.surface, a.app
+	}
 }
 
 // takeoverRecorded reports whether run is being recorded, so a takeover's gap is marked.
@@ -252,7 +322,7 @@ func (s *Server) handleTakeOverApproval(w http.ResponseWriter, r *http.Request) 
 		writeTakeoverError(w, r, err)
 		return
 	}
-	surface := s.takeoverSurface(r.Context(), run)
+	surface, app := s.takeoverSurface(r.Context(), run)
 	data := map[string]any{"approval_id": got.ID, "surface": surface}
 	if prev != "" {
 		data["from"] = prev
@@ -268,7 +338,33 @@ func (s *Server) handleTakeOverApproval(w http.ResponseWriter, r *http.Request) 
 	if prev == "" && s.desktopRecorded(run) {
 		s.PauseDesktopRecording(r.Context(), run, desktopPauseTakeover, takeoverHold(got.ID))
 	}
-	writeJSON(w, http.StatusOK, takeoverResponse{ApprovalRequest: got, Surface: surface})
+	if prev == "" {
+		s.endGapOfAHandBack(r.Context(), run, got.ID)
+	}
+	writeJSON(w, http.StatusOK, takeoverResponse{ApprovalRequest: got, Surface: surface, App: app})
+}
+
+// endGapOfAHandBack ends the gap a first take over just opened when a hand back of the same request committed
+// while the take over was still answering: that hand back's resume may have run before this pause, and a pause
+// must never outlive a committed hand back. The row is read after the hold is taken, so a hand back that commits
+// after this read sends its own resume after the hold exists, on this replica or over the live bus.
+func (s *Server) endGapOfAHandBack(ctx context.Context, run types.AgentRun, id uuid.UUID) {
+	cur, err := s.cfg.Approvals.Get(ctx, id)
+	if err != nil {
+		slog.WarnContext(ctx, "api: a take over's row could not be read again after its pause", "approval_id", id, "err", err)
+		return
+	}
+	if cur.HandedBackAt == nil {
+		return
+	}
+	if s.takeoverRecorded(run) {
+		var held int64
+		if cur.DecidedAt != nil {
+			held = cur.HandedBackAt.Sub(*cur.DecidedAt).Milliseconds()
+		}
+		s.recordingGap(ctx, cur, false, map[string]any{"gap_ms": held})
+	}
+	s.ResumeDesktopRecording(ctx, run, takeoverHold(cur.ID))
 }
 
 // handleHandBackApproval is POST /approvals/{id}/hand-back: the person holding control gives it back
@@ -279,7 +375,7 @@ func (s *Server) handleTakeOverApproval(w http.ResponseWriter, r *http.Request) 
 // could not thaw it (the run's lock in use, or an earlier failed thaw backing off); neither counts a
 // decision. The pause sweep's backstop reads handed_back_at for a hand back whose thaw did not run.
 func (s *Server) handleHandBackApproval(w http.ResponseWriter, r *http.Request) {
-	ap, run, ok := s.loadTakeover(w, r)
+	ap, run, ok := s.loadHandBack(w, r)
 	if !ok {
 		return
 	}
@@ -310,7 +406,8 @@ func (s *Server) handleHandBackApproval(w http.ResponseWriter, r *http.Request) 
 		mustJSON(map[string]any{"approval_id": got.ID, "held_ms": held})))
 	_ = s.markPresent(r.Context(), got.RunID, actorType, principal, "presence")
 	s.approvalClosed(r.Context(), got.RunID)
-	writeJSON(w, http.StatusOK, takeoverResponse{ApprovalRequest: got, Surface: s.takeoverSurface(r.Context(), run)})
+	surface, app := s.takeoverSurface(r.Context(), run)
+	writeJSON(w, http.StatusOK, takeoverResponse{ApprovalRequest: got, Surface: surface, App: app})
 }
 
 // handleDeclineTakeover is POST /approvals/{id}/decline: the person says no and the agent carries

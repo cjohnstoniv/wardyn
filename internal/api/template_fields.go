@@ -10,23 +10,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
-// The template field registry: every request and policy field a template can
-// meet, either carried (with its refinement part, the
-// section of the Access tab it lives in, and what leaving it out means) or
-// excluded with a reason. A template document
-// is read against it, field by field, so an unclassified field cannot be
-// accepted by accident. TestTemplateFieldRegistryCoversEveryReachableField
-// walks the real types and fails when a field, at any depth, has no entry or
-// an entry has no field, which is how a new request field is forced to choose.
+// The template field registry: every request and policy field a template can meet, either carried (with its
+// refinement part, the section of the Access tab it lives in, and what leaving it out means) or excluded with a
+// reason. A template document is read against it, field by field, so an unclassified field cannot be accepted by
+// accident. TestTemplateFieldRegistryCoversEveryReachableField walks the real types and fails when a field, at any
+// depth, has no entry or an entry has no field, which is how a new request field is forced to choose.
 //
-// Omission is explicit. Leaving a field out of a template never means "off":
-// it means the template does not specify it, and the launch baseline (which
-// the organisation's current defaults can change) or an unset control takes
-// over. A field present with an empty, false or zero value is a choice, and
-// Empty says what that choice means.
+// Omission is explicit. Leaving a field out of a template never means "off": it means the template does not specify
+// it, and the launch baseline (which the organisation's current defaults can change) or an unset control takes over.
+// A field present with an empty, false or zero value is a choice, and Empty says what that choice means.
 //
-// The exported fields are the JSON of ui/src/app/lib/template-fields.golden.json,
-// which the console reads and TestTemplateFieldsGolden pins.
+// The exported fields are the JSON of ui/src/app/lib/template-fields.golden.json, which the console reads and
+// TestTemplateFieldsGolden pins.
 
 // What leaving a field out means, and what a present empty value means.
 const (
@@ -137,6 +132,10 @@ var templateRequestRules = []TemplateFieldRule{
 		"A run is described when it is launched: the Name this run dialog opens empty in this release, so a template carries no description."),
 	excludedField("correlation_id", templateExcludeLaunch,
 		"A correlation ID names one launch to the caller's other systems, so it is given at each launch and a template carries none."),
+	excludedField("client", templateExcludeLaunch,
+		"The client a run is launched for is named at each launch, so a template carries none."),
+	excludedField("environment", templateExcludeLaunch,
+		"The environment a run is launched for is named at each launch, so a template carries none."),
 	carriedField("policy_id", partPolicyRef, templateOmitBaseline, templateEmptySame,
 		"The organisation's default policy applies when the template is used, and that default can change. It is a whole reference and never appears beside inline_policy."),
 	carriedField("confinement_class", partRunner, templateOmitBaseline, templateEmptySame,
@@ -299,6 +298,8 @@ var templatePolicyRules = []TemplateFieldRule{
 	carriedField("tool_rules", partRules, templateOmitOptional, templateEmptySame,
 		"No tool rules are added.").
 		in(templateSectionHarness, "harness"),
+	carriedField("tool_arg_rules", partRules, templateOmitOptional, templateEmptySame,
+		"No argument rules are added. A template's rules apply beside the rules of every other layer."),
 	carriedField("harness_inner_walls", partRules, templateOmitOptional, templateEmptySame,
 		"The harness's own walls are what its lane and autonomy level give."),
 	carriedField("recording", partRules, templateOmitOptional, templateEmptySame,
@@ -340,7 +341,7 @@ var templateNestedCarried = map[string]string{
 	"ComponentCLI":        "kind azure aws github kubectl",
 	"ComponentDefinition": "description hosts secrets config cli mcp image request_rules",
 	"ComponentDelivery":   "mode host header format plain_http var file",
-	"ComponentMCP":        "url transport launch gateway_audience sandbox",
+	"ComponentMCP":        "url transport launch gateway_audience tool_pins sandbox",
 	"ComponentMCPLaunch":  "command args",
 	"ComponentRef":        "id inline name builtin org repos access mcp_harnesses",
 	"ComponentSecret":     "secret_name shared delivery",
@@ -369,22 +370,25 @@ var templateNestedCarried = map[string]string{
 	"RunOverrides":       "agent azure_devops git_pat push_rules hosts egress",
 	"RunResources":       "cpu_millis memory_mib disk_mib",
 	"RunStartup":         "kind tool command prompt",
-	"RunWorkload":        "kind agent task command",
+	"RunWorkload":        "kind agent task command namespace containers",
+	"AdoptedContainer":   "name image cpu_millis memory_mib",
 	"RepoSelection":      "repo ref",
 	"ServiceHealth":      "path interval_sec failure_threshold probe",
 	"StartFolder":        "kind attachment repo drive_id subpath",
 	"SecretOverride":     "secret_name host header format",
+	"ToolArgRule":        "tool when",
+	"ArgPredicate":       "arg op value",
 	"ToolRule":           "tool effect",
 	"UIApp":              "name port path inbound callers kind",
 	"WorkspaceMount":     "source target read_only",
 	"WorkspaceRepo":      "repo target ref",
 	"WorkspaceSelection": "workspace_id enabled_optional read_only target repos",
 	// A run's extra containers (CreateRunRequest.Containers).
-	"RunContainer":          "name image command ports resources",
+	"RunContainer":          "name image command ports network resources",
 	"RunContainerResources": "cpu_millis memory_mib",
 	"CeilingOverlay": "allowed_domains denied_domains allow_all_egress refuse_ip_literals first_use_approval first_use_hold_seconds max_holds " +
 		"allowed_methods host_rules min_confinement_class eligible_grants auto_stop_after_sec workspace_mounts workspace_repos llm_inspection " +
-		"ui_apps resources tool_rules git_push_any_branch push_rules azure_devops_capabilities github_capabilities harness_inner_walls desktop " +
+		"ui_apps resources tool_rules tool_arg_rules git_push_any_branch push_rules azure_devops_capabilities github_capabilities harness_inner_walls desktop " +
 		"outage recording recording_output data_out local_folders kernel",
 	"ComponentMCPSandbox":       "policy",
 	"ComponentMCPSandboxPolicy": "mode overlay spec",

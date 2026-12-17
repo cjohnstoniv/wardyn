@@ -9,6 +9,7 @@
 import * as React from "react";
 import { cn } from "../../ui/utils";
 import { makeMono } from "../../wardyn/code-block";
+import { Notice } from "../../wardyn/notice";
 
 // Backtick-mono rendering (governance-prompt.md §7 header rule): a backticked
 // substring inside a frozen string is an env var or a wire value and renders
@@ -32,22 +33,15 @@ export const withMono = makeMono(["WARDYN_DEFAULT_POLICY", "task_mode=exec"]);
 // for; hoist to wardyn/states.tsx when a third screen wants one.
 export type NoteTone = "plain" | "red" | "amber" | "info";
 
-// Exported so a dialog can wear the same note WITHOUT a nested <div>: Radix's
-// AlertDialogDescription renders a <p> and is what gives the dialog its
-// aria-describedby, so the styling has to travel to it rather than the other
-// way round.
-export function noteClass(tone: NoteTone = "plain"): string {
-  return cn(
-    "mt-2 flex max-w-[82ch] flex-col gap-1 rounded-lg px-3 py-2 text-xs leading-relaxed",
-    tone === "red"
-      ? "bg-danger-subtle text-danger"
-      : tone === "amber"
-        ? "bg-warning-subtle text-warning"
-        : tone === "info"
-          ? "bg-info-subtle text-info"
-          : "bg-muted text-muted-foreground",
-  );
+// The plain note's classes, exported so a dialog can wear the same note WITHOUT a nested <div>: Radix's
+// AlertDialogDescription renders a <p> and is what gives the dialog its aria-describedby. The tinted tones are
+// the shared Notice (a dialog wears one through AlertDialogDescription asChild), so only plain stays hand-built:
+// Notice has no neutral tone.
+export function noteClass(): string {
+  return cn("mt-2 flex max-w-[82ch] flex-col gap-1 rounded-lg bg-muted px-3 py-2 text-xs leading-relaxed text-muted-foreground");
 }
+
+const NOTICE_TONE = { red: "danger", amber: "warning", info: "info" } as const;
 
 export function Note({
   tone = "plain",
@@ -56,13 +50,20 @@ export function Note({
 }: {
   tone?: NoteTone;
   /** "alert" for a note that appears in response to an action. */
-  role?: string;
+  role?: "alert" | "status" | "note";
   children: React.ReactNode;
 }) {
+  if (tone === "plain") {
+    return (
+      <div role={role} className={noteClass()}>
+        {children}
+      </div>
+    );
+  }
   return (
-    <div role={role} className={noteClass(tone)}>
-      {children}
-    </div>
+    <Notice tone={NOTICE_TONE[tone]} compact role={role} className="mt-2 max-w-[82ch]">
+      <div className="flex flex-col gap-1">{children}</div>
+    </Notice>
   );
 }
 

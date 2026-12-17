@@ -196,11 +196,25 @@ func resolveRuntime(class types.ConfinementClass, info system.Info, overrides ma
 			return "", false, fmt.Errorf("the Vault tier (CC3) pins runtime %q, a known shared-kernel/userspace-kernel runtime that does not deliver KVM microVM isolation; refusing to downgrade: %w", want, errRuntimeUnavailable)
 		}
 	}
-	name := pickRuntime(info, want)
+	name := pickPinnedRuntime(class, info, want)
 	if name == "" {
 		return "", false, fmt.Errorf("confinement class %s pins runtime %q, which is not installed on this Docker host: %w", class, want, errRuntimeUnavailable)
 	}
 	return name, true, nil
+}
+
+// pickPinnedRuntime finds the registered runtime a pin names. A Vault pin the operator vouches for, any pin other
+// than kata or krun, names that runtime alone: a longer name that merely starts with it is a different runtime and is
+// never taken for it, so a member of either family is pinned by its full registered name. A Vault pin of kata or
+// krun, and every pin of another class, names a runtime family, so pickRuntime's prefix match serves it.
+func pickPinnedRuntime(class types.ConfinementClass, info system.Info, want string) string {
+	if class == types.CC3 && !slices.Contains(cc3Runtimes, want) {
+		if _, ok := info.Runtimes[want]; ok {
+			return want
+		}
+		return ""
+	}
+	return pickRuntime(info, want)
 }
 
 // runtimeOrRunc labels the daemon-default runtime as "runc" for advertisement.

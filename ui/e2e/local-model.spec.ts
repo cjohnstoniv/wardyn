@@ -85,7 +85,7 @@ test.describe("Settings — a local model server", () => {
 
     const note = dialog.getByRole("alert");
     await expect(note.getByText("This provider can't be saved as written", { exact: true })).toBeVisible();
-    await expect(note.locator("p")).toContainText(
+    await expect(note.locator("p").last()).toContainText(
       'model_providers: "laptop-gpu": base_url "http://localhost:11434" names the proxy\'s own loopback, not the machine the model server runs on — use host.docker.internal on a laptop, or the node\'s address',
     );
     await expect(dialog.getByLabel("Base URL")).toHaveAttribute("aria-invalid", "true");

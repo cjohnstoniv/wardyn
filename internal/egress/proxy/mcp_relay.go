@@ -66,7 +66,7 @@ var mcpRelayTokenRE = regexp.MustCompile(`^[A-Za-z0-9_-]{43,}$`)
 func newMCPRelayServer(s MCPServerConfig) *mcpServer {
 	ap, _ := netip.ParseAddrPort(s.Relay.Addr)
 	relay := *s.Relay
-	return &mcpServer{key: s.Key, host: ap.Addr().Unmap().String(), port: int(ap.Port()), relay: &relay}
+	return &mcpServer{key: s.Key, host: ap.Addr().Unmap().String(), port: int(ap.Port()), relay: &relay, pins: s.ToolPins}
 }
 
 // validateRelay checks a relay server: no URL and no grant, its address a
@@ -131,11 +131,15 @@ func (x *mcpExchange) forwardRelay(w http.ResponseWriter, body []byte) {
 	callID := uuid.NewString()
 	out.Header.Set(gatewayCallIDHeader, callID)
 	stripSandboxRequestIDs(out.Header)
-	listActive := p.mcpListFilterActive(x.harness, s.key)
-	if listActive {
-		out.Header.Set("Accept-Encoding", "identity")
+	out.Header.Set("Accept-Encoding", "identity") // the tool list filter reads every answer
+	// The reserve comes before the send gate (a keyed call's send record), as in roundTripUpstreamGated.
+	if !x.reserveRelay(w, out) {
+		return
 	}
 	p.stampTrace(out, false)
+	if x.beforeSend != nil && !x.beforeSend() {
+		return
+	}
 	callOf(out.Context()).Sent(p.now())
 	resp, err := p.controlTransport.RoundTrip(out)
 	resp = p.traceAnswer(out, resp, err)
@@ -172,10 +176,41 @@ func (x *mcpExchange) forwardRelay(w http.ResponseWriter, body []byte) {
 		http.Error(w, "the MCP server's sandbox refused this call", http.StatusBadGateway)
 		return
 	}
-	if listActive && !x.filterToolLists(w, resp, callID) {
+	if !x.filterToolLists(w, resp, callID) {
 		return
 	}
 	p.relayStreaming(w, resp)
+}
+
+// reserveRelay has the control plane keep a record of a must-record call before its first relay hop, as
+// reserveOutbound does for a remote server's send, and reports whether the call may go on. The record names the
+// relay address and the redacted broker path the call's rows name, and the approval that released it; never the
+// relay URL, whose path holds the relay token. Refused, it writes the deny row, closes out's body and answers 503
+// with a retry hint, and the server's sandbox is sent nothing.
+func (x *mcpExchange) reserveRelay(w http.ResponseWriter, out *http.Request) bool {
+	p := x.p
+	if p.reserve == nil {
+		return true
+	}
+	cause, ok := p.mustRecord(out)
+	if !ok {
+		return true
+	}
+	b := reserveBody{ID: uuid.New(), Host: x.req.Host, Port: x.req.Port, Method: clipUTF8(out.Method, 16),
+		Path: clipUTF8(x.req.Path, reservePathBytes), Cause: cause, GatewayCallID: clipUTF8(out.Header.Get(gatewayCallIDHeader), 64)}
+	if x.approvalID != nil {
+		b.Cause, b.ApprovalID = reserveCauseApproval, x.approvalID
+	}
+	if err := p.reservePost(out.Context(), b); err != nil {
+		if out.Body != nil {
+			_ = out.Body.Close()
+		}
+		ref := p.reserveRefused(x.req, b.Cause, nil, err).(*reserveRefusal)
+		p.writeReserveRefusal(w, shapePlain, x.req.Host, ref)
+		return false
+	}
+	noteReservation(out.Context(), b.ID)
+	return true
 }
 
 // relayDown answers a call the server's MCP proxy could not take, or answered

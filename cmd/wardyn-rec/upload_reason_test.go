@@ -18,7 +18,7 @@ func TestPutCast_RefusalNamesTheOrgReason(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":"this organisation keeps no session recordings","reason":"recording_off"}`))
 	}))
 	defer srv.Close()
-	err := putCast([]byte("{}\n"), srv.URL, "")
+	err := putCast([]byte("{}\n"), srv.URL, "", 0)
 	if err == nil || !strings.Contains(err.Error(), "409") || !strings.Contains(err.Error(), `"reason":"recording_off"`) {
 		t.Fatalf("err = %v, want the 409 and its recording_off reason", err)
 	}

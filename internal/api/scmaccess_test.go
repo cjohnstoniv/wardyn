@@ -20,7 +20,6 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -68,7 +67,7 @@ func TestScmAccessSourceFor(t *testing.T) {
 // use ownerStore instead (adoRunHarness): a real request reaches many more
 // Store methods (CreateRun, ListRoleMappings, ...) than this double answers.
 type scmTestStore struct {
-	store.Store
+	unsupportedRunStore
 	site types.SiteConfig
 	err  error // a failed site-config read, when set
 }

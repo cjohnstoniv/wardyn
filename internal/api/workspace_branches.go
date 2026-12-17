@@ -3,26 +3,17 @@
 
 package api
 
-// GET /workspaces/{id}/branches?repo=<repo>: the New Run Files step's branch
-// picker. It lists one repository's branches through the credential a run on
-// that workspace would clone with. A listing that fails is a 200 with listing
-// "unavailable", and the console falls back to a text field.
+// GET /workspaces/{id}/branches?repo=<repo>: the New Run Files step's branch picker. It lists one repository's branches through
+// the credential a run on that workspace would clone with. A listing that fails is a 200 with listing "unavailable", and the
+// console falls back to a text field. This is a new server-side use of a credential, bounded four ways: who (only a caller the
+// launch door would admit for the workspace, mayLaunchWorkspace then workspaceAvailableToCaller; anyone else gets
+// getWorkspaceUnchecked's byte-identical 404); which repository (one of the workspace's own repo sources, never a URL taken from
+// the request); where (the Azure DevOps API named by the admitting provider row, the Services API for the organisation or the
+// Server row's own collection URL, and GitHub through the organisation's App, never the repository URL's own host); how often (a
+// per-person limiter).
 //
-// This is a new server-side use of a credential, bounded four ways:
-//   - who: only a caller the launch door would admit for the workspace
-//     (mayLaunchWorkspace, then workspaceAvailableToCaller); anyone else gets
-//     getWorkspaceOr404's byte-identical 404;
-//   - which repository: one of the workspace's own repo sources, never a URL
-//     taken from the request;
-//   - where: the Azure DevOps API named by the admitting provider row (the
-//     Services API for the organisation, or the Server row's own collection
-//     URL), and GitHub through the organisation's App — never the repository
-//     URL's own host;
-//   - how often: a per-person limiter.
-//
-// Each listing writes one workspace.branches.list row (repository, credential
-// kind, outcome, count; never a branch name). No credential and no forge error
-// text reaches a log, an error body or the response.
+// Each listing writes one workspace.branches.list row (repository, credential kind, outcome, count; never a branch name). No
+// credential and no forge error text reaches a log, an error body or the response.
 
 import (
 	"context"
@@ -121,7 +112,7 @@ func (s *Server) handleListWorkspaceBranches(w http.ResponseWriter, r *http.Requ
 // files both read through it, so a person reads only a repository that a workspace available to them carries.
 // The caller sets withCapBatch on r first.
 func (s *Server) callerWorkspaceRepo(w http.ResponseWriter, r *http.Request, wsID uuid.UUID, repo string) (*types.Workspace, bool) {
-	ws, ok := s.getWorkspaceOr404(w, r, wsID)
+	ws, ok := s.getWorkspaceUnchecked(w, r, wsID)
 	if !ok {
 		return nil, false
 	}

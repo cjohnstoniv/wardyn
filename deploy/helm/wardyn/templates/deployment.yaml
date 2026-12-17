@@ -65,13 +65,13 @@ would serve under one prefix while the probes ask under another. */ -}}
 {{- fail (printf "wardyn: WARDYN_BASE_PATH %q (from basePath, env or extraEnv) is not a literal sub-path like \"/wardyn\". The probes and the ServiceMonitor use it as written, while the kubelet expands a $(VAR) reference for the container only, and wardynd refuses any other shape at boot. Set the final path: a leading slash, no trailing slash, no \".\" or \"..\" segment, and only letters, digits and . _ ~ -" $basePath) -}}
 {{- end -}}
 {{- /*
-startupProbe budget: wardynd's /healthz binds only after its fixed 30s connect and its migration
+startupProbe budget: wardynd's /healthz binds only after its fixed 90s connect and its migration
 (WARDYN_MIGRATE_TIMEOUT, default 5m) finish, so the probe window must outlast both or the kubelet
 kills the pod mid-migration. The timeout is read the way the container gets it (wardyn.envValue: an
 extraEnv entry, rendered later, wins over env; unset or empty is wardynd's own 5m). Only h, m and s
 units are accepted, so the sum is exact; a spelling this cannot read fails the render rather than
 guessing a window.
-failureThreshold = (30s connect + migrate + 120s slack) / the 5s probe period, rounded up; the default 5m gives 90.
+failureThreshold = (90s connect + migrate + 120s slack) / the 5s probe period, rounded up; the default 5m gives 102.
 */ -}}
 {{- $migrateTimeout := include "wardyn.envValue" (dict "ctx" . "name" "WARDYN_MIGRATE_TIMEOUT") | default "5m" -}}
 {{- if not (regexMatch `^([0-9]+(\.[0-9]+)?[hms])+$` $migrateTimeout) -}}
@@ -83,7 +83,7 @@ failureThreshold = (30s connect + migrate + 120s slack) / the 5s probe period, r
 {{- $unit := regexFind `[hms]$` . -}}
 {{- if eq $unit "h" }}{{ $migrateSeconds = addf $migrateSeconds (mulf $n 3600.0) }}{{ else if eq $unit "m" }}{{ $migrateSeconds = addf $migrateSeconds (mulf $n 60.0) }}{{ else }}{{ $migrateSeconds = addf $migrateSeconds $n }}{{ end -}}
 {{- end -}}
-{{- $startupFailureThreshold := int (ceil (divf (addf $migrateSeconds 150.0) 5.0)) -}}
+{{- $startupFailureThreshold := int (ceil (divf (addf $migrateSeconds 210.0) 5.0)) -}}
 {{- /*
 secretFiles mode: the three Secrets the chart already wires (DSN, admin token,
 age key) are projected into ONE read-only volume and wardynd gets
@@ -940,7 +940,7 @@ spec:
             timeoutSeconds: 3
             failureThreshold: 3
           startupProbe:
-            # Generous startup budget covering wardynd's OWN connect (fixed 30s)
+            # Generous startup budget covering wardynd's OWN connect (fixed 90s)
             # + migrate (WARDYN_MIGRATE_TIMEOUT, default 5m) budgets — /healthz
             # doesn't bind until both finish, so this window must stay >= their
             # sum or the probe kills the pod mid-migration instead of protecting
@@ -955,7 +955,7 @@ spec:
               scheme: HTTPS
               {{- end }}
             periodSeconds: 5
-            # 5s periods over 30s connect + WARDYN_MIGRATE_TIMEOUT + 120s slack (see $startupFailureThreshold).
+            # 5s periods over 90s connect + WARDYN_MIGRATE_TIMEOUT + 120s slack (see $startupFailureThreshold).
             failureThreshold: {{ $startupFailureThreshold }}
           securityContext:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}
@@ -1248,9 +1248,13 @@ $ is the root here too.
               value: "true"
             {{- end }}
             {{- if (.Values.k8s.readOnlyRoot | default dict).enabled }}
-            # readOnlyRootFilesystem on the agent images verified for it (internal/runner/k8s/readonly_root.go).
+            # readOnlyRootFilesystem on the release's agent images, matched by digest (internal/runner/k8s/readonly_root.go).
             - name: WARDYN_K8S_READONLY_ROOT
               value: "true"
+            {{- with .Values.k8s.readOnlyRoot.images }}
+            - name: WARDYN_K8S_READONLY_ROOT_IMAGES
+              value: {{ join "," . | quote }}
+            {{- end }}
             {{- end }}
             {{- if (.Values.k8s.kernelEnforce | default dict).enabled }}
             # kernel.enforce: on (internal/runner/k8s/kernel_enforce.go); rbac.yaml grants the policy create.
@@ -1269,6 +1273,14 @@ $ is the root here too.
             - name: WARDYN_K8S_AGENT_SANDBOX_KEEP
               value: "true"
             {{- end }}
+            {{- end }}
+            {{- with (.Values.k8s.adoption | default dict).namespaces }}
+            # Adopted pods (internal/runner/k8s/adoption.go): the governed namespaces, and the prefix of the four
+            # admission policies pod-adoption-policy.yaml renders, which readiness reads back by name.
+            - name: WARDYN_K8S_ADOPTION_NAMESPACES
+              value: {{ join "," . | quote }}
+            - name: WARDYN_K8S_ADOPTION_POLICY_PREFIX
+              value: {{ include "wardyn.adoptionPolicyPrefix" $ | quote }}
             {{- end }}
             {{- with .Values.k8s.warmPools }}
             - name: WARDYN_K8S_WARM_POOLS
