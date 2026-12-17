@@ -129,7 +129,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_POD_SERVICE_ACCOUNT` | string | (unset) | spire only: wardynd's own service account; never `default` or the proxy account. Its SPIRE admin entry must select on it. The chart sets it from the pod spec. |
 | `WARDYN_POD_MANAGED_BY` | string | (unset) | Set by the Helm chart from its pod's `app.kubernetes.io/managed-by` label, so `Helm`; no flag, and nothing else sets it. `wardynd -recovery-inventory` reports a Helm install only when it reads `Helm` here. |
 | `WARDYN_SECRET_STORE` | string | `pg` | secret store seam (flag `-secret-store`): `pg`, `vaultkv` or `azurekv`; store mode keeps each value in the organisation's external store. [Details](#wardyn_secret_store) |
-| `WARDYN_SECRET_STORE_TIMEOUT` | duration | `5s` | timeout of each call to an external secret store (flag `-secret-store-timeout`); a store-mode write is bounded at six times this. [Details](#wardyn_secret_store_timeout) |
+| `WARDYN_SECRET_STORE_TIMEOUT` | duration | `5s` | timeout of each call to an external secret store (flag `-secret-store-timeout`); a store-mode save has a pre-write budget of six times this, then a separate detached one for its row write and clean-up. [Details](#wardyn_secret_store_timeout) |
 | `WARDYN_VAULT_ADDR` | string | (unset) | Vault address for the `vaultkv` store (flag `-vault-addr`); `http://` is refused except to a loopback host. [Details](#wardyn_vault_addr) |
 | `WARDYN_VAULT_NAMESPACE` | string | (unset) | Vault Enterprise/HCP namespace, sent as `X-Vault-Namespace` (flag `-vault-namespace`) |
 | `WARDYN_VAULT_AUTH` | string | `kubernetes` | `kubernetes` (a projected service-account token) or `token-file` (flag `-vault-auth`). There is no token-in-env option, by design |
@@ -563,7 +563,8 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 - Timeout of each call to an external secret store (flag `-secret-store-timeout`).
 - A 429, a 5xx or a network failure is retried three times with backoff before the call counts as transient.
-- A store-mode write, the wait for its credential's lock included, is bounded at six times this.
+- A store-mode save has a pre-write budget of six times this, the wait for its credential's lock included.
+- The row write and clean-up then run on a separate detached budget of the same size; removing an old name can run afterwards.
 
 ### `WARDYN_VAULT_ADDR`
 
@@ -737,6 +738,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 ### `WARDYN_AZURE_KV_PURGE`
 
 - `auto` purges a removed secret right after its soft delete, when the vault allows it (a vault with purge protection, or a role without purge, leaves it soft-deleted and the `secret.delete` audit row says `purged: false`).
+- The old name a credential saved before 0.12.0 leaves at its first 0.12.0 save is only soft-deleted, never purged.
 - `never` always leaves it soft-deleted for the vault's retention (flag `-azure-kv-purge`).
 
 ### `WARDYN_RECORDING_STORE`

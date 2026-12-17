@@ -1213,7 +1213,7 @@ Leave out `purge/action` to withhold purge (see "Removing a credential" below).
 
 A save has a pre-write budget of six times `WARDYN_SECRET_STORE_TIMEOUT` (30 s by default), the wait for the credential's lock included. After the vault accepts the value, the row write and clean-up run on a separate detached budget of the same size. The row transaction ends before versions are disabled, and removing an old Key Vault name can run afterwards, in the background.
 
-**Removing a credential, and the erasure horizon.** Removal is a soft delete of the secret (every version), then, with `WARDYN_AZURE_KV_PURGE=auto` (the default), a purge.
+**Removing a credential, and the erasure horizon.** Removal is a soft delete of the secret (every version), then, with `WARDYN_AZURE_KV_PURGE=auto` (the default), a purge. The one exception is the old name a credential saved before 0.12.0 leaves at its first 0.12.0 save: it is only soft-deleted, never purged.
 
 - Withholding purge is your choice: purge protection on the vault, or a custom role without the purge permission.
 - Then the purge is refused, the secret stays soft-deleted, and the `secret.delete` audit row says `purged: false` with `recoverable_days`, the vault's retention (7 to 90 days, fixed when the vault was created).
@@ -1222,6 +1222,6 @@ A save has a pre-write budget of six times `WARDYN_SECRET_STORE_TIMEOUT` (30 s b
 - `wardynd -reconcile` lists each soft-deleted value no row points to, with the days until the vault purges it (a listing, not a failure).
 - `-migrate-secrets -to=local` counts the old copies it left soft-deleted (`soft_deleted` in its log line and `secret.migrate` row).
 - A Key Vault name that a credential's first 0.12.0 save soft-deleted (the name an earlier release wrote) is never purged by that save. A later delete or erase of the credential, even one that reports `purged: true`, purges only its current name.
-- The old value stays recoverable until the vault's retention ends; `wardynd -reconcile` lists it as soft-deleted with its owner and name. For an erasure request, purge it in Key Vault.
+- Only a name an actual purge removed is gone before the retention ends. The old value stays recoverable until the vault's retention ends; `wardynd -reconcile` lists it as soft-deleted with its owner and name. For an erasure request, purge it in Key Vault.
 - Wardyn never recovers a deleted secret: a credential removed and added again takes a new generation, and a save that meets a soft-deleted name takes another generation instead of purging it. After the purge, what survives is your vault's own backups.
 - **Backup** in store mode is the Postgres dump plus the vault's.
