@@ -11,6 +11,20 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Before you upgrade
+
+- Key Vault store: stop every older replica first, and run `wardynd -reconcile` a day after upgrading. See "Upgrading to 0.12.0: Key Vault pinned versions" in docs/OPERATIONS.md.
+
+### Fixed
+
+- **A Key Vault credential is read from the exact version its save recorded.** Each save records the Key Vault version it wrote in the new column `secrets.pinned_version` (migration `0714_secrets_pinned_version`), and every read of that row fetches that version instead of the newest one. A write attempt that reaches the vault late, after its own save failed or after a later save, is no longer served through the row, and a save whose row update was rolled back does not promote its version. A write whose answer was lost or did not name a version is looked up by its write tag; when it cannot be found, the save fails. After a save, wardynd tries to disable the versions it replaced and any duplicate of its own write: a version it could not disable stays enabled but is never read through the row, the failure is logged, and a later save to the same Key Vault name retries it. When a save reports that whether its row update landed is unknown, the new value may be served. A fresh Key Vault name uses a millisecond timestamp and a random suffix, or advances past the previous generation, and a save that meets a soft-deleted name takes another generation instead of purging it for reuse. The first save under this release of a credential an earlier release saved writes it to a new Key Vault name, then soft-deletes the old name without purging it, even with `WARDYN_AZURE_KV_PURGE=auto`. `kek_id` keeps the form earlier releases read, and a write by an earlier release clears `pinned_version` (#4595).
+
+### Known issues
+
+- An earlier release does not read `secrets.pinned_version`. During a rolling upgrade, or after a return to an earlier release, it reads the newest version of the name: it can be served a write whose save has not committed or was rolled back, and it is refused a credential whose newest version this release disabled. Stop every older replica before upgrading, as the chart's `Recreate` strategy does.
+- After restoring a database dump taken before the upgrade, verify every Key Vault credential and save again any that fails. A credential saved since the upgrade (an automatic token renewal counts) points to its old Key Vault name. That name is soft-deleted (recover it in Key Vault to read the value it held before that save), still present, or, after the vault's retention, gone. The value saved since is not served; `wardynd -reconcile` lists it and changes nothing. A boot key refused this way stops wardynd until its old name is recovered.
+- A credential not saved since the upgrade is read from the newest version of its name until its first save under this release.
+
 ## [0.12.0-rc.2] — 2026-12-16
 
 ### Added
