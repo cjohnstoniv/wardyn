@@ -1889,6 +1889,29 @@ func TestPutVersion_ASetIdListedBeforeTheWriteIsNotConfirmed(t *testing.T) {
 	}
 }
 
+// A version listed before the write counts as held whatever its id's spelling:
+// an entry that escapes a hex digit of the version the Set answer names is
+// still that version, so the write is not confirmed and the save is settled by
+// its marker instead of pinning the older version.
+func TestConfirmWrite_AnEscapedListedIdIsStillHeldBefore(t *testing.T) {
+	f := newFakeKV(t)
+	s := newFakeStore(t, f)
+	sn := s.secretName("", "k", 1)
+	v := "0123456789abcdef0123456789abcdef"
+	escaped := "%30" + v[1:]
+	listed := []bundle{{ID: f.id("secrets", sn, escaped)}}
+	if _, ok := s.versionIn(listed[0].ID, sn); ok {
+		t.Fatalf("versionIn accepted the escaped id %q; the test needs a spelling it refuses", listed[0].ID)
+	}
+	if got, err := s.confirmWrite(http.StatusOK, f.id("secrets", sn, v), sn, listed); err == nil || !strings.Contains(err.Error(), "before the write") {
+		t.Fatalf("confirmWrite with the version listed escaped = (%q, %v); want it refused as held before the write", got, err)
+	}
+	other := []bundle{{ID: f.id("secrets", sn, "ffffffffffffffffffffffffffffffff")}}
+	if got, err := s.confirmWrite(http.StatusOK, f.id("secrets", sn, v), sn, other); err != nil || got != v {
+		t.Fatalf("confirmWrite with another version listed = (%q, %v); want %s confirmed", got, err, v)
+	}
+}
+
 // A pinned read is served only by an answer whose id names exactly that
 // version of the row's secret in this vault.
 func TestGet_ThePinIsTheVersionTheAnswerNames(t *testing.T) {

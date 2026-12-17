@@ -332,9 +332,6 @@ type bundle struct {
 
 func (b bundle) enabled() bool { return b.Attributes.Enabled == nil || *b.Attributes.Enabled }
 
-// version is the last path segment of a secret id (…/secrets/<name>/<version>).
-func (b bundle) version() string { return b.ID[strings.LastIndex(b.ID, "/")+1:] }
-
 // genRandBits is how many random low bits a fresh generation carries. The
 // Unix millisecond above them keeps a generation below 2^63 until 2248.
 const genRandBits = 20
@@ -457,8 +454,8 @@ func (s *Store) PutVersion(ctx context.Context, owner, name, prev string, value 
 func (s *Store) written(sn, prev, v string, older []bundle) secretstore.Written {
 	w := secretstore.Written{Ref: s.keepSpelling(s.ref(sn, len(older)+1), prev) + "@" + v}
 	for _, b := range older {
-		if b.enabled() && versionRE.MatchString(b.version()) && !slices.Contains(w.Superseded, b.version()) {
-			w.Superseded = append(w.Superseded, b.version())
+		if bv, ok := s.versionIn(b.ID, sn); ok && b.enabled() && !slices.Contains(w.Superseded, bv) {
+			w.Superseded = append(w.Superseded, bv)
 		}
 	}
 	return w
@@ -548,16 +545,29 @@ func (s *Store) confirmWrite(status int, id, secretName string, older []bundle) 
 	if !ok {
 		return "", fmt.Errorf("key vault answered %d to the write of %s without an id naming that secret and a version in this vault: the write is not confirmed", status, secretName)
 	}
-	if slices.ContainsFunc(older, func(b bundle) bool { return b.version() == v }) {
+	if slices.ContainsFunc(older, func(b bundle) bool { return s.heldVersion(b.ID, secretName, v) }) {
 		return "", fmt.Errorf("key vault answered %d to the write of %s with version %s, which it held before the write: the write is not confirmed", status, secretName, v)
 	}
 	return v, nil
 }
 
+// heldVersion reports whether a listed id may name version v of secretName.
+// It errs towards yes: an id versionIn refuses counts when its decoded path
+// ends in /v, because a wrong yes only sends the save to its marker, while a
+// wrong no would pin a version the secret held before the write.
+func (s *Store) heldVersion(id, secretName, v string) bool {
+	if bv, ok := s.versionIn(id, secretName); ok {
+		return bv == v
+	}
+	u, err := url.Parse(id)
+	return err == nil && strings.HasSuffix(u.Path, "/"+v)
+}
+
 // versionIn returns the version an id names when the id is exactly this
 // vault's absolute /secrets/<secretName>/<version>, spelled without escapes,
 // query or fragment, and the version is a Key Vault version id. A version is
-// pinned or compared only as this returns it, never as a raw suffix.
+// pinned, and listed versions are read, only as this returns it, never as a raw
+// suffix; heldVersion alone compares more widely, and only towards refusing.
 func (s *Store) versionIn(id, secretName string) (string, bool) {
 	u, err := url.Parse(id)
 	if err != nil || !u.IsAbs() || !sameOrigin(s.c.base, u) || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
@@ -691,7 +701,7 @@ func (s *Store) Check(ctx context.Context, owner, name, ref string) error {
 	for i := range all {
 		switch {
 		case v != "":
-			if all[i].version() == v {
+			if av, ok := s.versionIn(all[i].ID, sn); ok && av == v {
 				latest = &all[i]
 			}
 		case latest == nil || all[i].Attributes.Created > latest.Attributes.Created ||

@@ -236,6 +236,15 @@ func writeOf(value string) func(*http.Request) bool {
 	}
 }
 
+// rowTransactionEnded fails the test when a transaction still holds the row's
+// lock: a vault call that comes while one is open could be held up by it.
+func rowTransactionEnded(t *testing.T, pool *pgxpool.Pool, owner, name string) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `SELECT 1 FROM secrets WHERE owned_by=$1 AND name=$2 FOR UPDATE NOWAIT`, owner, name); err != nil {
+		t.Errorf("the row %s/%s is locked as the vault call arrives: %v", owner, name, err)
+	}
+}
+
 // refuseRows makes the database refuse every write of a row whose name matches
 // the LIKE pattern, until dropRefusal.
 func refuseRows(t *testing.T, pool *pgxpool.Pool, like string) {
@@ -290,6 +299,24 @@ func holdAdvisory(t *testing.T, pool *pgxpool.Pool, class, key int32) (release f
 func holdRowLock(t *testing.T, pool *pgxpool.Pool, owner, name string) (release func()) {
 	t.Helper()
 	return holdAdvisory(t, pool, db.SecretRowLockClass, int32(crc32.ChecksumIEEE([]byte(owner+"\x00"+name))))
+}
+
+// waitAdvisoryHeld waits up to bound for a session to hold the two-key
+// advisory lock (class, key). A lock that never shows is logged, not failed:
+// the caller then goes on as it would have without the wait.
+func waitAdvisoryHeld(t *testing.T, pool *pgxpool.Pool, class, key int32, bound time.Duration) {
+	t.Helper()
+	for deadline := time.Now().Add(bound); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		var n int
+		if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND granted AND objsubid=2 AND classid::int8=$1 AND objid::int8=$2
+			AND database=(SELECT oid FROM pg_database WHERE datname=current_database())`, int64(class), int64(key)).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n > 0 {
+			return
+		}
+	}
+	t.Logf("no session held the advisory lock (%d, %d) within %v", class, key, bound)
 }
 
 // waitRowLockWaiters returns once n sessions wait on row locks.
@@ -862,13 +889,16 @@ func TestMigrate_AVersionWrittenForARowThatDoesNotMoveIsDisabled(t *testing.T) {
 	}
 	t.Run("the row changed before the commit", func(t *testing.T) {
 		pool, f, ext, st := setup(t)
-		var fired atomic.Bool
+		var fired, disabled atomic.Bool
 		f.mu.Lock()
 		f.before = func(r *http.Request) { // the migrator's write: the row changes before its commit
 			if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/secrets/") && fired.CompareAndSwap(false, true) {
 				if _, err := pool.Exec(t.Context(), `UPDATE secrets SET value_rev=DEFAULT WHERE owned_by='alice' AND name='pat'`); err != nil {
 					t.Errorf("change the row: %v", err)
 				}
+			}
+			if r.Method == http.MethodPatch && disabled.CompareAndSwap(false, true) {
+				rowTransactionEnded(t, pool, "alice", "pat")
 			}
 		}
 		f.mu.Unlock()
@@ -891,6 +921,14 @@ func TestMigrate_AVersionWrittenForARowThatDoesNotMoveIsDisabled(t *testing.T) {
 	t.Run("the row's update fails", func(t *testing.T) {
 		pool, f, _, st := setup(t)
 		refuseRows(t, pool, "pat")
+		var disabled atomic.Bool
+		f.mu.Lock()
+		f.before = func(r *http.Request) {
+			if r.Method == http.MethodPatch && disabled.CompareAndSwap(false, true) {
+				rowTransactionEnded(t, pool, "alice", "pat")
+			}
+		}
+		f.mu.Unlock()
 		if res, err := st.Migrate(t.Context(), Name, func(string, string) {}); err == nil {
 			t.Fatalf("Migrate with the row's update refused = (%+v, nil); want an abort", res)
 		}
@@ -1628,9 +1666,14 @@ func TestStoreMode_CancelAfterTheVaultAcceptsStillMovesTheRevision(t *testing.T)
 func TestStoreMode_ALateAttemptAfterALaterSaveIsNeverServed(t *testing.T) {
 	pool := throwawayDB(t)
 	f := newFakeKV(t)
-	ext := newFakeStore(t, f, func(c *Config) { c.Timeout = 100 * time.Millisecond })
+	ext := newFakeStore(t, f)
 	ext.c.backoff = 10 * time.Millisecond
 	s := storeMode(t, pool, ext, nil)
+	// Only save A runs on the short bound, so every attempt of it times out;
+	// the seed, save B, Check and the reads run on the default one.
+	short := newFakeStore(t, f, func(c *Config) { c.Timeout = 100 * time.Millisecond })
+	short.c.backoff = 10 * time.Millisecond
+	sShort := storeMode(t, pool, short, nil)
 	ctx := t.Context()
 	putOK(t, s, "k", "seed")
 	sn, obj := secretOf(t, ext, pool, "", "k"), kekObject(t, pool, "", "k")
@@ -1640,7 +1683,7 @@ func TestStoreMode_ALateAttemptAfterALaterSaveIsNeverServed(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := holdCalls(t, f, 0, writeOf("a")) // every attempt of save A stays at the vault
-	if err := s.Put(ctx, "k", []byte("a")); err == nil {
+	if err := sShort.Put(ctx, "k", []byte("a")); err == nil {
 		t.Fatal("Put with every write attempt held = nil; want a failure")
 	}
 	if rev, pin := mustRevision(t, s, "k"), pinnedVersion(t, pool, "", "k"); rev != rev0 || pin != seedPin {
@@ -2063,11 +2106,13 @@ func TestStoreMode_AnUnknownCommitTouchesNothing(t *testing.T) {
 		putOK(t, s, "held", "old")
 		patches, oldPin := f.count("PATCH"), pinnedVersion(t, pool, "", "held")
 		// A deferred trigger holds the COMMIT on the test's lock past the store's
-		// bound; it lands once the test lets it, and its reply never arrives.
+		// bound; it lands once the test lets it, and its reply never arrives. It
+		// takes a marker lock once the store's cancel request has reached it, so
+		// the test does not release before that request.
 		release := holdAdvisory(t, pool, 7357, 1)
 		if _, err := pool.Exec(t.Context(), `
 			CREATE FUNCTION held_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-				BEGIN PERFORM pg_advisory_xact_lock(7357, 1); EXCEPTION WHEN query_canceled THEN PERFORM pg_advisory_xact_lock(7357, 1); END;
+				BEGIN PERFORM pg_advisory_xact_lock(7357, 1); EXCEPTION WHEN query_canceled THEN PERFORM pg_advisory_xact_lock(7357, 2); PERFORM pg_advisory_xact_lock(7357, 1); END;
 				RETURN NULL; END $$;
 			CREATE CONSTRAINT TRIGGER held_commit AFTER INSERT OR UPDATE ON secrets DEFERRABLE INITIALLY DEFERRED
 				FOR EACH ROW WHEN (NEW.name = 'held') EXECUTE FUNCTION held_commit();`); err != nil {
@@ -2077,6 +2122,7 @@ func TestStoreMode_AnUnknownCommitTouchesNothing(t *testing.T) {
 		if !errors.Is(err, secretstore.ErrRowNotWritten) || !strings.Contains(err.Error(), "unknown") {
 			t.Fatalf("Put = %v; want ErrRowNotWritten saying whether the row was written is unknown", err)
 		}
+		waitAdvisoryHeld(t, pool, 7357, 2, 5*time.Second)
 		release()
 		for deadline := time.Now().Add(10 * time.Second); pinnedVersion(t, pool, "", "held") == oldPin; time.Sleep(10 * time.Millisecond) {
 			if time.Now().After(deadline) {
