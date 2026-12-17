@@ -4537,6 +4537,14 @@ docker compose -f deploy/compose/docker-compose.yaml up -d wardynd
   plan the window.
 - `--wait` (below) is what keeps it short.
 
+### Upgrading to 0.12.0: Key Vault pinned versions
+
+- Stop every older replica first; the chart's `Recreate` strategy does.
+- Each Key Vault credential moves to a new Key Vault name at its first save under 0.12.0, and an automatic token renewal counts. This move soft-deletes the old name and never purges it, even with `WARDYN_AZURE_KV_PURGE=auto`; the vault purges it when its retention ends.
+- A day after upgrading, run `wardynd -reconcile`. It lists each old name soft-deleted this way, with the days until the vault purges it. It also lists any old name left in place because its removal was skipped or failed, and then exits non-zero. Once a second run lists the same name, delete it in Key Vault without purging it.
+- For an erasure request, also purge in Key Vault each old name `wardynd -reconcile` lists for that person: a later delete or erase purges only the credential's current name.
+- To roll back by restoring a pre-upgrade database dump, see secrets-and-keys.md: recover the old names in Key Vault first, within the vault's retention.
+
 ### Upgrading to 0.11.1: repeating schedules
 
 - Do not let a 0.11.0 replica serve a schedule's resume once a 0.11.1 one runs: stop every older replica first. The chart's `Recreate` strategy does this; on Compose, `docker compose up -d` replaces the single `wardynd` container.

@@ -1140,7 +1140,7 @@ Set `WARDYN_VAULT_ROLE=wardyn-credentials` and `WARDYN_VAULT_ROLE_PLATFORM=wardy
 
 ## Store mode: credentials in Azure Key Vault
 
-With `WARDYN_SECRET_STORE=azurekv`, every stored credential's value lives in your organisation's Azure Key Vault as a secret. Wardyn keeps only a pointer row in Postgres (`enc_version` 2, `kek_id` `azurekv:<vault-host>/<secret name>#<n>`, no ciphertext).
+With `WARDYN_SECRET_STORE=azurekv`, every stored credential's value lives in your organisation's Azure Key Vault as a secret. Wardyn keeps only a pointer row in Postgres (`enc_version` 2, `kek_id` `azurekv:<vault-host>/<secret name>#<n>`, and `pinned_version`: the exact version the row saved, no ciphertext).
 
 - Everything the Vault section above says about pointer rows, the boot keys, `-migrate-secrets` (here `-to=azurekv|local`), `-reconcile`, and transient versus definitive failures applies unchanged.
 - No Azure SDK is involved: the Entra token exchange and the Key Vault calls are plain HTTPS.
@@ -1172,11 +1172,16 @@ Leave out `purge/action` to withhold purge (see "Removing a credential" below).
 - The kind (`platform` for wardynd's boot keys) is in the name and the tag, so your Key Vault logs can tell the two apart. Key Vault has no per-name policy, so unlike two Vault roles it does not separate the privilege.
 - A read derives the name from the row's owner and name and refuses a row that points to any other name or vault. It then refuses a value whose tags name another row.
 - So the prefix and the vault URL, as spelled (an explicit `:443` included), are fixed once rows exist, and so is the namespace when the chart supplies the prefix. A changed one makes every read refuse; wardynd warns at boot and names the settings. Set it back to the value the rows were written under.
-- A replace is a new **version** of the same name, and every earlier version is **disabled**: Key Vault cannot delete old versions.
-- A write lists the versions before it writes and disables only those, so it never disables a newer one; writes to one credential wait for each other across replicas.
+- A save of a credential that has a pinned version writes a new **version** of the same name, until the rollover below. The row records that version, and every read of the row fetches exactly it, never the newest: a write attempt that lands late, or whose save was rolled back, is not served through the row.
+- Key Vault cannot delete old versions, so wardynd **disables** the ones a save replaced.
+- A write lists the versions before it writes. Once its row is saved, it tries to disable those and any duplicate of its own write, so it never disables a newer one; writes to one credential wait for each other across replicas.
+- A version it could not disable stays enabled and the failure is logged; a later save to the same name retries it.
+- A write whose answer is lost or names no version is looked up by its `wardyn-write` tag: if found, the save records it; if not, the save fails. When a save reports that whether its row was written is unknown, the new value may be served. `wardynd -reconcile` lists names no row points to.
 - Once the name holds `WARDYN_AZURE_KV_MAX_VERSIONS` versions, the next write starts a new generation: a fresh name, and the old generation is deleted. The default is 100, well under the 500 at which Key Vault's secret backup fails — the vault's own count decides, not the pointer row.
-- A read that loaded the row just before such a write committed can find the old name already deleted. It is refused once, with no grace, and the next read follows the row to the new name.
-- Each write is one transaction in the vault's secret-create limit (300 per 10 seconds, shared with key and certificate imports), plus a version listing and one update per version it disables.
+- A read that loaded the row just before a save or a rollover changed it, and finds its version disabled or gone, reads the row once more and follows it. Any other refusal stands.
+- An ordinary write is one transaction in the vault's secret-create limit (300 per 10 seconds, shared with key and certificate imports), plus a version listing before it and one update per version it disables. A retried write can add writes and a listing. A write to a new name lists nothing, then removes the old name.
+- A credential saved before 0.12.0, or last written by an earlier release, has no `pinned_version` and is read from the newest version. Its first save under 0.12.0 writes a new name, then soft-deletes the old one without purging it, whatever `WARDYN_AZURE_KV_PURGE` says. That removal can be skipped or fail; `wardynd -reconcile` then lists the old name.
+- After restoring a database dump from before the upgrade, verify every Key Vault credential. One saved since the upgrade points to its old name: recover that name in Key Vault within the vault's retention, or save the credential again. The value saved since sits under a name the restored rows do not know; `wardynd -reconcile` lists it and repoints nothing.
 
 **Authentication.** There is no client secret, by design.
 
@@ -1216,5 +1221,7 @@ A write, the wait for the credential's lock included, gives up after six times `
 - Until then your organisation can recover the value; ask the vault's operators to purge it sooner.
 - `wardynd -reconcile` lists each soft-deleted value no row points to, with the days until the vault purges it (a listing, not a failure).
 - `-migrate-secrets -to=local` counts the old copies it left soft-deleted (`soft_deleted` in its log line and `secret.migrate` row).
-- Wardyn never recovers a deleted secret: a credential removed and added again within the retention reuses the name after a purge, or takes a new generation. After the purge, what survives is your vault's own backups.
+- A Key Vault name that a credential's first 0.12.0 save soft-deleted (the name an earlier release wrote) is never purged by that save. A later delete or erase of the credential, even one that reports `purged: true`, purges only its current name.
+- The old value stays recoverable until the vault's retention ends; `wardynd -reconcile` lists it as soft-deleted with its owner and name. For an erasure request, purge it in Key Vault.
+- Wardyn never recovers a deleted secret: a credential removed and added again takes a new generation, and a save that meets a soft-deleted name takes another generation instead of purging it. After the purge, what survives is your vault's own backups.
 - **Backup** in store mode is the Postgres dump plus the vault's.
