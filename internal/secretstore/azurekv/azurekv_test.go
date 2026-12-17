@@ -1224,7 +1224,7 @@ func TestParse_PinnedRefs(t *testing.T) {
 
 // How PutVersion settles each answer to its write (resolution rule).
 func TestPutVersion_Resolution(t *testing.T) {
-	at := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	at := time.Now().Truncate(time.Millisecond)
 	const bits = 0x5a5a5
 	gen0 := at.UnixMilli()<<genRandBits | bits
 	setup := func(t *testing.T) (*fakeKV, *Store) {
@@ -1445,7 +1445,7 @@ func TestPutVersion_AppendsOnlyToAPinnedGeneration(t *testing.T) {
 	f := newFakeKV(t)
 	s := newFakeStore(t, f)
 	ctx := t.Context()
-	at := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	at := time.Now().Truncate(time.Millisecond)
 	fixClock(s, at, 1)
 	w1, err := s.PutVersion(ctx, "", "k", "", []byte("a"), false)
 	if err != nil {
@@ -1488,7 +1488,7 @@ func TestPutVersion_AppendsOnlyToAPinnedGeneration(t *testing.T) {
 func TestNewGen_LayoutAndOrder(t *testing.T) {
 	f := newFakeKV(t)
 	s := newFakeStore(t, f)
-	at := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	at := time.Now().Truncate(time.Millisecond)
 	fixClock(s, at, 0xabcde)
 	g := s.newGen(0)
 	if g != at.UnixMilli()<<20|0xabcde {
