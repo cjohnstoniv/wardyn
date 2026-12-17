@@ -6,6 +6,7 @@ package azurekv
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -646,7 +647,10 @@ func TestPut_ACancelDuringTheDisableStillReturnsThePinnedRef(t *testing.T) {
 			f.after = nil
 			f.mu.Unlock()
 			cancel()
-			time.Sleep(100 * time.Millisecond) // the caller sees its cancel before this answer
+			select { // the caller sees its cancel before this answer
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
 		}
 	}
 	f.mu.Unlock()
@@ -1431,6 +1435,54 @@ func TestPutVersion_Resolution(t *testing.T) {
 			t.Fatalf("PutVersion = %v after %d PUTs; want success on the fourth", err, puts(f))
 		}
 	})
+	for _, size := range []int{25, 1} { // the repeat on the same page, then on the next
+		t.Run("a repeated winning version is pinned once, page size "+strconv.Itoa(size), func(t *testing.T) {
+			f, s := setup(t)
+			withLock(f, func() {
+				f.listTwice, f.pageSize = true, size
+				f.setID = func(_, version string) string { return f.id("secrets", "someone-else", version) }
+			})
+			w, err := s.PutVersion(t.Context(), "", "k", "", []byte("v"), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sn, _ := genOf(t, s, w.Ref)
+			if ids := storedVersions(f, sn); len(ids) != 1 || pinOf(w.Ref) != ids[0] || len(w.Extra) != 0 {
+				t.Fatalf("PutVersion = %+v over %v; want the version pinned and no Extra", w, ids)
+			}
+		})
+		t.Run("a lost reply with every version listed twice, page size "+strconv.Itoa(size), func(t *testing.T) {
+			f, s := setup(t)
+			withLock(f, func() { f.listTwice, f.pageSize, f.loseSetReplies = true, size, 1 })
+			w, err := s.PutVersion(t.Context(), "", "k", "", []byte("v"), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sn, _ := genOf(t, s, w.Ref)
+			if ids := storedVersions(f, sn); len(ids) != 2 || pinOf(w.Ref) != ids[1] || !slices.Equal(w.Extra, []string{ids[0]}) {
+				t.Fatalf("PutVersion = %+v over %v; want the second pinned, Extra exactly the first", w, ids)
+			}
+		})
+	}
+	t.Run("a Set id with an escaped digit resolves to the version", func(t *testing.T) {
+		f, s := setup(t)
+		withLock(f, func() {
+			f.setID = func(name, version string) string {
+				return f.id("secrets", name, fmt.Sprintf("%%%02x", version[0])+version[1:])
+			}
+		})
+		w, err := s.PutVersion(t.Context(), "", "k", "", []byte("v"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sn, _ := genOf(t, s, w.Ref)
+		if ids := storedVersions(f, sn); len(ids) != 1 || pinOf(w.Ref) != ids[0] || lists(f) != 1 {
+			t.Fatalf("PutVersion = %+v over %v, %d listings; want the stored version pinned as the vault spells it", w, ids, lists(f))
+		}
+		if v, err := s.Get(t.Context(), "", "k", w.Ref); err != nil || string(v) != "v" {
+			t.Fatalf("Get(%q) = (%q, %v)", w.Ref, v, err)
+		}
+	})
 	t.Run("four 409s are an error", func(t *testing.T) {
 		f, s := setup(t)
 		withLock(f, func() { f.force = slices.Repeat([]int{http.StatusConflict}, 4) })
@@ -1773,5 +1825,95 @@ func TestDelete_KeepRecoverableNeverPurges(t *testing.T) {
 	f.mu.Unlock()
 	if soft || !rep.Purged {
 		t.Fatalf("Delete without the flag: soft-deleted %v, report %+v; want it purged", soft, *rep)
+	}
+}
+
+// A listing that names the winning version twice, across pages, never puts it
+// among the versions to disable: the save's clean-up never PATCHes its pin.
+func TestPut_ARepeatedWinningVersionIsNeverDisabled(t *testing.T) {
+	f := newFakeKV(t)
+	s := newFakeStore(t, f)
+	ctx := t.Context()
+	old, err := s.Put(ctx, "", "k", "", []byte("old"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withLock(f, func() {
+		f.listTwice, f.pageSize = true, 1
+		f.setID = func(_, version string) string { return f.id("secrets", "someone-else", version) }
+	})
+	ref, err := s.Put(ctx, "", "k", old, []byte("new"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, pin := secretstore.SplitVersion(ref)
+	_, was := secretstore.SplitVersion(old)
+	sn, _, _, _ := s.parse("", "k", ref)
+	if n := countCalls(f, http.MethodPatch, "/"+pin); n != 0 || !versionEnabled(f, sn, pin) || versionEnabled(f, sn, was) {
+		t.Fatalf("%d PATCHes of the pin %s; want none, the pin enabled and %s disabled", n, pin, was)
+	}
+	if v, err := s.Get(ctx, "", "k", ref); err != nil || string(v) != "new" {
+		t.Fatalf("Get(%q) = (%q, %v)", ref, v, err)
+	}
+}
+
+// A Set answer naming a version the secret held before the write does not
+// confirm it: the save is settled by its own marker, and with no version of
+// its own it fails rather than pin, and retire, the older one.
+func TestPutVersion_ASetIdListedBeforeTheWriteIsNotConfirmed(t *testing.T) {
+	f := newFakeKV(t)
+	s := newFakeStore(t, f)
+	ctx := t.Context()
+	old, err := s.Put(ctx, "", "k", "", []byte("old"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, va := secretstore.SplitVersion(old)
+	withLock(f, func() { f.setID = func(name, _ string) string { return f.id("secrets", name, va) } })
+	w, err := s.PutVersion(ctx, "", "k", old, []byte("new"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sn, _, _, _ := s.parse("", "k", w.Ref)
+	ids := storedVersions(f, sn)
+	if _, pin := secretstore.SplitVersion(w.Ref); len(ids) != 2 || pin == va || pin != ids[1] || !slices.Equal(w.Superseded, []string{va}) {
+		t.Fatalf("PutVersion with a stale Set id = %+v over %v; want the new version pinned, superseding %s", w, ids, va)
+	}
+	if v, err := s.Get(ctx, "", "k", w.Ref); err != nil || string(v) != "new" {
+		t.Fatalf("Get(%q) = (%q, %v)", w.Ref, v, err)
+	}
+	withLock(f, func() { f.dropSet = true })
+	w2, err := s.PutVersion(ctx, "", "k", w.Ref, []byte("newer"), false)
+	if err == nil || w2.Ref != "" || !strings.Contains(err.Error(), "before the write") {
+		t.Fatalf("PutVersion with a stale Set id and nothing stored = (%+v, %v); want no pin and an error", w2, err)
+	}
+}
+
+// A pinned read is served only by an answer whose id names exactly that
+// version of the row's secret in this vault.
+func TestGet_ThePinIsTheVersionTheAnswerNames(t *testing.T) {
+	f := newFakeKV(t)
+	s := newFakeStore(t, f)
+	ctx := t.Context()
+	ref, err := s.Put(ctx, "", "k", "", []byte("v"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sn, _, _, _ := s.parse("", "k", ref)
+	_, pin := secretstore.SplitVersion(ref)
+	for name, id := range map[string]string{
+		"another secret, the same version": f.id("secrets", "someone-else", pin),
+		"an escaped digit":                 f.id("secrets", sn, fmt.Sprintf("%%%02x", pin[0])+pin[1:]),
+		"another vault":                    "https://other.vault.azure.net/secrets/" + sn + "/" + pin,
+		"another version":                  f.id("secrets", sn, strings.Repeat("0", 32)),
+	} {
+		withLock(f, func() { f.served = func(m map[string]any) { m["id"] = id } })
+		if v, err := s.Get(ctx, "", "k", ref); err == nil || !strings.Contains(err.Error(), "another version") {
+			t.Errorf("%s: Get = (%q, %v); want a refusal", name, v, err)
+		}
+	}
+	withLock(f, func() { f.served = nil })
+	if v, err := s.Get(ctx, "", "k", ref); err != nil || string(v) != "v" {
+		t.Fatalf("Get = (%q, %v)", v, err)
 	}
 }
