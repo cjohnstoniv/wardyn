@@ -51,6 +51,12 @@ var ErrUnavailable = errors.New("secretstore: secret store unavailable")
 // where the value landed, the store may already serve it.
 var ErrRowNotWritten = errors.New("secretstore: the value reached the external store, but its row was not written")
 
+// ErrVersionGone marks a Get of a pinned version the store no longer serves:
+// it was deleted or disabled, usually by a later save that replaced it. It is
+// definitive like any refusal; a reader that sees it may re-read the row once,
+// since the row may already name a newer version.
+var ErrVersionGone = errors.New("secretstore: the recorded version is gone")
+
 type Store interface {
 	Name() string
 	Put(ctx context.Context, name string, value []byte) error
@@ -98,7 +104,9 @@ type Store interface {
 //
 // A ref names one object in the store, optionally followed by "#<version>"
 // (azurekv counts the versions it wrote into the object). Two refs that
-// differ only after the "#" name the same object: see RefObject.
+// differ only after the "#" name the same object: see RefObject. A Versioned
+// store's ref may also pin the exact version, "<object>#<n>@<version>"; see
+// SplitVersion.
 type External interface {
 	// Name is the registered store name and the kek_id prefix ("vaultkv").
 	Name() string
@@ -128,6 +136,41 @@ type External interface {
 	Delete(ctx context.Context, owner, name, ref string) error
 	// Walk lists every value this install holds in the store.
 	Walk(ctx context.Context) ([]ExternalEntry, error)
+}
+
+// Versioned is an External that records the exact version each save wrote,
+// so a row can be read from that version and never from "the newest". pg
+// uses it instead of Put when the External implements it.
+type Versioned interface {
+	// PutVersion writes value and returns the pinned ref (object, then
+	// "@<version>") with the versions this save replaced. It disables
+	// nothing: the caller does, once it knows whether its row was written.
+	PutVersion(ctx context.Context, owner, name, prev string, value []byte, createOnly bool) (Written, error)
+	// Disable turns off the given versions of the object ref names. It
+	// refuses a ref not derived from (owner, name).
+	Disable(ctx context.Context, owner, name, ref string, versions []string) error
+}
+
+// Written is a PutVersion result. Superseded are the versions listed before
+// the write; Extra are other versions this same save left (a retried write).
+type Written struct {
+	Ref               string
+	Superseded, Extra []string
+}
+
+// SplitVersion splits a ref into its object and pinned version, cutting at
+// the first "@" after the last "#". A ref with no "#", or no "@" after it,
+// has no version.
+func SplitVersion(ref string) (object, version string) {
+	h := strings.LastIndex(ref, "#")
+	if h < 0 {
+		return ref, ""
+	}
+	at := strings.Index(ref[h:], "@")
+	if at < 0 {
+		return ref, ""
+	}
+	return ref[:h+at], ref[h+at+1:]
 }
 
 // PlatformNames are the boot keys wardynd mints and reads at every boot
@@ -208,6 +251,22 @@ func ReportDelete(ctx context.Context, r DeleteReport) {
 	if p, ok := ctx.Value(deleteReportKey{}).(*DeleteReport); ok {
 		*p = r
 	}
+}
+
+type keepRecoverableKey struct{}
+
+// WithKeepRecoverable returns a context under which an external store's
+// Delete soft-deletes and never purges, whatever the store's purge setting:
+// the old name a pre-0.12 credential leaves at its first 0.12 save stays
+// recoverable, so a restored dump can still reach it.
+func WithKeepRecoverable(ctx context.Context) context.Context {
+	return context.WithValue(ctx, keepRecoverableKey{}, true)
+}
+
+// KeepRecoverable reports whether ctx came from WithKeepRecoverable.
+func KeepRecoverable(ctx context.Context) bool {
+	v, _ := ctx.Value(keepRecoverableKey{}).(bool)
+	return v
 }
 
 // ExternalEntry is one value found in an external store by Walk.
