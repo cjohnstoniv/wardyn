@@ -61,7 +61,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Corrections to the 0.11.2 notes
 
-- Correction to the 0.11.2 notes on the Kubernetes per-class NetworkPolicy canary: a class the canary does not prove is withdrawn unless an override admits it. With `WARDYN_K8S_ALLOW_UNENFORCED_NETPOL` set, a class whose check found NetworkPolicy not enforced is still offered for plain sandboxes; with `WARDYN_K8S_ACK_AMBIENT_DEFAULT_DENY`, an acknowledged class is still offered. Neither override applies with the agent-sandbox runtime, and a check that fails for any other reason still withdraws the class.
+- Correction to the 0.11.2 notes on the Kubernetes per-class NetworkPolicy canary: a class is withdrawn when its standing canary verdict refuses new sandboxes, unless an override admits it. With `WARDYN_K8S_ALLOW_UNENFORCED_NETPOL` set, a class whose check found NetworkPolicy not enforced is still offered for plain sandboxes; with `WARDYN_K8S_ACK_AMBIENT_DEFAULT_DENY`, an acknowledged class is still offered. Neither override applies with the agent-sandbox runtime. One inconclusive check does not withdraw a proven class; three in a row do.
 
 ## [0.12.0-rc.1] — 2026-12-14
 
