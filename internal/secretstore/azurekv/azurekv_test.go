@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
+	"github.com/cjohnstoniv/wardyn/internal/secretstore/kek"
 )
 
 func TestNew_RefusesPlainHTTPOffLoopback(t *testing.T) {
@@ -391,7 +393,8 @@ func TestGet_GoneDisabledOrForeignIsARefusal(t *testing.T) {
 	}
 }
 
-// Key Vault cannot delete old versions: every Put leaves exactly one enabled.
+// Key Vault cannot delete old versions: every Put through a pinned ref appends
+// to the same name and leaves exactly one version enabled, the one it pins.
 func TestPut_DisablesEveryPreviousVersion(t *testing.T) {
 	f := newFakeKV(t)
 	f.pageSize = 2 // the version list pages
@@ -403,8 +406,9 @@ func TestPut_DisablesEveryPreviousVersion(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.HasSuffix(next, "#"+string(rune('1'+i))) || (ref != "" && secretstore.RefObject(next) != secretstore.RefObject(ref)) {
-			t.Fatalf("Put %d: ref %q after %q; want the same name, count %d", i+1, next, ref, i+1)
+		object, pin := secretstore.SplitVersion(next)
+		if !strings.HasSuffix(object, "#"+strconv.Itoa(i+1)) || !versionRE.MatchString(pin) || (ref != "" && secretstore.RefObject(next) != secretstore.RefObject(ref)) {
+			t.Fatalf("Put %d: ref %q after %q; want the same name, count %d, and a pinned version", i+1, next, ref, i+1)
 		}
 		ref = next
 	}
@@ -418,8 +422,9 @@ func TestPut_DisablesEveryPreviousVersion(t *testing.T) {
 }
 
 // Two Puts for one row interleaved: A writes, B writes and disables, then A
-// disables. A must never disable B's newer version: that left no version
-// enabled, and the row a definitive refusal until the next save.
+// disables. A disables only what it listed before its write, so it never
+// disables B's newer version, and B's ref reads B's value. A's own version is
+// one B replaced: a read of A's ref is ErrVersionGone.
 func TestPut_ConcurrentWritersNeverDisableANewerVersion(t *testing.T) {
 	f := newFakeKV(t)
 	s := newFakeStore(t, f)
@@ -438,46 +443,58 @@ func TestPut_ConcurrentWritersNeverDisableANewerVersion(t *testing.T) {
 		}
 	}
 	f.mu.Unlock()
-	done := make(chan error, 1)
+	type result struct {
+		ref string
+		err error
+	}
+	done := make(chan result, 1)
 	go func() {
-		_, err := s.Put(ctx, "alice", "pat", ref, []byte("a"), false)
-		done <- err
+		ref, err := s.Put(ctx, "alice", "pat", ref, []byte("a"), false)
+		done <- result{ref, err}
 	}()
 	<-held
-	if _, err := s.Put(ctx, "alice", "pat", ref, []byte("b"), false); err != nil {
+	refB, err := s.Put(ctx, "alice", "pat", ref, []byte("b"), false)
+	if err != nil {
 		t.Fatalf("B's Put = %v", err)
 	}
 	close(release)
-	if err := <-done; err != nil {
-		t.Fatalf("A's Put = %v", err)
+	a := <-done
+	if a.err != nil {
+		t.Fatalf("A's Put = %v", a.err)
 	}
 	sn, _, _, _ := s.parse("alice", "pat", ref)
 	if enabled, total := f.liveVersions(sn); enabled != 1 || total != 3 {
 		t.Fatalf("after the interleaving: %d enabled of %d; want 1 of 3", enabled, total)
 	}
-	if v, err := s.Get(ctx, "alice", "pat", ref); err != nil || string(v) != "b" {
-		t.Fatalf("Get = (%q, %v); want the newest value", v, err)
+	if v, err := s.Get(ctx, "alice", "pat", refB); err != nil || string(v) != "b" {
+		t.Fatalf("Get(B's ref) = (%q, %v); want B's value", v, err)
+	}
+	if v, err := s.Get(ctx, "alice", "pat", a.ref); !errors.Is(err, secretstore.ErrVersionGone) {
+		t.Fatalf("Get(A's ref) = (%q, %v); want ErrVersionGone (B replaced it)", v, err)
 	}
 }
 
 // The vault's own version count decides the rollover, not the row's "#<n>": a
 // database writer that keeps resetting n cannot keep a generation growing
-// toward Key Vault's 500-version backup limit.
+// toward Key Vault's 500-version backup limit. The reset keeps the real pin, so
+// the save still appends only because the row is pinned, and the vault's count
+// is what moves it on.
 func TestPut_TheVaultsCountDecidesTheRollover(t *testing.T) {
 	f := newFakeKV(t)
 	s := newFakeStore(t, f, func(c *Config) { c.MaxVersions = 2 })
 	ctx := t.Context()
 	r1, _ := s.Put(ctx, "", "k", "", []byte("a"), false)
 	r2, err := s.Put(ctx, "", "k", r1, []byte("b"), false)
-	if err != nil || !strings.HasSuffix(r2, "#2") {
+	o2, v2 := secretstore.SplitVersion(r2)
+	if err != nil || !strings.HasSuffix(o2, "#2") || !versionRE.MatchString(v2) {
 		t.Fatalf("second Put = (%q, %v)", r2, err)
 	}
-	reset := secretstore.RefObject(r2) + "#1"
+	reset := secretstore.RefObject(r2) + "#1@" + v2
 	r3, err := s.Put(ctx, "", "k", reset, []byte("c"), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if secretstore.RefObject(r3) == secretstore.RefObject(r2) || !strings.HasSuffix(r3, "#1") {
+	if o3, v3 := secretstore.SplitVersion(r3); secretstore.RefObject(r3) == secretstore.RefObject(r2) || !strings.HasSuffix(o3, "#1") || !versionRE.MatchString(v3) {
 		t.Fatalf("Put after the row's count was reset = %q; want a new generation, the vault holding 2", r3)
 	}
 }
@@ -493,26 +510,29 @@ func TestPut_RollsTheGenerationAtTheCap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if secretstore.RefObject(r1) != secretstore.RefObject(r2) || secretstore.RefObject(r3) == secretstore.RefObject(r2) || !strings.HasSuffix(r3, "#1") {
-		t.Fatalf("refs %q, %q, %q; want a new name at #1 after two versions", r1, r2, r3)
+	o2, v2 := secretstore.SplitVersion(r2)
+	o3, v3 := secretstore.SplitVersion(r3)
+	if secretstore.RefObject(r1) != secretstore.RefObject(r2) || !strings.HasSuffix(o2, "#2") || !versionRE.MatchString(v2) ||
+		secretstore.RefObject(r3) == secretstore.RefObject(r2) || !strings.HasSuffix(o3, "#1") || !versionRE.MatchString(v3) {
+		t.Fatalf("refs %q, %q, %q; want a new name at #1 after two versions, each pinned", r1, r2, r3)
 	}
 	if v, err := s.Get(ctx, "", "k", r3); err != nil || string(v) != "c" {
 		t.Fatalf("Get new generation = (%q, %v)", v, err)
 	}
 }
 
-// A name a deleted secret holds (removed and re-added within the retention):
-// purge and reuse it when allowed, else a new generation; never recover.
+// A name a deleted secret holds (removed and re-added within the retention)
+// takes another generation, whatever the purge setting: a save never purges
+// it for reuse, and never recovers it.
 func TestPut_DeletedNameConflict(t *testing.T) {
 	for _, c := range []struct {
 		name      string
 		forbidden bool
 		purge     string
-		sameName  bool
 	}{
-		{"purge allowed", false, PurgeAuto, true},
-		{"purge forbidden", true, PurgeAuto, false},
-		{"purge never", false, PurgeNever, false},
+		{"purge allowed", false, PurgeAuto},
+		{"purge forbidden", true, PurgeAuto},
+		{"purge never", false, PurgeNever},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFakeKV(t)
@@ -533,8 +553,14 @@ func TestPut_DeletedNameConflict(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Put over a deleted name = %v", err)
 			}
-			if (secretstore.RefObject(next) == secretstore.RefObject(ref)) != c.sameName || !strings.HasSuffix(next, "#1") {
-				t.Fatalf("ref %q after %q; same name want %v", next, ref, c.sameName)
+			if object, _ := secretstore.SplitVersion(next); secretstore.RefObject(next) == secretstore.RefObject(ref) || !strings.HasSuffix(object, "#1") {
+				t.Fatalf("ref %q after %q; want another generation at #1", next, ref)
+			}
+			f.mu.Lock()
+			_, kept := f.deleted[sn]
+			f.mu.Unlock()
+			if n := f.count("DELETE /deletedsecrets/"); n != 0 || !kept {
+				t.Fatalf("%d purge calls, deleted name kept %v; want no purge", n, kept)
 			}
 			if v, err := s.Get(ctx, "", "k", next); err != nil || string(v) != "new" {
 				t.Fatalf("Get = (%q, %v)", v, err)
@@ -543,10 +569,11 @@ func TestPut_DeletedNameConflict(t *testing.T) {
 	}
 }
 
-// A new version whose predecessors could not be disabled is already the one
-// the row reads: the Put says so as ErrRowNotWritten (rule 18), so it is
-// audited.
-func TestPut_DisableFailureIsRowNotWritten(t *testing.T) {
+// Put is PutVersion, then Disable of what the save replaced. It returns
+// the pinned ref; when the disable fails, the ref comes back with an error
+// wrapping ErrRowNotWritten, so the caller still records it, and the version
+// it pins is the one the row reads.
+func TestPut_IsPutVersionThenDisable(t *testing.T) {
 	f := newFakeKV(t)
 	s := newFakeStore(t, f)
 	ctx := t.Context()
@@ -554,6 +581,20 @@ func TestPut_DisableFailureIsRowNotWritten(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ref2, err := s.Put(ctx, "", "k", ref, []byte("new"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, v1 := secretstore.SplitVersion(ref)
+	_, v2 := secretstore.SplitVersion(ref2)
+	sn, _, _, _ := s.parse("", "k", ref2)
+	if versionEnabled(f, sn, v1) || !versionEnabled(f, sn, v2) {
+		t.Fatalf("after Put: %s enabled %v, %s enabled %v; want only the pin enabled", v1, versionEnabled(f, sn, v1), v2, versionEnabled(f, sn, v2))
+	}
+	if v, err := s.Get(ctx, "", "k", ref2); err != nil || string(v) != "new" {
+		t.Fatalf("Get(%q) = (%q, %v); want the new value", ref2, v, err)
+	}
+
 	f.mu.Lock()
 	f.after = func(r *http.Request) { // the PATCH after the new version is refused
 		if r.Method == http.MethodPut {
@@ -563,25 +604,32 @@ func TestPut_DisableFailureIsRowNotWritten(t *testing.T) {
 		}
 	}
 	f.mu.Unlock()
-	partial, err := s.Put(ctx, "", "k", ref, []byte("new"), false)
+	partial, err := s.Put(ctx, "", "k", ref2, []byte("newer"), false)
 	if !errors.Is(err, secretstore.ErrRowNotWritten) {
 		t.Fatalf("Put with the disable refused = %v; want ErrRowNotWritten", err)
 	}
-	if partial == "" {
-		t.Fatal("Put with the disable refused returned no ref; the caller cannot say which object serves the value")
+	if _, pin := secretstore.SplitVersion(partial); !versionRE.MatchString(pin) {
+		t.Fatalf("Put with the disable refused returned %q; want the pinned ref", partial)
 	}
-	if v, err := s.Get(ctx, "", "k", ref); err != nil || string(v) != "new" {
-		t.Fatalf("Get through the unchanged row = (%q, %v); want the new value", v, err)
+	if v, err := s.Get(ctx, "", "k", partial); err != nil || string(v) != "newer" {
+		t.Fatalf("Get(%q) = (%q, %v); want the value the ref pins", partial, v, err)
 	}
-	next, err := s.Put(ctx, "", "k", partial, []byte("newer"), false)
+	if v, err := s.Get(ctx, "", "k", ref2); err != nil || string(v) != "new" {
+		t.Fatalf("Get(%q) = (%q, %v); the version the disable missed still reads its own value", ref2, v, err)
+	}
+	next, err := s.Put(ctx, "", "k", partial, []byte("newest"), false)
 	if err != nil || secretstore.RefObject(next) != secretstore.RefObject(partial) {
 		t.Fatalf("following Put = (%q, %v); want the object %q the partial save named", next, err, secretstore.RefObject(partial))
 	}
+	if enabled, total := f.liveVersions(sn); enabled != 1 || total != 4 {
+		t.Fatalf("after the following Put: %d enabled of %d; want 1 of 4 (it retried the missed disable)", enabled, total)
+	}
 }
 
-// Once the vault has accepted the new version, the caller's context ending
-// must not stop the earlier version from being disabled.
-func TestPut_RetirementOutlivesTheCallersCancel(t *testing.T) {
+// The disable runs on the caller's context: a cancel during it leaves the
+// save done, and the pinned ref comes back with ErrRowNotWritten so the row
+// still names the version it wrote.
+func TestPut_ACancelDuringTheDisableStillReturnsThePinnedRef(t *testing.T) {
 	f := newFakeKV(t)
 	s := newFakeStore(t, f)
 	ctx := t.Context()
@@ -598,22 +646,22 @@ func TestPut_RetirementOutlivesTheCallersCancel(t *testing.T) {
 			f.after = nil
 			f.mu.Unlock()
 			cancel()
+			time.Sleep(100 * time.Millisecond) // the caller sees its cancel before this answer
 		}
 	}
 	f.mu.Unlock()
 	next, err := s.Put(cctx, "", "k", ref, []byte("new"), false)
-	if err != nil || next == "" {
-		t.Fatalf("Put whose context ended during the retirement = (%q, %v); want the ref and no error", next, err)
+	if !errors.Is(err, secretstore.ErrRowNotWritten) {
+		t.Fatalf("Put whose context ended during the disable = (%q, %v); want ErrRowNotWritten", next, err)
 	}
-	sn, _, _, _ := s.parse("", "k", next)
-	if enabled, total := f.liveVersions(sn); enabled != 1 || total != 2 {
-		t.Fatalf("versions: %d enabled of %d; want 1 of 2", enabled, total)
+	if v, err := s.Get(ctx, "", "k", next); err != nil || string(v) != "new" {
+		t.Fatalf("Get(%q) = (%q, %v); want the new value", next, v, err)
 	}
 }
 
-// A Put holds the row's lock while it waits for a soft delete to finish, so it
-// waits less than a Delete does, then takes a new generation.
-func TestPut_WaitsBrieflyForADeleteInProgress(t *testing.T) {
+// A name still being deleted answers the write 409: the save takes another
+// generation at once, with no purge and no waiting.
+func TestPut_ANameStillBeingDeletedTakesANewGenerationAtOnce(t *testing.T) {
 	f := newFakeKV(t)
 	s := newFakeStore(t, f)
 	ctx := t.Context()
@@ -630,8 +678,8 @@ func TestPut_WaitsBrieflyForADeleteInProgress(t *testing.T) {
 	if err != nil || secretstore.RefObject(next) == secretstore.RefObject(ref) {
 		t.Fatalf("Put over a name still being deleted = (%q, %v); want a new generation", next, err)
 	}
-	if n := f.count("DELETE /deletedsecrets/"); n != 4 {
-		t.Fatalf("the Put checked the delete %d times; want 4 (a Delete checks 11)", n)
+	if n := f.count("DELETE /deletedsecrets/"); n != 0 {
+		t.Fatalf("the Put checked the delete %d times; want none", n)
 	}
 }
 
@@ -650,8 +698,7 @@ func TestPut_RefusesAValueKeyVaultCannotHold(t *testing.T) {
 func TestPut_CreateOnlyRefusesANameThatHoldsAValue(t *testing.T) {
 	f := newFakeKV(t)
 	s := newFakeStore(t, f)
-	fixed := time.Unix(1_900_000_000, 0)
-	s.now = func() time.Time { return fixed }
+	fixClock(s, time.Unix(1_900_000_000, 0), 7) // both saves draw the same generation
 	if _, err := s.Put(t.Context(), "", "k", "", []byte("other"), false); err != nil {
 		t.Fatal(err)
 	}
@@ -886,10 +933,9 @@ func TestPut_A404ToTheWriteIsNotAConfirmedWrite(t *testing.T) {
 }
 
 // A 2xx whose id names another secret, or no version, does not confirm the
-// write. The version it stored carries the write's marker, so the answer is a
-// partial save: the ref of the live replacement comes back with
-// ErrRowNotWritten.
-func TestPut_AnIdThatIsNotTheSecretIsAPartialSaveWhenTheWriteLanded(t *testing.T) {
+// write. The version it stored carries the write's marker, so the lookup
+// finds it and the save pins it.
+func TestPut_AnIdThatIsNotTheSecretResolvesToTheVersionItStored(t *testing.T) {
 	for name, id := range map[string]func(f *fakeKV) func(name, version string) string{
 		"another secret": func(f *fakeKV) func(string, string) string {
 			return func(_, version string) string { return f.id("secrets", "someone-else", version) }
@@ -900,6 +946,9 @@ func TestPut_AnIdThatIsNotTheSecretIsAPartialSaveWhenTheWriteLanded(t *testing.T
 		"empty version": func(f *fakeKV) func(string, string) string {
 			return func(name, _ string) string { return f.id("secrets", name, "") }
 		},
+		"not a version id": func(f *fakeKV) func(string, string) string {
+			return func(name, version string) string { return f.id("secrets", name, strings.ToUpper(version)) }
+		},
 		"no id": func(f *fakeKV) func(string, string) string { return func(string, string) string { return "" } },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -909,8 +958,8 @@ func TestPut_AnIdThatIsNotTheSecretIsAPartialSaveWhenTheWriteLanded(t *testing.T
 			f.setID = id(f)
 			f.mu.Unlock()
 			ref, err := s.Put(t.Context(), "", "k", "", []byte("v"), false)
-			if !errors.Is(err, secretstore.ErrRowNotWritten) || ref == "" {
-				t.Fatalf("Put = (%q, %v); want the live ref with ErrRowNotWritten", ref, err)
+			if _, pin := secretstore.SplitVersion(ref); err != nil || !versionRE.MatchString(pin) {
+				t.Fatalf("Put = (%q, %v); want the pinned ref of the version the write stored", ref, err)
 			}
 			if v, err := s.Get(t.Context(), "", "k", ref); err != nil || string(v) != "v" {
 				t.Fatalf("Get(%q) = (%q, %v); want the value the write stored", ref, v, err)
@@ -919,9 +968,9 @@ func TestPut_AnIdThatIsNotTheSecretIsAPartialSaveWhenTheWriteLanded(t *testing.T
 	}
 }
 
-// A 2xx without a confirming id for a write that stored nothing is a plain
-// failure: no ref, no ErrRowNotWritten, and the earlier version stays the one
-// the row reads.
+// A 2xx without a confirming id for a write that stored nothing: the lookup
+// finds no version with the write's marker, so the save fails with no ref and
+// no ErrRowNotWritten, and the earlier version stays the one the row reads.
 func TestPut_AnUnconfirmedWriteThatStoredNothingIsAPlainFailure(t *testing.T) {
 	f := newFakeKV(t)
 	s := newFakeStore(t, f)
@@ -933,9 +982,13 @@ func TestPut_AnUnconfirmedWriteThatStoredNothingIsAPlainFailure(t *testing.T) {
 	f.mu.Lock()
 	f.dropSet, f.setID = true, func(_, version string) string { return f.id("secrets", "someone-else", version) }
 	f.mu.Unlock()
+	lists := countCalls(f, http.MethodGet, "/versions")
 	got, err := s.Put(ctx, "", "k", ref, []byte("new"), false)
-	if err == nil || got != "" || errors.Is(err, secretstore.ErrRowNotWritten) {
-		t.Fatalf("Put = (%q, %v); want no ref and a plain error", got, err)
+	if err == nil || got != "" || errors.Is(err, secretstore.ErrRowNotWritten) || !strings.Contains(err.Error(), "not confirmed") {
+		t.Fatalf("Put = (%q, %v); want no ref and the unconfirmed write's error", got, err)
+	}
+	if n := countCalls(f, http.MethodGet, "/versions") - lists; n != 2 {
+		t.Fatalf("%d version listings; want 2 (before the write, and the lookup)", n)
 	}
 	if v, err := s.Get(ctx, "", "k", ref); err != nil || string(v) != "old" {
 		t.Fatalf("Get = (%q, %v); want the old value", v, err)
@@ -943,8 +996,8 @@ func TestPut_AnUnconfirmedWriteThatStoredNothingIsAPlainFailure(t *testing.T) {
 }
 
 // When the versions cannot be listed after an unconfirmed answer, the outcome
-// is unknown and the error says so: it is neither a partial save nor a clean
-// failure.
+// is unknown and the error says so, wrapping both failures: it is neither a
+// pinned save nor a clean failure.
 func TestPut_AnUnconfirmedWriteWhoseOutcomeCannotBeReadIsUnknown(t *testing.T) {
 	f := newFakeKV(t)
 	s := newFakeStore(t, f)
@@ -964,15 +1017,16 @@ func TestPut_AnUnconfirmedWriteWhoseOutcomeCannotBeReadIsUnknown(t *testing.T) {
 	}
 	f.mu.Unlock()
 	got, err := s.Put(ctx, "", "k", ref, []byte("new"), false)
-	if err == nil || got != "" || errors.Is(err, secretstore.ErrRowNotWritten) || !strings.Contains(err.Error(), "unknown") {
-		t.Fatalf("Put = (%q, %v); want no ref and an error that says the outcome is unknown", got, err)
+	if err == nil || got != "" || errors.Is(err, secretstore.ErrRowNotWritten) || !strings.Contains(err.Error(), "unknown") ||
+		!strings.Contains(err.Error(), "not confirmed") || statusOf(err) != http.StatusForbidden {
+		t.Fatalf("Put = (%q, %v); want no ref and an error that says the outcome is unknown, wrapping both failures", got, err)
 	}
 }
 
 // An id off this vault, a relative one, or one carrying a query or fragment
-// is no confirmation either; the write landed, so the replacement comes back
-// as a partial save, with the earlier version retired.
-func TestPut_AnIdOffThisVaultIsAPartialSaveWhenTheWriteLanded(t *testing.T) {
+// is no confirmation either; the write landed, so the lookup pins it, and Put
+// disables the version it replaced. The old ref's version is gone.
+func TestPut_AnIdOffThisVaultResolvesToTheVersionItStored(t *testing.T) {
 	for name, id := range map[string]func(f *fakeKV, name, version string) string{
 		"another vault": func(_ *fakeKV, name, version string) string {
 			return "https://other.vault.azure.net/secrets/" + name + "/" + version
@@ -1002,15 +1056,18 @@ func TestPut_AnIdOffThisVaultIsAPartialSaveWhenTheWriteLanded(t *testing.T) {
 			f.setID = func(name, version string) string { return id(f, name, version) }
 			f.mu.Unlock()
 			got, err := s.Put(ctx, "", "k", ref, []byte("new"), false)
-			if !errors.Is(err, secretstore.ErrRowNotWritten) || !strings.HasSuffix(got, "#2") {
-				t.Fatalf("Put = (%q, %v); want the live ref at count 2 with ErrRowNotWritten", got, err)
+			if object, pin := secretstore.SplitVersion(got); err != nil || !strings.HasSuffix(object, "#2") || !versionRE.MatchString(pin) {
+				t.Fatalf("Put = (%q, %v); want the pinned ref at count 2", got, err)
 			}
 			sn, _, _, _ := s.parse("", "k", got)
 			if enabled, total := f.liveVersions(sn); enabled != 1 || total != 2 {
 				t.Fatalf("versions: %d enabled of %d; want 1 of 2", enabled, total)
 			}
-			if v, err := s.Get(ctx, "", "k", ref); err != nil || string(v) != "new" {
-				t.Fatalf("Get through the old ref = (%q, %v); want the replacement", v, err)
+			if v, err := s.Get(ctx, "", "k", got); err != nil || string(v) != "new" {
+				t.Fatalf("Get(%q) = (%q, %v); want the replacement", got, v, err)
+			}
+			if v, err := s.Get(ctx, "", "k", ref); !errors.Is(err, secretstore.ErrVersionGone) {
+				t.Fatalf("Get through the old ref = (%q, %v); want ErrVersionGone", v, err)
 			}
 		})
 	}
@@ -1075,5 +1132,646 @@ func TestKeepSpelling_AKeptSecretKeepsTheRecordedHostSpelling(t *testing.T) {
 		if got := s.keepSpelling(c.ref, c.prev); got != c.want {
 			t.Errorf("%s: keepSpelling = %q; want %q", c.name, got, c.want)
 		}
+	}
+}
+
+// fixClock gives s a fixed clock and fixed random generation bits.
+func fixClock(s *Store, at time.Time, bits uint32) {
+	s.now = func() time.Time { return at }
+	s.rand = func() uint32 { return bits }
+}
+
+// withLock runs fn holding f's lock: a test sets the fake's knobs there.
+func withLock(f *fakeKV, fn func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fn()
+}
+
+// countCalls counts the vault calls f answered with method whose path ends
+// in suffix.
+func countCalls(f *fakeKV, method, suffix string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.calls {
+		if m, p, _ := strings.Cut(c, " "); m == method && strings.HasSuffix(p, suffix) {
+			n++
+		}
+	}
+	return n
+}
+
+// versionEnabled reports whether version v of sn exists in f and is enabled.
+func versionEnabled(f *fakeKV, sn, v string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	sec := f.secrets[strings.ToLower(sn)]
+	if sec == nil {
+		return false
+	}
+	ver := sec.version(v)
+	return ver != nil && ver.enabled
+}
+
+// storedVersions are the ids of sn's versions in f, in creation order.
+func storedVersions(f *fakeKV, sn string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	if sec := f.secrets[strings.ToLower(sn)]; sec != nil {
+		for _, v := range sec.versions {
+			out = append(out, v.id)
+		}
+	}
+	return out
+}
+
+// A pinned ref is "<object>#<n>@<version>" exactly, the version a Key
+// Vault version id; anything else carrying an "@" is refused before any call.
+func TestParse_PinnedRefs(t *testing.T) {
+	f := newFakeKV(t)
+	s := newFakeStore(t, f)
+	sn := s.secretName("alice", "pat", 1<<40)
+	base := s.vault + "/" + sn + "#2"
+	v := strings.Repeat("0123456789abcdef", 2)
+	if got, gen, n, pin, err := s.parsePinned("alice", "pat", base+"@"+v); err != nil || got != sn || gen != 1<<40 || n != 2 || pin != v {
+		t.Fatalf("parsePinned(%q) = (%q, %d, %d, %q, %v)", base+"@"+v, got, gen, n, pin, err)
+	}
+	if _, _, n, pin, err := s.parsePinned("alice", "pat", base); err != nil || n != 2 || pin != "" {
+		t.Fatalf("parsePinned of an unpinned ref = (%d, %q, %v); want it read with no pin", n, pin, err)
+	}
+	calls := f.count("")
+	for _, ref := range []string{
+		base + "@" + strings.ToUpper(v),     // uppercase
+		base + "@" + v[:31],                 // 31 hex characters
+		base + "@" + v + "0",                // 33
+		base + "@",                          // an empty pin
+		s.vault + "/" + sn + "@" + v + "#2", // "@" before "#"
+		base + "@" + v + "@" + v,            // two "@"
+	} {
+		if _, _, _, _, err := s.parsePinned("alice", "pat", ref); err == nil || !strings.Contains(err.Error(), "refused") {
+			t.Errorf("parsePinned(%q) = %v; want a refusal", ref, err)
+		}
+		if _, err := s.Get(t.Context(), "alice", "pat", ref); err == nil {
+			t.Errorf("Get(%q) accepted a malformed pin", ref)
+		}
+	}
+	if f.count("") != calls {
+		t.Fatal("a malformed pin reached the vault")
+	}
+}
+
+// How PutVersion settles each answer to its write (resolution rule).
+func TestPutVersion_Resolution(t *testing.T) {
+	at := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	const bits = 0x5a5a5
+	gen0 := at.UnixMilli()<<genRandBits | bits
+	setup := func(t *testing.T) (*fakeKV, *Store) {
+		f := newFakeKV(t)
+		s := newFakeStore(t, f)
+		fixClock(s, at, bits)
+		return f, s
+	}
+	lists := func(f *fakeKV) int { return countCalls(f, http.MethodGet, "/versions") }
+	puts := func(f *fakeKV) int { return countCalls(f, http.MethodPut, "") }
+	genOf := func(t *testing.T, s *Store, ref string) (string, int64) {
+		t.Helper()
+		sn, gen, _, err := s.parse("", "k", ref)
+		if err != nil {
+			t.Fatalf("parse(%q) = %v", ref, err)
+		}
+		return sn, gen
+	}
+	pinOf := func(ref string) string { _, v := secretstore.SplitVersion(ref); return v }
+
+	t.Run("a confirmed first write is pinned with no listing", func(t *testing.T) {
+		f, s := setup(t)
+		w, err := s.PutVersion(t.Context(), "", "k", "", []byte("v"), false)
+		if err != nil || !versionRE.MatchString(pinOf(w.Ref)) || len(w.Extra) != 0 || len(w.Superseded) != 0 || lists(f) != 0 {
+			t.Fatalf("PutVersion = (%+v, %v), %d listings; want a pin, no listing", w, err, lists(f))
+		}
+	})
+	t.Run("a lost reply, then a confirmed retry, pins the confirmed id", func(t *testing.T) {
+		f, s := setup(t)
+		withLock(f, func() { f.loseSetReplies = 1 })
+		w, err := s.PutVersion(t.Context(), "", "k", "", []byte("v"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sn, _ := genOf(t, s, w.Ref)
+		ids := storedVersions(f, sn)
+		if len(ids) != 2 || pinOf(w.Ref) != ids[1] || len(w.Extra) != 1 || w.Extra[0] != ids[0] || puts(f) != 2 || lists(f) != 1 {
+			t.Fatalf("PutVersion = %+v over versions %v (%d PUTs, %d listings); want the confirmed id pinned, Extra = the first", w, ids, puts(f), lists(f))
+		}
+	})
+	t.Run("an undecodable 2xx resolves", func(t *testing.T) {
+		f, s := setup(t)
+		withLock(f, func() { f.garbleSet = true })
+		w, err := s.PutVersion(t.Context(), "", "k", "", []byte("v"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sn, _ := genOf(t, s, w.Ref)
+		if ids := storedVersions(f, sn); len(ids) != 1 || pinOf(w.Ref) != ids[0] || lists(f) != 1 {
+			t.Fatalf("PutVersion = %+v over %v, %d listings; want the stored version pinned", w, ids, lists(f))
+		}
+	})
+	t.Run("a foreign id resolves", func(t *testing.T) {
+		f, s := setup(t)
+		withLock(f, func() { f.setID = func(_, version string) string { return f.id("secrets", "someone-else", version) } })
+		w, err := s.PutVersion(t.Context(), "", "k", "", []byte("v"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sn, _ := genOf(t, s, w.Ref)
+		if ids := storedVersions(f, sn); len(ids) != 1 || pinOf(w.Ref) != ids[0] || lists(f) != 1 {
+			t.Fatalf("PutVersion = %+v over %v, %d listings; want the stored version pinned", w, ids, lists(f))
+		}
+	})
+	t.Run("every reply lost resolves to the newest", func(t *testing.T) {
+		f, s := setup(t)
+		withLock(f, func() { f.loseSetReplies = 4 })
+		w, err := s.PutVersion(t.Context(), "", "k", "", []byte("v"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sn, _ := genOf(t, s, w.Ref)
+		ids := storedVersions(f, sn)
+		if len(ids) != 4 || pinOf(w.Ref) != ids[3] || len(w.Extra) != 3 || puts(f) != 4 || lists(f) != 1 {
+			t.Fatalf("PutVersion = %+v over %v (%d PUTs, %d listings); want the newest pinned, the other three Extra", w, ids, puts(f), lists(f))
+		}
+		for _, id := range ids[:3] {
+			if !slices.Contains(w.Extra, id) {
+				t.Fatalf("Extra %v misses %s", w.Extra, id)
+			}
+		}
+	})
+	t.Run("a token failure before any send does not resolve", func(t *testing.T) {
+		f, s := setup(t)
+		s.c.mu.Lock()
+		s.c.refreshAt = time.Time{} // the next call exchanges
+		s.c.mu.Unlock()
+		withLock(f, func() { f.tokenForce = slices.Repeat([]tokenAnswer{{400, "invalid_client", ""}}, 4) })
+		_, err := s.PutVersion(t.Context(), "", "k", "", []byte("v"), false)
+		if !errors.Is(err, secretstore.ErrUnavailable) || puts(f) != 0 || lists(f) != 0 {
+			t.Fatalf("PutVersion = %v, %d PUTs, %d listings; want the token failure, nothing sent", err, puts(f), lists(f))
+		}
+	})
+	t.Run("a transient answer then a 401 whose refresh fails resolves", func(t *testing.T) {
+		f, s := setup(t)
+		s.c.lastAttempt = time.Time{} // the 401 may refresh
+		withLock(f, func() {
+			f.force = []int{http.StatusServiceUnavailable}
+			f.tokenForce = []tokenAnswer{{400, "invalid_client", ""}}
+			f.after = func(r *http.Request) {
+				if r.Method == http.MethodPut {
+					f.mu.Lock()
+					f.tokens, f.after = map[string]bool{}, nil // every token revoked
+					f.mu.Unlock()
+				}
+			}
+		})
+		_, err := s.PutVersion(t.Context(), "", "k", "", []byte("v"), false)
+		if err == nil || puts(f) != 2 || lists(f) != 1 {
+			t.Fatalf("PutVersion = %v, %d PUTs, %d listings; want an error after one lookup", err, puts(f), lists(f))
+		}
+	})
+	for _, status := range []int{http.StatusBadRequest, http.StatusForbidden} {
+		t.Run("a first-attempt "+strconv.Itoa(status)+" does not resolve", func(t *testing.T) {
+			f, s := setup(t)
+			withLock(f, func() { f.force = []int{status} })
+			_, err := s.PutVersion(t.Context(), "", "k", "", []byte("v"), false)
+			if statusOf(err) != status || puts(f) != 1 || lists(f) != 0 {
+				t.Fatalf("PutVersion = %v, %d PUTs, %d listings; want the %d, no listing", err, puts(f), lists(f), status)
+			}
+		})
+	}
+	t.Run("a first-attempt 409 takes the next generation with no purge", func(t *testing.T) {
+		f, s := setup(t)
+		withLock(f, func() { f.force = []int{http.StatusConflict} })
+		w, err := s.PutVersion(t.Context(), "", "k", "", []byte("v"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, gen := genOf(t, s, w.Ref); gen != gen0+1 || puts(f) != 2 || lists(f) != 0 || f.count("DELETE") != 0 {
+			t.Fatalf("PutVersion = %+v (gen %d, want %d), %d PUTs, %d listings, %d DELETEs", w, gen, gen0+1, puts(f), lists(f), f.count("DELETE"))
+		}
+	})
+	t.Run("a retried 409 with nothing found takes the next generation", func(t *testing.T) {
+		f, s := setup(t)
+		withLock(f, func() { f.force = []int{http.StatusServiceUnavailable, http.StatusConflict} })
+		w, err := s.PutVersion(t.Context(), "", "k", "", []byte("v"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, gen := genOf(t, s, w.Ref); gen != gen0+1 || puts(f) != 3 || lists(f) != 1 || f.count("DELETE") != 0 {
+			t.Fatalf("PutVersion = %+v (gen %d, want %d), %d PUTs, %d listings, %d DELETEs", w, gen, gen0+1, puts(f), lists(f), f.count("DELETE"))
+		}
+	})
+	t.Run("a failed lookup wraps both errors", func(t *testing.T) {
+		f, s := setup(t)
+		withLock(f, func() {
+			f.setID = func(_, version string) string { return f.id("secrets", "someone-else", version) }
+			f.after = func(r *http.Request) {
+				if r.Method == http.MethodPut {
+					f.mu.Lock()
+					f.force, f.after = slices.Repeat([]int{http.StatusServiceUnavailable}, 4), nil
+					f.mu.Unlock()
+				}
+			}
+		})
+		w, err := s.PutVersion(t.Context(), "", "k", "", []byte("v"), false)
+		if w.Ref != "" || !errors.Is(err, secretstore.ErrUnavailable) || !strings.Contains(err.Error(), "not confirmed") || !strings.Contains(err.Error(), "503") {
+			t.Fatalf("PutVersion = (%+v, %v); want both failures, transient", w, err)
+		}
+	})
+	t.Run("the caller's deadline bounds the save", func(t *testing.T) {
+		f, s := setup(t)
+		release := make(chan struct{})
+		defer close(release)
+		withLock(f, func() {
+			f.before = func(r *http.Request) {
+				if r.Method == http.MethodPut {
+					<-release
+				}
+			}
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		w, err := s.PutVersion(ctx, "", "k", "", []byte("v"), false)
+		if err == nil || w.Ref != "" || time.Since(start) > 5*time.Second {
+			t.Fatalf("PutVersion = (%+v, %v) after %v; want an error by the deadline", w, err, time.Since(start))
+		}
+	})
+	t.Run("a disabled version is not pinned", func(t *testing.T) {
+		f, s := setup(t)
+		withLock(f, func() { f.createDisabled = true })
+		w, err := s.PutVersion(t.Context(), "", "k", "", []byte("v"), false)
+		if err == nil || w.Ref != "" || !strings.Contains(err.Error(), "disabled") || lists(f) != 1 {
+			t.Fatalf("PutVersion = (%+v, %v), %d listings; want no pin after one lookup", w, err, lists(f))
+		}
+	})
+	for name, force := range map[string][]int{"first": {http.StatusNotFound}, "retried": {http.StatusServiceUnavailable, http.StatusNotFound}} {
+		t.Run("a "+name+" 404 with nothing found is an error", func(t *testing.T) {
+			f, s := setup(t)
+			withLock(f, func() { f.force = force })
+			w, err := s.PutVersion(t.Context(), "", "k", "", []byte("v"), false)
+			wantLists := len(force) - 1
+			if err == nil || w.Ref != "" || !strings.Contains(err.Error(), "404") || lists(f) != wantLists {
+				t.Fatalf("PutVersion = (%+v, %v), %d listings; want an error naming the 404, %d listings", w, err, lists(f), wantLists)
+			}
+		})
+	}
+	t.Run("three 409s then a success", func(t *testing.T) {
+		f, s := setup(t)
+		withLock(f, func() { f.force = slices.Repeat([]int{http.StatusConflict}, 3) })
+		if _, err := s.PutVersion(t.Context(), "", "k", "", []byte("v"), false); err != nil || puts(f) != 4 {
+			t.Fatalf("PutVersion = %v after %d PUTs; want success on the fourth", err, puts(f))
+		}
+	})
+	t.Run("four 409s are an error", func(t *testing.T) {
+		f, s := setup(t)
+		withLock(f, func() { f.force = slices.Repeat([]int{http.StatusConflict}, 4) })
+		if _, err := s.PutVersion(t.Context(), "", "k", "", []byte("v"), false); statusOf(err) != http.StatusConflict || puts(f) != 4 {
+			t.Fatalf("PutVersion = %v after %d PUTs; want the 409 after four", err, puts(f))
+		}
+	})
+}
+
+// A save appends only to a generation its row is pinned to.
+func TestPutVersion_AppendsOnlyToAPinnedGeneration(t *testing.T) {
+	f := newFakeKV(t)
+	s := newFakeStore(t, f)
+	ctx := t.Context()
+	at := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	fixClock(s, at, 1)
+	w1, err := s.PutVersion(ctx, "", "k", "", []byte("a"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, v1 := secretstore.SplitVersion(w1.Ref)
+	w2, err := s.PutVersion(ctx, "", "k", w1.Ref, []byte("b"), false)
+	if o2, _ := secretstore.SplitVersion(w2.Ref); err != nil || secretstore.RefObject(w2.Ref) != secretstore.RefObject(w1.Ref) || !strings.HasSuffix(o2, "#2") || !slices.Equal(w2.Superseded, []string{v1}) {
+		t.Fatalf("a pinned prev: (%+v, %v); want an append at #2 superseding %s", w2, err, v1)
+	}
+	unpinned, _ := secretstore.SplitVersion(w2.Ref)
+	fixClock(s, at.Add(time.Millisecond), 1)
+	w3, err := s.PutVersion(ctx, "", "k", unpinned, []byte("c"), false)
+	if err != nil || secretstore.RefObject(w3.Ref) == secretstore.RefObject(w2.Ref) || len(w3.Superseded) != 0 {
+		t.Fatalf("an unpinned prev: (%+v, %v); want a new generation superseding nothing", w3, err)
+	}
+	fixClock(s, at.Add(2*time.Millisecond), 1)
+	w4, err := s.PutVersion(ctx, "", "k", w3.Ref, []byte("d"), true)
+	if err != nil || secretstore.RefObject(w4.Ref) == secretstore.RefObject(w3.Ref) {
+		t.Fatalf("createOnly: (%+v, %v); want a new generation", w4, err)
+	}
+	s.maxVersions = 1
+	fixClock(s, at.Add(3*time.Millisecond), 1)
+	w5, err := s.PutVersion(ctx, "", "k", w4.Ref, []byte("e"), false)
+	if err != nil || secretstore.RefObject(w5.Ref) == secretstore.RefObject(w4.Ref) || len(w5.Superseded) != 0 {
+		t.Fatalf("a full generation: (%+v, %v); want a new generation", w5, err)
+	}
+	// The clock behind the unpinned prev's own generation: old+1.
+	_, old, _, _ := s.parse("", "k", w5.Ref)
+	fixClock(s, at.Add(-time.Hour), 1)
+	back, _ := secretstore.SplitVersion(w5.Ref)
+	w6, err := s.PutVersion(ctx, "", "k", back, []byte("f"), false)
+	if _, gen, _, perr := s.parse("", "k", w6.Ref); err != nil || perr != nil || gen != old+1 {
+		t.Fatalf("clock behind: (%+v, %v); want generation %d", w6, err, old+1)
+	}
+}
+
+// A fresh generation is the Unix millisecond above 20 random bits, or
+// old+1 when that is larger.
+func TestNewGen_LayoutAndOrder(t *testing.T) {
+	f := newFakeKV(t)
+	s := newFakeStore(t, f)
+	at := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	fixClock(s, at, 0xabcde)
+	g := s.newGen(0)
+	if g != at.UnixMilli()<<20|0xabcde {
+		t.Fatalf("newGen = %d; want ms<<20 | r = %d", g, at.UnixMilli()<<20|0xabcde)
+	}
+	if n := len(strconv.FormatInt(g, 36)); n != 12 {
+		t.Fatalf("generation %d is %d base36 characters; want 12", g, n)
+	}
+	if g <= at.Unix() {
+		t.Fatal("a new generation is not above an earlier release's Unix-second generation")
+	}
+	if _, got, _, err := s.parse("", "k", s.ref(s.secretName("", "k", g), 1)); err != nil || got != g {
+		t.Fatalf("parse round trip = (%d, %v); want %d", got, err, g)
+	}
+	if got := s.newGen(g + 100); got != g+101 {
+		t.Fatalf("newGen with the clock behind = %d; want old+1 = %d", got, g+101)
+	}
+	fixClock(s, at, 0xabcdf)
+	if s.newGen(0) == g {
+		t.Fatal("the same millisecond with other bits gave the same generation")
+	}
+	fixClock(s, at, 0xfff00000|0xabcde) // only the low 20 bits count
+	if s.newGen(0) != g {
+		t.Fatal("bits above the low 20 changed the generation")
+	}
+
+	long := newFakeStore(t, f, func(c *Config) { c.Prefix = strings.Repeat("a", 63) })
+	fixClock(long, time.UnixMilli(1<<43-1), 1<<20-1)
+	lg := long.newGen(0)
+	name := long.secretName("", "op", lg) // kind operator
+	if lg <= 0 || len(name) > 120 || !kvNameRE.MatchString(name) || !strings.Contains(name, "-operator-") {
+		t.Fatalf("the longest name %q (%d characters, generation %d); want <= 120 and valid", name, len(name), lg)
+	}
+	if _, got, _, err := long.parse("", "op", long.ref(name, 1)); err != nil || got != lg {
+		t.Fatalf("the longest name's round trip = (%d, %v)", got, err)
+	}
+
+	// A 409 on a deleted name takes another generation, with no purge.
+	ref, err := s.Put(t.Context(), "", "k", "", []byte("old"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sn, _, _, _ := s.parse("", "k", ref)
+	f.mu.Lock()
+	f.deleted[sn] = f.secrets[sn]
+	delete(f.secrets, sn)
+	f.mu.Unlock()
+	w, err := s.PutVersion(t.Context(), "", "k", ref, []byte("new"), false)
+	if err != nil || secretstore.RefObject(w.Ref) == secretstore.RefObject(ref) || f.count("DELETE") != 0 {
+		t.Fatalf("PutVersion over a deleted name = (%+v, %v), %d DELETEs; want another generation, no purge", w, err, f.count("DELETE"))
+	}
+}
+
+// A pinned ref reads its version, never the newest.
+func TestGet_ReadsThePinNotTheNewest(t *testing.T) {
+	f := newFakeKV(t)
+	s := newFakeStore(t, f)
+	ctx := t.Context()
+	ref, err := s.Put(ctx, "alice", "pat", "", []byte("a"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PutVersion(ctx, "alice", "pat", ref, []byte("b"), false); err != nil { // newer, enabled, bound
+		t.Fatal(err)
+	}
+	if v, err := s.Get(ctx, "alice", "pat", ref); err != nil || string(v) != "a" {
+		t.Fatalf("Get(pinned) = (%q, %v); want the pinned value", v, err)
+	}
+	object, _ := secretstore.SplitVersion(ref)
+	if v, err := s.Get(ctx, "alice", "pat", object); err != nil || string(v) != "b" {
+		t.Fatalf("Get(unpinned) = (%q, %v); want the newest", v, err)
+	}
+}
+
+// ErrVersionGone is only a version deleted (404) or disabled (403
+// SecretDisabled); any other refusal is not.
+func TestGet_OnlyAGoneVersionIsErrVersionGone(t *testing.T) {
+	f := newFakeKV(t)
+	s := newFakeStore(t, f)
+	ctx := t.Context()
+	put := func(name string) (string, string) {
+		ref, err := s.Put(ctx, "", name, "", []byte("v"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sn, _, _, _ := s.parse("", name, ref)
+		return ref, sn
+	}
+	ref, _ := put("a") // a pin the vault never held
+	object, _ := secretstore.SplitVersion(ref)
+	if _, err := s.Get(ctx, "", "a", object+"@"+strings.Repeat("0", 32)); !errors.Is(err, secretstore.ErrVersionGone) {
+		t.Errorf("pinned 404 = %v; want ErrVersionGone", err)
+	}
+	ref, sn := put("b")
+	_, v := secretstore.SplitVersion(ref)
+	if err := s.Disable(ctx, "", "b", ref, []string{v}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Get(ctx, "", "b", ref); !errors.Is(err, secretstore.ErrVersionGone) || !errors.Is(err, kek.ErrAccess) {
+		t.Errorf("pinned 403 SecretDisabled = %v; want ErrVersionGone, still matching kek.ErrAccess", err)
+	}
+	ref, sn = put("c")
+	object, _ = secretstore.SplitVersion(ref)
+	f.mu.Lock()
+	delete(f.secrets, sn)
+	f.mu.Unlock()
+	if _, err := s.Get(ctx, "", "c", object); !errors.Is(err, secretstore.ErrVersionGone) {
+		t.Errorf("unpinned 404 = %v; want ErrVersionGone", err)
+	}
+	ref, sn = put("d")
+	f.mu.Lock()
+	f.denyPath = sn
+	f.mu.Unlock()
+	if _, err := s.Get(ctx, "", "d", ref); err == nil || errors.Is(err, secretstore.ErrVersionGone) || statusOf(err) != http.StatusForbidden || innerCode(err) != "ForbiddenByRbac" {
+		t.Errorf("403 ForbiddenByRbac = %v; want a refusal that is not ErrVersionGone", err)
+	}
+}
+
+// Disable turns off exactly the versions named, of the row's own secret.
+func TestDisable_TouchesOnlyTheNamedVersions(t *testing.T) {
+	f := newFakeKV(t)
+	s := newFakeStore(t, f)
+	ctx := t.Context()
+	prev := ""
+	for _, v := range []string{"a", "b", "c"} {
+		w, err := s.PutVersion(ctx, "alice", "pat", prev, []byte(v), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prev = w.Ref
+	}
+	sn, _, _, _ := s.parse("alice", "pat", prev)
+	ids := storedVersions(f, sn)
+	patches := f.count("PATCH")
+	if err := s.Disable(ctx, "alice", "pat", prev, []string{ids[0], "NOT-A-VERSION", strings.Repeat("0", 32)}); err != nil {
+		t.Fatalf("Disable = %v; want a 404 counted as done", err)
+	}
+	if versionEnabled(f, sn, ids[0]) || !versionEnabled(f, sn, ids[1]) || !versionEnabled(f, sn, ids[2]) {
+		t.Fatalf("after Disable(%s): want only it disabled", ids[0])
+	}
+	if n := f.count("PATCH") - patches; n != 2 {
+		t.Fatalf("%d PATCHes; want 2 (the malformed id skipped)", n)
+	}
+	patches = f.count("PATCH")
+	if err := s.Disable(ctx, "bob", "pat", prev, []string{ids[1]}); err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("Disable through another row = %v; want a refusal", err)
+	}
+	if f.count("PATCH") != patches || !versionEnabled(f, sn, ids[1]) {
+		t.Fatal("a refused ref still disabled a version")
+	}
+}
+
+// Check of a pinned ref needs that version listed, enabled and bound.
+func TestCheck_PinnedVersion(t *testing.T) {
+	f := newFakeKV(t)
+	s := newFakeStore(t, f)
+	ctx := t.Context()
+	w1, err := s.PutVersion(ctx, "", "k", "", []byte("a"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w2, err := s.PutVersion(ctx, "", "k", w1.Ref, []byte("b"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Check(ctx, "", "k", w1.Ref); err != nil {
+		t.Fatalf("Check of an enabled, bound pin that is not the newest = %v", err)
+	}
+	object, v1 := secretstore.SplitVersion(w1.Ref)
+	if err := s.Check(ctx, "", "k", object+"@"+strings.Repeat("0", 32)); err == nil {
+		t.Fatal("Check accepted a pin the listing does not hold")
+	}
+	if err := s.Disable(ctx, "", "k", w1.Ref, []string{v1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Check(ctx, "", "k", w1.Ref); err == nil {
+		t.Fatal("Check accepted a disabled pin")
+	}
+	sn, _, _, _ := s.parse("", "k", w2.Ref)
+	f.mu.Lock()
+	sec := f.secrets[sn]
+	sec.versions[len(sec.versions)-1].tags[tagName] = "other"
+	f.mu.Unlock()
+	if err := s.Check(ctx, "", "k", w2.Ref); err == nil || !strings.Contains(err.Error(), tagName) {
+		t.Fatalf("Check of a pin bound to another row = %v; want a refusal naming the tag", err)
+	}
+}
+
+// The object part of a pinned ref is exactly the grammar earlier releases
+// parse; only the "@<version>" is new.
+func TestPutVersion_ObjectPartIsTheOldGrammar(t *testing.T) {
+	f := newFakeKV(t)
+	s := newFakeStore(t, f)
+	ctx := t.Context()
+	old := regexp.MustCompile(`^` + regexp.QuoteMeta(s.vault+"/"+s.stem("alice", "pat")) + `-g[0-9a-z]+#[1-9][0-9]*$`)
+	prev := ""
+	for _, v := range []string{"a", "b"} {
+		w, err := s.PutVersion(ctx, "alice", "pat", prev, []byte(v), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		object, pin := secretstore.SplitVersion(w.Ref)
+		if !old.MatchString(object) || !versionRE.MatchString(pin) || w.Ref != object+"@"+pin {
+			t.Fatalf("ref %q: object %q, pin %q; want the old grammar plus @<version>", w.Ref, object, pin)
+		}
+		sn1, g1, n1, err1 := s.parse("alice", "pat", object)
+		sn2, g2, n2, err2 := s.parse("alice", "pat", w.Ref)
+		if err1 != nil || err2 != nil || sn1 != sn2 || g1 != g2 || n1 != n2 || secretstore.RefObject(object) != secretstore.RefObject(w.Ref) {
+			t.Fatalf("parse of the object and of the pinned ref differ: (%s %d %d %v), (%s %d %d %v)", sn1, g1, n1, err1, sn2, g2, n2, err2)
+		}
+		if a, _ := s.Ref("alice", "pat", object); a != s.vault+"/"+sn1 {
+			t.Fatalf("Ref(%q) = %q", object, a)
+		}
+		prev = w.Ref
+	}
+}
+
+// A version a short listing leaves out is not superseded, so it is not
+// disabled; the row still reads exactly its pin.
+func TestPutVersion_AShortListingOnlyDisablesFewer(t *testing.T) {
+	f := newFakeKV(t)
+	s := newFakeStore(t, f)
+	ctx := t.Context()
+	w1, err := s.PutVersion(ctx, "", "k", "", []byte("a"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w2, err := s.PutVersion(ctx, "", "k", w1.Ref, []byte("b"), false) // both left enabled
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, v1 := secretstore.SplitVersion(w1.Ref)
+	_, v2 := secretstore.SplitVersion(w2.Ref)
+	f.mu.Lock()
+	f.hideVersions = map[string]bool{v1: true}
+	f.mu.Unlock()
+	ref, err := s.Put(ctx, "", "k", w2.Ref, []byte("c"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sn, _, _, _ := s.parse("", "k", ref)
+	if !versionEnabled(f, sn, v1) || versionEnabled(f, sn, v2) {
+		t.Fatalf("after a listing without %s: want it still enabled and %s disabled", v1, v2)
+	}
+	if v, err := s.Get(ctx, "", "k", ref); err != nil || string(v) != "c" {
+		t.Fatalf("Get = (%q, %v); want the pin's value", v, err)
+	}
+}
+
+// A Delete under KeepRecoverable soft-deletes and never purges, even
+// with PurgeAuto; without it, the purge runs as configured.
+func TestDelete_KeepRecoverableNeverPurges(t *testing.T) {
+	f := newFakeKV(t)
+	s := newFakeStore(t, f, func(c *Config) { c.Purge = PurgeAuto })
+	ref, err := s.Put(t.Context(), "", "kept", "", []byte("v"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sn, _, _, _ := s.parse("", "kept", ref)
+	ctx, rep := secretstore.WithDeleteReport(t.Context())
+	if err := s.Delete(secretstore.WithKeepRecoverable(ctx), "", "kept", ref); err != nil {
+		t.Fatalf("Delete = %v", err)
+	}
+	f.mu.Lock()
+	_, soft := f.deleted[sn]
+	f.mu.Unlock()
+	if !soft || f.count("DELETE /secrets/") != 1 || f.count("DELETE /deletedsecrets/") != 0 || rep.Purged || rep.RecoverableDays != 90 {
+		t.Fatalf("Delete under KeepRecoverable: soft-deleted %v, %d purges, report %+v; want kept, no purge, 90 days", soft, f.count("DELETE /deletedsecrets/"), *rep)
+	}
+
+	ref, err = s.Put(t.Context(), "", "gone", "", []byte("v"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sn, _, _, _ = s.parse("", "gone", ref)
+	ctx, rep = secretstore.WithDeleteReport(t.Context())
+	if err := s.Delete(ctx, "", "gone", ref); err != nil {
+		t.Fatalf("Delete = %v", err)
+	}
+	f.mu.Lock()
+	_, soft = f.deleted[sn]
+	f.mu.Unlock()
+	if soft || !rep.Purged {
+		t.Fatalf("Delete without the flag: soft-deleted %v, report %+v; want it purged", soft, *rep)
 	}
 }
