@@ -183,7 +183,7 @@ test.describe("Admin Drives: team drives", () => {
     await openDrives(page);
     await page.getByRole("button", { name: DRIVES.NEW_CTA, exact: true }).click();
     const ed = editor(page);
-    await ed.getByLabel(DRIVES.FIELD_NAME).fill("shared-notes");
+    await ed.getByLabel(DRIVES.FIELD_NAME, { exact: true }).fill("shared-notes");
     await ed.getByRole("switch", { name: DRIVES.FIELD_TEAM }).click();
     await expect(ed.getByRole("switch", { name: DRIVES.FIELD_TEAM_WRITE })).toHaveAttribute("aria-checked", "false");
     await ed.getByRole("textbox", { name: PERM.SUBJECT_GROUP }).fill("data-team");
