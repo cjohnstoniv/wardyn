@@ -55,6 +55,14 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Correction to the 0.12.0-rc.1 notes on the AWS sign-in: when the provider pins no account and role, Wardyn uses the only available pair or asks you to choose among several.
 - Correction to the 0.12.0-rc.1 Known issue on the agent images' Debian packages: the HIGH CVEs with no fixed Debian version are the ones the 0.11.0 agent image scan reported in git (`1:2.47.3-0+deb13u1`, the version Debian trixie lists) and in libexpat1, libacl1, libattr1 and libsasl2-2. The agent images are built from the same Debian trixie base and are expected to carry them.
 
+### Corrections to the 0.11.3 notes
+
+- Correction to the 0.11.3 notes on identity controllers: the notes said to mint a controller's token only once every replica is upgraded. Create the controller itself only then, too: an older replica treats a controller as an ordinary identity, so a workload binding or an inbound trust could be created on it there. See [identity controllers](docs/operations/api-tokens.md#identity-controllers).
+
+### Corrections to the 0.11.2 notes
+
+- Correction to the 0.11.2 notes on the Kubernetes per-class NetworkPolicy canary: a class the canary does not prove is withdrawn unless an override admits it. With `WARDYN_K8S_ALLOW_UNENFORCED_NETPOL` set, a class whose check found NetworkPolicy not enforced is still offered for plain sandboxes; with `WARDYN_K8S_ACK_AMBIENT_DEFAULT_DENY`, an acknowledged class is still offered. Neither override applies with the agent-sandbox runtime, and a check that fails for any other reason still withdraws the class.
+
 ## [0.12.0-rc.1] — 2026-12-14
 
 ### Defaults changed by this upgrade
