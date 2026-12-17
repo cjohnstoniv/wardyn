@@ -78,10 +78,11 @@ func extErr(ref string, err error) error {
 // it, holding the row's lock throughout: two Puts for one row never interleave
 // their store writes (with azurekv that could leave no version enabled). It
 // answers once the row write is done. If the row cannot be written, a value in
-// an object the row never pointed to is removed again rather than orphaned.
+// an object the row never pointed to is removed again rather than orphaned (a
+// store that records versions disables the new version instead: putVersioned).
 // When the row moves to a new object (azurekv's generation rollover), the old
-// one is removed after the row points away from it. Both removals run after
-// the Put returns (afterPut).
+// one is removed after the row points away from it. Those removals run after
+// the Put returns (afterPut), under a budget of their own.
 func (s *Store) putExternal(ctx context.Context, name string, value []byte) error {
 	done, err := startPut(s.pool)
 	if err != nil {
@@ -425,10 +426,16 @@ func CloseAfterCleanUps(pool interface{ Close() }, bound time.Duration) {
 	pool.Close()
 }
 
-// bounded bounds one store-mode write, including the wait for the row's
-// lock, at six times the per-call timeout: it holds a pooled connection and
-// lock for its whole store conversation, which an outage (retries,
-// Retry-After, purge waits) would otherwise stretch to minutes.
+// bounded gives one phase of a store-mode write six times the per-call
+// timeout: it holds a pooled connection and lock for its whole store
+// conversation, which an outage (retries, Retry-After, purge waits) would
+// otherwise stretch to minutes. A save has two such phases before it answers.
+// The first runs on the caller's context: the wait for the row's lock and the
+// write to the store. The second runs on a context detached from the caller's,
+// with a budget of its own: the row write, its commit and a versioned save's
+// disabling, so a caller's deadline cannot strand a value the store already
+// serves. The removal of the old object comes after the Put has answered
+// (afterPut) and has a third budget; the Put does not wait for it.
 func (s *Store) bounded(ctx context.Context) (context.Context, context.CancelFunc) {
 	t := s.extTimeout
 	if t <= 0 {

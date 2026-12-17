@@ -59,6 +59,7 @@ type pinExt struct {
 	disables  []pinDisable
 	deletes   []pinDelete
 	onGet     func() // runs once, in the first Get, before it answers
+	seen      func() // runs in every Get, before it answers
 	getErr    map[string]error
 	onDisable func()
 	ignoreRef bool // Ref derives the object from (owner, name) alone, as Vault's does
@@ -127,9 +128,12 @@ func (p *pinExt) Disable(_ context.Context, _, _, ref string, versions []string)
 func (p *pinExt) Get(_ context.Context, _, _, ref string) ([]byte, error) {
 	obj, ver := secretstore.SplitVersion(ref)
 	p.mu.Lock()
-	hook := p.onGet
+	hook, seen := p.onGet, p.seen
 	p.onGet = nil
 	p.mu.Unlock()
+	if seen != nil {
+		seen()
+	}
 	if hook != nil {
 		hook()
 	}
@@ -296,6 +300,18 @@ func TestPinnedVersion_AnyRewriteWithoutANewPinClearsIt(t *testing.T) {
 	exec(`UPDATE secrets SET enc_version=1, kek_id='age:x', wrapped_dek='\x01'::bytea, ciphertext='\x02'::bytea WHERE owned_by='alice' AND name='convert'`)
 	cleared("convert", "age:x")
 
+	// Each column the trigger watches, changed alone.
+	for _, c := range []struct{ name, set string }{
+		{"enconly", `enc_version=1`},
+		{"cipheronly", `ciphertext='\x02'::bytea`},
+		{"kekonly", `kek_id='pinkv:other'`},
+		{"revonly", `value_rev=DEFAULT`},
+	} {
+		seed(c.name)
+		exec(`UPDATE secrets SET ` + c.set + ` WHERE owned_by='alice' AND name='` + c.name + `'`)
+		cleared(c.name, "")
+	}
+
 	// Not a rewrite of the value: the pin stays.
 	seed("used")
 	exec(`UPDATE secrets SET last_used_at=now() WHERE owned_by='alice' AND name='used'`)
@@ -423,6 +439,7 @@ func TestGet_FollowsAChangedRowOnlyOnVersionGone(t *testing.T) {
 		wantVal string // "" for a refusal
 		wantErr error
 		wantRef string // the row NoteRow recorded
+		opens   int    // how many times the store was opened
 	}{
 		{
 			name: "a changed row is followed",
@@ -432,12 +449,14 @@ func TestGet_FollowsAChangedRowOnlyOnVersionGone(t *testing.T) {
 			},
 			wantVal: "newer",
 			wantRef: "pinkv:kv/alice/tok-g2#1@" + pinV2,
+			opens:   2,
 		},
 		{
 			name:    "an unchanged row",
 			arrange: func(*testing.T, *Store, *pgxpool.Pool, *pinExt) func() { return nil },
 			wantErr: secretstore.ErrVersionGone,
 			wantRef: "pinkv:kv/alice/tok-g1#1@" + pinV1,
+			opens:   1,
 		},
 		{
 			name: "a refusal that is not a gone version",
@@ -448,6 +467,7 @@ func TestGet_FollowsAChangedRowOnlyOnVersionGone(t *testing.T) {
 			},
 			wantErr: kek.ErrAccess,
 			wantRef: "pinkv:kv/alice/tok-g1#1@" + pinV1,
+			opens:   1,
 		},
 		{
 			name: "the re-read fails",
@@ -456,6 +476,7 @@ func TestGet_FollowsAChangedRowOnlyOnVersionGone(t *testing.T) {
 			},
 			wantErr: secretstore.ErrVersionGone,
 			wantRef: "pinkv:kv/alice/tok-g1#1@" + pinV1,
+			opens:   1,
 		},
 		{
 			name: "the row was deleted",
@@ -468,6 +489,7 @@ func TestGet_FollowsAChangedRowOnlyOnVersionGone(t *testing.T) {
 			},
 			wantErr: secretstore.ErrVersionGone,
 			wantRef: "pinkv:kv/alice/tok-g1#1@" + pinV1,
+			opens:   1,
 		},
 		{
 			name: "the row now belongs to another owner",
@@ -484,6 +506,7 @@ func TestGet_FollowsAChangedRowOnlyOnVersionGone(t *testing.T) {
 			owner:   "operator",
 			wantErr: secretstore.ErrVersionGone,
 			wantRef: "pinkv:kv/operator/tok-g1#1@" + pinV1,
+			opens:   1,
 		},
 		{
 			name: "a second gone version",
@@ -492,6 +515,7 @@ func TestGet_FollowsAChangedRowOnlyOnVersionGone(t *testing.T) {
 			},
 			wantErr: secretstore.ErrVersionGone,
 			wantRef: "pinkv:kv/alice/tok-g1#1@" + pinV1,
+			opens:   2,
 		},
 		{
 			name: "the second open is unavailable",
@@ -502,6 +526,7 @@ func TestGet_FollowsAChangedRowOnlyOnVersionGone(t *testing.T) {
 			},
 			wantErr: secretstore.ErrVersionGone,
 			wantRef: "pinkv:kv/alice/tok-g1#1@" + pinV1,
+			opens:   2,
 		},
 	}
 	for _, tc := range tests {
@@ -528,6 +553,12 @@ func TestGet_FollowsAChangedRowOnlyOnVersionGone(t *testing.T) {
 			ext.onGet = hook
 			ext.mu.Unlock()
 			sctx, row := secretstore.SiteAudited(rctx)
+			// NoteRow runs after the open, once, for the row returned: no
+			// open of a followed row has seen a noted row.
+			var noted []bool
+			ext.mu.Lock()
+			ext.seen = func() { noted = append(noted, row.Found) }
+			ext.mu.Unlock()
 			got, err := s.For("alice").Get(sctx, "tok")
 			if tc.wantErr == nil {
 				if err != nil || string(got) != tc.wantVal {
@@ -540,6 +571,9 @@ func TestGet_FollowsAChangedRowOnlyOnVersionGone(t *testing.T) {
 				if tc.wantErr == secretstore.ErrVersionGone && !strings.Contains(err.Error(), pinV1) {
 					t.Fatalf("Get returned %v; want the first open's error, which names %s", err, pinV1)
 				}
+			}
+			if len(noted) != tc.opens || slices.Contains(noted, true) {
+				t.Fatalf("Get opened the store %d times, with the row already noted at %v; want %d opens, none after a NoteRow", len(noted), noted, tc.opens)
 			}
 			if row.Ref != tc.wantRef || !row.Found {
 				t.Fatalf("NoteRow recorded %+v; want the row with ref %s, once", row, tc.wantRef)
