@@ -53,7 +53,7 @@ func (s *Store) reachable(store string) bool {
 // the ref from the row and checks the value's own binding (rule 16).
 func (s *Store) openExternal(ctx context.Context, e envelope) ([]byte, error) {
 	ref := rowRef(e.ownedBy, e.name)
-	store, loc := splitRef(e.kekID)
+	store, loc := splitRef(e.ref())
 	if !s.reachable(store) {
 		return nil, fmt.Errorf("pg secretstore: %s is stored in %q, which this wardynd is not configured to reach", ref, store)
 	}
@@ -120,6 +120,9 @@ func (s *Store) putExternal(ctx context.Context, name string, value []byte) erro
 	if err != nil {
 		return err
 	}
+	if vs, ok := s.ext.(secretstore.Versioned); ok {
+		return s.putVersioned(ctx, tx, vs, name, prev, value)
+	}
 	loc, err := s.ext.Put(ctx, s.owner, name, prev, value, false)
 	// A partial save (the value served from loc, an earlier version still
 	// enabled) still writes the row, so value_rev moves past every holder of
@@ -129,18 +132,17 @@ func (s *Store) putExternal(ctx context.Context, name string, value []byte) erro
 		return fmt.Errorf("pg secretstore: put %s to %s: %w", ref, s.ext.Name(), err)
 	}
 	partialErr := err
+	// A store that does not record versions must not hand back a pinned ref:
+	// kek_id would carry it, where every reader's parser refuses it.
+	if _, pin := secretstore.SplitVersion(loc); pin != "" {
+		return fmt.Errorf("pg secretstore: put %s: %s returned a ref that names a version (%q), which a store that does not pin versions cannot do, so the row was not written: %w", ref, s.ext.Name(), loc, secretstore.ErrRowNotWritten)
+	}
 	// The vault serves loc from here on: the row write and its commit must land whatever the caller's
 	// deadline does, or value_rev stays behind the served value and an old revision could delete it.
 	// Detached, with the store's own bound (the pattern of :248).
 	wctx, wcancel := s.bounded(context.WithoutCancel(ctx))
 	defer wcancel()
-	_, err = tx.Exec(wctx, `
-		INSERT INTO secrets (owned_by, name, enc_version, kek_id, wrapped_dek, ciphertext, expires_at, advisory_valid_until)
-		VALUES ($1, $2, $3, $4, ''::bytea, ''::bytea, $5, $6)
-		ON CONFLICT (owned_by, name) DO UPDATE
-			SET enc_version=$3, kek_id=$4, wrapped_dek=''::bytea, ciphertext=''::bytea, expires_at=$5, advisory_valid_until=$6, updated_at=now(), value_rev=DEFAULT`,
-		s.owner, name, extVersion, s.ext.Name()+":"+loc, expiresAt(ctx), validUntil(ctx),
-	)
+	err = s.upsertPointer(ctx, wctx, tx, name, loc, "")
 	commitFailed := false
 	if err == nil {
 		err = tx.Commit(wctx)
@@ -181,6 +183,98 @@ func (s *Store) putExternal(ctx context.Context, name string, value []byte) erro
 	// before the removal runs: removeOld leaves an object the row names.
 	s.afterPut(ctx, name, func(ctx context.Context) { s.removeOld(ctx, name, loc) })
 	return fmt.Errorf("pg secretstore: put %s: the value reached %s but the row did not, so it is removed again after this call; if that removal is skipped, cut or fails, `wardynd -reconcile` lists it: %w: %w", ref, s.ext.Name(), secretstore.ErrRowNotWritten, err)
+}
+
+// putVersioned is putExternal for a store that records the exact version each
+// save wrote: the row's kek_id keeps the object, pinned_version the version,
+// and a read opens exactly that version. The caller holds the row's lock in tx.
+//
+// Clean-up depends on what is known of the row write. Disabling runs before
+// Put returns, on a context detached from the caller's; it takes no lock and
+// lists and deletes nothing:
+//   - committed: the versions this save replaced are disabled, and the object
+//     the row moved away from is removed after the Put returns;
+//   - the statement failed (COMMIT was never sent, so a known rollback): the
+//     new version is disabled, no row reads it;
+//   - COMMIT failed (unknown): nothing is touched, since the row may name the
+//     new version.
+func (s *Store) putVersioned(ctx context.Context, tx pgx.Tx, vs secretstore.Versioned, name, prev string, value []byte) error {
+	ref := rowRef(s.owner, name)
+	w, err := vs.PutVersion(ctx, s.owner, name, prev, value, false)
+	if err != nil {
+		return fmt.Errorf("pg secretstore: put %s to %s: %w", ref, s.ext.Name(), err)
+	}
+	loc, pin := secretstore.SplitVersion(w.Ref)
+	if pin == "" {
+		return fmt.Errorf("pg secretstore: put %s: %s returned a ref with no version (%q), so the row was not written: %w", ref, s.ext.Name(), w.Ref, secretstore.ErrRowNotWritten)
+	}
+	// Any attempt of this save that landed stays unpinned, so it is never
+	// read through the row. The row write and its clean-up land whatever the
+	// caller's deadline does, on their own bound.
+	wctx, wcancel := s.bounded(context.WithoutCancel(ctx))
+	defer wcancel()
+	err = s.upsertPointer(ctx, wctx, tx, name, loc, pin)
+	if err != nil {
+		// COMMIT was never sent. Roll back first, so nothing below runs inside
+		// the row's transaction.
+		_ = tx.Rollback(wctx)
+		derr := s.disable(wctx, name, w.Ref, append([]string{pin}, w.Extra...))
+		return fmt.Errorf("pg secretstore: put %s: the row was not written, so the new version was not promoted (%s): %w: %w", ref, disableOutcome(derr, "it was disabled"), secretstore.ErrRowNotWritten, err)
+	}
+	if err := tx.Commit(wctx); err != nil {
+		return fmt.Errorf("pg secretstore: put %s: whether the row now names the new version is unknown; if the commit landed, the new value is served. Nothing was disabled or removed: %w: %w", ref, secretstore.ErrRowNotWritten, err)
+	}
+	if err := s.disable(wctx, name, w.Ref, append(append([]string(nil), w.Superseded...), w.Extra...)); err != nil {
+		slog.Warn("pg secretstore: replaced Key Vault versions may stay enabled; a later save to the same Key Vault name retries them",
+			slog.String("secret", ref), slog.String("store", s.ext.Name()), slog.Any("err", err))
+	}
+	if prev != "" && secretstore.RefObject(loc) != secretstore.RefObject(prev) {
+		// A row no release pinned (saved before pins, or last written by an
+		// older release) moves to a new name once. Its old name is soft-deleted
+		// and never purged, so a restored dump can still reach it; a pinned
+		// row's rollover removes the old name as the store is configured to.
+		prevObject, prevPin := secretstore.SplitVersion(prev)
+		s.afterPut(ctx, name, func(ctx context.Context) {
+			if prevPin == "" {
+				ctx = secretstore.WithKeepRecoverable(ctx)
+			}
+			s.removeOld(ctx, name, prevObject)
+		})
+	}
+	return nil
+}
+
+// disable turns off versions of the object ref names. It touches no row and
+// takes no lock; an empty set is not sent.
+func (s *Store) disable(ctx context.Context, name, ref string, versions []string) error {
+	if len(versions) == 0 {
+		return nil
+	}
+	return s.ext.(secretstore.Versioned).Disable(ctx, s.owner, name, ref, versions)
+}
+
+// disableOutcome words a clean-up's result for the error of a save that was
+// rolled back.
+func disableOutcome(err error, ok string) string {
+	if err == nil {
+		return ok
+	}
+	return fmt.Sprintf("it could not be disabled: %v; no row reads it", err)
+}
+
+// upsertPointer points the row at loc, with the version pin the save recorded
+// ("" for none), inside tx. wctx runs the statement; ctx is the Put's own, which
+// carries the row's expiry. value_rev=DEFAULT takes the row to a new revision,
+// and the pin is always set, so the stale-pin trigger never has to clear it.
+func (s *Store) upsertPointer(ctx, wctx context.Context, tx pgx.Tx, name, loc, pin string) error {
+	_, err := tx.Exec(wctx, `
+		INSERT INTO secrets (owned_by, name, enc_version, kek_id, wrapped_dek, ciphertext, expires_at, advisory_valid_until, pinned_version)
+		VALUES ($1, $2, $3, $4, ''::bytea, ''::bytea, $5, $6, NULLIF($7, ''))
+		ON CONFLICT (owned_by, name) DO UPDATE
+			SET enc_version=$3, kek_id=$4, wrapped_dek=''::bytea, ciphertext=''::bytea, expires_at=$5, advisory_valid_until=$6, updated_at=now(), value_rev=DEFAULT, pinned_version=NULLIF($7, '')`,
+		s.owner, name, extVersion, s.ext.Name()+":"+loc, expiresAt(ctx), validUntil(ctx), pin,
+	)
+	return err
 }
 
 // cleanUps counts the clean-ups afterPut started in this process that have
@@ -374,20 +468,21 @@ func (s *Store) removeOld(ctx context.Context, name, ref string) {
 }
 
 // currentRef is the ref this view's own row points to in the configured
-// external store, or "" when it has no such row.
+// external store, or "" when it has no such row. It carries the row's pinned
+// version ("<object>#<n>@<version>") exactly when the row has one.
 func (s *Store) currentRef(ctx context.Context, tx pgx.Tx, name string) (string, error) {
-	var kekID string
+	var kekID, pin string
 	err := tx.QueryRow(ctx,
-		`SELECT kek_id FROM secrets WHERE owned_by=$1 AND name=$2 AND enc_version=$3`,
+		`SELECT kek_id, COALESCE(pinned_version, '') FROM secrets WHERE owned_by=$1 AND name=$2 AND enc_version=$3`,
 		s.owner, name, extVersion,
-	).Scan(&kekID)
+	).Scan(&kekID, &pin)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
 	if err != nil {
 		return "", fmt.Errorf("pg secretstore: read %s: %w", rowRef(s.owner, name), err)
 	}
-	if store, ref := splitRef(kekID); s.reachable(store) {
+	if store, ref := splitRef(envelope{kekID: kekID, pin: pin}.ref()); s.reachable(store) {
 		return ref, nil
 	}
 	return "", nil
@@ -470,13 +565,13 @@ func (s *Store) Reconcile(ctx context.Context) (ReconcileReport, error) {
 	if s.ext == nil {
 		return rep, fmt.Errorf("pg secretstore: reconcile needs an external store configured")
 	}
-	rows, err := s.pool.Query(ctx, `SELECT owned_by, name, kek_id FROM secrets WHERE enc_version=$1 ORDER BY owned_by, name`, extVersion)
+	rows, err := s.pool.Query(ctx, `SELECT owned_by, name, kek_id, COALESCE(pinned_version, '') FROM secrets WHERE enc_version=$1 ORDER BY owned_by, name`, extVersion)
 	if err != nil {
 		return rep, fmt.Errorf("pg secretstore: reconcile select: %w", err)
 	}
 	all, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (envelope, error) {
 		var e envelope
-		err := r.Scan(&e.ownedBy, &e.name, &e.kekID)
+		err := r.Scan(&e.ownedBy, &e.name, &e.kekID, &e.pin)
 		return e, err
 	})
 	if err != nil {
@@ -564,7 +659,7 @@ func (s *Store) Reconcile(ctx context.Context) (ReconcileReport, error) {
 // one. A store that does not answer aborts the reconcile.
 func (s *Store) dangling(ctx context.Context, e envelope) (string, error) {
 	ref := rowRef(e.ownedBy, e.name)
-	store, loc := splitRef(e.kekID)
+	store, loc := splitRef(e.ref())
 	if !s.reachable(store) {
 		return fmt.Sprintf("%s: stored in %q, which this wardynd is not configured to reach", ref, store), nil
 	}
@@ -590,7 +685,7 @@ func (s *Store) recheckDangling(ctx context.Context, owner, name string) (string
 	}
 	defer release()
 	e := envelope{ownedBy: owner, name: name}
-	err = conn.QueryRow(ctx, `SELECT kek_id FROM secrets WHERE owned_by=$1 AND name=$2 AND enc_version=$3`, owner, name, extVersion).Scan(&e.kekID)
+	err = conn.QueryRow(ctx, `SELECT kek_id, COALESCE(pinned_version, '') FROM secrets WHERE owned_by=$1 AND name=$2 AND enc_version=$3`, owner, name, extVersion).Scan(&e.kekID, &e.pin)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
