@@ -104,8 +104,9 @@ func (s *Store) migrateRow(ctx context.Context, target, owner, name string, onRe
 		after, err := s.prepareMigration(ctx, target, e, onRead)
 		if errors.Is(err, secretstore.ErrVersionGone) {
 			// A save or a rollover may have replaced the version this pass
-			// read the row for: take the row again if it changed.
-			if again, rerr := readRowSnapshot(ctx, s.pool, owner, name, false); rerr == nil && again.revision != e.revision {
+			// read the row for: take the row again if it changed or was
+			// deleted (the next read then finds no row and skips it).
+			if again, rerr := readRowSnapshot(ctx, s.pool, owner, name, false); errors.Is(rerr, pgx.ErrNoRows) || (rerr == nil && again.revision != e.revision) {
 				continue
 			}
 		}
@@ -114,9 +115,11 @@ func (s *Store) migrateRow(ctx context.Context, target, owner, name string, onRe
 		}
 		loc, err := s.commitMigration(ctx, target, e, after)
 		clear(after.ct)
-		// A store that records versions has already disabled what a failed
-		// commit left (commitMigration), and removes nothing by name: the new
-		// name is no row's, and `wardynd -reconcile` lists it.
+		// A store that records versions removes nothing by name here. After a
+		// known rollback commitMigration has already disabled the new version
+		// and its duplicates, so no row reads the new name and `wardynd
+		// -reconcile` lists it. After an unknown commit it disabled nothing,
+		// because the row may name the new version.
 		if _, versioned := s.ext.(secretstore.Versioned); err != nil && loc != "" && !versioned {
 			// Commit may have reached the server despite a lost reply. The
 			// locked cleanup leaves any object the current row still names.
@@ -199,7 +202,10 @@ func (s *Store) commitMigration(ctx context.Context, target string, before rowSn
 	}
 	defer db.Rollback(ctx, tx)
 	if err := replaceSnapshot(ctx, tx, before, after); err != nil {
-		// A known rollback: this save's own version is read by no row.
+		// A known rollback: this save's own version is read by no row. End the
+		// transaction first, so its row locks are not held across the vault
+		// calls; the session lock on conn stays until commitMigration returns.
+		db.Rollback(ctx, tx)
 		s.disableAfterMigration(ctx, before, written, after.pin, true)
 		return loc, err
 	}
