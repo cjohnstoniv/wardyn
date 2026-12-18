@@ -317,12 +317,10 @@ fmt.Println(out.Output, out.Truncated, out.Complete, out.Source)
   `flushed` returns to false only through an audited step: output that arrived after the row was stored marks the
   row `incomplete` and its `run.output.finalize` audit row carries `late_write`; a new cast's part `1` over a
   marked recording carries `late_write` on its `recording.upload` audit row; and a start of the run's agent is
-  audited as that start. A revive whose runner lease fails leaves `recording` output's `flushed` as it was; one that
-  fails once the mark is lifted can leave it false. That `recording.upload` row can be a `failure` and still
-  carry `late_write`, with either store, when a step after the bytes replaced the recording failed. With the `fs`
-  store, which has no transaction, a new cast's part `1` that failed after lifting the mark but before its bytes were
-  in place carries `seal_opened` instead: the recording is as it was, but its mark was lifted, so its output is no
-  longer flushed. One
+  audited as that start. That `recording.upload` row can be a `failure` and still carry `late_write`, with either
+  store, when a step after the bytes replaced the recording failed. With the `fs` store, which has no transaction, a
+  new cast's part `1` that failed after lifting the mark but before its bytes were in place carries `seal_opened`
+  instead: the recording is as it was, but its mark was lifted, so its output is no longer flushed. One
   that failed before lifting the mark carries neither, and the mark stands. The `pg` store undoes an upload that
   failed before its commit, mark included, and that row carries neither. When the server cannot tell whether a step
   took effect (a lost database acknowledgement, or a request cut off mid-step), the row may carry neither.
