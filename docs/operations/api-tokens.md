@@ -569,7 +569,7 @@ Suspend to refusal, for a `PATCH` with `suspended: true` that answered `200`, ma
 | Its API tokens, on any replica | The first request after the `PATCH` commits gets the unknown-token `401`. The identity is read on every request. |
 | A request already past authentication | Its guarded write is refused if it reaches the store after the commit: run create, queued run create, credential writes and prewrapped image registration. |
 | Its live runs | Ended before the `200`, one `run.kill` each. A failure answers `500`, and the same `PATCH` again ends the rest. |
-| Its queued runs | A suspend cancels the queued runs it finds, one `run.kill` each, and a resume does not restart them. A queued run the suspend missed (queued as it landed) fails at its start while the identity is suspended; one whose start comes after a resume starts. A retire cancels them too. |
+| Its queued runs | A suspend cancels the queued runs it finds, one `run.kill` each, and a resume does not restart them. A queued run the suspend missed (queued as it landed) fails at its start while the identity is suspended; one whose start comes after a resume can start. A retire cancels them too. |
 | A workload or bound-namespace launch racing the suspend | Refused when its run is inserted, or ended by the `PATCH`. Before 0.11.3 such a run could survive the `200`. |
 | Its open event streams | End at the next keepalive, within 15 seconds. |
 | Its inbound tokens on another run's inbound app | A new request may reuse a cached session for up to 30 seconds on each replica. An established inbound stream closes at most 30 seconds plus one check after its last good check. A service suspend drops neither. |
