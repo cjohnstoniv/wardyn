@@ -17,6 +17,7 @@ import { MY_POOLS, PICKER, RES, RUNNER_V6 } from "../../wardyn/copy/runner-pools
 import { RUNNER } from "../../wardyn/copy/runners";
 import { Chip } from "../../wardyn/primitives";
 import { Button } from "../../ui/button";
+import { RadioGroup, RadioGroupItem } from "../../ui/radio-group";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../ui/dialog";
 import { KindChip } from "../runners/resource-table";
 import type { MyPool } from "./use-my-pools";
@@ -96,12 +97,18 @@ export function AddRunnerDialog({
           </DialogHeader>
           <p className="text-xs text-muted-foreground">{PICKER.ORDER}</p>
           {candidates.length > 0 ? (
-            <div role="radiogroup" aria-label={PICKER.LIST_LABEL} className="grid gap-2">
+            <RadioGroup
+              name="pick"
+              aria-label={PICKER.LIST_LABEL}
+              value={choice ? `${choice.kind}:${choice.id}` : ""}
+              onValueChange={setPicked}
+              className="gap-2"
+            >
               {candidates.map((c) => {
                 const key = `${c.kind}:${c.id}`;
                 return (
                   <label key={key} className="flex min-w-0 cursor-pointer items-start gap-2 rounded-lg border border-border px-3 py-2.5 text-body">
-                    <input type="radio" name="pick" className="mt-1" value={key} checked={choice === c} onChange={() => setPicked(key)} />
+                    <RadioGroupItem value={key} className="mt-1" />
                     <span className="min-w-0">
                       <span className="flex flex-wrap items-center gap-1.5">
                         <strong className="font-semibold">{c.name}</strong>
@@ -113,7 +120,7 @@ export function AddRunnerDialog({
                   </label>
                 );
               })}
-            </div>
+            </RadioGroup>
           ) : (
             <p className="text-body text-foreground">{hasAny ? PICKER.NOTHING : PICKER.NONE}</p>
           )}

@@ -250,18 +250,13 @@ func (s *Server) keptDriveOfRun(ctx context.Context, ms store.MemberDriveStore, 
 // finishQueuedKeptDrive is the cleanup of the drive a run kept when it ended without starting: it left the queue
 // (cancelled, timed out, aborted by the component fence, ended by its pool's removal), or was ended before any
 // sandbox was asked for (the pending abort, a macOS VM dispatch's returns). It can run long after the run ended: a
-// pool removal ends every waiting run at once and cleans them up one at a time. The statement that ended the run
-// took the claim on the drive in the same statement (store.keptDriveHoldSQL, EndUnstartedRun), and the claim is
-// the run's: it carries the instant the run ended, which no other delete of the drive can, and the issue count
-// the drive had, which must be even (nothing issued). Only that initial claim is finished, past the
-// owner-starting check deleteMemberDrive makes, and a drive it keeps has its claim cleared, which is when the drive
-// is first offered to the owner's other runs. After the first issue the count is odd and a second call finds
-// nothing to act on: only an owner's, an administrator's or the sweep's takeover issues again.
-//
-// A drive with no such claim is kept: the statement found the owner's own delete already holding the drive and
-// left it, or no claim was taken (a failed create, a run that ran). When the owner's delete fails and clears its
-// claim the drive is the owner's, and a later run may have attached it and written to it. The owner's request
-// is what deletes it, or keeps it.
+// pool removal ends every waiting run at once and cleans them up one at a time. The statement that ended the run took
+// the claim on the drive in the same statement (store.keptDriveHoldSQL, EndUnstartedRun), and the claim is the run's:
+// it carries the instant the run ended, which no other delete of the drive can, and the issue count the drive had,
+// which must be even (nothing issued). Only that initial claim is finished, past the owner-starting check
+// deleteMemberDrive makes, and a drive it keeps has its claim cleared, which is when the drive is first offered to
+// the owner's other runs. After the first issue the count is odd and a second call finds nothing to act on: only an
+// owner's, an administrator's or the sweep's takeover issues again.
 func (s *Server) finishQueuedKeptDrive(ctx context.Context, runID uuid.UUID) {
 	ms, ok := s.cfg.Store.(store.MemberDriveStore)
 	if !ok {
@@ -269,6 +264,10 @@ func (s *Server) finishQueuedKeptDrive(ctx context.Context, runID uuid.UUID) {
 	}
 	ctx = context.WithoutCancel(ctx)
 	d, ok := s.keptDriveOfRun(ctx, ms, runID)
+	// A drive with no such claim is kept: the statement found the owner's own delete already holding the drive and
+	// left it, or no claim was taken (a failed create, a run that ran). When the owner's delete fails and clears its
+	// claim the drive is the owner's, and a later run may have attached it and written to it. The owner's request is
+	// what deletes it, or keeps it.
 	if !ok || d.DeleteStartedAt == nil || d.DeleteIssues%2 != 0 {
 		return
 	}

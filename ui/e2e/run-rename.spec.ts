@@ -131,7 +131,7 @@ test.describe("Run rename", () => {
     const renamed = await consoleAPI(page, "PATCH", `/api/v1/runs/${foreignId}/title`, {
       title: "hijacked",
     });
-    // Byte-identical to a missing run — no existence oracle (getRunAuthorized).
+    // Byte-identical to a missing run — no existence oracle (getRunForInspectOrStop).
     const missing = await consoleAPI(page, "PATCH", `/api/v1/runs/${randomUUID()}/title`, {
       title: "hijacked",
     });

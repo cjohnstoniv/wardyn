@@ -20,7 +20,7 @@ import (
 // renewStore is a minimal Store for the renew gate: one run whose state the test
 // controls. Everything else is left to the embedded nil Store (never called).
 type renewStore struct {
-	store.Store
+	unsupportedRunStore
 	mu    sync.Mutex
 	run   types.AgentRun
 	state types.RunState

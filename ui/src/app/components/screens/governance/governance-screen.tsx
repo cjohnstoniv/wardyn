@@ -70,12 +70,13 @@ import { AssignmentsBlock } from "./assignments";
 import { ChangesTab } from "./changes";
 import { EgressBaselineTab } from "./egress-baseline";
 import { EnvelopeCard, EnvelopeChip } from "./envelope-card";
-import { Note, noteClass, question, withMono } from "./display";
+import { Note, question, withMono } from "./display";
 import { profileLimitsContent } from "./limit-chips";
 import { BaseChip, childrenOf } from "./profile-overlay";
 import { ProfileEditor } from "./profile-editor";
 import { RunnerCredentials } from "./runner-credentials";
 import { SubmittedNote } from "./submitted-note";
+import { Notice } from "../../wardyn/notice";
 
 const EMPTY: GovernanceSnapshot = { profiles: [], assignments: [] };
 
@@ -556,9 +557,13 @@ export function GovernanceScreen() {
               // nothing to attempt, so the confirm below is disabled rather
               // than left to fail. This is the ONE path that names a count —
               // the count is knowable only here.
-              <AlertDialogDescription className={noteClass("red")}>
-                <b className="font-semibold">{GOV.DELETE_RESTRICT_TITLE}</b>
-                <span>{GOV.DELETE_RESTRICT_BODY(toDelete?.name ?? "", deleteCount)}</span>
+              <AlertDialogDescription asChild>
+                <Notice tone="danger" compact className="mt-2 max-w-[82ch]">
+                  <div className="flex flex-col gap-1">
+                    <b className="font-semibold">{GOV.DELETE_RESTRICT_TITLE}</b>
+                    <span>{GOV.DELETE_RESTRICT_BODY(toDelete?.name ?? "", deleteCount)}</span>
+                  </div>
+                </Notice>
               </AlertDialogDescription>
             ) : (
               <AlertDialogDescription>{deleteBody}</AlertDialogDescription>

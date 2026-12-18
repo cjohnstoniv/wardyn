@@ -22,7 +22,7 @@ import (
 
 // activationStore is the activation's store surface over a map-free double.
 type activationStore struct {
-	store.Store
+	unsupportedRunStore
 	on       bool
 	lose     bool // another caller's write set the mark first
 	sessions []types.ClientSession

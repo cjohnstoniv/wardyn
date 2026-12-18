@@ -4,7 +4,9 @@
  */
 
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { setup as setupApi } from "./api/setup";
+import { queryClient } from "./query-client";
 
 // useK8sRunner — the ONE k8s-driver signal (B4), derived from
 // /setup/status's runner.driver (setupRunnerInfo already pipes it), shared by
@@ -36,21 +38,12 @@ import { setup as setupApi } from "./api/setup";
 // like that; a caller that only ever mounts while genuinely relevant (e.g. a
 // wizard step body) can ignore the parameter.
 export function useK8sRunner(enabled = true): boolean {
-  const [k8s, setK8s] = React.useState(false);
-  React.useEffect(() => {
-    if (!enabled) return;
-    let alive = true;
-    setupApi
-      .getSetupStatus()
-      .then((s) => {
-        if (alive) setK8s(s.runner.driver === "k8s" || s.runner.kubernetes === true);
-      })
-      .catch(() => {
-        /* leave the default (false) — never hide local directories on a mere fetch blip */
-      });
-    return () => {
-      alive = false;
-    };
-  }, [enabled]);
-  return k8s;
+  // A failed read leaves the default (false): never hide local directories on a mere fetch blip.
+  const readId = React.useId();
+  const key = React.useMemo(() => ["setup-status", "k8s-runner", readId], [readId]);
+  const read = useQuery(
+    { queryKey: key, enabled, queryFn: async () => { const s = await setupApi.getSetupStatus(); return s.runner.driver === "k8s" || s.runner.kubernetes === true; } },
+    queryClient,
+  );
+  return read.data ?? false;
 }

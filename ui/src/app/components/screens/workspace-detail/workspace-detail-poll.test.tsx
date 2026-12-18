@@ -29,9 +29,10 @@ vi.mock("../../attach-terminal", () => ({ AttachTerminal: () => null }));
 vi.mock("../../../lib/api/approvals", () => ({ approvals: { listApprovals: () => Promise.resolve([]) } }));
 
 import { WorkspaceDetailScreen } from "./workspace-detail";
+import { makeWorkspace } from "../../../../test/factories";
 
 const session = (status: RecordResult["status"]): Record<string, RecordResult> => ({ build: { run_id: "run-1", mode: "auto", status } });
-const ws = (status: RecordResult["status"]): Workspace => ({
+const ws = (status: RecordResult["status"]): Workspace => makeWorkspace({
   id: "ws-1",
   name: "payments",
   kind: "local_dir",

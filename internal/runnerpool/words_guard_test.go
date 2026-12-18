@@ -57,6 +57,8 @@ func TestPoolWordsAreRetired(t *testing.T) {
 	whole = append(whole, glob("ui/src/app/lib/runner-pool-refusals.ts")...)
 	whole = append(whole, glob("ui/src/app/lib/runner-pool-refusals.golden.json")...)
 	whole = append(whole, glob("ui/src/app/lib/governance-copy.ts")...)
+	whole = append(whole, glob("ui/src/app/lib/governance-copy-autonomy.ts")...)
+	whole = append(whole, glob("ui/src/app/lib/governance-copy-limits.ts")...)
 
 	report := func(file string, pos token.Position, text string) {
 		if m := retiredPoolWords.FindString(text); m != "" {

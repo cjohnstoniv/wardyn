@@ -118,8 +118,8 @@ type Store struct {
 
 // New constructs a Store whose KEKs are the local ones derived from identity
 // (kek.NewLocalPurpose, and kek.NewLocal for the rows written before the
-// purpose split). identity must be an *age.X25519Identity; it is used for that
-// derivation only — the one other use of the age key is ConvertV0.
+// purpose split). identity is either kind of age key (kek.ParseAgeKey); it is
+// used for that derivation only — the one other use of the age key is ConvertV0.
 func New(pool *pgxpool.Pool, identity age.Identity) (*Store, error) {
 	s := &Store{pool: pool}
 	if err := s.setLocalKeys(identity, nil); err != nil {
@@ -146,32 +146,19 @@ func (s *Store) withKEK(d secretstore.Deps) {
 // platform is not nil (WARDYN_PLATFORM_KEY_FILE), the platform KEK from that
 // second identity instead (design §2.13 c).
 func (s *Store) setLocalKeys(identity, platform age.Identity) error {
-	id, err := x25519(identity)
-	if err != nil {
+	var err error
+	if s.kek, err = kek.NewLocalPurpose(identity, kek.PurposeCred); err != nil {
 		return err
 	}
-	if s.kek, err = kek.NewLocalPurpose(id, kek.PurposeCred); err != nil {
-		return err
-	}
-	if s.legacy, err = kek.NewLocal(id); err != nil {
+	if s.legacy, err = kek.NewLocal(identity); err != nil {
 		return err
 	}
 	s.separate = platform != nil
 	if s.separate {
-		if id, err = x25519(platform); err != nil {
-			return err
-		}
+		identity = platform
 	}
-	s.platform, err = kek.NewLocalPurpose(id, kek.PurposePlatform)
+	s.platform, err = kek.NewLocalPurpose(identity, kek.PurposePlatform)
 	return err
-}
-
-func x25519(identity age.Identity) (*age.X25519Identity, error) {
-	x, ok := identity.(*age.X25519Identity)
-	if !ok {
-		return nil, fmt.Errorf("pg secretstore: identity is %T; use *age.X25519Identity", identity)
-	}
-	return x, nil
 }
 
 // writer is the KEK a new envelope for (owner, name) is wrapped under: the
@@ -442,6 +429,18 @@ type envelope struct {
 	version       int16
 	kekID         string
 	wrapped, ct   []byte
+	// pin is the exact version a pointer row's last save wrote ("" when the
+	// row has none: a local row, or a pointer an older release wrote).
+	pin string
+}
+
+// ref is the row's kek_id, followed by "@<pin>" when the row has a pin: the
+// ref a reader opens and an audit event records.
+func (e envelope) ref() string {
+	if e.pin == "" {
+		return e.kekID
+	}
+	return e.kekID + "@" + e.pin
 }
 
 // Get retrieves and opens a secret by name: this view's own (owner, name)
@@ -452,28 +451,50 @@ type envelope struct {
 // distinct error, so loadOrCreateSecret can never mistake a tampered boot key
 // for a missing one and mint over it.
 func (s *Store) Get(ctx context.Context, name string) ([]byte, error) {
+	e, err := s.readEnvelope(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	v, err := s.open(ctx, e)
+	if errors.Is(err, secretstore.ErrVersionGone) {
+		// A save or a rollover may have replaced the version this read loaded
+		// the row for. Follow the row once, and only if it is still the same
+		// owner's and now names something else; every other case returns the
+		// first error.
+		if e2, rerr := s.readEnvelope(ctx, name); rerr == nil && e2.ownedBy == e.ownedBy && (e2.kekID != e.kekID || e2.pin != e.pin) {
+			if v2, err2 := s.open(ctx, e2); err2 == nil {
+				secretstore.NoteRow(ctx, secretstore.Row{Store: s.Name(), Owner: e2.ownedBy, Name: e2.name, Ref: e2.ref()})
+				return v2, nil
+			}
+		}
+	}
+	secretstore.NoteRow(ctx, secretstore.Row{Store: s.Name(), Owner: e.ownedBy, Name: e.name, Ref: e.ref()})
+	return v, err
+}
+
+// readEnvelope reads the row Get opens: this view's own, else the operator's.
+func (s *Store) readEnvelope(ctx context.Context, name string) (envelope, error) {
 	e := envelope{name: name}
-	q := `SELECT owned_by, enc_version, kek_id, wrapped_dek, ciphertext FROM secrets
+	q := `SELECT owned_by, enc_version, kek_id, wrapped_dek, ciphertext, COALESCE(pinned_version, '') FROM secrets
 		  WHERE owned_by IN ('', $1) AND name=$2 ORDER BY (owned_by = $1) DESC LIMIT 1`
 	if secretstore.OwnRowOnly(ctx) {
-		q = `SELECT owned_by, enc_version, kek_id, wrapped_dek, ciphertext FROM secrets
+		q = `SELECT owned_by, enc_version, kek_id, wrapped_dek, ciphertext, COALESCE(pinned_version, '') FROM secrets
 		  WHERE owned_by = $1 AND name=$2`
 	}
-	err := s.pool.QueryRow(ctx, q, s.owner, name).Scan(&e.ownedBy, &e.version, &e.kekID, &e.wrapped, &e.ct)
+	err := s.pool.QueryRow(ctx, q, s.owner, name).Scan(&e.ownedBy, &e.version, &e.kekID, &e.wrapped, &e.ct, &e.pin)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Satisfy BOTH the seam sentinel (secretstore.ErrNotFound, what the
 		// conformance suite + callers check) and the historical pgx.ErrNoRows
 		// match (existing tests + cmd/wardynd loadOrCreateSecret) via errors.Join.
-		return nil, fmt.Errorf("pg secretstore: secret %q not found: %w", name,
+		return e, fmt.Errorf("pg secretstore: secret %q not found: %w", name,
 			errors.Join(secretstore.ErrNotFound, pgx.ErrNoRows))
 	}
 	if err != nil {
 		// The database did not answer: transient, like an external store's
 		// outage, so a running run rides it out on its last-good value.
-		return nil, fmt.Errorf("pg secretstore: get %s: %w: %w", rowRef(s.owner, name), secretstore.ErrUnavailable, err)
+		return e, fmt.Errorf("pg secretstore: get %s: %w: %w", rowRef(s.owner, name), secretstore.ErrUnavailable, err)
 	}
-	secretstore.NoteRow(ctx, secretstore.Row{Store: s.Name(), Owner: e.ownedBy, Name: e.name, Ref: e.kekID})
-	return s.open(ctx, e)
+	return e, nil
 }
 
 // open checks and decrypts one row. Every refusal is fail-closed and names the

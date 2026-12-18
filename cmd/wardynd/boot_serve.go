@@ -333,9 +333,17 @@ func seedBootState(ctx context.Context, srv *api.Server, seed *api.SiteConfigSee
 // bindSSHGatewayEarly is WARDYN_SSH_BIND_EARLY: with it on, the SSH gateway's address is bound before the
 // background workers start. A taken port does not stop boot: it is logged, /healthz stops advertising SSH
 // (MarkSSHGatewayUnbound), and nil comes back so no accept loop runs. With it off, or the gateway off, it binds
-// nothing and returns nil, leaving startSSHGateway's own bind exactly as it was.
+// nothing and returns nil, leaving startSSHGateway's own bind exactly as it was. A -ssh-listen name that did not
+// resolve at boot (pinListenFlags) is that failed bind in either mode, without binding the name: a bind would
+// look it up again and serve on an address nothing judged.
 func bindSSHGatewayEarly(f *bootFlags, srv *api.Server) net.Listener {
 	if !*f.sshBindEarly || *f.sshListen == "" {
+		return nil
+	}
+	if listenNameUnresolved(*f.sshListen) {
+		slog.Error("wardynd: the ssh gateway's host name did not resolve at boot, so it has no checked address to bind; booting without SSH and not advertising it on /healthz",
+			slog.String("listen", *f.sshListen))
+		srv.MarkSSHGatewayUnbound()
 		return nil
 	}
 	ln, err := srv.ListenSSHGateway()
@@ -353,9 +361,17 @@ func bindSSHGatewayEarly(f *bootFlags, srv *api.Server) net.Listener {
 // when -ssh-listen is empty, so this is safe to call unconditionally; goSafe
 // contains a panic the same as every other background goroutine here. early is
 // bindSSHGatewayEarly's listener: when the switch is on and the bind failed
-// there is none and nothing is served.
+// there is none and nothing is served. With the switch off, a -ssh-listen name
+// that did not resolve at boot is not bound either (bindSSHGatewayEarly): it is
+// logged and /healthz stops advertising SSH, as after a failed early bind.
 func startSSHGateway(rootCtx context.Context, f *bootFlags, srv *api.Server, early net.Listener) {
 	if *f.sshListen == "" || (*f.sshBindEarly && early == nil) {
+		return
+	}
+	if listenNameUnresolved(*f.sshListen) {
+		slog.Error("wardynd: ssh gateway stopped: its host name did not resolve at boot, so it has no checked address to bind; not advertising it on /healthz",
+			slog.String("listen", *f.sshListen))
+		srv.MarkSSHGatewayUnbound()
 		return
 	}
 	go goSafe("ssh.gateway", func() {
@@ -422,8 +438,12 @@ func startUISandboxGateway(rootCtx context.Context, f *bootFlags, posture tlsPos
 
 // bindOptionalListeners binds the metrics listener and the UI-sandbox gateway's
 // socket, each off when unset. The gateway's socket is returned to be served later
-// by startUISandboxGateway.
+// by startUISandboxGateway. It is boot's first bind, so it first refuses a listener
+// whose host name did not resolve (unresolvedListenBindRefusal).
 func bindOptionalListeners(rootCtx context.Context, f *bootFlags, srv *api.Server) (net.Listener, error) {
+	if err := unresolvedListenBindRefusal(f); err != nil {
+		return nil, err
+	}
 	if err := startMetricsListener(rootCtx, *f.metricsListen, srv.MetricsListenerHandler()); err != nil {
 		return nil, err
 	}

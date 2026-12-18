@@ -10,6 +10,7 @@ import { LOCAL_MODEL_EDITOR as L } from "../../../lib/local-model-copy";
 import { OPERATOR_ONLY_REASON } from "../../wardyn/copy";
 import { Switch } from "../../wardyn/form-primitives";
 import { useOperator } from "../../wardyn/operator-context";
+import { Notice } from "../../wardyn/notice";
 
 export function LaptopRunnersSwitch({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
   const operator = useOperator();
@@ -22,14 +23,16 @@ export function LaptopRunnersSwitch({ on, onChange }: { on: boolean; onChange: (
       <p className="text-xs leading-snug text-muted-foreground">{on ? L.LAPTOP_ON_HINT : L.LAPTOP_OFF_HINT}</p>
       {!operator && <p className="text-xs leading-snug text-muted-foreground">{OPERATOR_ONLY_REASON}</p>}
       {on && (
-        <section aria-label={L.LAPTOP_DISCLOSURE} className="space-y-2 rounded-lg border border-warning/40 bg-warning-subtle px-4 py-3">
-          <h4 className="text-xs font-semibold uppercase tracking-wide text-warning">{L.LAPTOP_DISCLOSURE}</h4>
-          <ul className="list-disc space-y-1.5 pl-4 text-sm text-foreground">
-            {L.LAPTOP_BULLETS.map((b) => (
-              <li key={b}>{b}</li>
-            ))}
-          </ul>
-          <p className="text-xs leading-snug text-muted-foreground">{L.LAPTOP_FOOT}</p>
+        <section aria-label={L.LAPTOP_DISCLOSURE}>
+          <Notice tone="warning">
+            <h4 className="font-medium">{L.LAPTOP_DISCLOSURE}</h4>
+            <ul className="list-disc space-y-1.5 pl-4">
+              {L.LAPTOP_BULLETS.map((b) => (
+                <li key={b}>{b}</li>
+              ))}
+            </ul>
+            <p className="mt-2 text-xs leading-snug">{L.LAPTOP_FOOT}</p>
+          </Notice>
         </section>
       )}
     </div>

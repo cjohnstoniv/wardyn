@@ -252,13 +252,13 @@ func TestRevivedConfigKeepsEveryCredentialField(t *testing.T) {
 var (
 	proxyCredentialFields = []string{"Injection", "GitGrants", "PATGrants", "ADOGrant", "AzureGates", "GitHubAPI", "AzureARM",
 		"AWSSigV4", "KubeAPI", "BrokeredPATGrantIDs", "ResidentMints", "UpstreamProxyURL", "HarnessCredentials", "ViaOrgRoutes",
-		"MCPServers", "LLMHeaders", "GatewayIdentity", "DesktopSignins"}
+		"MCPServers", "LLMHeaders", "LLMSecretHeaders", "GatewayIdentity", "DesktopSignins"}
 	proxyOtherFields = []string{"RunToken", "ControlPlaneURL", "ControlPlaneCAPEM", "ControlPlanePeerID", "MITMCACertPEM",
 		"MITMCAKeyPEM", "MITMHosts", "MITMLLM", "GitPushWithheld", "TrustedCAPEM", "InternalHosts", "UpstreamProxyNoProxy",
-		"LLMUpstreams", "LLMChannelHosts", "LLMUnavailableDetail", "Unattended", "ScrubResponses", "CanonicalPushRepos",
+		"LLMUpstreams", "LLMChannelHosts", "LLMLaptopGateways", "LLMUnavailableDetail", "Unattended", "ScrubResponses", "CanonicalPushRepos",
 		"PushHoldRemovals", "Attribution", "PushRuleSets", "PushRuleBase", "HarnessToolRules", "MCPBindings", "VM", "PortRule",
-		"EgressCandidate", "ForgeHosts", "LocalModels", "ModelLimit", "ProviderModels", "AliasOrigins", "ProviderDeployments", "ProviderNames", "MCPApproveEach", "ActivityIgnoreHosts", "NoNetwork", "Outage", "RunInputs",
-		"Trace", "InferencePaths", "GuestSensorToken", "GuestSensorProxyKey", "TLSPostQuantum"}
+		"EgressCandidate", "ForgeHosts", "LocalModels", "ModelLimit", "ProviderModels", "AliasOrigins", "ProviderDeployments", "ProviderNames", "MCPApproveEach", "ExtraRoutes", "ActivityIgnoreHosts", "NoNetwork", "Outage", "RunInputs",
+		"Trace", "InferencePaths", "GuestSensorToken", "GuestSensorProxyKey", "TLSPostQuantum", "GitReadRefs", "ModelBudget", "ReserveMustRecord"}
 )
 
 // Every field of runner.ProxyConfig is classified, so a new one cannot be left out of proxyMayHoldCredential unnoticed:

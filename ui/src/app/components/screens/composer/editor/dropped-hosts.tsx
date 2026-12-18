@@ -10,6 +10,7 @@ import * as React from "react";
 import { Button } from "../../../ui/button";
 import { ASSISTANT as T } from "../../../wardyn/copy/assistant";
 import { sectionLabel } from "./part-card";
+import { Notice } from "../../../wardyn/notice";
 
 /** One left-out entry: a host or a field, the unit whose ceiling refused it, and what a change to that ceiling waits for. */
 export interface DroppedItem {
@@ -28,24 +29,23 @@ function Dropped({ item }: { item: DroppedItem }) {
   const unit = item.unit ?? "";
   const askable = !!item.host && typeof item.admin_change_approvals === "number";
   return (
-    <div
-      data-testid="composer-left-out"
-      className={`space-y-1.5 rounded-lg border px-2.5 py-2 ${item.filled ? "border-info/35 bg-info-subtle/40" : "border-warning/35 bg-warning-subtle"}`}
-    >
-      <p className="text-body text-foreground">{item.filled ? T.DEFAULT_FILLED(sectionLabel(item.field ?? "")) : T.LEFT_OUT(item.host ?? item.field ?? "", unit)}</p>
-      {askable && (
-        <>
-          <Button type="button" size="sm" variant="outline" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-            {T.ASK_ADMIN}
-          </Button>
-          {open && (
-            <p data-testid="composer-admin-note" className="text-body text-foreground">
-              {T.ADMIN_ONLY(unit, item.admin_change_approvals ?? 0)}
-            </p>
-          )}
-        </>
-      )}
-    </div>
+    <Notice tone={item.filled ? "info" : "warning"} compact data-testid="composer-left-out">
+      <div className="space-y-1.5">
+        <p>{item.filled ? T.DEFAULT_FILLED(sectionLabel(item.field ?? "")) : T.LEFT_OUT(item.host ?? item.field ?? "", unit)}</p>
+        {askable && (
+          <>
+            <Button type="button" size="sm" variant="outline" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+              {T.ASK_ADMIN}
+            </Button>
+            {open && (
+              <p data-testid="composer-admin-note">
+                {T.ADMIN_ONLY(unit, item.admin_change_approvals ?? 0)}
+              </p>
+            )}
+          </>
+        )}
+      </div>
+    </Notice>
   );
 }
 

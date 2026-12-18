@@ -19,10 +19,12 @@ import (
 // nestedFields pins every inspected dispatch carrier. A parent exemption never
 // exempts a newly added child: both the table and this closed schema must cover it.
 var nestedFields = map[reflect.Type][]string{
-	reflect.TypeFor[proxy.Config](): strings.Fields("RunID ControlPlaneURL ControlPlaneCAPEM ControlPlanePeerID RunToken Policy Injection Listen DecisionBufferSize SelfLapse DecisionSink HardDeny MITMCACertPEM MITMCAKeyPEM MITMHosts GitGrants GitPushWithheld PATGrants " +
+	reflect.TypeFor[proxy.Config](): strings.Fields("RunID ControlPlaneURL ControlPlaneCAPEM ControlPlanePeerID RunToken Policy Injection Listen DecisionBufferSize SelfLapse DecisionSink HardDeny MITMCACertPEM MITMCAKeyPEM MITMHosts GitGrants GitReadRefs GitPushWithheld PATGrants " +
 		"BrokeredPATGrantIDs ResidentMints ADOGrant AzureGates GitHubAPI AzureARM AWSSigV4 KubeAPI MITMLLM UpstreamProxyURL UpstreamProxyNoProxy AllowedPeers " +
-		"TrustedCAPEM InternalHosts LLMUpstreams LLMChannelHosts LLMHeaders LLMUnavailableDetail LocalModels GatewayIdentity RunnerLocalModels Unattended ScrubResponses CanonicalPushRepos PushHoldRemovals Attribution DecisionSpoolDir " +
-		"PushRuleSets PushRuleBase ForgeHosts ActivityIgnoreHosts HarnessToolRules AllowedModels BedrockRoutes ProviderModels InferencePaths ProviderDeployments ProviderNames AliasOrigins HarnessCredentials ViaOrgRoutes MCPServers MCPBindings MCPApproveEach DisableModelUsage GuestSensorToken GuestSensorProxyKey " +
+		"TrustedCAPEM InternalHosts LLMUpstreams LLMChannelHosts LLMHeaders LLMSecretHeaders LLMLaptopGateways LLMUnavailableDetail LocalModels GatewayIdentity RunnerLocalModels Unattended ScrubResponses CanonicalPushRepos PushHoldRemovals Attribution DecisionSpoolDir " +
+		"PushRuleSets PushRuleBase ForgeHosts ActivityIgnoreHosts HarnessToolRules AllowedModels BedrockRoutes ProviderModels InferencePaths ProviderDeployments ProviderNames AliasOrigins " +
+		"HarnessCredentials ViaOrgRoutes MCPServers MCPBindings MCPApproveEach ExtraRoutes DisableModelUsage GuestSensorToken GuestSensorProxyKey ReserveMustRecord ModelBudget " +
+		// ExtraRoutes is each proxied extra container's name, in-cluster address and ports; no credential.
 		// SigninListen is ProxyConfig.DesktopSignins as stored (localStoredSpec), refused by its row.
 		// LiveDenies is the hosts a live egress edit denied: it only narrows egress and carries no credential.
 		// ControlPlaneAudience and MCPRelayInbound are an MCP sandbox's proxy's: its token's audience, and its relay
@@ -30,7 +32,10 @@ var nestedFields = map[reflect.Type][]string{
 		// same proxy's list of its MCP server's own secret values, to scrub from answers; a run's proxy is refused it.
 		// EgressCandidate is the unit's candidate allowlist: it labels allowed requests and carries no credential.
 		// TLSPostQuantum is the organisation's egress.tls.post_quantum: it only refuses origins and carries no credential.
+		// ReserveMustRecord has the proxy keep the control plane's record of a must-record send before it sends: it only
+		// refuses sends and carries no credential. wardynd sets it only for a run this server starts.
 		"VM PortRule SigninListen NoNetwork LiveDenies Outage ControlPlaneAudience MCPRelayInbound RelayScrubValues EgressCandidate RunInputs Trace TLSPostQuantum"),
+	reflect.TypeFor[proxy.ModelBudgetConfig]():         strings.Fields("MaxTokens RequestsPerMinute SpentTokens"),
 	reflect.TypeFor[proxy.OutageConfig]():              strings.Fields("AllowanceS Strict"),
 	reflect.TypeFor[proxy.TraceConfig]():               strings.Fields("TraceID ExportSpans SpoolCalls"),
 	reflect.TypeFor[proxy.EgressCandidateConfig]():     strings.Fields("Revision AllowedDomains"),
@@ -41,10 +46,11 @@ var nestedFields = map[reflect.Type][]string{
 	reflect.TypeFor[proxy.MCPApproveEachConfig]():      strings.Fields("Windows SendOnce"),
 	reflect.TypeFor[proxy.GatewayIdentityRoute]():      strings.Fields("Host Port PathPrefix ProviderID MCPKey Audience ProviderUID InspectionDeferred"),
 	reflect.TypeFor[proxy.ResidentMint]():              strings.Fields("GrantID Kind Username KnownHosts Token ExpiresAt Host"),
-	reflect.TypeFor[proxy.MCPServerConfig]():           strings.Fields("Key URL GrantID Ordinal Relay"),
+	reflect.TypeFor[proxy.MCPServerConfig]():           strings.Fields("Key URL GrantID Ordinal Relay ToolPins"),
 	reflect.TypeFor[proxy.MCPRelayTarget]():            strings.Fields("Addr Token"),
 	reflect.TypeFor[proxy.MCPRelayInboundConfig]():     strings.Fields("Listen TokenSHA256 Upstream"),
 	reflect.TypeFor[proxy.MCPBinding]():                strings.Fields("Harness SHA256 Servers"),
+	reflect.TypeFor[proxy.ExtraRoute]():                strings.Fields("Name Addr Ports"),
 	reflect.TypeFor[types.LocalModelSettings]():        strings.Fields("Models MaxContext MaxOutput KeepAliveSeconds AllowOnLaptopRunners"),
 	reflect.TypeFor[types.ProviderInferencePath]():     strings.Fields("Path Shape"),
 	reflect.TypeFor[runner.ProviderDeployments]():      strings.Fields("Map Routes"),
@@ -74,7 +80,9 @@ var nestedFields = map[reflect.Type][]string{
 	reflect.TypeFor[proxy.PATGrant]():             strings.Fields("GrantID Username Repos Access Forge API"),
 	reflect.TypeFor[runner.InjectionGrant]():      strings.Fields("GrantID Rule"),
 	reflect.TypeFor[runner.ManagedFile]():         strings.Fields("Path Mode AgentOwned WipeAfterRead Content"),
-	reflect.TypeFor[runner.ExtraContainer]():      strings.Fields("Name Image Command Ports CPUMillis MemoryMiB"),
+	reflect.TypeFor[runner.ExtraContainer]():      strings.Fields("Name Image Command Ports CPUMillis MemoryMiB Network ImageArches"),
+	reflect.TypeFor[runner.PodAdoption]():         strings.Fields("Namespace TicketSHA256 Containers"),
+	reflect.TypeFor[runner.AdoptedContainer]():    strings.Fields("Name Image CPUMillis MemoryMiB"),
 	reflect.TypeFor[runner.ModelLimit]():          strings.Fields("Models BedrockRoutes"),
 	reflect.TypeFor[runner.Mount]():               strings.Fields("Source Target ReadOnly MemberAuthored DriveAuthored BoundRunner"),
 	reflect.TypeFor[runner.KeptMachineSpec]():     strings.Fields("ID Mode OwnerHash IdleDays Name"),
@@ -89,8 +97,10 @@ var nestedFields = map[reflect.Type][]string{
 	reflect.TypeFor[types.PushRulesSpec]():        strings.Fields("DenyPaths MaxInspectPackMiB RequireReviewPaths HoldSeconds DenyNewExecutables MaxFileSizeMiB DenyAll HoldUnattended"),
 	reflect.TypeFor[types.ResourceLimits]():       strings.Fields("CPUMillis MemoryMiB PidsLimit DiskMiB"),
 	reflect.TypeFor[types.RunPolicySpec](): strings.Fields("AllowedDomains DeniedDomains AllowAllEgress RefuseIPLiterals FirstUseApproval FirstUseHoldSeconds MaxHolds AllowedMethods HostRules MinConfinementClass EligibleGrants AutoStopAfterSec " +
-		"WorkspaceMounts WorkspaceRepos LLMInspection UIApps Resources ToolRules GitPushAnyBranch PushRules AzureDevOpsCapabilities GitHubCapabilities HarnessInnerWalls Desktop Recording DataOut Outage LocalFolders Kernel RecordingOutput"),
+		"WorkspaceMounts WorkspaceRepos LLMInspection UIApps Resources ToolRules ToolArgRules GitPushAnyBranch PushRules AzureDevOpsCapabilities GitHubCapabilities HarnessInnerWalls Desktop Recording DataOut Outage LocalFolders Kernel RecordingOutput"),
 	reflect.TypeFor[types.ToolRule]():          strings.Fields("Tool Effect"),
+	reflect.TypeFor[types.ToolArgRule]():       strings.Fields("Tool When"),
+	reflect.TypeFor[types.ArgPredicate]():      strings.Fields("Arg Op Value"),
 	reflect.TypeFor[types.HostRuleSet]():       strings.Fields("Rules"),
 	reflect.TypeFor[types.HostRule]():          strings.Fields("Host Methods Paths Effect"),
 	reflect.TypeFor[types.PushRuleSet]():       strings.Fields("Provider Host Org BasePath Rules"),

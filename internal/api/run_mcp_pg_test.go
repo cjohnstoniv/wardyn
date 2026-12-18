@@ -101,21 +101,21 @@ func TestPG_QueuedRunKeepsAnEmptyMCPHarnessesList(t *testing.T) {
 	e.sweep()
 	e.waitStarted(queued.ID)
 	// The start folds the stored request afresh, so what it dispatched is the
-	// replay's own: server "off" is bound to no harness, "default" to claude-code.
+	// replay's own: server "own-off" is bound to no harness, "own-default" to claude-code.
 	pc := e.specFor(queued.ID).ProxyConfig
 	var servers []string
 	for _, sv := range pc.MCPServers {
 		servers = append(servers, sv.Key)
 	}
 	slices.Sort(servers)
-	if !slices.Equal(servers, []string{"default", "off"}) {
-		t.Fatalf("dispatched MCP servers %v, want default and off", servers)
+	if !slices.Equal(servers, []string{"own-default", "own-off"}) {
+		t.Fatalf("dispatched MCP servers %v, want own-default and own-off", servers)
 	}
 	bound := map[string][]string{}
 	for _, b := range pc.MCPBindings {
 		bound[b.Harness] = b.Servers
 	}
-	if !slices.Equal(bound["claude-code"], []string{"default"}) {
-		t.Errorf("claude-code bound to %v after the replay, want default alone: the explicit [] must keep off off", bound["claude-code"])
+	if !slices.Equal(bound["claude-code"], []string{"own-default"}) {
+		t.Errorf("claude-code bound to %v after the replay, want own-default alone: the explicit [] must keep own-off off", bound["claude-code"])
 	}
 }

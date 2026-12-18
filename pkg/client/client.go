@@ -35,8 +35,9 @@
 //   - shared-secrets (/api/v1/shared-secrets): ListSharedSecrets, ListSharedSecretsPage,
 //     ListSharedSecretItems, SetSharedSecret, SetSharedSecretUntil, DeleteSharedSecret
 //   - site-config (/api/v1/site-config): GetSiteConfig, PutSiteConfig, PutSiteConfigResult, PutSiteConfigClearing
-//   - model-providers (/api/v1/model-providers): GetModelProviders — the read only (admin); the PUT and the per-provider
-//     sign-in, credential and service-grant doors are NOT wrapped
+//   - model-providers (/api/v1/model-providers): GetModelProviders — the read (admin); the caller's own sign-in
+//     (/sign-in): StartProviderSignIn, ProviderSignIn, ChooseProviderSignIn. The PUT and the per-provider
+//     credential and service-grant doors are NOT wrapped
 //   - drives (/api/v1/drives):           GetDrives, ApplyDrives, ApplyDrivesResult, and people's own
 //     drives: ListMemberDrives, DeleteMemberDrive (/api/v1/drives/member, super admin) and the caller's
 //     CreateMyDrive, DeleteMyDrive, DeleteMyDriveResult (/api/v1/me/drives)
@@ -66,7 +67,7 @@
 //     ListSSHKeysPage/AddSSHKey/DeleteSSHKey (/api/v1/me/ssh-keys). The rest of
 //     /api/v1/me is NOT wrapped: see below.
 //   - health (/healthz):                 Healthz
-//   - sessions (/api/v1/sessions):       RevokeSessions
+//   - sessions (/api/v1/sessions):       RevokeSessions, RevokeSessionsOnly
 //   - runners (/api/v1/runners, /api/v1/me/runners): MintRunnerToken, RegisterRunner, ClaimRunner,
 //     ListRunners, ListRunnersPage, GetRunner, ListMyRunners, ListMyRunnersPage, GetMyRunner, SetMyRunnerLimits, ListRunnerTokens,
 //     ListRunnerTokensPage, RevokeMyRunner, RevokeRunnerToken, GetRunnerSettings, SetRunnersEnabled, MintOrgRunnerToken,
@@ -84,7 +85,7 @@
 //   - invitations (/api/v1/invitations, /api/v1/people/{principal}/invitations, /api/v1/me/invitations): CreateInvitation, ListInvitations,
 //     ListPersonInvitations, ListPersonInvitationsPage, ListMyInvitations, RevokeInvitation, ClaimInvitation (a signed-in session only)
 //   - service identities (/api/v1/service-identities, /api/v1/me/service-identities): CreateServiceIdentity, ListServiceIdentities,
-//     ListServiceIdentitiesPage, GetServiceIdentity, UpdateServiceIdentity, RetireServiceIdentity, ListMyServiceIdentities, and the
+//     ListServiceIdentitiesPage, ListServiceIdentitiesSponsoredBy, GetServiceIdentity, UpdateServiceIdentity, RetireServiceIdentity, AddServiceIdentitySponsor, RemoveServiceIdentitySponsor, ListMyServiceIdentities, and the
 //     sponsor's token routes MintServiceToken (a signed-in session only), ListServiceTokens, ListServiceTokensPage, RevokeServiceToken;
 //     with MoveToken (POST /api/v1/tokens/{id}/move), and the caller's own tokens CreateAPIToken (a signed-in session only) and
 //     RevokeAPIToken (/api/v1/me/tokens)
@@ -95,7 +96,9 @@
 //     for a person's own agent: a signed-in person, or an assistant token, which reaches nothing else
 //   - components (/api/v1/components):   ListComponents, PutComponent, DeleteComponent (the organisation's, admin),
 //     SetComponentOwningUnit (security tier) — and, on
-//     /api/v1/me/components, the caller's own: MyComponents, SaveMyComponent, UpdateMyComponent, DeleteMyComponent
+//     /api/v1/me/components, the caller's own: MyComponents, SaveMyComponent, UpdateMyComponent, DeleteMyComponent;
+//     and the caller's own AWS sign-in for an AWS CLI component (/api/v1/components/{id}/sign-in): StartComponentSignIn,
+//     ComponentSignIn, ChooseComponentSignIn
 //
 // NOT covered — drive these with the CLI or raw HTTP. This half is a CENSUS of
 // every registered route family the SDK does not wrap, not a list of
@@ -260,6 +263,28 @@ func appendListOpts(path string, opts []ListOpts) string {
 		sep = "&"
 	}
 	return path + sep + q.Encode()
+}
+
+// maxListPage is the largest ?limit the server serves; a reader that wants every row asks for it.
+const maxListPage = 1000
+
+// readAllPages calls read for successive pages of maxListPage rows until the server's X-Wardyn-Truncated
+// clears. read returns how many rows the page held and whether another page follows. A page that says more
+// follows but holds no row is a server not paging the way this loop reads it; stopping there is what
+// bounds the loop.
+func readAllPages(read func(ListOpts) (rows int, more bool, err error)) error {
+	for offset := 0; ; offset += maxListPage {
+		rows, more, err := read(ListOpts{Limit: maxListPage, Offset: offset})
+		if err != nil {
+			return err
+		}
+		if !more {
+			return nil
+		}
+		if rows == 0 {
+			return fmt.Errorf("client: the server reports another page but sent no rows")
+		}
+	}
 }
 
 // Client is the Wardyn SDK client. Construct it with New or by filling the

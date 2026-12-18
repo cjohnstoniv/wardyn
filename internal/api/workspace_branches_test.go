@@ -55,7 +55,7 @@ func branchWorkspace(owner string, repos ...string) types.Workspace {
 func newBranchServer(t *testing.T, site types.SiteConfig, grants []types.CapabilityGrant, gh BranchLister, wss ...types.Workspace) (*Server, *recRecorder) {
 	t.Helper()
 	h := newHarness(t)
-	st := &branchStore{capStore: &capStore{Store: r3IntegStore{}, site: site, grants: grants}, ws: map[uuid.UUID]types.Workspace{}}
+	st := &branchStore{capStore: &capStore{unsupportedRunStore: unsupportedRunStore{Store: r3IntegStore{}}, site: site, grants: grants}, ws: map[uuid.UUID]types.Workspace{}}
 	for _, ws := range wss {
 		st.ws[ws.ID] = ws
 	}

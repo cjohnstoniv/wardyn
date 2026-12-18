@@ -558,7 +558,7 @@ wardyn run --agent claude-code --task 'Reply with the single word ok' \
     - [`scripts/lib/verify-demo-take-03.sh`](../scripts/lib/verify-demo-take-03.sh) accepts either shape and fails only on an *allow* of a link-local/private address or a *policy*-sourced decision.
   - The demo card's overview (`demo-catalog.ts`) now describes this shape too — the audited floor refusal, with the literal-address allowlist entry named as the sole exception — fixed in the 0.6 final pass.
 - **Look-alike cards can carry different roles.**
-  - The Add-workspace dialog's source/image cards are `OptionCard` (`form-primitives.tsx`) — an `aria-pressed` `<button>`.
+  - The Add-workspace dialog's source/image cards are `RadioOption` radios (`radio-card.tsx`).
   - (New Run's old Confinement and Network radio cards are GONE — `new-run-screen.tsx`; the policy surface is the PolicyPanel now — so a driver hunting their `role="radio"` finds nothing.)
   - Assuming one surface's role from another breaks the driver in whichever direction you guessed.
   - Read the a11y snapshot Playwright writes to `test-results/<test>/error-context.md` on failure; it lists every role and name on the page and settles it in seconds.

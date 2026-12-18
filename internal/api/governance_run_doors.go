@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/cjohnstoniv/wardyn/internal/authz"
+	"github.com/cjohnstoniv/wardyn/internal/policyref"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/pkg/client"
@@ -32,18 +33,21 @@ import (
 // runUnit is the governance profile run was created under, as it stands
 // now and composed from its chain (governance_compose.go): a child sees what its base
 // carries today, so an edit to the base reaches runs already going. nil when the run captured none
-// (an unassigned or super-admin owner) or the profile has since been deleted, which leaves nothing
-// to bind — the run-limits reclamp reads a deleted profile the same way. An error is returned,
-// never read as "no profile": a base that cannot be read, a chain that loops or runs deeper than
-// the maximum unit depth, and a composition nothing satisfies all close the door. ownerUnit (revive) refuses a
-// deleted profile instead, since a revive re-issues authority while a door only narrows a session;
-// the two are left apart on purpose.
+// (an unassigned or super-admin owner), or when the run has ended and the profile has since been
+// deleted, which leaves nothing to bind — the run-limits reclamp reads a deleted profile the same way.
+// A run that has not ended and whose profile is gone is errRunUnitMissing: its entry limits cannot be
+// read, so every door stays shut. An error is returned, never read as "no profile": a base that cannot
+// be read, a chain that loops or runs deeper than the maximum unit depth, and a composition nothing
+// satisfies all close the door. ownerUnit (revive) refuses a deleted profile instead, since a revive
+// re-issues authority while a door only narrows a session; the two are left apart on purpose.
 func (s *Server) runUnit(ctx context.Context, run types.AgentRun) (*ResolvedUnit, error) {
 	var p *ResolvedUnit
 	if run.UnitID != nil {
 		var err error
 		p, err = s.resolveUnitByID(ctx, *run.UnitID)
 		switch {
+		case errors.Is(err, store.ErrNotFound) && !run.State.IsTerminal():
+			return nil, errRunUnitMissing
 		case errors.Is(err, store.ErrNotFound):
 			p = nil
 		case err != nil:
@@ -54,10 +58,25 @@ func (s *Server) runUnit(ctx context.Context, run types.AgentRun) (*ResolvedUnit
 	return s.foldRestrictionLimits(ctx, run, p)
 }
 
-// refuseRunUnitError answers a door whose profile read failed: a composition nothing satisfies is
-// the audited authz refusal governance_overlay_unsatisfiable (naming the run's own profile only),
-// anything else a 500, and either way the door stays shut. True when it has answered.
+// errRunUnitMissing is a run that has not ended whose governance profile does not exist.
+var errRunUnitMissing = errors.New("the governance profile this run was launched under does not exist")
+
+// refuseRunUnitError answers a door whose profile read failed: a live run whose profile is gone is the
+// audited authz refusal governance_unit, a composition nothing satisfies is governance_overlay_unsatisfiable
+// (naming the run's own profile only), anything else a 500, and either way the door stays shut. True when
+// it has answered.
 func (s *Server) refuseRunUnitError(w http.ResponseWriter, r *http.Request, target, op string, run types.AgentRun, err error) bool {
+	if errors.Is(err, errRunUnitMissing) {
+		// The profile is gone, so the refusal names the unit layer with no name, and the site's policy_help
+		// as a profile with no contact of its own gets (unitRefOrSiteHelp).
+		var help *policyref.Contact
+		if sc, ok := s.siteConfigSnapshot(r.Context()); ok {
+			help = sc.PolicyHelp
+		}
+		return s.refuse(w, r, authz.Deny(authz.ReasonGovernanceUnit, target,
+			"The governance profile this run was launched under no longer exists; start a new run.").OnRun(run.ID).
+			WithPolicy(policyref.Project(policyref.SourceUnit, "", help)))
+	}
 	if u, ok := isOverlayUnsatisfiable(err); ok {
 		return s.refuse(w, r, authz.Deny(authz.ReasonGovernanceOverlayUnsatisfiable, target, u.Error()).OnRun(run.ID))
 	}

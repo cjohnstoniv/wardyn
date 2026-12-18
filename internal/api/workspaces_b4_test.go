@@ -63,7 +63,7 @@ func TestWorkspaceBuild_FailedDetailIsTieredLikeTheLog(t *testing.T) {
 // b4BuildStore serves one workspace for the /build handlers and is safe for the
 // detached build goroutine to write while the test reads.
 type b4BuildStore struct {
-	store.Store
+	unsupportedRunStore
 	lib sourceLibraryFake
 	mu  sync.Mutex
 	ws  types.Workspace
@@ -415,7 +415,7 @@ func TestWorkspaceObservedEgress_ReadsABoundedPage(t *testing.T) {
 
 // b4DeleteStore serves one workspace and records whether the delete happened.
 type b4DeleteStore struct {
-	store.Store
+	unsupportedRunStore
 	ws      types.Workspace
 	run     types.AgentRun
 	deleted bool

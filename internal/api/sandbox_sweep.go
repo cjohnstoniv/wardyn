@@ -19,31 +19,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// SweepTerminalSandboxes is the retry surface for two gaps in the same
-// family: a failed StopSandbox/RevokeRun step inside a prior finalize
-// (finalizeRunTail) or kill (handleKillRun) leaves a terminal run row with a
-// sandbox nothing else revisits — ReconcileOnBoot skips terminal runs outright
-// (reconcile.go), and handleKillRun 409s a non-KILLED terminal run rather than
-// risk corrupting its recorded outcome — and, separately, killTeardownTail
-// itself can be interrupted (a shutdown past its grace, a crash) after the
-// KILLED CAS has already landed but before the teardown/revoke/audit tail
-// finishes, leaving a run correctly marked KILLED with no run.kill row at all
-// (see recoverAbandonedKillTail).
+// SweepTerminalSandboxes is the retry surface for two gaps in the same family: a failed StopSandbox/RevokeRun step inside a prior
+// finalize (finalizeRunTail) or kill (handleKillRun) leaves a terminal run row with a sandbox nothing else revisits (ReconcileOnBoot
+// skips terminal runs, and handleKillRun 409s a non-KILLED terminal run rather than risk corrupting its recorded outcome); and
+// killTeardownTail can be interrupted (a shutdown past its grace, a crash) after the KILLED CAS has landed but before the
+// teardown/revoke/audit tail finishes, leaving a KILLED run with no run.kill row (see recoverAbandonedKillTail).
 //
-// This PROBES the runner for every terminal run with a SandboxRef (never
-// trusts the row's own state — the row is terminal by definition, so only a
-// live probe can tell orphaned from settled), tears down + re-runs the
-// idempotent revoke cascade for anything still reported running, retries any
-// KILLED row whose own kill tail looks abandoned, and reports how many it
-// swept. Read-only on run STATE: it never transitions a run (a terminal row's
-// recorded outcome is untouched either way), only the runner + broker/
-// identity + audit side effects finalizeRunTail/killTeardownTail already
-// perform for every other terminal transition.
-//
-// Caller: the operator route (POST /admin/sandboxes/sweep, unbounded — an
-// operator asked for it once) and, bounded, the periodic ticker
-// (cmd/wardynd's runTerminalSandboxSweeper, via SweepTerminalSandboxesAfter
-// below).
+// This PROBES the runner for every terminal run with a SandboxRef (never trusting the row's own state: the row is terminal by definition,
+// so only a live probe can tell orphaned from settled), tears down and re-runs the idempotent revoke cascade for anything still reported
+// running, retries any KILLED row whose kill tail looks abandoned, and reports how many it swept. Read-only on run STATE: it never
+// transitions a run, only the runner, broker/identity and audit side effects finalizeRunTail/killTeardownTail already perform. Caller:
+// the operator route (POST /admin/sandboxes/sweep, unbounded) and, bounded, the periodic ticker (cmd/wardynd's runTerminalSandboxSweeper,
+// via SweepTerminalSandboxesAfter).
 func (s *Server) SweepTerminalSandboxes(ctx context.Context) (int, error) {
 	runs, err := s.cfg.Store.ListRuns(ctx)
 	if err != nil {
@@ -191,30 +178,18 @@ var killTailSettled = []store.AuditFilter{
 	{Action: "site_config.probe.kill"},
 }
 
-// recoverAbandonedKillTail retries an interrupted kill tail: a KILLED run
-// whose killTeardownTail died — a shutdown past backgroundShutdownBudget, a
-// crash, a killed process — before writing its run.kill audit row, leaving the
-// run correctly marked KILLED but with no record the teardown/revocation
-// cascade ever ran, its sandbox possibly still live, and its credentials
-// possibly still un-revoked. Unlike the SandboxRef probe in
-// SweepTerminalSandboxes, this also covers the NO-REF case: a tail that died
-// before ever calling KillSandbox leaves SandboxRef exactly as claimKillTransition
-// found it, with nothing else in the row to probe — the missing run.kill row
-// is the only signal.
+// recoverAbandonedKillTail retries an interrupted kill tail: a KILLED run whose killTeardownTail died (a shutdown past
+// backgroundShutdownBudget, a crash) before writing its run.kill audit row, leaving the run marked KILLED with no record the
+// teardown and revocation cascade ever ran, its sandbox possibly still live and its credentials possibly un-revoked. Unlike the
+// SandboxRef probe in SweepTerminalSandboxes, this also covers the NO-REF case: a tail that died before calling KillSandbox leaves
+// SandboxRef as claimKillTransition found it, so the missing run.kill row is the only signal.
 //
-// Eligibility is read fresh from the run's own state and audit trail every
-// call, never from a flag this sweep sets, so recovery is naturally
-// at-least-once: a sweep interrupted mid-recovery, or whose own run.kill write
-// itself fails to persist, is retried by the very next pass, because the
-// successful row it looks for still will not exist. It reports whether it
-// attempted a recovery (regardless of that attempt's own outcome), so the
-// caller can count it swept.
+// Eligibility is read fresh from the run's own state and audit trail every call, never from a flag this sweep sets, so recovery is
+// at-least-once: a sweep interrupted mid-recovery, or whose own run.kill write fails to persist, is retried by the next pass. It
+// reports whether it attempted a recovery (whatever its outcome), so the caller can count it swept.
 //
-// killTailRecoveryGrace guards against racing a tail that is simply still
-// running: entering killTeardownTail a second time WHILE the first is still
-// mid-flight would double the run.kill audit row and double-drive the runner
-// concurrently. A KILLED row younger than the grace is left alone — it may
-// still have a live tail finishing on its own.
+// killTailRecoveryGrace guards against racing a tail that is still running: entering killTeardownTail a second time WHILE the first
+// is mid-flight would double the run.kill audit row and double-drive the runner. A KILLED row younger than the grace is left alone.
 func (s *Server) recoverAbandonedKillTail(ctx context.Context, run types.AgentRun) bool {
 	now, err := s.dbNow(ctx) // updated_at is the database's stamp
 	if err != nil || now.Sub(run.UpdatedAt) < killTailRecoveryGrace {

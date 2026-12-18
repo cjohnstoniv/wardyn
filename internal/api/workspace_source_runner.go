@@ -221,10 +221,10 @@ func (s *Server) writeSessionRunnerBoundRefusal(w http.ResponseWriter, r *http.R
 	return false
 }
 
-// sessionWorkspaceOr404 is the workspace a record or verify session runs over: false once it has written
-// getWorkspaceOr404's answer or writeSessionRunnerBoundRefusal's.
-func (s *Server) sessionWorkspaceOr404(w http.ResponseWriter, r *http.Request, id uuid.UUID) (types.Workspace, bool) {
-	ws, ok := s.getWorkspaceOr404(w, r, id)
+// sessionWorkspaceUnchecked is the workspace a record or verify session runs over: false once it has written
+// getWorkspaceUnchecked's answer or writeSessionRunnerBoundRefusal's.
+func (s *Server) sessionWorkspaceUnchecked(w http.ResponseWriter, r *http.Request, id uuid.UUID) (types.Workspace, bool) {
+	ws, ok := s.getWorkspaceUnchecked(w, r, id)
 	return ws, ok && !s.writeSessionRunnerBoundRefusal(w, r, ws)
 }
 
@@ -448,19 +448,15 @@ func (s *Server) refuseUserSources(w http.ResponseWriter, r *http.Request, owner
 	return true
 }
 
-// userSourcesAllowed gates a MEMBER-owned workspace's local_dir sources
-// through the member-safe mount rules (internal/runner's UserMountPolicy):
-// the operator/MDM root allowlist matched on the CANONICALIZED real path, the
-// credential-dotfile deny-list, and — only for a source asking to be writable —
-// the separate writable allowlist minus its deny carve-out. It returns "" (fine)
-// or a 400-worthy message.
+// userSourcesAllowed gates a MEMBER-owned workspace's local_dir sources through the member-safe mount rules
+// (internal/runner's UserMountPolicy): the operator/MDM root allowlist matched on the CANONICALIZED real path, the
+// credential-dotfile deny-list, and, only for a source asking to be writable, the separate writable allowlist minus its
+// deny carve-out. It returns "" (fine) or a 400-worthy message.
 //
-// owner=="" means OPERATOR-owned, and returns "" immediately: an operator's
-// mounts keep exactly the reach they have today (runner.ValidateMountSource
-// alone, already run by validateWorkspaceSource). This function only ever
-// NARROWS, never widens — it is additive on top of that deny-list, matching
-// SandboxSpec.UserMountRoots' nil-means-today's-behavior contract at the
-// other end of the same path.
+// owner=="" means OPERATOR-owned, and returns "" immediately: an operator's mounts keep exactly the reach they have today
+// (runner.ValidateMountSource alone, already run by validateWorkspaceSource). This function only ever NARROWS, never
+// widens: it is additive on top of that deny-list, matching SandboxSpec.UserMountRoots' nil-means-today's-behavior
+// contract at the other end of the same path.
 func (s *Server) userSourcesAllowed(r *http.Request, owner string, sources []types.WorkspaceSource) string {
 	if owner == "" {
 		return ""

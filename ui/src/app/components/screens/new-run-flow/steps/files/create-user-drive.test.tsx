@@ -406,7 +406,7 @@ describe("delete: Escape and focus", () => {
       create = door;
       await openChoose();
       await deleteFirstOwn();
-      await waitFor(() => expect(focused()).toHaveAttribute("type", "radio"));
+      await waitFor(() => expect(focused()).toHaveAttribute("role", "radio"));
       expect(focused().closest("label")).not.toHaveTextContent(DRIVE_OWNED.name);
     },
   );

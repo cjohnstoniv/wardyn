@@ -20,7 +20,7 @@ import (
 // afterLeavers runs hook once, with what the sweeper's read of pending leavers returned, before the sweeper
 // acts on it.
 type afterLeavers struct {
-	store.PG
+	PG   store.PG
 	mu   sync.Mutex
 	hook func([]store.PendingLeaver)
 }
@@ -69,7 +69,7 @@ func TestSCIMSweeperResumeLeavesAReactivationStanding(t *testing.T) {
 		run = e.seedRun(purgeSub, types.RunRunning)
 		tok, _ = e.seedToken(purgeSub, purgeEmail)
 	}}
-	n := e.node(purge, func(c *Config) { c.Store = leavers })
+	n := e.node(purge, func(c *Config) { c.Store = overPG(leavers) })
 	if err := n.srv.SweepSCIMPurge(ctx); err != nil {
 		t.Errorf("sweep = %v", err)
 	}

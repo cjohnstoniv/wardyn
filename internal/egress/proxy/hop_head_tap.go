@@ -9,6 +9,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/tls"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -31,7 +32,8 @@ import (
 type headTapKey struct{}
 
 // defaultHeadCaptureLimit bounds a captured head when the transport sets no
-// MaxResponseHeaderBytes. A longer head is relayed as before, with its folded names unread.
+// MaxResponseHeaderBytes. A response whose head is longer and whose Connection header net/http folded
+// away is refused with errHeadUninspected, since its folded names cannot be read.
 const defaultHeadCaptureLimit = 64 << 10
 
 // headTap copies the response head it is armed for out of the bytes net/http reads.
@@ -92,6 +94,7 @@ type headCapture struct {
 	limit int
 	buf   []byte
 	head  atomic.Pointer[[]byte]
+	over  atomic.Bool // a head outgrew limit, so no head was published
 }
 
 // feed takes bytes as they are read and reports whether the capture is over: the final head is
@@ -107,6 +110,7 @@ func (c *headCapture) feed(b []byte) bool {
 				return false
 			}
 			c.buf = nil
+			c.over.Store(true)
 			return true
 		}
 		if !interimHead(c.buf[:end]) {
@@ -167,27 +171,35 @@ func tapResponseHead(ctx context.Context, limit int64) (context.Context, *headSl
 // stripFolded deletes from resp.Header each header its head's Connection named, when net/http
 // folded that Connection away: resp.Close set, no Connection left, and the captured head's
 // Connection said "close" (the test net/http's shouldClose folds on). Any other response kept
-// its Connection header for the relay's removeHopByHop, and a head not captured whole (over the
-// limit, or h2) is relayed as before. It never fails the request.
-func (s *headSlot) stripFolded(resp *http.Response) {
+// its Connection header for the relay's removeHopByHop, and an h2 response folds none. A folded
+// response that closes the connection and has a head too long to read has names that cannot be read, so it is
+// refused with errHeadUninspected and the caller must not relay it.
+func (s *headSlot) stripFolded(resp *http.Response) error {
 	c := s.cur.Load()
 	if c == nil || !resp.Close || resp.Header["Connection"] != nil {
-		return
+		return nil
 	}
 	h := c.head.Load()
 	if h == nil {
-		return
+		if c.over.Load() {
+			return errHeadUninspected
+		}
+		return nil
 	}
 	tp := textproto.NewReader(bufio.NewReader(bytes.NewReader(*h)))
 	if _, err := tp.ReadLine(); err != nil {
-		return
+		return nil
 	}
 	mh, err := tp.ReadMIMEHeader()
 	if err != nil || !httpguts.HeaderValuesContainsToken(mh["Connection"], "close") {
-		return
+		return nil
 	}
 	// The strip every arriving request gets, on the names net/http dropped.
 	resp.Header["Connection"] = mh["Connection"]
 	removeConnectionNominated(resp.Header)
 	delete(resp.Header, "Connection")
+	return nil
 }
+
+// errHeadUninspected is a response whose head was too long to read for the names its Connection header nominated.
+var errHeadUninspected = errors.New("wardyn: the upstream's response head is too long to check for connection-nominated headers")

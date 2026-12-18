@@ -134,7 +134,7 @@ test.describe("Settings — gateway presets on a new provider", () => {
 
     const note = dialog.getByRole("alert");
     await expect(note.getByText("This provider can't be saved as written", { exact: true })).toBeVisible();
-    await expect(note.locator("p")).toHaveText(body);
+    await expect(note.locator("p").last()).toHaveText(body);
     await expect(dialog.getByPlaceholder(PROVIDER_EDITOR.HEADER_NAME_PLACEHOLDER)).toHaveValue("x-portkey-api-key");
   });
 

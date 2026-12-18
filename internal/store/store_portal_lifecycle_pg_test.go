@@ -320,3 +320,57 @@ func TestPortalPurge_MarkRefusedForMalformedRows_PG(t *testing.T) {
 		}
 	}
 }
+
+// A row that carries the portal issuer prefix but is not a bound portal's person is not reactivated: both its
+// deactivation timestamps (the identity's and its principal's people row) are as found and the call reports false.
+// A bound portal's person with the same suspension clears both.
+func TestPortalReactivate_LeavesMalformedRowsAlone_PG(t *testing.T) {
+	st, pool := isolatedStore(t)
+	ctx := context.Background()
+	p := newIssuerPortal(t, st, "")
+	unboundKey := "dddddddddddddddddddddddddd"
+	cases := map[string]func() (issuer, principal string){
+		"an issuer no binding names": func() (string, string) {
+			return "delegate:person:" + unboundKey, "delegate:person:" + unboundKey + ":" + uuid.NewString()
+		},
+		"a principal of another issuer": func() (string, string) {
+			return "delegate:person:" + p.Key, "delegate:person:" + unboundKey + ":" + uuid.NewString()
+		},
+		"a principal that is not a portal's": func() (string, string) {
+			return "delegate:person:" + p.Key, "workforce-" + uuid.NewString()
+		},
+	}
+	deactivated := func(id uuid.UUID, principal string) (identity, person bool) {
+		if err := pool.QueryRow(ctx, `SELECT deactivated_at IS NOT NULL, (SELECT deactivated_at IS NOT NULL FROM people WHERE principal = $2)
+			FROM principal_identities WHERE id = $1`, id, principal).Scan(&identity, &person); err != nil {
+			t.Fatal(err)
+		}
+		return identity, person
+	}
+	seed := func(issuer, principal string) uuid.UUID {
+		id := dueMalformedPerson(t, st, pool, p, issuer, principal)
+		if _, err := pool.Exec(ctx, `INSERT INTO people (principal, email, created_by, deactivated_at)
+			VALUES ($1, $2, 'admin', now() - interval '2 hours')`, principal, uuid.NewString()+"@corp.example"); err != nil {
+			t.Fatalf("people row: %v", err)
+		}
+		return id
+	}
+	for name, mk := range cases {
+		issuer, principal := mk()
+		id := seed(issuer, principal)
+		if ok, err := st.ReactivatePortalIdentity(ctx, id); err != nil || ok {
+			t.Errorf("%s: reactivate = %v, %v; want false", name, ok, err)
+		}
+		if ident, person := deactivated(id, principal); !ident || !person {
+			t.Errorf("%s: deactivation cleared (identity %v, person %v)", name, !ident, !person)
+		}
+	}
+	principal := types.PortalPrincipal(p.Key, "ctl-"+uuid.NewString())
+	id := seed("delegate:person:"+p.Key, principal)
+	if ok, err := st.ReactivatePortalIdentity(ctx, id); err != nil || !ok {
+		t.Fatalf("control: reactivate a bound portal person = %v, %v; want true", ok, err)
+	}
+	if ident, person := deactivated(id, principal); ident || person {
+		t.Errorf("control: deactivation remains (identity %v, person %v)", ident, person)
+	}
+}

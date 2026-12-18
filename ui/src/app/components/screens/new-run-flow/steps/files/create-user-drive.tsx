@@ -64,7 +64,7 @@ export function CreateUserDrive({ choose, reload, creating, setCreating, deletin
     if (link.current) return link.current.focus();
     // No create link on screen: the next own drive's Delete, else the first option, else Back; never the dialog itself.
     const root = afterDelete.dialog;
-    const radio = Array.from(root?.querySelectorAll<HTMLInputElement>('input[type="radio"]:not(:disabled)') ?? [])
+    const radio = Array.from(root?.querySelectorAll<HTMLButtonElement>('[data-slot="radio-group-item"]:not(:disabled)') ?? [])
       .find((r) => !r.closest("label")?.textContent?.startsWith(afterDelete.name));
     const back = Array.from(root?.querySelectorAll<HTMLButtonElement>("button") ?? []).find((b) => b.textContent === NR_SHARED.BACK);
     (root?.querySelector<HTMLElement>("[data-own-delete]") ?? radio ?? back)?.focus();

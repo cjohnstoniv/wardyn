@@ -40,8 +40,9 @@ vi.mock("../../attach-terminal", () => ({ AttachTerminal: () => null }));
 vi.mock("../../../lib/api/approvals", () => ({ approvals: { listApprovals: () => Promise.resolve([]) } }));
 
 import { WorkspaceDetailScreen } from "./workspace-detail";
+import { makeWorkspace } from "../../../../test/factories";
 
-const ws = (over: Partial<Workspace> = {}): Workspace => ({
+const ws = (over: Partial<Workspace> = {}): Workspace => makeWorkspace({
   id: "ws-a",
   name: "alpha",
   kind: "local_dir",

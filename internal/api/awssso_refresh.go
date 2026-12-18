@@ -3,36 +3,18 @@
 
 package api
 
-// awssso_refresh.go renews a captured AWS IAM Identity Center (SSO) credential
-// CONTROL-PLANE SIDE — at create, at dispatch, on a live run's proxy resolve and
-// from the background renewer; never on Review's preflight — instead of shipping
-// the refresh token into the sandbox and hoping the in-sandbox AWS SDK renews it.
-//
-// Why the control plane owns this. `CreateToken(grant_type=refresh_token)`
-// ROTATES the refresh token: the response carries a new one and the old one must
-// be assumed spent. A sandbox that refreshes does so into an EPHEMERAL ~/.aws
-// and then dies, so the rotated pair is lost and the stored pair is already
-// spent — one heal, then a permanently dead credential that setup status keeps
-// reporting as "renewable". Wardyn is the only party that can PERSIST the
-// rotated pair, so Wardyn is the only party that may redeem it: ONE refresher
-// per token. That is the same single-owner discipline the managed setup-token
-// lane already states for itself (see managedCredBlob) — and the reason
-// awsSSOCacheFileContents withholds clientId/clientSecret/refreshToken from the
-// sandbox cache whenever a refresh token exists.
-//
-// Widens nothing: the refresh token is ALREADY resident in the sandbox today, so
-// redeeming it here narrows residency rather than adding a new exposure — see
-// the Bedrock captured-AWS-SSO row of threatmodel/THREAT-MODEL.md.
-//
-// A live run is renewed mid-run on two triggers. The proxy's own resolve
-// (resolveAWSSSOInjection) renews whenever it asks inside the skew window. The
-// proxy only asks when the sandbox's SDK fetches role credentials, so a run can
-// be quiet through the whole window and ask only once the token has expired,
-// where one AWS throttle or lock refusal raises the credential_reauth hold. The
-// background renewer (RenewAWSSSOCredentials) closes that: it renews a live
-// run's session while the token is still valid. Both go through
-// refreshAWSSSOBlob: one lock, one audit row. A refresh token that is gone still
-// ends in that hold, for a sign-in to answer.
+// awssso_refresh.go renews a captured AWS IAM Identity Center (SSO) credential CONTROL-PLANE SIDE (at create,
+// at dispatch, on a live run's proxy resolve and from the background renewer; never on Review's preflight)
+// instead of shipping the refresh token into the sandbox and hoping the in-sandbox SDK renews it.
+// Why the control plane owns this: `CreateToken(grant_type=refresh_token)` ROTATES the refresh token, so the
+// old one must be assumed spent. A sandbox that refreshes does so into an EPHEMERAL ~/.aws and dies, losing
+// the rotated pair while the stored pair is already spent: one heal, then a dead credential that setup status
+// keeps reporting as "renewable". Only Wardyn can PERSIST the rotated pair, so only Wardyn may redeem it: ONE
+// refresher per token (as managedCredBlob states for the setup-token lane), which is why
+// awsSSOCacheFileContents withholds clientId/clientSecret/refreshToken from the sandbox cache. It narrows
+// residency: the refresh token is ALREADY in the sandbox (threatmodel/THREAT-MODEL.md, Bedrock captured-AWS-SSO
+// row). A live run is renewed mid-run by the proxy's resolve (resolveAWSSSOInjection) and by the background
+// renewer (RenewAWSSSOCredentials); both go through refreshAWSSSOBlob: one lock, one audit row.
 
 import (
 	"bytes"
@@ -54,39 +36,23 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// awsSSORefreshSkew is how far AHEAD of the access token's expiry dispatch
-// renews it, so a run never boots inside an SDK's own pre-expiry refresh window.
-//
-// The SDKs do not agree on that window, so the number is chosen against the
-// SMALLER one and the larger is shown to be harmless:
-//   - aws-sdk-js-v3 refreshes within 5 minutes of expiry. 10 > 5, so a run
-//     dispatched now starts outside it.
-//   - botocore's SSOTokenProvider uses 15 MINUTES, which no skew below 15 could
-//     clear. It does not matter: botocore does not THROW on a cache that lacks
-//     the refresh fields — a cache carrying only accessToken/expiresAt/startUrl/
-//     region loads normally both at 50 minutes and at 3 minutes of remaining
-//     validity (verified against botocore 1.43.93), and raises only once the
-//     token is actually EXPIRED. So inside its window it simply keeps using the
-//     token it has, which is the behaviour this lane wants.
-//
-// Either way the control plane stays the only party that redeems the refresh
-// token, because awsSSOCacheFileContents withholds the fields an SDK would need
-// to redeem it.
+// awsSSORefreshSkew is how far AHEAD of the access token's expiry dispatch renews it, so a run never boots
+// inside an SDK's own pre-expiry refresh window. The SDKs disagree, so the number is chosen against the
+// SMALLER window: aws-sdk-js-v3 refreshes within 5 minutes of expiry (10 > 5 clears it). botocore's
+// SSOTokenProvider uses 15 MINUTES, which no skew below 15 could clear, and it does not matter: botocore does
+// not THROW on a cache that lacks the refresh fields (verified against botocore 1.43.93: it loads at 50 and
+// at 3 minutes of remaining validity) and raises only once the token is EXPIRED, so inside its window it
+// keeps using the token it has. Either way the control plane stays the only redeemer, because
+// awsSSOCacheFileContents withholds the fields an SDK would need.
 const awsSSORefreshSkew = 10 * time.Minute
 
-// awsSSORefreshServeFloor is how much validity an access token must still have
-// for a dispatch to be SERVED it rather than wait for a renewal another dispatch
-// already has in flight.
-//
-// It is the floor under the single-flight fast path, not a second skew. Every
-// caller that reaches the fast path is ALREADY inside awsSSORefreshSkew — the
-// needsRefresh gate above sees to that — so "is the token expired?" is the wrong
-// question there: it admits a token with seconds left, and the run then starts on
-// a credential that lapses under it. The skew exists precisely to keep a freshly
-// dispatched run off the expiry edge, and this is the smallest window in which
-// that promise still holds: long enough to cover a sandbox create plus the
-// agent's first model call, short enough that the fast path still covers the
-// whole part of the skew window it was added for.
+// awsSSORefreshServeFloor is how much validity an access token must still have for a dispatch to be SERVED it
+// rather than wait for a renewal another dispatch already has in flight. It is the floor under the
+// single-flight fast path, not a second skew: every caller there is ALREADY inside awsSSORefreshSkew, so "is
+// the token expired?" is the wrong question (it admits a token with seconds left and the run starts on a
+// credential that lapses under it). It is the smallest window that still keeps a fresh dispatch off the
+// expiry edge: long enough for a sandbox create plus the agent's first model call, short enough that the
+// fast path covers the skew window it was added for.
 const awsSSORefreshServeFloor = 2 * time.Minute
 
 // awsSSORefreshRetryDelay is the single backoff between the two CreateToken
@@ -253,19 +219,13 @@ func (s *Server) probeSecretWrite(ctx context.Context, scope awsSSOScope) error 
 // awsSSOPersistBudget bounds persistRenewedAWSSSOBlob's attempts as a whole.
 const awsSSOPersistBudget = 30 * time.Second
 
-// persistRenewedAWSSSOBlob stores a redeemed pair, retrying a failed Put. The
-// caller holds the credential lock throughout, so an erase queues behind every
-// attempt rather than landing between two of them.
-//
-// The pair is already redeemed, and the presented one is spent, so it is stored
-// even when the lock was lost under the holder or the request's client went
-// away: the attempts run on a context detached from both. What keeps a holder
-// that lost the lock from overwriting a NEWER pair is the compare-and-set: when
-// the secret store keeps row revisions, the Put lands only while the row is
-// still the one rev names (read, under the lock, before the refresh token in it
-// was redeemed), and a row that changed since is left as it is
-// (secretstore.ErrRevisionChanged, never retried). The same holds for an erase
-// of the owner since that read (secretstore.ErrGenerationChanged).
+// persistRenewedAWSSSOBlob stores a redeemed pair, retrying a failed Put. The caller holds the credential
+// lock throughout, so an erase queues behind every attempt rather than landing between two of them. The
+// presented pair is spent, so the new one is stored even when the lock was lost under the holder or the
+// request's client went away: the attempts run on a context detached from both. A holder that lost the lock
+// cannot overwrite a NEWER pair because of the compare-and-set: when the secret store keeps row revisions the
+// Put lands only while the row is still the one rev names (secretstore.ErrRevisionChanged, never retried),
+// and likewise for an erase since that read (secretstore.ErrGenerationChanged).
 func (s *Server) persistRenewedAWSSSOBlob(ctx context.Context, scope awsSSOScope, next awsSSOBlob, rev string, guarded bool) (attempts int, err error) {
 	// pctx is assigned once, from the parameter, so the secret-read audit guard can follow the re-read below to the
 	// caller's purpose. Only the write carries the compare-and-set's revision; a Get reads none.
@@ -420,22 +380,15 @@ func (s *Server) renewalLockUntaken(ctx context.Context, blob awsSSOBlob, maySer
 // by forgetting the row once its registration could not still be live.
 const AWSSSOSpentTokenRetention = 90 * 24 * time.Hour
 
-// awsSSOTokenSpent / markAWSSSOTokenSpent read and write the spent-marks map.
-//
-// Write-through with a read-once memoize (#149): the map is a CACHE, not the
-// source of truth — store.AWSSSOSpentTokenStore (Postgres) is, and it is
-// deliberately NOT the secret/blob store storeAWSSSOBlob writes to, because
-// the mark exists precisely BECAUSE that store's write just failed (see
-// refreshAWSSSOBlob's persist-error arm below). A cache MISS (the first check
-// of one fingerprint since this process started) costs one best-effort row
-// read; every check after a SPENT answer is served from the map alone. A
-// not-spent answer is not memoized (the map would otherwise grow one entry per
-// rotation), so each not-spent check costs one row read.
-//
-// Only a DEFINITIVE answer is memoized. A failed read answers not-spent for
-// this one call and is asked again on the next: caching it would mask a
-// persisted mark for the whole process lifetime, which is the restart hole
-// #149 closed, reopened by one transient store error (#505).
+// awsSSOTokenSpent / markAWSSSOTokenSpent read and write the spent-marks map. Write-through with a read-once
+// memoize (#149): the map is a CACHE and store.AWSSSOSpentTokenStore (Postgres) is the source of truth. That
+// store is deliberately NOT the secret/blob store storeAWSSSOBlob writes to, because the mark exists
+// precisely BECAUSE that write just failed (see refreshAWSSSOBlob's persist-error arm). A cache MISS costs
+// one best-effort row read and every check after a SPENT answer is served from the map; a not-spent answer
+// is not memoized (one entry per rotation otherwise), so each costs one row read.
+// Only a DEFINITIVE answer is memoized: a failed read answers not-spent for this one call and is asked
+// again, since caching it would mask a persisted mark for the process lifetime, the restart hole #149 closed
+// (#505).
 func (s *Server) awsSSOTokenSpent(fingerprint string) bool {
 	s.ssoRefreshMu.Lock()
 	if spent, known := s.ssoRefreshSpent[fingerprint]; known {
@@ -462,20 +415,13 @@ func (s *Server) awsSSOTokenSpent(fingerprint string) bool {
 	return spent || s.ssoRefreshSpent[fingerprint]
 }
 
-// readAWSSSOTokenSpentRow is awsSSOTokenSpent's cache-miss path.
-//
-// s.cfg.BaseCtx, not a caller's request context: awsSSOTokenSpentFor
-// (modelaccess.go) is reached from setup.go and runs_bedrock.go with no ctx of
-// its own — both are at the file-size cap this lane keeps byte-neutral — and
-// the memoized answer must be the same fact regardless of which caller's
-// request happens to trigger the one read that fills the cache.
-//
-// Answers not-spent on no store or no capability — a definitive answer, since
-// such a store can hold no mark — and returns a read error to the caller,
-// which answers not-spent for that call without memoizing it. The only cost of
-// that false negative is one wasted CreateToken round trip: a genuinely spent
-// token still comes back invalid_grant/expired_token, which re-marks it (in the
-// map immediately, and in this table best-effort).
+// readAWSSSOTokenSpentRow is awsSSOTokenSpent's cache-miss path. It uses s.cfg.BaseCtx, not a caller's
+// request context: awsSSOTokenSpentFor (modelaccess.go) is reached from setup.go and runs_bedrock.go with no
+// ctx, and the memoized answer must be the same fact whichever caller's request triggers the read that fills
+// the cache. No store or no capability answers not-spent, definitively, since such a store can hold no mark;
+// a read error goes to the caller, which answers not-spent for that call without memoizing. That false
+// negative costs one wasted CreateToken round trip: a genuinely spent token still comes back
+// invalid_grant/expired_token, which re-marks it.
 func (s *Server) readAWSSSOTokenSpentRow(fingerprint string) (bool, error) {
 	st, ok := s.cfg.Store.(store.AWSSSOSpentTokenStore)
 	if !ok {
@@ -532,39 +478,18 @@ func (s *Server) beginAWSSSORenewal(ctx context.Context, scope awsSSOScope) (_ c
 	return ctx, rev, guarded, err
 }
 
-// refreshAWSSSOBlob renews `blob` when it needs renewing and returns the blob
-// the caller should USE plus, on failure, the sentence the caller should refuse
-// with ("" means "use the returned blob").
-//
-// It returns (blob, "") untouched — no call, no lock — whenever there is nothing
-// to do: no refresh token, no client registration pair, a lapsed registration (the caller's own
-// renewable/expired predicate then decides), or an access token still comfortably
-// inside the skew window.
-//
-// Read-check-act under the credential lock: the expiry re-check and the CreateToken
-// are both INSIDE the lock, and the blob is re-read there, because a second
-// dispatch of the same principal may have read the pre-refresh blob before the
-// first flight even started. Without the re-read it would redeem the stale token,
-// get invalid_grant, and clobber the pair the first flight just persisted.
-//
-// The renewed pair is stored here, under that lock, and only here: the Put is
-// tried up to awsSSOPersistAttempts times before the old pair is marked spent,
-// and no caller may store a blob it received from this function (an erase takes
-// the same lock, so it can never land between a redeem and its write).
-//
-// A renewal with no run to serve (renewalWithNoRun: create's, the background
-// renewer's) first proves the store accepts a write (probeSecretWrite), before
-// any refresh token is spent. A Put that still fails AFTER a redeem returns
-// awsSSORefreshPersistFailedSentence: the proxy's bootstrap and resolve re-read
-// the STORED pair, so a run created on a blob held only in memory would die at
-// bootstrap, and the renewer would count a renewal nobody can use. The old pair
-// is marked spent, so the next launch is refused as spent at once.
-//
-// Any other caller (dispatch) does NOT fail the run on that Put: the rotated pair
-// is already spent at AWS, so re-redeeming is impossible and refusing would
-// throw away a credential we hold. It serves this run from the in-memory blob,
-// the persist failure is audited, and the old pair is marked spent — so whoever
-// reads it next is refused as spent rather than redeeming it twice.
+// refreshAWSSSOBlob renews `blob` when it needs renewing and returns the blob the caller should USE plus, on
+// failure, the sentence to refuse with ("" means "use the returned blob"). It returns (blob, "") untouched,
+// with no call and no lock, when there is nothing to do (no refresh token or client registration, a lapsed
+// one, or an access token comfortably inside the skew window).
+// The expiry re-check and the CreateToken are both INSIDE the credential lock and the blob is re-read there,
+// or a second dispatch holding the pre-refresh blob would redeem the stale token, get invalid_grant and
+// clobber the pair the first flight persisted. The renewed pair is stored here, under that lock, and only here.
+// A renewal with no run to serve (renewalWithNoRun: create's, the background renewer's) first proves the
+// store accepts a write (probeSecretWrite) before any refresh token is spent; a Put that still fails AFTER a
+// redeem returns awsSSORefreshPersistFailedSentence, since the proxy re-reads the STORED pair. Dispatch does
+// NOT fail the run on that Put: the rotated pair is already spent at AWS, so it serves this run from memory
+// and audits the failure. The old pair is marked spent either way, so the next reader is refused.
 func (s *Server) refreshAWSSSOBlob(parent context.Context, scope awsSSOScope, blob awsSSOBlob) (awsSSOBlob, string) {
 	var retry *awsSSOBlob
 	got, msg := s.renewAWSSSOBlob(parent, scope, blob, &retry)
@@ -858,20 +783,12 @@ func (s *Server) auditAWSSSORefresh(ctx context.Context, scope awsSSOScope, outc
 		"harness.credential.refresh", harnessCredSecretName(awsSSOProvider), outcome, mustJSON(data)))
 }
 
-// createAWSSSOTokenWithRetry is createAWSSSOToken plus the ONE backoff retry a
-// transient failure gets. A spent credential is never retried — the answer will
-// not change, and hammering it is how a throttle becomes a fleet outage.
-//
-// Returns attempts (1 or 2) so the failure audit row can say whether a dropped
-// packet was one flaky call or two (the retry already existed; this makes it
-// LEGIBLE rather than adding a second one). On a second failure the two
-// errors are errors.Join'd so BOTH are in the row: two EOFs read as a network
-// story, an EOF then invalid_grant already says spent, now with attempts:2
-// beside it.
-//
-// afterLostReply is the retry ending invalid_grant (awsSSOEndedInvalidGrant, not
-// the rest of the spent class) after a first attempt whose reply was lost
-// (awsSSOReplyLost): consistent with AWS having accepted that first request and
+// createAWSSSOTokenWithRetry is createAWSSSOToken plus the ONE backoff retry a transient failure gets. A
+// spent credential is never retried: the answer will not change, and hammering it is how a throttle becomes
+// a fleet outage. It returns attempts (1 or 2) so the failure audit row says whether a dropped packet was one
+// flaky call or two; on a second failure the errors are errors.Join'd so BOTH are in the row. afterLostReply
+// is the retry ending invalid_grant (awsSSOEndedInvalidGrant, not the rest of the spent class) after a first
+// attempt whose reply was lost (awsSSOReplyLost): consistent with AWS having accepted that first request and
 // replaced the refresh token, never proof of it.
 func (s *Server) createAWSSSOTokenWithRetry(ctx context.Context, blob awsSSOBlob) (resp awsSSOTokenResponse, attempts int, afterLostReply bool, err error) {
 	resp, err = s.createAWSSSOToken(ctx, blob)
@@ -892,19 +809,14 @@ func (s *Server) createAWSSSOTokenWithRetry(ctx context.Context, blob awsSSOBlob
 	return resp2, 2, false, nil
 }
 
-// createAWSSSOToken performs the SSO-OIDC CreateToken refresh_token grant.
-//
-// Hand-rolled over net/http on purpose: the call is `authtype:none` (unsigned,
-// no SigV4), the request and response are four JSON fields each, and the module
-// that would sign it is not a dependency of this repo. http.DefaultTransport is
-// the transport, so the call follows WARDYN_DAEMON_PROXY_URL when set
-// (installDaemonProxy, cmd/wardynd/daemon_proxy.go, mutates that shared
-// transport at boot) — never the process HTTP_PROXY/HTTPS_PROXY/NO_PROXY
-// family, which stays unsupported for wardynd's own egress on purpose (see
-// docs/ENV.md). wardynd's own egress is a separate channel from the sandbox
-// proxy's; the same transport, and so the same knob, is what the other four
-// wardynd-side DefaultTransport consumers (OIDC discovery/JWKS, the audit
-// webhook sink, the GitHub App client, Entra sync) follow too.
+// createAWSSSOToken performs the SSO-OIDC CreateToken refresh_token grant. Hand-rolled over net/http on
+// purpose: the call is `authtype:none` (unsigned, no SigV4), the request and response are four JSON fields
+// each, and the module that would sign it is not a dependency. http.DefaultTransport is the transport, so
+// the call follows WARDYN_DAEMON_PROXY_URL when set (installDaemonProxy, cmd/wardynd/daemon_proxy.go,
+// mutates that shared transport at boot), never the process HTTP_PROXY/HTTPS_PROXY/NO_PROXY family, which
+// stays unsupported for wardynd's own egress on purpose (see docs/ENV.md). The other wardynd-side
+// DefaultTransport consumers (OIDC discovery/JWKS, the audit webhook sink, the GitHub App client, Entra sync)
+// follow the same knob.
 func (s *Server) createAWSSSOToken(ctx context.Context, blob awsSSOBlob) (awsSSOTokenResponse, error) {
 	var out awsSSOTokenResponse
 	// Before the URL is composed, never after: a region that is not a region is

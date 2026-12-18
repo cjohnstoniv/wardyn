@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -35,7 +34,7 @@ func collisionMemberRequest(sub string) *http.Request {
 // fallback branch — the path every non-PG store takes, and the second half of
 // the gap (both branches appended ids unfiltered).
 type fallbackCollisionStore struct {
-	store.Store
+	unsupportedRunStore
 	runs []types.AgentRun
 }
 

@@ -30,26 +30,17 @@ const deviceEnrolmentTokenTTL = 72 * time.Hour
 // strict decoding and the SDK cannot drift apart.
 type mintEnrolmentTokenRequest = client.DeviceEnrolmentTokenRequest
 
-// mountDeviceRoutes registers hybrid enrolment's three authentication paths,
-// each its own group — the /internal groups' second-middleware shape, on the
-// /api/v1 router rather than inside the human group:
+// mountDeviceRoutes registers hybrid enrolment's three authentication paths, each its own group (the /internal groups'
+// second-middleware shape, on the /api/v1 router rather than inside the human group). POST /devices/enrol is ANONYMOUS: a
+// laptop's first boot holds no credential yet, only the single-use token in its body, so the handler carries its own per-peer
+// limiter. /devices/{id}/audit and /heartbeat sit behind deviceAuth, which accepts a wdd_ device bearer on its own {id} and
+// nothing else, and publishes a device, never a human. /admin/devices sits behind humanOrAdminAuth like every admin route:
+// minting a token creates a credential, so it is requireOperator; the device and pending-token inventories and their revokes are
+// the inventory-then-revoke pair /tokens already puts on requireSecurityOperator.
 //
-//   - POST /devices/enrol is ANONYMOUS: a laptop's first boot holds no
-//     credential yet, only the single-use token in its body, so the handler
-//     carries its own per-peer limiter.
-//   - /devices/{id}/audit and /heartbeat sit behind deviceAuth, which accepts a
-//     wdd_ device bearer on its own {id} and nothing else, and publishes a
-//     device, never a human.
-//   - /admin/devices sits behind humanOrAdminAuth like every admin route:
-//     minting a token creates a credential, so it is requireOperator; the
-//     device and pending-token inventories and their revokes are the
-//     inventory-then-revoke pair /tokens already puts on
-//     requireSecurityOperator.
-//
-// Mounted UNCONDITIONALLY: every handler type-asserts the optional
-// store.DeviceStore and fails closed without it (501 here and on enrol, 401 on
-// the device routes), so TestAuthzMatrix walks all of them with no special
-// configuration. A mount of its own because routes() sits at the funlen cap.
+// Mounted UNCONDITIONALLY: every handler type-asserts the optional store.DeviceStore and fails closed without it (501 here and on
+// enrol, 401 on the device routes), so TestAuthzMatrix walks all of them with no special configuration. A mount of its own
+// because routes() sits at the funlen cap.
 func (s *Server) mountDeviceRoutes(r chi.Router) {
 	r.Post("/devices/enrol", s.handleDeviceEnrol)
 	r.Group(func(r chi.Router) {

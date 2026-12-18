@@ -14,7 +14,6 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/sweephealth"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -23,7 +22,7 @@ import (
 // finish cleanly is an attempt without a success.
 
 // failListStore fails the one read SweepRunSecrets makes.
-type failListStore struct{ store.Store }
+type failListStore struct{ unsupportedRunStore }
 
 func (failListStore) ListRuns(context.Context) ([]types.AgentRun, error) {
 	return nil, errors.New("store down")
@@ -59,7 +58,7 @@ func TestSweepExpiredCredentials_ReturnsTheStoreError(t *testing.T) {
 }
 
 // leaseFailStore fails the run watcher's claim, the first sub-pass of the tick.
-type leaseFailStore struct{ store.Store }
+type leaseFailStore struct{ unsupportedRunStore }
 
 func (leaseFailStore) ClaimStaleRunWatchers(context.Context, string, time.Duration, []uuid.UUID) ([]types.AgentRun, error) {
 	return nil, errors.New("claim failed")

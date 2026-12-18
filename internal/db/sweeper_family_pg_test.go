@@ -490,3 +490,78 @@ func TestFamilyFreedTakenWithoutSpreadingWait_PG(t *testing.T) {
 		}
 	}
 }
+
+// takeFamilyByHand takes f on l's election connection as a round does (dialling it first when there is none), then
+// opens its term. connMu held.
+func takeFamilyByHand(t *testing.T, l *SweeperLeader, f *SweeperFamily) {
+	t.Helper()
+	if l.conn == nil {
+		conn, err := dialDedicated(l.runCtx, l.pool)
+		if err != nil {
+			t.Fatalf("dial the election connection: %v", err)
+		}
+		l.conn = conn
+	}
+	var got bool
+	if err := l.query(&got, `SELECT pg_try_advisory_lock($1, $2)`, SweeperFamilyLockClass, f.obj); err != nil || !got {
+		t.Fatalf("take the family lock = %v, %v; want true, nil", got, err)
+	}
+	epoch, err := l.bump(f)
+	if err != nil {
+		t.Fatalf("bump the epoch: %v", err)
+	}
+	l.open(f, epoch)
+}
+
+// TestFamilyLateResignKeepsReacquiredLock_PG: a resignation that finishes joining its term after the election
+// session was replaced and the family taken again on the new one releases nothing of the new term: its lock is
+// still held, it is not stalled, and no other session can take the family.
+func TestFamilyLateResignKeepsReacquiredLock_PG(t *testing.T) {
+	l := famLeader(t, "replica-a", time.Hour)
+	l.resignJoin = 30 * time.Second
+	probe := pgPool(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	l.runCtx = ctx
+	f := l.Family(SweeperFamilyRuns)
+	l.connMu.Lock()
+	takeFamilyByHand(t, l, f)
+	l.connMu.Unlock()
+	t.Cleanup(func() {
+		l.connMu.Lock()
+		defer l.connMu.Unlock()
+		if l.conn != nil {
+			l.closeConn()
+		}
+	})
+
+	_, _, end, ok := f.Join()
+	if !ok {
+		t.Fatal("the family's term is not joinable")
+	}
+	resigned := make(chan struct{})
+	go func() { defer close(resigned); f.Resign() }()
+	waitFor(t, "the term to end", 5*time.Second, func() bool { _, held := f.Held(); return !held })
+
+	// While the resignation waits, the election session is replaced and the family is taken again.
+	l.connMu.Lock()
+	end()
+	l.mu.Lock()
+	old := f.last
+	l.mu.Unlock()
+	waitFor(t, "the old term to join", 5*time.Second, old.joined)
+	l.closeConn()
+	takeFamilyByHand(t, l, f)
+	l.connMu.Unlock()
+	<-resigned
+
+	l.mu.Lock()
+	locked, stalled, live := f.locked, f.stalled, f.term != nil
+	l.mu.Unlock()
+	if !locked || stalled || !live {
+		t.Fatalf("after the old resignation finished: locked=%v stalled=%v live=%v; want true false true", locked, stalled, live)
+	}
+	if familyFree(t, probe, SweeperFamilyRuns) {
+		t.Fatal("the new term's family lock was released by the old term's resignation")
+	}
+}

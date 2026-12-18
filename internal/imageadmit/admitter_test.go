@@ -363,11 +363,53 @@ func TestAdmitFetchesAtMost16Bundles(t *testing.T) {
 		f.bundle([]byte(fmt.Sprintf(`{"junk":%d}`, i)))
 	}
 	a := imageadmit.NewAdmitter(f, imageadmit.AdmitterOptions{})
-	v, _ := admit(t, a, compile(t, s, corpCI()), ref)
-	wantReason(t, v, imageadmit.SignatureMissing)
+	v, err := admit(t, a, compile(t, s, corpCI()), ref)
+	// Four bundles were named and not read: what was read proves no absence, so the check is unavailable.
+	wantReason(t, v, imageadmit.AdmissionUnavailable)
+	if !errors.Is(err, imageadmit.ErrIncomplete) {
+		t.Fatalf("err = %v, want ErrIncomplete", err)
+	}
 	if f.n("Blob") != imageadmit.MaxCandidatesPerSigner {
 		t.Fatalf("bundles fetched = %d, want %d", f.n("Blob"), imageadmit.MaxCandidatesPerSigner)
 	}
+}
+
+// A signature past the bundle bound is not read, and the check says it could not be made rather than keeping a
+// refusal: the next check reads again. A signature within the bound still admits, whatever follows it.
+func TestAdmitBundlePastTheBoundIsUncachedUnavailable(t *testing.T) {
+	s := releasesigtest.New(t)
+	good := s.SignDSSE(statement(t, imageadmit.PredicateCosignSign, imageHex), ciOpts())
+	junk := func(i int) []byte { return []byte(fmt.Sprintf(`{"junk":%d}`, i)) }
+	build := func(goodAt int) (*fakeRegistry, *imageadmit.Admitter) {
+		f := newFake()
+		f.image("1.4", digest)
+		for i := range imageadmit.MaxCandidatesPerSigner + 4 {
+			if i == goodAt {
+				f.bundle(good)
+				continue
+			}
+			f.bundle(junk(i))
+		}
+		return f, imageadmit.NewAdmitter(f, imageadmit.AdmitterOptions{})
+	}
+	p := compile(t, s, corpCI())
+	f, a := build(imageadmit.MaxCandidatesPerSigner)
+	for round := 1; round <= 2; round++ {
+		v, err := admit(t, a, p, ref)
+		wantReason(t, v, imageadmit.AdmissionUnavailable)
+		if !errors.Is(err, imageadmit.ErrIncomplete) || v.Cached {
+			t.Fatalf("round %d: verdict = %+v, err = %v; want an uncached unavailable check and ErrIncomplete", round, v, err)
+		}
+		if got := f.n("Blob"); got != round*imageadmit.MaxCandidatesPerSigner {
+			t.Fatalf("round %d: bundles fetched = %d, want %d: the second check reads again", round, got, round*imageadmit.MaxCandidatesPerSigner)
+		}
+	}
+	_, a = build(imageadmit.MaxCandidatesPerSigner - 1)
+	v, err := admit(t, a, p, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantReason(t, v, "")
 }
 
 // A blob that does not match its descriptor is not a candidate; the next one still counts.

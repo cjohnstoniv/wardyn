@@ -47,6 +47,7 @@ import { absoluteTime, relativeTime } from "../../lib/format";
 import { capabilityAllowed, useMyCapabilities } from "../../lib/capabilities";
 import { DENIED } from "../../lib/permissions-copy";
 import { useOperator } from "../wardyn/operator-context";
+import { Notice } from "../wardyn/notice";
 
 const SSH_KEYS_DESCRIPTION =
   "Public keys only — Wardyn never stores or asks for a private key. Keys are yours alone; admins can't list anyone else's.";
@@ -346,9 +347,9 @@ export function AddSSHKeyDialog({
             />
           </Field>
           {error && (
-            <div className="rounded-lg border border-danger/30 bg-danger-subtle px-3 py-2 text-xs text-danger">
+            <Notice tone="danger" compact>
               {error}
-            </div>
+            </Notice>
           )}
         </div>
 

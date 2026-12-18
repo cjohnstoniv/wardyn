@@ -61,7 +61,7 @@ function setup(props: Props = {}) {
 }
 
 const send = () => screen.getByRole("button", { name: "Request elevation" });
-const reason = () => screen.getByLabelText("Why do you need it?");
+const reason = () => screen.getByLabelText(ELEV.REASON_LABEL);
 const ticket = () => screen.getByLabelText(/^Ticket/);
 
 async function fill(text = "Production incident INC-2210") {
@@ -77,20 +77,20 @@ describe("ElevationRequestDialog: the form", () => {
   it("opens with the approved wording", () => {
     setup();
     expect(screen.getByRole("dialog")).toBeInTheDocument();
-    expect(screen.getByText("New elevation request")).toBeInTheDocument();
+    expect(screen.getByText(ELEV.TITLE)).toBeInTheDocument();
     expect(
       screen.getByText(
         "Ask for time-limited access to a profile. The people who decide for it see your request, and the time starts when one of them approves.",
       ),
     ).toBeInTheDocument();
     expect(screen.getByText("Only units that offer elevation are listed. A profile is a governance unit.")).toBeInTheDocument();
-    expect(screen.getByText("Shown to the people who decide, and kept in the audit trail.")).toBeInTheDocument();
+    expect(screen.getByText(ELEV.REASON_HINT)).toBeInTheDocument();
     expect(screen.getByText("A reference the deciders can look up.")).toBeInTheDocument();
     expect(reason()).toHaveAttribute("placeholder", "Say what you need to do and why. The people who decide read this.");
     expect(reason()).toHaveAttribute("maxlength", "500");
     expect(ticket()).toHaveAttribute("placeholder", "For example SUP-1234");
     expect(ticket()).toHaveAttribute("maxlength", "128");
-    expect(screen.getByLabelText("Ticket (optional)")).toBe(ticket());
+    expect(screen.getByLabelText(ELEV.TICKET_LABEL)).toBe(ticket());
     expect(screen.getByRole("combobox", { name: "Unit" })).toHaveTextContent("Payments");
     expect(screen.getByText("0 of 500")).toBeInTheDocument();
   });
@@ -130,7 +130,7 @@ describe("ElevationRequestDialog: the form", () => {
 
   it("makes the ticket required when the unit asks for one", async () => {
     setup({ offers: [{ ...payments, ticket_required: true }] });
-    expect(screen.queryByText("Ticket (optional)")).toBeNull();
+    expect(screen.queryByText(ELEV.TICKET_LABEL)).toBeNull();
     expect(ticket()).toBeRequired();
     expect(screen.getByLabelText("Ticket")).toBe(ticket());
     await fill();
@@ -213,7 +213,7 @@ describe("ElevationRequestDialog: sending", () => {
         `It is waiting for admins of Payments or a security admin. You'll see the answer under Approvals. If nobody decides it by ${absoluteTime(r.expires_at)}, it expires.`,
       ),
     ).toBeInTheDocument();
-    expect(screen.queryByLabelText("Why do you need it?")).toBeNull();
+    expect(screen.queryByLabelText(ELEV.REASON_LABEL)).toBeNull();
     expect(screen.queryByRole("button", { name: "Request elevation" })).toBeNull();
     expect(onSent).toHaveBeenCalledTimes(1);
     expect(onSent).toHaveBeenCalledWith(r);
@@ -235,7 +235,7 @@ describe("ElevationRequestDialog: refusals", () => {
   }
 
   function expectFieldsKept() {
-    expect(screen.getByText("New elevation request")).toBeInTheDocument();
+    expect(screen.getByText(ELEV.TITLE)).toBeInTheDocument();
     expect(reason()).toHaveValue("Production incident INC-2210");
     expect(ticket()).toHaveValue("INC-2210");
     expect(screen.getByRole("radio", { name: "4 h" })).toBeChecked();
@@ -267,7 +267,7 @@ describe("ElevationRequestDialog: refusals", () => {
   it("governance_change_pending: the already-waiting note, not the server's sentence", async () => {
     await refuse(new HttpError(409, "a change is already waiting: c-77", "governance_change_pending"));
     const note = await screen.findByRole("alert");
-    expect(within(note).getByText("Couldn't send the request")).toBeInTheDocument();
+    expect(within(note).getByText(ELEV.REFUSED_TITLE)).toBeInTheDocument();
     expect(within(note).getByText("You already have a request waiting for Payments. Withdraw it first, or wait for an answer.")).toBeInTheDocument();
     expect(screen.queryByText(/c-77/)).toBeNull();
     expectFieldsKept();
@@ -276,7 +276,7 @@ describe("ElevationRequestDialog: refusals", () => {
   it("elevation_not_offered: the unit does not offer elevation", async () => {
     await refuse(new HttpError(403, "not offered", "elevation_not_offered"));
     const note = await screen.findByRole("alert");
-    expect(within(note).getByText("Couldn't send the request")).toBeInTheDocument();
+    expect(within(note).getByText(ELEV.REFUSED_TITLE)).toBeInTheDocument();
     expect(within(note).getByText("Payments doesn't offer elevation.")).toBeInTheDocument();
     expectFieldsKept();
   });
@@ -286,7 +286,7 @@ describe("ElevationRequestDialog: refusals", () => {
     async (reasonCode) => {
       await refuse(new HttpError(409, `the sentence for ${reasonCode}`, reasonCode));
       const note = await screen.findByRole("alert");
-      expect(within(note).getByText("Couldn't send the request")).toBeInTheDocument();
+      expect(within(note).getByText(ELEV.REFUSED_TITLE)).toBeInTheDocument();
       expect(within(note).getByText(`the sentence for ${reasonCode}`)).toHaveClass("font-mono");
       expectFieldsKept();
     },
@@ -295,7 +295,7 @@ describe("ElevationRequestDialog: refusals", () => {
   it("a failure that is not an HttpError shows its message", async () => {
     await refuse(new Error("network down"));
     const note = await screen.findByRole("alert");
-    expect(within(note).getByText("Couldn't send the request")).toBeInTheDocument();
+    expect(within(note).getByText(ELEV.REFUSED_TITLE)).toBeInTheDocument();
     expect(within(note).getByText("network down")).toBeInTheDocument();
     expectFieldsKept();
   });

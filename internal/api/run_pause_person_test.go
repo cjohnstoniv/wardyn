@@ -164,7 +164,6 @@ func TestOptionalStoreReadersMatchPG(t *testing.T) {
 	for name, iface := range map[string]reflect.Type{
 		"RunLocallyContained": reflect.TypeOf((*runLocallyContainedReader)(nil)).Elem(),
 		"RunMoveInFlight":     reflect.TypeOf((*runMoveInFlightReader)(nil)).Elem(),
-		"RunAgentStopped":     reflect.TypeOf((*runAgentStoppedReader)(nil)).Elem(),
 	} {
 		if _, has := pg.MethodByName(name); has && !pg.Implements(iface) {
 			t.Errorf("store.PG has %s but does not implement %s", name, iface)

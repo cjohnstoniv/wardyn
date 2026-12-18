@@ -13,6 +13,9 @@ export interface DesktopSignInsView {
   store: "memory" | "run_disk" | "none" | "";
   paused: boolean;
   paused_at?: string;
+  /** A resume was started and its outcome is not recorded: the agent may be running or stopped, so `paused` is false
+   *  and the page offers the resume again. */
+  pause_unconfirmed?: boolean;
   can_pause: boolean;
   /** The run's agent by its display name. */
   agent: string;

@@ -70,27 +70,25 @@ func (s *Server) handleRunnerRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	orgHash := federation.OrgURLSHA256(s.cfg.RunnerOrgURL)
-	token, valid, err := rs.ConsumeRunnerRegistrationToken(r.Context(), req.Token, orgHash, s.cfg.Now().UTC())
-	if err != nil {
-		writeServerError(w, r, "consume runner registration token", err)
-		return
-	}
-	if !valid {
+	// The spend and the insert are one transaction under the owner's identity rows, so a person suspended in between
+	// is refused, and an insert that fails leaves the token unspent for the retry.
+	registered, token, valid, err := rs.RegisterRunner(r.Context(), req.Token, orgHash, s.cfg.Now().UTC(), func(token types.RunnerRegistrationToken) types.Runner {
+		return types.Runner{ID: uuid.New(), Owner: token.Owner,
+			Name: req.Name, PublicKey: req.PublicKey, KeyFingerprint: runnerwire.Fingerprint(req.PublicKey), OrgURLSHA256: orgHash, MintedBy: token.MintedBy,
+			Limits: req.Limits, MachineName: req.MachineName, Arch: req.Arch, OwnerKind: token.OwnerKind, RegistrationTokenID: &token.ID}
+	})
+	if err == nil && !valid {
 		s.auditAuthFailedAs(r, "wardyn/runnerRegister", "invalid_runner_token")
 		writeErrorReason(w, http.StatusUnauthorized, string(placement.ReasonRunnerTokenInvalid), "registration token is invalid, expired or already used")
 		return
 	}
-	// A valid token is the caller's proof: only failed attempts are charged to the address, which many
-	// callers share behind an ingress.
-	s.registerLimiter.refund(peerKey(r.RemoteAddr), now)
-	// The owner may be suspended between the spend and this insert, so the insert holds the owner's identity rows
-	// as the spend did and is refused once they are deactivated (an organisation's token names no person: no guard).
-	ctx := guardOwner(r.Context(), token.Owner)
-	registered, err := rs.CreateRunner(ctx, types.Runner{ID: uuid.New(), Owner: token.Owner,
-		Name: req.Name, PublicKey: req.PublicKey, KeyFingerprint: runnerwire.Fingerprint(req.PublicKey), OrgURLSHA256: orgHash, MintedBy: token.MintedBy,
-		Limits: req.Limits, MachineName: req.MachineName, Arch: req.Arch, OwnerKind: token.OwnerKind, RegistrationTokenID: &token.ID})
+	if err == nil || errors.Is(err, store.ErrConflict) {
+		// A valid token is the caller's proof: only failed attempts are charged to the address, which many
+		// callers share behind an ingress.
+		s.registerLimiter.refund(peerKey(r.RemoteAddr), now)
+	}
 	if errors.Is(err, store.ErrConflict) {
-		writeErrorReason(w, http.StatusConflict, reasonRunnerKeyAlreadyRegistered, "this key was already registered; generate a new identity and registration token")
+		writeErrorReason(w, http.StatusConflict, reasonRunnerKeyAlreadyRegistered, "this key was already registered; generate a new identity")
 		return
 	}
 	if err != nil {

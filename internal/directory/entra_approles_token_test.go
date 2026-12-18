@@ -51,3 +51,33 @@ func TestAppRolesTokenPhase401IsAnErrorNotADenial(t *testing.T) {
 		t.Errorf("servicePrincipals calls = %d, want 1: the next search must try Graph again", n)
 	}
 }
+
+// A 401 on the servicePrincipals read is a credential problem: it is returned, it does not latch App Roles
+// off, and the next search on the same connector reads the roles once the credential works again.
+func TestAppRoles401OnServicePrincipalsIsAnErrorNotADenial(t *testing.T) {
+	f := newFakeGraph(t)
+	f.spStatus = http.StatusUnauthorized
+	f.appRoles = []graphAppRole{{DisplayName: "Wardyn Admin", Value: "Wardyn.Admin", IsEnabled: true}}
+	d := f.dir(t)
+
+	_, err := d.Search(context.Background(), "war", KindAppRole)
+	var pe *ProviderError
+	if !errors.As(err, &pe) || pe.Op != "approles" || pe.Status != http.StatusUnauthorized {
+		t.Fatalf("err = %v, want the approles 401 ProviderError returned", err)
+	}
+	if d.approleDenied.Load() {
+		t.Fatal("a servicePrincipals 401 latched App Roles off")
+	}
+
+	f.spStatus = 0
+	roles, err := d.Search(context.Background(), "war", KindAppRole)
+	if err != nil {
+		t.Fatalf("search after the credential recovered: %v", err)
+	}
+	if len(roles) != 1 || roles[0].ClaimValue != "Wardyn.Admin" {
+		t.Fatalf("roles = %+v, want Wardyn.Admin from the same connector", roles)
+	}
+	if n := f.spCalls.Load(); n != 2 {
+		t.Errorf("servicePrincipals calls = %d, want 2: the next search must try Graph again", n)
+	}
+}

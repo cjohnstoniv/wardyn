@@ -121,24 +121,18 @@ type componentRefusal struct {
 	id      *uuid.UUID
 }
 
-// applyRunComponents is the component gate, the one place a run's components
-// become policy. A component enforces nothing itself: the gate bounds each one
-// and then expands it into primitives every later stage already enforces —
-// allowed domains and eligible grants on spec, which it edits in place.
-// A component's image requirement is held to the run's image before anything is expanded (components_image.go).
+// applyRunComponents is the component gate, the one place a run's components become policy. A component enforces
+// nothing itself: the gate bounds each one and then expands it into primitives every later stage already enforces —
+// allowed domains and eligible grants on spec, which it edits in place. A component's image requirement is held to
+// the run's image before anything is expanded (components_image.go).
 //
-// All three run doors call it at the same point: after the workspace and
-// direct-GitHub folds, so a host an admin already credentialed is seen and a
-// component naming it is refused; and before the confinement floor, the
-// model-provider choice and the autonomy grade, which must read the expanded
-// spec. credentials is false on the policy preview alone, which reports a
-// secret that is not stored yet — the caller's own, or one the organisation
-// provides — rather than refusing it.
+// All three run doors call it at the same point: after the workspace and direct-GitHub folds, so a host an admin
+// already credentialed is seen and a component naming it is refused; and before the confinement floor, the
+// model-provider choice and the autonomy grade, which must read the expanded spec. credentials is false on the policy
+// preview alone, which reports a secret that is not stored yet rather than refusing it.
 //
-// It refuses and names the item, where the member's policy pipeline drops: an
-// inline policy is a wish-list, a component is a selection the person can
-// edit. A refused launch is audited (run.component.refuse); a refused dry run
-// is not.
+// It refuses and names the item, where the member's policy pipeline drops: an inline policy is a wish-list, a
+// component is a selection the person can edit. A refused launch is audited (run.component.refuse); a dry run is not.
 func (s *Server) applyRunComponents(r *http.Request, req createRunRequest, spec *types.RunPolicySpec,
 	ceiling governanceCeiling, wsRefs []types.Workspace, credentials bool,
 ) (runComponents, *runRefusal) {
@@ -161,8 +155,34 @@ func (s *Server) applyRunComponents(r *http.Request, req createRunRequest, spec 
 		s.auditComponentRefusal(r, *refused)
 		return runComponents{}, refused.refusal
 	}
+	if refusal := s.ownMCPKeysAsQueued(r.Context(), comps); refusal != nil {
+		return runComponents{}, refusal
+	}
+	if refused := s.ownMCPKeyOrgCollision(r.Context(), comps); refused != nil {
+		s.auditComponentRefusal(r, *refused)
+		return runComponents{}, refused.refusal
+	}
 	comps.expand(spec)
 	return comps, nil
+}
+
+// ownMCPKeysAsQueued keeps a promoted run's start on the server keys its queued snapshot was recorded with
+// (mcpServerKeys): a run queued before people's own MCP servers took mcpOwnKeyPrefix starts with the plain keys,
+// which its snapshot, read again at a restart and a revive, still gives.
+func (s *Server) ownMCPKeysAsQueued(ctx context.Context, comps runComponents) *runRefusal {
+	id := promotedRun(ctx)
+	if id == uuid.Nil {
+		return nil
+	}
+	rows, err := s.runComponentSnapshot(ctx, id)
+	if err != nil {
+		return runServerError("read the run's components", err)
+	}
+	own := !slices.ContainsFunc(rows, func(rc types.RunComponent) bool { return !rc.Erased && !rc.OwnMCPKey })
+	for i := range comps.attached {
+		comps.attached[i].snapshot.OwnMCPKey = own
+	}
+	return nil
 }
 
 // admitRunComponents decides every component before any is expanded, so a
@@ -345,7 +365,7 @@ func (s *Server) admitComponent(r *http.Request, adm *componentAdmission, i int,
 func (s *Server) resolveComponentRef(r *http.Request, adm *componentAdmission, i int, ref types.ComponentRef,
 	stored map[uuid.UUID]types.Component,
 ) (attachedComponent, *componentRefusal) {
-	c := attachedComponent{source: componentSourceInline, snapshot: types.RunComponent{SelfDefined: true, Owner: adm.caller, Name: ref.Name}}
+	c := attachedComponent{source: componentSourceInline, snapshot: types.RunComponent{SelfDefined: true, Owner: adm.caller, Name: ref.Name, OwnMCPKey: true}}
 	door := ""
 	if ref.Inline != nil {
 		c.snapshot.Definition = *ref.Inline
@@ -364,7 +384,7 @@ func (s *Server) resolveComponentRef(r *http.Request, adm *componentAdmission, i
 		}
 		c.snapshot = types.RunComponent{
 			SelfDefined: row.Owner != "", ComponentID: ref.ID, Owner: row.Owner,
-			Name: row.Name, Version: row.Version, Definition: row.Definition,
+			Name: row.Name, Version: row.Version, Definition: row.Definition, OwnMCPKey: true,
 		}
 	}
 	if refusal := s.componentAttachRefusal(r, door); refusal != nil {

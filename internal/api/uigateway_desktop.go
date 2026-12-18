@@ -1,21 +1,18 @@
 // Copyright 2026 The Wardyn Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// The desktop of a Linux VM run (machine_kind linux_vm) on the UI gateway: the same ticket → bind →
-// enter → cookie hand-off as a UI app (uigateway.go), with three differences.
+// The desktop of a Linux VM run (machine_kind linux_vm) on the UI gateway: the same ticket → bind → enter → cookie
+// hand-off as a UI app (uigateway.go), with three differences.
+//   - Nothing inside the sandbox is reached. The display is QEMU's RFB server on a unix socket outside the guest,
+//     opened through the runner (runner.DesktopDialer), so the guest cannot tamper with it and no exec or socat runs there.
+//   - The page is Wardyn's own viewer, desktop.html from the console bundle (WARDYN_UI_DIR), not sandbox-authored
+//     content. Its RFB bytes ride one WebSocket, /r/<run>/__desktop/__rfb.
+//   - The session is narrower than a UI app's: at most uiDesktopSessionTTL (1 h) instead of the relay's 8 h default,
+//     and Close ends it for every copy of the cookie, not just the tab.
 //
-//   - Nothing inside the sandbox is reached. The display is QEMU's RFB server on a unix socket outside
-//     the guest, opened through the run's runner (runner.DesktopDialer), so the guest cannot tamper
-//     with it and no exec or socat runs in the sandbox.
-//   - The page is Wardyn's own viewer, desktop.html from the console bundle (WARDYN_UI_DIR), not
-//     sandbox-authored content. Its RFB bytes ride one WebSocket, /r/<run>/__desktop/__rfb.
-//   - The session is narrower than a UI app's: at most uiDesktopSessionTTL (1 h) instead of the relay's
-//     8 h default, and Close ends it for every copy of the cookie, not just the tab.
-//
-// The door obeys both limits an app or a terminal obeys: deny_ui_apps (refuseUIAppsDenied, already
-// checked by uiEnterCommon) and deny_interactive (refuseInteractiveAttach). A desktop is a person
-// driving the machine with a keyboard and a mouse, and it rides the UI gateway, so reading only one of
-// the two would let it reach a run that a policy had closed to the other.
+// The door obeys both limits an app or a terminal obeys: deny_ui_apps (refuseUIAppsDenied, already checked by
+// uiEnterCommon) and deny_interactive (refuseInteractiveAttach). A desktop is a person driving the machine and rides
+// the UI gateway, so reading only one of the two would let it reach a run that a policy had closed to the other.
 package api
 
 import (
@@ -244,7 +241,7 @@ func (s *Server) uiEnterDesktop(w http.ResponseWriter, r *http.Request, run type
 	// A background run reaches here only through the watch door; interactive sessions stay unpinned.
 	sess.ViewOnly = run.BackgroundOnly() && ticketOpensBackgroundWatch(ta, uiDesktopAppName)
 	data := withBackgroundWatch(sess.backgroundWatch(), map[string]any{"app": uiDesktopAppName, "machine_kind": string(run.MachineKind)})
-	s.startUISession(w, r, run, ta, sess, withViewOnly(sess.ViewOnly || s.desktopViewOnly(run), data), "/", redirectStatus)
+	s.startUISession(w, r, run, ta, sess, withViewOnly(sess.ViewOnly || s.desktopViewOnly(r.Context(), run), data), "/", redirectStatus)
 }
 
 // handleDesktopRelay serves /r/<run>/__desktop/...: the viewer's own files (no session: they are the
@@ -295,7 +292,7 @@ func (s *Server) handleDesktopRelay(w http.ResponseWriter, r *http.Request, runI
 		if run, err := s.cfg.Store.GetRun(r.Context(), runID); err == nil {
 			if run.MachineKind != "" {
 				boot["machine_kind"] = string(run.MachineKind)
-				if s.desktopViewOnly(run) {
+				if s.desktopViewOnly(r.Context(), run) {
 					boot["view_only"] = true
 				}
 			}
@@ -498,7 +495,7 @@ func (s *Server) serveDesktopRFB(w http.ResponseWriter, r *http.Request, sess ui
 	}
 	opened := s.cfg.Now()
 	// One keyboard at a time: while a window is open on the Mac or on the person's own computer, this stream only watches.
-	viewOnly := sess.ViewOnly || s.desktopViewOnly(run)
+	viewOnly := sess.ViewOnly || s.desktopViewOnly(ctx, run)
 	yielded := func() {} // forgets this stream's control; a window waits for it, never for the close frame
 	if !viewOnly && run.MachineKind.IsVM() {
 		// A stream with control is known to a window that opens (macWindowYieldControl), a Mac's or a local one.
@@ -506,7 +503,11 @@ func (s *Server) serveDesktopRFB(w http.ResponseWriter, r *http.Request, sess ui
 		// ends this stream instead of running beside it.
 		yielded = s.desktopControl.track(sess.Run, func() { yield(errMacWindowTookControl) })
 		defer yielded()
-		if s.macWindows.open(sess.Run) != nil || s.localWindows.open(sess.Run) != nil {
+		if s.windowLeasesOn() {
+			s.startWindowKeeper() // fences this stream even on a replica that never opens a window
+		}
+		if s.macWindows.open(sess.Run) != nil || s.localWindows.open(sess.Run) != nil ||
+			(s.windowLeasesOn() && s.windowLeaseLive(ctx, sess.Run)) {
 			yielded()
 			_ = c.Close(desktopCloseWindowOpen, desktopWindowOpenMsg)
 			return

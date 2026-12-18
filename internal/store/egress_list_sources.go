@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
+	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -30,6 +31,9 @@ type ListSourceStore interface {
 	ListEgressListSourcesDue(ctx context.Context, now time.Time) ([]types.EgressListSource, error)
 	// ListEgressListCredentials returns a source name's credential versions, oldest first.
 	ListEgressListCredentials(ctx context.Context, sourceName string) ([]types.EgressListCredential, error)
+	// ReadEgressListsSnapshot runs fn on one read-only repeatable-read transaction: every read fn makes on q sees the
+	// same committed state, so a source's credential_id and its versions' states describe one rotation.
+	ReadEgressListsSnapshot(ctx context.Context, fn func(q Querier) error) error
 	// ListSourceSIEM is the sink the prepared audit rows of a source or credential change go to after their commit.
 	ListSourceSIEM() audit.Sink
 }
@@ -56,6 +60,15 @@ func (s PG) ListEgressListSourcesDue(ctx context.Context, now time.Time) ([]type
 
 func (s PG) ListEgressListCredentials(ctx context.Context, sourceName string) ([]types.EgressListCredential, error) {
 	return ListEgressListCredentialsQ(ctx, s.Pool, sourceName)
+}
+
+func (s PG) ReadEgressListsSnapshot(ctx context.Context, fn func(q Querier) error) error {
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return fmt.Errorf("store: begin egress list snapshot: %w", err)
+	}
+	defer db.Rollback(ctx, tx) // read only: nothing to commit
+	return fn(tx)
 }
 
 // EgressListHealth is what the console row and the gauge read of one source: its failure status and, for Azure
@@ -478,6 +491,14 @@ func ListEgressListCredentialsQ(ctx context.Context, q Querier, sourceName strin
 		FROM egress_list_credentials WHERE source_name = $1 ORDER BY created_at, id`, []any{sourceName}, scanEgressListCredential)
 }
 
+// ListLiveEgressListCredentialsQ returns every source's credential versions but the retired ones, by source_name,
+// created_at, id: one statement however many sources there are.
+func ListLiveEgressListCredentialsQ(ctx context.Context, q Querier) ([]types.EgressListCredential, error) {
+	return collect(ctx, q, "list", "live egress list credentials", `SELECT `+egressListCredentialCols+`
+		FROM egress_list_credentials WHERE state <> $1 ORDER BY source_name, created_at, id`,
+		[]any{types.ListCredentialRetired}, scanEgressListCredential)
+}
+
 // TransitionListCredentialQ moves a credential version to state to, only from a state in from (never retired), and
 // sets retired_at when to is retired. No row changed is ErrNotFound and appends nothing. Only after the change does
 // it append ev, prepared before the transaction took its locks, on q's own transaction (q must be a pgx.Tx, checked
@@ -506,8 +527,9 @@ func TransitionListCredentialQ(ctx context.Context, q Querier, id uuid.UUID, fro
 }
 
 // RetireUnheldStagedListCredentialQ is the version sweep's retirement of a staged version: it retires the version
-// only while no pending list source change names it, so a change proposed after the sweep read the pending changes
-// keeps its version. It first locks the version, waiting out a proposal's transaction that holds it
+// only while no live pending list source change names it (a pending change past expires_at no longer counts, as a
+// governance read already shows it expired), so a change proposed after the sweep read the pending changes keeps its
+// version. It first locks the version, waiting out a proposal's transaction that holds it
 // (lockProposedListCredential), and only then judges the pending changes, in a statement of its own that sees that
 // proposal's change. ErrNotFound, with no audit row, when no row changed: the version left staged, or a pending
 // change names it.
@@ -527,7 +549,7 @@ func RetireUnheldStagedListCredentialQ(ctx context.Context, q Querier, id uuid.U
 	tag, err := q.Exec(ctx, `UPDATE egress_list_credentials SET state = 'retired', retired_at = now()
 		WHERE id = $1 AND state = 'staged' AND NOT EXISTS (
 			SELECT 1 FROM governance_changes
-			WHERE state = $2 AND target_kind = $3 AND payload->'body'->>'credential_id' = $4)`,
+			WHERE state = $2 AND expires_at > now() AND target_kind = $3 AND payload->'body'->>'credential_id' = $4)`,
 		id, types.GovernanceChangePending, types.GovernanceTargetEgressListSource, id.String())
 	if err != nil {
 		return fmt.Errorf("store: retire a staged egress list credential: %w", err)

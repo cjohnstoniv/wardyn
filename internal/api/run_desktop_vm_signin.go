@@ -25,30 +25,17 @@ import (
 	"github.com/google/uuid"
 )
 
-// Sign-ins in a Linux VM's desktop (#2972). The guest keeps its keychain and browser profiles on a
-// tmpfs (guestagent.MountSignInStore) in a guest with no swap, so a sign-in made in the desktop lives
-// in the machine's memory and is gone when it shuts down. It does enter the sandbox: once the agent
-// runs again it can use every session the person opened and read any file they saved. The admin sets
-// "Sign-ins in a desktop" per agent (types.AgentProvider.DesktopSignInsOff, Allowed by default); "Not
-// allowed" makes the store read-only, so that desktop keeps none, and refuses the pause.
+// Sign-ins in a Linux VM's desktop (#2972). The guest keeps its keychain and browser profiles on a tmpfs
+// (guestagent.MountSignInStore) in a guest with no swap, so a sign-in made in the desktop lives in the machine's memory and is
+// gone when it shuts down. It does enter the sandbox: once the agent runs again it can use every session the person opened and
+// read any file they saved. The admin sets "Sign-ins in a desktop" per agent (types.AgentProvider.DesktopSignInsOff, Allowed by
+// default); "Not allowed" makes the store read-only and refuses the pause.
 //
-//	GET  /runs/{id}/desktop/sign-ins          the run's store and whether its agent is paused
-//	POST /runs/{id}/desktop/sign-ins/pause    stop the agent inside the guest (the desktop stays live)
-//	POST /runs/{id}/desktop/sign-ins/resume   continue it; each pause-to-resume is one desktop.sign_in.pause row
-//
-// The pause is voluntary: a sign-in made without it is neither paused nor audited.
-//
-// A pause and a resume each hold the run's operation lock (lockRunOp, a Postgres advisory lock on a
-// connection of its own, so it serializes replicas) from their read of the row through the runner's
-// answer and the row's write. The pause marks the row only once the runner has stopped the agent, so
-// the GET and a second pause say paused only then, and a resume from another tab waits for an
-// in-flight pause and then continues the agent that pause stopped.
-//
-// Each pause takes the run's next pause generation before it asks the runner (migration 0231), and
-// every stop and continue carries a generation to the guest agent, which drops one out of order
-// (guestagent.PauseFence). A stop or continue that reaches the guest late, after
-// the lock was lost, so cannot undo a newer pause. A runner or guest image that predates it signals each
-// request as it arrives, as before: the session's audit row then says fenced false.
+// The pause (stop the agent inside the guest, desktop stays live) is voluntary: a sign-in made without it is neither paused nor
+// audited, and each pause-to-resume is one desktop.sign_in.pause row. Pause and resume each hold the run's operation lock
+// (lockRunOp) from their read of the row through the runner's answer and the row's write. Each pause takes the run's next
+// generation (migration 0231); every stop and continue carries it to the guest agent, which drops one out of order
+// (guestagent.PauseFence). An older image signals each request as it arrives: the audit row then says fenced false.
 
 // auditDesktopSignIn is the Audit tab's "paused the agent to sign in inside the desktop".
 const auditDesktopSignIn = "desktop.sign_in.pause"
@@ -67,6 +54,9 @@ type desktopSignInsView struct {
 	Store    string     `json:"store"`
 	Paused   bool       `json:"paused"`
 	PausedAt *time.Time `json:"paused_at,omitempty"`
+	// PauseUnconfirmed is true when a resume of the pause was started and its outcome is not recorded: the agent may
+	// be running, so the run is not reported paused until a pause is acknowledged by the guest again.
+	PauseUnconfirmed bool `json:"pause_unconfirmed,omitempty"`
 	// CanPause is false when the store keeps none or the admin has since set Not allowed.
 	CanPause bool `json:"can_pause"`
 	// Agent is the run's agent by its display name, for "while {agent} runs".
@@ -137,7 +127,10 @@ func agentDisplay(agent string) string {
 }
 
 func (s *Server) desktopSignInsView(ctx context.Context, run types.AgentRun, row store.DesktopVMSignIns) desktopSignInsView {
-	v := desktopSignInsView{Store: row.Store, Paused: row.PausedAt != nil, PausedAt: row.PausedAt, Agent: agentDisplay(run.Agent)}
+	v := desktopSignInsView{Store: row.Store, Paused: row.PausedAt != nil && row.ResumingAt == nil, PausedAt: row.PausedAt, Agent: agentDisplay(run.Agent)}
+	if row.ResumingAt != nil {
+		v.PausedAt, v.PauseUnconfirmed = nil, true
+	}
 	if signInsKept(row.Store) {
 		sc, err := s.cfg.Store.GetSiteConfig(ctx)
 		v.CanPause = !desktopSignInsOff(sc, err, run.Agent)
@@ -155,7 +148,7 @@ func (s *Server) desktopSignInsRun(w http.ResponseWriter, r *http.Request, enter
 	if !ok {
 		return r, types.AgentRun{}, nil, none, nil, false
 	}
-	run, ok := s.getRunAuthorizedBy(w, r, id, s.ownsRunOrAdmin)
+	run, ok := s.getRunForAccess(w, r, id, s.ownsRunOrAdmin)
 	if !ok {
 		return r, run, nil, none, nil, false
 	}
@@ -338,7 +331,7 @@ func (s *Server) handlePauseDesktopAgent(w http.ResponseWriter, r *http.Request)
 		s.PauseDesktopRecording(bg, run, desktopPauseSignin, vmSignInHold(run.ID, now))
 	}
 	unlock()
-	v.Paused, v.PausedAt = true, &now
+	v.Paused, v.PausedAt, v.PauseUnconfirmed = true, &now, false
 	writeJSON(w, http.StatusOK, v)
 }
 
@@ -520,7 +513,6 @@ type vmSignInWatch struct {
 	unreadReason string
 
 	mu      sync.Mutex
-	reading bool // a re-read is in flight
 	stopped bool // the stream has closed: unread is held no more
 }
 
@@ -588,6 +580,16 @@ func (w *vmSignInWatch) sync(ctx context.Context) error {
 	if w == nil {
 		return nil
 	}
+	if err := w.syncRun(ctx); err != nil {
+		return err
+	}
+	w.holdUnread(false)
+	return nil
+}
+
+// syncRun is sync without the stream's own hold: the part the run's shared re-read does once for all
+// of its streams (vmSignInReader). It uses only the watch's run and stores, never its own hold.
+func (w *vmSignInWatch) syncRun(ctx context.Context) error {
 	s, run, bg := w.s, w.run, w.s.cfg.BaseCtx
 	before := s.desktopRecs.heldWith(run.ID, vmSignInHolds(run.ID))
 	tookBefore := s.desktopRecs.heldWith(run.ID, takeoverHolds)
@@ -628,7 +630,6 @@ func (w *vmSignInWatch) sync(ctx context.Context) error {
 			s.ResumeDesktopRecording(bg, run, h)
 		}
 	}
-	w.holdUnread(false)
 	return nil
 }
 
@@ -654,65 +655,6 @@ func (w *vmSignInWatch) read(ctx context.Context) (row store.DesktopVMSignIns, f
 		err = ctx.Err()
 	}
 	return row, found, open, signin, err
-}
-
-// watch rechecks the row every vmSignInRecheck until ctx ends, on a goroutine of its own, so nothing
-// else the stream waits on delays it. s.vmSignInTick, when set, replaces the ticker (tests).
-func (w *vmSignInWatch) watch(ctx context.Context) {
-	if w == nil {
-		return
-	}
-	var tick <-chan time.Time
-	if w.s.vmSignInTick == nil {
-		t := time.NewTicker(vmSignInRecheck)
-		defer t.Stop()
-		tick = t.C
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick:
-			w.recheck(ctx, nil)
-		case done := <-w.s.vmSignInTick:
-			w.recheck(ctx, done)
-		}
-	}
-}
-
-// recheck re-reads the row on a goroutine of its own, bounded by vmSignInReadWait, so a read that
-// stalls never keeps the stream recording: one still unanswered at the next recheck holds the
-// recording, as a failed or late one does, until a re-read answers. A stream closing (ctx ended) takes
-// no hold. done, when set, is closed once this recheck's read has answered, or at once when one was
-// still in flight (tests).
-func (w *vmSignInWatch) recheck(ctx context.Context, done chan struct{}) {
-	finish := func() {
-		if done != nil {
-			close(done)
-		}
-	}
-	w.mu.Lock()
-	stalled := w.reading
-	w.reading = true
-	w.mu.Unlock()
-	if stalled {
-		if ctx.Err() == nil {
-			w.holdUnread(true)
-		}
-		finish()
-		return
-	}
-	go func() {
-		defer finish()
-		rctx, cancel := context.WithTimeout(ctx, vmSignInReadWait)
-		defer cancel()
-		if err := w.sync(rctx); err != nil && ctx.Err() == nil {
-			w.holdUnread(true)
-		}
-		w.mu.Lock()
-		w.reading = false
-		w.mu.Unlock()
-	}()
 }
 
 // holdUnread takes or ends the stream's own hold. One taken as the stream closes is ended again, so
@@ -817,14 +759,10 @@ func (s *Server) desktopPauseOver(ctx context.Context, run types.AgentRun) bool 
 	if desktopPauseRunOver(run) {
 		return true
 	}
-	if run.LostAt == nil || run.LostReason != types.LostOutage {
+	if run.LostAt == nil || run.LostReason != types.LostOutage || s.cfg.Store == nil {
 		return false
 	}
-	rd, ok := s.cfg.Store.(runAgentStoppedReader)
-	if !ok {
-		return false
-	}
-	stopped, err := rd.RunAgentStopped(ctx, run.ID)
+	stopped, err := s.cfg.Store.RunAgentStopped(ctx, run.ID)
 	return err == nil && stopped
 }
 
@@ -885,6 +823,25 @@ func (s *Server) handleResumeDesktopAgent(w http.ResponseWriter, r *http.Request
 		return
 	}
 	at, principal := actorFromRequest(r)
+	// Recorded before the guest is asked, so a continue that lands and a mark that then cannot be cleared leave the
+	// row saying the state is unknown, never paused. Another resume or a newer pause that took the mark is the answer.
+	began, err := st.BeginDesktopVMAgentResume(ctx, run.ID, *row.PausedAt, row.PauseGeneration)
+	if err != nil {
+		s.recordAuditHeld(context.WithoutCancel(ctx), s.auditEvent(&run.ID, at, principal, auditDesktopSignIn, run.ID.String(), "failure",
+			mustJSON(map[string]any{"stage": "record", "paused_by": row.PausedBy, "paused_at": row.PausedAt, "error": auditStep(ctx, auditStepResumeAgent, err, slog.String("run_id", run.ID.String()))})))
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonDesktopSignInsResumeFailed, "the agent could not be resumed; it is still paused. Try again")
+		return
+	}
+	if !began {
+		cur, _, rerr := st.DesktopVMSignIns(ctx, run.ID)
+		unlock()
+		if rerr != nil {
+			writeErrorReason(w, http.StatusServiceUnavailable, reasonDesktopSignInsUnavailable, desktopSignInsUnreadableMsg)
+			return
+		}
+		s.resumeOvertaken(ctx, w, run, at, principal, row, cur)
+		return
+	}
 	fenced, err := p.ResumeAgent(ctx, run.SandboxRef, row.PauseGeneration)
 	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), desktopAgentCallWait)
 	defer cancel()
@@ -892,7 +849,7 @@ func (s *Server) handleResumeDesktopAgent(w http.ResponseWriter, r *http.Request
 		unlock()
 		s.recordAudit(bg, s.auditEvent(&run.ID, at, principal, auditDesktopSignIn, run.ID.String(), "failure",
 			mustJSON(map[string]any{"stage": stage, "paused_by": row.PausedBy, "paused_at": row.PausedAt, "error": auditStep(bg, auditStepResumeAgent, err, slog.String("run_id", run.ID.String()))})))
-		writeErrorReason(w, http.StatusBadGateway, reasonDesktopSignInsResumeFailed, "the agent could not be resumed; it is still paused. Try again")
+		writeErrorReason(w, http.StatusBadGateway, reasonDesktopSignInsResumeFailed, "the resume did not complete, so the agent may still be stopped. Retry the resume")
 	}
 	// The agent runs again: clear its mark even if the person's tab has closed, or the run would say
 	// paused while its agent runs. Cleared only under the run's lock. One lost before or during the

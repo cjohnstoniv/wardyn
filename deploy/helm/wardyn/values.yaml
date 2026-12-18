@@ -66,7 +66,7 @@ ha:
 #
 # /readyz adds a 3-second Postgres ping and takes the pod out of the Service while
 # it fails. It was added in 0.6, and the empty
-# image.tag above resolves to .Chart.AppVersion, which is 0.11.2 — so the default
+# image.tag above resolves to .Chart.AppVersion, which is 0.12.0-rc.3 — so the default
 # image serves it. An image.tag PINNED at or below 0.5.0 does not: a probe set to
 # /readyz there 404s forever and the rollout hangs. `helm upgrade --reuse-values`
 # keeps the previous release's path, /readyz for a release installed before 0.10.4.
@@ -223,7 +223,9 @@ scim:
   leaverWorkspaces: reassign
 
 secrets:
-  # age X25519 identity (AGE-SECRET-KEY-...) for the secret store. Empty =>
+  # age identity for the secret store: a hybrid post-quantum key
+  # (AGE-SECRET-KEY-PQ-1..., what `wardynd -gen-age-key` mints) or an older
+  # X25519 one (AGE-SECRET-KEY-1...). Empty =>
   # wardynd generates an ephemeral key at boot (secrets do not persist a restart).
   # INLINE MODE ONLY: it both fills the chart-created Secret and is what injects
   # WARDYN_AGE_KEY, so with an external postgres.dsn.secretRef the chart fails
@@ -711,8 +713,8 @@ k8s:
   # true or false stops the render.
   mcpOwnSandbox:
     enabled: false
-  # The two cluster-scoped ValidatingAdmissionPolicies and their bindings (<fullname>-keep-service and
-  # <fullname>-keep-endpoints) that hold wardynd's Service and EndpointSlice writes and deletes to a run's own
+  # The two cluster-scoped ValidatingAdmissionPolicies and their bindings (<namespace>-<fullname>-keep-service and
+  # <namespace>-<fullname>-keep-endpoints) that hold wardynd's Service and EndpointSlice writes and deletes to a run's own
   # Service and to MCP servers' Services. They render only with runService.enabled or MCP own-sandbox on
   # (mcpOwnSandbox.enabled, or a WARDYN_MCP_OWN_SANDBOX env or extraEnv entry). create
   # unset, the default, follows k8s.rbac.create; set false where a platform team applies equivalent policies itself,
@@ -807,10 +809,15 @@ k8s:
   # unchanged. Not offered with the SPIRE mount (k8s.spiffe).
   userNamespaces:
     enabled: false
-  # A read-only root filesystem (WARDYN_K8S_READONLY_ROOT), applied only to an agent image verified to run that way,
-  # with that image's writable mounts. Off by default, and any other image is unchanged either way.
+  # A read-only root filesystem (WARDYN_K8S_READONLY_ROOT), applied only to the release's agent images, matched by
+  # digest in any registry, with that image's writable mounts and a home copied from the image. Off by default, and any
+  # other image is unchanged either way.
+  # images lists the digests of agent-claude-code or agent-full images you build from this release's recipe, each
+  # "<name>@sha256:<64 hex>" (WARDYN_K8S_READONLY_ROOT_IMAGES), so they get the read-only root too. The writable paths
+  # always come from the recipe. An entry with another name or a malformed digest stops the start.
   readOnlyRoot:
-    enabled: false # no shipped image is verified for it in this release, so it changes no pod yet
+    enabled: false
+    images: []
   # Create each run's agent pod through a kubernetes-sigs/agent-sandbox `Sandbox`
   # object instead of directly (WARDYN_K8S_AGENT_SANDBOX). Off by default, and off renders exactly what the
   # chart rendered before this key existed: no extra RBAC, no extra policy, no extra env. On adds a
@@ -844,6 +851,15 @@ k8s:
     # Drain kept runs before turning it off. docs/operations/kubernetes-agent-sandbox.md#keep-and-revive
     keep:
       enabled: false
+  # Adopted pods (docs/operations/kubernetes-adopted-pods.md). Namespaces whose pods Wardyn holds at admission and
+  # checks against a run before they start. A pod created there by a controller of your own (a Deployment, a Job, an
+  # operator) must carry the wardyn.dev/adopt scheduling gate and a run's labels and ticket; wardynd releases it only
+  # when it matches. Each namespace must be DEDICATED to governed pods and must already exist: once the chart's four
+  # admission policies bind to it, no pod without the gate can be created there, and nobody but wardynd may change a
+  # NetworkPolicy there. Empty (default) renders no policy, no Role and no env. A name must be a DNS-1123 label, listed
+  # once, and not the runs namespace or the release namespace. Needs Kubernetes 1.30+ and k8s.rbac.create=true.
+  adoption:
+    namespaces: []   # governed namespaces whose pods Wardyn holds and checks before they start
   # Experimental: idle placeholder pods per pool that hold room on a node with the pool's image pulled; a run that fits a
   # pool prefers that node. Each placeholder reserves cpu + memory plus a proxy's share, all the time.
   # Entries: {name, image, class: CC1|CC2|CC3, cpu, memory, size (0-20; 50 in all)}. docs/operations/kubernetes-warm-pools.md
@@ -851,7 +867,7 @@ k8s:
   warmPoolPriorityClass:
     # Render a PriorityClass (value -10, preemptionPolicy Never) so placeholders never delay or evict a run.
     create: true
-    # Defaults to "<fullname>-warm-placeholder". Set create=false and a name to use an existing class.
+    # Defaults to "<namespace>-<fullname>-warm-placeholder". Set create=false and a name to use an existing class.
     name: ""
   # Confinement-Class -> RuntimeClass NAME pins (WARDYN_CONFINEMENT_MAP's k8s
   # form, e.g. CC2=gvisor;CC3=kata-qemu; the chart README has a Kata example). A k8s RuntimeClass object name

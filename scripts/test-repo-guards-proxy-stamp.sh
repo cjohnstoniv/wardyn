@@ -55,3 +55,44 @@ done
 got_args="$(yq -r ".jobs[\"proxy-image\"] | $bps | .with[\"build-args\"]" "$NIGHTLY")"
 [ "$got_args" = '${{ matrix.build-args }}' ] \
     || { bad "$NIGHTLY: proxy-image's build step must take build-args from the matrix row, not '$got_args'"; stage_fail=1; }
+
+# The images that judge an agent image carry the release's read-only-root digests (internal/runner
+# releaseReadOnlyRootImages): wardynd, wardynd-fips and the Kubernetes runner image build after the agent images were
+# built, listed (agent-ro-digests) and run read-only on a real node (readonly-conformance), and take the list as a
+# build-arg. A row without it, or a job that does not wait for those jobs, would stamp digests no run vouched for, or none.
+agent_stamp_problems() { # <workflow file> <job that builds the three rows>
+    local f="$1" job="$2" n a dep want got
+    for dep in agent-images agent-ro-digests readonly-conformance; do
+        [ "$(yq -r ".jobs[\"$job\"].needs // [] | ([.] | flatten) | map(select(. == \"$dep\")) | length" "$f")" = 1 ] \
+            || echo "$f: job '$job' does not list $dep in needs — its wardynd and runner image rows would build before the agent images were verified"
+    done
+    for n in wardynd wardynd-fips wardyn-runnerd; do
+        a="$(yq -r ".jobs[\"$job\"].strategy.matrix.include[] | select(.name == \"$n\") | .[\"build-args\"] // \"\"" "$f")"
+        printf '%s\n' "$a" | grep -qxE '[[:space:]]*AGENT_RO_DIGESTS=\$\{\{ needs\.agent-ro-digests\.outputs\.agent_ro_digests \}\}' \
+            || echo "$f: $job's '$n' row has no AGENT_RO_DIGESTS=\${{ needs.agent-ro-digests.outputs.agent_ro_digests }} build-arg"
+    done
+    [ "$(yq -r '.jobs["agent-ro-digests"].outputs.agent_ro_digests // ""' "$f")" != "" ] || echo "$f: job 'agent-ro-digests' exposes no agent_ro_digests output"
+    want="$(yq -r '.jobs["agent-images"].strategy.matrix.include[].name' "$f" | sort | tr '\n' ' ')"
+    got="$(yq -r '.jobs["readonly-conformance"].strategy.matrix.name[]' "$f" | sort | tr '\n' ' ')"
+    [ -n "$want" ] && [ "$want" = "$got" ] \
+        || echo "$f: readonly-conformance runs [$got] but agent-images builds [$want] — an agent image would be stamped without having run read-only"
+}
+for pair in "$REL images" "$NIGHTLY buildx-smoke"; do
+    set -- $pair
+    while IFS= read -r line; do
+        [ -n "$line" ] && { bad "$line"; stage_fail=1; }
+    done <<<"$(agent_stamp_problems "$1" "$2")"
+done
+# The check must catch what it exists for: a row without the build-arg, a job without a needs, a conformance matrix short of an image.
+mut_dir="$(mktemp -d)"
+for mut in "$REL@@images@@(.jobs.images.strategy.matrix.include[] | select(.name == \"wardyn-runnerd\") | .[\"build-args\"]) = \"RELEASE_BUILD=true\"" \
+           "$REL@@images@@.jobs.images.needs = [\"preflight-green\", \"proxy-image\", \"agent-images\", \"agent-ro-digests\"]" \
+           "$REL@@images@@.jobs[\"readonly-conformance\"].strategy.matrix.name = [\"agent-base\"]" \
+           "$NIGHTLY@@buildx-smoke@@(.jobs[\"buildx-smoke\"].strategy.matrix.include[] | select(.name == \"wardynd\") | .[\"build-args\"]) = \"RELEASE_BUILD=true\"" \
+           "$NIGHTLY@@buildx-smoke@@.jobs[\"buildx-smoke\"].needs = [\"proxy-image\"]"; do
+    src="${mut%%@@*}"; rest="${mut#*@@}"; job="${rest%%@@*}"; expr="${rest#*@@}"
+    yq "$expr" "$src" >"$mut_dir/wf.yml"
+    [ -n "$(agent_stamp_problems "$mut_dir/wf.yml" "$job")" ] \
+        || { bad "guard 16 self-test: a planted $job without its agent image digests went unnoticed ($expr)"; stage_fail=1; }
+done
+rm -rf "$mut_dir"

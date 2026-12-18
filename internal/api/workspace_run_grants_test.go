@@ -28,7 +28,7 @@ import (
 // credential_grants.run_id REFERENCES agent_runs(id), immediate — by
 // rejecting a grant whose run row does not exist yet.
 type fkGrantStore struct {
-	store.Store
+	unsupportedRunStore
 	importStateFake
 	mu     sync.Mutex
 	runs   map[uuid.UUID]types.AgentRun

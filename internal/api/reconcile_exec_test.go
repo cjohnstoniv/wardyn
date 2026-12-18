@@ -52,7 +52,7 @@ func (r *execExitRunner) StopSandbox(_ context.Context, ref string) error {
 // records the terminal transition the reconciler applies (via UpdateRunStateIf).
 // Mutex-guarded: the periodic sweeper drives it from its own goroutine.
 type bootReconcileStore struct {
-	store.Store
+	unsupportedRunStore
 	run          types.AgentRun
 	mu           sync.Mutex
 	toState      types.RunState
@@ -70,8 +70,7 @@ type bootReconcileStore struct {
 	// retry is pinned as behaviour and not merely as a comment.
 	setExecIDErr   error
 	setExecIDCalls int
-	// hint is the failure sentence failAndRevoke persisted (optional store
-	// capability, runFailureHintSetter).
+	// hint is the failure sentence failAndRevoke persisted.
 	hint string
 }
 

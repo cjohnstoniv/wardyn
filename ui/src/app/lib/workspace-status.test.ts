@@ -11,10 +11,11 @@
 import { describe, it, expect } from "vitest";
 import { statusWord, statusTone, storySentence, isUsable } from "./workspace-status";
 import type { Workspace, WorkspaceStatus } from "./types";
+import { makeWorkspace } from "../../test/factories";
 
 const ALL: WorkspaceStatus[] = ["pending_scan", "scanning", "scanned", "error"];
 
-const ws = (over: Partial<Workspace> = {}): Workspace => ({
+const ws = (over: Partial<Workspace> = {}): Workspace => makeWorkspace({
   id: "w",
   name: "n",
   kind: "repo",

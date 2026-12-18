@@ -17,8 +17,8 @@ import (
 )
 
 // A stream opened through an issuer portal (a UI relay's streaming answer or 101, a terminal, a desktop, the
-// run-events stream) has one streamCut. Its authority is asked again on a goroutine of its own, beside the
-// stream, and a failed check, a lookup that panics or the stream's known end cuts it at once, whether or not a
+// run-events stream) has one streamCut. Its authority is asked again on a goroutine of its own, the authority watch,
+// which calls Cut; a failed check, a lookup that panics or the stream's known end cuts it at once, whether or not a
 // write is blocked on a client that stopped reading:
 //
 //   - a stream that has not switched protocols gets a write deadline in the past, so a blocked write returns
@@ -26,13 +26,8 @@ import (
 //   - a switched connection (HTTP/1 101, a websocket) gets a past deadline in both directions, then its raw
 //     transport is closed, with no TLS close_notify to wait for.
 //
-// Every operation that can block on the client runs under a write deadline no later than the stream's end,
-// so nothing started before the end runs past it even without the concurrent interrupt. The mutex guards
-// state and deadline calls only, never a write, a flush, a hijack or a close.
-//
-// One goroutine, the authority watch, calls Cut; End joins it before the handler returns, so no Cut and no
-// ResponseController call follows the return (a controller used after its handler returns is a nil
-// dereference on HTTP/2).
+// Every operation that can block on the client runs under a write deadline no later than the stream's end, so nothing
+// started before the end runs past it even without the concurrent interrupt.
 
 // errStreamCut is what an operation on a cut, ended or expired stream answers.
 var errStreamCut = errors.New("api: this stream was cut: its authority ended or it reached its end")
@@ -66,6 +61,7 @@ type streamCut struct {
 	cancel  context.CancelFunc       // the stream's context
 	hardEnd time.Time                // the stream's known end, wall clock, fixed at admission
 
+	// mu guards state and deadline calls only, never a write, a flush, a hijack or a close.
 	mu       sync.Mutex
 	live     bool // the handler has not started returning
 	cut      bool // sticky
@@ -283,7 +279,8 @@ func (c *streamCut) isCut() bool {
 // authority, the watch is joined (a lookup already running finishes and may still cut), and then a cut stream
 // that did not switch aborts the handler so the server closes its connection, while any other gets a short
 // deadline, never past the end, for what the server writes after the handler returns. A switched stream does
-// neither: the server no longer owns its connection.
+// neither: the server no longer owns its connection. No Cut and no ResponseController call follows the return (a
+// controller used after its handler returns is a nil dereference on HTTP/2).
 func (c *streamCut) End() {
 	c.mu.Lock()
 	flush := !c.cut && c.live && !c.switched

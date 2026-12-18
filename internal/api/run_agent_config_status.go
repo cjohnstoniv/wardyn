@@ -121,6 +121,9 @@ func (s *Server) requestAgentConfigStatus(ctx context.Context, run types.AgentRu
 // Anything else is an error, and the caller counts the file invalid: a report that leaves a drive out is not
 // settled, so a later full one still can be, and a run that ends without one is not_reported for every drive.
 func decodeAgentConfigState(raw []byte, runID uuid.UUID, requested []string) (agentconfig.State, error) {
+	if len(raw) > agentConfigStateMaxBytes {
+		return agentconfig.State{}, errors.New("agent config state: larger than the byte cap")
+	}
 	var f agentconfig.State
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -180,7 +183,8 @@ func agentConfigCountsFit(d agentconfig.Drive) bool {
 }
 
 // readAgentConfigState runs `cat path` once on readCloneState's pattern (exec, drain, close), bounded by ctx and
-// agentConfigStateMaxBytes, and returns the bytes with cloneProbeRead. It decodes nothing.
+// agentConfigStateMaxBytes, and returns the bytes with cloneProbeRead. It decodes nothing: a file past the cap comes
+// back cut one byte over it, which decodeAgentConfigState refuses as invalid.
 func (s *Server) readAgentConfigState(ctx context.Context, ref, path string) ([]byte, cloneProbe) {
 	sess, err := s.cfg.Runner.ExecStream(ctx, ref, runner.ExecSpec{Argv: []string{"cat", path}, NoStdin: true})
 	if sess != nil && sess.Close != nil {
@@ -210,7 +214,7 @@ func (s *Server) readAgentConfigState(ctx context.Context, ref, path string) ([]
 	select {
 	case a := <-done:
 		switch {
-		case a.err != nil || len(a.raw) > agentConfigStateMaxBytes:
+		case a.err != nil:
 			return nil, cloneProbeUnreachable
 		case a.code != 0: // cat found no file (or could not read it)
 			return nil, cloneProbeMissing
@@ -236,28 +240,18 @@ type agentConfigRead struct {
 	run store.AgentConfigStatusRun
 }
 
-// sweepAgentConfigStatus is the run watcher's agent config pass. First, on the sweep leader, a settled row whose
-// run.agent_config.load was never recorded is recorded again. Then each run that ended with its row still requested
-// and that this replica may read (agentConfigReadable) is read once more, up to agentConfigEndReads of them, so a
-// short run that wrote its file and ended between two passes is still reported, and the ended rows this replica may
-// settle are settled not_reported, with what their latest read found as the reason.
-// Last, each running run with a requested row is read for the launcher's state file once its wait
-// (agentConfigReadDue) is over. Reads go on sweepCloneStatus's terms: a run with a runner by the replica that holds
-// that runner's session, one with none by the sweep leader alone, the least recently checked first, all within one
-// cloneSweepBudget.
+// sweepAgentConfigStatus is the run watcher's agent config pass. On the sweep leader, a settled row whose run.agent_config.load
+// was never recorded is recorded again. Each run that ended with its row still requested and that this replica may read
+// (agentConfigReadable) is read once more, up to agentConfigEndReads, so a short run that ended between two passes is still
+// reported; the ended rows this replica may settle are settled not_reported, with what their latest read found as the reason.
+// Each running run with a requested row is read for the launcher's state file once its wait (agentConfigReadDue) is over. Reads
+// follow sweepCloneStatus's terms.
 //
-// Who settles a run's requested row once the run has ended:
-//
-//	run                                                    settled by          reason
-//	read at its end by this pass, file decodes             this replica        reported
-//	read at its end by this pass, answer not a report      this replica        its latest read
-//	no sandbox, so no replica can read it                  any replica         its latest read, else not_read
-//	readable only elsewhere, past the cap, or its read     stays requested     -
-//	  cut short by the budget or the lease
-//	ended more than agentConfigEndedSettle ago             any replica         its latest read, else not_read
-//
-// Every settle is write-once, and its audit row has an id derived from the run and the settle's stored time,
-// written as a replay (store.WithAuditReplay), so a run is audited once whichever replica writes it, however often.
+// Who settles an ended run's requested row: this replica, as reported when its end read decodes and with its latest read when the
+// answer is not a report; any replica, with its latest read else not_read, when there is no sandbox to read or the run ended more
+// than agentConfigEndedSettle ago; nobody (it stays requested) when it is readable only elsewhere, past the cap, or its read was
+// cut short by the budget or the lease. Every settle is write-once, and its audit row id derives from the run and the settle's
+// stored time, written as a replay (store.WithAuditReplay), so a run is audited once whichever replica writes it.
 func (s *Server) sweepAgentConfigStatus(ctx context.Context) error {
 	st, ok := s.cfg.Store.(store.RunAgentConfigStatusStore)
 	if !ok {

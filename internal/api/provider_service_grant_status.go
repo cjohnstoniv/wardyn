@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/clientassertion"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -112,12 +113,18 @@ func (s *Server) serviceGrantMintEvent(id uuid.UUID, at time.Time, p types.Model
 	case tok != nil:
 		data["expires_at"] = tok.expiresAt.UTC().Format(time.RFC3339)
 		data["egress"] = tok.egress
+		if tok.keyID != "" {
+			data["key_id"] = tok.keyID
+		}
 		if tok.scope != "" {
 			data["scope"] = tok.scope
 		}
 	case e != nil:
 		outcome = "failure"
 		data["reason"], data["oauth_error"], data["http_status"], data["egress"] = e.reason, e.oauthError, e.httpStatus, e.egress
+		if e.keyID != "" {
+			data["key_id"] = e.keyID
+		}
 		func() {
 			s.svcGrant.mu.Lock()
 			defer s.svcGrant.mu.Unlock()
@@ -391,20 +398,50 @@ func (s *Server) serviceGrantStatuses(ctx context.Context, block *types.ModelPro
 			continue
 		}
 		st := serviceGrantStatusOf(p, rows)
-		withServiceGrantSecretDates(&st, meta[p.UID], s.cfg.Now())
+		withServiceGrantSecretDates(&st, p.OIDC.ServiceGrant, meta[p.UID], s.cfg.Now())
 		out[p.ID] = st
 	}
 	return out, nil
 }
 
 // withServiceGrantSecretDates adds the dates kept beside a grant's record to its status: the current secret's
-// end date and how near it is, and the staged secret when one is recorded.
-func withServiceGrantSecretDates(st *types.ServiceGrantStatus, m store.ServiceGrantSecretMeta, now time.Time) {
+// end date and how near it is, and the staged secret when one is recorded. A private_key_jwt grant shows its key
+// and the staged one instead, and no client secret dates.
+func withServiceGrantSecretDates(st *types.ServiceGrantStatus, g *types.ProviderServiceGrant, m store.ServiceGrantSecretMeta, now time.Time) {
+	if g.ClientAuth == types.ServiceGrantClientAuthPrivateKeyJWT {
+		st.Key = serviceGrantKeyView(m.Key, now)
+		if m.StagedAt != nil {
+			st.StagedKey = serviceGrantKeyView(m.StagedKey, now)
+		}
+		return
+	}
 	st.ClientSecretValidUntil = m.ValidUntil
 	st.ClientSecretExpiry = serviceGrantSecretExpiry(m.ValidUntil, now)
 	if m.StagedAt != nil {
 		st.Staged = &types.ServiceGrantStagedSecret{StagedAt: *m.StagedAt, ClientSecretValidUntil: m.StagedValidUntil}
 	}
+}
+
+// serviceGrantKeyView is a key's public half as status shows it, from the copy kept beside the record. The dates and
+// the key set are read from the certificate; a certificate that does not parse leaves them empty.
+func serviceGrantKeyView(k *store.ServiceGrantKeyMeta, now time.Time) *types.ServiceGrantKey {
+	if k == nil {
+		return nil
+	}
+	v := &types.ServiceGrantKey{KeyID: k.KeyID, Alg: k.Alg, X5TS256: k.X5TS256, CertificatePEM: k.CertificatePEM}
+	cert, err := clientassertion.ParseCertificate(k.CertificatePEM)
+	if err != nil {
+		slog.Warn("wardynd: a service grant key's certificate could not be read", slog.String("key_id", k.KeyID), slog.Any("err", err))
+		return v
+	}
+	jwks, err := clientassertion.PublicJWKS(k.CertificatePEM, k.KeyID, k.Alg)
+	if err != nil {
+		slog.Warn("wardynd: a service grant key set could not be built", slog.String("key_id", k.KeyID), slog.Any("err", err))
+		return v
+	}
+	v.JWKS, v.NotBefore, v.NotAfter = jwks, cert.NotBefore.UTC(), cert.NotAfter.UTC()
+	v.Expiry = serviceGrantSecretExpiry(&v.NotAfter, now)
+	return v
 }
 
 // serviceGrantSecretExpiry grades an advisory end date: expired once now has reached it, expiring within
@@ -447,15 +484,28 @@ func (s *Server) serviceGrantSecretExpiryChecks(ctx context.Context, sc types.Si
 		until := doc.SecretMeta[p.UID].ValidUntil
 		chk := SetupCheck{ID: "service_grant_secret_expiry:" + sp.ID, Label: "Service grant client secret: " + cmp.Or(p.Name, sp.ID),
 			Fix: "Stage the new client secret (PUT /model-providers/" + sp.ID + "/service-grant/secret with stage true), then promote it (POST /model-providers/" + sp.ID + "/service-grant/secret/promote)."}
+		isKey := p.OIDC.ServiceGrant.ClientAuth == types.ServiceGrantClientAuthPrivateKeyJWT
+		if isKey {
+			chk.Label = "Service grant signing key: " + cmp.Or(p.Name, sp.ID)
+			chk.Fix = "Stage a new key (POST /model-providers/" + sp.ID + "/service-grant/key with stage true), register its certificate with the identity provider, then promote it (POST /model-providers/" + sp.ID + "/service-grant/secret/promote)."
+		}
 		switch serviceGrantSecretExpiry(until, now) {
 		case serviceGrantSecretExpiring:
 			chk.Status = "warn"
 			chk.Detail = "The client secret's end date, given when it was written, is " + until.UTC().Format(time.DateOnly) +
 				". Wardyn keeps using it until it is replaced."
+			if isKey {
+				chk.Detail = "The key's certificate ends on " + until.UTC().Format(time.DateOnly) +
+					". Wardyn keeps signing with it until it is replaced."
+			}
 		case serviceGrantSecretExpired:
 			chk.Status = "fail"
 			chk.Detail = "The client secret's end date, given when it was written, was " + until.UTC().Format(time.DateOnly) +
 				". Wardyn still uses it; the identity provider may refuse it."
+			if isKey {
+				chk.Detail = "The key's certificate ended on " + until.UTC().Format(time.DateOnly) +
+					". Wardyn still signs with it; the identity provider may refuse it."
+			}
 		default:
 			continue
 		}

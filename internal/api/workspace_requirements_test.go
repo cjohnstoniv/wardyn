@@ -168,7 +168,7 @@ func TestSetWorkspaceRequirements_BadID(t *testing.T) {
 // workspaceStoreFake (workspaces_test.go), which does not implement this
 // scoped setter.
 type requirementsStoreFake struct {
-	store.Store
+	unsupportedRunStore
 	ws  types.Workspace
 	set map[string]types.WorkspaceRequirement
 }

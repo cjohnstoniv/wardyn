@@ -26,7 +26,7 @@ import (
 
 // fixedRunStore answers GetRun with one run and one error.
 type fixedRunStore struct {
-	store.Store
+	unsupportedRunStore
 	run types.AgentRun
 	err error
 }

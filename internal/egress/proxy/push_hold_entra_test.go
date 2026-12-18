@@ -22,7 +22,7 @@ import (
 // is what the grant holds; with code_write a push to the run's own branch
 // needs no capability hold, so anything refused is the content rules'.
 func newEntraLane(t *testing.T, spec types.RunPolicySpec, state types.ApprovalState,
-	caps ...adoscope.Capability) (*Proxy, *bytes.Buffer, *gitBrokerUpstream, *pushCP, uuid.UUID) {
+	caps ...adoscope.Capability) (*Proxy, *syncBuf, *gitBrokerUpstream, *pushCP, uuid.UUID) {
 	t.Helper()
 	up := newGitBrokerUpstream(t, "unused")
 	p, sink, grantID := newEntraProxy(t, spec, upstreamAddr(up.srv), caps...)
@@ -32,13 +32,13 @@ func newEntraLane(t *testing.T, spec types.RunPolicySpec, state types.ApprovalSt
 }
 
 // newEntraProxy is the lane's proxy alone, dialing addr for Azure DevOps.
-func newEntraProxy(t *testing.T, spec types.RunPolicySpec, addr string, caps ...adoscope.Capability) (*Proxy, *bytes.Buffer, uuid.UUID) {
+func newEntraProxy(t *testing.T, spec types.RunPolicySpec, addr string, caps ...adoscope.Capability) (*Proxy, *syncBuf, uuid.UUID) {
 	t.Helper()
 	grantID := uuid.New()
 	inj := &injector{byHost: map[string]*injEntry{
 		"dev.azure.com": {grantID: grantID, header: injectedHeader{name: "Authorization", value: "Bearer entra-" + uuid.NewString()}, requireTLS: true},
 	}}
-	sink := &bytes.Buffer{}
+	sink := &syncBuf{}
 	p := newProxy(Options{
 		RunID:           uuid.New(),
 		Policy:          CompilePolicy(spec),

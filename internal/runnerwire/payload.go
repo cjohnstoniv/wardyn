@@ -274,6 +274,9 @@ const (
 	// ProxySettingLLMHeaders is llm_headers: the headers a provider's gateway is given. Dropped, the gateway
 	// gets the request without them and may route it where its admin did not choose.
 	ProxySettingLLMHeaders = "llm_headers"
+	// ProxySettingLLMSecretHeaders is llm_secret_headers: a gateway's secret-backed headers. Dropped, the gateway
+	// gets the call without the second credential it requires.
+	ProxySettingLLMSecretHeaders = "llm_secret_headers"
 	// ProxySettingAWSSigV4Gateways is aws_sigv4.gateways, a field inside aws_sigv4: a runner that
 	// predates it decodes the grant without it, and its proxy then sends the gateway calls unsigned
 	// for AWS, so such a runner is refused a run that carries one.
@@ -295,6 +298,10 @@ const (
 	// decodes the policy without it, and its proxy then forwards what the rules deny with no row, so
 	// such a runner is refused a run that has rules.
 	ProxySettingHostRules = "host_rules"
+	// ProxySettingToolArgRules is policy.tool_arg_rules, a field inside policy: a runner that predates it
+	// decodes the policy without it, and its proxy then sends an MCP call the rules refuse, so such a runner
+	// is refused a run that has rules.
+	ProxySettingToolArgRules = "tool_arg_rules"
 	// ProxySettingPushHoldRemovals is push_hold_removals. Dropped, the run's proxy would forward a push
 	// that removes a review path, so such a runner is refused a run that sets it.
 	ProxySettingPushHoldRemovals = "push_hold_removals"
@@ -348,6 +355,16 @@ const (
 	// an older runner, the run's proxy would forward to classical and unobservable origins, so such a runner is
 	// refused the run. A runner names it only when its run proxies' image knows the key, by trace's rule.
 	ProxySettingTLSPostQuantum = "tls_post_quantum"
+	// ProxySettingGitReadRefs is git_read_refs, the ref-scoped repositories of the run's GitHub git route. Dropped, a
+	// ref-scoped repository would be fetched unscoped, so such a runner is refused the run. An older proxy image
+	// refuses the config at start.
+	ProxySettingGitReadRefs = "git_read_refs"
+	// ProxySettingMCPToolPins is mcp_servers[].tool_pins, a field inside a top-level one: a run whose MCP servers
+	// carry tool pins. Dropped by an older runner, its proxy pins nothing, so such a runner is refused the run.
+	ProxySettingMCPToolPins = "mcp_tool_pins"
+	// ProxySettingModelBudget is model_budget, the run's model token and request-rate budget. Dropped, an older
+	// proxy sends model calls past the run's budget, so such a runner is refused the run.
+	ProxySettingModelBudget = "model_budget"
 )
 
 // ProxySettingLocalModelRelay is no proxy.Config field: a Docker runner names it when it relays a

@@ -112,6 +112,12 @@ func applyInboundTrustCreate(s *Server, r *http.Request, q store.Querier, ch typ
 	if reason != "" {
 		return govApplied{}, store.ErrGovernanceChangeStale
 	}
+	// An older replica may have connected since the proposal, so the guard runs again here.
+	if t.Scope == types.InboundTrustScopeAPIRuns {
+		if write, refused := s.apiRunsPeerRefusal(r); refused {
+			return govApplied{}, &govRefusal{why: "an older server is connected", write: func(w http.ResponseWriter, _ *http.Request) { write(w) }}
+		}
+	}
 	if err := s.confirmNewTrust(r, q, &t, ch.ProposedBy, s.cfg.Now().UTC()); errors.Is(err, errInboundSeqUnreadable) {
 		return govApplied{}, &govRefusal{why: "revocation sequence unreadable", write: func(w http.ResponseWriter, _ *http.Request) {
 			writeInboundSeqUnreadable(w)
@@ -123,6 +129,9 @@ func applyInboundTrustCreate(s *Server, r *http.Request, q store.Querier, ch typ
 	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrServiceIdentityInactive) ||
 		errors.Is(err, store.ErrInboundTrustExists) || errors.Is(err, store.ErrInboundTrustAudienceReserved) {
 		return govApplied{}, store.ErrGovernanceChangeStale
+	}
+	if errors.Is(err, store.ErrInboundTrustControllerIdentity) {
+		return govApplied{}, writeRefusal(http.StatusUnprocessableEntity, reasonInboundTrustControllerIdentity, "%s", inboundTrustControllerMsg)
 	}
 	if err != nil {
 		return govApplied{}, err

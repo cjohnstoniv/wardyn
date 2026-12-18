@@ -19,33 +19,17 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// enforcedConfinement is the PURE confinement math both the launch path and the
-// preflight dry-run run: the requested class when set (never WEAKER than the
-// policy minimum), else the STRONGEST class advertised is that meets
-// the policy minimum (never the minimum itself; see strongestAdvertisedAtOrAbove) unless the
-// organisation's default barrier org is at or above it and advertised (defaultBarrier),
-// then the deterministic BLAST-RADIUS floor.
-//
-// advertised is the runner's advertised confinement set, passed IN rather than
-// fetched here: this function stays pure (no runner, no context) so preflight
-// can share it verbatim (TestPreflightMirrorsLaunchGates encodes that split).
-// Callers with no runner (or an unread one) pass nil — strongestAdvertisedAtOrAbove
-// then leaves the default at the policy minimum, byte-identical to before this
-// rule existed.
-//
-// That floor is defense-in-depth and applies to EVERY run (manual wizard and
-// direct API callers, not just composed ones): a run holding powerful
-// credentials (write-capable, or a third-party/production api_key) MUST run in
-// the strongest sandbox so a sandbox escape can't carry those credentials out to
-// your host. A host that cannot provide CC3 then fails closed at the caller's
-// capability check rather than running the workload under-confined (invariant 5).
-//
-// It writes no HTTP so preflight can share it: the returned error's text IS the
-// 422 body both callers send (the wizard test hardcodes that string), and
-// preflight deliberately skips the caller-side gates that follow it.
-//
-// source says who chose a defaulted class (the organisation or the server) and is empty when the
-// request named one. The blast-radius floor raising a defaulted class to CC3 makes it the server's.
+// enforcedConfinement is the PURE confinement math both the launch path and the preflight
+// dry-run run: the requested class when set (never WEAKER than the policy minimum), else the
+// STRONGEST advertised class that meets the minimum (strongestAdvertisedAtOrAbove), unless the
+// organisation's default barrier is at or above it and advertised (defaultBarrier); then the
+// BLAST-RADIUS floor. advertised is passed IN, so the function stays pure (no runner, no
+// context) and preflight shares it verbatim (TestPreflightMirrorsLaunchGates); nil leaves the
+// default at the policy minimum. The floor is defense-in-depth for EVERY run (wizard and direct
+// API): powerful credentials (write-capable, or third-party or production api_key) MUST run in
+// the strongest sandbox; a host without CC3 fails closed at the caller's capability check
+// (invariant 5). It writes no HTTP: the error text IS the 422 body both callers send. source:
+// who chose a defaulted class.
 func enforcedConfinement(spec types.RunPolicySpec, reqCC types.ConfinementClass, advertised []types.ConfinementClass, org types.ConfinementClass, baseline composer.Baseline) (enforced types.ConfinementClass, source runnerpool.BarrierDefaultSource, err error) {
 	enforced, source, _, err = resolveConfinement(spec, reqCC, advertised, org, baseline)
 	return enforced, source, err
@@ -183,30 +167,18 @@ func stampConfinementDefault(data map[string]any, reqCC types.ConfinementClass, 
 // meets CC3.
 const credentialConfinementBelowFloor = "below_floor"
 
-// credentialConfinementAdvisory is the WARN-never-refuse counterpart to the
-// blast-radius floor above (0.8 #150). A stored AWS SSO credential is
-// delivered to the sandbox at DISPATCH — after enforcedConfinement has already
-// resolved the class above — so it is never itself an eligible grant and
-// composer.RequiredConfinementFloor never sees it: folding it in there would
-// change ENFORCEMENT, which is explicitly out of scope here. Silence would
-// leave a run holding a captured AWS identity under a confinement class
-// nothing chose for that reason; this says so instead of raising the floor for
-// it, because a host that can only ever offer the weakest class must still be
-// able to launch — adding a refusal here would break every single-class
-// deployment.
+// credentialConfinementAdvisory is the WARN-never-refuse counterpart to the blast-radius floor
+// above (#150). A stored AWS SSO credential is delivered at DISPATCH, after enforcedConfinement
+// resolved the class, so composer.RequiredConfinementFloor never sees it; folding it in there
+// would change ENFORCEMENT. Silence would leave a run holding a captured AWS identity under a
+// class nothing chose for that reason, so this says so instead of raising the floor: a host
+// that only offers the weakest class must still launch, and a refusal would break every
+// single-class deployment.
 //
-// ssoDelivered is the caller's own answer to "is this run's model credential
-// the captured-AWS-SSO lane" (the chosen provider's kind is bedrock_sso) —
-// taken once by the caller from the SAME choice the model-credential grade
-// already made (modelCredentialFacts.Kind), never re-derived here. Pure, with the same purity contract as enforcedConfinement,
-// so it is called from both the launch path and the preflight path off the
-// same resolved body — the two can never disagree about whether a run carries
-// the advisory.
-//
-// spec is currently unread: it rides along for the same reason
-// enforcedConfinement takes the whole spec rather than just the fields it
-// needs today — a future policy-level exception would have somewhere to read
-// from without a signature change.
+// ssoDelivered is the caller's answer to "is the model credential the captured-AWS-SSO lane"
+// (provider kind bedrock_sso), taken once from the SAME choice the credential grade made
+// (modelCredentialFacts.Kind). Pure, like enforcedConfinement, so launch and preflight cannot
+// disagree (TestPreflightAndCreateAgreeOnCredentialConfinementAdvisory). spec is unread.
 func credentialConfinementAdvisory(spec types.RunPolicySpec, enforced types.ConfinementClass, ssoDelivered bool) string {
 	if !ssoDelivered || confinementGE(enforced, types.CC3) {
 		return ""
@@ -228,26 +200,18 @@ func appendCredentialConfinementAdvisory(warnings []string, spec types.RunPolicy
 	return append(warnings, advisory), true
 }
 
-// resolveEnforcedConfinement resolves the run's confinement class and gates it
-// against what the placement the run gets and the identity provider can
-// actually deliver (invariant 5, fail closed). The request value wins when set (never WEAKER than the
-// policy minimum); an unspecified request defaults to the STRONGEST class the
-// runner advertises at or above the policy minimum (strongestAdvertisedAtOrAbove).
-// The deterministic BLAST-RADIUS floor then raises powerful-credential
-// runs to CC3, and the runner must advertise the EXACT enforced class
-// (membership, not rank: a Kata-only host advertises [CC1, CC3] with no
-// CC2, so a rank check would pass a CC2 demand and fail later with a raw docker
-// error). Writes the HTTP error itself and returns ok=false on any refusal.
-// Extracted verbatim from handleCreateRun.
+// resolveEnforcedConfinement resolves the run's confinement class and gates it against what the
+// run's placement and the identity provider can deliver (invariant 5, fail closed): the request
+// value wins when set (never WEAKER than the policy minimum), else the strongest advertised
+// class at or above it; the BLAST-RADIUS floor then raises powerful-credential runs to CC3, and
+// the runner must advertise the EXACT enforced class (membership, not rank). Writes the HTTP
+// error itself and returns ok=false on any refusal.
 //
-// place is the run's resolved placement. A pooled run is placed on one of its pool's eligible candidates,
-// so its default barrier is the strongest of theirs (offeredClasses), and create, Review and the preview
-// agree on it. Its capabilities are those of the placement the POOL decided, never the request's: a
-// self-hosted run is held to its own eligible runners' classes (bind then picks one that enforces the
-// class), and a remote-provided one to the deployment's executor. p and runnerID are an unpooled
-// request's placement and runner. place.orgBarrier is the organisation's default barrier (defaultBarrier);
-// source says who chose a defaulted class. strongest says the profile's strongest_offered raised the class
-// (raiseToStrongest), which run.create names in confinement_raised_by.
+// place is the run's resolved placement. A pooled run takes the placement the POOL decided,
+// never the request's: its default barrier is the strongest of the pool's eligible candidates
+// (offeredClasses), so create, Review and the preview agree. p and runnerID are an unpooled
+// request's placement; place.orgBarrier is defaultBarrier; source says who chose a defaulted
+// class; strongest says strongest_offered raised it (raiseToStrongest).
 func (s *Server) resolveEnforcedConfinement(ctx context.Context, w http.ResponseWriter, p types.Placement, runnerID uuid.UUID, spec types.RunPolicySpec, reqCC types.ConfinementClass, baseline composer.Baseline, place runPlacement) (enforced types.ConfinementClass, source runnerpool.BarrierDefaultSource, strongest, ok bool) {
 	if place.pooled {
 		p = place.placement
@@ -303,17 +267,14 @@ func (s *Server) resolveEnforcedConfinement(ctx context.Context, w http.Response
 
 	// Confinement gating: refuse to schedule a run whose confinement class the
 	// placement cannot structurally enforce (invariant 5, fail closed).
-	// Membership, not rank: CC2 (gVisor/runsc) and CC3 (Kata/krun) resolve to
-	// INDEPENDENT runtimes, so a host can advertise a non-contiguous set (e.g. a
-	// Kata-only host advertises [CC1, CC3], no CC2). A rank check —
-	// confinementGE(best, enforced) — would let a CC2 demand pass on that host
-	// because CC3 outranks CC2, then fail at sandbox create with a raw docker
-	// error. Require the exact enforced class to be advertised. enforced=="" means
-	// no class is required (policy floor unset, no request) ⇒ any runner passes.
-	// Also the fail-closed net for a floor (explicit or defaulted) the runner
-	// cannot enforce at all — strongestAdvertisedAtOrAbove falls back to the
-	// floor unchanged when nothing advertised meets it, so THIS check is what
-	// still 422s that case exactly as it did before the default rule existed.
+	// Membership, not rank: CC2 (gVisor/runsc) and CC3 (Kata/krun) are INDEPENDENT
+	// runtimes, so a Kata-only host advertises [CC1, CC3] with no CC2; a rank
+	// check (confinementGE) would pass a CC2 demand there because CC3 outranks
+	// CC2, then fail at sandbox create with a raw docker error
+	// (TestCreateRun_ConfinementDefaultMatrix). enforced=="" means no class is
+	// required, so any runner passes. This check is also what still 422s a floor
+	// the runner cannot enforce at all, as strongestAdvertisedAtOrAbove falls back
+	// to the floor unchanged when nothing advertised meets it.
 	if !headless && enforced != "" && !classEnforced(caps.ConfinementClasses, enforced, vm) {
 		if place.pooled && p == types.PlacementLocal {
 			ref := targetRefusal(placement.ReasonPlacementCapability, place.pool.Name, place.pool.Scope)

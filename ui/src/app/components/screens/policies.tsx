@@ -4,6 +4,7 @@
  */
 
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Link, useInRouterContext } from "react-router-dom";
 import {
   UserCog,
@@ -83,8 +84,10 @@ import { DeleteConfirmDialog } from "../wardyn/delete-confirm-dialog";
 import { SavedElsewhereBanner } from "../wardyn/saved-elsewhere-banner";
 import { ADOAccessSummary } from "../wardyn/ado-access-summary";
 import { setup as setupApi } from "../../lib/api/setup";
+import { queryClient } from "../../lib/query-client";
 import { scmAccess as scmAccessApi } from "../../lib/api/scm-access";
 import { orgCeilings, unionCeiling, type OrgCeiling } from "../../lib/ado-ceilings";
+import { Notice } from "../wardyn/notice";
 
 // The starter spec that prefills the "create" editor IS the panel's Minimal
 // template — one const, no hand-maintained twin to drift.
@@ -445,7 +448,7 @@ function PolicyDetail({
                 (policy.spec.ui_apps?.length ?? 0) > 0 ? (
                   <Mono>
                     {policy
-                      .spec.ui_apps!.map((a) => POLICY_UI_APPS.value(a.name, a.port, a.path || "/"))
+                      .spec.ui_apps!.map((a) => POLICY_UI_APPS.value(a.name, a.port, a.path || "/", a.kind === "desktop"))
                       .join(", ")}
                   </Mono>
                 ) : (
@@ -499,6 +502,9 @@ function DetailField({ label, value }: { label: string; value: React.ReactNode }
 // source of truth for validation — it rejects a bad spec with HTTP 400, which we
 // surface verbatim. We only parse client-side so a broken document never reaches
 // the API; what is saved is the parsed object, so comments are not stored.
+// Counts how many times the editor has been opened, so each opening has its own reads.
+let editorOpenings = 0;
+
 function PolicyEditor({
   editor,
   onClose,
@@ -562,47 +568,36 @@ function PolicyEditor({
 
   // The Azure DevOps row's ceiling, so the editor locks what a run could never
   // be granted. Unknown (no row, unreachable) locks nothing.
-  const [adoCeiling, setAdoCeiling] = React.useState<string[] | undefined>();
+  // Each opening of the editor reads for itself: the key moves with the opening, so a read for an editor the person has
+  // left is dropped with it and never seeds, or locks, the one now open.
+  const opening = React.useMemo(() => (editor ? ++editorOpenings : 0), [editor]);
+  const setupRead = useQuery(
+    { queryKey: ["policy-editor", opening, "setup-status"], enabled: !!editor, queryFn: () => setupApi.getSetupStatus() },
+    queryClient,
+  );
+  // The person's own rows name their ceilings, even with one organisation, so the lock follows their row and not
+  // the first row on the provider (#2146); unreadable, or no row naming one, leaves the first row's.
+  const mineRead = useQuery(
+    { queryKey: ["policy-editor", opening, "scm-access"], enabled: !!editor, queryFn: () => scmAccessApi.getMine() },
+    queryClient,
+  );
+  const setupStatus = setupRead.data;
+  // The Azure DevOps row's ceiling, so the editor locks what a run could never
+  // be granted. Unknown (no row, unreachable) locks nothing.
   // With several organisations (#2146) each carries its own ceiling: a capability locks only when none allows it.
-  const [adoOrgCeilings, setAdoOrgCeilings] = React.useState<OrgCeiling[] | undefined>();
-  const [modelProviders, setModelProviders] = React.useState<SetupModelProvider[] | undefined>();
+  const ownCeilings = React.useMemo(() => (mineRead.data ? orgCeilings(Array.isArray(mineRead.data) ? mineRead.data : []) : []), [mineRead.data]);
+  const adoOrgCeilings: OrgCeiling[] | undefined = ownCeilings.length >= 1 ? ownCeilings : undefined;
+  // The first row's ceiling, unless the person's own rows already answered.
+  const adoCeiling = adoOrgCeilings ? unionCeiling(adoOrgCeilings) : setupStatus?.scm_access?.capability_ceiling;
+  const modelProviders: SetupModelProvider[] | undefined = setupStatus && !setupStatus.unreachable ? setupStatus.model_providers : undefined;
   React.useEffect(() => {
-    if (!editor) return;
-    let alive = true;
-    let ownRows = false;
-    void setupApi
-      .getSetupStatus()
-      .then((st) => {
-        if (!alive) return;
-        // The first row's ceiling, unless the person's own rows (below) already answered.
-        if (!ownRows) setAdoCeiling(st.scm_access?.capability_ceiling);
-        const providers = st.unreachable ? undefined : st.model_providers;
-        setModelProviders(providers);
-        // A new, untouched policy re-opens on the starter that follows the providers.
-        if (editor.mode !== "edit" && !landed.current) {
-          const seeded = specToSource(minimalSpec(providers));
-          const was = initial.current.specText;
-          setSpecText((prev) => (prev === was ? seeded : prev));
-          initial.current = { ...initial.current, specText: seeded };
-        }
-      })
-      .catch(() => {});
-    // The person's own rows name their ceilings, even with one organisation, so the lock follows their row and not
-    // the first row on the provider (#2146); unreadable, or no row naming one, leaves the first row's.
-    void scmAccessApi
-      .getMine()
-      .then((rows) => {
-        const perOrg = orgCeilings(Array.isArray(rows) ? rows : []);
-        if (!alive || perOrg.length < 1) return;
-        ownRows = true;
-        setAdoCeiling(unionCeiling(perOrg));
-        setAdoOrgCeilings(perOrg);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [editor]);
+    // A new, untouched policy re-opens on the starter that follows the providers.
+    if (!setupStatus || !editor || editor.mode === "edit" || landed.current) return;
+    const seeded = specToSource(minimalSpec(setupStatus.unreachable ? undefined : setupStatus.model_providers));
+    const was = initial.current.specText;
+    setSpecText((prev) => (prev === was ? seeded : prev));
+    initial.current = { ...initial.current, specText: seeded };
+  }, [setupStatus, editor]);
 
   const dirty = name !== initial.current.name || specText !== initial.current.specText;
   // What Save would send: the source as it parses NOW, never an earlier valid one.
@@ -701,10 +696,9 @@ function PolicyEditor({
 
         <fieldset disabled={reloading} inert={reloading} className="m-0 min-w-0 space-y-4 border-0 px-0 py-1">
           {partial && (
-            <div role="alert" className="flex flex-col gap-1 rounded-lg bg-danger-subtle p-3 text-body text-danger">
-              <b className="font-semibold">{partial.held ? AVAILABILITY.CREATE_HELD_TITLE : AVAILABILITY.CREATE_PARTIAL_TITLE}</b>
-              <span>{partial.message}</span>
-              <span>
+            <Notice tone="danger" role="alert" title={partial.held ? AVAILABILITY.CREATE_HELD_TITLE : AVAILABILITY.CREATE_PARTIAL_TITLE}>
+              <p>{partial.message}</p>
+              <p>
                 {partial.held
                   ? audience.restricted
                     ? AVAILABILITY.CREATE_HELD_RESTRICTED
@@ -712,8 +706,8 @@ function PolicyEditor({
                   : audience.restricted
                     ? AVAILABILITY.CREATE_PARTIAL_RESTRICTED
                     : AVAILABILITY.CREATE_PARTIAL_EVERYONE}
-              </span>
-            </div>
+                </p>
+            </Notice>
           )}
           {/* ui-secretsPolicies-3: required Name/Spec, marked via the shared
               Field's asterisk convention (same as secrets.tsx's AddSecretDialog)
@@ -765,13 +759,9 @@ function PolicyEditor({
               plus wiring into the Save button's aria-describedby below — a
               rejected save previously only ever showed visually. */}
           {error && (
-            <div
-              id="policy-editor-error"
-              role="alert"
-              className="rounded-lg border border-danger/30 bg-danger-subtle px-3 py-2 text-xs text-danger"
-            >
+            <Notice tone="danger" compact role="alert" id="policy-editor-error">
               {error}
-            </div>
+            </Notice>
           )}
           {!operator && (
             <p id="policy-editor-operator-reason" className="text-xs font-medium text-warning">

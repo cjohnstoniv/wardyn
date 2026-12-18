@@ -8,7 +8,6 @@
 // the five sections a runner's walls enforce; the card draws nothing while the walls load and where the server serves
 // none for this runner (404 runner_not_found, 501), so no empty heading shows.
 import * as React from "react";
-import { Check } from "lucide-react";
 import { HttpError, waitEnded } from "../../../lib/api/core";
 import { runnerWalls as api, runnerWallsAbsent } from "../../../lib/api/runner-walls";
 import { sectionOfRefusal, type FormSection } from "../../../lib/wall-preset-words";
@@ -27,6 +26,7 @@ import { YOUR_WALLS as T } from "../../wardyn/copy/personal-walls";
 import { RUNNER_WALLS as R } from "../../wardyn/copy/runner-walls";
 import { WALL_PRESETS } from "../../wardyn/copy/wall-presets";
 import { formBlocked, toForm, toSpec, WallsForm, type Form } from "./walls-form";
+import { Notice } from "../../wardyn/notice";
 
 // What a runner's walls enforce (internal/api/runner_walls.go): nothing else can be set, so nothing else is drawn.
 const SECTIONS: readonly FormSection[] = ["never", "clipboard", "credentials", "pushes", "recording"];
@@ -159,10 +159,9 @@ export function RunnerWallsCard({ runnerId, org }: { runnerId: string; org: bool
             )}
           </div>
           {saved && (
-            <p role="status" className="flex items-center gap-2 rounded-md border border-success/25 bg-success-subtle px-3 py-2 text-xs text-success">
-              <Check className="size-3.5" aria-hidden="true" />
+            <Notice tone="success" compact role="status">
               {R.SAVED}
-            </p>
+            </Notice>
           )}
         </div>
       )}

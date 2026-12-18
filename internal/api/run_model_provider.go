@@ -167,20 +167,15 @@ func providerRefusal(id string, kind types.ModelProviderKind, state string) runP
 	return runProviderChoice{refusal: fmt.Sprintf(mpRunRefusal, id, state, mpRunRemedy), providerID: id, kind: kind}
 }
 
-// writeProviderRefusal is enforceRunModelProvider's 422: `provider` and
-// `kind` (#532) name the provider the refusal is about, so the console can
-// open THAT provider's door instead of guessing from the roster. id is ""
-// only when the refusal names no provider at all (mpRunChoose). `reason`
-// (llmRefusalAuditReason, "model_credential") rides only on a credential
-// refusal, the one class a sign-in or a stored key repairs: the console
-// already answers that reason with a sign-in and a relaunch, which would
-// repair nothing for a provider that is off, not available to the agent,
-// unset, or of no person (multi-provider §5.8: no door).
+// writeProviderRefusal is enforceRunModelProvider's 422: `provider` and `kind` (#532) name the provider the refusal is about, so the
+// console can open THAT provider's door instead of guessing from the roster. id is "" only when the refusal names no provider at all
+// (mpRunChoose). `reason` (llmRefusalAuditReason, "model_credential") rides only on a credential refusal, the one class a sign-in or a
+// stored key repairs: the console already answers that reason with a sign-in and a relaunch, which would repair nothing for a provider
+// that is off, not available to the agent, unset, or of no person (no door).
 //
-// Each one is also an authz.denied row (model_provider_unavailable, #987),
-// at both doors as dispatch's refuseProviderDispatch is at its own: the body
-// keeps this envelope, which refuse's plain error would drop, so the row is
-// written beside it with the same provider, kind and credential class.
+// Each one is also an authz.denied row (model_provider_unavailable, #987), at both doors as dispatch's refuseProviderDispatch is at its
+// own: the body keeps this envelope, which refuse's plain error would drop, so the row is written beside it with the same provider, kind
+// and credential class.
 func (s *Server) writeProviderRefusal(w http.ResponseWriter, r *http.Request, id string, kind types.ModelProviderKind, msg string, credential bool) {
 	s.writeProviderRefusalAs(w, r, authz.Deny(authz.ReasonModelProviderUnavailable, "runs.model_provider", msg), id, kind, msg, credential)
 }
@@ -238,35 +233,17 @@ func (s *Server) writeProviderChoiceRefusal(w http.ResponseWriter, r *http.Reque
 	s.writeProviderRefusalAs(w, r, dec, choice.provider.ID, choice.provider.Kind, d.msg, d.credential)
 }
 
-// enforceRunModelProvider is the model-provider choice at BOTH doors, create
-// and Review, so Review answers the refusal launch would. With no provider
-// block nothing serves the run, and a request that named a provider is refused
-// rather than ignored. wsRefs[0] is the primary workspace, the one whose pin a
-// run inherits.
-//
-// A chosen provider is checked live at both doors, as dispatch will check it
-// again (providerLiveness, one check per kind): the caller's own credential for
-// it must be there, so a run on a deployment that configured providers never
-// reaches dispatch with a choice it cannot honour. Every refusal naming a
-// provider is written by writeProviderRefusal. So is an env_secret grant in
-// spec (the run's folded policy) that would set a model-credential variable
-// (modelEnvSecretGrant): under a governing block a run's model credential
-// comes only from its provider. Writes its own refusal and returns ok=false
-// once it has.
-//
-// The returned runProviderChoice is launch's (runs.go) only source for
-// AgentRun.ModelProviderID and the run.create audit snapshot (#527); Review
-// uses it only for its model-access row. choice.chosen is false when no
-// provider serves this agent (no model credential at all), and for a run that
-// makes no model call. Neither is a choice, and callers must not treat a zero
-// provider.ID as one.
-//
-// renew is create's and Review's preflight's: it lets the Bedrock check renew an
-// expired AWS sign-in whose refresh token is live (withCreateRenewal), so no run
-// is created that dispatch could not boot, and Review gives the answer create
-// would. The policy preview never renews. A run that waits in a pool's queue
-// (queued) renews nothing either: nothing is minted, renewed or delivered while
-// it waits, and the start does the renewing.
+// enforceRunModelProvider is the model-provider choice at BOTH doors, create and Review, so Review answers the refusal launch would. With no provider block nothing
+// serves the run, and a request that named a provider is refused rather than ignored. wsRefs[0] is the primary workspace, the one whose pin a run inherits.
+// A chosen provider is checked live at both doors, as dispatch will check it again (providerLiveness, one check per kind): the caller's own credential for it must be
+// there, so a run on a deployment that configured providers never reaches dispatch with a choice it cannot honour. Every refusal naming a provider is written by
+// writeProviderRefusal. So is an env_secret grant in spec (the run's folded policy) that would set a model-credential variable (modelEnvSecretGrant): under a governing
+// block a run's model credential comes only from its provider. Writes its own refusal and returns ok=false once it has.
+// The returned runProviderChoice is launch's (runs.go) only source for AgentRun.ModelProviderID and the run.create audit snapshot (#527); Review uses it only for its
+// model-access row. choice.chosen is false when no provider serves this agent (no model credential at all) and for a run that makes no model call; callers must not
+// treat a zero provider.ID as a choice.
+// renew is create's and Review's preflight's: it lets the Bedrock check renew an expired AWS sign-in whose refresh token is live (withCreateRenewal), so no run is
+// created that dispatch could not boot. The policy preview never renews, and a queued run renews nothing: the start does the renewing.
 func (s *Server) enforceRunModelProvider(w http.ResponseWriter, r *http.Request, req createRunRequest,
 	spec types.RunPolicySpec, wsRefs []types.Workspace, renew, queued bool,
 ) (runProviderChoice, bool) {

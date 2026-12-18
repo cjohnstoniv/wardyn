@@ -155,26 +155,34 @@ func (s *Server) handleCreateGovernanceRequest(w http.ResponseWriter, r *http.Re
 }
 
 // handleListGovernanceRequests is GET /governance/requests: the requests the caller may see (pending, and
-// decided in the last day) and the units they may ask an elevation in.
+// decided in the last day) and the units they may ask an elevation in. The requests are paginated by
+// ?limit=&offset= (see parseListPage), newest first, over the requests the caller may see: the page is cut
+// after the visibility test, so a request the caller may not see never takes a slot, and only the page's
+// requests are read in full. X-Wardyn-Truncated says another page follows.
 func (s *Server) handleListGovernanceRequests(w http.ResponseWriter, r *http.Request) {
 	r = withDeciderMemo(r)
 	ctx := r.Context()
+	page, ok := parseListPage(w, r, defaultListLimit)
+	if !ok {
+		return
+	}
 	out := governanceRequestList{Requests: []GovernanceRequestView{}, Offered: []ElevationOffer{}}
 	if rr, ok := s.cfg.Store.(store.GovernanceRequestReader); ok {
 		targets := make([]string, 0, len(governanceRequestKinds))
 		for _, k := range governanceRequestKinds {
 			targets = append(targets, k.target)
 		}
-		rows, err := rr.ListGovernanceRequests(ctx, targets, s.cfg.Now().UTC().Add(-requestKeep))
+		rows, truncated, err := visibleRequestPage(ctx, rr, targets, s.cfg.Now().UTC().Add(-requestKeep), page,
+			func(ch types.GovernanceChange) bool { return s.canSeeGovernanceChange(r, ch) })
 		if err != nil {
 			writeServerError(w, r, "list governance requests", err)
 			return
 		}
+		if truncated {
+			w.Header().Set("X-Wardyn-Truncated", "true")
+		}
 		var names map[uuid.UUID]string
 		for _, ch := range rows {
-			if !s.canSeeGovernanceChange(r, ch) {
-				continue
-			}
 			if names == nil {
 				if names, err = s.unitNames(ctx); err != nil {
 					writeServerError(w, r, "read the unit names", err)
@@ -203,6 +211,42 @@ func (s *Server) handleListGovernanceRequests(w http.ResponseWriter, r *http.Req
 	}
 	out.ImageOffered = s.imageRequestOfferedQuiet(r)
 	writeJSON(w, http.StatusOK, out)
+}
+
+// requestScanChunk is how many candidate requests one store read of the inbox fetches.
+const requestScanChunk = 500
+
+// visibleRequestPage is the page of the candidate requests that visible keeps, newest first: the requests
+// at positions page.Offset to page.Offset+page.Limit-1 among the visible ones, and whether a further visible
+// one follows. Whether the caller may see a request is decided by the deciders rules in memory, not by a
+// column, so the store cannot cut the page by it; the candidates are read a chunk at a time and the loop
+// ends as soon as the page and its lookahead are found, holding only the page.
+func visibleRequestPage(ctx context.Context, rr store.GovernanceRequestReader, kinds []string, since time.Time, page store.Page,
+	visible func(types.GovernanceChange) bool) ([]types.GovernanceChange, bool, error) {
+	out := []types.GovernanceChange{}
+	seen := 0
+	for scanned := 0; ; {
+		rows, err := rr.ListGovernanceRequests(ctx, kinds, since, store.Page{Limit: requestScanChunk, Offset: scanned})
+		if err != nil {
+			return nil, false, err
+		}
+		for _, ch := range rows {
+			if !visible(ch) {
+				continue
+			}
+			if seen >= page.Offset {
+				if len(out) == page.Limit {
+					return out, true, nil
+				}
+				out = append(out, ch)
+			}
+			seen++
+		}
+		if len(rows) < requestScanChunk {
+			return out, false, nil
+		}
+		scanned += len(rows)
+	}
 }
 
 // errDecidersRead marks a failed read of the deciders rules or the unit tree they are walked on.
@@ -404,6 +448,12 @@ func (s *Server) requestApprovers(ctx context.Context, ch types.GovernanceChange
 func (s *Server) requestRejectData(ctx context.Context, ch types.GovernanceChange, withdrawn bool) map[string]any {
 	data := map[string]any{}
 	_ = json.Unmarshal(ch.Payload, &data)
+	if ch.TargetKind == types.GovernanceTargetImageRequest {
+		// The requester's sign-in claims are the approval's input, not part of the row.
+		delete(data, "users")
+		delete(data, "groups")
+		delete(data, "user_type")
+	}
 	data["subject_type"], data["change_id"] = types.CapabilitySubjectUser, ch.ID
 	if ch.Note != nil && ch.Note.Ticket != "" {
 		data["ticket"] = ch.Note.Ticket

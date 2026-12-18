@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -22,7 +23,6 @@ import (
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 
 	"github.com/cjohnstoniv/wardyn/internal/ghscope"
-	"github.com/cjohnstoniv/wardyn/internal/hoptls"
 	"github.com/cjohnstoniv/wardyn/internal/ipguard"
 	"github.com/cjohnstoniv/wardyn/internal/policyref"
 	"github.com/cjohnstoniv/wardyn/internal/tracectx"
@@ -85,7 +85,8 @@ type Config struct {
 	DecisionBufferSize int `json:"decision_buffer_size,omitempty"`
 	// DecisionSpoolDir is a spool directory shared with runnerd, absent on org substrates. No runner
 	// sets it since runners send decisions to DecisionSink; a runnerd from before that change still
-	// does, with this proxy image when it follows the organisation's.
+	// does, with this proxy image when it follows the organisation's. That local spool writes no version-3
+	// record: its rows carry no policy version and no TLS groups.
 	DecisionSpoolDir string `json:"decision_spool_dir,omitempty"`
 	// SelfLapse (k8s runners only) closes the proxy until its first renew and
 	// ends it, terminally, at the last successful renew's send time plus
@@ -94,6 +95,10 @@ type Config struct {
 	// DecisionSink (runners) streams decisions to runnerd, the only spool
 	// writer, instead of a shared DecisionSpoolDir.
 	DecisionSink *DecisionSinkConfig `json:"decision_sink,omitempty"`
+	// ReserveMustRecord has the proxy reserve each must-record send at the control plane before it forwards it. It
+	// acts only with the control-plane decision sink (no decision_sink, no decision_spool_dir). The server sets it
+	// only for a proxy image proven to load it.
+	ReserveMustRecord bool `json:"reserve_must_record,omitempty"`
 	// HardDeny (k8s runners only) refuses in-cluster names and addresses before
 	// the InternalHosts lift, for agent egress.
 	HardDeny *HardDenyConfig `json:"hard_deny,omitempty"`
@@ -119,6 +124,11 @@ type Config struct {
 	// stays proxy-side. Compiled at dispatch from the run's github grants. Empty =>
 	// the git-broker route always 403s (no repo brokered).
 	GitGrants map[string]uuid.UUID `json:"git_grants,omitempty"`
+	// GitReadRefs is the ref-scoped repositories among GitGrants: canonical "<org>/<repo>" -> the refs a fetch
+	// may start from (types.GitHubReadRefAllowed). A key present makes the repository ref-scoped, whatever its
+	// list; an empty list reads nothing. Empty map: no repository is ref-scoped. An older proxy refuses the key
+	// at start (strict decode), so a ref-scoped run never starts unscoped.
+	GitReadRefs map[string][]string `json:"git_read_refs,omitempty"`
 	// GitPushWithheld names the broker hosts whose pushes this run's effective
 	// capabilities withhold (no code_write), each with the forge's name for the
 	// refusal: "github.com" -> "GitHub" on the /wardyn/gh/ route, an Azure DevOps
@@ -268,6 +278,12 @@ type Config struct {
 	// boundary as LLMUpstreams; omitempty because an older proxy refuses a key it does not know. Empty
 	// (the default) => a gateway request carries what it always has.
 	LLMHeaders map[string]map[string]string `json:"llm_headers,omitempty"`
+	// LLMSecretHeaders are a gateway's extra headers whose values the proxy resolves like a credential (secret_headers.go).
+	LLMSecretHeaders []InjectionConfig `json:"llm_secret_headers,omitempty"`
+	// LLMLaptopGateways are the LLMUpstreams values whose provider an admin allowed on a person's managed
+	// runner; the placement gate reads it and the proxy does not. omitempty because an older proxy refuses a
+	// key it does not know.
+	LLMLaptopGateways []string `json:"llm_laptop_gateways,omitempty"`
 	// LLMUnavailableDetail is what the brokered-LLM 404 says about WHY no
 	// credential is behind this run's LLM route, composed by the control plane at
 	// dispatch (internal/api's llmUnavailableDetail) because only it knows the
@@ -292,6 +308,10 @@ type Config struct {
 	// refuses a key it does not know, and a pointer so `[]` survives the wire. Unset (the default) =>
 	// off, byte-identical to today; `[]` => set and empty, every model refused.
 	AllowedModels *[]string `json:"allowed_models,omitempty"`
+	// ModelBudget is the run's model budget: the tokens it may spend and the model calls it may make
+	// per minute (model_budget.go). Control-plane-authored; omitempty because an older proxy refuses a key
+	// it does not know. Nil (the default) => no budget, byte-identical to today.
+	ModelBudget *ModelBudgetConfig `json:"model_budget,omitempty"`
 	// BedrockRoutes maps each Bedrock gateway a run's provider names by its own address
 	// (bedrock.base_url) to the base path its Bedrock API is served under ("" at the root). AWS's
 	// endpoint names (isBedrockHost) do not identify such a host, so this is what makes it a model host
@@ -453,6 +473,8 @@ type Config struct {
 	// MCPApproveEach is set exactly when a dispatched tool rule is approve_each; see
 	// MCPApproveEachConfig. An older proxy refuses the key, so the run does not start on it.
 	MCPApproveEach *MCPApproveEachConfig `json:"mcp_approve_each,omitempty"`
+	// ExtraRoutes are the run's extra containers in pods of their own (extra_routes.go); the control plane's alone.
+	ExtraRoutes []ExtraRoute `json:"extra_routes,omitempty"`
 	// MCPRelayInbound is an MCP sandbox proxy's relay listener (mcp_relay_inbound.go); required with, and
 	// only with, the MCP sandbox audience.
 	MCPRelayInbound *MCPRelayInboundConfig `json:"mcp_relay_inbound,omitempty"`
@@ -525,6 +547,8 @@ type MCPServerConfig struct {
 	// Relay is set for a server in its own sandbox, reached on the run's relay link (mcp_relay.go); URL
 	// and GrantID are then empty.
 	Relay *MCPRelayTarget `json:"relay,omitempty"`
+	// ToolPins is the admin's pin of each tool's descriptor digest, either kind of server's.
+	ToolPins map[string]string `json:"tool_pins,omitempty"`
 }
 
 // MCPBinding is one harness's MCP token, as its digest, and the servers it may
@@ -588,6 +612,9 @@ func LoadConfigBytes(b []byte) (*Config, error) {
 	if err := dec.Decode(&raw); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errors.New("parse config: data after the config object")
+	}
 	c := raw.Config
 	if err := c.validateRunTerms(); err != nil {
 		return nil, err
@@ -632,6 +659,9 @@ func LoadConfigBytes(b []byte) (*Config, error) {
 	}
 	if err := c.validateHostRules(); err != nil {
 		return nil, err
+	}
+	if err := types.ValidateToolArgRules(c.Policy.ToolArgRules); err != nil {
+		return nil, fmt.Errorf("config: %w", err)
 	}
 	if err := c.EgressCandidate.validate(); err != nil {
 		return nil, err
@@ -746,14 +776,8 @@ func (c *Config) applyDefaultsAndValidate() error {
 	if err := errors.Join(c.validateSigninListen(), c.validateControlPlanePeerID()); err != nil {
 		return err
 	}
-	if err := hoptls.CheckURL(c.ControlPlaneURL); err != nil {
-		return fmt.Errorf("config: %w", err)
-	}
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(c.ControlPlaneURL)), "https://") && c.ControlPlaneCAPEM == "" {
-		return fmt.Errorf("config: an https control_plane_url needs control_plane_ca_pem — control-plane calls trust wardynd's internal CA only, never the system roots")
-	}
-	if _, err := hoptls.ClientConfig(c.ControlPlaneCAPEM); err != nil {
-		return fmt.Errorf("config: %w", err)
+	if err := c.validateControlPlaneTLS(); err != nil {
+		return err
 	}
 	// Validate (but do not retain) the upstream proxy URL: fail fast on a bad
 	// scheme/host/port. The live proxy re-parses it in NewServer.
@@ -762,6 +786,13 @@ func (c *Config) applyDefaultsAndValidate() error {
 	}
 	if !ValidPortRule(c.PortRule) {
 		return fmt.Errorf("config: port_rule %q is not one of off, dry_run, on", c.PortRule)
+	}
+	// Each ref-scoped repository's list is held to the rule the control plane applies when a grant is written, so a
+	// config authored outside that path cannot widen what a fetch may read (refs/pull/*, for one).
+	for repo, refs := range c.GitReadRefs {
+		if err := types.ValidateGitHubReadRefs(refs); err != nil {
+			return fmt.Errorf("config: git_read_refs[%q]: %w", repo, err)
+		}
 	}
 	// Parse-check each bypass entry, same "validate at load, build for real in
 	// NewServer" split as the upstream proxy URL above. compileNoProxy DROPS an
@@ -821,7 +852,7 @@ func (c *Config) applyDefaultsAndValidate() error {
 	if err := c.validateHardDeny(); err != nil {
 		return err
 	}
-	if err := cmp.Or(c.validateMCP(), c.validateMCPSandboxConfig()); err != nil {
+	if err := cmp.Or(c.validateMCP(), c.validateMCPSandboxConfig(), c.validateExtraRoutes()); err != nil {
 		return err
 	}
 	// Parse-check (but do not retain a compiled form) each configured LLM
@@ -830,14 +861,15 @@ func (c *Config) applyDefaultsAndValidate() error {
 	// for real here" split as TrustedCAPEM/UpstreamProxyURL above); a failure
 	// here means a config authored outside that path.
 	for vendor, raw := range c.LLMUpstreams {
+		// The parser's error quotes the URL, which may carry a private path or query value.
 		if _, err := url.Parse(raw); err != nil {
-			return fmt.Errorf("config: llm_upstreams[%q]: %w", vendor, err)
+			return fmt.Errorf("config: llm_upstreams[%q]: not a valid URL", vendor)
 		}
 	}
 	if err := c.validateLocalModels(); err != nil {
 		return err
 	}
-	return cmp.Or(c.validateAllowedModels(), c.validateBedrockRoutes(), c.validateChannelHosts(), c.validateLLMHeaders(), c.validateProviderModels(), c.validateInferencePaths(), c.validateProviderDeployments(), c.validateProviderNames())
+	return cmp.Or(c.validateAllowedModels(), c.validateModelBudget(), c.validateBedrockRoutes(), c.validateChannelHosts(), c.validateLLMHeaders(), c.validateLLMSecretHeaders(), c.validateProviderModels(), c.validateInferencePaths(), c.validateProviderDeployments(), c.validateProviderNames())
 }
 
 // validateInternalHostCIDRs parse-checks each internal host's CIDRs and that each lies inside

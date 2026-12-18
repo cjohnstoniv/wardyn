@@ -5,7 +5,7 @@
 
 // The Desktop tile for a macOS VM run.
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import type { RunDetail } from "../../lib/types";
 import type { MacOSRunFacts } from "./run-detail/macos-run-facts";
@@ -239,6 +239,32 @@ describe("DesktopCard: macOS desktop", () => {
     expect(await within(d).findByRole("button", { name: UI_APPS_LANE.cta("desktop") })).toBeInTheDocument();
     expect(within(d).queryByText(RUN_VM_PAGE.gatewayUnknown)).toBeNull();
     expect(healthMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("Try again replaces a check still out: the late answer of the replaced check does not bring the failure back", async () => {
+    let lateAnswer!: (v: unknown) => void;
+    healthMock.mockResolvedValueOnce({}).mockReturnValueOnce(new Promise((ok) => (lateAnswer = ok)));
+    const tree = (state: string) => (
+      <MemoryRouter>
+        <OperatorProvider operator={false} principal={OWNER}>
+          <DesktopCard run={{ ...run, state } as RunDetail} />
+        </OperatorProvider>
+      </MemoryRouter>
+    );
+    const { rerender } = render(tree("RUNNING"));
+    const d = await desk();
+    expect(await within(d).findByText(RUN_VM_PAGE.gatewayUnknown)).toBeInTheDocument();
+    // The run leaves RUNNING and returns: a second check goes out and has not answered.
+    rerender(tree("COMPLETED"));
+    rerender(tree("RUNNING"));
+    await waitFor(() => expect(healthMock).toHaveBeenCalledTimes(2));
+    healthMock.mockResolvedValue(gatewayOn);
+    within(await desk()).getByRole("button", { name: RUN_VM_PAGE.tryAgain }).click();
+    expect(await within(await desk()).findByRole("button", { name: UI_APPS_LANE.cta("desktop") })).toBeInTheDocument();
+    await act(async () => lateAnswer({}));
+    expect(within(await desk()).queryByText(RUN_VM_PAGE.gatewayUnknown)).toBeNull();
+    expect(within(await desk()).getByRole("button", { name: UI_APPS_LANE.cta("desktop") })).toBeInTheDocument();
+    expect(healthMock).toHaveBeenCalledTimes(3);
   });
 
   // UXR-29/30 (render side): the clipboard strip is not claimed on a VM desktop.

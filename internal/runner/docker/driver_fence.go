@@ -26,6 +26,11 @@ import (
 // A proxy without it, or with one that is not a number, is generation 0: none.
 const labelProxyGeneration = "wardyn.proxy.generation"
 
+// labelProxyAttempt names the one ReplaceProxyHashedAt call that created a replacement proxy. A create that errors
+// may still have made the container, and this tells that leftover from a proxy another revive started under the
+// name (removeOwnUnstartedProxy).
+const labelProxyAttempt = "wardyn.proxy.attempt"
+
 var (
 	_ runner.ProxyFencer            = (*Driver)(nil)
 	_ runner.FencedStarter          = (*Driver)(nil)
@@ -96,10 +101,22 @@ func (d *Driver) agentEndpoints(ctx context.Context, ref string) (nets []string,
 // taskIdleCmd is a task run's main process: the idle script, which holds the container open for the agent's exec.
 func taskIdleCmd() []string { return []string{"sh", "-c", runner.AgentIdleScript} }
 
+// isTaskIdleCmd reports whether cmd is a task run's main process as this release or an earlier one made it: the idle
+// script, or one of its two frozen earlier texts (runner.PriorAgentIdleScript, runner.PriorAgentIdleScript011), so a
+// container stopped before an upgrade still gets its fenced start. All three are Wardyn's own scripts.
+func isTaskIdleCmd(cmd []string) bool {
+	for _, script := range []string{runner.AgentIdleScript, runner.PriorAgentIdleScript, runner.PriorAgentIdleScript011} {
+		if slices.Equal(cmd, []string{"sh", "-c", script}) {
+			return true
+		}
+	}
+	return false
+}
+
 // StartFenced starts a stopped agent container again with no network (runner.FencedStarter), for a pass back over the
-// files a lease end kept. It starts only a container whose main process is the task idle script with no entrypoint,
-// so the start runs no agent and no image code; an interactive run's `agent-run --idle` re-runs its workspace prep
-// and is refused. It cuts the container off every network first (FenceProxy), and Docker does not reconnect a
+// files a lease end kept. It starts only a container whose main process is the task idle script (isTaskIdleCmd) with no
+// entrypoint, so the start runs no agent and no image code; an interactive run's `agent-run --idle` re-runs its
+// workspace prep and is refused. It cuts the container off every network first (FenceProxy), and Docker does not reconnect a
 // container on start (TestFenceProxy_StartAfterFenceStaysCut); an endpoint seen after the start stops the container
 // again and is an error. A running container is refused untouched: only a stopped one is asked for. A virtual machine
 // answers runner.ErrEndUnsupported.
@@ -117,7 +134,7 @@ func (d *Driver) StartFenced(ctx context.Context, ref string) error {
 	if c.State != nil && c.State.Running {
 		return fmt.Errorf("docker: start fenced: %s is running", ref)
 	}
-	if c.Config == nil || len(c.Config.Entrypoint) > 0 || !slices.Equal(c.Config.Cmd, taskIdleCmd()) {
+	if c.Config == nil || len(c.Config.Entrypoint) > 0 || !isTaskIdleCmd(c.Config.Cmd) {
 		return fmt.Errorf("docker: start fenced: %s's main process is not the task idle script", ref)
 	}
 	if err := d.FenceProxy(ctx, ref); err != nil {
@@ -197,7 +214,7 @@ func (d *Driver) removeProxyAt(ctx context.Context, runID uuid.UUID, cid, produc
 		d.closeGoneLocalModels(ctx, runID)
 	} else {
 		d.closeLocalModels(runID, cid) // before the remove frees the proxy's addresses
-		if _, err := d.cli.ContainerRemove(ctx, cid, client.ContainerRemoveOptions{Force: true}); err != nil && !isNotFound(err) {
+		if err := d.removeProxyContainer(ctx, cid); err != nil && !isNotFound(err) {
 			return fmt.Errorf("docker: remove proxy: %w", err)
 		}
 	}
@@ -317,6 +334,33 @@ func (d *Driver) removeProxyForReplace(ctx context.Context, id uuid.UUID, gen in
 	// A failed remove may still have removed it.
 	if err := d.removeProxyAt(ctx, id, cid, producer); err != nil {
 		return fmt.Errorf("%w: %w", runner.ErrProxyReplaceFailed, err)
+	}
+	return nil
+}
+
+// removeOwnUnstartedProxy removes the proxy under runID's name only when attempt's own create made it and it never
+// started: a create that errored after the daemon made the container. Such a container carries the attempt's
+// generation, so left in place it would read as a real replacement (a retry's name conflict is refused as
+// runner.ErrProxyGenerationNewer) and block every retry at that generation. A proxy that started (kept for its logs)
+// or that another attempt made is left alone, and no proxy under the name is nothing to do. The create already
+// settled its sink key, so none is settled here. It runs on a bound of its own, for ctx may be the very thing that
+// ended the create.
+func (d *Driver) removeOwnUnstartedProxy(runID uuid.UUID, attempt string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
+	defer cancel()
+	res, err := d.cli.ContainerInspect(ctx, proxyContainerName(runID), client.ContainerInspectOptions{})
+	if isNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("docker: inspect the proxy a failed create may have made: %w", err)
+	}
+	c := res.Container
+	if c.Config == nil || c.Config.Labels[labelProxyAttempt] != attempt || c.State == nil || c.State.Status != "created" {
+		return nil
+	}
+	if _, err := d.cli.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true}); err != nil && !isNotFound(err) {
+		return fmt.Errorf("docker: remove the proxy a failed create made: %w", err)
 	}
 	return nil
 }

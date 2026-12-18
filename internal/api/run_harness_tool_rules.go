@@ -132,19 +132,17 @@ func toolLaneDefault(req createRunRequest) types.ToolEffect {
 
 // applyToolPosture puts a background run of a harness with Wardyn's gate on the
 // gated lane when the person sets any tool rule or default, or the policy (any
-// layer, after the ceiling) holds or blocks a tool: only that lane consults the
+// layer, after the ceiling) holds or blocks a tool or sets argument rules: only that lane consults the
 // rules (holdLane), so off it a rule would be shown and never read.
 // "*: allow" laid under the person's layer (provenance posture) keeps every tool
 // nobody names running as it did ungated, so the run is never looser than
 // before. A run already on the gated lane (an explicit hold, the profile's or the
 // autonomy level's) keeps its own default, a hold.
 func (s *Server) applyToolPosture(req *createRunRequest, spec *types.RunPolicySpec) {
-	if requestIsInteractive(*req) || req.TaskMode == "exec" || !slices.ContainsFunc(taskAgents(*req), agentHasHoldLane) || req.ToolApprovals == "hold" {
+	if !toolLaneEligible(*req) || req.ToolApprovals == "hold" {
 		return
 	}
-	if !slices.ContainsFunc(req.Tools, hasPersonalToolRules) && !slices.ContainsFunc(spec.ToolRules, func(r types.ToolRule) bool {
-		return r.Effect == types.ToolHold || r.Effect == types.ToolApproveEach || r.Effect == types.ToolDeny
-	}) {
+	if !slices.ContainsFunc(req.Tools, hasPersonalToolRules) && !policyRulesHoldTools(*spec) {
 		return
 	}
 	req.ToolApprovals = "hold"
@@ -152,6 +150,20 @@ func (s *Server) applyToolPosture(req *createRunRequest, spec *types.RunPolicySp
 		*spec = spec.Clone()
 		spec.ToolRules = append(spec.ToolRules, types.ToolRule{Tool: "*", Effect: types.ToolAllow})
 	}
+}
+
+// toolLaneEligible is a background run of a harness with Wardyn's gate: the only run a policy can put on the hold lane
+// (applyToolPosture, applyInnerWallsHold).
+func toolLaneEligible(req createRunRequest) bool {
+	return !requestIsInteractive(req) && req.TaskMode != "exec" && slices.ContainsFunc(taskAgents(req), agentHasHoldLane)
+}
+
+// policyRulesHoldTools is the policy's half of applyToolPosture's test, which holdImposedBy reads too: a rule that
+// holds, asks or blocks a tool, or any argument rule. A person's own rules (req.Tools) are not the policy's.
+func policyRulesHoldTools(spec types.RunPolicySpec) bool {
+	return len(spec.ToolArgRules) > 0 || slices.ContainsFunc(spec.ToolRules, func(r types.ToolRule) bool {
+		return r.Effect == types.ToolHold || r.Effect == types.ToolApproveEach || r.Effect == types.ToolDeny
+	})
 }
 
 // toolRulesWithinPolicyRefusal holds every allow a person sends to the policy: a
@@ -382,9 +394,17 @@ func mintHarnessCredentials(sets []types.HarnessToolRules, agents []string) (dig
 //   - outage: the proxy reads the run's effective terms from its own outage key.
 //   - local_folders: walls on folders from a person's computer, kept by the doors.
 //   - kernel: in-kernel enforcement, arranged by the control plane on the run's pod.
+//   - owner_only_refs on each eligible grant: read by the broker from the grant row, never by the sidecar. The grants
+//     are copied first, so the caller's slice keeps the refs.
 func stripControlPlanePolicy(policy *types.RunPolicySpec) {
 	policy.Recording, policy.RecordingOutput, policy.DataOut = "", "", ""
 	policy.Outage, policy.LocalFolders, policy.Kernel = nil, nil, nil
+	if slices.ContainsFunc(policy.EligibleGrants, func(g types.GrantSpec) bool { return g.OwnerOnlyRefs != nil }) {
+		policy.EligibleGrants = slices.Clone(policy.EligibleGrants)
+		for i := range policy.EligibleGrants {
+			policy.EligibleGrants[i].OwnerOnlyRefs = nil
+		}
+	}
 }
 
 // sidecarPolicy is the policy the proxy sidecar is given: the per-entry push rule
@@ -396,14 +416,6 @@ func sidecarPolicy(policy types.RunPolicySpec, p dispatchParams) types.RunPolicy
 	}
 	if len(p.HarnessToolRules) > 0 {
 		policy.ToolRules = nil
-	}
-	// owner_only_refs is read by the broker from the grant row, never by the
-	// sidecar; left off its config so a proxy that predates the key loads it.
-	if slices.ContainsFunc(policy.EligibleGrants, func(g types.GrantSpec) bool { return g.OwnerOnlyRefs != nil }) {
-		policy.EligibleGrants = slices.Clone(policy.EligibleGrants)
-		for i := range policy.EligibleGrants {
-			policy.EligibleGrants[i].OwnerOnlyRefs = nil
-		}
 	}
 	stripControlPlanePolicy(&policy)
 	return policy

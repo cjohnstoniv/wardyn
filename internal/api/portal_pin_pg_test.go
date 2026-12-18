@@ -92,6 +92,10 @@ func TestPortalPin_DeletedPinUnitRefused_PG(t *testing.T) {
 	if w := e.get(t, tok, "/api/v1/runs/"+run.ID.String()); w.Code != http.StatusOK {
 		t.Fatalf("read before the delete = %d %s", w.Code, w.Body)
 	}
+	// A unit with a live run is not deleted, so the run ends first; its unit id stays on it.
+	if _, err := e.st.Pool.Exec(context.Background(), `UPDATE agent_runs SET state = 'COMPLETED', ended_at = now() WHERE id = $1`, run.ID); err != nil {
+		t.Fatalf("end the run: %v", err)
+	}
 	if err := e.st.DeleteGovernanceUnit(context.Background(), pin.ID); err != nil {
 		t.Fatalf("delete the pin unit: %v", err)
 	}

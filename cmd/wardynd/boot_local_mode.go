@@ -88,6 +88,9 @@ func resolveLocalMode(f *bootFlags) (localModeState, error) {
 	// WARDYN_LISTEN=":8080" in the container, so the refusal cannot fire for that
 	// (most realistic) exposure path — this is a backstop, not full coverage.
 	if strings.TrimSpace(*f.adminToken) == demoAdminToken {
+		if listenNameUnresolved(*f.listen) {
+			return lm, fmt.Errorf("refusing to start: WARDYN_ADMIN_TOKEN is the demo token published in this repo (deploy/compose + docs) but the host name in the listen address %q did not resolve, so it cannot be shown to be loopback; set a secret token (e.g. `openssl rand -hex 32`) or bind an IP address", *f.listen)
+		}
 		if listenBindsSpecificRoutable(*f.listen) {
 			return lm, fmt.Errorf("refusing to start: WARDYN_ADMIN_TOKEN is the demo token published in this repo (deploy/compose + docs) but the listen address %q binds a specific non-loopback interface — that is an effectively-unauthenticated admin API; set a secret token (e.g. `openssl rand -hex 32`) or bind loopback", *f.listen)
 		}
@@ -100,6 +103,9 @@ func resolveLocalMode(f *bootFlags) (localModeState, error) {
 	}
 	if !lm.enabled {
 		return lm, nil
+	}
+	if listenNameUnresolved(*f.listen) {
+		return lm, fmt.Errorf("refusing to start: -local-mode bypasses authentication but the host name in the listen address %q did not resolve, so it cannot be shown not to be a publicly-routable IP; bind an IP address (127.0.0.1 or a private address) or configure auth (WARDYN_ADMIN_TOKEN / OIDC)", *f.listen)
 	}
 	if listenIsRoutablePublic(*f.listen) {
 		return lm, fmt.Errorf("refusing to start: -local-mode bypasses authentication but the listen address %q is a publicly-routable IP; bind to loopback (127.0.0.1) or a private address, or configure auth (WARDYN_ADMIN_TOKEN / OIDC)", *f.listen)

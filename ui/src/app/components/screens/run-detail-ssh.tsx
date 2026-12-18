@@ -28,11 +28,14 @@
 // see the amendment in docs/design/ui-sandboxes-prompt.md §9.)
 import * as React from "react";
 import { Link } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
 import { BookOpen, ChevronDown, KeyRound } from "lucide-react";
 import type { RunDetail, SSHPublicKey, UIApp } from "../../lib/types";
+import { isDesktopApp } from "../../lib/types";
 import { health as healthApi } from "../../lib/api/health";
 import { runs as runsApi } from "../../lib/api/runs";
 import { sshKeys as sshKeysApi } from "../../lib/api/ssh-keys";
+import { queryClient } from "../../lib/query-client";
 import { Button } from "../ui/button";
 import { basePath } from "../../lib/base-path";
 import { proxyCommandIsSafe } from "../../lib/ssh-proxy-command";
@@ -53,6 +56,7 @@ import { useRunDataOut } from "./run-detail/use-run-data-out";
 import { cn } from "../ui/utils";
 import { CliLane, GetTheCli } from "./run-detail/get-the-cli";
 import { orgCAFingerprints } from "../../lib/cli-install";
+import { Notice } from "../wardyn/notice";
 
 // Exported for run-detail-ssh.test.tsx: standalone-testable without mounting
 // the whole screen's run/grants/egress/approvals/audit/recording fetch graph.
@@ -77,33 +81,18 @@ export function ConnectSSHCard({ run }: { run: RunDetail }) {
   const webAppsDoor = !asHelper || helperDoors.includes("web_apps");
   // The server puts a desktop app (the novnc app, or one of kind desktop) behind the desktop door, not web_apps (uiSupportDoor).
   const desktopDoor = !asHelper || helperDoors.includes("desktop");
-  const appBehindClosedDoor = (a: UIApp) => !desktopDoor && (a.name === "novnc" || a.kind === "desktop");
+  const appBehindClosedDoor = (a: UIApp) => !desktopDoor && isDesktopApp(a);
   const running = run.state === "RUNNING";
   // A service identity's sponsor opens the terminal and apps, never SSH (the server answers it run_owner_only).
   const sponsorOnly = resolved && !asHelper && sponsorOnlyEntry(run, principal, operator);
 
-  const [ssh, setSSH] = React.useState<{
-    enabled?: boolean;
-    advertise_addr?: string;
-    host_key_fingerprint?: string;
-    proxy_command?: string;
-  } | null>(null);
   // null = not loaded yet (treated as "assume keys exist" below, so a human
   // who HAS keys never sees the no-keys lead-in flash before the real answer
   // arrives).
-  const [keys, setKeys] = React.useState<SSHPublicKey[] | null>(null);
 
   // UI apps lane (docs/design/ui-sandboxes-prompt.md): a third, independent
   // sub-affordance under the same owner+running gate as SSH/CLI above — no
   // second fetch effect, it rides the same healthz call.
-  const [uiSandbox, setUISandbox] = React.useState<{
-    enabled?: boolean;
-    enter_url_template?: string;
-    enter_post_url?: string;
-    bind_url?: string;
-    host_mode?: boolean;
-    inbound_url_template?: string;
-  } | null>(null);
   // Did /healthz actually ANSWER? `ssh`/`uiSandbox` being null conflates two
   // facts — "not loaded yet" and "loaded, and the deployment has it off" — and
   // the OFF copy below is a statement about the DEPLOYMENT ("Off on this
@@ -120,15 +109,9 @@ export function ConnectSSHCard({ run }: { run: RunDetail }) {
   // successful body, and App.tsx:325 already reads this exact predicate for
   // the control-plane-unreachable banner. Same principle the sibling
   // listKeys().catch states: never assert a fact the fetch did not confirm.
-  const [healthAnswered, setHealthAnswered] = React.useState(false);
   // Get the CLI's inputs, from the same /healthz read: the deployment's release
   // version, the operator's advertised mirror and the org CA fingerprints. `attempt`
   // re-asks when the person taps Try again after a /healthz that never answered.
-  const [cliFacts, setCLIFacts] = React.useState<{ version?: string; artifactBase?: string; fingerprints: ReturnType<typeof orgCAFingerprints> }>({
-    fingerprints: [],
-  });
-  const [cliLoaded, setCLILoaded] = React.useState(false);
-  const [attempt, setAttempt] = React.useState(0);
   // undefined = the person has not toggled the SSH lane, so it opens by default once SSH is on and a key is registered.
   const [sshOpen, setSSHOpen] = React.useState<boolean | undefined>(undefined);
   // Which declared app's ticket-mint/open is in flight, and the last failure
@@ -139,39 +122,36 @@ export function ConnectSSHCard({ run }: { run: RunDetail }) {
   const [appError, setAppError] = React.useState<{ app: string; message: string } | null>(null);
   // A run with no UI app has no desktop; under review its Files panel is the reviewed way out, so the rule is read for it.
   const dataOut = useRunDataOut(run.id, (run.ui_apps ?? []).length === 0);
-  React.useEffect(() => {
-    if (!mayAttach || !running) return; // nothing to show either way — skip the fetch
-    let alive = true;
-    void healthApi.health().then((h) => {
-      if (!alive) return;
-      setSSH(h.ssh ?? null);
-      setUISandbox(h.ui_sandbox ?? null);
-      // Only a real answer licenses the OFF copy; a swallowed failure ({})
-      // leaves both lanes as their heading alone.
-      setHealthAnswered(h.status === "ok");
-      setCLILoaded(true);
-      setCLIFacts({
-        version: h.version,
-        artifactBase: h.cli_artifact_base,
-        fingerprints: orgCAFingerprints((h as { org_ca_fingerprints?: unknown }).org_ca_fingerprints),
-      });
-    });
-    sshKeysApi
-      .listKeys()
-      .then((k) => {
-        if (alive) setKeys(k);
-      })
-      .catch(() => {
-        // A failed fetch must leave keys null (not-yet-loaded), never [] —
-        // [] is identical to a confirmed-empty response and would render "no
-        // key is registered" for an owner who does have keys, on a transient
-        // error. hasKeys then keeps assuming keys exist instead of asserting
-        // a fact the fetch never confirmed.
-      });
-    return () => {
-      alive = false;
-    };
-  }, [mayAttach, running, attempt]);
+  // Each read is this screen's own, keyed apart from every other screen's, so Try again (a fresh read that drops the
+  // one in flight) is the only way a read answers twice and the answer of a read it replaced is never taken.
+  const readId = React.useId();
+  const healthKey = React.useMemo(() => ["health", "run-ssh", readId], [readId]);
+  const keysKey = React.useMemo(() => ["ssh-keys", "run-ssh", readId], [readId]);
+  const healthRead = useQuery({ queryKey: healthKey, enabled: mayAttach && running, queryFn: () => healthApi.health() }, queryClient);
+  // A failed fetch leaves keys null (not-yet-loaded), never [] —
+  // [] is identical to a confirmed-empty response and would render "no
+  // key is registered" for an owner who does have keys, on a transient
+  // error. hasKeys then keeps assuming keys exist instead of asserting
+  // a fact the fetch never confirmed.
+  const keysRead = useQuery({ queryKey: keysKey, enabled: mayAttach && running, queryFn: () => sshKeysApi.listKeys() }, queryClient);
+  const h = healthRead.data;
+  const ssh = h?.ssh ?? null;
+  const uiSandbox = h?.ui_sandbox ?? null;
+  // Only a real answer licenses the OFF copy; a swallowed failure ({}) leaves both lanes as their heading alone.
+  const healthAnswered = h?.status === "ok";
+  const cliLoaded = h !== undefined;
+  const fingerprintsRaw = (h as { org_ca_fingerprints?: unknown } | undefined)?.org_ca_fingerprints;
+  const cliFacts = React.useMemo(
+    () => ({ version: h?.version, artifactBase: h?.cli_artifact_base, fingerprints: orgCAFingerprints(fingerprintsRaw) }),
+    [h?.version, h?.cli_artifact_base, fingerprintsRaw],
+  );
+  const keys: SSHPublicKey[] | null = keysRead.data ?? null;
+  const { refetch: readHealthAgain } = healthRead;
+  const { refetch: readKeysAgain } = keysRead;
+  const tryAgain = React.useCallback(() => {
+    void readHealthAgain();
+    void readKeysAgain();
+  }, [readHealthAgain, readKeysAgain]);
 
   if (!mayAttach || !running || isBackgroundRun(run)) return null; // a background run has no terminal to attach to
 
@@ -284,7 +264,7 @@ export function ConnectSSHCard({ run }: { run: RunDetail }) {
             fingerprints={cliFacts.fingerprints}
             healthAnswered={healthAnswered}
             loaded={cliLoaded}
-            onRetry={() => setAttempt((n) => n + 1)}
+            onRetry={tryAgain}
           />
         </>
       )}
@@ -310,34 +290,35 @@ export function ConnectSSHCard({ run }: { run: RunDetail }) {
         )}
 
       {sshOn && !hasKeys && (
-        <div className="mb-3 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2.5">
-          <p className="text-xs font-medium text-foreground">Add your SSH key first</p>
-          <p className="mt-0.5 text-meta leading-relaxed text-muted-foreground">
-            The command below is real, but no key is registered to connect with yet.
-          </p>
-          {/* Manage SSH keys leads to the member-mode account page and would end a helper's access: plain words for them. */}
-          {!asHelper && (
-            <Button asChild size="sm" className="mt-2">
-              <Link to="/account">
-                <KeyRound className="size-3.5" /> Manage SSH keys
-              </Link>
-            </Button>
-          )}
-        </div>
+        <Notice
+          tone="warning"
+          title="Add your SSH key first"
+          className="mb-3"
+          actions={
+            /* Manage SSH keys leads to the member-mode account page and would end a helper's access: plain words for them. */
+            !asHelper && (
+              <Button asChild size="sm">
+                <Link to="/account">
+                  <KeyRound className="size-3.5" /> Manage SSH keys
+                </Link>
+              </Button>
+            )
+          }
+        >
+          <p>The command below is real, but no key is registered to connect with yet.</p>
+        </Notice>
       )}
 
       {sshOn && helperKeysRefused && (
-        <div className="mb-3 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2.5">
-          <p className="text-meta leading-relaxed text-muted-foreground">
-            Your registered SSH keys cannot open this run: the gateway takes only a fresh, uncapped admin key for someone else&apos;s run.
-          </p>
-        </div>
+        <Notice tone="warning" compact className="mb-3">
+          Your registered SSH keys cannot open this run: the gateway takes only a fresh, uncapped admin key for someone else&apos;s run.
+        </Notice>
       )}
 
       {sshOn && proxyRefused && (
-        <div className="mb-3 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2.5">
-          <p className="text-meta leading-relaxed text-muted-foreground">{RUN_SSH.PROXY_REFUSED}</p>
-        </div>
+        <Notice tone="warning" compact className="mb-3">
+          {RUN_SSH.PROXY_REFUSED}
+        </Notice>
       )}
 
       {sshOn && (
@@ -472,12 +453,9 @@ export function ConnectSSHCard({ run }: { run: RunDetail }) {
                 helper={asHelper}
               >
                 {appError?.app === app.name && (
-                  <div className="mt-2 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2.5">
-                    <p className="text-xs font-medium text-foreground">
-                      {UI_APPS_LANE.errorTitle(appError.app)}
-                    </p>
+                  <Notice tone="warning" title={UI_APPS_LANE.errorTitle(appError.app)} className="mt-2">
                     {appError.message.startsWith(UI_APPS_LAUNCHER_MISSING_PREFIX) && (
-                      <p className="mt-0.5 text-meta leading-relaxed text-muted-foreground">
+                      <p className="text-meta leading-relaxed">
                         {monoTokens(
                           UI_APPS_LANE.errorLauncher(app.name),
                           `/usr/local/bin/wardyn-ui-${app.name}`,
@@ -485,10 +463,8 @@ export function ConnectSSHCard({ run }: { run: RunDetail }) {
                         )}
                       </p>
                     )}
-                    <p className="mt-1.5 font-mono text-meta leading-relaxed text-muted-foreground">
-                      {appError.message}
-                    </p>
-                  </div>
+                    <p className="mt-1.5 font-mono text-meta leading-relaxed">{appError.message}</p>
+                  </Notice>
                 )}
               </UIAppRow>
               ),

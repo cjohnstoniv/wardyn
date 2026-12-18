@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -600,20 +601,29 @@ func (s *moveStore) SetRunMoveSourceRevoke(_ context.Context, id uuid.UUID, r ty
 	return err
 }
 
-func (s *moveStore) ListRunMovesDue(_ context.Context, limit int) ([]store.RunMoveDue, error) {
+func (s *moveStore) ListRunMovesDue(_ context.Context, after *store.SweepCursor, limit int) ([]store.RunMoveDue, *store.SweepCursor, error) {
 	s.mmu.Lock()
 	defer s.mmu.Unlock()
 	var out []store.RunMoveDue
 	for _, m := range s.moves {
+		if after != nil && !(m.CreatedAt.After(after.At) || (m.CreatedAt.Equal(after.At) && m.ID.String() > after.ID.String())) {
+			continue
+		}
 		if m.State.InFlight() || (m.State == types.MoveCommitted && m.ReleasedAt == nil) ||
 			m.Cleanup == types.MoveCleanupPending || m.SourceRevoke == types.MoveSourceRevokePending {
 			out = append(out, store.RunMoveDue{Move: *m, Stale: !s.fresh(m, store.RunMoveOrphanAfter)})
 		}
 	}
-	if len(out) > limit {
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i].Move, out[j].Move
+		return a.CreatedAt.Before(b.CreatedAt) || (a.CreatedAt.Equal(b.CreatedAt) && a.ID.String() < b.ID.String())
+	})
+	if limit > 0 && len(out) >= limit {
 		out = out[:limit]
+		last := out[len(out)-1].Move
+		return out, &store.SweepCursor{At: last.CreatedAt, ID: last.ID}, nil
 	}
-	return out, nil
+	return out, nil, nil
 }
 
 func (s *moveStore) ListRunMovesFromRunner(_ context.Context, runnerID uuid.UUID) ([]types.RunMove, error) {

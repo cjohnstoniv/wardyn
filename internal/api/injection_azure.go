@@ -3,25 +3,18 @@
 
 package api
 
-// The per-person Azure Foundry injection RESOLVE: the control-plane half of the lane
-// authorAzureInjection authors at dispatch (provider_azure.go). Modelled on the Azure DevOps arm
-// (injection_ado.go) and the captured-AWS-SSO arm (injection_awssso.go), and held to their rule: a
-// resolve may refresh credential MATERIAL; it must never re-authorize the run against a different
-// person, provider row, audience or host than the one it was dispatched with.
+// The per-person Azure Foundry injection RESOLVE: the control-plane half of the lane authorAzureInjection authors at dispatch
+// (provider_azure.go). Modelled on the Azure DevOps arm (injection_ado.go) and the captured-AWS-SSO arm (injection_awssso.go),
+// and held to their rule: a resolve may refresh credential MATERIAL; it must never re-authorize the run against a different
+// person, provider row, audience or host than the one it was dispatched with. The checks MUST run in this order: (1) the grant's
+// own dispatch-time SNAPSHOT, read from the grant (never the minted rule, which carries no identity), names this provider and an
+// owner; (2) that owner is the run token's own subject; (3) the live provider row is still the run's choice, on, serving its
+// agent, with the snapshot's provider UID and audience (a row edit after dispatch is a refusal, never a silent substitution); (4)
+// the host the grant would inject onto is the live row's own endpoint host; (5) redeem the snapshot's audience, and classify any
+// failure.
 //
-// The order the checks MUST run in:
-//
-//  1. the grant's own dispatch-time SNAPSHOT, read from the grant (never the minted rule, which carries
-//     no identity), must name this provider and an owner;
-//  2. the snapshot's owner must be the run token's own subject;
-//  3. the live provider row must still be the run's choice, on, serving its agent, with the snapshot's
-//     provider UID and audience (a row edit after dispatch is a refusal, never a silent substitution);
-//  4. the host the grant would inject onto must be the live row's own endpoint host;
-//  5. redeem the snapshot's audience, and classify any failure.
-//
-// WHAT IT DOES NOT CLAIM. The access token is the person's own for the audience's whole resource; the
-// proxy's route gate (azure_gate.go), not this token, is what holds a run to inference calls on its
-// pinned deployments.
+// WHAT IT DOES NOT CLAIM. The access token is the person's own for the audience's whole resource; the proxy's route gate
+// (azure_gate.go), not this token, is what holds a run to inference calls on its pinned deployments.
 
 import (
 	"cmp"
@@ -122,7 +115,11 @@ func (s *Server) resolveAzureFoundryInjection(w http.ResponseWriter, r *http.Req
 		return true
 	}
 	var sn azureGrantSnapshot
-	if !s.grantSnapshot(ctx, claims.RunID, grantID, &sn) || !sn.authored() || sn.ProviderUID != uid {
+	found, gerr := s.grantSnapshot(ctx, claims.RunID, grantID, &sn)
+	if gerr != nil {
+		return fail(http.StatusServiceUnavailable, reasonSinkStoreUnavailable, sinkStoreUnreachable, nil)
+	}
+	if !found || !sn.authored() || sn.ProviderUID != uid {
 		return fail(http.StatusForbidden, reasonMissingScopeSnapshot, azureResolveNotRecorded, nil)
 	}
 	// The run token, not the grant, is authority for whose run this is.
@@ -360,18 +357,17 @@ func (s *Server) resolvePendingAzureReauth(ctx context.Context, lane, owner, row
 	if s.cfg.Approvals == nil {
 		return nil
 	}
-	rows, err := s.pendingReauths(ctx)
-	if err != nil {
-		slog.WarnContext(ctx, "wardynd: could not list pending Azure sign-in requests after a capture; the next poll will resolve them",
-			slog.Any("err", err))
-		return nil
-	}
-	for _, ap := range rows {
+	match := map[string]string{"lane": lane, "mechanism": adoSignInMechanism, "owner": owner, "provider_id": rowID}
+	err := s.eachPendingReauth(ctx, match, func(ap types.ApprovalRequest) {
 		if sc, ok := signInScopeFor(ap, lane); ok && sc.Owner == owner && sc.ProviderID == rowID {
 			if _, ok := s.reconcileAzureReauth(ctx, ap); ok {
 				closed = append(closed, ap.RunID)
 			}
 		}
+	})
+	if err != nil {
+		slog.WarnContext(ctx, "wardynd: could not list pending Azure sign-in requests after a capture; the next poll will resolve them",
+			slog.Any("err", err))
 	}
 	return closed
 }

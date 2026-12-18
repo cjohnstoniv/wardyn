@@ -55,28 +55,17 @@ const accessEmailKeyRefused = "Email mappings are disabled on this install. Map 
 // caught one.
 const accessStaleSnapshot = "Your sign-in is too old to verify this change — sign in again before changing role mappings"
 
-// accessStaleSnapshotToken is the SAME refusal for the API-TOKEN lane, and it
-// exists because oidcGroupsFromContext resolves to the token's STAMPED
-// snapshot for a wdn_-token caller, never a claim freshly re-derived from the
-// IdP on this request — so a demonstrably-admin token can still fail
-// roleBefore against a snapshot that has not caught up yet.
-//
-// This guard fires on ANY caller whose stamped claim snapshot cannot reproduce
-// the admin role they hold — and apiTokenAuth installs exactly such a snapshot:
-// api_tokens.groups is stamped on MINT and on every OnLogin
-// (store.RefreshAPITokenIdentity) and read verbatim on every request, and a
-// NULL groups_truncated (a pre-0.7 token) reads as truncated. So a
-// wdn_-token admin is refused every POST/DELETE /access/mappings until the
-// stamp catches up: the token owner's own NEXT sign-in re-stamps role AND
-// the group snapshot together on every unrevoked token they hold, this one
-// included, so retrying the write after that sign-in succeeds. The residual
-// is a token whose owner never signs in again — for them, re-minting from the
-// console (Account → API tokens) is still the only way to force a fresh stamp.
-//
-// The guard already distinguishes lanes once (the admin-token/local-mode
-// exemption above), so this is the same distinction applied to the sentence
-// rather than to the decision: the refusal is unchanged, only the remedy is the
-// caller's own.
+// accessStaleSnapshotToken is the SAME refusal for the API-TOKEN lane. oidcGroupsFromContext
+// resolves a wdn_-token caller to the token's STAMPED snapshot, never a claim re-derived from
+// the IdP on this request, so a demonstrably-admin token can fail roleBefore against a snapshot
+// that has not caught up. apiTokenAuth installs exactly such a snapshot: api_tokens.groups is
+// stamped on MINT and on every OnLogin (store.RefreshAPITokenIdentity) and read verbatim per
+// request, and a NULL groups_truncated (a pre-0.7 token) reads as truncated. So a wdn_-token
+// admin is refused every POST/DELETE /access/mappings until its owner's NEXT sign-in re-stamps
+// role AND groups on every unrevoked token they hold; retrying then succeeds. For an owner who
+// never signs in again, re-minting from the console (Account → API tokens) is the only way to
+// force a fresh stamp. The refusal is unchanged; only the remedy is the caller's own
+// (TestAccessStaleSnapshotNamesTheCallerRemedy).
 const accessStaleSnapshotToken = "Your API token's sign-in snapshot is too old to verify this change — the token owner's next sign-in re-stamps it; sign in again, then retry, or re-mint the token from the console (Account → API tokens) if you cannot sign in again"
 
 // mountAccessRoutes registers the People-step access surface. ALL FOUR routes
@@ -190,22 +179,18 @@ func ssoProviderName(issuer string) string {
 	}
 }
 
-// accessRolePosture computes the arm-1-vs-arm-2 outcome deriveRole's own
-// precedence doc lays out, from ONLY the two exported accessors that decide
-// it: before is what an UNMATCHED signed-in human gets when the role map is
-// EMPTY (arm 1 — HasOperatorEmails' allowlist split, or admin-for-everyone
-// with neither configured), after is what one gets once the role map is
-// NON-EMPTY and nothing in it matched (arm 2 — DefaultRole, or accessDeniedRole
-// when unset). changes names the one setting that is worth a UI callout:
-// adding the FIRST mapping (or removing the LAST) can silently move every
-// unmatched human from one of these outcomes to the other.
+// accessRolePosture computes the arm-1-vs-arm-2 outcome deriveRole's precedence doc lays out,
+// from ONLY the two exported accessors that decide it: before is what an UNMATCHED signed-in
+// human gets when the role map is EMPTY (arm 1 — HasOperatorEmails' allowlist split, or
+// admin-for-everyone with neither configured), after is what one gets once the map is NON-EMPTY
+// and nothing matched (arm 2 — DefaultRole, or accessDeniedRole when unset). changes names the
+// one setting worth a UI callout: adding the FIRST mapping (or removing the LAST) can silently
+// move every unmatched human between the two.
 //
-// Both are mapping targets (accessTarget): arm 1's user is on the built-in
-// type, so a default role naming a custom type is a change too — unmatched
-// people would move from Standard user to that type. after is validated
-// against userTypes (DefaultRoleOutcome) so it never claims a target a real
-// sign-in would refuse with user_type_unknown — the same check
-// accessUnmatchedOutcome already applies for the write-side guards.
+// Both are mapping targets (accessTarget): arm 1's user is on the built-in type, so a default
+// role naming a custom type is a change too. after is validated against userTypes
+// (DefaultRoleOutcome) so it never claims a target a real sign-in would refuse with
+// user_type_unknown.
 func accessRolePosture(a *oidc.Authenticator, userTypes []types.UserType) (before, after string, changes bool) {
 	before = oidc.RoleAdmin
 	if a.HasOperatorEmails() {
@@ -349,21 +334,16 @@ func (s *Server) accessUnmatchedOutcome(rows []oidc.RoleMapping, userTypes []typ
 
 // shared: canonicalization, candidate-map construction, guards
 
-// canonicalRoleMapValue trims+lowers value and validates it against EXACTLY
-// the contract mergeRoleMaps enforces on a console row (RoleMapping's own doc
-// comment): non-empty, ASCII (matching is ASCII-only — a non-ASCII value can
-// never match a claim, see types.ASCIIOnlySubject), and free of control characters
-// (the same hygiene validateCapabilityGrant applies to its own Value field —
-// an empty/control-char value stored raw would be either a dead key or,
-// worse for whitespace, one that matches ANY empty/whitespace claim).
+// canonicalRoleMapValue trims+lowers value and validates it against EXACTLY the contract
+// mergeRoleMaps enforces on a console row (RoleMapping's doc): non-empty, ASCII (matching is
+// ASCII-only, so a non-ASCII value can never match a claim; types.ASCIIOnlySubject), and free
+// of control characters (as validateCapabilityGrant does). An empty or control-char value
+// stored raw would be a dead key or, for whitespace, one that matches ANY empty claim.
 //
-// The ASCII guard runs before the fold, mirroring the chart-side twin
-// oidc.ParseRoleMap (its ASCIIOnlySubject refusal precedes its own ToLower) and
-// oidc's deriveRole lookup loop. strings.ToLower folds KELVIN SIGN U+212A to
-// 'k' and U+0130 to 'i', so guarding the LOWERED value accepts a value the
-// operator did not type and stores a DIFFERENT, ASCII one under it — the
-// console write surface silently disagreeing with the boot-time parser about
-// what "ASCII" means, and binding a role to a group nobody named.
+// The ASCII guard runs before the fold, as in oidc.ParseRoleMap and oidc's deriveRole loop.
+// strings.ToLower folds KELVIN SIGN U+212A to 'k' and U+0130 to 'i', so guarding the LOWERED
+// value would store a different ASCII value than the operator typed, disagreeing with the
+// boot-time parser and binding a role to a group nobody named.
 func canonicalRoleMapValue(value string) (string, error) {
 	raw := strings.TrimSpace(value)
 	if raw == "" {
@@ -444,37 +424,18 @@ func accessCandidateRows(existing []types.RoleMapping, id string, write oidc.Rol
 	return out
 }
 
-// accessLockoutErr is POST/DELETE /access/mappings' LOCKOUT GUARD: an
-// SSO-human caller (never an admin-token/local-mode caller — see below) whose
-// own candidate-map derivation would no longer come out admin is refused,
-// checked against the SAME login-time claim snapshot every other capability
-// grant in this deployment already trusts (oidcGroupsFromContext) — there is
-// no fresher claim set to check against short of forcing a re-login.
-//
-// Admin-token and local-mode callers are EXEMPT (oidcHumanFromContext ==
-// "") — that is deliberate, not an oversight: they carry no per-human role to
-// demote (see isOperator's own doc), and refusing them here would remove the
-// only remaining path to UNDO a bad mapping once every SSO admin has already
-// locked themselves out. That exemption IS the recovery path.
-//
-// The snapshot itself can be too stale to trust — an admin whose
-// admin-granting group fell off the 2048-byte groups-snapshot truncation
-// (sessionGroups), or whose cookie predates snapshots entirely (Groups nil),
-// would derive NON-admin against the snapshot regardless of what the write
-// does, which would trip the lockout message on every write as a false
-// positive if left unchecked. Checking roleBefore — the SAME snapshot run against
-// the EXISTING rows, before this write — first avoids that: only when roleBefore is
-// genuinely admin does a roleAfter that comes out non-admin mean the WRITE
-// caused the demotion (the real lockout); when roleBefore already isn't
-// admin, the snapshot cannot reproduce the admin access the caller
-// demonstrably holds (they got past requireOperator to reach this handler at
-// all), so it gets the distinct accessStaleSnapshot refusal instead — never
-// silently allowed, since a snapshot too stale to verify a NO-OP write is
-// too stale to verify a real demotion either.
-//
-// A user type decides nothing here: a tie or a missing type never refuses an
-// admin-tier sign-in (deriveRole puts it on the built-in type), so it trips
-// neither side of this guard.
+// accessLockoutErr is POST/DELETE /access/mappings' LOCKOUT GUARD: an SSO-human caller whose
+// own candidate-map derivation would no longer come out admin is refused, checked against the
+// login-time claim snapshot (oidcGroupsFromContext); no fresher set exists short of a re-login.
+// Admin-token and local-mode callers (oidcHumanFromContext == "") are EXEMPT on purpose: they
+// carry no per-human role to demote, and refusing them would remove the only path to UNDO a bad
+// mapping once every SSO admin is locked out. The snapshot can be too stale to trust (an admin
+// group lost to the 2048-byte truncation, or Groups nil on a cookie that predates snapshots)
+// and would derive non-admin whatever the write does. So roleBefore (same snapshot, EXISTING
+// rows) is checked first: only if it is admin does a non-admin roleAfter mean the WRITE caused
+// the demotion; otherwise the caller gets the distinct accessStaleSnapshot refusal, never a
+// silent allow. A user type decides nothing here: a tie or missing type never refuses an
+// admin-tier sign-in.
 func (s *Server) accessLockoutErr(r *http.Request, existing []types.RoleMapping, candidate []oidc.RoleMapping, userTypes []types.UserType) error {
 	sub := oidcHumanFromContext(r.Context())
 	if sub == "" {

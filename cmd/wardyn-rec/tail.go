@@ -122,7 +122,9 @@ func (t *tailUploader) flush(final bool) error {
 		}
 		pending := info.Size() - t.off
 		room := partMaxBytes - int64(len(t.header))
-		if !(final && (pending > 0 || t.part == 1) ||
+		// A final flush always sends once more: the last bytes, or, with nothing pending after part 1, the
+		// header line alone, so the final marker rides a real upload.
+		if !(final ||
 			!final && pending >= room ||
 			!final && pending > 0 && !time.Now().Before(t.due)) {
 			return nil
@@ -148,12 +150,21 @@ func (t *tailUploader) flush(final bool) error {
 		if t.part > 1 {
 			url += "/parts/" + strconv.Itoa(t.part)
 		}
-		if err := putCast(body, url, t.token); err != nil {
+		// The upload that leaves no bytes pending is the cast's last on a final flush.
+		last := final && pending <= room
+		finalPart := 0
+		if last {
+			finalPart = t.part
+		}
+		if err := putCast(body, url, t.token, finalPart); err != nil {
 			t.retryAt = time.Now().Add(tailRetry)
 			return fmt.Errorf("part %d: %w", t.part, err)
 		}
 		t.off += int64(len(body) - len(t.header))
 		t.part++
 		t.due = time.Now().Add(partWait(t.part))
+		if last {
+			return nil
+		}
 	}
 }

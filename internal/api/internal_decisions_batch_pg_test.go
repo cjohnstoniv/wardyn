@@ -331,6 +331,30 @@ func TestBatchDecisions_RefusedRowRetried_PG(t *testing.T) {
 	}
 }
 
+// TestBatchDecisions_RefusedScanRowRetried_PG: a decision whose llm.scan row alone is refused on the first post
+// makes it a 503, though its primary row was appended; the retry stores the scan row and the decision is counted once.
+func TestBatchDecisions_RefusedScanRowRetried_PG(t *testing.T) {
+	chain := &pgBatchChain{pool: throwawayBarePGPool(t)}
+	srv, _, tok, _ := pgDoor(t, chain)
+	scanned := retryCases()[2]
+	scanned.Decision, scanned.RuleSource = egress.Deny, "policy:denied"
+	body, ids := batchBody(t, time.Now().UTC(), scanned)
+	chain.refuseOnce = map[uuid.UUID]bool{scanRowID(ids[0]): true}
+	if code := postDecisionBatch(t, srv, tok, body, false); code != http.StatusServiceUnavailable {
+		t.Fatalf("first post = %d, want 503", code)
+	}
+	if code := postDecisionBatch(t, srv, tok, body, false); code != http.StatusAccepted {
+		t.Fatalf("retry = %d, want 202", code)
+	}
+	stored := rowsByID(t, chain.pool, ids[0], scanRowID(ids[0]))
+	if stored[ids[0]] != 1 || stored[scanRowID(ids[0])] != 1 {
+		t.Fatalf("stored rows = %v, want the primary row and the scan row once each", stored)
+	}
+	if denies, _ := decisionCounters(srv); denies != 1 {
+		t.Fatalf("deny counter = %d over both posts, want 1", denies)
+	}
+}
+
 // TestBatchDecisions_RetryCountsOnce_PG: a batch whose 202 was lost and that is posted again counts each
 // decision once, as one post would, and notes no lost report.
 func TestBatchDecisions_RetryCountsOnce_PG(t *testing.T) {

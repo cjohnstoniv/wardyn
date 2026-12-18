@@ -251,9 +251,9 @@ func EvalHostRules(sets []HostRuleSet, host, method, rawPath string) HostRuleDec
 		return HostRuleDecision{Named: true, Effect: HostRuleDeny, Set: -1, Rule: -1, Cause: err.Error()}
 	}
 	method = strings.ToUpper(method)
-	if denied := caseOnlyDeniedPath(sets, host, method, path); denied != "" {
+	if guarded := caseOnlyGuardedPath(sets, host, method, path); guarded != "" {
 		return HostRuleDecision{Named: true, Effect: HostRuleDeny, Set: -1, Rule: -1,
-			Cause: fmt.Sprintf("path %q is not in normal form: it differs only in case from the denied path %q, and a host may ignore case", path, denied)}
+			Cause: fmt.Sprintf("path %q is not in normal form: it differs only in case from the path %q a deny, hold or approve_each rule names, and a host may ignore case", path, guarded)}
 	}
 	out := HostRuleDecision{Named: true, Effect: HostRuleAllow, Set: -1, Rule: -1}
 	for i, s := range sets {
@@ -304,14 +304,15 @@ func hostRulePathCovers(p, q string) bool {
 	return p == "/" || q == p || strings.HasPrefix(q, strings.TrimSuffix(p, "/")+"/")
 }
 
-// caseOnlyDeniedPath is a deny rule's path that covers path when case is ignored but not as written, for
-// a deny rule naming host and method, or "". Matching is case-sensitive, and a case-insensitive host
-// (IIS, ASP.NET, Express by default) would serve /Admin as /admin: so such a request is refused.
-func caseOnlyDeniedPath(sets []HostRuleSet, host, method, path string) string {
+// caseOnlyGuardedPath is the path of a rule naming host and method, with any effect but allow, that covers
+// path when case is ignored but not as written, or "". Matching is case-sensitive, and a case-insensitive
+// host (IIS, ASP.NET, Express by default) would serve /Admin as /admin: so such a request is refused, or a
+// broader allow would reach what a deny, hold or approve_each rule guards.
+func caseOnlyGuardedPath(sets []HostRuleSet, host, method, path string) string {
 	lower := strings.ToLower(path)
 	for _, s := range sets {
 		for _, r := range s.Rules {
-			if r.Effect != HostRuleDeny || r.Host != host || len(r.Methods) > 0 && !slices.Contains(r.Methods, method) {
+			if r.Effect == HostRuleAllow || r.Host != host || len(r.Methods) > 0 && !slices.Contains(r.Methods, method) {
 				continue
 			}
 			for _, p := range r.Paths {

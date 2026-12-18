@@ -56,6 +56,9 @@ const (
 	// server's host on any lane but the broker's (evaluate).
 	ruleSourceMCPDirect = "brokered:mcp:direct"
 
+	// ruleSourceMCPToolArgDeny refuses a tools/call whose arguments fail a tool_arg_rules rule.
+	ruleSourceMCPToolArgDeny = "brokered:mcp:tool-arg-deny"
+
 	// mcpBlockedCode and mcpBlockedMessage are the JSON-RPC error a tools/call
 	// the run's rules block is answered with.
 	mcpBlockedCode    = -32001
@@ -66,6 +69,10 @@ const (
 	// could not check, replaced or refused (mcp_list_filter.go).
 	ruleSourceMCPListFiltered   = "brokered:mcp:list-filtered"
 	ruleSourceMCPListUnreadable = "brokered:mcp:list-unreadable"
+
+	// ruleSourceMCPDescriptorChanged records a tool list the broker left changed tools out of (counts only),
+	// and a tools/call it refused because the tool changed (mcp_tool_pins.go).
+	ruleSourceMCPDescriptorChanged = "brokered:mcp:descriptor-changed"
 
 	// An approve_each call (mcp_approve_each.go): forwarded once approved, still waiting when its
 	// window ended, declined, closed undecided, refused before anyone was asked, or already sent
@@ -103,6 +110,9 @@ type mcpServer struct {
 	grantID *uuid.UUID
 	relay   *MCPRelayTarget // a server in its own sandbox (mcp_relay.go); nil for a remote one
 
+	pins map[string]string // the admin's pin of each tool's descriptor digest (mcp_tool_pins.go)
+	seen toolPinCache      // the run's first-seen descriptors and the newest verdict of each tool
+
 	mu        sync.Mutex
 	header    injectedHeader
 	expiresAt int64 // unix ms; 0 is a credential that never expires
@@ -125,7 +135,7 @@ func newMCPBroker(servers []MCPServerConfig, bindings []MCPBinding) *mcpBroker {
 			port, _ = strconv.Atoi(u.Port())
 		}
 		host := strings.ToLower(strings.TrimRight(u.Hostname(), "."))
-		b.servers[s.Key] = &mcpServer{key: s.Key, url: s.URL, host: host, port: port, path: u.Path, grantID: s.GrantID}
+		b.servers[s.Key] = &mcpServer{key: s.Key, url: s.URL, host: host, port: port, path: u.Path, grantID: s.GrantID, pins: s.ToolPins}
 	}
 	return b
 }
@@ -190,6 +200,9 @@ type mcpExchange struct {
 	approvalID *uuid.UUID
 	// upstreamAnswered is set once the server answered what forward sent, with any status.
 	upstreamAnswered bool
+	// beforeSend, when set, runs as the last step before the request goes to the server and reports whether to
+	// send it; when it reports false it has answered.
+	beforeSend func() bool
 }
 
 func (x *mcpExchange) emit(decision egress.Decision, ruleSource string) {
@@ -213,7 +226,7 @@ func (p *Proxy) handleMCPBroker(w http.ResponseWriter, r *http.Request) {
 	if s := p.mcp.server(key); s != nil {
 		x.server, host, port = s, s.host, s.port
 	}
-	x.req = egress.Request{AuditReservation: spoolTicket(r.Context()), Call: callOf(r.Context()), RunID: p.runID, Host: host, Port: port,
+	x.req = egress.Request{AuditReservation: spoolTicket(r.Context()), Reserved: reservationOf(r.Context()), Call: callOf(r.Context()), RunID: p.runID, Host: host, Port: port,
 		Method: strings.ToUpper(r.Method), Path: mcpRedactedPath(harness, key), Time: p.now(), Relayed: p.relayLane(r.Context())}
 	switch {
 	case harness == "":
@@ -401,7 +414,7 @@ func (x *mcpExchange) refuseBlockedCalls(w http.ResponseWriter, body []byte) boo
 	if !slices.ContainsFunc(msgs, func(m mcpMessage) bool {
 		return m.tool != "" && x.p.mcpCallEffect(x.harness, x.server.key, m.tool) == types.ToolDeny
 	}) {
-		return false
+		return x.refuseChangedTools(w, msgs, batch) || x.refuseToolArgs(w, msgs, batch)
 	}
 	x.emit(egress.Deny, ruleSourceMCPToolDeny)
 	answerMCPRefused(w, msgs, batch, mcpBlockedMessage)
@@ -552,7 +565,11 @@ func (x *mcpExchange) forward(w http.ResponseWriter, body []byte) {
 	if body != nil {
 		rdr = bytes.NewReader(body)
 	}
-	out, err := http.NewRequestWithContext(context.WithValue(x.r.Context(), vettedIPKey{}, target), x.r.Method, s.url, rdr)
+	ctx := context.WithValue(x.r.Context(), vettedIPKey{}, target)
+	if x.approvalID != nil {
+		ctx = withApprovalReleased(ctx, x.approvalID) // its reserve names the approval, as a relayed call's does
+	}
+	out, err := http.NewRequestWithContext(ctx, x.r.Method, s.url, rdr)
 	if err != nil {
 		x.deny(w, ruleSourceMCPRequest, "build the MCP request", http.StatusBadGateway)
 		return
@@ -593,12 +610,14 @@ func (x *mcpExchange) forward(w http.ResponseWriter, body []byte) {
 	if route != nil && !p.attachGatewayIdentity(w, x.r, out.Header, route, s.host, s.port, ruleSourceMCP, callID) {
 		return
 	}
-	// The tool list filter reads the answer, so it asks for identity bytes.
-	listActive := p.mcpListFilterActive(x.harness, s.key)
-	if listActive {
-		out.Header.Set("Accept-Encoding", "identity")
+	// The tool list filter reads every answer, so it asks for identity bytes.
+	out.Header.Set("Accept-Encoding", "identity")
+	// beforeSend runs after the host rule, the post-quantum refusal and the reserve, so none of them can refuse a
+	// call whose send is already recorded.
+	resp, err := p.roundTripUpstreamGated(out, x.beforeSend)
+	if errors.Is(err, errSendGated) {
+		return
 	}
-	resp, err := p.roundTripUpstream(out)
 	if err != nil {
 		p.failUpstream(w, err, &egress.DecisionLog{Request: x.req, GatewayCallID: callID, Scan: scan}, s.host, "MCP upstream error")
 		return
@@ -623,7 +642,7 @@ func (x *mcpExchange) forward(w http.ResponseWriter, body []byte) {
 	allow.GatewayCallID, allow.Cause, allow.Scan = callID, mcpToolCause(body), scan
 	stampGatewayRequestID(&allow, x.r, resp)
 	p.emitDialledAllow(allow, s.host)
-	if listActive && !x.filterToolLists(w, resp, callID) {
+	if !x.filterToolLists(w, resp, callID) {
 		return
 	}
 	if route != nil {
@@ -653,7 +672,7 @@ func (x *mcpExchange) vetTarget(w http.ResponseWriter) (string, bool) {
 		if errors.Is(err, errHostUnresolved) {
 			src = "builtin:resolve-failed"
 		}
-		x.emit(egress.Deny, src)
+		x.emit(egress.Deny, vetDenySource(src, err))
 		p.httpError(w, "MCP upstream vet failed", err, http.StatusBadGateway)
 		return "", false
 	}
@@ -741,6 +760,9 @@ func (c *Config) validateMCP() error {
 	for i, s := range c.MCPServers {
 		if !mcpServerKeyRE.MatchString(s.Key) || slices.ContainsFunc(c.MCPServers[:i], func(o MCPServerConfig) bool { return o.Key == s.Key }) {
 			return fmt.Errorf("config: mcp_servers[%d].key: %q is not a unique server key", i, s.Key)
+		}
+		if err := types.ValidateMCPToolPins(s.ToolPins); err != nil {
+			return fmt.Errorf("config: mcp_servers[%d].tool_pins: %w", i, err)
 		}
 		if s.Relay != nil {
 			if err := s.validateRelay(); err != nil {

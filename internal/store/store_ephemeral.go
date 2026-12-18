@@ -125,16 +125,21 @@ func (s PG) MintAttachTicket(ctx context.Context, token string, t AttachTicket, 
 		err = insert(s.Pool)
 	} else {
 		err = s.inTx(ctx, func(q Querier) error {
-			var sponsor string
 			var usable bool
-			if err := q.QueryRow(ctx, `SELECT sponsor, suspended_at IS NULL AND retired_at IS NULL
-				FROM service_identities WHERE name = $1 FOR SHARE`, t.SponsorService).Scan(&sponsor, &usable); err != nil {
+			if err := q.QueryRow(ctx, `SELECT suspended_at IS NULL AND retired_at IS NULL
+				FROM service_identities WHERE name = $1 FOR SHARE`, t.SponsorService).Scan(&usable); err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					return ErrServiceIdentityInactive
 				}
 				return err
 			}
-			if !usable || sponsor != t.Principal {
+			if !usable {
+				return ErrServiceIdentityInactive
+			}
+			// Read after the lock, as a statement of its own, so a removal that committed while this mint waited is seen.
+			if _, held, err := serviceSponsorshipSinceQ(ctx, q, t.SponsorService, t.Principal); err != nil {
+				return err
+			} else if !held {
 				return ErrServiceIdentityInactive
 			}
 			return insert(q)

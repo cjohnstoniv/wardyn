@@ -173,8 +173,8 @@ func (pt *portalTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	return pt.base.RoundTrip(req)
 }
 
-// dialTLS resolves the host, checks every address, dials the checked address itself and verifies TLS against
-// the roots that apply to that host.
+// dialTLS resolves the host, checks every address, dials the checked addresses themselves (the next one when a
+// connection fails; a TLS failure is final) and verifies TLS against the roots that apply to that host.
 func (pt *portalTransport) dialTLS(ctx context.Context, network, addr string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -206,7 +206,7 @@ func (pt *portalTransport) dialTLS(ctx context.Context, network, addr string) (n
 	if dial == nil {
 		dial = (&net.Dialer{Timeout: portalFetchTimeout}).DialContext
 	}
-	raw, err := dial(ctx, network, net.JoinHostPort(ips[0].String(), port))
+	raw, err := dialFirstReachable(ctx, dial, network, ips, port)
 	if err != nil {
 		return nil, &portalFetchError{cause: portalCauseUnreachable, detail: "connect failed"}
 	}
@@ -222,6 +222,30 @@ func (pt *portalTransport) dialTLS(ctx context.Context, network, addr string) (n
 	}
 	_ = raw.SetDeadline(time.Time{})
 	return conn, nil
+}
+
+// dialFirstReachable dials the checked addresses in order and returns the first connection made. Each address but
+// the last gets an equal share of what is left of ctx's deadline, so one that never answers cannot use it all.
+func dialFirstReachable(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), network string, ips []net.IP, port string) (net.Conn, error) {
+	var err error
+	for i, ip := range ips {
+		attempt, cancel := ctx, context.CancelFunc(func() {})
+		if left := len(ips) - i; left > 1 {
+			if end, ok := ctx.Deadline(); ok {
+				attempt, cancel = context.WithTimeout(ctx, time.Until(end)/time.Duration(left))
+			}
+		}
+		var raw net.Conn
+		raw, err = dial(attempt, network, net.JoinHostPort(ip.String(), port))
+		cancel()
+		if err == nil {
+			return raw, nil
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, err
 }
 
 func (pn *portalNet) resolve(ctx context.Context, host string) ([]net.IP, error) {

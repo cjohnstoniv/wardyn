@@ -139,7 +139,7 @@ func TestPG_CLISession_RotationLeavesNoDeadRows(t *testing.T) {
 
 // sweepRaceStore runs afterList once, right after a revoke sweep has read its snapshot of a person's tokens.
 type sweepRaceStore struct {
-	store.PG
+	PG        store.PG
 	afterList func()
 }
 
@@ -173,10 +173,10 @@ func TestPG_CLISession_DemotionSweepEndsASessionThatRefreshedMeanwhile(t *testin
 				refresh()
 			}
 			raced := g
-			e.srv.cfg.Store = &sweepRaceStore{PG: e.pg, afterList: func() {
+			e.srv.cfg.Store = overPG(&sweepRaceStore{PG: e.pg, afterList: func() {
 				refresh()
 				raced = g
-			}}
+			}})
 			if n, err := e.srv.revokeAPITokensFor(context.Background(), "sub-user"); err != nil || n != 1 {
 				t.Fatalf("sweep = %d, %v, want 1 token and no error", n, err)
 			}

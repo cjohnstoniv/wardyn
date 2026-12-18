@@ -31,7 +31,7 @@ import (
 
 // lfwBoundaryStore answers the Wardyn boundary for the fold's layer reads.
 type lfwBoundaryStore struct {
-	store.Store
+	unsupportedRunStore
 	b   types.Boundary
 	err error
 }
@@ -240,7 +240,7 @@ func TestLocalFolderWalls_DenyRemotePlacedOnOrgRunnerRefused(t *testing.T) {
 }
 
 type lfwRunnerStore struct {
-	store.Store
+	unsupportedRunStore
 	runners map[uuid.UUID]types.Runner
 }
 
@@ -253,7 +253,7 @@ func (s lfwRunnerStore) GetRunner(_ context.Context, id uuid.UUID) (types.Runner
 
 // lfwStore keeps one walls record (store.RunLocalFolderWallsStore); err fails every read.
 type lfwStore struct {
-	store.Store
+	unsupportedRunStore
 	rec     types.LocalFolderWallsRecord
 	err     error
 	keepErr error

@@ -72,7 +72,7 @@ func (p *Proxy) literalIPGuard(req egress.Request, host string, port int) (net.I
 	if p.policy == nil || !p.policy.refuseIPLiterals || !p.policy.allowAll {
 		return nil, nil
 	}
-	if ip := net.ParseIP(trimLiteralHost(host)); ip != nil && !p.policy.AllowsLiteralIP(ip.String(), port) {
+	if ip := net.ParseIP(trimLiteralHost(host)); ip != nil && !p.policy.AllowsLiteralIP(ip.String(), port) && !p.policy.DeniedExactLiteral(ip.String(), port) {
 		log := decisionLog(req, egress.Deny, ruleSourceIPLiteral)
 		return nil, &log
 	}
@@ -197,6 +197,10 @@ func (p *Proxy) blockedLiteralIPGuard(deny func() (net.IP, *egress.DecisionLog),
 		}
 		if kind, _ := isBlockedIP(ip); kind != blockNone {
 			if !p.trustsExactLiteralIP(ip, port) {
+				// An exactly listed private literal that the policy denies is the policy's refusal to give.
+				if kind == blockPrivate && !p.onOwnSubnetOrControlPlane(ip) && p.policy != nil && p.policy.DeniedExactLiteral(ip.String(), port) {
+					return nil, nil
+				}
 				return deny()
 			}
 			return ip, nil

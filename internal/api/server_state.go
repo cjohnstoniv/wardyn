@@ -4,12 +4,15 @@
 package api
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/store"
 )
 
 // Server is the control-plane HTTP server. It is safe for concurrent use.
@@ -30,9 +33,19 @@ type Server struct {
 	profileSynth       atomic.Int32 // profile syntheses running on this replica (profile.go); each holds a run's audit trail in memory
 	// sshUnbound is set by MarkSSHGatewayUnbound when the SSH gateway could not bind at boot; /healthz then omits ssh.
 	sshUnbound atomic.Bool
+	// moveSweepAfter is where the next move sweep pass starts: the last row of the pass before, nil for the oldest (run_move_exec.go).
+	moveSweepAfter atomic.Pointer[store.SweepCursor]
+	// orphanSweepAfter is where the next orphan child run sweep pass starts, as moveSweepAfter (run_kill_tree.go).
+	orphanSweepAfter atomic.Pointer[store.SweepCursor]
 	// viaOrg is the organisation's via_org egress state (via_org_streams.go); fleet is the 15-second capacity snapshot behind the /metrics capacity gauges (metrics_fleet.go).
 	viaOrg viaOrgState
 	fleet  fleetSnapshot
+	// hostProxy is the memo of the host-proxy sweep behind /setup/status (hostproxy_cache.go). Zero value is ready to use.
+	hostProxy hostProxyMemo
+	// awsSignIns is this replica's copy of the server AWS sign-ins it serves (awssso_signin_pending.go), and
+	// awsReach the memo of the AWS sign-in reach probes behind /setup/status (setup_checks_awssso.go). Zero values are ready to use.
+	awsSignIns awsSignInMemo
+	awsReach   awsReachMemo
 	// runUsage is the run usage metrics' 15-second read of run_usage_aggregates and the usage tick histogram (run_usage_metrics.go).
 	runUsage runUsageState
 	// revokedEndRetry and exitRetry space out the queue and exit sweep retries (runner_revoke.go, runner_exits.go); eventRefusals bounds each runner's workload events on this replica and keeps, until it ends, each refusal window the store reported full, so rate_limited refusals skip the store (runner_event_refuse.go).
@@ -84,6 +97,8 @@ type Server struct {
 	localAttachSubs func(id uuid.UUID) localAttachSub
 	localCovered    func(runID uuid.UUID) bool
 	queueRace       func(point string)
+	// adoptionReady replaces the pod-adoption capability read (podAdoptionReady) with a test's answer. Tests only.
+	adoptionReady   func(ctx context.Context, place runPlacement, namespace string) (bool, string)
 	macWindowHost   // this replica's open attended windows and the tests' seams for them (run_mac_window.go)
 	localWindowHost // this replica's open local windows and the tests' seams for them (run_local_window.go)
 	// pauseLimit overrides attachWriteTimeout as the bound on an unresumed output pause for THIS server only (tests).
@@ -101,6 +116,8 @@ type Server struct {
 	runOutputDrainWaitOverride, runOutputRetryBaseOverride time.Duration
 	// runOutputRecoverWaitOverride shrinks runOutputRecoverWait for a test.
 	runOutputRecoverWaitOverride time.Duration
+	// recordingStartFenceWaitOverride shrinks recordingStartFenceWait for a test.
+	recordingStartFenceWaitOverride time.Duration
 	// runOutputFinishFillWaitOverride shrinks runOutputFinishFillWait for a test.
 	runOutputFinishFillWaitOverride time.Duration
 	// noFill remembers which stdout rows this replica found their recording unable to fill (run_output_recording.go).
@@ -157,6 +174,11 @@ type Server struct {
 	execOutputs     execOutputTails // each non-interactive run's output tail (run_output.go)
 	uiGatewayState                  // the UI gateway's process state (server_uigateway.go)
 	doorRefusals    doorRefusals    // the decision door's once-per-run refusal row (internal_live_run.go)
+
+	// windowKeeperOnce starts windowKeeper, and windowLeases are the window leases this replica claimed (window_lease.go).
+	windowKeeperOnce sync.Once
+	windowLeases     windowLeaseSet
+
 	// desktopRecs are the live desktop recordings and each run's pause (uigateway_record.go).
 	desktopRecs desktopRecordings
 	sensorBeat  sensorBeatState // the sensor heartbeat read's cache (healthz_sensor_beat.go)
@@ -192,6 +214,9 @@ type Server struct {
 	// branchLimiter rate-bounds GET /workspaces/{id}/branches per person (workspace_branches.go): each
 	// call can use a forge credential. memberDriveLimiter bounds member drive changes (member_drives.go).
 	branchLimiter, memberDriveLimiter principalLimiter
+	// awsSignInStartLimiter bounds a person's server AWS sign-in starts (startAWSSignIn): each registers a
+	// client at AWS.
+	awsSignInStartLimiter principalLimiter
 	// backchannelLimiter bounds the logout tokens that fail to verify on POST /auth/backchannel-logout, and
 	// frontchannelLimiter the requests that cut nothing on GET /auth/frontchannel-logout (signin_denied.go).
 	backchannelLimiter, frontchannelLimiter principalLimiter
@@ -210,22 +235,13 @@ type Server struct {
 	pause                pauseClocks // the pause sweep's process-local state (run_pause.go)
 	// activity is the CPU signal's last read, for the idle detection row (run_activity.go).
 	activity activitySignal
-	// ssoRefreshMu guards ssoRefreshSpent, which the control-plane AWS SSO
-	// refresher owns (awssso_refresh.go). The refresh is single-flight per owner
-	// through a cross-replica lock (locks.go) that encloses re-read -> expiry
-	// check -> CreateToken -> Put, so two dispatches of the same principal, on
-	// this or another replica, cannot both redeem one rotating refresh token
-	// (the second re-reads inside the lock and finds it already renewed).
-	// ssoRefreshSpent records the fingerprints of refresh tokens the OIDC
-	// endpoint has already told us are gone, keyed to the TOKEN rather than the
-	// credential, so a later capture is never pre-marked dead. Process-local
-	// like sshSessions and lastTouch above — but, unlike them, a CACHE rather
-	// than the source of truth: it is write-through and read-once-memoized
-	// against store.AWSSSOSpentTokenStore (Postgres), so a restart no longer
-	// re-grades an already-spent credential `live` (#149) — the first read of a
-	// spent fingerprint after a restart costs one best-effort row read, and
-	// every read after that (in THIS process) costs nothing. Only spent marks
-	// are memoized (#2138).
+	// ssoRefreshMu guards ssoRefreshSpent, which the control-plane AWS SSO refresher owns (awssso_refresh.go). The refresh is
+	// single-flight per owner through a cross-replica lock (locks.go) that encloses re-read -> expiry check -> CreateToken ->
+	// Put, so two dispatches of the same principal, on this or another replica, cannot both redeem one rotating refresh token.
+	// ssoRefreshSpent records the fingerprints of refresh tokens the OIDC endpoint has told us are gone, keyed to the TOKEN
+	// rather than the credential, so a later capture is never pre-marked dead. Process-local, but a CACHE, not the source of
+	// truth: write-through and read-once-memoized against store.AWSSSOSpentTokenStore (Postgres), so a restart does not re-grade
+	// an already-spent credential `live` (#149); only spent marks are memoized (#2138).
 	// ponytail: ssoRefreshSpent grows one small entry per spent token per daemon
 	// lifetime — bound it only if that ever stops being negligible.
 	ssoRefreshMu    sync.Mutex

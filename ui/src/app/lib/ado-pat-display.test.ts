@@ -194,7 +194,7 @@ describe("patCardView: a row where each person adds their own token (state 10)",
   it("expired (expired_signin, the token_expired cause) says runs cannot reach Azure DevOps and offers Add", () => {
     const v = patCardView(access({ ...own, state: "expired_signin", cause: "token_expired" }), "Azure DevOps", now)!;
     expect(v.chip).toEqual({ label: "Expired", tone: "danger" });
-    expect(v.body).toEqual(["Your runs can't reach Azure DevOps until you add a new token."]);
+    expect(v.body).toEqual([ADO_PAT.OWN_EXPIRED_BODY]);
     expect(v.action).toBe("add_token");
   });
   it("refused before expiry (#1445) reads Refused, names both days in one line and makes Replace primary", () => {
@@ -213,7 +213,7 @@ describe("patCardView: a row where each person adds their own token (state 10)",
   it("an expired row ignores refused_at: the token is gone either way, so expired wins", () => {
     const v = patCardView(access({ ...own, state: "expired_signin", cause: "token_expired", expires_on: "2000-10-01", refused_at: new Date(2000, 8, 20, 9, 30).toISOString() }), "Azure DevOps", now)!;
     expect(v.chip).toEqual({ label: "Expired", tone: "danger" });
-    expect(v.body).toEqual(["Your runs can't reach Azure DevOps until you add a new token."]);
+    expect(v.body).toEqual([ADO_PAT.OWN_EXPIRED_BODY]);
     expect(v.action).toBe("add_token");
     expect(v.refused).toBeUndefined();
   });

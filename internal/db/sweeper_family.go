@@ -169,9 +169,10 @@ func (f *SweeperFamily) end() *sweeperTerm {
 	return t
 }
 
-// stall marks a family whose term t ended with a unit still running. l.mu held.
+// stall marks a family whose term t ended with a unit still running. A term the family has since replaced owns
+// nothing to keep. l.mu held.
 func (f *SweeperFamily) stall(t *sweeperTerm, bound time.Duration) {
-	if !f.locked {
+	if !f.locked || f.last != t {
 		return
 	}
 	f.stalled, f.stallLog = true, time.Now()
@@ -485,7 +486,7 @@ func (l *SweeperLeader) endFamilies(fams []*SweeperFamily, resigned bool) {
 		joined := e.t.join(deadline)
 		l.connMu.Lock()
 		if joined {
-			l.unlockFamily(e.f, resigned)
+			l.unlockFamily(e.f, e.t, resigned)
 		} else {
 			stuck = append(stuck, e)
 		}
@@ -498,11 +499,12 @@ func (l *SweeperLeader) endFamilies(fams []*SweeperFamily, resigned bool) {
 	l.mu.Unlock()
 }
 
-// unlockFamily releases f's lock on the election connection once its units have returned. On a broken connection
-// the lock goes when the connection closes. connMu held.
-func (l *SweeperLeader) unlockFamily(f *SweeperFamily, cooldown bool) {
+// unlockFamily releases the lock f's term t held on the election connection once t's units have returned. A family
+// whose latest term is no longer t was taken again on a new session since, and that term's lock is left alone. On a
+// broken connection the lock goes when the connection closes. connMu held.
+func (l *SweeperLeader) unlockFamily(f *SweeperFamily, t *sweeperTerm, cooldown bool) {
 	l.mu.Lock()
-	locked := f.locked
+	locked := f.locked && f.last == t
 	l.mu.Unlock()
 	if !locked || l.conn == nil || l.broken {
 		return
@@ -527,11 +529,12 @@ func (l *SweeperLeader) unlockFamily(f *SweeperFamily, cooldown bool) {
 func (l *SweeperLeader) unlockJoinedStalls() {
 	for _, f := range l.fams {
 		l.mu.Lock()
-		ready := f.stalled && f.last.joined()
+		t := f.last
+		ready := f.stalled && t.joined()
 		l.mu.Unlock()
 		if ready {
 			slog.Info("wardynd: sweeper leader: a stalled family's sweep returned; releasing its lock", slog.String("family", f.name))
-			l.unlockFamily(f, true)
+			l.unlockFamily(f, t, true)
 		}
 	}
 }

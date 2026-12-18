@@ -74,9 +74,10 @@ vi.mock("../../lib/api/governance", async (importOriginal) => ({
 
 import { ApprovalsScreen } from "./approvals";
 import { OperatorProvider, RoleProvider } from "../wardyn/operator-context";
+import { makeApproval } from "../../../test/factories";
 
 const NOW = new Date().toISOString();
-const egress = (id: string, extra: Partial<ApprovalRequest> = {}): ApprovalRequest => ({
+const egress = (id: string, extra: Partial<ApprovalRequest> = {}): ApprovalRequest => makeApproval({
   id,
   run_id: "4f2a91c0-1111-2222-3333-444455556666",
   kind: "egress_domain",

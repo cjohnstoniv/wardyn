@@ -81,7 +81,7 @@ var v0Fixture = []struct{ owner, name, value string }{
 func TestPG_ConvertV0_ConvertsEveryRowOnceThenIsANoOp(t *testing.T) {
 	pool := rekeyDatabase(t)
 	ctx := context.Background()
-	id := mustIdentity(t)
+	id := mustX25519(t)
 	for _, f := range v0Fixture {
 		seedV0(t, pool, id, f.owner, f.name, f.value)
 	}
@@ -127,7 +127,7 @@ func TestPG_ConvertV0_ConvertsEveryRowOnceThenIsANoOp(t *testing.T) {
 func TestPG_ConvertV0_AbortsOnAnUndecryptableRowAndCommitsNothing(t *testing.T) {
 	pool := rekeyDatabase(t)
 	ctx := context.Background()
-	id, stray := mustIdentity(t), mustIdentity(t)
+	id, stray := mustX25519(t), mustX25519(t)
 	for _, f := range v0Fixture {
 		seedV0(t, pool, id, f.owner, f.name, f.value)
 	}
@@ -163,7 +163,7 @@ func TestPG_ConvertV0_AbortsOnAnUndecryptableRowAndCommitsNothing(t *testing.T) 
 // so it is not among them, and nothing is committed.
 func TestPG_ConvertV0_AnAbortReturnsTheRowsItOpenedFirst(t *testing.T) {
 	pool := rekeyDatabase(t)
-	id, stray := mustIdentity(t), mustIdentity(t)
+	id, stray := mustX25519(t), mustX25519(t)
 	seedV0(t, pool, id, "", "a-first", "first")
 	seedV0(t, pool, stray, "", "b-second", "second")
 	s, _ := New(pool, id)
@@ -188,7 +188,7 @@ func TestPG_ConvertV0_AnAbortReturnsTheRowsItOpenedFirst(t *testing.T) {
 func TestPG_ConvertV0_ACommitFailureReturnsEveryOpenedRow(t *testing.T) {
 	pool := rekeyDatabase(t)
 	ctx := context.Background()
-	id := mustIdentity(t)
+	id := mustX25519(t)
 	seedV0(t, pool, id, "", "a-first", "first")
 	seedV0(t, pool, id, "", "b-second", "second")
 	for _, q := range []string{
@@ -222,7 +222,7 @@ func TestPG_ConvertV0_ACommitFailureReturnsEveryOpenedRow(t *testing.T) {
 func TestPG_ConvertV0_ACommitWhoseReplyIsLostIsUnknownAndEveryRowStillReads(t *testing.T) {
 	pool := rekeyDatabase(t)
 	ctx := context.Background()
-	id := mustIdentity(t)
+	id := mustX25519(t)
 	for _, f := range v0Fixture {
 		seedV0(t, pool, id, f.owner, f.name, f.value)
 	}
@@ -270,7 +270,7 @@ func TestPG_ConvertV0_ACommitWhoseReplyIsLostIsUnknownAndEveryRowStillReads(t *t
 func TestPG_ConvertV0_ARowThatFailsAfterDecryptingIsStillReturned(t *testing.T) {
 	pool := rekeyDatabase(t)
 	ctx := context.Background()
-	id := mustIdentity(t)
+	id := mustX25519(t)
 	seedV0(t, pool, id, "", "a-first", "first")
 	seedV0(t, pool, id, "", "b-second", "second")
 	for _, q := range []string{
@@ -305,7 +305,7 @@ func TestPG_ConvertV0_ARowThatFailsAfterDecryptingIsStillReturned(t *testing.T) 
 func TestPG_ConvertV0_IsSingleWriter(t *testing.T) {
 	pool := rekeyDatabase(t)
 	ctx := context.Background()
-	id := mustIdentity(t)
+	id := mustX25519(t)
 	for _, f := range v0Fixture {
 		seedV0(t, pool, id, f.owner, f.name, f.value)
 	}
@@ -381,7 +381,7 @@ func TestPG_ConvertV0_IsSingleWriter(t *testing.T) {
 func TestPG_OlderWardyndWritingAfterConversion(t *testing.T) {
 	pool := rekeyDatabase(t)
 	ctx := context.Background()
-	id := mustIdentity(t)
+	id := mustX25519(t)
 	s, _ := New(pool, id)
 	if err := s.Put(ctx, "replaced", []byte("v1-value")); err != nil {
 		t.Fatal(err)
@@ -441,7 +441,7 @@ func TestPG_OlderWardyndWritingAfterConversion(t *testing.T) {
 func TestPG_UnknownEncVersionIsRefusedEverywhere(t *testing.T) {
 	pool := rekeyDatabase(t)
 	ctx := context.Background()
-	id := mustIdentity(t)
+	id := mustX25519(t)
 	s, _ := New(pool, id)
 	if err := s.Put(ctx, "v1-shaped", []byte("v1-shaped-value")); err != nil {
 		t.Fatal(err)
@@ -466,7 +466,7 @@ func TestPG_UnknownEncVersionIsRefusedEverywhere(t *testing.T) {
 	if converted, err := s.ConvertV0(ctx, id); err != nil || len(converted) != 0 {
 		t.Fatalf("ConvertV0 = (%d, %v); an enc_version 9 row is not a v0 row and must be left alone", len(converted), err)
 	}
-	n, err := Rekey(ctx, pool, id, mustIdentity(t), nil)
+	n, err := Rekey(ctx, pool, id, mustX25519(t), nil)
 	if err == nil || n != 0 || !strings.Contains(err.Error(), want) {
 		t.Fatalf("Rekey over an enc_version 9 row = (%d, %v), want an abort that says %q", n, err, want)
 	}

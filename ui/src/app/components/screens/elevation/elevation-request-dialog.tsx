@@ -26,6 +26,7 @@ import { Field, fieldHintId } from "../../wardyn/form-primitives";
 import { Chip } from "../../wardyn/primitives";
 import { Note } from "../governance/display";
 import { decidersPhrase, lengthWords } from "./request-phrases";
+import { RadioGroup, RadioGroupItem } from "../../ui/radio-group";
 
 const HOUR_MS = 3_600_000;
 const MINUTE_MS = 60_000;
@@ -240,20 +241,24 @@ function RequestForm({
             hint={lengthError ? <span className="text-danger">{lengthError}</span> : lengthHint}
           >
             <div className="space-y-2">
-              <div role="radiogroup" aria-label={ELEV.LENGTH_LABEL} className="inline-flex overflow-hidden rounded-md border border-border text-xs">
+              <RadioGroup
+                name={`${uid}-length`}
+                aria-label={ELEV.LENGTH_LABEL}
+                value={String(length)}
+                onValueChange={(v) => setChoice(presets.find((p) => String(p.value) === v)?.value ?? null)}
+                className="inline-flex gap-0 overflow-hidden rounded-md border border-border text-xs"
+              >
                 {presets.map((p) => (
                   <React.Fragment key={String(p.value)}>
                     <label className={p.over ? "cursor-not-allowed" : "cursor-pointer"} title={p.over || undefined}>
-                      <input
-                        type="radio"
+                      <RadioGroupItem
+                        variant="plain"
                         className="peer sr-only"
-                        name={`${uid}-length`}
-                        checked={length === p.value}
+                        value={String(p.value)}
                         disabled={!!p.over || sending}
                         aria-describedby={p.over ? `${uid}-over-${p.value}` : undefined}
-                        onChange={() => setChoice(p.value)}
                       />
-                      <span className="block px-3 py-1.5 text-muted-foreground peer-checked:bg-primary peer-checked:text-primary-foreground peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-disabled:cursor-not-allowed peer-disabled:opacity-60">
+                      <span className="block px-3 py-1.5 text-muted-foreground peer-data-[state=checked]:bg-primary peer-data-[state=checked]:text-primary-foreground peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-disabled:cursor-not-allowed peer-disabled:opacity-60">
                         {p.label}
                       </span>
                     </label>
@@ -264,7 +269,7 @@ function RequestForm({
                     )}
                   </React.Fragment>
                 ))}
-              </div>
+              </RadioGroup>
               {length === "custom" && (
                 <DurationField
                   id={lengthFieldId}

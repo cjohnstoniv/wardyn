@@ -404,7 +404,7 @@ func TestPeopleEntra_KnownSubKeepsItsPrincipal(t *testing.T) {
 }
 
 // noWorkspaceListStore is the real store with the whole-table workspace list refused.
-type noWorkspaceListStore struct{ store.PG }
+type noWorkspaceListStore struct{ PG store.PG }
 
 func (noWorkspaceListStore) ListWorkspaces(context.Context) ([]types.Workspace, error) {
 	return nil, errors.New("the workspace list was read")
@@ -413,7 +413,7 @@ func (noWorkspaceListStore) ListWorkspaces(context.Context) ([]types.Workspace, 
 // subKnown asks whether a workspace is owned by the sub, not for every workspace.
 func TestPeopleEntra_SubKnownByWorkspaceReadsNoWorkspaceList(t *testing.T) {
 	e := newEntraPeoplePG(t)
-	e.h.srv.cfg.Store = noWorkspaceListStore{e.st}
+	e.h.srv.cfg.Store = overPG(noWorkspaceListStore{e.st})
 	if _, err := e.st.CreateWorkspace(context.Background(), types.Workspace{
 		ID: uuid.New(), Name: "ws-a", OwnedBy: "pairwise-a", Status: types.WorkspaceScanned,
 		Sources:   []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeEphemeral, Target: "/home/agent/work"}},

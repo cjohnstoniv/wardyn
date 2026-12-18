@@ -67,7 +67,7 @@ var gitleaksAlias = map[string]string{
 // keyword-then-value rules stay out: they run on prompts, where severity decides what blocks, and
 // would turn a refusal into a guess on a stored field.
 var refusalRuleIDs = []string{
-	"1password-service-account-token", "adobe-client-secret", "age-secret-key",
+	"1password-service-account-token", "adobe-client-secret", "age-secret-key", "age-secret-key-pq",
 	"airtable-personnal-access-token", "alibaba-access-key-id", "anthropic-admin-api-key", "anthropic-api-key",
 	"artifactory-api-key", "aws-access-token", "aws-amazon-bedrock-api-key-long-lived",
 	"aws-amazon-bedrock-api-key-short-lived", "clojars-api-token", "cloudflare-origin-ca-key",
@@ -129,10 +129,10 @@ type gitleaksSet struct {
 	global gitleaksAllow
 }
 
-// loadGitleaks compiles the vendored rules once, on first use, so a process that never scans does not
-// pay for 200 regexps. It panics on a file it cannot read: the data is embedded and every test loads it.
+// loadGitleaks compiles the vendored rules and Wardyn's own (gitleaks_wardyn_rules.go) once, on first
+// use, so a process that never scans does not pay for 200 regexps. It panics on a file it cannot read: the data is embedded and every test loads it.
 var loadGitleaks = sync.OnceValue(func() *gitleaksSet {
-	set, err := compileGitleaks(gitleaksTOML)
+	set, err := compileGitleaks(gitleaksTOML + wardynGitleaksTOML)
 	if err != nil {
 		panic("contentscan: " + err.Error())
 	}

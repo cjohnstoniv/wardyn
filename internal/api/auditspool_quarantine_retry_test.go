@@ -758,3 +758,42 @@ func TestAuditSpool_RetryQuarantine_OneBlankRuleAtBootAndInThePass(t *testing.T)
 		t.Errorf("after the pass Quarantined() = %d, want the same 2", q)
 	}
 }
+
+// notingRecorder accepts every event and notes it as the store would for a replay: held when its id is in held,
+// else appended.
+type notingRecorder struct{ held map[uuid.UUID]bool }
+
+func (r notingRecorder) Record(ctx context.Context, ev types.AuditEvent) error {
+	st := audit.BatchAppended
+	if r.held[ev.ID] {
+		st = audit.BatchHeld
+	}
+	audit.NoteBatch(ctx, ev.ID, st)
+	return nil
+}
+
+// A decision line the start-up retry lands first is handed to the OnDecisionsLanded hook, as Drain hands its
+// own; a decision line the store already held, and a line of no decision post, are not.
+func TestAuditSpool_RetryQuarantineHandsDecisionFirstAppendsOn(t *testing.T) {
+	sp, err := NewAuditSpool(filepath.Join(t.TempDir(), "audit-spool.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, held, plain := uuid.New(), uuid.New(), uuid.New()
+	lines := quarantineTestLine(t, first, true) + "\n" + quarantineTestLine(t, held, true) + "\n" + quarantineTestLine(t, plain, false) + "\n"
+	if err := os.WriteFile(sp.quarantinePath(), []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var got []uuid.UUID
+	sp.OnDecisionsLanded(func(_ context.Context, evs []types.AuditEvent) {
+		for _, ev := range evs {
+			got = append(got, ev.ID)
+		}
+	})
+	if landed, left, err := sp.RetryQuarantine(context.Background(), notingRecorder{held: map[uuid.UUID]bool{held: true}}); err != nil || landed != 3 || left != 0 {
+		t.Fatalf("RetryQuarantine = %d landed, %d left, %v; want 3, 0, nil", landed, left, err)
+	}
+	if len(got) != 1 || got[0] != first {
+		t.Fatalf("hook got %v, want only the first-appended decision line %s", got, first)
+	}
+}

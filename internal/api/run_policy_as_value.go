@@ -24,6 +24,9 @@ import (
 // secretsAsValueMax is how many entries the policy view lists; secrets_as_value_truncated says more matched.
 const secretsAsValueMax = 50
 
+// placeholderRowsPage is how many resolve rows one read of the run's trail takes.
+const placeholderRowsPage = 200
+
 type runPolicySecretAsValue struct {
 	Kind       string `json:"kind"`                  // env_secret | file_secret
 	SecretName string `json:"secret_name,omitempty"` // withheld below the security admin tier
@@ -52,23 +55,39 @@ func (s *Server) fillSecretsAsValue(ctx context.Context, runID uuid.UUID, tier s
 	}
 }
 
+// secretPlaceholderRows is every resolve row of the run, newest first in audit sequence order, read a page at a
+// time. The newest row of a secret decides whether it is listed, so a window of the newest rows alone could hide
+// a secret whose failure is older than it.
+func (s *Server) secretPlaceholderRows(ctx context.Context, runID uuid.UUID) ([]types.AuditEvent, error) {
+	f := store.AuditFilter{Action: "run.secret_placeholder.resolve"}
+	p, ok := s.cfg.Store.(store.Pager)
+	if !ok {
+		all, err := s.cfg.Store.QueryAuditEvents(ctx, runID, 0) // oldest first
+		evs := f.Keep(all)
+		slices.Reverse(evs)
+		return evs, err
+	}
+	var evs []types.AuditEvent
+	for offset := 0; ; offset += placeholderRowsPage {
+		page, err := p.QueryAuditEventsFilteredPage(ctx, &runID, f, store.Page{Limit: placeholderRowsPage, Offset: offset, Newest: true})
+		if err != nil {
+			return nil, err
+		}
+		evs = append(evs, page...)
+		if len(page) < placeholderRowsPage {
+			return evs, nil
+		}
+	}
+}
+
 // runSecretsAsValue is each (kind, secret, host) whose newest resolve row is a failure, at most secretsAsValueMax;
 // truncated is true when more matched.
 func (s *Server) runSecretsAsValue(ctx context.Context, runID uuid.UUID, tier specReadTier) (rows []runPolicySecretAsValue, truncated bool, err error) {
-	f := store.AuditFilter{Action: "run.secret_placeholder.resolve"}
-	var evs []types.AuditEvent
-	if p, ok := s.cfg.Store.(store.Pager); ok {
-		evs, err = p.QueryAuditEventsFilteredPage(ctx, &runID, f, store.Page{Limit: 200, Newest: true})
-	} else {
-		var all []types.AuditEvent
-		all, err = s.cfg.Store.QueryAuditEvents(ctx, runID, 0)
-		evs = f.Keep(all)
-	}
+	evs, err := s.secretPlaceholderRows(ctx, runID)
 	if err != nil {
 		return nil, false, err
 	}
-	// QueryAuditEvents is oldest first, so sort in both paths: the newest row of a secret decides.
-	slices.SortStableFunc(evs, func(a, b types.AuditEvent) int { return b.Time.Compare(a.Time) })
+	// Newest first, so the first row of a secret is the one that decides.
 	type key struct{ kind, name, host string }
 	seen := map[key]bool{}
 	for _, ev := range evs {

@@ -623,22 +623,26 @@ func TestViaOrg_TerminalRunRefusedWhateverThePath(t *testing.T) {
 	}
 }
 
-// The terminal-run gate reads the door, never the sandbox's path after a via_org grant id.
+// The terminal-run gate reads the door's method and whole route, never the sandbox's path after a via_org grant id.
 func TestInternalGateMatchesTheDoorNotTheSandboxPath(t *testing.T) {
 	via := proxy.ViaOrgPathPrefix + uuid.NewString()
 	for _, tc := range []struct {
-		path     string
-		segments []string
-		want     bool
+		method, path string
+		routes       []string
+		want         bool
 	}{
-		{"/api/v1/internal/token/renew", internalSelfGatedRoutes, true},
-		{"/api/v1/internal/recordings/" + uuid.NewString(), terminalGraceRoutes, true},
-		{via + "/internal/token/renew", internalSelfGatedRoutes, false},
-		{via + "/internal/recordings/x", terminalGraceRoutes, false},
-		{via + "/x/internal/sso-token/y", terminalGraceRoutes, false},
+		{http.MethodPost, "/api/v1/internal/token/renew", internalSelfGatedRoutes, true},
+		{http.MethodGet, "/api/v1/internal/token/renew", internalSelfGatedRoutes, false},
+		{http.MethodPut, "/api/v1/internal/recordings/" + uuid.NewString(), terminalGraceRoutes, true},
+		{http.MethodPut, "/api/v1/internal/recordings/" + uuid.NewString() + "/parts/2", terminalGraceRoutes, true},
+		{http.MethodPost, via + "/internal/token/renew", internalSelfGatedRoutes, false},
+		{http.MethodPut, via + "/internal/recordings/x", terminalGraceRoutes, false},
+		{http.MethodPut, via + "/x/internal/sso-token/y", terminalGraceRoutes, false},
+		{http.MethodPut, "/api/v1/internal/recordings/", terminalGraceRoutes, false},
+		{http.MethodPost, "/api/v1/internal/approvals/x%2Finternal%2Ftoken%2Frenew", internalSelfGatedRoutes, false},
 	} {
-		if got := pathHasAny(tc.path, tc.segments); got != tc.want {
-			t.Errorf("pathHasAny(%q) = %v, want %v", tc.path, got, tc.want)
+		if got := routeMatches(tc.method, tc.path, tc.routes); got != tc.want {
+			t.Errorf("routeMatches(%s %q) = %v, want %v", tc.method, tc.path, got, tc.want)
 		}
 	}
 }
@@ -908,5 +912,57 @@ func TestViaOrg_AnUpstreamProxyHostTheProxyRefusesIsNotAnsweredAsARetry(t *testi
 	}
 	if w := f.forward(t, f.rn.ID, f.run.ID, f.grant, "/v1/x", viaOrgAPIHost); w.Code != http.StatusOK || w.Body.String() != "upstream-ok" {
 		t.Fatalf("with the URL cleared = %d %s, want the request served", w.Code, w.Body)
+	}
+}
+
+// TestViaOrg_AnUpstreamProxyThatCannotBeResolvedIsNotAnsweredAsARetry: a site upstream proxy secret whose value is not
+// an http URL stops the run's via_org engine from being built. Each 503 carries upstream_proxy_unresolved with the
+// sentence that names the setting to fix, asks for no retry and names neither the secret's name nor its value. The
+// refusal is remembered for the setting: its resolve is audited once however many requests come. Once the setting is
+// cleared, the next request is served.
+func TestViaOrg_AnUpstreamProxyThatCannotBeResolvedIsNotAnsweredAsARetry(t *testing.T) {
+	f := newViaOrgAPIFixture(t)
+	const want = "The organisation's egress for this run cannot be built: the site's upstream proxy could not be resolved " +
+		"(its value is not an http proxy URL). Fix the upstream proxy setting or its secret in Site settings."
+	resolveRows := func() int {
+		a := f.srv.cfg.Audit.(*syncAudit)
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		n := 0
+		for _, ev := range a.events {
+			if ev.Action == "run.upstream_proxy.resolve" && ev.Outcome == "failure" && ev.RunID != nil && *ev.RunID == f.run.ID &&
+				strings.Contains(string(ev.Data), `"unsupported-scheme"`) {
+				n++
+			}
+		}
+		return n
+	}
+	if _, err := f.st.PutSiteConfig(f.ctx, types.SiteConfig{UpstreamProxySecretRef: "corp-proxy-url"}); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		w := f.forward(t, f.rn.ID, f.run.ID, f.grant, "/v1/x", viaOrgAPIHost)
+		var got errorBody
+		if w.Code != http.StatusServiceUnavailable || json.Unmarshal(w.Body.Bytes(), &got) != nil ||
+			got.Reason != reasonUpstreamProxyUnresolved || got.Error != want {
+			t.Errorf("a via_org request with an unresolved upstream proxy = %d %s, want 503 %s %q", w.Code, w.Body, reasonUpstreamProxyUnresolved, want)
+		}
+		if body := w.Body.String(); strings.Contains(body, "retry") || strings.Contains(body, "corp-proxy-url") || strings.Contains(body, viaOrgAPIValue) {
+			t.Errorf("the answer asks for a retry or names the secret or its value: %s", body)
+		}
+	}
+	// This store keeps no secret revision, so the setting cannot be named and the refusal is not
+	// remembered: each request resolves again and writes its own row.
+	if n := resolveRows(); n != 3 {
+		t.Errorf("after 3 requests: %d run.upstream_proxy.resolve failure rows, want 3 (an unnamed setting is not remembered)", n)
+	}
+	if hits, _, _ := f.up.seen(); hits != 0 {
+		t.Fatalf("a refused request reached the destination %d times", hits)
+	}
+	if _, err := f.st.PutSiteConfig(f.ctx, types.SiteConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.forward(t, f.rn.ID, f.run.ID, f.grant, "/v1/x", viaOrgAPIHost); w.Code != http.StatusOK || w.Body.String() != "upstream-ok" {
+		t.Fatalf("with the setting cleared = %d %s, want the request served", w.Code, w.Body)
 	}
 }

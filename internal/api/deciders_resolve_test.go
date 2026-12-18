@@ -335,6 +335,79 @@ func TestDecidersNonOwnerTypesNeverMatchAuthor(t *testing.T) {
 	}
 }
 
+// dcMailboxStore is decidersSvcStore that also answers sign-in records, by principal.
+type dcMailboxStore struct {
+	*decidersSvcStore
+	recs map[string]store.SignInRecord
+}
+
+func (s *dcMailboxStore) GetSignInRecord(_ context.Context, principal string) (store.SignInRecord, error) {
+	if rec, ok := s.recs[principal]; ok {
+		return rec, nil
+	}
+	return store.SignInRecord{}, store.ErrNotFound
+}
+
+// withMailboxes swaps f's server store for one that also answers recs as sign-in records.
+func (f *dcFix) withMailboxes(recs map[string]store.SignInRecord) {
+	var svc types.ServiceIdentity
+	if f.svc != nil {
+		svc = *f.svc
+	}
+	f.srv.cfg.Store = &dcMailboxStore{decidersSvcStore: &decidersSvcStore{decidersStore: f.st, svc: svc}, recs: recs}
+}
+
+// TestDecidersNonOwnerTypesNeverMatchAuthorsMailbox: the own-person exclusion compares people, not principals. A
+// unit_admins or group decider whose session mailbox is, case-folded, the sign-in email of the run's creator, of a
+// current sponsor or co-sponsor of the service identity that created it, or of its recorded human author is that
+// person under another principal and never matches; another decider of the same type decides.
+func TestDecidersNonOwnerTypesNeverMatchAuthorsMailbox(t *testing.T) {
+	const twin = "sub-dc-twin" // the run's person under the principal they launched with
+	for _, kind := range dcRuleKinds {
+		for _, tc := range []struct {
+			typ            string
+			decider, other string
+			groups         []string
+		}{
+			{types.DeciderUnitAdmins, dcAdmin, dcAdmin2, nil},
+			{types.DeciderGroupPrefix + dcGroup, dcLead, dcLead2, []string{dcGroup}},
+		} {
+			t.Run(kind+"/"+tc.typ, func(t *testing.T) {
+				for _, people := range []struct {
+					name string
+					run  func(*dcFix)
+				}{
+					{"creator", createdBy(twin)},
+					{"sponsor", dcServiceRun(twin, "sub-dc-someone")},
+					{"co-sponsor", func(f *dcFix) {
+						dcServiceRun("sub-dc-someone", "sub-dc-someone")(f)
+						f.svc.CoSponsors = []types.ServiceSponsorship{{Sponsor: twin}}
+					}},
+					{"human author", dcServiceRun("sub-dc-someone", twin)},
+				} {
+					f := newDCFix(t, people.run)
+					f.withMailboxes(map[string]store.SignInRecord{
+						twin: {Principal: twin, Email: strings.ToUpper(tc.decider) + "@CORP.EXAMPLE"},
+					})
+					f.st.setRules(f.root.ID, dcRule(kind, tc.typ))
+					ap := f.hold(kind)
+					if f.mayDecideAs(dcCtx(tc.decider, oidc.RoleUser, tc.groups, false), ap) {
+						t.Errorf("%s: mayDecide = true for the run's own mailbox under another principal", people.name)
+					}
+					if w := f.decide(dcMember(t, tc.decider, tc.groups...), ap, "deny", ""); w.Code == http.StatusOK {
+						t.Errorf("%s: the run's own mailbox decided it: %d %s", people.name, w.Code, w.Body)
+					}
+					if f.row(ap).State != types.ApprovalPending {
+						t.Fatalf("%s: state %s, want PENDING", people.name, f.row(ap).State)
+					}
+					w := f.decide(dcMember(t, tc.other, tc.groups...), ap, "deny", "")
+					f.wantStatus(people.name+": another "+tc.typ, w, http.StatusOK, "", ap)
+				}
+			})
+		}
+	}
+}
+
 // TestDecidersChainUnreadableRefuses: a rule or unit-tree read that fails is never read as "no rule". The run's
 // owner is told (503 deciders_unreadable); anyone else gets the plain 404; a security admin still decides.
 func TestDecidersChainUnreadableRefuses(t *testing.T) {

@@ -73,7 +73,7 @@ export const WORKSPACE_DETAIL_EXTRA = {
     "Existing runs keep their history and audit trail. New runs can no longer attach it; its requirements and recorded sessions are removed. This cannot be undone.",
   // F5-F6: the Add-workspace dialog's one honest image choice — replaces the
   // two dishonest "devcontainer.json" / "standard sandbox image" picks that
-  // stored byte-identical state. TITLE is used at both the OptionCard and the
+  // stored byte-identical state. TITLE is used at both the image choice and the
   // collapsed Disclosure summary, so the two can never drift from each other.
   ADD_WORKSPACE_IMAGE_AUTO_TITLE: "Auto",
   ADD_WORKSPACE_IMAGE_AUTO_HINT:

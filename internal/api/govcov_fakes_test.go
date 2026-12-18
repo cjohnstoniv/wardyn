@@ -95,7 +95,7 @@ func (r govCovRow) Scan(...any) error { return r.err }
 // does not define panics through the nil embedded Store, so a handler that reaches past what a test
 // set up fails loudly.
 type govCovStore struct {
-	store.Store
+	unsupportedRunStore
 
 	// list / get
 	changes   []types.GovernanceChange

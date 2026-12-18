@@ -82,3 +82,24 @@ if (typeof Blob !== "undefined" && typeof Blob.prototype.text !== "function") {
     });
   };
 }
+
+// WARDYN_TEST_CLOCK_OFFSET_DAYS=400 runs the suite with the wall clock 400 days ahead, so a fixture date that was
+// written as a literal "in the future" and has since expired fails here instead of on the day it lapses. `new Date()`
+// and Date.now() read the shifted clock; a Date built from an explicit value, Date.parse and Date.UTC are untouched,
+// and vi.useFakeTimers() with setSystemTime still pins the clock to the time the test names.
+const clockOffsetMs = Number(process.env.WARDYN_TEST_CLOCK_OFFSET_DAYS ?? 0) * 24 * 60 * 60 * 1000;
+if (Number.isFinite(clockOffsetMs) && clockOffsetMs !== 0) {
+  const RealDate = Date;
+  class ShiftedDate extends RealDate {
+    constructor(...args: unknown[]) {
+      super(...((args.length === 0 ? [RealDate.now() + clockOffsetMs] : args) as [number]));
+    }
+    static now(): number {
+      return RealDate.now() + clockOffsetMs;
+    }
+    static [Symbol.hasInstance](value: unknown): boolean {
+      return value instanceof RealDate;
+    }
+  }
+  globalThis.Date = ShiftedDate as DateConstructor;
+}

@@ -17,7 +17,8 @@ import (
 type UnitModelUsageReader interface {
 	// UnitModelUsage is each unit's usage rows grouped by vendor, host and model. A unit with none is absent.
 	UnitModelUsage(ctx context.Context, units []uuid.UUID, since, until time.Time) (map[uuid.UUID]ModelUsageSummary, error)
-	// UnitOpaqueTunnels counts each unit's runs' llm.scan.bypass audit rows. A unit with none is absent.
+	// UnitOpaqueTunnels sums each unit's runs' opaque tunnels, counted per run as RunOpaqueTunnels does. A unit
+	// with none is absent.
 	UnitOpaqueTunnels(ctx context.Context, units []uuid.UUID, since, until time.Time) (map[uuid.UUID]int64, error)
 }
 
@@ -94,9 +95,13 @@ func (s PG) unitUncountedReasons(ctx context.Context, sums map[uuid.UUID]ModelUs
 }
 
 func (s PG) UnitOpaqueTunnels(ctx context.Context, units []uuid.UUID, since, until time.Time) (map[uuid.UUID]int64, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT r.unit_id, count(*)
-		FROM audit_events e JOIN agent_runs r ON r.id = e.run_id
-		WHERE e.action = 'llm.scan.bypass' AND r.unit_id = ANY($1) AND r.created_at >= $2 AND r.created_at < $3
+	rows, err := s.Pool.Query(ctx, `SELECT r.unit_id, sum(t.n)::bigint
+		FROM (SELECT run_id, `+opaqueTunnelsPerRunSQL+` AS n FROM audit_events
+			WHERE `+opaqueTunnelEventsSQL+` AND run_id IN (
+				SELECT id FROM agent_runs WHERE unit_id = ANY($1) AND created_at >= $2 AND created_at < $3)
+			GROUP BY run_id) t
+		JOIN agent_runs r ON r.id = t.run_id
+		WHERE t.n > 0
 		GROUP BY r.unit_id`, units, since, until)
 	if err != nil {
 		return nil, fmt.Errorf("store: count unit opaque tunnels: %w", err)

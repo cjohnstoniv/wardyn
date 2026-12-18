@@ -40,7 +40,7 @@ export function ListBoundKnob({ label, entries, binding, testId }: { label: stri
       <pre className="max-w-[82ch] whitespace-pre-wrap rounded-lg bg-muted p-3 font-mono text-xs text-foreground">
         {entries.join("\n")}
       </pre>
-      <div className={noteClass("plain")} data-testid="list-bound-note">
+      <div className={noteClass()} data-testid="list-bound-note">
         <b className="font-medium text-foreground">{lines.kept}</b>
         <span>{lines.updated}</span>
       </div>

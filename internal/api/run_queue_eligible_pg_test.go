@@ -168,6 +168,8 @@ func bothFull(e *queueEnv) (types.RunnerPool, uuid.UUID) {
 // the laptop frees first, and starts on alpha once alpha has room though the laptop is idle.
 func TestPG_WaitingRunIsNotEndedWhenARunnerItCannotUseFrees(t *testing.T) {
 	e := newQueueEnv(t)
+	// The secret resolves, so the start on alpha is not refused upstream_proxy_unresolved.
+	e.srv.cfg.Secrets = &memSecrets{m: map[string][]byte{"corporate-parent": []byte("http://proxy.corp.example:3128")}}
 	if _, err := e.pg.PutSiteConfig(context.Background(), types.SiteConfig{Runners: &types.RunnerSettings{Enabled: true}, UpstreamProxySecretRef: "corporate-parent"}); err != nil {
 		t.Fatal(err)
 	}

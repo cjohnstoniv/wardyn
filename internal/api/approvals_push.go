@@ -3,34 +3,18 @@
 
 package api
 
-// The control-plane half of a held git push (push_rules.require_review_paths).
-//
-// The proxy sidecar does the holding (internal/egress/proxy/push_hold.go) and
-// raises a push_content approval through handleInternalRequestApproval. What
-// lives here is what the control plane checks before that row exists:
-//
-//   - THE SHAPE. The scope is what the console renders on the push card, so a
-//     row is only written when it is one (types.PushContentScope.Validate).
-//   - WHO IT ACTS AS. The sidecar names the credential (acts_as, a grant
-//     ref); the control plane resolves it against the run's own grants and
-//     stamps acts_as_kind and acts_as_label, the principal the console shows.
-//     A raise that names a grant this run does not hold, or that carries
-//     either stamp itself, is refused.
-//   - THE RUN IS ATTENDED, or its policy holds. An unattended run's sidecar
-//     refuses a review-path push outright rather than raising
-//     (brokered:git:push-held-unattended), unless the run's effective policy
-//     says push_rules.hold_unattended "hold" (#3926). Refusing here too, by
-//     the same effective policy, means a sidecar that did not refuse, for
-//     whatever reason, still leaves no question in front of a human that the
-//     run's policy did not ask for. An effective policy that cannot be read
-//     refuses.
-//
-// Who may DECIDE one is authorizeUserDecision's, unchanged: members are kept
-// to egress_domain (and their own Azure DevOps escalations), so push_content
-// is admin-decidable only. A member approving their own run's workflow-file
-// edit is the exfiltration the rule exists to stop. A decision carries no
-// decision_scope (decide's rule 4 refuses one on this kind): the sidecar
-// treats an approval as covering exactly the commits the scope names.
+// The control-plane half of a held git push (push_rules.require_review_paths). The proxy sidecar does the holding (internal/egress/proxy/push_hold.go) and raises
+// a push_content approval through handleInternalRequestApproval. What lives here is what the control plane checks before that row exists:
+//   - THE SHAPE. The scope is what the console renders on the push card, so a row is only written when it is one (types.PushContentScope.Validate).
+//   - WHO IT ACTS AS. The sidecar names the credential (acts_as, a grant ref); the control plane resolves it against the run's own grants and stamps
+//     acts_as_kind and acts_as_label, the principal the console shows. A raise that names a grant this run does not hold, or that carries either stamp itself,
+//     is refused.
+//   - THE RUN IS ATTENDED, or its policy holds. An unattended run's sidecar refuses a review-path push outright (brokered:git:push-held-unattended) unless the
+//     effective policy says push_rules.hold_unattended "hold" (#3926). Refusing here too, by the same effective policy, means a sidecar that did not refuse
+//     still leaves no question in front of a human that the run's policy did not ask for. An effective policy that cannot be read refuses.
+// Who may DECIDE one is authorizeUserDecision's, unchanged: members are kept to egress_domain (and their own Azure DevOps escalations), so push_content is
+// admin-decidable only: a member approving their own run's workflow-file edit is the exfiltration the rule exists to stop. A decision carries no decision_scope
+// (decide's rule 4 refuses one on this kind): the sidecar treats an approval as covering exactly the commits the scope names.
 
 import (
 	"bytes"
@@ -53,9 +37,9 @@ import (
 const pushContentUnattendedBody = "This run is unattended, so a push that needs review is refused rather than held"
 
 // maxPushPathListsPerRun bounds the path lists one run may store, each up to
-// types.PushPathListMaxBytes (owner ruling, #1087). admitPushPathList checks
-// it before the approval exists; the store enforces it atomically when the
-// list is written, which is what holds under a burst.
+// types.PushPathListMaxBytes (owner ruling, #1087). The store charges it when
+// it writes a new approval with its list, in one locked step, so it holds
+// under a burst and a raise that joins a PENDING row is never charged.
 const maxPushPathListsPerRun = 32
 
 // pushPathsAuditAction is the row recordPushPathList writes and the audit
@@ -96,7 +80,7 @@ func (s *Server) admitPushContentRaise(w http.ResponseWriter, r *http.Request, c
 		writeErrorReason(w, http.StatusServiceUnavailable, reasonDecisionScopeAlwaysUnavailable, "run store unavailable")
 		return nil, false
 	}
-	if list != nil && !s.admitPushPathList(w, r, claims.RunID) {
+	if list != nil && !s.admitPushPathList(w) {
 		return nil, false
 	}
 	run, err := s.cfg.Store.GetRun(r.Context(), claims.RunID)
@@ -132,18 +116,11 @@ func (s *Server) unattendedPushHoldAllowed(ctx context.Context, run types.AgentR
 	return err == nil && ok && env.PushRules != nil && env.PushRules.HoldUnattended == types.HoldUnattendedHold
 }
 
-// pushActsAs resolves acts_as ("<grant kind>:<grant id>") against the run's
-// own grants: which lane's credential the push uses, and the principal it
-// belongs to.
-//
-//   - github_token: the GitHub App installation. It belongs to nobody, so the
-//     label is the run's owner, on whose behalf the push is made.
-//   - git_pat: the run owner when the secret it names is in their own
-//     namespace (the one the broker reads first, internal/broker's ownerOf),
-//     otherwise the operator's shared secret, labelled PushActsAsOperator.
-//   - the Azure DevOps Entra lane's api_key grant (the one whose secret is the
-//     types.ADOEntraAccessTokenSecret sentinel): the person's own bearer,
-//     resolved for the run's owner, so the label is the run owner.
+// pushActsAs resolves acts_as ("<grant kind>:<grant id>") against the run's own grants: which lane's credential the push
+// uses, and the principal it belongs to.
+//   - github_token: the GitHub App installation. It belongs to nobody, so the label is the run's owner, on whose behalf the push is made.
+//   - git_pat: the run owner when the secret it names is in their own namespace (the one the broker reads first, internal/broker's ownerOf), otherwise the operator's shared secret, labelled PushActsAsOperator.
+//   - the Azure DevOps Entra lane's api_key grant (the one whose secret is the types.ADOEntraAccessTokenSecret sentinel): the person's own bearer, resolved for the run's owner, so the label is the run owner.
 //
 // ponytail: labels are principals as runs record them (AgentRun.CreatedBy);
 // resolve to a display name when a people directory exists to ask.
@@ -178,23 +155,13 @@ func (s *Server) pushActsAs(ctx context.Context, run types.AgentRun, subject str
 	return "", "", fmt.Errorf("acts_as %q is not a credential a push authenticates with", actsAs)
 }
 
-// admitPushPathList refuses a path list the store cannot keep, or one past the
-// run's maxPushPathListsPerRun, before any approval row exists.
-func (s *Server) admitPushPathList(w http.ResponseWriter, r *http.Request, runID uuid.UUID) bool {
-	lists, ok := s.cfg.Store.(store.PushPathListStore)
-	if !ok {
+// admitPushPathList refuses a path list the store cannot keep, before any
+// approval row exists.
+func (s *Server) admitPushPathList(w http.ResponseWriter) bool {
+	if _, ok := s.cfg.Store.(store.PushPathListStore); !ok {
 		// #656 L1: folded into push_path_lists_require_postgres — same cause
 		// (the store does not implement store.PushPathListStore), one reason.
 		writeErrorReason(w, http.StatusServiceUnavailable, reasonPushPathListsRequirePostgres, "push path list store unavailable")
-		return false
-	}
-	n, err := lists.CountPushPathLists(r.Context(), runID)
-	if err != nil {
-		writeErrorReason(w, http.StatusServiceUnavailable, reasonPushPathListCountUnavailable, loggedMsg(r.Context(), "count push path lists for run", err))
-		return false
-	}
-	if n >= maxPushPathListsPerRun {
-		writeErrorReason(w, http.StatusTooManyRequests, reasonPushPathListCapReached, pushPathListCapBody)
 		return false
 	}
 	return true
@@ -202,21 +169,41 @@ func (s *Server) admitPushPathList(w http.ResponseWriter, r *http.Request, runID
 
 const pushPathListCapBody = "This run has held too many pushes for review; no more will be accepted"
 
-// recordPushPathList keeps a raise's verified list with the approval it raised
-// or was deduplicated to (the same push, so the same list), and the first time
-// records it in the run's audit trail. The audit row carries the list's
-// digest, not the list: it is chained and fans out to every SIEM sink, so it
-// stays small, and the audit export fills the paths in from the stored row
-// (withPushPaths).
+// withPushPathList puts a raise's verified list on ctx for the store, which
+// writes it and its audit row with a new approval in one transaction, so no
+// question is PENDING without its list, and charges the run's limit there
+// (store.WithPushPathList).
+func (s *Server) withPushPathList(ctx context.Context, claims *identity.Claims, req types.ApprovalRequest, l types.PushPathList) context.Context {
+	return store.WithPushPathList(ctx, store.PushPathListRaise{List: l, Limit: maxPushPathListsPerRun,
+		Audit: s.pushPathsAuditRow(ctx, claims, req, l)})
+}
+
+// pushPathsAuditRow is the row that records ap's list in the run's audit
+// trail. It carries the list's digest, not the list: it is chained and fans
+// out to every SIEM sink, so it stays small, and the audit export fills the
+// paths in from the stored row (withPushPaths).
+func (s *Server) pushPathsAuditRow(ctx context.Context, claims *identity.Claims, ap types.ApprovalRequest, l types.PushPathList) types.AuditEvent {
+	var scope types.PushContentScope
+	_ = json.Unmarshal(ap.RequestedScope, &scope)
+	return s.stampAuditEvent(ctx, s.auditEvent(&ap.RunID, types.ActorAgent, claims.SPIFFEID, pushPathsAuditAction,
+		ap.ID.String(), "success", mustJSON(map[string]any{
+			"approval_id": ap.ID.String(), "truncated": l.Truncated, "paths_total": scope.PathsTotal,
+			"paths_digest": scope.PathsDigest, "stored_list_digest": types.PushPathsDigest(l.Paths),
+		})))
+}
+
+// recordPushPathList keeps a raise's verified list with the approval it was
+// answered with when the store did not write it with that row: a row raised
+// without a list that this raise joined, or a store that keeps lists apart
+// from rows. The list and its audit row are one write; a list already stored
+// is kept as it is.
 //
-// A raise that loses the per-run cap to a concurrent one expires the approval
-// it just raised, so no question is left in front of a human without its list.
-// Any other failure leaves the PENDING row without its list: the sidecar
-// refuses the push, and its next push dedups to the same row and records the
-// list then.
+// A raise whose list the run's limit refuses expires that approval, so no
+// question is left in front of a human without its list.
 func (s *Server) recordPushPathList(w http.ResponseWriter, r *http.Request, claims *identity.Claims,
 	ap types.ApprovalRequest, l types.PushPathList) bool {
-	stored, err := s.cfg.Store.(store.PushPathListStore).RecordPushPathList(r.Context(), ap.ID, ap.RunID, l, maxPushPathListsPerRun)
+	ev := s.pushPathsAuditRow(r.Context(), claims, ap, l)
+	_, err := s.cfg.Store.(store.PushPathListStore).RecordPushPathList(r.Context(), ap.ID, ap.RunID, l, maxPushPathListsPerRun, &ev)
 	if errors.Is(err, store.ErrPushPathListCap) {
 		if xerr := s.cfg.Approvals.ExpireOne(r.Context(), ap.ID, claims.SPIFFEID, "push_path_list_cap"); xerr != nil && !errors.Is(xerr, types.ErrApprovalAlreadyDecided) {
 			writeServerError(w, r, "expire a push_content approval past the path-list cap", xerr)
@@ -228,15 +215,6 @@ func (s *Server) recordPushPathList(w http.ResponseWriter, r *http.Request, clai
 	if err != nil {
 		writeServerError(w, r, "store push path list", err)
 		return false
-	}
-	if stored {
-		var scope types.PushContentScope
-		_ = json.Unmarshal(ap.RequestedScope, &scope)
-		s.recordAudit(r.Context(), s.auditEvent(&ap.RunID, types.ActorAgent, claims.SPIFFEID, pushPathsAuditAction,
-			ap.ID.String(), "success", mustJSON(map[string]any{
-				"approval_id": ap.ID.String(), "truncated": l.Truncated, "paths_total": scope.PathsTotal,
-				"paths_digest": scope.PathsDigest, "stored_list_digest": types.PushPathsDigest(l.Paths),
-			})))
 	}
 	return true
 }

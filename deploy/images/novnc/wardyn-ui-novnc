@@ -2,9 +2,10 @@
 # wardyn-ui-novnc: the UI-sandbox launcher for the "novnc" app
 # (deploy/images/README.md §BYOI launcher convention; uiLauncherScript).
 #
-# Invocation contract: exec'd with NO args and no tty, backgrounded by the
-# caller (`"$b" >/dev/null 2>&1 </dev/null &`), reparented to the sandbox's
-# PID 1, and dying with the sandbox. Readiness is a TCP connect to the declared
+# Invocation contract: exec'd with NO args and no tty, with the declared port
+# in WARDYN_UI_PORT, backgrounded by the caller
+# (`WARDYN_UI_PORT="$p" "$b" >/dev/null 2>&1 </dev/null &`), reparented to the
+# sandbox's PID 1, and dying with the sandbox. Readiness is a TCP connect to the declared
 # port — so this script must end with a FOREGROUND process listening on it.
 #
 # THE 20-SECOND BUDGET IS THE DESIGN CONSTRAINT. uiEnsureWaitSecs is 20: if
@@ -20,12 +21,27 @@ set -eu
 
 DISPLAY_NUM=:1
 GEOMETRY=${WARDYN_NOVNC_GEOMETRY:-1280x800x24}
-PORT=6080
+# The gateway passes the port the policy declares for this app as WARDYN_UI_PORT; no variable (an older
+# gateway) keeps 6080. Binding the declared port, not a fixed one, is what leaves no second app able to
+# reach the desktop's unfiltered listener through another declared port.
+PORT=${WARDYN_UI_PORT:-6080}
 
 if [ "${1:-}" = "--help" ]; then
 	echo "wardyn-ui-novnc: launches noVNC on 127.0.0.1:${PORT} (loopback-only, no auth)"
+	echo "  port from WARDYN_UI_PORT (default 6080); x11vnc is reached on a unix socket, not TCP"
 	echo "  X display ${DISPLAY_NUM} at ${GEOMETRY}; override with WARDYN_NOVNC_GEOMETRY"
 	exit 0
+fi
+
+case $PORT in
+'' | *[!0-9]* | ??????*)
+	echo "wardyn-ui-novnc: WARDYN_UI_PORT must be a port number, got '$PORT'" >&2
+	exit 2
+	;;
+esac
+if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
+	echo "wardyn-ui-novnc: WARDYN_UI_PORT $PORT is outside 1-65535" >&2
+	exit 2
 fi
 
 # 1. The X server. -nolisten tcp: nothing outside this container may reach the
@@ -58,16 +74,36 @@ openbox >/dev/null 2>&1 &
 # 3. A terminal, so the desktop is not an empty grey square on first open.
 xterm -geometry 100x30+40+40 >/dev/null 2>&1 &
 
-# 4. x11vnc, loopback-only and unauthenticated — the gateway is the auth
-#    boundary (a single-use ticket + the relay cookie), exactly as code-server
-#    runs --auth none beside it. -forever survives a viewer disconnect;
-#    -shared lets a reconnect attach to the same session.
-x11vnc -display "$DISPLAY_NUM" -localhost -rfbport 5900 -forever -shared -quiet -nopw >/dev/null 2>&1 &
+# 4. x11vnc, unauthenticated, behind a unix socket in a 0700 directory and on
+#    no TCP port at all: the way in is websockify below, for which the
+#    gateway is the auth boundary (a single-use ticket + the relay cookie;
+#    a process of this user can open the socket too),
+#    exactly as code-server runs --auth none beside it. x11vnc's own listener
+#    is not used: `-unixsock -rfbport 0` still opens a TCP listener on port
+#    5900 (on IPv6, and dual-stack when -localhost is absent), so socat owns
+#    the socket and runs one `x11vnc -inetd` per viewer connection. The path
+#    is fixed (a TMPDIR from a component could carry ',' or ':' into socat's
+#    address). -shared
+#    lets a reconnect attach to the same session; -safer, -norc and -nocmds
+#    shut the remote-control and rc-file channels. The display comes from
+#    $DISPLAY: socat splits an EXEC line on every ':', so "-display :1" breaks it.
+S="/tmp/wardyn-novnc-$(id -u)"
+if [ -e "$S" ] || [ -L "$S" ]; then
+	if [ -L "$S" ] || [ ! -d "$S" ] || [ "$(stat -c %a:%u "$S")" != "700:$(id -u)" ]; then
+		echo "wardyn-ui-novnc: $S exists and is not a 0700 directory owned by this user" >&2
+		exit 1
+	fi
+else
+	mkdir -m 0700 "$S"
+fi
+rm -f "$S/vnc.sock"
+socat "UNIX-LISTEN:$S/vnc.sock,fork,mode=0600" \
+	"EXEC:x11vnc -inetd -safer -norc -nocmds -shared -quiet -nopw" >/dev/null 2>&1 &
 
 # 5. websockify LAST and in the FOREGROUND: it binds the port the gateway
 #    probes, so it must be the process whose listener defines readiness, and it
 #    must not exit.
 exec /usr/local/lib/websockify/run \
 	--web /usr/local/lib/novnc \
-	127.0.0.1:${PORT} \
-	127.0.0.1:5900
+	--unix-target="$S/vnc.sock" \
+	127.0.0.1:${PORT}

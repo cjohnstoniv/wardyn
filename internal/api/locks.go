@@ -3,19 +3,14 @@
 
 package api
 
-// Cross-replica locks (internal/db/locks.go). The six that used to be
-// in-process mutexes (the per-run operation lock, the site-config and
-// capability-enforcement writers, the audit chain verify sweep, and the AWS SSO
-// and Azure DevOps sign-in refresh single-flights) are taken here, in the one
-// order db.LockOrder documents.
+// Cross-replica locks (internal/db/locks.go). The six that used to be in-process mutexes (the per-run operation lock, the
+// site-config and capability-enforcement writers, the audit chain verify sweep, and the AWS SSO and Azure DevOps sign-in
+// refresh single-flights) are taken here, in the one order db.LockOrder documents.
 //
-// No caller proceeds unlocked, except a write that ends a run or marks it
-// kept: refused its start fence, it writes anyway, unfenced and logged
-// (run_admit.go). A lock that cannot be taken is a refusal: an HTTP door
-// answers 503 reasonLockUnavailable (retry), a redemption answers as it does
-// for any transient failure, and a sweep skips the item. The context a lock
-// returns is the one the guarded work must use: it is cancelled if the lock's
-// connection is lost.
+// No caller proceeds unlocked, except a write that ends a run or marks it kept: refused its start fence, it writes anyway,
+// unfenced and logged (run_admit.go). A lock that cannot be taken is a refusal: an HTTP door answers 503
+// reasonLockUnavailable (retry), a redemption answers as it does for any transient failure, and a sweep skips the item. The
+// context a lock returns is the one the guarded work must use: it is cancelled if the lock's connection is lost.
 
 import (
 	"context"
@@ -119,22 +114,17 @@ func writeLockRefused(w http.ResponseWriter, r *http.Request, err error) {
 
 const lockUnavailableMsg = "Another operation on this resource is in progress, or the server cannot take its lock right now; retry in a moment"
 
-// The per-run operation lock (#1480). Two paths in this daemon act on one run's
-// proxy and broker credentials from a row they read earlier: a revive replaces
-// the proxy it just claimed the run for, and the lease sweep re-asserts the
-// stop of a kept run it listed before that claim. Neither check-then-act is
-// atomic on its own, so a stale sweep could stop the proxy a revive had just
-// started. Both hold this run's lock across the read and the runner call, and
-// the sweep re-reads the row once it holds it.
+// The per-run operation lock (#1480). Two paths act on one run's proxy and broker credentials from a row they read
+// earlier: a revive replaces the proxy it just claimed the run for, and the lease sweep re-asserts the stop of a kept run it
+// listed before that claim. Neither check-then-act is atomic on its own, so a stale sweep could stop the proxy a revive had
+// just started. Both hold this run's lock across the read and the runner call, and the sweep re-reads the row once it holds it.
 //
-// The lock is a Postgres advisory lock, so it holds across replicas. It is per
-// run, never global, so two runs never wait on each other. The revive
-// (reviveRunProxy), the end edit's write (handleSetRunEndAndWait) and the two
-// sweeps that re-assert a destructive stop (leaseRun, keepRebootedRun) take
-// it, among others. It is NOT taken inside loseRun, stopLostSandbox or
-// endSandbox: they run under it. reconcileFinalize and stopKeptRun take it
-// themselves, re-entering when their caller holds it. The sweep side only ever tries: a run whose lock is held, or that the
-// lock pool cannot take now, is skipped and retried next pass.
+// The lock is a Postgres advisory lock, so it holds across replicas. It is per run, never global, so two runs never wait on
+// each other. The revive (reviveRunProxy), the end edit's write (handleSetRunEndAndWait) and the two sweeps that re-assert a
+// destructive stop (leaseRun, keepRebootedRun) take it, among others. It is NOT taken inside loseRun, stopLostSandbox or
+// endSandbox: they run under it. reconcileFinalize and stopKeptRun take it themselves, re-entering when their caller holds
+// it. The sweep side only ever tries: a run whose lock is held, or that the lock pool cannot take now, is skipped and
+// retried next pass.
 
 // lockRunOp takes run id's lock, waiting for it.
 func (s *Server) lockRunOp(ctx context.Context, id uuid.UUID) (context.Context, func(), error) {

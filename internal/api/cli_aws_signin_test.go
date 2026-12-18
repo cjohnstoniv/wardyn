@@ -154,10 +154,10 @@ func TestAWSCLI_LapsedSessionHoldsOnTheRow(t *testing.T) {
 		t.Errorf("requested scope = %v, want the row and no provider", sc)
 	}
 	login := types.AgentRun{CreatedAt: time.Now().Add(time.Minute)}
-	if !reauthResolvableBy(rows[0], cliAWSScope(cliAWSID, subOwner), login) {
+	if !reauthResolvableBy(rows[0], cliAWSScope(cliAWSID, subOwner), login.CreatedAt) {
 		t.Error("a sign-in for the row does not answer its hold")
 	}
-	if reauthResolvableBy(rows[0], reauthScope(subOwner), login) || reauthResolvableBy(rows[0], cliAWSScope(uuid.NewString(), subOwner), login) {
+	if reauthResolvableBy(rows[0], reauthScope(subOwner), login.CreatedAt) || reauthResolvableBy(rows[0], cliAWSScope(uuid.NewString(), subOwner), login.CreatedAt) {
 		t.Error("a sign-in for a provider, or for another row, answers the row's hold")
 	}
 }

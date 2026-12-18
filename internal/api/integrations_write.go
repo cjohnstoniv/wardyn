@@ -38,28 +38,18 @@ func genericIntegrationKind(kind string) bool {
 // single integration can never be the thing that blows it.
 const maxIntegrationHosts = 32
 
-// validateIntegrationHosts checks the host list against the SAME shape rule
-// every operator-supplied policy allowlist entry runs (proxy.ValidDomainEntry
-// — exact host, leading-"*." wildcard, optional ":port"), because these
-// entries become exactly that: allowlist entries on a granted run.
+// validateIntegrationHosts checks the host list against the SAME shape rule every operator-supplied policy allowlist
+// entry runs (proxy.ValidDomainEntry: exact host, leading-"*." wildcard, optional ":port"), because these entries become
+// exactly that: allowlist entries on a granted run.
 //
-// hasHeader tightens it to BARE EXACT hosts, for one reason with two shapes:
-// proxy-side injection resolves through Policy.AllowedExactHost, which consults
-// the exact-host set ONLY — deliberately, so a credential can never leak to a
-// wildcard-matched host. A wildcard entry ("*.corp.internal") and a
-// port-qualified one ("nexus.corp.internal:8443") both compile into other sets
-// (allowedWild / allowedExactPort), so neither can ever satisfy it:
-//
-//   - the wildcard row would open the path and silently never present the
-//     credential — a row that looks credentialed and isn't;
-//   - the port-qualified row is worse than silent. buildInjector REFUSES an
-//     injection rule whose host misses the exact allowlist, and that refusal is
-//     a hard proxy startup failure, so the run is bricked rather than
-//     under-credentialed.
-//
-// Reject both at write time and say why. A host with a port or a wildcard is
-// still perfectly fine on an integration that delivers no header — which is
-// exactly the shape the data stores take (db.corp.internal:5432, egress only).
+// hasHeader tightens it to BARE EXACT hosts: proxy-side injection resolves through Policy.AllowedExactHost, which
+// consults the exact-host set ONLY, so a credential can never leak to a wildcard-matched host. A wildcard entry
+// ("*.corp.internal") or a port-qualified one ("nexus.corp.internal:8443") compiles into another set (allowedWild /
+// allowedExactPort) and can never satisfy it. A wildcard row would open the path and silently never present the
+// credential; a port-qualified row is worse, because buildInjector REFUSES an injection rule whose host misses the exact
+// allowlist, a hard proxy startup failure that bricks the run. Both are rejected at write time with the reason. A host
+// with a port or a wildcard stays fine on an integration that delivers no header, the shape the data stores take
+// (db.corp.internal:5432, egress only).
 func validateIntegrationHosts(hosts []string, hasHeader bool) error {
 	if len(hosts) > maxIntegrationHosts {
 		return fmt.Errorf("hosts: %d entries exceeds the %d-host limit", len(hosts), maxIntegrationHosts)
@@ -101,18 +91,14 @@ const residentDeliveryRefusal = "delivery.mode %q is not deliverable for an oper
 
 // validateIntegrationDelivery checks ONE secret row's delivery object.
 //
-// proxy_header is the only mode an operator may declare (see
-// residentDeliveryRefusal). Its header is a trust boundary: it is written
-// verbatim onto a forwarded request, so it must be a real HTTP field-name token
-// (egress.ValidHeaderName — which excludes CR/LF, ':' and space by
-// construction). Format is the other half of the same wire value: fmt.Sprintf
-// substitutes the secret into it, so it needs exactly one %s (a format with
-// none silently DROPS the credential and sends a bare prefix; one with two
-// renders "%!s(MISSING)") and no CR/LF of its own; empty means the raw secret
-// IS the value ("%s" — types.Integration.HeaderSecret materializes that).
-// Fields belonging to a different mode are rejected rather than silently
-// ignored — a row that LOOKS like it also names a path/var but doesn't use it
-// is exactly the ambiguity this closed shape exists to prevent.
+// proxy_header is the only mode an operator may declare (see residentDeliveryRefusal). Its header is a trust boundary:
+// it is written verbatim onto a forwarded request, so it must be a real HTTP field-name token (egress.ValidHeaderName,
+// which excludes CR/LF, ':' and space by construction). Format is the other half of the same wire value: fmt.Sprintf
+// substitutes the secret into it, so it needs exactly one %s (a format with none silently DROPS the credential and sends
+// a bare prefix; one with two renders "%!s(MISSING)") and no CR/LF of its own; empty means the raw secret IS the value
+// ("%s", which types.Integration.HeaderSecret materializes). Fields belonging to a different mode are rejected rather
+// than silently ignored: a row that LOOKS like it also names a path/var but doesn't use it is the ambiguity this closed
+// shape exists to prevent.
 func validateIntegrationDelivery(d types.IntegrationDelivery) error {
 	switch d.Mode {
 	case types.DeliveryProxyHeader:
@@ -175,22 +161,16 @@ var knownIntegrationConfigKeys = map[string]map[string]bool{
 // presented on a host that serves a model (modelServingHosts).
 const integration400ModelHost = "egress: %q serves a model — a model credential comes only from a model provider, so an integration's credential can't be presented there"
 
-// validateIntegrationWrite enforces an operator-authored Integration's
-// structural + security invariants before it is persisted (PUT
-// /integrations/{id}, and defensively on adopt): id shape (integrationRefRE,
-// workspace_requirements.go — secretNameRE's charset plus the colon-qualified
-// shape Wardyn's own legacy adoption mints and stores verbatim, e.g.
-// "anthropic_subscription:managed", so an ADOPTED row stays editable through
-// this same endpoint instead of being write-once); kind either in the closed
-// set or a shape-valid generic slug; every secret row a real non-reserved
-// secret name (validSecretRef — the same rule site-config's *SecretRef fields
-// use) with a well-formed delivery (required on a generic kind — its row IS
-// the contract; a closed kind may leave it nil, meaning the kind's own bespoke
-// transport); config keys closed per kind (knownIntegrationConfigKeys — an
-// unknown key on a closed kind 400s BY NAME; a generic kind takes any string
-// keys). Config VALUES on a closed kind's known keys are left permissive:
-// capabilitiesFor documents an unrecognized value as a graceful fallback, not
-// an error, and this validator should not be stricter than the reader.
+// validateIntegrationWrite enforces an operator-authored Integration's structural and security invariants before it is
+// persisted (PUT /integrations/{id}, and defensively on adopt): id shape (integrationRefRE, workspace_requirements.go:
+// secretNameRE's charset plus the colon-qualified shape legacy adoption stores verbatim, e.g.
+// "anthropic_subscription:managed", so an ADOPTED row stays editable through this same endpoint); kind either in the
+// closed set or a shape-valid generic slug; every secret row a real non-reserved secret name (validSecretRef, the rule
+// site-config's *SecretRef fields use) with a well-formed delivery (required on a generic kind, whose row IS the
+// contract; a closed kind may leave it nil, meaning the kind's own bespoke transport); config keys closed per kind
+// (knownIntegrationConfigKeys: an unknown key on a closed kind 400s BY NAME; a generic kind takes any string keys).
+// Config VALUES on a closed kind's known keys stay permissive: capabilitiesFor documents an unrecognized value as a
+// graceful fallback, and this validator should not be stricter than the reader.
 func validateIntegrationWrite(in types.Integration) error {
 	if !integrationRefRE.MatchString(in.ID) {
 		return fmt.Errorf("id: invalid identifier %q (lowercase alphanumeric, '.', '_', '-', 1-128 chars, "+

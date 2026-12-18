@@ -92,7 +92,10 @@ No container holds the proxy's rendered configuration at rest: its per-run TLS-M
 
 ## After a control-plane outage
 
-When the database or the server is unreachable, a run's proxy cannot renew its token, and the lapse sweep marks the run lost (`run.lost`, reason `outage`).
+When the database or the server is unreachable, a run's proxy cannot renew its token. Its network pauses at the run's outage allowance, or stops under strict terms ([outage terms](../POLICIES.md#outage--outagecontrols)).
+
+- Once Wardyn is back, the proxy recovers its token by itself (`run.token.recover`) and the run goes on, never marked lost. Until it does, the lapse sweep leaves the run unmarked, by default for up to 25 minutes after the outage ends.
+- A run whose proxy does not recover is marked lost when its token lapses (`run.lost`, reason `outage`). The rest of this section is about those runs.
 
 | Where the run runs | After an outage |
 | --- | --- |
@@ -193,6 +196,8 @@ Move `WARDYN_PROXY_IMAGE`, and any runner's `--proxy-image` pin, in the same ste
 | `deny_hosts` | Each host is denied for the rest of the run |
 
 The edit never adds a host: any other field is a `400`. Adding a host to a running run stays an approval.
+
+Where the runner cannot narrow in place, the edit falls back to a revive, which is held to fewer walls than another revive. The edit only narrows, so the owner's placement, component and model provider denies, the boundary's confinement floor and the recording-only requirement do not refuse it. The owner's denies are still re-asserted over the edited config. The `run.revive` row lists `admission_walls_skipped`.
 
 1. The edit is refused, nothing changed, when the run is not live (`409 egress_edit_run_not_live`), another edit of it has not answered (`409 egress_edit_in_progress`), or a remove names a host not on the allowlist (`422 egress_edit_host_not_listed`). A No network run has nothing to narrow, so it is refused too (`409 egress_edit_no_network`).
 2. It is also refused when the new proxy could not confirm what it loaded: no readback (`409 egress_edit_unsupported`), or a runner or proxy image known to be older than 0.10.0-rc.19 (`409 egress_edit_legacy_proxy`). An unreadable version is not refused. On Kubernetes, see item 9.

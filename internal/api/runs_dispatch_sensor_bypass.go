@@ -23,19 +23,17 @@ type GroundtruthSensorConfig struct {
 	KernelEnforceK8s bool
 }
 
-// sensorBypassReason is why the host sensor cannot see a run, or "" when it can.
-// Host eBPF sees the host kernel only: a VM guest has its own kernel, a Kata (CC3)
-// guest likewise, and a gVisor (CC2) guest's syscalls are served by the gVisor
-// kernel, so the agent's processes never reach the host's process events. A VM's
-// machine kind decides first, whatever class it asked for. CC3 is recorded on every
-// deployment (the long-standing behaviour); CC2 only where the Kubernetes sensor
-// runs, which is where it replaces a static list.
+// sensorBypassReason is why the host sensor cannot see a run, or "" when it can. Host eBPF sees the host kernel only: a
+// VM guest has its own kernel, a Kata (CC3) guest likewise, and a gVisor (CC2) guest's syscalls are served by the gVisor
+// kernel, so the agent's processes never reach the host's process events. A VM's machine kind decides first, whatever
+// class it asked for. CC3 is recorded on every deployment; CC2 only where the Kubernetes sensor runs, which is where it
+// replaces a static list.
 //
-// A CC2 run that asks for gVisor runtime monitoring gets the gVisor reason on every
-// deployment: the host stays blind to it, and the gVisor stream is recorded apart.
+// A CC2 run that asks for gVisor runtime monitoring gets the gVisor reason on every deployment: the host stays blind to
+// it, and the gVisor stream is recorded apart.
 //
-// The reason reads only the run and the control plane's switches, never where the run
-// runs: a CC2 container run on a registered runner still gets the gVisor reason.
+// The reason reads only the run and the control plane's switches, never where the run runs: a CC2 container run on a
+// registered runner still gets the gVisor reason.
 func sensorBypassReason(run types.AgentRun, k8sSensor, gvisorMonitor bool) string {
 	switch {
 	case run.MachineKind == types.MachineLinuxVM:

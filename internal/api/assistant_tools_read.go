@@ -141,7 +141,7 @@ func (s *Server) assistantReadTemplates(e *assistantToolEnv, id string) (any, *a
 	if !ok {
 		return map[string]any{"templates": []string{}}, nil
 	}
-	list, err := ts.ListTemplatesVisible(ctx, e.snap.Principal, oidcGroupsFromContext(ctx))
+	list, err := ts.ListTemplatesVisible(ctx, e.snap.Principal, oidcGroupsFromContext(ctx), store.Page{})
 	if err != nil {
 		return nil, s.assistantReadFailed(err)
 	}

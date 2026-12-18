@@ -131,3 +131,34 @@ func TestPutRefusesWhenTheLockedReadFails(t *testing.T) {
 		})
 	}
 }
+
+// A header name is judged as the admin wrote it, on both doors: the stored name is in canonical case, which
+// would join the words of X-DbPassword, so the credential-word rule runs on the name as received.
+func TestPutReadsExtraHeaderNamesAsWritten(t *testing.T) {
+	refused := []string{"X-DbPassword", "X-UserToken", "X-APIToken", "X-MyKey", "X-SessionCookie", "X-BasicAuth", "X-Password",
+		"X-Key2", "X-2Key", "X-Api2Key", "X-OAuth2Token", "X-APIKEYS", "X-Authtokens",
+		"X-Authorization", "Cf-Aig-Authorization", "X-Upstream-Authorization", "X-Authentication", "X-Authenticate", "X-Oauth-Code",
+		"x-dbpassword", "x-usertoken", "x-authkey", "x-accesskey", "X-PortKey-Provider", "X-Dbpasswd",
+		"X-PasswdHash", "X-DbPasswdB64"}
+	accepted := []string{"X-Monkey", "X-Keyring", "X-Tokenizer-Version", "X-Portkey-Provider", "X-Monkey2", "X-Tokenizer-V2",
+		"X-Author", "X-Authority-Id", "X-Turkey", "X-Stack-Eyes", "x-portkey-provider"}
+	for _, route := range extraHeaderPutRoutes {
+		for _, tc := range []struct {
+			names []string
+			code  int
+		}{{refused, http.StatusBadRequest}, {accepted, http.StatusOK}} {
+			for _, name := range tc.names {
+				t.Run(route.path+name, func(t *testing.T) {
+					fake := &fakeSiteConfigStore{cfg: types.SiteConfig{ModelProviders: legacyHeaderBlock("X-Team", "platform")}}
+					w := do(t, putServer(t, fake), http.MethodPut, route.path, adminToken, route.body(t, providerBlock(headerRow(provHdr(name, "v")))))
+					if w.Code != tc.code {
+						t.Fatalf("a save with header %q = %d, want %d; body=%s", name, w.Code, tc.code, w.Body.String())
+					}
+					if tc.code == http.StatusBadRequest && !strings.Contains(w.Body.String(), "reads as a credential") {
+						t.Errorf("the refusal of %q does not say it reads as a credential: %s", name, w.Body.String())
+					}
+				})
+			}
+		}
+	}
+}

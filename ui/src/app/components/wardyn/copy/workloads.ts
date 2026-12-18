@@ -29,6 +29,7 @@ export const WORKLOADS = {
   EMPTY_END: ".",
   // The state badges.
   RUNNING: "Running",
+  PAUSED: "Paused",
   UNHEALTHY: "Unhealthy",
   QUEUED: "Queued",
   ENDED: "Ended",

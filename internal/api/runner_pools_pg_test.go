@@ -598,7 +598,7 @@ func TestPG_RunnerPoolsManagementIsAudited(t *testing.T) {
 // racingPoolRead runs after the pool read of an update, the way another admin's write lands between
 // that read and the store call.
 type racingPoolRead struct {
-	store.PG
+	PG    store.PG
 	after func()
 }
 
@@ -617,11 +617,11 @@ func TestPG_RunnerPoolUpdateNamingTheNextRevisionWritesNoFalseAuditRow(t *testin
 	e := newPoolEnv(t, false)
 	pool := e.createPool("Provided", types.RunnerPoolOrganization)
 	renamed := "Renamed"
-	e.srv.cfg.Store = &racingPoolRead{PG: e.pg, after: func() {
+	e.srv.cfg.Store = overPG(&racingPoolRead{PG: e.pg, after: func() {
 		if _, err := e.pg.UpdateRunnerPool(context.Background(), pool.ID, 1, &renamed, nil, nil, nil); err != nil {
 			t.Error(err)
 		}
-	}}
+	}})
 	w := e.admin(http.MethodPut, "/api/v1/runner-pools/"+pool.ID.String(), `{"revision":2,"name":"Renamed"}`)
 	if w.Code != http.StatusConflict || wireReason(t, w) != string(runnerpool.ReasonStale) {
 		t.Errorf("update naming the next revision = %d %s, want 409 runner_pool_stale", w.Code, w.Body)
@@ -637,11 +637,11 @@ func TestPG_RunnerPoolUpdateLosingTheRaceToTheStoreIsStale(t *testing.T) {
 	e := newPoolEnv(t, false)
 	pool := e.createPool("Provided", types.RunnerPoolOrganization)
 	other := "Other"
-	e.srv.cfg.Store = &racingPoolRead{PG: e.pg, after: func() {
+	e.srv.cfg.Store = overPG(&racingPoolRead{PG: e.pg, after: func() {
 		if _, err := e.pg.UpdateRunnerPool(context.Background(), pool.ID, 1, &other, nil, nil, nil); err != nil {
 			t.Error(err)
 		}
-	}}
+	}})
 	w := e.admin(http.MethodPut, "/api/v1/runner-pools/"+pool.ID.String(), `{"revision":1,"name":"Renamed"}`)
 	if w.Code != http.StatusConflict || wireReason(t, w) != string(runnerpool.ReasonStale) {
 		t.Errorf("update that lost the race = %d %s, want 409 runner_pool_stale", w.Code, w.Body)
@@ -657,7 +657,7 @@ func TestPG_RunnerPoolUpdateLosingTheRaceToTheStoreIsStale(t *testing.T) {
 // racingDefaultsWrite runs before the organisation default write, the way a pool delete lands between
 // the handler's check and the store call.
 type racingDefaultsWrite struct {
-	store.PG
+	PG     store.PG
 	before func()
 }
 
@@ -671,11 +671,11 @@ func (r *racingDefaultsWrite) PutRunnerPoolOrgDefaults(ctx context.Context, d ty
 func TestPG_OrgDefaultNamingAPoolDeletedAfterTheCheckIs404(t *testing.T) {
 	e := newPoolEnv(t, false)
 	pool := e.createPool("Provided", types.RunnerPoolOrganization)
-	e.srv.cfg.Store = &racingDefaultsWrite{PG: e.pg, before: func() {
+	e.srv.cfg.Store = overPG(&racingDefaultsWrite{PG: e.pg, before: func() {
 		if _, err := e.pg.DeleteRunnerPool(context.Background(), pool.ID); err != nil {
 			t.Error(err)
 		}
-	}}
+	}})
 	w := e.admin(http.MethodPut, "/api/v1/runner-pool-defaults", fmt.Sprintf(`{"pool_id":%q}`, pool.ID))
 	if w.Code != http.StatusNotFound || wireReason(t, w) != string(runnerpool.ReasonNotFound) {
 		t.Fatalf("default naming a pool deleted after the check = %d %s, want 404 %s", w.Code, w.Body, runnerpool.ReasonNotFound)
@@ -685,6 +685,57 @@ func TestPG_OrgDefaultNamingAPoolDeletedAfterTheCheckIs404(t *testing.T) {
 	}
 	if got, _ := e.pg.GetRunnerPoolOrgDefaults(context.Background()); got.PoolID != nil {
 		t.Errorf("the refused write named %v", got.PoolID)
+	}
+}
+
+// A catalogue longer than the oversight list's cap stays reachable: a pool past the cap is read by its id as a
+// security admin, the list's next-cursor header continues after the last row, and across the pages every live pool
+// appears exactly once. A person's own read of another person's pool still answers unknown.
+func TestPG_RunnerPoolsPastTheOversightCapAreReachableByIDAndCursor(t *testing.T) {
+	e := newPoolEnv(t, false)
+	e.createPool("Laptops", types.RunnerPoolUser)
+	if _, err := e.pool.Exec(context.Background(), `INSERT INTO runner_pools (id, name, scope, owner)
+		SELECT gen_random_uuid(), 'bulk-' || g, 'user', 'sub-bulk-' || g FROM generate_series(1, $1::int) g`, store.RunnerPoolsOversightMax+5); err != nil {
+		t.Fatal(err)
+	}
+	var last uuid.UUID
+	if err := e.pool.QueryRow(context.Background(), `INSERT INTO runner_pools (id, name, scope, owner) VALUES (gen_random_uuid(), 'zz-last', 'user', 'sub-zz') RETURNING id`).Scan(&last); err != nil {
+		t.Fatal(err)
+	}
+	if w := e.call(e.alice, http.MethodGet, "/api/v1/runner-pools/"+last.String(), ""); w.Code != http.StatusOK {
+		t.Errorf("a pool past the list's cap, read by id as a security admin = %d %s", w.Code, w.Body)
+	}
+	if w := e.call(e.person, http.MethodGet, "/api/v1/runner-pools/"+last.String(), ""); w.Code != http.StatusNotFound {
+		t.Errorf("another person's pool read by a member = %d %s, want the unknown-id answer", w.Code, w.Body)
+	}
+	seen := map[uuid.UUID]int{}
+	path, pages := "/api/v1/runner-pools", 0
+	for path != "" {
+		w := e.call(e.alice, http.MethodGet, path, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d %s", path, w.Code, w.Body)
+		}
+		for _, p := range decodeJSON[client.RunnerPoolList](t, w).Pools {
+			seen[p.ID]++
+		}
+		path = ""
+		if next := w.Header().Get("X-Wardyn-Next-Cursor"); next != "" {
+			path = "/api/v1/runner-pools?cursor=" + next
+		}
+		if pages++; pages > 5 {
+			t.Fatal("the list never ended")
+		}
+	}
+	if want := e.count(`SELECT count(*) FROM runner_pools WHERE state <> 'deleted'`); len(seen) != want || seen[last] != 1 {
+		t.Errorf("pages listed %d distinct pools (the last one %d times), want %d", len(seen), seen[last], want)
+	}
+	for id, n := range seen {
+		if n != 1 {
+			t.Errorf("pool %s listed %d times across the pages", id, n)
+		}
+	}
+	if w := e.call(e.alice, http.MethodGet, "/api/v1/runner-pools?cursor=not-a-cursor", ""); w.Code != http.StatusBadRequest {
+		t.Errorf("a cursor the list never returned = %d %s, want 400", w.Code, w.Body)
 	}
 }
 

@@ -8,9 +8,12 @@
 // stays open). It reads and writes the one document the textarea shows, and sets nothing until a value is
 // picked: an absent field reads as allowed.
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { policies as policiesApi } from "../../lib/api/policies";
+import { queryClient } from "../../lib/query-client";
 import type { RunPolicySpec } from "../../lib/types";
 import { cn } from "../ui/utils";
+import { RadioGroup, RadioGroupItem } from "../ui/radio-group";
 import { DATA_OUT as C, type DataOutLevel } from "./copy/data-out";
 import { Chip, SectionLabel } from "./primitives";
 
@@ -20,21 +23,21 @@ type Floor = { level: DataOutLevel; unit?: string };
 
 // The member's own ceiling, from GET /policies/default. A failed read strikes nothing out: the server still clamps.
 function useFloor(skip: boolean): Floor | undefined {
-  const [floor, setFloor] = React.useState<Floor | undefined>();
-  React.useEffect(() => {
-    if (skip) return;
-    let alive = true;
-    Promise.resolve()
-      .then(() => policiesApi.getDefaultPolicy())
-      .then((p) => {
-        if (alive && (p.data_out === "review" || p.data_out === "blocked")) setFloor({ level: p.data_out, unit: p.unit_name });
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [skip]);
-  return floor;
+  const readId = React.useId();
+  const key = React.useMemo(() => ["policies", "default-floor", readId], [readId]);
+  // A ceiling that is neither review nor blocked strikes nothing out, and answers null (a query holds no undefined).
+  const read = useQuery(
+    {
+      queryKey: key,
+      enabled: !skip,
+      queryFn: async (): Promise<Floor | null> => {
+        const p = await policiesApi.getDefaultPolicy();
+        return p.data_out === "review" || p.data_out === "blocked" ? { level: p.data_out, unit: p.unit_name } : null;
+      },
+    },
+    queryClient,
+  );
+  return read.data ?? undefined;
 }
 
 export function DataOutSection({
@@ -67,28 +70,31 @@ export function DataOutSection({
         </SectionLabel>
         {floor && <Chip tone="warning">{C.SET_ABOVE}</Chip>}
       </div>
-      <div role="radiogroup" aria-labelledby="policy-data-out-label" className="flex flex-wrap gap-1">
+      <RadioGroup
+        aria-labelledby="policy-data-out-label"
+        value={spec.data_out ?? ""}
+        onValueChange={(v) => onSpecChange({ ...spec, data_out: v as NonNullable<typeof spec.data_out> })}
+        className="flex flex-wrap gap-1"
+      >
         {C.LEVELS.map((o) => {
           const below = lower.some((l) => l.value === o.value);
           return (
-            <button
+            <RadioGroupItem
               key={o.value}
-              type="button"
-              role="radio"
-              aria-checked={spec.data_out === o.value}
+              variant="plain"
+              value={o.value}
               disabled={below}
               className={cn(
                 "rounded-md border border-border px-3 py-1 text-body",
                 spec.data_out === o.value && "border-primary bg-primary-subtle",
                 below && "line-through opacity-60",
               )}
-              onClick={() => onSpecChange({ ...spec, data_out: o.value })}
             >
               {o.label}
-            </button>
+            </RadioGroupItem>
           );
         })}
-      </div>
+      </RadioGroup>
       <p className="text-meta text-muted-foreground">{description}</p>
       {floor?.unit && (
         <p className="text-meta text-muted-foreground" data-testid="policy-data-out-floor">

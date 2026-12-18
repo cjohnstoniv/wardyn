@@ -32,6 +32,7 @@ vi.mock("../../wardyn/model-access-context", () => ({
 }));
 
 import { AgentRulesSection } from "./agent-rules-section";
+import { YOUR_WALLS } from "../../wardyn/copy/personal-walls";
 
 const user = userEvent.setup();
 const claude: AgentRules = {
@@ -105,7 +106,7 @@ describe("AgentRulesSection: the editor", () => {
     await open(W.EDIT);
     expect(screen.getByRole("heading", { name: A.EDIT_TITLE("Claude Code") })).toBeInTheDocument();
     expect(screen.getByText(W.EDITING_VERSION(3))).toBeInTheDocument();
-    expect(screen.queryByText("GitHub capabilities")).toBeNull();
+    expect(screen.queryByText(YOUR_WALLS.GITHUB_CAPS)).toBeNull();
     await user.click(screen.getByRole("button", { name: A.SAVE }));
     await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
     expect(putMock).toHaveBeenCalledWith("claude-code", { spec: claude.spec, inner_walls: claude.inner_walls, version: 3 });
@@ -131,12 +132,12 @@ describe("AgentRulesSection: the editor", () => {
   it("says the four walls sentences in the organisation's voice and leaves out the forge capability lists", async () => {
     await open(W.EDIT);
     expect(screen.getByText(A.SITES_ANY)).toBeInTheDocument();
-    await user.click(screen.getByRole("radio", { name: "Only these sites" }));
+    await user.click(screen.getByRole("radio", { name: YOUR_WALLS.SITES_ONLY }));
     expect(screen.getByText(A.SITES_ONLY_HINT)).toBeInTheDocument();
     expect(screen.getByText(A.UNLISTED_POLICY)).toBeInTheDocument();
     expect(screen.getByText(A.TOOLS_NONE)).toBeInTheDocument();
-    expect(screen.queryByText("GitHub capabilities")).toBeNull();
-    expect(screen.queryByText("Azure DevOps capabilities")).toBeNull();
+    expect(screen.queryByText(YOUR_WALLS.GITHUB_CAPS)).toBeNull();
+    expect(screen.queryByText(YOUR_WALLS.ADO_CAPS)).toBeNull();
   });
 
   it("a 422 that names a forge capability list, which this form does not show, lands in the footer", async () => {

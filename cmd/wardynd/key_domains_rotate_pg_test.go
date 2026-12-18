@@ -13,7 +13,7 @@ import (
 // a live key naming a domain the file does not declare, with nothing changed.
 func TestRotateAgeKeyMode_RefusesAnUndeclaredDomain(t *testing.T) {
 	dsn, pool := rotateDatabase(t)
-	oldID := newIdentity(t)
+	oldID := newX25519Identity(t)
 	seedRotateStore(t, pool, oldID)
 	if _, err := pool.Exec(t.Context(), `INSERT INTO principal_keys (owner, purpose, version, domain, kek_id, wrapped_key) VALUES ('alice', 'cred', 1, 'ghost', 'transit:transit/ghost', '\x00')`); err != nil {
 		t.Fatal(err)

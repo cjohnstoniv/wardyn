@@ -302,6 +302,10 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 		return nil, fmt.Errorf("build injector: %w", err)
 	}
 	inj.setLLMHeaders(cfg.LLMHeaders)
+	if err := inj.buildSecretHeaders(ctx, pol, cfg.LLMSecretHeaders); err != nil {
+		_ = sink.close(context.Background())
+		return nil, fmt.Errorf("build injector: %w", err)
+	}
 
 	scanner, deferred, err := buildScanners(ctx, cfg, hooks.maskKey)
 	if err != nil {
@@ -352,6 +356,7 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 		MITMHosts:            cfg.MITMHosts,
 		MITMLLM:              cfg.MITMLLM,
 		GitGrants:            cfg.GitGrants,
+		GitReadRefs:          cfg.GitReadRefs,
 		GitPushWithheld:      cfg.GitPushWithheld,
 		PATGrants:            cfg.PATGrants,
 		BrokeredPATGrantIDs:  cfg.BrokeredPATGrantIDs,
@@ -393,8 +398,10 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 	p.providerModels, p.inferencePaths, p.providerDeployments, p.providerNames = compileProviderModels(cfg.ProviderModels), compileInferencePaths(cfg.InferencePaths), compileProviderDeployments(cfg.ProviderDeployments), compileProviderNames(cfg.ProviderNames)
 	p.deferredScan, p.guest = deferred, newGuestSensor(p, cfg, hooks.maskKey)
 	p.vm, p.portRule, p.meterOff = cfg.VM, effectivePortRule(cfg.VM, cfg.PortRule), cfg.DisableModelUsage
+	p.budget = newModelBudget(cfg.ModelBudget, time.Now)
 	p.setCandidate(cfg.EgressCandidate)
 	p.pushSets, p.pushBase, p.harnessRules, p.harnessCreds, p.mcp = cfg.PushRuleSets, compilePushRules(cfg.PushRuleBase), cfg.HarnessToolRules, cfg.HarnessCredentials, newMCPBroker(cfg.MCPServers, cfg.MCPBindings)
+	p.extras = compileExtraRoutes(cfg.ExtraRoutes)
 	p.mcp.setApproveEach(cfg.MCPApproveEach)
 	p.forgeHosts = forgeHostSet(cfg.ForgeHosts)
 	p.setTrace(cfg.Trace)
@@ -507,57 +514,68 @@ func startRunTokenRenewer(out *Server, p *Proxy, ts *tokenSource, cfg *Config, c
 	}
 }
 
-// ListenAndServe starts serving and blocks until the server stops.
+// ListenAndServe starts serving and blocks until the server stops. Every listener is bound first, the
+// sign-in lane's, a VM relay's and an MCP relay's before the agent's, so a port the proxy cannot have fails
+// the start with nothing left bound; serving and the readiness hook follow once they all are.
 func (s *Server) ListenAndServe() error {
 	if !s.awaitOpen() {
 		return nil
 	}
-	// The sign-in lane listens first, so a port it cannot have fails the start.
-	if s.signinListen != "" {
-		ln, err := s.listen(s.signinListen)
+	var bound []net.Listener
+	var serves []func()
+	bind := func(addr string) (net.Listener, error) {
+		ln, err := s.listen(addr)
 		if err != nil {
-			return err
-		}
-		go func() {
-			if err := s.http.Serve(signinListener{ln}); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				slog.Error("wardyn-proxy: the sign-in listener stopped", slog.Any("err", err))
+			for _, l := range bound {
+				_ = l.Close()
 			}
-		}()
+			return nil, err
+		}
+		bound = append(bound, ln)
+		return ln, nil
 	}
-	// A VM run's relay has its own listener (vmnet_flows.go), bound before the
-	// agent's, so a port it cannot have fails the start.
-	if s.vm {
-		ln, err := s.listen(vmnetListen)
+	serveAside := func(what string, serve func() error) {
+		serves = append(serves, func() {
+			if err := serve(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				slog.Error("wardyn-proxy: the "+what+" listener stopped", slog.Any("err", err))
+			}
+		})
+	}
+	if s.signinListen != "" {
+		ln, err := bind(s.signinListen)
 		if err != nil {
 			return err
 		}
-		go func() {
-			if err := s.http.Serve(vmnetListener{ln}); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				slog.Error("wardyn-proxy: the relay listener stopped", slog.Any("err", err))
-			}
-		}()
+		serveAside("sign-in", func() error { return s.http.Serve(signinListener{ln}) })
+	}
+	// A VM run's relay has its own listener (vmnet_flows.go).
+	if s.vm {
+		ln, err := bind(vmnetListen)
+		if err != nil {
+			return err
+		}
+		serveAside("relay", func() error { return s.http.Serve(vmnetListener{ln}) })
 	}
 	// An MCP sandbox proxy's relay listener has its own server and handler, never the forward one.
 	if s.mcpRelay != nil {
-		ln, err := s.listen(s.mcpRelay.Addr)
+		ln, err := bind(s.mcpRelay.Addr)
 		if err != nil {
 			return err
 		}
-		go func() {
-			if err := s.mcpRelay.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				slog.Error("wardyn-proxy: the MCP relay listener stopped", slog.Any("err", err))
-			}
-		}()
+		serveAside("MCP relay", func() error { return s.mcpRelay.Serve(ln) })
 	}
-	ln, err := s.listen(cmp.Or(s.http.Addr, ":http"))
-	if err == nil {
-		s.bound = ln.Addr()
-		if s.onListening != nil {
-			s.onListening()
-		}
-		err = s.http.Serve(ln)
+	ln, err := bind(cmp.Or(s.http.Addr, ":http"))
+	if err != nil {
+		return err
 	}
-	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+	for _, serve := range serves {
+		go serve()
+	}
+	s.bound = ln.Addr()
+	if s.onListening != nil {
+		s.onListening()
+	}
+	if err := s.http.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil
@@ -661,6 +679,13 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	// http.Shutdown leaves hijacked tunnels open, and requests still running at its deadline: end them, so
 	// their last records are written while the sink can still carry them (a runner sink waits for them).
 	s.live.closeAll()
+	// The handlers of those tunnels write their last rows as they return: close their legs and wait for them,
+	// for at most the drain reserve and never past the time before it, so none lands after the sink's final summary.
+	tunnelWait := reserve
+	if dl, ok := httpCtx.Deadline(); ok {
+		tunnelWait = min(reserve, max(time.Until(dl), 0))
+	}
+	s.proxy.waitTunnels(tunnelWait)
 	// End any open credential re-auth hold: its poll loop is detached from the
 	// request that opened it (so a hung-up SDK can't end a hold its owner is
 	// still signing in for), which also means nothing else would stop it

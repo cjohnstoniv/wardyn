@@ -180,13 +180,15 @@ func TestMeServiceReach(t *testing.T) {
 			t.Errorf("service GET /me body %s differs from GET %s body %s", me.Body.String(), route, list.Body.String())
 		}
 	}
-	t.Run("presets_store_error", func(t *testing.T) { storeErr(t, presetsUnreadable{e.st}, "/api/v1/presets", true, "500 presets") })
+	t.Run("presets_store_error", func(t *testing.T) {
+		storeErr(t, overPG(presetsUnreadable{e.st}), "/api/v1/presets", true, "500 presets")
+	})
 	t.Run("workspaces_store_error", func(t *testing.T) {
-		storeErr(t, workspacesUnreadable{e.st}, "/api/v1/workspaces", false, "500 workspaces")
+		storeErr(t, overPG(workspacesUnreadable{e.st}), "/api/v1/workspaces", false, "500 workspaces")
 	})
 	t.Run("site_config_unreadable", func(t *testing.T) {
 		prev := e.h.srv.cfg.Store
-		e.h.srv.cfg.Store = siteConfigUnreadable{e.st}
+		e.h.srv.cfg.Store = overPG(siteConfigUnreadable{e.st})
 		t.Cleanup(func() { e.h.srv.cfg.Store = prev })
 		me, list := get("/api/v1/me"), get("/api/v1/workspaces")
 		golden(t, "503", me)
@@ -208,13 +210,13 @@ var meServiceGoldens = map[string]string{
 }
 
 // presetsUnreadable and workspacesUnreadable are the PG store with one list read failing.
-type presetsUnreadable struct{ store.PG }
+type presetsUnreadable struct{ PG store.PG }
 
 func (presetsUnreadable) ListLaunchPresets(context.Context) ([]types.LaunchPreset, error) {
 	return nil, errors.New("presets read failed")
 }
 
-type workspacesUnreadable struct{ store.PG }
+type workspacesUnreadable struct{ PG store.PG }
 
 func (workspacesUnreadable) ListWorkspaces(context.Context) ([]types.Workspace, error) {
 	return nil, errors.New("workspaces read failed")

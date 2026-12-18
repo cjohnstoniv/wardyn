@@ -121,8 +121,8 @@ describe("Add an MCP server", () => {
     await userEvent.click(dialog.getByRole("button", { name: NR_TOOLS.MCP_TAB_LOCAL }));
     expect(dialog.getByText(NR_TOOLS.MCP_WHERE_OWN)).toBeTruthy();
     expect(dialog.getByText(NR_TOOLS.MCP_WHERE_OWN_HINT)).toBeTruthy();
-    const same = dialog.getByRole("radio", { name: NR_TOOLS.MCP_POLICY_SAME }) as HTMLInputElement;
-    expect(same.checked).toBe(true);
+    const same = dialog.getByRole("radio", { name: NR_TOOLS.MCP_POLICY_SAME });
+    expect(same).toBeChecked();
     expect(same).toHaveAccessibleDescription(NR_TOOLS.MCP_POLICY_SAME_HINT);
     expect(dialog.getByRole("radio", { name: NR_TOOLS.MCP_POLICY_NARROWER })).toHaveAccessibleDescription(NR_TOOLS.MCP_POLICY_NARROWER_HINT);
     expect(dialog.getByRole("radio", { name: NR_TOOLS.MCP_POLICY_OWN })).toHaveAccessibleDescription(NR_TOOLS.MCP_POLICY_OWN_HINT);

@@ -158,7 +158,7 @@ func (f fanoutRecorder) RecordBatch(ctx context.Context, evs []types.AuditEvent)
 	if err != nil {
 		if f.fanout != nil {
 			for _, ev := range cp {
-				audit.DeferEmit(ctx, func(ctx context.Context) { f.emit(ctx, ev) })
+				audit.DeferEmitFor(ctx, ev.ID, func(ctx context.Context) { f.emit(ctx, ev) })
 			}
 		}
 		return err

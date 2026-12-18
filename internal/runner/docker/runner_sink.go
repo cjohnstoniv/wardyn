@@ -144,16 +144,68 @@ func (d *Driver) drainSink(ctx context.Context, runID uuid.UUID, producer string
 	}
 }
 
-// removeProxy force-removes the run's proxy container by its name, if there is one, then settles producer: a
-// removed container's process has ended, which is completion evidence. A failed remove is an error to
-// retry, and settles nothing. producer is what the caller read before its stop (namedProducer), or "" for the
-// run's teardown and a failed create, which end the whole run and settle its producer, whatever its key.
+// removeProxy stops and force-removes the run's proxy container by its name (removeProxyContainer), if there is
+// one, then settles producer: a removed container's process has ended, which is completion evidence. A failed
+// remove is an error to retry, and settles nothing. producer is what the caller read before its stop
+// (namedProducer), or "" for the run's teardown and a failed create, which end the whole run and settle its
+// producer, whatever its key.
 func (d *Driver) removeProxy(ctx context.Context, runID uuid.UUID, producer string) error {
 	d.closeLocalModels(runID, "") // before the remove frees the proxy's addresses
-	if _, err := d.cli.ContainerRemove(ctx, proxyContainerName(runID), client.ContainerRemoveOptions{Force: true}); err != nil && !isNotFound(err) {
+	if err := d.removeProxyContainer(ctx, proxyContainerName(runID)); err != nil && !isNotFound(err) {
 		return fmt.Errorf("docker: remove proxy: %w", err)
 	}
+	// A revive that read its proxy's addresses before the close above may have opened an admission since, for the
+	// container just removed (#4712).
+	d.closeGoneLocalModels(ctx, runID)
+	if producer == "" {
+		d.startedMu.Lock()
+		delete(d.started, runID)
+		d.startedMu.Unlock()
+	}
 	return d.proxyGone(ctx, runID, producer)
+}
+
+// removeProxyContainer stops the proxy container ref gracefully, for up to stopTimeout, then force-removes it. The
+// graceful stop lets a proxy on a runner end its decision sink session with a TLS close, which the sink needs to
+// settle the run's loss as exact; the force remove alone kills it, and the loss is then an estimate. A stop that
+// fails is left to the remove.
+func (d *Driver) removeProxyContainer(ctx context.Context, ref string) error {
+	timeout := int(stopTimeout.Seconds())
+	if _, err := d.cli.ContainerStop(ctx, ref, client.ContainerStopOptions{Timeout: &timeout}); err != nil && !isNotFound(err) {
+		slog.WarnContext(ctx, "docker: the proxy did not stop before its removal", slog.String("container", ref), slog.Any("err", err))
+	}
+	_, err := d.cli.ContainerRemove(ctx, ref, client.ContainerRemoveOptions{Force: true})
+	return err
+}
+
+// startedProxy is a proxy container the driver created on a runner, and its producer: its labelSinkKey value.
+type startedProxy struct{ cid, producer string }
+
+// noteStarted records cid, created for runID under producer, as the run's last proxy (settleRemovedByName).
+func (d *Driver) noteStarted(runID uuid.UUID, cid, producer string) {
+	d.startedMu.Lock()
+	defer d.startedMu.Unlock()
+	if d.started == nil {
+		d.started = map[uuid.UUID]startedProxy{}
+	}
+	d.started[runID] = startedProxy{cid: cid, producer: producer}
+}
+
+// settleRemovedByName settles, after a stop removed the run's proxy by name, the producer of the last proxy the
+// driver created for the run when that is not read, the producer the stop read before it, and that container is gone:
+// a revive started it after the stop's read, and the remove by name took it. Its key is settled at the removal, not
+// left to the run's next revive or teardown (#4712). A container still there, or one that cannot be read, is left.
+func (d *Driver) settleRemovedByName(ctx context.Context, runID uuid.UUID, read string) error {
+	d.startedMu.Lock()
+	s, ok := d.started[runID]
+	d.startedMu.Unlock()
+	if !ok || s.producer == read {
+		return nil
+	}
+	if _, err := d.cli.ContainerInspect(ctx, s.cid, client.ContainerInspectOptions{}); !isNotFound(err) {
+		return nil
+	}
+	return d.proxyGone(ctx, runID, s.producer)
 }
 
 // namedProducer is the producer of the proxy the run's name holds now (proxyAt), for a stop by name, which drains

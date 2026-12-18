@@ -32,6 +32,11 @@ export interface SetupCheck {
   // SCMAccess.cause below. Only sso_rbac sets it today ("default_role", #491);
   // absent on #484's original no-role-map-and-no-admin-list warn.
   cause?: string;
+  // aws_signin_reach rows only: whether wardynd reached the host through the daemon's proxy, how long the last
+  // connection took, and whether an enabled provider uses the row's region. Absent from an older daemon.
+  via_proxy?: boolean;
+  latency_ms?: number;
+  in_use?: boolean;
 }
 
 // A coding-agent CLI detected on the wardynd host PATH.

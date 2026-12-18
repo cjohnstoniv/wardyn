@@ -95,20 +95,14 @@ var serverErrorDriverTextAllowlist = map[string]string{
 	// sentinel staying in the 501 body so the console/operator can tell this
 	// case apart from the no-runner-configured guard beside it.
 	"run_resources.go:Server.handleRunResources:writeErrorReason": "fixed ErrExecStreamUnsupported sentinel, not driver text; pinned by TestRunResources_ExecStreamUnsupported_Returns501 (#656 slice 3: now carries reasonRunInspectExecStreamUnsupported too)",
-	// #445: the runner/substrate text in a failed dispatch's hint is
-	// deliberately operator-useful (ImagePullBackOff, a missing secret, a
-	// runtime's own refusal) and is not store/driver text;
-	// TestGetRun_TerminalStartupReasonSurvivesFailed pins that shape.
-	"runs_dispatch_start.go:Server.startAgentsOrIdle:failAndRevoke": "runner Exec text, operator-useful by design (#445)",
 	// adoscope.ScopesFor's only error is a fixed sentence naming the refused
 	// capability ("adoscope: %q is not a grantable capability ..."), never
 	// store/driver text.
 	"runs_dispatch_ado_inject.go:Server.authorADOEntraInjection:refuseADOEntraDispatch": "fixed adoscope.ScopesFor refusal naming the capability (#445)",
-	// A workspace's chosen base image that would not wrap fails the run with the builder's own answer (an
-	// unpullable base, a missing tag), the same operator-useful launch-failure text #445 allows above: the run
-	// page and the CLI read the cause from the hint.
-	// TestCreateRun_UnwrappableBaseImageHintCarriesTheBuilderError pins it.
-	"runs_create.go:Server.resolveCreateRunImage:failAndRevoke": "the builder's answer for a base image that would not wrap, operator-useful like #445; pinned by TestCreateRun_UnwrappableBaseImageHintCarriesTheBuilderError",
+	// A workspace's chosen base image that would not wrap fails the run with a fixed cause that names the saved
+	// image, never its reference (the builder's text names it and stays in the log); the run page and the CLI read
+	// the cause from the hint. TestCreateRun_UnwrappableBaseImageHintCarriesTheBuilderError pins it.
+	"runs_create.go:Server.resolveCreateRunImage:failAndRevoke": "a fixed cause naming the saved base image, not its reference, with the builder's text kept in the log (#445)",
 	// Every other such site is fixed, not allowlisted — a new entry here
 	// needs the same kind of justification (a named fixed sentinel or a
 	// design record, plus a pinning test) as the entries above, not just a

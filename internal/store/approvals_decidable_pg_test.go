@@ -27,6 +27,7 @@ func TestPG_ListPendingDecidableCandidates(t *testing.T) {
 
 	me := "creator-" + uuid.NewString()
 	u1, u2 := uuid.New(), uuid.New()
+	persistUnitRows(t, ctx, pool, u1, u2)
 	run := func(createdBy string, unit *uuid.UUID) uuid.UUID {
 		r := newRun(types.RunRunning)
 		r.CreatedBy, r.UnitID = createdBy, unit

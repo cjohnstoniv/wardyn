@@ -518,7 +518,7 @@ func (s *Server) handleRunClones(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorized(w, r, id)
+	run, ok := s.getRunForInspectOrStop(w, r, id)
 	if !ok {
 		return
 	}

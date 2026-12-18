@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -129,6 +130,7 @@ const auditReadBackSQL = `SELECT COALESCE(prev_hash,''), COALESCE(row_hash,'') F
 // chain lock and the read-back go to the database together.
 //
 // A non-nil dec reads the stored row by run and id within the decision window instead (decisionReadBackSQL).
+// The event is noted held or appended (audit.NoteBatch) once the transaction committed.
 func insertReplayedAuditEvent(ctx context.Context, tx pgx.Tx, ev *types.AuditEvent, dataJSON []byte, left time.Duration, dec *decisionReplay) error {
 	b := &pgx.Batch{}
 	wait, waitArg := db.AuditChainLockWaitSQL(left)
@@ -170,6 +172,7 @@ func insertReplayedAuditEvent(ctx context.Context, tx pgx.Tx, ev *types.AuditEve
 		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("store: commit audit event: %w", err)
 		}
+		audit.NoteBatch(ctx, ev.ID, audit.BatchHeld)
 		return nil
 	}
 	// A new event: the append, on the same transaction, with the chain lock already held.
@@ -182,5 +185,7 @@ func insertReplayedAuditEvent(ctx context.Context, tx pgx.Tx, ev *types.AuditEve
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("store: commit audit event: %w", err)
 	}
+	// The spool's drain reads this to apply a decision's effects on its first append only (audit.BatchOutcome).
+	audit.NoteBatch(ctx, ev.ID, audit.BatchAppended)
 	return nil
 }

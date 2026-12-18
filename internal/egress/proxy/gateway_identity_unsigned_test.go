@@ -4,7 +4,6 @@
 package proxy
 
 import (
-	"bytes"
 	"context"
 	"net"
 	"net/http"
@@ -49,7 +48,7 @@ func TestGatewayIdentity_GitBrokersSendNothingAtARoutesHost(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var up *gitBrokerUpstream
 			var p *Proxy
-			var buf *bytes.Buffer
+			var buf *syncBuf
 			if strings.HasPrefix(tc.target, "/wardyn/git/") {
 				up = newPATBrokerUpstream(t, "PAT-VALUE", "oauth2")
 				p, buf = newPATBrokerProxy(t, map[string]PATGrant{"forge.example": {GrantID: uuid.New(), Forge: types.PATForgeGitLab, Repos: types.PATRepoSet("team/repo")}}, upstreamAddr(up.srv))

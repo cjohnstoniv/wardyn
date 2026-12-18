@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -237,7 +238,7 @@ func TestPG_RunTemplates_GrantsLabelsAndVisibility(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rows, err := st.ListTemplatesVisible(ctx, "alice", []string{"eng"})
+	rows, err := st.ListTemplatesVisible(ctx, "alice", []string{"eng"}, store.Page{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,6 +248,45 @@ func TestPG_RunTemplates_GrantsLabelsAndVisibility(t *testing.T) {
 	}
 	if len(names) != 3 || names[0] != "groupeng" || names[1] != "org" || names[2] != "personalice" {
 		t.Fatalf("alice in eng sees %v", names)
+	}
+}
+
+// TestPG_RunTemplates_VisiblePagesAfterTheVisibilityTest: a page is cut over the visible rows in name
+// order, so a row another person owns never fills a slot and a visible row past the first page is read on
+// the second; the page holds no more documents than its limit.
+func TestPG_RunTemplates_VisiblePagesAfterTheVisibilityTest(t *testing.T) {
+	st, _ := templatesPG(t)
+	ctx := context.Background()
+	bob := types.TemplateOwner{Scope: types.TemplateScopePerson, Person: "bob"}
+	org := types.TemplateOwner{Scope: types.TemplateScopeOrg}
+	eng := types.TemplateOwner{Scope: types.TemplateScopeGroup, Group: "eng"}
+	for _, c := range []struct {
+		o    types.TemplateOwner
+		name string
+	}{{org, "a-org"}, {bob, "b-bob"}, {personOwner, "c-alice"}, {eng, "d-eng"}, {org, "e-org"}, {personOwner, "f-alice"}} {
+		if _, err := st.CreateTemplate(ctx, pgTemplate(c.o, c.name), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names := func(page store.Page) []string {
+		rows, err := st.ListTemplatesVisible(ctx, "alice", []string{"eng"}, page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, r := range rows {
+			out = append(out, r.Name)
+		}
+		return out
+	}
+	want := [][]string{{"a-org", "c-alice"}, {"d-eng", "e-org"}, {"f-alice"}}
+	for i, w := range want {
+		if got := names(store.Page{Limit: 2, Offset: 2 * i}); !slices.Equal(got, w) {
+			t.Errorf("page %d = %v, want %v", i+1, got, w)
+		}
+	}
+	if got := names(store.Page{}); len(got) != 5 {
+		t.Errorf("the zero page reads %v, want all 5 visible rows", got)
 	}
 }
 

@@ -388,3 +388,94 @@ func TestCreateRunRetryCountsOnlyTheLoopsAttempts(t *testing.T) {
 		t.Fatalf("server saw %d POSTs, want %d (the loop's attempts)", got, createRunAttempts)
 	}
 }
+
+// adoptedCreate is an adopted run's create request.
+func adoptedCreate() CreateRunRequest {
+	return CreateRunRequest{Workload: &RunWorkload{Kind: WorkloadAdopted, Namespace: "team-a",
+		Containers: []AdoptedContainer{{Name: "app", Image: "registry.example/app@sha256:" + strings.Repeat("a", 64), CPUMillis: 500, MemoryMiB: 512}}}}
+}
+
+// adoptedContract answers POST /api/v1/runs as the server answers an adopted create: a request with an Idempotency-Key is
+// refused (422, field Idempotency-Key), and one without is created with its one-time ticket and adoption view.
+func adoptedContract(n int, w http.ResponseWriter, key string) {
+	w.Header().Set("Content-Type", "application/json")
+	if key != "" {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = io.WriteString(w, `{"error":"an adopted run's answer carries a one-time ticket, so it cannot be kept for a replay; create it without an Idempotency-Key","reason":"request_field_unavailable","field":"Idempotency-Key"}`)
+		return
+	}
+	w.WriteHeader(http.StatusCreated)
+	_, _ = io.WriteString(w, `{"id":"00000000-0000-0000-0000-00000000000`+string(rune('0'+n))+`","state":"PENDING","adoption_ticket":"tkt-once",`+
+		`"adoption":{"namespace":"team-a","state":"waiting","pod_requirements":{"scheduling_gate":"wardyn.dev/adopt","ticket_annotation":"wardyn.dev/run-ticket"}}}`)
+}
+
+// TestCreateRunAdoptedSendsNoKeyAndDecodesTicket: the public CreateRun and CreateRunWith entry points create an adopted run
+// with one request that carries no Idempotency-Key, which the adopted create contract requires, and return its one-time
+// ticket and adoption view.
+func TestCreateRunAdoptedSendsNoKeyAndDecodesTicket(t *testing.T) {
+	for _, create := range []struct {
+		name string
+		call func(*Client) (CreateRunResult, error)
+	}{
+		{"CreateRun", func(c *Client) (CreateRunResult, error) { return c.CreateRun(context.Background(), adoptedCreate()) }},
+		{"CreateRunWith", func(c *Client) (CreateRunResult, error) {
+			return c.CreateRunWith(context.Background(), adoptedCreate(), CreateRunOptions{})
+		}},
+	} {
+		t.Run(create.name, func(t *testing.T) {
+			b, c := newBackend(t, true)
+			b.script = func(n int, w http.ResponseWriter) bool { // called under b.mu
+				adoptedContract(n, w, b.posts[n-1])
+				return true
+			}
+			out, err := create.call(c)
+			if err != nil {
+				t.Fatalf("adopted create: %v (keys sent %q)", err, b.v().posts)
+			}
+			if v := b.v(); len(v.posts) != 1 || v.posts[0] != "" {
+				t.Fatalf("posts %q, want one with no Idempotency-Key", v.posts)
+			}
+			if out.AdoptionTicket != "tkt-once" || out.Adoption == nil || out.Adoption.State != "waiting" || out.Adoption.Namespace != "team-a" ||
+				out.Adoption.PodRequirements == nil || out.Adoption.PodRequirements.TicketAnnotation != "wardyn.dev/run-ticket" || out.Replayed {
+				t.Errorf("result ticket %q, adoption %+v, replayed %v; want the one-time ticket and the waiting adoption", out.AdoptionTicket, out.Adoption, out.Replayed)
+			}
+		})
+	}
+}
+
+// TestCreateRunAdoptedIsNeverRetried: an adopted create is one request whatever its answer, a lost one included, and a key
+// or Retry asked for one is refused before any request; an ordinary create in the same client still sends its key.
+func TestCreateRunAdoptedIsNeverRetried(t *testing.T) {
+	noSleep(t)
+	b, c := newBackend(t, true)
+	b.script = func(n int, w http.ResponseWriter) bool {
+		w.WriteHeader(http.StatusServiceUnavailable) // a proxy's 503, which an ordinary create with Retry repeats
+		return true
+	}
+	if _, err := c.CreateRun(context.Background(), adoptedCreate()); err == nil {
+		t.Fatal("a 503 answer: err = nil")
+	}
+	for _, opts := range []CreateRunOptions{{Retry: true}, {IdempotencyKey: "build-7"}} {
+		if _, err := c.CreateRunWith(context.Background(), adoptedCreate(), opts); !errors.Is(err, errAdoptedCreateOptions) {
+			t.Errorf("opts %+v: err = %v, want the adopted create refused before any request", opts, err)
+		}
+	}
+	if v := b.v(); len(v.posts) != 1 || v.posts[0] != "" || v.health != 0 {
+		t.Fatalf("posts %q, healthz %d; want one keyless POST and no probe", v.posts, v.health)
+	}
+
+	d, dc := newBackend(t, true)
+	d.dropFirst = true
+	if _, err := dc.CreateRun(context.Background(), adoptedCreate()); err == nil {
+		t.Fatal("a lost answer: err = nil")
+	}
+	if v := d.v(); len(v.posts) != 1 || v.n != 1 {
+		t.Fatalf("lost answer: posts %d, runs %d; want one request and no repeat", len(v.posts), v.n)
+	}
+	if _, err := dc.CreateRun(context.Background(), CreateRunRequest{Agent: "claude-code"}); err != nil {
+		t.Fatalf("an ordinary create: %v", err)
+	}
+	if v := d.v(); len(v.posts) != 2 || v.posts[1] == "" {
+		t.Errorf("an ordinary create sent key %q, want a fresh key", v.posts[1])
+	}
+}

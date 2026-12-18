@@ -233,7 +233,7 @@ func TestRunUsage_SweepMarksRunsEndedWithoutATeardownRead(t *testing.T) {
 
 // failingMarkStore refuses the first n teardown marks, as a store that blips does.
 type failingMarkStore struct {
-	store.PG
+	PG   store.PG
 	fail atomic.Int32
 }
 
@@ -252,7 +252,7 @@ func TestRunUsage_MarkWriteFailureHealsAtTheSweep(t *testing.T) {
 	localUsageRun(t, pool, &cfg, run.ID)
 	fs := &failingMarkStore{PG: cfg.Store.(store.PG)}
 	fs.fail.Store(1)
-	cfg.Store = fs
+	cfg.Store = overPG(fs)
 	got, _ := cfg.Store.GetRun(t.Context(), run.ID)
 	if ok, err := cfg.Store.UpdateRunStateIf(t.Context(), run.ID, types.RunRunning, types.RunStopped); err != nil || !ok {
 		t.Fatal(ok, err)
@@ -391,7 +391,7 @@ func TestRunUsage_FreshProcessLeavesAKilledRunUnmarked(t *testing.T) {
 
 // failingEndedMarkStore refuses the first n sweep marks.
 type failingEndedMarkStore struct {
-	store.PG
+	PG   store.PG
 	fail atomic.Int32
 }
 
@@ -410,7 +410,7 @@ func TestRunUsage_SweepMarkFailureLeavesTheRunOwed(t *testing.T) {
 	localUsageRun(t, pool, &cfg, run.ID)
 	fs := &failingEndedMarkStore{PG: cfg.Store.(store.PG)}
 	fs.fail.Store(1)
-	cfg.Store = fs
+	cfg.Store = overPG(fs)
 	srv := New(cfg)
 	if err := srv.runUsageTick(t.Context()); err != nil {
 		t.Fatal(err)

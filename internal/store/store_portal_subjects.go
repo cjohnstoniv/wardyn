@@ -44,6 +44,7 @@ var delegatePersonRulings = map[string]portalSubjectRuling{
 	"role_mappings.value":                    portalRefuse,
 	"remote_runners.people_subjects":         portalRefuse,
 	"service_identities.sponsor":             portalRefuse,
+	"service_identity_sponsors.sponsor":      portalRefuse,
 	"capability_grants.subject":              portalAllow,
 	"governance_memberships.subject":         portalAllow,
 	"governance_restriction_members.subject": portalAllow,

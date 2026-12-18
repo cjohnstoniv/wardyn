@@ -59,19 +59,16 @@ func (s *Server) refuseRunCapFull(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// createRun is the ONE door to Store.CreateRun: a revoked hybrid laptop creates
-// no new local run, whichever launcher asks (POST /runs, harness login, record
-// runs, source scans, site-config probes). Every sandbox is dispatched for a run
-// this created, so gating the row gates the sandbox too.
-// TestRunCreationRoutesThroughTheRevocationGate fails on a launcher that calls
-// the store directly.
+// createRun is the ONE door to Store.CreateRun: a revoked hybrid laptop creates no new local run, whichever launcher asks
+// (POST /runs, harness login, record runs, source scans, site-config probes). Every sandbox is dispatched for a run this
+// created, so gating the row gates the sandbox too. TestRunCreationRoutesThroughTheRevocationGate fails on a launcher
+// that calls the store directly.
 //
-// It is also where WARDYN_MAX_CONCURRENT_RUNS bites: the store counts and inserts
-// under one advisory lock, so no door can slip past the cap. Revive adds no row
-// and never comes through here.
+// It is also where WARDYN_MAX_CONCURRENT_RUNS bites: the store counts and inserts under one advisory lock, so no door can
+// slip past the cap. Revive adds no row and never comes through here.
 //
-// A run created between the revocation and the forwarder's next call is
-// legitimately local: the gate is only as fresh as that call.
+// A run created between the revocation and the forwarder's next call is legitimately local: the gate is only as fresh as
+// that call.
 func (s *Server) createRun(ctx context.Context, run types.AgentRun) (types.AgentRun, error) {
 	if s.cfg.OrgFederation != nil && s.cfg.OrgFederation().Revoked {
 		return types.AgentRun{}, errOrgRevoked

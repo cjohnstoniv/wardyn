@@ -10,6 +10,7 @@ Wardyn's own [`ci.yml`](../.github/workflows/ci.yml) runs on every pull request 
 - `push:` stays narrow to `main`, `master` and `feature/**`, since every other commit already gets a run from its own PR.
 - It has no `release/**`: `release.yml` accepts CI by tree, and [`release-branch-checks.yml`](../.github/workflows/release-branch-checks.yml) runs DCO and gitleaks there, and, with the repository variable `WARDYN_RELEASE_GO_CACHE` set, warms and prunes the Go caches a pull request into that branch restores.
 - Code scanning is `codeql.yml` (CodeQL advanced setup): Go, JavaScript and TypeScript, Python and the workflows, on every push to `main` and `release/**`, on pull requests into them, weekly and on dispatch. Every job skips until the repository variable `WARDYN_CODEQL_ADVANCED` is `true`. A pull request analysis reports only the lines it changed, so a release is judged on a push or dispatch analysis of its exact tree.
+- Release step for code scanning: GitHub's pull request analysis keeps only changed lines, and it takes them from a compare listing that carries a patch for roughly the first 130 files, so on a pull request with more files a passing CodeQL check does not mean every file was scanned. Before a release is cut, and after each merge of a large train pull request, read the open code-scanning alerts on the release branch head (the push analysis of that exact tree) and triage each one; a release does not go out with an untriaged alert.
 - The push-gate DCO exemption for GitHub-made merges needs gpg and GitHub's web-flow key id `B5690EEEBB952194`; if GitHub rotates that key, update the id in the Makefile's `dco` recipe.
 - [`scripts/ci-parity-local.sh`](../scripts/ci-parity-local.sh) runs changed packages under `-race`, then a throwaway Postgres (pool guard, `localhost` DSN).
 - `make candidate-preflight` vets release candidates.
@@ -19,7 +20,7 @@ Wardyn's own [`ci.yml`](../.github/workflows/ci.yml) runs on every pull request 
 | `api` and `store` shards run only DSN-gated tests | `make test-report-pg-api`, `make test-report-pg-store`, [`scripts/pg-test-select.sh`](../scripts/pg-test-select.sh) | The unit run fails if a DSN-skipped test is outside the pick; every `pg` probe is picked |
 | Postgres shards write no coverage | `WARDYN_TEST_REPORT_COVER=0` | `build` unions `unit`, `docker`, `k8s` only |
 | internal/api's tests build without DWARF | `GOFLAGS` on each step that builds them, [`scripts/ci-api-prebuild.sh`](../scripts/ci-api-prebuild.sh) | A step that reuses a prebuild sets the same `GOFLAGS`, since with any other value it compiles the package again; each prebuild's notice records the compile's largest single process |
-| internal/api runs as three slices | WARDYN_TEST_REPORT_SPLIT_BIN on the go job's prebuild and test steps and _PKG on the test step, [scripts/test-report.sh](../scripts/test-report.sh), [scripts/lib/test_slices.py](../scripts/lib/test_slices.py) | The slices run the prebuilt binary; every test it lists is picked by exactly one slice and must report a result there, or the leg fails |
+| internal/api runs as four slices in two parts | `--slices 4 --part` on the go job's prebuild, WARDYN_TEST_REPORT_SPLIT_DIR and _PKG, [scripts/test-report.sh](../scripts/test-report.sh), [scripts/lib/test_slices.py](../scripts/lib/test_slices.py) | Each part's leg compiles two slice binaries; part 1 also runs the other packages. Every test is picked by one slice and must report there |
 | Flaky Go test quarantine | [`test/go-quarantine.txt`](../test/go-quarantine.txt), `go test -skip` | Issue, owner, expiry within 14 days; expired or malformed fails the suite |
 
 Image-script tests set `WARDYN_MITM_CA_DIR` to a private temporary directory to isolate generated CA files, and `WARDYN_TRUSTED_CA_PATH` to a stand-in for the mounted `/etc/wardyn-trusted-ca.pem`.
@@ -36,7 +37,7 @@ The agent script defaults to `/tmp/wardyn`; deployment behavior is unchanged.
 | Check | Runs | Median | Max | Timeout |
 |---|---|---|---|---|
 | `changes` | – | pending | pending | 10 |
-| `go` (unit, docker, k8s matrix) | 86 | 35.2 to 41.8 | 55.2 | 120 |
+| `go` (unit, docker, k8s × parts 1/2, 2/2) | – | pending | pending | 120 |
 | `go-lint` (check `go (lint)`) | – | pending | pending | 40 |
 | `stop-early-go-lint` | – | pending | pending | 10 |
 | `stop-early-compose` | – | pending | pending | 10 |
@@ -115,12 +116,12 @@ gh run list -R cjohnstoniv/wardyn --workflow ci.yml --status completed --limit 6
 ### Nightly scope and release runs
 
 - The 07:00 nightly and a plain dispatch run every lane. A release candidate dispatches it with `-f scope=candidate`, which [`scripts/release-patch.sh`](../scripts/release-patch.sh) does right after pushing the branch and before opening the PR.
-- These skip through a job-level `if: inputs.scope != 'candidate'`: `e2e-live`, `ci-mode-dogfood-model-fake`, `test-e2e-concurrent`, `migration-merge-check`, `published-image-scan`, `k6-rerun-rate`, `kind-server-outage-walk`, `cp-outage-compose`, `cp-outage-weekly`, `kind-outage-recover-walk` and `outage-recover-docker-weekly`.
-- `ai-gateway-kind`, `kind-survival-walk`, `k6-kind-conformance`, `k6-workload-e2e`, `kind-acceptance-walks`, `hybrid-walk`, `kind-upgrade-walk`, `ssh-editors-live`, `kind-node-restart`, `kind-agent-sandbox-keep-walk`, `released-agent-base-run`, `cp-outage-kind` and `kind-tetragon-enforce-qual` run under `scope=candidate`, are in `release.yml`'s `watched=`, and gate a release. [`scripts/green-by-tree.sh`](../scripts/green-by-tree.sh) requires every leg of a matrix job to be green.
+- These skip through a job-level `if: inputs.scope != 'candidate'`: `e2e-live`, `ci-mode-dogfood-model-fake`, `test-e2e-concurrent`, `migration-merge-check`, `published-image-scan`, `k6-rerun-rate`, `cp-outage-compose`, `cp-outage-weekly`, `kind-outage-recover-walk` and `outage-recover-docker-weekly`.
+- `ai-gateway-kind`, `kind-survival-walk`, `k6-kind-conformance`, `k6-workload-e2e`, `kind-acceptance-walks`, `hybrid-walk`, `kind-upgrade-walk`, `ssh-editors-live`, `kind-node-restart`, `kind-agent-sandbox-keep-walk`, `released-agent-base-run`, `cp-outage-kind`, `kind-tetragon-enforce-qual` and `kind-server-outage-walk` run under `scope=candidate`, are in `release.yml`'s `watched=`, and gate a release. [`scripts/green-by-tree.sh`](../scripts/green-by-tree.sh) requires every leg of a matrix job to be green.
 - [`scripts/test-repo-guards.sh`](../scripts/test-repo-guards.sh) guard 18 keeps the skip set in step with `notify-new-lanes`. A skipped job reports `skipped`, so that job stays quiet.
 - A dispatched nightly has one concurrency group per ref and scope, so a second dispatch cancels the first. A scheduled run has its own group and is never cancelled. A call from another workflow gets a group of its own.
 - On a same-repo `train/*` or `prep/*` pull request, `train-suites` dispatches the nightly (`scope=candidate`; `publish=true` only when the head commit has the line Candidate: v<version> matching its own version, otherwise false) on the head and waits. It names its dispatch in the run title (`[ci-<run>-<attempt>]`) and waits on that run only; `train-gate` needs that run green. A call of the nightly would fail on a fork's read-only token, so `train-suites` dispatches it; the one job that does call a workflow is `mixed-version`, below.
-- [`lane-check.yml`](../.github/workflows/lane-check.yml) runs go (lint), go (unit) and the store and race Postgres shards on a dispatched `lane/*` branch. Its steps are copies of `ci.yml`'s (guard 35). It needs its file on `main` and on the branch.
+- [`lane-check.yml`](../.github/workflows/lane-check.yml) runs go (lint), both go (unit) parts, both Postgres shards and `make test-scripts` on a dispatched `lane/*` branch. Its steps are copies of `ci.yml`'s (guard 35). It needs its file on `main` and on the branch.
 - On the same heads, `mixed-version` calls [`mixed-version.yml`](../.github/workflows/mixed-version.yml): the published 0.10.1 wardynd runs as an old replica beside this tree's in one kind cluster, and the issuer-portal activation barrier is checked. `train-gate` needs it. A call runs from the head, before its file is on `main`.
 - The nightly restores the `go-<suite>-` caches `ci.yml` saves and saves none. Only `publish` on (the default) stages and attests images.
 - [`overlay-proofs.yml`](../.github/workflows/overlay-proofs.yml) runs [`scripts/overlay-proof.sh`](../scripts/overlay-proof.sh) revert proofs; each must exit 1 with its named FAIL. Never dispatch it while a train attempt 1 is queued.
@@ -141,11 +142,11 @@ gh run list -R cjohnstoniv/wardyn --workflow ci.yml --status completed --limit 6
 Three mechanisms, on top of the per-job Go cache and the single race + coverage pass per tag set:
 
 1. **Tag sets in parallel.**
-   - The `go-lint` job (reported as `go (lint)`: `make build tidy-check lint`) and the `go` matrix job's `go (unit)`, `go (docker)` and `go (k8s)` (`make test-report`, `-docker`, `-k8s`) run on four runners instead of one after another.
+   - The `go-lint` job (reported as `go (lint)`: `make build tidy-check lint`) and the `go` matrix job's `go (unit, 1/2)` to `go (k8s, 2/2)` (`make test-report`, `-docker`, `-k8s`, two parts each) run on seven runners.
    - `go (lint)` is a job of its own, not a matrix leg, so the stop-early jobs below can read its result before the test legs end.
    - Its first step runs the whole-tree guard tests (below), its second `make lint`.
-   - Each test leg uploads its reports as `go-test-reports-<suite>`.
-   - `build` waits for all four (`go` and `go-lint`), downloads the three profiles and runs `make cover-union`, the same `COVER_MIN` floor over the same union that `make cover-check` enforces locally.
+   - Each test leg uploads its reports as `go-test-reports-<suite>-<part>`.
+   - `build` waits for all seven, joins each suite's two profiles and runs `make cover-union`, the same `COVER_MIN` floor over the same union that `make cover-check` enforces locally.
 2. **Skip what a change cannot affect.**
    - The `changes` job classifies the pull request's changed paths (`git diff --name-only --no-renames HEAD^1 HEAD` on GitHub's merge commit, so a moved file counts at both its old and its new path).
    - Each path gets one class, by the first rule that matches, so where a file lives decides before its extension does:
@@ -193,8 +194,8 @@ Three mechanisms, on top of the per-job Go cache and the single race + coverage 
      - Those are the directories of every `*_test.go` file that names `docs/`, `threatmodel/`, `ui/`, `.github/`, `CHANGELOG.md`, `RELEASING.md`, `AGENTS.md` or any `.md` file.
      - The step finds them from the test sources at run time, so a new guard is picked up without a list to maintain.
      - (Every Go test that walks the tree from its root filters to `.go` or `.sql` files, so none reads `ui/` without naming it.)
-     - `go (unit)` runs them with no tags.
-     - `go (docker)` and `go (k8s)` run, with their tag, only the packages whose guard files carry that build tag.
+     - `go (unit, 1/2)` runs them with no tags.
+     - `go (docker, 1/2)` and `go (k8s, 1/2)` run, with their tag, only the packages whose guard files carry that build tag.
      - Today that is `./internal/runner/docker` for docker (`hardening_test.go` reads [`threatmodel/THREAT-MODEL.md`](../threatmodel/THREAT-MODEL.md)) and none for k8s, so the k8s leg says so and passes.
      - If the tagless leg finds no guard file at all, it fails: that would mean the search pattern broke.
      - `build` then needs every leg green and skips the coverage union, since no profiles were written.

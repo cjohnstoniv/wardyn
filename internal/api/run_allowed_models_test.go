@@ -24,7 +24,6 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -183,7 +182,7 @@ func TestAllowedModels_DoorsRefuseAnUncheckedProvider(t *testing.T) {
 		{"an empty list", governanceCeiling{Unit: limited.Unit}, ssoChoice, nil, false},
 	} {
 		w := httptest.NewRecorder()
-		f := &runFold{w: w, r: httptest.NewRequest(http.MethodPost, "/", nil), ceiling: tc.ceiling, mpChoice: tc.primary, harnessChoices: tc.set}
+		f := &runFold{w: w, r: httptest.NewRequest(http.MethodPost, "/", nil), req: &createRunRequest{}, ceiling: tc.ceiling, mpChoice: tc.primary, harnessChoices: tc.set}
 		ok := (&Server{}).stepAllowedModelsChecked(f, &foldRecorder{})
 		if ok == tc.refused {
 			t.Errorf("%s: step passed = %t, want %t", tc.name, ok, !tc.refused)
@@ -364,7 +363,7 @@ func TestModelGatewayMITMHosts(t *testing.T) {
 
 // allowedModelsStore holds the run record in memory.
 type allowedModelsStore struct {
-	store.Store
+	unsupportedRunStore
 	rec map[uuid.UUID][]byte
 }
 

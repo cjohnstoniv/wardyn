@@ -38,6 +38,20 @@ func TestAuditUnitViewAllowListCensus(t *testing.T) {
 	}
 }
 
+// TestAuditUnitViewKeepsOutageContact pins that a row a proxy reported while it had lost contact keeps its
+// cp_contact label and contact age in the unit view, so a unit admin can read, and filter on, what it shows.
+func TestAuditUnitViewKeepsOutageContact(t *testing.T) {
+	ev := types.AuditEvent{Action: "egress.allow", Outcome: "success",
+		Data: json.RawMessage(`{"host":"example.com","cp_contact":"lost","contact_age_s":42}`)}
+	var got map[string]any
+	if err := json.Unmarshal(unitView(ev).Data, &got); err != nil {
+		t.Fatalf("unit view data: %v", err)
+	}
+	if got["cp_contact"] != "lost" || got["contact_age_s"] != float64(42) {
+		t.Errorf("unit view outage keys = %v, want cp_contact lost and contact_age_s 42 (data %v)", got, got)
+	}
+}
+
 // TestAuditUnitViewKeepsApprovalDecision pins that an approval.decide row keeps its decision in the unit
 // view, so a unit admin reads approved or denied and not only the row's outcome. The value is the
 // approval's closed state code, which the view's code shape serves; the reason beside it is a sentence

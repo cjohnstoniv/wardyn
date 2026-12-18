@@ -6,9 +6,8 @@
 // The one ordered blocker list. The container always exists: the held Launch
 // button is described by it, and it is the polite status region that says why.
 
-import { CircleAlert, Clock } from "lucide-react";
+import { Clock } from "lucide-react";
 import { Button } from "../../../ui/button";
-import { cn } from "../../../ui/utils";
 import { NR_REVIEW } from "../../../wardyn/copy/new-run/review";
 import { NR_RUN_IN } from "../../../wardyn/copy/new-run/run-in";
 import { NR_TOOLS } from "../../../wardyn/copy/new-run/tools";
@@ -18,6 +17,7 @@ import type { NewRunLocation } from "../draft/new-run-url";
 import type { RunIntent } from "../draft/run-intent";
 import type { Blocker } from "./blockers";
 import { RefusalFixButtons } from "./refusal-fix-buttons";
+import { Notice } from "../../../wardyn/notice";
 
 export const BLOCKERS_ID = "nr-blockers";
 
@@ -47,31 +47,22 @@ export function BlockerList({
   const stale = blockers.length > 0 && blockers.every((b) => b.kind === "stale");
   if (stale && checking) {
     return (
-      <section id={BLOCKERS_ID} role="status" className="rounded-lg border border-warning/25 bg-warning-subtle p-3 text-sm">
-        <p className="flex items-center gap-2 font-medium text-foreground">
-          <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-warning" />
-          {NR_REVIEW.CHECKING}
-        </p>
+      <section id={BLOCKERS_ID} role="status">
+        <Notice tone="warning">
+          <p className="font-medium">{NR_REVIEW.CHECKING}</p>
+        </Notice>
       </section>
     );
   }
+  if (!blockers.length) return <section id={BLOCKERS_ID} role="status" />;
   return (
-    <section
-      id={BLOCKERS_ID}
-      role="status"
-      className={
-        blockers.length
-          ? cn("rounded-lg border p-3 text-sm", stale ? "border-warning/25 bg-warning-subtle" : "border-danger/25 bg-danger-subtle")
-          : undefined
-      }
-    >
-      {blockers.length > 0 && (
+    <section id={BLOCKERS_ID} role="status">
+      <Notice tone={stale ? "warning" : "danger"}>
         <>
-          <p className="flex items-center gap-2 font-medium text-foreground">
-            <CircleAlert aria-hidden="true" className={cn("size-4 shrink-0", stale ? "text-warning" : "text-danger")} />
+          <p className="font-medium">
             {blockers.length === 1 ? NR_REVIEW.BLOCKERS_ONE : NR_REVIEW.BLOCKERS_MANY(blockers.length)}
           </p>
-          <ul className="mt-2 flex flex-col gap-1 pl-6">
+          <ul className="mt-2 flex flex-col gap-1">
             {blockers.map((b) => (
               <li key={b.id} className={(b.addSecret && onAdd) || (b.requestElevation && onRequestElevation) ? "flex flex-wrap items-center justify-between gap-2" : undefined}>
                 {b.to ? (
@@ -103,7 +94,7 @@ export function BlockerList({
             </Button>
           )}
         </>
-      )}
+      </Notice>
     </section>
   );
 }

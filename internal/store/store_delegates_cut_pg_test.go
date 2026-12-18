@@ -27,7 +27,7 @@ func newCutPortal(t *testing.T, st store.PG) types.Delegate {
 }
 
 // A cut revoke stamps both columns from one clock value and counts the portal's non-terminal runs
-// only; a plain revoke stamps no cut; a cut of a revoked portal stamps the cut alone; every repeat is
+// and their non-terminal child runs only; a plain revoke stamps no cut; a cut of a revoked portal stamps the cut alone; every repeat is
 // ErrNotFound.
 func TestPG_RevokeDelegateCut(t *testing.T) {
 	pool := runsPGPool(t)
@@ -36,17 +36,25 @@ func TestPG_RevokeDelegateCut(t *testing.T) {
 	now := time.Now().UTC()
 
 	d := newCutPortal(t, st)
+	var live types.AgentRun
 	for _, state := range []types.RunState{types.RunRunning, types.RunPending, types.RunCompleted} {
 		run := newRun(state)
 		run.CreatedVia = &d.ID
-		persistRun(t, ctx, pool, run)
+		if r := persistRun(t, ctx, pool, run); state == types.RunRunning {
+			live = r
+		}
 	}
+	child := persistRun(t, ctx, pool, childOf(live, types.RunRunning))
+	persistRun(t, ctx, pool, childOf(child, types.RunPending))
+	ended := persistRun(t, ctx, pool, childOf(live, types.RunRunning))
+	setRunState(t, pool, ended.ID, types.RunCompleted)
+	persistRun(t, ctx, pool, newRun(types.RunRunning)) // no portal's run
 	got, n, err := st.RevokeDelegate(ctx, d.ID, now, true)
 	if err != nil || got.RevokedAt == nil || got.CutInFlightAt == nil || !got.RevokedAt.Equal(*got.CutInFlightAt) {
 		t.Fatalf("cut revoke = %+v err=%v, want revoked_at and cut_in_flight_at both stamped", got, err)
 	}
-	if n != 2 {
-		t.Errorf("runs in flight = %d, want 2 (running and pending, not the completed one)", n)
+	if n != 4 {
+		t.Errorf("runs in flight = %d, want 4 (running and pending, a child and a grandchild; not the completed ones)", n)
 	}
 	if read, err := st.GetDelegateByID(ctx, d.ID); err != nil || read.CutInFlightAt == nil {
 		t.Errorf("read back = %+v err=%v, want cut_in_flight_at", read, err)

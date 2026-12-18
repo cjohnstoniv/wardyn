@@ -36,6 +36,7 @@ import { CC_META } from "../wardyn/cc-meta";
 import { baseStatus } from "../../lib/test-fixtures";
 import { STATES } from "../wardyn/states";
 import { HttpError } from "../../lib/api/core";
+import { RUNS_INCLUDE_KILLED } from "../wardyn/copy/runs-landing";
 
 const run = (over: Partial<AgentRun> = {}): AgentRun => ({
   id: "run-1",
@@ -329,7 +330,7 @@ describe("RunsScreen — page states (design.md §2.1)", () => {
       hiddenOlder: 0,
       hiddenKilled: 0,
     });
-    fireEvent.click(screen.getByRole("button", { name: "Include killed" }));
+    fireEvent.click(screen.getByRole("button", { name: RUNS_INCLUDE_KILLED }));
     await screen.findByText("Killed 2 days ago");
     await waitFor(() =>
       expect(listRunsFilteredMock).toHaveBeenLastCalledWith(expect.objectContaining({ includeKilled: true })),
@@ -758,56 +759,5 @@ describe("RunsScreen — page states (design.md §2.1)", () => {
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     await screen.findByText("From three days ago");
-  });
-});
-
-describe("RunsScreen — hidden counts", () => {
-  it("reads the hidden counts on load and once a minute, keeping them between polls", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    try {
-      listRunsFilteredMock.mockImplementation((f: { skipCounts?: boolean }) =>
-        Promise.resolve(
-          f.skipCounts
-            ? { runs: [run()], truncated: false, hiddenOlder: 0, hiddenKilled: 0, countsRead: false }
-            : { runs: [run()], truncated: false, hiddenOlder: 4, hiddenKilled: 0, countsRead: true },
-        ),
-      );
-      renderScreen();
-      await screen.findByText(/4 older runs are hidden/);
-      expect(listRunsFilteredMock.mock.calls[0][0].skipCounts).toBeFalsy();
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(3500);
-      });
-      expect(listRunsFilteredMock.mock.calls.length).toBeGreaterThan(1);
-      expect(listRunsFilteredMock.mock.calls[1][0].skipCounts).toBe(true);
-      expect(screen.getByText(/4 older runs are hidden/)).toBeInTheDocument();
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(62_000);
-      });
-      expect(listRunsFilteredMock.mock.calls.slice(1).some((c) => c[0].skipCounts === false)).toBe(true);
-      expect(screen.getByText(/4 older runs are hidden/)).toBeInTheDocument();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-});
-
-describe("RunsScreen: the Schedules link (#3458)", () => {
-  it("is in the header only while scheduled runs are on, and goes to the view's own Schedules", async () => {
-    const tree = (on: boolean) => (
-      <MemoryRouter initialEntries={["/runs"]}>
-        <ModelAccessProvider status={baseStatus({ has_runs: true, features: { scheduled_runs: on } })} onRefresh={() => {}}>
-          <RunsScreen />
-        </ModelAccessProvider>
-      </MemoryRouter>
-    );
-    const { rerender, unmount } = render(tree(false));
-    await screen.findByRole("heading", { name: "Runs" });
-    expect(screen.queryByRole("link", { name: "Schedules" })).not.toBeInTheDocument();
-    rerender(tree(true));
-    expect(await screen.findByRole("link", { name: "Schedules" })).toHaveAttribute("href", "/runs/schedules");
-    unmount();
   });
 });

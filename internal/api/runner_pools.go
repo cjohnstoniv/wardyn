@@ -5,6 +5,8 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -18,23 +20,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
-// The runner pool routes (0.9). A pool is a label for a choice and never authority: choosing one grants
-// no runner, credential, drive or confinement class. Organization pools are the organisation's and hold
-// remote-hosted runners and the organization's own runners; each user pool is one person's own, holding that person's claimed
-// self-hosted runners and the remote-hosted runners whose people policy admits them.
+// The runner pool routes. A pool is a label for a choice and never authority: choosing one grants no runner,
+// credential, drive or confinement class. Organization pools are the organisation's and hold remote-hosted runners
+// and the organization's own; each user pool is one person's own, holding that person's claimed self-hosted runners
+// and the remote-hosted runners whose people policy admits them.
 //
-//	catalogue reads, own user pools and their runners,          member (the caller's own data only)
-//	personal default
-//	organization pool create/update/delete, remote-hosted       admin  (SUPER)
-//	membership, org default; remote-hosted runner name
-//	pool-use policy (organization pools only), remote-hosted    security (admin or security_admin);
-//	runner people policy, remote-hosted runner reads            the two policies are held for a second
-//	                                                            human under WARDYN_GOVERNANCE_SECOND_HUMAN
+//	member:   catalogue reads; own user pools and their runners; personal default (the caller's own data only)
+//	admin:    organization pool create/update/delete, membership, org default; remote-hosted runner name (SUPER)
+//	security: (admin or security_admin) pool-use policy (organization pools only); remote-hosted runner people policy and reads
 //
-// Only a user pool's owner writes it or uses it: another person's pool answers every verb as an
-// unknown id does, and operators list every pool read-only for oversight. No route here takes an
-// owner, and none may claim, transfer or dispatch another person's runner. A store without pool storage
-// answers every route 501 runner_pools_unavailable.
+// Only a user pool's owner writes it or uses it: another person's pool answers every verb as an unknown id does, and
+// operators list every pool read-only for oversight. No route here takes an owner, and none may claim, transfer or
+// dispatch another person's runner. A store without pool storage answers every route 501 runner_pools_unavailable.
 func (s *Server) mountRunnerPoolRoutes(r, operatorOnly, securityOps chi.Router) {
 	r.Get("/runner-pools", s.handleListRunnerPools)
 	r.Get("/me/runner-pools", s.handleListMyRunnerPools)
@@ -57,6 +54,7 @@ func (s *Server) mountRunnerPoolRoutes(r, operatorOnly, securityOps chi.Router) 
 	securityOps.Get("/remote-runners", s.handleListRemoteRunners)
 	securityOps.Get("/remote-runners/{rid}", s.handleGetRemoteRunner)
 	operatorOnly.Put("/remote-runners/{rid}", s.handleUpdateRemoteRunner)
+	// The people policy and the pool use-policy below are held for a second human under WARDYN_GOVERNANCE_SECOND_HUMAN.
 	securityOps.Put("/remote-runners/{rid}/people-policy", s.handlePutRemoteRunnerPeoplePolicy)
 	securityOps.Delete("/remote-runners/{rid}/people-policy", s.handleDeleteRemoteRunnerPeoplePolicy)
 	r.Get("/me/remote-runners", s.handleListMyRemoteRunners)
@@ -150,9 +148,20 @@ func (s *Server) poolCatalogue(w http.ResponseWriter, r *http.Request, ps store.
 // permittedPools is poolCatalogue's read, answering with a refusal instead of writing it, for the
 // run fold: the same catalogue, the same narrowing, so a launch sees exactly the pools the list shows.
 func (s *Server) permittedPools(ctx context.Context, ps store.RunnerPoolStore, forUse bool) ([]store.RunnerPoolCatalogueRow, *runRefusal) {
+	return s.permittedPoolsAfter(ctx, ps, forUse, nil)
+}
+
+// permittedPoolsAfter is permittedPools continuing after the pool a list cursor names; nil reads from the start.
+func (s *Server) permittedPoolsAfter(ctx context.Context, ps store.RunnerPoolStore, forUse bool, after *store.RunnerPoolCursor) ([]store.RunnerPoolCatalogueRow, *runRefusal) {
 	owner := poolOwner(ctx)
 	oversight := !forUse && s.isSecurityOperator(ctx)
-	rows, err := ps.ListRunnerPoolCatalogue(ctx, owner, oversight)
+	var rows []store.RunnerPoolCatalogueRow
+	var err error
+	if after != nil {
+		rows, err = ps.ListRunnerPoolCatalogueAfter(ctx, owner, oversight, *after)
+	} else {
+		rows, err = ps.ListRunnerPoolCatalogue(ctx, owner, oversight)
+	}
 	if err != nil {
 		return nil, runServerError("list runner pools", err)
 	}
@@ -164,6 +173,29 @@ func (s *Server) permittedPools(ctx context.Context, ps store.RunnerPoolStore, f
 		return nil, ceilingRunRefusal(err)
 	}
 	return slices.DeleteFunc(rows, func(row store.RunnerPoolCatalogueRow) bool { return !subj.permits(row, owner) }), nil
+}
+
+// permittedPool is one pool by id under the narrowing permittedPools applies, read by id so a catalogue
+// longer than its oversight list still reaches every pool; found is false for a pool the caller may not
+// see, exactly as for one that does not exist.
+func (s *Server) permittedPool(ctx context.Context, ps store.RunnerPoolStore, forUse bool, id uuid.UUID) (row store.RunnerPoolCatalogueRow, found bool, _ *runRefusal) {
+	owner := poolOwner(ctx)
+	oversight := !forUse && s.isSecurityOperator(ctx)
+	row, err := ps.GetRunnerPoolCatalogueRow(ctx, owner, oversight, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return row, false, nil
+	}
+	if err != nil {
+		return row, false, runServerError("read runner pool", err)
+	}
+	if oversight {
+		return row, true, nil
+	}
+	subj, err := s.poolSubjects(ctx, []store.RunnerPoolCatalogueRow{row})
+	if err != nil {
+		return row, false, ceilingRunRefusal(err)
+	}
+	return row, subj.permits(row, owner), nil
 }
 
 // catalogueRow finds one pool in rows.
@@ -181,11 +213,10 @@ func (s *Server) poolFromPath(w http.ResponseWriter, r *http.Request, ps store.R
 	if !ok {
 		return store.RunnerPoolCatalogueRow{}, false
 	}
-	rows, ok := s.poolCatalogue(w, r, ps, forUse)
-	if !ok {
+	row, found, refusal := s.permittedPool(r.Context(), ps, forUse, id)
+	if refusal.write(s, w, r) {
 		return store.RunnerPoolCatalogueRow{}, false
 	}
-	row, found := catalogueRow(rows, id)
 	if !found {
 		writePoolNotFound(w)
 	}
@@ -292,6 +323,34 @@ func (s *Server) ownRunnerAvailability(ctx context.Context, ps store.RunnerPoolS
 	return st, nil
 }
 
+// poolNextCursorHeader carries the cursor for the next page of a truncated oversight list; the request's
+// ?cursor= continues after it.
+const poolNextCursorHeader = "X-Wardyn-Next-Cursor"
+
+// encodePoolCursor is the position after pool p in the oversight order, opaque to the caller.
+func encodePoolCursor(p types.RunnerPool) string {
+	b, _ := json.Marshal(store.RunnerPoolCursor{Owner: p.Owner, Name: p.Name, ID: p.ID})
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// poolListCursor reads ?cursor=; nil when absent. ok=false: the 400 is written.
+func poolListCursor(w http.ResponseWriter, r *http.Request) (*store.RunnerPoolCursor, bool) {
+	raw := r.URL.Query().Get("cursor")
+	if raw == "" {
+		return nil, true
+	}
+	var c store.RunnerPoolCursor
+	b, err := base64.RawURLEncoding.DecodeString(raw)
+	if err == nil {
+		err = json.Unmarshal(b, &c)
+	}
+	if err != nil || c.ID == uuid.Nil {
+		writePoolInvalid(w, "cursor is not one the pool list returned.")
+		return nil, false
+	}
+	return &c, true
+}
+
 func (s *Server) handleListRunnerPools(w http.ResponseWriter, r *http.Request) {
 	s.listRunnerPools(w, r, false)
 }
@@ -312,14 +371,20 @@ func (s *Server) listRunnerPools(w http.ResponseWriter, r *http.Request, forUse 
 		writePoolInvalid(w, "run_type is background or interactive.")
 		return
 	}
-	rows, ok := s.poolCatalogue(w, r, ps, forUse)
+	after, ok := poolListCursor(w, r)
 	if !ok {
 		return
 	}
-	// Only the oversight read can pass the cap: it reads one row more, so the list can say more exist.
+	rows, refusal := s.permittedPoolsAfter(r.Context(), ps, forUse, after)
+	if refusal.write(s, w, r) {
+		return
+	}
+	// Only the oversight read can pass the cap: it reads one row more, so the list can say more exist and
+	// where the next page continues.
 	if len(rows) > store.RunnerPoolsOversightMax {
 		rows = rows[:store.RunnerPoolsOversightMax]
 		w.Header().Set("X-Wardyn-Truncated", "true")
+		w.Header().Set(poolNextCursorHeader, encodePoolCursor(rows[len(rows)-1].Pool))
 	}
 	subj, err := s.poolSubjects(r.Context(), rows)
 	if err != nil {

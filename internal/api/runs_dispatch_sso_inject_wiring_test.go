@@ -211,7 +211,7 @@ func TestDispatchWiring_AFlipDoesNotChangeALaneUnderARunningRun(t *testing.T) {
 	loginRun := types.AgentRun{ID: uuid.New(), CreatedBy: "alice@example.com", CreatedAt: ap.RequestedAt.Add(time.Second)}
 	f.st.loginRun = loginRun
 	f.putBlob(t, "alice@example.com", liveSSOBlob())
-	f.srv.resolvePendingReauth(context.Background(), reauthScope("alice@example.com"), "alice@example.com", loginRun)
+	f.srv.resolvePendingReauth(context.Background(), reauthScope("alice@example.com"), "alice@example.com", loginRun.CreatedAt, loginRunRef(loginRun.ID))
 	got, err := f.srv.cfg.Approvals.Get(context.Background(), ap.ID)
 	if err != nil {
 		t.Fatal(err)

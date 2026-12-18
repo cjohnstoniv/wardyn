@@ -649,7 +649,7 @@ const (
 	authErrorRoleCheckUnavailable = "role_check_unavailable"
 	// authErrorClaimsOverage: the IdP omitted groups/roles from an Entra overage, so DefaultRole
 	// could hand out a role wider than intended on an unreadable claim. Remedy is the operator's.
-	authErrorClaimsOverage = "claims_overage"
+	authErrorClaimsOverage = DenialClaimsOverage
 	// authErrorOIDCTransient: exchange kept failing after retries — an IdP bad moment, not misconfig.
 	authErrorOIDCTransient = "oidc_transient"
 	// authErrorOIDCConfig: exchange failed with an unretriable error; the SAME attempt can't be redone.

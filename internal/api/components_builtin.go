@@ -57,20 +57,16 @@ func builtinRefShape(refs []types.ComponentRef, i int) string {
 	return ""
 }
 
-// admitBuiltinComponent takes a built-in Git provider reference through the
-// doors a repository already meets on its way into a run, so a built-in
-// reaches nothing a workspace of the same repositories could not:
-//
-//   - admission, then the caller's workspace_provider capability, over each
-//     repository (repoAdmissionRefusal, workspaceProvidersRefusal);
-//   - the GitHub App lane on the row that admitted it: a built-in GitHub
-//     component is brokered on /wardyn/gh/ and never served by the helper, so a
-//     row that turned the lane off would leave it nothing;
+// admitBuiltinComponent takes a built-in Git provider reference through the doors a repository already meets on its way
+// into a run, so a built-in reaches nothing a workspace of the same repositories could not:
+//   - admission, then the caller's workspace_provider capability, over each repository (repoAdmissionRefusal,
+//     workspaceProvidersRefusal);
+//   - the GitHub App lane on the row that admitted it: a built-in GitHub component is brokered on /wardyn/gh/ and never
+//     served by the helper, so a row that turned the lane off would leave it nothing;
 //   - the deny lists, over the hosts dispatch confines to the broker;
 //   - the caller's ceiling for a github_token grant, which bounds the access.
 //
-// Azure DevOps is refused: dispatch resolves its lane from the run's own
-// repositories, which a built-in does not add.
+// Azure DevOps is refused: dispatch resolves its lane from the run's own repositories, which a built-in does not add.
 func (s *Server) admitBuiltinComponent(r *http.Request, adm *componentAdmission, i int, ref types.ComponentRef,
 ) (attachedComponent, *componentRefusal) {
 	if ref.Builtin != types.ComponentBuiltinGitHub {
@@ -149,6 +145,7 @@ func builtinUnavailable(prefix string, i int, builtin, tail string) *runRefusal 
 func (s *Server) builtinGitHubGrant(r *http.Request, ceiling governanceCeiling, repos []string, access string) (types.GrantSpec, bool) {
 	perms := map[string]string{"contents": access}
 	g := types.GrantSpec{Kind: types.GrantGitHubToken, TTLSeconds: 3600, Scope: mustJSON(map[string]any{"permissions": perms})}
+	var readRefs *[]string
 	if !s.runUngoverned(r.Context()) {
 		clamped, _ := composer.Clamp(types.RunPolicySpec{EligibleGrants: []types.GrantSpec{g}},
 			types.RunPolicySpec{EligibleGrants: ceiling.Spec.EligibleGrants}, types.GovernanceLimits{})
@@ -157,16 +154,22 @@ func (s *Server) builtinGitHubGrant(r *http.Request, ceiling governanceCeiling, 
 		}
 		var got struct {
 			Permissions map[string]string `json:"permissions"`
+			ReadRefs    *[]string         `json:"read_refs"`
 		}
 		if json.Unmarshal(clamped.EligibleGrants[0].Scope, &got) != nil || got.Permissions["contents"] != access {
 			return types.GrantSpec{}, false
 		}
+		readRefs = got.ReadRefs
 		g = clamped.EligibleGrants[0]
 	}
 	// builtin marks the grant as this component's: the record a revive and an
 	// extension read its repositories back from (builtinGitHubRepos). The
 	// broker's decode ignores the key.
-	g.Scope = mustJSON(map[string]any{"repos": repos, "permissions": perms, "builtin": types.ComponentBuiltinGitHub})
+	scope := map[string]any{"repos": repos, "permissions": perms, "builtin": types.ComponentBuiltinGitHub}
+	if readRefs != nil {
+		scope["read_refs"] = *readRefs
+	}
+	g.Scope = mustJSON(scope)
 	return g, true
 }
 

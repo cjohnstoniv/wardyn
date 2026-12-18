@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -110,6 +109,9 @@ func proxyConfigStagedPath() string { return proxyConfigStagedMountDir + "/" + p
 // under, and the class enforced.
 func (d *Driver) createPreflight(ctx context.Context, spec runner.SandboxSpec) (runtimeClassName, runtimeHandler string, enforced types.ConfinementClass, err error) {
 	enforced = spec.ConfinementClass
+	if err := d.adoptionPreflight(spec); err != nil {
+		return "", "", "", err
+	}
 	if spec.GateAgent && (d.cfg.AgentSandbox || d.gatedStartReason() != "") {
 		return "", "", "", fmt.Errorf("k8s: %w", runner.ErrGatedStartUnsupported)
 	}
@@ -135,10 +137,13 @@ func (d *Driver) createPreflight(ctx context.Context, spec runner.SandboxSpec) (
 	if err := validateDriveSet(spec.Drives); err != nil {
 		return "", "", "", err
 	}
-	if err := extraContainerNames(spec.Containers); err != nil {
+	if err := cmp.Or(extraContainerNames(spec.Containers), d.proxiedExtrasPreflight(spec)); err != nil {
 		return "", "", "", err
 	}
 	if _, err := agentResources(spec); err != nil {
+		return "", "", "", err
+	}
+	if _, err := podArches(spec); err != nil {
 		return "", "", "", err
 	}
 	if n := len(mitmCAPEMEnv) + 1 + len(d.withRunnerTrustedCA(spec.Env)[mitmCAPEMEnv]); n >= maxEnvString {
@@ -162,12 +167,16 @@ func (d *Driver) createPreflight(ctx context.Context, spec runner.SandboxSpec) (
 }
 
 // placeAgentPod sets the agent pod's pull secret and its placement: the deployment's, narrowed to the
-// architectures a prewrapped image was checked on (spec.ImageArches).
+// architectures the run's images were checked on (spec.ImageArches and each extra's, podArches).
 func (d *Driver) placeAgentPod(pod *corev1.Pod, spec runner.SandboxSpec) error {
 	if d.cfg.ImagePullSecret != "" {
 		pod.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: d.cfg.ImagePullSecret}}
 	}
-	placement, err := d.placement.withArches(enforceArches(spec))
+	arches, err := podArches(spec)
+	if err != nil {
+		return err
+	}
+	placement, err := d.placement.withArches(arches)
 	if err != nil {
 		return err
 	}
@@ -185,7 +194,7 @@ func (d *Driver) placeAgentPod(pod *corev1.Pod, spec runner.SandboxSpec) error {
 // linear ordered sequence in one scope so the rollback compensations stay
 // verifiably complete — hence the funlen nolint below.
 //
-//nolint:funlen,gocyclo // one linear ordered sequence, kept in one scope on purpose
+//nolint:funlen,gocyclo,gocognit // one linear ordered sequence, kept in one scope on purpose
 func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (runner.Sandbox, error) {
 	ns, err := d.createNamespace(spec)
 	if err != nil {
@@ -296,14 +305,15 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 		Spec: networkingv1.NetworkPolicySpec{
 			PodSelector: metav1.LabelSelector{MatchLabels: proxyLabels},
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
-			Ingress: []networkingv1.NetworkPolicyIngressRule{{
-				From: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: agentLabels}}},
-			}},
-			Egress: proxyEgress, // see proxyEgressPlan
+			Ingress:     []networkingv1.NetworkPolicyIngressRule{{From: proxyIngressPeers(spec)}},
+			Egress:      proxyEgress, // see proxyEgressPlan
 		},
 	}
 	if _, err := d.clientset.NetworkingV1().NetworkPolicies(ns).Create(ctx, proxyNetPol, metav1.CreateOptions{}); err != nil {
 		return fail(fmt.Errorf("k8s: create proxy NetworkPolicy: %w", err))
+	}
+	if err := d.createAdoptedNetPol(ctx, spec, ns); err != nil {
+		return fail(err)
 	}
 
 	// (3) Per-run Secret holding the proxy config JSON: pod specs are
@@ -374,6 +384,9 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	createdProxy, proxyIP, proxyAddr, err := d.createRunProxy(ctx, clock, ns, spec, proxyPod, runSvc)
 	if err != nil {
 		return fail(err)
+	}
+	if spec.PodAdoption != nil { // a governed run waits for the platform's pod instead of making its own
+		return d.bindGoverned(ctx, ns, runSvc, warmOutcome, fail, adoptedBind{clock: clock, spec: spec, enforced: enforced, runtimeClassName: runtimeClassName, runtimeHandler: runtimeHandler, proxySHA: proxy.ConfigSHA256(proxyJSON), proxyIP: proxyIP, proxyAddr: proxyAddr})
 	}
 
 	// (5) Agent pod: idle main container, hostAliases pinning "wardyn-proxy" (and the sandbox proxy URL's own
@@ -470,6 +483,10 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if err := d.runnerPodSpec(agentPod, componentAgent, ""); err != nil {
 		return fail(err)
 	}
+	extras, err := d.createExtraPods(ctx, ns, spec, agentPod, createdProxy)
+	if err != nil {
+		return fail(err)
+	}
 	if err := recheckDriveClaims(ctx, d.clientset, ns, spec.Drives, claims); err != nil {
 		return fail(err)
 	}
@@ -481,7 +498,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 			return fail(err)
 		}
 	} else if spec.GateAgent {
-		hc := heldCreate{clock: clock, ns: ns, spec: spec, pod: agentPod, claims: claims, runtimeClassName: runtimeClassName, runtimeHandler: runtimeHandler}
+		hc := heldCreate{clock: clock, ns: ns, spec: spec, pod: agentPod, claims: claims, runtimeClassName: runtimeClassName, runtimeHandler: runtimeHandler, extraPods: extras}
 		if held, err = d.createHeldAgent(ctx, hc, fail); err != nil {
 			return runner.Sandbox{}, err // createHeldAgent cleaned up
 		}
@@ -509,6 +526,9 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	// docker's ContainerStart, so a caller racing straight into
 	// Attach/ExecStream would hit "container not found" against a pod still Pending.
 	if err := d.waitAgentContainers(ctx, clock, ns, spec.RunID, extraNames(spec.Containers), spec.NotifyWaiting); err != nil {
+		return fail(err)
+	}
+	if err := d.startExtraPods(ctx, clock, ns, extras, spec.NotifyWaiting); err != nil {
 		return fail(err)
 	}
 	if err := recheckDriveClaims(ctx, d.clientset, ns, spec.Drives, claims); err != nil {
@@ -948,33 +968,4 @@ func (d *Driver) withRunnerTrustedCA(env map[string]string) map[string]string {
 	}
 	runner.InstallSandboxTrustedCA(d.cfg.TrustedCAPEM, env)
 	return env
-}
-
-// runnerPodSpec applies runner mode to a pod before its create: the runner-id label, the stop-proof
-// finalizer (set in the create request, so it needs no extra verb), and for the proxy
-// RestartPolicy Never (a proxy exit is terminal, §6.2) and a hostAlias mapping the control plane's
-// internal hostname to the relay Service. Server mode is untouched.
-func (d *Driver) runnerPodSpec(pod *corev1.Pod, component, controlPlaneURL string) error {
-	if !d.runnerMode() {
-		return nil
-	}
-	pod.Labels = d.stampRunner(pod.Labels)
-	pod.Finalizers = append(pod.Finalizers, stopProofFinalizer)
-	if component != componentProxy {
-		return nil
-	}
-	pod.Spec.RestartPolicy = corev1.RestartPolicyNever
-	if d.cfg.ControlPlaneRelay == nil {
-		return errors.New("k8s: runner mode has no control-plane relay")
-	}
-	u, err := url.Parse(controlPlaneURL)
-	if err != nil || u.Hostname() == "" {
-		return fmt.Errorf("k8s: control-plane URL %q: %v", controlPlaneURL, err)
-	}
-	ip, err := d.cfg.ControlPlaneRelay(u)
-	if err != nil {
-		return err
-	}
-	pod.Spec.HostAliases = append(pod.Spec.HostAliases, corev1.HostAlias{IP: ip, Hostnames: []string{u.Hostname()}})
-	return nil
 }

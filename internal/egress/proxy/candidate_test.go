@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -35,7 +36,7 @@ func newCandidateProxy(t *testing.T, spec types.RunPolicySpec, c *EgressCandidat
 }
 
 // emitted decodes every decision row the sink wrote to its buffer.
-func emitted(t *testing.T, buf *bytes.Buffer) []egress.DecisionLog {
+func emitted(t *testing.T, buf fmt.Stringer) []egress.DecisionLog {
 	t.Helper()
 	var out []egress.DecisionLog
 	for _, l := range strings.Split(strings.TrimSpace(buf.String()), "\n") {

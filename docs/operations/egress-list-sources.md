@@ -53,10 +53,10 @@ To move the source to another location, stage a token for the new location and n
 ## Fetch rules
 
 - Every kind is fetched through the daemon's proxy, at most 256 KiB, within 10 seconds. An `https` or `azure_devops` fetch follows no redirect, and a `github` fetch follows one only within the GitHub API host.
-- For `https` and `azure_devops` sources behind an upstream proxy, the daemon host must still resolve the list host itself, or the fetch fails as `fetch_failed`.
-- For those two kinds, Wardyn sends the proxy's CONNECT to a checked IP address and verifies TLS against the list host name. The proxy must accept CONNECT to an IP address. One that refuses fails the fetch as `fetch_proxy_refused`. `github` sources use the GitHub App's own client.
+- Behind an upstream proxy, the daemon host must still resolve the list host itself (for a `github` source, the GitHub API host), or the fetch fails as `fetch_failed`.
+- For every kind, Wardyn sends the proxy's CONNECT to a checked IP address and verifies TLS against the host name. The proxy must accept CONNECT to an IP address. One that refuses fails the fetch as `fetch_proxy_refused`. A `github` source's file reads use their own client; the GitHub App's token mints and other calls do not go through this check.
 - An Azure DevOps clone URL often starts `https://org@dev.azure.com/`. Drop the `org@` user part from `repo`: a repository URL with a user name is refused.
-- For `https` and `azure_devops` sources, a private address is reached only through the site's internal hosts list. That includes an Azure DevOps Server on a private network. A `github` source's API host is checked only against the boundary's denied hosts.
+- For every kind, a private address is reached only through the site's internal hosts list. That includes an Azure DevOps Server on a private network.
 - The boundary's denied hosts are never contacted.
 - A write or an approval fetches the file before it commits. If a refresh or another write of the same file commits in between, even a failed or unchanged one, nothing is written, and a retry fetches the file again.
 - That write answers `409` `governance_change_stale`. That approval answers `409` `list_source_fetch_failed` naming `source_changed`, and the change stays pending until it is approved again. A write that moves the source to another file or kind is not refused this way.

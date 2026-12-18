@@ -17,9 +17,9 @@ import (
 )
 
 // countingTokenStore counts the whole-table token reads on top of the real store. It keeps the indexed
-// per-identity read, which the embedded PG promotes.
+// per-identity read, which overPG passes through to PG.
 type countingTokenStore struct {
-	store.PG
+	PG   store.PG
 	full atomic.Int32
 }
 
@@ -48,7 +48,7 @@ func TestRevokeAPITokensMatching_IndexedReadFindsWhatTheScanFound(t *testing.T) 
 	ctx := context.Background()
 	counting := &countingTokenStore{PG: e.st}
 	cfg := e.a.srv.cfg
-	cfg.Store = counting
+	cfg.Store = overPG(counting)
 	srv := New(cfg)
 
 	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
@@ -83,7 +83,7 @@ func TestRevokeAPITokensMatching_IndexedReadFindsWhatTheScanFound(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := counting.ListAPITokensByIdentity(ctx, name)
+		got, err := counting.PG.ListAPITokensByIdentity(ctx, name)
 		if err != nil {
 			t.Fatal(err)
 		}

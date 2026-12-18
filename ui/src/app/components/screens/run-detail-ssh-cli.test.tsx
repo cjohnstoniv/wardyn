@@ -6,7 +6,7 @@
 // "Get the CLI" and the folded SSH lane of the attach card (M-ATT-1; ATT1-Card, ATT1-States,
 // ATT1-Phone). The attach command and the first-time line are pinned in run-detail-ssh.test.tsx.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor, within, fireEvent } from "@testing-library/react";
+import { act, render, screen, waitFor, within, fireEvent } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import type { RunDetail } from "../../lib/types";
 
@@ -168,6 +168,33 @@ describe("Get the CLI — no install line", () => {
     await screen.findByText(RUN_CLI.VERSION("0.10.0"));
     expect(healthMock).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole("button", { name: RUN_CLI.TRY_AGAIN })).toBeNull();
+  });
+});
+
+describe("Get the CLI — Try again while a read is out", () => {
+  it("a read replaced by Try again never takes the place of the newer answer, however late it lands", async () => {
+    let lateAnswer!: (v: unknown) => void;
+    healthMock.mockResolvedValueOnce({}).mockReturnValueOnce(new Promise((ok) => (lateAnswer = ok)));
+    const tree = (state: string) => (
+      <MemoryRouter>
+        <OperatorProvider operator principal={OWNER}>
+          <ConnectSSHCard run={{ ...run, state } as RunDetail} />
+        </OperatorProvider>
+      </MemoryRouter>
+    );
+    const { rerender } = render(tree("RUNNING"));
+    await screen.findByRole("button", { name: RUN_CLI.TRY_AGAIN });
+    // The run leaves RUNNING and returns: a second read goes out and has not answered.
+    rerender(tree("COMPLETED"));
+    rerender(tree("RUNNING"));
+    await waitFor(() => expect(healthMock).toHaveBeenCalledTimes(2));
+    healthMock.mockResolvedValue({ status: "ok", version: "0.10.0" });
+    fireEvent.click(await screen.findByRole("button", { name: RUN_CLI.TRY_AGAIN }));
+    await screen.findByText(RUN_CLI.VERSION("0.10.0"));
+    await act(async () => lateAnswer({}));
+    expect(screen.getByText(RUN_CLI.VERSION("0.10.0"))).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: RUN_CLI.TRY_AGAIN })).toBeNull();
+    expect(healthMock).toHaveBeenCalledTimes(3);
   });
 });
 

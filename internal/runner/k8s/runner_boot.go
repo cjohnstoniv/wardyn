@@ -218,10 +218,12 @@ func (d *Driver) ProxyRunByIP(ctx context.Context, ip netip.Addr) (uuid.UUID, bo
 	return uuid.Nil, false, nil
 }
 
-// proxyRunByIP is ProxyRunByIP in one namespace.
+// proxyRunByIP is ProxyRunByIP in one namespace. The apiserver selects by the pod's primary address, so one lookup
+// reads only the pods that hold it, never every proxy of the runner; the checks below still run on what it returns.
 func (d *Driver) proxyRunByIP(ctx context.Context, ns string, ip netip.Addr) (uuid.UUID, bool, error) {
 	pods, err := d.clientset.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{
 		LabelSelector: labelManaged + "=true," + labelComponent + "=" + componentProxy + "," + runner.LabelRunnerID + "=" + d.cfg.RunnerID,
+		FieldSelector: "status.podIP=" + ip.Unmap().String(),
 	})
 	if err != nil {
 		return uuid.Nil, false, err

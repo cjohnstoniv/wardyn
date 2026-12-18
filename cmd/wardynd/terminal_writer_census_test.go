@@ -48,7 +48,9 @@ var terminalWriterCensus = map[string]string{
 	"sweepRunWatchers":         "reconcileFinalize -> finalizeRunTail",
 	"endGatedStart":            "casRunStateStranded (STARTING to FAILED, held to the sweep's snapshot under the run's lock), then finalizeRunTail",
 	"reconcileWatch":           "reconcileFinalize -> finalizeRunTail",
-	"failInterruptedMacPrep":   "CASes, then finalizeRunTail",
+	// casRunStatePrepRunning (RUNNING to FAILED only while the row says its macOS VM prep is running) has one
+	// caller, failInterruptedMacPrep, which runs finalizeRunTail once the write applies.
+	"casRunStatePrepRunning": "failInterruptedMacPrep CASes through it, then finalizeRunTail",
 	// (2) The kill switch, which deliberately does NOT route through the tail.
 	// handleKillRun is the HTTP half only; the cascade is killRunCascade
 	// (claimKillTransition then killTeardownTail — #122 split the CAS out of the
@@ -69,7 +71,7 @@ var terminalWriterCensus = map[string]string{
 	// claim must not read "exempt: fails a run that never reached RUNNING" —
 	// that is false at three call sites, and would let a PENDING approval sit in
 	// the queue for 24h and expire as "nobody answered".
-	"failAndRevoke": "failedRunEffects calls cancelRunApprovals when from==RunRunning; exempt below it",
+	"failRun": "failedRunEffects calls cancelRunApprovals when from==RunRunning; exempt below it (failAndRevoke and failAndRevokeNeverStarted call it)",
 	// The queue's stale-lease pass (run_queue_promote.go): FailStalePromotedRun moves a promoted run from
 	// PENDING to FAILED in SQL, only while its start's lease is still stale, then failedRunEffects with
 	// from=RunPending. Below RUNNING no approval can exist, so it cancels none, as failAndRevoke below it.

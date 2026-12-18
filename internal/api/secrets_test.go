@@ -27,7 +27,6 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -173,6 +172,45 @@ func TestDeleteSecret_MemberOtherOwner_204ByteIdenticalToMissing(t *testing.T) {
 	if got, err := sec.For("bob").Get(context.Background(), "shared-name"); err != nil || string(got) != "bob-owns-this-value" {
 		t.Fatalf("bob's row after alice's delete = (%q, %v), want it untouched", got, err)
 	}
+}
+
+// TestDeleteSecret_BlankOwnerSelectorTouchesNothing: an ?owner= that is present but blank names nobody, so an admin's
+// delete is refused before any namespace is chosen and a member gets the same 403 as for any ?owner=. The absent selector
+// keeps its default.
+func TestDeleteSecret_BlankOwnerSelectorTouchesNothing(t *testing.T) {
+	for _, q := range []string{"?owner=", "?owner=%20", "?owner=%20%20"} {
+		t.Run(q, func(t *testing.T) {
+			sec := &memSecrets{m: map[string][]byte{"npm-token": []byte("shared")},
+				owned: map[string]map[string][]byte{"admin-1": {"npm-token": []byte("mine")}}}
+			_, srv := secretsRBACServer(t, sec)
+			admin := ssoSession(t, "admin-1", "admin@corp.example", oidc.RoleAdmin)
+			alice := ssoSession(t, "alice", "alice@corp.example", oidc.RoleUser)
+
+			if w := doSSO(t, srv, http.MethodDelete, "/api/v1/secrets/npm-token"+q, admin, ""); w.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("admin DELETE %s = %d, want 422: %s", q, w.Code, w.Body.String())
+			}
+			if w := doSSO(t, srv, http.MethodDelete, "/api/v1/secrets/npm-token"+q, alice, ""); w.Code != http.StatusForbidden {
+				t.Fatalf("member DELETE %s = %d, want 403: %s", q, w.Code, w.Body.String())
+			}
+			if w := doSSO(t, srv, http.MethodGet, "/api/v1/secrets"+q, admin, ""); w.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("admin LIST %s = %d, want 422: %s", q, w.Code, w.Body.String())
+			}
+			if string(sec.m["npm-token"]) != "shared" || string(sec.owned["admin-1"]["npm-token"]) != "mine" {
+				t.Fatalf("a refused blank selector changed rows: shared=%v owned=%v", sec.m, sec.owned)
+			}
+		})
+	}
+	t.Run("absent selector still deletes the caller's namespace", func(t *testing.T) {
+		sec := &memSecrets{m: map[string][]byte{"npm-token": []byte("shared")}}
+		_, srv := secretsRBACServer(t, sec)
+		admin := ssoSession(t, "admin-1", "admin@corp.example", oidc.RoleAdmin)
+		if w := doSSO(t, srv, http.MethodDelete, "/api/v1/secrets/npm-token", admin, ""); w.Code != http.StatusNoContent {
+			t.Fatalf("admin DELETE = %d: %s", w.Code, w.Body.String())
+		}
+		if len(sec.m) != 0 {
+			t.Fatalf("shared row survived an absent-selector admin delete: %v", sec.m)
+		}
+	})
 }
 
 // TestListSecrets_MemberOmitsOthersAndUnpairedOperatorNames: a member's
@@ -602,7 +640,7 @@ func TestListSecrets_OwnNamespaceReadIsNotAudited(t *testing.T) {
 // (principal, email) pairing api_tokens holds, and workspaces.owned_by, which
 // names a principal with none (review finding F9 wants both exercised).
 type secretOwnerDirectory struct {
-	store.Store
+	unsupportedRunStore
 	toks []types.APIToken
 	wss  []types.Workspace
 }
@@ -756,7 +794,7 @@ func TestPutSecret_RowFailureIsAudited(t *testing.T) {
 func TestPutSecret_GuardedWriteAtCapacityIsARetry(t *testing.T) {
 	sec := &memSecrets{m: map[string][]byte{}}
 	_, srv := secretsRBACServer(t, sec)
-	srv.cfg.Store = &gapCovSharer{Store: newAuthzStore(), refuse: fmt.Errorf("store: guarded write: %w (8 in use)", db.ErrLockNoCapacity)}
+	srv.cfg.Store = &gapCovSharer{unsupportedRunStore: unsupportedRunStore{Store: newAuthzStore()}, refuse: fmt.Errorf("store: guarded write: %w (8 in use)", db.ErrLockNoCapacity)}
 	srv.router = srv.routes()
 	alice := ssoSession(t, "alice", "alice@corp.example", oidc.RoleUser) // a member: the operator namespace has no owner to guard
 	w := doSSO(t, srv, http.MethodPut, "/api/v1/secrets/npm-token", alice, `{"value":"npm-at-capacity-value-000000"}`)

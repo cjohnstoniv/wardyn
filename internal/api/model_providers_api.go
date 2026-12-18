@@ -109,6 +109,9 @@ func (s *Server) handlePutModelProviders(w http.ResponseWriter, r *http.Request)
 	if !decodeStrict(w, r, &body) {
 		return
 	}
+	if refuseReceivedHeaderNames(w, &body, "invalid model providers: ") {
+		return
+	}
 	block := normalizeModelProviders(&body)
 	ctx := r.Context()
 	// The private-endpoint advisory reads the stored InternalHosts, which this door's body does not carry.
@@ -261,6 +264,7 @@ func stillDefaultRefusal(roster *types.AgentProviders, block *types.ModelProvide
 func modelProviderAuditData(before, after types.ModelProviders) map[string]any {
 	ids, kinds, pairs, disabled, pins, changed := []string{}, []string{}, []string{}, []string{}, []string{}, []string{}
 	rekinded, identity, unbound, grants, modelsChanged := []string{}, []string{}, []string{}, []string{}, []string{}
+	keyGrants := []string{}
 	models := map[string]int{}
 	prior, priorByID := map[string]types.ModelProvider{}, map[string]types.ModelProvider{}
 	for _, p := range before.Providers {
@@ -291,6 +295,9 @@ func modelProviderAuditData(before, after types.ModelProviders) map[string]any {
 		}
 		if p.OIDC != nil && p.OIDC.ServiceGrant != nil { // the providers that carry a service grant
 			grants = append(grants, p.ID)
+			if p.OIDC.ServiceGrant.ClientAuth == types.ServiceGrantClientAuthPrivateKeyJWT {
+				keyGrants = append(keyGrants, p.ID)
+			}
 		}
 		if old, ok := priorByID[p.ID]; ok && old.Kind != p.Kind {
 			rekinded = append(rekinded, p.ID)
@@ -302,7 +309,7 @@ func modelProviderAuditData(before, after types.ModelProviders) map[string]any {
 			modelsChanged = append(modelsChanged, p.ID)
 		}
 	}
-	for _, l := range [][]string{ids, kinds, pairs, disabled, pins, changed, rekinded, identity, unbound, grants, modelsChanged} {
+	for _, l := range [][]string{ids, kinds, pairs, disabled, pins, changed, rekinded, identity, unbound, grants, keyGrants, modelsChanged} {
 		slices.Sort(l)
 	}
 	data := map[string]any{
@@ -320,6 +327,9 @@ func modelProviderAuditData(before, after types.ModelProviders) map[string]any {
 	}
 	if len(grants) > 0 { // absent unless a provider carries a service grant
 		data["service_grant"] = grants
+	}
+	if len(keyGrants) > 0 { // absent unless a service grant authenticates with a key (private_key_jwt)
+		data["service_grant_key"] = keyGrants
 	}
 	if len(models) > 0 { // how many models each listing provider lists; absent when none lists any
 		data["models"] = models

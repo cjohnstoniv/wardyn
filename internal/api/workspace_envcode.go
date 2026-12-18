@@ -43,7 +43,7 @@ func (s *Server) handleWriteEnvAsCode(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ws, ok := s.getWorkspaceOr404(w, r, id)
+	ws, ok := s.getWorkspaceUnchecked(w, r, id)
 	if !ok {
 		return
 	}
@@ -95,7 +95,7 @@ func (s *Server) handleWriteEnvAsCode(w http.ResponseWriter, r *http.Request) {
 // CURRENT scanned profile. Shared by handleWriteEnvAsCode and
 // handleGetEnvAsCode so the two generations can never drift. It writes its own
 // error response (422 when the workspace has no scanned profile, 500 when the
-// generator fails) and returns ok=false, mirroring getWorkspaceOr404.
+// generator fails) and returns ok=false, mirroring getWorkspaceUnchecked.
 func (s *Server) envAsCodeFor(w http.ResponseWriter, r *http.Request, ws types.Workspace) (map[string]string, bool) {
 	profile, ok := workspaceProfile(ws)
 	if !ok {
@@ -137,7 +137,7 @@ func (s *Server) envAsCodeFor(w http.ResponseWriter, r *http.Request, ws types.W
 // `FROM <base_image.image>` registry coordinate redactWorkspaceForRead blanks,
 // the site-config artifact redirects (artifactBaseURLs) GET /site-config
 // withholds from members, and the setup commands. A committable response has no
-// useful projection. getWorkspaceAuthorized's population is exactly
+// useful projection. getWorkspaceForWrite's population is exactly
 // workspaceReadFull, with the right refusals (403 for an operator-owned row, the
 // byte-identical 404 for another member's).
 func (s *Server) handleGetEnvAsCode(w http.ResponseWriter, r *http.Request) {
@@ -145,7 +145,7 @@ func (s *Server) handleGetEnvAsCode(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ws, ok := s.getWorkspaceAuthorized(w, r, id)
+	ws, ok := s.getWorkspaceForWrite(w, r, id)
 	if !ok {
 		return
 	}
@@ -195,19 +195,15 @@ func denyOpenedRoot(root *os.Root) error {
 	return nil
 }
 
-// writeEnvAsCode writes generated env-as-code files under root, returning the
-// subset of keys it left untouched because they already existed. Paths are
-// the fixed, safe outputs of EmitEnvAsCode.
-// Every write goes through os.Root, which refuses to traverse or land on a
-// symlink escaping root: the sandbox agent (and any imported repo) can write
-// this tree, so `<root>/AGENTS.md -> ~/.bashrc` would otherwise truncate an
-// operator file. The lexical check is only a cheap first gate against `..`.
-// An existing file is left alone and reported (skipped) UNLESS it is byte-identical to
-// what Wardyn would write now: .devcontainer/Dockerfile, AGENTS.md and the artifact
-// config files (.npmrc, NuGet.Config, .cargo/config.toml) are all places an operator keeps
-// hand-written content, and keying on existence alone would permanently block the
-// regenerate path for a file Wardyn wrote itself. A file whose name an existing entry matches apart
-// from letter case is left alone and reported the same way.
+// writeEnvAsCode writes generated env-as-code files under root, returning the subset of keys it left untouched because
+// they already existed. Paths are the fixed, safe outputs of EmitEnvAsCode. Every write goes through os.Root, which
+// refuses to traverse or land on a symlink escaping root: the sandbox agent (and any imported repo) can write this tree,
+// so `<root>/AGENTS.md -> ~/.bashrc` would otherwise truncate an operator file. The lexical check is only a cheap first
+// gate against `..`. An existing file is left alone and reported (skipped) UNLESS it is byte-identical to what Wardyn
+// would write now: .devcontainer/Dockerfile, AGENTS.md and the artifact config files (.npmrc, NuGet.Config,
+// .cargo/config.toml) are places an operator keeps hand-written content, and keying on existence alone would permanently
+// block the regenerate path for a file Wardyn wrote itself. A file whose name an existing entry matches apart from letter
+// case is left alone and reported the same way.
 func writeEnvAsCode(rootPath string, files map[string]string) ([]string, error) {
 	cleanRoot := filepath.Clean(rootPath)
 	if err := runner.ValidateMountSource(cleanRoot); err != nil {

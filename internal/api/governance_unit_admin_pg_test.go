@@ -474,6 +474,33 @@ func TestUnitAdminCheckWithinScope(t *testing.T) {
 	}
 }
 
+// TestUnitAdminCheckHiddenHomeAnswersTheSameWhetherItComposesOrFails: a unit admin's check of a person whose
+// home is a unit they do not govern answers 200 with no effective walls, and the same body, whether that
+// home's policy composes or its composition fails (here, a chain deeper than the configured depth).
+func TestUnitAdminCheckHiddenHomeAnswersTheSameWhetherItComposesOrFails(t *testing.T) {
+	e := newUnitAdminEnv(t, false)
+	hidden := e.child(e.b)
+	person := e.fresh("sub-ua-hidden-home")
+	treeMember(t, e.govEnv, hidden, types.CapabilitySubjectUser, person, 1, true)
+	treeMember(t, e.govEnv, e.a1, types.CapabilitySubjectUser, person, 1, false)
+	check := `{"user_subjects":["` + person + `"]}`
+	composes := e.call(e.adminA, http.MethodPost, "/api/v1/governance/check", check)
+	if _, err := e.pg.PutSiteConfig(context.Background(), types.SiteConfig{GovernanceMaxDepth: new(1)}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = e.pg.PutSiteConfig(context.Background(), types.SiteConfig{}) })
+	fails := e.call(e.adminA, http.MethodPost, "/api/v1/governance/check", check)
+	for name, w := range map[string]*httptest.ResponseRecorder{"composing": composes, "failing": fails} {
+		var got governanceCheckResponse
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Effective != nil {
+			t.Errorf("check with a hidden home that is %s = %d %s, want 200 and no effective walls", name, w.Code, w.Body)
+		}
+	}
+	if composes.Body.String() != fails.Body.String() {
+		t.Errorf("a hidden home answers differently: composing %s, failing %s", composes.Body, fails.Body)
+	}
+}
+
 // TestUnitAdminCheckRunInOutsideScope: a unit admin's run_in of a unit they do not govern answers as a
 // unit that is not the person's does, so the check does not tell them whether the person is in it.
 // ua-a's admin naming ua-b for a person in ua-a1 and ua-b, for one in ua-a1 only, and naming a unit no

@@ -28,8 +28,10 @@ var permissionRank = map[string]int{"read": 1, "write": 2, "admin": 3}
 
 // clampGitHubPermissions intersects requested permissions DOWN to the
 // branch-confinement ceiling. Keys outside the ceiling are dropped (fail
-// closed); values stronger than the ceiling are reduced to it. The ceiling's
-// metadata:read is always included so clone/fetch works. This NEVER widens.
+// closed); values stronger than the ceiling are reduced to it; a key whose level
+// is not read, write or admin (empty, "none", anything else) is left out, so it
+// holds nothing. The ceiling's metadata:read is always included so clone/fetch
+// works. This NEVER widens.
 func clampGitHubPermissions(requested map[string]string) map[string]string {
 	out := map[string]string{"metadata": "read"}
 	for perm, maxLevel := range githubPermissionCeiling {
@@ -37,28 +39,26 @@ func clampGitHubPermissions(requested map[string]string) map[string]string {
 		if !ok {
 			continue
 		}
-		out[perm] = minLevel(req, maxLevel)
+		if level, ok := minLevel(req, maxLevel); ok {
+			out[perm] = level
+		}
 	}
 	return out
 }
 
-// minLevel returns the weaker of two access levels (read < write < admin),
-// defaulting unknown levels to "read" (fail closed).
-func minLevel(a, b string) string {
+// minLevel returns the weaker of two access levels (read < write < admin). A
+// level outside those three has no rank, so it grants nothing: ok is false and
+// the caller leaves the permission out.
+func minLevel(a, b string) (level string, ok bool) {
 	ra, oka := permissionRank[a]
 	rb, okb := permissionRank[b]
-	if !oka {
-		ra = 1
-		a = "read"
-	}
-	if !okb {
-		rb = 1
-		b = "read"
+	if !oka || !okb {
+		return "", false
 	}
 	if ra <= rb {
-		return a
+		return a, true
 	}
-	return b
+	return b, true
 }
 
 // ttlFor returns the minted credential TTL, clamped to defaultMaxTTL. A zero or

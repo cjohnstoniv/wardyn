@@ -28,6 +28,7 @@ import {
 } from "./policy-panel";
 import type { PolicyGrade, RunPolicySpec } from "../../lib/types";
 import { setField } from "../../../test/set-field";
+import { POLICY_DOCUMENT } from "./copy/policy-document";
 
 // A real-shaped medium grade (composer.Grade of a CC2 spec) — the default the
 // meter resolves unless a test overrides it.
@@ -270,7 +271,7 @@ describe("PolicyPanel — live derivations", () => {
     await user.click(screen.getByTestId("policy-template-menu"));
     await user.click(await screen.findByTestId("policy-template-allow-all"));
 
-    expect(screen.getByText("Allow-all egress (block-list only)")).toBeInTheDocument();
+    expect(screen.getByText(POLICY_DOCUMENT.ALLOW_ALL)).toBeInTheDocument();
     expect(screen.getByText("Runs until stopped")).toBeInTheDocument();
   });
 });
@@ -347,9 +348,9 @@ describe("PolicyPanel — run instance extras", () => {
     expect(screen.getByText("policy picker")).toBeInTheDocument();
     expect(screen.queryByLabelText(/^Spec \(/)).toBeNull();
 
-    await user.click(screen.getByRole("button", { name: /custom policy/i }));
+    await user.click(screen.getByRole("radio", { name: /custom policy/i }));
     expect(onModeChange).toHaveBeenCalledWith("custom");
-    await user.click(screen.getByRole("button", { name: /use the default policy/i }));
+    await user.click(screen.getByRole("radio", { name: /use the default policy/i }));
     expect(onModeChange).toHaveBeenCalledWith("default");
   });
 });
@@ -632,7 +633,7 @@ describe("PolicyPanel — one source string, YAML unless JSON is chosen", () => 
     const user = userEvent.setup();
     render(<Harness initial={COMMENTED} />);
     await user.click(screen.getByRole("button", { name: "JSON" }));
-    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Switch to JSON" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: POLICY_DOCUMENT.SWITCH_JSON }));
 
     const box = await screen.findByLabelText(/^Spec \(JSON\)/);
     expect(box).toHaveValue(JSON.stringify(read(COMMENTED), null, 2));

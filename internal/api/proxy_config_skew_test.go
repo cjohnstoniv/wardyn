@@ -31,7 +31,7 @@ import (
 // whose strict decoder refuses any key it does not know. Its key set was
 // generated at the tag by internal/egress/proxy's configKeyPaths; bump both at
 // each release.
-const previousProxyTag = "v0.10.6"
+const previousProxyTag = "v0.11.3"
 
 // refusedByPreviousProxy returns the first key in a proxy config that the
 // previous release's decoder refuses, or "" if that proxy loads it. It walks
@@ -90,9 +90,9 @@ func refusedByPreviousProxy(t *testing.T, raw []byte) string {
 // the previous proxy lacks is refused there naming the key (want), the
 // fail-closed half: dispatch hands the policy to the proxy whole, so an older
 // proxy stops the run instead of enforcing it without, say, its push rules.
-// Every key below reached v0.10.6 except the candidate allowlist, the path
-// prefixes and the model list, which load only while absent; add a case beside
-// each key a release adds.
+// Every key below reached v0.11.3 except the MCP tool pins and the laptop
+// gateway list, which load only while absent; add a case beside each key a
+// release adds.
 func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 	base := runner.ProxyConfig{RunToken: "tok", ControlPlaneURL: "https://wardynd:8443", ControlPlaneCAPEM: "ca"}
 	pushRules := base
@@ -149,12 +149,23 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 	// Only a run with a provider that declares inference paths carries the key.
 	inferencePaths := base
 	inferencePaths.InferencePaths = map[string][]types.ProviderInferencePath{"https://gw.corp.example": {{Path: "/inference/deployments/{d}/infer", Shape: "anthropic_messages"}}}
+	// Only a run whose MCP server an admin pinned carries the key.
+	mcpToolPins := base
+	mcpToolPins.MCPServers = []proxy.MCPServerConfig{{Key: "k", URL: "https://mcp.example/", ToolPins: map[string]string{"t": "sha256:" + strings.Repeat("0", 64)}}}
+	// Only a run with a provider an admin allowed on a person's managed runner carries the key.
+	laptopGateways := base
+	laptopGateways.LLMLaptopGateways = []string{"https://gw.corp.example"}
 
 	// Only a run whose outage terms differ from the default carries the key (proxyOutage).
 	outageTerms := base
 	outageTerms.Outage = &proxy.OutageConfig{AllowanceS: 1800, Strict: true}
 	// The control plane's own policy keys (outage, local folders, kernel, recording and data_out) never reach the
-	// proxy: sidecarPolicy leaves each off, so a policy that sets all of them still loads.
+	// proxy: sidecarPolicy leaves each off, so a policy that sets all of them still loads, and so does one that sets
+	// only the outage terms or only the local folder walls.
+	outagePolicy := base
+	outagePolicy.Policy = sidecarPolicy(types.RunPolicySpec{Outage: &types.OutageControls{AllowanceMinutes: 30, Strict: true}}, dispatchParams{})
+	localFoldersPolicy := base
+	localFoldersPolicy.Policy = sidecarPolicy(types.RunPolicySpec{LocalFolders: &types.LocalFolderRules{DenyPull: true}}, dispatchParams{})
 	controlPlaneKeys := base
 	controlPlaneKeys.Policy = sidecarPolicy(types.RunPolicySpec{
 		Outage:       &types.OutageControls{AllowanceMinutes: 30, Strict: true},
@@ -169,13 +180,15 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 		want string
 	}{
 		{"required fields only", base, ""},
-		{"outage terms that differ from the default", outageTerms, "outage"},
+		{"outage terms that differ from the default", outageTerms, ""},
 		{"the policy keys the control plane keeps", controlPlaneKeys, ""},
+		{"an outage policy the sidecar is not given", outagePolicy, ""},
+		{"local folder walls the sidecar is not given", localFoldersPolicy, ""},
 		{"push rules", pushRules, ""},
 		{"review hold on an unattended run", reviewHold, ""},
 		{"unattended", unattended, ""},
 		{"azure devops grant", adoGrant, ""},
-		{"an azure devops grant that signs the azure cli in", adoCLI, "ado_grant.cli_tenant_id"},
+		{"an azure devops grant that signs the azure cli in", adoCLI, ""},
 		{"a governed run's attribution", attributed, ""},
 		{"azure devops capabilities chosen by the policy", adoCaps, ""},
 		{"github capabilities chosen by the policy", ghCaps, ""},
@@ -190,13 +203,15 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 		{"port rule on", portRuleOn, ""},
 		{"port rule dry run", portRuleDryRun, ""},
 		{"a desktop VM run", vmRun, ""},
-		{"a unit's candidate allowlist", candidateOn, "egress_candidate"},
+		{"a unit's candidate allowlist", candidateOn, ""},
 		{"a credential rule with no path prefixes", ruleOnly, ""},
-		{"a credential rule narrowed to path prefixes", prefixed, "injection.path_prefixes"},
-		{"a credential rule with alias hosts", aliased, "injection.alias_hosts"},
-		{"a withheld provider grant's alias origins", aliasOrigins, "alias_origins"},
-		{"a provider's model list", providerModels, "provider_models"},
-		{"a provider's inference paths", inferencePaths, "inference_paths"},
+		{"a credential rule narrowed to path prefixes", prefixed, ""},
+		{"a credential rule with alias hosts", aliased, ""},
+		{"a withheld provider grant's alias origins", aliasOrigins, ""},
+		{"a provider's model list", providerModels, ""},
+		{"a provider's inference paths", inferencePaths, ""},
+		{"an MCP server's tool pins", mcpToolPins, "mcp_servers.tool_pins"},
+		{"a gateway allowed on a person's managed runner", laptopGateways, "llm_laptop_gateways"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw, err := runner.BuildProxyConfig(uuid.New(), tc.pc, runner.ProxyListenPort)

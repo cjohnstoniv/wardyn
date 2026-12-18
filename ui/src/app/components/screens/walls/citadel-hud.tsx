@@ -16,6 +16,7 @@ import { runPath } from "../../wardyn/console-view";
 import { WALLS_POLISH as P } from "../../wardyn/copy/walls-polish";
 import { WALLS_VIEW as V } from "../../wardyn/copy/walls-view";
 import { WALLS_CITADEL as C } from "../../wardyn/copy/walls-citadel";
+import { RadioGroup, RadioGroupItem } from "../../ui/radio-group";
 import { GlassPanel, TONE_TEXT } from "./legend";
 import { describeNode, inspectNode, ORG_NODE_ID, queueNodeId, searchOrg, UNPLACED_QUEUE_ID, type OrgAction, type OrgBuilding, type OrgFloor, type OrgModel, type OrgRoom } from "./org-model";
 import type { WallsLive, WallsPrefs, WallsQuality } from "./walls-store";
@@ -283,14 +284,19 @@ export function CitadelHud({ model, nav, prefs, live, baseCurrent, children }: C
             <button type="button" aria-pressed={prefs.reducedMotion} className={`${SWITCH} max-sm:hidden`} onClick={() => prefs.setReducedMotion(!prefs.reducedMotion)}>
               {V.REDUCED_MOTION}
             </button>
-            <div role="radiogroup" aria-label={V.QUALITY} className="flex items-center gap-1">
+            <RadioGroup
+              aria-label={V.QUALITY}
+              value={prefs.quality}
+              onValueChange={(q) => prefs.setQuality(q as WallsQuality)}
+              className="flex items-center gap-1"
+            >
               <span className="text-meta text-muted-foreground">{V.QUALITY}</span>
               {QUALITIES.map(({ q, label }) => (
-                <button key={q} type="button" role="radio" aria-checked={prefs.quality === q} className={SWITCH} onClick={() => prefs.setQuality(q)}>
+                <RadioGroupItem key={q} variant="plain" value={q} className={SWITCH}>
                   {label}
-                </button>
+                </RadioGroupItem>
               ))}
-            </div>
+            </RadioGroup>
             <button type="button" aria-pressed={nav.listView} className={`${SWITCH} max-sm:hidden`} onClick={() => nav.setListView(!nav.listView)}>
               {V.LIST_VIEW}
             </button>

@@ -23,13 +23,11 @@ import (
 	"syscall"
 	"time"
 
-	"filippo.io/age"
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/adorunpat"
 	"github.com/cjohnstoniv/wardyn/internal/api"
 	"github.com/cjohnstoniv/wardyn/internal/audit"
-	"github.com/cjohnstoniv/wardyn/internal/broker"
 	"github.com/cjohnstoniv/wardyn/internal/cliutil"
 	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/hostcapacity"
@@ -38,7 +36,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/nodump"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
-	"github.com/cjohnstoniv/wardyn/internal/secretstore"
+	"github.com/cjohnstoniv/wardyn/internal/secretstore/kek"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore/keydomain"
 	secretstorepg "github.com/cjohnstoniv/wardyn/internal/secretstore/pg" // also registers the "pg" secret store
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -194,14 +192,14 @@ func run() error {
 		return err
 	}
 	// (Validated before the DB connect on purpose: a typo'd path fails in
-	// milliseconds instead of after a 30s connect budget.)
+	// milliseconds instead of after the 90s connect budget.)
 
 	// Connect + migrate (Postgres is the only required dependency). See
 	// connectAndMigrate for the WARDYN_PG_MIGRATE_DSN role-split (DDL protection)
-	// and the separate connect/migrate timeout budgets — a fixed 30s
+	// and the separate connect/migrate timeout budgets — a fixed 90s
 	// bounds the connect, -migrate-timeout/WARDYN_MIGRATE_TIMEOUT (default 5m)
 	// bounds db.Migrate so a slow migration doesn't crash-loop the upgrade.
-	pool, err := connectAndMigrate(rootCtx, *f.dsn, *f.migrateDSN, 30*time.Second, *f.migrateTimeout, *f.allowUnknownMigrations)
+	pool, err := connectAndMigrate(rootCtx, *f.dsn, *f.migrateDSN, 90*time.Second, *f.migrateTimeout, *f.allowUnknownMigrations)
 	if err != nil {
 		return err
 	}
@@ -322,7 +320,7 @@ func run() error {
 	// Token broker: GitHub minter only when the App credentials are present;
 	// otherwise github_token grants fail closed at mint with a clear error.
 	// The broker shares maskedRec so its credential.* events fan out to SIEM.
-	gh := buildGitHubMinter(secrets)
+	gh, ghListFiles := buildGitHubMinters(secrets, store.NewPG(pool))
 	brk := buildBroker(pool, secrets, maskedRec, idp, gh, maskReg, *f.trustDomain, fan, func(ctx context.Context, ev types.AuditEvent) (types.AuditEvent, error) {
 		return prepareRunnerAudit(ctx, ev, maskingRecorder{reg: maskReg, scope: maskScopes}, sealSrc)
 	})
@@ -334,7 +332,12 @@ func run() error {
 	// Approval FSM service (adapter over internal/approval + internal/store).
 	// FIX #5: wired with maskedRec (masked + SIEM fanout), matching idp/broker —
 	// approval.decide events now reach file/webhook/syslog sinks, not just Postgres.
-	approvals := &approvalService{st: approvalStore{PG: store.NewPG(pool), rec: maskedRec}}
+	// Its store carries the SIEM sink too: the rows it writes inside its own
+	// transactions (a held push's path list row among them) reach the sinks
+	// after their commit, as the server store's do.
+	approvalPG := store.NewPG(pool)
+	approvalPG.SIEM = siem
+	approvals := &approvalService{st: approvalStore{PG: approvalPG, rec: maskedRec}}
 
 	// Member local_dir + user-drive mount ceilings (the section-(c) ceiling and
 	// its one-level-up sibling). Parsed at boot so a malformed root fails closed
@@ -365,7 +368,8 @@ func run() error {
 	// The gated AWS SSO endpoint test hatch — see resolveAWSSSOEndpointOverride.
 	awsSSOEndpointOverride, err := resolveAWSSSOEndpointOverride(f)
 	awsSigV4Required, sigV4Err := resolveAWSSigV4Required(f)
-	if err = errors.Join(mtlsErr, err, sigV4Err); err != nil {
+	awsSignInServer, signInErr := resolveAWSSignIn(f)
+	if err = errors.Join(mtlsErr, err, sigV4Err, signInErr); err != nil {
 		return err
 	}
 
@@ -457,8 +461,11 @@ func run() error {
 		// configured, which omits the row.
 		GitHubRulesets: gh,
 		GitHubBranches: gh,
-		Audit:          maskedRec,
-		AuditStrict:    strictAuditRecorder(*f.auditStrict, pool, fan, maskReg, sealSrc, maskScopes),
+		// The list reader is a minter of its own, on the guarded transport, so the shared one's mints, branch
+		// lists and ruleset checks travel as they always have.
+		GitHubListFiles: ghListFiles,
+		Audit:           maskedRec,
+		AuditStrict:     strictAuditRecorder(*f.auditStrict, pool, fan, maskReg, sealSrc, maskScopes),
 		RunnerAuditPrepare: func(ctx context.Context, ev types.AuditEvent) (types.AuditEvent, error) {
 			return prepareRunnerAudit(ctx, ev, maskingRecorder{reg: maskReg, scope: maskScopes}, sealSrc)
 		},
@@ -545,6 +552,7 @@ func run() error {
 		AWSSSOProxyInject:             api.ResolveAWSSSOProxyInject(*f.awsSSOProxyInject),
 		AWSSigV4AtProxy:               api.ResolveAWSSigV4AtProxy(*f.awsSigV4AtProxy),
 		AWSSigV4Required:              awsSigV4Required,
+		AWSSignInServer:               awsSignInServer,
 		AWSSSORefresh:                 f.ssoRefresh.tuning(),
 		HarnessLoginCPUMillis:         *f.harnessLoginCPUMillis,
 		HarnessLoginMemoryMiB:         *f.harnessLoginMemoryMiB,
@@ -629,6 +637,7 @@ func run() error {
 		ComputerFolders:      *f.computerFolders,
 		APITokenMaxTTL:       *f.apiTokenMaxTTL,
 		ServiceTokenMaxTTL:   orZero(f.serviceTokenMaxTTL),
+		ServiceTokenWarnDays: orZero(f.serviceTokenWarnDays),
 		CLISignIn:            f.cliSignIn.config(*f.oidcRedirectURL),
 		RoleStampTTL:         *f.roleStampTTL,
 		// The SSH gateway's established-connection ceiling and per-source handshake bound.
@@ -642,8 +651,9 @@ func run() error {
 		GovernanceMinApprovals: *f.governanceMinApprovals,
 		// UI-sandbox gateway (pillar 4): same "empty = off" shape as SSH above —
 		// UISessionKey is nil unless -ui-sandbox-listen is set, and the gateway
-		// checks both.
-		UIListenAddr:     *f.uiListen,
+		// checks both. The address as written names the fallback URLs' host;
+		// the socket is bound at the pinned one (pinListenFlags).
+		UIListenAddr:     f.uiListenTyped,
 		UIAdvertiseURL:   *f.uiAdvertise,
 		UIOriginTemplate: *f.uiOriginTemplate,
 		UISessionTTL:     *f.uiSessionTTL,
@@ -780,6 +790,11 @@ func refusePlaintextListen(flagName, listen string, posture tlsPosture, allowPla
 	if posture.secureCookies || allowPlaintextListen || !listenBindsSpecificRoutable(listen) {
 		return nil
 	}
+	if listenNameUnresolved(listen) {
+		return fmt.Errorf("refusing to start: serving plaintext HTTP but the host name in the %s address %q did not resolve, so it cannot be shown not to bind a specific non-loopback interface — "+
+			"use an IP address or a name that resolves, configure WARDYN_TLS_CERT/WARDYN_TLS_KEY for built-in TLS, set WARDYN_TLS_TERMINATED=true behind a TLS-terminating reverse proxy, "+
+			"or explicitly set WARDYN_LISTEN_ALLOW_PLAINTEXT=true to override", flagName, listen)
+	}
 	return fmt.Errorf("refusing to start: serving plaintext HTTP but the %s address %q binds a specific non-loopback interface — "+
 		"every credential and cookie it speaks would travel in cleartext to any LAN/WAN peer; "+
 		"configure WARDYN_TLS_CERT/WARDYN_TLS_KEY for built-in TLS, set WARDYN_TLS_TERMINATED=true behind a TLS-terminating reverse proxy, "+
@@ -862,13 +877,13 @@ func parseConfinementMap(s string) (map[types.ConfinementClass]string, error) {
 	return out, nil
 }
 
-// genAndPrintAgeKey writes a freshly-generated age X25519 identity
-// (AGE-SECRET-KEY-...) to w. It is the body of the -gen-age-key early-exit flag,
+// genAndPrintAgeKey writes a freshly-generated hybrid post-quantum age key
+// (AGE-SECRET-KEY-PQ-1...) to w. It is the body of the -gen-age-key early-exit flag,
 // extracted so it is unit-testable without standing up the daemon. The printed
 // key is what an operator sets as WARDYN_AGE_KEY to make the secret store durable
-// (buildSecretStore parses it via age.ParseX25519Identity).
+// (buildSecretStore parses it via kek.ParseAgeKey).
 func genAndPrintAgeKey(w io.Writer) error {
-	id, err := age.GenerateX25519Identity()
+	id, err := kek.GenerateAgeKey()
 	if err != nil {
 		return fmt.Errorf("generate age identity: %w", err)
 	}
@@ -901,30 +916,6 @@ func defaultLocalOperator() string {
 		}
 	}
 	return "local:operator"
-}
-
-// buildGitHubMinter arms the LAZY GitHub minter: it reads the App credentials
-// (github-app-id / github-app-key) on the FIRST mint, not here, so adding those
-// secrets after boot no longer needs a wardynd restart before github_token
-// grants can mint. A github_token grant that reaches mint with the secrets still
-// absent fails closed with a clear error. Construction only validates the secret
-// NAMES; an error there is logged, not fatal.
-// secrets is the raw (operator-namespace) store, never a caller's .For(owner)
-// view — the GitHub App credential is operator-provisioned, not per-member.
-func buildGitHubMinter(secrets secretstore.Store) broker.GitHubMinter {
-	gh, err := broker.NewGitHubMinter(secrets, broker.GitHubMinterConfig{
-		AppIDSecret:      secretGitHubAppID,
-		PrivateKeySecret: secretGitHubAppKey,
-	})
-	if err != nil {
-		slog.Warn("wardynd: github minter unavailable (github_token grants will fail closed)", slog.Any("err", err))
-		return nil
-	}
-	slog.Info("wardynd: lazy github minter armed; App credentials are read on first mint (no restart needed after adding them)",
-		slog.String("app_id_secret", secretGitHubAppID),
-		slog.String("app_key_secret", secretGitHubAppKey),
-	)
-	return gh
 }
 
 // closeRunner stops the runner's background work, such as the k8s canary re-check loop, when the

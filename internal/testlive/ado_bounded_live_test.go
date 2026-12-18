@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/adoscope"
+	"github.com/cjohnstoniv/wardyn/internal/cliutil"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
@@ -75,8 +76,8 @@ echo branch-deleted=ok
 code=$(curl -sS -o /dev/null -w '%%{http_code}' -X POST -H 'Content-Type: application/json' \
   -d '{"name":"wardyn-live-must-not-exist"}' %[3]s)
 echo "above-ceiling=$code"; test "$code" = 403 || exit 17
-`, shellQuote(projectURL+"/_apis/git/repositories?api-version=7.1"), shellQuote(repoURL),
-		shellQuote(projectURL+"/_apis/git/repositories?api-version=7.1"))
+`, cliutil.ShellQuote(projectURL+"/_apis/git/repositories?api-version=7.1"), cliutil.ShellQuote(repoURL),
+		cliutil.ShellQuote(projectURL+"/_apis/git/repositories?api-version=7.1"))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()

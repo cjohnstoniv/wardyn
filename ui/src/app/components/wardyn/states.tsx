@@ -8,6 +8,7 @@ import { AlertTriangle, RotateCw } from "lucide-react";
 import { Button } from "../ui/button";
 import { cn } from "../ui/utils";
 import { HttpError, TIMEOUT_STATUS } from "../../lib/api/core";
+import { Notice } from "./notice";
 
 // #457 (docs/design/signin-first-contact-canon.md): ErrorState's default
 // message was "We couldn't reach the Wardyn control plane. Please try
@@ -202,12 +203,9 @@ export function TruncatedNote({
 }) {
   if (count < cap) return null;
   return (
-    <div className="mb-4 flex items-center gap-2 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2 text-xs text-warning">
-      <AlertTriangle className="size-3.5 shrink-0" />
-      <span>
-        {children ?? `Showing the first ${cap} (truncated) — search and filters here cover only this window.`}
-      </span>
-    </div>
+    <Notice tone="warning" compact className="mb-4">
+      {children ?? `Showing the first ${cap} (truncated) — search and filters here cover only this window.`}
+    </Notice>
   );
 }
 

@@ -27,6 +27,8 @@ describe("workloadPhase", () => {
   it.each([
     ["a running run", {}, "running"],
     ["a running run with a healthy service", { state: "RUNNING/healthy" }, "running"],
+    ["a paused run", { state: "PAUSED" }, "paused"],
+    ["a paused run whose health reads unknown", { state: "PAUSED/unknown" }, "paused"],
     ["a service whose health fails", { state: "RUNNING/unhealthy" }, "unhealthy"],
     ["a run waiting for a slot", { state: "QUEUED" }, "queued"],
     ["a run still starting", { state: "STARTING" }, "queued"],

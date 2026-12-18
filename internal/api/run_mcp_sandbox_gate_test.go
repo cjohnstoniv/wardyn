@@ -23,7 +23,6 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -38,7 +37,7 @@ func localInline(name string) types.ComponentRef {
 
 // mcpSiteStore answers the site config, or fails to.
 type mcpSiteStore struct {
-	store.Store
+	unsupportedRunStore
 	site types.SiteConfig
 	err  error
 }
@@ -270,7 +269,7 @@ func TestMCPOwnSandboxSwitchAtSaveAndAdmission(t *testing.T) {
 			t.Errorf("%+v save: %q %q", tc, reason, msg)
 		}
 		if refusal == nil || refusal.status != http.StatusUnprocessableEntity || refusal.body.Reason != reasonMCPOwnSandboxOff ||
-			refusal.body.Error != "MCP servers that start from a command are turned off here. Remove files, or ask an administrator." {
+			refusal.body.Error != "MCP servers that start from a command are turned off here. Remove own-files, or ask an administrator." {
 			t.Errorf("%+v gate: %+v", tc, refusal)
 		}
 	}
@@ -422,7 +421,7 @@ func TestSetupStatusLocalMCPServers(t *testing.T) {
 			srv := carrierServer(t, localMCPSite("on"), nil, nil)
 			if tc.readErr {
 				h := newHarness(t)
-				cfg := baseTestConfig(h, siteErrCapStore{&capStore{Store: r3IntegStore{}, site: localMCPSite("on")}})
+				cfg := baseTestConfig(h, siteErrCapStore{&capStore{unsupportedRunStore: unsupportedRunStore{Store: r3IntegStore{}}, site: localMCPSite("on")}})
 				cfg.OIDC = &oidc.Authenticator{}
 				cfg.ADOEntra = adoTestEntraSource
 				cfg.Secrets = &memSecrets{m: map[string][]byte{}}

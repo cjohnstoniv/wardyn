@@ -10,10 +10,12 @@
 // Wardyn copies the folder in before the agent starts and, Both ways, brings changes back when the run ends.
 
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, Lock, TriangleAlert } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Button } from "../../../../ui/button";
 import { cn } from "../../../../ui/utils";
+import { RadioGroup, RadioGroupItem } from "../../../../ui/radio-group";
 import { Chip } from "../../../../wardyn/primitives";
 import { NR_FILES } from "../../../../wardyn/copy/new-run/files";
 import { NR_SHARED } from "../../../../wardyn/copy/new-run/shared";
@@ -22,11 +24,13 @@ import { HttpError } from "../../../../../lib/api/core";
 import { runners as runnersApi } from "../../../../../lib/api/runners";
 import { setup as setupApi } from "../../../../../lib/api/setup";
 import { fmtBytes, relativeTime } from "../../../../../lib/format";
+import { queryClient } from "../../../../../lib/query-client";
 import type { RunnerView } from "../../../../../lib/types/runners";
 import type { RunLocalFolderInput } from "../../../../../lib/types/run-create";
 import type { RunIntent } from "../../draft/run-intent";
 import { withKeys } from "../../lenses/lens-keys";
 import { KindTile, PathText } from "./kind-visuals";
+import { Notice as WardynNotice } from "../../../../wardyn/notice";
 
 /** Where the folder lands when the person names no other place (internal/api sshSyncDefaultDir). */
 export const COMPUTER_DEFAULT_DIR = "/home/agent/work";
@@ -53,41 +57,41 @@ export interface ComputerFoldersLookup {
 
 /** WARDYN_COMPUTER_FOLDERS as /setup/status says it. Loading and failed are both "unknown"; only a read that said false is a no. */
 export function useComputerFoldersAllowed(): ComputerFoldersLookup {
-  const [allowed, setAllowed] = React.useState<boolean>();
-  const [failed, setFailed] = React.useState(false);
-  const [attempt, setAttempt] = React.useState(0);
-  React.useEffect(() => {
-    let alive = true;
-    setFailed(false);
-    setupApi.getSetupStatus()
-      .then((s) => {
-        if (!alive) return;
+  const readId = React.useId();
+  const key = React.useMemo(() => ["computer-folders", "allowed", readId], [readId]);
+  const read = useQuery(
+    {
+      queryKey: key,
+      queryFn: async () => {
+        const s = await setupApi.getSetupStatus();
         // The status read's own fallback (unreachable) carries no setting at all: a failed read, never a no.
-        if (s.unreachable) setFailed(true);
-        else setAllowed(s.runner.computer_folders === true);
-      })
-      .catch(() => alive && setFailed(true));
-    return () => {
-      alive = false;
-    };
-  }, [attempt]);
-  const retry = React.useCallback(() => setAttempt((n) => n + 1), []);
-  return { allowed, failed, retry };
+        if (s.unreachable) throw new Error("setup status unreachable");
+        return s.runner.computer_folders === true;
+      },
+    },
+    queryClient,
+  );
+  const { refetch } = read;
+  // Drop a read still out, as the old effect did, or a retry joins it and waits out its timeout.
+  const retry = React.useCallback(
+    () => void queryClient.cancelQueries({ queryKey: key, exact: true }).then(() => refetch()),
+    [key, refetch],
+  );
+  // A failed read keeps the last answer, and a retry under way is not a failure.
+  return { allowed: read.data, failed: read.isError && !read.isFetching, retry };
 }
 
 /** The person's own claimed runners that share folders; null while loading. */
 function useFolderRunners(): { list: RunnerView[] | null; error?: string } {
-  const [state, setState] = React.useState<{ list: RunnerView[] | null; error?: string }>({ list: null });
-  React.useEffect(() => {
-    let alive = true;
-    runnersApi.listMine()
-      .then((all) => alive && setState({ list: all.filter((r) => r.state === "claimed" && r.folders === true) }))
-      .catch((e: unknown) => alive && setState({ list: [], error: e instanceof Error ? e.message : String(e) }));
-    return () => {
-      alive = false;
-    };
-  }, []);
-  return state;
+  const readId = React.useId();
+  const key = React.useMemo(() => ["computer-folders", "runners", readId], [readId]);
+  const read = useQuery(
+    { queryKey: key, queryFn: () => runnersApi.listMine().then((all) => all.filter((r) => r.state === "claimed" && r.folders === true)) },
+    queryClient,
+  );
+  if (read.data) return { list: read.data };
+  if (read.isError) return { list: [], error: read.error instanceof Error ? read.error.message : String(read.error) };
+  return { list: null };
 }
 
 /** Sets the run's computer folder. */
@@ -103,12 +107,17 @@ export function clearLocalFolder(intent: RunIntent): RunIntent {
 }
 
 function Notice({ title, body, tone = "muted", children }: { title: string; body?: string; tone?: "muted" | "danger"; children?: React.ReactNode }) {
+  if (tone === "danger") {
+    return (
+      <WardynNotice tone="danger" role="alert" title={title}>
+        {body && <p>{body}</p>}
+        {children}
+      </WardynNotice>
+    );
+  }
   return (
-    <div role={tone === "danger" ? "alert" : "status"} className={cn("flex flex-col gap-1.5 rounded-[10px] border px-3.5 py-3", tone === "danger" ? "border-danger bg-danger-subtle" : "border-border bg-muted")}>
-      <strong className="flex items-center gap-1.5 text-sm font-semibold">
-        {tone === "danger" && <TriangleAlert className="size-3.5 flex-none text-danger" aria-hidden="true" />}
-        {title}
-      </strong>
+    <div role="status" className="flex flex-col gap-1.5 rounded-[10px] border border-border bg-muted px-3.5 py-3">
+      <strong className="flex items-center gap-1.5 text-sm font-semibold">{title}</strong>
       {body && <p className="text-body text-muted-foreground">{body}</p>}
       {children}
     </div>
@@ -129,39 +138,36 @@ export function ComputerChoose({ value, onChange, onNotNow }: {
   const [runnerId, setRunnerId] = React.useState<string | null>(value?.runnerId ?? null);
   const runner = online.find((r) => r.id === runnerId) ?? online[0];
   const [dir, setDir] = React.useState("");
-  const [roots, setRoots] = React.useState<string[]>([]);
-  const [listing, setListing] = React.useState<{ dir: string; folders: FolderEntry[] } | null>(null);
-  const [failure, setFailure] = React.useState<{ reason: string; message: string } | null>(null);
-  const [survey, setSurvey] = React.useState<{ path: string; survey?: FolderSurvey; error?: string } | null>(null);
   const runnerKey = runner?.id ?? "";
-
-  React.useEffect(() => {
-    if (!runnerKey) return;
-    let alive = true;
-    setFailure(null);
-    computerFolders.list(runnerKey, dir)
-      .then((l) => {
-        if (!alive) return;
-        setListing({ dir, folders: l.folders });
-        if (!dir) setRoots(l.folders.map((f) => f.path));
-      })
-      .catch((e: unknown) => alive && setFailure({ reason: e instanceof HttpError ? e.reason : "", message: e instanceof Error ? e.message : String(e) }));
-    return () => {
-      alive = false;
-    };
-  }, [runnerKey, dir]);
+  const readId = React.useId();
+  // The runner's top folders are read for as long as a runner is chosen, so a deeper folder still knows where it began;
+  // while the folder shown is the top one the two reads are one.
+  const listKey = (at: string) => ["computer-folders", "list", readId, runnerKey, at];
+  const readList = (at: string) => ({
+    queryKey: listKey(at),
+    queryFn: () => computerFolders.list(runnerKey, at).then((l) => l.folders),
+    enabled: !!runnerKey,
+  });
+  const top = useQuery(readList(""), queryClient);
+  const here = useQuery(readList(dir), queryClient);
+  const roots = React.useMemo(() => (top.data ?? []).map((f) => f.path), [top.data]);
+  const folders = here.data;
+  const failure = here.error ? { reason: here.error instanceof HttpError ? here.error.reason : "", message: here.error instanceof Error ? here.error.message : String(here.error) } : null;
 
   const picked = value && value.runnerId === runnerKey ? value.path : "";
-  React.useEffect(() => {
-    if (!runnerKey || !picked) return;
-    let alive = true;
-    computerFolders.list(runnerKey, picked, true)
-      .then((l) => alive && setSurvey({ path: picked, survey: l.survey }))
-      .catch((e: unknown) => alive && setSurvey({ path: picked, error: e instanceof Error ? e.message : String(e) }));
-    return () => {
-      alive = false;
-    };
-  }, [runnerKey, picked]);
+  const surveyRead = useQuery(
+    {
+      queryKey: ["computer-folders", "survey", readId, runnerKey, picked],
+      queryFn: () => computerFolders.list(runnerKey, picked, true).then((l) => l.survey ?? null),
+      enabled: !!runnerKey && !!picked,
+    },
+    queryClient,
+  );
+  const seen = surveyRead.error
+    ? { error: surveyRead.error instanceof Error ? surveyRead.error.message : String(surveyRead.error), survey: undefined }
+    : surveyRead.data
+      ? { survey: surveyRead.data, error: undefined }
+      : null;
 
   if (folderRunners === null) return <p className="text-sm text-muted-foreground" aria-busy="true">…</p>;
   if (folderRunners.length === 0) {
@@ -191,7 +197,6 @@ export function ComputerChoose({ value, onChange, onNotNow }: {
   const root = roots.find((r) => dir === r || dir.startsWith(`${r}/`));
   const crumbs = root ? [root, ...dir.slice(root.length).split("/").filter(Boolean).map((_, i, all) => `${root}/${all.slice(0, i + 1).join("/")}`)] : [];
   const pick = (f: FolderEntry) => onChange({ runnerId: runner.id, runner: runner.name, path: f.path, name: f.name });
-  const seen = survey && survey.path === picked ? survey : null;
 
   return (
     <div className="flex flex-col gap-3">
@@ -227,7 +232,13 @@ export function ComputerChoose({ value, onChange, onNotNow }: {
         ))}
       </nav>
       {failure && failure.reason !== COMPUTER_RUNNER_OFFLINE && <p role="alert" className="text-sm text-danger">{failure.message}</p>}
-      <div role="radiogroup" aria-label={NR_FILES.COMPUTER_TITLE} className="overflow-hidden rounded-[9px] border border-border">
+      <RadioGroup
+        name="nr-computer-folder"
+        aria-label={NR_FILES.COMPUTER_TITLE}
+        value={picked}
+        onValueChange={(path) => { const f = (folders ?? []).find((x) => x.path === path); if (f) pick(f); }}
+        className="block overflow-hidden rounded-[9px] border border-border"
+      >
         <div className="grid grid-cols-[18px_minmax(0,1fr)_72px_80px_28px] gap-2.5 border-b border-border bg-muted px-[13px] py-1.5 text-xs font-semibold text-muted-foreground" aria-hidden="true">
           <span />
           <span>{NR_FILES.COMPUTER_COL_NAME}</span>
@@ -235,11 +246,11 @@ export function ComputerChoose({ value, onChange, onNotNow }: {
           <span className="text-right">{NR_FILES.COMPUTER_COL_SIZE}</span>
           <span />
         </div>
-        {(listing?.dir === dir ? listing.folders : []).map((f) => (
+        {(folders ?? []).map((f) => (
           <div key={f.path} className={cn("grid grid-cols-[18px_minmax(0,1fr)_72px_80px_28px] items-center gap-2.5 border-b border-border px-[13px] py-2 text-sm last:border-b-0", picked === f.path && "bg-primary/10")}>
             {/* A shared root is opened, never sent whole: the runner refuses it (folders.go folder). */}
             {roots.includes(f.path) ? <span aria-hidden="true" /> : (
-              <input type="radio" name="nr-computer-folder" aria-label={f.name} className="size-4 accent-primary" checked={picked === f.path} onChange={() => pick(f)} />
+              <RadioGroupItem value={f.path} aria-label={f.name} />
             )}
             <span className="truncate font-semibold">{f.name}</span>
             <span className="text-right tabular-nums text-muted-foreground">{count(f.files)}{f.more ? "+" : ""}</span>
@@ -249,7 +260,7 @@ export function ComputerChoose({ value, onChange, onNotNow }: {
             </button>
           </div>
         ))}
-      </div>
+      </RadioGroup>
       {picked && (
         <div className="flex flex-col gap-1 rounded-[10px] border border-border px-3.5 py-3 text-sm" data-testid="nr-computer-will-see">
           <span className={FIELD_LABEL}>{NR_FILES.COMPUTER_WILL_SEE}</span>
@@ -331,17 +342,19 @@ export function ComputerMount({ choice, path, onPath, direction, onDirection, er
 
 function Changes({ direction, onDirection, name }: { direction: "both" | "in"; onDirection: (d: "both" | "in") => void; name: string }) {
   return (
-    <fieldset className="flex flex-col gap-1.5">
-      <legend className={cn(FIELD_LABEL, "mb-1.5")}>{NR_FILES.COMPUTER_CHANGES}</legend>
+    <fieldset>
+      <legend id={`${name}-legend`} className={cn(FIELD_LABEL, "mb-1.5")}>{NR_FILES.COMPUTER_CHANGES}</legend>
+      <RadioGroup name={name} aria-labelledby={`${name}-legend`} value={direction} onValueChange={(v) => onDirection(v as "both" | "in")} className="gap-1.5">
       {([["both", NR_FILES.COMPUTER_BOTH, NR_FILES.COMPUTER_BOTH_BODY], ["in", NR_FILES.COMPUTER_COPY_IN, NR_FILES.COMPUTER_COPY_IN_BODY]] as const).map(([value, label, body]) => (
         <label key={value} className={cn("flex items-start gap-2.5 rounded-[9px] border border-border px-3 py-2 text-sm", direction === value && "border-primary bg-primary/10")}>
-          <input type="radio" name={name} className="mt-0.5 size-4 accent-primary" checked={direction === value} onChange={() => onDirection(value)} />
+          <RadioGroupItem value={value} className="mt-0.5" />
           <span className="flex flex-col gap-0.5">
             <strong className="font-semibold">{label}</strong>
             <span className="text-body text-muted-foreground">{body}</span>
           </span>
         </label>
       ))}
+      </RadioGroup>
     </fieldset>
   );
 }
@@ -357,17 +370,17 @@ export function ComputerFolderCard({ folder, onDirection, onChange, onRemove }: 
   const runner = list?.find((r) => r.id === folder.runner_id);
   const name = folder.name || baseName(folder.path ?? "");
   // The survey belongs to the folder it was taken of: Change to another one shows none until that one answers.
-  const [surveyed, setSurveyed] = React.useState<{ runnerId?: string; path?: string; survey?: FolderSurvey }>();
   const { runner_id: runnerId, path } = folder;
-  const survey = surveyed?.runnerId === runnerId && surveyed?.path === path ? surveyed?.survey : undefined;
-  React.useEffect(() => {
-    if (!runnerId || !path || !runner?.online) return;
-    let alive = true;
-    computerFolders.list(runnerId, path, true).then((l) => alive && setSurveyed({ runnerId, path, survey: l.survey })).catch(() => undefined);
-    return () => {
-      alive = false;
-    };
-  }, [runnerId, path, runner?.online]);
+  const readId = React.useId();
+  const surveyRead = useQuery(
+    {
+      queryKey: ["computer-folders", "card-survey", readId, runnerId, path],
+      queryFn: () => computerFolders.list(runnerId ?? "", path ?? "", true).then((l) => l.survey ?? null),
+      enabled: !!runnerId && !!path && !!runner?.online,
+    },
+    queryClient,
+  );
+  const survey = surveyRead.data ?? undefined;
   return (
     <div className="flex flex-col gap-3 border-t border-border px-[15px] py-3.5 first:border-t-0" data-testid="nr-computer-card">
       <div className="flex flex-wrap items-center gap-2.5">

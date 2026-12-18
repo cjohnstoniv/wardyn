@@ -26,6 +26,9 @@ type fakeTransit struct {
 	encrypts   int
 	decrypts   int
 	ads        []string // the associated_data of each encrypt, as sent
+	// movedAnswer, when set, is the whole answer to a decrypt whose
+	// associated_data is not the last encrypt's: the boot self-test's moved-row probe.
+	movedAnswer func(w http.ResponseWriter)
 }
 
 // transitKey creates the fake's key named name, at version 1.
@@ -90,6 +93,10 @@ func (f *fakeVault) transitRoute(w http.ResponseWriter, p string, body map[strin
 		return
 	}
 	tr.decrypts++
+	if tr.movedAnswer != nil && len(tr.ads) > 0 && adStr != tr.ads[len(tr.ads)-1] {
+		tr.movedAnswer(w)
+		return
+	}
 	ctStr, _ := body["ciphertext"].(string)
 	rest, _ := strings.CutPrefix(ctStr, "vault:v")
 	num, b64, _ := strings.Cut(rest, ":")

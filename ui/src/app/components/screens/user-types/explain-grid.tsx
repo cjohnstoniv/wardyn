@@ -11,8 +11,10 @@
 // under a block, and Remove on a row written for this type.
 import * as React from "react";
 import { AlertTriangle, Loader2 } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
 import { HttpError, PendingChangeError } from "../../../lib/api/core";
 import { permissions as api, type ExplainRow, type ExplainState } from "../../../lib/api/permissions";
+import { queryClient } from "../../../lib/query-client";
 import { AVAILABILITY } from "../../../lib/availability-copy";
 import { getErrorMessage } from "../../../lib/format";
 import { CAPABILITY_KINDS, KIND, PERM, type CapabilityKind } from "../../../lib/permissions-copy";
@@ -67,12 +69,6 @@ function onlyPhrase(who: string[]): { visible: string; full: string; elided: boo
 }
 
 export function ExplainGrid({ subject, name, disabled }: { subject: string; name: string; disabled: boolean }) {
-  const [rows, setRows] = React.useState<ExplainRow[] | null>(null);
-  // null = no grant read has landed yet. A failed read keeps the last grants that did load, and a failure with
-  // none says so: it must not read as "this type has no direct grants".
-  const [grants, setGrants] = React.useState<CapabilityGrant[] | null>(null);
-  const [grantsFailed, setGrantsFailed] = React.useState(false);
-  const [failed, setFailed] = React.useState<string | null>(null);
   const [toRemove, setToRemove] = React.useState<CapabilityGrant | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [removeError, setRemoveError] = React.useState<string | null>(null);
@@ -83,37 +79,39 @@ export function ExplainGrid({ subject, name, disabled }: { subject: string; name
   const typeName = useUserTypeName();
   const valueName = useValueNames();
 
-  const loadGrants = React.useCallback((isActive: () => boolean = () => true) => {
-    api
-      .getPermissions()
-      .then((snap) => {
-        if (!isActive()) return;
-        setGrants(snap.grants);
-        setGrantsFailed(false);
-      })
-      .catch(() => isActive() && setGrantsFailed(true));
-  }, []);
-
+  // Both reads go through the shared query layer, keyed by the type: the answer for a type the grid has moved off is
+  // never shown over the one now open, and a re-read while one is in flight replaces it.
+  const explainQuery = useQuery(
+    {
+      queryKey: ["user-type-explain", subject, "rows"],
+      queryFn: () => api.explainCapabilities("user_type", subject, [...CAPABILITY_KINDS]),
+    },
+    queryClient,
+  );
+  // The grant rows only add Remove and "only …"; without them the grid still answers. null = no grant read has
+  // landed yet. A failed read keeps the last grants that did load, and a failure with none says so: it must not read
+  // as "this type has no direct grants".
+  const grantsQuery = useQuery(
+    { queryKey: ["user-type-explain", subject, "grants"], queryFn: () => api.getPermissions() },
+    queryClient,
+  );
+  const rows: ExplainRow[] | null = explainQuery.data?.rows ?? null;
+  const grants: CapabilityGrant[] | null = grantsQuery.data?.grants ?? null;
+  const grantsFailed = grantsQuery.isError;
+  // A 400 (a type deleted since the list loaded) carries the server's own sentence, shown as sent under the
+  // failure line.
+  const failed: string | null = explainQuery.isError
+    ? explainQuery.error instanceof HttpError
+      ? explainQuery.error.message
+      : ""
+    : null;
+  const { refetch: refetchRows } = explainQuery;
+  const { refetch: refetchGrants } = grantsQuery;
+  const loadGrants = React.useCallback(() => void refetchGrants(), [refetchGrants]);
   const load = React.useCallback(() => {
-    let active = true;
-    api
-      .explainCapabilities("user_type", subject, [...CAPABILITY_KINDS])
-      .then((res) => {
-        if (!active) return;
-        setRows(res.rows);
-        setFailed(null);
-      })
-      // A 400 (a type deleted since the list loaded) carries the server's own
-      // sentence, shown as sent under the failure line.
-      .catch((e) => active && setFailed(e instanceof HttpError ? e.message : ""));
-    // The grant rows only add Remove and "only …"; without them the grid
-    // still answers.
-    loadGrants(() => active);
-    return () => {
-      active = false;
-    };
-  }, [subject, loadGrants]);
-  React.useEffect(load, [load]);
+    void refetchRows();
+    void refetchGrants();
+  }, [refetchRows, refetchGrants]);
 
   const remove = async (g: CapabilityGrant) => {
     setBusy(true);

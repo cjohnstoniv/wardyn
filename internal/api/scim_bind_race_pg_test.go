@@ -15,22 +15,24 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// bindBeforeSuspend runs hook once, after the suspension read the identity and before it takes the lock.
+// bindBeforeSuspend runs hook once, after the SCIM write read the identity and before the projection write that
+// begins the suspension locks it. From that write on the identity is deactivated and a sign-in is refused, so a
+// first binding can only land before it.
 type bindBeforeSuspend struct {
-	store.PG
+	PG   store.PG
 	hook func()
 }
 
-func (s *bindBeforeSuspend) SuspendIdentity(ctx context.Context, p store.SuspendPlan) (store.SuspendResult, error) {
+func (s *bindBeforeSuspend) IdentityAliasValues(ctx context.Context, id uuid.UUID) ([]string, error) {
 	if hook := s.hook; hook != nil {
 		s.hook = nil
 		hook()
 	}
-	return s.PG.SuspendIdentity(ctx, p)
+	return s.PG.IdentityAliasValues(ctx, id)
 }
 
-// A SCIM-created identity whose first sign-in binds it while the suspension is between reading it and
-// locking it: the newly bound principal is still cut, swept and has its run killed.
+// A SCIM-created identity whose first sign-in binds it after the deactivating write read it and before that
+// write locks it: the newly bound principal is still cut, swept and has its run killed.
 func TestSCIMSuspendCatchesAFirstBindingDuringTheSuspension(t *testing.T) {
 	e := newSCIMEnv(t)
 	const sub, email = "late-bound-sub", "late-bound@corp.example"
@@ -44,7 +46,7 @@ func TestSCIMSuspendCatchesAFirstBindingDuringTheSuspension(t *testing.T) {
 		run = e.seedRun(sub, types.RunRunning)
 		_, raw = e.seedToken(sub, email)
 	}}
-	n := e.node(func(c *Config) { c.Store = wrapped })
+	n := e.node(func(c *Config) { c.Store = overPG(wrapped) })
 
 	if w := e.patch(n, id, patchOf(`false`)); w.Code != http.StatusOK {
 		t.Fatalf("suspend = %d %s", w.Code, w.Body.String())

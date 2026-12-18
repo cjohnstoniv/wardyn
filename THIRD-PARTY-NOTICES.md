@@ -12,7 +12,7 @@ Scope: reachable from `./cmd/...` under the production build tags `docker,k8s`, 
 
 | module | licence | source |
 |---|---|---|
-| `filippo.io/age` | BSD-3-Clause | https://github.com/FiloSottile/age/blob/v1.3.2/LICENSE |
+| `filippo.io/age` | BSD-3-Clause | https://github.com/FiloSottile/age/blob/v1.4.0/LICENSE |
 | `filippo.io/edwards25519` | BSD-3-Clause | https://github.com/FiloSottile/edwards25519/blob/v1.2.0/LICENSE |
 | `filippo.io/hpke` | BSD-3-Clause | https://github.com/FiloSottile/hpke/blob/v0.4.0/LICENSE |
 | `github.com/Code-Hex/go-infinity-channel` | MIT | https://github.com/Code-Hex/go-infinity-channel/blob/v1.0.0/LICENSE |
@@ -165,7 +165,7 @@ Scope: reachable from `./cmd/...` under the production build tags `docker,k8s`, 
 | `golang.org/x/crypto` | BSD-3-Clause | https://cs.opensource.google/go/x/crypto/+/v0.60.0:LICENSE |
 | `golang.org/x/exp/constraints` | BSD-3-Clause | https://cs.opensource.google/go/x/exp/+/f0251eb4:LICENSE |
 | `golang.org/x/mod` | BSD-3-Clause | https://cs.opensource.google/go/x/mod/+/v0.43.0:LICENSE |
-| `golang.org/x/net` | BSD-3-Clause | https://cs.opensource.google/go/x/net/+/v0.63.0:LICENSE |
+| `golang.org/x/net` | BSD-3-Clause | https://cs.opensource.google/go/x/net/+/v0.64.0:LICENSE |
 | `golang.org/x/oauth2` | BSD-3-Clause | https://cs.opensource.google/go/x/oauth2/+/v0.38.0:LICENSE |
 | `golang.org/x/sync` | BSD-3-Clause | https://cs.opensource.google/go/x/sync/+/v0.25.0:LICENSE |
 | `golang.org/x/sys` | BSD-3-Clause | https://cs.opensource.google/go/x/sys/+/v0.50.0:LICENSE |

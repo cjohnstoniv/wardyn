@@ -85,7 +85,7 @@ func TestKillTeardownTail_RunnerAnswersKeepTheFailure(t *testing.T) {
 			r := newConfirmRig(t, 5*time.Second, nil, tc.answer)
 			ctx := context.Background()
 			if tc.carrier {
-				ctx = withKillConfirm(ctx)
+				ctx = withKillConfirm(ctx, false)
 			}
 			data := r.srv.killTeardownTail(ctx, r.st.run, types.ActorSystem, "test", nil, true)
 			if data["runner_error"] == nil {

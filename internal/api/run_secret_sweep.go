@@ -23,23 +23,17 @@ import (
 // while still bounding how long plaintext lives in daemon memory.
 const RunSecretGrace = time.Hour
 
-// SweepRunSecrets drops the per-run plaintext secret corpora held in memory for
-// runs that went terminal more than RunSecretGrace ago, and reports how many it
-// evicted.
+// SweepRunSecrets drops the per-run plaintext secret corpora held in memory for runs that went terminal more than
+// RunSecretGrace ago, and reports how many it evicted.
 //
-// Eligibility is read from the run's own state rather than hooked onto a
-// terminal-transition call site, so every path that ends a run (watcher, kill,
-// idle reaper, boot reconcile, failAndRevoke) is covered by construction and no
-// new one can be forgotten. It fails CLOSED on anything it cannot positively
-// prove terminal-and-cold: a store error, or a held run id with no row in the
-// listing, keeps its secrets.
+// Eligibility is read from the run's own state rather than hooked onto a terminal-transition call site, so every path
+// that ends a run (watcher, kill, idle reaper, boot reconcile, failAndRevoke) is covered by construction and no new
+// one can be forgotten. It fails CLOSED on anything it cannot positively prove terminal-and-cold: a store error, or a
+// held run id with no row in the listing, keeps its secrets.
 //
-// It also drops the process-wide mask copies of credentials that were refreshed
-// or deleted more than RunSecretGrace ago (secretmask.Registry.SweepGlobals),
-// on the same grace and for the same reason.
-//
-// The error is the run listing's: a sweep that could not look at the runs
-// evicted nothing, and says so, so that it is not counted as a clean tick.
+// It also drops the process-wide mask copies of credentials refreshed or deleted more than RunSecretGrace ago
+// (secretmask.Registry.SweepGlobals). The error is the run listing's: a sweep that could not look at the runs evicted
+// nothing, and is not counted as a clean tick.
 func (s *Server) SweepRunSecrets(ctx context.Context) (int, error) {
 	if s.cfg.MaskRegistry == nil {
 		return 0, nil

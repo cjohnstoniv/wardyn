@@ -33,6 +33,7 @@ var retentionTerminalStates = []string{
 // deleted with no proof that the processes stopped, and 0244's owed end that waits for this run to be running).
 // The last arm is 0426's run_moves row with move sweep work left (ListRunMovesDue's predicate): it cascades with
 // the run, and the sweep keys a source cleanup, a second revoke or a held move by that row alone.
+// A run with a child run is held until its children are purged, so the child's parent_run_id never blocks the delete.
 const runRetentionHeldSQL = `(
 	EXISTS (SELECT 1 FROM runner_output_watermarks x WHERE x.run_id = r.id) OR
 	EXISTS (SELECT 1 FROM runner_retirements x WHERE x.run_id = r.id) OR
@@ -48,6 +49,7 @@ const runRetentionHeldSQL = `(
 	EXISTS (SELECT 1 FROM run_teardown_holds x WHERE x.run_id = r.id) OR
 	EXISTS (SELECT 1 FROM run_containment_pending x WHERE x.run_id = r.id) OR
 	EXISTS (SELECT 1 FROM workload_run_ends x WHERE x.after_run_id = r.id) OR
+	EXISTS (SELECT 1 FROM agent_runs x WHERE x.parent_run_id = r.id) OR
 	EXISTS (SELECT 1 FROM run_moves x WHERE x.run_id = r.id AND (x.state IN ('admitted','exporting','importing')
 		OR (x.state = 'committed' AND x.released_at IS NULL) OR x.cleanup = 'pending' OR x.source_revoke = 'pending')))`
 
@@ -102,16 +104,19 @@ var afterRunRetentionLock func()
 // DeleteExpiredRuns deletes up to limit ended runs whose end time is older than olderThan, with every row that
 // cascades from them, and records a run_history_tombstones row for each in the same transaction. A run held by
 // runRetentionHeldSQL is kept, and so is one whose sandbox was never confirmed gone (sandbox_ref set): the
-// sandbox sweeps find it through its row. A run whose recordings an erasure has marked erased
-// (MarkRunRecordingsErased) gets a tombstone with no creator: one statement locks the batch's runs, and the next,
-// whose snapshot follows those locks, reads the marks and writes the tombstones, so a mark committed before its run
-// was locked is seen. The statements run under runRetentionStatementTimeout. It adds the count
+// sandbox sweeps find it through its row. So is one whose teardown is still owed (teardown_owed_at set,
+// TeardownOwed): a repeat of the service identity request that killed it finds it through its row. A run whose
+// recordings an erasure has marked erased (MarkRunRecordingsErased) gets a tombstone with no creator, unless the
+// erasure's deletion from the recording store is still owed (recording_erasure_pending): then the creator stays, so a
+// retry of the erasure finds the run, and blanks it (BlankRunTombstoneCreators). One statement locks the batch's runs,
+// and the next, whose snapshot follows those locks, reads the marks and writes the tombstones, so a mark committed
+// before its run was locked is seen. The statements run under runRetentionStatementTimeout. It adds the count
 // to run_retention_receipts in the same transaction, so the deletion and the count it owes an audit row commit
 // together (RecordRunRetentionReceipt writes the row). A count already owed keeps the window and the tick it was owed under;
 // a batch of another tick finds it and fails with ErrRunRetentionOwed, its delete rolled back. It returns how many runs it deleted.
 func (s PG) DeleteExpiredRuns(ctx context.Context, olderThan time.Duration, limit int) (int, error) {
 	lock := `SELECT r.id FROM agent_runs r
-		WHERE r.state = ANY($1) AND r.sandbox_ref = '' AND ` + runEndTimeR + ` < COALESCE($4::timestamptz, now()) - make_interval(secs => $2::bigint)
+		WHERE r.state = ANY($1) AND r.sandbox_ref = '' AND r.teardown_owed_at IS NULL AND ` + runEndTimeR + ` < COALESCE($4::timestamptz, now()) - make_interval(secs => $2::bigint)
 		  AND NOT ` + runRetentionHeldSQL + `
 		ORDER BY r.id LIMIT $3
 		FOR UPDATE OF r SKIP LOCKED`
@@ -120,7 +125,8 @@ func (s PG) DeleteExpiredRuns(ctx context.Context, olderThan time.Duration, limi
 		RETURNING r.id, r.unit_id, r.created_by, r.created_at, ` + runEndTimeR + ` AS ended_at
 	)
 	INSERT INTO run_history_tombstones (run_id, unit_id, created_by, created_at, ended_at)
-	SELECT id, unit_id, CASE WHEN EXISTS (SELECT 1 FROM recording_erasures e WHERE e.run_id = gone.id::text) THEN ''
+	SELECT id, unit_id, CASE WHEN EXISTS (SELECT 1 FROM recording_erasures e WHERE e.run_id = gone.id::text)
+		AND NOT EXISTS (SELECT 1 FROM recording_erasure_pending p WHERE p.run_id = gone.id) THEN ''
 		ELSE created_by END, created_at, ended_at FROM gone`
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {

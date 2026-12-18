@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/testutil"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -24,7 +23,7 @@ import (
 // bind an uploaded credential to. Self-contained (rather than extending
 // ssoLoginRunStore) so this pin does not depend on that fixture's shape.
 type ssoBindingStore struct {
-	store.Store
+	unsupportedRunStore
 	run     types.AgentRun
 	events  []types.AuditEvent
 	siteCfg types.SiteConfig

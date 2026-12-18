@@ -41,7 +41,7 @@ const (
 // agent, creator and model provider), the provider block, the run's grants (for
 // the snapshot) and the transactional resolve seam.
 type reauthStore struct {
-	store.Store
+	unsupportedRunStore
 	mu        sync.Mutex
 	run       types.AgentRun
 	loginRun  types.AgentRun
@@ -133,6 +133,7 @@ func reauthSnapshotScope(t *testing.T, owner, region, account, role string) json
 			OwnerSubject: owner, CredentialSource: string(types.CredentialSourcePerUser),
 			Mechanism:    string(types.ModelProviderBedrockSSO),
 			SSOAccountID: account, SSORoleName: role, Region: region, ProviderUID: reauthProviderUID,
+			SSOStartURL: reauthProvider().Bedrock.SSOStartURL,
 		},
 	})
 	if err != nil {
@@ -351,7 +352,7 @@ func TestResolveAWSSSOInjection_AdvertisesTheStoredKeyLease(t *testing.T) {
 // there is nothing to evict: the test pins that it stays that way.
 func TestResolveAWSSSOInjection_EraseRefusesTheNextResolve(t *testing.T) {
 	f := newReauthFixture(t, nil)
-	f.srv.cfg.Store = secretOwnerDirectory{Store: f.st, toks: []types.APIToken{{Principal: "alice@example.com"}}}
+	f.srv.cfg.Store = secretOwnerDirectory{unsupportedRunStore: unsupportedRunStore{Store: f.st}, toks: []types.APIToken{{Principal: "alice@example.com"}}}
 	f.putBlob(t, "alice@example.com", liveSSOBlob())
 	if w := f.resolve(t); w.Code != http.StatusOK {
 		t.Fatalf("warm: code = %d, want 200; body=%s", w.Code, w.Body.String())
@@ -675,7 +676,7 @@ func TestResolveAWSSSOInjection_CaptureResolvesAndTheRetrySucceeds(t *testing.T)
 	fresh := liveSSOBlob()
 	fresh.AccessToken = "the-freshly-captured-token"
 	f.putBlob(t, "alice@example.com", fresh)
-	f.srv.resolvePendingReauth(context.Background(), reauthScope("alice@example.com"), "alice@example.com", loginRun)
+	f.srv.resolvePendingReauth(context.Background(), reauthScope("alice@example.com"), "alice@example.com", loginRun.CreatedAt, loginRunRef(loginRun.ID))
 
 	got, err := f.srv.cfg.Approvals.Get(context.Background(), ap.ID)
 	if err != nil {
@@ -712,7 +713,7 @@ func TestResolveAWSSSOInjection_StaleCaptureDoesNotResolve(t *testing.T) {
 	ap := onlyReauthRow(t, f.srv)
 
 	old := types.AgentRun{ID: uuid.New(), CreatedBy: "alice@example.com", CreatedAt: ap.RequestedAt.Add(-time.Minute)}
-	f.srv.resolvePendingReauth(context.Background(), reauthScope("alice@example.com"), "alice@example.com", old)
+	f.srv.resolvePendingReauth(context.Background(), reauthScope("alice@example.com"), "alice@example.com", old.CreatedAt, loginRunRef(old.ID))
 
 	got, _ := f.srv.cfg.Approvals.Get(context.Background(), ap.ID)
 	if got.State != types.ApprovalPending {
@@ -730,7 +731,7 @@ func TestResolveAWSSSOInjection_WrongOwnerCaptureDoesNotResolve(t *testing.T) {
 	ap := onlyReauthRow(t, f.srv)
 
 	other := types.AgentRun{ID: uuid.New(), CreatedBy: "bob@corp.example", CreatedAt: time.Now().Add(time.Minute)}
-	f.srv.resolvePendingReauth(context.Background(), reauthScope("bob@corp.example"), "bob@corp.example", other)
+	f.srv.resolvePendingReauth(context.Background(), reauthScope("bob@corp.example"), "bob@corp.example", other.CreatedAt, loginRunRef(other.ID))
 
 	got, _ := f.srv.cfg.Approvals.Get(context.Background(), ap.ID)
 	if got.State != types.ApprovalPending {
@@ -750,7 +751,7 @@ func TestResolveAWSSSOInjection_AuditSinkFailureLeavesItPending(t *testing.T) {
 	f.st.auditFail = true
 
 	loginRun := types.AgentRun{ID: uuid.New(), CreatedBy: "alice@example.com", CreatedAt: time.Now().Add(time.Second)}
-	f.srv.resolvePendingReauth(context.Background(), reauthScope("alice@example.com"), "alice@example.com", loginRun)
+	f.srv.resolvePendingReauth(context.Background(), reauthScope("alice@example.com"), "alice@example.com", loginRun.CreatedAt, loginRunRef(loginRun.ID))
 
 	got, _ := f.srv.cfg.Approvals.Get(context.Background(), ap.ID)
 	if got.State != types.ApprovalPending {
@@ -1202,9 +1203,9 @@ func TestResolveAWSSSOInjection_RaiseFailureCarriesReasonOnWire(t *testing.T) {
 	}
 }
 
-// #656: the re-auth hold's approvals_unreadable refusal answers outside fail(),
-// so it gets its own wire assertion like its three siblings: a dead session
-// whose run approvals cannot be listed is a 503 carrying that reason.
+// #656: the re-auth hold's approvals_unreadable refusal gets its own wire
+// assertion like its three siblings: a dead session whose run approvals cannot
+// be listed is a 503 carrying that reason.
 func TestResolveAWSSSOInjection_ApprovalsUnreadableCarriesReasonOnWire(t *testing.T) {
 	f := newReauthFixture(t, nil)
 	f.putBlob(t, "alice@example.com", deadSSOBlob())

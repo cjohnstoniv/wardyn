@@ -249,6 +249,7 @@ func TestAuditWallsCounts_PG(t *testing.T) {
 	pg := store.NewPG(pool)
 	since := auditWallsSince()
 	u1, u2 := uuid.New(), uuid.New()
+	persistUnitRows(t, ctx, pool, u1, u2)
 	rIn := auditWallsRun(t, ctx, pool, types.RunRunning, &u1)
 	rInDone := auditWallsRun(t, ctx, pool, types.RunCompleted, &u1)
 	rOut := auditWallsRun(t, ctx, pool, types.RunRunning, &u2)
@@ -436,6 +437,7 @@ func TestAuditWallsRowsExplain_PG(t *testing.T) {
 	ctx := context.Background()
 	since := auditWallsSince()
 	unit := uuid.New()
+	persistUnitRows(t, ctx, pool, unit)
 	var runs []uuid.UUID
 	for i := range 20 {
 		run := auditWallsRun(t, ctx, pool, types.RunRunning, &unit)

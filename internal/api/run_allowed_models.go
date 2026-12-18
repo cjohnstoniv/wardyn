@@ -163,6 +163,9 @@ func (s *Server) uncheckedModelProvider(choices []harnessChoice) (types.ModelPro
 // provider's model calls the proxy could not check (providerModelsUnchecked). Dispatch refuses the
 // same lane again (resolveLLMInjections), for a run that reached it another way.
 func (s *Server) stepAllowedModelsChecked(f *runFold, _ *foldRecorder) bool {
+	if isAdoptedRun(*f.req) {
+		return true // no model lane is wired for the pod
+	}
 	if !modelLimitOf(f.ceiling).set() {
 		return true
 	}

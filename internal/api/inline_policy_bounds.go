@@ -15,24 +15,15 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// userEnvSecretIsAdminOnly is THE env_secret posture rule, in one place: a
-// NON-OPERATOR does not hold an env_secret grant unless the deployment opened
-// envAllowMemberEnvSecret. It is file_secret's rule too (residentSecretKind):
-// the same raw value in the sandbox for the run's whole life, in a file
-// rather than the process environment, under the same one switch.
-//
-// It takes no ceiling and no principal's assignment, because the rule needs
-// neither — it is a role check plus an env switch. That is exactly what made
-// the original placement wrong: the drop lived only inside filterUserGrants,
-// which is reached only from boundUserSpec, whose stored/default invocation is
-// scoped to `ceiling.Profile != nil`. A member with NO governance assignment —
-// the default posture, and every pre-0.7 deployment upgrading into 0.7 — ran no
-// member pipeline at all, so the control the docs state UNCONDITIONALLY
-// (threatmodel/THREAT-MODEL.md §5.1a, docs/ENV.md's WARDYN_ALLOW_USER_ENV_SECRET
-// row, docs/POLICIES.md's env_secret row) simply did not fire for them and the
-// operator's raw secret value reached their sandbox env at
-// resolveEnvSecretGrants. A ceiling-scoped gate must never carry a rule that is
-// not about the ceiling.
+// userEnvSecretIsAdminOnly is THE env_secret posture rule, in one place: a NON-OPERATOR does not hold an env_secret grant unless
+// the deployment opened envAllowMemberEnvSecret. It is file_secret's rule too (residentSecretKind): the same raw value in the
+// sandbox for the run's whole life, in a file rather than the process environment, under the same one switch.
+// It takes no ceiling and no principal's assignment because the rule is a role check plus an env switch, so a ceiling-scoped gate
+// must not carry it: the drop once lived only inside filterUserGrants, reached through boundUserSpec's stored/default invocation
+// scoped to `ceiling.Profile != nil`, so a member with NO governance assignment (the default posture) ran no member pipeline and
+// the control the docs state UNCONDITIONALLY (threatmodel/THREAT-MODEL.md, docs/ENV.md WARDYN_ALLOW_USER_ENV_SECRET,
+// docs/POLICIES.md env_secret row) did not fire, and the operator's raw secret reached their env at resolveEnvSecretGrants
+// (TestEnvSecretPosture_BindsWithoutAGovernanceMembership).
 func userEnvSecretIsAdminOnly() bool { return !envEnabled(envAllowMemberEnvSecret) }
 
 // residentSecretKind reports the two policy-authorable kinds whose value is
@@ -49,31 +40,18 @@ func envSecretAdminOnlyWarning(kind types.GrantKind, secretRef string) string {
 		kind, secretRef, kind, envAllowMemberEnvSecret)
 }
 
-// dropAdminOnlyEnvSecretGrants applies userEnvSecretIsAdminOnly to a spec a
-// non-operator is putting on their own run, and returns the warnings + audit
-// drops the removal owes.
-//
-// Unconditional on every member path, which is the whole fix: the other kinds a
-// member may reuse are bounded after delivery (an api_key value never leaves the
-// broker, a git_pat reaches git through the helper, an ssh_key stays at the proxy,
-// which signs the clone's sign-in), while an env_secret is a raw value in the process environment for
-// the run's whole life, with no mint, no TTL and nothing to revoke (see
-// GrantEnvSecret). "The operator listed this pairing" is a weaker statement here
-// than for every other kind, so it is not the statement this rule rests on. A
-// file_secret is the same raw value in a file (GrantFileSecret) and is dropped
-// the same way; the name is kept because every caller already reads it.
-//
-// The drop is AUDITED, not merely warned, under the SAME authz.denied reason
-// filterUserGrants' drops already carry (`grant_pairing_not_eligible`, a
-// closed vocabulary docs/OPERATIONS.md is the source of record for): an operator
-// reading the stream must be able to see that a member's grant went, and the
-// inline path already recorded it that way — adding a second reason value for
-// the same event would break the enum's documented stability for no new
-// information.
-//
-// An operator is never called with (the caller checks isOperator): the ceiling
-// authority is not clamped by its own ceiling. A SECURITY admin is, deliberately
-// — same three-tier doctrine as resolveRunPolicy's inline clamp.
+// dropAdminOnlyEnvSecretGrants applies userEnvSecretIsAdminOnly to a spec a non-operator is putting on their own run, and returns
+// the warnings + audit drops the removal owes.
+// Unconditional on every member path: the other kinds a member may reuse are bounded after delivery (an api_key value never
+// leaves the broker, a git_pat reaches git through the helper, an ssh_key stays at the proxy), while an env_secret is a raw value
+// in the process environment for the run's whole life, with no mint, no TTL and nothing to revoke (GrantEnvSecret). "The operator
+// listed this pairing" is a weaker statement here, so the rule does not rest on it. A file_secret is the same raw value in a file
+// (GrantFileSecret) and is dropped the same way.
+// The drop is AUDITED, not merely warned, under the SAME authz.denied reason filterUserGrants' drops carry
+// (`grant_pairing_not_eligible`, a closed vocabulary docs/OPERATIONS.md is the record of): a second reason value for the same
+// event would break the enum's documented stability.
+// An operator is never called with (the caller checks isOperator): the ceiling authority is not clamped by its own ceiling. A
+// SECURITY admin is, deliberately (resolveRunPolicy's inline clamp).
 func dropAdminOnlyEnvSecretGrants(grants []types.GrantSpec) ([]types.GrantSpec, []string, []capDrop) {
 	if !userEnvSecretIsAdminOnly() || !slices.ContainsFunc(grants,
 		func(g types.GrantSpec) bool { return residentSecretKind(g.Kind) }) {
@@ -131,39 +109,18 @@ type capDrop struct {
 	detail string
 }
 
-// narrowUserInlinePolicy bounds a MEMBER's own inline policy by the
-// capability grants that member holds. It runs after composer.Clamp and
-// filterUserGrants, and the difference between them is the whole doctrine:
-// the clamp bounds a member to what the OPERATOR authorized deployment-wide,
-// this bounds what survived to what THIS member was granted personally. A
-// stored-secret pairing therefore has to clear BOTH — operator-eligible AND
-// granted here — because either one alone is a hole.
-//
-// It touches only the MEMBER-AUTHORED spec. Everything admin-authored — a
-// stored policy, the workspace's requirements, the scan's seeded hosts, the
-// model provider's own egress, the grants re-added at launch by
-// applyWorkspaceRequirements — is folded in by the callers
-// AFTER this returns, and is deliberately left alone: narrowing what an admin
-// already authorized would brick workspace runs at scale, and a member who
-// cannot be trusted with a workspace should not be granted the workspace.
-//
-// Drops, never rejects, exactly as filterUserGrants does — with a warning per
-// drop, so preflight/Review names what will not be there before launch, and a
-// capDrop so the audit stream records it, except an ungranted workspace_repos entry
-// (#1259, errUngrantedWorkspaceRepo): a second door onto req.workspace_id's own REFUSAL.
-// An otherwise-ungranted allowlist still gets a run with no member-authored egress, not
-// a 403: the run's admin-authored egress is still there and is what the task usually needs.
-//
-// Under an operator ceiling of allow_all_egress composer.Clamp keeps the
-// member's entries without intersecting them, and for a public host the
-// allowlist is not the gate (the proxy allows any non-denied public host), so
-// egress_host narrowing bounds no public reach there. That is the operator's
-// own posture, named here so nobody reads a green switch as a bound that
-// deployment does not have. An exact entry is still a gate for one thing
-// allow-all never gives, the proxy's trust of a private-range literal address,
-// and neither that posture nor this capability is authority for it:
-// dropUncoveredPrivateLiterals bounds it by the ceiling's own entries before
-// the clamp, whatever is enforced or granted here.
+// narrowUserInlinePolicy bounds a MEMBER's own inline policy by the capability grants that member holds. It runs after
+// composer.Clamp (bounded to what the OPERATOR authorized deployment-wide) and filterUserGrants, and narrows what survived to
+// what THIS member was granted personally, so a stored-secret pairing has to clear BOTH; either alone is a hole.
+// It touches only the MEMBER-AUTHORED spec. Everything admin-authored (a stored policy, the workspace's requirements, the model
+// provider's egress, the grants applyWorkspaceRequirements re-adds) is folded in by the callers AFTER this returns and left
+// alone: narrowing it would brick workspace runs at scale.
+// Drops, never rejects, as filterUserGrants does, with a warning per drop and a capDrop for the audit stream; except an ungranted
+// workspace_repos entry (#1259, errUngrantedWorkspaceRepo), a second door onto req.workspace_id's REFUSAL. An ungranted allowlist
+// still gets a run, minus the member-authored egress, not a 403.
+// Under an allow_all_egress ceiling composer.Clamp keeps entries unintersected and the allowlist is no gate for a public host, so
+// egress_host narrowing bounds no public reach (the operator's own posture); an exact entry still gates the proxy's trust of a
+// private-range literal, which dropUncoveredPrivateLiterals bounds before the clamp.
 func (s *Server) narrowUserInlinePolicy(ctx context.Context, owner string, spec *types.RunPolicySpec) ([]string, []capDrop, error) {
 	var warns []string
 	var drops []capDrop
@@ -279,22 +236,14 @@ func (s *Server) narrowUserInlinePolicy(ctx context.Context, owner string, spec 
 	}
 	spec.EligibleGrants = keptGrants
 
-	// Workspace repos. denyUserRequest gates the req.workspace_id door, but an
-	// inline workspace_repos entry naming an ONBOARDED repo is a second door to
-	// the same room: composer.Clamp drops only WorkspaceMounts, referencedWorkspaces
-	// matches the entry by URL, and applyWorkspaceRequirements then folds that
-	// workspace's admin-authored egress, operator_set secret grants and base image
-	// into the member's run. Gated here rather than at either call site because
-	// resolveRunPolicy is the chokepoint launch AND the preflight dry-run share, so
-	// Review can never preview a workspace launch would refuse.
-	//
-	// Repos only: a member's WorkspaceMounts are already nil by the time this runs
-	// (composer.Clamp drops every proposed mount unconditionally), so a second loop
-	// over them would be filtering an empty slice.
-	//
-	// A repo NO workspace owns is left alone — validateWorkspaceSources 422s it as
-	// un-onboarded a few lines later, and dropping it here would turn that clear
-	// refusal into a silently smaller run.
+	// Workspace repos. denyUserRequest gates the req.workspace_id door, but an inline workspace_repos entry naming an ONBOARDED
+	// repo is a second door to the same room: composer.Clamp drops only WorkspaceMounts, referencedWorkspaces matches the entry
+	// by URL, and applyWorkspaceRequirements then folds that workspace's admin-authored egress, operator_set secret grants and
+	// base image into the member's run. Gated here because resolveRunPolicy is the chokepoint launch AND the preflight dry-run
+	// share, so Review never previews a workspace launch would refuse.
+	// Repos only: a member's WorkspaceMounts are already nil here (composer.Clamp drops every proposed mount). A repo NO
+	// workspace owns is left alone: validateWorkspaceSources 422s it as un-onboarded a few lines later, and dropping it here
+	// would turn that clear refusal into a silently smaller run.
 	if len(spec.WorkspaceRepos) > 0 && s.cfg.Store != nil {
 		all, err := s.listWorkspaces(ctx)
 		if err != nil {
@@ -362,21 +311,15 @@ func admittingCarrier(ctx context.Context, cap *capBatch, held types.Workspace, 
 	return chosen, granted, nil
 }
 
-// dropUncoveredPrivateLiterals removes, from the allowlist of a spec a member
-// authored or selected, each exact private-range address entry the ceiling's
-// own entries do not cover. The proxy trusts such a literal past its
-// private-address guard when the run's policy names it exactly, and under an
-// allow-all ceiling composer.Clamp keeps a member's entries as authored, so
-// without this a member could give their own run that trust. Covered means the
-// ceiling holds an exact entry for the same address on every port the member's
-// entry names (proxy.Policy.ExceedsLiteralTrust, the guard's own parsing and
-// range): its allow_all_egress, a wildcard, a name that resolves there and an
-// egress_host grant are not authority.
-//
-// Only under an allow-all ceiling: any other ceiling's intersection in
-// composer.Clamp keeps an entry only when the ceiling spells the same one.
-// Public literals, names and wildcards are left to the clamp as before, and
-// what an admin adds after the member pipeline is not seen here.
+// dropUncoveredPrivateLiterals removes, from the allowlist of a spec a member authored or selected, each exact private-range
+// address entry the ceiling's own entries do not cover. The proxy trusts such a literal past its private-address guard when the
+// run's policy names it exactly, and under an allow-all ceiling composer.Clamp keeps a member's entries as authored, so without
+// this a member could give their own run that trust. Covered means the ceiling holds an exact entry for the same address on every
+// port the member's entry names (proxy.Policy.ExceedsLiteralTrust, the guard's own parsing and range): allow_all_egress, a
+// wildcard, a name that resolves there and an egress_host grant are not authority.
+// Only under an allow-all ceiling: any other ceiling's intersection in composer.Clamp keeps an entry only when the ceiling spells
+// the same one. Public literals, names and wildcards are left to the clamp, and what an admin adds after the member pipeline is
+// not seen here.
 func dropUncoveredPrivateLiterals(domains []string, ceiling types.RunPolicySpec) ([]string, []string) {
 	if !ceiling.AllowAllEgress {
 		return domains, nil

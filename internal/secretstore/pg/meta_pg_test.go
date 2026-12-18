@@ -6,6 +6,7 @@ package pg
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -98,7 +99,7 @@ func TestPG_MetadataScopesAndCarriesNoValue(t *testing.T) {
 	if len(own) != 1 || own[0].Owner != alice || own[0].Store != "pg" || own[0].AddedAt.IsZero() || own[0].LastUsedAt != nil {
 		t.Fatalf("alice's Metadata = %+v, want her one row only, stored in pg, never used", own)
 	}
-	all, err := s.For(bob).(*Store).MetadataEverywhere(ctx, []string{name})
+	all, err := s.For(bob).(*Store).MetadataEverywhere(ctx, []string{name}, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,5 +119,53 @@ func TestPG_MetadataScopesAndCarriesNoValue(t *testing.T) {
 	}
 	if len(again) != 1 || !again[0].AddedAt.Equal(own[0].AddedAt) {
 		t.Fatalf("replacing the value moved added_at: %v -> %+v", own[0].AddedAt, again)
+	}
+}
+
+// TestPG_MetadataEverywherePagesAndTotalsCountEveryRow: pages of the owner/name order
+// reach every row once and the last one past the first page; MetadataTotals counts
+// the whole set whatever the page.
+func TestPG_MetadataEverywherePagesAndTotalsCountEveryRow(t *testing.T) {
+	s, _, _ := newPGStore(t)
+	ctx := context.Background()
+	nameA, nameB := uniqueName("wardyn-provider-page-a"), uniqueName("wardyn-provider-page-b")
+	people := []string{"p1-" + uuid.NewString(), "p2-" + uuid.NewString(), "p3-" + uuid.NewString()}
+	for _, owner := range people {
+		for _, name := range []string{nameA, nameB} {
+			t.Cleanup(func() { _ = s.For(owner).Delete(ctx, name) })
+			if err := s.For(owner).Put(ctx, name, []byte("sk-page-0123456789")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	names := []string{nameA, nameB}
+	var seen []string
+	for offset := 0; ; offset += 4 {
+		page, err := s.MetadataEverywhere(ctx, names, 4, offset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page) > 4 {
+			t.Fatalf("page at offset %d holds %d rows; want at most 4", offset, len(page))
+		}
+		for _, m := range page {
+			seen = append(seen, m.Owner+"|"+m.Name)
+		}
+		if len(page) < 4 {
+			break
+		}
+	}
+	if len(seen) != 6 {
+		t.Fatalf("pages read %d rows %v; want 6, each once", len(seen), seen)
+	}
+	if !sort.StringsAreSorted(seen) {
+		t.Fatalf("pages are not in owner then name order: %v", seen)
+	}
+	totals, err := s.MetadataTotals(ctx, names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if totals.People != 3 || totals.ByName[nameA] != 3 || totals.ByName[nameB] != 3 {
+		t.Fatalf("MetadataTotals = %+v; want 3 people and 3 rows of each name", totals)
 	}
 }

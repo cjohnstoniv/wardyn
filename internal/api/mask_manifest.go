@@ -6,12 +6,18 @@ package api
 // The run masking manifest's side of the API (ha-l2.0): committing it at
 // dispatch, and the five doors that refuse while a run is not covered by it.
 //
-// A door that relays or persists a run's output masks it against the registry,
-// and a registry that does not hold the run's values passes bytes through. After
-// a restart, or on a second replica, that is exactly what an empty registry is.
+// A registry that does not hold the run's values passes bytes through. After a
+// restart, or on a second replica, that is exactly what an empty registry is.
 // maskmanifest.Covered says whether this process can prove the run's corpus
 // whole; each door asks it, in Postgres, at admission, and refuses when it is
 // false. An in-flight consumer asks again at each beat and ends on a fence.
+//
+// What the registry masks differs by door. A door that persists output (the
+// stored attach recording, an upload) masks it before it is kept. A live attach
+// sends the terminal's bytes to the connected browser as the terminal produced
+// them; only the copy teed into the stored recording is masked. For an attach
+// the admission check and the fence therefore decide whether a session may be
+// open and recorded, not what the connected viewer sees.
 
 import (
 	"context"
@@ -230,7 +236,9 @@ func (s *Server) refuseUnmasked(w http.ResponseWriter, r *http.Request, claims *
 // maskMintedValue is maskDispatchValue for a credential minted after dispatch
 // (a run token's renewal, widening or resume). A run with no manifest, one
 // dispatched before manifests existed, stays honestly uncovered and is not an
-// error: refusing its token would break a run that is running.
+// error here. A server with the run-token store (Config.ADORunPATs) refuses
+// such a run's token before it is created (mintRunPAT); one without the store
+// still mints it.
 func (s *Server) maskMintedValue(ctx context.Context, runID uuid.UUID, values ...[]byte) error {
 	err := s.maskDispatchValue(ctx, runID, values...)
 	if errors.Is(err, maskmanifest.ErrNoManifest) {

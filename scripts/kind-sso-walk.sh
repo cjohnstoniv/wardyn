@@ -483,6 +483,7 @@ helm --kube-context "${CONTEXT}" upgrade "${RELEASE}" deploy/helm/wardyn \
   --set "env.WARDYN_ALLOW_TEST_ENDPOINTS=true" \
   --set "env.WARDYN_AWS_SSO_ENDPOINT_OVERRIDE=${FAKE_URL}" \
   --set "env.WARDYN_AWS_SSO_PROXY_INJECT=${PROXY_INJECT}" \
+  --set "env.WARDYN_AWS_SIGNIN=sandbox" \
   --set-file "trustedCA=${FAKE_CA}" \
   --set-json "env.WARDYN_AGENT_IMAGES=$(jq -Rn --arg v "${AGENT_IMAGES}" '$v')" \
   >"${EVIDENCE_DIR}/helm-upgrade.log" 2>&1 \

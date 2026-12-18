@@ -22,13 +22,13 @@ import (
 func validateOneLLMGateway(publicHost, raw string, allowPlainHTTP bool) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return "", fmt.Errorf("invalid URL %q: %w", raw, err)
+		return "", fmt.Errorf("must be a valid URL")
 	}
 	// Rule 1: https:// only — no loopback exception. forwardInspectedLLM dials
 	// "https://"+host unconditionally, and a host-loopback gateway is
 	// unreachable from the sandbox netns anyway.
 	if u.Scheme != "https" && !(allowPlainHTTP && u.Scheme == "http") {
-		return "", fmt.Errorf("must be https:// (got %q)", raw)
+		return "", fmt.Errorf("must be https://")
 	}
 	// Rule 2: no userinfo (the site_config.go upstream-proxy-URL rule).
 	if u.User != nil {
@@ -38,6 +38,11 @@ func validateOneLLMGateway(publicHost, raw string, allowPlainHTTP bool) (string,
 	// Rule 3: host non-empty.
 	if host == "" {
 		return "", fmt.Errorf("host is empty")
+	}
+	// A zone identifier ("fe80::1%eth0") names a local interface, which no gateway URL can use; a zoned host is
+	// refused here.
+	if strings.Contains(host, "%") {
+		return "", fmt.Errorf("host must not carry an IPv6 zone identifier")
 	}
 	// Rule 4: an IP literal is allowed only OUTSIDE loopback/link-local/
 	// metadata/unspecified/multicast/NAT64 — RFC1918/CGNAT literals ARE
@@ -67,19 +72,14 @@ func validateOneLLMGateway(publicHost, raw string, allowPlainHTTP bool) (string,
 	return u.String(), nil
 }
 
-// ValidateDemoVideoBaseURL validates WARDYN_DEMO_VIDEO_BASE_URL — the base URL
-// an air-gapped deployment re-points the Getting Started demo episodes at,
-// since github.com is unreachable there — and returns its normalized form for
-// api.Config.DemoVideoBaseURL. Empty => ("", nil), byte-identical to today
-// (episodeUrl's hardcoded github.com download URL, and the CSP's two
-// hardcoded GitHub hosts).
+// ValidateDemoVideoBaseURL validates WARDYN_DEMO_VIDEO_BASE_URL, the base URL an air-gapped deployment re-points the
+// Getting Started demo episodes at since github.com is unreachable there, and returns its normalized form for
+// api.Config.DemoVideoBaseURL. Empty => ("", nil), byte-identical to today (episodeUrl's hardcoded github.com download
+// URL, and the CSP's two hardcoded GitHub hosts).
 //
-// It delegates to validateOneLLMGateway rather than growing a second rule
-// set, with publicHost "" (rule 5, "must not equal the public provider host",
-// has nothing to compare against for this knob — an empty publicHost can
-// never equal a host rule 3 has already required to be non-empty, so the rule
-// is a harmless no-op here) and allowPlainHTTP false (no test hatch for this
-// knob): https:// only, no userinfo, non-empty host, no query, no fragment —
+// It delegates to validateOneLLMGateway rather than growing a second rule set, with publicHost "" (rule 5, "must not
+// equal the public provider host", has nothing to compare against for this knob, so it is a no-op here) and
+// allowPlainHTTP false (no test hatch for this knob): https:// only, no userinfo, non-empty host, no query, no fragment,
 // the same fail-closed-at-boot posture as the model gateways.
 func ValidateDemoVideoBaseURL(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)

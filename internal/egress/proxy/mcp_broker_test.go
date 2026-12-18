@@ -207,7 +207,7 @@ func mcpCall(id int, tool string) string {
 	return string(b)
 }
 
-func wantDecision(t *testing.T, buf *bytes.Buffer, decision egress.Decision, source string) egress.DecisionLog {
+func wantDecision(t *testing.T, buf fmt.Stringer, decision egress.Decision, source string) egress.DecisionLog {
 	t.Helper()
 	d := lastDecision(t, buf)
 	if d.Decision != decision || d.RuleSource != source {

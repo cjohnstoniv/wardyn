@@ -344,7 +344,7 @@ func TestADOCloneButtonNameKeptInLogs(t *testing.T) {
 
 // legacyRepoStore serves rows stored before the doors refused userinfo.
 type legacyRepoStore struct {
-	store.Store
+	unsupportedRunStore
 	run    types.AgentRun
 	ws     types.Workspace
 	srcs   []types.Source

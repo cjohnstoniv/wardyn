@@ -30,6 +30,7 @@ import { SITE } from "../../wardyn/copy";
 import { AddSecretDialog, SecretOverwriteWarning } from "../secrets";
 import type { ProbeUiState } from "./corp-network-egress";
 import { ProxyTestBlock } from "./corp-network-proxy-probe";
+import { Notice } from "../../wardyn/notice";
 
 // ------------------------------------------------------------
 // Pure helpers — exported so setup-screen.tsx's badge/done derivation reads
@@ -141,15 +142,17 @@ function ConfigStatusLine({ tone, children }: { tone: "success" | "neutral" | "w
 function HostProxyCheckNote({ check }: { check: SetupCheck }) {
   const warn = check.status === "warn";
   return (
-    <div
-      className={cn(
-        "space-y-1 rounded-md border px-2.5 py-2",
-        warn ? "border-warning/30 bg-warning-subtle" : "border-border bg-muted/40",
-      )}
-    >
-      <p className={cn("text-xs leading-snug", warn ? "text-warning" : "text-foreground")}>{check.detail}</p>
-      {check.fix && <p className="text-meta leading-snug text-muted-foreground">{check.fix}</p>}
-    </div>
+    warn ? (
+      <Notice tone="warning" compact>
+        <p className="leading-snug">{check.detail}</p>
+        {check.fix && <p className="text-meta leading-snug">{check.fix}</p>}
+      </Notice>
+    ) : (
+      <div className="space-y-1 rounded-md border border-border bg-muted/40 px-2.5 py-2">
+        <p className="text-xs leading-snug text-foreground">{check.detail}</p>
+        {check.fix && <p className="text-meta leading-snug text-muted-foreground">{check.fix}</p>}
+      </div>
+    )
   );
 }
 
@@ -409,7 +412,8 @@ export function HostProxyTab({
             secretRefDangling ? (
               <>
                 Secret <Mono className="text-xs">{siteConfig.upstream_proxy_secret_ref}</Mono> no longer exists in the
-                store — sandboxes go direct, not through a proxy, despite this looking configured
+                store — new runs that would use the proxy do not start while this setting stands. Restore the
+                secret or clear the setting.
               </>
             ) : (
               <>
@@ -488,10 +492,10 @@ export function HostProxyTab({
             </Field>
             {draftHasCreds ? (
               <>
-                <div className="rounded-lg border border-warning/30 bg-warning-subtle p-2">
-                  <p className="text-meta leading-snug text-warning">{T.CRED_URL_NOTE}</p>
-                  {!passwordTyped && <p className="text-meta leading-snug text-warning">{T.CRED_PASSWORD_MASKED}</p>}
-                </div>
+                <Notice tone="warning" compact>
+                  <p>{T.CRED_URL_NOTE}</p>
+                  {!passwordTyped && <p>{T.CRED_PASSWORD_MASKED}</p>}
+                </Notice>
                 <div className="flex items-center gap-2">
                   <Chip tone="neutral" mono className="text-meta">
                     {secretName}

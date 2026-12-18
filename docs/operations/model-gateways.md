@@ -16,6 +16,7 @@
 5. Put any header the gateway routes on in the provider's `extra_headers` (below).
 6. For a second API family on the same host under the same token, list its paths in `path_prefixes` (below).
 7. For a second host name of the same gateway (a CNAME), list it in `alias_hosts` ([below](#other-host-names-of-the-gateway)).
+8. `allow_person_credential_on_laptop_runners` (default `false`) lets runs on a person's managed runner use this gateway with the person's own credential ([laptop runners](hybrid-laptops.md#a-model-gateway-on-a-laptop-runner)). Not with `gateway_identity`, and not for `local_model` (which has `local.allow_on_laptop_runners`).
 
 ## Codex CLI on a Responses-style endpoint
 
@@ -61,10 +62,14 @@
 | Where | A `custom_endpoint` provider only. None by default. |
 | How many | At most 8, each value 1 to 2048 bytes |
 | Order on the wire | The stored credential, then the extra headers, which replace a sandbox header of the same name |
-| Refused names | Credential headers the proxy owns, hop-by-hop and framing headers, `X-Wardyn-*`, the provider's own auth header, and any name that reads as a credential (`key`, `token`, `secret`, `auth`, `password`, `cookie`, `credential`) |
+| Refused names | Credential headers the proxy owns, hop-by-hop and framing headers, `X-Wardyn-*`, the provider's auth header, and any name that reads as a credential (below) |
 | Refused values | A value that looks like an API key or matches a secret format |
 | On a change | Every person's stored credential for the provider is removed, as for a `base_url` change. A running run keeps the old headers, so its credential stops even after a key is saved again, unless started before this release (below): relaunch it |
 
+- A name reads as a credential when a word in it, ignoring case and one trailing `s`, is `key`, `token`, `secret`, `auth`, `password`, `cookie`, `credential`, `authorization`, `authentication`, `authenticate` or `oauth`.
+- A word also counts when it is, with or without one trailing `s`, `apikey`, `authkey`, `accesskey`, `authtoken`, `accesstoken`, `secretkey`, `privatekey`, `clientsecret`, `sessiontoken`, `refreshtoken` or `bearertoken`.
+- A word also counts when it ends, with or without one trailing `s`, with `password`, `passwd`, `token`, `secret`, `credential` or `cookie` (`x-dbpassword`, `x-usertoken`). Only the end counts: `X-Tokenizer-Version` is accepted.
+- Words are cut at non-alphanumerics, between letters and digits and at camelCase steps, as the admin wrote the name on save. `X-ApiKey`, `X-Key2`, `X-Authorization` and `X-PortKey-Provider` (camelCase makes `Key` a word) are refused. `X-Monkey`, `X-Author` and `x-portkey-provider` are not.
 - `extra_headers` values are stored in clear in the model-provider block. They are not secrets: put a credential in the auth header instead.
 - A run started before this release, on a provider with no `path_prefixes`, can pick up a key saved again after an `extra_headers` edit and send it with the old headers. Stop such a run before the key is saved again, then relaunch it.
 - The `model_provider.write` audit row lists the header names by provider, never a value ([audit actions](../AUDIT-ACTIONS.md)).
@@ -169,7 +174,7 @@ A provider can list the models it serves (`models`, Settings → Model providers
 - A known model route (chat, completions, responses, messages) whose path names one deployment (`deployments/{id}` or `engines/{id}`) is a call to that deployment's model. With a map, every deployment a path names must be mapped; map a deployment named like a model to itself.
 - The deployment's model must be on the run's `allowed_models` list when one is set, and on `models`. A body may leave `model` out; if it has one, it must be a non-empty string on both lists too. The body must be a JSON object, an encoded body is refused, and a rerouting key in it is refused.
 - These are refused: an id the provider does not map; a path that names two deployments; a path two routes match. A path spelled with a percent escape, and a body `model` that is empty or not a string, are refused too.
-- On a route you declare, a query that names `deployment`, `deployments`, `engine`, `model` or `model_id`, in any case, is refused; other parameters, such as `api-version`, pass.
+- On either route form, a query that names `deployment`, `deployments`, `engine`, `model` or `model_id`, in any case, is refused; other parameters, such as `api-version`, pass.
 - Before downgrading Wardyn, drain the runs of providers that map deployments and remove their `deployments` or disable them: an older server reads a deployment id as a model name.
 - A passing call is metered like any model call, with no `inference_paths` entry needed. A declared route's answer is read in the route's `shape`; a known route's by its own dialect. The usage row's request model is the deployment's model.
 - A route's path is the full path on the gateway, `base_url`'s path included, as in `inference_paths`. `{id}` is one segment bound to `deployments`. `{name}` in `inference_paths` matches any segment. A deployment route may not match the same paths as an `inference_paths` entry: declare it once, here.

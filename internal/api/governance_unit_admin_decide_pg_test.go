@@ -28,12 +28,12 @@ import (
 func newUnitAdminDecideEnv(t *testing.T, hook *func()) *unitAdminEnv {
 	t.Helper()
 	return newUnitAdminEnv(t, false, func(c *Config) {
-		c.Store = beforeDecideStore{PG: store.NewPG(c.Store.(store.PG).Pool), hook: func(context.Context) {
+		c.Store = overPG(beforeDecideStore{PG: store.NewPG(c.Store.(store.PG).Pool), hook: func(context.Context) {
 			if f := *hook; f != nil {
 				*hook = nil
 				f()
 			}
-		}}
+		}})
 	})
 }
 
@@ -181,7 +181,7 @@ func TestUnitAdminApproverScopeRereadInTx(t *testing.T) {
 // transaction's first unit-scope read (store.UnitScopeQ's statement) has returned: the window between
 // the approver's scope re-read and the decision's commit.
 type scopeReadStore struct {
-	store.PG
+	PG        store.PG
 	afterRead *func()
 }
 
@@ -224,7 +224,7 @@ func (r scopeReadRow) Scan(dest ...any) error {
 func TestUnitAdminDecisionSerializesScopeWrites(t *testing.T) {
 	var afterRead func()
 	e := newUnitAdminEnv(t, false, func(c *Config) {
-		c.Store = scopeReadStore{PG: store.NewPG(c.Store.(store.PG).Pool), afterRead: &afterRead}
+		c.Store = overPG(scopeReadStore{PG: store.NewPG(c.Store.(store.PG).Pool), afterRead: &afterRead})
 	})
 	sub := e.fresh("sub-ua-approver")
 	g := e.grant(e.a, types.CapabilitySubjectUser, sub)

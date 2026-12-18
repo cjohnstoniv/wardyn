@@ -53,6 +53,8 @@ const (
 	routeAssistant = "/wardyn/v1/assistant/"
 	// routeRunInputs serves a run its own inputs: {runID} is the manifest, {runID}/{inputID} the bytes.
 	routeRunInputs = "/wardyn/v1/run-inputs/"
+	// routeChildRuns starts a child run (POST, exact path); {id} reads one and {id}/kill kills it.
+	routeChildRuns = "/wardyn/v1/runs/children"
 
 	// rule_source values emitted for the brokered routes (audit pipeline).
 	ruleSourceMint        = "brokered:mint"
@@ -63,6 +65,8 @@ const (
 	ruleSourceToolAllow = "policy:tool-allow"
 	ruleSourceToolDeny  = "policy:tool-deny"
 	ruleSourceSSOToken  = "brokered:sso-token"
+	// A tool call refused because its arguments fail a tool_arg_rules rule (tool_arg_rules.go).
+	ruleSourceToolArgDeny = "policy:tool-arg-deny"
 	// ruleSourceArtifactMITM marks a corp artifact-registry request TLS-MITM'd
 	// only to inject the operator's registry token — not an inspection path.
 	ruleSourceArtifactMITM = "artifact:mitm"
@@ -79,6 +83,8 @@ const (
 	ruleSourceAssistant = "brokered:assistant"
 	// ruleSourceRunInput: a run's own input, fetched by the server's staging before the task starts.
 	ruleSourceRunInput = "brokered:run-input"
+	// ruleSourceChildRun: a run starting, reading or killing its own child runs.
+	ruleSourceChildRun = "brokered:child-run"
 
 	// maxBrokeredBody caps mint/approvals forward bodies. LLM bodies are
 	// unbounded (streamed) — Anthropic is the size authority there.
@@ -94,16 +100,45 @@ const (
 	maxToolName         = 128
 	maxToolEnvNames     = 32
 
-	// recordingFormatHeader and recordingFormatLog are internal/recording's FormatHeader and
-	// FormatLog: the header wardyn-rec sets, to "log", on a plain-log upload. Spelled here so the
-	// sidecar does not link the recording store; relay_flush_test.go sends recording's own spelling.
+	// recordingFormatHeader, recordingFormatLog and recordingFinalHeader are internal/recording's FormatHeader,
+	// FormatLog and FinalHeader: the headers wardyn-rec sets, the first to "log" on a plain-log upload and the
+	// last to the part number of a cast's final upload. Spelled here so the sidecar does not link the recording
+	// store; relay_flush_test.go sends recording's own spelling.
 	recordingFormatHeader = "X-Wardyn-Recording-Format"
 	recordingFormatLog    = "log"
+	recordingFinalHeader  = "X-Wardyn-Recording-Final"
 )
 
 // handleLocalRoute dispatches an origin-form /wardyn/... request to its
 // brokered handler. Unknown /wardyn/... paths are 404.
 func (p *Proxy) handleLocalRoute(w http.ResponseWriter, r *http.Request) {
+	path := r.URL.Path
+	if p.handleBrokerOpRoute(w, r) {
+		return
+	}
+	switch {
+	case strings.HasPrefix(path, llmAnthropicPrefix):
+		p.handleLLMAnthropic(w, r)
+	case strings.HasPrefix(path, llmOpenAIPrefix):
+		p.handleLLMOpenAI(w, r)
+	case strings.HasPrefix(path, routeGitBroker):
+		p.handleGitBroker(w, r)
+	case strings.HasPrefix(path, routePATBroker):
+		p.handlePATBroker(w, r)
+	case strings.HasPrefix(path, routeMCPBroker):
+		p.handleMCPBroker(w, r)
+	case r.Method == http.MethodPost && path == routeSSHAgentClose:
+		p.handleSSHAgentClose(w, r)
+	case strings.HasPrefix(path, routeSSHAgent):
+		p.handleSSHAgent(w, r)
+	default:
+		http.Error(w, "unknown brokered route", http.StatusNotFound)
+	}
+}
+
+// handleBrokerOpRoute serves a request for one of the broker's own operations (mint, approvals, uploads, OTLP,
+// assistant, run inputs, child runs, guest sensor, VM net report). false: the path is none of those.
+func (p *Proxy) handleBrokerOpRoute(w http.ResponseWriter, r *http.Request) bool {
 	path := r.URL.Path
 	switch {
 	case r.Method == http.MethodPost && path == routeMint:
@@ -126,27 +161,16 @@ func (p *Proxy) handleLocalRoute(w http.ResponseWriter, r *http.Request) {
 		p.handleBrokerAssistant(w, r)
 	case r.Method == http.MethodGet && strings.HasPrefix(path, routeRunInputs):
 		p.handleBrokerRunInput(w, r)
+	case path == routeChildRuns || strings.HasPrefix(path, routeChildRuns+"/"):
+		p.handleBrokerChildRun(w, r)
 	case path == routeGuestSensor:
 		p.handleGuestSensor(w, r)
 	case strings.HasPrefix(path, routeVMNetPrefix):
 		p.handleVMNetReport(w, r)
-	case strings.HasPrefix(path, llmAnthropicPrefix):
-		p.handleLLMAnthropic(w, r)
-	case strings.HasPrefix(path, llmOpenAIPrefix):
-		p.handleLLMOpenAI(w, r)
-	case strings.HasPrefix(path, routeGitBroker):
-		p.handleGitBroker(w, r)
-	case strings.HasPrefix(path, routePATBroker):
-		p.handlePATBroker(w, r)
-	case strings.HasPrefix(path, routeMCPBroker):
-		p.handleMCPBroker(w, r)
-	case r.Method == http.MethodPost && path == routeSSHAgentClose:
-		p.handleSSHAgentClose(w, r)
-	case strings.HasPrefix(path, routeSSHAgent):
-		p.handleSSHAgent(w, r)
 	default:
-		http.Error(w, "unknown brokered route", http.StatusNotFound)
+		return false
 	}
+	return true
 }
 
 // localRoutesRefused serves none of handleLocalRoute's routes: an MCP sandbox's
@@ -593,15 +617,16 @@ func (p *Proxy) forwardToControlPlaneWith(ctx context.Context, method, path stri
 // Paired with decisionLog (policy.go), which wraps it into a DecisionLog.
 func (p *Proxy) reqOf(r *http.Request, host string, port int) egress.Request {
 	return egress.Request{AuditReservation: spoolTicket(r.Context()),
-		Call:    callOf(r.Context()),
-		RunID:   p.runID,
-		Host:    host,
-		Port:    port,
-		Method:  strings.ToUpper(r.Method),
-		Path:    r.URL.Path,
-		Time:    p.now(),
-		Relayed: p.relayLane(r.Context()),
-		TLS:     tlsEvidenceOf(r.Context()),
+		Reserved: reservationOf(r.Context()),
+		Call:     callOf(r.Context()),
+		RunID:    p.runID,
+		Host:     host,
+		Port:     port,
+		Method:   strings.ToUpper(r.Method),
+		Path:     r.URL.Path,
+		Time:     p.now(),
+		Relayed:  p.relayLane(r.Context()),
+		TLS:      tlsEvidenceOf(r.Context()),
 	}
 }
 
@@ -664,6 +689,20 @@ func hostPortFromURL(rawURL string) (host string, port int, err error) {
 	return host, port, nil
 }
 
+// recordingPartOf is the part number a recordings control-plane path names: n for .../parts/n, else 1.
+// handleBrokerRecording has already validated the part, so an unparsable one cannot reach here.
+func recordingPartOf(cpPath string) int {
+	_, part, isPart := strings.Cut(cpPath, "/parts/")
+	if !isPart {
+		return 1
+	}
+	n, err := strconv.Atoi(part)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
 // relayControlPlane is the shared tail of every brokered sandbox->control-plane
 // route: forward with the run token injected, capture the capped response
 // body, emit the brokered decision, and pass the response through verbatim.
@@ -679,6 +718,14 @@ func (p *Proxy) relayControlPlane(w http.ResponseWriter, r *http.Request, method
 		// The recorder says its body is a plain log, and the server believes it over a guess
 		// from the first bytes (internal/api's recording upload). Only that value is carried.
 		hdr.Set(recordingFormatHeader, recordingFormatLog)
+	}
+	if ruleSource == ruleSourceRecordings {
+		// The recorder's final-upload mark, carried only when it names the part this path names (1 on
+		// the bare route): the server seals the recording there, so a mark for any other part, or one
+		// not in canonical decimal, is dropped and the upload goes on without it.
+		if v := r.Header.Get(recordingFinalHeader); v != "" && v == strconv.Itoa(recordingPartOf(path)) {
+			hdr.Set(recordingFinalHeader, v)
+		}
 	}
 	resp, err := p.forwardToControlPlaneWith(r.Context(), method, path, body, hdr)
 	if err != nil {

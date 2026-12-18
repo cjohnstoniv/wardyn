@@ -85,6 +85,20 @@ func TestPG_RetireUnheldStagedListCredential(t *testing.T) {
 		t.Fatalf("a refused retirement left %d audit rows, want none", n)
 	}
 
+	// The same change past its deadline, still stored pending, no longer holds the version.
+	if _, err := pool.Exec(ctx, `UPDATE governance_changes SET expires_at = now() - interval '1 second' WHERE target_key = 'ado-src' AND state = 'pending'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := retire(held.ID); err != nil {
+		t.Fatalf("retiring a version whose only pending change is past its deadline = %v, want retired", err)
+	}
+	if got := state(held.ID); got != types.ListCredentialRetired {
+		t.Fatalf("a version whose only pending change is past its deadline is %q, want retired", got)
+	}
+	if n := auditRows(); n != 1 {
+		t.Fatalf("that retirement left %d audit rows, want one", n)
+	}
+
 	free := staged()
 	if err := retire(free.ID); err != nil {
 		t.Fatal(err)
@@ -92,8 +106,8 @@ func TestPG_RetireUnheldStagedListCredential(t *testing.T) {
 	if got, _ := store.GetEgressListCredentialForUpdateQ(ctx, pool, free.ID); got.State != types.ListCredentialRetired || got.RetiredAt == nil {
 		t.Fatalf("an unnamed staged version after the sweep = %+v, want retired with retired_at", got)
 	}
-	if n := auditRows(); n != 1 {
-		t.Fatalf("a retirement left %d audit rows, want one", n)
+	if n := auditRows(); n != 2 {
+		t.Fatalf("a second retirement left %d audit rows in all, want two", n)
 	}
 	writing, err := store.InsertEgressListCredentialQ(ctx, pool, credentialFixture("ado-src"))
 	if err != nil {

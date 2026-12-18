@@ -24,7 +24,7 @@ import (
 // scanSourceStore serves a fixed set of sources and records what the scan
 // persisted, so the handler tests can see both the answer and the side effect.
 type scanSourceStore struct {
-	store.Store
+	unsupportedRunStore
 	sources  map[uuid.UUID]types.Source
 	getErr   error
 	listErr  error

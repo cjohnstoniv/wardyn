@@ -7,8 +7,10 @@ package docker
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/moby/moby/client"
@@ -247,5 +249,167 @@ func TestProxyPeersOnly_ARefusingProxyOnARunnerSettlesItsOwnKey(t *testing.T) {
 	if len(keys) != 2 || !slices.Equal(sink.gone, keys[:1]) || !sink.live[spec.RunID] {
 		t.Fatalf("%d keys, settled %x, live %v; want the refusing proxy's key settled by key and the retry's live",
 			len(keys), sink.gone, sink.live[spec.RunID])
+	}
+}
+
+// Two revives of one run never overlap in the driver. A revive that comes while another has handed the run its key,
+// and not yet created the proxy for it, waits for that one, so it never settles that key while no container carries
+// it. Given up while it waits, it touches nothing; run after, it replaces the first one's proxy and settles that
+// proxy's key by the key (#4712).
+func TestOverlappingRevivesOfOneRunDoNotSettleEachOthersKey(t *testing.T) {
+	f := newFakeDocker()
+	f.images["busybox:latest"] = true
+	sink := newFakeSink()
+	d := newWithClient(f, Config{ProxyImage: "wardyn-proxy:dev", InternalNetwork: "wardyn-internal", RunnerID: "runner-1",
+		DecisionSink: sink, Evidence: &memEvidence{m: map[uuid.UUID][]byte{}}})
+	ctx := context.Background()
+	spec := testSpec()
+	sb, err := d.CreateSandbox(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := proxyContainerName(spec.RunID)
+	var second error
+	f.mu.Lock()
+	f.onCreate = func(n string) {
+		if n != name {
+			return
+		}
+		f.mu.Lock()
+		f.onCreate = nil
+		f.mu.Unlock()
+		// The first revive has handed the run its key, and its proxy does not exist yet.
+		wctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancel()
+		_, second = d.ReplaceProxyHashedAt(wctx, sb.Ref, renderedTestConfig(t, "second"), 0)
+	}
+	f.mu.Unlock()
+	if _, err := d.ReplaceProxyHashedAt(ctx, sb.Ref, renderedTestConfig(t, "first"), 0); err != nil {
+		t.Fatalf("the first revive: %v", err)
+	}
+	if !errors.Is(second, context.DeadlineExceeded) {
+		t.Fatalf("the overlapping revive answered %v; want it to wait for the first, until its context ended", second)
+	}
+	sink.mu.Lock()
+	keys := slices.Clone(sink.succeeded[spec.RunID])
+	k, live := sink.current(spec.RunID)
+	sink.mu.Unlock()
+	if len(keys) != 2 || !live || k != keys[1] {
+		t.Fatalf("%d keys, live %v; want the create's and the first revive's, the first revive's live", len(keys), live)
+	}
+	if _, err := d.ReplaceProxyHashedAt(ctx, sb.Ref, renderedTestConfig(t, "second"), 0); err != nil {
+		t.Fatalf("the second revive, after the first: %v", err)
+	}
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	keys = sink.succeeded[spec.RunID]
+	if len(keys) != 3 || !sink.live[spec.RunID] || len(sink.gone) == 0 || sink.gone[len(sink.gone)-1] != keys[1] {
+		t.Fatalf("%d keys, live %v, settled %x; want the first revive's key settled by that key and the second's live",
+			len(keys), sink.live[spec.RunID], sink.gone)
+	}
+}
+
+// reviveBeforeStopDocker runs revive once, right before the first stop of a container by the name it watches: a revive
+// that lands after a stop read the proxy it stops, so the stop and removal by name take the revived proxy.
+type reviveBeforeStopDocker struct {
+	*fakeDocker
+	name   string
+	revive func()
+}
+
+func (s *reviveBeforeStopDocker) ContainerStop(ctx context.Context, id string, o client.ContainerStopOptions) (client.ContainerStopResult, error) {
+	if revive := s.revive; id == s.name && revive != nil {
+		s.revive = nil
+		revive()
+	}
+	return s.fakeDocker.ContainerStop(ctx, id, o)
+}
+
+// A stop by name that removes a proxy a revive started after the stop read the one it stops settles the revived proxy's
+// key at the removal, by that key, and ends its local model admission. Containment still removes the proxy (#4712).
+func TestAStopByNameSettlesARevivedProxyItRemoved(t *testing.T) {
+	f := newFakeDocker()
+	f.images["busybox:latest"] = true
+	sink, relay := newFakeSink(), &fakeModelRelay{}
+	runID := testSpec().RunID
+	w := &reviveBeforeStopDocker{fakeDocker: f, name: proxyContainerName(runID)}
+	d := newWithClient(w, Config{ProxyImage: "wardyn-proxy:dev", InternalNetwork: "wardyn-internal", RunnerID: "runner-1",
+		DecisionSink: sink, Evidence: &memEvidence{m: map[uuid.UUID][]byte{}}, LocalModelRelay: relay})
+	ctx := context.Background()
+	sb, err := d.CreateSandbox(ctx, testSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var revived error
+	w.revive = func() {
+		if _, revived = d.ReplaceProxyHashedAt(ctx, sb.Ref, renderedTestConfig(t, "fresh"), 0); revived == nil {
+			revived = d.openLocalModels(ctx, runID, w.name, laptopPorts) // the revive's admission
+		}
+	}
+	if err := d.StopProxy(ctx, sb.Ref); err != nil {
+		t.Fatalf("StopProxy: %v", err)
+	}
+	if w.revive != nil || revived != nil {
+		t.Fatalf("the revive inside the stop ran %v and answered %v; want it run, and nil", w.revive == nil, revived)
+	}
+	if _, open := relay.open[runID]; open {
+		t.Error("the relay still admits the removed proxy's addresses")
+	}
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	keys := sink.succeeded[runID]
+	if len(keys) != 2 || sink.live[runID] || len(sink.gone) == 0 || sink.gone[len(sink.gone)-1] != keys[1] {
+		t.Fatalf("%d keys, live %v, settled %x; want two keys, the revived proxy's settled by its key",
+			len(keys), sink.live[runID], sink.gone)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if c := f.containers[w.name]; c == nil || !c.removed {
+		t.Error("the stop left the revived proxy")
+	}
+}
+
+// stopAfterInspectDocker runs stop once, right after the first inspect of the container id it watches answers.
+type stopAfterInspectDocker struct {
+	*fakeDocker
+	id   string
+	stop func()
+}
+
+func (s *stopAfterInspectDocker) ContainerInspect(ctx context.Context, id string, o client.ContainerInspectOptions) (client.ContainerInspectResult, error) {
+	res, err := s.fakeDocker.ContainerInspect(ctx, id, o)
+	if stop := s.stop; id == s.id && stop != nil {
+		s.stop = nil
+		stop()
+	}
+	return res, err
+}
+
+// A stop by name that removes the proxy after its start read the proxy's addresses for the local model relay, and
+// before the admission opened, leaves no admission for the removed container's addresses: the start ends it and
+// fails (#4712).
+func TestAProxyRemovedBeforeItsRelayAdmissionOpensIsNotAdmitted(t *testing.T) {
+	f := newFakeDocker()
+	f.images["busybox:latest"] = true
+	relay := &fakeModelRelay{}
+	runID := testSpec().RunID
+	w := &stopAfterInspectDocker{fakeDocker: f, id: proxyContainerName(runID)}
+	d := newWithClient(w, Config{ProxyImage: "wardyn-proxy:dev", InternalNetwork: "wardyn-internal", RunnerID: "runner-1",
+		DecisionSink: newFakeSink(), Evidence: &memEvidence{m: map[uuid.UUID][]byte{}}, LocalModelRelay: relay})
+	ctx := context.Background()
+	sb, err := d.CreateSandbox(ctx, testSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := errors.New("the stop did not run")
+	w.stop = func() { stopped = d.StopProxy(ctx, sb.Ref) }
+	if err := d.openLocalModels(ctx, runID, w.id, laptopPorts); err == nil {
+		t.Error("the start opened the relay for a proxy removed under it; want an error")
+	}
+	if stopped != nil {
+		t.Fatalf("the stop inside the start's inspect: %v", stopped)
+	}
+	if _, open := relay.open[runID]; open {
+		t.Error("the relay admits the removed proxy's addresses; want the admission ended")
 	}
 }

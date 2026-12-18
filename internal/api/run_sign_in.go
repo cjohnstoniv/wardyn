@@ -22,21 +22,17 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// GET /runs/{id}/sign-in finds a waiting AWS sign-in after the browser tab that
-// started it was lost. Nothing server-side stores the device code (the console
-// scrapes it off the attach stream), so this reads the sign-in pane once,
-// bounded, and answers only what a strict parse of the latest attempt finds.
+// GET /runs/{id}/sign-in finds a waiting AWS sign-in after the browser tab that started it was lost. Nothing
+// server-side stores the device code (the console scrapes it off the attach stream), so this reads the sign-in pane
+// once, bounded, and answers only what a strict parse of the latest attempt finds.
 //
-// A code on the pane does not prove anyone can still approve it. The first
-// attempt runs under signin-pane.sh, which prints a line on every exit; the
-// pane then becomes a plain shell and names the command to retry by hand, and a
-// retry that expires, fails or is interrupted there prints no line of Wardyn's.
-// So the same exec first proves that an `aws sso login` process is running in
-// the sandbox, and "waiting" takes both that process and a current code.
+// A code on the pane does not prove anyone can still approve it. The first attempt runs under signin-pane.sh, which
+// prints a line on every exit; the pane then becomes a plain shell and names the command to retry by hand, and a
+// retry that expires, fails or is interrupted there prints no line of Wardyn's. So the same exec first proves that an
+// `aws sso login` process is running in the sandbox, and "waiting" takes both that process and a current code.
 //
-// The pane is sandbox-controlled text: none of it reaches an error, a log line
-// or an audit row, and nothing is stored. Only the run's owner may read the
-// answer (getRunForEntry): approving the page binds the approver's cloud
+// The pane is sandbox-controlled text: none of it reaches an error, a log line or an audit row, and nothing is
+// stored. Only the run's owner may read the answer (getRunForEntry): approving the page binds the approver's cloud
 // identity to the owner's stored session.
 
 const (

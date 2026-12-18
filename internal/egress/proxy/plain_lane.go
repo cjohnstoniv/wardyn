@@ -52,6 +52,9 @@ func (p *Proxy) servePlain(w http.ResponseWriter, r *http.Request) {
 		p.handlePlain(w, r)
 		return
 	}
+	if p.serveExtraRoute(w, r) {
+		return
+	}
 	if p.refuseADOPlain(w, r) || p.refuseAzurePlain(w, r) || p.refusePATAPIPlain(w, r) || p.refuseGitHubAPIPlain(w, r) ||
 		p.refuseAzureARMPlain(w, r) || p.refuseAWSSigV4Plain(w, r) || p.refuseKubeAPIPlain(w, r) {
 		return
@@ -76,22 +79,11 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 		recordPath = mcpRedactedPath(harness, key)
 	}
 	decision, target, log := p.evaluate(r.Context(), host, port, r.Method, recordPath)
-	switch decision {
-	case egress.Deny:
-		if log != nil {
-			p.sink.emit(*log)
-		}
-		// memoed=true for the same reason handleConnect passes it — a retry must see the
-		// same 403 as the first attempt.
-		p.writeEgressDeny(w, host, port, log, true)
+	if p.answerPlainRefusal(w, host, port, decision, log) {
 		return
-	case egress.Pending:
-		if log != nil {
-			p.sink.emit(*log)
-		}
-		setEgressRefusalHeadersWithReason(w, egressRefusalPending, p.sandboxHost(host), decisionReason(log))
-		writeApprovalPending(w, log)
-		return
+	}
+	if log != nil && log.ApprovalID != nil {
+		r = r.WithContext(withApprovalReleased(r.Context(), log.ApprovalID)) // an approval released this request
 	}
 	r, refused := p.plainRefusedAfterPolicy(w, r, host, port, log) // r carries an approved hold to the forward
 	if refused {
@@ -102,6 +94,11 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 	releaseModels, modelRefused := p.modelGatesRefused(w, r, host, port, strings.TrimPrefix(r.URL.Path, "/"))
 	defer releaseModels()
 	if modelRefused {
+		return
+	}
+	releaseBudget, budgetRefused := p.modelBudgetRefused(w, r, host, port, laneUnmetered)
+	defer releaseBudget()
+	if budgetRefused {
 		return
 	}
 
@@ -135,10 +132,7 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 	// Honest coverage, same as handleConnect's opaque-tunnel marker: an LLM host we could
 	// NOT inspect on this lane had its body seen by nothing — say so once rather than let
 	// the allow imply coverage.
-	if scanning && p.isLLMHost(host) && channel == contentscan.ChannelGeneric &&
-		summary == nil && hasScannableBody(r) {
-		p.emitLLMBlindOnce(r.Context(), host, port, r.Method)
-	}
+	p.noteUninspectedLLM(r, host, port, scanning, channel, summary)
 	outReq := r.Clone(context.WithValue(r.Context(), vettedIPKey{}, target))
 	// RequestURI must be empty for client requests.
 	outReq.RequestURI = ""
@@ -153,14 +147,23 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 	removeHopByHop(outReq.Header)
 	p.stripGatewayHeaders(outReq.Header)
 	p.stripGatewayHeaders(outReq.Trailer) // r.Clone keeps the sandbox's trailers
+	p.stripSecretHeaderNames(outReq.Trailer, host)
 	if rt := p.gatewayRouteFor(host, port, r.URL.Path); rt != nil {
 		p.forwardPlainGatewayRoute(w, r, outReq, rt, host, port, log)
 		return
 	}
 
 	// Credential injection: plain HTTP only, exact-allow host only, and only on a transport
-	// that may carry the credential — see injectableTransport.
-	p.applyInjection(outReq, host, port)
+	// that may carry the credential — see injectableTransport. A request nothing was added to is bare: the run
+	// reserves it only for its method (mustRecord).
+	injected, ierr := p.applyInjection(outReq, host, port)
+	if ierr != nil {
+		p.refusePlainInjection(w, r, host, port, ierr)
+		return
+	}
+	if !injected {
+		outReq = outReq.WithContext(withBareSend(outReq.Context()))
+	}
 
 	// Forward over the pinned transport, dialing the vetted ip:port from the request
 	// context (vettedIPKey) so the host is never re-resolved.
@@ -176,6 +179,37 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = resp.Body.Close() }()
 
 	p.relay(w, resp)
+}
+
+// answerPlainRefusal answers a request the policy denied or held for approval. false: the decision lets it on.
+func (p *Proxy) answerPlainRefusal(w http.ResponseWriter, host string, port int, decision egress.Decision, log *egress.DecisionLog) bool {
+	switch decision {
+	case egress.Deny:
+		if log != nil {
+			p.sink.emit(*log)
+		}
+		// memoed=true for the same reason handleConnect passes it — a retry must see the
+		// same 403 as the first attempt.
+		p.writeEgressDeny(w, host, port, log, true)
+		return true
+	case egress.Pending:
+		if log != nil {
+			p.sink.emit(*log)
+		}
+		setEgressRefusalHeadersWithReason(w, egressRefusalPending, p.sandboxHost(host), decisionReason(log))
+		writeApprovalPending(w, log)
+		return true
+	}
+	return false
+}
+
+// noteUninspectedLLM records, once, that a model host's body went through the lane with no inspection: scanning
+// was on but the host's channel is not one the scanner parses, and the body was scannable.
+func (p *Proxy) noteUninspectedLLM(r *http.Request, host string, port int, scanning bool, channel contentscan.Channel, summary *egress.ScanSummary) {
+	if scanning && p.isLLMHost(host) && channel == contentscan.ChannelGeneric &&
+		summary == nil && hasScannableBody(r) {
+		p.emitLLMBlindOnce(r.Context(), host, port, r.Method)
+	}
 }
 
 // forwardPlainGatewayRoute is the plain lane's tail for a request a configured identity route
@@ -195,7 +229,10 @@ func (p *Proxy) forwardPlainGatewayRoute(w http.ResponseWriter, r, outReq *http.
 	scheme, defaultPort := p.upstreamSchemeFor(host, port)
 	outReq.URL.Scheme, outReq.URL.Host = scheme, upstreamURLHost(host, port, defaultPort)
 	outReq.Host = outReq.URL.Host
-	p.applyInjection(outReq, host, port)
+	if _, ierr := p.applyInjection(outReq, host, port); ierr != nil {
+		p.refusePlainInjection(w, r, host, port, ierr)
+		return
+	}
 	callID := uuid.NewString()
 	if !p.attachGatewayIdentity(w, r, outReq.Header, rt, host, port, ruleSource, callID) {
 		return

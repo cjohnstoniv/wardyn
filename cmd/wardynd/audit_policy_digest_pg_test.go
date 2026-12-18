@@ -26,7 +26,7 @@ import (
 // agree for a policy that holds no registered secret value.
 func TestAuditChain_PolicyDigestSurvivesMaskingAndSealing(t *testing.T) {
 	pool := subjectkeytest.ThrowawayDB(t)
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

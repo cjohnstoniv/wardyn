@@ -11,13 +11,14 @@ import { MemoryRouter } from "react-router-dom";
 import { SummaryHeader } from "./run-detail-summary-header";
 import { OperatorProvider } from "../wardyn/operator-context";
 import { shortTime } from "../../lib/format";
-import type { AgentRun, RunDetail } from "../../lib/types";
+import type { RunDetail } from "../../lib/types";
+import { makeRun } from "../../../test/factories";
 
 function renderHeader(ui: ReactElement) {
   return render(<MemoryRouter>{ui}</MemoryRouter>);
 }
 
-const runningInteractive: AgentRun = {
+const runningInteractive = makeRun({
   id: "run-1",
   created_at: "now",
   updated_at: "now",
@@ -31,7 +32,7 @@ const runningInteractive: AgentRun = {
   runner_target: "docker",
   placement: "",
   interactive: true,
-};
+});
 
 // The driver's bare "exit code N" hint is the exit chip's own number again, so one chip shows it, not two.
 describe("SummaryHeader: the exit code is shown once", () => {

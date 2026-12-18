@@ -38,7 +38,11 @@ const (
 )
 
 // The kinds of revocation wardyn_revocation_seconds times.
-const revocationNarrowingReadback = "narrowing_readback"
+const (
+	revocationNarrowingReadback = "narrowing_readback"
+	revocationKill              = "kill"
+	revocationSuspend           = "suspend"
+)
 
 // The start's phases, in order (metrics.runStarted).
 const (
@@ -87,10 +91,17 @@ var (
 		name: "wardyn_revocation_seconds",
 		help: "Time a change that takes access away took to be confirmed, by kind. narrowing_readback is a live egress " +
 			"edit that narrowed a running proxy in place: from the edit's start until the proxy's answer was confirmed. " +
-			"An edit that replaced the proxy instead (the revive path), and one that was refused or undone, is not counted.",
+			"An edit that replaced the proxy instead (the revive path), and one that was refused or undone, is not counted. " +
+			"kill is a person's kill: from the request until the run's credentials were revoked and its sandbox and that " +
+			"sandbox's proxy was confirmed stopped (MCP sandboxes are ended but not confirmed); a kill queued for an " +
+			"offline runner, one that failed a step, and one whose stop was not confirmed in time are not counted. " +
+			"suspend is a person's suspension: from its start until this replica dropped the sessions it reuses without a " +
+			"store read. Each replica records its own, so the slowest replica's is the bound. It includes the replicas' " +
+			"clock difference. A replica that missed the notice records nothing and stops reusing such a session within " +
+			"30 seconds.",
 		label:   "kind",
 		buckets: []float64{0.1, 0.5, 1, 2, 5, 15, 60},
-		values:  []string{revocationNarrowingReadback},
+		values:  []string{revocationNarrowingReadback, revocationKill, revocationSuspend},
 	}
 	warmStartSeconds = histogramSpec{
 		name: "wardyn_run_start_warm_seconds",
@@ -106,9 +117,9 @@ var (
 	}
 	decisionRecordSeconds = histogramSpec{
 		name: "wardyn_egress_decision_record_seconds",
-		help: "Time from a run's proxy taking a request to wardynd saving its egress decision row (written to the " +
-			"audit log, or kept in the audit spool to be written later), by decision, for proxies that post to wardynd " +
-			"directly (a runner's spooled rows are not counted). A decision whose row could not be saved is not " +
+		help: "Time from a run's proxy taking a request to wardynd writing its egress decision row to the audit log, " +
+			"by decision, for proxies that post to wardynd directly (a runner's spooled rows, and a row kept in the " +
+			"audit spool and written by its drain, are not counted). A decision whose row could not be saved is not " +
 			"counted. A held request's wait for its approval is included. Clocks that disagree read as 0.",
 		label:   "decision",
 		buckets: []float64{0.01, 0.05, 0.25, 1, 5, 30, 120},
@@ -249,6 +260,18 @@ func (m *metrics) execOverhead(entered, started, ended, answered time.Time) {
 // narrowingConfirmed records the time from an in-place egress edit's start to the confirmation of its readback.
 func (m *metrics) narrowingConfirmed(d time.Duration) {
 	m.latency.revocation.observe(&revocationSeconds, revocationNarrowingReadback, d)
+}
+
+// killConfirmed records the time from a person's kill request to the confirmation that the run's sandbox, and so its
+// proxy, is stopped, the revokes having finished first.
+func (m *metrics) killConfirmed(d time.Duration) {
+	m.latency.revocation.observe(&revocationSeconds, revocationKill, d)
+}
+
+// suspendObserved records the time from a person's suspension's start to this replica dropping the sessions it
+// reuses without a store read. A replica's clock behind the start's reads as zero.
+func (m *metrics) suspendObserved(d time.Duration) {
+	m.latency.revocation.observe(&revocationSeconds, revocationSuspend, max(d, 0))
 }
 
 // writeLatency appends the histograms.

@@ -135,9 +135,10 @@ func SiteAudited(ctx context.Context) (context.Context, *Row) {
 	return context.WithValue(ctx, markKey{}, mark{site: true, row: r}), r
 }
 
-// NoteRow is how a Store reports the row a Get is reading, before it opens the
-// value, so a refusal is recorded against the row too. A Store calls it once
-// per Get that finds a row.
+// NoteRow is how a Store reports the row a Get is reading, so a refusal is
+// recorded against the row too. A Store calls it once per Get that finds a row,
+// after it has opened the value: for the row whose result the Get returns. A
+// Get that re-reads a row it found changed reports only the row it returns.
 func NoteRow(ctx context.Context, r Row) {
 	r.Found = true
 	if m := markOf(ctx); m.row != nil {
@@ -284,7 +285,7 @@ func (a *audited) DeleteExpired(ctx context.Context) ([]Expired, error) {
 	return nil, ErrNoExpirySweep
 }
 
-// MarkUsed, Metadata and MetadataEverywhere forward the wrapped store's row
+// MarkUsed, Metadata, MetadataEverywhere and MetadataTotals forward the wrapped store's row
 // metadata (MetaStore), or answer ErrNoMetadata. Not audited: none reads a
 // value.
 func (a *audited) MarkUsed(ctx context.Context, name string) error {
@@ -303,12 +304,20 @@ func (a *audited) Metadata(ctx context.Context, names []string) ([]Meta, error) 
 	return m.Metadata(ctx, names)
 }
 
-func (a *audited) MetadataEverywhere(ctx context.Context, names []string) ([]Meta, error) {
+func (a *audited) MetadataEverywhere(ctx context.Context, names []string, limit, offset int) ([]Meta, error) {
 	m, ok := a.inner.(MetaStore)
 	if !ok {
 		return nil, ErrNoMetadata
 	}
-	return m.MetadataEverywhere(ctx, names)
+	return m.MetadataEverywhere(ctx, names, limit, offset)
+}
+
+func (a *audited) MetadataTotals(ctx context.Context, names []string) (MetaTotals, error) {
+	m, ok := a.inner.(MetaStore)
+	if !ok {
+		return MetaTotals{}, ErrNoMetadata
+	}
+	return m.MetadataTotals(ctx, names)
 }
 
 // DestroyCredentialKey forwards to the wrapped store when it seals credentials

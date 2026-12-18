@@ -34,7 +34,7 @@ Status tones (each has a base, a `-foreground`, and a `-subtle` fill) — use fo
 
 Barrier-tier colors (the Fence / Wall / Vault identity): `bg-fence-bg text-fence-fg border-fence-border`, and the `vault-*` equivalents.
 
-Layout is plain Tailwind: `flex`, `grid`, `gap-*`, `p-*`, `rounded-*` (radius token), `size-*`. Prefer library components over raw elements — `Button` (variants: default/outline/ghost), `Chip` (`tone="success|warning|danger|info|cyan|primary|neutral"`, optional `dot`), `OptionCard`, `Table`, `Dialog`, `Sheet`, `DropdownMenu`, `Tabs`, `Input`, `Select`, `Checkbox`, `Switch` — instead of restyling native controls. Raised panels use a `bg-card`/`bg-surface-2` div with `border-border rounded-xl`.
+Layout is plain Tailwind: `flex`, `grid`, `gap-*`, `p-*`, `rounded-*` (radius token), `size-*`. Prefer library components over raw elements — `Button` (variants: default/outline/ghost), `Chip` (`tone="success|warning|danger|info|cyan|primary|neutral"`, optional `dot`), `RadioCardGroup`, `RadioOption`, `Table`, `Dialog`, `Sheet`, `DropdownMenu`, `Tabs`, `Input`, `Select`, `Checkbox`, `Switch` — instead of restyling native controls. Raised panels use a `bg-card`/`bg-surface-2` div with `border-border rounded-xl`.
 
 ## Where the truth lives
 

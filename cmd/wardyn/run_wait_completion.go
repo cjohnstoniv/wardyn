@@ -41,8 +41,12 @@ const (
 // not be persisted (internal/api/runs_dispatch_start.go): no completion watcher ran, so no run.complete row follows.
 const trackingLostHint = "the agent started but its exec id could not be persisted"
 
-// kernelEnforceLostReason tags a run.complete row whose exit_code is Wardyn's own code for a lost kernel policy.
-const kernelEnforceLostReason = "kernel_enforce_lost"
+// kernelEnforceLostReason tags a run.complete row whose exit_code is Wardyn's own code for a lost kernel policy, and
+// kernelEnforceUnknownReason one whose exit_code may be, because the run's kernel policy record could not be read.
+const (
+	kernelEnforceLostReason    = "kernel_enforce_lost"
+	kernelEnforceUnknownReason = "kernel_enforce_unknown"
+)
 
 // missing is the clause of the FAILED error for a run with no agent exit code.
 func (k completionKind) missing() string {
@@ -113,7 +117,7 @@ func (f *completionFold) add(e types.AuditEvent) {
 		if f.kind != completionCode {
 			f.kind = completionNoAgent
 		}
-	case d.ExitCode == nil || *d.ExitCode < 0 || d.Reason == kernelEnforceLostReason:
+	case d.ExitCode == nil || *d.ExitCode < 0 || d.Reason == kernelEnforceLostReason || d.Reason == kernelEnforceUnknownReason:
 		if f.kind == completionAbsent || f.kind == completionUnreadable {
 			f.kind = completionNoExit
 		}
@@ -167,8 +171,9 @@ var reasonBudget = 5 * time.Second
 // or has no exit of its own, ends it at once, and an absent row or an unreadable trail is read again every poll until
 // the window ends. The run itself is read again with each poll, because the server commits FAILED before it stamps the
 // hint, and a late exit_code or hint ends the wait as soon as it is seen; a hint on the snapshot given in ends it before
-// any such read. That includes a create or dispatch failure,
-// which writes no row: nothing on the run proves its agent never started, so it waits the window and then exits 1. The
+// any such read. A create or dispatch failure of a current server writes the row that says exec_started:false, which
+// ends the wait at once; one an older server wrote has no row, and nothing on the run proves its agent never started, so
+// it waits the window and then exits 1. The
 // one other end is a run whose own hint says the agent started and its tracking was lost (trackingLostHint): the server
 // stopped it with no watcher, so no row will come. A read the window cut short says what the last completed read said.
 // No server version decides this: a run ended by an older writer has no exit_code whatever the responding server is.

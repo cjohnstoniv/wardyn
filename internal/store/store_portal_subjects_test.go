@@ -49,8 +49,8 @@ func TestPortalSubjectRuling_EveryStoreWriteRules(t *testing.T) {
 	const bound = "aaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const unbound = "bbbbbbbbbbbbbbbbbbbbbbbbbb"
 	ctx := context.Background()
-	if len(delegatePersonRulings) != 10 {
-		t.Fatalf("%d lists ruled, want the 10 the design names", len(delegatePersonRulings))
+	if len(delegatePersonRulings) != 11 {
+		t.Fatalf("%d lists ruled, want the 11 the design names", len(delegatePersonRulings))
 	}
 	for column, kind := range delegatePersonRulings {
 		q := &bindingRow{bound: map[string]bool{bound: true}}
@@ -98,6 +98,7 @@ var ruleCalls = map[string]bool{"ruleDelegatePersonSubject": true, "ruleUIAppCal
 // lives outside this package and refuses a portal person by its prefix alone.
 var ruledTables = []string{
 	"governance_unit_admins", "template_group_admins", "role_mappings", "remote_runners", "service_identities",
+	"service_identity_sponsors",
 	"capability_grants", "governance_memberships", "governance_restriction_members", "user_drive_grants",
 	"runner_pool_use_policies", "run_policies", "governance_units", "launch_presets", "run_template_revisions",
 	"key_domain_assignments",
@@ -155,6 +156,7 @@ func moduleGoSources(t *testing.T) map[string][]byte {
 var unruledWrites = map[string]string{
 	"MoveGovernanceMembershipQ":         "moves an existing membership to another unit; the subject is unchanged",
 	"PromoteGovernanceMembershipQ":      "changes the membership's level; the subject is unchanged",
+	"SetMembershipChangeQ":              "records the change that wrote a membership (change_id only); the subject is unchanged",
 	"stripRunnerPoolUseSubjects":        "removes subjects from a list; removal is never ruled",
 	"stripRemoteRunnerPeopleSubjects":   "removes subjects from a list; removal is never ruled",
 	"EnsureRemoteRunners":               "writes the runner's limits; people_subjects is left at its default",
@@ -162,6 +164,7 @@ var unruledWrites = map[string]string{
 	"EraseRunSetupsOf":                  "erases a person's rows; removal is never ruled",
 	"EraseServiceIdentityAttributionOf": "erases a person's name from rows; removal is never ruled",
 	"RetireServiceIdentity":             "retires the identity; the sponsor is unchanged",
+	"writeSuspension":                   "writes the identity's suspension and who made it; the sponsor is unchanged, and UpdateServiceIdentityQ rules a new one before it gets here",
 	"updateServicePrewrappedPrefix":     "writes the identity's prewrapped prefix and the sponsorship it is bound to (sponsor_since); the sponsor is unchanged, and UpdateServiceIdentityQ rules a new one before it gets here",
 	"RenameGovernanceUnitQ":             "writes the unit's name only",
 	"SetListStampQ":                     "writes the unit's list_stamps only: a list source's id, name and revision, never a subject",

@@ -137,44 +137,18 @@ func (s *Server) handleErasePersonCredentials(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// eraseLocked deletes every credential in owner's namespace under the three
-// locks that order every other writer of a stored credential, taken in this
-// order and nowhere nested the other way round (#1478):
-//
-//  1. lockAWSSSOEveryCredential(owner): the person's AWS SSO lock, then every
-//     stored AWS SSO credential's lock in ascending key order. A renewal in
-//     flight finishes and persists first, then is erased with the rest. The
-//     erase waits at most the renewal's own bound, 2 x its CreateToken timeout
-//     plus its retry delay, about 21 seconds at the defaults
-//     (AWSSSORefreshTuning), since renewals of different credentials run at once.
-//  2. The Entra redemption lock (inside eraseADOSignIn), taken even when no
-//     sign-in row is configured, so the order never depends on configuration.
-//  3. adoOwnPATWriteMu, innermost, held only around EraseOwner (the deletes
-//     and the re-list). It is process-global, so an erase briefly serialises
-//     every person's own-token writes. That is accepted.
-//
-// No holder of any of the three takes another of them while holding it, which
-// is what makes this order safe; keep it so. The person's masking copies are retired
-// under the same locks, just before EraseOwner. EraseOwner still re-lists and
-// fails if anything remains, as well as the locks: the success row is written
-// by the caller only after the locks are released and the re-list was empty.
-//
-// Writers outside these locks are reconnects, which a person or a sign-in is
-// entitled to make after an erase: a model-provider credential
-// (model_provider_credentials.go), a secret write (secrets.go), a provider
-// sign-in capture (provider_signin.go), an own-token paste's first write
-// (ado_own_pat.go, which takes only adoOwnPATWriteMu), and the AWS capture
-// (ssotoken.go), which a held AWS lock serialises. A run that already holds a
-// credential in memory keeps it; the erase does not reach into a running run.
-//
-// The AWS SSO and Azure DevOps sign-in locks are cross-replica; the own-token
-// write mutex is per process. What holds back every other writer, and the
-// own-token write on another replica, is the owner's erase generation, which
-// EraseOwner advances before it lists anything:
-// every writer routes through putOwned, which fences its Put to the generation
-// read when the write began (beginCredentialWrite), so one that began before
-// the erase is refused with secretstore.ErrGenerationChanged and one that
-// begins after it lands. The audit row's write_fence says which held.
+// eraseLocked deletes every credential in owner's namespace under the three locks that order every other writer of a
+// stored credential, taken in this order and never nested the other way round (#1478): (1) lockAWSSSOEveryCredential(owner),
+// the person's AWS SSO lock then each stored AWS SSO credential's lock in ascending key order, so a renewal in flight
+// persists first and is then erased (the erase waits at most the renewal's own bound); (2) the Entra redemption lock (inside
+// eraseADOSignIn), taken even with no sign-in row so order never depends on config; (3) adoOwnPATWriteMu, innermost, only
+// around EraseOwner, process-global so an erase briefly serialises every person's own-token writes (accepted).
+// No holder of any of the three takes another while holding it, which makes the order safe; keep it so. Masking copies are
+// retired under the same locks, just before EraseOwner, which re-lists and fails if anything remains; the success row is
+// written only after release and an empty re-list. Writers outside the locks are reconnects a person may make after an
+// erase; a run already holding a credential in memory keeps it. Across replicas the fence is the owner's erase generation:
+// EraseOwner advances it first, putOwned refuses a write begun before it (secretstore.ErrGenerationChanged), and the audit
+// row's write_fence says which held.
 func (s *Server) eraseLocked(ctx context.Context, owner, rowID string, want *erasureNames, rep *secretstore.EraseReport) error {
 	ctx, unlock, err := s.lockAWSSSOEveryCredential(ctx, owner)
 	if err != nil {

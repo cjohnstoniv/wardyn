@@ -375,7 +375,7 @@ func TestListSourceCredSweepStoreErrorsNotLogged(t *testing.T) {
 }
 
 // lsNoPendingPG answers that no change is pending, as the sweep's read does when a change is proposed after it.
-type lsNoPendingPG struct{ store.PG }
+type lsNoPendingPG struct{ PG store.PG }
 
 func (p lsNoPendingPG) ListGovernanceChanges(ctx context.Context, state string) ([]types.GovernanceChange, error) {
 	if state == types.GovernanceChangePending {
@@ -404,7 +404,7 @@ func TestListSourceCredSweepRetireRechecksPendingChanges(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	blind := e.otherServer(func(c *Config) { c.Store = lsNoPendingPG{e.pg} })
+	blind := e.otherServer(func(c *Config) { c.Store = overPG(lsNoPendingPG{e.pg}) })
 	if err := blind.reconcileListSourceCredentials(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -799,7 +799,7 @@ func TestListSourceCredMaskReadTargetIsAuditText(t *testing.T) {
 // every governance write while it is set, so a test can put a stage between a pass's snapshot and its read, or a
 // pass between a stage's note and its commit.
 type lsPassOrderPG struct {
-	store.PG
+	PG                     store.PG
 	afterRead, beforeWrite *func()
 }
 
@@ -826,7 +826,7 @@ func TestListSourceCredStagedDuringAPassKeepsItsMask(t *testing.T) {
 	ctx := context.Background()
 	var staged uuid.UUID
 	afterRead, beforeWrite := func() { staged = e.stage(e.alice, lsTokenA) }, (func())(nil)
-	e.srv.cfg.Store = lsPassOrderPG{PG: e.served, afterRead: &afterRead, beforeWrite: &beforeWrite}
+	e.srv.cfg.Store = overPG(lsPassOrderPG{PG: e.served, afterRead: &afterRead, beforeWrite: &beforeWrite})
 	if err := e.srv.MaskListSourceCredentials(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -852,7 +852,7 @@ func TestListSourceCredPassDuringAStageKeepsItsMask(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	e.srv.cfg.Store = lsPassOrderPG{PG: e.served, afterRead: &afterRead, beforeWrite: &beforeWrite}
+	e.srv.cfg.Store = overPG(lsPassOrderPG{PG: e.served, afterRead: &afterRead, beforeWrite: &beforeWrite})
 	id := e.stage(e.alice, lsTokenA)
 	beforeWrite = nil
 	if passes == 0 {
@@ -861,5 +861,33 @@ func TestListSourceCredPassDuringAStageKeepsItsMask(t *testing.T) {
 	name := types.EgressListCredentialSecretName(id)
 	if !e.srv.listCredMasked(name) || e.srv.listCreds.evictedName(name) {
 		t.Fatalf("a version staged while passes ran: masked %v, retired %v; want its mask current", e.srv.listCredMasked(name), e.srv.listCreds.evictedName(name))
+	}
+}
+
+// lsNoChangesStore is the PG store whose pending-change list cannot be read.
+type lsNoChangesStore struct{ PG store.PG }
+
+func (lsNoChangesStore) ListGovernanceChanges(context.Context, string) ([]types.GovernanceChange, error) {
+	return nil, errors.New("pending changes unreadable")
+}
+
+// The mask-only pass registers a live version's value without reading the pending changes, so a replica whose
+// change list cannot be read still masks it.
+func TestListSourceCredMaskPassNeedsNoPendingChanges(t *testing.T) {
+	e := newLSADOEnv(t, false)
+	ctx := context.Background()
+	id := e.stage(e.alice, lsTokenA)
+	name := types.EgressListCredentialSecretName(id)
+	e.putSource(id, lsUnit(e.unit.ID))
+	reg := secretmask.NewRegistry()
+	restarted := e.otherServer(func(c *Config) {
+		c.MaskRegistry = reg
+		c.Store = overPG(lsNoChangesStore{PG: c.Store.(store.PG)})
+	})
+	if err := restarted.MaskListSourceCredentials(ctx); err != nil {
+		t.Fatalf("mask pass with unreadable pending changes: %v", err)
+	}
+	if !restarted.listCredMasked(name) {
+		t.Fatal("the active version was not masked on the replica")
 	}
 }

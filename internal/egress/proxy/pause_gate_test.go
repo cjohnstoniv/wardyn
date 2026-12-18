@@ -119,7 +119,7 @@ func TestPauseGate_PauseClosesTrackedTunnels(t *testing.T) {
 
 	liveClient, livePeer := pgTunnel(t)
 	forgottenClient, forgottenPeer := pgTunnel(t)
-	p.trackTunnel(liveClient)
+	defer p.trackTunnel(liveClient)()
 	forget := p.trackTunnel(forgottenClient)
 	forget()
 	if pgClosed(livePeer) {
@@ -136,7 +136,7 @@ func TestPauseGate_PauseClosesTrackedTunnels(t *testing.T) {
 		t.Fatal("a tunnel the proxy had forgotten was closed by the pause")
 	}
 	lateClient, latePeer := pgTunnel(t)
-	p.trackTunnel(lateClient)
+	defer p.trackTunnel(lateClient)()
 	if !pgClosed(latePeer) {
 		t.Fatal("a tunnel registered on a paused gate was left open")
 	}
@@ -453,7 +453,7 @@ func TestServerGate_ReplacementStartsClosed(t *testing.T) {
 		t.Fatal("the proxy did not open on its first renewal")
 	}
 	client, peer := pgTunnel(t)
-	srv.proxy.trackTunnel(client)
+	defer srv.proxy.trackTunnel(client)()
 	rp.status.Store(http.StatusServiceUnavailable)
 	clock.advance(time.Hour)
 	if !gateEventually(5*time.Second, func() bool { return pgState(g) == lapsePaused }) {

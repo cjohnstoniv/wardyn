@@ -116,7 +116,7 @@ func exchange(t *testing.T, st store.PG, trust types.InboundTrust) (types.APITok
 		ID: uuid.New(), Principal: types.ServicePrincipalPrefix + trust.ServiceIdentity, Role: "user",
 		UserType: types.UserTypeStandard, Groups: []string{}, Name: "inbound:" + trust.Name, ExpiresAt: &exp,
 		Kind: types.APITokenKindInbound,
-	}, "wdn_"+uuid.NewString())
+	}, "wdn_"+uuid.NewString(), nil)
 }
 
 func (f *inboundFix) mustExchange(t *testing.T, trust types.InboundTrust) types.APIToken {
@@ -476,8 +476,8 @@ func TestPG_EraseAttributionClearsInboundPeople(t *testing.T) {
 	}
 	a, _ := f.st.GetInboundTrust(f.ctx, trA.ID)
 	b, _ := f.st.GetInboundTrust(f.ctx, trB.ID)
-	if a.CreatedBy != "" || a.ConfirmedBy != "" || b.ConfirmedBy != "" || b.CreatedBy != "other" {
-		t.Fatalf("after the erasure A = %q/%q, B = %q/%q; want A empty, B confirmed by no one and created by other",
+	if a.CreatedBy != "" || a.ConfirmedBy != "" || b.ConfirmedBy != p || b.CreatedBy != "other" {
+		t.Fatalf("after the erasure A = %q/%q, B = %q/%q; want A empty, B still confirmed by p, the sponsor it keeps, and created by other",
 			a.CreatedBy, a.ConfirmedBy, b.CreatedBy, b.ConfirmedBy)
 	}
 	f.mustExchange(t, a)
@@ -630,7 +630,7 @@ func TestPG_InboundExchange_TokenAfterSponsorSince(t *testing.T) {
 	_, err := f.st.CreateExchangedToken(f.ctx, tr, types.APIToken{
 		ID: uuid.New(), Principal: "service:ci-bot", Role: "user", UserType: types.UserTypeStandard, Name: "early",
 		CreatedAt: created, ExpiresAt: &exp, Kind: types.APITokenKindInbound,
-	}, "wdn_"+uuid.NewString())
+	}, "wdn_"+uuid.NewString(), nil)
 	if !errors.Is(err, store.ErrServiceIdentityInactive) {
 		t.Fatalf("a token made before sponsor_since = %v; want ErrServiceIdentityInactive", err)
 	}
@@ -650,7 +650,7 @@ func TestPG_InboundExchange_RefusesExpiryPastTrustTTL(t *testing.T) {
 	_, err := f.st.CreateExchangedToken(f.ctx, tr, types.APIToken{
 		ID: uuid.New(), Principal: "service:ci-bot", Role: "user", UserType: types.UserTypeStandard, Name: "long",
 		ExpiresAt: &exp, Kind: types.APITokenKindInbound,
-	}, "wdn_"+uuid.NewString())
+	}, "wdn_"+uuid.NewString(), nil)
 	if err == nil {
 		t.Fatal("a token expiring 90 s past its trust's ttl was stored")
 	}
@@ -665,7 +665,7 @@ func TestPG_InboundExchange_RefusesExpiryPastTrustTTL(t *testing.T) {
 	if _, err := f.st.CreateExchangedToken(f.ctx, tr, types.APIToken{
 		ID: uuid.New(), Principal: "service:ci-bot", Role: "user", UserType: types.UserTypeStandard, Name: "slack",
 		ExpiresAt: &slack, Kind: types.APITokenKindInbound,
-	}, "wdn_"+uuid.NewString()); err != nil {
+	}, "wdn_"+uuid.NewString(), nil); err != nil {
 		t.Fatalf("a token expiring 30 s past the ttl = %v; want stored (inside the clock slack)", err)
 	}
 	tr.TokenTTLSeconds = types.InboundTrustTTLDefaultSeconds

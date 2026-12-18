@@ -9,7 +9,7 @@
 // preview column draws the header with the draft, next to the security cues
 // no brand can touch (B-3).
 import * as React from "react";
-import { AlertCircle } from "lucide-react";
+import { AlertCircle, Loader2 } from "lucide-react";
 import { toast } from "../../../lib/account-toasts";
 import { Button } from "../../ui/button";
 import { Checkbox } from "../../ui/checkbox";
@@ -25,7 +25,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "../../ui/alert-dialog";
-import { Field, fieldHintId, OptionCard } from "../../wardyn/form-primitives";
+import { Field, fieldHintId } from "../../wardyn/form-primitives";
+import { RadioCardGroup, RadioOption } from "../../wardyn/radio-card";
 import { ApprovalStateBadge } from "../../wardyn/primitives";
 import { DANGER_OUTLINE, INLINE_ACTIONS } from "../../wardyn/form-actions";
 import { cn } from "../../ui/utils";
@@ -164,14 +165,18 @@ export function BrandingCard() {
   // A failed read is not "Default branding": the form would start empty and a Save would replace the stored
   // document (support link, dark pair) the admin never saw. The card says it could not read, and offers Retry.
   const [loadFailed, setLoadFailed] = React.useState(false);
+  // Until the first read answers, the card states nothing and offers no form: "not yet read" is not "no branding",
+  // and an edit made now would be saved over the stored document.
+  const [loaded, setLoaded] = React.useState(false);
   const [loadMessage, setLoadMessage] = React.useState<string | undefined>();
   const [attempt, setAttempt] = React.useState(0);
   React.useEffect(() => {
     let live = true;
+    setLoadFailed(false);
     brandingApi.getSettings().then(
       (b) => {
         if (!live) return;
-        setLoadFailed(false);
+        setLoaded(true);
         setBrand(b.org_name ? b : null);
       },
       (e) => {
@@ -267,18 +272,21 @@ export function BrandingCard() {
   const ink = inDark ? (draft.darkOn ? draft.darkText : derived?.text) : draft.text;
   const swatch = fill && ink && isHexColour(fill) && isHexColour(ink) ? { background: fill, color: ink } : undefined;
   // #1200 compact cards — one line, collapsed or expanded.
-  const brandingSummary = loadFailed ? BRANDING.LOAD_FAILED_SUMMARY : brand ? `Custom — ${brand.org_name}` : "Default branding";
+  const loading = !loaded && !loadFailed;
+  const brandingSummary = loading ? undefined : loadFailed ? BRANDING.LOAD_FAILED_SUMMARY : brand ? `Custom — ${brand.org_name}` : "Default branding";
 
   return (
     <CollapsibleCard
       title={BRANDING.TITLE}
       summary={brandingSummary}
-      status={!loadFailed && !brand ? { tone: "neutral", label: CARD_STATUS.DEFAULT } : undefined}
+      status={!loading && !loadFailed && !brand ? { tone: "neutral", label: CARD_STATUS.DEFAULT } : undefined}
       headingId="branding-title"
       aria-labelledby="branding-title"
     >
       <p className="text-body leading-snug text-muted-foreground">{BRANDING.LEDE}</p>
-      {loadFailed ? (
+      {loading ? (
+        <Loader2 role="status" aria-label="Loading" className="mt-4 size-4 animate-spin text-muted-foreground" />
+      ) : loadFailed ? (
         <div className="mt-4">
           <ErrorState size="compact" title={BRANDING_FORM.LOAD_FAILED_TITLE} message={loadMessage} onRetry={() => setAttempt((n) => n + 1)} />
         </div>
@@ -293,18 +301,23 @@ export function BrandingCard() {
             {/* Not an alert: a first visit opens with the name empty, and that is a reason Save is off, not a fault. */}
             {nameBad && <p id="brand-org-needed" className="text-xs text-muted-foreground">{BRANDING_FORM.ERR_NAME}</p>}
             <Field label={BRANDING.NAME_FORMAT_LABEL}>
-              <div className="grid gap-2">
+              <RadioCardGroup
+                name="brand-name-format"
+                aria-label={BRANDING.NAME_FORMAT_LABEL}
+                value={draft.nameFormat}
+                onValueChange={(v) => set({ nameFormat: v as typeof draft.nameFormat })}
+                className="gap-2"
+              >
                 {(["prefix", "suffix"] as const).map((f) => (
-                  <OptionCard
+                  <RadioOption
                     key={f}
-                    selected={draft.nameFormat === f}
-                    onClick={() => set({ nameFormat: f })}
+                    value={f}
                     title={orgName ? (f === "prefix" ? BRAND_NAME.PREFIX(orgName) : BRAND_NAME.SUFFIX(orgName)) : (f === "prefix" ? BRANDING.FORMAT_PREFIX_HINT : BRANDING.FORMAT_SUFFIX_HINT)}
                     // With no name typed the title is already the placeholder shape; saying it twice adds nothing.
                     hint={orgName ? (f === "prefix" ? BRANDING.FORMAT_PREFIX_HINT : BRANDING.FORMAT_SUFFIX_HINT) : undefined}
                   />
                 ))}
-              </div>
+              </RadioCardGroup>
             </Field>
             <ColourField id="brand-primary" label={BRANDING.PRIMARY_LABEL} value={draft.primary} bad={light.fillBad}
               onChange={(primary) => set({ primary })} />

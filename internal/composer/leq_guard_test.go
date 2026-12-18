@@ -26,6 +26,7 @@ var leqRules = map[string]string{
 	"first_use_hold_seconds":           "a <= b after normalising",
 	"max_holds":                        "a <= b after normalising",
 	"host_rules":                       "every set of b, in normal form, is a set of a (types.HostRuleSetsWithin)",
+	"tool_arg_rules":                   "every rule of b is a rule of a (types.ToolArgRulesWithin)",
 	"allowed_methods":                  "b empty: any a; else a non-empty subset of b",
 	"min_confinement_class":            "rank of a >= rank of b",
 	"eligible_grants":                  "every grant of a is within b's grants (GrantWithin)",
@@ -67,6 +68,7 @@ var leqRules = map[string]string{
 
 	// GovernanceLimits
 	"local_self_defined_components":         "a implies b",
+	"allow_child_runs":                      "a implies b",
 	"deny_task_mode_exec":                   "b implies a",
 	"deny_interactive":                      "b implies a",
 	"deny_ui_apps":                          "b implies a",
@@ -84,6 +86,8 @@ var leqRules = map[string]string{
 	"max_memory_mib":                        "a is no looser bound than b",
 	"max_ephemeral_disk_mib":                "a is no looser bound than b",
 	"max_drive_size_mib":                    "a is no looser bound than b",
+	"max_run_model_tokens":                  "a is no looser bound than b",
+	"max_run_model_requests_per_minute":     "a is no looser bound than b",
 	"autonomy_rubric.egress_open":           "b caps nothing: any a; else a caps at a level <= b's",
 	"autonomy_rubric.egress_reviewed":       "b caps nothing: any a; else a caps at a level <= b's",
 	"autonomy_rubric.egress_sealed":         "b caps nothing: any a; else a caps at a level <= b's",

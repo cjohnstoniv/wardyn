@@ -91,7 +91,7 @@ describe("EntraEditor", () => {
     render(<Harness initial={entraRow()} />);
     expect(screen.getAllByText(ADO_GROUP_COPY.repos.name)[0]).toHaveClass("text-body");
     expect(screen.getByText(ADO_GROUP_COPY.repos.lead)).toHaveClass("text-meta", "text-muted-foreground");
-    expect(screen.getByText(E.HIGH_RISK_WARN).closest("p")).toHaveClass("text-meta", "text-danger");
+    expect(screen.getByText(E.HIGH_RISK_WARN).closest("[class*='bg-danger-subtle']")).toHaveClass("text-body", "border-danger/25");
     expect(ceiling().getByText(name("pr"))).toHaveClass("text-body", "text-foreground");
     expect(ceiling().getByText(name("work_write"))).toHaveClass("text-body", "text-muted-foreground");
   });

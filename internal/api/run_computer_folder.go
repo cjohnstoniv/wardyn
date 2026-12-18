@@ -203,37 +203,33 @@ func (s *Server) seedComputerFolder(ctx context.Context, run types.AgentRun, fol
 // sandbox's unsynced changes.
 const computerFolderStalls = 2
 
-// bringComputerFolderBack is the pass that brings the sandbox's changes back to the person's
-// computer when a "both" run ends: after the revoke cascade, before the sandbox is stopped. A run
-// whose folder never seeded, or that has no such folder, (or whose changes a pass already brought back: a later end of the same run, such as its runner's exit) is left alone. The pass ends
-// runTeardownBudget before ctx's deadline, so the teardown after it keeps its time. Its reads
-// before the pass and its record after it are each on a teardownCtx, which outlives ctx's
-// deadline and cancel.
+// bringComputerFolderBack is the pass that brings the sandbox's changes back to the person's computer when a "both"
+// run ends: after the revoke cascade, before the sandbox is stopped. A run whose folder never seeded, that has no
+// such folder, or whose changes a pass already brought back (a later end of the same run) is left alone. The pass
+// ends runTeardownBudget before ctx's deadline, so the teardown after it keeps its time.
 //
-// It reports whether the sandbox stays up for a resume, with its agent stopped and no egress
-// (quiesceKeptSandbox): a pass that was cut short after it saved files keeps it, and so does the
-// first of computerFolderStalls such passes in a row that saved nothing, the last of which gives
-// the rest up, and so does a pass that left changes behind or could not prove them kept
-// (folderBackVerdict). A pass that completes with nothing owed, or fails on its first visit, does not, nor
-// does a sandbox that cannot be quiesced; a pass with no time left to start keeps a sandbox that can be held
-// (keepNoTime). An end that cannot read the folder's settings or its data_out rule keeps it only as the sweeps
-// would (keepUnreadFolder). The runner's state file holds what each pass saved, so the next pass, from
-// the tail owner (folderCleanupLoop), starts after it (#3466).
+// It reports whether the sandbox stays up for a resume, agent stopped and no egress (quiesceKeptSandbox): a pass cut
+// short after it saved files keeps it; so does the first of computerFolderStalls such passes in a row that saved
+// nothing (the last gives the rest up), and a pass that left changes behind or could not prove them kept
+// (folderBackVerdict). A pass that completes with nothing owed, or fails on its first visit, does not, nor does a
+// sandbox that cannot be quiesced; a pass with no time left to start keeps a sandbox that can be held (keepNoTime).
+// The runner's state file holds what each pass saved, so the next pass, from the tail owner (folderCleanupLoop),
+// starts after it (#3466).
 func (s *Server) bringComputerFolderBack(ctx context.Context, runID uuid.UUID, ref string) bool {
 	return s.bringComputerFolderBackAs(ctx, runID, ref, "run.revoke")
 }
 
 // bringComputerFolderBackAs is bringComputerFolderBack for an end that audits a failed teardown as action
-// (finalizeRunEffects): the failed cut of an end that cannot read its folder's settings is that row
-// (keepUnreadFolder). bringComputerFolderBack itself is the idle and max-age stop's, whose failed teardown the
+// (finalizeRunEffects): the failed cut of an end that cannot read its folder's settings or its data_out rule is that
+// row, and that end keeps the sandbox only as the sweeps would (keepUnreadFolder). bringComputerFolderBack itself is the idle and max-age stop's, whose failed teardown the
 // reaper audits as run.revoke.
 func (s *Server) bringComputerFolderBackAs(ctx context.Context, runID uuid.UUID, ref, action string) bool {
 	st, ok := s.cfg.Store.(store.RunLocalFolders)
 	if !ok || ref == "" {
 		return false
 	}
-	// The reads, like the record, are on a teardownCtx: a caller already cancelled still gets its
-	// record.
+	// The reads before the pass, like the record after it, are on a teardownCtx, which outlives ctx's deadline and
+	// cancel: a caller already cancelled still gets its record.
 	rctx, cancel := teardownCtx(ctx)
 	if ok, err := s.folderBackEligible(rctx, runID); err != nil || !ok {
 		cancel()

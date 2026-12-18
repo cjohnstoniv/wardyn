@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"strconv"
@@ -16,23 +17,20 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
+	"github.com/cjohnstoniv/wardyn/internal/vm/guestagent"
 )
 
 // startAgentOrIdle is dispatch's final phase, after the run is RUNNING.
 //
-// Interactive mode: skip the agent Exec AND the completion watcher. The
-// sandbox is RUNNING and idle (the container holds open), ready for a human to
-// `wardyn attach`. There is no agent process, so there is nothing for the
-// watcher to Wait on — starting it would have it observe an immediate Wait
-// failure (no tracked agent exec) and could prematurely terminate the run.
-// BYOI runtime preflight: a wrapped arbitrary base is guaranteed to carry the
-// runner tools (the wrap COPYs them), but may still lack a shell or the harness
-// CLI. Run `agent-run --selftest` and observe its exit — for a batch run, fail
-// CLOSED on nonzero (honest FAILED + audit, never a hang or a silent bad run);
-// for an interactive/login box, warn-only (a login box legitimately lacks repo
-// wiring and the human sees the shell regardless). Keyed off the wardyn-byoi/
-// image tag so convention/devcontainer runs are unaffected. Extracted verbatim
-// from dispatchRun.
+// Interactive mode: skip the agent Exec AND the completion watcher. The sandbox is RUNNING and idle (the container
+// holds open), ready for a human to `wardyn attach`. There is no agent process, so there is nothing for the watcher
+// to Wait on — starting it would have it observe an immediate Wait failure (no tracked agent exec) and could
+// prematurely terminate the run. BYOI runtime preflight: a wrapped arbitrary base is guaranteed to carry the runner
+// tools (the wrap COPYs them), but may still lack a shell or the harness CLI. Run `agent-run --selftest` and observe
+// its exit — for a batch run, fail CLOSED on nonzero (honest FAILED + audit, never a hang or a silent bad run); for
+// an interactive/login box, warn-only (a login box legitimately lacks repo wiring and the human sees the shell
+// regardless). Keyed off the wardyn-byoi/ image tag so convention/devcontainer runs are unaffected. Extracted
+// verbatim from dispatchRun.
 const mainProcessExecID = runner.MainProcessExecID
 
 // onAgentStarted, when non-nil, runs once the agent's Exec has succeeded: on an
@@ -47,6 +45,10 @@ func (s *Server) startAgentOrIdle(ctx context.Context, run types.AgentRun, ref, 
 // onPrepared, when non-nil, runs once an interactive macOS VM run's prep has recorded done, and never when the
 // prep failed: the run's attended window can open from then on.
 func (s *Server) startAgentsOrIdle(ctx context.Context, run types.AgentRun, harnesses []types.RunHarness, ref, image string, interactive bool, execution runnerExecution, onAgentStarted, onPrepared func()) {
+	if run.PodAdoption != nil { // the platform's own containers started at release: nothing to launch, only the pod to follow
+		s.startAdopted(ctx, run, ref, onAgentStarted)
+		return
+	}
 	byoi := strings.HasPrefix(image, "wardyn-byoi/")
 
 	if interactive {
@@ -93,25 +95,42 @@ func (s *Server) startAgentsOrIdle(ctx context.Context, run types.AgentRun, harn
 					// The runner refused the selftest itself: its sentence says what to do (upgrade it), not the image.
 					hint = "the BYOI selftest could not run: " + refusal
 				}
-				s.failAndRevoke(ctx, run.ID, types.RunRunning, hint)
+				s.failAndRevokeNeverStarted(ctx, run.ID, types.RunRunning, hint)
 				return
 			}
 		}
 		if !s.stageRunInputs(ctx, run, ref, execution) {
 			return
 		}
+		// The selftest's and any earlier exec's recorder may have sealed the run's recording; the task's recorder starts
+		// a new cast. Not started without the unseal: a stale seal could read the selftest's output as final.
+		if err := s.unsealRunRecording(ctx, run.ID); err != nil {
+			s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.exec",
+				run.ID.String(), "failure", mustJSON(map[string]any{
+					"error": auditStep(ctx, auditStepStartAgentExec, err, slog.String("run_id", run.ID.String())), "reason": "agent_start"})))
+			s.stopSandboxOrAudit(ctx, run.ID, ref, "run.exec")
+			s.failAndRevokeNeverStarted(ctx, run.ID, types.RunRunning, agentStartFailedHint)
+			return
+		}
 		argv := agentTaskArgv(run, harnesses)
 		execID, xerr := s.cfg.Runner.Exec(recordingOnlyCall(execution.bind(ctx), run), ref, argv)
+		step, reason, hint := auditStepStartAgentExec, "agent_start", agentStartFailedHint
 		if xerr == nil {
+			// The exec was created: a failure from here on is a started agent the control plane cannot track.
 			xerr = s.bindRunnerExecution(ctx, execution, execID)
+			step, reason, hint = auditStepPersistExecID, "agent_track", agentTrackFailedHint
 		}
 		if xerr != nil {
 			s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.exec",
-				run.ID.String(), "failure", mustJSON(map[string]any{"error": auditStep(ctx, auditStepStartAgentExec, xerr, slog.String("run_id", run.ID.String())), "reason": "agent_start"})))
+				run.ID.String(), "failure", mustJSON(map[string]any{"error": auditStep(ctx, step, xerr, slog.String("run_id", run.ID.String())), "reason": reason})))
 			s.stopSandboxOrAudit(ctx, run.ID, ref, "run.exec")
 			// Conditional: a concurrent kill may have moved RUNNING->KILLED; don't
 			// clobber it with FAILED.
-			s.failAndRevoke(ctx, run.ID, types.RunRunning, "the agent process could not be started in the sandbox: "+xerr.Error())
+			// No never-started row: a failed Exec is not proof. A remote call that timed out or lost its link, a
+			// Kubernetes ephemeral-container update that timed out, and a Docker attach that failed after the exec
+			// was created can all follow an agent that started. The cause is in the server log (auditStep), not
+			// in the hint the run's owner reads.
+			s.failAndRevoke(ctx, run.ID, types.RunRunning, hint)
 			return
 		}
 		if onAgentStarted != nil {
@@ -170,6 +189,12 @@ func (s *Server) startAgentsOrIdle(ctx context.Context, run types.AgentRun, harn
 	}
 }
 
+// The failure hints of an agent start the run's owner reads: fixed sentences, the cause stays in the server log.
+const (
+	agentStartFailedHint = "The agent process could not be started in the sandbox, so the run was stopped. Start the run again."
+	agentTrackFailedHint = "The agent process started but could not be tracked, so the run was stopped. Start the run again."
+)
+
 // statusDetailMacPrepDone is the run's status_detail once a macOS VM's interactive prep has succeeded: the
 // control plane's own stage line, as statusDetailBuilding is, in the "<stage>: <word>" shape. The projection
 // that serves a run blanks it for a RUNNING run, so it is read off the stored row (macPrepDone) and never
@@ -198,7 +223,20 @@ func macOSPrepRunning(stored types.AgentRun) bool {
 }
 
 // macPrepareTimeout bounds `agent-run --prepare`: a shallow clone of each repo and the harness setup.
-const macPrepareTimeout = 20 * time.Minute
+// A variable so a test can shorten it. It also bounds the two stage writes that frame the launcher.
+var macPrepareTimeout = 20 * time.Minute
+
+// macPrepCleanupTimeout bounds a failed prep's audit, sandbox stop and run failure, which run on a context
+// of their own so they still run once the prep's budget has expired.
+const macPrepCleanupTimeout = 2 * time.Minute
+
+// The sentences a failed prep ends the start with. Each is fixed: what the guest printed or a transport said
+// goes to the server log, never to the run's audit row or the hint its owner reads.
+const (
+	macPrepUnreachedMsg = "The machine could not be reached to prepare it, so the run was not started."
+	macPrepEndedMsg     = "The machine's preparation ended before it finished, so the run was not started."
+	macPrepRefusedMsg   = "The machine can't serve this run's setup in this release, so the run was not started."
+)
 
 // macPrepareArgv is the guest launcher's prep-only mode (macos_agentrun.go, prepareOnly).
 var macPrepareArgv = []string{"/usr/local/bin/agent-run", "--prepare"}
@@ -217,20 +255,23 @@ func (s *Server) prepareMacOSInteractive(ctx context.Context, run types.AgentRun
 	pctx, cancel := context.WithTimeout(ctx, macPrepareTimeout)
 	defer cancel()
 	exit := 0
-	sentence := s.recordMacPrepStage(ctx, run.ID, statusDetailMacPrepRunning)
+	sentence := s.recordMacPrepStage(pctx, run.ID, statusDetailMacPrepRunning)
 	if sentence == "" {
-		exit, sentence = s.runMacPrepare(pctx, ref)
+		exit, sentence = s.runMacPrepare(pctx, run.ID, ref)
 	}
 	if sentence == "" {
-		sentence = s.recordMacPrepStage(ctx, run.ID, statusDetailMacPrepDone)
+		sentence = s.recordMacPrepStage(pctx, run.ID, statusDetailMacPrepDone)
 	}
 	if sentence != "" {
-		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.exec",
+		// The prep's budget may be spent: the failure's own steps get a context that outlives it.
+		cctx, ccancel := context.WithTimeout(context.WithoutCancel(ctx), macPrepCleanupTimeout)
+		defer ccancel()
+		s.recordAudit(cctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.exec",
 			run.ID.String(), "failure", mustJSON(map[string]any{
 				"argv": macPrepareArgv, "error": sentence, "exit_code": exit, "reason": "interactive_prepare"})))
-		s.stopSandboxOrAudit(ctx, run.ID, ref, "run.exec")
-		s.failAndRevoke(ctx, run.ID, types.RunRunning, sentence)
-		s.macWindowForgetPending(ctx, run) // a window asked for at start is asked only after a prep that succeeded
+		s.stopSandboxOrAudit(cctx, run.ID, ref, "run.exec")
+		s.failAndRevokeNeverStarted(cctx, run.ID, types.RunRunning, sentence)
+		s.macWindowForgetPending(cctx, run) // a window asked for at start is asked only after a prep that succeeded
 		return false
 	}
 	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.exec",
@@ -239,11 +280,14 @@ func (s *Server) prepareMacOSInteractive(ctx context.Context, run types.AgentRun
 }
 
 // runMacPrepare runs the prep launcher to its exit and returns the sentence the start fails with: empty when
-// it exited 0, the launcher's own sentence when it printed one, else a plain account of how it ended.
-func (s *Server) runMacPrepare(ctx context.Context, ref string) (exit int, sentence string) {
+// it exited 0, else a fixed account of how it ended. What the guest printed and what the transport said are
+// logged for the operator and never returned.
+func (s *Server) runMacPrepare(ctx context.Context, runID uuid.UUID, ref string) (exit int, sentence string) {
 	sess, err := s.cfg.Runner.ExecStream(ctx, ref, runner.ExecSpec{Argv: macPrepareArgv, NoStdin: true})
 	if err != nil {
-		return -1, "the machine could not be prepared: " + err.Error()
+		slog.ErrorContext(ctx, "wardynd: could not open the macOS VM prep exec",
+			slog.String("run_id", runID.String()), slog.Any("err", err))
+		return -1, macPrepUnreachedMsg
 	}
 	defer func() { _ = sess.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = sess.Close() })
@@ -272,12 +316,18 @@ func (s *Server) runMacPrepare(ctx context.Context, ref string) (exit int, sente
 	case ctx.Err() != nil:
 		return -1, "the machine's preparation did not finish in time, so the run was not started."
 	case werr != nil:
-		return -1, "the machine could not be prepared: " + werr.Error()
+		slog.ErrorContext(ctx, "wardynd: the macOS VM prep exec did not report an exit",
+			slog.String("run_id", runID.String()), slog.Any("err", werr))
+		return -1, macPrepEndedMsg
 	case exit == 0:
 		return 0, ""
 	}
 	if line := launcherSentence(string(errOut.b) + "\n" + string(out.b)); line != "" {
-		return exit, line
+		slog.WarnContext(ctx, "wardynd: the macOS VM launcher refused or failed the prep",
+			slog.String("run_id", runID.String()), slog.Int("exit", exit), slog.String("guest_output", line))
+	}
+	if exit == guestagent.AgentRunRefused {
+		return exit, macPrepRefusedMsg
 	}
 	return exit, "the machine's preparation failed (agent-run --prepare exited " + strconv.Itoa(exit) + "), so the run was not started."
 }
@@ -308,13 +358,15 @@ func launcherSentence(output string) string {
 // returns the sentence the start fails with when it cannot: a prep that is not on record would keep the window
 // closed for good (done) or leave a restart nothing to find (running).
 func (s *Server) recordMacPrepStage(ctx context.Context, runID uuid.UUID, detail string) string {
-	setter, ok := s.cfg.Store.(runStatusDetailSetter)
-	if !ok {
+	err := errStoreUnsupported
+	if s.cfg.Store != nil {
+		err = s.cfg.Store.SetRunStatusDetail(ctx, runID, detail)
+	}
+	if errors.Is(err, errStoreUnsupported) {
 		return "the machine's preparation can't be recorded in this store, so the run was not started."
 	}
-	err := setter.SetRunStatusDetail(ctx, runID, detail)
 	if err != nil {
-		err = setter.SetRunStatusDetail(ctx, runID, detail)
+		err = s.cfg.Store.SetRunStatusDetail(ctx, runID, detail)
 	}
 	if err != nil {
 		slog.ErrorContext(ctx, "wardynd: could not record a macOS VM's prep stage; failing the run",
@@ -358,7 +410,7 @@ func (s *Server) failInterruptedMacPrep(ctx context.Context, run types.AgentRun)
 	defer unlock()
 	ctx, cancel := context.WithTimeout(ctx, reconcileFinalizeTimeout)
 	defer cancel()
-	applied, err := s.casRunState(ctx, run.ID, types.RunRunning, types.RunFailed)
+	applied, err := s.casRunStatePrepRunning(ctx, run.ID)
 	if err != nil {
 		slog.ErrorContext(ctx, "wardynd: reconcile finalize failed",
 			slog.String("run_id", run.ID.String()), slog.Any("err", err))
@@ -367,14 +419,32 @@ func (s *Server) failInterruptedMacPrep(ctx context.Context, run types.AgentRun)
 	if !applied {
 		return // someone else won the transition
 	}
-	if setter, ok := s.cfg.Store.(runFailureHintSetter); ok {
-		if herr := setter.SetRunFailureHint(ctx, run.ID, macPrepInterruptedMsg); herr != nil {
-			slog.WarnContext(ctx, "wardynd: could not persist reconciled run failure hint",
-				slog.String("run_id", run.ID.String()), slog.Any("err", herr))
-		}
+	if herr := s.cfg.Store.SetRunFailureHint(ctx, run.ID, macPrepInterruptedMsg); herr != nil {
+		slog.WarnContext(ctx, "wardynd: could not persist reconciled run failure hint",
+			slog.String("run_id", run.ID.String()), slog.Any("err", herr))
 	}
 	s.finalizeRunTail(ctx, run.ID, run.SandboxRef, "run.reconcile", "success",
 		map[string]any{"to": string(types.RunFailed), "reason": macPrepInterruptedMsg})
+}
+
+// runStateDetailEnder is the store's RUNNING-to-terminal move that also requires the stored status_detail.
+type runStateDetailEnder interface {
+	UpdateRunStateIfDetail(ctx context.Context, id uuid.UUID, from, to types.RunState, detail string) (bool, error)
+}
+
+// casRunStatePrepRunning moves a run from RUNNING to FAILED only while its stored row still says its prep is
+// running: a prep that has since recorded done is not ended. The end holds the run's start lock around the
+// write, as casRunState does. A store without the conditional write ends on the state alone.
+func (s *Server) casRunStatePrepRunning(ctx context.Context, runID uuid.UUID) (bool, error) {
+	ender, ok := s.cfg.Store.(runStateDetailEnder)
+	if !ok {
+		return s.casRunState(ctx, runID, types.RunRunning, types.RunFailed)
+	}
+	release := s.FenceRunStarts(ctx, runID)
+	applied, err := ender.UpdateRunStateIfDetail(ctx, runID, types.RunRunning, types.RunFailed, statusDetailMacPrepRunning)
+	release()
+	s.runStateMoved(runID, types.RunRunning, types.RunFailed, applied)
+	return applied, err
 }
 
 // runResources is the runner's reservation for run: the settled policy limits, the soft-disk mark

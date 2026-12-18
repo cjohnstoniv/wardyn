@@ -38,7 +38,7 @@ func TestApprovalInsertSites_AreExactlyTheTwoThatEnqueue(t *testing.T) {
 		}
 	}
 	slices.Sort(sites)
-	want := []string{"/internal/broker/sql.go", "/internal/store/store.go"}
+	want := []string{"/internal/broker/sql.go", "/internal/store/store_approval_create.go"}
 	if !slices.Equal(sites, want) {
 		t.Fatalf("INSERT INTO approvals appears at %v, want exactly %v", sites, want)
 	}

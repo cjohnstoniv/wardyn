@@ -74,7 +74,7 @@ test.describe("Settings — a local model server on people's own computers", () 
     await dialog.getByRole("button", { name: PROVIDER_EDITOR.SAVE, exact: true }).click();
     const note = dialog.getByRole("alert");
     await expect(note.getByText("This provider can't be saved as written", { exact: true })).toBeVisible();
-    await expect(note.locator("p")).toContainText(
+    await expect(note.locator("p").last()).toContainText(
       'model_providers: "laptop-gpu": local.allow_on_laptop_runners needs base_url on host.docker.internal — the model server on the runner\'s own computer',
     );
     await expect(page.getByText("Provider saved.")).toHaveCount(0);

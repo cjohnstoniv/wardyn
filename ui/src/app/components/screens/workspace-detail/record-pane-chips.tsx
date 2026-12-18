@@ -10,7 +10,7 @@
 // render, they read none of the pane's state.
 
 import { Link } from "react-router-dom";
-import { Info, ShieldCheck, TriangleAlert } from "lucide-react";
+import { Info, ShieldCheck } from "lucide-react";
 import type { RecordResult } from "../../../lib/types";
 import type { SessionStage } from "./session-helpers";
 import type { ConsoleView } from "../../wardyn/console-view";
@@ -20,6 +20,7 @@ import { Chip } from "../../wardyn/primitives";
 import { Mono } from "../../wardyn/code-block";
 import { CopyButton } from "../../wardyn/copy-button";
 import { Button } from "../../ui/button";
+import { Notice } from "../../wardyn/notice";
 
 // Same table+one-Chip idiom as primitives.tsx's runStateMeta: one row per
 // SessionStage instead of a 42-line if-chain of near-identical Chips.
@@ -159,25 +160,24 @@ export function ModelAccessNote({ modelReady, view }: { modelReady: boolean; vie
   }
   if (view === "admin") {
     return (
-      <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2 text-xs text-warning">
-        <TriangleAlert className="mt-0.5 size-4 shrink-0" />
-        <div className="space-y-2">
-          <p>{RECORD.NEEDS_OWN_CONNECTION}</p>
+      <Notice
+        tone="warning"
+        compact
+        actions={
           <Button asChild size="sm" variant="outline" className="h-7">
             <Link to="/account">{CONSOLE_VIEW.OPEN_IN_USER}</Link>
           </Button>
-        </div>
-      </div>
+        }
+      >
+        {RECORD.NEEDS_OWN_CONNECTION}
+      </Notice>
     );
   }
   return (
-    <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2 text-xs text-warning">
-      <TriangleAlert className="mt-0.5 size-4 shrink-0" />
-      <p>
-        No model provider is configured, so an agent won&apos;t reach a model in a session — set one up
-        in Getting started. You can still record plain build/test sessions.
-      </p>
-    </div>
+    <Notice tone="warning" compact>
+      No model provider is configured, so an agent won&apos;t reach a model in a session — set one up
+      in Getting started. You can still record plain build/test sessions.
+    </Notice>
   );
 }
 

@@ -4,6 +4,7 @@
 package types_test
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -277,7 +278,7 @@ func TestComponentMCP_Sandbox(t *testing.T) {
 	}
 }
 
-// TestComponentMCP_SandboxSpecAlwaysEmptyKnobs: each of the twelve knobs an MCP sandbox cannot have (no
+// TestComponentMCP_SandboxSpecAlwaysEmptyKnobs: each of the fourteen knobs an MCP sandbox cannot have (no
 // harness, terminal, desktop or repository) is refused in an own spec, by its field path.
 func TestComponentMCP_SandboxSpecAlwaysEmptyKnobs(t *testing.T) {
 	for knob, set := range map[string]func(*types.RunPolicySpec){
@@ -296,6 +297,9 @@ func TestComponentMCP_SandboxSpecAlwaysEmptyKnobs(t *testing.T) {
 		"desktop":                   func(s *types.RunPolicySpec) { s.Desktop = &types.DesktopControls{} },
 		"recording":                 func(s *types.RunPolicySpec) { s.Recording = "terminal" },
 		"recording_output":          func(s *types.RunPolicySpec) { s.RecordingOutput = types.RecordingOutputOnly },
+		"tool_arg_rules": func(s *types.RunPolicySpec) {
+			s.ToolArgRules = []types.ToolArgRule{{Tool: "mcp__github__create_issue", When: []types.ArgPredicate{{Arg: "/repo", Op: types.ArgOpEq, Value: json.RawMessage(`"org/a"`)}}}}
+		},
 	} {
 		spec := &types.RunPolicySpec{AllowedDomains: []string{"docs.example.com"}}
 		set(spec)

@@ -7,12 +7,13 @@
 // DELETE and the copy route that publishes to the organisation. Every route is a member route; the server
 // checks the caller against the template's scope and answers the byte-identical 404 for one it hides.
 import { asJson, asNoContent, wfetch } from "../../../lib/api/core";
+import { readTemplates } from "../../../lib/api/templates-list";
 import type { Template, TemplateList, TemplateSaveRequest } from "../../../lib/types/templates";
 
 const path = (id: string) => `/templates/${encodeURIComponent(id)}`;
 
 export const templatesApi = {
-  list: async (): Promise<TemplateList> => asJson<TemplateList>(await wfetch("/templates")),
+  list: async (): Promise<TemplateList> => readTemplates(),
 
   /** The document of one revision: a rename sends back the revision the person saw, so a newer one conflicts. */
   getRevision: async (id: string, revision: number): Promise<Template> =>

@@ -30,22 +30,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// Desktop sign-ins (issue #2972), off unless WARDYN_DESKTOP_SIGNINS=on. The
-// run's owner signs in to websites in a browser of their own inside the run's
-// desktop: uid 1001 in the desktop image, every file and socket in a 0700
-// tmpfs store that dies with the container, its traffic on the proxy's
-// sign-in lane, which never terminates TLS or reads a URL. The agent is
-// stopped for the whole sign-in. A login reaches the agent only when the
-// person shares one site, which copies that site's cookies into the agent's
-// browser; after that the agent holds them, within its egress, until the run
-// ends. This is a uid boundary inside one sandbox, not a sandbox boundary.
+// Desktop sign-ins (issue #2972), off unless WARDYN_DESKTOP_SIGNINS=on. The run's owner signs in to websites in a
+// browser of their own inside the run's desktop: uid 1001 in the desktop image, every file and socket in a 0700 tmpfs
+// store that dies with the container, its traffic on the proxy's sign-in lane, which never terminates TLS or reads a
+// URL. The agent is stopped for the whole sign-in. A login reaches the agent only when the person shares one site,
+// which copies that site's cookies into the agent's browser; after that the agent holds them, within its egress,
+// until the run ends. This is a uid boundary inside one sandbox, not a sandbox boundary.
 //
 //	POST /runs/{id}/desktop-signin           begin: stop the agent, start the person's display
 //	POST /runs/{id}/desktop-signin/shares    {"site": "<host>"}: share one site's login
 //	POST /runs/{id}/desktop-signin/end       end: close the display, resume the agent
 //
-// The display opens through the UI gateway as the reserved app "_signin"
-// (run_desktop_signin_relay.go).
+// The display opens through the UI gateway as the reserved app "_signin" (run_desktop_signin_relay.go).
 
 const (
 	// desktopSigninApp is the UI gateway's name for the sign-in display. Not

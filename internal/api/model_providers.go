@@ -71,6 +71,10 @@ const (
 	mp400LocalBound       = "model_providers: %q: local.%s must be between 0 (the default, %d) and %d"
 	mp400LocalLaptopHost  = "model_providers: %q: local.allow_on_laptop_runners needs base_url on " + types.LaptopModelHost + " — the model server on the runner's own computer"
 	mp400LocalHarness     = "model_providers: %q: %s: model must be one of local.models — it is the model this agent asks for"
+	// The laptop gateway rules.
+	mp400LaptopGatewayKind     = "model_providers: %q: allow_person_credential_on_laptop_runners is for anthropic_api_key, openai_api_key and custom_endpoint providers, not %s (a local_model provider has local.allow_on_laptop_runners)"
+	mp400LaptopGatewayBaseURL  = "model_providers: %q: allow_person_credential_on_laptop_runners needs a base_url: it allows the organisation's gateway, not the vendor"
+	mp400LaptopGatewayIdentity = "model_providers: %q: allow_person_credential_on_laptop_runners cannot be set with gateway_identity: the run identity is never sent to a person's runner"
 	// The gateway identity rules.
 	mp400GatewayKind          = "model_providers: %q: gateway_identity is not available for %s providers"
 	mp400GatewayBaseURL       = "model_providers: %q: gateway_identity needs a base_url, or the token would go to the vendor"
@@ -296,7 +300,7 @@ func validateModelProviders(p *types.ModelProviders, env providerWriteEnv) ([]st
 			headersCheck = func(types.ModelProvider) error { return nil }
 		}
 		for _, check := range []func(types.ModelProvider) error{
-			validateProviderAddress, validateProviderAuth, validateProviderLocal, validateProviderHarnesses, validateProviderGatewayIdentity, headersCheck,
+			validateProviderAddress, validateProviderAuth, validateProviderLocal, validateProviderHarnesses, validateProviderGatewayIdentity, validateProviderLaptopGateway, headersCheck,
 			validateProviderModels,
 			validateProviderPathPrefixes,
 			validateProviderAliasHosts,
@@ -613,6 +617,24 @@ func validateProviderLocal(mp types.ModelProvider) error {
 		if u, err := url.Parse(mp.BaseURL); err != nil || strings.ToLower(strings.TrimSuffix(u.Hostname(), ".")) != types.LaptopModelHost {
 			return fmt.Errorf(mp400LocalLaptopHost, mp.ID)
 		}
+	}
+	return nil
+}
+
+// validateProviderLaptopGateway holds AllowPersonCredentialOnLaptopRunners to a provider a person's own credential
+// reaches through the organisation's gateway: a key or custom_endpoint kind with a base_url, and no run identity,
+// which is never sent to a person's runner.
+func validateProviderLaptopGateway(mp types.ModelProvider) error {
+	if !mp.AllowPersonCredentialOnLaptopRunners {
+		return nil
+	}
+	switch {
+	case mp.Kind != types.ModelProviderAnthropicAPIKey && mp.Kind != types.ModelProviderOpenAIAPIKey && mp.Kind != types.ModelProviderCustomEndpoint:
+		return fmt.Errorf(mp400LaptopGatewayKind, mp.ID, mp.Kind)
+	case mp.BaseURL == "":
+		return fmt.Errorf(mp400LaptopGatewayBaseURL, mp.ID)
+	case mp.GatewayIdentity != nil:
+		return fmt.Errorf(mp400LaptopGatewayIdentity, mp.ID)
 	}
 	return nil
 }

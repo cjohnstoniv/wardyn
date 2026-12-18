@@ -10,9 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -40,59 +38,9 @@ const proxyReportGrace = 60 * time.Second
 // readbackRelease is the first release whose runners and proxies take part in the readback.
 const readbackRelease = "0.10.0-rc.18"
 
-// readbackReleaseRE is a release (X.Y.Z) or release candidate (X.Y.Z-rc.N). It is the pattern
-// internal/runner/k8s's releaseTagRE and cmd/wardyn-runnerd's releaseVersion hold: change one, change all.
-var readbackReleaseRE = regexp.MustCompile(`^([0-9]+)\.([0-9]+)\.([0-9]+)(?:-rc\.([0-9]+))?$`)
-
 // firstRenewGateRelease is the first release whose runner and proxy image make a replacement proxy wait
 // for its first token renewal before it serves. A live egress edit needs both.
 const firstRenewGateRelease = "0.10.0-rc.19"
-
-// releaseBefore reports whether v parses as a release older than floor. Anything that does
-// not parse (empty, a development tag, a digest) is not evidence, and reads as not older. A build from
-// a checkout reports its release with a "+<commit>[-dirty]" suffix (internal/version), which is dropped
-// first: such a build at an older release has no hash to report, so it reads as that release.
-func releaseBefore(v, floor string) bool {
-	v, _, _ = strings.Cut(strings.TrimPrefix(strings.TrimSpace(v), "v"), "+")
-	a, ok := releaseRank(v)
-	if !ok {
-		return false
-	}
-	b, _ := releaseRank(floor)
-	for i := range a {
-		if a[i] != b[i] {
-			return a[i] < b[i]
-		}
-	}
-	return false
-}
-
-func releaseRank(v string) ([4]int, bool) {
-	var p [4]int
-	m := readbackReleaseRE.FindStringSubmatch(v)
-	if m == nil {
-		return p, false
-	}
-	for i := range 3 {
-		p[i], _ = strconv.Atoi(m[i+1])
-	}
-	p[3] = math.MaxInt // a release sorts after each of its candidates
-	if m[4] != "" {
-		p[3], _ = strconv.Atoi(m[4])
-	}
-	return p, true
-}
-
-// proxyImageRelease is image's tag when it names a release, else "" (an untagged or digest-only
-// reference, or a development tag), as internal/runner/k8s's imageReleaseTag reads it.
-func proxyImageRelease(image string) string {
-	ref, _, _ := strings.Cut(image, "@")
-	i := strings.LastIndex(ref, ":")
-	if i < 0 || strings.Contains(ref[i:], "/") || !readbackReleaseRE.MatchString(ref[i+1:]) {
-		return ""
-	}
-	return ref[i+1:]
-}
 
 // olderThanFirstRenewGate applies proxyStartMode's evidence rule against firstRenewGateRelease: true only
 // for a remote runner whose registered Version, or an in-process driver whose proxy image tag, is a
@@ -299,25 +247,36 @@ func (s *Server) expireProxyStart(ctx context.Context, runID uuid.UUID, gen int)
 	}
 }
 
+// overdueProxyStartsPage is how many overdue starts the sweep holds at a time. A variable so a test can shorten it.
+var overdueProxyStartsPage = 100
+
 // sweepOverdueProxyStarts is the reconcile tick's deadline pass, and its retry of failed starts whose
-// proxy stop is not yet confirmed.
+// proxy stop is not yet confirmed. It reads the backlog a page at a time, by (run, generation), and carries on
+// from the last start it handled, so starts whose stop keeps failing cannot keep the later ones from their attempt.
 func (s *Server) sweepOverdueProxyStarts(ctx context.Context) error {
 	st, ok := s.cfg.Store.(store.RunProxyStarts)
 	if !ok {
 		return nil
 	}
-	starts, err := st.OverdueProxyStarts(ctx)
-	if err != nil {
-		return err
-	}
-	for _, p := range starts {
-		if p.State == types.ProxyStartFailed {
-			s.containProxyStart(ctx, p.RunID, p.Generation)
-			continue
+	var after store.ProxyStartKey
+	for {
+		starts, err := st.OverdueProxyStarts(ctx, after, overdueProxyStartsPage)
+		if err != nil {
+			return err
 		}
-		s.expireProxyStart(ctx, p.RunID, p.Generation)
+		for _, p := range starts {
+			if p.State == types.ProxyStartFailed {
+				s.containProxyStart(ctx, p.RunID, p.Generation)
+				continue
+			}
+			s.expireProxyStart(ctx, p.RunID, p.Generation)
+		}
+		if len(starts) < overdueProxyStartsPage {
+			return nil
+		}
+		last := starts[len(starts)-1]
+		after = store.ProxyStartKey{RunID: last.RunID, Generation: last.Generation}
 	}
-	return nil
 }
 
 // proxyContainment is what containProxyStart found for one failed start.
@@ -403,7 +362,7 @@ func (s *Server) containProxyStartLocked(ctx context.Context, runID uuid.UUID, g
 }
 
 // stopUnconfirmedProxy stops the proxy of a run whose start failed after its driver answered, and
-// answers nil only once that stop is confirmed. A run still being dispatched fails, its sandbox
+// answers nil only once that stop is confirmed and the run's end, where one is owed, is recorded. A run still being dispatched fails, its sandbox
 // stopped (the dispatch's own RUNNING write then loses); a running run is lost (outage) with its
 // proxy stopped, or ended when it cannot be kept, as the lapsed-token sweep does. A run kept lost
 // has its proxy stopped again, an ended run whose sandbox is kept for its computer folder's copy
@@ -431,7 +390,7 @@ func (s *Server) stopUnconfirmedProxyAt(ctx context.Context, run types.AgentRun,
 		if !ok {
 			return errProxyStopUnconfirmed
 		}
-		return nil
+		return s.runEndRecorded(ctx, run.ID) // a failed or lost end write leaves the run live: not contained yet
 	case runIsKept(run) && !isTerminalRunState(run.State):
 		return s.stopLostSandboxAt(ctx, run, gen)
 	case run.State == types.RunRunning:
@@ -450,13 +409,10 @@ func (s *Server) stopUnconfirmedProxyAt(ctx context.Context, run types.AgentRun,
 		left := run.RunnerID == nil && s.stopProxyOrAudit(ctx, run.ID, run.SandboxRef, "run.reconcile") == nil
 		ok := left || s.stopSandboxOrAudit(ctx, run.ID, run.SandboxRef, "run.reconcile")
 		s.reconcileFinalize(ctx, run.ID, types.RunFailed, run.SandboxRef, unconfirmedRunHint(runStopHint(ctx, s.startInPlace(ctx, run.ID, gen), ok), cni))
-		switch {
-		case !ok:
+		if !ok {
 			return errProxyStopUnconfirmed
-		case left:
-			return s.runEndRecorded(ctx, run.ID)
 		}
-		return nil
+		return s.runEndRecorded(ctx, run.ID) // whether the sandbox was kept or stopped, the end must have landed
 	}
 	if isTerminalRunState(run.State) {
 		// A sandbox kept for its computer folder's copy back (folderKeepVerdict) stays only on a confirmed cut,
@@ -550,19 +506,18 @@ func (s *Server) folderKeepVerdict(ctx context.Context, run types.AgentRun, acti
 	return folderKeepNone, ferr, cutErr
 }
 
-// stopTerminalSandbox stops a terminal run's sandbox through its computer folder's keep decision
-// (folderKeepVerdict); left reports a sandbox left in place. A sandbox kept for its pass back stays when the
-// agent's cut is confirmed, and a stop that failed is action's failure row with teardown_error. A record that
-// cannot be read is logged. Inside the keep the sandbox then stays only once that cut is confirmed, as a failure
-// row with folder_record_error, written once until the record reads again or the sandbox is stopped or gone
-// (folderRecordRowDue), that stays unresolved so a later pass reads it again. Past the keep its copy back
-// is given up, or found to owe nothing (unreadKeepEnded), and the sandbox is stopped as any other, so a record
-// that never reads does not keep it for good; a give-up that does not land, or a record that reads when read
-// again and owes nothing, leaves it kept as inside the keep, for the next pass (one that reads again and is still
-// owed is given up and stopped in the same pass). A runner run whose runner is not connected here
-// is left in place with errRunnerNotHere, nothing stopped, queued or written, until its runner is. It fails
-// closed: any other sandbox is stopped, a hosted one whose proxy stop failed among them (its failure row is the
-// cut's, and a sandbox stop that fails too is the failed-stop retry's).
+// stopTerminalSandbox stops a terminal run's sandbox through its computer folder's keep decision (folderKeepVerdict);
+// left reports a sandbox left in place. A sandbox kept for its pass back stays when the agent's cut is confirmed, and a
+// stop that failed is action's failure row with teardown_error. A record that cannot be read is logged. Inside the keep
+// the sandbox then stays only once that cut is confirmed, as a failure row with folder_record_error, written once until
+// the record reads again or the sandbox is stopped or gone (folderRecordRowDue), that stays unresolved so a later pass
+// reads it again. Past the keep its copy back is given up, or found to owe nothing (unreadKeepEnded), and the sandbox is
+// stopped as any other, so a record that never reads does not keep it for good; a give-up that does not land, or a record
+// that reads when read again and owes nothing, leaves it kept as inside the keep, for the next pass (one that reads again
+// and is still owed is given up and stopped in the same pass). A runner run whose runner is not connected here is left in
+// place with errRunnerNotHere, nothing stopped, queued or written, until its runner is. It fails closed: any other
+// sandbox is stopped, a hosted one whose proxy stop failed among them (its failure row is the cut's, and a sandbox stop
+// that fails too is the failed-stop retry's).
 func (s *Server) stopTerminalSandbox(ctx context.Context, run types.AgentRun, action string) (left bool, err error) {
 	if run.SandboxRef == "" {
 		return false, nil
@@ -850,9 +805,7 @@ func (s *Server) handleInternalProxyLoaded(w http.ResponseWriter, r *http.Reques
 		data["switches"] = body.Switches
 	}
 	if !ch.Active {
-		data["jti"] = claims.JTI
-		s.auditReadback(ctx, claims.RunID, "run.policy.report_stale", "denied", ch.Start.Generation, data)
-		writeJSON(w, http.StatusOK, map[string]any{"state": "stale"})
+		s.staleProxyReport(ctx, w, claims.RunID, claims.JTI, ch.Start.Generation, data)
 		return
 	}
 	switch ch.Settled {
@@ -863,13 +816,17 @@ func (s *Server) handleInternalProxyLoaded(w http.ResponseWriter, r *http.Reques
 		ctx := context.WithoutCancel(ctx)
 		s.auditReadbackFailure(ctx, ch, s.containProxyStart(ctx, claims.RunID, ch.Start.Generation))
 	}
-	// The active start's proxy says whether it pauses and recovers (#4082); the flag is written both ways, and a
-	// failed write answers 503 so the proxy reports again (the repeat changes nothing else).
-	if rec, ok := s.cfg.Store.(store.RunTokenRecoverer); ok {
-		if err := rec.SetRunProxyPauses(ctx, claims.RunID, proxyReportsPause(body.Switches) && s.recoverySupported()); err != nil {
-			writeErrorReason(w, http.StatusServiceUnavailable, reasonProxyReportUnrecorded, loggedMsg(ctx, "record whether the run's proxy pauses", err))
-			return
-		}
+	// The active start's proxy says whether it pauses and recovers (#4082); the flag is written both ways, only
+	// while that start is still the run's active one, and a failed write answers 503 so the proxy reports again (the
+	// repeat changes nothing else). A start a replacement took over meanwhile leaves the replacement's flag alone.
+	applied, err := st.RecordProxyPauses(ctx, ch.Start, proxyReportsPause(body.Switches) && s.recoverySupported())
+	if err != nil {
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonProxyReportUnrecorded, loggedMsg(ctx, "record whether the run's proxy pauses", err))
+		return
+	}
+	if !applied {
+		s.staleProxyReport(ctx, w, claims.RunID, claims.JTI, ch.Start.Generation, data)
+		return
 	}
 	status := http.StatusOK
 	if ch.Start.State == types.ProxyStartPending {
@@ -885,6 +842,13 @@ func (s *Server) handleInternalProxyLoaded(w http.ResponseWriter, r *http.Reques
 	if s.closeApprovalsUnderEarlierPolicy(ctx, claims.RunID, ch.Start.Generation) > 0 {
 		s.approvalClosed(ctx, claims.RunID)
 	}
+}
+
+// staleProxyReport answers a report outside the active start: audited, changes nothing, 200 so the proxy stops retrying.
+func (s *Server) staleProxyReport(ctx context.Context, w http.ResponseWriter, runID uuid.UUID, jti string, gen int, data map[string]any) {
+	data["jti"] = jti
+	s.auditReadback(ctx, runID, "run.policy.report_stale", "denied", gen, data)
+	writeJSON(w, http.StatusOK, map[string]any{"state": "stale"})
 }
 
 // writeCompleteJSON is writeJSON with a Content-Length, flushed: the client reads the whole answer, and sees it end,
@@ -973,8 +937,16 @@ func (s *Server) recordConfirmedSandbox(ctx context.Context, run types.AgentRun,
 
 // abortUnconfirmedSandbox stops a created sandbox whose start did not confirm (why), records that stop
 // on a failed start (and in its run.policy.unconfirmed row), and fails the run. An unconfirmed stop
-// is left to the sweep's retry.
+// is left to the sweep's retry. It states the run's agent never started, which every caller but the gate
+// check knows: a held pod, or no sandbox yet running, has started nothing.
 func (s *Server) abortUnconfirmedSandbox(ctx context.Context, runID uuid.UUID, ref string, start proxyStartRec, why string, failed *store.ProxyStartChange) {
+	s.abortSandbox(ctx, runID, ref, start, why, failed, true)
+}
+
+// abortSandbox is abortUnconfirmedSandbox with its claim about the agent: neverStarted is true only where the
+// runner's own evidence is that nothing ran (a pod it holds), and false where it cannot be known (a pod Wardyn asked
+// it to hold, that it did not).
+func (s *Server) abortSandbox(ctx context.Context, runID uuid.UUID, ref string, start proxyStartRec, why string, failed *store.ProxyStartChange, neverStarted bool) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killCascadeTimeout)
 	defer cancel()
 	s.recordAudit(ctx, s.auditEvent(&runID, types.ActorSystem, "wardynd", "run.create",
@@ -983,7 +955,7 @@ func (s *Server) abortUnconfirmedSandbox(ctx context.Context, runID uuid.UUID, r
 	if !stopped {
 		stopErr = errProxyStopUnconfirmed.Error()
 	}
-	s.failAndRevoke(ctx, runID, types.RunStarting, gateAbortHint(why, stopped))
+	s.failRun(ctx, runID, types.RunStarting, gateAbortHint(why, stopped), neverStarted)
 	if failed != nil {
 		c := proxyContainment{Contained: stopped}
 		if !stopped {

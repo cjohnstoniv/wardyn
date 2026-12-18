@@ -8,7 +8,6 @@
 // none the person leaves out is a limit. The card is absent for a caller who is no person (the admin
 // token, local mode) and where the store keeps no personal settings (walls.ts's wallsAbsent).
 import * as React from "react";
-import { Check } from "lucide-react";
 import { HttpError } from "../../../lib/api/core";
 import { walls as api, wallsAbsent } from "../../../lib/api/walls";
 import {
@@ -27,6 +26,7 @@ import { YOUR_WALLS as T } from "../../wardyn/copy/personal-walls";
 import { TableSkeleton } from "../../wardyn/states";
 import { sectionOfRefusal, type FormSection } from "../../../lib/wall-preset-words";
 import { formBlocked, toForm, toSpec, WallsForm, type Form } from "./walls-form";
+import { Notice } from "../../wardyn/notice";
 
 export function YourWallsCard() {
   const [state, setState] = React.useState<"loading" | "absent" | "error" | "ready">("loading");
@@ -122,10 +122,9 @@ export function YourWallsCard() {
             </Button>
           </div>
           {saved && (
-            <p role="status" className="flex items-center gap-2 rounded-md border border-success/25 bg-success-subtle px-3 py-2 text-xs text-success">
-              <Check className="size-3.5" aria-hidden="true" />
+            <Notice tone="success" compact role="status">
               {T.SAVED}
-            </p>
+            </Notice>
           )}
           <p className="text-xs text-muted-foreground">{T.RESTART_NOTE}</p>
         </div>

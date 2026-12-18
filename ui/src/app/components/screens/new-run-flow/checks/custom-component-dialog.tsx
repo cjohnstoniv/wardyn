@@ -14,7 +14,7 @@
 // (D6) and no shared secret; the server refuses both anyway.
 import * as React from "react";
 import { Link } from "react-router-dom";
-import { Loader2, TriangleAlert } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { components as api } from "../../../../lib/api/components";
 import { HttpError } from "../../../../lib/api/core";
 import { getErrorMessage } from "../../../../lib/format";
@@ -40,6 +40,7 @@ import { requestRulesRefusal } from "../../components/component-editor-model";
 import { ruleDomId } from "../../components/request-rules-field";
 import { ComponentForm, type ComponentFormCopy, type ComponentFormIds } from "./component-form";
 import { FieldError, errorProps, secretDomId } from "./custom-component-secret-row";
+import { Notice } from "../../../wardyn/notice";
 
 export interface CustomComponentDialogProps {
   /** A saved row being edited; absent for a new component. */
@@ -237,14 +238,12 @@ export function CustomComponentDialog({
         </DialogHeader>
 
         {refused && (
-          <div ref={summaryRef} tabIndex={-1} role="alert" className="space-y-1 rounded-lg border border-danger/30 bg-danger-subtle px-3 py-2 text-sm text-danger outline-none">
-            <p className="flex items-start gap-1.5 font-medium">
-              <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-              {keep === "run" ? T.REFUSED_RUN : T.REFUSED}
-            </p>
-            {errors.form && <p>{errors.form}</p>}
-            {errors.secrets && <p>{errors.secrets}</p>}
-            {errors.settings && <p>{errors.settings}</p>}
+          <div ref={summaryRef} tabIndex={-1} role="alert" className="outline-none">
+            <Notice tone="danger" title={keep === "run" ? T.REFUSED_RUN : T.REFUSED}>
+              {errors.form && <p>{errors.form}</p>}
+              {errors.secrets && <p>{errors.secrets}</p>}
+              {errors.settings && <p>{errors.settings}</p>}
+            </Notice>
           </div>
         )}
 

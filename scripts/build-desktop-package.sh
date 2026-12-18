@@ -73,10 +73,11 @@ fi
 # prefix: `AGE-SECRET-KEY-` appears legitimately in prose all over the payload
 # (deploy/compose/README.md, both wardyn.env.*.example, deploy/desktop/install.sh)
 # where it names the variable rather than carrying a value. A real bech32 age
-# identity is the prefix plus ~58 chars of base32 — that is what must never ship.
-if grep -rElq 'AGE-SECRET-KEY-1[0-9A-Z]{50,}' "${PAYLOAD}" 2>/dev/null; then
+# identity is the prefix (AGE-SECRET-KEY-1, or AGE-SECRET-KEY-PQ-1 for a hybrid
+# key) plus ~58 chars of base32 — that is what must never ship.
+if grep -rElq 'AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]{50,}' "${PAYLOAD}" 2>/dev/null; then
   echo "REFUSING TO PACKAGE — a real age identity is present in the payload:" >&2
-  grep -rEl 'AGE-SECRET-KEY-1[0-9A-Z]{50,}' "${PAYLOAD}" 2>/dev/null | sed 's/^/  /' >&2
+  grep -rEl 'AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]{50,}' "${PAYLOAD}" 2>/dev/null | sed 's/^/  /' >&2
   exit 1
 fi
 

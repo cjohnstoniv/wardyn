@@ -6,7 +6,7 @@
 import type { Page, WebSocketRoute } from "@playwright/test";
 import { test, expect, gotoConsole, mockMemberRole, navToRoute } from "./fixtures";
 import { attachModeFrame, stubAttachSocket, stubAttachTicket } from "./attach-stub";
-import { SIGNIN_PROGRESS } from "../src/app/components/screens/settings/login-pane-copy";
+import { AWS_SIGNIN, SIGNIN_PROGRESS } from "../src/app/components/screens/settings/login-pane-copy";
 import { MODEL_ACCESS_BANNER } from "../src/app/components/wardyn/model-access-copy";
 import { BANNER } from "../src/app/components/wardyn/copy/door";
 import { AGENTS } from "../src/app/lib/workspace-providers-copy";
@@ -302,5 +302,111 @@ test.describe("the AWS sign-in door (#628)", () => {
     await expect(page.getByRole("button", { name: AGENTS.SIGN_IN_AWS })).toBeVisible();
     await expect(page.getByRole("button", { name: MODEL_ACCESS_BANNER.NOT_NOW })).toBeVisible();
     expect(door.tabs).toHaveLength(0);
+  });
+});
+
+// The same door when the daemon runs the AWS sign-in itself (WARDYN_AWS_SIGNIN=server, the default since 0.12.0):
+// the POST answers the link and code as JSON, so no run is created and no terminal is mounted. Hermetic, as above:
+// the POST, the poll and the choice are stubbed, and every call is counted.
+const SERVER_START = {
+  flow: "server",
+  sign_in_id: "si-1",
+  state: "waiting",
+  verification_url: "https://d-9067a1b2c3.awsapps.com/start/#/device?user_code=WDJB-MJHT",
+  user_code: "WDJB-MJHT",
+  expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
+  interval_seconds: 1,
+};
+
+async function openServerDoor(page: Page, post: Record<string, unknown> | { status: number; json: unknown }) {
+  await mockMemberRole(page);
+  let base: Record<string, unknown> | null = null;
+  await page.route("**/api/v1/setup/status*", async (route) => {
+    if (!base) base = (await (await route.fetch()).json()) as Record<string, unknown>;
+    const access = { provider: BEDROCK.id, state: "not_configured", action: AGENTS.SIGN_IN_AWS };
+    await route.fulfill({ json: { ...base, model_providers: [BEDROCK], provider_access: [access] } });
+  });
+  const calls = { posts: 0, polls: 0, choices: [] as Record<string, string>[], runReads: 0 };
+  let poll: Record<string, unknown> = { flow: "server", state: "waiting", sign_in_id: "si-1", interval_seconds: 1 };
+  await page.route(`**/api/v1/model-providers/${BEDROCK.id}/sign-in**`, async (route) => {
+    const req = route.request();
+    if (req.method() === "POST" && req.url().endsWith("/choice")) {
+      calls.choices.push(req.postDataJSON());
+      return route.fulfill({ status: 204 });
+    }
+    if (req.method() === "POST") {
+      calls.posts++;
+      return "status" in post ? route.fulfill({ status: post.status as number, json: post.json }) : route.fulfill({ json: post });
+    }
+    if (req.method() === "GET") {
+      calls.polls++;
+      return route.fulfill({ json: poll });
+    }
+    return route.fallback();
+  });
+  // A run is the sandbox's: nothing in the server flow may read or kill one.
+  await page.route(/\/api\/v1\/runs\/3f1b7c26/, async (route) => {
+    calls.runReads++;
+    await route.fulfill({ json: {} });
+  });
+  await gotoConsole(page);
+  await navToRoute(page, "/runs");
+  await page.getByRole("button", { name: AGENTS.SIGN_IN_AWS }).click();
+  await expect(page.getByRole("heading", { name: MODEL_ACCESS_BANNER.DIALOG_TITLE })).toBeVisible();
+  return { calls, setPoll: (p: Record<string, unknown>) => (poll = p) };
+}
+
+test.describe("the AWS sign-in door, server flow (WARDYN_AWS_SIGNIN=server)", () => {
+  test("shows the link and code from the POST and creates no run", async ({ page }) => {
+    const tabs: Page[] = [];
+    page.context().on("page", (p) => tabs.push(p));
+    const door = await openServerDoor(page, SERVER_START);
+
+    await expect(page.getByTestId("aws-signin-code")).toHaveText("WDJB-MJHT");
+    await expect(page.getByTestId("aws-signin-link")).toHaveText(SERVER_START.verification_url);
+    await expect(page.getByTestId("harness-login-pane")).toHaveCount(0);
+    await expect(page.getByTestId("signin-progress")).toHaveCount(0);
+    // No sandbox, so no sandbox note.
+    await expect(page.getByRole("dialog", { name: MODEL_ACCESS_BANNER.DIALOG_TITLE })).not.toContainText(MODEL_ACCESS_BANNER.DIALOG_CLEANUP_NOTE);
+    expect(door.calls.posts).toBe(1);
+    expect(door.calls.runReads).toBe(0);
+    expect(tabs).toHaveLength(0);
+  });
+
+  test("an approved sign-in that pins no account lists them, posts the choice and ends signed in", async ({ page }) => {
+    const door = await openServerDoor(page, SERVER_START);
+    door.setPoll({
+      flow: "server",
+      state: "choose",
+      sign_in_id: "si-1",
+      accounts: [{ account_id: "482109371156", account_name: "ml-platform-prod", roles: ["BedrockInvoke", "ReadOnly"] }],
+    });
+
+    await page.getByRole("radio", { name: "ml-platform-prod, ReadOnly" }).click();
+    await page.getByRole("button", { name: AWS_SIGNIN.CHOOSE_BUTTON }).click();
+    await expect(page.getByTestId("aws-signin-done")).toBeVisible();
+    await expect(page.getByTestId("aws-signin-done")).toContainText("ReadOnly");
+    expect(door.calls.choices).toEqual([{ sign_in_id: "si-1", account_id: "482109371156", role_name: "ReadOnly" }]);
+    expect(door.calls.runReads).toBe(0);
+  });
+
+  test("an expired code and a denied one each say nothing was signed in, and Try again asks again", async ({ page }) => {
+    const door = await openServerDoor(page, SERVER_START);
+    door.setPoll({ flow: "server", state: "expired", sign_in_id: "si-1", reason: "device_code_expired" });
+    await expect(page.getByText(AWS_SIGNIN.EXPIRED_TITLE)).toBeVisible();
+    door.setPoll({ flow: "server", state: "denied", sign_in_id: "si-1", reason: "device_denied" });
+    await page.getByRole("button", { name: AWS_SIGNIN.TRY_AGAIN }).click();
+    await expect.poll(() => door.calls.posts).toBe(2);
+    await expect(page.getByText(AWS_SIGNIN.DENIED_TITLE)).toBeVisible();
+  });
+
+  test("a POST AWS refused shows 4c", async ({ page }) => {
+    await openServerDoor(page, { status: 422, json: { error: "AWS IAM Identity Center refused the sign-in", reason: "aws_refused" } });
+    await expect(page.getByText(AWS_SIGNIN.REFUSED_TITLE)).toBeVisible();
+  });
+
+  test("a POST that cannot reach AWS shows 4d", async ({ page }) => {
+    await openServerDoor(page, { status: 503, json: { error: "could not reach AWS", reason: "aws_signin_unreachable" } });
+    await expect(page.getByText(AWS_SIGNIN.UNREACHABLE_TITLE)).toBeVisible();
   });
 });

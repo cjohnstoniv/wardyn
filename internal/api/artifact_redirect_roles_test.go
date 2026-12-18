@@ -176,7 +176,7 @@ func TestPlanAndIntents_ConflictingRowCarriesNoCredential(t *testing.T) {
 	if len(plan.injections) != 0 || len(plan.mitmHosts) != 0 {
 		t.Errorf("plan = %+v, want no injection and no MITM host for the refused row", plan)
 	}
-	if got := len(s.localRedirectIntents(r, spec, sc, nil)); got != 0 {
+	if got := redirectIntentCount(t, s, r, spec, sc); got != 0 {
 		t.Errorf("localRedirectIntents = %d, want 0: dispatch refuses the row", got)
 	}
 	var found bool
@@ -194,7 +194,7 @@ func TestPlanAndIntents_ConflictingRowCarriesNoCredential(t *testing.T) {
 	if len(plan.injections) != 1 || len(plan.mitmHosts) != 1 {
 		t.Errorf("plan = %+v, want the earlier row's single injection", plan)
 	}
-	if got := len(s.localRedirectIntents(r, spec, sc, nil)); got != 1 {
+	if got := redirectIntentCount(t, s, r, spec, sc); got != 1 {
 		t.Errorf("localRedirectIntents = %d, want 1", got)
 	}
 }
@@ -271,7 +271,7 @@ func TestDecideRedirects_ConflictIsDecidedBeforeSecondPort(t *testing.T) {
 	}
 	s, _ := conflictServer("tok-a", "tok-b")
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil)
-	if n := len(s.localRedirectIntents(r, spec, sc, nil)); n != 1 {
+	if n := redirectIntentCount(t, s, r, spec, sc); n != 1 {
 		t.Errorf("intents = %d, want the one for the 8443 row", n)
 	}
 	plan := s.planArtifactRedirect(context.Background(), types.AgentRun{ID: uuid.New()}, sc, spec.AllowedDomains, nil, "")
@@ -287,7 +287,7 @@ func TestDecideRedirects_ConflictIsDecidedBeforeSecondPort(t *testing.T) {
 	if got[1].verdict != redirectSecondPort || got[1].firstPort != 443 {
 		t.Fatalf("verdicts = %+v, want the second row refused for its port", got)
 	}
-	if n := len(s.localRedirectIntents(r, spec, sc, nil)); n != 1 {
+	if n := redirectIntentCount(t, s, r, spec, sc); n != 1 {
 		t.Errorf("intents = %d, want only the first row's: dispatch refuses the second port", n)
 	}
 }
@@ -489,4 +489,14 @@ func TestAppendNetworkRedirectDenials_UsesTheRunsMirror(t *testing.T) {
 	if strings.Contains(plan.configB64, ".config/pip/pip.conf") {
 		t.Errorf("the run writes a pip config although the denial says it has no pip mirror: %q", plan.configB64)
 	}
+}
+
+// redirectIntentCount is how many redirect credential intents placement reads for spec; a refusal fails the test.
+func redirectIntentCount(t *testing.T, s *Server, r *http.Request, spec types.RunPolicySpec, sc types.SiteConfig) int {
+	t.Helper()
+	intents, ref := s.localRedirectIntents(r, spec, sc, nil)
+	if ref != nil {
+		t.Fatalf("localRedirectIntents refused: %+v", ref.body)
+	}
+	return len(intents)
 }

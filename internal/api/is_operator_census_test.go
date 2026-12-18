@@ -33,6 +33,7 @@ var isOperatorCensus = map[string]int{
 	"helpers.go:ownsRunOrSuperAdmin":      1,
 	"helpers.go:workspaceReadTierFor":     1,
 	"workloads.go:workloadReadTier":       1, // an operator reads another owner's workload in full, as workspaceReadTierFor reads a workspace
+	"workloads.go:restartRequester":       1, // an operator's restart reaches the workload on its own standing, so it carries no sponsorship condition (mayReachWorkloadsOf)
 	"workloads.go:mayReachWorkloadsOf":    1, // reach: an operator restarts another owner's workload (workloadOwnerOf, launches), and canRestartWorkload's display flag reads the same rule and grants nothing; the launch is the owner's own run create
 	"attach_ticket.go:handleAttachTicket": 1, // the ticket's reach stamp; its reach is admitRunEntry's
 	"desktop_files.go:desktopRun":         1, // the entry rule (mayEnterRun) and the skip of deny_ui_apps and deny_interactive, as the ticket's

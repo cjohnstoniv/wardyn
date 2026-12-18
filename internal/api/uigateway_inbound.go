@@ -1,19 +1,18 @@
 // Copyright 2026 The Wardyn Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Inbound access: an app a run declares `inbound: true` in ui_apps is a service port that the run's owner
-// and the callers it names may call through this gateway, on any run, a background one included. People
-// reach it with the ticket-to-cookie session uigateway.go mints; machines with an inbound token sent as
-// `Authorization: Bearer wdn_…`, the one bearer this listener takes (verifyAPIToken with inbound set, so no
-// API, CLI, admin or portal token ever calls a port). From there both ride one pipeline: the session
-// re-assert, a per-run request bucket, one inbound.allow row per admitted request, then the relay. The
-// token never reaches the sandbox (uiStripInbound drops Authorization); X-Wardyn-Caller names the caller.
-// A WebSocket or other upgrade a token opens is admitted again every half inboundResolveTTL while it lasts
-// (watchInboundStream), so a revoke reaches it as it reaches the token's next request.
+// Inbound access: an app a run declares `inbound: true` in ui_apps is a service port that the run's owner and the callers
+// it names may call through this gateway, on any run, a background one included. People reach it with the
+// ticket-to-cookie session uigateway.go mints; machines with an inbound token sent as `Authorization: Bearer wdn_…`, the
+// one bearer this listener takes (verifyAPIToken with inbound set, so no API, CLI, admin or portal token ever calls a
+// port). Both ride one pipeline: the session re-assert, a per-run request bucket, one inbound.allow row per admitted
+// request, then the relay. The token never reaches the sandbox (uiStripInbound drops Authorization); X-Wardyn-Caller
+// names the caller. A WebSocket or other upgrade a token opens is admitted again every half inboundResolveTTL while it
+// lasts (watchInboundStream), so a revoke reaches it as it reaches the token's next request.
 //
-// The host-mode cross-site check here binds every cookie session, inbound or not: the victim of a foreign
-// app on a sibling run's origin is the caller's own editor session, which a same-site page could otherwise
-// drive (a same-site WebSocket carries its cookie, and CORS does not cover WebSocket).
+// The host-mode cross-site check here binds every cookie session, inbound or not: the victim of a foreign app on a
+// sibling run's origin is the caller's own editor session, which a same-site page could otherwise drive (a same-site
+// WebSocket carries its cookie, and CORS does not cover WebSocket).
 package api
 
 import (
@@ -60,8 +59,9 @@ const (
 	inboundRunBurst         = 2 * inboundRunRatePerSec
 	inboundCallerRatePerSec = 50.0
 	inboundCallerBurst      = 100.0
-	// maxInboundEntries bounds each of uiInboundState's two bucket maps; past it a map is pruned wholesale. The
-	// worst case is one fresh bucket per live caller. The sessions map sheds only its expired entries (pruneStale).
+	// maxInboundEntries bounds each of uiInboundState's two bucket maps; past it a new key first sheds the
+	// buckets that have refilled to full (pruneBuckets); if all of them are spent it drops the one closest to
+	// refilled. The sessions map sheds only its expired entries (pruneStale).
 	maxInboundEntries = 1024
 	// inboundReadmitTimeout bounds one re-admission of an inbound-token stream, and the refusal row its close
 	// writes after (watchInboundStream).
@@ -243,6 +243,29 @@ func (st *uiInboundState) remember(key string, sess uiSession, now time.Time, ge
 	st.sessions[key] = inboundCached{sess: sess, at: now}
 }
 
+// pruneBuckets sheds the buckets of m that would be full again at now, which a new bucket equals, so dropping one
+// changes no caller's limit. If every bucket is still spent and m is still over the cap, it drops the one closest
+// to refilled, and no other: that one caller is handed a fresh bucket, where the others keep theirs. Callers hold
+// the state's lock.
+func pruneBuckets[K comparable](m map[K]*inboundBucket, now time.Time, rate, burst float64) {
+	var fullest K
+	var most float64
+	kept := false
+	for k, b := range m {
+		t := b.tokens + now.Sub(b.last).Seconds()*rate
+		if t >= burst {
+			delete(m, k)
+			continue
+		}
+		if !kept || t > most {
+			fullest, most, kept = k, t, true
+		}
+	}
+	if len(m) > maxInboundEntries {
+		delete(m, fullest)
+	}
+}
+
 // refill is k's bucket in *m, full and new when it has none, topped up to now.
 func refill[K comparable](m *map[K]*inboundBucket, k K, now time.Time, rate, burst float64) *inboundBucket {
 	b := (*m)[k]
@@ -250,7 +273,7 @@ func refill[K comparable](m *map[K]*inboundBucket, k K, now time.Time, rate, bur
 		if *m == nil {
 			*m = map[K]*inboundBucket{}
 		} else if len(*m) > maxInboundEntries {
-			clear(*m)
+			pruneBuckets(*m, now, rate, burst)
 		}
 		b = &inboundBucket{tokens: burst, last: now}
 		(*m)[k] = b
@@ -588,8 +611,9 @@ func (s *Server) inboundSessionFor(ctx context.Context, runID uuid.UUID, app str
 	if caller == "" && v.Principal != run.CreatedBy {
 		sess.Service = sponsoredService(run)
 	}
+	// The sponsor the service's token was made under, as its API requests speak for (serviceTokenAuth).
 	if v.service != nil {
-		sess.sponsor = v.service.Sponsor
+		sess.sponsor, _ = v.service.TokenSponsorship(v.APIToken)
 	}
 	return sess, "", ""
 }

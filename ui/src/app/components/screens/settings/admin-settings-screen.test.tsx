@@ -110,6 +110,7 @@ import { ModelAccessProvider } from "../../wardyn/model-access-context";
 import { NoBarrierNotice } from "../no-barrier-notice";
 import { NO_BARRIER } from "../../wardyn/copy";
 import { expandCard, startsWith } from "../../../lib/test-dom";
+import { PROVIDERS } from "../../../lib/workspace-providers-copy";
 
 function renderScreen(operator = true, operatorResolved = true) {
   return render(
@@ -156,7 +157,7 @@ describe("AdminSettingsScreen", () => {
     const positions = [
       "Host",
       MODEL_PROVIDERS.TITLE,
-      "Workspace providers",
+      PROVIDERS.TITLE,
       "Custom components",
       "User drives",
       ADMIN_SSH_KEYS.TITLE,

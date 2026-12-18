@@ -75,6 +75,7 @@ func TestDeleteExpiredRunsCascadesPG(t *testing.T) {
 	st := store.NewPG(pool)
 
 	unit := uuid.New()
+	persistUnitRows(t, ctx, pool, unit)
 	old := newRun(types.RunRunning)
 	old.UnitID = &unit
 	old = persistRun(t, ctx, pool, old)
@@ -195,6 +196,9 @@ func TestDeleteExpiredRunsKeepsLiveAndHeldPG(t *testing.T) {
 	containment := ended(types.RunKilled)
 	retentionExec(t, pool, `INSERT INTO run_containment_pending (run_id, runner_id, kind, since) VALUES ($1, $2, 'agent_only', now())`,
 		containment.ID, f.rn.ID)
+	// A kill whose teardown is still owed: a repeat of the service identity request that killed it finds it by this row.
+	teardownOwed := ended(types.RunKilled)
+	retentionExec(t, pool, `UPDATE agent_runs SET teardown_owed_at = now() WHERE id = $1`, teardownOwed.ID)
 
 	// An asserted subject's action (no run) supersedes one of this run's.
 	superseded := ended(types.RunFailed)
@@ -289,6 +293,7 @@ func TestQueryAuditEventsForUnitsReadsATombstonedRunPG(t *testing.T) {
 	ctx := context.Background()
 	st := store.NewPG(pool)
 	u1, u2 := uuid.New(), uuid.New()
+	persistUnitRows(t, ctx, pool, u1, u2)
 	runIn := func(unit uuid.UUID) uuid.UUID {
 		r := newRun(types.RunRunning)
 		r.UnitID = &unit
@@ -429,6 +434,7 @@ func TestPersonRunIDsReadsDeletedRunsUntilBlankedPG(t *testing.T) {
 	ctx := context.Background()
 	st := store.NewPG(pool)
 	unit := uuid.New()
+	persistUnitRows(t, ctx, pool, unit)
 	mk := func(by string, daysAgo int) uuid.UUID {
 		r := newRun(types.RunRunning)
 		r.CreatedBy, r.UnitID = by, &unit
@@ -502,10 +508,11 @@ func TestDeleteExpiredRunsHoldsUnsettledMovesPG(t *testing.T) {
 	}
 }
 
-// A run an erasure marked as having its recordings erased never gets a tombstone that names its creator, whichever
-// commits first: the mark before a batch (the batch writes no creator), a batch holding the run's row (the mark
-// waits for it, so the blank that follows finds the tombstone), or the mark holding the row (the batch skips the run
-// and a later one writes no creator).
+// A run an erasure marked as having its recordings erased keeps no tombstone that names its creator once the erasure
+// has finished, whichever commits first: the mark before a batch (the batch keeps the creator while the deletion is
+// owed, so a retry finds the run, and the blank then empties it), the blank before a batch (the batch writes no
+// creator), a batch holding the run's row (the mark waits for it, so the blank that follows finds the tombstone), or
+// the mark holding the row (the batch skips the run and a later one writes no creator).
 func TestDeleteExpiredRunsHonoursRecordingErasurePG(t *testing.T) {
 	f := newActionFixture(t)
 	pool, st, ctx := f.pool, f.st, t.Context()
@@ -524,13 +531,32 @@ func TestDeleteExpiredRunsHonoursRecordingErasurePG(t *testing.T) {
 		return run
 	}
 
-	// The mark commits first.
+	// The mark commits first, and the recording store's deletion has not yet succeeded: the batch keeps the creator,
+	// so a retry of the erasure still finds the run, and the blank after the deletion empties it.
 	first := expired()
 	if err := st.MarkRunRecordingsErased(ctx, []uuid.UUID{first.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if n := deleteExpired(t, st, 500); n != 1 || creator(first.ID) != "" {
-		t.Fatalf("a batch after the mark deleted %d and wrote creator %q, want 1 and none", n, creator(first.ID))
+	if n := deleteExpired(t, st, 500); n != 1 || creator(first.ID) != first.CreatedBy {
+		t.Fatalf("a batch while the deletion is owed deleted %d and wrote creator %q, want 1 and %q", n, creator(first.ID), first.CreatedBy)
+	}
+	if _, d, err := st.PersonRunIDs(ctx, first.CreatedBy); err != nil || !slices.Contains(d, first.ID) {
+		t.Fatalf("PersonRunIDs after the batch = deleted %v, %v; want %s, whose deletion is owed", d, err, first.ID)
+	}
+	if n, err := st.BlankRunTombstoneCreators(ctx, first.CreatedBy, []uuid.UUID{first.ID}); err != nil || n != 1 || creator(first.ID) != "" {
+		t.Fatalf("blank after the deletion = %d, %v, creator %q; want 1 and none", n, err, creator(first.ID))
+	}
+
+	// The erasure finished (mark, then blank) while the run was kept: a later batch writes no creator.
+	done := expired()
+	if err := st.MarkRunRecordingsErased(ctx, []uuid.UUID{done.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := st.BlankRunTombstoneCreators(ctx, done.CreatedBy, []uuid.UUID{done.ID}); err != nil || n != 0 {
+		t.Fatalf("blank of a kept run = %d, %v; want 0 (no tombstone yet)", n, err)
+	}
+	if n := deleteExpired(t, st, 500); n != 1 || creator(done.ID) != "" {
+		t.Fatalf("a batch after the erasure finished deleted %d and wrote creator %q, want 1 and none", n, creator(done.ID))
 	}
 
 	// A batch holds the run's row first: the mark waits for its commit, and the blank then finds the tombstone.

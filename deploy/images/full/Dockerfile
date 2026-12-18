@@ -18,9 +18,9 @@
 # auto-download of a newer toolchain — the corporate / air-gapped posture — so a Go
 # older than a repo's `go` directive does not degrade, it FAILS: "go.mod requires
 # go >= 1.26 (running go 1.23.5; GOTOOLCHAIN=local)". Keep this at or above the
-# `toolchain` line of the repos you build (this digest is go1.27.4, the toolchain
+# `toolchain` line of the repos you build (this digest is go1.27.5, the toolchain
 # wardyn itself pins). Bump the pin rather than relaxing GOTOOLCHAIN.
-FROM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS goroot
+FROM golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS goroot
 FROM rust:1.100.1-slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS rustroot
 
 # Not digest-pinned: this is a locally-built image tag (produced by
@@ -149,12 +149,12 @@ RUN set -eu; \
 
 # Rust (from the rustroot stage, into a world-writable shared location so the
 # uid-1000 agent can build; the base image runs as USER agent with no root exec to
-# write ~/.cargo). RUSTUP_HOME and CARGO_HOME both point at /opt/rust — the same
-# single-directory layout rustup-init produces when both are set to it, and the two
-# source trees do not overlap (rustup owns toolchains/, cargo owns bin/). The chmod
-# is still needed: COPY creates /opt/rust itself root-owned 0755, so cargo could not
-# write its registry cache there (the copied contents are already a+w).
-ENV RUSTUP_HOME=/opt/rust CARGO_HOME=/opt/rust PATH=/opt/rust/bin:${PATH}
+# write ~/.cargo). RUSTUP_HOME is /opt/rust, where the toolchains and the rustup proxies
+# in /opt/rust/bin stay. CARGO_HOME is the agent's home, /home/agent/.cargo, so cargo's
+# registry cache and `cargo install` land where a read-only root keeps a writable home.
+# The install itself is copied into /opt/rust as before, and the chmod is still needed:
+# COPY creates /opt/rust itself root-owned 0755 (the copied contents are already a+w).
+ENV RUSTUP_HOME=/opt/rust CARGO_HOME=/home/agent/.cargo PATH=/opt/rust/bin:/home/agent/.cargo/bin:${PATH}
 COPY --from=rustroot /usr/local/rustup/ /opt/rust/
 COPY --from=rustroot /usr/local/cargo/ /opt/rust/
 RUN chmod -R a+rwX /opt/rust
@@ -225,13 +225,13 @@ RUN set -eu; \
 # GOTMPDIR, GOMODCACHE or npm_config_cache. GOPATH itself is unchanged (only GOMODCACHE moves) so the installed tool binaries under
 # its bin/ stay reachable.
 RUN printf '%s\n' \
-      'export PATH=/usr/local/go/bin:/opt/rust/bin:/home/agent/go/bin:$PATH' \
+      'export PATH=/usr/local/go/bin:/opt/rust/bin:/home/agent/.cargo/bin:/home/agent/go/bin:$PATH' \
       'export GOPATH=/home/agent/go' \
       'export GOCACHE="${GOCACHE:-/home/agent/.cache/go-build}"' \
       'export GOTMPDIR="${GOTMPDIR:-/home/agent/.cache/gotmp}"' \
       'export GOMODCACHE="${GOMODCACHE:-/home/agent/.cache/go/mod}"' \
       'export GOTOOLCHAIN=local' \
-      'export CARGO_HOME=/opt/rust' \
+      'export CARGO_HOME=/home/agent/.cargo' \
       'export RUSTUP_HOME=/opt/rust' \
       'export JAVA_HOME=/usr/lib/jvm/temurin-21-jdk' \
       'export npm_config_cache="${npm_config_cache:-/home/agent/.cache/npm}"' \
@@ -253,4 +253,4 @@ ENV GOCACHE=/home/agent/.cache/go-build \
     GOTMPDIR=/home/agent/.cache/gotmp \
     GOMODCACHE=/home/agent/.cache/go/mod \
     npm_config_cache=/home/agent/.cache/npm \
-    CARGO_HOME=/opt/rust
+    CARGO_HOME=/home/agent/.cargo

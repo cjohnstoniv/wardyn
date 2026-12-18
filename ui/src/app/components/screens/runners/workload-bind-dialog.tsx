@@ -7,7 +7,7 @@
 // sentence is the safety claim, so it is shown here, not left to the docs. A refusal stays inline with the
 // server's own sentence (a binding is a signed-in person's alone; a duplicate namespace on the pool is a 409).
 import * as React from "react";
-import { Loader2, TriangleAlert } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { workloadBindings } from "../../../lib/api/workloads";
 import { getErrorMessage } from "../../../lib/format";
 import type { ServiceIdentity } from "../../../lib/types/service-identities";
@@ -17,6 +17,7 @@ import { Input } from "../../ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../ui/select";
 import { WORKLOAD_BINDINGS as B } from "../../wardyn/copy/workloads";
 import { Field } from "../../wardyn/form-primitives";
+import { Notice } from "../../wardyn/notice";
 
 export const servicePrincipal = (name: string) => `service:${name}`;
 
@@ -101,10 +102,9 @@ export function BindNamespaceDialog({
               </SelectContent>
             </Select>
           </Field>
-          <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-subtle p-3 text-xs text-foreground">
-            <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
-            <span>{B.HELP}</span>
-          </div>
+          <Notice tone="warning" compact>
+            {B.HELP}
+          </Notice>
           {error && (
             <p role="alert" className="text-sm text-danger">
               {error}

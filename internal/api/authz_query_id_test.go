@@ -22,7 +22,7 @@ import (
 // a foreign id into the path's {id}. An id that arrives in the QUERY string
 // never reaches that probe: `GET /approvals` is classMember, so the matrix
 // admitted a member and stopped — and `?run_id=<someone else's run>` (the
-// member IDOR the approvals handler closes with getRunAuthorized) ran under no
+// member IDOR the approvals handler closes with getRunForInspectOrStop) ran under no
 // test at all. queryIDMatrix is that missing row class, and
 // TestQueryParamIDsAreClassified is what makes it exhaustive: every query
 // parameter any handler in this package reads is either a named id row here or
@@ -31,6 +31,9 @@ import (
 
 // Entities a query-param id can name beyond classOwner's run/approval/workspace.
 const entityPrincipal routeEntity = "principal"
+
+// entityAWSSignIn is a server AWS sign-in, named by the id its start answered.
+const entityAWSSignIn routeEntity = "aws_sign_in"
 
 type queryIDRoute struct {
 	// entity is what the parameter names: entityRun (seeded owned + foreign
@@ -58,6 +61,17 @@ type queryIDRoute struct {
 // routeMatrix key unless the row is pinnedBy-only (the UI gateway enter lane is
 // served beside the chi router, not on it).
 var queryIDMatrix = map[string]queryIDRoute{
+	// A server AWS sign-in's poll matches the id only against the pending sign-in stored under the caller's
+	// own name (findAWSSignIn), so another person's id answers the same none an unknown one does. The matrix's
+	// doubles cannot start a sign-in, so the dedicated tests carry it, one per route.
+	"GET /api/v1/model-providers/{id}/sign-in?sign_in": {
+		entity: entityAWSSignIn, readers: []string{"serveAWSSignInPoll"},
+		pinnedBy: "TestAWSServerSignIn_OwnAndLatestOnly",
+	},
+	"GET /api/v1/components/{id}/sign-in?sign_in": {
+		entity: entityAWSSignIn, readers: []string{"serveAWSSignInPoll"},
+		pinnedBy: "TestAWSServerSignIn_CLIComponent",
+	},
 	// The F4 row: never run for a member before this class existed. With ?decidable_by=me the run is only a
 	// filter on what the caller decides (listDecidableByMe), so a foreign run is the same empty 200 an
 	// unknown one gets (TestDecidersNonDecider404Identical).
@@ -213,6 +227,7 @@ var queryIDMatrix = map[string]queryIDRoute{
 // non-id stays a non-id wherever it is read. An id-shaped name read by a new
 // function is NOT covered here — it needs its own queryIDMatrix row.
 var queryParamNotAnID = map[string]string{
+	"sponsor":                   "GET /service-identities: narrows the list to the identities one principal currently sponsors, as the sponsor or a co-sponsor; the route is security-operator tier, which already lists every identity unfiltered, and /me/service-identities ignores it, so it selects nothing the caller could not read already (TestPG_ListServiceIdentitiesNarrowsBySponsor)",
 	"port":                      "GET /runs/{id}/attach/forward: a port number from 1 to 65535 on the path run's own sandbox loopback, already authorised by the ticket and the entry rule; it names no entity",
 	"check":                     "GET /runs/{id}/attach/forward: 1 asks for every check and a 204 without opening anything; it names no entity",
 	"limit":                     "page window (parseListPage)",
@@ -230,18 +245,18 @@ var queryParamNotAnID = map[string]string{
 	"org":                       "DELETE /me/scm/azure-devops/token: the address of Azure DevOps rows on which the caller's own token is removed (adoOwnPATRowFor, and every row on that address for DELETE); it removes the caller's own token only",
 	"organisation":              "the Azure DevOps organisation an admin-only org check runs against; it must be one the row itself serves (rowServesOrganisation)",
 	"offset":                    "page window (parseListPage)",
-	"sponsored":                 "GET /runs: a run-list switch (\"\" or exclude) that only turns off the addition of the caller's sponsored service identities' runs to their own list; it never widens a scoped listing and names no entity",
+	"sponsored":                 "GET /runs: a run-list switch (\"\" or exclude) that only turns off the addition of the runs of the service identities the caller currently sponsors, as the sponsor or a co-sponsor, to their own list; it never widens a scoped listing and names no entity",
 	"survey":                    "GET /me/runners/{id}/folders: 1 asks the caller's own runner to count what a run would get from the folder; it names no entity",
 	"issuer":                    "GET /people/portal-person (security tier): the exact issuer of a bound issuer portal, a deployment record and not a principal's entity; a session below the security tier is refused before it is read, and the person it narrows to is the ?person_id row's",
 	"cursor":                    "GET /people (security tier): the opaque last-principal marker of the previous page of a listing that tier already reads whole; it picks where the page starts and widens nothing. GET /run-schedules?order=id: the id of the last schedule of the previous page, of the caller's own list or the operator's admin view; it picks where the page starts and widens nothing (a schedule not the caller's own is never in the list)",
 	"uid":                       "GET /model-providers-entra/signin: the azure_foundry provider row the sign-in is for, a deployment record and not a principal's entity; the capture is bound to the caller's own session subject and stored in their own namespace whatever the row, and a uid that is not an azure_foundry row is refused",
 	"component":                 "GET /components-entra/signin: the organisation's Azure CLI component the sign-in is for, a deployment record and not a principal's entity; a row the caller may not attach answers as the run doors answer it, and the capture is bound to the caller's own session subject and stored in their own namespace",
-	"minted_for_others":         "GET /tokens (security tier): a boolean filter over the deployment-wide token list, which that tier already reads whole",
+	"minted_for_others":         "GET /tokens (security tier): a boolean filter over the deployment-wide token list, which that tier already reads, a page at a time",
 	"not_started":               "POST /runs/{id}/kill: true makes the kill end the path's already-authorised run only while it is QUEUED and refuse one that has started (run_kill_started); a flag, it names no entity",
 	"cut_in_flight":             "DELETE /admin/delegates/{id} (security tier): true or false, whether the revoke also cuts the gateway access of the runs the portal launched; names no row",
 	"approver":                  "GET /governance/changes: the word security narrows the list the caller may already read to the changes only a security admin may decide; it names no entity",
 	"under":                     "the four governance prune writes (a unit or membership delete, a deciders write, a grant revoke): a unit the write's own target must still be at or below, else 409; it only refuses, a unit admin's must be one they govern or it is the same 409, and it selects no entity",
-	"include_revoked":           "GET /tokens?minted_for_others=true (security tier): adds the revoked rows of the deployment-wide token list, which that tier already reads whole",
+	"include_revoked":           "GET /tokens?minted_for_others=true (security tier): adds the revoked rows of the deployment-wide token list, which that tier already reads, a page at a time",
 	"state":                     "approval state filter on an already-scoped listing; the ADO callback's signed OAuth state",
 	"event":                     "GET /audit/receipt (security tier): an audit event id to receipt; a session below the security tier is refused before it is read, and an audit row is not one principal's entity",
 	"after":                     "the assistant's event reads (GET /assistant/sessions/{id}/events and the run's GET /internal/assistant/turns): the seq of the session's transcript a read continues after; the session is the path's own, or the run token's, already authorized, and a seq names no entity",
@@ -258,6 +273,7 @@ var queryParamNotAnID = map[string]string{
 	"outcome":                   "audit filter; narrows an already-scoped feed",
 	"origin":                    "audit filter, enum device|organisation (parseAuditFilter 400s anything else); narrows an already-scoped feed",
 	"exclude_dest_category":     "audit filter, enum apple_system_service (parseAuditFilter 400s anything else); leaves rows out of an already-scoped feed",
+	"cp_contact":                "audit filter, enum lost (parseAuditFilter 400s anything else); keeps only the outage-time decision rows of an already-scoped feed",
 	"partition":                 "GET /audit/export (security tier): the name of one audit partition. Not a principal's entity: a session below the security tier gets the empty export before the value is read, so it names nothing a member can reach",
 	"form":                      "GET /audit/export?partition=: readable|raw projection of that partition (the same security-tier gate)",
 	"force":                     "operator confirmation flag",
@@ -304,6 +320,8 @@ var queryParamNotAnID = map[string]string{
 	"counts":         "run list switch (skip) that leaves the two hidden-count headers out; names no entity and changes no row of an already-scoped listing",
 	"ended_after":    "run list cut (RFC 3339): the ended arm keeps only the rows that ended after it; narrows an already-scoped listing, never widens it",
 	"workspace":      "run list exact-match filter (COALESCE(NULLIF(repo,''), workspace_path)); narrows an already-scoped listing, never widens it",
+	"client":         "run list exact-match filter on the client a run's launcher declared; narrows an already-scoped listing, never widens it",
+	"environment":    "run list exact-match filter on the environment a run's launcher declared; narrows an already-scoped listing, never widens it",
 	"subject_type":   "Explain grid (security tier route): the grant subject kind asked about",
 	"subject":        "Explain grid (security tier route): the grant subject asked about, over the table that tier already reads whole",
 	"kinds":          "Explain grid (security tier route): capability kind names, a closed set",

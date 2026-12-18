@@ -167,6 +167,12 @@ func (p *Proxy) proxyLLMRequest(w http.ResponseWriter, r *http.Request, host str
 			return
 		}
 	}
+	// The run's model budget counts a brokered call once the model gates have passed it (model_budget.go).
+	releaseBudget, budgetRefused := p.modelBudgetRefused(w, r, host, port, laneBrokered)
+	defer releaseBudget()
+	if budgetRefused {
+		return
+	}
 	hdr, ok, ierr := p.inject.resolveCtx(r.Context(), host)
 	if !ok && lm == nil {
 		p.emitLLMDecision(r, host, port, egress.Deny, ruleSourceLLM, nil)
@@ -312,11 +318,16 @@ func (p *Proxy) forwardInspectedLLM(w http.ResponseWriter, r *http.Request, host
 		removeHopByHop(outReq.Header)
 		p.stripGatewayHeaders(outReq.Header)
 		p.stripGatewayRoutingHeaders(outReq.Header, host, ownedHeader)
+		p.stripSecretHeaderNames(outReq.Header, host)
 		if gatewayRoute != nil {
 			stripSandboxRequestIDs(outReq.Header)
 		}
 		applyCredential(outReq.Header, ownedHeader, hdr)
 		p.applyExtraHeaders(outReq.Header, host, port, upstreamURL.Scheme == "https", ownedHeader)
+		if _, err := p.applySecretHeaders(r.Context(), outReq.Header, host, port, upstreamURL.Scheme == "https", upstreamURL.EscapedPath(), hdr != nil, ownedHeader); err != nil {
+			p.refuseSecretHeader(w, r, host, port, ruleSource, err)
+			return nil, false
+		}
 		if gatewayRoute != nil && !p.attachGatewayIdentity(w, r, outReq.Header, gatewayRoute, host, port, ruleSource, callID) {
 			return nil, false
 		}
@@ -327,6 +338,10 @@ func (p *Proxy) forwardInspectedLLM(w http.ResponseWriter, r *http.Request, host
 		gatewayToken = outReq.Header.Get(gatewayIdentityHeader)
 		outReq.Host = hostport
 		outReq.Header.Del("Host")
+		outReq, sent := markSent(outReq)
+		if hdr == nil && gatewayRoute == nil && !p.extraHeadersApply(host, port, upstreamURL.Scheme == "https") {
+			outReq = outReq.WithContext(withBareSend(outReq.Context())) // the agent's own credential, if any, goes as it is
+		}
 
 		// Emitted only AFTER a successful round-trip: a failed dial must NOT
 		// over-report an allow.
@@ -335,6 +350,9 @@ func (p *Proxy) forwardInspectedLLM(w http.ResponseWriter, r *http.Request, host
 			return nil, false
 		}
 		if err != nil {
+			if meteredSource(ruleSource) { // before any refusal below answers: a resend over HTTP/2 may have been written in full
+				p.chargeUnanswered(r, host, port, "/"+rest, ruleSource == ruleSourceLLM || ruleSource == ruleSourceAzure, sent)
+			}
 			seen := &egress.DecisionLog{Request: p.reqOf(r, host, port), Scan: scanSummary, GatewayCallID: callID}
 			if p.refuseH2Mismatch(w, p.shapeOf(r, host), err, ruleSourceUpstreamProtocolMismatch, seen, host, "llm upstream error") ||
 				p.answerPQRefusal(w, p.shapeOf(r, host), err, seen, host, port) {
@@ -366,30 +384,12 @@ func (p *Proxy) forwardInspectedLLM(w http.ResponseWriter, r *http.Request, host
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	// Azure DevOps refused the injected header itself: it may be stale (the per-host cache outlived
-	// it). Heal once, before anything is relayed; a second refusal takes the ordinary path below.
-	if ruleSource == ruleSourceADO && hdr != nil && adoCredentialRefused(resp) {
-		replay := adoReplayBody(r)
-		fresh, retry, err := p.healADOHeader(r.Context(), host, *hdr, replay != nil)
-		if err != nil {
-			drainClose(resp)
-			if r.Context().Err() == nil { // a caller that hung up was never refused
-				p.refuseADOCredential(w, r, host, port, err)
-			}
-			return
-		}
-		if retry {
-			drainClose(resp)
-			if p.sink != nil {
-				p.sink.emit(decisionLog(p.reqOf(r, host, port), egress.Allow, ruleSourceADOReresolved))
-			}
-			again, ok := send(replay(), &fresh)
-			if !ok {
-				return
-			}
-			resp = again
-		}
+	// A second refusal after a heal takes the ordinary path below.
+	healed, ok := p.healADORefusal(w, r, host, port, ruleSource, hdr, resp, send)
+	if !ok {
+		return
 	}
+	resp = healed
 	if lm := p.localModelAt(host, port); lm != nil && ruleSource == ruleSourceLLM {
 		if err := filterLocalInventory(resp, rest, lm); err != nil {
 			p.refuseLocalModel(w, r, host, port, http.StatusBadGateway, reasonUpstreamError, err.Error())
@@ -401,6 +401,36 @@ func (p *Proxy) forwardInspectedLLM(w http.ResponseWriter, r *http.Request, host
 		return
 	}
 	p.relayUpstream(w, r, host, port, resp, ruleSource)
+}
+
+// healADORefusal answers an Azure DevOps refusal of the injected header: it may be stale (the per-host cache
+// outlived it), so it re-resolves once and sends again before anything is relayed. It returns the response to
+// relay; false: it has answered, or the send did.
+func (p *Proxy) healADORefusal(w http.ResponseWriter, r *http.Request, host string, port int, ruleSource string, hdr *injectedHeader, resp *http.Response,
+	send func(io.Reader, *injectedHeader) (*http.Response, bool)) (*http.Response, bool) {
+	if ruleSource == ruleSourceADO && hdr != nil && adoCredentialRefused(resp) {
+		replay := adoReplayBody(r)
+		fresh, retry, err := p.healADOHeader(r.Context(), host, *hdr, replay != nil)
+		if err != nil {
+			drainClose(resp)
+			if r.Context().Err() == nil { // a caller that hung up was never refused
+				p.refuseADOCredential(w, r, host, port, err)
+			}
+			return nil, false
+		}
+		if retry {
+			drainClose(resp)
+			if p.sink != nil {
+				p.sink.emit(decisionLog(p.reqOf(r, host, port), egress.Allow, ruleSourceADOReresolved))
+			}
+			again, ok := send(replay(), &fresh)
+			if !ok {
+				return nil, false
+			}
+			return again, true
+		}
+	}
+	return resp, true
 }
 
 // adoReplayBody is how an Azure DevOps REST request's body is sent a second time, or nil when it

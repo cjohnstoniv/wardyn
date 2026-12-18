@@ -74,6 +74,16 @@ func (s *batchDoorStore) StampRunActive(_ context.Context, id uuid.UUID) (bool, 
 	return false, nil
 }
 
+// TouchRunAt and StampRunActiveAt are the drain's writes of the same clocks, at a row's time; counted with them.
+func (s *batchDoorStore) TouchRunAt(_ context.Context, id uuid.UUID, _ time.Time) error {
+	return s.TouchRun(context.Background(), id)
+}
+
+func (s *batchDoorStore) StampRunActiveAt(_ context.Context, id uuid.UUID, _ time.Time) error {
+	_, err := s.StampRunActive(context.Background(), id)
+	return err
+}
+
 func (s *batchDoorStore) ListPauseCandidates(context.Context) ([]store.PauseCandidate, time.Time, error) {
 	return nil, time.Time{}, nil
 }

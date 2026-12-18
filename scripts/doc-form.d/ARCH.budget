@@ -15,7 +15,7 @@ ARCHITECTURE.md=6451 share=35 # 6451 measured (+19: a run read answers PAUSED fo
 # 0.9.4 L8: SECURITY.md 1326 adds 327 over 999: the 'Which credentials enter the sandbox' section and the qualified invariants.
 # 0.10.0 VM-B: SECURITY.md 1381 adds 55: the bare-host every-port scope and the port rule (#3193).
 # 0.10.0 docs: SECURITY.md 1340 = 1381 - 41, measured: the email-placeholder note, the advisory-lag anecdote and the component list shortened, one credential kind and the machine kind added.
-SECURITY.md=1364 share=15 # 1364 = 1340 + 24, measured: the link to docs/POST-QUANTUM.md
+SECURITY.md=1382 share=15 # 1382 measured at the 0.12 join (+18: 0.10 is end-of-life in Supported versions); earlier: 1364 = 1340 + 24, measured: the link to docs/POST-QUANTUM.md
 # 0.10.0 docs: PROVENANCE.md 802 = 817 - 15, measured: the AI-assistance paragraph says most of the code is agent-written, offset by filler cuts.
 PROVENANCE.md=852 share=23 # 852 measured (+17: the vendored gitleaks rule data and its licence are in the stated copyright scope); earlier: 835 measured (+33: the guest image third_party licence texts are in the stated copyright scope)
 # 0.9.4 L8: docs/DATA-FLOW.md 1421 adds 221 over 1200: rows for notifications, key services, Azure DevOps and the demo player.

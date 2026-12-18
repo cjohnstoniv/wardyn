@@ -10,7 +10,7 @@ Tools and access lists it under **Setup still needed** with no button; send each
 
 | Component | How a person signs in | Where it lands |
 | --- | --- | --- |
-| AWS CLI | `POST /api/v1/components/{id}/sign-in`, which starts a sign-in sandbox seeded with the component's portal, region, account and role | Their own namespace, as `wardyn-cli-<component id>-sso`, audited `cli.signin.capture` |
+| AWS CLI | `wardyn provider sign-in --component <id> --wait`: it prints AWS's page and code to approve in their own browser, then waits until the session is stored ([sdk.md](../sdk.md#an-aws-sign-in-run-by-wardynd)). With `WARDYN_AWS_SIGNIN=sandbox` the `POST` starts a sign-in sandbox instead | Their own namespace, as `wardyn-cli-<component id>-sso`, audited `cli.signin.capture` |
 | Azure CLI | Open `GET /api/v1/components-entra/signin?component=<id>` in the signed-in browser. It returns to `/?azure_cli_signin=connected&component=<id>`, or `/?azure_cli_signin_error=<code>&component=<id>` | Their own namespace, as `wardyn-cli-<component id>-entra`, audited `cli.signin.capture` |
 
 - Azure records a run's Azure CLI calls as the signed-in person's own: its Activity Log keeps the request id, the caller's address and the method, not which client sent them. Match them to a run with the run's egress decisions for `management.azure.com`.

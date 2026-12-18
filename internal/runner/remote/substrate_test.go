@@ -129,6 +129,23 @@ func TestCreateSandboxRefusesExtraContainersWithoutTheCap(t *testing.T) {
 	}
 }
 
+// A registered runner never hosts a proxied extra: it would run it in the agent's pod, shared. The refusal comes
+// before anything is sent, whatever the runner advertises.
+func TestCreateSandboxRefusesProxiedExtraContainers(t *testing.T) {
+	rig := runnertest.NewRig(t, rid)
+	data, err := json.Marshal(runnerwire.Caps{Support: substrate.ClassSupport{
+		Classes: []types.ConfinementClass{types.CC1}, ExtraContainers: true, ProxiedExtraContainers: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.Sub.HandleEvent(runnerwire.Event{Kind: runnerwire.EventCaps, Data: data})
+	spec := runner.SandboxSpec{RunID: uuid.New(), Image: "img", ConfinementClass: types.CC1,
+		Containers: []runner.ExtraContainer{{Name: "db", Image: "db@sha256:abc", CPUMillis: 100, MemoryMiB: 64, Network: types.ExtraNetworkProxied}}}
+	if _, err = rig.Sub.CreateSandbox(ctxT(t), spec); !errors.Is(err, runner.ErrExtraContainersUnsupported) {
+		t.Fatalf("a proxied extra: err = %v, want ErrExtraContainersUnsupported", err)
+	}
+}
+
 // A k8s runner's runs namespaces reach the placement facts, in the order it advertised them; an older
 // runner says none.
 func TestAdvertisedCarriesTheRunsNamespaces(t *testing.T) {

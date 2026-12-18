@@ -63,7 +63,8 @@ type viaOrgRun struct {
 	engine *viaOrgGen
 	routes []proxy.ViaOrgRoute
 	slot   store.PolicySlot // the run's policy generation slot engine was built at (viaOrgEngine)
-	// upstreamRefused holds each build refused for the site's upstream proxy host, by the setting it read.
+	// upstreamRefused holds each build refused for the site's upstream proxy, a refused host or an upstream that
+	// could not be resolved, by the setting it read.
 	upstreamRefused map[viaOrgUpstreamSetting]error
 	// grants holds the run's grants viaOrgGrant has read and checked as this run's via_org grants, by id, under
 	// viaOrgState.mu. Grant rows never change under a state (TestCredentialGrantsStayInsertOnly: only a move's commit

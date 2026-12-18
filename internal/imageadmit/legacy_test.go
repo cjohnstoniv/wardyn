@@ -354,8 +354,8 @@ func TestReadLegacyIsBounded(t *testing.T) {
 	f.serve(".sig", ls...)
 	f.serve(".att", s.LegacyAttestation(statement(t, imageadmit.PredicateSLSAProvenanceV1, imageHex), ciOpts()))
 	got, err := imageadmit.ReadLegacy(context.Background(), f, imageadmit.Ref{Registry: "registry.corp.example", Repo: "team/app"}, digest)
-	if err != nil || len(got) != imageadmit.MaxCandidatesPerSigner || f.blobReads != imageadmit.MaxCandidatesPerSigner {
-		t.Fatalf("got %d layers and %d blob reads (err %v), want %d", len(got), f.blobReads, err, imageadmit.MaxCandidatesPerSigner)
+	if !errors.Is(err, imageadmit.ErrIncomplete) || len(got) != imageadmit.MaxCandidatesPerSigner || f.blobReads != imageadmit.MaxCandidatesPerSigner {
+		t.Fatalf("got %d layers and %d blob reads (err %v), want %d and ErrIncomplete", len(got), f.blobReads, err, imageadmit.MaxCandidatesPerSigner)
 	}
 }
 

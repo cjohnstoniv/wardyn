@@ -1,29 +1,18 @@
 // Copyright 2025 The Wardyn Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// AWS SSO account/role PINNING — the control-plane half of the defect below.
+// AWS SSO account/role PINNING: the control-plane half of a defect where
+// cmd/wardyn-aws-sso took AccountList[0]/RoleList[0], so an unrelated SSO
+// entitlement inserted at index 0 silently re-pointed the identity every run
+// signed with. The helper now verifies a pin or asks the person; this file is why
+// it cannot be talked out of that from inside the sandbox.
 //
-// The defect: cmd/wardyn-aws-sso took AccountList[0]/RoleList[0], so a cloud
-// team granting an unrelated SSO entitlement inserted an element at index 0 and
-// silently re-pointed the AWS identity every run in the deployment signed with.
-// The helper now verifies a pin or asks the person; THIS file is why it cannot
-// be talked out of that from inside the sandbox.
+//	awsSSOPin / awsSSOPinEnv  the admin's pin, as launch env (never sandbox input)
+//	bindCaptureToPin          refuses a blob disagreeing with the launch stamp
+//	refuseCapture             the audited refusal, a row in the trail
 //
-// Three things live here, and they are one idea seen from three sides:
-//
-//	awsSSOPin / awsSSOPinEnv  the admin's provider pin, carried to the login
-//	                          sandbox as launch env (never as sandbox input)
-//	bindCaptureToPin          the upload's refusal predicate: the blob must
-//	                          agree with the LAUNCH-TIME stamp and with the
-//	                          account the configured Bedrock model lives in
-//	refuseCapture             the audited refusal, so a rejected capture is a
-//	                          row in the trail rather than a 400 nobody sees
-//
-// Why refuse and not rewrite. The stored blob is baked VERBATIM into every
-// later Bedrock run's ~/.aws/config (awsSSOConfigFileContents).
-// Rewriting a disagreeing capture would record a session the person never saw
-// and would only move the IAM 403 from capture time back to run time — the
-// finding's own complaint, ten retries deep inside somebody else's terminal.
+// Refuse, not rewrite: the blob is baked verbatim into every later Bedrock run's
+// ~/.aws/config, so rewriting would record a session the person never saw.
 package api
 
 import (
@@ -70,22 +59,15 @@ func awsSSOPinEnv(pin awsSSOPin) map[string]string {
 // loginEnv is the login sandbox's complete NON-SECRET env: the pre-login
 // ~/.aws/config (loginConfigEnv) plus the admin's account/role pin.
 //
-// It exists as its own function for one reason — loginConfigEnv returns a NIL
-// map for a non-AWS flow or a half-known config, and maps.Copy into a nil map
-// PANICS. Through the HTTP door that is unreachable (validateProviderBedrock
-// requires a start URL and region on a bedrock_sso provider, and forbids a pin
-// elsewhere), but the safety was two validators away from the panic, which is
-// not where a panic should live. Here it is one line and one test.
+// It is its own function because loginConfigEnv returns a NIL map for a non-AWS
+// flow or half-known config, and maps.Copy into a nil map panics. The HTTP door
+// cannot reach that (validateProviderBedrock), but the safety was two
+// validators away. An unpinned row adds nothing, so its launch is byte-identical.
 //
-// An UNPINNED row adds nothing, so its launch is byte-identical to what it was.
-// endpointOverride is the TEST hatch (awssso_endpoint.go): `aws sso login`
-// inside the login box reads AWS_ENDPOINT_URL_SSO/_SSO_OIDC, so without them it
-// dials the real AWS no matter what the egress allowlist says. Both consumers
-// in that sandbox are covered: the AWS CLI's device-code half reads the pair,
-// and cmd/wardyn-aws-sso's own SSO PORTAL reads (ssoPortalBase) honour
-// AWS_ENDPOINT_URL_SSO — the helper makes no SSO-OIDC call of its own. Those
-// portal reads went to the real portal until the helper read the var. nil on
-// every real deployment, leaving this map byte-identical to before the knob.
+// endpointOverride is the TEST hatch (awssso_endpoint.go): `aws sso login` reads
+// AWS_ENDPOINT_URL_SSO/_SSO_OIDC, else it dials the real AWS whatever the egress
+// allowlist says; cmd/wardyn-aws-sso's portal reads (ssoPortalBase) honour
+// AWS_ENDPOINT_URL_SSO too. nil on every real deployment.
 func (hl harnessLogin) loginEnv(ssoStartURL, ssoRegion string, pin awsSSOPin, endpointOverride string) map[string]string {
 	env := hl.loginConfigEnv(ssoStartURL, ssoRegion)
 	// awsSSOPinEnv returns NIL for an unset pin, and maps.Copy into a nil map
@@ -151,18 +133,15 @@ var awsAccountID = regexp.MustCompile(`^\d{12}$`)
 // bedrockModelAccount returns the AWS account id a Bedrock model ARN names, or
 // "" when the configured model names no account at all.
 //
-// It FAILS OPEN on a malformed ARN too (an 11- or 13-digit account field, an
-// uppercase `ARN:`): the account check simply does not run. That is deliberate
-// — see the paragraph below — but it is also silent, so wardynd logs once at
-// boot when the model LOOKS like an ARN and this still answers "" (see
-// cmd/wardynd's bedrockModelAccountWarning).
+// It FAILS OPEN on a malformed ARN too (an 11- or 13-digit account, uppercase
+// `ARN:`): the account check just does not run. wardynd logs once at boot when
+// the model looks like an ARN and this still answers "" (cmd/wardynd's
+// bedrockModelAccountWarning).
 //
-// "" is a valid, COMMON ANSWER, and everything downstream must treat it as SKIP
-// rather than as a failure: a provider's model is passed verbatim and is most
-// often a bare cross-region inference profile id
-// ("us.anthropic.claude-…"), which carries no account. Failing closed on that
-// would take capture away from every non-ARN deployment on upgrade, to enforce
-// a check there is no data for.
+// "" is a common valid answer and downstream must treat it as SKIP, not failure:
+// a model is most often a bare cross-region inference profile id
+// ("us.anthropic.claude-..."), which carries no account. Failing closed would
+// take capture away from every non-ARN deployment.
 func bedrockModelAccount(model string) string {
 	fields := strings.Split(strings.TrimSpace(model), ":")
 	if len(fields) < 6 || fields[0] != "arn" || fields[2] != "bedrock" {
@@ -190,24 +169,15 @@ func BedrockModelARNNamesNoAccount(model string) bool {
 }
 
 // bindCaptureToPin is the upload's identity binding: does this blob name the
-// account and role this capture was AUTHORIZED to produce?
-//
-// Two independent checks, both fail-closed, both against trusted server state:
-//
-//  1. The launch-time pin, read back off this run's own harness.login.start
-//     row — never off the live provider. An edit mid-login must not re-point a
-//     capture already in flight, for the same reason the credential scope is
-//     stamped rather than re-resolved (see loginRunScope). An empty stamp pin
-//     means "launched unpinned", which is accepted: the run was authorized
-//     without one.
-//  2. The provider's model account, when its model is a full ARN and the run
-//     was launched UNPINNED. Wardyn holds both halves of this comparison
-//     already — the blob's account_id and the account in the stamped model.
-//     A PIN outranks it: it is the admin's deliberate answer to the same
-//     question, and a resource-shared application inference profile
-//     legitimately lives in another account, so a deployment with one had no
-//     configuration that worked. Nothing widens — check 1 still binds the pair
-//     the sandbox sends.
+// account and role this capture was AUTHORIZED to produce? Two independent
+// fail-closed checks against trusted server state:
+//  1. The launch-time pin, read off this run's own harness.login.start row,
+//     never the live provider: an edit mid-login must not re-point a capture in
+//     flight (as loginRunScope stamps the scope). An empty stamp pin means
+//     "launched unpinned" and is accepted.
+//  2. The provider's model account, when the model is a full ARN and the run was
+//     launched UNPINNED. A PIN outranks it (the admin's deliberate answer; a
+//     shared inference profile may live elsewhere); check 1 still binds the pair.
 //
 // Returns ("", "") to accept; (sentence, reason) to refuse.
 func bindCaptureToPin(blob awsSSOBlob, stamp loginRunStamp, model string) (msg, reason string) {
@@ -222,24 +192,17 @@ func bindCaptureToPin(blob awsSSOBlob, stamp loginRunStamp, model string) (msg, 
 	return "", ""
 }
 
-// refuseCapture answers a refused sso-token upload AND leaves a row naming why.
-//
-// A bare writeError would leave a refusal invisible in the trail: "a capture
-// was refused" would be a thing only the person watching the login terminal
-// ever knew. This is the audit row naming the change, for the change that
-// did NOT happen.
+// refuseCapture answers a refused sso-token upload AND leaves a row naming why,
+// so a refusal is in the trail and not only seen by whoever watches the login
+// terminal.
 //
 // The DATA carries the reason from the fixed vocabulary above and nothing the
 // sandbox chose: the sentence goes to the caller, never into the log.
 //
-// scope is the caller's credential scope, or NIL. It is non-nil for the
-// refusals that happen AFTER loginRunScope has decided one; those rows then
-// carry owner + credential_source exactly like the captured row — the pair that
-// makes a per_user estate's refusal stream groupable by person instead of a
-// join back through each row's run_id to its harness.login.start. The EARLIER
-// refusals pass nil: there is no decided scope yet, and their run's stamp
-// already carries the same pair. A POINTER rather than a variadic because the
-// answer is genuinely zero-or-one and the signature should say so.
+// scope is the caller's credential scope, or NIL. It is non-nil for refusals
+// after loginRunScope has decided one; those rows carry owner + credential_source
+// like the captured row, so a per_user estate's refusals group by person. Earlier
+// refusals pass nil (the run's stamp has the pair). A pointer, not a variadic.
 func (s *Server) refuseCapture(w http.ResponseWriter, r *http.Request, claims *identity.Claims, status int, reason, msg string, scope *awsSSOScope) {
 	data := map[string]any{"provider": awsSSOProvider, "reason": reason}
 	if scope != nil {

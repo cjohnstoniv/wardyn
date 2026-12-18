@@ -14,6 +14,8 @@ import type { SetupStatus } from "../../../lib/types/setup";
 import { ModelAccessProvider } from "../../wardyn/model-access-context";
 import { MacVMBadge, MacVMSection } from "./macvm-section";
 import { macVMBadge } from "./macvm-view";
+import { MACVM_K } from "../../wardyn/copy/runner-macvm";
+import { RUNNER } from "../../wardyn/copy/runners";
 
 afterEach(cleanup);
 
@@ -48,7 +50,7 @@ describe("M-R2 runner card badge", () => {
     expect(macVMBadge({ max: 2, base: { state: "preparing", progress: 42 } }, 1)).toEqual({ tone: "info", text: "macOS VMs · preparing 42%" });
   });
   it("4: not offered on a refusal, a base that is not ready or a per-run size under the minimum", () => {
-    const text = "macOS VMs · not offered";
+    const text = MACVM_K.K03;
     expect(macVMBadge({ ...ready, reason: "ledger_damaged" }, 0, perRun)?.text).toBe(text);
     expect(macVMBadge({ max: 0, base: { state: "failed", error: "x" } }, 0)?.text).toBe(text);
     expect(macVMBadge({ max: 0, base: { state: "update_needed" } }, 0)?.text).toBe(text);
@@ -68,7 +70,7 @@ describe("M-R1 runner drawer section", () => {
   it("1: off", () => {
     const { container } = section(undefined);
     expect(screen.getByRole("heading", { name: "macOS virtual machines" })).toBeInTheDocument();
-    expect(screen.getByText("Reported by this runner")).toBeInTheDocument();
+    expect(screen.getByText(RUNNER.REPORTED)).toBeInTheDocument();
     expect(screen.getByText("Off")).toBeInTheDocument();
     expect(container.textContent).toContain("Off on this Mac. Turn it on with wardyn-runnerd setup on the Mac, or with the MacOSVM key in its managed preferences.");
     expect(container.querySelectorAll("code, .font-mono").length).toBeGreaterThan(0);

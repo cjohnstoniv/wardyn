@@ -92,20 +92,18 @@ func wallsRefoldBoundaryStep(b types.Boundary, before, after types.RunPolicySpec
 	return st
 }
 
-// wallsRefold names, for each strike, the layer that removed its entry, aligned with strikes. It re-folds the
-// run's unit chain, the restrictions the run captured and the boundary, as they read now, and finds each
-// entry's remover by the clamp's rule (wallsRefoldRemover). A removal is Verified only when all of these hold:
+// wallsRefold names, for each strike, the layer that removed its entry, aligned with strikes. It re-folds the run's unit
+// chain, the restrictions the run captured and the boundary as they read now, and finds each entry's remover by the
+// clamp's rule (wallsRefoldRemover); prov is the run's create-time provenance, and with none nothing verifies. A read or
+// compose error is logged and leaves every removal zero; the fold is a display read and records no refusal. A removal is
+// Verified only when all hold:
 //   - the fold took no step from the deployment default, which has no version;
-//   - every chain unit (a standalone root and a pass-through unit included), every restriction the run captured
-//     (each one still existing), the boundary when it is in hard_limits, and every restriction that binds the
-//     run's creator by subject or user type now, was last written at least wallsVerifyMargin before the run;
-//   - when the fold took no boundary step, a limits strike's prov records no boundary layer on any knob, since
-//     a boundary that changed a knob at create and is gone now cannot be re-folded;
-//   - exactly one step removed the entry, and that step is not later in the fold than allowedSetter, the layer
-//     create recorded as setting allowed_domains.
-//
-// prov is the run's create-time provenance; with none, nothing verifies. A read or compose error is logged and
-// leaves every removal zero, and the fold runs as a display read, so it records no refusal.
+//   - every chain unit (a standalone root or pass-through unit too), every captured restriction that still exists, the
+//     boundary when it is in hard_limits, and every restriction that binds the run's creator by subject or user type now,
+//     was last written at least wallsVerifyMargin before the run;
+//   - when the fold took no boundary step, a limits strike's prov records no boundary layer on any knob (a boundary that
+//     changed a knob at create and is gone cannot be re-folded);
+//   - exactly one step removed the entry, no later in the fold than allowedSetter, create's allowed_domains layer.
 func (s *Server) wallsRefold(ctx context.Context, run types.AgentRun, prov knobProvenance, allowedSetter policyref.Provenance, strikes []wallsStrike) []wallsRemoval {
 	out := make([]wallsRemoval, len(strikes))
 	if len(strikes) == 0 || prov == nil {

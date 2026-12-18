@@ -99,7 +99,15 @@ plant() { # <snippet> <line to insert it before> <in> <out>
   [ "$(wc -l <"$4")" -gt "$(wc -l <"$3")" ] || fail "nothing was planted before: $2"
 }
 plant "$WORK/plant-job.yml" "  $JOB:" "$CI" "$WORK/ci-other-job.yml"
-plant "$WORK/plant-step.yml" "      - name: $STEP" "$CI" "$WORK/ci-other-step.yml"
+# The planted step goes in front of the FIRST step of the agent-sandbox job, so it precedes every loop the job holds
+# (the adoption step's own loop sits ahead of the sentinel step), not only the sentinel step.
+awk -v job="  $JOB:" -v snip="$WORK/plant-step.yml" '
+  $0 == job { inj = 1; print; next }
+  inj && /^  [a-z][A-Za-z0-9_-]*:$/ { inj = 0 }
+  inj && !done && /^      - / { while ((getline l < snip) > 0) print l; done = 1 }
+  { print }
+' "$CI" >"$WORK/ci-other-step.yml"
+[ "$(wc -l <"$WORK/ci-other-step.yml")" -gt "$(wc -l <"$CI")" ] || fail "nothing was planted before the first step of the $JOB job"
 # Control: the readers that drop one scope are fooled by these copies, so the exact-output check has teeth.
 reader() { # <ci.yml> <job scope 1|0> <step scope 1|0>: the first for t in loop's names
   awk -v job="  $JOB:" -v step="      - name: $STEP" -v jobscope="$2" -v stepscope="$3" '

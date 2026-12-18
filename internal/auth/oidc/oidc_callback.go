@@ -210,9 +210,14 @@ const (
 	DenialEmailDomain         = "email_domain"
 )
 
+// DenialClaimsOverage is the refusal reported to onDenied when a claim the
+// role or user type depends on was withheld or undecodable and the answer
+// could widen the session. It is the auth_error code the browser sees.
+const DenialClaimsOverage = "claims_overage"
+
 // CallbackHandlerWithDenials is CallbackHandler with a reserved-subject check
 // (DenialReservedPrincipal) and sign-in denials (including
-// DenialUserTypeAmbiguous, DenialUserTypeUnknown) reported to onDenied so
+// DenialUserTypeAmbiguous, DenialUserTypeUnknown, DenialClaimsOverage) reported to onDenied so
 // internal/api can audit them as auth.fail. This package stays store- and
 // audit-agnostic; internal/api decides which principals are reserved.
 func (a *Authenticator) CallbackHandlerWithDenials(reserved func(sub string) bool, onDenied func(r *http.Request, reason string)) http.HandlerFunc {
@@ -463,6 +468,7 @@ func (a *Authenticator) admit(r *http.Request, sub string, cc callbackClaims, re
 		slog.Warn("oidc: login denied — the IdP omitted a claim role derivation depends on (overage) and the default role would widen this session",
 			"sub", sub, "default_role", a.cfg.DefaultRole,
 			"env", "WARDYN_OIDC_DEFAULT_ROLE", "claim_names", claimNamesKeys(cc.claimNames))
+		deny(onDenied, r, DenialClaimsOverage)
 		return Session{}, authErrorClaimsOverage
 	}
 	// The unreadable half of the same question, kept separate so the log
@@ -474,6 +480,7 @@ func (a *Authenticator) admit(r *http.Request, sub string, cc callbackClaims, re
 		slog.Warn("oidc: login denied — the IdP sent a claim role derivation depends on in a shape this build cannot decode, and the default role would widen this session",
 			"sub", sub, "default_role", a.cfg.DefaultRole,
 			"env", "WARDYN_OIDC_DEFAULT_ROLE", "unreadable_claims", cc.unreadable)
+		deny(onDenied, r, DenialClaimsOverage)
 		return Session{}, authErrorClaimsOverage
 	}
 	if len(matches) > 0 {
@@ -567,6 +574,7 @@ func (a *Authenticator) deriveLogin(r *http.Request, sub string, cc callbackClai
 	if unanswerableChangesUserType(claimsOverage(cc.claimNames) || len(cc.unreadable) > 0, d, cc.email, roleMap, userTypes) {
 		slog.Warn("oidc: login denied — the IdP omitted a claim, or sent it in a shape this build cannot decode, and a role-map row naming a user type could match through it, so the user type cannot be settled",
 			"sub", sub, "user_type", d.UserType, "claim_names", claimNamesKeys(cc.claimNames), "unreadable_claims", cc.unreadable)
+		deny(onUserTypeDenied, r, DenialClaimsOverage)
 		return Derivation{}, authErrorClaimsOverage
 	}
 	if len(d.Tied) > 0 || len(d.Unknown) > 0 {

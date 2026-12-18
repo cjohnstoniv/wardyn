@@ -30,7 +30,7 @@ func TestAuditUnitViewAndExportServeNoPushPaths(t *testing.T) {
 		t.Fatalf("create approval: %v", err)
 	}
 	const held = "plans/acquisition-of-initech.md"
-	if ok, err := e.pg.RecordPushPathList(ctx, ap.ID, e.runA, types.PushPathList{Paths: []string{held}}, 10); !ok || err != nil {
+	if ok, err := e.pg.RecordPushPathList(ctx, ap.ID, e.runA, types.PushPathList{Paths: []string{held}}, 10, nil); !ok || err != nil {
 		t.Fatalf("record path list: %v %v", ok, err)
 	}
 	e.seedRow(&e.runA, pushPathsAuditAction, ap.ID.String(), map[string]any{"approval_id": ap.ID.String(), "paths_total": 1})
@@ -110,6 +110,27 @@ func TestAuditUnitTargetFilterIsNoOracle(t *testing.T) {
 		}
 		if got := e.read(e.adminA, path, "?action_prefix=egress.&target=evil.example"); len(got) != 3 {
 			t.Errorf("%s: a target filter on egress rows served %d rows, want the 3 of the subtree's runs", path, len(got))
+		}
+	}
+}
+
+// ?origin= and ?exclude_dest_category= narrow on row data the unit view does not serve, so a unit admin is refused
+// them, on the feed and on a run's trail; the security tier is served as before.
+func TestAuditUnitDataFilterRefused(t *testing.T) {
+	e := newUnitAuditEnv(t)
+	for _, base := range []string{"?", "?run_id=" + e.runA.String() + "&"} {
+		for _, filter := range []string{"origin=device", "origin=organisation", "exclude_dest_category=apple_system_service"} {
+			w := e.call(e.adminA, http.MethodGet, "/api/v1/audit"+base+filter, "")
+			var body errorBody
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode %s%s: %v (body=%s)", base, filter, err, w.Body.String())
+			}
+			if w.Code != http.StatusBadRequest || body.Reason != "audit_unit_data_filter" {
+				t.Errorf("adminA %s%s = %d %+v, want 400 audit_unit_data_filter", base, filter, w.Code, body)
+			}
+			if w := e.call(e.alice, http.MethodGet, "/api/v1/audit"+base+filter, ""); w.Code != http.StatusOK {
+				t.Errorf("the security tier's %s%s = %d %s, want 200", base, filter, w.Code, w.Body.String())
+			}
 		}
 	}
 }

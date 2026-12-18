@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -314,5 +315,70 @@ func TestUnflooredVMClassUnchanged(t *testing.T) {
 	got, _, _, ok := s.resolveEnforcedConfinement(capsCtx, w, types.PlacementLocal, id, types.RunPolicySpec{MinConfinementClass: types.CC1}, "", composer.Baseline{}, runPlacement{vm: true})
 	if !ok || got != types.CC1 {
 		t.Errorf("an unfloored VM: %q ok=%v %s, want CC1", got, ok, w.Body.String())
+	}
+}
+
+// vmUnitStore serves one governance profile's chain, or err, beside ownedRunners' rows.
+type vmUnitStore struct {
+	ownedRunners
+	unit types.GovernanceUnit
+	err  error
+}
+
+func (s vmUnitStore) GetGovernanceUnitChain(context.Context, uuid.UUID) ([]types.GovernanceUnit, error) {
+	return []types.GovernanceUnit{s.unit}, s.err
+}
+
+// TestRunLaunchClassHonoursIgnoreSwitches: a VM admitted at CC2 on a target that now offers only CC1 keeps CC2, which
+// the create refuses, when the deployment or its profile turned its own boundary off, or its profile cannot be read;
+// with neither switch set its boundary counts and it launches at CC1.
+func TestRunLaunchClassHonoursIgnoreSwitches(t *testing.T) {
+	cc1 := &fakeRunner{capsClasses: []types.ConfinementClass{types.CC1}}
+	ignore := types.GovernanceUnit{ID: uuid.New(), Name: "no-vm-boundary",
+		Limits: types.GovernanceLimits{ConfinementFloors: &types.ConfinementFloors{IgnoreVMBoundary: true}}}
+	plain := types.GovernanceUnit{ID: uuid.New(), Name: "plain"}
+	withUnit := func(u types.GovernanceUnit, err error) *Server {
+		return &Server{cfg: Config{Runner: cc1, Store: vmUnitStore{ownedRunners: ownedRunners{rows: map[uuid.UUID]types.Runner{}}, unit: u, err: err}}}
+	}
+	deployment := capsServer(cc1)
+	deployment.cfg.IgnoreVMBoundary = true
+	run := types.AgentRun{MachineKind: types.MachineLinuxVM, ConfinementClass: types.CC2, State: types.RunPending}
+	profiled := run
+	profiled.UnitID = &ignore.ID
+	for name, tc := range map[string]struct {
+		s    *Server
+		run  types.AgentRun
+		want types.ConfinementClass
+	}{
+		"the deployment's switch":           {deployment, run, types.CC2},
+		"the profile's switch":              {withUnit(ignore, nil), profiled, types.CC2},
+		"a profile that cannot be read":     {withUnit(plain, errors.New("down")), profiled, types.CC2},
+		"a profile that sets no switch":     {withUnit(plain, nil), profiled, types.CC1},
+		"no profile and no switch":          {capsServer(cc1), run, types.CC1},
+		"a target still offering the class": {deployment, types.AgentRun{MachineKind: types.MachineLinuxVM, ConfinementClass: types.CC1}, types.CC1},
+	} {
+		if got := tc.s.runLaunchClass(capsCtx, tc.run); got != tc.want {
+			t.Errorf("%s: runLaunchClass = %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+// TestDispatchVMKeepsClassWithBoundaryIgnored: with WARDYN_CONFINEMENT_IGNORE_VM_BOUNDARY set, dispatch of a VM
+// admitted at CC2 on a deployment that now offers only CC1 never asks the runner for CC1: a create it reaches is for CC2.
+func TestDispatchVMKeepsClassWithBoundaryIgnored(t *testing.T) {
+	rn := &fakeRunner{capsClasses: []types.ConfinementClass{types.CC1}}
+	srv, st, audit, run := dispatchTeardownFixture(t, rn, types.RunPending)
+	srv.cfg.IgnoreVMBoundary = true
+	run.MachineKind, run.ConfinementClass = types.MachineLinuxVM, types.CC2
+	st.run = run
+	srv.dispatchRun(context.Background(), run, ceilingForDispatch(governanceCeiling{}, adoEntraUngraded(), bedrockCredUngraded()), dispatchParams{
+		RunToken: "run-token", Image: "img", Policy: types.RunPolicySpec{MinConfinementClass: types.CC1},
+	})
+	// The fake runner takes any class: the orchestrator or a remote runner is what refuses an unoffered one.
+	if rn.createCalls != 1 {
+		t.Fatalf("the sandbox was not created; events: %s", auditDump(audit.snapshot(), run.ID))
+	}
+	if rn.lastSpec.ConfinementClass != types.CC2 {
+		t.Errorf("SandboxSpec.ConfinementClass = %q, want CC2", rn.lastSpec.ConfinementClass)
 	}
 }

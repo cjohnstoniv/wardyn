@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -126,7 +127,7 @@ func hrSend(t *testing.T, c net.Conn, method, path string, hdr ...string) int {
 	return resp.StatusCode
 }
 
-func hrRows(t *testing.T, buf *bytes.Buffer) []egress.DecisionLog {
+func hrRows(t *testing.T, buf fmt.Stringer) []egress.DecisionLog {
 	t.Helper()
 	var out []egress.DecisionLog
 	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {

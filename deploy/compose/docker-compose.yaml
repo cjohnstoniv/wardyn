@@ -356,6 +356,7 @@ services:
       # flagEnv's own compiled default ("on") like every other empty
       # passthrough above.
       WARDYN_AWS_SSO_PROXY_INJECT: "${WARDYN_AWS_SSO_PROXY_INJECT:-}"
+      WARDYN_AWS_SIGNIN: "${WARDYN_AWS_SIGNIN:-}"
       # Every run's proxy reaches wardynd on its internal TLS listener
       # (WARDYN_INTERNAL_LISTEN, :8443 — never published to the host), pinned
       # to wardynd's own internal CA. http:// here is refused at boot.

@@ -5,6 +5,7 @@ package store_test
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"testing"
 	"time"
@@ -24,6 +25,7 @@ func TestModelUsageForUnitsPG(t *testing.T) {
 	pg := store.NewPG(pool)
 	var reader store.UnitModelUsageReader = pg
 	u1, u2, u3 := uuid.New(), uuid.New(), uuid.New()
+	persistUnitRows(t, ctx, pool, u1, u2, u3)
 	now := time.Now().UTC().Truncate(time.Second)
 
 	runAt := func(unit *uuid.UUID, created time.Time) uuid.UUID {
@@ -139,6 +141,7 @@ func TestModelUsageForUnitsPastInt64PG(t *testing.T) {
 	ctx := context.Background()
 	pg := store.NewPG(pool)
 	unit := uuid.New()
+	persistUnitRows(t, ctx, pool, unit)
 	now := time.Now().UTC().Truncate(time.Second)
 	r := newRun(types.RunRunning)
 	r.UnitID = &unit
@@ -155,5 +158,61 @@ func TestModelUsageForUnitsPastInt64PG(t *testing.T) {
 	}
 	if g := got[unit].Groups[0]; g.Input != 0 || g.Output != 0 || g.Calls != 2 || g.UncountedCalls != 2 || g.UncountedReasons[store.UncountedReasonOutOfRange] != 2 {
 		t.Errorf("unit claude-x = %+v, want 2 calls not counted", g)
+	}
+}
+
+// A unit's opaque tunnels are the sum of its runs' RunOpaqueTunnels counts: a marked egress.allow with the scanner
+// off, an old runner's llm.scan.bypass row, and the pair one tunnel writes each count on their own run, and an
+// unmarked allow counts none.
+func TestUnitOpaqueTunnelsMatchRunCountsPG(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	ctx := context.Background()
+	pg := store.NewPG(pool)
+	unit, quiet := uuid.New(), uuid.New()
+	persistUnitRows(t, ctx, pool, unit, quiet)
+	now := time.Now().UTC().Truncate(time.Second)
+	runWith := func(u uuid.UUID, actions ...string) uuid.UUID {
+		t.Helper()
+		r := newRun(types.RunRunning)
+		r.UnitID = &u
+		id := persistRun(t, ctx, pool, r).ID
+		for _, action := range actions {
+			ev := types.AuditEvent{ID: uuid.New(), Time: now, RunID: &id, ActorType: types.ActorAgent, Actor: "proxy", Action: action, Outcome: "success"}
+			switch action {
+			case "marked":
+				ev.Action, ev.Data = "egress.allow", json.RawMessage(`{"model_tunnel":true}`)
+			case "egress.allow":
+				ev.Data = json.RawMessage(`{"host":"example.com"}`)
+			}
+			if err := store.InsertAuditEvent(ctx, pool, &ev); err != nil {
+				t.Fatalf("seed %s: %v", action, err)
+			}
+		}
+		return id
+	}
+	runs := []uuid.UUID{
+		runWith(unit, "marked"),
+		runWith(unit, "llm.scan.bypass"),
+		runWith(unit, "marked", "llm.scan.bypass"),
+		runWith(unit, "egress.allow"),
+		runWith(quiet, "egress.allow"),
+	}
+	var want int64
+	for _, id := range runs {
+		n, err := pg.RunOpaqueTunnels(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want += n
+	}
+	if want != 3 {
+		t.Fatalf("the runs' own counts sum to %d, want 3 (marked-only, bypass-only and the pair one each)", want)
+	}
+	got, err := pg.UnitOpaqueTunnels(ctx, []uuid.UUID{unit, quiet}, now.Add(-24*time.Hour), now.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("UnitOpaqueTunnels: %v", err)
+	}
+	if got[unit] != want || len(got) != 1 {
+		t.Errorf("unit tunnels = %v, want %d for the unit and no entry for a unit whose only allow is unmarked", got, want)
 	}
 }

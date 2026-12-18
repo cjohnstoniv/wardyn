@@ -96,9 +96,9 @@ func newGitBrokerUpstream(t *testing.T, token string) *gitBrokerUpstream {
 // newGitBrokerProxyWithSpec is newGitBrokerProxy with the compiled policy
 // spec overridable — TestGitBrokerPushPolicyOptOut uses it to turn on
 // GitPushAnyBranch without a second, near-identical constructor.
-func newGitBrokerProxyWithSpec(t *testing.T, grants map[string]uuid.UUID, upstreamAddr string, spec types.RunPolicySpec) (*Proxy, *bytes.Buffer) {
+func newGitBrokerProxyWithSpec(t *testing.T, grants map[string]uuid.UUID, upstreamAddr string, spec types.RunPolicySpec) (*Proxy, *syncBuf) {
 	t.Helper()
-	buf := &bytes.Buffer{}
+	buf := &syncBuf{}
 	sink := &decisionSink{out: buf, ch: make(chan queuedDecision, 64)}
 	p := newProxy(Options{
 		RunID:           uuid.New(),
@@ -118,7 +118,7 @@ func newGitBrokerProxyWithSpec(t *testing.T, grants map[string]uuid.UUID, upstre
 // newGitBrokerProxy builds a Proxy with the git-broker allowlist wired and both the
 // control plane and github reachable at the single upstream (HTTPS so the mint
 // forward and the github re-origination share one TLS server).
-func newGitBrokerProxy(t *testing.T, grants map[string]uuid.UUID, upstreamAddr string) (*Proxy, *bytes.Buffer) {
+func newGitBrokerProxy(t *testing.T, grants map[string]uuid.UUID, upstreamAddr string) (*Proxy, *syncBuf) {
 	t.Helper()
 	return newGitBrokerProxyWithSpec(t, grants, upstreamAddr, types.RunPolicySpec{})
 }

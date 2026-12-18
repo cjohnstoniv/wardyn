@@ -12,6 +12,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"sync"
@@ -101,7 +102,16 @@ const (
 // brokered route and an Azure gate's admitted calls. Admission and the answer both ask it, with the same
 // inputs, so a call reserves a usage row exactly when it can emit one.
 func (p *Proxy) usagePlan(r *http.Request, host string, port int, upstreamPath string, brokered bool) (modelusage.Shape, string, usageKind) {
-	if p.meterOff || !p.sink.takesUsage() || r.Method != http.MethodPost || r.URL == nil {
+	if p.meterOff || !p.sink.takesUsage() {
+		return "", "", usageNone
+	}
+	return p.usageClass(r, host, port, upstreamPath, brokered)
+}
+
+// usageClass is how a POST to host:port at upstreamPath would be metered, whether or not this proxy
+// meters: usagePlan's answer on a proxy that does. A request that is not a POST is usageNone.
+func (p *Proxy) usageClass(r *http.Request, host string, port int, upstreamPath string, brokered bool) (modelusage.Shape, string, usageKind) {
+	if r.Method != http.MethodPost || r.URL == nil {
 		return "", "", usageNone
 	}
 	// A deployment route the provider declared (provider_deployments.go): metered in its shape with no
@@ -154,14 +164,24 @@ func meteredSource(ruleSource string) bool {
 // gatewayCallID is the attempt's gateway id, if any.
 func (p *Proxy) meterUsage(r *http.Request, host string, port int, upstreamPath string, brokered bool, resp *http.Response, gatewayCallID string) {
 	shape, pathModel, kind := p.usagePlan(r, host, port, upstreamPath, brokered)
-	if kind == usageNone || p.sink == nil || resp.StatusCode < 200 || resp.StatusCode > 299 || resp.Body == nil {
+	answered := resp.StatusCode >= 200 && resp.StatusCode <= 299
+	if kind == usageNone {
+		// Metering stopped after the budget admitted this call (the sink no longer takes usage): its answer goes uncounted.
+		if _, _, class := p.usageClass(r, host, port, upstreamPath, brokered); class != usageNone && answered {
+			p.budget.charge("", modelusage.Usage{State: modelusage.StateUncounted, Reason: modelusage.ReasonMeterError})
+		}
+		return
+	}
+	if p.sink == nil || !answered || resp.Body == nil {
 		return
 	}
 	// On a runner's sink a call meters only if its admission reserved the usage row: the runner's
 	// answer can change on a reconnect while the call waits, and a row with no reservation could be
 	// dropped. usagePlan above still turns metering off for a runner that stopped taking the rows.
+	// Such a call was admitted by the budget and is never charged, so it ends the token budget.
 	ticket, _ := r.Context().Value(usageTicketKey{}).(uuid.UUID)
 	if (p.sink.local != nil || p.sink.remote != nil) && ticket == uuid.Nil {
+		p.budget.charge("", modelusage.Usage{State: modelusage.StateUncounted, Reason: modelusage.ReasonMeterError})
 		return
 	}
 	var req modelusage.Request
@@ -199,9 +219,86 @@ func (p *Proxy) meterUsage(r *http.Request, host string, port int, upstreamPath 
 	})
 	callOf(r.Context()).NoteModel(cutUsageField(cmp.Or(deploymentModelOf(r), req.Model, pathModel), usageFieldBytes), req.Stream)
 	m := &usageMeter{body: resp.Body, parser: parser, feed: parser}
-	m.emit = func(u modelusage.Usage) { row(usageVendor(shape), u, "") }
+	m.emit = func(u modelusage.Usage) { p.budget.charge(usageVendor(shape), u); row(usageVendor(shape), u, "") }
 	m.decodeFrom(resp.Header)
 	resp.Body = m
+}
+
+// sentSignal notes that the transport wrote a whole request to the upstream. It is set per attempt by the
+// transport's own trace, so a request the transport sent again on a new connection counts once it was written
+// in full, and a request held, declined, or never dialled counts never.
+type sentSignal struct{ wrote atomic.Bool }
+
+type sentSignalKey struct{}
+
+// markSent returns out carrying a signal that withSentTrace later turns into a trace on the send itself, and
+// the signal. Use the returned request for the send.
+func markSent(out *http.Request) (*http.Request, *sentSignal) {
+	s := &sentSignal{}
+	return out.WithContext(context.WithValue(out.Context(), sentSignalKey{}, s)), s
+}
+
+// withSentTrace is req with a trace that sets its signal when an attempt has written the request in full, and
+// clears it as each new attempt begins: net/http reports a write before it flushes, so an attempt that fails at
+// the flush has already set it. A request net/http may send again after a full write (an idempotent method, or
+// one with an idempotency key) keeps what an earlier attempt set. It is applied at the send, after any hold or
+// reserve: a trace on the request's context from the start would also fire for the control-plane calls those
+// make on that context.
+func withSentTrace(req *http.Request) *http.Request {
+	s, _ := req.Context().Value(sentSignalKey{}).(*sentSignal)
+	if s == nil {
+		return req
+	}
+	again := resentAfterWrite(req)
+	trace := &httptrace.ClientTrace{
+		GetConn: func(string) {
+			if !again {
+				s.wrote.Store(false)
+			}
+		},
+		// Two edges are accepted. An HTTP/1 transport reports the write before its final flush, so a failed final
+		// flush is still charged: an over-charge, which fails closed. An HTTP/2 client that cancels in the instant
+		// between the last frame and this callback is not charged.
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				s.wrote.Store(true)
+			}
+		},
+	}
+	return req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+}
+
+// resentAfterWrite reports whether net/http may send req again after writing all of it: its replay rule for
+// an idempotent method or an idempotency key.
+func resentAfterWrite(req *http.Request) bool {
+	switch req.Method {
+	case "", http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+		return true
+	}
+	_, key := req.Header["Idempotency-Key"]
+	_, xkey := req.Header["X-Idempotency-Key"]
+	return key || xkey
+}
+
+// forgetSent clears req's signal. A request the peer answered with HTTP/2 frames was written as HTTP/1 to a
+// server that cannot run it, so only the HTTP/2 resend's own write counts.
+func forgetSent(req *http.Request) {
+	if s, _ := req.Context().Value(sentSignalKey{}).(*sentSignal); s != nil {
+		s.wrote.Store(false)
+	}
+}
+
+// chargeUnanswered ends the token budget for an admitted model call whose request was written in full to the
+// upstream on some attempt and that got no answer to meter (the client gave up before the headers, the
+// connection was reset, or the upstream failed after the write): the provider may have run it, and nothing
+// charged what it used. A call that never left (declined, abandoned, refused, or a dial that failed) charges nothing.
+func (p *Proxy) chargeUnanswered(r *http.Request, host string, port int, upstreamPath string, brokered bool, sent *sentSignal) {
+	if p.budget == nil || sent == nil || !sent.wrote.Load() {
+		return
+	}
+	if _, _, class := p.usageClass(r, host, port, upstreamPath, brokered); class != usageNone {
+		p.budget.charge("", modelusage.Usage{State: modelusage.StateUncounted, Reason: modelusage.ReasonMeterError})
+	}
 }
 
 // usageRouteVendor is the provider a brokered route's answer comes from, for a call the meter cannot read

@@ -24,6 +24,7 @@ import {
   AlertDialogTitle,
 } from "../../../ui/alert-dialog";
 import { Button } from "../../../ui/button";
+import { Notice } from "../../../wardyn/notice";
 
 /** What deleting does, in the mock's order; the count line only when the pool's slot counts are known. */
 function bullets(mine: boolean, isDefault: boolean, waiting: number | undefined): string[] {
@@ -96,9 +97,9 @@ export function DeletePoolDialog({
           </AlertDialogDescription>
         </AlertDialogHeader>
         {(error || hasPolicy) && (
-          <div role="alert" className="rounded-lg border border-danger bg-danger-subtle p-3 text-body text-foreground">
+          <Notice tone="danger" compact role="alert">
             {error || POOL_DIALOG.DELETE_BLOCKED}
-          </div>
+          </Notice>
         )}
         <AlertDialogFooter>
           <AlertDialogCancel asChild>

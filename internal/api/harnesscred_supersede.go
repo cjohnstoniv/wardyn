@@ -16,29 +16,15 @@ import (
 
 // One live sign-in sandbox per person.
 //
-// The report: a person whose first sign-in died half-way starts a second one,
-// completes it, and is told "The sandbox reported a capture the server does not
-// have — sign in again" — the thing they just did. The mechanism is the ABORTED
-// run outliving the retry. Nothing on the client ends it: of the pane's error
-// arms only the unreadable one leaves a run alive, and the pane unmounting
-// without Cancel leaves one every time (harness-login-pane.tsx has no cleanup
-// effect). That orphan lives to harnessLoginIdleCap — thirty minutes — with
-// `aws sso login` still polling the device code, and the self-running
-// image finishes its sign-in UNATTENDED: when the human approves in the old
-// tab (or in both), the old run's helper PUTs its capture, legitimately, and
-// possibly after the new run's. The new run's own status read then sees a row
-// stamped with SOMEONE ELSE'S run id and refuses a credential that works.
+// An ABORTED sign-in run outlives the retry: nothing on the client ends it (a pane that unmounts without Cancel leaves one
+// every time), it lives to harnessLoginIdleCap with `aws sso login` still polling, and when the human approves in the old
+// tab the old run's helper PUTs its capture, possibly after the new run's. The new run then sees a row stamped with
+// SOMEONE ELSE'S run id and refuses a credential that works.
 //
-// The fix is server-side and it is here rather than in the pane for three
-// reasons: a client-side kill covers only the client that is still running (not
-// a closed tab, not a second browser); it races the concurrency quota, which
-// binds login runs — a member with max_concurrent_runs 1 would get "too many
-// runs at once" from their own orphan; and a person is not a party to their own
-// audit trail. So a NEW sign-in ends that person's older ones, before the new
-// run is created, in the one place every client path goes through.
-//
-// It is deliberately narrow: the CALLER'S OWN runs, of the login task, on the
-// same agent. It is not a sweep and it never touches anyone else's run.
+// So a NEW sign-in ends that person's older ones, before the new run is created, in the one place every client path goes
+// through. It is server-side because a client-side kill misses a closed tab or a second browser, and it races the
+// concurrency quota (a member at max_concurrent_runs 1 would be refused by their own orphan). It is deliberately narrow:
+// the CALLER'S OWN runs, of the login task, on the same agent. It is not a sweep and never touches anyone else's run.
 const (
 	// supersedeReasonNewLogin rides the superseded run's run.kill DATA (see
 	// docs/AUDIT-ACTIONS.md `run.kill`). It is carried OUTSIDE the cascade's
@@ -68,55 +54,18 @@ const (
 // be taken, so the work it guards must not run.
 var errSignInBusy = errors.New("another sign-in is in progress")
 
-// lockLoginSupersede serializes ONE person's sign-in launches — and the
-// credential capture that belongs to one — across replicas, and returns the
-// release the caller MUST defer.
+// lockLoginSupersede serializes ONE person's sign-in launches — and the credential capture that belongs to one — across
+// replicas, and returns the release the caller MUST defer.
 //
-// Why a lock at all, when supersedeOlderLoginRuns argues a deterministic total
-// order needs none: the order is correct and still leaves the interleaving that
-// function names. created_at is stamped in-process by newStepRun BEFORE the
-// insert, so a launch that stalls between the two inserts its row with an
-// EARLIER timestamp than a sibling that started later; the sibling's second
-// pass saw nothing, and the stalled launch's pass sees a sibling that does not
-// precede it. Both survive, neither is KILLED, and the capture PUT's belt does
-// not apply to that pair — two live sandboxes, each able to capture a ~1yr AWS
-// SSO session. Holding a lock across both passes and the insert is what removes
-// the interleaving, because the second launch cannot stamp until the first has
-// inserted.
-//
-// SESSION-scoped, not transaction-scoped, because the span is not one
-// transaction: two supersede passes around CreateRun here, and on the capture
-// path a read-modify-write in a different request minutes later.
-//
-// KEYED BY ACTOR, the login run's creator. Not by the credential scope: under
-// the `shared` roster — every deployment that has not turned on per_user —
-// scope.owner is EMPTY for every sign-in, so a scope-keyed lock would serialize
-// the whole deployment and still not serialize one person's two launches any
-// better.
-//
-// FAILS CLOSED on a wait (#505). Every arm is BOUNDED — the in-process slot
-// and the lock itself share db.LoginSupersedeLockWait (5s), the pool borrow is
-// held to 250ms — and when one runs out the answer is errSignInBusy: nothing
-// is started and nothing is stored. A wait that expires is the concurrent
-// burst this lock exists to serialize, and letting it through unlocked is how
-// two live credential-bearing sandboxes come back. Two arms still proceed
-// unlocked, and neither is a wait: a store without the seam (test doubles —
-// PG implements it) and store.ErrLoginLockNoCapacity, the pool that cannot
-// spare a connection for the hold: every call at pool_max_conns=1, transiently
-// on a busy larger pool. That one is written to the trail as
-// auth.signin_unserialized, so the unserialized pass is evidence rather than
-// one WARN line.
-//
-// AVAILABILITY, because this runs on a request path in a daemon that sets no
-// http.Server WriteTimeout and mounts no TimeoutHandler — a wedged request here
-// ends only when the client disconnects. The hold pins exactly ONE pool
-// connection, and db.AdvisoryLockKeyed gates the whole process to a single
-// hold, so the number pinned does not grow with how many people sign in at
-// once; a sign-in that cannot have the slot waits on a channel, never on a
-// connection. That shape is the fix for a real regression, not caution: one
-// connection per concurrent sign-in starved the very queries this guards, and
-// at pool_max_conns=3 two DIFFERENT people — who never contend on the key at
-// all — were enough to wedge every database-backed request in the daemon.
+// Why a lock, when supersedeOlderLoginRuns's total order needs none: created_at is stamped in-process BEFORE the insert, so
+// a launch that stalls between the two inserts an EARLIER timestamp than a later sibling, neither is KILLED, and two live
+// sandboxes can each capture a ~1yr AWS SSO session. Holding the lock across both passes and the insert removes that.
+// SESSION-scoped because the span is two passes around CreateRun, not one transaction. KEYED BY ACTOR, not credential
+// scope: under the `shared` roster scope.owner is EMPTY for every sign-in.
+// FAILS CLOSED on a wait (#505): every arm is BOUNDED (db.LoginSupersedeLockWait 5s, pool borrow 250ms) and an expired
+// wait is errSignInBusy, nothing started or stored. Unlocked proceed only for a store without the seam and
+// store.ErrLoginLockNoCapacity, which is audited as auth.signin_unserialized. The hold pins ONE pool connection and
+// db.AdvisoryLockKeyed gates the process to a single hold; a connection per sign-in wedged the daemon at pool_max_conns=3.
 func (s *Server) lockLoginSupersede(ctx context.Context, actor string, runID uuid.UUID) (release func(), err error) {
 	noop := func() {}
 	if s.cfg.Store == nil || actor == "" {
@@ -143,20 +92,14 @@ func (s *Server) lockLoginSupersede(ctx context.Context, actor string, runID uui
 	return unlock, nil
 }
 
-// supersedeCallerLoginRuns kills actor's other non-terminal login runs on this
-// agent. Called by launchHarnessLoginRun BEFORE newStepRun, which is where the
-// concurrency quota is counted (stepRunCeilingLimits -> CountActiveRunsBy): the
-// kill wins the KILLED state change synchronously, so the slot the orphan held
-// is free by the time the new run asks for one.
+// supersedeCallerLoginRuns kills actor's other non-terminal login runs on this agent. Called by launchHarnessLoginRun BEFORE
+// newStepRun, where the concurrency quota is counted (stepRunCeilingLimits -> CountActiveRunsBy): the kill wins the KILLED
+// state change synchronously, so the orphan's slot is free by the time the new run asks.
 //
-// Best effort by design — it never returns an error and never blocks the launch.
-// A person who cannot reach their own sign-in because a store read failed is
-// worse off than one whose stale sandbox outlives the retry, and the capture PUT
-// has its own belt: handleUploadSSOToken refuses a KILLED run
-// (reasonCaptureRunKilled), because /internal/sso-token/ stays usable by a
-// terminal run for five minutes and RevokeRun is best-effort. Failures are
-// logged and audited (the run.kill row carries the failing step) rather than
-// propagated.
+// Best effort by design — it never returns an error and never blocks the launch: a person locked out of their own sign-in
+// by a failed store read is worse off than one whose stale sandbox outlives the retry. The capture PUT has its own belt:
+// handleUploadSSOToken refuses a KILLED run (reasonCaptureRunKilled), because /internal/sso-token/ stays usable by a
+// terminal run for five minutes. Failures are logged and audited (the run.kill row carries the failing step).
 func (s *Server) supersedeCallerLoginRuns(ctx context.Context, actor, agent string, newRunID uuid.UUID) {
 	if s.cfg.Store == nil || actor == "" {
 		return
@@ -172,24 +115,15 @@ func (s *Server) supersedeCallerLoginRuns(ctx context.Context, actor, agent stri
 	}
 }
 
-// supersedeOneLoginRun claims the kill cascade's KILLED transition over one
-// orphaned login run, re-reading on a lost CAS: the run may be mid-dispatch
-// (PENDING->STARTING), and a supersede that shrugged at a lost CAS would leave
-// exactly the run it exists to end.
+// supersedeOneLoginRun claims the kill cascade's KILLED transition over one orphaned login run, re-reading on a lost CAS:
+// the run may be mid-dispatch (PENDING->STARTING), and a supersede that shrugged at a lost CAS would leave the run it ends.
 //
-// It calls claimKillTransition — not killRunCascade — SYNCHRONOUSLY: this
-// runs inside the sign-in launch POST (launchHarnessLoginRun), and the CAS
-// re-read loop below needs to see each attempt land before deciding whether to
-// retry. Once an attempt WINS, the slow half (KillSandbox under
-// killCascadeTimeout, both revocations, the run.kill row — killTeardownTail)
-// hands off to a goroutine tracked by goBackground (server.go) so the POST
-// answers without waiting for the old sandbox to actually go away, and an
-// orderly daemon shutdown still waits for it instead of cutting it off
-// mid-teardown. context.WithoutCancel because the request this loop runs in
-// answers, and its context dies with it, long before the teardown is done.
-// Panic-safe (recover + log), the same idiom finishHarnessLoginLaunch's
-// detached worker uses (harnesscred_launch.go): a bug in the teardown must not
-// take the daemon down with it.
+// It calls claimKillTransition, not killRunCascade, SYNCHRONOUSLY: the CAS re-read loop must see each attempt land before
+// it retries. Once an attempt WINS, the slow half (KillSandbox under killCascadeTimeout, both revocations, the run.kill row
+// — killTeardownTail) runs on a goroutine tracked by goBackground (server.go), so the POST answers without waiting and an
+// orderly shutdown still waits for it. context.WithoutCancel because the request context dies long before the teardown is
+// done. Panic-safe (recover + log), as finishHarnessLoginLaunch's detached worker is: a teardown bug must not take the
+// daemon down.
 func (s *Server) supersedeOneLoginRun(ctx context.Context, run types.AgentRun, actor string, newRunID uuid.UUID) {
 	// WHO is attributed on the eventual run.kill row: the server, not the
 	// person. They asked for a new sign-in, not for a kill — `superseded_for`
@@ -253,48 +187,18 @@ func (s *Server) supersedeOneLoginRun(ctx context.Context, run types.AgentRun, a
 		slog.String("run_id", run.ID.String()), slog.Int("attempts", supersedeCASAttempts))
 }
 
-// supersedeOlderLoginRuns is the SECOND pass, run immediately after the new
-// run's row exists — and it is what makes "one live sign-in per person" hold
-// under CONCURRENCY in all but one named interleaving.
-//
-// The pass above reads the live runs and only THEN is the new row inserted, so
-// two launches in flight for one person (a double-click, or the console and a
-// `wdn_` token on the same subject) each read the other as not-yet-existing:
-// neither is superseded, both stay live, and the field report's defect is back
-// until a third launch. A mutex would not fix it — wardynd runs replicated, and
-// an in-process lock is not a lock at all on the second replica.
-//
-// So the tie-break is DETERMINISTIC instead, and every replica computes the same
-// answer with no coordination: a launch supersedes only the caller's own login
-// runs that come BEFORE its own in loginRunPrecedes' total order. Two properties
-// follow, and they are the whole design — the first of them holds in all but one
-// named interleaving, which is stated rather than claimed away:
-//
-//   - two becomes unlikely, NOT IMPOSSIBLE — and the residue is named rather
-//     than papered over. Whenever a pass sees BOTH rows it ends the earlier one,
-//     which covers the ordinary double-click: the second launch's first pass, or
-//     one of the two second passes, sees the sibling. What defeats it is
-//     created_at being stamped IN-PROCESS by newStepRun BEFORE the insert, so
-//     timestamp order and INSERT order can disagree. Take X, whose clock runs
-//     behind (a second replica, or a stall between newStepRun and CreateRun),
-//     and Y: both first passes see nothing; Y inserts and its second pass runs
-//     before X's insert, so it sees only itself; X then inserts and its pass
-//     sees both, but Y does not PRECEDE X, so it kills nothing. Two live
-//     sign-ins survive — and neither is KILLED, so the capture PUT's guard does
-//     not apply to that pair either. A third sign-in clears it. The per-actor
-//     advisory lock around insert + pass (lockLoginSupersede) closes it for the
-//     launches that take it; where a store cannot lock, this residual remains,
-//     and it is a LOW residual of a LOW finding.
-//   - NEVER ZERO. A launch's own run can only be ended by a pass that ran after
-//     its insert, and the LAST insert is followed only by its own pass, which
-//     never takes itself. There is always a survivor. The one shape that could
-//     have broken it — a launch whose OWN run was already superseded going on to
-//     supersede a live sibling — is why the live-set check below exists: such a
-//     run returns without touching anything.
-//
-// Best effort, like the first pass, and for the same reason: the capture PUT's
-// KILLED guard is the belt, and nobody is locked out of signing in because a
-// store read failed.
+// supersedeOlderLoginRuns is the SECOND pass, run immediately after the new run's row exists; it makes "one live sign-in
+// per person" hold under CONCURRENCY in all but one named interleaving. Best effort, like the first pass: the capture
+// PUT's KILLED guard is the belt, and nobody is locked out of signing in.
+// The first pass reads the live runs and only THEN is the new row inserted, so two launches in flight for one person each
+// read the other as not-yet-existing. A mutex would not fix it (wardynd runs replicated), so the tie-break is
+// DETERMINISTIC: a launch supersedes only the caller's own login runs that come BEFORE its own in loginRunPrecedes' order.
+//   - two live is unlikely, NOT IMPOSSIBLE: created_at is stamped IN-PROCESS before the insert, so timestamp order and
+//     INSERT order can disagree (a second replica's clock, or a stall before CreateRun), and a pass then sees a sibling that
+//     does not PRECEDE it. Neither is KILLED, so the capture PUT's guard does not apply. A third sign-in clears it, and
+//     lockLoginSupersede closes it for launches that take it; where a store cannot lock, a LOW residual remains.
+//   - NEVER ZERO: the LAST insert is followed only by its own pass, which never takes itself, so a survivor always exists.
+//     A launch whose OWN run was already superseded must not supersede a live sibling, hence the live-set check below.
 func (s *Server) supersedeOlderLoginRuns(ctx context.Context, actor, agent string, newRun types.AgentRun) {
 	if s.cfg.Store == nil || actor == "" {
 		return
@@ -338,21 +242,15 @@ func loginRunPrecedes(a, b types.AgentRun) bool {
 	return a.CreatedAt.Before(b.CreatedAt)
 }
 
-// liveLoginRunsBy answers "which of this person's login sandboxes are still
-// live", through the optional store seam.
+// liveLoginRunsBy answers "which of this person's login sandboxes are still live", through the optional store seam.
 //
-// The seam, not the core Store interface: widening Store would make every test
-// double and embedding in the tree implement a query none of them are about
-// (the RunsByCreatorPager rule). A store WITHOUT it is simply not superseded —
-// no unbounded-ListRuns fallback, deliberately: this runs on a route every
-// store-less embedding and half the package's doubles drive, and a scan of a
-// whole run table to find at most one row is the cost ActiveRunsAtWorkspacePath
-// was written to stop paying. The real store is PG, which implements it; the
-// capture PUT's KILLED guard is the belt either way.
+// The seam, not the core Store interface: widening Store would make every test double and embedding implement a query none
+// is about (the RunsByCreatorPager rule). A store WITHOUT it is simply not superseded, with no unbounded-ListRuns fallback:
+// this runs on a route half the package's doubles drive, and scanning a whole run table for at most one row is the cost
+// ActiveRunsAtWorkspacePath was written to stop paying. The capture PUT's KILLED guard is the belt either way.
 //
-// Selected by creator + task + agent: `provider` is not a column on a run (it
-// lives only in the harness.login.start audit datum), and the agent is what
-// separates the AWS SSO login box from the subscription one.
+// Selected by creator + task + agent: `provider` is not a column on a run (it lives only in the harness.login.start audit
+// datum), and the agent is what separates the AWS SSO login box from the subscription one.
 func (s *Server) liveLoginRunsBy(ctx context.Context, actor, agent string) ([]types.AgentRun, error) {
 	reader, ok := s.cfg.Store.(store.ActiveRunsByCreatorReader)
 	if !ok {

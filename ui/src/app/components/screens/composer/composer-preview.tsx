@@ -12,6 +12,7 @@ import { Button } from "../../ui/button";
 import { ASSISTANT as T } from "../../wardyn/copy/assistant";
 import { NR_SAVE } from "../../wardyn/copy/new-run/save";
 import { Chip } from "../../wardyn/primitives";
+import { Notice } from "../../wardyn/notice";
 
 /** A record kind in the console's words. */
 export const kindLabel = (kind: string): string => CHANGES.KIND[kind] ?? kind;
@@ -32,9 +33,9 @@ export function ComposerPreview({ preview, changed, busy, error, onStart, onCanc
   return (
     <section data-testid="composer-preview" className="min-w-0 space-y-3 rounded-xl border border-border bg-card p-4">
       {changed && (
-        <p role="status" className="rounded-lg border border-warning/35 bg-warning-subtle px-3 py-2 text-body text-foreground">
+        <Notice tone="warning" compact role="status">
           {T.PREVIEW_CHANGED}
-        </p>
+        </Notice>
       )}
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-base font-medium">{T.PREVIEW_TITLE}</h2>

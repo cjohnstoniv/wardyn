@@ -32,6 +32,7 @@ var namespaceCensusColumns = []censusColumn{
 	{"ado_signin_ends", "owner", false, ""},
 	{"agent_runs", "created_by", false, ""},
 	{"api_tokens", "principal", false, ""},
+	{"api_tokens", "sponsor", false, ""},
 	{"approval_rules", "created_by", false, ""},
 	{"approvals", "decided_by", false, ""},
 	// A session acts as its person, so a stored portal principal there is what a registration's census must find.
@@ -113,6 +114,7 @@ var namespaceCensusColumns = []censusColumn{
 	{"secrets", "owned_by", false, ""},
 	{"service_identities", "created_by", false, ""},
 	{"service_identities", "sponsor", false, ""},
+	{"service_identity_sponsors", "sponsor", false, ""},
 	{"service_token_notifications", "sponsor", false, ""},
 	{"ssh_public_keys", "principal", false, ""},
 	{"template_group_admins", "person", false, ""},
@@ -187,6 +189,7 @@ var namespaceCensusExempt = map[string]string{
 	"agent_runs.vm_machine":                     "a run's own settings and recorded state, not a list that names people",
 	"machine_snapshots.vm_machine":              "a run's own settings and recorded state, not a list that names people",
 	"run_containers.containers":                 "a run's own settings and recorded state, not a list that names people",
+	"run_pod_adoptions.containers":              "a run's own settings and recorded state, not a list that names people",
 	"agent_runs.wall_preset":                    "a run's own settings and recorded state, not a list that names people",
 	"api_tokens.groups":                         "group names or claim values, never a person principal",
 	"approvals.requested_scope":                 "a run's own settings and recorded state, not a list that names people",

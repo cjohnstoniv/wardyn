@@ -18,31 +18,17 @@ import (
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
-// The run-mode contract (0.9 New Run): what a person is starting. A new client
-// sends `experience` with the carriers workload, tools, startup, start_folder and
-// no_repositories_or_drives; an older client sends today's agent, task,
-// task_mode, interactive and interactive_start and is read exactly as before.
+// The run-mode contract (0.9 New Run): what a person is starting. A new client sends `experience` with the carriers
+// workload, tools, startup, start_folder and no_repositories_or_drives; an older client sends today's agent, task,
+// task_mode, interactive and interactive_start and is read exactly as before. Three layers, so a request and a template
+// meet one rule set:
 //
-// Three layers, so a request and a template meet one rule set:
-//
-//   - runModeShapeRefusal: each carrier that is present is well formed. It reads
-//     only the carriers, so it holds after projection and a partial template can
-//     omit any of them (runContractShapeChecks).
-//   - runModeConflictRefusal: two things the request says contradict each other,
-//     or contradict an older field the carriers replaced. Also present-safe, and
-//     held to a template as well (validateTemplateContentDecoded).
-//   - applyRunMode, at decode (decodeRunRequest, all three doors): a new client's
-//     unset choices are refused and never inferred, what this server cannot honour
-//     yet is refused with request_field_unavailable (never dropped), and what it
-//     can honour is projected once onto the legacy fields, so one engine decides
-//     the run. A request that carries none of the fields, and not the contract
-//     marker (mode_contract), is an older client's and is untouched.
-//
-// What each lane lifts, by the path runModeUnavailable names:
-//
-//	tools[].tool_rules in an interactive run -> no lane for a harness but Claude Code, whose managed settings carry them
-//	component tools                      -> A-L14 (component tools)
-//	start_folder of an attachment        -> A-L4, A-L7, D-112-113 (attachments and the one working directory)
+//   - runModeShapeRefusal: each present carrier is well formed. Reads only carriers, so a partial template can omit any (runContractShapeChecks).
+//   - runModeConflictRefusal: the request contradicts itself or an older field the carriers replaced. Held to a template too.
+//   - applyRunMode, at decode (decodeRunRequest, all three doors): unset choices of a new client are refused, never inferred;
+//     what this server cannot honour yet is refused with request_field_unavailable (runModeUnavailable), never dropped; the rest
+//     is projected once onto the legacy fields so one engine decides the run. A request with none of the fields and no
+//     contract marker (mode_contract) is an older client's and is untouched.
 const (
 	maxRunModeTools      = 16
 	maxStartFolderSubdir = 512
@@ -113,7 +99,7 @@ func runModeShapeRefusal(req createRunRequest) *runRefusal {
 	if req.Experience != "" && !req.Experience.Valid() {
 		return runModeInvalid("experience: %q is not one of background, interactive", req.Experience)
 	}
-	for _, check := range []func(createRunRequest) *runRefusal{workloadShapeRefusal, toolsShapeRefusal, startupShapeRefusal, startFolderShapeRefusal} {
+	for _, check := range []func(createRunRequest) *runRefusal{workloadShapeRefusal, adoptedRequestRefusal, toolsShapeRefusal, startupShapeRefusal, startFolderShapeRefusal} {
 		if refusal := check(req); refusal != nil {
 			return refusal
 		}
@@ -147,10 +133,138 @@ func workloadShapeRefusal(req createRunRequest) *runRefusal {
 		case w.Agent != "" || w.Task != "":
 			return runModeInvalid("workload: a command runs no agent; use kind agent_task to run one")
 		}
+	case client.WorkloadAdopted:
+		return adoptedWorkloadRefusal(w)
 	default:
-		return runModeInvalid("workload.kind: %q is not one of agent_task, command", w.Kind)
+		return runModeInvalid("workload.kind: %q is not one of agent_task, command, adopted", w.Kind)
 	}
 	return nil
+}
+
+// The adopted workload's bounds. A pod holds at most maxAdoptedContainers of the containers the platform's
+// controller writes, and each is named as Kubernetes names a container.
+const maxAdoptedContainers = 16
+
+// dns1123LabelRE is a Kubernetes DNS-1123 label: a namespace name or a container name.
+var dns1123LabelRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
+
+// isAdoptedRun reports whether the request is for a pod the platform creates, which Wardyn holds and releases
+// (workload kind adopted). Such a run has no agent, no task and no command, and is never interactive.
+func isAdoptedRun(req createRunRequest) bool {
+	return req.Workload != nil && req.Workload.Kind == client.WorkloadAdopted
+}
+
+// adoptedCountRefusal refuses more than maxAdoptedContainers containers. runRequestGovernance asks it before its
+// per-image loop, which runs before the shape checks and must never loop over an unbounded list.
+func adoptedCountRefusal(req createRunRequest) *runRefusal {
+	if isAdoptedRun(req) && len(req.Workload.Containers) > maxAdoptedContainers {
+		return runModeInvalid("workload.containers: %d containers exceeds the %d-container limit", len(req.Workload.Containers), maxAdoptedContainers)
+	}
+	return nil
+}
+
+// adoptedWorkloadRefusal holds an adopted workload to its shape: one governed namespace and one to sixteen
+// uniquely named containers, each pinned by digest and sized.
+func adoptedWorkloadRefusal(w *client.RunWorkload) *runRefusal {
+	switch {
+	case w.Agent != "" || w.Task != "" || w.Command != "":
+		return runModeInvalid("workload: an adopted run starts nothing of its own; remove agent, task and command")
+	case !dns1123LabelRE.MatchString(w.Namespace):
+		return runModeInvalid("workload.namespace: name the governed namespace the pod is created in, a lower-case DNS label of at most 63 characters")
+	case len(w.Containers) == 0 || len(w.Containers) > maxAdoptedContainers:
+		return runModeInvalid("workload.containers: list 1 to %d containers, the ones the pod will run", maxAdoptedContainers)
+	}
+	for i, c := range w.Containers {
+		at := fmt.Sprintf("workload.containers[%d]", i)
+		switch {
+		case !dns1123LabelRE.MatchString(c.Name):
+			return runModeInvalid("%s.name: a lower-case DNS label of at most 63 characters", at)
+		case slices.ContainsFunc(w.Containers[:i], func(o client.AdoptedContainer) bool { return o.Name == c.Name }):
+			return runModeInvalid("%s.name: %q names two containers", at, c.Name)
+		case !containerImageOK(c.Image):
+			return adoptedImageRefusal(i)
+		case c.CPUMillis <= 0 || c.MemoryMiB <= 0 || c.CPUMillis > maxRunContainerCPUMillis || c.MemoryMiB > maxRunContainerMemoryMiB:
+			return runModeInvalid("%s: cpu_millis (1 to %d) and memory_mib (1 to %d) are both required", at, maxRunContainerCPUMillis, maxRunContainerMemoryMiB)
+		}
+	}
+	return nil
+}
+
+// adoptedImageRefusal is the shape refusal of workload.containers[i].image. runRequestGovernance answers it too,
+// before its sentences echo the ref.
+func adoptedImageRefusal(i int) *runRefusal {
+	return runModeInvalid("workload.containers[%d].image: one image ref of at most %d bytes, pinned by digest (<repository>@sha256:<64 hex>)", i, maxRunOverrideValueLen)
+}
+
+// adoptedRequestRefusal refuses, by field name, what an adopted run cannot carry: anything that creates, mounts
+// or starts something in Wardyn's own sandbox, or picks where Wardyn runs the run. The pod is the platform's;
+// Wardyn only holds it, checks it and routes its egress. Reads only the request, so a template is held to it too.
+// That includes every way a request brings a credential grant: Wardyn delivers no credential where it cannot see,
+// and a policy it names (policy_id, the default) is refused after it resolves (adoptedGrantsRefusal).
+func adoptedRequestRefusal(req createRunRequest) *runRefusal {
+	if !isAdoptedRun(req) {
+		return nil
+	}
+	p := req.InlinePolicy
+	for _, c := range []struct {
+		field string
+		set   bool
+	}{
+		{"interactive", req.Interactive},
+		{"interactive_start", req.InteractiveStart != ""},
+		{"startup", req.Startup != nil},
+		{"tools", len(req.Tools) > 0},
+		{"model_provider", req.ModelProvider != ""},
+		{"model", req.Model != ""},
+		{"repo", req.Repo != ""},
+		{"workspace_id", req.WorkspaceID != nil},
+		{"workspaces", len(req.Workspaces) > 0},
+		{"drive", req.Drive != nil},
+		{"drives", len(req.Drives) > 0},
+		{"keep_work_folder", req.KeepWorkFolder},
+		{"machine", req.Machine != nil},
+		{"local_folder", req.LocalFolder != nil},
+		{"start_folder", req.StartFolder != nil},
+		{"inline_policy.workspace_mounts", p != nil && len(p.WorkspaceMounts) > 0},
+		{"inline_policy.workspace_repos", p != nil && len(p.WorkspaceRepos) > 0},
+		{"inline_policy.eligible_grants", p != nil && len(p.EligibleGrants) > 0},
+		{"policy_id", req.PolicyID != nil},
+		{"policy_overlay", len(req.PolicyOverlay) > 0},
+		{"integration_id", req.IntegrationID != ""},
+		{"overrides.agent.add_secrets", req.Overrides != nil && req.Overrides.Agent != nil && len(req.Overrides.Agent.AddSecrets) > 0},
+		{"containers", len(req.Containers) > 0},
+		{"image", req.Image != ""},
+		{"allowed_image", req.AllowedImage != ""},
+		{"devcontainer_repo", req.DevcontainerRepo != ""},
+		{"devcontainer_ref", req.DevcontainerRef != ""},
+		{"machine_kind", req.MachineKind != ""},
+		{"macos_base", req.MacOSBase != ""},
+		{"windows_image", req.WindowsImage != ""},
+		{"desktop_window", req.DesktopWindow != ""},
+		{"gpu", req.GPU != ""},
+		{"shape", req.Shape != ""},
+		{"components", len(req.Components) > 0},
+		{"inputs", len(req.Inputs) > 0},
+		{"service", req.Service != nil},
+		{"start_at", req.StartAt != ""},
+		{"start_time_zone", req.StartTimeZone != ""},
+		{"max_wait_sec", req.MaxWaitSec != nil},
+		{"placement", req.Placement != ""},
+		{"runner_id", req.RunnerID != ""},
+		{"runner_pool_id", req.RunnerPoolID != ""},
+	} {
+		if c.set {
+			ref := runError(http.StatusUnprocessableEntity, reasonRequestFieldUnavailable, adoptedFieldUnavailableMsg(c.field))
+			ref.body.Field = c.field
+			return ref
+		}
+	}
+	return nil
+}
+
+// adoptedFieldUnavailableMsg is the refusal of a field an adopted run cannot carry.
+func adoptedFieldUnavailableMsg(field string) string {
+	return fmt.Sprintf("%s is not available on an adopted run: the pod is created by your platform, so Wardyn creates, mounts and starts nothing for it. Remove it, or use another workload kind.", field)
 }
 
 func toolsShapeRefusal(req createRunRequest) *runRefusal {
@@ -579,6 +693,9 @@ func projectRunMode(req *createRunRequest) {
 	switch req.Experience {
 	case client.ExperienceBackground:
 		w := req.Workload
+		if w.Kind == client.WorkloadAdopted {
+			return // nothing of the pod is Wardyn's to start: no agent, no task, no task mode
+		}
 		if w.Kind == client.WorkloadCommand {
 			req.TaskMode, req.Task = "exec", w.Command
 			if t, ok := primaryHarness(*req); ok {

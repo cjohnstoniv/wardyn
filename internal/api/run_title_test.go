@@ -158,7 +158,7 @@ func TestSetRunTitle_OwnerRenamesEndedRun(t *testing.T) {
 
 // TestSetRunTitle_MemberOnForeignRunGets404: a member (not the owner, not an
 // admin) gets the byte-identical 404 a missing run would — no existence
-// oracle (getRunAuthorized).
+// oracle (getRunForInspectOrStop).
 func TestSetRunTitle_MemberOnForeignRunGets404(t *testing.T) {
 	srv, st, audit := newRunTitleFixture(t, types.RunRunning)
 	id := st.dispatchTestStore.run.ID.String()

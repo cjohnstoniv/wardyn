@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runner/remote"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
@@ -27,7 +28,7 @@ func TestNarrow_NoProxyNarrowCapSendsNoFrame(t *testing.T) {
 	sb, _ := create(t, rig, nil)
 	ctx := ctxT(t)
 
-	st, err := rig.Sub.NarrowProxy(ctx, sb.Ref, []string{"a.example"})
+	st, err := rig.Sub.NarrowProxy(ctx, sb.Ref, runner.ProxyNarrowing{Denies: []string{"a.example"}})
 	if err != nil || !st.BaseChecked || !st.Changed || !slices.Equal(st.LiveDenies, []string{"a.example"}) {
 		t.Fatalf("NarrowProxy with the cap = %+v, %v; want the runner's answer", st, err)
 	}
@@ -42,7 +43,7 @@ func TestNarrow_NoProxyNarrowCapSendsNoFrame(t *testing.T) {
 	if _, err := rig.Sub.ProxyNarrowState(ctx, sb.Ref); !errors.Is(err, runner.ErrNarrowNotOffered) {
 		t.Errorf("ProxyNarrowState without the cap = %v; want ErrNarrowNotOffered", err)
 	}
-	if _, err := rig.Sub.NarrowProxy(ctx, sb.Ref, []string{"b.example"}); !errors.Is(err, runner.ErrNarrowNotSent) {
+	if _, err := rig.Sub.NarrowProxy(ctx, sb.Ref, runner.ProxyNarrowing{Denies: []string{"b.example"}}); !errors.Is(err, runner.ErrNarrowNotSent) {
 		t.Errorf("NarrowProxy without the cap = %v; want ErrNarrowNotSent", err)
 	}
 	if got := len(rig.Server.NarrowCalls); got != 2 {
@@ -57,7 +58,7 @@ func TestNarrow_CapsNotYetKnownIsNotSent(t *testing.T) {
 	sub := remote.New(rid, &remote.Link{}, remote.Options{})
 	ctx := ctxT(t)
 	_, readErr := sub.ProxyNarrowState(ctx, "runner:"+rid+"/x")
-	_, narrowErr := sub.NarrowProxy(ctx, "runner:"+rid+"/x", []string{"a.example"})
+	_, narrowErr := sub.NarrowProxy(ctx, "runner:"+rid+"/x", runner.ProxyNarrowing{Denies: []string{"a.example"}})
 	for name, err := range map[string]error{"ProxyNarrowState": readErr, "NarrowProxy": narrowErr} {
 		if !errors.Is(err, runner.ErrNarrowNotSent) || errors.Is(err, runner.ErrNarrowNotOffered) {
 			t.Errorf("%s before any caps = %v; want ErrNarrowNotSent and not ErrNarrowNotOffered", name, err)
@@ -72,7 +73,7 @@ func TestNarrow_OfflineBeforeSendIsNotSent(t *testing.T) {
 	sb, _ := create(t, rig, nil)
 	rig.Org.Drop()
 	waitOffline(t, rig)
-	_, err := rig.Sub.NarrowProxy(ctxT(t), sb.Ref, []string{"a.example"})
+	_, err := rig.Sub.NarrowProxy(ctxT(t), sb.Ref, runner.ProxyNarrowing{Denies: []string{"a.example"}})
 	if !errors.Is(err, runner.ErrNarrowNotSent) {
 		t.Fatalf("NarrowProxy offline = %v; want ErrNarrowNotSent", err)
 	}
@@ -88,7 +89,7 @@ func TestNarrow_OfflineBeforeSendIsNotSent(t *testing.T) {
 func TestNarrow_ForeignRefIsNotSent(t *testing.T) {
 	rig := runnertest.NewRig(t, rid)
 	rig.Narrows(t, echoNarrow)
-	if _, err := rig.Sub.NarrowProxy(ctxT(t), "runner:99999999-2222-3333-4444-555555555555/x", []string{"a.example"}); !errors.Is(err, runner.ErrNarrowNotSent) {
+	if _, err := rig.Sub.NarrowProxy(ctxT(t), "runner:99999999-2222-3333-4444-555555555555/x", runner.ProxyNarrowing{Denies: []string{"a.example"}}); !errors.Is(err, runner.ErrNarrowNotSent) {
 		t.Fatalf("NarrowProxy of a foreign ref = %v; want ErrNarrowNotSent", err)
 	}
 	if len(rig.Server.NarrowCalls) != 0 {
@@ -105,7 +106,7 @@ func TestNarrow_LinkDroppedAfterSendIsUncertain(t *testing.T) {
 		return echoNarrow(a)
 	})
 	sb, _ := create(t, rig, nil)
-	_, err := rig.Sub.NarrowProxy(ctxT(t), sb.Ref, []string{"a.example"})
+	_, err := rig.Sub.NarrowProxy(ctxT(t), sb.Ref, runner.ProxyNarrowing{Denies: []string{"a.example"}})
 	if !errors.Is(err, runner.ErrNarrowUncertain) {
 		t.Fatalf("NarrowProxy across a drop = %v; want ErrNarrowUncertain", err)
 	}
@@ -129,7 +130,7 @@ func TestNarrow_RunnerAnswersKeepTheirSentinels(t *testing.T) {
 		rig.Server.Narrow = func(runnerwire.NarrowProxyArgs) (runnerwire.NarrowProxyResult, error) {
 			return runnerwire.NarrowProxyResult{}, want
 		}
-		if _, err := rig.Sub.NarrowProxy(ctx, sb.Ref, []string{"a.example"}); !errors.Is(err, want) {
+		if _, err := rig.Sub.NarrowProxy(ctx, sb.Ref, runner.ProxyNarrowing{Denies: []string{"a.example"}}); !errors.Is(err, want) {
 			t.Errorf("a runner answering %v came back as %v", want, err)
 		}
 	}
@@ -137,7 +138,7 @@ func TestNarrow_RunnerAnswersKeepTheirSentinels(t *testing.T) {
 	rig.Server.Narrow = func(runnerwire.NarrowProxyArgs) (runnerwire.NarrowProxyResult, error) {
 		return runnerwire.NarrowProxyResult{}, errors.New("boom")
 	}
-	if _, err := rig.Sub.NarrowProxy(ctx, sb.Ref, []string{"a.example"}); !errors.Is(err, runner.ErrNarrowUncertain) {
+	if _, err := rig.Sub.NarrowProxy(ctx, sb.Ref, runner.ProxyNarrowing{Denies: []string{"a.example"}}); !errors.Is(err, runner.ErrNarrowUncertain) {
 		t.Errorf("an internal runner error came back as %v; want ErrNarrowUncertain", err)
 	}
 	// An empty list reads: no Deny on the wire.
@@ -147,5 +148,24 @@ func TestNarrow_RunnerAnswersKeepTheirSentinels(t *testing.T) {
 	}
 	if last := rig.Server.NarrowCalls[len(rig.Server.NarrowCalls)-1]; len(last.Deny) != 0 || last.Ref != sb.Ref {
 		t.Errorf("the read sent %+v; want the ref and no deny", last)
+	}
+}
+
+// A hold rides narrow_proxy's frame, and the answer's Holds and BudgetHold come back in the state.
+func TestNarrowCarriesHold(t *testing.T) {
+	rig := runnertest.NewRig(t, rid)
+	rig.Narrows(t, func(a runnerwire.NarrowProxyArgs) (runnerwire.NarrowProxyResult, error) {
+		res, err := echoNarrow(a)
+		res.Holds, res.BudgetHold = true, a.BudgetHold
+		return res, err
+	})
+	sb, _ := create(t, rig, nil)
+	hold := &proxy.BudgetHold{Cause: proxy.BudgetHoldTree}
+	st, err := rig.Sub.NarrowProxy(ctxT(t), sb.Ref, runner.ProxyNarrowing{BudgetHold: hold})
+	if err != nil || !st.Holds || st.BudgetHold == nil || st.BudgetHold.Cause != proxy.BudgetHoldTree {
+		t.Fatalf("NarrowProxy with a hold = %+v, %v; want Holds and the hold echoed", st, err)
+	}
+	if n := len(rig.Server.NarrowCalls); n != 1 || rig.Server.NarrowCalls[0].BudgetHold == nil || len(rig.Server.NarrowCalls[0].Deny) != 0 {
+		t.Errorf("the runner saw %+v; want one frame with the hold and no deny", rig.Server.NarrowCalls)
 	}
 }

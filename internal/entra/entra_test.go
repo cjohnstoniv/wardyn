@@ -142,6 +142,37 @@ func TestExchangeSecretBodyTimeoutIsATransportError(t *testing.T) {
 	}
 }
 
+// lateBody ends cleanly, with a complete answer, only after the request's context has expired.
+type lateBody struct {
+	ctx  context.Context
+	data *strings.Reader
+}
+
+func (b *lateBody) Read(p []byte) (int, error) {
+	<-b.ctx.Done()
+	return b.data.Read(p)
+}
+func (*lateBody) Close() error { return nil }
+
+// A 200 whose body ends cleanly after the request context expired is a transport error, not an answer: even a
+// complete token is not handed out, and the error is not ErrNoUsableToken.
+func TestExchangeSecretBodyEndingAfterTheDeadlineIsATransportError(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	hc := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK, Header: http.Header{}, Request: r,
+			Body: &lateBody{ctx: r.Context(), data: strings.NewReader(`{"access_token":"tok","expires_in":3600}`)},
+		}, nil
+	})}
+	authority, _ := url.Parse("https://login.example.test")
+	tok, _, err := ExchangeSecret(ctx, hc, authority, "t", "c", "s", "secret-1")
+	var te *transportError
+	if err == nil || tok != "" || errors.Is(err, ErrNoUsableToken) || !errors.As(err, &te) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("token %q, error %v, want a transport error wrapping the deadline and no token", tok, err)
+	}
+}
+
 type sentinelBody struct{ sent bool }
 
 var errSentinel = errors.New("SENTINEL-REMOTE-TEXT secret-looking-value")
