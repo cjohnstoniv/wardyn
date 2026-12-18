@@ -50,6 +50,7 @@ type killConfirm struct {
 	start      time.Time
 	confirming atomic.Bool
 	stopped    atomic.Bool // the runner answered the sandbox stop with nil: the sandbox and its proxy are gone
+	queued     atomic.Bool // the run's or a descendant's stop was queued on its runner: the tree is not confirmed stopped
 	repeat     bool        // the run was already KILLED when the request arrived
 }
 
@@ -91,16 +92,25 @@ func markKillStopped(ctx context.Context) bool {
 	return ok
 }
 
+// markKillQueued is killTeardownTail's note that the runner queued the sandbox stop (an offline runner, or a
+// stop call that timed out). It changes no answer; it keeps the 202 from timing this kill or its parent's.
+func markKillQueued(ctx context.Context) {
+	if kc, ok := ctx.Value(killConfirmKey{}).(*killConfirm); ok {
+		kc.queued.Store(true)
+	}
+}
+
 // writeKillAccepted is handleKillRun's 202: a kill whose sandbox stop is still being confirmed says so and
 // starts the background confirm. A kill whose stop is already confirmed is timed here, the cascade having
-// finished without a failed step; a first kill is timed at its confirm instead when the stop was confirming.
+// finished without a failed step and with no stop queued in the tree; a first kill is timed at its confirm instead
+// when the stop was confirming (that confirm waits for every descendant's held sandbox, confirmDescendantsGone).
 func (s *Server) writeKillAccepted(ctx context.Context, w http.ResponseWriter, run types.AgentRun) {
 	body := map[string]any{"id": run.ID, "state": types.RunKilled}
 	if kc, ok := ctx.Value(killConfirmKey{}).(*killConfirm); ok {
 		if kc.confirming.Load() {
 			body["teardown"] = "confirming"
 			s.startKillConfirm(run, kc.start, !kc.repeat)
-		} else if kc.stopped.Load() && !kc.repeat {
+		} else if kc.stopped.Load() && !kc.queued.Load() && !kc.repeat {
 			s.metrics.killConfirmed(time.Since(kc.start))
 		}
 	}

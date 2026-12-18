@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/identity"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -277,6 +278,35 @@ func TestKillTreeConfirmWaitsForDescendants(t *testing.T) {
 	if g.auditIndex("run.kill.confirm", g.root, "success") < 0 || g.auditIndex("run.kill.confirm", g.child, "success") < 0 {
 		t.Errorf("run.kill.confirm success rows: root %d, child %d; want both written",
 			g.auditIndex("run.kill.confirm", g.root, "success"), g.auditIndex("run.kill.confirm", g.child, "success"))
+	}
+}
+
+// A person's kill of a tree whose stops all answer nil is timed once, at the 202.
+func TestKillTreeConfirmedIsTimed(t *testing.T) {
+	g := newTreeRig(t, nil)
+
+	if code, body := g.killRoot(t); code != http.StatusAccepted || body["teardown"] != nil {
+		t.Fatalf("kill = %d %v, want 202 with no teardown note", code, body)
+	}
+	if n := killTimeCount(t, g.srv); n != 1 {
+		t.Errorf("kill observations = %v, want 1", n)
+	}
+}
+
+// A child whose stop is queued on its runner leaves the tree unconfirmed: the root's own clean stop is not timed,
+// and the 202 still carries no teardown note.
+func TestKillTreeQueuedChildIsNotTimed(t *testing.T) {
+	g := newTreeRig(t, map[string]error{})
+	g.rr.errs[g.ref(g.child)] = fmt.Errorf("offline: %w", runner.ErrPendingOnRunner)
+
+	if code, body := g.killRoot(t); code != http.StatusAccepted || body["teardown"] != nil {
+		t.Fatalf("kill = %d %v, want 202 with no teardown note", code, body)
+	}
+	if n := killTimeCount(t, g.srv); n != 0 {
+		t.Errorf("kill observations = %v, want 0", n)
+	}
+	if kills := g.rows("run.kill", g.child); len(kills) != 1 || !confirmDataHas(kills[0].Data, "sandbox_stop", "queued") {
+		t.Errorf("run.kill rows of the child = %+v, want one with sandbox_stop queued", kills)
 	}
 }
 
