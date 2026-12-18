@@ -11,6 +11,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+## [0.12.0-rc.3] — 2026-12-18
+
 ### Before you upgrade
 
 - Key Vault store: stop every older replica first, and run `wardynd -reconcile` a day after upgrading. See "Upgrading to 0.12.0: Key Vault pinned versions" in docs/OPERATIONS.md.
