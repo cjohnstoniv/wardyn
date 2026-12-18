@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- A run's agent start no longer waits without limit for the database when session recording is off: opening the run's recording fails the start after one minute, as it already did with recording on.
+
 ## [0.12.0-rc.3] — 2026-12-18
 
 ### Before you upgrade
