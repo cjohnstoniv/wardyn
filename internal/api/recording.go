@@ -504,7 +504,8 @@ type uploadSeal struct {
 // stored is whether the save returned no error. late_write: the bytes replaced a recording marked final, in a save
 // that was stored (its row is a failure still when a step after the save fails), or in an FSStore save that failed
 // after its bytes were placed. seal_opened: an FSStore save that opened the seal and then failed before its bytes
-// were placed; the recording is unchanged, but output read from it is no longer flushed. A PGStore save that failed
+// were all placed; the recording may be unchanged, or left partly written by an in-place copy that failed part way,
+// and output read from it is no longer flushed. A PGStore save that failed
 // before its commit rolled the opening back with its bytes, so its row says neither. A step whose outcome the server
 // cannot know, a lost commit acknowledgement or an opening cut off as the request ended, leaves both unset.
 func (u *uploadSeal) lateWriteAudit(stored bool) (lateWrite, sealOpened bool) {

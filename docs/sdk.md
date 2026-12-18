@@ -307,9 +307,8 @@ fmt.Println(out.Output, out.Truncated, out.Complete, out.Source)
   masking) is answered `204` and stores nothing too. Every other upload of a part above `1`, and every upload checked
   before the mark that would change a part it covers, is refused (`409 recording_sealed`). Part `1` with other bytes,
   marked or not, checked after the mark, is taken as a new cast: it replaces the recording, and `flushed` is false
-  until that cast's own marked upload is read. The server takes it rather than refuse it because it cannot tell a cast
-  whose start it did not see (a server of an earlier release, during a rolling upgrade, starts agents without opening
-  a cast) from any other, and refusing it would lose that cast's recording.
+  until that cast's own marked upload is read. The server takes it because it cannot tell a cast whose start it did
+  not see (an earlier release's, mid-upgrade) from any other.
   When this server starts the run's agent it opens a new cast, after any upload already committing has committed. An
   upload checked before that start that would store bytes is refused as it commits: `409 recording_superseded` while
   the new cast is open, or by the rules above once the new cast is marked.
@@ -318,12 +317,12 @@ fmt.Println(out.Output, out.Truncated, out.Complete, out.Source)
   `flushed` returns to false only through an audited step: output that arrived after the row was stored marks the
   row `incomplete` and its `run.output.finalize` audit row carries `late_write`; a new cast's part `1` over a
   marked recording carries `late_write` on its `recording.upload` audit row; and a start of the run's agent is
-  audited as that start. A revive that fails before its call to start the agent (a runner that cannot be leased the
-  run) leaves `flushed` as it was; one whose start call failed leaves it false, since that call may still have
-  started the agent, whose recorder writes a new cast. That `recording.upload` row can be a `failure` and still carry `late_write`, with either
-  store, when a step after the bytes replaced the recording failed. With the `fs` store, which has no transaction, a
-  new cast's part `1` that failed after lifting the mark but before its bytes were in place carries `seal_opened`
-  instead: the recording is as it was, but its mark was lifted, so output read from it is no longer flushed. One
+  audited as that start. A revive failing before the agent's start call leaves `flushed` as it was; a failed start
+  call leaves it false, as the agent may have started. That `recording.upload` row can be a `failure` and still
+  carry `late_write`, with either store, when a step after the bytes replaced the recording failed. With the `fs`
+  store, which has no transaction, a new cast's part `1` that failed after lifting the mark but before its bytes were
+  in place carries `seal_opened` instead: its mark was lifted, so its output is no longer flushed, and the part may
+  be partly written. One
   that failed before lifting the mark carries neither, and the mark stands. The `pg` store undoes an upload that
   failed before its commit, mark included, and that row carries neither. When the server cannot tell whether a step
   took effect (a lost database acknowledgement, or a request cut off mid-step), the row may carry neither.
