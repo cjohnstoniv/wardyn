@@ -488,3 +488,40 @@ func TestPGStore_StatJoinedJoinsMatchingHeaders(t *testing.T) {
 		})
 	}
 }
+
+// A recorder's upload (a guarded save) of a part whose stored bytes begin with the upload's and go on is an attempt
+// the recorder gave up on and sent again with more: it is refused (ErrStalePart) and the newer bytes stay. Bytes that
+// are not such a prefix, the same bytes, a longer body, and a save with no guard are written as before.
+func TestPGStore_StalePartKeepsTheNewerBytes(t *testing.T) {
+	s := recording.NewPGStore(pgPool(t))
+	ctx := context.Background()
+	run := "run-stale-" + uuid.NewString()
+	key := recording.CastKey(run, recording.PartSuffix(2))
+	save := func(body string, guarded bool) error {
+		c := ctx
+		if guarded {
+			c = recording.WithSaveGuard(ctx, &noteGuard{write: true})
+		}
+		return s.SaveCastNamed(c, run, recording.PartSuffix(2), strings.NewReader(body))
+	}
+	const older, newer = "header\nline one\n", "header\nline one\nline two\n"
+	if err := save(newer, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := save(older, true); !errors.Is(err, recording.ErrStalePart) || readKey(t, s, key) != newer {
+		t.Fatalf("a stale attempt after the newer one: %v, stored %q", err, readKey(t, s, key))
+	}
+	for _, tc := range []struct {
+		body    string
+		guarded bool
+	}{
+		{newer, true},                  // the same bytes
+		{newer + "line three\n", true}, // more
+		{"header\nother\n", true},      // shorter, not a prefix
+		{"header\n", false},            // a prefix, with no guard
+	} {
+		if err := save(tc.body, tc.guarded); err != nil || readKey(t, s, key) != tc.body {
+			t.Fatalf("save %q (guarded %v): %v, stored %q", tc.body, tc.guarded, err, readKey(t, s, key))
+		}
+	}
+}

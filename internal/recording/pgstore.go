@@ -334,6 +334,12 @@ func (s *PGStore) SaveCast(ctx context.Context, runID string, r io.Reader) error
 			if err != nil || !write {
 				return err
 			}
+			if stale, err := stalePartTx(ctx, tx, runID, data); err != nil || stale {
+				if stale {
+					err = ErrStalePart
+				}
+				return err
+			}
 		}
 		if err := writeCastTx(ctx, tx, runID, data); err != nil {
 			return err
@@ -366,6 +372,28 @@ func writeCastTx(ctx context.Context, tx pgx.Tx, key string, data []byte) error 
 		}
 	}
 	return nil
+}
+
+// ErrStalePart is the error of a recorder's upload (a save made with a guard, WithSaveGuard) whose bytes the part
+// stored under its key already holds, followed by more: an earlier attempt at the part, still in flight after the
+// recorder gave up on it and sent the part again with what its cast had gained since (cmd/wardyn-rec re-sends a
+// part from the same offset, never with fewer bytes). It is refused and stores nothing, so the newer bytes stay. An
+// attempt masked under a different set of secrets than the stored bytes is not a prefix of them and is not caught.
+var ErrStalePart = errors.New("recording: the part already holds these bytes and more, from a later upload")
+
+// stalePartTx reports, in tx, whether key holds data followed by more bytes (ErrStalePart). Empty data never is.
+func stalePartTx(ctx context.Context, tx pgx.Tx, key string, data []byte) (bool, error) {
+	if len(data) == 0 {
+		return false, nil
+	}
+	sum := sha256.Sum256(data)
+	var stale bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM recordings WHERE cast_key = $1
+		AND octet_length(payload) > $2::integer AND sha256(substring(payload FROM 1 FOR $2::integer)) = $3)`, key, len(data), sum[:]).Scan(&stale)
+	if err != nil {
+		return false, fmt.Errorf("recording: compare cast %q: %w", key, err)
+	}
+	return stale, nil
 }
 
 // sameCastTx reports, in tx, whether key holds exactly data.
