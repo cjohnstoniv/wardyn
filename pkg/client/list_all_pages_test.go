@@ -15,6 +15,9 @@ import (
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
+// rowID is the distinct, deterministic UUID of row i; rows without one would all decode to the zero UUID.
+func rowID(i int) string { return fmt.Sprintf("00000000-0000-0000-0000-%012d", i+1) }
+
 // pagedServer serves total rows of one named list, 1000 at a time as the daemon's largest page, with
 // X-Wardyn-Truncated while more follow, and records each offset it was asked for.
 func pagedServer(t *testing.T, key string, total int, row func(i int) any, extra map[string]any) (*client.Client, *[]int) {
@@ -50,7 +53,7 @@ func pagedServer(t *testing.T, key string, total int, row func(i int) any, extra
 // templates whatever the server's page size, and where the caller may publish comes from the first page.
 func TestListTemplatesReadsEveryPage(t *testing.T) {
 	c, offsets := pagedServer(t, "templates", 2300,
-		func(i int) any { return map[string]any{"name": fmt.Sprintf("t%04d", i)} },
+		func(i int) any { return map[string]any{"id": rowID(i), "name": fmt.Sprintf("t%04d", i)} },
 		map[string]any{"publish": map[string]any{"org": true, "groups": []string{}}})
 	list, err := c.ListTemplates(context.Background())
 	if err != nil {
@@ -71,7 +74,9 @@ func TestListTemplatesReadsEveryPage(t *testing.T) {
 // first page.
 func TestListGovernanceRequestsReadsEveryPage(t *testing.T) {
 	c, offsets := pagedServer(t, "requests", 1001,
-		func(i int) any { return map[string]any{"kind": "elevation", "unit_name": strconv.Itoa(i)} },
+		func(i int) any {
+			return map[string]any{"id": rowID(i), "kind": "elevation", "unit_name": strconv.Itoa(i)}
+		},
 		map[string]any{"offered": []any{map[string]any{"unit_name": "eng"}}, "image_offered": true})
 	list, err := c.ListGovernanceRequests(context.Background())
 	if err != nil {
@@ -126,7 +131,7 @@ func overlapServer(t *testing.T, key string, rows func(ids ...int) []any) (*clie
 func overlapRows(ids ...int) []any {
 	out := []any{}
 	for _, id := range ids {
-		out = append(out, map[string]any{"id": fmt.Sprintf("00000000-0000-0000-0000-%012d", id)})
+		out = append(out, map[string]any{"id": rowID(id)})
 	}
 	return out
 }

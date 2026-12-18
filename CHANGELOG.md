@@ -13,7 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
-- The CLI, SDK and console no longer list a template or a governance request twice when a new one is added between their page reads; each is kept once, at its first place.
+- Template lists in the CLI, Go client and console, and governance requests in the Go client, now keep the first occurrence of each ID across pages.
 - A run's agent start no longer waits without limit for the database when session recording is off: opening the run's recording fails the start after one minute, as it already did with recording on.
 - The kill time in `wardyn_revocation_seconds{kind="kill"}` no longer counts a person's kill of a run while a child run's stop is still queued on its runner (the runner offline or the stop call timed out); the whole tree must be confirmed stopped first.
 
