@@ -102,8 +102,9 @@ func lockFSRun(ctx context.Context, root *os.Root, key string) (*os.File, error)
 	if err != nil {
 		return nil, err
 	}
-	// Never unlink a lock file: a waiter must lock the same inode as a new
-	// caller. Closing the descriptor releases the lock on every exit path.
+	// Only a whole-run erasure unlinks a lock file (removeRunLock): otherwise a
+	// waiter must lock the same inode as a new caller. Closing the descriptor
+	// releases the lock on every exit path.
 	for {
 		if err = ctx.Err(); err != nil {
 			break

@@ -20,9 +20,9 @@ type SaveGuard interface {
 	// fails the save, which stores nothing.
 	Admit(ctx context.Context, tx pgx.Tx, same func() (bool, error)) (write bool, err error)
 	// Placed is FSStore's alone: the save's bytes now stand under its key (its rename returned, or its in-place copy
-	// is about to truncate the file), outside any transaction. An error after it, making them durable or in Written,
-	// still fails the save but leaves the bytes. PGStore never calls it: its write goes with its transaction until the
-	// commit.
+	// wrote them all), outside any transaction. An in-place copy that fails part way leaves the key truncated or partial
+	// and is not Placed. An error after it, making them durable or in Written, still fails the save but leaves the
+	// bytes. PGStore never calls it: its write goes with its transaction until the commit.
 	Placed()
 	// Written follows a write Admit allowed, before the save returns: in the same transaction, or after the rename and
 	// its directory sync. Its error fails the save; a store that renamed already keeps the bytes.

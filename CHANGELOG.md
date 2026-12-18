@@ -13,6 +13,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
+- With the `fs` recording store, erasing a whole run now tries to remove the run's empty `<run>.lock` file. Erasing part of a run keeps it, and a later save of the erased run, which is still refused, can create it again ([#4753](https://github.com/cjohnstoniv/wardyn/issues/4753)).
+- The `fs` recording store's in-place write, which `wardyn-rec`'s `-out-dir` delivery uses, now counts its bytes as placed only after it has written them all. A write that fails part way can still leave the file truncated. No server upload takes this path, so no audit row changes ([#4756](https://github.com/cjohnstoniv/wardyn/issues/4756)).
 - A run's agent start no longer waits without limit for the database when session recording is off: opening the run's recording fails the start after one minute, as it already did with recording on.
 - The kill time in `wardyn_revocation_seconds{kind="kill"}` no longer counts a person's kill of a run while a child run's stop is still queued on its runner (the runner offline or the stop call timed out); the whole tree must be confirmed stopped first.
 
