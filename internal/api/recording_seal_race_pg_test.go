@@ -561,3 +561,39 @@ func TestRecordingSealPG_FSOpeningWithoutItsBytesIsAudited(t *testing.T) {
 		}
 	}
 }
+
+// queueFails is a store double whose queueing of a run's recording output fails.
+type queueFails struct{ PG store.PG }
+
+func (queueFails) QueueRecordingRunOutput(context.Context, uuid.UUID, time.Duration, time.Duration, bool) error {
+	return errors.New("queue recording output: injected failure")
+}
+
+// A new cast's part 1 over a marked recording whose save committed, followed by a step after the save that failed
+// (queueing the run's output recovery), is answered as a failure whose recording.upload row still says late_write: the
+// bytes replaced the recording and its new mark stands.
+func TestRecordingSealPG_LateWriteOnAFailureAfterTheSave(t *testing.T) {
+	l := newMaskLab(t)
+	a := l.recordingReplica()
+	run := l.run()
+	a.dispatch(t, run, "late-failure-pg-secret-value")
+	run = l.recordingRunEnded(run)
+	if w := l.uploadSealPart(a, run, 1, partsHeader+`[0,"o","first cast\n"]`+"\n", "1"); w.Code != http.StatusNoContent {
+		t.Fatalf("first cast: %d %s", w.Code, w.Body)
+	}
+	l.wantFlushedOutput(a, run.ID, "first cast\n")
+	before := l.seal(run.ID)
+	a.srv.cfg.Store = overPG(queueFails{PG: store.NewPG(l.pool)})
+	second := strings.Replace(partsHeader, "1700000000", "1700000500", 1) + `[0,"o","second cast\n"]` + "\n"
+	if w := l.uploadSealPart(a, run, 1, second, "1"); w.Code == http.StatusNoContent {
+		t.Fatal("an upload whose step after the save failed was acknowledged")
+	}
+	rows := l.uploadRows(run.ID)
+	last := rows[len(rows)-1]
+	if last["outcome"] != "failure" || last["late_write"] != true || last["seal_opened"] != nil {
+		t.Fatalf("the upload's row: %v, want a failure saying late_write and no seal_opened", last)
+	}
+	if seal := l.seal(run.ID); seal.Part != 1 || seal.Epoch == before.Epoch {
+		t.Fatalf("seal %+v after the upload, was %+v; want the new cast marked", seal, before)
+	}
+}
