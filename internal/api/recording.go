@@ -610,7 +610,8 @@ func drainUpload(w http.ResponseWriter, r *http.Request) error {
 //
 // The whole step is bounded (recordingStartFenceWait): a start's context may never end (dispatch runs on one that
 // outlives its request), and a lock held, or a database that does not answer, past the bound fails the start rather
-// than stalling it. With recording off there are no saves to order against, and the cast is opened without the lock.
+// than stalling it. With recording off there are no saves to order against, and the cast is opened without the lock,
+// within the same bound.
 // With a recording store that has no lock, which none of this tree's is (FSStore and PGStore both have one), the cast
 // is opened without it as well: a store that does not ask the save guard never seals a cast. An error is logged, in
 // case the store is a wrapper that passes saves through but not the lock.
@@ -619,21 +620,22 @@ func (s *Server) unsealRunRecording(ctx context.Context, runID uuid.UUID) error 
 	if !ok {
 		return nil
 	}
-	fence, ok := s.cfg.RecordingStore.(recording.RunFence)
-	if !ok {
-		if s.cfg.RecordingStore != nil {
-			slog.ErrorContext(ctx, "wardynd: the recording store has no run lock, so the run's recording cast is opened without one",
-				slog.String("run_id", runID.String()), slog.String("store", fmt.Sprintf("%T", s.cfg.RecordingStore)))
-		}
-		return sealer.UnsealRecording(ctx, nil, runID)
-	}
 	wait := recordingStartFenceWait
 	if s.recordingStartFenceWaitOverride > 0 {
 		wait = s.recordingStartFenceWaitOverride
 	}
 	fctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	err := fence.FenceRun(fctx, runID.String(), func(tx pgx.Tx) error { return sealer.UnsealRecording(fctx, tx, runID) })
+	var err error
+	if fence, ok := s.cfg.RecordingStore.(recording.RunFence); ok {
+		err = fence.FenceRun(fctx, runID.String(), func(tx pgx.Tx) error { return sealer.UnsealRecording(fctx, tx, runID) })
+	} else {
+		if s.cfg.RecordingStore != nil {
+			slog.ErrorContext(ctx, "wardynd: the recording store has no run lock, so the run's recording cast is opened without one",
+				slog.String("run_id", runID.String()), slog.String("store", fmt.Sprintf("%T", s.cfg.RecordingStore)))
+		}
+		err = sealer.UnsealRecording(fctx, nil, runID)
+	}
 	if err == nil || fctx.Err() == nil || ctx.Err() != nil {
 		return err
 	}

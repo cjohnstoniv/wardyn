@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- A run's agent start no longer waits without limit for the database when session recording is off: opening the run's recording fails the start after one minute, as it already did with recording on.
+
 ### Documentation
 
 - Four guide claims now match the code. A service suspend cancels the queued runs it finds, and a resume does not restart them. One watcher pass ends up to 100 orphaned child runs, so a larger backlog takes more ticks. A child's stop queued on a disconnected runner is recorded as queued and is not confirmed in the parent's kill response. The outage guide's audit-spool guarantee holds only while the run lookup still answers and the proxy image is one the server has proven, and a sustained database outage gives a retryable refusal.

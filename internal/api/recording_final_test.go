@@ -306,6 +306,40 @@ func TestUnsealRunRecording_StoreWithoutARunLock(t *testing.T) {
 	}
 }
 
+// blockingSealer is a RecordingSealer whose UnsealRecording answers only when its context ends: a database that does not
+// answer.
+type blockingSealer struct{ fakeSealer }
+
+func (*blockingSealer) UnsealRecording(ctx context.Context, _ store.Querier, _ uuid.UUID) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// A start whose context never ends, as dispatch's does not, fails within the bound when the database does not answer,
+// with recording off and on a recording store without a run lock alike.
+func TestUnsealRunRecording_BoundedWithoutARunLock(t *testing.T) {
+	for name, rs := range map[string]recording.Store{"recording off": nil, "store without a lock": &fakeRecordingStore{}} {
+		t.Run(name, func(t *testing.T) {
+			captureSlog(t)
+			st := struct {
+				store.Store
+				*blockingSealer
+			}{blockingSealer: &blockingSealer{}}
+			s := &Server{cfg: Config{Store: st, RecordingStore: rs}, recordingStartFenceWaitOverride: 50 * time.Millisecond}
+			done := make(chan error, 1)
+			go func() { done <- s.unsealRunRecording(context.WithoutCancel(context.Background()), uuid.New()) }()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "timed out after 50ms") {
+					t.Fatalf("start: %v; want the bound's timeout", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("start still waiting on the database 10s past a 50ms bound")
+			}
+		})
+	}
+}
+
 // A new cast's part 1 over a sealed recording on FSStore, whose seal moves are not undone with a failed save: a failure
 // before the rename leaves the bytes and reports the opened seal; one after it (the final seal fails) leaves the new
 // bytes and reports the late write.
