@@ -931,15 +931,9 @@ func TestMigrate_AVersionWrittenForARowThatDoesNotMoveIsDisabled(t *testing.T) {
 	})
 	t.Run("the row's update fails", func(t *testing.T) {
 		pool, f, _, st := setup(t)
+		// No row-lock probe here: the refused update aborts its transaction, which releases the
+		// row's lock before the disable call, so a NOWAIT probe could not fail.
 		refuseRows(t, pool, "pat")
-		var disabled atomic.Bool
-		f.mu.Lock()
-		f.before = func(r *http.Request) {
-			if r.Method == http.MethodPatch && disabled.CompareAndSwap(false, true) {
-				rowTransactionEnded(t, pool, "alice", "pat")
-			}
-		}
-		f.mu.Unlock()
 		if res, err := st.Migrate(t.Context(), Name, func(string, string) {}); err == nil {
 			t.Fatalf("Migrate with the row's update refused = (%+v, nil); want an abort", res)
 		}
