@@ -11,7 +11,9 @@
 - A run's proxy renews its run token at least every 15 minutes, and the token lasts an hour ([`renew.go`](../../internal/egress/proxy/renew.go), [`lifetime.go`](../../internal/identity/lifetime.go)).
 - On a run this server started, Wardyn keeps the record of some requests before sending them: an added credential, a method other than GET, HEAD or OPTIONS, an approval release, or an unreadable tunnel. When it has not kept the record in 5 seconds, the request is refused with a retryable 503.
 - A 4xx answer from the control plane refuses such a request at once, with no wait.
-- While only Postgres is down, `wardynd` still keeps that record in its audit spool, so these requests go through.
+- When only the audit write fails, `wardynd` keeps that record in its audit spool and the request goes through.
+  - The run lookup comes first and reads Postgres. While Postgres is unreachable, the request is refused with a retryable 503.
+  - The proxy image must be one the server has proven to load this check. With a mirror's tag, a development build, your own image or an older release, the proxy keeps no record before it sends.
 
 | Activity | While Wardyn is unreachable | Where |
 |---|---|---|

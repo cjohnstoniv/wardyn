@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Documentation
+
+- Four guide claims now match the code. A service suspend cancels the queued runs it finds, and a resume does not restart them. One watcher pass ends up to 100 orphaned child runs, so a larger backlog takes more ticks. A child's stop queued on a disconnected runner is recorded as queued and is not confirmed in the parent's kill response. The outage guide's audit-spool guarantee holds only while the run lookup still answers and the proxy image is one the server has proven, and a sustained database outage gives a retryable refusal.
+
 ## [0.12.0-rc.3] — 2026-12-18
 
 ### Before you upgrade
