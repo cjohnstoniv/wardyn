@@ -21,7 +21,6 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Documentation
 
-- The `seal_opened` field of a `recording.upload` audit row no longer says the recording is unchanged. With the `fs` store, a part written in place whose copy failed part way can be left partly written.
 - A development database that applied migration `0713_run_recording_seals` from a build older than 0.12.0-rc.2 must be recreated: the migration was changed in place before release. See docs/OPERATIONS.md.
 - Four guide claims now match the code. A service suspend cancels the queued runs it finds, and a resume does not restart them. One watcher pass ends up to 100 orphaned child runs, so a larger backlog takes more ticks. A stop queued on a runner does not make the kill response say `teardown: confirming`; the run's kill row shows it as queued. The outage guide's audit-spool guarantee holds only while the token check and run lookup still answer and the server can verify a proxy image of 0.12.0-rc.1 or later, and a sustained database outage gives a retryable refusal.
 
