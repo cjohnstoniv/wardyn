@@ -218,7 +218,7 @@ func (s *Store) putVersioned(ctx context.Context, tx pgx.Tx, vs secretstore.Vers
 	if err != nil {
 		// COMMIT was never sent. Roll back first, so nothing below runs inside
 		// the row's transaction.
-		_ = tx.Rollback(wctx)
+		db.Rollback(wctx, tx)
 		derr := s.disable(wctx, name, w.Ref, append([]string{pin}, w.Extra...))
 		return fmt.Errorf("pg secretstore: put %s: the row was not written, so the new version was not promoted (%s): %w: %w", ref, disableOutcome(derr, "it was disabled"), secretstore.ErrRowNotWritten, err)
 	}
