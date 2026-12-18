@@ -101,3 +101,67 @@ func TestListTemplatesRefusesAPageThatSaysMoreAndHoldsNothing(t *testing.T) {
 		t.Fatal("ListTemplates returned no error for a page that holds no row and says more follow")
 	}
 }
+
+// overlapServer serves two pages of one list whose second page repeats the first page's last row, as a row
+// inserted between the reads would shift it, and records the offsets asked.
+func overlapServer(t *testing.T, key string, rows func(ids ...int) []any) (*client.Client, *[]int) {
+	t.Helper()
+	var offsets []int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		offsets = append(offsets, offset)
+		body := map[string]any{key: rows(1, 2)}
+		if offset > 0 {
+			body = map[string]any{key: rows(2, 3)}
+		} else {
+			w.Header().Set("X-Wardyn-Truncated", "true")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(body)
+	}))
+	t.Cleanup(srv.Close)
+	return client.New(srv.URL, "token"), &offsets
+}
+
+func overlapRows(ids ...int) []any {
+	out := []any{}
+	for _, id := range ids {
+		out = append(out, map[string]any{"id": fmt.Sprintf("00000000-0000-0000-0000-%012d", id)})
+	}
+	return out
+}
+
+// TestListTemplatesKeepsARowOnceAcrossOverlappingPages: a template shifted onto the next page is listed once, in order.
+func TestListTemplatesKeepsARowOnceAcrossOverlappingPages(t *testing.T) {
+	c, offsets := overlapServer(t, "templates", overlapRows)
+	list, err := c.ListTemplates(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, tpl := range list.Templates {
+		got = append(got, tpl.ID.String()[len(tpl.ID.String())-1:])
+	}
+	if fmt.Sprint(got) != "[1 2 3]" {
+		t.Errorf("template ids = %v, want [1 2 3]", got)
+	}
+	if fmt.Sprint(*offsets) != "[0 1000]" {
+		t.Errorf("offsets asked = %v, want [0 1000]", *offsets)
+	}
+}
+
+// TestListGovernanceRequestsKeepsARowOnceAcrossOverlappingPages: the same for the request inbox.
+func TestListGovernanceRequestsKeepsARowOnceAcrossOverlappingPages(t *testing.T) {
+	c, _ := overlapServer(t, "requests", overlapRows)
+	list, err := c.ListGovernanceRequests(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range list.Requests {
+		got = append(got, r.ID.String()[len(r.ID.String())-1:])
+	}
+	if fmt.Sprint(got) != "[1 2 3]" {
+		t.Errorf("request ids = %v, want [1 2 3]", got)
+	}
+}
