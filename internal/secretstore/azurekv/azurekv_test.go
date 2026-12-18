@@ -1912,6 +1912,82 @@ func TestConfirmWrite_AnEscapedListedIdIsStillHeldBefore(t *testing.T) {
 	}
 }
 
+// heldVersion errs towards held: every spelling of a listed id that versionIn
+// refuses but that still carries the version in any case counts as held, and an
+// id that carries no such version does not.
+func TestHeldVersion_NonCanonicalSpellings(t *testing.T) {
+	f := newFakeKV(t)
+	s := newFakeStore(t, f)
+	sn := s.secretName("", "k", 1)
+	v := "0123456789abcdef0123456789abcdef"
+	other := "ffffffffffffffffffffffffffffffff"
+	base := f.id("secrets", sn, v)
+	for name, tc := range map[string]struct {
+		id   string
+		want bool
+	}{
+		"canonical, the version":                 {base, true},
+		"canonical, another version":             {f.id("secrets", sn, other), false},
+		"a trailing slash":                       {base + "/", true},
+		"upper-case hex":                         {f.id("secrets", sn, strings.ToUpper(v)), true},
+		"a trailing space":                       {base + " ", true},
+		"a query":                                {base + "?x=1", true},
+		"a fragment":                             {base + "#x", true},
+		"an escaped digit":                       {f.id("secrets", sn, "%30"+v[1:]), true},
+		"an id that does not parse":              {base + "%zz", true},
+		"an opaque id":                           {"urn:x:secrets/" + sn + "/" + v, true},
+		"another vault":                          {"https://other.vault.azure.net/secrets/" + sn + "/" + v, true},
+		"upper-case hex of another version":      {f.id("secrets", sn, strings.ToUpper(other)) + "/", false},
+		"the secret without a version":           {f.id("secrets", sn), false},
+		"an opaque id without the version":       {"urn:x:secrets/" + sn + "/" + other, false},
+		"an id that does not parse, no version":  {f.id("secrets", sn, other) + "%zz", false},
+		"a version that is only part of the hex": {f.id("secrets", sn, v[:31]), false},
+	} {
+		if got := s.heldVersion(tc.id, sn, v); got != tc.want {
+			t.Errorf("%s: heldVersion(%q) = %v, want %v", name, tc.id, got, tc.want)
+		}
+	}
+}
+
+// written lists as superseded only the versions versionIn reads from an id: an
+// id of another secret or another vault that ends in a version is not a
+// version of this secret, so disabling it would be wrong.
+func TestWritten_SupersedesOnlyVersionsVersionInReads(t *testing.T) {
+	f := newFakeKV(t)
+	s := newFakeStore(t, f)
+	sn := s.secretName("", "k", 1)
+	mine, elsewhere, vault, upper := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "cccccccccccccccccccccccccccccccc", "dddddddddddddddddddddddddddddddd"
+	older := []bundle{
+		{ID: f.id("secrets", sn, mine)},
+		{ID: f.id("secrets", "someone-else", elsewhere)},
+		{ID: "https://other.vault.azure.net/secrets/" + sn + "/" + vault},
+		{ID: f.id("secrets", sn, strings.ToUpper(upper)) + "/"},
+	}
+	w := s.written(sn, "", "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", older)
+	if !slices.Equal(w.Superseded, []string{mine}) {
+		t.Fatalf("written superseded %v; want only %s, the one id versionIn reads", w.Superseded, mine)
+	}
+}
+
+// Check matches a pin only against an id versionIn reads: a listed id of
+// another vault that ends in the pinned version does not hold it.
+func TestCheck_ThePinNeedsAnIdVersionInReads(t *testing.T) {
+	f := newFakeKV(t)
+	s := newFakeStore(t, f)
+	ctx := t.Context()
+	w, err := s.PutVersion(ctx, "", "k", "", []byte("a"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Check(ctx, "", "k", w.Ref); err != nil {
+		t.Fatalf("Check with the canonical id listed = %v", err)
+	}
+	withLock(f, func() { f.idHost = "https://other.vault.azure.net" })
+	if err := s.Check(ctx, "", "k", w.Ref); err == nil {
+		t.Fatal("Check matched a pin against an id of another vault")
+	}
+}
+
 // A pinned read is served only by an answer whose id names exactly that
 // version of the row's secret in this vault.
 func TestGet_ThePinIsTheVersionTheAnswerNames(t *testing.T) {
