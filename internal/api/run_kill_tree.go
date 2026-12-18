@@ -85,7 +85,11 @@ func (s *Server) killDescendant(tctx context.Context, parentKC *killConfirm, par
 	if !applied {
 		return s.unappliedDescendantFailed(tctx, parentKC, kid)
 	}
-	if kc, ok := kctx.Value(killConfirmKey{}).(*killConfirm); ok && kc.confirming.Load() {
+	kc, ok := kctx.Value(killConfirmKey{}).(*killConfirm)
+	if ok && kc.queued.Load() {
+		parentKC.queued.Store(true) // the parent's 202 does not time its kill; its answer does not change
+	}
+	if ok && kc.confirming.Load() {
 		parentKC.confirming.Store(true)
 		s.startKillConfirm(kid, kc.start, false)
 	}
