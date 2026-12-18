@@ -131,7 +131,7 @@ func overlapServer(t *testing.T, key string, rows func(ids ...int) []any) (*clie
 func overlapRows(ids ...int) []any {
 	out := []any{}
 	for _, id := range ids {
-		out = append(out, map[string]any{"id": rowID(id)})
+		out = append(out, map[string]any{"id": rowID(id - 1)})
 	}
 	return out
 }
