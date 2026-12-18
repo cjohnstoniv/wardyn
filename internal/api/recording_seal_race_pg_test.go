@@ -318,7 +318,7 @@ func TestRecordingSealPG_UploadFromBeforeAStartIsRefused(t *testing.T) {
 	run := l.run()
 	a.dispatch(t, run, "restart-pg-secret-value")
 	h, done := l.uploadHeld(a, run, 1, partsHeader+`[0,"o","the stopped agent\n"]`+"\n", "1")
-	if err := a.srv.unsealRunRecording(t.Context(), run.ID); err != nil {
+	if err := a.srv.unsealRunRecording(t.Context(), run); err != nil {
 		t.Fatal(err)
 	}
 	close(h.release)
@@ -392,7 +392,7 @@ func TestRecordingSealPG_StartWaitsForAnUploadInItsCommit(t *testing.T) {
 				a.srv.cfg.RecordingStore = fs
 			}
 			if tc.open {
-				if err := a.srv.unsealRunRecording(t.Context(), run.ID); err != nil {
+				if err := a.srv.unsealRunRecording(t.Context(), run); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -404,7 +404,7 @@ func TestRecordingSealPG_StartWaitsForAnUploadInItsCommit(t *testing.T) {
 			go func() { done <- l.uploadSealPart(a, run, 1, cast, "1") }()
 			awaitRecordingSignal(t, hold.ready)
 			started := make(chan error, 1)
-			go func() { started <- a.srv.unsealRunRecording(context.WithoutCancel(t.Context()), run.ID) }()
+			go func() { started <- a.srv.unsealRunRecording(context.WithoutCancel(t.Context()), run) }()
 			if tc.fs {
 				time.Sleep(300 * time.Millisecond)
 			} else {
@@ -476,7 +476,7 @@ func TestRecordingSealPG_StartGivesUpOnAHeldRunLock(t *testing.T) {
 			awaitRecordingSignal(t, hold.admitted)
 			ctx := context.WithoutCancel(t.Context())
 			began := time.Now()
-			err := a.srv.unsealRunRecording(ctx, run.ID)
+			err := a.srv.unsealRunRecording(ctx, run)
 			if took := time.Since(began); !errors.Is(err, recording.ErrRunLock) || !errors.Is(err, context.DeadlineExceeded) ||
 				!strings.Contains(err.Error(), "timed out after 300ms waiting for the run's recording lock") || took > 10*time.Second {
 				t.Fatalf("a start on a held lock: %v after %s", err, took)
@@ -488,7 +488,7 @@ func TestRecordingSealPG_StartGivesUpOnAHeldRunLock(t *testing.T) {
 			if err := <-saved; err != nil {
 				t.Fatal(err)
 			}
-			if err := a.srv.unsealRunRecording(ctx, run.ID); err != nil {
+			if err := a.srv.unsealRunRecording(ctx, run); err != nil {
 				t.Fatal(err)
 			}
 			if seal := l.seal(run.ID); seal.Part != 0 || seal.Epoch == uuid.Nil {

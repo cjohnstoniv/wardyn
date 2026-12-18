@@ -618,7 +618,11 @@ func drainUpload(w http.ResponseWriter, r *http.Request) error {
 // With a recording store that has no lock, which none of this tree's is (FSStore and PGStore both have one), the cast
 // is opened without it as well: a store that does not ask the save guard never seals a cast. An error is logged, in
 // case the store is a wrapper that passes saves through but not the lock.
-func (s *Server) unsealRunRecording(ctx context.Context, runID uuid.UUID) error {
+// A run whose recording level is off (runRecordsNothing) has no saves to order against either, since the upload route
+// refuses its uploads (refuseDeclinedUpload): its cast is opened without the lock, so its start does not depend on the
+// store's lock (FSStore's is a file in the recordings directory, which may be read-only or missing).
+func (s *Server) unsealRunRecording(ctx context.Context, run types.AgentRun) error {
+	runID := run.ID
 	sealer, ok := s.cfg.Store.(store.RecordingSealer)
 	if !ok {
 		return nil
@@ -630,9 +634,13 @@ func (s *Server) unsealRunRecording(ctx context.Context, runID uuid.UUID) error 
 	fctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	var err error
-	if fence, ok := s.cfg.RecordingStore.(recording.RunFence); ok {
+	fence, fenced := s.cfg.RecordingStore.(recording.RunFence)
+	switch {
+	case runRecordsNothing(run):
+		err = sealer.UnsealRecording(fctx, nil, runID)
+	case fenced:
 		err = fence.FenceRun(fctx, runID.String(), func(tx pgx.Tx) error { return sealer.UnsealRecording(fctx, tx, runID) })
-	} else {
+	default:
 		if s.cfg.RecordingStore != nil {
 			slog.ErrorContext(ctx, "wardynd: the recording store has no run lock, so the run's recording cast is opened without one",
 				slog.String("run_id", runID.String()), slog.String("store", fmt.Sprintf("%T", s.cfg.RecordingStore)))
@@ -649,6 +657,11 @@ func (s *Server) unsealRunRecording(ctx context.Context, runID uuid.UUID) error 
 		return fmt.Errorf("opening the run's recording cast timed out after %s waiting for the run's recording lock: %w", wait, err)
 	}
 	return fmt.Errorf("opening the run's recording cast timed out after %s: %w", wait, err)
+}
+
+// runRecordsNothing reports whether run's recording level resolved to off, by its level or its policy_off mark.
+func runRecordsNothing(run types.AgentRun) bool {
+	return run.RecordingLevel == types.RecordingOff || run.NotRecorded == types.NotRecordedPolicyOff
 }
 
 // recordingStartFenceWait bounds a start's opening of the run's cast: the database connection, the run's recording

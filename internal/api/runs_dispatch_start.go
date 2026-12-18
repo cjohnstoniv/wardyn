@@ -104,7 +104,7 @@ func (s *Server) startAgentsOrIdle(ctx context.Context, run types.AgentRun, harn
 		}
 		// The selftest's and any earlier exec's recorder may have sealed the run's recording; the task's recorder starts
 		// a new cast. Not started without the unseal: a stale seal could read the selftest's output as final.
-		if err := s.unsealRunRecording(ctx, run.ID); err != nil {
+		if err := s.unsealRunRecording(ctx, run); err != nil {
 			s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.exec",
 				run.ID.String(), "failure", mustJSON(map[string]any{
 					"error": auditStep(ctx, auditStepStartAgentExec, err, slog.String("run_id", run.ID.String())), "reason": "agent_start"})))

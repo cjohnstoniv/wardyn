@@ -298,7 +298,7 @@ func TestUnsealRunRecording_StoreWithoutARunLock(t *testing.T) {
 			logs := captureSlog(t)
 			f := &fakeSealer{}
 			s := &Server{cfg: Config{Store: sealerOnly{fakeSealer: f}, RecordingStore: rs}}
-			if err := s.unsealRunRecording(context.Background(), uuid.New()); err != nil || f.seal == nil || f.seal.Part != 0 {
+			if err := s.unsealRunRecording(context.Background(), types.AgentRun{ID: uuid.New()}); err != nil || f.seal == nil || f.seal.Part != 0 {
 				t.Fatalf("start: %v, seal %+v; want an open cast", err, f.seal)
 			}
 			if logged := strings.Contains(logs.String(), "has no run lock"); logged != (rs != nil) {
@@ -329,7 +329,9 @@ func TestUnsealRunRecording_BoundedWithoutARunLock(t *testing.T) {
 			}{blockingSealer: &blockingSealer{}}
 			s := &Server{cfg: Config{Store: st, RecordingStore: rs}, recordingStartFenceWaitOverride: 50 * time.Millisecond}
 			done := make(chan error, 1)
-			go func() { done <- s.unsealRunRecording(context.WithoutCancel(context.Background()), uuid.New()) }()
+			go func() {
+				done <- s.unsealRunRecording(context.WithoutCancel(context.Background()), types.AgentRun{ID: uuid.New()})
+			}()
 			select {
 			case err := <-done:
 				if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "timed out after 50ms") {
@@ -364,14 +366,47 @@ func TestStartRevivedAgent_FailedLeaseKeepsTheMark(t *testing.T) {
 type fencedRecordingStore struct {
 	fakeRecordingStore
 	lockErr func(ctx context.Context) error
+	fences  int
 }
 
 func (f *fencedRecordingStore) FenceRun(ctx context.Context, _ string, fn func(pgx.Tx) error) error {
+	f.fences++
 	if f.lockErr != nil {
 		<-ctx.Done()
 		return f.lockErr(ctx)
 	}
 	return fn(nil)
+}
+
+// A run whose recording level resolved to off opens its cast without the store's run lock, so its start never
+// depends on that lock (FSStore's is a file in the recordings directory); a run with any other level, or none, opens
+// it under the lock.
+func TestUnsealRunRecording_RecordingOffTakesNoLock(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		run   types.AgentRun
+		fence bool
+	}{
+		{"level off", types.AgentRun{RecordingLevel: types.RecordingOff}, false},
+		{"marked policy_off", types.AgentRun{NotRecorded: types.NotRecordedPolicyOff}, false},
+		{"level terminal", types.AgentRun{RecordingLevel: types.RecordingTerminal}, true},
+		{"level screen_actions", types.AgentRun{RecordingLevel: types.RecordingScreenActions}, true},
+		{"no level", types.AgentRun{}, true},
+		{"runner declined", types.AgentRun{NotRecorded: types.NotRecordedRunnerDeclined}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeSealer{seal: &store.RecordingSeal{Part: 2, Epoch: uuid.New()}}
+			rs := &fencedRecordingStore{}
+			s := &Server{cfg: Config{Store: sealerOnly{fakeSealer: f}, RecordingStore: rs}}
+			tc.run.ID = uuid.New()
+			if err := s.unsealRunRecording(context.Background(), tc.run); err != nil || f.seal == nil || f.seal.Part != 0 {
+				t.Fatalf("start: %v, seal %+v; want an open cast", err, f.seal)
+			}
+			if (rs.fences == 1) != tc.fence || rs.fences > 1 {
+				t.Fatalf("FenceRun called %d times, want the lock %v", rs.fences, tc.fence)
+			}
+		})
+	}
 }
 
 // A start's bounded opening of the cast names the step its timeout ended: the run's lock, the database before the lock,
@@ -398,7 +433,7 @@ func TestUnsealRunRecording_TimeoutNamesItsStep(t *testing.T) {
 			}{blockingSealer: &blockingSealer{}}
 			s := &Server{cfg: Config{Store: st, RecordingStore: &fencedRecordingStore{lockErr: tc.lockErr}},
 				recordingStartFenceWaitOverride: 50 * time.Millisecond}
-			err := s.unsealRunRecording(context.WithoutCancel(context.Background()), uuid.New())
+			err := s.unsealRunRecording(context.WithoutCancel(context.Background()), types.AgentRun{ID: uuid.New()})
 			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("start: %v; want %q", err, tc.want)
 			}
@@ -416,7 +451,7 @@ func TestUnsealRunRecording_TimeoutNamesItsStep(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		time.AfterFunc(50*time.Millisecond, cancel)
-		err := s.unsealRunRecording(ctx, uuid.New())
+		err := s.unsealRunRecording(ctx, types.AgentRun{ID: uuid.New()})
 		if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "timed out") {
 			t.Fatalf("start: %v; want its own context's error, with no bound named", err)
 		}

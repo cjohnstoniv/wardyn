@@ -672,7 +672,7 @@ func (s *Server) startRevivedAgent(ctx context.Context, starter runner.SandboxSt
 	// and the recording's flushed, as they were. A failed Start leaves the cast open: a Start that answered an error
 	// may still have started the agent, whose recorder writes the new cast.
 	if run.RunnerID == nil {
-		if err := s.unsealRunRecording(ctx, run.ID); err != nil {
+		if err := s.unsealRunRecording(ctx, run); err != nil {
 			return err
 		}
 		return starter.StartSandbox(ctx, run.SandboxRef)
@@ -681,7 +681,7 @@ func (s *Server) startRevivedAgent(ctx context.Context, starter runner.SandboxSt
 	if err != nil {
 		return err
 	}
-	if err := s.unsealRunRecording(ctx, run.ID); err != nil {
+	if err := s.unsealRunRecording(ctx, run); err != nil {
 		return err
 	}
 	return s.startLeasedOnRunner(ctx, starter, run, e)
