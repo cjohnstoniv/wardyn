@@ -21,7 +21,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Documentation
 
-- A development database that applied migration `0713_run_recording_seals` from a build older than 0.12.0-rc.2 must be recreated: the migration was changed in place before release. See docs/OPERATIONS.md.
+- A development database that applied the earlier form of migration `0713_run_recording_seals`, whose `run_recording_seals` table has `sealed_at` and no `epoch`, must be recreated: the migration was changed in place before release. A database with `epoch` already has the final form. See docs/OPERATIONS.md.
 - Four guide claims now match the code. A service suspend cancels the queued runs it finds, and a resume does not restart them. One watcher pass ends up to 100 orphaned child runs, so a larger backlog takes more ticks. A stop queued on a runner does not make the kill response say `teardown: confirming`; the run's kill row shows it as queued. The outage guide's audit-spool guarantee holds only while the token check and run lookup still answer and the server can verify a proxy image of 0.12.0-rc.1 or later, and a sustained database outage gives a retryable refusal.
 
 ## [0.12.0-rc.3] — 2026-12-18
