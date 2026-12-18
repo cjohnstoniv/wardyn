@@ -75,6 +75,16 @@ describe("paged list readers", () => {
     expect(urls(fetchMock)).toEqual(["/templates", "/templates?limit=1000&offset=2"]);
   });
 
+  it("keeps a template once when a new one shifts the last row of a page onto the next", async () => {
+    const publish = { org: true, groups: [], groups_unverified: false };
+    fetchMock
+      .mockResolvedValueOnce(page({ templates: [{ id: "t1" }, { id: "t2" }], publish }, true))
+      .mockResolvedValueOnce(page({ templates: [{ id: "t2" }, { id: "t3" }], publish }, false));
+    const list = await readTemplates();
+    expect(list.templates.map((t) => t.id)).toEqual(["t1", "t2", "t3"]);
+    expect(list.publish.org).toBe(true);
+  });
+
   it("stops at a page with no rows even when the server says more remain", async () => {
     fetchMock.mockResolvedValue(page({ templates: [], publish: {} }, true));
     await readTemplates();

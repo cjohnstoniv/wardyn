@@ -16,5 +16,8 @@ export async function readTemplates(signal?: AbortSignal): Promise<TemplateList>
     (res) => asJson<TemplateList>(res),
     (page) => unwrapList<TemplateSummary>(page.templates).length,
   );
-  return { ...pages[0], templates: pages.flatMap((p) => unwrapList<TemplateSummary>(p.templates)) };
+  // The pages are not a snapshot, so a template a new one shifted onto the next page is kept once, by id.
+  const byId = new Map<string, TemplateSummary>();
+  for (const t of pages.flatMap((p) => unwrapList<TemplateSummary>(p.templates))) if (!byId.has(t.id)) byId.set(t.id, t);
+  return { ...pages[0], templates: [...byId.values()] };
 }
