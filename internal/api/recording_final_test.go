@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -338,6 +339,70 @@ func TestUnsealRunRecording_BoundedWithoutARunLock(t *testing.T) {
 			}
 		})
 	}
+}
+
+// fencedRecordingStore is a recording store with a run fence. It runs fn at once; with lockErr set it waits instead for
+// its context to end and fails with lockErr's error, as a lock step that never got the lock.
+type fencedRecordingStore struct {
+	fakeRecordingStore
+	lockErr func(ctx context.Context) error
+}
+
+func (f *fencedRecordingStore) FenceRun(ctx context.Context, _ string, fn func(pgx.Tx) error) error {
+	if f.lockErr != nil {
+		<-ctx.Done()
+		return f.lockErr(ctx)
+	}
+	return fn(nil)
+}
+
+// A start's bounded opening of the cast names the step its timeout ended: the run's lock, the database before the lock,
+// or neither when the write under the lock was what waited. A start whose own context ended first gets that context's
+// error as it is, with no timeout named.
+func TestUnsealRunRecording_TimeoutNamesItsStep(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		lockErr func(ctx context.Context) error
+		want    string
+	}{
+		{"the write under the lock", nil, "timed out after 50ms: "},
+		{"the run's lock", func(ctx context.Context) error {
+			return fmt.Errorf("%w: waiting for the run's lock: %w", recording.ErrRunLock, ctx.Err())
+		}, "timed out after 50ms waiting for the run's recording lock: "},
+		{"the database before the lock", func(ctx context.Context) error {
+			return fmt.Errorf("%w: %w: %w", recording.ErrRunLock, recording.ErrRunLockDatabase, ctx.Err())
+		}, "timed out after 50ms waiting for the database, before the run's recording lock: "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := struct {
+				store.Store
+				*blockingSealer
+			}{blockingSealer: &blockingSealer{}}
+			s := &Server{cfg: Config{Store: st, RecordingStore: &fencedRecordingStore{lockErr: tc.lockErr}},
+				recordingStartFenceWaitOverride: 50 * time.Millisecond}
+			err := s.unsealRunRecording(context.WithoutCancel(context.Background()), uuid.New())
+			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("start: %v; want %q", err, tc.want)
+			}
+			if tc.lockErr == nil && strings.Contains(err.Error(), "waiting for") {
+				t.Fatalf("start: %v; a timeout of the write names a wait it did not have", err)
+			}
+		})
+	}
+	t.Run("the start's own context cancelled", func(t *testing.T) {
+		st := struct {
+			store.Store
+			*blockingSealer
+		}{blockingSealer: &blockingSealer{}}
+		s := &Server{cfg: Config{Store: st, RecordingStore: &fencedRecordingStore{}}, recordingStartFenceWaitOverride: time.Minute}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		time.AfterFunc(50*time.Millisecond, cancel)
+		err := s.unsealRunRecording(ctx, uuid.New())
+		if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "timed out") {
+			t.Fatalf("start: %v; want its own context's error, with no bound named", err)
+		}
+	})
 }
 
 // A new cast's part 1 over a sealed recording on FSStore, whose seal moves are not undone with a failed save: a failure

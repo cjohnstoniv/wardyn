@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/recording"
@@ -45,6 +47,9 @@ func TestPGStore_FenceLockCancellation(t *testing.T) {
 			}
 			if !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("cancelled %s = %v", action, err)
+			}
+			if action == "save" && (!errors.Is(err, recording.ErrRunLock) || errors.Is(err, recording.ErrRunLockDatabase)) {
+				t.Fatalf("a save that waited on the held lock = %v, want the lock's wait named, not the database", err)
 			}
 		})
 	}
@@ -81,5 +86,27 @@ func TestPGStore_FenceSurvivesSweepAndRecreatedRow(t *testing.T) {
 	}
 	if n, err := s.DeleteRun(t.Context(), run); err != nil || n != 2 {
 		t.Fatalf("repeat erasure = %d, %v", n, err)
+	}
+}
+
+// With no database to reach, a fence and a save fail at the lock step and say that the database failed
+// (ErrRunLockDatabase), not that they waited on the run's lock; the fence runs nothing.
+func TestPGStore_LockStepWithNoDatabase(t *testing.T) {
+	pool, err := pgxpool.New(t.Context(), "postgres://wardyn@127.0.0.1:1/wardyn?sslmode=disable&connect_timeout=2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	s := recording.NewPGStore(pool)
+	run := uuid.NewString()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	ran := false
+	err = s.FenceRun(ctx, run, func(pgx.Tx) error { ran = true; return nil })
+	if !errors.Is(err, recording.ErrRunLock) || !errors.Is(err, recording.ErrRunLockDatabase) || ran {
+		t.Fatalf("a fence with no database = %v, fn ran %v; want the lock step's database failure", err, ran)
+	}
+	if err := s.SaveCast(ctx, run, strings.NewReader("x")); !errors.Is(err, recording.ErrRunLock) || !errors.Is(err, recording.ErrRunLockDatabase) {
+		t.Fatalf("a save with no database = %v, want the lock step's database failure", err)
 	}
 }

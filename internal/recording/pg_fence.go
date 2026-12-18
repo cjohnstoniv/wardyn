@@ -5,6 +5,7 @@ package recording
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -12,14 +13,23 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/db"
 )
 
+// ErrRunLockDatabase is wrapped, beside ErrRunLock, in the error of a PGStore lock step that the database failed: it
+// gave no transaction to take the lock in (no connection, or none before the context ended), or it failed the lock
+// statement while the context still stood. A lock step's error without it is a wait for the run's lock that the
+// context ended: the database had begun the transaction, so the lock is what it waited on.
+var ErrRunLockDatabase = errors.New("the database failed or did not answer")
+
 func (s *PGStore) runTx(ctx context.Context, key string, erase bool, fn func(pgx.Tx) error) error {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w: %w", ErrRunLock, ErrRunLockDatabase, err)
 	}
 	defer db.Rollback(ctx, tx) // no-op after commit
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1, hashtext($2))`, db.RecordingLockClass, castRun(key)); err != nil {
-		return fmt.Errorf("%w: %w", ErrRunLock, err)
+		if ctx.Err() == nil {
+			return fmt.Errorf("%w: %w: %w", ErrRunLock, ErrRunLockDatabase, err)
+		}
+		return fmt.Errorf("%w: waiting for the run's lock: %w", ErrRunLock, err)
 	}
 	if !erase {
 		var erased bool
