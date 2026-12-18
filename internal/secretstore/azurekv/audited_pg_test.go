@@ -34,7 +34,13 @@ func TestStoreMode_AuditedRecordsEachReadOnce(t *testing.T) {
 	if err := st.For("alice").Put(ctx, "pat", []byte("alice-secret")); err != nil {
 		t.Fatal(err)
 	}
+	// The row names the version it saved, so the read records that version.
 	ref := kekID(t, pool, "alice", "pat")
+	var pin string
+	if err := pool.QueryRow(ctx, `SELECT COALESCE(pinned_version, '') FROM secrets WHERE owned_by='alice' AND name='pat'`).Scan(&pin); err != nil || pin == "" {
+		t.Fatalf("pinned_version of the saved row = (%q, %v); want a version", pin, err)
+	}
+	ref += "@" + pin
 	data := func(i int) map[string]string {
 		var d map[string]string
 		if err := json.Unmarshal(log.got[i].Data, &d); err != nil {

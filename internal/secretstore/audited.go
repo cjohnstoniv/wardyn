@@ -135,9 +135,10 @@ func SiteAudited(ctx context.Context) (context.Context, *Row) {
 	return context.WithValue(ctx, markKey{}, mark{site: true, row: r}), r
 }
 
-// NoteRow is how a Store reports the row a Get is reading, before it opens the
-// value, so a refusal is recorded against the row too. A Store calls it once
-// per Get that finds a row.
+// NoteRow is how a Store reports the row a Get is reading, so a refusal is
+// recorded against the row too. A Store calls it once per Get that finds a row,
+// after it has opened the value: for the row whose result the Get returns. A
+// Get that re-reads a row it found changed reports only the row it returns.
 func NoteRow(ctx context.Context, r Row) {
 	r.Found = true
 	if m := markOf(ctx); m.row != nil {
