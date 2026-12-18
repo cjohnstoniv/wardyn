@@ -610,10 +610,11 @@ func drainUpload(w http.ResponseWriter, r *http.Request) error {
 //
 // The whole step is bounded (recordingStartFenceWait): a start's context may never end (dispatch runs on one that
 // outlives its request), and a lock held, or a database that does not answer, past the bound fails the start rather
-// than stalling it. A timeout says when the wait was for the run's lock, or, on PGStore, for the database before the
-// lock (recording.ErrRunLockDatabase); otherwise it was the write. The error of a start whose own context ended first
-// is returned as it is. With recording off there are no saves to order against, and the cast is opened
-// without the lock, within the same bound.
+// than stalling it. A timeout names the step under way, as far as the store says: on PGStore, a transaction for the
+// lock that did not begin (recording.ErrRunLockDatabase), or the lock statement (recording.ErrRunLock), which a held
+// lock and a database that stopped answering both leave running; otherwise neither. The error of a start whose own
+// context ended first is returned as it is. With recording off there are no saves to order against, and the cast is
+// opened without the lock, within the same bound.
 // With a recording store that has no lock, which none of this tree's is (FSStore and PGStore both have one), the cast
 // is opened without it as well: a store that does not ask the save guard never seals a cast. An error is logged, in
 // case the store is a wrapper that passes saves through but not the lock.
@@ -643,7 +644,7 @@ func (s *Server) unsealRunRecording(ctx context.Context, runID uuid.UUID) error 
 	}
 	switch {
 	case errors.Is(err, recording.ErrRunLockDatabase):
-		return fmt.Errorf("opening the run's recording cast timed out after %s waiting for the database, before the run's recording lock: %w", wait, err)
+		return fmt.Errorf("opening the run's recording cast timed out after %s before the run's recording lock was taken: %w", wait, err)
 	case errors.Is(err, recording.ErrRunLock):
 		return fmt.Errorf("opening the run's recording cast timed out after %s waiting for the run's recording lock: %w", wait, err)
 	}

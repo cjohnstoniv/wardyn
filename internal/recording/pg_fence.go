@@ -13,11 +13,12 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/db"
 )
 
-// ErrRunLockDatabase is wrapped, beside ErrRunLock, in the error of a PGStore lock step that the database failed: it
-// gave no transaction to take the lock in (no connection, or none before the context ended), or it failed the lock
-// statement while the context still stood. A lock step's error without it is a wait for the run's lock that the
-// context ended: the database had begun the transaction, so the lock is what it waited on.
-var ErrRunLockDatabase = errors.New("the database failed or did not answer")
+// ErrRunLockDatabase is wrapped, beside ErrRunLock, in the error of a PGStore lock step whose transaction did not begin
+// (no connection, or none before the context ended), or whose lock statement returned an error before the context
+// ended. A lock step's error without it is a lock statement that had not returned when the context ended: most often
+// a wait for a lock another save holds, though a database that stopped answering mid-statement reads the same. It
+// names the step only; an error after the lock, in the write or the commit, carries neither.
+var ErrRunLockDatabase = errors.New("the transaction for the lock did not begin, or the lock statement failed")
 
 func (s *PGStore) runTx(ctx context.Context, key string, erase bool, fn func(pgx.Tx) error) error {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -29,7 +30,7 @@ func (s *PGStore) runTx(ctx context.Context, key string, erase bool, fn func(pgx
 		if ctx.Err() == nil {
 			return fmt.Errorf("%w: %w: %w", ErrRunLock, ErrRunLockDatabase, err)
 		}
-		return fmt.Errorf("%w: waiting for the run's lock: %w", ErrRunLock, err)
+		return fmt.Errorf("%w: the lock statement had not returned when the context ended: %w", ErrRunLock, err)
 	}
 	if !erase {
 		var erased bool

@@ -389,7 +389,7 @@ func TestUnsealRunRecording_TimeoutNamesItsStep(t *testing.T) {
 		}, "timed out after 50ms waiting for the run's recording lock: "},
 		{"the database before the lock", func(ctx context.Context) error {
 			return fmt.Errorf("%w: %w: %w", recording.ErrRunLock, recording.ErrRunLockDatabase, ctx.Err())
-		}, "timed out after 50ms waiting for the database, before the run's recording lock: "},
+		}, "timed out after 50ms before the run's recording lock was taken: "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := struct {
