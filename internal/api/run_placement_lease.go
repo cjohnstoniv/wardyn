@@ -668,9 +668,9 @@ func (s *Server) startRevivedAgent(ctx context.Context, starter runner.SandboxSt
 		return err
 	}
 	// The started agent's recorder begins a new cast: the stopped agent's seal must not stand for it. The cast is
-	// opened only once nothing is left before the Start, so a step that fails first (a runner's lease) leaves the mark,
-	// and the recording's flushed, as they were. A failed Start leaves the cast open: a Start that answered an error
-	// may still have started the agent, whose recorder writes the new cast.
+	// opened after the runner's lease, so a lease that fails leaves the mark as it was. A failure once the opening may
+	// have committed (its answer lost, or the Start failed) can leave the cast open: a Start that answered an error may
+	// still have started the agent, whose recorder writes the new cast.
 	if run.RunnerID == nil {
 		if err := s.unsealRunRecording(ctx, run); err != nil {
 			return err
