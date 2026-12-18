@@ -585,8 +585,8 @@ func TestRecordingSealPG_LateWriteOnAFailureAfterTheSave(t *testing.T) {
 	before := l.seal(run.ID)
 	a.srv.cfg.Store = overPG(queueFails{PG: store.NewPG(l.pool)})
 	second := strings.Replace(partsHeader, "1700000000", "1700000500", 1) + `[0,"o","second cast\n"]` + "\n"
-	if w := l.uploadSealPart(a, run, 1, second, "1"); w.Code == http.StatusNoContent {
-		t.Fatal("an upload whose step after the save failed was acknowledged")
+	if w := l.uploadSealPart(a, run, 1, second, "1"); w.Code != http.StatusInternalServerError {
+		t.Fatalf("an upload whose step after the save failed answered %d, want 500", w.Code)
 	}
 	rows := l.uploadRows(run.ID)
 	last := rows[len(rows)-1]
