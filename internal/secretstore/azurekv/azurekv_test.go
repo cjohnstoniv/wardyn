@@ -1634,7 +1634,7 @@ func TestGet_OnlyAGoneVersionIsErrVersionGone(t *testing.T) {
 	if _, err := s.Get(ctx, "", "a", object+"@"+strings.Repeat("0", 32)); !errors.Is(err, secretstore.ErrVersionGone) {
 		t.Errorf("pinned 404 = %v; want ErrVersionGone", err)
 	}
-	ref, sn := put("b")
+	ref, _ = put("b")
 	_, v := secretstore.SplitVersion(ref)
 	if err := s.Disable(ctx, "", "b", ref, []string{v}); err != nil {
 		t.Fatal(err)
@@ -1642,7 +1642,7 @@ func TestGet_OnlyAGoneVersionIsErrVersionGone(t *testing.T) {
 	if _, err := s.Get(ctx, "", "b", ref); !errors.Is(err, secretstore.ErrVersionGone) || !errors.Is(err, kek.ErrAccess) {
 		t.Errorf("pinned 403 SecretDisabled = %v; want ErrVersionGone, still matching kek.ErrAccess", err)
 	}
-	ref, sn = put("c")
+	ref, sn := put("c")
 	object, _ = secretstore.SplitVersion(ref)
 	f.mu.Lock()
 	delete(f.secrets, sn)
