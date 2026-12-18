@@ -97,8 +97,8 @@ func TestFSStore_RunLockFileGoesWithTheRun(t *testing.T) {
 	}
 }
 
-// An in-place save whose copy fails part way leaves the file partial and its guard not Placed, so the save's audit
-// does not say its bytes replaced the recording; one that copies them all is Placed.
+// An in-place save whose copy fails part way leaves the file partial and its guard not Placed; one that copies them
+// all is Placed.
 func TestFSStore_FailedInPlaceCopyIsNotPlaced(t *testing.T) {
 	root := t.TempDir()
 	s, _ := NewFSStore(root)
