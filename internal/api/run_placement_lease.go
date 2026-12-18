@@ -618,21 +618,31 @@ func (s *Server) leaseRunOnRunner(ctx context.Context, run types.AgentRun) (runn
 // startRunOnRunner is revive's Start of a stopped agent on a runner: a fresh generation after the run's
 // current one, sent in a lease first, carried by the Start, and bound from its result.
 func (s *Server) startRunOnRunner(ctx context.Context, starter runner.SandboxStarter, run types.AgentRun) error {
-	st, err := s.runnerExecutionStore()
+	e, err := s.leaseRunnerStart(ctx, run)
 	if err != nil {
 		return err
+	}
+	return s.startLeasedOnRunner(ctx, starter, run, e)
+}
+
+// leaseRunnerStart issues and sends the lease of startRunOnRunner's Start, before anything is started.
+func (s *Server) leaseRunnerStart(ctx context.Context, run types.AgentRun) (runnerExecution, error) {
+	st, err := s.runnerExecutionStore()
+	if err != nil {
+		return runnerExecution{}, err
 	}
 	var previous uuid.UUID
 	switch cur, err := st.RunnerExecutionOf(ctx, run.ID); {
 	case err == nil:
 		previous = cur.Generation
 	case !errors.Is(err, store.ErrNotFound):
-		return err
+		return runnerExecution{}, err
 	}
-	e, err := s.leaseRunnerExecution(ctx, run, previous, runnerwire.MethodStart)
-	if err != nil {
-		return err
-	}
+	return s.leaseRunnerExecution(ctx, run, previous, runnerwire.MethodStart)
+}
+
+// startLeasedOnRunner sends startRunOnRunner's Start under the lease e and binds its result.
+func (s *Server) startLeasedOnRunner(ctx context.Context, starter runner.SandboxStarter, run types.AgentRun, e runnerExecution) error {
 	if err := starter.StartSandbox(e.bind(ctx), run.SandboxRef); err != nil {
 		return err
 	}
@@ -657,12 +667,22 @@ func (s *Server) startRevivedAgent(ctx context.Context, starter runner.SandboxSt
 	if err != nil {
 		return err
 	}
-	// The started agent's recorder begins a new cast: the stopped agent's seal must not stand for it.
+	// The started agent's recorder begins a new cast: the stopped agent's seal must not stand for it. The cast is
+	// opened only once nothing is left before the Start, so a step that fails first (a runner's lease) leaves the mark,
+	// and the recording's flushed, as they were. A failed Start leaves the cast open: a Start that answered an error
+	// may still have started the agent, whose recorder writes the new cast.
+	if run.RunnerID == nil {
+		if err := s.unsealRunRecording(ctx, run.ID); err != nil {
+			return err
+		}
+		return starter.StartSandbox(ctx, run.SandboxRef)
+	}
+	e, err := s.leaseRunnerStart(ctx, run)
+	if err != nil {
+		return err
+	}
 	if err := s.unsealRunRecording(ctx, run.ID); err != nil {
 		return err
 	}
-	if run.RunnerID != nil {
-		return s.startRunOnRunner(ctx, starter, run)
-	}
-	return starter.StartSandbox(ctx, run.SandboxRef)
+	return s.startLeasedOnRunner(ctx, starter, run, e)
 }

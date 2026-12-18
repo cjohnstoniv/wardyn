@@ -318,7 +318,9 @@ fmt.Println(out.Output, out.Truncated, out.Complete, out.Source)
   `flushed` returns to false only through an audited step: output that arrived after the row was stored marks the
   row `incomplete` and its `run.output.finalize` audit row carries `late_write`; a new cast's part `1` over a
   marked recording carries `late_write` on its `recording.upload` audit row; and a start of the run's agent is
-  audited as that start. That `recording.upload` row can be a `failure` and still carry `late_write`, with either
+  audited as that start. A revive that fails before its call to start the agent (a runner that cannot be leased the
+  run) leaves `flushed` as it was; one whose start call failed leaves it false, since that call may still have
+  started the agent, whose recorder writes a new cast. That `recording.upload` row can be a `failure` and still carry `late_write`, with either
   store, when a step after the bytes replaced the recording failed. With the `fs` store, which has no transaction, a
   new cast's part `1` that failed after lifting the mark but before its bytes were in place carries `seal_opened`
   instead: the recording is as it was, but its mark was lifted, so output read from it is no longer flushed. One

@@ -23,6 +23,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/recording"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // uploadPart PUTs body as part (1: the bare route) of runID's cast, with the final-part header set to each of finals.
@@ -338,6 +339,23 @@ func TestUnsealRunRecording_BoundedWithoutARunLock(t *testing.T) {
 				t.Fatal("start still waiting on the database 10s past a 50ms bound")
 			}
 		})
+	}
+}
+
+// A revive on a runner whose lease step fails starts nothing and leaves the run's recording mark as it was, so output
+// read from the marked cast stays flushed: the cast is opened only once nothing but the Start is left.
+func TestStartRevivedAgent_FailedLeaseKeepsTheMark(t *testing.T) {
+	sealed := store.RecordingSeal{Part: 3, Epoch: uuid.New()}
+	f := &fakeSealer{seal: &sealed}
+	srv := &Server{cfg: Config{Store: sealerOnly{fakeSealer: f}}}
+	runnerID := uuid.New()
+	spy := &startSpy{}
+	run := types.AgentRun{ID: uuid.New(), RunnerID: &runnerID, SandboxRef: "sb"}
+	if err := srv.startRevivedAgent(context.Background(), spy, run); !errors.Is(err, store.ErrRunnerExecutionRefused) || spy.starts != 0 {
+		t.Fatalf("revive with no lease = %v after %d starts, want refused before any", err, spy.starts)
+	}
+	if f.seal == nil || *f.seal != sealed {
+		t.Fatalf("seal %+v after the failed revive, want %+v kept", f.seal, sealed)
 	}
 }
 
