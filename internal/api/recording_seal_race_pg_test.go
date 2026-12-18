@@ -318,7 +318,7 @@ func TestRecordingSealPG_UploadFromBeforeAStartIsRefused(t *testing.T) {
 	run := l.run()
 	a.dispatch(t, run, "restart-pg-secret-value")
 	h, done := l.uploadHeld(a, run, 1, partsHeader+`[0,"o","the stopped agent\n"]`+"\n", "1")
-	if err := a.srv.unsealRunRecording(t.Context(), run.ID); err != nil {
+	if err := a.srv.unsealRunRecording(t.Context(), run); err != nil {
 		t.Fatal(err)
 	}
 	close(h.release)
@@ -392,7 +392,7 @@ func TestRecordingSealPG_StartWaitsForAnUploadInItsCommit(t *testing.T) {
 				a.srv.cfg.RecordingStore = fs
 			}
 			if tc.open {
-				if err := a.srv.unsealRunRecording(t.Context(), run.ID); err != nil {
+				if err := a.srv.unsealRunRecording(t.Context(), run); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -404,7 +404,7 @@ func TestRecordingSealPG_StartWaitsForAnUploadInItsCommit(t *testing.T) {
 			go func() { done <- l.uploadSealPart(a, run, 1, cast, "1") }()
 			awaitRecordingSignal(t, hold.ready)
 			started := make(chan error, 1)
-			go func() { started <- a.srv.unsealRunRecording(context.WithoutCancel(t.Context()), run.ID) }()
+			go func() { started <- a.srv.unsealRunRecording(context.WithoutCancel(t.Context()), run) }()
 			if tc.fs {
 				time.Sleep(300 * time.Millisecond)
 			} else {
@@ -476,7 +476,7 @@ func TestRecordingSealPG_StartGivesUpOnAHeldRunLock(t *testing.T) {
 			awaitRecordingSignal(t, hold.admitted)
 			ctx := context.WithoutCancel(t.Context())
 			began := time.Now()
-			err := a.srv.unsealRunRecording(ctx, run.ID)
+			err := a.srv.unsealRunRecording(ctx, run)
 			if took := time.Since(began); !errors.Is(err, recording.ErrRunLock) || !errors.Is(err, context.DeadlineExceeded) ||
 				!strings.Contains(err.Error(), "timed out after 300ms waiting for the run's recording lock") || took > 10*time.Second {
 				t.Fatalf("a start on a held lock: %v after %s", err, took)
@@ -488,7 +488,7 @@ func TestRecordingSealPG_StartGivesUpOnAHeldRunLock(t *testing.T) {
 			if err := <-saved; err != nil {
 				t.Fatal(err)
 			}
-			if err := a.srv.unsealRunRecording(ctx, run.ID); err != nil {
+			if err := a.srv.unsealRunRecording(ctx, run); err != nil {
 				t.Fatal(err)
 			}
 			if seal := l.seal(run.ID); seal.Part != 0 || seal.Epoch == uuid.Nil {
@@ -559,5 +559,41 @@ func TestRecordingSealPG_FSOpeningWithoutItsBytesIsAudited(t *testing.T) {
 		if !strings.Contains(string(got), "first cast") {
 			t.Fatalf("stored %q, want the first cast", got)
 		}
+	}
+}
+
+// queueFails is a store double whose queueing of a run's recording output fails.
+type queueFails struct{ PG store.PG }
+
+func (queueFails) QueueRecordingRunOutput(context.Context, uuid.UUID, time.Duration, time.Duration, bool) error {
+	return errors.New("queue recording output: injected failure")
+}
+
+// A new cast's part 1 over a marked recording whose save committed, followed by a step after the save that failed
+// (queueing the run's output recovery), is answered as a failure whose recording.upload row still says late_write: the
+// bytes replaced the recording and its new mark stands.
+func TestRecordingSealPG_LateWriteOnAFailureAfterTheSave(t *testing.T) {
+	l := newMaskLab(t)
+	a := l.recordingReplica()
+	run := l.run()
+	a.dispatch(t, run, "late-failure-pg-secret-value")
+	run = l.recordingRunEnded(run)
+	if w := l.uploadSealPart(a, run, 1, partsHeader+`[0,"o","first cast\n"]`+"\n", "1"); w.Code != http.StatusNoContent {
+		t.Fatalf("first cast: %d %s", w.Code, w.Body)
+	}
+	l.wantFlushedOutput(a, run.ID, "first cast\n")
+	before := l.seal(run.ID)
+	a.srv.cfg.Store = overPG(queueFails{PG: store.NewPG(l.pool)})
+	second := strings.Replace(partsHeader, "1700000000", "1700000500", 1) + `[0,"o","second cast\n"]` + "\n"
+	if w := l.uploadSealPart(a, run, 1, second, "1"); w.Code != http.StatusInternalServerError {
+		t.Fatalf("an upload whose step after the save failed answered %d, want 500", w.Code)
+	}
+	rows := l.uploadRows(run.ID)
+	last := rows[len(rows)-1]
+	if last["outcome"] != "failure" || last["late_write"] != true || last["seal_opened"] != nil {
+		t.Fatalf("the upload's row: %v, want a failure saying late_write and no seal_opened", last)
+	}
+	if seal := l.seal(run.ID); seal.Part != 1 || seal.Epoch == before.Epoch {
+		t.Fatalf("seal %+v after the upload, was %+v; want the new cast marked", seal, before)
 	}
 }

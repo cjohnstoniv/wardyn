@@ -16,10 +16,13 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - With the `fs` recording store, erasing a whole run now tries to remove the run's empty `<run>.lock` file. Erasing part of a run keeps it, and a later save of the erased run, which is still refused, can create it again ([#4753](https://github.com/cjohnstoniv/wardyn/issues/4753)).
 - The `fs` recording store's in-place write, which `wardyn-rec`'s `-out-dir` delivery uses, now counts its bytes as placed only after it has written them all. A write that fails part way can still leave the file truncated. No server upload takes this path, so no audit row changes ([#4756](https://github.com/cjohnstoniv/wardyn/issues/4756)).
 - A run's agent start no longer waits without limit for the database when session recording is off: opening the run's recording fails the start after one minute, as it already did with recording on.
+- With the Postgres recording store, the server log's error for a start of a run's agent that could not open the run's recording now tells a database transaction that did not begin, or a lock statement that returned an error, from a lock statement still running when the start's time ran out. Before, a lock statement's error read the same as a wait for the lock, and a transaction that did not begin was not named as the lock step.
+- With the `fs` recording store, starting the agent of a run whose recording level is off no longer needs a writable recordings directory: the run's recording is opened without the run's lock file.
 - The kill time in `wardyn_revocation_seconds{kind="kill"}` no longer counts a person's kill of a run while a child run's stop is still queued on its runner (the runner offline or the stop call timed out); the whole tree must be confirmed stopped first.
 
 ### Documentation
 
+- A development database that applied the earlier form of migration `0713_run_recording_seals`, whose `run_recording_seals` table has `sealed_at` and no `epoch`, must be recreated: the migration was changed in place before release. A database with `epoch` already has the final form. See docs/OPERATIONS.md.
 - Four guide claims now match the code. A service suspend cancels the queued runs it finds, and a resume does not restart them. One watcher pass ends up to 100 orphaned child runs, so a larger backlog takes more ticks. A stop queued on a runner does not make the kill response say `teardown: confirming`; the run's kill row shows it as queued. The outage guide's audit-spool guarantee holds only while the token check and run lookup still answer and the server can verify a proxy image of 0.12.0-rc.1 or later, and a sustained database outage gives a retryable refusal.
 
 ## [0.12.0-rc.3] — 2026-12-18
