@@ -16,7 +16,7 @@ import (
 
 // stampedCollector answers each request with status(n) and, when retryAfter is
 // set, that Retry-After; it notes when each request arrived.
-func stampedCollector(t *testing.T, status func(n int) int, retryAfter string) (url string, arrivals func() []time.Time) {
+func stampedCollector(t *testing.T, status func(n int) int, retryAfter func() string) (url string, arrivals func() []time.Time) {
 	t.Helper()
 	var mu sync.Mutex
 	var at []time.Time
@@ -25,8 +25,8 @@ func stampedCollector(t *testing.T, status func(n int) int, retryAfter string) (
 		at = append(at, time.Now())
 		n := len(at)
 		mu.Unlock()
-		if retryAfter != "" {
-			w.Header().Set("Retry-After", retryAfter)
+		if retryAfter != nil {
+			w.Header().Set("Retry-After", retryAfter())
 		}
 		w.WriteHeader(status(n))
 	}))
@@ -43,7 +43,7 @@ func stampedCollector(t *testing.T, status func(n int) int, retryAfter string) (
 func TestOTLPSink_PermanentStatusIsNotRetried(t *testing.T) {
 	t.Parallel()
 	for _, code := range []int{400, 401, 403, 404, 413, 415, 422, 500, 501} {
-		url, arrivals := stampedCollector(t, func(int) int { return code }, "")
+		url, arrivals := stampedCollector(t, func(int) int { return code }, nil)
 		sink, cancel, done := startOTLP(t, sinks.OTLPConfig{
 			Endpoint: url, BatchSize: 2, FlushInterval: "1h", MaxRetries: 3, RetryBaseDelay: "1ms",
 		})
@@ -70,7 +70,7 @@ func TestOTLPSink_RetryableStatusesAreRetried(t *testing.T) {
 				return code
 			}
 			return http.StatusOK
-		}, "")
+		}, nil)
 		sink, cancel, done := startOTLP(t, sinks.OTLPConfig{
 			Endpoint: url, BatchSize: 1, FlushInterval: "1h", MaxRetries: 3, RetryBaseDelay: "1ms",
 		})
@@ -100,7 +100,7 @@ func TestOTLPSink_RetryAfterDelaysTheNextAttempt(t *testing.T) {
 				return http.StatusTooManyRequests
 			}
 			return http.StatusOK
-		}, header())
+		}, header)
 		sink, cancel, done := startOTLP(t, sinks.OTLPConfig{
 			Endpoint: url, BatchSize: 1, FlushInterval: "1h", MaxRetries: 3, RetryBaseDelay: "1ms",
 		})
