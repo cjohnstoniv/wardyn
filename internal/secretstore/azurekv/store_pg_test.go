@@ -277,20 +277,31 @@ func olderWriterUpsert(t *testing.T, pool *pgxpool.Pool, owner, name, ref string
 }
 
 // holdAdvisory takes an advisory lock on its own connection until release.
+// The connection is held by a goroutine of its own, so the test goroutine can
+// still use the pool under WARDYN_TEST_POOL_GUARD.
 func holdAdvisory(t *testing.T, pool *pgxpool.Pool, class, key int32) (release func()) {
 	t.Helper()
-	conn, err := pool.Acquire(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := conn.Exec(t.Context(), `SELECT pg_advisory_lock($1, $2)`, class, key); err != nil {
-		conn.Release()
-		t.Fatal(err)
-	}
-	release = sync.OnceFunc(func() {
+	held, done, ended := make(chan error, 1), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		conn, err := pool.Acquire(context.Background())
+		if err != nil {
+			held <- err
+			return
+		}
+		defer conn.Release()
+		if _, err := conn.Exec(context.Background(), `SELECT pg_advisory_lock($1, $2)`, class, key); err != nil {
+			held <- err
+			return
+		}
+		held <- nil
+		<-done
 		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1, $2)`, class, key)
-		conn.Release()
-	})
+	}()
+	if err := <-held; err != nil {
+		t.Fatal(err)
+	}
+	release = sync.OnceFunc(func() { close(done); <-ended })
 	t.Cleanup(release)
 	return release
 }
@@ -1676,7 +1687,7 @@ func TestStoreMode_ALateAttemptAfterALaterSaveIsNeverServed(t *testing.T) {
 	sShort := storeMode(t, pool, short, nil)
 	ctx := t.Context()
 	putOK(t, s, "k", "seed")
-	sn, obj := secretOf(t, ext, pool, "", "k"), kekObject(t, pool, "", "k")
+	sn := secretOf(t, ext, pool, "", "k")
 	seedPin := pinnedVersion(t, pool, "", "k")
 	rev0, err := s.Revision(ctx, "k")
 	if err != nil {
@@ -1714,8 +1725,8 @@ func TestStoreMode_ALateAttemptAfterALaterSaveIsNeverServed(t *testing.T) {
 	if err := ext.Check(ctx, "", "k", pinnedRef(t, pool, "", "k")); err != nil {
 		t.Fatalf("Check = %v; want the pinned version to hold", err)
 	}
-	if got := kekObject(t, pool, "", "k"); got != obj {
-		t.Fatalf("kek_id object %q; want it unchanged, %q", got, obj)
+	if got := secretOf(t, ext, pool, "", "k"); got != sn {
+		t.Fatalf("Key Vault name %q; want it unchanged, %q (no new generation)", got, sn)
 	}
 }
 
