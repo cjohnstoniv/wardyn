@@ -61,7 +61,7 @@ func saveGuardOf(ctx context.Context) SaveGuard {
 
 // SaveReport is what a save made with WithSaveReport wrote over. Replaced: its key held other bytes, which the save
 // replaced; PrevBytes is their length and Bytes the new one. PrevBytes is -1 when FSStore found an entry other than a
-// regular file under the key (a link, say), which it replaced without following it. A save that created its key, found the bytes it carries
+// regular file under the key (a link, say); the report does not read its length. A save that created its key, found the bytes it carries
 // stored already, or stored nothing leaves it unset. PGStore fills it once its transaction has committed; FSStore once
 // its bytes stand under the key (SaveGuard.Placed), so a save that fails after that still reports them.
 type SaveReport struct {
