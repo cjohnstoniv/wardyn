@@ -21,7 +21,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - With the `fs` recording store, starting the agent of a run whose recording level is off no longer needs a writable recordings directory: the run's recording is opened without the run's lock file.
 - The kill time in `wardyn_revocation_seconds{kind="kill"}` no longer counts a person's kill of a run while a child run's stop is still queued on its runner (the runner offline or the stop call timed out); the whole tree must be confirmed stopped first.
 - The kill time in `wardyn_revocation_seconds{kind="kill"}` also counts an agent's kill of its child run; its help text and the monitoring page now say so. The page also says the tree wait does not cover a child the kill moved to KILLED before its sandbox reference was stored, or one that ended COMPLETED, FAILED or STOPPED with its sandbox still held ([#4767](https://github.com/cjohnstoniv/wardyn/issues/4767)).
-- A member's drive fill that ends its own run, with its sandbox stop still terminating, now starts the same background confirmation as a person's kill, also when another teardown step failed. Before, nothing followed up ([#4767](https://github.com/cjohnstoniv/wardyn/issues/4767)).
+- A member's drive fill that ends its own run, with its sandbox stop still terminating, now starts the same background confirmation as a person's kill, also when another teardown step failed. Before, no confirmation ran; the sandbox reference stayed until a repeat of the kill or the next daemon start ([#4767](https://github.com/cjohnstoniv/wardyn/issues/4767)).
 
 ### Documentation
 

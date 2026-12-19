@@ -204,8 +204,8 @@ func (s *Server) driveFillEndRun(w http.ResponseWriter, r *http.Request, d *type
 	killerType, killer := actorFromRequest(r)
 	applied, killData, err := s.killLiveRun(cascadeCtx, run.AgentRun, killerType, killer, false, nil)
 	// A stop still terminating is confirmed in the background, untimed (the fill's end is not a person's kill), as the
-	// kill route does, whichever answer follows: the mark is only set by a cascade that claimed the run, and another
-	// step of that cascade may still have failed.
+	// kill route's 202 does; unlike that route, also when another step failed. The mark is only set by a cascade that
+	// claimed the run.
 	if kc, ok := cascadeCtx.Value(killConfirmKey{}).(*killConfirm); ok && kc.confirming.Load() {
 		s.startKillConfirm(run.AgentRun, kc.start, false)
 	}
