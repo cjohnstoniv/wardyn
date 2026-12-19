@@ -116,3 +116,49 @@ func TestValidateImageBuildRequest_UnregisteredPrewrappedDigest(t *testing.T) {
 		t.Errorf("tag refusal =\n%s\nwant\n%s", msg, want)
 	}
 }
+
+// prewrapDigestStore answers GetBaseImageByRef as the PG store does, from its rows (types.PrewrappedRowFor).
+type prewrapDigestStore struct {
+	unsupportedRunStore
+	rows []types.BaseImageEntry
+}
+
+func (s *prewrapDigestStore) GetBaseImageByRef(_ context.Context, _ string, ref string) (types.BaseImageEntry, error) {
+	if b, ok := types.PrewrappedRowFor(ref, s.rows); ok {
+		return b, nil
+	}
+	return types.BaseImageEntry{}, store.ErrNotFound
+}
+
+// An image of a prewrapped row's repository and digest under another tag, or none, runs as that row once it is
+// ready; one not ready is refused naming the row it is registered as; another digest or repository is a miss.
+func TestPrewrappedRunImage_SameDigestOtherSpelling(t *testing.T) {
+	d := "@sha256:" + strings.Repeat("ab", 32)
+	ready := types.BaseImageEntry{Kind: types.BaseImageKindPrewrapped, Image: "ghcr.io/acme/agent" + d,
+		Check: &types.BaseImageCheck{Status: types.BaseImageCheckReady, AcceptedArches: []string{"amd64"}}}
+	waiting := types.BaseImageEntry{Kind: types.BaseImageKindPrewrapped, Image: "ghcr.io/acme/waiting:1" + d,
+		Check: &types.BaseImageCheck{Status: types.BaseImageCheckChecking}}
+	for _, tc := range []struct {
+		name, ref, runs, refusal string
+	}{
+		{"a tag over a bare ready row", "ghcr.io/acme/agent:1" + d, ready.Image, ""},
+		{"the exact spelling", ready.Image, ready.Image, ""},
+		{"no tag over a tagged row not ready", "ghcr.io/acme/waiting" + d, "",
+			prewrappedNotReadyMsg("image ghcr.io/acme/waiting" + d + " (registered as " + waiting.Image + ")")},
+		{"the exact spelling not ready", waiting.Image, "", prewrappedNotReadyMsg("image " + waiting.Image)},
+		{"another digest", "ghcr.io/acme/agent:1@sha256:" + strings.Repeat("cd", 32), "", ""},
+		{"another repository", "ghcr.io/acme/other" + d, "", ""},
+	} {
+		h := newHarness(t)
+		pw, refusal := New(baseTestConfig(h, &prewrapDigestStore{rows: []types.BaseImageEntry{ready, waiting}})).
+			prewrappedRunImage(context.Background(), tc.ref)
+		switch {
+		case tc.runs != "" && (pw == nil || pw.Image != tc.runs || refusal != nil):
+			t.Errorf("%s: row %+v, refusal %+v; want %s to run", tc.name, pw, refusal, tc.runs)
+		case tc.refusal != "" && (pw != nil || refusal == nil || refusal.body.Reason != reasonPrewrappedImageNotRegistered || refusal.body.Error != tc.refusal):
+			t.Errorf("%s: row %+v, refusal %+v; want %s: %q", tc.name, pw, refusal, reasonPrewrappedImageNotRegistered, tc.refusal)
+		case tc.runs == "" && tc.refusal == "" && (pw != nil || refusal != nil):
+			t.Errorf("%s: row %+v, refusal %+v; want a miss", tc.name, pw, refusal)
+		}
+	}
+}

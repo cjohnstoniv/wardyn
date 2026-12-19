@@ -41,7 +41,9 @@ func prewrappedNotReadyMsg(subject string) string {
 }
 
 // prewrappedRunImage is the ready prewrapped row ref names, nil when ref names no prewrapped row, and a
-// refusal when it names one that is not ready: only a ready row runs (design final §3).
+// refusal when it names one that is not ready: only a ready row runs (design final §3). A row of the same
+// repository and digest under another spelling counts (Store.GetBaseImageByRef), and a refusal for one that is
+// not ready names it as registered.
 func (s *Server) prewrappedRunImage(ctx context.Context, ref string) (*types.BaseImageEntry, *runRefusal) {
 	if s.cfg.Store == nil || !prewrappedPinned(ref) { // every prewrapped row is pinned by digest
 		return nil, nil
@@ -53,8 +55,11 @@ func (s *Server) prewrappedRunImage(ctx context.Context, ref string) (*types.Bas
 	case err != nil:
 		return nil, runServerError("read the prewrapped image", err)
 	case b.Check == nil || b.Check.Status != types.BaseImageCheckReady:
-		return nil, runError(http.StatusUnprocessableEntity, reasonPrewrappedImageNotRegistered,
-			prewrappedNotReadyMsg("image "+ref))
+		subject := "image " + ref
+		if b.Image != ref {
+			subject += " (registered as " + b.Image + ")"
+		}
+		return nil, runError(http.StatusUnprocessableEntity, reasonPrewrappedImageNotRegistered, prewrappedNotReadyMsg(subject))
 	}
 	return &b, nil
 }

@@ -6,6 +6,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -71,6 +72,33 @@ func TestPG_ImageCheck_FirstAttemptAndIdentityHit(t *testing.T) {
 	}
 	if _, err := s.GetBaseImageByRef(ctx, types.BaseImageKindPrewrapped, "ghcr.io/acme/other@sha256:00"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("GetBaseImageByRef(unknown) = %v, want ErrNotFound", err)
+	}
+}
+
+// An image pinned by digest names a row of the same repository and digest under another tag or none: the exact
+// spelling first, whatever its check, then a ready row. Another repository, another digest and a tag alone name none.
+func TestPG_GetBaseImageByRef_SameDigest(t *testing.T) {
+	s := hydrateStore(t)
+	ctx := context.Background()
+	digest := prewrappedRef[strings.Index(prewrappedRef, "@"):]
+	tagged := mkPrewrapped(t, s, prewrappedRef, uuid.New())
+	bare := mkPrewrapped(t, s, "ghcr.io/acme/sdk-agent"+digest, uuid.New())
+	if _, err := s.FinishImageCheck(ctx, bare.ID, bare.Image, bare.Check.Attempt, types.BaseImageCheckReady, "", []string{"amd64"}); err != nil {
+		t.Fatalf("finish the bare row: %v", err)
+	}
+	for ref, want := range map[string]uuid.UUID{
+		prewrappedRef:                       tagged.ID,
+		bare.Image:                          bare.ID,
+		"ghcr.io/acme/sdk-agent:9" + digest: bare.ID,
+	} {
+		if got, err := s.GetBaseImageByRef(ctx, types.BaseImageKindPrewrapped, ref); err != nil || got.ID != want {
+			t.Errorf("GetBaseImageByRef(%s) = %s, %v; want %s", ref, got.ID, err, want)
+		}
+	}
+	for _, ref := range []string{"ghcr.io/acme/other" + digest, "ghcr.io/acme/sdk-agent@sha256:" + strings.Repeat("0", 64), "ghcr.io/acme/sdk-agent:2.3"} {
+		if _, err := s.GetBaseImageByRef(ctx, types.BaseImageKindPrewrapped, ref); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("GetBaseImageByRef(%s) = %v, want ErrNotFound", ref, err)
+		}
 	}
 }
 
