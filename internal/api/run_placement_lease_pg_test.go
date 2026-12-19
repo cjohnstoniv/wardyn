@@ -942,8 +942,9 @@ func TestPG_RunnerLease_ConcurrentStalledSendReleasesTheLock(t *testing.T) {
 	go func() { done <- f.srv.renewRunnerLease(f.ctx, run, 0) }()
 	select {
 	case err := <-done:
-		if err == nil {
-			t.Fatal("a lease went through a session with no replay room")
+		// The send's own bound ran out waiting for replay room, not a refusal of a link found disconnected.
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("renewal over the mute session = %v, want its send timed out", err)
 		}
 	case <-time.After(leaseSendTimeout + 5*time.Second):
 		t.Fatal("the stalled send held the run's lock past its timeout")
@@ -1209,7 +1210,7 @@ func (f *runnerLeaseFixture) mute(t *testing.T) {
 }
 
 // muteSession gives runner id a session that reads every frame and never answers or acknowledges, its
-// replay room filled.
+// replay room filled, held and ready here.
 func (f *runnerLeaseFixture) muteSession(t *testing.T, id uuid.UUID) {
 	t.Helper()
 	org, mute := runnerwire.Loopback()
@@ -1221,7 +1222,13 @@ func (f *runnerLeaseFixture) muteSession(t *testing.T, id uuid.UUID) {
 		}
 	}()
 	link := f.srv.runnerEndpoint(id).link
-	link.Attach(f.ctx, org)
+	p := link.Attach(f.ctx, org)
+	// Attach keeps the readiness check of the session it replaces, the hub's, which is bound to that session's peer
+	// and fails once the hub drops it: without its own Ready the mute session stops being held here at a moment the
+	// scheduler picks.
+	if err := link.Ready(p); err != nil {
+		t.Fatal(err)
+	}
 	payload, err := runnerwire.Marshal(runnerwire.Lease{RunID: uuid.New()})
 	if err != nil {
 		t.Fatal(err)
@@ -1231,6 +1238,10 @@ func (f *runnerLeaseFixture) muteSession(t *testing.T, id uuid.UUID) {
 		err := link.Send(ctx, runnerwire.Frame{Type: runnerwire.TypeLease, Payload: payload})
 		cancel()
 		if err != nil {
+			// Only a full replay room ends the fill; anything else means the mute session is not the one held here.
+			if !errors.Is(err, context.DeadlineExceeded) || link.ReadyPeer() != p {
+				t.Fatalf("filling the mute session's replay room ended with %v, the session held here %v", err, link.HeldHere())
+			}
 			return
 		}
 		if i > 50000 {
