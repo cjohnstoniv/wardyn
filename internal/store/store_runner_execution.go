@@ -32,8 +32,9 @@ type RunnerExecution struct {
 // Exec/Start. Retries retain generation; a new incarnation supplies the previous
 // generation as a CAS. The existing run-operation lock serializes its entire
 // state phases with exit teardown. H3 releases this phase before waiting for
-// remote Exec/Start, then reacquires through Bind with the exact generation. A
-// generation no Exec or Start was sent for is taken back by RetractRunnerExecution.
+// remote Exec/Start, then reacquires through Bind with the exact generation.
+// RetractRunnerExecution takes back a generation the caller shows no Exec or
+// Start carried; one that may have been sent stays.
 func (s PG) BeginRunnerExecution(ctx context.Context, runnerID, runID, previous, generation uuid.UUID, operation string) (RunnerExecution, error) {
 	var out RunnerExecution
 	if generation == uuid.Nil || (operation != runnerwire.MethodExec && operation != runnerwire.MethodStart) {

@@ -235,8 +235,9 @@ func (s *Server) leaseRunnerExecution(ctx context.Context, run types.AgentRun, p
 // (store.PG.RetractRunnerExecution), so the run's next lease is not refused for a generation never used. The lease
 // may have reached the runner, but no Exec or Start is sent under a generation the organisation no longer holds
 // (dispatchedGeneration), and the run's next lease carries prior's. It runs on its own bound, whatever became of ctx.
-// If it fails, the generation stays and the run's next lease is refused, as after a Start whose outcome is unknown;
-// the failure is logged.
+// A failure is logged with its error, and whether anything changed is then not known: a COMMIT sent and not answered
+// may still have landed (store.ErrRunWriteUnsettled), and a Begin left unsettled may never have written the generation.
+// If the generation stayed, the run's next lease is refused, as after a Start whose outcome is unknown.
 func (s *Server) retractRunnerExecution(ctx context.Context, st store.PG, e runnerExecution) {
 	if e.generation == uuid.Nil {
 		return
@@ -244,7 +245,7 @@ func (s *Server) retractRunnerExecution(ctx context.Context, st store.PG, e runn
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), db.LockWait+heldWriteBound)
 	defer cancel()
 	if err := st.RetractRunnerExecution(ctx, e.runnerID, e.runID, e.generation, e.prior); err != nil {
-		slog.WarnContext(ctx, "wardynd: taking back a run's unused execution generation failed; its next start on its runner is refused",
+		slog.WarnContext(ctx, "wardynd: taking back a run's unused execution generation could not be confirmed; its next start on its runner may be refused",
 			slog.String("run_id", e.runID.String()), slog.Any("err", err))
 	}
 }
@@ -692,9 +693,10 @@ func (s *Server) leaseRunOnRunner(ctx context.Context, run types.AgentRun) (runn
 
 // startRunOnRunner is revive's Start of a stopped agent on a runner: a fresh generation after the run's
 // current one, sent in a lease first, carried by the Start, and bound from its result. open runs inside the lease,
-// after its checks and before the generation is written (leaseRunnerExecution). A Start that failed after its
-// generation was handed to the call is not taken back: it may have reached the runner, so the generation stays
-// unbound and the run's next Start is refused.
+// after its checks and before the generation is written (leaseRunnerExecution). Only a Start that failed before its
+// generation was handed to the call is taken back. One that failed after is not: it may have reached the runner, and
+// the server cannot tell it from one refused before its send, so the generation stays unbound and the run's next
+// Start is refused.
 func (s *Server) startRunOnRunner(ctx context.Context, starter runner.SandboxStarter, run types.AgentRun, open func(context.Context) error) error {
 	st, err := s.runnerExecutionStore()
 	if err != nil {

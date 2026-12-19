@@ -89,21 +89,47 @@ func TestPG_RunnerLease_FailedLeasePreparationLeavesTheRunStartable(t *testing.T
 }
 
 // A revive whose lease could not be sent (a session with no replay room) wrote its generation and then took it back:
-// no Start carried it, so G1 is the run's execution again and the next revive, on a session that answers, starts
-// the agent.
-func TestPG_RunnerLease_UnsentLeaseGenerationIsTakenBack(t *testing.T) {
+// the fresh unbound Start generation is seen while the send waits for room, and once the send has timed out G1 is
+// the run's execution again with the recording opened by this attempt, and the next revive, on a session that
+// answers, starts the agent.
+func TestPG_RunnerLease_ConcurrentUnsentLeaseGenerationIsTakenBack(t *testing.T) {
 	f := newRunnerLeaseFixture(t)
 	run, g1 := f.revivable(t)
 	f.mute(t)
-	// The mute session is held here, so the lease's checks pass and its generation is written before the send fails.
-	switch err := f.srv.startRevivedAgent(f.ctx, f.srv.cfg.Runner.(runner.SandboxStarter), run); {
-	case err == nil:
-		t.Fatal("a revive's lease went through a session with no replay room")
-	case errors.Is(err, errRunnerNotReady):
-		t.Fatalf("the revive was refused before its send (%v): the mute session is not held", err)
+	done := make(chan error, 1)
+	go func() { done <- f.srv.startRevivedAgent(f.ctx, f.srv.cfg.Runner.(runner.SandboxStarter), run) }()
+	var err error
+	returned := false
+	for deadline, seen := time.Now().Add(10*time.Second), false; !seen; time.Sleep(10 * time.Millisecond) {
+		cur, rerr := f.st.RunnerExecutionOf(f.ctx, run.ID)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		seen = cur.Generation != g1.Generation && cur.Operation == runnerwire.MethodStart && cur.ExecID == ""
+		select {
+		case err = <-done:
+			returned = true
+			if !seen {
+				t.Fatalf("the revive returned (%v) before its fresh generation was seen written; execution %+v", err, cur)
+			}
+		default:
+		}
+		if !seen && time.Now().After(deadline) {
+			t.Fatalf("no fresh unbound Start generation while the lease waited; execution %+v", cur)
+		}
+	}
+	if !returned {
+		err = <-done
+	}
+	// The send's own bound ran out waiting for replay room: not a busy slot, a refused check or a refused generation.
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("revive over the mute session = %v, want its lease send timed out", err)
 	}
 	if cur := f.execution(t, run); cur != g1 {
 		t.Fatalf("execution after the unsent lease = %+v, want G1 %+v put back", cur, g1)
+	}
+	if sealed, serr := recordingSealed(f.ctx, f.st, run.ID); serr != nil || sealed {
+		t.Fatalf("sealed after the unsent lease = %v, %v; want the cast opened by this attempt", sealed, serr)
 	}
 	if n := f.startCalls(run.ID); n != 0 {
 		t.Fatalf("start calls after the unsent lease = %d, want 0", n)
