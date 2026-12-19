@@ -221,6 +221,11 @@ func (s *Server) driveFillEndRun(w http.ResponseWriter, r *http.Request, d *type
 			"error":  "run marked KILLED but one or more teardown/revocation steps failed; the run may not be fully contained — retry the kill",
 		})
 	default:
+		// A stop still terminating is not a failed step: confirm it in the background, untimed (the fill's end is not a
+		// person's kill), as the kill route does.
+		if kc, ok := cascadeCtx.Value(killConfirmKey{}).(*killConfirm); ok && kc.confirming.Load() {
+			s.startKillConfirm(run.AgentRun, kc.start, false)
+		}
 		s.driveFillAnswer(w, r, d, req, &driveSeedRefusal{status: http.StatusUnprocessableEntity,
 			reason: reasonDriveSeedOwnCredentialRequired, msg: driveFillEndedMsg(id), runID: &id})
 	}

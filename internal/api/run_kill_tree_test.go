@@ -310,6 +310,29 @@ func TestKillTreeQueuedChildIsNotTimed(t *testing.T) {
 	}
 }
 
+// A root whose own stop is still terminating, over a child whose stop is queued on its runner: the 202 says
+// confirming, and when the window ends the root's confirm writes a failure row and the kill is never timed.
+func TestKillTreeConfirmingRootWithQueuedChildIsNotTimed(t *testing.T) {
+	g := newTreeRig(t, map[string]error{})
+	killConfirmWindow = 300 * time.Millisecond // newTreeRig's cleanup restores the shared value
+	g.rr.errs[g.ref(g.root)] = errStillTerminating
+	g.rr.errs[g.ref(g.child)] = fmt.Errorf("offline: %w", runner.ErrPendingOnRunner)
+
+	if code, body := g.killRoot(t); code != http.StatusAccepted || body["teardown"] != "confirming" {
+		t.Fatalf("kill = %d %v, want 202 with teardown confirming", code, body)
+	}
+	g.srv.WaitBackground()
+	if g.auditIndex("run.kill.confirm", g.root, "failure") < 0 {
+		t.Errorf("run.kill.confirm rows of the root = %+v, want a failure after the window", g.rows("run.kill.confirm", g.root))
+	}
+	if g.auditIndex("run.kill.confirm", g.root, "success") >= 0 {
+		t.Errorf("the root's confirm wrote a success row while its stop was still terminating")
+	}
+	if n := killTimeCount(t, g.srv); n != 0 {
+		t.Errorf("kill observations = %v, want 0", n)
+	}
+}
+
 // failRevokeFor fails the identity revoke of one run.
 type failRevokeFor struct {
 	identity.Provider

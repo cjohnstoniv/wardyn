@@ -20,6 +20,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - With the Postgres recording store, the server log's error for a start of a run's agent that could not open the run's recording now tells a database transaction that did not begin, or a lock statement that returned an error, from a lock statement still running when the start's time ran out. Before, a lock statement's error read the same as a wait for the lock, and a transaction that did not begin was not named as the lock step.
 - With the `fs` recording store, starting the agent of a run whose recording level is off no longer needs a writable recordings directory: the run's recording is opened without the run's lock file.
 - The kill time in `wardyn_revocation_seconds{kind="kill"}` no longer counts a person's kill of a run while a child run's stop is still queued on its runner (the runner offline or the stop call timed out); the whole tree must be confirmed stopped first.
+- The kill time in `wardyn_revocation_seconds{kind="kill"}` also counts an agent's kill of its child run; its help text and the monitoring page now say so. The page also says the tree wait does not cover a child still starting with no sandbox yet, or one that ended COMPLETED, FAILED or STOPPED with its sandbox still held ([#4767](https://github.com/cjohnstoniv/wardyn/issues/4767)).
+- When a member's drive fill ends its own run and the sandbox stop is still terminating, the server now confirms the stop in the background and writes a `run.kill.confirm` row, as a person's kill does. Before, nothing followed up ([#4767](https://github.com/cjohnstoniv/wardyn/issues/4767)).
 
 ### Documentation
 
