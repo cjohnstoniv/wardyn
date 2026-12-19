@@ -157,9 +157,9 @@ func (b *readWindow) Read(p []byte) (int, error) {
 	return b.ReadCloser.Read(p)
 }
 
-// storeUpload masks and stores one upload body as part of runID's cast, with guard (nil: none) asked as it commits. A
-// connection that cannot take a read deadline is refused, never read without one.
-func (s *Server) storeUpload(w http.ResponseWriter, r *http.Request, run types.AgentRun, runID uuid.UUID, part int, guard *uploadSeal) error {
+// storeUpload masks and stores one upload body as part of runID's cast, with guard (nil: none) asked as it commits, and
+// fills rep with what the save replaced. A connection that cannot take a read deadline is refused, never read without one.
+func (s *Server) storeUpload(w http.ResponseWriter, r *http.Request, run types.AgentRun, runID uuid.UUID, part int, guard *uploadSeal, rep *recording.SaveReport) error {
 	rc := http.NewResponseController(w)
 	if err := rc.SetReadDeadline(time.Time{}); err != nil {
 		return fmt.Errorf("recording upload: connection takes no read deadline: %w", err)
@@ -198,6 +198,7 @@ func (s *Server) storeUpload(w http.ResponseWriter, r *http.Request, run types.A
 	if guard != nil {
 		ctx = recording.WithSaveGuard(ctx, guard)
 	}
+	ctx = recording.WithSaveReport(ctx, rep)
 	var err error
 	if part == 1 {
 		err = s.cfg.RecordingStore.SaveCast(ctx, runID.String(), body)
@@ -320,10 +321,11 @@ func (s *Server) saveRecording(w http.ResponseWriter, r *http.Request, part int)
 	}
 
 	var saveErr error
+	var replaced recording.SaveReport
 	if repeat {
 		saveErr = drainUpload(w, r)
 	} else {
-		saveErr = s.storeUpload(w, r, run, claims.RunID, part, guard)
+		saveErr = s.storeUpload(w, r, run, claims.RunID, part, guard, &replaced)
 	}
 	lateWrite, sealOpened := guard.lateWriteAudit(saveErr == nil)
 	cleared := false
@@ -351,6 +353,11 @@ func (s *Server) saveRecording(w http.ResponseWriter, r *http.Request, part int)
 	}
 	if sealOpened {
 		fields["seal_opened"] = true
+	}
+	if replaced.Replaced {
+		fields["replaced"] = true
+		fields["replaced_bytes"] = replaced.PrevBytes
+		fields["bytes"] = replaced.Bytes
 	}
 	if saveErr != nil {
 		outcome = "failure"

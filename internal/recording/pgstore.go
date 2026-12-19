@@ -328,10 +328,18 @@ func (s *PGStore) SaveCast(ctx context.Context, runID string, r io.Reader) error
 	// and a chunk's copies are a fraction. A reader still sees the old row or the whole new one.
 	// A save with a guard (WithSaveGuard) asks it in the same transaction, under the run's lock.
 	guard := saveGuardOf(ctx)
-	return s.runTx(ctx, runID, false, func(tx pgx.Tx) error {
+	rep := saveReportOf(ctx)
+	var replaced SaveReport
+	err = s.runTx(ctx, runID, false, func(tx pgx.Tx) error {
 		if guard != nil {
 			write, err := guard.Admit(ctx, tx, func() (bool, error) { return sameCastTx(ctx, tx, runID, data) })
 			if err != nil || !write {
+				return err
+			}
+		}
+		if rep != nil {
+			var err error
+			if replaced, err = replacedCastTx(ctx, tx, runID, data); err != nil {
 				return err
 			}
 		}
@@ -343,6 +351,10 @@ func (s *PGStore) SaveCast(ctx context.Context, runID string, r io.Reader) error
 		}
 		return nil
 	})
+	if err == nil && rep != nil {
+		*rep = replaced
+	}
+	return err
 }
 
 // writeCastTx writes data under key in tx, replacing what was there.
@@ -378,6 +390,26 @@ func sameCastTx(ctx context.Context, tx pgx.Tx, key string, data []byte) (bool, 
 		return false, fmt.Errorf("recording: compare cast %q: %w", key, err)
 	}
 	return same, nil
+}
+
+// replacedCastTx is, in tx, what writing data under key replaces (SaveReport): nothing when key holds no cast or holds
+// exactly data. The row is locked, so a sweep cannot delete it before the write. The bytes are compared only when the
+// lengths are equal.
+func replacedCastTx(ctx context.Context, tx pgx.Tx, key string, data []byte) (SaveReport, error) {
+	var prev int64
+	err := tx.QueryRow(ctx, `SELECT octet_length(payload) FROM recordings WHERE cast_key = $1 FOR UPDATE`, key).Scan(&prev)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SaveReport{}, nil
+	}
+	if err != nil {
+		return SaveReport{}, fmt.Errorf("recording: read stored cast %q: %w", key, err)
+	}
+	if prev == int64(len(data)) {
+		if same, err := sameCastTx(ctx, tx, key, data); err != nil || same {
+			return SaveReport{}, err
+		}
+	}
+	return SaveReport{Replaced: true, PrevBytes: prev, Bytes: int64(len(data))}, nil
 }
 
 // OpenCast returns a ReadCloser over the stored bytes for key (either a bare

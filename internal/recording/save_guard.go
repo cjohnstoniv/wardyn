@@ -58,3 +58,24 @@ func saveGuardOf(ctx context.Context) SaveGuard {
 	g, _ := ctx.Value(saveGuardKey{}).(SaveGuard)
 	return g
 }
+
+// SaveReport is what a save made with WithSaveReport wrote over. Replaced: its key held other bytes, which the save
+// replaced; PrevBytes is their length and Bytes the new one. A save that created its key, found the bytes it carries
+// stored already, or stored nothing leaves it unset. PGStore fills it once its transaction has committed; FSStore once
+// its bytes stand under the key (SaveGuard.Placed), so a save that fails after that still reports them.
+type SaveReport struct {
+	Replaced         bool
+	PrevBytes, Bytes int64
+}
+
+type saveReportKey struct{}
+
+// WithSaveReport returns ctx carrying rep, which PGStore and FSStore fill for the saves made with it.
+func WithSaveReport(ctx context.Context, rep *SaveReport) context.Context {
+	return context.WithValue(ctx, saveReportKey{}, rep)
+}
+
+func saveReportOf(ctx context.Context) *SaveReport {
+	rep, _ := ctx.Value(saveReportKey{}).(*SaveReport)
+	return rep
+}

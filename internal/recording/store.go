@@ -196,6 +196,14 @@ func (s *FSStore) saveFile(ctx context.Context, key, ext string, r io.Reader, in
 	if guard != nil {
 		placed = guard.Placed
 	}
+	if rep := saveReportOf(ctx); rep != nil {
+		replaced, err := replacedFile(root, key+ext, tmp)
+		if err != nil {
+			return err
+		}
+		next := placed
+		placed = func() { *rep = replaced; next() }
+	}
 	if err := placeStaged(ctx, root, key+ext, tmpName, tmp, inPlace, placed); err != nil {
 		return err
 	}
@@ -287,6 +295,28 @@ func sameFile(root *os.Root, name string, staged *os.File) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+// replacedFile is what placing staged as root's name replaces (SaveReport): nothing when there is no such entry or it is
+// a file holding exactly staged's bytes. The bytes are compared only when the lengths are equal.
+func replacedFile(root *os.Root, name string, staged *os.File) (SaveReport, error) {
+	cur, err := root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return SaveReport{}, nil
+	}
+	if err != nil {
+		return SaveReport{}, err
+	}
+	si, err := staged.Stat()
+	if err != nil {
+		return SaveReport{}, err
+	}
+	if cur.Mode().IsRegular() && cur.Size() == si.Size() {
+		if same, err := sameFile(root, name, staged); err != nil || same {
+			return SaveReport{}, err
+		}
+	}
+	return SaveReport{Replaced: true, PrevBytes: cur.Size(), Bytes: si.Size()}, nil
 }
 
 // createStaging makes saveFile's staging file under key's run lock, after the erasure check, and

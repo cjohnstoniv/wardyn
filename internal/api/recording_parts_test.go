@@ -160,3 +160,43 @@ func TestUploadRecordingPart_RefusesAboveThePartLimit(t *testing.T) {
 		t.Errorf("refusal audit data = %v, want reason %q and the part", refused, reasonRecordingPartLimit)
 	}
 }
+
+// TestUploadRecordingPart_AuditsAReplacedPart: an upload stored over a part that held other bytes is taken, not
+// refused, and its recording.upload row carries replaced with both lengths; a new part, and the same bytes sent again,
+// carry none of it.
+func TestUploadRecordingPart_AuditsAReplacedPart(t *testing.T) {
+	rs, err := recording.NewFSStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newRecordingHarness(t, rs, nil)
+	runID := uuid.New()
+	tok := h.mintRunToken(t, runID)
+	path := "/api/v1/internal/recordings/" + runID.String() + "/parts/2"
+	newer := partsHeader + `[1.5,"o","newer and longer"]` + "\n"
+	older := partsHeader + `[1.5,"o","older"]` + "\n"
+	var rows []map[string]any
+	for _, body := range []string{newer, newer, older} {
+		if w := do(t, h.srv, http.MethodPut, path, tok, body); w.Code != http.StatusNoContent {
+			t.Fatalf("part 2: %d %s", w.Code, w.Body.String())
+		}
+	}
+	for _, ev := range h.audit.events {
+		if ev.Action == "recording.upload" {
+			var row map[string]any
+			_ = json.Unmarshal(ev.Data, &row)
+			rows = append(rows, row)
+		}
+	}
+	if len(rows) != 3 {
+		t.Fatalf("recording.upload rows = %v, want 3", rows)
+	}
+	for i, row := range rows[:2] {
+		if _, ok := row["replaced"]; ok {
+			t.Errorf("upload %d (new part, then the same bytes) row = %v, want no replaced", i+1, row)
+		}
+	}
+	if r := rows[2]; r["replaced"] != true || r["replaced_bytes"] != float64(len(newer)) || r["bytes"] != float64(len(older)) {
+		t.Errorf("shorter upload over part 2 row = %v, want replaced with replaced_bytes %d and bytes %d", r, len(newer), len(older))
+	}
+}
