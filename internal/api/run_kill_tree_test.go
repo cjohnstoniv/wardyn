@@ -125,6 +125,7 @@ type treeRunner struct {
 	*fakeRunner
 	mu    sync.Mutex
 	errs  map[string]error
+	first map[string]error // a ref's first stop answers this once, then errs decides
 	order []string
 }
 
@@ -132,6 +133,10 @@ func (r *treeRunner) KillSandbox(_ context.Context, ref string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.order = append(r.order, ref)
+	if err, ok := r.first[ref]; ok {
+		delete(r.first, ref)
+		return err
+	}
 	return r.errs[ref]
 }
 
@@ -310,12 +315,13 @@ func TestKillTreeQueuedChildIsNotTimed(t *testing.T) {
 	}
 }
 
-// A root whose own stop is still terminating, over a child whose stop is queued on its runner: the 202 says
-// confirming, and when the window ends the root's confirm writes a failure row and the kill is never timed.
+// A root whose own first stop is still terminating and whose later stops succeed, over a child whose stop stays queued
+// on its runner: the 202 says confirming, and the root's confirm, held back by the child, writes a failure row and
+// the kill is never timed. Only the child keeps the root's confirm from succeeding.
 func TestKillTreeConfirmingRootWithQueuedChildIsNotTimed(t *testing.T) {
 	g := newTreeRig(t, map[string]error{})
 	killConfirmWindow = 300 * time.Millisecond // newTreeRig's cleanup restores the shared value
-	g.rr.errs[g.ref(g.root)] = errStillTerminating
+	g.rr.first = map[string]error{g.ref(g.root): errStillTerminating}
 	g.rr.errs[g.ref(g.child)] = fmt.Errorf("offline: %w", runner.ErrPendingOnRunner)
 
 	if code, body := g.killRoot(t); code != http.StatusAccepted || body["teardown"] != "confirming" {
