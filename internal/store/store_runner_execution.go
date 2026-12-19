@@ -32,7 +32,8 @@ type RunnerExecution struct {
 // Exec/Start. Retries retain generation; a new incarnation supplies the previous
 // generation as a CAS. The existing run-operation lock serializes its entire
 // state phases with exit teardown. H3 releases this phase before waiting for
-// remote Exec/Start, then reacquires through Bind with the exact generation.
+// remote Exec/Start, then reacquires through Bind with the exact generation. A
+// generation no Exec or Start was sent for is taken back by RetractRunnerExecution.
 func (s PG) BeginRunnerExecution(ctx context.Context, runnerID, runID, previous, generation uuid.UUID, operation string) (RunnerExecution, error) {
 	var out RunnerExecution
 	if generation == uuid.Nil || (operation != runnerwire.MethodExec && operation != runnerwire.MethodStart) {
@@ -129,6 +130,65 @@ func (s PG) BindRunnerExecution(ctx context.Context, runnerID, runID, generation
 	}
 	if tag.RowsAffected() != 1 {
 		return ErrRunnerExecutionRefused
+	}
+	return commitRunWrite(ctx, tx)
+}
+
+// RetractRunnerExecution takes back generation, which BeginRunnerExecution wrote for runnerID and for which no Exec
+// or Start was sent: its caller failed before that call. prior, the row generation replaced (read under the run's
+// lock before the write; zero for none), is put back, or the row is removed when there was none, so the run's next
+// generation is not refused for this one. A row that does not hold generation (a write that never committed) is left
+// as it is. A generation that is bound, or that an exit receipt or a runner action names, is never taken back
+// (ErrRunnerExecutionRefused): it stays, and every later generation is refused, as after a Start whose outcome is
+// unknown.
+func (s PG) RetractRunnerExecution(ctx context.Context, runnerID, runID, generation uuid.UUID, prior RunnerExecution) error {
+	if generation == uuid.Nil || prior.Generation == generation || (prior.Generation != uuid.Nil && prior.ExecID == "") {
+		return ErrRunnerExecutionRefused
+	}
+	ctx, unlock, err := s.Locker().Lock(ctx, db.NewLockKey(db.RunOpLockClass, runID.String()), db.LockWait)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer rollbackRunWrite(ctx, tx)
+	if err := setRunWriteTimeout(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := runnerExecutionRun(ctx, tx, runnerID, runID); err != nil {
+		return err
+	}
+	// The row is locked before the receipts and actions are read: a runner action queued for the run reads it FOR
+	// UPDATE too (lockRunnerActionRun), so it either committed first and is seen below, or binds the restored row.
+	current, err := readRunnerExecution(ctx, tx, runID)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && current.Generation != generation) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if current.RunnerID != runnerID || current.ExecID != "" {
+		return ErrRunnerExecutionRefused
+	}
+	var named bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM runner_execution_exits WHERE run_id=$1 AND generation=$2)
+		OR EXISTS(SELECT 1 FROM runner_pending_actions WHERE run_id=$1 AND execution_generation=$2)`, runID, generation).Scan(&named); err != nil {
+		return err
+	}
+	if named {
+		return ErrRunnerExecutionRefused
+	}
+	if prior.Generation == uuid.Nil {
+		_, err = tx.Exec(ctx, `DELETE FROM runner_executions WHERE run_id=$1`, runID)
+	} else {
+		_, err = tx.Exec(ctx, `UPDATE runner_executions SET runner_id=$2,generation=$3,operation=$4,exec_id=$5 WHERE run_id=$1`,
+			runID, prior.RunnerID, prior.Generation, prior.Operation, prior.ExecID)
+	}
+	if err != nil {
+		return err
 	}
 	return commitRunWrite(ctx, tx)
 }

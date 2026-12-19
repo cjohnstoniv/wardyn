@@ -135,7 +135,14 @@ func (s *Server) runnerExecutionStore() (store.PG, error) {
 // at revive), after previous, and sends the runner the lease that carries it. operation "" issues none:
 // a run that execs nothing is leased with no generation. Both happen before the call the lease authorizes,
 // under the run's lock, so a renewal never sends an older generation after this one.
-func (s *Server) leaseRunnerExecution(ctx context.Context, run types.AgentRun, previous uuid.UUID, operation string) (runnerExecution, error) {
+//
+// Everything that can refuse the lease without writing comes first: the run and its deadline, whether its runner
+// would take a lease now, the outage terms the lease carries, and that the run's current generation is previous and
+// bound. open, when set, runs next (a revive's opening of the run's recording), so a lease refused by those leaves
+// what open changes as it was, and a failed open leaves no generation behind. Only then is the generation written
+// and the lease sent. A generation whose lease could not be sent, which no Exec or Start was then sent for, is
+// taken back (retractRunnerExecution).
+func (s *Server) leaseRunnerExecution(ctx context.Context, run types.AgentRun, previous uuid.UUID, operation string, open func(context.Context) error) (runnerExecution, error) {
 	st, err := s.runnerExecutionStore()
 	if err != nil || run.RunnerID == nil {
 		return runnerExecution{}, cmp.Or(err, store.ErrRunnerExecutionRefused)
@@ -177,16 +184,64 @@ func (s *Server) leaseRunnerExecution(ctx context.Context, run types.AgentRun, p
 	if err != nil {
 		return runnerExecution{}, err
 	}
+	terms, err := heldRead(ctx, func(ctx context.Context) (types.OutageTerms, error) { return s.runOutageTerms(ctx, run.ID) })
+	if err != nil {
+		return runnerExecution{}, err
+	}
+	var prior store.RunnerExecution
+	if operation != "" {
+		// BeginRunnerExecution's own refusal of a generation after another than previous, or after one never bound
+		// (a Start whose outcome is unknown), read first; prior is also what a retraction puts back.
+		switch cur, err := heldRead(ctx, func(ctx context.Context) (store.RunnerExecution, error) { return st.RunnerExecutionOf(ctx, run.ID) }); {
+		case err == nil:
+			prior = cur
+		case !errors.Is(err, store.ErrNotFound):
+			return runnerExecution{}, err
+		}
+		if prior.Generation != previous || (prior.Generation != uuid.Nil && prior.ExecID == "") {
+			return runnerExecution{}, store.ErrRunnerExecutionRefused
+		}
+	}
+	if open != nil {
+		if err := open(ctx); err != nil {
+			return runnerExecution{}, err
+		}
+	}
 	e := runnerExecution{runnerID: *run.RunnerID, runID: run.ID, operation: operation}
 	if operation != "" {
 		e.generation = uuid.New()
 		if _, err := heldWrite(ctx, func(ctx context.Context) (store.RunnerExecution, error) {
 			return st.BeginRunnerExecution(ctx, e.runnerID, run.ID, previous, e.generation, operation)
 		}); err != nil {
+			if errors.Is(err, store.ErrRunWriteUnsettled) {
+				s.retractRunnerExecution(ctx, st, e, prior) // its COMMIT may have landed
+			}
 			return runnerExecution{}, err
 		}
 	}
-	return e, s.sendRunnerLease(ctx, run, e.generation, renewed)
+	if err := s.sendRunnerLease(ctx, run, e.generation, renewed, terms); err != nil {
+		s.retractRunnerExecution(ctx, st, e, prior)
+		return runnerExecution{}, err
+	}
+	return e, nil
+}
+
+// retractRunnerExecution takes back e's generation, whose lease failed before any Exec or Start carried it, putting
+// prior back (store.PG.RetractRunnerExecution), so the run's next lease is not refused for a generation never used.
+// The lease may have reached the runner, but no Exec or Start is sent under a generation the organisation no longer
+// holds (dispatchedGeneration), and the run's next lease carries prior's. It runs on its own bound,
+// whatever became of ctx. If it fails, the generation stays and the run's next lease is refused, as after a Start
+// whose outcome is unknown; the failure is logged.
+func (s *Server) retractRunnerExecution(ctx context.Context, st store.PG, e runnerExecution, prior store.RunnerExecution) {
+	if e.generation == uuid.Nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), db.LockWait+heldWriteBound)
+	defer cancel()
+	if err := st.RetractRunnerExecution(ctx, e.runnerID, e.runID, e.generation, prior); err != nil {
+		slog.WarnContext(ctx, "wardynd: taking back a run's unused execution generation failed; its next start on its runner is refused",
+			slog.String("run_id", e.runID.String()), slog.Any("err", err))
+	}
 }
 
 // leaseSendable is the run's token stamp when the runner would accept its lease now, else why not. The
@@ -254,11 +309,13 @@ func leaseEnd(run types.AgentRun) *time.Time {
 }
 
 // sendRunnerLease sends the run's lease: its token stamp, the one the organisation's lapsed-token sweep
-// reads, and its end or its lifetime cap, whichever is first (leaseEnd; zero for neither). A LEASE is processed
-// before any later call on the session.
-func (s *Server) sendRunnerLease(ctx context.Context, run types.AgentRun, generation uuid.UUID, renewed time.Time) error {
+// reads, its end or its lifetime cap, whichever is first (leaseEnd; zero for neither), and terms, the run's outage
+// terms (runOutageTerms), which the caller reads before anything it writes. A LEASE is processed before any later
+// call on the session.
+func (s *Server) sendRunnerLease(ctx context.Context, run types.AgentRun, generation uuid.UUID, renewed time.Time, terms types.OutageTerms) error {
 	if p := s.runnerPeering(); p != nil && !s.runnerHeldHere(*run.RunnerID) {
-		// Only the holder sends a lease: it reads the stamp and judges it on its own clock (peerLease).
+		// Only the holder sends a lease: it reads the stamp and the outage terms itself and judges the stamp on its own
+		// clock (peerLease).
 		ctx, cancel := context.WithTimeout(ctx, leaseSendTimeout)
 		defer cancel()
 		return holderLeaseErr(p.trans.CallHolder(ctx, *run.RunnerID, remote.PeerMethodLease, peerLeaseArgs{RunID: run.ID, Generation: generation}, nil))
@@ -269,7 +326,7 @@ func (s *Server) sendRunnerLease(ctx context.Context, run types.AgentRun, genera
 			return err
 		}
 	}
-	return s.sendRunnerLeaseHere(ctx, run, generation, renewed)
+	return s.sendRunnerLeaseHereWith(ctx, run, generation, renewed, terms)
 }
 
 // holderLeaseErr maps the holder's refusal of a lease back to this package's sentinel, which reaches the caller as
@@ -287,15 +344,21 @@ func holderLeaseErr(err error) error {
 	return err
 }
 
-// sendRunnerLeaseHere sends the run's lease on this replica's session for its runner, never through another.
+// sendRunnerLeaseHere sends the run's lease on this replica's session for its runner, never through another, with the
+// outage terms it reads now.
 func (s *Server) sendRunnerLeaseHere(ctx context.Context, run types.AgentRun, generation uuid.UUID, renewed time.Time) error {
-	l := runnerwire.Lease{RunID: run.ID, ExecutionGeneration: generation, TokenRenewedAt: renewed}
-	if end := leaseEnd(run); end != nil {
-		l.EndsAt = *end
-	}
 	terms, err := heldRead(ctx, func(ctx context.Context) (types.OutageTerms, error) { return s.runOutageTerms(ctx, run.ID) })
 	if err != nil {
 		return err
+	}
+	return s.sendRunnerLeaseHereWith(ctx, run, generation, renewed, terms)
+}
+
+// sendRunnerLeaseHereWith is sendRunnerLeaseHere with the outage terms its caller read.
+func (s *Server) sendRunnerLeaseHereWith(ctx context.Context, run types.AgentRun, generation uuid.UUID, renewed time.Time, terms types.OutageTerms) error {
+	l := runnerwire.Lease{RunID: run.ID, ExecutionGeneration: generation, TokenRenewedAt: renewed}
+	if end := leaseEnd(run); end != nil {
+		l.EndsAt = *end
 	}
 	if !terms.IsDefault() {
 		l.OutageAllowanceS, l.OutageStrict = terms.AllowanceSec, terms.Strict
@@ -380,7 +443,11 @@ func (s *Server) renewRunnerLeaseHeld(ctx context.Context, st store.PG, run type
 	case !errors.Is(err, store.ErrNotFound):
 		return err
 	}
-	return s.sendRunnerLease(ctx, run, generation, renewed)
+	terms, err := heldRead(ctx, func(ctx context.Context) (types.OutageTerms, error) { return s.runOutageTerms(ctx, run.ID) })
+	if err != nil {
+		return err
+	}
+	return s.sendRunnerLease(ctx, run, generation, renewed, terms)
 }
 
 // releaseRunnerLeases re-leases every live run of a runner whose session just became READY. A runner keeps
@@ -608,7 +675,7 @@ func (s *Server) leaseRunOnRunner(ctx context.Context, run types.AgentRun) (runn
 	if run.Task != "" && !run.Interactive {
 		operation = runnerwire.MethodExec
 	}
-	e, err := s.leaseRunnerExecution(ctx, run, uuid.Nil, operation)
+	e, err := s.leaseRunnerExecution(ctx, run, uuid.Nil, operation, nil)
 	if err != nil {
 		return runnerExecution{}, fmt.Errorf("lease the run to its runner: %w", err)
 	}
@@ -616,8 +683,10 @@ func (s *Server) leaseRunOnRunner(ctx context.Context, run types.AgentRun) (runn
 }
 
 // startRunOnRunner is revive's Start of a stopped agent on a runner: a fresh generation after the run's
-// current one, sent in a lease first, carried by the Start, and bound from its result.
-func (s *Server) startRunOnRunner(ctx context.Context, starter runner.SandboxStarter, run types.AgentRun) error {
+// current one, sent in a lease first, carried by the Start, and bound from its result. open runs inside the lease,
+// after its checks and before the generation is written (leaseRunnerExecution). A Start that fails is not taken
+// back: it may have reached the runner, so the generation stays unbound and the run's next Start is refused.
+func (s *Server) startRunOnRunner(ctx context.Context, starter runner.SandboxStarter, run types.AgentRun, open func(context.Context) error) error {
 	st, err := s.runnerExecutionStore()
 	if err != nil {
 		return err
@@ -629,7 +698,7 @@ func (s *Server) startRunOnRunner(ctx context.Context, starter runner.SandboxSta
 	case !errors.Is(err, store.ErrNotFound):
 		return err
 	}
-	e, err := s.leaseRunnerExecution(ctx, run, previous, runnerwire.MethodStart)
+	e, err := s.leaseRunnerExecution(ctx, run, previous, runnerwire.MethodStart, open)
 	if err != nil {
 		return err
 	}
@@ -657,12 +726,14 @@ func (s *Server) startRevivedAgent(ctx context.Context, starter runner.SandboxSt
 	if err != nil {
 		return err
 	}
-	// The started agent's recorder begins a new cast: the stopped agent's seal must not stand for it.
-	if err := s.unsealRunRecording(ctx, run); err != nil {
-		return err
-	}
+	// The started agent's recorder begins a new cast: the stopped agent's seal must not stand for it. On a runner the
+	// cast is opened inside the lease, after the checks that can refuse it, so a lease they refuse leaves the seal.
+	unseal := func(ctx context.Context) error { return s.unsealRunRecording(ctx, run) }
 	if run.RunnerID != nil {
-		return s.startRunOnRunner(ctx, starter, run)
+		return s.startRunOnRunner(ctx, starter, run, unseal)
+	}
+	if err := unseal(ctx); err != nil {
+		return err
 	}
 	return starter.StartSandbox(ctx, run.SandboxRef)
 }
