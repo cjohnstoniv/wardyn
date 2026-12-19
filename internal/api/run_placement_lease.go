@@ -177,7 +177,7 @@ func (s *Server) leaseRunnerExecution(ctx context.Context, run types.AgentRun, p
 		return runnerExecution{}, err
 	}
 	defer unlock()
-	run, renewed, terms, prior, err := s.leaseChecks(ctx, st, run, previous, operation)
+	run, row, prior, err := s.leaseChecks(ctx, st, run, previous, operation)
 	if err != nil {
 		return runnerExecution{}, err
 	}
@@ -194,7 +194,7 @@ func (s *Server) leaseRunnerExecution(ctx context.Context, run types.AgentRun, p
 			return runnerExecution{}, err
 		}
 	}
-	if err := s.sendRunnerLease(ctx, run, e.generation, renewed, terms); err != nil {
+	if err := s.sendRunnerLease(ctx, st, run, row, e.generation); err != nil {
 		release()
 		s.retractRunnerExecution(ctx, st, e)
 		return runnerExecution{}, err
@@ -210,15 +210,17 @@ func (s *Server) leasePreflight(ctx context.Context, st store.PG, run types.Agen
 		return err
 	}
 	defer unlock()
-	_, _, _, _, err = s.leaseChecks(ctx, st, run, previous, operation)
+	_, _, _, err = s.leaseChecks(ctx, st, run, previous, operation)
 	return err
 }
 
 // leaseChecks reads, under the run's lock, everything that refuses the run's lease before anything is written. It
-// returns the run with its state and deadlines as they stand now, the token stamp and the outage terms the lease
-// carries, and, for an operation, the run's current execution: what a retraction puts back.
-func (s *Server) leaseChecks(ctx context.Context, st store.PG, run types.AgentRun, previous uuid.UUID, operation string) (types.AgentRun, time.Time, types.OutageTerms, store.RunnerExecution, error) {
+// returns the run with its state and deadlines as they stand now, the runner its row names (uuid.Nil for none), which
+// the lease's send checks again (sendRunnerLeaseHere), and, for an operation, the run's current execution: what a
+// retraction puts back.
+func (s *Server) leaseChecks(ctx context.Context, st store.PG, run types.AgentRun, previous uuid.UUID, operation string) (types.AgentRun, uuid.UUID, store.RunnerExecution, error) {
 	var none store.RunnerExecution
+	var row uuid.UUID
 	if operation == runnerwire.MethodStart {
 		// A Start is sent only on the run's deadline as it stands when this runs, on the database's clock
 		// (reviveDeadlineHolds), and this runs again after the slot and lock waits: an end shortened since the
@@ -226,12 +228,12 @@ func (s *Server) leaseChecks(ctx context.Context, st store.PG, run types.AgentRu
 		// the current end.
 		fresh, err := heldRead(ctx, func(ctx context.Context) (types.AgentRun, error) { return s.reviveDeadlineHolds(ctx, run.ID) })
 		if err != nil {
-			return run, time.Time{}, types.OutageTerms{}, none, err
+			return run, uuid.Nil, none, err
 		}
 		if fresh.RunnerID == nil || *fresh.RunnerID != *run.RunnerID {
-			return run, time.Time{}, types.OutageTerms{}, none, store.ErrRunnerExecutionRefused // the run left this runner while the start waited
+			return run, uuid.Nil, none, store.ErrRunnerExecutionRefused // the run left this runner while the start waited
 		}
-		run = fresh
+		run, row = fresh, *fresh.RunnerID
 	} else {
 		// The caller's copy may be older than a cancel or an end change, and a move's names the destination
 		// runner, which the row does not yet: the state and both deadlines are read again under the lock, so a
@@ -239,20 +241,20 @@ func (s *Server) leaseChecks(ctx context.Context, st store.PG, run types.AgentRu
 		// stays the caller's.
 		cur, err := heldRead(ctx, func(ctx context.Context) (types.AgentRun, error) { return st.GetRun(ctx, run.ID) })
 		if err != nil {
-			return run, time.Time{}, types.OutageTerms{}, none, err
+			return run, uuid.Nil, none, err
 		}
 		run.State, run.EndsAt, run.LifetimeCapAt = cur.State, cur.EndsAt, cur.LifetimeCapAt
+		row = rowRunner(cur)
 	}
-	renewed, err := heldRead(ctx, func(ctx context.Context) (time.Time, error) { return s.leaseSendable(ctx, st, run) })
-	if err != nil {
-		return run, time.Time{}, types.OutageTerms{}, none, err
+	if _, err := heldRead(ctx, func(ctx context.Context) (time.Time, error) { return s.leaseSendable(ctx, st, run) }); err != nil {
+		return run, uuid.Nil, none, err
 	}
-	terms, err := heldRead(ctx, func(ctx context.Context) (types.OutageTerms, error) { return s.runOutageTerms(ctx, run.ID) })
-	if err != nil {
-		return run, time.Time{}, types.OutageTerms{}, none, err
+	// Read here so a failed read refuses the lease before its generation is written; the send reads them again.
+	if _, err := heldRead(ctx, func(ctx context.Context) (types.OutageTerms, error) { return s.runOutageTerms(ctx, run.ID) }); err != nil {
+		return run, uuid.Nil, none, err
 	}
 	if operation == "" {
-		return run, renewed, terms, none, nil
+		return run, row, none, nil
 	}
 	// Each refusal BeginRunnerExecution would make, read with the same predicate: the runner, the run's state and
 	// lost mark, an unsettled runner action, a current generation other than previous or never bound (a Start whose
@@ -261,9 +263,17 @@ func (s *Server) leaseChecks(ctx context.Context, st store.PG, run types.AgentRu
 		return st.RunnerExecutionAdmits(ctx, *run.RunnerID, run.ID, previous)
 	})
 	if err != nil {
-		return run, time.Time{}, types.OutageTerms{}, none, err
+		return run, uuid.Nil, none, err
 	}
-	return run, renewed, terms, prior, nil
+	return run, row, prior, nil
+}
+
+// rowRunner is the runner run's row names, uuid.Nil for none.
+func rowRunner(run types.AgentRun) uuid.UUID {
+	if run.RunnerID == nil {
+		return uuid.Nil
+	}
+	return *run.RunnerID
 }
 
 // retractRunnerExecution takes back e's generation, which no Exec or Start carried, putting e.prior back
@@ -349,11 +359,10 @@ func leaseEnd(run types.AgentRun) *time.Time {
 	return run.EndsAt
 }
 
-// sendRunnerLease sends the run's lease: its token stamp, the one the organisation's lapsed-token sweep
-// reads, its end or its lifetime cap, whichever is first (leaseEnd; zero for neither), and terms, the run's outage
-// terms (runOutageTerms), which the caller reads before anything it writes. A LEASE is processed before any later
-// call on the session.
-func (s *Server) sendRunnerLease(ctx context.Context, run types.AgentRun, generation uuid.UUID, renewed time.Time, terms types.OutageTerms) error {
+// sendRunnerLease sends the run's lease, carrying generation, to the runner run names, by the replica holding that
+// runner's session (sendRunnerLeaseHere). row is the runner the caller read in the run's row. A LEASE is processed
+// before any later call on the session.
+func (s *Server) sendRunnerLease(ctx context.Context, st store.PG, run types.AgentRun, row, generation uuid.UUID) error {
 	if p := s.runnerPeering(); p != nil && !s.runnerHeldHere(*run.RunnerID) {
 		// Only the holder sends a lease: it reads the stamp and the outage terms itself and judges the stamp on its own
 		// clock (peerLease).
@@ -361,13 +370,7 @@ func (s *Server) sendRunnerLease(ctx context.Context, run types.AgentRun, genera
 		defer cancel()
 		return holderLeaseErr(p.trans.CallHolder(ctx, *run.RunnerID, remote.PeerMethodLease, peerLeaseArgs{RunID: run.ID, Generation: generation}, nil))
 	}
-	// Judged again now, peering or not: the session may have come here after leaseSendable left the judging to
-	// another replica, and time has passed since leaseSendable judged it (a revive opens the run's recording in
-	// between, leaseRunnerExecution).
-	if err := s.leaseInTime(run, renewed); err != nil {
-		return err
-	}
-	return s.sendRunnerLeaseHereWith(ctx, run, generation, renewed, terms)
+	return s.sendRunnerLeaseHere(ctx, st, run, row, generation)
 }
 
 // holderLeaseErr maps the holder's refusal of a lease back to this package's sentinel, which reaches the caller as
@@ -389,20 +392,44 @@ func holderLeaseErr(err error) error {
 	return err
 }
 
-// sendRunnerLeaseHere sends the run's lease on this replica's session for its runner, never through another, with the
-// outage terms it reads now.
-func (s *Server) sendRunnerLeaseHere(ctx context.Context, run types.AgentRun, generation uuid.UUID, renewed time.Time) error {
+// sendRunnerLeaseHere sends the run's lease on this replica's session for the runner run names, never through
+// another. Every lease this replica sends for the run, its own or one a peer asked for (peerHolderAnswer), takes the
+// run's turn (takeRunLeaseSend), and only inside it is the lease formed, from the run as it stands then: its state,
+// end and lifetime cap (leaseEnd, the earlier; zero for neither), its token stamp, the one the organisation's
+// lapsed-token sweep reads, and its outage terms (runOutageTerms), judged as leaseSendable judges them on this
+// server's clock, with generation judged by leaseGenerationCurrent. A sender held up behind a newer lease, or past a
+// take-back of its generation, so never replaces that lease with an older end or generation. The run's row must
+// still name row, the runner the caller read there; the lease goes to the runner run names, which for a move's
+// destination the row does not name yet.
+func (s *Server) sendRunnerLeaseHere(ctx context.Context, st store.PG, run types.AgentRun, row, generation uuid.UUID) error {
+	turnCtx, cancel := context.WithTimeout(ctx, leaseSendTimeout)
+	defer cancel()
+	release, err := s.takeRunLeaseSend(turnCtx, run.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	cur, err := heldRead(ctx, func(ctx context.Context) (types.AgentRun, error) { return st.GetRun(ctx, run.ID) })
+	if err != nil {
+		return err
+	}
+	if rowRunner(cur) != row {
+		return errRunnerNotReady // the run left the runner it was read on: its lease is never sent there
+	}
+	cur.RunnerID = run.RunnerID
+	renewed, err := heldRead(ctx, func(ctx context.Context) (time.Time, error) { return s.leaseSendable(ctx, st, cur) })
+	if err != nil {
+		return err
+	}
 	terms, err := heldRead(ctx, func(ctx context.Context) (types.OutageTerms, error) { return s.runOutageTerms(ctx, run.ID) })
 	if err != nil {
 		return err
 	}
-	return s.sendRunnerLeaseHereWith(ctx, run, generation, renewed, terms)
-}
-
-// sendRunnerLeaseHereWith is sendRunnerLeaseHere with the outage terms its caller read.
-func (s *Server) sendRunnerLeaseHereWith(ctx context.Context, run types.AgentRun, generation uuid.UUID, renewed time.Time, terms types.OutageTerms) error {
+	if err := s.leaseGenerationCurrent(ctx, st, cur, generation); err != nil {
+		return err
+	}
 	l := runnerwire.Lease{RunID: run.ID, ExecutionGeneration: generation, TokenRenewedAt: renewed}
-	if end := leaseEnd(run); end != nil {
+	if end := leaseEnd(cur); end != nil {
 		l.EndsAt = *end
 	}
 	if !terms.IsDefault() {
@@ -413,20 +440,9 @@ func (s *Server) sendRunnerLeaseHereWith(ctx context.Context, run types.AgentRun
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, leaseSendTimeout)
-	defer cancel()
-	// Every lease this replica sends for the run, its own or one a peer asked for (peerHolderAnswer), takes the run's
-	// turn, and its generation is judged inside it: a sender delayed past a take-back and a newer lease is refused
-	// instead of replacing that lease on the runner, which would then refuse the newer generation's call.
-	release, err := s.takeRunLeaseSend(ctx, run.ID)
-	if err != nil {
-		return err
-	}
-	defer release()
-	if err := s.leaseGenerationCurrent(ctx, run, generation); err != nil {
-		return err
-	}
-	return s.runnerEndpoint(*run.RunnerID).link.Send(ctx, runnerwire.Frame{Type: runnerwire.TypeLease, Payload: payload})
+	sendCtx, cancelSend := context.WithTimeout(ctx, leaseSendTimeout)
+	defer cancelSend()
+	return s.runnerEndpoint(*run.RunnerID).link.Send(sendCtx, runnerwire.Frame{Type: runnerwire.TypeLease, Payload: payload})
 }
 
 // runLeaseSend is one run's lease-send turn on this replica. The send holds it until the link has written the frame
@@ -470,11 +486,7 @@ func (s *Server) takeRunLeaseSend(ctx context.Context, runID uuid.UUID) (release
 // one, or, for a lease with none, the run has no generation on this runner still waiting for its Exec or Start. A
 // lease that carries none while the run has an older generation, or one on another runner (a move's destination), is
 // sent as before.
-func (s *Server) leaseGenerationCurrent(ctx context.Context, run types.AgentRun, generation uuid.UUID) error {
-	st, err := s.runnerExecutionStore()
-	if err != nil {
-		return err
-	}
+func (s *Server) leaseGenerationCurrent(ctx context.Context, st store.PG, run types.AgentRun, generation uuid.UUID) error {
 	var cur store.RunnerExecution
 	switch got, err := heldRead(ctx, func(ctx context.Context) (store.RunnerExecution, error) { return st.RunnerExecutionOf(ctx, run.ID) }); {
 	case err == nil:
@@ -550,8 +562,7 @@ func (s *Server) renewRunnerLeaseHeld(ctx context.Context, st store.PG, run type
 	if run.Placement != types.PlacementLocal || run.RunnerID == nil {
 		return nil
 	}
-	renewed, err := heldRead(ctx, func(ctx context.Context) (time.Time, error) { return s.leaseSendable(ctx, st, run) })
-	if err != nil {
+	if _, err := heldRead(ctx, func(ctx context.Context) (time.Time, error) { return s.leaseSendable(ctx, st, run) }); err != nil {
 		return err
 	}
 	var generation uuid.UUID
@@ -561,11 +572,7 @@ func (s *Server) renewRunnerLeaseHeld(ctx context.Context, st store.PG, run type
 	case !errors.Is(err, store.ErrNotFound):
 		return err
 	}
-	terms, err := heldRead(ctx, func(ctx context.Context) (types.OutageTerms, error) { return s.runOutageTerms(ctx, run.ID) })
-	if err != nil {
-		return err
-	}
-	return s.sendRunnerLease(ctx, run, generation, renewed, terms)
+	return s.sendRunnerLease(ctx, st, run, *run.RunnerID, generation)
 }
 
 // releaseRunnerLeases re-leases every live run of a runner whose session just became READY. A runner keeps

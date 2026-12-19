@@ -53,7 +53,7 @@ func TestPG_RunnerLease_ReviveStartReReadsTheEndAfterTheSlotWait(t *testing.T) {
 		{"current_end_in_the_lease", "ends_at = now() + interval '30 minutes'", "", "ends_at", false, false},
 		{"cap_without_end_in_the_lease", "ends_at = NULL, lifetime_cap_at = now() + interval '30 minutes'", "", "lifetime_cap_at", false, false},
 		{"cap_passes_during_the_slot_wait", "", "ends_at = NULL, lifetime_cap_at = now() - interval '1 second'", "", true, false},
-		{"end_inside_the_lease_skew", "ends_at = now() + interval '2 seconds'", "", "", true, true},
+		{"end_inside_the_lease_skew", "ends_at = now() + interval '4 seconds'", "", "", true, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newRunnerLeaseFixture(t)

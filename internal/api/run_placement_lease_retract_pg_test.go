@@ -374,3 +374,127 @@ func TestPG_RunnerLease_ConcurrentDelayedHolderLeaseAfterATakeBackIsRefused(t *t
 		}
 	}
 }
+
+// lastLeaseOf is the last LEASE frame the runner received for run, once more than seen of them have arrived.
+func (f *runnerLeaseFixture) lastLeaseOf(t *testing.T, run uuid.UUID, seen int) runnerwire.Lease {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); f.leaseFramesOf(run) <= seen; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the lease never reached the runner")
+		}
+	}
+	f.leaseMu.Lock()
+	defer f.leaseMu.Unlock()
+	var last runnerwire.Lease
+	for _, l := range f.leaseFrames {
+		if l.RunID == run {
+			last = l
+		}
+	}
+	return last
+}
+
+// A lease held up with an old copy of the run (a holder's answer that read the run before a local extension of its
+// end went out under the same generation) is formed in the run's lease-send turn from the run as it stands then: the
+// runner is left with the extended end, not the old one.
+func TestPG_RunnerLease_HeldUpLeaseCarriesTheEndAsItStandsInItsTurn(t *testing.T) {
+	f := newRunnerLeaseFixture(t)
+	run := f.localRun(t, 0)
+	f.running(t, &run, nil)
+	e := f.placed(t, &run)
+	if _, err := f.st.Pool.Exec(f.ctx, "UPDATE agent_runs SET ends_at = now() + interval '1 hour', lifetime_cap_at = now() + interval '3 hours' WHERE id = $1", run.ID); err != nil {
+		t.Fatal(err)
+	}
+	old, err := f.st.GetRun(f.ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.Pool.Exec(f.ctx, "UPDATE agent_runs SET ends_at = now() + interval '2 hours' WHERE id = $1", run.ID); err != nil {
+		t.Fatal(err)
+	}
+	extended, err := f.st.GetRun(f.ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The local extension's lease goes out and is taken first.
+	if err := f.srv.renewRunnerLease(f.ctx, extended, leaseWait); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.leaseEnd(run.ID, *extended.EndsAt); !got.Equal(*extended.EndsAt) {
+		t.Fatalf("the runner's end after the extension = %v, want %v", got, *extended.EndsAt)
+	}
+	seen := f.leaseFramesOf(run.ID)
+	// The held-up lease, of the same generation, from the copy read before the extension.
+	if err := f.srv.sendRunnerLeaseHere(f.ctx, f.st, old, *old.RunnerID, e.generation); err != nil {
+		t.Fatal(err)
+	}
+	if last := f.lastLeaseOf(t, run.ID, seen); !last.EndsAt.Equal(*extended.EndsAt) || last.ExecutionGeneration != e.generation {
+		t.Fatalf("the held-up lease carried end %v generation %v, want the extended %v (not %v) and %v",
+			last.EndsAt, last.ExecutionGeneration, *extended.EndsAt, *old.EndsAt, e.generation)
+	}
+}
+
+// A holder's answer to a peer's lease with no generation is sent unless the run has a generation on this runner
+// still waiting for its Start or Exec: none, a bound one, or a waiting one on another runner (a move's source) let
+// it through.
+func TestPG_RunnerLease_HolderLeaseWithNoGenerationIsRefusedOnlyOverAWaitingOne(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		edit string // the run's execution row as the answer finds it, from G1 bound; $2, when named, is another runner
+		sent bool
+	}{
+		{"no_row", "DELETE FROM runner_executions WHERE run_id = $1", true},
+		{"bound", "", true},
+		{"unbound_here", "UPDATE runner_executions SET exec_id = '' WHERE run_id = $1", false},
+		{"unbound_on_another_runner", "UPDATE runner_executions SET exec_id = '', runner_id = $2 WHERE run_id = $1", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newRunnerLeaseFixture(t)
+			run := f.localRun(t, 0)
+			f.running(t, &run, nil)
+			f.placed(t, &run)
+			if c.edit != "" {
+				args := []any{run.ID}
+				if strings.Contains(c.edit, "$2") {
+					other, _ := registeredLeaseRunner(t, f.ctx, f.st)
+					args = append(args, other.ID)
+				}
+				if _, err := f.st.Pool.Exec(f.ctx, c.edit, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			raw, err := json.Marshal(peerLeaseArgs{RunID: run.ID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen := f.leaseFramesOf(run.ID)
+			_, err = f.srv.peerHolderAnswer(f.rn.ID, remote.PeerMethodLease)(f.ctx, raw)
+			if !c.sent {
+				if !errors.Is(err, store.ErrRunnerExecutionRefused) {
+					t.Fatalf("answer = %v, want refused", err)
+				}
+				if n := f.leaseFramesOf(run.ID) - seen; n != 0 {
+					t.Fatalf("%d lease frames sent for the refused answer, want 0", n)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("answer = %v, want sent", err)
+			}
+			if last := f.lastLeaseOf(t, run.ID, seen); last.ExecutionGeneration != uuid.Nil {
+				t.Fatalf("the lease carried generation %v, want none", last.ExecutionGeneration)
+			}
+		})
+	}
+}
+
+// An older holder's refusal of a lease past its run's end, sent with the message as it read before, still reaches the
+// caller as errRunnerLeaseEnded.
+func TestRunnerLease_HolderLeaseErrMapsTheEarlierEndedMessage(t *testing.T) {
+	if err := holderLeaseErr(&runnerwire.Error{Message: "the run's end passed before its lease reached its runner"}); !errors.Is(err, errRunnerLeaseEnded) {
+		t.Fatalf("holderLeaseErr(earlier message) = %v, want errRunnerLeaseEnded", err)
+	}
+	if err := holderLeaseErr(&runnerwire.Error{Message: errRunnerLeaseEnded.Error()}); !errors.Is(err, errRunnerLeaseEnded) {
+		t.Fatalf("holderLeaseErr(current message) = %v, want errRunnerLeaseEnded", err)
+	}
+}
