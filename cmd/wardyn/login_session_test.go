@@ -331,13 +331,13 @@ func (f *signInOrg) getRun(w http.ResponseWriter, r *http.Request) {
 }
 
 // refuseBearer is the server's 401 for no bearer (sign_in_required) or one it does not know, such as an
-// ended session's revoked token (the admin-token fallback's admin_token_not_configured).
+// ended session's revoked token (token_revoked_or_unknown).
 func (f *signInOrg) refuseBearer(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Authorization") == "" {
 		refuseFake(w, 401, "sign_in_required", "missing bearer token")
 		return
 	}
-	refuseFake(w, 401, "admin_token_not_configured", "admin token not configured; public API disabled")
+	refuseFake(w, 401, "token_revoked_or_unknown", "This token is revoked, expired or unknown, or its owner can no longer use it")
 }
 
 func (f *signInOrg) me(w http.ResponseWriter, r *http.Request) {

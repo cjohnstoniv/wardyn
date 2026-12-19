@@ -20,6 +20,11 @@ const (
 	reasonMissingBearerToken       = "missing_bearer_token"
 	reasonInvalidAdminToken        = "invalid_admin_token"
 	reasonAdminTokenRateLimited    = "admin_token_rate_limited" // too many failed admin token guesses from this address (429, Retry-After: 10)
+	// reasonTokenRevokedOrUnknown is the one 401 of a bearer with a minted token's prefix that no live token
+	// matched (mintedBearer): unknown, revoked or expired, or its owner suspended, deactivated or cut off. One
+	// reason for every cause, so it never tells a token that once existed from one that never did; the auth.fail
+	// row carries the precise reason where the token check published one.
+	reasonTokenRevokedOrUnknown = "token_revoked_or_unknown"
 	// reasonIdentityProviderNotConfigured is shared by internalAuth and
 	// internalAuthGroundtruth: the identical cause (no embedded identity
 	// provider wired) refuses both the run-token and the sensor-token chains.

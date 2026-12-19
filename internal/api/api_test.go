@@ -949,6 +949,48 @@ func TestAdminAuthDisabledWhenNoToken(t *testing.T) {
 	}
 }
 
+// A bearer with a minted token's prefix that no live token matches is told its token is revoked or unknown,
+// with or without an admin token, and its auth.fail row says so; any other bearer keeps the admin token's answer,
+// and the admin token itself still authenticates whatever its prefix.
+func TestAdminAuthMintedBearerIsRevokedOrUnknown(t *testing.T) {
+	const adminToken = "wdn_the-admin-token"
+	for _, admin := range []string{"", adminToken} {
+		other := reasonAdminTokenNotConfigured
+		if admin != "" {
+			other = reasonInvalidAdminToken
+		}
+		for i, c := range []struct{ bearer, want string }{
+			{apiTokenPrefix + "unknown", reasonTokenRevokedOrUnknown},
+			{controllerTokenPrefix + "unknown", reasonTokenRevokedOrUnknown},
+			{delegatedTokenPrefix + "unknown", reasonTokenRevokedOrUnknown},
+			{"anything", other},
+		} {
+			rec := &recRecorder{}
+			srv := New(Config{Identity: mustIDP(t), Approvals: newFakeApprovals(), Broker: &fakeBroker{}, Audit: rec,
+				AdminToken: admin, DefaultPolicy: types.RunPolicySpec{MinConfinementClass: types.CC2}})
+			w := adminGet(t, srv, "198.51.100."+string(rune('1'+i))+":4000", c.bearer) // one peer each: no guess budget shared
+			if w.Code != http.StatusUnauthorized || decodeErrorBody(t, w).Reason != c.want {
+				t.Errorf("admin %q, bearer %q: %d %s, want 401 %s", admin, c.bearer, w.Code, w.Body, c.want)
+			}
+			var reasons []any
+			for _, ev := range rec.snapshot() {
+				var data map[string]any
+				if ev.Action == "auth.fail" && json.Unmarshal(ev.Data, &data) == nil {
+					reasons = append(reasons, data["reason"])
+				}
+			}
+			if len(reasons) != 1 || reasons[0] != c.want {
+				t.Errorf("admin %q, bearer %q: auth.fail reasons %v, want [%s]", admin, c.bearer, reasons, c.want)
+			}
+		}
+	}
+	srv := New(Config{Identity: mustIDP(t), Approvals: newFakeApprovals(), Broker: &fakeBroker{}, Audit: &recRecorder{},
+		AdminToken: adminToken, DefaultPolicy: types.RunPolicySpec{MinConfinementClass: types.CC2}})
+	if w := adminGet(t, srv, "198.51.100.9:4000", adminToken); w.Code == http.StatusUnauthorized {
+		t.Errorf("the admin token with a minted prefix: %d %s, want it past authentication", w.Code, w.Body)
+	}
+}
+
 func TestInternalAuthRejectsBadToken(t *testing.T) {
 	h := newHarness(t)
 	body := `{"request":{"host":"x"},"decision":"allow"}`

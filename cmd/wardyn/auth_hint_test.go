@@ -58,6 +58,8 @@ func TestUnauthorizedHint(t *testing.T) {
 		{"sign_in_required", "false", signInBefore, 1},
 		{"sign_in_required", "", signInBefore, 1},
 		{"sign_in_required", "404", signInBefore, 1},
+		{"token_revoked_or_unknown", "true", unknownCLI, 1},
+		{"token_revoked_or_unknown", "false", unknown, 1},
 		{"admin_token_not_configured", "true", unknownCLI, 1},
 		{"admin_token_not_configured", "false", unknown, 1},
 		{"admin_token_not_configured", "", unknown, 1},
