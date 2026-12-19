@@ -30,6 +30,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/recording"
 	"github.com/cjohnstoniv/wardyn/internal/recording/recordingtest"
+	"github.com/cjohnstoniv/wardyn/internal/testutil"
 )
 
 // pgPool connects + migrates against the live substrate named by
@@ -517,7 +518,9 @@ func TestPGStore_FailedCompareKeepsTheRowLocked(t *testing.T) {
 	if _, err := tx.Exec(ctx, `SELECT 1`); err != nil {
 		t.Fatalf("the save's transaction did not go on: %v", err)
 	}
-	sweep, err := pool.Begin(ctx)
+	// The sweep runs on a session of its own: a second acquire from this goroutine while tx holds its connection
+	// trips WARDYN_TEST_POOL_GUARD.
+	sweep, err := testutil.PGConn(t, pool).Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
