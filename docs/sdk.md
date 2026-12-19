@@ -314,6 +314,8 @@ fmt.Println(out.Output, out.Truncated, out.Complete, out.Source)
   the new cast is open, or by the rules above once the new cast is marked.
   `recording` output that filled an incomplete `stdout` is never flushed, since a complete `stdout` capture may
   still replace it.
+  Nor is `incomplete` `stdout`, which a kill can leave: another replica's complete capture, or the recording, may
+  still replace it. After a kill, wait for `complete`, true once the final row is stored.
   `flushed` returns to false only through an audited step: output that arrived after the row was stored marks the
   row `incomplete` and its `run.output.finalize` audit row carries `late_write`; a new cast's part `1` over a
   marked recording carries `late_write` on its `recording.upload` audit row; and a start of the run's agent is
