@@ -6,8 +6,12 @@ package api
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -159,6 +163,56 @@ func TestPrewrappedRunImage_SameDigestOtherSpelling(t *testing.T) {
 			t.Errorf("%s: row %+v, refusal %+v; want %s: %q", tc.name, pw, refusal, reasonPrewrappedImageNotRegistered, tc.refusal)
 		case tc.runs == "" && tc.refusal == "" && (pw != nil || refusal != nil):
 			t.Errorf("%s: row %+v, refusal %+v; want a miss", tc.name, pw, refusal)
+		}
+	}
+}
+
+// prewrapAttachStore is prewrapDigestStore, recording the base image rows a workspace write upserts.
+type prewrapAttachStore struct {
+	prewrapDigestStore
+	upserted []types.BaseImageEntry
+}
+
+func (s *prewrapAttachStore) UpsertBaseImage(_ context.Context, b types.BaseImageEntry) (types.BaseImageEntry, error) {
+	s.upserted = append(s.upserted, b)
+	return b, nil
+}
+
+// A workspace attaches only to a prewrapped row spelled exactly as its base image. A registry image under a
+// sibling spelling of a ready row's digest keeps its own row, as typed; a prewrapped base naming only a sibling
+// spelling is not registered.
+func TestUpsertAndAttach_PrewrappedOnlyByExactSpelling(t *testing.T) {
+	d := "@sha256:" + strings.Repeat("ab", 32)
+	bare := types.BaseImageEntry{ID: uuid.New(), Kind: types.BaseImageKindPrewrapped, Image: "ghcr.io/acme/agent" + d,
+		Check: &types.BaseImageCheck{Status: types.BaseImageCheckReady, AcceptedArches: []string{"amd64"}}}
+	typed := "ghcr.io/acme/agent:1" + d
+	for _, tc := range []struct {
+		name, kind, image, stored string
+		attached                  bool
+		err                       error
+	}{
+		{"the exact prewrapped spelling", types.BaseImageKindPrewrapped, bare.Image, "", true, nil},
+		{"the exact spelling as a registry image", "registry", bare.Image, "", true, nil},
+		{"a registry image under a sibling spelling", "registry", typed, typed, false, nil},
+		{"a prewrapped base under a sibling spelling", types.BaseImageKindPrewrapped, typed, "", false, errPrewrappedNotRegistered},
+	} {
+		h := newHarness(t)
+		st := &prewrapAttachStore{prewrapDigestStore: prewrapDigestStore{rows: []types.BaseImageEntry{bare}}}
+		_, id, err := New(baseTestConfig(h, st)).upsertAndAttach(httptest.NewRequest(http.MethodPost, "/", nil), nil,
+			&types.WorkspaceBaseImage{Kind: tc.kind, Image: tc.image}, nil)
+		if !errors.Is(err, tc.err) {
+			t.Errorf("%s: err %v, want %v", tc.name, err, tc.err)
+			continue
+		}
+		if attached := id != nil && *id == bare.ID; attached != tc.attached {
+			t.Errorf("%s: attached to the ready row = %v, want %v", tc.name, attached, tc.attached)
+		}
+		var stored string
+		if len(st.upserted) == 1 {
+			stored = st.upserted[0].Image
+		}
+		if stored != tc.stored || len(st.upserted) > 1 {
+			t.Errorf("%s: upserted %+v, want a row for %q", tc.name, st.upserted, tc.stored)
 		}
 	}
 }

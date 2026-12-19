@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
+	"github.com/cjohnstoniv/wardyn/internal/authz"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -238,6 +239,31 @@ func TestImageDigestRule_WorkspaceSeedImage(t *testing.T) {
 	// An operator launching a member-owned workspace is not bound.
 	if ref := s.seededImageRefusal(governReq(operatorCtx(capSub, capEmail, oidc.RoleAdmin)), memberSeed, digestTagRef); ref != nil {
 		t.Errorf("an operator was bound by the digest rule at the seed: %+v", ref)
+	}
+}
+
+// An exact image grant on the spelling a member typed admits that spelling at both doors: the explicit run and the
+// launch of a workspace saved with it, which keeps its own spelling (readyPrewrappedBase). The bare spelling of the
+// same digest, the row such a workspace once attached to, is another grant value and is refused at both.
+func TestImageGrant_TypedSpellingGovernsBothDoors(t *testing.T) {
+	s := digestRuleServer(&capStore{
+		site:   digestRuleSite(true),
+		enf:    map[string]bool{capImage: true},
+		grants: []types.CapabilityGrant{grant(types.CapabilitySubjectAll, "", capImage, digestBothRef, types.CapabilityAllow)},
+	}, false)
+	member := memberCtx(nil)
+	seed := workspaceSeed{imageOpen: true, imageOwner: "member-sub"}
+	imageRefusal := func(r *runRefusal) bool {
+		return r != nil && r.decision != nil && r.decision.Reason == authz.ReasonBYOIUser && r.decision.Target == "runs.image"
+	}
+	for image, admitted := range map[string]bool{digestBothRef: true, digestPinnedRef: false} {
+		if _, refusal := s.runRequestGovernance(governReq(member), createRunRequest{Image: image}); imageRefusal(refusal) == admitted ||
+			isDigestRefusal(refusal) {
+			t.Errorf("explicit run of %s: refusal %+v, want admitted %v", image, refusal, admitted)
+		}
+		if ref := s.seededImageRefusal(governReq(member), seed, image); (ref == nil) != admitted || (ref != nil && !imageRefusal(ref)) {
+			t.Errorf("saved workspace launch of %s: refusal %+v, want admitted %v", image, ref, admitted)
+		}
 	}
 }
 
