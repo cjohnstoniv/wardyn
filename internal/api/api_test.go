@@ -953,8 +953,8 @@ func TestAdminAuthDisabledWhenNoToken(t *testing.T) {
 // with or without an admin token, and its auth.fail row says so; any other bearer keeps the admin token's answer,
 // and the admin token itself still authenticates whatever its prefix.
 func TestAdminAuthMintedBearerIsRevokedOrUnknown(t *testing.T) {
-	const adminToken = "wdn_the-admin-token"
-	for _, admin := range []string{"", adminToken} {
+	const mintedAdmin = "wdn_the-admin-token"
+	for _, admin := range []string{"", mintedAdmin} {
 		other := reasonAdminTokenNotConfigured
 		if admin != "" {
 			other = reasonInvalidAdminToken
@@ -984,10 +984,10 @@ func TestAdminAuthMintedBearerIsRevokedOrUnknown(t *testing.T) {
 			}
 		}
 	}
-	srv := New(Config{Identity: mustIDP(t), Approvals: newFakeApprovals(), Broker: &fakeBroker{}, Audit: &recRecorder{},
-		AdminToken: adminToken, DefaultPolicy: types.RunPolicySpec{MinConfinementClass: types.CC2}})
-	if w := adminGet(t, srv, "198.51.100.9:4000", adminToken); w.Code == http.StatusUnauthorized {
-		t.Errorf("the admin token with a minted prefix: %d %s, want it past authentication", w.Code, w.Body)
+	h := newHarness(t)
+	h.srv.cfg.AdminToken = mintedAdmin
+	if w := adminGet(t, h.srv, "198.51.100.9:4000", mintedAdmin); w.Code != http.StatusOK {
+		t.Errorf("the admin token with a minted prefix: %d %s, want 200", w.Code, w.Body)
 	}
 }
 
