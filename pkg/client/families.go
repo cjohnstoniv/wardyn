@@ -705,7 +705,6 @@ type RunOutput struct {
 	CapturedAt *time.Time `json:"captured_at,omitempty"`
 	// Flushed: no later upload to the capture Output was read from will change it, so stop polling; a later agent start
 	// or new cast can replace it (Flushed turns false). It says nothing of Truncated, Incomplete, CaptureGap or success.
-	// It is never true on incomplete stdout, as a kill can leave: wait for Complete on a killed run.
 	Flushed bool `json:"flushed"`
 	// Agents is each agent's state in a background run with several agents, as
 	// the last status line in Output reads; absent on any other run, and when no
