@@ -256,10 +256,22 @@ func TestImageGrant_TypedSpellingGovernsBothDoors(t *testing.T) {
 	imageRefusal := func(r *runRefusal) bool {
 		return r != nil && r.decision != nil && r.decision.Reason == authz.ReasonBYOIUser && r.decision.Target == "runs.image"
 	}
+	// What the same request with no image meets after the image checks: an admitted image must end there, and
+	// nowhere else.
+	_, base := s.runRequestGovernance(governReq(member), createRunRequest{})
+	asWithoutImage := func(r *runRefusal) bool {
+		if r == nil || base == nil {
+			return r == base
+		}
+		return r.status == base.status && r.body.Reason == base.body.Reason && r.body.Error == base.body.Error
+	}
 	for image, admitted := range map[string]bool{digestBothRef: true, digestPinnedRef: false} {
-		if _, refusal := s.runRequestGovernance(governReq(member), createRunRequest{Image: image}); imageRefusal(refusal) == admitted ||
-			isDigestRefusal(refusal) {
-			t.Errorf("explicit run of %s: refusal %+v, want admitted %v", image, refusal, admitted)
+		if granted, err := s.capGranted(member, capImage, image); err != nil || granted != admitted {
+			t.Errorf("image grant for %s = %v, %v; want %v", image, granted, err, admitted)
+		}
+		_, refusal := s.runRequestGovernance(governReq(member), createRunRequest{Image: image})
+		if admitted && !asWithoutImage(refusal) || !admitted && !imageRefusal(refusal) {
+			t.Errorf("explicit run of %s: refusal %+v (without an image: %+v), want admitted %v", image, refusal, base, admitted)
 		}
 		if ref := s.seededImageRefusal(governReq(member), seed, image); (ref == nil) != admitted || (ref != nil && !imageRefusal(ref)) {
 			t.Errorf("saved workspace launch of %s: refusal %+v, want admitted %v", image, ref, admitted)
