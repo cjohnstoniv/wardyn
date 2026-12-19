@@ -92,7 +92,7 @@ var (
 		help: "Time a change that takes access away took to be confirmed, by kind. narrowing_readback is a live egress " +
 			"edit that narrowed a running proxy in place: from the edit's start until the proxy's answer was confirmed. " +
 			"An edit that replaced the proxy instead (the revive path), and one that was refused or undone, is not counted. " +
-			"kill is a person's kill: from the request until the run's credentials were revoked and its sandbox and that " +
+			"kill is a person's kill (POST /runs/{id}/kill) or an agent's kill of its child run: from the request until the run's credentials were revoked and its sandbox and that " +
 			"sandbox's proxy was confirmed stopped (MCP sandboxes are ended but not confirmed); a kill queued for an " +
 			"offline runner, one that failed a step, and one whose stop was not confirmed in time are not counted. " +
 			"suspend is a person's suspension: from its start until this replica dropped the sessions it reuses without a " +
@@ -262,8 +262,8 @@ func (m *metrics) narrowingConfirmed(d time.Duration) {
 	m.latency.revocation.observe(&revocationSeconds, revocationNarrowingReadback, d)
 }
 
-// killConfirmed records the time from a person's kill request to the confirmation that the run's sandbox, and so its
-// proxy, is stopped, the revokes having finished first.
+// killConfirmed records the time from a person's kill request, or an agent's kill of its child run, to the confirmation
+// that the run's sandbox, and so its proxy, is stopped, the revokes having finished first.
 func (m *metrics) killConfirmed(d time.Duration) {
 	m.latency.revocation.observe(&revocationSeconds, revocationKill, d)
 }
