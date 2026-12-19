@@ -23,6 +23,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cjohnstoniv/wardyn/internal/db"
@@ -486,5 +488,46 @@ func TestPGStore_StatJoinedJoinsMatchingHeaders(t *testing.T) {
 				t.Errorf("size = %d, want %d", size, want)
 			}
 		})
+	}
+}
+
+// A same-length compare that fails is undone to its own savepoint, after the length read's savepoint was released, so
+// the row stays locked to the end of the save's transaction: a sweep's delete waits rather than removing the row the
+// report says was replaced. The transaction goes on, and the report names both lengths.
+func TestPGStore_FailedCompareKeepsTheRowLocked(t *testing.T) {
+	pool := pgPool(t)
+	ctx := context.Background()
+	key := "conformance-lock-" + uuid.NewString()
+	if err := recording.NewPGStore(pool).SaveCast(ctx, key, strings.NewReader("stored")); err != nil {
+		t.Fatal(err)
+	}
+	defer recording.SetCompareCast(func(ctx context.Context, sp pgx.Tx, _ string, _ []byte) (bool, error) {
+		_, err := sp.Exec(ctx, `SELECT 1/0`)
+		return false, err
+	})()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	rep := recording.ReplacedCastTx(ctx, tx, key, []byte("sent!!"))
+	if want := (recording.SaveReport{Replaced: true, PrevBytes: 6, Bytes: 6}); rep != want {
+		t.Fatalf("report %+v, want %+v", rep, want)
+	}
+	if _, err := tx.Exec(ctx, `SELECT 1`); err != nil {
+		t.Fatalf("the save's transaction did not go on: %v", err)
+	}
+	sweep, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sweep.Rollback(ctx)
+	if _, err := sweep.Exec(ctx, `SET LOCAL lock_timeout = '300ms'`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = sweep.Exec(ctx, `DELETE FROM recordings WHERE cast_key = $1`, key)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+		t.Fatalf("a delete of the reported row = %v, want a lock timeout (55P03): the row was not locked", err)
 	}
 }

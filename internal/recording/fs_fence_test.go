@@ -6,6 +6,7 @@ package recording
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,9 +22,8 @@ func TestFSStore_ErasureSurvivesSweepAndRecreatedCast(t *testing.T) {
 	if _, err := s.DeleteRun(t.Context(), "run"); err != nil {
 		t.Fatal(err)
 	}
-	lock, err := os.Stat(filepath.Join(root, "run.lock"))
-	if err != nil {
-		t.Fatal(err)
+	if _, err := os.Lstat(filepath.Join(root, "run.lock")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the erased run's lock file: %v", err)
 	}
 	if _, err := s.Sweep(-time.Hour); err != nil {
 		t.Fatal(err)
@@ -46,9 +46,88 @@ func TestFSStore_ErasureSurvivesSweepAndRecreatedCast(t *testing.T) {
 	if n, err := s.DeleteRun(t.Context(), "run"); err != nil || n != 3 {
 		t.Fatalf("repeat erasure = %d, %v", n, err)
 	}
-	after, err := os.Stat(filepath.Join(root, "run.lock"))
-	if err != nil || !os.SameFile(lock, after) {
-		t.Fatalf("erasure/sweep replaced the lock inode: %v", err)
+	if _, err := os.Lstat(filepath.Join(root, "run.lock")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the lock file the refused saves made outlived the repeat erasure: %v", err)
+	}
+}
+
+// A run's lock file goes with a whole-run erasure (DeleteRun of a bare id, DeleteRuns), and only then: a composite
+// erasure leaves the run live, and the sweep keeps a live run's lock file however old.
+func TestFSStore_RunLockFileGoesWithTheRun(t *testing.T) {
+	root := t.TempDir()
+	s, _ := NewFSStore(root)
+	exists := func(name string) bool {
+		_, err := os.Lstat(filepath.Join(root, name))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		return err == nil
+	}
+	for _, key := range []string{"a", "a~part-2", "b", "c"} {
+		if err := s.SaveCast(t.Context(), key, strings.NewReader("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Sweep(-time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if !exists("a.lock") || !exists("b.lock") || !exists("c.lock") {
+		t.Fatal("the sweep removed a live run's lock file")
+	}
+	if err := s.SaveCast(t.Context(), "a~part-2", strings.NewReader("x")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DeleteRun(t.Context(), "a~part-2"); err != nil {
+		t.Fatal(err)
+	}
+	if !exists("a.lock") {
+		t.Fatal("a composite erasure removed the run's lock file")
+	}
+	if _, err := s.DeleteRun(t.Context(), "a"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.DeleteRuns(t.Context(), []string{"b", "missing"}); err != nil || n != 0 { // the sweep took b.cast
+		t.Fatalf("DeleteRuns = %d, %v", n, err)
+	}
+	if exists("a.lock") || exists("b.lock") || exists("missing.lock") || !exists("c.lock") {
+		t.Fatal("after erasing a and b: want only c.lock")
+	}
+	if err := s.SaveCast(t.Context(), "b", strings.NewReader("late")); !errors.Is(err, ErrErased) {
+		t.Fatalf("save after the lock file went = %v", err)
+	}
+}
+
+// An in-place save whose copy fails part way leaves the file partial and its guard not Placed; one that copies them
+// all is Placed.
+func TestFSStore_FailedInPlaceCopyIsNotPlaced(t *testing.T) {
+	root := t.TempDir()
+	s, _ := NewFSStore(root)
+	if err := s.SaveRecordingFile(t.Context(), "run.cast", strings.NewReader("old bytes")); err != nil {
+		t.Fatal(err)
+	}
+	orig := copyInPlace
+	t.Cleanup(func() { copyInPlace = orig })
+	boom := errors.New("disk full")
+	copyInPlace = func(dst io.Writer, src io.Reader) (int64, error) {
+		n, _ := io.CopyN(dst, src, 2)
+		return n, boom
+	}
+	failed := &placedGuard{}
+	if err := s.SaveRecordingFile(WithSaveGuard(t.Context(), failed), "run.cast", strings.NewReader("new bytes")); !errors.Is(err, boom) {
+		t.Fatalf("failed in-place save = %v", err)
+	}
+	got, _ := os.ReadFile(filepath.Join(root, "run.cast"))
+	if failed.placed || failed.written || string(got) != "ne" {
+		t.Fatalf("failed in-place copy: Placed %v, Written %v, file %q", failed.placed, failed.written, got)
+	}
+	copyInPlace = orig
+	ok := &placedGuard{}
+	if err := s.SaveRecordingFile(WithSaveGuard(t.Context(), ok), "run.cast", strings.NewReader("new bytes")); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = os.ReadFile(filepath.Join(root, "run.cast"))
+	if !ok.placed || !ok.written || string(got) != "new bytes" {
+		t.Fatalf("in-place copy: Placed %v, Written %v, file %q", ok.placed, ok.written, got)
 	}
 }
 

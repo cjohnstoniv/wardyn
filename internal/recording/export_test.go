@@ -8,6 +8,8 @@ import (
 	"io"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // CastSaveSlots is the number of PGStore stream saves admitted at once.
@@ -75,4 +77,14 @@ func SetReplayWriteTimeout(d time.Duration) (restore func()) {
 	old := replayWriteTimeout
 	replayWriteTimeout = d
 	return func() { replayWriteTimeout = old }
+}
+
+// ReplacedCastTx is replacedCastTx, for the PG tests.
+var ReplacedCastTx = replacedCastTx
+
+// SetCompareCast swaps replacedCastTx's compare for f until the returned restore runs.
+func SetCompareCast(f func(context.Context, pgx.Tx, string, []byte) (bool, error)) (restore func()) {
+	orig := compareCast
+	compareCast = f
+	return func() { compareCast = orig }
 }

@@ -14,11 +14,6 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// reviveSlotHold is how long the subtests that let a deadline pass hold the owner's lease slot. It must stay
-// below leaseWait, or the start gives up on the slot instead of waiting it out; the deadline those subtests set
-// is 2 seconds ahead, so it passes during the hold.
-const reviveSlotHold = 3500 * time.Millisecond
-
 func (f *runnerLeaseFixture) leaseFramesOf(run uuid.UUID) int {
 	f.leaseMu.Lock()
 	defer f.leaseMu.Unlock()
@@ -43,19 +38,22 @@ func (f *runnerLeaseFixture) startCalls(run uuid.UUID) int {
 
 // TestPG_RunnerLease_ReviveStartReReadsTheEndAfterTheSlotWait: the revive's Start on a runner is sent on the
 // run's deadline as it stands after the owner's lease slot and the run's lock were waited for, and the lease
-// carries the earlier of the run's end and its lifetime cap.
+// carries the earlier of the run's end and its lifetime cap. A deadline the checks before the slot already find
+// too close (inside the lease's skew) is refused there, before the run's recording is opened.
 func TestPG_RunnerLease_ReviveStartReReadsTheEndAfterTheSlotWait(t *testing.T) {
 	for _, c := range []struct {
 		name     string
-		set      string // the deadline edit, made after the claim
-		hold     bool   // hold the owner's lease slot until the deadline has passed
+		set      string // the deadline edit, made after the claim; "" keeps the end an hour ahead
+		held     string // the deadline edit made while the revive waits for the owner's slot, which the test holds
 		wantEnd  string // the row column the lease must carry, "" for none
 		wantFail bool
+		sealKept bool // the refusal comes before the recording is opened
 	}{
-		{"end_passes_during_the_slot_wait", "ends_at = now() + interval '2 seconds'", true, "", true},
-		{"current_end_in_the_lease", "ends_at = now() + interval '30 minutes'", false, "ends_at", false},
-		{"cap_without_end_in_the_lease", "ends_at = NULL, lifetime_cap_at = now() + interval '30 minutes'", false, "lifetime_cap_at", false},
-		{"cap_passes_during_the_slot_wait", "ends_at = NULL, lifetime_cap_at = now() + interval '2 seconds'", true, "", true},
+		{"end_passes_during_the_slot_wait", "", "ends_at = now() - interval '1 second'", "", true, false},
+		{"current_end_in_the_lease", "ends_at = now() + interval '30 minutes'", "", "ends_at", false, false},
+		{"cap_without_end_in_the_lease", "ends_at = NULL, lifetime_cap_at = now() + interval '30 minutes'", "", "lifetime_cap_at", false, false},
+		{"cap_passes_during_the_slot_wait", "", "ends_at = NULL, lifetime_cap_at = now() - interval '1 second'", "", true, false},
+		{"end_inside_the_lease_skew", "ends_at = now() + interval '4 seconds'", "", "", true, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newRunnerLeaseFixture(t)
@@ -81,7 +79,13 @@ func TestPG_RunnerLease_ReviveStartReReadsTheEndAfterTheSlotWait(t *testing.T) {
 			if cur, err := f.st.GetRun(f.ctx, run.ID); err != nil || cur.LostAt != nil {
 				t.Fatalf("after the claim: lost_at %v, err %v; want it cleared", cur.LostAt, err)
 			}
-			if _, err := f.st.Pool.Exec(f.ctx, "UPDATE agent_runs SET "+c.set+" WHERE id = $1", run.ID); err != nil {
+			if c.set != "" {
+				if _, err := f.st.Pool.Exec(f.ctx, "UPDATE agent_runs SET "+c.set+" WHERE id = $1", run.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Sealed, so the revive's opening of the recording, its last step before the owner's slot, can be seen.
+			if err := sealRecordingAt(f.ctx, f.st, run.ID, 3); err != nil {
 				t.Fatal(err)
 			}
 			starter, ok := f.srv.cfg.Runner.(runner.SandboxStarter)
@@ -94,14 +98,39 @@ func TestPG_RunnerLease_ReviveStartReReadsTheEndAfterTheSlotWait(t *testing.T) {
 				return f.srv.reviveStartAgent(f.ctx, f.ctx, starter, snapshot, 0, owedAt, map[string]any{}, types.ActorSystem, "test")
 			}
 			var rerr *reviveError
-			if c.hold {
+			if c.held != "" {
 				release, ok := f.srv.runnerOwnerSlots(run.CreatedBy).acquireLease(f.ctx, 0)
 				if !ok {
 					t.Fatal("the runner's slot is taken")
 				}
 				done := make(chan *reviveError, 1)
 				go func() { done <- revive() }()
-				time.Sleep(reviveSlotHold)
+				// Once the recording is open the revive has passed every check it makes before the slot, so the edit
+				// below is seen only by the checks it makes again once the test gives the slot back.
+				for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+					sealed, err := recordingSealed(f.ctx, f.st, run.ID)
+					if err != nil || !sealed {
+						if err != nil {
+							release()
+							t.Fatal(err)
+						}
+						break
+					}
+					select {
+					case rerr := <-done:
+						release()
+						t.Fatalf("the revive returned %+v before it opened the recording", rerr)
+					default:
+					}
+					if time.Now().After(deadline) {
+						release()
+						t.Fatal("the revive never opened the recording")
+					}
+				}
+				if _, err := f.st.Pool.Exec(f.ctx, "UPDATE agent_runs SET "+c.held+" WHERE id = $1", run.ID); err != nil {
+					release()
+					t.Fatal(err)
+				}
 				release()
 				rerr = <-done
 			} else {
@@ -117,6 +146,11 @@ func TestPG_RunnerLease_ReviveStartReReadsTheEndAfterTheSlotWait(t *testing.T) {
 				}
 				if n := f.leaseFramesOf(run.ID) - framesBefore; n != 0 {
 					t.Errorf("%d lease frames were sent after the claim, want none", n)
+				}
+				if c.sealKept {
+					if sealed, err := recordingSealed(f.ctx, f.st, run.ID); err != nil || !sealed {
+						t.Errorf("sealed after the refusal = %v, %v; want the seal kept", sealed, err)
+					}
 				}
 				return
 			}

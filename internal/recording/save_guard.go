@@ -20,9 +20,9 @@ type SaveGuard interface {
 	// fails the save, which stores nothing.
 	Admit(ctx context.Context, tx pgx.Tx, same func() (bool, error)) (write bool, err error)
 	// Placed is FSStore's alone: the save's bytes now stand under its key (its rename returned, or its in-place copy
-	// is about to truncate the file), outside any transaction. An error after it, making them durable or in Written,
-	// still fails the save but leaves the bytes. PGStore never calls it: its write goes with its transaction until the
-	// commit.
+	// wrote them all), outside any transaction. An in-place copy that fails part way leaves the key truncated or partial
+	// and is not Placed. An error after it, making them durable or in Written, still fails the save but leaves the
+	// bytes. PGStore never calls it: its write goes with its transaction until the commit.
 	Placed()
 	// Written follows a write Admit allowed, before the save returns: in the same transaction, or after the rename and
 	// its directory sync. Its error fails the save; a store that renamed already keeps the bytes.
@@ -57,4 +57,28 @@ func WithSaveGuard(ctx context.Context, g SaveGuard) context.Context {
 func saveGuardOf(ctx context.Context) SaveGuard {
 	g, _ := ctx.Value(saveGuardKey{}).(SaveGuard)
 	return g
+}
+
+// SaveReport is what a save made with WithSaveReport wrote over. Replaced: its key held other bytes, which the save
+// replaced; PrevBytes is their length and Bytes the new one. PrevBytes is -1 when FSStore found an entry other than a
+// regular file under the key (a link, say); the report does not read its length. A save that created its key, found
+// the bytes it carries stored already, or stored nothing leaves it unset. Bytes that could not be compared count as
+// other bytes, and a stored length that could not be read leaves it unset: the report fails no save. PGStore fills it
+// once its transaction has committed; FSStore once its bytes stand under the key (SaveGuard.Placed), so a save that
+// fails after that still reports them.
+type SaveReport struct {
+	Replaced         bool
+	PrevBytes, Bytes int64
+}
+
+type saveReportKey struct{}
+
+// WithSaveReport returns ctx carrying rep, which PGStore and FSStore fill for the saves made with it.
+func WithSaveReport(ctx context.Context, rep *SaveReport) context.Context {
+	return context.WithValue(ctx, saveReportKey{}, rep)
+}
+
+func saveReportOf(ctx context.Context) *SaveReport {
+	rep, _ := ctx.Value(saveReportKey{}).(*SaveReport)
+	return rep
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/recording"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // uploadPart PUTs body as part (1: the bare route) of runID's cast, with the final-part header set to each of finals.
@@ -296,7 +298,7 @@ func TestUnsealRunRecording_StoreWithoutARunLock(t *testing.T) {
 			logs := captureSlog(t)
 			f := &fakeSealer{}
 			s := &Server{cfg: Config{Store: sealerOnly{fakeSealer: f}, RecordingStore: rs}}
-			if err := s.unsealRunRecording(context.Background(), uuid.New()); err != nil || f.seal == nil || f.seal.Part != 0 {
+			if err := s.unsealRunRecording(context.Background(), types.AgentRun{ID: uuid.New()}); err != nil || f.seal == nil || f.seal.Part != 0 {
 				t.Fatalf("start: %v, seal %+v; want an open cast", err, f.seal)
 			}
 			if logged := strings.Contains(logs.String(), "has no run lock"); logged != (rs != nil) {
@@ -306,9 +308,142 @@ func TestUnsealRunRecording_StoreWithoutARunLock(t *testing.T) {
 	}
 }
 
+// blockingSealer is a RecordingSealer whose UnsealRecording answers only when its context ends: a database that does not
+// answer.
+type blockingSealer struct{ fakeSealer }
+
+func (*blockingSealer) UnsealRecording(ctx context.Context, _ store.Querier, _ uuid.UUID) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// A start whose context never ends, as dispatch's does not, fails within the bound when the database does not answer,
+// with recording off and on a recording store without a run lock alike.
+func TestUnsealRunRecording_BoundedWithoutARunLock(t *testing.T) {
+	for name, rs := range map[string]recording.Store{"recording off": nil, "store without a lock": &fakeRecordingStore{}} {
+		t.Run(name, func(t *testing.T) {
+			captureSlog(t)
+			st := struct {
+				store.Store
+				*blockingSealer
+			}{blockingSealer: &blockingSealer{}}
+			s := &Server{cfg: Config{Store: st, RecordingStore: rs}, recordingStartFenceWaitOverride: 50 * time.Millisecond}
+			done := make(chan error, 1)
+			go func() {
+				done <- s.unsealRunRecording(context.WithoutCancel(context.Background()), types.AgentRun{ID: uuid.New()})
+			}()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "timed out after 50ms") {
+					t.Fatalf("start: %v; want the bound's timeout", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("start still waiting on the database 10s past a 50ms bound")
+			}
+		})
+	}
+}
+
+// fencedRecordingStore is a recording store with a run fence. It runs fn at once; with lockErr set it waits instead for
+// its context to end and fails with lockErr's error, as a lock step that never got the lock.
+type fencedRecordingStore struct {
+	fakeRecordingStore
+	lockErr func(ctx context.Context) error
+	fences  int
+}
+
+func (f *fencedRecordingStore) FenceRun(ctx context.Context, _ string, fn func(pgx.Tx) error) error {
+	f.fences++
+	if f.lockErr != nil {
+		<-ctx.Done()
+		return f.lockErr(ctx)
+	}
+	return fn(nil)
+}
+
+// A run whose recording level resolved to off opens its cast without the store's run lock, so its start never
+// depends on that lock (FSStore's is a file in the recordings directory); a run with any other level, or none, opens
+// it under the lock.
+func TestUnsealRunRecording_RecordingOffTakesNoLock(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		run   types.AgentRun
+		fence bool
+	}{
+		{"level off", types.AgentRun{RecordingLevel: types.RecordingOff}, false},
+		{"marked policy_off", types.AgentRun{NotRecorded: types.NotRecordedPolicyOff}, false},
+		{"level terminal", types.AgentRun{RecordingLevel: types.RecordingTerminal}, true},
+		{"level screen_actions", types.AgentRun{RecordingLevel: types.RecordingScreenActions}, true},
+		{"no level", types.AgentRun{}, true},
+		{"runner declined", types.AgentRun{NotRecorded: types.NotRecordedRunnerDeclined}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeSealer{seal: &store.RecordingSeal{Part: 2, Epoch: uuid.New()}}
+			rs := &fencedRecordingStore{}
+			s := &Server{cfg: Config{Store: sealerOnly{fakeSealer: f}, RecordingStore: rs}}
+			tc.run.ID = uuid.New()
+			if err := s.unsealRunRecording(context.Background(), tc.run); err != nil || f.seal == nil || f.seal.Part != 0 {
+				t.Fatalf("start: %v, seal %+v; want an open cast", err, f.seal)
+			}
+			if (rs.fences == 1) != tc.fence || rs.fences > 1 {
+				t.Fatalf("FenceRun called %d times, want the lock %v", rs.fences, tc.fence)
+			}
+		})
+	}
+}
+
+// A start's bounded opening of the cast names the step its timeout ended: the run's lock, the database before the lock,
+// or neither when the write under the lock was what waited. A start whose own context ended first gets that context's
+// error as it is, with no timeout named.
+func TestUnsealRunRecording_TimeoutNamesItsStep(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		lockErr func(ctx context.Context) error
+		want    string
+	}{
+		{"the write under the lock", nil, "timed out after 50ms: "},
+		{"the run's lock", func(ctx context.Context) error {
+			return fmt.Errorf("%w: waiting for the run's lock: %w", recording.ErrRunLock, ctx.Err())
+		}, "timed out after 50ms waiting for the run's recording lock: "},
+		{"the database before the lock", func(ctx context.Context) error {
+			return fmt.Errorf("%w: %w: %w", recording.ErrRunLock, recording.ErrRunLockDatabase, ctx.Err())
+		}, "timed out after 50ms before the run's recording lock was taken: "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := struct {
+				store.Store
+				*blockingSealer
+			}{blockingSealer: &blockingSealer{}}
+			s := &Server{cfg: Config{Store: st, RecordingStore: &fencedRecordingStore{lockErr: tc.lockErr}},
+				recordingStartFenceWaitOverride: 50 * time.Millisecond}
+			err := s.unsealRunRecording(context.WithoutCancel(context.Background()), types.AgentRun{ID: uuid.New()})
+			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("start: %v; want %q", err, tc.want)
+			}
+			if tc.lockErr == nil && strings.Contains(err.Error(), "waiting for") {
+				t.Fatalf("start: %v; a timeout of the write names a wait it did not have", err)
+			}
+		})
+	}
+	t.Run("the start's own context cancelled", func(t *testing.T) {
+		st := struct {
+			store.Store
+			*blockingSealer
+		}{blockingSealer: &blockingSealer{}}
+		s := &Server{cfg: Config{Store: st, RecordingStore: &fencedRecordingStore{}}, recordingStartFenceWaitOverride: time.Minute}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		time.AfterFunc(50*time.Millisecond, cancel)
+		err := s.unsealRunRecording(ctx, types.AgentRun{ID: uuid.New()})
+		if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "timed out") {
+			t.Fatalf("start: %v; want its own context's error, with no bound named", err)
+		}
+	})
+}
+
 // A new cast's part 1 over a sealed recording on FSStore, whose seal moves are not undone with a failed save: a failure
 // before the rename leaves the bytes and reports the opened seal; one after it (the final seal fails) leaves the new
-// bytes and reports the late write.
+// bytes and reports the late write, and the replaced part, which a failure row carries.
 func TestUploadSeal_FSFailuresAroundTheRename(t *testing.T) {
 	for _, after := range []bool{false, true} {
 		ctx, id := context.Background(), uuid.New()
@@ -335,10 +470,14 @@ func TestUploadSeal_FSFailuresAroundTheRename(t *testing.T) {
 			return nil
 		}
 		u := &uploadSeal{sealer: f, runID: id, part: 1, final: true, seen: &sealed}
-		if err := fs.SaveCast(recording.WithSaveGuard(ctx, u), id.String(), strings.NewReader("new cast")); err == nil {
+		var rep recording.SaveReport
+		if err := fs.SaveCast(recording.WithSaveReport(recording.WithSaveGuard(ctx, u), &rep), id.String(), strings.NewReader("new cast")); err == nil {
 			t.Fatalf("after=%v: the save succeeded", after)
 		}
 		late, opened := u.lateWriteAudit(false)
+		if wantRep := (recording.SaveReport{Replaced: after, PrevBytes: 8, Bytes: 8}); after && rep != wantRep || !after && rep.Replaced {
+			t.Fatalf("after=%v: report %+v", after, rep)
+		}
 		want := "old cast"
 		if after {
 			want = "new cast"
@@ -354,6 +493,37 @@ func TestUploadSeal_FSFailuresAroundTheRename(t *testing.T) {
 		}
 		if f.seal == nil || f.seal.Part != 0 || f.seal.Epoch == sealed.Epoch {
 			t.Fatalf("after=%v: seal %+v, want the opened cast", after, f.seal)
+		}
+	}
+}
+
+// A new cast's part 1 over a seal on FSStore is a late write whether or not part 1 was stored: a marked part 2 can seal
+// a cast with no part 1. It reports a replacement only when other bytes were stored for part 1.
+func TestUploadSeal_LateWriteReportsAReplacementOnlyOverStoredBytes(t *testing.T) {
+	for _, stored := range []bool{false, true} {
+		ctx, id := context.Background(), uuid.New()
+		fs, err := recording.NewFSStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored {
+			if err := fs.SaveCast(ctx, id.String(), strings.NewReader("old cast")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sealed := store.RecordingSeal{Part: 2, Epoch: uuid.New()}
+		u := &uploadSeal{sealer: &fakeSealer{seal: &sealed}, runID: id, part: 1, final: true, seen: &sealed}
+		var rep recording.SaveReport
+		if err := fs.SaveCast(recording.WithSaveReport(recording.WithSaveGuard(ctx, u), &rep), id.String(), strings.NewReader("new cast")); err != nil {
+			t.Fatalf("stored=%v: %v", stored, err)
+		}
+		late, _ := u.lateWriteAudit(true)
+		want := recording.SaveReport{}
+		if stored {
+			want = recording.SaveReport{Replaced: true, PrevBytes: 8, Bytes: 8}
+		}
+		if !late || rep != want {
+			t.Fatalf("stored=%v: late_write %v, report %+v, want true and %+v", stored, late, rep, want)
 		}
 	}
 }

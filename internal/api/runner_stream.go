@@ -42,6 +42,9 @@ type runnerStreamState struct {
 	owners  map[string]ownerSlots
 	offline runnerOfflineSweeps
 	relay   relayListener
+	// leaseSends is each run's lease-send turn on this replica while a sender holds or waits for it
+	// (takeRunLeaseSend), under subsMu.
+	leaseSends map[uuid.UUID]*runLeaseSend
 	// beganSession is each runner's latest fresh session id (set by BeginInventory, which runs just before
 	// Connected), and connectOwed the session whose runner.connect row waits for the version its runner
 	// reports (see runnerHub). Both, and connectOrder, are under connectMu. Keying the debt by session keeps a superseded

@@ -56,6 +56,7 @@ type GovernanceRequestList struct {
 // returned as the *APIError.
 func (c *Client) ListGovernanceRequests(ctx context.Context) (GovernanceRequestList, error) {
 	out := GovernanceRequestList{Requests: []GovernanceRequest{}}
+	seen := map[uuid.UUID]bool{}
 	err := readAllPages(func(o ListOpts) (int, bool, error) {
 		var page GovernanceRequestList
 		var hdr http.Header
@@ -65,7 +66,13 @@ func (c *Client) ListGovernanceRequests(ctx context.Context) (GovernanceRequestL
 		if o.Offset == 0 {
 			out.Offered, out.ImageOffered = page.Offered, page.ImageOffered
 		}
-		out.Requests = append(out.Requests, page.Requests...)
+		// The pages are not a snapshot: a request a new one shifted onto the next page is kept once, at its first place.
+		for _, r := range page.Requests {
+			if !seen[r.ID] {
+				seen[r.ID] = true
+				out.Requests = append(out.Requests, r)
+			}
+		}
 		return len(page.Requests), hdr.Get("X-Wardyn-Truncated") == "true", nil
 	})
 	return out, err

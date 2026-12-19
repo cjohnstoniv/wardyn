@@ -790,6 +790,7 @@ func (s *Server) killTeardownTail(ctx context.Context, run types.AgentRun, kille
 		} else {
 			if queuedOK && errors.Is(kerr, runner.ErrPendingOnRunner) {
 				queued = true
+				markKillQueued(ctx)
 			} else if queuedOK && errors.Is(kerr, runner.ErrTeardownConfirming) && markKillConfirming(ctx) {
 				confirming = true // a person's kill, pods terminating: no failure, and the ref stays
 			} else {

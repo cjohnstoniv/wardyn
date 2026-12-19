@@ -307,9 +307,8 @@ fmt.Println(out.Output, out.Truncated, out.Complete, out.Source)
   masking) is answered `204` and stores nothing too. Every other upload of a part above `1`, and every upload checked
   before the mark that would change a part it covers, is refused (`409 recording_sealed`). Part `1` with other bytes,
   marked or not, checked after the mark, is taken as a new cast: it replaces the recording, and `flushed` is false
-  until that cast's own marked upload is read. The server takes it rather than refuse it because it cannot tell a cast
-  whose start it did not see (a server of an earlier release, during a rolling upgrade, starts agents without opening
-  a cast) from any other, and refusing it would lose that cast's recording.
+  until that cast's own marked upload is read. The server takes it because it cannot tell a cast whose start it did
+  not see (an earlier release's, mid-upgrade) from any other.
   When this server starts the run's agent it opens a new cast, after any upload already committing has committed. An
   upload checked before that start that would store bytes is refused as it commits: `409 recording_superseded` while
   the new cast is open, or by the rules above once the new cast is marked.
@@ -321,10 +320,12 @@ fmt.Println(out.Output, out.Truncated, out.Complete, out.Source)
   audited as that start. That `recording.upload` row can be a `failure` and still carry `late_write`, with either
   store, when a step after the bytes replaced the recording failed. With the `fs` store, which has no transaction, a
   new cast's part `1` that failed after lifting the mark but before its bytes were in place carries `seal_opened`
-  instead: the recording is as it was, but its mark was lifted, so output read from it is no longer flushed. One
+  instead: the recording is as it was, but its mark was lifted, so its output is no longer flushed. One
   that failed before lifting the mark carries neither, and the mark stands. The `pg` store undoes an upload that
   failed before its commit, mark included, and that row carries neither. When the server cannot tell whether a step
   took effect (a lost database acknowledgement, or a request cut off mid-step), the row may carry neither.
+  An upload over other bytes its part held is taken, and its `recording.upload` row carries `replaced`, best effort;
+  [AUDIT-ACTIONS.md](AUDIT-ACTIONS.md) says when the field and the part's lengths are set.
   `incomplete` on `recording` keeps its meaning: `flushed` says the recording is whole as uploaded, not that it
   equals stdout byte for byte.
   `recording` output stays not flushed when the run's agent image or its proxy (a registered runner's proxy image,
@@ -849,7 +850,7 @@ A `wardyn/v1` document with `kind: Run` is a draft of one run. Its `intent` hold
 - The owner must still be able to act when the child starts: a deactivated owner, or a revoked portal the tree's first run was launched through, answers `409` `child_run_owner_unresolved`.
 - A parent that runs a command or adopted workload, or a task in `exec` mode, cannot start child runs; an agent task's child names its own `task`.
 - Set `limits.max_concurrent_runs` with `allow_child_runs`: it bounds how many runs a tree holds at once.
-- Killing a run kills every run below it, and a person's kill answers `teardown: confirming` until every one of them has stopped. A run's own teardown runs first, then its descendants', deepest first; its kill already stops new child runs under it. A child run whose parent ends any other way (a run's own end and its lifetime cap do not kill its child runs) is ended within one watcher tick (`cause: parent_ended`), and is not revived after it.
+- Killing a run kills every run below it, and a person's kill answers `teardown: confirming` while the run or any child is still awaiting its background stop confirmation. A run's own teardown runs first, then its descendants', deepest first; its kill already stops new child runs under it. A child run whose parent ends any other way (a run's own end and its lifetime cap do not kill its child runs) is ended by the watcher (`cause: parent_ended`) and is not revived after it. One watcher pass handles up to 100 such children, so a backlog larger than that takes further ticks. A stop queued on a runner, because the runner is offline or the call timed out, does not set `teardown: confirming`; look for `sandbox_stop: queued` on the affected run's `run.kill` row. A repeat kill of the parent answers `confirming` for such a child while the child still holds its sandbox.
 
 ### Several harnesses in one run
 

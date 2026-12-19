@@ -157,9 +157,9 @@ func (b *readWindow) Read(p []byte) (int, error) {
 	return b.ReadCloser.Read(p)
 }
 
-// storeUpload masks and stores one upload body as part of runID's cast, with guard (nil: none) asked as it commits. A
-// connection that cannot take a read deadline is refused, never read without one.
-func (s *Server) storeUpload(w http.ResponseWriter, r *http.Request, run types.AgentRun, runID uuid.UUID, part int, guard *uploadSeal) error {
+// storeUpload masks and stores one upload body as part of runID's cast, with guard (nil: none) asked as it commits, and
+// fills rep with what the save replaced. A connection that cannot take a read deadline is refused, never read without one.
+func (s *Server) storeUpload(w http.ResponseWriter, r *http.Request, run types.AgentRun, runID uuid.UUID, part int, guard *uploadSeal, rep *recording.SaveReport) error {
 	rc := http.NewResponseController(w)
 	if err := rc.SetReadDeadline(time.Time{}); err != nil {
 		return fmt.Errorf("recording upload: connection takes no read deadline: %w", err)
@@ -198,6 +198,7 @@ func (s *Server) storeUpload(w http.ResponseWriter, r *http.Request, run types.A
 	if guard != nil {
 		ctx = recording.WithSaveGuard(ctx, guard)
 	}
+	ctx = recording.WithSaveReport(ctx, rep)
 	var err error
 	if part == 1 {
 		err = s.cfg.RecordingStore.SaveCast(ctx, runID.String(), body)
@@ -320,10 +321,11 @@ func (s *Server) saveRecording(w http.ResponseWriter, r *http.Request, part int)
 	}
 
 	var saveErr error
+	var replaced recording.SaveReport
 	if repeat {
 		saveErr = drainUpload(w, r)
 	} else {
-		saveErr = s.storeUpload(w, r, run, claims.RunID, part, guard)
+		saveErr = s.storeUpload(w, r, run, claims.RunID, part, guard, &replaced)
 	}
 	lateWrite, sealOpened := guard.lateWriteAudit(saveErr == nil)
 	cleared := false
@@ -351,6 +353,13 @@ func (s *Server) saveRecording(w http.ResponseWriter, r *http.Request, part int)
 	}
 	if sealOpened {
 		fields["seal_opened"] = true
+	}
+	if replaced.Replaced {
+		fields["replaced"] = true
+		if replaced.PrevBytes >= 0 {
+			fields["replaced_bytes"] = replaced.PrevBytes
+		}
+		fields["bytes"] = replaced.Bytes
 	}
 	if saveErr != nil {
 		outcome = "failure"
@@ -610,22 +619,22 @@ func drainUpload(w http.ResponseWriter, r *http.Request) error {
 //
 // The whole step is bounded (recordingStartFenceWait): a start's context may never end (dispatch runs on one that
 // outlives its request), and a lock held, or a database that does not answer, past the bound fails the start rather
-// than stalling it. With recording off there are no saves to order against, and the cast is opened without the lock.
+// than stalling it. A timeout names the step under way, as far as the store says: on PGStore, a transaction for the
+// lock that did not begin (recording.ErrRunLockDatabase), or the lock statement (recording.ErrRunLock), which a held
+// lock and a database that stopped answering both leave running; otherwise neither. The error of a start whose own
+// context ended first is returned as it is. With recording off there are no saves to order against, and the cast is
+// opened without the lock, within the same bound.
 // With a recording store that has no lock, which none of this tree's is (FSStore and PGStore both have one), the cast
 // is opened without it as well: a store that does not ask the save guard never seals a cast. An error is logged, in
 // case the store is a wrapper that passes saves through but not the lock.
-func (s *Server) unsealRunRecording(ctx context.Context, runID uuid.UUID) error {
+// A run whose recording level is off (runRecordsNothing) has no saves to order against either, since the upload route
+// refuses its uploads (refuseDeclinedUpload): its cast is opened without the lock, so its start does not depend on the
+// store's lock (FSStore's is a file in the recordings directory, which may be read-only or missing).
+func (s *Server) unsealRunRecording(ctx context.Context, run types.AgentRun) error {
+	runID := run.ID
 	sealer, ok := s.cfg.Store.(store.RecordingSealer)
 	if !ok {
 		return nil
-	}
-	fence, ok := s.cfg.RecordingStore.(recording.RunFence)
-	if !ok {
-		if s.cfg.RecordingStore != nil {
-			slog.ErrorContext(ctx, "wardynd: the recording store has no run lock, so the run's recording cast is opened without one",
-				slog.String("run_id", runID.String()), slog.String("store", fmt.Sprintf("%T", s.cfg.RecordingStore)))
-		}
-		return sealer.UnsealRecording(ctx, nil, runID)
 	}
 	wait := recordingStartFenceWait
 	if s.recordingStartFenceWaitOverride > 0 {
@@ -633,14 +642,35 @@ func (s *Server) unsealRunRecording(ctx context.Context, runID uuid.UUID) error 
 	}
 	fctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	err := fence.FenceRun(fctx, runID.String(), func(tx pgx.Tx) error { return sealer.UnsealRecording(fctx, tx, runID) })
+	var err error
+	fence, fenced := s.cfg.RecordingStore.(recording.RunFence)
+	switch {
+	case runRecordsNothing(run):
+		err = sealer.UnsealRecording(fctx, nil, runID)
+	case fenced:
+		err = fence.FenceRun(fctx, runID.String(), func(tx pgx.Tx) error { return sealer.UnsealRecording(fctx, tx, runID) })
+	default:
+		if s.cfg.RecordingStore != nil {
+			slog.ErrorContext(ctx, "wardynd: the recording store has no run lock, so the run's recording cast is opened without one",
+				slog.String("run_id", runID.String()), slog.String("store", fmt.Sprintf("%T", s.cfg.RecordingStore)))
+		}
+		err = sealer.UnsealRecording(fctx, nil, runID)
+	}
 	if err == nil || fctx.Err() == nil || ctx.Err() != nil {
 		return err
 	}
-	if errors.Is(err, recording.ErrRunLock) {
+	switch {
+	case errors.Is(err, recording.ErrRunLockDatabase):
+		return fmt.Errorf("opening the run's recording cast timed out after %s before the run's recording lock was taken: %w", wait, err)
+	case errors.Is(err, recording.ErrRunLock):
 		return fmt.Errorf("opening the run's recording cast timed out after %s waiting for the run's recording lock: %w", wait, err)
 	}
 	return fmt.Errorf("opening the run's recording cast timed out after %s: %w", wait, err)
+}
+
+// runRecordsNothing reports whether run's recording level resolved to off, by its level or its policy_off mark.
+func runRecordsNothing(run types.AgentRun) bool {
+	return run.RecordingLevel == types.RecordingOff || run.NotRecorded == types.NotRecordedPolicyOff
 }
 
 // recordingStartFenceWait bounds a start's opening of the run's cast: the database connection, the run's recording

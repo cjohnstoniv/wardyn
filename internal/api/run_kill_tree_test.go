@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"sync"
 	"testing"
@@ -17,8 +18,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/identity"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
+	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
 // treeStore serves a tree of runs and, like store.PG, lets a kill move a run and clear its sandbox ref.
@@ -124,6 +127,7 @@ type treeRunner struct {
 	*fakeRunner
 	mu    sync.Mutex
 	errs  map[string]error
+	first map[string]error // a ref's first stop answers this once, then errs decides
 	order []string
 }
 
@@ -131,6 +135,10 @@ func (r *treeRunner) KillSandbox(_ context.Context, ref string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.order = append(r.order, ref)
+	if err, ok := r.first[ref]; ok {
+		delete(r.first, ref)
+		return err
+	}
 	return r.errs[ref]
 }
 
@@ -280,6 +288,59 @@ func TestKillTreeConfirmWaitsForDescendants(t *testing.T) {
 	}
 }
 
+// A person's kill of a tree whose stops all answer nil is timed once, at the 202.
+func TestKillTreeConfirmedIsTimed(t *testing.T) {
+	g := newTreeRig(t, nil)
+
+	if code, body := g.killRoot(t); code != http.StatusAccepted || body["teardown"] != nil {
+		t.Fatalf("kill = %d %v, want 202 with no teardown note", code, body)
+	}
+	if n := killTimeCount(t, g.srv); n != 1 {
+		t.Errorf("kill observations = %v, want 1", n)
+	}
+}
+
+// A child whose stop is queued on its runner leaves the tree unconfirmed: the root's own clean stop is not timed,
+// and the 202 still carries no teardown note.
+func TestKillTreeQueuedChildIsNotTimed(t *testing.T) {
+	g := newTreeRig(t, map[string]error{})
+	g.rr.errs[g.ref(g.child)] = fmt.Errorf("offline: %w", runner.ErrPendingOnRunner)
+
+	if code, body := g.killRoot(t); code != http.StatusAccepted || body["teardown"] != nil {
+		t.Fatalf("kill = %d %v, want 202 with no teardown note", code, body)
+	}
+	if n := killTimeCount(t, g.srv); n != 0 {
+		t.Errorf("kill observations = %v, want 0", n)
+	}
+	if kills := g.rows("run.kill", g.child); len(kills) != 1 || !confirmDataHas(kills[0].Data, "sandbox_stop", "queued") {
+		t.Errorf("run.kill rows of the child = %+v, want one with sandbox_stop queued", kills)
+	}
+}
+
+// A root whose own first stop is still terminating and whose later stops succeed, over a child whose stop stays queued
+// on its runner: the 202 says confirming, and the root's confirm, held back by the child, writes a failure row and
+// the kill is never timed. Only the child keeps the root's confirm from succeeding.
+func TestKillTreeConfirmingRootWithQueuedChildIsNotTimed(t *testing.T) {
+	g := newTreeRig(t, map[string]error{})
+	killConfirmWindow = 300 * time.Millisecond // newTreeRig's cleanup restores the shared value
+	g.rr.first = map[string]error{g.ref(g.root): errStillTerminating}
+	g.rr.errs[g.ref(g.child)] = fmt.Errorf("offline: %w", runner.ErrPendingOnRunner)
+
+	if code, body := g.killRoot(t); code != http.StatusAccepted || body["teardown"] != "confirming" {
+		t.Fatalf("kill = %d %v, want 202 with teardown confirming", code, body)
+	}
+	g.srv.WaitBackground()
+	if g.auditIndex("run.kill.confirm", g.root, "failure") < 0 {
+		t.Errorf("run.kill.confirm rows of the root = %+v, want a failure after the window", g.rows("run.kill.confirm", g.root))
+	}
+	if g.auditIndex("run.kill.confirm", g.root, "success") >= 0 {
+		t.Errorf("the root's confirm wrote a success row while its stop was still terminating")
+	}
+	if n := killTimeCount(t, g.srv); n != 0 {
+		t.Errorf("kill observations = %v, want 0", n)
+	}
+}
+
 // failRevokeFor fails the identity revoke of one run.
 type failRevokeFor struct {
 	identity.Provider
@@ -291,6 +352,50 @@ func (f failRevokeFor) RevokeRun(ctx context.Context, id uuid.UUID) error {
 		return fmt.Errorf("the identity store is down")
 	}
 	return f.Provider.RevokeRun(ctx, id)
+}
+
+// endFill ends the root as a member's drive fill ends its own run, and waits for the background work.
+func (g *treeRig) endFill(t *testing.T) *httptest.ResponseRecorder {
+	t.Helper()
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/me/drives/x/seed", nil)
+	g.srv.driveFillEndRun(w, r, &types.UserDrive{}, client.MemberDriveSeedRequest{}, createRunResponse{AgentRun: *g.st.runs[g.root]})
+	g.srv.WaitBackground()
+	return w
+}
+
+// A fill's end whose run's stop is still terminating starts the background confirm, which confirms the later stop; the
+// end is not a person's kill, so no kill time is recorded.
+func TestDriveFillEndConfirmsATerminatingStop(t *testing.T) {
+	g := newTreeRig(t, map[string]error{})
+	g.rr.first = map[string]error{g.ref(g.root): errStillTerminating}
+
+	if w := g.endFill(t); w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("fill end = %d %s, want 422", w.Code, w.Body.String())
+	}
+	if rows := g.rows("run.kill.confirm", g.root); len(rows) != 1 || rows[0].Outcome != "success" {
+		t.Errorf("run.kill.confirm rows of the root = %+v, want one success", rows)
+	}
+	if n := killTimeCount(t, g.srv); n != 0 {
+		t.Errorf("kill observations = %v, want 0", n)
+	}
+}
+
+// The confirm also starts when another step of the fill's end failed, and the 500 answer is unchanged.
+func TestDriveFillEndConfirmsATerminatingStopAfterAFailedStep(t *testing.T) {
+	g := newTreeRig(t, map[string]error{})
+	g.srv.cfg.Identity = failRevokeFor{Provider: g.h.idp, id: g.root}
+	g.rr.first = map[string]error{g.ref(g.root): errStillTerminating}
+
+	if w := g.endFill(t); w.Code != http.StatusInternalServerError {
+		t.Fatalf("fill end = %d %s, want 500", w.Code, w.Body.String())
+	}
+	if rows := g.rows("run.kill.confirm", g.root); len(rows) != 1 {
+		t.Errorf("run.kill.confirm rows of the root = %+v, want one", rows)
+	}
+	if n := killTimeCount(t, g.srv); n != 0 {
+		t.Errorf("kill observations = %v, want 0", n)
+	}
 }
 
 // A child whose revoke failed is a failed step of the root's kill, named child_runs.

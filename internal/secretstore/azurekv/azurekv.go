@@ -552,15 +552,21 @@ func (s *Store) confirmWrite(status int, id, secretName string, older []bundle) 
 }
 
 // heldVersion reports whether a listed id may name version v of secretName.
-// It errs towards yes: an id versionIn refuses counts when its decoded path
-// ends in /v, because a wrong yes only sends the save to its marker, while a
-// wrong no would pin a version the secret held before the write.
+// It errs towards yes: an id versionIn refuses counts when v, which is
+// lower-case hex, appears in it in any case, in the id as written or in its
+// decoded path, so a trailing slash, upper-case hex, a trailing space, or an
+// id that does not parse or is opaque still counts. A wrong yes only sends the
+// save to its marker, while a wrong no would pin a version the secret held
+// before the write.
 func (s *Store) heldVersion(id, secretName, v string) bool {
 	if bv, ok := s.versionIn(id, secretName); ok {
 		return bv == v
 	}
+	if strings.Contains(strings.ToLower(id), v) {
+		return true
+	}
 	u, err := url.Parse(id)
-	return err == nil && strings.HasSuffix(u.Path, "/"+v)
+	return err == nil && strings.Contains(strings.ToLower(u.Path), v)
 }
 
 // versionIn returns the version an id names when the id is exactly this

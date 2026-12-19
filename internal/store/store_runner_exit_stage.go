@@ -49,9 +49,10 @@ func (s PG) StageRunnerExit(ctx context.Context, runnerID, runID uuid.UUID, exit
 		return err
 	}
 	current, err := readRunnerExecution(ctx, tx, runID)
-	// Permanent, so refused: the run is locked and present, its execution row is only ever upserted, never
-	// deleted (store_runner_execution.go BeginRunnerExecution), and it commits before the LEASE that carries its
-	// generation; no row means no generation was ever issued for this run, and a later one is a fresh uuid.New().
+	// Permanent, so refused: the run is locked and present, its execution row is upserted (store_runner_execution.go
+	// BeginRunnerExecution) and deleted only when a generation no Exec or Start was sent for is taken back
+	// (RetractRunnerExecution), and it commits before the LEASE that carries its generation; no row means no
+	// generation was ever attempted for this run, and a later one is a fresh uuid.New().
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("%w: %w", ErrRunnerExecutionRefused, err)
 	}
