@@ -324,6 +324,8 @@ fmt.Println(out.Output, out.Truncated, out.Complete, out.Source)
   that failed before lifting the mark carries neither, and the mark stands. The `pg` store undoes an upload that
   failed before its commit, mark included, and that row carries neither. When the server cannot tell whether a step
   took effect (a lost database acknowledgement, or a request cut off mid-step), the row may carry neither.
+  An upload over other bytes its part held is taken, and its `recording.upload` row carries `replaced`, best effort;
+  [AUDIT-ACTIONS.md](AUDIT-ACTIONS.md) says when the field and the part's lengths are set.
   `incomplete` on `recording` keeps its meaning: `flushed` says the recording is whole as uploaded, not that it
   equals stdout byte for byte.
   `recording` output stays not flushed when the run's agent image or its proxy (a registered runner's proxy image,

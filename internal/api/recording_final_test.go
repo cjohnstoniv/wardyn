@@ -443,7 +443,7 @@ func TestUnsealRunRecording_TimeoutNamesItsStep(t *testing.T) {
 
 // A new cast's part 1 over a sealed recording on FSStore, whose seal moves are not undone with a failed save: a failure
 // before the rename leaves the bytes and reports the opened seal; one after it (the final seal fails) leaves the new
-// bytes and reports the late write.
+// bytes and reports the late write, and the replaced part, which a failure row carries.
 func TestUploadSeal_FSFailuresAroundTheRename(t *testing.T) {
 	for _, after := range []bool{false, true} {
 		ctx, id := context.Background(), uuid.New()
@@ -470,10 +470,14 @@ func TestUploadSeal_FSFailuresAroundTheRename(t *testing.T) {
 			return nil
 		}
 		u := &uploadSeal{sealer: f, runID: id, part: 1, final: true, seen: &sealed}
-		if err := fs.SaveCast(recording.WithSaveGuard(ctx, u), id.String(), strings.NewReader("new cast")); err == nil {
+		var rep recording.SaveReport
+		if err := fs.SaveCast(recording.WithSaveReport(recording.WithSaveGuard(ctx, u), &rep), id.String(), strings.NewReader("new cast")); err == nil {
 			t.Fatalf("after=%v: the save succeeded", after)
 		}
 		late, opened := u.lateWriteAudit(false)
+		if wantRep := (recording.SaveReport{Replaced: after, PrevBytes: 8, Bytes: 8}); after && rep != wantRep || !after && rep.Replaced {
+			t.Fatalf("after=%v: report %+v", after, rep)
+		}
 		want := "old cast"
 		if after {
 			want = "new cast"
@@ -489,6 +493,37 @@ func TestUploadSeal_FSFailuresAroundTheRename(t *testing.T) {
 		}
 		if f.seal == nil || f.seal.Part != 0 || f.seal.Epoch == sealed.Epoch {
 			t.Fatalf("after=%v: seal %+v, want the opened cast", after, f.seal)
+		}
+	}
+}
+
+// A new cast's part 1 over a seal on FSStore is a late write whether or not part 1 was stored: a marked part 2 can seal
+// a cast with no part 1. It reports a replacement only when other bytes were stored for part 1.
+func TestUploadSeal_LateWriteReportsAReplacementOnlyOverStoredBytes(t *testing.T) {
+	for _, stored := range []bool{false, true} {
+		ctx, id := context.Background(), uuid.New()
+		fs, err := recording.NewFSStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored {
+			if err := fs.SaveCast(ctx, id.String(), strings.NewReader("old cast")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sealed := store.RecordingSeal{Part: 2, Epoch: uuid.New()}
+		u := &uploadSeal{sealer: &fakeSealer{seal: &sealed}, runID: id, part: 1, final: true, seen: &sealed}
+		var rep recording.SaveReport
+		if err := fs.SaveCast(recording.WithSaveReport(recording.WithSaveGuard(ctx, u), &rep), id.String(), strings.NewReader("new cast")); err != nil {
+			t.Fatalf("stored=%v: %v", stored, err)
+		}
+		late, _ := u.lateWriteAudit(true)
+		want := recording.SaveReport{}
+		if stored {
+			want = recording.SaveReport{Replaced: true, PrevBytes: 8, Bytes: 8}
+		}
+		if !late || rep != want {
+			t.Fatalf("stored=%v: late_write %v, report %+v, want true and %+v", stored, late, rep, want)
 		}
 	}
 }
