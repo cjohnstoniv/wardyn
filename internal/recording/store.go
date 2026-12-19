@@ -298,7 +298,8 @@ func sameFile(root *os.Root, name string, staged *os.File) (bool, error) {
 }
 
 // replacedFile is what placing staged as root's name replaces (SaveReport): nothing when there is no such entry or it is
-// a file holding exactly staged's bytes. The bytes are compared only when the lengths are equal.
+// a file holding exactly staged's bytes. The bytes are compared only when the lengths are equal. An entry other than a
+// regular file (a link, say) is replaced as an entry: it is not followed, and its length is not reported (PrevBytes -1).
 func replacedFile(root *os.Root, name string, staged *os.File) (SaveReport, error) {
 	cur, err := root.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -311,7 +312,10 @@ func replacedFile(root *os.Root, name string, staged *os.File) (SaveReport, erro
 	if err != nil {
 		return SaveReport{}, err
 	}
-	if cur.Mode().IsRegular() && cur.Size() == si.Size() {
+	if !cur.Mode().IsRegular() {
+		return SaveReport{Replaced: true, PrevBytes: -1, Bytes: si.Size()}, nil
+	}
+	if cur.Size() == si.Size() {
 		if same, err := sameFile(root, name, staged); err != nil || same {
 			return SaveReport{}, err
 		}

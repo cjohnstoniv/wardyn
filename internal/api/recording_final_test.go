@@ -493,6 +493,37 @@ func TestUploadSeal_FSFailuresAroundTheRename(t *testing.T) {
 	}
 }
 
+// A new cast's part 1 over a seal on FSStore is a late write whether or not part 1 was stored: a marked part 2 can seal
+// a cast with no part 1. It reports a replacement only when other bytes were stored for part 1.
+func TestUploadSeal_LateWriteReportsAReplacementOnlyOverStoredBytes(t *testing.T) {
+	for _, stored := range []bool{false, true} {
+		ctx, id := context.Background(), uuid.New()
+		fs, err := recording.NewFSStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored {
+			if err := fs.SaveCast(ctx, id.String(), strings.NewReader("old cast")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sealed := store.RecordingSeal{Part: 2, Epoch: uuid.New()}
+		u := &uploadSeal{sealer: &fakeSealer{seal: &sealed}, runID: id, part: 1, final: true, seen: &sealed}
+		var rep recording.SaveReport
+		if err := fs.SaveCast(recording.WithSaveReport(recording.WithSaveGuard(ctx, u), &rep), id.String(), strings.NewReader("new cast")); err != nil {
+			t.Fatalf("stored=%v: %v", stored, err)
+		}
+		late, _ := u.lateWriteAudit(true)
+		want := recording.SaveReport{}
+		if stored {
+			want = recording.SaveReport{Replaced: true, PrevBytes: 8, Bytes: 8}
+		}
+		if !late || rep != want {
+			t.Fatalf("stored=%v: late_write %v, report %+v, want true and %+v", stored, late, rep, want)
+		}
+	}
+}
+
 // flushed follows the row's source: final stdout neither incomplete nor a gap, a pane snapshot that is not a gap,
 // and recording output read under the seal that stands now.
 func TestRunOutputFlushed(t *testing.T) {

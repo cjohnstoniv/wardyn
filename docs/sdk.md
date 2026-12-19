@@ -326,6 +326,7 @@ fmt.Println(out.Output, out.Truncated, out.Complete, out.Source)
   took effect (a lost database acknowledgement, or a request cut off mid-step), the row may carry neither.
   An upload that replaces other bytes stored for its part, before the mark or as a new cast's part `1`, is taken, and
   its `recording.upload` row carries `replaced` with `replaced_bytes` and `bytes`, the part's length before and after.
+  A new cast's part `1` carries `late_write` without `replaced` when no part `1` was stored.
   `incomplete` on `recording` keeps its meaning: `flushed` says the recording is whole as uploaded, not that it
   equals stdout byte for byte.
   `recording` output stays not flushed when the run's agent image or its proxy (a registered runner's proxy image,

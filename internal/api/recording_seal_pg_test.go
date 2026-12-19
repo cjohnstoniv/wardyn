@@ -163,3 +163,25 @@ func TestRecordingSealPG_UnmarkedRecordingIsNotFlushed(t *testing.T) {
 		t.Fatalf("marked recording: %d %s", code, raw)
 	}
 }
+
+// A marked part 2 can seal a cast whose part 1 was never stored. A part 1 sent then opens it as a new cast, a late
+// write, but replaces no bytes, so its recording.upload row carries late_write and no replaced.
+func TestRecordingSealPG_LateWriteOverAMissingPartReplacesNothing(t *testing.T) {
+	l := newMaskLab(t)
+	a := l.recordingReplica()
+	run := l.run()
+	a.dispatch(t, run, "missing-part-pg-secret-value")
+	if w := l.uploadSealPart(a, run, 2, partsHeader+`[1,"o","two\n"]`+"\n", "2"); w.Code != http.StatusNoContent {
+		t.Fatalf("marked part 2: %d %s", w.Code, w.Body)
+	}
+	if w := l.uploadSealPart(a, run, 1, partsHeader+`[0,"o","one\n"]`+"\n", "1"); w.Code != http.StatusNoContent {
+		t.Fatalf("part 1 after the mark: %d %s", w.Code, w.Body)
+	}
+	rows := l.uploadRows(run.ID)
+	if len(rows) != 2 {
+		t.Fatalf("recording.upload rows: %v, want 2", rows)
+	}
+	if last := rows[1]; last["late_write"] != true || last["replaced"] != nil || last["replaced_bytes"] != nil {
+		t.Fatalf("part 1's row: %v, want late_write and no replaced", last)
+	}
+}

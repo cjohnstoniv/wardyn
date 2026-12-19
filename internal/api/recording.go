@@ -356,7 +356,9 @@ func (s *Server) saveRecording(w http.ResponseWriter, r *http.Request, part int)
 	}
 	if replaced.Replaced {
 		fields["replaced"] = true
-		fields["replaced_bytes"] = replaced.PrevBytes
+		if replaced.PrevBytes >= 0 {
+			fields["replaced_bytes"] = replaced.PrevBytes
+		}
 		fields["bytes"] = replaced.Bytes
 	}
 	if saveErr != nil {
