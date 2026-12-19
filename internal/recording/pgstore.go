@@ -390,33 +390,45 @@ func sameCastTx(ctx context.Context, tx pgx.Tx, key string, data []byte) (bool, 
 }
 
 // replacedCastTx is, in tx, what writing data under key replaces (SaveReport): nothing when key holds no cast or holds
-// exactly data. The row is locked, so a sweep cannot delete it before the write. The bytes are compared only when the
-// lengths are equal. Its reads run under a savepoint and fail no save, since the save never read the row before: a
-// failed read is undone, a length it could not read is not reported, and bytes it could not compare are reported
-// replaced, since they cannot be shown to be the same.
+// exactly data. Its reads fail no save, since the save never read the row before: each runs under its own savepoint
+// (underSavepoint), so a failed one is undone and tx goes on. A length it could not read is not reported; bytes it could
+// not compare are reported replaced, since they cannot be shown to be the same. The length read locks the row, and its
+// savepoint is released before the compare, so the lock holds to the end of tx whatever the compare does: a sweep
+// cannot delete the row before the write. The bytes are compared only when the lengths are equal.
 func replacedCastTx(ctx context.Context, tx pgx.Tx, key string, data []byte) SaveReport {
+	var prev int64
+	if !underSavepoint(ctx, tx, func(sp pgx.Tx) error {
+		return sp.QueryRow(ctx, `SELECT octet_length(payload) FROM recordings WHERE cast_key = $1 FOR UPDATE`, key).Scan(&prev)
+	}) {
+		return SaveReport{} // no row: nothing stored; any other error: unknown
+	}
+	if prev == int64(len(data)) {
+		var same bool
+		if underSavepoint(ctx, tx, func(sp pgx.Tx) (err error) {
+			same, err = compareCast(ctx, sp, key, data)
+			return err
+		}) && same {
+			return SaveReport{}
+		}
+	}
+	return SaveReport{Replaced: true, PrevBytes: prev, Bytes: int64(len(data))}
+}
+
+// compareCast is replacedCastTx's compare; a variable so a test can fail it.
+var compareCast = sameCastTx
+
+// underSavepoint runs fn under a savepoint of tx and reports whether fn succeeded and the savepoint was released, which
+// keeps what fn locked locked to the end of tx. When fn fails, tx is rolled back to the savepoint and goes on.
+func underSavepoint(ctx context.Context, tx pgx.Tx, fn func(pgx.Tx) error) bool {
 	sp, err := tx.Begin(ctx)
 	if err != nil {
-		return SaveReport{}
+		return false
 	}
-	var prev int64
-	if err := sp.QueryRow(ctx, `SELECT octet_length(payload) FROM recordings WHERE cast_key = $1 FOR UPDATE`, key).Scan(&prev); err != nil {
-		_ = sp.Rollback(ctx) // no row: nothing stored; any other error: unknown
-		return SaveReport{}
+	if err := fn(sp); err != nil {
+		_ = sp.Rollback(ctx)
+		return false
 	}
-	rep := SaveReport{Replaced: true, PrevBytes: prev, Bytes: int64(len(data))}
-	if prev == int64(len(data)) {
-		same, err := sameCastTx(ctx, sp, key, data)
-		if err != nil {
-			_ = sp.Rollback(ctx)
-			return rep
-		}
-		if same {
-			rep = SaveReport{}
-		}
-	}
-	_ = sp.Commit(ctx) // releases the savepoint; a failure here fails the write that follows
-	return rep
+	return sp.Commit(ctx) == nil
 }
 
 // OpenCast returns a ReadCloser over the stored bytes for key (either a bare
