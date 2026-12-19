@@ -11,6 +11,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+## [0.12.0-rc.4] — 2026-12-19
+
 ### Fixed
 
 - A recording upload over other bytes already stored for the same part, such as an older, shorter upload over a newer one before the recording is marked final, is still taken, and its `recording.upload` audit row now says so, best effort, with either recording store: `replaced`, with the part's lengths before and after; [AUDIT-ACTIONS.md](docs/AUDIT-ACTIONS.md) says when they are set ([#4758](https://github.com/cjohnstoniv/wardyn/issues/4758)).
