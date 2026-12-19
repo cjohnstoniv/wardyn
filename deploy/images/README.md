@@ -450,9 +450,9 @@ It is for a Kubernetes control plane, which has no image builder.
 - Only a ready image is offered to a workspace or a run, and its runs go only to the architectures that passed.
 - A run's own image, or the base image of a workspace it attaches, may name it with another tag or none. The tag is ignored; another repository or digest is another image.
 - Where several rows match, the exact spelling wins even when it is not ready and another spelling is, then a ready row, then the oldest.
+- For a run's own image or a directly attached workspace's, a selected row that is not ready fails the run, even with an image builder.
+- A workspace keeps the spelling it was saved with, and image grants are checked against that spelling. A workspace whose base image is pre-wrapped must name the registered spelling.
 - A workspace the run's policy selects still needs the exact registered spelling, or an image builder.
-- With an image builder, an image whose digest is registered but has not passed its check is refused, not built under another tag.
-- A workspace keeps the spelling it was saved with, and image grants are checked against that spelling. A workspace whose base image is pre-wrapped must name the registered spelling; a pinned image of another kind under another tag still runs the ready pre-wrapped image by digest.
 - An architecture with no build or no node is left out; anything else refuses the image, and *Check again* runs a new check.
 - It needs the boot canary to have shown NetworkPolicy enforced, since the pod runs the image's own shell.
 
