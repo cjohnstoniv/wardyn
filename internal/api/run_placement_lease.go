@@ -37,6 +37,11 @@ type runnerExecutionKey struct{}
 type runnerExecution struct {
 	runnerID, runID, generation uuid.UUID
 	operation                   string
+	// prior is the run's execution this generation replaced, what a retraction puts back (retractRunnerExecution).
+	prior store.RunnerExecution
+	// handed, when set, is marked once dispatchedGeneration hands this generation to a call: the substrate puts a
+	// generation on a Start only from there, so a Start that failed with it unmarked was never sent (startRunOnRunner).
+	handed *atomic.Bool
 }
 
 func (e runnerExecution) bind(ctx context.Context) context.Context {
@@ -207,38 +212,38 @@ func (s *Server) leaseRunnerExecution(ctx context.Context, run types.AgentRun, p
 			return runnerExecution{}, err
 		}
 	}
-	e := runnerExecution{runnerID: *run.RunnerID, runID: run.ID, operation: operation}
+	e := runnerExecution{runnerID: *run.RunnerID, runID: run.ID, operation: operation, prior: prior}
 	if operation != "" {
 		e.generation = uuid.New()
 		if _, err := heldWrite(ctx, func(ctx context.Context) (store.RunnerExecution, error) {
 			return st.BeginRunnerExecution(ctx, e.runnerID, run.ID, previous, e.generation, operation)
 		}); err != nil {
 			if errors.Is(err, store.ErrRunWriteUnsettled) {
-				s.retractRunnerExecution(ctx, st, e, prior) // its COMMIT may have landed
+				s.retractRunnerExecution(ctx, st, e) // its COMMIT may have landed
 			}
 			return runnerExecution{}, err
 		}
 	}
 	if err := s.sendRunnerLease(ctx, run, e.generation, renewed, terms); err != nil {
-		s.retractRunnerExecution(ctx, st, e, prior)
+		s.retractRunnerExecution(ctx, st, e)
 		return runnerExecution{}, err
 	}
 	return e, nil
 }
 
-// retractRunnerExecution takes back e's generation, whose lease failed before any Exec or Start carried it, putting
-// prior back (store.PG.RetractRunnerExecution), so the run's next lease is not refused for a generation never used.
-// The lease may have reached the runner, but no Exec or Start is sent under a generation the organisation no longer
-// holds (dispatchedGeneration), and the run's next lease carries prior's. It runs on its own bound,
-// whatever became of ctx. If it fails, the generation stays and the run's next lease is refused, as after a Start
-// whose outcome is unknown; the failure is logged.
-func (s *Server) retractRunnerExecution(ctx context.Context, st store.PG, e runnerExecution, prior store.RunnerExecution) {
+// retractRunnerExecution takes back e's generation, which no Exec or Start carried, putting e.prior back
+// (store.PG.RetractRunnerExecution), so the run's next lease is not refused for a generation never used. The lease
+// may have reached the runner, but no Exec or Start is sent under a generation the organisation no longer holds
+// (dispatchedGeneration), and the run's next lease carries prior's. It runs on its own bound, whatever became of ctx.
+// If it fails, the generation stays and the run's next lease is refused, as after a Start whose outcome is unknown;
+// the failure is logged.
+func (s *Server) retractRunnerExecution(ctx context.Context, st store.PG, e runnerExecution) {
 	if e.generation == uuid.Nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), db.LockWait+heldWriteBound)
 	defer cancel()
-	if err := st.RetractRunnerExecution(ctx, e.runnerID, e.runID, e.generation, prior); err != nil {
+	if err := st.RetractRunnerExecution(ctx, e.runnerID, e.runID, e.generation, e.prior); err != nil {
 		slog.WarnContext(ctx, "wardynd: taking back a run's unused execution generation failed; its next start on its runner is refused",
 			slog.String("run_id", e.runID.String()), slog.Any("err", err))
 	}
@@ -320,11 +325,11 @@ func (s *Server) sendRunnerLease(ctx context.Context, run types.AgentRun, genera
 		defer cancel()
 		return holderLeaseErr(p.trans.CallHolder(ctx, *run.RunnerID, remote.PeerMethodLease, peerLeaseArgs{RunID: run.ID, Generation: generation}, nil))
 	}
-	if s.runnerPeering() != nil {
-		// The session may have come here after leaseSendable left the judging to another replica.
-		if err := s.leaseInTime(run, renewed); err != nil {
-			return err
-		}
+	// Judged again now, peering or not: the session may have come here after leaseSendable left the judging to
+	// another replica, and time has passed since leaseSendable judged it (a revive opens the run's recording in
+	// between, leaseRunnerExecution).
+	if err := s.leaseInTime(run, renewed); err != nil {
+		return err
 	}
 	return s.sendRunnerLeaseHereWith(ctx, run, generation, renewed, terms)
 }
@@ -660,6 +665,9 @@ func (s *Server) dispatchedGeneration(ctx context.Context, runnerID uuid.UUID, m
 	if cur.RunnerID != runnerID || cur.Generation != e.generation || cur.Operation != method || cur.ExecID != "" || run.SandboxRef != ref {
 		return uuid.Nil, errRunnerExecutionUnbound
 	}
+	if e.handed != nil {
+		e.handed.Store(true)
+	}
 	return e.generation, nil
 }
 
@@ -684,8 +692,9 @@ func (s *Server) leaseRunOnRunner(ctx context.Context, run types.AgentRun) (runn
 
 // startRunOnRunner is revive's Start of a stopped agent on a runner: a fresh generation after the run's
 // current one, sent in a lease first, carried by the Start, and bound from its result. open runs inside the lease,
-// after its checks and before the generation is written (leaseRunnerExecution). A Start that fails is not taken
-// back: it may have reached the runner, so the generation stays unbound and the run's next Start is refused.
+// after its checks and before the generation is written (leaseRunnerExecution). A Start that failed after its
+// generation was handed to the call is not taken back: it may have reached the runner, so the generation stays
+// unbound and the run's next Start is refused.
 func (s *Server) startRunOnRunner(ctx context.Context, starter runner.SandboxStarter, run types.AgentRun, open func(context.Context) error) error {
 	st, err := s.runnerExecutionStore()
 	if err != nil {
@@ -702,7 +711,14 @@ func (s *Server) startRunOnRunner(ctx context.Context, starter runner.SandboxSta
 	if err != nil {
 		return err
 	}
+	e.handed = new(atomic.Bool)
 	if err := starter.StartSandbox(e.bind(ctx), run.SandboxRef); err != nil {
+		if !e.handed.Load() {
+			// dispatchedGeneration never handed the generation to the call (the runner was not connected, the ref
+			// is not the run's, or the generation is no longer the run's): no Start carried it, so it is taken
+			// back as an unsent lease's is.
+			s.retractRunnerExecution(ctx, st, e)
+		}
 		return err
 	}
 	return s.bindRunnerExecution(ctx, e, "")

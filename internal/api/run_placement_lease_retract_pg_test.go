@@ -120,29 +120,40 @@ func TestPG_RunnerLease_UnsentLeaseGenerationIsTakenBack(t *testing.T) {
 	f.startedOnce(t, run, g1)
 }
 
-// lostStarter is a Start whose answer was lost: the runner may have started the agent.
-type lostStarter struct{ err error }
+// startFunc is a SandboxStarter made of a func.
+type startFunc func(ctx context.Context, ref string) error
 
-func (s lostStarter) StartSandbox(context.Context, string) error { return s.err }
+func (f startFunc) StartSandbox(ctx context.Context, ref string) error { return f(ctx, ref) }
 
-// A Start that was asked for and failed is not taken back: its outcome is unknown, so its generation stays unbound
-// and the next revive is refused, before it opens the run's recording.
+// A Start that reached the runner and whose answer was lost is not taken back: the server cannot tell it from one
+// that never started the agent, so its generation stays unbound and the next revive is refused, before it opens the
+// run's recording.
 func TestPG_RunnerLease_StartWithAnUnknownOutcomeStaysRefused(t *testing.T) {
 	f := newRunnerLeaseFixture(t)
 	run, g1 := f.revivable(t)
+	starter := f.srv.cfg.Runner.(runner.SandboxStarter)
 	lost := errors.New("the start's answer was lost")
-	if err := f.srv.startRevivedAgent(f.ctx, lostStarter{err: lost}, run); !errors.Is(err, lost) {
+	answerLost := startFunc(func(ctx context.Context, ref string) error {
+		if err := starter.StartSandbox(ctx, ref); err != nil {
+			return err
+		}
+		return lost
+	})
+	if err := f.srv.startRevivedAgent(f.ctx, answerLost, run); !errors.Is(err, lost) {
 		t.Fatalf("revive with a lost Start = %v, want %v", err, lost)
 	}
 	g2 := f.execution(t, run)
 	if g2.Generation == g1.Generation || g2.Operation != runnerwire.MethodStart || g2.ExecID != "" {
 		t.Fatalf("execution after the lost Start = %+v, want its Start generation kept unbound", g2)
 	}
+	if n := f.startCalls(run.ID); n != 1 {
+		t.Fatalf("start calls after the lost Start = %d, want 1", n)
+	}
 	// That start opened the cast; a seal set since shows whether the refused revive below lifts it.
 	if err := sealRecordingAt(f.ctx, f.st, run.ID, 3); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.srv.startRevivedAgent(f.ctx, f.srv.cfg.Runner.(runner.SandboxStarter), run); !errors.Is(err, store.ErrRunnerExecutionRefused) {
+	if err := f.srv.startRevivedAgent(f.ctx, starter, run); !errors.Is(err, store.ErrRunnerExecutionRefused) {
 		t.Fatalf("revive after a Start with an unknown outcome = %v, want store.ErrRunnerExecutionRefused", err)
 	}
 	if cur := f.execution(t, run); cur != g2 {
@@ -151,7 +162,67 @@ func TestPG_RunnerLease_StartWithAnUnknownOutcomeStaysRefused(t *testing.T) {
 	if sealed, err := recordingSealed(f.ctx, f.st, run.ID); err != nil || !sealed {
 		t.Fatalf("sealed after the refused revive = %v, %v; want the seal kept", sealed, err)
 	}
+	if n := f.startCalls(run.ID); n != 1 {
+		t.Fatalf("start calls after the refused revive = %d, want still 1", n)
+	}
+}
+
+// A runner that goes away after its lease was delivered and before the Start: the substrate refuses the Start before
+// it asks for the generation (dispatchedGeneration), so the generation was never handed to a call and nothing carried
+// it. It is taken back, and the next revive, once the runner is back, starts the agent.
+func TestPG_RunnerLease_StartNeverSentIsTakenBack(t *testing.T) {
+	f := newRunnerLeaseFixture(t)
+	run, g1 := f.revivable(t)
+	starter := f.srv.cfg.Runner.(runner.SandboxStarter)
+	away := startFunc(func(ctx context.Context, ref string) error {
+		f.disconnect()
+		for deadline := time.Now().Add(5 * time.Second); f.srv.runnerEndpoint(f.rn.ID).link.Online(); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the runner's session never ended")
+			}
+		}
+		return starter.StartSandbox(ctx, ref)
+	})
+	if err := f.srv.startRevivedAgent(f.ctx, away, run); err == nil {
+		t.Fatal("a Start went through with the runner away")
+	}
+	if cur := f.execution(t, run); cur != g1 {
+		t.Fatalf("execution after the unsent Start = %+v, want G1 %+v put back", cur, g1)
+	}
 	if n := f.startCalls(run.ID); n != 0 {
-		t.Fatalf("start calls = %d, want 0", n)
+		t.Fatalf("start calls after the unsent Start = %d, want 0", n)
+	}
+	f.disconnect = f.connect(t)
+	f.startedOnce(t, run, g1)
+}
+
+// The lease is judged against the clock again after the run's recording is opened, which can take up to a minute,
+// with or without peering: a run whose end passed meanwhile is sent no lease and no Start, and its generation is
+// taken back.
+func TestPG_RunnerLease_EndPassedWhileTheRecordingOpensSendsNoLease(t *testing.T) {
+	f := newRunnerLeaseFixture(t)
+	run := f.localRun(t, 0)
+	end := time.Now().Add(2 * time.Minute)
+	f.running(t, &run, &end)
+	f.placed(t, &run)
+	g1 := f.execution(t, run)
+	frames := f.leaseFramesOf(run.ID)
+	open := func(context.Context) error {
+		f.skew.Store(int64(3 * time.Minute)) // the opening outlasts the run's end on the server's clock
+		return nil
+	}
+	err := f.srv.startRunOnRunner(f.ctx, f.srv.cfg.Runner.(runner.SandboxStarter), run, open)
+	f.skew.Store(0)
+	if !errors.Is(err, errRunnerLeaseEnded) {
+		t.Fatalf("revive Start past the run's end = %v, want errRunnerLeaseEnded", err)
+	}
+	if n := f.leaseFramesOf(run.ID) - frames; n != 0 {
+		t.Fatalf("%d lease frame(s) reached the runner past the run's end, want 0", n)
+	}
+	if n := f.startCalls(run.ID); n != 0 {
+		t.Fatalf("start calls past the run's end = %d, want 0", n)
+	}
+	if cur := f.execution(t, run); cur != g1 {
+		t.Fatalf("execution after the refused lease = %+v, want G1 %+v put back", cur, g1)
 	}
 }
