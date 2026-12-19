@@ -603,7 +603,7 @@ func TestPG_RunnerLease_ExecutionGenerationEndToEnd(t *testing.T) {
 	}
 
 	// (d) Revive starts the stopped agent under a fresh generation G2, leased first; G1 is refused.
-	if err := f.srv.startRunOnRunner(f.ctx, f.srv.cfg.Runner.(runner.SandboxStarter), run); err != nil {
+	if err := f.srv.startRunOnRunner(f.ctx, f.srv.cfg.Runner.(runner.SandboxStarter), run, nil); err != nil {
 		t.Fatalf("revive Start: %v", err)
 	}
 	cur := f.execution(t, run)
@@ -919,7 +919,7 @@ func TestPG_RunnerLease_ConcurrentRenewalYieldsToTheRunLock(t *testing.T) {
 		unlock()
 		t.Fatal("the renewal waited for the run's lock")
 	}
-	if err := f.srv.startRunOnRunner(lockCtx, f.srv.cfg.Runner.(runner.SandboxStarter), run); err != nil {
+	if err := f.srv.startRunOnRunner(lockCtx, f.srv.cfg.Runner.(runner.SandboxStarter), run, nil); err != nil {
 		unlock()
 		t.Fatalf("revive Start under the lock: %v", err)
 	}

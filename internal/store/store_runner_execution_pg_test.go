@@ -235,3 +235,173 @@ func TestPG_RunnerExitStagesBeforeBindingWithoutLifecycleEffects(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// RetractRunnerExecution takes back only a generation that is the run's, unbound, and named by no exit receipt or
+// runner action: it puts back the row the generation replaced, or removes the row it created. Anything else is left.
+func TestPG_RunnerExecutionRetractTakesBackOnlyAnUnusedGeneration(t *testing.T) {
+	_, st, rn, run, _ := spoolPGFixture(t)
+	ctx := context.Background()
+	ref := "runner:" + rn.ID.String() + "/agent"
+	if err := st.SetSandboxRef(ctx, run.ID, ref); err != nil {
+		t.Fatal(err)
+	}
+	of := func(id uuid.UUID) store.RunnerExecution {
+		t.Helper()
+		cur, err := st.RunnerExecutionOf(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cur
+	}
+	// A first generation over none is removed, and a new first one is issued after it.
+	g1 := uuid.New()
+	if _, err := st.BeginRunnerExecution(ctx, rn.ID, run.ID, uuid.Nil, g1, runnerwire.MethodExec); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RetractRunnerExecution(ctx, rn.ID, run.ID, g1, store.RunnerExecution{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RunnerExecutionOf(ctx, run.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("execution after taking back the first generation: %v, want none", err)
+	}
+	g1 = uuid.New()
+	if _, err := st.BeginRunnerExecution(ctx, rn.ID, run.ID, uuid.Nil, g1, runnerwire.MethodExec); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.BindRunnerExecution(ctx, rn.ID, run.ID, g1, "exec-1"); err != nil {
+		t.Fatal(err)
+	}
+	prior := of(run.ID)
+	// A Start's generation over a bound one puts that one back; a generation that is not the run's changes nothing.
+	g2 := uuid.New()
+	if _, err := st.BeginRunnerExecution(ctx, rn.ID, run.ID, g1, g2, runnerwire.MethodStart); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RetractRunnerExecution(ctx, rn.ID, run.ID, g2, prior); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RetractRunnerExecution(ctx, rn.ID, run.ID, uuid.New(), prior); err != nil {
+		t.Fatal(err)
+	}
+	if cur := of(run.ID); cur != prior {
+		t.Fatalf("execution after the take-back = %+v, want %+v", cur, prior)
+	}
+	// An unbound prior is never put back.
+	if err := st.RetractRunnerExecution(ctx, rn.ID, run.ID, g2, store.RunnerExecution{RunnerID: rn.ID, Generation: g1, Operation: runnerwire.MethodExec}); !errors.Is(err, store.ErrRunnerExecutionRefused) {
+		t.Fatalf("take-back to an unbound prior = %v, want refused", err)
+	}
+	// A bound generation is never taken back.
+	g3 := uuid.New()
+	if _, err := st.BeginRunnerExecution(ctx, rn.ID, run.ID, g1, g3, runnerwire.MethodStart); err != nil {
+		t.Fatalf("the next Start after the take-back: %v", err)
+	}
+	if err := st.BindRunnerExecution(ctx, rn.ID, run.ID, g3, "exec-3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RetractRunnerExecution(ctx, rn.ID, run.ID, g3, prior); !errors.Is(err, store.ErrRunnerExecutionRefused) {
+		t.Fatalf("take-back of a bound generation = %v, want refused", err)
+	}
+	bound := of(run.ID)
+	if bound.Generation != g3 || bound.ExecID != "exec-3" {
+		t.Fatalf("execution after the refused take-back = %+v, want G3 bound", bound)
+	}
+	// An unbound generation an exit receipt names is never taken back.
+	g4 := uuid.New()
+	if _, err := st.BeginRunnerExecution(ctx, rn.ID, run.ID, g3, g4, runnerwire.MethodStart); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.StageRunnerExit(ctx, rn.ID, run.ID, runnerwire.AgentExit{Generation: g4, ExecID: "exec-4", Ref: ref, ObservedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RetractRunnerExecution(ctx, rn.ID, run.ID, g4, bound); !errors.Is(err, store.ErrRunnerExecutionRefused) {
+		t.Fatalf("take-back of a generation an exit names = %v, want refused", err)
+	}
+	if cur := of(run.ID); cur.Generation != g4 || cur.ExecID != "" {
+		t.Fatalf("execution after the refused take-back = %+v, want G4 unbound", cur)
+	}
+	// An unbound generation a runner action names is never taken back.
+	other := newRun(types.RunRunning)
+	other.CreatedBy, other.Placement, other.RunnerID, other.EvidenceSource = rn.Owner, types.PlacementLocal, &rn.ID, types.RunEvidenceRunnerAsserted
+	other, err := st.CreateRun(ctx, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherRef := "runner:" + rn.ID.String() + "/other"
+	if err := st.SetSandboxRef(ctx, other.ID, otherRef); err != nil {
+		t.Fatal(err)
+	}
+	g5 := uuid.New()
+	if _, err := st.BeginRunnerExecution(ctx, rn.ID, other.ID, uuid.Nil, g5, runnerwire.MethodExec); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.QueueRunnerTeardown(ctx, rn.ID, types.RunnerActionKill, otherRef); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RetractRunnerExecution(ctx, rn.ID, other.ID, g5, store.RunnerExecution{}); !errors.Is(err, store.ErrRunnerExecutionRefused) {
+		t.Fatalf("take-back of a generation a runner action names = %v, want refused", err)
+	}
+	if cur := of(other.ID); cur.Generation != g5 || cur.ExecID != "" {
+		t.Fatalf("execution after the refused take-back = %+v, want G5 unbound", cur)
+	}
+}
+
+// RunnerExecutionAdmits answers as BeginRunnerExecution would for a new generation after previous, and writes
+// nothing: each refusal here is Begin's too.
+func TestPG_RunnerExecutionAdmitsAnswersAsBeginWould(t *testing.T) {
+	_, st, rn, run, _ := spoolPGFixture(t)
+	ctx := context.Background()
+	ref := "runner:" + rn.ID.String() + "/agent"
+	if err := st.SetSandboxRef(ctx, run.ID, ref); err != nil {
+		t.Fatal(err)
+	}
+	refused := func(runID, previous uuid.UUID, what string) {
+		t.Helper()
+		if _, err := st.RunnerExecutionAdmits(ctx, rn.ID, runID, previous); !errors.Is(err, store.ErrRunnerExecutionRefused) {
+			t.Fatalf("admits %s = %v, want refused", what, err)
+		}
+		if _, err := st.BeginRunnerExecution(ctx, rn.ID, runID, previous, uuid.New(), runnerwire.MethodStart); !errors.Is(err, store.ErrRunnerExecutionRefused) {
+			t.Fatalf("begin %s = %v, want refused as admits was", what, err)
+		}
+	}
+	if cur, err := st.RunnerExecutionAdmits(ctx, rn.ID, run.ID, uuid.Nil); err != nil || cur != (store.RunnerExecution{}) {
+		t.Fatalf("admits a first generation = %+v, %v; want none current, admitted", cur, err)
+	}
+	refused(run.ID, uuid.New(), "after a generation the run never had")
+	g1 := uuid.New()
+	if _, err := st.BeginRunnerExecution(ctx, rn.ID, run.ID, uuid.Nil, g1, runnerwire.MethodExec); err != nil {
+		t.Fatal(err)
+	}
+	refused(run.ID, g1, "after an unbound generation")
+	if err := st.BindRunnerExecution(ctx, rn.ID, run.ID, g1, "exec-1"); err != nil {
+		t.Fatal(err)
+	}
+	want, err := st.RunnerExecutionOf(ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur, err := st.RunnerExecutionAdmits(ctx, rn.ID, run.ID, g1); err != nil || cur != want {
+		t.Fatalf("admits after a bound generation = %+v, %v; want %+v, admitted", cur, err, want)
+	}
+	refused(run.ID, uuid.Nil, "after none while a generation is current")
+	if err := st.StageRunnerExit(ctx, rn.ID, run.ID, runnerwire.AgentExit{Generation: g1, ExecID: "exec-1", Ref: ref, ObservedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	refused(run.ID, g1, "while an exit's tail is incomplete")
+	if cur, err := st.RunnerExecutionOf(ctx, run.ID); err != nil || cur != want {
+		t.Fatalf("execution after the answers = %+v, %v; want %+v unchanged", cur, err, want)
+	}
+	other := newRun(types.RunRunning)
+	other.CreatedBy, other.Placement, other.RunnerID, other.EvidenceSource = rn.Owner, types.PlacementLocal, &rn.ID, types.RunEvidenceRunnerAsserted
+	other, err = st.CreateRun(ctx, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherRef := "runner:" + rn.ID.String() + "/other"
+	if err := st.SetSandboxRef(ctx, other.ID, otherRef); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.QueueRunnerTeardown(ctx, rn.ID, types.RunnerActionKill, otherRef); err != nil {
+		t.Fatal(err)
+	}
+	refused(other.ID, uuid.Nil, "while a runner action is unsettled")
+}
