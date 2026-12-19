@@ -63,7 +63,7 @@ func TestSameDigestImage(t *testing.T) {
 // then the oldest, then the lower id.
 func TestPrewrappedRowFor(t *testing.T) {
 	d := "sha256:" + strings.Repeat("ab", 32)
-	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	at := time.Now()
 	row := func(image, status string, age int, id string) BaseImageEntry {
 		return BaseImageEntry{ID: uuid.MustParse(id), Image: image, CreatedAt: at.Add(-time.Duration(age) * time.Hour),
 			Check: &BaseImageCheck{Status: status}}
