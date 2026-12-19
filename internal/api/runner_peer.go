@@ -221,6 +221,20 @@ func (s *Server) peerHolderAnswer(runnerID uuid.UUID, method string) func(ctx co
 		if err != nil {
 			return nil, err
 		}
+		if a.Generation != uuid.Nil {
+			// A generation no longer the run's (its sender gave up waiting for this answer and took it back) is
+			// never sent: the lease could land after the run's later one. A lease with none is sent as it was.
+			var current uuid.UUID
+			switch cur, err := st.RunnerExecutionOf(ctx, a.RunID); {
+			case err == nil:
+				current = cur.Generation
+			case !errors.Is(err, store.ErrNotFound):
+				return nil, err
+			}
+			if current != a.Generation {
+				return nil, store.ErrRunnerExecutionRefused
+			}
+		}
 		return nil, s.sendRunnerLeaseHere(ctx, run, a.Generation, renewed)
 	}
 }

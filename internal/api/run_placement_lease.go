@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -92,7 +93,9 @@ var (
 // leaseSendTimeout bounds one LEASE send's wait for room on the runner link under the run's lock; a send
 // already stalled on the wire is ended by the link's own keepalive, not by this. leaseWait is how long a sender that must not
 // lose to a stale renewal (an end change, a READY re-lease, a revive) waits for the owner's slot and the
-// run's lock: one send's worth.
+// run's lock: one send's worth. A holder keeps the slot for its checks, at most one generation write and one send;
+// a revive opens the run's recording before it takes the slot, and a generation is taken back after the slot is given
+// back (leaseRunnerExecution).
 const (
 	leaseSendTimeout = 5 * time.Second
 	leaseWait        = leaseSendTimeout + time.Second
@@ -141,37 +144,92 @@ func (s *Server) runnerExecutionStore() (store.PG, error) {
 // a run that execs nothing is leased with no generation. Both happen before the call the lease authorizes,
 // under the run's lock, so a renewal never sends an older generation after this one.
 //
-// Everything that can refuse the lease without writing comes first: the run and its deadline, whether its runner
-// would take a lease now, the outage terms the lease carries, and that the run's current generation is previous and
-// bound. open, when set, runs next (a revive's opening of the run's recording), so a lease refused by those leaves
-// what open changes as it was, and a failed open leaves no generation behind. Only then is the generation written
-// and the lease sent. A generation whose lease could not be sent, which no Exec or Start was then sent for, is
-// taken back (retractRunnerExecution).
+// Everything that can refuse the lease without writing comes first (leaseChecks): the run and its deadline, whether
+// its runner would take a lease now, the outage terms the lease carries, and every refusal of the generation write
+// (store.PG.RunnerExecutionAdmits). open, when set (a revive's opening of the run's recording), runs only after those
+// passed once without the owner's slot, and outside it: a lease they refuse leaves what open changes as it was, a
+// failed open leaves no generation behind, and the opening's wait never holds up the owner's other lease senders.
+// Then, under the slot and the run's lock, the checks run again, on the run as it stands after open, and only then
+// is the generation written and the lease sent; a refusal there, after open, is left as it is. A generation whose
+// lease could not be sent, which no Exec or Start was then sent for, is taken back (retractRunnerExecution), after
+// the slot is given back.
 func (s *Server) leaseRunnerExecution(ctx context.Context, run types.AgentRun, previous uuid.UUID, operation string, open func(context.Context) error) (runnerExecution, error) {
 	st, err := s.runnerExecutionStore()
 	if err != nil || run.RunnerID == nil {
 		return runnerExecution{}, cmp.Or(err, store.ErrRunnerExecutionRefused)
 	}
-	release, ok := s.runnerOwnerSlots(run.CreatedBy).acquireLease(ctx, leaseWait)
+	if open != nil {
+		if err := s.leasePreflight(ctx, st, run, previous, operation); err != nil {
+			return runnerExecution{}, err
+		}
+		if err := open(ctx); err != nil {
+			return runnerExecution{}, err
+		}
+	}
+	taken, ok := s.runnerOwnerSlots(run.CreatedBy).acquireLease(ctx, leaseWait)
 	if !ok {
 		return runnerExecution{}, errRunnerLeaseBusy
 	}
+	release := sync.OnceFunc(taken)
 	defer release()
 	ctx, unlock, err := s.lockRunOp(ctx, run.ID)
 	if err != nil {
 		return runnerExecution{}, err
 	}
 	defer unlock()
-	if operation == runnerwire.MethodStart {
-		// A Start is sent only on the run's deadline as it stands after the slot and lock waits, on the
-		// database's clock (reviveDeadlineHolds): an end shortened since the revive read the run, or a cap or end
-		// that passed while this waited, starts nothing, and the lease below carries the current end.
-		fresh, err := heldRead(ctx, func(ctx context.Context) (types.AgentRun, error) { return s.reviveDeadlineHolds(ctx, run.ID) })
-		if err != nil {
+	run, renewed, terms, prior, err := s.leaseChecks(ctx, st, run, previous, operation)
+	if err != nil {
+		return runnerExecution{}, err
+	}
+	e := runnerExecution{runnerID: *run.RunnerID, runID: run.ID, operation: operation, prior: prior}
+	if operation != "" {
+		e.generation = uuid.New()
+		if _, err := heldWrite(ctx, func(ctx context.Context) (store.RunnerExecution, error) {
+			return st.BeginRunnerExecution(ctx, e.runnerID, run.ID, previous, e.generation, operation)
+		}); err != nil {
+			if errors.Is(err, store.ErrRunWriteUnsettled) {
+				release()
+				s.retractRunnerExecution(ctx, st, e) // its COMMIT may have landed
+			}
 			return runnerExecution{}, err
 		}
+	}
+	if err := s.sendRunnerLease(ctx, run, e.generation, renewed, terms); err != nil {
+		release()
+		s.retractRunnerExecution(ctx, st, e)
+		return runnerExecution{}, err
+	}
+	return e, nil
+}
+
+// leasePreflight is leaseChecks under the run's lock and outside the owner's slot, writing nothing: whether the
+// lease would be refused before open runs.
+func (s *Server) leasePreflight(ctx context.Context, st store.PG, run types.AgentRun, previous uuid.UUID, operation string) error {
+	ctx, unlock, err := s.lockRunOp(ctx, run.ID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	_, _, _, _, err = s.leaseChecks(ctx, st, run, previous, operation)
+	return err
+}
+
+// leaseChecks reads, under the run's lock, everything that refuses the run's lease before anything is written. It
+// returns the run with its state and deadlines as they stand now, the token stamp and the outage terms the lease
+// carries, and, for an operation, the run's current execution: what a retraction puts back.
+func (s *Server) leaseChecks(ctx context.Context, st store.PG, run types.AgentRun, previous uuid.UUID, operation string) (types.AgentRun, time.Time, types.OutageTerms, store.RunnerExecution, error) {
+	var none store.RunnerExecution
+	if operation == runnerwire.MethodStart {
+		// A Start is sent only on the run's deadline as it stands when this runs, on the database's clock
+		// (reviveDeadlineHolds), and this runs again after the slot and lock waits: an end shortened since the
+		// revive read the run, or a cap or end that passed while this waited, starts nothing, and the lease carries
+		// the current end.
+		fresh, err := heldRead(ctx, func(ctx context.Context) (types.AgentRun, error) { return s.reviveDeadlineHolds(ctx, run.ID) })
+		if err != nil {
+			return run, time.Time{}, types.OutageTerms{}, none, err
+		}
 		if fresh.RunnerID == nil || *fresh.RunnerID != *run.RunnerID {
-			return runnerExecution{}, store.ErrRunnerExecutionRefused // the run left this runner while the start waited
+			return run, time.Time{}, types.OutageTerms{}, none, store.ErrRunnerExecutionRefused // the run left this runner while the start waited
 		}
 		run = fresh
 	} else {
@@ -181,54 +239,31 @@ func (s *Server) leaseRunnerExecution(ctx context.Context, run types.AgentRun, p
 		// stays the caller's.
 		cur, err := heldRead(ctx, func(ctx context.Context) (types.AgentRun, error) { return st.GetRun(ctx, run.ID) })
 		if err != nil {
-			return runnerExecution{}, err
+			return run, time.Time{}, types.OutageTerms{}, none, err
 		}
 		run.State, run.EndsAt, run.LifetimeCapAt = cur.State, cur.EndsAt, cur.LifetimeCapAt
 	}
 	renewed, err := heldRead(ctx, func(ctx context.Context) (time.Time, error) { return s.leaseSendable(ctx, st, run) })
 	if err != nil {
-		return runnerExecution{}, err
+		return run, time.Time{}, types.OutageTerms{}, none, err
 	}
 	terms, err := heldRead(ctx, func(ctx context.Context) (types.OutageTerms, error) { return s.runOutageTerms(ctx, run.ID) })
 	if err != nil {
-		return runnerExecution{}, err
+		return run, time.Time{}, types.OutageTerms{}, none, err
 	}
-	var prior store.RunnerExecution
-	if operation != "" {
-		// BeginRunnerExecution's own refusal of a generation after another than previous, or after one never bound
-		// (a Start whose outcome is unknown), read first; prior is also what a retraction puts back.
-		switch cur, err := heldRead(ctx, func(ctx context.Context) (store.RunnerExecution, error) { return st.RunnerExecutionOf(ctx, run.ID) }); {
-		case err == nil:
-			prior = cur
-		case !errors.Is(err, store.ErrNotFound):
-			return runnerExecution{}, err
-		}
-		if prior.Generation != previous || (prior.Generation != uuid.Nil && prior.ExecID == "") {
-			return runnerExecution{}, store.ErrRunnerExecutionRefused
-		}
+	if operation == "" {
+		return run, renewed, terms, none, nil
 	}
-	if open != nil {
-		if err := open(ctx); err != nil {
-			return runnerExecution{}, err
-		}
+	// Each refusal BeginRunnerExecution would make, read with the same predicate: the runner, the run's state and
+	// lost mark, an unsettled runner action, a current generation other than previous or never bound (a Start whose
+	// outcome is unknown), and an exit whose tail is not complete.
+	prior, err := heldRead(ctx, func(ctx context.Context) (store.RunnerExecution, error) {
+		return st.RunnerExecutionAdmits(ctx, *run.RunnerID, run.ID, previous)
+	})
+	if err != nil {
+		return run, time.Time{}, types.OutageTerms{}, none, err
 	}
-	e := runnerExecution{runnerID: *run.RunnerID, runID: run.ID, operation: operation, prior: prior}
-	if operation != "" {
-		e.generation = uuid.New()
-		if _, err := heldWrite(ctx, func(ctx context.Context) (store.RunnerExecution, error) {
-			return st.BeginRunnerExecution(ctx, e.runnerID, run.ID, previous, e.generation, operation)
-		}); err != nil {
-			if errors.Is(err, store.ErrRunWriteUnsettled) {
-				s.retractRunnerExecution(ctx, st, e) // its COMMIT may have landed
-			}
-			return runnerExecution{}, err
-		}
-	}
-	if err := s.sendRunnerLease(ctx, run, e.generation, renewed, terms); err != nil {
-		s.retractRunnerExecution(ctx, st, e)
-		return runnerExecution{}, err
-	}
-	return e, nil
+	return run, renewed, terms, prior, nil
 }
 
 // retractRunnerExecution takes back e's generation, which no Exec or Start carried, putting e.prior back
@@ -692,8 +727,8 @@ func (s *Server) leaseRunOnRunner(ctx context.Context, run types.AgentRun) (runn
 }
 
 // startRunOnRunner is revive's Start of a stopped agent on a runner: a fresh generation after the run's
-// current one, sent in a lease first, carried by the Start, and bound from its result. open runs inside the lease,
-// after its checks and before the generation is written (leaseRunnerExecution). Only a Start that failed before its
+// current one, sent in a lease first, carried by the Start, and bound from its result. open runs once the lease's
+// checks have passed, outside the owner's slot, and before the generation is written (leaseRunnerExecution). Only a Start that failed before its
 // generation was handed to the call is taken back. One that failed after is not: it may have reached the runner, and
 // the server cannot tell it from one refused before its send, so the generation stays unbound and the run's next
 // Start is refused.
@@ -745,7 +780,8 @@ func (s *Server) startRevivedAgent(ctx context.Context, starter runner.SandboxSt
 		return err
 	}
 	// The started agent's recorder begins a new cast: the stopped agent's seal must not stand for it. On a runner the
-	// cast is opened inside the lease, after the checks that can refuse it, so a lease they refuse leaves the seal.
+	// cast is opened by the lease once the checks that can refuse it before then have passed, so a lease they refuse
+	// leaves the seal.
 	unseal := func(ctx context.Context) error { return s.unsealRunRecording(ctx, run) }
 	if run.RunnerID != nil {
 		return s.startRunOnRunner(ctx, starter, run, unseal)

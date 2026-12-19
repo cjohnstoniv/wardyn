@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,31 +61,87 @@ func (f *runnerLeaseFixture) startedOnce(t *testing.T, run types.AgentRun, g1 st
 	}
 }
 
-// A revive whose lease cannot read the run's outage terms, or whose opening of the run's recording fails, writes no
-// execution generation and starts nothing: the terms are read among the lease's checks, before the recording is opened,
-// and the recording is opened before the generation is written. A failed terms read leaves the recording's seal, so
-// the run's output keeps its flushed mark. The next revive of the same run starts its agent.
+// A lease that cannot read the run's outage terms, or whose opening of the run's recording fails, writes no execution
+// generation and starts nothing. The terms are read among the lease's checks, before the recording is opened: open
+// never runs and the seal stays, so the run's output keeps its flushed mark. The recording is opened before the
+// generation is written: open sees G1 still the run's, and its own failure is the lease's. The next revive of the
+// same run starts its agent.
 func TestPG_RunnerLease_FailedLeasePreparationLeavesTheRunStartable(t *testing.T) {
-	for _, table := range []string{"run_outage_terms", "run_recording_seals"} {
-		t.Run(table, func(t *testing.T) {
+	for _, c := range []struct {
+		table string
+		opens bool // whether the recording's opening runs before the failure
+	}{{"run_outage_terms", false}, {"run_recording_seals", true}} {
+		t.Run(c.table, func(t *testing.T) {
 			f := newRunnerLeaseFixture(t)
 			run, g1 := f.revivable(t)
-			f.withoutTable(t, table, func() {
-				if err := f.srv.startRevivedAgent(f.ctx, f.srv.cfg.Runner.(runner.SandboxStarter), run); err == nil {
-					t.Fatalf("the revive started with %s unreadable", table)
+			opened, openErr := false, error(nil)
+			open := func(ctx context.Context) error {
+				opened = true
+				if cur := f.execution(t, run); cur != g1 {
+					t.Errorf("execution when the recording opens = %+v, want G1 %+v: no generation written yet", cur, g1)
 				}
+				openErr = f.srv.unsealRunRecording(ctx, run)
+				return openErr
+			}
+			var err error
+			f.withoutTable(t, c.table, func() {
+				_, err = f.srv.leaseRunnerExecution(f.ctx, run, g1.Generation, runnerwire.MethodStart, open)
 			})
+			if err == nil || !strings.Contains(err.Error(), c.table) {
+				t.Fatalf("lease with %s unreadable = %v, want that table's error", c.table, err)
+			}
+			if opened != c.opens {
+				t.Fatalf("recording opened = %v, want %v", opened, c.opens)
+			}
+			if c.opens && (openErr == nil || !errors.Is(err, openErr)) {
+				t.Fatalf("lease = %v, want the opening's own failure %v", err, openErr)
+			}
 			if cur := f.execution(t, run); cur != g1 {
-				t.Fatalf("execution after the failed revive = %+v, want G1 %+v as it was", cur, g1)
+				t.Fatalf("execution after the failed lease = %+v, want G1 %+v as it was", cur, g1)
 			}
 			if sealed, err := recordingSealed(f.ctx, f.st, run.ID); err != nil || !sealed {
-				t.Fatalf("sealed after the failed revive = %v, %v; want the seal kept", sealed, err)
+				t.Fatalf("sealed after the failed lease = %v, %v; want the seal kept", sealed, err)
 			}
 			if n := f.startCalls(run.ID); n != 0 {
-				t.Fatalf("start calls after the failed revive = %d, want 0", n)
+				t.Fatalf("start calls after the failed lease = %d, want 0", n)
 			}
 			f.startedOnce(t, run, g1)
 		})
+	}
+}
+
+// A lease the generation write would refuse (here the run marked lost again after its revive's claim) is refused by
+// the same check read before the recording is opened: open never runs, the seal stays, no lease is sent and nothing
+// starts.
+func TestPG_RunnerLease_GenerationRefusalIsReadBeforeTheRecordingOpens(t *testing.T) {
+	f := newRunnerLeaseFixture(t)
+	run, g1 := f.revivable(t)
+	if lost, err := f.st.MarkRunLost(f.ctx, run.ID, types.LostReboot, time.Now(), 0); err != nil || !lost {
+		t.Fatalf("mark lost = %v, %v", lost, err)
+	}
+	frames := f.leaseFramesOf(run.ID)
+	opened := false
+	open := func(ctx context.Context) error {
+		opened = true
+		return f.srv.unsealRunRecording(ctx, run)
+	}
+	if _, err := f.srv.leaseRunnerExecution(f.ctx, run, g1.Generation, runnerwire.MethodStart, open); !errors.Is(err, store.ErrRunnerExecutionRefused) {
+		t.Fatalf("lease of a run marked lost = %v, want the generation refused", err)
+	}
+	if opened {
+		t.Fatal("the recording was opened for a lease its generation write refuses")
+	}
+	if sealed, err := recordingSealed(f.ctx, f.st, run.ID); err != nil || !sealed {
+		t.Fatalf("sealed after the refused lease = %v, %v; want the seal kept", sealed, err)
+	}
+	if cur := f.execution(t, run); cur != g1 {
+		t.Fatalf("execution after the refused lease = %+v, want G1 %+v as it was", cur, g1)
+	}
+	if n := f.leaseFramesOf(run.ID) - frames; n != 0 {
+		t.Fatalf("%d lease frames sent for the refused lease, want 0", n)
+	}
+	if n := f.startCalls(run.ID); n != 0 {
+		t.Fatalf("start calls after the refused lease = %d, want 0", n)
 	}
 }
 
@@ -223,8 +280,8 @@ func TestPG_RunnerLease_StartNeverSentIsTakenBack(t *testing.T) {
 }
 
 // The lease is judged against the clock again after the run's recording is opened, which can take up to a minute,
-// with or without peering: a run whose end passed meanwhile is sent no lease and no Start, and its generation is
-// taken back.
+// with or without peering: a run whose end passed meanwhile is sent no lease and no Start, and G1 stays the run's
+// execution.
 func TestPG_RunnerLease_EndPassedWhileTheRecordingOpensSendsNoLease(t *testing.T) {
 	f := newRunnerLeaseFixture(t)
 	run := f.localRun(t, 0)
@@ -249,6 +306,6 @@ func TestPG_RunnerLease_EndPassedWhileTheRecordingOpensSendsNoLease(t *testing.T
 		t.Fatalf("start calls past the run's end = %d, want 0", n)
 	}
 	if cur := f.execution(t, run); cur != g1 {
-		t.Fatalf("execution after the refused lease = %+v, want G1 %+v put back", cur, g1)
+		t.Fatalf("execution after the refused lease = %+v, want G1 %+v as it was", cur, g1)
 	}
 }

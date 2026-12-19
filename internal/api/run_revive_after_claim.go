@@ -112,7 +112,9 @@ func (s *Server) reviveStartAgent(ctx, runnerCtx context.Context, starter runner
 	}
 	if err != nil {
 		data["error"] = auditStepReviveStart
-		if errors.Is(err, errReviveLifetimeEnded) {
+		// A runner's lease judged on this server's clock (leaseInTime) refuses an end within its skew, which can be
+		// before the database's clock sees it pass: the same end, so the same reason.
+		if errors.Is(err, errReviveLifetimeEnded) || errors.Is(err, errRunnerLeaseEnded) {
 			return s.reviveFailedAfterClaim(ctx, run, gen, data, actorType, actor, reasonReviveMaxAge,
 				"the run reached its maximum age or its end while it was revived, so its agent was not started", err)
 		}
