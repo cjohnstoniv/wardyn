@@ -181,7 +181,7 @@ func TestUploadRecordingPart_AuditsAReplacedPart(t *testing.T) {
 			t.Fatalf("part 2: %d %s", w.Code, w.Body.String())
 		}
 	}
-	for _, ev := range h.audit.events {
+	for _, ev := range h.audit.snapshot() {
 		if ev.Action == "recording.upload" {
 			var row map[string]any
 			_ = json.Unmarshal(ev.Data, &row)
