@@ -78,7 +78,7 @@ var (
 	// revive's recovery (reviveRecoverContainment) has been applied.
 	errRunnerContained   = errors.New("the run was contained on its runner while it was offline and cannot be leased again")
 	errRunnerLeaseLapsed = errors.New("the run's token lapsed before its lease reached its runner")
-	errRunnerLeaseEnded  = errors.New("the run's end passed before its lease reached its runner")
+	errRunnerLeaseEnded  = errors.New("the run's end has passed or is too close for its lease to reach its runner in time")
 	errRunnerNotReady    = errors.New("the run's runner is not connected")
 	// errRunnerLeaseTerminal: the run is already in a terminal state, so no lease is sent for it.
 	errRunnerLeaseTerminal = errors.New("the run has ended, so its lease is not sent")
@@ -382,6 +382,10 @@ func holderLeaseErr(err error) error {
 			return sentinel
 		}
 	}
+	// errRunnerLeaseEnded's message before it was reworded, still the answer of a holder on an older version.
+	if we.Message == "the run's end passed before its lease reached its runner" {
+		return errRunnerLeaseEnded
+	}
 	return err
 }
 
@@ -411,7 +415,80 @@ func (s *Server) sendRunnerLeaseHereWith(ctx context.Context, run types.AgentRun
 	}
 	ctx, cancel := context.WithTimeout(ctx, leaseSendTimeout)
 	defer cancel()
+	// Every lease this replica sends for the run, its own or one a peer asked for (peerHolderAnswer), takes the run's
+	// turn, and its generation is judged inside it: a sender delayed past a take-back and a newer lease is refused
+	// instead of replacing that lease on the runner, which would then refuse the newer generation's call.
+	release, err := s.takeRunLeaseSend(ctx, run.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := s.leaseGenerationCurrent(ctx, run, generation); err != nil {
+		return err
+	}
 	return s.runnerEndpoint(*run.RunnerID).link.Send(ctx, runnerwire.Frame{Type: runnerwire.TypeLease, Payload: payload})
+}
+
+// runLeaseSend is one run's lease-send turn on this replica. The send holds it until the link has written the frame
+// or will not (remote.Link.Send), so two leases for the run reach the runner in the order their turns were taken.
+type runLeaseSend struct {
+	turn chan struct{} // capacity 1
+	n    int           // senders holding or waiting for the turn, under runnerStreams.subsMu
+}
+
+// takeRunLeaseSend waits, at most as long as ctx, for the run's lease-send turn on this replica.
+func (s *Server) takeRunLeaseSend(ctx context.Context, runID uuid.UUID) (release func(), err error) {
+	rs := &s.runnerStreams
+	rs.subsMu.Lock()
+	t, ok := rs.leaseSends[runID]
+	if !ok {
+		if rs.leaseSends == nil {
+			rs.leaseSends = map[uuid.UUID]*runLeaseSend{}
+		}
+		t = &runLeaseSend{turn: make(chan struct{}, 1)}
+		rs.leaseSends[runID] = t
+	}
+	t.n++
+	rs.subsMu.Unlock()
+	leave := func() {
+		rs.subsMu.Lock()
+		if t.n--; t.n == 0 {
+			delete(rs.leaseSends, runID)
+		}
+		rs.subsMu.Unlock()
+	}
+	select {
+	case t.turn <- struct{}{}:
+		return func() { <-t.turn; leave() }, nil
+	case <-ctx.Done():
+		leave()
+		return nil, ctx.Err()
+	}
+}
+
+// leaseGenerationCurrent is nil when a lease carrying generation may be sent now: generation is the run's current
+// one, or, for a lease with none, the run has no generation on this runner still waiting for its Exec or Start. A
+// lease that carries none while the run has an older generation, or one on another runner (a move's destination), is
+// sent as before.
+func (s *Server) leaseGenerationCurrent(ctx context.Context, run types.AgentRun, generation uuid.UUID) error {
+	st, err := s.runnerExecutionStore()
+	if err != nil {
+		return err
+	}
+	var cur store.RunnerExecution
+	switch got, err := heldRead(ctx, func(ctx context.Context) (store.RunnerExecution, error) { return st.RunnerExecutionOf(ctx, run.ID) }); {
+	case err == nil:
+		cur = got
+	case !errors.Is(err, store.ErrNotFound):
+		return err
+	}
+	switch {
+	case generation != uuid.Nil && cur.Generation != generation:
+		return store.ErrRunnerExecutionRefused
+	case generation == uuid.Nil && cur.Generation != uuid.Nil && cur.ExecID == "" && cur.RunnerID == *run.RunnerID:
+		return store.ErrRunnerExecutionRefused
+	}
+	return nil
 }
 
 // renewRunnerLease re-sends a run's lease with the generation already issued: after its token was renewed

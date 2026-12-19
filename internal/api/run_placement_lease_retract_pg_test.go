@@ -5,12 +5,16 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/runner/remote"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -307,5 +311,66 @@ func TestPG_RunnerLease_EndPassedWhileTheRecordingOpensSendsNoLease(t *testing.T
 	}
 	if cur := f.execution(t, run); cur != g1 {
 		t.Fatalf("execution after the refused lease = %+v, want G1 %+v as it was", cur, g1)
+	}
+}
+
+// leaseSendWaiters is how many senders hold or wait for the run's lease-send turn on the fixture's server.
+func (f *runnerLeaseFixture) leaseSendWaiters(run uuid.UUID) int {
+	rs := &f.srv.runnerStreams
+	rs.subsMu.Lock()
+	defer rs.subsMu.Unlock()
+	if t, ok := rs.leaseSends[run]; ok {
+		return t.n
+	}
+	return 0
+}
+
+// A holder's answer to a peer's lease that is held up after its checks, while its sender gives up waiting and takes
+// the generation back, is refused when it gets the run's lease-send turn: it never lands after the run's newer
+// lease. The retry that follows on the same session leases and starts the agent under a new generation.
+func TestPG_RunnerLease_ConcurrentDelayedHolderLeaseAfterATakeBackIsRefused(t *testing.T) {
+	f := newRunnerLeaseFixture(t)
+	run, g1 := f.revivable(t)
+	// The peer's generation, written before it asked this holder to send its lease.
+	g2 := uuid.New()
+	if _, err := f.st.BeginRunnerExecution(f.ctx, f.rn.ID, run.ID, g1.Generation, g2, runnerwire.MethodStart); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(peerLeaseArgs{RunID: run.ID, Generation: g2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A send in the run's turn holds the answer up once it has passed its checks.
+	release, err := f.srv.takeRunLeaseSend(f.ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answered := make(chan error, 1)
+	go func() {
+		_, err := f.srv.peerHolderAnswer(f.rn.ID, remote.PeerMethodLease)(f.ctx, raw)
+		answered <- err
+	}()
+	for deadline := time.Now().Add(10 * time.Second); f.leaseSendWaiters(run.ID) < 2; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			release()
+			t.Fatal("the holder's answer never waited for the run's lease-send turn")
+		}
+	}
+	// Its sender gave up waiting for the answer and took the generation back.
+	if err := f.st.RetractRunnerExecution(f.ctx, f.rn.ID, run.ID, g2, g1); err != nil {
+		release()
+		t.Fatal(err)
+	}
+	release()
+	if err := <-answered; !errors.Is(err, store.ErrRunnerExecutionRefused) {
+		t.Fatalf("the held-up answer = %v, want its generation refused", err)
+	}
+	f.startedOnce(t, run, g1)
+	f.leaseMu.Lock()
+	defer f.leaseMu.Unlock()
+	for _, l := range f.leaseFrames {
+		if l.RunID == run.ID && l.ExecutionGeneration == g2 {
+			t.Fatal("the runner was sent the taken-back generation's lease")
+		}
 	}
 }
