@@ -170,7 +170,8 @@ func (s *FSStore) saveFile(ctx context.Context, key, ext string, r io.Reader, in
 	defer tmp.Close()
 	// No size cap here, unlike the database store: the masked-log cut the upload handler applies
 	// (maskCutMarker) is what bounds a plain log, and a cast the handler never cuts is stored whole.
-	if _, err := io.Copy(tmp, contextReader{ctx, r}); err != nil {
+	size, err := io.Copy(tmp, contextReader{ctx, r})
+	if err != nil {
 		return err
 	}
 	lock, err := lockFSRun(ctx, root, key)
@@ -197,10 +198,7 @@ func (s *FSStore) saveFile(ctx context.Context, key, ext string, r io.Reader, in
 		placed = guard.Placed
 	}
 	if rep := saveReportOf(ctx); rep != nil {
-		replaced, err := replacedFile(root, key+ext, tmp)
-		if err != nil {
-			return err
-		}
+		replaced := replacedFile(root, key+ext, tmp, size)
 		next := placed
 		placed = func() { *rep = replaced; next() }
 	}
@@ -297,30 +295,25 @@ func sameFile(root *os.Root, name string, staged *os.File) (bool, error) {
 	return true, nil
 }
 
-// replacedFile is what placing staged as root's name replaces (SaveReport): nothing when there is no such entry or it is
-// a file holding exactly staged's bytes. The bytes are compared only when the lengths are equal. An entry other than a
-// regular file (a link, say) is replaced as an entry: it is not followed, and its length is not reported (PrevBytes -1).
-func replacedFile(root *os.Root, name string, staged *os.File) (SaveReport, error) {
+// replacedFile is what placing staged, size bytes, as root's name replaces (SaveReport): nothing when there is no such
+// entry or it is a file holding exactly staged's bytes. The bytes are compared only when the lengths are equal. For an
+// entry other than a regular file (a link, say) no length is read (PrevBytes -1). It fails no save, since the save
+// never read name before: an entry whose type cannot be read is not reported, and the rename decides; bytes that
+// cannot be compared are reported replaced, since they cannot be shown to be the same.
+func replacedFile(root *os.Root, name string, staged *os.File, size int64) SaveReport {
 	cur, err := root.Lstat(name)
-	if errors.Is(err, fs.ErrNotExist) {
-		return SaveReport{}, nil
-	}
 	if err != nil {
-		return SaveReport{}, err
-	}
-	si, err := staged.Stat()
-	if err != nil {
-		return SaveReport{}, err
+		return SaveReport{}
 	}
 	if !cur.Mode().IsRegular() {
-		return SaveReport{Replaced: true, PrevBytes: -1, Bytes: si.Size()}, nil
+		return SaveReport{Replaced: true, PrevBytes: -1, Bytes: size}
 	}
-	if cur.Size() == si.Size() {
-		if same, err := sameFile(root, name, staged); err != nil || same {
-			return SaveReport{}, err
+	if cur.Size() == size {
+		if same, err := sameFile(root, name, staged); err == nil && same {
+			return SaveReport{}
 		}
 	}
-	return SaveReport{Replaced: true, PrevBytes: cur.Size(), Bytes: si.Size()}, nil
+	return SaveReport{Replaced: true, PrevBytes: cur.Size(), Bytes: size}
 }
 
 // createStaging makes saveFile's staging file under key's run lock, after the erasure check, and

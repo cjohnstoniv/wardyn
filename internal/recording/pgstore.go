@@ -338,10 +338,7 @@ func (s *PGStore) SaveCast(ctx context.Context, runID string, r io.Reader) error
 			}
 		}
 		if rep != nil {
-			var err error
-			if replaced, err = replacedCastTx(ctx, tx, runID, data); err != nil {
-				return err
-			}
+			replaced = replacedCastTx(ctx, tx, runID, data)
 		}
 		if err := writeCastTx(ctx, tx, runID, data); err != nil {
 			return err
@@ -394,22 +391,32 @@ func sameCastTx(ctx context.Context, tx pgx.Tx, key string, data []byte) (bool, 
 
 // replacedCastTx is, in tx, what writing data under key replaces (SaveReport): nothing when key holds no cast or holds
 // exactly data. The row is locked, so a sweep cannot delete it before the write. The bytes are compared only when the
-// lengths are equal.
-func replacedCastTx(ctx context.Context, tx pgx.Tx, key string, data []byte) (SaveReport, error) {
-	var prev int64
-	err := tx.QueryRow(ctx, `SELECT octet_length(payload) FROM recordings WHERE cast_key = $1 FOR UPDATE`, key).Scan(&prev)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return SaveReport{}, nil
-	}
+// lengths are equal. Its reads run under a savepoint and fail no save, since the save never read the row before: a
+// failed read is undone, a length it could not read is not reported, and bytes it could not compare are reported
+// replaced, since they cannot be shown to be the same.
+func replacedCastTx(ctx context.Context, tx pgx.Tx, key string, data []byte) SaveReport {
+	sp, err := tx.Begin(ctx)
 	if err != nil {
-		return SaveReport{}, fmt.Errorf("recording: read stored cast %q: %w", key, err)
+		return SaveReport{}
 	}
+	var prev int64
+	if err := sp.QueryRow(ctx, `SELECT octet_length(payload) FROM recordings WHERE cast_key = $1 FOR UPDATE`, key).Scan(&prev); err != nil {
+		_ = sp.Rollback(ctx) // no row: nothing stored; any other error: unknown
+		return SaveReport{}
+	}
+	rep := SaveReport{Replaced: true, PrevBytes: prev, Bytes: int64(len(data))}
 	if prev == int64(len(data)) {
-		if same, err := sameCastTx(ctx, tx, key, data); err != nil || same {
-			return SaveReport{}, err
+		same, err := sameCastTx(ctx, sp, key, data)
+		if err != nil {
+			_ = sp.Rollback(ctx)
+			return rep
+		}
+		if same {
+			rep = SaveReport{}
 		}
 	}
-	return SaveReport{Replaced: true, PrevBytes: prev, Bytes: int64(len(data))}, nil
+	_ = sp.Commit(ctx) // releases the savepoint; a failure here fails the write that follows
+	return rep
 }
 
 // OpenCast returns a ReadCloser over the stored bytes for key (either a bare
