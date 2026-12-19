@@ -23,9 +23,12 @@ const (
 		"personal API token (--token and WARDYN_ADMIN_TOKEN take one too; --token shows it in the process list): a " +
 		"Wardyn admin can invite you to " +
 		"create one, and you claim it in the console, in Settings."
-	// token_revoked_or_unknown, or admin_token_not_configured from an older server: a bearer was sent that this
+	// admin_token_not_configured, from a server older than token_revoked_or_unknown: a bearer was sent that this
 	// organisation does not know.
 	hintUnknownTokenTail = " is not one this organisation knows (unknown, revoked or expired)"
+	// token_revoked_or_unknown: the token was refused, for one of several reasons the server does not tell apart,
+	// its owner losing access among them, so the hint names none.
+	hintRefusedTokenTail = " was refused: check the token and whether its owner still has access"
 	hintUnknownTokenCLI  = "; it takes precedence over `wardyn login`; unset it to use your sign-in"
 )
 
@@ -52,6 +55,9 @@ func unauthorizedHint(ae *sdk.APIError) string {
 		return hintSignInBefore
 	case (ae.Reason == "token_revoked_or_unknown" || ae.Reason == "admin_token_not_configured") && authHintFor.tokenFrom != "":
 		line := "the token in " + authHintFor.tokenFrom + hintUnknownTokenTail
+		if ae.Reason == "token_revoked_or_unknown" {
+			line = "the token in " + authHintFor.tokenFrom + hintRefusedTokenTail
+		}
 		if cliSignIn(authHintFor.url) {
 			line += hintUnknownTokenCLI
 		}

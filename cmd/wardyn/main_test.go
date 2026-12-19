@@ -278,7 +278,7 @@ func TestDialHintOnSingleSignOn(t *testing.T) {
 		{"sign_in_required", "sign_in_required", "", "this organisation signs people in with single sign-on and has no admin token. Set WARDYN_TOKEN to a personal API token (--token and WARDYN_ADMIN_TOKEN take one too; --token shows it in the process list): a Wardyn admin can invite you to create one, and you claim it in the console, in Settings."},
 		{"admin_token_not_configured, no token sent", "admin_token_not_configured", "", generic},
 		{"admin_token_not_configured, token sent", "admin_token_not_configured", "t0k", "the token in --token is not one this organisation knows (unknown, revoked or expired)"},
-		{"token_revoked_or_unknown", "token_revoked_or_unknown", "t0k", "the token in --token is not one this organisation knows (unknown, revoked or expired)"},
+		{"token_revoked_or_unknown", "token_revoked_or_unknown", "t0k", "the token in --token was refused: check the token and whether its owner still has access"},
 		{"no reason", "", "", generic},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
