@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -147,6 +148,26 @@ func TestOverrides_DefaultPolicySecretAddTakesTheCeilingsTerms(t *testing.T) {
 	added := slices.DeleteFunc(slices.Clone(pv.Spec.EligibleGrants), func(g types.GrantSpec) bool { return g.Kind != types.GrantAPIKey || !g.OwnerOnly })
 	if len(added) != 1 || added[0].TTLSeconds != 600 || !added[0].RequiresApproval {
 		t.Errorf("added secret grants = %+v, want one with ttl_seconds 600 and requires_approval", added)
+	}
+}
+
+// Each addition keeps its own bounded terms when the probe returns them in
+// another order (so the match is not the last bounded entry), a dropped addition
+// goes, and a policy grant of the same kind and scope as an addition keeps its own.
+func TestBoundAddedGrants_EachAdditionTakesItsOwnBoundedTerms(t *testing.T) {
+	scope := func(name string) json.RawMessage {
+		return mustJSON(map[string]string{"host": "api.example.com", "secret_name": name})
+	}
+	policy := types.GrantSpec{Kind: types.GrantAPIKey, Scope: scope("a"), TTLSeconds: 900}
+	a := types.GrantSpec{Kind: types.GrantAPIKey, Scope: scope("a"), TTLSeconds: 3600, OwnerOnly: true}
+	b := types.GrantSpec{Kind: types.GrantGitHubToken, Scope: mustJSON(map[string]any{"repos": []string{"o/r"}}), TTLSeconds: 3600}
+	c := types.GrantSpec{Kind: types.GrantAPIKey, Scope: scope("c"), TTLSeconds: 3600, OwnerOnly: true}
+	boundA, boundB := a, b
+	boundA.TTLSeconds, boundA.RequiresApproval = 600, true
+	boundB.TTLSeconds = 300
+	got := boundAddedGrants([]types.GrantSpec{policy, a, b, c}, []types.GrantSpec{a, b, c}, []types.GrantSpec{boundB, boundA})
+	if want := []types.GrantSpec{policy, boundA, boundB}; !reflect.DeepEqual(got, want) {
+		t.Errorf("grants = %+v\nwant %+v", got, want)
 	}
 }
 
