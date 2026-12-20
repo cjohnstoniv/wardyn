@@ -258,7 +258,8 @@ fi
 # names KEY in any other form dies naming its line number (never its value), so a line this reader cannot parse
 # never reads as unset. Compose expands `$` in an unquoted or double-quoted value (and `\` escapes inside double
 # quotes), so such a value is refused too, naming its line: the check must see what compose sees. A single-quoted
-# value is literal. The launcher's other envelope reads still use env_get.
+# value is literal. A quote left open on its line is refused, as compose would read on into the next lines.
+# The launcher's other envelope reads still use env_get.
 member_env_get() {
   local bom line v found="" n=0 vn=0
   bom="$(printf '\357\273\277')"
@@ -278,14 +279,17 @@ member_env_get() {
   [ -n "${found}" ] || return 0
   v="${v#"${v%%[![:space:]]*}"}"
   case "${v}" in
-    \"*) v="${v#\"}"; v="${v%%\"*}"
+    \"*) v="${v#\"}"; case "${v}" in *\"*) ;; *) member_env_unclosed "$1" "$2" "${vn}" ;; esac; v="${v%%\"*}"
       case "${v}" in *'$'*|*'\'*) member_env_expands "$1" "$2" "${vn}" ;; esac ;;
-    \'*) v="${v#\'}"; v="${v%%\'*}" ;;
+    \'*) v="${v#\'}"; case "${v}" in *\'*) ;; *) member_env_unclosed "$1" "$2" "${vn}" ;; esac; v="${v%%\'*}" ;;
     \#*) v="" ;;
     *) v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}"
       case "${v}" in *'$'*) member_env_expands "$1" "$2" "${vn}" ;; esac ;;
   esac
   printf '%s' "${v}"
+}
+member_env_unclosed() { # FILE KEY LINE
+  die "wardyn-desktop.sh: line $3 of $1 opens a quoted $2 value that does not close on that line; compose would read on into the next lines. Close the quote on the same line, then re-run."
 }
 member_env_expands() { # FILE KEY LINE
   die "wardyn-desktop.sh: line $3 of $1 sets $2 to a value with \$ (or \\ inside double quotes), which compose expands, so the member-mode check cannot know the value compose will use. Put the value in single quotes, then re-run."

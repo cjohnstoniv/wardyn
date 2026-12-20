@@ -811,6 +811,11 @@ for line in 'WARDYN_ADMIN_TOKEN=${UNRENDERED_FLEET_TOKEN_PLACEHOLDER}' 'WARDYN_A
 done
 md="$(f21_fixture "$(printf "WARDYN_USER_DESKTOP=true\nWARDYN_ADMIN_TOKEN='%s\$x'" "${member_token}")" '# no token')"
 member_run "${md}" up || fail "member mode with a single-quoted envelope token holding \$ was refused: $(tail -1 "${md}/out.log")"
+# A quote left open on its line is refused: compose would read the next line into the value.
+md="$(f21_fixture "$(printf 'WARDYN_USER_DESKTOP="\ntrue"')")"
+if member_run "${md}" up; then fail "a WARDYN_USER_DESKTOP quote spanning two lines was read as off"; fi
+grep -q 'line 2 of .* opens a quoted WARDYN_USER_DESKTOP value' "${md}/out.log" \
+  || fail "a WARDYN_USER_DESKTOP quote spanning two lines was refused without naming the line: $(tail -1 "${md}/out.log")"
 # The refusal of an unreadable setting never echoes the line's value.
 md="$(f21_fixture 'WARDYN_USER_DESKTOP=maybe-sekret-value')"
 if member_run "${md}" up; then fail "member mode with WARDYN_USER_DESKTOP=maybe-sekret-value started"; fi
