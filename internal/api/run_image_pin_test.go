@@ -522,8 +522,8 @@ func (s pinDigestStore) GetBaseImageByRef(_ context.Context, kind, ref string) (
 // With an image builder wired, an image whose digest is registered as a prewrapped row runs that row once it is
 // ready, and fails while it is not, at both doors: the image in the request, and a workspace's base image the run's
 // policy selects with no workspace_id. Neither wraps it under another tag, which would run the digest around its
-// check. The request's refusal names the registered row; the workspace's names the saved base image. With no row for
-// the digest the image is wrapped as before.
+// check. A refusal writes one run.build failure row: the request's names the registered row, the workspace's the
+// saved base image. A ready row writes none. With no row for the digest the image is wrapped as before.
 func TestCreateRun_NotReadyPrewrappedDigestIsNotBuiltAround(t *testing.T) {
 	d := "@sha256:" + strings.Repeat("ab", 32)
 	typed, registered := "ghcr.io/acme/agent:1"+d, "ghcr.io/acme/agent"+d
@@ -561,6 +561,12 @@ func TestCreateRun_NotReadyPrewrappedDigestIsNotBuiltAround(t *testing.T) {
 				}
 				image, _, failed := New(cfg).resolveCreateRunImage(t.Context(), req, run, wsRefs)
 				got := b.wrapped()
+				var builds []types.AuditEvent
+				for _, ev := range h.audit.snapshot() {
+					if ev.Action == "run.build" {
+						builds = append(builds, ev)
+					}
+				}
 				switch state {
 				case "no row":
 					if failed || len(got) != 1 || got[0] != typed {
@@ -568,23 +574,18 @@ func TestCreateRun_NotReadyPrewrappedDigestIsNotBuiltAround(t *testing.T) {
 					}
 					return
 				case "ready":
-					if failed || len(got) != 0 || image != registered {
-						t.Fatalf("failed %v, wrapped %q, image %q; want the registered row %s run as is", failed, got, image, registered)
+					if failed || len(got) != 0 || image != registered || len(builds) != 0 {
+						t.Fatalf("failed %v, wrapped %q, image %q, run.build rows %d; want the registered row %s run as is, no build row",
+							failed, got, image, len(builds), registered)
 					}
 					return
 				}
 				if !failed || len(got) != 0 {
 					t.Fatalf("failed %v, wrapped %q; want the run failed and nothing wrapped", failed, got)
 				}
-				named := false
-				for _, ev := range h.audit.snapshot() {
-					var data map[string]any
-					if ev.Action == "run.build" && json.Unmarshal(ev.Data, &data) == nil && data["error"] == want {
-						named = true
-					}
-				}
-				if !named {
-					t.Errorf("no run.build failure row with error %q", want)
+				var data map[string]any
+				if len(builds) != 1 || builds[0].Outcome != "failure" || json.Unmarshal(builds[0].Data, &data) != nil || data["error"] != want {
+					t.Errorf("run.build rows %+v; want exactly one failure with error %q", builds, want)
 				}
 			})
 		}
