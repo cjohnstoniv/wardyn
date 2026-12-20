@@ -271,6 +271,7 @@ Three more the tier inherits rather than introduces:
   - the same shape of promise as a′, drawn one tier tighter.
 - If your threat model genuinely includes the developer, the agent has to execute somewhere they do not administer; that is [the Kubernetes shape](../deploy/helm/wardyn/README.md), not this one.
 - Residuals #25–#27 in [the threat model](../threatmodel/THREAT-MODEL.md) state the member-mount and admin-access limits verbatim.
+- Member mode does not require `WARDYN_AUDIT_SINKS`. Without it, audit rows stay only in the laptop's own audit table, which `down --purge` destroys, and reach no SIEM. Set it in `secret.env` when the evidence must leave the laptop.
 
 ## The MDM file table
 
