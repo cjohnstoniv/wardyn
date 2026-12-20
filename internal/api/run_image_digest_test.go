@@ -8,9 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/authz"
@@ -243,8 +246,9 @@ func TestImageDigestRule_WorkspaceSeedImage(t *testing.T) {
 }
 
 // An exact image grant on the spelling a member typed admits that spelling at both doors: the explicit run and the
-// launch of a workspace saved with it, which keeps its own spelling (readyPrewrappedBase). The bare spelling of the
-// same digest, the row such a workspace once attached to, is another grant value and is refused at both.
+// launch of a workspace saved with it. The launch is checked against the image of the row the workspace write ended
+// on beside a ready prewrapped row of the bare spelling, so attaching a typed spelling to that row again
+// (readyPrewrappedBase) would refuse it. The bare spelling is another grant value and is refused at both.
 func TestImageGrant_TypedSpellingGovernsBothDoors(t *testing.T) {
 	s := digestRuleServer(&capStore{
 		site:   digestRuleSite(true),
@@ -265,6 +269,23 @@ func TestImageGrant_TypedSpellingGovernsBothDoors(t *testing.T) {
 		}
 		return r.status == base.status && r.body.Reason == base.body.Reason && r.body.Error == base.body.Error
 	}
+	ready := types.BaseImageEntry{ID: uuid.New(), Kind: types.BaseImageKindPrewrapped, Image: digestPinnedRef,
+		Check: &types.BaseImageCheck{Status: types.BaseImageCheckReady, AcceptedArches: []string{"amd64"}}}
+	savedAs := func(image string) string {
+		st := &prewrapAttachStore{prewrapDigestStore: prewrapDigestStore{rows: []types.BaseImageEntry{ready}}}
+		_, id, err := New(baseTestConfig(newHarness(t), st)).upsertAndAttach(httptest.NewRequest(http.MethodPost, "/", nil), nil,
+			&types.WorkspaceBaseImage{Kind: "registry", Image: image}, nil)
+		switch {
+		case err != nil:
+			t.Fatalf("saving a workspace with %s: %v", image, err)
+		case id != nil && *id == ready.ID:
+			return ready.Image
+		case len(st.upserted) == 1:
+			return st.upserted[0].Image
+		}
+		t.Fatalf("saving a workspace with %s attached nothing: %+v", image, st.upserted)
+		return ""
+	}
 	for image, admitted := range map[string]bool{digestBothRef: true, digestPinnedRef: false} {
 		if granted, err := s.capGranted(member, capImage, image); err != nil || granted != admitted {
 			t.Errorf("image grant for %s = %v, %v; want %v", image, granted, err, admitted)
@@ -273,8 +294,9 @@ func TestImageGrant_TypedSpellingGovernsBothDoors(t *testing.T) {
 		if admitted && !asWithoutImage(refusal) || !admitted && !imageRefusal(refusal) {
 			t.Errorf("explicit run of %s: refusal %+v (without an image: %+v), want admitted %v", image, refusal, base, admitted)
 		}
-		if ref := s.seededImageRefusal(governReq(member), seed, image); (ref == nil) != admitted || (ref != nil && !imageRefusal(ref)) {
-			t.Errorf("saved workspace launch of %s: refusal %+v, want admitted %v", image, ref, admitted)
+		saved := savedAs(image)
+		if ref := s.seededImageRefusal(governReq(member), seed, saved); (ref == nil) != admitted || (ref != nil && !imageRefusal(ref)) {
+			t.Errorf("launch of a workspace saved with %s (read back as %s): refusal %+v, want admitted %v", image, saved, ref, admitted)
 		}
 	}
 }

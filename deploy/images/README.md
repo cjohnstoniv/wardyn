@@ -448,11 +448,12 @@ It is for a Kubernetes control plane, which has no image builder.
 - It runs one short pod from the pinned image per node architecture (amd64, arm64), with no network and no service account token, for at most 10 minutes.
 - The pod looks for `agent-run`, `agent-run-lib.sh`, `wardyn-rec` and `wardyn-git-helper` in `/usr/local/bin`, and runs `wardyn-rec -contract`.
 - Only a ready image is offered to a workspace or a run, and its runs go only to the architectures that passed.
-- A run's own image, or the base image of a workspace it attaches, may name it with another tag or none. The tag is ignored; another repository or digest is another image.
+- When a run is created, its own image or a workspace's base image may name it with another tag or none. The tag is ignored; another repository or digest is another image.
 - Where several rows match, the exact spelling wins even when it is not ready and another spelling is, then a ready row, then the oldest.
-- For a run's own image or a directly attached workspace's, a selected row that is not ready fails the run, even with an image builder.
+- A selected row that is not ready fails the run, even with an image builder, whether the image came from the request, an attached workspace or the run's policy.
+- A workspace's image build and its recording runs are unchanged by this.
 - A workspace keeps the spelling it was saved with, and image grants are checked against that spelling. A workspace whose base image is pre-wrapped must name the registered spelling.
-- A workspace the run's policy selects still needs the exact registered spelling, or an image builder.
+- With no image builder, a workspace the run's policy selects still needs the exact registered spelling.
 - An architecture with no build or no node is left out; anything else refuses the image, and *Check again* runs a new check.
 - It needs the boot canary to have shown NetworkPolicy enforced, since the pod runs the image's own shell.
 

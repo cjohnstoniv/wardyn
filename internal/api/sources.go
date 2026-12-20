@@ -416,6 +416,18 @@ func overridesBySourceID(existing []types.WorkspaceAttachment) map[uuid.UUID]map
 // errPrewrappedNotRegistered: a workspace named a prewrapped image with no ready row.
 var errPrewrappedNotRegistered = errors.New("this prewrapped image is not registered and checked ready: register it under Images first")
 
+// errPrewrappedOtherSpelling is errPrewrappedNotRegistered for a prewrapped base whose digest is registered under
+// another spelling: it must name the registered one.
+var errPrewrappedOtherSpelling error = prewrappedSpellingError{}
+
+type prewrappedSpellingError struct{}
+
+func (prewrappedSpellingError) Error() string {
+	return "this image's digest is registered as a prewrapped image under another spelling: name the spelling listed under Images"
+}
+
+func (prewrappedSpellingError) Unwrap() error { return errPrewrappedNotRegistered }
+
 // upsertAndAttach turns a request's embedded sources + base image into the three-tier shape: each dir/repo upserts into
 // the shared library (dedupe on canonical identity; an "already configured this" request lands on the existing entry,
 // contract and all) and becomes an attachment carrying the request's per-attachment target/writable/overrides; ephemerals
@@ -508,8 +520,9 @@ func (s *Server) upsertAndAttach(r *http.Request, srcs []types.WorkspaceSource, 
 //
 // Only the exact spelling attaches. The workspace's base image is read back from the row it attaches to, and a
 // launch's image grant is checked against that, so a row of another spelling of the same digest would hold the
-// launch to a grant on a spelling the member never wrote. A pinned image of another kind keeps its own row, and
-// the run still finds a ready prewrapped row of its repository and digest (prewrappedRunImage).
+// launch to a grant on a spelling the member never wrote. A prewrapped base naming only another spelling is
+// errPrewrappedOtherSpelling. A pinned image of another kind keeps its own row, and every launch door still finds
+// the prewrapped row of its repository and digest (prewrappedRunImage): a ready one runs, one not ready fails.
 func (s *Server) readyPrewrappedBase(ctx context.Context, b *types.WorkspaceBaseImage) (*types.BaseImageEntry, error) {
 	if b == nil || b.Kind == "" || b.Kind == "recommended" {
 		return nil, nil
@@ -519,6 +532,9 @@ func (s *Server) readyPrewrappedBase(ctx context.Context, b *types.WorkspaceBase
 	}
 	row, err := s.cfg.Store.GetBaseImageByRef(ctx, types.BaseImageKindPrewrapped, b.Image)
 	if err == nil && row.Image != b.Image {
+		if b.Kind == types.BaseImageKindPrewrapped {
+			return nil, errPrewrappedOtherSpelling
+		}
 		err = store.ErrNotFound
 	}
 	ready := err == nil && row.Check != nil && row.Check.Status == types.BaseImageCheckReady
