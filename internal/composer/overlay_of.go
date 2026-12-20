@@ -23,7 +23,8 @@ import (
 // and no push rules refuse at runtime (pushOverlayOf). No push rules also name the default push hold.
 //
 // A value whose zero is a finite default (first_use_hold_seconds, max_holds, the sandbox size, the push hold) is
-// named as it is: the meet reads it through the runtime's own default, as for any overlay.
+// named as it is: the meet reads it through the runtime's own default, as for any overlay. A nil desktop is named as
+// its defaults (types.DesktopControls.Effective), since an overlay's nil desktop is no bound at all.
 //
 // eligible_grants pass through ApplyOverlay unchanged, so the caller re-intersects the result against the other
 // side's grants, as the resolver does after each overlay.
@@ -81,7 +82,8 @@ func ceilingOverlayOf(c types.RunPolicySpec) types.CeilingOverlay {
 	if c.HarnessInnerWalls != nil && *c.HarnessInnerWalls != (types.HarnessInnerWalls{}) {
 		o.HarnessInnerWalls = c.HarnessInnerWalls
 	}
-	o.Desktop = c.Desktop
+	desktop := c.Desktop.Effective() // nil is the defaults, which block copy out and download: a bound, never none
+	o.Desktop = &desktop
 	o.Outage = c.Outage
 	if c.Recording != "" {
 		o.Recording = &c.Recording

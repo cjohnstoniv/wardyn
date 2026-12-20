@@ -93,7 +93,7 @@ func TestOverlayOf_NoBoundStaysUnbounded(t *testing.T) {
 		"git_push_any_branch": c.GitPushAnyBranch == nil, "host_rules": c.HostRules == nil, "tool_arg_rules": c.ToolArgRules == nil,
 		"azure_devops_capabilities": c.AzureDevOpsCapabilities == nil, "github_capabilities": c.GitHubCapabilities == nil,
 		"min_confinement_class": c.MinConfinementClass == nil, "llm_inspection": c.LLMInspection == nil, "recording": c.Recording == nil,
-		"recording_output": c.RecordingOutput == nil, "data_out": c.DataOut == nil, "desktop": c.Desktop == nil, "outage": c.Outage == nil, "local_folders": c.LocalFolders == nil,
+		"recording_output": c.RecordingOutput == nil, "data_out": c.DataOut == nil, "outage": c.Outage == nil, "local_folders": c.LocalFolders == nil,
 		"harness_inner_walls": c.HarnessInnerWalls == nil, "resources.disk_mib": c.Resources.DiskMiB == nil,
 		"max_concurrent_runs": l.MaxConcurrentRuns == nil, "max_cpu_millis": l.MaxCPUMillis == nil, "max_memory_mib": l.MaxMemoryMiB == nil,
 		"max_ephemeral_disk_mib": l.MaxEphemeralDiskMiB == nil, "max_drive_size_mib": l.MaxDriveSizeMiB == nil,
@@ -272,6 +272,33 @@ func TestOverlayOf_SponsorDefaultHoldSecondsCapsTheService(t *testing.T) {
 		}
 		if !composer.Leq(got.Ceiling, service.Ceiling, got.Limits, service.Limits) {
 			t.Errorf("%s: the capped policy is wider than the service: %+v", name, got.Ceiling.PushRules)
+		}
+	}
+}
+
+// A sponsor with no desktop block has the desktop defaults, which block copy out and download, so a service that
+// allows every direction is capped to them; a sponsor that allows them leaves them.
+func TestOverlayOf_SponsorDefaultDesktopCapsTheService(t *testing.T) {
+	open := &types.DesktopControls{PasteIn: types.TransferAllowed, CopyOut: types.TransferAllowed, Upload: types.TransferAllowed, Download: types.TransferAllowed}
+	service := composer.Authority{Ceiling: types.RunPolicySpec{Desktop: open}}
+	for name, tc := range map[string]struct {
+		sponsor *types.DesktopControls
+		want    types.TransferRule
+	}{
+		"nil block":   {nil, types.TransferBlocked},
+		"empty block": {&types.DesktopControls{}, types.TransferBlocked},
+		"open block":  {open, types.TransferAllowed},
+	} {
+		sponsor := composer.Authority{Ceiling: types.RunPolicySpec{Desktop: tc.sponsor}}
+		got, _, err := composer.ApplyOverlay(service, composer.OverlayOf(sponsor))
+		if err != nil {
+			t.Fatalf("%s: meet: %v", name, err)
+		}
+		if d := got.Ceiling.Desktop.Effective(); d.CopyOut != tc.want || d.Download != tc.want || d.PasteIn != types.TransferAllowed || d.Upload != types.TransferAllowed {
+			t.Errorf("%s: capped desktop = %+v, want copy_out and download %s, paste_in and upload allowed", name, d, tc.want)
+		}
+		if !composer.Leq(got.Ceiling, sponsor.Ceiling, got.Limits, sponsor.Limits) {
+			t.Errorf("%s: the capped desktop is wider than the sponsor: %+v", name, got.Ceiling.Desktop)
 		}
 	}
 }
