@@ -58,7 +58,7 @@ const rootExecPATH = "PATH=/usr/sbin:/usr/bin:/sbin:/bin"
 
 // prepareRecordingDirs creates+chmods the cast dir and, where the run's
 // container has the named-volume RecordingMount (recordingChmodDirs), its
-// target to 0777 via a one-shot root exec, so a non-root agent process can
+// target to 0777 (a root mkdir exec, then a root chmod exec), so a non-root agent process can
 // write its in-progress cast and, on the no-run-id fallback, deliver it to the
 // shared mount. runID is the run's id, uuid.Nil when it has none.
 // Best-effort: any failure is swallowed.
