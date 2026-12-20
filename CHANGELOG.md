@@ -19,6 +19,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Security
 
 - A `wardyn sync` session under a rule that keeps files in the run, a `data_out` rule other than `allowed`, `deny_pull` or a pull size cap, no longer passes what the sandbox's `sftp-server` writes to stderr on to your computer. Only its checked replies reach you, so an image's own `sftp-server` cannot send file content back on stderr. Wardyn's own messages, such as the size-cap sentence, still reach you. A sync session with none of those rules is unchanged.
+- A person's own AWS SSO sign-in is now read only from their own row. Before, a row deleted between the server's check that it existed and its read of the value could be read from the organisation's row of the same name instead, so a run could get the administrator's AWS session. Now such a read finds no sign-in.
 
 ### Documentation
 

@@ -28,7 +28,7 @@ import (
 //
 // Under perUser the ONLY admissible credential is owner's OWN row, and Store.For(owner).Get FALLS BACK to the operator's ("", name) row
 // (internal/secretstore/pg), so the naive owner-scoped read would serve the admin's session to a person with no capture of their own. The
-// read here uses For(owner).List() first and only Gets a name that list contains.
+// read here uses For(owner).List() first, and Gets a name that list contains with the fallback taken away (secretstore.GrantRead).
 //
 // bearer records which of the two lanes a Bedrock provider's kind names (the person's captured AWS SSO session or their own stored
 // bearer); a resolve reads only that lane. An EMPTY owner under perUser is a credential nobody owns: it resolves as not-configured, never
