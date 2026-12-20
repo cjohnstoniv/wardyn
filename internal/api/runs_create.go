@@ -606,7 +606,7 @@ func (s *Server) resolveCreateRunImage(ctx context.Context, req createRunRequest
 		if !ok {
 			return "", nil, true
 		}
-		res := s.resolveWorkspaceImageWith(buildCtx, runID, imageWS, nil, s.announceImageBuild(ctx, runID), imageResolveOpts{Pinned: imagePin(run), WithholdBase: true})
+		res := s.policyWorkspaceImage(buildCtx, runID, imageWS, s.announceImageBuild(ctx, runID), imageResolveOpts{Pinned: imagePin(run), WithholdBase: true})
 		endBuild()
 		if res.OK {
 			image, arches, origin = res.Image, res.ImageArches, imageOriginMember
@@ -677,6 +677,37 @@ func (s *Server) persistRunImage(ctx context.Context, runID uuid.UUID, image str
 // can wrap with the agent runtime: not the recommended image, not a ready prewrapped image, and not blank.
 func chosenBaseImageNeedsWrap(b *types.WorkspaceBaseImage) bool {
 	return b != nil && b.Kind != "recommended" && !prewrappedBase(b) && strings.TrimSpace(b.Image) != ""
+}
+
+// policyWorkspaceImage is the image of a workspace the run's policy selected (no workspace_id), the base image of
+// which is checked as the other create-run doors check theirs: a digest registered as a prewrapped image runs that
+// row, or fails the run while it is not ready, never wrapped under another tag around its check. Anything else is
+// resolveWorkspaceImageWith's answer. Only this door: the workspace image build, its refresh and recording runs keep
+// the resolver's own answer. A refusal writes the one run.build failure row the caller's BaseErr branch expects.
+func (s *Server) policyWorkspaceImage(ctx context.Context, runID uuid.UUID, ws types.Workspace, announce func(), opts imageResolveOpts) imageResolveResult {
+	b := ws.BaseImage
+	if !chosenBaseImageNeedsWrap(b) {
+		return s.resolveWorkspaceImageWith(ctx, runID, ws, nil, announce, opts)
+	}
+	pw, refusal := s.prewrappedRunImage(ctx, b.Image)
+	switch {
+	case refusal != nil:
+		msg := prewrappedNotReadyMsg(workspaceSavedImage) // the policy door withholds the saved reference
+		if refusal.err != nil {
+			slog.ErrorContext(ctx, "wardynd: a workspace's base image could not be read as a prewrapped image",
+				slog.String("run_id", runID.String()), slog.Any("err", refusal.err))
+			msg = "the prewrapped base image could not be read"
+		}
+		// Bounded, and not on ctx: a kill that ended the build's context does not lose the row.
+		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killCascadeTimeout)
+		defer cancel()
+		s.recordAudit(actx, s.auditEvent(&runID, types.ActorSystem, "wardynd", "run.build", runID.String(), "failure",
+			mustJSON(map[string]any{"workspace_id": ws.ID.String(), "source": "base_image:" + b.Kind, "base": workspaceSavedImage, "error": msg})))
+		return imageResolveResult{BaseErr: errors.New(msg)}
+	case pw != nil:
+		return imageResolveResult{Image: cmp.Or(opts.Pinned, pw.Image), OK: true, ImageArches: pw.Check.AcceptedArches}
+	}
+	return s.resolveWorkspaceImageWith(ctx, runID, ws, nil, announce, opts)
 }
 
 // admitResolvedImage holds the image resolveCreateRunImage chose to image admission by its origin: the convention

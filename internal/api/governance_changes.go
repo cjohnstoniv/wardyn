@@ -267,10 +267,7 @@ func (s *Server) recheckLiveToken(ctx context.Context, q store.Querier) (*types.
 	t, err := store.GetLiveAPITokenQ(ctx, q, tokenID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return nil, &govRefusal{why: "approver token revoked or expired", write: func(w http.ResponseWriter, r *http.Request) {
-			s.auditAuthFailed(r, "invalid_admin_token")
-			writeErrorReason(w, http.StatusUnauthorized, reasonInvalidAdminToken, "invalid admin token")
-		}}
+		return nil, &govRefusal{why: "approver token revoked or expired", write: s.refuseUnknownToken}
 	case err != nil:
 		return nil, err
 	}
@@ -283,10 +280,7 @@ func (s *Server) recheckLiveToken(ctx context.Context, q store.Querier) (*types.
 			}}
 		}
 		if status != oidc.SessionLive {
-			return nil, &govRefusal{why: "approver session revoked", write: func(w http.ResponseWriter, r *http.Request) {
-				s.auditAuthFailed(r, "invalid_admin_token")
-				writeErrorReason(w, http.StatusUnauthorized, reasonInvalidAdminToken, "invalid admin token")
-			}}
+			return nil, &govRefusal{why: "approver session revoked", write: s.refuseUnknownToken}
 		}
 	}
 	if s.cfg.RoleStampTTL > 0 && !sshRoleFresh(t.IdentityStampedAt, s.cfg.Now().UTC(), s.cfg.RoleStampTTL) {

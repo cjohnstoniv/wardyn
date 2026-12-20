@@ -6,8 +6,12 @@ package api
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -114,5 +118,119 @@ func TestValidateImageBuildRequest_UnregisteredPrewrappedDigest(t *testing.T) {
 		"(POST /api/v1/base-images with kind \"prewrapped\", or Images in the console; a member asks one of them, " +
 		"and for an image grant on the digest if the run needs one), then run that digest once it passes its check. " + noImageBuilderClause; msg != want {
 		t.Errorf("tag refusal =\n%s\nwant\n%s", msg, want)
+	}
+}
+
+// prewrapDigestStore answers GetBaseImageByRef as the PG store does, from its rows (types.PrewrappedRowFor).
+type prewrapDigestStore struct {
+	unsupportedRunStore
+	rows []types.BaseImageEntry
+}
+
+func (s *prewrapDigestStore) GetBaseImageByRef(_ context.Context, _ string, ref string) (types.BaseImageEntry, error) {
+	if b, ok := types.PrewrappedRowFor(ref, s.rows); ok {
+		return b, nil
+	}
+	return types.BaseImageEntry{}, store.ErrNotFound
+}
+
+// An image of a prewrapped row's repository and digest under another tag, or none, runs as that row once it is
+// ready; one not ready is refused naming the row it is registered as; another digest or repository is a miss.
+func TestPrewrappedRunImage_SameDigestOtherSpelling(t *testing.T) {
+	d := "@sha256:" + strings.Repeat("ab", 32)
+	ready := types.BaseImageEntry{Kind: types.BaseImageKindPrewrapped, Image: "ghcr.io/acme/agent" + d,
+		Check: &types.BaseImageCheck{Status: types.BaseImageCheckReady, AcceptedArches: []string{"amd64"}}}
+	waiting := types.BaseImageEntry{Kind: types.BaseImageKindPrewrapped, Image: "ghcr.io/acme/waiting:1" + d,
+		Check: &types.BaseImageCheck{Status: types.BaseImageCheckChecking}}
+	for _, tc := range []struct {
+		name, ref, runs, refusal string
+	}{
+		{"a tag over a bare ready row", "ghcr.io/acme/agent:1" + d, ready.Image, ""},
+		{"the exact spelling", ready.Image, ready.Image, ""},
+		{"no tag over a tagged row not ready", "ghcr.io/acme/waiting" + d, "",
+			prewrappedNotReadyMsg("image ghcr.io/acme/waiting" + d + " (registered as " + waiting.Image + ")")},
+		{"the exact spelling not ready", waiting.Image, "", prewrappedNotReadyMsg("image " + waiting.Image)},
+		{"another digest", "ghcr.io/acme/agent:1@sha256:" + strings.Repeat("cd", 32), "", ""},
+		{"another repository", "ghcr.io/acme/other" + d, "", ""},
+	} {
+		h := newHarness(t)
+		pw, refusal := New(baseTestConfig(h, &prewrapDigestStore{rows: []types.BaseImageEntry{ready, waiting}})).
+			prewrappedRunImage(context.Background(), tc.ref)
+		switch {
+		case tc.runs != "" && (pw == nil || pw.Image != tc.runs || refusal != nil):
+			t.Errorf("%s: row %+v, refusal %+v; want %s to run", tc.name, pw, refusal, tc.runs)
+		case tc.refusal != "" && (pw != nil || refusal == nil || refusal.body.Reason != reasonPrewrappedImageNotRegistered || refusal.body.Error != tc.refusal):
+			t.Errorf("%s: row %+v, refusal %+v; want %s: %q", tc.name, pw, refusal, reasonPrewrappedImageNotRegistered, tc.refusal)
+		case tc.runs == "" && tc.refusal == "" && (pw != nil || refusal != nil):
+			t.Errorf("%s: row %+v, refusal %+v; want a miss", tc.name, pw, refusal)
+		}
+	}
+}
+
+// prewrapAttachStore is prewrapDigestStore, recording the base image rows a workspace write upserts.
+type prewrapAttachStore struct {
+	prewrapDigestStore
+	upserted []types.BaseImageEntry
+}
+
+func (s *prewrapAttachStore) UpsertBaseImage(_ context.Context, b types.BaseImageEntry) (types.BaseImageEntry, error) {
+	s.upserted = append(s.upserted, b)
+	return b, nil
+}
+
+// A workspace attaches only to a prewrapped row spelled exactly as its base image. A registry image under a
+// sibling spelling of a row's digest keeps its own row, as typed, whether or not that row is ready; the exact
+// spelling not ready is not registered, even beside a ready sibling; a prewrapped base naming only a sibling
+// spelling is told to name the registered one.
+func TestUpsertAndAttach_PrewrappedOnlyByExactSpelling(t *testing.T) {
+	d := "@sha256:" + strings.Repeat("ab", 32)
+	bare := types.BaseImageEntry{ID: uuid.New(), Kind: types.BaseImageKindPrewrapped, Image: "ghcr.io/acme/agent" + d,
+		Check: &types.BaseImageCheck{Status: types.BaseImageCheckReady, AcceptedArches: []string{"amd64"}}}
+	typed := "ghcr.io/acme/agent:1" + d
+	checking := &types.BaseImageCheck{Status: types.BaseImageCheckChecking}
+	bareWaiting := types.BaseImageEntry{ID: uuid.New(), Kind: types.BaseImageKindPrewrapped, Image: bare.Image, Check: checking}
+	typedWaiting := types.BaseImageEntry{ID: uuid.New(), Kind: types.BaseImageKindPrewrapped, Image: typed, Check: checking}
+	if !errors.Is(errPrewrappedOtherSpelling, errPrewrappedNotRegistered) {
+		t.Fatal("the other-spelling refusal does not answer as prewrapped_image_not_registered")
+	}
+	for _, tc := range []struct {
+		name, kind, image, stored string
+		attached                  bool
+		err                       error
+		rows                      []types.BaseImageEntry // nil: the ready bare row alone
+	}{
+		{"the exact prewrapped spelling", types.BaseImageKindPrewrapped, bare.Image, "", true, nil, nil},
+		{"the exact spelling as a registry image", "registry", bare.Image, "", true, nil, nil},
+		{"a registry image under a sibling spelling", "registry", typed, typed, false, nil, nil},
+		{"a prewrapped base under a sibling spelling", types.BaseImageKindPrewrapped, typed, "", false, errPrewrappedOtherSpelling, nil},
+		{"a registry image beside a sibling not ready", "registry", typed, typed, false, nil, []types.BaseImageEntry{bareWaiting}},
+		{"the exact spelling not ready as a registry image", "registry", typed, "", false, errPrewrappedNotRegistered, []types.BaseImageEntry{typedWaiting}},
+		{"the exact spelling not ready beside a ready sibling", "registry", typed, "", false, errPrewrappedNotRegistered,
+			[]types.BaseImageEntry{bare, typedWaiting}},
+		{"a prewrapped base beside a sibling not ready", types.BaseImageKindPrewrapped, typed, "", false, errPrewrappedOtherSpelling,
+			[]types.BaseImageEntry{bareWaiting}},
+	} {
+		h := newHarness(t)
+		rows := tc.rows
+		if rows == nil {
+			rows = []types.BaseImageEntry{bare}
+		}
+		st := &prewrapAttachStore{prewrapDigestStore: prewrapDigestStore{rows: rows}}
+		_, id, err := New(baseTestConfig(h, st)).upsertAndAttach(httptest.NewRequest(http.MethodPost, "/", nil), nil,
+			&types.WorkspaceBaseImage{Kind: tc.kind, Image: tc.image}, nil)
+		if err != tc.err { //nolint:errorlint // the exact refusal: errPrewrappedOtherSpelling also unwraps to errPrewrappedNotRegistered
+			t.Errorf("%s: err %v, want %v", tc.name, err, tc.err)
+			continue
+		}
+		if attached := id != nil && *id == bare.ID; attached != tc.attached {
+			t.Errorf("%s: attached to the ready row = %v, want %v", tc.name, attached, tc.attached)
+		}
+		var stored string
+		if len(st.upserted) == 1 {
+			stored = st.upserted[0].Image
+		}
+		if stored != tc.stored || len(st.upserted) > 1 {
+			t.Errorf("%s: upserted %+v, want a row for %q", tc.name, st.upserted, tc.stored)
+		}
 	}
 }

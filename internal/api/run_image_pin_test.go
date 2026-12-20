@@ -508,3 +508,86 @@ func TestCreateRun_UnwrappableBaseImageHintCarriesTheBuilderError(t *testing.T) 
 		t.Errorf("log = %q, want the builder's error", logs.String())
 	}
 }
+
+// pinDigestStore is pinStore answering its prewrapped row by repository and digest, as the PG store does.
+type pinDigestStore struct{ *pinStore }
+
+func (s pinDigestStore) GetBaseImageByRef(_ context.Context, kind, ref string) (types.BaseImageEntry, error) {
+	if b, ok := types.PrewrappedRowFor(ref, []types.BaseImageEntry{s.prewrapped}); ok && kind == types.BaseImageKindPrewrapped && s.prewrapped.Image != "" {
+		return b, nil
+	}
+	return types.BaseImageEntry{}, store.ErrNotFound
+}
+
+// With an image builder wired, an image whose digest is registered as a prewrapped row runs that row once it is
+// ready, and fails while it is not, at both doors: the image in the request, and a workspace's base image the run's
+// policy selects with no workspace_id. Neither wraps it under another tag, which would run the digest around its
+// check. A refusal writes one run.build failure row: the request's names the registered row, the workspace's the
+// saved base image. A ready row writes none. With no row for the digest the image is wrapped as before.
+func TestCreateRun_NotReadyPrewrappedDigestIsNotBuiltAround(t *testing.T) {
+	d := "@sha256:" + strings.Repeat("ab", 32)
+	typed, registered := "ghcr.io/acme/agent:1"+d, "ghcr.io/acme/agent"+d
+	rows := map[string]types.BaseImageEntry{
+		"not ready": {Kind: types.BaseImageKindPrewrapped, Image: registered, Check: &types.BaseImageCheck{Status: types.BaseImageCheckChecking}},
+		"ready": {Kind: types.BaseImageKindPrewrapped, Image: registered,
+			Check: &types.BaseImageCheck{Status: types.BaseImageCheckReady, AcceptedArches: []string{"amd64"}}},
+		"no row": {},
+	}
+	for _, policy := range []bool{false, true} {
+		for state, row := range rows {
+			door := "the request's image"
+			if policy {
+				door = "a policy-selected workspace"
+			}
+			t.Run(door+", "+state, func(t *testing.T) {
+				h := newHarness(t)
+				st := &pinStore{createDetachStore: newCreateDetachStore(), prewrapped: row}
+				b := &pinRecordingBuilder{}
+				cfg := baseTestConfig(h, pinDigestStore{st})
+				cfg.ImageBuilder = b
+				run := newFinalizeRun()
+				run.State = types.RunPending
+				if _, err := st.CreateRun(t.Context(), run); err != nil {
+					t.Fatal(err)
+				}
+				req, wsRefs := createRunRequest{Agent: "claude-code", Image: typed}, []types.Workspace(nil)
+				want := prewrappedNotReadyMsg("image " + typed + " (registered as " + registered + ")")
+				if policy {
+					req.Image = ""
+					wsRefs = []types.Workspace{{ID: uuid.New(),
+						Sources:   []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeEphemeral, Target: "/home/agent/work"}},
+						BaseImage: &types.WorkspaceBaseImage{Kind: "registry", Image: typed}}}
+					want = prewrappedNotReadyMsg(workspaceSavedImage)
+				}
+				image, _, failed := New(cfg).resolveCreateRunImage(t.Context(), req, run, wsRefs)
+				got := b.wrapped()
+				var builds []types.AuditEvent
+				for _, ev := range h.audit.snapshot() {
+					if ev.Action == "run.build" {
+						builds = append(builds, ev)
+					}
+				}
+				switch state {
+				case "no row":
+					if failed || len(got) != 1 || got[0] != typed {
+						t.Fatalf("failed %v, wrapped %q; want %s wrapped", failed, got, typed)
+					}
+					return
+				case "ready":
+					if failed || len(got) != 0 || image != registered || len(builds) != 0 {
+						t.Fatalf("failed %v, wrapped %q, image %q, run.build rows %d; want the registered row %s run as is, no build row",
+							failed, got, image, len(builds), registered)
+					}
+					return
+				}
+				if !failed || len(got) != 0 {
+					t.Fatalf("failed %v, wrapped %q; want the run failed and nothing wrapped", failed, got)
+				}
+				var data map[string]any
+				if len(builds) != 1 || builds[0].Outcome != "failure" || json.Unmarshal(builds[0].Data, &data) != nil || data["error"] != want {
+					t.Errorf("run.build rows %+v; want exactly one failure with error %q", builds, want)
+				}
+			})
+		}
+	}
+}

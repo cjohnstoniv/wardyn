@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/moby/moby/api/types/mount"
 
 	"github.com/cjohnstoniv/wardyn/internal/macvm/admission"
@@ -145,24 +146,56 @@ func TestCreateSandbox_MountDefaultReadOnly(t *testing.T) {
 
 // ITEM 34(a): the recording-mount TARGET must never be chmod 0777'd for a
 // host-bind RecordingMount (that would make the operator's HOST directory
-// world-writable). CastDir is always prepared; a named-volume target still is.
+// world-writable). CastDir is always prepared; a named-volume target only for
+// the no-run-id fallback, the one run whose container has it mounted.
 func TestRecordingChmodDirs_NeverLoosensHostBindRoot(t *testing.T) {
-	hostBind := recordingChmodDirs(Config{RecordingMount: "/host/recordings"})
-	if slices.Contains(hostBind, RecordingMountTarget) {
-		t.Errorf("host-bind RecordingMount: target %q must NOT be chmod 0777'd (host world-writable); got %v", RecordingMountTarget, hostBind)
+	runID := testSpec().RunID
+	for name, tc := range map[string]struct {
+		cfg   Config
+		runID uuid.UUID
+		want  []string
+	}{
+		"host bind, fallback":    {Config{RecordingMount: "/host/recordings"}, uuid.Nil, []string{defaultCastDir}},
+		"named volume, fallback": {Config{RecordingMount: "wardyn-rec-vol"}, uuid.Nil, []string{defaultCastDir, RecordingMountTarget}},
+		"named volume, upload":   {Config{RecordingMount: "wardyn-rec-vol"}, runID, []string{defaultCastDir}},
+		"no mount, fallback":     {Config{}, uuid.Nil, []string{defaultCastDir}},
+		"no mount, upload":       {Config{}, runID, []string{defaultCastDir}},
+	} {
+		if got := recordingChmodDirs(tc.cfg, tc.runID); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: recordingChmodDirs = %v, want %v", name, got, tc.want)
+		}
 	}
-	if !slices.Contains(hostBind, defaultCastDir) {
-		t.Errorf("CastDir must always be prepared; got %v", hostBind)
-	}
+}
 
-	vol := recordingChmodDirs(Config{RecordingMount: "wardyn-rec-vol"})
-	if !slices.Contains(vol, RecordingMountTarget) {
-		t.Errorf("named-volume RecordingMount: target must be prepared (Docker-managed); got %v", vol)
+// A recorded run with a run id uploads its cast and has no recording mount, so neither its start nor its revive
+// prepares the mount's target: their root execs name the cast dir alone.
+func TestRecordingSetup_UploadRunPreparesTheCastDirOnly(t *testing.T) {
+	f := newFakeDocker()
+	f.images["busybox:latest"] = true
+	d := newWithClient(f, Config{ProxyImage: "wardyn-proxy:dev", InternalNetwork: "wardyn-internal", Record: true, RecordingMount: "wardyn-rec-vol"})
+	ctx := context.Background()
+	sb, err := d.CreateSandbox(ctx, testSpec())
+	if err != nil {
+		t.Fatalf("CreateSandbox: %v", err)
 	}
-
-	none := recordingChmodDirs(Config{})
-	if len(none) != 1 || none[0] != defaultCastDir {
-		t.Errorf("no RecordingMount => only CastDir; got %v", none)
+	if err := d.EndSandbox(ctx, sb.Ref); err != nil {
+		t.Fatalf("EndSandbox: %v", err)
+	}
+	if err := d.ReplaceProxy(ctx, sb.Ref, renderedTestConfig(t, "fresh")); err != nil {
+		t.Fatalf("ReplaceProxy: %v", err)
+	}
+	if err := d.StartSandbox(ctx, sb.Ref); err != nil {
+		t.Fatalf("StartSandbox: %v", err)
+	}
+	want := [][]string{{"/bin/mkdir", "-p", defaultCastDir}, {"/bin/chmod", "0777", defaultCastDir}}
+	var got [][]string
+	for _, e := range rootExecs(f) {
+		if len(e.cmd) > 0 && (e.cmd[0] == "/bin/mkdir" || e.cmd[0] == "/bin/chmod") {
+			got = append(got, e.cmd)
+		}
+	}
+	if len(got) != 4 || !slices.EqualFunc(got[:2], want, slices.Equal) || !slices.EqualFunc(got[2:], want, slices.Equal) {
+		t.Errorf("recording setup execs at create and revive = %q, want %q twice", got, want)
 	}
 }
 
@@ -181,22 +214,24 @@ func TestCreateSandbox_RecordingMountHostBindValidated(t *testing.T) {
 		}
 	}
 
-	// Valid host-path RecordingMount: applied as a bind at RecordingMountTarget.
+	// Valid host-path RecordingMount: applied as a bind at RecordingMountTarget where it is mounted at all (a
+	// recorded run with no run id, TestAgentMounts_RecordingMountOnlyForTheFallback).
 	f := newFakeDocker()
 	f.images["busybox:latest"] = true
-	d := newWithClient(f, Config{ProxyImage: "wardyn-proxy:dev", RecordingMount: "/srv/wardyn/recordings"})
+	d := newWithClient(f, Config{ProxyImage: "wardyn-proxy:dev", Record: true, RecordingMount: "/srv/wardyn/recordings"})
 	if _, err := d.CreateSandbox(context.Background(), testSpec()); err != nil {
 		t.Fatalf("valid host-bind RecordingMount must succeed, got %v", err)
 	}
-	agent := f.containers[agentContainerName(testSpec().RunID)]
-	var found bool
-	for _, m := range agent.host.Mounts {
-		if m.Target == RecordingMountTarget && m.Type == mount.TypeBind && m.Source == "/srv/wardyn/recordings" {
-			found = true
-		}
+	fallback := testSpec()
+	fallback.RunID = uuid.Nil
+	got, err := d.agentMounts(context.Background(), fallback, false)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !found {
-		t.Errorf("valid host-bind RecordingMount not applied as bind; mounts=%+v", agent.host.Mounts)
+	if !slices.ContainsFunc(got, func(m mount.Mount) bool {
+		return m.Target == RecordingMountTarget && m.Type == mount.TypeBind && m.Source == "/srv/wardyn/recordings"
+	}) {
+		t.Errorf("valid host-bind RecordingMount not applied as bind; mounts=%+v", got)
 	}
 
 	// Named-volume RecordingMount: not a host path -> not deny-listed, succeeds.
@@ -205,6 +240,35 @@ func TestCreateSandbox_RecordingMountHostBindValidated(t *testing.T) {
 	d2 := newWithClient(f2, Config{ProxyImage: "wardyn-proxy:dev", RecordingMount: "wardyn-rec-vol"})
 	if _, err := d2.CreateSandbox(context.Background(), testSpec()); err != nil {
 		t.Fatalf("named-volume RecordingMount must not be deny-listed, got %v", err)
+	}
+}
+
+// The recording store is mounted only where recordCmd delivers to it: a recorded run with no run id, which has no
+// masked upload. A run with an id uploads its cast and an unrecorded run writes none, so neither gets write access to
+// the store every run's recordings are served from.
+func TestAgentMounts_RecordingMountOnlyForTheFallback(t *testing.T) {
+	off := false
+	for name, tc := range map[string]struct {
+		record bool
+		runID  uuid.UUID
+		choice *bool
+		want   bool
+	}{
+		"recorded, run id":         {true, testSpec().RunID, nil, false},
+		"recorded, no run id":      {true, uuid.Nil, nil, true},
+		"not recorded, no run id":  {false, uuid.Nil, nil, false},
+		"run chose off, no run id": {true, uuid.Nil, &off, false},
+	} {
+		d := newWithClient(newFakeDocker(), Config{ProxyImage: "wardyn-proxy:dev", Record: tc.record, RecordingMount: "wardyn-rec-vol"})
+		spec := testSpec()
+		spec.RunID, spec.Record = tc.runID, tc.choice
+		got, err := d.agentMounts(context.Background(), spec, false)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if has := slices.ContainsFunc(got, func(m mount.Mount) bool { return m.Target == RecordingMountTarget }); has != tc.want {
+			t.Errorf("%s: recording mount present = %v, want %v; mounts=%+v", name, has, tc.want, got)
+		}
 	}
 }
 

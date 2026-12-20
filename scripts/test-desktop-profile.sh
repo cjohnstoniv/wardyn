@@ -753,6 +753,101 @@ for envelope in "${DESK_DIR}"/wardyn.env*.example; do
 done
 echo "test-desktop-profile: audit-sinks example survives secret.env PASS"
 
+# ── member mode never starts on the published demo admin token ──────────────
+#
+# Under WARDYN_USER_DESKTOP, compose would substitute `demo-admin-token` for a
+# missing WARDYN_ADMIN_TOKEN and wardynd boots on it on a loopback bind, so every
+# local account is an operator. The launcher refuses `up` until secret.env is
+# there with a real token; `down` still stops an incomplete install. Stubs only:
+# docker records its argv, curl answers.
+member_run() { # MANAGED_DIR SUBCOMMAND [VAR=VALUE...] -> exit code; docker argv in MANAGED_DIR/docker.log
+  local md="$1" sub="$2"; shift 2
+  mkdir -p "${md}/bin"
+  printf '#!/usr/bin/env bash\necho "$*" >> "%s/docker.log"\nexit 0\n' "${md}" > "${md}/bin/docker"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "${md}/bin/curl"
+  chmod +x "${md}/bin/docker" "${md}/bin/curl"
+  : > "${md}/docker.log"
+  timeout 30 env -u WARDYN_USER_DESKTOP -u WARDYN_ADMIN_TOKEN PATH="${md}/bin:${PATH}" \
+      DOCKER_HOST="unix:///nonexistent-member.sock" WARDYN_MANAGED_DIR="${md}" "$@" "${DESKTOP_SH}" "${sub}" >"${md}/out.log" 2>&1
+}
+member_token=0123456789abcdef0123456789abcdef
+for envelope in 'WARDYN_USER_DESKTOP=true' 'WARDYN_USER_DESKTOP=1' 'WARDYN_USER_DESKTOP=TRUE' 'WARDYN_USER_DESKTOP="true"' 'WARDYN_USER_DESKTOP=true # member' 'export WARDYN_USER_DESKTOP=on' \
+                'WARDYN_USER_DESKTOP = true' 'WARDYN_USER_DESKTOP =true' 'WARDYN_USER_DESKTOP: true' 'WARDYN_USER_DESKTOP=  true'; do
+  md="$(f21_fixture "${envelope}")"
+  if member_run "${md}" up; then fail "member mode (${envelope}) started with no secret.env - compose falls back to the published demo admin token"; fi
+  grep -q 'secret.env not found' "${md}/out.log" || fail "member mode with no secret.env was refused without naming the file: $(tail -1 "${md}/out.log")"
+  if grep -q ' up -d ' "${md}/docker.log"; then fail "member mode with no secret.env reached compose up"; fi
+done
+for body in '# no token' 'WARDYN_ADMIN_TOKEN=' 'WARDYN_ADMIN_TOKEN=demo-admin-token' "WARDYN_ADMIN_TOKEN=${member_token%?}"; do
+  md="$(f21_fixture 'WARDYN_USER_DESKTOP=true' "${body}")"
+  if member_run "${md}" up; then fail "member mode started with secret.env '${body}' - not a real admin token"; fi
+  grep -q 'needs WARDYN_ADMIN_TOKEN' "${md}/out.log" || fail "member mode with secret.env '${body}' was refused without naming the token: $(tail -1 "${md}/out.log")"
+  if grep -q ' up -d ' "${md}/docker.log"; then fail "member mode with secret.env '${body}' reached compose up"; fi
+done
+# A UTF-8 BOM before the envelope's first line does not hide the setting.
+md="$(f21_fixture '# bom')"
+printf '\357\273\277WARDYN_USER_DESKTOP=true\n' > "${md}/wardyn.env"
+if member_run "${md}" up; then fail "member mode behind a UTF-8 BOM started with no secret.env"; fi
+grep -q 'secret.env not found' "${md}/out.log" || fail "member mode behind a UTF-8 BOM was not read as on: $(tail -1 "${md}/out.log")"
+# A line that names the setting in a form the check cannot parse is refused, never read as off.
+md="$(f21_fixture 'WARDYN_USER_DESKTOP true')"
+if member_run "${md}" up; then fail "an unparseable WARDYN_USER_DESKTOP line was read as off"; fi
+grep -q 'line 2 of .* names WARDYN_USER_DESKTOP but is not of the form' "${md}/out.log" \
+  || fail "an unparseable WARDYN_USER_DESKTOP line was refused without naming the line: $(tail -1 "${md}/out.log")"
+# The envelope's token is read the same way: a tokenless secret.env leaves it as the value checked.
+for line in 'WARDYN_ADMIN_TOKEN="demo-admin-token"' 'WARDYN_ADMIN_TOKEN=short-token # a long trailing comment, well over thirty-two bytes' \
+            'WARDYN_ADMIN_TOKEN short-token'; do
+  md="$(f21_fixture "$(printf 'WARDYN_USER_DESKTOP=true\n%s' "${line}")" '# no token')"
+  if member_run "${md}" up; then fail "member mode started on the envelope's '${line}'"; fi
+  if grep -q ' up -d ' "${md}/docker.log"; then fail "member mode with the envelope's '${line}' reached compose up"; fi
+done
+# A value compose would expand is refused, naming its line; single quotes keep it literal.
+for line in 'WARDYN_ADMIN_TOKEN=${UNRENDERED_FLEET_TOKEN_PLACEHOLDER}' 'WARDYN_ADMIN_TOKEN="0123456789abcdef0123456789abcdef\\x"' \
+            'WARDYN_ADMIN_TOKEN=0123456789abcdef0123456789abcdef$x'; do
+  md="$(f21_fixture "$(printf 'WARDYN_USER_DESKTOP=true\n%s' "${line}")" '# no token')"
+  if member_run "${md}" up; then fail "member mode started on the envelope's expandable '${line}'"; fi
+  grep -q 'line 3 of .* sets WARDYN_ADMIN_TOKEN to a value with' "${md}/out.log" \
+    || fail "the envelope's expandable '${line}' was refused without naming the line: $(tail -1 "${md}/out.log")"
+done
+md="$(f21_fixture "$(printf "WARDYN_USER_DESKTOP=true\nWARDYN_ADMIN_TOKEN='%s\$x'" "${member_token}")" '# no token')"
+member_run "${md}" up || fail "member mode with a single-quoted envelope token holding \$ was refused: $(tail -1 "${md}/out.log")"
+# A quote left open on its line is refused: compose would read the next line into the value.
+md="$(f21_fixture "$(printf 'WARDYN_USER_DESKTOP="\ntrue"')")"
+if member_run "${md}" up; then fail "a WARDYN_USER_DESKTOP quote spanning two lines was read as off"; fi
+grep -q 'line 2 of .* opens a quoted WARDYN_USER_DESKTOP value' "${md}/out.log" \
+  || fail "a WARDYN_USER_DESKTOP quote spanning two lines was refused without naming the line: $(tail -1 "${md}/out.log")"
+# The refusal of an unreadable setting never echoes the line's value.
+md="$(f21_fixture 'WARDYN_USER_DESKTOP=maybe-sekret-value')"
+if member_run "${md}" up; then fail "member mode with WARDYN_USER_DESKTOP=maybe-sekret-value started"; fi
+if grep -q 'sekret' "${md}/out.log"; then fail "the WARDYN_USER_DESKTOP refusal echoed the value"; fi
+md="$(f21_fixture "$(printf 'WARDYN_USER_DESKTOP=true\nWARDYN_ADMIN_TOKEN="%s" # fleet token' "${member_token}")" '# no token')"
+member_run "${md}" up || fail "member mode with a quoted 32-byte token in the envelope was refused: $(tail -1 "${md}/out.log")"
+# Off, spelled out, starts without secret.env.
+for envelope in 'WARDYN_USER_DESKTOP=false' 'WARDYN_USER_DESKTOP=0'; do
+  md="$(f21_fixture "${envelope}")"
+  member_run "${md}" up || fail "${envelope} now needs secret.env: $(tail -1 "${md}/out.log")"
+done
+# The 32-byte minimum counts bytes, as wardynd does, also in a UTF-8 locale: 16 two-byte characters are enough,
+# 15 of them and one more byte are not.
+mb16="$(printf '\303\251%.0s' $(seq 16))"
+md="$(f21_fixture 'WARDYN_USER_DESKTOP=true' "WARDYN_ADMIN_TOKEN=${mb16}")"
+member_run "${md}" up LC_ALL=C.UTF-8 || fail "a 32-byte token of 16 two-byte characters was refused in a UTF-8 locale: $(tail -1 "${md}/out.log")"
+mb15="$(printf '\303\251%.0s' $(seq 15))"
+md="$(f21_fixture 'WARDYN_USER_DESKTOP=true' "WARDYN_ADMIN_TOKEN=${mb15}a")"
+if member_run "${md}" up LC_ALL=C.UTF-8; then fail "a 31-byte token of 16 characters was accepted in a UTF-8 locale"; fi
+md="$(f21_fixture 'WARDYN_USER_DESKTOP=maybe')"
+if member_run "${md}" up; then fail "member mode with an unrecognised WARDYN_USER_DESKTOP spelling started"; fi
+grep -q 'use 1/true/yes/on or 0/false/no/off' "${md}/out.log" || fail "an unrecognised WARDYN_USER_DESKTOP was refused without naming the spellings: $(tail -1 "${md}/out.log")"
+md="$(f21_fixture 'WARDYN_USER_DESKTOP=true' "WARDYN_ADMIN_TOKEN=${member_token}")"
+member_run "${md}" up || fail "member mode with a 32-byte admin token in secret.env was refused: $(tail -1 "${md}/out.log")"
+grep -q ' up -d ' "${md}/docker.log" || fail "member mode with a real admin token never reached compose up"
+md="$(f21_fixture '# not member mode')"
+member_run "${md}" up || fail "the default profile now needs secret.env: $(tail -1 "${md}/out.log")"
+md="$(f21_fixture 'WARDYN_USER_DESKTOP=true')"
+member_run "${md}" down || fail "down no longer stops a member-mode install that has no secret.env: $(tail -1 "${md}/out.log")"
+grep -q 'compose.* down' "${md}/docker.log" || fail "down on a member-mode install with no secret.env never called compose down"
+echo "test-desktop-profile: member mode refuses the demo admin token PASS"
+
 # ── #2163: a plain uninstall that cannot stop the stack says so ──────────────
 #
 # install.sh runs as root and removes init files, so it is exercised from a copy

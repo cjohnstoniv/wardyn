@@ -356,6 +356,9 @@ type runOutputResponse struct {
 	// first part over a sealed recording (the seal goes, with a recording.upload row carrying late_write), or a start
 	// of the run's agent by this server, which opens a new cast. It says nothing of truncated, incomplete or
 	// capture_gap, which a client checks on their own; on a recording row, incomplete keeps its meaning.
+	// Incomplete stdout, which a kill that cuts the runner's copy short can leave, is never flushed: a complete capture
+	// (another replica's) or the run's recording may still replace it, and no process can know that none will. A
+	// client waiting on such a run waits for complete, true once the final row is stored.
 	Flushed bool `json:"flushed"`
 	// Agents is each agent's state in a run with several agents, as the last status
 	// line in this output reads (runOutputAgents); absent otherwise.

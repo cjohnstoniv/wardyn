@@ -132,7 +132,7 @@ func runMountsPortalDrive(drives []runDrive) bool {
 // writePortalRevoked answers a create refused because its portal was revoked before the run was written: the 401 every
 // request of a revoked portal gets.
 func writePortalRevoked(w http.ResponseWriter) {
-	writeErrorReason(w, http.StatusUnauthorized, reasonInvalidAdminToken, "invalid admin token")
+	writeErrorReason(w, http.StatusUnauthorized, reasonTokenRevokedOrUnknown, tokenRevokedOrUnknownMsg)
 }
 
 // portalDriveModesCtxKey carries, on a queued run's start, the modes its portal drives were admitted with.

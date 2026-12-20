@@ -288,13 +288,15 @@ func readHarnessBlob[T any](ctx context.Context, st secretstore.Store, name, lab
 // The ZERO scope is the operator namespace: what a `shared` row (or no roster)
 // resolves to, and the read from before per_user existed.
 //
-// A PER-USER scope reads that principal's OWN row, never the operator's. The
-// List-then-Get shape is the point: Store.For(owner).Get FALLS BACK to the
-// operator's row by contract (internal/secretstore/pg), so a plain
-// For(owner).Get would serve the ADMIN'S session to a member who captured
-// nothing, the substitution per_user exists to refuse. A per-user scope with NO
-// owner, or one read inside the no-credential member preview, is ABSENT
-// (previewHidesOwnCredential).
+// A PER-USER scope reads that principal's OWN row, never the operator's.
+// Store.For(owner).Get FALLS BACK to the operator's row by contract
+// (internal/secretstore/pg), so a plain For(owner).Get would serve the ADMIN'S
+// session to a member who captured nothing, the substitution per_user exists to
+// refuse. The read is made under secretstore.GrantRead(ctx, true), which takes
+// the fallback away, so the value is the owner's row or absent even when that
+// row is deleted after the List; the List answers absent without opening a
+// value. A per-user scope with NO owner, or one read inside the no-credential
+// member preview, is ABSENT (previewHidesOwnCredential).
 func (s *Server) readAWSSSOBlob(ctx context.Context, scope awsSSOScope) (awsSSOBlob, bool, error) {
 	st := s.cfg.Secrets
 	if scope.perUser {
@@ -318,7 +320,8 @@ func (s *Server) readAWSSSOBlob(ctx context.Context, scope awsSSOScope) (awsSSOB
 			return awsSSOBlob{}, false, err
 		}
 	}
-	blob, found, err := readHarnessBlob(ctx, st, scope.ssoSecret(), "aws sso credential", awsSSOBlob.valid)
+	readCtx, _ := secretstore.GrantRead(ctx, scope.perUser) // per-user: own row only, never the operator's
+	blob, found, err := readHarnessBlob(readCtx, st, scope.ssoSecret(), "aws sso credential", awsSSOBlob.valid)
 	blob.maskGeneration = generation
 	return blob, found, err
 }

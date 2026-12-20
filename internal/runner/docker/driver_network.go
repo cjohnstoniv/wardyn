@@ -255,12 +255,13 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (sb
 	}
 	agentStartDone()
 
-	// Recording requires two agent-writable directories that do NOT exist writably for a non-root
-	// agent user: CastDir (root-owned 0755 under /var/log) and the RecordingMount target (a fresh
-	// named volume the daemon creates root-owned 0755). Both are prepared via a single one-shot ROOT
-	// exec right after start. Best-effort: a failure here only impairs recording, surfaced separately.
+	// Recording requires an agent-writable CastDir (root-owned 0755 under /var/log), which does NOT
+	// exist writably for a non-root agent user; a run with no run id, whose container has the
+	// RecordingMount, also needs its target (a fresh named volume the daemon creates root-owned 0755).
+	// mkdir and chmod run as root right after start. Best-effort: a failure here
+	// only impairs recording, surfaced separately.
 	if record {
-		d.prepareRecordingDirs(ctx, agentResp.ID)
+		d.prepareRecordingDirs(ctx, agentResp.ID, spec.RunID)
 	}
 	d.keepExecOutput(agentContainerName(spec.RunID), spec.ExecOutput)
 	d.notVMs.Store(agentContainerName(spec.RunID), struct{}{}) // made as a container: no VM lookup needs to ask the engine

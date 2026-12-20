@@ -545,8 +545,8 @@ func TestGovCovRecheckApprover(t *testing.T) {
 		}
 		w := httptest.NewRecorder()
 		refusal.write(w, tokenReq)
-		if w.Code != http.StatusUnauthorized || errorReason(w) != reasonInvalidAdminToken {
-			t.Errorf("refusal = %d %q, want 401 %q", w.Code, errorReason(w), reasonInvalidAdminToken)
+		if w.Code != http.StatusUnauthorized || errorReason(w) != reasonTokenRevokedOrUnknown {
+			t.Errorf("refusal = %d %q, want 401 %q", w.Code, errorReason(w), reasonTokenRevokedOrUnknown)
 		}
 		if len(q.seen) != 1 || !strings.Contains(q.seen[0], "api_tokens") {
 			t.Errorf("statements = %v, want the one token read", q.seen)
@@ -590,8 +590,8 @@ func TestGovCovRecheckLiveToken(t *testing.T) {
 		}
 		w := httptest.NewRecorder()
 		refusal.write(w, tokenReq)
-		if w.Code != http.StatusUnauthorized || errorReason(w) != reasonInvalidAdminToken {
-			t.Errorf("refusal = %d %q, want 401 %q", w.Code, errorReason(w), reasonInvalidAdminToken)
+		if w.Code != http.StatusUnauthorized || errorReason(w) != reasonTokenRevokedOrUnknown {
+			t.Errorf("refusal = %d %q, want 401 %q", w.Code, errorReason(w), reasonTokenRevokedOrUnknown)
 		}
 		if len(q.seen) != 1 || !strings.Contains(q.seen[0], "api_tokens") {
 			t.Errorf("statements = %v, want the one token read", q.seen)
@@ -614,7 +614,7 @@ func TestGovCovRecheckLiveToken(t *testing.T) {
 
 // A proposer outside the change's approver set may withdraw it, and a token-authenticated one is held
 // to a live token inside the decision: a token revoked after the request was authenticated is refused
-// 401 invalid_admin_token, and the change stays pending.
+// 401 token_revoked_or_unknown, and the change stays pending.
 func TestGovCovWithdrawByRevokedTokenIsRefused(t *testing.T) {
 	st := &govCovStore{}
 	s, h := govCovServer(t, st)
@@ -630,8 +630,8 @@ func TestGovCovWithdrawByRevokedTokenIsRefused(t *testing.T) {
 	w := httptest.NewRecorder()
 	s.decideGovernanceChange(w, r.WithContext(ctx), false)
 
-	if w.Code != http.StatusUnauthorized || errorReason(w) != reasonInvalidAdminToken {
-		t.Fatalf("withdraw with a revoked token = %d %q (%s), want 401 %q", w.Code, errorReason(w), w.Body.String(), reasonInvalidAdminToken)
+	if w.Code != http.StatusUnauthorized || errorReason(w) != reasonTokenRevokedOrUnknown {
+		t.Fatalf("withdraw with a revoked token = %d %q (%s), want 401 %q", w.Code, errorReason(w), w.Body.String(), reasonTokenRevokedOrUnknown)
 	}
 	if len(q.seen) != 1 || !strings.Contains(q.seen[0], "api_tokens") || len(q.writes()) != 0 {
 		t.Errorf("statements = %v, want only the token read and no write", q.seen)

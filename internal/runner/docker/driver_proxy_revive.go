@@ -943,7 +943,7 @@ func (d *Driver) StartSandbox(ctx context.Context, ref string) (err error) {
 	}
 	startDone()
 	if record {
-		d.prepareRecordingDirs(ctx, ref)
+		d.prepareRecordingDirs(ctx, ref, id)
 	}
 	return nil
 }

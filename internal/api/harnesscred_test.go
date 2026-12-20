@@ -493,6 +493,44 @@ func TestLoginEnv_PinWithNoConfigEnvDoesNotPanic(t *testing.T) {
 	}
 }
 
+// listedOwnRowGone is fileSecretStore, whose Get honours the own-row-only read,
+// with an owner's List that still names the roster AWS SSO row: the row was
+// deleted between readAWSSSOBlob's List and its read.
+type listedOwnRowGone struct{ fileSecretStore }
+
+func (s listedOwnRowGone) For(owner string) secretstore.Store {
+	return listedOwnRowGone{s.fileSecretStore.For(owner).(fileSecretStore)}
+}
+
+func (s listedOwnRowGone) List(context.Context) ([]string, error) {
+	return []string{harnessCredSecretName(awsSSOProvider)}, nil
+}
+
+// TestReadAWSSSOBlob_PerUserRowGoneAfterListIsAbsent: a member's AWS SSO row
+// deleted after the List reads as absent, never as the operator's row of the
+// same name; the member's own row, when it is there, is what is read.
+func TestReadAWSSSOBlob_PerUserRowGoneAfterListIsAbsent(t *testing.T) {
+	ctx := context.Background()
+	sec := listedOwnRowGone{newFileSecretStore()}
+	s := &Server{cfg: Config{Secrets: sec, Now: func() time.Time { return awsSSOTestFixedNow }}}
+	const owner = "alice@example.com"
+	member := awsSSOScope{perUser: true, owner: owner}
+	operator, _ := json.Marshal(awsSSOScopeDeleteBlob("operator-access-token-123456789"))
+	if err := sec.Put(ctx, member.ssoSecret(), operator); err != nil {
+		t.Fatal(err)
+	}
+	if blob, found, err := s.readAWSSSOBlob(ctx, member); err != nil || found {
+		t.Errorf("member row gone after the List: found=%v err=%v access=%q, want absent, never the operator's", found, err, blob.AccessToken)
+	}
+	raw, _ := json.Marshal(awsSSOScopeDeleteBlob("member-access-token-1234567890"))
+	if err := sec.For(owner).Put(ctx, member.ssoSecret(), raw); err != nil {
+		t.Fatal(err)
+	}
+	if blob, found, err := s.readAWSSSOBlob(ctx, member); err != nil || !found || blob.AccessToken != "member-access-token-1234567890" {
+		t.Errorf("member's own row: found=%v err=%v access=%q, want the member's", found, err, blob.AccessToken)
+	}
+}
+
 // awsSSOScopeDeleteBlob builds a minimal, structurally-valid captured blob so
 // readAWSSSOBlob's valid() shape check passes, distinguished by access token.
 func awsSSOScopeDeleteBlob(access string) awsSSOBlob {
