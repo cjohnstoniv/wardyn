@@ -218,3 +218,5 @@ e904f2315698f8e4893c9ec685b96e476afa7317:internal/secretstore/kek/agekey_test.go
 3b3578147396f66883c6517129a48389b4d4b40f:internal/egress/proxy/allowed_models_path_test.go:generic-api-key:53
 # Desktop image gate: the WebSocket handshake's sample nonce from RFC 6455, not a key; the gate now generates one.
 70c504b3aa04699867f038f85742800047654931:scripts/test-image-novnc.sh:generic-api-key:89
+# Desktop member-mode test: a dummy 32-byte hex token for the launcher's length check, not a key.
+8b8d86f6520bcb4245af1ff86e5ca4928e743506:scripts/test-desktop-profile.sh:generic-api-key:773
