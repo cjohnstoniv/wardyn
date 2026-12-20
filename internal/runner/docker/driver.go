@@ -73,9 +73,10 @@ type Config struct {
 	Record bool
 	// RecordingMount, when set, is a named Docker volume (or an absolute host
 	// path, which is bind-mounted) shared with the control plane's recording
-	// store. It is mounted at RecordingMountTarget inside the agent container
-	// and wardyn-rec delivers the finished cast there (-out-dir). Single-host
-	// delivery only; multi-node delivery (upload via proxy) lands in v0.5.
+	// store. It is mounted at RecordingMountTarget only in the agent container
+	// of a recorded run with no run id, which has no masked upload, and
+	// wardyn-rec delivers that run's finished cast there (-out-dir). Every
+	// other recorded run uploads through the proxy (recordCmd).
 	RecordingMount string
 	// ConfinementRuntimes optionally pins, per Confinement Class, the exact
 	// Docker runtime family that must back it — the operator knob that makes
