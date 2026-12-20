@@ -146,24 +146,56 @@ func TestCreateSandbox_MountDefaultReadOnly(t *testing.T) {
 
 // ITEM 34(a): the recording-mount TARGET must never be chmod 0777'd for a
 // host-bind RecordingMount (that would make the operator's HOST directory
-// world-writable). CastDir is always prepared; a named-volume target still is.
+// world-writable). CastDir is always prepared; a named-volume target only for
+// the no-run-id fallback, the one run whose container has it mounted.
 func TestRecordingChmodDirs_NeverLoosensHostBindRoot(t *testing.T) {
-	hostBind := recordingChmodDirs(Config{RecordingMount: "/host/recordings"})
-	if slices.Contains(hostBind, RecordingMountTarget) {
-		t.Errorf("host-bind RecordingMount: target %q must NOT be chmod 0777'd (host world-writable); got %v", RecordingMountTarget, hostBind)
+	runID := testSpec().RunID
+	for name, tc := range map[string]struct {
+		cfg   Config
+		runID uuid.UUID
+		want  []string
+	}{
+		"host bind, fallback":    {Config{RecordingMount: "/host/recordings"}, uuid.Nil, []string{defaultCastDir}},
+		"named volume, fallback": {Config{RecordingMount: "wardyn-rec-vol"}, uuid.Nil, []string{defaultCastDir, RecordingMountTarget}},
+		"named volume, upload":   {Config{RecordingMount: "wardyn-rec-vol"}, runID, []string{defaultCastDir}},
+		"no mount, fallback":     {Config{}, uuid.Nil, []string{defaultCastDir}},
+		"no mount, upload":       {Config{}, runID, []string{defaultCastDir}},
+	} {
+		if got := recordingChmodDirs(tc.cfg, tc.runID); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: recordingChmodDirs = %v, want %v", name, got, tc.want)
+		}
 	}
-	if !slices.Contains(hostBind, defaultCastDir) {
-		t.Errorf("CastDir must always be prepared; got %v", hostBind)
-	}
+}
 
-	vol := recordingChmodDirs(Config{RecordingMount: "wardyn-rec-vol"})
-	if !slices.Contains(vol, RecordingMountTarget) {
-		t.Errorf("named-volume RecordingMount: target must be prepared (Docker-managed); got %v", vol)
+// A recorded run with a run id uploads its cast and has no recording mount, so neither its start nor its revive
+// prepares the mount's target: their root execs name the cast dir alone.
+func TestRecordingSetup_UploadRunPreparesTheCastDirOnly(t *testing.T) {
+	f := newFakeDocker()
+	f.images["busybox:latest"] = true
+	d := newWithClient(f, Config{ProxyImage: "wardyn-proxy:dev", InternalNetwork: "wardyn-internal", Record: true, RecordingMount: "wardyn-rec-vol"})
+	ctx := context.Background()
+	sb, err := d.CreateSandbox(ctx, testSpec())
+	if err != nil {
+		t.Fatalf("CreateSandbox: %v", err)
 	}
-
-	none := recordingChmodDirs(Config{})
-	if len(none) != 1 || none[0] != defaultCastDir {
-		t.Errorf("no RecordingMount => only CastDir; got %v", none)
+	if err := d.EndSandbox(ctx, sb.Ref); err != nil {
+		t.Fatalf("EndSandbox: %v", err)
+	}
+	if err := d.ReplaceProxy(ctx, sb.Ref, renderedTestConfig(t, "fresh")); err != nil {
+		t.Fatalf("ReplaceProxy: %v", err)
+	}
+	if err := d.StartSandbox(ctx, sb.Ref); err != nil {
+		t.Fatalf("StartSandbox: %v", err)
+	}
+	want := [][]string{{"/bin/mkdir", "-p", defaultCastDir}, {"/bin/chmod", "0777", defaultCastDir}}
+	var got [][]string
+	for _, e := range rootExecs(f) {
+		if len(e.cmd) > 0 && (e.cmd[0] == "/bin/mkdir" || e.cmd[0] == "/bin/chmod") {
+			got = append(got, e.cmd)
+		}
+	}
+	if len(got) != 4 || !slices.EqualFunc(got[:2], want, slices.Equal) || !slices.EqualFunc(got[2:], want, slices.Equal) {
+		t.Errorf("recording setup execs at create and revive = %q, want %q twice", got, want)
 	}
 }
 

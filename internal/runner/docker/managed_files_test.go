@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/system"
 	"github.com/moby/moby/client"
@@ -347,7 +348,7 @@ func TestManagedFileDirIsNeitherCoveredNorLoosenedAfterStart(t *testing.T) {
 				t.Errorf("the agent's tmpfs at %s covers %s", tgt, managed)
 			}
 		}
-		for _, dir := range recordingChmodDirs(Config{Record: true, RecordingMount: "wardyn-recordings"}) {
+		for _, dir := range recordingChmodDirs(Config{Record: true, RecordingMount: "wardyn-recordings"}, uuid.Nil) {
 			if covers(dir) {
 				t.Errorf("recording setup chmods %s 0777, which covers %s", dir, managed)
 			}

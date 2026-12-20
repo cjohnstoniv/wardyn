@@ -30,20 +30,21 @@ import (
 )
 
 // recordingChmodDirs returns the directories prepareRecordingDirs makes
-// agent-writable (chmod 0777). CastDir is ALWAYS included: container-local
-// scratch created fresh under a root-owned prefix, so loosening it only
-// touches the container fs. RecordingMount target is included ONLY for a
-// NAMED VOLUME (fresh volume is root-owned 0755, so the non-root agent
-// otherwise can't deliver its cast; Docker-managed, so the relax is
-// contained). SECURITY: a HOST-BIND RecordingMount is deliberately EXCLUDED
-// — chmod 0777 on it would make the operator's HOST directory
-// world-writable. A host-bind mount must be provisioned agent-writable by
-// the operator; otherwise the shared-mount fallback EPERMs and delivery
-// uses the masked proxy-upload path. (The "/"-prefix split is the same one
-// that decides bind vs volume when the mount is attached.)
-func recordingChmodDirs(cfg Config) []string {
+// agent-writable (chmod 0777) for a recorded run. CastDir is ALWAYS included:
+// container-local scratch created fresh under a root-owned prefix, so loosening
+// it only touches the container fs. The RecordingMount target is included ONLY
+// where agentMounts mounts it, a run with no run id (runID uuid.Nil), and only
+// for a NAMED VOLUME (fresh volume is root-owned 0755, so the non-root agent
+// otherwise can't deliver its cast; Docker-managed, so the relax is contained).
+// A run with an id uploads its cast and has no such mount. SECURITY: a
+// HOST-BIND RecordingMount is deliberately EXCLUDED — chmod 0777 on it would
+// make the operator's HOST directory world-writable. A host-bind mount must be
+// provisioned agent-writable by the operator; otherwise the fallback's delivery
+// EPERMs. (The "/"-prefix split is the same one that decides bind vs volume
+// when the mount is attached.)
+func recordingChmodDirs(cfg Config, runID uuid.UUID) []string {
 	dirs := []string{defaultCastDir}
-	if cfg.RecordingMount != "" && !strings.HasPrefix(cfg.RecordingMount, "/") {
+	if runID == uuid.Nil && cfg.RecordingMount != "" && !strings.HasPrefix(cfg.RecordingMount, "/") {
 		dirs = append(dirs, RecordingMountTarget)
 	}
 	return dirs
@@ -55,12 +56,14 @@ func recordingChmodDirs(cfg Config) []string {
 // holds only root-owned system directories.
 const rootExecPATH = "PATH=/usr/sbin:/usr/bin:/sbin:/bin"
 
-// prepareRecordingDirs creates+chmods the cast dir and (for a named-volume
-// RecordingMount) the recording-mount target to 0777 via a one-shot root
-// exec, so a non-root agent process can both write its in-progress cast and
-// deliver it to the shared mount. Best-effort: any failure is swallowed.
-func (d *Driver) prepareRecordingDirs(ctx context.Context, ref string) {
-	dirs := recordingChmodDirs(d.cfg)
+// prepareRecordingDirs creates+chmods the cast dir and, where the run's
+// container has the named-volume RecordingMount (recordingChmodDirs), its
+// target to 0777 via a one-shot root exec, so a non-root agent process can
+// write its in-progress cast and, on the no-run-id fallback, deliver it to the
+// shared mount. runID is the run's id, uuid.Nil when it has none.
+// Best-effort: any failure is swallowed.
+func (d *Driver) prepareRecordingDirs(ctx context.Context, ref string, runID uuid.UUID) {
+	dirs := recordingChmodDirs(d.cfg, runID)
 	// `mkdir -p <each> && chmod 0777 <each>`, idempotent: the mount already
 	// exists (chmod still applies), the cast dir is created fresh.
 	args := append([]string{"-p"}, dirs...)
