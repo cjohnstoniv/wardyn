@@ -245,6 +245,32 @@ if [ "${SUBCOMMAND}" = "down" ]; then
   exit 0
 fi
 
+# Member mode (WARDYN_USER_DESKTOP) asserts the developer is never an admin, and the admin token is what keeps it so:
+# without one, compose substitutes the PUBLISHED demo token, which wardynd only warns about on a loopback bind, so
+# every local account could act as operator. Until MDM has delivered secret.env with a real token, refuse to bring
+# the stack up; `down` above still stops an incomplete install. Both values are resolved as compose resolves them:
+# the process environment (secret.env included), then the envelope. The truthy spellings are wardynd's own.
+if [ -n "${WARDYN_USER_DESKTOP+x}" ]; then
+  MEMBER="${WARDYN_USER_DESKTOP}"
+else
+  MEMBER="$(env_get "${ENV_FILE}" WARDYN_USER_DESKTOP)"
+fi
+case "$(printf '%s' "${MEMBER}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
+  1|true|yes|on)
+    [ -f "${SECRET_FILE}" ] || die "wardyn-desktop.sh: ${SECRET_FILE} not found — member mode (WARDYN_USER_DESKTOP) does not start until MDM delivers it with WARDYN_ADMIN_TOKEN (docs/DESKTOP.md 'The MDM file table')"
+    if [ -n "${WARDYN_ADMIN_TOKEN+x}" ]; then
+      TOKEN="${WARDYN_ADMIN_TOKEN}"
+    else
+      TOKEN="$(env_get "${ENV_FILE}" WARDYN_ADMIN_TOKEN)"
+    fi
+    if [ -z "${TOKEN}" ] || [ "${TOKEN}" = "demo-admin-token" ] || [ "${#TOKEN}" -lt 32 ]; then
+      die "wardyn-desktop.sh: member mode (WARDYN_USER_DESKTOP) needs WARDYN_ADMIN_TOKEN in ${SECRET_FILE}: at least 32 bytes and not the published demo token, or every local account can act as an administrator. Have MDM ship it (docs/DESKTOP.md 'The MDM file table'), then re-run."
+    fi
+    unset TOKEN
+    ;;
+esac
+unset MEMBER
+
 # --pull missing, not --pull always: `always` makes every 300s tick a registry
 # round-trip, so an offline laptop dies here under `set -euo pipefail` and the
 # stack does not come up AT ALL even though every image is already local. With

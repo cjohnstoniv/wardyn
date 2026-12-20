@@ -753,6 +753,46 @@ for envelope in "${DESK_DIR}"/wardyn.env*.example; do
 done
 echo "test-desktop-profile: audit-sinks example survives secret.env PASS"
 
+# ── member mode never starts on the published demo admin token ──────────────
+#
+# Under WARDYN_USER_DESKTOP, compose would substitute `demo-admin-token` for a
+# missing WARDYN_ADMIN_TOKEN and wardynd boots on it on a loopback bind, so every
+# local account is an operator. The launcher refuses `up` until secret.env is
+# there with a real token; `down` still stops an incomplete install. Stubs only:
+# docker records its argv, curl answers.
+member_run() { # MANAGED_DIR SUBCOMMAND -> exit code; docker argv in MANAGED_DIR/docker.log
+  local md="$1"
+  mkdir -p "${md}/bin"
+  printf '#!/usr/bin/env bash\necho "$*" >> "%s/docker.log"\nexit 0\n' "${md}" > "${md}/bin/docker"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "${md}/bin/curl"
+  chmod +x "${md}/bin/docker" "${md}/bin/curl"
+  : > "${md}/docker.log"
+  timeout 30 env -u WARDYN_USER_DESKTOP -u WARDYN_ADMIN_TOKEN PATH="${md}/bin:${PATH}" \
+      DOCKER_HOST="unix:///nonexistent-member.sock" WARDYN_MANAGED_DIR="${md}" "${DESKTOP_SH}" "$2" >"${md}/out.log" 2>&1
+}
+member_token=0123456789abcdef0123456789abcdef
+for envelope in 'WARDYN_USER_DESKTOP=true' 'WARDYN_USER_DESKTOP=1' 'WARDYN_USER_DESKTOP=TRUE'; do
+  md="$(f21_fixture "${envelope}")"
+  if member_run "${md}" up; then fail "member mode (${envelope}) started with no secret.env - compose falls back to the published demo admin token"; fi
+  grep -q 'secret.env not found' "${md}/out.log" || fail "member mode with no secret.env was refused without naming the file: $(tail -1 "${md}/out.log")"
+  if grep -q ' up -d ' "${md}/docker.log"; then fail "member mode with no secret.env reached compose up"; fi
+done
+for body in '# no token' 'WARDYN_ADMIN_TOKEN=' 'WARDYN_ADMIN_TOKEN=demo-admin-token' "WARDYN_ADMIN_TOKEN=${member_token%?}"; do
+  md="$(f21_fixture 'WARDYN_USER_DESKTOP=true' "${body}")"
+  if member_run "${md}" up; then fail "member mode started with secret.env '${body}' - not a real admin token"; fi
+  grep -q 'needs WARDYN_ADMIN_TOKEN' "${md}/out.log" || fail "member mode with secret.env '${body}' was refused without naming the token: $(tail -1 "${md}/out.log")"
+  if grep -q ' up -d ' "${md}/docker.log"; then fail "member mode with secret.env '${body}' reached compose up"; fi
+done
+md="$(f21_fixture 'WARDYN_USER_DESKTOP=true' "WARDYN_ADMIN_TOKEN=${member_token}")"
+member_run "${md}" up || fail "member mode with a 32-byte admin token in secret.env was refused: $(tail -1 "${md}/out.log")"
+grep -q ' up -d ' "${md}/docker.log" || fail "member mode with a real admin token never reached compose up"
+md="$(f21_fixture '# not member mode')"
+member_run "${md}" up || fail "the default profile now needs secret.env: $(tail -1 "${md}/out.log")"
+md="$(f21_fixture 'WARDYN_USER_DESKTOP=true')"
+member_run "${md}" down || fail "down no longer stops a member-mode install that has no secret.env: $(tail -1 "${md}/out.log")"
+grep -q 'compose.* down' "${md}/docker.log" || fail "down on a member-mode install with no secret.env never called compose down"
+echo "test-desktop-profile: member mode refuses the demo admin token PASS"
+
 # ── #2163: a plain uninstall that cannot stop the stack says so ──────────────
 #
 # install.sh runs as root and removes init files, so it is exercised from a copy
