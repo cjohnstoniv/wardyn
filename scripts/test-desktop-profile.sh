@@ -801,6 +801,20 @@ for line in 'WARDYN_ADMIN_TOKEN="demo-admin-token"' 'WARDYN_ADMIN_TOKEN=short-to
   if member_run "${md}" up; then fail "member mode started on the envelope's '${line}'"; fi
   if grep -q ' up -d ' "${md}/docker.log"; then fail "member mode with the envelope's '${line}' reached compose up"; fi
 done
+# A value compose would expand is refused, naming its line; single quotes keep it literal.
+for line in 'WARDYN_ADMIN_TOKEN=${UNRENDERED_FLEET_TOKEN_PLACEHOLDER}' 'WARDYN_ADMIN_TOKEN="0123456789abcdef0123456789abcdef\\x"' \
+            'WARDYN_ADMIN_TOKEN=0123456789abcdef0123456789abcdef$x'; do
+  md="$(f21_fixture "$(printf 'WARDYN_USER_DESKTOP=true\n%s' "${line}")" '# no token')"
+  if member_run "${md}" up; then fail "member mode started on the envelope's expandable '${line}'"; fi
+  grep -q 'line 3 of .* sets WARDYN_ADMIN_TOKEN to a value with' "${md}/out.log" \
+    || fail "the envelope's expandable '${line}' was refused without naming the line: $(tail -1 "${md}/out.log")"
+done
+md="$(f21_fixture "$(printf "WARDYN_USER_DESKTOP=true\nWARDYN_ADMIN_TOKEN='%s\$x'" "${member_token}")" '# no token')"
+member_run "${md}" up || fail "member mode with a single-quoted envelope token holding \$ was refused: $(tail -1 "${md}/out.log")"
+# The refusal of an unreadable setting never echoes the line's value.
+md="$(f21_fixture 'WARDYN_USER_DESKTOP=maybe-sekret-value')"
+if member_run "${md}" up; then fail "member mode with WARDYN_USER_DESKTOP=maybe-sekret-value started"; fi
+if grep -q 'sekret' "${md}/out.log"; then fail "the WARDYN_USER_DESKTOP refusal echoed the value"; fi
 md="$(f21_fixture "$(printf 'WARDYN_USER_DESKTOP=true\nWARDYN_ADMIN_TOKEN="%s" # fleet token' "${member_token}")" '# no token')"
 member_run "${md}" up || fail "member mode with a quoted 32-byte token in the envelope was refused: $(tail -1 "${md}/out.log")"
 # Off, spelled out, starts without secret.env.

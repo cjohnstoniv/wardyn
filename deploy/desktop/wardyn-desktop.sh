@@ -256,9 +256,11 @@ fi
 # <sep> being `=` or `:` with optional spaces around it, a UTF-8 BOM and a CR line end ignored. A quoted value is what
 # its quotes hold; an unquoted one loses its surrounding spaces and a trailing ` # comment`. A non-comment line that
 # names KEY in any other form dies naming its line number (never its value), so a line this reader cannot parse
-# never reads as unset. The launcher's other envelope reads still use env_get.
+# never reads as unset. Compose expands `$` in an unquoted or double-quoted value (and `\` escapes inside double
+# quotes), so such a value is refused too, naming its line: the check must see what compose sees. A single-quoted
+# value is literal. The launcher's other envelope reads still use env_get.
 member_env_get() {
-  local bom line v found="" n=0
+  local bom line v found="" n=0 vn=0
   bom="$(printf '\357\273\277')"
   [ -f "$1" ] || return 0
   while IFS= read -r line || [ -n "${line}" ]; do
@@ -268,7 +270,7 @@ member_env_get() {
     case "${line}" in *"$2"*) ;; *) continue ;; esac
     if [[ ${line} =~ ^[[:space:]]*# ]]; then continue; fi
     if [[ ${line} =~ ^[[:space:]]*(export[[:space:]]+)?$2[[:space:]]*[=:](.*)$ ]]; then
-      v="${BASH_REMATCH[2]}" found=1
+      v="${BASH_REMATCH[2]}" found=1 vn="${n}"
     elif [[ ${line} =~ (^|[^A-Za-z0-9_])$2([^A-Za-z0-9_]|$) ]]; then
       die "wardyn-desktop.sh: line ${n} of $1 names $2 but is not of the form $2=value (or $2: value, optionally after export). Rewrite that line so the member-mode check can read it, then re-run."
     fi
@@ -276,12 +278,17 @@ member_env_get() {
   [ -n "${found}" ] || return 0
   v="${v#"${v%%[![:space:]]*}"}"
   case "${v}" in
-    \"*) v="${v#\"}"; v="${v%%\"*}" ;;
+    \"*) v="${v#\"}"; v="${v%%\"*}"
+      case "${v}" in *'$'*|*'\'*) member_env_expands "$1" "$2" "${vn}" ;; esac ;;
     \'*) v="${v#\'}"; v="${v%%\'*}" ;;
     \#*) v="" ;;
-    *) v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}" ;;
+    *) v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}"
+      case "${v}" in *'$'*) member_env_expands "$1" "$2" "${vn}" ;; esac ;;
   esac
   printf '%s' "${v}"
+}
+member_env_expands() { # FILE KEY LINE
+  die "wardyn-desktop.sh: line $3 of $1 sets $2 to a value with \$ (or \\ inside double quotes), which compose expands, so the member-mode check cannot know the value compose will use. Put the value in single quotes, then re-run."
 }
 # member_byte_len VALUE is VALUE's length in bytes, as wardynd measures the token, whatever the locale.
 member_byte_len() {
@@ -307,7 +314,7 @@ case "$(printf '%s' "${MEMBER}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]'
     fi
     unset TOKEN
     ;;
-  *) die "wardyn-desktop.sh: WARDYN_USER_DESKTOP is '${MEMBER}' — use 1/true/yes/on or 0/false/no/off" ;;
+  *) die "wardyn-desktop.sh: WARDYN_USER_DESKTOP is not a value this launcher reads as on or off — use 1/true/yes/on or 0/false/no/off" ;;
 esac
 unset MEMBER
 
