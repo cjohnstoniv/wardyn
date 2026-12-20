@@ -355,6 +355,25 @@ func (s *Server) resolveWorkspaceImageWith(ctx context.Context, runID uuid.UUID,
 			})
 			return fail
 		}
+		// A digest registered as a prewrapped image runs that row, or fails while it is not ready, as the run
+		// request's own image does: a wrap, or a cached one, would run the digest around its check.
+		pw, refusal := s.prewrappedRunImage(ctx, b.Image)
+		if refusal != nil {
+			msg := refusal.body.Error
+			switch {
+			case refusal.err != nil:
+				slog.ErrorContext(ctx, "wardynd: a workspace's base image could not be read as a prewrapped image",
+					slog.String("ref", b.Image), slog.Any("err", refusal.err))
+				msg = "the prewrapped base image could not be read"
+			case opts.WithholdBase && refusal.body.Reason == reasonPrewrappedImageNotRegistered:
+				msg = prewrappedNotReadyMsg(workspaceSavedImage)
+			}
+			buildAudit("failure", map[string]any{"source": "base_image:" + b.Kind, "base": shownBase, "error": msg})
+			return imageResolveResult{BaseErr: errors.New(msg)}
+		}
+		if pw != nil {
+			return imageResolveResult{Image: cmp.Or(opts.Pinned, pw.Image), OK: true, ImageArches: pw.Check.AcceptedArches}
+		}
 		// Cache the wrap PER (workspace, base ref): without it, a record/replay
 		// session would re-wrap the SAME base image on every single session
 		// launch (a tag embedding runID guarantees a cache miss even when

@@ -519,52 +519,74 @@ func (s pinDigestStore) GetBaseImageByRef(_ context.Context, kind, ref string) (
 	return types.BaseImageEntry{}, store.ErrNotFound
 }
 
-// With an image builder wired, an image whose digest is registered as a prewrapped row that has not passed its
-// check is not wrapped under another tag, which would run the digest around the check: the run fails, naming the
-// registered row. With no row for the digest the image is wrapped as before.
+// With an image builder wired, an image whose digest is registered as a prewrapped row runs that row once it is
+// ready, and fails while it is not, at both doors: the image in the request, and a workspace's base image the run's
+// policy selects with no workspace_id. Neither wraps it under another tag, which would run the digest around its
+// check. The request's refusal names the registered row; the workspace's names the saved base image. With no row for
+// the digest the image is wrapped as before.
 func TestCreateRun_NotReadyPrewrappedDigestIsNotBuiltAround(t *testing.T) {
 	d := "@sha256:" + strings.Repeat("ab", 32)
 	typed, registered := "ghcr.io/acme/agent:1"+d, "ghcr.io/acme/agent"+d
-	for _, tc := range []struct {
-		name string
-		row  types.BaseImageEntry
-	}{
-		{"a not-ready row of the same digest", types.BaseImageEntry{Kind: types.BaseImageKindPrewrapped, Image: registered,
-			Check: &types.BaseImageCheck{Status: types.BaseImageCheckChecking}}},
-		{"no row", types.BaseImageEntry{}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t)
-			st := &pinStore{createDetachStore: newCreateDetachStore(), prewrapped: tc.row}
-			b := &pinRecordingBuilder{}
-			cfg := baseTestConfig(h, pinDigestStore{st})
-			cfg.ImageBuilder = b
-			run := newFinalizeRun()
-			run.State = types.RunPending
-			if _, err := st.CreateRun(t.Context(), run); err != nil {
-				t.Fatal(err)
+	rows := map[string]types.BaseImageEntry{
+		"not ready": {Kind: types.BaseImageKindPrewrapped, Image: registered, Check: &types.BaseImageCheck{Status: types.BaseImageCheckChecking}},
+		"ready": {Kind: types.BaseImageKindPrewrapped, Image: registered,
+			Check: &types.BaseImageCheck{Status: types.BaseImageCheckReady, AcceptedArches: []string{"amd64"}}},
+		"no row": {},
+	}
+	for _, policy := range []bool{false, true} {
+		for state, row := range rows {
+			door := "the request's image"
+			if policy {
+				door = "a policy-selected workspace"
 			}
-			_, _, failed := New(cfg).resolveCreateRunImage(t.Context(), createRunRequest{Agent: "claude-code", Image: typed}, run, nil)
-			if tc.row.Image == "" {
-				if got := b.wrapped(); failed || len(got) != 1 || got[0] != typed {
-					t.Fatalf("no row: failed %v, wrapped %q; want %s wrapped", failed, got, typed)
+			t.Run(door+", "+state, func(t *testing.T) {
+				h := newHarness(t)
+				st := &pinStore{createDetachStore: newCreateDetachStore(), prewrapped: row}
+				b := &pinRecordingBuilder{}
+				cfg := baseTestConfig(h, pinDigestStore{st})
+				cfg.ImageBuilder = b
+				run := newFinalizeRun()
+				run.State = types.RunPending
+				if _, err := st.CreateRun(t.Context(), run); err != nil {
+					t.Fatal(err)
 				}
-				return
-			}
-			if got := b.wrapped(); !failed || len(got) != 0 {
-				t.Fatalf("failed %v, wrapped %q; want the run failed and nothing wrapped", failed, got)
-			}
-			want := prewrappedNotReadyMsg("image " + typed + " (registered as " + registered + ")")
-			named := false
-			for _, ev := range h.audit.snapshot() {
-				var data map[string]any
-				if ev.Action == "run.build" && json.Unmarshal(ev.Data, &data) == nil && data["error"] == want {
-					named = true
+				req, wsRefs := createRunRequest{Agent: "claude-code", Image: typed}, []types.Workspace(nil)
+				want := prewrappedNotReadyMsg("image " + typed + " (registered as " + registered + ")")
+				if policy {
+					req.Image = ""
+					wsRefs = []types.Workspace{{ID: uuid.New(),
+						Sources:   []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeEphemeral, Target: "/home/agent/work"}},
+						BaseImage: &types.WorkspaceBaseImage{Kind: "registry", Image: typed}}}
+					want = prewrappedNotReadyMsg(workspaceSavedImage)
 				}
-			}
-			if !named {
-				t.Errorf("no run.build failure row with error %q", want)
-			}
-		})
+				image, _, failed := New(cfg).resolveCreateRunImage(t.Context(), req, run, wsRefs)
+				got := b.wrapped()
+				switch state {
+				case "no row":
+					if failed || len(got) != 1 || got[0] != typed {
+						t.Fatalf("failed %v, wrapped %q; want %s wrapped", failed, got, typed)
+					}
+					return
+				case "ready":
+					if failed || len(got) != 0 || image != registered {
+						t.Fatalf("failed %v, wrapped %q, image %q; want the registered row %s run as is", failed, got, image, registered)
+					}
+					return
+				}
+				if !failed || len(got) != 0 {
+					t.Fatalf("failed %v, wrapped %q; want the run failed and nothing wrapped", failed, got)
+				}
+				named := false
+				for _, ev := range h.audit.snapshot() {
+					var data map[string]any
+					if ev.Action == "run.build" && json.Unmarshal(ev.Data, &data) == nil && data["error"] == want {
+						named = true
+					}
+				}
+				if !named {
+					t.Errorf("no run.build failure row with error %q", want)
+				}
+			})
+		}
 	}
 }
