@@ -248,16 +248,45 @@ fi
 # Member mode (WARDYN_USER_DESKTOP) asserts the developer is never an admin, and the admin token is what keeps it so:
 # without one, compose substitutes the PUBLISHED demo token, which wardynd only warns about on a loopback bind, so
 # every local account could act as operator. Until MDM has delivered secret.env with a real token, refuse to bring
-# the stack up; `down` above still stops an incomplete install. Both values are resolved as compose resolves them:
-# the process environment (secret.env included), then the envelope. The truthy spellings are wardynd's own. An
-# envelope value is read with an optional `export `, surrounding quotes and a trailing ` # comment` removed, and any
-# spelling that is neither on nor off is refused, so a form this check misreads can never let member mode through.
+# the stack up; `down` above still stops an incomplete install. Each value is taken from the process environment
+# (secret.env included) when it is set there, else from the envelope, the order compose uses. The truthy spellings
+# are wardynd's own, and a WARDYN_USER_DESKTOP that is neither on nor off is refused.
+#
+# member_env_get FILE KEY prints KEY's envelope value as this check reads it: the last line `[export ]KEY<sep>VALUE`,
+# <sep> being `=` or `:` with optional spaces around it, a UTF-8 BOM and a CR line end ignored. A quoted value is what
+# its quotes hold; an unquoted one loses its surrounding spaces and a trailing ` # comment`. A non-comment line that
+# names KEY in any other form dies naming its line number (never its value), so a line this reader cannot parse
+# never reads as unset. The launcher's other envelope reads still use env_get.
 member_env_get() {
-  local v
-  v="$(grep -E "^[[:space:]]*(export[[:space:]]+)?$2=" "$1" 2>/dev/null | tail -1 | cut -d= -f2-)" || true
-  v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}"
-  case "${v}" in \"*\") v="${v#\"}"; v="${v%\"}" ;; \'*\') v="${v#\'}"; v="${v%\'}" ;; esac
+  local bom line v found="" n=0
+  bom="$(printf '\357\273\277')"
+  [ -f "$1" ] || return 0
+  while IFS= read -r line || [ -n "${line}" ]; do
+    n=$((n + 1))
+    if [ "${n}" -eq 1 ]; then line="${line#"${bom}"}"; fi
+    line="${line%$'\r'}"
+    case "${line}" in *"$2"*) ;; *) continue ;; esac
+    if [[ ${line} =~ ^[[:space:]]*# ]]; then continue; fi
+    if [[ ${line} =~ ^[[:space:]]*(export[[:space:]]+)?$2[[:space:]]*[=:](.*)$ ]]; then
+      v="${BASH_REMATCH[2]}" found=1
+    elif [[ ${line} =~ (^|[^A-Za-z0-9_])$2([^A-Za-z0-9_]|$) ]]; then
+      die "wardyn-desktop.sh: line ${n} of $1 names $2 but is not of the form $2=value (or $2: value, optionally after export). Rewrite that line so the member-mode check can read it, then re-run."
+    fi
+  done <"$1"
+  [ -n "${found}" ] || return 0
+  v="${v#"${v%%[![:space:]]*}"}"
+  case "${v}" in
+    \"*) v="${v#\"}"; v="${v%%\"*}" ;;
+    \'*) v="${v#\'}"; v="${v%%\'*}" ;;
+    \#*) v="" ;;
+    *) v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}" ;;
+  esac
   printf '%s' "${v}"
+}
+# member_byte_len VALUE is VALUE's length in bytes, as wardynd measures the token, whatever the locale.
+member_byte_len() {
+  local LC_ALL=C
+  printf '%s' "${#1}"
 }
 if [ -n "${WARDYN_USER_DESKTOP+x}" ]; then
   MEMBER="${WARDYN_USER_DESKTOP}"
@@ -273,7 +302,7 @@ case "$(printf '%s' "${MEMBER}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]'
     else
       TOKEN="$(member_env_get "${ENV_FILE}" WARDYN_ADMIN_TOKEN)"
     fi
-    if [ -z "${TOKEN}" ] || [ "${TOKEN}" = "demo-admin-token" ] || [ "${#TOKEN}" -lt 32 ]; then
+    if [ -z "${TOKEN}" ] || [ "${TOKEN}" = "demo-admin-token" ] || [ "$(member_byte_len "${TOKEN}")" -lt 32 ]; then
       die "wardyn-desktop.sh: member mode (WARDYN_USER_DESKTOP) needs WARDYN_ADMIN_TOKEN in ${SECRET_FILE}: at least 32 bytes and not the published demo token, or every local account can act as an administrator. Have MDM ship it (docs/DESKTOP.md 'The MDM file table'), then re-run."
     fi
     unset TOKEN

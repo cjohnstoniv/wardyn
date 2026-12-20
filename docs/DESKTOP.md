@@ -284,7 +284,7 @@ Three more the tier inherits rather than introduces:
 
 - The launcher runs as root and refuses to start while `wardyn.env`, `secret.env`, `policy.json` or `site-config.json` is not owned by root or is group- or world-writable.
 - It names the file and its mode; ship the file root-owned at the mode above and re-run.
-- On the member-mode profile (`WARDYN_USER_DESKTOP`) the launcher also refuses to start until `secret.env` is there with a `WARDYN_ADMIN_TOKEN` of at least 32 bytes that is not the published demo token. `down` still stops the stack.
+- On the member-mode profile (`WARDYN_USER_DESKTOP`) the launcher also refuses to start until MDM has delivered `secret.env`. The value it checks is `WARDYN_ADMIN_TOKEN`, from the environment `secret.env` sets, else from `wardyn.env`: at least 32 bytes and not the published demo token. `down` still stops the stack.
 
 ### `/etc/wardyn/site-config.json`
 
