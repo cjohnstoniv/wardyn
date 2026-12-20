@@ -249,25 +249,36 @@ fi
 # without one, compose substitutes the PUBLISHED demo token, which wardynd only warns about on a loopback bind, so
 # every local account could act as operator. Until MDM has delivered secret.env with a real token, refuse to bring
 # the stack up; `down` above still stops an incomplete install. Both values are resolved as compose resolves them:
-# the process environment (secret.env included), then the envelope. The truthy spellings are wardynd's own.
+# the process environment (secret.env included), then the envelope. The truthy spellings are wardynd's own. An
+# envelope value is read with an optional `export `, surrounding quotes and a trailing ` # comment` removed, and any
+# spelling that is neither on nor off is refused, so a form this check misreads can never let member mode through.
+member_env_get() {
+  local v
+  v="$(grep -E "^[[:space:]]*(export[[:space:]]+)?$2=" "$1" 2>/dev/null | tail -1 | cut -d= -f2-)" || true
+  v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}"
+  case "${v}" in \"*\") v="${v#\"}"; v="${v%\"}" ;; \'*\') v="${v#\'}"; v="${v%\'}" ;; esac
+  printf '%s' "${v}"
+}
 if [ -n "${WARDYN_USER_DESKTOP+x}" ]; then
   MEMBER="${WARDYN_USER_DESKTOP}"
 else
-  MEMBER="$(env_get "${ENV_FILE}" WARDYN_USER_DESKTOP)"
+  MEMBER="$(member_env_get "${ENV_FILE}" WARDYN_USER_DESKTOP)"
 fi
 case "$(printf '%s' "${MEMBER}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
+  ''|0|false|no|off) ;;
   1|true|yes|on)
     [ -f "${SECRET_FILE}" ] || die "wardyn-desktop.sh: ${SECRET_FILE} not found — member mode (WARDYN_USER_DESKTOP) does not start until MDM delivers it with WARDYN_ADMIN_TOKEN (docs/DESKTOP.md 'The MDM file table')"
     if [ -n "${WARDYN_ADMIN_TOKEN+x}" ]; then
       TOKEN="${WARDYN_ADMIN_TOKEN}"
     else
-      TOKEN="$(env_get "${ENV_FILE}" WARDYN_ADMIN_TOKEN)"
+      TOKEN="$(member_env_get "${ENV_FILE}" WARDYN_ADMIN_TOKEN)"
     fi
     if [ -z "${TOKEN}" ] || [ "${TOKEN}" = "demo-admin-token" ] || [ "${#TOKEN}" -lt 32 ]; then
       die "wardyn-desktop.sh: member mode (WARDYN_USER_DESKTOP) needs WARDYN_ADMIN_TOKEN in ${SECRET_FILE}: at least 32 bytes and not the published demo token, or every local account can act as an administrator. Have MDM ship it (docs/DESKTOP.md 'The MDM file table'), then re-run."
     fi
     unset TOKEN
     ;;
+  *) die "wardyn-desktop.sh: WARDYN_USER_DESKTOP is '${MEMBER}' — use 1/true/yes/on or 0/false/no/off" ;;
 esac
 unset MEMBER
 

@@ -771,7 +771,7 @@ member_run() { # MANAGED_DIR SUBCOMMAND -> exit code; docker argv in MANAGED_DIR
       DOCKER_HOST="unix:///nonexistent-member.sock" WARDYN_MANAGED_DIR="${md}" "${DESKTOP_SH}" "$2" >"${md}/out.log" 2>&1
 }
 member_token=0123456789abcdef0123456789abcdef
-for envelope in 'WARDYN_USER_DESKTOP=true' 'WARDYN_USER_DESKTOP=1' 'WARDYN_USER_DESKTOP=TRUE'; do
+for envelope in 'WARDYN_USER_DESKTOP=true' 'WARDYN_USER_DESKTOP=1' 'WARDYN_USER_DESKTOP=TRUE' 'WARDYN_USER_DESKTOP="true"' 'WARDYN_USER_DESKTOP=true # member' 'export WARDYN_USER_DESKTOP=on'; do
   md="$(f21_fixture "${envelope}")"
   if member_run "${md}" up; then fail "member mode (${envelope}) started with no secret.env - compose falls back to the published demo admin token"; fi
   grep -q 'secret.env not found' "${md}/out.log" || fail "member mode with no secret.env was refused without naming the file: $(tail -1 "${md}/out.log")"
@@ -783,6 +783,9 @@ for body in '# no token' 'WARDYN_ADMIN_TOKEN=' 'WARDYN_ADMIN_TOKEN=demo-admin-to
   grep -q 'needs WARDYN_ADMIN_TOKEN' "${md}/out.log" || fail "member mode with secret.env '${body}' was refused without naming the token: $(tail -1 "${md}/out.log")"
   if grep -q ' up -d ' "${md}/docker.log"; then fail "member mode with secret.env '${body}' reached compose up"; fi
 done
+md="$(f21_fixture 'WARDYN_USER_DESKTOP=maybe')"
+if member_run "${md}" up; then fail "member mode with an unrecognised WARDYN_USER_DESKTOP spelling started"; fi
+grep -q 'use 1/true/yes/on or 0/false/no/off' "${md}/out.log" || fail "an unrecognised WARDYN_USER_DESKTOP was refused without naming the spellings: $(tail -1 "${md}/out.log")"
 md="$(f21_fixture 'WARDYN_USER_DESKTOP=true' "WARDYN_ADMIN_TOKEN=${member_token}")"
 member_run "${md}" up || fail "member mode with a 32-byte admin token in secret.env was refused: $(tail -1 "${md}/out.log")"
 grep -q ' up -d ' "${md}/docker.log" || fail "member mode with a real admin token never reached compose up"

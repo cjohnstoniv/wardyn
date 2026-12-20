@@ -543,7 +543,8 @@ func boundAddedGrants(grants, added, bounded []types.GrantSpec) []types.GrantSpe
 			grants = slices.Delete(grants, i, i+1)
 			continue
 		}
-		grants[i], left = left[j], slices.Delete(left, j, j+1)
+		grants[i] = left[j] // read before Delete shifts and clears the tail
+		left = slices.Delete(left, j, j+1)
 	}
 	return grants
 }
