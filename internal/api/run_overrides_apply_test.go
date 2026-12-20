@@ -130,6 +130,26 @@ func TestOverrides_DefaultPolicyEditsAreStillClamped(t *testing.T) {
 	}
 }
 
+// A secret added on the no-policy default takes the ceiling grant's terms, its
+// shorter lifetime and its approval, as the same grant in an inline policy would;
+// it does not keep the hour and the no-approval it was added with.
+func TestOverrides_DefaultPolicySecretAddTakesTheCeilingsTerms(t *testing.T) {
+	srv, st := ovMemberFixture(t)
+	g := &st.capStore.govProfile.Ceiling.EligibleGrants[0] // also the default policy's grant (ovMemberFixture)
+	g.TTLSeconds, g.RequiresApproval = 600, true
+	body := `{"agent":"claude-code","task":"t","overrides":{"agent":{"add_secrets":[{"secret_name":"my-key","host":"api.anthropic.com"}]}}}`
+	w := doSSO(t, srv, http.MethodPost, previewDoor, ovCookie(t), body)
+	var pv policyPreviewResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &pv); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("%d %v: %s", w.Code, err, w.Body.String())
+	}
+	// The added grant is the one owner_only api_key grant: the ceiling's own is not owner_only.
+	added := slices.DeleteFunc(slices.Clone(pv.Spec.EligibleGrants), func(g types.GrantSpec) bool { return g.Kind != types.GrantAPIKey || !g.OwnerOnly })
+	if len(added) != 1 || added[0].TTLSeconds != 600 || !added[0].RequiresApproval {
+		t.Errorf("added secret grants = %+v, want one with ttl_seconds 600 and requires_approval", added)
+	}
+}
+
 // A stored row the ceiling does not clamp as a whole still cannot carry the
 // person's additions past it.
 func TestOverrides_StoredRowAdditionsAreBounded(t *testing.T) {
