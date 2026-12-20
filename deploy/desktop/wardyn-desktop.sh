@@ -280,7 +280,7 @@ member_env_get() {
   v="${v#"${v%%[![:space:]]*}"}"
   case "${v}" in
     \"*) v="${v#\"}"; case "${v}" in *\"*) ;; *) member_env_unclosed "$1" "$2" "${vn}" ;; esac; v="${v%%\"*}"
-      case "${v}" in *'$'*|*'\'*) member_env_expands "$1" "$2" "${vn}" ;; esac ;;
+      case "${v}" in *'$'*|*\\*) member_env_expands "$1" "$2" "${vn}" ;; esac ;;
     \'*) v="${v#\'}"; case "${v}" in *\'*) ;; *) member_env_unclosed "$1" "$2" "${vn}" ;; esac; v="${v%%\'*}" ;;
     \#*) v="" ;;
     *) v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}"

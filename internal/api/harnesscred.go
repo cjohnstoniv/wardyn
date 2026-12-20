@@ -298,7 +298,7 @@ func readHarnessBlob[T any](ctx context.Context, st secretstore.Store, name, lab
 // value. A per-user scope with NO owner, or one read inside the no-credential
 // member preview, is ABSENT (previewHidesOwnCredential).
 func (s *Server) readAWSSSOBlob(ctx context.Context, scope awsSSOScope) (awsSSOBlob, bool, error) {
-	st, readCtx := s.cfg.Secrets, ctx
+	st := s.cfg.Secrets
 	if scope.perUser {
 		if st == nil || !scope.namespaced() || previewHidesOwnCredential(ctx) {
 			return awsSSOBlob{}, false, nil
@@ -311,7 +311,6 @@ func (s *Server) readAWSSSOBlob(ctx context.Context, scope awsSSOScope) (awsSSOB
 		if !slices.Contains(own, scope.ssoSecret()) {
 			return awsSSOBlob{}, false, nil
 		}
-		readCtx, _ = secretstore.GrantRead(ctx, true)
 	}
 	var generation int64
 	if scope.rowOwner() != "" {
@@ -321,6 +320,7 @@ func (s *Server) readAWSSSOBlob(ctx context.Context, scope awsSSOScope) (awsSSOB
 			return awsSSOBlob{}, false, err
 		}
 	}
+	readCtx, _ := secretstore.GrantRead(ctx, scope.perUser) // per-user: own row only, never the operator's
 	blob, found, err := readHarnessBlob(readCtx, st, scope.ssoSecret(), "aws sso credential", awsSSOBlob.valid)
 	blob.maskGeneration = generation
 	return blob, found, err

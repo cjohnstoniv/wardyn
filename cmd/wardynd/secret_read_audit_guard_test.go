@@ -113,12 +113,16 @@ var guardExternalStores = []string{
 // else (beginCredentialWrite and beginAWSSSORenewal are the same shape: the context they were given plus an erase fence). Like a context.With* call, its result is marked exactly when its first
 // argument is, so a Get that receives it is classified by the argument. A new
 // helper of that shape is listed here; one that returns any other context is not.
+// secretstore.GrantRead is the one such helper outside the api server.
 var guardCtxFromFirstArg = func() map[string]bool {
 	m := map[string]bool{}
 	for _, name := range []string{"lock", "tryLock", "lockRunOp", "tryLockRunOp", "lockAWSSSOOwner",
 		"tryLockAWSSSOOwner", "lockAWSSSORenewal", "lockADOSignIn", "lockADOSignInRedeem", "beginCredentialWrite", "beginAWSSSORenewal"} {
 		m["(*"+guardModPath+"/internal/api.Server)."+name] = true
 	}
+	// secretstore.GrantRead returns the context it was given with the grant's
+	// row scope on it (context.WithValue) and keeps that context's mark.
+	m[guardStorePkg+".GrantRead"] = true
 	return m
 }()
 
