@@ -407,6 +407,42 @@ func TestChildRunMeetWarningRefused(t *testing.T) {
 	}
 }
 
+// A parent with no desktop block, or an empty one, holds the desktop defaults: under an owner with the defaults or
+// a looser desktop the child's ceiling is the defaults, and under an owner who has since blocked paste-in the parent
+// is wider, so the child is refused naming desktop.
+func TestChildRunDesktopMeet(t *testing.T) {
+	defaults := (*types.DesktopControls)(nil).Effective()
+	open := &types.DesktopControls{PasteIn: types.TransferAllowed, CopyOut: types.TransferAllowed, Upload: types.TransferAllowed, Download: types.TransferAllowed}
+	noPaste := &types.DesktopControls{PasteIn: types.TransferBlocked}
+	for pname, parent := range map[string]*types.DesktopControls{"nil parent": nil, "empty parent": {}} {
+		for oname, tc := range map[string]struct {
+			owner   *types.DesktopControls
+			refused bool
+		}{
+			"owner defaults":        {nil, false},
+			"owner looser":          {open, false},
+			"owner blocks paste-in": {noPaste, true},
+		} {
+			name := pname + ", " + oname
+			oc := childOwnerCeiling(types.RunPolicySpec{AllowedDomains: []string{"a.example"}, Desktop: tc.owner})
+			met, refusal := childRunMeet(oc, types.RunPolicySpec{AllowedDomains: []string{"a.example"}, Desktop: parent}, oc.Limits)
+			if tc.refused {
+				wantChildRefusal(t, name, refusal, http.StatusForbidden, reasonChildRunWidens)
+				if refusal != nil && !strings.Contains(refusal.body.Error, "desktop") {
+					t.Errorf("%s: the refusal does not name desktop: %s", name, refusal.body.Error)
+				}
+				continue
+			}
+			if refusal != nil {
+				t.Fatalf("%s: refused: %d %s", name, refusal.status, refusal.body.Error)
+			}
+			if got := met.Spec.Desktop.Effective(); got != defaults {
+				t.Errorf("%s: the child's desktop = %+v, want the defaults %+v", name, got, defaults)
+			}
+		}
+	}
+}
+
 func TestChildRunAllowlistParentUnderOpenOwner(t *testing.T) {
 	oc := childOwnerCeiling(types.RunPolicySpec{AllowAllEgress: true})
 	met, refusal := childRunMeet(oc, types.RunPolicySpec{AllowedDomains: []string{"a.example"}}, oc.Limits)
