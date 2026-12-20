@@ -91,7 +91,7 @@ func (s *Server) writeControlError(w http.ResponseWriter, r *http.Request, targe
 		s.refuse(w, r, authz.Deny(authz.ReasonIdentityControlResume, r.URL.Path,
 			"An identity controller can resume only a suspension it made").With("target", target))
 	case errors.Is(err, store.ErrIdentityDeactivated):
-		writeErrorReason(w, http.StatusUnauthorized, reasonInvalidAdminToken, "invalid admin token")
+		writeErrorReason(w, http.StatusUnauthorized, reasonTokenRevokedOrUnknown, tokenRevokedOrUnknownMsg)
 	default:
 		return false
 	}

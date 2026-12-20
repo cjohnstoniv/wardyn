@@ -495,11 +495,28 @@ func (s PG) GetBaseImage(ctx context.Context, id uuid.UUID) (types.BaseImageEntr
 	return scanBaseImage(s.Pool.QueryRow(ctx, `SELECT `+baseImageCols+` FROM base_images WHERE id=$1`, id))
 }
 
-// GetBaseImageByRef returns the catalog row of kind with exactly this image ref and no steps, or ErrNotFound:
-// a workspace naming a prewrapped image by its ref attaches that row, never creates one.
+// GetBaseImageByRef returns the catalog row of kind with no steps that image names, or ErrNotFound: a workspace
+// naming a prewrapped image by its ref attaches that row, never creates one. An image pinned by digest also names
+// a row of the same repository and digest under another tag or none, the row spelled exactly as image first
+// (types.PrewrappedRowFor says which of several); any other image names only the row spelled exactly so.
 func (s PG) GetBaseImageByRef(ctx context.Context, kind, image string) (types.BaseImageEntry, error) {
-	return scanBaseImage(s.Pool.QueryRow(ctx, `SELECT `+baseImageCols+` FROM base_images
-		WHERE kind=$1 AND image=$2 AND COALESCE(steps, '[]'::jsonb) = '[]'::jsonb`, kind, image))
+	_, digest, pinned := types.DigestIdentity(image)
+	if !pinned {
+		return scanBaseImage(s.Pool.QueryRow(ctx, `SELECT `+baseImageCols+` FROM base_images
+			WHERE kind=$1 AND image=$2 AND COALESCE(steps, '[]'::jsonb) = '[]'::jsonb`, kind, image))
+	}
+	// A digest is lower-case hex, so it holds no LIKE wildcard.
+	rows, err := collect(ctx, s.Pool, "get", "base images by digest", `SELECT `+baseImageCols+` FROM base_images
+		WHERE kind=$1 AND image LIKE ('%@' || $2::text) AND COALESCE(steps, '[]'::jsonb) = '[]'::jsonb`,
+		[]any{kind, digest}, scanBaseImage)
+	if err != nil {
+		return types.BaseImageEntry{}, err
+	}
+	b, ok := types.PrewrappedRowFor(image, rows)
+	if !ok {
+		return types.BaseImageEntry{}, ErrNotFound
+	}
+	return b, nil
 }
 
 // GetBaseImagesByIDs is hydrateAll's own batched read, not a Store-interface

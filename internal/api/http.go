@@ -382,12 +382,16 @@ func (s *Server) requireSecurityOperator(next http.Handler) http.Handler {
 // "dropped/invalid OIDC session cookies" without a second call site per caller.
 func (s *Server) adminAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tok, ok := bearerToken(r)
 		if s.cfg.AdminToken == "" {
+			if ok && mintedBearer(tok) {
+				s.refuseUnknownToken(w, r)
+				return
+			}
 			s.auditAuthFailed(r, "admin_token_not_configured")
 			writeErrorReason(w, http.StatusUnauthorized, reasonAdminTokenNotConfigured, "admin token not configured; public API disabled")
 			return
 		}
-		tok, ok := bearerToken(r)
 		if !ok {
 			s.auditAuthFailed(r, "missing_bearer_token")
 			writeErrorReason(w, http.StatusUnauthorized, reasonMissingBearerToken, "missing bearer token")
@@ -397,6 +401,10 @@ func (s *Server) adminAuth(next http.Handler) http.Handler {
 			return
 		}
 		if subtle.ConstantTimeCompare([]byte(tok), []byte(s.cfg.AdminToken)) != 1 {
+			if mintedBearer(tok) {
+				s.refuseUnknownToken(w, r)
+				return
+			}
 			s.auditAuthFailed(r, "invalid_admin_token")
 			writeErrorReason(w, http.StatusUnauthorized, reasonInvalidAdminToken, "invalid admin token")
 			return
@@ -404,6 +412,25 @@ func (s *Server) adminAuth(next http.Handler) http.Handler {
 		s.refundAdminTokenGuess(r)
 		next.ServeHTTP(w, r)
 	})
+}
+
+// tokenRevokedOrUnknownMsg is reasonTokenRevokedOrUnknown's sentence, the same for every cause.
+const tokenRevokedOrUnknownMsg = "This token is revoked, expired or unknown, or its owner can no longer use it"
+
+// mintedBearer reports whether tok has the prefix of a token this server mints: an API token, an identity
+// controller's token or a delegated token. One that reaches adminAuth matched no live token (the token lanes in
+// front of it answer every live one), so it is answered as such, never as a wrong admin token; one that is the
+// configured admin token, whatever its prefix, is still admitted.
+func mintedBearer(tok string) bool {
+	return strings.HasPrefix(tok, apiTokenPrefix) || strings.HasPrefix(tok, controllerTokenPrefix) ||
+		strings.HasPrefix(tok, delegatedTokenPrefix)
+}
+
+// refuseUnknownToken is the one 401 of a minted bearer that no live token matched, at the door or when a request's
+// token is read again mid-request.
+func (s *Server) refuseUnknownToken(w http.ResponseWriter, r *http.Request) {
+	s.auditAuthFailed(r, reasonTokenRevokedOrUnknown)
+	writeErrorReason(w, http.StatusUnauthorized, reasonTokenRevokedOrUnknown, tokenRevokedOrUnknownMsg)
 }
 
 // auditAuthFailed emits auth.fail (actor system) for an authentication failure on the public API. reason is the

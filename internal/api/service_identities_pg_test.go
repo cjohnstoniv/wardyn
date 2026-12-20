@@ -433,8 +433,11 @@ func TestServiceIdentity_SponsorInactiveRefusesItsTokens(t *testing.T) {
 		}
 	}
 	patch(`{"suspended":true}`)
-	if got := get(); got != http.StatusUnauthorized || e.lastAuthFail() != authFailedServiceIdentityInactive {
-		t.Errorf("suspended identity: %d (auth.fail %q), want 401 %q", got, e.lastAuthFail(), authFailedServiceIdentityInactive)
+	// The caller is told only that the token is revoked or unknown; the auth.fail row says why.
+	if w := e.as(t, tok.Token, http.MethodGet, "/api/v1/me", ""); w.Code != http.StatusUnauthorized ||
+		respReason(w) != reasonTokenRevokedOrUnknown || e.lastAuthFail() != authFailedServiceIdentityInactive {
+		t.Errorf("suspended identity: %d %s (auth.fail %q), want 401 %s and %q", w.Code, w.Body.String(), e.lastAuthFail(),
+			reasonTokenRevokedOrUnknown, authFailedServiceIdentityInactive)
 	}
 	if w := e.mintReq(t, e.sponsor, svcName, `{}`); w.Code != http.StatusConflict || respReason(w) != "service_identity_inactive" {
 		t.Errorf("sponsor mint on a suspended identity: %d %s, want 409 service_identity_inactive", w.Code, w.Body.String())

@@ -508,3 +508,63 @@ func TestCreateRun_UnwrappableBaseImageHintCarriesTheBuilderError(t *testing.T) 
 		t.Errorf("log = %q, want the builder's error", logs.String())
 	}
 }
+
+// pinDigestStore is pinStore answering its prewrapped row by repository and digest, as the PG store does.
+type pinDigestStore struct{ *pinStore }
+
+func (s pinDigestStore) GetBaseImageByRef(_ context.Context, kind, ref string) (types.BaseImageEntry, error) {
+	if b, ok := types.PrewrappedRowFor(ref, []types.BaseImageEntry{s.prewrapped}); ok && kind == types.BaseImageKindPrewrapped && s.prewrapped.Image != "" {
+		return b, nil
+	}
+	return types.BaseImageEntry{}, store.ErrNotFound
+}
+
+// With an image builder wired, an image whose digest is registered as a prewrapped row that has not passed its
+// check is not wrapped under another tag, which would run the digest around the check: the run fails, naming the
+// registered row. With no row for the digest the image is wrapped as before.
+func TestCreateRun_NotReadyPrewrappedDigestIsNotBuiltAround(t *testing.T) {
+	d := "@sha256:" + strings.Repeat("ab", 32)
+	typed, registered := "ghcr.io/acme/agent:1"+d, "ghcr.io/acme/agent"+d
+	for _, tc := range []struct {
+		name string
+		row  types.BaseImageEntry
+	}{
+		{"a not-ready row of the same digest", types.BaseImageEntry{Kind: types.BaseImageKindPrewrapped, Image: registered,
+			Check: &types.BaseImageCheck{Status: types.BaseImageCheckChecking}}},
+		{"no row", types.BaseImageEntry{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			st := &pinStore{createDetachStore: newCreateDetachStore(), prewrapped: tc.row}
+			b := &pinRecordingBuilder{}
+			cfg := baseTestConfig(h, pinDigestStore{st})
+			cfg.ImageBuilder = b
+			run := newFinalizeRun()
+			run.State = types.RunPending
+			if _, err := st.CreateRun(t.Context(), run); err != nil {
+				t.Fatal(err)
+			}
+			_, _, failed := New(cfg).resolveCreateRunImage(t.Context(), createRunRequest{Agent: "claude-code", Image: typed}, run, nil)
+			if tc.row.Image == "" {
+				if got := b.wrapped(); failed || len(got) != 1 || got[0] != typed {
+					t.Fatalf("no row: failed %v, wrapped %q; want %s wrapped", failed, got, typed)
+				}
+				return
+			}
+			if got := b.wrapped(); !failed || len(got) != 0 {
+				t.Fatalf("failed %v, wrapped %q; want the run failed and nothing wrapped", failed, got)
+			}
+			want := prewrappedNotReadyMsg("image " + typed + " (registered as " + registered + ")")
+			named := false
+			for _, ev := range h.audit.snapshot() {
+				var data map[string]any
+				if ev.Action == "run.build" && json.Unmarshal(ev.Data, &data) == nil && data["error"] == want {
+					named = true
+				}
+			}
+			if !named {
+				t.Errorf("no run.build failure row with error %q", want)
+			}
+		})
+	}
+}

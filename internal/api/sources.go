@@ -505,6 +505,11 @@ func (s *Server) upsertAndAttach(r *http.Request, srcs []types.WorkspaceSource, 
 // row is errPrewrappedNotRegistered. Any other explicit kind naming the exact ref of a ready prewrapped
 // image attaches that row too, so the console's pinned-image field picks a registered image as is, and
 // naming one that is not ready is errPrewrappedNotRegistered too, never an ordinary image.
+//
+// Only the exact spelling attaches. The workspace's base image is read back from the row it attaches to, and a
+// launch's image grant is checked against that, so a row of another spelling of the same digest would hold the
+// launch to a grant on a spelling the member never wrote. A pinned image of another kind keeps its own row, and
+// the run still finds a ready prewrapped row of its repository and digest (prewrappedRunImage).
 func (s *Server) readyPrewrappedBase(ctx context.Context, b *types.WorkspaceBaseImage) (*types.BaseImageEntry, error) {
 	if b == nil || b.Kind == "" || b.Kind == "recommended" {
 		return nil, nil
@@ -513,6 +518,9 @@ func (s *Server) readyPrewrappedBase(ctx context.Context, b *types.WorkspaceBase
 		return nil, nil
 	}
 	row, err := s.cfg.Store.GetBaseImageByRef(ctx, types.BaseImageKindPrewrapped, b.Image)
+	if err == nil && row.Image != b.Image {
+		err = store.ErrNotFound
+	}
 	ready := err == nil && row.Check != nil && row.Check.Status == types.BaseImageCheckReady
 	switch {
 	case ready:

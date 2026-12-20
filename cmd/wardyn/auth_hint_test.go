@@ -48,6 +48,8 @@ func TestUnauthorizedHint(t *testing.T) {
 		signInBefore = "this organisation signs people in with single sign-on and has no admin token. Set WARDYN_TOKEN to a personal API token (--token and WARDYN_ADMIN_TOKEN take one too; --token shows it in the process list): a Wardyn admin can invite you to create one, and you claim it in the console, in Settings."
 		unknown      = "the token in WARDYN_TOKEN is not one this organisation knows (unknown, revoked or expired)"
 		unknownCLI   = "the token in WARDYN_TOKEN is not one this organisation knows (unknown, revoked or expired); it takes precedence over `wardyn login`; unset it to use your sign-in"
+		refused      = "the token in WARDYN_TOKEN was refused: check the token and whether its owner still has access"
+		refusedCLI   = refused + "; it takes precedence over `wardyn login`; unset it to use your sign-in"
 		today        = "authenticate with --token or WARDYN_ADMIN_TOKEN/WARDYN_TOKEN (the compose quick-start's token is in deploy/compose/README.md)"
 	)
 	for _, tc := range []struct {
@@ -58,6 +60,8 @@ func TestUnauthorizedHint(t *testing.T) {
 		{"sign_in_required", "false", signInBefore, 1},
 		{"sign_in_required", "", signInBefore, 1},
 		{"sign_in_required", "404", signInBefore, 1},
+		{"token_revoked_or_unknown", "true", refusedCLI, 1},
+		{"token_revoked_or_unknown", "false", refused, 1},
 		{"admin_token_not_configured", "true", unknownCLI, 1},
 		{"admin_token_not_configured", "false", unknown, 1},
 		{"admin_token_not_configured", "", unknown, 1},
