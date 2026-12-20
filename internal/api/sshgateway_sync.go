@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path"
 	"slices"
 	"strings"
@@ -235,7 +236,11 @@ func (s *Server) bridgeSSHSync(ctx context.Context, runID uuid.UUID, principal s
 	sess.Stdout = s.syncCapped(runID, principal, channel, rec, "pull", capEnd, sess.Stdout)
 	defer s.sshSyncOpened(runID, dir)()
 	pass.start(dir)
-	ops := &sftpOpCounter{Channel: s.syncPushCapped(runID, principal, channel, rec, capEnd)}
+	bridge := s.syncPushCapped(runID, principal, channel, rec, capEnd)
+	if pullLimit, _ := localFolderCapOf(walls, "pull"); dataOut.DataOut() != types.TransferAllowed || walls != nil && walls.DenyPull || pullLimit > 0 {
+		bridge = sandboxStderrHeld{bridge}
+	}
+	ops := &sftpOpCounter{Channel: bridge}
 	exit, bytesIn, bytesOut := s.sshBridgeExecSession(ctx, runID, principal, ops, withSFTPLaunchNote(sess, channel.Stderr()), true)
 	removes, renames := ops.counts()
 	extra := map[string]any{"bytes_in": bytesIn, "bytes_out": bytesOut, "remove_requests": removes, "rename_requests": renames}
@@ -330,6 +335,19 @@ func (s *Server) sshSyncPassReported(ctx context.Context, runID uuid.UUID, princ
 
 // maxSyncEntriesReported caps the summed laptop deletes one session records.
 const maxSyncEntriesReported = 1 << 30
+
+// sandboxStderrHeld is a sync channel whose stderr stream drops what the sandbox writes to it. Under a pull control
+// (data_out, deny_pull, a pull cap) only sftp-server's stdout, read through those controls, reaches the client: the
+// image's own sftp-server could otherwise send file content on stderr, which no guard reads and no cap counts. The
+// bridge still drains it (drainExecStderr), and the gateway's own messages go to the channel itself.
+type sandboxStderrHeld struct{ ssh.Channel }
+
+func (c sandboxStderrHeld) Stderr() io.ReadWriter {
+	return struct {
+		io.Reader
+		io.Writer
+	}{c.Channel.Stderr(), io.Discard}
+}
 
 // sftpOpCounter counts the remove, rmdir and rename requests the client sends
 // through a wardyn-sync channel, by reading the sftp packet framing (a 4-byte
