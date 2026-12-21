@@ -278,7 +278,7 @@ func postDriveReclaim(ctx context.Context, c *sdk.Client, driveID uuid.UUID, bod
 	const maxReclaimBody = 2048
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxReclaimBody))
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return driveReclaimResult{}, &sdk.APIError{Status: resp.StatusCode, Body: string(raw)}
+		return driveReclaimResult{}, sdk.NewAPIError(resp.StatusCode, raw)
 	}
 	var out driveReclaimResult
 	if err := json.Unmarshal(raw, &out); err != nil {
