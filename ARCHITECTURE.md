@@ -277,8 +277,10 @@ The layers of the code, and the interface each extension implements, are mapped 
        enter the sandbox (env inside shows only a placeholder);
      - a static key the operator delivers as an `env_secret` or `file_secret`
        does enter,
-     - and minted credentials expire on their issuer's clock: Wardyn revokes
-       only Azure DevOps `minted_pat`, and otherwise stops further mints.
+     - and minted credentials expire on their issuer's clock. At a run's
+       revoke Wardyn invalidates only an Azure DevOps `minted_pat` and hands
+       back a GitHub installation token it holds sealed; for other kinds it
+       stops further mints.
    - These residuals break
      that rule deliberately — each bounded and disclosed rather than hidden.
    - The authoritative, complete list is [`threatmodel/THREAT-MODEL.md` §5.1a](threatmodel/THREAT-MODEL.md#51a-llm-egress-content-inspection--the-honest-claims-contract). It is deliberately **not** copied here: a shorter copy printed beside the word "complete" is a drift surface.
