@@ -32,8 +32,12 @@ import (
 
 const extraPodTestIP = "10.244.5.9"
 
-// installExtraPodReactor reports every extra pod's containers Running at extraPodTestIP, as the kubelet would.
-func installExtraPodReactor(cs *fake.Clientset) {
+// installExtraPodReactor reports every extra pod's containers Running at extraPodTestIP and the pod Ready, as the kubelet
+// would.
+func installExtraPodReactor(cs *fake.Clientset) { installExtraPodStatusReactor(cs, true) }
+
+// installExtraPodStatusReactor reports every extra pod's containers Running at extraPodTestIP, and the pod Ready if ready.
+func installExtraPodStatusReactor(cs *fake.Clientset, ready bool) {
 	cs.PrependReactor("get", "pods", func(action clienttesting.Action) (bool, runtime.Object, error) {
 		ga, ok := action.(clienttesting.GetAction)
 		if !ok || !strings.HasPrefix(ga.GetName(), "wardyn-extra-") {
@@ -46,6 +50,9 @@ func installExtraPodReactor(cs *fake.Clientset) {
 		pod := obj.(*corev1.Pod).DeepCopy()
 		pod.Status.PodIP = extraPodTestIP
 		pod.Status.ContainerStatuses = statusesAllRunning(pod, nil)
+		if ready {
+			pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		}
 		return true, pod, nil
 	})
 }
@@ -276,6 +283,22 @@ func TestCreateSandbox_ProxiedExtraInItsOwnPod(t *testing.T) {
 	sliceAt := mcpIndex(acts, "create", "endpointslices", extraSvcName(spec.RunID, 0))
 	if extraAt < 0 || agentAt < 0 || sliceAt < 0 || extraAt > agentAt || sliceAt < agentAt {
 		t.Errorf("extra pod at %d, agent pod at %d, extra slice at %d; want the extra pod, then the agent pod, then the slice\n%v", extraAt, agentAt, sliceAt, acts)
+	}
+}
+
+// An extra's pod that runs but never reads Ready gets no endpoint: the create ends at the start bound, naming the extra.
+func TestCreateSandbox_ProxiedExtraNotReadyGetsNoEndpoint(t *testing.T) {
+	d, cs, f := newMCPTestDriver(t, Config{StartTimeout: 300 * time.Millisecond})
+	installProxyIPReactor(t, cs, "10.244.0.21")
+	installPodContainersReactor(t, cs, nil)
+	installExtraPodStatusReactor(cs, false)
+	spec := proxiedExtraSpec()
+	reserveProxiedExtras(t, d, f, &spec)
+	if _, err := d.CreateSandbox(context.Background(), spec); err == nil || !strings.Contains(err.Error(), `"db" is not Ready`) {
+		t.Fatalf("CreateSandbox = %v, want the extra named as not Ready", err)
+	}
+	if _, err := cs.DiscoveryV1().EndpointSlices(testNamespace).Get(context.Background(), extraSvcName(spec.RunID, 0), metav1.GetOptions{}); err == nil {
+		t.Error("the extra's EndpointSlice was written for a pod that never read Ready")
 	}
 }
 

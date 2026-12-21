@@ -195,20 +195,17 @@ func extraRouteHeld(routes []proxy.ExtraRoute, c runner.ExtraContainer, addr str
 	})
 }
 
-// startExtraPods waits for each extra's container to run, then points the extra's Service at its pod: the slice that
-// makes the route reach it is written only for a pod that is up. A pod that fails, or the clock's bound, ends it with an
-// error naming the extra.
+// startExtraPods waits for each extra's container to run and its pod to read Ready, then points the extra's Service at
+// its pod: the slice that makes the route reach it is written only for a pod that is up. A pod that fails, or the clock's
+// bound, ends it with an error naming the extra.
 func (d *Driver) startExtraPods(ctx context.Context, clock *startClock, ns string, pods []extraPod, onWaiting func(string)) error {
 	for _, p := range pods {
 		if err := d.waitContainerRunning(ctx, clock, ns, p.name, p.container, onWaiting); err != nil {
 			return fmt.Errorf("k8s: proxied extra container %q never started: %w", p.container, err)
 		}
-		pod, err := d.readPod(ctx, ns, p.name)
+		pod, err := d.waitExtraPodReady(ctx, clock, ns, p)
 		if err != nil {
-			return fmt.Errorf("k8s: read the pod of proxied extra container %q: %w", p.container, err)
-		}
-		if string(pod.UID) != p.uid {
-			return fmt.Errorf("k8s: proxied extra container %q is not the pod this run created (metadata.uid)", p.container)
+			return fmt.Errorf("k8s: proxied extra container %q is not Ready: %w", p.container, err)
 		}
 		if pod.Status.PodIP == "" {
 			return fmt.Errorf("k8s: proxied extra container %q is running with no pod address", p.container)
@@ -218,6 +215,41 @@ func (d *Driver) startExtraPods(ctx context.Context, clock *startClock, ns strin
 		}
 	}
 	return nil
+}
+
+// waitExtraPodReady waits on clock until the pod of extra p has its Ready condition True, and returns that read. A pod
+// that is not the one this run created, is being deleted or has ended fails the wait.
+func (d *Driver) waitExtraPodReady(ctx context.Context, clock *startClock, ns string, p extraPod) (*corev1.Pod, error) {
+	var ready *corev1.Pod
+	var lastGetErr error
+	b := d.podBell(ns, p.name)
+	defer b.stop()
+	err := clock.poll(ctx, b, func(pollCtx context.Context) (bool, bool, error) {
+		pod, gerr := d.readPod(pollCtx, ns, p.name)
+		if tolerateGetError(gerr, &lastGetErr) {
+			return false, false, nil
+		}
+		if gerr != nil {
+			return false, false, gerr
+		}
+		switch {
+		case string(pod.UID) != p.uid:
+			return false, false, errors.New("it is not the pod this run created (metadata.uid)")
+		case pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded:
+			return false, false, errors.New("its pod ended or is being deleted")
+		}
+		for _, c := range pod.Status.Conditions {
+			if c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue {
+				ready = pod
+				return true, false, nil
+			}
+		}
+		return false, clock.observe(pod), nil
+	})
+	if err != nil {
+		return nil, withLastGetError(err, lastGetErr)
+	}
+	return ready, nil
 }
 
 // extraGateReleasable reports the first field that shows a held extra pod is not the pod this process created and still
