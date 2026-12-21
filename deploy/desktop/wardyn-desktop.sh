@@ -405,9 +405,11 @@ if ! wait_healthy "${BASE_URL}" 60 1; then
 fi
 log "wardynd healthy"
 
-# Idempotent site-config set. site-config.json is a full-document REPLACE
+# Site-config set on every tick. site-config.json is a full-document REPLACE
 # (docs/DESKTOP.md "Posture switches are env vars, never site-config"), so
-# re-applying the same file on every tick is a safe no-op, not accumulation.
+# re-applying the same file does not accumulate, but it is not a no-op: each
+# apply is a save that records a site_config.write audit event, and it reverts
+# any change made in the console since the last tick.
 # Runs the CLI baked into the image, in-container. This used to be gated on
 # WARDYN_LOCAL_MODE=true, skipping the m-prime (SSO) variant with "the SSO
 # envelope variant has no CLI-usable credential here" — and that PREMISE was
@@ -432,7 +434,7 @@ log "wardynd healthy"
 # pushed.
 #
 # site-config.json is a full-document REPLACE, so re-applying the same file on
-# every tick is a safe no-op, not accumulation.
+# every tick does not accumulate; it does write one audit event per tick.
 if [ -f "${SITE_CONFIG}" ]; then
   compose exec -T wardynd /usr/local/bin/wardyn site-config set "${SITE_CONFIG}" \
     || warn "wardyn-desktop.sh: site-config set failed (non-fatal — the stack is up; see docker compose -p wardyn-desktop logs wardynd)"
