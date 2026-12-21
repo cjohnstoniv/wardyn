@@ -386,7 +386,9 @@ func (h *host) stream(w http.ResponseWriter, r *http.Request) {
 
 // send writes each message to the server as one line. One POST writes at a time; one waiting for its turn gives up
 // when its request ends or the server exits, so a server that stops reading its stdin holds only the write it
-// stopped on, never every later request behind it.
+// stopped on, never every later request behind it. A request that has ended, or a server that has exited, starts
+// no further write, even when the turn was free (select picks among ready cases at random); a write already under
+// way is never interrupted.
 func (h *host) send(ctx context.Context, raws []json.RawMessage) error {
 	select {
 	case h.writeTurn <- struct{}{}:
@@ -402,6 +404,14 @@ func (h *host) send(ctx context.Context, raws []json.RawMessage) error {
 			return err
 		}
 		line.WriteByte('\n')
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		select {
+		case <-h.done:
+			return errServerExited
+		default:
+		}
 		if _, err := h.stdin.Write(line.Bytes()); err != nil {
 			return err
 		}

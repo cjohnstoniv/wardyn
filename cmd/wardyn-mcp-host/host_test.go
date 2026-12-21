@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -421,22 +422,31 @@ func TestInstallToCopiesSelf(t *testing.T) {
 	}
 }
 
-// blockedStdin is a server stdin that takes nothing until release closes.
-type blockedStdin struct{ release chan struct{} }
+// blockedStdin is a server stdin that signals entered on each Write, then takes nothing until release closes.
+type blockedStdin struct{ entered, release chan struct{} }
 
-func (b blockedStdin) Write(p []byte) (int, error) { <-b.release; return len(p), nil }
+func (b blockedStdin) Write(p []byte) (int, error) {
+	b.entered <- struct{}{}
+	<-b.release
+	return len(p), nil
+}
 
 // TestMCPHostSendGivesUpWithItsRequest: while one POST's write is stuck on a server that stopped reading its stdin,
 // a later POST waiting for its turn ends with its own request, instead of queueing behind the stuck write for good.
 func TestMCPHostSendGivesUpWithItsRequest(t *testing.T) {
-	stdin := blockedStdin{release: make(chan struct{})}
+	stdin := blockedStdin{entered: make(chan struct{}, 1), release: make(chan struct{})}
 	defer close(stdin.release)
 	h := &host{stdin: stdin, writeTurn: make(chan struct{}, 1), done: make(chan struct{})}
+	first := make(chan error, 1)
 	go func() {
-		_ = h.send(context.Background(), []json.RawMessage{json.RawMessage(`{"jsonrpc":"2.0","method":"a"}`)})
+		first <- h.send(context.Background(), []json.RawMessage{json.RawMessage(`{"jsonrpc":"2.0","method":"a"}`)})
 	}()
-	for len(h.writeTurn) == 0 {
-		time.Sleep(time.Millisecond) // until the first send holds the turn
+	select {
+	case <-stdin.entered: // the first send holds the turn, stuck in its write
+	case err := <-first:
+		t.Fatalf("the first send returned %v before its write was taken", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first send never reached its write")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
@@ -444,10 +454,63 @@ func TestMCPHostSendGivesUpWithItsRequest(t *testing.T) {
 	go func() { sent <- h.send(ctx, []json.RawMessage{json.RawMessage(`{"jsonrpc":"2.0","method":"b"}`)}) }()
 	select {
 	case err := <-sent:
-		if err == nil {
-			t.Fatal("the second send wrote past a server that is not reading")
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the second send = %v, want its request's deadline", err)
 		}
+	case <-stdin.entered:
+		t.Fatal("the second send wrote past a server that is not reading")
 	case <-time.After(5 * time.Second):
 		t.Fatal("the second send was still waiting 5 s after its request ended")
+	}
+}
+
+// countingStdin counts the lines written to it and runs onWrite after each.
+type countingStdin struct {
+	n       int
+	onWrite func()
+}
+
+func (c *countingStdin) Write(p []byte) (int, error) {
+	c.n++
+	if c.onWrite != nil {
+		c.onWrite()
+	}
+	return len(p), nil
+}
+
+// TestMCPHostSendWritesNothingForAnEndedRequest: with the turn free, a request that has already ended writes
+// nothing, though both of the turn's select cases are ready; repeated, since select picks among them at random.
+func TestMCPHostSendWritesNothingForAnEndedRequest(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	stdin := &countingStdin{}
+	h := &host{stdin: stdin, writeTurn: make(chan struct{}, 1), done: make(chan struct{})}
+	for range 200 {
+		if err := h.send(ctx, []json.RawMessage{json.RawMessage(`{"jsonrpc":"2.0","method":"a"}`)}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("send = %v, want context.Canceled", err)
+		}
+	}
+	if stdin.n != 0 {
+		t.Fatalf("%d lines written for a request that had ended, want 0", stdin.n)
+	}
+}
+
+// TestMCPHostSendStopsABatchCancelledBetweenWrites: a batch whose request ends after its first line writes no
+// further line, and the first line (already under way) is written whole.
+func TestMCPHostSendStopsABatchCancelledBetweenWrites(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stdin := &countingStdin{onWrite: cancel}
+	h := &host{stdin: stdin, writeTurn: make(chan struct{}, 1), done: make(chan struct{})}
+	batch := []json.RawMessage{
+		json.RawMessage(`{"jsonrpc":"2.0","id":1,"method":"a"}`),
+		json.RawMessage(`{"jsonrpc":"2.0","id":2,"method":"b"}`),
+		json.RawMessage(`{"jsonrpc":"2.0","id":3,"method":"c"}`),
+	}
+	if err := h.send(ctx, batch); !errors.Is(err, context.Canceled) {
+		t.Fatalf("send = %v, want context.Canceled", err)
+	}
+	if stdin.n != 1 {
+		t.Fatalf("%d lines written, want 1: the batch went on after its request ended", stdin.n)
 	}
 }
