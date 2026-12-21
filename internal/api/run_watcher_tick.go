@@ -12,9 +12,9 @@ import (
 )
 
 // runWatcherSweeper re-runs the sweep every `every` until ctx ends (daemon
-// shutdown). Panic-safe like the watchers it starts; a contained panic ends the
-// sweeper, so it is logged at ERROR — adoption is degraded to boot-only until the
-// process restarts. The interval is a parameter only so tests can drive it fast.
+// shutdown). Panic-safe like the watchers it starts: a panic is contained per
+// tick and logged at ERROR, and the next tick runs again (slow passes the panic
+// cut short are still owed). The interval is a parameter only so tests can drive it fast.
 func (s *Server) runWatcherSweeper(ctx context.Context, every time.Duration) {
 	tick := time.NewTicker(every)
 	defer tick.Stop()
@@ -95,20 +95,23 @@ func (s *Server) runWatcherTick(ctx context.Context, lastUndispatched *time.Time
 		*lastUndispatched = now
 	}
 	retry := s.slowPassRetry.Load()
+	if due {
+		retry |= 1<<len(slow) - 1 // every pass is owed until it succeeds
+	}
+	// Stored on unwind too: a pass that panics (the sweeper contains it per tick) leaves itself and every
+	// pass after it owed, so the next tick runs them rather than waiting a grace.
+	defer func() { s.slowPassRetry.Store(retry) }()
 	for i, p := range slow {
 		bit := uint32(1) << i
-		if !due && retry&bit == 0 {
+		if retry&bit == 0 {
 			continue
 		}
 		err := p.run()
-		if err != nil {
-			retry |= bit
-		} else {
+		if err == nil {
 			retry &^= bit
 		}
 		pass(p.what, err)
 	}
-	s.slowPassRetry.Store(retry)
 	pass("run watcher sweep", s.sweepRunWatchers(ctx))
 	// A tightened profile reaches its live runs on this cadence,
 	// before the lease reads their ends.

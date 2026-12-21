@@ -93,15 +93,17 @@ func TestRunWatcherTick_ReturnsTheFirstSubPassError(t *testing.T) {
 // config purge (a late one), which fails while purgeErr is set. Every other read fails as failListStore's does.
 type slowPassStore struct {
 	unsupportedRunStore
-	releases, purges int
-	purgeErr         error
+	undispatched, releases, purges int
+	undispatchedErr, purgeErr      error
+	purgePanicOnce                 bool
 }
 
 func (*slowPassStore) ListRuns(context.Context) ([]types.AgentRun, error) {
 	return nil, errors.New("store down")
 }
-func (*slowPassStore) ListUndispatchedRuns(context.Context) ([]types.AgentRun, error) {
-	return nil, nil
+func (st *slowPassStore) ListUndispatchedRuns(context.Context) ([]types.AgentRun, error) {
+	st.undispatched++
+	return nil, st.undispatchedErr
 }
 func (*slowPassStore) ListTerminalRunsWithSandbox(context.Context) ([]types.AgentRun, error) {
 	return nil, nil
@@ -119,6 +121,10 @@ func (*slowPassStore) GetRunProxyConfig(context.Context, uuid.UUID) ([]byte, err
 func (*slowPassStore) DeleteRunProxyConfig(context.Context, uuid.UUID) error        { return nil }
 func (st *slowPassStore) PurgeTerminalRunProxyConfigs(context.Context) (int64, error) {
 	st.purges++
+	if st.purgePanicOnce {
+		st.purgePanicOnce = false
+		panic("purge panicked")
+	}
 	return 0, st.purgeErr
 }
 
@@ -143,6 +149,33 @@ func TestRunWatcherTick_FailedSlowPassAloneIsRetried(t *testing.T) {
 	tick() // and is not run again inside the cadence
 	if st.releases != 1 || st.purges != 3 {
 		t.Fatalf("after the retry succeeded: releases %d, purges %d; want 1 and 3", st.releases, st.purges)
+	}
+}
+
+// A panic in a slow pass on a due tick, after one pass failed and one succeeded, leaves the failed pass, the
+// panicking one and those after it owed: the next tick, though not due, runs them, and not the one that succeeded.
+func TestRunWatcherTick_PanicLeavesTheUnfinishedSlowPassesOwed(t *testing.T) {
+	st := &slowPassStore{undispatchedErr: errors.New("undispatched read failed"), purgePanicOnce: true}
+	srv := &Server{cfg: Config{Store: st, Runner: &fakeRunner{}, Now: time.Now}}
+	var last time.Time // zero: the slow passes are due
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("the purge's panic did not reach the tick's caller")
+			}
+		}()
+		_ = srv.runWatcherTick(context.Background(), &last)
+	}()
+	if st.undispatched != 1 || st.releases != 1 || st.purges != 1 {
+		t.Fatalf("panicking tick: undispatched %d, releases %d, purges %d; want each once", st.undispatched, st.releases, st.purges)
+	}
+	st.undispatchedErr = nil
+	_ = srv.runWatcherTick(context.Background(), &last) // inside the cadence
+	if st.undispatched != 2 || st.releases != 1 || st.purges != 2 {
+		t.Fatalf("next tick: undispatched %d, releases %d, purges %d; want 2, 1, 2", st.undispatched, st.releases, st.purges)
+	}
+	if got := srv.slowPassRetry.Load(); got != 0 {
+		t.Fatalf("retry mask = %b after every owed pass succeeded, want 0", got)
 	}
 }
 
