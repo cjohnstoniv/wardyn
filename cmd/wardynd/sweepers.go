@@ -246,8 +246,10 @@ func recordingSweepTick(ctx context.Context, s recordingSweepable, rec audit.Rec
 		Outcome:   "success",
 		Data:      json.RawMessage(data),
 	}
-	if rerr := rec.Record(ctx, ev); rerr != nil {
-		audit.LogWriteFailure(ctx, ev, rerr)
+	// The recordings are already gone, so the row is written on a context that outlives the leader term.
+	rctx := context.WithoutCancel(ctx)
+	if rerr := rec.Record(rctx, ev); rerr != nil {
+		audit.LogWriteFailure(rctx, ev, rerr)
 	}
 	return err
 }
