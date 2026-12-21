@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -980,7 +981,10 @@ func TestResolveADOOwnPAT_DisabledRowRefusesAfterCleanupChange(t *testing.T) {
 // TestADOOwnPATWriteLockIsPerOwner: one person's held own-token write lock does not hold back another person's, it
 // does hold back the same person's, and the last unlock drops the owner's entry.
 func TestADOOwnPATWriteLockIsPerOwner(t *testing.T) {
+	var releaseA sync.Once
 	unlockA := adoOwnPATWriteLock("sub-lock-a")
+	release := func() { releaseA.Do(unlockA) }
+	t.Cleanup(release) // A is released even when the test stops early
 	got := make(chan string, 2)
 	go func() { adoOwnPATWriteLock("sub-lock-b")(); got <- "b" }()
 	select {
@@ -992,12 +996,24 @@ func TestADOOwnPATWriteLockIsPerOwner(t *testing.T) {
 		t.Fatal("another owner's write waited on sub-lock-a's held lock")
 	}
 	go func() { adoOwnPATWriteLock("sub-lock-a")(); got <- "a" }()
+	// The waiter has queued once it counts itself on the owner's entry, which it does under the registry mutex.
+	queued := func() bool {
+		adoOwnPATWriteLocks.mu.Lock()
+		defer adoOwnPATWriteLocks.mu.Unlock()
+		l := adoOwnPATWriteLocks.m["sub-lock-a"]
+		return l != nil && l.refs == 2
+	}
+	for deadline := time.Now().Add(5 * time.Second); !queued(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the same owner's second write never queued on the held lock")
+		}
+	}
 	select {
 	case <-got:
 		t.Fatal("the same owner's second write ran while the first held the lock")
-	case <-time.After(50 * time.Millisecond):
+	default:
 	}
-	unlockA()
+	release()
 	select {
 	case <-got:
 	case <-time.After(5 * time.Second):
