@@ -370,6 +370,7 @@ func (cliDockerLister) watchContainers(ctx context.Context, add func(managedCont
 		return err
 	}
 	sc := bufio.NewScanner(out)
+	sc.Buffer(nil, dockerEventLineMax)
 	for sc.Scan() {
 		var row dockerEventLine
 		if err := json.Unmarshal(sc.Bytes(), &row); err != nil {
@@ -386,8 +387,18 @@ func (cliDockerLister) watchContainers(ctx context.Context, add func(managedCont
 			add(mc)
 		}
 	}
+	// A line past dockerEventLineMax stops the scan with docker still writing: end it, so Watch says so
+	// and re-attaches instead of waiting on a process nobody reads.
+	if err := sc.Err(); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return err
+	}
 	return cmd.Wait()
 }
+
+// dockerEventLineMax bounds one `docker events` line: a container's labels ride on every event.
+const dockerEventLineMax = 1 << 20
 
 // ── unmapped-event forwarding gate (W24-S1-1) ───────────────────────────────
 

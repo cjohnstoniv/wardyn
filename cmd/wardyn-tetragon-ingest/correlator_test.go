@@ -515,3 +515,24 @@ func TestDockerCorrelator_CancelingAWaiterDoesNotCancelTheRefreshForTheOthers(t 
 		t.Errorf("%d docker queries, want 1", n)
 	}
 }
+
+// An event line past dockerEventLineMax ends the watch with an error at once, so Watch re-attaches,
+// instead of leaving `docker events` blocked on a pipe nobody reads.
+func TestCLIWatchContainersEndsOnAnOverlongLine(t *testing.T) {
+	bin := t.TempDir()
+	script := "#!/bin/sh\nhead -c 2000000 /dev/zero | tr '\\0' a\necho\nexec sleep 30\n"
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	done := make(chan error, 1)
+	go func() { done <- (cliDockerLister{}).watchContainers(context.Background(), func(managedContainer) {}) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("an overlong event line ended the watch with no error")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the watch hung on an overlong event line")
+	}
+}
