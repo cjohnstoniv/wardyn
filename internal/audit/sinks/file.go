@@ -20,9 +20,9 @@ type FileConfig struct {
 	// <path>.1, <path>.2, … <path>.N.
 	Path string `json:"path"`
 	// MaxBytes is the maximum size of the active log file before rotation
-	// (default 100 MiB). 0 means no rotation.
+	// (default 100 MiB, also when 0). Rotation cannot be turned off.
 	MaxBytes int64 `json:"max_bytes,omitempty"`
-	// Keep is the number of rotated files to retain (default 5). The active
+	// Keep is the number of rotated files to retain (default 5, also when 0). The active
 	// file is not counted; older files beyond Keep are deleted.
 	Keep int `json:"keep,omitempty"`
 	// Redact drops or hashes named fields of what this sink exports; nil exports every field.
