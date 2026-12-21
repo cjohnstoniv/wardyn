@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Command wardyn is the operator CLI for the Wardyn control plane. It talks to
-// wardynd's public REST API over HTTP using the admin bearer token. Server URL
-// and token come from WARDYN_URL / WARDYN_ADMIN_TOKEN (overridable per-flag).
+// wardynd's public REST API over HTTP with a bearer token: an admin token, a
+// personal API token or a `wardyn login` sign-in. Server URL and token come from
+// WARDYN_URL / WARDYN_ADMIN_TOKEN or WARDYN_TOKEN (overridable per-flag).
 package main
 
 import (
@@ -194,9 +195,8 @@ func exitCodeFor(err error) int {
 	return 1
 }
 
-// warnPlaintextToken warns when the admin bearer is about to travel in
-// cleartext: plain http:// to a NON-loopback wardynd puts the fleet-wide
-// credential on the wire on every request (and on the attach WebSocket, which
+// warnPlaintextToken warns when a bearer is about to travel in cleartext:
+// plain http:// to a NON-loopback wardynd puts the credential on the wire on every request (and on the attach WebSocket, which
 // inherits the same --url). Advisory only, never a refusal — a TLS-terminating
 // reverse proxy or a CI-internal topology is legitimate; WARDYN_CLI_ALLOW_PLAINTEXT
 // silences it. `run ssh` and `sync` go further and refuse (refusePlainHTTPGateway),
@@ -206,7 +206,7 @@ func warnPlaintextToken(w io.Writer, rawURL, token string) {
 		return
 	}
 	if host := plaintextHost(rawURL); host != "" {
-		fmt.Fprintf(w, "wardyn: WARNING: sending the admin token in cleartext to %s over http:// — "+
+		fmt.Fprintf(w, "wardyn: WARNING: sending the bearer token in cleartext to %s over http:// — "+
 			"use https://, or set WARDYN_CLI_ALLOW_PLAINTEXT=1 if TLS terminates in front of it\n", host)
 	}
 }
@@ -362,7 +362,7 @@ func rootCmd() *cobra.Command {
 	// Passing --token puts the secret in argv (visible in `ps`); prefer
 	// the env var.
 	root.PersistentFlags().StringVar(&token, "token", "",
-		"admin bearer token (env WARDYN_ADMIN_TOKEN or WARDYN_TOKEN; --token is visible in the process list, prefer the env var)")
+		"bearer token, admin or personal API (env WARDYN_ADMIN_TOKEN or WARDYN_TOKEN; --token is visible in the process list, prefer the env var)")
 
 	// client() resolves the configured SDK client lazily so flags are parsed
 	// first. The 30s per-request timeout bounds each poll of `run --wait` (whose
