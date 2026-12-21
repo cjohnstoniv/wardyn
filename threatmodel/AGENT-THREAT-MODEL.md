@@ -65,13 +65,17 @@ this space is an axis substitution.
 | 11 | **Attribution evasion** | an action cannot be traced to a human sponsor | 🟡 **partial.** The run token carries both the human and the agent. Each audit row has one actor; an agent's rows are typed `agent` and name the run, whose owner is the human |
 | 12 | **Audit tampering** | the record is altered after the fact | 🟡 **partial, deliberately graded.** Append-only enforcement plus a hash chain and signed checkpoints — which are tamper-**evidence**, not tamper-proofness, and only if a head hash or checkpoint is retained off-box. Session recordings are writable by the run that produces them |
 | 13 | **Approval fatigue** | the human approves everything because there are too many prompts | ⛔ **not addressed, by omission.** It has no rate limit, batching guard or anomaly signal on approval volume, and only opt-in separation of duty; see [below](#category-13-verdict). |
-| 14 | **Resource abuse / denial of wallet** | the agent burns money rather than data | 🟡 **partial, and the enforced set differs BY SUBSTRATE.** `WARDYN_RUN_MAX_AGE` is off by default, and there is no token-spend or model-call budget anywhere; see [below](#category-14-verdict). |
+| 14 | **Resource abuse / denial of wallet** | the agent burns money rather than data | 🟡 **partial, and the enforced set differs BY SUBSTRATE.** `WARDYN_RUN_MAX_AGE` is off by default, and a model budget (a token cap and a per-minute call cap, set in a governance profile) is unlimited unless a profile sets one; see [below](#category-14-verdict). |
 
 - **Deliberately excluded:**
   - model-weight theft (no models are hosted),
-  - training-data poisoning (not a runtime-containment concern),
-  - and agent-to-agent collusion (no multi-agent construct exists — though
-    nested-sandbox degradation is where it would first appear).
+  - and training-data poisoning (not a runtime-containment concern).
+- **Not excluded: agent-to-agent interference.** Child runs
+  (`limits.allow_child_runs`) and, with `WARDYN_MULTI_AGENT_TASKS` on (off by
+  default), several agents in one background run both exist. For the second,
+  [THREAT-MODEL.md](THREAT-MODEL.md) residual 80 records that the agents share
+  every model credential and one uid, and that an agent can forge another's
+  per-agent state.
 
 **No mapping to STRIDE or ATLAS**: nothing here is tested against either framework.
 
@@ -138,7 +142,9 @@ this space is an axis substitution.
   - the reaper stops a RUNNING run older than it however busy it is, audits `run.max_age.expire`, and on Kubernetes the cap also sets `activeDeadlineSeconds` on the run's pods.
 - With it unset a busy run has no wall-clock bound.
 - Linux VM: a policy's disk size or process limit is refused; a default one is shown as not enforced. macOS VM: never paused when idle, and a profile that pauses idle runs is refused.
-- **There is no token-spend or model-call budget anywhere** — an agent holding a valid model credential can exhaust it
+- **A model budget exists but is opt-in** — an agent holding a valid model credential can exhaust it where none is set:
+  - a governance profile can cap a run's model tokens (`limits.max_run_model_tokens`) and its model calls per minute (`limits.max_run_model_requests_per_minute`), enforced at the run's proxy, and 0 is unlimited;
+  - it counts tokens, not cost, does not bind an admin run that stands outside governance, and does not count a model API the proxy does not recognise ([details](../docs/operations/three-roles.md#model-budget)).
 
 ---
 

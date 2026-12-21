@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package main is a trivial Go program used as the github-push workspace.
-// The agent adds GREETING.md, commits, pushes, and attempts a PR (expected
-// to fail on the read-only demo grant).
+// The agent adds GREETING.md, commits, and pushes through the git broker, then
+// attempts a PR. The PR always fails: the broker manages api.github.com, so a
+// brokered run's egress denies it, even with a write-scoped grant. With the
+// stock read-only demo grant the push fails too (see TASK.md).
 package main
 
 import "fmt"
