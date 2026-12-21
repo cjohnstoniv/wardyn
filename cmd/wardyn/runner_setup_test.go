@@ -236,6 +236,7 @@ func TestRunnerSetupTokenGoesOnlyOverThePipe(t *testing.T) {
 	t.Setenv("WARDYN_TOKEN", "wdn_env_personal")
 	t.Setenv("WARDYN_ADMIN_TOKEN", "wda_env_admin")
 	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-env")
+	t.Setenv("WARDYN_ASSISTANT_TOKEN", "wdn_env_assistant")
 	out, err := r.run("--token", "wdn_flag_personal", "--runnerd", bin, "--name", "laptop")
 	if err != nil {
 		t.Fatalf("setup: %v\n%s", err, out)
@@ -252,7 +253,7 @@ func TestRunnerSetupTokenGoesOnlyOverThePipe(t *testing.T) {
 			t.Fatalf("the registration token is in argv, the environment or the output:\n%s", where)
 		}
 	}
-	for _, name := range []string{"WARDYN_TOKEN=", "WARDYN_ADMIN_TOKEN=", "ANTHROPIC_API_KEY="} {
+	for _, name := range []string{"WARDYN_TOKEN=", "WARDYN_ADMIN_TOKEN=", "WARDYN_ASSISTANT_TOKEN=", "ANTHROPIC_API_KEY="} {
 		if strings.Contains(r.record("env"), name) {
 			t.Fatalf("runnerd's environment carries %s", name)
 		}

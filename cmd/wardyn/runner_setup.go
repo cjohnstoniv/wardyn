@@ -300,13 +300,15 @@ func runRunnerdSetup(cmd *cobra.Command, bin, org, name, token string) error {
 	return rc.Run()
 }
 
-// withoutCLICredentials is env without WARDYN_TOKEN and WARDYN_ADMIN_TOKEN, so runnerd's own claim step
-// never sees a CLI credential, and without ANTHROPIC_API_KEY, which cliutil.ScrubChildEnv also keeps from
-// every child.
+// withoutCLICredentials is env without the CLI's bearers (WARDYN_TOKEN, WARDYN_ADMIN_TOKEN and
+// WARDYN_ASSISTANT_TOKEN), so runnerd's own claim step never sees a CLI credential, and without
+// ANTHROPIC_API_KEY, which cliutil.ScrubChildEnv also keeps from every child.
 func withoutCLICredentials(env []string) []string {
 	kept := make([]string, 0, len(env))
 	for _, kv := range env {
-		if k, _, _ := strings.Cut(kv, "="); k != "WARDYN_TOKEN" && k != "WARDYN_ADMIN_TOKEN" && k != "ANTHROPIC_API_KEY" {
+		switch k, _, _ := strings.Cut(kv, "="); k {
+		case "WARDYN_TOKEN", "WARDYN_ADMIN_TOKEN", assistantTokenEnv, "ANTHROPIC_API_KEY":
+		default:
 			kept = append(kept, kv)
 		}
 	}
