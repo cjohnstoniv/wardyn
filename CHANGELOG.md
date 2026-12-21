@@ -14,7 +14,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Corrections to the 0.11.3 notes
 
 - Correction to the 0.11.3 notes on the Kubernetes per-class NetworkPolicy canary: the notes said a class is offered only once its canary proves NetworkPolicy enforced. A class stays offered until a finished check refuses new sandboxes, so it is offered before its first check finishes. A create of a sandbox of that class waits for that check and is refused unless the check proves NetworkPolicy enforced on the class's own nodes. With `WARDYN_K8S_ALLOW_UNENFORCED_NETPOL` set, a class whose check found it not enforced still starts plain sandboxes; with `WARDYN_K8S_ACK_AMBIENT_DEFAULT_DENY`, an acknowledged class still does. Neither applies with the agent-sandbox runtime.
-- Correction to the 0.11.3 notes on Teams notifications: only a token answer with HTTP status 200 whose body ended after the caller's deadline is a retryable timeout. An answer with any other status keeps that status and its error code, whatever happened to its body.
+- Correction to the 0.11.3 notes on Teams notifications: only a token answer with HTTP status 200 whose body ended after the caller's deadline is a retryable timeout. Other responses keep their HTTP status and a recognised OAuth error code, or unrecognised.
 
 ### Corrections to the 0.11.2 notes
 
