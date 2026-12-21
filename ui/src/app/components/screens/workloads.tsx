@@ -37,15 +37,23 @@ export function WorkloadsScreen() {
   const [now, setNow] = React.useState(() => Date.now());
 
   // No "loading" flip here: this is also the poll and the refresh after an action, and the first read owns the skeleton.
+  // Only the newest read answers: the mount read is not tracked by usePoll's guard, so a slow one can still be out when a
+  // tick starts the next, and the older list must not land after it.
+  const newest = React.useRef(0);
   const load = React.useCallback(() => {
+    const mine = ++newest.current;
     return workloadsApi
       .list()
       .then((list) => {
+        if (mine !== newest.current) return;
         setRows(list);
         setFailed(null);
         setNow(Date.now());
       })
-      .catch((e) => setFailed({ message: failureSentence(e) }));
+      .catch((e) => {
+        if (mine !== newest.current) return;
+        setFailed({ message: failureSentence(e) });
+      });
   }, []);
   // The first read is the effect; usePoll skips a tick while one is in flight and while the tab is hidden.
   React.useEffect(() => {

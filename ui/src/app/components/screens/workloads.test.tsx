@@ -155,6 +155,27 @@ describe("Workloads list", () => {
     }
   });
 
+  it("a slow older read does not replace the newer list when it lands last", async () => {
+    vi.useFakeTimers();
+    try {
+      let late: (rows: Workload[]) => void = () => {};
+      listMock.mockReturnValueOnce(new Promise<Workload[]>((resolve) => (late = resolve)));
+      listMock.mockResolvedValue([ROWS[0]]);
+      renderScreen();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      expect(screen.getAllByTestId("workload-row")).toHaveLength(1);
+      await act(async () => {
+        late(ROWS);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getAllByTestId("workload-row")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("links a run to its page in the view's own path", async () => {
     renderScreen();
     const link = await screen.findByRole("link", { name: "7c41e0a9" });
