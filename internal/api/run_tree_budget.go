@@ -96,6 +96,53 @@ func (s *Server) holdTreeIfSpent(runID uuid.UUID) {
 	})
 }
 
+// holdJoinedRunIfSpent holds a child run whose row has just committed, once its tree's budget is spent: its create
+// read the tree's ledger before the commit, and a hold that listed the tree in between did not see it, so it would
+// start unheld. A hold that lists the tree after the commit sees it as usual. Runs on a background goroutine.
+func (s *Server) holdJoinedRunIfSpent(runID uuid.UUID) {
+	if _, ok := s.cfg.Store.(store.RunTrees); !ok {
+		return
+	}
+	s.goBackground(func() {
+		base := s.cfg.BaseCtx
+		if base == nil {
+			base = context.Background()
+		}
+		ctx, cancel := context.WithTimeout(base, treeHoldTimeout)
+		defer cancel()
+		s.holdJoinedRun(ctx, runID)
+	})
+}
+
+// holdJoinedRun is holdJoinedRunIfSpent's body: the one run is held as holdTree holds each run of its tree.
+func (s *Server) holdJoinedRun(ctx context.Context, runID uuid.UUID) {
+	rt, ok := s.cfg.Store.(store.RunTrees)
+	if !ok {
+		return
+	}
+	log := func(what string, err error) {
+		slog.WarnContext(ctx, "wardynd: a new child run's tree hold: "+what, slog.String("run_id", runID.String()), slog.Any("err", err))
+	}
+	run, err := s.cfg.Store.GetRun(ctx, runID)
+	if err != nil {
+		log("read the run", err)
+		return
+	}
+	if run.RootRunID == nil || run.State.IsTerminal() {
+		return
+	}
+	_, spent, err := s.treeSpent(ctx, rt, *run.RootRunID, false)
+	if err != nil {
+		log("read the tree's token budget", err)
+		return
+	}
+	if !spent || s.keptWithoutProxy(ctx, run) {
+		return
+	}
+	n, ok := s.cfg.Runner.(runner.ProxyNarrower)
+	s.holdTreeTarget(ctx, n, ok, run, *run.RootRunID)
+}
+
 // treeRootMax is the token budget of a tree's first run: from its stored proxy config while it has one, else the
 // budget kept on the tree's ledger when its first child started (childRunTreeBudget), since the config is dropped
 // when the first run ends. It is 0 when the tree has no token budget, or a deployment that keeps no config.

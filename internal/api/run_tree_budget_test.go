@@ -399,6 +399,29 @@ func TestHoldTreeKillsRunWithoutSandbox(t *testing.T) {
 	}
 }
 
+// A child whose row commits after a hold listed its tree is held once its create returns, so it does not start
+// unheld: the joined child alone is pushed, and one with no sandbox yet is killed as the tree's hold kills it. Under
+// the budget nothing is pushed.
+func TestHoldJoinedRunHoldsAChildTheTreeHoldMissed(t *testing.T) {
+	r := newTreeHoldRig(t, 1000)
+	spender := r.run(t, &r.root, true)
+	r.spend(t, spender, 999)
+	joined := r.run(t, &r.root, true)
+	r.srv.holdJoinedRun(context.Background(), joined.ID)
+	if n := r.pushes(joined.SandboxRef); n != 0 {
+		t.Fatalf("a child joining a tree under its budget was pushed %d times, want none", n)
+	}
+	r.spend(t, spender, 1)
+	r.srv.holdJoinedRun(context.Background(), joined.ID)
+	r.wantHeld(t, "a child that joined a spent tree", joined)
+	if r.pushes(spender.SandboxRef) != 0 || r.pushes(r.root.SandboxRef) != 0 {
+		t.Errorf("pushes = %v, want the joined child's alone", r.rn.pushed)
+	}
+	pending := r.run(t, &r.root, false)
+	r.srv.holdJoinedRun(context.Background(), pending.ID)
+	r.wantKilledUnconfirmed(t, "a joined child with no sandbox", pending)
+}
+
 // A first run with no child alive is held by its own proxy once its own usage reaches its budget: nothing is pushed
 // to it and it is not killed, whatever its substrate answers.
 func TestHoldTreeLeavesASoloRunAtItsOwnBudget(t *testing.T) {

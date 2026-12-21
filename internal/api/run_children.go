@@ -866,6 +866,8 @@ func (s *Server) startChildRun(w http.ResponseWriter, r *http.Request, parent ty
 		writeServerError(w, r, "read the child run", err)
 		return
 	}
+	// The tree's budget was read before the child's row committed: a hold of the tree in between missed it.
+	s.holdJoinedRunIfSpent(created.ID)
 	writeJSON(w, http.StatusCreated, childRunCreated{ID: created.ID, State: created.State,
 		ParentRunID: created.ParentRunID, RootRunID: created.RootRunID, ChildDepth: created.ChildDepth})
 }
