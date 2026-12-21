@@ -817,7 +817,10 @@ func TestAdoptedPodEndToEnd(t *testing.T) {
 	if got := section(log, "denied"); !strings.Contains(got, "x-wardyn-egress-reason: policy:default-deny") {
 		t.Errorf("the run's proxy did not answer the pod's request for %s with a policy denial (positive control for the proxy path):\n%s", adDenied, got)
 	}
-	if got := section(log, "allowed"); strings.Contains(got, "policy:denied") || strings.Contains(got, "policy:default-deny") {
+	// The proxy must answer the allowed host too: an empty section is no proof the policy let it through.
+	if got := section(log, "allowed"); !strings.Contains(got, "http/1.1 ") {
+		t.Errorf("the run's proxy gave no answer to the pod's request for the allowed host %s:\n%s", adAllowed, got)
+	} else if strings.Contains(got, "policy:denied") || strings.Contains(got, "policy:default-deny") {
 		t.Errorf("the run's policy denied the allowed host %s:\n%s", adAllowed, got)
 	}
 	for _, ip := range strings.Fields(direct) {
