@@ -4200,9 +4200,12 @@ jobs:
       actions: write
       contents: read
     steps:
+      # This job runs the head's own helper scripts with actions: write (same-repository heads only), so the
+      # checkout does not leave the token in .git/config.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
       # The nightly checks out the branch, so its run is the head's only while
       # the branch has not moved; a run on another sha is never taken.
       - name: Dispatch the nightly's candidate scope on this head and wait for it
