@@ -117,6 +117,13 @@ func TestNolintDirectiveParsing(t *testing.T) {
 		"//nolint":                                     true,
 		"//nolint:funlen":                              false,
 		"// about nolint:gocyclo":                      false,
+		"//\tnolint:gocyclo":                           false, // v2.15.0 trims slashes and spaces only
+		"// \tnolint:gocyclo":                          false,
+		"//nolint\tgocyclo":                            false, // the delimiter is a space, a colon or the end
+		"///nolint:gocyclo":                            true,  // an extra slash is trimmed
+		"//  nolint:gocyclo":                           true,
+		"//nolint:allfoo":                              true, // the "nolint:all" prefix covers everything
+		"//nolint:funlen,all":                          true,
 	} {
 		if got := nolintDirective(text); got != want {
 			t.Errorf("%q: got %v want %v", text, got, want)

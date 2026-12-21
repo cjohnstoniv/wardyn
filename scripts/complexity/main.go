@@ -204,27 +204,21 @@ func hostedBuild(file string) (bool, error) {
 }
 
 // nolintDirective reports whether one comment is a real nolint directive that
-// covers gocyclo: "nolint" alone or with "all", or a comma-separated linter
-// list right after "nolint:" that names it, split on commas and trimmed as
-// golangci-lint does. Text after a second "//" is explanation and is never read.
+// covers gocyclo, parsed as golangci-lint v2.15.0 does (nolint_filter.go): leading
+// slashes and literal spaces are trimmed (not tabs), then the text must be "nolint"
+// followed by a space, a colon or the end. A bare "nolint" or "nolint:all..." covers
+// every linter; otherwise the comma-separated list after "nolint:" is split, trimmed
+// and lower-cased, and text after a following "//" is explanation and is never read.
 func nolintDirective(text string) bool {
-	t, ok := strings.CutPrefix(text, "//")
-	if !ok {
+	t := strings.TrimLeft(text, "/ ")
+	if t != "nolint" && !strings.HasPrefix(t, "nolint ") && !strings.HasPrefix(t, "nolint:") {
 		return false
 	}
-	t = strings.TrimLeft(t, " \t")
-	rest, ok := strings.CutPrefix(t, "nolint")
-	if !ok {
-		return false
-	}
-	if rest == "" || rest[0] == ' ' || rest[0] == '\t' {
+	list, ok := strings.CutPrefix(t, "nolint:")
+	if !ok || strings.HasPrefix(list, "all") {
 		return true // bare nolint covers every linter
 	}
-	list, ok := strings.CutPrefix(rest, ":")
-	if !ok {
-		return false
-	}
-	list, _, _ = strings.Cut(list, "//") // golangci-lint's rule: another comment may follow the list
+	list, _, _ = strings.Cut(list, "//")
 	for _, name := range strings.Split(list, ",") {
 		if name = strings.ToLower(strings.TrimSpace(name)); name == "gocyclo" || name == "all" {
 			return true
