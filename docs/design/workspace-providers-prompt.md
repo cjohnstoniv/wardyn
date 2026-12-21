@@ -986,7 +986,7 @@ shape — or with U3's?
 
 _(empty — the owner fills this at the gate)_
 
-This block was never filled in, and the `DRAFT` headings in §7 were never edited. The strings in §7.2–§7.5 and §7.7 ship in `ui/src/app/lib/workspace-providers-copy.ts`, and `workspace-providers-copy.test.ts` compares them with the tables in this document, so the shipped text is the text written here. Neither the headings nor this empty block records an approval decision, and this document is not evidence that a question marked open above was answered.
+This block was never filled in, and the `DRAFT` headings in section 7 were never edited. The strings in sections 7.2 to 7.5 and 7.7 ship in `ui/src/app/lib/workspace-providers-copy.ts`, and `workspace-providers-copy.test.ts` compares them with the tables in this document, so the shipped text is the text written here. Neither the headings nor this empty block records an approval decision, and this document is not evidence that a question marked open above was answered.
 
 ### Round notes (author, 2026-09-11)
 

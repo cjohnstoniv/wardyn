@@ -7,8 +7,8 @@ reauth card name the provider). It is the design gate before either lane writes 
 law: the mock is UI source of truth; canon strings are app strings).
 
 The model is decided and is not open here:
-- the multi-provider design, `multi-provider-design.md` (design archive, not in this repository) §2, §5.2, §5.7,
-  §5.8, §5.10 (owner-approved as packet 0, 2026-09-22);
+- the multi-provider design, `multi-provider-design.md` (design archive, not in this repository), sections 2, 5.2, 5.7,
+  5.8 and 5.10 (owner-approved as packet 0, 2026-09-22);
 - mock packets A–E (`mp-packet-A.html` … `mp-packet-E.html` in the same folder), each approved as
   recommended on 2026-09-22, with one change to E: sentences that start "this run's …" start with a
   capital letter;
