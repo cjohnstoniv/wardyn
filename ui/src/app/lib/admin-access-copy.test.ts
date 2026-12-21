@@ -74,27 +74,21 @@ describe("admin-access-copy — admin-access-canon.md, #489", () => {
     }
   });
 
-  it("every UI-owned row is accounted for, and none pinned twice", () => {
-    expect(Object.keys(rendered).sort()).toEqual(
-      [
-        "ADMIN_ACCESS_BANNER.TITLE",
-        "ADMIN_ACCESS_BANNER.BODY",
-        "ADMIN_ACCESS_BANNER.ACTION",
-        "ADMIN_ACCESS_BANNER.BODY_DEFAULT_ROLE",
-        "SIGNIN_HELP.TITLE",
-        "SIGNIN_HELP.LEAD",
-        "SIGNIN_HELP.TEXT_LABEL",
-        "SIGNIN_HELP.TEXT_PLACEHOLDER",
-        "SIGNIN_HELP.TEXT_HINT",
-        "SIGNIN_HELP.COUNTER",
-        "SIGNIN_HELP.URL_LABEL",
-        "SIGNIN_HELP.URL_PLACEHOLDER",
-        "SIGNIN_HELP.URL_HINT",
-        "SIGNIN_HELP.EMPTY_NOTE",
-        "SIGNIN_HELP.PREVIEW_HEADING",
-        "SIGNIN_HELP.APPLIES_NOTE",
-        "SIGNIN_HELP_LINK_LABEL",
-      ].sort(),
-    );
+  // The UI-owned rows are the doc's own: every key the doc freezes under these namespaces, read back from the doc, so a
+  // row added to the table without a pin here fails this test (the rest are the server's, the Go refusals and the SSH pane).
+  it("every UI-owned row in the doc is pinned, and every pin has a row", () => {
+    const owned = [...doc.keys()].filter((key) => /^(ADMIN_ACCESS_BANNER\.|SIGNIN_HELP[._])/.test(key));
+    expect(Object.keys(rendered).sort()).toEqual(owned.sort());
+  });
+
+  // The "Implementation strings" table sits under its own heading, so the parse above never sees it.
+  it("the save-mechanics strings in the doc's Implementation strings table are byte-exact", () => {
+    const impl = parseFrozenTables(DOC, /^## Implementation strings/);
+    impl.delete("Id");
+    const owned = [...impl.keys()].filter((key) => key.startsWith("SIGNIN_HELP."));
+    expect(owned.length).toBe(6);
+    for (const key of owned) {
+      expect((SIGNIN_HELP as Record<string, unknown>)[key.slice("SIGNIN_HELP.".length)], key).toBe(impl.get(key));
+    }
   });
 });
