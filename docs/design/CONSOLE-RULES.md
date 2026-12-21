@@ -135,10 +135,12 @@ is the one badge for board, table, and detail header (`primitives.tsx#RunStateBa
 
 | Wire state | Label | Tone | Glyph |
 |---|---|---|---|
+| `QUEUED` | Queued | neutral | dot |
 | `PENDING` | Pending | neutral | dot |
 | `STARTING` | Starting | info | dot + pulse |
 | `RUNNING` | Running | success | dot + pulse |
 | `WAITING_FOR_CONFIRMATION` (running, approval held) | Awaiting confirmation | warning | dot + pulse |
+| `PAUSED` (running, agent frozen) | Paused | neutral | dot |
 | `COMPLETED` | Completed | success | `Check` |
 | `STOPPED` | Stopped | neutral | `Square` |
 | `ARCHIVED` | Archived | neutral | `Archive` |

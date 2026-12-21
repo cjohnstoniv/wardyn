@@ -67,7 +67,7 @@ Prototype routes to supply: `/m-o/recovered-final`, `/m-o/recovered-live`, `/m-o
 
 ## 3. Exact strings and homes
 
-All Output copy lives in `ui/src/app/components/wardyn/copy/run-output.ts` (`RUN_OUTPUT`). Two additions and one explicit canon amendment are proposed for owner approval. Other existing keys keep their names and text. These proposals have not changed source code or received visual approval.
+All Output copy lives in `ui/src/app/components/wardyn/copy/run-output.ts` (`RUN_OUTPUT`). Two additions and one explicit canon amendment were proposed for owner approval; the packet is now owner-approved (see Status) and the shipped file carries them. Other existing keys keep their names and text.
 
 | Key | Exact text | Placement |
 |---|---|---|
@@ -97,7 +97,7 @@ All Output copy lives in `ui/src/app/components/wardyn/copy/run-output.ts` (`RUN
 | `RUN_OUTPUT.refresh` — **addition** | Check again for the complete output | Output tab only: a text button in the notice stack of the Output surface, under the notices and above the pane caption. Shown once the automatic rechecks of an incomplete or gap stdout row are spent and the row is still replaceable; one read per press; the Overview pane has no button. Idle: `text-xs font-medium text-info`, underline on hover. Loading (its read is in flight): the same button with `aria-busy="true"` and the existing `Loader2` spinner (`size-3 animate-spin`, current colour) before the label. Disabled (set with loading, so a second press sends nothing): the `disabled` attribute with `opacity-60`. No new colour tokens |
 | `RUN_AGENTS.agentEmpty(name)` — **addition** | No lines from {name} in this output. | Output tab: an agent filter selects no lines from non-empty combined output; a claim about the shown output only, never that the agent printed nothing |
 
-The current `captureGap` sentence is “Some of this run's output is missing: the server capturing it restarted, and the rest couldn't be recovered.” The proposed replacement above is deliberate: a gap reports unavailable output without identifying the cause. This amendment applies to all gap rows, including existing stdout/pane rows, and must be reviewed in the concrete prototype.
+The previous `captureGap` sentence was “Some of this run's output is missing: the server capturing it restarted, and the rest couldn't be recovered.” The replacement above is deliberate: a gap reports unavailable output without identifying the cause. The amendment applies to all gap rows, including existing stdout/pane rows, and was reviewed in the concrete prototype.
 
 Every other loading, off, interactive and masking sentence remains sourced directly from `RUN_OUTPUT` / existing `RUN_COCKPIT.loadError`. The old `notCapturedTitle` / `notCapturedDesc` are not deleted merely because a server path becomes recoverable: inspect source history and older-server/reason coverage before any later deletion. Their existing legacy refusal coverage is distinct from the new recovery-gap mapping.
 
@@ -167,6 +167,6 @@ Preserve test IDs `run-output-text` and `run-output-refusal`; add the fixtures a
 - **O-D4:** Existing off/erased/expired/mask/authorization refusals win over recovery; no client-side fallback reconstructs denied output.
 - **O-D5:** The approved M8/088 output structure, interactive-state matrix, IDs, enabled exact-byte Copy contract (including empty strings) and focusable plain-text region remain. Gap/recovery regions gain visible-warning descriptions.
 - **O-D6:** Approval identifies M-O's concrete design prototype URL/revision and these decisions. It does not approve M-F/M-R. The packet and local source inventory alone do not satisfy the remote prototype gate.
-- **O-D7:** Amend `RUN_OUTPUT.captureGap` to exactly “Some or all of this run's output could not be recovered.” for all sources. No restart or recording-exists claim is inferred from the gap flag. This copy amendment is proposed, unimplemented and pending owner approval.
+- **Output decision 7:** Amend `RUN_OUTPUT.captureGap` to exactly “Some or all of this run's output could not be recovered.” for all sources. No restart or recording-exists claim is inferred from the gap flag. This copy amendment is owner-approved and implemented in `run-output.ts`.
 
 Owner approval record: **approved 2026-10-08**. Design prototype revision: `1791419190-5f01`.

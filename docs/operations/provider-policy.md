@@ -8,17 +8,17 @@ and `PUT /site-config` from the CLI or MDM. This says which one wins, and what e
 The provider policy is two blocks on `SiteConfig`, not tables of their own:
 
 - `workspace_providers`: which git hosts and org paths a run may clone from, which credential lanes it may use there, and the ephemeral and drive storage ceilings.
-- `agent_providers`: which agents this deployment offers, the one model-access method each may use, and whether that credential is shared or captured per person.
+- `agent_providers`: which agents this deployment offers, whether each is on, and each agent's default model provider. A row carries no model credential: model access is a model provider.
 - `SiteConfig` is the org-to-desktop channel MDM already delivers as `/etc/wardyn/site-config.json` ([DESKTOP.md](../DESKTOP.md)), so a provider policy reaches a managed laptop with no new plumbing and no DDL.
 - Two doors write the blocks, and the grid below tells them apart.
 
 | | Dedicated endpoints (the console's `/admin/providers` screen) | `PUT /site-config` (the CLI / MDM door) |
 |---|---|---|
-| **Route** | `GET`/`PUT /workspace-providers`, `GET`/`PUT /agent-providers` — both verbs admin-only, for the reason [the admin-only tier table](admin-only-writes.md) gives: a base URL names corporate topology and an `sso_start_url` names the org's IdP | `PUT /site-config`, admin-only, a **full-document replace** of everything except integrations |
+| **Route** | `GET`/`PUT /workspace-providers`, `GET`/`PUT /agent-providers` — both verbs admin-only, for the reason [the admin-only tier table](admin-only-writes.md) gives: a base URL names corporate topology, and the agent roster names the org's model-provider choices | `PUT /site-config`, admin-only, a **full-document replace** of everything except integrations |
 | **Writes what** | exactly one block, replaced whole; `{}` is the clear form | the whole document, provider blocks included when the body NAMES them |
 | **A block the body does NOT name** | n/a — the route IS the block | **carried forward**, not cleared (`carryForwardUnnamedSiteConfigFields`, [`internal/api/site_config.go`](../../internal/api/site_config.go)). Without this, every 5-minute converge on a laptop whose MDM file predates 0.7.2 would silently delete the org's provider policy |
 | **Clearing a block** | `{}` | `{}` on both doors; an explicit `null` clears over raw HTTP but not through `wardyn site-config set`; see [below](#clearing-a-block) |
-| **Audit row** | `workspace_provider.write` / `agent_provider.write` — the block's own shape, including `base_urls` in the clear (a provider address is topology, not a credential) and never the `sso_start_url` | `site_config.write`, whose datum carries `git_providers`, `storage_configured`, `agent_providers` and — when the body named `workspace_providers` — `sources_no_longer_admitted`, so an MDM-applied narrowing is reviewable with nobody watching a console |
+| **Audit row** | `workspace_provider.write` / `agent_provider.write` — the block's own shape, including `base_urls` in the clear (a provider address is topology, not a credential) | `site_config.write`, whose datum carries `git_providers`, `storage_configured`, `agent_providers` and — when the body named `workspace_providers` — `sources_no_longer_admitted`, so an MDM-applied narrowing is reviewable with nobody watching a console |
 | **Narrowing is never silent** | the `PUT` response counts the already-onboarded repo sources and library sources the new block refuses; the console renders it on the save toast | the same count, on the response and in `site_config.write` |
 
 **On the desktop tier this grid has a winner.**

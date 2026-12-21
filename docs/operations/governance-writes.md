@@ -148,7 +148,7 @@ an operator follows to turn one on and run the queue.
 
 - A bare `WARDYN_ADMIN_TOKEN` caller is attributed `system`/`admin-token`: a shared token carries no per-human identity to compare, and `X-Wardyn-Principal` is ignored off local mode so a token bearer cannot forge one.
 - Refusing the token would lock you out of your own approval queue when SSO breaks, so the bypass is the deliberate break-glass.
-- It is not silent: each writes an `approval.second_human.bypass` audit event beside the `actor_type=system` `approval.decide`.
+- It is not silent. A governance write or approval by the token is audited as `governance.change.bypass`; an egress, capability, file-download or unit-decider approval by the token is audited as `approval.second_human.bypass` beside the `actor_type=system` `approval.decide`. Alert on `governance.change.bypass` for this gate.
 - **For this gate to actually bind, treat the admin token as a break-glass credential** — configure SSO, and hold the token out of band.
 
 ## Four-eyes on governance writes: a walkthrough

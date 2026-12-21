@@ -231,6 +231,9 @@ A provider can list the models it serves (`models`, Settings → Model providers
 }
 ```
 
+- Wardyn posts each inspected prompt span to that URL, and policy validation accepts `http://` as well as `https://`.
+  - The Presidio analyzer serves plain HTTP, so an `http://` URL sends prompt text unencrypted.
+  - Put TLS in front of it and use an `https://` URL, or keep the analyzer on a network path you trust.
 - The URL is the full `/analyze` address. Wardyn sends `{text, language: "en", score_threshold: 0.5}` and names no entities, so your recognizers decide what is found.
 - `block` mode needs `block_min_severity` of at least `medium`. Names, locations, organisations, nationality, religious and political groups, dates, URLs, UUIDs, MAC and IP addresses and US driver licences are `low`; other entities are `high` from a score of `0.85` and `medium` below it.
 - A Presidio outage lets the request through. Set `on_scanner_error: block` when an outage must block it.

@@ -24,7 +24,7 @@ chart/console/IdP split, and the derivation rules behind a signed cookie.
 | The merged map (chart `WARDYN_OIDC_ROLE_MAP` + console People-step rows) | Signed-in humans | Admin token / local mode |
 |---|---|---|
 | empty | listed in `WARDYN_OIDC_OPERATOR_EMAILS` → **admin**, others → **user**; all **admin** only when the allowlist is also unset (override-only under OIDC — the pre-0.5 behavior) | always **admin** |
-| non-empty | mapped by `roles`/`groups`/email claim to **admin**, **`security_admin`** or **user**; no match falls through to `WARDYN_OIDC_DEFAULT_ROLE` (which takes `admin`/`user` only), or denies the login when that is also unset | always **admin** |
+| non-empty | mapped by `roles`/`groups`/email claim to **admin**, **`security_admin`** or **user**; no match falls through to `WARDYN_OIDC_DEFAULT_ROLE` (which takes `admin`, `user` or a user type id), or denies the login when that is also unset | always **admin** |
 
 - A console-added row keys on this exact same table:
   - adding the deployment's *first* row (with the chart map also unset) or removing its *last* one moves the map from empty to non-empty or back, exactly like setting or clearing `WARDYN_OIDC_ROLE_MAP` itself,
@@ -92,7 +92,7 @@ A few things that don't fit the grid:
   - a human matching a `security_admin` row and a `user` row is a security admin;
   - one matching an `admin` row anywhere is an admin, exactly as before 0.7.
 - `WARDYN_OIDC_OPERATOR_EMAILS` is **not replaced**: an email on it is still an *additional* `admin` match (`LegacyAdminEmails`), so a deployment adopting the role map keeps its current operators with zero re-configuration.
-- `WARDYN_OIDC_DEFAULT_ROLE` (`admin`/`user`, unset = deny) covers everyone the map doesn't name
+- `WARDYN_OIDC_DEFAULT_ROLE` (`admin`, `user` or a user type id; unset = deny) covers everyone the map doesn't name
   - `security_admin` is **refused** there and fails boot (`validDefaultRole`, [`cmd/wardynd/boot_deps.go`](../../cmd/wardynd/boot_deps.go)):
   - the role map is the only way to reach that tier, so it is never the tier granted by fallthrough to everyone nobody named.
 

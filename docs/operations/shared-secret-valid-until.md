@@ -23,7 +23,7 @@ How to record the date a shared secret's credential stops being good at its issu
 - It does not delete, refuse or stop serving the secret. A run still resolves it after the date.
 - It is not `secrets.expires_at`, the delete date the daily expiry sweep enforces for a stored sign-in. The two are separate columns, and the sweep never reads this one.
 - It is refused with `400` `secret_body_invalid` on `PUT /me/secrets/{name}` and `PUT /secrets/{name}`, which have no such date.
-- A write that names no date clears the old one, because the date describes the value written beside it. This holds on a 0.11.2 server only.
+- A write that names no date clears the old one, because the date describes the value written beside it. This holds from 0.11.2 on.
 - The console cannot show or set the date yet. A value saved from the console names no date, so it clears one set from the CLI or API. Save a dated secret from the CLI or API.
 
 ## External stores

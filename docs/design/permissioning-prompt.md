@@ -193,7 +193,7 @@ Byte-exact source of truth: `ui/src/app/lib/permissions-copy.ts`. Screens import
 | `workspace` | Workspace | One workspace. Use * for every workspace. |
 | `image` | Image ref | The exact image ref, registry and tag included. Use * for every image. |
 | `agent` | Agent | The exact agent id, spelled as --agent takes it. Use * for every agent. |
-| `feature` | Feature | ssh_key or api_token. Use * for both. |
+| `feature` | Feature | ssh_key, api_token or custom_component. Use * for those three. inbound, self_host_runner and service_attach are never covered by *: name them. |
 | `policy` | Policy | The policy's id. Use * for every policy. |
 
 **`unenforced`** — the off-state body, per kind (this is the row that proves the default posture is

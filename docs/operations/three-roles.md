@@ -283,7 +283,7 @@ Profiles narrow by omission: a profile that omits secret grants revokes them for
     - `L2` unattended (adds `auto` approval and `seed_auto_tools`), and `L3` (adds `task_mode=exec`, the door that routes around every other gate, so it is the top rung).
 - Below `L3`, an interactive run with a task must use `interactive_start=agent`: the shell startup form (`interactive_start` unset or `shell`) runs the task at sandbox boot the way exec does, and is refused (`runs.interactive_start`).
 - `resolveRunAutonomy` ([`internal/api/runs_autonomy.go`](../../internal/api/runs_autonomy.go)) grades the run's real posture — egress reach graded on the same union `unionRunEgress` builds, secret power, and the already-enforced confinement class — against the assigned profile's rubric and folds every field the posture matches to its **minimum** level.
-- A nil rubric, or a posture none of the nine fields caps, binds nothing (today's behaviour, unchanged).
+- A nil rubric, or a posture none of the ten fields caps, binds nothing (today's behaviour, unchanged).
 - The same function backs both `POST /runs` and `POST /runs/preflight`, so the level Review shows is the level launch enforces.
 - A run whose declared shape exceeds its resolved level is refused `governance_unit` (see [§ Every denial that isn't a 404](denials.md#every-denial-that-isnt-a-404) for its `target`s).
 - A non-interactive run resolved to exactly `L1` is not refused when its agent has a tool-approval path (claude-code): it launches with its tool approvals derived to `hold`, and the 201 carries a warning saying so.
@@ -326,11 +326,11 @@ Profiles narrow by omission: a profile that omits secret grants revokes them for
 
 - **No role map and no admin list.**
   - A person nobody has mapped derives `admin` when there is **neither** a role map (the chart's `WARDYN_OIDC_ROLE_MAP` or a People-step row) **nor** an admin list (the operator allowlist, `WARDYN_OIDC_OPERATOR_EMAILS`).
-  - An admin list alone is enough to clear this: an unmatched person then derives `member`.
+  - An admin list alone is enough to clear this: an unmatched person then derives `user`.
 - **A role map IS set (chart or People step), but `WARDYN_OIDC_DEFAULT_ROLE=admin`.**
   - Every sign-in the map doesn't match still falls through to `admin`.
   - Fix by setting `WARDYN_OIDC_DEFAULT_ROLE` to `user` or a user type instead.
-  - An admin list alone does not trip this: with no role map, a sign-in the (empty) map doesn't match derives `member` regardless of the default role.
+  - An admin list alone does not trip this: with no role map, a sign-in the (empty) map doesn't match derives `user` regardless of the default role.
 
 A deployment that hits BOTH conditions (no role map, no admin list, AND `WARDYN_OIDC_DEFAULT_ROLE=admin`) reads the first condition's own sentence — one banner, not two competing ones. Members see neither.
 

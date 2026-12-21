@@ -136,7 +136,7 @@ curl -X DELETE -H "Authorization: Bearer $TOKEN" $WARDYN/api/v1/tokens/<id>
 curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"sub":"alice@corp.com"}' $WARDYN/api/v1/sessions/revoke
 
-# Only her browser sessions; her API tokens and SSH keys keep working:
+# Only her browser and CLI sign-ins; her API tokens and SSH keys keep working:
 curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"sub":"alice@corp.com","sessions_only":true}' $WARDYN/api/v1/sessions/revoke
 ```
@@ -335,7 +335,7 @@ Both replace a token an admin created for someone else, and nothing that works t
   - The token carries the claimer's own role, user type and groups, exactly as `POST /me/tokens` does, and has no `minted_by`.
   - Claiming never grants the `api_token` feature: a person without it is refused `403` `capability_feature`.
   - The self-mint refusals apply unchanged: a `wdn_` token, the admin token, local mode and a portal's token cannot claim (`api_token_from_api_token`, `api_token_no_human`, `delegation_scope`), nor can a service identity's token (`service_scope`).
-- **There is no CLI claim,** because the CLI has no browser sign-in.
+- **There is no CLI claim.** A claim is made from a signed-in console session; `wardyn login` (below) is a separate sign-in flow and does not claim an invitation.
 - Ten pending invitations may name one person (`422` `invitation_cap_reached`).
 - `wardyn person invitations <principal> [--state pending|claimed|expired|revoked]` and `GET /api/v1/invitations?state=` list them, never with a token.
 - `wardyn invitation revoke <id>` or `DELETE /api/v1/invitations/{id}` withdraws a pending one; any other state answers `404`.

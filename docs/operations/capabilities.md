@@ -97,7 +97,7 @@ the ADMIN pre-authorized.
 - A security admin of that type is bound by it like anyone else; only a super admin is exempt.
 - The type must exist when the row is written (`400` otherwise), and a type cannot be deleted while any grant, governance assignment or drive grant names it.
 - For the governance ceiling and user drives the type is a **tier**, not a union: `user > group > user_type > all`, so a group assignment overrides the type's profile and the type's profile overrides `all`.
-- An API token carries no type yet and answers as the built-in `standard` type.
+- An API token carries its holder's user type, stamped at mint and re-stamped at the next sign-in, and answers as that type ([API tokens](api-tokens.md)).
 - A session whose type was deleted after sign-in is refused (`403`, `user_type_unknown`) wherever a control names a type, never resolved without it.
 - Restrictions are the exception: under `WARDYN_IDENTITY_NARROWING=enforce` they combine over every user type a person's sign-in matches ([keeping the strictest floor](governance-writes.md)).
 
