@@ -88,8 +88,8 @@ env:
   SEGMENT_DOWNLOAD_TIMEOUT_MINS: "3"
 
 # Every job sets timeout-minutes, at least twice its measured maximum (docs/REPO-CI.md).
-# e2e-live and docker-tagged-live failed in every nightly measured, so no green
-# duration exists for them and theirs are wider still.
+# e2e-live failed in every nightly measured, so no green duration exists for it and its
+# limit is wider still; docker-tagged-live's limit comes from its green runs (see its comment).
 jobs:
   e2e-live:
     if: inputs.scope != 'candidate'
@@ -908,7 +908,7 @@ jobs:
       - name: docker-tagged suite with reports (real Docker; WARDYN_TEST_DOCKER=1)
         env:
           WARDYN_TEST_DOCKER: "1"
-          # The 70-minute outage walk cannot fit this suite's 40-minute go timeout or this job's 45 minutes, so the
+          # The 70-minute outage walk cannot fit this suite's 40-minute go timeout or this job's 70 minutes, so the
           # job outage-recover-docker-weekly runs it. It is never started here, so it never reaches its
           # testfloor.Mark("outage-recover-docker"), and the "docker" floor is unchanged. Skipping a test marked
           # "docker" this way would correctly turn that floor red.
@@ -2289,8 +2289,8 @@ jobs:
   # ever ran the default Dex profile, so an Azure DevOps regression — the
   # per-login credential capture, the run's REST + `git ls-remote` through the
   # broker — was found only by hand. This runs
-  # scripts/lib/kind-sso-walk-ado.sh, curl+jq only (no Playwright, no UI deps),
-  # which the walk's own header and deploy/kind/sso/README.md "The Azure DevOps
+  # scripts/lib/kind-sso-walk-ado.sh, curl+jq for the walk and one Playwright spec
+  # (ado-connect) for its browser leg, which the walk's own header and deploy/kind/sso/README.md "The Azure DevOps
   # profile" describe in full.
   #
   # Own cluster, image tag and port (wardyn-ado / kind-ado / :8580, the fake's
@@ -2304,9 +2304,10 @@ jobs:
   # suspenders, not load-bearing, here.
   #
   # THE LOAD-BEARING CHECK, same shape as kind-sso-walk's: kind-sso-walk.sh
-  # exits 0 on both a genuine PASS and an unset WARDYN_TEST_K8S self-skip
-  # (the self-skip happens before the script dispatches to the ado profile, so
-  # the message names only "the AWS SSO walk" — that's expected, not a bug).
+  # exits 77 on an unset WARDYN_TEST_K8S self-skip (the self-skip happens before
+  # the script dispatches to the ado profile, so the message names only "the AWS
+  # SSO walk" — that's expected, not a bug), and the log check below also holds
+  # the walk's PASS line.
   kind-sso-ado-walk:
     runs-on: ubuntu-26.04
     timeout-minutes: 45
@@ -4345,7 +4346,7 @@ jobs:
             gh issue comment "$existing" --body "Still failing (${failed:-no job reported failure}): $RUN_URL"
           else
             body=$(printf '%s\n' \
-              "One of the nightly lanes this job watches failed: task-e2e-live, ssh-e2e-live, test-drive, ci-mode-dogfood, docker-tagged-live, byoi-e2e-live, ui-sandbox-e2e-live, buildx-smoke, agent-claude-code-native, buildx-smoke-ui-sandbox and buildx-smoke-ui-sandbox-signin (multi-arch build), kind-sso-walk, kek-conformance, fuzz, gvisor-cc2-live, kind-sso-ado-walk, compose-sso-roles, daemon-proxy-secret-kind, provider-subscription-docker-pg, managed-settings-drift, runner-compat-walk, kind-survival-walk, k6-kind-conformance, k6-workload-e2e, kind-acceptance-walks, hybrid-walk, kind-upgrade-walk or ssh-editors-live." \
+              "One of the nightly lanes this job watches failed: $(jq -r 'keys | join(", ")' <<<"$NEEDS_JSON")." \
               "" \
               "None of them shares the pre-existing failures of the older e2e-live job (deliberately not watched here)." \
               "" \
