@@ -3369,7 +3369,7 @@ jobs:
   # It resolves the latest published release (prereleases included, drafts
   # excluded) and scans its six agent images from ghcr with ci.yml's STRICT
   # policy: any CRITICAL, fixed or not, minus .trivyignore (and, for agent-novnc-signin,
-  # .trivyignore.novnc-signin). Adopters mirror
+  # .trivyignore.novnc-signin). Teams that mirror
   # through scanners that count a CRITICAL fixed in any Debian release, so a red
   # here means a patch release is due before one of them hits it.
   #
