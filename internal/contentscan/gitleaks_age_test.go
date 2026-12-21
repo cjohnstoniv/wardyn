@@ -34,6 +34,7 @@ func TestGitleaksAgeSecretKeysBothKinds(t *testing.T) {
 	for _, tc := range []struct{ rule, key, other string }{
 		{"age-secret-key", x, "age-secret-key-pq"},
 		{"age-secret-key-pq", h, "age-secret-key"},
+		{"age-secret-key-pq", strings.ToLower(h), "age-secret-key"},
 	} {
 		got := detectorSet(scanText("key " + tc.key))
 		if sev, ok := got["regex:"+tc.rule]; !ok || sev != SevCritical {
@@ -59,14 +60,14 @@ func TestGitleaksAgeSecretKeysBothKinds(t *testing.T) {
 	}
 }
 
-// TestGitleaksAgeHybridKeyNearMisses: text that is not a whole hybrid key is not flagged.
+// TestGitleaksAgeHybridKeyNearMisses: text that is not a whole hybrid key is not flagged. A case change is
+// not a near miss: TestGitleaksAgeSecretKeysBothKinds finds a lower-case key.
 func TestGitleaksAgeHybridKeyNearMisses(t *testing.T) {
 	_, h := ageKeys(t)
 	for name, text := range map[string]string{
 		"one character short":              h[:len(h)-1],
 		"wrong type prefix":                strings.Replace(h, "-PQ-", "-PX-", 1),
 		"no separator":                     strings.Replace(h, "-1", "-", 1),
-		"lower case":                       strings.ToLower(h),
 		"a character outside the set":      h[:len(h)-1] + "B",
 		"hybrid prefix, short x25519 tail": "AGE-SECRET-KEY-PQ-1" + strings.Repeat("Q", 52),
 	} {
