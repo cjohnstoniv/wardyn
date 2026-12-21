@@ -801,6 +801,7 @@ test-scripts: ## Daemon-free shell regression tests (scripts/test-*.sh)
 	./scripts/test-agent-config-layer.sh
 	./scripts/test-git-identity.sh
 	./scripts/test-stage-agent-binary.sh
+	./scripts/test-stop-host.sh
 	./scripts/test-doc-form.sh
 	./scripts/test-doc-links.sh
 	./scripts/test-e2e-backend-down.sh
@@ -1989,15 +1990,7 @@ setup: ## One-command Wardyn: containerized (default) or host; builds, ups, open
 # Stop the background host-mode wardynd started by `make setup`.
 # (Team/compose mode is stopped with `make compose-down`.)
 stop-host: ## Stop the host-mode wardynd started by make setup (pidfile under ~/.wardyn)
-	@pid=$$(cat $$HOME/.wardyn/host-wardynd.pid 2>/dev/null); \
-	cmd=$$([ -n "$$pid" ] && ps -p "$$pid" -o command= 2>/dev/null || true); \
-	case "$$cmd" in *wardynd*|*run-host.sh*) ours=1 ;; *) ours=0 ;; esac; \
-	if [ "$$ours" = 1 ] && kill -0 $$pid 2>/dev/null; then \
-	  kill $$pid && rm -f $$HOME/.wardyn/host-wardynd.pid && echo "Stopped host-mode wardynd (PID $$pid)."; \
-	else \
-	  echo "No running host-mode wardynd found (no live PID in ~/.wardyn/host-wardynd.pid)."; \
-	  rm -f $$HOME/.wardyn/host-wardynd.pid; \
-	fi
+	@./scripts/stop-host.sh "$(CURDIR)"
 
 # Deliberate clean slate: `make compose-down` KEEPS the named volumes (runs +
 # append-only audit + recordings survive by design); `make reset` wipes them and
