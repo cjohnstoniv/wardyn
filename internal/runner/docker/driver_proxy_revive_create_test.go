@@ -142,3 +142,48 @@ func TestRemoveOwnUnstartedProxy_KeepsAStartedProxyOfItsOwn(t *testing.T) {
 		t.Fatal("a proxy of this attempt that started and exited was removed; want it kept for its logs")
 	}
 }
+
+// takenThenUnreadable is takenNameDocker whose proxy inspect fails once the name is taken: the failed create's own
+// cleanup reads the name, and the retry's look again cannot.
+type takenThenUnreadable struct {
+	*takenNameDocker
+	seen int // proxy inspects since the name was taken; -1 until then
+}
+
+func (s *takenThenUnreadable) ContainerCreate(ctx context.Context, o client.ContainerCreateOptions) (client.ContainerCreateResult, error) {
+	res, err := s.takenNameDocker.ContainerCreate(ctx, o)
+	if isNameConflict(err) {
+		s.seen = 0
+	}
+	return res, err
+}
+
+func (s *takenThenUnreadable) ContainerInspect(ctx context.Context, id string, o client.ContainerInspectOptions) (client.ContainerInspectResult, error) {
+	if id == s.name && s.seen >= 0 {
+		if s.seen++; s.seen == 2 {
+			return client.ContainerInspectResult{}, errors.New("fake: inspect: daemon busy")
+		}
+	}
+	return s.takenNameDocker.ContainerInspect(ctx, id, o)
+}
+
+// A revive that removed the old proxy, lost the name and then cannot inspect what holds it has no proxy known to
+// serve: the failure is runner.ErrProxyReplaceFailed, not a plain error that reads as the old proxy kept.
+func TestReplaceProxyHashedAt_AnUnreadableNameAfterTheRemoveIsAFailedReplace(t *testing.T) {
+	f := newFakeDocker()
+	f.images["busybox:latest"] = true
+	w := &takenThenUnreadable{takenNameDocker: &takenNameDocker{fakeDocker: f, name: proxyContainerName(testSpec().RunID)}, seen: -1}
+	d := newWithClient(w, Config{ProxyImage: "wardyn-proxy:dev"})
+	ctx := context.Background()
+	sb, err := d.CreateSandbox(ctx, testSpec())
+	if err != nil {
+		t.Fatalf("CreateSandbox: %v", err)
+	}
+	w.taker = &createdContainer{name: w.name, id: "other-proxy", cfg: &container.Config{Labels: map[string]string{}},
+		host:  &container.HostConfig{NetworkMode: container.NetworkMode(internalNetName(testSpec().RunID))},
+		state: &container.State{Status: "running", Running: true}}
+	_, err = d.ReplaceProxyHashedAt(ctx, sb.Ref, renderedTestConfig(t, "fresh"), 2)
+	if !errors.Is(err, runner.ErrProxyReplaceFailed) || errors.Is(err, runner.ErrProxyGenerationNewer) {
+		t.Fatalf("a revive whose retry could not inspect the name = %v; want runner.ErrProxyReplaceFailed", err)
+	}
+}
