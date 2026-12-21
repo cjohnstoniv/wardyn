@@ -1930,17 +1930,19 @@ jobs:
             -o bin/wardyn-guest-agent ./cmd/wardyn-guest-agent
       - name: Build, sign and notarize (each only with its secrets)
         env:
-          # Notarization submits the package to Apple, so it runs only for a real release tag run.
+          # Notarization submits the package to Apple, so it runs only for a real release tag run. The signing
+          # and notary secrets are likewise passed only on that run: a rehearsal off any branch runs this branch's
+          # script, so it must never hold the Developer ID certificates, and its package is unsigned.
           DRY_RUN: ${{ inputs.dry_run == true || !startsWith(github.ref, 'refs/tags/v') }}
-          APPLE_DEVELOPER_ID_APPLICATION_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_P12_BASE64 }}
-          APPLE_DEVELOPER_ID_APPLICATION_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_P12_PASSWORD }}
-          APPLE_DEVELOPER_ID_APPLICATION_IDENTITY: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_IDENTITY }}
-          APPLE_DEVELOPER_ID_INSTALLER_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_P12_BASE64 }}
-          APPLE_DEVELOPER_ID_INSTALLER_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_P12_PASSWORD }}
-          APPLE_DEVELOPER_ID_INSTALLER_IDENTITY: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_IDENTITY }}
-          APPLE_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
-          APPLE_NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
-          APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+          APPLE_DEVELOPER_ID_APPLICATION_P12_BASE64: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_DEVELOPER_ID_APPLICATION_P12_BASE64 || '' }}
+          APPLE_DEVELOPER_ID_APPLICATION_P12_PASSWORD: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_DEVELOPER_ID_APPLICATION_P12_PASSWORD || '' }}
+          APPLE_DEVELOPER_ID_APPLICATION_IDENTITY: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_DEVELOPER_ID_APPLICATION_IDENTITY || '' }}
+          APPLE_DEVELOPER_ID_INSTALLER_P12_BASE64: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_DEVELOPER_ID_INSTALLER_P12_BASE64 || '' }}
+          APPLE_DEVELOPER_ID_INSTALLER_P12_PASSWORD: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_DEVELOPER_ID_INSTALLER_P12_PASSWORD || '' }}
+          APPLE_DEVELOPER_ID_INSTALLER_IDENTITY: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_DEVELOPER_ID_INSTALLER_IDENTITY || '' }}
+          APPLE_NOTARY_APPLE_ID: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_NOTARY_APPLE_ID || '' }}
+          APPLE_NOTARY_TEAM_ID: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_NOTARY_TEAM_ID || '' }}
+          APPLE_NOTARY_PASSWORD: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_NOTARY_PASSWORD || '' }}
         run: |
           set -euo pipefail
           version=$(sed -n 's/^const Version = "\(.*\)"$/\1/p' internal/version/version.go)
