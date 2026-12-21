@@ -178,7 +178,7 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json \
   - `docker compose pull` resolves only the three default-profile services (`wardynd`, `postgres`, `registry`).
   - The proxy sidecar (`WARDYN_PROXY_IMAGE`) and the three agent images the installer registers in `WARDYN_AGENT_IMAGES` (`agent-base`, `agent-codex-cli`, `agent-aws-sso`) are pulled by **wardynd itself, at your first run**, long after the install transcript scrolled past.
   - They carry the same release tag and verify exactly the same way, so run step 1 against each of them too.
-  - The installer's "Pulling signed images" line covers neither the pull nor the verification of these four.
+  - The installer's "Pulling images" line covers neither the pull nor the verification of these four.
 - **From a clone, `make setup` also runs published code on the host itself.**
   - Its pull-first path fetches the same five release images and then copies the host-native `wardyn` CLI out of the `wardynd` image to `bin/wardyn` and **executes it outside any container** to detect your host's proxy settings (`seed_host_proxy`, [`scripts/up.sh`](../scripts/up.sh)).
   - No confinement applies to that process.
