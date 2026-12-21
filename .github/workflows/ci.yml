@@ -402,7 +402,7 @@ jobs:
           # The OpenSSH and curl interop tests fail, not skip, where their tool is missing or too old: the ubuntu-26.04
           # image lists openssh-client 10.2 (mlkem768x25519-sha256 since 9.9) and curl 8.18.
           WARDYN_REQUIRE_INTEROP: '1'
-      # Each v0.10.* tag merge on a train head has the two version tests run at the merge itself, in a
+      # Each v0.10.* or v0.11.* tag merge on a train head has the two version tests run at the merge itself, in a
       # worktree at that commit. The step ends on `go test -json`'s exit status and on a `pass` event for
       # each exact test, matched as a fixed string: test2json writes an event's fields in the order Time,
       # Action, Package, Test, Elapsed and Time is optional, so `"Action":"pass","Package":"<pkg>","Test":"<name>"`
@@ -456,7 +456,7 @@ jobs:
             done
             echo "version tests passed at the tag merge $M ($T)"
           done <<<"$rows"
-          [ "$n" -gt 0 ] || echo "no v0.10.* tag merge in $BASE_SHA..$PR_HEAD: nothing to test"
+          [ "$n" -gt 0 ] || echo "no v0.10.* or v0.11.* tag merge in $BASE_SHA..$PR_HEAD: nothing to test"
       # The guard packages: the directories of every test file that names a docs
       # path, threatmodel/, ui/, .github/ or a .md file. A tag leg keeps only the
       # files built under one of its tags (their packages run with -tags; the rest
@@ -3911,15 +3911,15 @@ jobs:
       # A forward-port (release/X.Y -> main) must not delete content that exists only
       # on main (scripts/forward-port-check.sh; an intended removal is listed in
       # scripts/forward-port-check.d/<version>.allow). Two routes, into main or release/**:
-      # a chore/forward-port-* branch, and a train/* head that carries 0.10.x patch lines in
-      # as tag merges (a first-parent merge whose second parent is a v0.10.* tag), each of
+      # a chore/forward-port-* branch, and a train/* head that carries 0.10.x or 0.11.x patch lines in
+      # as tag merges (a first-parent merge whose second parent is a v0.10.* or v0.11.* tag), each of
       # which is checked on its own with BASE = its first parent and HEAD = the merge. Each tag
       # merge also runs the arrival rule and the file-state comparison (scripts/forward-port-arrive.sh),
       # with the rows of <version>.arrive read from the PR head and bound to the destination, BASE and
       # the tag; the version tests run in the `go` job. The chore branch runs check (1) only. The
       # train route reads <version>.allow from the tag merge and
       # requires it to be unchanged at the PR head, so the exception a merge used is visible
-      # in the final tree. A v0.10.* tag merged anywhere but on the first parent is refused,
+      # in the final tree. A v0.10.* or v0.11.* tag merged anywhere but on the first parent is refused,
       # and so is a .gitattributes change on the train (attributes are read from the base).
       # Skipped on every other pull request.
       - name: Forward-port keeps main's content
@@ -3969,8 +3969,8 @@ jobs:
               MERGES="$(git rev-list --first-parent --merges "$BASE_SHA..$PR_HEAD")"
               n=0; CHECKED=" "; CHECKED2=""
               for M in $MERGES; do
-                TAGS="$(git tag --list 'v0.10.*' --points-at "$M^2")" || { echo "git tag --list --points-at $M^2 failed: the tags of the tag merge $M could not be listed" >&2; exit 1; }
-                T="$({ grep -xE 'v0\.10\.[0-9]+' <<<"$TAGS" || true; } | head -1)"
+                TAGS="$(git tag --list 'v0.1[01].*' --points-at "$M^2")" || { echo "git tag --list --points-at $M^2 failed: the tags of the tag merge $M could not be listed" >&2; exit 1; }
+                T="$({ grep -xE 'v0\.1[01]\.[0-9]+' <<<"$TAGS" || true; } | head -1)"
                 [ -n "$T" ] || continue
                 n=$((n + 1)); V="${T#v}"; CHECKED="$CHECKED$T "; CHECKED2="$CHECKED2 $M"
                 [ "$n" -gt 1 ] || fpc
@@ -4007,8 +4007,8 @@ jobs:
               inlist() { case $'\n'"$2"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac; return 1; }
               fpin() { local L; L="$(git rev-list --first-parent "$2")" || { echo "git rev-list --first-parent $2 failed" >&2; exit 1; }; inlist "$1" "$L"; }
               isanc() { local r=0; git merge-base --is-ancestor "$1" "$2" || r=$?; [ "$r" -le 1 ] || { echo "git merge-base --is-ancestor $1 $2 failed" >&2; exit 1; }; return "$r"; }
-              SIDE="$(git tag --merged "$PR_HEAD" --no-merged "$BASE_SHA" -l 'v0.10.*')" || { echo "git tag --merged $PR_HEAD failed: the v0.10.* tags in the head could not be listed" >&2; exit 1; }
-              for T in $({ grep -xE 'v0\.10\.[0-9]+' <<<"$SIDE" || true; }); do
+              SIDE="$(git tag --merged "$PR_HEAD" --no-merged "$BASE_SHA" -l 'v0.1[01].*')" || { echo "git tag --merged $PR_HEAD failed: the v0.10.* or v0.11.* tags in the head could not be listed" >&2; exit 1; }
+              for T in $({ grep -xE 'v0\.1[01]\.[0-9]+' <<<"$SIDE" || true; }); do
                 case "$CHECKED" in *" $T "*) continue ;; esac
                 for P in $CHECKED2; do
                   if isanc "$T^{commit}" "$P^2" && ! isanc "$T^{commit}" "$P^1"; then continue 2; fi
@@ -4032,7 +4032,7 @@ jobs:
                 [ -z "$OK" ] || continue
                 echo "$T is in $HEAD_REF but not through a first-parent tag merge: merge it on the train's first parent" >&2; exit 1
               done
-              [ "$n" -gt 0 ] || echo "no v0.10.* tag merge in $BASE_SHA..$PR_HEAD: nothing to check"
+              [ "$n" -gt 0 ] || echo "no v0.10.* or v0.11.* tag merge in $BASE_SHA..$PR_HEAD: nothing to check"
               ;;
           esac
 
