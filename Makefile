@@ -563,9 +563,9 @@ test-envbuild-integration: ## Real-daemon envbuild push/pull smoke test (needs D
 	cp deploy/images/claude-code/agent-run "$$tools_dir/agent-run"; \
 	cp deploy/images/common/agent-run-lib.sh "$$tools_dir/agent-run-lib.sh"; \
 	chmod +x "$$tools_dir/agent-run" "$$tools_dir/agent-run-lib.sh"; \
-	echo "==> starting throwaway registry $(ENVBUILD_REGISTRY_IMAGE) on :5000"; \
+	echo "==> starting throwaway registry $(ENVBUILD_REGISTRY_IMAGE) on 127.0.0.1:5000"; \
 	docker rm -f wardyn-envbuild-registry >/dev/null 2>&1 || true; \
-	docker run -d --name wardyn-envbuild-registry -p 5000:5000 $(ENVBUILD_REGISTRY_IMAGE) >/dev/null; \
+	docker run -d --name wardyn-envbuild-registry -p 127.0.0.1:5000:5000 $(ENVBUILD_REGISTRY_IMAGE) >/dev/null; \
 	echo "==> running the real-daemon envbuild tests (git-clone smoke + agent-CLI bake proof + build-stream image ID proof)"; \
 	WARDYN_TEST_DOCKER=1 \
 	WARDYN_TEST_CACHE_REPO=localhost:5000/wardyn-envbuild-test \
