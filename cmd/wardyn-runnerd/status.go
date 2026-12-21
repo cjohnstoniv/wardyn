@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cjohnstoniv/wardyn/internal/doctor"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -24,7 +25,8 @@ const statusFile = "status.json"
 // runnerStatus is what statusFile holds: the link state, when it began, the last error with its
 // time, the stage the last failed connect or start stopped at, whether the run relay answers and the
 // proxy image, if any, that refused peers-only. It holds no token, key or proxy credential: the error
-// text is cleaned of any user name and password (cleanStatusError), a failure's reason is scrubbed as
+// text is cleaned of any user name and password and of the secrets the offline summary scrubs
+// (cleanStatusError after doctor.Scrub), a failure's reason is scrubbed as
 // the offline summary's is, and nothing else comes from the environment but a pinned proxy image's name.
 type runnerStatus struct {
 	State       string     `json:"state"` // starting, connected, offline or stopped
@@ -84,6 +86,8 @@ type statusWriter struct {
 	// refused is the last refusal at start, kept until a connect succeeds: the process exits on one, so
 	// its own shutdown, and a failed connect before it, must not lose what the next start shows.
 	refused *runnerStatus
+	// secrets are the values the offline log scrubs (reportTo hands them over), scrubbed from a link error too.
+	secrets []string
 }
 
 func newStatusWriter(stateDir string) *statusWriter {
@@ -128,7 +132,7 @@ func (w *statusWriter) linkChanged(up bool, reason string) {
 	defer w.mu.Unlock()
 	if reason != "" {
 		at := w.now()
-		w.cur.LastError, w.cur.LastErrorAt = cleanStatusError(reason), &at
+		w.cur.LastError, w.cur.LastErrorAt = cleanStatusError(doctor.Scrub(reason, w.secrets...)), &at
 	}
 	if up {
 		w.cur.Stage, w.cur.StageAt, w.cur.StartRefusal, w.refused = "", nil, nil, nil

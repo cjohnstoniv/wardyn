@@ -221,6 +221,8 @@ func TestStatusStageHoldsNoSecret(t *testing.T) {
 	l.startFailed(atStage(types.RunnerStageEngine, fmt.Errorf("engine via %s: no socket", proxyURL)))
 	l.relayChanged(types.RelayUnreachable)
 	noSecret("a refusal at start")
+	w.linkChanged(false, "proxy answered 407 for alice, password hunter2pw")
+	noSecret("a link error")
 	if st, _ := readStatus(t, dir); st.Stage != types.RunnerStageEngine || st.Relay != types.RelayUnreachable {
 		t.Errorf("status: %+v", st)
 	}
