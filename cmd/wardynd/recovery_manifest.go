@@ -34,7 +34,7 @@ const recoveryManifestVersion = 1
 const recoveryManifestFile = "manifest.json"
 
 // recoveryManifest ties the database snapshot to the staged audit spool and the key configuration
-// (recovery-set.md §2.2). It holds no secret value, DSN user or password, and no subject
+// (recovery-set.md, section 2.2). It holds no secret value, DSN user or password, and no subject
 // field, but a drive's home can still name a person (recoveryDrive).
 type recoveryManifest struct {
 	Manifest       int                `json:"manifest"`

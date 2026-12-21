@@ -768,7 +768,7 @@ func TestThreatModelDocDriveTargetPin(t *testing.T) {
 	}
 	doc := readRepoFile(t, "threatmodel/THREAT-MODEL.md")
 	if strings.Contains(doc, "checks the allowed-prefix rule only") {
-		t.Error("§4.6 says Docker's driveMount checks the allowed-prefix rule only; it refuses any target " +
+		t.Error("THREAT-MODEL.md section 4.6 says Docker's driveMount checks the allowed-prefix rule only; it refuses any target " +
 			"runner.ValidateDriveTarget does not derive, as the same section states twenty lines later")
 	}
 }
