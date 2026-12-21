@@ -2748,6 +2748,12 @@ jobs:
           rm -rf "$probe"
           go test -count=1 -timeout 5m -v -run '^TestOpenScanSource_AnotherNameOfAMemberRootHoldsTheFolder$' ./internal/runner/ | tee "$RUNNER_TEMP/member-scan.out"
           grep -q -- '^--- PASS: TestOpenScanSource_AnotherNameOfAMemberRootHoldsTheFolder ' "$RUNNER_TEMP/member-scan.out"
+          # The darwin-only pins no Linux job compiles: the quarantine attribute on every file a drive copy makes, and
+          # the keychain length precheck. -v and the grep prove they ran, not just compiled.
+          go test -tags docker -count=1 -timeout 5m -v -run '^TestDriveOpenExtractMarksEachFileQuarantined$' ./cmd/wardyn-runnerd/ | tee "$RUNNER_TEMP/drive-quarantine.out"
+          grep -q -- '^--- PASS: TestDriveOpenExtractMarksEachFileQuarantined ' "$RUNNER_TEMP/drive-quarantine.out"
+          go test -count=1 -timeout 5m -v -run '^TestSet_OversizeRefusedBeforeStart$' ./internal/runner/keystore/ | tee "$RUNNER_TEMP/keystore-darwin.out"
+          grep -q -- '^--- PASS: TestSet_OversizeRefusedBeforeStart ' "$RUNNER_TEMP/keystore-darwin.out"
           # The lock-open refusal again as root, the installer's uid: its socket case is one root still hits.
           go test -c -o "$RUNNER_TEMP/admission.test" ./internal/macvm/admission/
           sudo env TMPDIR="$TMPDIR" "$RUNNER_TEMP/admission.test" -test.count=1 -test.v -test.run '^TestSetupLockOpenErrorFailsClosed$' | tee "$RUNNER_TEMP/admission-root.out"
