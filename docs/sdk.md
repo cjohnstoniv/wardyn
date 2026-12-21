@@ -1,7 +1,10 @@
 # Wardyn Go SDK — Quickstart
 
-Import `github.com/cjohnstoniv/wardyn/pkg/client` (one non-stdlib dependency,
-`github.com/google/uuid`). Every type its methods return or accept is named
+Import `github.com/cjohnstoniv/wardyn/pkg/client`. Its only direct third-party
+import is `github.com/google/uuid`, but it also imports several of Wardyn's
+`internal/` packages (`internal/placement` among them), so building it compiles
+parts of the server tree and pulls in the third-party modules those packages
+need (see `go.mod`; `go list -deps ./pkg/client` in a checkout lists them). Every type its methods return or accept is named
 through `client.*` (e.g. `client.AgentRun`, `client.ApprovalPending`), so you
 never import `internal/types`.
 
@@ -67,8 +70,11 @@ func main() {
 
     // 4. Approve this run's pending credential or egress requests. created.ID
     //    asks for only this run's approvals (the server's ?run_id= predicate);
-    //    uuid.Nil would list every run's. Omitting DecisionOpts keeps the
-    //    default scope: the grant holds for the rest of the run.
+    //    uuid.Nil would list every run's. Omitting DecisionOpts sends no
+    //    decision_scope: an egress_domain approval then holds for the rest of
+    //    the run, and a credential approval is single-use. Pass
+    //    DecisionOpts{Scope: client.ScopeRun} on a git_pat credential
+    //    approval to lease the run a re-mint for its whole life instead.
     pending, err := c.ListApprovals(ctx, client.ApprovalPending, created.ID)
     if err != nil {
         log.Fatal(err)
