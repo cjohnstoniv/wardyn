@@ -78,3 +78,27 @@ func TestGovernanceSetRefusesABadNoteBeforeTheApply(t *testing.T) {
 		}
 	}
 }
+
+// TestGovernanceSetSendsTheTrimmedNote: the note written on a held change is the trimmed reason and ticket the
+// local check passed, and a note of whitespace alone sends nothing.
+func TestGovernanceSetSendsTheTrimmedNote(t *testing.T) {
+	held := func(t *testing.T) (*underGovernanceFake, string, string) {
+		f, srv := newUnderGovernanceFake(t)
+		doc, _ := getUnder(t, srv.URL)
+		doc.Deciders["team"] = []sdk.DeciderRule{{Kinds: []string{"egress_domain"}, Who: []string{"unit_admins", "group:team-leads"}}}
+		return f, srv.URL, writeGovernanceFile(t, doc)
+	}
+	reason := strings.Repeat("r", 500)
+	f, url, file := held(t)
+	if _, stderr, err := runGovernance(t, url, "set", file, "--under", "platform", "--reason", "  "+reason+"\t ", "--ticket", " INC-9 "); err != nil {
+		t.Fatalf("padded note: %v\n%s", err, stderr)
+	}
+	var sent struct{ Reason, Ticket string }
+	if err := json.Unmarshal([]byte(f.noteBody), &sent); err != nil || f.notes != 1 || sent.Reason != reason || sent.Ticket != "INC-9" {
+		t.Fatalf("notes %d, sent %q (%v); want one note with the trimmed reason and ticket", f.notes, f.noteBody, err)
+	}
+	f, url, file = held(t)
+	if _, stderr, err := runGovernance(t, url, "set", file, "--under", "platform", "--reason", "   ", "--ticket", " "); err != nil || f.notes != 0 {
+		t.Fatalf("whitespace note: %v, %d notes sent\n%s", err, f.notes, stderr)
+	}
+}
