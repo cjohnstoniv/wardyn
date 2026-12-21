@@ -306,6 +306,17 @@ func TestPG_RetentionDrop_AManualDropFailsVerify(t *testing.T) {
 	if st := sweep(t, c.pool); st.OK {
 		t.Fatalf("verify after a manual drop of an interior partition: %+v", st)
 	}
+
+	// A drop anchor written by hand, with no chained drop event behind it, is not a retention drop.
+	c = newRetChain(t)
+	c.exec(t, `ALTER TABLE audit_events DETACH PARTITION audit_events_legacy`)
+	c.exec(t, `DROP TABLE audit_events_legacy`)
+	c.exec(t, `INSERT INTO audit_chain_anchors (kind, partition_name, seq_lo, seq_hi, row_count, tail_row_hash, actor, event_seq)
+		VALUES ('drop', 'audit_events_legacy', $1, $2, 5, $3, 'ops@example.com', (SELECT max(seq) FROM audit_events))`,
+		c.preSeqs[0], c.preSeqs[4], c.tailHash)
+	if st := sweep(t, c.pool); st.OK || !strings.Contains(st.Reason, "has no chained drop event") {
+		t.Fatalf("verify after a manual drop under a hand-written anchor: %+v", st)
+	}
 }
 
 // GET /audit/retention's per-partition eligibility is the drop function's own answer: the one the status
