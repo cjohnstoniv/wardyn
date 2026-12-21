@@ -341,35 +341,49 @@ func TestAWSSSORefusedState(t *testing.T) {
 	}
 }
 
-// stalledAWSSSOMarkStore answers neither mark read until the read's context ends.
-type stalledAWSSSOMarkStore struct{ store.Store }
+// stalledAWSSSOMarkStore answers neither mark read until the read's context ends, and records, per read, whether
+// it ran with a deadline and the error it ended with.
+type stalledAWSSSOMarkStore struct {
+	store.Store
+	reads map[string]stalledMarkRead
+}
 
-func (stalledAWSSSOMarkStore) MarkAWSSSOTokenRefused(context.Context, string, string, string, time.Time) error {
+type stalledMarkRead struct {
+	deadline bool
+	err      error
+}
+
+func (st *stalledAWSSSOMarkStore) stall(ctx context.Context, read string) error {
+	_, ok := ctx.Deadline()
+	<-ctx.Done()
+	st.reads[read] = stalledMarkRead{deadline: ok, err: ctx.Err()}
+	return ctx.Err()
+}
+
+func (*stalledAWSSSOMarkStore) MarkAWSSSOTokenRefused(context.Context, string, string, string, time.Time) error {
 	return nil
 }
 
-func (stalledAWSSSOMarkStore) AWSSSOTokenRefused(ctx context.Context, _ string) (string, bool, error) {
-	<-ctx.Done()
-	return "", false, ctx.Err()
+func (st *stalledAWSSSOMarkStore) AWSSSOTokenRefused(ctx context.Context, _ string) (string, bool, error) {
+	return "", false, st.stall(ctx, "refused")
 }
 
-func (stalledAWSSSOMarkStore) ClearAWSSSOTokenRefused(context.Context, string) error { return nil }
+func (*stalledAWSSSOMarkStore) ClearAWSSSOTokenRefused(context.Context, string) error { return nil }
 
-func (stalledAWSSSOMarkStore) PruneAWSSSORefusedTokens(context.Context, time.Time) (int, error) {
+func (*stalledAWSSSOMarkStore) PruneAWSSSORefusedTokens(context.Context, time.Time) (int, error) {
 	return 0, nil
 }
 
-func (stalledAWSSSOMarkStore) MarkAWSSSOTokenSpent(context.Context, string, string, time.Time) error {
+func (*stalledAWSSSOMarkStore) MarkAWSSSOTokenSpent(context.Context, string, string, time.Time) error {
 	return nil
 }
 
-func (stalledAWSSSOMarkStore) PruneAWSSSOSpentTokens(context.Context, time.Time) (int, error) {
+func (*stalledAWSSSOMarkStore) PruneAWSSSOSpentTokens(context.Context, time.Time) (int, error) {
 	return 0, nil
 }
 
-func (stalledAWSSSOMarkStore) AWSSSOTokenSpent(ctx context.Context, _ string) (bool, error) {
-	<-ctx.Done()
-	return false, ctx.Err()
+func (st *stalledAWSSSOMarkStore) AWSSSOTokenSpent(ctx context.Context, _ string) (bool, error) {
+	return false, st.stall(ctx, "spent")
 }
 
 // A store that never answers ends both mark reads at awsSSOMarkReadTimeout, as a failed read: not refused and
@@ -378,7 +392,8 @@ func TestAWSSSOMarkReads_StalledStoreEndsAtTheTimeout(t *testing.T) {
 	prev := awsSSOMarkReadTimeout
 	awsSSOMarkReadTimeout = 20 * time.Millisecond
 	t.Cleanup(func() { awsSSOMarkReadTimeout = prev })
-	s := &Server{cfg: Config{Store: stalledAWSSSOMarkStore{}, BaseCtx: context.Background()}}
+	st := &stalledAWSSSOMarkStore{reads: map[string]stalledMarkRead{}}
+	s := &Server{cfg: Config{Store: st, BaseCtx: context.Background()}}
 	blob := awsSSOBlob{RefreshToken: "rt-stalled"}
 	done := make(chan struct{})
 	go func() {
@@ -394,6 +409,12 @@ func TestAWSSSOMarkReads_StalledStoreEndsAtTheTimeout(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("a mark read on a stalled store did not end at its timeout")
+	}
+	for _, read := range []string{"refused", "spent"} {
+		got, ran := st.reads[read]
+		if !ran || !got.deadline || !errors.Is(got.err, context.DeadlineExceeded) {
+			t.Errorf("%s read: ran=%v deadline=%v err=%v; want it run with a deadline and ended by it", read, ran, got.deadline, got.err)
+		}
 	}
 	if _, known := s.ssoRefreshSpent[awsSSOTokenFingerprint(blob.RefreshToken)]; known {
 		t.Error("a timed-out spent read was memoized")
