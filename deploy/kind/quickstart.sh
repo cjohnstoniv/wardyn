@@ -235,7 +235,7 @@ TOKEN="$(kubectl --context "${CONTEXT}" -n "${NAMESPACE}" get secret wardyn-auth
 # quickstart tells you to make. Read it off the docker network rather than
 # hardcoding 172.18.0.0/16 — a pre-existing `kind` network may use another.
 NODE_CIDR="$(docker network inspect kind -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' \
-  | tr ' ' '\n' | grep -v ':' | grep -v '^$' | head -1)"
+  | tr ' ' '\n' | { grep -v ':' || true; } | { grep -v '^$' || true; } | head -1)"
 [[ -n "${NODE_CIDR}" ]] || die "could not read the kind docker network's IPv4 subnet"
 
 # A values file, not a wall of --set: every override below is here because the
