@@ -57,7 +57,7 @@ func sessionCmd(client clientFn) *cobra.Command {
 				if err := client().RevokeSessions(cmd.Context(), "", true); err != nil {
 					return err
 				}
-				fmt.Fprintln(cmd.OutOrStdout(), "revoked every active session")
+				fmt.Fprintln(cmd.OutOrStdout(), "revoked every active session and every API token in the deployment, yours included")
 			case sub != "" && sessionsOnly:
 				if err := client().RevokeSessionsOnly(cmd.Context(), sub); err != nil {
 					return err
@@ -67,15 +67,15 @@ func sessionCmd(client clientFn) *cobra.Command {
 				if err := client().RevokeSessions(cmd.Context(), sub, false); err != nil {
 					return err
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "revoked active sessions for %q\n", sub)
+				fmt.Fprintf(cmd.OutOrStdout(), "revoked the active sessions and API tokens of %q\n", sub)
 			default:
 				return fmt.Errorf("pass --sub <principal> or --all")
 			}
 			return nil
 		},
 	}
-	revoke.Flags().StringVar(&sub, "sub", "", "revoke this principal's active sessions (the OIDC sub/email)")
-	revoke.Flags().BoolVar(&all, "all", false, "revoke every active session, for every principal")
+	revoke.Flags().StringVar(&sub, "sub", "", "revoke this principal's active sessions and API tokens (the OIDC sub/email)")
+	revoke.Flags().BoolVar(&all, "all", false, "revoke every active session and every API token in the deployment, yours included")
 	revoke.Flags().BoolVar(&sessionsOnly, "sessions-only", false, "with --sub: end only their browser and CLI sign-ins, keeping their API tokens and SSH keys")
 
 	cmd.AddCommand(revoke, sessionListCmd(client))

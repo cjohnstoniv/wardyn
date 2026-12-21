@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/spf13/cobra"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
@@ -376,6 +378,79 @@ func TestRunnerPoolListWarnsWhenTheServerTruncated(t *testing.T) {
 	_, stderr, err := runCaptured(t, "runner", "pool", "list", "--url", srv.URL, "--token", "t")
 	if err != nil || !strings.Contains(stderr, "runner pool list truncated at 1 row(s)") {
 		t.Fatalf("list = %v, stderr %q, want the truncation named", err, stderr)
+	}
+}
+
+// An administrator's list comes in pages: the warning names the cursor to read on with, --cursor sends
+// it, and a pool named on a later page is still found by name.
+func TestRunnerPoolListPagesOnWithTheCursor(t *testing.T) {
+	later := uuid.New()
+	var cursors []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/api/v1/runner-pools" {
+			_ = json.NewEncoder(w).Encode(sdk.RunnerPool{ID: later, Name: "Later"})
+			return
+		}
+		cursors = append(cursors, r.URL.Query().Get("cursor"))
+		entry := sdk.RunnerPoolChoice{ID: uuid.New(), Name: "General", Scope: sdk.RunnerPoolOrganization, Availability: sdk.RunnerPoolAvailable}
+		if r.URL.Query().Get("cursor") == "" {
+			w.Header().Set("X-Wardyn-Truncated", "true")
+			w.Header().Set("X-Wardyn-Next-Cursor", "page-2")
+		} else {
+			entry.ID, entry.Name = later, "Later"
+		}
+		_ = json.NewEncoder(w).Encode(sdk.RunnerPoolList{Pools: []sdk.RunnerPoolCatalogueEntry{{RunnerPoolChoice: entry}}})
+	}))
+	t.Cleanup(srv.Close)
+	_, stderr, err := runCaptured(t, "runner", "pool", "list", "--url", srv.URL, "--token", "t")
+	if err != nil || !strings.Contains(stderr, "read on with --cursor page-2") {
+		t.Fatalf("list = %v, stderr %q, want the next cursor named", err, stderr)
+	}
+	if _, _, err := runCaptured(t, "runner", "pool", "list", "--cursor", "page-2", "--url", srv.URL, "--token", "t"); err != nil || cursors[len(cursors)-1] != "page-2" {
+		t.Fatalf("list --cursor = %v, cursors %q", err, cursors)
+	}
+	cursors = nil
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	id, err := poolIDArg(cmd, func() *sdk.Client { return sdk.New(srv.URL, "t") }, "Later")
+	if err != nil || id != later || len(cursors) != 2 {
+		t.Fatalf("poolIDArg = %v, %v after cursors %q; want the pool on page 2", id, err, cursors)
+	}
+}
+
+// A name is not resolved from a list that could not be read to its end: a truncated page with no cursor,
+// or a cursor the server repeats. An id is still taken as given.
+func TestPoolIDArgRefusesAnIncompleteList(t *testing.T) {
+	only := uuid.New()
+	for name, next := range map[string]func(cursor string) string{
+		"truncated, no cursor": func(string) string { return "" },
+		"repeated cursor":      func(string) string { return "same" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-Wardyn-Truncated", "true")
+				if c := next(r.URL.Query().Get("cursor")); c != "" {
+					w.Header().Set("X-Wardyn-Next-Cursor", c)
+				}
+				entry := sdk.RunnerPoolChoice{ID: only, Name: "Laptop", Scope: sdk.RunnerPoolOrganization, Availability: sdk.RunnerPoolAvailable}
+				if r.URL.Query().Get("cursor") != "" {
+					entry.ID, entry.Name = uuid.New(), "Other"
+				}
+				_ = json.NewEncoder(w).Encode(sdk.RunnerPoolList{Pools: []sdk.RunnerPoolCatalogueEntry{{RunnerPoolChoice: entry}}})
+			}))
+			t.Cleanup(srv.Close)
+			cmd := &cobra.Command{}
+			cmd.SetContext(context.Background())
+			client := func() *sdk.Client { return sdk.New(srv.URL, "t") }
+			if id, err := poolIDArg(cmd, client, "Laptop"); err == nil || !strings.Contains(err.Error(), "name it by id") {
+				t.Fatalf("poolIDArg = %v, %v; want a refusal that asks for the id", id, err)
+			}
+			if id, err := poolIDArg(cmd, client, only.String()); err != nil || id != only {
+				t.Fatalf("poolIDArg(id) = %v, %v; want the id as given", id, err)
+			}
+		})
 	}
 }
 

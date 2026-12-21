@@ -26,6 +26,10 @@ type APIError struct {
 	// how to ask for a change (internal/api's errorBody.Policy), nil when the
 	// refusal is not a ceiling refusal or the server sent none.
 	Policy *PolicyRef
+
+	// message is the envelope's sentence as NewAPIError parsed it from the whole body, so Error() still
+	// has it once Body is capped and no longer parses.
+	message string
 }
 
 // NewAPIError builds an *APIError from a non-2xx status and its raw body,
@@ -37,11 +41,17 @@ type APIError struct {
 func NewAPIError(status int, raw []byte) *APIError {
 	e := &APIError{Status: status, Body: string(raw)}
 	var env struct {
-		Reason string     `json:"reason"`
-		Policy *PolicyRef `json:"policy"`
+		Reason  string     `json:"reason"`
+		Policy  *PolicyRef `json:"policy"`
+		Error   string     `json:"error"`
+		Message string     `json:"message"`
 	}
 	if json.Unmarshal(raw, &env) == nil {
 		e.Reason, e.Policy = env.Reason, env.Policy
+		e.message = env.Error
+		if e.message == "" {
+			e.message = env.Message
+		}
 	}
 	return e
 }
@@ -59,6 +69,9 @@ func (e *APIError) Error() string {
 // it a failed call surfaces raw JSON to the caller (e.g. the CLI) instead of
 // the message — the regression the CLI's old transport avoided by unwrapping.
 func (e *APIError) envelopeMessage() string {
+	if e.message != "" {
+		return e.message
+	}
 	var env struct {
 		Error   string `json:"error"`
 		Message string `json:"message"`

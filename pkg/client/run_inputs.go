@@ -55,8 +55,8 @@ func (c *Client) UploadRunInput(ctx context.Context, name string, r io.Reader) (
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrBody))
-		return out, NewAPIError(resp.StatusCode, raw)
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxPendingErrBody))
+		return out, cappedAPIError(resp.StatusCode, raw)
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return out, fmt.Errorf("decode response: %w", err)

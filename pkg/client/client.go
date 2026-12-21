@@ -54,7 +54,7 @@
 //     — and MoveGovernanceMembership, PromoteGovernanceMembership, GrantUnitAdmin, RevokeUnitAdmin, PutUnitDeciders, CheckGovernance,
 //     GovernanceDryRun, SetEnvelope, ClearEnvelope, GetGovernanceUnder, PlanGovernanceUnder, ApplyGovernanceResultUnder,
 //     UnitModelUsage
-//   - governance changes (/api/v1/governance/changes): ListGovernanceChanges, GetGovernanceChange,
+//   - governance changes (/api/v1/governance/changes): ListGovernanceChanges, ListGovernanceChangesPage, GetGovernanceChange,
 //     ApproveGovernanceChange, RejectGovernanceChange, NoteGovernanceChange, GetGovernanceChangeImpact,
 //     ApproveGovernanceChangeWithReason, TakeBackGovernanceApproval
 //   - approval counts (/api/v1/governance/approval-counts): GetApprovalCounts, PutApprovalCounts
@@ -73,7 +73,7 @@
 //     ListRunnerTokensPage, RevokeMyRunner, RevokeRunnerToken, GetRunnerSettings, SetRunnersEnabled, MintOrgRunnerToken,
 //     ClaimOrgRunner, SetRunnerTrust, SetRunnerLabels, DrainRunner, UndrainRunner
 //   - runner pools (/api/v1/runner-pools, /api/v1/runner-pool-defaults; /api/v1/me/runner-pools, /api/v1/me/runner-pool-defaults):
-//     ListRunnerPools, ListRunnerPoolsPage, ListRunnerPoolsFor, ListMyRunnerPools, GetRunnerPool, CreateRunnerPool, UpdateRunnerPool, DeleteRunnerPool, CreateMyRunnerPool, UpdateMyRunnerPool, DeleteMyRunnerPool, OwnRunnerPool, AddMyRunnerToPool,
+//     ListRunnerPools, ListRunnerPoolsPage, ListRunnerPoolsAfter, ListRunnerPoolsFor, ListMyRunnerPools, GetRunnerPool, CreateRunnerPool, UpdateRunnerPool, DeleteRunnerPool, CreateMyRunnerPool, UpdateMyRunnerPool, DeleteMyRunnerPool, OwnRunnerPool, AddMyRunnerToPool,
 //     RemoveMyRunnerFromPool, AddRunnerPoolRunner, RemoveRunnerPoolRunner, GetOrgRunnerPoolDefaults, SetOrgRunnerPoolDefaults, GetMyRunnerPoolDefaults,
 //     SetMyRunnerPoolDefaults, ClearMyRunnerPoolDefaults, AddRunnerPoolRemoteRunner, RemoveRunnerPoolRemoteRunner,
 //     AddMyPoolRemoteRunner, RemoveMyPoolRemoteRunner, ListRunnerPoolMembers, GetRunnerPoolUsePolicy, SetRunnerPoolUsePolicy,
@@ -198,7 +198,8 @@
 // EVERY list family surfaces that signal, through a *Page variant returning it
 // as a bool: ListRunsPage, ListApprovalsPage, ListPoliciesPage,
 // ListWorkspacesPage, AuditEventsPage, ListGrantsPage, ListSSHKeysPage,
-// ListSecretsPage, ListRunnerPoolsPage. The plain forms are thin wrappers that
+// ListSecretsPage, ListRunnerPoolsPage,
+// ListGovernanceChangesPage. The plain forms are thin wrappers that
 // discard it, so existing callers are unchanged — but they leave the caller to
 // infer completeness from len(page) == the limit it happened to pass, a guess
 // that silently breaks the moment a caller omits Limit and gets the server's
@@ -669,6 +670,16 @@ const maxErrBody = 2048
 // maxPendingErrBody bounds the error body doPending reads: a 409 governance_change_pending carries
 // the held change, payload and diff included, which can pass maxErrBody.
 const maxPendingErrBody = 1 << 20
+
+// cappedAPIError is NewAPIError over a refusal body read up to maxPendingErrBody, with Body then cut to
+// maxErrBody: the envelope's reason, policy and message are parsed from the whole body first.
+func cappedAPIError(status int, raw []byte) *APIError {
+	apiErr := NewAPIError(status, raw)
+	if len(apiErr.Body) > maxErrBody {
+		apiErr.Body = apiErr.Body[:maxErrBody]
+	}
+	return apiErr
+}
 
 // newRequest builds an authenticated request against the control plane. Every
 // method routes through it, so the auth/principal headers have ONE owner (the

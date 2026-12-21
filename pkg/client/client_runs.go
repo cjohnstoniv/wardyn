@@ -363,8 +363,8 @@ func (c *Client) GetRecording(ctx context.Context, runID uuid.UUID, session ...s
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		defer resp.Body.Close()
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrBody))
-		return nil, NewAPIError(resp.StatusCode, raw)
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxPendingErrBody))
+		return nil, cappedAPIError(resp.StatusCode, raw)
 	}
 	return resp.Body, nil
 }

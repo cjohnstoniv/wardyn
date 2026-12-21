@@ -4,6 +4,7 @@
 package client_test
 
 import (
+	"strings"
 	"testing"
 
 	client "github.com/cjohnstoniv/wardyn/pkg/client"
@@ -30,6 +31,16 @@ func TestAPIError_UnwrapsMessageField(t *testing.T) {
 func TestAPIError_FallsBackToRawBodyForNonEnvelope(t *testing.T) {
 	e := &client.APIError{Status: 502, Body: "upstream boom"}
 	if got, want := e.Error(), "API error 502: upstream boom"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// A body over the 2 KiB display cap no longer parses once Body is cut, so Error() keeps the sentence
+// NewAPIError read from the whole body.
+func TestAPIError_KeepsTheMessageOfACappedBody(t *testing.T) {
+	e := client.NewAPIError(409, []byte(`{"error":"a change is already waiting","pending_change":{"diff":"`+strings.Repeat("x", 4096)+`"}}`))
+	e.Body = e.Body[:2048]
+	if got, want := e.Error(), "API error 409: a change is already waiting"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }

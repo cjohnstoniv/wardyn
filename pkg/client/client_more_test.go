@@ -60,6 +60,22 @@ func TestErrorBody_CappedAt2KiB(t *testing.T) {
 	}
 }
 
+// A run-create refusal over 2 KiB (a ceiling's policy with a long request text) keeps its reason and
+// policy: the envelope is parsed whole before Body is capped.
+func TestCreateRunRefusalOver2KiBKeepsItsReason(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "refused by the unit's ceiling", "reason": "policy_ceiling",
+			"policy": map[string]any{"name": "eng", "request_text": strings.Repeat("ask the platform team ", 200)}})
+	}))
+	defer srv.Close()
+
+	_, err := newTestClient(srv).CreateRun(context.Background(), client.CreateRunRequest{})
+	apiErr := assertAPIError(t, err, http.StatusForbidden)
+	if apiErr.Reason != "policy_ceiling" || apiErr.Policy == nil || len(apiErr.Body) != 2048 {
+		t.Fatalf("reason %q, policy %v, body %d bytes; want the reason and policy with Body capped at 2048", apiErr.Reason, apiErr.Policy, len(apiErr.Body))
+	}
+}
+
 // TestErrorBody_SmallerThan2KiB_NotTruncated confirms the cap is a CEILING, not
 // a fixed pad: an error body under 2 KiB is returned in full, untouched.
 func TestErrorBody_SmallerThan2KiB_NotTruncated(t *testing.T) {

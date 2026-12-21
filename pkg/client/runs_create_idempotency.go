@@ -185,8 +185,8 @@ func (c *Client) createRunOnce(ctx context.Context, body []byte, key string) (Cr
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrBody))
-		return out, resp.Header, NewAPIError(resp.StatusCode, raw)
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxPendingErrBody))
+		return out, resp.Header, cappedAPIError(resp.StatusCode, raw)
 	}
 	// A body cut off after the 201 headers is a lost answer, the same as a reset before them.
 	raw, err := io.ReadAll(resp.Body)

@@ -40,13 +40,17 @@ func poolIDFlag(flag, s string) (*uuid.UUID, error) {
 func runnerPoolCmd(client clientFn) *cobra.Command {
 	cmd := &cobra.Command{Use: "pool", Short: "List the runner pools you may use, keep your own user pools and set your own default pool"}
 	var asJSON, all bool
+	var cursor string
 	list := &cobra.Command{Use: "list", Short: "List the runner pools you may use", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		out, truncated, err := client().ListRunnerPoolsPage(cmd.Context())
+		out, truncated, next, err := client().ListRunnerPoolsAfter(cmd.Context(), cursor)
 		if err != nil {
 			return err
 		}
-		if truncated {
-			fmt.Fprintf(cmd.ErrOrStderr(), "warning: runner pool list truncated at %d row(s); the server lists no more than that\n", len(out.Pools))
+		switch {
+		case next != "":
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: runner pool list truncated at %d row(s); read on with --cursor %s\n", len(out.Pools), next)
+		case truncated:
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: runner pool list truncated at %d row(s)\n", len(out.Pools))
 		}
 		if asJSON {
 			return emitJSON(cmd.OutOrStdout(), out)
@@ -54,6 +58,7 @@ func runnerPoolCmd(client clientFn) *cobra.Command {
 		return printRunnerPools(cmd.OutOrStdout(), out, all)
 	}}
 	list.Flags().BoolVar(&asJSON, "json", false, "emit raw JSON")
+	list.Flags().StringVar(&cursor, "cursor", "", "the page after the one a truncated list ended at, as its warning names it")
 	list.Flags().BoolVar(&all, "all", false, "every row the server returned, with the owner of each user pool (an operator or security admin sees every person's)")
 	cmd.AddCommand(list, runnerPoolDefaultCmd(client), runnerPoolOrgDefaultCmd(client), runnerPoolUsePolicyCmd(client))
 	cmd.AddCommand(runnerPoolManageCmds(client)...)

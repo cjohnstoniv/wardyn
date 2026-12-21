@@ -60,8 +60,8 @@ func (c *Client) ExportAuditPartition(ctx context.Context, partition string, raw
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		defer resp.Body.Close()
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrBody))
-		return nil, NewAPIError(resp.StatusCode, body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxPendingErrBody))
+		return nil, cappedAPIError(resp.StatusCode, body)
 	}
 	return resp.Body, nil
 }

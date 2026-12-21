@@ -256,9 +256,11 @@ func selfMintRefusal(err error) error {
 const orgCAFileSince = "0.10.0"
 
 // takesOrgCAFile reports whether a runnerd reporting version v takes --org-ca-file. A development build
-// reports "0.9.8+<rev>[-dirty]", which older cannot read, so the build metadata is cut off first.
+// reports "0.9.8+<rev>[-dirty]" and a release candidate "0.9.9-rc.1", which older cannot read, so the
+// build metadata and then the pre-release are cut off first.
 func takesOrgCAFile(v string) bool {
 	core, _, _ := strings.Cut(v, "+")
+	core, _, _ = strings.Cut(core, "-")
 	return !older(core, orgCAFileSince)
 }
 
@@ -300,13 +302,15 @@ func runRunnerdSetup(cmd *cobra.Command, bin, org, name, token string) error {
 	return rc.Run()
 }
 
-// withoutCLICredentials is env without WARDYN_TOKEN and WARDYN_ADMIN_TOKEN, so runnerd's own claim step
-// never sees a CLI credential, and without ANTHROPIC_API_KEY, which cliutil.ScrubChildEnv also keeps from
-// every child.
+// withoutCLICredentials is env without the CLI's bearers (WARDYN_TOKEN, WARDYN_ADMIN_TOKEN and
+// WARDYN_ASSISTANT_TOKEN), so runnerd's own claim step never sees a CLI credential, and without
+// ANTHROPIC_API_KEY, which cliutil.ScrubChildEnv also keeps from every child.
 func withoutCLICredentials(env []string) []string {
 	kept := make([]string, 0, len(env))
 	for _, kv := range env {
-		if k, _, _ := strings.Cut(kv, "="); k != "WARDYN_TOKEN" && k != "WARDYN_ADMIN_TOKEN" && k != "ANTHROPIC_API_KEY" {
+		switch k, _, _ := strings.Cut(kv, "="); k {
+		case "WARDYN_TOKEN", "WARDYN_ADMIN_TOKEN", assistantTokenEnv, "ANTHROPIC_API_KEY":
+		default:
 			kept = append(kept, kv)
 		}
 	}
@@ -349,7 +353,7 @@ func runnerStateDirs() []string {
 		return []string{filepath.Join(home, "Library", "Application Support", "wardyn", "runner")}
 	}
 	var dirs []string
-	if dir := envFileSetting(filepath.Join(home, ".config", "wardyn", "runnerd.env"), "WARDYN_RUNNER_STATE_DIR"); filepath.IsAbs(dir) {
+	if dir := cmp.Or(installedRunnerdConfig().StateDir, envFileSetting(filepath.Join(home, ".config", "wardyn", "runnerd.env"), "WARDYN_RUNNER_STATE_DIR")); filepath.IsAbs(dir) {
 		dirs = append(dirs, dir)
 	}
 	if xdg := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(xdg) {
@@ -358,8 +362,36 @@ func runnerStateDirs() []string {
 	return append(dirs, filepath.Join(home, ".config", "wardyn", "runner"))
 }
 
-// serviceOrgURL is the organisation the installed runner service was set up for, "" when none is found.
+// runnerdConfig is the part of runnerd.json, where wardyn-runnerd setup keeps the service's settings, that
+// the CLI reads.
+type runnerdConfig struct {
+	OrgURL   string `json:"org_url"`
+	StateDir string `json:"state_dir"`
+}
+
+// installedRunnerdConfig reads runnerd.json from where wardyn-runnerd setup writes it: the wardyn directory
+// under $XDG_CONFIG_HOME (else $HOME/.config) on Linux, under Application Support on macOS. A missing or
+// unreadable file is the zero runnerdConfig.
+func installedRunnerdConfig() runnerdConfig {
+	home, _ := os.UserHomeDir()
+	dir := filepath.Join(home, "Library", "Application Support", "wardyn")
+	if setupGOOS != "darwin" {
+		dir = filepath.Join(cmp.Or(os.Getenv("XDG_CONFIG_HOME"), filepath.Join(home, ".config")), "wardyn")
+	}
+	var c runnerdConfig
+	if raw, err := os.ReadFile(filepath.Join(dir, "runnerd.json")); err == nil {
+		_ = json.Unmarshal(raw, &c)
+	}
+	return c
+}
+
+// serviceOrgURL is the organisation the installed runner service was set up for: runnerd.json's org_url,
+// else what a setup before runnerd.json wrote (the env file on Linux, the LaunchAgent's --org on macOS);
+// "" when none is found.
 func serviceOrgURL() string {
+	if org := installedRunnerdConfig().OrgURL; org != "" {
+		return org
+	}
 	home, _ := os.UserHomeDir()
 	if setupGOOS != "darwin" {
 		return envFileSetting(filepath.Join(home, ".config", "wardyn", "runnerd.env"), "WARDYN_RUNNER_ORG_URL")
@@ -644,20 +676,8 @@ func installedRunnerdDir() string {
 	return filepath.Join(cmp.Or(os.Getenv("XDG_DATA_HOME"), filepath.Join(home, ".local", "share")), "wardyn", "bin")
 }
 
-// shellPlain is what a POSIX shell reads as one word without quoting.
-var shellPlain = regexp.MustCompile(`^[A-Za-z0-9_./:@%+=,-]+$`)
-
-// shellArg is s as one POSIX shell word: unchanged when it needs no quoting, else single-quoted with each
-// single quote written as a quote, a backslash and two quotes.
-func shellArg(s string) string {
-	if shellPlain.MatchString(s) {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
 // restoreLine is copySetupRestore with the path and URL quoted, so the command pastes as printed (a macOS
 // path holds "Application Support").
 func restoreLine(oldVersion, prev, org string) string {
-	return fmt.Sprintf(copySetupRestore, oldVersion, shellArg(prev), shellArg(org))
+	return fmt.Sprintf(copySetupRestore, oldVersion, remoteWord(prev), remoteWord(org))
 }

@@ -849,15 +849,25 @@ func (c *Client) pruneGovernance(ctx context.Context, current, doc GovernanceDoc
 // ListGovernanceChanges lists governance changes held for, or decided by, a
 // second approver. state narrows the list (pending, applied, rejected, expired
 // or stale); "" leaves it to the server's default. GET
-// /api/v1/governance/changes.
+// /api/v1/governance/changes. Prefer ListGovernanceChangesPage, which also
+// returns the server's truncation signal.
 func (c *Client) ListGovernanceChanges(ctx context.Context, state string) ([]GovernanceChange, error) {
+	out, _, err := c.ListGovernanceChangesPage(ctx, state)
+	return out, err
+}
+
+// ListGovernanceChangesPage is ListGovernanceChanges plus the server's
+// X-Wardyn-Truncated signal: truncated=true means the server returned only the
+// newest changes it caps the list at. The route takes no offset; of its
+// filters, this method exposes only state.
+func (c *Client) ListGovernanceChangesPage(ctx context.Context, state string) (out []GovernanceChange, truncated bool, err error) {
 	path := "/api/v1/governance/changes"
 	if state != "" {
 		path += "?state=" + url.QueryEscape(state)
 	}
-	var out []GovernanceChange
-	err := c.do(ctx, http.MethodGet, path, nil, &out)
-	return out, err
+	var hdr http.Header
+	err = c.do(ctx, http.MethodGet, path, nil, &out, &hdr)
+	return out, hdr.Get("X-Wardyn-Truncated") == "true", err
 }
 
 // GetGovernanceChange returns one governance change with its diff. GET

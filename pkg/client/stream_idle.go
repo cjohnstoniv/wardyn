@@ -164,7 +164,7 @@ func (c *Client) openEventStream(req *http.Request, what string) (*http.Response
 		if err := req.Context().Err(); err != nil {
 			return nil, err
 		}
-		return nil, NewAPIError(resp.StatusCode, raw)
+		return nil, cappedAPIError(resp.StatusCode, raw)
 	}
 	// A 2xx that is not a stream (a captive portal, an SPA fallback) carries no events and never ends;
 	// reconnecting to it would spin until ctx.
@@ -175,13 +175,13 @@ func (c *Client) openEventStream(req *http.Request, what string) (*http.Response
 	return resp, nil
 }
 
-// readErrBody reads at most maxErrBody bytes of a refusal's diagnostic body within streamErrBodyFor, then closes it.
+// readErrBody reads at most maxPendingErrBody bytes of a refusal's body within streamErrBodyFor, then closes it.
 // A peer that sends part of the body and stalls yields what arrived, so the caller still returns the known status.
 func readErrBody(body io.ReadCloser) []byte {
 	t := time.AfterFunc(streamErrBodyFor, func() { _ = body.Close() })
 	defer t.Stop()
 	defer body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(body, maxErrBody))
+	raw, _ := io.ReadAll(io.LimitReader(body, maxPendingErrBody))
 	return raw
 }
 
