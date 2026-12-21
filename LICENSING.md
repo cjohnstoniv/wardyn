@@ -188,8 +188,9 @@ Security reports are handled per [`SECURITY.md`](SECURITY.md).
 
 ## Export control
 
-Wardyn implements no cryptography of its own but does use standard published
-algorithms via third-party libraries. See [`docs/EXPORT.md`](docs/EXPORT.md) for
+Wardyn implements no cryptographic primitive of its own but does use standard
+published algorithms via third-party libraries. It composes some of them into two
+macOS desktop sign-in protocols of its own. See [`docs/EXPORT.md`](docs/EXPORT.md) for
 the self-classification and the crypto inventory.
 
 ## Data protection

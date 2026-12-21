@@ -101,7 +101,7 @@ Defaults shown: a standard build that can sign ML-DSA, `egress.tls.post_quantum:
 
 - Key exchange: `X25519MLKEM768`, `SecP256r1MLKEM768` and `SecP384r1MLKEM1024` in TLS, and `mlkem768x25519-sha256` in SSH. ML-KEM is specified in FIPS 203.
 - Signatures: Ed25519 plus ML-DSA-87 on audit checkpoints. ML-DSA is specified in FIPS 204, and ML-DSA-87 is its largest parameter set.
-- Implementations: Go's `crypto/tls`, `crypto/mlkem` and `crypto/mldsa`, and `golang.org/x/crypto/ssh`. Wardyn adds no cryptography of its own.
+- Implementations: Go's `crypto/tls`, `crypto/mlkem` and `crypto/mldsa`, and `golang.org/x/crypto/ssh`. Wardyn adds no cryptographic primitive of its own.
 
 ### What stays classical?
 
