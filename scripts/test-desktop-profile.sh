@@ -875,6 +875,29 @@ for line in 'export WARDYN_WARDYND_IMAGE=ghcr.io/example/wardynd@sha256:bb' 'WAR
   grep -q ' up -d .*image=ghcr.io/example/wardynd@sha256:bb$' "${md}/docker.log" \
     || fail "envelope line '${line}' did not reach compose up as the wardynd pin: $(grep ' up -d ' "${md}/docker.log" | tail -1)"
 done
+# pin_run ENVELOPE SUBCOMMAND -> exit code; docker argv + the exported pin in MANAGED_DIR/docker.log
+pin_run() {
+  local md; md="$(mktemp -d -p "${F185_TMP}")"; mkdir -p "${md}/bin"
+  printf '%b\n' "$1" > "${md}/wardyn.env"
+  printf 'AGE-SECRET-KEY-1FAKE\n' > "${md}/age.key"
+  printf '#!/usr/bin/env bash\necho "$* image=${WARDYN_WARDYND_IMAGE-unset}" >> "%s/docker.log"\nexit 0\n' "${md}" > "${md}/bin/docker"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "${md}/bin/curl"
+  chmod +x "${md}/bin/docker" "${md}/bin/curl"; : > "${md}/docker.log"
+  PIN_DIR="${md}"
+  timeout 30 env -u WARDYN_WARDYND_IMAGE -u WARDYN_USER_DESKTOP PATH="${md}/bin:${PATH}" \
+      DOCKER_HOST="unix:///nonexistent-pin.sock" WARDYN_MANAGED_DIR="${md}" "${DESKTOP_SH}" "$2" >"${md}/out.log" 2>&1
+}
+# The pin's name in another variable's inline comment is that variable's, not a pin line.
+mention='EXAMPLE=1 # see WARDYN_WARDYND_IMAGE\nWARDYN_WARDYND_IMAGE=ghcr.io/example/wardynd@sha256:bb'
+pin_run "${mention}" up || fail "up died on an inline comment naming WARDYN_WARDYND_IMAGE: $(tail -1 "${PIN_DIR}/out.log")"
+grep -q ' up -d .*image=ghcr.io/example/wardynd@sha256:bb$' "${PIN_DIR}/docker.log" \
+  || fail "an inline comment naming WARDYN_WARDYND_IMAGE hid the pin: $(grep ' up -d ' "${PIN_DIR}/docker.log" | tail -1)"
+pin_run "${mention}" down || fail "down died on an inline comment naming WARDYN_WARDYND_IMAGE: $(tail -1 "${PIN_DIR}/out.log")"
+grep -q 'compose.* down' "${PIN_DIR}/docker.log" || fail "down with an inline comment naming WARDYN_WARDYND_IMAGE never called compose down"
+# A pin line the reader cannot parse is still refused, never read as absent.
+if pin_run 'WARDYN_WARDYND_IMAGE ghcr.io/example/wardynd@sha256:bb' up; then fail "an unparseable WARDYN_WARDYND_IMAGE line fell back to :latest"; fi
+grep -q 'names WARDYN_WARDYND_IMAGE but is not of the form' "${PIN_DIR}/out.log" \
+  || fail "an unparseable WARDYN_WARDYND_IMAGE line was refused without naming the line: $(tail -1 "${PIN_DIR}/out.log")"
 echo "test-desktop-profile: wardynd image pin line forms PASS"
 
 # ── #2163: a plain uninstall that cannot stop the stack says so ──────────────
