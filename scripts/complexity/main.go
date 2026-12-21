@@ -17,6 +17,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"go/ast"
@@ -326,6 +327,10 @@ func parseDiff(diff string) map[string][]span {
 
 func git(args ...string) (string, error) {
 	b, err := exec.Command("git", args...).Output()
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && len(ee.Stderr) > 0 {
+		err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(ee.Stderr)))
+	}
 	return string(b), err
 }
 

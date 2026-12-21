@@ -360,3 +360,11 @@ func TestChangedGoFilesIncludesUntracked(t *testing.T) {
 		t.Fatalf("unchanged tracked a.go listed: %+v", got)
 	}
 }
+
+func TestGitErrorCarriesStderr(t *testing.T) {
+	gitRepo(t)
+	_, err := changedGoFiles("no-such-ref")
+	if err == nil || !strings.Contains(err.Error(), "fatal:") {
+		t.Fatalf("want git's own message in the error, got %v", err)
+	}
+}
