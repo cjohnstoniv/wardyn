@@ -378,7 +378,7 @@ func TestAuditReceiptCommands(t *testing.T) {
 
 // --wait reads Retry-After as seconds or as an HTTP date, and keeps its default for one it cannot read.
 func TestReceiptWaitReadsRetryAfter(t *testing.T) {
-	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	h := func(v string) http.Header { return http.Header{"Retry-After": {v}} }
 	for _, tc := range []struct {
 		hdr  http.Header
