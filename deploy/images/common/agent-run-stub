@@ -104,7 +104,6 @@ if [[ "${WARDYN_TASK_MODE:-}" == "exec" ]] \
     mkdir -p "$workdir"
     make_ephemeral_dirs; make_toolchain_dirs; trust_mounted_repos
     dispatch_repo_clones
-    close_ssh_agent  # this image signs in over SSH for nothing; close the proxy's agent
     resolve_workdir
     layer_agent_config
     cd "$workdir"
@@ -114,6 +113,7 @@ elif [[ "${WARDYN_TASK_MODE:-}" == "exec" && -n "${WARDYN_AGENT_CONFIG_DIRS:-}" 
     : "${HOME:=/home/agent}"; export HOME
     layer_agent_config
 fi
+close_ssh_agent  # this image signs in over SSH for nothing; close the proxy's agent on every exec path
 configure_git_identity  # after any prep above (its artifact config lands first)
 maybe_exec_task_mode "${1:-}"
 cat >&2 <<'MSG'
