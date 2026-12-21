@@ -954,10 +954,18 @@ jobs:
           cluster_name: wardyn-readonly-root
           config: deploy/kind/conformance-kind-config.yaml
           wait: 90s
+      # The manifest is a cluster-admin install on the conformance cluster, so it is pinned by content as well
+      # as by version (the sha256 scripts/kind-agent-sandbox-qual.sh holds for the same file).
+      - uses: ./.github/actions/pinned-download
+        if: steps.plan.outputs.run == 'true'
+        with:
+          url: https://raw.githubusercontent.com/projectcalico/calico/v3.28.0/manifests/calico.yaml
+          sha256: 93e7f39c3f93f9dc67ee2386aa7240d8d13ff62e54535a2f5f6432e8c6c0f24f
+          path: ${{ runner.temp }}/calico.yaml
       - name: Install Calico (single-file, version-pinned manifest, pod networking)
         if: steps.plan.outputs.run == 'true'
         run: |
-          kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.28.0/manifests/calico.yaml
+          kubectl apply -f "${RUNNER_TEMP}/calico.yaml"
           kubectl -n kube-system rollout status daemonset/calico-node --timeout=180s
           kubectl -n kube-system rollout status deployment/calico-kube-controllers --timeout=180s
       - name: Label a PSS-restricted namespace for runs
