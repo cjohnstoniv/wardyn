@@ -26,7 +26,7 @@ an interactive first run still asks the operator.
 **An `egress_domain` decision's *scope* adds a second, narrower gate — and one of the four scopes is gated on ROLE, not ownership.**
 
 - A member who owns the run may choose `once`, `run`, or `until`; each stays inside that run's own proxy cache.
-- `always` is **admin or `security_admin`, regardless of run ownership** (scope rule 6 of `decide`, in `internal/api/approvals_decision_scope.go`; the check is `isSecurityOperator`, in LOCKSTEP with `authorizeUserDecision`):
+- `always` is **admin or `security_admin`, regardless of run ownership** (scope rule 6 of `decide`, in [`internal/api/approvals_decision_scope.go`](../../internal/api/approvals_decision_scope.go); the check is `isSecurityOperator`, in LOCKSTEP with `authorizeUserDecision`):
   - it writes a durable entry onto the run's workspace (`approved_egress` on approve, `denied_egress` on deny)
   - the SAME two columns the `approved-egress`/`denied-egress` routes write, and those routes sit on that same `securityOps` tier,
   - so the gate keeps the approval queue from being a way around them for anyone below it.
