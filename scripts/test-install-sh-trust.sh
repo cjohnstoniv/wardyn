@@ -652,6 +652,24 @@ sed -i '1s/v0\.6\.5/v0.6.6/' "${d}/home/.wardyn/.env"
 if run_install "${d}/bin" "${d}/home"; then pass "${t}"
 else fail "${t}" "refused a same-version re-run: $(grep -m1 -i downgrade "${d}/home/install.out" || tail -1 "${d}/home/install.out")"; fi
 
+# The refusal must not depend on the header comment, which the file itself says is safe to edit: with the
+# header line gone, the wardynd image pin carries the installed version.
+t="T17/header a downgrade is refused when the .env header comment is gone"
+d="${WORK}/t17-noheader"; make_stubs "${d}/bin" default; mkdir -p "${d}/home/.wardyn"
+cat > "${d}/home/.wardyn/.env" <<EOF
+WARDYN_AGE_KEY=AGE-SECRET-KEY-1STUBNEWQPZRY9X8GF2TVDW0S3JN54KHCE6MUA7LQPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L
+WARDYN_ADMIN_TOKEN=a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718
+WARDYN_WARDYND_IMAGE=ghcr.io/cjohnstoniv/wardynd:0.7.0
+EOF
+cp "${d}/home/.wardyn/.env" "${d}/env.before"
+if run_install "${d}/bin" "${d}/home"; then
+  fail "${t}" "install.sh pinned a 0.7.0 install back to 0.6.6 images because line 1 was not the generated header"
+elif ! grep -qi 'downgrade' "${d}/home/install.out"; then
+  fail "${t}" "died for an unrelated reason: $(tail -1 "${d}/home/install.out")"
+elif ! cmp -s "${d}/home/.wardyn/.env" "${d}/env.before"; then
+  fail "${t}" "the refusal still rewrote .env"
+else pass "${t}"; fi
+
 # A release candidate is older than the final release of the same numbers, and rc.N is older than rc.M for N < M.
 t="T17/rc a release candidate over its own final release is a downgrade"
 d="${WORK}/t17-rc-final"; upgrade_fixture "${d}" 'WARDYN_UP_PORT=8080'
