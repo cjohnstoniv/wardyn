@@ -65,6 +65,9 @@ const (
 	correlationCacheMax     = 4096
 	correlationCacheTTL     = 30 * time.Second
 	correlationLookupBudget = 2 * time.Second
+	// correlationReadPause is how long a failed read stops further reads, for every run: the store is
+	// most likely down for all of them, and each read would hold the recording path up to the budget.
+	correlationReadPause = 5 * time.Second
 )
 
 // correlationEnricher stamps a run's correlation ID into the data of its events. A run's ID is written
@@ -81,6 +84,8 @@ type correlationEnricher struct {
 	mu     sync.Mutex
 	ids    map[uuid.UUID]cachedRunRef
 	gen    uint64 // bumped by forget: a read that began before it must not be cached
+	// pausedUntil is set by a failed read: until then a run not in the cache goes out without its ref, unread.
+	pausedUntil time.Time
 }
 
 type cachedCorrelation struct {
@@ -186,9 +191,13 @@ func (c *correlationEnricher) refOf(ctx context.Context, runID uuid.UUID) (RunRe
 	c.mu.Lock()
 	hit, ok := c.ids[runID]
 	gen := c.gen
+	paused := c.pausedUntil
 	c.mu.Unlock()
 	if ok && c.now().Before(hit.expires) {
 		return hit.ref, true
+	}
+	if c.now().Before(paused) {
+		return RunRef{}, false
 	}
 	started := c.now() // the entry's clock starts before the read, so a slow read cannot stretch the bound after an erasure
 	ctx, cancel := context.WithTimeout(ctx, correlationLookupBudget)
@@ -196,6 +205,9 @@ func (c *correlationEnricher) refOf(ctx context.Context, runID uuid.UUID) (RunRe
 	ref, found, err := c.lookup(ctx, runID)
 	if err != nil {
 		slog.WarnContext(ctx, "sinks: reading a run's correlation id failed; its event goes out without it", slog.Any("err", err))
+		c.mu.Lock()
+		c.pausedUntil = c.now().Add(correlationReadPause)
+		c.mu.Unlock()
 		return RunRef{}, false
 	}
 	if !found {
