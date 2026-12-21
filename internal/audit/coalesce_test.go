@@ -6,6 +6,7 @@ package audit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -276,5 +277,49 @@ func TestDenialCoalescerKeepsDelegatedAttemptsApart(t *testing.T) {
 	}
 	if v, ok := sum["via"].(map[string]any); !ok || v["delegate"] != via.Delegate.String() {
 		t.Errorf("summary via = %v, want the portal %s", sum["via"], via.Delegate)
+	}
+}
+
+// failFirstRecorder holds the first event's Record until release is closed, then fails it; every later
+// event is recorded.
+type failFirstRecorder struct {
+	syncRecorder
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (f *failFirstRecorder) Record(ctx context.Context, ev types.AuditEvent) error {
+	first := false
+	f.once.Do(func() { first = true })
+	if first {
+		close(f.entered)
+		<-f.release
+		return errors.New("store down")
+	}
+	return f.syncRecorder.Record(ctx, ev)
+}
+
+// A repeat that arrives while the first row is still being written is written in full, so a first
+// write that then fails leaves no summary counting a row that never landed.
+func TestDenialCoalescerRepeatDuringAFailedFirstWrite(t *testing.T) {
+	inner := &failFirstRecorder{entered: make(chan struct{}), release: make(chan struct{})}
+	c := &DenialCoalescer{}
+	rec := chain(inner, c)
+	ctx := WithDryRun(context.Background())
+	firstErr := make(chan error, 1)
+	go func() { firstErr <- rec.Record(ctx, denial("sub-a", "runs.image", "byoi_user")) }()
+	<-inner.entered
+	if err := rec.Record(ctx, denial("sub-a", "runs.image", "byoi_user")); err != nil {
+		t.Fatal(err)
+	}
+	close(inner.release)
+	if err := <-firstErr; err == nil {
+		t.Fatal("the first write's failure was not returned")
+	}
+	c.Flush(context.Background())
+	got := inner.events()
+	if len(got) != 1 || got[0].Action != DenialAction {
+		t.Fatalf("rows = %d %v, want the repeat's own full authz.denied row and no summary", len(got), got)
 	}
 }
