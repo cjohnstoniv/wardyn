@@ -106,7 +106,7 @@ The Permissions page header offers **Preview as a new user**. It's the
 User view plus one thing: your OWN captured AWS SSO session reads as
 absent for the rest of the session.
 
-- On a `per_user` deployment that is the state every new member is in
+- Where a model provider is enabled, that is the state every new member is in
   before they sign in — and it's the one state the plain toggle
   structurally can't show. It clamps your role and leaves your subject
   alone, so every per-principal credential lookup still finds your own.
@@ -127,16 +127,16 @@ capture a credential against the admin's own principal. The preview's band
 says so, and the sign-in pane offers no "Try again" for that refusal — the
 way out is to exit the mode.
 
-**It appears only where the org gives each person their own sign-in.** The
-button is offered, and the posture granted, only when the model-access
-agent's roster row is `per_user`.
+**It appears only where a model provider is enabled.** The button is
+offered, and the posture granted, only when at least one model provider is
+enabled.
 
-- On a `shared` deployment there is no per-member sign-in to be missing,
-  so the entry doesn't exist. A request for it enters the plain mode
+- With no model provider enabled there is no model credential for a new
+  member to be missing, so the entry doesn't exist. A request for it enters the plain mode
   instead (`GET /me` publishes `user_preview_available`, and the toggle
   refuses to grant the posture regardless of what the console sends).
 - One residual, by design rather than by omission: an admin already
-  inside the preview when somebody flips the roster `per_user` → `shared`
+  inside the preview when somebody disables the last enabled model provider
   keeps the variant banner until they exit.
 
 **It is model access only, and this browser session only.** The posture
@@ -163,7 +163,7 @@ their own runs, workspaces and secrets are still theirs (ceilings 1 and
 | **1. Role only.** | Runs, workspaces and secrets you created stay yours, so owner-legal paths still pass for you where they would 404 for someone else. `GET /me/capabilities` and every governance ceiling resolve against your real group snapshot — the mode clamps the role, never the group tier. |
 | **2. Credentials you already hold are not clamped — the mode is per-SESSION.** | The SSH gateway reads the role stamped on the KEY in the database, refreshed only at login (`WARDYN_SSH_ROLE_TTL`). So an admin in the User view still holds the admin override over SSH, but since 0.8.5 only on runs with no personal owner, never on a person's run. By the identical argument, any `wdn_` API token you already hold keeps its own stamped role (the token lane replays the DB row, never the session), as does the deployment admin bearer token. The `409` token door and the capped key door stop NEW credentials — they cannot reach into old ones. Your browser session is clamped; another credential of yours is a different session. |
 | **3. Rolling upgrades.** | The flag rides the existing session cookie with no codec bump (a bump would sign every live session out mid-rollout, which is worse). During a rolling Kubernetes upgrade a replica still running the previous version ignores the flag and answers your requests as an admin. Finish the rollout before you rely on what you see. |
-| **4. Model access and ownership still resolve to you.** | The mode clamps the role and deliberately leaves your subject alone. Under a `per_user` roster row your own captured AWS SSO session is what `/setup/status`, run create and dispatch all resolve — an admin who has signed in sees a live credential while "viewing as member". This is what the 0.7.4 field report was misled by. |
+| **4. Model access and ownership still resolve to you.** | The mode clamps the role and deliberately leaves your subject alone. Where a model provider is enabled, your own captured AWS SSO session is what `/setup/status`, run create and dispatch all resolve — an admin who has signed in sees a live credential while "viewing as member". This is what the 0.7.4 field report was misled by. |
 
 For the question "would a member actually be refused this?", use a real
 second identity — recipe below. The two compose: toggle for the fast
