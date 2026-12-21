@@ -4870,8 +4870,9 @@ multi-tenant deployment. Not an unconditional default: the shipped policy floor 
   Hypervisor / `kata-clh` selectable via `WARDYN_CONFINEMENT_MAP`) between the
   agent and the host kernel. A kernel 0-day inside the Kata guest does not reach
   the host kernel.
-- Strongest isolation for adversarial workloads; required for cloud STS federation
-  and hostile multi-tenant deployments alongside the SPIRE identity provider.
+- Strongest isolation for adversarial workloads and hostile multi-tenant deployments,
+  alongside the SPIRE identity provider. Cloud STS federation is not built, so this
+  tier is not a prerequisite for it today (asset 1).
 - **Three ways a runtime becomes CC3, and they do not share a floor.** The tier is
   defined by the GUARANTEE — a real per-sandbox VM boundary — not by one product,
   so `classToRuntime` walks `cc3Runtimes` and takes the first family registered
@@ -4930,8 +4931,8 @@ multi-tenant deployment. Not an unconditional default: the shipped policy floor 
   - The mitigation — an in-guest sensor for CC3, or orchestration-layer audit fallback — remains a
     published gap.
 
-**Recommended use:** adversarial workloads, cloud STS federation, multi-tenant
-production deployments. Requires a registered KVM microVM runtime — `kata*` (plus
+**Recommended use:** adversarial workloads and multi-tenant
+production deployments. Cloud STS federation is not built (asset 1), so it is not a use of this tier today. Requires a registered KVM microVM runtime — `kata*` (plus
 `/dev/kvm` on the host), `krun*`, or one an operator pinned explicitly.
 
 ---
