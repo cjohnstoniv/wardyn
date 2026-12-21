@@ -79,6 +79,16 @@ func TestEgressReserveAnswers503WhenAuditCannotKeep(t *testing.T) {
 	}
 }
 
+// A server with no audit recorder keeps no row, so it answers the same retryable 503 and never a 202.
+func TestEgressReserveAnswers503WithoutRecorder(t *testing.T) {
+	h := newHarness(t)
+	h.srv.cfg.Audit = nil
+	w := do(t, h.srv, http.MethodPost, reserveDoor, h.mintRunToken(t, uuid.New()), reserveBody(uuid.New(), uuid.New()))
+	if w.Code != http.StatusServiceUnavailable || reasonOf(t, w) != reasonInternalDecisionUnrecorded {
+		t.Fatalf("reserve = %d %s, want 503 %s", w.Code, w.Body.String(), reasonInternalDecisionUnrecorded)
+	}
+}
+
 // heldChain is a batch recorder that holds an event whose id it already stored, as the store does under a decision
 // replay.
 type heldChain struct {
