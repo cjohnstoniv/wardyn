@@ -28,6 +28,8 @@ PIDFILE="$HOME/.wardyn/host-wardynd.pid"
 run() { "$SRC/scripts/stop-host.sh" "$WORK/repo" >"$WORK/out" 2>&1 || fail "stop-host.sh exited non-zero: $(cat "$WORK/out")"; }
 start() { "$@" & PIDS+=("$!"); LAST="$!"; sleep 0.3; alive "$LAST" || fail "the test process $* did not start"; }
 alive() { kill -0 "$1" 2>/dev/null; }
+# stop-host.sh sends TERM and returns without waiting, and the launcher's trap stops its child first.
+gone() { local i; for i in $(seq 1 50); do alive "$1" || return 0; sleep 0.1; done; return 1; }
 
 # name -> pidfile content (the pid), the command, expected: left | stopped
 check() {
@@ -35,7 +37,7 @@ check() {
   printf '%s\n' "$content" > "$PIDFILE"
   run
   if [ "$want" = left ]; then alive "$LAST" || fail "$name: the process was signalled"
-  else alive "$LAST" && fail "$name: the process was not stopped"; fi
+  else gone "$LAST" || fail "$name: the process was not stopped within 5 s"; fi
   [ "$want" = stopped ] && [ -e "$PIDFILE" ] && fail "$name: the pidfile is still there"
   echo "ok   $name"
 }
