@@ -32,7 +32,8 @@ const (
 	// guestEndpointPath is the only path the guest posts to: the run's proxy route.
 	guestEndpointPath = "/wardyn/v1/guest-sensor"
 	// guestOwnBinaries is where the guest image keeps the sensor's own binaries (guestagent.SensorDir). The agent
-	// cannot run them, so an event from one is the sensor's own noise, not the run's.
+	// cannot run them, so an event from one run as root is the sensor's own noise, not the run's. A path alone is
+	// not proof: a process in a mount namespace of its own can show one under it.
 	guestOwnBinaries = "/usr/local/lib/wardyn-sensor/"
 )
 
@@ -81,8 +82,38 @@ func guestClient() *http.Client {
 	}
 }
 
-// guestMapper drops the events of the sensor's own binaries, uncounted, and maps the rest through inner.
+// guestMapper drops the events of the sensor's own binaries run as root, uncounted, and maps the rest through inner.
 type guestMapper struct{ inner mapLiner }
+
+// guestEventUID is the uid Tetragon reports for an exec or kprobe event's process, nil when it reports none.
+type guestEventUID struct {
+	ProcessExec *struct {
+		Process *struct {
+			UID *uint32 `json:"uid"`
+		} `json:"process"`
+	} `json:"process_exec"`
+	ProcessKprobe *struct {
+		Process *struct {
+			UID *uint32 `json:"uid"`
+		} `json:"process"`
+	} `json:"process_kprobe"`
+}
+
+// rootProcess is whether line's exec or kprobe process is reported as uid 0.
+func rootProcess(line []byte) bool {
+	var ev guestEventUID
+	if json.Unmarshal(line, &ev) != nil {
+		return false
+	}
+	var uid *uint32
+	switch {
+	case ev.ProcessExec != nil && ev.ProcessExec.Process != nil:
+		uid = ev.ProcessExec.Process.UID
+	case ev.ProcessKprobe != nil && ev.ProcessKprobe.Process != nil:
+		uid = ev.ProcessKprobe.Process.UID
+	}
+	return uid != nil && *uid == 0
+}
 
 func (g guestMapper) MapLine(line []byte) (types.AuditEvent, bool) {
 	var ev groundtruth.TetragonEvent
@@ -94,7 +125,7 @@ func (g guestMapper) MapLine(line []byte) (types.AuditEvent, bool) {
 		case ev.ProcessKprobe != nil:
 			p = ev.ProcessKprobe.Process
 		}
-		if p != nil && strings.HasPrefix(p.Binary, guestOwnBinaries) {
+		if p != nil && strings.HasPrefix(p.Binary, guestOwnBinaries) && rootProcess(line) {
 			return types.AuditEvent{}, false
 		}
 	}
