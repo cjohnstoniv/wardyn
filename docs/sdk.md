@@ -1238,8 +1238,13 @@ if errors.As(err, &apiErr) && apiErr.Reason == "scope_changed" {
 A `400` from `PUT /model-providers` for an Azure provider may also carry `field`, the dotted path of the request
 field it is about (for example `azure.endpoint`). It is absent on every other refusal; read it from `apiErr.Body`.
 
-**Coverage is uniform (#204, #656): every non-2xx body this API writes
-carries `reason`, or is one of a small, reviewed, named exception.**
+**Coverage is uniform inside `internal/api` (#204, #656): every non-2xx body
+those handlers write carries `reason`, or is one of a small, reviewed, named
+exception.** Two route groups are served from other packages and answer with
+plain-text bodies and no `reason`: the recording replay routes under
+`/runs/{id}/recording` (`internal/recording`) and the sign-in routes under
+`/auth/` (`internal/auth/oidc`). Branch on the status code for those, not on
+`Reason`.
 
 The sweep ran lane by lane — the three credential-injection resolve arms behind
 `GET /api/v1/internal/injection/{grantID}` (Azure DevOps, AWS SSO, Bedrock
@@ -1263,25 +1268,27 @@ start.
 - Run revive and the admin bulk restart send `revive_unsupported` for a
   run whose substrate cannot replace its proxy, alongside slice 3's other
   per-run reasons.
-- Two repo-wide guards keep it that way:
+- Two guards, which scan only the `internal/api` directory, keep it that way:
   - `TestEveryWriteErrorCallCarriesAReasonOrIsReviewed` fails the build on any new
     bare `writeError`/`http.Error` call outside its small, evidence-backed
     allowlist,
   - and `TestNoAdHocErrorBodyOrReasonLiteral` catches a direct
     `writeJSON(errorBody{...})` construction with no `Reason`, or a hand-typed
     string literal passed to `writeErrorReason` instead of a named constant.
-- Three refusals are DELIBERATELY still bare, each with its own pinning test proving the
+- A few refusals are DELIBERATELY still bare, each with its own pinning test proving the
   absence is intentional:
   - a transient model-provider store failure that is no
-    door,
-  - an unanswered AWS Bedrock SSO renewal that is not a refusal class,
-  - and the drive-mount resolver's own runner-unavailable/caller-cancelled arms.
+    door (the run create and workspace record doors),
+  - the drive-mount resolver's own runner-unavailable/caller-cancelled arms,
+  - and the recording range check's 404, which answers byte for byte like the
+    recording read so it is no existence oracle.
 
   See [`internal/api/reason_coverage_guard_test.go`](../internal/api/reason_coverage_guard_test.go)'s own allowlist for exactly
-  which three and why.
+  which and why; the console's index page read failure is also outside the JSON
+  contract.
 - Every OTHER reason is drawn from one of two sources:
   - the
-    closed set in [`internal/api/reasons.go`](../internal/api/reasons.go), `reasons_routes.go`, `reasons_revive.go` and `reasons_governance.go` (a reason two
+    closed set declared in the `internal/api/reasons*.go` files, starting at [`internal/api/reasons.go`](../internal/api/reasons.go) (a reason two
     routes share — the dispatch-time-snapshot family below, the hold-chain
     terminal/exhausted pair — means the same whichever
     sent it),
@@ -1856,7 +1863,7 @@ sending `error` alone — completing the sweep this issue tracks:
 | `component_request_rules_limit` | `422` at `POST /runs`, `/runs/preflight` and `/runs/policy-preview`: with one set per component that carries `request_rules`, the run would carry more than 16 host rule sets, its policy's included. Nothing is trimmed. |
 | `mcp_sandbox_host_reachable` | The run fails at dispatch: its runner's Docker Engine is older than 28.0.0, so an MCP server's sandbox would have an address on the Docker host. `WARDYN_ALLOW_HOST_REACHABLE_RUN_NETWORK` never admits one. Upgrade Docker Engine, or use a remote (HTTPS) MCP server. |
 | `cli_no_github_repo` | `POST /runs` and `/runs/preflight` (`stepGitHubCLIRepo`, `runs_cli_github.go`): a GitHub CLI row is attached and the run has no GitHub repository on the App lane for it to act on (422). The policy preview reports it as the row's `reason` instead. |
-| `component_cli_aws_inject_off` / `component_cli_sign_in_required` / `component_cli_aws_bedrock_sign_in` | `POST /runs`, `/runs/preflight` and `/runs/policy-preview`, for an AWS CLI component (422): `WARDYN_AWS_SSO_PROXY_INJECT` is off, which would put the person's AWS sign-in in the sandbox, so every door refuses the row; the caller has not signed in for the row (`POST /components/{id}/sign-in`); or the run's model, or an included harness's, comes through an Amazon Bedrock sign-in, and a sandbox holds one AWS profile. The preview does not refuse the second one: it lists a `sign_in` setup item instead. An Azure CLI component answers `component_cli_sign_in_required` the same way when the caller has not signed in to Azure for it (`GET /components-entra/signin?component=<id>`). |
+| `component_cli_aws_inject_off` / `component_cli_sign_in_required` / `component_cli_aws_bedrock_sign_in` | `POST /runs`, `/runs/preflight` and `/runs/policy-preview`, for an AWS CLI component (422): `component_cli_aws_inject_off` is kept for wire compatibility only. It meant `WARDYN_AWS_SSO_PROXY_INJECT` was off, and since 0.10.0 a server with that setting off refuses to start, so a running server does not send it; the caller has not signed in for the row (`POST /components/{id}/sign-in`); or the run's model, or an included harness's, comes through an Amazon Bedrock sign-in, and a sandbox holds one AWS profile. The preview does not refuse the second one: it lists a `sign_in` setup item instead. An Azure CLI component answers `component_cli_sign_in_required` the same way when the caller has not signed in to Azure for it (`GET /components-entra/signin?component=<id>`). |
 | `model_budget_unmetered` | `POST /runs`, `/runs/preflight` and `/runs/policy-preview` (403), and a revive (409): your governance profile sets a model budget, and the run's chosen model provider makes calls the run's proxy cannot count (an Amazon Bedrock sign-in the sandbox signs itself, or Amazon Bedrock through a gateway address without an allowed-models list), or the deployment does not count model tokens and the budget limits tokens. Dispatch refuses the same lane, and the run fails with the same sentence. |
 | `allowed_models_unchecked` | `POST /runs`, `/runs/preflight` and `/runs/policy-preview` (403): your governance profile limits the models runs may use, and the run's chosen model provider makes calls the run's proxy cannot read to check (an Amazon Bedrock sign-in the sandbox signs itself, with `WARDYN_AWS_SIGV4_AT_PROXY` off). Dispatch refuses the same lane, and the run fails with the same sentence. |
 | `component_cli_azure_no_entra` | `POST /runs`, `/runs/preflight` and `/runs/policy-preview`, for an Azure CLI component (422): this deployment's console does not sign people in with Microsoft Entra, and only that application's sign-in can be bound to a person. The row is refused at every door, since the other way to serve it is a token in the sandbox. |
@@ -1991,7 +1998,7 @@ sending `error` alone — completing the sweep this issue tracks:
 | `org_revoked` / `internal_error` | `writeServerError`'s own classified/unclassified split (`writeservererror.go`): the one 5xx chokepoint every otherwise-unclassified server-side failure in this package routes through. `internal_error` is deliberately the single generic fallback — never the driver text the error carries (that stays in the log line, not the wire), just enough for a caller to tell "server-side, not yours" from a specific classified cause. |
 | `namespace_quota_exceeded` | `POST /api/v1/runs` and `POST /api/v1/runs/preflight` (`run_fit.go`): the runs namespace's `ResourceQuota` objects cannot hold this run (both its pods, requests and limits, honouring quota scopes, plus its one Secret and two NetworkPolicies against `secrets`, `count/secrets` and `count/networkpolicies.networking.k8s.io`), `422` before the identity mint, so no run row and no sandbox. The message names the quota and the numbers. Not audited, like `run_quota`. The quota is read as it stands and nothing is reserved, so a concurrent run can still take the room; the quota's own admission stays the authority. Only a run placed on one of the server's remote-hosted runners is checked; a run a registered runner may take is not. Kubernetes only |
 | `preflight_rate_limited` | `POST /api/v1/runs/preflight` (`preflight.go`): the person already made `WARDYN_PREFLIGHT_RATE_PER_MIN` checks this minute (burst 5), answered `429` before any gate runs. Not audited, like `run_quota`. The limit is per wardynd replica and never applies to the admin token or to `POST /runs`; [`scripts/ci-run.sh`](../scripts/ci-run.sh) already treats a failed preflight as a warning. |
-| `profile_synthesis_busy` | `POST /runs/{id}/profile`, `429` with `Retry-After`: two profile syntheses already run on this replica; retry when one finishes. |
+| `profile_synthesis_busy` | `POST /runs/{id}/profile/synthesize` (and the old `/runs/{id}/profile`), `429` with `Retry-After`: two profile syntheses already run on this replica; retry when one finishes. |
 | `policy_preview_rate_limited` | `POST /api/v1/runs/policy-preview`: this person's independent draft-preview bucket is exhausted (`WARDYN_POLICY_PREVIEW_RATE_PER_MIN`, default 60/minute, burst 15); `429` with `Retry-After` seconds, before gates and without audit. Per replica; admin token exempt. |
 | `directory_search_query_too_short` / `directory_search_unknown_type` / `directory_search_rate_limited` / `directory_search_failed` | `GET /api/v1/directory/search` (`directory_search.go`). |
 | `base_image_write_invalid` / `base_image_in_use` / `base_image_not_found` | `/api/v1/base-images` (`base_images.go`). `base_image_write_invalid` is `validateBaseImageWrite`'s own bucket. |
@@ -2010,7 +2017,7 @@ sending `error` alone — completing the sweep this issue tracks:
 | `reserved_principal` | The same value as `authFailedReservedPrincipal` (`oidc.DenialReservedPrincipal`): a reserved identity (the admin token, the local-mode operator, a device, a portal delegate, a person's audit subject `subject:<id>`) attempted to authenticate as a human principal — the SSO callback, a session cookie, a `wdn_` token, and a portal's token exchange all refuse it. Also `422` on `POST /people/{principal}/erasure` and `DELETE /people/{principal}/credentials` when the principal names one: they erase a person, and these are none. |
 | `scan_facts_invalid` / `scan_upload_superseded` | `/internal/scan-results/{runID}` (`scanresult.go`). |
 | `policy_grade_spec_invalid` | `POST /policies/grade` (`policy_grade.go`): a dry-run grading preview, distinct from the real policy CRUD door (`policy_request_invalid`) even though both run the same spec validator. |
-| `synthesized_profile_invalid` | The AI Run Composer's profile synthesis (`profile.go`, `POST /runs/{id}/profile`): the synthesized policy spec fails validation after clamping to the operator ceiling. |
+| `synthesized_profile_invalid` | The AI Run Composer's profile synthesis (`profile.go`, `POST /runs/{id}/profile/synthesize`, also served as `/runs/{id}/profile`): the synthesized policy spec fails validation after clamping to the operator ceiling. |
 
 #656's FINAL review round found a second source of wire reasons this table had
 never covered:
@@ -2345,15 +2352,15 @@ confusing. Upgrade the CLI and any SDK callers before requiring a second approve
 
 The attach route family had three sub-resource shapes, and one concept was spelled four ways across the wire, Go, audit and the Helm chart.
 
-- Each HTTP route below keeps its old path mounted as a chi alias for one minor; the SDK and CLI call the new path.
+- Each HTTP route below was meant to keep its old path mounted as a chi alias for one minor. As of 0.12.0-rc.4 all three old paths are still mounted (and the old attach-ticket path is still on the delegated-token allow-list), so write any ingress rule or token audit against both spellings. The SDK and CLI call the new path.
 - The chart key is a clean break with no alias; see the "User drives" section of [`deploy/helm/wardyn/README.md`](../deploy/helm/wardyn/README.md).
 - The 0.8.4 CLI command renames are listed in [releases/0.8.md](releases/0.8.md).
 
 | Old | New | Kind |
 |---|---|---|
-| `GET /runs/{id}/attach-holder` | `GET /runs/{id}/attach/holder` | HTTP route, aliased for one minor |
-| `POST /runs/{id}/attach-ticket` | `POST /runs/{id}/attach/ticket` | HTTP route, aliased for one minor |
-| `POST /runs/{id}/profile` | `POST /runs/{id}/profile/synthesize` | HTTP route, aliased for one minor |
+| `GET /runs/{id}/attach-holder` | `GET /runs/{id}/attach/holder` | HTTP route; the old path is still mounted |
+| `POST /runs/{id}/attach-ticket` | `POST /runs/{id}/attach/ticket` | HTTP route; the old path is still mounted |
+| `POST /runs/{id}/profile` | `POST /runs/{id}/profile/synthesize` | HTTP route; the old path is still mounted |
 | Helm `userDrives.enabled` | Helm `drives.enabled` | Chart value, clean break (no alias); the chart refuses `userDrives.enabled=true` |
 | Helm `userDrives.reclaim.enabled` | Helm `drives.reclaim.enabled` | Chart value, clean break (no alias); never released under the old name |
 
