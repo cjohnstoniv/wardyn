@@ -39,7 +39,9 @@ const DryRunDatum = "dry_run"
 // it whole under "data", the way StampDelegation does.
 func StampDryRun(ctx context.Context, data json.RawMessage) json.RawMessage {
 	marked := DryRunFrom(ctx)
-	if !marked && !bytes.Contains(data, []byte(`"`+DryRunDatum+`"`)) {
+	// An escaped spelling of the key ("dry\u005frun") reads as the key too, so the quick exit needs
+	// neither the literal key nor any backslash.
+	if !marked && !bytes.Contains(data, []byte(`"`+DryRunDatum+`"`)) && bytes.IndexByte(data, '\\') < 0 {
 		return data
 	}
 	m := map[string]json.RawMessage{}
