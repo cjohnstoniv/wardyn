@@ -4340,7 +4340,10 @@ jobs:
   # protection layer already tells its author. A push run on main blocks
   # nothing and, until now, told nobody: same gap nightly.yml's
   # notify-new-lanes closed for the nightly lanes, reused here for this
-  # workflow's own push trigger. Needs every job so a failure anywhere in the
+  # workflow's own push trigger. Needs every job that can run on a push to main
+  # (all but the pull-request-only jobs, macos-xcode-27, which is informational,
+  # and test-pg-shard and gates-staticcheck, whose results test-pg and staticcheck
+  # carry; scripts/test-repo-guards.sh pins the list) so a failure anywhere in the
   # run trips it; scoped to push-to-main only (`if:`, not the trigger list) so
   # a red PR or merge-queue run never opens one.
   main-red:
@@ -4376,6 +4379,14 @@ jobs:
       - gates
       - staticcheck
       - dco
+      - cross-os
+      - vm
+      - vm-conformance
+      - macos
+      - conformance-k8s-agent-sandbox
+      - go-modules
+      - go-gate-tools
+      - go-cache-prune
     if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     timeout-minutes: 10
