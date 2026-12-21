@@ -176,7 +176,7 @@ Three mechanisms, on top of the per-job Go cache and the single race + coverage 
    | `ui` | `ui/**`, the `Makefile`, [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | `ui` (whole vitest suite, or only the files that read outside `ui/`) |
    | `images` | a `backend` path other than a Go `*_test.go` file | the ten `trivy (<image>)` jobs (then narrowed per image by `image-scope`, below) |
    | `notices` | `images`, [`ui/package.json`](../ui/package.json), [`ui/pnpm-lock.yaml`](../ui/pnpm-lock.yaml), `THIRD-PARTY-NOTICES.md` | `notices` |
-| `macos` | a path the macOS VM helper, its guest agent or the macOS runner package builds from (`internal/macvm/`, `internal/rfbauth/`, `cmd/wardyn-runnerd/`, `go.mod` and the like; the list is in the `changes` job) | `macos`, `macos-xcode-27` |
+   | `macos` | a path the macOS VM helper, its guest agent or the macOS runner package builds from (`internal/macvm/`, `internal/rfbauth/`, `cmd/wardyn-runnerd/`, `go.mod` and the like; the list is in the `changes` job) | `macos`, `macos-xcode-27` |
 
    - A path that matches no earlier rule counts as backend, so a new directory runs everything until someone classifies it.
    - A push, a merge queue run, a pull request from a `train/*` branch and a pull request into `release/*` always run everything.

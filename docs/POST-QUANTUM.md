@@ -5,11 +5,12 @@
 - Every row separates **configured policy** from **observed evidence**. Wardyn offers hybrid post-quantum key exchange (X25519MLKEM768 and two NIST-curve hybrids) and, where the build allows, hybrid Ed25519 plus ML-DSA-87 audit checkpoints. Certificates and several signatures stay classical.
 
 > [!NOTE]
-> The table below has one row per link in the code's posture list (`internal/pqposture`), and `TestPostQuantumPage_MatchesPosture` fails when the page and the code disagree on which links exist. The live values for a running deployment come from `GET /api/v1/post-quantum/posture` and `wardyn doctor`.
+> The table below has one row per link in the code's posture list (`internal/pqposture`), and `TestPostQuantumPage_MatchesPosture` fails when the page and the code disagree on which links exist. The live values for a running deployment come from `GET /api/v1/post-quantum/posture` and `wardyn doctor`. `wardyn-peers` is wardynd's internal listener, the decision-sink session and a replica's dial. It excludes `wardyn-runnerd`'s session to the organisation.
 
 ## Capability table
 
 Defaults shown: a standard build that can sign ML-DSA, `egress.tls.post_quantum: report`, `WARDYN_SSH_POST_QUANTUM=report`, the SSH gateway on. With `require` on egress the egress rows change as the sections below say. With the SSH gateway off the row reads disabled. The audit row states what this process can do, not which checkpoint type it is writing now.
+
 
 | ID | Link | Configured policy | Observed evidence | Classical parts that remain |
 |---|---|---|---|---|
@@ -110,7 +111,7 @@ Defaults shown: a standard build that can sign ML-DSA, `egress.tls.post_quantum:
 
 ### How do I require post-quantum TLS?
 
-- See [Require hybrid post-quantum TLS on egress](#require-hybrid-post-quantum-tls-on-egress). Internal links already require it.
+- See [Require hybrid post-quantum TLS on egress](#require-hybrid-post-quantum-tls-on-egress). The links named in the first answer already require it.
 - The cost of `require` on egress is reachability: only hosts the proxy terminates stay open over CONNECT.
 
 ### Does a hybrid group mean the traffic is protected against a quantum computer?

@@ -85,9 +85,11 @@ wardyn run ssh <id> --json                                   # -> {"host","port"
   forwards) draw from the **same** per-run cap,
   [`WARDYN_SSH_MAX_SESSIONS_PER_RUN`](ENV.md#wardyn_ssh_max_sessions_per_run)
   (default `8`), so an editor holding open a shell, an sftp session and six
-  `-L` forwards has used the whole budget.
-- A ninth channel of any kind is refused, not queued.
-- `wardyn-sync` has its own cap of `2`; a `session` channel over the shared cap may only become one.
+  active forwarded connections has used the whole budget. An idle `-L` listener
+  holds nothing; each connection through it does.
+- At the default, a ninth simultaneous use of the shared budget is refused, not queued.
+- `wardyn-sync` has its own cap of `2`. A `session` channel over the shared cap is
+  accepted while a sync slot is free, and may only become one; any other use of it is refused.
 - **Under SSO, register the key as yourself.** Authorization is owner-only
   ([SSH.md](SSH.md)): the run has to be created by the **same principal** that registered
   the key.
