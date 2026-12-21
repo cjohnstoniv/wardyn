@@ -111,7 +111,7 @@ Defaults shown: a standard build that can sign ML-DSA, `egress.tls.post_quantum:
 
 ### How do I require post-quantum TLS?
 
-- See [Require hybrid post-quantum TLS on egress](#require-hybrid-post-quantum-tls-on-egress). The links named in the first answer already require it.
+- See [Require hybrid post-quantum TLS on egress](#require-hybrid-post-quantum-tls-on-egress). The three `wardyn-peers` links already require it.
 - The cost of `require` on egress is reachability: only hosts the proxy terminates stay open over CONNECT.
 
 ### Does a hybrid group mean the traffic is protected against a quantum computer?
