@@ -60,3 +60,21 @@ func TestNoteHeldChanges(t *testing.T) {
 		}
 	}
 }
+
+// TestGovernanceSetRefusesABadNoteBeforeTheApply: a --reason or --ticket the server would refuse exits 2
+// before any request, so the apply is never made with a note that cannot be written.
+func TestGovernanceSetRefusesABadNoteBeforeTheApply(t *testing.T) {
+	file := writeGovernanceFile(t, sdk.GovernanceDocument{})
+	for _, flags := range [][]string{
+		{"--reason", strings.Repeat("x", 501)},
+		{"--reason", "two\nlines"},
+		{"--ticket", strings.Repeat("t", 129)},
+		{"--ticket", "INC-1\nINC-2"},
+	} {
+		cs := newCmdServer(t, http.StatusOK, nil)
+		_, _, err := runGovernance(t, cs.URL, append([]string{"set", file}, flags...)...)
+		if err == nil || exitCodeFor(err) != 2 || len(cs.reqs) != 0 {
+			t.Errorf("%v: err %v (exit %d), %d requests; want exit 2 and none", flags, err, exitCodeFor(err), len(cs.reqs))
+		}
+	}
+}
