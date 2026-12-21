@@ -340,19 +340,43 @@ func TestReadPoolLimitsRefusesAnAmbiguousFile(t *testing.T) {
 	}
 }
 
-// A total given alone is checked against the runner's own per-run amount, not a placeholder: a total CPU below
-// 1 passes when the runner's per-run CPU fits under it.
-func TestRunnerSetTotalAloneUsesTheRunnersPerRun(t *testing.T) {
+// A total given alone is checked against the runner's own per-run amount and sent with the rest of its set;
+// a CPU below the server's minimum is refused before any write.
+func TestRunnerSetTotalAloneAndCPUMinimum(t *testing.T) {
 	desk := sdk.RunnerView{ID: uuid.New(), Name: "desk-3", State: types.RunnerClaimed, Kind: types.RunnerKindSelfHosted,
 		Limits: &sdk.RunnerLimits{RunsAtOnce: 1, Total: sdk.RunnerAmounts{CPUMillis: 2000, MemoryMiB: 4096, DiskMiB: 10240},
-			PerRun: sdk.RunnerAmounts{CPUMillis: 250, MemoryMiB: 1024, DiskMiB: 1024}}}
-	srv := newLimitsServer(t, desk, sdk.RemoteRunnerView{RemoteRunner: types.RemoteRunner{ID: "unused", Name: "unused"}}, sdk.RunnerPool{})
-	if _, err := execCmdCapture(t, "--url", srv.URL, "--token", "t", "runner", "set", "desk-3", "--total-cpu", "0.5"); err != nil {
-		t.Fatalf("--total-cpu 0.5 over a 0.25 per-run CPU: %v", err)
+			PerRun: sdk.RunnerAmounts{CPUMillis: 1000, MemoryMiB: 1024, DiskMiB: 1024}}}
+	remote := sdk.RemoteRunnerView{RemoteRunner: types.RemoteRunner{ID: "sandbox-cluster", Name: "sandbox-cluster", Revision: 3,
+		Limits: &sdk.RunnerLimits{RunsAtOnce: 2, Total: sdk.RunnerAmounts{CPUMillis: 8000, MemoryMiB: 16384, DiskMiB: 102400},
+			PerRun: sdk.RunnerAmounts{CPUMillis: 2000, MemoryMiB: 4096, DiskMiB: 20480}}}}
+	srv := newLimitsServer(t, desk, remote, sdk.RunnerPool{})
+	run := func(args ...string) error {
+		_, err := execCmdCapture(t, append([]string{"--url", srv.URL, "--token", "t", "runner", "set"}, args...)...)
+		return err
+	}
+	if err := run("desk-3", "--total-cpu", "1.5"); err != nil {
+		t.Fatalf("--total-cpu 1.5 over a 1 CPU per-run limit: %v", err)
 	}
 	var sent types.RunnerUpdateRequest
-	if err := json.Unmarshal([]byte(srv.wrote()["PUT /api/v1/me/runners/"+desk.ID.String()]), &sent); err != nil || sent.Limits == nil || sent.Limits.Total.CPUMillis != 500 {
-		t.Fatalf("sent %+v, %v; want total CPU 500 millis", sent, err)
+	if err := json.Unmarshal([]byte(srv.wrote()["PUT /api/v1/me/runners/"+desk.ID.String()]), &sent); err != nil || sent.Limits == nil {
+		t.Fatalf("sent %+v, %v", sent, err)
+	}
+	want := *desk.Limits
+	want.Total.CPUMillis = 1500
+	if *sent.Limits != want {
+		t.Fatalf("sent %+v, want %+v", *sent.Limits, want)
+	}
+	for _, args := range [][]string{
+		{"desk-3", "--total-cpu", "0.5"},
+		{"desk-3", "--per-run-cpu", "0.5"},
+		{"sandbox-cluster", "--per-run-cpu", "0.5"},
+	} {
+		if err := run(args...); err == nil {
+			t.Errorf("%v was accepted", args)
+		}
+		if w := srv.wrote(); len(w) != 0 {
+			t.Errorf("%v wrote %v before refusing", args, w)
+		}
 	}
 }
 

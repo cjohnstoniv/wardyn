@@ -189,6 +189,10 @@ func runnerSetCmd(client clientFn) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// The server's own check, so an amount below its minimum is refused before the write.
+			if err := l.Validate(types.RunnerMaxRunsCeiling); err != nil {
+				return err
+			}
 			v, err := c.SetMyRunnerLimits(cmd.Context(), *ref.self, l)
 			if err != nil {
 				return err
@@ -218,7 +222,11 @@ func setRemoteLimits(cmd *cobra.Command, c *sdk.Client, id string, limits *limit
 	if err != nil {
 		return err
 	}
-	v, err := c.UpdateRemoteRunner(cmd.Context(), id, sdk.UpdateRemoteRunnerRequest{Revision: rr.Revision, Limits: &l})
+	req := sdk.UpdateRemoteRunnerRequest{Revision: rr.Revision, Limits: &l}
+	if err := req.Validate(); err != nil {
+		return err
+	}
+	v, err := c.UpdateRemoteRunner(cmd.Context(), id, req)
 	if err != nil {
 		return err
 	}
@@ -277,9 +285,8 @@ func proposedLimitFlags(reported *sdk.RunnerAmounts, why string, freeDiskGB int6
 }
 
 // roomyLimits is a limit set no flag can be refused against for being past it: the flags' own checks
-// (a per-run amount past a total both given) run on it before any request. Its per-run amounts are zero, so a
-// total given alone is never compared with a per-run amount the person did not set.
+// (a per-run amount past a total both given) run on it before any request.
 func roomyLimits() *sdk.RunnerLimits {
 	most := sdk.RunnerAmounts{CPUMillis: math.MaxInt32, MemoryMiB: math.MaxInt32, DiskMiB: math.MaxInt32}
-	return &sdk.RunnerLimits{RunsAtOnce: 1, Total: most}
+	return &sdk.RunnerLimits{RunsAtOnce: 1, Total: most, PerRun: sdk.RunnerAmounts{CPUMillis: 1000, MemoryMiB: 1, DiskMiB: 1024}}
 }
