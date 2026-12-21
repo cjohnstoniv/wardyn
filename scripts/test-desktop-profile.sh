@@ -855,6 +855,23 @@ member_run "${md}" down || fail "down no longer stops a member-mode install that
 grep -q 'compose.* down' "${md}/docker.log" || fail "down on a member-mode install with no secret.env never called compose down"
 echo "test-desktop-profile: member mode refuses the demo admin token PASS"
 
+# The wardynd pin is read in every line form compose accepts: the launcher's
+# exported value beats the env-file, so a form it missed ran :latest instead.
+for line in 'export WARDYN_WARDYND_IMAGE=ghcr.io/example/wardynd@sha256:bb' 'WARDYN_WARDYND_IMAGE = ghcr.io/example/wardynd@sha256:bb' \
+            'WARDYN_WARDYND_IMAGE: ghcr.io/example/wardynd@sha256:bb' 'WARDYN_WARDYND_IMAGE="ghcr.io/example/wardynd@sha256:bb"'; do
+  md="$(mktemp -d -p "${F185_TMP}")"; mkdir -p "${md}/bin"
+  printf '%s\n' "${line}" > "${md}/wardyn.env"
+  printf 'AGE-SECRET-KEY-1FAKE\n' > "${md}/age.key"
+  printf '#!/usr/bin/env bash\necho "$* image=${WARDYN_WARDYND_IMAGE-unset}" >> "%s/docker.log"\nexit 0\n' "${md}" > "${md}/bin/docker"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "${md}/bin/curl"
+  chmod +x "${md}/bin/docker" "${md}/bin/curl"; : > "${md}/docker.log"
+  timeout 30 env -u WARDYN_WARDYND_IMAGE -u WARDYN_USER_DESKTOP PATH="${md}/bin:${PATH}" \
+      DOCKER_HOST="unix:///nonexistent-pin.sock" WARDYN_MANAGED_DIR="${md}" "${DESKTOP_SH}" up >"${md}/out.log" 2>&1 || true
+  grep -q ' up -d .*image=ghcr.io/example/wardynd@sha256:bb$' "${md}/docker.log" \
+    || fail "envelope line '${line}' did not reach compose up as the wardynd pin: $(grep ' up -d ' "${md}/docker.log" | tail -1)"
+done
+echo "test-desktop-profile: wardynd image pin line forms PASS"
+
 # ── #2163: a plain uninstall that cannot stop the stack says so ──────────────
 #
 # install.sh runs as root and removes init files, so it is exercised from a copy
