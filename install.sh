@@ -120,7 +120,10 @@ mint_age_key() {
 # `die` inside the substitution surfaces as a non-zero status that the caller's
 # `set -e` acts on, and one guard cannot drift out of step with the other.
 mint_admin_token() {
-  mint_key=$(mint_age_key "an admin token")
+  # Checked here, not left to `set -e`: bash (unlike dash) clears errexit inside a
+  # command substitution, so `curl … | bash` would otherwise carry on and hash an
+  # empty key into sha256("")[0:48].
+  mint_key=$(mint_age_key "an admin token") || return 1
   TOKEN=$(printf '%s' "$mint_key" | sha256_hex | cut -c1-48)
   [ -n "$TOKEN" ] || die "could not derive this install's admin token"
   printf '%s' "$TOKEN"

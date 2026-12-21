@@ -220,13 +220,14 @@ EOF
 # ~/.wardyn.
 PATHX=""
 WHOMEX=""
+SHELLX=""
 run_install() {
   local bin="$1" home="$2"; shift 2
   local -a envx=(PATH="${PATHX:-${bin}:/usr/bin:/bin}" HOME="${home}" WARDYN_VERSION=v0.6.6 WARDYN_BUILD_CLAUDE_IMAGE=no)
   [ "${WHOMEX}" = none ] || envx+=(WARDYN_HOME="${home}/.wardyn")
   # NOTTY=1 runs it in a new session, so /dev/tty cannot be opened: the shape of
   # `curl … | sh` from a script, a container without -t, or CI.
-  ${NOTTY:+setsid -w} env -i "${envx[@]}" "$@" sh "${INSTALL}" > "${home}/install.out" 2>&1
+  ${NOTTY:+setsid -w} env -i "${envx[@]}" "$@" ${SHELLX:-sh} "${INSTALL}" > "${home}/install.out" 2>&1
 }
 
 # upgrade_fixture DIR [KEY=VALUE…] — a live 0.6.5-era install at DIR/home/.wardyn:
@@ -296,6 +297,20 @@ if run_install "${d}/bin" "${d}/home"; then
     fail "${t}" "token='${tok}' == sha256('')[0:48]='${EMPTY_SHA48}'"
   else pass "${t}"; fi
 else pass "${t} (script refused instead)"; fi
+
+# T3b — the same failure when the script is run by bash. bash clears errexit
+# inside a command substitution, so without the explicit check in
+# mint_admin_token the empty key was hashed and installed as the admin token.
+t="T3b admin token is never sha256(\"\") when the second docker run fails under bash"
+d="${WORK}/t3b"; make_stubs "${d}/bin" default; mkdir -p "${d}/home"; : > "${d}/bin/state/fail-second-run"
+SHELLX=bash
+if run_install "${d}/bin" "${d}/home"; then
+  tok="$(env_val "${d}/home/.wardyn/.env" WARDYN_ADMIN_TOKEN)"
+  if [ "${tok}" = "${EMPTY_SHA48}" ] || [ -z "${tok}" ]; then
+    fail "${t}" "token='${tok}' == sha256('')[0:48]='${EMPTY_SHA48}'"
+  else pass "${t}"; fi
+else pass "${t} (script refused instead)"; fi
+SHELLX=""
 
 # ── T4: .env must never exist world-readable ───────────────────────────────
 # `cat > .env` ran under the caller's umask (022 by default) and was chmod 600
