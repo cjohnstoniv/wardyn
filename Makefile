@@ -1990,7 +1990,9 @@ setup: ## One-command Wardyn: containerized (default) or host; builds, ups, open
 # (Team/compose mode is stopped with `make compose-down`.)
 stop-host: ## Stop the host-mode wardynd started by make setup (pidfile under ~/.wardyn)
 	@pid=$$(cat $$HOME/.wardyn/host-wardynd.pid 2>/dev/null); \
-	if [ -n "$$pid" ] && kill -0 $$pid 2>/dev/null; then \
+	cmd=$$([ -n "$$pid" ] && ps -p "$$pid" -o command= 2>/dev/null || true); \
+	case "$$cmd" in *wardynd*|*run-host.sh*) ours=1 ;; *) ours=0 ;; esac; \
+	if [ "$$ours" = 1 ] && kill -0 $$pid 2>/dev/null; then \
 	  kill $$pid && rm -f $$HOME/.wardyn/host-wardynd.pid && echo "Stopped host-mode wardynd (PID $$pid)."; \
 	else \
 	  echo "No running host-mode wardynd found (no live PID in ~/.wardyn/host-wardynd.pid)."; \
