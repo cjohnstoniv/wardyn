@@ -38,7 +38,7 @@ case "$1" in
         exit 0 ;;
       pull)
         echo "compose $*" >> "${state}/compose.log"
-        if [ -f "${state}/pull-fails" ]; then echo "failed to pull: no space left on device" >&2; exit 1; fi
+        if [ -f "${state}/pull-fails" ]; then : > "${state}/pull-failed"; echo "failed to pull: no space left on device" >&2; exit 1; fi
         exit 0 ;;
       logs) echo "wardynd | FATAL: migration 0060 failed: constraint violated"; exit 0 ;;
       *) exit 0 ;;
@@ -102,6 +102,14 @@ EOF
 state="$(dirname "$0")/state"
 echo "chmod $*" >> "${state}/chmod.log"
 exit 0
+EOF
+  # mv: the real one, except that with state/mv-fails present it fails once a pull has failed, which is when
+  # install.sh puts a saved .env back (every earlier mv, in the .env rewrite, still works).
+  cat > "${bin}/mv" <<'EOF'
+#!/usr/bin/env bash
+state="$(dirname "$0")/state"
+if [ -f "${state}/mv-fails" ] && [ -f "${state}/pull-failed" ]; then echo "mv: cannot move: no space left on device" >&2; exit 1; fi
+exec "$(PATH=/usr/bin:/bin command -v mv)" "$@"
 EOF
   case "${mode}" in
     no-sha256sum)

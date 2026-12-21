@@ -45,7 +45,8 @@ die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
 # env_get KEY [FILE] — the last uncommented KEY= value in FILE (default .env),
 # stripped of surrounding whitespace and ONE layer of matching quotes (the `\1`
-# back-reference is what keeps `"x'` from being unquoted). EVERY read of an
+# back-reference is what keeps `"x'` from being unquoted). A ` # comment` after the
+# closing quote, or after an unquoted value, is dropped first, as compose drops it. EVERY read of an
 # existing install's .env routes through here, because `KEY="value"` is a shape
 # docker compose accepts — it strips the quotes and the stack runs — so a reader
 # that tests the RAW line calls a quoted key ABSENT. That is how the upgrade
@@ -54,6 +55,8 @@ die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 env_get() {
   sed -n "s/^$1=//p" "${2:-.env}" 2>/dev/null | tail -1 \
     | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+          -e 's/^\(["'\'']\)\(.*\)\1[[:space:]][[:space:]]*#.*$/\2/' \
+          -e '/^["'\'']/!s/[[:space:]][[:space:]]*#.*$//' \
           -e 's/^\(["'\'']\)\(.*\)\1$/\2/' \
           -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
 }
@@ -323,7 +326,12 @@ if [ -f .env ]; then
   # what the stack actually runs; its tag stands in for the header, and an unreadable one is still just skipped.
   if [ -z "${INSTALLED}" ]; then
     pin=$(env_get WARDYN_WARDYND_IMAGE)
-    case "${pin}" in *:*) INSTALLED=${pin##*:} ;; esac
+    case "${pin}" in
+      *:*)
+        # Only a tag in the release grammar is a version; a custom tag (2026.01.01-local) or a registry port is not.
+        pin=${pin##*:}
+        if printf '%s' "${pin}" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$'; then INSTALLED=${pin#v}; fi ;;
+    esac
   fi
   say "Upgrading the install already in ${HOME_DIR}${INSTALLED:+ (${INSTALLED})} — if you have not taken a dump, Ctrl-C and take one:"
   say "  docker exec ${NS}-postgres pg_dump -U wardyn wardyn > wardyn-\$(date +%F).sql"
@@ -348,13 +356,15 @@ fi
 # An upgrade rewrites the compose file and the .env pins BEFORE `docker compose pull` has shown the new
 # images can be had. Keep the old pair so a failed pull puts them back (see the pull below) instead of
 # leaving .env claiming a release the box is not running.
-PREV_ENV=""; PREV_COMPOSE=""
-trap 'rm -f "${PREV_ENV}" "${PREV_COMPOSE}"' EXIT
+PREV_ENV=""; PREV_COMPOSE=""; COMPOSE_ABSENT=""; KEEP_PREV=""
+trap '[ -n "${KEEP_PREV}" ] || rm -f "${PREV_ENV}" "${PREV_COMPOSE}"' EXIT
 if [ -f .env ]; then
-  PREV_ENV=$(mktemp .env.prev.XXXXXX) && cp .env "${PREV_ENV}" || die "could not keep a copy of ${HOME_DIR}/.env"
+  PREV_ENV=$(mktemp .env.prev.XXXXXX) && cp -p .env "${PREV_ENV}" || die "could not keep a copy of ${HOME_DIR}/.env"
   if [ -f docker-compose.yaml ]; then
-    PREV_COMPOSE=$(mktemp docker-compose.prev.XXXXXX) && cp docker-compose.yaml "${PREV_COMPOSE}" \
+    PREV_COMPOSE=$(mktemp docker-compose.prev.XXXXXX) && cp -p docker-compose.yaml "${PREV_COMPOSE}" \
       || die "could not keep a copy of ${HOME_DIR}/docker-compose.yaml"
+  else
+    COMPOSE_ABSENT=1
   fi
 fi
 
@@ -452,24 +462,29 @@ else
   # pointing at ghcr.io/<owner>/ are bumped, so an operator who REPOINTED a
   # known name at their own registry keeps that too; a published row the file
   # never had (0.6.x seeded no claude-code) is added.
-  # A trailing ` # comment` on the line is not part of the map (compose drops it), so cut it
-  # before judging the shape; otherwise a working line is read as "not an object" and wiped.
-  images=$(env_get WARDYN_AGENT_IMAGES | sed 's/}[[:space:]]*#.*$/}/')
+  # A value that is not a JSON object is left exactly as the operator wrote it: there is no map to merge
+  # into, and replacing it would delete whatever it said. Only an absent or empty value starts from {}.
+  images=$(env_get WARDYN_AGENT_IMAGES)
   case "$(printf '%s' "${images}" | tr -d '[:space:]')" in
-    '{'*'}') ;;
-    *) images='{}' ;;   # absent, or not an object at all — every row is missing
+    '{'*'}') images_ok=1 ;;
+    '') images='{}'; images_ok=1 ;;
+    *) images_ok="" ;;
   esac
-  for row in ${AGENT_IMAGE_ROWS}; do
-    name=${row%%:*}; img="ghcr.io/${REPO%/*}/${row#*:}:${SEMVER}"
-    if printf '%s' "${images}" | grep -q "\"${name}\"[[:space:]]*:[[:space:]]*\"ghcr\.io/${REPO%/*}/"; then
-      images=$(printf '%s' "${images}" \
-        | sed "s|\"${name}\"[[:space:]]*:[[:space:]]*\"ghcr\.io/${REPO%/*}/[^\"]*\"|\"${name}\":\"${img}\"|")
-    elif ! printf '%s' "${images}" | grep -q "\"${name}\"[[:space:]]*:"; then
-      images=$(printf '%s' "${images}" | sed "s|^{[[:space:]]*|{\"${name}\":\"${img}\",|")
-    fi
-  done
-  # …which leaves `{"a":"b",}` when the map started out empty.
-  env_set WARDYN_AGENT_IMAGES "$(printf '%s' "${images}" | sed 's|,[[:space:]]*}$|}|')"
+  if [ -n "${images_ok}" ]; then
+    for row in ${AGENT_IMAGE_ROWS}; do
+      name=${row%%:*}; img="ghcr.io/${REPO%/*}/${row#*:}:${SEMVER}"
+      if printf '%s' "${images}" | grep -q "\"${name}\"[[:space:]]*:[[:space:]]*\"ghcr\.io/${REPO%/*}/"; then
+        images=$(printf '%s' "${images}" \
+          | sed "s|\"${name}\"[[:space:]]*:[[:space:]]*\"ghcr\.io/${REPO%/*}/[^\"]*\"|\"${name}\":\"${img}\"|")
+      elif ! printf '%s' "${images}" | grep -q "\"${name}\"[[:space:]]*:"; then
+        images=$(printf '%s' "${images}" | sed "s|^{[[:space:]]*|{\"${name}\":\"${img}\",|")
+      fi
+    done
+    # …which leaves `{"a":"b",}` when the map started out empty.
+    env_set WARDYN_AGENT_IMAGES "$(printf '%s' "${images}" | sed 's|,[[:space:]]*}$|}|')"
+  else
+    say "WARDYN_AGENT_IMAGES in ${HOME_DIR}/.env is not a JSON object, so it was left as it is — add the published agent images to it yourself"
+  fi
   # WARDYN_PORT is read ONCE, on the FRESH branch, where it seeds WARDYN_UP_PORT.
   # This branch deliberately rewrites only the version-derived lines, so the
   # published port keeps coming from .env — which means an operator who set
@@ -535,10 +550,23 @@ SSH_LISTEN=$(env_get WARDYN_SSH_LISTEN)
 
 say "Pulling images (by tag — this script verifies no signature)"
 if ! { docker compose pull --quiet 2>/dev/null || docker compose pull; }; then
-  # Nothing has been started, so put the files an upgrade rewrote back as they were (`cat >` keeps their modes).
-  [ -z "${PREV_ENV}" ] || cat "${PREV_ENV}" > .env
-  [ -z "${PREV_COMPOSE}" ] || cat "${PREV_COMPOSE}" > docker-compose.yaml
-  die "could not pull the images for ${VERSION}.${PREV_ENV:+ ${HOME_DIR}/.env and docker-compose.yaml are back as they were, so the install still describes what is running.}"
+  # Nothing has been started. Put each rewritten file back by renaming its saved copy over it (the copy is in
+  # the same directory, so the rename cannot leave a half-written file); a copy that could not be put back stays.
+  msg="could not pull the images for ${VERSION}."
+  kept=""
+  if [ -n "${PREV_ENV}" ]; then
+    if mv -f "${PREV_ENV}" .env; then PREV_ENV=""; msg="${msg} ${HOME_DIR}/.env is back as it was."; else kept="${kept} ${PWD}/${PREV_ENV}"; fi
+  fi
+  if [ -n "${PREV_COMPOSE}" ]; then
+    if mv -f "${PREV_COMPOSE}" docker-compose.yaml; then PREV_COMPOSE=""; msg="${msg} docker-compose.yaml is back as it was."; else kept="${kept} ${PWD}/${PREV_COMPOSE}"; fi
+  elif [ -n "${COMPOSE_ABSENT}" ]; then
+    if rm -f docker-compose.yaml; then msg="${msg} Removed the docker-compose.yaml this run fetched (there was none before)."; else kept="${kept} (could not remove the fetched ${PWD}/docker-compose.yaml)"; fi
+  fi
+  if [ -n "${kept}" ]; then
+    KEEP_PREV=1
+    die "${msg} Could NOT put everything back; what is left:${kept}. Restore from those before anything else."
+  fi
+  die "${msg}"
 fi
 # `docker compose pull` resolves only the three default-profile services. The
 # proxy sidecar (WARDYN_PROXY_IMAGE) and the three agent images the .env above

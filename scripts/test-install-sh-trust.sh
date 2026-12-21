@@ -340,22 +340,6 @@ if run_install "${d}/bin" "${d}/home"; then
   else pass "${t}"; fi
 else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
 
-# A trailing inline comment on the map line is not part of the map: the merge must still see an object,
-# not read the line as malformed and replace the operator's rows with the published three.
-t="T10b upgrade merges WARDYN_AGENT_IMAGES when the line ends in an inline comment"
-d="${WORK}/t10b"; upgrade_fixture "${d}" 'WARDYN_UP_PORT=8080' \
-  'WARDYN_AGENT_IMAGES={"claude-code":"registry.corp.example/team/agent-claude-code:1","vscode":"registry.corp.example/wardyn/agent-vscode:2.1"} # ours'
-if run_install "${d}/bin" "${d}/home"; then
-  v="$(env_val "${d}/home/.wardyn/.env" WARDYN_AGENT_IMAGES)"
-  if [[ "${v}" != *'"vscode":"registry.corp.example/wardyn/agent-vscode:2.1"'* ]]; then
-    fail "${t}" "the operator's vscode image was deleted: ${v}"
-  elif [[ "${v}" != *'"claude-code":"registry.corp.example/team/agent-claude-code:1"'* ]]; then
-    fail "${t}" "the operator's claude-code pin was replaced: ${v}"
-  elif ls -a "${d}/home/.wardyn" | grep -q 'prev'; then
-    fail "${t}" "the upgrade left its safety copies behind: $(ls -a "${d}/home/.wardyn" | tr '\n' ' ')"
-  else pass "${t}"; fi
-else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
-
 # ── T11: the banner describes the install, not the invocation ──────────────
 # The upgrade branch leaves the ports in .env untouched BY DESIGN, and the
 # banner printed ${WARDYN_PORT:-8080} — the process environment — so the
@@ -379,15 +363,6 @@ if run_install "${d}/bin" "${d}/home"; then
   adv="$(env_val "${d}/home/.wardyn/.env" WARDYN_SSH_ADVERTISE)"
   if [ "${adv}" = "127.0.0.1:2223" ]; then pass "${t}"
   else fail "${t}" "WARDYN_SSH_ADVERTISE='${adv}' while .env publishes WARDYN_SSH_PORT=2223"; fi
-else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
-
-# An operator who turned the gateway off by commenting the line out must not get it back on an upgrade.
-t="T12b upgrade does not re-enable an SSH listener the operator commented out"
-d="${WORK}/t12b"; upgrade_fixture "${d}" 'WARDYN_UP_PORT=8080' '# WARDYN_SSH_LISTEN=:2222'
-if run_install "${d}/bin" "${d}/home"; then
-  if grep -qE '^WARDYN_SSH_LISTEN=' "${d}/home/.wardyn/.env"; then
-    fail "${t}" "WARDYN_SSH_LISTEN was appended over the commented-out line: $(grep -n WARDYN_SSH_LISTEN "${d}/home/.wardyn/.env" | tr '\n' ' ')"
-  else pass "${t}"; fi
 else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
 
 # ── T13: a quoted value is a value ─────────────────────────────────────────
@@ -519,24 +494,6 @@ sed -i '1s/v0\.6\.5/v0.6.6/' "${d}/home/.wardyn/.env"
 if run_install "${d}/bin" "${d}/home"; then pass "${t}"
 else fail "${t}" "refused a same-version re-run: $(grep -m1 -i downgrade "${d}/home/install.out" || tail -1 "${d}/home/install.out")"; fi
 
-# The refusal must not depend on the header comment, which the file itself says is safe to edit: with the
-# header line gone, the wardynd image pin carries the installed version.
-t="T17/header a downgrade is refused when the .env header comment is gone"
-d="${WORK}/t17-noheader"; make_stubs "${d}/bin" default; mkdir -p "${d}/home/.wardyn"
-cat > "${d}/home/.wardyn/.env" <<EOF
-WARDYN_AGE_KEY=AGE-SECRET-KEY-1STUBNEWQPZRY9X8GF2TVDW0S3JN54KHCE6MUA7LQPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L
-WARDYN_ADMIN_TOKEN=a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718
-WARDYN_WARDYND_IMAGE=ghcr.io/cjohnstoniv/wardynd:0.7.0
-EOF
-cp "${d}/home/.wardyn/.env" "${d}/env.before"
-if run_install "${d}/bin" "${d}/home"; then
-  fail "${t}" "install.sh pinned a 0.7.0 install back to 0.6.6 images because line 1 was not the generated header"
-elif ! grep -qi 'downgrade' "${d}/home/install.out"; then
-  fail "${t}" "died for an unrelated reason: $(tail -1 "${d}/home/install.out")"
-elif ! cmp -s "${d}/home/.wardyn/.env" "${d}/env.before"; then
-  fail "${t}" "the refusal still rewrote .env"
-else pass "${t}"; fi
-
 # A release candidate is older than the final release of the same numbers, and rc.N is older than rc.M for N < M.
 t="T17/rc a release candidate over its own final release is a downgrade"
 d="${WORK}/t17-rc-final"; upgrade_fixture "${d}" 'WARDYN_UP_PORT=8080'
@@ -580,29 +537,6 @@ if run_install "${d}/bin" "${d}/home"; then
     fail "${t}" "told a first-time installer to dump a database that does not exist: $(grep -m1 pg_dump "${out}")"
   else pass "${t}"; fi
 else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
-
-# ── T18b: a failed pull leaves the upgrade as it was ───────────────────────
-# The upgrade rewrites the compose file and the .env pins before `docker compose pull`. A pull that failed
-# (disk full, rate limit, a mirror without the tag) left .env claiming the new release while the box still
-# ran the old containers, and the downgrade refusal then blocked the way back.
-t="T18b a failed pull restores .env and docker-compose.yaml and leaves no copies behind"
-d="${WORK}/t18b"; upgrade_fixture "${d}" 'WARDYN_UP_PORT=8080' 'WARDYN_WARDYND_IMAGE=ghcr.io/cjohnstoniv/wardynd:0.6.5'
-: > "${d}/bin/state/pull-fails"
-printf 'services: {wardynd: {image: "the v0.6.5 compose file"}}\n' > "${d}/home/.wardyn/docker-compose.yaml"
-cp "${d}/home/.wardyn/.env" "${d}/env.before"; cp "${d}/home/.wardyn/docker-compose.yaml" "${d}/compose.before"
-if run_install "${d}/bin" "${d}/home"; then
-  fail "${t}" "install.sh went on after docker compose pull failed"
-elif ! grep -q 'could not pull' "${d}/home/install.out"; then
-  fail "${t}" "died for an unrelated reason: $(tail -1 "${d}/home/install.out")"
-elif ! cmp -s "${d}/home/.wardyn/.env" "${d}/env.before"; then
-  fail "${t}" ".env still names the new release: $(diff "${d}/env.before" "${d}/home/.wardyn/.env" | tr '\n' ' ')"
-elif ! cmp -s "${d}/home/.wardyn/docker-compose.yaml" "${d}/compose.before"; then
-  fail "${t}" "docker-compose.yaml was left at the new tag's"
-elif [ "$(stat -c %a "${d}/home/.wardyn/.env")" != 600 ]; then
-  fail "${t}" ".env mode is $(stat -c %a "${d}/home/.wardyn/.env"), want 600"
-elif ls -a "${d}/home/.wardyn" | grep -q 'prev'; then
-  fail "${t}" "a copy was left behind: $(ls -a "${d}/home/.wardyn" | tr '\n' ' ')"
-else pass "${t}"; fi
 
 # ── T19: "Pulling images" says which images it did not pull and that it checks no signature ─────────
 # `docker compose pull` resolves only the three default-profile services. The

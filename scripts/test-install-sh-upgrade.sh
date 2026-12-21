@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# Copyright 2025 The Wardyn Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Upgrade-path cases for the root install.sh, run on the stub toolchain in scripts/lib/install-sh-stubs.sh
+# (no docker, no network, no root), beside scripts/test-install-sh-trust.sh:
+#   T10b-d  the WARDYN_AGENT_IMAGES merge with a trailing comment, a quoted value and a value that is no object
+#   T12b    a commented-out WARDYN_SSH_LISTEN is not turned back on
+#   T17/*   the downgrade refusal without the .env header, with custom tags and quoted pins
+#   T18b-d  a failed image pull puts .env and docker-compose.yaml back, keeps a copy it cannot put back,
+#           and does not claim a restore when there was no compose file
+# Exit 0 = every case held, 1 = at least one failed.
+set -u
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+INSTALL="${ROOT}/install.sh"
+[ -f "${INSTALL}" ] || { echo "install.sh not found at ${INSTALL}" >&2; exit 2; }
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "${WORK}"' EXIT
+FAILED=()
+PASSED=()
+SKIPPED=()
+
+pass() { PASSED+=("$1"); echo "PASS  $1"; }
+fail() { FAILED+=("$1"); echo "FAIL  $1 — $2"; }
+skip() { SKIPPED+=("$1"); echo "SKIP  $1 — $2"; }
+
+# shellcheck source=lib/install-sh-stubs.sh
+source "${ROOT}/scripts/lib/install-sh-stubs.sh"
+
+# A trailing inline comment on the map line is not part of the map: the merge must still see an object,
+# not read the line as malformed and replace the operator's rows with the published three.
+t="T10b upgrade merges WARDYN_AGENT_IMAGES when the line ends in an inline comment"
+d="${WORK}/t10b"; upgrade_fixture "${d}" 'WARDYN_UP_PORT=8080' \
+  'WARDYN_AGENT_IMAGES={"claude-code":"registry.corp.example/team/agent-claude-code:1","vscode":"registry.corp.example/wardyn/agent-vscode:2.1"} # ours'
+if run_install "${d}/bin" "${d}/home"; then
+  v="$(env_val "${d}/home/.wardyn/.env" WARDYN_AGENT_IMAGES)"
+  if [[ "${v}" != *'"vscode":"registry.corp.example/wardyn/agent-vscode:2.1"'* ]]; then
+    fail "${t}" "the operator's vscode image was deleted: ${v}"
+  elif [[ "${v}" != *'"claude-code":"registry.corp.example/team/agent-claude-code:1"'* ]]; then
+    fail "${t}" "the operator's claude-code pin was replaced: ${v}"
+  elif ls -a "${d}/home/.wardyn" | grep -q 'prev'; then
+    fail "${t}" "the upgrade left its safety copies behind: $(ls -a "${d}/home/.wardyn" | tr '\n' ' ')"
+  else pass "${t}"; fi
+else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
+
+# …and the same when the value is quoted, which compose accepts with a comment after the closing quote.
+t="T10c upgrade merges a quoted WARDYN_AGENT_IMAGES followed by a comment and keeps its custom row"
+d="${WORK}/t10c"; upgrade_fixture "${d}" 'WARDYN_UP_PORT=8080' \
+  "WARDYN_AGENT_IMAGES='{\"custom\":\"local/tool:1\",\"codex-cli\":\"ghcr.io/cjohnstoniv/agent-codex-cli:0.6.5\"}' # keep"
+if run_install "${d}/bin" "${d}/home"; then
+  v="$(env_val "${d}/home/.wardyn/.env" WARDYN_AGENT_IMAGES)"
+  if [[ "${v}" != *'"custom":"local/tool:1"'* ]]; then
+    fail "${t}" "the operator's custom row was deleted: ${v}"
+  elif [[ "${v}" != *'"codex-cli":"ghcr.io/cjohnstoniv/agent-codex-cli:0.6.6"'* ]]; then
+    fail "${t}" "codex-cli was not bumped: ${v}"
+  else pass "${t}"; fi
+else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
+
+# A value that is not a JSON object is left exactly as written, not replaced by the published rows.
+t="T10d upgrade leaves a WARDYN_AGENT_IMAGES that is not a JSON object untouched"
+d="${WORK}/t10d"; upgrade_fixture "${d}" 'WARDYN_UP_PORT=8080' 'WARDYN_AGENT_IMAGES=claude-code=local/agent:1'
+if run_install "${d}/bin" "${d}/home"; then
+  v="$(env_val "${d}/home/.wardyn/.env" WARDYN_AGENT_IMAGES)"
+  if [ "${v}" = "claude-code=local/agent:1" ]; then pass "${t}"; else fail "${t}" "the value was rewritten: ${v}"; fi
+else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
+
+# An operator who turned the gateway off by commenting the line out must not get it back on an upgrade.
+t="T12b upgrade does not re-enable an SSH listener the operator commented out"
+d="${WORK}/t12b"; upgrade_fixture "${d}" 'WARDYN_UP_PORT=8080' '# WARDYN_SSH_LISTEN=:2222'
+if run_install "${d}/bin" "${d}/home"; then
+  if grep -qE '^WARDYN_SSH_LISTEN=' "${d}/home/.wardyn/.env"; then
+    fail "${t}" "WARDYN_SSH_LISTEN was appended over the commented-out line: $(grep -n WARDYN_SSH_LISTEN "${d}/home/.wardyn/.env" | tr '\n' ' ')"
+  else pass "${t}"; fi
+else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
+
+# The refusal must not depend on the header comment, which the file itself says is safe to edit: with the
+# header line gone, the wardynd image pin carries the installed version.
+t="T17/header a downgrade is refused when the .env header comment is gone"
+d="${WORK}/t17-noheader"; make_stubs "${d}/bin" default; mkdir -p "${d}/home/.wardyn"
+cat > "${d}/home/.wardyn/.env" <<EOF
+WARDYN_AGE_KEY=AGE-SECRET-KEY-1STUBNEWQPZRY9X8GF2TVDW0S3JN54KHCE6MUA7LQPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L
+WARDYN_ADMIN_TOKEN=a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718
+WARDYN_WARDYND_IMAGE=ghcr.io/cjohnstoniv/wardynd:0.7.0
+EOF
+cp "${d}/home/.wardyn/.env" "${d}/env.before"
+if run_install "${d}/bin" "${d}/home"; then
+  fail "${t}" "install.sh pinned a 0.7.0 install back to 0.6.6 images because line 1 was not the generated header"
+elif ! grep -qi 'downgrade' "${d}/home/install.out"; then
+  fail "${t}" "died for an unrelated reason: $(tail -1 "${d}/home/install.out")"
+elif ! cmp -s "${d}/home/.wardyn/.env" "${d}/env.before"; then
+  fail "${t}" "the refusal still rewrote .env"
+else pass "${t}"; fi
+
+# Without the header, only a tag in the release grammar counts as an installed version: a custom date tag is
+# skipped, not compared as 2026 > 0, and a quoted pin with a comment after it is read as its bare tag.
+t="T17/custom-tag a custom image tag without the header is not read as a version"
+d="${WORK}/t17-customtag"; make_stubs "${d}/bin" default; mkdir -p "${d}/home/.wardyn"
+cat > "${d}/home/.wardyn/.env" <<EOF
+WARDYN_AGE_KEY=AGE-SECRET-KEY-1STUBNEWQPZRY9X8GF2TVDW0S3JN54KHCE6MUA7LQPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L
+WARDYN_ADMIN_TOKEN=a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718
+WARDYN_WARDYND_IMAGE=registry.corp.example/wardynd:2026.01.01-local
+EOF
+if run_install "${d}/bin" "${d}/home"; then pass "${t}"
+else fail "${t}" "refused an upgrade over a custom tag: $(grep -m1 -i downgrade "${d}/home/install.out" || tail -1 "${d}/home/install.out")"; fi
+
+t="T17/quoted-rc a quoted release-candidate pin with a comment, without the header, is still compared"
+d="${WORK}/t17-quotedrc"; make_stubs "${d}/bin" default; mkdir -p "${d}/home/.wardyn"
+cat > "${d}/home/.wardyn/.env" <<EOF
+WARDYN_AGE_KEY=AGE-SECRET-KEY-1STUBNEWQPZRY9X8GF2TVDW0S3JN54KHCE6MUA7LQPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L
+WARDYN_ADMIN_TOKEN=a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718
+WARDYN_WARDYND_IMAGE="ghcr.io/cjohnstoniv/wardynd:0.6.6-rc.2" # pinned by hand
+EOF
+if run_install "${d}/bin" "${d}/home"; then pass "${t}"   # WARDYN_VERSION=v0.6.6, the final over its own rc
+else fail "${t}" "refused the final release over its own release candidate: $(grep -m1 -i downgrade "${d}/home/install.out" || tail -1 "${d}/home/install.out")"; fi
+
+t="T17/quoted-rc-older a quoted rc.2 pin with a comment refuses rc.1 of the same release"
+d="${WORK}/t17-quotedrc-older"; make_stubs "${d}/bin" default; mkdir -p "${d}/home/.wardyn"
+cat > "${d}/home/.wardyn/.env" <<EOF
+WARDYN_AGE_KEY=AGE-SECRET-KEY-1STUBNEWQPZRY9X8GF2TVDW0S3JN54KHCE6MUA7LQPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L
+WARDYN_ADMIN_TOKEN=a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718
+WARDYN_WARDYND_IMAGE="ghcr.io/cjohnstoniv/wardynd:0.6.6-rc.2" # pinned by hand
+EOF
+if run_install "${d}/bin" "${d}/home" WARDYN_VERSION=v0.6.6-rc.1; then fail "${t}" "moved a 0.6.6-rc.2 install back to 0.6.6-rc.1"
+elif ! grep -qi 'downgrade' "${d}/home/install.out"; then fail "${t}" "died for an unrelated reason: $(tail -1 "${d}/home/install.out")"
+else pass "${t}"; fi
+
+# ── T18b: a failed pull leaves the upgrade as it was ───────────────────────
+# The upgrade rewrites the compose file and the .env pins before `docker compose pull`. A pull that failed
+# (disk full, rate limit, a mirror without the tag) left .env claiming the new release while the box still
+# ran the old containers, and the downgrade refusal then blocked the way back.
+t="T18b a failed pull restores .env and docker-compose.yaml and leaves no copies behind"
+d="${WORK}/t18b"; upgrade_fixture "${d}" 'WARDYN_UP_PORT=8080' 'WARDYN_WARDYND_IMAGE=ghcr.io/cjohnstoniv/wardynd:0.6.5'
+: > "${d}/bin/state/pull-fails"
+printf 'services: {wardynd: {image: "the v0.6.5 compose file"}}\n' > "${d}/home/.wardyn/docker-compose.yaml"
+cp "${d}/home/.wardyn/.env" "${d}/env.before"; cp "${d}/home/.wardyn/docker-compose.yaml" "${d}/compose.before"
+env_mode="$(stat -c %a "${d}/home/.wardyn/.env")"; compose_mode="$(stat -c %a "${d}/home/.wardyn/docker-compose.yaml")"
+if run_install "${d}/bin" "${d}/home"; then
+  fail "${t}" "install.sh went on after docker compose pull failed"
+elif ! grep -q 'could not pull' "${d}/home/install.out"; then
+  fail "${t}" "died for an unrelated reason: $(tail -1 "${d}/home/install.out")"
+elif ! cmp -s "${d}/home/.wardyn/.env" "${d}/env.before"; then
+  fail "${t}" ".env still names the new release: $(diff "${d}/env.before" "${d}/home/.wardyn/.env" | tr '\n' ' ')"
+elif ! cmp -s "${d}/home/.wardyn/docker-compose.yaml" "${d}/compose.before"; then
+  fail "${t}" "docker-compose.yaml was left at the new tag's"
+elif [ "$(stat -c %a "${d}/home/.wardyn/.env")" != "${env_mode}" ] || [ "$(stat -c %a "${d}/home/.wardyn/docker-compose.yaml")" != "${compose_mode}" ]; then
+  fail "${t}" "a restored file's mode changed (.env ${env_mode} -> $(stat -c %a "${d}/home/.wardyn/.env"), compose ${compose_mode} -> $(stat -c %a "${d}/home/.wardyn/docker-compose.yaml"))"
+elif ls -a "${d}/home/.wardyn" | grep -q 'prev'; then
+  fail "${t}" "a copy was left behind: $(ls -a "${d}/home/.wardyn" | tr '\n' ' ')"
+else pass "${t}"; fi
+
+# If the saved .env cannot be put back, the saved copy is the only original left: it must stay, named in the message,
+# and the live .env must not be a half-written file.
+t="T18c a failed restore keeps the saved copy and says where it is"
+d="${WORK}/t18c"; upgrade_fixture "${d}" 'WARDYN_UP_PORT=8080' 'WARDYN_WARDYND_IMAGE=ghcr.io/cjohnstoniv/wardynd:0.6.5'
+: > "${d}/bin/state/pull-fails"; : > "${d}/bin/state/mv-fails"
+printf 'services: {wardynd: {image: "the v0.6.5 compose file"}}\n' > "${d}/home/.wardyn/docker-compose.yaml"
+cp "${d}/home/.wardyn/.env" "${d}/env.before"
+if run_install "${d}/bin" "${d}/home"; then
+  fail "${t}" "install.sh went on after docker compose pull failed"
+else
+  kept="$(ls -a "${d}/home/.wardyn" | grep '^\.env\.prev\.' | head -1)"
+  if [ -z "${kept}" ]; then
+    fail "${t}" "the saved .env was deleted although it could not be put back: $(ls -a "${d}/home/.wardyn" | tr '\n' ' ')"
+  elif ! cmp -s "${d}/home/.wardyn/${kept}" "${d}/env.before"; then
+    fail "${t}" "the kept copy is not the original .env"
+  elif ! grep -q "${kept}" "${d}/home/install.out"; then
+    fail "${t}" "the message does not name the kept copy ${kept}: $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"
+  elif grep -q '\.env is back as it was' "${d}/home/install.out"; then
+    fail "${t}" "claimed .env was restored when it was not"
+  else pass "${t}"; fi
+fi
+
+# An upgrade that had no docker-compose.yaml must not report one restored: the file this run fetched is removed instead.
+t="T18d a failed pull on an upgrade with no old compose file removes the fetched one and does not claim a restore"
+d="${WORK}/t18d"; upgrade_fixture "${d}" 'WARDYN_UP_PORT=8080' 'WARDYN_WARDYND_IMAGE=ghcr.io/cjohnstoniv/wardynd:0.6.5'
+: > "${d}/bin/state/pull-fails"
+cp "${d}/home/.wardyn/.env" "${d}/env.before"
+if run_install "${d}/bin" "${d}/home"; then
+  fail "${t}" "install.sh went on after docker compose pull failed"
+elif [ -e "${d}/home/.wardyn/docker-compose.yaml" ]; then
+  fail "${t}" "the compose file fetched for the new tag was left in place"
+elif grep -q 'docker-compose.yaml is back as it was' "${d}/home/install.out"; then
+  fail "${t}" "claimed a compose file was restored when there was none"
+elif ! cmp -s "${d}/home/.wardyn/.env" "${d}/env.before"; then
+  fail "${t}" ".env was not restored"
+else pass "${t}"; fi
+
+echo
+echo "passed=${#PASSED[@]} failed=${#FAILED[@]} skipped=${#SKIPPED[@]}"
+if [ "${#FAILED[@]}" -gt 0 ]; then
+  printf 'FAILED: %s\n' "${FAILED[@]}"
+  exit 1
+fi
+exit 0
