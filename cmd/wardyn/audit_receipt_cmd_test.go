@@ -376,6 +376,23 @@ func TestAuditReceiptCommands(t *testing.T) {
 	}
 }
 
+// --wait reads Retry-After as seconds or as an HTTP date, and keeps its default for one it cannot read.
+func TestReceiptWaitReadsRetryAfter(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	h := func(v string) http.Header { return http.Header{"Retry-After": {v}} }
+	for _, tc := range []struct {
+		hdr  http.Header
+		want time.Duration
+	}{
+		{h("7"), 7 * time.Second}, {h(now.Add(30 * time.Second).Format(http.TimeFormat)), 30 * time.Second},
+		{h("soon"), receiptWaitDefault}, {http.Header{}, receiptWaitDefault},
+	} {
+		if got := receiptWait(tc.hdr, now); got != tc.want {
+			t.Errorf("Retry-After %q = %v, want %v", tc.hdr.Get("Retry-After"), got, tc.want)
+		}
+	}
+}
+
 // A bundle is a file anyone can hand over: its format, actions and failure details are shown escaped, so
 // a line break cannot print a forged "verified" line and an escape sequence cannot repaint the verdict.
 func TestPrintVerifyReportEscapesTheBundlesText(t *testing.T) {

@@ -302,6 +302,7 @@ func TestRetryAfterIsHonouredAndCapped(t *testing.T) {
 	}{
 		{h("1"), time.Second}, {h("3"), 3 * time.Second}, {h("999"), maxRetryAfter},
 		{h("soon"), 7 * time.Millisecond}, {h("-4"), 7 * time.Millisecond}, {http.Header{}, 7 * time.Millisecond},
+		{h(time.Now().Add(time.Hour).UTC().Format(http.TimeFormat)), maxRetryAfter},
 	} {
 		if got := retryAfter(tc.hdr, 7*time.Millisecond); got != tc.want {
 			t.Errorf("Retry-After %q = %v, want %v", tc.hdr.Get("Retry-After"), got, tc.want)

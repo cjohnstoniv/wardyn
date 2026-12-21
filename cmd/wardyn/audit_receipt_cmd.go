@@ -13,12 +13,14 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 
 	"github.com/cjohnstoniv/wardyn/internal/auditreceipt"
+	"github.com/cjohnstoniv/wardyn/internal/retryafter"
 	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
@@ -35,6 +37,17 @@ const receiptWaitDefault = 5 * time.Second
 // receiptWaitFloor is the shortest pause --wait takes, whatever Retry-After says, so a zero never makes it
 // ask again with no pause.
 var receiptWaitFloor = time.Second
+
+// receiptWait is the pause before --wait asks again: Retry-After as seconds or an HTTP date, or
+// receiptWaitDefault when there is none or it cannot be read, and never under receiptWaitFloor.
+func receiptWait(h http.Header, now time.Time) time.Duration {
+	v := strings.TrimSpace(h.Get("Retry-After"))
+	d := retryafter.Parse(v, now)
+	if secs, err := strconv.Atoi(v); d == 0 && (err != nil || secs != 0) {
+		d = receiptWaitDefault
+	}
+	return max(d, receiptWaitFloor)
+}
 
 // writeAudit writes data to path whole or not at all, or to w when path is empty.
 func writeAudit(w io.Writer, path string, data []byte) error {
@@ -122,11 +135,7 @@ func auditReceiptCmd(client clientFn) *cobra.Command {
 				if !wait {
 					return fmt.Errorf("%w (the checkpoint covering it is not signed yet: retry with --wait)", err)
 				}
-				d := receiptWaitDefault
-				if s, convErr := strconv.Atoi(h.Get("Retry-After")); convErr == nil && s >= 0 {
-					d = time.Duration(s) * time.Second
-				}
-				d = max(d, receiptWaitFloor)
+				d := receiptWait(h, time.Now())
 				fmt.Fprintf(cmd.ErrOrStderr(), "waiting %s for the next checkpoint...\n", d)
 				select {
 				case <-time.After(d):

@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/retryafter"
 )
 
 // IdempotencyKeyHeader is the request header that makes a run create safe to repeat.
@@ -142,12 +144,15 @@ func proxyFailure(e *APIError) bool {
 	return false
 }
 
+// retryAfter reads Retry-After as seconds or an HTTP date. A zero of seconds is an immediate retry; an
+// unreadable or negative value, or a date already past, keeps fallback.
 func retryAfter(h http.Header, fallback time.Duration) time.Duration {
-	secs, err := strconv.Atoi(strings.TrimSpace(h.Get("Retry-After")))
-	if err != nil || secs < 0 {
+	v := strings.TrimSpace(h.Get("Retry-After"))
+	d := retryafter.Parse(v, time.Now())
+	if secs, err := strconv.Atoi(v); d == 0 && (err != nil || secs != 0) {
 		return fallback
 	}
-	return min(time.Duration(secs)*time.Second, maxRetryAfter)
+	return min(d, maxRetryAfter)
 }
 
 // honoursRunCreateKey reads /healthz for idempotent_run_create. Any failure reads as false.
