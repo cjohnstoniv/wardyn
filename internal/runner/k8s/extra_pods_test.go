@@ -37,7 +37,8 @@ const extraPodTestIP = "10.244.5.9"
 func installExtraPodReactor(cs *fake.Clientset) { installExtraPodStatusReactor(cs, true) }
 
 // installExtraPodStatusReactor reports every extra pod's containers Running at extraPodTestIP, and the pod Ready if ready.
-func installExtraPodStatusReactor(cs *fake.Clientset, ready bool) {
+// ips, when given, are the pod's addresses instead, the first its primary one.
+func installExtraPodStatusReactor(cs *fake.Clientset, ready bool, ips ...string) {
 	cs.PrependReactor("get", "pods", func(action clienttesting.Action) (bool, runtime.Object, error) {
 		ga, ok := action.(clienttesting.GetAction)
 		if !ok || !strings.HasPrefix(ga.GetName(), "wardyn-extra-") {
@@ -49,6 +50,12 @@ func installExtraPodStatusReactor(cs *fake.Clientset, ready bool) {
 		}
 		pod := obj.(*corev1.Pod).DeepCopy()
 		pod.Status.PodIP = extraPodTestIP
+		if len(ips) > 0 {
+			pod.Status.PodIP = ips[0]
+			for _, ip := range ips {
+				pod.Status.PodIPs = append(pod.Status.PodIPs, corev1.PodIP{IP: ip})
+			}
+		}
 		pod.Status.ContainerStatuses = statusesAllRunning(pod, nil)
 		if ready {
 			pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
@@ -299,6 +306,27 @@ func TestCreateSandbox_ProxiedExtraNotReadyGetsNoEndpoint(t *testing.T) {
 	}
 	if _, err := cs.DiscoveryV1().EndpointSlices(testNamespace).Get(context.Background(), extraSvcName(spec.RunID, 0), metav1.GetOptions{}); err == nil {
 		t.Error("the extra's EndpointSlice was written for a pod that never read Ready")
+	}
+}
+
+// On a dual-stack cluster an extra's pod whose primary address is IPv6 gets its IPv4 address in the slice of its IPv4
+// Service, not a refusal for the primary address's family.
+func TestCreateSandbox_ProxiedExtraDualStackTakesTheServiceFamily(t *testing.T) {
+	d, cs, f := newMCPTestDriver(t, Config{})
+	installProxyIPReactor(t, cs, "10.244.0.21")
+	installPodContainersReactor(t, cs, nil)
+	installExtraPodStatusReactor(cs, true, "fd00:10:244::9", extraPodTestIP)
+	spec := proxiedExtraSpec()
+	reserveProxiedExtras(t, d, f, &spec)
+	if _, err := d.CreateSandbox(context.Background(), spec); err != nil {
+		t.Fatalf("CreateSandbox: %v", err)
+	}
+	slice, err := cs.DiscoveryV1().EndpointSlices(testNamespace).Get(context.Background(), extraSvcName(spec.RunID, 0), metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("the extra's EndpointSlice: %v", err)
+	}
+	if len(slice.Endpoints) != 1 || !slices.Equal(slice.Endpoints[0].Addresses, []string{extraPodTestIP}) {
+		t.Errorf("endpoints %+v, want the extra pod's IPv4 address %s", slice.Endpoints, extraPodTestIP)
 	}
 }
 

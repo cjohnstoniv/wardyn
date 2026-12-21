@@ -207,10 +207,11 @@ func (d *Driver) startExtraPods(ctx context.Context, clock *startClock, ns strin
 		if err != nil {
 			return fmt.Errorf("k8s: proxied extra container %q is not Ready: %w", p.container, err)
 		}
-		if pod.Status.PodIP == "" {
+		ip := podIPOfFamily(pod, addressFamily(p.svc.Spec.ClusterIP)) // a dual-stack pod's address of the Service's family
+		if ip == "" {
 			return fmt.Errorf("k8s: proxied extra container %q is running with no pod address", p.container)
 		}
-		if err := d.writeMCPEndpoints(ctx, ns, p.svc, pod.Status.PodIP); err != nil {
+		if err := d.writeMCPEndpoints(ctx, ns, p.svc, ip); err != nil {
 			return err
 		}
 	}
