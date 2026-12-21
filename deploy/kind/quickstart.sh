@@ -81,7 +81,8 @@ NODE_HTTP_PORT=30080
 HTTP_PORT="${WARDYN_QUICKSTART_HTTP_PORT:-8080}"
 NODE_SSH_PORT=30022
 SSH_PORT="${WARDYN_QUICKSTART_SSH_PORT:-2222}"
-# Locally built, `kind load`ed images. No registry is involved anywhere here.
+# The Wardyn images are locally built and `kind load`ed, so no registry is involved for them;
+# Calico, the Postgres image and the kind node image still come from public registries.
 # The TAG is per cluster: a second cluster built from another tree must not
 # retag the images a first one's overlay reloads, so a walk cluster names its
 # own (the Azure DevOps profile uses kind-ado).
@@ -163,14 +164,18 @@ else
   # Non-default host ports render a temp copy of the checked-in config — the
   # hostPort lines are the only thing that varies; NodePorts stay pinned.
   KIND_CONFIG=deploy/kind/quickstart-kind-config.yaml
+  KIND_CONFIG_TMP=""
   if [[ "${HTTP_PORT}" != "8080" || "${SSH_PORT}" != "2222" ]]; then
-    KIND_CONFIG="$(mktemp)"
+    KIND_CONFIG_TMP="$(mktemp)"
+    KIND_CONFIG="${KIND_CONFIG_TMP}"
+    trap 'rm -f "${KIND_CONFIG_TMP}"' EXIT
     sed -e "s/hostPort: 8080\$/hostPort: ${HTTP_PORT}/" \
         -e "s/hostPort: 2222\$/hostPort: ${SSH_PORT}/" \
       deploy/kind/quickstart-kind-config.yaml > "${KIND_CONFIG}"
   fi
   kind create cluster --name "${CLUSTER}" \
     --config "${KIND_CONFIG}" --wait 90s
+  rm -f "${KIND_CONFIG_TMP}"
 fi
 
 step "installing Calico ${CALICO_VERSION} (kind's default CNI does not enforce NetworkPolicy)"
