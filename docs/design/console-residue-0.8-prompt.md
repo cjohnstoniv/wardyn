@@ -21,7 +21,7 @@ classification holds for this file and the mock:
 | §4 drives preview's dropped fields | **proposed** — the two new keys in this document |
 | §5 F049-mock, the drive editor's home-template rule | frozen as shipped (variant (a)); the owner rules Q13 — (a) or the losing (b) |
 | §5.1 the drives card's unloaded state | frozen as shipped — extra to the five, no new string |
-| §6 unsaved-changes guard | frozen as shipped — `model-access-prompt.md`'s sense, byte for byte |
+| §6 unsaved-changes guard | frozen as shipped at the time; the strings and hook signature below are superseded by `unsaved-guard-canon.md` and `lib/use-unsaved-guard.tsx` |
 
 ## 1. The audit liveness chip (`components/screens/audit.tsx`)
 
@@ -150,17 +150,16 @@ of the mirror rule above. The server's actual rule for it (`ManagedBackendReject
 `ShareBackendRejectsTemplate` together) is a third shape: `hash` is allowed, and is the default for an
 admin who would rather read the preview endpoint than the claim roster; `sub` is allowed too; only
 `email_local` is refused, because the static driver's identity check has no per-drive label to keep two
-claims from silently sharing one pre-created volume. The editor does not implement this third shape —
-`isManagedBackend` only covers `docker_volume`/`k8s_pvc`, so on `k8s_pvc_static` (offered on a k8s
-runner, `backendsFor`) the editor's `homeDisabled`/`pickBackend` read it as a share: `hash` is disabled
-and moved off, `email_local` is offered. That is the shipped editor blocking the server's recommended,
-default template and offering one the server 400s on. This is a known gap in the shipped editor, not a
-row neither variant can author; it is tracked as a follow-up (#808) rather than fixed in this document.
+claims from silently sharing one pre-created volume. When this document was written the editor did not
+implement this third shape: it read `k8s_pvc_static` as a share, disabled `hash` and offered
+`email_local`, blocking the server's recommended default template and offering one the server 400s on.
+That gap (#808) is fixed: the editor now asks `homeTemplateDisabled` (`lib/api/drives.ts`), which
+treats `k8s_pvc_static` as its own third case.
 
 Picking a backend moves an incompatible selection with it (`drive-editor.tsx#pickBackend`: a managed
 backend selects `hash`, a share backend moves off it). On `docker_volume`/`k8s_pvc`/`host_path` this
-means neither variant can author the row the server refuses; on `k8s_pvc_static`, per the gap above, it
-can. The API path, which `wardyn drive apply` and an older row meet, still gets the server's 400 under
+means neither variant can author the row the server refuses; on `k8s_pvc_static` the editor now follows
+the third shape above, so it cannot either. The API path, which `wardyn drive apply` and an older row meet, still gets the server's 400 under
 `SAVE_REFUSED_TITLE`. No new string either way.
 
 ### 5.1 Extra to the five: the drives card's unloaded state (`components/screens/setup/user-drives-card.tsx`)
@@ -179,9 +178,9 @@ claiming 'No drives yet.' — a confident empty state over an unloaded snapshot 
 | Populated (`counts.drives > 0`) | `DRIVES.TITLE` | `DRIVES.CARD_LEAD` | `DRIVES.CARD_OPEN` | `DRIVES.CARD_SUMMARY(CARD_DRIVES(n), CARD_ALLOCATIONS(m))` |
 | Empty (`counts.drives === 0`) | `DRIVES.TITLE` | `DRIVES.CARD_LEAD` | `DRIVES.CARD_OPEN` | `DRIVES.CARD_EMPTY` |
 
-## 6. The unsaved-changes guard (`lib/use-unsaved-guard.tsx`) — frozen as shipped
+## 6. The unsaved-changes guard (`lib/use-unsaved-guard.tsx`) — as first shipped
 
-Shipped for #217 ahead of this document. `UnsavedGuardProvider` wraps the shell
+Shipped for #217 ahead of this document. The current strings are frozen in `unsaved-guard-canon.md` and the current hook is `useUnsavedGuard(id, dirty, getText, within?)`; the text below records the first version. `UnsavedGuardProvider` wraps the shell
 (`app-shell.tsx#AppShell`) and holds ONE blocking confirm dialog shared by every registered dirty
 form; `useUnsavedGuard(dirty: boolean)` registers a form's dirty flag by a stable per-mount id (a Set,
 not one boolean — more than one dirty form can be mounted at once) and arms `window.beforeunload`
@@ -210,7 +209,7 @@ of resetting.
 | Dirty then saved | a successful `PUT`; its response becomes both `draft` and `original` | `changedLines` recomputes to `0`; the guard un-registers on the next render, no dialog for the save that just happened; `toast.success(PROVIDERS.SAVED_TOAST)`, or, when the save narrowed what the org admits (`result.sourcesNoLongerAdmitted > 0`), `toast.warning(PROVIDERS.SAVED_TOAST, { description: PROVIDERS.SAVED_NARROWED(n) })` (`providers-screen.tsx`) |
 | Save failed, still dirty | the `PUT` rejects: a 412 raises the saved-elsewhere banner, a 400 renders `PROVIDERS.SAVE_REFUSED_TITLE` over the server's text, anything else toasts `PROVIDERS.SAVE_ERROR` | `original` is left unchanged, `changedLines` stays non-zero; the guard stays armed exactly as it was before the failed save |
 
-Strings (`components/wardyn/copy/shell.ts#UNSAVED_GUARD`):
+Strings as first shipped (`components/wardyn/copy/shell.ts#UNSAVED_GUARD`; `BODY` has since been reworded to "Your changes on this page haven't been saved. Leaving loses them." per `unsaved-guard-canon.md`):
 
 | Key | String |
 |---|---|
