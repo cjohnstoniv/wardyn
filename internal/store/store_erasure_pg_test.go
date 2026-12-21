@@ -608,3 +608,37 @@ func TestPG_PersonErasure_BlanksAgentTasks(t *testing.T) {
 		}
 	}
 }
+
+// Erasing a run's recordings leaves no line of them in its failure hint: a quoting hint becomes the
+// unquoted one in the mark, another hint stays, and a quote written after the mark is written unquoted.
+func TestPG_MarkRunRecordingsErased_UnquotesTheFailureHint(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	st := store.NewPG(pool)
+	ctx := context.Background()
+	quoted := store.ModelAccessHintLead + `: "you may not have access to it". The run's recording has the full output.`
+	erased, other, kept := erasureRun(t, st, "ana", "t"), erasureRun(t, st, "ana", "t"), erasureRun(t, st, "ana", "t")
+	for id, h := range map[uuid.UUID]string{erased: quoted, other: "exit 1", kept: quoted} {
+		if err := st.SetRunFailureHint(ctx, id, h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.MarkRunRecordingsErased(ctx, []uuid.UUID{erased, other}); err != nil {
+		t.Fatal(err)
+	}
+	hint := func(id uuid.UUID) string {
+		t.Helper()
+		run, err := st.GetRun(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return run.FailureHint
+	}
+	if hint(erased) != store.ModelAccessHintUnquoted || hint(other) != "exit 1" || hint(kept) != quoted {
+		t.Fatalf("hints after the mark = %q, %q, %q", hint(erased), hint(other), hint(kept))
+	}
+	for id, want := range map[uuid.UUID]string{erased: store.ModelAccessHintUnquoted, kept: quoted} {
+		if err := st.SetRunFailureHintQuotingRecording(ctx, id, quoted); err != nil || hint(id) != want {
+			t.Fatalf("quoting write on %s = %v, hint %q; want %q", id, err, hint(id), want)
+		}
+	}
+}
