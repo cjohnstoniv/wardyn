@@ -434,11 +434,15 @@ func summarize(tool string, input json.RawMessage) string {
 	} else {
 		s = string(input)
 	}
+	// The marker fits inside the cap, so the proxy, which clamps the field to the same size, keeps it whole.
 	if len(s) > maxCmdBytes {
-		s = s[:maxCmdBytes] + " …[truncated]"
+		s = strings.ToValidUTF8(s[:maxCmdBytes-len(truncatedMark)], "") + truncatedMark
 	}
 	return s
 }
+
+// truncatedMark ends a summary cut at maxCmdBytes.
+const truncatedMark = " …[truncated]"
 
 func deny(msg string) map[string]any {
 	return map[string]any{"behavior": "deny", "message": msg}

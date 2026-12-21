@@ -406,7 +406,7 @@ func TestSummarizeCapsAndFallsBack(t *testing.T) {
 		}
 	}
 	long := strings.Repeat("x", maxCmdBytes+100)
-	if s := summarize("Bash", json.RawMessage(`{"command":"`+long+`"}`)); len(s) > maxCmdBytes+20 || !strings.HasSuffix(s, "…[truncated]") {
+	if s := summarize("Bash", json.RawMessage(`{"command":"`+long+`"}`)); len(s) > maxCmdBytes || !strings.HasSuffix(s, "…[truncated]") {
 		t.Fatalf("cap not applied: len=%d", len(s))
 	}
 }
