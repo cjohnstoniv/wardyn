@@ -351,7 +351,7 @@ func runnerStateDirs() []string {
 		return []string{filepath.Join(home, "Library", "Application Support", "wardyn", "runner")}
 	}
 	var dirs []string
-	if dir := envFileSetting(filepath.Join(home, ".config", "wardyn", "runnerd.env"), "WARDYN_RUNNER_STATE_DIR"); filepath.IsAbs(dir) {
+	if dir := cmp.Or(installedRunnerdConfig().StateDir, envFileSetting(filepath.Join(home, ".config", "wardyn", "runnerd.env"), "WARDYN_RUNNER_STATE_DIR")); filepath.IsAbs(dir) {
 		dirs = append(dirs, dir)
 	}
 	if xdg := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(xdg) {
@@ -360,8 +360,36 @@ func runnerStateDirs() []string {
 	return append(dirs, filepath.Join(home, ".config", "wardyn", "runner"))
 }
 
-// serviceOrgURL is the organisation the installed runner service was set up for, "" when none is found.
+// runnerdConfig is the part of runnerd.json, where wardyn-runnerd setup keeps the service's settings, that
+// the CLI reads.
+type runnerdConfig struct {
+	OrgURL   string `json:"org_url"`
+	StateDir string `json:"state_dir"`
+}
+
+// installedRunnerdConfig reads runnerd.json from where wardyn-runnerd setup writes it: the wardyn directory
+// under $XDG_CONFIG_HOME (else $HOME/.config) on Linux, under Application Support on macOS. A missing or
+// unreadable file is the zero runnerdConfig.
+func installedRunnerdConfig() runnerdConfig {
+	home, _ := os.UserHomeDir()
+	dir := filepath.Join(home, "Library", "Application Support", "wardyn")
+	if setupGOOS != "darwin" {
+		dir = filepath.Join(cmp.Or(os.Getenv("XDG_CONFIG_HOME"), filepath.Join(home, ".config")), "wardyn")
+	}
+	var c runnerdConfig
+	if raw, err := os.ReadFile(filepath.Join(dir, "runnerd.json")); err == nil {
+		_ = json.Unmarshal(raw, &c)
+	}
+	return c
+}
+
+// serviceOrgURL is the organisation the installed runner service was set up for: runnerd.json's org_url,
+// else what a setup before runnerd.json wrote (the env file on Linux, the LaunchAgent's --org on macOS);
+// "" when none is found.
 func serviceOrgURL() string {
+	if org := installedRunnerdConfig().OrgURL; org != "" {
+		return org
+	}
 	home, _ := os.UserHomeDir()
 	if setupGOOS != "darwin" {
 		return envFileSetting(filepath.Join(home, ".config", "wardyn", "runnerd.env"), "WARDYN_RUNNER_ORG_URL")

@@ -139,6 +139,31 @@ func TestRunnerInstallRerunUpgrades(t *testing.T) {
 	}
 }
 
+// A runner set up by a current wardyn-runnerd keeps its organisation and state directory in runnerd.json
+// and has no runnerd.env: upgrade finds both there.
+func TestRunnerUpgradeReadsRunnerdJSON(t *testing.T) {
+	r := newInstallRig(t)
+	old, next := r.fakeRunner("0.10.0", true), r.fakeRunner("0.10.1", true)
+	r.installed(old)
+	cfg := filepath.Join(r.home, ".config", "wardyn")
+	if err := os.Remove(filepath.Join(cfg, "runnerd.env")); err != nil {
+		t.Fatal(err)
+	}
+	custom := filepath.Join(r.home, "state")
+	body := fmt.Sprintf(`{"org_url":%q,"state_dir":%q}`, r.srv.URL, custom)
+	if err := os.WriteFile(filepath.Join(cfg, "runnerd.json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := runnerStateDirs(); got[0] != custom {
+		t.Fatalf("state directories %v do not start with runnerd.json's %s", got, custom)
+	}
+	r.publish("0.10.1", next, releaseSigner("0.10.1"), nil)
+	out, err := r.cli("upgrade", "--version", "0.10.1")
+	if err != nil || !r.installedIs(next) || r.record("calls") != "0.10.1 setup --org "+r.srv.URL+"\n" {
+		t.Fatalf("upgrade: %v, calls %q\n%s", err, r.record("calls"), out)
+	}
+}
+
 func TestRunnerUpgradeRollsBackAFailedStart(t *testing.T) {
 	r := newInstallRig(t)
 	old, broken := r.fakeRunner("0.10.0", true), r.fakeRunner("0.10.1", false)
