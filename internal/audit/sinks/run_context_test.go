@@ -101,8 +101,8 @@ func TestEnrichRunRefs_RemovesForgedKeys(t *testing.T) {
 
 	for name, data := range map[string]string{
 		"plain":        `{"run_client":"evil","run_environment":"evil","k":1}`,
-		"escaped":      `{"run_client":"evil","k":1}`,
-		"escaped env":  `{"run_environnment":"evil","k":1}`,
+		"escaped":      `{"run\u005fclient":"evil","k":1}`,
+		"escaped env":  `{"run_environm\u0065nt":"evil","k":1}`,
 		"case variant": `{"run_Client":"forged","RUN_ENVIRONMENT":"forged","k":1}`,
 	} {
 		got := emitData(t, f, sink, runEvent(&id, data))
