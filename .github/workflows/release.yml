@@ -1951,7 +1951,12 @@ jobs:
             --cli-arm64 bin/wardyn-darwin-arm64 --cli-amd64 bin/wardyn-darwin-amd64 \
             --macvm bin/wardyn-macvm --guest-agent bin/wardyn-guest-agent --out wardyn-runnerd.pkg
           # An unsigned package has no signature to check; a signed one must verify.
-          pkgutil --check-signature wardyn-runnerd.pkg || true
+          if [ -n "$APPLE_DEVELOPER_ID_INSTALLER_P12_BASE64" ] && [ -n "$APPLE_DEVELOPER_ID_INSTALLER_P12_PASSWORD" ] \
+            && [ -n "$APPLE_DEVELOPER_ID_INSTALLER_IDENTITY" ]; then
+            pkgutil --check-signature wardyn-runnerd.pkg
+          else
+            echo "the installer signing secrets are not set: the package is unsigned, no signature to check"
+          fi
           payload="$(pkgutil --payload-files wardyn-runnerd.pkg)"
           grep -q 'usr/local/wardyn/bin/wardyn-runnerd' <<<"$payload"
           grep -Eq '(^|/)usr/local/wardyn/bin/wardyn$' <<<"$payload"
