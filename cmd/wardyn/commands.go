@@ -913,9 +913,6 @@ only at the end.`,
 // logsInterval is run logs' poll interval when --interval is unset, zero or negative.
 const logsInterval = 2 * time.Second
 
-// listPageOpts turns a --limit flag into the SDK's variadic ListOpts: limit<=0
-// sends nothing (the server applies its default page, preserving the prior
-// unparameterised output), a positive limit is passed through.
 // warnListTruncated surfaces the server's X-Wardyn-Truncated signal the way
 // `wardyn audit` already does, and for the same reason: without it a truncated
 // list is byte-identical to a complete one — exit 0, nothing on stderr, no
