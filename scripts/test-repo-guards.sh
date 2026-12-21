@@ -979,7 +979,7 @@ else
     ok "every scripts/test-*.sh that runs git init/clone/commit turns auto-maintenance off"
 fi
 
-# Guards 30, 32 and 36 (each workflow job names its runner image; the trust-store godebug line stays in go.mod; main-red needs the jobs of a push run) are in
+# Guards 30, 32 and 39 (each workflow job names its runner image; the trust-store godebug line stays in go.mod; main-red needs the jobs of a push run) are in
 # test-repo-guards-pins.sh, sourced so they share this file's bad and ok.
 . "$ROOT/scripts/test-repo-guards-pins.sh"
 
