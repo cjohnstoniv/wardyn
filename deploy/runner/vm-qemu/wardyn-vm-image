@@ -19,10 +19,12 @@ k=$(grep -E '^(\./)?boot/vmlinuz-[^/]+$' list || true)
 i=$(grep -E '^(\./)?boot/initrd\.img-[^/]+$' list || true)
 [ "$(printf '%s\n' "$k" | grep -c .)" = 1 ] || { echo "wardyn-vm-image: the image must hold exactly one /boot/vmlinuz-*" >&2; exit 3; }
 [ "$(printf '%s\n' "$i" | grep -c .)" = 1 ] || { echo "wardyn-vm-image: the image must hold exactly one /boot/initrd.img-*" >&2; exit 3; }
-mkdir boot.x
-tar -C boot.x -xf rootfs.tar "$k" "$i"
-mv "boot.x/$k" vmlinuz
-mv "boot.x/$i" initrd.img
-rm -rf boot.x list
+# Each is copied out as a regular file, whatever the tar entry is, as wardyn-winvm-disk does: a link entry
+# extracts empty, which is refused here rather than left as a link that resolves on the host or nowhere.
+tar -xOf rootfs.tar "$k" > vmlinuz
+tar -xOf rootfs.tar "$i" > initrd.img
+[ -s vmlinuz ] || { echo "wardyn-vm-image: /boot/vmlinuz-* is empty or a link; the image must hold the kernel as a regular file" >&2; exit 3; }
+[ -s initrd.img ] || { echo "wardyn-vm-image: /boot/initrd.img-* is empty or a link; the image must hold the initrd as a regular file" >&2; exit 3; }
+rm -f list
 mke2fs -q -F -t ext4 -L wardyn-root -d rootfs.tar rootfs.raw "${size}M"
 rm rootfs.tar
