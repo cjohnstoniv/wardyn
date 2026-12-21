@@ -2352,7 +2352,7 @@ confusing. Upgrade the CLI and any SDK callers before requiring a second approve
 
 The attach route family had three sub-resource shapes, and one concept was spelled four ways across the wire, Go, audit and the Helm chart.
 
-- Each HTTP route below was meant to keep its old path mounted as a chi alias for one minor. As of 0.12.0-rc.4 all three old paths are still mounted (and the old attach-ticket path is still on the delegated-token allow-list), so write any ingress rule or token audit against both spellings. The SDK and CLI call the new path.
+- Each HTTP route below was meant to keep its old path mounted as a chi alias for one minor. As of 0.12.0-rc.4 all three old paths are still mounted (and the old attach-ticket path is still on the delegated-token allow-list), so write any ingress rule or token audit against both spellings. The SDK's `SynthesizeProfile` calls `profile/synthesize` and the CLI's attach ticket request calls `attach/ticket`; neither client calls `attach/holder`.
 - The chart key is a clean break with no alias; see the "User drives" section of [`deploy/helm/wardyn/README.md`](../deploy/helm/wardyn/README.md).
 - The 0.8.4 CLI command renames are listed in [releases/0.8.md](releases/0.8.md).
 

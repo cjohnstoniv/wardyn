@@ -95,7 +95,7 @@ func TestAgentThreatModelNamesTheRunAgeCap(t *testing.T) {
 	if row == "" {
 		t.Fatal("row 14 moved: the guard asserts nothing")
 	}
-	wantAll(t, "threat-model row 14", row, "WARDYN_RUN_MAX_AGE", "model budget")
+	wantAll(t, "threat-model row 14", row, "WARDYN_RUN_MAX_AGE", "a model budget (a token cap and a per-minute call cap", "unlimited unless a profile sets one")
 	wantNone(t, "threat-model row 14", row, "no wall-clock lifetime bound anywhere")
 }
 
