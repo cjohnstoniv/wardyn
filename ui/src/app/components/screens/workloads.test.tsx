@@ -176,6 +176,28 @@ describe("Workloads list", () => {
     }
   });
 
+  it("a slow older read that fails after a newer good one neither hides the rows nor says they may be old", async () => {
+    vi.useFakeTimers();
+    try {
+      let fail: (e: unknown) => void = () => {};
+      listMock.mockReturnValueOnce(new Promise<Workload[]>((_, reject) => (fail = reject)));
+      listMock.mockResolvedValue([ROWS[0]]);
+      renderScreen();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      expect(screen.getAllByTestId("workload-row")).toHaveLength(1);
+      await act(async () => {
+        fail(new TypeError("Failed to fetch"));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getAllByTestId("workload-row")).toHaveLength(1);
+      expect(screen.queryByRole("status")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("links a run to its page in the view's own path", async () => {
     renderScreen();
     const link = await screen.findByRole("link", { name: "7c41e0a9" });
