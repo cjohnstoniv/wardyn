@@ -112,7 +112,7 @@ func cliSessionIDFromContext(ctx context.Context) uuid.UUID {
 // becoming an existence oracle (unknown, revoked and hash-mismatch already collapse into ErrNotFound), and an operator
 // whose WARDYN_ADMIN_TOKEN starts with `wdn_` still authenticates. An inbound token is unresolvable here by design: it is
 // never a credential for this API. A store FAILURE must not fall through (an outage would read as "your token is invalid"
-// and reach an admin compare nobody asked for): it fails closed with a 500 that says the lookup failed, not the credential.
+// and reach an admin compare nobody asked for): it fails closed with a 503 (token_lookup_unavailable) that says the lookup failed, not the credential.
 // auth.fail is emitted for one refusal only, a token whose principal is reserved (isReservedPrincipal): falling through
 // would log it as a wrong admin token.
 func (s *Server) apiTokenAuth(next, fallback http.Handler) http.Handler {
