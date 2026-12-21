@@ -13,7 +13,8 @@
 // assigned a function literal is scored on its own, and _test.go files are
 // skipped, as .golangci.yml excludes them, as are generated files and files
 // the hosted lint does not build (linux, tags docker and k8s). `//gocyclo:ignore` is honoured. A declaration whose doc comment or
-// first line carries a nolint directive naming gocyclo is skipped, as lint does.
+// first line carries a nolint directive naming gocyclo is skipped; see
+// nolintGocyclo for how this approximates golangci-lint's placement rules.
 package main
 
 import (
