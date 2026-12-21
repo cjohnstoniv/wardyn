@@ -84,13 +84,14 @@ type RetainedRunErasureStore interface {
 
 // ModelAccessHintLead begins the failure hint that quotes a line of the run's recording, and
 // ModelAccessHintUnquoted is that hint with no recording text, for a reader who cannot open the recording.
-// ModelAccessHintErased is the one left once the run's recordings are erased: it points at no recording.
+// ModelAccessHintErased is the one an erasure of the run's recordings leaves: it points at no recording, and is
+// true whether or not the recording store's deletion has happened yet.
 const (
 	ModelAccessHintLead     = "The agent's last output before it exited reported a model-access problem"
 	ModelAccessHintUnquoted = ModelAccessHintLead + ". Wardyn did not see the model's answer itself; " +
 		"the run's owner can open its recording for the full output."
 	ModelAccessHintErased = ModelAccessHintLead + ". Wardyn did not see the model's answer itself; " +
-		"recordings for this run have been erased."
+		"the recording for this run is being erased or has been erased."
 )
 
 var _ RetainedRunErasureStore = PG{}

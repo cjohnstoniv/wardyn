@@ -636,6 +636,11 @@ func TestPG_MarkRunRecordingsErased_UnquotesTheFailureHint(t *testing.T) {
 	if hint(erased) != store.ModelAccessHintErased || hint(other) != "exit 1" || hint(kept) != quoted {
 		t.Fatalf("hints after the mark = %q, %q, %q", hint(erased), hint(other), hint(kept))
 	}
+	// The mark commits before the recording store deletes anything, and that deletion may fail: the hint it leaves
+	// neither points at the recording nor says the deletion is done.
+	if h := hint(erased); strings.Contains(h, "open its recording") || !strings.HasSuffix(h, "is being erased or has been erased.") {
+		t.Fatalf("hint after the mark = %q, want one true before and after the deletion", h)
+	}
 	for id, want := range map[uuid.UUID]string{erased: store.ModelAccessHintErased, kept: quoted} {
 		if err := st.SetRunFailureHintQuotingRecording(ctx, id, quoted); err != nil || hint(id) != want {
 			t.Fatalf("quoting write on %s = %v, hint %q; want %q", id, err, hint(id), want)
