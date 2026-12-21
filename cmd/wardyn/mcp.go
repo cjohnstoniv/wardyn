@@ -88,7 +88,7 @@ func mcpToolPins(raw []byte) (map[string]string, error) {
 		return nil, err
 	}
 	var entries []json.RawMessage
-	if err := json.Unmarshal(tools, &entries); err != nil {
+	if t := bytes.TrimSpace(tools); len(t) == 0 || t[0] != '[' || json.Unmarshal(t, &entries) != nil { // as the proxy's list filter
 		return nil, errors.New("the tools are not an array")
 	}
 	if len(entries) > types.MaxComponentMCPToolPins {
