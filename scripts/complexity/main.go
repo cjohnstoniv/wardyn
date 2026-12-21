@@ -195,12 +195,11 @@ func ignored(u unit) bool {
 
 // hostedBuild reports whether the hosted lint compiles file: linux with the
 // docker and k8s build tags (Makefile lint target).
-func hostedBuild(file string) bool {
+func hostedBuild(file string) (bool, error) {
 	ctx := build.Default
 	ctx.GOOS, ctx.GOARCH = "linux", "amd64"
 	ctx.BuildTags = []string{"docker", "k8s"}
-	ok, err := ctx.MatchFile(filepath.Dir(file), filepath.Base(file))
-	return err == nil && ok
+	return ctx.MatchFile(filepath.Dir(file), filepath.Base(file))
 }
 
 // nolintDirective reports whether one comment is a real nolint directive that
@@ -350,12 +349,12 @@ func changedGoFiles(base string) (map[string][]span, error) {
 		return nil, fmt.Errorf("merge-base with %s: %w", base, err)
 	}
 	diff, err := git("-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff",
-		"--src-prefix=a/", "--dst-prefix=b/", strings.TrimSpace(mb), "--", "*.go")
+		"--src-prefix=a/", "--dst-prefix=b/", "--diff-filter=d", strings.TrimSpace(mb), "--", "*.go")
 	if err != nil {
 		return nil, err
 	}
 	files := parseDiff(diff)
-	untracked, err := git("ls-files", "--others", "--exclude-standard", "-z", "--", "*.go")
+	untracked, err := git("ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--", "*.go")
 	if err != nil {
 		return nil, err
 	}
@@ -383,9 +382,18 @@ func run(base string, max int) error {
 	}
 	failed := 0
 	for file, spans := range files {
+		// changedGoFiles leaves out deleted files, so a file that cannot be read or matched is a failure
+		// to check it (permissions, a path git printed quoted, run from outside the repository root), not a skip.
 		src, err := os.ReadFile(file)
-		if err != nil || !hostedBuild(file) {
-			continue // deleted or renamed away, or not built by the hosted lint
+		if err != nil {
+			return err
+		}
+		built, err := hostedBuild(file)
+		if err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		if !built {
+			continue // not built by the hosted lint
 		}
 		bad, err := scan(file, src, spans, max)
 		if err != nil {

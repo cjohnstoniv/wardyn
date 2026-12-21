@@ -234,7 +234,7 @@ func TestHostedBuildMatch(t *testing.T) {
 		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got := hostedBuild(p); got != want {
+		if got, err := hostedBuild(p); err != nil || got != want {
 			t.Errorf("%s: got %v want %v", name, got, want)
 		}
 	}
@@ -308,6 +308,38 @@ func TestChangedGoFilesIgnoresDiffPrefixConfig(t *testing.T) {
 	}
 	if spans, ok := got["a.go"]; !ok || len(spans) != 1 {
 		t.Fatalf("a.go not recognised as changed under a non-default diff prefix: %+v", got)
+	}
+}
+
+func TestChangedGoFilesOmitsDeleted(t *testing.T) {
+	gitRepo(t)
+	if err := os.Remove("a.go"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := changedGoFiles("HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got["a.go"]; ok {
+		t.Fatalf("deleted a.go listed, so run would fail reading it: %+v", got)
+	}
+}
+
+func TestRunFailsOnUnreadableChangedFile(t *testing.T) {
+	gitRepo(t)
+	// Untracked, so git lists it without reading it and only the tool's own read can fail.
+	if err := os.WriteFile("new.go", []byte("package p\nfunc f() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod("new.go", 0); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := os.Open("new.go"); err == nil {
+		f.Close()
+		t.Skip("file permissions do not stop this user reading (running as root?)")
+	}
+	if err := run("HEAD", 30); err == nil {
+		t.Fatal("run passed although a changed file could not be read")
 	}
 }
 
