@@ -208,6 +208,31 @@ func TestPlainHTTPRequiresAbsoluteURI(t *testing.T) {
 	}
 }
 
+// A target port outside 1-65535 is refused before any decision: the policy's port keys and an upstream proxy's
+// CONNECT line would otherwise take a number no TCP port can hold.
+func TestTargetPortOutOfRangeRefused(t *testing.T) {
+	p, buf := newTestProxy(t, types.RunPolicySpec{AllowedDomains: []string{"allowed.test"}}, "127.0.0.1:1", nil, nil)
+	proxySrv := httptest.NewServer(p)
+	defer proxySrv.Close()
+	for _, target := range []string{"allowed.test:65558", "allowed.test:0", "allowed.test:"} {
+		conn, status := connectThrough(t, proxySrv.URL, target)
+		conn.Close()
+		if !strings.HasPrefix(status, "HTTP/1.1 400") {
+			t.Errorf("CONNECT %s: status %q, want 400", target, status)
+		}
+	}
+	for _, target := range []string{"http://allowed.test:65536/", "http://allowed.test:0/"} {
+		rec := httptest.NewRecorder()
+		p.ServeHTTP(rec, mustProxyReq(t, http.MethodGet, target))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("GET %s: status %d, want 400", target, rec.Code)
+		}
+	}
+	if buf.Len() != 0 {
+		t.Errorf("a refused target port reached the decision log: %s", buf.String())
+	}
+}
+
 func TestPrivateIPDeniedEndToEnd(t *testing.T) {
 	// Resolver returns a private IP; even an allowed host must be denied.
 	buf := &bytes.Buffer{}
