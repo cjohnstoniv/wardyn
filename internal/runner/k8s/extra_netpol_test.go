@@ -161,7 +161,7 @@ func TestReserveExtraRoutesCreatesPoliciesBeforeServices(t *testing.T) {
 }
 
 func TestReserveExtraRoutesIsRepeatable(t *testing.T) {
-	d, _, f := newMCPTestDriver(t, Config{})
+	d, cs, f := newMCPTestDriver(t, Config{})
 	runID := uuid.New()
 	spec := extraTestSpec(runID)
 	f.svcIP[extraSvcName(runID, 0)] = "10.96.40.1"
@@ -181,6 +181,10 @@ func TestReserveExtraRoutesIsRepeatable(t *testing.T) {
 		if first[i].Name != second[i].Name || first[i].Addr != second[i].Addr {
 			t.Errorf("route %d: first %+v, second %+v", i, first[i], second[i])
 		}
+	}
+	// The runs-namespace Role grants networkpolicies list and no get: the second reserve reads by list.
+	if n := mcpCount(mcpActions(cs), "get", "networkpolicies", ""); n != 0 {
+		t.Errorf("%d networkpolicies get calls, want none: the Role does not grant get", n)
 	}
 }
 
