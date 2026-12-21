@@ -521,7 +521,7 @@ echo "test-desktop-profile: secret.env trust-boundary invariants PASS"
 # An empty age.key would hand wardynd an empty WARDYN_AGE_KEY, which boots on a
 # per-boot key that cannot decrypt anything after a restart.
 md="$(f185_fixture 0600)"; : > "${md}/age.key"; out="$(f185_run "${md}")"
-printf '%s' "${out}" | grep -q 'not found or empty' \
+printf '%s' "${out}" | grep 'not found or empty' >/dev/null \
   || fail "wardyn-desktop.sh did not refuse an empty ${md}/age.key: $(printf '%s' "${out}" | tail -1)"
 echo "test-desktop-profile: empty age.key refusal PASS"
 
