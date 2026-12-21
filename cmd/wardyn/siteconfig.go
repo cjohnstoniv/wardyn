@@ -115,7 +115,9 @@ func siteConfigSetCmd(client clientFn) *cobra.Command {
 			"A field added after 0.6.6 that the file omits is left as stored, not cleared.\n\n" +
 			"Some parts of the file are never applied, and the stored value stays: integrations, runners.enabled, " +
 			"onboarding_completed_at, and the egress baseline and recording level, which are governance writes " +
-			"(PUT /api/v1/governance/egress-baseline and /api/v1/governance/recording). set warns about each one it did not apply.",
+			"(PUT /api/v1/governance/egress-baseline and /api/v1/governance/recording). set warns about any integrations or runners.enabled the file " +
+			"carries, and about onboarding_completed_at, the egress baseline or the recording level only when the file's value differs " +
+			"from the stored one.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			src := "-"
