@@ -81,8 +81,9 @@ func siteConfigCmd(client clientFn) *cobra.Command {
 			"NAMES, never secret values, so it is safe to save alongside the repo:\n\n" +
 			"    wardyn site-config get > corp-baseline.json      # before a reset\n" +
 			"    wardyn site-config set corp-baseline.json        # after `make setup`\n\n" +
-			"`set` REPLACES the whole document (the server contract), so edit what `get`\n" +
-			"produced rather than sending a fragment.",
+			"`set` sends the whole document (the server contract), so edit what `get`\n" +
+			"produced rather than sending a fragment. It does not restore everything `get`\n" +
+			"printed: see `wardyn site-config set --help` for the parts it leaves as stored.",
 	}
 	cmd.AddCommand(siteConfigGetCmd(client), siteConfigSetCmd(client))
 	return subcommandGroup(cmd)
@@ -110,7 +111,11 @@ func siteConfigSetCmd(client clientFn) *cobra.Command {
 		Short: "Replace the site config from a JSON file (or stdin with '-')",
 		Long: "Replace the site config from a JSON file (or stdin with '-').\n\n" +
 			"A list or text field that is empty in the file (\"internal_hosts\": [], \"sign_in_help_text\": \"\") is not sent, so the stored value stays. " +
-			"To clear one, name it with --clear (upstream_proxy_no_proxy, internal_hosts, sign_in_help_text, sign_in_help_url).",
+			"To clear one, name it with --clear (upstream_proxy_no_proxy, internal_hosts, sign_in_help_text, sign_in_help_url). " +
+			"A field added after 0.6.6 that the file omits is left as stored, not cleared.\n\n" +
+			"Some parts of the file are never applied, and the stored value stays: integrations, runners.enabled, " +
+			"onboarding_completed_at, and the egress baseline and recording level, which are governance writes " +
+			"(PUT /api/v1/governance/egress-baseline and /api/v1/governance/recording). set warns about each one it did not apply.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			src := "-"
