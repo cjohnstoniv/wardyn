@@ -200,6 +200,9 @@ func (h *Hub) Serve(ctx context.Context, conn runnerwire.Conn, id uuid.UUID) err
 	}
 	row, err := h.cfg.Lookup(ctx, id)
 	if err != nil || row.ID != id {
+		// The same HELLO, and the same refusal of the AUTH that answers it, as a registered id with no key on the
+		// row would get: a caller without the key learns nothing about which ids are registered.
+		_, _ = runnerwire.AuthenticateRunner(ctx, conn, types.Runner{ID: id, OrgURLSHA256: federation.OrgURLSHA256(h.cfg.OrgURL)}, h.cfg.OrgURL)
 		return fmt.Errorf("%w: no registered runner by that id, or it could not be read: %s", runnerwire.ErrAuth, readCause(err))
 	}
 	auth, err := runnerwire.AuthenticateRunner(ctx, conn, row, h.cfg.OrgURL)

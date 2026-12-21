@@ -291,6 +291,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r = trackNetworkBody(r)
 	armBodyRearm(w, r)                  // the listener sets no read time of its own: a stalled body is cut here
 	removeConnectionNominated(r.Header) // every gate below judges the headers the forward sends
+	// Every port-keyed decision below, and the CONNECT line to an upstream proxy, takes the target's port as given.
+	if !targetPortInRange(r) {
+		http.Error(w, "request target port must be 1-65535", http.StatusBadRequest)
+		return
+	}
 	// A self-lapsing proxy serves nothing while closed or lapsed (§6.2).
 	if !p.lapse.serving() {
 		p.lapse.refuse(w)
@@ -327,6 +332,27 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.servePlainJudged(w, r)
+}
+
+// targetPortInRange reports whether the request target's port, where it names one, is a TCP port: 1 to 65535.
+// splitHostPort takes the number as written, so a port it cannot hold would otherwise reach the policy and an
+// upstream proxy's CONNECT line unchecked.
+func targetPortInRange(r *http.Request) bool {
+	targets := []string{r.Host, r.RequestURI}
+	if r.Method != http.MethodConnect {
+		targets = nil
+		if r.URL != nil {
+			targets = []string{r.URL.Host}
+		}
+	}
+	for _, t := range targets {
+		if _, ps, err := net.SplitHostPort(t); err == nil {
+			if n, err := strconv.Atoi(ps); err != nil || n < 1 || n > 65535 {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // splitHostPort returns the host (lowercased, no port) and port, defaulting

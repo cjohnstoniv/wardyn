@@ -62,7 +62,8 @@ func TestRetryAfter(t *testing.T) {
 		"abc":                           0,
 		"2":                             2 * time.Second,
 		"3600":                          10 * time.Second,
-		"Wed, 21 Oct 2099 07:28:00 GMT": 0,
+		"Wed, 21 Oct 2099 07:28:00 GMT": 10 * time.Second,
+		"Wed, 21 Oct 2015 07:28:00 GMT": 0,
 	} {
 		h := http.Header{}
 		if value != "" {

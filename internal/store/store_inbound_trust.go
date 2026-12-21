@@ -507,10 +507,11 @@ func exchangeSponsorship(ctx context.Context, tx Querier, si types.ServiceIdenti
 
 // recordExchangeReplay stores an api_runs exchange's provider token single-use record, ErrInboundTokenReplayed when
 // it is already there. The API accepts a provider token on its own clock with no leeway, so a row expired an hour ago
-// can never match a token it would still accept. Pruned by the database's clock, 100 at a time, skipping rows another
-// exchange's prune holds so concurrent exchanges never wait on each other.
+// can never match a token it would still accept. Pruned by this process's clock, the one the token was accepted on, so
+// a database clock that runs ahead cannot drop a record early; 100 at a time, skipping rows another exchange's prune
+// holds so concurrent exchanges never wait on each other.
 func recordExchangeReplay(ctx context.Context, tx Querier, replay ExchangeReplay) error {
-	if _, err := tx.Exec(ctx, `DELETE FROM inbound_exchange_replays WHERE subject_sha256 IN (SELECT subject_sha256 FROM inbound_exchange_replays WHERE expires_at < now() - interval '1 hour' ORDER BY expires_at LIMIT 100 FOR UPDATE SKIP LOCKED)`); err != nil {
+	if _, err := tx.Exec(ctx, `DELETE FROM inbound_exchange_replays WHERE subject_sha256 IN (SELECT subject_sha256 FROM inbound_exchange_replays WHERE expires_at < $1::timestamptz - interval '1 hour' ORDER BY expires_at LIMIT 100 FOR UPDATE SKIP LOCKED)`, time.Now()); err != nil {
 		return fmt.Errorf("store: prune exchange replays: %w", err)
 	}
 	tag, err := tx.Exec(ctx, `INSERT INTO inbound_exchange_replays (subject_sha256, expires_at) VALUES ($1, $2) ON CONFLICT DO NOTHING`,

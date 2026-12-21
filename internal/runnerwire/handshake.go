@@ -50,9 +50,6 @@ func AuthenticateRunner(ctx context.Context, conn Conn, row types.Runner, orgURL
 		return Auth{}, err
 	}
 	hash := federation.OrgURLSHA256(orgURL)
-	if row.OrgURLSHA256 != hash {
-		return Auth{}, fmt.Errorf("%w: the runner was registered with another organisation URL", ErrAuth)
-	}
 	hello := Hello{Versions: []int{ProtocolVersion}, Nonce: nonce[:], ServerTime: time.Now().UTC(), OrgURLSHA256: hash}
 	if err := WriteControl(ctx, conn, TypeHello, hello); err != nil {
 		return Auth{}, err
@@ -65,6 +62,10 @@ func AuthenticateRunner(ctx context.Context, conn Conn, row types.Runner, orgURL
 	if f.Type != TypeAuth || Unmarshal(f.Payload, &auth) != nil || auth.Version != ProtocolVersion ||
 		auth.RunnerID != row.ID.String() || !VerifyAuth(row.PublicKey, nonce[:], auth.RunnerID, hash, auth.Sig) {
 		return Auth{}, fmt.Errorf("%w: the runner's proof did not verify against its registered key", ErrAuth)
+	}
+	// Checked once the key is proved, so a row bound to another organisation URL is answered as any other id is.
+	if row.OrgURLSHA256 != hash {
+		return Auth{}, fmt.Errorf("%w: the runner was registered with another organisation URL", ErrAuth)
 	}
 	if row.State == types.RunnerRevoked {
 		_ = WriteControl(ctx, conn, TypeRevoked, Reason{Reason: "runner_revoked"})

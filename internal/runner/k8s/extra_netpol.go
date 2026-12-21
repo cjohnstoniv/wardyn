@@ -211,7 +211,8 @@ func (d *Driver) ReserveExtraRoutes(ctx context.Context, _ string, spec runner.S
 }
 
 // ensureExtraNetPol creates np, or accepts the policy of its name when that one has the same labels and spec: a
-// second reserve for the run reads what the first made. Anything else is refused.
+// second reserve for the run reads what the first made. Anything else is refused. The read is a list by name, not a
+// get: the runs-namespace Role grants networkpolicies list and no get.
 func (d *Driver) ensureExtraNetPol(ctx context.Context, ns string, np *networkingv1.NetworkPolicy) error {
 	nps := d.clientset.NetworkingV1().NetworkPolicies(ns)
 	_, err := nps.Create(ctx, np, metav1.CreateOptions{})
@@ -221,14 +222,21 @@ func (d *Driver) ensureExtraNetPol(ctx context.Context, ns string, np *networkin
 	if !apierrors.IsAlreadyExists(err) {
 		return fmt.Errorf("k8s: create the NetworkPolicy %s: %w", np.Name, err)
 	}
-	got, err := nps.Get(ctx, np.Name, metav1.GetOptions{})
+	list, err := nps.List(ctx, metav1.ListOptions{FieldSelector: "metadata.name=" + np.Name})
 	if err != nil {
 		return fmt.Errorf("k8s: read the NetworkPolicy %s: %w", np.Name, err)
 	}
-	if !apiequality.Semantic.DeepEqual(got.Labels, np.Labels) || !apiequality.Semantic.DeepEqual(got.Spec, np.Spec) {
-		return fmt.Errorf("%w: %s", errExtraNetworkPolicyNotOurs, np.Name)
+	for i := range list.Items {
+		got := &list.Items[i]
+		if got.Name != np.Name {
+			continue
+		}
+		if !apiequality.Semantic.DeepEqual(got.Labels, np.Labels) || !apiequality.Semantic.DeepEqual(got.Spec, np.Spec) {
+			return fmt.Errorf("%w: %s", errExtraNetworkPolicyNotOurs, np.Name)
+		}
+		return nil
 	}
-	return nil
+	return fmt.Errorf("k8s: read the NetworkPolicy %s: not found after the create reported it exists", np.Name)
 }
 
 // extraService is the ClusterIP Service, with no selector, of one proxied extra: a port named p<port> for each
