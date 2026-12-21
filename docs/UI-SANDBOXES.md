@@ -633,10 +633,9 @@ A preview opens a port a run is already listening on, in its own browser tab, wi
   `WARDYN_AGENT_IMAGES`; `make agent-image-vscode` builds it locally as
   `wardyn/agent-vscode:local`, and it is deliberately not part of `agent-images`
   (~+228 MiB over the base).
-- On compose the local tag is enough; a cluster's nodes cannot see your
-  daemon, so either name the published ref, or push your build to a registry the
-  nodes can pull from and name that ref, or
-  `kind load docker-image wardyn/agent-vscode:local` on a `kind` cluster.
+- On compose the local tag is enough. A cluster's nodes cannot see your
+  daemon, so name the published ref, push your build to a registry the nodes
+  can pull from, or run `kind load docker-image wardyn/agent-vscode:local`.
 - Either way the ref reaches wardynd through `WARDYN_AGENT_IMAGES` — the
   agent-name → image-ref JSON map, e.g.
   `{"vscode":"registry.example.com/agent-vscode:0.6.0"}`.
@@ -660,9 +659,8 @@ A preview opens a port a run is already listening on, in its own browser tab, wi
 | Probe script | `sh` | one exec runs the whole probe-launch-poll cycle |
 
 - Wardyn's own build images (`deploy/images/`) carry `sh` and `socat`; only the
-  `vscode` and `novnc` variants ship a launcher (`wardyn-ui-vscode`, `wardyn-ui-novnc`);
-  no generic one exists, because the app name and port are policy-authored per run,
-  not fixed at wrap time.
+  `vscode` and `novnc` variants ship a launcher. No generic one exists, because the
+  app name and port are policy-authored per run, not fixed at wrap time.
 - A **Bring-Your-Own-Image** run that declares an app its image cannot start gets a
   **clean 502 naming the path**, never a hang:
 

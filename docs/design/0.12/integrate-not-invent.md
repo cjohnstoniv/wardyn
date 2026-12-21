@@ -69,7 +69,8 @@ Names are used nominatively; no endorsement by or of any project is implied.
 
 - wardynd signs a checkpoint over new chained audit rows every `1m` by default (`WARDYN_AUDIT_CHECKPOINT_INTERVAL`), with the Ed25519 key `wardyn-audit-receipt-key` ([`cmd/wardynd/main.go#secretAuditReceiptKey`](../../../cmd/wardynd/main.go)), signed by [`internal/auditsign`](../../../internal/auditsign).
 - The statement is Wardyn's own JSON format, `wardyn-audit-checkpoint/2`, chained by the previous statement's hash ([`internal/auditreceipt/statement.go#Statement`](../../../internal/auditreceipt/statement.go)). That hash is `StatementHash`, the sha256 of the statement's exact text ([`internal/auditreceipt/statement.go#StatementHash`](../../../internal/auditreceipt/statement.go)).
-- As of v0.11.0-rc.12 (2026-12-03), `/2` is signed with Ed25519 only. This record reads that baseline. A change to the signing algorithm after rc.12 would change this section, not its design. That change has happened: where the key and every replica can, the checkpointer now signs a hybrid Ed25519 and ML-DSA-87 statement under `wardyn-audit-checkpoint/3` ([POST-QUANTUM.md](../../POST-QUANTUM.md)), and `/2` stays for Ed25519-only checkpoints. The design below reads the `/2` baseline.
+- As of v0.11.0-rc.12 (2026-12-03), `/2` is signed with Ed25519 only. This record reads that baseline. A change to the signing algorithm after rc.12 would change this section, not its design.
+  - It has changed: where it can, the checkpointer now signs a hybrid Ed25519 and ML-DSA-87 statement, `wardyn-audit-checkpoint/3` ([POST-QUANTUM.md](../../POST-QUANTUM.md)). The design below reads the `/2` baseline.
 
 > [!WARNING]
 > The control plane holds the signing key, so whoever holds it can still sign rewritten rows. Earlier statements copied off-box are the control ([THREAT-MODEL.md](../../../threatmodel/THREAT-MODEL.md)).

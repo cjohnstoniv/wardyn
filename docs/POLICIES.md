@@ -1311,7 +1311,7 @@ What `approve_each` does not cover or costs:
 
 - `host` + `key_secret_ref` required; reserved secret names refused for either ref.
 - `host` must be an SSH-over-443 provider Wardyn supports (`github.com`, `dev.azure.com`); a `dev.azure.com` grant is accepted but dropped at dispatch with a warning (Azure DevOps has no SSH lane from 0.8.2).
-- The key stays in the run's proxy, which acts as the SSH agent and signs only a sign-in for that key; no copy is placed in the sandbox, and any process there can have it signed with until the agent closes. The broker issues the grant once per run unless it is approval-gated ([CREDENTIALS.md](CREDENTIALS.md) bounds the other cases) —
+- The proxy holds the key and acts as the SSH agent, signing only a sign-in for that key. No copy is placed in the sandbox; any process there can have it signed with until the agent closes. The broker issues the grant once per run unless it is approval-gated ([CREDENTIALS.md](CREDENTIALS.md) bounds the other cases) —
   - except for the same forge as a co-declared `github_token` grant, which this kind may not be combined with (see "The `ssh_key` and `git_pat` lanes are closed too").
 
 ### `env_secret`

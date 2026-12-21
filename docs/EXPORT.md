@@ -24,10 +24,10 @@
 - Part 772 defines that term as *"any implementation of 'cryptography' involving the incorporation or use of proprietary or unpublished cryptographic functionality,*
   - *including encryption algorithms or protocols that have not been adopted or approved by a duly recognized international standards body*
   - *(e.g., IEEE, IETF, ISO, ITU, ETSI, 3GPP, TIA, and GSMA) and have not otherwise been published."*
-- Every primitive in the inventory below is a published algorithm adopted by a recognised standards body and consumed from the Go standard library or another third-party library; Wardyn implements no cryptographic primitive of its own and modifies none.
-- Wardyn does compose some of those primitives into two sign-in protocols of its own for the macOS desktop view, listed in the inventory: VNC authentication, which RFC 6143 specifies, and Apple authentication (RFB security type 30), an Apple protocol that is not known to have been adopted by a standards body.
-- Whether Apple authentication is *"non-standard cryptography"* under that definition has not been decided, so this page does not claim that §742.15(b)(2) is not triggered.
-- Applicable notification: **not determined** for Apple authentication; none is required for the rest of the inventory.
+- Every primitive in the inventory below is a published algorithm from a recognised standards body, consumed from a library; Wardyn implements no primitive of its own and modifies none.
+- It does compose primitives into two macOS desktop sign-ins: VNC authentication (RFC 6143) and Apple authentication, an Apple protocol not known to be adopted by a standards body.
+- Whether Apple authentication is *"non-standard cryptography"* is undecided, so this page does not claim §742.15(b)(2) is not triggered.
+- Applicable notification: **not determined** for Apple authentication; none for the rest.
 
 > [!IMPORTANT]
 > **Re-open this if that ever stops being true** — a bespoke construction, a modified primitive, or an unpublished protocol would trigger §742.15(b)(2).
@@ -36,22 +36,21 @@
 ## Cryptographic inventory
 
 - Wardyn implements **no cryptographic primitives of its own**.
-- Every primitive is a standard published algorithm consumed from the Go standard library or another third-party library, except where the table says a protocol is composed in-tree:
+- Every primitive is a standard published algorithm consumed from a library; the last two rows are protocols composed in-tree:
 
 | use | component |
 |---|---|
 | Secret store key | `filippo.io/age` with `filippo.io/hpke`: generates and parses the key (ML-KEM-768 with X25519, or X25519 from earlier releases). It encrypts no value and feeds the HKDF below. Age decryption (X25519, ChaCha20-Poly1305) only for rows written by 0.7.x or earlier |
 | Transport security | Go standard library `crypto/tls` (TLS 1.2/1.3), including its hybrid key exchanges (ML-KEM with X25519 or an ECDH curve) |
 | Egress-proxy TLS interception | `crypto/x509` — the proxy mints a local CA and leaf certificates for hosts it is configured to inspect |
-| SSH gateway | `golang.org/x/crypto/ssh` |
+| SSH gateway | `golang.org/x/crypto/ssh`, including `mlkem768x25519-sha256` |
 | Identity / SSO | `github.com/coreos/go-oidc/v3`, `github.com/go-jose/go-jose/v4` (JOSE, JWT) |
 | Secret envelope (data keys, key wrapping) | `crypto/aes` and `crypto/cipher` (AES-256-GCM), `crypto/hkdf` (HKDF-SHA-256) |
 | `wardynd-fips` image | the same code built against a pinned Go Cryptographic Module snapshot (`GOFIPS140`); no algorithm of its own |
 | Signing, hashing, key handling | `crypto/{ecdsa,ed25519,rsa,elliptic,hmac,sha256,sha1,subtle,rand}` |
-| Audit checkpoints | `crypto/ed25519` signatures, plus `crypto/mldsa` (ML-DSA-87) in the hybrid checkpoint key where the build can sign it, and `crypto/sha256` over the audit log's rows; the public keys are served and the offline check uses `openssl` or `wardyn audit verify` |
-| SSH gateway key exchange | `mlkem768x25519-sha256`, from `golang.org/x/crypto/ssh` |
-| macOS desktop sign-in: VNC authentication | `crypto/des`, in `internal/rfbauth`, as RFC 6143 specifies; an in-tree protocol built on a library primitive |
-| macOS desktop sign-in: Apple authentication | `math/big` finite-field Diffie-Hellman, `crypto/md5` as the key derivation and `crypto/aes` in ECB mode, composed in `internal/rfbauth` for RFB security type 30; an in-tree protocol built on library primitives |
+| Audit checkpoints | `crypto/ed25519` and, in the hybrid key, `crypto/mldsa` (ML-DSA-87) signatures, and `crypto/sha256` over the audit log's rows; the public keys are served and the offline check uses `openssl` or `wardyn audit verify` |
+| macOS desktop VNC authentication | `crypto/des`, as RFC 6143 specifies |
+| macOS desktop Apple authentication | Diffie-Hellman on `math/big`, `crypto/md5` key derivation and `crypto/aes` in ECB mode, composed in `internal/rfbauth` |
 
 The proxy that intercepts TLS for egress policy mints its certificates locally; no key material leaves the deployment.
 
