@@ -50,8 +50,8 @@ RUN set -eu; \
         echo "installed host-staged native codex"; \
     else \
         if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi; \
-        if [ -n "$HTTP_PROXY" ]; then npm config set proxy "$HTTP_PROXY"; fi; \
-        if [ -n "$HTTPS_PROXY" ]; then npm config set https-proxy "$HTTPS_PROXY"; fi; \
+        if [ -n "${HTTP_PROXY:-}" ]; then npm config set proxy "${HTTP_PROXY:-}"; fi; \
+        if [ -n "${HTTPS_PROXY:-}" ]; then npm config set https-proxy "${HTTPS_PROXY:-}"; fi; \
         for i in 1 2 3; do \
             t0=$(date +%s); \
             timeout -k 10 180 npm install -g "@openai/codex@$CODEX_VERSION" --loglevel=http \

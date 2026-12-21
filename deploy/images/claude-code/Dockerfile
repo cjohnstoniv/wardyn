@@ -272,8 +272,8 @@ RUN set -eu; \
 RUN set -eu; \
     if [ "$CLAUDE_INSTALL" != "native" ]; then \
         if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi; \
-        if [ -n "$HTTP_PROXY" ]; then npm config set proxy "$HTTP_PROXY"; fi; \
-        if [ -n "$HTTPS_PROXY" ]; then npm config set https-proxy "$HTTPS_PROXY"; fi; \
+        if [ -n "${HTTP_PROXY:-}" ]; then npm config set proxy "${HTTP_PROXY:-}"; fi; \
+        if [ -n "${HTTPS_PROXY:-}" ]; then npm config set https-proxy "${HTTPS_PROXY:-}"; fi; \
         for i in 1 2 3; do timeout -k 10 180 npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" && break; [ "$i" -lt 3 ] || exit 1; sleep $((i*5)); done; \
         npm config delete proxy https-proxy; \
         echo "installed claude $CLAUDE_CODE_VERSION via npm"; \

@@ -289,6 +289,14 @@ class ImageRecipes(unittest.TestCase):
             ["npm", "config", "delete", "proxy", "https-proxy"],
         ])
 
+    def test_claude_npm_build_with_no_proxy_set(self):
+        # Docker passes no proxy build arg when the build names none, and the recipe runs under set -u.
+        for k in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"):
+            self.env.pop(k, None)
+        result = self.run_recipe("claude-code", CLAUDE_INSTALL="npm", CLAUDE_CODE_VERSION="stable", CLAUDE_MANIFEST_SHA256="")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.events, [["npm", "install", "-g", "@anthropic-ai/claude-code@stable"], ["npm", "config", "delete", "proxy", "https-proxy"]])
+
     def test_aws_override_keeps_gpg(self):
         result = self.run_recipe("aws-sso")
         self.assertEqual(result.returncode, 0, result.stderr)
