@@ -317,11 +317,15 @@ func TestAuditReceiptCommands(t *testing.T) {
 		t.Fatalf("a refused receipt left a file behind")
 	}
 
-	// --wait retries a pending answer until it is signed, then writes the whole file.
+	// --wait retries a pending answer until it is signed, then writes the whole file. A Retry-After of 0 still
+	// pauses for the floor.
+	prevFloor := receiptWaitFloor
+	t.Cleanup(func() { receiptWaitFloor = prevFloor })
+	receiptWaitFloor = 10 * time.Millisecond
 	pending.Store(2)
 	queries = nil
-	if _, errOut, code := runAudit(t, append([]string{"audit", "receipt", ev1.String(), ev2.String(), "--wait", "-o", filepath.Join(dir, "r.json")}, base...)...); code != 0 {
-		t.Fatalf("receipt --wait exit %d, stderr %q", code, errOut)
+	if _, errOut, code := runAudit(t, append([]string{"audit", "receipt", ev1.String(), ev2.String(), "--wait", "-o", filepath.Join(dir, "r.json")}, base...)...); code != 0 || !strings.Contains(errOut, "waiting 10ms") {
+		t.Fatalf("receipt --wait exit %d, stderr %q; want 0 and a 10ms pause", code, errOut)
 	}
 	if len(queries) != 3 || !strings.Contains(queries[2], "event="+ev1.String()) || !strings.Contains(queries[2], "event="+ev2.String()) {
 		t.Fatalf("queries = %v, want 3 requests naming both events", queries)

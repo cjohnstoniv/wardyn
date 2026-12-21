@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/spf13/cobra"
 	"github.com/zalando/go-keyring"
 )
 
@@ -195,5 +196,33 @@ func TestAssistantUsageErrors(t *testing.T) {
 	}
 	if got := org.seen(); len(got) != 0 {
 		t.Errorf("%d requests went out, want none: %+v", len(got), got)
+	}
+}
+
+// The assistant bearer gets the same cleartext warning as the root's: over plain http:// to a host that is not
+// loopback it is named on stderr.
+func TestAssistantBearerPlaintextWarning(t *testing.T) {
+	cliEnv(t, nil)
+	t.Setenv("WARDYN_CLI_ALLOW_PLAINTEXT", "")
+	old := authHintFor
+	t.Cleanup(func() { authHintFor = old })
+	for _, tc := range []struct {
+		url      string
+		wantWarn bool
+	}{
+		{"http://wardyn.corp.example:8080", true},
+		{"http://127.0.0.1:8080", false},
+		{"https://wardyn.corp.example", false},
+	} {
+		cmd := &cobra.Command{}
+		cmd.Flags().String("url", tc.url, "")
+		var errOut strings.Builder
+		cmd.SetErr(&errOut)
+		if _, err := assistantClient(cmd, "assistant-secret"); err != nil {
+			t.Fatalf("%s: %v", tc.url, err)
+		}
+		if got := strings.Contains(errOut.String(), "cleartext"); got != tc.wantWarn {
+			t.Errorf("%s: warned=%v, want %v (stderr %q)", tc.url, got, tc.wantWarn, errOut.String())
+		}
 	}
 }

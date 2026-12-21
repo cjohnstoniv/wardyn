@@ -189,6 +189,10 @@ func runnerSetCmd(client clientFn) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// The server's own check, so an amount below its minimum is refused before the write.
+			if err := l.Validate(types.RunnerMaxRunsCeiling); err != nil {
+				return err
+			}
 			v, err := c.SetMyRunnerLimits(cmd.Context(), *ref.self, l)
 			if err != nil {
 				return err
@@ -218,7 +222,11 @@ func setRemoteLimits(cmd *cobra.Command, c *sdk.Client, id string, limits *limit
 	if err != nil {
 		return err
 	}
-	v, err := c.UpdateRemoteRunner(cmd.Context(), id, sdk.UpdateRemoteRunnerRequest{Revision: rr.Revision, Limits: &l})
+	req := sdk.UpdateRemoteRunnerRequest{Revision: rr.Revision, Limits: &l}
+	if err := req.Validate(); err != nil {
+		return err
+	}
+	v, err := c.UpdateRemoteRunner(cmd.Context(), id, req)
 	if err != nil {
 		return err
 	}

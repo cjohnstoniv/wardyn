@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/cjohnstoniv/wardyn/internal/types"
 	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
@@ -213,6 +214,11 @@ func governanceSetCmd(client clientFn) *cobra.Command {
 		Short: "Upsert the governance profiles and assignments in a JSON file (or stdin with '-')",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// The note is written after the apply, so a note the server would refuse is refused before it.
+			note, err := types.ValidateChangeNote(reason, ticket, false)
+			if err != nil {
+				return usageError(fmt.Errorf("--%w", err))
+			}
 			doc, err := readGovernanceDocument(cmd, args)
 			if err != nil {
 				return err
@@ -226,7 +232,7 @@ func governanceSetCmd(client clientFn) *cobra.Command {
 				return err
 			}
 			printGovernancePending(cmd.ErrOrStderr(), res)
-			if noteErr := noteHeldChanges(cmd, client(), res.Pending, reason, ticket); noteErr != nil {
+			if noteErr := noteHeldChanges(cmd, client(), res.Pending, note.Reason, note.Ticket); noteErr != nil {
 				return noteErr
 			}
 			return emitJSON(cmd.OutOrStdout(), res.Document)

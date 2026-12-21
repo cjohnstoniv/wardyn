@@ -20,9 +20,9 @@ import (
 	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
-// policyCmd manages run policies in the control plane. Policies are gated to
-// authenticated humans (SSO session or admin token) — dedicated admin-role
-// gating is planned, not yet enforced. The server validates every spec before
+// policyCmd manages run policies in the control plane. Any signed-in person may
+// read policies; creating, replacing and deleting one is for an administrator
+// (the server's operator-only routes). The server validates every spec before
 // persisting it (a bad spec is rejected with HTTP 400). `set` reads the policy
 // body from a JSON or YAML file (creating or replacing, per whether a
 // <policy-id> is given); `render` converts either to canonical JSON.

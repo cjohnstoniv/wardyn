@@ -633,6 +633,18 @@ func TestDriveReclaim_SurfacesTheConflictVerbatim(t *testing.T) {
 	}
 }
 
+// TestDriveReclaim_KeepsTheRefusalReason: the reason in a refusal's body reaches the error, so the hints that
+// key on it (a spent sign-in, a policy) fire for reclaim as for every wrapped call.
+func TestDriveReclaim_KeepsTheRefusalReason(t *testing.T) {
+	cs := newCmdServer(t, http.StatusUnauthorized,
+		map[string]string{"error": "sign in again", "reason": "sign_in_required"})
+	err := execCmd(t, "--url", cs.URL, "drive", "reclaim", uuid.New().String(), "--subject", "sub-bob", "--yes")
+	var apiErr *sdk.APIError
+	if !errors.As(err, &apiErr) || apiErr.Reason != "sign_in_required" {
+		t.Fatalf("err = %v (%T), want *sdk.APIError with reason sign_in_required", err, err)
+	}
+}
+
 // TestDriveReclaim_RefusesANonUUIDDriveID, the same refusal `attach` makes for
 // the same reason: a mistyped id must not be posted at a path that could match
 // something else.

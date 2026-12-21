@@ -56,3 +56,24 @@ func TestApprovalGetShowsKubeCall(t *testing.T) {
 		}
 	}
 }
+
+// TestApprovalGetSaysWhenKubeCallUnreadable: a kube-call scope whose fields do not decode prints a line saying
+// the details could not be read, rather than nothing.
+func TestApprovalGetSaysWhenKubeCallUnreadable(t *testing.T) {
+	raw := json.RawMessage(`{"call_sha256":"abc","cluster":"k8s.example.com","method":7}`)
+	runID, id := uuid.New(), uuid.New()
+	srv := newCmdServer(t, http.StatusOK, []types.ApprovalRequest{
+		{ID: id, RunID: runID, Kind: types.ApprovalToolCall, State: types.ApprovalPending, RequestedScope: raw},
+	})
+	out := &strings.Builder{}
+	root := rootCmd()
+	root.SetArgs([]string{"approval", "get", id.String(), "--run", runID.String(), "--url", srv.URL, "--token", "tok"})
+	root.SetOut(out)
+	root.SetErr(&strings.Builder{})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("approval get: %v", err)
+	}
+	if got := out.String(); !strings.Contains(got, "KUBE CALL: the call's details could not be read") {
+		t.Errorf("an unreadable kube-call scope printed no note:\n%s", got)
+	}
+}
