@@ -155,7 +155,7 @@ Three behaviours that look like bugs:
       and a launch is refused rather than guessed at.
 - So `user_drive: null` on its own **no longer means** "nothing is allocated to
   you".
-- It means that only when `user_drive_unavailable` is `""`; in the five states
+- It means that only when `user_drive_unavailable` is `""`; in the six states
   above the obvious reading — ask an admin for an allocation — is the wrong one,
   which is exactly why the third key exists.
 - **It mounts only when you ask, per run.** New run's Workspace card carries a
