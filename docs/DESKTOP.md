@@ -350,7 +350,8 @@ Three more the tier inherits rather than introduces:
 **On `a′`, MDM overwrites what the developer changed in the console.**
 
 - The developer is the admin on this tier, so they can edit the provider policy at `/admin/providers` —
-  - and `wardyn-desktop.sh` re-applies `/etc/wardyn/site-config.json` on **every converge tick** (every 5 minutes; the file is a full-document replace, so re-applying the same file is a safe no-op rather than accumulation).
+  - and `wardyn-desktop.sh` re-applies `/etc/wardyn/site-config.json` on **every converge tick** (every 5 minutes; the file is a full-document replace, so a repeated save adds no duplicate entries).
+  - Each successful save is audited as a `site_config.write` event and may replace local console edits.
 - If the MDM file NAMES `workspace_providers` or `agent_providers`, the org's copy wins within five minutes and the console edit is gone with no warning.
 - The file is the authority, which is the point of the tier.
 - If the MDM file omits those keys, the carry-forward leaves the local edit standing indefinitely.
