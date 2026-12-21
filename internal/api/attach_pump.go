@@ -18,8 +18,10 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 )
 
-// attachPump runs the PTY relay and returns a short reason for the side that ended first. Four goroutines share one
-// context; when any ends it cancels it so the others unblock: Session.Read -> client (and recording tee); the socket
+// attachPump runs the PTY relay and returns a short reason for the side that ended first. Its goroutines share one
+// context (at start, the four below plus the keepalive ping, tellDropped and the exec opener; an open cut short by an
+// eviction also starts closeAfterEviction); when one ends the pump it cancels
+// it so the others unblock: Session.Read -> client (and recording tee); the socket
 // READER, which only parses frames (control frames at once, keystrokes to a bounded queue) and starts BEFORE the exec is
 // opened, so a slow Runner.Attach never leaves a live peer's pong or close unprocessed; the DRAIN goroutine, the only one
 // writing keystrokes, through holder.writeGated, which re-tests write authority per chunk; and the RESIZE worker. attach

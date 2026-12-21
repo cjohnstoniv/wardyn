@@ -511,14 +511,12 @@ func (s *Server) driveRehomeGuard(r *http.Request, d types.UserDrive) (code int,
 	if moved > 1 {
 		them = "them"
 	}
-	// Names an action its reader can take. The console has no confirm affordance
-	// — updateDrive PUTs /drives/{id} with no query and the editor renders any
-	// HttpError under SAVE_REFUSED_TITLE — so "re-send with ?confirm=rehome"
-	// read, on the one screen that raises this, as a button an admin could not
-	// find. It says what changes, how many allocations move, and that confirming
-	// is an API act. The console affordance is a mock round's (CONSOLE-RULES
-	// §12): a confirm dialog is new UI and new copy, and the frozen module has
-	// neither.
+	// Names an action its reader can take: what changes, how many allocations
+	// move, and the confirming request. The console's drive editor shows this
+	// text as the body of its re-home dialog, whose destructive button re-sends
+	// the save with ?confirm=rehome (drive-editor.tsx), so the sentence's "not a
+	// console one" no longer holds there; the wording is pinned by
+	// user_drives_test.go and the console's drives-screen test.
 	return http.StatusConflict, reasonUserDriveRehomeInvalid, fmt.Sprintf(
 		"this drive is allocated to %s and this change re-homes %s: %s. Every allocated person's storage object is derived from "+
 			"these fields, so their next run mounts a different object and the one holding their work is left behind with nothing "+

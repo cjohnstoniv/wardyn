@@ -7,7 +7,10 @@
 // minute from a single sidecar retrying a renew the control plane would never
 // grant, forever, under a limiter it never once tripped. The limiter answers
 // "how fast", the streak "how many of the same thing"; both were split out of
-// http.go along that seam because http.go was at its size ceiling.
+// http.go along that seam because http.go was at its size ceiling. The streak
+// folds a drip from ONE key at a time: two sources whose refusals interleave
+// (different actor, reason or path) close each other's streak at a count of one,
+// so neither folds and each refusal stays its own row.
 
 package api
 

@@ -32,8 +32,10 @@ import (
 // event when the database blips would let a run proceed while reporting success —
 // exactly the failure a governance tool must not have.
 //
-// It is a mutex-guarded append-only JSONL file: intentionally simple, fit for the
-// local-first single-host deployment. A background drain loop (StartDrain, wired
+// It is a mutex-guarded append-only JSONL file with two sidecars beside it: a
+// consumed-offset file (auditspool_cursor.go) recording how far the drain has
+// replayed, and a quarantine file (auditspool_quarantine.go) holding lines the
+// store rejected, retried at start. A background drain loop (StartDrain, wired
 // from the API server) replays spooled events back into the durable store once it
 // recovers and empties the file, so the queryable audit trail becomes complete
 // again automatically — the write-only sink is no longer operationally inert. A

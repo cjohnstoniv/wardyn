@@ -37,6 +37,9 @@ type Server struct {
 	moveSweepAfter atomic.Pointer[store.SweepCursor]
 	// orphanSweepAfter is where the next orphan child run sweep pass starts, as moveSweepAfter (run_kill_tree.go).
 	orphanSweepAfter atomic.Pointer[store.SweepCursor]
+	// slowPassRetry has bit i set while the run watcher's slow pass i last failed, so that pass alone runs again
+	// on the next tick (runWatcherTick).
+	slowPassRetry atomic.Uint32
 	// viaOrg is the organisation's via_org egress state (via_org_streams.go); fleet is the 15-second capacity snapshot behind the /metrics capacity gauges (metrics_fleet.go).
 	viaOrg viaOrgState
 	fleet  fleetSnapshot

@@ -289,8 +289,9 @@ func (s *Server) enforceChosenModelProvider(w http.ResponseWriter, r *http.Reque
 	if choice.chosen && !noCredentialCheck(ctx) {
 		// Liveness, the check dispatch repeats: the caller's OWN credential for
 		// the provider, never anyone else's (runIdentitySubject is the namespace
-		// dispatch reads for this run). Only create renews, and only a Bedrock
-		// sign-in: the subscription arm keeps its status read at both doors.
+		// dispatch reads for this run). Only create and Review's preflight renew
+		// (never the preview), and only a Bedrock sign-in: the subscription arm
+		// keeps its status read at both doors.
 		refresh := renew && !queued && choice.provider.Kind.IsBedrock()
 		lctx := ctx
 		if refresh {

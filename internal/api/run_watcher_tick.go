@@ -12,9 +12,9 @@ import (
 )
 
 // runWatcherSweeper re-runs the sweep every `every` until ctx ends (daemon
-// shutdown). Panic-safe like the watchers it starts; a contained panic ends the
-// sweeper, so it is logged at ERROR — adoption is degraded to boot-only until the
-// process restarts. The interval is a parameter only so tests can drive it fast.
+// shutdown). Panic-safe like the watchers it starts: a panic is contained per
+// tick and logged at ERROR, and the next tick runs again (slow passes the panic
+// cut short are still owed). The interval is a parameter only so tests can drive it fast.
 func (s *Server) runWatcherSweeper(ctx context.Context, every time.Duration) {
 	tick := time.NewTicker(every)
 	defer tick.Stop()
@@ -69,20 +69,48 @@ func (s *Server) runWatcherTick(ctx context.Context, lastUndispatched *time.Time
 			first = err
 		}
 	}
-	if now := s.cfg.Now(); now.Sub(*lastUndispatched) >= undispatchedGrace {
-		*lastUndispatched = now
-		pass("undispatched run reconcile", s.finalizeUndispatchedRuns(ctx))
+	// The slow passes, in this order, on the undispatchedGrace cadence. Each keeps its own retry bit
+	// (slowPassRetry): a pass that failed is run again on the next tick, alone, and the ones that succeeded
+	// wait for the cadence.
+	slow := []struct {
+		what string
+		run  func() error
+	}{
+		{"undispatched run reconcile", func() error { return s.finalizeUndispatchedRuns(ctx) }},
 		// A claim whose launch died before its run row was written: no run end will release it.
-		pass("stranded run claim release", s.releaseStrandedRunClaims(ctx))
+		{"stranded run claim release", func() error { return s.releaseStrandedRunClaims(ctx) }},
 		// Same slow cadence as the undispatched pass (both are unbounded
 		// full-table reads whose eligibility only changes on the
 		// undispatchedGrace timescale), and AFTER it, so a just-finalized
 		// ref-empty run's leaked containers are swept the same tick.
 		// ponytail: no separate ticker — piggy-backing this cadence keeps
-		// one ContainerList per grace period, free next to what it reclaims.
-		pass("orphaned sandbox sweep", s.sweepOrphanedSandboxes(ctx))
-		pass("terminal run proxy config purge", s.purgeTerminalRunProxyConfigs(ctx))
-		pass("asserted runner subject purge", s.purgeAssertedRunnerSubjects(ctx))
+		// one ContainerList per grace period (plus a retry per tick while it fails), free next to what it reclaims.
+		{"orphaned sandbox sweep", func() error { return s.sweepOrphanedSandboxes(ctx) }},
+		{"terminal run proxy config purge", func() error { return s.purgeTerminalRunProxyConfigs(ctx) }},
+		{"asserted runner subject purge", func() error { return s.purgeAssertedRunnerSubjects(ctx) }},
+	}
+	now := s.cfg.Now()
+	due := now.Sub(*lastUndispatched) >= undispatchedGrace
+	if due {
+		*lastUndispatched = now
+	}
+	retry := s.slowPassRetry.Load()
+	if due {
+		retry |= 1<<len(slow) - 1 // every pass is owed until it succeeds
+	}
+	// Stored on unwind too: a pass that panics (the sweeper contains it per tick) leaves itself and every
+	// pass after it owed, so the next tick runs them rather than waiting a grace.
+	defer func() { s.slowPassRetry.Store(retry) }()
+	for i, p := range slow {
+		bit := uint32(1) << i
+		if retry&bit == 0 {
+			continue
+		}
+		err := p.run()
+		if err == nil {
+			retry &^= bit
+		}
+		pass(p.what, err)
 	}
 	pass("run watcher sweep", s.sweepRunWatchers(ctx))
 	// A tightened profile reaches its live runs on this cadence,
