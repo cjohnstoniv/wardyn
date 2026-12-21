@@ -257,6 +257,8 @@ docker exec -i wardyn-postgres psql -U wardyn -d wardyn \
 | --- | --- |
 | **Rollback.** The previous key file is kept as `<key-file>.bak`, `0600`, until *you* delete it | Restoring it is only half an undo — the database is already re-encrypted, so `.bak` is usable **only** together with the Postgres dump from step 1 |
 | ↳ | Once the rotated deployment is confirmed working, delete `.bak`: leaving it leaves a second copy of a retired master key on disk |
+| An earlier rotation's `<key-file>.bak` (or `.bak.tmp`) is still there | The rotation refuses before the store changes: a second rotation would replace that rollback key. Move it aside together with the dump it belongs to, or delete it once that rotation is confirmed, and run again |
+| The key file holds more than one content line | The rotation refuses before the store changes, since it would keep only the first identity as the rollback copy. Leave only the current identity and `#` comments in the file and run again |
 | The rewrap returns an error, from a row or from its commit | `<key-file>.new` is kept. A commit error does not say whether the commit took effect, so the error prints the new key's fingerprint: run the check below |
 | ↳ | No `secret.rekey` row is written, then or after a recovery by hand. On Kubernetes, copy the file off the one-off pod before the pod ends |
 | A step after the commit fails (the key file could not be replaced) | The error says so and names `<key-file>.new`. That file holds the new identity, and at that point is the **only** key that reads the store — save it before doing anything else |
