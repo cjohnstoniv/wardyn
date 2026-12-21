@@ -10,6 +10,9 @@
 #
 # Usage: scripts/test-runner-pkg.sh
 set -euo pipefail
+# Its stub tools reach the pkg scripts through WARDYN_PKG_PATH, which they ignore on macOS (and GNU base64 -w0 is used
+# below): off Linux a run would call the real launchctl and ln, so it stops before any call.
+[ "$(uname -s)" = Linux ] || { echo "test-runner-pkg: skipped (Linux only)"; exit 0; }
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="${REPO_ROOT}/deploy/runner/macos"

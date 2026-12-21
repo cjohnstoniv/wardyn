@@ -19,6 +19,9 @@
 #
 # Usage: scripts/test-pkg-postinstall.sh
 set -euo pipefail
+# The stubs read GNU stat and the script's own overrides are partly ignored on macOS: off Linux this would run the
+# installer script against a real macOS, so it stops before any call.
+[ "$(uname -s)" = Linux ] || { echo "test-pkg-postinstall: skipped (Linux only; the hosted macos job in ci.yml runs the real postinstall)"; exit 0; }
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 POST="${REPO_ROOT}/deploy/runner/macos/pkg-scripts/postinstall"

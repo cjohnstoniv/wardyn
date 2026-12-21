@@ -33,11 +33,12 @@
 # The lock sits outside the world-writable entries directory so no login can unlink it; the helper walks to
 # it from / and refuses anything else (internal/macvm/admission).
 #
-# WARDYN_PKG_ROOT and WARDYN_PKG_PATH are for the tests (scripts/test-pkg-postinstall.sh), which run off macOS;
-# the installer never sets them, and on macOS they are ignored. The first prefixes every path, the second puts the
-# test's stand-in tools ahead of the system ones.
+# WARDYN_PKG_ROOT and WARDYN_PKG_PATH are for the tests; the installer never sets them. The first prefixes every path:
+# scripts/test-pkg-postinstall.sh (off macOS) and the hosted macos job in ci.yml (a temp root, real BSD tools) use it.
+# The second puts the test's stand-in tools ahead of the system ones, which only the off-macOS test needs, so on macOS
+# it is ignored and a caller never chooses the tools this root script runs.
 set -eu
-[ "$(/usr/bin/uname -s)" != Darwin ] || { WARDYN_PKG_ROOT=""; WARDYN_PKG_PATH=""; }
+[ "$(/usr/bin/uname -s)" != Darwin ] || WARDYN_PKG_PATH=""
 # The installer's own PATH, set here so a caller's PATH never picks the tools this root script runs.
 PATH="${WARDYN_PKG_PATH:+$WARDYN_PKG_PATH:}/usr/bin:/bin:/usr/sbin:/sbin"
 export PATH
@@ -85,8 +86,9 @@ link_bin wardyn
 # The package is universal but the VM helper is arm64 only, so an Intel host cannot run it: it makes no
 # ledger there (macOS VMs are unavailable on Intel anyway). hw.optional.arm64 is 1 on Apple silicon even
 # when this script runs translated, which `uname -m` would not show. On Apple silicon the setup stays a hard failure.
-# A failed ledger still ends in exit 1, but only after the agent preinstall stopped is started again: on an upgrade
-# only the macOS VMs stay off, not the runner.
+# A failed ledger still ends in exit 1, but only after one attempt to start the managed agent that preinstall stopped,
+# in the session of the person logged in at the console (none, or root, means no attempt, and a refusal by launchctl is
+# ignored): on an upgrade the runner is brought back where it can be, and only the macOS VMs stay off.
 rc=0
 if [ -e "$R/usr/local/wardyn/bin/wardyn-macvm" ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then
   make_ledger || { echo "postinstall: the macOS VM admission ledger was not made, so macOS VMs stay off; reinstall to retry" >&2; rc=1; }
