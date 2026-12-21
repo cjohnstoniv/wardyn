@@ -100,7 +100,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Changed
 
 - The agent-binary staging script now takes an exact `X.Y.Z` version and, with a manifest checksum set, refuses a manifest that does not match it.
-- `wardynd` now refuses `-rotate-age-key` while an earlier rotation's rollback key exists, and refuses a key file with more than one content line, before the store moves. A failed rotation now attempts a `secret.rekey` audit row with outcome `failure` and reason `aborted` or `unknown`, as `-rewrap` does.
+- `wardynd` now refuses `-rotate-age-key` when a rotation would replace an existing identity while an earlier rotation's rollback key exists, and separately refuses a key file with more than one content line, before the store moves. A failed rotation now attempts a `secret.rekey` audit row with outcome `failure` and reason `aborted` or `unknown`, as `-rewrap` does.
 - `wardynd` now refuses at boot a negative `WARDYN_API_TOKEN_MAX_TTL` or `WARDYN_ROLE_STAMP_TTL`, as it already does for the service token cap and the console session TTL. Before, a negative value booted with no cap and no stamp check while the configuration showed one.
 - `wardynd` now logs a warning when `WARDYN_PEER_URL` is not `https://host:port`. Boot still keeps the value. Before, a value without the scheme or a port made every peer dial fail as offline with nothing naming the setting.
 - `wardyn runner pool list` now pages with the server's cursor, which `ListRunnerPoolsAfter` in the Go client takes and returns, and takes a new `--cursor` flag. Its truncation warning names the cursor, and in the table output suggests `--all --cursor`, since later pages hold other people's pools. Before, the CLI warned that the server lists no more.
