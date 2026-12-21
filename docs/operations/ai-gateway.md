@@ -223,7 +223,7 @@ The gateway image is the operator's own choice to trust. This setup uses `agentg
 
 ## Usage budgets at the gateway
 
-Wardyn sets no token, cost or request-rate budget on a model call. Keep that limit at the gateway, and key it on the claims the token carries.
+A governance profile can cap a run's model tokens and calls per minute at the run's proxy ([Model budget](three-roles.md#model-budget)). Wardyn sets no cost budget and no per-person, per-service or per-workload one. Keep those limits at the gateway, and key them on the claims the token carries.
 
 - Key a budget on a claim from [the table above](#the-claims-a-gateway-receives).
   - `sub` is the person, or the service identity on a service run, so it is the per-person or per-service key. A service run also carries `sponsor`.
