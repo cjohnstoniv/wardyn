@@ -253,6 +253,26 @@ jobs:
         run: |
           echo "::error::dry_run=false needs the dispatch ref to be a vX.Y.Z tag (got ${GITHUB_REF}); rehearse with dry_run=true"
           exit 1
+      # Every image, chart and asset write below is named by the tag, and every job needs this one, so the tag
+      # is checked against the tree here: a tag that does not name the tree's own version would otherwise
+      # publish and sign images whose binaries report another version, and a final-shaped one would move
+      # :latest to them. The chart job's own check of the chart versions stays as it is.
+      - name: Check the tag against the tree's version
+        if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ver="${TAG#v}"
+          tree="$(sed -n 's/^const Version = "\(.*\)"$/\1/p' internal/version/version.go)"
+          [ -n "$tree" ] || { echo "::error::internal/version/version.go has no Version constant; cannot check the tag"; exit 1; }
+          test "$tree" = "$ver" \
+            || { echo "::error::the tag is ${TAG} but internal/version/version.go says ${tree}; tag the commit that carries the version bump"; exit 1; }
+          for chart in wardyn wardyn-runnerd; do
+            chart_ver="$(grep -E '^version:' "deploy/helm/$chart/Chart.yaml" | awk '{print $2}')"
+            test "$chart_ver" = "$ver" \
+              || { echo "::error::$chart Chart.yaml version=$chart_ver but the tag is ${TAG}"; exit 1; }
+          done
       # float-latest's concurrency group (that job, below) must know before the job starts whether its run can write
       # :latest. An expression has no regex, and startsWith/contains admit an undashed non-final tag such as v1.2,
       # which float-latest.sh refuses to write, so it is decided once, here: a vX.Y.Z tag ref, by float-latest.sh's
