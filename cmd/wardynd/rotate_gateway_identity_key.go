@@ -54,11 +54,21 @@ func rotateGatewayIdentityKeyMode(f *bootFlags) error {
 		return errRetireAlone
 	}
 	return withRotationStore(f, "-rotate-gateway-identity-key", *f.rotateAuditReceiptKey, func(ctx context.Context, secrets bootKeyStore, rec audit.Recorder) error {
-		if err := secrets.rotateGatewayIdentity(ctx, rec, *f.retirePrevious, time.Now()); err != nil {
-			return err
-		}
-		return secrets.rotateGatewayClientCA(ctx, rec, *f.retirePrevious, time.Now())
+		return secrets.rotateGatewayKeys(ctx, rec, *f.retirePrevious)
 	})
+}
+
+// rotateGatewayKeys rotates the signing key, then the client CA. The CA's rotation is built first and
+// written last: a CA row the mode would refuse is refused before the signing key moves, so a re-run
+// after the fix does not rotate the signing key twice.
+func (secrets bootKeyStore) rotateGatewayKeys(ctx context.Context, rec audit.Recorder, retirePrevious bool) error {
+	if _, _, _, _, err := secrets.planGatewayClientCA(ctx, retirePrevious, time.Now()); err != nil {
+		return err
+	}
+	if err := secrets.rotateGatewayIdentity(ctx, rec, retirePrevious, time.Now()); err != nil {
+		return err
+	}
+	return secrets.rotateGatewayClientCA(ctx, rec, retirePrevious, time.Now())
 }
 
 // withRotationStore is the scaffolding every boot-key rotation mode shares: it
@@ -210,25 +220,13 @@ func (secrets bootKeyStore) rotateGatewayIdentity(ctx context.Context, rec audit
 // is written over it. The audit row names the CA certificates' serials, which
 // are public.
 func (secrets bootKeyStore) rotateGatewayClientCA(ctx context.Context, rec audit.Recorder, retirePrevious bool, now time.Time) error {
-	raw, ok, err := loadBootKey(ctx, secrets, secretGatewayClientCA, func([]byte) bool { return true })
+	old, rotated, next, ok, err := secrets.planGatewayClientCA(ctx, retirePrevious, now)
 	if err != nil {
-		return fmt.Errorf("refusing to rotate the client CA: %w", err)
+		return err
 	}
 	if !ok {
 		slog.Info("wardynd: no AI gateway client certificate CA is stored, so only the signing key was rotated")
 		return nil
-	}
-	old, err := gatewayidentity.NewAuthority(raw)
-	if err != nil {
-		return fmt.Errorf("refusing to rotate the client CA: %w", err)
-	}
-	next, err := gatewayidentity.RotateAuthority(raw, retirePrevious, now)
-	if err != nil {
-		return fmt.Errorf("refusing to rotate the client CA: %w", err)
-	}
-	rotated, err := gatewayidentity.NewAuthority(next)
-	if err != nil {
-		return fmt.Errorf("refusing to rotate the client CA: %w", err)
 	}
 	if err := secrets.Put(ctx, secretGatewayClientCA, next); err != nil {
 		return fmt.Errorf("store the rotated client CA: %w", err)
@@ -258,4 +256,26 @@ func (secrets bootKeyStore) rotateGatewayClientCA(ctx context.Context, rec audit
 		slog.Bool("retired_previous", retirePrevious),
 	)
 	return nil
+}
+
+// planGatewayClientCA reads the stored client CA and builds the row that follows it, writing nothing. No row
+// is ok false and no error; a row that cannot be read, parsed or rotated is a refusal.
+func (secrets bootKeyStore) planGatewayClientCA(ctx context.Context, retirePrevious bool, now time.Time) (old, rotated *gatewayidentity.Authority, next []byte, ok bool, err error) {
+	raw, ok, err := loadBootKey(ctx, secrets, secretGatewayClientCA, func([]byte) bool { return true })
+	if err != nil {
+		return nil, nil, nil, false, fmt.Errorf("refusing to rotate the client CA: %w", err)
+	}
+	if !ok {
+		return nil, nil, nil, false, nil
+	}
+	if old, err = gatewayidentity.NewAuthority(raw); err != nil {
+		return nil, nil, nil, false, fmt.Errorf("refusing to rotate the client CA: %w", err)
+	}
+	if next, err = gatewayidentity.RotateAuthority(raw, retirePrevious, now); err != nil {
+		return nil, nil, nil, false, fmt.Errorf("refusing to rotate the client CA: %w", err)
+	}
+	if rotated, err = gatewayidentity.NewAuthority(next); err != nil {
+		return nil, nil, nil, false, fmt.Errorf("refusing to rotate the client CA: %w", err)
+	}
+	return old, rotated, next, true, nil
 }
