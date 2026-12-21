@@ -134,3 +134,17 @@ func TestGovernanceDeciders_RefusesBeforeAnyWrite(t *testing.T) {
 		t.Errorf("a refused command wrote: %v", f.put)
 	}
 }
+
+// TestGovernanceUnitByArgPrefersTheID: an id names the unit with that id even when another unit is named with
+// its text; a name still resolves.
+func TestGovernanceUnitByArgPrefersTheID(t *testing.T) {
+	real := sdk.GovernanceUnit{ID: uuid.New(), Name: "platform"}
+	lookalike := sdk.GovernanceUnit{ID: uuid.New(), Name: real.ID.String()}
+	doc := sdk.GovernanceDocument{Units: []sdk.GovernanceUnit{lookalike, real}}
+	if u, err := governanceUnitByArg(doc, real.ID.String()); err != nil || u.ID != real.ID {
+		t.Errorf("by id: got %v, %v; want the unit with that id", u.ID, err)
+	}
+	if u, err := governanceUnitByArg(doc, "platform"); err != nil || u.ID != real.ID {
+		t.Errorf("by name: got %v, %v; want platform", u.ID, err)
+	}
+}

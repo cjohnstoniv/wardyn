@@ -84,18 +84,19 @@ func governanceAdminCmd(client clientFn, add bool) *cobra.Command {
 	return cmd
 }
 
-// governanceUnitByArg is the unit arg names in doc: by exact name, else by id.
+// governanceUnitByArg is the unit arg names in doc: by id, else by exact name. The id goes first because a
+// unit may be named with the text of another unit's id.
 func governanceUnitByArg(doc sdk.GovernanceDocument, arg string) (sdk.GovernanceUnit, error) {
-	for _, u := range doc.Units {
-		if u.Name == arg {
-			return u, nil
-		}
-	}
 	if id, err := uuid.Parse(arg); err == nil {
 		for _, u := range doc.Units {
 			if u.ID == id {
 				return u, nil
 			}
+		}
+	}
+	for _, u := range doc.Units {
+		if u.Name == arg {
+			return u, nil
 		}
 	}
 	return sdk.GovernanceUnit{}, fmt.Errorf("no governance unit named %q", arg)
