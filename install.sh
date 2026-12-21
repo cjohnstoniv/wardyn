@@ -253,8 +253,13 @@ IMG="ghcr.io/${REPO%/*}/wardynd:${SEMVER}"
 # offers to build it here, and docs/operations/build-images.md "Claude sign-in image"
 # is the same build by hand.
 AGENT_IMAGE_ROWS="claude-code:agent-base codex-cli:agent-codex-cli aws-sso:agent-aws-sso"
+# The JSON object the fresh .env carries, built from those rows so the two cannot drift apart.
+AGENT_IMAGES_JSON=""
+for row in ${AGENT_IMAGE_ROWS}; do
+  AGENT_IMAGES_JSON="${AGENT_IMAGES_JSON:+${AGENT_IMAGES_JSON},}\"${row%%:*}\":\"ghcr.io/${REPO%/*}/${row#*:}:${SEMVER}\""
+done
 # The tag a local build of that image gets, the one `make agent-images-core` uses.
-# A pin on a ref outside ghcr.io/<owner>/ is left alone by the upgrade merge above,
+# A pin on a ref outside ghcr.io/<owner>/ is left alone by the upgrade merge below,
 # so this pin survives every re-run of the installer.
 CLAUDE_LOCAL_IMAGE="wardyn/agent-claude-code:local"
 say "Installing Wardyn ${VERSION} into ${HOME_DIR}"
@@ -391,7 +396,7 @@ WARDYN_SSH_ADVERTISE=127.0.0.1:${WARDYN_SSH_PORT:-2222}
 # Published images — this install pulls, it never builds.
 WARDYN_WARDYND_IMAGE=${IMG}
 WARDYN_PROXY_IMAGE=ghcr.io/${REPO%/*}/wardyn-proxy:${SEMVER}
-WARDYN_AGENT_IMAGES={"claude-code":"ghcr.io/${REPO%/*}/agent-base:${SEMVER}","codex-cli":"ghcr.io/${REPO%/*}/agent-codex-cli:${SEMVER}","aws-sso":"ghcr.io/${REPO%/*}/agent-aws-sso:${SEMVER}"}
+WARDYN_AGENT_IMAGES={${AGENT_IMAGES_JSON}}
 EOF
 else
   # UPGRADE PATH. This used to be the whole story — "reusing the existing .env" —
@@ -608,8 +613,9 @@ install_cli() {
   fi
 
   chmod 0755 "${tmp}"
-  # Prefer a dir already on PATH and writable WITHOUT sudo — this script has not
-  # asked for privilege anywhere else and should not start here.
+  # The first of these that is writable WITHOUT sudo (made if need be) — this script
+  # has not asked for privilege anywhere else and should not start here. None is
+  # checked against PATH; the closing banner says when the one chosen is not on it.
   for d in /usr/local/bin "${HOME}/.local/bin" "${HOME_DIR}/bin"; do
     [ -d "${d}" ] || mkdir -p "${d}" 2>/dev/null || continue
     [ -w "${d}" ] || continue
@@ -618,7 +624,7 @@ install_cli() {
     return 0
   done
   rm -f "${tmp}"
-  say "No writable directory on PATH for the CLI; skipping (the console still works)"
+  say "No writable directory for the CLI; skipping (the console still works)"
 }
 CLI_PATH=""
 say "Installing the wardyn CLI"

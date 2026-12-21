@@ -595,6 +595,12 @@ fi
 # docs/OPERATIONS.md#upgrading-a-one-line-install and nothing pointed there from
 # inside the script an operator ran INSTEAD of reading it.
 #
+# The fresh .env's agent map is built from install.sh's AGENT_IMAGE_ROWS, so it is exactly that list.
+t="T1b the fresh .env seeds WARDYN_AGENT_IMAGES from AGENT_IMAGE_ROWS"
+want='{"claude-code":"ghcr.io/cjohnstoniv/agent-base:0.6.6","codex-cli":"ghcr.io/cjohnstoniv/agent-codex-cli:0.6.6","aws-sso":"ghcr.io/cjohnstoniv/agent-aws-sso:0.6.6"}'
+got="$(env_val "${WORK}/t1/home/.wardyn/.env" WARDYN_AGENT_IMAGES)"
+if [ "${got}" = "${want}" ]; then pass "${t}"; else fail "${t}" "got '${got}'"; fi
+
 # The reminder has to precede the first write, or it is advice about a state the
 # script has already left: the compose file is refetched at the new tag before
 # .env is touched at all.
