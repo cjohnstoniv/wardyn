@@ -216,8 +216,9 @@ type RevokePersonAPITokensResult struct {
 	RevokedCount int         `json:"revoked_count"`
 	// AlreadyRevokedCount counts the tokens revoked before the call, or by someone else during it.
 	AlreadyRevokedCount int `json:"already_revoked_count"`
-	// LiveAfter is how many of the person's tokens were still unrevoked when the server read them again: 0 on success.
-	LiveAfter int `json:"live_after"`
+	// LiveAfter is how many of the person's tokens were still unrevoked when the server read them again: 0 on
+	// success. nil when the server could not read them again, which only a 500 answers.
+	LiveAfter *int `json:"live_after,omitempty"`
 }
 
 // RevokePersonAPITokens revokes every API token one person owns, for offboarding or account deletion

@@ -140,7 +140,7 @@ func TestInvitationAndServiceIdentityMethods_RequestShape(t *testing.T) {
 		{"RevokePersonAPITokens", 200, `{"principal":"dana/x","revoked":["` + id.String() + `"],"revoked_count":1,"already_revoked_count":2,"live_after":0}`,
 			func(c *client.Client) error {
 				got, err := c.RevokePersonAPITokens(context.Background(), "dana/x", "left the company")
-				if err == nil && (got.Principal != "dana/x" || len(got.Revoked) != 1 || got.Revoked[0] != id || got.RevokedCount != 1 || got.AlreadyRevokedCount != 2 || got.LiveAfter != 0) {
+				if err == nil && (got.Principal != "dana/x" || len(got.Revoked) != 1 || got.Revoked[0] != id || got.RevokedCount != 1 || got.AlreadyRevokedCount != 2 || got.LiveAfter == nil || *got.LiveAfter != 0) {
 					t.Errorf("RevokePersonAPITokens = %+v", got)
 				}
 				return err

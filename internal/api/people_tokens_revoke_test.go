@@ -38,7 +38,7 @@ func decodeRevokeAll(t *testing.T, body []byte) revokePersonAPITokensResponse {
 }
 
 // Revoking every token of one person revokes their live ones, counts the one already revoked, leaves another
-// person's alone, writes one token.revoke row per token and one token.revoke_all row, and a second call
+// person's alone, writes one token.revoke row per token and then one token.revoke_all row, and a second call
 // revokes nothing.
 func TestRevokePersonAPITokens_RevokesEveryLiveTokenOnce(t *testing.T) {
 	srv, st, h := apiTokenTestServer(t)
@@ -56,7 +56,7 @@ func TestRevokePersonAPITokens_RevokesEveryLiveTokenOnce(t *testing.T) {
 	slices.SortFunc(got.Revoked, func(x, y uuid.UUID) int { return strings.Compare(x.String(), y.String()) })
 	want := []uuid.UUID{a, b}
 	slices.SortFunc(want, func(x, y uuid.UUID) int { return strings.Compare(x.String(), y.String()) })
-	if got.Principal != "sub-leaver" || !slices.Equal(got.Revoked, want) || got.RevokedCount != 2 || got.AlreadyRevokedCount != 1 || got.LiveAfter != 0 {
+	if got.Principal != "sub-leaver" || !slices.Equal(got.Revoked, want) || got.RevokedCount != 2 || got.AlreadyRevokedCount != 1 || got.LiveAfter == nil || *got.LiveAfter != 0 {
 		t.Fatalf("revoke all = %+v, want %v revoked, 1 already revoked, 0 live", got, want)
 	}
 	if st.byID[other].RevokedAt != nil {
@@ -70,6 +70,9 @@ func TestRevokePersonAPITokens_RevokesEveryLiveTokenOnce(t *testing.T) {
 		!strings.Contains(string(sum[0].Data), `"revoked_count":2`) || !strings.Contains(string(sum[0].Data), `"already_revoked_count":1`) ||
 		!strings.Contains(string(sum[0].Data), `"reason":"left the company"`) {
 		t.Errorf("token.revoke_all rows = %+v", sum)
+	}
+	if last := h.audit.snapshot(); len(last) == 0 || last[len(last)-1].Action != "token.revoke_all" {
+		t.Errorf("the token.revoke_all row is not written after the token.revoke rows: %+v", last)
 	}
 
 	w = doSSO(t, srv, http.MethodPost, "/api/v1/people/sub-leaver/tokens/revoke", admin, "")
@@ -128,8 +131,8 @@ func (s *revokeFailStore) RevokeAPIToken(ctx context.Context, id uuid.UUID, prin
 	return s.tokenMemStore.RevokeAPIToken(ctx, id, principal, now)
 }
 
-// A store error part way stops the call: 500 token_revoke_unfinished, the body listing the one token revoked,
-// its token.revoke row written and no token.revoke_all row.
+// A store error part way stops the call: 500 token_revoke_unfinished, the body listing the one token revoked
+// and no live_after (nothing was read back), its token.revoke row written and one failure token.revoke_all row.
 func TestRevokePersonAPITokens_StoreErrorIsUnfinished(t *testing.T) {
 	h := newHarness(t)
 	st := &revokeFailStore{tokenMemStore: newTokenMemStore(), ok: 1}
@@ -144,13 +147,68 @@ func TestRevokePersonAPITokens_StoreErrorIsUnfinished(t *testing.T) {
 		t.Fatalf("store error = %d %s, want 500 %s", w.Code, w.Body, reasonTokenRevokeUnfinished)
 	}
 	got := decodeRevokeAll(t, w.Body.Bytes())
-	if len(got.Revoked) != 1 || st.byID[got.Revoked[0]].RevokedAt == nil || got.LiveAfter != 2 {
-		t.Fatalf("partial answer = %+v, want the one revoked id and 2 live", got)
+	if len(got.Revoked) != 1 || st.byID[got.Revoked[0]].RevokedAt == nil || got.RevokedCount != 1 || strings.Contains(w.Body.String(), `"live_after"`) {
+		t.Fatalf("partial answer = %s, want the one revoked id and no live_after", w.Body)
 	}
 	if strings.Contains(w.Body.String(), "store down") {
 		t.Errorf("the 500 carries the store's error text: %s", w.Body)
 	}
-	if n, m := len(auditActions(h, "token.revoke")), len(auditActions(h, "token.revoke_all")); n != 1 || m != 0 {
-		t.Errorf("audit rows = %d token.revoke, %d token.revoke_all; want 1 and 0", n, m)
+	sum := auditActions(h, "token.revoke_all")
+	if n := len(auditActions(h, "token.revoke")); n != 1 || len(sum) != 1 || sum[0].Outcome != "failure" || !strings.Contains(string(sum[0].Data), `"revoked_count":1`) {
+		t.Errorf("audit rows = %d token.revoke, token.revoke_all %+v; want 1 and one failure row counting 1", n, sum)
+	}
+}
+
+// readBackStore fails or misreports the list after the revokes: fail makes the second read of the leaver's
+// tokens an error, and keepLive makes the revoke answer success without revoking.
+type readBackStore struct {
+	*tokenMemStore
+	fail, keepLive bool
+	reads          int
+}
+
+func (s *readBackStore) ListAPITokensByPrincipal(ctx context.Context, principal string) ([]types.APIToken, error) {
+	if principal == "sub-leaver" {
+		s.reads++
+	}
+	if s.fail && s.reads > 1 {
+		return nil, errors.New("store down")
+	}
+	return s.tokenMemStore.ListAPITokensByPrincipal(ctx, principal)
+}
+
+func (s *readBackStore) RevokeAPIToken(ctx context.Context, id uuid.UUID, principal string, now time.Time) (types.APIToken, error) {
+	if s.keepLive {
+		return s.byID[id], nil
+	}
+	return s.tokenMemStore.RevokeAPIToken(ctx, id, principal, now)
+}
+
+// A read-back that fails answers 500 with no live_after; one that finds a token still live answers 500 with
+// its count. Each writes one failure token.revoke_all row.
+func TestRevokePersonAPITokens_ReadBackDecidesTheAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		st        *readBackStore
+		wantField string
+	}{
+		{"read-back fails", &readBackStore{tokenMemStore: newTokenMemStore(), fail: true}, ""},
+		{"a token stays live", &readBackStore{tokenMemStore: newTokenMemStore(), keepLive: true}, `"live_after":1`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			cfg := baseTestConfig(h, tc.st)
+			cfg.OIDC = &oidc.Authenticator{}
+			seedToken(tc.st.tokenMemStore, "sub-leaver", nil)
+			w := doSSO(t, New(cfg), http.MethodPost, "/api/v1/people/sub-leaver/tokens/revoke", ssoSession(t, tokenAdminSub, tokenAdminEmail, oidc.RoleAdmin), "")
+			body := w.Body.String()
+			if w.Code != http.StatusInternalServerError || !strings.Contains(body, reasonTokenRevokeUnfinished) ||
+				(tc.wantField == "") == strings.Contains(body, `"live_after"`) || (tc.wantField != "" && !strings.Contains(body, tc.wantField)) {
+				t.Fatalf("answer = %d %s, want 500 %s with live_after %q", w.Code, body, reasonTokenRevokeUnfinished, tc.wantField)
+			}
+			if sum := auditActions(h, "token.revoke_all"); len(sum) != 1 || sum[0].Outcome != "failure" {
+				t.Errorf("token.revoke_all rows = %+v, want one failure", sum)
+			}
+		})
 	}
 }

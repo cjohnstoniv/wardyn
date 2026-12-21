@@ -297,16 +297,18 @@ type revokePersonAPITokensResponse struct {
 	Revoked             []uuid.UUID `json:"revoked"`
 	RevokedCount        int         `json:"revoked_count"`
 	AlreadyRevokedCount int         `json:"already_revoked_count"`
-	LiveAfter           int         `json:"live_after"`
+	// LiveAfter is set only by a read-back that succeeded, so a 500 may leave it out.
+	LiveAfter *int `json:"live_after,omitempty"`
 }
 
 // handleRevokePersonAPITokens is POST /api/v1/people/{principal}/tokens/revoke: revoke every API token one
 // person owns, in one request, for offboarding or account deletion. Each live token is revoked through
 // store.RevokeAPIToken, as DELETE /tokens/{id} revokes it, so a CLI access token ends its sign-in, and each
-// gets its own token.revoke row; one token.revoke_all row then counts them. A token revoked by someone else
-// meanwhile counts as already revoked. The list is read again afterwards, and the call answers 200 only when
-// none of the person's tokens is left unrevoked: any other end is a 500 token_revoke_unfinished whose body
-// lists the ids revoked so far, and running it again revokes the rest. A second call revokes nothing.
+// gets its own token.revoke row. A token revoked by someone else meanwhile, or by an earlier sign-in end in
+// this call, counts as already revoked. The list is read again afterwards, then one token.revoke_all row
+// counts them: success, and a 200, only when none of the person's tokens is left unrevoked. Any other end,
+// a store error part way included, writes it as a failure and answers 500 token_revoke_unfinished, whose
+// body lists the ids revoked so far; running it again revokes the rest. A second call revokes nothing.
 func (s *Server) handleRevokePersonAPITokens(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Reason string `json:"reason"`
@@ -326,9 +328,19 @@ func (s *Server) handleRevokePersonAPITokens(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	out := revokePersonAPITokensResponse{Principal: principal, Revoked: []uuid.UUID{}}
-	unfinished := func(live int, err error) {
-		out.LiveAfter = live
-		slog.ErrorContext(ctx, "wardyn: revoke a person's api tokens unfinished", slog.String("principal", principal), slog.Int("live_after", live), slog.Any("err", err))
+	// summary writes the call's one token.revoke_all row, after every token.revoke row and the read-back.
+	summary := func(outcome string) {
+		out.RevokedCount = len(out.Revoked)
+		detail := map[string]any{"revoked_count": out.RevokedCount, "already_revoked_count": out.AlreadyRevokedCount}
+		if reason != "" {
+			detail["reason"] = reason
+		}
+		s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
+			"token.revoke_all", principal, outcome, mustJSON(detail)))
+	}
+	unfinished := func(err error) {
+		summary("failure")
+		slog.ErrorContext(ctx, "wardyn: revoke a person's api tokens unfinished", slog.String("principal", principal), slog.Any("live_after", out.LiveAfter), slog.Any("err", err))
 		writeJSON(w, http.StatusInternalServerError, struct {
 			Error  string `json:"error"`
 			Reason string `json:"reason"`
@@ -336,40 +348,27 @@ func (s *Server) handleRevokePersonAPITokens(w http.ResponseWriter, r *http.Requ
 		}{"not every api token of this person was revoked; run it again to revoke the rest", reasonTokenRevokeUnfinished, out})
 	}
 	now := s.cfg.Now().UTC()
-	for i, t := range toks {
+	for _, t := range toks {
 		if t.RevokedAt != nil {
 			out.AlreadyRevokedCount++
 			continue
 		}
 		revoked, err := s.cfg.Store.RevokeAPIToken(ctx, t.ID, "", now)
 		if errors.Is(err, store.ErrNotFound) {
-			out.AlreadyRevokedCount++ // revoked meanwhile
+			out.AlreadyRevokedCount++ // revoked meanwhile, or by an earlier sign-in end in this call
 			continue
 		}
 		if err != nil {
-			live := 0
-			for _, rest := range toks[i:] {
-				if rest.RevokedAt == nil {
-					live++
-				}
-			}
-			unfinished(live, err)
+			unfinished(err)
 			return
 		}
 		out.Revoked = append(out.Revoked, revoked.ID)
 		s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
 			"token.revoke", revoked.ID.String(), "success", mustJSON(tokenRevokeDetail(revoked))))
 	}
-	out.RevokedCount = len(out.Revoked)
-	detail := map[string]any{"revoked_count": out.RevokedCount, "already_revoked_count": out.AlreadyRevokedCount}
-	if reason != "" {
-		detail["reason"] = reason
-	}
-	s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
-		"token.revoke_all", principal, "success", mustJSON(detail)))
 	after, err := s.cfg.Store.ListAPITokensByPrincipal(ctx, principal)
 	if err != nil {
-		unfinished(0, err)
+		unfinished(err) // live_after stays unset: nothing was read
 		return
 	}
 	live := 0
@@ -378,10 +377,12 @@ func (s *Server) handleRevokePersonAPITokens(w http.ResponseWriter, r *http.Requ
 			live++
 		}
 	}
+	out.LiveAfter = &live
 	if live != 0 {
-		unfinished(live, nil) // the read-back found one unrevoked
+		unfinished(nil) // the read-back found one unrevoked
 		return
 	}
+	summary("success")
 	writeJSON(w, http.StatusOK, out)
 }
 
