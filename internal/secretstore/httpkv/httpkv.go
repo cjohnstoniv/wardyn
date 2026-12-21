@@ -11,8 +11,9 @@ import (
 	"context"
 	"net/http"
 	"net/url"
-	"strconv"
 	"time"
+
+	"github.com/cjohnstoniv/wardyn/internal/retryafter"
 )
 
 // Transient reports whether status is worth a retry: a transport failure
@@ -53,15 +54,11 @@ func EffectivePort(u *url.URL) string {
 	return "443"
 }
 
-// RetryAfter is the wait h's Retry-After asks for, in whole seconds and capped
-// at limit; zero when the header is absent, not a positive integer, or an HTTP
-// date.
+// RetryAfter is the wait h's Retry-After asks for, in seconds or until an HTTP
+// date (retryafter.Parse), capped at limit; zero when the header is absent,
+// not a positive number or a date that has passed, or unreadable.
 func RetryAfter(h http.Header, limit time.Duration) time.Duration {
-	s, err := strconv.Atoi(h.Get("Retry-After"))
-	if err != nil || s <= 0 {
-		return 0
-	}
-	return min(time.Duration(s)*time.Second, limit)
+	return min(retryafter.Parse(h.Get("Retry-After"), time.Now()), limit)
 }
 
 // Retry calls try until it reports no further attempt is wanted, retries
