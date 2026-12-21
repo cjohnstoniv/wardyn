@@ -112,7 +112,10 @@ case "$1" in
           echo "container wardyn-api is unhealthy" >&2; exit 1
         fi
         exit 0 ;;
-      pull) echo "compose $*" >> "${state}/compose.log"; exit 0 ;;
+      pull)
+        echo "compose $*" >> "${state}/compose.log"
+        if [ -f "${state}/pull-fails" ]; then echo "failed to pull: no space left on device" >&2; exit 1; fi
+        exit 0 ;;
       logs) echo "wardynd | FATAL: migration 0060 failed: constraint violated"; exit 0 ;;
       *) exit 0 ;;
     esac ;;
@@ -515,6 +518,8 @@ if run_install "${d}/bin" "${d}/home"; then
     fail "${t}" "the operator's vscode image was deleted: ${v}"
   elif [[ "${v}" != *'"claude-code":"registry.corp.example/team/agent-claude-code:1"'* ]]; then
     fail "${t}" "the operator's claude-code pin was replaced: ${v}"
+  elif ls -a "${d}/home/.wardyn" | grep -q 'prev'; then
+    fail "${t}" "the upgrade left its safety copies behind: $(ls -a "${d}/home/.wardyn" | tr '\n' ' ')"
   else pass "${t}"; fi
 else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
 
@@ -742,6 +747,29 @@ if run_install "${d}/bin" "${d}/home"; then
     fail "${t}" "told a first-time installer to dump a database that does not exist: $(grep -m1 pg_dump "${out}")"
   else pass "${t}"; fi
 else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
+
+# ── T18b: a failed pull leaves the upgrade as it was ───────────────────────
+# The upgrade rewrites the compose file and the .env pins before `docker compose pull`. A pull that failed
+# (disk full, rate limit, a mirror without the tag) left .env claiming the new release while the box still
+# ran the old containers, and the downgrade refusal then blocked the way back.
+t="T18b a failed pull restores .env and docker-compose.yaml and leaves no copies behind"
+d="${WORK}/t18b"; upgrade_fixture "${d}" 'WARDYN_UP_PORT=8080' 'WARDYN_WARDYND_IMAGE=ghcr.io/cjohnstoniv/wardynd:0.6.5'
+: > "${d}/bin/state/pull-fails"
+printf 'services: {wardynd: {image: "the v0.6.5 compose file"}}\n' > "${d}/home/.wardyn/docker-compose.yaml"
+cp "${d}/home/.wardyn/.env" "${d}/env.before"; cp "${d}/home/.wardyn/docker-compose.yaml" "${d}/compose.before"
+if run_install "${d}/bin" "${d}/home"; then
+  fail "${t}" "install.sh went on after docker compose pull failed"
+elif ! grep -q 'could not pull' "${d}/home/install.out"; then
+  fail "${t}" "died for an unrelated reason: $(tail -1 "${d}/home/install.out")"
+elif ! cmp -s "${d}/home/.wardyn/.env" "${d}/env.before"; then
+  fail "${t}" ".env still names the new release: $(diff "${d}/env.before" "${d}/home/.wardyn/.env" | tr '\n' ' ')"
+elif ! cmp -s "${d}/home/.wardyn/docker-compose.yaml" "${d}/compose.before"; then
+  fail "${t}" "docker-compose.yaml was left at the new tag's"
+elif [ "$(stat -c %a "${d}/home/.wardyn/.env")" != 600 ]; then
+  fail "${t}" ".env mode is $(stat -c %a "${d}/home/.wardyn/.env"), want 600"
+elif ls -a "${d}/home/.wardyn" | grep -q 'prev'; then
+  fail "${t}" "a copy was left behind: $(ls -a "${d}/home/.wardyn" | tr '\n' ' ')"
+else pass "${t}"; fi
 
 # ── T19: "Pulling images" says which images it did not pull and that it checks no signature ─────────
 # `docker compose pull` resolves only the three default-profile services. The

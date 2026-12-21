@@ -345,6 +345,19 @@ if [ -f .env ]; then
   fi
 fi
 
+# An upgrade rewrites the compose file and the .env pins BEFORE `docker compose pull` has shown the new
+# images can be had. Keep the old pair so a failed pull puts them back (see the pull below) instead of
+# leaving .env claiming a release the box is not running.
+PREV_ENV=""; PREV_COMPOSE=""
+trap 'rm -f "${PREV_ENV}" "${PREV_COMPOSE}"' EXIT
+if [ -f .env ]; then
+  PREV_ENV=$(mktemp .env.prev.XXXXXX) && cp .env "${PREV_ENV}" || die "could not keep a copy of ${HOME_DIR}/.env"
+  if [ -f docker-compose.yaml ]; then
+    PREV_COMPOSE=$(mktemp docker-compose.prev.XXXXXX) && cp docker-compose.yaml "${PREV_COMPOSE}" \
+      || die "could not keep a copy of ${HOME_DIR}/docker-compose.yaml"
+  fi
+fi
+
 # The compose file comes from the tag itself, so this works the moment a release
 # exists — no dependency on a release asset having been uploaded.
 say "Fetching the compose definition"
@@ -521,7 +534,12 @@ SSH_PORT=$(env_get WARDYN_SSH_PORT); SSH_PORT="${SSH_PORT:-${WARDYN_SSH_PORT:-22
 SSH_LISTEN=$(env_get WARDYN_SSH_LISTEN)
 
 say "Pulling images (by tag — this script verifies no signature)"
-docker compose pull --quiet 2>/dev/null || docker compose pull
+if ! { docker compose pull --quiet 2>/dev/null || docker compose pull; }; then
+  # Nothing has been started, so put the files an upgrade rewrote back as they were (`cat >` keeps their modes).
+  [ -z "${PREV_ENV}" ] || cat "${PREV_ENV}" > .env
+  [ -z "${PREV_COMPOSE}" ] || cat "${PREV_COMPOSE}" > docker-compose.yaml
+  die "could not pull the images for ${VERSION}.${PREV_ENV:+ ${HOME_DIR}/.env and docker-compose.yaml are back as they were, so the install still describes what is running.}"
+fi
 # `docker compose pull` resolves only the three default-profile services. The
 # proxy sidecar (WARDYN_PROXY_IMAGE) and the three agent images the .env above
 # registers are pulled by wardynd ITSELF, at the first run — long after this
