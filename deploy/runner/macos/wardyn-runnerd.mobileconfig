@@ -21,6 +21,8 @@
     OrgCAFile         flag org-ca-file          PEM file of extra roots for runnerd's own connection to the organisation only,
                                              never a run's proxy or sandbox; root-owned, not writable by group or others
     RecordingStore    flag recording-store      pg, fs or off (default pg)
+    DriveRoot         flag drive-root           an array of absolute folder paths a drive bound to this runner may mount from,
+                                             with everything under each; left out, the runner advertises none
     DockerHost        DOCKER_HOST            the engine's socket, when it is not the default
     ArtifactBase      the artifact-base flag of wardyn runner install
                                              read by the wardyn CLI, not serve: the release mirror for install, upgrade and setup
@@ -55,8 +57,8 @@
     PerRunMemoryGB    flag per-run-memory       GB of memory one run may use; read as PerRunCPU is
 
   lock_security_settings (profile only; a boolean, false here) true makes OrgURL, ProxyImage,
-  TrustedCAFile, OrgCAFile and RecordingStore in this profile win over a flag or environment variable, and refuses
-  one that disagrees. Default off.
+  TrustedCAFile, OrgCAFile, RecordingStore and DriveRoot in this profile win over a flag or environment variable, and
+  refuses one that disagrees. Default off.
 
   Replace each __PLACEHOLDER__: the two UUIDs with fresh ones (uuidgen), __ORG_URL__ and __ORGANIZATION__.
   Committed as-is it is valid plist XML — see scripts/test-runner-pkg.sh. MDM signs and scopes the profile;
