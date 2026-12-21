@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -471,6 +472,9 @@ func signinPaneCmd(t *testing.T, pe paneEnv, extraEnv ...string) *exec.Cmd {
 		"PATH=" + pe.binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"AWS_LOG=" + pe.awsLog,
 		"TMUX_LOG=" + pe.tmuxLog,
+		// A live idle process, so the prep wait lasts until prep-done; a test
+		// that needs it gone passes goneIdlePID, and the later value wins.
+		"WARDYN_IDLE_PID=" + strconv.Itoa(os.Getpid()),
 	}, extraEnv...)...)
 	return cmd
 }
@@ -647,11 +651,22 @@ func signinPaneCmdNoHome(t *testing.T, pe paneEnv, extraEnv ...string) *exec.Cmd
 }
 
 // fakeSleep drops a no-op `sleep` ahead of the real one, so a test can walk the
-// pane's 300 s prep wait in milliseconds. It shadows nothing else: the pane's
+// pane's prep wait in milliseconds. It shadows nothing else: the pane's
 // only other timing is `read -t`, which is a bash builtin.
 func fakeSleep(t *testing.T, pe paneEnv) {
 	t.Helper()
 	writeExec(t, pe.binDir, "sleep", "#!/bin/sh\nexit 0\n")
+}
+
+// goneIdlePID is the WARDYN_IDLE_PID of an idle process that has already
+// exited, which ends the pane's prep wait without prep-done.
+func goneIdlePID(t *testing.T) string {
+	t.Helper()
+	gone := exec.Command("true")
+	if err := gone.Run(); err != nil {
+		t.Fatal(err)
+	}
+	return "WARDYN_IDLE_PID=" + strconv.Itoa(gone.Process.Pid)
 }
 
 // TestSigninPane_EveryPathReachesTheShell — the invariant, stated as a test
@@ -670,7 +685,7 @@ func TestSigninPane_EveryPathReachesTheShell(t *testing.T) {
 	t.Run("HOME unset", func(t *testing.T) {
 		pe := signinPaneEnv(t)
 		fakeSleep(t, pe)
-		cmd := signinPaneCmdNoHome(t, pe)
+		cmd := signinPaneCmdNoHome(t, pe, goneIdlePID(t))
 		cmd.Stdin = strings.NewReader("")
 		out, err := cmd.CombinedOutput()
 		if err != nil {
@@ -716,8 +731,8 @@ func TestSigninPane_EveryPathReachesTheShell(t *testing.T) {
 	})
 }
 
-// TestSigninPane_PrepNeverFinishedSaysSo — the 300 s wait has two ends, and the
-// second one must be honest too. A prep that never writes prep-done means no
+// TestSigninPane_PrepNeverFinishedSaysSo — the prep wait has two ends, and the
+// second one (the idle process gone) must be honest too. A prep that never writes prep-done means no
 // MITM CA and no [sso-session wardyn] block, so the pair would fail — safely
 // (TLS verify fails closed, the CLI errors, nothing is captured) but on an error
 // about a missing profile, ending on the FAILED line, which names a command that
@@ -727,8 +742,8 @@ func TestSigninPane_EveryPathReachesTheShell(t *testing.T) {
 // that works is a new run. And it still ends in a usable shell.
 func TestSigninPane_PrepNeverFinishedSaysSo(t *testing.T) {
 	pe := signinPaneEnv(t)
-	fakeSleep(t, pe) // walk the 300s wait in milliseconds; prep-done is never written
-	cmd := signinPaneCmd(t, pe)
+	fakeSleep(t, pe) // prep-done is never written, and the idle process is gone
+	cmd := signinPaneCmd(t, pe, goneIdlePID(t))
 	cmd.Stdin = strings.NewReader("")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -750,6 +765,24 @@ func TestSigninPane_PrepNeverFinishedSaysSo(t *testing.T) {
 	}
 	if strings.Contains(string(out), pe.consts["WARDYN_AWS_SSO_SELFRUN_DONE"]) {
 		t.Errorf("the pane claimed the sign-in finished\noutput:\n%s", out)
+	}
+}
+
+// TestSigninPane_SlowPrepStillSignsIn — the wait is bounded by the idle process,
+// not a clock: a prep that writes prep-done after more than 300 one-second
+// sleeps, while the idle process is alive, still gets the sign-in pair.
+func TestSigninPane_SlowPrepStillSignsIn(t *testing.T) {
+	pe := signinPaneEnv(t)
+	writeExec(t, pe.binDir, "sleep", "#!/bin/sh\nn=$(cat \"$HOME/.sleeps\" 2>/dev/null || echo 0); n=$((n + 1)); echo \"$n\" > \"$HOME/.sleeps\"\n"+
+		"[ \"$n\" -lt 400 ] || : > \"$HOME/.wardyn/prep-done\"\nexit 0\n")
+	cmd := signinPaneCmd(t, pe)
+	cmd.Stdin = strings.NewReader("")
+	out, _ := cmd.CombinedOutput()
+	if strings.Contains(string(out), pe.consts["WARDYN_AWS_SSO_SELFRUN_PREP_STUCK"]) {
+		t.Errorf("the pane gave up on a prep that was still running\noutput:\n%s", out)
+	}
+	if n := countLines(readLog(t, pe.awsLog), "aws sso login"); n != 1 {
+		t.Errorf("`aws sso login` ran %d times after a slow prep, want 1\naws log:\n%s\noutput:\n%s", n, readLog(t, pe.awsLog), out)
 	}
 }
 

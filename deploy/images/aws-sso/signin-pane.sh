@@ -78,13 +78,13 @@ tmux set-environment -t wardyn WARDYN_AWS_SSO_SELFRAN 1 2>/dev/null || true
 # The login needs the MITM CA and the materialised ~/.aws/config, both written by
 # agent-run's shared prep, which runs AFTER this session is created (that
 # ordering is deliberate — see the bootstrap in deploy/images/aws-sso/agent-run).
-# Bounded like the attach shell's own wait: a failed prep still writes prep-done,
-# so this cannot hang. A prep that never finishes is a DIFFERENT outcome, not a
-# late one — see the PREP_STUCK arm below, which skips the pair rather than
+# Bounded like the attach shell's own wait: by the idle process (PID 1, or
+# WARDYN_IDLE_PID) still running, not by a clock, so a slow prep is waited out
+# (agent-run-lib.sh boot_seed_wait_for_prep). A failed prep still writes
+# prep-done, so this cannot hang. An idle process gone without it is a prep that
+# never finished — see the PREP_STUCK arm below, which skips the pair rather than
 # running it against a workspace that has no CA and no ~/.aws/config.
-_i=0
-while [[ ! -f "${HOME}/.wardyn/prep-done" ]] && [[ $_i -lt 300 ]]; do sleep 1; _i=$((_i + 1)); done
-unset _i
+while [[ ! -f "${HOME}/.wardyn/prep-done" ]] && kill -0 "${WARDYN_IDLE_PID:-1}" 2>/dev/null; do sleep 1; done
 
 # print_failed — the FAILED line with its ONE %s replaced by the command, by
 # PARAMETER EXPANSION rather than by handing the canon string to printf as a
