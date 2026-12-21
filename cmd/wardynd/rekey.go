@@ -177,6 +177,11 @@ func rotateAgeKeyMode(f *bootFlags, keyPath string) error {
 
 	n, err := rekeyStore(ctx, pool, oldID, newID, platform)
 	if err != nil {
+		// Audited like -rewrap's failed run: a COMMIT whose reply was lost may
+		// have moved the store to newID (reason unknown).
+		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rewrapAbortAuditTimeout)
+		defer cancel()
+		emitRekeyAudit(actx, rec, n, newID.Recipient().String(), err)
 		// The staged key is kept on every error, never removed: a COMMIT whose
 		// reply was lost fails after the store moved to newID, and then this file
 		// is the only key that reads it. A row under its kek_id fingerprint proves
@@ -190,7 +195,7 @@ func rotateAgeKeyMode(f *bootFlags, keyPath string) error {
 	// Emitted here, between the commit and the file swap, because THIS is the
 	// point the database's truth changed: a swap failure below must still leave
 	// an audit row saying which recipient the store is now encrypted to.
-	emitRekeyAudit(ctx, rec, n, newID.Recipient().String())
+	emitRekeyAudit(ctx, rec, n, newID.Recipient().String(), nil)
 
 	if prev != "" {
 		// Rollback copy. Kept until the operator deletes it — restoring it is
@@ -248,12 +253,18 @@ func takeRotationLocks(ctx context.Context, pool *pgxpool.Pool) (release func(),
 // a single event listing every name in the store would hand the whole inventory
 // to every configured sink at once. The recipient is public by construction (it
 // is what ciphertext is encrypted TO) and is what lets an operator confirm which
-// key the store now answers to.
-func emitRekeyAudit(ctx context.Context, rec audit.Recorder, count int, recipient string) {
-	data, _ := json.Marshal(map[string]any{
+// key the store now answers to. A failed rotation's event is outcome failure,
+// reason aborted or unknown, as failureReason gives it.
+func emitRekeyAudit(ctx context.Context, rec audit.Recorder, count int, recipient string, failure error) {
+	fields := map[string]any{
 		"secrets":          count,
 		"public_recipient": recipient,
-	})
+	}
+	outcome := "success"
+	if failure != nil {
+		outcome, fields["reason"] = "failure", failureReason(failure)
+	}
+	data, _ := json.Marshal(fields)
 	ev := types.AuditEvent{
 		ID:        uuid.New(),
 		Time:      time.Now().UTC(),
@@ -261,7 +272,7 @@ func emitRekeyAudit(ctx context.Context, rec audit.Recorder, count int, recipien
 		Actor:     rekeyActor,
 		Action:    "secret.rekey",
 		Target:    "pg",
-		Outcome:   "success",
+		Outcome:   outcome,
 		Data:      json.RawMessage(data),
 	}
 	if err := rec.Record(ctx, ev); err != nil {
