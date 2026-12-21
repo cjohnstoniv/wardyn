@@ -284,7 +284,12 @@ func recordPlainLog(log string, o plainLogOpts) error {
 	return deliverThenExit(log, o.outDir, upload, exitCode, finishCopy)
 }
 
-// deliverAndExit runs best-effort delivery of the finished recording, then
+// deliverAndExit is deliverThenExit with no stdout copy to close.
+func deliverAndExit(srcPath, outDir string, upload func() error, exitCode int) error {
+	return deliverThenExit(srcPath, outDir, upload, exitCode, func() {})
+}
+
+// deliverThenExit runs best-effort delivery of the finished recording, then
 // propagates the AGENT's exit code. Delivery MUST run before we propagate the
 // exit code: a failed copy/upload (e.g. the proxy denies the brokered:recording
 // route in host-mode) is a recording problem, not a task failure — log it and
@@ -292,11 +297,8 @@ func recordPlainLog(log string, o plainLogOpts) error {
 // agent run because the recording could not be copied/uploaded. deliver() is a
 // no-op when neither -out-dir nor -upload-url is set, so this is safe to call
 // unconditionally (os.Exit only for a non-zero agent exit).
-func deliverAndExit(srcPath, outDir string, upload func() error, exitCode int) error {
-	return deliverThenExit(srcPath, outDir, upload, exitCode, func() {})
-}
-
-// deliverThenExit is deliverAndExit with closeCopy run after delivery and before the exit, so the diagnostics of
+//
+// closeCopy runs after delivery and before the exit, so the diagnostics of
 // delivery are written ahead of the closing line of the stdout copy. They are best effort: one stderr has not taken
 // within diagWait may still land after that line, and a reader then takes the output as incomplete.
 func deliverThenExit(srcPath, outDir string, upload func() error, exitCode int, closeCopy func()) error {
