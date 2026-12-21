@@ -282,8 +282,10 @@ func (s *Server) handleAttachWS(w http.ResponseWriter, r *http.Request) {
 		InsecureSkipVerify: true,
 	})
 	if err != nil {
-		// Accept already wrote an HTTP error response on failure (e.g. a 403 for
-		// a cross-origin request); nothing more to do.
+		// Accept already wrote an HTTP error response on failure (e.g. a
+		// malformed upgrade request); nothing more to do. Origin is not checked
+		// here: InsecureSkipVerify turns the library's check off and
+		// attachOriginRefused above decides it.
 		return
 	}
 	// CloseNow is the fail-closed teardown: it closes the underlying TCP conn
