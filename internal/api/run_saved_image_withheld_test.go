@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -23,6 +24,15 @@ func (notReadyPrewrappedStore) GetBaseImageByRef(_ context.Context, kind, ref st
 
 var _ store.Store = notReadyPrewrappedStore{}
 
+// unreadablePrewrappedStore fails every prewrapped row lookup.
+type unreadablePrewrappedStore struct{ *hintPinStore }
+
+func (unreadablePrewrappedStore) GetBaseImageByRef(context.Context, string, string) (types.BaseImageEntry, error) {
+	return types.BaseImageEntry{}, errors.New("connection reset")
+}
+
+var _ store.Store = unreadablePrewrappedStore{}
+
 // savedImageRefs are the references a workspace saved in these tests: neither may reach a member's run hint or its
 // run.build rows, though the log keeps the builder's text.
 const (
@@ -32,7 +42,8 @@ const (
 
 // TestCreateRun_SavedImageFailureNamesNoReference: a launch whose image a workspace saved fails with a hint and
 // run.build rows that name the saved base image, not the reference, whichever door chose it and wherever it failed:
-// the wrap, the builder missing, a prewrapped image not ready. An image the caller named stays named.
+// the wrap, the builder missing, a prewrapped row not ready, missing or unreadable. An image the caller named stays
+// named.
 func TestCreateRun_SavedImageFailureNamesNoReference(t *testing.T) {
 	prewrap := savedPrewrapRe + strings.Repeat("ab", 32)
 	savedTag := types.Workspace{ID: uuid.New(), BaseImage: &types.WorkspaceBaseImage{Kind: "custom", Image: savedTagRef}}
@@ -42,25 +53,29 @@ func TestCreateRun_SavedImageFailureNamesNoReference(t *testing.T) {
 		req       createRunRequest
 		ws        types.Workspace
 		noBuilder bool
-		notReady  bool
-		noRow     bool   // the failure is the hint's alone: the prewrapped lane writes no run.build row
+		lookup    string // the prewrapped row lookup's answer: "" none (no row), "not ready" or "unreadable"
 		hide      string // the reference no hint or row may carry
 		want      string // the hint must carry it
 	}{
-		{"policy-carried workspace image, wrap fails", createRunRequest{Agent: "claude-code"}, savedTag, false, false, false, savedTagRef, "saved base image"},
-		{"workspace image seeded into the request, wrap fails", createRunRequest{Agent: "claude-code", Image: savedTagRef}, savedTag, false, false, false, savedTagRef, "saved base image"},
-		{"policy-carried workspace image, no builder", createRunRequest{Agent: "claude-code"}, savedTag, true, false, false, savedTagRef, "chosen base image"},
-		{"policy-carried prewrapped image, not ready", createRunRequest{Agent: "claude-code"}, savedPW, false, true, true, prewrap, "saved base image"},
-		{"seeded prewrapped image, not ready", createRunRequest{Agent: "claude-code", Image: prewrap}, savedPW, false, true, false, prewrap, "saved base image"},
-		{"caller's own image, wrap fails", createRunRequest{Agent: "claude-code", Image: "ghcr.io/acme/mine:2"}, savedTag, false, false, false, "", "ghcr.io/acme/base"},
+		{"policy-carried workspace image, wrap fails", createRunRequest{Agent: "claude-code"}, savedTag, false, "", savedTagRef, "saved base image"},
+		{"workspace image seeded into the request, wrap fails", createRunRequest{Agent: "claude-code", Image: savedTagRef}, savedTag, false, "", savedTagRef, "saved base image"},
+		{"policy-carried workspace image, no builder", createRunRequest{Agent: "claude-code"}, savedTag, true, "", savedTagRef, "chosen base image"},
+		{"policy-carried prewrapped image, not ready", createRunRequest{Agent: "claude-code"}, savedPW, false, "not ready", prewrap, "saved base image"},
+		{"policy-carried prewrapped image, no row", createRunRequest{Agent: "claude-code"}, savedPW, false, "", prewrap, "saved base image"},
+		{"policy-carried prewrapped image, unreadable row", createRunRequest{Agent: "claude-code"}, savedPW, false, "unreadable", prewrap, "saved base image"},
+		{"seeded prewrapped image, not ready", createRunRequest{Agent: "claude-code", Image: prewrap}, savedPW, false, "not ready", prewrap, "saved base image"},
+		{"caller's own image, wrap fails", createRunRequest{Agent: "claude-code", Image: "ghcr.io/acme/mine:2"}, savedTag, false, "", "", "ghcr.io/acme/base"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := captureSlog(t)
 			h := newHarness(t)
 			hs := &hintPinStore{pinStore: &pinStore{createDetachStore: newCreateDetachStore()}}
 			var st store.Store = hs
-			if tc.notReady {
+			switch tc.lookup {
+			case "not ready":
 				st = notReadyPrewrappedStore{hs}
+			case "unreadable":
+				st = unreadablePrewrappedStore{hs}
 			}
 			cfg := baseTestConfig(h, st)
 			if !tc.noBuilder {
@@ -78,10 +93,7 @@ func TestCreateRun_SavedImageFailureNamesNoReference(t *testing.T) {
 			hs.wsMu.Lock()
 			hint := hs.hint
 			hs.wsMu.Unlock()
-			var row string
-			if !tc.noRow {
-				row = string(waitForRecAudit(t, h.audit, run.ID, "run.build", "failure").Data)
-			}
+			row := string(waitForRecAudit(t, h.audit, run.ID, "run.build", "failure").Data)
 			if !strings.Contains(hint, tc.want) && !strings.Contains(row, tc.want) {
 				t.Errorf("hint %q and row %s, want one to name %q", hint, row, tc.want)
 			}
@@ -91,7 +103,7 @@ func TestCreateRun_SavedImageFailureNamesNoReference(t *testing.T) {
 			if tc.hide == "" && (!strings.Contains(hint, "pull access denied for ghcr.io/acme/base") || !strings.Contains(row, "ghcr.io/acme/mine:2")) {
 				t.Errorf("hint %q and row %s, want the caller's image and the builder's answer kept", hint, row)
 			}
-			if tc.hide != "" && !tc.noBuilder && !tc.notReady && !strings.Contains(logs.String(), "pull access denied for ghcr.io/acme/base") {
+			if tc.hide != "" && !tc.noBuilder && tc.ws.BaseImage.Kind != types.BaseImageKindPrewrapped && !strings.Contains(logs.String(), "pull access denied for ghcr.io/acme/base") {
 				t.Errorf("log %q lost the builder's error", logs.String())
 			}
 		})
