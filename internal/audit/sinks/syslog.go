@@ -72,6 +72,9 @@ type SyslogSink struct {
 	// closeOnce runs the bounded shutdown once; closeErr is its result, shared by every Close.
 	closeOnce sync.Once
 	closeErr  error
+
+	// overflowWarned is when the last queue-overflow warning was logged (unix nanoseconds).
+	overflowWarned atomic.Int64
 }
 
 // NewSyslogSink dials the syslog connection and starts the background writer goroutine that keeps Emit
@@ -123,10 +126,12 @@ func (s *SyslogSink) Emit(ctx context.Context, ev types.AuditEvent) error {
 	case s.queue <- b:
 	default:
 		s.drops.Add(1)
-		slog.WarnContext(ctx, "sinks.syslog: queue overflow (daemon/collector slow/hung)",
-			slog.String("network", s.Network),
-			slog.String("addr", s.Addr),
-			slog.Int64("drops", s.drops.Load()))
+		if overflowWarnDue(&s.overflowWarned) {
+			slog.WarnContext(ctx, "sinks.syslog: queue overflow (daemon/collector slow/hung)",
+				slog.String("network", s.Network),
+				slog.String("addr", s.Addr),
+				slog.Int64("drops", s.drops.Load()))
+		}
 	}
 	return nil
 }

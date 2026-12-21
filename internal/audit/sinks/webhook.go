@@ -109,6 +109,9 @@ type WebhookSink struct {
 	stop      chan struct{}
 	done      chan struct{}
 	closeOnce sync.Once
+
+	// overflowWarned is when the last queue-overflow warning was logged (unix nanoseconds).
+	overflowWarned atomic.Int64
 }
 
 // NewWebhookSink creates a WebhookSink from cfg. Returns an error if cfg.URL
@@ -226,9 +229,21 @@ func (w *WebhookSink) Emit(_ context.Context, ev types.AuditEvent) error {
 	case w.queue <- ev:
 	default:
 		w.drops.Add(1)
-		slog.Warn("sinks.webhook: queue overflow", slog.Int64("drops", w.drops.Load()))
+		if overflowWarnDue(&w.overflowWarned) {
+			slog.Warn("sinks.webhook: queue overflow", slog.Int64("drops", w.drops.Load()))
+		}
 	}
 	return nil
+}
+
+// overflowWarnEvery spaces a sink's queue-overflow warnings, so a stalled collector writes a line a minute
+// carrying the running drop count rather than a line a dropped event.
+const overflowWarnEvery = time.Minute
+
+// overflowWarnDue reports whether an overflow warning is due, given when the last one was logged, and claims it.
+func overflowWarnDue(last *atomic.Int64) bool {
+	now, prev := time.Now().UnixNano(), last.Load()
+	return now-prev >= int64(overflowWarnEvery) && last.CompareAndSwap(prev, now)
 }
 
 // Run starts the background flush loop. It returns when ctx is cancelled or

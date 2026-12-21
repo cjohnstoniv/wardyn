@@ -9,8 +9,10 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -424,5 +426,29 @@ func TestWebhookSink_CloseFlushesAndAwaitsDrain(t *testing.T) {
 
 	if got := received.Load(); got != total {
 		t.Errorf("events flushed by Close: got %d, want %d", got, total)
+	}
+}
+
+// A full queue logs its overflow once a minute with the running count, not once a dropped event. Not
+// t.Parallel(): it swaps the default logger.
+func TestWebhookSink_OverflowWarningIsSpaced(t *testing.T) {
+	var logs strings.Builder
+	orig := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(orig) })
+
+	// No Run: nothing drains the one-slot queue, so every event after the first is dropped.
+	sink, err := sinks.NewWebhookSink(sinks.WebhookConfig{URL: "http://127.0.0.1:1", BufferSize: 1})
+	if err != nil {
+		t.Fatalf("NewWebhookSink: %v", err)
+	}
+	for i := 0; i < 10; i++ {
+		_ = sink.Emit(context.Background(), makeEvent("overflow.spaced"))
+	}
+	if drops := sink.Drops(); drops != 9 {
+		t.Errorf("drops = %d, want 9", drops)
+	}
+	if n := strings.Count(logs.String(), "sinks.webhook: queue overflow"); n != 1 {
+		t.Errorf("%d overflow warnings for 9 drops, want 1:\n%s", n, logs.String())
 	}
 }
