@@ -515,3 +515,41 @@ func TestDockerCorrelator_CancelingAWaiterDoesNotCancelTheRefreshForTheOthers(t 
 		t.Errorf("%d docker queries, want 1", n)
 	}
 }
+
+// A valid event line of exactly dockerEventLineMax bytes, its newline included and far past the scanner's 64 KiB
+// default, is read; a line past it then ends the watch with an error at once, so Watch re-attaches, instead of
+// leaving `docker events` blocked on a pipe nobody reads.
+func TestCLIWatchContainersReadsLongLinesAndEndsOnAnOverlongOne(t *testing.T) {
+	bin := t.TempDir()
+	runID := uuid.New()
+	head := `{"id":"c1","Actor":{"ID":"c1","Attributes":{"wardyn.component":"agent","wardyn.run-id":"` + runID.String() + `","pad":"`
+	tail := `"}}}`
+	line := head + strings.Repeat("p", dockerEventLineMax-1-len(head)-len(tail)) + tail + "\n"
+	if len(line) != dockerEventLineMax {
+		t.Fatalf("long line is %d bytes, want %d", len(line), dockerEventLineMax)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "long.json"), []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\ncat '" + filepath.Join(bin, "long.json") + "'\nhead -c 2000000 /dev/zero | tr '\\0' a\necho\nexec sleep 30\n"
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var added []managedContainer
+	done := make(chan error, 1)
+	go func() {
+		done <- (cliDockerLister{}).watchContainers(context.Background(), func(mc managedContainer) { added = append(added, mc) })
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("an overlong event line ended the watch with no error")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the watch hung on an overlong event line")
+	}
+	if len(added) != 1 || added[0].RunID != runID {
+		t.Fatalf("added %+v, want the long line's container for run %s", added, runID)
+	}
+}

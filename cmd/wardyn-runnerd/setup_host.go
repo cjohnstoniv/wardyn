@@ -290,7 +290,8 @@ func keepPrevious(dst, newExe string) error {
 	return os.Rename(tmp, prev)
 }
 
-// writeAtomic writes a sibling temporary file and renames it over path, so a reader never sees half of it.
+// writeAtomic writes a sibling temporary file, syncs it and renames it over path, so a reader never sees half
+// of it, and a power loss after the rename does not leave an installed binary or unit truncated.
 func writeAtomic(path string, mode os.FileMode, write func(io.Writer) error) (err error) {
 	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {
@@ -301,7 +302,7 @@ func writeAtomic(path string, mode os.FileMode, write func(io.Writer) error) (er
 			_ = os.Remove(f.Name())
 		}
 	}()
-	if err = errors.Join(write(f), f.Chmod(mode)); err != nil {
+	if err = errors.Join(write(f), f.Chmod(mode), f.Sync()); err != nil {
 		return errors.Join(err, f.Close())
 	}
 	if err = f.Close(); err != nil {

@@ -399,8 +399,14 @@ func TestSummarizeCapsAndFallsBack(t *testing.T) {
 	if s := summarize("mcp__ops__run", json.RawMessage(mcp)); s != mcp {
 		t.Fatalf("a non-Bash tool with a command field must show its whole input, got %q", s)
 	}
+	// The approver sees the command the harness runs, the exact "command" key, never a case variant of it.
+	for _, in := range []string{`{"command":"rm -rf /tmp/x","Command":"ls"}`, `{"Command":"ls","command":"rm -rf /tmp/x"}`} {
+		if s := summarize("Bash", json.RawMessage(in)); s != "rm -rf /tmp/x" {
+			t.Fatalf("summarize(%s) = %q, want the exact-case command", in, s)
+		}
+	}
 	long := strings.Repeat("x", maxCmdBytes+100)
-	if s := summarize("Bash", json.RawMessage(`{"command":"`+long+`"}`)); len(s) > maxCmdBytes+20 || !strings.HasSuffix(s, "…[truncated]") {
+	if s := summarize("Bash", json.RawMessage(`{"command":"`+long+`"}`)); len(s) > maxCmdBytes || !strings.HasSuffix(s, "…[truncated]") {
 		t.Fatalf("cap not applied: len=%d", len(s))
 	}
 }

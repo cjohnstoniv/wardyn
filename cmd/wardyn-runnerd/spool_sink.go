@@ -3,8 +3,8 @@
 
 package main
 
-// The decision sink (design §3.2, D9): on k8s runners the proxy pod streams
-// its decisions here, and runnerd is the only spool writer. Each record gets
+// The decision sink: on Docker and k8s runners a run's proxy streams its
+// decisions here, and runnerd is the only spool writer. Each record gets
 // one durable disposition in the spool manifest before it is acked; credit is
 // granted write-ahead, so after any crash the liability is known before any
 // regrant; loss is settled only once the producer is proven gone.
@@ -112,7 +112,7 @@ type spoolSink struct {
 	// proxy writes a version-3 field only to an organisation that stores one.
 	org orgSpoolVersion
 
-	handlers sync.WaitGroup // the session goroutines Serve started
+	handlers sync.WaitGroup // the session goroutines Serve started; Close does not wait for them, a test does
 	// pending holds one slot per connection still in its hello; Serve takes it, handle gives it back as the hello
 	// ends, however it ends.
 	pending chan struct{}

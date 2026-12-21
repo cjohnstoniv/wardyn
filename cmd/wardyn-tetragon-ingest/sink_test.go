@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/groundtruth"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -353,4 +355,49 @@ func TestEventSinkEmitCoverageDoesNotCountADrop(t *testing.T) {
 	if s.emit(types.AuditEvent{}) || s.droppedCount() != 1 {
 		t.Fatalf("an event on the same full buffer: dropped %d, want 1", s.droppedCount())
 	}
+}
+
+// A blind run's bypass row whose batch the control plane refused is written again by the next resend, and
+// reaches the control plane once it answers.
+func TestBlindRowsResentAfterADroppedBatch(t *testing.T) {
+	var up atomic.Bool
+	var got atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !up.Load() {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		var body struct {
+			Events []types.AuditEvent `json:"events"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		for _, ev := range body.Events {
+			if ev.Action == groundtruth.ActionSensorBlind {
+				got.Add(1)
+			}
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+	sink := newEventSinkWithSource(srv.URL+hostIngestPath, func() (string, error) { return "tok", nil }, 16, 8, 20*time.Millisecond, srv.Client())
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		sink.close(ctx)
+	})
+	blind := &blindRows{}
+	sink.onDropped = blind.batchDropped
+	sink.emit(groundtruth.BlindEvent(uuid.New(), ""))
+	waitFor := func(what string, ok func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(2 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %s", what)
+			}
+		}
+	}
+	waitFor("the refused batch's drop", func() bool { blind.mu.Lock(); defer blind.mu.Unlock(); return len(blind.dropped) == 1 })
+	up.Store(true)
+	blind.resend(sink.emit)
+	waitFor("the bypass row to reach the control plane", func() bool { return got.Load() == 1 })
 }
