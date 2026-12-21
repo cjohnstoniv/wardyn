@@ -3,7 +3,8 @@
 #
 # wardyn.timer — the analogue of the plist's RunAtLoad + StartInterval 300.
 #
-#   OnBootSec       = RunAtLoad (converge once the box is up)
+#   OnBootSec       = RunAtLoad (converge once the box is up; started later,
+#                     as `enable --now` does, it elapses at once)
 #   OnUnitActiveSec = StartInterval (re-assert every 300s)
 #
 # Persistent=false on purpose: this is a converge loop, not a missed-job
@@ -13,7 +14,6 @@
 [Unit]
 Description=Re-assert the Wardyn desktop-tier stack every 5 minutes
 Documentation=https://github.com/cjohnstoniv/wardyn/blob/main/docs/DESKTOP.md
-Requires=wardyn.service
 
 [Timer]
 OnBootSec=30s

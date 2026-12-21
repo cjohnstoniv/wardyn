@@ -325,6 +325,9 @@ UNIT="${DESK_DIR}/wardyn.service"
 TIMER="${DESK_DIR}/wardyn.timer"
 [ -f "${UNIT}" ]  || fail "${UNIT} not found — the Linux converge job has no unit"
 [ -f "${TIMER}" ] || fail "${TIMER} not found — wardyn.service is a oneshot; without the timer nothing ever fires it"
+if grep -qE '^(Requires|Wants|BindsTo)=.*wardyn\.service' "${TIMER}"; then
+  fail "${TIMER} pulls in wardyn.service when the timer starts — a second converge at boot beside OnBootSec"
+fi
 
 grep -q '__WARDYN_DESKTOP_SH__' "${UNIT}" \
   || fail "${UNIT} lost its install.sh placeholder (__WARDYN_DESKTOP_SH__) — install.sh's sed would silently no-op and ExecStart would point at nothing"
