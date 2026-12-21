@@ -369,8 +369,8 @@ func (c *Client) ListApprovalsPage(ctx context.Context, state types.ApprovalStat
 // approvalDecisionRequest is the shared approve/deny body. Scope/ExpiresAt use
 // the server's decision_scope / decision_expires_at wire names exactly — both
 // omitempty, so a zero DecisionOpts (or no opts at all) puts neither on the
-// wire and the server's ApprovalScope.Normalize() keeps today's run-scoped
-// behavior for that caller.
+// wire and the server's default for the approval's kind applies (see
+// DecisionOpts.Scope).
 type approvalDecisionRequest struct {
 	Reason    string        `json:"reason,omitempty"`
 	Scope     ApprovalScope `json:"decision_scope,omitempty"`
@@ -395,8 +395,8 @@ type DecisionOpts struct {
 
 // Approve transitions an approval request to APPROVED.
 // reason is optional; pass an empty string to omit it.
-// opts is optional (pass at most one); omitting it keeps today's default — a
-// run-scoped approval. See DecisionOpts for once/until/always.
+// opts is optional (pass at most one); omitting it sends no decision_scope,
+// so the server's default for the approval's kind applies. See DecisionOpts.
 // Returns 409/APIError when the approval has already been decided.
 // Returns 404/APIError when the approval does not exist.
 func (c *Client) Approve(ctx context.Context, id uuid.UUID, reason string, opts ...DecisionOpts) (types.ApprovalRequest, error) {
