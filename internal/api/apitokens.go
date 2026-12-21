@@ -684,16 +684,21 @@ func (s *Server) revokeAPIToken(w http.ResponseWriter, r *http.Request, principa
 		writeServerError(w, r, "revoke api token", err)
 		return
 	}
-	// principal names the token's OWNER, which is the whole point of the row on
-	// the admin lane: the actor is the admin, the subject is someone else.
+	s.recordAudit(r.Context(), s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
+		"token.revoke", revoked.ID.String(), "success", mustJSON(tokenRevokeDetail(revoked))))
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// tokenRevokeDetail is the data of a token.revoke row, for revokeAPIToken and the revoke of every token of
+// one person (handleRevokePersonAPITokens). principal names the token's OWNER, which is the whole point of
+// the row on the admin lane: the actor is the admin, the subject is someone else.
+func tokenRevokeDetail(revoked types.APIToken) map[string]any {
 	detail := map[string]any{"principal": revoked.Principal, "name": revoked.Name, "minted_by": revoked.MintedBy}
 	if revoked.Kind == types.APITokenKindCLIAccess && revoked.CLISessionID != nil {
 		// Revoking a CLI access token ends its whole sign-in (store.RevokeAPIToken).
 		detail["cli_session"], detail["session_ended"] = revoked.CLISessionID.String(), true
 	}
-	s.recordAudit(r.Context(), s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
-		"token.revoke", revoked.ID.String(), "success", mustJSON(detail)))
-	w.WriteHeader(http.StatusNoContent)
+	return detail
 }
 
 // staleRoleSnapshotCount reports how many UNREVOKED wdn_ tokens still carry a role snapshot that a role-mapping edit naming
