@@ -800,7 +800,7 @@ func (s *Server) revokeDemotedRoleSnapshots(r *http.Request, value string, befor
 	}
 	// One decision time for the whole selection: a token that has lapsed by it is no credential, so it neither
 	// selects its principal nor is named for revocation.
-	at := time.Now().UTC()
+	at := s.cfg.Now().UTC()
 	var principals []string
 	sweeps := map[string]*roleSnapshotSweep{}
 	for _, t := range toks {
