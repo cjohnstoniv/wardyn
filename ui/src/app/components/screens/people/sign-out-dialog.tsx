@@ -146,11 +146,13 @@ export function SignOutDialog({
     set(setPhase, "suspending");
     const ended = [...already];
     const failed: Failure[] = [];
+    // The same check guards every suspend sent and every result shown: an account change during the last await must not publish one either.
+    const changed = () => signInGeneration() !== startedUnder || signedInNow.current !== startedAs;
+    const stop = () => {
+      if (mounted.current) onClose();
+    };
     for (const [k, name] of names.entries()) {
-      if (signInGeneration() !== startedUnder || signedInNow.current !== startedAs) {
-        if (mounted.current) onClose();
-        return;
-      }
+      if (changed()) return stop();
       set(setProgress, { i: k + 1, n: names.length });
       try {
         await serviceIdentities.suspend(name);
@@ -162,6 +164,7 @@ export function SignOutDialog({
         if (f.kind === "runs_left") markSuspended(name);
       }
     }
+    if (changed()) return stop();
     ended.sort((a, b) => order.indexOf(a) - order.indexOf(b));
     if (failed.length === 0) {
       accountToast("success", P.SIGN_OUT_SUSPENDED_DONE(label, ended.length, ended), startedUnder);

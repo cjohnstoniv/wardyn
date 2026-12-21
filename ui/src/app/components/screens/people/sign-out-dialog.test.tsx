@@ -398,6 +398,49 @@ describe("a batch whose sign-in changes", () => {
     expect(toast.success).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["success", false],
+    ["partial", true],
+  ])("shows no %s result when the account changes during the last item's await", async (_kind, fails) => {
+    listMock.mockResolvedValue([si("backup")]);
+    getMock.mockResolvedValue(si("backup"));
+    suspendMock.mockImplementation((name: string) => {
+      endSignOut();
+      return fails ? Promise.reject(noWords()) : Promise.resolve(si(name, "suspended"));
+    });
+    const { user, onClose } = open();
+    const d = await dialog();
+    await within(d).findByText("backup");
+    await user.click(box()!);
+    await user.click(within(d).getByRole("button", { name: "Sign out and suspend 1" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(screen.queryByText(/another try/)).toBeNull();
+  });
+
+  it("posts no success toast when another person is signed in during the last item's await", async () => {
+    listMock.mockResolvedValue([si("backup")]);
+    let release!: () => void;
+    suspendMock.mockImplementation((name: string) => new Promise((r) => (release = () => r(si(name, "suspended")))));
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    const ui = (who: string) => (
+      <OperatorProvider operator principal={who}>
+        <SignOutDialog open principal="sub-dana" label="dana@corp.example" onClose={onClose} onChanged={vi.fn()} />
+      </OperatorProvider>
+    );
+    const { rerender } = render(ui("admin-a"));
+    const d = await dialog();
+    await within(d).findByText("backup");
+    await user.click(box()!);
+    await user.click(within(d).getByRole("button", { name: "Sign out and suspend 1" }));
+    await waitFor(() => expect(suspendMock).toHaveBeenCalledTimes(1));
+    rerender(ui("admin-b"));
+    release();
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
   it("sends no further suspend once another person is signed in", async () => {
     listMock.mockResolvedValue([si("backup"), si("ci-runner-c"), si("release-bot")]);
     let release!: () => void;
