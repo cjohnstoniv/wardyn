@@ -340,6 +340,33 @@ func main() {
 	}
 }
 
+// changedGoFiles maps each .go file that differs from base's merge base to its changed spans. The diff
+// prefixes are pinned, because parseDiff reads "+++ b/" and diff.noprefix or diff.mnemonicPrefix in a
+// developer's git config would otherwise leave it recognising no file at all. A file git does not track
+// yet is in the map with nil spans, which scan reads as "every function is touched": git diff never lists it.
+func changedGoFiles(base string) (map[string][]span, error) {
+	mb, err := git("merge-base", "HEAD", base)
+	if err != nil {
+		return nil, fmt.Errorf("merge-base with %s: %w", base, err)
+	}
+	diff, err := git("-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff",
+		"--src-prefix=a/", "--dst-prefix=b/", strings.TrimSpace(mb), "--", "*.go")
+	if err != nil {
+		return nil, err
+	}
+	files := parseDiff(diff)
+	untracked, err := git("ls-files", "--others", "--exclude-standard", "-z", "--", "*.go")
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range strings.Split(untracked, "\x00") {
+		if f != "" {
+			files[f] = nil
+		}
+	}
+	return files, nil
+}
+
 func run(base string, max int) error {
 	if max == 0 {
 		yml, err := os.ReadFile(".golangci.yml")
@@ -350,16 +377,12 @@ func run(base string, max int) error {
 			return err
 		}
 	}
-	mb, err := git("merge-base", "HEAD", base)
-	if err != nil {
-		return fmt.Errorf("merge-base with %s: %w", base, err)
-	}
-	diff, err := git("diff", "-U0", "--no-color", strings.TrimSpace(mb), "--", "*.go")
+	files, err := changedGoFiles(base)
 	if err != nil {
 		return err
 	}
 	failed := 0
-	for file, spans := range parseDiff(diff) {
+	for file, spans := range files {
 		src, err := os.ReadFile(file)
 		if err != nil || !hostedBuild(file) {
 			continue // deleted or renamed away, or not built by the hosted lint

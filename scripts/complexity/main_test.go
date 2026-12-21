@@ -6,6 +6,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -260,5 +261,70 @@ func TestPreviousFunctionLastLineEditDoesNotTouchNext(t *testing.T) {
 	hunk := diffFor("f.go", fmt.Sprintf("@@ -%d +%d @@\n-}\n+}\n", prevEnd, prevEnd))
 	if got, _ := scan("f.go", []byte(src), parseDiff(hunk)["f.go"], 30); len(got) != 0 {
 		t.Fatalf("edit to the previous function touched the next: %+v", got)
+	}
+}
+
+// gitRepo makes a repository whose first commit holds a.go, and runs the rest of the test inside it.
+func gitRepo(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	for _, args := range [][]string{
+		{"init", "-q", "."},
+		{"-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "base"},
+	} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	if err := os.WriteFile("a.go", []byte("package p\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"add", "a.go"},
+		{"-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "a"},
+	} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+}
+
+func TestChangedGoFilesIgnoresDiffPrefixConfig(t *testing.T) {
+	gitRepo(t)
+	if err := os.WriteFile("a.go", []byte("package p\nfunc f() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, cfg := range []string{"diff.noprefix=true", "diff.mnemonicPrefix=true"} {
+		if out, err := exec.Command("git", "config", cfg[:strings.Index(cfg, "=")], cfg[strings.Index(cfg, "=")+1:]).CombinedOutput(); err != nil {
+			t.Fatalf("git config %s: %v\n%s", cfg, err, out)
+		}
+	}
+	got, err := changedGoFiles("HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spans, ok := got["a.go"]; !ok || len(spans) != 1 {
+		t.Fatalf("a.go not recognised as changed under a non-default diff prefix: %+v", got)
+	}
+}
+
+func TestChangedGoFilesIncludesUntracked(t *testing.T) {
+	gitRepo(t)
+	if err := os.WriteFile("new.go", []byte("package p\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := changedGoFiles("HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spans, ok := got["new.go"]
+	if !ok || spans != nil {
+		t.Fatalf("untracked new.go want nil spans (every function touched), got %+v (listed %v)", spans, ok)
+	}
+	if _, ok := got["a.go"]; ok {
+		t.Fatalf("unchanged tracked a.go listed: %+v", got)
 	}
 }
