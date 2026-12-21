@@ -47,8 +47,12 @@ func runnerPoolCmd(client clientFn) *cobra.Command {
 			return err
 		}
 		switch {
-		case next != "":
+		case next != "" && asJSON:
 			fmt.Fprintf(cmd.ErrOrStderr(), "warning: runner pool list truncated at %d row(s); read on with --cursor %s\n", len(out.Pools), next)
+		case next != "":
+			// A next cursor comes only with an administrator's oversight list, whose later rows are other
+			// people's pools: the table shows those only with --all.
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: runner pool list truncated at %d row(s); the server has more oversight rows: read on with --all --cursor %s\n", len(out.Pools), next)
 		case truncated:
 			fmt.Fprintf(cmd.ErrOrStderr(), "warning: runner pool list truncated at %d row(s)\n", len(out.Pools))
 		}

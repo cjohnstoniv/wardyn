@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 
+	"github.com/cjohnstoniv/wardyn/internal/runnerpool"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
 )
@@ -381,6 +382,25 @@ func TestRunnerPoolListWarnsWhenTheServerTruncated(t *testing.T) {
 	}
 }
 
+// A later page of an administrator's list holds other people's pools, which the table shows only with
+// --all: the warning's continuation shows that row and its owner, and --cursor alone hides it.
+func TestRunnerPoolListLaterPageNeedsAll(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		entry := sdk.RunnerPoolCatalogueEntry{RunnerPoolChoice: sdk.RunnerPoolChoice{ID: uuid.New(), Name: "Laptop", Scope: sdk.RunnerPoolUser,
+			Availability: sdk.RunnerPoolUnavailable, Reason: runnerpool.ReasonNotFound}, Owner: "bob"}
+		_ = json.NewEncoder(w).Encode(sdk.RunnerPoolList{Pools: []sdk.RunnerPoolCatalogueEntry{entry}})
+	}))
+	t.Cleanup(srv.Close)
+	out, _, err := runCaptured(t, "runner", "pool", "list", "--all", "--cursor", "page-2", "--url", srv.URL, "--token", "t")
+	if err != nil || !strings.Contains(out, "Laptop") || !strings.Contains(out, "bob") {
+		t.Fatalf("list --all --cursor = %v, out %q; want the row and its owner", err, out)
+	}
+	if out, _, err := runCaptured(t, "runner", "pool", "list", "--cursor", "page-2", "--url", srv.URL, "--token", "t"); err != nil || strings.Contains(out, "Laptop") {
+		t.Fatalf("list --cursor = %v, out %q; want the oversight row hidden", err, out)
+	}
+}
+
 // An administrator's list comes in pages: the warning names the cursor to read on with, --cursor sends
 // it, and a pool named on a later page is still found by name.
 func TestRunnerPoolListPagesOnWithTheCursor(t *testing.T) {
@@ -404,7 +424,7 @@ func TestRunnerPoolListPagesOnWithTheCursor(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	_, stderr, err := runCaptured(t, "runner", "pool", "list", "--url", srv.URL, "--token", "t")
-	if err != nil || !strings.Contains(stderr, "read on with --cursor page-2") {
+	if err != nil || !strings.Contains(stderr, "read on with --all --cursor page-2") {
 		t.Fatalf("list = %v, stderr %q, want the next cursor named", err, stderr)
 	}
 	if _, _, err := runCaptured(t, "runner", "pool", "list", "--cursor", "page-2", "--url", srv.URL, "--token", "t"); err != nil || cursors[len(cursors)-1] != "page-2" {
