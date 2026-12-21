@@ -316,14 +316,17 @@ func toOIDCRoleMappings(rows []types.RoleMapping) []oidc.RoleMapping {
 	return out
 }
 
-// accessUnmatchedOutcome is the ONE derivation both write-guards and the GET
-// posture display use to ask "what role does an UNMATCHED signed-in human
-// get against rows": PreviewRoleAgainst with no roles/groups/email,
-// mapped to accessDeniedRole on a refusal and spelled as a mapping target
-// (accessTarget) otherwise. Routing every caller through
-// mergeRoleMaps+deriveRole this way — rather than a hand-mirrored arm
-// computation keyed on raw row counts — means it can never diverge from what
-// a real login would decide, including when a stored row is shadowed.
+// accessUnmatchedOutcome is the ONE derivation both write-guards use to ask
+// "what role does an UNMATCHED signed-in human get against rows":
+// PreviewRoleAgainst with no roles/groups/email, mapped to accessDeniedRole on
+// a refusal and spelled as a mapping target (accessTarget) otherwise. Routing
+// every write-guard through mergeRoleMaps+deriveRole this way — rather than a
+// hand-mirrored arm computation keyed on raw row counts — means it can never
+// diverge from what a real login would decide, including when a stored row is
+// shadowed. The GET posture display does NOT call it: handleGetAccess reads
+// accessRolePosture, a separate computation from the two exported accessors
+// (HasOperatorEmails, DefaultRoleOutcome), so a change to deriveRole's
+// unmatched arms must be made in both.
 func (s *Server) accessUnmatchedOutcome(rows []oidc.RoleMapping, userTypes []types.UserType) string {
 	d := s.cfg.OIDC.PreviewRoleAgainst(rows, userTypes, nil, nil, "")
 	if !d.OK() {
