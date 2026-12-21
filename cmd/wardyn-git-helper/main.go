@@ -651,18 +651,26 @@ func mintWithApproval(ctx context.Context, client *http.Client, proxyURL, grantI
 			// Terminal: the default arm keeps polling to the deadline, so without
 			// this a killed run's git operation would block for the whole timeout.
 			// The one exception is the system's close for a changed policy: asking again raises the replacement.
+			// The run is still alive then, so a failed re-mint says what failed, never that the run ended.
 			if ar.PolicyClosed {
 				status, body, perr := postMint(ctx, client, proxyURL, grantID)
 				if perr != nil && ctx.Err() != nil {
 					continue // the deadline or the caller ended the request: the top of the loop answers
 				}
-				if perr == nil {
-					if token, username, _, err := interpretMint(status, body); err == nil && token != "" {
-						return token, username, nil
-					} else if err == nil && follow(replacementID(status, body, approvalID)) {
-						continue
-					}
+				if perr != nil {
+					return "", "", fmt.Errorf("credential approval %s was closed because the policy changed; asking again failed: %w", approvalID, perr)
 				}
+				token, username, _, err := interpretMint(status, body)
+				if err != nil {
+					return "", "", fmt.Errorf("credential approval %s was closed because the policy changed; asking again failed: %w", approvalID, err)
+				}
+				if token != "" {
+					return token, username, nil
+				}
+				if follow(replacementID(status, body, approvalID)) {
+					continue
+				}
+				return "", "", fmt.Errorf("credential approval %s was closed because the policy changed; asking again returned no token", approvalID)
 			}
 			return "", "", fmt.Errorf("credential approval %s was cancelled: the run ended before anyone decided it", approvalID)
 		default:

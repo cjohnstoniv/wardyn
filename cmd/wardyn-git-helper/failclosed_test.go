@@ -235,8 +235,8 @@ func TestMintWithApproval_FollowsAReplacement(t *testing.T) {
 }
 
 // TestMintWithApproval_PolicyClosedCancelIsMintedAgain: a CANCELLED poll answer flagged policy_closed (the control
-// plane's exact JSON) is asked again. A 200 is the token; a 409 for another id is followed; any other answer keeps
-// today's CANCELLED sentence.
+// plane's exact JSON) is asked again. A 200 is the token; a 409 for another id is followed; any other answer says the
+// re-mint failed and why, never that the run ended (it has not).
 func TestMintWithApproval_PolicyClosedCancelIsMintedAgain(t *testing.T) {
 	closedPoll := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -262,7 +262,7 @@ func TestMintWithApproval_PolicyClosedCancelIsMintedAgain(t *testing.T) {
 			t.Fatalf("mintWithApproval = (%q, %v), stderr %q; want the replacement followed to a token", tok, err, stderr.String())
 		}
 	})
-	t.Run("a denial keeps today's sentence", func(t *testing.T) {
+	t.Run("a denial is reported as the denial", func(t *testing.T) {
 		t.Parallel()
 		denied := func(w http.ResponseWriter) {
 			writeJSON(w, http.StatusConflict, pendingResponse{Code: mintConflictDenied, ApprovalID: "ap-other", Denied: true, Reason: "no"})
@@ -270,8 +270,9 @@ func TestMintWithApproval_PolicyClosedCancelIsMintedAgain(t *testing.T) {
 		srv, _ := scriptedMintProxy(t, []func(http.ResponseWriter){pendingOn(policyClosedApprovalID), denied},
 			map[string]http.HandlerFunc{policyClosedApprovalID: closedPoll})
 		_, _, err := mintWithApproval(context.Background(), srv.Client(), srv.URL, "grant", 30*time.Second, io.Discard)
-		if err == nil || !strings.Contains(err.Error(), "was cancelled: the run ended before anyone decided it") {
-			t.Fatalf("err = %v, want today's CANCELLED sentence", err)
+		if err == nil || !strings.Contains(err.Error(), "closed because the policy changed; asking again failed: credential grant denied: no") ||
+			strings.Contains(err.Error(), "the run ended") {
+			t.Fatalf("err = %v, want the policy-closed re-mint's denial, not the run-ended sentence", err)
 		}
 	})
 }
@@ -297,7 +298,7 @@ func TestMintWithApproval_ReplacementKeepsTheOriginalDeadline(t *testing.T) {
 
 // TestMintWithApproval_NoReplacementWithoutARealPendingAnswer: a re-mint 409 is a replacement only when it is the real
 // pending answer (code pending, no denial) naming a valid, nonzero approval id other than the current one. Every
-// other shape keeps today's terminal error, on both paths: after an APPROVED poll, and after a CANCELLED poll
+// other shape ends in a terminal error, on both paths: after an APPROVED poll, and after a CANCELLED poll
 // flagged policy_closed. Nothing is followed, and only one re-mint is made.
 func TestMintWithApproval_NoReplacementWithoutARealPendingAnswer(t *testing.T) {
 	const zero = "00000000-0000-0000-0000-000000000000"
@@ -327,7 +328,7 @@ func TestMintWithApproval_NoReplacementWithoutARealPendingAnswer(t *testing.T) {
 				t.Parallel()
 				canonical, want := replacementA, "re-mint after approval returned no token"
 				if path == "policy closed" {
-					canonical, want = policyClosedApprovalID, "was cancelled: the run ended before anyone decided it"
+					canonical, want = policyClosedApprovalID, "closed because the policy changed; asking again returned no token"
 				}
 				current := canonical
 				if c.first != nil {
