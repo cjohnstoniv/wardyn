@@ -32,6 +32,10 @@ const (
 // receiptWaitDefault is how often --wait asks again when the server sends no Retry-After.
 const receiptWaitDefault = 5 * time.Second
 
+// receiptWaitFloor is the shortest pause --wait takes, whatever Retry-After says, so a zero never makes it
+// ask again with no pause.
+var receiptWaitFloor = time.Second
+
 // writeAudit writes data to path whole or not at all, or to w when path is empty.
 func writeAudit(w io.Writer, path string, data []byte) error {
 	if path == "" {
@@ -122,6 +126,7 @@ func auditReceiptCmd(client clientFn) *cobra.Command {
 				if s, convErr := strconv.Atoi(h.Get("Retry-After")); convErr == nil && s >= 0 {
 					d = time.Duration(s) * time.Second
 				}
+				d = max(d, receiptWaitFloor)
 				fmt.Fprintf(cmd.ErrOrStderr(), "waiting %s for the next checkpoint...\n", d)
 				select {
 				case <-time.After(d):
