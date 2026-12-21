@@ -655,7 +655,7 @@ func (p *Proxy) waitForGitApproval(ctx context.Context, grantID, approvalID uuid
 			if !poll.PolicyClosed {
 				return "", "", 0, fmt.Errorf("credential approval %s was cancelled: the run ended before anyone decided it", approvalID)
 			}
-			tok, user, exp, next, status, _, mErr := remint()
+			tok, user, exp, next, status, body, mErr := remint()
 			switch {
 			case mErr != nil:
 				return "", "", 0, mErr
@@ -664,7 +664,8 @@ func (p *Proxy) waitForGitApproval(ctx context.Context, grantID, approvalID uuid
 			case status == http.StatusOK:
 				return tok, user, exp, nil
 			default:
-				return "", "", 0, fmt.Errorf("credential approval %s was cancelled: the run ended before anyone decided it", approvalID)
+				return "", "", 0, fmt.Errorf("credential approval %s was closed because the policy changed; asking again answered %d: %s",
+					approvalID, status, strings.TrimSpace(string(body)))
 			}
 		default: // still PENDING: keep polling
 		}
