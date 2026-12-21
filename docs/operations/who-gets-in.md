@@ -24,7 +24,7 @@ chart/console/IdP split, and the derivation rules behind a signed cookie.
 | The merged map (chart `WARDYN_OIDC_ROLE_MAP` + console People-step rows) | Signed-in humans | Admin token / local mode |
 |---|---|---|
 | empty | listed in `WARDYN_OIDC_OPERATOR_EMAILS` → **admin**, others → **user**; all **admin** only when the allowlist is also unset (override-only under OIDC — the pre-0.5 behavior) | always **admin** |
-| non-empty | mapped by `roles`/`groups`/email claim to **admin**, **`security_admin`** or **user**; no match falls through to `WARDYN_OIDC_DEFAULT_ROLE` (which takes `admin`/`user` only), or denies the login when that is also unset | always **admin** |
+| non-empty | mapped by `roles`/`groups`/email claim to **admin**, **`security_admin`** or **user**; no match falls through to `WARDYN_OIDC_DEFAULT_ROLE` (which takes `admin`, `user` or a user type id), or denies the login when that is also unset | always **admin** |
 
 - A console-added row keys on this exact same table:
   - adding the deployment's *first* row (with the chart map also unset) or removing its *last* one moves the map from empty to non-empty or back, exactly like setting or clearing `WARDYN_OIDC_ROLE_MAP` itself,
