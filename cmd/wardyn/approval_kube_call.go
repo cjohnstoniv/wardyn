@@ -24,6 +24,7 @@ func printKubeCall(w io.Writer, a types.ApprovalRequest) bool {
 	}
 	var sc types.KubeCallScope
 	if json.Unmarshal(a.RequestedScope, &sc) != nil {
+		fmt.Fprintln(w, "KUBE CALL: the call's details could not be read; do not approve it without them")
 		return true
 	}
 	body := "(none)"
