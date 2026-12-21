@@ -105,16 +105,15 @@ name: Release images
 # a single-arch manifest, so re-check by hand when bumping a base.
 #
 # ── can this be live-tested? ─────────────────────────────────────────────────
-# No. It only runs on a real `vX.Y.Z` tag push against origin, needs GHCR
-# `packages: write` + the Actions OIDC token for cosign, and pushes to the
-# real ghcr.io/cjohnstoniv namespace — none of that exists in this worktree/
-# sandbox. Verified instead by: actionlint (see the lane report), matching
-# every `uses:` pin's style/SHA against ci.yml and publish-image.yml
-# (identical actions, identical versions, reused rather than re-resolved
-# where the same action already appears in this repo), and the image-ref
-# parity check above against the actual tree. The image-build steps
-# themselves (Dockerfile correctness, GO_BUILD_TAGS=docker,k8s compiling) ARE
-# locally verified — see the lane report's gate output.
+# Partly. The real publish only runs on a `vX.Y.Z` tag push against origin and
+# needs GHCR `packages: write` + the Actions OIDC token for cosign, and pushes
+# to the real ghcr.io/cjohnstoniv namespace. The rehearsal is the workflow_dispatch
+# dry_run (below): it builds everything and pushes, signs and attests nothing, so
+# run it before tagging; it cannot prove the registry writes, the signatures or
+# the Release itself. Also verified by: actionlint, matching every `uses:` pin's
+# style/SHA against ci.yml and publish-image.yml (identical actions, identical
+# versions, reused rather than re-resolved where the same action already appears
+# in this repo), and the image-ref parity check above against the actual tree.
 # ── build once, promote ──────────────────────────────────────────────────────
 # A workflow_dispatch with `path: promote` publishes without rebuilding. The
 # images were built once, by the candidate's nightly (nightly.yml, dispatched on
@@ -477,9 +476,8 @@ jobs:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: "v2.6.4"
-      # Bare semver (v-prefix stripped), matching Chart.yaml's appVersion —
-      # same convention publish-image.yml uses for its own tag-triggered
-      # publish. Via env, not `${{ }}` inside the script body (this repo's own
+      # Bare semver (v-prefix stripped), matching Chart.yaml's appVersion.
+      # Via env, not `${{ }}` inside the script body (this repo's own
       # precedent — publish-image.yml's "Compute image tags" step).
       - name: Compute the release tag
         id: tag
@@ -699,9 +697,8 @@ jobs:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: "v2.6.4"
-      # Bare semver (v-prefix stripped), matching Chart.yaml's appVersion —
-      # same convention publish-image.yml uses for its own tag-triggered
-      # publish. Via env, not `${{ }}` inside the script body (this repo's own
+      # Bare semver (v-prefix stripped), matching Chart.yaml's appVersion.
+      # Via env, not `${{ }}` inside the script body (this repo's own
       # precedent — publish-image.yml's "Compute image tags" step).
       - name: Compute the release tag
         id: tag
@@ -1053,9 +1050,8 @@ jobs:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: "v2.6.4"
-      # Bare semver (v-prefix stripped), matching Chart.yaml's appVersion —
-      # same convention publish-image.yml uses for its own tag-triggered
-      # publish. Via env, not `${{ }}` inside the script body (this repo's own
+      # Bare semver (v-prefix stripped), matching Chart.yaml's appVersion.
+      # Via env, not `${{ }}` inside the script body (this repo's own
       # precedent — publish-image.yml's "Compute image tags" step).
       - name: Compute the release tag
         id: tag
