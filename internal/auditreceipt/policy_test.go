@@ -131,6 +131,13 @@ func TestVerifyBundle_MaskedResolveRowIsMaskedNotMismatch(t *testing.T) {
 	if p, _ := policyOf(rep, 1); p.Status != PolicyMasked {
 		t.Fatalf("resolve row policy = %+v, want masked", p)
 	}
+	// So does the placeholder as Go's JSON encoder escapes it.
+	escaped := strings.ReplaceAll(resolveData(t, spec, d), "tok-123", `\u003csecret-hidden\u003e`)
+	b, _ = policyReceipt(t, priv, escaped, d)
+	rep = VerifyBundle(b, keysOf(pub))
+	if p, _ := policyOf(rep, 1); hasReason(rep, ReasonPolicyDigest) || p.Status != PolicyMasked {
+		t.Fatalf("an escaped placeholder: policy = %+v, failures %+v, want masked", p, rep.Failures)
+	}
 	// The scope label the masker adds when its corpus was partial reads the same way.
 	scoped := strings.Replace(resolveData(t, spec, d), `{`, `{"mask_scope":"globals_only",`, 1)
 	scoped = strings.ReplaceAll(scoped, "a.example", "other.example")
