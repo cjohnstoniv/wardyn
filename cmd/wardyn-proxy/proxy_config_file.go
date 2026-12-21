@@ -78,7 +78,8 @@ func StageProxyConfig(src, dst string) error {
 		return fmt.Errorf("wardyn-proxy: stage config: close %s: %w", tmpPath, cerr)
 	}
 	// Chmod BEFORE rename: renaming first would leave a window in which dst
-	// exists at the temp file's (more permissive, umask-derived) mode.
+	// exists at the temp file's mode (os.CreateTemp's 0600, owner-writable)
+	// rather than the read-only stagedConfigMode.
 	if cerr := os.Chmod(tmpPath, stagedConfigMode); cerr != nil {
 		return fmt.Errorf("wardyn-proxy: stage config: chmod %s: %w", tmpPath, cerr)
 	}
