@@ -250,8 +250,8 @@ func TestMaskingAndSealingRecorderBatch(t *testing.T) {
 	pending := decideRow("bob's private reason")
 	pending.Actor = "bob"
 	ctx, out := audit.WithBatchOutcome(t.Context())
-	if err := rec.RecordBatch(ctx, []types.AuditEvent{masked, sealed, pending}); err != nil {
-		t.Fatalf("RecordBatch = %v", err)
+	if err := rec.RecordBatch(ctx, []types.AuditEvent{masked, sealed, pending}); !errors.Is(err, audit.ErrSpooled) {
+		t.Fatalf("RecordBatch = %v, want ErrSpooled for the pending row", err)
 	}
 	if len(inner.batches) != 1 || len(inner.batches[0]) != 2 || len(inner.singles) != 0 {
 		t.Fatalf("below the seal: %d batches, %d singles; want one batch of the two stored rows", len(inner.batches), len(inner.singles))
