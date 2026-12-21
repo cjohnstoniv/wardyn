@@ -450,8 +450,8 @@ jobs:
     runs-on: ubuntu-26.04
     needs: preflight-green
     if: needs.preflight-green.outputs.path == 'build'
-    # 60, not 30: the three agent rows run their apt-get/npm/installer steps
-    # twice, one of those passes under arm64 emulation. A timeout kill here
+    # 60, not 30, as for the agent images: the two-platform build runs one of its
+    # passes under arm64 emulation. A timeout kill here
     # would read as a build break — the one failure a release must not fake.
     timeout-minutes: 60
     outputs:
