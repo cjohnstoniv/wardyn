@@ -26,7 +26,7 @@
   - *(e.g., IEEE, IETF, ISO, ITU, ETSI, 3GPP, TIA, and GSMA) and have not otherwise been published."*
 - Every primitive in the inventory below is a published algorithm from a recognised standards body, consumed from a library; Wardyn implements no primitive of its own and modifies none.
 - It does compose primitives into two macOS desktop sign-ins: VNC authentication (RFC 6143) and Apple authentication, an Apple protocol not known to be adopted by a standards body.
-- Whether Apple authentication is *"non-standard cryptography"* is undecided, so this page does not claim §742.15(b)(2) is not triggered.
+- Whether Apple authentication is *"non-standard cryptography"* is undecided, so this page does not claim that section 742.15(b)(2) is not triggered.
 - Applicable notification: **not determined** for Apple authentication; none for the rest.
 
 > [!IMPORTANT]
