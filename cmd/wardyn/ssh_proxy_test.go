@@ -636,9 +636,16 @@ func TestProxyCommandLine_WindowsQuoting(t *testing.T) {
 func TestTicketConfigBlock_HoldsNoTicketAndNoKey(t *testing.T) {
 	got := ticketConfigBlock("https://wardyn.example.test:8443/", testRunID, "LINE")
 	want := "Host wardyn-" + testRunID + "\n  HostName wardyn.example.test\n  User " + testRunID + "\n  ProxyCommand LINE\n" +
-		"  HostKeyAlias wardyn-gateway-wardyn.example.test_3a8443\n  UserKnownHostsFile ~/.wardyn/known_hosts\n  StrictHostKeyChecking yes\n"
+		"  HostKeyAlias wardyn-gateway-wardyn.example.test_3a8443\n  UserKnownHostsFile ~/.wardyn/known_hosts\n  StrictHostKeyChecking yes\n" +
+		"  ControlMaster no\n  ControlPath none\n"
 	if got != want {
 		t.Errorf("block =\n%q\nwant\n%q", got, want)
+	}
+	// A shared master would skip the ProxyCommand on later connections, so each setting is pinned on its own.
+	for _, opt := range []string{"\n  ControlMaster no\n", "\n  ControlPath none\n"} {
+		if !strings.Contains(got, opt) {
+			t.Errorf("block lacks %q", strings.TrimSpace(opt))
+		}
 	}
 }
 
