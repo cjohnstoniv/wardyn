@@ -176,14 +176,18 @@ func TestColimaWallScript_MatchesGvisorBinaryArchToken(t *testing.T) {
 }
 
 // The macOS Wall scripts check runsc and its shim against the published sha512
-// before moving them into /usr/local/bin, like gvisorBinaryScript, and never
-// download straight to the final path.
+// before moving them into /usr/local/bin, like gvisorBinaryScript, never
+// download straight to the final path, and remove their download directory on
+// exit, whether they finished or stopped early.
 func TestMacWallScripts_VerifyBeforeInstall(t *testing.T) {
 	for name, script := range map[string]string{"colima": colimaWallScript(), "rancher": rancherWallScript()} {
 		check := strings.Index(script, "sha512sum -c runsc.sha512 containerd-shim-runsc-v1.sha512")
 		move := strings.Index(script, "mv runsc containerd-shim-runsc-v1 /usr/local/bin")
 		if check < 0 || move < check || strings.Contains(script, "wget -qO /usr/local/bin") {
 			t.Errorf("%s: runsc is not checked against its sha512 before it is installed: %s", name, script)
+		}
+		if !strings.Contains(script, `T=$(mktemp -d); trap "rm -rf \"$T\"" EXIT; cd "$T"`) {
+			t.Errorf("%s: the download directory is not removed when the script exits: %s", name, script)
 		}
 	}
 }

@@ -708,7 +708,7 @@ colima start --runtime docker
 colima ssh -- sudo sh -euc '
   A=$(uname -m)
   U=https://storage.googleapis.com/gvisor/releases/release/latest/$A
-  T=$(mktemp -d); cd "$T"
+  T=$(mktemp -d); trap "rm -rf \"$T\"" EXIT; cd "$T"
   for f in runsc runsc.sha512 containerd-shim-runsc-v1 containerd-shim-runsc-v1.sha512; do wget -q $U/$f; done
   sha512sum -c runsc.sha512 containerd-shim-runsc-v1.sha512
   chmod 0755 runsc containerd-shim-runsc-v1
@@ -731,7 +731,7 @@ func rancherWallScript() string {
 rdctl shell sudo sh -euc '
   A=$(uname -m)
   U=https://storage.googleapis.com/gvisor/releases/release/latest/$A
-  T=$(mktemp -d); cd "$T"
+  T=$(mktemp -d); trap "rm -rf \"$T\"" EXIT; cd "$T"
   for f in runsc runsc.sha512 containerd-shim-runsc-v1 containerd-shim-runsc-v1.sha512; do wget -q $U/$f; done
   sha512sum -c runsc.sha512 containerd-shim-runsc-v1.sha512
   chmod 0755 runsc containerd-shim-runsc-v1
