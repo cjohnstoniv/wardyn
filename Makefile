@@ -14,8 +14,8 @@ GO_LICENSES_VERSION  ?= v1.6.0
 SYFT_VERSION         ?= v1.46.0
 GOLANGCI_LINT_VERSION ?= v2.15.0
 ACTIONLINT_VERSION    ?= v1.7.12
-# Throwaway local registry for the real-daemon envbuild smoke test (U064). Pinned
-# by tag like the other daemon images CI pulls (postgres:17, alpine:latest).
+# Throwaway local registry for the real-daemon envbuild smoke test (U064). A floating
+# major tag, not a digest pin: it holds only the test's own throwaway layers.
 ENVBUILD_REGISTRY_IMAGE ?= registry:2
 
 # ── corporate-build pass-through ─────────────────────────────────────────────
@@ -563,9 +563,9 @@ test-envbuild-integration: ## Real-daemon envbuild push/pull smoke test (needs D
 	cp deploy/images/claude-code/agent-run "$$tools_dir/agent-run"; \
 	cp deploy/images/common/agent-run-lib.sh "$$tools_dir/agent-run-lib.sh"; \
 	chmod +x "$$tools_dir/agent-run" "$$tools_dir/agent-run-lib.sh"; \
-	echo "==> starting throwaway registry $(ENVBUILD_REGISTRY_IMAGE) on :5000"; \
+	echo "==> starting throwaway registry $(ENVBUILD_REGISTRY_IMAGE) on 127.0.0.1:5000"; \
 	docker rm -f wardyn-envbuild-registry >/dev/null 2>&1 || true; \
-	docker run -d --name wardyn-envbuild-registry -p 5000:5000 $(ENVBUILD_REGISTRY_IMAGE) >/dev/null; \
+	docker run -d --name wardyn-envbuild-registry -p 127.0.0.1:5000:5000 $(ENVBUILD_REGISTRY_IMAGE) >/dev/null; \
 	echo "==> running the real-daemon envbuild tests (git-clone smoke + agent-CLI bake proof + build-stream image ID proof)"; \
 	WARDYN_TEST_DOCKER=1 \
 	WARDYN_TEST_CACHE_REPO=localhost:5000/wardyn-envbuild-test \
@@ -801,6 +801,7 @@ test-scripts: ## Daemon-free shell regression tests (scripts/test-*.sh)
 	./scripts/test-agent-config-layer.sh
 	./scripts/test-git-identity.sh
 	./scripts/test-stage-agent-binary.sh
+	./scripts/test-stop-host.sh
 	./scripts/test-doc-form.sh
 	./scripts/test-doc-links.sh
 	./scripts/test-e2e-backend-down.sh
@@ -905,7 +906,7 @@ licenses: ## Every Go dependency licence must be on licenses/ALLOWED-LICENSES.tx
 
 # Helm chart lint + template-render (must render the load-bearing objects).
 #
-# EIGHT renders, because ONE render only ever exercises the default branch of
+# MANY renders, because ONE render only ever exercises the default branch of
 # every {{ if }} in templates/ — and every hardening switch this chart has is
 # off/other-side by default:
 #   1. defaults (+ an admin token, which the chart now requires): the
@@ -924,6 +925,7 @@ licenses: ## Every Go dependency licence must be on licenses/ALLOWED-LICENSES.tx
 #      invalid-JSON refusal. (The NetworkPolicy podSelector narrowing and the
 #      Ingress/ConfigMap objects are asserted inline inside renders 1 and 2
 #      above, not a render of their own.)
+# The recipe goes on to render each later switch the same way; the list above is the first nine.
 # No kubeconform: it resolves schemas at runtime from an unpinned upstream ref,
 # which would trade a network-free gate for a flaky one and break the pinning
 # discipline scripts/check-image-pins.sh exists to enforce.
@@ -1099,7 +1101,7 @@ helm-lint: ## Lint + template-render both Helm charts (default + all-on values +
 	echo "$$out" | grep -q '^    - port: http$$' || { echo "ServiceMonitor does not target the named http port"; exit 1; }; \
 	echo "$$out" | grep -q 'path: "/wardyn/metrics"' || { echo "ServiceMonitor path is not /metrics under basePath"; exit 1; }; \
 	echo "$$out" | grep -A6 '^      authorization:$$' | grep -q 'name: "wardyn-scrape"' || { echo "ServiceMonitor does not carry the bearer Secret reference"; exit 1; }
-	@helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set metrics.serviceMonitor.enabled=true >/dev/null 2>&1 && { echo "ServiceMonitor rendered with no bearer Secret named — Prometheus would scrape unauthenticated"; exit 1; } || true
+	@helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set metrics.serviceMonitor.enabled=true 2>&1 | grep -q "metrics.serviceMonitor.bearerTokenSecret.name is required when metrics.serviceMonitor.enabled" || { echo "ServiceMonitor rendered with no bearer Secret named, or was refused for another reason — Prometheus would scrape unauthenticated"; exit 1; }
 	@# metrics.listener (#1886): the dedicated listener answers GET /metrics with NO credential, so it is
 	@# off by default, its container port is pod-only (never a Service port), its NetworkPolicy rule admits
 	@# same-namespace non-run pods unless metrics.listener.from replaces that (never a cluster-wide peer), and
@@ -1122,8 +1124,8 @@ helm-lint: ## Lint + template-render both Helm charts (default + all-on values +
 	echo "$$out" | grep -q 'prometheus.io/port: "9464"' || { echo "all-on: metrics.listener did not render prometheus.io/port beside the operator's prometheus.io/scrape"; exit 1; }; \
 	echo "$$out" | grep -B6 'port: metrics$$' | grep -q "app.kubernetes.io/name: prometheus" || { echo "all-on: metrics.listener.from did not render on the metrics rule"; exit 1; }; \
 	echo "$$out" | grep -B6 'port: metrics$$' | grep -q "wardyn.managed" && { echo "all-on: metrics.listener.from did not REPLACE the default peer"; exit 1; } || true
-	@helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set metrics.listener.enabled=true --set metrics.listener.port=8080 >/dev/null 2>&1 && { echo "metrics.listener.port equal to service.port rendered — wardynd would refuse to boot"; exit 1; } || true
-	@helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set metrics.listener.enabled=true --set-json 'metrics.listener.from=[{"namespaceSelector":{}}]' >/dev/null 2>&1 && { echo "metrics.listener.from with a bare namespaceSelector: {} rendered — every namespace would reach the unauthenticated listener"; exit 1; } || true
+	@helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set metrics.listener.enabled=true --set metrics.listener.port=8080 2>&1 | grep -q "metrics.listener.port 8080 collides with another wardynd port" || { echo "metrics.listener.port equal to service.port rendered, or was refused for another reason — wardynd would refuse to boot"; exit 1; }
+	@helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set metrics.listener.enabled=true --set-json 'metrics.listener.from=[{"namespaceSelector":{}}]' 2>&1 | grep -q "metrics.listener.from has a peer with an empty namespaceSelector" || { echo "metrics.listener.from with a bare namespaceSelector: {} rendered, or was refused for another reason — every namespace would reach the unauthenticated listener"; exit 1; }
 	@helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set metrics.listener.enabled=true --set-json 'metrics.listener.from=[{"namespaceSelector":{"matchLabels":{}}}]' 2>&1 | grep -q "metrics.listener.from has a peer with an empty namespaceSelector" || { echo "metrics.listener.from with namespaceSelector: {matchLabels: {}} rendered — a selector with no matchLabels and no matchExpressions is every namespace, however it is spelled"; exit 1; }
 	@# Both selectors are judged by what Kubernetes reads, not by how they are spelled: an empty selector
 	@# ({}, null, {matchLabels: {}}, {matchExpressions: []}) selects everything, so every namespace AND every
@@ -1364,7 +1366,7 @@ helm-lint: ## Lint + template-render both Helm charts (default + all-on values +
 	echo "$$role" | grep -A1 'resources: \["events"\]' | grep -q 'verbs: \["list"\]$$' || { echo "the k8s-runner Role does not grant events: [list] exactly — without it an image pull on Kubernetes reads as ContainerCreating and the sign-in door's download step never lights (#807); any verb beyond list is more than pull_events.go issues"; exit 1; }; \
 	echo "$$out" | awk '/^---/{c=0} /^kind: ClusterRole$$/{c=1} c' | grep -q '"events"' && { echo "the ClusterRole grants events — that is every namespace's Events; the grant belongs in the namespaced Role only (#807)"; exit 1; } || true; \
 	echo "$$role" | grep -A1 'resources: \["networkpolicies"\]' | grep -q '"list"' || { echo "the k8s-runner Role does not grant networkpolicies: list — SweepOrphanedSandboxes keys the both-pods-gone reclaim on the run's NetworkPolicy labels, so without it that run's Secret (proxy config + every secret_env value) is never reclaimed"; exit 1; }; \
-	echo "$$out" | grep -EA1 'resources: \[[^]]*"secrets"' | grep -qE '"(get|list|watch)"' && { echo "the k8s-runner Role grants a Secret-BODY read verb (get/list/watch) on secrets — every one of them returns the object's data, RBAC cannot scope them by label, and with runsNamespace unset that is namespace-wide plaintext read of the control plane's own Secrets. wardynd never reads a Secret back: the kubelet mounts the per-run one into the proxy pod, and the sweep finds it by its NetworkPolicy labels (W6-S4)"; exit 1; } || true
+	echo "$$out" | awk 'function flush() { if (blk ~ /resources: \[[^]]*"secrets"/ && blk ~ /"(get|list|watch)"/) print "x"; blk = "" } /^---/ || /^ *- apiGroups:/ { flush() } { blk = blk " " $$0 } END { flush() }' | grep -q x && { echo "the k8s-runner Role grants a Secret-BODY read verb (get/list/watch) on secrets — every one of them returns the object's data, RBAC cannot scope them by label, and with runsNamespace unset that is namespace-wide plaintext read of the control plane's own Secrets. wardynd never reads a Secret back: the kubelet mounts the per-run one into the proxy pod, and the sweep finds it by its NetworkPolicy labels"; exit 1; } || true
 	@# B12b-F7 retired in 0.7.8 (deployment.yaml's guard comment carries the
 	@# full reasoning): the shipped default floor moved CC2 -> CC1, so this
 	@# exact shape — no RuntimeClass pinned, no policy override — is now the
@@ -1888,7 +1890,7 @@ npm-audit-dev: ## Non-blocking: full (dev+prod) advisory scan, to catch a pinned
 # green `make ci` != CI is green. This runs the merge-gating checks
 # that need NO Docker daemon and NO live service — it deliberately EXCLUDES
 # test-conformance-docker, every WARDYN_TEST_DOCKER e2e lane, the Postgres suite
-# (test-pg), and the Playwright UI e2e (ui-e2e). CI
+# (test-report-pg), and the Playwright UI e2e (ui-e2e). CI
 # remains the authority; use this locally to catch most failures before pushing.
 #
 # Each target runs in its own sub-make so its elapsed time can be printed, and
@@ -1915,7 +1917,7 @@ ci: ## Daemon-free merge gate: every CI check that needs no daemon or service
 	@echo ""
 	@echo "make ci PASSED (daemon-free merge gate). NOT covered here:"
 	@echo "  test-conformance-docker, the WARDYN_TEST_DOCKER e2e lanes, the"
-	@echo "  Postgres suite (test-pg), and the Playwright UI e2e (ui-e2e) —"
+	@echo "  Postgres suite (test-report-pg), and the Playwright UI e2e (ui-e2e) —"
 	@echo "  confirm CI is green before merging."
 
 candidate-preflight: ## Release-candidate preflight: lint, whole-tree guards, changed-package + Postgres tests, vitest (BASE=<ref>)
@@ -1988,13 +1990,7 @@ setup: ## One-command Wardyn: containerized (default) or host; builds, ups, open
 # Stop the background host-mode wardynd started by `make setup`.
 # (Team/compose mode is stopped with `make compose-down`.)
 stop-host: ## Stop the host-mode wardynd started by make setup (pidfile under ~/.wardyn)
-	@pid=$$(cat $$HOME/.wardyn/host-wardynd.pid 2>/dev/null); \
-	if [ -n "$$pid" ] && kill -0 $$pid 2>/dev/null; then \
-	  kill $$pid && rm -f $$HOME/.wardyn/host-wardynd.pid && echo "Stopped host-mode wardynd (PID $$pid)."; \
-	else \
-	  echo "No running host-mode wardynd found (no live PID in ~/.wardyn/host-wardynd.pid)."; \
-	  rm -f $$HOME/.wardyn/host-wardynd.pid; \
-	fi
+	@./scripts/stop-host.sh "$(CURDIR)"
 
 # Deliberate clean slate: `make compose-down` KEEPS the named volumes (runs +
 # append-only audit + recordings survive by design); `make reset` wipes them and

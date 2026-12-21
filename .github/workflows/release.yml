@@ -105,16 +105,22 @@ name: Release images
 # a single-arch manifest, so re-check by hand when bumping a base.
 #
 # ── can this be live-tested? ─────────────────────────────────────────────────
-# No. It only runs on a real `vX.Y.Z` tag push against origin, needs GHCR
-# `packages: write` + the Actions OIDC token for cosign, and pushes to the
-# real ghcr.io/cjohnstoniv namespace — none of that exists in this worktree/
-# sandbox. Verified instead by: actionlint (see the lane report), matching
-# every `uses:` pin's style/SHA against ci.yml and publish-image.yml
-# (identical actions, identical versions, reused rather than re-resolved
-# where the same action already appears in this repo), and the image-ref
-# parity check above against the actual tree. The image-build steps
-# themselves (Dockerfile correctness, GO_BUILD_TAGS=docker,k8s compiling) ARE
-# locally verified — see the lane report's gate output.
+# Partly. The real publish only runs on a `vX.Y.Z` tag push against origin and
+# needs GHCR `packages: write` + the Actions OIDC token for cosign, and pushes
+# to the real ghcr.io/cjohnstoniv namespace. The build rehearsal is the
+# workflow_dispatch dry_run with `path: build` (below): it runs the image builds
+# without a registry push, the SBOM generation, the CLI cross-builds, the macOS
+# package and the chart packages, and pushes, release-signs and attests nothing.
+# It skips the preflight's green check, the sign-in image (images-ui-sandbox-signin
+# builds on an agent-novnc a dry run never pushes) and release-assets (no Release),
+# and the macOS helper is still ad hoc signed as in a real run. So run it before
+# tagging, but it cannot prove the registry writes, the release signatures or the
+# Release itself. The promotion rehearsal (`path: promote`) is separate: it resolves
+# and verifies the staged digests and copies, signs and attests none of them.
+# Also verified by: actionlint, matching every `uses:` pin's style/SHA against
+# ci.yml and publish-image.yml (identical actions, identical versions, reused
+# rather than re-resolved where the same action already appears in this repo),
+# and the image-ref parity check above against the actual tree.
 # ── build once, promote ──────────────────────────────────────────────────────
 # A workflow_dispatch with `path: promote` publishes without rebuilding. The
 # images were built once, by the candidate's nightly (nightly.yml, dispatched on
@@ -168,10 +174,11 @@ on:
   # provenance (a missing permission scope) and 0.6.3 shipped an SBOM that
   # understated its own contents, both found only after the fact.
   #
-  # dry_run builds everything and pushes nothing: no registry write, no signature,
-  # no attestation, no Release. It exercises the parts that broke — the build
-  # matrix, the SBOM generation and its zero-npm assertion, the CLI cross-builds,
-  # the chart package and its version check.
+  # dry_run with `path: build` runs the image builds and pushes nothing: no registry
+  # write, no release signature, no attestation, no Release. It exercises the parts
+  # that broke — the build matrix, the SBOM generation and its zero-npm assertion,
+  # the CLI cross-builds, the chart package and its version check. It leaves out the
+  # sign-in image and release-assets (see "can this be live-tested?" above).
   workflow_dispatch:
     inputs:
       dry_run:
@@ -254,6 +261,26 @@ jobs:
         run: |
           echo "::error::dry_run=false needs the dispatch ref to be a vX.Y.Z tag (got ${GITHUB_REF}); rehearse with dry_run=true"
           exit 1
+      # Every image, chart and asset write below is named by the tag, and every job needs this one, so the tag
+      # is checked against the tree here: a tag that does not name the tree's own version would otherwise
+      # publish and sign images whose binaries report another version, and a final-shaped one would move
+      # :latest to them. The chart job's own check of the chart versions stays as it is.
+      - name: Check the tag against the tree's version
+        if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ver="${TAG#v}"
+          tree="$(sed -n 's/^const Version = "\(.*\)"$/\1/p' internal/version/version.go)"
+          [ -n "$tree" ] || { echo "::error::internal/version/version.go has no Version constant; cannot check the tag"; exit 1; }
+          test "$tree" = "$ver" \
+            || { echo "::error::the tag is ${TAG} but internal/version/version.go says ${tree}; tag the commit that carries the version bump"; exit 1; }
+          for chart in wardyn wardyn-runnerd; do
+            chart_ver="$(grep -E '^version:' "deploy/helm/$chart/Chart.yaml" | awk '{print $2}')"
+            test "$chart_ver" = "$ver" \
+              || { echo "::error::$chart Chart.yaml version=$chart_ver but the tag is ${TAG}"; exit 1; }
+          done
       # float-latest's concurrency group (that job, below) must know before the job starts whether its run can write
       # :latest. An expression has no regex, and startsWith/contains admit an undashed non-final tag such as v1.2,
       # which float-latest.sh refuses to write, so it is decided once, here: a vX.Y.Z tag ref, by float-latest.sh's
@@ -431,8 +458,8 @@ jobs:
     runs-on: ubuntu-26.04
     needs: preflight-green
     if: needs.preflight-green.outputs.path == 'build'
-    # 60, not 30: the three agent rows run their apt-get/npm/installer steps
-    # twice, one of those passes under arm64 emulation. A timeout kill here
+    # 60, not 30, as for the agent images: the two-platform build runs one of its
+    # passes under arm64 emulation. A timeout kill here
     # would read as a build break — the one failure a release must not fake.
     timeout-minutes: 60
     outputs:
@@ -477,9 +504,8 @@ jobs:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: "v2.6.4"
-      # Bare semver (v-prefix stripped), matching Chart.yaml's appVersion —
-      # same convention publish-image.yml uses for its own tag-triggered
-      # publish. Via env, not `${{ }}` inside the script body (this repo's own
+      # Bare semver (v-prefix stripped), matching Chart.yaml's appVersion.
+      # Via env, not `${{ }}` inside the script body (this repo's own
       # precedent — publish-image.yml's "Compute image tags" step).
       - name: Compute the release tag
         id: tag
@@ -699,9 +725,8 @@ jobs:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: "v2.6.4"
-      # Bare semver (v-prefix stripped), matching Chart.yaml's appVersion —
-      # same convention publish-image.yml uses for its own tag-triggered
-      # publish. Via env, not `${{ }}` inside the script body (this repo's own
+      # Bare semver (v-prefix stripped), matching Chart.yaml's appVersion.
+      # Via env, not `${{ }}` inside the script body (this repo's own
       # precedent — publish-image.yml's "Compute image tags" step).
       - name: Compute the release tag
         id: tag
@@ -937,10 +962,18 @@ jobs:
           cluster_name: wardyn-readonly-root
           config: deploy/kind/conformance-kind-config.yaml
           wait: 90s
+      # The manifest is a cluster-admin install on the conformance cluster, so it is pinned by content as well
+      # as by version (the sha256 scripts/kind-agent-sandbox-qual.sh holds for the same file).
+      - uses: ./.github/actions/pinned-download
+        if: steps.plan.outputs.run == 'true'
+        with:
+          url: https://raw.githubusercontent.com/projectcalico/calico/v3.28.0/manifests/calico.yaml
+          sha256: 93e7f39c3f93f9dc67ee2386aa7240d8d13ff62e54535a2f5f6432e8c6c0f24f
+          path: ${{ runner.temp }}/calico.yaml
       - name: Install Calico (single-file, version-pinned manifest, pod networking)
         if: steps.plan.outputs.run == 'true'
         run: |
-          kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.28.0/manifests/calico.yaml
+          kubectl apply -f "${RUNNER_TEMP}/calico.yaml"
           kubectl -n kube-system rollout status daemonset/calico-node --timeout=180s
           kubectl -n kube-system rollout status deployment/calico-kube-controllers --timeout=180s
       - name: Label a PSS-restricted namespace for runs
@@ -1053,9 +1086,8 @@ jobs:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: "v2.6.4"
-      # Bare semver (v-prefix stripped), matching Chart.yaml's appVersion —
-      # same convention publish-image.yml uses for its own tag-triggered
-      # publish. Via env, not `${{ }}` inside the script body (this repo's own
+      # Bare semver (v-prefix stripped), matching Chart.yaml's appVersion.
+      # Via env, not `${{ }}` inside the script body (this repo's own
       # precedent — publish-image.yml's "Compute image tags" step).
       - name: Compute the release tag
         id: tag
@@ -1914,17 +1946,19 @@ jobs:
             -o bin/wardyn-guest-agent ./cmd/wardyn-guest-agent
       - name: Build, sign and notarize (each only with its secrets)
         env:
-          # Notarization submits the package to Apple, so it runs only for a real release tag run.
+          # Notarization submits the package to Apple, so it runs only for a real release tag run. The signing
+          # and notary secrets are likewise passed only on that run: a rehearsal off any branch runs this branch's
+          # script, so it must never hold the Developer ID certificates, and its package is unsigned.
           DRY_RUN: ${{ inputs.dry_run == true || !startsWith(github.ref, 'refs/tags/v') }}
-          APPLE_DEVELOPER_ID_APPLICATION_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_P12_BASE64 }}
-          APPLE_DEVELOPER_ID_APPLICATION_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_P12_PASSWORD }}
-          APPLE_DEVELOPER_ID_APPLICATION_IDENTITY: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_IDENTITY }}
-          APPLE_DEVELOPER_ID_INSTALLER_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_P12_BASE64 }}
-          APPLE_DEVELOPER_ID_INSTALLER_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_P12_PASSWORD }}
-          APPLE_DEVELOPER_ID_INSTALLER_IDENTITY: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_IDENTITY }}
-          APPLE_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
-          APPLE_NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
-          APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+          APPLE_DEVELOPER_ID_APPLICATION_P12_BASE64: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_DEVELOPER_ID_APPLICATION_P12_BASE64 || '' }}
+          APPLE_DEVELOPER_ID_APPLICATION_P12_PASSWORD: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_DEVELOPER_ID_APPLICATION_P12_PASSWORD || '' }}
+          APPLE_DEVELOPER_ID_APPLICATION_IDENTITY: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_DEVELOPER_ID_APPLICATION_IDENTITY || '' }}
+          APPLE_DEVELOPER_ID_INSTALLER_P12_BASE64: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_DEVELOPER_ID_INSTALLER_P12_BASE64 || '' }}
+          APPLE_DEVELOPER_ID_INSTALLER_P12_PASSWORD: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_DEVELOPER_ID_INSTALLER_P12_PASSWORD || '' }}
+          APPLE_DEVELOPER_ID_INSTALLER_IDENTITY: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_DEVELOPER_ID_INSTALLER_IDENTITY || '' }}
+          APPLE_NOTARY_APPLE_ID: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_NOTARY_APPLE_ID || '' }}
+          APPLE_NOTARY_TEAM_ID: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_NOTARY_TEAM_ID || '' }}
+          APPLE_NOTARY_PASSWORD: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_NOTARY_PASSWORD || '' }}
         run: |
           set -euo pipefail
           version=$(sed -n 's/^const Version = "\(.*\)"$/\1/p' internal/version/version.go)
@@ -1933,7 +1967,12 @@ jobs:
             --cli-arm64 bin/wardyn-darwin-arm64 --cli-amd64 bin/wardyn-darwin-amd64 \
             --macvm bin/wardyn-macvm --guest-agent bin/wardyn-guest-agent --out wardyn-runnerd.pkg
           # An unsigned package has no signature to check; a signed one must verify.
-          pkgutil --check-signature wardyn-runnerd.pkg || true
+          if [ -n "$APPLE_DEVELOPER_ID_INSTALLER_P12_BASE64" ] && [ -n "$APPLE_DEVELOPER_ID_INSTALLER_P12_PASSWORD" ] \
+            && [ -n "$APPLE_DEVELOPER_ID_INSTALLER_IDENTITY" ]; then
+            pkgutil --check-signature wardyn-runnerd.pkg
+          else
+            echo "the installer signing secrets are not set: the package is unsigned, no signature to check"
+          fi
           payload="$(pkgutil --payload-files wardyn-runnerd.pkg)"
           grep -q 'usr/local/wardyn/bin/wardyn-runnerd' <<<"$payload"
           grep -Eq '(^|/)usr/local/wardyn/bin/wardyn$' <<<"$payload"
@@ -2009,7 +2048,10 @@ jobs:
   chart:
     name: Publish the Helm chart (OCI)
     runs-on: ubuntu-26.04
-    needs: preflight-green
+    # After every image job: a chart pushed and signed first would name image tags that a failed or later image job
+    # never publishes. !failure() lets it run when the path choice skipped images or promote, as float-latest does.
+    needs: [preflight-green, agent-images, images, images-ui-sandbox, images-ui-sandbox-signin, promote]
+    if: ${{ !cancelled() && !failure() }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -2023,7 +2065,7 @@ jobs:
           # action's own default floats, and one release must not be signed by
           # two different cosign majors.
           cosign-release: "v2.6.4"
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v3
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}

@@ -14,7 +14,7 @@
   - `macos` (not required) and `macos-xcode-27` (not required),
   - `helm`, `helm-install-test`, `compose`, `runner-units`, `conformance`, `conformance-k8s`,
   - `conformance-k8s-agent-sandbox` (not required),
-  - `envbuild-integration`, `vm-conformance` (not required), `vm` (not required), `test-pg-shard` (a matrix job: `api-1`, `api-2`, `api-3`, `store`, `race-store`, `race-api`), `test-pg`, `gates` (a matrix job: `govulncheck`, `licenses`, `license-headers`, `gitleaks`),
+  - `envbuild-integration`, `vm-conformance` (not required), `vm`, `test-pg-shard` (a matrix job: `api-1`, `api-2`, `api-3`, `store`, `race-store`, `race-api`), `test-pg`, `gates` (a matrix job: `govulncheck`, `licenses`, `license-headers`, `gitleaks`),
   - `staticcheck` (a matrix job: `staticcheck-tagless`, `staticcheck-docker`, `staticcheck-k8s`), `gates-staticcheck` (the required `gates (staticcheck)`), `dco`, `ci-ran`, `train-suites`, `mixed-version`, `train-gate`, `main-red`, `notify-flaky`, `go-modules`, `go-gate-tools`, `go-cache-prune`,
   - the six `stop-early-<gate>` jobs (`stop-early-go-lint`, `stop-early-compose`, `stop-early-gates`, `stop-early-notices`, `stop-early-diagrams`, `stop-early-dco`), which cancel a red pull request run,
   - the ten image scans (`trivy-wardynd`, `trivy-wardynd-fips`, `trivy-wardyn-proxy`, `trivy-wardyn-runnerd`, `trivy-agent-base`, `trivy-agent-codex-cli`, `trivy-agent-aws-sso`, `trivy-agent-vscode`, `trivy-agent-novnc`, `trivy-agent-novnc-signin`, each reporting as `trivy (<image>)`),
@@ -427,8 +427,8 @@ crash or a usage limit resumes with the same command:
        provenance statement,
      - then a `release-assets` job uploads those SBOMs,
        `THIRD-PARTY-NOTICES.md`, `LICENSE`, `NOTICE`, `install.sh`, `install-cli.sh`,
-       `install-cli.ps1`, the four
-       `wardyn-<os>-<arch>` CLI binaries and a cosign-signed `SHA256SUMS`
+       `install-cli.ps1`, the six
+       `wardyn-<os>-<arch>` CLI binaries (`.exe` on Windows) and a cosign-signed `SHA256SUMS`
        to the Release —
      - creating a draft Release first if you have not cut one yet —
      - and **fails if any of them did not land**.
@@ -532,10 +532,10 @@ gh api -X PATCH repos/cjohnstoniv/wardyn/branches/main/protection/required_statu
 JSON
 ```
 
-- The first 24 contexts are the ones `main` requires today, read back on 2026-10-06 with the command below.
+- The first 25 contexts are the ones `main` is meant to require: 24 were read back on 2026-10-06 with the command below, and `vm`, made a required check after that read-back, is the 25th.
 - The last four, **`trivy (wardynd-fips)`, `runner-units`, `trivy (wardyn-runnerd)` and `trivy (agent-novnc-signin)`**, are not required today.
 - Their jobs report on every pull request, but a red one blocks no merge until the owner runs this PATCH.
-- Run as written, the command drops nothing that is required now and adds those four contexts.
+- Run as written, the command drops nothing that is required now and adds those four contexts, plus `vm` if the live list does not have it yet.
 - The PATCH replaces the whole list, so read the live list back first: a context that is live and missing from this body would be dropped.
 
 - Every context in the list reports on every pull request, as skipped when the change cannot affect it ([docs/REPO-CI.md](docs/REPO-CI.md), "Incremental CI"), so each is an eligible context.
@@ -578,7 +578,7 @@ JSON
   - The compose stack pulls release tags or builds, never these.
 - **Release (every `vX.Y.Z` tag).**
   - [`.github/workflows/release.yml`](.github/workflows/release.yml) builds and
-    pushes all NINE images a release ships —
+    pushes all TEN images a release ships —
     - `ghcr.io/cjohnstoniv/wardynd` (built with both runner substrates,
       `GO_BUILD_TAGS=docker,k8s`),
     - `ghcr.io/cjohnstoniv/wardynd-fips` (the same
@@ -589,7 +589,9 @@ JSON
       `ghcr.io/cjohnstoniv/agent-base`, `ghcr.io/cjohnstoniv/agent-codex-cli`,
       `ghcr.io/cjohnstoniv/agent-aws-sso`, `ghcr.io/cjohnstoniv/agent-vscode`,
       `ghcr.io/cjohnstoniv/agent-novnc` (the last two built from the `agent-base`
-      ref this same run pushed — see `release.yml`'s `images-ui-sandbox` job)
+      ref this same run pushed — see `release.yml`'s `images-ui-sandbox` job) and
+      `ghcr.io/cjohnstoniv/agent-novnc-signin` (built from that run's `agent-novnc`,
+      by the `images-ui-sandbox-signin` job)
       —
     - each tagged with the bare semver (e.g. `0.6.0`, matching `Chart.yaml`'s
       `appVersion`) and **cosign-signed (keyless)** by digest.
@@ -597,8 +599,8 @@ JSON
     is what triggers it.
   - It also attests a per-digest CycloneDX SBOM and build
     provenance, publishes the Helm charts `wardyn` and (from 0.11.0-rc.8) `wardyn-runnerd` to `oci://ghcr.io/cjohnstoniv/charts`, each cosign-signed by digest,
-    - and uploads the SBOMs, notices, `install.sh`, `install-cli.sh` and `install-cli.ps1` (each stamped with the tag's version), the four `wardyn-<os>-<arch>`
-      CLI binaries, the four `wardyn-runnerd-<os>-<arch>` runner binaries,
+    - and uploads the SBOMs, notices, `install.sh`, `install-cli.sh` and `install-cli.ps1` (each stamped with the tag's version), the six `wardyn-<os>-<arch>`
+      CLI binaries (`.exe` on Windows), the four `wardyn-runnerd-<os>-<arch>` runner binaries,
       `wardyn-runner-units.tar.gz`, `wardyn-licenses.tar.gz`, `wardyn-runnerd.pkg` and a cosign-signed `SHA256SUMS` to the Release —
     - failing if any asset did not land (the required set is the `for want in …`
       list in `release.yml`'s "Assert every required asset actually landed").
