@@ -10,13 +10,15 @@
 # `make agent-images-core CLAUDE_INSTALL=native`) in the sealed environment.
 #
 # Usage:
-#   scripts/stage-agent-binary.sh claude-code [version] [--arch amd64|arm64]   # version: stable|latest|X.Y.Z (default stable)
+#   scripts/stage-agent-binary.sh claude-code <version> [--arch amd64|arm64]   # version: an exact X.Y.Z, never a channel or a range
 #   scripts/stage-agent-binary.sh codex-cli [--arch amd64|arm64]               # needs WARDYN_CODEX_BIN_URL (+ WARDYN_CODEX_BIN_SHA256)
 #
 # --arch (or WARDYN_AGENT_ARCH; x86_64 / aarch64 spellings work too) stages the binary for a target
 # architecture other than this host's, e.g. the arm64 blob from an amd64 build host. The flag wins over
 # the env var, which wins over `uname -m`. claude-code picks that platform's manifest entry and checks
 # its sha256 as before; codex-cli only logs it, because its URL is yours and must already match.
+# CLAUDE_MANIFEST_SHA256, when set, is the sha256 the claude-code release manifest must have, as for a
+# native image build.
 #
 # claude-code uses the official, documented download surface
 # (https://downloads.claude.ai/claude-code-releases) — the only host it contacts,
@@ -51,14 +53,19 @@ esac
 
 case "${AGENT}" in
   claude-code)
-    ver="${2:-stable}"
+    ver="${2:-}"
+    # An exact release only: a channel or a range stages whatever it names on the day it runs.
+    printf '%s' "${ver}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' \
+      || die "give an exact claude-code version (X.Y.Z), not a channel or a range: scripts/stage-agent-binary.sh claude-code <version>"
     base="https://downloads.claude.ai/claude-code-releases"
-    case "${ver}" in stable|latest) log "Resolving ${ver} channel"; ver="$(curl -fsSL "${base}/${ver}")" ;; esac
-    [ -n "${ver}" ] || die "could not resolve claude-code version"
     out="deploy/images/claude-code/claude-bin"
     log "Fetching claude ${ver} (${cc_plat}) manifest for the checksum"
-    man="$(curl -fsSL "${base}/${ver}/manifest.json")"
-    sum="$(printf '%s' "${man}" | grep -A3 "\"${cc_plat}\"" | grep -oiE '[a-f0-9]{64}' | head -1)" || true  # pipefail: a grep miss must reach the die below, not abort here
+    man="$(mktemp)"; trap 'rm -f "${man}"' EXIT
+    curl -fsSL "${base}/${ver}/manifest.json" -o "${man}"
+    if [ -n "${CLAUDE_MANIFEST_SHA256:-}" ]; then
+      echo "${CLAUDE_MANIFEST_SHA256}  ${man}" | sha256sum -c - >/dev/null || die "the ${ver} manifest does not match CLAUDE_MANIFEST_SHA256 — refusing to stage"
+    fi
+    sum="$(grep -A3 "\"${cc_plat}\"" "${man}" | grep -oiE '[a-f0-9]{64}' | head -1)" || true  # pipefail: a grep miss must reach the die below, not abort here
     [ -n "${sum}" ] || die "no sha256 for ${cc_plat} in the ${ver} manifest"
     log "Downloading the native claude binary (~250MB)"
     curl -fsSL "${base}/${ver}/${cc_plat}/claude" -o "${out}.tmp"
