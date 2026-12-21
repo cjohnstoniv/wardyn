@@ -126,9 +126,15 @@ jobs:
           # are ci.yml's conformance-k8s recipe.
           config: deploy/kind/conformance-kind-config.yaml
           wait: 90s
+      - name: Fetch Calico v3.28.0 (pinned sha256, retried, cached)
+        uses: ./.github/actions/pinned-download
+        with:
+          url: https://raw.githubusercontent.com/projectcalico/calico/v3.28.0/manifests/calico.yaml
+          sha256: 93e7f39c3f93f9dc67ee2386aa7240d8d13ff62e54535a2f5f6432e8c6c0f24f
+          path: ${{ runner.temp }}/calico.yaml
       - name: Install Calico (single-file, version-pinned manifest, NetworkPolicy enforcement)
         run: |
-          kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.28.0/manifests/calico.yaml
+          kubectl apply -f "${RUNNER_TEMP}/calico.yaml"
           kubectl -n kube-system rollout status daemonset/calico-node --timeout=180s
           kubectl -n kube-system rollout status deployment/calico-kube-controllers --timeout=180s
       - name: Load the new image into kind, pull the old one inside the node

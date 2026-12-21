@@ -392,7 +392,7 @@ pin() { sed -n "s/^$1=//p" "${c}/evidence/pins.txt"; }
 [[ "$(pin controller_image)" == "$(sed -nE 's/^ +AGENT_SANDBOX_CONTROLLER_IMAGE: +([^ ]+)$/\1/p' <<<"${ci_block}")" ]] || fail "pins: controller image"
 [[ "$(pin node_image)" == "$(sed -nE 's/^ +node_image: +([^ ]+)$/\1/p' <<<"${ci_block}")" ]] || fail "pins: node image"
 [[ "$(pin agent_sandbox_url)" == "$(sed -nE 's/^ +url: +(https:[^ ]+sandbox\.yaml)$/\1/p' <<<"${ci_block}")" ]] || fail "pins: agent-sandbox url"
-[[ "$(pin agent_sandbox_sha256)" == "$(sed -nE 's/^ +sha256: +([0-9a-f]{64}) *$/\1/p' <<<"${ci_block}" | head -n1)" ]] || fail "pins: agent-sandbox sha256"
+[[ "$(pin agent_sandbox_sha256)" == "$(sed -nE '/^ +url: +https:[^ ]+sandbox\.yaml$/{n;s/^ +sha256: +([0-9a-f]{64}) *$/\1/p}' <<<"${ci_block}")" ]] || fail "pins: agent-sandbox sha256"
 [[ "$(pin calico_url)" == "$(grep -oE 'https://raw\.githubusercontent\.com/projectcalico/calico/v[0-9.]+/manifests/calico\.yaml' <<<"${ci_block}" | head -n1)" ]] || fail "pins: calico: got [$(pin calico_url)]"
 [[ "$(pin runsc_release)" == "$(sed -nE 's/^ +RUNSC_RELEASE: +"([0-9]+)"$/\1/p' "${ROOT}/.github/workflows/nightly.yml" | head -n1)" ]] || fail "pins: runsc release"
 [[ "$(pin runsc_sha512)" == "$(sed -nE 's/^ +RUNSC_SHA512: +([0-9a-f]{128})$/\1/p' "${ROOT}/.github/workflows/nightly.yml" | head -n1)" ]] || fail "pins: runsc sha512"
