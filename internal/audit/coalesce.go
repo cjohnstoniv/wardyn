@@ -52,6 +52,9 @@ type denialWindow struct {
 	// count includes first; both are guarded by DenialCoalescer.mu.
 	count  int
 	lastAt time.Time
+	// landed is set, under DenialCoalescer.mu, once the first row is written. Until then a repeat is
+	// written in full rather than counted against a row that may never land.
+	landed bool
 }
 
 // DenialCoalescer summarises repeated refused dry runs. It is per replica: each
@@ -87,6 +90,10 @@ func (c *DenialCoalescer) Record(ctx context.Context, ev types.AuditEvent) error
 
 	c.mu.Lock()
 	if w, ok := c.open[k]; ok {
+		if !w.landed {
+			c.mu.Unlock()
+			return c.Inner.Record(ctx, ev)
+		}
 		w.count++
 		w.lastAt = ev.Time
 		c.mu.Unlock()
@@ -115,16 +122,16 @@ func (c *DenialCoalescer) Record(ctx context.Context, ev types.AuditEvent) error
 		c.pending.Done()
 	}
 	err := c.Inner.Record(ctx, ev)
-	if err != nil {
+	c.mu.Lock()
+	if err == nil {
+		w.landed = true
+	} else if c.open[k] == w {
 		// The first row did not land: let the next identical event try again
 		// rather than be counted against a row that does not exist.
-		c.mu.Lock()
-		if c.open[k] == w && w.count == 1 {
-			w.timer.Stop()
-			delete(c.open, k)
-		}
-		c.mu.Unlock()
+		w.timer.Stop()
+		delete(c.open, k)
 	}
+	c.mu.Unlock()
 	return err
 }
 

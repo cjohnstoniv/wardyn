@@ -383,6 +383,11 @@ func (r *Report) checkEvent(i int, st Statement, c Checkpoint, ev Event, linked 
 		wantPrev = prevSt.HeadHash
 	default:
 		checkPrev = false // the first row of the bundle's first checkpoint: nothing here to link it to
+		// Still a row hash, or nothing: prev_hash is hashed as free text, so one of any other shape could
+		// move bytes between it and the row's own fields and keep the hash.
+		if ev.Row.PrevHash != nil && !saltPattern.MatchString(*ev.Row.PrevHash) {
+			r.fail(i, seq, ReasonPrevHash, "the row's prev_hash is not a row hash")
+		}
 	}
 	if checkPrev && (ev.Row.PrevHash == nil || *ev.Row.PrevHash != wantPrev) {
 		r.fail(i, seq, ReasonPrevHash, "the row's prev_hash is not the hash of the row before it")

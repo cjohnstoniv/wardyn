@@ -6,6 +6,7 @@ package audit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -276,5 +277,68 @@ func TestDenialCoalescerKeepsDelegatedAttemptsApart(t *testing.T) {
 	}
 	if v, ok := sum["via"].(map[string]any); !ok || v["delegate"] != via.Delegate.String() {
 		t.Errorf("summary via = %v, want the portal %s", sum["via"], via.Delegate)
+	}
+}
+
+// failFirstRecorder holds the first event's Record until release is closed, then fails it; every later
+// event is recorded.
+type failFirstRecorder struct {
+	syncRecorder
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (f *failFirstRecorder) Record(ctx context.Context, ev types.AuditEvent) error {
+	first := false
+	f.once.Do(func() { first = true })
+	if first {
+		close(f.entered)
+		<-f.release
+		return errors.New("store down")
+	}
+	return f.syncRecorder.Record(ctx, ev)
+}
+
+// A repeat that arrives while the first row is still being written is written in full, so a first
+// write that then fails leaves no summary counting a row that never landed.
+func TestDenialCoalescerRepeatDuringAFailedFirstWrite(t *testing.T) {
+	inner := &failFirstRecorder{entered: make(chan struct{}), release: make(chan struct{})}
+	c := &DenialCoalescer{}
+	rec := chain(inner, c)
+	ctx := WithDryRun(context.Background())
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(inner.release) }) }
+	t.Cleanup(release) // an early Fatal must not leave the first writer blocked
+	firstErr := make(chan error, 1)
+	go func() { firstErr <- rec.Record(ctx, denial("sub-a", "runs.image", "byoi_user")) }()
+	select {
+	case <-inner.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first write never reached the recorder")
+	}
+	repeatErr := make(chan error, 1)
+	go func() { repeatErr <- rec.Record(ctx, denial("sub-a", "runs.image", "byoi_user")) }()
+	select {
+	case err := <-repeatErr:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the repeat waited for the first write still in flight")
+	}
+	release()
+	select {
+	case err := <-firstErr:
+		if err == nil {
+			t.Fatal("the first write's failure was not returned")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first write did not return after its release")
+	}
+	c.Flush(context.Background())
+	got := inner.events()
+	if len(got) != 1 || got[0].Action != DenialAction {
+		t.Fatalf("rows = %d %v, want the repeat's own full authz.denied row and no summary", len(got), got)
 	}
 }

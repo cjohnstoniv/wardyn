@@ -23,6 +23,7 @@ func TestDryRunRecorderOwnsTheMarker(t *testing.T) {
 		"marked, detail clears it":  {WithDryRun(context.Background()), `{"reason":"r","dry_run":false}`, `{"dry_run":true,"reason":"r"}`},
 		"marked, non-object data":   {WithDryRun(context.Background()), `[1]`, `{"data":[1],"dry_run":true}`},
 		"unmarked, detail sets it":  {context.Background(), `{"reason":"r","dry_run":true}`, `{"reason":"r"}`},
+		"unmarked, escaped key":     {context.Background(), `{"reason":"r","dry\u005frun":true}`, `{"reason":"r"}`},
 		"unmarked, untouched":       {context.Background(), `{"reason":"r"}`, `{"reason":"r"}`},
 		"unmarked, non-object data": {context.Background(), `"dry_run"`, `"dry_run"`},
 	} {
