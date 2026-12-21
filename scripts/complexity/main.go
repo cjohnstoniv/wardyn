@@ -231,8 +231,8 @@ func nolintDirective(text string) bool {
 // or in a comment on its first line. This is a local approximation: any
 // directive anywhere in the doc group counts, and its column is not compared
 // with the declaration's. golangci-lint applies a doc-group directive by its
-// own position rules, so this can skip a function the hosted lint still
-// reports, never the reverse; the hosted lint stays the gate.
+// own position rules, so the two can disagree on a function; the hosted lint
+// stays the gate.
 func nolintGocyclo(u unit, f *ast.File, fset *token.FileSet) bool {
 	if u.doc != nil {
 		for _, c := range u.doc.List {
