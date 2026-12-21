@@ -33,10 +33,12 @@ var adoServerCapabilities = []adoscope.Capability{adoscope.CapCodeRead, adoscope
 // adoServerTokenScopes is what a person ticks for a Server token: git only.
 var adoServerTokenScopes = []string{"Code (Read & write)"}
 
-// isADOServiceHost reports whether host is Azure DevOps Services'.
+// isADOServiceHost reports whether host is Azure DevOps Services': dev.azure.com,
+// one of its service subdomains (vssps.dev.azure.com and the like) or a legacy
+// *.visualstudio.com, the hosts isADOEntraHost and the capability catalogue
+// treat as Services.
 func isADOServiceHost(host string) bool {
-	h := strings.ToLower(host)
-	return h == "dev.azure.com" || strings.HasSuffix(h, ".visualstudio.com")
+	return isADOEntraHost(host)
 }
 
 // adoServerAddress is a Server row's first address split into its host and
