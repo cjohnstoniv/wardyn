@@ -5,7 +5,7 @@ work (#622) that still lack their "Available to" control. It is the design gate 
 writes console code (owner law: the mock is UI source of truth; canon strings are app strings).
 
 The model is decided and is not open here:
-- the user-types design, `user-types-design.md` (design archive, not in this repository) §2.6 (rev 4);
+- the user-types design, `user-types-design.md` (design archive, not in this repository), section 2.6 (rev 4);
 - user-types packet A (`user-types-packet-a.html`, approved 2026-09-23): D1, "one 'Available to'
   on every resource", its drawing of the control on a git provider row, and its image hint;
 - user-types packet B (approved 2026-09-22/23): "member" is "user";

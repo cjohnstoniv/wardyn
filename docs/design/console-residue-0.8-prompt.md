@@ -21,7 +21,7 @@ classification holds for this file and the mock:
 | §4 drives preview's dropped fields | **proposed** — the two new keys in this document |
 | §5 F049-mock, the drive editor's home-template rule | frozen as shipped (variant (a)); the owner rules Q13 — (a) or the losing (b) |
 | §5.1 the drives card's unloaded state | frozen as shipped — extra to the five, no new string |
-| §6 unsaved-changes guard | frozen as shipped at the time; the strings and hook signature below are superseded by `unsaved-guard-canon.md` and `lib/use-unsaved-guard.tsx` |
+| Section 6 unsaved-changes guard | frozen as shipped at the time; the strings and hook signature below are superseded by `unsaved-guard-canon.md` and `lib/use-unsaved-guard.tsx` |
 
 ## 1. The audit liveness chip (`components/screens/audit.tsx`)
 

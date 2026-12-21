@@ -167,6 +167,6 @@ Preserve test IDs `run-output-text` and `run-output-refusal`; add the fixtures a
 - **O-D4:** Existing off/erased/expired/mask/authorization refusals win over recovery; no client-side fallback reconstructs denied output.
 - **O-D5:** The approved M8/088 output structure, interactive-state matrix, IDs, enabled exact-byte Copy contract (including empty strings) and focusable plain-text region remain. Gap/recovery regions gain visible-warning descriptions.
 - **O-D6:** Approval identifies M-O's concrete design prototype URL/revision and these decisions. It does not approve M-F/M-R. The packet and local source inventory alone do not satisfy the remote prototype gate.
-- **O-D7:** Amend `RUN_OUTPUT.captureGap` to exactly “Some or all of this run's output could not be recovered.” for all sources. No restart or recording-exists claim is inferred from the gap flag. This copy amendment is owner-approved and implemented in `run-output.ts`.
+- **Output decision 7:** Amend `RUN_OUTPUT.captureGap` to exactly “Some or all of this run's output could not be recovered.” for all sources. No restart or recording-exists claim is inferred from the gap flag. This copy amendment is owner-approved and implemented in `run-output.ts`.
 
 Owner approval record: **approved 2026-10-08**. Design prototype revision: `1791419190-5f01`.

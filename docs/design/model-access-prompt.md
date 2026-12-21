@@ -205,7 +205,7 @@ shown, never a third wording.
 
 ## 5. Surface C — the New Run rail's credential rows (`components/screens/new-run/new-run-rail.tsx`)
 
-> **Retired.** The old New Run rail, `components/screens/new-run/new-run-rail.tsx`, and its credential rows were deleted when New Run moved to the four-panel flow. `RAIL_CREDENTIAL` no longer exists, and `RAIL_MODEL_ACCESS` keeps only `NO_PROVIDER`, `NO_PROVIDER_CTA` and `UNATTENDED_BLOCK` (`components/wardyn/model-access-copy.ts`). The tables in §5.1 and §5.2 record what the rail showed and are not a statement of what the console shows before launch today. The "byte for byte" claim in the introduction holds for the surfaces that still ship.
+> **Retired.** The old New Run rail, `components/screens/new-run/new-run-rail.tsx`, and its credential rows were deleted when New Run moved to the four-panel flow. `RAIL_CREDENTIAL` no longer exists, and `RAIL_MODEL_ACCESS` keeps only `NO_PROVIDER`, `NO_PROVIDER_CTA` and `UNATTENDED_BLOCK` (`components/wardyn/model-access-copy.ts`). The tables in sections 5.1 and 5.2 record what the rail showed and are not a statement of what the console shows before launch today. The "byte for byte" claim in the introduction holds for the surfaces that still ship.
 
 Two independent facts, both gated on the selected agent being the one `model_access` grades
 (`claude-code`): where the model credential *lands* (`CredentialFacts`), and whether *this launcher*
