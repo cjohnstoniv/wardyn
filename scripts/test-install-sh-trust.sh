@@ -543,6 +543,15 @@ if run_install "${d}/bin" "${d}/home"; then
   else fail "${t}" "WARDYN_SSH_ADVERTISE='${adv}' while .env publishes WARDYN_SSH_PORT=2223"; fi
 else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
 
+# An operator who turned the gateway off by commenting the line out must not get it back on an upgrade.
+t="T12b upgrade does not re-enable an SSH listener the operator commented out"
+d="${WORK}/t12b"; upgrade_fixture "${d}" 'WARDYN_UP_PORT=8080' '# WARDYN_SSH_LISTEN=:2222'
+if run_install "${d}/bin" "${d}/home"; then
+  if grep -qE '^WARDYN_SSH_LISTEN=' "${d}/home/.wardyn/.env"; then
+    fail "${t}" "WARDYN_SSH_LISTEN was appended over the commented-out line: $(grep -n WARDYN_SSH_LISTEN "${d}/home/.wardyn/.env" | tr '\n' ' ')"
+  else pass "${t}"; fi
+else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
+
 # ── T13: a quoted value is a value ─────────────────────────────────────────
 # `WARDYN_AGE_KEY="AGE-SECRET-KEY-…"` is a shape docker compose accepts — it
 # strips the quotes and the stack runs. The upgrade's refusal tested the RAW

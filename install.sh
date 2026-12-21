@@ -475,7 +475,8 @@ else
   fi
   # Listeners are additive: an install from before they existed has neither, and
   # without them the published ports stay inert.
-  grep -qE '^WARDYN_SSH_LISTEN=' .env || printf 'WARDYN_SSH_LISTEN=:2222\n' >> .env
+  # A commented-out line is an operator turning the gateway off, not an install that predates it.
+  grep -qE '^[#[:space:]]*WARDYN_SSH_LISTEN=' .env || printf 'WARDYN_SSH_LISTEN=:2222\n' >> .env
   # …and from the port THIS INSTALL publishes: compose reads WARDYN_SSH_PORT
   # from the same .env, so backfilling the advertise from the process
   # environment told the console and /healthz a port nothing forwards.
