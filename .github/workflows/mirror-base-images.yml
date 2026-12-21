@@ -73,6 +73,10 @@ jobs:
           if [ -n "$DOCKERHUB_USERNAME" ]; then
             printf '%s' "$DOCKERHUB_TOKEN" | skopeo login docker.io -u "$DOCKERHUB_USERNAME" --password-stdin
           fi
+          # An assignment, not `< <(grep …)`: set -e ignores a failing process substitution, which would read an
+          # unreadable list as "nothing to mirror" and end green.
+          refs="$(grep -vE '^[[:space:]]*(#|$)' deploy/base-images.txt)"
+          [ -n "$refs" ] || { echo "::error title=mirror-base-images::deploy/base-images.txt lists no image"; exit 1; }
           failed=0
           while read -r ref; do
             ref="${ref#tag }"
@@ -95,5 +99,5 @@ jobs:
               echo "::error title=mirror-base-images::could not copy $ref"
               failed=1
             fi
-          done < <(grep -vE '^[[:space:]]*(#|$)' deploy/base-images.txt)
+          done <<<"$refs"
           exit "$failed"
