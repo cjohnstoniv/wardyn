@@ -318,11 +318,16 @@ func TestPG_APIRunsTokenReadsOwnTrustRunsOnly(t *testing.T) {
 	if plainRun, err := e.st.GetRun(context.Background(), viaPlain); err != nil || plainRun.CreatedViaTrust != nil {
 		t.Errorf("a plain service token's run records trust %v (%v), want none", plainRun.CreatedViaTrust, err)
 	}
+	const ownOutput = "output of the trust run"
+	if _, err := e.st.SaveFinalRunOutput(context.Background(), store.RunOutput{RunID: own, Output: []byte(ownOutput), Source: "stdout"}); err != nil {
+		t.Fatal(err)
+	}
 	for _, suffix := range []string{"", "/events", "/output", "/output/stream"} {
-		// The two stream routes stay open on a live run, so the own run is read on the two that answer at once.
-		if suffix == "" || suffix == "/output" {
-			if w := do(t, e.h.srv, http.MethodGet, "/api/v1/runs/"+own.String()+suffix, tokA, ""); w.Code == http.StatusNotFound || w.Code == http.StatusForbidden {
-				t.Errorf("own run %q: %d %s, want it read", suffix, w.Code, w.Body.String())
+		// The two stream routes stay open on a live run, so the own run is read on the two that answer at once, each
+		// answering 200 with what it serves: the run itself, and the output stored for it.
+		if want := map[string]string{"": own.String(), "/output": ownOutput}[suffix]; want != "" {
+			if w := do(t, e.h.srv, http.MethodGet, "/api/v1/runs/"+own.String()+suffix, tokA, ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), want) {
+				t.Errorf("own run %q: %d %s, want 200 with %q", suffix, w.Code, w.Body.String(), want)
 			}
 		}
 		for what, id := range map[string]uuid.UUID{"another trust's run": other, "a plain token's run": viaPlain} {
