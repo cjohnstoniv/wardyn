@@ -92,7 +92,7 @@ A few things that don't fit the grid:
   - a human matching a `security_admin` row and a `user` row is a security admin;
   - one matching an `admin` row anywhere is an admin, exactly as before 0.7.
 - `WARDYN_OIDC_OPERATOR_EMAILS` is **not replaced**: an email on it is still an *additional* `admin` match (`LegacyAdminEmails`), so a deployment adopting the role map keeps its current operators with zero re-configuration.
-- `WARDYN_OIDC_DEFAULT_ROLE` (`admin`/`user`, unset = deny) covers everyone the map doesn't name
+- `WARDYN_OIDC_DEFAULT_ROLE` (`admin`, `user` or a user type id; unset = deny) covers everyone the map doesn't name
   - `security_admin` is **refused** there and fails boot (`validDefaultRole`, [`cmd/wardynd/boot_deps.go`](../../cmd/wardynd/boot_deps.go)):
   - the role map is the only way to reach that tier, so it is never the tier granted by fallthrough to everyone nobody named.
 
