@@ -48,7 +48,7 @@ const (
 var approvalRuleNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
 // validateApprovalRule refuses a rule the approver cannot hold, and normalises what it can: an omitted mode is
-// dry_run, repos are case-folded.
+// dry_run, repos are trimmed and case-folded, preset names are trimmed.
 func validateApprovalRule(w *types.ApprovalRuleWrite) error {
 	if !approvalRuleNameRE.MatchString(w.Name) || w.Name == "dry-run" {
 		return errors.New("name must be 1 to 63 lower-case letters, digits or hyphens, starting with a letter or digit, and not dry-run")
@@ -81,8 +81,8 @@ func validateApprovalRule(w *types.ApprovalRuleWrite) error {
 			return errors.New("match.repos: an empty repo matches nothing")
 		}
 	}
-	for _, p := range m.Presets {
-		if strings.TrimSpace(p.Name) == "" || p.Version < 1 {
+	for i, p := range m.Presets {
+		if m.Presets[i].Name = strings.TrimSpace(p.Name); m.Presets[i].Name == "" || p.Version < 1 {
 			return errors.New("match.presets: each preset needs a name and a version of 1 or more")
 		}
 	}
