@@ -203,7 +203,7 @@ Three properties:
 The key file is a **bare `AGE-SECRET-KEY-…` line** (`#` comment lines allowed, so `age-keygen` output works as-is) — *not* an env file.
 
 > [!CAUTION]
-> The key file must already hold the identity `WARDYN_AGE_KEY` names, or the rotation is refused: this file is replaced, and pointing the flag at `deploy/compose/.env` would overwrite it.
+> Point the flag at the current key file, as the steps below do. The program refuses an existing file that does not hold the identity `WARDYN_AGE_KEY` names, since this file is replaced and pointing the flag at `deploy/compose/.env` would overwrite it. A path with no file yet is accepted: the rotation creates it.
 
 **Rotating on compose:**
 
@@ -255,9 +255,9 @@ docker exec -i wardyn-postgres psql -U wardyn -d wardyn \
 
 | Situation | What to do |
 | --- | --- |
-| **Rollback.** The previous key file is kept as `<key-file>.bak`, `0600`, until *you* delete it | Restoring it is only half an undo — the database is already re-encrypted, so `.bak` is usable **only** together with the Postgres dump from step 1 |
+| **Rollback.** When the rotation replaces an existing identity, the previous key file is kept as `<key-file>.bak`, `0600`, until *you* delete it | Restoring it is only half an undo — the database is already re-encrypted, so `.bak` is usable **only** together with the Postgres dump from step 1 |
 | ↳ | Once the rotated deployment is confirmed working, delete `.bak`: leaving it leaves a second copy of a retired master key on disk |
-| An earlier rotation's `<key-file>.bak` (or `.bak.tmp`) is still there | The rotation refuses before the store changes: a second rotation would replace that rollback key. Move it aside together with the dump it belongs to, or delete it once that rotation is confirmed, and run again |
+| An earlier rotation's `<key-file>.bak` (or `.bak.tmp`) is still there, and the rotation replaces an existing identity | The rotation refuses before the store changes: a second rotation would replace that rollback key. Move it aside together with the dump it belongs to, or delete it once that rotation is confirmed, and run again |
 | The key file holds more than one content line | The rotation refuses before the store changes, since it would keep only the first identity as the rollback copy. Leave only the current identity and `#` comments in the file and run again |
 | The rewrap returns an error, from a row or from its commit | `<key-file>.new` is kept. A commit error does not say whether the commit took effect, so the error prints the new key's fingerprint: run the check below |
 | ↳ | The attempt writes a `secret.rekey` row with outcome `failure`. Reason `unknown` means the commit's result is not known, so the row does not say whether the store moved: run the check below. Finishing by hand appends no further row |
