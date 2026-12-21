@@ -155,10 +155,10 @@ preview prints the exact object name that command needs (§2.3).
 ### 2.2 An allocation and precedence
 
 An **allocation** binds one subject to one drive: `{subject_type, subject, drive_id, priority,
-size_mib_override, writable_override, home_override, enabled}`, unique per subject, `ON DELETE
-RESTRICT` against the drive. The same three subject types capability grants use. **One drive
-per person** falls out of `LIMIT 1` over the ordered query, so an allocation form never asks
-"which of your drives".
+size_mib_override, writable_override, home_override, enabled}`, unique per subject and drive, `ON DELETE
+RESTRICT` against the drive. The same three subject types capability grants use. A person can be
+given **more than one drive** (`ALLOC_LEAD`, §7.3); a person's first drive mounts at
+`/home/agent/drive` and any others beside it (`LEAD`, §7.1).
 
 Precedence is `governanceTierOrder` verbatim, rendered as `PRECEDENCE` (§7.3): a person beats a
 group beats everyone; within a person the sign-in subject beats the email; between groups the
@@ -950,7 +950,7 @@ organisation drive the pool's runners cannot mount; `NR_BOUND_ELSEWHERE` is not 
 feature adds is here. It is complete about **doors**, not about the whole path — a drive that
 passes every door can still be refused by the RUNNER, and those strings are §7.9. `DENIED_DRIVE` is the one **403** (audited `authz.denied`,
 reason `governance_profile`, target `runs.drive` — `denyMemberDrive` beside
-`denyMemberRunQuota`); the seven `REFUSED_*` are **422s with no audit** (`seedRequestDrive`, run
+`denyMemberRunQuota`); seven of the eight `REFUSED_*` are **422s with no audit** (`seedRequestDrive`, run
 create and preflight both). **Nothing here names an unprovisioned `k8s_pvc_static` claim**: no
 door this feature adds can see that condition — the row is valid and the allocation resolves;
 the claim's absence is discovered by the k8s driver at *dispatch* — so a frozen sentence for it
@@ -986,7 +986,7 @@ admin who hovers, and nothing else on the run page names it.
 
 ### 7.9 `DRIVE_DISPATCH` — refusals and log lines the RUNNER composes
 
-The four refusals in §7.7 are the **doors** — `422`/`403` bodies this feature's own handlers
+The refusals in §7.7 are the **doors** — `422`/`403` bodies this feature's own handlers
 write. These are the **dispatch** half: a drive that passed every door and was refused by the
 runner, at the last moment before the sandbox is created. They reach a human as the run's
 `failure_hint`, **verbatim**, so the canon owns them the same way it owns a `writeError` body.
