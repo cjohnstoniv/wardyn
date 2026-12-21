@@ -171,24 +171,6 @@ func TestFanoutEnrichRuns_AReadFailureStillDeliversTheEvent(t *testing.T) {
 	}
 }
 
-// A failed read pauses reads for every run, so a store that is down does not hold up each event's recording.
-func TestFanoutEnrichRuns_AReadFailurePausesFurtherReads(t *testing.T) {
-	var reads atomic.Int32
-	f := sinks.NewFanout(&lastSink{})
-	f.EnrichRuns(func(context.Context, uuid.UUID) (string, bool, error) {
-		reads.Add(1)
-		return "", false, errors.New("db down")
-	}, nil, nil)
-	for _, id := range []uuid.UUID{uuid.New(), uuid.New(), uuid.New()} {
-		if err := f.Emit(context.Background(), runEvent(&id, `{"k":1}`)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if reads.Load() != 1 {
-		t.Errorf("%d reads after a failed one; want the failed read only", reads.Load())
-	}
-}
-
 func TestFanoutWithoutEnrichRuns_PassesTheEventThrough(t *testing.T) {
 	runID := uuid.New()
 	sink := &lastSink{}

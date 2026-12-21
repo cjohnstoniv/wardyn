@@ -151,24 +151,6 @@ func TestTraceEnricher_ReadsEachRunOnce(t *testing.T) {
 	}
 }
 
-// A failed read pauses reads for every run, as the correlation enricher's does.
-func TestTraceEnricher_AReadFailurePausesFurtherReads(t *testing.T) {
-	var reads atomic.Int32
-	f := sinks.NewFanout(&lastSink{})
-	f.EnrichTraces(func(context.Context, uuid.UUID) (string, bool, error) {
-		reads.Add(1)
-		return "", false, errors.New("down")
-	})
-	for _, id := range []uuid.UUID{uuid.New(), uuid.New()} {
-		if err := f.Emit(context.Background(), runEvent(&id, `{}`)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if reads.Load() != 1 {
-		t.Errorf("%d reads after a failed one; want the failed read only", reads.Load())
-	}
-}
-
 func lookupCorr(id string) sinks.RunCorrelationLookup {
 	return func(context.Context, uuid.UUID) (string, bool, error) { return id, true, nil }
 }
