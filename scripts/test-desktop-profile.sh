@@ -196,6 +196,8 @@ MPRIME="${DESK_DIR}/wardyn.env.m-prime.example"
   || fail "m-prime envelope must set WARDYN_LOCAL_MODE=false — a configured issuer plus explicit local mode is refused at boot, and would silently disable the SSO RBAC that makes this profile mean anything"
 [ -n "$(env_get "${MPRIME}" WARDYN_OIDC_ISSUER)" ] \
   || fail "m-prime envelope sets no WARDYN_OIDC_ISSUER — OIDC is mandatory on m', it is the only thing authenticating the member"
+grep -qE '^WARDYN_OIDC_EMAIL_DOMAINS=$' "${MPRIME}" \
+  || fail "m-prime envelope must set WARDYN_OIDC_EMAIL_DOMAINS= (empty): unset, compose keeps the demo's wardyn.local allowlist and every Entra sign-in is refused"
 
 # (b) The member can actually mount their own project directory. Unset means
 #     "members may not mount host directories at all", which turns off the one
