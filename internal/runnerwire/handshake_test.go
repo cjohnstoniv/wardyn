@@ -49,8 +49,9 @@ func TestHandshakeStoredOrgBinding(t *testing.T) {
 			close(clientDone)
 			serverErr := <-done
 			want := stored == federation.OrgURLSHA256("https://org.example")
-			if clockCalled != want {
-				t.Fatalf("clock hook called across invalid org binding: %v", clockCalled)
+			// Every id is sent a HELLO, a row bound elsewhere too: the binding is checked once the key is proved.
+			if !clockCalled {
+				t.Fatal("no HELLO reached the runner")
 			}
 			if want && (clientErr != nil || serverErr != nil) {
 				t.Fatalf("normalized binding rejected: %v / %v", clientErr, serverErr)
@@ -59,6 +60,34 @@ func TestHandshakeStoredOrgBinding(t *testing.T) {
 				t.Fatalf("bad stored binding accepted: %v / %v", clientErr, serverErr)
 			}
 		})
+	}
+}
+
+// An id with no registration is answered as the hub answers it, with a row that holds no key: a HELLO like any
+// registered id's, then a refusal of the proof, so a caller without the key cannot tell the two apart.
+func TestHandshakeUnregisteredIDGetsHello(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, key, _ := ed25519.GenerateKey(rand.Reader)
+	id := uuid.New()
+	org, run := Loopback()
+	defer run.Close()
+	serverErr := make(chan error, 1)
+	go func() {
+		defer org.Close()
+		_, err := AuthenticateRunner(ctx, org, types.Runner{ID: id, OrgURLSHA256: federation.OrgURLSHA256("https://org.example")}, "https://org.example")
+		serverErr <- err
+	}()
+	helloSeen := false
+	_, clientErr := authenticateOrg(ctx, run, id.String(), "https://org.example", key, nil, func(Hello, time.Time) error {
+		helloSeen = true
+		return nil
+	}, 0)
+	if err := <-serverErr; !errors.Is(err, ErrAuth) {
+		t.Fatalf("server: %v, want ErrAuth", err)
+	}
+	if !helloSeen || clientErr == nil {
+		t.Fatalf("hello seen %v, client err %v: want a HELLO, then a refusal", helloSeen, clientErr)
 	}
 }
 
