@@ -164,11 +164,17 @@ func rotateAgeKeyMode(f *bootFlags, keyPath string) error {
 	if err := refuseStagedKey(staged, keyPath); err != nil {
 		return err
 	}
-	// The rollback copy is written after the commit, so its temp name is checked
-	// now: an occupied one is refused before the store moves.
+	// The rollback copy is written after the commit, so its name and temp name
+	// are checked now: an occupied one is refused before the store moves. An
+	// existing .bak is an earlier rotation's rollback key, which a second
+	// rotation would otherwise replace.
 	if prev != "" {
 		if _, err := os.Lstat(keyPath + ".bak.tmp"); err == nil || !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("refusing to rotate: %s.bak.tmp exists; move it aside and re-run", keyPath)
+		}
+		if _, err := os.Lstat(keyPath + ".bak"); err == nil || !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("refusing to rotate: %s.bak exists — it is an earlier rotation's rollback key, the only one that reads the dump taken before it; "+
+				"move it aside with that dump (or delete it once that rotation is confirmed) and re-run", keyPath)
 		}
 	}
 	if err := writeKeyFile(staged, newID.String()); err != nil {
