@@ -484,4 +484,19 @@ func TestPG_RoleMappingDirectDeleteRefusesAMapThatChangedAfterItsGuard(t *testin
 	if rows := e.mappings(); len(rows) != 1 || rows[0].ID != dev.ID {
 		t.Errorf("rows after the refused delete = %+v, want dev-admins alone", rows)
 	}
+
+	// A role change landing after the guard refuses the write the same way.
+	e.seedMapping("ops-admins", oidc.RoleAdmin)
+	hook = func() {
+		if _, err := pg.UpsertRoleMapping(context.Background(), types.RoleMapping{Value: "ops-admins", Role: oidc.RoleUser, CreatedBy: "seed"}); err != nil {
+			t.Error(err)
+		}
+	}
+	w = e.call(losing, http.MethodDelete, "/api/v1/access/mappings/"+dev.ID.String(), "")
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), reasonGovernanceChangeStale) {
+		t.Errorf("a delete judged on a map whose role changed = %d %s, want 409 %s", w.Code, w.Body, reasonGovernanceChangeStale)
+	}
+	if rows := e.mappings(); len(rows) != 2 || !slices.ContainsFunc(rows, func(m types.RoleMapping) bool { return m.ID == dev.ID }) {
+		t.Errorf("rows after the refused delete = %+v, want dev-admins still there", rows)
+	}
 }

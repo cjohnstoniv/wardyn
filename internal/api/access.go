@@ -695,9 +695,7 @@ func (s *Server) commitRoleMappingWrite(ctx context.Context, existing []types.Ro
 		if err != nil {
 			return err
 		}
-		if !slices.EqualFunc(now, existing, func(a, b types.RoleMapping) bool {
-			return a.ID == b.ID && a.Value == b.Value && a.Role == b.Role && a.UserType == b.UserType
-		}) {
+		if !sameRoleMap(now, existing) {
 			return errRoleMapChanged
 		}
 		return write(q)
@@ -706,6 +704,25 @@ func (s *Server) commitRoleMappingWrite(ctx context.Context, existing []types.Ro
 		return direct()
 	}
 	return err
+}
+
+// sameRoleMap reports whether a and b hold the same rows with the same value, role and user type, matched by id
+// whatever their order: the list is ordered by created_at alone, which two rows can share.
+func sameRoleMap(a, b []types.RoleMapping) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	byID := make(map[uuid.UUID]types.RoleMapping, len(a))
+	for _, m := range a {
+		byID[m.ID] = m
+	}
+	for _, m := range b {
+		o, ok := byID[m.ID]
+		if !ok || o.Value != m.Value || o.Role != m.Role || o.UserType != m.UserType {
+			return false
+		}
+	}
+	return true
 }
 
 // writeRoleMapChanged answers errRoleMapChanged: 409, nothing written.
