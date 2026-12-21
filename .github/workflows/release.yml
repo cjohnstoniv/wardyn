@@ -2040,7 +2040,10 @@ jobs:
   chart:
     name: Publish the Helm chart (OCI)
     runs-on: ubuntu-26.04
-    needs: preflight-green
+    # After every image job: a chart pushed and signed first would name image tags that a failed or later image job
+    # never publishes. !failure() lets it run when the path choice skipped images or promote, as float-latest does.
+    needs: [preflight-green, agent-images, images, images-ui-sandbox, images-ui-sandbox-signin, promote]
+    if: ${{ !cancelled() && !failure() }}
     timeout-minutes: 10
     permissions:
       contents: read
