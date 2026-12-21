@@ -163,6 +163,20 @@ func TestMDMDeviceVerdict_Match(t *testing.T) {
 	}
 }
 
+// With several chains, one whose revocation could not be checked and a later one that fails the match, the renewal
+// retries and names the check that could not be made, not the other chain's mismatch.
+func TestMDMRenewal_UncheckedChainKeepsItsSentence(t *testing.T) {
+	e := newMDMEnv(t) // no CRL served: revocation cannot be checked
+	e.store.cfg.Runners.MDMDeviceCertMatch = &types.MDMDeviceCertMatch{SubjectO: []string{"Acme"}}
+	met := pkix.Name{CommonName: "device", Organization: []string{"Acme"}}
+	other := pkix.Name{CommonName: "device", Organization: []string{"Other"}}
+	rn := e.runner(mdmTestLeafWith(t, e, 7, met), mdmTestLeafWith(t, e, 8, other))
+	reason, sentence := renewalOf(e, rn)
+	if reason != reasonDeviceCertUnchecked || !strings.Contains(sentence, "could not be checked") || strings.Contains(sentence, "mdm_device_cert_match") {
+		t.Fatalf("renewal = (%q, %q), want %q naming the revocation check", reason, sentence, reasonDeviceCertUnchecked)
+	}
+}
+
 // A chain that does not verify is refused for that, not for the match, even with a match set.
 func TestMDMDeviceVerdict_MatchAfterChainVerify(t *testing.T) {
 	e := newMDMEnv(t)
