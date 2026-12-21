@@ -113,7 +113,8 @@ Two details are load-bearing, and copying a shortened form silently drops them:
 - **`--secret-file`.**
   - The per-run caller-auth gate.
   - `agent-run` provisions a 0400 secret at task time and the helper mints only when the caller presents it, raising the bar from "any in-sandbox process" to "code running as the agent uid".
-  - When no secret is provisioned (e.g. interactive runs) the helper falls back to run-token-only auth — a bound the helper's own doc states.
+  - Interactive (`--idle`) runs provision it too, so an attach shell (not a descendant of `agent-run`) gets no credential.
+  - Only a run that bypasses `agent-run` falls back to run-token-only auth — a bound the helper's own doc states.
   - The config lives in the ROOT-owned system gitconfig precisely so the agent cannot rewrite the path.
 
 - `--system` (not `--global`) also means every `git` invocation in the sandbox is covered with no per-user configuration.
