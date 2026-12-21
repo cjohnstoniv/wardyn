@@ -823,6 +823,7 @@ test-scripts: ## Daemon-free shell regression tests (scripts/test-*.sh)
 	./scripts/test-image-build-logs.sh
 	./scripts/test-install-cli.sh
 	./scripts/test-install-sh-trust.sh
+	./scripts/test-install-sh-upgrade.sh
 	./scripts/test-install-sh.sh
 	./scripts/test-k6-rerun-rate.sh
 	./scripts/test-kind-agent-sandbox-qual.sh

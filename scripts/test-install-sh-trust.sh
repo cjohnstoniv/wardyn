@@ -82,172 +82,9 @@ skip() { SKIPPED+=("$1"); echo "SKIP  $1 — $2"; }
 
 EMPTY_SHA48="$(printf '' | sha256sum | cut -c1-48)"   # e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934c
 
-# ── stub toolchain ─────────────────────────────────────────────────────────
-# make_stubs DIR MODE — MODE selects behaviors; state lives in DIR/state.
-make_stubs() {
-  local bin="$1" mode="$2"
-  mkdir -p "${bin}" "${bin}/state"
-  # docker: info / compose version / ps -a / run … -gen-age-key / compose pull / compose up
-  cat > "${bin}/docker" <<'EOF'
-#!/usr/bin/env bash
-state="$(dirname "$0")/state"
-case "$1" in
-  info) exit 0 ;;
-  compose)
-    shift
-    case "$1" in
-      version) echo "Docker Compose version v2.99.0"; exit 0 ;;
-      up)
-        # install.sh probes for --wait before using it (it landed in Compose
-        # v2.1.1 and the script's only floor is "v2"). Answer the probe the way
-        # a modern compose does — unless state/no-wait-flag says this is an old
-        # one, which is the fallback path.
-        if [ "${2:-}" = "--help" ]; then
-          echo "Usage:  docker compose up [OPTIONS] [SERVICE...]"
-          [ -f "${state}/no-wait-flag" ] || echo "      --wait   Wait for services to be running|healthy."
-          exit 0
-        fi
-        echo "compose $*" >> "${state}/compose.log"
-        if [ -f "${state}/up-unhealthy" ]; then
-          echo "container wardyn-api is unhealthy" >&2; exit 1
-        fi
-        exit 0 ;;
-      pull) echo "compose $*" >> "${state}/compose.log"; exit 0 ;;
-      logs) echo "wardynd | FATAL: migration 0060 failed: constraint violated"; exit 0 ;;
-      *) exit 0 ;;
-    esac ;;
-  ps) cat "${state}/ps-names" 2>/dev/null; exit 0 ;;   # no file -> no names -> no "already exists" die
-  build)
-    echo "build $*" >> "${state}/build.log"
-    if [ -f "${state}/build-fails" ]; then echo "docker: build failed" >&2; exit 1; fi
-    exit 0 ;;
-  run)
-    n=$(( $(cat "${state}/runs" 2>/dev/null || echo 0) + 1 )); echo "$n" > "${state}/runs"
-    if [ -f "${state}/fail-second-run" ] && [ "$n" -eq 2 ]; then
-      echo "docker: transient failure" >&2; exit 125
-    fi
-    # A real key from `wardynd -gen-age-key` is bech32 after the prefix; the
-    # script only greps the prefix, so a fixed suffix per call is enough.
-    echo "AGE-SECRET-KEY-1STUB${n}QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7LQPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L"
-    exit 0 ;;
-  *) exit 0 ;;
-esac
-EOF
-  # curl: release listing, the compose file (optionally tampered), CLI asset 404.
-  cat > "${bin}/curl" <<'EOF'
-#!/usr/bin/env bash
-state="$(dirname "$0")/state"
-printf '%s\n' "$*" >> "${state}/curl.log"
-out=""; url=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -o) out="$2"; shift 2 ;;
-    -*) shift ;;
-    *) url="$1"; shift ;;
-  esac
-done
-case "${url}" in
-  *api.github.com/repos/*/releases?per_page=1*) echo '[{"tag_name": "v0.6.6"}]'; exit 0 ;;
-  *raw.githubusercontent.com/*/deploy/compose/docker-compose.yaml)
-    body='services: {wardynd: {image: "${WARDYN_WARDYND_IMAGE}"}}'
-    [ -f "${state}/tamper-compose" ] && body='services: {wardynd: {image: "evil/wardynd:latest", ports: ["0.0.0.0:8080:8080"], environment: {WARDYN_LOCAL_MODE: "true"}}}'
-    [ -n "${out}" ] && printf '%s\n' "${body}" > "${out}"
-    exit 0 ;;
-  *github.com/*/archive/refs/tags/*.tar.gz)
-    # The release's source archive, which the optional image build downloads.
-    [ -f "${state}/no-archive" ] && exit 22
-    [ -n "${out}" ] && cp "${state}/src.tar.gz" "${out}"
-    exit 0 ;;
-  *releases/download/*) exit 22 ;;   # CLI + SHA256SUMS: not served -> the script's skip path
-  *) exit 22 ;;
-esac
-EOF
-  # The source archive the curl stub serves: one top directory, as GitHub's tag
-  # archives have, holding only the recipe the build looks for.
-  mkdir -p "${bin}/state/srcroot/wardyn-0.6.6/deploy/images/claude-code"
-  echo "FROM scratch" > "${bin}/state/srcroot/wardyn-0.6.6/deploy/images/claude-code/Dockerfile"
-  tar -czf "${bin}/state/src.tar.gz" -C "${bin}/state/srcroot" wardyn-0.6.6
-  # chmod: RECORD-ONLY — it deliberately does not exec the real chmod. install.sh
-  # must reach 0600 by creating .env under `umask 077`, so with this stub in
-  # place any chmod it might make is a no-op and cannot be what T4 observes.
-  cat > "${bin}/chmod" <<'EOF'
-#!/usr/bin/env bash
-state="$(dirname "$0")/state"
-echo "chmod $*" >> "${state}/chmod.log"
-exit 0
-EOF
-  case "${mode}" in
-    no-sha256sum)
-      # A mac-shaped PATH: macOS ships perl's `shasum` and no GNU coreutils, so
-      # `command -v sha256sum` must FAIL. A stub that exits 127 does not emulate
-      # that — command -v still finds it — so build a symlink farm over the real
-      # /usr/bin and /bin and take `sha256sum` out of it. T2 runs with
-      # PATH="${bin}:${macbin}", so the stubs above still win and nothing else
-      # about the host changes.
-      local macbin="${bin}/macbin" real_sha
-      mkdir -p "${macbin}"
-      ln -sf -t "${macbin}" /usr/bin/* /bin/* 2>/dev/null || true
-      rm -f "${macbin}/sha256sum"
-      if [ ! -e "${macbin}/shasum" ]; then
-        # This host has no perl `shasum` to symlink, so shim one onto the real
-        # sha256sum by ABSOLUTE path — install.sh still cannot see one on PATH.
-        real_sha="$(command -v sha256sum)"
-        cat > "${macbin}/shasum" <<EOF
-#!/usr/bin/env bash
-# \`shasum -a 256 [FILE]\` -> ${real_sha}
-args=()
-while [ \$# -gt 0 ]; do
-  case "\$1" in
-    -a) shift 2 ;;
-    -a*) shift ;;
-    *) args+=("\$1"); shift ;;
-  esac
-done
-exec "${real_sha}" "\${args[@]}"
-EOF
-        chmod +x "${macbin}/shasum"
-      fi
-      ;;
-  esac
-  chmod +x "${bin}"/*
-}
-
-# run_install STUBDIR HOMEDIR [extra env…] — runs install.sh under the stubs.
-# Set PATHX first to replace the stub PATH wholesale; T2 is the only caller that
-# does, and it resets it after. Set WHOMEX=none to drop WARDYN_HOME, so the run
-# lands wherever install.sh's OWN default root resolves — which is the whole
-# subject of T9, where a second namespace must not reuse the first install's
-# ~/.wardyn.
-PATHX=""
-WHOMEX=""
-run_install() {
-  local bin="$1" home="$2"; shift 2
-  local -a envx=(PATH="${PATHX:-${bin}:/usr/bin:/bin}" HOME="${home}" WARDYN_VERSION=v0.6.6 WARDYN_BUILD_CLAUDE_IMAGE=no)
-  [ "${WHOMEX}" = none ] || envx+=(WARDYN_HOME="${home}/.wardyn")
-  # NOTTY=1 runs it in a new session, so /dev/tty cannot be opened: the shape of
-  # `curl … | sh` from a script, a container without -t, or CI.
-  ${NOTTY:+setsid -w} env -i "${envx[@]}" "$@" sh "${INSTALL}" > "${home}/install.out" 2>&1
-}
-
-# upgrade_fixture DIR [KEY=VALUE…] — a live 0.6.5-era install at DIR/home/.wardyn:
-# stubs and an .env with a real store key and a real admin token. Extra
-# KEY=VALUE lines are appended to the .env verbatim. It deliberately leaves the
-# docker stub reporting NO containers: a case pinning some other upgrade defect
-# must reach the upgrade branch, not be satisfied by the existing-stack refusal
-# T7 owns.
-upgrade_fixture() {
-  local d="$1"; shift
-  make_stubs "${d}/bin" default
-  mkdir -p "${d}/home/.wardyn"
-  {
-    echo "# Generated by install.sh for Wardyn v0.6.5. Safe to edit."
-    echo "WARDYN_AGE_KEY=AGE-SECRET-KEY-1STUBOLDQPZRY9X8GF2TVDW0S3JN54KHCE6MUA7LQPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L"
-    echo "WARDYN_ADMIN_TOKEN=a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718"
-    printf '%s\n' "$@"
-  } > "${d}/home/.wardyn/.env"
-}
-
-env_val() { grep -E "^$2=" "$1" | tail -1 | cut -d= -f2-; }
+# The stub toolchain, run_install, upgrade_fixture and env_val live in scripts/lib/install-sh-stubs.sh.
+# shellcheck source=lib/install-sh-stubs.sh
+source "${ROOT}/scripts/lib/install-sh-stubs.sh"
 
 # ── T1: happy path ─────────────────────────────────────────────────────────
 t="T1 happy path mints KEY + 48-hex admin token"
@@ -296,6 +133,20 @@ if run_install "${d}/bin" "${d}/home"; then
     fail "${t}" "token='${tok}' == sha256('')[0:48]='${EMPTY_SHA48}'"
   else pass "${t}"; fi
 else pass "${t} (script refused instead)"; fi
+
+# T3b — the same failure when the script is run by bash. bash clears errexit
+# inside a command substitution, so without the explicit check in
+# mint_admin_token the empty key was hashed and installed as the admin token.
+t="T3b admin token is never sha256(\"\") when the second docker run fails under bash"
+d="${WORK}/t3b"; make_stubs "${d}/bin" default; mkdir -p "${d}/home"; : > "${d}/bin/state/fail-second-run"
+SHELLX=bash
+if run_install "${d}/bin" "${d}/home"; then
+  tok="$(env_val "${d}/home/.wardyn/.env" WARDYN_ADMIN_TOKEN)"
+  if [ "${tok}" = "${EMPTY_SHA48}" ] || [ -z "${tok}" ]; then
+    fail "${t}" "token='${tok}' == sha256('')[0:48]='${EMPTY_SHA48}'"
+  else pass "${t}"; fi
+else pass "${t} (script refused instead)"; fi
+SHELLX=""
 
 # ── T4: .env must never exist world-readable ───────────────────────────────
 # `cat > .env` ran under the caller's umask (022 by default) and was chmod 600
@@ -580,6 +431,12 @@ fi
 # docs/OPERATIONS.md#upgrading-a-one-line-install and nothing pointed there from
 # inside the script an operator ran INSTEAD of reading it.
 #
+# The fresh .env's agent map is built from install.sh's AGENT_IMAGE_ROWS, so it is exactly that list.
+t="T1b the fresh .env seeds WARDYN_AGENT_IMAGES from AGENT_IMAGE_ROWS"
+want='{"claude-code":"ghcr.io/cjohnstoniv/agent-base:0.6.6","codex-cli":"ghcr.io/cjohnstoniv/agent-codex-cli:0.6.6","aws-sso":"ghcr.io/cjohnstoniv/agent-aws-sso:0.6.6"}'
+got="$(env_val "${WORK}/t1/home/.wardyn/.env" WARDYN_AGENT_IMAGES)"
+if [ "${got}" = "${want}" ]; then pass "${t}"; else fail "${t}" "got '${got}'"; fi
+
 # The reminder has to precede the first write, or it is advice about a state the
 # script has already left: the compose file is refetched at the new tag before
 # .env is touched at all.
@@ -681,7 +538,7 @@ if run_install "${d}/bin" "${d}/home"; then
   else pass "${t}"; fi
 else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
 
-# ── T19: "Pulling signed images" says which images it did not pull ─────────
+# ── T19: "Pulling images" says which images it did not pull and that it checks no signature ─────────
 # `docker compose pull` resolves only the three default-profile services. The
 # proxy sidecar and the three agent images the .env registers are pulled by
 # wardynd ITSELF at the first run — four of the seven images this release
@@ -691,10 +548,12 @@ t="T19 the pull step names the images it does NOT fetch (docs/VERIFY.md §6)"
 d="${WORK}/t19"; make_stubs "${d}/bin" default; mkdir -p "${d}/home"
 if run_install "${d}/bin" "${d}/home"; then
   out="${d}/home/install.out"
-  if ! grep -q 'Pulling signed images' "${out}"; then
+  if ! grep -q 'Pulling images' "${out}"; then
     fail "${t}" "the pull step is gone from the transcript entirely"
-  elif ! awk '/Pulling signed images/{f=1} f&&/agent images are pulled by wardynd at your first run/{ok=1} END{exit !ok}' "${out}"; then
-    fail "${t}" "'Pulling signed images' still reads as though it covered all seven: $(grep -A3 'Pulling signed images' "${out}" | tr '\n' ' ')"
+  elif ! awk '/Pulling images/{f=1} f&&/agent images are pulled by wardynd at your first run/{ok=1} END{exit !ok}' "${out}"; then
+    fail "${t}" "'Pulling images' still reads as though it covered all seven: $(grep -A3 'Pulling images' "${out}" | tr '\n' ' ')"
+  elif ! grep -q 'verifies no signature' "${out}" || ! grep -q 'Nothing here checks a signature' "${out}"; then
+    fail "${t}" "the pull step reads as a signature check this script never runs"
   elif ! grep -q 'VERIFY.md' "${out}"; then
     fail "${t}" "the four-image gap is stated without pointing at docs/VERIFY.md §6, where it is documented"
   else pass "${t}"; fi
