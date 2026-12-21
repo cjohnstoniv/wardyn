@@ -46,6 +46,7 @@ done
 [ "$(id -u)" != 0 ] || die "run as the person who owns this runner, not as root"
 
 uninstall() {
+  notes=""
   case "$(uname -s)" in
     Linux)
       data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/wardyn"
@@ -67,6 +68,11 @@ uninstall() {
       # Setup puts the unit where the user manager looks, which can be a custom XDG_CONFIG_HOME.
       rm -f "$HOME/.config/systemd/user/$UNIT" "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$UNIT" "$HOME/.config/wardyn/runnerd.env" "$config"
       systemctl --user daemon-reload 2>/dev/null || true
+      # A proxy credential file and a unit drop-in are the person's own and stay; say so, since one holds a credential.
+      for f in "$(dirname "$config")/runnerd-proxy.env" "$HOME/.config/systemd/user/$UNIT.d" "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$UNIT.d"; do
+        if [ -e "$f" ] && [[ " $notes " != *" $f "* ]]; then notes="$notes $f"; fi
+      done
+      [ -z "$notes" ] || notes="Kept your own proxy settings (the file holds the proxy credential; delete them if you no longer need them):$notes"
       ;;
     Darwin)
       data_dir="$HOME/Library/Application Support/wardyn"
@@ -90,6 +96,12 @@ uninstall() {
         sleep 0.2
       done
       rm -f "$HOME/Library/LaunchAgents/$LABEL.plist" "$data_dir/runnerd.json"
+      # The package's own agent is a different label under /Library, which this person cannot remove. It starts the
+      # runner again at login while the kept identity and the profile's OrgURL are there.
+      managed="${WARDYN_MANAGED_AGENT_PLIST:-/Library/LaunchAgents/$LABEL.managed.plist}"
+      if [ -e "$managed" ]; then
+        notes="The wardyn-runnerd.pkg agent ($managed) is still installed and starts the runner again at the next login while the kept identity and the profile's OrgURL are in place. To stop that, remove the package's files (an administrator can delete $managed)."
+      fi
       ;;
     *) die "unsupported OS: $(uname -s)" ;;
   esac
@@ -99,6 +111,7 @@ uninstall() {
   done
   echo "Removed the wardyn-runnerd service and binary (on a Mac, the VM helper and guest agent too). The wardyn CLI and its cli.json are yours and stay."
   echo "Kept the runner identity in: $identity_dir"
+  [ -z "$notes" ] || echo "$notes"
   echo "To revoke this runner, run: wardyn runner revoke <runner id or name>   (or use My runner in the Wardyn console)."
 }
 

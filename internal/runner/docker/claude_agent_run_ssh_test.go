@@ -90,3 +90,18 @@ func TestClaudeAgentRun_SSHLaneUsesTheProxyAgent(t *testing.T) {
 		t.Errorf("the agent started with %q, want no GIT_SSH_COMMAND and no ssh config", got)
 	}
 }
+
+// Every launcher that clones at start-up closes the proxy's ssh agent on its exec path too, after the clones and
+// before the task runs, whether or not the run names a repository: the agent-base stub does it unconditionally,
+// the aws-sso launcher right after its clones.
+func TestAgentRun_ExecPathClosesTheSSHAgent(t *testing.T) {
+	for _, p := range []string{"aws-sso/agent-run", "common/agent-run-stub"} {
+		body := ccRead(t, ccAbs(t, "../../../deploy/images/"+p))
+		clones := strings.Index(body, "\ndispatch_repo_clones\n")
+		closeAt := strings.Index(body, "\nclose_ssh_agent")
+		task := strings.Index(body, "\nmaybe_exec_task_mode")
+		if clones < 0 && p == "aws-sso/agent-run" || closeAt < 0 || task < closeAt || closeAt < clones {
+			t.Errorf("%s: want a top-level close_ssh_agent after dispatch_repo_clones and before maybe_exec_task_mode (clones %d, close %d, task %d)", p, clones, closeAt, task)
+		}
+	}
+}

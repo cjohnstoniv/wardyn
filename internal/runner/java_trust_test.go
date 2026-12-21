@@ -999,6 +999,14 @@ func TestInstallMitmCA_OnlyIdleBuilds(t *testing.T) {
 				t.Errorf("%s: want the one case line, after the source line (and held_seed_adopt where the image has one): %q", f, want)
 			}
 		}
+		// The harnesses image's agent-run is the set launcher, which the exporters' probe reads: it names the builder.
+		set, err := os.ReadFile(repoFile(t, "deploy/images/common/agent-run-set"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(set), "WARDYN_JAVA_BUILDER=1") {
+			t.Error("common/agent-run-set: the exporters' probe greps agent-run for WARDYN_JAVA_BUILDER=1, and the file has none")
+		}
 	})
 	t.Run("two-idle-entrypoints", func(t *testing.T) {
 		h := newHarness(t)

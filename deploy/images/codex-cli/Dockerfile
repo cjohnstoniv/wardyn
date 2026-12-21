@@ -4,7 +4,8 @@
 # Stage 2: node:24-trixie-slim installs Codex CLI plus OS utilities.
 #
 # IMAGE CONTRACT (all agent images must satisfy these — see deploy/images/README.md):
-#   - NO ENTRYPOINT: the Wardyn docker driver sets Cmd=["sleep","infinity"].
+#   - NO ENTRYPOINT: the Wardyn drivers set only the Cmd (`agent-run --idle` for an
+#     interactive run, an idle script otherwise).
 #   - /usr/local/bin/agent-run "<task>": runs one agent task non-interactively.
 #   - /usr/local/bin/wardyn-rec: session recorder.
 #   - /usr/local/bin/wardyn-git-helper: git credential helper.
@@ -441,8 +442,8 @@ WORKDIR /home/agent/work
 USER agent
 
 # The node:24-trixie-slim base image sets ENTRYPOINT ["docker-entrypoint.sh"].
-# MUST be cleared: the Wardyn docker driver sets Cmd=["sleep","infinity"] at
-# container create and launches the agent via Exec.  An ENTRYPOINT here would
+# MUST be cleared: the Wardyn drivers set the Cmd (`agent-run --idle` or an idle
+# script) at container create and launch the agent via Exec.  An ENTRYPOINT here would
 # wrap the driver-supplied Cmd, causing the sandbox to tear down immediately.
 ENTRYPOINT []
 CMD []

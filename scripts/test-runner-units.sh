@@ -107,7 +107,8 @@ STUB_EXIT=3 run_install exit --org https://wardyn.example --binary "$WORK/wardyn
 # ---- uninstall: the service and binary go, the identity stays -----------------
 stub uname 'echo Linux'
 H="$WORK/home-linux"
-mkdir -p "$H/.config/systemd/user" "$H/.config/wardyn/runner" "$H/.local/share/wardyn/bin"
+mkdir -p "$H/.config/systemd/user/wardyn-runnerd.service.d" "$H/.config/wardyn/runner" "$H/.local/share/wardyn/bin"
+: >"$H/.config/wardyn/runnerd-proxy.env"
 : >"$H/.config/systemd/user/wardyn-runnerd.service"; : >"$H/.config/wardyn/runnerd.env"; : >"$H/.config/wardyn/runnerd.json"
 : >"$H/.local/share/wardyn/bin/wardyn-runnerd"; : >"$H/.config/wardyn/runner/runner.json"
 : >"$H/.local/share/wardyn/bin/wardyn"; : >"$H/.config/wardyn/cli.json"
@@ -121,6 +122,8 @@ done
 # The CLI and its profile are the person's, not the runner's: uninstall leaves both.
 [ -e "$H/.local/share/wardyn/bin/wardyn" ] && [ -e "$H/.config/wardyn/cli.json" ] || fail "uninstall removed the person's wardyn CLI or cli.json"
 grep -qF "Kept the runner identity in: $H/.config/wardyn/runner" <<<"$OUT" || fail "uninstall did not name the default identity directory: $OUT"
+# The person's proxy credential file and unit drop-in stay, and the closing message names them.
+[ -e "$H/.config/wardyn/runnerd-proxy.env" ] && grep -qF "$H/.config/wardyn/runnerd-proxy.env" <<<"$OUT" && grep -qF "$H/.config/systemd/user/wardyn-runnerd.service.d" <<<"$OUT" || fail "uninstall did not name the kept proxy credential file and drop-in: $OUT"
 
 # The identity setup kept under a custom XDG_CONFIG_HOME is the one the message names.
 X="$WORK/home-xdgid"
@@ -200,7 +203,9 @@ mkdir -p "$M/Library/LaunchAgents" "$M/Library/Application Support/wardyn/bin"
 : >"$M/Library/Application Support/wardyn/bin/wardyn-runnerd.previous"
 # launchd answers 113 for a label it does not know; the default stub answers 0 to everything, which is a job that never unloads.
 stub launchctl 'echo "launchctl $*" >>"$STUB_LOG"; case "$1 $2" in "print gui/"*"/com.wardyn.runnerd") exit 113 ;; *) exit 0 ;; esac'
-run_install mac --uninstall
+: >"$WORK/managed-agent.plist"
+WARDYN_MANAGED_AGENT_PLIST="$WORK/managed-agent.plist" run_install mac --uninstall
+grep -qF "$WORK/managed-agent.plist) is still installed" <<<"$OUT" || fail "macOS uninstall did not say the package's managed agent is still installed: $OUT"
 [ "$RC" -eq 0 ] && [ ! -e "$M/Library/LaunchAgents/com.wardyn.runnerd.plist" ] && [ ! -e "$M/Library/Application Support/wardyn/bin/wardyn-runnerd" ] && [ ! -e "$M/Library/Application Support/wardyn/bin/wardyn-runnerd.previous" ] && [ ! -e "$M/Library/Application Support/wardyn/runnerd.json" ] || fail "macOS uninstall left the agent, binary, rollback copy or runnerd.json (rc=$RC): $OUT"
 [ -e "$M/Library/Application Support/wardyn/bin/wardyn" ] && [ -e "$M/Library/Application Support/wardyn/cli.json" ] || fail "macOS uninstall removed the person's wardyn CLI or cli.json"
 

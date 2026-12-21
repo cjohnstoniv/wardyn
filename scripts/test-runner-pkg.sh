@@ -10,6 +10,9 @@
 #
 # Usage: scripts/test-runner-pkg.sh
 set -euo pipefail
+# Its stub tools reach the pkg scripts through WARDYN_PKG_PATH, which they ignore on macOS (and GNU base64 -w0 is used
+# below): off Linux a run would call the real launchctl and ln, so it stops before any call.
+[ "$(uname -s)" = Linux ] || { echo "test-runner-pkg: skipped (Linux only)"; exit 0; }
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="${REPO_ROOT}/deploy/runner/macos"
@@ -73,12 +76,12 @@ TB="${WORK}/tbin"; mkdir -p "$TB"
 printf '#!/bin/sh\necho 501\n' >"$TB/stat"; printf '#!/bin/sh\necho "launchctl $*" >>"$STUB_LOG"; exit 1\n' >"$TB/launchctl"
 printf '#!/bin/sh\necho "$0 $*" >>"$STUB_LOG"\n' >"$TB/ln"; cp "$TB/ln" "$TB/mkdir"; chmod +x "$TB"/*
 : >"$STUB_LOG"
-PATH="$TB:$PATH" sh "${SRC}/pkg-scripts/preinstall" || fail "preinstall failed (a failing preinstall aborts the install)"
+WARDYN_PKG_PATH="$TB" sh "${SRC}/pkg-scripts/preinstall" || fail "preinstall failed (a failing preinstall aborts the install)"
 WARDYN_PKG_PATH="$TB" sh "${SRC}/pkg-scripts/postinstall" || fail "postinstall failed when launchctl refused"
 grep -q 'launchctl bootout gui/501/com.wardyn.runnerd.managed' "$STUB_LOG" || fail "preinstall did not stop the agent"
 grep -q 'launchctl bootstrap gui/501 /Library/LaunchAgents/com.wardyn.runnerd.managed.plist' "$STUB_LOG" || fail "postinstall did not load the agent"
-grep -q 'ln -sf /usr/local/wardyn/bin/wardyn-runnerd /usr/local/bin/wardyn-runnerd' "$STUB_LOG" || fail "postinstall did not link the runner"
-grep -q 'ln -sf /usr/local/wardyn/bin/wardyn /usr/local/bin/wardyn$' "$STUB_LOG" || fail "postinstall did not link the wardyn CLI onto PATH"
+grep -q 'ln -sfn /usr/local/wardyn/bin/wardyn-runnerd /usr/local/bin/wardyn-runnerd' "$STUB_LOG" || fail "postinstall did not link the runner"
+grep -q 'ln -sfn /usr/local/wardyn/bin/wardyn /usr/local/bin/wardyn$' "$STUB_LOG" || fail "postinstall did not link the wardyn CLI onto PATH"
 
 # ---- the build script, against stub macOS tools ----------------------------------------------------
 T="${WORK}/tools"; mkdir -p "$T"

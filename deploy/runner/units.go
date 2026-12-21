@@ -13,8 +13,8 @@ import _ "embed"
 //go:embed wardyn-runnerd.service
 var SystemdUnit string
 
-// LaunchAgent is the macOS LaunchAgent plist; its __WARDYN_*__ tokens (the binary, the config path and
-// the log) are replaced at install.
+// LaunchAgent is the macOS LaunchAgent plist; its __WARDYN_*__ tokens (the binary, the config path, the
+// log and the crash log) are replaced at install.
 //
 //go:embed com.wardyn.runnerd.plist
 var LaunchAgent string

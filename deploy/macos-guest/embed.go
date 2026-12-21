@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package macosguest carries the macOS guest's shipped pins inside wardyn-macvm, so the
-// helper checks the very files that sit beside it in this directory.
+// helper checks the very files that sit beside it in this directory. The control plane and the docker
+// runner compile them in too: the boot-host list sets the denied domains of every macOS VM run and the
+// requests its idle-activity count ignores, the system-service list tags refused egress rows, and the
+// prep allowlist feeds the prep proxy.
 package macosguest
 
 import (

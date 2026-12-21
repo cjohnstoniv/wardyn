@@ -10,7 +10,8 @@
 # a CLI started by hand in the attach shell is wired like the one that starts.
 #
 #   --idle                          prepare the others, then the start harness --idle
-#   --boot-seed|--continue|--revive the start harness's mode, unchanged
+#   --boot-seed|--continue|--revive|--at-pause
+#                                   the start harness's mode, unchanged
 #   --selftest                      every harness's selftest; fails if any fails
 #   <task>                          prepare the others, then the start (else first)
 #                                   harness runs the task, preparing itself
@@ -20,6 +21,9 @@ set -euo pipefail
 # The server's seed release looks for this exact line; the start harness's own agent-run adopts the held seed.
 held_seed_adopt() { :; }
 held_seed_adopt
+# The Java trust-store probes (attach-bashrc.sh, internal/javatrust) grep this file for the literal below to learn
+# that --idle builds the store. It does, in the start harness's own launcher, which sets it:
+# WARDYN_JAVA_BUILDER=1
 
 harness_dir=/usr/local/lib/wardyn/harness
 : "${HOME:=/home/agent}"; export HOME
@@ -138,7 +142,7 @@ case "${1:-}" in
         prepare_others
         exec "$harness_dir/$runner/agent-run" --idle
         ;;
-    --boot-seed|--continue|--revive)
+    --boot-seed|--continue|--revive|--at-pause)
         exec "$harness_dir/$runner/agent-run" "$@"
         ;;
     *)

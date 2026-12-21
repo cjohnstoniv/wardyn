@@ -8,8 +8,8 @@
 #
 # IMAGE CONTRACT — the REDUCED set this image keeps. It is the documented §4/§6
 # exception in deploy/images/README.md (no wardyn-git-helper, no git brokering):
-#   - NO ENTRYPOINT: the Wardyn docker driver sets Cmd=["sleep","infinity"] at
-#     create and launches the agent later via Exec. An ENTRYPOINT would wrap that
+#   - NO ENTRYPOINT: the Wardyn drivers set only the Cmd (an idle script) at
+#     create and launch the agent later via Exec. An ENTRYPOINT would wrap that
 #     Cmd as arguments, so an entrypoint that exits would tear the sandbox down
 #     immediately.
 #   - /usr/local/bin/agent-run "<task>": runs one task; agent-run --selftest

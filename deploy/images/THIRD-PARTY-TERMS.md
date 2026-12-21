@@ -61,7 +61,9 @@ so the distinction from the image above is explicit rather than assumed.
 ## `agent-aws-sso`
 
 Bundles the AWS CLI v2 (Apache-2.0), installed from AWS's distribution and
-GPG-signature-verified at build time. Its bundled Python runtime is not visible to
+checksum- and GPG-signature-verified at build time on the default download path.
+An opt-in build from a host-staged installer zip (`AWS_CLI_INSTALL=staged`) skips
+both checks and trusts the staging host. Its bundled Python runtime is not visible to
 container SBOM tooling; treat the AWS CLI as an opaque vendored component when
 inventorying this image. AWS's own attribution file for those bundled components
 ships inside the image at `/usr/share/doc/aws-cli/THIRD_PARTY_LICENSES` (the zip

@@ -198,4 +198,8 @@ func TestHeldSeed_EveryAgentRunAdopts(t *testing.T) {
 	if def < 0 || call < 0 || call < def {
 		t.Errorf("agent-run-set: want a no-op held_seed_adopt definition, then the exact held_seed_adopt line (def %d, call %d)", def, call)
 	}
+	// The control plane's pause probe looks for --at-pause in the file, and the mode must reach the start harness.
+	if !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, "--revive|--at-pause)") }) {
+		t.Error("agent-run-set: want --at-pause passed through to the start harness with --revive")
+	}
 }

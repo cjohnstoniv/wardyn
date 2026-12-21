@@ -1313,8 +1313,7 @@ harness_dir() {
 HARNESS_ID_RE='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
 
 # harness_plain_dirs PATH... — refuse a planted path (a symlink, or a
-# non-directory where a directory belongs) with one line, as booted_before
-# refuses one.
+# non-directory where a directory belongs) with one line.
 harness_plain_dirs() {
     local p
     for p in "$@"; do

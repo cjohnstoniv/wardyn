@@ -8,8 +8,9 @@
 # packages needed by wardyn-rec (asciinema) and the agent (git, curl, ca-certs).
 #
 # IMAGE CONTRACT (all agent images must satisfy these — see deploy/images/README.md):
-#   - NO ENTRYPOINT: the Wardyn docker driver sets Cmd=["sleep","infinity"];
-#     an ENTRYPOINT would wrap that, tearing the sandbox down immediately.
+#   - NO ENTRYPOINT: the Wardyn drivers set only the Cmd (`agent-run --idle` for an
+#     interactive run, an idle script otherwise); an ENTRYPOINT would wrap that,
+#     tearing the sandbox down immediately.
 #   - /usr/local/bin/agent-run "<task>": runs one agent task non-interactively.
 #   - /usr/local/bin/wardyn-rec: session recorder (exec asciinema or .log fallback).
 #   - /usr/local/bin/wardyn-toolgate: stdio MCP relay that parks claude's tool-use
@@ -544,8 +545,8 @@ WORKDIR /home/agent/work
 USER agent
 
 # The node:24-trixie-slim base image sets ENTRYPOINT ["docker-entrypoint.sh"].
-# MUST be cleared: the Wardyn docker driver sets Cmd=["sleep","infinity"] at
-# container create and the agent process is launched later via Exec.  An
+# MUST be cleared: the Wardyn drivers set the Cmd (`agent-run --idle` or an idle
+# script) at container create and the agent process is launched later via Exec.  An
 # ENTRYPOINT would wrap the driver-supplied Cmd as arguments, causing the
 # entrypoint to exit and tear the sandbox down immediately.
 ENTRYPOINT []

@@ -160,9 +160,10 @@ COPY --from=rustroot /usr/local/cargo/ /opt/rust/
 RUN chmod -R a+rwX /opt/rust
 
 # The exec task mode (WARDYN_TASK_MODE=exec, deploy/images/common/agent-run-lib.sh
-# maybe_exec_task_mode) runs its command via `/bin/sh -lc` — a LOGIN shell, which
-# sources /etc/profile and RESETS PATH to the system default, dropping the Docker
-# ENV PATH additions (go, rust). Re-export the toolchain PATH + homes from
+# maybe_exec_task_mode) runs its command via a plain `/bin/sh -c`, which keeps the
+# Docker ENV PATH additions (go, rust). A LOGIN shell (a person's `sh -l` or
+# `bash -l` in an attach shell) sources /etc/profile and RESETS PATH to the system
+# default, dropping them. Re-export the toolchain PATH + homes from
 # /etc/profile.d so login shells see them (java/mvn/python3 already live under
 # /usr/bin which the default PATH includes; only go + rust need this).
 # GOTMPDIR: the sandbox mounts /tmp NOEXEC, but `go test` compiles each package's
@@ -237,8 +238,7 @@ RUN printf '%s\n' \
       'export npm_config_cache="${npm_config_cache:-/home/agent/.cache/npm}"' \
       > /etc/profile.d/toolchains.sh
 
-# Sanity: every toolchain resolves under BOTH a plain and a LOGIN shell (the
-# latter is how exec task mode invokes its command).
+# Sanity: every toolchain resolves under BOTH a plain and a LOGIN shell.
 RUN node --version && npm --version && python3 --version && go version \
     && java -version && mvn -v | head -1 && rustc --version && cargo --version \
     && command -v claude && command -v agent-run \
