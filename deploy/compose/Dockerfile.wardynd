@@ -53,11 +53,10 @@ ENV NODE_EXTRA_CA_CERTS=/corp-ca/corp-ca.pem
 # NOT ENV — this is a build stage, nothing carries to runtime). A transparent-cache
 # corp mirror that proxies npmjs resolves pnpm through these; an allowlist mirror
 # lacking pnpm needs the ui-prebuilt stage instead (corepack does not help — it
-# fetches pnpm from the same registry path that 404s).
+# fetches pnpm from the same registry path that 404s). HTTP_PROXY, HTTPS_PROXY and
+# NO_PROXY are Docker's predefined build args: RUN sees them without an ARG line,
+# and leaving them undeclared keeps their values out of docker history.
 ARG NPM_REGISTRY=
-ARG HTTP_PROXY=
-ARG HTTPS_PROXY=
-ARG NO_PROXY=
 # Pin pnpm to the lockfile's generator (ui/package.json packageManager).
 RUN if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi \
  && if [ -n "$HTTP_PROXY" ]; then npm config set proxy "$HTTP_PROXY"; fi \

@@ -55,9 +55,6 @@ ENV DEBIAN_FRONTEND=noninteractive
 # carries that image's update-ca-certificates layer and NODE_EXTRA_CA_CERTS, so
 # a second COPY would be a redundant copy of the same pem.
 ARG NPM_REGISTRY=
-ARG HTTP_PROXY=
-ARG HTTPS_PROXY=
-ARG NO_PROXY=
 
 # Python (pure-python projects: pip + venv + a compiler for the odd sdist).
 RUN apt-get update && apt-get install -y --no-install-recommends \

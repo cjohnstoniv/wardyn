@@ -31,9 +31,6 @@ USER root
 # (scripts/test-image-recipes.py fails if the two defaults differ). Bump them
 # together with the THIRD-PARTY-TERMS.md row.
 ARG NPM_REGISTRY=
-ARG HTTP_PROXY=
-ARG HTTPS_PROXY=
-ARG NO_PROXY=
 ARG CODEX_INSTALL=npm
 ARG CODEX_VERSION=0.149.1
 # A staged binary built for the other arch (see stage-agent-binary.sh --arch) is refused by its ELF

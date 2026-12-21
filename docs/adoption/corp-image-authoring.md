@@ -88,10 +88,9 @@ RUN if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi 
  && npm config delete proxy https-proxy
 ```
 
-> [!WARNING]
-> Wardyn's own Dockerfiles (`deploy/images/`) still declare `ARG HTTP_PROXY=` and `ARG HTTPS_PROXY=`. Until they stop,
-> an image built with `make agent-images HTTPS_PROXY=...` may record that value in its history, so keep a username
-> and password out of the proxy URL of any image you push.
+> [!NOTE]
+> Wardyn's own Dockerfiles (`deploy/images/`) do not declare `HTTP_PROXY`, `HTTPS_PROXY` or `NO_PROXY` as `ARG`s.
+> They are Docker's predefined build args, which `docker history` leaves out unless a Dockerfile declares them.
 
 **4. Wire the knobs to the build entrypoints.** The Makefile threads
 `NPM_REGISTRY`/`HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`/`GOPROXY` into every

@@ -206,9 +206,6 @@ ENV NODE_EXTRA_CA_CERTS=/corp-ca/node-extra-ca.pem
 # the native download requires an exact release and a pinned manifest. Channel
 # overrides remain available through npm or a host-staged native binary.
 ARG NPM_REGISTRY=
-ARG HTTP_PROXY=
-ARG HTTPS_PROXY=
-ARG NO_PROXY=
 ARG CLAUDE_INSTALL=npm
 ARG CLAUDE_CODE_VERSION=2.1.312
 ARG CLAUDE_MANIFEST_SHA256=

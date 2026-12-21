@@ -244,12 +244,11 @@ ENV NODE_EXTRA_CA_CERTS=/corp-ca/node-extra-ca.pem
 
 # No agent CLI is installed in this image. The Claude Code CLI (CLAUDE_INSTALL,
 # CLAUDE_CODE_VERSION) is installed by deploy/images/claude-code/Dockerfile, not
-# here; the ARGs below are only the proxy and npm settings this image's own npm
-# pin and apt/npm steps use.
+# here; the ARG below is the npm setting this image's own npm pin and apt/npm
+# steps use. HTTP_PROXY, HTTPS_PROXY and NO_PROXY are Docker's predefined build
+# args: RUN sees them without an ARG line, and leaving them undeclared keeps
+# their values out of docker history.
 ARG NPM_REGISTRY=
-ARG HTTP_PROXY=
-ARG HTTPS_PROXY=
-ARG NO_PROXY=
 ARG TARGETARCH
 # The node base's bundled npm has shipped a vendored node-tar carrying
 # CVE-2026-59873 (gzip-bomb DoS) — a CRITICAL the trivy gate fails on, and it

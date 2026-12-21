@@ -20,8 +20,10 @@ ENVBUILD_REGISTRY_IMAGE ?= registry:2
 
 # ── corporate-build pass-through ─────────────────────────────────────────────
 # Behind a TLS-MITM proxy / internal package mirror, every image build needs an
-# alternate npm registry and/or an HTTP(S) proxy. The Dockerfiles already declare
-# these as build ARGs; wire them from make so `make agent-images` reaches them
+# alternate npm registry and/or an HTTP(S) proxy. The Dockerfiles declare
+# NPM_REGISTRY as a build ARG; HTTP_PROXY, HTTPS_PROXY and NO_PROXY are Docker's
+# predefined build args, which RUN sees undeclared and docker history leaves out.
+# Wire them from make so `make agent-images` reaches them
 # instead of forcing a hand-run `docker build`. Empty by default (OSS builds pass
 # nothing). HTTP_PROXY/HTTPS_PROXY inherit from the environment if already exported.
 #   make agent-images NPM_REGISTRY=https://mirror.corp/api/npm/npm-remote \
