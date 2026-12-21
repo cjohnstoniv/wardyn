@@ -109,7 +109,6 @@ func setup(t *testing.T) *env {
 	})
 	for name, args := range map[string][]string{
 		"proxy":  {"-f", filepath.Join(root, "deploy/compose/Dockerfile.proxy")},
-		"vmnet":  {"-f", filepath.Join(root, "deploy/compose/Dockerfile.vmnet")},
 		"vm":     {"-f", filepath.Join(root, "test/vmconformance/testdata/Dockerfile"), "--target", "vm"},
 		"origin": {"-f", filepath.Join(root, "test/vmconformance/testdata/Dockerfile"), "--target", "origin"},
 	} {
@@ -164,7 +163,7 @@ func setup(t *testing.T) *env {
 	}
 	e.must(t, "run", "-d", "--name", e.id+"-vmnet", "--network", e.id+"-run",
 		"--cap-drop", "ALL", "--read-only", "--security-opt", "no-new-privileges", "--user", "65532:65532",
-		"-v", e.sockDir+":/run/vm", e.images["vmnet"], "-listen", "/run/vm/net.sock", "-proxy", "wardyn-proxy:3128")
+		"-v", e.sockDir+":/run/vm", "--entrypoint", "/usr/local/bin/wardyn-vmnet", e.images["proxy"], "-listen", "/run/vm/net.sock", "-proxy", "wardyn-proxy:3128")
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
 		if _, err := os.Stat(filepath.Join(e.sockDir, "net.sock")); err == nil {
 			break
