@@ -55,7 +55,8 @@ USER root
 # noVNC and websockify come from GitHub tarballs instead, sha256-verified the
 # same way vscode's is, because Debian's noVNC lags badly.
 #
-# SIZE, MEASURED (not estimated): agent-base is 655 MB, this image is 1.22 GB —
+# SIZE, MEASURED (not estimated) at an earlier build; novnc-signin/Dockerfile
+# records a later, larger measurement of both images: agent-base is 655 MB, this image is 1.22 GB —
 # a delta of ~565 MB, more than double the +~228 MiB the code-server layer costs.
 # An X stack is simply expensive, and python3-numpy (websockify's fast path)
 # plus the fonts openbox and xterm pull in are most of it.
