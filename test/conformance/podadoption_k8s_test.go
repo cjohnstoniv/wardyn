@@ -526,8 +526,7 @@ func TestAdoptionVAPReleasedPodFrozen(t *testing.T) {
 		if apierrors.IsNotFound(err) {
 			// This API server does not serve pods/resize (Kubernetes before 1.32 has no such subresource), so the request
 			// never reaches admission and there is nothing for the policy to refuse.
-			t.Logf("pods/resize is not served by this API server, so the request is not admitted either: %v", err)
-			return
+			t.Skipf("pods/resize is not served by this API server, so the request is not admitted either: %v", err)
 		}
 		asDecision(t, err, adDenyResize)
 	})
