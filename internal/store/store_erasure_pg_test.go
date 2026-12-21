@@ -633,10 +633,10 @@ func TestPG_MarkRunRecordingsErased_UnquotesTheFailureHint(t *testing.T) {
 		}
 		return run.FailureHint
 	}
-	if hint(erased) != store.ModelAccessHintUnquoted || hint(other) != "exit 1" || hint(kept) != quoted {
+	if hint(erased) != store.ModelAccessHintErased || hint(other) != "exit 1" || hint(kept) != quoted {
 		t.Fatalf("hints after the mark = %q, %q, %q", hint(erased), hint(other), hint(kept))
 	}
-	for id, want := range map[uuid.UUID]string{erased: store.ModelAccessHintUnquoted, kept: quoted} {
+	for id, want := range map[uuid.UUID]string{erased: store.ModelAccessHintErased, kept: quoted} {
 		if err := st.SetRunFailureHintQuotingRecording(ctx, id, quoted); err != nil || hint(id) != want {
 			t.Fatalf("quoting write on %s = %v, hint %q; want %q", id, err, hint(id), want)
 		}
@@ -671,7 +671,7 @@ func TestPG_MarkRunRecordingsErased_OverlappingPassesTakeTurns(t *testing.T) {
 			}
 		}
 		run, err := st.GetRun(ctx, shared)
-		if err != nil || run.FailureHint != store.ModelAccessHintUnquoted {
+		if err != nil || run.FailureHint != store.ModelAccessHintErased {
 			t.Fatalf("round %d: the shared run's hint = %q, %v; want the erased one", round, run.FailureHint, err)
 		}
 	}
