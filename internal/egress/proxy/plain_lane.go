@@ -83,7 +83,8 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if log != nil && log.ApprovalID != nil {
-		r = r.WithContext(withApprovalReleased(r.Context(), log.ApprovalID)) // an approval released this request
+		// an approval released this request; a refused reserve reads its row
+		r = r.WithContext(context.WithValue(withApprovalReleased(r.Context(), log.ApprovalID), plainApprovalUseKey{}, log))
 	}
 	r, refused := p.plainRefusedAfterPolicy(w, r, host, port, log) // r carries an approved hold to the forward
 	if refused {

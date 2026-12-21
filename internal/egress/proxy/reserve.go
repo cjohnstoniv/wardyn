@@ -136,6 +136,10 @@ func withApprovalReleased(ctx context.Context, id *uuid.UUID) context.Context {
 	return context.WithValue(ctx, approvalReleasedKey{}, id)
 }
 
+// plainApprovalUseKey carries, in the context of a plain forward an approval released, that forward's allow row: a
+// reserve that refuses the send names the approval and gives a once grant back (refundOnceUse), as a failed dial does.
+type plainApprovalUseKey struct{}
+
 // approvalReleased reports whether ctx carries a release by an approval, and the approval when it is known.
 func approvalReleased(ctx context.Context) (*uuid.UUID, bool) {
 	v := ctx.Value(approvalReleasedKey{})
@@ -247,7 +251,8 @@ func (p *Proxy) reserveOutbound(req *http.Request) error {
 			_ = req.Body.Close()
 		}
 		host, port := splitHostPort(req.URL.Host, defaultPortForScheme(req.URL.Scheme))
-		return p.reserveRefused(p.reqOf(req, host, port), cause, nil, err)
+		seen, _ := req.Context().Value(plainApprovalUseKey{}).(*egress.DecisionLog)
+		return p.reserveRefused(p.reqOf(req, host, port), cause, seen, err)
 	}
 	noteReservation(req.Context(), id)
 	return nil
