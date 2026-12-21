@@ -1333,3 +1333,35 @@ func TestAssistantRunEndReasonMeasuresTheRunsOwnEnd(t *testing.T) {
 		}
 	}
 }
+
+// assistantRereadFails is assistantFake whose session reads fail after the first.
+type assistantRereadFails struct {
+	*assistantFake
+	reads int
+}
+
+func (f *assistantRereadFails) GetAssistantSession(ctx context.Context, id uuid.UUID, principal string) (types.AssistantSession, error) {
+	if f.reads++; f.reads > 1 {
+		return types.AssistantSession{}, errors.New("store down")
+	}
+	return f.assistantFake.GetAssistantSession(ctx, id, principal)
+}
+
+// A session read again after its lazy end, and failing, answers 500: it is never served as the person's session.
+func TestAssistantFailedRereadAfterALazyEndIsNotServed(t *testing.T) {
+	site, bind := assistantTwoProviders()
+	f := &assistantRereadFails{assistantFake: newAssistantFake(site)}
+	h := newHarness(t)
+	cfg := baseTestConfig(h, f)
+	cfg.OIDC = &oidc.Authenticator{}
+	cfg.Runner = &fakeRunner{}
+	cfg.Secrets = &memSecrets{m: map[string][]byte{}}
+	cfg.MaskRegistry = secretmask.NewRegistry()
+	srv := New(cfg)
+	person := "sub-reread-" + uuid.NewString()
+	s := assistantLiveSession(person, nil, bind)
+	s.CreatedAt = srv.cfg.Now().Add(-assistantBuildFilesWindow - time.Minute) // fetching past its window: ended lazily
+	f.seed(s)
+	cookie := ssoSession(t, person, person+"@corp.example", oidc.RoleUser)
+	wantReason(t, doSSO(t, srv, http.MethodDelete, assistantPath(s.ID, ""), cookie, ""), http.StatusInternalServerError, reasonInternalError)
+}
