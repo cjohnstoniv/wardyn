@@ -26,6 +26,7 @@ vi.mock("sonner", () => ({ toast: { success: vi.fn(() => "toast-ok"), error: vi.
 
 import { toast } from "sonner";
 import { HttpError } from "../../../lib/api/core";
+import { endSignOut } from "../../../lib/account-toasts";
 import { aheadByHours } from "../../../lib/test-clock";
 import { PEOPLE_PAGE as P } from "../../wardyn/copy/people";
 import { OperatorProvider } from "../../wardyn/operator-context";
@@ -373,6 +374,51 @@ describe("a retry", () => {
     expect(within(first).getByText("Builds main")).toBeInTheDocument();
     expect(within(second).getByText("Active")).toBeInTheDocument();
     release[1]();
+  });
+});
+
+describe("a batch whose sign-in changes", () => {
+  const start = async (user: ReturnType<typeof userEvent.setup>) => {
+    const d = await dialog();
+    await within(d).findByText("backup");
+    await user.click(box()!);
+    await user.click(within(d).getByRole("button", { name: "Sign out and suspend 3" }));
+  };
+
+  it("sends no further suspend and posts nothing once its sign-in has ended", async () => {
+    listMock.mockResolvedValue([si("backup"), si("ci-runner-c"), si("release-bot")]);
+    suspendMock.mockImplementation((name: string) => {
+      endSignOut();
+      return Promise.resolve(si(name, "suspended"));
+    });
+    const { user, onClose } = open();
+    await start(user);
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(suspendMock.mock.calls.map((c) => c[0])).toEqual(["backup"]);
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("sends no further suspend once another person is signed in", async () => {
+    listMock.mockResolvedValue([si("backup"), si("ci-runner-c"), si("release-bot")]);
+    let release!: () => void;
+    suspendMock.mockImplementation((name: string) =>
+      name === "backup" ? new Promise((r) => (release = () => r(si(name, "suspended")))) : Promise.resolve(si(name, "suspended")),
+    );
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    const ui = (who: string) => (
+      <OperatorProvider operator principal={who}>
+        <SignOutDialog open principal="sub-dana" label="dana@corp.example" onClose={onClose} onChanged={vi.fn()} />
+      </OperatorProvider>
+    );
+    const { rerender } = render(ui("admin-a"));
+    await start(user);
+    await waitFor(() => expect(suspendMock).toHaveBeenCalledTimes(1));
+    rerender(ui("admin-b"));
+    release();
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(suspendMock.mock.calls.map((c) => c[0])).toEqual(["backup"]);
+    expect(toast.success).not.toHaveBeenCalled();
   });
 });
 

@@ -84,7 +84,12 @@ export function SignOutDialog({
   // What each attempt learned about an identity's state, shown over the row read when the dialog opened.
   const [fresh, setFresh] = React.useState<Record<string, ServiceIdentityState>>({});
   // Signing yourself out ends the sign-in the suspends are made under, so no suspend after it would be accepted.
-  const self = usePrincipal() === principal;
+  const signedIn = usePrincipal();
+  const self = signedIn === principal;
+  // Who is signed in now, read by a running batch, and the sign-in a click started under, kept for its Retry.
+  const signedInNow = React.useRef(signedIn);
+  signedInNow.current = signedIn;
+  const batch = React.useRef({ under: 0, as: "" });
   const mounted = React.useRef(true);
   const hintId = React.useId();
   const listId = React.useId();
@@ -134,13 +139,18 @@ export function SignOutDialog({
   const busy = phase === "signing_out" || phase === "suspending";
 
   // order is every service the click set out to suspend, so the names of a retried click stay in list order.
-  const suspendEach = async (names: string[], already: string[], order: string[], startedUnder: number) => {
+  // A suspend is made under whoever is signed in when it is sent, so a batch stops, with nothing more sent, the moment its sign-in ends or another person is signed in.
+  const suspendEach = async (names: string[], already: string[], order: string[], startedUnder: number, startedAs: string) => {
     const set = <T,>(f: (v: T) => void, v: T) => mounted.current && f(v);
     const markSuspended = (name: string) => mounted.current && setFresh((cur) => ({ ...cur, [name]: "suspended" }));
     set(setPhase, "suspending");
     const ended = [...already];
     const failed: Failure[] = [];
     for (const [k, name] of names.entries()) {
+      if (signInGeneration() !== startedUnder || signedInNow.current !== startedAs) {
+        if (mounted.current) onClose();
+        return;
+      }
       set(setProgress, { i: k + 1, n: names.length });
       try {
         await serviceIdentities.suspend(name);
@@ -165,6 +175,7 @@ export function SignOutDialog({
 
   const signOut = async () => {
     const startedUnder = signInGeneration();
+    batch.current = { under: startedUnder, as: signedIn };
     const plan = suspending ? targets.map((t) => t.name) : [];
     setPlanned(plan);
     setPhase("signing_out");
@@ -182,12 +193,12 @@ export function SignOutDialog({
       return;
     }
     onChanged();
-    await suspendEach(plan, [], plan, startedUnder);
+    await suspendEach(plan, [], plan, startedUnder, signedIn);
   };
 
   const retry = () => {
     setRetried(true);
-    return suspendEach(failures.map((f) => f.name), done, planned, signInGeneration());
+    return suspendEach(failures.map((f) => f.name), done, planned, batch.current.under, batch.current.as);
   };
 
   const suspendedCount = done.length + failures.filter((f) => f.kind === "runs_left").length;
