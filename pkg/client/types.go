@@ -427,14 +427,18 @@ const (
 	GrantAPIKey      = types.GrantAPIKey
 	GrantSSHKey      = types.GrantSSHKey
 	GrantEnvSecret   = types.GrantEnvSecret
+	GrantFileSecret  = types.GrantFileSecret
 )
 
 // ApprovalKind values.
 const (
-	ApprovalCredential   = types.ApprovalCredential
-	ApprovalEgressDomain = types.ApprovalEgressDomain
-	ApprovalToolCall     = types.ApprovalToolCall
-	ApprovalPushContent  = types.ApprovalPushContent
+	ApprovalCredential       = types.ApprovalCredential
+	ApprovalEgressDomain     = types.ApprovalEgressDomain
+	ApprovalToolCall         = types.ApprovalToolCall
+	ApprovalCredentialReauth = types.ApprovalCredentialReauth
+	ApprovalPushContent      = types.ApprovalPushContent
+	ApprovalHumanTakeover    = types.ApprovalHumanTakeover
+	ApprovalFileDownload     = types.ApprovalFileDownload
 )
 
 // ActorType values.
