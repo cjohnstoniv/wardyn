@@ -20,12 +20,12 @@
 //     An asciinema cast goes up in parts while it records
 //     (tail.go); a .log goes up in one request at exit.
 //
-// -upload-url takes precedence. The control plane's launcher (RecorderArgv,
+// -upload-url takes precedence: given both, wardyn-rec ignores -out-dir and
+// says so. The control plane's launcher (RecorderArgv,
 // internal/runner/sandbox.go) never passes both: when an upload URL is offered
 // it suppresses -out-dir, so no unmasked cast reaches a path the API serves;
-// -out-dir is only the fallback when no upload URL exists. Setting both by
-// hand is a masking bypass, not a supported mode. If neither is set the
-// recording is left in -cast-dir (the original behavior).
+// -out-dir is only the fallback when no upload URL exists. If neither is set
+// the recording is left in -cast-dir (the original behavior).
 //
 // Usage:
 //
@@ -146,6 +146,12 @@ func run(args []string) error {
 	}
 	if *runID == "" {
 		return fmt.Errorf("-run is required")
+	}
+	if *uploadURL != "" && *outDir != "" {
+		// -upload-url takes precedence (package doc): the out-dir copy is unmasked, so it is never made beside the
+		// masked upload, whoever built this argv.
+		warnBestEffort("wardyn-rec: -out-dir is ignored when -upload-url is set; the recording goes up masked and is not copied unmasked")
+		*outDir = ""
 	}
 	if err := os.MkdirAll(*castDir, 0o750); err != nil {
 		return fmt.Errorf("create cast dir: %w", err)
@@ -804,8 +810,8 @@ func warnBestEffort(msg string) {
 	}
 }
 
-// deliver copies/uploads the finished recording file. Both modes may be active;
-// upload is nil when there is no -upload-url.
+// deliver copies/uploads the finished recording file. run never sets both
+// (-upload-url takes precedence); upload is nil when there is no -upload-url.
 func deliver(srcPath, outDir string, upload func() error) error {
 	var errs []string
 

@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -239,6 +240,36 @@ func TestRun_UploadURL(t *testing.T) {
 	}
 	if receivedToken != "Bearer tok-abc" {
 		t.Errorf("Authorization = %q, want 'Bearer tok-abc'", receivedToken)
+	}
+}
+
+// TestRun_UploadURLTakesPrecedenceOverOutDir: given both, the recording goes up and no unmasked copy is made in the
+// out-dir, whoever built the argv.
+func TestRun_UploadURLTakesPrecedenceOverOutDir(t *testing.T) {
+	var received atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		received.Store(true)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	dstDir := t.TempDir()
+	args := []string{
+		"-cast-dir", t.TempDir(),
+		"-run", "run-both",
+		"-asciinema", "definitely-not-a-real-binary-xyz",
+		"-upload-url", srv.URL + "/recording",
+		"-out-dir", dstDir,
+		"--", "echo", "wardyn-both",
+	}
+	if err := run(args); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if !received.Load() {
+		t.Error("the recording was not uploaded")
+	}
+	if entries, err := os.ReadDir(dstDir); err != nil || len(entries) != 0 {
+		t.Errorf("out-dir holds %v (%v), want nothing: an unmasked copy beside the masked upload", entries, err)
 	}
 }
 
