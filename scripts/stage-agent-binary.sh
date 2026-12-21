@@ -55,7 +55,7 @@ case "${AGENT}" in
   claude-code)
     ver="${2:-}"
     # An exact release only: a channel or a range stages whatever it names on the day it runs.
-    printf '%s' "${ver}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' \
+    [[ "${ver}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
       || die "give an exact claude-code version (X.Y.Z), not a channel or a range: scripts/stage-agent-binary.sh claude-code <version>"
     base="https://downloads.claude.ai/claude-code-releases"
     out="deploy/images/claude-code/claude-bin"
