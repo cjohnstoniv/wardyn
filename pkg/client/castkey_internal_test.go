@@ -15,7 +15,7 @@ import (
 )
 
 // TestCastKeyMirrorsRecording: CastKey is inlined into pkg/client (to keep
-// sdk.md's "one non-stdlib dependency" claim true — see GetRecording's own
+// internal/recording's chi and pgx out of its build — see castKeySep's
 // comment), which makes it a by-hand-synced copy; this proves the two stay in
 // sync. A test-only import of internal/recording costs pkg/client's real
 // consumers nothing (test files never ship).

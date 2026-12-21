@@ -319,9 +319,9 @@ func (c *Client) RecordWorkspaceTask(ctx context.Context, wsID uuid.UUID, name s
 
 // castKeySep separates the run id from a session suffix in a composite cast
 // key — a deliberate copy of internal/recording's unexported castSep, not an
-// import of it: pkg/client is docs/sdk.md's "one non-stdlib dependency"
-// (uuid), and internal/recording (chi, pgx) is a whole-module-graph import
-// for two lines of string-joining logic no external consumer should pay for.
+// import of it: internal/recording would add chi and pgx to pkg/client's
+// build for two lines of string-joining logic no external consumer should pay
+// for.
 const castKeySep = "~"
 
 // castKey mirrors internal/recording.CastKey (see its own doc comment) — same

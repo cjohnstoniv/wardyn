@@ -183,7 +183,7 @@ func authzWireReasons(t *testing.T) map[string]bool {
 }
 
 // TestReasonDocsMatchReasonsGo (#656 M2) parses docs/sdk.md's Reason table,
-// internal/api's two reasons.go files, and authz's own registry, and requires
+// internal/api's reasons*.go files (reasonsGoFiles), and authz's own registry, and requires
 // the FIRST to be a superset of the union of the other two (every wire value
 // documented), modulo ADOEntraFailure's own documented exception. This is the
 // guard the FINAL review on PR #1299 asked for: without it, renaming a

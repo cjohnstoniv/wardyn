@@ -383,7 +383,7 @@ type Config struct {
 	HarnessLoginCPUMillis int // WARDYN_HARNESS_LOGIN_CPU_MILLIS; see harnessLoginResources (harnesscred.go)
 	HarnessLoginMemoryMiB int // WARDYN_HARNESS_LOGIN_MEMORY_MIB; ditto — still governance-ceiling capped
 	GroundtruthSensorConfig
-	// AWSSSOProxyInject is the kill switch for proxy-side SSO token injection
+	// AWSSSOProxyInject is proxy-side SSO token injection
 	// (WARDYN_AWS_SSO_PROXY_INJECT,
 	// resolved by ResolveAWSSSOProxyInject at boot): when true a captured-AWS-SSO
 	// Bedrock dispatch stages an inert placeholder in the sandbox's token cache
@@ -392,9 +392,9 @@ type Config struct {
 	// dispatches stage the real token in the sandbox's own cache instead (a run
 	// already dispatched keeps its authored lane until it ends).
 	//
-	// It is the rollback for an SDK or corporate-MITM surprise without a
-	// downgrade. See runs_dispatch_sso_inject.go for the default and docs/ENV.md
-	// for the operator-facing contract.
+	// Since 0.10.0 wardynd refuses to boot with it off, so a shipped server
+	// always has it true. See runs_dispatch_sso_inject.go for the default and
+	// docs/ENV.md for the operator-facing contract.
 	AWSSSOProxyInject bool
 	// AWSSigV4AtProxy is WARDYN_AWS_SIGV4_AT_PROXY (ResolveAWSSigV4AtProxy, default on since 0.11.0): when
 	// true, an AWS sign-in lane whose hosts the proxy can all re-sign dispatches a placeholder

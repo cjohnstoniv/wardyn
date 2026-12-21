@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package client is the public Go SDK for the Wardyn control plane. It uses
-// internal/types as the shared JSON source of truth and adds exactly one
-// non-stdlib dependency (github.com/google/uuid, for typed ids) so it can be
-// embedded in external tooling without friction. The
+// internal/types as the shared JSON source of truth. Its only direct
+// third-party import is github.com/google/uuid (for typed ids), but it also
+// imports internal/ packages (internal/placement among them), so building it
+// pulls in their third-party modules too (docs/sdk.md). The
 // in-repo `wardyn` CLI uses THIS client directly (there is no second transport);
 // it maps APIError to process exit codes and prints APIError.Error(), which
 // unwraps the server's {"error":...} envelope into a human-readable message.
@@ -380,9 +381,12 @@ type approvalDecisionRequest struct {
 // WithX functional-option precedent (see ListOpts); DecisionOpts follows the
 // same plain-struct-passed-variadically shape. Pass at most one.
 type DecisionOpts struct {
-	// Scope is the decision's blast radius: ScopeOnce, ScopeRun (the zero
-	// value, and today's default), ScopeUntil, or ScopeAlways. Meaningful
-	// only for an egress_domain approval; the server rejects it otherwise.
+	// Scope is the decision's blast radius: ScopeOnce, ScopeRun, ScopeUntil
+	// or ScopeAlways. The zero value sends no decision_scope: an
+	// egress_domain approval then holds for the rest of the run, and a
+	// credential approval is single-use. A credential approval takes only
+	// ScopeRun (a re-mint lease for the run); the server refuses a scope the
+	// approval's kind does not take.
 	Scope ApprovalScope
 	// Until is the expiry for Scope == ScopeUntil: required by the server in
 	// that case, and rejected if set for any other scope.

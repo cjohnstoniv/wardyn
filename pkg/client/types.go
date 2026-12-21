@@ -359,7 +359,8 @@ const (
 )
 
 // ApprovalScope values, for DecisionOpts.Scope on Approve/Deny. Omitting
-// Scope (or passing "") is ScopeRun — today's default, unchanged.
+// Scope (or passing "") sends no decision_scope; DecisionOpts.Scope says what
+// each kind then does.
 const (
 	ScopeOnce   = types.ScopeOnce
 	ScopeRun    = types.ScopeRun

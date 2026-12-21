@@ -33,26 +33,23 @@ import (
 // Everything security-relevant is decided HERE, at dispatch, the only moment the
 // run's credential scope is still the one the operator's roster meant.
 
-// awsSSOProxyInjectDefaultOn is the DEFAULT of the kill switch
-// WARDYN_AWS_SSO_PROXY_INJECT.
+// awsSSOProxyInjectDefaultOn is the DEFAULT of WARDYN_AWS_SSO_PROXY_INJECT.
 //
-// This constant is the flip. Shipping the lane off by default is one edit here
-// and nothing else: every other site reads Config.AWSSSOProxyInject, which
-// ResolveAWSSSOProxyInject derives from this. `off` restores the pre-lane
-// behavior byte for byte for NEW dispatches — a run already dispatched keeps the lane it was
-// authored with (its cache file, its grant and its MITM entry) until it ends,
-// which is why the operator's rollback step is "flip it and relaunch the runs
-// that matter", not "flip it and the fleet changes under you".
+// It is no longer a kill switch: since 0.10.0 wardynd refuses to boot with the
+// value off (refuseAWSSSOProxyInjectOff, cmd/wardynd), so a shipped server
+// always keeps the AWS sign-in token at the proxy and the off branches cannot
+// run there. Every other site reads Config.AWSSSOProxyInject, which
+// ResolveAWSSSOProxyInject derives from this.
 const awsSSOProxyInjectDefaultOn = true
 
-// ResolveAWSSSOProxyInject reads the kill switch. Exported for cmd/wardynd,
-// which owns every env read.
+// ResolveAWSSSOProxyInject reads WARDYN_AWS_SSO_PROXY_INJECT. Exported for
+// cmd/wardynd, which owns every env read and refuses to boot when this reads
+// off.
 //
 // A value nobody typed (empty, or anything that is not one of the two words) is
-// the DEFAULT rather than a boot refusal: this switch's whole purpose is to be
-// reachable in a hurry, and a deployment that mistypes it should get the
-// documented default plus an ENV.md row to read, not a crash-looping daemon in
-// the middle of an incident. The two words are spelled `on` and `off` — the
+// the DEFAULT rather than a boot refusal: a deployment that mistypes it gets
+// the documented default plus an ENV.md row to read, not a crash-looping
+// daemon. The two words are spelled `on` and `off` — the
 // ENV.md convention every other Wardyn mode switch uses — and `true`/`false`
 // are accepted because an operator reaching for a boolean is not wrong enough
 // to be refused.
