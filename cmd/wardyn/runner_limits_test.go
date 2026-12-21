@@ -355,3 +355,16 @@ func TestRunnerSetTotalAloneUsesTheRunnersPerRun(t *testing.T) {
 		t.Fatalf("sent %+v, %v; want total CPU 500 millis", sent, err)
 	}
 }
+
+// unlessRefused drops only a refusal to read the list and a server without it: any other answer, an expired
+// sign-in or a rate limit among them, stays an error rather than reading as an empty list.
+func TestUnlessRefusedKeepsOtherErrors(t *testing.T) {
+	for status, dropped := range map[int]bool{
+		http.StatusForbidden: true, http.StatusNotFound: true, http.StatusBadRequest: false, http.StatusUnauthorized: false,
+		http.StatusTooManyRequests: false, http.StatusInternalServerError: false,
+	} {
+		if got := unlessRefused(sdk.NewAPIError(status, nil)) == nil; got != dropped {
+			t.Errorf("status %d: dropped = %v, want %v", status, got, dropped)
+		}
+	}
+}
