@@ -135,8 +135,8 @@ spec:
     # creates, and ingress rules are additive: a port listed there is granted to
     # them, full stop. A SEPARATE runs namespace is granted only the internal
     # port above, so ssh/ui are already withheld there; this is that same
-    # invariant for the default, same-namespace case, which is the case almost
-    # every install is actually in.
+    # invariant for the same-namespace case k8s.allowRunsInReleaseNamespace
+    # opts into (templates/rbac.yaml refuses it otherwise).
     #
     # `wardyn.managed` is stamped on every object the k8s runner substrate
     # creates (internal/runner/k8s/naming.go's wardynLabels) and is stamped
