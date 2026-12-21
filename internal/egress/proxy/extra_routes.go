@@ -215,6 +215,7 @@ func wantsUpgrade(h http.Header) bool {
 
 // serveExtraRoute answers a plain-lane request to an extra container's route and reports whether it did. It
 // answers only an http:// request to a declared name and port; anything else for the name or address is refused in evaluate.
+// A live egress edit that denies the name and port holds here too, as it does on every other lane.
 func (p *Proxy) serveExtraRoute(w http.ResponseWriter, r *http.Request) bool {
 	if r.URL == nil || r.URL.Scheme != "http" || len(p.extras) == 0 {
 		return false
@@ -225,6 +226,8 @@ func (p *Proxy) serveExtraRoute(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	switch {
+	case p.policy != nil && p.policy.live.denies(host, port):
+		p.extraDeny(w, r, rt.Name, port, "a live egress edit denied this extra container")
 	case wantsUpgrade(r.Header):
 		p.extraDeny(w, r, rt.Name, port, "an extra container is reached over http requests only")
 	case p.pqRequire:
