@@ -512,7 +512,7 @@ SSH_PORT=$(env_get WARDYN_SSH_PORT); SSH_PORT="${SSH_PORT:-${WARDYN_SSH_PORT:-22
 # direction.
 SSH_LISTEN=$(env_get WARDYN_SSH_LISTEN)
 
-say "Pulling signed images"
+say "Pulling images (by tag — this script verifies no signature)"
 docker compose pull --quiet 2>/dev/null || docker compose pull
 # `docker compose pull` resolves only the three default-profile services. The
 # proxy sidecar (WARDYN_PROXY_IMAGE) and the three agent images the .env above
@@ -521,8 +521,8 @@ docker compose pull --quiet 2>/dev/null || docker compose pull
 # images this release publishes. docs/VERIFY.md §6 says so; nothing said it HERE,
 # where an operator counting what arrived is standing.
 echo "                (the control plane: wardynd, postgres, registry. The proxy and the three"
-echo "                 agent images are pulled by wardynd at your first run — same release tag,"
-echo "                 same signatures, verified the same way: docs/VERIFY.md §6.)"
+echo "                 agent images are pulled by wardynd at your first run, by the same release"
+echo "                 tag. Nothing here checks a signature; the cosign steps are docs/VERIFY.md §6.)"
 
 # --no-build is the guarantee: the compose file carries build stanzas for
 # contributors, and this install must never trigger one.

@@ -714,7 +714,7 @@ if run_install "${d}/bin" "${d}/home"; then
   else pass "${t}"; fi
 else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
 
-# ── T19: "Pulling signed images" says which images it did not pull ─────────
+# ── T19: "Pulling images" says which images it did not pull and that it checks no signature ─────────
 # `docker compose pull` resolves only the three default-profile services. The
 # proxy sidecar and the three agent images the .env registers are pulled by
 # wardynd ITSELF at the first run — four of the seven images this release
@@ -724,10 +724,12 @@ t="T19 the pull step names the images it does NOT fetch (docs/VERIFY.md §6)"
 d="${WORK}/t19"; make_stubs "${d}/bin" default; mkdir -p "${d}/home"
 if run_install "${d}/bin" "${d}/home"; then
   out="${d}/home/install.out"
-  if ! grep -q 'Pulling signed images' "${out}"; then
+  if ! grep -q 'Pulling images' "${out}"; then
     fail "${t}" "the pull step is gone from the transcript entirely"
-  elif ! awk '/Pulling signed images/{f=1} f&&/agent images are pulled by wardynd at your first run/{ok=1} END{exit !ok}' "${out}"; then
-    fail "${t}" "'Pulling signed images' still reads as though it covered all seven: $(grep -A3 'Pulling signed images' "${out}" | tr '\n' ' ')"
+  elif ! awk '/Pulling images/{f=1} f&&/agent images are pulled by wardynd at your first run/{ok=1} END{exit !ok}' "${out}"; then
+    fail "${t}" "'Pulling images' still reads as though it covered all seven: $(grep -A3 'Pulling images' "${out}" | tr '\n' ' ')"
+  elif ! grep -q 'verifies no signature' "${out}" || ! grep -q 'Nothing here checks a signature' "${out}"; then
+    fail "${t}" "the pull step reads as a signature check this script never runs"
   elif ! grep -q 'VERIFY.md' "${out}"; then
     fail "${t}" "the four-image gap is stated without pointing at docs/VERIFY.md §6, where it is documented"
   else pass "${t}"; fi
