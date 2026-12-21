@@ -142,7 +142,9 @@ this space is an axis substitution.
   - the reaper stops a RUNNING run older than it however busy it is, audits `run.max_age.expire`, and on Kubernetes the cap also sets `activeDeadlineSeconds` on the run's pods.
 - With it unset a busy run has no wall-clock bound.
 - Linux VM: a policy's disk size or process limit is refused; a default one is shown as not enforced. macOS VM: never paused when idle, and a profile that pauses idle runs is refused.
-- **A model budget exists but is opt-in** — a governance profile can cap a run's model tokens (`limits.max_run_model_tokens`) and its model calls per minute (`limits.max_run_model_requests_per_minute`), enforced at the run's proxy; 0 is unlimited. It counts tokens, not cost, does not bind an admin run that stands outside governance, and does not count a model API the proxy does not recognise ([details](../docs/operations/three-roles.md#model-budget)). Where no budget is set, an agent holding a valid model credential can exhaust it
+- **A model budget exists but is opt-in** — an agent holding a valid model credential can exhaust it where none is set:
+  - a governance profile can cap a run's model tokens (`limits.max_run_model_tokens`) and its model calls per minute (`limits.max_run_model_requests_per_minute`), enforced at the run's proxy, and 0 is unlimited;
+  - it counts tokens, not cost, does not bind an admin run that stands outside governance, and does not count a model API the proxy does not recognise ([details](../docs/operations/three-roles.md#model-budget)).
 
 ---
 
