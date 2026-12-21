@@ -46,6 +46,9 @@ const (
 	drainWait = 2 * time.Second
 )
 
+// errServerExited is a send that waited for its turn until the server exited.
+var errServerExited = errors.New("the MCP server exited")
+
 // systemBundles are the system CA bundles, in the order the first present one is taken.
 var systemBundles = []string{"/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/cert.pem", "/etc/pki/tls/certs/ca-bundle.crt"}
 
@@ -142,7 +145,8 @@ func run(ctx context.Context, o options) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	h := &host{pending: map[string]chan json.RawMessage{}, streams: map[chan json.RawMessage]struct{}{}, done: make(chan struct{})}
+	h := &host{pending: map[string]chan json.RawMessage{}, streams: map[chan json.RawMessage]struct{}{}, done: make(chan struct{}),
+		writeTurn: make(chan struct{}, 1)}
 	cmd := exec.Command(l.Command, l.Args...)
 	cmd.Stderr = o.stderr
 	stdin, err := cmd.StdinPipe()
@@ -209,10 +213,11 @@ func run(ctx context.Context, o options) (int, error) {
 // posts is one line on stdin; each line on stdout is an answer to a waiting
 // POST, matched by id, or else a message for the open GET streams.
 type host struct {
-	stdin   io.Writer
-	writeMu sync.Mutex
-	started atomic.Bool
-	done    chan struct{}
+	stdin io.Writer
+	// writeTurn holds one token while a POST writes to stdin (send).
+	writeTurn chan struct{}
+	started   atomic.Bool
+	done      chan struct{}
 
 	mu      sync.Mutex
 	pending map[string]chan json.RawMessage
@@ -297,7 +302,7 @@ func (h *host) post(w http.ResponseWriter, r *http.Request) {
 		}
 		keys, waits = append(keys, idKey(m.ID)), append(waits, ch)
 	}
-	if err := h.send(raws); err != nil {
+	if err := h.send(r.Context(), raws); err != nil {
 		http.Error(w, "the MCP server is not reading", http.StatusBadGateway)
 		return
 	}
@@ -379,10 +384,18 @@ func (h *host) stream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// send writes each message to the server as one line.
-func (h *host) send(raws []json.RawMessage) error {
-	h.writeMu.Lock()
-	defer h.writeMu.Unlock()
+// send writes each message to the server as one line. One POST writes at a time; one waiting for its turn gives up
+// when its request ends or the server exits, so a server that stops reading its stdin holds only the write it
+// stopped on, never every later request behind it.
+func (h *host) send(ctx context.Context, raws []json.RawMessage) error {
+	select {
+	case h.writeTurn <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-h.done:
+		return errServerExited
+	}
+	defer func() { <-h.writeTurn }()
 	for _, raw := range raws {
 		var line bytes.Buffer
 		if err := json.Compact(&line, raw); err != nil {

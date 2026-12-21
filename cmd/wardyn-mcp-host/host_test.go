@@ -420,3 +420,34 @@ func TestInstallToCopiesSelf(t *testing.T) {
 		t.Error("-install-to reached the server: it must open no listener")
 	}
 }
+
+// blockedStdin is a server stdin that takes nothing until release closes.
+type blockedStdin struct{ release chan struct{} }
+
+func (b blockedStdin) Write(p []byte) (int, error) { <-b.release; return len(p), nil }
+
+// TestMCPHostSendGivesUpWithItsRequest: while one POST's write is stuck on a server that stopped reading its stdin,
+// a later POST waiting for its turn ends with its own request, instead of queueing behind the stuck write for good.
+func TestMCPHostSendGivesUpWithItsRequest(t *testing.T) {
+	stdin := blockedStdin{release: make(chan struct{})}
+	defer close(stdin.release)
+	h := &host{stdin: stdin, writeTurn: make(chan struct{}, 1), done: make(chan struct{})}
+	go func() {
+		_ = h.send(context.Background(), []json.RawMessage{json.RawMessage(`{"jsonrpc":"2.0","method":"a"}`)})
+	}()
+	for len(h.writeTurn) == 0 {
+		time.Sleep(time.Millisecond) // until the first send holds the turn
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	sent := make(chan error, 1)
+	go func() { sent <- h.send(ctx, []json.RawMessage{json.RawMessage(`{"jsonrpc":"2.0","method":"b"}`)}) }()
+	select {
+	case err := <-sent:
+		if err == nil {
+			t.Fatal("the second send wrote past a server that is not reading")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second send was still waiting 5 s after its request ended")
+	}
+}
