@@ -50,9 +50,11 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -432,6 +434,9 @@ func tailExportFrom(ctx context.Context, path string, mapper mapLiner, sink *eve
 	openFile := func(seekEnd bool) bool {
 		nf, err := os.Open(path)
 		if err != nil {
+			if !opened && errors.Is(err, fs.ErrNotExist) {
+				fromStart = true // a file made after this start holds no history to skip
+			}
 			openFailStreak++
 			// First failure and then every 30th (~30s at the 1s retry interval)
 			// so a persistently bad path stays visible without spamming the log.

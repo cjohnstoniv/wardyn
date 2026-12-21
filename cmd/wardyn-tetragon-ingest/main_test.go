@@ -560,3 +560,32 @@ func TestTailExport_FollowsRenameAndRecreateLargerFile(t *testing.T) {
 		t.Fatal("the recreated export was not followed from offset 0")
 	}
 }
+
+// An export that does not exist yet when the tail starts is read from its start once it appears: everything in
+// it was written after this start, so no history is skipped and its first events are not lost.
+func TestTailExport_ReadsAnExportMadeAfterStartFromItsStart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "export.log")
+	var seen sync.Once
+	got := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(b), "first-line-marker") {
+			seen.Do(func() { close(got) })
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+	sink := guestTestSink(t, srv.URL+guestEndpointPath)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go tailExport(ctx, path, &gatedMapper{inner: groundtruth.NewMapper(nil), allowUnmapped: true}, sink)
+	time.Sleep(100 * time.Millisecond) // the first open finds no file
+	if err := os.WriteFile(path, []byte(guestExecLine("/usr/bin/first-line-marker", "")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-got:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first line of an export made after the tail started was never read")
+	}
+}
