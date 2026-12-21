@@ -2,7 +2,7 @@
 
 - Live-verifies Wardyn's Entra ID App Role / groups-claim RBAC (`internal/auth/oidc`'s `deriveRole`, `WARDYN_OIDC_ROLE_MAP`, the console's Getting Started → People step) against a **real, throwaway** Entra tenant.
 - Not Dex ([`deploy/kind/sso/`](../kind/sso/)), which proves the console/chart wiring but is not Entra and cannot exercise its two traps (security defaults blocking device-code sign-in, and the missing `email_verified` claim).
-- This directory is scripts + docs only: nothing here runs `az`/`kubectl`/`helm`/`kind`/`docker` on your behalf. You run each step yourself, in order, under your own supervision.
+- The numbered scripts run `az`/`kubectl`/`helm`/`kind`/`docker` against the tenant and kind context you name. You run each step yourself, in order, under your own supervision; only `06-kind-follow-main.sh` is meant for a schedule, and once scheduled it upgrades or rolls back the release unattended.
 - Read [`.claude/skills/wardyn-k8s-setup/SKILL.md`](../../.claude/skills/wardyn-k8s-setup/SKILL.md) §3 first if you haven't;
   - it's the general Entra App Role recipe this runbook automates end to end, plus a troubleshooting table (redirect loops, `no Wardyn role assigned`, `ImagePullBackOff`) worth keeping open during the walk.
 

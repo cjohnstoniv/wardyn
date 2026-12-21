@@ -113,20 +113,21 @@ Two details are load-bearing, and copying a shortened form silently drops them:
 - **`--secret-file`.**
   - The per-run caller-auth gate.
   - `agent-run` provisions a 0400 secret at task time and the helper mints only when the caller presents it, raising the bar from "any in-sandbox process" to "code running as the agent uid".
-  - When no secret is provisioned (e.g. interactive runs) the helper falls back to run-token-only auth — a bound the helper's own doc states.
+  - Interactive (`--idle`) runs provision it too, so an attach shell (not a descendant of `agent-run`) gets no credential.
+  - Only a run that bypasses `agent-run` falls back to run-token-only auth — a bound the helper's own doc states.
   - The config lives in the ROOT-owned system gitconfig precisely so the agent cannot rewrite the path.
 
 - `--system` (not `--global`) also means every `git` invocation in the sandbox is covered with no per-user configuration.
 - `agent-run --selftest` reports what it finds (`agent-run-lib.sh`'s `selftest_report_repo_and_git`)
   - and fails the selftest closed when a git grant is present but no credential helper is wired,
   - so a BYOI-wrapped base that never ran this `RUN git config --system …` line
-  - (the wrap COPYs the `wardyn-git-helper` binary onto PATH but does not itself wire the system gitconfig — only the prebuilt `claude-code`/`codex-cli` images bake this `RUN` line in)
+  - (the wrap COPYs the `wardyn-git-helper` binary onto PATH but does not itself wire the system gitconfig — the prebuilt `base`, `claude-code`, `codex-cli` and `aws-sso` images bake this `RUN` line in, and `full` inherits it from `claude-code`)
   - surfaces as an honest selftest FAIL instead of a silent no-op the first time the agent tries to clone a private repo.
 
 ### SSH relay binaries (`claude-code`, `codex-cli`)
 
 - Not (yet) part of the numbered contract above
-- `oracle`, `full`, and `aws-sso` do not carry them
+- `oracle` and `aws-sso` do not carry them; `full`, built from `claude-code`, inherits them
 - but both user-facing agent images ship two binaries the SSH gateway ([docs/SSH.md](../../docs/SSH.md)'s "Image contract (BYOI)") execs **inside the sandbox**, by convention, never by reimplementing their protocols:
 
 | Feature | Binary | Path | Invocation | apt package |

@@ -51,7 +51,7 @@ services:
     cap_drop: [NET_RAW]
     restart: unless-stopped
     ports:
-      # Host-port parameterized like WARDYN_PG_PORT above so concurrent stacks
+      # Host-port parameterized like WARDYN_PG_PORT below so concurrent stacks
       # on a shared host don't collide on 5010; set WARDYN_REGISTRY_PORT=0 for
       # an OS-assigned ephemeral port (scripts/ci-run.sh does this by default,
       # and its runs are BYOA-only — they never pull from this registry).
@@ -458,7 +458,9 @@ services:
       # that itself when the envelope leaves it unset).
       WARDYN_OIDC_INTERNAL_ISSUER: "${WARDYN_OIDC_INTERNAL_ISSUER:-http://dex:5556}"
       WARDYN_OIDC_CLIENT_ID: "${WARDYN_OIDC_CLIENT_ID:-wardyn}"
-      WARDYN_OIDC_CLIENT_SECRET: "${WARDYN_OIDC_CLIENT_SECRET:-wardyn-oidc-secret}"
+      # `-` not `:-`: unset keeps the Dex demo's secret, an explicit empty value
+      # sends none (a public/native app registration).
+      WARDYN_OIDC_CLIENT_SECRET: "${WARDYN_OIDC_CLIENT_SECRET-wardyn-oidc-secret}"
       # Follows the published port (and is overridable like its five neighbours):
       # this is the URL the BROWSER is sent back to, so it has to name the host
       # port the console is actually reachable on. Hard-coded to 8080, a stack on
@@ -516,7 +518,7 @@ services:
       WARDYN_OIDC_ALLOW_EMAIL_MAPPINGS: "${WARDYN_OIDC_ALLOW_EMAIL_MAPPINGS:-}"
       # SSH gateway (docs/SSH.md). Empty WARDYN_SSH_LISTEN (the default) means
       # off — no listener, not even a generated host key — regardless of
-      # whether the WARDYN_SSH_PORT mapping above is published. Set both to
+      # whether the WARDYN_SSH_PORT mapping below is published. Set both to
       # turn it on: WARDYN_SSH_LISTEN=:2222 (matching the published container
       # port) and WARDYN_SSH_ADVERTISE to whatever host operators actually
       # reach this compose stack on (e.g. localhost:2222) — the gateway binds
@@ -691,12 +693,13 @@ services:
   # wardynd's /healthz reports ebpf_groundtruth=unavailable — honest degradation,
   # never a silent claim. Start the tier with:
   #   docker compose --profile groundtruth up -d tetragon wardyn-tetragon-ingest
-  # after seeding WARDYN_GROUNDTRUTH_TOKEN (see below).
+  # wardynd's token rotator keeps the shared groundtruth_token volume fresh, so
+  # seeding WARDYN_GROUNDTRUTH_TOKEN by hand (see below) is optional.
   #
   # TOKEN SEEDING (host-sensor auth): the ingest sidecar authenticates with a
   # token whose audience is "wardyn-groundtruth" (audit-write-only; it can never
-  # mint or approve). Obtain one from the running control plane and export it
-  # before starting this tier. No -age-key on the command line: `exec` runs
+  # mint or approve). To seed a static one, obtain it from the running control
+  # plane and export it before starting this tier. No -age-key on the command line: `exec` runs
   # inside the ALREADY-RUNNING wardynd container, which already has
   # WARDYN_AGE_KEY in its own environment (this service's `environment` block
   # above) — the exec'd process inherits it, so passing it again as a flag

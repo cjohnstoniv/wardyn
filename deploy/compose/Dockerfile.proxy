@@ -98,9 +98,7 @@ COPY licenses/texts/ /usr/share/doc/wardyn/licenses/
 # waits for before it starts the agent (internal/runner/docker proxyReadyLabel). An image without the
 # label is from a release that does not print it.
 #
-# org.opencontainers.image.licenses states what is ACTUALLY in this image, not what
-# Wardyn's own code is licensed under -- enterprise registries and scanners key off
-# it, and a bare "Apache-2.0" here would be a false declaration.
+# Distroless static plus pure-Go binaries: scripts/check-image-pins.sh allows Apache-2.0 alone here.
 LABEL io.wardyn.proxy.ready-marker="1" \
       io.wardyn.proxy.guest-sensor="1" \
       org.opencontainers.image.title="wardyn-proxy" \

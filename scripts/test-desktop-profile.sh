@@ -196,6 +196,8 @@ MPRIME="${DESK_DIR}/wardyn.env.m-prime.example"
   || fail "m-prime envelope must set WARDYN_LOCAL_MODE=false — a configured issuer plus explicit local mode is refused at boot, and would silently disable the SSO RBAC that makes this profile mean anything"
 [ -n "$(env_get "${MPRIME}" WARDYN_OIDC_ISSUER)" ] \
   || fail "m-prime envelope sets no WARDYN_OIDC_ISSUER — OIDC is mandatory on m', it is the only thing authenticating the member"
+grep -qE '^WARDYN_OIDC_EMAIL_DOMAINS=$' "${MPRIME}" \
+  || fail "m-prime envelope must set WARDYN_OIDC_EMAIL_DOMAINS= (empty): unset, compose keeps the demo's wardyn.local allowlist and every Entra sign-in is refused"
 
 # (b) The member can actually mount their own project directory. Unset means
 #     "members may not mount host directories at all", which turns off the one
@@ -323,6 +325,9 @@ UNIT="${DESK_DIR}/wardyn.service"
 TIMER="${DESK_DIR}/wardyn.timer"
 [ -f "${UNIT}" ]  || fail "${UNIT} not found — the Linux converge job has no unit"
 [ -f "${TIMER}" ] || fail "${TIMER} not found — wardyn.service is a oneshot; without the timer nothing ever fires it"
+if grep -qE '^(Requires|Wants|BindsTo)=.*wardyn\.service' "${TIMER}"; then
+  fail "${TIMER} pulls in wardyn.service when the timer starts — a second converge at boot beside OnBootSec"
+fi
 
 grep -q '__WARDYN_DESKTOP_SH__' "${UNIT}" \
   || fail "${UNIT} lost its install.sh placeholder (__WARDYN_DESKTOP_SH__) — install.sh's sed would silently no-op and ExecStart would point at nothing"
@@ -512,6 +517,13 @@ md="$(f185_fixture 0600)"; f185_run "${md}" >/dev/null
 [ -e "${md}/PWNED" ] \
   || fail "a root-owned 0600 secret.env was NOT sourced — the audit-sink bearer token and OIDC client secret never reach the stack (F185)"
 echo "test-desktop-profile: secret.env trust-boundary invariants PASS"
+
+# An empty age.key would hand wardynd an empty WARDYN_AGE_KEY, which boots on a
+# per-boot key that cannot decrypt anything after a restart.
+md="$(f185_fixture 0600)"; : > "${md}/age.key"; out="$(f185_run "${md}")"
+printf '%s' "${out}" | grep 'not found or empty' >/dev/null \
+  || fail "wardyn-desktop.sh did not refuse an empty ${md}/age.key: $(printf '%s' "${out}" | tail -1)"
+echo "test-desktop-profile: empty age.key refusal PASS"
 
 # 4. The other MDM envelope files the launcher acts on as root (wardyn.env,
 #    policy.json, site-config.json) get the same owner and write rule: one
@@ -848,6 +860,46 @@ member_run "${md}" down || fail "down no longer stops a member-mode install that
 grep -q 'compose.* down' "${md}/docker.log" || fail "down on a member-mode install with no secret.env never called compose down"
 echo "test-desktop-profile: member mode refuses the demo admin token PASS"
 
+# The wardynd pin is read in every line form compose accepts: the launcher's
+# exported value beats the env-file, so a form it missed ran :latest instead.
+for line in 'export WARDYN_WARDYND_IMAGE=ghcr.io/example/wardynd@sha256:bb' 'WARDYN_WARDYND_IMAGE = ghcr.io/example/wardynd@sha256:bb' \
+            'WARDYN_WARDYND_IMAGE: ghcr.io/example/wardynd@sha256:bb' 'WARDYN_WARDYND_IMAGE="ghcr.io/example/wardynd@sha256:bb"'; do
+  md="$(mktemp -d -p "${F185_TMP}")"; mkdir -p "${md}/bin"
+  printf '%s\n' "${line}" > "${md}/wardyn.env"
+  printf 'AGE-SECRET-KEY-1FAKE\n' > "${md}/age.key"
+  printf '#!/usr/bin/env bash\necho "$* image=${WARDYN_WARDYND_IMAGE-unset}" >> "%s/docker.log"\nexit 0\n' "${md}" > "${md}/bin/docker"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "${md}/bin/curl"
+  chmod +x "${md}/bin/docker" "${md}/bin/curl"; : > "${md}/docker.log"
+  timeout 30 env -u WARDYN_WARDYND_IMAGE -u WARDYN_USER_DESKTOP PATH="${md}/bin:${PATH}" \
+      DOCKER_HOST="unix:///nonexistent-pin.sock" WARDYN_MANAGED_DIR="${md}" "${DESKTOP_SH}" up >"${md}/out.log" 2>&1 || true
+  grep -q ' up -d .*image=ghcr.io/example/wardynd@sha256:bb$' "${md}/docker.log" \
+    || fail "envelope line '${line}' did not reach compose up as the wardynd pin: $(grep ' up -d ' "${md}/docker.log" | tail -1)"
+done
+# pin_run ENVELOPE SUBCOMMAND -> exit code; docker argv + the exported pin in MANAGED_DIR/docker.log
+pin_run() {
+  local md; md="$(mktemp -d -p "${F185_TMP}")"; mkdir -p "${md}/bin"
+  printf '%b\n' "$1" > "${md}/wardyn.env"
+  printf 'AGE-SECRET-KEY-1FAKE\n' > "${md}/age.key"
+  printf '#!/usr/bin/env bash\necho "$* image=${WARDYN_WARDYND_IMAGE-unset}" >> "%s/docker.log"\nexit 0\n' "${md}" > "${md}/bin/docker"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "${md}/bin/curl"
+  chmod +x "${md}/bin/docker" "${md}/bin/curl"; : > "${md}/docker.log"
+  PIN_DIR="${md}"
+  timeout 30 env -u WARDYN_WARDYND_IMAGE -u WARDYN_USER_DESKTOP PATH="${md}/bin:${PATH}" \
+      DOCKER_HOST="unix:///nonexistent-pin.sock" WARDYN_MANAGED_DIR="${md}" "${DESKTOP_SH}" "$2" >"${md}/out.log" 2>&1
+}
+# The pin's name in another variable's inline comment is that variable's, not a pin line.
+mention='EXAMPLE=1 # see WARDYN_WARDYND_IMAGE\nWARDYN_WARDYND_IMAGE=ghcr.io/example/wardynd@sha256:bb'
+pin_run "${mention}" up || fail "up died on an inline comment naming WARDYN_WARDYND_IMAGE: $(tail -1 "${PIN_DIR}/out.log")"
+grep -q ' up -d .*image=ghcr.io/example/wardynd@sha256:bb$' "${PIN_DIR}/docker.log" \
+  || fail "an inline comment naming WARDYN_WARDYND_IMAGE hid the pin: $(grep ' up -d ' "${PIN_DIR}/docker.log" | tail -1)"
+pin_run "${mention}" down || fail "down died on an inline comment naming WARDYN_WARDYND_IMAGE: $(tail -1 "${PIN_DIR}/out.log")"
+grep -q 'compose.* down' "${PIN_DIR}/docker.log" || fail "down with an inline comment naming WARDYN_WARDYND_IMAGE never called compose down"
+# A pin line the reader cannot parse is still refused, never read as absent.
+if pin_run 'WARDYN_WARDYND_IMAGE ghcr.io/example/wardynd@sha256:bb' up; then fail "an unparseable WARDYN_WARDYND_IMAGE line fell back to :latest"; fi
+grep -q 'names WARDYN_WARDYND_IMAGE but is not of the form' "${PIN_DIR}/out.log" \
+  || fail "an unparseable WARDYN_WARDYND_IMAGE line was refused without naming the line: $(tail -1 "${PIN_DIR}/out.log")"
+echo "test-desktop-profile: wardynd image pin line forms PASS"
+
 # ── #2163: a plain uninstall that cannot stop the stack says so ──────────────
 #
 # install.sh runs as root and removes init files, so it is exercised from a copy
@@ -876,6 +928,23 @@ grep -q 'docker compose -p wardyn-desktop down' "${F2163_DIR}/out.log" \
 f2163_run 0 1 || fail "plain uninstall failed although the launcher stopped the stack (#2163)"
 [ ! -s "${F2163_DIR}/docker.log" ] || fail "plain uninstall ran the fallback although the launcher stopped the stack (#2163)"
 echo "test-desktop-profile: plain uninstall stop fallback PASS"
+
+# ── install.sh refuses a bundle path its init units cannot carry ─────────────
+# Same scratch-tree stubs; no unit templates are copied, so a missed refusal
+# stops at "missing" instead of writing anything.
+t="$(mktemp -d -p "${F185_TMP}")/Wardyn Desktop"
+mkdir -p "${t}/deploy/desktop" "${t}/scripts/lib" "${t}/bin"
+cp "${DESK_DIR}/install.sh" "${t}/deploy/desktop/install.sh"
+cp "${REPO_ROOT}/scripts/lib/common.sh" "${t}/scripts/lib/common.sh"
+printf '#!/usr/bin/env bash\nexit 0\n' > "${t}/deploy/desktop/wardyn-desktop.sh"
+printf '#!/usr/bin/env bash\n[ "${1:-}" = -u ] && { echo 0; exit 0; }\nexec /usr/bin/id "$@"\n' > "${t}/bin/id"
+printf '#!/usr/bin/env bash\nexit 1\n' > "${t}/bin/docker"
+chmod +x "${t}/deploy/desktop/wardyn-desktop.sh" "${t}/bin/"*
+if PATH="${t}/bin:${PATH}" timeout 30 bash "${t}/deploy/desktop/install.sh" >"${t}/out.log" 2>&1; then
+  fail "install.sh accepted a bundle path with a space, which systemd's ExecStart splits"
+fi
+grep -q "cannot carry" "${t}/out.log" || fail "install.sh did not refuse a bundle path with a space: $(tail -2 "${t}/out.log")"
+echo "test-desktop-profile: install path refusal PASS"
 
 # ── F113/F184: the enrolment image is disclosed where it is decided ─────────
 #

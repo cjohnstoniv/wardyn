@@ -135,8 +135,8 @@ spec:
     # creates, and ingress rules are additive: a port listed there is granted to
     # them, full stop. A SEPARATE runs namespace is granted only the internal
     # port above, so ssh/ui are already withheld there; this is that same
-    # invariant for the default, same-namespace case, which is the case almost
-    # every install is actually in.
+    # invariant for the same-namespace case k8s.allowRunsInReleaseNamespace
+    # opts into (templates/rbac.yaml refuses it otherwise).
     #
     # `wardyn.managed` is stamped on every object the k8s runner substrate
     # creates (internal/runner/k8s/naming.go's wardynLabels) and is stamped
@@ -145,9 +145,11 @@ spec:
     - from:
         {{- if .Values.networkPolicy.ingress.from }}
         {{- range .Values.networkPolicy.ingress.from }}
-        {{- if and (hasKey . "podSelector") (empty .podSelector) (not .namespaceSelector) }}
+        {{- $pod := .podSelector | default dict }}
+        {{- if and (hasKey . "podSelector") (empty $pod.matchLabels) (empty $pod.matchExpressions) (not .namespaceSelector) }}
         # Your catch-all same-namespace peer, MINUS run pods. Rewritten only for
-        # this exact shape (a bare `podSelector: {}` and nothing else) — the
+        # this shape (an empty podSelector, however spelled: {}, null,
+        # {matchLabels: {}}, {matchExpressions: []}, and nothing else) — the
         # documented "keep the default peer and add mine" idiom, which is what
         # deploy/kind/quickstart.sh and this chart's README both write. Any
         # other peer you supply is passed through untouched: an ipBlock or a
