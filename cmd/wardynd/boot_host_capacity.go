@@ -5,8 +5,8 @@ package main
 
 import "github.com/cjohnstoniv/wardyn/internal/hostcapacity"
 
-// hostCapacityFlags are the host-capacity admission limits (docs/ENV.md); both
-// default to 0, which leaves the guard off.
+// hostCapacityFlags are the host-capacity admission limits (docs/ENV.md); all
+// three default to 0, which leaves that guard off.
 type hostCapacityFlags struct {
 	minMemAvailableMiB, maxLoad1, maxConcurrentRuns *int
 }
