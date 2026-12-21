@@ -6,7 +6,7 @@
 // RL-15 (#580, #1197 L5) — the run lifetime canon strings: Ends, the 24h/1h/
 // 10min warnings, ended/lost/revive, pausing and the wait row. Every literal
 // here is copied verbatim from the owner-approved packet
-// (wardyn-archive/mock-08/long-holds-packet.html) and long-holds-design.md
+// (the approved long-holds packet) and long-holds-design.md
 // §6 — a value that differs per run (a date, a count, a duration) is a
 // function argument, never re-worded.
 
