@@ -429,7 +429,7 @@ func (s *Server) applyServiceIdentityUpdate(w http.ResponseWriter, r *http.Reque
 	// here, whatever class the wrapped error is: writeServerError would answer a refused lock 503 or a cap
 	// error 422, and the sentence naming the remedy would be lost.
 	if reason, ends := serviceRunsEndReason(req, changed); ends {
-		if _, err := s.endServiceRuns(r, changed.After.Principal(), reason); err != nil {
+		if _, _, err := s.endServiceRunsWhere(r, changed.After.Principal(), reason, s.changedRunsPick(changed, reason)); err != nil {
 			writeErrorReason(w, http.StatusInternalServerError, reasonInternalError, loggedMsg(r.Context(), serviceRunsNotEnded, err))
 			return
 		}
@@ -630,6 +630,34 @@ func (s *Server) endServiceRunsWhere(r *http.Request, principal, reason string, 
 	return ended, left, errors.Join(errs...)
 }
 
+// changedRunsPick is the endServiceRunsWhere pick of the runs a committed change ends with reason: nil (every run)
+// unless it is a suspension. A suspension ends the runs its transaction captured (store.ServiceIdentityChanged.RunsToEnd),
+// and any other listed run only while the identity is still under that suspension, read once after the list: a run
+// admitted as the suspension committed is ended too, but once the identity was resumed or suspended again, a run the
+// suspension did not capture may have been admitted since and is not its own. A read that fails ends every listed run.
+func (s *Server) changedRunsPick(changed store.ServiceIdentityChanged, reason string) func(context.Context, types.AgentRun) (bool, error) {
+	ss, ok := s.cfg.Store.(store.ServiceIdentityStore)
+	if reason != killReasonServiceSuspended || !ok || changed.After.SuspendedAt == nil {
+		return nil
+	}
+	captured := make(map[uuid.UUID]bool, len(changed.RunsToEnd))
+	for _, id := range changed.RunsToEnd {
+		captured[id] = true
+	}
+	read, current := false, true
+	return func(ctx context.Context, run types.AgentRun) (bool, error) {
+		if captured[run.ID] {
+			return true, nil
+		}
+		if !read {
+			read = true
+			si, err := ss.GetServiceIdentity(ctx, changed.After.Name)
+			current = err != nil || (si.SuspendedAt != nil && si.SuspendedAt.Equal(*changed.After.SuspendedAt))
+		}
+		return current, nil
+	}
+}
+
 // endServiceRun is endServiceRunsWhere's kill of one run, between its teardown owed mark and the mark's clear. A
 // mark that cannot be written holds the kill back and is returned as the run's failure: a run killed with no mark
 // would leave a failed teardown nothing to find it by, while the run left live stays on the list and the same
@@ -669,12 +697,12 @@ const serviceSponsorRemovalRunsUnread = "The removal is applied, but Wardyn coul
 	"List the identity's runs with GET /api/v1/runs and stop each with POST /runs/{id}/kill."
 
 // approvedSuspendRunsData ends the live runs of a service identity whose suspension or hand-over an approval applied
-// (change), each run.kill row naming reason (serviceRunsEndReason). The approval has committed, so a failure
+// (change) that pick keeps (changedRunsPick), each run.kill row naming reason (serviceRunsEndReason). The approval has committed, so a failure
 // cannot refuse it: the data, added to the approval's service_identity.update row, says runs_end_failed and names
 // the runs still live (none when they could not be read), and the approval's answer says so. A PATCH with
 // suspended true, or a DELETE, ends them.
-func (s *Server) approvedSuspendRunsData(r *http.Request, principal string, change uuid.UUID, reason string) map[string]any {
-	left, err := s.endServiceRuns(r, principal, reason)
+func (s *Server) approvedSuspendRunsData(r *http.Request, principal string, change uuid.UUID, reason string, pick func(context.Context, types.AgentRun) (bool, error)) map[string]any {
+	_, left, err := s.endServiceRunsWhere(r, principal, reason, pick)
 	if err == nil {
 		return nil
 	}

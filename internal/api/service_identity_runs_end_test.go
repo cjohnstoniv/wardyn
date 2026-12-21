@@ -190,6 +190,61 @@ func TestServiceIdentitySuspendEndsItsRuns(t *testing.T) {
 	}
 }
 
+// svcAdmitRace is svcEndStore whose suspension captures the identity's live runs, after which, before the handler
+// ends them, a new run is admitted: after a resume when resume is set, else while the suspension still stands.
+type svcAdmitRace struct {
+	*svcEndStore
+	resume   bool
+	admitted uuid.UUID
+}
+
+func (s *svcAdmitRace) UpdateServiceIdentity(ctx context.Context, name string, ch store.ServiceIdentityChange) (store.ServiceIdentityChanged, error) {
+	changed, err := s.svcEndStore.UpdateServiceIdentity(ctx, name, ch)
+	if err != nil || ch.Suspended == nil || !*ch.Suspended {
+		return changed, err
+	}
+	runs, err := s.ListNonTerminalRunsBy(ctx, changed.After.Principal())
+	if err != nil {
+		return changed, err
+	}
+	for _, run := range runs {
+		changed.RunsToEnd = append(changed.RunsToEnd, run.ID)
+	}
+	if s.resume {
+		s.svcEndStore.mu.Lock()
+		s.sis[name].SuspendedAt, s.sis[name].SuspendedBy = nil, ""
+		s.svcEndStore.mu.Unlock()
+	}
+	s.admitted = s.addRun(changed.After.Principal(), types.RunRunning, "sbx-admitted")
+	return changed, nil
+}
+
+// A suspension ends the runs it captured. A run admitted after a resume that came before the teardown is not the
+// suspension's and goes on; one admitted while the suspension still stands is ended with the rest.
+func TestServiceSuspensionEndsOnlyItsOwnRuns(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		resume bool
+		want   types.RunState
+	}{
+		{"resumed before the teardown", true, types.RunRunning},
+		{"still suspended at the teardown", false, types.RunKilled},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st := &svcAdmitRace{svcEndStore: newSvcEndStore(svcEndOpsBot()), resume: c.resume}
+			live, ended, bystander := svcEndRuns(st.svcEndStore)
+			e := newSCIMCovEnv(t, st, func(c *Config) { c.Secrets = nil })
+			if w := svcEndCall(e, e.srv.handleUpdateServiceIdentity, http.MethodPatch, "ops-bot", `{"suspended":true}`); w.Code != http.StatusOK {
+				t.Fatalf("PATCH suspended = %d %s", w.Code, w.Body.String())
+			}
+			svcEndWant(t, e, live, ended, bystander, killReasonServiceSuspended, "sub-secadmin")
+			if got := e.st.runState(st.admitted); got != c.want {
+				t.Errorf("the run admitted before the teardown = %s, want %s", got, c.want)
+			}
+		})
+	}
+}
+
 // A PATCH that does not suspend leaves the identity's runs alone.
 func TestServiceIdentityDescriptionChangeLeavesItsRuns(t *testing.T) {
 	st := newSvcEndStore(svcEndOpsBot())
@@ -385,7 +440,7 @@ func TestApprovedSuspendRunsDataNamesTheRunsLeft(t *testing.T) {
 	st.scimCovStore.mu.Lock()
 	st.casLost = 10 // every kill loses its compare-and-swap
 	st.scimCovStore.mu.Unlock()
-	data := e.srv.approvedSuspendRunsData(req(), "service:ops-bot", change, killReasonServiceSuspended)
+	data := e.srv.approvedSuspendRunsData(req(), "service:ops-bot", change, killReasonServiceSuspended, nil)
 	if data["runs_end_failed"] != true || !slices.Equal(data["runs_left"].([]string), []string{live.String()}) {
 		t.Errorf("data = %v, want runs_end_failed and the live run", data)
 	}
@@ -393,12 +448,12 @@ func TestApprovedSuspendRunsDataNamesTheRunsLeft(t *testing.T) {
 	st.scimCovStore.mu.Lock()
 	st.casLost = 0
 	st.scimCovStore.mu.Unlock()
-	if data := e.srv.approvedSuspendRunsData(req(), "service:ops-bot", change, killReasonServiceSuspended); data != nil || e.st.runState(live) != types.RunKilled {
+	if data := e.srv.approvedSuspendRunsData(req(), "service:ops-bot", change, killReasonServiceSuspended, nil); data != nil || e.st.runState(live) != types.RunKilled {
 		t.Errorf("data = %v, run %s; want nothing added and the run KILLED", data, e.st.runState(live))
 	}
 
 	st.failNext("ListNonTerminalRunsBy", errSCIMCovBoom, 1)
-	if data := e.srv.approvedSuspendRunsData(req(), "service:ops-bot", change, killReasonServiceSuspended); data["runs_end_failed"] != true || len(data["runs_left"].([]string)) != 0 {
+	if data := e.srv.approvedSuspendRunsData(req(), "service:ops-bot", change, killReasonServiceSuspended, nil); data["runs_end_failed"] != true || len(data["runs_left"].([]string)) != 0 {
 		t.Errorf("data with the run list failing = %v, want runs_end_failed and no run named", data)
 	}
 
@@ -410,7 +465,7 @@ func TestApprovedSuspendRunsDataNamesTheRunsLeft(t *testing.T) {
 	handoverStore.casLost = 10
 	handoverStore.scimCovStore.mu.Unlock()
 	logs := captureSlog(t)
-	data = he.srv.approvedSuspendRunsData(req(), "service:ops-bot", change, killReasonServiceSponsorChanged)
+	data = he.srv.approvedSuspendRunsData(req(), "service:ops-bot", change, killReasonServiceSponsorChanged, nil)
 	if data["runs_end_failed"] != true || !slices.Equal(data["runs_left"].([]string), []string{handoverLive.String()}) {
 		t.Errorf("hand-over data = %v, want runs_end_failed and the live run", data)
 	}
@@ -501,8 +556,12 @@ func TestSCIMSuspensionEndsThePersonsRunsWhenAServiceRunListFails(t *testing.T) 
 }
 
 // svcEndTx is the approval transaction applyServiceIdentityChange runs on: every read of the identity
-// answers si, and the suspend's UPDATE marks it suspended.
-type svcEndTx struct{ si types.ServiceIdentity }
+// answers si, the suspend's UPDATE marks it suspended, and the suspension's capture of its runs reads runs.
+type svcEndTx struct {
+	si types.ServiceIdentity
+	// runs is what the suspension's capture of the identity's runs reads.
+	runs []string
+}
 
 func (q *svcEndTx) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
 	if strings.Contains(sql, "suspended_at = clock_timestamp()") {
@@ -516,13 +575,20 @@ func (q *svcEndTx) Query(context.Context, string, ...any) (pgx.Rows, error) {
 	return nil, errSCIMCovBoom
 }
 
-func (q *svcEndTx) QueryRow(context.Context, string, ...any) pgx.Row { return svcEndRow{q.si} }
+func (q *svcEndTx) QueryRow(context.Context, string, ...any) pgx.Row { return svcEndRow{q.si, q.runs} }
 
-type svcEndRow struct{ si types.ServiceIdentity }
+type svcEndRow struct {
+	si   types.ServiceIdentity
+	runs []string
+}
 
-// Scan fills the columns a service identity read scans, in their order: serviceIdentityDests' fifteen, and the
-// co-sponsors as JSON (none) when the read asks for them too.
+// Scan answers the run capture's one list with runs. Otherwise it fills the columns a service identity read scans,
+// in their order: serviceIdentityDests' fifteen, and the co-sponsors as JSON (none) when the read asks for them too.
 func (r svcEndRow) Scan(dest ...any) error {
+	if ids, ok := dest[0].(*[]string); ok && len(dest) == 1 {
+		*ids = r.runs
+		return nil
+	}
 	si := r.si
 	vals := []any{si.Name, si.Description, si.Sponsor, si.SponsorSince, si.UserType, si.SponsorCap, si.CreatedBy, si.CreatedAt,
 		si.SuspendedAt, si.SuspendedBy, si.RetiredAt, si.RetiredBy, si.PrewrappedPrefix, si.Controller, si.PrimarySince}
@@ -550,7 +616,7 @@ func TestApprovedServiceSuspensionCarriesRunsEndFailed(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/governance/changes/"+ch.ID.String()+"/approve", nil)
 	r = r.WithContext(withOIDCHuman(r.Context(), "sub-approver"))
 
-	applied, err := applyServiceIdentityChange(e.srv, r, &svcEndTx{si: cur}, ch)
+	applied, err := applyServiceIdentityChange(e.srv, r, &svcEndTx{si: cur, runs: []string{live.String()}}, ch)
 	if err != nil || applied.afterCommit == nil {
 		t.Fatalf("apply = %+v, %v; want an applied change with after-commit work", applied, err)
 	}
