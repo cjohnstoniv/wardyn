@@ -107,13 +107,20 @@ name: Release images
 # ── can this be live-tested? ─────────────────────────────────────────────────
 # Partly. The real publish only runs on a `vX.Y.Z` tag push against origin and
 # needs GHCR `packages: write` + the Actions OIDC token for cosign, and pushes
-# to the real ghcr.io/cjohnstoniv namespace. The rehearsal is the workflow_dispatch
-# dry_run (below): it builds everything and pushes, signs and attests nothing, so
-# run it before tagging; it cannot prove the registry writes, the signatures or
-# the Release itself. Also verified by: actionlint, matching every `uses:` pin's
-# style/SHA against ci.yml and publish-image.yml (identical actions, identical
-# versions, reused rather than re-resolved where the same action already appears
-# in this repo), and the image-ref parity check above against the actual tree.
+# to the real ghcr.io/cjohnstoniv namespace. The build rehearsal is the
+# workflow_dispatch dry_run with `path: build` (below): it runs the image builds
+# without a registry push, the SBOM generation, the CLI cross-builds, the macOS
+# package and the chart packages, and pushes, release-signs and attests nothing.
+# It skips the preflight's green check, the sign-in image (images-ui-sandbox-signin
+# builds on an agent-novnc a dry run never pushes) and release-assets (no Release),
+# and the macOS helper is still ad hoc signed as in a real run. So run it before
+# tagging, but it cannot prove the registry writes, the release signatures or the
+# Release itself. The promotion rehearsal (`path: promote`) is separate: it resolves
+# and verifies the staged digests and copies, signs and attests none of them.
+# Also verified by: actionlint, matching every `uses:` pin's style/SHA against
+# ci.yml and publish-image.yml (identical actions, identical versions, reused
+# rather than re-resolved where the same action already appears in this repo),
+# and the image-ref parity check above against the actual tree.
 # ── build once, promote ──────────────────────────────────────────────────────
 # A workflow_dispatch with `path: promote` publishes without rebuilding. The
 # images were built once, by the candidate's nightly (nightly.yml, dispatched on
@@ -167,10 +174,11 @@ on:
   # provenance (a missing permission scope) and 0.6.3 shipped an SBOM that
   # understated its own contents, both found only after the fact.
   #
-  # dry_run builds everything and pushes nothing: no registry write, no signature,
-  # no attestation, no Release. It exercises the parts that broke — the build
-  # matrix, the SBOM generation and its zero-npm assertion, the CLI cross-builds,
-  # the chart package and its version check.
+  # dry_run with `path: build` runs the image builds and pushes nothing: no registry
+  # write, no release signature, no attestation, no Release. It exercises the parts
+  # that broke — the build matrix, the SBOM generation and its zero-npm assertion,
+  # the CLI cross-builds, the chart package and its version check. It leaves out the
+  # sign-in image and release-assets (see "can this be live-tested?" above).
   workflow_dispatch:
     inputs:
       dry_run:
