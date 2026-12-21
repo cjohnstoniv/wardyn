@@ -550,7 +550,7 @@ func parseBootFlags() *bootFlags {
 		// the bind is a specific non-loopback interface — see listenBindsSpecificRoutable.
 		// Loopback and the unspecified bind (":8080", the compose topology) are
 		// already warn-only, unaffected by this flag.
-		allowPlaintextListen:   flagBool("allow-plaintext-listen", "WARDYN_LISTEN_ALLOW_PLAINTEXT", false, "allow boot on a specific non-loopback bind serving plain HTTP with no TLS configured, normally refused (default false)"),
+		allowPlaintextListen:   flagBool("allow-plaintext-listen", "WARDYN_LISTEN_ALLOW_PLAINTEXT", false, "allow boot on a specific non-loopback bind serving plain HTTP with no TLS configured, normally refused; it also allows a plain http:// WARDYN_ORG_URL on a non-loopback host, which sends the device credential in cleartext (default false)"),
 		adminToken:             flagEnv("admin-token", "WARDYN_ADMIN_TOKEN", "", "admin bearer token gating the public API"),
 		localMode:              flagBool("local-mode", "WARDYN_LOCAL_MODE", false, "bypass public-API auth (no SSO/token) and attribute actions to the local operator; single-developer localhost use only, refused on a publicly-routable bind. Auto-enabled when no auth is configured and the bind is loopback (default false)"),
 		localOperator:          flagEnv("local-operator", "WARDYN_LOCAL_OPERATOR", "", "operator principal stamped on runs/approvals/audit in -local-mode (default local:<os-user>)"),
