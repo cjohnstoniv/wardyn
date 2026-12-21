@@ -250,10 +250,11 @@ type bootFlags struct {
 	allowOIDCNoOperatorList *bool
 	// oidcRoleMap / oidcDefaultRole feed oidc.Config.RoleMap / DefaultRole (the
 	// admin/member role gate the derivation layer computes — see
-	// internal/auth/oidc's deriveRole). Both empty means role derivation is
-	// off: every signed-in human keeps role "admin", exactly today's
-	// behavior. Parsed and validated in buildOptionalFeatures (bad role value
-	// in either fails boot closed).
+	// internal/auth/oidc's deriveRole). Both empty means claim-based
+	// derivation is off: oidcOperatorEmails alone then splits admin (listed)
+	// from user, and with that list empty too every signed-in human keeps
+	// role "admin". Parsed and validated in buildOptionalFeatures (bad role
+	// value in either fails boot closed).
 	oidcRoleMap     *string
 	oidcDefaultRole *string
 	// oidcAllowEmailMappings feeds api.Config.AllowEmailMappings — it gates a
@@ -549,7 +550,7 @@ func parseBootFlags() *bootFlags {
 		// the bind is a specific non-loopback interface — see listenBindsSpecificRoutable.
 		// Loopback and the unspecified bind (":8080", the compose topology) are
 		// already warn-only, unaffected by this flag.
-		allowPlaintextListen:   flagBool("allow-plaintext-listen", "WARDYN_LISTEN_ALLOW_PLAINTEXT", false, "allow boot on a specific non-loopback bind serving plain HTTP with no TLS configured, normally refused (default false)"),
+		allowPlaintextListen:   flagBool("allow-plaintext-listen", "WARDYN_LISTEN_ALLOW_PLAINTEXT", false, "allow boot on a specific non-loopback bind serving plain HTTP with no TLS configured, normally refused; it also allows a plain http:// WARDYN_ORG_URL on a non-loopback host, which sends the device credential in cleartext (default false)"),
 		adminToken:             flagEnv("admin-token", "WARDYN_ADMIN_TOKEN", "", "admin bearer token gating the public API"),
 		localMode:              flagBool("local-mode", "WARDYN_LOCAL_MODE", false, "bypass public-API auth (no SSO/token) and attribute actions to the local operator; single-developer localhost use only, refused on a publicly-routable bind. Auto-enabled when no auth is configured and the bind is loopback (default false)"),
 		localOperator:          flagEnv("local-operator", "WARDYN_LOCAL_OPERATOR", "", "operator principal stamped on runs/approvals/audit in -local-mode (default local:<os-user>)"),
@@ -613,7 +614,7 @@ func parseBootFlags() *bootFlags {
 		cliArtifactBase:        flagEnv("cli-artifact-base", "WARDYN_CLI_ARTIFACT_BASE", "", "internal mirror (https://) of the release assets, published on the anonymous /healthz as cli_artifact_base so the console's install line and 'wardyn runner setup' fetch from it: <base>/v<version>/<asset>. Empty (default) publishes none"),
 		orgCAFingerprints:      flagEnv("org-ca-fingerprints", "WARDYN_ORG_CA_FINGERPRINTS", "", "comma-separated sha256:<hex> fingerprints of the organisation's CA certificates, published on the anonymous /healthz as org_ca_fingerprints for people to compare with what 'wardyn ca add' prints. Empty (default) publishes none"),
 		demoVideoBaseURL:       flagEnv("demo-video-base-url", "WARDYN_DEMO_VIDEO_BASE_URL", "", "mirror base URL (https://) re-pointing the Getting Started demo episodes for an air-gapped deployment where github.com is unreachable. Empty (default) uses the two GitHub hosts"),
-		ageKey:                 flagEnv("age-key", "WARDYN_AGE_KEY", "", "age identity for the secret store: a hybrid post-quantum key (AGE-SECRET-KEY-PQ-1...) or an older X25519 one (AGE-SECRET-KEY-1...); generated and logged if empty"),
+		ageKey:                 flagEnv("age-key", "WARDYN_AGE_KEY", "", "age identity for the secret store: a hybrid post-quantum key (AGE-SECRET-KEY-PQ-1...) or an older X25519 one (AGE-SECRET-KEY-1...). Empty (default): an ephemeral one is generated and only its public recipient is logged, so stored secrets are lost on restart"),
 		platformKeyFile:        flagEnv("platform-key-file", "WARDYN_PLATFORM_KEY_FILE", "", "path to a second age identity that alone protects wardynd's signing, session and SSH host keys, and the key that seals every run's stored proxy config, when secrets are sealed locally. Empty (default): WARDYN_AGE_KEY protects both. Set on an existing install, run wardynd -rewrap -rewrap-adopt-boot-keys once; see docs/operations/secrets-and-keys.md"),
 		proxyImage:             flagEnv("proxy-image", "WARDYN_PROXY_IMAGE", "", "OCI image for the wardyn-proxy sidecar (docker runner)"),
 		proxyImageAMD64:        flagEnv("proxy-image-amd64", "WARDYN_PROXY_IMAGE_AMD64", "", "OCI image for the wardyn-proxy sidecar handed to a self-hosted runner that reports amd64 when it registers; empty gives it -proxy-image"),
@@ -654,7 +655,7 @@ func parseBootFlags() *bootFlags {
 		// and the operator allowlist is empty — the same refuse-with-an-escape-hatch
 		// shape as -allow-plaintext-listen above.
 		allowOIDCNoOperatorList: flagBool("allow-oidc-no-operator-list", "WARDYN_ALLOW_OIDC_NO_OPERATOR_LIST", false, "allow boot with OIDC SSO configured but -oidc-operator-emails empty, making every signed-in human admin-equivalent absent a role map; normally refused (default false)"),
-		oidcRoleMap:             flagEnv("oidc-role-map", "WARDYN_OIDC_ROLE_MAP", "", `comma-separated "value=role" pairs mapping an App Role, group or email to "admin", "security_admin" or "user"; highest tier wins (user < security_admin < admin); this map is the only way to grant "security_admin". The pre-0.8 "member" is refused since 0.9. Empty (default) disables role derivation; every signed-in human is "admin"`),
+		oidcRoleMap:             flagEnv("oidc-role-map", "WARDYN_OIDC_ROLE_MAP", "", `comma-separated "value=role" pairs mapping an App Role, group or email to "admin", "security_admin" or "user"; highest tier wins (user < security_admin < admin); this map is the only way to grant "security_admin". The pre-0.8 "member" is refused since 0.9. Empty (default) disables claim-based derivation: with -oidc-operator-emails set, a listed email is "admin" and every other signed-in human "user"; with neither set, every signed-in human is "admin"`),
 		oidcDefaultRole:         flagEnv("oidc-default-role", "WARDYN_OIDC_DEFAULT_ROLE", "", `role ("admin", "user" or a user type id; the pre-0.8 "member" is refused since 0.9) assigned when -oidc-role-map is set but nothing matched; "security_admin" is refused here. Empty (default) denies that login instead. Ignored when -oidc-role-map is empty`),
 		oidcAllowEmailMappings:  flagBool("oidc-allow-email-mappings", "WARDYN_OIDC_ALLOW_EMAIL_MAPPINGS", false, "allow an email-shaped value on a console People-step role mapping (POST /access/mappings); refused by default in favor of an App Role or group key (default false)"),
 		capabilityGrantsVerifiedEmail: flagBool("capability-grants-verified-email", "WARDYN_CAPABILITY_GRANTS_VERIFIED_EMAIL", true,

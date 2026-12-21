@@ -164,11 +164,17 @@ func rotateAgeKeyMode(f *bootFlags, keyPath string) error {
 	if err := refuseStagedKey(staged, keyPath); err != nil {
 		return err
 	}
-	// The rollback copy is written after the commit, so its temp name is checked
-	// now: an occupied one is refused before the store moves.
+	// The rollback copy is written after the commit, so its name and temp name
+	// are checked now: an occupied one is refused before the store moves. An
+	// existing .bak is an earlier rotation's rollback key, which a second
+	// rotation would otherwise replace.
 	if prev != "" {
 		if _, err := os.Lstat(keyPath + ".bak.tmp"); err == nil || !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("refusing to rotate: %s.bak.tmp exists; move it aside and re-run", keyPath)
+		}
+		if _, err := os.Lstat(keyPath + ".bak"); err == nil || !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("refusing to rotate: %s.bak exists — it is an earlier rotation's rollback key, the only one that reads the dump taken before it; "+
+				"move it aside with that dump (or delete it once that rotation is confirmed) and re-run", keyPath)
 		}
 	}
 	if err := writeKeyFile(staged, newID.String()); err != nil {
@@ -177,6 +183,11 @@ func rotateAgeKeyMode(f *bootFlags, keyPath string) error {
 
 	n, err := rekeyStore(ctx, pool, oldID, newID, platform)
 	if err != nil {
+		// Audited like -rewrap's failed run: a COMMIT whose reply was lost may
+		// have moved the store to newID (reason unknown).
+		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rewrapAbortAuditTimeout)
+		defer cancel()
+		emitRekeyAudit(actx, rec, n, newID.Recipient().String(), err)
 		// The staged key is kept on every error, never removed: a COMMIT whose
 		// reply was lost fails after the store moved to newID, and then this file
 		// is the only key that reads it. A row under its kek_id fingerprint proves
@@ -190,7 +201,7 @@ func rotateAgeKeyMode(f *bootFlags, keyPath string) error {
 	// Emitted here, between the commit and the file swap, because THIS is the
 	// point the database's truth changed: a swap failure below must still leave
 	// an audit row saying which recipient the store is now encrypted to.
-	emitRekeyAudit(ctx, rec, n, newID.Recipient().String())
+	emitRekeyAudit(ctx, rec, n, newID.Recipient().String(), nil)
 
 	if prev != "" {
 		// Rollback copy. Kept until the operator deletes it — restoring it is
@@ -234,7 +245,7 @@ func takeRotationLocks(ctx context.Context, pool *pgxpool.Pool) (release func(),
 	}
 	if !ok {
 		releaseInstance()
-		return nil, errors.New("refusing to rotate: another `wardynd -rotate-age-key` holds the rekey advisory lock on this database; wait for it to finish")
+		return nil, errors.New("refusing to rotate: another maintenance mode (-rotate-age-key, -rewrap, -rewrap-principal-keys or a boot-key rotation) holds the rekey advisory lock on this database; wait for it to finish")
 	}
 	return func() {
 		releaseRekey()
@@ -248,12 +259,18 @@ func takeRotationLocks(ctx context.Context, pool *pgxpool.Pool) (release func(),
 // a single event listing every name in the store would hand the whole inventory
 // to every configured sink at once. The recipient is public by construction (it
 // is what ciphertext is encrypted TO) and is what lets an operator confirm which
-// key the store now answers to.
-func emitRekeyAudit(ctx context.Context, rec audit.Recorder, count int, recipient string) {
-	data, _ := json.Marshal(map[string]any{
+// key the store now answers to. A failed rotation's event is outcome failure,
+// reason aborted or unknown, as failureReason gives it.
+func emitRekeyAudit(ctx context.Context, rec audit.Recorder, count int, recipient string, failure error) {
+	fields := map[string]any{
 		"secrets":          count,
 		"public_recipient": recipient,
-	})
+	}
+	outcome := "success"
+	if failure != nil {
+		outcome, fields["reason"] = "failure", failureReason(failure)
+	}
+	data, _ := json.Marshal(fields)
 	ev := types.AuditEvent{
 		ID:        uuid.New(),
 		Time:      time.Now().UTC(),
@@ -261,7 +278,7 @@ func emitRekeyAudit(ctx context.Context, rec audit.Recorder, count int, recipien
 		Actor:     rekeyActor,
 		Action:    "secret.rekey",
 		Target:    "pg",
-		Outcome:   "success",
+		Outcome:   outcome,
 		Data:      json.RawMessage(data),
 	}
 	if err := rec.Record(ctx, ev); err != nil {
@@ -285,15 +302,33 @@ func readAgeKeyFile(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read the age key file %s: %w", path, err)
 	}
-	return parseAgeKeyFileContent(path, b)
+	key, err := parseAgeKeyFileContent(path, b)
+	if err != nil || key == "" {
+		return key, err
+	}
+	// The rotation replaces this file and keeps only key as the rollback copy,
+	// so any further content line would be lost: it is refused instead.
+	content := 0
+	for _, line := range strings.Split(string(b), "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			content++
+		}
+	}
+	if content > 1 {
+		return "", fmt.Errorf("refusing to rotate: %s holds more than one content line — this mode replaces that file with the new key and keeps only its first identity as the rollback copy; "+
+			"leave only the current identity and `#` comments in it and re-run", path)
+	}
+	return key, nil
 }
 
 // parseAgeKeyFileContent extracts the age identity from already-read file
-// content. Comment and blank lines are skipped so `age-keygen` output — which
-// leads with `# created:` / `# public key:` — is accepted verbatim. Anything
-// else is an error rather than a silent overwrite, which is what makes the
+// content: the first line that is not a comment or blank. Comment and blank
+// lines are skipped so `age-keygen` output — which leads with `# created:` /
+// `# public key:` — is accepted verbatim. A first content line that is not an
+// identity is an error rather than a silent overwrite, which is what makes the
 // caller's "must match WARDYN_AGE_KEY" guard able to refuse an env file
-// instead of destroying it.
+// instead of destroying it. Lines after it are not read; readAgeKeyFile
+// refuses them for the file a rotation replaces.
 func parseAgeKeyFileContent(path string, b []byte) (string, error) {
 	for _, line := range strings.Split(string(b), "\n") {
 		line = strings.TrimSpace(line)

@@ -23,7 +23,8 @@ const secretRunnerPeerKey = "wardyn-runner-peer-key"
 
 // loadRunnerPeer is this replica's runner peer configuration under WARDYN_HA. Without WARDYN_HA it is nil. Without
 // WARDYN_PEER_URL it is nil after one Warn: registered runners are then served only by the replica that holds their
-// session, and the setup check says so. It never refuses to start, since whether runners are on is a stored
+// session, and the setup check says so. A WARDYN_PEER_URL that is not https://<host>:<port> is kept after one Warn,
+// since every peer dial to it fails. It never refuses to start, since whether runners are on is a stored
 // setting read at run time.
 func loadRunnerPeer(ctx context.Context, f *bootFlags, secrets bootKeyStore, hopRoots *x509.CertPool, controlURL string) (*remote.PeerConfig, error) {
 	if !*f.ha {
@@ -45,7 +46,11 @@ func loadRunnerPeer(ctx context.Context, f *bootFlags, secrets bootKeyStore, hop
 	if err != nil {
 		return nil, err
 	}
-	return &remote.PeerConfig{URL: peerURLOf(*f.peerURL), Key: key, Roots: hopRoots, ServerName: u.Hostname()}, nil
+	peer := peerURLOf(*f.peerURL)
+	if pu, perr := url.Parse(peer); perr != nil || !strings.EqualFold(pu.Scheme, "https") || pu.Hostname() == "" || pu.Port() == "" {
+		slog.WarnContext(ctx, "wardynd: WARDYN_PEER_URL is not https://<host>:<port>: other replicas cannot reach the registered runners whose sessions this replica holds")
+	}
+	return &remote.PeerConfig{URL: peer, Key: key, Roots: hopRoots, ServerName: u.Hostname()}, nil
 }
 
 // peerURLOf brackets an IPv6 pod address in https://<ip>:<port>, the form the chart builds from status.podIP,

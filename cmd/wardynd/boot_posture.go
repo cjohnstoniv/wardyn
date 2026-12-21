@@ -470,7 +470,7 @@ func validateBootPosture(f *bootFlags, posture tlsPosture) error {
 	if err := validateUISandboxFlags(f, posture); err != nil {
 		return err
 	}
-	if err := validateMetricsListenConfig(*f.metricsListen, *f.listen, *f.internalListen, *f.sshListen, *f.uiListen); err != nil {
+	if err := validateMetricsListenConfig(*f.metricsListen, *f.listen, boundInternalListen(*f.internalListen, *f.controlURL), *f.sshListen, *f.uiListen); err != nil {
 		return err
 	}
 	if err := validateSSHProxyCommand(*f.sshProxyCommand); err != nil {
@@ -504,6 +504,9 @@ func validateBootPosture(f *bootFlags, posture tlsPosture) error {
 		return err
 	}
 	if err := validateOIDCSessionTTL(*f.oidcSessionTTL); err != nil {
+		return err
+	}
+	if err := validateTokenTTLs(orZero(f.apiTokenMaxTTL), orZero(f.roleStampTTL)); err != nil {
 		return err
 	}
 	if err := f.ssoRefresh.validate(); err != nil {
@@ -686,6 +689,18 @@ const maxOIDCSessionTTL = 24 * time.Hour
 func validateOIDCSessionTTL(ttl time.Duration) error {
 	if ttl < 0 || ttl > maxOIDCSessionTTL {
 		return fmt.Errorf("refusing to start: WARDYN_OIDC_SESSION_TTL is %s; it must be 0 (the ID token's expiry) or at most 24h", ttl)
+	}
+	return nil
+}
+
+// validateTokenTTLs refuses a negative WARDYN_API_TOKEN_MAX_TTL or WARDYN_ROLE_STAMP_TTL: what reads them
+// takes any value at or below 0 as no cap or off, so a negative one would boot with neither.
+func validateTokenTTLs(apiTokenMaxTTL, roleStampTTL time.Duration) error {
+	if apiTokenMaxTTL < 0 {
+		return fmt.Errorf("refusing to start: WARDYN_API_TOKEN_MAX_TTL is %s; it must be 0 (no cap) or positive", apiTokenMaxTTL)
+	}
+	if roleStampTTL < 0 {
+		return fmt.Errorf("refusing to start: WARDYN_ROLE_STAMP_TTL is %s; it must be 0 (off) or positive", roleStampTTL)
 	}
 	return nil
 }

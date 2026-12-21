@@ -84,6 +84,29 @@ func TestRunnerPeerKeyFirstBootRace(t *testing.T) {
 	}
 }
 
+// TestRunnerPeerWarnsOnAMalformedPeerURL: a WARDYN_PEER_URL that is not https://<host>:<port> is kept, as boot
+// never refuses here, but is named in a warning; the chart's form is not.
+func TestRunnerPeerWarnsOnAMalformedPeerURL(t *testing.T) {
+	var create sync.Mutex
+	store := bootKeyStore{&raceSecrets{}, func(context.Context) (func(), error) { create.Lock(); return create.Unlock, nil }}
+	ha := true
+	for raw, warned := range map[string]bool{
+		"https://10.0.0.5:8443": false,
+		"10.0.0.5:8443":         true,
+		"http://10.0.0.5:8443":  true,
+		"https://10.0.0.5":      true,
+	} {
+		logs := captureSlog(t)
+		p, err := loadRunnerPeer(t.Context(), &bootFlags{ha: &ha, peerURL: &raw}, store, nil, "https://wardynd:8443")
+		if err != nil || p == nil || p.URL != raw {
+			t.Fatalf("%q: config %v, %v; want it kept", raw, p, err)
+		}
+		if got := bytes.Contains(logs.Bytes(), []byte("WARDYN_PEER_URL is not https://")); got != warned {
+			t.Errorf("%q: warned %v, want %v; log %s", raw, got, warned, logs)
+		}
+	}
+}
+
 // R2c: the peer client verifies the serving certificate by the control-plane URL's host while it dials the pod
 // address; a certificate for another name, or from another CA, fails the handshake.
 func TestPeerClientVerifiesControlPlaneSAN(t *testing.T) {

@@ -126,3 +126,17 @@ func TestRotateGatewayClientCA(t *testing.T) {
 		t.Fatalf("unreadable CA row: err %v, puts %v; want a refusal that writes nothing", err, st.puts)
 	}
 }
+
+// TestRotateGatewayKeysRefusesABadCABeforeTheSigningKey: a client CA row the mode refuses is refused before
+// the signing key is rotated, so neither row is written and no audit row says a key moved.
+func TestRotateGatewayKeysRefusesABadCABeforeTheSigningKey(t *testing.T) {
+	key, err := gatewayidentity.Rotate(nil, false, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := &testRowsStore{rows: map[string][]byte{secretGatewayIdentityKey: key, secretGatewayClientCA: []byte("x")}}
+	rec := &capturingRecorder{}
+	if err := st.boot().rotateGatewayKeys(context.Background(), rec, false); err == nil || len(st.puts) != 0 || len(rec.got) != 0 {
+		t.Fatalf("unreadable CA row: err %v, puts %v, audit rows %d; want a refusal that writes nothing", err, st.puts, len(rec.got))
+	}
+}

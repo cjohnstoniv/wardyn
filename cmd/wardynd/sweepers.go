@@ -22,9 +22,6 @@ import (
 // secrets, stored credentials, recording retention). Each records its ticks in
 // the shared sweep health record.
 
-// runApprovalSweeper periodically transitions PENDING approvals older than
-// `after` to EXPIRED via approval.ExpireStale, until ctx is cancelled. It mirrors
-// the lifecycle reaper's goroutine shape; the first sweep runs after one tick.
 // reauthExpiryCounter is the ONE thing the sweeper reports upward: how many
 // credential_reauth rows it aged out. An interface rather than *api.Server so
 // the sweeper keeps taking only what it needs, and nil is a no-op.
@@ -32,6 +29,10 @@ type reauthExpiryCounter interface {
 	RecordCredentialReauthExpired(n int)
 }
 
+// runApprovalSweeper periodically transitions PENDING approvals older than
+// `after` to EXPIRED via approval.ExpireStale, until ctx is cancelled. It mirrors
+// the lifecycle reaper's goroutine shape; the first sweep runs after one tick.
+//
 // st is the INTERFACE the sweep already uses, not the concrete adapter: the
 // body only ever hands it to approval.ExpireStaleByKind. Widening it is what
 // lets the credential re-auth expiry counter be pinned against this loop with a
@@ -245,8 +246,10 @@ func recordingSweepTick(ctx context.Context, s recordingSweepable, rec audit.Rec
 		Outcome:   "success",
 		Data:      json.RawMessage(data),
 	}
-	if rerr := rec.Record(ctx, ev); rerr != nil {
-		audit.LogWriteFailure(ctx, ev, rerr)
+	// The recordings are already gone, so the row is written on a context that outlives the leader term.
+	rctx := context.WithoutCancel(ctx)
+	if rerr := rec.Record(rctx, ev); rerr != nil {
+		audit.LogWriteFailure(rctx, ev, rerr)
 	}
 	return err
 }

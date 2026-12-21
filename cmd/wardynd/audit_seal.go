@@ -168,8 +168,22 @@ func (r sealingRecorder) Record(ctx context.Context, ev types.AuditEvent) error 
 	}
 	slog.WarnContext(ctx, "wardynd: a subject's audit key could not be had; the row is held in the audit spool sealed under the pending key and is re-sealed by the drain",
 		slog.String("action", ev.Action))
-	return r.spool.AppendCtx(ctx, sealed)
+	if err := r.spool.AppendCtx(ctx, sealed); err != nil {
+		return err
+	}
+	// An error, as spoolingRecorder answers for a spooled row, so no caller reads it as stored.
+	return errPendingSpooled{action: ev.Action}
 }
+
+// errPendingSpooled is a row held in the spool under the pending key, with no store write attempted. It is
+// audit.ErrSpooled to errors.Is, since the drain re-seals and stores it once its subject key can be had.
+type errPendingSpooled struct{ action string }
+
+func (e errPendingSpooled) Error() string {
+	return "audit: " + e.action + " is held in the spool under the pending key; no store write was attempted"
+}
+
+func (errPendingSpooled) Is(target error) bool { return target == audit.ErrSpooled }
 
 func (r sealingRecorder) record(ctx context.Context, ev types.AuditEvent) error {
 	if audit.IsPending(ev) {

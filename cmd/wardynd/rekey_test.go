@@ -223,6 +223,15 @@ func TestReadAgeKeyFile(t *testing.T) {
 	if got, err = readAgeKeyFile(empty); err != nil || got != "" {
 		t.Errorf("readAgeKeyFile(blank) = %q, %v; want \"\", nil", got, err)
 	}
+
+	// A content line after the identity would be lost when the rotation replaces the file: refused.
+	extra := filepath.Join(dir, "two.key")
+	if err := os.WriteFile(extra, []byte(body+newIdentity(t).String()+"\n"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if got, err = readAgeKeyFile(extra); err == nil || got != "" || !strings.Contains(err.Error(), "more than one content line") {
+		t.Errorf("readAgeKeyFile(two identities) = %q, %v; want the refusal", got, err)
+	}
 }
 
 // TestWriteKeyFileIsOwnerOnly pins the mode: this file IS the secret store's

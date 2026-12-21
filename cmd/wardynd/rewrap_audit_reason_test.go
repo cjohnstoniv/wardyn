@@ -14,7 +14,7 @@ import (
 
 // A failed commit is recorded as reason unknown, not aborted: its reply can be
 // lost after the commit landed. Every other failure is an abort. Both
-// secret.rewrap writers record it so, wrapped or not.
+// secret.rewrap writers and the secret.rekey writer record it so, wrapped or not.
 func TestRewrapAudit_ACommitErrorIsUnknownNotAborted(t *testing.T) {
 	commit := fmt.Errorf("pg secretstore: rewrap commit (2 rows, 0 principal keys): %w: %w", secretstorepg.ErrCommitOutcomeUnknown, errors.New("connection reset"))
 	for _, tc := range []struct {
@@ -28,8 +28,9 @@ func TestRewrapAudit_ACommitErrorIsUnknownNotAborted(t *testing.T) {
 		rec := &capturingRecorder{}
 		emitRewrapAudit(t.Context(), rec, secretstorepg.RewrapResult{}, false, tc.err)
 		emitRewrapPrincipalKeysAudit(t.Context(), rec, secretstorepg.SealToPrincipalKeysResult{}, tc.err)
-		if len(rec.got) != 2 {
-			t.Fatalf("%d audit rows for %q, want 2", len(rec.got), tc.err)
+		emitRekeyAudit(t.Context(), rec, 0, "age1recipient", tc.err)
+		if len(rec.got) != 3 {
+			t.Fatalf("%d audit rows for %q, want 3", len(rec.got), tc.err)
 		}
 		for _, ev := range rec.got {
 			var data map[string]any

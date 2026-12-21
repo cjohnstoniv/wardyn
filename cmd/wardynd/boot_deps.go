@@ -209,8 +209,9 @@ func warnAllowUnknownMigrations(allow bool) {
 }
 
 // buildAuditChain assembles the audit recorder chain:
-// audit.DelegationRecorder → audit.DryRunRecorder → (audit.DenialCoalescer →)
-// maskingRecorder → sealingRecorder → spoolingRecorder → (fanoutRecorder →) store.Recorder.
+// audit.RunIdentityRecorder → audit.DelegationRecorder → audit.DryRunRecorder → (audit.DenialCoalescer →)
+// (audit.PolicyStampRecorder →) maskingRecorder → sealingRecorder → spoolingRecorder → (fanoutRecorder →)
+// store.Recorder. The policy stamp is wired only with a pool.
 // The coalescer is wired only when the caller passes one (serve): the rewrap,
 // rekey and migrate_secrets commands run no preflight.
 //

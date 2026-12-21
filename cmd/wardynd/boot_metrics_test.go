@@ -49,6 +49,14 @@ func TestValidateMetricsListenConfig(t *testing.T) {
 	if err := validateMetricsListenConfig(":2222", listen, internal, "", ""); err != nil {
 		t.Fatalf("metrics on an unused ssh port with ssh off: %v", err)
 	}
+	// The internal listener binds only for an https control-plane URL; boot passes its address through
+	// boundInternalListen, so its default port is free for metrics when it does not bind.
+	if err := validateMetricsListenConfig(":8443", listen, boundInternalListen(internal, "http://127.0.0.1:8080"), ssh, ui); err != nil {
+		t.Fatalf("metrics on -internal-listen's port with that listener unbound: %v", err)
+	}
+	if err := validateMetricsListenConfig(":8443", listen, boundInternalListen(internal, "https://wardynd:8443"), ssh, ui); err == nil {
+		t.Fatal("metrics on the bound internal listener's address was accepted")
+	}
 }
 
 func TestStartMetricsListenerOff(t *testing.T) {

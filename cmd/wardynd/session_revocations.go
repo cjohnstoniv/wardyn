@@ -57,7 +57,7 @@ const globalRevokeSub = ""
 // pgSessionRevocations is the pg-backed oidc.SessionRevocations (D16): a
 // per-principal (and global) revoke CUTOFF over oidc_session_revocations,
 // checked by internal/auth/oidc's Middleware on every authenticated request
-// once wired. Distinct from pgRevocations above, which is the per-run SPIFFE
+// once wired. Distinct from pgRevocations (adapters.go), which is the per-run SPIFFE
 // identity denylist — a different table, a different session concept
 // entirely (a stateless signed cookie has no row of its own to delete).
 type pgSessionRevocations struct {
