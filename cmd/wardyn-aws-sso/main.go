@@ -596,12 +596,14 @@ func verifyPin(ctx context.Context, client *http.Client, base, accessToken strin
 	roles, status, got := listAccountRoles(ctx, client, base, accessToken, pin.accountID)
 	if !got {
 		// FAIL CLOSED EITHER WAY — nothing is uploaded and there is no [0]
-		// fallback — but say which failure it was. A 4xx is the portal
+		// fallback — but say which failure it was. Only a 403 is the portal
 		// refusing an account this session is not entitled to, which is the
-		// admin's pin to fix; a 0 (no answer at all) or a 5xx is AWS having a
-		// bad minute, and telling the person their pin is wrong would send
-		// them to the wrong colleague.
-		if status == 0 || status >= 500 {
+		// admin's pin to fix. Anything else — no answer at all, a 5xx, a 429
+		// throttle, a 401 for a token that expired while the person waited,
+		// or a 2xx that did not decode — says nothing about entitlement, and
+		// telling the person their pin is wrong would send them to the wrong
+		// colleague when signing in again would work.
+		if status != http.StatusForbidden {
 			return "", "", portalUnreachableRefusal, false
 		}
 		return "", "", fmt.Sprintf(pinAccountNotEntitledRefusal, pin.accountID), false
@@ -824,9 +826,9 @@ func portalPaged(ctx context.Context, client *http.Client, rawURL, accessToken s
 //
 // It also returns the HTTP STATUS, and 0 when the request never got an answer
 // at all (build failure, transport error, timeout). Callers need that
-// distinction to say the right thing: a 4xx on a pinned account means "this
-// session is not entitled to it", while a 0 or a 5xx means the portal could not
-// be reached — and telling a person their admin's pin is wrong because AWS had
+// distinction to say the right thing: a 403 on a pinned account means "this
+// session is not entitled to it", while any other failure means the portal did
+// not give a usable answer — and telling a person their admin's pin is wrong because AWS had
 // a bad minute sends them to the wrong colleague. A decode failure on a 2xx
 // keeps its status, since the portal did answer.
 // maxPortalResponseBytes caps what a portal answer may cost us. The bodies here

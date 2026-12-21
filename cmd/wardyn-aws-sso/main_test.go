@@ -740,7 +740,22 @@ func TestResolveAccountRole_PortalUnreachableUnderPin(t *testing.T) {
 			wantSubstr:  "could not be reached",
 			notSubstr:   "pins AWS sign-ins",
 		},
-		"a 4xx: genuinely not entitled": {
+		"a 429 throttle": {
+			rolesStatus: http.StatusTooManyRequests,
+			wantSubstr:  "could not be reached",
+			notSubstr:   "pins AWS sign-ins",
+		},
+		"a 401 for an expired token": {
+			rolesStatus: http.StatusUnauthorized,
+			wantSubstr:  "could not be reached",
+			notSubstr:   "pins AWS sign-ins",
+		},
+		"a 200 whose body does not decode": {
+			rolesStatus: http.StatusOK,
+			wantSubstr:  "could not be reached",
+			notSubstr:   "pins AWS sign-ins",
+		},
+		"a 403: genuinely not entitled": {
 			rolesStatus: http.StatusForbidden,
 			wantSubstr:  "pins AWS sign-ins",
 			notSubstr:   "could not be reached",
