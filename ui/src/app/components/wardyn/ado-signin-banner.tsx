@@ -55,8 +55,9 @@ function readAndClearAdoSignInResult(): AdoSignInResult | null {
  *  "absent entry, no invented label" rule connectionRowCopy's callers get
  *  from their own tables. */
 function reasonSentence(reason: string): string {
-  const known = ADO_SIGNIN.REASON as Record<string, string>;
-  return known[reason] ?? ADO_SIGNIN.REASON.exchange_failed;
+  // Own keys only: a crafted reason such as __proto__ must not reach an inherited member.
+  if (!Object.prototype.hasOwnProperty.call(ADO_SIGNIN.REASON, reason)) return ADO_SIGNIN.REASON.exchange_failed;
+  return (ADO_SIGNIN.REASON as Record<string, string>)[reason];
 }
 
 export function AdoSignInBanner() {

@@ -44,6 +44,15 @@ describe("AdoSignInBanner", () => {
     expect(screen.queryByText(ADO_SIGNIN.CONNECTED)).toBeNull();
   });
 
+  it.each(["__proto__", "constructor", "toString"])(
+    "ado_signin_error=%s (an inherited member name): reads as the exchange_failed sentence",
+    (reason) => {
+      setURL(`/?ado_signin_error=${reason}`);
+      render(<AdoSignInBanner />);
+      expect(screen.getByText(ADO_SIGNIN.REASON.exchange_failed)).toBeInTheDocument();
+    },
+  );
+
   // The five reasons that keep the plain retry — one representative case
   // (consent_required) plus a table walk of the rest for the exact sentence.
   it.each(Object.entries(ADO_SIGNIN.REASON).filter(([reason]) => reason !== "identity_binding"))(
