@@ -175,6 +175,12 @@ func (s *Server) clearAWSSSORefused(ctx context.Context, fingerprint string) {
 	s.ssoRefreshMu.Unlock()
 }
 
+// awsSSOMarkReadTimeout bounds one refused- or spent-mark row read. Both run on
+// BaseCtx, which has no deadline, so a stalled store would otherwise hold the
+// caller until the daemon stops; a read past it is a failed read (not marked,
+// for that call only, never memoized).
+var awsSSOMarkReadTimeout = 5 * time.Second
+
 // awsSSORefusedFor reports the refusal AWS last answered this blob's refresh
 // token with. Keyed by that token's fingerprint, so a fresh sign-in, which
 // carries a new refresh token, is never pre-marked. A store that cannot be read
@@ -189,6 +195,8 @@ func (s *Server) awsSSORefusedFor(blob awsSSOBlob) (string, bool) {
 		if ctx == nil {
 			ctx = context.Background()
 		}
+		ctx, cancel := context.WithTimeout(ctx, awsSSOMarkReadTimeout)
+		defer cancel()
 		detail, found, err := st.AWSSSOTokenRefused(ctx, fingerprint)
 		if err != nil {
 			slog.WarnContext(ctx, "wardynd: reading the AWS SSO refused-renewal mark failed; treating it as not refused for this check only", slog.Any("err", err))

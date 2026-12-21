@@ -431,6 +431,8 @@ func (s *Server) readAWSSSOTokenSpentRow(fingerprint string) (bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	ctx, cancel := context.WithTimeout(ctx, awsSSOMarkReadTimeout)
+	defer cancel()
 	spent, err := st.AWSSSOTokenSpent(ctx, fingerprint)
 	if err != nil {
 		slog.WarnContext(ctx, "wardynd: reading the persisted AWS SSO spent-token mark failed; treating it as not spent for this check only",
