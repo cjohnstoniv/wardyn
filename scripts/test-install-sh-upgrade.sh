@@ -66,6 +66,23 @@ if run_install "${d}/bin" "${d}/home"; then
   if [ "${v}" = "claude-code=local/agent:1" ]; then pass "${t}"; else fail "${t}" "the value was rewritten: ${v}"; fi
 else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
 
+# A double-quoted map carries backslash escapes that install.sh does not decode. Merging into the escaped text
+# would add a second copy of an existing key, so the line is left exactly as written and the message names it.
+for row in 'existing key|{\"codex-cli\":\"ghcr.io/cjohnstoniv/agent-codex-cli:0.6.5\"}' \
+           'custom row|{\"custom\":\"local/tool:1\",\"codex-cli\":\"ghcr.io/cjohnstoniv/agent-codex-cli:0.6.5\"}'; do
+  label="${row%%|*}"; map="${row#*|}"
+  t="T10e upgrade leaves a double-quoted WARDYN_AGENT_IMAGES (${label}) exactly as written and names the key"
+  d="${WORK}/t10e-${label// /-}"; line="WARDYN_AGENT_IMAGES=\"${map}\" # keep"
+  upgrade_fixture "${d}" 'WARDYN_UP_PORT=8080' "${line}"
+  if run_install "${d}/bin" "${d}/home"; then
+    if [ "$(grep -c '^WARDYN_AGENT_IMAGES=' "${d}/home/.wardyn/.env")" != 1 ] || ! grep -qxF "${line}" "${d}/home/.wardyn/.env"; then
+      fail "${t}" "the line changed: $(grep '^WARDYN_AGENT_IMAGES=' "${d}/home/.wardyn/.env" | tr '\n' ' ')"
+    elif ! grep -q 'WARDYN_AGENT_IMAGES in .* backslash escapes' "${d}/home/install.out"; then
+      fail "${t}" "no message naming WARDYN_AGENT_IMAGES: $(tail -3 "${d}/home/install.out" | tr '\n' ' ')"
+    else pass "${t}"; fi
+  else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
+done
+
 # An operator who turned the gateway off by commenting the line out must not get it back on an upgrade.
 t="T12b upgrade does not re-enable an SSH listener the operator commented out"
 d="${WORK}/t12b"; upgrade_fixture "${d}" 'WARDYN_UP_PORT=8080' '# WARDYN_SSH_LISTEN=:2222'

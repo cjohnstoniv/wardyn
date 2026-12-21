@@ -46,7 +46,11 @@ die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 # env_get KEY [FILE] — the last uncommented KEY= value in FILE (default .env),
 # stripped of surrounding whitespace and ONE layer of matching quotes (the `\1`
 # back-reference is what keeps `"x'` from being unquoted). A ` # comment` after the
-# closing quote, or after an unquoted value, is dropped first, as compose drops it. EVERY read of an
+# closing quote, or after an unquoted value, is dropped first, as compose drops it
+# (a quoted value is NOT then searched for a comment again). Known limit: the quote
+# match is greedy, so a quoted value whose own comment text contains a quote followed
+# by ` #` is cut at the last such quote; backslash escapes inside double quotes are
+# not decoded (the agent-image merge below leaves such a value alone). EVERY read of an
 # existing install's .env routes through here, because `KEY="value"` is a shape
 # docker compose accepts — it strips the quotes and the stack runs — so a reader
 # that tests the RAW line calls a quoted key ABSENT. That is how the upgrade
@@ -55,9 +59,15 @@ die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 env_get() {
   sed -n "s/^$1=//p" "${2:-.env}" 2>/dev/null | tail -1 \
     | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
-          -e 's/^\(["'\'']\)\(.*\)\1[[:space:]][[:space:]]*#.*$/\2/' \
-          -e '/^["'\'']/!s/[[:space:]][[:space:]]*#.*$//' \
-          -e 's/^\(["'\'']\)\(.*\)\1$/\2/' \
+          -e 't clr' -e ':clr' \
+          -e '/^["'\'']/{' \
+          -e   's/^\(["'\'']\)\(.*\)\1[[:space:]][[:space:]]*#.*$/\2/' \
+          -e   't done' \
+          -e   's/^\(["'\'']\)\(.*\)\1$/\2/' \
+          -e   'b done' \
+          -e '}' \
+          -e 's/[[:space:]][[:space:]]*#.*$//' \
+          -e ':done' \
           -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
 }
 
@@ -465,10 +475,15 @@ else
   # A value that is not a JSON object is left exactly as the operator wrote it: there is no map to merge
   # into, and replacing it would delete whatever it said. Only an absent or empty value starts from {}.
   images=$(env_get WARDYN_AGENT_IMAGES)
-  case "$(printf '%s' "${images}" | tr -d '[:space:]')" in
-    '{'*'}') images_ok=1 ;;
-    '') images='{}'; images_ok=1 ;;
-    *) images_ok="" ;;
+  images_why="is not a JSON object"
+  case "${images}" in
+    *\\*) images_why="holds backslash escapes (a double-quoted value) that this installer does not decode"; images_ok="" ;;
+    *)
+      case "$(printf '%s' "${images}" | tr -d '[:space:]')" in
+        '{'*'}') images_ok=1 ;;
+        '') images='{}'; images_ok=1 ;;
+        *) images_ok="" ;;
+      esac ;;
   esac
   if [ -n "${images_ok}" ]; then
     for row in ${AGENT_IMAGE_ROWS}; do
@@ -483,7 +498,7 @@ else
     # …which leaves `{"a":"b",}` when the map started out empty.
     env_set WARDYN_AGENT_IMAGES "$(printf '%s' "${images}" | sed 's|,[[:space:]]*}$|}|')"
   else
-    say "WARDYN_AGENT_IMAGES in ${HOME_DIR}/.env is not a JSON object, so it was left as it is — add the published agent images to it yourself"
+    say "WARDYN_AGENT_IMAGES in ${HOME_DIR}/.env ${images_why}, so it was left as it is — update its agent image rows to ${SEMVER} by hand"
   fi
   # WARDYN_PORT is read ONCE, on the FRESH branch, where it seeds WARDYN_UP_PORT.
   # This branch deliberately rewrites only the version-derived lines, so the
