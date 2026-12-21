@@ -422,14 +422,15 @@ func (g *gate) state(id string) (string, error) {
 // summarize renders the gated tool's input as the one-line decision context a
 // human reads on the approval row. Bash gets its literal command; every other
 // tool gets its compact input JSON, a "command" field included, since the allow
-// echoes every field. Capped — context, not archive.
+// echoes every field. Capped — context, not archive. The command is read from the
+// key named exactly "command", the one the harness runs: a struct tag would also
+// match "Command" and take whichever of the two came last.
 func summarize(tool string, input json.RawMessage) string {
-	var cmd struct {
-		Command string `json:"command"`
-	}
+	var fields map[string]json.RawMessage
+	var cmd string
 	s := ""
-	if tool == "Bash" && json.Unmarshal(input, &cmd) == nil && cmd.Command != "" {
-		s = cmd.Command
+	if tool == "Bash" && json.Unmarshal(input, &fields) == nil && json.Unmarshal(fields["command"], &cmd) == nil && cmd != "" {
+		s = cmd
 	} else {
 		s = string(input)
 	}
