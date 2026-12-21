@@ -144,7 +144,7 @@ jobs:
               Makefile|.github/workflows/ci.yml) ui=true ;;
             esac
             case "$f" in
-              internal/macvm/*|internal/pathutil/*|internal/foldersync/*|internal/runner/member_mount*|internal/runner/member_scan_holders_test.go|internal/vmnet/*|internal/rfbauth/*|cmd/wardyn-macvm/*|internal/vm/guestagent/*|cmd/wardyn-guest-agent/*|cmd/wardyn-runnerd/*|test/conformance/macvm/*|deploy/runner/macos/*|deploy/macos-guest/*|scripts/build-runner-pkg.sh|scripts/check-macvm-selectors.sh|go.mod|go.sum|.github/workflows/ci.yml) macos=true ;;
+              internal/macvm/*|internal/pathutil/*|internal/foldersync/*|internal/runner/member_mount*|internal/runner/member_scan_holders_test.go|internal/runner/keystore/*|internal/vmnet/*|internal/rfbauth/*|cmd/wardyn-macvm/*|internal/vm/guestagent/*|cmd/wardyn-guest-agent/*|cmd/wardyn-runnerd/*|test/conformance/macvm/*|deploy/runner/macos/*|deploy/macos-guest/*|scripts/build-runner-pkg.sh|scripts/check-macvm-selectors.sh|go.mod|go.sum|.github/workflows/ci.yml) macos=true ;;
             esac
             if [ "$class" = backend ]; then
               case "$f" in *_test.go) ;; *) images=true ;; esac
@@ -402,7 +402,7 @@ jobs:
           # The OpenSSH and curl interop tests fail, not skip, where their tool is missing or too old: the ubuntu-26.04
           # image lists openssh-client 10.2 (mlkem768x25519-sha256 since 9.9) and curl 8.18.
           WARDYN_REQUIRE_INTEROP: '1'
-      # Each v0.10.* tag merge on a train head has the two version tests run at the merge itself, in a
+      # Each v0.10.* or v0.11.* tag merge on a train head has the two version tests run at the merge itself, in a
       # worktree at that commit. The step ends on `go test -json`'s exit status and on a `pass` event for
       # each exact test, matched as a fixed string: test2json writes an event's fields in the order Time,
       # Action, Package, Test, Elapsed and Time is optional, so `"Action":"pass","Package":"<pkg>","Test":"<name>"`
@@ -456,7 +456,7 @@ jobs:
             done
             echo "version tests passed at the tag merge $M ($T)"
           done <<<"$rows"
-          [ "$n" -gt 0 ] || echo "no v0.10.* tag merge in $BASE_SHA..$PR_HEAD: nothing to test"
+          [ "$n" -gt 0 ] || echo "no v0.10.* or v0.11.* tag merge in $BASE_SHA..$PR_HEAD: nothing to test"
       # The guard packages: the directories of every test file that names a docs
       # path, threatmodel/, ui/, .github/ or a .md file. A tag leg keeps only the
       # files built under one of its tags (their packages run with -tags; the rest
@@ -1179,7 +1179,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - name: helm lint + template (must render load-bearing objects)
         run: make helm-lint
 
@@ -1251,7 +1251,7 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         if: needs.changes.outputs.backend != 'false'
         with:
-          version: latest
+          version: v3.17.2
       # Layer cache in the GitHub Actions cache, one scope per image (#932),
       # written only from a push to main like the Go caches (#470): a PR reads
       # main's layers and adds no entries of its own. use: false keeps any plain
@@ -1342,12 +1342,14 @@ jobs:
           [ -n "${KEY}" ] || { echo "::error::-gen-age-key produced no key"; exit 1; }
           printf '%s\n' "${KEY}" | sudo tee /etc/wardyn/age.key >/dev/null
           sudo chmod 0600 /etc/wardyn/age.key
-          # examples/policies/demo.json is the SAME ceiling the base compose
-          # file falls back to on its own (CC1, works with no gVisor) — using
-          # it here means "managed ceiling" and "what a plain runner enforces"
-          # are the same file, so a real difference is a real bug, not a
-          # CI-environment artifact.
-          sudo cp examples/policies/demo.json /etc/wardyn/policy.json
+          # examples/policies/demo.json is the ceiling the base compose file
+          # falls back to on its own (CC1, works with no gVisor), so the managed
+          # copy starts from it and a real difference is a real bug, not a
+          # CI-environment artifact. The managed copy also carries one extra
+          # allowed domain, so the /policies/default diff below fails when
+          # wardynd read the built-in fallback instead of this file.
+          jq '.allowed_domains += ["managed-envelope.example.com"]' examples/policies/demo.json \
+            | sudo tee /etc/wardyn/policy.json >/dev/null
           # The envelope ships BOTH image pins uncommented, as a real fleet must
           # (an unset WARDYN_PROXY_IMAGE makes every run's egress sidecar
           # unresolvable on a laptop). Their @sha256:REPLACE_ME placeholders are
@@ -1749,7 +1751,7 @@ jobs:
         run: docker build -f deploy/images/claude-code/Dockerfile -t wardyn/agent-claude-code:kind-test .
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       # Kubernetes v1.30 by digest, with the kind release that image was built for: the docs claim the
       # backend was tested on v1.30, and kind-action's default node image is newer. The version is
       # printed after the Calico rollout so the log shows what ran.
@@ -2746,6 +2748,12 @@ jobs:
           rm -rf "$probe"
           go test -count=1 -timeout 5m -v -run '^TestOpenScanSource_AnotherNameOfAMemberRootHoldsTheFolder$' ./internal/runner/ | tee "$RUNNER_TEMP/member-scan.out"
           grep -q -- '^--- PASS: TestOpenScanSource_AnotherNameOfAMemberRootHoldsTheFolder ' "$RUNNER_TEMP/member-scan.out"
+          # The darwin-only pins no Linux job compiles: the quarantine attribute on every file a drive copy makes, and
+          # the keychain length precheck. -v and the grep prove they ran, not just compiled.
+          go test -tags docker -count=1 -timeout 5m -v -run '^TestDriveOpenExtractMarksEachFileQuarantined$' ./cmd/wardyn-runnerd/ | tee "$RUNNER_TEMP/drive-quarantine.out"
+          grep -q -- '^--- PASS: TestDriveOpenExtractMarksEachFileQuarantined ' "$RUNNER_TEMP/drive-quarantine.out"
+          go test -count=1 -timeout 5m -v -run '^TestSet_OversizeRefusedBeforeStart$' ./internal/runner/keystore/ | tee "$RUNNER_TEMP/keystore-darwin.out"
+          grep -q -- '^--- PASS: TestSet_OversizeRefusedBeforeStart ' "$RUNNER_TEMP/keystore-darwin.out"
           # The lock-open refusal again as root, the installer's uid: its socket case is one root still hits.
           go test -c -o "$RUNNER_TEMP/admission.test" ./internal/macvm/admission/
           sudo env TMPDIR="$TMPDIR" "$RUNNER_TEMP/admission.test" -test.count=1 -test.v -test.run '^TestSetupLockOpenErrorFailsClosed$' | tee "$RUNNER_TEMP/admission-root.out"
@@ -3903,15 +3911,15 @@ jobs:
       # A forward-port (release/X.Y -> main) must not delete content that exists only
       # on main (scripts/forward-port-check.sh; an intended removal is listed in
       # scripts/forward-port-check.d/<version>.allow). Two routes, into main or release/**:
-      # a chore/forward-port-* branch, and a train/* head that carries 0.10.x patch lines in
-      # as tag merges (a first-parent merge whose second parent is a v0.10.* tag), each of
+      # a chore/forward-port-* branch, and a train/* head that carries 0.10.x or 0.11.x patch lines in
+      # as tag merges (a first-parent merge whose second parent is a v0.10.* or v0.11.* tag), each of
       # which is checked on its own with BASE = its first parent and HEAD = the merge. Each tag
       # merge also runs the arrival rule and the file-state comparison (scripts/forward-port-arrive.sh),
       # with the rows of <version>.arrive read from the PR head and bound to the destination, BASE and
       # the tag; the version tests run in the `go` job. The chore branch runs check (1) only. The
       # train route reads <version>.allow from the tag merge and
       # requires it to be unchanged at the PR head, so the exception a merge used is visible
-      # in the final tree. A v0.10.* tag merged anywhere but on the first parent is refused,
+      # in the final tree. A v0.10.* or v0.11.* tag merged anywhere but on the first parent is refused,
       # and so is a .gitattributes change on the train (attributes are read from the base).
       # Skipped on every other pull request.
       - name: Forward-port keeps main's content
@@ -3961,8 +3969,8 @@ jobs:
               MERGES="$(git rev-list --first-parent --merges "$BASE_SHA..$PR_HEAD")"
               n=0; CHECKED=" "; CHECKED2=""
               for M in $MERGES; do
-                TAGS="$(git tag --list 'v0.10.*' --points-at "$M^2")" || { echo "git tag --list --points-at $M^2 failed: the tags of the tag merge $M could not be listed" >&2; exit 1; }
-                T="$({ grep -xE 'v0\.10\.[0-9]+' <<<"$TAGS" || true; } | head -1)"
+                TAGS="$(git tag --list 'v0.1[01].*' --points-at "$M^2")" || { echo "git tag --list --points-at $M^2 failed: the tags of the tag merge $M could not be listed" >&2; exit 1; }
+                T="$({ grep -xE 'v0\.1[01]\.[0-9]+' <<<"$TAGS" || true; } | head -1)"
                 [ -n "$T" ] || continue
                 n=$((n + 1)); V="${T#v}"; CHECKED="$CHECKED$T "; CHECKED2="$CHECKED2 $M"
                 [ "$n" -gt 1 ] || fpc
@@ -3999,8 +4007,8 @@ jobs:
               inlist() { case $'\n'"$2"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac; return 1; }
               fpin() { local L; L="$(git rev-list --first-parent "$2")" || { echo "git rev-list --first-parent $2 failed" >&2; exit 1; }; inlist "$1" "$L"; }
               isanc() { local r=0; git merge-base --is-ancestor "$1" "$2" || r=$?; [ "$r" -le 1 ] || { echo "git merge-base --is-ancestor $1 $2 failed" >&2; exit 1; }; return "$r"; }
-              SIDE="$(git tag --merged "$PR_HEAD" --no-merged "$BASE_SHA" -l 'v0.10.*')" || { echo "git tag --merged $PR_HEAD failed: the v0.10.* tags in the head could not be listed" >&2; exit 1; }
-              for T in $({ grep -xE 'v0\.10\.[0-9]+' <<<"$SIDE" || true; }); do
+              SIDE="$(git tag --merged "$PR_HEAD" --no-merged "$BASE_SHA" -l 'v0.1[01].*')" || { echo "git tag --merged $PR_HEAD failed: the v0.10.* or v0.11.* tags in the head could not be listed" >&2; exit 1; }
+              for T in $({ grep -xE 'v0\.1[01]\.[0-9]+' <<<"$SIDE" || true; }); do
                 case "$CHECKED" in *" $T "*) continue ;; esac
                 for P in $CHECKED2; do
                   if isanc "$T^{commit}" "$P^2" && ! isanc "$T^{commit}" "$P^1"; then continue 2; fi
@@ -4024,7 +4032,7 @@ jobs:
                 [ -z "$OK" ] || continue
                 echo "$T is in $HEAD_REF but not through a first-parent tag merge: merge it on the train's first parent" >&2; exit 1
               done
-              [ "$n" -gt 0 ] || echo "no v0.10.* tag merge in $BASE_SHA..$PR_HEAD: nothing to check"
+              [ "$n" -gt 0 ] || echo "no v0.10.* or v0.11.* tag merge in $BASE_SHA..$PR_HEAD: nothing to check"
               ;;
           esac
 
@@ -4192,9 +4200,12 @@ jobs:
       actions: write
       contents: read
     steps:
+      # This job runs the head's own helper scripts with actions: write (same-repository heads only), so the
+      # checkout does not leave the token in .git/config.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
       # The nightly checks out the branch, so its run is the head's only while
       # the branch has not moved; a run on another sha is never taken.
       - name: Dispatch the nightly's candidate scope on this head and wait for it
@@ -4329,7 +4340,10 @@ jobs:
   # protection layer already tells its author. A push run on main blocks
   # nothing and, until now, told nobody: same gap nightly.yml's
   # notify-new-lanes closed for the nightly lanes, reused here for this
-  # workflow's own push trigger. Needs every job so a failure anywhere in the
+  # workflow's own push trigger. Needs every job that can run on a push to main
+  # (all but the pull-request-only jobs, macos-xcode-27, which is informational,
+  # and test-pg-shard, whose result test-pg carries; scripts/test-repo-guards.sh
+  # pins the list) so a failure anywhere in the
   # run trips it; scoped to push-to-main only (`if:`, not the trigger list) so
   # a red PR or merge-queue run never opens one.
   main-red:
@@ -4364,7 +4378,17 @@ jobs:
       - notices
       - gates
       - staticcheck
+      - gates-staticcheck
+      - train-gate
       - dco
+      - cross-os
+      - vm
+      - vm-conformance
+      - macos
+      - conformance-k8s-agent-sandbox
+      - go-modules
+      - go-gate-tools
+      - go-cache-prune
     if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     timeout-minutes: 10

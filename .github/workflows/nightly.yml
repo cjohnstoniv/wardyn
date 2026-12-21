@@ -6,9 +6,11 @@ run-name: ${{ inputs.dispatch_id && format('Nightly (full-stack e2e) [{0}]', inp
 
 # Heavy, Docker-dependent suites that are too slow for every PR: the live
 # security e2e (test/e2e/e2e.sh) and the docker-tagged report suite.
-# Runs nightly and on manual dispatch. Failures here are real regressions in the
-# end-to-end security invariants (L0 egress, metadata block, kill cascade,
-# brokered credentials, recording delivery).
+# Runs nightly and on manual dispatch. A failure in a watched lane (notify-new-lanes' needs) is a real
+# regression in the end-to-end security invariants (L0 egress, metadata block, kill cascade, brokered
+# credentials, recording delivery). e2e-live, the job that runs test/e2e/e2e.sh, is not watched: it carries
+# two known failures (see notify-new-lanes), is skipped for scope=candidate and is not in release.yml's
+# watched list, so its colour proves nothing and its FAIL lines must be read in the log.
 
 on:
   schedule:
@@ -86,8 +88,8 @@ env:
   SEGMENT_DOWNLOAD_TIMEOUT_MINS: "3"
 
 # Every job sets timeout-minutes, at least twice its measured maximum (docs/REPO-CI.md).
-# e2e-live and docker-tagged-live failed in every nightly measured, so no green
-# duration exists for them and theirs are wider still.
+# e2e-live failed in every nightly measured, so no green duration exists for it and its
+# limit is wider still; docker-tagged-live's limit comes from its green runs (see its comment).
 jobs:
   e2e-live:
     if: inputs.scope != 'candidate'
@@ -614,7 +616,7 @@ jobs:
           suite: k8s
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -687,7 +689,7 @@ jobs:
           suite: k8s
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -906,7 +908,7 @@ jobs:
       - name: docker-tagged suite with reports (real Docker; WARDYN_TEST_DOCKER=1)
         env:
           WARDYN_TEST_DOCKER: "1"
-          # The 70-minute outage walk cannot fit this suite's 40-minute go timeout or this job's 45 minutes, so the
+          # The 70-minute outage walk cannot fit this suite's 40-minute go timeout or this job's 70 minutes, so the
           # job outage-recover-docker-weekly runs it. It is never started here, so it never reaches its
           # testfloor.Mark("outage-recover-docker"), and the "docker" floor is unchanged. Skipping a test marked
           # "docker" this way would correctly turn that floor red.
@@ -1576,6 +1578,7 @@ jobs:
     permissions:
       contents: read
       packages: read
+      attestations: read # gh attestation verify lists the staging lane's build provenance
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
@@ -1589,6 +1592,7 @@ jobs:
         if: needs.proxy-image.outputs.publish == 'true'
         env:
           RUN_ID: ${{ github.run_id }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           tag="run-${RUN_ID}"
@@ -1596,6 +1600,11 @@ jobs:
           for name in $(yq -r '.jobs["agent-images"].strategy.matrix.include[].name' .github/workflows/nightly.yml); do
             repo="ghcr.io/cjohnstoniv/staging/${name}"
             index="$(docker buildx imagetools inspect "${repo}:${tag}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+            # The tag can move: stamp only a digest this workflow's own staging lane attested at this commit.
+            gh attestation verify "oci://${repo}@${index}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/nightly.yml" \
+              --source-digest "${GITHUB_SHA}"
             digests="$(bash scripts/proxy-image-digests.sh "${repo}" "${index}" | sed -n 's/^proxy_digests=//p')"
             [ -n "${digests}" ] || { echo "::error::no digests for ${repo}:${tag}"; exit 1; }
             entries="$(sed "s/^/${name}=/; s/,/,${name}=/g" <<<"${digests}")"
@@ -1973,12 +1982,18 @@ jobs:
         id: base
         env:
           BASE_NAME: ${{ matrix.base }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           digest="$(docker buildx imagetools inspect "ghcr.io/cjohnstoniv/staging/${BASE_NAME}:run-${{ github.run_id }}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
           ref="ghcr.io/cjohnstoniv/staging/${BASE_NAME}@${digest}"
           printf '%s' "$ref" | grep -Eq '@sha256:[0-9a-f]{64}$' \
             || { echo "not a digest ref: $ref" >&2; exit 1; }
+          # The tag can move: build only on a digest this workflow's own staging lane attested at this commit.
+          gh attestation verify "oci://${ref}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/nightly.yml" \
+            --source-digest "${GITHUB_SHA}"
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
       - name: Build both platforms and push to staging
         id: build
@@ -2136,7 +2151,7 @@ jobs:
           cache-dependency-path: ui/pnpm-lock.yaml
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -2274,8 +2289,8 @@ jobs:
   # ever ran the default Dex profile, so an Azure DevOps regression — the
   # per-login credential capture, the run's REST + `git ls-remote` through the
   # broker — was found only by hand. This runs
-  # scripts/lib/kind-sso-walk-ado.sh, curl+jq only (no Playwright, no UI deps),
-  # which the walk's own header and deploy/kind/sso/README.md "The Azure DevOps
+  # scripts/lib/kind-sso-walk-ado.sh, curl+jq for the walk and one Playwright spec
+  # (ado-connect) for its browser leg, which the walk's own header and deploy/kind/sso/README.md "The Azure DevOps
   # profile" describe in full.
   #
   # Own cluster, image tag and port (wardyn-ado / kind-ado / :8580, the fake's
@@ -2289,9 +2304,10 @@ jobs:
   # suspenders, not load-bearing, here.
   #
   # THE LOAD-BEARING CHECK, same shape as kind-sso-walk's: kind-sso-walk.sh
-  # exits 0 on both a genuine PASS and an unset WARDYN_TEST_K8S self-skip
-  # (the self-skip happens before the script dispatches to the ado profile, so
-  # the message names only "the AWS SSO walk" — that's expected, not a bug).
+  # exits 77 on an unset WARDYN_TEST_K8S self-skip (the self-skip happens before
+  # the script dispatches to the ado profile, so the message names only "the AWS
+  # SSO walk" — that's expected, not a bug), and the log check below also holds
+  # the walk's PASS line.
   kind-sso-ado-walk:
     runs-on: ubuntu-26.04
     timeout-minutes: 45
@@ -2321,7 +2337,7 @@ jobs:
           cache-dependency-path: ui/pnpm-lock.yaml
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -2495,7 +2511,7 @@ jobs:
           suite: k8s
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -2650,7 +2666,7 @@ jobs:
           suite: k8s
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -2726,7 +2742,7 @@ jobs:
           suite: k8s
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -2834,7 +2850,7 @@ jobs:
           suite: unit
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -2908,7 +2924,7 @@ jobs:
           suite: k8s
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -2989,7 +3005,7 @@ jobs:
           prime: '/library/(golang:[0-9.]+-alpine|node:[0-9]+-bookworm-slim|alpine:3\.24|golang:[0-9.]+|node:[0-9]+-trixie-slim)@'
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -3129,7 +3145,7 @@ jobs:
           suite: unit
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -3184,7 +3200,7 @@ jobs:
           suite: k8s
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -3351,8 +3367,9 @@ jobs:
   # builds; this scans what adopters actually pull, because a CVE disclosed after
   # a release lands in the images we shipped a week ago and no PR touches them.
   # It resolves the latest published release (prereleases included, drafts
-  # excluded) and scans its five agent images from ghcr with ci.yml's STRICT
-  # policy: any CRITICAL, fixed or not, minus .trivyignore. Adopters mirror
+  # excluded) and scans its six agent images from ghcr with ci.yml's STRICT
+  # policy: any CRITICAL, fixed or not, minus .trivyignore (and, for agent-novnc-signin,
+  # .trivyignore.novnc-signin). Teams that mirror
   # through scanners that count a CRITICAL fixed in any Debian release, so a red
   # here means a patch release is due before one of them hits it.
   #
@@ -3372,7 +3389,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        name: [agent-base, agent-codex-cli, agent-aws-sso, agent-vscode, agent-novnc]
+        name: [agent-base, agent-codex-cli, agent-aws-sso, agent-vscode, agent-novnc, agent-novnc-signin]
         # line: the Nth newest minor line with a published release, so each line still patched is scanned.
         # 0.10 is end-of-life, so only the two newest lines are scanned: the newest (0.12, even while only a release candidate
         # is published) and the one before it (0.11, which holds Latest and still gets patches). Drop 2 when 0.11 stops.
@@ -3445,7 +3462,8 @@ jobs:
           format: table
           severity: CRITICAL
           ignore-unfixed: false
-          trivyignores: .trivyignore
+          # The sign-in image's extra browser packages carry their own entries, as in ci.yml's trivy-agent-novnc-signin.
+          trivyignores: ${{ matrix.name == 'agent-novnc-signin' && '.trivyignore,.trivyignore.novnc-signin' || '.trivyignore' }}
           exit-code: '1'
           cache: false
           skip-setup-trivy: true
@@ -3476,7 +3494,7 @@ jobs:
             body=$(printf '%s\n' \
               "The published-image scan failed; see the run." \
               "" \
-              "The job strict-scans the latest published release's agent images (agent-base, agent-codex-cli, agent-aws-sso, agent-vscode, agent-novnc) for any CRITICAL, fixed or not, minus .trivyignore. A red run is either a finding or a scan failure (DB download, image pull, no release to resolve); the run log says which and names the image, package and CVE for a finding. A finding means a patch release is due." \
+              "The job strict-scans the latest published release's agent images (agent-base, agent-codex-cli, agent-aws-sso, agent-vscode, agent-novnc, agent-novnc-signin) for any CRITICAL, fixed or not, minus .trivyignore (and, for agent-novnc-signin, .trivyignore.novnc-signin). A red run is either a finding or a scan failure (DB download, image pull, no release to resolve); the run log says which and names the image, package and CVE for a finding. A finding means a patch release is due." \
               "" \
               "Failed in this run: ${failed:-no job reported failure}" \
               "" \
@@ -3715,7 +3733,7 @@ jobs:
           cache-dependency-path: ui/pnpm-lock.yaml
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - name: Docker available
         run: docker --version
       - name: Install UI deps (run-ui-e2e.sh drives Playwright directly from ui/)
@@ -3837,7 +3855,7 @@ jobs:
           suite: k8s
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -3924,7 +3942,7 @@ jobs:
           suite: k8s
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -4004,7 +4022,7 @@ jobs:
           suite: k8s
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -4329,7 +4347,7 @@ jobs:
             gh issue comment "$existing" --body "Still failing (${failed:-no job reported failure}): $RUN_URL"
           else
             body=$(printf '%s\n' \
-              "One of the nightly lanes this job watches failed: task-e2e-live, ssh-e2e-live, test-drive, ci-mode-dogfood, docker-tagged-live, byoi-e2e-live, ui-sandbox-e2e-live, buildx-smoke, agent-claude-code-native, buildx-smoke-ui-sandbox and buildx-smoke-ui-sandbox-signin (multi-arch build), kind-sso-walk, kek-conformance, fuzz, gvisor-cc2-live, kind-sso-ado-walk, compose-sso-roles, daemon-proxy-secret-kind, provider-subscription-docker-pg, managed-settings-drift, runner-compat-walk, kind-survival-walk, k6-kind-conformance, k6-workload-e2e, kind-acceptance-walks, hybrid-walk, kind-upgrade-walk or ssh-editors-live." \
+              "One of the nightly lanes this job watches failed: $(jq -r 'keys | join(", ")' <<<"$NEEDS_JSON")." \
               "" \
               "None of them shares the pre-existing failures of the older e2e-live job (deliberately not watched here)." \
               "" \
