@@ -69,7 +69,12 @@ func (s *Server) applyRunRecording(ctx context.Context, run *types.AgentRun, spe
 		}
 		return true
 	}
-	s.keepRunRecordingLevel(ctx, *run)
+	// A level above terminal is stored or the run does not start: a run whose row lost its level would be
+	// recorded at terminal by the next session that reads it.
+	if !s.keepRunRecordingLevel(ctx, *run) {
+		s.failAndRevoke(ctx, run.ID, types.RunStarting, createRunInternalError)
+		return false
+	}
 	// A macOS VM's runner keeps no recording of its own, so it is asked not to record, and the organisation records the
 	// run instead: the console and SSH terminal sessions it opens (newSessionRecorder), the desktop while someone
 	// watches it at Screen and actions, and a task run's agent output (recordMacOSAgent). The run is marked recorded
@@ -195,18 +200,20 @@ func (s *Server) keepRunRecordingOff(ctx context.Context, run types.AgentRun) bo
 	return true
 }
 
-// keepRunRecordingLevel stores the run's level. Terminal is not written: the column's empty value
-// reads as terminal, so a run resolved the way every run was before levels writes nothing new.
-func (s *Server) keepRunRecordingLevel(ctx context.Context, run types.AgentRun) {
+// keepRunRecordingLevel stores the run's level, and reports whether it did. Terminal is not written: the
+// column's empty value reads as terminal, so a run resolved the way every run was before levels writes nothing new.
+func (s *Server) keepRunRecordingLevel(ctx context.Context, run types.AgentRun) bool {
 	st, ok := s.cfg.Store.(interface {
 		SetRunRecordingLevel(context.Context, uuid.UUID, types.RecordingLevel) error
 	})
 	if !ok || run.RecordingLevel == types.RecordingTerminal {
-		return
+		return true
 	}
 	if err := st.SetRunRecordingLevel(ctx, run.ID, run.RecordingLevel); err != nil {
-		slog.WarnContext(ctx, "wardynd: keep a run's recording level", slog.String("run_id", run.ID.String()), slog.Any("err", err))
+		slog.ErrorContext(ctx, "wardynd: keep a run's recording level", slog.String("run_id", run.ID.String()), slog.Any("err", err))
+		return false
 	}
+	return true
 }
 
 // recordingRefusal is the reason and sentence for a run a required setting holds: the organisation
