@@ -26,25 +26,25 @@ That means, explicitly:
 
 ## What can and cannot change later
 
-The usual risk with a free open-source project is that its owner relicenses it —
-to BUSL, SSPL, or a commercial licence — once adoption makes that lucrative. For
-most projects that is possible because a Contributor Licence Agreement assigns
-copyright to a single party who can then do as they like with it.
+This section is not legal advice; the [Apache-2.0 licence text](LICENSE) governs.
+Three separate things are easy to run together:
 
-**Wardyn has no CLA.** Contributions come in under the Developer Certificate of
-Origin, and each contributor keeps copyright in their own work. Inbound equals
-outbound: Apache-2.0 in, Apache-2.0 out. The practical consequence is that the
-maintainer cannot relicense anyone else's contribution without that person's
-agreement.
+- **Who owns a contribution.** Wardyn has no CLA. Contributions come in under the
+  Developer Certificate of Origin, and each contributor keeps copyright in their own
+  work. Nothing assigns copyright to the maintainer or to anyone else.
+- **What stays granted.** Each contributor licenses their contribution under
+  Apache-2.0, and that grant is irrevocable for the code it covers. Every version
+  released to date stays available under Apache-2.0, and anyone may fork from it.
+- **What a derivative may carry.** Apache-2.0 sections 2, 4 and 5 grant the right to
+  sublicense and distribute, and section 4 lets a derivative work as a whole be
+  distributed under other terms, provided the licence's conditions are met for the
+  code taken from Wardyn. Any recipient of Wardyn has that right, as the maintainer
+  does.
 
-That is not a bar on the maintainer's own code. Today the maintainer holds the
-copyright in nearly all of it (see [`PROVENANCE.md`](PROVENANCE.md)), so the
-maintainer could publish **future** versions under other terms, after replacing
-or dropping any outside contribution. The protection you have is the next
-paragraph, not the missing CLA.
-
-An Apache-2.0 grant, once made, is irrevocable for the code it covers. Every
-version released to date stays Apache-2.0 forever, and anyone may fork from it.
+Today the maintainer holds the copyright in nearly all of the code (see
+[`PROVENANCE.md`](PROVENANCE.md)), and so can also publish future versions of that
+code under other terms. Releases already made keep the terms they were released
+under.
 
 ## What you get, and what it contains
 
