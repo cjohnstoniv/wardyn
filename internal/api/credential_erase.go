@@ -141,8 +141,8 @@ func (s *Server) handleErasePersonCredentials(w http.ResponseWriter, r *http.Req
 // stored credential, taken in this order and never nested the other way round (#1478): (1) lockAWSSSOEveryCredential(owner),
 // the person's AWS SSO lock then each stored AWS SSO credential's lock in ascending key order, so a renewal in flight
 // persists first and is then erased (the erase waits at most the renewal's own bound); (2) the Entra redemption lock (inside
-// eraseADOSignIn), taken even with no sign-in row so order never depends on config; (3) adoOwnPATWriteMu, innermost, only
-// around EraseOwner, process-global so an erase briefly serialises every person's own-token writes (accepted).
+// eraseADOSignIn), taken even with no sign-in row so order never depends on config; (3) adoOwnPATWriteLock(owner), innermost, only
+// around EraseOwner, so an erase briefly serialises that person's own-token writes.
 // No holder of any of the three takes another while holding it, which makes the order safe; keep it so. Masking copies are
 // retired under the same locks, just before EraseOwner, which re-lists and fails if anything remains; the success row is
 // written only after release and an empty re-list. Writers outside the locks are reconnects a person may make after an
@@ -156,8 +156,7 @@ func (s *Server) eraseLocked(ctx context.Context, owner, rowID string, want *era
 	}
 	defer unlock()
 	return s.eraseADOSignIn(ctx, owner, rowID, func(ctx context.Context) (err error) {
-		adoOwnPATWriteMu.Lock()
-		defer adoOwnPATWriteMu.Unlock()
+		defer adoOwnPATWriteLock(owner)()
 		// Retire the person's live masking copies of their credentials too, under the same
 		// locks: they are sealed under the key EraseOwner destroys, and a live one that no
 		// replica cached would fence every run the person starts under the next key

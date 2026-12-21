@@ -398,19 +398,31 @@ func (s *Server) assistantOwned(w http.ResponseWriter, r *http.Request) (store.A
 		writeErrorReason(w, http.StatusNotFound, reasonAssistantSessionNotFound, "Session not found.")
 		return nil, types.AssistantSession{}, false
 	}
-	sess, err := ss.GetAssistantSession(r.Context(), id, person)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
+	// read reads the session into sess, else answers: a failed read, the first or one after a lazy end, is never
+	// served as the person's session.
+	var sess types.AssistantSession
+	read := func() bool {
+		var err error
+		sess, err = ss.GetAssistantSession(r.Context(), id, person)
+		switch {
+		case err == nil:
+			return true
+		case errors.Is(err, store.ErrNotFound):
 			writeErrorReason(w, http.StatusNotFound, reasonAssistantSessionNotFound, "Session not found.")
-		} else {
+		default:
 			writeServerError(w, r, "read assistant session", err)
 		}
+		return false
+	}
+	if !read() {
 		return nil, types.AssistantSession{}, false
 	}
 	if now := s.cfg.Now(); assistantFetchingExpired(sess, now) {
 		// Conditional, so a confirmation that took the files in between is kept.
 		_, _ = s.assistantExpireFetching(r.Context(), ss, sess, now)
-		sess, _ = ss.GetAssistantSession(r.Context(), id, person)
+		if !read() {
+			return nil, types.AssistantSession{}, false
+		}
 	}
 	if sess.Live() && sess.RunID != nil {
 		live, run, err := s.assistantRunState(r.Context(), *sess.RunID)
@@ -420,7 +432,9 @@ func (s *Server) assistantOwned(w http.ResponseWriter, r *http.Request) (store.A
 		}
 		if !live {
 			s.endAssistantSession(r.Context(), ss, sess, assistantRunEndReason(run, s.cfg.Now()), false)
-			sess, _ = ss.GetAssistantSession(r.Context(), id, person)
+			if !read() {
+				return nil, types.AssistantSession{}, false
+			}
 		}
 	}
 	return ss, sess, true

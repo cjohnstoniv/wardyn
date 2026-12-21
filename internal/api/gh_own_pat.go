@@ -314,8 +314,7 @@ func (s *Server) handlePutGitHubOwnPAT(w http.ResponseWriter, r *http.Request) {
 	}
 	// One lock over the binding read and the write, so two pastes cannot both
 	// read "nothing bound" and the second silently replace the first's account.
-	adoOwnPATWriteMu.Lock()
-	defer adoOwnPATWriteMu.Unlock()
+	defer adoOwnPATWriteLock(subject)()
 	bound, found, err := s.readGitHubOwnToken(ctx, subject, row.ID)
 	if err != nil {
 		writeServerError(w, r, "read the GitHub token", err)
@@ -378,8 +377,7 @@ func (s *Server) handleDeleteGitHubOwnPAT(w http.ResponseWriter, r *http.Request
 		return
 	}
 	usable := s.gitHubOwnTokenRows(ctx, sc)
-	adoOwnPATWriteMu.Lock()
-	defer adoOwnPATWriteMu.Unlock()
+	defer adoOwnPATWriteLock(subject)()
 	view := s.cfg.Secrets.For(subject)
 	held, err := view.List(secretstore.WithPurpose(ctx, secretstore.PurposeStatus))
 	if err != nil {

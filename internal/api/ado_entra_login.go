@@ -30,7 +30,7 @@ import (
 )
 
 // adoEntraSourceLogin marks a credential acquired by the organisation's console
-// sign-in; adoEntraSourceSignIn (ado_entra.go) marks one acquired by the
+// sign-in; adoEntraSourceSignIn (ado_entra_store.go) marks one acquired by the
 // dedicated sign-in. The pair is what lets a reader of the stored state tell
 // "connected by the organisation's sign-in" from "connected by a person's own
 // errand" — which is the difference between a deployment where this works out

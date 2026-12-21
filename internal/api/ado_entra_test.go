@@ -647,6 +647,31 @@ func TestADORedeem_RotationIsPersistedAndTheOldTokenRejected(t *testing.T) {
 	}
 }
 
+// TestADORedeem_RotationIsPersistedWhenTheResponseNamesNoScope: a response that
+// names no granted scope is refused as unusable, but the refresh token it rotated
+// is stored first. The presented one is spent, so dropping the rotation would
+// leave a credential the next redemption grades dead.
+func TestADORedeem_RotationIsPersistedWhenTheResponseNamesNoScope(t *testing.T) {
+	f := newADOFixture(t)
+	subject := f.fake.Subject()
+	if w := f.capture(t, subject); w.Code != http.StatusFound {
+		t.Fatalf("capture: status %d body %q", w.Code, w.Body.String())
+	}
+	before, _ := f.stored(t, subject)
+	f.fake.SetAnswerScope([]string{}...)
+	if _, err := f.srv.RedeemADOEntraAccess(context.Background(), f.cfg, subject, f.cfg.Scopes); !errors.Is(err, ErrADOEntraUnavailable) {
+		t.Fatalf("redeem with no granted scope: err = %v; want ErrADOEntraUnavailable", err)
+	}
+	after, found := f.stored(t, subject)
+	if !found || after.RefreshToken == before.RefreshToken {
+		t.Fatalf("the rotated refresh token was not persisted (found=%v)", found)
+	}
+	f.fake.SetAnswerScope()
+	if _, err := f.srv.RedeemADOEntraAccess(context.Background(), f.cfg, subject, f.cfg.Scopes); err != nil {
+		t.Fatalf("the next redemption: %v; want the stored rotation to redeem", err)
+	}
+}
+
 // TestADORedeem_OneRefreshAtATimePerOwner: the refresh token rotates, so two
 // concurrent redemptions that both read the pre-rotation blob would spend the
 // same token twice and one would be told its perfectly good credential is dead.

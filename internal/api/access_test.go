@@ -1488,3 +1488,21 @@ func TestAccess_RemovedMemberRoleRefusedAtWrite(t *testing.T) {
 		t.Errorf("a refused row must not reach the store; rows = %+v", st.rows)
 	}
 }
+
+// TestSameRoleMapMatchesRowsByID: the role map is listed by created_at alone, which two rows can share, so the same
+// rows read back in the other order are the same map (no 409), and a row whose role changed is not.
+func TestSameRoleMapMatchesRowsByID(t *testing.T) {
+	ops := types.RoleMapping{ID: uuid.New(), Value: "ops-admins", Role: oidc.RoleAdmin}
+	dev := types.RoleMapping{ID: uuid.New(), Value: "dev-admins", Role: oidc.RoleAdmin}
+	if !sameRoleMap([]types.RoleMapping{ops, dev}, []types.RoleMapping{dev, ops}) {
+		t.Error("the same two rows in the other order read as a changed map")
+	}
+	demoted := ops
+	demoted.Role = oidc.RoleUser
+	if sameRoleMap([]types.RoleMapping{ops, dev}, []types.RoleMapping{dev, demoted}) {
+		t.Error("a row whose role changed read as the same map")
+	}
+	if sameRoleMap([]types.RoleMapping{ops, dev}, []types.RoleMapping{dev}) {
+		t.Error("a map missing a row read as the same map")
+	}
+}

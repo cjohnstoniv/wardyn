@@ -182,7 +182,8 @@ type adoEntraBlob struct {
 	// rewrote the blob: signedInAfter then never counts it.
 	CapturedDBAt time.Time `json:"captured_db_at,omitzero"`
 	// Source names HOW this credential arrived, so a review can tell a
-	// browser sign-in from anything added later. One value today.
+	// browser sign-in from one captured at console login: adoEntraSourceSignIn
+	// or adoEntraSourceLogin (ado_entra_login.go).
 	Source string `json:"source"`
 	// RenewedAt is when the stored refresh token was last rotated. Absent on a
 	// credential that has never been redeemed.
@@ -228,8 +229,9 @@ func (b adoEntraBlob) signedInAfter(at time.Time) bool {
 	return !b.CapturedDBAt.IsZero() && b.CapturedDBAt.After(at)
 }
 
-// adoEntraSourceSignIn is the only capture source in 0.7.10: the interactive
-// browser sign-in this package serves.
+// adoEntraSourceSignIn marks the interactive browser sign-in this package
+// serves; adoEntraSourceLogin (ado_entra_login.go) marks one captured at
+// console login.
 const adoEntraSourceSignIn = "signin"
 
 // valid is the SHAPE check every read applies: a blob missing any of these can
@@ -547,35 +549,17 @@ func (s *Server) redeemEntraAccessLocked(ctx context.Context, cfg ADOEntraConfig
 		return ADOEntraAccess{}, fmt.Errorf("%w: the new tokens could not be recorded for masking: %v", ErrADOEntraUnavailable, err)
 	}
 
-	granted := strings.Fields(resp.Scope)
-	if len(granted) == 0 && ec.omittedScopeIsGranted() {
-		// RFC 6749 section 5.1: a response with no scope granted what was asked for, which on a refresh
-		// with no scope is what the sign-in was captured with.
-		granted = slices.Clone(blob.Scopes)
-	}
-	if len(granted) == 0 {
-		// An authority that reports no granted scope has told us nothing about
-		// what this token may do, and since the granted set is routinely WIDER
-		// than the requested one, a caller falling back to what it asked for
-		// would be recording a narrower token than it holds. Unusable rather
-		// than dead — the credential itself is untouched.
-		return ADOEntraAccess{}, fmt.Errorf("%w: the token response named no granted scope", ErrADOEntraUnavailable)
-	}
-	access := ADOEntraAccess{
-		AccessToken: resp.AccessToken,
-		Scopes:      granted,
-		ExpiresAt:   accessExpiry,
-	}
-
-	// Persist the ROTATION. An absent refresh token in the response means keep
-	// the one we hold — never blank it. A recorded end the authority has just
-	// contradicted is cleared the same way.
+	// Persist the ROTATION, before the granted scope is judged: the presented
+	// refresh token is spent once redeemed, so a response refused below must
+	// still leave the rotated one stored. An absent refresh token in the
+	// response means keep the one we hold — never blank it. A recorded end the
+	// authority has just contradicted is cleared the same way.
 	if (resp.RefreshToken != "" && resp.RefreshToken != blob.RefreshToken) || blob.signInEnded() {
 		next := blob
 		if resp.RefreshToken != "" {
 			next.RefreshToken = resp.RefreshToken
 		}
-		next.ExpiresAt = access.ExpiresAt
+		next.ExpiresAt = accessExpiry
 		next.RenewedAt = s.cfg.Now().UTC()
 		next.DeadAt, next.DeadReason = time.Time{}, ""
 		// Detached from the lock's context, which is cancelled when the lock is
@@ -597,6 +581,26 @@ func (s *Server) redeemEntraAccessLocked(ctx context.Context, cfg ADOEntraConfig
 			slog.ErrorContext(ctx, "wardynd: persisting the rotated azure devops refresh token failed; serving this caller from memory",
 				slog.String("row", ec.logRow()), slog.Any("err", perr))
 		}
+	}
+
+	granted := strings.Fields(resp.Scope)
+	if len(granted) == 0 && ec.omittedScopeIsGranted() {
+		// RFC 6749 section 5.1: a response with no scope granted what was asked for, which on a refresh
+		// with no scope is what the sign-in was captured with.
+		granted = slices.Clone(blob.Scopes)
+	}
+	if len(granted) == 0 {
+		// An authority that reports no granted scope has told us nothing about
+		// what this token may do, and since the granted set is routinely WIDER
+		// than the requested one, a caller falling back to what it asked for
+		// would be recording a narrower token than it holds. Unusable rather
+		// than dead — the credential is kept, its rotation stored above.
+		return ADOEntraAccess{}, fmt.Errorf("%w: the token response named no granted scope", ErrADOEntraUnavailable)
+	}
+	access := ADOEntraAccess{
+		AccessToken: resp.AccessToken,
+		Scopes:      granted,
+		ExpiresAt:   accessExpiry,
 	}
 	return access, nil
 }

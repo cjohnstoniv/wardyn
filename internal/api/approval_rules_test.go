@@ -406,3 +406,18 @@ func TestApprovalRulePutAuditNamesTheVersionItReplaced(t *testing.T) {
 	}
 	t.Fatal("the put wrote no governance.approval_rule.write row")
 }
+
+// TestValidateApprovalRuleTrimsPresetNames: a preset name saved with surrounding space is stored trimmed, as a repo
+// is, so the rule matches the run's preset instead of being accepted and never matching.
+func TestValidateApprovalRuleTrimsPresetNames(t *testing.T) {
+	w := types.ApprovalRuleWrite{Name: "ci", ApprovalRuleSpec: types.ApprovalRuleSpec{
+		Kinds:   []types.ApprovalKind{types.ApprovalEgressDomain},
+		Match:   types.ApprovalRuleMatch{Presets: []types.ApprovalRulePreset{{Name: " ci-build ", Version: 3}}},
+		Approve: types.ApprovalRuleApprove{Hosts: []string{"pkg.example.com"}, EgressScope: types.ScopeRun}}}
+	if err := validateApprovalRule(&w); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	if want := (types.ApprovalRulePreset{Name: "ci-build", Version: 3}); !slices.Equal(w.Match.Presets, []types.ApprovalRulePreset{want}) {
+		t.Errorf("presets = %+v, want %+v", w.Match.Presets, want)
+	}
+}

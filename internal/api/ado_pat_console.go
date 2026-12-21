@@ -106,7 +106,7 @@ const adoDisconnectTokensNotRevoked = "Your sign-in is disconnected, but Wardyn 
 // row, the usable one and any disabled or withdrawn from them; with no usable row and nothing held, it answers the same
 // 404 as a deployment with no per-user row.
 //
-// A sign-in captured at console login (source "org") is captured again at the person's next login (CaptureLoginGrant,
+// A sign-in captured at console login (source "login") is captured again at the person's next login (CaptureLoginGrant,
 // ado_entra_login.go); disconnect does not stop that.
 func (s *Server) handleADODisconnect(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()

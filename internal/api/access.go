@@ -14,6 +14,7 @@ package api
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -316,14 +317,17 @@ func toOIDCRoleMappings(rows []types.RoleMapping) []oidc.RoleMapping {
 	return out
 }
 
-// accessUnmatchedOutcome is the ONE derivation both write-guards and the GET
-// posture display use to ask "what role does an UNMATCHED signed-in human
-// get against rows": PreviewRoleAgainst with no roles/groups/email,
-// mapped to accessDeniedRole on a refusal and spelled as a mapping target
-// (accessTarget) otherwise. Routing every caller through
-// mergeRoleMaps+deriveRole this way — rather than a hand-mirrored arm
-// computation keyed on raw row counts — means it can never diverge from what
-// a real login would decide, including when a stored row is shadowed.
+// accessUnmatchedOutcome is the ONE derivation both write-guards use to ask
+// "what role does an UNMATCHED signed-in human get against rows":
+// PreviewRoleAgainst with no roles/groups/email, mapped to accessDeniedRole on
+// a refusal and spelled as a mapping target (accessTarget) otherwise. Routing
+// every write-guard through mergeRoleMaps+deriveRole this way — rather than a
+// hand-mirrored arm computation keyed on raw row counts — means it can never
+// diverge from what a real login would decide, including when a stored row is
+// shadowed. The GET posture display does NOT call it: handleGetAccess reads
+// accessRolePosture, a separate computation from the two exported accessors
+// (HasOperatorEmails, DefaultRoleOutcome), so a change to deriveRole's
+// unmatched arms must be made in both.
 func (s *Server) accessUnmatchedOutcome(rows []oidc.RoleMapping, userTypes []types.UserType) string {
 	d := s.cfg.OIDC.PreviewRoleAgainst(rows, userTypes, nil, nil, "")
 	if !d.OK() {
@@ -599,11 +603,22 @@ func (s *Server) handleUpsertRoleMapping(w http.ResponseWriter, r *http.Request)
 	// handleUpsertCapabilityGrant uses (that table's natural key includes a
 	// caller-supplied id too, but the comparison works identically here).
 	m := types.RoleMapping{ID: uuid.New(), Value: value, Role: write.Role, UserType: write.UserType, CreatedBy: principalFromRequest(r)}
-	saved, err := s.cfg.Store.UpsertRoleMapping(r.Context(), m)
+	var saved types.RoleMapping
+	err = s.commitRoleMappingWrite(r.Context(), existing, value, func(q store.Querier) (err error) {
+		saved, err = store.UpsertRoleMappingQ(r.Context(), q, m)
+		return err
+	}, func() (err error) {
+		saved, err = s.cfg.Store.UpsertRoleMapping(r.Context(), m)
+		return err
+	})
 	if errors.Is(err, store.ErrNotFound) {
 		// The type was removed between the list above and this write: the
 		// foreign key refused the row.
 		writeErrorReason(w, http.StatusBadRequest, reasonAccessUnknownUserType, accessUnknownUserType(write.UserType))
+		return
+	}
+	if errors.Is(err, errRoleMapChanged) {
+		writeRoleMapChanged(w)
 		return
 	}
 	if err != nil {
@@ -653,6 +668,67 @@ func (s *Server) handleUpsertRoleMapping(w http.ResponseWriter, r *http.Request)
 		Detail                 string `json:"detail,omitempty"`
 	}{RoleMapping: saved, StaleTokenSnapshots: stale, TokensRevoked: revoked,
 		TokensRevocationFailed: revokeErr != nil, Detail: roleTokensNotReachedDetail(revokeErr)})
+}
+
+// errRoleMapChanged is commitRoleMappingWrite's refusal: the role map is no
+// longer the one the write's guards judged.
+var errRoleMapChanged = errors.New("api: the role map changed after the write was checked")
+
+// commitRoleMappingWrite runs a direct role-map write on one transaction that
+// holds the locks a held change's approval takes (the whole map's, then the
+// row's by value) and first reads the map again. When that read no longer
+// matches existing, the snapshot every guard judged, nothing is written and
+// errRoleMapChanged is returned: two concurrent writes can then never each
+// pass the lockout guard on a map the other is changing. A store with no
+// governance transaction (a test double) runs direct instead.
+func (s *Server) commitRoleMappingWrite(ctx context.Context, existing []types.RoleMapping, value string, write func(q store.Querier) error, direct func() error) error {
+	err := s.writeGovernance(ctx, func(q store.Querier) error {
+		if err := store.LockGovernanceTarget(ctx, q, govKindRoleMapping); err != nil {
+			return err
+		}
+		if value != "" {
+			if err := store.LockGovernanceTarget(ctx, q, govKindRoleMapping, value); err != nil {
+				return err
+			}
+		}
+		now, err := store.ListRoleMappingsQ(ctx, q)
+		if err != nil {
+			return err
+		}
+		if !sameRoleMap(now, existing) {
+			return errRoleMapChanged
+		}
+		return write(q)
+	})
+	if errors.Is(err, errGovernanceTxUnsupported) {
+		return direct()
+	}
+	return err
+}
+
+// sameRoleMap reports whether a and b hold the same rows with the same value, role and user type, matched by id
+// whatever their order: the list is ordered by created_at alone, which two rows can share.
+func sameRoleMap(a, b []types.RoleMapping) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	byID := make(map[uuid.UUID]types.RoleMapping, len(a))
+	for _, m := range a {
+		byID[m.ID] = m
+	}
+	for _, m := range b {
+		o, ok := byID[m.ID]
+		if !ok || o.Value != m.Value || o.Role != m.Role || o.UserType != m.UserType {
+			return false
+		}
+	}
+	return true
+}
+
+// writeRoleMapChanged answers errRoleMapChanged: 409, nothing written.
+func writeRoleMapChanged(w http.ResponseWriter) {
+	writeErrorReason(w, http.StatusConflict, reasonGovernanceChangeStale,
+		"The role mappings changed while this change was being checked, so nothing was written. Reload and try again.")
 }
 
 // DELETE /access/mappings/{id}
@@ -709,8 +785,16 @@ func (s *Server) handleDeleteRoleMapping(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if err := s.cfg.Store.DeleteRoleMapping(r.Context(), id); err != nil {
+	if err := s.commitRoleMappingWrite(r.Context(), existing, matched.Value, func(q store.Querier) error {
+		return store.DeleteRoleMappingQ(r.Context(), q, id)
+	}, func() error {
+		return s.cfg.Store.DeleteRoleMapping(r.Context(), id)
+	}); err != nil {
 		if notFoundIf(w, err, "role mapping", reasonRoleMappingNotFound) {
+			return
+		}
+		if errors.Is(err, errRoleMapChanged) {
+			writeRoleMapChanged(w)
 			return
 		}
 		writeServerError(w, r, "delete role mapping", err)
