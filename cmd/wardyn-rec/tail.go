@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"strconv"
 	"time"
@@ -167,4 +169,16 @@ func (t *tailUploader) flush(final bool) error {
 			return nil
 		}
 	}
+}
+
+// uploadTransport is a clone of http.DefaultTransport with a bounded DialContext (uploadDialTimeout's doc) and
+// Proxy: nil. The upload URL is the run proxy's own local route, e.g.
+// http://wardyn-proxy:3128/wardyn/v1/recordings/<runID>, which the proxy serves only for a request sent to it
+// directly; through HTTP_PROXY the same PUT would arrive in absolute form, take the forward path and be denied, so
+// the upload must never depend on NO_PROXY naming the proxy host (internal/sidecar's upload client says the same).
+func uploadTransport() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.DialContext = (&net.Dialer{Timeout: uploadDialTimeout}).DialContext
+	return transport
 }

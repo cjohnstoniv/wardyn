@@ -74,9 +74,14 @@
 //	    behaviour and mints, so legitimate git is never blocked.
 //
 //	RESIDUAL (documented honestly): this secret binds a caller going through
-//	THIS BINARY — it stops a caller that speaks git's credential protocol
-//	(a sub-process, a snooping attach shell) by routing through
-//	wardyn-git-helper itself. It does NOT bind the credential at its source:
+//	GIT — git runs this binary with the --secret-file argument its
+//	credential.helper config names, so a sub-process or a snooping attach shell
+//	that asks git for a credential is refused. It does not bind a process that
+//	runs this binary itself: the expected value's path comes from the caller's
+//	own argv, and an invocation that leaves --secret-file out (or names a file
+//	that does not exist) is the "no gate configured" case and mints. That caller
+//	has chosen to skip the gate, the same as one that POSTs the mint route
+//	directly (below). It does NOT bind the credential at its source:
 //	the proxy's local mint route (POST /wardyn/v1/credentials/mint) is itself
 //	unauthenticated — like every other /wardyn/... local route, it trusts
 //	anything that can reach it as "the sandbox" — so a caller willing to skip
@@ -95,8 +100,8 @@
 //	provision_git_helper_secret exactly as task mode does (see
 //	deploy/images/common/agent-run-lib.sh). What differs is inheritance —
 //	`wardyn attach` is a FRESH exec, not a descendant of that process tree,
-//	so it never inherits WARDYN_GIT_HELPER_SECRET and this helper refuses it
-//	until the human presents the secret themselves. That refusal is a real
+//	so it never inherits WARDYN_GIT_HELPER_SECRET and this helper refuses its
+//	git until the human presents the secret themselves. That refusal is a real
 //	gate, not a wall: the 0400 file is agent-readable, which is the same
 //	residual described above.
 //
@@ -463,6 +468,9 @@ func patGrantForHost(host string) string {
 //
 //   - If no secret file is provisioned for this run (path empty, file absent, or
 //     empty file), there is no gate configured: return ok=true (legacy mint).
+//     The path is the caller's own argument, so this binds only callers that
+//     pass it — git, through its credential.helper config (package doc,
+//     RESIDUAL).
 //     This keeps legitimate git working for runs that never provisioned the gate
 //     (interactive runs, deployments not wired for it) — never blocking git.
 //   - If a secret file IS provisioned, the caller MUST present a matching secret
@@ -643,18 +651,26 @@ func mintWithApproval(ctx context.Context, client *http.Client, proxyURL, grantI
 			// Terminal: the default arm keeps polling to the deadline, so without
 			// this a killed run's git operation would block for the whole timeout.
 			// The one exception is the system's close for a changed policy: asking again raises the replacement.
+			// The run is still alive then, so a failed re-mint says what failed, never that the run ended.
 			if ar.PolicyClosed {
 				status, body, perr := postMint(ctx, client, proxyURL, grantID)
 				if perr != nil && ctx.Err() != nil {
 					continue // the deadline or the caller ended the request: the top of the loop answers
 				}
-				if perr == nil {
-					if token, username, _, err := interpretMint(status, body); err == nil && token != "" {
-						return token, username, nil
-					} else if err == nil && follow(replacementID(status, body, approvalID)) {
-						continue
-					}
+				if perr != nil {
+					return "", "", fmt.Errorf("credential approval %s was closed because the policy changed; asking again failed: %w", approvalID, perr)
 				}
+				token, username, _, err := interpretMint(status, body)
+				if err != nil {
+					return "", "", fmt.Errorf("credential approval %s was closed because the policy changed; asking again failed: %w", approvalID, err)
+				}
+				if token != "" {
+					return token, username, nil
+				}
+				if follow(replacementID(status, body, approvalID)) {
+					continue
+				}
+				return "", "", fmt.Errorf("credential approval %s was closed because the policy changed; asking again returned no token", approvalID)
 			}
 			return "", "", fmt.Errorf("credential approval %s was cancelled: the run ended before anyone decided it", approvalID)
 		default:

@@ -11,6 +11,6 @@ import (
 )
 
 func main() {
-	fmt.Fprintln(os.Stderr, "wardyn-guest-agent runs only inside a Linux guest")
+	fmt.Fprintln(os.Stderr, "wardyn-guest-agent runs only inside a Linux or macOS guest")
 	os.Exit(2)
 }

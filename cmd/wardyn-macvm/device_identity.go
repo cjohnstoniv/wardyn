@@ -35,8 +35,9 @@ func (i deviceIdentity) Sign(msg []byte) ([]byte, error) {
 	return i.sign(msg)
 }
 
-// errKeyType is a Sign refusal for a key the proof cannot use (not EC or RSA); the identity is skipped.
-var errKeyType = errors.New("the identity's key is not an EC P-256 or RSA key")
+// errKeyType is a Sign refusal for a key the proof cannot use (not EC or RSA, or one that cannot sign over SHA-256);
+// the identity is skipped.
+var errKeyType = errors.New("the identity's key is not an EC or RSA key that can sign over SHA-256")
 
 // identityReport is the output: the same JSON as runnerwire.DeviceCertReport, which this helper does not import.
 type identityReport struct {

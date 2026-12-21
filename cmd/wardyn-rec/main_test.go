@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -33,6 +34,17 @@ func TestQuoteArgs(t *testing.T) {
 	// embedded single quote is escaped.
 	if q := quoteArgs([]string{"a'b c"})[0]; !strings.Contains(q, `'\''`) {
 		t.Errorf("single quote must be escaped, got %q", q)
+	}
+}
+
+// TestQuoteArgs_AssignmentIsTheCommandWord: a leading NAME=value is the program to run, as on the plain-log path,
+// which execs the argv directly; unquoted, the shell would take it as an assignment and run the next word instead.
+func TestQuoteArgs_AssignmentIsTheCommandWord(t *testing.T) {
+	inner := strings.Join(quoteArgs([]string{"FOO=bar", "true"}), " ")
+	err := exec.Command("sh", "-c", inner).Run() //nolint:gosec
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 127 {
+		t.Fatalf("sh -c %q = %v, want 127: no program named FOO=bar", inner, err)
 	}
 }
 
@@ -239,6 +251,44 @@ func TestRun_UploadURL(t *testing.T) {
 	}
 	if receivedToken != "Bearer tok-abc" {
 		t.Errorf("Authorization = %q, want 'Bearer tok-abc'", receivedToken)
+	}
+}
+
+// TestRun_UploadURLTakesPrecedenceOverOutDir: given both, the recording goes up and no unmasked copy is made in the
+// out-dir, whoever built the argv.
+func TestRun_UploadURLTakesPrecedenceOverOutDir(t *testing.T) {
+	var received atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		received.Store(true)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	dstDir := t.TempDir()
+	args := []string{
+		"-cast-dir", t.TempDir(),
+		"-run", "run-both",
+		"-asciinema", "definitely-not-a-real-binary-xyz",
+		"-upload-url", srv.URL + "/recording",
+		"-out-dir", dstDir,
+		"--", "echo", "wardyn-both",
+	}
+	if err := run(args); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if !received.Load() {
+		t.Error("the recording was not uploaded")
+	}
+	if entries, err := os.ReadDir(dstDir); err != nil || len(entries) != 0 {
+		t.Errorf("out-dir holds %v (%v), want nothing: an unmasked copy beside the masked upload", entries, err)
+	}
+}
+
+// TestUploadTransportIgnoresTheProxyEnvironment: the upload goes straight to the run proxy's local route, never
+// through HTTP_PROXY, where the proxy would take it as a forward request and deny it.
+func TestUploadTransportIgnoresTheProxyEnvironment(t *testing.T) {
+	if tr := uploadTransport(); tr.Proxy != nil {
+		t.Fatal("the upload transport consults the proxy environment: a NO_PROXY that does not name the proxy host loses the recording")
 	}
 }
 
@@ -470,6 +520,64 @@ func TestRunAsciinemaForwardsTermination(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the child was still recording 10 s after SIGTERM: it was not forwarded")
+	}
+}
+
+// An asciinema that exits 0 on a forwarded SIGTERM before the agent's shell wrote its code reports the termination,
+// 128+15, never asciinema's own 0: the agent was ended, not finished.
+func TestRunAsciinemaReportsAForwardedTerminationItSwallowed(t *testing.T) {
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "asciinema")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\ntrap 'exit 0' TERM\nkill -TERM $PPID\nsleep 30 &\nwait\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	absorb := make(chan os.Signal, 1)
+	signal.Notify(absorb, syscall.SIGTERM)
+	defer signal.Stop(absorb)
+	code, err := runAsciinema(fake, filepath.Join(dir, "r.cast"), []string{"true"}, os.Stdout)
+	if err != nil {
+		t.Fatalf("runAsciinema: %v", err)
+	}
+	if want := 128 + int(syscall.SIGTERM); code != want {
+		t.Fatalf("exit code = %d, want %d", code, want)
+	}
+}
+
+// TestRun_NoDeliveryKeepsTheAgentExit: with no -out-dir, no -upload-url and no copy, the agent's own non-zero exit
+// is still the recorder's, not asciinema's 0.
+func TestRun_NoDeliveryKeepsTheAgentExit(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-cast-dir", t.TempDir(), "-run", "run-1", "-asciinema", writeStub(t), "--", "sh", "-c", "exit 5"}
+	c := exec.Command(exe, "-test.run=^TestRecHelper$") //nolint:gosec
+	c.Env = append(os.Environ(), "WARDYN_REC_TEST_ARGS="+strings.Join(args, "\x1f"))
+	out, err := c.CombinedOutput()
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 5 {
+		t.Fatalf("recorder exit = %v, want the agent's 5\n%s", err, out)
+	}
+}
+
+// The no-asciinema fallback passes a SIGTERM aimed at wardyn-rec on to the agent too, so recordToLog returns and the
+// log can be delivered instead of wardyn-rec dying with nothing uploaded.
+func TestRecordToLogForwardsTermination(t *testing.T) {
+	absorb := make(chan os.Signal, 1)
+	signal.Notify(absorb, syscall.SIGTERM)
+	defer signal.Stop(absorb)
+	done := make(chan logRun, 1)
+	go func() {
+		res, _ := recordToLog(filepath.Join(t.TempDir(), "r.log"), []string{"sh", "-c", "kill -TERM $PPID; exec sleep 30"}, nil, nil)
+		done <- res
+	}()
+	select {
+	case res := <-done:
+		if want := 128 + int(syscall.SIGTERM); res.code != want {
+			t.Fatalf("exit code = %d, want %d", res.code, want)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the agent was still running 10 s after SIGTERM: it was not forwarded")
 	}
 }
 

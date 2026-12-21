@@ -20,12 +20,12 @@
 //     An asciinema cast goes up in parts while it records
 //     (tail.go); a .log goes up in one request at exit.
 //
-// -upload-url takes precedence. The control plane's launcher (RecorderArgv,
+// -upload-url takes precedence: given both, wardyn-rec ignores -out-dir and
+// says so. The control plane's launcher (RecorderArgv,
 // internal/runner/sandbox.go) never passes both: when an upload URL is offered
 // it suppresses -out-dir, so no unmasked cast reaches a path the API serves;
-// -out-dir is only the fallback when no upload URL exists. Setting both by
-// hand is a masking bypass, not a supported mode. If neither is set the
-// recording is left in -cast-dir (the original behavior).
+// -out-dir is only the fallback when no upload URL exists. If neither is set
+// the recording is left in -cast-dir (the original behavior).
 //
 // Usage:
 //
@@ -39,7 +39,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -147,6 +146,12 @@ func run(args []string) error {
 	if *runID == "" {
 		return fmt.Errorf("-run is required")
 	}
+	if *uploadURL != "" && *outDir != "" {
+		// -upload-url takes precedence (package doc): the out-dir copy is unmasked, so it is never made beside the
+		// masked upload, whoever built this argv.
+		warnBestEffort("wardyn-rec: -out-dir is ignored when -upload-url is set; the recording goes up masked and is not copied unmasked")
+		*outDir = ""
+	}
 	if err := os.MkdirAll(*castDir, 0o750); err != nil {
 		return fmt.Errorf("create cast dir: %w", err)
 	}
@@ -163,17 +168,14 @@ func run(args []string) error {
 
 	// Determine recording mode and output path.
 	if path, err := exec.LookPath(*asciinemaBin); err == nil {
-		// asciinema path: exec replaces this process, so we must capture the
-		// cast to a file first and post-process it via a wrapper. Instead of
-		// using syscall.Exec (which never returns), we run asciinema as a
-		// child when delivery options are set so we can upload afterwards.
+		// asciinema path: asciinema runs as a child, never exec'd in this
+		// process's place, so the cast can be delivered afterwards and the
+		// agent's own exit code (the sidecar runAsciinema reads) is the one
+		// this process exits with — asciinema's own is 0 whatever the agent
+		// returned, even when there is nothing to deliver.
 		cast := castFile(*castDir, *runID)
 		if err := removeStaleRecording(cast); err != nil {
 			return err
-		}
-		if *outDir == "" && *uploadURL == "" && !copyOut && !*recordingOnly {
-			// No delivery and no copy: original fast-path — exec asciinema directly.
-			return execAsciinema(path, cast, agentArgv)
 		}
 		// In copy mode asciinema's own stdout is the null device, so nothing it writes can double the copy. The copy
 		// writes its marker line before the uploader starts (startStdoutCopy waits for it, within a bound), so no other
@@ -281,7 +283,12 @@ func recordPlainLog(log string, o plainLogOpts) error {
 	return deliverThenExit(log, o.outDir, upload, exitCode, finishCopy)
 }
 
-// deliverAndExit runs best-effort delivery of the finished recording, then
+// deliverAndExit is deliverThenExit with no stdout copy to close.
+func deliverAndExit(srcPath, outDir string, upload func() error, exitCode int) error {
+	return deliverThenExit(srcPath, outDir, upload, exitCode, func() {})
+}
+
+// deliverThenExit runs best-effort delivery of the finished recording, then
 // propagates the AGENT's exit code. Delivery MUST run before we propagate the
 // exit code: a failed copy/upload (e.g. the proxy denies the brokered:recording
 // route in host-mode) is a recording problem, not a task failure — log it and
@@ -289,11 +296,8 @@ func recordPlainLog(log string, o plainLogOpts) error {
 // agent run because the recording could not be copied/uploaded. deliver() is a
 // no-op when neither -out-dir nor -upload-url is set, so this is safe to call
 // unconditionally (os.Exit only for a non-zero agent exit).
-func deliverAndExit(srcPath, outDir string, upload func() error, exitCode int) error {
-	return deliverThenExit(srcPath, outDir, upload, exitCode, func() {})
-}
-
-// deliverThenExit is deliverAndExit with closeCopy run after delivery and before the exit, so the diagnostics of
+//
+// closeCopy runs after delivery and before the exit, so the diagnostics of
 // delivery are written ahead of the closing line of the stdout copy. They are best effort: one stderr has not taken
 // within diagWait may still land after that line, and a reader then takes the output as incomplete.
 func deliverThenExit(srcPath, outDir string, upload func() error, exitCode int, closeCopy func()) error {
@@ -322,16 +326,6 @@ func removeStaleRecording(cast string) error {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove stale recording file: %w", err)
 		}
-	}
-	return nil
-}
-
-// execAsciinema replaces the current process with asciinema (no return on
-// success). Used when no post-recording delivery is needed.
-func execAsciinema(asciinemaPath, cast string, agentArgv []string) error {
-	argv := buildAsciinemaArgv(asciinemaPath, cast, agentArgv)
-	if err := syscall.Exec(asciinemaPath, argv, os.Environ()); err != nil {
-		return fmt.Errorf("exec asciinema: %w", err)
 	}
 	return nil
 }
@@ -368,10 +362,14 @@ func runAsciinema(asciinemaPath, cast string, agentArgv []string, stdout io.Writ
 		return 0, fmt.Errorf("asciinema: %w", err)
 	}
 	waited := make(chan struct{})
+	var forwarded atomic.Int32 // the last termination passed on, 0 for none
 	go func() {
 		for {
 			select {
 			case sig := <-forward:
+				if s, ok := sig.(syscall.Signal); ok {
+					forwarded.Store(int32(s))
+				}
 				_ = cmd.Process.Signal(sig)
 			case <-waited:
 				return
@@ -388,13 +386,18 @@ func runAsciinema(asciinemaPath, cast string, agentArgv []string, stdout io.Writ
 	}
 	// No fresh sidecar (e.g. the shell died before the trailer ran, or asciinema
 	// refused to start): return asciinema's own exit code, which at least
-	// catches a hard recorder failure.
+	// catches a hard recorder failure, or a forwarded termination's.
 	if runErr != nil {
 		var exitErr *exec.ExitError
 		if errors.As(runErr, &exitErr) {
 			return exitCodeOf(exitErr), nil
 		}
 		return 0, fmt.Errorf("asciinema: %w", runErr)
+	}
+	// asciinema ended cleanly on a termination passed on to it before the agent's shell wrote its code: the agent
+	// was ended, not finished, so report the shell's 128+signal rather than asciinema's 0.
+	if sig := forwarded.Load(); sig != 0 {
+		return 128 + int(sig), nil
 	}
 	return 0, nil
 }
@@ -518,6 +521,11 @@ func recordToLog(logPath string, agentArgv []string, stdout, stderr io.Writer) (
 	cmd := exec.Command(agentArgv[0], agentArgv[1:]...) //nolint:gosec
 	cmd.Stdin = os.Stdin
 	cmd.Stdout, cmd.Stderr = outPipe.w, errPipe.w
+	// A termination aimed at wardyn-rec reaches the agent too, as on the asciinema path, so the agent ends and the log
+	// is delivered; without this wardyn-rec dies first and nothing of the run is uploaded.
+	forward := make(chan os.Signal, 1)
+	signal.Notify(forward, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(forward)
 	runErr := cmd.Start()
 	// The agent holds its own copies of the write ends; ours must go for the pipes to reach their end.
 	_ = outPipe.w.Close()
@@ -525,7 +533,19 @@ func recordToLog(logPath string, agentArgv []string, stdout, stderr io.Writer) (
 		_ = errPipe.w.Close()
 	}
 	if runErr == nil {
+		waited := make(chan struct{})
+		go func() {
+			for {
+				select {
+				case sig := <-forward:
+					_ = cmd.Process.Signal(sig)
+				case <-waited:
+					return
+				}
+			}
+		}()
 		runErr = cmd.Wait()
+		close(waited)
 	}
 	close(exited) // no hand-over to a mirror waits from here on: the log takes the rest of the pipe at disk speed
 	pipeBound, cancelPipe := context.WithTimeout(context.Background(), agentPipeWait)
@@ -791,8 +811,8 @@ func warnBestEffort(msg string) {
 	}
 }
 
-// deliver copies/uploads the finished recording file. Both modes may be active;
-// upload is nil when there is no -upload-url.
+// deliver copies/uploads the finished recording file. run never sets both
+// (-upload-url takes precedence); upload is nil when there is no -upload-url.
 func deliver(srcPath, outDir string, upload func() error) error {
 	var errs []string
 
@@ -825,16 +845,9 @@ func copyToDir(srcPath, dstDir string) error {
 	return store.SaveRecordingFile(context.Background(), filepath.Base(srcPath), src)
 }
 
-// uploadCast PUTs the recording file to uploadURL with Bearer auth. The server
-// is expected to return 2xx on success. It makes one attempt; the delivery at
-// exit retries it (retryFinal).
-//
-// The transport is a clone of http.DefaultTransport (keeping its
-// proxy-from-environment semantics — the upload URL is the sandbox's own
-// proxy route, e.g. http://wardyn-proxy:3128/wardyn/v1/recordings/<runID>,
-// which must still honour HTTP_PROXY/NO_PROXY the same as every other
-// sandbox egress call) with a bounded DialContext, plus a bounded overall
-// client Timeout — see uploadDialTimeout/uploadClientTimeout's doc.
+// uploadCast PUTs the recording file to uploadURL with Bearer auth (putBody).
+// The server is expected to return 2xx on success. It makes one attempt; the
+// delivery at exit retries it (retryFinal).
 func uploadCast(srcPath, uploadURL, runToken string) error {
 	data, err := os.ReadFile(srcPath)
 	if err != nil {
@@ -906,9 +919,7 @@ func putCast(data []byte, uploadURL, runToken string, finalPart int) error {
 // a plain log rather than a cast, so the server does not have to guess from its first bytes. finalPart,
 // when above 0, is this upload's part number and marks it as the last (recording.FinalHeader).
 func putBody(body io.Reader, n int64, uploadURL, runToken string, plainLog bool, finalPart int) error {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.DialContext = (&net.Dialer{Timeout: uploadDialTimeout}).DialContext
-	client := &http.Client{Timeout: uploadTimeout(int(n)), Transport: transport}
+	client := &http.Client{Timeout: uploadTimeout(int(n)), Transport: uploadTransport()}
 	req, err := http.NewRequest(http.MethodPut, uploadURL, body)
 	if err != nil {
 		return fmt.Errorf("build request: %w", err)
