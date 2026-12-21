@@ -75,8 +75,8 @@ type RetainedRunErasureStore interface {
 	// blanked here, and a later batch writes that run's tombstone with no creator (DeleteExpiredRuns).
 	BlankRunTombstoneCreators(ctx context.Context, createdBy string, runIDs []uuid.UUID) (int, error)
 	// MarkRunRecordingsErased records, durably, that runIDs' recordings are being erased (recording_erasures, the
-	// recording fence) and that their deletion is still owed (recording_erasure_pending), under a share lock on
-	// each run row still kept. While the deletion is owed, a retention batch keeps the creator on the run's
+	// recording fence) and that their deletion is still owed (recording_erasure_pending), under a no-key-update lock
+	// on each run row still kept. While the deletion is owed, a retention batch keeps the creator on the run's
 	// tombstone, so a retry of a pass whose deletion failed still finds the run by its creator. A failure hint
 	// quoting a run's recording (ModelAccessHintLead) becomes ModelAccessHintUnquoted in the same transaction.
 	MarkRunRecordingsErased(ctx context.Context, runIDs []uuid.UUID) error
@@ -252,9 +252,11 @@ func (s PG) MarkRunRecordingsErased(ctx context.Context, runIDs []uuid.UUID) err
 		return fmt.Errorf("store: mark recordings erased: %w", err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // committed transaction is closed
-	// A share lock, not key-share: a hint write quoting the recording (SetRunFailureHintQuotingRecording) waits
-	// for this transaction, then reads the fence, so no quote lands after the strip below has passed its run.
-	if _, err := tx.Exec(ctx, `SELECT id FROM agent_runs WHERE id = ANY($1) ORDER BY id FOR SHARE`, runIDs); err != nil {
+	// No-key-update, not key-share: a hint write quoting the recording (SetRunFailureHintQuotingRecording) waits
+	// for this transaction, then reads the fence, so no quote lands after the strip below has passed its run. It
+	// conflicts with itself, so two passes over the same run take turns, in id order, instead of both holding a
+	// share lock that each one's strip then waits on.
+	if _, err := tx.Exec(ctx, `SELECT id FROM agent_runs WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE`, runIDs); err != nil {
 		return fmt.Errorf("store: mark recordings erased: lock runs: %w", err)
 	}
 	keys := make([]string, len(runIDs))
