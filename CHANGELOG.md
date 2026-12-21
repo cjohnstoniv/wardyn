@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Before you upgrade
+
+- **Helm chart: from 0.12.0-rc.1 through rc.4, every cluster-scoped name gets a hash on upgrade.** The admission policies and bindings, the warm-pool PriorityClass, and the RuntimeClass ClusterRole and binding are now named `<namespace>-<fullname>-<hash>-<suffix>`, where `<hash>` is the first 8 characters of the SHA-256 of `<namespace>/<fullname>`, and `WARDYN_K8S_ADOPTION_POLICY_PREFIX` and the ClusterRole's `resourceNames` follow. Namespace `a-b` with release `c` and namespace `a` with release `b-c` used to render the same names. A name you set in `k8s.warmPoolPriorityClass.name` is kept. After `helm upgrade`, check that no object under an old name remains, and delete any that does. See the chart README's upgrade note.
+
 ### Corrections to the 0.11.3 notes
 
 - Correction to the 0.11.3 notes on the Kubernetes per-class NetworkPolicy canary: the notes said a class is offered only once its canary proves NetworkPolicy enforced. A class stays offered until a finished check refuses new sandboxes, so it is offered before its first check finishes. A create of a sandbox of that class waits for that check and is refused unless the check proves NetworkPolicy enforced on the class's own nodes. With `WARDYN_K8S_ALLOW_UNENFORCED_NETPOL` set, a class whose check found it not enforced still starts plain sandboxes; with `WARDYN_K8S_ACK_AMBIENT_DEFAULT_DENY`, an acknowledged class still does. Neither applies with the agent-sandbox runtime.
