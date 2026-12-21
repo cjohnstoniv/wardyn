@@ -61,7 +61,7 @@ AGE_FILE="${MANAGED_DIR}/age.key"
 SITE_CONFIG="${MANAGED_DIR}/site-config.json"
 
 [ -f "${ENV_FILE}" ] || die "wardyn-desktop.sh: ${ENV_FILE} not found — MDM has not delivered the envelope yet (docs/DESKTOP.md)"
-[ -f "${AGE_FILE}" ] || die "wardyn-desktop.sh: ${AGE_FILE} not found — run install.sh first (it mints the per-device key; MDM must never supply this one)"
+[ -s "${AGE_FILE}" ] || die "wardyn-desktop.sh: ${AGE_FILE} not found or empty — run install.sh first (it mints the per-device key; MDM must never supply this one)"
 
 # The MDM-shipped envelope files decide what this root process runs: the
 # images and socket in wardyn.env, the run ceiling in policy.json, the network

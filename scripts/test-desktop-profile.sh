@@ -513,6 +513,13 @@ md="$(f185_fixture 0600)"; f185_run "${md}" >/dev/null
   || fail "a root-owned 0600 secret.env was NOT sourced — the audit-sink bearer token and OIDC client secret never reach the stack (F185)"
 echo "test-desktop-profile: secret.env trust-boundary invariants PASS"
 
+# An empty age.key would hand wardynd an empty WARDYN_AGE_KEY, which boots on a
+# per-boot key that cannot decrypt anything after a restart.
+md="$(f185_fixture 0600)"; : > "${md}/age.key"; out="$(f185_run "${md}")"
+printf '%s' "${out}" | grep -q 'not found or empty' \
+  || fail "wardyn-desktop.sh did not refuse an empty ${md}/age.key: $(printf '%s' "${out}" | tail -1)"
+echo "test-desktop-profile: empty age.key refusal PASS"
+
 # 4. The other MDM envelope files the launcher acts on as root (wardyn.env,
 #    policy.json, site-config.json) get the same owner and write rule: one
 #    another account can write is refused before anything is sourced or run;
