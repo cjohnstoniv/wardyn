@@ -19,10 +19,13 @@ type Recorder interface {
 	Record(ctx context.Context, ev types.AuditEvent) error
 }
 
-// ErrSpooled marks a Record whose store write failed while the event was kept
-// in the durable local spool, which drains it into the store once the store
-// answers. The error also wraps the store's own. A caller that must know its
-// event was accepted (not lost) treats ErrSpooled as accepted.
+// ErrSpooled marks a Record whose event is held in the durable local spool,
+// which drains it into the store once it can. Usually the store write failed
+// and the error also wraps the store's own. A sealing recorder (cmd/wardynd)
+// also answers an error that matches ErrSpooled for a row it spooled while the
+// row's subject key could not be had: no store write was attempted, so there
+// is no store error inside it. A caller that must know its event was accepted
+// (not lost) treats ErrSpooled as accepted.
 var ErrSpooled = errors.New("audit: the store write failed and the event is held in the local spool")
 
 // Sink streams recorded events to an external destination. Sinks must not
