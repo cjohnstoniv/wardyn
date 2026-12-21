@@ -5,6 +5,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -129,5 +130,40 @@ func TestLocalAttachOffOpensNoSocket(t *testing.T) {
 	}
 	if f := newServeCommand(nil).Flags().Lookup("local-attach"); f == nil || f.DefValue != "on" {
 		t.Fatalf("--local-attach flag = %+v", f)
+	}
+}
+
+// flakyListener fails its first Accept with a transient error, then hands out conn, then is closed.
+type flakyListener struct {
+	net.Listener
+	calls int
+	conn  net.Conn
+}
+
+func (f *flakyListener) Accept() (net.Conn, error) {
+	f.calls++
+	switch f.calls {
+	case 1:
+		return nil, errors.New("accept: too many open files")
+	case 2:
+		return f.conn, nil
+	}
+	return nil, net.ErrClosed
+}
+
+// TestLocalAttachAcceptSurvivesATransientError: an accept error that is not a close (EMFILE) does not end the
+// socket's accept loop, which nothing would restart; the next connection is still admitted.
+func TestLocalAttachAcceptSurvivesATransientError(t *testing.T) {
+	served := make(chan struct{}, 1)
+	client, server := net.Pipe()
+	defer client.Close()
+	l := &localSocket{serve: func(net.Conn) { served <- struct{}{} },
+		peerUID: func(net.Conn) (uint32, error) { return uint32(os.Geteuid()), nil }}
+	ln := &flakyListener{conn: server}
+	l.accept(ln)
+	select {
+	case <-served:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("after %d accepts the connection was never served: the loop ended on the transient error", ln.calls)
 	}
 }
