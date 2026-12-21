@@ -1342,12 +1342,14 @@ jobs:
           [ -n "${KEY}" ] || { echo "::error::-gen-age-key produced no key"; exit 1; }
           printf '%s\n' "${KEY}" | sudo tee /etc/wardyn/age.key >/dev/null
           sudo chmod 0600 /etc/wardyn/age.key
-          # examples/policies/demo.json is the SAME ceiling the base compose
-          # file falls back to on its own (CC1, works with no gVisor) — using
-          # it here means "managed ceiling" and "what a plain runner enforces"
-          # are the same file, so a real difference is a real bug, not a
-          # CI-environment artifact.
-          sudo cp examples/policies/demo.json /etc/wardyn/policy.json
+          # examples/policies/demo.json is the ceiling the base compose file
+          # falls back to on its own (CC1, works with no gVisor), so the managed
+          # copy starts from it and a real difference is a real bug, not a
+          # CI-environment artifact. The managed copy also carries one extra
+          # allowed domain, so the /policies/default diff below fails when
+          # wardynd read the built-in fallback instead of this file.
+          jq '.allowed_domains += ["managed-envelope.example.com"]' examples/policies/demo.json \
+            | sudo tee /etc/wardyn/policy.json >/dev/null
           # The envelope ships BOTH image pins uncommented, as a real fleet must
           # (an unset WARDYN_PROXY_IMAGE makes every run's egress sidecar
           # unresolvable on a laptop). Their @sha256:REPLACE_ME placeholders are
