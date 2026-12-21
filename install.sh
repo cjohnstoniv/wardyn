@@ -369,10 +369,11 @@ fi
 PREV_ENV=""; PREV_COMPOSE=""; COMPOSE_ABSENT=""; KEEP_PREV=""
 trap '[ -n "${KEEP_PREV}" ] || rm -f "${PREV_ENV}" "${PREV_COMPOSE}"' EXIT
 if [ -f .env ]; then
-  PREV_ENV=$(mktemp .env.prev.XXXXXX) && cp -p .env "${PREV_ENV}" || die "could not keep a copy of ${HOME_DIR}/.env"
+  PREV_ENV=$(mktemp .env.prev.XXXXXX) || die "could not keep a copy of ${HOME_DIR}/.env"
+  cp -p .env "${PREV_ENV}" || die "could not keep a copy of ${HOME_DIR}/.env"
   if [ -f docker-compose.yaml ]; then
-    PREV_COMPOSE=$(mktemp docker-compose.prev.XXXXXX) && cp -p docker-compose.yaml "${PREV_COMPOSE}" \
-      || die "could not keep a copy of ${HOME_DIR}/docker-compose.yaml"
+    PREV_COMPOSE=$(mktemp docker-compose.prev.XXXXXX) || die "could not keep a copy of ${HOME_DIR}/docker-compose.yaml"
+    cp -p docker-compose.yaml "${PREV_COMPOSE}" || die "could not keep a copy of ${HOME_DIR}/docker-compose.yaml"
   else
     COMPOSE_ABSENT=1
   fi
