@@ -858,8 +858,8 @@ func (c *Client) ListGovernanceChanges(ctx context.Context, state string) ([]Gov
 
 // ListGovernanceChangesPage is ListGovernanceChanges plus the server's
 // X-Wardyn-Truncated signal: truncated=true means the server returned only the
-// newest changes it caps the list at. The route takes no offset, so state is
-// the only way to narrow it.
+// newest changes it caps the list at. The route takes no offset; of its
+// filters, this method exposes only state.
 func (c *Client) ListGovernanceChangesPage(ctx context.Context, state string) (out []GovernanceChange, truncated bool, err error) {
 	path := "/api/v1/governance/changes"
 	if state != "" {
