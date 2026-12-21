@@ -671,6 +671,16 @@ const maxErrBody = 2048
 // the held change, payload and diff included, which can pass maxErrBody.
 const maxPendingErrBody = 1 << 20
 
+// cappedAPIError is NewAPIError over a refusal body read up to maxPendingErrBody, with Body then cut to
+// maxErrBody: the envelope's reason, policy and message are parsed from the whole body first.
+func cappedAPIError(status int, raw []byte) *APIError {
+	apiErr := NewAPIError(status, raw)
+	if len(apiErr.Body) > maxErrBody {
+		apiErr.Body = apiErr.Body[:maxErrBody]
+	}
+	return apiErr
+}
+
 // newRequest builds an authenticated request against the control plane. Every
 // method routes through it, so the auth/principal headers have ONE owner (the
 // raw-stream methods must not hand-copy them).
