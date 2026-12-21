@@ -367,8 +367,8 @@ func TestCAVerify_NamesTheSigner(t *testing.T) {
 		t.Fatalf("add: %v\n%s", err, o)
 	}
 	out.Reset()
-	if err := caVerify(&out, srv.URL); err != nil || !strings.Contains(out.String(), "this connection is intercepted by CN=Corp Inspection Root") ||
-		!strings.Contains(out.String(), "heuristic") {
+	if err := caVerify(&out, srv.URL); err != nil || !strings.Contains(out.String(), "the organisation's CA CN=Corp Inspection Root") ||
+		!strings.Contains(out.String(), "either intercepts this connection or issued the server's own certificate") {
 		t.Fatalf("through the anchor: %v\n%s", err, out.String())
 	}
 }

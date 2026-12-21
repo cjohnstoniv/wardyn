@@ -399,8 +399,8 @@ func caVerify(out io.Writer, target string) error {
 		return nil
 	}
 	chain := resp.TLS.VerifiedChains[0]
-	fmt.Fprintf(out, "signed by: the organisation's CA, added with `wardyn ca add`: this connection is intercepted by %s\n", chain[len(chain)-1].Subject)
-	fmt.Fprintln(out, "(interception is a heuristic: the chain verifies only through a root that is not a system root)")
+	fmt.Fprintf(out, "signed by: the organisation's CA %s, added with `wardyn ca add`: it either intercepts this connection or issued the server's own certificate\n", chain[len(chain)-1].Subject)
+	fmt.Fprintln(out, "(which of the two is not known: the chain verifies only through a root that is not a system root)")
 	return nil
 }
 
