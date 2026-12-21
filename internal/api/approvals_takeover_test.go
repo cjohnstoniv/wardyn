@@ -457,6 +457,62 @@ func vmDesktopFixture(t *testing.T, kind types.MachineKind, declare bool, rule t
 	return f
 }
 
+// dataOutReads counts the run reads the data_out rule makes (storedRunDataOut reads the run's row only for a store
+// that keeps the column).
+type dataOutReads struct {
+	*takeoverUnitStore
+	reads int
+}
+
+func (s *dataOutReads) RaiseRunDataOut(context.Context, uuid.UUID, types.TransferRule) error {
+	return nil
+}
+
+func (s *dataOutReads) GetRun(ctx context.Context, id uuid.UUID) (types.AgentRun, error) {
+	s.reads++
+	return s.takeoverUnitStore.GetRun(ctx, id)
+}
+
+// The take over surface reads the run's data_out rule only to decide whether a desktop app under another name is
+// open: a run that declares novnc, or no desktop app, enters what it enters without that read.
+func TestTakeover_SurfaceReadsDataOutOnlyForAnotherDesktop(t *testing.T) {
+	spec := func(apps ...types.UIApp) []byte {
+		data, err := json.Marshal(effectivePolicyDatum{RunPolicySpec: types.RunPolicySpec{DataOut: types.TransferAllowed, UIApps: apps}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	novnc := types.UIApp{Name: "novnc", Port: 6080}
+	desk := types.UIApp{Name: "desk", Port: 6081, Kind: types.UIAppKindDesktop}
+	for _, tc := range []struct {
+		name      string
+		data      []byte
+		want, app string
+		reads     int
+	}{
+		{"novnc only", spec(novnc), "desktop", "novnc", 0},
+		{"another desktop listed before novnc", spec(desk, novnc), "desktop", "novnc", 0},
+		{"no desktop app", spec(types.UIApp{Name: "web", Port: 8080}), "terminal", "", 0},
+		{"another desktop only", spec(desk), "desktop", "desk", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTakeoverFixture(t, false)
+			f.srv.cfg.UIListenAddr, f.srv.cfg.UISessionKey = ":8081", make([]byte, 32)
+			st := &dataOutReads{takeoverUnitStore: &takeoverUnitStore{authzStore: f.srv.cfg.Store.(*authzStore),
+				events: []types.AuditEvent{{Action: "run.policy.resolve", Data: tc.data}}}}
+			f.srv.cfg.Store = st
+			run := types.AgentRun{ID: f.run, CreatedBy: takeoverOwnerSub, State: types.RunRunning}
+			if got, app := f.srv.takeoverSurface(context.Background(), run); got != tc.want || app != tc.app {
+				t.Fatalf("takeoverSurface = %q, %q, want %q, %q", got, app, tc.want, tc.app)
+			}
+			if st.reads != tc.reads {
+				t.Errorf("data_out run reads = %d, want %d", st.reads, tc.reads)
+			}
+		})
+	}
+}
+
 // TestTakeover_ResponseCarriesTheApp: the take over answer names the UI app the desktop surface enters, on the wire,
 // not only through takeoverSurface.
 func TestTakeover_ResponseCarriesTheApp(t *testing.T) {
