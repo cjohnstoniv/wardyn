@@ -558,7 +558,7 @@ func (s *Server) resolveCreateRunImage(ctx context.Context, req createRunRequest
 		image, origin = built.Ref, imageOriginMember
 		s.recordAudit(ctx, s.auditEvent(&runID, types.ActorSystem, "wardynd", "run.build",
 			runID.String(), "success", mustJSON(buildSuccessData(reusedFields(map[string]any{
-				"byoi_base": req.Image, "image": built.Ref,
+				"byoi_base": shown, "image": built.Ref,
 			}, reused), built.ID))))
 	case req.DevcontainerRepo != "" && s.cfg.ImageBuilder != nil:
 		outTag := "wardyn-devcontainer/" + runID.String() + ":latest"

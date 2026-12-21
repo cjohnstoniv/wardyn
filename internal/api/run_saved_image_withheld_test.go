@@ -4,6 +4,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
@@ -105,6 +106,52 @@ func TestCreateRun_SavedImageFailureNamesNoReference(t *testing.T) {
 			}
 			if tc.hide != "" && !tc.noBuilder && tc.ws.BaseImage.Kind != types.BaseImageKindPrewrapped && !strings.Contains(logs.String(), "pull access denied for ghcr.io/acme/base") {
 				t.Errorf("log %q lost the builder's error", logs.String())
+			}
+		})
+	}
+}
+
+// TestCreateRun_SavedImageSuccessNamesNoReference: a launch whose image a workspace saved wraps it, and its run.build
+// success row names the saved base image as its failure rows do, never the reference, while the build and the
+// workspace's stored record keep the reference itself. An image the caller named stays named.
+func TestCreateRun_SavedImageSuccessNamesNoReference(t *testing.T) {
+	savedTag := types.Workspace{ID: uuid.New(), BaseImage: &types.WorkspaceBaseImage{Kind: "custom", Image: savedTagRef}}
+	for _, tc := range []struct {
+		name string
+		req  createRunRequest
+		hide string // the reference the row may not carry
+		want string // the row must carry it
+	}{
+		{"policy-carried workspace image", createRunRequest{Agent: "claude-code"}, savedTagRef, workspaceSavedImage},
+		{"workspace image seeded into the request", createRunRequest{Agent: "claude-code", Image: savedTagRef}, savedTagRef, workspaceSavedImage},
+		{"caller's own image", createRunRequest{Agent: "claude-code", Image: "ghcr.io/acme/mine:2"}, "", "ghcr.io/acme/mine:2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			st := &pinStore{createDetachStore: newCreateDetachStore()}
+			b := &pinRecordingBuilder{}
+			cfg := baseTestConfig(h, st)
+			cfg.ImageBuilder = b
+			run := newFinalizeRun()
+			run.State = types.RunPending
+			if _, err := st.CreateRun(t.Context(), run); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, failed := New(cfg).resolveCreateRunImage(t.Context(), tc.req, run, []types.Workspace{savedTag}); failed {
+				t.Fatal("the run failed")
+			}
+			row := string(waitForRecAudit(t, h.audit, run.ID, "run.build", "success").Data)
+			if !strings.Contains(row, tc.want) || (tc.hide != "" && strings.Contains(row, tc.hide)) {
+				t.Errorf("success row %s, want it to name %q and not %q", row, tc.want, tc.hide)
+			}
+			if got := b.wrapped(); len(got) != 1 || got[0] != cmp.Or(tc.req.Image, savedTagRef) {
+				t.Errorf("FinalizeBase bases = %q, want the reference itself", got)
+			}
+			st.wsMu.Lock()
+			rec := st.wsRecord
+			st.wsMu.Unlock()
+			if tc.req.Image == "" && (rec == nil || rec.Inputs.Base.Ref != savedTagRef || !strings.Contains(row, `"record_sha256"`)) {
+				t.Errorf("stored record %+v and row %s, want the record to keep the reference and the row its digest", rec, row)
 			}
 		})
 	}
