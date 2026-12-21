@@ -22,6 +22,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -1755,6 +1756,73 @@ func TestDesktopSignIns_AStalledReReadHoldsTheRecording(t *testing.T) {
 	if _, _, kept := storedVMRecording(t, h); kept != vmHandshake()+"\x02\x02" {
 		t.Errorf("recorded frames = %q, want only the handshake and the Bells once a re-read answered", kept)
 	}
+}
+
+// resumeGateRecorder passes every audit row to its recorder, except that once armed the next
+// desktop.recording.resume row waits for gate, after closing entered.
+type resumeGateRecorder struct {
+	audit.Recorder
+	mu            sync.Mutex
+	entered, gate chan struct{}
+}
+
+func (g *resumeGateRecorder) Record(ctx context.Context, ev types.AuditEvent) error {
+	g.mu.Lock()
+	entered, gate := g.entered, g.gate
+	if ev.Action == "desktop.recording.resume" {
+		g.entered, g.gate = nil, nil
+	} else {
+		entered, gate = nil, nil
+	}
+	g.mu.Unlock()
+	if entered != nil {
+		close(entered)
+		<-gate
+	}
+	return g.Recorder.Record(ctx, ev)
+}
+
+// A recheck that finds a re-read in flight just after that read answered unpaused, its release still
+// being written, does not hold the recording again on it: the hold is applied after the answer.
+func TestDesktopSignIns_AStalledHoldAfterTheAnswerIsNotReapplied(t *testing.T) {
+	d := newVMSignInDesktop(t, store.DesktopVMSignIns{Store: "memory"})
+	h := d.h
+	g := &resumeGateRecorder{Recorder: h.srv.cfg.Audit}
+	h.srv.cfg.Audit = g
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	v := openVMDesktop(t, ctx, h, d.dr)
+	entered, release := make(chan struct{}), make(chan struct{})
+	d.st.setOnRead(func(context.Context) func() {
+		d.st.setOnRead(nil)
+		close(entered)
+		<-release
+		return nil
+	})
+	unstall := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unstall)
+	stalled := d.startReread(t)
+	recvSlotEvent(t, entered, "the re-read reaching the store")
+	d.reread(t) // the next recheck finds it unanswered and holds
+	if !signInHeld(h.srv, h.run.ID) {
+		t.Fatal("a stream whose re-read stalled kept recording")
+	}
+	resuming, gate := make(chan struct{}), make(chan struct{})
+	open := sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(open)
+	g.mu.Lock()
+	g.entered, g.gate = resuming, gate
+	g.mu.Unlock()
+	unstall()
+	recvSlotEvent(t, resuming, "the answer's release writing its row")
+	late := d.startReread(t) // the read is still in flight: its release has not returned
+	open()
+	recvSlotEvent(t, stalled, "the stalled re-read's answer")
+	recvSlotEvent(t, late, "the late recheck")
+	if signInHeld(h.srv, h.run.ID) {
+		t.Fatal("a recheck decided before the answer held the recording again after it")
+	}
+	endVMDesktop(t, h, v, d.send)
 }
 
 // A re-read the store answers only after its deadline counts as unread, whatever it says: a pause may
