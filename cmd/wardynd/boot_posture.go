@@ -470,7 +470,7 @@ func validateBootPosture(f *bootFlags, posture tlsPosture) error {
 	if err := validateUISandboxFlags(f, posture); err != nil {
 		return err
 	}
-	if err := validateMetricsListenConfig(*f.metricsListen, *f.listen, *f.internalListen, *f.sshListen, *f.uiListen); err != nil {
+	if err := validateMetricsListenConfig(*f.metricsListen, *f.listen, boundInternalListen(*f.internalListen, *f.controlURL), *f.sshListen, *f.uiListen); err != nil {
 		return err
 	}
 	if err := validateSSHProxyCommand(*f.sshProxyCommand); err != nil {
