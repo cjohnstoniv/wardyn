@@ -6,9 +6,11 @@ run-name: ${{ inputs.dispatch_id && format('Nightly (full-stack e2e) [{0}]', inp
 
 # Heavy, Docker-dependent suites that are too slow for every PR: the live
 # security e2e (test/e2e/e2e.sh) and the docker-tagged report suite.
-# Runs nightly and on manual dispatch. Failures here are real regressions in the
-# end-to-end security invariants (L0 egress, metadata block, kill cascade,
-# brokered credentials, recording delivery).
+# Runs nightly and on manual dispatch. A failure in a watched lane (notify-new-lanes' needs) is a real
+# regression in the end-to-end security invariants (L0 egress, metadata block, kill cascade, brokered
+# credentials, recording delivery). e2e-live, the job that runs test/e2e/e2e.sh, is not watched: it carries
+# two known failures (see notify-new-lanes), is skipped for scope=candidate and is not in release.yml's
+# watched list, so its colour proves nothing and its FAIL lines must be read in the log.
 
 on:
   schedule:
