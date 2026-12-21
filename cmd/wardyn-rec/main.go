@@ -844,16 +844,9 @@ func copyToDir(srcPath, dstDir string) error {
 	return store.SaveRecordingFile(context.Background(), filepath.Base(srcPath), src)
 }
 
-// uploadCast PUTs the recording file to uploadURL with Bearer auth. The server
-// is expected to return 2xx on success. It makes one attempt; the delivery at
-// exit retries it (retryFinal).
-//
-// The transport is a clone of http.DefaultTransport (keeping its
-// proxy-from-environment semantics — the upload URL is the sandbox's own
-// proxy route, e.g. http://wardyn-proxy:3128/wardyn/v1/recordings/<runID>,
-// which must still honour HTTP_PROXY/NO_PROXY the same as every other
-// sandbox egress call) with a bounded DialContext, plus a bounded overall
-// client Timeout — see uploadDialTimeout/uploadClientTimeout's doc.
+// uploadCast PUTs the recording file to uploadURL with Bearer auth (putBody).
+// The server is expected to return 2xx on success. It makes one attempt; the
+// delivery at exit retries it (retryFinal).
 func uploadCast(srcPath, uploadURL, runToken string) error {
 	data, err := os.ReadFile(srcPath)
 	if err != nil {
@@ -914,6 +907,18 @@ func cutAtLine(f *os.File, keep int64) int64 {
 	return keep
 }
 
+// uploadTransport is a clone of http.DefaultTransport with a bounded DialContext (uploadDialTimeout's doc) and
+// Proxy: nil. The upload URL is the run proxy's own local route, e.g.
+// http://wardyn-proxy:3128/wardyn/v1/recordings/<runID>, which the proxy serves only for a request sent to it
+// directly; through HTTP_PROXY the same PUT would arrive in absolute form, take the forward path and be denied, so
+// the upload must never depend on NO_PROXY naming the proxy host (internal/sidecar's upload client says the same).
+func uploadTransport() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.DialContext = (&net.Dialer{Timeout: uploadDialTimeout}).DialContext
+	return transport
+}
+
 // putCast is uploadCast's request, shared with the tail uploader's parts. finalPart, when above 0, marks
 // this upload as the cast's last and names its part number (recording.FinalHeader).
 func putCast(data []byte, uploadURL, runToken string, finalPart int) error {
@@ -925,9 +930,7 @@ func putCast(data []byte, uploadURL, runToken string, finalPart int) error {
 // a plain log rather than a cast, so the server does not have to guess from its first bytes. finalPart,
 // when above 0, is this upload's part number and marks it as the last (recording.FinalHeader).
 func putBody(body io.Reader, n int64, uploadURL, runToken string, plainLog bool, finalPart int) error {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.DialContext = (&net.Dialer{Timeout: uploadDialTimeout}).DialContext
-	client := &http.Client{Timeout: uploadTimeout(int(n)), Transport: transport}
+	client := &http.Client{Timeout: uploadTimeout(int(n)), Transport: uploadTransport()}
 	req, err := http.NewRequest(http.MethodPut, uploadURL, body)
 	if err != nil {
 		return fmt.Errorf("build request: %w", err)

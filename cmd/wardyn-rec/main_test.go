@@ -273,6 +273,14 @@ func TestRun_UploadURLTakesPrecedenceOverOutDir(t *testing.T) {
 	}
 }
 
+// TestUploadTransportIgnoresTheProxyEnvironment: the upload goes straight to the run proxy's local route, never
+// through HTTP_PROXY, where the proxy would take it as a forward request and deny it.
+func TestUploadTransportIgnoresTheProxyEnvironment(t *testing.T) {
+	if tr := uploadTransport(); tr.Proxy != nil {
+		t.Fatal("the upload transport consults the proxy environment: a NO_PROXY that does not name the proxy host loses the recording")
+	}
+}
+
 // TestRun_UploadURL_ServerError pins that a failed recording upload is
 // non-fatal. The agent already ran, so wardyn-rec must not turn a delivery
 // error into a non-zero exit (which the runner would mis-map to RunFailed).
