@@ -6,7 +6,7 @@
 # Go module seeding, watched kind walks, write steps tied to a release tag ref, the guest agent's stamp). They sit in their own
 # file to keep test-repo-guards.sh under the file-size limit. Not run on its own: test-repo-guards.sh
 # sources it after guard 25, so these guards share its fail, bad, ok, REL, NIGHTLY and NOTIFY_EXEMPT.
-#  39. preflight-green refuses a release tag that does not name the tree's own version.
+#  40. preflight-green refuses a release tag that does not name the tree's own version.
 #  38. float-latest joins the alias writers' concurrency group only for a run that can write (#4316).
 #  37. release.yml checks each image SBOM's own scan for components before the lockfile merge.
 #  36. ci.yml's go legs build with the Makefile recipes' flags; one split directory.
@@ -479,10 +479,10 @@ else
     ok "float-latest joins the alias writers' group only for a final tag that is not a dry run (5 refs; plants caught: the shared group, a dash-only test)"
 fi
 
-# ── 39. a release tag must name the tree's own version before any job writes ─
+# ── 40. a release tag must name the tree's own version before any job writes ─
 # Every writing job needs preflight-green, and only the chart job compared the tag with anything, in
 # parallel with the image jobs. The step runs here against a throwaway tree: the matching tag passes, a
-# tag that is not the tree's Version fails (charts agreeing with it), and so does a chart whose version is not the tag.
+# tag that is not the tree's Version fails (charts agreeing with it), and so does either chart alone whose version is not the tag.
 tv_step='.jobs["preflight-green"].steps[] | select(.name == "Check the tag against the tree'"'"'s version")'
 tv_run="$(yq -r "$tv_step | .run" "$REL")"
 tv_if="$(yq -r "$tv_step | .if" "$REL")"
@@ -498,7 +498,10 @@ printf 'version: 1.2.4\n' | tee "$tv_dir/deploy/helm/wardyn/Chart.yaml" > "$tv_d
 ! tv_try v1.2.4 || tv_bad="$tv_bad version-differs"
 printf 'version: 1.2.3\n' > "$tv_dir/deploy/helm/wardyn/Chart.yaml"
 printf 'version: 1.2.2\n' > "$tv_dir/deploy/helm/wardyn-runnerd/Chart.yaml"
-! tv_try v1.2.3 || tv_bad="$tv_bad chart-differs"
+! tv_try v1.2.3 || tv_bad="$tv_bad runner-chart-differs"
+printf 'version: 1.2.2\n' > "$tv_dir/deploy/helm/wardyn/Chart.yaml"
+printf 'version: 1.2.3\n' > "$tv_dir/deploy/helm/wardyn-runnerd/Chart.yaml"
+! tv_try v1.2.3 || tv_bad="$tv_bad server-chart-differs"
 rm -rf "$tv_dir"
 if [ -n "$tv_bad" ]; then
     bad "$REL: preflight-green's 'Check the tag against the tree's version' step is missing or wrong ($tv_bad ): a tag that does not name internal/version's Version must stop the run before any image, chart or asset is written"
