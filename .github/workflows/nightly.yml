@@ -3368,7 +3368,8 @@ jobs:
   # a release lands in the images we shipped a week ago and no PR touches them.
   # It resolves the latest published release (prereleases included, drafts
   # excluded) and scans its six agent images from ghcr with ci.yml's STRICT
-  # policy: any CRITICAL, fixed or not, minus .trivyignore. Adopters mirror
+  # policy: any CRITICAL, fixed or not, minus .trivyignore (and, for agent-novnc-signin,
+  # .trivyignore.novnc-signin). Adopters mirror
   # through scanners that count a CRITICAL fixed in any Debian release, so a red
   # here means a patch release is due before one of them hits it.
   #
@@ -3493,7 +3494,7 @@ jobs:
             body=$(printf '%s\n' \
               "The published-image scan failed; see the run." \
               "" \
-              "The job strict-scans the latest published release's agent images (agent-base, agent-codex-cli, agent-aws-sso, agent-vscode, agent-novnc, agent-novnc-signin) for any CRITICAL, fixed or not, minus .trivyignore. A red run is either a finding or a scan failure (DB download, image pull, no release to resolve); the run log says which and names the image, package and CVE for a finding. A finding means a patch release is due." \
+              "The job strict-scans the latest published release's agent images (agent-base, agent-codex-cli, agent-aws-sso, agent-vscode, agent-novnc, agent-novnc-signin) for any CRITICAL, fixed or not, minus .trivyignore (and, for agent-novnc-signin, .trivyignore.novnc-signin). A red run is either a finding or a scan failure (DB download, image pull, no release to resolve); the run log says which and names the image, package and CVE for a finding. A finding means a patch release is due." \
               "" \
               "Failed in this run: ${failed:-no job reported failure}" \
               "" \
