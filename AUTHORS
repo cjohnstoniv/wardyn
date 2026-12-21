@@ -6,7 +6,9 @@
 # Certificate of Origin 1.1 (see CONTRIBUTING.md) for their contributions.
 #
 # Contributors retain copyright in their own contributions. There is no CLA and no
-# copyright assignment, which is why no single party can relicense this project.
+# copyright assignment, and every version released so far stays available under
+# Apache-2.0. LICENSING.md ("What can and cannot change later") separates
+# ownership, the grants already made, and what a derivative may carry.
 #
 # Add yourself in the same commit as your first contribution.
 
