@@ -583,8 +583,16 @@ func pickAccountRole(accessToken, region string, pin ssoPin) (accountID, roleNam
 // call — the token-capture upload — is the one that must go direct, and it does
 // not live here: it is sidecar.Upload, whose client sets Proxy: nil. That is
 // where the wardyn-aws-sso half of B11a-F13 landed.
+//
+// It follows no redirect: the portal answers these calls directly, and
+// net/http would replay the x-amz-sso_bearer_token header to whatever host a
+// redirect named (it drops only Authorization and Cookie across hosts). A 3xx
+// is a failed read, as internal/awssso's client treats it.
 func portalClient() *http.Client {
-	return &http.Client{Timeout: resolveTimeout}
+	return &http.Client{
+		Timeout:       resolveTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 }
 
 // verifyPin proves the admin's pin is reachable by THIS session before it is
