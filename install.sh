@@ -439,7 +439,9 @@ else
   # pointing at ghcr.io/<owner>/ are bumped, so an operator who REPOINTED a
   # known name at their own registry keeps that too; a published row the file
   # never had (0.6.x seeded no claude-code) is added.
-  images=$(env_get WARDYN_AGENT_IMAGES)
+  # A trailing ` # comment` on the line is not part of the map (compose drops it), so cut it
+  # before judging the shape; otherwise a working line is read as "not an object" and wiped.
+  images=$(env_get WARDYN_AGENT_IMAGES | sed 's/}[[:space:]]*#.*$/}/')
   case "$(printf '%s' "${images}" | tr -d '[:space:]')" in
     '{'*'}') ;;
     *) images='{}' ;;   # absent, or not an object at all — every row is missing

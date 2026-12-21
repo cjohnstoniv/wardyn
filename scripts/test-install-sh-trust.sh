@@ -504,6 +504,20 @@ if run_install "${d}/bin" "${d}/home"; then
   else pass "${t}"; fi
 else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
 
+# A trailing inline comment on the map line is not part of the map: the merge must still see an object,
+# not read the line as malformed and replace the operator's rows with the published three.
+t="T10b upgrade merges WARDYN_AGENT_IMAGES when the line ends in an inline comment"
+d="${WORK}/t10b"; upgrade_fixture "${d}" 'WARDYN_UP_PORT=8080' \
+  'WARDYN_AGENT_IMAGES={"claude-code":"registry.corp.example/team/agent-claude-code:1","vscode":"registry.corp.example/wardyn/agent-vscode:2.1"} # ours'
+if run_install "${d}/bin" "${d}/home"; then
+  v="$(env_val "${d}/home/.wardyn/.env" WARDYN_AGENT_IMAGES)"
+  if [[ "${v}" != *'"vscode":"registry.corp.example/wardyn/agent-vscode:2.1"'* ]]; then
+    fail "${t}" "the operator's vscode image was deleted: ${v}"
+  elif [[ "${v}" != *'"claude-code":"registry.corp.example/team/agent-claude-code:1"'* ]]; then
+    fail "${t}" "the operator's claude-code pin was replaced: ${v}"
+  else pass "${t}"; fi
+else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
+
 # ── T11: the banner describes the install, not the invocation ──────────────
 # The upgrade branch leaves the ports in .env untouched BY DESIGN, and the
 # banner printed ${WARDYN_PORT:-8080} — the process environment — so the
