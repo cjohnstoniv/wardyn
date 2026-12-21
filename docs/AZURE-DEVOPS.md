@@ -680,7 +680,7 @@ intent:
     azure_devops_capabilities:
       - code_read
       - code_write
-      - pr
+      - pr_create
 needs_setup:
   - field: workspaces
     reason: Pick the Azure DevOps repository to contribute to (for example the contoso organisation's example-service repository).
