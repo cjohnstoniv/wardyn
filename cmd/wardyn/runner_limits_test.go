@@ -339,3 +339,19 @@ func TestReadPoolLimitsRefusesAnAmbiguousFile(t *testing.T) {
 		t.Errorf("one block and a line break: %v", err)
 	}
 }
+
+// A total given alone is checked against the runner's own per-run amount, not a placeholder: a total CPU below
+// 1 passes when the runner's per-run CPU fits under it.
+func TestRunnerSetTotalAloneUsesTheRunnersPerRun(t *testing.T) {
+	desk := sdk.RunnerView{ID: uuid.New(), Name: "desk-3", State: types.RunnerClaimed, Kind: types.RunnerKindSelfHosted,
+		Limits: &sdk.RunnerLimits{RunsAtOnce: 1, Total: sdk.RunnerAmounts{CPUMillis: 2000, MemoryMiB: 4096, DiskMiB: 10240},
+			PerRun: sdk.RunnerAmounts{CPUMillis: 250, MemoryMiB: 1024, DiskMiB: 1024}}}
+	srv := newLimitsServer(t, desk, sdk.RemoteRunnerView{RemoteRunner: types.RemoteRunner{ID: "unused", Name: "unused"}}, sdk.RunnerPool{})
+	if _, err := execCmdCapture(t, "--url", srv.URL, "--token", "t", "runner", "set", "desk-3", "--total-cpu", "0.5"); err != nil {
+		t.Fatalf("--total-cpu 0.5 over a 0.25 per-run CPU: %v", err)
+	}
+	var sent types.RunnerUpdateRequest
+	if err := json.Unmarshal([]byte(srv.wrote()["PUT /api/v1/me/runners/"+desk.ID.String()]), &sent); err != nil || sent.Limits == nil || sent.Limits.Total.CPUMillis != 500 {
+		t.Fatalf("sent %+v, %v; want total CPU 500 millis", sent, err)
+	}
+}

@@ -277,8 +277,9 @@ func proposedLimitFlags(reported *sdk.RunnerAmounts, why string, freeDiskGB int6
 }
 
 // roomyLimits is a limit set no flag can be refused against for being past it: the flags' own checks
-// (a per-run amount past a total both given) run on it before any request.
+// (a per-run amount past a total both given) run on it before any request. Its per-run amounts are zero, so a
+// total given alone is never compared with a per-run amount the person did not set.
 func roomyLimits() *sdk.RunnerLimits {
 	most := sdk.RunnerAmounts{CPUMillis: math.MaxInt32, MemoryMiB: math.MaxInt32, DiskMiB: math.MaxInt32}
-	return &sdk.RunnerLimits{RunsAtOnce: 1, Total: most, PerRun: sdk.RunnerAmounts{CPUMillis: 1000, MemoryMiB: 1, DiskMiB: 1024}}
+	return &sdk.RunnerLimits{RunsAtOnce: 1, Total: most}
 }
