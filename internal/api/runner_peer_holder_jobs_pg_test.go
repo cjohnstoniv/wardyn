@@ -284,6 +284,7 @@ func TestRunEndOnNonHolderErasesResidentAtOnce_PG(t *testing.T) {
 
 // Every sweep stays on the replica that holds the runner's session: on another replica each adds no call to the runner and
 // leaves its work, and the same work done on the holder does reach the runner, so the check cannot pass for want of work.
+// A due retirement is seeded last: the other replica's producer queues nothing for it, and the holder's queues its kill.
 func TestNonHolderSweepsSendNothingForRunnerHeldElsewhere_PG(t *testing.T) {
 	f := newMacHolder(t, true)
 	b := f.otherReplica(t)
@@ -327,4 +328,26 @@ func TestNonHolderSweepsSendNothingForRunnerHeldElsewhere_PG(t *testing.T) {
 	if len(erased) != 1 || erased[0] != run.ID || len(kept) != 1 || kept[0].ID != km.ID.String() || len(reclaimed) != 1 || reclaimed[0].DriveID != d.ID {
 		t.Fatalf("the holder's sweep reached the runner with erase %v, kept machine %+v, drive %+v; want one of each", erased, kept, reclaimed)
 	}
+
+	// A completed run on the runner with its watermark and spool cursor: its retirement owes a kill.
+	f.sub.goneIsStopped.Store(true)
+	ret := f.localRun(t, 0)
+	f.srv.recordRunnerOutputWatermark(f.ctx, ret, false)
+	f.placed(t, &ret)
+	f.running(t, &ret, nil)
+	if _, err := f.st.Pool.Exec(f.ctx, `INSERT INTO runner_spool_cursors (run_id, runner_id, spool_id, last_seq, recent_hashes)
+		VALUES ($1, $2, $3, 0, '{}')`, ret.ID, f.rn.ID, uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+	f.complete(t, ret)
+	const queuedKill = `SELECT count(*) FROM runner_pending_actions WHERE run_id = $1 AND kind = 'kill' AND applied_at IS NULL`
+	if err := b.produceRunnerRetirements(f.ctx); err != nil {
+		t.Fatalf("produceRunnerRetirements on the other replica: %v", err)
+	}
+	var n int
+	if err := f.st.Pool.QueryRow(f.ctx, queuedKill, ret.ID).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("the other replica queued %d kills for the due retirement (%v), want none", n, err)
+	}
+	f.produce(t)
+	f.waitRow(t, "the holder's queued kill", queuedKill, ret.ID, 1)
 }
