@@ -225,9 +225,7 @@ COPY LICENSE NOTICE THIRD-PARTY-NOTICES.md LICENSING.md /usr/share/doc/wardyn/
 # thing here that actually discharges the condition.
 COPY licenses/texts/ /usr/share/doc/wardyn/licenses/
 
-# org.opencontainers.image.licenses states what is ACTUALLY in this image, not what
-# Wardyn's own code is licensed under -- enterprise registries and scanners key off
-# it, and a bare "Apache-2.0" here would be a false declaration.
+# Distroless static plus pure-Go binaries: scripts/check-image-pins.sh allows Apache-2.0 alone here.
 LABEL org.opencontainers.image.title="wardynd" \
       org.opencontainers.image.description="Wardyn control plane" \
       org.opencontainers.image.licenses="Apache-2.0" \
