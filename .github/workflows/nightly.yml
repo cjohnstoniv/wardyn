@@ -614,7 +614,7 @@ jobs:
           suite: k8s
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -687,7 +687,7 @@ jobs:
           suite: k8s
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -2136,7 +2136,7 @@ jobs:
           cache-dependency-path: ui/pnpm-lock.yaml
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -2321,7 +2321,7 @@ jobs:
           cache-dependency-path: ui/pnpm-lock.yaml
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -2495,7 +2495,7 @@ jobs:
           suite: k8s
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -2650,7 +2650,7 @@ jobs:
           suite: k8s
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -2726,7 +2726,7 @@ jobs:
           suite: k8s
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -2834,7 +2834,7 @@ jobs:
           suite: unit
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -2908,7 +2908,7 @@ jobs:
           suite: k8s
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -2989,7 +2989,7 @@ jobs:
           prime: '/library/(golang:[0-9.]+-alpine|node:[0-9]+-bookworm-slim|alpine:3\.24|golang:[0-9.]+|node:[0-9]+-trixie-slim)@'
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -3129,7 +3129,7 @@ jobs:
           suite: unit
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -3184,7 +3184,7 @@ jobs:
           suite: k8s
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -3715,7 +3715,7 @@ jobs:
           cache-dependency-path: ui/pnpm-lock.yaml
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - name: Docker available
         run: docker --version
       - name: Install UI deps (run-ui-e2e.sh drives Playwright directly from ui/)
@@ -3837,7 +3837,7 @@ jobs:
           suite: k8s
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -3924,7 +3924,7 @@ jobs:
           suite: k8s
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -4004,7 +4004,7 @@ jobs:
           suite: k8s
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: ./.github/actions/kind-binary
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:

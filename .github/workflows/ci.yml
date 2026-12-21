@@ -1179,7 +1179,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - name: helm lint + template (must render load-bearing objects)
         run: make helm-lint
 
@@ -1251,7 +1251,7 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         if: needs.changes.outputs.backend != 'false'
         with:
-          version: latest
+          version: v3.17.2
       # Layer cache in the GitHub Actions cache, one scope per image (#932),
       # written only from a push to main like the Go caches (#470): a PR reads
       # main's layers and adds no entries of its own. use: false keeps any plain
@@ -1749,7 +1749,7 @@ jobs:
         run: docker build -f deploy/images/claude-code/Dockerfile -t wardyn/agent-claude-code:kind-test .
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       # Kubernetes v1.30 by digest, with the kind release that image was built for: the docs claim the
       # backend was tested on v1.30, and kind-action's default node image is newer. The version is
       # printed after the Calico rollout so the log shows what ran.
