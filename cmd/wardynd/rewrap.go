@@ -110,7 +110,7 @@ func rewrapMode(f *bootFlags) error {
 		return fmt.Errorf("take the rekey lock: %w", err)
 	}
 	if !ok {
-		return fmt.Errorf("refusing to rewrap: a `wardynd -rotate-age-key` or `-rewrap` holds the rekey advisory lock on this database; wait for it to finish")
+		return fmt.Errorf("refusing to rewrap: another maintenance mode (-rotate-age-key, -rewrap, -rewrap-principal-keys or a boot-key rotation) holds the rekey advisory lock on this database; wait for it to finish")
 	}
 	defer release()
 

@@ -245,7 +245,7 @@ func takeRotationLocks(ctx context.Context, pool *pgxpool.Pool) (release func(),
 	}
 	if !ok {
 		releaseInstance()
-		return nil, errors.New("refusing to rotate: another `wardynd -rotate-age-key` holds the rekey advisory lock on this database; wait for it to finish")
+		return nil, errors.New("refusing to rotate: another maintenance mode (-rotate-age-key, -rewrap, -rewrap-principal-keys or a boot-key rotation) holds the rekey advisory lock on this database; wait for it to finish")
 	}
 	return func() {
 		releaseRekey()
