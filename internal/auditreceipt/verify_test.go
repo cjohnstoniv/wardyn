@@ -349,6 +349,39 @@ func TestVerifyBundle_EventPosition(t *testing.T) {
 	}
 }
 
+// TestVerifyBundle_UnlinkedPrevHashIsARowHash: the first row of a receipt links to nothing, so its prev_hash must
+// still be a row hash; a longer one could carry the row's own text and present part of its data as its fields.
+func TestVerifyBundle_UnlinkedPrevHashIsARowHash(t *testing.T) {
+	priv, pub := testKey(1)
+	rows := testChain(1, 1, strings.Repeat("a", 64))
+	stored := rows[0]
+	id := uuid.New()
+	data := fmt.Sprintf(`{"argv": ["%s", "1700000000000001", "", "human", "admin@example", "policy.delete", "prod", "success", "10.0.0.1", "x"]}`, id)
+	stored.Data = &data
+	h := RowHash(stored)
+	stored.RowHash = &h
+	c := testCheckpoint(priv, []Row{stored}, "")
+
+	in := HashInput(stored)
+	prev := string(in[:bytes.Index(in, []byte(`{"argv": `))+len(`{"argv": `)])
+	tail := `"x"]}`
+	forged := Row{Seq: stored.Seq, ID: id, TimeUS: 1700000000000001, ActorType: "human", Actor: "admin@example",
+		Action: "policy.delete", Target: strp("prod"), Outcome: "success", SourceIP: strp("10.0.0.1"),
+		Data: &tail, PrevHash: &prev, RowHash: &h}
+	if !bytes.Equal(HashInput(forged), in) {
+		t.Fatalf("the forged split does not reproduce the hash input:\n%s\n%s", HashInput(forged), in)
+	}
+	c.Events = []Event{{Index: 0, Row: forged}}
+	rep := VerifyBundle(Bundle{Format: ReceiptFormat, Checkpoints: []Checkpoint{c}}, keysOf(pub))
+	if rep.OK() || !hasReason(rep, ReasonPrevHash) {
+		t.Fatalf("a prev_hash carrying row text: failures %+v, want %s", rep.Failures, ReasonPrevHash)
+	}
+	c.Events = []Event{{Index: 0, Row: stored}}
+	if rep := VerifyBundle(Bundle{Format: ReceiptFormat, Checkpoints: []Checkpoint{c}}, keysOf(pub)); !rep.OK() {
+		t.Fatalf("the stored row: failures %+v", rep.Failures)
+	}
+}
+
 // TestVerifyBundle_SeqBoundToSignedList: seq is not part of a row's hash, so the signed checkpoint must bind
 // each seq to its row. Relabelling a receipted event with another seq inside the signed range fails it.
 func TestVerifyBundle_SeqBoundToSignedList(t *testing.T) {
