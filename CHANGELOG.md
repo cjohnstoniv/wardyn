@@ -11,6 +11,15 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Corrections to the 0.11.3 notes
+
+- Correction to the 0.11.3 notes on the Kubernetes per-class NetworkPolicy canary: the notes said a class is offered only once its canary proves NetworkPolicy enforced. A class stays offered until a finished check refuses new sandboxes, so it is offered before its first check finishes. A create of a sandbox of that class waits for that check and is refused unless the check proves NetworkPolicy enforced on the class's own nodes. With `WARDYN_K8S_ALLOW_UNENFORCED_NETPOL` set, a class whose check found it not enforced still starts plain sandboxes; with `WARDYN_K8S_ACK_AMBIENT_DEFAULT_DENY`, an acknowledged class still does. Neither applies with the agent-sandbox runtime.
+- Correction to the 0.11.3 notes on Teams notifications: only a token answer with HTTP status 200 whose body ended after the caller's deadline is a retryable timeout. An answer with any other status keeps that status and its error code, whatever happened to its body.
+
+### Corrections to the 0.11.2 notes
+
+- Correction to the 0.11.2 notes on the service identity token expiry warning: the `service_identity.token.expiring` row is not written at a precise time before the token expires. An hourly sweep on the sweeper leader writes it for each token that expires within the window (`WARDYN_SERVICE_TOKEN_EXPIRY_WARN_DAYS`, default 14 days), so it can appear at any point in the window, and a sweep warns at most 500 tokens, soonest expiry first. A token gets no row if it is revoked, already warned or already expired, if its whole lifetime is no longer than the window, or if authentication no longer accepts it: its identity is suspended or retired, it was minted before its sponsor took over, its sponsor is deactivated or purged, or a revocation cut ends it.
+
 ## [0.12.0-rc.4] — 2026-12-20
 
 ### Fixed
