@@ -48,7 +48,7 @@ The agent script defaults to `/tmp/wardyn`; deployment behavior is unchanged.
 | `cross-os` | – | pending | pending | 10 |
 | `build` | – | pending | pending | 10 |
 | `conformance-k8s` | 58 | 11.2 | 12.8 | 40 |
-| `conformance-k8s-agent-sandbox` (not required; train, release candidate and main only; CC1 and CC2 legs) | – | pending | pending | 164 |
+| `conformance-k8s-agent-sandbox` (not required; train, release candidate, release-branch and main only; CC1 and CC2 legs) | – | pending | pending | 189 |
 | `vm-conformance` (not required) | – | pending | pending | 30 |
 | `macos` (not required) | – | pending | pending | 30 |
 | `macos-xcode-27` (not required) | – | pending | pending | 10 |
@@ -167,7 +167,7 @@ Three mechanisms, on top of the per-job Go cache and the single race + coverage 
    - `TestCIClassifierPutsWhereAFileLivesBeforeItsExtension` pins the order.
    - [`scripts/check-helm-templates.sh`](../scripts/check-helm-templates.sh) holds the chart half without the classifier: it refuses any file under `templates/` that is not a `*.yaml`, a `*.tpl` or `NOTES.txt`, from `make lint` on every change and again from `make helm-lint`.
    - (`THIRD-PARTY-NOTICES.md`, the third `.md` the Dockerfiles copy, stays docs: it sets `notices`, and `make notices` fails when the file is missing.)
-   - The classes set five outputs, each `true` when at least one changed path sets it:
+   - The classes set six outputs, each `true` when at least one changed path sets it:
 
    | Output | Set by | Read by |
    |---|---|---|
@@ -176,6 +176,7 @@ Three mechanisms, on top of the per-job Go cache and the single race + coverage 
    | `ui` | `ui/**`, the `Makefile`, [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | `ui` (whole vitest suite, or only the files that read outside `ui/`) |
    | `images` | a `backend` path other than a Go `*_test.go` file | the ten `trivy (<image>)` jobs (then narrowed per image by `image-scope`, below) |
    | `notices` | `images`, [`ui/package.json`](../ui/package.json), [`ui/pnpm-lock.yaml`](../ui/pnpm-lock.yaml), `THIRD-PARTY-NOTICES.md` | `notices` |
+| `macos` | a path the macOS VM helper, its guest agent or the macOS runner package builds from (`internal/macvm/`, `internal/rfbauth/`, `cmd/wardyn-runnerd/`, `go.mod` and the like; the list is in the `changes` job) | `macos`, `macos-xcode-27` |
 
    - A path that matches no earlier rule counts as backend, so a new directory runs everything until someone classifies it.
    - A push, a merge queue run, a pull request from a `train/*` branch and a pull request into `release/*` always run everything.
@@ -189,7 +190,7 @@ Three mechanisms, on top of the per-job Go cache and the single race + coverage 
      - so skipping Go on a docs-only change would let a docs change break the guards that check docs.
    - **Docs or console only: guard packages only.**
      - A change confined to the docs and `ui/` cannot change compiled Go, race behaviour or coverage.
-     - So when `backend` is `false`, the three test legs do not run the race and coverage suites.
+     - So when `backend` is `false`, the test legs do not run the race and coverage suites.
      - They run plain `go test -count=1`, with no race detector and no coverage, over the guard packages only.
      - Those are the directories of every `*_test.go` file that names `docs/`, `threatmodel/`, `ui/`, `.github/`, `CHANGELOG.md`, `RELEASING.md`, `AGENTS.md` or any `.md` file.
      - The step finds them from the test sources at run time, so a new guard is picked up without a list to maintain.
@@ -235,7 +236,7 @@ So:
 - `test-pg` (the aggregator over its `test-pg-shard` matrix, which fails unless every shard passed), `conformance`, `conformance-k8s`, `vm`, `helm` and `envbuild-integration` skip on `backend == 'false'`, `notices` on `notices == 'false'`, the ten `trivy (<image>)` jobs on `images == 'false'` or on `image-scope`'s answer for their image.
 - `vm` boots the reference Linux VM guest under QEMU/KVM through the real Docker driver ([`test/conformance/vm/vm_test.go`](../test/conformance/vm/vm_test.go)), after GitHub's documented udev rule opens `/dev/kvm`. A required check.
 - `build` needs `go-lint`, `image-scope`, `cross-os` and every `go` leg and runs with `if: always()`.
-  - Its first step fails unless every leg passed, and its second unless `cross-os` (the Windows and macOS builds and vets, which need only the source) passed or skipped with `backend == 'false'`, so the `build` context is green only when all four legs, the cross builds and the union floor are.
+  - Its first step fails unless every leg passed, and its second unless `cross-os` (the Windows and macOS builds and vets, which need only the source) passed or skipped with `backend == 'false'`, so the `build` context is green only when every `go` leg, `go-lint`, the cross builds and the union floor are.
   - The union steps carry `if: needs.changes.outputs.backend != 'false'`, so only an explicit docs- or console-only classification skips them.
   - A failed or missing classification runs the full suites in the legs and requires the union.
 - `ui` always runs and narrows only vitest (above).
