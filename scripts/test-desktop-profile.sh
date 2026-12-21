@@ -877,6 +877,23 @@ f2163_run 0 1 || fail "plain uninstall failed although the launcher stopped the 
 [ ! -s "${F2163_DIR}/docker.log" ] || fail "plain uninstall ran the fallback although the launcher stopped the stack (#2163)"
 echo "test-desktop-profile: plain uninstall stop fallback PASS"
 
+# ── install.sh refuses a bundle path its init units cannot carry ─────────────
+# Same scratch-tree stubs; no unit templates are copied, so a missed refusal
+# stops at "missing" instead of writing anything.
+t="$(mktemp -d -p "${F185_TMP}")/Wardyn Desktop"
+mkdir -p "${t}/deploy/desktop" "${t}/scripts/lib" "${t}/bin"
+cp "${DESK_DIR}/install.sh" "${t}/deploy/desktop/install.sh"
+cp "${REPO_ROOT}/scripts/lib/common.sh" "${t}/scripts/lib/common.sh"
+printf '#!/usr/bin/env bash\nexit 0\n' > "${t}/deploy/desktop/wardyn-desktop.sh"
+printf '#!/usr/bin/env bash\n[ "${1:-}" = -u ] && { echo 0; exit 0; }\nexec /usr/bin/id "$@"\n' > "${t}/bin/id"
+printf '#!/usr/bin/env bash\nexit 1\n' > "${t}/bin/docker"
+chmod +x "${t}/deploy/desktop/wardyn-desktop.sh" "${t}/bin/"*
+if PATH="${t}/bin:${PATH}" timeout 30 bash "${t}/deploy/desktop/install.sh" >"${t}/out.log" 2>&1; then
+  fail "install.sh accepted a bundle path with a space, which systemd's ExecStart splits"
+fi
+grep -q "cannot carry" "${t}/out.log" || fail "install.sh did not refuse a bundle path with a space: $(tail -2 "${t}/out.log")"
+echo "test-desktop-profile: install path refusal PASS"
+
 # ── F113/F184: the enrolment image is disclosed where it is decided ─────────
 #
 # install.sh's default WARDYN_INSTALL_IMAGE is the CONTINUOUS :latest tag

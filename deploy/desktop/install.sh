@@ -165,6 +165,11 @@ if [ "${MODE}" = "uninstall" ]; then
 fi
 
 [ -x "${WARDYN_DESKTOP_SH}" ] || { echo "install.sh: ${WARDYN_DESKTOP_SH} missing or not executable" >&2; exit 1; }
+# The path is pasted unescaped into the sed substitution, the plist's XML and
+# systemd's ExecStart, which splits on spaces and expands % and $.
+case "${WARDYN_DESKTOP_SH}" in
+  *[[:space:]\#\&\\\<\>\"\'%\$\;]*) echo "install.sh: ${WARDYN_DESKTOP_SH} has a space or one of # & \\ < > \" ' % \$ ; in its path, which the converge job's unit cannot carry — move the bundle to a plain path (e.g. /opt/wardyn) and re-run" >&2; exit 1 ;;
+esac
 if [ "${OS}" = "Darwin" ]; then
   [ -f "${PLIST_TEMPLATE}" ] || { echo "install.sh: ${PLIST_TEMPLATE} missing" >&2; exit 1; }
 else
