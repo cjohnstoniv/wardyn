@@ -548,7 +548,7 @@ fi
 # where an operator counting what arrived is standing.
 echo "                (the control plane: wardynd, postgres, registry. The proxy and the three"
 echo "                 agent images are pulled by wardynd at your first run, by the same release"
-echo "                 tag. Nothing here checks a signature; the cosign steps are docs/VERIFY.md §6.)"
+echo "                 tag. Nothing here checks a signature; the cosign steps are docs/VERIFY.md section 6.)"
 
 # --no-build is the guarantee: the compose file carries build stanzas for
 # contributors, and this install must never trigger one.
