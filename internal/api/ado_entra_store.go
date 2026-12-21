@@ -549,35 +549,17 @@ func (s *Server) redeemEntraAccessLocked(ctx context.Context, cfg ADOEntraConfig
 		return ADOEntraAccess{}, fmt.Errorf("%w: the new tokens could not be recorded for masking: %v", ErrADOEntraUnavailable, err)
 	}
 
-	granted := strings.Fields(resp.Scope)
-	if len(granted) == 0 && ec.omittedScopeIsGranted() {
-		// RFC 6749 section 5.1: a response with no scope granted what was asked for, which on a refresh
-		// with no scope is what the sign-in was captured with.
-		granted = slices.Clone(blob.Scopes)
-	}
-	if len(granted) == 0 {
-		// An authority that reports no granted scope has told us nothing about
-		// what this token may do, and since the granted set is routinely WIDER
-		// than the requested one, a caller falling back to what it asked for
-		// would be recording a narrower token than it holds. Unusable rather
-		// than dead — the credential itself is untouched.
-		return ADOEntraAccess{}, fmt.Errorf("%w: the token response named no granted scope", ErrADOEntraUnavailable)
-	}
-	access := ADOEntraAccess{
-		AccessToken: resp.AccessToken,
-		Scopes:      granted,
-		ExpiresAt:   accessExpiry,
-	}
-
-	// Persist the ROTATION. An absent refresh token in the response means keep
-	// the one we hold — never blank it. A recorded end the authority has just
-	// contradicted is cleared the same way.
+	// Persist the ROTATION, before the granted scope is judged: the presented
+	// refresh token is spent once redeemed, so a response refused below must
+	// still leave the rotated one stored. An absent refresh token in the
+	// response means keep the one we hold — never blank it. A recorded end the
+	// authority has just contradicted is cleared the same way.
 	if (resp.RefreshToken != "" && resp.RefreshToken != blob.RefreshToken) || blob.signInEnded() {
 		next := blob
 		if resp.RefreshToken != "" {
 			next.RefreshToken = resp.RefreshToken
 		}
-		next.ExpiresAt = access.ExpiresAt
+		next.ExpiresAt = accessExpiry
 		next.RenewedAt = s.cfg.Now().UTC()
 		next.DeadAt, next.DeadReason = time.Time{}, ""
 		// Detached from the lock's context, which is cancelled when the lock is
@@ -599,6 +581,26 @@ func (s *Server) redeemEntraAccessLocked(ctx context.Context, cfg ADOEntraConfig
 			slog.ErrorContext(ctx, "wardynd: persisting the rotated azure devops refresh token failed; serving this caller from memory",
 				slog.String("row", ec.logRow()), slog.Any("err", perr))
 		}
+	}
+
+	granted := strings.Fields(resp.Scope)
+	if len(granted) == 0 && ec.omittedScopeIsGranted() {
+		// RFC 6749 section 5.1: a response with no scope granted what was asked for, which on a refresh
+		// with no scope is what the sign-in was captured with.
+		granted = slices.Clone(blob.Scopes)
+	}
+	if len(granted) == 0 {
+		// An authority that reports no granted scope has told us nothing about
+		// what this token may do, and since the granted set is routinely WIDER
+		// than the requested one, a caller falling back to what it asked for
+		// would be recording a narrower token than it holds. Unusable rather
+		// than dead — the credential is kept, its rotation stored above.
+		return ADOEntraAccess{}, fmt.Errorf("%w: the token response named no granted scope", ErrADOEntraUnavailable)
+	}
+	access := ADOEntraAccess{
+		AccessToken: resp.AccessToken,
+		Scopes:      granted,
+		ExpiresAt:   accessExpiry,
 	}
 	return access, nil
 }
