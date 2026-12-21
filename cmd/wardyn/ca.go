@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -145,7 +146,7 @@ func confirmTrust(out io.Writer, in io.Reader, origin string, usable []*x509.Cer
 		for _, c := range usable {
 			fp := certbundle.Fingerprint(c)
 			if !want[fp] {
-				return fmt.Errorf("nothing was added: %s (%s) matches no --fingerprint", c.Subject, fp)
+				return fmt.Errorf("nothing was added: %s (%s) matches no --fingerprint", certName(c.Subject), fp)
 			}
 			have[fp] = true
 		}
@@ -276,7 +277,7 @@ func containsCert(set []*x509.Certificate, c *x509.Certificate) bool {
 
 func printCert(out io.Writer, c *x509.Certificate) {
 	fmt.Fprintf(out, "%s\n  issuer: %s\n  not after: %s\n  %s\n",
-		c.Subject, c.Issuer, c.NotAfter.UTC().Format(time.RFC3339), certbundle.Fingerprint(c))
+		certName(c.Subject), certName(c.Issuer), c.NotAfter.UTC().Format(time.RFC3339), certbundle.Fingerprint(c))
 }
 
 func caListCmd() *cobra.Command {
@@ -316,7 +317,7 @@ func caList(out io.Writer, now time.Time) error {
 		}
 		fmt.Fprintln(out, "  mode: ok")
 		for _, c := range certs {
-			fmt.Fprintf(out, "  %s\n    expires: %s\n    %s\n", c.Subject, c.NotAfter.UTC().Format(time.RFC3339), certbundle.Fingerprint(c))
+			fmt.Fprintf(out, "  %s\n    expires: %s\n    %s\n", certName(c.Subject), c.NotAfter.UTC().Format(time.RFC3339), certbundle.Fingerprint(c))
 		}
 	}
 	return nil
@@ -379,7 +380,7 @@ func caVerify(out io.Writer, target string) error {
 		if errors.As(err, &cve) && errors.As(err, &ua) && len(cve.UnverifiedCertificates) > 0 {
 			printChain(out, cve.UnverifiedCertificates)
 			last := cve.UnverifiedCertificates[len(cve.UnverifiedCertificates)-1]
-			fmt.Fprintf(out, "signed by: unknown authority %s: add it with `wardyn ca add`\n", last.Issuer)
+			fmt.Fprintf(out, "signed by: unknown authority %s: add it with `wardyn ca add`\n", certName(last.Issuer))
 			return errors.New("the chain is signed by an unknown authority")
 		}
 		return err
@@ -399,13 +400,17 @@ func caVerify(out io.Writer, target string) error {
 		return nil
 	}
 	chain := resp.TLS.VerifiedChains[0]
-	fmt.Fprintf(out, "signed by: the organisation's CA %s, added with `wardyn ca add`: it either intercepts this connection or issued the server's own certificate\n", chain[len(chain)-1].Subject)
+	fmt.Fprintf(out, "signed by: the organisation's CA %s, added with `wardyn ca add`: it either intercepts this connection or issued the server's own certificate\n", certName(chain[len(chain)-1].Subject))
 	fmt.Fprintln(out, "(which of the two is not known: the chain verifies only through a root that is not a system root)")
 	return nil
 }
 
+// certName is a certificate's subject or issuer for the terminal: the names come from whoever made the
+// certificate, so they print escaped like other text another party wrote.
+func certName(n pkix.Name) string { return termLine(n.String()) }
+
 func printChain(out io.Writer, chain []*x509.Certificate) {
 	for _, c := range chain {
-		fmt.Fprintf(out, "presented: %s\n  issuer: %s\n  not after: %s\n", c.Subject, c.Issuer, c.NotAfter.UTC().Format(time.RFC3339))
+		fmt.Fprintf(out, "presented: %s\n  issuer: %s\n  not after: %s\n", certName(c.Subject), certName(c.Issuer), c.NotAfter.UTC().Format(time.RFC3339))
 	}
 }

@@ -388,6 +388,21 @@ func TestCAHint_NamesThePresentedRoot(t *testing.T) {
 	}
 }
 
+// TestCertNamesPrintEscaped: a subject or issuer carrying control bytes prints them escaped, in a reviewed
+// bundle and in the hint for a presented chain, so they cannot rewrite the fingerprint line beside them.
+func TestCertNamesPrintEscaped(t *testing.T) {
+	isolateStore(t)
+	tc := newTestCA(t, "Corp\x1b[2KRoot")
+	var out strings.Builder
+	printCert(&out, tc.ca)
+	if strings.Contains(out.String(), "\x1b") || !strings.Contains(out.String(), `Corp\x1b[2KRoot`) {
+		t.Errorf("printCert = %q, want the escape written as text", out.String())
+	}
+	if got := certName(tc.ca.Subject); got != `CN=Corp\x1b[2KRoot` {
+		t.Errorf("certName = %q", got)
+	}
+}
+
 // clientBuilderRE is a construction that would miss the anchors: a client or
 // transport literal, the default client, or a helper that uses it.
 var clientBuilderRE = regexp.MustCompile(`http\.(Client|Transport)\{|new\(http\.(Client|Transport)\)|http\.Default(Client|Transport)|http\.(Get|Head|Post|PostForm)\(`)

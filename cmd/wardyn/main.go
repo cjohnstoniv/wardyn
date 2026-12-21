@@ -153,7 +153,7 @@ func caHint(err error) string {
 	}
 	root := cve.UnverifiedCertificates[len(cve.UnverifiedCertificates)-1]
 	return fmt.Sprintf("no trusted root signs the presented chain, which ends at %s (%s); "+
-		"if your organisation inspects TLS, add its CA with `wardyn ca add <file>`", root.Subject, certbundle.Fingerprint(root))
+		"if your organisation inspects TLS, add its CA with `wardyn ca add <file>`", certName(root.Subject), certbundle.Fingerprint(root))
 }
 
 // exitCodeFor maps an error to a process exit code CI can branch on. A run
