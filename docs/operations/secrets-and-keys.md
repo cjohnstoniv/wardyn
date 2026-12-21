@@ -246,11 +246,11 @@ The key file is a **bare `AGE-SECRET-KEY-…` line** (`#` comment lines allowed,
    ```
 4. Write the new key into the Secret, or into the Vault/CSI source it comes from, before you scale back up. Until the source holds the new key, every restart reads the retired one and fails closed.
 
-**Verify** the same way the restore runbook does: a row count proves nothing about decryptability, so launch a run against a workspace that depends on a stored secret and confirm it starts. Check the audit trail for the rotation itself (a rotation finished by hand from `<key-file>.new` has no such row):
+**Verify** the same way the restore runbook does: a row count proves nothing about decryptability, so launch a run against a workspace that depends on a stored secret and confirm it starts. Check the audit trail for the rotation itself: a finished rotation writes a `secret.rekey` row with outcome `success`, and a rewrap that returned an error writes one with outcome `failure` and a `reason` in its data. A rotation finished by hand from `<key-file>.new` appends no further row:
 
 ```sh
 docker exec -i wardyn-postgres psql -U wardyn -d wardyn \
-  -c "SELECT time, data FROM audit_events WHERE action='secret.rekey' ORDER BY time DESC LIMIT 1;"
+  -c "SELECT time, outcome, data FROM audit_events WHERE action='secret.rekey' ORDER BY time DESC LIMIT 1;"
 ```
 
 | Situation | What to do |
@@ -260,7 +260,8 @@ docker exec -i wardyn-postgres psql -U wardyn -d wardyn \
 | An earlier rotation's `<key-file>.bak` (or `.bak.tmp`) is still there | The rotation refuses before the store changes: a second rotation would replace that rollback key. Move it aside together with the dump it belongs to, or delete it once that rotation is confirmed, and run again |
 | The key file holds more than one content line | The rotation refuses before the store changes, since it would keep only the first identity as the rollback copy. Leave only the current identity and `#` comments in the file and run again |
 | The rewrap returns an error, from a row or from its commit | `<key-file>.new` is kept. A commit error does not say whether the commit took effect, so the error prints the new key's fingerprint: run the check below |
-| ↳ | No `secret.rekey` row is written, then or after a recovery by hand. On Kubernetes, copy the file off the one-off pod before the pod ends |
+| ↳ | The attempt writes a `secret.rekey` row with outcome `failure`. Reason `unknown` means the commit's result is not known, so the row does not say whether the store moved: run the check below. Finishing by hand appends no further row |
+| ↳ | On Kubernetes, copy the file off the one-off pod before the pod ends |
 | A step after the commit fails (the key file could not be replaced) | The error says so and names `<key-file>.new`. That file holds the new identity, and at that point is the **only** key that reads the store — save it before doing anything else |
 | A re-run finds `<key-file>.new` or `<key-file>.new.tmp` from an earlier run | The rotation refuses and leaves the file alone. Run the check below on that file |
 | ↳ | A count above 0 means the earlier rotation landed: move the file into place and set `WARDYN_AGE_KEY` to it. The fingerprint it prints must match the one the error printed, if you have it |
