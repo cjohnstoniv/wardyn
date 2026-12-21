@@ -41,7 +41,7 @@
 - A runner's name is the one it registered with. The chart passes its full name, and the control plane stores it at registration.
 - The name is on the runner list, and the `run.create` audit row records `runner_id` and `runner_name`, and `runs_namespace` for a Kubernetes runner.
 - The name is what the runner reports about itself. The security operator who claims it sees it, and should check it.
-- There are no runner labels yet, and a pool has none either, so the name is the only identity.
+- A runner proposes labels at registration, for example cluster and region, and a security operator confirms them ([install step 7 and the chart values](k8s-runners.md#install)). A pool has no labels of its own.
 
 ## What each team owns
 
@@ -71,7 +71,7 @@ Do this in every cluster. Details: [RBAC order](k8s-runners.md#rbac-order).
 | Organisation cluster runners | They are registered runners, so they take no run with drives not bound or kept on them. With `features.org_runner_drives` on, a kept drive mounts there, in the runs namespace its place names ([Drives kept on this runner](k8s-runners.md#drives-kept-on-this-runner)). |
 | Managed PVC drives | A team that needs a managed PVC drive (`k8s_pvc`) runs in the control plane's cluster. |
 | Runner drain | `wardyn runner drain` stops new runs on a runner and leaves its running runs alone: [the maintenance steps](k8s-runners.md#upgrade). |
-| Runner labels | Runners and pools have no labels, so a pool cannot be chosen or required by one. Runner labels come in 0.11.0-rc.9. |
+| Runner labels | A runner has labels (proposed by the runner, confirmed by a security operator), but a pool has none. |
 | Kata | Not proven. Check egress from a CC3 run on a Kata pool yourself ([known gaps](kubernetes-known-gaps.md)). The chart README lists shared (ReadWriteMany) drives under Kata as unknown: [Kubernetes runner substrate](../../deploy/helm/wardyn/README.md#kubernetes-runner-substrate-k8senabled). |
 | Replicas | With `WARDYN_PEER_URL` set and an https `WARDYN_CONTROL_PLANE_URL`, a replica passes calls for a registered runner to the replica that holds its session: [what stays on that replica](high-availability.md#what-b1-routes). With either missing, keep one control-plane replica. |
 | Runs namespace | A runs namespace belongs to one runner and cannot be shared between releases. |
