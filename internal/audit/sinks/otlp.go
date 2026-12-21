@@ -19,6 +19,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/net/http/httpguts"
+
 	"github.com/cjohnstoniv/wardyn/internal/retryafter"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -153,15 +155,19 @@ func (c OTLPConfig) validate() (target string, interval, base, timeout time.Dura
 }
 
 // validateHeaders refuses a header the sink would otherwise silently fail to
-// send for every batch: an empty or malformed name, a value with a line break,
-// or one the sink sets itself.
+// send for every batch: a name or value net/http would refuse (an empty name, a
+// name that is not an HTTP token, a value with a line break or another control
+// character), or one the sink sets itself.
 func (c OTLPConfig) validateHeaders() error {
 	for name, value := range c.Headers {
-		if name == "" || strings.ContainsAny(name, " \t\r\n:") {
+		if !httpguts.ValidHeaderFieldName(name) {
 			return fmt.Errorf("sinks.otlp: header name %q is not a valid header name", name)
 		}
 		if strings.ContainsAny(value, "\r\n") {
 			return fmt.Errorf("sinks.otlp: header %q has a line break in its value", name)
+		}
+		if !httpguts.ValidHeaderFieldValue(value) {
+			return fmt.Errorf("sinks.otlp: header %q has a control character in its value", name)
 		}
 		switch strings.ToLower(name) {
 		case "authorization":
