@@ -145,9 +145,9 @@ func warnRehomedDrives(w io.Writer, legacy map[uuid.UUID]bool, saved []sdk.UserD
 // screen, and this one has no approved mock — so the API and this command are
 // the whole surface.
 //
-// RAW HTTP RATHER THAN AN SDK METHOD, deliberately. pkg/client's drives family
-// wraps the get/set pair only (GetDrives, ApplyDrives — see client.go's
-// Coverage block); this destructive verb is not added to it.
+// RAW HTTP RATHER THAN AN SDK METHOD. pkg/client's drives family wraps the
+// get/set pair (GetDrives, ApplyDrives) and the member and own drive deletes
+// (see client.go's Coverage block); reclaim is not added to it.
 // `mintAttachTicket` in attach.go reaches its deliberately-unwrapped route the
 // same way.
 //
