@@ -373,10 +373,12 @@ func poolIDArg(cmd *cobra.Command, client clientFn, arg string) (uuid.UUID, erro
 	if id, err := uuid.Parse(arg); err == nil {
 		return id, nil
 	}
-	// An administrator's list comes in pages; a name is looked for on every one.
+	// An administrator's list comes in pages; a name is looked for on every one, and is never matched
+	// against a list that could not be read to its end, where another pool of that name may be.
 	var ids []uuid.UUID
+	seen := map[string]bool{}
 	for cursor := ""; ; {
-		list, _, next, err := client().ListRunnerPoolsAfter(cmd.Context(), cursor)
+		list, truncated, next, err := client().ListRunnerPoolsAfter(cmd.Context(), cursor)
 		if err != nil {
 			return uuid.Nil, err
 		}
@@ -385,10 +387,13 @@ func poolIDArg(cmd *cobra.Command, client clientFn, arg string) (uuid.UUID, erro
 				ids = append(ids, p.ID)
 			}
 		}
-		if next == "" || next == cursor {
+		if next == "" && !truncated {
 			break
 		}
-		cursor = next
+		if next == "" || seen[next] {
+			return uuid.Nil, fmt.Errorf("your pool list could not be read to its end, so the name %q may match a pool not read; name it by id", arg)
+		}
+		seen[next], cursor = true, next
 	}
 	switch len(ids) {
 	case 0:

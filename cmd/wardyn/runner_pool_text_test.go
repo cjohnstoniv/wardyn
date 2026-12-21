@@ -419,6 +419,41 @@ func TestRunnerPoolListPagesOnWithTheCursor(t *testing.T) {
 	}
 }
 
+// A name is not resolved from a list that could not be read to its end: a truncated page with no cursor,
+// or a cursor the server repeats. An id is still taken as given.
+func TestPoolIDArgRefusesAnIncompleteList(t *testing.T) {
+	only := uuid.New()
+	for name, next := range map[string]func(cursor string) string{
+		"truncated, no cursor": func(string) string { return "" },
+		"repeated cursor":      func(string) string { return "same" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-Wardyn-Truncated", "true")
+				if c := next(r.URL.Query().Get("cursor")); c != "" {
+					w.Header().Set("X-Wardyn-Next-Cursor", c)
+				}
+				entry := sdk.RunnerPoolChoice{ID: only, Name: "Laptop", Scope: sdk.RunnerPoolOrganization, Availability: sdk.RunnerPoolAvailable}
+				if r.URL.Query().Get("cursor") != "" {
+					entry.ID, entry.Name = uuid.New(), "Other"
+				}
+				_ = json.NewEncoder(w).Encode(sdk.RunnerPoolList{Pools: []sdk.RunnerPoolCatalogueEntry{{RunnerPoolChoice: entry}}})
+			}))
+			t.Cleanup(srv.Close)
+			cmd := &cobra.Command{}
+			cmd.SetContext(context.Background())
+			client := func() *sdk.Client { return sdk.New(srv.URL, "t") }
+			if id, err := poolIDArg(cmd, client, "Laptop"); err == nil || !strings.Contains(err.Error(), "name it by id") {
+				t.Fatalf("poolIDArg = %v, %v; want a refusal that asks for the id", id, err)
+			}
+			if id, err := poolIDArg(cmd, client, only.String()); err != nil || id != only {
+				t.Fatalf("poolIDArg(id) = %v, %v; want the id as given", id, err)
+			}
+		})
+	}
+}
+
 // A pool duration is whole seconds: a fraction is refused before any request, since dropping it after
 // the default-to-maximum check would save 1.9s:1.1s as 1s:1s.
 func TestPoolDurationFlagsTakeWholeSeconds(t *testing.T) {
