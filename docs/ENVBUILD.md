@@ -90,7 +90,7 @@ Each workspace image build records what it built from and the image it produced.
 |---|---|---|---|
 | Generated devcontainer | Base and each feature by digest. claude-code is fetched at build time and its version and checksum recorded; a rebuild pins them | Base, features with options, installers, the generator salt and the hash of each generated file | The base, every feature and every installer carry a digest, or a version and checksum (`imageBuildResolved`) |
 | Registry or BYOI base | The wrap builds FROM the inspected image ID; it records the repository digest when the host has one | Base ref and digest | The digest is present |
-| Repo's own devcontainer | Nothing; built verbatim at its ref | Clone URL without credentials, and ref | Never |
+| Repo's own devcontainer | Nothing; built verbatim from the repository's default branch, and a named ref is refused | Clone URL without credentials, and ref | Never |
 
 - Every record also carries the lane, cache key, build ID, `reason` (`cache_miss`, `image_missing` or `refresh`), build time, Wardyn version, and the image's ref and ID.
 - An input that cannot be resolved is recorded unpinned (empty digest) and the build still succeeds. A lookup that fails or takes longer than `10s` leaves that one input unpinned (`remoteDigestTimeout`).
@@ -101,7 +101,7 @@ Each workspace image build records what it built from and the image it produced.
 - Below the full read tier, a BYOI record's base ref and digest are blanked (`projectImageBuild`). The image ref stays.
 - `wardyn workspace build <id> --status` prints the state, the image and the record hash with "reproducible" or "not reproducible". Add `--json` for the full body.
 - Every workspace-image build writes a `run.build` success row carrying the full record and its hash. A cache hit writes a row too, naming the image ID.
-- Comparing a workspace's `record_sha256` with the `run.build` row detects a database edit. The comparison is manual in 0.9, and a row with `cache_warn` has no match to find ([AUDIT-ACTIONS.md](AUDIT-ACTIONS.md)).
+- Comparing a workspace's `record_sha256` with the `run.build` row detects a database edit. The comparison is manual, and a row with `cache_warn` has no match to find ([AUDIT-ACTIONS.md](AUDIT-ACTIONS.md)).
 
 ### What "reproducible" promises
 
@@ -147,7 +147,7 @@ wardyn workspace build <workspace-id> --refresh
 |---|---|
 | Generated | Resolves the base and features again, and fetches claude-code's current release. No earlier layer is replayed |
 | Registry or BYOI base | Pulls the base again (`FinalizeBase` with `forcePull`) and wraps the image it inspected. A pull failure fails the refresh and the kept image stays. The previous base stays on the host |
-| Repo's own devcontainer | Rebuilds the repository at its ref |
+| Repo's own devcontainer | Rebuilds the repository's default branch |
 
 - **Local-only base.** A base that exists only on this host has no registry copy to pull, so its refresh always fails; build without a refresh to wrap the local image.
 - **Build, then swap.** The new image builds under its own tag. The workspace row moves to it only if it still names the image the requester saw (a compare-and-swap in `commitBuiltImage`).
@@ -206,7 +206,7 @@ A generated recipe is deterministic, not a lock: the base tag, the `:1` feature 
 |---|---|
 | ENVBUILDER_GIT_URL | repository URL to clone (git path only; omitted for the local-context path, which builds from a bind-mounted folder) |
 | ENVBUILDER_GIT_REF | not supported by the pinned builder; a build that names a ref is refused |
-| ENVBUILDER_DEVCONTAINER_PATH | path to devcontainer.json inside the repo (optional, default: .devcontainer/devcontainer.json) |
+| ENVBUILDER_DEVCONTAINER_PATH | not set: the pinned builder ignores it, so a build that names a devcontainer path is refused |
 | ENVBUILDER_WORKSPACE_FOLDER | build-context folder (local-context path: the bind-mounted generated files) |
 | ENVBUILDER_CACHE_REPO | OCI registry ref to push the built image to (required; delivery is via this push) |
 |  | Set to Builder.CacheRepo PLUS a random per-build tag (`<CacheRepo>:<uuid>`), never the bare repo — see "Concurrent builds get their own push ref" above |
@@ -244,8 +244,8 @@ Builder applies, by default:
   - Residual: the check is a substring match, so a daemon that words a discard differently fails open; swap ("Memory limited without swap.") is not checked.
   - An optional StorageOpt "size" cap (WARDYN_ENVBUILD_MAX_CONTEXT_MB) bounds the build's writable layer where the storage driver supports per-container quotas.
 - Input validation:
-  - a git-URL scheme allowlist (only https:// and git://; file://, ssh://, scp-like, and ext::/<helper>:: transports are rejected)
-  - control-char/leading-dash ref rejection, length bounds on all inputs, and a repo-relative DevcontainerPath check (no absolute path, no ".." traversal).
+  - a git-URL scheme allowlist (only https:// and git://; file://, ssh://, scp-like, and ext::/<helper>:: transports are rejected). `git://` is neither encrypted nor authenticated, so anyone on the network path can replace what a clone over it returns: use `https://`.
+  - length bounds on all inputs, and the refusal of any named ref or devcontainer path, which the pinned builder honours neither of.
 
 ## Residual (NOT fully closed)
 
@@ -256,7 +256,7 @@ still execute inside the build container's namespaces. Two gaps remain:
   - So a *functional* build requires opting BuildNetwork into a network — at which point the RUN steps share that same network.
   - Isolating RUN-step egress from the clone/pull/push traffic requires a BuildKit-style builder that applies --network=none to RUN only (future).
 - The build context is the repo envbuilder clones itself, so it cannot be measured or symlink-resolved on the host before the build.
-  - The DevcontainerPath check rejects only syntactic traversal, and the size bound is enforced at runtime via StorageOpt rather than pre-clone.
+  - The size bound is enforced at runtime via StorageOpt rather than pre-clone.
 
 - Fully isolating the build (untrusted RUN steps with no host/daemon trust) requires a rootless/microVM builder (e.g. BuildKit rootless, or a microVM such as Firecracker/Kata).
 - That is intentionally out of scope here to avoid a hard dependency on a new external tool; the controls above minimise the blast radius of the residual.

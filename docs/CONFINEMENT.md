@@ -2,7 +2,7 @@
 
 - A barrier decides how far a sandbox escape reaches: Fence (`CC1`), Wall (`CC2`) or Vault (`CC3`).
 - Pick it by what the agent runs inside the sandbox. This page is guidance, not enforcement.
-- An agent that must run outside a sandbox is out of scope for 0.10.x. The [last section](#a-tool-only-agent-with-the-thinnest-sandbox) gives the smallest sandbox instead.
+- An agent that must run outside a sandbox is out of scope in this release. The [last section](#a-tool-only-agent-with-the-thinnest-sandbox) gives the smallest sandbox instead.
 
 ## What a barrier changes
 
@@ -81,7 +81,7 @@ Whatever the barrier, the run still records these:
 
 ## A tool-only agent with the thinnest sandbox
 
-Wardyn has no gateway-only mode in 0.10.x: no endpoint that serves an agent's MCP calls with no sandbox. Policy, approvals and audit belong to a run, and a run is a sandbox.
+Wardyn has no gateway-only mode: no endpoint that serves an agent's MCP calls with no sandbox. Policy, approvals and audit belong to a run, and a run is a sandbox.
 
 - The broker is a route on a run's own egress proxy, at `http://<proxy>/wardyn/mcp/<token>/<server key>`. The token is minted at dispatch for one harness.
 - An external AI gateway can receive a signed `X-Wardyn-Identity` token naming the run ([AI gateway](operations/ai-gateway.md)). The run it names still starts in a Wardyn sandbox.
