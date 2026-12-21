@@ -10,7 +10,8 @@
 # a CLI started by hand in the attach shell is wired like the one that starts.
 #
 #   --idle                          prepare the others, then the start harness --idle
-#   --boot-seed|--continue|--revive the start harness's mode, unchanged
+#   --boot-seed|--continue|--revive|--at-pause
+#                                   the start harness's mode, unchanged
 #   --selftest                      every harness's selftest; fails if any fails
 #   <task>                          prepare the others, then the start (else first)
 #                                   harness runs the task, preparing itself
@@ -138,7 +139,7 @@ case "${1:-}" in
         prepare_others
         exec "$harness_dir/$runner/agent-run" --idle
         ;;
-    --boot-seed|--continue|--revive)
+    --boot-seed|--continue|--revive|--at-pause)
         exec "$harness_dir/$runner/agent-run" "$@"
         ;;
     *)
