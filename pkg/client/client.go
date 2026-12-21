@@ -411,8 +411,8 @@ func (c *Client) Approve(ctx context.Context, id uuid.UUID, reason string, opts 
 
 // Deny transitions an approval request to DENIED (fail closed).
 // reason is optional; pass an empty string to omit it.
-// opts is optional (pass at most one); omitting it keeps today's default — a
-// run-scoped denial. See DecisionOpts for once/until/always.
+// opts is optional (pass at most one); omitting it sends no decision_scope,
+// so the server's default for the approval's kind applies. See DecisionOpts.
 // Returns 409/APIError when the approval has already been decided.
 // Returns 404/APIError when the approval does not exist.
 func (c *Client) Deny(ctx context.Context, id uuid.UUID, reason string, opts ...DecisionOpts) (types.ApprovalRequest, error) {
