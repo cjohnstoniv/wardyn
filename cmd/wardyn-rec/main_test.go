@@ -37,6 +37,17 @@ func TestQuoteArgs(t *testing.T) {
 	}
 }
 
+// TestQuoteArgs_AssignmentIsTheCommandWord: a leading NAME=value is the program to run, as on the plain-log path,
+// which execs the argv directly; unquoted, the shell would take it as an assignment and run the next word instead.
+func TestQuoteArgs_AssignmentIsTheCommandWord(t *testing.T) {
+	inner := strings.Join(quoteArgs([]string{"FOO=bar", "true"}), " ")
+	err := exec.Command("sh", "-c", inner).Run() //nolint:gosec
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 127 {
+		t.Fatalf("sh -c %q = %v, want 127: no program named FOO=bar", inner, err)
+	}
+}
+
 // TestBuildAsciinemaArgv_PreventsShellInjection pins that the agent argv
 // cannot inject shell commands. The agent argv (untrusted run-task/command
 // data) is
