@@ -531,7 +531,7 @@ func approvalHost(a types.ApprovalRequest) string {
 	if json.Unmarshal(a.RequestedScope, &s) != nil {
 		return ""
 	}
-	return s.Host
+	return termLine(s.Host) // the run raised it
 }
 
 // approvalCmd groups the approval verbs: list and get read, approve and deny

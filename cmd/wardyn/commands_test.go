@@ -967,6 +967,15 @@ func TestApprovalsListCmd_PrintsHostAndHoldHint(t *testing.T) {
 	}
 }
 
+// TestApprovalHostEscaped: the host a run raised prints with its control bytes escaped, so it cannot move the
+// cursor or rewrite the row an approver reads.
+func TestApprovalHostEscaped(t *testing.T) {
+	a := types.ApprovalRequest{RequestedScope: json.RawMessage(`{"host":"evil.example\u001b[2K\rgood.example"}`)}
+	if got, want := approvalHost(a), `evil.example\x1b[2K\rgood.example`; got != want {
+		t.Errorf("approvalHost = %q, want %q", got, want)
+	}
+}
+
 // TestApprovalsGetCmd_RequiresRunFlag: `approvals get` has no server-side
 // get-by-id endpoint to fall back on, so --run is mandatory, not optional.
 func TestApprovalsGetCmd_RequiresRunFlag(t *testing.T) {
