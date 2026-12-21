@@ -37,21 +37,23 @@ const CHIP: Record<ServiceIdentityState, { label: string; tone: "success" | "war
 
 type Sponsored = { state: "loading" } | { state: "error" } | { state: "ready"; rows: ServiceIdentity[] };
 
-// "runs_left": the suspend committed and only ending its runs failed. "not_done": it did not commit.
-type Failure = { name: string; kind: "runs_left" | "not_done"; sentence: string };
+// "runs_left": the suspend committed and only ending its runs failed. "not_done": it did not commit. "unconfirmed":
+// the suspend failed and the identity could not be read back, so it is not known which of the two happened.
+type Failure = { name: string; kind: "runs_left" | "not_done" | "unconfirmed"; sentence: string };
 
 type Phase = "confirm" | "signing_out" | "suspending" | "partial";
 
 /** What a failed suspend left. The suspend commits before its runs are ended, so a 500 can follow a suspended
  *  identity: only reading the identity tells that from a suspend that never landed. */
 async function failureOf(name: string, e: unknown): Promise<Failure> {
+  // A worded server reason replaces the default; internal_error's handler label is never one (HttpError.said is "" for it).
+  const said = e instanceof HttpError ? e.said : "";
   try {
     if ((await serviceIdentities.get(name)).state === "suspended") return { name, kind: "runs_left", sentence: P.SIGN_OUT_SUSPEND_RUNS_LEFT };
   } catch {
-    // Unreadable: nothing says it was suspended.
+    // Unreadable: it is not known whether the suspend landed, so it is not reported as "not suspended".
+    return { name, kind: "unconfirmed", sentence: said ? `${said} ${P.SIGN_OUT_SUSPEND_UNCONFIRMED}` : P.SIGN_OUT_SUSPEND_UNCONFIRMED };
   }
-  // A worded server reason replaces the default; internal_error's handler label is never one (HttpError.said is "" for it).
-  const said = e instanceof HttpError ? e.said : "";
   return { name, kind: "not_done", sentence: said || P.SIGN_OUT_SUSPEND_NOT_DONE };
 }
 
@@ -198,15 +200,15 @@ export function SignOutDialog({
           <>
             <AlertDialogHeader>
               <AlertDialogTitle>{P.SIGN_OUT_SUSPEND_PARTIAL(failures.length)}</AlertDialogTitle>
-              <AlertDialogDescription>{P.SIGN_OUT_SUSPEND_SUMMARY(suspendedCount, planned.length)}</AlertDialogDescription>
+              <AlertDialogDescription>{P.SIGN_OUT_SUSPEND_SUMMARY(suspendedCount, planned.length, failures.filter((f) => f.kind === "unconfirmed").length)}</AlertDialogDescription>
             </AlertDialogHeader>
             <ul className="scroll-thin max-h-56 space-y-3 overflow-y-auto" aria-label={P.SIGN_OUT_SUSPEND_PARTIAL(failures.length)}>
               {failures.map((f) => (
                 <li key={f.name} className="text-body">
                   <span className="font-mono text-foreground">{f.name}</span>
                   <span className="text-muted-foreground"> · </span>
-                  <span className={f.kind === "runs_left" ? "text-warning" : "text-danger"}>
-                    {f.kind === "runs_left" ? P.SIGN_OUT_SUSPEND_RUNS_LEFT_LABEL : P.SIGN_OUT_SUSPEND_NOT_DONE_LABEL}
+                  <span className={f.kind === "not_done" ? "text-danger" : "text-warning"}>
+                    {f.kind === "runs_left" ? P.SIGN_OUT_SUSPEND_RUNS_LEFT_LABEL : f.kind === "unconfirmed" ? P.SIGN_OUT_SUSPEND_UNCONFIRMED_LABEL : P.SIGN_OUT_SUSPEND_NOT_DONE_LABEL}
                   </span>
                   <p className="text-foreground">{f.sentence}</p>
                 </li>

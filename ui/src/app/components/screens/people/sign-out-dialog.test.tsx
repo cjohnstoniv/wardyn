@@ -288,7 +288,7 @@ describe("when a suspend fails", () => {
     expect(within(d).getByText("Signed out of every browser and CLI session. 0 of 1 suspended.")).toBeInTheDocument();
   });
 
-  it("reads a failed read of the identity as not suspended", async () => {
+  it("says a suspend that failed and could not be read back is unconfirmed, not that it is not suspended", async () => {
     listMock.mockResolvedValue([si("nightly-build")]);
     suspendMock.mockRejectedValue(noWords());
     getMock.mockRejectedValue(new Error("down"));
@@ -297,7 +297,11 @@ describe("when a suspend fails", () => {
     await within(d).findByText("nightly-build");
     await user.click(box()!);
     await user.click(within(d).getByRole("button", { name: "Sign out and suspend 1" }));
-    expect(await within(d).findByText("Not suspended")).toBeInTheDocument();
+    expect(await within(d).findByText("Suspension unconfirmed")).toBeInTheDocument();
+    expect(within(d).getByText("Wardyn couldn't confirm whether it was suspended. Check its state, then retry.")).toBeInTheDocument();
+    expect(within(d).getByText("Signed out of every browser and CLI session. 0 of 1 suspended. 1 could not be confirmed either way.")).toBeInTheDocument();
+    expect(within(d).queryByText("Not suspended")).toBeNull();
+    expect(within(d).getByRole("button", { name: "Retry (1)" })).toBeEnabled();
   });
 
   it("closes from the failure dialog with Close", async () => {

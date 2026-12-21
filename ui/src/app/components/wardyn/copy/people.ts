@@ -106,12 +106,15 @@ export const PEOPLE_PAGE = {
     "Resume one with wardyn service-identity update <name> --resume.",
   // The mock's pattern is "{n} service{s} need another try"; one service reads "1 service needs another try".
   SIGN_OUT_SUSPEND_PARTIAL: (n: number) => `Signed out, ${n} ${n === 1 ? "service needs" : "services need"} another try`,
-  SIGN_OUT_SUSPEND_SUMMARY: (k: number, n: number) => `Signed out of every browser and CLI session. ${k} of ${n} suspended.`,
+  SIGN_OUT_SUSPEND_SUMMARY: (k: number, n: number, unconfirmed = 0) =>
+    `Signed out of every browser and CLI session. ${k} of ${n} suspended.${unconfirmed > 0 ? ` ${unconfirmed} could not be confirmed either way.` : ""}`,
   SIGN_OUT_SUSPEND_RUNS_LEFT: "Suspended, but Wardyn couldn't end all of its runs. Retry ends the rest.",
   SIGN_OUT_SUSPEND_NOT_DONE: "Wardyn couldn't suspend it. Try again.",
+  SIGN_OUT_SUSPEND_UNCONFIRMED: "Wardyn couldn't confirm whether it was suspended. Check its state, then retry.",
   SIGN_OUT_SUSPEND_RETRY: (n: number) => `Retry (${n})`,
   SIGN_OUT_SUSPEND_RUNS_LEFT_LABEL: "Suspended, runs left",
   SIGN_OUT_SUSPEND_NOT_DONE_LABEL: "Not suspended",
+  SIGN_OUT_SUSPEND_UNCONFIRMED_LABEL: "Suspension unconfirmed",
   TOKENS: "API tokens",
   TOKENS_LOAD_FAILED: "Wardyn couldn't load this person's tokens.",
   SSH: "SSH keys",
