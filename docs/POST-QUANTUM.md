@@ -67,7 +67,7 @@ Defaults shown: a standard build that can sign ML-DSA, `egress.tls.post_quantum:
 | Knob | Values | Default | What it does |
 |---|---|---|---|
 | `egress.tls.post_quantum` (`PUT /governance/egress-baseline`, field `tls_post_quantum`) | `report`, `require` | `report` | `report` records `agent_tls_group` and `origin_tls_group` on the rows of a terminated tunnel. `require` refuses non-hybrid and unobservable origins. |
-| Internal links | none | require hybrid | Wardyn peers refuse a peer that negotiates no hybrid group. There is no setting to relax it. |
+| Internal links | none | require hybrid | Wardyn peers refuse a peer that negotiates no hybrid group. There is no setting to relax it. This covers wardynd's internal listener, each proxy's decision-sink session with `wardyn-runnerd` and a replica's dial to another replica. `wardyn-runnerd`'s own session to the organisation uses Go's default TLS client settings and does not require a hybrid group. |
 | `WARDYN_SSH_POST_QUANTUM` (`-ssh-post-quantum`) | `report`, `require` | `report` | `require` offers `mlkem768x25519-sha256` alone. A client without it cannot connect. |
 | `WARDYN_AUDIT_REQUIRE_HYBRID` | bool | `false` | The signer writes no Ed25519-only checkpoint. While a hybrid one cannot be written, it signs nothing. |
 | `wardyn audit verify --require-hybrid-from <seq>` | a sequence number | off | Fails an Ed25519-only checkpoint that covers that seq or later. Reads only the file and the pinned keys. |
@@ -93,7 +93,7 @@ Defaults shown: a standard build that can sign ML-DSA, `egress.tls.post_quantum:
 ### Is Wardyn post-quantum ready?
 
 - Partly, and the table says which parts.
-- Links between Wardyn components require hybrid post-quantum key exchange. Egress and the SSH gateway offer it. Egress records the group of each leg it terminates. The SSH gateway records nothing about the exchange.
+- The links between Wardyn components that the table names as `wardyn-peers` require hybrid post-quantum key exchange: wardynd's internal listener, each proxy's decision-sink session with `wardyn-runnerd`, and a replica's dial to another replica. `wardyn-runnerd`'s session to the organisation does not require it. Egress and the SSH gateway offer it. Egress records the group of each leg it terminates. The SSH gateway records nothing about the exchange.
 - Audit checkpoints can carry a hybrid Ed25519 and ML-DSA-87 signature where the build can sign ML-DSA (not under FIPS mode).
 - Certificates and the agent's own TLS stack stay classical. The opaque CONNECT path and the client's connection to the API are not visible to Wardyn. Wardyn claims nothing beyond the table.
 
