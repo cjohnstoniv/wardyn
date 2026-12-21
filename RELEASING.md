@@ -604,7 +604,7 @@ JSON
       `wardyn-runner-units.tar.gz`, `wardyn-licenses.tar.gz`, `wardyn-runnerd.pkg` and a cosign-signed `SHA256SUMS` to the Release —
     - failing if any asset did not land (the required set is the `for want in …`
       list in `release.yml`'s "Assert every required asset actually landed").
-  - `wardyn-runnerd.pkg`, the macOS runner package, comes from the `runner-pkg` job and stays unsigned until the owner adds the `APPLE_DEVELOPER_ID_*` and `APPLE_NOTARY_*` secrets ([docs/REPO-CI.md](docs/REPO-CI.md)).
+  - `wardyn-runnerd.pkg`, the macOS runner package, comes from the `runner-pkg` job. The Developer ID Installer secrets sign the package and the Developer ID Application ones its binaries; notarization needs both and the `APPLE_NOTARY_*` secrets. All of them belong in the tag-only `release` environment ([docs/REPO-CI.md](docs/REPO-CI.md)).
   - The supply-chain artifacts are no longer yours to remember; the demo videos
     in step 7 still are.
   - The agent images are published before the read-only conformance job runs them. If that job fails, the version-tagged agent images stay public with no wardynd release; `:latest` does not move, and the fix is the next patch.

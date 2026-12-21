@@ -1916,6 +1916,11 @@ jobs:
     needs: [preflight-green, binaries]
     if: ${{ !cancelled() && !failure() }}
     timeout-minutes: 90
+    # The Apple signing and notary secrets live in the `release` environment, whose deployment rule admits only
+    # `v*` tags, so a branch run never receives them, even one whose copy of this file names the environment.
+    # Off a tag, and on a dry run even at a tag, the job names none, finds the secrets unset and builds the package
+    # unsigned: build-runner-pkg.sh signs before it reads DRY_RUN, so a rehearsal must not hold the secrets.
+    environment: ${{ startsWith(github.ref, 'refs/tags/v') && inputs.dry_run != true && 'release' || '' }}
     permissions:
       contents: read
     steps:
