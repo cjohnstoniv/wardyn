@@ -1134,6 +1134,15 @@ func TestGitApproval_PolicyClosedCancelIsAskedAgain(t *testing.T) {
 			t.Fatalf("wait = %v, want %q", err, want)
 		}
 	})
+	t.Run("a re-mint whose answer cannot be read says the policy closed it", func(t *testing.T) {
+		up := newScriptedApprovalUpstream(t, []scriptedMint{{http.StatusOK, `not json`}},
+			map[uuid.UUID][]string{closedID: {policyClosedPoll}})
+		_, _, err := waitScripted(t, up, 30*time.Second, closedID)
+		want := "credential approval " + closedID.String() + " was closed because the policy changed; asking again failed: decode mint response"
+		if err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Fatalf("wait = %v, want it to start %q", err, want)
+		}
+	})
 	for name, body := range map[string]string{
 		"a run-end cancel":                         `{"id":"` + closedID.String() + `","kind":"credential","state":"CANCELLED"}`,
 		"the flag on a state that is not a cancel": `{"id":"` + closedID.String() + `","kind":"credential","state":"DENIED","policy_closed":true}`,

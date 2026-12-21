@@ -657,8 +657,10 @@ func (p *Proxy) waitForGitApproval(ctx context.Context, grantID, approvalID uuid
 			}
 			tok, user, exp, next, status, body, mErr := remint()
 			switch {
-			case mErr != nil:
+			case mErr != nil && (errors.Is(mErr, context.Canceled) || errors.Is(mErr, context.DeadlineExceeded)):
 				return "", "", 0, mErr
+			case mErr != nil:
+				return "", "", 0, fmt.Errorf("credential approval %s was closed because the policy changed; asking again failed: %w", approvalID, mErr)
 			case next != nil:
 				approvalID = *next
 			case status == http.StatusOK:
