@@ -184,8 +184,8 @@ func hostedBuild(file string) bool {
 
 // nolintDirective reports whether one comment is a real nolint directive that
 // covers gocyclo: "nolint" alone or with "all", or a comma-separated linter
-// list right after "nolint:" that names it. Text after the first whitespace is
-// explanation and is never read.
+// list right after "nolint:" that names it, split on commas and trimmed as
+// golangci-lint does. Text after a second "//" is explanation and is never read.
 func nolintDirective(text string) bool {
 	t, ok := strings.CutPrefix(text, "//")
 	if !ok {
@@ -203,11 +203,9 @@ func nolintDirective(text string) bool {
 	if !ok {
 		return false
 	}
-	if i := strings.IndexAny(list, " \t"); i >= 0 {
-		list = list[:i]
-	}
+	list, _, _ = strings.Cut(list, "//") // golangci-lint's rule: another comment may follow the list
 	for _, name := range strings.Split(list, ",") {
-		if name = strings.TrimSpace(name); name == "gocyclo" || name == "all" {
+		if name = strings.ToLower(strings.TrimSpace(name)); name == "gocyclo" || name == "all" {
 			return true
 		}
 	}

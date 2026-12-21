@@ -106,13 +106,16 @@ func TestNolintDirectiveParsing(t *testing.T) {
 	prose := "//nolint:funlen // linear dispatch, passes gocyclo/gocognit"
 	real := "//nolint:funlen,gocyclo // long and branchy"
 	for text, want := range map[string]bool{
-		prose:                     false,
-		real:                      true,
-		"//nolint:gocyclo":        true,
-		"// nolint:all":           true,
-		"//nolint":                true,
-		"//nolint:funlen":         false,
-		"// about nolint:gocyclo": false,
+		prose:              false,
+		real:               true,
+		"//nolint:gocyclo": true,
+		"//nolint:funlen, gocyclo // long and branchy": true,
+		"//nolint:funlen, GoCyclo":                     true,
+		"//nolint:funlen, gocognit // not this one":    false,
+		"// nolint:all":                                true,
+		"//nolint":                                     true,
+		"//nolint:funlen":                              false,
+		"// about nolint:gocyclo":                      false,
 	} {
 		if got := nolintDirective(text); got != want {
 			t.Errorf("%q: got %v want %v", text, got, want)
