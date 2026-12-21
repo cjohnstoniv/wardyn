@@ -76,10 +76,12 @@ address, host key fingerprint and ProxyCommand all come from it.
 When the deployment turns SSH tickets on (WARDYN_SSH_TICKETS), connecting needs
 no registered key: this command takes a 30-second single-use ticket for the one
 connection, and ssh reaches the run through 'wardyn run ssh-proxy' over the
-HTTPS API, with the gateway's host key pinned in ~/.wardyn/known_hosts. The
-ticket is never on the command line, in a URL or in a file, and an advertised
-ProxyCommand is not run. --print and --config show that connection's ssh-proxy
-form, pinning the host key the same way; --json still prints the key form. --key connects with your registered key instead.
+HTTPS API. Before each connection the gateway's host key is read from the
+server's /healthz over that HTTPS connection and written to ~/.wardyn/known_hosts,
+so it is trusted exactly as far as the API's TLS is, and a changed key is taken
+up without a warning. The ticket is never on the command line, in a URL or in
+a file, and an advertised ProxyCommand is not run. --print and --config show
+that connection's ssh-proxy form, writing the host key the same way; --json still prints the key form. --key connects with your registered key instead.
 `,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
