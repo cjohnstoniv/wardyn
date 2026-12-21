@@ -307,15 +307,34 @@ func TestDenialCoalescerRepeatDuringAFailedFirstWrite(t *testing.T) {
 	c := &DenialCoalescer{}
 	rec := chain(inner, c)
 	ctx := WithDryRun(context.Background())
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(inner.release) }) }
+	t.Cleanup(release) // an early Fatal must not leave the first writer blocked
 	firstErr := make(chan error, 1)
 	go func() { firstErr <- rec.Record(ctx, denial("sub-a", "runs.image", "byoi_user")) }()
-	<-inner.entered
-	if err := rec.Record(ctx, denial("sub-a", "runs.image", "byoi_user")); err != nil {
-		t.Fatal(err)
+	select {
+	case <-inner.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first write never reached the recorder")
 	}
-	close(inner.release)
-	if err := <-firstErr; err == nil {
-		t.Fatal("the first write's failure was not returned")
+	repeatErr := make(chan error, 1)
+	go func() { repeatErr <- rec.Record(ctx, denial("sub-a", "runs.image", "byoi_user")) }()
+	select {
+	case err := <-repeatErr:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the repeat waited for the first write still in flight")
+	}
+	release()
+	select {
+	case err := <-firstErr:
+		if err == nil {
+			t.Fatal("the first write's failure was not returned")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first write did not return after its release")
 	}
 	c.Flush(context.Background())
 	got := inner.events()
