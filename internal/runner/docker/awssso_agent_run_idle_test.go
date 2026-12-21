@@ -775,14 +775,31 @@ func TestSigninPane_SlowPrepStillSignsIn(t *testing.T) {
 	pe := signinPaneEnv(t)
 	writeExec(t, pe.binDir, "sleep", "#!/bin/sh\nn=$(cat \"$HOME/.sleeps\" 2>/dev/null || echo 0); n=$((n + 1)); echo \"$n\" > \"$HOME/.sleeps\"\n"+
 		"[ \"$n\" -lt 400 ] || : > \"$HOME/.wardyn/prep-done\"\nexit 0\n")
+	// Each half of the pair records whether prep-done existed when it ran.
+	marker := "$([ -f \"$HOME/.wardyn/prep-done\" ] && echo yes || echo no)"
+	writeExec(t, pe.binDir, "aws", "#!/bin/sh\necho \"aws $* prep-done="+marker+"\" >> \"$AWS_LOG\"\nexit 0\n")
+	writeExec(t, pe.binDir, "wardyn-aws-sso", "#!/bin/sh\necho \"upload prep-done="+marker+"\" >> \"$AWS_LOG\"\nexit 0\n")
 	cmd := signinPaneCmd(t, pe)
 	cmd.Stdin = strings.NewReader("")
-	out, _ := cmd.CombinedOutput()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Errorf("the pane did not complete after a slow prep (%v)\noutput:\n%s", err, out)
+	}
 	if strings.Contains(string(out), pe.consts["WARDYN_AWS_SSO_SELFRUN_PREP_STUCK"]) {
 		t.Errorf("the pane gave up on a prep that was still running\noutput:\n%s", out)
 	}
-	if n := countLines(readLog(t, pe.awsLog), "aws sso login"); n != 1 {
-		t.Errorf("`aws sso login` ran %d times after a slow prep, want 1\naws log:\n%s\noutput:\n%s", n, readLog(t, pe.awsLog), out)
+	log := readLog(t, pe.awsLog)
+	if n := countLines(log, "aws sso login"); n != 1 {
+		t.Errorf("`aws sso login` ran %d times after a slow prep, want 1\naws log:\n%s\noutput:\n%s", n, log, out)
+	}
+	if n := countLines(log, "upload prep-done="); n != 1 {
+		t.Errorf("wardyn-aws-sso ran %d times after a slow prep, want 1\naws log:\n%s\noutput:\n%s", n, log, out)
+	}
+	if strings.Contains(log, "prep-done=no") {
+		t.Errorf("the pair ran before prep-done existed\naws log:\n%s", log)
+	}
+	if !strings.Contains(string(out), pe.consts["WARDYN_AWS_SSO_SELFRUN_DONE"]) {
+		t.Errorf("the pane did not report a finished sign-in after a slow prep\noutput:\n%s", out)
 	}
 }
 
