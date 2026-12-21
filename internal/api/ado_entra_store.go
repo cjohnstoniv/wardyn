@@ -182,7 +182,8 @@ type adoEntraBlob struct {
 	// rewrote the blob: signedInAfter then never counts it.
 	CapturedDBAt time.Time `json:"captured_db_at,omitzero"`
 	// Source names HOW this credential arrived, so a review can tell a
-	// browser sign-in from anything added later. One value today.
+	// browser sign-in from one captured at console login: adoEntraSourceSignIn
+	// or adoEntraSourceLogin (ado_entra_login.go).
 	Source string `json:"source"`
 	// RenewedAt is when the stored refresh token was last rotated. Absent on a
 	// credential that has never been redeemed.
@@ -228,8 +229,9 @@ func (b adoEntraBlob) signedInAfter(at time.Time) bool {
 	return !b.CapturedDBAt.IsZero() && b.CapturedDBAt.After(at)
 }
 
-// adoEntraSourceSignIn is the only capture source in 0.7.10: the interactive
-// browser sign-in this package serves.
+// adoEntraSourceSignIn marks the interactive browser sign-in this package
+// serves; adoEntraSourceLogin (ado_entra_login.go) marks one captured at
+// console login.
 const adoEntraSourceSignIn = "signin"
 
 // valid is the SHAPE check every read applies: a blob missing any of these can
