@@ -17,6 +17,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -170,6 +171,7 @@ func TestReserveExtraRoutesIsRepeatable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cs.ClearActions() // only the second reserve's calls are judged below
 	second, err := d.ReserveExtraRoutes(context.Background(), "", spec)
 	if err != nil {
 		t.Fatalf("a second reserve of the same run: %v", err)
@@ -182,9 +184,22 @@ func TestReserveExtraRoutesIsRepeatable(t *testing.T) {
 			t.Errorf("route %d: first %+v, second %+v", i, first[i], second[i])
 		}
 	}
-	// The runs-namespace Role grants networkpolicies list and no get: the second reserve reads by list.
+	// The runs-namespace Role grants networkpolicies list and no get: the second reserve reads each policy it
+	// finds already made by a list selecting that one name.
 	if n := mcpCount(mcpActions(cs), "get", "networkpolicies", ""); n != 0 {
 		t.Errorf("%d networkpolicies get calls, want none: the Role does not grant get", n)
+	}
+	var named []string
+	for _, a := range cs.Actions() {
+		if l, ok := a.(clienttesting.ListAction); ok && a.GetResource().Resource == "networkpolicies" {
+			if f := l.GetListRestrictions().Fields; f != nil && !f.Empty() {
+				named = append(named, f.String())
+			}
+		}
+	}
+	want := []string{"metadata.name=" + extraNetPolName(runID), "metadata.name=" + extraLinkNetPolName(runID)}
+	if !slices.Equal(named, want) {
+		t.Errorf("networkpolicies lists by name %v, want %v", named, want)
 	}
 }
 
