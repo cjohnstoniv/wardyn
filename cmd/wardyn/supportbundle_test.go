@@ -540,6 +540,15 @@ func TestRedactSecrets_KeyNamesAndNestedValues(t *testing.T) {
 		{"AUTHORIZATION", `      AUTHORIZATION: "Bearer eyJhbGciOi"`, "eyJhbGciOi"},
 		{"REGISTRY_AUTH", `      REGISTRY_AUTH: "docker-auth-blob"`, "docker-auth-blob"},
 		{"COOKIE", `      SESSION_COOKIE: "abc123"`, "abc123"},
+		{"bare PASS", `      RABBITMQ_DEFAULT_PASS: s3cret`, "s3cret"},
+		{"SMTP_PASS list entry", `        - SMTP_PASS=s3cret`, "s3cret"},
+		{"MYSQL_PWD", `      MYSQL_PWD: s3cret`, "s3cret"},
+		{
+			"connection string AccountKey",
+			`      AZURE_STORAGE_CONNECTION_STRING: DefaultEndpointsProtocol=https;AccountName=a;AccountKey=QUNDT1VOVEtFWQ==`,
+			"QUNDT1VOVEtFWQ==",
+		},
+		{"token as a URL's user name", `      REPO_URL: https://ghp_userinfotoken@github.com/org/repo.git`, "ghp_userinfotoken"},
 		// (2) nested inside a value whose own key carries no marker — the
 		// shipped compose file's audit sink (deploy/compose/docker-compose.yaml).
 		{

@@ -227,17 +227,22 @@ func gatherProxyDiagnostics(ctx context.Context, c *sdk.Client, setupStatusRaw [
 // never be known to one pass and not the other. Deliberately broad, and
 // deliberately not only the names Wardyn itself ships: `docker compose config`
 // resolves an OPERATOR's whole environment, so the bundle carries key names
-// this repo has never seen. PASSWD/PASSPHRASE/APIKEY are spelled out because
-// PASSWORD/_KEY do not contain them. NOTIFY/WEBHOOK: a chat webhook URL is
-// itself the credential (WARDYN_APPROVAL_NOTIFY's channels carry only a url).
-const secretMarkers = `PASSWORD|PASSWD|PASSPHRASE|SECRET|TOKEN|APIKEY|_KEY|CREDENTIAL|AUTHORIZATION|AUTH|COOKIE|BEARER|_DSN|NOTIFY|WEBHOOK`
+// this repo has never seen. PASS covers PASSWORD, PASSWD, PASSPHRASE and a bare
+// PASS (RABBITMQ_DEFAULT_PASS); PWD is MYSQL_PWD's spelling. APIKEY,
+// ACCESSKEY and ACCOUNTKEY are spelled out because _KEY does not reach them
+// (an Azure connection string's AccountKey or SharedAccessKey). NOTIFY/WEBHOOK:
+// a chat webhook URL is itself the credential (WARDYN_APPROVAL_NOTIFY's
+// channels carry only a url).
+const secretMarkers = `PASS|PWD|SECRET|TOKEN|APIKEY|ACCESSKEY|ACCOUNTKEY|_KEY|CREDENTIAL|AUTHORIZATION|AUTH|COOKIE|BEARER|_DSN|NOTIFY|WEBHOOK`
 
 // Opaque YAML scalars can contain nested credentials (WARDYN_AUDIT_SINKS' JSON)
 // or command flags. A match redacts the whole scalar, not a guessed substring.
 var secretPairRe = regexp.MustCompile(`(?i)("?[A-Za-z0-9_.-]*(?:` + secretMarkers + `)[A-Za-z0-9_.-]*"?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}\])]+)`)
 
-// DSN credentials are sensitive even when their containing key is innocuous.
-var dsnCredsRe = regexp.MustCompile(`://[^:/@\s]+:[^@/\s]+@`)
+// DSN credentials are sensitive even when their containing key is innocuous: a
+// user and password, or a token carried as the user name alone
+// (https://<token>@github.com/...).
+var dsnCredsRe = regexp.MustCompile(`://[^/@\s]+@`)
 
 // writeTarGzWriter tar+gzip-encodes files (name -> content) into w, in
 // sorted-name order for a deterministic, diffable bundle. It closes tw then
