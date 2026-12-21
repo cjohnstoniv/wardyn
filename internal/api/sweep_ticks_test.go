@@ -88,6 +88,19 @@ func TestRunWatcherTick_ReturnsTheFirstSubPassError(t *testing.T) {
 	}
 }
 
+// A slow-cadence pass that fails leaves the cadence stamp where it was, so the
+// next tick retries it instead of waiting a whole undispatchedGrace.
+func TestRunWatcherTick_FailedSlowPassIsRetriedNextTick(t *testing.T) {
+	srv := &Server{cfg: Config{Store: failListStore{}, Runner: &fakeRunner{}, Now: time.Now}}
+	var last time.Time // zero: the slow passes are due
+	if err := srv.runWatcherTick(context.Background(), &last); err == nil {
+		t.Fatal("runWatcherTick = nil, want the listing error")
+	}
+	if !last.IsZero() {
+		t.Fatalf("slow-cadence stamp = %v after a failed pass, want it unchanged", last)
+	}
+}
+
 // failingSweepBuilder is a sweepableImageBuilder whose sweep errors.
 type failingSweepBuilder struct{ sweepableImageBuilder }
 

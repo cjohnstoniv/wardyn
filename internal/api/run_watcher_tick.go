@@ -70,7 +70,6 @@ func (s *Server) runWatcherTick(ctx context.Context, lastUndispatched *time.Time
 		}
 	}
 	if now := s.cfg.Now(); now.Sub(*lastUndispatched) >= undispatchedGrace {
-		*lastUndispatched = now
 		pass("undispatched run reconcile", s.finalizeUndispatchedRuns(ctx))
 		// A claim whose launch died before its run row was written: no run end will release it.
 		pass("stranded run claim release", s.releaseStrandedRunClaims(ctx))
@@ -83,6 +82,11 @@ func (s *Server) runWatcherTick(ctx context.Context, lastUndispatched *time.Time
 		pass("orphaned sandbox sweep", s.sweepOrphanedSandboxes(ctx))
 		pass("terminal run proxy config purge", s.purgeTerminalRunProxyConfigs(ctx))
 		pass("asserted runner subject purge", s.purgeAssertedRunnerSubjects(ctx))
+		// Stamped only when every slow pass succeeded (nothing ran before them, so first is theirs): a
+		// failed one is retried on the next tick, not a whole grace later.
+		if first == nil {
+			*lastUndispatched = now
+		}
 	}
 	pass("run watcher sweep", s.sweepRunWatchers(ctx))
 	// A tightened profile reaches its live runs on this cadence,
