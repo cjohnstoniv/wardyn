@@ -6,8 +6,10 @@
 # session so the binary is replaced while it is not running. postinstall starts it again. Only the console
 # user's session is handled: another login's agent keeps running the old binary until that login ends.
 set -u
-# The installer's own PATH, so a caller's PATH never picks the tools this root script runs.
-PATH=/usr/bin:/bin:/usr/sbin:/sbin
+# The installer's own PATH, so a caller's PATH never picks the tools this root script runs. WARDYN_PKG_PATH puts
+# the tests' stand-in tools ahead of the system ones (scripts/test-runner-pkg.sh); it is ignored on macOS.
+[ "$(/usr/bin/uname -s)" != Darwin ] || WARDYN_PKG_PATH=""
+PATH="${WARDYN_PKG_PATH:+$WARDYN_PKG_PATH:}/usr/bin:/bin:/usr/sbin:/sbin"
 export PATH
 uid=$(stat -f %u /dev/console 2>/dev/null || echo 0)
 if [ "$uid" != 0 ]; then
