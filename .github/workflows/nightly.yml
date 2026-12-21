@@ -1578,6 +1578,7 @@ jobs:
     permissions:
       contents: read
       packages: read
+      attestations: read # gh attestation verify lists the staging lane's build provenance
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
@@ -1591,6 +1592,7 @@ jobs:
         if: needs.proxy-image.outputs.publish == 'true'
         env:
           RUN_ID: ${{ github.run_id }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           tag="run-${RUN_ID}"
@@ -1598,6 +1600,11 @@ jobs:
           for name in $(yq -r '.jobs["agent-images"].strategy.matrix.include[].name' .github/workflows/nightly.yml); do
             repo="ghcr.io/cjohnstoniv/staging/${name}"
             index="$(docker buildx imagetools inspect "${repo}:${tag}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+            # The tag can move: stamp only a digest this workflow's own staging lane attested at this commit.
+            gh attestation verify "oci://${repo}@${index}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/nightly.yml" \
+              --source-digest "${GITHUB_SHA}"
             digests="$(bash scripts/proxy-image-digests.sh "${repo}" "${index}" | sed -n 's/^proxy_digests=//p')"
             [ -n "${digests}" ] || { echo "::error::no digests for ${repo}:${tag}"; exit 1; }
             entries="$(sed "s/^/${name}=/; s/,/,${name}=/g" <<<"${digests}")"
@@ -1975,12 +1982,18 @@ jobs:
         id: base
         env:
           BASE_NAME: ${{ matrix.base }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           digest="$(docker buildx imagetools inspect "ghcr.io/cjohnstoniv/staging/${BASE_NAME}:run-${{ github.run_id }}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
           ref="ghcr.io/cjohnstoniv/staging/${BASE_NAME}@${digest}"
           printf '%s' "$ref" | grep -Eq '@sha256:[0-9a-f]{64}$' \
             || { echo "not a digest ref: $ref" >&2; exit 1; }
+          # The tag can move: build only on a digest this workflow's own staging lane attested at this commit.
+          gh attestation verify "oci://${ref}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/nightly.yml" \
+            --source-digest "${GITHUB_SHA}"
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
       - name: Build both platforms and push to staging
         id: build
