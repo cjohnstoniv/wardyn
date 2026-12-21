@@ -163,17 +163,14 @@ func run(args []string) error {
 
 	// Determine recording mode and output path.
 	if path, err := exec.LookPath(*asciinemaBin); err == nil {
-		// asciinema path: exec replaces this process, so we must capture the
-		// cast to a file first and post-process it via a wrapper. Instead of
-		// using syscall.Exec (which never returns), we run asciinema as a
-		// child when delivery options are set so we can upload afterwards.
+		// asciinema path: asciinema runs as a child, never exec'd in this
+		// process's place, so the cast can be delivered afterwards and the
+		// agent's own exit code (the sidecar runAsciinema reads) is the one
+		// this process exits with — asciinema's own is 0 whatever the agent
+		// returned, even when there is nothing to deliver.
 		cast := castFile(*castDir, *runID)
 		if err := removeStaleRecording(cast); err != nil {
 			return err
-		}
-		if *outDir == "" && *uploadURL == "" && !copyOut && !*recordingOnly {
-			// No delivery and no copy: original fast-path — exec asciinema directly.
-			return execAsciinema(path, cast, agentArgv)
 		}
 		// In copy mode asciinema's own stdout is the null device, so nothing it writes can double the copy. The copy
 		// writes its marker line before the uploader starts (startStdoutCopy waits for it, within a bound), so no other
@@ -326,16 +323,6 @@ func removeStaleRecording(cast string) error {
 	return nil
 }
 
-// execAsciinema replaces the current process with asciinema (no return on
-// success). Used when no post-recording delivery is needed.
-func execAsciinema(asciinemaPath, cast string, agentArgv []string) error {
-	argv := buildAsciinemaArgv(asciinemaPath, cast, agentArgv)
-	if err := syscall.Exec(asciinemaPath, argv, os.Environ()); err != nil {
-		return fmt.Errorf("exec asciinema: %w", err)
-	}
-	return nil
-}
-
 // runAsciinema runs asciinema as a child process (not exec) so we can deliver
 // the cast file after it exits. The returned int is the AGENT's exit code (0
 // on success); the caller must run delivery before propagating it via
@@ -368,10 +355,14 @@ func runAsciinema(asciinemaPath, cast string, agentArgv []string, stdout io.Writ
 		return 0, fmt.Errorf("asciinema: %w", err)
 	}
 	waited := make(chan struct{})
+	var forwarded atomic.Int32 // the last termination passed on, 0 for none
 	go func() {
 		for {
 			select {
 			case sig := <-forward:
+				if s, ok := sig.(syscall.Signal); ok {
+					forwarded.Store(int32(s))
+				}
 				_ = cmd.Process.Signal(sig)
 			case <-waited:
 				return
@@ -388,13 +379,18 @@ func runAsciinema(asciinemaPath, cast string, agentArgv []string, stdout io.Writ
 	}
 	// No fresh sidecar (e.g. the shell died before the trailer ran, or asciinema
 	// refused to start): return asciinema's own exit code, which at least
-	// catches a hard recorder failure.
+	// catches a hard recorder failure, or a forwarded termination's.
 	if runErr != nil {
 		var exitErr *exec.ExitError
 		if errors.As(runErr, &exitErr) {
 			return exitCodeOf(exitErr), nil
 		}
 		return 0, fmt.Errorf("asciinema: %w", runErr)
+	}
+	// asciinema ended cleanly on a termination passed on to it before the agent's shell wrote its code: the agent
+	// was ended, not finished, so report the shell's 128+signal rather than asciinema's 0.
+	if sig := forwarded.Load(); sig != 0 {
+		return 128 + int(sig), nil
 	}
 	return 0, nil
 }

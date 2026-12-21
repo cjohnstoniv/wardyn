@@ -473,6 +473,43 @@ func TestRunAsciinemaForwardsTermination(t *testing.T) {
 	}
 }
 
+// An asciinema that exits 0 on a forwarded SIGTERM before the agent's shell wrote its code reports the termination,
+// 128+15, never asciinema's own 0: the agent was ended, not finished.
+func TestRunAsciinemaReportsAForwardedTerminationItSwallowed(t *testing.T) {
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "asciinema")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\ntrap 'exit 0' TERM\nkill -TERM $PPID\nsleep 30 &\nwait\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	absorb := make(chan os.Signal, 1)
+	signal.Notify(absorb, syscall.SIGTERM)
+	defer signal.Stop(absorb)
+	code, err := runAsciinema(fake, filepath.Join(dir, "r.cast"), []string{"true"}, os.Stdout)
+	if err != nil {
+		t.Fatalf("runAsciinema: %v", err)
+	}
+	if want := 128 + int(syscall.SIGTERM); code != want {
+		t.Fatalf("exit code = %d, want %d", code, want)
+	}
+}
+
+// TestRun_NoDeliveryKeepsTheAgentExit: with no -out-dir, no -upload-url and no copy, the agent's own non-zero exit
+// is still the recorder's, not asciinema's 0.
+func TestRun_NoDeliveryKeepsTheAgentExit(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-cast-dir", t.TempDir(), "-run", "run-1", "-asciinema", writeStub(t), "--", "sh", "-c", "exit 5"}
+	c := exec.Command(exe, "-test.run=^TestRecHelper$") //nolint:gosec
+	c.Env = append(os.Environ(), "WARDYN_REC_TEST_ARGS="+strings.Join(args, "\x1f"))
+	out, err := c.CombinedOutput()
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 5 {
+		t.Fatalf("recorder exit = %v, want the agent's 5\n%s", err, out)
+	}
+}
+
 // The no-asciinema fallback reports a signal-killed agent the same way: 128+signal, never -1 (255 at exit).
 func TestRecordToLogReportsASignalKilledAgentAs128PlusSignal(t *testing.T) {
 	res, err := recordToLog(filepath.Join(t.TempDir(), "r.log"), []string{"sh", "-c", "kill -TERM $$"}, os.Stdout, os.Stderr)
