@@ -458,7 +458,9 @@ services:
       # that itself when the envelope leaves it unset).
       WARDYN_OIDC_INTERNAL_ISSUER: "${WARDYN_OIDC_INTERNAL_ISSUER:-http://dex:5556}"
       WARDYN_OIDC_CLIENT_ID: "${WARDYN_OIDC_CLIENT_ID:-wardyn}"
-      WARDYN_OIDC_CLIENT_SECRET: "${WARDYN_OIDC_CLIENT_SECRET:-wardyn-oidc-secret}"
+      # `-` not `:-`: unset keeps the Dex demo's secret, an explicit empty value
+      # sends none (a public/native app registration).
+      WARDYN_OIDC_CLIENT_SECRET: "${WARDYN_OIDC_CLIENT_SECRET-wardyn-oidc-secret}"
       # Follows the published port (and is overridable like its five neighbours):
       # this is the URL the BROWSER is sent back to, so it has to name the host
       # port the console is actually reachable on. Hard-coded to 8080, a stack on
