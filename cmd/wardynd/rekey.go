@@ -302,15 +302,33 @@ func readAgeKeyFile(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read the age key file %s: %w", path, err)
 	}
-	return parseAgeKeyFileContent(path, b)
+	key, err := parseAgeKeyFileContent(path, b)
+	if err != nil || key == "" {
+		return key, err
+	}
+	// The rotation replaces this file and keeps only key as the rollback copy,
+	// so any further content line would be lost: it is refused instead.
+	content := 0
+	for _, line := range strings.Split(string(b), "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			content++
+		}
+	}
+	if content > 1 {
+		return "", fmt.Errorf("refusing to rotate: %s holds more than one content line — this mode replaces that file with the new key and keeps only its first identity as the rollback copy; "+
+			"leave only the current identity and `#` comments in it and re-run", path)
+	}
+	return key, nil
 }
 
 // parseAgeKeyFileContent extracts the age identity from already-read file
-// content. Comment and blank lines are skipped so `age-keygen` output — which
-// leads with `# created:` / `# public key:` — is accepted verbatim. Anything
-// else is an error rather than a silent overwrite, which is what makes the
+// content: the first line that is not a comment or blank. Comment and blank
+// lines are skipped so `age-keygen` output — which leads with `# created:` /
+// `# public key:` — is accepted verbatim. A first content line that is not an
+// identity is an error rather than a silent overwrite, which is what makes the
 // caller's "must match WARDYN_AGE_KEY" guard able to refuse an env file
-// instead of destroying it.
+// instead of destroying it. Lines after it are not read; readAgeKeyFile
+// refuses them for the file a rotation replaces.
 func parseAgeKeyFileContent(path string, b []byte) (string, error) {
 	for _, line := range strings.Split(string(b), "\n") {
 		line = strings.TrimSpace(line)
