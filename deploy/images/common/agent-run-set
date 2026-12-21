@@ -21,6 +21,9 @@ set -euo pipefail
 # The server's seed release looks for this exact line; the start harness's own agent-run adopts the held seed.
 held_seed_adopt() { :; }
 held_seed_adopt
+# The Java trust-store probes (attach-bashrc.sh, internal/javatrust) grep this file for the literal below to learn
+# that --idle builds the store. It does, in the start harness's own launcher, which sets it:
+# WARDYN_JAVA_BUILDER=1
 
 harness_dir=/usr/local/lib/wardyn/harness
 : "${HOME:=/home/agent}"; export HOME
