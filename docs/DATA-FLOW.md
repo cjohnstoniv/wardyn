@@ -15,7 +15,10 @@ the code that makes it true; there is no separate "trust us" layer.
 - The daemon's own code names a few literal hostnames, each dialled only when an operator turns the matching feature on:
   - Microsoft Graph and the Entra token endpoint, for the identity-directory connector (`internal/directory`) and the Entra sign-in paths;
   - Azure DevOps (`dev.azure.com`, `vssps.dev.azure.com`), for the Azure DevOps PAT API;
-  - Azure Key Vault (`vault.azure.net`), when the key service or secret store is Azure Key Vault.
+  - Azure Key Vault (`vault.azure.net`), when the key service or secret store is Azure Key Vault;
+  - AWS IAM Identity Center (`oidc.<region>.amazonaws.com` and `portal.sso.<region>.amazonaws.com`), for the AWS sign-in that runs in `wardynd` and for refreshing a captured AWS sign-in;
+  - GitHub's API (`api.github.com/user`), when a person binds their own GitHub token;
+  - the container registries named by the image references that image admission checks.
 - Each has its row below, and [Directory autocomplete](OPERATIONS.md#directory-autocomplete-outbound-calls-to-entra-and-graph) covers the directory connector.
 
 - The one telemetry source in the system that is *not* Wardyn's is the agent harness's own:
@@ -38,6 +41,9 @@ the code that makes it true; there is no separate "trust us" layer.
 | **Approval notifications** (`internal/notify`, off until an operator adds a channel) | The operator's webhook URL, or the SMTP relay the operator names, and, for a `teams` channel with `entra`, the Entra authority (`login.microsoftonline.com` by default) | The operator, per channel | Tells approvers a request is waiting. The payload carries the requester's principal and email unless the channel sets `redact_requester`. |
 | **Key service and secret store** (`internal/secretstore`: Vault Transit, Azure Key Vault, AWS KMS) | The operator's Vault or Transit endpoint, Azure Key Vault (`vault.azure.net`), or AWS KMS in the operator's region | The operator, by choosing a `WARDYN_KEK` mode or a secret store | Wraps and unwraps data keys, so every row unwrap reaches the key service. Store mode also reads and writes secret values in Azure Key Vault. |
 | **Azure DevOps PAT and Entra sign-in** (`internal/api`) | `vssps.dev.azure.com` and `dev.azure.com` for the PAT API, and `login.microsoftonline.com` for Entra tokens | The operator, by enabling an Azure DevOps connection | Mints and validates the per-person Azure DevOps credential; see [`docs/AZURE-DEVOPS.md`](AZURE-DEVOPS.md). |
+| **AWS sign-in and refresh** (`internal/api`) | `oidc.<region>.amazonaws.com` and `portal.sso.<region>.amazonaws.com`, in the region the operator or person names | The operator, by adding a `bedrock_sso` model provider or an AWS CLI component | Asks AWS IAM Identity Center for the sign-in link and code, and refreshes a captured sign-in with the person's refresh token. |
+| **Own GitHub token binding** (`internal/api`) | `api.github.com` | The person, by adding their own GitHub token | Reads the account the token belongs to, to bind the token to that person. |
+| **Image admission** (`internal/imageadmit`) | The registry of each image reference whose signature is checked | The operator, by the `images.admission` site setting or a profile's required image signers | Reads manifests, referrers, cosign tags and blobs to check an image's signature before a run starts. |
 | **Console demo player** (the operator's browser, not `wardynd`) | `github.com` and `release-assets.githubusercontent.com`, Wardyn's own release assets | Ships with a default; `WARDYN_DEMO_VIDEO_BASE_URL` points it at an air-gapped mirror | The browser fetches demo video from Wardyn's GitHub release; the page's content security policy allows exactly those hosts. |
 
 - Every row above is either

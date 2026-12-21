@@ -164,7 +164,7 @@ Three more the tier inherits rather than introduces:
   - but the governance authority is **elsewhere** — an org IdP and MDM-managed config —
   - and the developer is a **member**.
 
-**What changes.** Three settings, and one derived invariant:
+**What changes.** The settings below, and one derived invariant:
 
 | Setting | a′ (default) | m′ (member mode) |
 |---|---|---|
@@ -176,7 +176,7 @@ Three more the tier inherits rather than introduces:
 
 - The invariant the whole profile turns on is: **`isOperator(ctx)` is false for the developer's every request.**
 - `WARDYN_USER_DESKTOP` adds no middleware — the admin/member split in `internal/api` already does the enforcement.
-- It makes the assumption *checkable*, refusing to boot when local mode is on or OIDC is unconfigured, either of which would silently make the developer an admin again.
+- It makes the assumption *checkable*, refusing to boot when local mode is on or OIDC is unconfigured, either of which would silently make the developer an admin again. It does not refuse `WARDYN_ALLOW_OIDC_NO_OPERATOR_LIST`: with that override and neither `WARDYN_OIDC_ROLE_MAP` nor `WARDYN_OIDC_OPERATOR_EMAILS`, every signed-in person, the developer included, derives the admin role, so leave it unset in member mode.
 - See `validateMemberModePosture` ([`cmd/wardynd/boot_posture.go`](../cmd/wardynd/boot_posture.go)).
 
 **What the developer can still do.**
@@ -286,6 +286,7 @@ Three more the tier inherits rather than introduces:
 - The launcher runs as root and refuses to start while `wardyn.env`, `secret.env`, `policy.json` or `site-config.json` is not owned by root or is group- or world-writable.
 - It names the file and its mode; ship the file root-owned at the mode above and re-run.
 - On the member-mode profile (`WARDYN_USER_DESKTOP`) the launcher also refuses to start until MDM has delivered `secret.env`. The value it checks is `WARDYN_ADMIN_TOKEN`, from the environment `secret.env` sets, else from `wardyn.env`: at least 32 bytes and not the published demo token. `down` still stops the stack.
+  - Put the token in `secret.env`. The launcher also accepts it from `wardyn.env`, which is mode `0644`, so a token there is readable by every local account, the developer included, and the launcher does not warn.
 
 ### `/etc/wardyn/site-config.json`
 
@@ -520,7 +521,7 @@ curl -fsS -X POST -H "Authorization: Bearer $WARDYN_ADMIN_TOKEN" \
 ## The laptop is sometimes offline
 
 - A managed laptop lives in airplanes and coffee shops.
-- Four things reach the network; here is what each does when it cannot.
+- These reach the network, or depend on it; here is what each does when it cannot.
 
 | Site | Offline behaviour |
 |---|---|

@@ -243,7 +243,7 @@ scripts/record-demo.sh --video 13 \
 
 ```sh
 winget.exe install Gyan.FFmpeg              # capture. From WSL it needs the .exe
-claude setup-token > ~/.wardyn-demo-token   # model access, read from the file, never printed
+(umask 077; claude setup-token > ~/.wardyn-demo-token)   # model access, read from the file, never printed; owner-only
 ```
 
 - winget's Gyan.FFmpeg is a zip package: it appends to the **Windows** PATH, and a WSL shell only inherits that at startup — so a freshly installed `ffmpeg.exe` stays invisible in the shell you installed it from.
@@ -622,8 +622,9 @@ scripts/verify-demo-take.sh /mnt/c/Users/<you>/Videos/wardyn-demo-<ts>.mp4
 - It checks the take against the **audit trail and the filesystem**, not the exit code, and exits non-zero if any of it fails.
 - The list below is the walkthrough's — i.e. the autonomous episode's (video 08), and the default when `WARDYN_DEMO_VIDEO` is unset; the last two entries are shared by every video (see "The series harness" above):
   - the act-5 run exists and `api.anthropic.com` was allowed (the model path worked)
-  - `example.com` went `egress.hold` → `approval.decide` → `egress.allow`
-    (held, decided on camera, and the retry actually landed), with its decision scope printed
+  - `example.com` was decided on camera (`approval.decide`, or `run.egress.add` for an always decision) and then went `egress.allow`
+    (held, decided, and the retry actually landed), with its decision scope printed
+    - An approved hold logs no `egress.hold` row, so the check does not ask for one.
   - **no telemetry host was approved** — the `.first()` trap that once approved
     Claude Code's Datadog endpoint while the intended host sat pending
   - **nothing unexpected is in `approved_egress`** — with decision scopes, that

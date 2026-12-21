@@ -52,6 +52,7 @@ Some kinds do enter the sandbox:
 - The Wardyn-minted toolgate credential file, a local credential the sandbox's own tool gate reads.
 - The new credential inside a provider sign-in sandbox, which exists to create it.
 - Website logins made in a desktop sign-in (`WARDYN_DESKTOP_SIGNINS=on`, off by default): the person's browser profile, and the cookies of each site they share with the agent.
+- Website and app sessions a person opens in a Linux or macOS VM desktop. These are allowed unless an administrator sets the agent's "Sign-ins in a desktop" to Not allowed, and no boundary separates them from the agent in the same guest.
 
 Each of these is opt-in or depends on a setting. Wardyn scopes them where it can, masks them in the output it relays, and audits each delivery by name. On a laptop runner or a cluster runner, the runner host also holds values for the run. An allowed destination that echoes request headers can send a proxy-added credential back to the sandbox. [docs/CREDENTIALS.md](docs/CREDENTIALS.md) lists every kind, and [THREAT-MODEL.md](threatmodel/THREAT-MODEL.md) section 5.1a bounds each one.
 

@@ -202,7 +202,7 @@ wardyn setup status   # what's configured + the next command per unmet check
 
 - **Apache-2.0, and free for anyone to use for any purpose, commercial use included — at any scale, with no fee, no seat limit, no registration and no telemetry.**
 - There is no paid edition and no hosted backend: every control above is in this repo and runs on your infrastructure, or it doesn't run.
-- There is also no CLA, which means no single party — including the maintainer — can relicense this project's accumulated work later.
+- There is no CLA: contributors keep copyright in their own work, and every version released so far stays available under Apache-2.0. [LICENSING.md](LICENSING.md#what-can-and-cannot-change-later) separates ownership, the grants already made, and what a derivative may carry; it is not legal advice.
 
 - [`LICENSING.md`](LICENSING.md) is the one page to hand your legal team: the grant, what the artifacts contain, redistribution obligations, patents, warranty, and the disclosed risks.
 - [`TRADEMARKS.md`](TRADEMARKS.md) covers what you may call things, which Apache-2.0 §6 deliberately does not.

@@ -4251,7 +4251,8 @@ The residuals particular to holding:
     - And the broker's own GitHub API calls are `GET`s (`forgeRepo.get`).
   - Since 0.9 a run with a GitHub CLI component reaches `api.github.com` through that component's door alone (residual #64(o)). The door refuses a REST write to a repository's content or refs.
   - A `github_token` grant with no repository declared is not brokered at all.
-    - The helper hands its token to the sandbox, and neither the git nor the REST door is governed on it, the same standing ceiling as `ssh_key`.
+    - The Git credential helper stays its credential path, but the mint reads the repository list from the grant's stored scope and refuses an empty one, so it yields no token (`MintInstallationToken`, [`internal/broker/github.go`](../internal/broker/github.go)).
+    - Were a token ever to reach the sandbox this way, neither the git nor the REST door would govern it, the same standing ceiling as `ssh_key`.
 - **The `git_pat` forge API door is a closed operation table.**
   - A grant with `api: true` (GitLab and Gitea; Bitbucket Server only with `WARDYN_GIT_PAT_API_BITBUCKET_SERVER`) reaches its forge's REST API through a gate on the MITM path (`patAPIAdmit`, [`internal/egress/proxy/pat_api.go`](../internal/egress/proxy/pat_api.go)), beside the Azure DevOps gate.
   - The proxy terminates only the grant's own host, on 443.

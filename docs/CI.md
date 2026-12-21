@@ -38,7 +38,7 @@ scripts/ci-run.sh
 |---|---|---|
 | `WARDYN_CI_TASK` | task text (`exec` mode: the shell command) | **required** |
 | `WARDYN_CI_IMAGE` | BYOA base image ref; wrapped + governed | unset (agent's own image) |
-| `WARDYN_CI_TASK_MODE` | `harness` (run the agent) or `exec` (plain command) | `harness` |
+| `WARDYN_CI_TASK_MODE` | `harness` (run the agent) or `exec` (plain command) | `harness` with `WARDYN_URL`; **`exec` is required** on a throwaway stack, which refuses `harness` |
 | `WARDYN_CI_AGENT` | agent for harness mode / runner-tools source | `claude-code` |
 | `WARDYN_CI_REPO` | `org/name` cloned into the workspace (needs egress + creds, see below) | unset (ephemeral scratch) |
 | `WARDYN_CI_POLICY_FILE` | `RunPolicySpec` JSON | [`examples/policies/ci.json`](../examples/policies/ci.json) |
@@ -265,7 +265,7 @@ COMPOSE_PROJECT_NAME=job-a WARDYN_NS=job-a WARDYN_UP_PORT=0 WARDYN_PG_PORT=0 \
 
 ## Operator scripts that are deliberately not in CI
 
-These scripts stay out of the per-PR [`ci.yml`](../.github/workflows/ci.yml) **by design**. This is not an oversight — most run in no workflow at all; where a nightly job covers one, its entry says so:
+These scripts stay out of the per-PR [`ci.yml`](../.github/workflows/ci.yml) **by design**. This is not an oversight — some run in no workflow at all, and where a nightly job covers one, its entry says so:
 
 - **[`scripts/test-podman.sh`](../scripts/test-podman.sh)** — rootless Podman divergence probe.
   - It needs root-installed prerequisites (podman, `uidmap`, crun, fuse-overlayfs, slirp4netns, `/etc/subuid`+`/etc/subgid`) and a `podman.socket` the runner points `DOCKER_HOST` at.
