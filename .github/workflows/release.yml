@@ -2019,7 +2019,7 @@ jobs:
           # action's own default floats, and one release must not be signed by
           # two different cosign majors.
           cosign-release: "v2.6.4"
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v3
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
