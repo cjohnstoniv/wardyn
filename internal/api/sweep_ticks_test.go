@@ -14,6 +14,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/sweephealth"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -88,16 +89,60 @@ func TestRunWatcherTick_ReturnsTheFirstSubPassError(t *testing.T) {
 	}
 }
 
-// A slow-cadence pass that fails leaves the cadence stamp where it was, so the
-// next tick retries it instead of waiting a whole undispatchedGrace.
-func TestRunWatcherTick_FailedSlowPassIsRetriedNextTick(t *testing.T) {
-	srv := &Server{cfg: Config{Store: failListStore{}, Runner: &fakeRunner{}, Now: time.Now}}
+// slowPassStore counts two of the slow passes: the stranded claim release (second) and the terminal proxy
+// config purge (a late one), which fails while purgeErr is set. Every other read fails as failListStore's does.
+type slowPassStore struct {
+	unsupportedRunStore
+	releases, purges int
+	purgeErr         error
+}
+
+func (*slowPassStore) ListRuns(context.Context) ([]types.AgentRun, error) {
+	return nil, errors.New("store down")
+}
+func (*slowPassStore) ListUndispatchedRuns(context.Context) ([]types.AgentRun, error) {
+	return nil, nil
+}
+func (*slowPassStore) ListTerminalRunsWithSandbox(context.Context) ([]types.AgentRun, error) {
+	return nil, nil
+}
+func (*slowPassStore) ListLiveRuns(context.Context) ([]types.AgentRun, error) { return nil, nil }
+func (*slowPassStore) GetRunsByID(context.Context, []uuid.UUID) ([]types.AgentRun, error) {
+	return nil, nil
+}
+func (st *slowPassStore) ReleaseStrandedRunClaims(context.Context, time.Duration) ([]store.StrandedRunClaim, error) {
+	st.releases++
+	return nil, nil
+}
+func (*slowPassStore) PutRunProxyConfig(context.Context, uuid.UUID, []byte) error   { return nil }
+func (*slowPassStore) GetRunProxyConfig(context.Context, uuid.UUID) ([]byte, error) { return nil, nil }
+func (*slowPassStore) DeleteRunProxyConfig(context.Context, uuid.UUID) error        { return nil }
+func (st *slowPassStore) PurgeTerminalRunProxyConfigs(context.Context) (int64, error) {
+	st.purges++
+	return 0, st.purgeErr
+}
+
+// A late slow pass that fails is retried on each following tick, alone: the passes that succeeded wait for the
+// cadence. Once the retry succeeds it stops.
+func TestRunWatcherTick_FailedSlowPassAloneIsRetried(t *testing.T) {
+	st := &slowPassStore{purgeErr: errors.New("purge failed")}
+	srv := &Server{cfg: Config{Store: st, Runner: &fakeRunner{}, Now: time.Now}}
 	var last time.Time // zero: the slow passes are due
-	if err := srv.runWatcherTick(context.Background(), &last); err == nil {
-		t.Fatal("runWatcherTick = nil, want the listing error")
+	tick := func() { _ = srv.runWatcherTick(context.Background(), &last) }
+
+	tick()
+	if last.IsZero() || st.releases != 1 || st.purges != 1 {
+		t.Fatalf("due tick: stamp %v, releases %d, purges %d; want a stamp and each pass once", last, st.releases, st.purges)
 	}
-	if !last.IsZero() {
-		t.Fatalf("slow-cadence stamp = %v after a failed pass, want it unchanged", last)
+	tick() // inside the cadence: only the failed purge runs again
+	if st.releases != 1 || st.purges != 2 {
+		t.Fatalf("retry tick: releases %d, purges %d; want 1 and 2", st.releases, st.purges)
+	}
+	st.purgeErr = nil
+	tick() // the retry succeeds
+	tick() // and is not run again inside the cadence
+	if st.releases != 1 || st.purges != 3 {
+		t.Fatalf("after the retry succeeded: releases %d, purges %d; want 1 and 3", st.releases, st.purges)
 	}
 }
 

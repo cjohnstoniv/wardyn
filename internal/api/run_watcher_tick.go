@@ -69,25 +69,46 @@ func (s *Server) runWatcherTick(ctx context.Context, lastUndispatched *time.Time
 			first = err
 		}
 	}
-	if now := s.cfg.Now(); now.Sub(*lastUndispatched) >= undispatchedGrace {
-		pass("undispatched run reconcile", s.finalizeUndispatchedRuns(ctx))
+	// The slow passes, in this order, on the undispatchedGrace cadence. Each keeps its own retry bit
+	// (slowPassRetry): a pass that failed is run again on the next tick, alone, and the ones that succeeded
+	// wait for the cadence.
+	slow := []struct {
+		what string
+		run  func() error
+	}{
+		{"undispatched run reconcile", func() error { return s.finalizeUndispatchedRuns(ctx) }},
 		// A claim whose launch died before its run row was written: no run end will release it.
-		pass("stranded run claim release", s.releaseStrandedRunClaims(ctx))
+		{"stranded run claim release", func() error { return s.releaseStrandedRunClaims(ctx) }},
 		// Same slow cadence as the undispatched pass (both are unbounded
 		// full-table reads whose eligibility only changes on the
 		// undispatchedGrace timescale), and AFTER it, so a just-finalized
 		// ref-empty run's leaked containers are swept the same tick.
 		// ponytail: no separate ticker — piggy-backing this cadence keeps
-		// one ContainerList per grace period, free next to what it reclaims.
-		pass("orphaned sandbox sweep", s.sweepOrphanedSandboxes(ctx))
-		pass("terminal run proxy config purge", s.purgeTerminalRunProxyConfigs(ctx))
-		pass("asserted runner subject purge", s.purgeAssertedRunnerSubjects(ctx))
-		// Stamped only when every slow pass succeeded (nothing ran before them, so first is theirs): a
-		// failed one is retried on the next tick, not a whole grace later.
-		if first == nil {
-			*lastUndispatched = now
-		}
+		// one ContainerList per grace period (plus a retry per tick while it fails), free next to what it reclaims.
+		{"orphaned sandbox sweep", func() error { return s.sweepOrphanedSandboxes(ctx) }},
+		{"terminal run proxy config purge", func() error { return s.purgeTerminalRunProxyConfigs(ctx) }},
+		{"asserted runner subject purge", func() error { return s.purgeAssertedRunnerSubjects(ctx) }},
 	}
+	now := s.cfg.Now()
+	due := now.Sub(*lastUndispatched) >= undispatchedGrace
+	if due {
+		*lastUndispatched = now
+	}
+	retry := s.slowPassRetry.Load()
+	for i, p := range slow {
+		bit := uint32(1) << i
+		if !due && retry&bit == 0 {
+			continue
+		}
+		err := p.run()
+		if err != nil {
+			retry |= bit
+		} else {
+			retry &^= bit
+		}
+		pass(p.what, err)
+	}
+	s.slowPassRetry.Store(retry)
 	pass("run watcher sweep", s.sweepRunWatchers(ctx))
 	// A tightened profile reaches its live runs on this cadence,
 	// before the lease reads their ends.
