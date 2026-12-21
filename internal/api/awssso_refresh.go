@@ -4,7 +4,7 @@
 package api
 
 // awssso_refresh.go renews a captured AWS IAM Identity Center (SSO) credential CONTROL-PLANE SIDE (at create,
-// at dispatch, on a live run's proxy resolve and from the background renewer; never on Review's preflight)
+// at Review's preflight, at dispatch, on a live run's proxy resolve and from the background renewer)
 // instead of shipping the refresh token into the sandbox and hoping the in-sandbox SDK renews it.
 // Why the control plane owns this: `CreateToken(grant_type=refresh_token)` ROTATES the refresh token, so the
 // old one must be assumed spent. A sandbox that refreshes does so into an EPHEMERAL ~/.aws and dies, losing
