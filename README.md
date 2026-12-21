@@ -172,7 +172,7 @@ wardyn setup status   # what's configured + the next command per unmet check
 - A host the policy does not list is denied (`always_deny`), denied with a request raised for a person (`deny_with_review`), or held for a person (`wait_for_review`), as the policy's `first_use_approval` sets ([the three modes](docs/POLICIES.md#first_use_approval-modes)).
 - Decision logs flow back into the append-only audit log ([the three audit streams](threatmodel/THREAT-MODEL.md#the-three-audit-streams-mechanically)).
 - Masked session recordings are optional and kept in their own store, with their own retention.
-- Wardyn never *adds* power: a run reaches at most what you can, clamped by policy.
+- A run is clamped by policy, and Wardyn's limit layers only narrow it. A credential an organisation component supplies (a `shared` secret) reaches a run whoever owns it, by design, so a run is not always bounded by what your own accounts can reach.
 
 ## Security posture
 

@@ -56,7 +56,7 @@ This document states what Wardyn defends, what it does not, and for each load-be
     revocation, workspace egress writes,
   - and — through `ownsRunOrAdmin` — `POST /runs/{id}/kill` on a run they do not own.
 - Deliberately CANNOT reach INTO a run: no attach ticket, no cookie attach lane, no take-over
-  (`ownsRunOrSuperAdmin`), SSH keys stamped `member`, and no host-wide act such as
+  (`ownsRunOrSuperAdmin`), SSH keys stamped `user`, and no host-wide act such as
   `POST /api/v1/admin/sandboxes/sweep`.
 - Capability-BOUNDED exactly like a member — `capAllowed`/`capGranted` exempt `isOperator` only, so
   no grant kind can widen this tier.
@@ -73,12 +73,14 @@ This document states what Wardyn defends, what it does not, and for each load-be
      organisation's Vault, OpenBao or Azure Key Vault.
    - In Postgres, whoever holds the key-encryption key and a copy of the database
      holds them all.
-   - Cloud STS federation needs a SPIRE provider, which is not built.
+   - Cloud STS federation is not built: the broker refuses a `cloud_sts` grant
+     (`ErrRequiresSPIRE`) under every identity provider, the experimental
+     `spire` provider included, so no cloud STS credential is minted.
 2. **The minting authority** — the broker's ability to issue scoped tokens.
    Compromising the minting decision path is worse than stealing one minted
    token.
 3. **Minted short-lived credentials** — 1h repo-scoped GitHub installation
-   tokens, ~1h cloud STS credentials, OAuth-exchange tokens. Bounded by TTL,
+   tokens and OAuth-exchange tokens (a `cloud_sts` grant mints nothing, asset 1). Bounded by TTL,
    scope and audience.
 4. **Source code + the git push capability.**
    - The git lane's minted GitHub installation token is repo-scoped and permission-clamped (max
@@ -222,7 +224,7 @@ This document states what Wardyn defends, what it does not, and for each load-be
 | **B2 — Sandbox vs. egress proxy** | 🟢 shipped | Sole network path out is the wardyn-proxy sidecar, default-deny. `HTTP_PROXY`/`HTTPS_PROXY` are set for compatibility; the env-var-bypass class is defended structurally at L0 (no route off the host, so nothing to bypass to), not by omitting the var. |
 | **B3 — Sandbox vs. MCP/tool gateway** | 🟡 **partial (L3)** | The in-sandbox per-tool-call decision plane is cooperative; the proxy enforces `deny` and `approve_each` on remote MCP servers attached through it, and does not mediate other tools: [detail](#b3--sandbox-vs-mcptool-gateway). |
 | **B4 — Agent-run identity vs. token broker** | 🟢 shipped | A per-run JWT: wardynd's embedded issuer by default (SPIFFE-shaped; the runner asserts the attestation), or a SPIRE JWT-SVID under the experimental, Kubernetes-only `spire` provider. The broker is the only thing that can turn an identity and an approval into a credential. |
-| **B5 — Approval gate vs. credential issuance** | 🟢 shipped | Novel coupling: a high-risk action's approval is what mints the scoped token. No prior art; threat-modeled fresh in §4. |
+| **B5 — Approval gate vs. credential issuance** | 🟢 shipped | Coupling: a high-risk action's approval is what mints the scoped token. Threat-modeled in §4. |
 | **B6 — Runner data plane vs. control plane** | 🟡 partial | TLS with a pinned CA and a per-run bearer; the run's certificate too when WARDYN_INTERNAL_MTLS is on: [detail](#b6--runner-data-plane-vs-control-plane). |
 | **B7 — Control plane vs. SIEM/customer** | 🟢 shipped | Outbound-only export (syslog, webhook, file, OTLP); no inbound trust. |
 | **B8 — Untrusted build container vs. host daemon + registry** | 🟢 shipped | The image build runs on the host daemon before any confinement tier: [detail](#b8--untrusted-build-container-vs-host-daemon--registry). |
@@ -243,7 +245,7 @@ This document states what Wardyn defends, what it does not, and for each load-be
 | **B15 — Linux VM guest vs. the runner host** | 🟡 partial **[0.10]** | A Linux guest under QEMU/KVM in the run's unprivileged agent container (Docker), or the run's pod under the `CC3` RuntimeClass (Kubernetes): [detail](#b15--linux-vm-guest-vs-the-runner-host). |
 | **B16 — An organization's identity provider vs. a service identity** | 🟡 partial | Off by default. A signed-in admin's trust, held for a second admin under four-eyes, maps one exact issuer, audience and subject to one service identity. RS256 only; a swapped token lives at most an hour: [detail](../docs/operations/inbound-federation.md). Residual #100. |
 
-A sandbox can at most reach what the operating user can, and Wardyn never adds power beyond it. Each limit layer then only narrows: the Wardyn boundary, the deployment and unit ceilings, restrictions, the run's policy, the person's walls and the run's wall preset.
+A sandbox's reach is set by the run's policy and grants, and Wardyn's own limit layers only narrow it. It is not always bounded by what the operating person's own accounts can reach: a credential an organisation component supplies (a `shared` secret) is read from the operator's store and delivered whoever owns the run, by design. The limit layers are: the Wardyn boundary, the deployment and unit ceilings, restrictions, the run's policy, the person's walls and the run's wall preset.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="../docs/img/nested-limits-dark.svg"><img src="../docs/img/nested-limits.svg" alt="Nested limits, outermost first: the Wardyn boundary, deployment and unit profiles, restrictions, the run's policy, your walls and the wall preset, each only narrowing."></picture>
 
@@ -1743,7 +1745,6 @@ These hold for a pod a platform creates in a governed namespace ([B13b](#b13b--p
 10. **Silent degradation to danger-full-access in nested-sandbox/DinD** (the Codex documented fallback): Wardyn fails closed instead, but full DinD isolation depends on the opt-in Sysbox tier, which shares the host kernel.
 
 11. **Approval-to-credential-issuance coupling correctness (B5).**
-    - No prior art.
     - Its security rests on chain integrity against delegation-chain-splicing and on a risk classifier whose accuracy is unmeasured.
     - Queue UX, blocking-latency tolerance and classifier accuracy are unvalidated at v1.
 
@@ -1832,7 +1833,7 @@ These hold for a pod a platform creates in a governed namespace ([B13b](#b13b--p
       - The ceiling was attribution (now including `capability.grant.*` and `capability.enforcement.write`).
     - **v0.7 changes it PARTIALLY, and the partiality is the point.**
       - A second admin tier ships — `security_admin` (§1, boundary B11) — and it is a real separation of duty on one axis: governance authority (approvals of every kind, audit read and chain verify, capability grants and switches, governance profiles, session revocation, workspace egress, stopping any run) is now reachable WITHOUT the super admin's reach into runs, credential material or the host.
-      - A security admin cannot attach to, take over, or mint a ticket for a foreign run; has their SSH keys stamped `member`; cannot sweep sandboxes.
+      - A security admin cannot attach to, take over, or mint a ticket for a foreign run; has their SSH keys stamped `user`; cannot sweep sandboxes.
       - They cannot update, delete, reassign or bind credential material to a workspace they do not own; and cannot promote anyone — `/access` is `operatorOnly` (asset #8).
       - Grant CRUD moved WITH them (`securityOps`), which is safe only because the resolver exempts `isOperator` alone, so no capability kind can widen either admin tier.
     - **What is still NOT separated:** the super admin tier is unbounded and trusted by design — it writes policy, site-config, secrets and the role map, and nothing above it offers more than attribution.
@@ -2174,7 +2175,7 @@ These hold for a pod a platform creates in a governed namespace ([B13b](#b13b--p
         - They are cosign-verifi**able** by the operator ([`docs/VERIFY.md`](../docs/VERIFY.md#1-verify-the-signature) §1); the installer verifies none of them.
         - `docker compose pull` covers exactly the three DEFAULT-PROFILE services (`wardynd`, `postgres`, `registry`).
         - The proxy sidecar and the three agent images sit behind the `build-only` profile in the compose file and are pulled by wardynd itself at the first run.
-        - So four of the seven images this release ships arrive long after the install transcript has scrolled past ([`docs/VERIFY.md`](../docs/VERIFY.md#6-what-the-one-line-installer-checks--and-what-it-leaves-to-you) §6 bullets 2-3).
+        - So four of the seven images a default install runs (three services, the proxy sidecar and three agent images) arrive long after the install transcript has scrolled past ([`docs/VERIFY.md`](../docs/VERIFY.md#6-what-the-one-line-installer-checks--and-what-it-leaves-to-you) §6 bullets 2-3).
       - So on a fresh install the FIRST foreign code to execute on the box is the wardynd image's `-gen-age-key` entrypoint, which `mint_age_key` runs to mint the secret-store key.
       - That is before `docker compose up -d --no-build`, and before the operator has read the compose file or anything else.
       - **From a CLONE the same images also run HOST-NATIVE, outside any container.**
@@ -3599,6 +3600,9 @@ The optional `llm_inspection` guardrail (residuals #1, #2) is a **visibility +
 inadvertent-leak guardrail, NOT exfiltration prevention.** It must be described in
 exactly these terms.
 
+This section also holds the complete list of credentials that enter a sandbox:
+see "Resident-secret exceptions" below.
+
 **Wardyn MAY claim:**
 
 - Optional, off-by-default inspection of outbound LLM prompts on the inspectable API-key egress path for **operator-declared known secret values**, to catch an HONEST agent's inadvertent inclusion (the Samsung-ChatGPT class) and record a CONTENT-FREE audit event (`llm.scan.*`).
@@ -4668,7 +4672,7 @@ injected script whatever the CSP says.
 |---|---|---|
 | 1 | **The model-API exit channel is the single most realistic exfiltration path for a prompt-injected agent.** Fully containing it is impossible; we mitigate by logging, not blocking. Wardyn does not prevent exfiltration over the model channel. | residual #1 |
 | 2 | **Per-run SPIRE identity at scale is unmeasured** — the experimental `spire` provider ships with configured bounds, but registration-entry churn, mint latency on the task-start path and kill-switch cascade timing under load are not yet measured. | residual #8 |
-| 3 | **The approval-gates-credential coupling (B5) is the thesis's most novel claim, with no prior art.** | residual #11 |
+| 3 | **The approval-gates-credential coupling (B5) is a design this model checks itself, and its correctness is not independently validated.** | residual #11 |
 | | Its security rests on chain integrity against delegation-chain-splicing (IETF, March 2026) and on a risk classifier whose accuracy is unmeasured. | |
 | 4 | **In-guest enforcement carries the documented `ld-linux`/`mmap` bypass class**: it is defense-in-depth detection, never the boundary. The real boundary is structural, enforced out-of-band. | residual #5 |
 | 5 | **Domain fronting and DNS-tunnel exfil are open below the optional TLS-intercept tier.** The tier ships (off by default, opt-in per policy — [§5.1a](#51a-llm-egress-content-inspection--the-honest-claims-contract)) but only for operator-listed MITM-eligible hosts, not proven on the full container path in default CI. | residuals #2, #3 |
@@ -4848,6 +4852,11 @@ scheduled.**
 - In-sandbox resource limits are at host cgroup granularity only; no in-sandbox
   seccomp or AppArmor (gVisor's sentry handles syscalls before they reach host
   LSMs).
+- Host SELinux confinement, where the host has SELinux enabled: gVisor has no
+  SELinux integration, so a CC2 container starts with `label=disable`
+  ([`internal/runner/docker/hardening.go`](../internal/runner/docker/hardening.go)).
+  A CC1 run keeps its label. A flaw in the sentry or its gofer is therefore not
+  contained by the host's mandatory access control.
 
 **Recommended use:** all agent workloads where `runsc` is installed; required for any
 multi-tenant deployment. Not an unconditional default: the shipped policy floor is CC1 (`min_confinement_class` in [`examples/policies/default.json`](../examples/policies/default.json)); an unspecified run resolves to the strongest class the runner advertises at or above it (`strongestAdvertisedAtOrAbove`, [`internal/api/runs_policy.go`](../internal/api/runs_policy.go); residual 47).
