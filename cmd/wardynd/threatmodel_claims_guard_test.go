@@ -762,14 +762,14 @@ func TestArchitectureDocNamesTheDesktopTier(t *testing.T) {
 
 func TestThreatModelDocDriveTargetPin(t *testing.T) {
 	dockerPins := strings.Contains(readRepoFile(t, "internal/runner/docker/driver_mounts.go"),
-		"if drive.Target != runner.DriveTarget {")
+		"runner.ValidateDriveTarget(drive)")
 	if !dockerPins {
-		t.Skip("the Docker driver no longer pins the drive target by equality")
+		t.Fatal("the Docker driver no longer checks the drive target with runner.ValidateDriveTarget — the guard's anchor is gone")
 	}
 	doc := readRepoFile(t, "threatmodel/THREAT-MODEL.md")
 	if strings.Contains(doc, "checks the allowed-prefix rule only") {
-		t.Error("§4.6 says Docker's driveMount checks the allowed-prefix rule only; it refuses any target that " +
-			"is not equal to runner.DriveTarget, which the same section states twenty lines later")
+		t.Error("§4.6 says Docker's driveMount checks the allowed-prefix rule only; it refuses any target " +
+			"runner.ValidateDriveTarget does not derive, as the same section states twenty lines later")
 	}
 }
 
