@@ -510,6 +510,27 @@ func TestRun_NoDeliveryKeepsTheAgentExit(t *testing.T) {
 	}
 }
 
+// The no-asciinema fallback passes a SIGTERM aimed at wardyn-rec on to the agent too, so recordToLog returns and the
+// log can be delivered instead of wardyn-rec dying with nothing uploaded.
+func TestRecordToLogForwardsTermination(t *testing.T) {
+	absorb := make(chan os.Signal, 1)
+	signal.Notify(absorb, syscall.SIGTERM)
+	defer signal.Stop(absorb)
+	done := make(chan logRun, 1)
+	go func() {
+		res, _ := recordToLog(filepath.Join(t.TempDir(), "r.log"), []string{"sh", "-c", "kill -TERM $PPID; exec sleep 30"}, nil, nil)
+		done <- res
+	}()
+	select {
+	case res := <-done:
+		if want := 128 + int(syscall.SIGTERM); res.code != want {
+			t.Fatalf("exit code = %d, want %d", res.code, want)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the agent was still running 10 s after SIGTERM: it was not forwarded")
+	}
+}
+
 // The no-asciinema fallback reports a signal-killed agent the same way: 128+signal, never -1 (255 at exit).
 func TestRecordToLogReportsASignalKilledAgentAs128PlusSignal(t *testing.T) {
 	res, err := recordToLog(filepath.Join(t.TempDir(), "r.log"), []string{"sh", "-c", "kill -TERM $$"}, os.Stdout, os.Stderr)

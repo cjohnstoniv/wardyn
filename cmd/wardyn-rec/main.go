@@ -514,6 +514,11 @@ func recordToLog(logPath string, agentArgv []string, stdout, stderr io.Writer) (
 	cmd := exec.Command(agentArgv[0], agentArgv[1:]...) //nolint:gosec
 	cmd.Stdin = os.Stdin
 	cmd.Stdout, cmd.Stderr = outPipe.w, errPipe.w
+	// A termination aimed at wardyn-rec reaches the agent too, as on the asciinema path, so the agent ends and the log
+	// is delivered; without this wardyn-rec dies first and nothing of the run is uploaded.
+	forward := make(chan os.Signal, 1)
+	signal.Notify(forward, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(forward)
 	runErr := cmd.Start()
 	// The agent holds its own copies of the write ends; ours must go for the pipes to reach their end.
 	_ = outPipe.w.Close()
@@ -521,7 +526,19 @@ func recordToLog(logPath string, agentArgv []string, stdout, stderr io.Writer) (
 		_ = errPipe.w.Close()
 	}
 	if runErr == nil {
+		waited := make(chan struct{})
+		go func() {
+			for {
+				select {
+				case sig := <-forward:
+					_ = cmd.Process.Signal(sig)
+				case <-waited:
+					return
+				}
+			}
+		}()
 		runErr = cmd.Wait()
+		close(waited)
 	}
 	close(exited) // no hand-over to a mirror waits from here on: the log takes the rest of the pipe at disk speed
 	pipeBound, cancelPipe := context.WithTimeout(context.Background(), agentPipeWait)
