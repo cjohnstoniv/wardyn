@@ -142,11 +142,18 @@ carry the notices at `/usr/share/doc/wardyn/` and the texts at
 `/usr/local/wardyn/share/doc/` (texts in `licenses/` below it), and the CLI
 release assets carry the texts in `wardyn-licenses.tar.gz`.
 
-If you redistribute the `wardynd` image, its console contains the unmodified
-`@novnc/novnc` files, so MPL-2.0 applies to you for those files: keep their
-notices and the licence text, and make their source available to the recipients
-of the image. Wardyn changes none of them, so the upstream release named in
-`THIRD-PARTY-NOTICES.md` is that source.
+If you redistribute the `wardynd` image, its console contains the `@novnc/novnc`
+files as bundled executable JavaScript, so MPL-2.0 applies to you for those files.
+Read the licence text for the exact terms. In short, for those files:
+
+- Tell the recipients where the corresponding source is, or how to get it.
+- Keep that source obtainable.
+- Keep their notices and the licence text.
+- Include your own changes to the covered files, if you make any.
+
+Wardyn ships the files unmodified from the `@novnc/novnc` release pinned at 1.7.0
+(`ui/package.json`), so for an unmodified distribution the source is that upstream
+release.
 
 ## Components invoked as separate processes
 
