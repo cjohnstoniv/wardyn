@@ -225,7 +225,7 @@
   - It is spool record version 3 (git transfers: 4). A runner writes none until its organisation stores it: upgrade that first.
   - To roll wardynd back below 0.11.0-rc.13, follow [runner-offline.md](runner-offline.md): a builtin proxy also writes version-3 records, so the selector alone is not enough.
 - The live deny list is read first, by the builtin's code. An evaluation that fails, is cancelled or gives no verdict is a deny (`policy:evaluator-error`).
-- The engine runs in the proxy process, with no server and no network. OPA is Apache-2.0 ([licence](https://github.com/open-policy-agent/opa/blob/v1.22.4/LICENSE)); the name implies no endorsement.
+- The engine runs in the proxy process, with no server and no network. OPA is Apache-2.0 ([licence](https://github.com/open-policy-agent/opa/blob/v1.23.0/LICENSE)); the name implies no endorsement.
 
 ### Sandbox / confinement: registered alternates
 

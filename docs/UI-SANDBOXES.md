@@ -628,14 +628,14 @@ A preview opens a port a run is already listening on, in its own browser tab, wi
 - Compose: the loopback mapping (`WARDYN_UI_SANDBOX_PORT`, default `8081`) is
   always published, and the gateway stays off until `WARDYN_UI_SANDBOX_LISTEN` is
   also set — a mapped port with no listener behind it is inert.
-- **Getting `wardyn/agent-vscode` onto a cluster is yours to do.** No release or
-  publish workflow pushes it — `make agent-image-vscode` builds it locally as
-  `wardyn/agent-vscode:local`, it is deliberately not part of `agent-images`
-  (~+228 MiB over the base), and nothing in `.github/workflows/` tags it to a
-  registry.
-- On compose the local tag is enough; a cluster's nodes cannot see your
-  daemon, so either push it to a registry the nodes can pull from and name that
-  ref, or `kind load docker-image wardyn/agent-vscode:local` on a `kind` cluster.
+- **Getting the vscode image onto a cluster is yours to do.** The release workflow
+  publishes `ghcr.io/cjohnstoniv/agent-vscode`, but nothing wires it into
+  `WARDYN_AGENT_IMAGES`; `make agent-image-vscode` builds it locally as
+  `wardyn/agent-vscode:local`, and it is deliberately not part of `agent-images`
+  (~+228 MiB over the base).
+- On compose the local tag is enough. A cluster's nodes cannot see your
+  daemon, so name the published ref, push your build to a registry the nodes
+  can pull from, or run `kind load docker-image wardyn/agent-vscode:local`.
 - Either way the ref reaches wardynd through `WARDYN_AGENT_IMAGES` — the
   agent-name → image-ref JSON map, e.g.
   `{"vscode":"registry.example.com/agent-vscode:0.6.0"}`.
@@ -659,8 +659,8 @@ A preview opens a port a run is already listening on, in its own browser tab, wi
 | Probe script | `sh` | one exec runs the whole probe-launch-poll cycle |
 
 - Wardyn's own build images (`deploy/images/`) carry `sh` and `socat`; only the
-  `vscode` variant ships a launcher, because the app name and port are policy-
-  authored per run, not fixed at wrap time.
+  `vscode` and `novnc` variants ship a launcher. No generic one exists, because the
+  app name and port are policy-authored per run, not fixed at wrap time.
 - A **Bring-Your-Own-Image** run that declares an app its image cannot start gets a
   **clean 502 naming the path**, never a hang:
 
@@ -902,7 +902,7 @@ no UI launcher in this image: /usr/local/bin/wardyn-ui-vscode not found
 
 | Candidate | What it would take | Where it stands |
 |---|---|---|
-| JetBrains Gateway | Gateway's normal flow has the **remote** host download a multi-gigabyte IDE backend; the sandbox's only egress is wardyn-proxy under the run's allowlist, so that download has nothing to reach | Nothing built. No Wardyn image carries an IDE backend, and no one has run the client against a sandbox to find out where it stops |
+| JetBrains Gateway | Gateway's normal flow has the **remote** host download a multi-gigabyte IDE backend; the sandbox's only egress is wardyn-proxy under the run's allowlist, so that download has nothing to reach | No Wardyn image carries an IDE backend, and no one has run the Gateway client against a sandbox to find out where it stops. The backend half of the gateway path is tested nightly (`ssh-editors-live`; see [SSH.md](SSH.md)) |
 |  | the same problem `remote.SSH.localServerDownload` solves for VS Code, but with a much larger artifact and no equally simple client switch |  |
 |  | A backend baked into an image, or pushed over the existing SSH transport, is the shape it would take |  |
 | RDP (xrdp) | An X session plus `xrdp` inside the image, and a TCP path for the native client | Nothing built. No image runs `xrdp`, and the native client's audit/recording story is unwritten |

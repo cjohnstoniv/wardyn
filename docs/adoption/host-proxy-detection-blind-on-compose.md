@@ -89,8 +89,8 @@ wardynd's *own* outbound calls — OIDC discovery to the in-network identity ser
 (Go exempts only loopback, never a bare service name), the audit webhook sink,
 GitHub App token minting, the AWS credential chain — through the corporate proxy. A
 live-traffic change to fix a diagnostic string. The repo already states this
-invariant in `internal/composer/backends/transport/transport.go` (`Proxy: nil`) and
-in `Dockerfile.wardynd` ("build-only ARGs, NOT ENV"). The seed var is deliberately
+invariant in `deploy/compose/Dockerfile.wardynd` ("NOT ENV"), and its own clients that must not
+follow a process proxy set `Proxy: nil` (for example `internal/dispatchgate/transport.go`). The seed var is deliberately
 WARDYN-namespaced so `net/http` never reads it.
 
 Also fixed while here: a **set-but-empty** `HTTP_PROXY` counted as a detected proxy

@@ -145,7 +145,7 @@ What you can verify live, even without keys:
 | Brokered credentials | `docker exec wardyn-agent-<id> sh -c 'printf "protocol=https\nhost=github.com\n\n" \| wardyn-git-helper get'` → raises a credential approval; approving it hits the fail-closed mint (no GitHub App configured) — the whole chain is visible in audit |
 
 - Want a worked scenario per control?
-- [`examples/workspaces/`](../examples/workspaces/) is a catalog of six small workspaces — benign, exfil attempt, metadata probe, needs-approval, github-push, long-running —
+- [`examples/workspaces/`](../examples/workspaces/) is a catalog of seven small workspaces — benign, exfil attempt, metadata probe, needs-approval, github-push, long-running, demo-node —
   - each with the exact task text, the `wardyn run` command, and its PASS criteria, plus a key-free `probes.sh` you can point at any RUNNING sandbox.
 
 ## Level 2 — real Claude Code run (bring your own model credential)

@@ -71,8 +71,8 @@ The CI job `conformance-k8s-agent-sandbox` in [`.github/workflows/ci.yml`](../.g
 
 Its limits:
 
-- It runs only on pushes to main and on pull requests from `train/` branches, and skips when the `changes` job finds no backend change. It is not a required check, and it is not in the `gates` job.
-- It covers one cluster setup: kind, Calico and `CC1` ([What is claimed](operations/kubernetes-agent-sandbox.md#what-is-claimed)).
+- It runs only on pushes to main, on pull requests from `train/` branches and on pull requests into `release/` branches, and skips when the `changes` job finds no backend change. It is not a required check, and it is not in the `gates` job.
+- It covers two cluster setups: kind with Calico at `CC1` (runc) and `CC2` (runsc, RuntimeClass `gvisor`) ([What is claimed](operations/kubernetes-agent-sandbox.md#what-is-claimed)).
 - Docker, Docker through the runner protocol, and Kubernetes on either backend call one shared function, [`conformance.Run`](../test/conformance/conformance.go).
 - Their options differ. The Kubernetes driver declares no structural egress, and only the Docker server suite passes a name-lookup probe, so `L0StructuralEgress` and `DNSAudit` skip on Kubernetes.
 - The Docker suites run a stand-in proxy, so their `NoNetwork` case checks only that nothing gets out. Kubernetes runs the real proxy.

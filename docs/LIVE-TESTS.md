@@ -31,8 +31,8 @@ Every variable is listed in [ENV.md](ENV.md#live-local-harness-opt-in-never-in-c
 
 - **The kind-cluster walks are a separate, heavier opt-in surface** — not LL1-4, and not gated by a `WARDYN_LIVE_*` variable.
   - [`scripts/kind-sso-walk.sh`](../scripts/kind-sso-walk.sh) (default profile, `WARDYN_TEST_K8S=1`) runs nightly in CI ([`.github/workflows/nightly.yml`](../.github/workflows/nightly.yml), the `kind-sso-walk` job).
-  - Its Azure DevOps profile, `WARDYN_KIND_SSO_PROFILE=ado scripts/kind-sso-walk.sh` (recipe in [deploy/kind/sso/README.md](../deploy/kind/sso/README.md)), spins up a second kind cluster on its own port range and is **manual-only**: it has no scheduled nightly leg.
-  - Run it by hand before a release that touches the Azure DevOps sign-in path.
+  - Its Azure DevOps profile, `WARDYN_KIND_SSO_PROFILE=ado scripts/kind-sso-walk.sh` (recipe in [deploy/kind/sso/README.md](../deploy/kind/sso/README.md)), spins up a second kind cluster on its own port range and runs nightly in the `kind-sso-ado-walk` job of the same workflow.
+  - It also runs by hand; run it that way before a release that touches the Azure DevOps sign-in path, so you do not wait for the next nightly.
 
 ### LL3w: what it proves
 

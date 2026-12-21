@@ -39,8 +39,10 @@ is fixed; a stalled upstream is now a fast, logged denial.
 ## Fix: relay a reachable port to the loopback proxy
 
 ```sh
-# 1. On the host, in the foreground (Ctrl-C to stop).
-wardyn setup proxy-relay 18080 CORP_PROXY_PORT
+# 1. On the host, in the foreground (Ctrl-C to stop). <host-gateway> is the address in
+#    step 2; --listen-addr narrows the relay to it. The relay is unauthenticated and,
+#    without the flag, listens on 0.0.0.0, every interface on the host.
+wardyn setup proxy-relay --listen-addr <host-gateway> 18080 CORP_PROXY_PORT
 
 # 2. Store the relay address as the upstream-proxy secret. <host-gateway> is the
 #    address your sandbox reaches this host on — on a VM-backed runtime that is
