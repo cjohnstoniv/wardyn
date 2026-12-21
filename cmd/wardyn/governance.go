@@ -335,7 +335,7 @@ func governanceChangesCmd(client clientFn) *cobra.Command {
 				return err
 			}
 			if truncated {
-				// The server caps the history before it filters it for the caller, so a cut list can hold any
+				// The server caps a history list before it filters it for the caller, so a cut one can hold any
 				// number of changes, none included.
 				fmt.Fprintf(cmd.ErrOrStderr(), "warning: governance change list truncated: the server capped the list, so older changes may be missing (%d returned)\n", len(changes))
 			}

@@ -211,7 +211,7 @@ func TestGovernanceChanges_ListApproveReject(t *testing.T) {
 	}
 }
 
-// A cut list can be empty, since the server caps the history before it filters it: the warning says the
+// A cut history list can be empty, since the server caps it before it filters it: the warning says the
 // list was capped and counts what was returned.
 func TestGovernanceChanges_ListWarnsOnAnEmptyCutList(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -220,7 +220,7 @@ func TestGovernanceChanges_ListWarnsOnAnEmptyCutList(t *testing.T) {
 		_, _ = w.Write([]byte("[]"))
 	}))
 	t.Cleanup(srv.Close)
-	_, errOut, err := runGovernance(t, srv.URL, "changes", "list")
+	_, errOut, err := runGovernance(t, srv.URL, "changes", "list", "--state", "applied")
 	want := "warning: governance change list truncated: the server capped the list, so older changes may be missing (0 returned)\n"
 	if err != nil || errOut != want {
 		t.Fatalf("changes list = %v, stderr %q; want %q", err, errOut, want)
