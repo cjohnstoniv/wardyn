@@ -24,7 +24,7 @@ type scimPurgeSweeper interface {
 }
 
 // runSCIMPurgeSweeper ticks the sweep every interval until ctx ends; the first tick is one interval in,
-// as for the other sweepers. It records no sweep-health tick (ponytail: a name in the closed sweephealth
+// unlike the run-output, run-queue and run-schedule sweepers, which sweep at once. It records no sweep-health tick (ponytail: a name in the closed sweephealth
 // set, its metric and its status row, if an operator needs to see this sweep stall).
 func runSCIMPurgeSweeper(ctx context.Context, srv scimPurgeSweeper, interval time.Duration) {
 	ticker := time.NewTicker(interval)
