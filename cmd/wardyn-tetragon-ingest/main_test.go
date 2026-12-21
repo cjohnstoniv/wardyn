@@ -576,10 +576,19 @@ func TestTailExport_ReadsAnExportMadeAfterStartFromItsStart(t *testing.T) {
 	}))
 	defer srv.Close()
 	sink := guestTestSink(t, srv.URL+guestEndpointPath)
+	// The file is made only once the tail has logged that its first open found none.
+	missing := &signalWriter{want: "cannot open export file", ch: make(chan struct{})}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(missing, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go tailExport(ctx, path, &gatedMapper{inner: groundtruth.NewMapper(nil), allowUnmapped: true}, sink)
-	time.Sleep(100 * time.Millisecond) // the first open finds no file
+	select {
+	case <-missing.ch:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the tail never reported the missing export")
+	}
 	if err := os.WriteFile(path, []byte(guestExecLine("/usr/bin/first-line-marker", "")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -588,4 +597,18 @@ func TestTailExport_ReadsAnExportMadeAfterStartFromItsStart(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the first line of an export made after the tail started was never read")
 	}
+}
+
+// signalWriter closes ch the first time a write holds want.
+type signalWriter struct {
+	want string
+	ch   chan struct{}
+	once sync.Once
+}
+
+func (w *signalWriter) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), w.want) {
+		w.once.Do(func() { close(w.ch) })
+	}
+	return len(p), nil
 }
