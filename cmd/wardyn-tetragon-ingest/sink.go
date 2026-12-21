@@ -412,7 +412,8 @@ func (s *eventSink) post(batch []types.AuditEvent) {
 			return
 		default:
 			s.posted.Add(uint64(len(batch)))
-			// Only a 202 is a committed batch: a 200 or 204 from anything on the way is not a delivery.
+			// Any 2xx counts as posted. Only a 202 is the control plane's commit, so only a 202 counts for the guest
+			// ready file: a 200 or 204 from anything on the way does not prove the route is delivering.
 			if s.onAccepted != nil && status == http.StatusAccepted {
 				s.onAccepted(batch)
 			}
