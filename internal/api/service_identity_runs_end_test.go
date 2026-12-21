@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -560,6 +561,36 @@ func TestApprovedServiceSuspensionCarriesRunsEndFailed(t *testing.T) {
 	if data["state"] != types.ServiceIdentitySuspended || data["runs_end_failed"] != true ||
 		!slices.Equal(data["runs_left"].([]string), []string{live.String()}) {
 		t.Errorf("after-commit data = %v, want suspended with runs_end_failed and the live run", data)
+	}
+}
+
+// A held PATCH that resumes the identity is reviewed against who made the suspension as well as when: a person's
+// take-over of a controller's suspension after the proposal (suspended_at kept) makes the approval stale, and so
+// does a resume held before its base named who suspended. A change that does not resume hashes as before.
+func TestHeldResumeStaleAfterSuspensionTakenOver(t *testing.T) {
+	e := svcEndEnv(t, newSvcEndStore(svcEndOpsBot()))
+	at := scimCovNow.Add(-time.Minute)
+	proposed := types.ServiceIdentity{Name: "ops-bot", Sponsor: "sub-pat", UserType: "member", CreatedAt: scimCovNow.Add(-time.Hour),
+		SuspendedAt: &at, SuspendedBy: types.ServicePrincipalPrefix + "ctl"}
+	resume, takenOver := false, proposed
+	takenOver.SuspendedBy = "sub-person"
+	req := updateServiceIdentityRequest{Suspended: &resume}
+	if computeETag(serviceUpdateBaseOf(proposed, updateServiceIdentityRequest{})) != computeETag(serviceIdentityBaseOf(proposed)) {
+		t.Fatal("a held change that does not resume hashes differently")
+	}
+	apply := func(cur types.ServiceIdentity, base string) error {
+		ch := types.GovernanceChange{ID: uuid.New(), TargetKind: govKindServiceIdentity, TargetKey: "ops-bot", Op: "update",
+			ProposedBy: "sub-proposer", Payload: json.RawMessage(`{"suspended":false}`), BaseHash: base}
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/governance/changes/"+ch.ID.String()+"/approve", nil)
+		r = r.WithContext(withOIDCHuman(r.Context(), "sub-approver"))
+		_, err := applyServiceIdentityChange(e.srv, r, &svcEndTx{si: cur}, ch)
+		return err
+	}
+	if err := apply(takenOver, computeETag(serviceUpdateBaseOf(proposed, req))); !errors.Is(err, store.ErrGovernanceChangeStale) {
+		t.Errorf("resume after a take-over = %v, want stale", err)
+	}
+	if err := apply(proposed, computeETag(serviceIdentityBaseOf(proposed))); !errors.Is(err, store.ErrGovernanceChangeStale) {
+		t.Errorf("resume held without the suspension's author = %v, want stale", err)
 	}
 }
 

@@ -67,6 +67,11 @@ type serviceIdentityBase struct {
 	// PrewrappedPrefix is the bound value, so a prefix changed after the proposal, or unbound by any writer's sponsor
 	// move, makes the held change stale. omitempty keeps the hash of an identity without one unchanged.
 	PrewrappedPrefix string `json:"prewrapped_prefix,omitempty"`
+	// SuspendedBy is in the base of a held PATCH that resumes the identity only (serviceUpdateBaseOf), so a suspension
+	// taken over after the proposal, under the same suspended_at, makes the resume stale instead of being undone by it.
+	// A resume held before this field existed was hashed without it, so it is refused as stale while a suspension names
+	// who made it. omitempty keeps every other change's hash unchanged.
+	SuspendedBy string `json:"suspended_by,omitempty"`
 }
 
 func serviceIdentityBaseOf(si types.ServiceIdentity) serviceIdentityBase {
@@ -76,6 +81,16 @@ func serviceIdentityBaseOf(si types.ServiceIdentity) serviceIdentityBase {
 	if si.SuspendedAt != nil {
 		at := si.SuspendedAt.UTC()
 		b.SuspendedAt = &at
+	}
+	return b
+}
+
+// serviceUpdateBaseOf is the base a held PATCH req is reviewed against: serviceIdentityBaseOf, with who made the
+// suspension when req resumes the identity.
+func serviceUpdateBaseOf(si types.ServiceIdentity, req updateServiceIdentityRequest) serviceIdentityBase {
+	b := serviceIdentityBaseOf(si)
+	if req.Suspended != nil && !*req.Suspended {
+		b.SuspendedBy = si.SuspendedBy
 	}
 	return b
 }
@@ -120,7 +135,7 @@ func (s *Server) holdServiceIdentityUpdate(w http.ResponseWriter, r *http.Reques
 	before, after := serviceIdentityViewOf(changed.Before), serviceIdentityViewOf(changed.After)
 	s.proposeGovernanceChange(w, r, govProposal{
 		kind: govKindServiceIdentity, op: "update", key: cur.Name, payload: req,
-		before: before, after: after, changed: changedPaths(before, after), baseState: serviceIdentityBaseOf(changed.Before),
+		before: before, after: after, changed: changedPaths(before, after), baseState: serviceUpdateBaseOf(changed.Before, req),
 	})
 }
 
@@ -176,7 +191,7 @@ func applyServiceIdentityChange(s *Server, r *http.Request, q store.Querier, ch 
 	if err != nil {
 		return govApplied{}, stale(err)
 	}
-	if computeETag(serviceIdentityBaseOf(cur)) != ch.BaseHash {
+	if computeETag(serviceUpdateBaseOf(cur, req)) != ch.BaseHash {
 		return govApplied{}, store.ErrGovernanceChangeStale
 	}
 	changed, err := store.UpdateServiceIdentityQ(ctx, q, ch.TargetKey, serviceIdentityChangeOf(req, ch.ProposedBy))
