@@ -4342,8 +4342,8 @@ jobs:
   # notify-new-lanes closed for the nightly lanes, reused here for this
   # workflow's own push trigger. Needs every job that can run on a push to main
   # (all but the pull-request-only jobs, macos-xcode-27, which is informational,
-  # and test-pg-shard and gates-staticcheck, whose results test-pg and staticcheck
-  # carry; scripts/test-repo-guards.sh pins the list) so a failure anywhere in the
+  # and test-pg-shard, whose result test-pg carries; scripts/test-repo-guards.sh
+  # pins the list) so a failure anywhere in the
   # run trips it; scoped to push-to-main only (`if:`, not the trigger list) so
   # a red PR or merge-queue run never opens one.
   main-red:
@@ -4378,6 +4378,8 @@ jobs:
       - notices
       - gates
       - staticcheck
+      - gates-staticcheck
+      - train-gate
       - dco
       - cross-os
       - vm
