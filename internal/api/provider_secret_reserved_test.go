@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/broker"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -78,7 +79,8 @@ func TestProviderSecretNames_RefusedAtWrite(t *testing.T) {
 	}
 	for lane, inline := range lanes {
 		for door, path := range doors {
-			for _, name := range providerSecretNames {
+			// The GitHub App's names are refused at the same doors (githubAppSecretNames).
+			for _, name := range append(providerSecretNames[:len(providerSecretNames):len(providerSecretNames)], "github-app-id", "github-app-key") {
 				w := do(t, h.srv, http.MethodPost, path, adminToken, body(inline(name)))
 				if w.Code != http.StatusBadRequest || (namesTheOffender[lane] && !strings.Contains(w.Body.String(), name)) {
 					t.Errorf("%s via %s naming %q: code=%d body=%s, want a 400", lane, door, name, w.Code, w.Body.String())
@@ -213,5 +215,15 @@ func TestSecretRefsOf_RefusesProviderKeyDirectly(t *testing.T) {
 				t.Fatalf("secretRefsOf(%s naming %q) = %v, want an error naming it", tc.name, providerSecretNames[0], err)
 			}
 		})
+	}
+}
+
+// The GitHub App's id and private key are refused by every lane that resolves an authored name to a value
+// (env_secret, file_secret, llm_inspection, runner-resident git_pat/ssh_key), as the broker's mints refuse them.
+func TestGitHubAppSecretNames_RefusedAtTheNameSinks(t *testing.T) {
+	for _, name := range []string{"github-app-id", "github-app-key"} {
+		if !nameSinkReservedSecret(name) || !broker.ReservedSecretName(name) {
+			t.Errorf("%s: nameSinkReservedSecret=%v broker=%v, want both refused", name, nameSinkReservedSecret(name), broker.ReservedSecretName(name))
+		}
 	}
 }

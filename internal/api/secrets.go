@@ -135,10 +135,18 @@ func sinkReservedSecret(name string) bool {
 // strictly from its owner's namespace; either of these lanes naming one would
 // hand the key (the operator's, through the fallback) to the run as a value.
 // Not sinkReservedSecret itself: the api_key sink legitimately resolves the
-// -key and -oauth names for the provider's own host-pinned grant.
+// -key and -oauth names for the provider's own host-pinned grant. The GitHub
+// App's names are here too (githubAppSecretNames), as the broker's mints refuse
+// them: every lane this guards hands the value on.
 func nameSinkReservedSecret(name string) bool {
-	return sinkReservedSecret(name) || strings.HasPrefix(name, providerSecretPrefix)
+	return sinkReservedSecret(name) || strings.HasPrefix(name, providerSecretPrefix) || githubAppSecretNames[name]
 }
+
+// githubAppSecretNames are the GitHub App's numeric id and PEM private key (cmd/wardynd's secretGitHubAppID and
+// secretGitHubAppKey). Only the GitHub minter reads them, server-side, to mint short-lived installation tokens; a
+// grant that resolves either into a sandbox, onto a runner or onto the proxy's policy copy would hand on the
+// long-lived App key. Kept in step by hand with internal/broker.reservedBrokerSecretNames, which refuses both.
+var githubAppSecretNames = map[string]bool{"github-app-id": true, "github-app-key": true}
 
 // secretsAPIReserved is the reserved-name guard for the GENERIC secrets API (Put/Delete/List). It is reservedSecret() PLUS
 // the two Anthropic OAuth injection SENTINELS of the retired shared-subscription lanes (types.SubscriptionOAuthSecret /
