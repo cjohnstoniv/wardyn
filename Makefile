@@ -14,8 +14,8 @@ GO_LICENSES_VERSION  ?= v1.6.0
 SYFT_VERSION         ?= v1.46.0
 GOLANGCI_LINT_VERSION ?= v2.15.0
 ACTIONLINT_VERSION    ?= v1.7.12
-# Throwaway local registry for the real-daemon envbuild smoke test (U064). Pinned
-# by tag like the other daemon images CI pulls (postgres:17, alpine:latest).
+# Throwaway local registry for the real-daemon envbuild smoke test (U064). A floating
+# major tag, not a digest pin: it holds only the test's own throwaway layers.
 ENVBUILD_REGISTRY_IMAGE ?= registry:2
 
 # ── corporate-build pass-through ─────────────────────────────────────────────
@@ -905,7 +905,7 @@ licenses: ## Every Go dependency licence must be on licenses/ALLOWED-LICENSES.tx
 
 # Helm chart lint + template-render (must render the load-bearing objects).
 #
-# EIGHT renders, because ONE render only ever exercises the default branch of
+# MANY renders, because ONE render only ever exercises the default branch of
 # every {{ if }} in templates/ — and every hardening switch this chart has is
 # off/other-side by default:
 #   1. defaults (+ an admin token, which the chart now requires): the
@@ -924,6 +924,7 @@ licenses: ## Every Go dependency licence must be on licenses/ALLOWED-LICENSES.tx
 #      invalid-JSON refusal. (The NetworkPolicy podSelector narrowing and the
 #      Ingress/ConfigMap objects are asserted inline inside renders 1 and 2
 #      above, not a render of their own.)
+# The recipe goes on to render each later switch the same way; the list above is the first nine.
 # No kubeconform: it resolves schemas at runtime from an unpinned upstream ref,
 # which would trade a network-free gate for a flaky one and break the pinning
 # discipline scripts/check-image-pins.sh exists to enforce.
@@ -1888,7 +1889,7 @@ npm-audit-dev: ## Non-blocking: full (dev+prod) advisory scan, to catch a pinned
 # green `make ci` != CI is green. This runs the merge-gating checks
 # that need NO Docker daemon and NO live service — it deliberately EXCLUDES
 # test-conformance-docker, every WARDYN_TEST_DOCKER e2e lane, the Postgres suite
-# (test-pg), and the Playwright UI e2e (ui-e2e). CI
+# (test-report-pg), and the Playwright UI e2e (ui-e2e). CI
 # remains the authority; use this locally to catch most failures before pushing.
 #
 # Each target runs in its own sub-make so its elapsed time can be printed, and
@@ -1915,7 +1916,7 @@ ci: ## Daemon-free merge gate: every CI check that needs no daemon or service
 	@echo ""
 	@echo "make ci PASSED (daemon-free merge gate). NOT covered here:"
 	@echo "  test-conformance-docker, the WARDYN_TEST_DOCKER e2e lanes, the"
-	@echo "  Postgres suite (test-pg), and the Playwright UI e2e (ui-e2e) —"
+	@echo "  Postgres suite (test-report-pg), and the Playwright UI e2e (ui-e2e) —"
 	@echo "  confirm CI is green before merging."
 
 candidate-preflight: ## Release-candidate preflight: lint, whole-tree guards, changed-package + Postgres tests, vitest (BASE=<ref>)
