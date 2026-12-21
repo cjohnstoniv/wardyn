@@ -373,15 +373,22 @@ func poolIDArg(cmd *cobra.Command, client clientFn, arg string) (uuid.UUID, erro
 	if id, err := uuid.Parse(arg); err == nil {
 		return id, nil
 	}
-	list, err := client().ListRunnerPools(cmd.Context())
-	if err != nil {
-		return uuid.Nil, err
-	}
+	// An administrator's list comes in pages; a name is looked for on every one.
 	var ids []uuid.UUID
-	for _, p := range list.Pools {
-		if p.Name == arg {
-			ids = append(ids, p.ID)
+	for cursor := ""; ; {
+		list, _, next, err := client().ListRunnerPoolsAfter(cmd.Context(), cursor)
+		if err != nil {
+			return uuid.Nil, err
 		}
+		for _, p := range list.Pools {
+			if p.Name == arg {
+				ids = append(ids, p.ID)
+			}
+		}
+		if next == "" || next == cursor {
+			break
+		}
+		cursor = next
 	}
 	switch len(ids) {
 	case 0:

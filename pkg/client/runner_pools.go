@@ -445,9 +445,21 @@ func (c *Client) ListRunnerPools(ctx context.Context) (RunnerPoolList, error) {
 // ListRunnerPoolsPage is ListRunnerPools with the server's truncation signal: an administrator's
 // list, which carries the oversight rows of everyone's user pools, stops at a ceiling and says so.
 func (c *Client) ListRunnerPoolsPage(ctx context.Context) (list RunnerPoolList, truncated bool, err error) {
+	list, truncated, _, err = c.ListRunnerPoolsAfter(ctx, "")
+	return list, truncated, err
+}
+
+// ListRunnerPoolsAfter is one page of ListRunnerPools: cursor "" is the first page, and next is the
+// cursor the server gave for the page after it, "" when there is none. Pass next back as cursor to
+// read on.
+func (c *Client) ListRunnerPoolsAfter(ctx context.Context, cursor string) (list RunnerPoolList, truncated bool, next string, err error) {
+	path := "/api/v1/runner-pools"
+	if cursor != "" {
+		path += "?cursor=" + url.QueryEscape(cursor)
+	}
 	var hdr http.Header
-	err = c.do(ctx, http.MethodGet, "/api/v1/runner-pools", nil, &list, &hdr)
-	return list, hdr.Get("X-Wardyn-Truncated") == "true", err
+	err = c.do(ctx, http.MethodGet, path, nil, &list, &hdr)
+	return list, hdr.Get("X-Wardyn-Truncated") == "true", hdr.Get("X-Wardyn-Next-Cursor"), err
 }
 
 // ListRunnerPoolsFor lists the pools judged for one run type: a pool that refuses it is unavailable
