@@ -25,7 +25,8 @@ name: Publish wardynd image
 # split: a release tag that predates EITHER workflow (v0.4.4 and older) can
 # NOT be re-run at its own ref (neither workflow file exists there), so
 # dispatching THIS workflow on main with extra_tag=0.4.4 publishes main's
-# HEAD under that old tag (acceptable: 0.4.4 is main's lineage). Manually
+# HEAD under that old tag (the image is current main code, not 0.4.4's, so
+# dispatch it only when that is the intent). Manually
 # dispatching this workflow AGAINST a tag ref (github.ref_type reads "tag"
 # exactly as a push would) works only for a 0.0.x to 0.4.x tag: the "Compute
 # image tags" step refuses any other tag ref, because release.yml owns the
@@ -140,7 +141,8 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       # Tags: always a short-sha; "latest" added on main; the bare semver
       # (v-prefix stripped, matching Chart.yaml's appVersion) added on a
-      # vX.Y.Z tag. Hand-rolled in a few lines rather than pulling in
+      # 0.0.x to 0.4.x tag ref, the only tag refs this lane accepts (release.yml
+      # owns every other release tag). Hand-rolled in a few lines rather than pulling in
       # docker/metadata-action for three strings. Via env, not `${{ }}`
       # inside the script body.
       - name: Compute image tags
