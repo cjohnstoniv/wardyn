@@ -2311,7 +2311,7 @@ applied only once another approver approves it. The SDK never reads it as a save
 - `ListGovernanceChanges(ctx, state)`, `GetGovernanceChange`, `ApproveGovernanceChange` and
   `RejectGovernanceChange(ctx, id, reason)` read and decide the stored changes
   (`/api/v1/governance/changes`). `ListGovernanceChangesPage(ctx, state)` also returns `truncated`:
-  true when the server returned only the newest changes it caps the list at.
+  true when the server capped the list, so older changes may be missing. The cap applies before the list is narrowed to what you may see, so a cut list can hold fewer changes, even none.
 - `GetGovernanceChangeImpact`, `ApproveGovernanceChangeWithReason(ctx, id, reason)` and `TakeBackGovernanceApproval`
   read who and what a pending change would reach, approve it with a reason, and take your approval back.
   `GovernanceChange.Approvals` says where a change that needs several approvals stands, and
