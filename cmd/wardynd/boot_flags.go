@@ -250,10 +250,11 @@ type bootFlags struct {
 	allowOIDCNoOperatorList *bool
 	// oidcRoleMap / oidcDefaultRole feed oidc.Config.RoleMap / DefaultRole (the
 	// admin/member role gate the derivation layer computes — see
-	// internal/auth/oidc's deriveRole). Both empty means role derivation is
-	// off: every signed-in human keeps role "admin", exactly today's
-	// behavior. Parsed and validated in buildOptionalFeatures (bad role value
-	// in either fails boot closed).
+	// internal/auth/oidc's deriveRole). Both empty means claim-based
+	// derivation is off: oidcOperatorEmails alone then splits admin (listed)
+	// from user, and with that list empty too every signed-in human keeps
+	// role "admin". Parsed and validated in buildOptionalFeatures (bad role
+	// value in either fails boot closed).
 	oidcRoleMap     *string
 	oidcDefaultRole *string
 	// oidcAllowEmailMappings feeds api.Config.AllowEmailMappings — it gates a
@@ -654,7 +655,7 @@ func parseBootFlags() *bootFlags {
 		// and the operator allowlist is empty — the same refuse-with-an-escape-hatch
 		// shape as -allow-plaintext-listen above.
 		allowOIDCNoOperatorList: flagBool("allow-oidc-no-operator-list", "WARDYN_ALLOW_OIDC_NO_OPERATOR_LIST", false, "allow boot with OIDC SSO configured but -oidc-operator-emails empty, making every signed-in human admin-equivalent absent a role map; normally refused (default false)"),
-		oidcRoleMap:             flagEnv("oidc-role-map", "WARDYN_OIDC_ROLE_MAP", "", `comma-separated "value=role" pairs mapping an App Role, group or email to "admin", "security_admin" or "user"; highest tier wins (user < security_admin < admin); this map is the only way to grant "security_admin". The pre-0.8 "member" is refused since 0.9. Empty (default) disables role derivation; every signed-in human is "admin"`),
+		oidcRoleMap:             flagEnv("oidc-role-map", "WARDYN_OIDC_ROLE_MAP", "", `comma-separated "value=role" pairs mapping an App Role, group or email to "admin", "security_admin" or "user"; highest tier wins (user < security_admin < admin); this map is the only way to grant "security_admin". The pre-0.8 "member" is refused since 0.9. Empty (default) disables claim-based derivation: with -oidc-operator-emails set, a listed email is "admin" and every other signed-in human "user"; with neither set, every signed-in human is "admin"`),
 		oidcDefaultRole:         flagEnv("oidc-default-role", "WARDYN_OIDC_DEFAULT_ROLE", "", `role ("admin", "user" or a user type id; the pre-0.8 "member" is refused since 0.9) assigned when -oidc-role-map is set but nothing matched; "security_admin" is refused here. Empty (default) denies that login instead. Ignored when -oidc-role-map is empty`),
 		oidcAllowEmailMappings:  flagBool("oidc-allow-email-mappings", "WARDYN_OIDC_ALLOW_EMAIL_MAPPINGS", false, "allow an email-shaped value on a console People-step role mapping (POST /access/mappings); refused by default in favor of an App Role or group key (default false)"),
 		capabilityGrantsVerifiedEmail: flagBool("capability-grants-verified-email", "WARDYN_CAPABILITY_GRANTS_VERIFIED_EMAIL", true,
