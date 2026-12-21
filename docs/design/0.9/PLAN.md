@@ -514,7 +514,7 @@ Two layers, in this order:
 |---|---|---|
 | `own` | The launching principal's own material | Allowed; stored grants persist `OwnerOnly=true` |
 | `operator` | The operator namespace, a `shared` component secret, or org network configuration | OD-12 mode, else refused naming the field |
-| `brokered` | Minted by the org's broker from an org-held identity | `via_org` or refused, never `runner_resident` |
+| `brokered` | Minted by the org's broker from an org-held identity | `via_org` or refused; `runner_resident` only for the kinds OD-12 leaves it to (not `github_token` or `cloud_sts`), and for `ado_minted_pat` only by the opt-in below |
 | `platform` | Minted for this run by the platform | Allowed |
 
 **`runner.SandboxSpec`**
