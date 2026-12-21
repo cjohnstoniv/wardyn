@@ -3366,7 +3366,7 @@ jobs:
   # builds; this scans what adopters actually pull, because a CVE disclosed after
   # a release lands in the images we shipped a week ago and no PR touches them.
   # It resolves the latest published release (prereleases included, drafts
-  # excluded) and scans its five agent images from ghcr with ci.yml's STRICT
+  # excluded) and scans its six agent images from ghcr with ci.yml's STRICT
   # policy: any CRITICAL, fixed or not, minus .trivyignore. Adopters mirror
   # through scanners that count a CRITICAL fixed in any Debian release, so a red
   # here means a patch release is due before one of them hits it.
