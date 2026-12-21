@@ -111,7 +111,8 @@ Not built:
 | An opt-in GPU desktop for Linux VMs, and sleep on disconnect | #2959, #2960 |
 | Per-setting delegation | #2947 |
 | Live two-way folder sync with a conflict view | #2987 |
-| Cold move between machines, and a reference edge box for organisation sites | #2991 |
+| A reference edge box for organisation sites | #2991 |
+| Moving a paused run to another machine (#2991): implemented in part and unavailable in this release, because site config refuses `features.run_move` and the move gate stays closed | #2991 |
 | In-browser approvals, action gates, Record Mode for desktops | #2964, #2971, #2966 |
 | Google Cloud CLI access | #1990 |
 
