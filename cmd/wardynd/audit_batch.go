@@ -99,7 +99,7 @@ func (r sealingRecorder) RecordBatch(ctx context.Context, evs []types.AuditEvent
 			continue
 		}
 		audit.NoteBatch(ctx, ev.ID, audit.BatchSpooled)
-		spooled = cmpErr(spooled, fmt.Errorf("%w: %s is held under the pending key", audit.ErrSpooled, ev.Action))
+		spooled = cmpErr(spooled, errPendingSpooled{action: ev.Action})
 	}
 	err := audit.RecordBatch(ctx, r.inner, below)
 	if err != nil && !errors.Is(err, audit.ErrSpooled) {

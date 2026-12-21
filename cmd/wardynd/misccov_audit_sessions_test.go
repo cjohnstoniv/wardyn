@@ -282,8 +282,8 @@ func TestMiscCovSealingRecorderHoldsAPendingRowInTheSpool(t *testing.T) {
 	src.arm(&audit.Sealer{Keys: downKeys{}, Pending: func() []byte { return pending }})
 
 	logs := miscCovCaptureLogs(t)
-	if err := (sealingRecorder{inner: inner, src: src, spool: spool}).Record(t.Context(), decideRow("a private reason")); !errors.Is(err, audit.ErrSpooled) {
-		t.Fatalf("Record: %v, want ErrSpooled so no caller reads the row as stored", err)
+	if err := (sealingRecorder{inner: inner, src: src, spool: spool}).Record(t.Context(), decideRow("a private reason")); !errors.Is(err, audit.ErrSpooled) || !strings.Contains(err.Error(), "no store write was attempted") {
+		t.Fatalf("Record: %v, want ErrSpooled, so no caller reads the row as stored, saying no store write was attempted", err)
 	}
 	if len(inner.evs) != 0 {
 		t.Errorf("a pending row reached the recorder below: %d rows", len(inner.evs))
