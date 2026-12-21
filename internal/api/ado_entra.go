@@ -106,8 +106,11 @@ const (
 // The console destinations the callback lands on. The split mirrors the login
 // callback's: a refusal the PERSON can act on redirects so the console can
 // explain it, and an ATTACK-shaped refusal (a forged state, a missing one-time
-// cookie, a subject that is not theirs) answers loudly in band, because an
-// operator needs to see that fail rather than have it routed into a retry loop.
+// cookie) answers loudly in band, because an operator needs to see that fail
+// rather than have it routed into a retry loop. An identity-binding failure (a
+// subject that is not theirs among them) redirects with reason
+// identity_binding, whose console page offers the account-picker retry; its
+// sentence stays in the server's log and audit row.
 const (
 	adoSignInDonePath  = "/?ado_signin=connected"
 	adoSignInErrorPath = "/?ado_signin_error="
