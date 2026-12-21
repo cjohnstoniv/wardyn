@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -45,6 +46,7 @@ func (s *Server) mountPeopleRoutes(securityOps chi.Router) {
 	securityOps.Post("/people", s.handleCreatePerson)
 	securityOps.With(s.refuseSubjectPrincipalParam).Post("/people/{principal}/tokens", s.handleMintPersonAPIToken)
 	securityOps.With(s.refuseSubjectPrincipalParam).Get("/people/{principal}/tokens", s.handleListPersonAPITokens)
+	securityOps.With(s.refuseSubjectPrincipalParam).Post("/people/{principal}/tokens/revoke", s.handleRevokePersonAPITokens)
 	securityOps.With(s.refuseSubjectPrincipalParam).Post("/people/{principal}/erasure", s.handleErasePerson)
 	s.mountPortalPersonRoutes(securityOps)
 }
@@ -287,6 +289,100 @@ func (s *Server) handleMintPersonAPIToken(w http.ResponseWriter, r *http.Request
 // Revoking one is DELETE /tokens/{id}.
 func (s *Server) handleListPersonAPITokens(w http.ResponseWriter, r *http.Request) {
 	s.listAPITokensFor(w, r, principalParam(r))
+}
+
+// revokePersonAPITokensResponse is what POST /people/{principal}/tokens/revoke answers.
+type revokePersonAPITokensResponse struct {
+	Principal           string      `json:"principal"`
+	Revoked             []uuid.UUID `json:"revoked"`
+	RevokedCount        int         `json:"revoked_count"`
+	AlreadyRevokedCount int         `json:"already_revoked_count"`
+	LiveAfter           int         `json:"live_after"`
+}
+
+// handleRevokePersonAPITokens is POST /api/v1/people/{principal}/tokens/revoke: revoke every API token one
+// person owns, in one request, for offboarding or account deletion. Each live token is revoked through
+// store.RevokeAPIToken, as DELETE /tokens/{id} revokes it, so a CLI access token ends its sign-in, and each
+// gets its own token.revoke row; one token.revoke_all row then counts them. A token revoked by someone else
+// meanwhile counts as already revoked. The list is read again afterwards, and the call answers 200 only when
+// none of the person's tokens is left unrevoked: any other end is a 500 token_revoke_unfinished whose body
+// lists the ids revoked so far, and running it again revokes the rest. A second call revokes nothing.
+func (s *Server) handleRevokePersonAPITokens(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0 && !decodeStrict(w, r, &req) {
+		return
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if utf8.RuneCountInString(reason) > maxGovernanceRejectReasonLen || !controlCharFree(reason) {
+		writeErrorReason(w, http.StatusBadRequest, reasonInvalidRequestBody, "reason: at most 512 characters, without control characters")
+		return
+	}
+	ctx, principal := r.Context(), principalParam(r)
+	toks, err := s.cfg.Store.ListAPITokensByPrincipal(ctx, principal)
+	if err != nil {
+		writeServerError(w, r, "list a person's api tokens", err)
+		return
+	}
+	out := revokePersonAPITokensResponse{Principal: principal, Revoked: []uuid.UUID{}}
+	unfinished := func(live int, err error) {
+		out.LiveAfter = live
+		slog.ErrorContext(ctx, "wardyn: revoke a person's api tokens unfinished", slog.String("principal", principal), slog.Int("live_after", live), slog.Any("err", err))
+		writeJSON(w, http.StatusInternalServerError, struct {
+			Error  string `json:"error"`
+			Reason string `json:"reason"`
+			revokePersonAPITokensResponse
+		}{"not every api token of this person was revoked; run it again to revoke the rest", reasonTokenRevokeUnfinished, out})
+	}
+	now := s.cfg.Now().UTC()
+	for i, t := range toks {
+		if t.RevokedAt != nil {
+			out.AlreadyRevokedCount++
+			continue
+		}
+		revoked, err := s.cfg.Store.RevokeAPIToken(ctx, t.ID, "", now)
+		if errors.Is(err, store.ErrNotFound) {
+			out.AlreadyRevokedCount++ // revoked meanwhile
+			continue
+		}
+		if err != nil {
+			live := 0
+			for _, rest := range toks[i:] {
+				if rest.RevokedAt == nil {
+					live++
+				}
+			}
+			unfinished(live, err)
+			return
+		}
+		out.Revoked = append(out.Revoked, revoked.ID)
+		s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
+			"token.revoke", revoked.ID.String(), "success", mustJSON(tokenRevokeDetail(revoked))))
+	}
+	out.RevokedCount = len(out.Revoked)
+	detail := map[string]any{"revoked_count": out.RevokedCount, "already_revoked_count": out.AlreadyRevokedCount}
+	if reason != "" {
+		detail["reason"] = reason
+	}
+	s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
+		"token.revoke_all", principal, "success", mustJSON(detail)))
+	after, err := s.cfg.Store.ListAPITokensByPrincipal(ctx, principal)
+	if err != nil {
+		unfinished(0, err)
+		return
+	}
+	live := 0
+	for _, t := range after {
+		if t.RevokedAt == nil {
+			live++
+		}
+	}
+	if live != 0 {
+		unfinished(live, nil) // the read-back found one unrevoked
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // peopleKeying is oidc.PersonKeying over the person store: how an Entra

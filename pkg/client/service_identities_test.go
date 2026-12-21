@@ -137,6 +137,19 @@ func TestInvitationAndServiceIdentityMethods_RequestShape(t *testing.T) {
 		{"RevokeAPIToken", 204, ``,
 			func(c *client.Client) error { return c.RevokeAPIToken(context.Background(), id) },
 			"DELETE", "/api/v1/me/tokens/" + id.String(), "", ""},
+		{"RevokePersonAPITokens", 200, `{"principal":"dana/x","revoked":["` + id.String() + `"],"revoked_count":1,"already_revoked_count":2,"live_after":0}`,
+			func(c *client.Client) error {
+				got, err := c.RevokePersonAPITokens(context.Background(), "dana/x", "left the company")
+				if err == nil && (got.Principal != "dana/x" || len(got.Revoked) != 1 || got.Revoked[0] != id || got.RevokedCount != 1 || got.AlreadyRevokedCount != 2 || got.LiveAfter != 0) {
+					t.Errorf("RevokePersonAPITokens = %+v", got)
+				}
+				return err
+			}, "POST", "/api/v1/people/dana%2Fx/tokens/revoke", "", `{"reason":"left the company"}`},
+		{"RevokePersonAPITokens without a reason", 200, `{"principal":"dana","revoked":[],"revoked_count":0,"already_revoked_count":0,"live_after":0}`,
+			func(c *client.Client) error {
+				_, err := c.RevokePersonAPITokens(context.Background(), "dana", "")
+				return err
+			}, "POST", "/api/v1/people/dana/tokens/revoke", "", ""},
 		{"ListServiceTokens", 200, `[{"id":"` + id.String() + `","name":"deploy"}]`,
 			func(c *client.Client) error {
 				got, err := c.ListServiceTokens(context.Background(), "ci-nightly")

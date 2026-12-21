@@ -578,6 +578,8 @@ var routeMatrix = map[string]classifiedRoute{
 	"POST /api/v1/people":                    {class: classSecurity},
 	"POST /api/v1/people/{principal}/tokens": {class: classSecurity},
 	"GET /api/v1/people/{principal}/tokens":  {class: classSecurity},
+	// Revoking every token of one person only subtracts reach, as DELETE /tokens/{id} does.
+	"POST /api/v1/people/{principal}/tokens/revoke": {class: classSecurity},
 	// 0.9 invitations (#1508): the admin half is the security tier, the claim the signed-in person's.
 	"POST /api/v1/people/{principal}/invitations": {class: classSecurity},
 	"GET /api/v1/people/{principal}/invitations":  {class: classSecurity},

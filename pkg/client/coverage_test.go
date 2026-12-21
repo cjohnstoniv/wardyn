@@ -148,7 +148,7 @@ func routeFamilies() map[string][]string {
 		"health":          {"Healthz"},
 		"sessions":        {"RevokeSessions", "RevokeSessionsOnly"},
 		"ssh-keys":        {"ListSSHKeys", "ListSSHKeysPage", "AddSSHKey", "DeleteSSHKey"},
-		"people":          {"ListPeople", "ErasePerson"},
+		"people":          {"ListPeople", "ErasePerson", "RevokePersonAPITokens"},
 		"invitations":     {"CreateInvitation", "ListInvitations", "ListPersonInvitations", "ListPersonInvitationsPage", "ListMyInvitations", "RevokeInvitation", "ClaimInvitation"},
 		"service-ids":     {"CreateServiceIdentity", "ListServiceIdentities", "ListServiceIdentitiesPage", "ListServiceIdentitiesSponsoredBy", "GetServiceIdentity", "UpdateServiceIdentity", "RetireServiceIdentity", "AddServiceIdentitySponsor", "RemoveServiceIdentitySponsor", "ListMyServiceIdentities", "MintServiceToken", "ListServiceTokens", "ListServiceTokensPage", "RevokeServiceToken", "MoveToken", "CreateAPIToken", "RevokeAPIToken"},
 		"workloads":       {"ApplyWorkload", "PreviewWorkload", "ListWorkloads", "ListWorkloadsPage", "GetWorkload", "WorkloadHistory", "WorkloadHistoryPage", "DeleteWorkload", "RestartWorkload", "PinWorkloadPolicy", "UnpinWorkloadPolicy", "CreateWorkloadBinding", "ListWorkloadBindings", "ListWorkloadBindingsPage", "DeleteWorkloadBinding"},

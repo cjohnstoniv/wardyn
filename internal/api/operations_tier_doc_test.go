@@ -175,6 +175,7 @@ var docTierRows = []struct{ route, token string }{
 	{"POST /api/v1/people", "`POST /people` and `GET /people/{principal}/tokens`"},
 	{"POST /api/v1/people/{principal}/tokens", "`POST /people/{principal}/tokens`"},
 	{"GET /api/v1/people/{principal}/tokens", "`GET /people/{principal}/tokens`"},
+	{"POST /api/v1/people/{principal}/tokens/revoke", "`POST /people/{principal}/tokens/revoke`"},
 	{"GET /api/v1/audit/chain/verify", "`GET /audit/chain/verify`"},
 	{"GET /api/v1/audit/receipt", "`GET /audit/receipt`"},
 	{"GET /api/v1/audit/checkpoints", "`GET /audit/checkpoints`"},
