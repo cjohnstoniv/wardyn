@@ -46,11 +46,11 @@ USER root
 #
 # vscode installs ONE upstream release tarball and sha256-verifies it. An X
 # stack has no such artifact: Xvfb, the window manager, x11vnc and websockify
-# are distro packages. So the pin here is a VERSION pin per apt package, taken
-# from the base image's Debian suite, with the suite itself pinned by
-# agent-base's own FROM. That is a weaker guarantee than a checksummed tarball
-# and it is stated rather than glossed: a rebuild after a Debian point release
-# can pick up a new patch version of any of these.
+# are distro packages. So these packages are NOT pinned one by one: the install
+# below names no versions, and the Debian suite of the base image, itself pinned
+# by agent-base's own FROM, is the only bound. That is a weaker guarantee than a
+# checksummed tarball and it is stated rather than glossed: a rebuild after a
+# Debian point release can pick up a new patch version of any of these.
 #
 # noVNC and websockify come from GitHub tarballs instead, sha256-verified the
 # same way vscode's is, because Debian's noVNC lags badly.
