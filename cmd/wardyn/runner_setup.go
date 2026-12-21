@@ -256,9 +256,11 @@ func selfMintRefusal(err error) error {
 const orgCAFileSince = "0.10.0"
 
 // takesOrgCAFile reports whether a runnerd reporting version v takes --org-ca-file. A development build
-// reports "0.9.8+<rev>[-dirty]", which older cannot read, so the build metadata is cut off first.
+// reports "0.9.8+<rev>[-dirty]" and a release candidate "0.9.9-rc.1", which older cannot read, so the
+// build metadata and then the pre-release are cut off first.
 func takesOrgCAFile(v string) bool {
 	core, _, _ := strings.Cut(v, "+")
+	core, _, _ = strings.Cut(core, "-")
 	return !older(core, orgCAFileSince)
 }
 

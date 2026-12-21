@@ -287,6 +287,7 @@ func TestTakesOrgCAFileReadsTheReleaseCore(t *testing.T) {
 	for v, want := range map[string]bool{
 		"0.9.8":                 false,
 		"0.9.8+abc123def-dirty": false,
+		"0.9.9-rc.1":            false,
 		"0.10.0":                true,
 		"0.10.0-rc.1":           true,
 		"0.10.0+abc":            true,
