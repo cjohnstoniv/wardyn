@@ -139,7 +139,7 @@ func routeFamilies() map[string][]string {
 		"governance": {"GetGovernance", "ApplyGovernance", "ApplyGovernanceResult", "PlanGovernance",
 			"MoveGovernanceMembership", "PromoteGovernanceMembership", "GrantUnitAdmin", "RevokeUnitAdmin", "PutUnitDeciders", "CheckGovernance", "GovernanceDryRun", "SetEnvelope", "ClearEnvelope",
 			"GetGovernanceUnder", "PlanGovernanceUnder", "ApplyGovernanceResultUnder", "UnitModelUsage"},
-		"gov.changes":     {"ListGovernanceChanges", "GetGovernanceChange", "ApproveGovernanceChange", "RejectGovernanceChange", "NoteGovernanceChange", "GetGovernanceChangeImpact", "ApproveGovernanceChangeWithReason", "TakeBackGovernanceApproval"},
+		"gov.changes":     {"ListGovernanceChanges", "ListGovernanceChangesPage", "GetGovernanceChange", "ApproveGovernanceChange", "RejectGovernanceChange", "NoteGovernanceChange", "GetGovernanceChangeImpact", "ApproveGovernanceChangeWithReason", "TakeBackGovernanceApproval"},
 		"approval-counts": {"GetApprovalCounts", "PutApprovalCounts"},
 		"gov.requests":    {"ListGovernanceRequests", "RequestElevation", "RequestImage", "ApproveGovernanceRequest", "RejectGovernanceRequest"},
 		"setup":           {"SetupStatus"},

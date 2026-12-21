@@ -63,6 +63,10 @@ func TestListFamiliesSurfaceTruncation(t *testing.T) {
 			out, tr, err := c.ListWorkspacesPage(ctx)
 			return len(out), tr, err
 		}},
+		{"ListGovernanceChangesPage", func(c *client.Client) (int, bool, error) {
+			out, tr, err := c.ListGovernanceChangesPage(ctx, "applied")
+			return len(out), tr, err
+		}},
 	} {
 		t.Run(tc.name+" reports a truncated page", func(t *testing.T) {
 			n, truncated, err := tc.call(r3bTruncatedServer(t, true))

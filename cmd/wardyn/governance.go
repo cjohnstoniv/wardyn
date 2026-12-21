@@ -324,9 +324,12 @@ func governanceChangesCmd(client clientFn) *cobra.Command {
 		Short: "List governance changes (optionally filtered by --state)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			changes, err := client().ListGovernanceChanges(cmd.Context(), state)
+			changes, truncated, err := client().ListGovernanceChangesPage(cmd.Context(), state)
 			if err != nil {
 				return err
+			}
+			if truncated {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: governance change list truncated: the server returned only the newest %d change(s)\n", len(changes))
 			}
 			if asJSON {
 				return emitJSON(cmd.OutOrStdout(), changes)
