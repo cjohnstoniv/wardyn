@@ -262,11 +262,11 @@ func (s *Server) handlePutADOOwnPAT(w http.ResponseWriter, r *http.Request) {
 	}
 	blob := adoOwnPATBlob{Token: token, Org: org, ExpiresOn: expiresOn, StoredAt: now}
 	raw, _ := json.Marshal(blob)
-	adoOwnPATWriteMu.Lock()
+	unlock := adoOwnPATWriteLock(subject)
 	err = s.putOwned(ctx, subject, func(ctx context.Context) error {
 		return s.cfg.Secrets.For(subject).Put(ctx, adoOwnPATSecretName(row.ID), raw)
 	})
-	adoOwnPATWriteMu.Unlock()
+	unlock()
 	if err != nil {
 		s.auditRowNotWritten(ctx, err, types.ActorHuman, subject, subject, adoOwnPATSecretName(row.ID))
 		writeServerError(w, r, "store the Azure DevOps token", err)
@@ -322,8 +322,7 @@ func (s *Server) handleDeleteADOOwnPAT(w http.ResponseWriter, r *http.Request) {
 	}
 	// Held across the read and the deletes, like the paste's write: a stamp
 	// mid-rewrite must not put a removed token back.
-	adoOwnPATWriteMu.Lock()
-	defer adoOwnPATWriteMu.Unlock()
+	defer adoOwnPATWriteLock(subject)()
 	view := s.cfg.Secrets.For(subject)
 	held, err := view.List(secretstore.WithPurpose(ctx, secretstore.PurposeStatus))
 	if err != nil {
@@ -595,17 +594,50 @@ func (s *Server) auditADOOwnPAT(ctx context.Context, actor, action, rowID, outco
 	s.recordAudit(ctx, s.auditEvent(nil, types.ActorHuman, actor, action, adoOwnPATSecretName(rowID), outcome, mustJSON(data)))
 }
 
-// adoOwnPATWriteMu orders the four writers of a stored own token in this process (a paste, handlePutADOOwnPAT; a
-// removal, handleDeleteADOOwnPAT; the refusal stamp; an admin's erase of the person's namespace, eraseLocked) so a stamp
-// never writes an old token back over a fresh paste, nor a removed or erased one back into the store. The stamp reads and
+// adoOwnPATWriteLock orders, per owner, the four writers of a stored own token in this process (a paste,
+// handlePutADOOwnPAT; a removal, handleDeleteADOOwnPAT; the refusal stamp; an admin's erase of the person's namespace,
+// eraseLocked) so a stamp never writes an old token back over a fresh paste, nor a removed or erased one back into the
+// store. Every writer touches one owner's namespace only, so the lock is that owner's: a secret-store call that stalls
+// holds back that person's writers alone. It returns the unlock. The stamp reads and
 // writes under it and only rewrites a record it just found, so it cannot create one. It is the INNERMOST of the three
 // locks the erase takes (AWS SSO locks, Entra redemption lock, this) and none of its holders takes either of the others
-// while holding it; keep that, or the erase can deadlock. The mutex is in-process: what holds a second replica's writer
+// while holding it; keep that, or the erase can deadlock. The lock is in-process: what holds a second replica's writer
 // back from resurrecting an erased token is the owner's erase generation (the paste and the stamp begin a fenced write,
 // beginCredentialWrite, before they read). A removal is not an erase and is not fenced: a stamp on another replica can
 // still leave one stale informational stamp the next paste clears. The GitHub own-token paste and removal (gh_own_pat.go)
 // hold it too, on the same terms.
-var adoOwnPATWriteMu sync.Mutex
+func adoOwnPATWriteLock(owner string) (unlock func()) {
+	adoOwnPATWriteLocks.mu.Lock()
+	l := adoOwnPATWriteLocks.m[owner]
+	if l == nil {
+		l = &adoOwnPATOwnerLock{}
+		adoOwnPATWriteLocks.m[owner] = l
+	}
+	l.refs++
+	adoOwnPATWriteLocks.mu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		adoOwnPATWriteLocks.mu.Lock()
+		if l.refs--; l.refs == 0 {
+			delete(adoOwnPATWriteLocks.m, owner)
+		}
+		adoOwnPATWriteLocks.mu.Unlock()
+	}
+}
+
+// adoOwnPATOwnerLock is one owner's adoOwnPATWriteLock; refs counts its holders and waiters, so the entry is dropped
+// when the last one leaves.
+type adoOwnPATOwnerLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// adoOwnPATWriteLocks holds the owners' locks that are held or waited on.
+var adoOwnPATWriteLocks = struct {
+	mu sync.Mutex
+	m  map[string]*adoOwnPATOwnerLock
+}{m: map[string]*adoOwnPATOwnerLock{}}
 
 // stampADOOwnPATRefused records, once, that Azure DevOps refused owner's own token before its expiry: the proxy
 // re-resolves it with stale_jti only after Azure DevOps answered the credential it held with a 401 class
@@ -623,8 +655,7 @@ func (s *Server) stampADOOwnPATRefused(ctx context.Context, claims *identity.Cla
 	if _, err := s.adoOwnPATOwner(ctx, identityURL, blob.Token); !errors.Is(err, errADOOwnPATRejected) {
 		return
 	}
-	adoOwnPATWriteMu.Lock()
-	defer adoOwnPATWriteMu.Unlock()
+	defer adoOwnPATWriteLock(sn.OwnerSubject)()
 	now := s.cfg.Now().UTC()
 	cur, found, err := s.readADOOwnPAT(secretstore.WithPurpose(ctx, secretstore.PurposeStatus), sn.OwnerSubject, sn.ProviderRowID)
 	if err != nil || !found || cur.Token != blob.Token || cur.RefusedAt != nil || cur.expired(now) {

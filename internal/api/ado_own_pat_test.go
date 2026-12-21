@@ -976,3 +976,36 @@ func TestResolveADOOwnPAT_DisabledRowRefusesAfterCleanupChange(t *testing.T) {
 	f.st.site = adoSite(row)
 	wantRefused(t, f.resolve(t, capSub, "dev.azure.com", ""), http.StatusForbidden, reasonScopeChanged)
 }
+
+// TestADOOwnPATWriteLockIsPerOwner: one person's held own-token write lock does not hold back another person's, it
+// does hold back the same person's, and the last unlock drops the owner's entry.
+func TestADOOwnPATWriteLockIsPerOwner(t *testing.T) {
+	unlockA := adoOwnPATWriteLock("sub-lock-a")
+	got := make(chan string, 2)
+	go func() { adoOwnPATWriteLock("sub-lock-b")(); got <- "b" }()
+	select {
+	case who := <-got:
+		if who != "b" {
+			t.Fatalf("first through = %q, want b", who)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("another owner's write waited on sub-lock-a's held lock")
+	}
+	go func() { adoOwnPATWriteLock("sub-lock-a")(); got <- "a" }()
+	select {
+	case <-got:
+		t.Fatal("the same owner's second write ran while the first held the lock")
+	case <-time.After(50 * time.Millisecond):
+	}
+	unlockA()
+	select {
+	case <-got:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the same owner's waiting write never ran after the unlock")
+	}
+	adoOwnPATWriteLocks.mu.Lock()
+	defer adoOwnPATWriteLocks.mu.Unlock()
+	if _, held := adoOwnPATWriteLocks.m["sub-lock-a"]; held {
+		t.Error("the owner's lock entry outlived its last holder")
+	}
+}
