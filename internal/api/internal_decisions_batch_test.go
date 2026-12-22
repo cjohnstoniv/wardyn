@@ -369,6 +369,53 @@ func TestDecisionDoor_AdvertisesBatchOnEveryAnswer(t *testing.T) {
 	check("expired 401", doWithHeaders(t, expired, http.MethodPost, decisionsDoor, expiredIdentityToken, allow, nil), http.StatusUnauthorized)
 }
 
+// A server with no audit recorder keeps no row: a post that waits on a durable decision, alone, as a batch record
+// posted alone or as a batch, is answered the retryable 503, never a 202. A post of a best-effort row only (a DNS
+// query) waits on none and is answered 202 each way.
+func TestDecisionDoor_NoRecorderLeavesDurableDecisionsUnrecorded(t *testing.T) {
+	h := newHarness(t)
+	srv := New(baseTestConfig(h, &batchDoorStore{}))
+	srv.cfg.Audit = nil
+	tok := h.mintRunToken(t, uuid.New())
+	now := time.Now().UTC()
+	cases := batchCases()
+	durable, dns := cases[0], cases[2]
+	single := func(dl egress.DecisionLog) string {
+		raw, err := json.Marshal(dl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	oneRow := func() map[string]string {
+		return map[string]string{proxy.DecisionIDHeader: uuid.NewString(), proxy.DecisionTimeHeader: now.Format(time.RFC3339Nano)}
+	}
+	durableBatch, _ := batchBody(t, now, durable, dns)
+	dnsBatch, _ := batchBody(t, now, dns)
+	for _, c := range []struct {
+		name string
+		body string
+		hdr  map[string]string
+		code int
+	}{
+		{"single post", single(durable), nil, http.StatusServiceUnavailable},
+		{"one-row post", single(durable), oneRow(), http.StatusServiceUnavailable},
+		{"batch with a durable record", durableBatch, batchHeaders(false), http.StatusServiceUnavailable},
+		{"best-effort single post", single(dns), nil, http.StatusAccepted},
+		{"best-effort one-row post", single(dns), oneRow(), http.StatusAccepted},
+		{"best-effort batch", dnsBatch, batchHeaders(false), http.StatusAccepted},
+	} {
+		w := doWithHeaders(t, srv, http.MethodPost, decisionsDoor, tok, c.body, c.hdr)
+		if w.Code != c.code {
+			t.Errorf("%s = %d %s, want %d", c.name, w.Code, w.Body.String(), c.code)
+			continue
+		}
+		if c.code == http.StatusServiceUnavailable && reasonOf(t, w) != reasonInternalDecisionUnrecorded {
+			t.Errorf("%s reason = %q, want %s", c.name, reasonOf(t, w), reasonInternalDecisionUnrecorded)
+		}
+	}
+}
+
 // reportDrops counts the run.report.drop rows on runID.
 func reportDrops(rec *recRecorder, runID uuid.UUID) int {
 	n := 0
