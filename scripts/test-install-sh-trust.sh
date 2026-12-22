@@ -82,9 +82,9 @@ skip() { SKIPPED+=("$1"); echo "SKIP  $1 — $2"; }
 
 EMPTY_SHA48="$(printf '' | sha256sum | cut -c1-48)"   # e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934c
 
-# The stub toolchain, run_install, upgrade_fixture and env_val live in scripts/lib/install-sh-stubs.sh.
-# shellcheck source=lib/install-sh-stubs.sh
-source "${ROOT}/scripts/lib/install-sh-stubs.sh"
+# The stub toolchain, run_install, upgrade_fixture and env_val live in scripts/install-sh-test-stubs.sh.
+# shellcheck source=install-sh-test-stubs.sh
+source "${ROOT}/scripts/install-sh-test-stubs.sh"
 
 # ── T1: happy path ─────────────────────────────────────────────────────────
 t="T1 happy path mints KEY + 48-hex admin token"

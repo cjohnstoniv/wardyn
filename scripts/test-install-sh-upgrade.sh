@@ -2,7 +2,7 @@
 # Copyright 2025 The Wardyn Authors
 # SPDX-License-Identifier: Apache-2.0
 #
-# Upgrade-path cases for the root install.sh, run on the stub toolchain in scripts/lib/install-sh-stubs.sh
+# Upgrade-path cases for the root install.sh, run on the stub toolchain in scripts/install-sh-test-stubs.sh
 # (no docker, no network, no root), beside scripts/test-install-sh-trust.sh:
 #   T10b-d  the WARDYN_AGENT_IMAGES merge with a trailing comment, a quoted value and a value that is no object
 #   T12b    a commented-out WARDYN_SSH_LISTEN is not turned back on
@@ -26,8 +26,8 @@ pass() { PASSED+=("$1"); echo "PASS  $1"; }
 fail() { FAILED+=("$1"); echo "FAIL  $1 — $2"; }
 skip() { SKIPPED+=("$1"); echo "SKIP  $1 — $2"; }
 
-# shellcheck source=lib/install-sh-stubs.sh
-source "${ROOT}/scripts/lib/install-sh-stubs.sh"
+# shellcheck source=install-sh-test-stubs.sh
+source "${ROOT}/scripts/install-sh-test-stubs.sh"
 
 # A trailing inline comment on the map line is not part of the map: the merge must still see an object,
 # not read the line as malformed and replace the operator's rows with the published three.

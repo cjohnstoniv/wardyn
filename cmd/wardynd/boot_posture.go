@@ -503,10 +503,7 @@ func validateBootPosture(f *bootFlags, posture tlsPosture) error {
 	if err := validateRunHistoryRetentionDays(orZero(f.runHistoryRetention)); err != nil {
 		return err
 	}
-	if err := validateOIDCSessionTTL(*f.oidcSessionTTL); err != nil {
-		return err
-	}
-	if err := validateTokenTTLs(orZero(f.apiTokenMaxTTL), orZero(f.roleStampTTL)); err != nil {
+	if err := errors.Join(validateOIDCSessionTTL(*f.oidcSessionTTL), validateTokenTTLs(orZero(f.apiTokenMaxTTL), orZero(f.roleStampTTL))); err != nil {
 		return err
 	}
 	if err := f.ssoRefresh.validate(); err != nil {
