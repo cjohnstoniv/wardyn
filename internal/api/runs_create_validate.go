@@ -37,6 +37,21 @@ const (
 	maxRunDescriptionLen = 2000
 )
 
+// decodeCreateRun is decodeAndValidateCreateRun for POST /api/v1/runs, then the run context peer refusal
+// (runContextPeerRefusal): a run with a client or environment is refused while an older server is connected. A
+// schedule's preflight decodes without it, since a schedule stores no run until it fires.
+func (s *Server) decodeCreateRun(w http.ResponseWriter, r *http.Request) (createRunRequest, governanceCeiling, types.ConfinementClass, string, bool) {
+	req, ceiling, reqCC, taskWarning, ok := s.decodeAndValidateCreateRun(w, r)
+	if !ok {
+		return req, ceiling, reqCC, taskWarning, false
+	}
+	if write, refused := s.runContextPeerRefusal(r.Context(), req.Client, req.Environment); refused {
+		write(w)
+		return req, ceiling, reqCC, taskWarning, false
+	}
+	return req, ceiling, reqCC, taskWarning, true
+}
+
 // decodeAndValidateCreateRun decodes the POST /api/v1/runs body and applies the fail-closed request-shape checks: agent
 // required, BYOI/devcontainer exclusivity, a known confinement_class, the task_mode enum, and (the one check that needs
 // the store) integration_id naming a real AI-provider integration. On any violation it writes the HTTP error itself and

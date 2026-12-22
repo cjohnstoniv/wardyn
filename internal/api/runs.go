@@ -204,7 +204,7 @@ func (s *Server) refuseCreatedRun(w http.ResponseWriter, r *http.Request, runID 
 
 func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	var asked []byte                                       // the request as asked, for the launch intent (launch_intent.go)
-	r = withContextChoiceSlot(withAskedRequest(r, &asked)) // the slot is filled once the body is decoded (decodeAndValidateCreateRun)
+	r = withContextChoiceSlot(withAskedRequest(r, &asked)) // the slot is filled once the body is decoded (decodeCreateRun)
 	if s.refuseAdminViewLaunch(w, r) {
 		return
 	}
@@ -213,12 +213,8 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	req, ceiling, reqCC, taskWarning, ok := s.decodeAndValidateCreateRun(w, r)
+	req, ceiling, reqCC, taskWarning, ok := s.decodeCreateRun(w, r)
 	if !ok {
-		return
-	}
-	if write, refused := s.runContextPeerRefusal(ctx, req.Client, req.Environment); refused {
-		write(w)
 		return
 	}
 	// The request as the fold first sees it, kept for a launch that waits: the start folds it afresh.

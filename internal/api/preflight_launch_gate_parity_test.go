@@ -60,6 +60,7 @@ import (
 // The value is the file the wrapper is declared in, so a move reds here naming
 // the file rather than as a bare parse failure.
 var preflightInlinedWrappers = map[string]string{
+	"decodeCreateRun":             "runs_create_validate.go",
 	"decodeAndValidateCreateRun":  "runs_create_validate.go",
 	"denyUserRequest":             "runs_create_validate.go",
 	"denyUserGovernance":          "runs_create_validate.go",
