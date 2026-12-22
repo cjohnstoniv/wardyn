@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Regression test for scripts/stop-host.sh (`make stop-host`). Every process it signals is one this test
-# started; the unrelated ones rename their own argv with exec -a. The "wardynd" binary is a copy of sleep placed at <checkout>/bin/wardynd. Asserts that a stale
+# started; the unrelated ones rename their own argv with exec -a. The "wardynd" binary is a copy of perl placed
+# at <checkout>/bin/wardynd: a multi-call coreutils sleep refuses to run under another name. Asserts that a stale
 # pidfile never gets an unrelated process killed, even one whose arguments mention wardynd or run-host.sh,
 # and that this checkout's launcher and binary are stopped.
 set -euo pipefail
@@ -18,7 +19,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 SLEEP="$(command -v sleep)"
 for r in repo other; do
   mkdir -p "$WORK/$r/bin" "$WORK/$r/scripts"
-  cp "$SLEEP" "$WORK/$r/bin/wardynd"
+  cp "$(command -v perl)" "$WORK/$r/bin/wardynd"
 done
 printf '%s\n' '#!/usr/bin/env bash' 'sleep 300 & trap "kill $!; exit 0" TERM' 'wait' > "$WORK/repo/scripts/run-host.sh"
 chmod +x "$WORK/repo/scripts/run-host.sh"
@@ -46,15 +47,15 @@ start bash -c 'exec -a "sleep 300 cmd/wardynd/main.go" sleep 300'
 check "an editor-like command naming wardynd in an argument is left alone" left "$LAST"
 start bash -c 'exec -a "bash ./scripts/run-host.sh.bak" sleep 300'
 check "a bash with another script is left alone" left "$LAST"
-cd "$WORK/other"; start ./bin/wardynd 300; cd "$SRC"
+cd "$WORK/other"; start ./bin/wardynd -e 'sleep 300'; cd "$SRC"
 check "another checkout's wardynd is left alone" left "$LAST"
 [ ! -e "$PIDFILE" ] || fail "another checkout's wardynd: the stale pidfile was kept"
 start "$SLEEP" 300
 check "a pidfile with more than one number signals nothing" left "$LAST extra"
 check "a non-numeric pidfile signals nothing" left "abc"
-start "$WORK/repo/bin/wardynd" 300
+start "$WORK/repo/bin/wardynd" -e 'sleep 300'
 check "this checkout's binary, spelled absolute, is stopped" stopped "$LAST"
-cd "$WORK/repo"; start ./bin/wardynd 300; cd "$SRC"
+cd "$WORK/repo"; start ./bin/wardynd -e 'sleep 300'; cd "$SRC"
 check "this checkout's binary, spelled relative, is stopped" stopped "$LAST"
 cd "$WORK/repo"; start ./scripts/run-host.sh; cd "$SRC"
 check "this checkout's launcher is stopped" stopped "$LAST"
