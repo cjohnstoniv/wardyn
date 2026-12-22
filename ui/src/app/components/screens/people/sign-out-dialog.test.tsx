@@ -465,6 +465,55 @@ describe("a batch whose sign-in changes", () => {
   });
 });
 
+describe("a Retry after the batch's sign-in changes", () => {
+  // One service whose suspend fails, so the result shows with Retry; returns what is needed to change the sign-in first.
+  const failedBatch = async () => {
+    listMock.mockResolvedValue([si("backup")]);
+    getMock.mockResolvedValue(si("backup"));
+    suspendMock.mockRejectedValue(noWords());
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    const ui = (who: string) => (
+      <OperatorProvider operator principal={who}>
+        <SignOutDialog open principal="sub-dana" label="dana@corp.example" onClose={onClose} onChanged={vi.fn()} />
+      </OperatorProvider>
+    );
+    const view = render(ui("admin-a"));
+    const d = await dialog();
+    await within(d).findByText("backup");
+    await user.click(box()!);
+    await user.click(within(d).getByRole("button", { name: "Sign out and suspend 1" }));
+    const retry = await within(d).findByRole("button", { name: "Retry (1)" });
+    expect(suspendMock).toHaveBeenCalledTimes(1);
+    suspendMock.mockClear();
+    return { user, retry, onClose, ui, view };
+  };
+
+  it("re-sends the failed item while the sign-in is the same", async () => {
+    const { user, retry, onClose } = await failedBatch();
+    suspendMock.mockImplementation((name: string) => Promise.resolve(si(name, "suspended")));
+    await user.click(retry);
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(suspendMock.mock.calls.map((c) => c[0])).toEqual(["backup"]);
+  });
+
+  it("sends nothing and closes once the sign-in generation has changed", async () => {
+    const { user, retry, onClose } = await failedBatch();
+    endSignOut();
+    await user.click(retry);
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(suspendMock).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing and closes once another person is signed in", async () => {
+    const { user, onClose, ui, view } = await failedBatch();
+    view.rerender(ui("admin-b"));
+    await user.click(await screen.findByRole("button", { name: "Retry (1)" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(suspendMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("signing out your own person", () => {
   it("offers no box, says why, and signs out without suspending", async () => {
     listMock.mockResolvedValue([si("nightly-build")]);
