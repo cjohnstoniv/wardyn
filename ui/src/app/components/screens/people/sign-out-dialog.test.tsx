@@ -26,6 +26,7 @@ vi.mock("sonner", () => ({ toast: { success: vi.fn(() => "toast-ok"), error: vi.
 
 import { toast } from "sonner";
 import { HttpError } from "../../../lib/api/core";
+import { endSignOut } from "../../../lib/account-toasts";
 import { aheadByHours } from "../../../lib/test-clock";
 import { PEOPLE_PAGE as P } from "../../wardyn/copy/people";
 import { OperatorProvider } from "../../wardyn/operator-context";
@@ -288,7 +289,7 @@ describe("when a suspend fails", () => {
     expect(within(d).getByText("Signed out of every browser and CLI session. 0 of 1 suspended.")).toBeInTheDocument();
   });
 
-  it("reads a failed read of the identity as not suspended", async () => {
+  it("says a suspend that failed and could not be read back is unconfirmed, not that it is not suspended", async () => {
     listMock.mockResolvedValue([si("nightly-build")]);
     suspendMock.mockRejectedValue(noWords());
     getMock.mockRejectedValue(new Error("down"));
@@ -297,7 +298,11 @@ describe("when a suspend fails", () => {
     await within(d).findByText("nightly-build");
     await user.click(box()!);
     await user.click(within(d).getByRole("button", { name: "Sign out and suspend 1" }));
-    expect(await within(d).findByText("Not suspended")).toBeInTheDocument();
+    expect(await within(d).findByText("Suspension unconfirmed")).toBeInTheDocument();
+    expect(within(d).getByText("Wardyn couldn't confirm whether it was suspended. Check its state, then retry.")).toBeInTheDocument();
+    expect(within(d).getByText("Signed out of every browser and CLI session. 0 of 1 suspended. 1 could not be confirmed either way.")).toBeInTheDocument();
+    expect(within(d).queryByText("Not suspended")).toBeNull();
+    expect(within(d).getByRole("button", { name: "Retry (1)" })).toBeEnabled();
   });
 
   it("closes from the failure dialog with Close", async () => {
@@ -369,6 +374,94 @@ describe("a retry", () => {
     expect(within(first).getByText("Builds main")).toBeInTheDocument();
     expect(within(second).getByText("Active")).toBeInTheDocument();
     release[1]();
+  });
+});
+
+describe("a batch whose sign-in changes", () => {
+  const start = async (user: ReturnType<typeof userEvent.setup>) => {
+    const d = await dialog();
+    await within(d).findByText("backup");
+    await user.click(box()!);
+    await user.click(within(d).getByRole("button", { name: "Sign out and suspend 3" }));
+  };
+
+  it("sends no further suspend and posts nothing once its sign-in has ended", async () => {
+    listMock.mockResolvedValue([si("backup"), si("ci-runner-c"), si("release-bot")]);
+    suspendMock.mockImplementation((name: string) => {
+      endSignOut();
+      return Promise.resolve(si(name, "suspended"));
+    });
+    const { user, onClose } = open();
+    await start(user);
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(suspendMock.mock.calls.map((c) => c[0])).toEqual(["backup"]);
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["success", false],
+    ["partial", true],
+  ])("shows no %s result when the account changes during the last item's await", async (_kind, fails) => {
+    listMock.mockResolvedValue([si("backup")]);
+    getMock.mockResolvedValue(si("backup"));
+    suspendMock.mockImplementation((name: string) => {
+      endSignOut();
+      return fails ? Promise.reject(noWords()) : Promise.resolve(si(name, "suspended"));
+    });
+    const { user, onClose } = open();
+    const d = await dialog();
+    await within(d).findByText("backup");
+    await user.click(box()!);
+    await user.click(within(d).getByRole("button", { name: "Sign out and suspend 1" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(screen.queryByText(/another try/)).toBeNull();
+  });
+
+  it("posts no success toast when another person is signed in during the last item's await", async () => {
+    listMock.mockResolvedValue([si("backup")]);
+    let release!: () => void;
+    suspendMock.mockImplementation((name: string) => new Promise((r) => (release = () => r(si(name, "suspended")))));
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    const ui = (who: string) => (
+      <OperatorProvider operator principal={who}>
+        <SignOutDialog open principal="sub-dana" label="dana@corp.example" onClose={onClose} onChanged={vi.fn()} />
+      </OperatorProvider>
+    );
+    const { rerender } = render(ui("admin-a"));
+    const d = await dialog();
+    await within(d).findByText("backup");
+    await user.click(box()!);
+    await user.click(within(d).getByRole("button", { name: "Sign out and suspend 1" }));
+    await waitFor(() => expect(suspendMock).toHaveBeenCalledTimes(1));
+    rerender(ui("admin-b"));
+    release();
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("sends no further suspend once another person is signed in", async () => {
+    listMock.mockResolvedValue([si("backup"), si("ci-runner-c"), si("release-bot")]);
+    let release!: () => void;
+    suspendMock.mockImplementation((name: string) =>
+      name === "backup" ? new Promise((r) => (release = () => r(si(name, "suspended")))) : Promise.resolve(si(name, "suspended")),
+    );
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    const ui = (who: string) => (
+      <OperatorProvider operator principal={who}>
+        <SignOutDialog open principal="sub-dana" label="dana@corp.example" onClose={onClose} onChanged={vi.fn()} />
+      </OperatorProvider>
+    );
+    const { rerender } = render(ui("admin-a"));
+    await start(user);
+    await waitFor(() => expect(suspendMock).toHaveBeenCalledTimes(1));
+    rerender(ui("admin-b"));
+    release();
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(suspendMock.mock.calls.map((c) => c[0])).toEqual(["backup"]);
+    expect(toast.success).not.toHaveBeenCalled();
   });
 });
 

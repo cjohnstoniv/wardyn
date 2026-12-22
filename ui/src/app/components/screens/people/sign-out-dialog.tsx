@@ -37,21 +37,23 @@ const CHIP: Record<ServiceIdentityState, { label: string; tone: "success" | "war
 
 type Sponsored = { state: "loading" } | { state: "error" } | { state: "ready"; rows: ServiceIdentity[] };
 
-// "runs_left": the suspend committed and only ending its runs failed. "not_done": it did not commit.
-type Failure = { name: string; kind: "runs_left" | "not_done"; sentence: string };
+// "runs_left": the suspend committed and only ending its runs failed. "not_done": it did not commit. "unconfirmed":
+// the suspend failed and the identity could not be read back, so it is not known which of the two happened.
+type Failure = { name: string; kind: "runs_left" | "not_done" | "unconfirmed"; sentence: string };
 
 type Phase = "confirm" | "signing_out" | "suspending" | "partial";
 
 /** What a failed suspend left. The suspend commits before its runs are ended, so a 500 can follow a suspended
  *  identity: only reading the identity tells that from a suspend that never landed. */
 async function failureOf(name: string, e: unknown): Promise<Failure> {
+  // A worded server reason replaces the default; internal_error's handler label is never one (HttpError.said is "" for it).
+  const said = e instanceof HttpError ? e.said : "";
   try {
     if ((await serviceIdentities.get(name)).state === "suspended") return { name, kind: "runs_left", sentence: P.SIGN_OUT_SUSPEND_RUNS_LEFT };
   } catch {
-    // Unreadable: nothing says it was suspended.
+    // Unreadable: it is not known whether the suspend landed, so it is not reported as "not suspended".
+    return { name, kind: "unconfirmed", sentence: said ? `${said} ${P.SIGN_OUT_SUSPEND_UNCONFIRMED}` : P.SIGN_OUT_SUSPEND_UNCONFIRMED };
   }
-  // A worded server reason replaces the default; internal_error's handler label is never one (HttpError.said is "" for it).
-  const said = e instanceof HttpError ? e.said : "";
   return { name, kind: "not_done", sentence: said || P.SIGN_OUT_SUSPEND_NOT_DONE };
 }
 
@@ -82,7 +84,12 @@ export function SignOutDialog({
   // What each attempt learned about an identity's state, shown over the row read when the dialog opened.
   const [fresh, setFresh] = React.useState<Record<string, ServiceIdentityState>>({});
   // Signing yourself out ends the sign-in the suspends are made under, so no suspend after it would be accepted.
-  const self = usePrincipal() === principal;
+  const signedIn = usePrincipal();
+  const self = signedIn === principal;
+  // Who is signed in now, read by a running batch, and the sign-in a click started under, kept for its Retry.
+  const signedInNow = React.useRef(signedIn);
+  signedInNow.current = signedIn;
+  const batch = React.useRef({ under: 0, as: "" });
   const mounted = React.useRef(true);
   const hintId = React.useId();
   const listId = React.useId();
@@ -132,13 +139,20 @@ export function SignOutDialog({
   const busy = phase === "signing_out" || phase === "suspending";
 
   // order is every service the click set out to suspend, so the names of a retried click stay in list order.
-  const suspendEach = async (names: string[], already: string[], order: string[], startedUnder: number) => {
+  // A suspend is made under whoever is signed in when it is sent, so a batch stops, with nothing more sent, the moment its sign-in ends or another person is signed in.
+  const suspendEach = async (names: string[], already: string[], order: string[], startedUnder: number, startedAs: string) => {
     const set = <T,>(f: (v: T) => void, v: T) => mounted.current && f(v);
     const markSuspended = (name: string) => mounted.current && setFresh((cur) => ({ ...cur, [name]: "suspended" }));
     set(setPhase, "suspending");
     const ended = [...already];
     const failed: Failure[] = [];
+    // The same check guards every suspend sent and every result shown: an account change during the last await must not publish one either.
+    const changed = () => signInGeneration() !== startedUnder || signedInNow.current !== startedAs;
+    const stop = () => {
+      if (mounted.current) onClose();
+    };
     for (const [k, name] of names.entries()) {
+      if (changed()) return stop();
       set(setProgress, { i: k + 1, n: names.length });
       try {
         await serviceIdentities.suspend(name);
@@ -150,6 +164,7 @@ export function SignOutDialog({
         if (f.kind === "runs_left") markSuspended(name);
       }
     }
+    if (changed()) return stop();
     ended.sort((a, b) => order.indexOf(a) - order.indexOf(b));
     if (failed.length === 0) {
       accountToast("success", P.SIGN_OUT_SUSPENDED_DONE(label, ended.length, ended), startedUnder);
@@ -163,6 +178,7 @@ export function SignOutDialog({
 
   const signOut = async () => {
     const startedUnder = signInGeneration();
+    batch.current = { under: startedUnder, as: signedIn };
     const plan = suspending ? targets.map((t) => t.name) : [];
     setPlanned(plan);
     setPhase("signing_out");
@@ -180,12 +196,12 @@ export function SignOutDialog({
       return;
     }
     onChanged();
-    await suspendEach(plan, [], plan, startedUnder);
+    await suspendEach(plan, [], plan, startedUnder, signedIn);
   };
 
   const retry = () => {
     setRetried(true);
-    return suspendEach(failures.map((f) => f.name), done, planned, signInGeneration());
+    return suspendEach(failures.map((f) => f.name), done, planned, batch.current.under, batch.current.as);
   };
 
   const suspendedCount = done.length + failures.filter((f) => f.kind === "runs_left").length;
@@ -198,15 +214,15 @@ export function SignOutDialog({
           <>
             <AlertDialogHeader>
               <AlertDialogTitle>{P.SIGN_OUT_SUSPEND_PARTIAL(failures.length)}</AlertDialogTitle>
-              <AlertDialogDescription>{P.SIGN_OUT_SUSPEND_SUMMARY(suspendedCount, planned.length)}</AlertDialogDescription>
+              <AlertDialogDescription>{P.SIGN_OUT_SUSPEND_SUMMARY(suspendedCount, planned.length, failures.filter((f) => f.kind === "unconfirmed").length)}</AlertDialogDescription>
             </AlertDialogHeader>
             <ul className="scroll-thin max-h-56 space-y-3 overflow-y-auto" aria-label={P.SIGN_OUT_SUSPEND_PARTIAL(failures.length)}>
               {failures.map((f) => (
                 <li key={f.name} className="text-body">
                   <span className="font-mono text-foreground">{f.name}</span>
                   <span className="text-muted-foreground"> · </span>
-                  <span className={f.kind === "runs_left" ? "text-warning" : "text-danger"}>
-                    {f.kind === "runs_left" ? P.SIGN_OUT_SUSPEND_RUNS_LEFT_LABEL : P.SIGN_OUT_SUSPEND_NOT_DONE_LABEL}
+                  <span className={f.kind === "not_done" ? "text-danger" : "text-warning"}>
+                    {f.kind === "runs_left" ? P.SIGN_OUT_SUSPEND_RUNS_LEFT_LABEL : f.kind === "unconfirmed" ? P.SIGN_OUT_SUSPEND_UNCONFIRMED_LABEL : P.SIGN_OUT_SUSPEND_NOT_DONE_LABEL}
                   </span>
                   <p className="text-foreground">{f.sentence}</p>
                 </li>
