@@ -97,10 +97,23 @@ func (s *svcEndStore) UpdateServiceIdentity(_ context.Context, name string, ch s
 		at := scimCovNow
 		si.SuspendedAt, si.SuspendedBy = &at, ch.By
 	}
+	moving := ch.Sponsor != nil && *ch.Sponsor != si.Sponsor
 	if ch.Sponsor != nil {
 		si.Sponsor = *ch.Sponsor
 	}
-	return store.ServiceIdentityChanged{Before: before, After: *si}, nil
+	out := store.ServiceIdentityChanged{Before: before, After: *si}
+	// As the store does, a suspension or a hand-over captures the identity's live runs in its own change.
+	if (ch.Suspended != nil && *ch.Suspended) || moving {
+		out.RunsCapturedAt = scimCovNow
+		s.scimCovStore.mu.Lock()
+		for _, r := range s.scimCovStore.runs {
+			if r.CreatedBy == si.Principal() && !r.State.IsTerminal() {
+				out.RunsToEnd = append(out.RunsToEnd, r.ID)
+			}
+		}
+		s.scimCovStore.mu.Unlock()
+	}
+	return out, nil
 }
 
 func (s *svcEndStore) RetireServiceIdentity(_ context.Context, name, by string) (store.ServiceIdentityChanged, error) {
@@ -190,15 +203,16 @@ func TestServiceIdentitySuspendEndsItsRuns(t *testing.T) {
 	}
 }
 
-// svcAdmitRace is svcEndStore whose suspension captures the identity's live runs, after which, before the handler
-// ends them, a new run is admitted: after a resume when resume is set, else while the suspension still stands. With
-// readErr, every read of the identity after the suspension fails with it.
+// svcAdmitRace is svcEndStore where, once a suspension or hand-over has captured the identity's live runs and before
+// the handler ends them, a new run is admitted, created at createdAt: after a resume when resume is set, else while
+// the change still stands. With readErr, every read of the identity after the change fails with it.
 type svcAdmitRace struct {
 	*svcEndStore
-	resume   bool
-	readErr  error
-	failRead bool
-	admitted uuid.UUID
+	resume    bool
+	readErr   error
+	failRead  bool
+	createdAt time.Time
+	admitted  uuid.UUID
 }
 
 func (s *svcAdmitRace) GetServiceIdentity(ctx context.Context, name string) (types.ServiceIdentity, error) {
@@ -210,15 +224,8 @@ func (s *svcAdmitRace) GetServiceIdentity(ctx context.Context, name string) (typ
 
 func (s *svcAdmitRace) UpdateServiceIdentity(ctx context.Context, name string, ch store.ServiceIdentityChange) (store.ServiceIdentityChanged, error) {
 	changed, err := s.svcEndStore.UpdateServiceIdentity(ctx, name, ch)
-	if err != nil || ch.Suspended == nil || !*ch.Suspended {
+	if err != nil || changed.RunsCapturedAt.IsZero() {
 		return changed, err
-	}
-	runs, err := s.ListNonTerminalRunsBy(ctx, changed.After.Principal())
-	if err != nil {
-		return changed, err
-	}
-	for _, run := range runs {
-		changed.RunsToEnd = append(changed.RunsToEnd, run.ID)
 	}
 	if s.resume {
 		s.svcEndStore.mu.Lock()
@@ -226,6 +233,13 @@ func (s *svcAdmitRace) UpdateServiceIdentity(ctx context.Context, name string, c
 		s.svcEndStore.mu.Unlock()
 	}
 	s.admitted = s.addRun(changed.After.Principal(), types.RunRunning, "sbx-admitted")
+	s.scimCovStore.mu.Lock()
+	for _, r := range s.scimCovStore.runs {
+		if r.ID == s.admitted {
+			r.CreatedAt = s.createdAt
+		}
+	}
+	s.scimCovStore.mu.Unlock()
 	s.failRead = s.readErr != nil
 	return changed, nil
 }
@@ -270,6 +284,32 @@ func TestServiceSuspensionLeavesAnUncapturedRunWhenTheIdentityCannotBeRead(t *te
 	svcEndWant(t, e, live, ended, bystander, killReasonServiceSuspended, "sub-secadmin")
 	if got := e.st.runState(st.admitted); got != types.RunRunning {
 		t.Errorf("the run admitted after the resume = %s with the identity unreadable, want RUNNING", got)
+	}
+}
+
+// A hand-over ends the work that existed before it: the runs it captured, and a run created before the capture that
+// it missed. A run the incoming sponsor admitted after the hand-over goes on.
+func TestServiceHandoverEndsOnlyTheWorkBeforeIt(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		created time.Time
+		want    types.RunState
+	}{
+		{"admitted after the hand-over", scimCovNow.Add(time.Second), types.RunRunning},
+		{"created before the capture, listed after it", scimCovNow.Add(-time.Second), types.RunKilled},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st := &svcAdmitRace{svcEndStore: newSvcEndStore(svcEndOpsBot()), createdAt: c.created}
+			live, ended, bystander := svcEndRuns(st.svcEndStore)
+			e := newSCIMCovEnv(t, st, func(c *Config) { c.Secrets = nil })
+			if w := svcEndCall(e, e.srv.handleUpdateServiceIdentity, http.MethodPatch, "ops-bot", `{"sponsor":"sub-next"}`); w.Code != http.StatusOK {
+				t.Fatalf("hand-over = %d %s", w.Code, w.Body.String())
+			}
+			svcEndWant(t, e, live, ended, bystander, killReasonServiceSponsorChanged, "sub-secadmin")
+			if got := e.st.runState(st.admitted); got != c.want {
+				t.Errorf("the run listed after the hand-over = %s, want %s", got, c.want)
+			}
+		})
 	}
 }
 
@@ -610,12 +650,16 @@ type svcEndRow struct {
 	runs []string
 }
 
-// Scan answers the run capture's one list with runs. Otherwise it fills the columns a service identity read scans,
+// Scan answers the run capture's clock and list with scimCovNow and runs. Otherwise it fills the columns a service identity read scans,
 // in their order: serviceIdentityDests' fifteen, and the co-sponsors as JSON (none) when the read asks for them too.
 func (r svcEndRow) Scan(dest ...any) error {
-	if ids, ok := dest[0].(*[]string); ok && len(dest) == 1 {
-		*ids = r.runs
-		return nil
+	if len(dest) == 2 {
+		at, aok := dest[0].(*time.Time)
+		ids, iok := dest[1].(*[]string)
+		if aok && iok {
+			*at, *ids = scimCovNow, r.runs
+			return nil
+		}
 	}
 	si := r.si
 	vals := []any{si.Name, si.Description, si.Sponsor, si.SponsorSince, si.UserType, si.SponsorCap, si.CreatedBy, si.CreatedAt,

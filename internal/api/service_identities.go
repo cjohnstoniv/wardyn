@@ -630,17 +630,26 @@ func (s *Server) endServiceRunsWhere(r *http.Request, principal, reason string, 
 	return ended, left, errors.Join(errs...)
 }
 
-// changedRunsPick is the endServiceRunsWhere pick of the runs a committed suspension ends, nil (every run) for any
-// other reason. A suspension ends the runs its transaction captured (store.ServiceIdentityChanged.RunsToEnd).
+// changedRunsPick is the endServiceRunsWhere pick of the runs a committed change ends with reason, nil (every run)
+// for any other reason. Both changes end the runs their transaction captured (store.ServiceIdentityChanged.RunsToEnd).
 //
-// It also ends any other listed run while the identity is still under that suspension, read once after the
+// A suspension also ends any other listed run while the identity is still under that suspension, read once after the
 // list: a run admitted as the suspension committed is ended too, but once the identity was resumed or suspended again,
 // a run the suspension did not capture may have been admitted since and is not its own. A read that fails ends no
 // such run and is its error, so the run is left and the failure reported; the captured runs still end.
+//
+// A hand-over also ends a listed run created before the capture (RunsCapturedAt, on the database's clock, as a run's
+// created_at is), which was admitted under the outgoing sponsor. A run the incoming sponsor admitted after it goes on.
+// Without that instant only the captured runs end.
 func (s *Server) changedRunsPick(changed store.ServiceIdentityChanged, reason string) func(context.Context, types.AgentRun) (bool, error) {
 	captured := make(map[uuid.UUID]bool, len(changed.RunsToEnd))
 	for _, id := range changed.RunsToEnd {
 		captured[id] = true
+	}
+	if reason == killReasonServiceSponsorChanged {
+		return func(_ context.Context, run types.AgentRun) (bool, error) {
+			return captured[run.ID] || (!changed.RunsCapturedAt.IsZero() && run.CreatedAt.Before(changed.RunsCapturedAt)), nil
+		}
 	}
 	ss, ok := s.cfg.Store.(store.ServiceIdentityStore)
 	if reason != killReasonServiceSuspended || !ok || changed.After.SuspendedAt == nil {
