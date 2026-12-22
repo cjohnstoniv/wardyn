@@ -217,6 +217,10 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if write, refused := s.runContextPeerRefusal(ctx, req.Client, req.Environment); refused {
+		write(w)
+		return
+	}
 	// The request as the fold first sees it, kept for a launch that waits: the start folds it afresh.
 	// Marshalled now because the fold may rewrite parts of what the request points at.
 	original, _ := json.Marshal(req) //nolint:errcheck // a request that just decoded marshals
