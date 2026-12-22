@@ -1490,6 +1490,7 @@ These are emitted by background sweepers, not request handlers — `ActorType` i
 - `email` on `site_config.write` is a field *name* inside `policy_help_fields`, never a value.
 - No emit site writes `prompt`, `message`, `comment`, `display_name`, `query` or `command`.
 - `secret_owner` on the other `secret.*` and `credential.*` rows, and `sub` or `target` on any row not in the table, are not sealed.
+- `principal`, `name` and `minted_by` on a `token.revoke` row are not sealed: its target is the token id, so the row has no subject column to seal them under. That includes the rows `POST /people/{principal}/tokens/revoke` writes beside its sealed `token.revoke_all` row.
 - Also never sealed:
   - the `actor` and `source_ip` columns (the adopter decides whether `source_ip` is personal; `actor` is stored as a subject only by `full`, below),
   - federated device rows (their hash binds the device's own claim),
