@@ -15,8 +15,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// A suspension, and a hand-over, captures the identity's live runs in its own transaction with the database's clock,
-// and only those: an ended run and another identity's run are not among them, a repeated suspend captures them again,
+// A suspension, and a hand-over, captures the identity's live runs in its own transaction, and only those: an ended run and another identity's run are not among them, a repeated suspend captures them again,
 // and a change that does neither captures none. Guarded by WARDYN_TEST_PG.
 func TestPG_ServiceSuspensionCapturesItsRuns(t *testing.T) {
 	pool := runsPGPoolIsolated(t)
@@ -45,13 +44,13 @@ func TestPG_ServiceSuspensionCapturesItsRuns(t *testing.T) {
 
 	desc, yes := "nightly", true
 	got, err := st.UpdateServiceIdentity(ctx, "susp-bot", store.ServiceIdentityChange{Description: &desc, By: "person-sec"})
-	if err != nil || len(got.RunsToEnd) != 0 || !got.RunsCapturedAt.IsZero() {
-		t.Fatalf("description change = runs %v at %v, %v; want none captured", got.RunsToEnd, got.RunsCapturedAt, err)
+	if err != nil || len(got.RunsToEnd) != 0 {
+		t.Fatalf("description change = runs %v, %v; want none captured", got.RunsToEnd, err)
 	}
 	next := "sub-t"
 	got, err = st.UpdateServiceIdentity(ctx, "susp-bot", store.ServiceIdentityChange{Sponsor: &next, By: "person-sec"})
-	if err != nil || !slices.Equal(got.RunsToEnd, []uuid.UUID{live}) || got.RunsCapturedAt.Before(got.After.SponsorSince) {
-		t.Fatalf("hand-over = runs %v at %v (sponsor since %v), %v; want [%s] captured after the move", got.RunsToEnd, got.RunsCapturedAt, got.After.SponsorSince, err, live)
+	if err != nil || !slices.Equal(got.RunsToEnd, []uuid.UUID{live}) {
+		t.Fatalf("hand-over = runs %v, %v; want [%s]", got.RunsToEnd, err, live)
 	}
 	for _, what := range []string{"suspend", "repeated suspend"} {
 		got, err = st.UpdateServiceIdentity(ctx, "susp-bot", store.ServiceIdentityChange{Suspended: &yes, By: "person-sec"})

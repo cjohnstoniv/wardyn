@@ -104,7 +104,7 @@ func (s *svcEndStore) UpdateServiceIdentity(_ context.Context, name string, ch s
 	out := store.ServiceIdentityChanged{Before: before, After: *si}
 	// As the store does, a suspension or a hand-over captures the identity's live runs in its own change.
 	if (ch.Suspended != nil && *ch.Suspended) || moving {
-		out.RunsCapturedAt = scimCovNow
+		out.RunsToEnd = []uuid.UUID{}
 		s.scimCovStore.mu.Lock()
 		for _, r := range s.scimCovStore.runs {
 			if r.CreatedBy == si.Principal() && !r.State.IsTerminal() {
@@ -224,7 +224,7 @@ func (s *svcAdmitRace) GetServiceIdentity(ctx context.Context, name string) (typ
 
 func (s *svcAdmitRace) UpdateServiceIdentity(ctx context.Context, name string, ch store.ServiceIdentityChange) (store.ServiceIdentityChanged, error) {
 	changed, err := s.svcEndStore.UpdateServiceIdentity(ctx, name, ch)
-	if err != nil || changed.RunsCapturedAt.IsZero() {
+	if err != nil || changed.RunsToEnd == nil {
 		return changed, err
 	}
 	if s.resume {
@@ -287,8 +287,8 @@ func TestServiceSuspensionLeavesAnUncapturedRunWhenTheIdentityCannotBeRead(t *te
 	}
 }
 
-// A hand-over ends the work that existed before it: the runs it captured, and a run created before the capture that
-// it missed. A run the incoming sponsor admitted after the hand-over goes on.
+// A hand-over ends the work that existed before it, the runs it captured. A run the incoming sponsor admitted after
+// it goes on, also when the admitting replica's clock trails the database's, so its created_at reads earlier.
 func TestServiceHandoverEndsOnlyTheWorkBeforeIt(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -296,7 +296,7 @@ func TestServiceHandoverEndsOnlyTheWorkBeforeIt(t *testing.T) {
 		want    types.RunState
 	}{
 		{"admitted after the hand-over", scimCovNow.Add(time.Second), types.RunRunning},
-		{"created before the capture, listed after it", scimCovNow.Add(-time.Second), types.RunKilled},
+		{"admitted after the hand-over on a replica whose clock trails", scimCovNow.Add(-time.Minute), types.RunRunning},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			st := &svcAdmitRace{svcEndStore: newSvcEndStore(svcEndOpsBot()), createdAt: c.created}
@@ -650,16 +650,12 @@ type svcEndRow struct {
 	runs []string
 }
 
-// Scan answers the run capture's clock and list with scimCovNow and runs. Otherwise it fills the columns a service identity read scans,
+// Scan answers the run capture's one list with runs. Otherwise it fills the columns a service identity read scans,
 // in their order: serviceIdentityDests' fifteen, and the co-sponsors as JSON (none) when the read asks for them too.
 func (r svcEndRow) Scan(dest ...any) error {
-	if len(dest) == 2 {
-		at, aok := dest[0].(*time.Time)
-		ids, iok := dest[1].(*[]string)
-		if aok && iok {
-			*at, *ids = scimCovNow, r.runs
-			return nil
-		}
+	if ids, ok := dest[0].(*[]string); ok && len(dest) == 1 {
+		*ids = r.runs
+		return nil
 	}
 	si := r.si
 	vals := []any{si.Name, si.Description, si.Sponsor, si.SponsorSince, si.UserType, si.SponsorCap, si.CreatedBy, si.CreatedAt,
