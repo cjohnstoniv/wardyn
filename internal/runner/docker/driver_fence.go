@@ -338,6 +338,33 @@ func (d *Driver) removeProxyForReplace(ctx context.Context, id uuid.UUID, gen in
 	return nil
 }
 
+// noteStrandedProxy keeps attempt as the unstarted proxy runID's failed replace made and removeOwnUnstartedProxy
+// could not remove, so the run's next replace removes that container, and only it, before it judges the name.
+func (d *Driver) noteStrandedProxy(runID uuid.UUID, attempt string) {
+	d.reviveMu.Lock()
+	defer d.reviveMu.Unlock()
+	if d.strandedProxies == nil {
+		d.strandedProxies = map[uuid.UUID]string{}
+	}
+	d.strandedProxies[runID] = attempt
+}
+
+// removeStrandedProxy removes the proxy noteStrandedProxy kept for runID while it is still that attempt's and never
+// started (removeOwnUnstartedProxy), and forgets the attempt once that is settled. Any other proxy under the name is
+// left alone. A failure keeps the attempt for the next replace, and this one goes on: a leftover that still holds
+// the name is refused as any proxy at the replace's generation is.
+func (d *Driver) removeStrandedProxy(runID uuid.UUID) {
+	d.reviveMu.Lock()
+	attempt, ok := d.strandedProxies[runID]
+	d.reviveMu.Unlock()
+	if !ok || d.removeOwnUnstartedProxy(runID, attempt) != nil {
+		return
+	}
+	d.reviveMu.Lock()
+	delete(d.strandedProxies, runID)
+	d.reviveMu.Unlock()
+}
+
 // removeOwnUnstartedProxy removes the proxy under runID's name only when attempt's own create made it and it never
 // started: a create that errored after the daemon made the container. Such a container carries the attempt's
 // generation, so left in place it would read as a real replacement (a retry's name conflict is refused as
