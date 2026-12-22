@@ -255,12 +255,6 @@ func (s *Server) handlePreflightRun(w http.ResponseWriter, r *http.Request) {
 	if denied {
 		return
 	}
-	// The same refusal launch gives a run with a client or environment while an older server is connected
-	// (runs.go, right after the decode), so Review never shows a clean checklist for a launch that is refused.
-	if write, refused := s.runContextPeerRefusal(ctx, req.Client, req.Environment); refused {
-		write(w)
-		return
-	}
 	// Same PROVIDER ADMISSION launch runs over the two FREE-TEXT repository fields
 	// (decodeAndValidateCreateRun -> requestRepoProviderRefusals): neither `repo` nor
 	// `devcontainer_repo` is a spec entry, so the resolved-spec gate below never sees
@@ -302,6 +296,13 @@ func (s *Server) handlePreflightRun(w http.ResponseWriter, r *http.Request) {
 	// Last, as in decodeAndValidateCreateRun: the same derivation create applies,
 	// so the facts below describe the tool_approvals value launch dispatches with.
 	req.ToolApprovals = effectiveToolApprovals(req, ceiling)
+	// The same refusal launch gives a run with a client or environment while an older server is connected (runs.go,
+	// right after the decode, so here after every request check), so Review never shows a clean checklist for a
+	// launch that is refused.
+	if write, refused := s.runContextPeerRefusal(ctx, req.Client, req.Environment); refused {
+		write(w)
+		return
+	}
 
 	// Every launch gate from policy resolution to the quota fit, through the
 	// SAME fold launch runs (runFoldSteps) — called, not re-implemented, so a
