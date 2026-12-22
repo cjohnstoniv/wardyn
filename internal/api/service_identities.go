@@ -630,21 +630,24 @@ func (s *Server) endServiceRunsWhere(r *http.Request, principal, reason string, 
 	return ended, left, errors.Join(errs...)
 }
 
-// changedRunsPick is the endServiceRunsWhere pick of the runs a committed change ends with reason: nil (every run)
-// unless it is a suspension. A suspension ends the runs its transaction captured (store.ServiceIdentityChanged.RunsToEnd),
-// and any other listed run only while the identity is still under that suspension, read once after the list: a run
-// admitted as the suspension committed is ended too, but once the identity was resumed or suspended again, a run the
-// suspension did not capture may have been admitted since and is not its own. A read that fails ends every listed run.
+// changedRunsPick is the endServiceRunsWhere pick of the runs a committed suspension ends, nil (every run) for any
+// other reason. A suspension ends the runs its transaction captured (store.ServiceIdentityChanged.RunsToEnd).
+//
+// It also ends any other listed run while the identity is still under that suspension, read once after the
+// list: a run admitted as the suspension committed is ended too, but once the identity was resumed or suspended again,
+// a run the suspension did not capture may have been admitted since and is not its own. A read that fails ends no
+// such run and is its error, so the run is left and the failure reported; the captured runs still end.
 func (s *Server) changedRunsPick(changed store.ServiceIdentityChanged, reason string) func(context.Context, types.AgentRun) (bool, error) {
-	ss, ok := s.cfg.Store.(store.ServiceIdentityStore)
-	if reason != killReasonServiceSuspended || !ok || changed.After.SuspendedAt == nil {
-		return nil
-	}
 	captured := make(map[uuid.UUID]bool, len(changed.RunsToEnd))
 	for _, id := range changed.RunsToEnd {
 		captured[id] = true
 	}
-	read, current := false, true
+	ss, ok := s.cfg.Store.(store.ServiceIdentityStore)
+	if reason != killReasonServiceSuspended || !ok || changed.After.SuspendedAt == nil {
+		return nil
+	}
+	read, current := false, false
+	var readErr error
 	return func(ctx context.Context, run types.AgentRun) (bool, error) {
 		if captured[run.ID] {
 			return true, nil
@@ -652,9 +655,12 @@ func (s *Server) changedRunsPick(changed store.ServiceIdentityChanged, reason st
 		if !read {
 			read = true
 			si, err := ss.GetServiceIdentity(ctx, changed.After.Name)
-			current = err != nil || (si.SuspendedAt != nil && si.SuspendedAt.Equal(*changed.After.SuspendedAt))
+			if err != nil {
+				readErr = fmt.Errorf("read service identity %s to tell its suspension's runs: %w", changed.After.Name, err)
+			}
+			current = err == nil && si.SuspendedAt != nil && si.SuspendedAt.Equal(*changed.After.SuspendedAt)
 		}
-		return current, nil
+		return current, readErr
 	}
 }
 

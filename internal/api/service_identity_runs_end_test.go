@@ -191,11 +191,21 @@ func TestServiceIdentitySuspendEndsItsRuns(t *testing.T) {
 }
 
 // svcAdmitRace is svcEndStore whose suspension captures the identity's live runs, after which, before the handler
-// ends them, a new run is admitted: after a resume when resume is set, else while the suspension still stands.
+// ends them, a new run is admitted: after a resume when resume is set, else while the suspension still stands. With
+// readErr, every read of the identity after the suspension fails with it.
 type svcAdmitRace struct {
 	*svcEndStore
 	resume   bool
+	readErr  error
+	failRead bool
 	admitted uuid.UUID
+}
+
+func (s *svcAdmitRace) GetServiceIdentity(ctx context.Context, name string) (types.ServiceIdentity, error) {
+	if s.failRead {
+		return types.ServiceIdentity{}, s.readErr
+	}
+	return s.svcEndStore.GetServiceIdentity(ctx, name)
 }
 
 func (s *svcAdmitRace) UpdateServiceIdentity(ctx context.Context, name string, ch store.ServiceIdentityChange) (store.ServiceIdentityChanged, error) {
@@ -216,6 +226,7 @@ func (s *svcAdmitRace) UpdateServiceIdentity(ctx context.Context, name string, c
 		s.svcEndStore.mu.Unlock()
 	}
 	s.admitted = s.addRun(changed.After.Principal(), types.RunRunning, "sbx-admitted")
+	s.failRead = s.readErr != nil
 	return changed, nil
 }
 
@@ -242,6 +253,23 @@ func TestServiceSuspensionEndsOnlyItsOwnRuns(t *testing.T) {
 				t.Errorf("the run admitted before the teardown = %s, want %s", got, c.want)
 			}
 		})
+	}
+}
+
+// When the identity cannot be read to tell whether a run admitted after a resume is the suspension's, that run is
+// left and the PATCH answers the 500 naming the remedy; the runs the suspension captured are still ended.
+func TestServiceSuspensionLeavesAnUncapturedRunWhenTheIdentityCannotBeRead(t *testing.T) {
+	st := &svcAdmitRace{svcEndStore: newSvcEndStore(svcEndOpsBot()), resume: true, readErr: errSCIMCovBoom}
+	live, ended, bystander := svcEndRuns(st.svcEndStore)
+	e := newSCIMCovEnv(t, st, func(c *Config) { c.Secrets = nil })
+	w := svcEndCall(e, e.srv.handleUpdateServiceIdentity, http.MethodPatch, "ops-bot", `{"suspended":true}`)
+	var body errorBody
+	if w.Code != http.StatusInternalServerError || json.Unmarshal(w.Body.Bytes(), &body) != nil || body.Error != serviceRunsNotEnded {
+		t.Fatalf("PATCH suspended with the identity unreadable = %d %s, want 500 %q", w.Code, w.Body.String(), serviceRunsNotEnded)
+	}
+	svcEndWant(t, e, live, ended, bystander, killReasonServiceSuspended, "sub-secadmin")
+	if got := e.st.runState(st.admitted); got != types.RunRunning {
+		t.Errorf("the run admitted after the resume = %s with the identity unreadable, want RUNNING", got)
 	}
 }
 
