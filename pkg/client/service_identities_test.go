@@ -194,6 +194,48 @@ func TestInvitationAndServiceIdentityMethods_RequestShape(t *testing.T) {
 	}
 }
 
+// A revoke of every token of one person that did not finish returns its partial result beside the
+// *APIError: the ids and counts so far, and LiveAfter only when the server read the tokens again. The
+// mid-loop body is larger than the error body cap, so the decode must read the whole body.
+func TestRevokePersonAPITokensKeepsThePartialResult(t *testing.T) {
+	many := make([]uuid.UUID, 60)
+	for i := range many {
+		many[i] = uuid.New()
+	}
+	ids, _ := json.Marshal(many)
+	one, oneLive := uuid.New(), 1
+	for _, tc := range []struct {
+		name      string
+		body      string
+		revoked   int
+		liveAfter *int
+	}{
+		{"read-back failed", `{"error":"x","reason":"token_revoke_unfinished","principal":"p","revoked":["` + one.String() + `"],"revoked_count":1,"already_revoked_count":0}`, 1, nil},
+		{"a token still live", `{"error":"x","reason":"token_revoke_unfinished","principal":"p","revoked":[],"revoked_count":0,"already_revoked_count":2,"live_after":1}`, 0, &oneLive},
+		{"failed part way", `{"error":"x","reason":"token_revoke_unfinished","principal":"p","revoked":` + string(ids) + `,"revoked_count":60,"already_revoked_count":0}`, 60, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+			got, err := newTestClient(srv).RevokePersonAPITokens(context.Background(), "p", "")
+			var ae *client.APIError
+			if !errors.As(err, &ae) || ae.Reason != "token_revoke_unfinished" || ae.Status != http.StatusInternalServerError {
+				t.Fatalf("err = %v, want an APIError with reason token_revoke_unfinished", err)
+			}
+			if got.Principal != "p" || len(got.Revoked) != tc.revoked || got.RevokedCount != tc.revoked {
+				t.Errorf("partial result = %+v, want %d revoked ids", got, tc.revoked)
+			}
+			if (got.LiveAfter == nil) != (tc.liveAfter == nil) || (got.LiveAfter != nil && *got.LiveAfter != *tc.liveAfter) {
+				t.Errorf("LiveAfter = %v, want %v", got.LiveAfter, tc.liveAfter)
+			}
+		})
+	}
+}
+
 // TestInvitationAndServiceIdentityMethods_DecodeReasons pins that a refusal surfaces the machine reason
 // the design names, so a script branches on it and never on the sentence.
 func TestInvitationAndServiceIdentityMethods_DecodeReasons(t *testing.T) {
