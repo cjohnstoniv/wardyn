@@ -637,7 +637,9 @@ func (s *Server) suspendStepOne(ctx context.Context, st scimStore, id uuid.UUID,
 		if err != nil {
 			return ident, forms, nil, false, err
 		}
-		cut = true
+		// The read above holds no lock: a suspension that overlapped this one may have deactivated the person
+		// first, and then this step cut nothing new. A repair of a deactivation the read saw still counts.
+		cut = res.WasActive || ident.DeactivatedAt != nil
 		// The tail is bound to the deactivation this step left on the row under its lock (withSuspensionBound).
 		if !res.DeactivatedAt.IsZero() {
 			ident.DeactivatedAt = &res.DeactivatedAt
