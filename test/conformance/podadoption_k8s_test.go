@@ -816,11 +816,20 @@ func TestAdoptedPodEndToEnd(t *testing.T) {
 	if got := section(log, "denied"); !strings.Contains(got, "x-wardyn-egress-reason: policy:default-deny") {
 		t.Errorf("the run's proxy did not answer the pod's request for %s with a policy denial (positive control for the proxy path):\n%s", adDenied, got)
 	}
-	// The proxy must answer the allowed host too: an empty section is no proof the policy let it through.
-	if got := section(log, "allowed"); !strings.Contains(got, "http/1.1 ") {
-		t.Errorf("the run's proxy gave no answer to the pod's request for the allowed host %s:\n%s", adAllowed, got)
-	} else if strings.Contains(got, "policy:denied") || strings.Contains(got, "policy:default-deny") {
+	if got := section(log, "allowed"); strings.Contains(got, "policy:denied") || strings.Contains(got, "policy:default-deny") {
 		t.Errorf("the run's policy denied the allowed host %s:\n%s", adAllowed, got)
+	}
+	// The pod's answer alone proves nothing about the policy: the run's proxy must have logged a decision for the
+	// allowed host that only a policy allow reaches. adAllowed never resolves, so that is builtin:resolve-failed,
+	// which the proxy decides only after the policy let the host through; a resolving one would be policy:allowed.
+	allowed := false
+	for _, row := range proxiedExtraRows(ctx, t, a.cs, a.ns, id) {
+		if row.Request.Host == adAllowed && (row.Decision == "allow" && row.RuleSource == "policy:allowed" || row.Decision == "deny" && row.RuleSource == "builtin:resolve-failed") {
+			allowed = true
+		}
+	}
+	if !allowed {
+		t.Errorf("the run's proxy logged no decision past the policy for the allowed host %s (policy:allowed, or builtin:resolve-failed for a name that does not resolve)", adAllowed)
 	}
 	for _, ip := range strings.Fields(direct) {
 		if !strings.Contains(log, "direct="+ip+" blocked") {
