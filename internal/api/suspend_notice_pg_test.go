@@ -103,9 +103,7 @@ func TestOverlappingSuspensionNotObserved_PG(t *testing.T) {
 	if err := l.h.srv.runPortalSuspension(withActor(context.Background(), o.actorType, o.actor), &activeOnce{portalLifecycleStore: l.st}, id, o, 0, nil); err != nil {
 		t.Fatalf("overlapping suspension: %v", err)
 	}
-	if !holds() {
-		t.Error("an overlapping suspension dropped the caches")
-	}
+	wantKept(t, holds, "after an overlapping suspension")
 	if got := suspendObservations(t, l.h.srv); got != 1 {
 		t.Errorf("suspend observations after an overlapping suspension = %v, want still 1", got)
 	}

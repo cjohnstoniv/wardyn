@@ -194,9 +194,7 @@ func TestSCIMCovOverlappingSuspensionNotObserved(t *testing.T) {
 	if len(st.plans) != plans+1 {
 		t.Fatalf("SuspendIdentity ran %d more times, want once: the overlap is not exercised", len(st.plans)-plans)
 	}
-	if !holds() {
-		t.Error("an overlapping suspension dropped the caches")
-	}
+	wantKept(t, holds, "after an overlapping suspension")
 	if got := suspendObservations(t, e.srv); got != 1 {
 		t.Errorf("suspend observations after an overlapping suspension = %v, want still 1", got)
 	}
