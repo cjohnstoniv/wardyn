@@ -33,7 +33,7 @@ func peerSession(label string) store.DBClientSession {
 
 // TestAssistantTokenMint_PeerReleases pins the mint's replica check, with and without WARDYN_HA alike: an assistant
 // token is refused while a database session is a server before 0.11.0-rc.7 under any login, carries a server label
-// that cannot be read, or is a session of the server's own login that names no release, and when the sessions
+// that cannot be read, or is a session of the server's own login with no label, and when the sessions
 // cannot be read; an all-new set mints. The refusal's body names nothing; the log line names the session.
 func TestAssistantTokenMint_PeerReleases(t *testing.T) {
 	self := peerSession("wardynd/0.11.0-rc.8/wardyn-0-aaaa1111")
@@ -54,6 +54,8 @@ func TestAssistantTokenMint_PeerReleases(t *testing.T) {
 			{Label: "psql", SameRole: false},                                  // another login's client
 			{Label: "", SameRole: false},                                      // another login's unlabelled client
 			{LabelNull: true, SameRole: false},                                // another login's client whose label is masked
+			peerSession("psql"),                                               // the server's own login, naming itself as no wardynd does
+			peerSession("pg_dump"),                                            // a backup under the server's own login
 		}, wantStatus: http.StatusCreated},
 		{name: "stale peer", sessions: []store.DBClientSession{self, peerSession("wardynd/0.11.0-rc.6/wardyn-1-ffff6666")},
 			wantStatus: http.StatusConflict, wantReason: reasonAssistantTokenPeerTooOld, wantDetail: "replica wardyn-1-ffff6666 runs 0.11.0-rc.6"},
@@ -67,8 +69,6 @@ func TestAssistantTokenMint_PeerReleases(t *testing.T) {
 			wantStatus: http.StatusConflict, wantReason: reasonAssistantTokenPeerTooOld, wantDetail: "names no release that can be read"},
 		{name: "own login, no wardynd label", sessions: []store.DBClientSession{self, peerSession("")},
 			wantStatus: http.StatusConflict, wantReason: reasonAssistantTokenPeerTooOld, wantDetail: `labelled ""`},
-		{name: "own login, psql", sessions: []store.DBClientSession{self, peerSession("psql")},
-			wantStatus: http.StatusConflict, wantReason: reasonAssistantTokenPeerTooOld, wantDetail: `labelled "psql"`},
 		{name: "own login, label unreadable", sessions: []store.DBClientSession{self, {LabelNull: true, SameRole: true}},
 			wantStatus: http.StatusConflict, wantReason: reasonAssistantTokenPeerTooOld, wantDetail: "labelled that cannot be read"},
 		{name: "sessions unreadable", err: errors.New("permission denied"),
