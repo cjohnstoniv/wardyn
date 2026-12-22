@@ -540,14 +540,6 @@ func TestValidatePolicySpec_RejectsSplittingApiKeyHeader(t *testing.T) {
 	}
 }
 
-// TestPolicy_RejectsBedrockResidentSecretAtSinks asserts the three RESIDENT
-// AWS SigV4 credential names (aws-access-key-id
-// / aws-secret-access-key / aws-session-token) are sink-reserved — an
-// api_key/git_pat/ssh_key grant naming one is rejected at policy-write time — so a
-// policy can never exfiltrate the operator's long-lived AWS secret key as an
-// injected header or git password. bedrock-api-key is deliberately NOT reserved:
-// the never-resident Bedrock BEARER path legitimately authors a host-pinned api_key
-// grant for it (runs.go), and reserving it would fail-close that path.
 // TestPolicy_RejectsGitHubAppSecretOnAPIKey: an api_key grant would put the GitHub App's id or PEM key on the run's
 // proxy as a header value; only the minter reads them, server-side.
 func TestPolicy_RejectsGitHubAppSecretOnAPIKey(t *testing.T) {
@@ -568,6 +560,14 @@ func TestPolicy_RejectsGitHubAppSecretOnAPIKey(t *testing.T) {
 	}
 }
 
+// TestPolicy_RejectsBedrockResidentSecretAtSinks asserts the three RESIDENT
+// AWS SigV4 credential names (aws-access-key-id
+// / aws-secret-access-key / aws-session-token) are sink-reserved — an
+// api_key/git_pat/ssh_key grant naming one is rejected at policy-write time — so a
+// policy can never exfiltrate the operator's long-lived AWS secret key as an
+// injected header or git password. bedrock-api-key is deliberately NOT reserved:
+// the never-resident Bedrock BEARER path legitimately authors a host-pinned api_key
+// grant for it (runs.go), and reserving it would fail-close that path.
 func TestPolicy_RejectsBedrockResidentSecretAtSinks(t *testing.T) {
 	for _, name := range []string{"aws-access-key-id", "aws-secret-access-key", "aws-session-token"} {
 		apiKey := types.RunPolicySpec{
