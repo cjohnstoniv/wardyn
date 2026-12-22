@@ -162,7 +162,8 @@ fi
 # member_env_get FILE KEY prints KEY's envelope value as this check reads it: the last line `[export ]KEY<sep>VALUE`,
 # <sep> being `=` or `:` with optional spaces around it, a UTF-8 BOM and a CR line end ignored. A quoted value is what
 # its quotes hold; an unquoted one loses its surrounding spaces and a trailing ` # comment`. A non-comment line that
-# starts with KEY (after optional `export`) in any other form dies naming its line number (never its value), so a
+# names KEY before any `=`, `:` or `#` (after any indent, a no-break space included, or `export`) in any other form
+# dies naming its line number (never its value), so a
 # line this reader cannot parse never reads as unset. KEY named later on another variable's line (its value or an
 # inline comment) is that variable's, as compose reads it, and is skipped. Compose expands `$` in an unquoted or double-quoted value (and `\` escapes inside double
 # quotes), so such a value is refused too, naming its line: the check must see what compose sees. A single-quoted
@@ -180,7 +181,7 @@ member_env_get() {
     if [[ ${line} =~ ^[[:space:]]*# ]]; then continue; fi
     if [[ ${line} =~ ^[[:space:]]*(export[[:space:]]+)?$2[[:space:]]*[=:](.*)$ ]]; then
       v="${BASH_REMATCH[2]}" found=1 vn="${n}"
-    elif [[ ${line} =~ ^[[:space:]]*(export[[:space:]]+)?$2([^A-Za-z0-9_]|$) ]]; then
+    elif [[ ${line} =~ ^([^=:#]*[^A-Za-z0-9_=:#])?$2([^A-Za-z0-9_]|$) ]]; then
       die "wardyn-desktop.sh: line ${n} of $1 names $2 but is not of the form $2=value (or $2: value, optionally after export). Rewrite that line so this launcher can read it, then re-run."
     fi
   done <"$1"

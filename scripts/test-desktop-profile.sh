@@ -806,6 +806,13 @@ md="$(f21_fixture 'WARDYN_USER_DESKTOP true')"
 if member_run "${md}" up; then fail "an unparseable WARDYN_USER_DESKTOP line was read as off"; fi
 grep -q 'line 2 of .* names WARDYN_USER_DESKTOP but is not of the form' "${md}/out.log" \
   || fail "an unparseable WARDYN_USER_DESKTOP line was refused without naming the line: $(tail -1 "${md}/out.log")"
+# An indent this check does not read as a space (a no-break space, U+0085) is refused too, never read as off.
+for indent in '\302\240' '\302\205'; do
+  md="$(f21_fixture "$(printf "${indent}WARDYN_USER_DESKTOP=1")")"
+  if member_run "${md}" up; then fail "a WARDYN_USER_DESKTOP line indented with ${indent} was read as off"; fi
+  grep -q 'line 2 of .* names WARDYN_USER_DESKTOP but is not of the form' "${md}/out.log" \
+    || fail "a WARDYN_USER_DESKTOP line indented with ${indent} was refused without naming the line: $(tail -1 "${md}/out.log")"
+done
 # The envelope's token is read the same way: a tokenless secret.env leaves it as the value checked.
 for line in 'WARDYN_ADMIN_TOKEN="demo-admin-token"' 'WARDYN_ADMIN_TOKEN=short-token # a long trailing comment, well over thirty-two bytes' \
             'WARDYN_ADMIN_TOKEN short-token'; do
