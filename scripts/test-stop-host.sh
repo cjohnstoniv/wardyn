@@ -43,9 +43,9 @@ check() {
   echo "ok   $name"
 }
 
-start bash -c 'exec -a "sleep 300 cmd/wardynd/main.go" sleep 300'
+start bash -c 'exec -a "sleep 300 cmd/wardynd/main.go" perl -e "sleep 300"'
 check "an editor-like command naming wardynd in an argument is left alone" left "$LAST"
-start bash -c 'exec -a "bash ./scripts/run-host.sh.bak" sleep 300'
+start bash -c 'exec -a "bash ./scripts/run-host.sh.bak" perl -e "sleep 300"'
 check "a bash with another script is left alone" left "$LAST"
 cd "$WORK/other"; start ./bin/wardynd -e 'sleep 300'; cd "$SRC"
 check "another checkout's wardynd is left alone" left "$LAST"
