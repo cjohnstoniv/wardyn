@@ -224,8 +224,10 @@ type RevokePersonAPITokensResult struct {
 // RevokePersonAPITokens revokes every API token one person owns, for offboarding or account deletion
 // (security tier). principal is percent-encoded here; reason, when not empty, goes in the audit row. A
 // token that could not be revoked, or one still unrevoked afterwards, is a 500 whose reason is
-// token_revoke_unfinished: the result is still filled with what the call did (the ids revoked so far, the
-// counts, and LiveAfter when the server read the tokens again), returned beside the *APIError. Run it again.
+// token_revoke_unfinished: when that error body arrives whole within the SDK's 1 MiB error-body limit, the
+// result is still filled with what the call did (the ids revoked so far, the counts, and LiveAfter when the
+// server read the tokens again), returned beside the *APIError. Past that limit the result stays empty and
+// only the *APIError is returned. Run it again.
 // POST /api/v1/people/{principal}/tokens/revoke.
 func (c *Client) RevokePersonAPITokens(ctx context.Context, principal string, reason string) (RevokePersonAPITokensResult, error) {
 	var body any

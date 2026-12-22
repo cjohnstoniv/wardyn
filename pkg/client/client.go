@@ -816,9 +816,10 @@ func (c *Client) doPending(ctx context.Context, method, path string, body, out a
 		apiErr := NewAPIError(resp.StatusCode, raw)
 		// A revoke of every token of one person that did not finish still says what it did: out gets the
 		// ids and counts so far, and live_after only when the server read the tokens again
-		// (RevokePersonAPITokens). Decoded from the whole body, before Body is capped.
-		if resp.StatusCode == http.StatusInternalServerError && apiErr.Reason == "token_revoke_unfinished" && out != nil {
-			_ = json.Unmarshal(raw, out)
+		// (RevokePersonAPITokens). Decoded before Body is capped; a body cut at maxPendingErrBody is no
+		// valid JSON, so Unmarshal leaves out untouched and only the APIError is returned.
+		if res, ok := out.(*RevokePersonAPITokensResult); ok && resp.StatusCode == http.StatusInternalServerError && apiErr.Reason == "token_revoke_unfinished" {
+			_ = json.Unmarshal(raw, res)
 		}
 		if len(apiErr.Body) > maxErrBody {
 			apiErr.Body = apiErr.Body[:maxErrBody]

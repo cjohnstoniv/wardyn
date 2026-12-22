@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -233,6 +234,24 @@ func TestRevokePersonAPITokensKeepsThePartialResult(t *testing.T) {
 				t.Errorf("LiveAfter = %v, want %v", got.LiveAfter, tc.liveAfter)
 			}
 		})
+	}
+}
+
+// An unfinished revoke whose body is past the SDK's 1 MiB error-body limit is cut, so the result stays empty
+// and only the *APIError is returned.
+func TestRevokePersonAPITokensPastTheErrorBodyLimit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(w, `{"reason":"token_revoke_unfinished","principal":"p","revoked_count":1,"error":"`+strings.Repeat("x", 1<<20)+`"}`)
+	}))
+	defer srv.Close()
+	got, err := newTestClient(srv).RevokePersonAPITokens(context.Background(), "p", "")
+	var ae *client.APIError
+	if !errors.As(err, &ae) || ae.Status != http.StatusInternalServerError {
+		t.Fatalf("err = %v, want a 500 APIError", err)
+	}
+	if got.Principal != "" || got.RevokedCount != 0 || got.Revoked != nil || got.LiveAfter != nil {
+		t.Errorf("result past the limit = %+v, want it empty", got)
 	}
 }
 
