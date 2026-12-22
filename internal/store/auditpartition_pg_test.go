@@ -256,7 +256,7 @@ func TestPG_VerifyAuditChain_StartsFromTheDropAnchor(t *testing.T) {
 		})
 		want := scalar[int64](t, c.pool, `SELECT seq FROM audit_events WHERE id = $1`, victim.ID)
 		if st := sweep(t, c.pool); st.OK || st.BrokenSeq != want {
-			t.Fatalf("verify after editing the newest row: %+v, want a break at seq %d", st, want)
+			t.Fatalf("verify after editing test.post.3: %+v, want a break at seq %d", st, want)
 		}
 	})
 	t.Run("pages across the anchor", func(t *testing.T) {
