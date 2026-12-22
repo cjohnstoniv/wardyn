@@ -137,7 +137,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - The console's recording preview now shows at most the first 8 MiB of a recording, up to the last whole line, with a notice ("Showing the first 8 MiB of this recording. Download it to see all of it."). For a cut-off preview, Download fetches the full recording.
 - A run whose `github_token` grants on one repository combine into more `read_refs` entries than one list may hold now fails at dispatch, before any sandbox is made, with `git_read_refs_unrepresentable` and a sentence that names the repository. Before, its proxy refused the config at start and the run failed late with no clear cause.
 - A `read_refs` entry whose intermediate component starts with a dot or ends in `.lock` is now refused, as git refuses it. Before, only the last component was checked.
-- `WARDYN_REGISTRY_ACR_IDENTITY_HOSTS` now accepts only letters and digits in a registry name at boot. Before, a name with another character, such as an interior space, passed.
+- `WARDYN_REGISTRY_ACR_IDENTITY_HOSTS` now accepts only letters and digits in a registry name at boot, plus the one `-<hash>` a registry with a domain name label scope adds (`<name>-<hash>.azurecr.io`). Before, a name with another character, such as an interior space, passed.
 - `wardyn mcp pin` now refuses a `tools` field that is not a JSON array, such as `null`, an object or an empty value, as the proxy does. `[]` is still accepted.
 
 ### Corrections to the 0.12.0-rc.1 notes

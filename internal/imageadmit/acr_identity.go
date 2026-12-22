@@ -86,14 +86,24 @@ func NewACRIdentity(file CredentialSource, image, tenant string, entra func(cont
 }
 
 // acrHost is registry as a <name>.azurecr.io host (no port, no custom domain), normalized; false for any other.
-// A registry name is letters and digits only.
+// A registry name is letters and digits only; a registry with a domain name label scope adds one "-<hash>" of
+// letters and digits (<name>-<hash>.azurecr.io), so the label is one or two such parts joined by a hyphen.
 func acrHost(registry string) (string, bool) {
 	host := normalizeHost(registry)
-	name, ok := strings.CutSuffix(host, acrSuffix)
-	if !ok || name == "" || strings.IndexFunc(name, func(r rune) bool { return (r < 'a' || r > 'z') && (r < '0' || r > '9') }) >= 0 {
+	label, ok := strings.CutSuffix(host, acrSuffix)
+	if !ok {
+		return "", false
+	}
+	name, hash, dnl := strings.Cut(label, "-")
+	if !alnum(name) || (dnl && !alnum(hash)) {
 		return "", false
 	}
 	return host, true
+}
+
+// alnum reports whether s is non-empty lower-case letters and digits.
+func alnum(s string) bool {
+	return s != "" && strings.IndexFunc(s, func(r rune) bool { return (r < 'a' || r > 'z') && (r < '0' || r > '9') }) < 0
 }
 
 // Lookup is the auth file's credential for host; the identity is never one.
