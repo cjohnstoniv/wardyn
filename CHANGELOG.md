@@ -15,6 +15,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 - **Helm chart: from 0.12.0-rc.1 through rc.4, the generated cluster-scoped names change on upgrade.** The admission policies and bindings, the warm-pool PriorityClass, and the RuntimeClass ClusterRole and binding are now named `<namespace>-<fullname>-<hash>-<suffix>`, where `<hash>` is the first 8 characters of the SHA-256 of `<namespace>/<fullname>`, and `WARDYN_K8S_ADOPTION_POLICY_PREFIX` and the ClusterRole's `resourceNames` follow. Namespace `a-b` with release `c` and namespace `a` with release `b-c` used to render the same names. A name you set in `k8s.warmPoolPriorityClass.name` keeps that name. Before upgrading, save the release's cluster-scoped object list from `helm get manifest`, and compare it with the new one afterwards. See the chart README's upgrade note.
 
+### Added
+
+- `POST /api/v1/people/{principal}/tokens/revoke` revokes every API token one person owns, for offboarding or account deletion. An admin or security admin may call it, with an optional `reason` of at most 512 characters, and the Go SDK calls it as `RevokePersonAPITokens`. It answers `200` with `principal`, the `revoked` token ids, `revoked_count`, `already_revoked_count` and `live_after` once none of the person's tokens is left unrevoked, and otherwise `500` `token_revoke_unfinished` with the ids revoked so far; calling it again revokes the rest. Each revoked token gets its own `token.revoke` row, and one `token.revoke_all` row counts the call. Under `WARDYN_AUDIT_SEAL=full` that row's target, the person's principal, is stored as `subject:<uuid>`, as `person.token.create`'s is.
+
 ### Security
 
 - The CLI now makes terminal control characters in text another party wrote harmless before printing it: certificate subjects and issuers in `wardyn ca add`, `ca list`, `ca verify` and the unknown-authority hint, and the requested host in `wardyn approval list` and `approval get`. An ordinary name or host prints unchanged.
@@ -41,6 +45,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - `install.sh` now checks the admin-token mint on its own line. Before, when bash ran it, a failed second key mint did not stop it and the digest of the empty string was written to `.env` as the admin token.
 - The corporate proxy relay recipes now pass `--listen-addr` with the host-gateway address and say what the default does: `wardyn setup proxy-relay` listens on `0.0.0.0` with no authentication, which exposes a loopback-only corporate proxy on every interface of the host.
 - The demo script now creates its long-lived model token file owner-only, and its act-5 check matches the verifier: a correctly approved hold writes no `egress.hold` row.
+- A live egress edit that denies a declared extra container's name and port now applies to requests to that container. Before, the proxy answered them before reading the policy, so the deny was confirmed but not enforced.
+- The content scan now finds a hybrid post-quantum age key written in lower case, and refuses and masks it as it does the upper-case form.
 
 ### Fixed
 
@@ -103,6 +109,21 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A tree's model token ledger now counts the tokens its first run spent before the ledger existed together with what its runs spent since. Migration `0715_run_tree_ledger_reconcile` raises each ledger that 0.12.0-rc.1 to rc.4 made to the usage its tree's runs keep, counting each call once and never lowering a ledger; a ledger made later, or a child run's start, counts that usage the same way.
 - A run created with `client` or `environment`, or a child run that inherits them, is refused with `503` `run_context_peer_too_old` and `Retry-After: 60` while a server older than 0.12.0-rc.1 is connected to the database, since that release does not erase them, and with `503` `run_context_peers_unreadable` while the connected servers' releases cannot be read. A run that carries neither is not affected.
 - A build's `run.build` success rows now name a workspace's saved base image as its failure rows do, instead of the reference, and leave out the build record while keeping its `record_sha256`.
+- In the console's Sign out everywhere dialog, a service identity whose suspension failed and whose state could not be read back now shows "Suspension unconfirmed", and the summary counts how many could not be confirmed either way. Before, it read as not suspended. A suspension batch also stops, sends nothing more and closes the dialog when the signed-in person changes while it runs.
+- A run whose recording level could not be stored now fails at dispatch, as a failed off decision already does. Before, it started and its screen and action recording was lost.
+- Erasing a person's recordings now also removes the recording line that a failed run's model-access hint quotes; the hint then says the run's recording is being erased or has been erased. Two overlapping recordings erasures that mark the same run now take turns instead of one failing as a deadlock.
+- A desktop recording held while the shared sign-in re-read was in flight no longer stays paused after that read answered unpaused: the hold and the release are applied in read order.
+- A service identity suspension now ends only the runs it captured when it committed, and another listed run only while the identity is still under that same suspension. Before, a run admitted after an earlier resume could be ended as the suspension's. When the identity cannot be read, a run the suspension did not capture is left and reported as left. A sponsor hand-over likewise ends only the runs it captured, so a run the incoming sponsor admits afterwards goes on.
+- A held change that resumes a service identity now goes stale when another person takes over the suspension after the proposal, so its approval no longer undoes that person's suspension. A resume held before this release is refused as stale and must be proposed again.
+- Two overlapping suspensions of one person, through the portal or SCIM, now record one suspend latency sample and publish one session-cache notice: the one that finds the person already deactivated cuts nothing.
+- With several device certificate chains presented, an MDM renewal refused because a revocation check could not be made now names that check, not the sentence of the last chain judged.
+- On Kubernetes, a proxied extra container's endpoint is now published only once its pod is Ready, and a pod that ends or is replaced meanwhile fails the start. On a dual-stack cluster the endpoint takes the pod's address of its Service's family, so such a pod is no longer refused. The quota fit check at create and at queue promotion now counts each proxied extra as a pod of its own, so a run with extras is no longer admitted and then refused by the quota.
+- The Kubernetes class canary no longer ends its wait early for a pod that started, got an address or was replaced while its events were read.
+- With the Docker runner, a proxy replace whose create and cleanup both failed no longer leaves an unstarted proxy that refuses every later replace at that generation: the run's next replace removes it. A replace that cannot inspect its retry's name is now a failed replacement, not read as the old proxy kept.
+- Reviving a run on a runner or proxy older than 0.12 no longer fails: a proxy replace now sends the stored config without `llm_laptop_gateways`, which those versions refuse.
+- A once approval that released a plain request is no longer spent when the send's reservation is refused: the deny row names the approval, and the unused grant is given back once, as after a failed dial.
+- `wardyn run editor`'s Host block on the ticket path now sets `ControlMaster no` and `ControlPath none`, as the other ticket connections do.
+- The recovery rehearsal's key fingerprint check now fails when the manifest records an age recipient and `WARDYN_AGE_KEY` is unset. Before, the missing key was not reported.
 
 ### Changed
 
@@ -113,6 +134,11 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - `wardyn runner pool list` now pages with the server's cursor, which `ListRunnerPoolsAfter` in the Go client takes and returns, and takes a new `--cursor` flag. Its truncation warning names the cursor, and in the table output suggests `--all --cursor`, since later pages hold other people's pools. Before, the CLI warned that the server lists no more.
 - The runner's systemd user unit no longer carries `After=network-online.target`, which a user manager cannot honour; `serve` already retries an unreachable organisation.
 - The Go SDK type `RunWorkload` holds a slice (`Containers`) since 0.12.0-rc.1, so it is no longer comparable: code that compared two values with `==` or used one as a map key no longer compiles. Compare the fields you need, or use `reflect.DeepEqual`.
+- The console's recording preview now loads at most the first 8 MiB of a recording and says so ("Showing the first 8 MiB of this recording. Download it to see all of it."). Download fetches the whole recording.
+- A run whose `github_token` grants on one repository combine into more `read_refs` entries than one list may hold now fails at dispatch, before any sandbox is made, with `git_read_refs_unrepresentable` and a sentence that names the repository. Before, its proxy refused the config at start and the run failed late with no clear cause.
+- A `read_refs` entry whose intermediate component starts with a dot or ends in `.lock` is now refused, as git refuses it. Before, only the last component was checked.
+- `WARDYN_REGISTRY_ACR_IDENTITY_HOSTS` now accepts only letters and digits in a registry name at boot. Before, a name with another character, such as an interior space, passed.
+- `wardyn mcp pin` now refuses a `tools` field that is not a JSON array, such as `null`, an object or an empty value, as the proxy does. `[]` is still accepted.
 
 ### Corrections to the 0.12.0-rc.1 notes
 
