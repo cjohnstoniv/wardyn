@@ -65,6 +65,7 @@
 | **v0.12.0-rc.2** | rc.2: the noVNC desktop on its declared port, adopted runs from the Go SDK, console radio groups, Docker sandbox start timings, and fixes to recordings erasure, service identity teardown and child-run grants | **Shipped (pre-alpha)** — `v0.12.0-rc.2`, 2026-12-16 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.12.0-rc.3** | rc.3: Key Vault credentials are read from the exact version each save recorded | **Shipped (pre-alpha)** — `v0.12.0-rc.3`, 2026-12-18 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.12.0-rc.4** | rc.4: six security fixes; run creation matches prewrapped images by repository and digest; a revoked token gets its own refusal; more runner starts can be retried after a failed lease; recording, kill-timing and Postgres-start fixes | **Shipped (pre-alpha)** — `v0.12.0-rc.4`, 2026-12-20 (see [CHANGELOG.md](CHANGELOG.md)) |
+| **v0.12.0-rc.5** | rc.5: revoke every API token of one person, model budgets that count a tree's first run, the GitHub App key refused in every run grant, and security and reliability fixes | **Shipped (pre-alpha)** — `v0.12.0-rc.5`, 2026-12-22 (see [CHANGELOG.md](CHANGELOG.md)) |
 
 ## Planned
 
