@@ -221,7 +221,7 @@ func (s *Server) secretRefsOf(spec types.RunPolicySpec) ([]neededSecret, error) 
 				// fail closed rather than silently skipping it.
 				return nil, fmt.Errorf("api_key grant scope invalid: %w", derr)
 			}
-			if sinkReservedSecret(rule.SecretName) {
+			if apiKeySinkReservedSecret(rule.SecretName) {
 				return nil, fmt.Errorf("api_key grant references reserved secret name %q", rule.SecretName)
 			}
 			needed = append(needed, neededSecret{rule.SecretName, types.GrantAPIKey, g.OwnerOnly, ""})

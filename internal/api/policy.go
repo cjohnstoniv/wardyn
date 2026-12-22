@@ -668,7 +668,7 @@ func validateEligibleGrantMode(i int, g types.GrantSpec, strict bool) error {
 		if derr != nil {
 			return derr
 		}
-		if sinkReservedSecret(rule.SecretName) {
+		if apiKeySinkReservedSecret(rule.SecretName) {
 			return fmt.Errorf("eligible_grants[%d]: api_key references reserved secret name %q", i, rule.SecretName)
 		}
 		// `shared` pins the sink's read to the OPERATOR's namespace, which is

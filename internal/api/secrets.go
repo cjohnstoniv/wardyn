@@ -142,6 +142,13 @@ func nameSinkReservedSecret(name string) bool {
 	return sinkReservedSecret(name) || strings.HasPrefix(name, providerSecretPrefix) || githubAppSecretNames[name]
 }
 
+// apiKeySinkReservedSecret is sinkReservedSecret for the api_key lane (the policy write, the inline policy's needed
+// secrets and the injection sink), PLUS the GitHub App's names: an api_key grant puts the value on the run's proxy,
+// which on a registered runner is a person's machine, and no host takes the App's id or PEM key as a header.
+func apiKeySinkReservedSecret(name string) bool {
+	return sinkReservedSecret(name) || githubAppSecretNames[name]
+}
+
 // githubAppSecretNames are the GitHub App's numeric id and PEM private key (cmd/wardynd's secretGitHubAppID and
 // secretGitHubAppKey). Only the GitHub minter reads them, server-side, to mint short-lived installation tokens; a
 // grant that resolves either into a sandbox, onto a runner or onto the proxy's policy copy would hand on the

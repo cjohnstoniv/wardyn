@@ -548,6 +548,26 @@ func TestValidatePolicySpec_RejectsSplittingApiKeyHeader(t *testing.T) {
 // injected header or git password. bedrock-api-key is deliberately NOT reserved:
 // the never-resident Bedrock BEARER path legitimately authors a host-pinned api_key
 // grant for it (runs.go), and reserving it would fail-close that path.
+// TestPolicy_RejectsGitHubAppSecretOnAPIKey: an api_key grant would put the GitHub App's id or PEM key on the run's
+// proxy as a header value; only the minter reads them, server-side.
+func TestPolicy_RejectsGitHubAppSecretOnAPIKey(t *testing.T) {
+	for name := range githubAppSecretNames {
+		spec := types.RunPolicySpec{
+			MinConfinementClass: types.CC2,
+			EligibleGrants: []types.GrantSpec{{
+				Kind:  types.GrantAPIKey,
+				Scope: mustJSON(map[string]any{"host": "api.github.com", "secret_name": name}),
+			}},
+		}
+		if err := validatePolicySpec(spec); err == nil || !strings.Contains(err.Error(), "reserved secret name") {
+			t.Errorf("api_key naming %q: err = %v, want a reserved-name refusal", name, err)
+		}
+		if !apiKeySinkReservedSecret(name) {
+			t.Errorf("apiKeySinkReservedSecret(%q) = false, want true (the injection sink and the inline policy read it)", name)
+		}
+	}
+}
+
 func TestPolicy_RejectsBedrockResidentSecretAtSinks(t *testing.T) {
 	for _, name := range []string{"aws-access-key-id", "aws-secret-access-key", "aws-session-token"} {
 		apiKey := types.RunPolicySpec{
