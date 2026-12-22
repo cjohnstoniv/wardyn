@@ -114,6 +114,8 @@ func TestMCPPinRefusesAmbiguousInput(t *testing.T) {
 		"error answer":          `{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"no"}}`,
 		"result is case-varied": `{"Result":{"tools":[]},"result":{"tools":[]}}`,
 		"tools not an array":    `{"tools":{"name":"a"}}`,
+		"tools null":            `{"tools":null}`,
+		"result tools null":     `{"result":{"tools":null}}`,
 		"trailing data":         `[{"name":"a"}] []`,
 		"empty input":           ``,
 	} {

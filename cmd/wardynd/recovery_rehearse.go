@@ -331,16 +331,16 @@ func (s *rehearseSession) chainSweep(ctx context.Context) (rehearseCheck, error)
 }
 
 // checkFingerprint compares the age and platform recipients the manifest recorded with the ones in this
-// process (platformRecipient is "" with no platform key file): a different key is reported before any
-// row is tried. A manifest with no platform recipient skips that comparison.
+// process (id is nil with no WARDYN_AGE_KEY, platformRecipient is "" with no platform key file): a missing or
+// different key is reported before any row is tried. A manifest with no recipient of a kind skips that comparison.
 func checkFingerprint(set rehearseSet, id age.Identity, platformRecipient, kekMode string) *rehearseCheck {
 	switch {
 	case set.KEKMode != "" && set.KEKMode != kekMode:
 		return &rehearseCheck{Name: "key fingerprint", Result: resultFail,
 			Detail: fmt.Sprintf("WARDYN_KEK is %q here and %q in the manifest: this is not the key configuration the set was taken under", kekMode, set.KEKMode)}
-	case set.AgeRecipient != "" && id != nil && ageRecipient(id) != set.AgeRecipient:
+	case set.AgeRecipient != "" && (id == nil || ageRecipient(id) != set.AgeRecipient):
 		return &rehearseCheck{Name: "key fingerprint", Result: resultFail,
-			Detail: "WARDYN_AGE_KEY is not the key the set was taken under: its recipient differs from the manifest's"}
+			Detail: "WARDYN_AGE_KEY is not the key the set was taken under: it is unset here or its recipient differs from the manifest's"}
 	case set.PlatformRecipient != "" && platformRecipient != set.PlatformRecipient:
 		return &rehearseCheck{Name: "key fingerprint", Result: resultFail,
 			Detail: "WARDYN_PLATFORM_KEY_FILE is not the key file the set was taken under: it is unset here or its recipient differs from the manifest's"}
