@@ -202,7 +202,9 @@ func (s *Server) ingestModelUsage(w http.ResponseWriter, r *http.Request, runID 
 	}
 	if stored {
 		s.metrics.modelTokens(*u)
-		s.holdTreeIfSpent(runID)
 	}
+	// A call already stored is a retry whose first store may have ended before its tree's hold was pushed, so the
+	// hold is asked again; the metric moves only for the store.
+	s.holdTreeIfSpent(runID)
 	writeJSON(w, http.StatusAccepted, nil)
 }

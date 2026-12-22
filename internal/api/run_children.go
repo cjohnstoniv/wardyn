@@ -803,6 +803,12 @@ func (s *Server) startChildRun(w http.ResponseWriter, r *http.Request, parent ty
 	// The child's create request, and the context it makes: the unit it runs in, and the pins of the workspaces and
 	// components it copies, as an ordinary create resolves them.
 	childReq := childRunRequest(body, intentReq, parent)
+	// The parent's client and environment are the child's: refused here, before the tree's budget is asked, as the
+	// create would refuse them.
+	if write, refused := s.runContextPeerRefusal(ctx, childReq.Client, childReq.Environment); refused {
+		write(w)
+		return
+	}
 	payload, err := json.Marshal(childReq)
 	if err != nil {
 		writeServerError(w, r, "write the child run request", err)
@@ -866,6 +872,8 @@ func (s *Server) startChildRun(w http.ResponseWriter, r *http.Request, parent ty
 		writeServerError(w, r, "read the child run", err)
 		return
 	}
+	// The tree's budget was read before the child's row committed: a hold of the tree in between missed it.
+	s.holdJoinedRunIfSpent(created.ID)
 	writeJSON(w, http.StatusCreated, childRunCreated{ID: created.ID, State: created.State,
 		ParentRunID: created.ParentRunID, RootRunID: created.RootRunID, ChildDepth: created.ChildDepth})
 }

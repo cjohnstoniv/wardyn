@@ -100,6 +100,9 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Documentation now matches the code on: which credential and tool-call approvals a run owner can decide on the offboarding page and the `http://` detector warning; the AI gateway's model-token and calls-per-minute caps; an API token answering as its stamped user type and the CLI sign-in wording on the API tokens page; the default role accepting a user type id; runners carrying confirmed labels; the governance four-eyes bypass writing `governance.change.bypass`; the macOS profile template's `DriveRoot` key and six locked settings; the UI sandbox images and launchers; and AWS CLI verification being skipped for a host-staged installer.
 - The threat model, security pages and post-quantum page now state what the code does: cloud STS federation is refused under every identity provider, VM desktop sign-ins are listed, an empty `github_token` repository list mints nothing, the runner organisation session does not require a hybrid key exchange, and a governance profile can cap a run's model tokens and calls per minute. The desktop page now says the member-mode boot check does not refuse the override that makes every signed-in person an admin.
 - On a macOS package upgrade whose VM ledger step fails, the managed agent that `preinstall` stopped is now started again before the script exits 1, so a failed ledger no longer leaves it down.
+- A tree's model token ledger now counts the tokens its first run spent before the ledger existed together with what its runs spent since. Migration `0715_run_tree_ledger_reconcile` raises each ledger that 0.12.0-rc.1 to rc.4 made to the usage its tree's runs keep, counting each call once and never lowering a ledger; a ledger made later, or a child run's start, counts that usage the same way.
+- A run created with `client` or `environment`, or a child run that inherits them, is refused with `503` `run_context_peer_too_old` and `Retry-After: 60` while a server older than 0.12.0-rc.1 is connected to the database, since that release does not erase them, and with `503` `run_context_peers_unreadable` while the connected servers' releases cannot be read. A run that carries neither is not affected.
+- A build's `run.build` success rows now name a workspace's saved base image as its failure rows do, instead of the reference, and leave out the build record while keeping its `record_sha256`.
 
 ### Changed
 
@@ -109,6 +112,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - `wardynd` now logs a warning when `WARDYN_PEER_URL` is not `https://host:port`. Boot still keeps the value. Before, a value without the scheme or a port made every peer dial fail as offline with nothing naming the setting.
 - `wardyn runner pool list` now pages with the server's cursor, which `ListRunnerPoolsAfter` in the Go client takes and returns, and takes a new `--cursor` flag. Its truncation warning names the cursor, and in the table output suggests `--all --cursor`, since later pages hold other people's pools. Before, the CLI warned that the server lists no more.
 - The runner's systemd user unit no longer carries `After=network-online.target`, which a user manager cannot honour; `serve` already retries an unreachable organisation.
+
+### Corrections to the 0.12.0-rc.1 notes
+
+- Correction to the 0.12.0-rc.1 notes on runner leases for ended runs: a lease is not sent for a run that has ended when its lease is formed. An end that commits after that check does not wait for the send, so a lease can still reach the runner just after its run ended.
 
 ### Corrections to the 0.11.3 notes
 

@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -409,6 +410,138 @@ func TestTreeLedgerSaturates(t *testing.T) {
 	if tokens, _ := ledger(t, st, root.ID); tokens != math.MaxInt64 {
 		t.Fatalf("a ledger at MaxInt64-5 plus 10 reads %d, want MaxInt64", tokens)
 	}
+}
+
+// A first run older than the ledger (child runs came with it) has usage the ledger never added: the row starts from
+// that usage when it is made, by a later usage row of the tree or by a child's budget, and only then.
+func TestTreeLedgerStartsFromUsageStoredBeforeIt(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	ctx := context.Background()
+	st := store.NewPG(pool)
+	store1 := func(t *testing.T, runID uuid.UUID, u egress.ModelUsage) {
+		t.Helper()
+		if ok, err := st.InsertModelUsage(ctx, runID, u, "", time.Now(), ""); err != nil || !ok {
+			t.Fatalf("InsertModelUsage: %v %v", ok, err)
+		}
+	}
+	// older is a first run whose rows were stored before its tree had a ledger row.
+	older := func(t *testing.T, rows ...egress.ModelUsage) types.AgentRun {
+		t.Helper()
+		root := persistRun(t, ctx, pool, newRun(types.RunRunning))
+		for _, u := range rows {
+			store1(t, root.ID, u)
+		}
+		retentionExec(t, pool, `DELETE FROM run_tree_model_tokens WHERE root_run_id = $1`, root.ID)
+		return root
+	}
+	t.Run("a child's usage", func(t *testing.T) {
+		// 800 for openai, whose cache counts are not charged, and 110 for anthropic, whose are.
+		root := older(t, treeUsage("openai", "counted", "", 500, 300, 40, 40), treeUsage("anthropic", "counted", "", 100, 0, 7, 3))
+		child := persistRun(t, ctx, pool, childOf(root, types.RunRunning))
+		store1(t, child.ID, treeUsage("openai", "counted", "", 300, 0, 0, 0))
+		if tokens, exhausted := ledger(t, st, root.ID); tokens != 1210 || exhausted {
+			t.Fatalf("the first run's 910 and the child's 300: %d %v, want 1210 false", tokens, exhausted)
+		}
+		store1(t, child.ID, treeUsage("openai", "counted", "", 5, 0, 0, 0))
+		if tokens, _ := ledger(t, st, root.ID); tokens != 1215 {
+			t.Fatalf("a second child row: %d, want 1215 (the first run's usage counted once)", tokens)
+		}
+	})
+	t.Run("a child's budget", func(t *testing.T) {
+		root := older(t, treeUsage("openai", "counted", "", 900, 0, 0, 0))
+		for _, maxTokens := range []int64{1000, 2000} {
+			if err := st.SetRunTreeRootMax(ctx, root.ID, maxTokens); err != nil {
+				t.Fatal(err)
+			}
+			if tokens, exhausted := ledger(t, st, root.ID); tokens != 900 || exhausted {
+				t.Fatalf("budget %d kept: %d %v, want 900 false", maxTokens, tokens, exhausted)
+			}
+		}
+		child := persistRun(t, ctx, pool, childOf(root, types.RunRunning))
+		store1(t, child.ID, treeUsage("openai", "counted", "", 200, 0, 0, 0))
+		if tokens, _ := ledger(t, st, root.ID); tokens != 1100 {
+			t.Fatalf("a child row after the budget: %d, want 1100", tokens)
+		}
+	})
+	t.Run("an uncounted row", func(t *testing.T) {
+		root := older(t, treeUsage("openai", "uncounted", "no_usage", 0, 0, 0, 0))
+		store1(t, root.ID, treeUsage("openai", "counted", "", 10, 0, 0, 0))
+		if tokens, exhausted := ledger(t, st, root.ID); tokens != 10 || !exhausted {
+			t.Fatalf("an older uncounted row: %d %v, want 10 true", tokens, exhausted)
+		}
+	})
+}
+
+// A ledger an older release made at 0 for a first run that spent before the ledger existed (its first child's budget
+// row), which the child then charged, reads the child's tokens alone. The upgrade's reconcile (0715) and a later
+// child's budget raise it once to the tree's whole usage, 60 and 40, and never lower it.
+func TestTreeLedgerReconcilesAPartialLedger(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	ctx := context.Background()
+	st := store.NewPG(pool)
+	store1 := func(t *testing.T, runID uuid.UUID, u egress.ModelUsage) {
+		t.Helper()
+		if ok, err := st.InsertModelUsage(ctx, runID, u, "", time.Now(), ""); err != nil || !ok {
+			t.Fatalf("InsertModelUsage: %v %v", ok, err)
+		}
+	}
+	partial := func(t *testing.T) types.AgentRun {
+		t.Helper()
+		root := persistRun(t, ctx, pool, newRun(types.RunRunning))
+		store1(t, root.ID, treeUsage("openai", "counted", "", 60, 0, 0, 0))
+		retentionExec(t, pool, `DELETE FROM run_tree_model_tokens WHERE root_run_id = $1`, root.ID)
+		retentionExec(t, pool, `INSERT INTO run_tree_model_tokens (root_run_id, root_max_tokens) VALUES ($1, 1000)`, root.ID)
+		child := persistRun(t, ctx, pool, childOf(root, types.RunRunning))
+		store1(t, child.ID, treeUsage("openai", "counted", "", 40, 0, 0, 0))
+		if tokens, _ := ledger(t, st, root.ID); tokens != 40 {
+			t.Fatalf("the partial ledger reads %d, want 40", tokens)
+		}
+		return root
+	}
+	t.Run("the upgrade", func(t *testing.T) {
+		root := partial(t)
+		sql, err := os.ReadFile("../db/migrations/0715_run_tree_ledger_reconcile.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for run := 1; run <= 2; run++ {
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec(ctx, string(sql)); err != nil {
+				_ = tx.Rollback(ctx)
+				t.Fatalf("run %d of the reconcile: %v", run, err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if tokens, exhausted := ledger(t, st, root.ID); tokens != 100 || exhausted {
+				t.Fatalf("after run %d of the reconcile: %d %v, want 100 false", run, tokens, exhausted)
+			}
+		}
+	})
+	t.Run("a child's budget", func(t *testing.T) {
+		root := partial(t)
+		for _, maxTokens := range []int64{1000, 2000} {
+			if err := st.SetRunTreeRootMax(ctx, root.ID, maxTokens); err != nil {
+				t.Fatal(err)
+			}
+			if tokens, _ := ledger(t, st, root.ID); tokens != 100 {
+				t.Fatalf("budget %d kept: %d, want 100", maxTokens, tokens)
+			}
+		}
+	})
+	t.Run("never lowered", func(t *testing.T) {
+		root := partial(t)
+		retentionExec(t, pool, `UPDATE run_tree_model_tokens SET tokens = 500 WHERE root_run_id = $1`, root.ID)
+		if err := st.SetRunTreeRootMax(ctx, root.ID, 1000); err != nil {
+			t.Fatal(err)
+		}
+		if tokens, _ := ledger(t, st, root.ID); tokens != 500 {
+			t.Fatalf("a ledger above its usage: %d, want it kept at 500", tokens)
+		}
+	})
 }
 
 func TestTreeLedgerOnSpoolReplay(t *testing.T) {

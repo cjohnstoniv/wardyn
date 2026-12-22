@@ -399,6 +399,29 @@ func TestHoldTreeKillsRunWithoutSandbox(t *testing.T) {
 	}
 }
 
+// A child whose row commits after a hold listed its tree is held once its create returns, so it does not start
+// unheld: the joined child alone is pushed, and one with no sandbox yet is killed as the tree's hold kills it. Under
+// the budget nothing is pushed.
+func TestHoldJoinedRunHoldsAChildTheTreeHoldMissed(t *testing.T) {
+	r := newTreeHoldRig(t, 1000)
+	spender := r.run(t, &r.root, true)
+	r.spend(t, spender, 999)
+	joined := r.run(t, &r.root, true)
+	r.srv.holdJoinedRun(context.Background(), joined.ID)
+	if n := r.pushes(joined.SandboxRef); n != 0 {
+		t.Fatalf("a child joining a tree under its budget was pushed %d times, want none", n)
+	}
+	r.spend(t, spender, 1)
+	r.srv.holdJoinedRun(context.Background(), joined.ID)
+	r.wantHeld(t, "a child that joined a spent tree", joined)
+	if r.pushes(spender.SandboxRef) != 0 || r.pushes(r.root.SandboxRef) != 0 {
+		t.Errorf("pushes = %v, want the joined child's alone", r.rn.pushed)
+	}
+	pending := r.run(t, &r.root, false)
+	r.srv.holdJoinedRun(context.Background(), pending.ID)
+	r.wantKilledUnconfirmed(t, "a joined child with no sandbox", pending)
+}
+
 // A first run with no child alive is held by its own proxy once its own usage reaches its budget: nothing is pushed
 // to it and it is not killed, whatever its substrate answers.
 func TestHoldTreeLeavesASoloRunAtItsOwnBudget(t *testing.T) {
@@ -474,6 +497,43 @@ func TestHoldTreeAfterDirectUsageRow(t *testing.T) {
 	}
 	r.srv.WaitBackground()
 	r.wantHeld(t, "after a posted row", child, r.root)
+}
+
+// A call whose store committed but whose tree hold never ran (the server stopped first) is held when the proxy retries
+// the call or the runner replays its row: the retry stores nothing, and the hold is asked again.
+func TestHoldTreeAfterARetriedStoredCall(t *testing.T) {
+	t.Run("posted", func(t *testing.T) {
+		r := newTreeHoldRig(t, 1000)
+		child := r.run(t, &r.root, true)
+		u := anthropicCall(1000, 0)
+		if ok, err := r.pg.InsertModelUsage(context.Background(), child.ID, u, "", time.Now(), ""); err != nil || !ok {
+			t.Fatalf("store the call: %v %v", ok, err)
+		}
+		w := httptest.NewRecorder()
+		r.srv.ingestModelUsage(w, httptest.NewRequest(http.MethodPost, "/", nil), child.ID, &u, "")
+		if w.Code != http.StatusAccepted {
+			t.Fatalf("the retried call answered %d, want 202", w.Code)
+		}
+		r.srv.WaitBackground()
+		r.wantHeld(t, "after a retried call", child, r.root)
+	})
+	t.Run("spooled", func(t *testing.T) {
+		r, f, child := newSpoolTreeRig(t, 1000)
+		ctx := context.Background()
+		ev := f.usageEvent(t, anthropicCall(1000, 0))
+		var row runnerspool.Record
+		if err := json.Unmarshal(ev.Data, &row); err != nil {
+			t.Fatal(err)
+		}
+		if first, stored, err := f.pg.IngestRunnerDecisionUsage(ctx, f.runner.ID, row, r.srv.cfg.RunnerAuditPrepare); err != nil || !first || !stored {
+			t.Fatalf("store the row: first %v stored %v err %v", first, stored, err)
+		}
+		if err := f.srv.DecisionIngestFromRunner(ctx, f.runner.ID, ev); err != nil {
+			t.Fatal(err)
+		}
+		r.srv.WaitBackground()
+		r.wantHeld(t, "after a replayed row", child, r.root)
+	})
 }
 
 // A push that outlasts its time is not left to the runs behind it: the first run waits for an answer that never

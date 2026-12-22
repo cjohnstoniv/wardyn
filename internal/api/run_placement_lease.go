@@ -298,7 +298,8 @@ func (s *Server) retractRunnerExecution(ctx context.Context, st store.PG, e runn
 // leaseSendable is the run's token stamp when the runner would accept its lease now, else why not. The
 // runner ends its whole session on a LEASE it refuses, dropping every other run on it, so the organisation
 // never sends one: not for a run the runner holds contained, nor one whose token stamp or end is past, nor
-// to a session that is not READY. A run already in a terminal state is never leased at all.
+// to a session that is not READY. A run in a terminal state when this reads it is not leased; an end that commits
+// after this read does not wait for the send, so the lease can still reach the runner after the run has ended.
 //
 // The stamp and the end are judged on this server's clock, not the database's, though the database stamps
 // both: the runner counts them from the time this server sent in the session's hello

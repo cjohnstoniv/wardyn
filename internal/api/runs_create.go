@@ -558,7 +558,7 @@ func (s *Server) resolveCreateRunImage(ctx context.Context, req createRunRequest
 		image, origin = built.Ref, imageOriginMember
 		s.recordAudit(ctx, s.auditEvent(&runID, types.ActorSystem, "wardynd", "run.build",
 			runID.String(), "success", mustJSON(buildSuccessData(reusedFields(map[string]any{
-				"byoi_base": req.Image, "image": built.Ref,
+				"byoi_base": shown, "image": built.Ref,
 			}, reused), built.ID))))
 	case req.DevcontainerRepo != "" && s.cfg.ImageBuilder != nil:
 		outTag := "wardyn-devcontainer/" + runID.String() + ":latest"
@@ -686,6 +686,22 @@ func chosenBaseImageNeedsWrap(b *types.WorkspaceBaseImage) bool {
 // the resolver's own answer. A refusal writes the one run.build failure row the caller's BaseErr branch expects.
 func (s *Server) policyWorkspaceImage(ctx context.Context, runID uuid.UUID, ws types.Workspace, announce func(), opts imageResolveOpts) imageResolveResult {
 	b := ws.BaseImage
+	failureRow := func(msg string) {
+		// Bounded, and not on ctx: a kill that ended the build's context does not lose the row.
+		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killCascadeTimeout)
+		defer cancel()
+		s.recordAudit(actx, s.auditEvent(&runID, types.ActorSystem, "wardynd", "run.build", runID.String(), "failure",
+			mustJSON(map[string]any{"workspace_id": ws.ID.String(), "source": "base_image:" + b.Kind, "base": workspaceSavedImage, "error": msg})))
+	}
+	if prewrappedBase(b) {
+		// The resolver's prewrapped lane writes no row (the image build and recording runs keep that), and its
+		// BaseErr already withholds the reference: a missing row, one not ready, or one that could not be read.
+		res := s.resolveWorkspaceImageWith(ctx, runID, ws, nil, announce, opts)
+		if res.BaseErr != nil {
+			failureRow(res.BaseErr.Error())
+		}
+		return res
+	}
 	if !chosenBaseImageNeedsWrap(b) {
 		return s.resolveWorkspaceImageWith(ctx, runID, ws, nil, announce, opts)
 	}
@@ -698,11 +714,7 @@ func (s *Server) policyWorkspaceImage(ctx context.Context, runID uuid.UUID, ws t
 				slog.String("run_id", runID.String()), slog.Any("err", refusal.err))
 			msg = "the prewrapped base image could not be read"
 		}
-		// Bounded, and not on ctx: a kill that ended the build's context does not lose the row.
-		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killCascadeTimeout)
-		defer cancel()
-		s.recordAudit(actx, s.auditEvent(&runID, types.ActorSystem, "wardynd", "run.build", runID.String(), "failure",
-			mustJSON(map[string]any{"workspace_id": ws.ID.String(), "source": "base_image:" + b.Kind, "base": workspaceSavedImage, "error": msg})))
+		failureRow(msg)
 		return imageResolveResult{BaseErr: errors.New(msg)}
 	case pw != nil:
 		return imageResolveResult{Image: cmp.Or(opts.Pinned, pw.Image), OK: true, ImageArches: pw.Check.AcceptedArches}

@@ -4,23 +4,50 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
+
+// runContextPeers is the PG store with a fixed list of database sessions: the rig's pool, and the shared database's
+// other clients, hold sessions of the server's login with no release label, which the peer guard reads as too old.
+type runContextPeers struct {
+	PG       store.PG
+	sessions []store.DBClientSession
+}
+
+func (p runContextPeers) DBClientSessions(context.Context) ([]store.DBClientSession, error) {
+	return p.sessions, nil
+}
 
 // TestPG_RunContext_CreateChildPreset creates runs through the real door: a run keeps the trimmed client and
 // environment and returns them on create and on read, a bad value is a 422 that creates nothing, a child
 // has its parent's and cannot name its own, a preset launch keeps the launch's values, and a stored preset
 // cannot carry them.
 func TestPG_RunContext_CreateChildPreset(t *testing.T) {
-	srv, _ := pgHarness(t)
+	srv, pool := pgHarness(t)
 	srv.cfg.AgentImages = composeAgentImages
 	const rest = `"experience":"interactive","tools":[{"id":"claude-code","kind":"harness"}],"no_repositories_or_drives":true`
+
+	// An older server connected: a create naming either is refused; one naming neither is not.
+	srv.cfg.Store = overPG(runContextPeers{PG: store.NewPG(pool), sessions: []store.DBClientSession{peerSession("wardynd/0.11.3/wardyn-1-bbbb2222")}})
+	for _, field := range []string{"client", "environment"} {
+		old := do(t, srv, http.MethodPost, "/api/v1/runs", adminToken, `{"title":"t","`+field+`":"acme",`+rest+`}`)
+		if old.Code != http.StatusServiceUnavailable || reasonOf(t, old) != reasonRunContextPeerTooOld || old.Header().Get("Retry-After") != "60" {
+			t.Errorf("a %s beside an older server = %d %s (Retry-After %q); want 503 %s and 60", field, old.Code, old.Body.String(),
+				old.Header().Get("Retry-After"), reasonRunContextPeerTooOld)
+		}
+	}
+	if plain := do(t, srv, http.MethodPost, "/api/v1/runs", adminToken, `{"title":"t",`+rest+`}`); plain.Code != http.StatusCreated {
+		t.Errorf("a run with neither beside an older server = %d %s, want 201", plain.Code, plain.Body.String())
+	}
+	srv.cfg.Store = overPG(runContextPeers{PG: store.NewPG(pool)})
 
 	w := do(t, srv, http.MethodPost, "/api/v1/runs", adminToken, `{"title":"t","client":"  acme ","environment":"prod-eu.1",`+rest+`}`)
 	if w.Code != http.StatusCreated {
@@ -60,6 +87,7 @@ func TestPG_RunContext_CreateChildPreset(t *testing.T) {
 	}
 
 	f := newPresetFixture(t)
+	f.srv.cfg.Store = overPG(runContextPeers{PG: f.pg})
 	if w := f.putPreset(t, "widgets", client.PresetRequest{Request: presetBundle()}); w.Code != http.StatusCreated {
 		t.Fatalf("put preset = %d: %s", w.Code, w.Body.String())
 	}

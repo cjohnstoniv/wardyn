@@ -824,9 +824,11 @@ const (
 	reasonCorrelationIDInvalid = "correlation_id_invalid" // correlation_id is over 128 characters or holds anything but ASCII letters, digits and . _ : / -
 )
 
-// POST /runs client and environment (run_context.go).
+// POST /runs client and environment (run_context.go, run_context_peers.go).
 const (
-	reasonRunContextInvalid = "run_context_invalid" // client or environment is not 1 to 63 letters, digits, '-', '_' or '.', starting and ending with a letter or digit
+	reasonRunContextInvalid         = "run_context_invalid"          // client or environment is not 1 to 63 letters, digits, '-', '_' or '.', starting and ending with a letter or digit
+	reasonRunContextPeerTooOld      = "run_context_peer_too_old"     // 503: an older server is connected to the database; Retry-After
+	reasonRunContextPeersUnreadable = "run_context_peers_unreadable" // 503: the connected servers' releases could not be read
 )
 
 // GET /runs/{id}/resources and GET /runs/{id}/files (run_resources.go,

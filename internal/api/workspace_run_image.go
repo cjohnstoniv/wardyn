@@ -366,7 +366,7 @@ func (s *Server) resolveWorkspaceImageWith(ctx context.Context, runID uuid.UUID,
 		// stale image built for a different source.
 		byoiHash := byoiCacheKey(b.Kind, b.Image)
 		if s.byoiWrapCached(ctx, primary, byoiHash, opts) {
-			hit := map[string]any{"source": "base_image:" + b.Kind, "base": b.Image, "image": primary.ImageRef, "cache_hit": true}
+			hit := map[string]any{"source": "base_image:" + b.Kind, "base": shownBase, "image": primary.ImageRef, "cache_hit": true}
 			s.addCacheHitFields(ctx, primary, hit)
 			buildAudit("success", hit)
 			return imageResolveResult{Image: primary.ImageRef, OK: true}
@@ -395,7 +395,7 @@ func (s *Server) resolveWorkspaceImageWith(ctx context.Context, runID uuid.UUID,
 		}
 		in := types.ImageBuildInputs{Base: types.ImageBuildRef{Ref: b.Image, Digest: built.BaseDigest}}
 		rec := newImageBuild(types.ImageBuildLaneBYOI, byoiHash, runID, reason, in, built, s.cfg.Now())
-		return commit(rec, map[string]any{"source": "base_image:" + b.Kind, "base": b.Image})
+		return commit(rec, map[string]any{"source": "base_image:" + b.Kind, "base": shownBase})
 	}
 
 	if s.cfg.ImageBuilder == nil {
@@ -531,6 +531,9 @@ const refreshNotRecordedMsg = "Could not record the refreshed image"
 func (s *Server) commitImage(ctx context.Context, primary types.Workspace, opts imageResolveOpts, rec *types.ImageBuild,
 	extra map[string]any, buildAudit func(string, map[string]any)) imageResolveResult {
 	superseded, werr := s.commitBuiltImage(ctx, primary, opts.observedRef(primary), rec, extra, opts.ReclaimLoser)
+	if opts.WithholdBase && rec.Lane == types.ImageBuildLaneBYOI {
+		delete(extra, "record") // its inputs name the withheld base reference; record_sha256 still matches the workspace's copy
+	}
 	if werr != nil && opts.Refresh {
 		// The wizard reads this back (buildFailureDetail); commitBuiltImage already logged the cause beside cache_warn.
 		extra["error"] = refreshNotRecordedMsg
