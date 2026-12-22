@@ -187,3 +187,40 @@ func TestReplaceProxyHashedAt_AnUnreadableNameAfterTheRemoveIsAFailedReplace(t *
 		t.Fatalf("a revive whose retry could not inspect the name = %v; want runner.ErrProxyReplaceFailed", err)
 	}
 }
+
+// The unstarted proxy a failed replace made and could not remove is that attempt's to remove at the run's next
+// replace, which then starts at the same generation. A proxy another attempt made is not removed for it.
+func TestReplaceProxyHashedAt_RemovesTheUnstartedProxyItsFailedAttemptLeft(t *testing.T) {
+	for _, own := range []bool{true, false} {
+		f := newFakeDocker()
+		f.images["busybox:latest"] = true
+		d := newTestDriver(f)
+		ctx := context.Background()
+		sb, err := d.CreateSandbox(ctx, testSpec())
+		if err != nil {
+			t.Fatalf("CreateSandbox: %v", err)
+		}
+		name := proxyContainerName(testSpec().RunID)
+		f.mu.Lock()
+		c := f.containers[name]
+		c.cfg.Labels[labelProxyAttempt] = "left"
+		c.cfg.Labels[labelProxyGeneration] = "2"
+		c.state = &container.State{Status: "created"}
+		f.mu.Unlock()
+		if own {
+			d.noteStrandedProxy(testSpec().RunID, "left")
+		} else {
+			d.noteStrandedProxy(testSpec().RunID, "another")
+		}
+		_, err = d.ReplaceProxyHashedAt(ctx, sb.Ref, renderedTestConfig(t, "fresh"), 2)
+		f.mu.Lock()
+		removed := c.removed
+		f.mu.Unlock()
+		if own && (err != nil || !removed) {
+			t.Fatalf("the replace after its attempt's leftover = %v, leftover removed %v; want the leftover removed and the proxy started", err, removed)
+		}
+		if !own && (!errors.Is(err, runner.ErrProxyGenerationNewer) || removed) {
+			t.Fatalf("the replace beside another attempt's proxy = %v, removed %v; want the newer-generation refusal and nothing removed", err, removed)
+		}
+	}
+}

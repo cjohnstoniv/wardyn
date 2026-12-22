@@ -805,6 +805,7 @@ func (d *Driver) ReplaceProxyHashedAt(ctx context.Context, ref string, cfgJSON [
 		return "", fmt.Errorf("docker: replace proxy: %w", err)
 	}
 	prep.image = fixed
+	d.removeStrandedProxy(id)
 	if err := d.removeProxyForReplace(ctx, id, gen); err != nil {
 		return "", err
 	}
@@ -831,6 +832,7 @@ func (d *Driver) ReplaceProxyHashedAt(ctx context.Context, ref string, cfgJSON [
 		_, sum, err := d.startProxy(ctx, id, d.labels(id, componentProxy, proxyLabels), env, prep, ip)
 		if err != nil {
 			if rerr := d.removeOwnUnstartedProxy(id, attempt); rerr != nil {
+				d.noteStrandedProxy(id, attempt)
 				return "", fmt.Errorf("%w: %w; %w", runner.ErrProxyReplaceFailed, err, rerr)
 			}
 		}
@@ -857,6 +859,33 @@ func (d *Driver) ReplaceProxyHashedAt(ctx context.Context, ref string, cfgJSON [
 		return "", fmt.Errorf("%w: %w", runner.ErrProxyReplaceFailed, err)
 	}
 	return sum, nil
+}
+
+// noteStrandedProxy keeps attempt as the unstarted proxy runID's failed replace made and removeOwnUnstartedProxy
+// could not remove, so the run's next replace removes that container, and only it, before it judges the name.
+func (d *Driver) noteStrandedProxy(runID uuid.UUID, attempt string) {
+	d.reviveMu.Lock()
+	defer d.reviveMu.Unlock()
+	if d.strandedProxies == nil {
+		d.strandedProxies = map[uuid.UUID]string{}
+	}
+	d.strandedProxies[runID] = attempt
+}
+
+// removeStrandedProxy removes the proxy noteStrandedProxy kept for runID while it is still that attempt's and never
+// started (removeOwnUnstartedProxy), and forgets the attempt once that is settled. Any other proxy under the name is
+// left alone. A failure keeps the attempt for the next replace, and this one goes on: a leftover that still holds
+// the name is refused as any proxy at the replace's generation is.
+func (d *Driver) removeStrandedProxy(runID uuid.UUID) {
+	d.reviveMu.Lock()
+	attempt, ok := d.strandedProxies[runID]
+	d.reviveMu.Unlock()
+	if !ok || d.removeOwnUnstartedProxy(runID, attempt) != nil {
+		return
+	}
+	d.reviveMu.Lock()
+	delete(d.strandedProxies, runID)
+	d.reviveMu.Unlock()
 }
 
 // lockRevive waits for any other revive of runID in this driver to end, then holds the run until unlock is called.

@@ -271,6 +271,9 @@ type Driver struct {
 	// reviveMu guards reviving: for each run with a revive in progress, a channel closed when it ends (lockRevive).
 	reviveMu sync.Mutex
 	reviving map[uuid.UUID]chan struct{}
+	// strandedProxies, also under reviveMu, is each run's unstarted proxy a failed replace made and could not
+	// remove: the attempt that made it (noteStrandedProxy, removeStrandedProxy).
+	strandedProxies map[uuid.UUID]string
 
 	// startedMu guards started: on a runner, the last proxy container created for each run and its producer, so a
 	// stop by name that removed it settles its key (settleRemovedByName).
