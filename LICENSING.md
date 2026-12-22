@@ -35,7 +35,7 @@ Three separate things are easy to run together:
 - **What stays granted.** Each contributor licenses their contribution under
   Apache-2.0, and that grant is irrevocable for the code it covers. Every version
   released to date stays available under Apache-2.0, and anyone may fork from it.
-- **What a derivative may carry.** Apache-2.0 sections 2, 4 and 5 grant the right to
+- **What a derivative may carry.** Apache-2.0 sections 2 and 4 grant the right to
   sublicense and distribute, and section 4 lets a derivative work as a whole be
   distributed under other terms, provided the licence's conditions are met for the
   code taken from Wardyn. Any recipient of Wardyn has that right, as the maintainer

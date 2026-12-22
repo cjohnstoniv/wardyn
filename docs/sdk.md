@@ -1502,7 +1502,7 @@ start.
 | `run_shape_conflict` | `422`: `shape` does not fit the run: it needs `experience`, and `application`, `environment` and `agent_task` each require the workload or tool shown under [Run documents](#run-documents). |
 | `correlation_id_invalid` | `422`: `correlation_id` is over 128 characters or holds anything but ASCII letters, digits and `. _ : / -`. |
 | `run_context_invalid` | `422`: `client` or `environment` is not 1 to 63 letters, digits, `-`, `_` or `.`, starting and ending with a letter or digit. |
-| `run_context_peer_too_old` / `run_context_peers_unreadable` | A create or child run that carries `client` or `environment`: `503` `run_context_peer_too_old` with `Retry-After: 60` while a connected server is older than 0.12.0-rc.1, which does not erase them; `503` `run_context_peers_unreadable`, with no `Retry-After`, while the connected servers' releases cannot be read. A run that carries neither is not refused. |
+| `run_context_peer_too_old` / `run_context_peers_unreadable` | A create or child run that carries `client` or `environment`: `503` `run_context_peer_too_old` with `Retry-After: 60` while a connected server is older than 0.12.0-rc.1, which does not erase them, or a session under the server's own database login names no Wardyn release (such as a `pg_dump` as that login); `503` `run_context_peers_unreadable`, with no `Retry-After`, while the connected servers' releases cannot be read. A run that carries neither is not refused. |
 | `run_inputs_off` | `403` on an upload, `422` on a create or preflight naming `inputs`: `features.run_inputs` is off. |
 | `run_inputs_delegated` | `403`: a portal's delegated token cannot give a run inputs. |
 | `run_inputs_unavailable` | `501`: this store keeps no run inputs. |
