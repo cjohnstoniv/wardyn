@@ -509,14 +509,14 @@ helm install wardyn oci://ghcr.io/cjohnstoniv/charts/wardyn --version "$WARDYN_V
   - **Upgrade note.** Helm creates the new names and stops rendering the old in one revision, so the old policies can enforce until the new ones exist. A script that selects a policy by its full name needs the new one; the label `app.kubernetes.io/part-of=wardyn` still selects them.
   - The adoption names keep one prefix, `WARDYN_K8S_ADOPTION_POLICY_PREFIX`, which the chart now sets to `<namespace>-<fullname>-<hash>`. Until the Deployment has rolled, the old wardynd reads names Helm has pruned, so a governed namespace reads not ready; the new policies still hold its pods.
   - **Upgrading from 0.12.0-rc.1 through rc.4.** The generated names above, and the RuntimeClass ClusterRole and binding, change on upgrade, including names rc.1 to rc.4 already cut with a hash. A name you set, such as `k8s.warmPoolPriorityClass.name`, keeps its name. Nothing in the chart's values changes.
-    - Run these steps as one script under `set -euo pipefail`, with `yq` v4 and `kubectl` on the PATH. It saves the release's cluster-scoped objects to `old.txt`, upgrades, saves them again to `new.txt`, and prints only leftovers.
-      ```sh
+    - Run these steps as one Bash script under `set -euo pipefail`, with `yq` v4 and `kubectl` on the PATH. It saves the release's cluster-scoped objects to `old.txt`, upgrades, saves them again to `new.txt`, and prints only leftovers.
+      ```bash
       set -euo pipefail
       rel=wardyn ns=wardyn chart=./deploy/helm/wardyn   # set these three
       kinds='.kind == "ValidatingAdmissionPolicy" or .kind == "ValidatingAdmissionPolicyBinding" or .kind == "PriorityClass" or .kind == "ClusterRole" or .kind == "ClusterRoleBinding"'
       inventory() { helm get manifest "$rel" -n "$ns" | yq -N "select($kinds) | .kind + \"/\" + .metadata.name" | sort; }
       inventory > old.txt; [ -s old.txt ]
-      helm upgrade "$rel" "$chart" -n "$ns"   # add your usual flags
+      helm upgrade "$rel" "$chart" -n "$ns" >&2   # add your usual flags
       inventory > new.txt; [ -s new.txt ]
       comm -23 old.txt new.txt > gone.txt
       keep=()
@@ -529,9 +529,9 @@ helm install wardyn oci://ghcr.io/cjohnstoniv/charts/wardyn --version "$WARDYN_V
         own=$(kubectl get "$kind" "$name" --ignore-not-found -o jsonpath='{.metadata.annotations.meta\.helm\.sh/release-name}/{.metadata.annotations.meta\.helm\.sh/release-namespace}')
         if [ "$own" = "$rel/$ns" ]; then keep+=("$c"); fi
       done < gone.txt
-      printf '%s\n' ${keep[@]+"${keep[@]}"}
+      if [ "${#keep[@]}" -gt 0 ]; then printf '%s\n' "${keep[@]}"; fi
       ```
-    - It stops with a non-zero exit before it prints anything if any step fails, `helm upgrade` included. It also stops if either inventory file is empty, or if a changed name has no replacement of the same kind and suffix in `new.txt`. Stop and investigate.
+    - It stops with a non-zero exit before it prints the leftover list on stdout if any step fails, `helm upgrade` included; Helm's own upgrade report goes to stderr. It also stops if either inventory file is empty, or if a changed name has no replacement of the same kind and suffix in `new.txt`. Stop and investigate.
     - A leftover is printed only if its `meta.helm.sh/release-name` and `meta.helm.sh/release-namespace` annotations name this release and namespace. Helm sets those two annotations when it installs an object, and the chart's templates do not. An object without them is not this release's.
     - Never judge an object by whether its name has a hash, and never pipe the list into `kubectl delete`. Review it, then delete each entry by hand once its replacement is listed.
   - Placeholder pods already running keep the old class name and their priority until wardynd replaces them. Until the Deployment has rolled, the old wardynd's placeholder creates are refused once Helm has pruned the old class.
