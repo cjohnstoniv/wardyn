@@ -325,10 +325,11 @@ func TestPG_APIRunsTokenReadsOwnTrustRunsOnly(t *testing.T) {
 	if plainRun, err := e.st.GetRun(context.Background(), viaPlain); err != nil || plainRun.CreatedViaTrust != nil {
 		t.Errorf("a plain service token's run records trust %v (%v), want none", plainRun.CreatedViaTrust, err)
 	}
-	// The own run wrote a line and completed, its capture finished, so both of its streams end.
+	// The own run wrote a line and completed, its capture finished, so both of its streams end. The rig dispatches no
+	// sandbox, so the row also takes the data_out rule a dispatch would have stored.
 	const ownOutput = "output of the trust run\n"
 	writeExecOutput(t, e.h.srv.openExecOutput(types.AgentRun{ID: own}, false), ownOutput)
-	if _, err := e.pool.Exec(context.Background(), `UPDATE agent_runs SET state = 'COMPLETED', ended_at = now() WHERE id = $1`, own); err != nil {
+	if _, err := e.pool.Exec(context.Background(), `UPDATE agent_runs SET state = 'COMPLETED', ended_at = now(), data_out = 'allowed' WHERE id = $1`, own); err != nil {
 		t.Fatal(err)
 	}
 	e.h.srv.finishRunOutput(context.Background(), own)
