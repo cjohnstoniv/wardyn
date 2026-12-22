@@ -332,7 +332,7 @@ func TestPG_APIRunsTokenReadsOwnTrustRunsOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.h.srv.finishRunOutput(context.Background(), own)
-	ts := httptest.NewServer(e.h.srv.Handler())
+	ts := httptest.NewServer(panicFails(t, e.h.srv.Handler()))
 	defer ts.Close()
 	// stream reads one of the own run's stream routes until it ends, bounded by a deadline.
 	stream := func(suffix string) []outFrame {
