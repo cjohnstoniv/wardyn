@@ -296,7 +296,7 @@ rules:
   # WARDYN_MCP_OWN_SANDBOX in env or extraEnv), each such server and its proxy get one, whatever the run Service
   # setting (internal/runner/k8s/mcp_sandbox_objects.go). Exactly runAddressAccess
   # (internal/runner/k8s/agentsandbox_keep.go; R-02c). No list or watch; no other discovery resource. The
-  # <namespace>-<fullname>-keep-service and -keep-endpoints admission policies hold what wardynd writes or deletes to its own
+  # <namespace>-<fullname>-<hash>-keep-service and -keep-endpoints admission policies hold what wardynd writes or deletes to its own
   # ClusterIP Services and their EndpointSlices; with k8s.admissionPolicies.create=false, the platform team's equivalents
   # under their own names must hold them instead. Only when either case is on (wardyn.serviceWrites).
   - apiGroups: [""]
@@ -491,9 +491,11 @@ NOT for these two: a cluster-scoped object has one global name, so
 own, and an uninstall of either would take the other's RuntimeClass read
 permission with it, breaking every CC2/CC3 run in the surviving namespace with a
 403 no chart output explains. Prefixing with .Release.Namespace makes the two
-independent. Renaming is safe on upgrade: both objects are in the release
-manifest, so Helm creates the new pair and removes the old. */}}
-{{- $clusterName := printf "%s-%s-k8s-runtimeclasses" .Release.Namespace (include "wardyn.fullname" .) -}}
+independent. wardyn.clusterName adds a hash of the namespace and fullname so
+that no two pairs share a name. Both objects are in the release manifest, so a
+rename on upgrade creates the new pair and the old one is dropped from the
+release. */}}
+{{- $clusterName := include "wardyn.clusterName" (dict "ctx" . "suffix" "k8s-runtimeclasses") -}}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

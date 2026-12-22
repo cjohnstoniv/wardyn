@@ -359,7 +359,7 @@ helm install wardyn oci://ghcr.io/cjohnstoniv/charts/wardyn --version "$WARDYN_V
 ```
 
 - `k8s.enabled`: turns on the wiring below.
-  - Renders two `ValidatingAdmissionPolicy` objects with bindings, `<namespace>-<fullname>-keep-service` and `-keep-endpoints`, for the runs namespace. They hold wardynd's creates, updates and deletes to a run's own ClusterIP Service, named for the run, with no selector and no external IPs, and to EndpointSlices labelled for such a Service.
+  - Renders two `ValidatingAdmissionPolicy` objects with bindings, `<namespace>-<fullname>-<hash>-keep-service` and `-keep-endpoints`, for the runs namespace. They hold wardynd's creates, updates and deletes to a run's own ClusterIP Service, named for the run, with no selector and no external IPs, and to EndpointSlices labelled for such a Service.
     - They need Kubernetes 1.30+ serving `admissionregistration.k8s.io/v1` and fail closed; the chart refuses to render otherwise. They select wardynd's ServiceAccount only.
     - They render only with `k8s.admissionPolicies.create` and either `k8s.runService.enabled` or MCP own-sandbox on: `k8s.mcpOwnSandbox.enabled`, or a `WARDYN_MCP_OWN_SANDBOX` env or extraEnv entry. See below.
   - **Requires `serviceAccount.automount=true`** — the chart refuses to render otherwise (the substrate drives the API server directly via client-go, which needs the pod's own projected ServiceAccount token;
@@ -425,7 +425,7 @@ helm install wardyn oci://ghcr.io/cjohnstoniv/charts/wardyn --version "$WARDYN_V
   - Supported with agent-sandbox v1.0.9 only (beta `agents.x-k8s.io/v1beta1`). Install its controller and CRD first: this chart installs neither.
   - Needs `k8s.enabled=true` and an enforced NetworkPolicy; the chart refuses `k8s.allowUnenforcedNetPol` and `WARDYN_K8S_ALLOW_UNENFORCED_NETPOL`, including one set through `extraEnv` `valueFrom`, which it cannot read.
   - Adds `patch` on `pods` and `create`, `get`, `list`, `delete` on `sandboxes.agents.x-k8s.io` to the runner Role, nothing to the ClusterRole.
-  - Also renders two `ValidatingAdmissionPolicy` objects with bindings (`<namespace>-<fullname>-sandbox-pod-gate` and `-ungate`) for the runs namespace.
+  - Also renders two `ValidatingAdmissionPolicy` objects with bindings (`<namespace>-<fullname>-<hash>-sandbox-pod-gate` and `-ungate`) for the runs namespace.
     - The first selects pod creates by the controller's identity (`k8s.agentSandbox.controller`, default the upstream ServiceAccount). It refuses one without the `wardyn.dev/verify` scheduling gate or a `Sandbox` owner, or one that names a node.
     - The second selects an update of a pod that held the gate. Only wardynd's own ServiceAccount may remove the gate, and the same write may not change labels, annotations, owners, images, tolerations, node selector, affinity, the deadline or the node, or add an ephemeral container.
     - They need Kubernetes 1.30+ and fail closed. Other identities, Wardyn's own pods included, are not selected.
@@ -498,15 +498,42 @@ helm install wardyn oci://ghcr.io/cjohnstoniv/charts/wardyn --version "$WARDYN_V
 - With `WARDYN_START_AFTER_READBACK=on`, a run with extra containers needs `pods: patch` for wardynd in the runs namespace and Kubernetes 1.30 or later; without either, such runs are refused at create. The chart adds the verb when the setting is `on`, or unreadable (a `valueFrom` or `$(VAR)`). With `k8s.rbac.create=false`, add it yourself.
 
 - **Two releases on one cluster is supported.**
-  - The namespaced objects are named from the release, and the two cluster-scoped ones additionally carry the release namespace — `<namespace>-<fullname>-k8s-runtimeclasses`, so `helm install wardyn -n team-a` renders `team-a-wardyn-k8s-runtimeclasses`.
+  - The namespaced objects are named from the release, and the cluster-scoped ones additionally carry the release namespace and a hash — `<namespace>-<fullname>-<hash>-k8s-runtimeclasses`, so `helm install wardyn -n team-a` renders `team-a-wardyn-0f08a3b2-k8s-runtimeclasses`.
   - Without that prefix, `helm install wardyn -n team-a` and `helm install wardyn -n team-b` would both want the same global name,
     - and uninstalling either would take the other's RuntimeClass read permission with it (every CC2/CC3 run in the survivor then fails on a 403 nothing explains).
   - Upgrading a release installed before 0.7 renames both objects in place, which Helm handles as an ordinary create-then-prune.
-  - The eight admission policies and bindings (`sandbox-pod-gate`, `-ungate`, `keep-service`, `-keep-endpoints`, and the four `adoption-*` ones for `k8s.adoption.namespaces`) and the warm-pool PriorityClass are cluster-scoped too, so they are named `<namespace>-<fullname>-<suffix>`, for example `team-a-wardyn-sandbox-pod-gate`.
-    - Past 63 characters the name is cut and an 8-character hash of the namespace and release goes before the suffix.
+  - The eight admission policies and bindings (`sandbox-pod-gate`, `-ungate`, `keep-service`, `-keep-endpoints`, and the four `adoption-*` ones for `k8s.adoption.namespaces`) and the warm-pool PriorityClass are cluster-scoped too, so they are named `<namespace>-<fullname>-<hash>-<suffix>`, for example `team-a-wardyn-0f08a3b2-sandbox-pod-gate`.
+    - `<hash>` is the first 8 characters of the SHA-256 of `<namespace>/<fullname>`. Namespace `a-b` with release `c` and namespace `a` with release `b-c` therefore get different names.
+    - The readable `<namespace>-<fullname>` part is cut so the whole name stays within 63 characters, and the suffix is kept whole. The adoption names cut that part to 32 characters.
     - A name you set in `k8s.warmPoolPriorityClass.name` is kept as written.
-  - **Upgrade note.** Helm creates the new names and prunes the old in one revision, so the old policies enforce until the new ones exist. A script that selects a policy by its full name needs the new one; the label `app.kubernetes.io/part-of=wardyn` still selects them.
-  - The adoption names keep one prefix, `WARDYN_K8S_ADOPTION_POLICY_PREFIX`, which the chart now sets to `<namespace>-<fullname>`. Until the Deployment has rolled, the old wardynd reads names Helm has pruned, so a governed namespace reads not ready; the new policies still hold its pods.
+  - **Upgrade note.** Helm creates the new names and stops rendering the old in one revision, so the old policies can enforce until the new ones exist. A script that selects a policy by its full name needs the new one; the label `app.kubernetes.io/part-of=wardyn` still selects them.
+  - The adoption names keep one prefix, `WARDYN_K8S_ADOPTION_POLICY_PREFIX`, which the chart now sets to `<namespace>-<fullname>-<hash>`. Until the Deployment has rolled, the old wardynd reads names Helm has pruned, so a governed namespace reads not ready; the new policies still hold its pods.
+  - **Upgrading from 0.12.0-rc.1 through rc.4.** The generated names above, and the RuntimeClass ClusterRole and binding, change on upgrade, including names rc.1 to rc.4 already cut with a hash. A name you set, such as `k8s.warmPoolPriorityClass.name`, keeps its name. Nothing in the chart's values changes.
+    - Run these steps as one Bash script under `set -euo pipefail`, with `yq` v4 and `kubectl` on the PATH. It saves the release's cluster-scoped objects to `old.txt`, upgrades, saves them again to `new.txt`, and prints only leftovers.
+      ```bash
+      set -euo pipefail
+      rel=wardyn ns=wardyn chart=./deploy/helm/wardyn   # set these three
+      kinds='.kind == "ValidatingAdmissionPolicy" or .kind == "ValidatingAdmissionPolicyBinding" or .kind == "PriorityClass" or .kind == "ClusterRole" or .kind == "ClusterRoleBinding"'
+      inventory() { helm get manifest "$rel" -n "$ns" | yq -N "select($kinds) | .kind + \"/\" + .metadata.name" | sort; }
+      inventory > old.txt; [ -s old.txt ]
+      helm upgrade "$rel" "$chart" -n "$ns" >&2   # add your usual flags
+      inventory > new.txt; [ -s new.txt ]
+      comm -23 old.txt new.txt > gone.txt
+      keep=()
+      while read -r c; do
+        kind=${c%%/*} name=${c#*/} found=
+        for s in sandbox-pod-gate sandbox-pod-ungate keep-service keep-endpoints adoption-pod-create adoption-pod-ungate adoption-pod-released adoption-netpol warm-placeholder k8s-runtimeclasses; do
+          if [[ $name == *-$s ]] && grep -q "^$kind/.*-$s\$" new.txt; then found=1; fi
+        done
+        if [ -z "$found" ]; then echo "no replacement in new.txt for $c: stop and investigate" >&2; exit 1; fi
+        own=$(kubectl get "$kind" "$name" --ignore-not-found -o jsonpath='{.metadata.annotations.meta\.helm\.sh/release-name}/{.metadata.annotations.meta\.helm\.sh/release-namespace}')
+        if [ "$own" = "$rel/$ns" ]; then keep+=("$c"); fi
+      done < gone.txt
+      if [ "${#keep[@]}" -gt 0 ]; then printf '%s\n' "${keep[@]}"; fi
+      ```
+    - It stops with a non-zero exit before it prints the leftover list on stdout if any step fails, `helm upgrade` included; Helm's own upgrade report goes to stderr. It also stops if either inventory file is empty, or if a changed name has no replacement of the same kind and suffix in `new.txt`. Stop and investigate.
+    - A leftover is printed only if its `meta.helm.sh/release-name` and `meta.helm.sh/release-namespace` annotations name this release and namespace. Helm sets those two annotations when it installs an object, and the chart's templates do not. An object without them is not this release's.
+    - Never judge an object by whether its name has a hash, and never pipe the list into `kubectl delete`. Review it, then delete each entry by hand once its replacement is listed.
   - Placeholder pods already running keep the old class name and their priority until wardynd replaces them. Until the Deployment has rolled, the old wardynd's placeholder creates are refused once Helm has pruned the old class.
 
 ### SPIRE identity (`spire.enabled`)

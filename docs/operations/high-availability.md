@@ -46,7 +46,8 @@
 
 In 0.12.0 the calls listed below go through the replica that holds the runner's session, and tests with two replicas cover them. A Mac or local window's input holds on every replica. One replica still holds each runner's session, by design. If it stops, the session drops and the runner retries with a delay that grows to 60 seconds ([restart](#what-a-restart-or-an-upgrade-does)).
 
-- The holding replica runs these calls on the runner's session: a launch and its lease, attach, exec, SSH, app gateway connections, a desktop, a Mac or local window, a computer's folders and a revive.
+- The holding replica runs these calls on the runner's session: a launch and its lease, attach, exec, SSH, app gateway connections, a desktop, a computer's folders and a revive.
+- Opening a Mac or local window is not one of them: the request must reach the replica that holds the runner's session. Any other replica answers `409` `mac_window_not_here` ("Wardyn couldn't reach this Mac's runner from here. Try again in a moment."), so retry until the request lands on the holder.
 - Every replica reads whether a runner is online from its holder row in Postgres, and its capabilities from the holder.
 - A replica that cannot reach the holder still lists the runner online in `GET /api/v1/runners`, with no capacity, classes or `network_policy`. Its calls for that runner fail as offline.
 - If so, check that the replica reaches the holder's `WARDYN_PEER_URL` and that both trust the same internal CA.

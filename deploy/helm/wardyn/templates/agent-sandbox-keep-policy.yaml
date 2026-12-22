@@ -7,7 +7,7 @@ policies hold its writes and deletes to what a run needs: a ClusterIP Service na
 no external IPs, and EndpointSlices labelled for such a Service, before and after an update. An MCP server's Services
 take the same name prefix (internal/runner/k8s/mcp_sandbox_objects.go). Like the pod policies, they select on the
 authenticated requester. One policy per kind, so each expression is type-checked against the one kind it reads.
-The names are "<namespace>-<fullname>-keep-service" and "-keep-endpoints" (wardyn.clusterName: these are cluster-scoped), and say "keep" because
+The names are "<namespace>-<fullname>-<hash>-keep-service" and "-keep-endpoints" (wardyn.clusterName: these are cluster-scoped), and say "keep" because
 keep introduced them; scripts and CI select them by those suffixes. A platform team that
 takes them over (k8s.admissionPolicies.create=false) on an existing release applies its own under other names first:
 Helm deletes these names when it stops rendering them.

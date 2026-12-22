@@ -38,7 +38,7 @@ are gone, so it must be dedicated to governed pods. A cluster administrator can 
 reads them back every 30 seconds and takes the namespace out of service when they are missing.
 
 failurePolicy Fail, so an unavailable policy engine refuses the request too. ValidatingAdmissionPolicy is GA in
-Kubernetes 1.30. The names are "<namespace>-<fullname>-adoption-..." (wardyn.adoptionPolicyPrefix) because the objects are cluster-scoped. The first message of
+Kubernetes 1.30. The names are "<namespace>-<fullname>-<hash>-adoption-..." (wardyn.adoptionPolicyPrefix) because the objects are cluster-scoped. The first message of
 -adoption-pod-create is also a constant in internal/runner/k8s/adoption.go (msgAdoptionCreateRefused); keep the two
 byte for byte.
 */ -}}

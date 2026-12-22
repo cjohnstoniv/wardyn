@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Before you upgrade
+
+- **Helm chart: from 0.12.0-rc.1 through rc.4, the generated cluster-scoped names change on upgrade.** The admission policies and bindings, the warm-pool PriorityClass, and the RuntimeClass ClusterRole and binding are now named `<namespace>-<fullname>-<hash>-<suffix>`, where `<hash>` is the first 8 characters of the SHA-256 of `<namespace>/<fullname>`, and `WARDYN_K8S_ADOPTION_POLICY_PREFIX` and the ClusterRole's `resourceNames` follow. Namespace `a-b` with release `c` and namespace `a` with release `b-c` used to render the same names. A name you set in `k8s.warmPoolPriorityClass.name` keeps that name. Before upgrading, save the release's cluster-scoped object list from `helm get manifest`, and compare it with the new one afterwards. See the chart README's upgrade note.
+
 ### Security
 
 - The CLI now makes terminal control characters in text another party wrote harmless before printing it: certificate subjects and issuers in `wardyn ca add`, `ca list`, `ca verify` and the unknown-authority hint, and the requested host in `wardyn approval list` and `approval get`. An ordinary name or host prints unchanged.
@@ -105,6 +109,15 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - `wardynd` now logs a warning when `WARDYN_PEER_URL` is not `https://host:port`. Boot still keeps the value. Before, a value without the scheme or a port made every peer dial fail as offline with nothing naming the setting.
 - `wardyn runner pool list` now pages with the server's cursor, which `ListRunnerPoolsAfter` in the Go client takes and returns, and takes a new `--cursor` flag. Its truncation warning names the cursor, and in the table output suggests `--all --cursor`, since later pages hold other people's pools. Before, the CLI warned that the server lists no more.
 - The runner's systemd user unit no longer carries `After=network-online.target`, which a user manager cannot honour; `serve` already retries an unreachable organisation.
+
+### Corrections to the 0.11.3 notes
+
+- Correction to the 0.11.3 notes on the Kubernetes per-class NetworkPolicy canary: the notes said a class is offered only once its canary proves NetworkPolicy enforced. A class stays offered until a finished check refuses new sandboxes, so it is offered before its first check finishes. A create of a sandbox of that class waits for that check and is refused unless the check proves NetworkPolicy enforced on the class's own nodes. With `WARDYN_K8S_ALLOW_UNENFORCED_NETPOL` set, a class whose check found it not enforced still starts plain sandboxes; with `WARDYN_K8S_ACK_AMBIENT_DEFAULT_DENY`, an acknowledged class still does. Neither applies with the agent-sandbox runtime.
+- Correction to the 0.11.3 notes on Teams notifications: only a token answer with HTTP status 200 whose body ended after the caller's deadline is a retryable timeout. Other responses keep their HTTP status and a recognised OAuth error code, or unrecognised.
+
+### Corrections to the 0.11.2 notes
+
+- Correction to the 0.11.2 notes on the service identity token expiry warning: the `service_identity.token.expiring` row is not written at a precise time before the token expires. An hourly sweep on the sweeper leader writes it for each token that expires within the window (`WARDYN_SERVICE_TOKEN_EXPIRY_WARN_DAYS`, default 14 days), so it can appear at any point in the window, and a sweep warns at most 500 tokens, soonest expiry first. A token gets no row if it is revoked, already warned or already expired, if its whole lifetime is no longer than the window, or if authentication no longer accepts it: its identity is suspended or retired, it was minted before its sponsor took over, its sponsor is deactivated or purged, or a revocation cut ends it.
 
 ## [0.12.0-rc.4] — 2026-12-20
 

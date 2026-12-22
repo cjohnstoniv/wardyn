@@ -1,6 +1,6 @@
 {{- /*
 The name of the PriorityClass the warm pool placeholders use: k8s.warmPoolPriorityClass.name when set, else
-"<namespace>-<fullname>-warm-placeholder" (wardyn.clusterName: a PriorityClass is cluster-scoped, so two releases of one name in two
+"<namespace>-<fullname>-<hash>-warm-placeholder" (wardyn.clusterName: a PriorityClass is cluster-scoped, so two releases of one name in two
 namespaces must not render the same one). deployment.yaml renders it into WARDYN_K8S_WARM_PRIORITY_CLASS.
 */ -}}
 {{- define "wardyn.warmPriorityClassName" -}}
