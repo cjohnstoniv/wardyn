@@ -47,7 +47,8 @@ type placeSuspect struct {
 }
 
 // placeSuspectOf classifies one session against drivePlaceFloor by assistantStalePeer's rules
-// (assistant_token_peers.go), except that every session of the server's own login without a server label is a suspect. A server label at or above the floor, a subcommand's label and another role's client are not
+// (assistant_token_peers.go), except that every session of the server's own login without a recognized server or
+// subcommand label is a suspect. A server label at or above the floor, a subcommand's label and another role's client are not
 // suspects.
 func placeSuspectOf(c store.FenceSession) (placeSuspect, bool) {
 	kind, release, _ := store.ParseDBLabel(c.Label)
