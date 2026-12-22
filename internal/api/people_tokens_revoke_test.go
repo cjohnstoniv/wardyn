@@ -117,6 +117,42 @@ func TestRevokePersonAPITokens_Refusals(t *testing.T) {
 	}
 }
 
+// concurrentRevokeStore stands in for a revoke by someone else between the list and this call's revoke of
+// raced: it revokes the row first, so the store answers ErrNotFound for it.
+type concurrentRevokeStore struct {
+	*tokenMemStore
+	raced uuid.UUID
+}
+
+func (s *concurrentRevokeStore) RevokeAPIToken(ctx context.Context, id uuid.UUID, principal string, now time.Time) (types.APIToken, error) {
+	if id == s.raced {
+		if _, err := s.tokenMemStore.RevokeAPIToken(ctx, id, "", now); err != nil {
+			return types.APIToken{}, err
+		}
+	}
+	return s.tokenMemStore.RevokeAPIToken(ctx, id, principal, now)
+}
+
+// A token revoked by someone else meanwhile (the store's ErrNotFound) counts as already revoked, not as
+// revoked by this call, and the call still answers 200 with none left live.
+func TestRevokePersonAPITokens_ConcurrentRevokeCountsAsAlreadyRevoked(t *testing.T) {
+	h := newHarness(t)
+	st := &concurrentRevokeStore{tokenMemStore: newTokenMemStore()}
+	cfg := baseTestConfig(h, st)
+	cfg.OIDC = &oidc.Authenticator{}
+	st.raced = seedToken(st.tokenMemStore, "sub-leaver", nil)
+	mine := seedToken(st.tokenMemStore, "sub-leaver", nil)
+	w := doSSO(t, New(cfg), http.MethodPost, "/api/v1/people/sub-leaver/tokens/revoke", ssoSession(t, tokenAdminSub, tokenAdminEmail, oidc.RoleAdmin), "")
+	got := decodeRevokeAll(t, w.Body.Bytes())
+	if w.Code != http.StatusOK || !slices.Equal(got.Revoked, []uuid.UUID{mine}) || got.RevokedCount != 1 || got.AlreadyRevokedCount != 1 ||
+		got.LiveAfter == nil || *got.LiveAfter != 0 {
+		t.Fatalf("answer = %d %s, want 200, only %s revoked, 1 already revoked, 0 live", w.Code, w.Body, mine)
+	}
+	if n := len(auditActions(h, "token.revoke")); n != 1 {
+		t.Errorf("token.revoke rows = %d, want 1: the raced token was not revoked by this call", n)
+	}
+}
+
 // revokeFailStore fails the revoke after ok successful ones.
 type revokeFailStore struct {
 	*tokenMemStore
