@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -208,6 +209,10 @@ type ServiceIdentityChanged struct {
 	TrustsRemoved int
 	// ChecksEnded counts the running prewrapped image checks of rows the identity registered that the change ended.
 	ChecksEnded int
+	// RunsToEnd, for a change that suspends the identity (or suspends it again) or moves its sponsor, is its runs live
+	// or owed a teardown in the change's transaction: the runs that change ends, read before a later resume, or the
+	// incoming sponsor, can admit another.
+	RunsToEnd []uuid.UUID
 }
 
 // serviceIdentityCols is the column list every read of a service identity uses. The prefix reads as ” unless it
@@ -535,8 +540,33 @@ func UpdateServiceIdentityQ(ctx context.Context, tx Querier, name string, ch Ser
 	if err = writeSuspension(ctx, tx, name, before, ch); err != nil {
 		return ServiceIdentityChanged{}, err
 	}
+	if (ch.Suspended != nil && *ch.Suspended) || moving {
+		if out.RunsToEnd, err = serviceRunsToEndQ(ctx, tx, name); err != nil {
+			return ServiceIdentityChanged{}, err
+		}
+	}
 	if out.After, err = getServiceIdentityQ(ctx, tx, name); err != nil {
 		return ServiceIdentityChanged{}, err
+	}
+	return out, nil
+}
+
+// serviceRunsToEndQ is the ids of the runs of service:<name> that are live or owed a teardown, as ListRunsToEndBy
+// reads them, inside tx.
+func serviceRunsToEndQ(ctx context.Context, tx Querier, name string) ([]uuid.UUID, error) {
+	var ids []string
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(array_agg(id::text ORDER BY created_at, id), '{}') FROM agent_runs
+		WHERE created_by = $1 AND (state = ANY($2) OR teardown_owed_at IS NOT NULL)`,
+		types.ServicePrincipalPrefix+name, nonTerminalStateNames()).Scan(&ids); err != nil {
+		return nil, fmt.Errorf("store: list the service identity's runs to end: %w", err)
+	}
+	out := make([]uuid.UUID, 0, len(ids))
+	for _, id := range ids {
+		u, err := uuid.Parse(id)
+		if err != nil {
+			return nil, fmt.Errorf("store: list the service identity's runs to end: %w", err)
+		}
+		out = append(out, u)
 	}
 	return out, nil
 }

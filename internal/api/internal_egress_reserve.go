@@ -95,10 +95,13 @@ func (s *Server) handleEgressReserve(w http.ResponseWriter, r *http.Request) {
 
 	// As recordDecisionRows writes a decision: a row an earlier attempt stored, found by its run and id, is held, so
 	// the same reservation sent twice is one row and two 202s.
-	ctx, out := audit.WithBatchOutcome(store.WithDecisionReplay(r.Context(), decisionReplayPast))
+	// A server with no recorder keeps no row, so it answers the retryable 503 and the proxy sends nothing.
 	if s.cfg.Audit == nil {
-		audit.NoteBatch(ctx, ev.ID, audit.BatchAppended)
-	} else if err := audit.RecordBatch(ctx, s.cfg.Audit, []types.AuditEvent{ev}); err != nil {
+		answerDecisionPost(w, false)
+		return
+	}
+	ctx, out := audit.WithBatchOutcome(store.WithDecisionReplay(r.Context(), decisionReplayPast))
+	if err := audit.RecordBatch(ctx, s.cfg.Audit, []types.AuditEvent{ev}); err != nil {
 		slog.WarnContext(r.Context(), "api: an egress reservation was not stored", slog.Any("err", err))
 	}
 	switch out.Status(ev.ID) {

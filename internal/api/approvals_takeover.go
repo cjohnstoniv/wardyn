@@ -186,25 +186,25 @@ func (s *Server) takeoverSurface(ctx context.Context, run types.AgentRun) (surfa
 		return "terminal", ""
 	}
 	if apps, err := s.effectiveUIApps(ctx, run.ID); err == nil {
-		// The gateway refuses a desktop app declared under another name when the run's data_out rule is not allowed
-		// (refuseAppDataOut exempts only the name novnc), so an unreadable or stricter rule keeps the terminal for it.
-		rule, _, rerr := s.runDataOutRule(ctx, run.ID)
-		open := rerr == nil && rule == types.TransferAllowed
-		var declared string
+		var other string
 		for _, a := range apps {
-			if !a.IsDesktop() || (a.Name != types.UIAppDesktopName && !open) {
+			if !a.IsDesktop() {
 				continue
 			}
 			if a.Name == types.UIAppDesktopName {
-				declared = a.Name
-				break
+				return "desktop", a.Name
 			}
-			if declared == "" {
-				declared = a.Name
+			if other == "" {
+				other = a.Name
 			}
 		}
-		if declared != "" {
-			return "desktop", declared
+		// The gateway refuses a desktop app declared under another name when the run's data_out rule is not allowed
+		// (refuseAppDataOut exempts only the name novnc), so the rule is read only for such an app, and an unreadable
+		// or stricter rule keeps the terminal for it.
+		if other != "" {
+			if rule, _, rerr := s.runDataOutRule(ctx, run.ID); rerr == nil && rule == types.TransferAllowed {
+				return "desktop", other
+			}
 		}
 	}
 	if run.MachineKind.IsVM() && !run.BackgroundOnly() && !s.desktopViewOnly(ctx, run) && !s.macOSDesktopSignInsOff(ctx, run) {

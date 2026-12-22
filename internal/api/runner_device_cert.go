@@ -226,6 +226,9 @@ type mdmDeviceVerdict struct {
 	// current, a CRL not in force or not from the issuer, a required check with no CA set), not that a certificate
 	// failed it. It still refuses.
 	unknown bool
+	// unknownWhy is, with unknown, the sentence of the check that could not be made. refusal names the last chain
+	// judged, which with several chains may have failed for another reason.
+	unknownWhy string
 	// unmatched marks a refusal whose sentence is a certificate that chains to the CA but fails
 	// mdm_device_cert_match. It is final.
 	unmatched bool
@@ -235,7 +238,7 @@ func mdmRefused(sentence string) mdmDeviceVerdict { return mdmDeviceVerdict{refu
 
 // mdmUnknown is mdmRefused for a check that could not be made now.
 func mdmUnknown(sentence string) mdmDeviceVerdict {
-	return mdmDeviceVerdict{refusal: sentence, unknown: true}
+	return mdmDeviceVerdict{refusal: sentence, unknown: true, unknownWhy: sentence}
 }
 
 // gateOutcome is the managed-Mac gate's answer once the trust and posture checks have passed: the evidence
@@ -340,7 +343,7 @@ func (s *Server) mdmDeviceVerdictFor(ctx context.Context, rn types.Runner) mdmDe
 			last, unmatched = sentence, false
 		}
 	}
-	return mdmDeviceVerdict{refusal: last, unknown: j.unknown, unmatched: unmatched}
+	return mdmDeviceVerdict{refusal: last, unknown: j.unknown != "", unknownWhy: j.unknown, unmatched: unmatched}
 }
 
 // mdmRenewalRefusal re-checks a macOS sandbox's Mac when the run's token is renewed or recovered, so a device
@@ -350,7 +353,7 @@ func (s *Server) mdmDeviceVerdictFor(ctx context.Context, rn types.Runner) mdmDe
 // mode off, or a pass. Otherwise reasonDeviceCertUnchecked (retry; the check could not be made now, including a
 // required check with no CA set), reasonDeviceCertUnmatched (final; mdm_device_cert_match) or reasonDeviceCertRefused
 // (final), and the sentence why. None gives a token. With several chains presented, a check that could not be made
-// answers unchecked; otherwise the last chain judged names the reason and the sentence.
+// answers unchecked with that check's sentence; otherwise the last chain judged names the reason and the sentence.
 func (s *Server) mdmRenewalRefusal(ctx context.Context, run types.AgentRun) (reason, sentence string) {
 	if !run.MachineKind.IsMacOSVM() {
 		return "", ""
@@ -380,7 +383,7 @@ func (s *Server) mdmRenewalRefusal(ctx context.Context, run types.AgentRun) (rea
 	case v.ok:
 		return "", ""
 	case v.unknown:
-		return reasonDeviceCertUnchecked, v.refusal
+		return reasonDeviceCertUnchecked, v.unknownWhy
 	case v.unmatched:
 		return reasonDeviceCertUnmatched, v.refusal
 	}
@@ -434,7 +437,7 @@ type mdmJudge struct {
 	now     time.Time
 	crls    []mdmCRLResult // one per mdmCRLURLs entry, in that order; nil until crlsOnce
 	used    *mdmCRL        // the CRL the last passing path was checked against, for evidence
-	unknown bool           // a path's revocation could not be checked (revocationRefusal)
+	unknown string         // the sentence of the last path whose revocation could not be checked (revocationRefusal)
 }
 
 // mdmCRLResult is one configured URL's CRL, or why none can be used.
@@ -496,11 +499,11 @@ func (j *mdmJudge) revocationRefusal(vc []*x509.Certificate) string {
 		j.used = from
 		return ""
 	case cause != "":
-		j.unknown = true
-		return j.name + ": revocation of its MDM device certificate could not be checked: " + cause + "."
+		j.unknown = j.name + ": revocation of its MDM device certificate could not be checked: " + cause + "."
+		return j.unknown
 	}
-	j.unknown = true
-	return j.name + ": revocation could not be checked for this certificate's issuer."
+	j.unknown = j.name + ": revocation could not be checked for this certificate's issuer."
+	return j.unknown
 }
 
 // mdmCRLCause is the cause class of a CRL error, "unavailable" when it carries none.

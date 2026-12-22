@@ -159,6 +159,49 @@ func TestSCIMCovRepeatedSuspensionWritesNothingNew(t *testing.T) {
 	}
 }
 
+// scimActiveOnce reads the identity as still active the first time, as a suspension does when another one deactivates
+// the person between its read and its step one.
+type scimActiveOnce struct {
+	*scimCovStore
+	read bool
+}
+
+func (a *scimActiveOnce) GetIdentity(ctx context.Context, id uuid.UUID) (store.PrincipalIdentity, error) {
+	ident, err := a.scimCovStore.GetIdentity(ctx, id)
+	if !a.read {
+		a.read, ident.DeactivatedAt = true, nil
+	}
+	return ident, err
+}
+
+// Of two overlapping suspensions, the one whose step one finds the person already deactivated under the lock cut
+// nothing, so it records no second suspend observation and drops no cache.
+func TestSCIMCovOverlappingSuspensionNotObserved(t *testing.T) {
+	st := newSCIMCovStore()
+	l := scimCovSeedLeaver(st)
+	e := newSCIMCovEnv(t, st)
+	if w := e.scim(http.MethodPatch, "/scim/v2/Users/"+l.id.String(), scimCovPatch(scimCovReplace("active", "false"))); w.Code != http.StatusOK {
+		t.Fatalf("PATCH active=false = %d %s", w.Code, w.Body.String())
+	}
+	if got := suspendObservations(t, e.srv); got != 1 {
+		t.Fatalf("suspend observations after the first suspension = %v, want 1", got)
+	}
+	plans := len(st.plans)
+	holds := warmReusedSessions(e.srv)
+	if err := e.srv.suspendIdentity(context.Background(), &scimActiveOnce{scimCovStore: st}, l.id, "primary"); err != nil {
+		t.Logf("overlapping suspension: %v", err)
+	}
+	if len(st.plans) != plans+1 {
+		t.Fatalf("SuspendIdentity ran %d more times, want once: the overlap is not exercised", len(st.plans)-plans)
+	}
+	if !holds() {
+		t.Error("an overlapping suspension dropped the caches")
+	}
+	if got := suspendObservations(t, e.srv); got != 1 {
+		t.Errorf("suspend observations after an overlapping suspension = %v, want still 1", got)
+	}
+}
+
 func TestSCIMCovSuspensionOfAnUnboundIdentityResolvesEmailsToSubs(t *testing.T) {
 	st := newSCIMCovStore()
 	ident := st.addIdentity(store.PrincipalIdentity{

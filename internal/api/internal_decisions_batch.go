@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"time"
 
@@ -540,8 +541,13 @@ func (d decisionRow) requiredIDs() []uuid.UUID {
 func (s *Server) recordDecisionRows(ctx context.Context, runID uuid.UUID, evs []types.AuditEvent, recs []decisionRow, final bool) (kept bool, release func()) {
 	rctx, out := audit.WithBatchOutcome(store.WithDecisionReplay(ctx, decisionReplayPast))
 	if s.cfg.Audit == nil {
-		for _, ev := range evs {
-			audit.NoteBatch(rctx, ev.ID, audit.BatchAppended)
+		// No recorder keeps no row. A post that waits on a durable row is unrecorded whole: it is answered the
+		// retryable 503 and none of its decisions applies. A post of best-effort rows only (a DNS query, a scan
+		// bypass) waits on none, and its decisions apply as appended.
+		if !slices.ContainsFunc(recs, func(d decisionRow) bool { return d.durable }) {
+			for _, ev := range evs {
+				audit.NoteBatch(rctx, ev.ID, audit.BatchAppended)
+			}
 		}
 	} else if err := audit.RecordBatch(rctx, s.cfg.Audit, evs); err != nil {
 		slog.WarnContext(ctx, "api: a decision post was not wholly stored", slog.Int("rows", len(evs)), slog.Any("err", err))

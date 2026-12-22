@@ -82,7 +82,8 @@ func (s *Server) handlePostDecision(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusAccepted, nil)
 		return
 	}
-	kept := s.recordAuditDurably(ctx, *primary)
+	// A server with no recorder keeps no row, so a durable decision is unrecorded there too.
+	kept := s.cfg.Audit != nil && s.recordAuditDurably(ctx, *primary)
 	s.decisionAfter(ctx, dl, kept)
 	for _, ev := range extra {
 		s.recordAudit(ctx, ev)
