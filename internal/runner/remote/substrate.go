@@ -787,12 +787,30 @@ func (s *Substrate) replaceProxyAt(ctx context.Context, ref string, cfgJSON []by
 	if err := CheckProxySettings(c, runner.ProxySettingsOf(cfg)); err != nil {
 		return "", err
 	}
+	// llm_laptop_gateways is the organisation's placement input, kept in the stored config for a revive's placement:
+	// no runner or proxy reads it, and a runner or proxy before 0.12 refuses the key, so it never rides a replace.
+	if cfgJSON, err = withoutLaptopGateways(cfgJSON); err != nil {
+		return "", err
+	}
 	if judgedSendHook != nil {
 		judgedSendHook()
 	}
 	var res runnerwire.ReplaceProxyResult
 	err = sess.Call(ctx, runnerwire.MethodReplaceProxy, runnerwire.ReplaceProxyArgs{Ref: ref, CfgJSON: cfgJSON, PolicyGeneration: gen}, &res)
 	return res.ConfigSHA256, err
+}
+
+// withoutLaptopGateways is cfgJSON without its llm_laptop_gateways key, or cfgJSON itself when it has none.
+func withoutLaptopGateways(cfgJSON []byte) ([]byte, error) {
+	var data map[string]json.RawMessage
+	if err := json.Unmarshal(cfgJSON, &data); err != nil {
+		return nil, fmt.Errorf("remote: read the revived proxy config: %w", err)
+	}
+	if _, ok := data["llm_laptop_gateways"]; !ok {
+		return cfgJSON, nil
+	}
+	delete(data, "llm_laptop_gateways")
+	return json.Marshal(data)
 }
 
 func (s *Substrate) EnsureProxyImage(ctx context.Context) error {
