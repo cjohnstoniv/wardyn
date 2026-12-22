@@ -156,10 +156,26 @@ func (s *Server) queueAdmit(ctx context.Context, pool types.RunnerPool, e store.
 	// The launch keeps no model-provider choice, so an Azure-gated run is asked about with the default
 	// proxy envelope here; its create was asked with the Azure one, and the quota's admission decides.
 	// A run a registered runner may take is not asked (queueRoom.fitJudged).
-	if room.fitJudged() && s.runFit(ctx, types.RunPolicySpec{Resources: launch.Resources}, time.Duration(launch.LifetimeCapSec)*time.Second, false, false).refusal != "" {
-		return store.QueueVerdict{}, nil
+	if room.fitJudged() {
+		refused, err := s.queueFitRefuses(ctx, e.RunID, launch)
+		if err != nil {
+			return store.QueueVerdict{}, err
+		}
+		if refused {
+			return store.QueueVerdict{}, nil
+		}
 	}
 	return store.QueueVerdict{Admit: true, Runners: room.runners, Remotes: room.remotes, Needs: room.needs}, nil
+}
+
+// queueFitRefuses reports whether the quota cannot hold the waiting run, its proxied extras counted. A failed read
+// of the extras is an error, so the run keeps its place: it is never judged as a run with none.
+func (s *Server) queueFitRefuses(ctx context.Context, runID uuid.UUID, launch queuedLaunch) (bool, error) {
+	extras, err := s.dispatchContainers(ctx, runID)
+	if err != nil {
+		return false, fmt.Errorf("read the run's extra containers for the quota fit: %w", err)
+	}
+	return s.runFit(ctx, types.RunPolicySpec{Resources: launch.Resources}, time.Duration(launch.LifetimeCapSec)*time.Second, false, false, extras).refusal != "", nil
 }
 
 // keptRunnerWithdrawn reports whether the launch's drives are kept on an organisation runner that pool, by its

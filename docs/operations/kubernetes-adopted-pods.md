@@ -17,7 +17,7 @@
 | `TestAdoptionVAPRefusesUngatedPod` | A platform user's pod create is refused without the gate, without the ticket, with a node, or labelled as the namespace canary |
 | `TestAdoptionVAPRefusesDryRunUngated` | The same ungated create is refused as a dry run, which is how readiness proves the policy is bound and refusing |
 | `TestAdoptionVAPGateRemoval` | The platform cannot remove the gate; wardynd cannot remove it while changing a label or dropping another gate; wardynd removing only it is admitted |
-| `TestAdoptionVAPReleasedPodFrozen` | After release, a label, a `wardyn.dev/` annotation, a network attachment annotation, a container image or an init container image change is refused, and so is an ephemeral container or a resize |
+| `TestAdoptionVAPReleasedPodFrozen` | After release, a label, a `wardyn.dev/` annotation, a network attachment annotation, a container image or an init container image change is refused, and so is an ephemeral container, or a resize where `pods/resize` is served (skipped elsewhere) |
 | `TestAdoptionVAPNetworkPolicyOwner` | A platform user cannot create, change or delete a NetworkPolicy in the namespace |
 | `TestAdoptionReadinessOnKind` | The namespace reaches ready, canary included; without the Pod Security label it is not ready within 40 seconds, and it is ready again once the label returns |
 | `TestAdoptedPodEndToEnd` | A platform's pod is bound, released and started. Its proxy variables reach the run's proxy, which decides by the run's policy. Direct connections fail. `Wait` returns its exit code, and teardown leaves nothing of the run |

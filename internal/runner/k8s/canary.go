@@ -382,6 +382,12 @@ func (d *Driver) waitCanaryTerminal(ctx context.Context, ns, podName string, uid
 			watch = sandboxWatch{}
 			return false, nil
 		}
+		// The pod was read before the event reads: read it again, so a pod that started (or was replaced) in between
+		// is left to the next poll instead of ending the wait.
+		if cur, cerr := d.clientset.CoreV1().Pods(ns).Get(pollCtx, podName, metav1.GetOptions{}); cerr != nil || !canaryStillWithoutSandbox(cur, uid) {
+			watch = sandboxWatch{}
+			return false, nil
+		}
 		return false, fmt.Errorf("the canary pod could not start; the cluster keeps reporting FailedCreatePodSandBox for it (first seen %s ago, last %s ago) and the pod is not running, "+
 			"so the wait ended early: %s — the pod's sandbox was not created: check the RuntimeClass's handler and overhead and its nodes' capacity, or the pod network (CNI) setup on them",
 			at.Sub(watch.first).Round(time.Second), at.Sub(watch.lastAdvance).Round(time.Second), reason)
@@ -397,6 +403,20 @@ func (d *Driver) waitCanaryTerminal(ctx context.Context, ns, podName string, uid
 		return reachedRunning, 0, pollErr
 	}
 	return reachedRunning, exitCode, nil
+}
+
+// canaryStillWithoutSandbox reports whether pod is still the canary pod uid with no pod IP and its canary container
+// neither running nor terminated.
+func canaryStillWithoutSandbox(pod *corev1.Pod, uid k8stypes.UID) bool {
+	if pod.UID != uid || pod.Status.PodIP != "" {
+		return false
+	}
+	for _, cs := range pod.Status.ContainerStatuses {
+		if cs.Name == canaryContainerName && (cs.State.Running != nil || cs.State.Terminated != nil) {
+			return false
+		}
+	}
+	return true
 }
 
 // canaryResources: the canary only dials a TCP socket and exits, so a minimal fixed footprint suffices.

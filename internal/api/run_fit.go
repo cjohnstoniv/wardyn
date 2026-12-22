@@ -39,8 +39,8 @@ type runFitVerdict struct {
 // A run that waits for a slot (waits) is refused only when a quota could never hold it, whatever is
 // left: it may fit once other runs finish. Promotion asks again with the room left at that time.
 // enforced and machineKind choose the RuntimeClass the fit judges the agent pod under (fitClass).
-func (s *Server) refuseRunFit(w http.ResponseWriter, r *http.Request, spec types.RunPolicySpec, enforced types.ConfinementClass, machineKind string, lifetimeCap time.Duration, proxyAzure, waits bool) (warnings []string, refused bool) {
-	v := s.runFitAt(r.Context(), spec, fitClass(enforced, machineKind), lifetimeCap, proxyAzure, waits)
+func (s *Server) refuseRunFit(w http.ResponseWriter, r *http.Request, spec types.RunPolicySpec, enforced types.ConfinementClass, machineKind string, lifetimeCap time.Duration, proxyAzure, waits bool, extras []runner.ExtraContainer) (warnings []string, refused bool) {
+	v := s.runFitAt(r.Context(), spec, fitClass(enforced, machineKind), lifetimeCap, proxyAzure, waits, extras)
 	if v.refusal != "" {
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonNamespaceQuotaExceeded, v.refusal)
 		return nil, true
@@ -61,8 +61,9 @@ func (s *Server) runFitSpec(spec types.RunPolicySpec, md mainDrive) types.RunPol
 // unreadable quota: the quota is enforced when the run starts either way. lifetimeCap is the run's
 // own cap (zero for none): a run with a cap carries a pod deadline, which selects the Terminating
 // quota scope, so the fit answers for the scope the pods will land in. proxyAzure is a run whose proxy
-// carries an Azure route gate (runProxyAzure), which the drivers give more memory.
-func (s *Server) runFitAt(ctx context.Context, spec types.RunPolicySpec, class types.ConfinementClass, lifetimeCap time.Duration, proxyAzure, waits bool) runFitVerdict {
+// carries an Azure route gate (runProxyAzure), which the drivers give more memory. extras are the run's
+// extra containers: each proxied one is a pod of its own on Kubernetes (fitExtras).
+func (s *Server) runFitAt(ctx context.Context, spec types.RunPolicySpec, class types.ConfinementClass, lifetimeCap time.Duration, proxyAzure, waits bool, extras []runner.ExtraContainer) runFitVerdict {
 	fc, ok := s.cfg.Runner.(runner.FitChecker)
 	if !ok {
 		return runFitVerdict{}
@@ -70,6 +71,7 @@ func (s *Server) runFitAt(ctx context.Context, spec types.RunPolicySpec, class t
 	res := resourceLimitsToRunner(spec.Resources)
 	res.LifetimeCap, res.ProxyAzure = lifetimeCap, proxyAzure
 	res.ConfinementClass = class
+	res.ProxiedExtras = fitExtras(extras)
 	fit, err := fc.CheckFit(ctx, res)
 	if errors.Is(err, runner.ErrFitUnsupported) {
 		return runFitVerdict{}
@@ -82,8 +84,29 @@ func (s *Server) runFitAt(ctx context.Context, spec types.RunPolicySpec, class t
 
 // runFit is runFitAt with no barrier class: the queue's promotion asks with the default envelope, as it
 // does for the proxy, and the quota's admission decides (run_queue_promote.go).
-func (s *Server) runFit(ctx context.Context, spec types.RunPolicySpec, lifetimeCap time.Duration, proxyAzure, waits bool) runFitVerdict {
-	return s.runFitAt(ctx, spec, "", lifetimeCap, proxyAzure, waits)
+func (s *Server) runFit(ctx context.Context, spec types.RunPolicySpec, lifetimeCap time.Duration, proxyAzure, waits bool, extras []runner.ExtraContainer) runFitVerdict {
+	return s.runFitAt(ctx, spec, "", lifetimeCap, proxyAzure, waits, extras)
+}
+
+// fitExtras is the run's proxied extras as the fit check counts them: sizes and network only, never a name, image
+// or command (a command can carry a pasted secret, as an env value can).
+func fitExtras(cs []runner.ExtraContainer) []runner.ExtraContainer {
+	var out []runner.ExtraContainer
+	for _, c := range cs {
+		if c.Proxied() {
+			out = append(out, runner.ExtraContainer{CPUMillis: c.CPUMillis, MemoryMiB: c.MemoryMiB, Network: c.Network})
+		}
+	}
+	return out
+}
+
+// runnerExtraSizes is the extras create admitted, as fitExtras reads them.
+func runnerExtraSizes(cs []types.RunExtraContainer) []runner.ExtraContainer {
+	out := make([]runner.ExtraContainer, 0, len(cs))
+	for _, c := range cs {
+		out = append(out, runner.ExtraContainer{CPUMillis: int64(c.CPUMillis), MemoryMiB: int64(c.MemoryMiB), Network: c.Network})
+	}
+	return out
 }
 
 // fitClass is the class whose RuntimeClass the run's agent pod runs under: a VM is the CC3 pod, whatever

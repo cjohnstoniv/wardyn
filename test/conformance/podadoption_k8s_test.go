@@ -526,8 +526,7 @@ func TestAdoptionVAPReleasedPodFrozen(t *testing.T) {
 		if apierrors.IsNotFound(err) {
 			// This API server does not serve pods/resize (Kubernetes before 1.32 has no such subresource), so the request
 			// never reaches admission and there is nothing for the policy to refuse.
-			t.Logf("pods/resize is not served by this API server, so the request is not admitted either: %v", err)
-			return
+			t.Skipf("pods/resize is not served by this API server, so the request is not admitted either: %v", err)
 		}
 		asDecision(t, err, adDenyResize)
 	})
@@ -819,6 +818,18 @@ func TestAdoptedPodEndToEnd(t *testing.T) {
 	}
 	if got := section(log, "allowed"); strings.Contains(got, "policy:denied") || strings.Contains(got, "policy:default-deny") {
 		t.Errorf("the run's policy denied the allowed host %s:\n%s", adAllowed, got)
+	}
+	// The pod's answer alone proves nothing about the policy: the run's proxy must have logged a decision for the
+	// allowed host that only a policy allow reaches. adAllowed never resolves, so that is builtin:resolve-failed,
+	// which the proxy decides only after the policy let the host through; a resolving one would be policy:allowed.
+	allowed := false
+	for _, row := range proxiedExtraRows(ctx, t, a.cs, a.ns, id) {
+		if row.Request.Host == adAllowed && (row.Decision == "allow" && row.RuleSource == "policy:allowed" || row.Decision == "deny" && row.RuleSource == "builtin:resolve-failed") {
+			allowed = true
+		}
+	}
+	if !allowed {
+		t.Errorf("the run's proxy logged no decision past the policy for the allowed host %s (policy:allowed, or builtin:resolve-failed for a name that does not resolve)", adAllowed)
 	}
 	for _, ip := range strings.Fields(direct) {
 		if !strings.Contains(log, "direct="+ip+" blocked") {

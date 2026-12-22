@@ -691,7 +691,7 @@ func (s *Server) stepRunFit(f *runFold, rec *foldRecorder) bool {
 	}
 	var refused bool
 	f.fitWarnings, refused = s.refuseRunFit(f.w, f.r, s.runFitSpec(f.spec, f.mainDrive), f.enforced, f.req.MachineKind, time.Duration(f.end.capSec)*time.Second,
-		runProxyAzure(f.mpChoice, f.harnessChoices), f.queued)
+		runProxyAzure(f.mpChoice, f.harnessChoices), f.queued, runnerExtraSizes(f.containers))
 	return !refused
 }
 

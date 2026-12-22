@@ -712,6 +712,17 @@ func TestClassCanary_SandboxFailureThatDoesNotRecurDoesNotEndTheWait(t *testing.
 			}
 			return endsAt(sec(150), ip)(at)
 		}}},
+		// Reads 1-7 end the wait at 70 seconds; the pod read again after the read for the quote (at 80) is Running.
+		{"the pod starting during the reads of its events", sandboxScenario{step: sec(10), event: advancing(0),
+			status: func(at time.Duration) (corev1.PodStatus, bool) {
+				switch {
+				case at < sec(80):
+					return pendingPod(""), true
+				case at < sec(100):
+					return runningPod(), true
+				}
+				return corev1.PodStatus{}, false
+			}}},
 		{"one failed read of the events", sandboxScenario{step: sec(10), status: endsAt(sec(100), ""),
 			event: func(at time.Duration) (int32, time.Duration, bool, bool) {
 				count, last, _, _ := advancing(0)(at)

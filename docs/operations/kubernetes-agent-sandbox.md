@@ -102,7 +102,7 @@ kubectl get crd sandboxes.agents.x-k8s.io -o jsonpath='{.spec.versions[*].name} 
 | `agents.x-k8s.io/v1beta1` is served, but its resources cannot be read or include no `sandboxes` | Boot refuses and names the missing resource. |
 | `agents.x-k8s.io` also serves, or prefers, another version | Boot logs a warning naming the served and preferred versions, and goes on. A controller release that serves it is not supported. |
 | A platform template is set | Boot checks `extensions.agents.x-k8s.io` the same three ways, for `sandboxtemplates`. Without a template it never reads that group, so another version there raises nothing. |
-| The served schema does not know a field Wardyn writes | The `Sandbox` create is refused with the field's name, before any pod exists. The field is never dropped. |
+| The served schema does not know a field Wardyn writes | The `Sandbox` create is refused with the field's name, and the agent pod never starts. The run's proxy pod and other objects made before it are rolled back. The field is never dropped. |
 | The controller makes a pod other than the one asked for | The run refuses at start: [What the read-back proves](#what-the-read-back-proves). |
 | The controller reports a refused pod under another `Ready` reason | The run still refuses when no pod appears within `30s`, but without the controller's own words. |
 

@@ -6,8 +6,10 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -136,18 +138,18 @@ func TestJudgeFit_Sentences(t *testing.T) {
 
 func TestRunFit_RunnerWithoutAFitToCheckSaysNothing(t *testing.T) {
 	spec := types.RunPolicySpec{}
-	if v := (&Server{}).runFit(context.Background(), spec, 0, false, false); v.refusal != "" || v.warnings != nil {
+	if v := (&Server{}).runFit(context.Background(), spec, 0, false, false, nil); v.refusal != "" || v.warnings != nil {
 		t.Fatalf("nil runner: %+v", v)
 	}
-	if v := (&Server{cfg: Config{Runner: &fakeRunner{}}}).runFit(context.Background(), spec, 0, false, false); v.refusal != "" || v.warnings != nil {
+	if v := (&Server{cfg: Config{Runner: &fakeRunner{}}}).runFit(context.Background(), spec, 0, false, false, nil); v.refusal != "" || v.warnings != nil {
 		t.Fatalf("runner without a FitChecker: %+v", v)
 	}
 	unsupported := &fitRunner{fakeRunner: &fakeRunner{}, err: runner.ErrFitUnsupported}
-	if v := (&Server{cfg: Config{Runner: unsupported}}).runFit(context.Background(), spec, 0, false, false); v.refusal != "" || v.warnings != nil {
+	if v := (&Server{cfg: Config{Runner: unsupported}}).runFit(context.Background(), spec, 0, false, false, nil); v.refusal != "" || v.warnings != nil {
 		t.Fatalf("ErrFitUnsupported: %+v", v)
 	}
 	broken := &fitRunner{fakeRunner: &fakeRunner{}, err: context.DeadlineExceeded}
-	v := (&Server{cfg: Config{Runner: broken}}).runFit(context.Background(), spec, 0, false, false)
+	v := (&Server{cfg: Config{Runner: broken}}).runFit(context.Background(), spec, 0, false, false, nil)
 	if v.refusal != "" || len(v.warnings) != 1 || !strings.Contains(v.warnings[0], "(unavailable)") {
 		t.Fatalf("a failed check must be an advisory, never a refusal: %+v", v)
 	}
@@ -255,17 +257,40 @@ func TestCreateRun_QuotaBreachRefusesBeforeDispatch(t *testing.T) {
 	}
 }
 
+// TestQueueFitRefuses_CountsTheRunsProxiedExtras: promotion's fit check reads the waiting run's extras and asks about
+// its proxied ones, sizes only. A failed read is an error, so the run keeps its place, and the fit is not asked as if
+// the run had none.
+func TestQueueFitRefuses_CountsTheRunsProxiedExtras(t *testing.T) {
+	fr := &fitRunner{fakeRunner: &fakeRunner{}, fit: runner.Fit{Quotas: runner.ReadOK, Nodes: runner.ReadSkipped}}
+	s := &Server{cfg: Config{Runner: fr, Store: containersStore{err: errors.New("db down")}}}
+	if refused, err := s.queueFitRefuses(context.Background(), uuid.New(), queuedLaunch{}); err == nil || refused {
+		t.Fatalf("queueFitRefuses = %v, %v; want an error when the extras cannot be read", refused, err)
+	}
+	if fr.checks != 0 {
+		t.Errorf("the fit was asked %d times without the run's extras", fr.checks)
+	}
+	s.cfg.Store = containersStore{cs: []types.RunExtraContainer{
+		{Name: "db", Image: kernelImage, Command: []string{"serve"}, Network: types.ExtraNetworkProxied, CPUMillis: 200, MemoryMiB: 256},
+		{Name: "side", Image: kernelImage, CPUMillis: 100, MemoryMiB: 128},
+	}}
+	refused, err := s.queueFitRefuses(context.Background(), uuid.New(), queuedLaunch{})
+	want := []runner.ExtraContainer{{CPUMillis: 200, MemoryMiB: 256, Network: types.ExtraNetworkProxied}}
+	if err != nil || refused || !reflect.DeepEqual(fr.asked.ProxiedExtras, want) {
+		t.Errorf("queueFitRefuses = %v, %v, asked about %+v; want the proxied extra's size alone", refused, err, fr.asked.ProxiedExtras)
+	}
+}
+
 // TestRunFit_AsksAboutTheRunsLifetimeCap: the substrate is told the run's own lifetime cap
 // (zero for none), because a run with a cap carries a pod deadline and lands in a different
 // quota scope.
 func TestRunFit_AsksAboutTheRunsLifetimeCap(t *testing.T) {
 	fr := &fitRunner{fakeRunner: &fakeRunner{}, fit: runner.Fit{Quotas: runner.ReadOK, Nodes: runner.ReadSkipped}}
 	s := &Server{cfg: Config{Runner: fr}}
-	s.runFit(context.Background(), types.RunPolicySpec{}, 3*time.Hour, false, false)
+	s.runFit(context.Background(), types.RunPolicySpec{}, 3*time.Hour, false, false, nil)
 	if fr.asked.LifetimeCap != 3*time.Hour {
 		t.Errorf("fit asked about a cap of %v, want 3h", fr.asked.LifetimeCap)
 	}
-	s.runFit(context.Background(), types.RunPolicySpec{}, 0, false, false)
+	s.runFit(context.Background(), types.RunPolicySpec{}, 0, false, false, nil)
 	if fr.asked.LifetimeCap != 0 {
 		t.Errorf("fit asked about a cap of %v for a run with none, want 0", fr.asked.LifetimeCap)
 	}
@@ -301,7 +326,7 @@ func TestJudgeFit_WaitingRunOverAZeroHardLimitIsRefused(t *testing.T) {
 func TestRunFit_AsksAboutAnAzureGatedProxy(t *testing.T) {
 	fr := &fitRunner{fakeRunner: &fakeRunner{}, fit: runner.Fit{Quotas: runner.ReadOK, Nodes: runner.ReadSkipped}}
 	s := &Server{cfg: Config{Runner: fr}}
-	s.runFit(context.Background(), types.RunPolicySpec{}, 0, true, false)
+	s.runFit(context.Background(), types.RunPolicySpec{}, 0, true, false, nil)
 	if !fr.asked.ProxyAzure {
 		t.Error("the fit was not told the run's proxy is Azure-gated")
 	}
@@ -347,7 +372,7 @@ func TestRunFit_PassesTheEnforcedClass(t *testing.T) {
 			fr := &fitRunner{fakeRunner: &fakeRunner{}, fit: runner.Fit{Quotas: runner.ReadOK, Nodes: runner.ReadSkipped}}
 			s := &Server{cfg: Config{Runner: fr}}
 			w, r := httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil)
-			if _, refused := s.refuseRunFit(w, r, types.RunPolicySpec{}, tc.enforced, tc.machine, 0, false, false); refused {
+			if _, refused := s.refuseRunFit(w, r, types.RunPolicySpec{}, tc.enforced, tc.machine, 0, false, false, nil); refused {
 				t.Fatalf("refused: %s", w.Body)
 			}
 			if fr.asked.ConfinementClass != tc.want {
@@ -356,7 +381,7 @@ func TestRunFit_PassesTheEnforcedClass(t *testing.T) {
 		})
 	}
 	fr := &fitRunner{fakeRunner: &fakeRunner{}, fit: runner.Fit{Quotas: runner.ReadOK, Nodes: runner.ReadSkipped}}
-	(&Server{cfg: Config{Runner: fr}}).runFit(context.Background(), types.RunPolicySpec{}, 0, false, false)
+	(&Server{cfg: Config{Runner: fr}}).runFit(context.Background(), types.RunPolicySpec{}, 0, false, false, nil)
 	if fr.asked.ConfinementClass != "" {
 		t.Errorf("runFit asked about class %q, want none", fr.asked.ConfinementClass)
 	}

@@ -43,12 +43,20 @@ type podDemand struct {
 	placement Placement
 }
 
-// runPods is the run's two pods as the quota and the scheduler see them: the agent pod (its requests and
+// runPods is the run's pods as the quota and the scheduler see them: the agent pod (its requests and
 // limits, the ratio applied, with its RuntimeClass's fixed overhead) on the placement RuntimeClass
 // admission gives it, and the proxy pod, sized as CreateSandbox sizes it, on the runner's placement.
-// Counting the agent alone would under-count every run by the proxy's envelope.
+// Counting the agent alone would under-count every run by the proxy's envelope. Each proxied extra
+// (res.ProxiedExtras) is a pod of its own, carved from the agent's size as CreateSandbox carves it
+// (agentResources, extraSizes), on the agent's placement and overhead, with its own Service; the first
+// also carries the run's two extra NetworkPolicies.
 func (d *Driver) runPods(ctx context.Context, res runner.Resources) ([]podDemand, error) {
-	agent, proxy := resourceRequirements(res), proxyResources(res.ProxyAzure)
+	run := runner.SandboxSpec{Resources: res, Containers: res.ProxiedExtras}
+	agentRes, err := agentResources(run)
+	if err != nil {
+		return nil, err
+	}
+	agent, proxy := resourceRequirements(agentRes), proxyResources(res.ProxyAzure)
 	pc, term := d.placement.PriorityClassName, activeDeadline(res.LifetimeCap) != nil
 	ap, err := d.classPlacement(ctx, res.ConfinementClass)
 	if err != nil {
@@ -59,10 +67,20 @@ func (d *Driver) runPods(ctx context.Context, res runner.Resources) ([]podDemand
 	if d.makesRunService() {
 		services = 1
 	}
-	return []podDemand{
+	pods := []podDemand{
 		{requests: req, limits: lim, priorityClass: pc, terminating: term, secrets: 1, networkPolicies: 2, services: services, placement: ap.Placement},
 		{requests: proxy.Requests, limits: proxy.Limits, priorityClass: pc, terminating: term, placement: d.placement},
-	}, nil
+	}
+	for i, size := range extraSizes(run) {
+		x := resourceRequirements(size)
+		xreq, xlim := withOverhead(x.Requests, x.Limits, ap.overhead)
+		var policies int64
+		if i == 0 {
+			policies = 2 // the run's two extra policies (ReserveExtraRoutes)
+		}
+		pods = append(pods, podDemand{requests: xreq, limits: xlim, priorityClass: pc, terminating: term, networkPolicies: policies, services: 1, placement: ap.Placement})
+	}
+	return pods, nil
 }
 
 // CheckFit implements runner.FitChecker. The quota half is a refusal's evidence (the caller
@@ -72,7 +90,8 @@ func (d *Driver) CheckFit(ctx context.Context, res runner.Resources) (runner.Fit
 	defer cancel()
 	pods, err := d.runPods(ctx, res)
 	if err != nil {
-		// The class could not be read: the quota half is unknown and the node half skipped, never a refusal.
+		// The class could not be read, or the extras do not fit the run's size: the quota half is unknown and
+		// the node half skipped, never a refusal.
 		return runner.Fit{Quotas: readState(err), Nodes: runner.ReadSkipped}, nil
 	}
 	fit := runner.Fit{Nodes: runner.ReadSkipped}
