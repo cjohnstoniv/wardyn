@@ -411,6 +411,66 @@ func TestTreeLedgerSaturates(t *testing.T) {
 	}
 }
 
+// A first run older than the ledger (child runs came with it) has usage the ledger never added: the row starts from
+// that usage when it is made, by a later usage row of the tree or by a child's budget, and only then.
+func TestTreeLedgerStartsFromUsageStoredBeforeIt(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	ctx := context.Background()
+	st := store.NewPG(pool)
+	store1 := func(t *testing.T, runID uuid.UUID, u egress.ModelUsage) {
+		t.Helper()
+		if ok, err := st.InsertModelUsage(ctx, runID, u, "", time.Now(), ""); err != nil || !ok {
+			t.Fatalf("InsertModelUsage: %v %v", ok, err)
+		}
+	}
+	// older is a first run whose rows were stored before its tree had a ledger row.
+	older := func(t *testing.T, rows ...egress.ModelUsage) types.AgentRun {
+		t.Helper()
+		root := persistRun(t, ctx, pool, newRun(types.RunRunning))
+		for _, u := range rows {
+			store1(t, root.ID, u)
+		}
+		retentionExec(t, pool, `DELETE FROM run_tree_model_tokens WHERE root_run_id = $1`, root.ID)
+		return root
+	}
+	t.Run("a child's usage", func(t *testing.T) {
+		// 800 for openai, whose cache counts are not charged, and 110 for anthropic, whose are.
+		root := older(t, treeUsage("openai", "counted", "", 500, 300, 40, 40), treeUsage("anthropic", "counted", "", 100, 0, 7, 3))
+		child := persistRun(t, ctx, pool, childOf(root, types.RunRunning))
+		store1(t, child.ID, treeUsage("openai", "counted", "", 300, 0, 0, 0))
+		if tokens, exhausted := ledger(t, st, root.ID); tokens != 1210 || exhausted {
+			t.Fatalf("the first run's 910 and the child's 300: %d %v, want 1210 false", tokens, exhausted)
+		}
+		store1(t, child.ID, treeUsage("openai", "counted", "", 5, 0, 0, 0))
+		if tokens, _ := ledger(t, st, root.ID); tokens != 1215 {
+			t.Fatalf("a second child row: %d, want 1215 (the first run's usage counted once)", tokens)
+		}
+	})
+	t.Run("a child's budget", func(t *testing.T) {
+		root := older(t, treeUsage("openai", "counted", "", 900, 0, 0, 0))
+		for _, maxTokens := range []int64{1000, 2000} {
+			if err := st.SetRunTreeRootMax(ctx, root.ID, maxTokens); err != nil {
+				t.Fatal(err)
+			}
+			if tokens, exhausted := ledger(t, st, root.ID); tokens != 900 || exhausted {
+				t.Fatalf("budget %d kept: %d %v, want 900 false", maxTokens, tokens, exhausted)
+			}
+		}
+		child := persistRun(t, ctx, pool, childOf(root, types.RunRunning))
+		store1(t, child.ID, treeUsage("openai", "counted", "", 200, 0, 0, 0))
+		if tokens, _ := ledger(t, st, root.ID); tokens != 1100 {
+			t.Fatalf("a child row after the budget: %d, want 1100", tokens)
+		}
+	})
+	t.Run("an uncounted row", func(t *testing.T) {
+		root := older(t, treeUsage("openai", "uncounted", "no_usage", 0, 0, 0, 0))
+		store1(t, root.ID, treeUsage("openai", "counted", "", 10, 0, 0, 0))
+		if tokens, exhausted := ledger(t, st, root.ID); tokens != 10 || !exhausted {
+			t.Fatalf("an older uncounted row: %d %v, want 10 true", tokens, exhausted)
+		}
+	})
+}
+
 func TestTreeLedgerOnSpoolReplay(t *testing.T) {
 	_, st, rn, run, row := spoolPGFixture(t)
 	ctx := context.Background()

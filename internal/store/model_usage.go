@@ -99,13 +99,28 @@ const insertModelUsageSQL = `WITH ins AS (
 	RETURNING run_id
 ), tree AS (
 	INSERT INTO run_tree_model_tokens (root_run_id, tokens, exhausted)
-	SELECT COALESCE(r.root_run_id, r.id), $16, $17 FROM ins JOIN agent_runs r ON r.id = ins.run_id
+	SELECT t.root, LEAST(b.tokens::numeric + $16::bigint, 9223372036854775807)::bigint, b.exhausted OR $17::boolean
+	FROM (SELECT COALESCE(r.root_run_id, r.id) AS root FROM ins JOIN agent_runs r ON r.id = ins.run_id) t
+	CROSS JOIN LATERAL (` + treeBaselineSQL + `) b
 	ON CONFLICT (root_run_id) DO UPDATE SET
-		tokens = CASE WHEN run_tree_model_tokens.tokens > 9223372036854775807 - EXCLUDED.tokens
-			THEN 9223372036854775807 ELSE run_tree_model_tokens.tokens + EXCLUDED.tokens END,
-		exhausted = run_tree_model_tokens.exhausted OR EXCLUDED.exhausted
+		tokens = CASE WHEN run_tree_model_tokens.tokens > 9223372036854775807 - $16::bigint
+			THEN 9223372036854775807 ELSE run_tree_model_tokens.tokens + $16::bigint END,
+		exhausted = run_tree_model_tokens.exhausted OR $17::boolean
 )
 SELECT count(*) FROM ins`
+
+// treeBaselineSQL is the charge a tree's ledger row starts from, for the tree whose first run is t.root: the usage the
+// tree's runs stored before the row was made, which only a first run older than the ledger has (child runs came with
+// it). It reads nothing once the row exists, so that usage is counted once, and a row an update adds counts only
+// itself. The charge is treeCharge's, row by row: input and output, the cache counts too for anthropic and bedrock
+// (modelusage.BudgetTokens), and an uncounted or partial row ends the budget.
+const treeBaselineSQL = `SELECT LEAST(COALESCE(sum(u.input_tokens::numeric + u.output_tokens
+		+ CASE WHEN u.vendor IN ('anthropic', 'bedrock') THEN u.cache_read_tokens::numeric + u.cache_write_tokens ELSE 0 END), 0),
+		9223372036854775807)::bigint AS tokens,
+		COALESCE(bool_or(u.state IN ('uncounted', 'partial')), false) AS exhausted
+	FROM agent_runs a JOIN run_model_usage u ON u.run_id = a.id
+	WHERE (a.id = t.root OR a.root_run_id = t.root)
+		AND NOT EXISTS (SELECT 1 FROM run_tree_model_tokens l WHERE l.root_run_id = t.root)`
 
 // treeCharge is what a stored usage row adds to its tree's ledger: the tokens a model budget charges for it,
 // and whether it ends the tree's token budget, by the rule the control plane charges a run's budget with: an
