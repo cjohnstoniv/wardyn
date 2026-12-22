@@ -269,7 +269,7 @@ func TestAgentResources(t *testing.T) {
 	run := runner.Resources{CPUMillis: 1000, MemoryMiB: 1024, DiskMiB: 64}
 
 	got, err := agentResources(runner.SandboxSpec{Resources: run})
-	if err != nil || got != run {
+	if err != nil || !reflect.DeepEqual(got, run) {
 		t.Fatalf("no extras: %+v, %v; want spec.Resources unchanged", got, err)
 	}
 	got, err = agentResources(runner.SandboxSpec{Resources: run, Containers: []runner.ExtraContainer{extra(750, 768)}})

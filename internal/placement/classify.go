@@ -113,6 +113,7 @@ var Table = []Entry{
 	{Struct: StructSandboxSpec, Field: "ConfinementClass", Class: ClassExempt, Rule: RuleExempt},
 	{Struct: StructSandboxSpec, Field: "Resources", Class: ClassExempt, Rule: RuleExempt, Variant: "checked against the advertised capacity"},
 	{Struct: StructSandboxSpec, Field: "Resources", Path: "GPU", Class: ClassExempt, Rule: RuleRefuse, Reason: ReasonPlacementCapability, Variant: "a GPU kind, no credential: a GPU is handed in only by the organisation's own executor, and no runner is bound a GPU run, so a set one is refused"},
+	{Struct: StructSandboxSpec, Field: "Resources", Path: "ProxiedExtras", Class: ClassExempt, Rule: RuleExempt, Variant: "server-only fit input: json:\"-\", so it is never sent to a runner; it carries only sizes, no credential"},
 	{Struct: StructSandboxSpec, Field: "KernelEnforce", Class: ClassExempt, Rule: RuleExempt, Variant: "a boolean, no credential: only the server's own Kubernetes driver honours it and dispatch refuses the run on any other target, so no runner is sent it"},
 	{Struct: StructSandboxSpec, Field: "Interactive", Class: ClassExempt, Rule: RuleExempt},
 	{Struct: StructSandboxSpec, Field: "DesktopSignins", Class: ClassExempt, Rule: RuleRefuse, Reason: ReasonPlacementCapability, Variant: "a boolean, no credential: it mounts the person's sign-in store, a tmpfs. Sign-ins run on the organisation's own Docker runner only (signinTarget gives a runner or pool run none), so a set one is refused"},

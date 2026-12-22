@@ -5,6 +5,7 @@ package runnerwire
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -28,7 +29,7 @@ func TestSandboxResourcesWireGolden(t *testing.T) {
 	if err := json.Unmarshal([]byte(golden), &back); err != nil {
 		t.Fatal(err)
 	}
-	if back != want {
+	if !reflect.DeepEqual(back, want) {
 		t.Fatalf("round trip = %+v, want %+v", back, want)
 	}
 	// And inside the call: a spec's resources ride CreateSandboxArgs under the same names.
