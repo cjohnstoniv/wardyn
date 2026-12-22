@@ -1484,7 +1484,7 @@ These are emitted by background sweepers, not request handlers — `ActorType` i
 
 **Retained in the clear, and why.**
 
-- Every `reason` not in the table above is a machine code a SIEM rule and the console classify on (a refusal, a lifecycle cause).
+- Other `reason` fields are mostly machine codes a SIEM rule and the console classify on (a refusal, a lifecycle cause); `takeover.request` keeps the agent's own words, which it wrote, not a person.
 - Every `note` is a fixed sentence the daemon wrote (`run.ceiling.reassert`, only when it acted; also `run.dispatch`, `run.interactive.start`, `run.git_pat.drop`, `run.ssh.drop`, `credential.revoke`).
 - `task` on `run.record.start` and `workspace.record` is the import step's own task key, not a prompt.
 - `email` on `site_config.write` is a field *name* inside `policy_help_fields`, never a value.
