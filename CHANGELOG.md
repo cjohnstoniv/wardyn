@@ -14,6 +14,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Fixed
 
 - A tree's model token ledger now counts the tokens its first run spent before the ledger existed together with what its runs spent since. Migration `0715_run_tree_ledger_reconcile` raises each ledger that 0.12.0-rc.1 to rc.4 made to the usage its tree's runs keep, counting each call once and never lowering a ledger; a ledger made later, or a child run's start, counts that usage the same way.
+- A run created with `client` or `environment`, or a child run that inherits them, is refused with `503` `run_context_peer_too_old` and `Retry-After: 60` while a server older than 0.12.0-rc.1 is connected to the database, since that release does not erase them, and with `503` `run_context_peers_unreadable` while the connected servers' releases cannot be read. A run that carries neither is not affected.
+- A build's `run.build` success rows now name a workspace's saved base image as its failure rows do, instead of the reference, and leave out the build record while keeping its `record_sha256`.
 
 ### Corrections to the 0.12.0-rc.1 notes
 
