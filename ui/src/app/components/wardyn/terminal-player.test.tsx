@@ -169,6 +169,20 @@ describe("TerminalPlayer", () => {
       click.mockRestore();
     });
 
+    it("with no whole line shown still says so, builds no player, and downloads the full recording", async () => {
+      const blobs = clicked();
+      getFullCast.mockResolvedValue("FULL CAST");
+      const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+      render(<TerminalPlayer recording={{ ...rec(), cast: "", events: [], truncated: true }} />);
+      expect(screen.getAllByText(notice)).toHaveLength(1);
+      expect(screen.getByText("first 0 events")).toBeInTheDocument();
+      expect(AsciinemaPlayer.create).not.toHaveBeenCalled();
+      await userEvent.click(screen.getByRole("button", { name: "Download recording (.cast)" }));
+      await waitFor(() => expect(click).toHaveBeenCalled());
+      expect(await blobs[0].text()).toBe("FULL CAST");
+      click.mockRestore();
+    });
+
     it("downloads a whole recording from memory without another request", async () => {
       const blobs = clicked();
       getFullCast.mockReset();

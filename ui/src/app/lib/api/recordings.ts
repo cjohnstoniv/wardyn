@@ -78,7 +78,9 @@ async function fetchCast(runId: string, key: string): Promise<string | undefined
 }
 
 // The same fetch, read at most CAST_PREVIEW_BYTES: past that the stream is cancelled and the text is cut back to its last
-// whole line, so what is kept is still asciicast lines. The cut is made on bytes, so no character is split.
+// whole line, so what is kept is still asciicast lines. The cut is made on bytes, so no character is split. No more than
+// the cap is ever kept: a chunk that crosses it is trimmed to what is left, so one huge chunk is not copied whole. A
+// capped prefix with no whole line yields empty text (truncated), which shows no events.
 async function fetchCastPreview(runId: string, key: string): Promise<{ text: string; truncated: boolean } | undefined> {
   const res = await openCast(runId, key);
   if (!res) return undefined;
@@ -90,19 +92,22 @@ async function fetchCastPreview(runId: string, key: string): Promise<{ text: str
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      chunks.push(value);
-      total += value.length;
-      if (total > CAST_PREVIEW_BYTES) {
+      const room = CAST_PREVIEW_BYTES - total;
+      if (value.length > room) {
+        chunks.push(value.subarray(0, room));
+        total += room;
         truncated = true;
         await reader.cancel();
         break;
       }
+      chunks.push(value);
+      total += value.length;
     }
   } else {
     const all = new Uint8Array(await res.arrayBuffer());
-    chunks.push(all);
-    total = all.length;
-    truncated = total > CAST_PREVIEW_BYTES;
+    truncated = all.length > CAST_PREVIEW_BYTES;
+    total = Math.min(all.length, CAST_PREVIEW_BYTES);
+    chunks.push(all.subarray(0, total));
   }
   const bytes = new Uint8Array(total);
   let at = 0;
@@ -113,10 +118,10 @@ async function fetchCastPreview(runId: string, key: string): Promise<{ text: str
   let end = total;
   if (truncated) {
     const nl = bytes.lastIndexOf(10, CAST_PREVIEW_BYTES - 1);
-    end = nl >= 0 ? nl + 1 : CAST_PREVIEW_BYTES;
+    end = nl >= 0 ? nl + 1 : 0;
   }
   const text = new TextDecoder().decode(bytes.subarray(0, end));
-  if (!text.trim()) return undefined;
+  if (!truncated && !text.trim()) return undefined;
   return { text, truncated };
 }
 

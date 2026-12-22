@@ -181,6 +181,37 @@ describe("recordings.getRecording — the preview cap", () => {
     expect(pulls).toBeLessThan(Math.ceil(CAST_PREVIEW_BYTES / chunk.length) + 5);
   });
 
+  it("keeps no more than the cap from one huge chunk, and cancels", async () => {
+    const big = new TextEncoder().encode(line(1).repeat(Math.ceil((20 * 1024 * 1024) / line(1).length) + 1));
+    expect(big.length).toBeGreaterThanOrEqual(20 * 1024 * 1024);
+    const cancel = vi.fn();
+    const stream = new ReadableStream<Uint8Array>({
+      start: (c) => c.enqueue(big),
+      cancel,
+    });
+    fetchMock.mockResolvedValueOnce(new Response(stream, { status: 200 }));
+    // Bytes copied into the retained buffer: never the whole 20 MiB chunk.
+    const set = vi.spyOn(Uint8Array.prototype, "set");
+    const rec = await recordings.getRecording("run-1");
+    const copied = set.mock.calls.reduce((n, c) => n + (c[0] as ArrayLike<number>).length, 0);
+    set.mockRestore();
+    expect(copied).toBeLessThanOrEqual(CAST_PREVIEW_BYTES);
+    expect(rec!.truncated).toBe(true);
+    expect(new TextEncoder().encode(rec!.cast).length).toBeLessThanOrEqual(CAST_PREVIEW_BYTES);
+    expect(rec!.cast.endsWith("\n")).toBe(true);
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows no event when the capped prefix holds no whole line, but still flags it truncated", async () => {
+    const noNewline = "x".repeat(CAST_PREVIEW_BYTES + 1000);
+    fetchMock.mockResolvedValueOnce(new Response(noNewline, { status: 200 }));
+    const rec = await recordings.getRecording("run-1");
+    expect(rec).toBeDefined();
+    expect(rec!.truncated).toBe(true);
+    expect(rec!.cast).toBe("");
+    expect(rec!.events).toEqual([]);
+  });
+
   it("getFullCast reads the whole cast, never the capped preview", async () => {
     const cast = castOf(Math.ceil(CAST_PREVIEW_BYTES / 1000) + 200);
     fetchMock.mockResolvedValueOnce(new Response(cast, { status: 200 }));
