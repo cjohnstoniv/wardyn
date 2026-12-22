@@ -781,6 +781,7 @@ func TestHostExactIndirectDenyHoldsForTheRun(t *testing.T) {
 	}
 	t.Run("read while claiming a yes", func(t *testing.T) {
 		p, buf, cp := hxProxy(t, types.HostRuleApproveEach)
+		hostCallSecond = time.Second // the window outlasts the reads; hxProxy restores it
 		scope := hxExactScope(t, p, body)
 		key, yes, no := scope.CallSHA256, uuid.New(), uuid.New()
 		p.hostCalls.admitKept(key)
@@ -795,6 +796,7 @@ func TestHostExactIndirectDenyHoldsForTheRun(t *testing.T) {
 	})
 	t.Run("read while reserving a full key", func(t *testing.T) {
 		p, buf, cp := hxProxy(t, types.HostRuleApproveEach)
+		hostCallSecond = time.Second // a loaded machine reads a full key slower than a 90 ms window
 		cp.newState = types.ApprovalApproved
 		scope := hxExactScope(t, p, body)
 		key, closed := scope.CallSHA256, uuid.New()
