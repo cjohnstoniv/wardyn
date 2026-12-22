@@ -506,12 +506,13 @@ helm install wardyn oci://ghcr.io/cjohnstoniv/charts/wardyn --version "$WARDYN_V
     - `<hash>` is the first 8 characters of the SHA-256 of `<namespace>/<fullname>`. Namespace `a-b` with release `c` and namespace `a` with release `b-c` therefore get different names.
     - The readable `<namespace>-<fullname>` part is cut so the whole name stays within 63 characters, and the suffix is kept whole. The adoption names cut that part to 32 characters.
     - A name you set in `k8s.warmPoolPriorityClass.name` is kept as written.
-  - **Upgrade note.** Helm creates the new names and prunes the old in one revision, so the old policies enforce until the new ones exist. A script that selects a policy by its full name needs the new one; the label `app.kubernetes.io/part-of=wardyn` still selects them.
+  - **Upgrade note.** Helm creates the new names and stops rendering the old in one revision, so the old policies can enforce until the new ones exist. A script that selects a policy by its full name needs the new one; the label `app.kubernetes.io/part-of=wardyn` still selects them.
   - The adoption names keep one prefix, `WARDYN_K8S_ADOPTION_POLICY_PREFIX`, which the chart now sets to `<namespace>-<fullname>-<hash>`. Until the Deployment has rolled, the old wardynd reads names Helm has pruned, so a governed namespace reads not ready; the new policies still hold its pods.
-  - **Upgrading from 0.12.0-rc.1 through rc.4.** Every name above, and the RuntimeClass ClusterRole and its binding, changes on upgrade, because the hash is new. Nothing in the chart's values changes.
-    - Before: nothing to do. During: run `helm upgrade` as usual; it creates the new objects and the Deployment rolls with the new `WARDYN_K8S_ADOPTION_POLICY_PREFIX`.
-    - After: list the objects with `kubectl get validatingadmissionpolicy,validatingadmissionpolicybinding,priorityclass,clusterrole,clusterrolebinding -l app.kubernetes.io/part-of=wardyn`. Other releases' objects share the label, so read the names.
-    - Then delete any object of this release whose name has no hash, once the new ones are listed.
+  - **Upgrading from 0.12.0-rc.1 through rc.4.** The generated names above, and the RuntimeClass ClusterRole and binding, change on upgrade, including names rc.1 to rc.4 already cut with a hash. A name you set, such as `k8s.warmPoolPriorityClass.name`, keeps its name. Nothing in the chart's values changes.
+    - Before upgrading, save the release's cluster-scoped objects (needs `yq` v4): `helm get manifest <release> -n <ns> | yq -N 'select(.kind == "ValidatingAdmissionPolicy" or .kind == "ValidatingAdmissionPolicyBinding" or .kind == "PriorityClass" or .kind == "ClusterRole" or .kind == "ClusterRoleBinding") | .kind + "/" + .metadata.name' | sort > old.txt`.
+    - Run `helm upgrade` as usual, make the same listing into `new.txt`, and read `comm -23 old.txt new.txt`. Only entries in `old.txt` and not in `new.txt` can be leftovers.
+    - Never judge an object by whether its name has a hash. Delete a leftover only if `kubectl get <kind> <name> -o jsonpath='{.metadata.annotations}'` shows `meta.helm.sh/release-name` and `meta.helm.sh/release-namespace` naming this release and namespace.
+    - Helm sets those two annotations when it installs an object, and the chart's templates do not. An object without them is not this release's: leave it. One already gone needs nothing.
   - Placeholder pods already running keep the old class name and their priority until wardynd replaces them. Until the Deployment has rolled, the old wardynd's placeholder creates are refused once Helm has pruned the old class.
 
 ### SPIRE identity (`spire.enabled`)

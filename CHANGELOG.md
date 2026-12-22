@@ -13,7 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Before you upgrade
 
-- **Helm chart: from 0.12.0-rc.1 through rc.4, every cluster-scoped name gets a hash on upgrade.** The admission policies and bindings, the warm-pool PriorityClass, and the RuntimeClass ClusterRole and binding are now named `<namespace>-<fullname>-<hash>-<suffix>`, where `<hash>` is the first 8 characters of the SHA-256 of `<namespace>/<fullname>`, and `WARDYN_K8S_ADOPTION_POLICY_PREFIX` and the ClusterRole's `resourceNames` follow. Namespace `a-b` with release `c` and namespace `a` with release `b-c` used to render the same names. A name you set in `k8s.warmPoolPriorityClass.name` is kept. After `helm upgrade`, check that no object under an old name remains, and delete any that does. See the chart README's upgrade note.
+- **Helm chart: from 0.12.0-rc.1 through rc.4, the generated cluster-scoped names change on upgrade.** The admission policies and bindings, the warm-pool PriorityClass, and the RuntimeClass ClusterRole and binding are now named `<namespace>-<fullname>-<hash>-<suffix>`, where `<hash>` is the first 8 characters of the SHA-256 of `<namespace>/<fullname>`, and `WARDYN_K8S_ADOPTION_POLICY_PREFIX` and the ClusterRole's `resourceNames` follow. Namespace `a-b` with release `c` and namespace `a` with release `b-c` used to render the same names. A name you set in `k8s.warmPoolPriorityClass.name` keeps that name. Before upgrading, save the release's cluster-scoped object list from `helm get manifest`, and compare it with the new one afterwards. See the chart README's upgrade note.
 
 ### Corrections to the 0.11.3 notes
 
