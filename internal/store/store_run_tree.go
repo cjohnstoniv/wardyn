@@ -189,14 +189,26 @@ func (s PG) RunTreeLedger(ctx context.Context, root uuid.UUID) (int64, bool, err
 }
 
 // SetRunTreeRootMax — see RunTrees. The usage insert's upsert leaves the column alone, so a row made by usage first
-// is filled here, and a row made here starts from the usage the tree stored before it (treeBaselineSQL).
+// is filled here. The row's tokens are raised, never lowered, to the charge of every usage row the tree keeps
+// (treeUsageSQL): a row made here starts from the usage stored before it, and a row an older release made at 0 for a
+// first run that spent before the ledger existed is made whole. The row is locked first, so a usage row stored
+// meanwhile either is in that charge or adds itself after it, and no token counts twice.
 func (s PG) SetRunTreeRootMax(ctx context.Context, root uuid.UUID, maxTokens int64) error {
 	if maxTokens <= 0 {
 		return fmt.Errorf("store: keep the run tree's token budget: %d is not above 0", maxTokens)
 	}
-	if _, err := s.Pool.Exec(ctx, `INSERT INTO run_tree_model_tokens (root_run_id, root_max_tokens, tokens, exhausted)
-		SELECT t.root, $2::bigint, b.tokens, b.exhausted FROM (SELECT $1::uuid AS root) t CROSS JOIN LATERAL (`+treeBaselineSQL+`) b
-		ON CONFLICT (root_run_id) DO UPDATE SET root_max_tokens = EXCLUDED.root_max_tokens`, root, maxTokens); err != nil {
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM run_tree_model_tokens WHERE root_run_id = $1 FOR UPDATE`, root); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO run_tree_model_tokens (root_run_id, root_max_tokens, tokens, exhausted)
+			SELECT t.root, $2::bigint, b.tokens, b.exhausted FROM (SELECT $1::uuid AS root) t CROSS JOIN LATERAL (`+treeUsageSQL+`) b
+			ON CONFLICT (root_run_id) DO UPDATE SET root_max_tokens = EXCLUDED.root_max_tokens,
+				tokens = GREATEST(run_tree_model_tokens.tokens, EXCLUDED.tokens),
+				exhausted = run_tree_model_tokens.exhausted OR EXCLUDED.exhausted`, root, maxTokens)
+		return err
+	})
+	if err != nil {
 		return fmt.Errorf("store: keep the run tree's token budget: %w", err)
 	}
 	return nil

@@ -109,17 +109,20 @@ const insertModelUsageSQL = `WITH ins AS (
 )
 SELECT count(*) FROM ins`
 
-// treeBaselineSQL is the charge a tree's ledger row starts from, for the tree whose first run is t.root: the usage the
-// tree's runs stored before the row was made, which only a first run older than the ledger has (child runs came with
-// it). It reads nothing once the row exists, so that usage is counted once, and a row an update adds counts only
-// itself. The charge is treeCharge's, row by row: input and output, the cache counts too for anthropic and bedrock
+// treeUsageSQL is the charge of every usage row the runs of the tree whose first run is t.root keep: each row once,
+// as treeCharge charges it: input and output, the cache counts too for anthropic and bedrock
 // (modelusage.BudgetTokens), and an uncounted or partial row ends the budget.
-const treeBaselineSQL = `SELECT LEAST(COALESCE(sum(u.input_tokens::numeric + u.output_tokens
+const treeUsageSQL = `SELECT LEAST(COALESCE(sum(u.input_tokens::numeric + u.output_tokens
 		+ CASE WHEN u.vendor IN ('anthropic', 'bedrock') THEN u.cache_read_tokens::numeric + u.cache_write_tokens ELSE 0 END), 0),
 		9223372036854775807)::bigint AS tokens,
 		COALESCE(bool_or(u.state IN ('uncounted', 'partial')), false) AS exhausted
 	FROM agent_runs a JOIN run_model_usage u ON u.run_id = a.id
-	WHERE (a.id = t.root OR a.root_run_id = t.root)
+	WHERE (a.id = t.root OR a.root_run_id = t.root)`
+
+// treeBaselineSQL is treeUsageSQL while the tree has no ledger row: the charge a row starts from when it is made, the
+// usage stored before it, which only a first run older than the ledger has (child runs came with it). It reads
+// nothing once the row exists, so that usage is counted once, and a row an update adds counts only itself.
+const treeBaselineSQL = treeUsageSQL + `
 		AND NOT EXISTS (SELECT 1 FROM run_tree_model_tokens l WHERE l.root_run_id = t.root)`
 
 // treeCharge is what a stored usage row adds to its tree's ledger: the tokens a model budget charges for it,

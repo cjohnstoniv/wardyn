@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- A tree's model token ledger now counts the tokens its first run spent before the ledger existed together with what its runs spent since. Migration `0715_run_tree_ledger_reconcile` raises each ledger that 0.12.0-rc.1 to rc.4 made to the usage its tree's runs keep, counting each call once and never lowering a ledger; a ledger made later, or a child run's start, counts that usage the same way.
+
 ## [0.12.0-rc.4] — 2026-12-20
 
 ### Fixed
