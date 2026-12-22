@@ -1479,6 +1479,7 @@ These are emitted by background sweepers, not request handlers — `ActorType` i
 | `person.attach` | `sub` | the person signing in (the row's `actor`), whose identity provider sub it is |
 | `runner.trust.write` | `reason` | the security admin who wrote the change (the row's `actor`); on a held change the row's actor is the approver, so the proposer's text is sealed under the approver's key |
 | `runner.drain` | `reason` | the administrator who drained the runner (the row's `actor`) |
+| `token.revoke_all` | `reason` | the admin or security admin who revoked the tokens (the row's `actor`) |
 | `run.title.set` | `from`, `to` | the run's owner who renamed it (the row's `actor`) |
 
 **Retained in the clear, and why.**
