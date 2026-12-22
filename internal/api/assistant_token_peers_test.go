@@ -71,6 +71,10 @@ func TestAssistantTokenMint_PeerReleases(t *testing.T) {
 			wantStatus: http.StatusConflict, wantReason: reasonAssistantTokenPeerTooOld, wantDetail: `labelled ""`},
 		{name: "own login, label unreadable", sessions: []store.DBClientSession{self, {LabelNull: true, SameRole: true}},
 			wantStatus: http.StatusConflict, wantReason: reasonAssistantTokenPeerTooOld, wantDetail: "labelled that cannot be read"},
+		{name: "own login, an old server named by its DSN", sessions: []store.DBClientSession{self, peerSession("wardynd")},
+			wantStatus: http.StatusConflict, wantReason: reasonAssistantTokenPeerTooOld, wantDetail: `labelled "wardynd"`},
+		{name: "own login, Wardyn in another case", sessions: []store.DBClientSession{self, peerSession("My-Wardyn")},
+			wantStatus: http.StatusConflict, wantReason: reasonAssistantTokenPeerTooOld},
 		{name: "sessions unreadable", err: errors.New("permission denied"),
 			wantStatus: http.StatusServiceUnavailable, wantReason: reasonAssistantTokenPeersUnreadable},
 	}

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/cjohnstoniv/wardyn/internal/store"
 )
@@ -59,9 +60,9 @@ func assistantStalePeer(sessions []store.DBClientSession) (string, bool) {
 
 // stalePeerBelow describes, for the log, the first session that may be a replica of a release before floor. A server
 // label names its release, whatever role holds it. A label that begins as one but is not, and a session of wardynd's
-// own role with no label, or one that cannot be read (a wardynd before 0.10.2 sets none), count as too old. A subcommand's
-// label, another role's unlabelled client, and a client of wardynd's own role that names itself as something else
-// (a pg_dump or psql under that login, say: no wardynd sets such a name) are not judged.
+// own role with no label, one that cannot be read, or one with "wardyn" in it count as too old: a wardynd before 0.10.2
+// sets none, but its operator's DSN or PGAPPNAME can. A subcommand's label, another role's unlabelled client, and a
+// client of wardynd's own role whose name is plainly not Wardyn's (a pg_dump or psql under that login) are not judged.
 func stalePeerBelow(sessions []store.DBClientSession, floor string) (string, bool) {
 	for _, c := range sessions {
 		kind, release, replica := store.ParseDBLabel(c.Label)
@@ -72,7 +73,8 @@ func stalePeerBelow(sessions []store.DBClientSession, floor string) (string, boo
 			}
 		case kind == store.DBLabelMalformed:
 			return fmt.Sprintf("the database label %q names no release that can be read", c.Label), true
-		case kind == store.DBLabelOther && c.SameRole && (c.LabelNull || c.Label == ""):
+		case kind == store.DBLabelOther && c.SameRole && (c.LabelNull || c.Label == "" ||
+			strings.Contains(strings.ToLower(c.Label), "wardyn")):
 			label := strconv.Quote(c.Label)
 			if c.LabelNull {
 				label = "that cannot be read"

@@ -296,7 +296,7 @@ func (s *Server) handlePreflightRun(w http.ResponseWriter, r *http.Request) {
 	// Last, as in decodeAndValidateCreateRun: the same derivation create applies,
 	// so the facts below describe the tool_approvals value launch dispatches with.
 	req.ToolApprovals = effectiveToolApprovals(req, ceiling)
-	// The same refusal launch gives a run with a client or environment while an older server is connected (runs.go,
+	// The same refusal launch gives a run with a client or environment while an older server is connected (decodeCreateRun,
 	// right after the decode, so here after every request check), so Review never shows a clean checklist for a
 	// launch that is refused.
 	if write, refused := s.runContextPeerRefusal(ctx, req.Client, req.Environment); refused {
