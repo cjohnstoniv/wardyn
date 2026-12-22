@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { recordings } from "./recordings";
+import { CAST_PREVIEW_BYTES, recordings } from "./recordings";
 import { HttpError } from "./core";
 
 // parseRecording turns an UNTRUSTED asciicast document (fetched as text from the
@@ -120,5 +120,71 @@ describe("recordings.getRecording — asciicast v2 parsing", () => {
     expect((err as HttpError).status).toBe(403);
     expect((err as HttpError).reason).toBe("data_out_blocked");
     expect((err as HttpError).message).toBe(sentence);
+  });
+});
+
+// The interactive preview reads at most CAST_PREVIEW_BYTES; Download fetches the whole cast on its own.
+describe("recordings.getRecording — the preview cap", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const header = JSON.stringify({ version: 2, width: 80, height: 24 });
+  // Lines of a known size, so the cut is predictable: each is 1023 bytes + "\n".
+  const line = (i: number) => JSON.stringify([i, "o", "x".repeat(1000 - String(i).length)]) + "\n";
+  const castOf = (n: number) => header + "\n" + Array.from({ length: n }, (_, i) => line(i)).join("");
+
+  it("is 8 MiB", () => expect(CAST_PREVIEW_BYTES).toBe(8 * 1024 * 1024));
+
+  it("shows a cast under the cap whole, not truncated", async () => {
+    const cast = castOf(50);
+    fetchMock.mockResolvedValueOnce(new Response(cast, { status: 200 }));
+    const rec = await recordings.getRecording("run-1", "run-1~abc");
+    expect(rec!.cast).toBe(cast);
+    expect(rec!.truncated).toBeUndefined();
+    expect(rec!.events).toHaveLength(50);
+    expect(rec!.key).toBe("run-1~abc");
+  });
+
+  it("cuts a cast over the cap at its last whole line", async () => {
+    const cast = castOf(Math.ceil(CAST_PREVIEW_BYTES / 1000) + 200);
+    fetchMock.mockResolvedValueOnce(new Response(cast, { status: 200 }));
+    const rec = await recordings.getRecording("run-1");
+    expect(rec!.truncated).toBe(true);
+    expect(rec!.cast.length).toBeLessThanOrEqual(CAST_PREVIEW_BYTES);
+    expect(rec!.cast.endsWith("\n")).toBe(true);
+    expect(cast.startsWith(rec!.cast)).toBe(true);
+    // Every kept line is a whole event: the count is the lines kept.
+    expect(rec!.events).toHaveLength(rec!.cast.split("\n").length - 2);
+    expect(rec!.cast.length).toBeGreaterThan(CAST_PREVIEW_BYTES - 2000);
+  });
+
+  it("cancels the stream once the cap is reached, without reading the rest", async () => {
+    const chunk = new TextEncoder().encode(line(1).repeat(1000));
+    let pulls = 0;
+    const cancel = vi.fn();
+    const stream = new ReadableStream<Uint8Array>({
+      start: (c) => c.enqueue(new TextEncoder().encode(header + "\n")),
+      pull: (c) => {
+        pulls++;
+        c.enqueue(chunk);
+      },
+      cancel,
+    });
+    fetchMock.mockResolvedValueOnce(new Response(stream, { status: 200 }));
+    const rec = await recordings.getRecording("run-1");
+    expect(rec!.truncated).toBe(true);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(pulls).toBeLessThan(Math.ceil(CAST_PREVIEW_BYTES / chunk.length) + 5);
+  });
+
+  it("getFullCast reads the whole cast, never the capped preview", async () => {
+    const cast = castOf(Math.ceil(CAST_PREVIEW_BYTES / 1000) + 200);
+    fetchMock.mockResolvedValueOnce(new Response(cast, { status: 200 }));
+    expect(await recordings.getFullCast("run-1", "run-1~abc")).toBe(cast);
+    expect(String(fetchMock.mock.calls[0][0])).toContain("/runs/run-1/recording/run-1~abc");
   });
 });

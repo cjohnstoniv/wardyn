@@ -31,6 +31,9 @@ vi.mock("asciinema-player", () => ({
 }));
 vi.mock("asciinema-player/dist/bundle/asciinema-player.css", () => ({}));
 
+const getFullCast = vi.fn();
+vi.mock("../../lib/api/recordings", () => ({ recordings: { getFullCast: (...a: unknown[]) => getFullCast(...a) } }));
+
 import { TerminalPlayer } from "./terminal-player";
 
 beforeEach(() => {
@@ -123,5 +126,59 @@ describe("TerminalPlayer", () => {
     const bar = screen.getByTestId("terminal-title-bar");
     expect(bar).toBeInTheDocument();
     expect(bar.parentElement).toHaveClass("bg-terminal");
+  });
+
+  describe("a recording cut short at the preview cap", () => {
+    const notice = "Showing the first 8 MiB of this recording. Download it to see all of it.";
+    const clicked = () => {
+      const blobs: Blob[] = [];
+      URL.createObjectURL = vi.fn((b: Blob | MediaSource) => {
+        blobs.push(b as Blob);
+        return "blob:x";
+      });
+      URL.revokeObjectURL = vi.fn();
+      return blobs;
+    };
+
+    it("shows no notice, and a plain event count, for a whole recording", () => {
+      render(<TerminalPlayer recording={rec()} />);
+      expect(screen.queryByText(notice)).toBeNull();
+      expect(screen.getByText("1 events")).toBeInTheDocument();
+    });
+
+    it("says so once, and counts only the part shown", () => {
+      render(<TerminalPlayer recording={{ ...rec(), truncated: true }} />);
+      expect(screen.getAllByText(notice)).toHaveLength(1);
+      expect(screen.getByText("first 1 events")).toBeInTheDocument();
+    });
+
+    it("downloads the full recording with its own request, under the same name, never the capped text", async () => {
+      const blobs = clicked();
+      getFullCast.mockResolvedValue("FULL CAST");
+      const names: string[] = [];
+      const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+        names.push(this.download);
+      });
+      render(<TerminalPlayer recording={{ ...rec(), key: "run_1~abc", truncated: true }} />);
+      await userEvent.click(screen.getByRole("button", { name: "Download recording (.cast)" }));
+      await waitFor(() => expect(click).toHaveBeenCalled());
+      expect(getFullCast).toHaveBeenCalledWith("run_1", "run_1~abc");
+      expect(await blobs[0].text()).toBe("FULL CAST");
+      expect(blobs[0].type).toBe("application/x-asciicast");
+      expect(names).toEqual(["run_1.cast"]);
+      click.mockRestore();
+    });
+
+    it("downloads a whole recording from memory without another request", async () => {
+      const blobs = clicked();
+      getFullCast.mockReset();
+      const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+      render(<TerminalPlayer recording={rec()} />);
+      await userEvent.click(screen.getByRole("button", { name: "Download recording (.cast)" }));
+      await waitFor(() => expect(click).toHaveBeenCalled());
+      expect(getFullCast).not.toHaveBeenCalled();
+      expect(await blobs[0].text()).toBe("x");
+      click.mockRestore();
+    });
   });
 });

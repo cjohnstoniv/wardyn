@@ -7,7 +7,11 @@ import * as React from "react";
 import { Download } from "lucide-react";
 import * as AsciinemaPlayer from "asciinema-player";
 import "asciinema-player/dist/bundle/asciinema-player.css";
+import { toast } from "../../lib/account-toasts";
+import { recordings } from "../../lib/api/recordings";
 import type { Recording } from "../../lib/types";
+import { RECORDING_DOWNLOAD_FAILED, RECORDING_PREVIEW_TRUNCATED } from "./copy/recording-disabled";
+import { Notice } from "./notice";
 import { RadioGroup, RadioGroupItem } from "../ui/radio-group";
 import { TerminalTitleBar } from "./terminal-title-bar";
 
@@ -82,11 +86,23 @@ export function TerminalPlayer({ recording }: { recording: Recording }) {
 
   // Hand the operator the .cast itself — the console could only replay it, so
   // taking a session off-box meant curling the API by hand. Served from the
-  // bytes already in memory: /runs/{id}/recording/{id} is bearer-authed and a
+  // bytes already in memory unless the preview was cut short, when the whole
+  // recording is fetched now: /runs/{id}/recording/{id} is bearer-authed and a
   // plain <a href> navigation can't carry the Authorization header (401).
-  const download = () => {
+  const download = async () => {
+    let cast = recording.cast;
+    if (recording.truncated) {
+      try {
+        const full = await recordings.getFullCast(recording.run_id, recording.key ?? recording.run_id);
+        if (full === undefined) throw new Error("no recording");
+        cast = full;
+      } catch {
+        toast.error(RECORDING_DOWNLOAD_FAILED);
+        return;
+      }
+    }
     const url = URL.createObjectURL(
-      new Blob([recording.cast], { type: "application/x-asciicast" }),
+      new Blob([cast], { type: "application/x-asciicast" }),
     );
     const a = document.createElement("a");
     a.href = url;
@@ -101,7 +117,7 @@ export function TerminalPlayer({ recording }: { recording: Recording }) {
     <div className="overflow-hidden rounded-lg border border-border bg-terminal">
       <TerminalTitleBar title={recording.header.title || undefined}>
         <span className="ml-auto font-mono text-meta text-white/60">
-          {recording.events.length} events
+          {recording.truncated ? `first ${recording.events.length} events` : `${recording.events.length} events`}
         </span>
         <RadioGroup
           aria-label="Playback speed"
@@ -127,7 +143,7 @@ export function TerminalPlayer({ recording }: { recording: Recording }) {
         </RadioGroup>
         <button
           type="button"
-          onClick={download}
+          onClick={() => void download()}
           aria-label="Download recording (.cast)"
           className="inline-flex items-center text-white/60 hover:text-white"
         >
@@ -135,6 +151,11 @@ export function TerminalPlayer({ recording }: { recording: Recording }) {
         </button>
       </TerminalTitleBar>
       <div ref={ref} />
+      {recording.truncated && (
+        <Notice tone="info" compact live className="m-2">
+          {RECORDING_PREVIEW_TRUNCATED}
+        </Notice>
+      )}
     </div>
   );
 }
