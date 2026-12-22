@@ -18,4 +18,8 @@ export interface Recording {
   /** Raw asciicast v2 text, fed verbatim to asciinema-player for true terminal
    *  emulation (escape sequences interpreted, not printed). */
   cast: string;
+  /** The recording's key (the run id, or the composite key of an attach session), so a download can fetch the whole of it. */
+  key?: string;
+  /** True when `cast` is only the first part of the recording (the preview cap): `events` counts that part alone. */
+  truncated?: boolean;
 }
