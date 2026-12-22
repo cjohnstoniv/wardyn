@@ -220,3 +220,9 @@ e904f2315698f8e4893c9ec685b96e476afa7317:internal/secretstore/kek/agekey_test.go
 70c504b3aa04699867f038f85742800047654931:scripts/test-image-novnc.sh:generic-api-key:89
 # Desktop member-mode test: a dummy 32-byte hex token for the launcher's length check, not a key.
 8b8d86f6520bcb4245af1ff86e5ca4928e743506:scripts/test-desktop-profile.sh:generic-api-key:773
+# Git PAT masking test: a made-up "glpat-" value with letters only, not a token.
+68903724c0ebd7d0ef1bd43bef1e8b5e2b7941e8:internal/broker/gitpat_test.go:gitlab-pat:257
+# Export page: the words "hybrid key, `crypto/mldsa`" in the crypto table, not a key.
+bf835de765fa4231d2e0f08bf3ae19d13047351a:docs/EXPORT.md:generic-api-key:51
+# Support-bundle redaction test: a dummy storage connection string whose AccountKey is base64 of "ACCOUNTKEY", not a key.
+422312ffdfb548d1e5a8f30d3411983a5e823bc4:cmd/wardyn/supportbundle_test.go:generic-api-key:548
