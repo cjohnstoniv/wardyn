@@ -14,6 +14,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -137,6 +138,13 @@ func (rg *sealRig) decide(actor, reason string) {
 	data, _ := json.Marshal(map[string]any{"approval_id": "ap-" + actor, "decision": "APPROVED", "reason": reason})
 	err := rg.rec.Record(rg.t.Context(), types.AuditEvent{ID: uuid.New(), Time: time.Now().UTC(), ActorType: types.ActorHuman,
 		Actor: actor, Action: "approval.decide", Target: "ap-" + actor, Outcome: "success", Data: data})
+	if rg.flaky.down.Load() {
+		// The key store is down: the row is held in the spool under the pending key, which answers ErrSpooled.
+		if !errors.Is(err, audit.ErrSpooled) {
+			rg.t.Fatalf("record %s's decision with the key store down: %v, want audit.ErrSpooled", actor, err)
+		}
+		return
+	}
 	if err != nil {
 		rg.t.Fatalf("record %s's decision: %v", actor, err)
 	}

@@ -11,6 +11,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"regexp"
 	"strings"
@@ -44,8 +45,16 @@ func TestPG_AuditSeal_FullRowsSpoolAndSinkNameNoPersonAndOneHandle(t *testing.T)
 	reject := func(actor string) {
 		t.Helper()
 		data, _ := json.Marshal(map[string]any{"proposed_by": "proposer", "reason": "words " + actor + " typed", "target_key": "p"})
-		if err := rg.rec.Record(ctx, types.AuditEvent{ID: uuid.New(), Time: time.Now().UTC(), ActorType: types.ActorHuman,
-			Actor: actor, Action: action, Target: uuid.NewString(), Outcome: "success", Data: data}); err != nil {
+		err := rg.rec.Record(ctx, types.AuditEvent{ID: uuid.New(), Time: time.Now().UTC(), ActorType: types.ActorHuman,
+			Actor: actor, Action: action, Target: uuid.NewString(), Outcome: "success", Data: data})
+		if rg.flaky.down.Load() {
+			// The key store is down: the row is held in the spool under the pending key, which answers ErrSpooled.
+			if !errors.Is(err, audit.ErrSpooled) {
+				t.Fatalf("record %s's rejection with the key store down: %v, want audit.ErrSpooled", actor, err)
+			}
+			return
+		}
+		if err != nil {
 			t.Fatalf("record %s's rejection: %v", actor, err)
 		}
 	}
