@@ -463,6 +463,48 @@ func TestApprovalReleasedPlainRequestIsReserved(t *testing.T) {
 	}
 }
 
+// A plain request a once approval released and whose reserve is refused is not sent: its deny row names the
+// approval, and the grant is given back once, so the retry goes out on it with nothing raised.
+func TestApprovalReleasedPlainRefusedRefundsOnce(t *testing.T) {
+	events := &reserveEvents{}
+	cp := newReserveCP(t, events)
+	cp.status.Store(http.StatusServiceUnavailable)
+	var hits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
+	t.Cleanup(upstream.Close)
+	id := uuid.New()
+	p, raises := onceProxy(t, id, redirectDial(upstreamAddr(upstream)))
+	p.reserve = cp.reserver(spoolAdmitTimeout)
+	buf := p.sink.out.(*bytes.Buffer)
+	if rec := serve(p, http.MethodGet, "http://"+onceHost+"/read"); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d body %q, want 503", rec.Code, rec.Body.String())
+	}
+	var refused []egress.DecisionLog
+	for _, d := range allDecisions(t, buf) {
+		if d.RuleSource == ruleSourceReserveUnavailable {
+			refused = append(refused, d)
+		}
+	}
+	if len(refused) != 1 || refused[0].ApprovalID == nil || *refused[0].ApprovalID != id || !strings.HasSuffix(refused[0].Cause, onceRefundNote) {
+		t.Fatalf("refused rows = %+v, want one naming approval %s as given back", refused, id)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("the upstream got %d requests, want 0", hits.Load())
+	}
+
+	cp.status.Store(http.StatusAccepted)
+	buf.Reset()
+	if rec := serve(p, http.MethodGet, "http://"+onceHost+"/read"); rec.Code != http.StatusOK {
+		t.Fatalf("retry status %d body %q, want 200", rec.Code, rec.Body.String())
+	}
+	if hits.Load() != 1 || raises.Load() != 0 {
+		t.Fatalf("retry: %d upstream requests, %d approvals raised; want 1 and 0", hits.Load(), raises.Load())
+	}
+	if rows := allDecisions(t, buf); len(rows) == 0 || rows[0].RuleSource != "approval:"+id.String() {
+		t.Fatalf("retry rows = %+v, want an allow released by approval %s", rows, id)
+	}
+}
+
 // A refused exact send closes its body, which gives back the slot it holds: 16 refusals in an outage leave the
 // process's cap free.
 func TestRefusedExactSendClosesBody(t *testing.T) {

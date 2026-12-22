@@ -285,6 +285,14 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 		s.refuseUnresolvedUpstreamProxy(ctx, run, upstreamRefused)
 		return
 	}
+	// The ref-scoped repositories, refused here when one's list would not load in the proxy.
+	gitRefs := gitReadRefs(allGrantRows, p.GitGrants)
+	if refusal := gitReadRefsRefusal(gitRefs); refusal != "" {
+		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.dispatch", run.ID.String(), "failure",
+			mustJSON(map[string]any{"reason": reasonGitReadRefsUnrepresentable})))
+		s.failAndRevoke(context.WithoutCancel(ctx), run.ID, types.RunStarting, refusal)
+		return
+	}
 
 	// LLM-inspection detection corpus: resolve WorkspaceSecretNames -> VALUES
 	// from the secret store onto THIS dispatch's local policy copy only (never
@@ -426,7 +434,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			// scoped token proxy-side so it never enters the sandbox.
 			GitGrants: p.GitGrants,
 			// The ref-scoped repositories among them, from every stored grant.
-			GitReadRefs: gitReadRefs(allGrantRows, p.GitGrants),
+			GitReadRefs: gitRefs,
 			// The hosts whose pushes the run's capabilities withhold (wireRunGrants).
 			GitPushWithheld: p.GitPushWithheld,
 			// git_pat per-HOST allowlist: the /wardyn/git/ route serves only these

@@ -130,6 +130,8 @@ func TestNewACRRegistriesRefusesHosts(t *testing.T) {
 		"a port":           {[]string{"x.azurecr.io:443"}, `"x.azurecr.io:443" is not an Azure Container Registry host`},
 		"no name":          {[]string{".azurecr.io"}, `".azurecr.io" is not an Azure Container Registry host`},
 		"a subdomain":      {[]string{"a.b.azurecr.io"}, `"a.b.azurecr.io" is not an Azure Container Registry host`},
+		"an inner space":   {[]string{"a b.azurecr.io"}, `"a b.azurecr.io" is not an Azure Container Registry host`},
+		"a hyphen":         {[]string{"a-b.azurecr.io"}, `"a-b.azurecr.io" is not an Azure Container Registry host`},
 		"an empty list":    {nil, "no Azure Container Registry host is listed"},
 		"a listed twice":   {[]string{"x.azurecr.io", "X.azurecr.io"}, "is listed twice"},
 		"one good one bad": {[]string{"x.azurecr.io", "y.example.com"}, `"y.example.com" is not an Azure Container Registry host`},

@@ -86,10 +86,11 @@ func NewACRIdentity(file CredentialSource, image, tenant string, entra func(cont
 }
 
 // acrHost is registry as a <name>.azurecr.io host (no port, no custom domain), normalized; false for any other.
+// A registry name is letters and digits only.
 func acrHost(registry string) (string, bool) {
 	host := normalizeHost(registry)
 	name, ok := strings.CutSuffix(host, acrSuffix)
-	if !ok || name == "" || strings.ContainsAny(name, ".:") {
+	if !ok || name == "" || strings.IndexFunc(name, func(r rune) bool { return (r < 'a' || r > 'z') && (r < '0' || r > '9') }) >= 0 {
 		return "", false
 	}
 	return host, true

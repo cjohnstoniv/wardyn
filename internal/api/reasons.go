@@ -740,6 +740,10 @@ const reasonPostQuantumProxyUnproven = "post_quantum_proxy_unproven"
 // failure row's reason, the run failed), revive (409) and the organisation-side engine of a via_org run.
 const reasonUpstreamProxyUnresolved = "upstream_proxy_unresolved"
 
+// A run whose github_token grants on one repository combine into a read_refs list the proxy will not load (more
+// entries than one list may hold): dispatch, the run.dispatch failure row's reason, the run failed.
+const reasonGitReadRefsUnrepresentable = "git_read_refs_unrepresentable"
+
 // A run's gateway identity (internal_gateway_identity.go): the provider no longer matches what the run was
 // dispatched with, so the mint or the revive is refused and a new run is the way on; and a check or the
 // signing key that could not be read just now, on a mint or on the save that turns identity on.

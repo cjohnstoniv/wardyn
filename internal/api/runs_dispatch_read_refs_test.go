@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -129,6 +131,52 @@ func TestDispatchCarriesGitReadRefs(t *testing.T) {
 	})
 	if got := fr.lastSpec.ProxyConfig.GitReadRefs; !slices.Equal(got["acme/app"], []string{"refs/heads/main"}) || len(got) != 1 {
 		t.Fatalf("spec.ProxyConfig.GitReadRefs = %v, want acme/app -> refs/heads/main", got)
+	}
+}
+
+// Two grants on one repository whose read_refs are each within the limit, but whose meet is not, fail the run at
+// dispatch with git_read_refs_unrepresentable: no sandbox is created, so no proxy is ever given the list.
+func TestDispatchRefusesReadRefsThatCombinePastTheLimit(t *testing.T) {
+	fr := &fakeRunner{}
+	srv, st, rec, run := dispatchTeardownFixture(t, fr, types.RunPending)
+	run.Task = ""
+	list := func(glob, under string) string {
+		refs := []string{`"refs/heads/` + glob + `/*"`}
+		for i := range 63 {
+			refs = append(refs, `"refs/heads/`+under+`/r`+strconv.Itoa(i)+`"`)
+		}
+		return `{"repos":["acme/app"],"permissions":{"contents":"read"},"read_refs":[` + strings.Join(refs, ",") + `]}`
+	}
+	a, b := uuid.New(), uuid.New()
+	st.grants = []types.CredentialGrant{readRefsGrantRow(a, list("x", "y")), readRefsGrantRow(b, list("y", "x"))}
+	for _, g := range st.grants {
+		var sc struct {
+			ReadRefs []string `json:"read_refs"`
+		}
+		if err := json.Unmarshal(g.Spec.Scope, &sc); err != nil || types.ValidateGitHubReadRefs(sc.ReadRefs) != nil {
+			t.Fatalf("grant %s: each list must be valid on its own (%v)", g.ID, err)
+		}
+	}
+	srv.dispatchRun(context.Background(), run, ceilingForDispatch(governanceCeiling{}, adoEntraUngraded(), bedrockCredUngraded()), dispatchParams{
+		RunToken: "run-token", Image: "wardyn/claude-code:latest",
+		Policy:             types.RunPolicySpec{AllowedDomains: []string{"api.anthropic.com", "github.com"}, MinConfinementClass: types.CC1},
+		FirstGitHubGrantID: &a,
+		GitGrants:          map[string]uuid.UUID{"acme/app": a},
+	})
+	if got := st.State(); got != types.RunFailed {
+		t.Fatalf("run state = %s, want failed; events=%s", got, auditDump(rec.snapshot(), run.ID))
+	}
+	if hint := st.FailureHint(); !strings.Contains(hint, "acme/app") || !strings.Contains(hint, "126 entries") {
+		t.Errorf("failure hint = %q, want it to name acme/app and the 126 entries", hint)
+	}
+	ev := findAudit(rec.snapshot(), run.ID, "run.dispatch", "failure")
+	if ev == nil || !strings.Contains(string(ev.Data), `"reason":"`+reasonGitReadRefsUnrepresentable+`"`) {
+		t.Errorf("run.dispatch failure row = %+v, want reason %s", ev, reasonGitReadRefsUnrepresentable)
+	}
+	fr.mu.Lock()
+	defer fr.mu.Unlock()
+	if fr.createCalls != 0 {
+		t.Errorf("CreateSandbox was called %d times, want none: no proxy may be configured with the list", fr.createCalls)
 	}
 }
 

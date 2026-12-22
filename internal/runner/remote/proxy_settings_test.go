@@ -602,6 +602,40 @@ func TestReplaceProxyAdmitsAProxySettingTheRunnerCarries(t *testing.T) {
 	}
 }
 
+// A replace never sends the organisation's laptop gateway list, which a runner or proxy before 0.12 refuses: the
+// runner gets the stored config without that key, and nothing else changes.
+func TestReplaceProxyLeavesTheLaptopGatewaysAtTheOrganisation(t *testing.T) {
+	rig := runnertest.NewRig(t, rid)
+	sb, _ := create(t, rig, nil)
+	publishCaps(t, rig, oldCapsJSON)
+	cfg, err := runner.BuildProxyConfig(uuid.New(), runner.ProxyConfig{LLMLaptopGateways: []string{"https://gateway.example"}}, 8080)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var data map[string]json.RawMessage
+	if err := json.Unmarshal(cfg, &data); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := data["llm_laptop_gateways"]; !ok {
+		t.Fatalf("the stored config %s has no llm_laptop_gateways key to leave behind", cfg)
+	}
+	delete(data, "llm_laptop_gateways")
+	want, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.Sub.ReplaceProxy(ctxT(t), sb.Ref, cfg); err != nil {
+		t.Fatalf("replace = %v, want it sent", err)
+	}
+	ref := strings.TrimPrefix(sb.Ref, "runner:"+rid+"/")
+	if !rig.Fake.Called("replace_proxy "+string(want), ref) {
+		t.Fatal("the runner never got the config without llm_laptop_gateways")
+	}
+	if rig.Fake.Called("replace_proxy "+string(cfg), ref) {
+		t.Fatal("the runner got llm_laptop_gateways")
+	}
+}
+
 // A revive of a laptop local model meets the same relay and port checks a create does: the relay setting first,
 // then the port the person has allowed on their own runner.
 func TestReplaceProxyRefusesALaptopModelPortThePersonHasNotAllowed(t *testing.T) {

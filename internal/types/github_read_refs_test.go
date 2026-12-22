@@ -38,6 +38,11 @@ func TestValidateGitHubReadRefs(t *testing.T) {
 		"trailing slash":     {"refs/heads/a/"},
 		"trailing dot":       {"refs/heads/a."},
 		"lock":               {"refs/heads/a.lock"},
+		"inner lock":         {"refs/heads/a.lock/b"},
+		"inner dot start":    {"refs/heads/.a/b"},
+		"last dot start":     {"refs/heads/a/.b"},
+		"glob inner lock":    {"refs/heads/a.lock/*"},
+		"glob inner dot":     {"refs/heads/x/.a/*"},
 		"empty entry":        {""},
 		"65 entries":         long,
 	}

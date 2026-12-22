@@ -787,6 +787,11 @@ func (s *Substrate) replaceProxyAt(ctx context.Context, ref string, cfgJSON []by
 	if err := CheckProxySettings(c, runner.ProxySettingsOf(cfg)); err != nil {
 		return "", err
 	}
+	// llm_laptop_gateways is the organisation's placement input, kept in the stored config for a revive's placement:
+	// no runner or proxy reads it, and a runner or proxy before 0.12 refuses the key, so it never rides a replace.
+	if cfgJSON, err = withoutLaptopGateways(cfgJSON); err != nil {
+		return "", err
+	}
 	if judgedSendHook != nil {
 		judgedSendHook()
 	}

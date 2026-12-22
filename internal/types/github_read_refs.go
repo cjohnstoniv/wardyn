@@ -49,6 +49,12 @@ func validateGitHubReadRef(e string) error {
 		strings.HasSuffix(lit, "/") || strings.HasSuffix(lit, ".") || strings.HasSuffix(lit, ".lock") {
 		return fmt.Errorf("read_refs entry %q is not a valid git ref or ref prefix", e)
 	}
+	// git refuses a component that starts with a dot or ends with .lock anywhere in the name, not only the last.
+	for _, c := range strings.Split(lit, "/") {
+		if strings.HasPrefix(c, ".") || strings.HasSuffix(c, ".lock") {
+			return fmt.Errorf("read_refs entry %q is not a valid git ref or ref prefix", e)
+		}
+	}
 	return nil
 }
 

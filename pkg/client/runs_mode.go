@@ -50,6 +50,10 @@ const (
 // agent_task carries Agent and Task, command carries Command, adopted carries
 // Namespace and Containers. Autonomous execution follows from the mode, so
 // there is no separate autonomy choice.
+//
+// Since 0.12 RunWorkload holds a slice (Containers), so it is not comparable:
+// code that compared two values with == or used one as a map key no longer
+// compiles. Compare the fields you need, or use reflect.DeepEqual.
 type RunWorkload struct {
 	Kind WorkloadKind `json:"kind"`
 	// Agent is the harness an agent task runs (claude-code, codex-cli, a custom

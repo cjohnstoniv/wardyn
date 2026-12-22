@@ -5,6 +5,9 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -54,6 +57,18 @@ func gitReadRefs(rows []types.CredentialGrant, gitGrants map[string]uuid.UUID) m
 		out[repo] = *met
 	}
 	return out
+}
+
+// gitReadRefsRefusal is the sentence that refuses a run whose read_refs on one repository, the meet of its grants'
+// lists, the proxy would not load (types.ValidateGitHubReadRefs), or "" when every repository's list loads. Each
+// grant's own list was checked when it was written, but the meet of two can hold more entries than either.
+func gitReadRefsRefusal(refs map[string][]string) string {
+	for _, repo := range slices.Sorted(maps.Keys(refs)) {
+		if err := types.ValidateGitHubReadRefs(refs[repo]); err != nil {
+			return fmt.Sprintf("This run was not launched. The read_refs of its github_token grants on %s combine into a list the run's proxy cannot hold (%v). Narrow the read_refs of one grant and start the run again.", repo, err)
+		}
+	}
+	return ""
 }
 
 // scopeListsRepo reports whether a github_token scope names repo ("<org>/<repo>", compared lower-case).

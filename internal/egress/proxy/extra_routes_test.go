@@ -256,6 +256,28 @@ func TestExtraRouteRefusesAddrDirect(t *testing.T) {
 	}
 }
 
+// A live egress edit that denies the extra's name, bare or on its port, refuses its route as it refuses any host.
+func TestExtraRouteRefusesLiveDeny(t *testing.T) {
+	for _, deny := range []string{"web", "web:8080"} {
+		f := newExtraFixture(t)
+		f.p.policy.live.set([]string{deny})
+		if rec := f.do(http.MethodGet, "http://web:8080/", nil); rec.Code != http.StatusForbidden {
+			t.Fatalf("live deny %q: status %d, want 403", deny, rec.Code)
+		}
+		if d := lastDecision(t, f.buf); d.Decision != egress.Deny || d.RuleSource != ruleSourceExtraDirect {
+			t.Fatalf("live deny %q: row = %+v, want a deny by %s", deny, d, ruleSourceExtraDirect)
+		}
+		if f.hits.Load() != 0 || len(f.targets) != 0 {
+			t.Fatalf("live deny %q: the extra was reached: %d requests, dials %v", deny, f.hits.Load(), f.targets)
+		}
+	}
+	f := newExtraFixture(t)
+	f.p.policy.live.set([]string{"web:9090"})
+	if rec := f.do(http.MethodGet, "http://web:8080/", nil); rec.Code != http.StatusOK {
+		t.Fatalf("a live deny on another port: status %d, want 200", rec.Code)
+	}
+}
+
 func TestExtraRouteRefusesUpgrade(t *testing.T) {
 	f := newExtraFixture(t)
 	for _, hdr := range []map[string]string{

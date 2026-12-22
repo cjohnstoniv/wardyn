@@ -805,6 +805,7 @@ func (d *Driver) ReplaceProxyHashedAt(ctx context.Context, ref string, cfgJSON [
 		return "", fmt.Errorf("docker: replace proxy: %w", err)
 	}
 	prep.image = fixed
+	d.removeStrandedProxy(id)
 	if err := d.removeProxyForReplace(ctx, id, gen); err != nil {
 		return "", err
 	}
@@ -831,6 +832,7 @@ func (d *Driver) ReplaceProxyHashedAt(ctx context.Context, ref string, cfgJSON [
 		_, sum, err := d.startProxy(ctx, id, d.labels(id, componentProxy, proxyLabels), env, prep, ip)
 		if err != nil {
 			if rerr := d.removeOwnUnstartedProxy(id, attempt); rerr != nil {
+				d.noteStrandedProxy(id, attempt)
 				return "", fmt.Errorf("%w: %w; %w", runner.ErrProxyReplaceFailed, err, rerr)
 			}
 		}
@@ -840,8 +842,13 @@ func (d *Driver) ReplaceProxyHashedAt(ctx context.Context, ref string, cfgJSON [
 	if isNameConflict(err) && !errors.Is(err, runner.ErrProxyReplaceFailed) {
 		// A proxy took the name between the inspect and the create: look again, once, and apply the same rule.
 		// An unstarted proxy this attempt made is already removed above, so it is not the one that took it.
+		// The old proxy is already gone, so only a proxy positively identified as newer keeps its refusal; an
+		// inspect that failed says nothing of what holds the name, and no proxy of this run is known to serve.
 		if rerr := d.removeProxyForReplace(ctx, id, gen); rerr != nil {
-			return "", rerr
+			if errors.Is(rerr, runner.ErrProxyGenerationNewer) || errors.Is(rerr, runner.ErrProxyReplaceFailed) {
+				return "", rerr
+			}
+			return "", fmt.Errorf("%w: %w", runner.ErrProxyReplaceFailed, rerr)
 		}
 		sum, err = start()
 	}
