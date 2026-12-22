@@ -133,6 +133,7 @@ var personTargetActions = []string{
 	"session.revoke",           // handleRevokeSessions: the supplied sub ("*" names no person and is kept)
 	"secret.list",              // handleListSecrets: the namespace owner an admin enumerated
 	"auth.signin_unserialized", // lockLoginSupersede (harnesscred_supersede.go): the signing-in person, the login run's creator
+	"token.revoke_all",         // handleRevokePersonAPITokens: the principal in the path
 }
 
 // PersonTargetActions is personTargetActions, sorted.
