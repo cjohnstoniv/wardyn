@@ -112,6 +112,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - `wardynd` now logs a warning when `WARDYN_PEER_URL` is not `https://host:port`. Boot still keeps the value. Before, a value without the scheme or a port made every peer dial fail as offline with nothing naming the setting.
 - `wardyn runner pool list` now pages with the server's cursor, which `ListRunnerPoolsAfter` in the Go client takes and returns, and takes a new `--cursor` flag. Its truncation warning names the cursor, and in the table output suggests `--all --cursor`, since later pages hold other people's pools. Before, the CLI warned that the server lists no more.
 - The runner's systemd user unit no longer carries `After=network-online.target`, which a user manager cannot honour; `serve` already retries an unreachable organisation.
+- The Go SDK type `RunWorkload` holds a slice (`Containers`) since 0.12.0-rc.1, so it is no longer comparable: code that compared two values with `==` or used one as a map key no longer compiles. Compare the fields you need, or use `reflect.DeepEqual`.
 
 ### Corrections to the 0.12.0-rc.1 notes
 
