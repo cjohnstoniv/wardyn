@@ -6,6 +6,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,14 +18,16 @@ import (
 // A read that fails, is late, or is still in flight at the next recheck takes each open stream's own
 // hold, as each stream's own read did. A read that answers ends a stream's own hold only if it began
 // after that stream joined, so no stream records on a read older than it. Each stream's first two
-// reads stay its own (watchVMSignIn). Server.vmSignInMu guards every field.
+// reads stay its own (watchVMSignIn). Server.vmSignInMu guards every field but apply.
 type vmSignInReader struct {
-	s       *Server
-	src     *vmSignInWatch                  // whose run and stores the reads use; it may have closed since
-	streams map[*vmSignInWatch]vmSignInJoin // the run's open streams
-	reads   uint64                          // reads begun
-	reading bool                            // a read is in flight
-	end     context.CancelFunc              // stops the reader
+	s        *Server
+	src      *vmSignInWatch                  // whose run and stores the reads use; it may have closed since
+	streams  map[*vmSignInWatch]vmSignInJoin // the run's open streams
+	reads    uint64                          // reads begun
+	answered uint64                          // the last read that answered
+	reading  bool                            // a read is in flight
+	end      context.CancelFunc              // stops the reader
+	apply    sync.Mutex                      // held while a read's answer, or a recheck's hold on a read in flight, is applied
 }
 
 // vmSignInJoin is a stream's place at its run's reader: ctx is the stream's own, and after is the
@@ -128,7 +131,7 @@ func (r *vmSignInReader) recheck(ctx context.Context, done chan struct{}) {
 	n := r.reads
 	r.s.vmSignInMu.Unlock()
 	if stalled {
-		r.hold()
+		r.holdInFlight(n)
 		finish()
 		return
 	}
@@ -139,9 +142,14 @@ func (r *vmSignInReader) recheck(ctx context.Context, done chan struct{}) {
 		if err := src.syncRun(rctx); err != nil {
 			r.hold()
 		} else {
+			r.apply.Lock()
+			r.s.vmSignInMu.Lock()
+			r.answered = n
+			r.s.vmSignInMu.Unlock()
 			for _, w := range r.open(n) {
 				w.holdUnread(false)
 			}
+			r.apply.Unlock()
 		}
 		r.s.vmSignInMu.Lock()
 		r.reading = false
@@ -152,6 +160,24 @@ func (r *vmSignInReader) recheck(ctx context.Context, done chan struct{}) {
 // hold takes each open stream's own hold.
 func (r *vmSignInReader) hold() {
 	for _, w := range r.open(0) {
+		w.holdUnread(true)
+	}
+}
+
+// holdInFlight is hold for a recheck that found read n in flight. It is applied after any answer to n:
+// a stream that answer released is not held again on it.
+func (r *vmSignInReader) holdInFlight(n uint64) {
+	r.apply.Lock()
+	defer r.apply.Unlock()
+	r.s.vmSignInMu.Lock()
+	ws := make([]*vmSignInWatch, 0, len(r.streams))
+	for w, j := range r.streams {
+		if j.ctx.Err() == nil && (r.answered < n || j.after >= n) {
+			ws = append(ws, w)
+		}
+	}
+	r.s.vmSignInMu.Unlock()
+	for _, w := range ws {
 		w.holdUnread(true)
 	}
 }

@@ -4,11 +4,13 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -282,15 +284,20 @@ func TestPG_APIRunsTokenRouteSubset(t *testing.T) {
 	e := newAPIRunsEnv(t)
 	e.apiRunsTrust(t, "ci-runs", "repo:org/ci", "")
 	tok := e.mintAPIRuns(t, "repo:org/ci").Token
-	id := uuid.NewString()
+	// A real run another trust created: a run route the token reaches answers it as the run's access check does.
+	e.apiRunsTrust(t, "ci-other", "repo:org/other", "")
+	id := e.createRun(t, e.mintAPIRuns(t, "repo:org/other").Token).String()
 	for _, c := range []struct{ method, path string }{
 		{http.MethodPost, "/api/v1/runs"}, {http.MethodPost, "/api/v1/runs/preflight"}, {http.MethodPost, "/api/v1/run-inputs"},
-		{http.MethodGet, "/api/v1/runs/" + id}, {http.MethodGet, "/api/v1/runs/" + id + "/events"},
-		{http.MethodGet, "/api/v1/runs/" + id + "/output"}, {http.MethodGet, "/api/v1/runs/" + id + "/output/stream"},
 		{http.MethodGet, "/api/v1/audit"}, {http.MethodGet, "/api/v1/me"},
 	} {
 		if w := do(t, e.h.srv, c.method, c.path, tok, ""); w.Code == http.StatusForbidden && respReason(w) == "service_scope" {
 			t.Errorf("%s %s: %d %s, want it reachable", c.method, c.path, w.Code, w.Body.String())
+		}
+	}
+	for _, suffix := range []string{"", "/events", "/output", "/output/stream"} {
+		if w := do(t, e.h.srv, http.MethodGet, "/api/v1/runs/"+id+suffix, tok, ""); w.Code != http.StatusNotFound || respReason(w) != reasonRunNotFound {
+			t.Errorf("GET another trust's run %q: %d %s, want 404 %s", suffix, w.Code, w.Body.String(), reasonRunNotFound)
 		}
 	}
 	for _, c := range []struct{ method, path string }{
@@ -318,11 +325,50 @@ func TestPG_APIRunsTokenReadsOwnTrustRunsOnly(t *testing.T) {
 	if plainRun, err := e.st.GetRun(context.Background(), viaPlain); err != nil || plainRun.CreatedViaTrust != nil {
 		t.Errorf("a plain service token's run records trust %v (%v), want none", plainRun.CreatedViaTrust, err)
 	}
+	// The own run wrote a line and completed, its capture finished, so both of its streams end.
+	const ownOutput = "output of the trust run\n"
+	writeExecOutput(t, e.h.srv.openExecOutput(types.AgentRun{ID: own}, false), ownOutput)
+	if _, err := e.pool.Exec(context.Background(), `UPDATE agent_runs SET state = 'COMPLETED', ended_at = now() WHERE id = $1`, own); err != nil {
+		t.Fatal(err)
+	}
+	e.h.srv.finishRunOutput(context.Background(), own)
+	ts := httptest.NewServer(e.h.srv.Handler())
+	defer ts.Close()
+	// stream reads one of the own run's stream routes until it ends, bounded by a deadline.
+	stream := func(suffix string) []outFrame {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/runs/"+own.String()+suffix, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		streamBearer(tokA)(req)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET own run %q: %v", suffix, err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET own run %q: %d, want 200", suffix, resp.StatusCode)
+		}
+		return (&outputStreamConn{t: t, resp: resp, sc: bufio.NewScanner(resp.Body)}).drain()
+	}
+	if frames := stream("/events"); !slices.ContainsFunc(frames, func(f outFrame) bool {
+		return f.event == "ended" && strings.Contains(f.data, string(types.RunCompleted))
+	}) {
+		t.Errorf("own run events = %+v, want an ended event for COMPLETED", frames)
+	}
+	frames := stream("/output/stream")
+	if !slices.ContainsFunc(frames, func(f outFrame) bool { return f.event == "output" && f.line(t).Text == ownOutput }) ||
+		!slices.ContainsFunc(frames, func(f outFrame) bool { return f.event == "end" && f.end(t).State == types.RunCompleted }) {
+		t.Errorf("own run output stream = %+v, want the run's line and its end", frames)
+	}
 	for _, suffix := range []string{"", "/events", "/output", "/output/stream"} {
-		// The two stream routes stay open on a live run, so the own run is read on the two that answer at once.
-		if suffix == "" || suffix == "/output" {
-			if w := do(t, e.h.srv, http.MethodGet, "/api/v1/runs/"+own.String()+suffix, tokA, ""); w.Code == http.StatusNotFound || w.Code == http.StatusForbidden {
-				t.Errorf("own run %q: %d %s, want it read", suffix, w.Code, w.Body.String())
+		// The run itself and its output answer at once, 200 with what each serves; the streams were read above.
+		if want := map[string]string{"": own.String(), "/output": strings.TrimSuffix(ownOutput, "\n")}[suffix]; want != "" {
+			if w := do(t, e.h.srv, http.MethodGet, "/api/v1/runs/"+own.String()+suffix, tokA, ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), want) {
+				t.Errorf("own run %q: %d %s, want 200 with %q", suffix, w.Code, w.Body.String(), want)
 			}
 		}
 		for what, id := range map[string]uuid.UUID{"another trust's run": other, "a plain token's run": viaPlain} {

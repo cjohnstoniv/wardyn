@@ -75,11 +75,24 @@ type RetainedRunErasureStore interface {
 	// blanked here, and a later batch writes that run's tombstone with no creator (DeleteExpiredRuns).
 	BlankRunTombstoneCreators(ctx context.Context, createdBy string, runIDs []uuid.UUID) (int, error)
 	// MarkRunRecordingsErased records, durably, that runIDs' recordings are being erased (recording_erasures, the
-	// recording fence) and that their deletion is still owed (recording_erasure_pending), under a key-share lock on
-	// each run row still kept. While the deletion is owed, a retention batch keeps the creator on the run's
-	// tombstone, so a retry of a pass whose deletion failed still finds the run by its creator.
+	// recording fence) and that their deletion is still owed (recording_erasure_pending), under a no-key-update lock
+	// on each run row still kept. While the deletion is owed, a retention batch keeps the creator on the run's
+	// tombstone, so a retry of a pass whose deletion failed still finds the run by its creator. A failure hint
+	// quoting a run's recording (ModelAccessHintLead) becomes ModelAccessHintErased in the same transaction.
 	MarkRunRecordingsErased(ctx context.Context, runIDs []uuid.UUID) error
 }
+
+// ModelAccessHintLead begins the failure hint that quotes a line of the run's recording, and
+// ModelAccessHintUnquoted is that hint with no recording text, for a reader who cannot open the recording.
+// ModelAccessHintErased is the one an erasure of the run's recordings leaves: it points at no recording, and is
+// true whether or not the recording store's deletion has happened yet.
+const (
+	ModelAccessHintLead     = "The agent's last output before it exited reported a model-access problem"
+	ModelAccessHintUnquoted = ModelAccessHintLead + ". Wardyn did not see the model's answer itself; " +
+		"the run's owner can open its recording for the full output."
+	ModelAccessHintErased = ModelAccessHintLead + ". Wardyn did not see the model's answer itself; " +
+		"the recording for this run is being erased or has been erased."
+)
 
 var _ RetainedRunErasureStore = PG{}
 
@@ -243,7 +256,11 @@ func (s PG) MarkRunRecordingsErased(ctx context.Context, runIDs []uuid.UUID) err
 		return fmt.Errorf("store: mark recordings erased: %w", err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // committed transaction is closed
-	if _, err := tx.Exec(ctx, `SELECT id FROM agent_runs WHERE id = ANY($1) ORDER BY id FOR KEY SHARE`, runIDs); err != nil {
+	// No-key-update, not key-share: a hint write quoting the recording (SetRunFailureHintQuotingRecording) waits
+	// for this transaction, then reads the fence, so no quote lands after the strip below has passed its run. It
+	// conflicts with itself, so two passes over the same run take turns, in id order, instead of both holding a
+	// share lock that each one's strip then waits on.
+	if _, err := tx.Exec(ctx, `SELECT id FROM agent_runs WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE`, runIDs); err != nil {
 		return fmt.Errorf("store: mark recordings erased: lock runs: %w", err)
 	}
 	keys := make([]string, len(runIDs))
@@ -256,8 +273,44 @@ func (s PG) MarkRunRecordingsErased(ctx context.Context, runIDs []uuid.UUID) err
 	if _, err := tx.Exec(ctx, `INSERT INTO recording_erasure_pending (run_id) SELECT unnest($1::uuid[]) ON CONFLICT DO NOTHING`, runIDs); err != nil {
 		return fmt.Errorf("store: mark recordings erased: record the deletion owed: %w", err)
 	}
+	if _, err := tx.Exec(ctx, `UPDATE agent_runs SET failure_hint = $2 WHERE id = ANY($1) AND starts_with(failure_hint, $3)`,
+		runIDs, ModelAccessHintErased, ModelAccessHintLead+": "); err != nil {
+		return fmt.Errorf("store: mark recordings erased: unquote failure hints: %w", err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("store: mark recordings erased: %w", err)
+	}
+	return nil
+}
+
+// SetRunFailureHintQuotingRecording is SetRunFailureHint for a hint that quotes the run's recording: once
+// the run's recordings are erased (recording_erasures) it writes ModelAccessHintErased instead. The run
+// row is locked before the fence is read, so it waits out a MarkRunRecordingsErased holding that run.
+func (s PG) SetRunFailureHintQuotingRecording(ctx context.Context, id uuid.UUID, hint string) error {
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return fmt.Errorf("store: set run failure hint: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // committed transaction is closed
+	var one int
+	if err := tx.QueryRow(ctx, `SELECT 1 FROM agent_runs WHERE id = $1 FOR NO KEY UPDATE`, id).Scan(&one); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("store: set run failure hint: lock run: %w", err)
+	}
+	var erased bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM recording_erasures WHERE run_id = $1)`, id.String()).Scan(&erased); err != nil {
+		return fmt.Errorf("store: set run failure hint: read the recording fence: %w", err)
+	}
+	if erased {
+		hint = ModelAccessHintErased
+	}
+	if _, err := tx.Exec(ctx, `UPDATE agent_runs SET failure_hint = $1, updated_at = now() WHERE id = $2`, hint, id); err != nil {
+		return fmt.Errorf("store: set run failure hint: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("store: set run failure hint: %w", err)
 	}
 	return nil
 }

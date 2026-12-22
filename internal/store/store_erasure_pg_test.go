@@ -608,3 +608,76 @@ func TestPG_PersonErasure_BlanksAgentTasks(t *testing.T) {
 		}
 	}
 }
+
+// Erasing a run's recordings leaves no line of them in its failure hint: a quoting hint becomes the
+// unquoted one in the mark, another hint stays, and a quote written after the mark is written unquoted.
+func TestPG_MarkRunRecordingsErased_UnquotesTheFailureHint(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	st := store.NewPG(pool)
+	ctx := context.Background()
+	quoted := store.ModelAccessHintLead + `: "you may not have access to it". The run's recording has the full output.`
+	erased, other, kept := erasureRun(t, st, "ana", "t"), erasureRun(t, st, "ana", "t"), erasureRun(t, st, "ana", "t")
+	for id, h := range map[uuid.UUID]string{erased: quoted, other: "exit 1", kept: quoted} {
+		if err := st.SetRunFailureHint(ctx, id, h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.MarkRunRecordingsErased(ctx, []uuid.UUID{erased, other}); err != nil {
+		t.Fatal(err)
+	}
+	hint := func(id uuid.UUID) string {
+		t.Helper()
+		run, err := st.GetRun(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return run.FailureHint
+	}
+	if hint(erased) != store.ModelAccessHintErased || hint(other) != "exit 1" || hint(kept) != quoted {
+		t.Fatalf("hints after the mark = %q, %q, %q", hint(erased), hint(other), hint(kept))
+	}
+	// The mark commits before the recording store deletes anything, and that deletion may fail: the hint it leaves
+	// neither points at the recording nor says the deletion is done.
+	if h := hint(erased); strings.Contains(h, "open its recording") || !strings.HasSuffix(h, "is being erased or has been erased.") {
+		t.Fatalf("hint after the mark = %q, want one true before and after the deletion", h)
+	}
+	for id, want := range map[uuid.UUID]string{erased: store.ModelAccessHintErased, kept: quoted} {
+		if err := st.SetRunFailureHintQuotingRecording(ctx, id, quoted); err != nil || hint(id) != want {
+			t.Fatalf("quoting write on %s = %v, hint %q; want %q", id, err, hint(id), want)
+		}
+	}
+}
+
+// Two erasure passes that overlap on a kept run whose hint quotes its recording take turns on its row: neither
+// fails as a deadlock, whichever order each lists the runs in, and the run is left with the erased hint.
+func TestPG_MarkRunRecordingsErased_OverlappingPassesTakeTurns(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	st := store.NewPG(pool)
+	ctx := context.Background()
+	quoted := store.ModelAccessHintLead + `: "you may not have access to it". The run's recording has the full output.`
+	for round := range 10 {
+		a, shared, b := erasureRun(t, st, "ana", "t"), erasureRun(t, st, "ana", "t"), erasureRun(t, st, "ana", "t")
+		for _, id := range []uuid.UUID{a, shared, b} {
+			if err := st.SetRunFailureHint(ctx, id, quoted); err != nil {
+				t.Fatal(err)
+			}
+		}
+		start, errs := make(chan struct{}), make(chan error, 2)
+		for _, ids := range [][]uuid.UUID{{a, shared}, {b, shared}} {
+			go func() {
+				<-start
+				errs <- st.MarkRunRecordingsErased(ctx, ids)
+			}()
+		}
+		close(start)
+		for range 2 {
+			if err := <-errs; err != nil {
+				t.Fatalf("round %d: an overlapping pass failed: %v", round, err)
+			}
+		}
+		run, err := st.GetRun(ctx, shared)
+		if err != nil || run.FailureHint != store.ModelAccessHintErased {
+			t.Fatalf("round %d: the shared run's hint = %q, %v; want the erased one", round, run.FailureHint, err)
+		}
+	}
+}

@@ -127,3 +127,34 @@ func TestRecordingOffLevelWithoutMark(t *testing.T) {
 		t.Error("a legacy run's upload was refused")
 	}
 }
+
+// TestApplyRunRecordingLevel_StoreFailsRefusesDispatch: a level above terminal that cannot be stored
+// fails the run before it starts, so no session reads its row as terminal; a stored one starts.
+func TestApplyRunRecordingLevel_StoreFailsRefusesDispatch(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{{"stored", nil}, {"unstored", errors.New("store: set run recording level: connection reset by peer")}} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newRecordingRowStore(tc.err)
+			records := uuid.New()
+			srv := New(Config{Audit: &recRecorder{}, AdminToken: adminToken, RecordingStore: fsRecordingStore(t), Store: st,
+				Runner: &poolRunner{fakeRunner: &fakeRunner{}, runnerFacts: map[string]runner.TargetFacts{records.String(): {Records: true}}}})
+			run := types.AgentRun{ID: uuid.New(), RunnerID: &records}
+			var spec runner.SandboxSpec
+			ok := srv.applyRunRecording(context.Background(), &run, &spec, types.RecordingChoice{Policy: types.RecordingScreenActions})
+			if ok != (tc.err == nil) {
+				t.Fatalf("dispatch ok=%v with store error %v", ok, tc.err)
+			}
+			if tc.err == nil {
+				if st.level[run.ID] != types.RecordingScreenActions || len(st.cas) != 0 {
+					t.Fatalf("stored level %q transitions %v, want screen_actions and none", st.level[run.ID], st.cas)
+				}
+				return
+			}
+			if len(st.cas) != 2 || st.cas[0] != types.RunStarting || st.cas[1] != types.RunFailed {
+				t.Fatalf("run transitions %v, want starting->failed", st.cas)
+			}
+		})
+	}
+}
