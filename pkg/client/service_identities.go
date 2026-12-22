@@ -208,6 +208,37 @@ func (c *Client) RevokeAPIToken(ctx context.Context, id uuid.UUID) error {
 	return c.do(ctx, http.MethodDelete, "/api/v1/me/tokens/"+id.String(), nil, nil)
 }
 
+// RevokePersonAPITokensResult is what POST /api/v1/people/{principal}/tokens/revoke answers.
+type RevokePersonAPITokensResult struct {
+	Principal string `json:"principal"`
+	// Revoked are the ids of the tokens this call revoked; empty on a second call.
+	Revoked      []uuid.UUID `json:"revoked"`
+	RevokedCount int         `json:"revoked_count"`
+	// AlreadyRevokedCount counts the tokens revoked before the call, or by someone else during it.
+	AlreadyRevokedCount int `json:"already_revoked_count"`
+	// LiveAfter is how many of the person's tokens were still unrevoked when the server read them again: 0 on
+	// success. nil when the server could not read them again, which only a 500 answers.
+	LiveAfter *int `json:"live_after,omitempty"`
+}
+
+// RevokePersonAPITokens revokes every API token one person owns, for offboarding or account deletion
+// (security tier). principal is percent-encoded here; reason, when not empty, goes in the audit row. A
+// token that could not be revoked, or one still unrevoked afterwards, is a 500 whose reason is
+// token_revoke_unfinished: when that error body arrives whole within the SDK's 1 MiB error-body limit, the
+// result is still filled with what the call did (the ids revoked so far, the counts, and LiveAfter when the
+// server read the tokens again), returned beside the *APIError. Past that limit the result stays empty and
+// only the *APIError is returned. Run it again.
+// POST /api/v1/people/{principal}/tokens/revoke.
+func (c *Client) RevokePersonAPITokens(ctx context.Context, principal string, reason string) (RevokePersonAPITokensResult, error) {
+	var body any
+	if reason != "" {
+		body = map[string]string{"reason": reason}
+	}
+	var out RevokePersonAPITokensResult
+	err := c.do(ctx, http.MethodPost, "/api/v1/people/"+url.PathEscape(principal)+"/tokens/revoke", body, &out)
+	return out, err
+}
+
 // MoveToken links a live admin-minted token to the service identity that replaces it (security tier).
 // It never revokes: the old token keeps working until an admin revokes it. POST /api/v1/tokens/{id}/move.
 func (c *Client) MoveToken(ctx context.Context, id uuid.UUID, serviceIdentity string) (TokenMoved, error) {

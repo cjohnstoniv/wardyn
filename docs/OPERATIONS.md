@@ -1845,6 +1845,7 @@ erases one person's retained records by explicit scope, in one audited act
 - A team drive's files are kept by design: they belong to the drive's groups and portals, so erasing or deprovisioning a person does not remove what their agents wrote to a team drive. See "Team drives".
 - No scope reaches runners, invitations or service identities; a [purge](#what-a-purge-removes) does, but a retired
   service identity keeps its last sponsor.
+- Erasure does not revoke the person's `wdn_` API tokens; use `POST /api/v1/people/{principal}/tokens/revoke` (security tier).
 - These records keep a person's name or address after every scope, on purpose. No scope removes them, and Wardyn has no `DELETE /people/{principal}`:
   - `agent_runs.created_by` stays on every run the person created. The scopes blank a run's task, title, description, correlation ID, client and environment, not its owner, which the run's access check and its 404 for others rest on.
   - `run_support_grants.helper` stays on every grant the person asked for. `run_tasks` blanks a grant's reason and emails; its run, doors, times and end reason stay.

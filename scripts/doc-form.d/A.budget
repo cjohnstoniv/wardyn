@@ -541,7 +541,7 @@
 # docs/AUDIT-ACTIONS.md 85674 measured at the 0.11.1 join notes commit (+39: the dns AAAA exemption for both proxy names, move_refused, push-held-resend).
 # docs/AUDIT-ACTIONS.md 85687 = ours 85674 + theirs 85247 - base 85234 at the 0.11.1 join of teams-entra.
 # docs/AUDIT-ACTIONS.md 85821 = ours 85687 + theirs 85368 - base 85234 at the 0.11.1 join of notify-test-send.
-docs/AUDIT-ACTIONS.md=89576 share=8 # 89576 measured (+25: the token_revoked_or_unknown auth.fail reason); earlier: 89551 = part-audit 89497 + kill-followups 89350 - base 89296, at the rc.4 join; earlier: 89296 = 89266 + 30, measured
+docs/AUDIT-ACTIONS.md=89742 share=8 # 89742 measured (+35: when the token.revoke_all row is and is not written); earlier: 89707 measured (+35: the token.revoke_all row's failure outcome); earlier: 89672 measured (+96: the token.revoke_all row and the revoke-every-token door on token.revoke); earlier: 89576 measured (+25: the token_revoked_or_unknown auth.fail reason); earlier: 89551 = part-audit 89497 + kill-followups 89350 - base 89296, at the rc.4 join; earlier: 89296 = 89266 + 30, measured
 # docs/AUDIT-ACTIONS.md 50827 = ours 50175 + theirs 50556 - base 49904 at the 0.10 merge of main (W4a) into the W4b train.
 # docs/AUDIT-ACTIONS.md 39938 adds 1 (0.9 H7): the `placement_component_self_defined` reason in the authz.denied vocabulary.
 # 0.9 H10 r1: docs/AUDIT-ACTIONS.md 40113 adds 65 over 40048 for the token-revoke join, the off semantics and the pending connect/disconnect rows.

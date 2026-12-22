@@ -633,6 +633,10 @@ const (
 	reasonErasureIncomplete = "erasure_incomplete"
 )
 
+// POST /people/{principal}/tokens/revoke (people.go): a token could not be revoked, or one is still live
+// after the call; the body lists the ids revoked so far.
+const reasonTokenRevokeUnfinished = "token_revoke_unfinished"
+
 // GET /permissions/explain (capabilities_explain.go).
 const reasonExplainPrincipalInvalid = "explain_principal_invalid"
 

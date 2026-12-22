@@ -82,7 +82,8 @@
 //   - remote-hosted runners (/api/v1/remote-runners, /api/v1/me/remote-runners): ListRemoteRunners, GetRemoteRunner,
 //     UpdateRemoteRunner, SetRemoteRunnerPeoplePolicy, ClearRemoteRunnerPeoplePolicy, ListMyRemoteRunners
 //   - devices (/api/v1/admin/devices):   MintDeviceEnrolmentToken, ListDeviceEnrolmentTokens, RevokeDeviceEnrolmentToken, ListDevices, RevokeDevice
-//   - people (/api/v1/people):           ListPeople, and ErasePerson (a person's retained records, by scope, 0.8.6); the other writes below stay unwrapped
+//   - people (/api/v1/people):           ListPeople, ErasePerson (a person's retained records, by scope, 0.8.6), and
+//     RevokePersonAPITokens (every API token of one person); the other writes below stay unwrapped
 //   - invitations (/api/v1/invitations, /api/v1/people/{principal}/invitations, /api/v1/me/invitations): CreateInvitation, ListInvitations,
 //     ListPersonInvitations, ListPersonInvitationsPage, ListMyInvitations, RevokeInvitation, ClaimInvitation (a signed-in session only)
 //   - service identities (/api/v1/service-identities, /api/v1/me/service-identities): CreateServiceIdentity, ListServiceIdentities,
@@ -828,6 +829,13 @@ func (c *Client) doPending(ctx context.Context, method, path string, body, out a
 		// Read past maxErrBody so a held change's body parses whole; Body is capped after.
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxPendingErrBody))
 		apiErr := NewAPIError(resp.StatusCode, raw)
+		// A revoke of every token of one person that did not finish still says what it did: out gets the
+		// ids and counts so far, and live_after only when the server read the tokens again
+		// (RevokePersonAPITokens). Decoded before Body is capped; a body cut at maxPendingErrBody is no
+		// valid JSON, so Unmarshal leaves out untouched and only the APIError is returned.
+		if res, ok := out.(*RevokePersonAPITokensResult); ok && resp.StatusCode == http.StatusInternalServerError && apiErr.Reason == "token_revoke_unfinished" {
+			_ = json.Unmarshal(raw, res)
+		}
 		if len(apiErr.Body) > maxErrBody {
 			apiErr.Body = apiErr.Body[:maxErrBody]
 		}

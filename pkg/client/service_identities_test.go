@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -137,6 +138,19 @@ func TestInvitationAndServiceIdentityMethods_RequestShape(t *testing.T) {
 		{"RevokeAPIToken", 204, ``,
 			func(c *client.Client) error { return c.RevokeAPIToken(context.Background(), id) },
 			"DELETE", "/api/v1/me/tokens/" + id.String(), "", ""},
+		{"RevokePersonAPITokens", 200, `{"principal":"dana/x","revoked":["` + id.String() + `"],"revoked_count":1,"already_revoked_count":2,"live_after":0}`,
+			func(c *client.Client) error {
+				got, err := c.RevokePersonAPITokens(context.Background(), "dana/x", "left the company")
+				if err == nil && (got.Principal != "dana/x" || len(got.Revoked) != 1 || got.Revoked[0] != id || got.RevokedCount != 1 || got.AlreadyRevokedCount != 2 || got.LiveAfter == nil || *got.LiveAfter != 0) {
+					t.Errorf("RevokePersonAPITokens = %+v", got)
+				}
+				return err
+			}, "POST", "/api/v1/people/dana%2Fx/tokens/revoke", "", `{"reason":"left the company"}`},
+		{"RevokePersonAPITokens without a reason", 200, `{"principal":"dana","revoked":[],"revoked_count":0,"already_revoked_count":0,"live_after":0}`,
+			func(c *client.Client) error {
+				_, err := c.RevokePersonAPITokens(context.Background(), "dana", "")
+				return err
+			}, "POST", "/api/v1/people/dana/tokens/revoke", "", ""},
 		{"ListServiceTokens", 200, `[{"id":"` + id.String() + `","name":"deploy"}]`,
 			func(c *client.Client) error {
 				got, err := c.ListServiceTokens(context.Background(), "ci-nightly")
@@ -178,6 +192,66 @@ func TestInvitationAndServiceIdentityMethods_RequestShape(t *testing.T) {
 				t.Errorf("body = %q, want %q", gotBody, tc.wantBody)
 			}
 		})
+	}
+}
+
+// A revoke of every token of one person that did not finish returns its partial result beside the
+// *APIError: the ids and counts so far, and LiveAfter only when the server read the tokens again. The
+// mid-loop body is larger than the error body cap, so the decode must read the whole body.
+func TestRevokePersonAPITokensKeepsThePartialResult(t *testing.T) {
+	many := make([]uuid.UUID, 60)
+	for i := range many {
+		many[i] = uuid.New()
+	}
+	ids, _ := json.Marshal(many)
+	one, oneLive := uuid.New(), 1
+	for _, tc := range []struct {
+		name      string
+		body      string
+		revoked   int
+		liveAfter *int
+	}{
+		{"read-back failed", `{"error":"x","reason":"token_revoke_unfinished","principal":"p","revoked":["` + one.String() + `"],"revoked_count":1,"already_revoked_count":0}`, 1, nil},
+		{"a token still live", `{"error":"x","reason":"token_revoke_unfinished","principal":"p","revoked":[],"revoked_count":0,"already_revoked_count":2,"live_after":1}`, 0, &oneLive},
+		{"failed part way", `{"error":"x","reason":"token_revoke_unfinished","principal":"p","revoked":` + string(ids) + `,"revoked_count":60,"already_revoked_count":0}`, 60, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+			got, err := newTestClient(srv).RevokePersonAPITokens(context.Background(), "p", "")
+			var ae *client.APIError
+			if !errors.As(err, &ae) || ae.Reason != "token_revoke_unfinished" || ae.Status != http.StatusInternalServerError {
+				t.Fatalf("err = %v, want an APIError with reason token_revoke_unfinished", err)
+			}
+			if got.Principal != "p" || len(got.Revoked) != tc.revoked || got.RevokedCount != tc.revoked {
+				t.Errorf("partial result = %+v, want %d revoked ids", got, tc.revoked)
+			}
+			if (got.LiveAfter == nil) != (tc.liveAfter == nil) || (got.LiveAfter != nil && *got.LiveAfter != *tc.liveAfter) {
+				t.Errorf("LiveAfter = %v, want %v", got.LiveAfter, tc.liveAfter)
+			}
+		})
+	}
+}
+
+// An unfinished revoke whose body is past the SDK's 1 MiB error-body limit is cut, so the result stays empty
+// and only the *APIError is returned.
+func TestRevokePersonAPITokensPastTheErrorBodyLimit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(w, `{"reason":"token_revoke_unfinished","principal":"p","revoked_count":1,"error":"`+strings.Repeat("x", 1<<20)+`"}`)
+	}))
+	defer srv.Close()
+	got, err := newTestClient(srv).RevokePersonAPITokens(context.Background(), "p", "")
+	var ae *client.APIError
+	if !errors.As(err, &ae) || ae.Status != http.StatusInternalServerError {
+		t.Fatalf("err = %v, want a 500 APIError", err)
+	}
+	if got.Principal != "" || got.RevokedCount != 0 || got.Revoked != nil || got.LiveAfter != nil {
+		t.Errorf("result past the limit = %+v, want it empty", got)
 	}
 }
 
