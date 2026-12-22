@@ -540,10 +540,8 @@ func UpdateServiceIdentityQ(ctx context.Context, tx Querier, name string, ch Ser
 	if err = writeSuspension(ctx, tx, name, before, ch); err != nil {
 		return ServiceIdentityChanged{}, err
 	}
-	if (ch.Suspended != nil && *ch.Suspended) || moving {
-		if out.RunsToEnd, err = serviceRunsToEndQ(ctx, tx, name); err != nil {
-			return ServiceIdentityChanged{}, err
-		}
+	if out.RunsToEnd, err = serviceRunsToEndQ(ctx, tx, name, ch, moving); err != nil {
+		return ServiceIdentityChanged{}, err
 	}
 	if out.After, err = getServiceIdentityQ(ctx, tx, name); err != nil {
 		return ServiceIdentityChanged{}, err
@@ -552,8 +550,12 @@ func UpdateServiceIdentityQ(ctx context.Context, tx Querier, name string, ch Ser
 }
 
 // serviceRunsToEndQ is the ids of the runs of service:<name> that are live or owed a teardown, as ListRunsToEndBy
-// reads them, inside tx.
-func serviceRunsToEndQ(ctx context.Context, tx Querier, name string) ([]uuid.UUID, error) {
+// reads them, inside tx; nil for a change that neither suspends the identity (or suspends it again) nor moves its
+// sponsor.
+func serviceRunsToEndQ(ctx context.Context, tx Querier, name string, ch ServiceIdentityChange, moving bool) ([]uuid.UUID, error) {
+	if (ch.Suspended == nil || !*ch.Suspended) && !moving {
+		return nil, nil
+	}
 	var ids []string
 	if err := tx.QueryRow(ctx, `SELECT COALESCE(array_agg(id::text ORDER BY created_at, id), '{}') FROM agent_runs
 		WHERE created_by = $1 AND (state = ANY($2) OR teardown_owed_at IS NOT NULL)`,
