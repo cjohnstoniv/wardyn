@@ -1953,19 +1953,29 @@ jobs:
         env:
           # Notarization submits the package to Apple, so it runs only for a real release tag run. The signing
           # and notary secrets come only from the job's `release` environment, which the job names only on that
-          # run (see the job's comment), so a rehearsal holds none and its package is unsigned.
+          # run (see the job's comment), and each is also passed only on that run, so a rehearsal holds none even
+          # if a repository-level copy exists, and its package is unsigned. On a real release tag run of this
+          # repository every one must be set: the step refuses to publish an unsigned package.
           DRY_RUN: ${{ inputs.dry_run == true || !startsWith(github.ref, 'refs/tags/v') }}
-          APPLE_DEVELOPER_ID_APPLICATION_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_P12_BASE64 }}
-          APPLE_DEVELOPER_ID_APPLICATION_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_P12_PASSWORD }}
-          APPLE_DEVELOPER_ID_APPLICATION_IDENTITY: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_IDENTITY }}
-          APPLE_DEVELOPER_ID_INSTALLER_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_P12_BASE64 }}
-          APPLE_DEVELOPER_ID_INSTALLER_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_P12_PASSWORD }}
-          APPLE_DEVELOPER_ID_INSTALLER_IDENTITY: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_IDENTITY }}
-          APPLE_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
-          APPLE_NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
-          APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+          REAL_RELEASE: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && github.repository == 'cjohnstoniv/wardyn' }}
+          APPLE_DEVELOPER_ID_APPLICATION_P12_BASE64: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_DEVELOPER_ID_APPLICATION_P12_BASE64 || '' }}
+          APPLE_DEVELOPER_ID_APPLICATION_P12_PASSWORD: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_DEVELOPER_ID_APPLICATION_P12_PASSWORD || '' }}
+          APPLE_DEVELOPER_ID_APPLICATION_IDENTITY: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_DEVELOPER_ID_APPLICATION_IDENTITY || '' }}
+          APPLE_DEVELOPER_ID_INSTALLER_P12_BASE64: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_DEVELOPER_ID_INSTALLER_P12_BASE64 || '' }}
+          APPLE_DEVELOPER_ID_INSTALLER_P12_PASSWORD: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_DEVELOPER_ID_INSTALLER_P12_PASSWORD || '' }}
+          APPLE_DEVELOPER_ID_INSTALLER_IDENTITY: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_DEVELOPER_ID_INSTALLER_IDENTITY || '' }}
+          APPLE_NOTARY_APPLE_ID: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_NOTARY_APPLE_ID || '' }}
+          APPLE_NOTARY_TEAM_ID: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_NOTARY_TEAM_ID || '' }}
+          APPLE_NOTARY_PASSWORD: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_NOTARY_PASSWORD || '' }}
         run: |
           set -euo pipefail
+          if [ "$REAL_RELEASE" = true ]; then
+            for v in APPLE_DEVELOPER_ID_APPLICATION_P12_BASE64 APPLE_DEVELOPER_ID_APPLICATION_P12_PASSWORD APPLE_DEVELOPER_ID_APPLICATION_IDENTITY \
+              APPLE_DEVELOPER_ID_INSTALLER_P12_BASE64 APPLE_DEVELOPER_ID_INSTALLER_P12_PASSWORD APPLE_DEVELOPER_ID_INSTALLER_IDENTITY \
+              APPLE_NOTARY_APPLE_ID APPLE_NOTARY_TEAM_ID APPLE_NOTARY_PASSWORD; do
+              [ -n "${!v}" ] || { echo "::error::$v is empty on a release tag run: the release environment must hold every Apple signing and notary secret"; exit 1; }
+            done
+          fi
           version=$(sed -n 's/^const Version = "\(.*\)"$/\1/p' internal/version/version.go)
           DRY_RUN="$DRY_RUN" scripts/build-runner-pkg.sh --version "$version" \
             --arm64 bin/wardyn-runnerd-darwin-arm64 --amd64 bin/wardyn-runnerd-darwin-amd64 \
