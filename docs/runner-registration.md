@@ -275,7 +275,7 @@ Both run `serve --config <path to runnerd.json>` and hold no setting themselves.
 
 ### `wardyn runner install` and `wardyn runner upgrade`
 
-`wardyn runner install` is `wardyn runner setup` with the runner taken from a signed release instead of the copy this CLI pins. It takes `--version` (this CLI's own release when left out), `--pool`, `--default`, `--name` and `--artifact-base`, but not `--runnerd`. On a computer that already runs a runner it ignores `--pool`, `--default` and `--name` and says so; `wardyn runner upgrade` takes `--version` and `--artifact-base` only. On a computer that already runs a runner it is `upgrade`, so running it again with a newer `--version` upgrades.
+`wardyn runner install` is `wardyn runner setup` with the runner taken from a signed release instead of the copy this CLI pins. It takes `--version` (this CLI's own release when left out), `--pool`, `--default`, `--name` and `--artifact-base`, but not `--runnerd`. On a computer that already runs a runner it ignores `--pool`, `--default` and `--name` and says so; `wardyn runner upgrade` takes `--version` and `--artifact-base` only. On a computer that already runs a runner it is `upgrade`, so running it again with a newer `--version` upgrades. An install that stopped part way is finished instead, with the flags you give: the service, the claim, and the pool when `--pool` names one and the runner is in none.
 
 | Step | What it does |
 |---|---|

@@ -24,6 +24,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/federation"
 	"github.com/cjohnstoniv/wardyn/internal/releasesig"
 	"github.com/cjohnstoniv/wardyn/internal/releasesig/releasesigtest"
+	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
 // installRig is setupRig with a signed release: the fake organisation serves <base>/v<version>/ with
@@ -446,6 +447,67 @@ func TestRunnerInstallSetsUpWithTheSignedRunner(t *testing.T) {
 	}
 	if r.mints != 1 || !r.claimed || !strings.Contains(r.record("argv"), "setup\n--org\n") || !strings.Contains(out, releasesig.Identity("0.10.1")) {
 		t.Fatalf("mints=%d claimed=%v argv=%q\n%s", r.mints, r.claimed, r.record("argv"), out)
+	}
+}
+
+// An install that stopped part way is finished by running it again, at the same version too: the service, then
+// the claim. A runner that is set up, one started by hand included, is left alone.
+func TestRunnerInstallFinishesASetupThatStopped(t *testing.T) {
+	for name, tc := range map[string]struct {
+		noService, noConfig, claimed, wantSetup bool
+	}{
+		"registered, no settings and no service": {noService: true, noConfig: true, wantSetup: true},
+		"service started, not claimed":           {wantSetup: true},
+		"set up and claimed":                     {claimed: true},
+		"set up with --no-service":               {noService: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRig(t)
+			bin := r.fakeRunner("0.10.1", true)
+			r.installed(bin)
+			r.claimed = tc.claimed
+			for path, gone := range map[string]bool{r.unit(): tc.noService, filepath.Join(r.home, ".config", "wardyn", "runnerd.env"): tc.noConfig} {
+				if gone {
+					if err := os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			r.publish("0.10.1", bin, releaseSigner("0.10.1"), nil)
+			if tc.noConfig {
+				if _, err := r.cli("upgrade", "--version", "0.10.1"); err == nil || err.Error() != errUpgradeNotInstalled {
+					t.Fatalf("upgrade of a setup that stopped: err = %v", err)
+				}
+			}
+			out, err := r.cli("install", "--url", r.srv.URL, "--token", "wdn_personal", "--version", "0.10.1")
+			if err != nil {
+				t.Fatalf("install: %v\n%s", err, out)
+			}
+			if nothing := strings.Contains(out, fmt.Sprintf(copyUpgradeCurrent, "0.10.1")); nothing == tc.wantSetup {
+				t.Fatalf("nothing to do = %v, want setup = %v\n%s", nothing, tc.wantSetup, out)
+			}
+			wantCalls := ""
+			if tc.wantSetup {
+				wantCalls = "0.10.1 setup --org " + r.srv.URL + "\n"
+			}
+			if r.record("calls") != wantCalls || r.claimed != (tc.claimed || tc.wantSetup) || r.mints != 0 {
+				t.Fatalf("calls %q, claimed %v, mints %d\n%s", r.record("calls"), r.claimed, r.mints, out)
+			}
+		})
+	}
+}
+
+// A claimed runner in no pool is unfinished only when the install names a pool; without a sign-in nothing is asked.
+func TestRunnerUnplacedReadsTheClaimAndThePool(t *testing.T) {
+	r := newInstallRig(t)
+	r.installed(r.fakeRunner("0.10.1", true))
+	r.claimed = true
+	c := &sdk.Client{BaseURL: r.srv.URL, Token: "wdn_personal"}
+	if ctx := context.Background(); !runnerUnplaced(ctx, c, r.runnerID, "Laptop") || runnerUnplaced(ctx, c, r.runnerID, "") {
+		t.Fatal("a claimed runner in no pool is unfinished exactly when a pool is asked for")
+	}
+	if runnerUnplaced(context.Background(), &sdk.Client{BaseURL: r.srv.URL}, r.runnerID, "Laptop") {
+		t.Fatal("a runner was read with no credential")
 	}
 }
 
