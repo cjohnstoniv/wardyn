@@ -359,7 +359,8 @@ const (
 )
 
 // ApprovalScope values, for DecisionOpts.Scope on Approve/Deny. Omitting
-// Scope (or passing "") is ScopeRun — today's default, unchanged.
+// Scope (or passing "") sends no decision_scope; DecisionOpts.Scope says what
+// each kind then does.
 const (
 	ScopeOnce   = types.ScopeOnce
 	ScopeRun    = types.ScopeRun
@@ -427,14 +428,18 @@ const (
 	GrantAPIKey      = types.GrantAPIKey
 	GrantSSHKey      = types.GrantSSHKey
 	GrantEnvSecret   = types.GrantEnvSecret
+	GrantFileSecret  = types.GrantFileSecret
 )
 
 // ApprovalKind values.
 const (
-	ApprovalCredential   = types.ApprovalCredential
-	ApprovalEgressDomain = types.ApprovalEgressDomain
-	ApprovalToolCall     = types.ApprovalToolCall
-	ApprovalPushContent  = types.ApprovalPushContent
+	ApprovalCredential       = types.ApprovalCredential
+	ApprovalEgressDomain     = types.ApprovalEgressDomain
+	ApprovalToolCall         = types.ApprovalToolCall
+	ApprovalCredentialReauth = types.ApprovalCredentialReauth
+	ApprovalPushContent      = types.ApprovalPushContent
+	ApprovalHumanTakeover    = types.ApprovalHumanTakeover
+	ApprovalFileDownload     = types.ApprovalFileDownload
 )
 
 // ActorType values.

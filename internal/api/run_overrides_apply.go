@@ -132,6 +132,8 @@ func withoutClamped(o client.RunOverrides, row provenanceRow) client.RunOverride
 			c.AddSecrets = slices.DeleteFunc(slices.Clone(c.AddSecrets), func(sec client.SecretOverride) bool {
 				return "api_key:"+strings.ToLower(sec.Host) == row.Value
 			})
+		case fieldToolRules:
+			c.ToolRules = slices.DeleteFunc(slices.Clone(c.ToolRules), func(t types.ToolRule) bool { return t.Tool+":"+string(t.Effect) == row.Value })
 		}
 		o.Agent = &c
 	}
@@ -509,11 +511,42 @@ func (s *Server) boundOverrideAdds(ctx context.Context, r *http.Request, spec ty
 		return slices.ContainsFunc(e.addedHosts, func(h string) bool { return hostEqual(h, d) }) &&
 			!slices.ContainsFunc(bounded.AllowedDomains, func(b string) bool { return hostEqual(b, d) })
 	})
-	spec.EligibleGrants = slices.DeleteFunc(spec.EligibleGrants, func(g types.GrantSpec) bool {
-		same := func(o types.GrantSpec) bool { return o.Kind == g.Kind && string(o.Scope) == string(g.Scope) }
-		return slices.ContainsFunc(e.addedGrants, same) && !slices.ContainsFunc(bounded.EligibleGrants, same)
-	})
+	spec.EligibleGrants = boundAddedGrants(spec.EligibleGrants, e.addedGrants, bounded.EligibleGrants)
 	return spec, warns, nil
+}
+
+// boundAddedGrants replaces each of added still in grants with its bounded form, which carries the ceiling's TTL cap
+// and its approval and owner_only requirements, and drops one the probe dropped. An addition is the same kind and
+// scope as its bounded form (the member pipeline narrows no api_key scope; a scope it did narrow finds no match, so
+// the addition is dropped). Additions were appended after the policy's own grants, so each is found from the end, last
+// addition first, and a policy grant of the same kind and scope keeps its own terms.
+func boundAddedGrants(grants, added, bounded []types.GrantSpec) []types.GrantSpec {
+	left := slices.Clone(bounded)
+	end := len(grants)
+	for k := len(added) - 1; k >= 0; k-- {
+		same := func(o types.GrantSpec) bool {
+			return o.Kind == added[k].Kind && string(o.Scope) == string(added[k].Scope)
+		}
+		i := end - 1
+		for i >= 0 && !same(grants[i]) {
+			i--
+		}
+		if i < 0 {
+			continue // the same request's remove_secrets took it out again
+		}
+		end = i
+		j := len(left) - 1
+		for j >= 0 && !same(left[j]) {
+			j--
+		}
+		if j < 0 {
+			grants = slices.Delete(grants, i, i+1)
+			continue
+		}
+		grants[i] = left[j] // read before Delete shifts and clears the tail
+		left = slices.Delete(left, j, j+1)
+	}
+	return grants
 }
 
 // recordPushRules adds the push-rule edits that took effect (pushRuleSetsFor) to

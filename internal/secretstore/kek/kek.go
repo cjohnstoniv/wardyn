@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/fips140"
 	"crypto/hkdf"
 	"crypto/sha256"
 	"encoding/binary"
@@ -246,43 +247,39 @@ var _ KEK = (*Local)(nil)
 // HKDF-SHA256(IKM = identity.String(), salt = empty, info = "wardyn/kek/v1").
 // The id is "local:" plus the first 8 bytes of SHA-256 over the public
 // recipient, hex — so a row names which age key sealed it without naming the
-// key.
-//
-// GODEBUG=fips140=only forbids the identity's X25519 recipient; age silently
-// leaves it empty rather than erroring, which would collide every identity
-// onto the same kek_id, so a recipient that fails to parse is refused instead.
-func NewLocal(identity *age.X25519Identity) (*Local, error) {
-	recipient, err := localRecipient(identity)
+// key. identity is either kind of age key (ParseAgeKey); the derivation is
+// the same for both, so a row sealed under an X25519 key opens as before.
+func NewLocal(identity age.Identity) (*Local, error) {
+	ikm, recipient, err := localKeyStrings(identity)
 	if err != nil {
 		return nil, err
 	}
-	return newLocal(identity.String(), recipient, "local:", localInfo)
+	return newLocal(ikm, recipient, "local:", localInfo)
 }
 
 // NewLocalPurpose derives the local KEK of one purpose: HKDF info
 // "wardyn/kek/v1/<purpose>" and id "local/<purpose>:<fingerprint>". Two
 // purposes from one identity are unrelated keys, and AAD_kek names the
 // purpose, so a wrap made for one never opens as the other.
-func NewLocalPurpose(identity *age.X25519Identity, purpose string) (*Local, error) {
+func NewLocalPurpose(identity age.Identity, purpose string) (*Local, error) {
 	if purpose != PurposePlatform && purpose != PurposeCred {
 		return nil, fmt.Errorf("local KEK: unknown purpose %q", purpose)
 	}
-	recipient, err := localRecipient(identity)
+	ikm, recipient, err := localKeyStrings(identity)
 	if err != nil {
 		return nil, err
 	}
-	return newLocal(identity.String(), recipient, "local/"+purpose+":", localInfo+"/"+purpose)
+	return newLocal(ikm, recipient, "local/"+purpose+":", localInfo+"/"+purpose)
 }
 
-// localRecipient is the identity's public recipient, refused when it fails to
-// parse (the fips140=only case) since an empty one would give every age key
-// the same id.
-func localRecipient(identity *age.X25519Identity) (string, error) {
-	recipient := identity.Recipient().String()
-	if _, err := age.ParseX25519Recipient(recipient); err != nil {
-		return "", errors.New("local KEK: the age identity has no public recipient (X25519 failed; GODEBUG=fips140=only forbids it) — the local key cannot run in FIPS 140-only mode; use a key service (WARDYN_KEK=transit, azurekv or awskms), alone or with a store mode, which needs no WARDYN_AGE_KEY")
+// localKeyStrings is AgeKeyStrings, refused under GODEBUG=fips140=only. Both
+// key kinds use X25519, which that mode forbids: age then leaves an X25519
+// key's recipient empty, which would give every key the same id.
+func localKeyStrings(identity age.Identity) (ikm, recipient string, err error) {
+	if fips140.Enforced() {
+		return "", "", ErrAgeKeyFIPSOnly
 	}
-	return recipient, nil
+	return AgeKeyStrings(identity)
 }
 
 // newLocal takes the derivation's inputs as plain strings so golden vectors

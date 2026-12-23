@@ -51,7 +51,7 @@ var policyRows = map[string]string{"run.policy.resolve": "", "run.policy.generat
 // place of a registered secret (raw, and as Go's JSON escapes it) and the scope label it adds when its corpus
 // for the run was partial. The stamp is taken before masking, so either explains a recomputed digest that
 // differs from it.
-var maskedMarkers = []string{"<secret-hidden>", `<secret-hidden>`, `"mask_scope"`}
+var maskedMarkers = []string{"<secret-hidden>", `\u003csecret-hidden\u003e`, `"mask_scope"`}
 
 // checkPolicies recomputes each verified policy row's digest (run.policy.resolve or run.policy.generation)
 // and links the stamped rows of the bundle to the first verified policy row with matching policy content (an

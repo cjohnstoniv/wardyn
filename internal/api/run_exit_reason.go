@@ -16,8 +16,7 @@ import (
 // exit code), as its failure hint. The hint is the driver's: a status whose exit code is not the one Wait returned
 // describes some other exit, and a hint the run already has (a model-access line from its recording) is kept.
 func (s *Server) stampAgentExitHint(ctx context.Context, runID uuid.UUID, ref, agentExecID string, exitCode int) {
-	setter, ok := s.cfg.Store.(runFailureHintSetter)
-	if !ok {
+	if s.cfg.Store == nil {
 		return
 	}
 	st, err := s.probeAgent(ctx, ref, agentExecID)
@@ -31,7 +30,7 @@ func (s *Server) stampAgentExitHint(ctx context.Context, runID uuid.UUID, ref, a
 	if cur, err := s.getRunHeld(ctx, runID); err != nil || cur.FailureHint != "" {
 		return
 	}
-	if err := setter.SetRunFailureHint(ctx, runID, st.FailureHint); err != nil {
+	if err := s.cfg.Store.SetRunFailureHint(ctx, runID, st.FailureHint); err != nil {
 		slog.WarnContext(ctx, "wardynd: could not persist the agent exit failure hint",
 			slog.String("run_id", runID.String()), slog.Any("err", err))
 	}
@@ -52,26 +51,48 @@ func (s *Server) updateRunStateIfExit(ctx context.Context, runID uuid.UUID, from
 	return s.cfg.Store.UpdateRunStateIf(ctx, runID, from, to)
 }
 
-// agentExitOf is the exit code a run's end may store, and whether the end was the run's kernel policy being lost.
+// kernelVerdict is what a run's end says of its kernel policy: kernelEnforceNone (nothing was lost), kernelEnforceLostVerdict
+// (the run's policy was lost) or kernelEnforceUnknown (the run's sandbox spec record could not be read, so it cannot be said).
+type kernelVerdict int
+
+const (
+	kernelEnforceNone kernelVerdict = iota
+	kernelEnforceLostVerdict
+	kernelEnforceUnknown
+)
+
+// reason is the run.complete reason a verdict is recorded under, or "" for none.
+func (v kernelVerdict) reason() string {
+	switch v {
+	case kernelEnforceLostVerdict:
+		return reasonKernelEnforceLost
+	case kernelEnforceUnknown:
+		return reasonKernelEnforceUnknown
+	}
+	return ""
+}
+
+// agentExitOf is the exit code a run's end may store, and what the end says of the run's kernel policy.
 // Only an exit the agent's own process made is stored. A negative code is a driver's stand-in for an exit never seen
 // (Kubernetes reports -1 for a pod that vanished). kernelEnforceLostExit is Wardyn's own code for a lost policy on a
 // run with kernel.enforce on, and the agent's only on one without: the run's sandbox spec record says which, and a
-// record that cannot be read proves neither, so such an exit is stored as no code. Any other code is the agent's.
-func (s *Server) agentExitOf(ctx context.Context, runID uuid.UUID, code int) (exit *int, policyLost bool) {
+// record that cannot be read proves neither, so such an exit is stored as no code and the end is kernelEnforceUnknown.
+// Any other code is the agent's.
+func (s *Server) agentExitOf(ctx context.Context, runID uuid.UUID, code int) (exit *int, verdict kernelVerdict) {
 	switch {
 	case code < 0:
-		return nil, false
+		return nil, kernelEnforceNone
 	case code != kernelEnforceLostExit:
-		return &code, false
+		return &code, kernelEnforceNone
 	}
 	var rec runSandboxSpecRecord
 	var err error
 	heldCall(ctx, heldStoreCallBound, func(ctx context.Context) { rec, err = s.loadRunSandboxSpec(ctx, runID) })
 	switch {
 	case err != nil:
-		return nil, false
+		return nil, kernelEnforceUnknown
 	case rec.KernelEnforce:
-		return nil, true
+		return nil, kernelEnforceLostVerdict
 	}
-	return &code, false
+	return &code, kernelEnforceNone
 }

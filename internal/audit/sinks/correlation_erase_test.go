@@ -6,6 +6,7 @@ package sinks
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -390,5 +391,71 @@ func TestEnrichRuns_UncoveredUnlistedActionCostsNoRead(t *testing.T) {
 	}
 	if _, ok := sink.correlation(t); ok || rows.reads.Load() != 0 {
 		t.Errorf("an unlisted action of an uncovered run: id sent %v after %d reads, want none and no read", ok, rows.reads.Load())
+	}
+}
+
+// A failed read pauses reads for every run for correlationReadPause, then a run is read again.
+func TestCorrelationReadFailure_PausesReadsThenResumes(t *testing.T) {
+	first, second := uuid.New(), uuid.New()
+	var reads atomic.Int32
+	sink := &lastEventSink{}
+	f := NewFanout(sink)
+	f.EnrichRuns(func(_ context.Context, id uuid.UUID) (string, bool, error) {
+		if reads.Add(1) == 1 {
+			return "", false, errors.New("db down")
+		}
+		return "ref-" + id.String(), true, nil
+	}, nil, nil)
+	clock := time.Now()
+	f.enrich.now = func() time.Time { return clock }
+
+	emitFor(t, f, first)
+	clock = clock.Add(correlationReadPause - time.Second)
+	emitFor(t, f, second)
+	if _, ok := sink.correlation(t); ok || reads.Load() != 1 {
+		t.Fatalf("inside the pause: %d reads, id %v; want no read and no id", reads.Load(), ok)
+	}
+	clock = clock.Add(2 * time.Second)
+	emitFor(t, f, second)
+	if got, _ := sink.correlation(t); got != "ref-"+second.String() || reads.Load() != 2 {
+		t.Fatalf("past the pause: %q after %d reads, want the run's id after a second read", got, reads.Load())
+	}
+}
+
+// The trace enricher pauses and resumes the same way.
+func TestTraceReadFailure_PausesReadsThenResumes(t *testing.T) {
+	const traceID = "0af7651916cd43dd8448eb211c80319c"
+	first, second := uuid.New(), uuid.New()
+	var reads atomic.Int32
+	sink := &lastEventSink{}
+	f := NewFanout(sink)
+	f.EnrichTraces(func(context.Context, uuid.UUID) (string, bool, error) {
+		if reads.Add(1) == 1 {
+			return "", false, errors.New("db down")
+		}
+		return traceID, true, nil
+	})
+	clock := time.Now()
+	f.traces.now = func() time.Time { return clock }
+	traceOf := func() any {
+		sink.mu.Lock()
+		defer sink.mu.Unlock()
+		var d map[string]any
+		if err := json.Unmarshal(sink.ev.Data, &d); err != nil {
+			t.Fatal(err)
+		}
+		return d[TraceIDKey]
+	}
+
+	emitFor(t, f, first)
+	clock = clock.Add(correlationReadPause - time.Second)
+	emitFor(t, f, second)
+	if got := traceOf(); got != nil || reads.Load() != 1 {
+		t.Fatalf("inside the pause: %d reads, trace %v; want no read and no trace id", reads.Load(), got)
+	}
+	clock = clock.Add(2 * time.Second)
+	emitFor(t, f, second)
+	if got := traceOf(); got != traceID || reads.Load() != 2 {
+		t.Fatalf("past the pause: %v after %d reads, want the run's trace id after a second read", got, reads.Load())
 	}
 }

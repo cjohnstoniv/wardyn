@@ -10,9 +10,11 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"maps"
+	"net"
 	"slices"
 	"sort"
 	"strings"
@@ -102,6 +104,59 @@ func Connect(ctx context.Context, dsn string, opts ...ConnectOption) (*pgxpool.P
 		return nil, fmt.Errorf("db: ping: %w", err)
 	}
 	return pool, nil
+}
+
+// connectRetryGap is the pause between two attempts of ConnectWaiting.
+const connectRetryGap = 2 * time.Second
+
+// ConnectWaiting is Connect retried until ctx ends, each attempt bounded by attempt and 2 s apart, while the
+// database cannot be reached or is still starting. An answer a retry cannot change (a refused login, an unknown
+// database, a DSN that does not parse) returns at once.
+func ConnectWaiting(ctx context.Context, dsn string, attempt time.Duration, opts ...ConnectOption) (*pgxpool.Pool, error) {
+	return connectWaiting(ctx, dsn, attempt, connectRetryGap, Connect, opts...)
+}
+
+// connectWaiting is ConnectWaiting with the dial and the gap between attempts injectable.
+func connectWaiting(ctx context.Context, dsn string, attempt, gap time.Duration,
+	dial func(context.Context, string, ...ConnectOption) (*pgxpool.Pool, error), opts ...ConnectOption) (*pgxpool.Pool, error) {
+	if _, err := pgxpool.ParseConfig(dsn); err != nil {
+		return nil, fmt.Errorf("db: open pool: %w", err)
+	}
+	for n := 1; ; n++ {
+		attemptCtx, cancel := context.WithTimeout(ctx, attempt)
+		pool, err := dial(attemptCtx, dsn, opts...)
+		cancel()
+		if err == nil {
+			return pool, nil
+		}
+		if !retryableConnectErr(err) {
+			return nil, err
+		}
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("db: gave up waiting for the database after %d attempts: %w", n, err)
+		}
+		slog.Warn("wardynd: database not reachable yet, retrying", slog.Int("attempt", n), slog.Any("err", err))
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("db: gave up waiting for the database after %d attempts: %w", n, err)
+		case <-time.After(gap):
+		}
+	}
+}
+
+// retryableConnectErr reports whether a failed connect may succeed when tried again: the database cannot be
+// reached (a network error, a dropped handshake, an attempt that ran out of time) or says it is starting up
+// (SQLSTATE 57P03, cannot_connect_now). Any other answer from the server, such as a refused login or an
+// unknown database, and any error it cannot place, is final.
+func retryableConnectErr(err error) bool {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code == "57P03"
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 // dsnSetsPoolMaxConns reports whether the operator sized the pool. pgx reads

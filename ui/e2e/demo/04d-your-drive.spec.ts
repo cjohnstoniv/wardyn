@@ -530,7 +530,7 @@ test("V04d act 1 — the admin registers a drive", async () => {
   // staged precondition (see the header).
   await act(
     page,
-    editor.getByRole("button", { name: DRIVES.BACKEND_K8S_PVC }),
+    editor.getByRole("radio", { name: DRIVES.BACKEND_K8S_PVC }),
     "Backend — where the storage comes from. This cluster's chart lets Wardyn ask it for disks: Wardyn-managed volume.", // C8
   );
   // C9 DELETED (§8, trim list): BACKEND_HINT stays on screen.
@@ -548,7 +548,7 @@ test("V04d act 1 — the admin registers a drive", async () => {
   await beat(page, PACE.read);
   await spotlight(page, null);
 
-  await act(page, editor.getByRole("button", { name: DRIVES.HOME_EMAIL_LOCAL }));
+  await act(page, editor.getByRole("radio", { name: DRIVES.HOME_EMAIL_LOCAL }));
   await spotlight(page, editor.getByText(DRIVES.HOME_EMAIL_LOCAL_HINT));
   await caption(page, "Every person gets their own directory in it. Name it from their email."); // C11
   await beat(page, PACE.read);

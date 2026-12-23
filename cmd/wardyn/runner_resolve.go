@@ -6,6 +6,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -194,11 +195,12 @@ func resolveMember(pool sdk.RunnerPool, members []sdk.RunnerPoolMemberView, arg 
 	return runnerRef{}, fmt.Errorf("%d runners in %s answer to %q; name it by id", len(found), pool.Name, arg)
 }
 
-// unlessRefused drops a server's 4xx refusal of a list the caller may not read (an admin credential has no
-// runners of its own; a person may not list every remote-hosted runner) and keeps any other error.
+// unlessRefused drops a server's 403 refusal of a list the caller may not read (an admin credential has no
+// runners of its own; a person may not list every remote-hosted runner) and a 404 from a server without the
+// list, and keeps any other error: an expired sign-in or a rate limit is not an empty list.
 func unlessRefused(err error) error {
 	var api *sdk.APIError
-	if errors.As(err, &api) && api.Status < 500 {
+	if errors.As(err, &api) && (api.Status == http.StatusForbidden || api.Status == http.StatusNotFound) {
 		return nil
 	}
 	return err

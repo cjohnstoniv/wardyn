@@ -66,10 +66,13 @@
 
 - A kill deletes the run's pods and waits up to 25 seconds for them to go; the network policies and the per-run Secret stay until they have.
 - If every pod is already terminating when the wait ends and no other kill step failed, the kill answers 202 with `teardown` `confirming` instead of a failure. The run is `KILLED`. Wardyn revokes the run's credentials; a revoke step that failed or is still owed is a `run.revoke` `failure` row.
-- Wardyn retries the stop in the background and writes one `run.kill.confirm` row per confirm, within 60 seconds of the kill; a kill made on the same server replica while one runs adds none. A `failure` row means the stop was not confirmed; the run keeps its sandbox ref.
-- Once the pods are gone, the label sweep removes the Secret and the NetworkPolicies, the next daemon start clears the ref, and a repeat of the kill completes it at once.
+- Wardyn retries the stop in the background and writes one `run.kill.confirm` row per confirm, within 60 seconds of the kill; a kill made on the same server replica while one runs adds none.
+- A `success` row means the stop was confirmed, and clearing the sandbox ref is attempted then.
+- A `failure` row means it was not confirmed within the window. A child run's stop still being confirmed can also cause it. Neither row says whether the run's own ref is cleared.
+- Once the pods are gone, the label sweep removes the Secret and the NetworkPolicies.
+- The next daemon start tries again to clear a ref still held; it can skip or fail. A repeat of the kill completes it at once.
 - A pod that is not terminating, or a Kubernetes API error, still answers 500 and the kill can be retried.
-- So does a kill whose pods are terminating when another kill step fails, such as a credential revoke. Its `run.kill` row is a `failure` that still carries `sandbox_stop` `confirming`, and no confirm starts.
+- So does a kill whose pods are terminating when another kill step fails, such as a credential revoke. Its `run.kill` row is a `failure` that still carries `sandbox_stop` `confirming`, and no confirm starts, except for a member's drive fill that ended its own run: it starts the confirm whatever it answered, also when another step failed.
 - On a Kubernetes runner, the kill deletes the proxy pod and waits up to 25 seconds for proof that it stopped, then does the same for the agent pod.
 - On a Kubernetes runner, the kill answers 202 with `teardown` `confirming` when both pods were deleted and only that proof is missing, or both are proven stopped and every pod left is terminating. The confirm then runs as above.
 - A kill on a Kubernetes runner still answers 500 when its two waits together outlast the kill's 30-second budget, because the runner answers too late. A slow proxy pod with an agent pod proven stopped quickly can still answer 202.
@@ -179,6 +182,8 @@ A managed, multi-tenant cluster may apply an ambient default-deny as its baselin
 - The canary also runs for each class pinned to a RuntimeClass (CC2, CC3), under that RuntimeClass and its scheduling, so on the class's own nodes.
 - It starts right after boot, then re-runs every 10 minutes; each phase waits up to 5 minutes. A create of a class not yet checked waits for it.
 - A class not proven is withdrawn: it is not offered, and its creates are refused with the reason. The other classes keep starting.
+- A class's canary pod runs at 250m CPU and 256 MiB, requests equal to limits (the general canary: 50m and 32 MiB). A VM runtime that sizes its guest from the pod's limits, such as AKS's `kata-vm-isolation`, then has room to boot it. The cluster adds the RuntimeClass's overhead, and the class's nodes need that much room at each check.
+- A class canary pod that never starts has the cluster's `FailedCreatePodSandBox` message quoted in the refusal when the cluster reported one. If that failure keeps recurring for a minute with the pod still not running, the check ends. It proves nothing: a first check leaves the class withdrawn; a re-check of a proven class costs one strike of three.
 - The setup checklist shows one `k8s_class_egress_containment:<class>` row per class.
 
 ### Re-checks after boot

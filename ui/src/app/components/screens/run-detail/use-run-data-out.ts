@@ -4,7 +4,9 @@
  */
 
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { runs } from "../../../lib/api/runs";
+import { queryClient } from "../../../lib/query-client";
 
 export type RunDataOut = "allowed" | "review" | "blocked";
 
@@ -16,17 +18,20 @@ export type RunDataOut = "allowed" | "review" | "blocked";
  * from this reader; data_out is never one of them, so it is ignored.
  */
 export function useRunDataOut(runId: string, wanted = true): RunDataOut | "unreadable" | undefined {
-  const [rule, setRule] = React.useState<RunDataOut | "unreadable">();
-  React.useEffect(() => {
-    if (!wanted) return;
-    let alive = true;
-    runs.getPolicy(runId).then(
-      (v) => alive && setRule(v.state === "recorded" ? (v.spec?.data_out ?? "allowed") : undefined),
-      () => alive && setRule("unreadable"),
-    );
-    return () => {
-      alive = false;
-    };
-  }, [runId, wanted]);
-  return wanted ? rule : undefined;
+  // Each screen that asks reads for itself. The read is keyed by the run, so an answer for a run the screen has left
+  // lands in a query nobody reads and never shows over the current one.
+  const instance = React.useId();
+  const q = useQuery(
+    {
+      queryKey: ["run", runId, "data-out", instance],
+      enabled: wanted,
+      queryFn: () => runs.getPolicy(runId),
+    },
+    queryClient,
+  );
+  if (!wanted) return undefined;
+  // A failed read stays unreadable until a later read of this run succeeds, also while that later read is out.
+  if (q.isError || (q.data === undefined && q.errorUpdateCount > 0)) return "unreadable";
+  const v = q.data;
+  return v?.state === "recorded" ? (v.spec?.data_out ?? "allowed") : undefined;
 }

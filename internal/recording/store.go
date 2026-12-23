@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,6 +29,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/sys/unix"
 )
 
@@ -168,7 +170,8 @@ func (s *FSStore) saveFile(ctx context.Context, key, ext string, r io.Reader, in
 	defer tmp.Close()
 	// No size cap here, unlike the database store: the masked-log cut the upload handler applies
 	// (maskCutMarker) is what bounds a plain log, and a cast the handler never cuts is stored whole.
-	if _, err := io.Copy(tmp, contextReader{ctx, r}); err != nil {
+	size, err := io.Copy(tmp, contextReader{ctx, r})
+	if err != nil {
 		return err
 	}
 	lock, err := lockFSRun(ctx, root, key)
@@ -182,11 +185,59 @@ func (s *FSStore) saveFile(ctx context.Context, key, ext string, r io.Reader, in
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// A save with a guard (WithSaveGuard) asks it under the run's lock, around the write.
+	guard := saveGuardOf(ctx)
+	if guard != nil {
+		write, err := guard.Admit(ctx, nil, func() (bool, error) { return sameFile(root, key+ext, tmp) })
+		if err != nil || !write {
+			return err
+		}
+	}
+	placed := func() {}
+	if guard != nil {
+		placed = guard.Placed
+	}
+	if rep := saveReportOf(ctx); rep != nil {
+		replaced := replacedFile(root, key+ext, tmp, size)
+		next := placed
+		placed = func() { *rep = replaced; next() }
+	}
+	if err := placeStaged(ctx, root, key+ext, tmpName, tmp, inPlace, placed); err != nil {
+		return err
+	}
+	if guard != nil {
+		return guard.Written(ctx, nil)
+	}
+	return nil
+}
+
+// FenceRun — see RunFence.
+func (s *FSStore) FenceRun(ctx context.Context, runID string, fn func(pgx.Tx) error) error {
+	if _, err := safeRunPath(s.root, runID); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(s.root)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	lock, err := lockFSRun(ctx, root, runID)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrRunLock, err)
+	}
+	defer lock.Close()
+	return fn(nil)
+}
+
+// placeStaged puts the staged file tmp in name's place: renamed over it, or copied into it in place. It calls placed
+// (SaveGuard.Placed) once name holds all of the staged bytes, whatever it returns after that: an in-place copy that
+// fails part way leaves name truncated or partial, and does not call it.
+func placeStaged(ctx context.Context, root *os.Root, name, tmpName string, tmp *os.File, inPlace bool, placed func()) error {
 	if inPlace {
 		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 			return err
 		}
-		return copyRecordingFile(ctx, root, key+ext, tmp)
+		return copyRecordingFile(ctx, root, name, tmp, placed)
 	}
 	// The 204 acknowledges a recording, so make it durable: the bytes before the rename, the
 	// directory entry after it, or a host crash can leave the acknowledged cast empty or missing.
@@ -196,9 +247,10 @@ func (s *FSStore) saveFile(ctx context.Context, key, ext string, r io.Reader, in
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := root.Rename(tmpName, key+ext); err != nil {
+	if err := root.Rename(tmpName, name); err != nil {
 		return err
 	}
+	placed()
 	dir, err := root.Open(".")
 	if err != nil {
 		return err
@@ -207,6 +259,61 @@ func (s *FSStore) saveFile(ctx context.Context, key, ext string, r io.Reader, in
 	// The cast is stored once the rename returns. Some filesystems (FUSE, 9p, older CIFS) cannot fsync
 	// a directory and answer EINVAL or ENOTSUP; that must not turn a stored cast into an error.
 	return syncDirTolerant(dir)
+}
+
+// sameFile reports whether root's file name holds exactly what staged does; false when there is no such file.
+func sameFile(root *os.Root, name string, staged *os.File) (bool, error) {
+	cur, err := root.Open(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer cur.Close()
+	ci, err := cur.Stat()
+	if err != nil {
+		return false, err
+	}
+	si, err := staged.Stat()
+	if err != nil || ci.Size() != si.Size() {
+		return false, err
+	}
+	a, b := make([]byte, 32<<10), make([]byte, 32<<10)
+	for off := int64(0); off < si.Size(); off += int64(len(a)) {
+		n := min(int64(len(a)), si.Size()-off)
+		if _, err := cur.ReadAt(a[:n], off); err != nil {
+			return false, err
+		}
+		if _, err := staged.ReadAt(b[:n], off); err != nil {
+			return false, err
+		}
+		if !bytes.Equal(a[:n], b[:n]) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// replacedFile is what placing staged, size bytes, as root's name replaces (SaveReport): nothing when there is no such
+// entry or it is a file holding exactly staged's bytes. The bytes are compared only when the lengths are equal. For an
+// entry other than a regular file (a link, say) no length is read (PrevBytes -1). It fails no save, since the save
+// never read name before: an entry whose type cannot be read is not reported, and the rename decides; bytes that
+// cannot be compared are reported replaced, since they cannot be shown to be the same.
+func replacedFile(root *os.Root, name string, staged *os.File, size int64) SaveReport {
+	cur, err := root.Lstat(name)
+	if err != nil {
+		return SaveReport{}
+	}
+	if !cur.Mode().IsRegular() {
+		return SaveReport{Replaced: true, PrevBytes: -1, Bytes: size}
+	}
+	if cur.Size() == size {
+		if same, err := sameFile(root, name, staged); err == nil && same {
+			return SaveReport{}
+		}
+	}
+	return SaveReport{Replaced: true, PrevBytes: cur.Size(), Bytes: size}
 }
 
 // createStaging makes saveFile's staging file under key's run lock, after the erasure check, and
@@ -239,7 +346,7 @@ func syncDirTolerant(dir *os.File) error {
 	return nil
 }
 
-func copyRecordingFile(ctx context.Context, root *os.Root, name string, src *os.File) error {
+func copyRecordingFile(ctx context.Context, root *os.Root, name string, src *os.File, placed func()) error {
 	// Replacing the inode would bypass write access and change owner/mode/ACL.
 	// Only the prepared private file is copied while holding the erasure lock.
 	dst, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0o666)
@@ -257,13 +364,16 @@ func copyRecordingFile(ctx context.Context, root *os.Root, name string, src *os.
 	if err := dst.Truncate(0); err != nil {
 		return err
 	}
-	_, err = io.Copy(dst, contextReader{ctx, src})
-	// The caller acknowledges the recording once this returns, so the bytes are durable first, as in the rename path.
-	if err == nil {
-		err = syncFile(dst)
+	if _, err := copyInPlace(dst, contextReader{ctx, src}); err != nil {
+		return err
 	}
-	return errors.Join(err, dst.Close())
+	placed()
+	// The caller acknowledges the recording once this returns, so the bytes are durable first, as in the rename path.
+	return errors.Join(syncFile(dst), dst.Close())
 }
+
+// copyInPlace is copyRecordingFile's copy into the file; a variable so a test can fail it part way.
+var copyInPlace = io.Copy
 
 // syncFile is the file fsync copyRecordingFile makes before it returns; a variable so a test can see it ran.
 var syncFile = func(f *os.File) error { return f.Sync() }
@@ -397,7 +507,11 @@ func (s *FSStore) DeleteRun(ctx context.Context, key string) (int, error) {
 	if !strings.Contains(key, castSep) {
 		stagedOf = func(run string) bool { return run == key }
 	}
-	return removeRunFiles(ctx, root, func(stem string) bool { return withinRun(stem, key) }, stagedOf)
+	n, err := removeRunFiles(ctx, root, func(stem string) bool { return withinRun(stem, key) }, stagedOf)
+	if stagedOf != nil {
+		removeRunLock(root, key)
+	}
+	return n, err
 }
 
 // RunsDeleter is RunDeleter for many bare run ids at once: one directory scan instead of one per
@@ -436,10 +550,23 @@ func (s *FSStore) DeleteRuns(ctx context.Context, runIDs []string) (int, error) 
 		}
 	}
 	inSet := func(run string) bool { _, ok := set[run]; return ok }
-	return removeRunFiles(ctx, root, func(stem string) bool {
+	n, err := removeRunFiles(ctx, root, func(stem string) bool {
 		run, _, _ := strings.Cut(stem, castSep)
 		return inSet(run)
 	}, inSet)
+	for id := range set {
+		removeRunLock(root, id)
+	}
+	return n, err
+}
+
+// removeRunLock unlinks the lock file of run once a whole-run erasure has made its fence durable. Two holders can then
+// hold the run's lock at once, one on the unlinked file and one on a new one (a wardyn-rec of any version locks the file
+// it opened without looking again). That is safe only after the erasure: a save or read checks the fence under the lock
+// and stops, and a start's fence, the sweep or a repeated erasure finds none of the run's files to order. The file holds
+// no bytes, so an error leaves it where it was.
+func removeRunLock(root *os.Root, run string) {
+	_ = root.Remove(run + ".lock")
 }
 
 // fenceFSRun installs run's erasure fence under its lock and releases the lock.

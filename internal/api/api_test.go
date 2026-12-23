@@ -97,7 +97,7 @@ func newFakeApprovals() *fakeApprovals {
 	return &fakeApprovals{byID: map[uuid.UUID]types.ApprovalRequest{}}
 }
 
-func (f *fakeApprovals) Request(_ context.Context, req types.ApprovalRequest) (types.ApprovalRequest, error) {
+func (f *fakeApprovals) Request(ctx context.Context, req types.ApprovalRequest) (types.ApprovalRequest, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.requestErr != nil {
@@ -139,9 +139,27 @@ func (f *fakeApprovals) Request(_ context.Context, req types.ApprovalRequest) (t
 			return ap, nil
 		}
 	}
+	// The store's Azure DevOps request cap (store.WithADOHoldAdmissionCap), modelled: an insert alone is counted.
+	if limit, ok := store.ADOHoldCapOf(ctx); ok && adoHoldCount(f.byID) >= limit {
+		return types.ApprovalRequest{}, store.ErrApprovalADOHoldCap
+	}
 	f.requested = append(f.requested, req)
 	f.byID[req.ID] = req
 	return req, nil
+}
+
+// adoHoldCount is how many Azure DevOps escalation and consent requests rows holds, in any state: what
+// store.WithADOHoldAdmissionCap counts.
+func adoHoldCount(rows map[uuid.UUID]types.ApprovalRequest) int {
+	n := 0
+	for _, ap := range rows {
+		_, esc := adoEscalationScope(ap)
+		_, con := adoConsentScope(ap)
+		if esc || con {
+			n++
+		}
+	}
+	return n
 }
 
 func (f *fakeApprovals) Decide(_ context.Context, id uuid.UUID, byType types.ActorType, decision types.ApprovalDecision) (types.ApprovalRequest, error) {
@@ -928,6 +946,48 @@ func TestAdminAuthDisabledWhenNoToken(t *testing.T) {
 	// healthz still works.
 	if w := do(t, srv, http.MethodGet, "/healthz", "", ""); w.Code != http.StatusOK {
 		t.Errorf("healthz code = %d, want 200", w.Code)
+	}
+}
+
+// A bearer with a minted token's prefix that no live token matches is told its token is revoked or unknown,
+// with or without an admin token, and its auth.fail row says so; any other bearer keeps the admin token's answer,
+// and the admin token itself still authenticates whatever its prefix.
+func TestAdminAuthMintedBearerIsRevokedOrUnknown(t *testing.T) {
+	const mintedAdmin = "wdn_the-admin-token"
+	for _, admin := range []string{"", mintedAdmin} {
+		other := reasonAdminTokenNotConfigured
+		if admin != "" {
+			other = reasonInvalidAdminToken
+		}
+		for i, c := range []struct{ bearer, want string }{
+			{apiTokenPrefix + "unknown", reasonTokenRevokedOrUnknown},
+			{controllerTokenPrefix + "unknown", reasonTokenRevokedOrUnknown},
+			{delegatedTokenPrefix + "unknown", reasonTokenRevokedOrUnknown},
+			{"anything", other},
+		} {
+			rec := &recRecorder{}
+			srv := New(Config{Identity: mustIDP(t), Approvals: newFakeApprovals(), Broker: &fakeBroker{}, Audit: rec,
+				AdminToken: admin, DefaultPolicy: types.RunPolicySpec{MinConfinementClass: types.CC2}})
+			w := adminGet(t, srv, "198.51.100."+string(rune('1'+i))+":4000", c.bearer) // one peer each: no guess budget shared
+			if w.Code != http.StatusUnauthorized || decodeErrorBody(t, w).Reason != c.want {
+				t.Errorf("admin %q, bearer %q: %d %s, want 401 %s", admin, c.bearer, w.Code, w.Body, c.want)
+			}
+			var reasons []any
+			for _, ev := range rec.snapshot() {
+				var data map[string]any
+				if ev.Action == "auth.fail" && json.Unmarshal(ev.Data, &data) == nil {
+					reasons = append(reasons, data["reason"])
+				}
+			}
+			if len(reasons) != 1 || reasons[0] != c.want {
+				t.Errorf("admin %q, bearer %q: auth.fail reasons %v, want [%s]", admin, c.bearer, reasons, c.want)
+			}
+		}
+	}
+	h := newHarness(t)
+	h.srv.cfg.AdminToken = mintedAdmin
+	if w := adminGet(t, h.srv, "198.51.100.9:4000", mintedAdmin); w.Code != http.StatusOK {
+		t.Errorf("the admin token with a minted prefix: %d %s, want 200", w.Code, w.Body)
 	}
 }
 

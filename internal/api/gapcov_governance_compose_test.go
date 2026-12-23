@@ -21,7 +21,7 @@ import (
 
 // gapCovResolveStore answers the precedence read with one scripted row.
 type gapCovResolveStore struct {
-	store.Store
+	unsupportedRunStore
 	row  *types.GovernanceUnit
 	tier types.CapabilitySubjectType
 	err  error

@@ -28,6 +28,11 @@ type imageRequestPayload struct {
 	Image   string    `json:"image"`
 	UnitID  uuid.UUID `json:"unit_id"` // the default context the offer was read on
 	Subject string    `json:"subject"`
+	// Users, Groups and UserType are the sign-in claims the default context was selected from, so the
+	// approval can select it again for the requester. A request saved without them selects on Subject alone.
+	Users    []string `json:"users,omitempty"`
+	Groups   []string `json:"groups,omitempty"`
+	UserType string   `json:"user_type,omitempty"`
 }
 
 // imageRequestAfter is the diff's after side.
@@ -58,7 +63,13 @@ func proposeImageRequest(s *Server, w http.ResponseWriter, r *http.Request, body
 		refusal.write(w)
 		return
 	}
-	payload := imageRequestPayload{Image: ref, UnitID: unit.ID, Subject: types.CanonicalUserSubject(who.principal)}
+	subj, err := s.callerSubjects(ctx)
+	if err != nil {
+		writeServerError(w, r, "resolve capability", err)
+		return
+	}
+	payload := imageRequestPayload{Image: ref, UnitID: unit.ID, Subject: types.CanonicalUserSubject(who.principal),
+		Users: subj.users, Groups: subj.groups, UserType: subj.userType}
 	s.proposeGovernanceChange(w, r, govProposal{
 		kind: types.GovernanceTargetImageRequest, op: "create", key: imageRequestKey(payload.Subject, ref), payload: payload,
 		after:   imageRequestAfter{Image: ref, UnitID: unit.ID, UnitName: unit.Name, Subject: payload.Subject},
@@ -218,8 +229,9 @@ func (s *Server) imageRequestOfferedQuiet(r *http.Request) bool {
 }
 
 // applyImageRequestChange is an approved image request's write: under the grant's own lock, no equal grant
-// has appeared and the payload's unit still has an image rule up its chain, and one exact user allow grant
-// of the ref is written, created by the decider. Either change would have refused the request: stale.
+// has appeared, the requester's default context is still the payload's unit and that unit still has an image
+// rule up its chain, and one exact user allow grant of the ref is written, created by the decider. Any of
+// those changing would have refused the request: stale.
 func applyImageRequestChange(s *Server, r *http.Request, q store.Querier, ch types.GovernanceChange) (govApplied, error) {
 	ctx := r.Context()
 	var p imageRequestPayload
@@ -237,6 +249,9 @@ func applyImageRequestChange(s *Server, r *http.Request, q store.Querier, ch typ
 		return govApplied{}, store.ErrGovernanceChangeStale
 	}
 	if !errors.Is(err, store.ErrNotFound) {
+		return govApplied{}, err
+	}
+	if err := s.requesterStillPlaced(ctx, q, p); err != nil {
 		return govApplied{}, err
 	}
 	rule, _, err := s.requestRuleFor(ctx, q, p.UnitID, types.DeciderKindImage)
@@ -266,6 +281,31 @@ func applyImageRequestChange(s *Server, r *http.Request, q store.Querier, ch typ
 			}
 			return nil
 		}}, nil
+}
+
+// requesterStillPlaced is nil while the requester's default context, selected as the offer selected it
+// and on q, is still the unit the request was made on; otherwise the change is stale. The offer is made
+// on the requester's own context, so a home moved to another unit leaves no offer to approve.
+func (s *Server) requesterStillPlaced(ctx context.Context, q store.Querier, p imageRequestPayload) error {
+	users := p.Users
+	if len(users) == 0 {
+		users = []string{p.Subject}
+	}
+	ms, err := store.ListMembershipsForQ(ctx, q, users, p.Groups, p.UserType)
+	if err != nil {
+		return err
+	}
+	pick, _, err := s.pickContext(ctx, activeMemberships(ms), contextChoice{})
+	if err != nil {
+		if contextRunRefusal(err) != nil {
+			return store.ErrGovernanceChangeStale
+		}
+		return err
+	}
+	if pick.unit.ID != p.UnitID {
+		return store.ErrGovernanceChangeStale
+	}
+	return nil
 }
 
 // imageRequestView is an image request's own fields of a request view: the image and the unit the offer

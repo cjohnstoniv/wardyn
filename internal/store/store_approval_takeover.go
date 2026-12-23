@@ -18,7 +18,8 @@ import (
 // TakeOverApproval gives holder control on a human_takeover approval: a PENDING row moves to APPROVED
 // with holder as decider and holder, and a row someone else holds (APPROVED, not handed back) gets
 // holder as its new holder. It returns the row and the holder it replaced ("" when it was PENDING).
-// A row in any other state, or already held by holder, is ErrAlreadyDecided; an absent one ErrNotFound.
+// A PENDING row past its expiry takes no holder, like DecideApproval. A row in any other state, or already
+// held by holder, is ErrAlreadyDecided; an absent one ErrNotFound.
 // One UPDATE, so two people taking over at once leave exactly one holder.
 func (s PG) TakeOverApproval(ctx context.Context, id uuid.UUID, holder string) (types.ApprovalRequest, string, error) {
 	// The previous holder is read in the same statement from the locked row (a CTE read in RETURNING
@@ -30,8 +31,9 @@ func (s PG) TakeOverApproval(ctx context.Context, id uuid.UUID, holder string) (
 			decided_by = CASE WHEN state = 'PENDING' THEN $2 ELSE decided_by END,
 			takeover_holder = $2
 		FROM (SELECT id AS pid, takeover_holder AS prev_holder FROM approvals WHERE id = $1 FOR UPDATE) p
-		WHERE approvals.id = p.pid AND kind = 'human_takeover' AND takeover_holder <> $2 AND (state = 'PENDING'
-			OR (state = 'APPROVED' AND handed_back_at IS NULL))
+		WHERE approvals.id = p.pid AND kind = 'human_takeover' AND takeover_holder <> $2
+			AND ((state = 'PENDING' AND COALESCE(` + approvalExpiresAtSQL + ` > $3, true))
+				OR (state = 'APPROVED' AND handed_back_at IS NULL))
 		RETURNING ` + approvalCols + `, p.prev_holder`
 	// Stamped like DecideApproval's decided_at, so the boot-heal guard reads the same clock.
 	decidedAt := s.now()

@@ -12,9 +12,11 @@
 // never the console's guess; "not_run_owner" has none.
 import * as React from "react";
 import { Monitor } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
 import type { RunDetail } from "../../lib/types";
 import { health as healthApi } from "../../lib/api/health";
 import { runs as runsApi } from "../../lib/api/runs";
+import { queryClient } from "../../lib/query-client";
 import { Button } from "../ui/button";
 import { isMacOSVM, isVMKind } from "../../lib/types/machine-kind";
 import { entryErrorMessage, isBackgroundRun, mayEnterRunOrUnknown, sponsorOnlyEntry } from "../../lib/run-entry";
@@ -61,16 +63,18 @@ export function DesktopCard({ run, macOS: given }: { run: RunDetail; macOS?: Mac
 
   // The UI-sandbox enter facts, from the same /healthz read the Attach tile makes. `healthAnswered` is the BODY's
   // `status` (health() cannot reject: it resolves {} on any failure), so the Off copy never renders off a blip.
-  const [uiSandbox, setUISandbox] = React.useState<{
-    enabled?: boolean;
-    enter_post_url?: string;
-    enter_url_template?: string;
-    bind_url?: string;
-  } | null>(null);
-  const [healthAnswered, setHealthAnswered] = React.useState(false);
+  // The read is the tile's own, and Try again drops what it holds and reads afresh: an answer to a read it replaced
+  // lands in a query nobody reads.
+  const healthInstance = React.useId();
+  const healthKey = React.useMemo(() => ["health", "run-desktop", healthInstance], [healthInstance]);
+  const healthRead = useQuery(
+    { queryKey: healthKey, enabled: mayAttach && running, queryFn: () => healthApi.health() },
+    queryClient,
+  );
+  const uiSandbox = healthRead.data?.ui_sandbox ?? null;
+  const healthAnswered = healthRead.data?.status === "ok";
   // health() resolves {} on any failure; "checked, and it did not say ok" is a failed check, not a gateway that is off.
-  const [healthFailed, setHealthFailed] = React.useState(false);
-  const [healthAttempt, setHealthAttempt] = React.useState(0);
+  const healthFailed = healthRead.data !== undefined && healthRead.data.status !== "ok";
   const [openingApp, setOpeningApp] = React.useState(false);
   const [appError, setAppError] = React.useState<string | null>(null);
   // #2972: a VM desktop's sign-ins, once the gateway can open it. A background run has none: nobody types in it.
@@ -78,20 +82,6 @@ export function DesktopCard({ run, macOS: given }: { run: RunDetail; macOS?: Mac
     run.id,
     !asHelper && mayAttach && running && isVMKind(run.machine_kind) && !!uiSandbox?.enabled && macOS?.desktop !== "observe" && !background,
   );
-
-  React.useEffect(() => {
-    if (!mayAttach || !running) return; // nothing to show either way — skip the fetch
-    let alive = true;
-    void healthApi.health().then((h) => {
-      if (!alive) return;
-      setUISandbox(h.ui_sandbox ?? null);
-      setHealthAnswered(h.status === "ok");
-      setHealthFailed(h.status !== "ok");
-    });
-    return () => {
-      alive = false;
-    };
-  }, [mayAttach, running, healthAttempt]);
 
   // A finished macOS VM run keeps this tile while the Mac reports its disk.
   if (!isVMKind(run.machine_kind) || !mayAttach || (!running && !macOS?.disk)) return null;
@@ -186,7 +176,7 @@ export function DesktopCard({ run, macOS: given }: { run: RunDetail; macOS?: Mac
         {healthFailed && !macOff && !noDoor && (
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <p role="alert" className="text-meta leading-relaxed text-muted-foreground">{RUN_VM_PAGE.gatewayUnknown}</p>
-            <Button size="sm" variant="outline" onClick={() => { setHealthFailed(false); setHealthAttempt((n) => n + 1); }}>
+            <Button size="sm" variant="outline" onClick={() => void queryClient.resetQueries({ queryKey: healthKey, exact: true })}>
               {RUN_VM_PAGE.tryAgain}
             </Button>
           </div>

@@ -43,9 +43,10 @@ func isShellSafe(s string) bool {
 		switch {
 		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
 			// alphanumeric: safe
-		case r == '@' || r == '%' || r == '+' || r == '=' || r == ':' ||
+		case r == '@' || r == '%' || r == '+' || r == ':' ||
 			r == ',' || r == '.' || r == '/' || r == '-' || r == '_':
-			// safe punctuation
+			// safe punctuation. Not '=': an unquoted NAME=value leading the
+			// command is a variable assignment, not the program to run.
 		default:
 			return false
 		}

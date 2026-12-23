@@ -363,3 +363,33 @@ func TestRegisterSweepHealth_RunRetentionOnlyWhenSet(t *testing.T) {
 		}
 	}
 }
+
+// deletingSweep deletes n recordings on every Sweep.
+type deletingSweep int
+
+func (n deletingSweep) Sweep(time.Duration) (int, error) { return int(n), nil }
+
+// ctxRecorder records an event only on a live context, as a store write on an ended one fails.
+type ctxRecorder struct{ got []types.AuditEvent }
+
+func (c *ctxRecorder) Record(ctx context.Context, ev types.AuditEvent) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.got = append(c.got, ev)
+	return nil
+}
+
+// TestRecordingSweepTickAuditsAfterTheTermEnds: a tick whose leader term ended after it deleted recordings still
+// writes the recording.retention.sweep row, since the deletions cannot be undone.
+func TestRecordingSweepTickAuditsAfterTheTermEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	rec := &ctxRecorder{}
+	if err := recordingSweepTick(ctx, deletingSweep(3), rec, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.got) != 1 || rec.got[0].Action != "recording.retention.sweep" {
+		t.Fatalf("audit rows = %v, want one recording.retention.sweep row", rec.got)
+	}
+}

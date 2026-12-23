@@ -82,6 +82,18 @@ func unitTargetFilterOK(w http.ResponseWriter, filter store.AuditFilter) bool {
 	return false
 }
 
+// unitDataFilterOK is whether a unit admin's filter reads only what the unit view serves, and the 400 when it
+// does not: ?origin= and ?exclude_dest_category= narrow on row data the view leaves out (unitViewDataKeys),
+// so rows coming and going would tell the caller what that data holds.
+func unitDataFilterOK(w http.ResponseWriter, filter store.AuditFilter) bool {
+	if filter.Origin == "" && filter.DataNotContains == "" {
+		return true
+	}
+	writeErrorReason(w, http.StatusBadRequest, reasonAuditUnitDataFilter,
+		"a unit admin's audit filters cannot use origin or exclude_dest_category")
+	return false
+}
+
 // errUnitAuditNoFallback answers the fetch-all fallback servePage takes only without a page reader,
 // which a unit scope always has: the unit feed is never served from the whole log.
 var errUnitAuditNoFallback = errors.New("api: the unit audit feed has no unpaged read")

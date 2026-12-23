@@ -69,7 +69,12 @@ type SyslogSink struct {
 	wg      sync.WaitGroup // tracks the background writer goroutine
 	stop    chan struct{}  // closed by Close to drain+terminate the writer
 	abandon chan struct{}  // closed when Close gives up waiting; the writer stops draining
-	giveUp  sync.Once      // closes abandon once, however many Closes time out
+	// closeOnce runs the bounded shutdown once; closeErr is its result, shared by every Close.
+	closeOnce sync.Once
+	closeErr  error
+
+	// overflowWarned is when the last queue-overflow warning was logged (unix nanoseconds).
+	overflowWarned atomic.Int64
 }
 
 // NewSyslogSink dials the syslog connection and starts the background writer goroutine that keeps Emit
@@ -121,10 +126,12 @@ func (s *SyslogSink) Emit(ctx context.Context, ev types.AuditEvent) error {
 	case s.queue <- b:
 	default:
 		s.drops.Add(1)
-		slog.WarnContext(ctx, "sinks.syslog: queue overflow (daemon/collector slow/hung)",
-			slog.String("network", s.Network),
-			slog.String("addr", s.Addr),
-			slog.Int64("drops", s.drops.Load()))
+		if overflowWarnDue(&s.overflowWarned) {
+			slog.WarnContext(ctx, "sinks.syslog: queue overflow (daemon/collector slow/hung)",
+				slog.String("network", s.Network),
+				slog.String("addr", s.Addr),
+				slog.Int64("drops", s.drops.Load()))
+		}
 	}
 	return nil
 }
@@ -237,14 +244,14 @@ func (s *SyslogSink) abandonQueued() int {
 // Close signals the background writer to drain and stop, then closes the syslog connection, all within
 // SyslogCloseTimeout. Past it, whatever is still queued counts as dropped and the connection is closed without
 // waiting for a write that holds the writer's lock; the abandoned write ends when the collector answers or the
-// process exits.
+// process exits. The shutdown runs once: concurrent and later calls wait for it and return its result.
 func (s *SyslogSink) Close() error {
-	// Signal the writer to drain and exit; guard against a double Close.
-	select {
-	case <-s.stop:
-	default:
-		close(s.stop)
-	}
+	s.closeOnce.Do(func() { s.closeErr = s.shutdown() })
+	return s.closeErr
+}
+
+func (s *SyslogSink) shutdown() error {
+	close(s.stop)
 	// Nine tenths of the bound for the drain, the rest for the connection close.
 	budget := time.Duration(syslogCloseTimeoutNS.Load())
 	drainTimer := time.NewTimer(budget * 9 / 10)
@@ -254,7 +261,7 @@ func (s *SyslogSink) Close() error {
 	select {
 	case <-drained:
 	case <-drainTimer.C:
-		s.giveUp.Do(func() { close(s.abandon) })
+		close(s.abandon)
 		dropped := s.abandonQueued()
 		slog.Error("sinks.syslog: close timed out draining to the collector; dropping the rest",
 			slog.Int("dropped", dropped), slog.Int64("drops", s.drops.Load()))

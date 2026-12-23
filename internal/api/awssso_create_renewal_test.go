@@ -443,8 +443,8 @@ func TestStoreAWSSSOBlobCallersHoldTheCredentialLock(t *testing.T) {
 	for callee, want := range map[string][]string{
 		"storeAWSSSOBlob":          {"persistRenewedAWSSSOBlob", "storeProviderSignIn", "storeCLISignIn"},
 		"persistRenewedAWSSSOBlob": {"renewAWSSSOBlob"},
-		"storeProviderSignIn":      {"handleUploadSSOToken"},
-		"storeCLISignIn":           {"handleUploadSSOToken"},
+		"storeProviderSignIn":      {"handleUploadSSOToken", "storeAWSSignIn"},
+		"storeCLISignIn":           {"handleUploadSSOToken", "storeAWSSignIn"},
 	} {
 		var got []string
 		for _, c := range calls {

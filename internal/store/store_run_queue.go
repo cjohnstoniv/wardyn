@@ -113,6 +113,9 @@ func jsonOrEmpty(raw json.RawMessage) json.RawMessage {
 // maxPerOwner <= 0 is unlimited; otherwise an owner with that many runs already waiting for the pool
 // gets ErrRunQueueFull and nothing is written. The queue row's pool and owner are the run's own.
 func (s PG) CreateQueuedRun(ctx context.Context, r types.AgentRun, e RunQueueEntry, maxPerOwner int) (types.AgentRun, error) {
+	if r.ParentRunID != nil {
+		return types.AgentRun{}, errors.New("store: a child run is never queued")
+	}
 	if r.State != types.RunQueued || r.RunnerPoolID == nil {
 		return types.AgentRun{}, errors.New("store: a queued run is QUEUED and bound to a runner pool")
 	}
@@ -194,6 +197,7 @@ func (s PG) CreateQueuedRun(ctx context.Context, r types.AgentRun, e RunQueueEnt
 		return types.AgentRun{}, err
 	}
 	created.Containers = containers
+	created.PodAdoption = r.PodAdoption
 	if keep {
 		if created, err = insertLaunchIntent(ctx, tx, created, r.LaunchIntent); err != nil {
 			return types.AgentRun{}, err
@@ -218,6 +222,23 @@ func lockQueuePool(ctx context.Context, tx pgx.Tx, poolID uuid.UUID) error {
 		return fmt.Errorf("store: lock runner pool: %w", err)
 	}
 	return nil
+}
+
+// QueuedRunAfterInsert reads run id, queued into pool poolID, once no queue insert into that pool is open. CreateQueuedRun
+// holds the pool row FOR NO KEY UPDATE from its lock to its commit, so taking the same lock waits for a commit still in
+// flight, and the read after it sees the row that commit wrote. ErrNotFound is a run that is not stored. A pool that is
+// gone has no insert open (its row lock would have kept it): the lock finds no row, which leaves the transaction usable,
+// and the run is read on it as it stands.
+func (s PG) QueuedRunAfterInsert(ctx context.Context, poolID, id uuid.UUID) (types.AgentRun, error) {
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return types.AgentRun{}, err
+	}
+	defer db.Rollback(ctx, tx)
+	if err := lockQueuePool(ctx, tx, poolID); err != nil && !errors.Is(err, ErrRunnerPoolStale) {
+		return types.AgentRun{}, err
+	}
+	return scanRun(tx.QueryRow(ctx, `SELECT `+runCols+` FROM agent_runs WHERE id = $1`, id))
 }
 
 // lockBookingSchedule takes FOR NO KEY UPDATE on a booking's schedule and reports whether it is gone; no booking is not

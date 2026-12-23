@@ -26,6 +26,7 @@ import { Checkbox } from "../ui/checkbox";
 import { clsx } from "clsx";
 import { SectionLabel } from "./primitives";
 import { HighRiskBadge } from "./ado-access-summary";
+import { Notice } from "./notice";
 
 // Put the checked set back on the wire, in catalogue order. Nothing checked
 // drops the key: absent and [] both mean "the provider row's default".
@@ -136,10 +137,12 @@ export function ADOCapabilitiesSection({
     <div className="rounded-lg border border-border p-3">
       <SectionLabel>{ADO_ACCESS.SECTION_TITLE}</SectionLabel>
       <p className="mt-1 text-xs leading-snug text-muted-foreground">{ADO_ACCESS.SECTION_LEAD}</p>
-      <p className="mt-2.5 flex flex-wrap items-baseline gap-2 rounded-lg bg-danger-subtle px-3 py-2 text-xs text-danger">
-        <HighRiskBadge />
-        <span>{ADO_ACCESS.HIGH_RISK_WARN_MEMBER}</span>
-      </p>
+      <Notice tone="danger" compact className="mt-2.5">
+        <p className="flex flex-wrap items-baseline gap-2">
+          <HighRiskBadge />
+          <span>{ADO_ACCESS.HIGH_RISK_WARN_MEMBER}</span>
+        </p>
+      </Notice>
       <div className="mt-1">
         {ADO_CAPABILITY_GROUPS.map((g) => {
           const title = adoGroupName(g.id);

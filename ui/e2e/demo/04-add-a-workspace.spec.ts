@@ -242,7 +242,7 @@ test("V04 beat 2 — onboard the project", async () => {
   // the App lane on purpose: PAT and SSH clones DO dial the git host from
   // inside, as the git card's footer admits.
   // S3: ring the Repository card while these three stanzas describe it.
-  await spotlight(page, dlg.getByRole("button", { name: "Repository" }));
+  await spotlight(page, dlg.getByRole("radio", { name: "Repository" }));
   await caption(page, "A project can be copied down from GitHub with a Git credential you store in Secrets — we'll add a secret of our own in a moment.");
   await beat(page, PACE.read);
   await caption(page, "And with the GitHub App lane — described here, not run on this install — the proxy talks to GitHub for the sandbox; that one's in the credentials detour.");
@@ -250,10 +250,10 @@ test("V04 beat 2 — onboard the project", async () => {
   await caption(page, "The proxy handles that connection and keeps the credential outside the sandbox.");
   await beat(page, PACE.read);
 
-  // Source cards are OptionCards — aria-pressed buttons whose accessible name
+  // Source cards are radios whose accessible name
   // carries the hint text too, so match on a prefix. The ring flies from
   // Repository to Local directory as it's clicked.
-  await act(page, dlg.getByRole("button", { name: /Local directory/ }), "Or use an existing directory on the machine.");
+  await act(page, dlg.getByRole("radio", { name: /Local directory/ }), "Or use an existing directory on the machine.");
   await caption(page, "Today, though, we'll point at a project that's already on this machine.");
   await beat(page, BEAT_SHORT);
 
@@ -302,7 +302,7 @@ test("V04 beat 2 — onboard the project", async () => {
   await spotlight(page, dlg.getByRole("button", { name: /devcontainer\.json/ }));
   await caption(page, "Or, if the project comes with its own setup file — a devcontainer — the sandbox can use that.");
   await beat(page, PACE.read);
-  await spotlight(page, dlg.getByRole("button", { name: /Pinned image ref/ }));
+  await spotlight(page, dlg.getByRole("radio", { name: /Pinned image ref/ }));
   await caption(page, "Or you can pin an exact image if you need something specific.");
   await beat(page, PACE.read);
   await spotlight(page, dlg.getByLabel("Mount path"));

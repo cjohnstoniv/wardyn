@@ -65,6 +65,7 @@
 | `workspace_repos` | `[]WorkspaceRepo` | `[]` | Additional git repos cloned into the run — the clone counterpart of `workspace_mounts`. |
 | `ui_apps` | `[]UIApp` | `[]` | In-sandbox loopback HTTP apps the UI gateway may relay to a browser. Operator-authored, never agent-chosen, and never a command string. |
 | `tool_rules` | `[]ToolRule` | `[]` | Per-tool effects for an autonomous run's tool calls: `allow`, `hold` or `deny`. A `hold` or `deny` rule routes a background Claude Code run through the tool gate. Operator-authored, evaluated proxy-side. |
+| `tool_arg_rules` | `[]ToolArgRule` | `[]` | Refuses an MCP tool call by its arguments: each rule names one tool and the conditions its arguments must meet. Only ever refuses more; evaluated proxy-side. See [`tool_arg_rules`](#tool_arg_rules--toolargrule). |
 | `desktop` | `DesktopControls` | omitted = paste in and upload allowed, copy out and download blocked | The desktop's clipboard and file-transfer rules by direction. See [below](#desktop--desktopcontrols). |
 | `outage` | `OutageControls` | omitted = the site's allowance (one hour unless an admin raised it), not strict, unattended runs kept | How long a run's network keeps serving while Wardyn cannot be reached, and what happens then. A policy can only shorten the site's allowance. See [below](#outage--outagecontrols). |
 | `harness_inner_walls` | `HarnessInnerWalls` | omitted = what the harness and lane give | The harness's own walls inside Wardyn's: its `sandbox_mode` and where its `approvals` happen. Only adds walls; a looser choice refuses the run. See [below](#harness_inner_walls--harnessinnerwalls). |
@@ -411,6 +412,35 @@ What the table admits, under a repository the grant's `repos` names (an absent `
 - Only these derived candidates pass through the caller's ceiling and personal egress capabilities before joining the resolved policy.
 - Authored domains and deny priority keep their existing semantics.
 - Preview, preflight and create share this rule; saved/default policies, SSH, GitHub Enterprise and other forges gain no automatic GitHub allowance from it.
+
+### Limit which branches and tags a run can read
+
+- A `github_token` grant can name the branches and tags a run may read from the repositories it covers, with `read_refs`:
+  `"scope": {"repos": ["acme/app"], "permissions": {"contents": "write"}, "read_refs": ["refs/heads/main", "refs/heads/release/*", "refs/tags/*"]}`
+- Each entry is a full ref name under `refs/heads/` or `refs/tags/`, exact or ending in `/*` (every ref below that prefix). At most 64. An empty list reads nothing. Run branches (`refs/heads/wardyn/…`) are never readable and cannot be listed.
+- Leaving `read_refs` out keeps today's behaviour: every ref is readable.
+- A policy's list is met with the operator ceiling's, so a run never reads a ref either one leaves out. A policy without the key under a ceiling that has it gets the ceiling's.
+- The run's proxy enforces it on the GitHub App git route:
+  - git must use protocol version 2. Recent git uses it by default; otherwise set `protocol.version` to 2. An older protocol is refused with a message that says so.
+  - The run sees only the allowed branches and tags, plus its own branches when it pushes.
+  - A fetch may start only from a commit or tag that is, or was earlier in the run, the tip of an allowed branch or tag. Fetching any other commit by id is refused, so starting a run at a commit id that is not such a tip fails.
+  - Also refused: `--shallow-exclude`, `--deepen`, `--unshallow` (use `--depth`), a partial clone (`--filter`), fetching by ref name with `want-ref`, and server options (`-o`).
+  - A tag outside `read_refs` is not listed and cannot be fetched by name.
+  - Pushes still go only to the run's own branches. With `git_push_any_branch`, or branch confinement turned off by the operator, every push to the repository is refused.
+  - The GitHub CLI cannot read the repository's files, commits, branches, releases or pull requests, or its Actions runs, logs and artifacts, and cannot dispatch or re-run its workflows.
+  - While any repository of the run is ref-scoped, the GitHub CLI also refuses packages, and any code or Actions read that names no repository.
+- What it does not do:
+  - It limits where a fetch starts, not what arrives. The proxy does not read the pack; GitHub sends what is reachable from the allowed tips. Everything reachable from an allowed ref is readable: history merged in from other branches, and a tag that points into another branch's history.
+  - A fetch's `have` and `shallow` lines go to GitHub. Its answer tells the run whether a commit id it already knows exists in the repository, and a `shallow <id>` line tells it whether an object exists and whether it is a commit.
+  - Anyone who can move an allowed ref changes what the run can read: people, other tools, other runs without `read_refs`, and the repository's workflows. A workflow that runs on pushes to any branch runs the run's pushed code with GitHub's own token, outside the proxy.
+  - A public repository stays readable wherever the run's egress reaches it.
+  - The GitHub App installation token can still read every ref. Wardyn narrows the run, not the token; the token never enters the sandbox. To bound the token, use a ruleset (next section).
+  - The GitHub CLI still shows the repository's description, languages, topics, tags with commit ids, contributors, collaborators, rules and rulesets (names, ids and counts, not contents).
+  - It also shows the repository's license file: the default branch's LICENSE content, read through the `license` metadata area.
+  - Another repository in the same GitHub fork network is a side door. With an unscoped grant on a fork-network sibling, a fetch by commit id there, or a compare through the GitHub CLI, may serve the scoped repository's other branches.
+  - Do not grant unscoped access to a fork-network sibling of a ref-scoped repository. The project has not verified this GitHub behaviour.
+  - Only the GitHub App lane. A `git_pat` grant refuses `read_refs` (400 at write), and the Azure DevOps lanes have no such setting.
+  - A runner older than this release is refused a run with a ref-scoped repository.
 
 ### Bound the token itself: a GitHub ruleset
 
@@ -939,7 +969,7 @@ A run Wardyn starts itself (a harness sign-in capture, a source scan, a workspac
 
 - Once an admin enforces the `egress_host` capability ([OPERATIONS.md](OPERATIONS.md) → "Capabilities: what one member, or one group, may do"), a member deciding an `egress_domain` approval must hold a grant covering the approval's **own** requested host.
 - Never a host the client sent.
-- Otherwise the decision is refused with a `403` (`authorizeUserDecision`, [`internal/api/approvals.go`](../internal/api/approvals.go)).
+- Otherwise the decision is refused with a `403` (`authorizeUserDecision`, [`internal/api/approvals_decision_scope.go`](../internal/api/approvals_decision_scope.go)).
 - It is checked after the approval's kind and the run's ownership are both proven, so it discloses nothing the member didn't already know, and before any of the scope rules here run.
 - Admins, the admin token, and local mode are exempt, and with the kind unenforced nothing changes at all.
 - The same grants bound which hosts survive on that member's own `inline_policy` allowlist, so the decide side and the launch side cannot disagree about a host.
@@ -1178,7 +1208,7 @@ What `approve_each` does not cover or costs:
 | `cloud_sts` | `{}` | Must decode as a JSON object if present. Hard-requires the SPIRE identity provider, which does not ship — it mints nothing today, and a policy carrying one is refused at run-create (422), before any sandbox exists. |
 | `api_key` | `{"host":"…","header":"…","secret_name":"…","format":"…","require_tls":false}` | `host` and `secret_name` are required; `header` and `format` default to `Authorization` and `Bearer %s`, `require_tls` refuses plain-HTTP requests to `host`, and injection is proxy-side only. See [`api_key`](#api_key). |
 | `git_pat` | `{"host":"…","secret_name":"…","username":"…","repos":[…],"access":"read","api":false,"forge":"generic"}` | `host` and `secret_name` are required; four optional axes (`repos`, `access`, `api`, `forge`) narrow the **run**, not the PAT. See [`git_pat`](#git_pat). |
-| `ssh_key` | `{"host":"…","key_secret_ref":"…","username":"…","known_hosts_secret_ref":"…"}` | `host` and `key_secret_ref` are required; `host` must be an SSH-over-443 provider Wardyn supports. A **documented exception** to the no-resident-secret rule. See [`ssh_key`](#ssh_key). |
+| `ssh_key` | `{"host":"…","key_secret_ref":"…","username":"…","known_hosts_secret_ref":"…"}` | `host` and `key_secret_ref` are required; `host` must be an SSH-over-443 provider Wardyn supports. The proxy holds the key and signs for it; no copy is placed in the sandbox. See [`ssh_key`](#ssh_key). |
 | `env_secret` | `{"name":"MY_TOKEN","secret_name":"…","host":"…"}` | Puts the stored secret's **value** into the sandbox environment under `name`; the weakest-bounded kind, admin-only by default. The optional `host` is read only under `WARDYN_ENV_SECRET_PLACEHOLDERS`. See [`env_secret`](#env_secret). |
 | `file_secret` | `{"file":"token","secret_name":"…","host":"…"}` | Puts the stored secret's **value** in a file named `file` under `/run/wardyn/secrets`; as weakly bounded as `env_secret`, and admin-only under the same switch. See [`file_secret`](#file_secret). |
 
@@ -1215,6 +1245,7 @@ What `approve_each` does not cover or costs:
 ### `github_token`
 
 - Validated with the broker's own mint-time predicate, so a malformed permission is a 400 at policy write, not a mint failure mid-run.
+- `read_refs` (optional) limits which branches and tags the run may read from the grant's repositories; see [Limit which branches and tags a run can read](#limit-which-branches-and-tags-a-run-can-read).
 - **Once any repo is covered the run is brokered and unconditionally loses `github.com`, `api.github.com`, `codeload.github.com`, `*.githubusercontent.com`, and the forge's `ssh.<forge>` endpoint** — see "Brokered GitHub" above.
 - Also refuses a co-declared `ssh_key` or `git_pat` grant for the same forge at write time (see "The `ssh_key` and `git_pat` lanes are closed too").
 - Drop the grant if the run needs direct GitHub fetches.
@@ -1280,7 +1311,7 @@ What `approve_each` does not cover or costs:
 
 - `host` + `key_secret_ref` required; reserved secret names refused for either ref.
 - `host` must be an SSH-over-443 provider Wardyn supports (`github.com`, `dev.azure.com`); a `dev.azure.com` grant is accepted but dropped at dispatch with a warning (Azure DevOps has no SSH lane from 0.8.2).
-- A **documented exception** to the no-resident-secret rule: the key lands as a 0400 file for the clone and is wiped right after; an approval-gated grant is delivered once ([CREDENTIALS.md](CREDENTIALS.md) bounds the other cases) —
+- The proxy holds the key and acts as the SSH agent, signing only a sign-in for that key. No copy is placed in the sandbox; any process there can have it signed with until the agent closes. The broker issues the grant once per run unless it is approval-gated ([CREDENTIALS.md](CREDENTIALS.md) bounds the other cases) —
   - except for the same forge as a co-declared `github_token` grant, which this kind may not be combined with (see "The `ssh_key` and `git_pat` lanes are closed too").
 
 ### `env_secret`
@@ -1373,6 +1404,27 @@ What `approve_each` does not cover or costs:
 - A template keeps a component's `request_rules` as written. A run from it meets the same checks at create.
 - A run carries at most 16 host rule sets: its policy's, those other layers add, and one per component with rules. A run past that is refused `component_request_rules_limit` at create; nothing is trimmed.
 
+**MCP tool pins.** Wardyn pins each MCP tool a run lists. The first time a run's proxy sees a tool, it records a digest of the tool's whole entry (its description, input and output schemas, title and annotations; not `_meta`).
+
+- If a later list shows the tool with a different entry, the tool is left out of the list and calls to it are refused with `brokered:mcp:descriptor-changed`, until the entry matches again.
+- If a list names one tool twice, the first entry counts and the second is left out.
+- A tool whose schema nests deeper than 64 levels or repeats a key has no digest, so it is hidden in every pinned run and `wardyn mcp pin` refuses it.
+
+An admin can pin tools when attaching the server: `mcp.tool_pins` maps each tool name to its digest, and a pinned tool is checked against that pin on every run. `wardyn mcp pin tools.json` prints `{"tool_pins": {...}}` for the component's `mcp` block; it computes the map from a saved `tools/list` answer.
+
+```json
+{ "mcp": { "transport": "http", "url": "https://mcp.example.com/mcp", "tool_pins": {
+  "list_issues": "sha256:1f2e3d4c5b6a79880123456789abcdef0123456789abcdef0123456789abcdef"
+} } }
+```
+
+- At most 512 pins, and at most 512 tools per server are pinned per run. A tool past the per-server limit is left out of the list, and a call to it is refused.
+- Past 4096 pinned tools in a run, a new tool's first description is kept only in that run's proxy, so after a revive or move a changed description of that tool is not caught.
+- Pinning detects a changed description; it does not detect a server that behaves differently under the same description.
+- A tool's `_meta` is not pinned: a client that shows `_meta` to the model shows text that is not pinned.
+- It covers servers Wardyn brokers (remote servers and servers in a sandbox of their own), not an MCP server running inside the agent's sandbox.
+- Every answer from a brokered MCP server is now read: a JSON answer over 10 MiB is refused; use an event stream for larger results.
+
 ## `workspace_mounts[]` — `WorkspaceMount`
 
 | Field | Type | Default | What it does |
@@ -1418,6 +1470,7 @@ What `approve_each` does not cover or costs:
 - **Operator-authored, and never a command string** — an app is a name, a port and a path; what actually starts is the launcher convention `/usr/local/bin/wardyn-ui-<name>` inside the image.
 - The relay serves **only** a declared port; anything else is refused naming this field, and `ssh -L` stays the escape hatch for an undeclared port.
 - At most 8 apps per policy.
+- The launcher is started with the app's port in `WARDYN_UI_PORT`. The shipped `novnc` launcher binds it.
 - Declaring an app grants nothing on its own: the gateway is off unless the deployment sets `WARDYN_UI_SANDBOX_LISTEN`, and every relay session still needs an owner-or-admin single-use ticket.
 - See [UI-SANDBOXES.md](UI-SANDBOXES.md) for the gateway itself — how a session is opened, what the image has to ship, and what is (and is not) recorded.
 
@@ -1613,6 +1666,7 @@ In-kernel controls for the run. A layer below can only turn enforcement on, neve
 - Exact and case-sensitive on the tool name the harness reports.
 - There is no pattern matching — a glob over tool names invites a rule that reads narrower than it matches, and a harness exposes a small enumerable set.
 - The one wildcard is the literal `"*"`, which sets the default for unmatched tools; put `{"tool": "*", "effect": "deny"}` last for an allowlist-shaped policy.
+- An MCP tool is `mcp__<server>__<tool>`. An organisation server's key is its name in lower-case letters, digits and hyphens; a person's own server's is the same behind `own-`. A save never gives an organisation server a key starting `own-`; rename one saved before 0.12 whose key does, so an organisation's rules never name a person's server.
 
 **Empty is today's behaviour**, exactly: every gated call under `hold` goes to a human. A policy written before this field behaves identically.
 
@@ -1666,6 +1720,55 @@ A second identical call that waits at the same time as the first, under the same
 6. `GET /_seen` on the fake lists every request it received. `tool_calls` stays `0` until you approve and becomes `1` after.
 
 
+## `tool_arg_rules` — `[]ToolArgRule`
+
+A rule names one MCP tool by its exact name, `mcp__<server>__<tool>`, and lists conditions on its arguments. Each condition picks one argument with a JSON pointer (`/repo`, `/labels/0`) and tests it with `eq`, `in`, `prefix`, `min` or `max`.
+
+```json
+{
+  "tool_arg_rules": [
+    {
+      "tool": "mcp__github__create_issue",
+      "when": [
+        {"arg": "/repo", "op": "in", "value": ["org/a", "org/b"]},
+        {"arg": "/labels/0", "op": "prefix", "value": "triage-"}
+      ]
+    }
+  ]
+}
+```
+
+| Field | Type | Default | What it does |
+|---|---|---|---|
+| `tool` | `string` | — (required) | One MCP tool's exact name, `mcp__<server>__<tool>`. No `*` and no pattern. |
+| `when` | `[]ArgPredicate` | — (required) | 1 to 8 conditions; every one must hold. |
+| `arg` | `string` | — (required) | An RFC 6901 JSON pointer into the call's `arguments`. It starts with `/`; `~0` and `~1` stand for `~` and `/`. An array element is its index without a leading zero. At most 256 bytes and 16 tokens. |
+| `op` | `string` | — (required) | `eq`, `in`, `prefix`, `min` or `max`. Any other op is a 400. |
+| `value` | JSON | — (required) | The operand, at most 1 KiB. `eq`: a string, number, `true`, `false` or `null`. `in`: a list of 1 to 64 of those. `prefix`: a string. `min` and `max`: a number. Another type is a 400. |
+
+How a call is decided:
+
+- A call to a named tool runs only when every condition of every rule for that tool holds.
+- `eq` and `in` need the argument to have the same type as the value: `1` never equals `"1"`.
+- `prefix` needs a string argument that starts with the value.
+- `min` and `max` need a number at least, or at most, the value. Numbers compare exactly, so `9007199254740993` is not `9007199254740992`.
+- A missing argument, an argument of another type, or arguments that are not an object is refused.
+- A request with a repeated key is refused.
+- So is one with two keys that differ only in letter case on a condition's path (`repo` and `Repo` for `/repo`): a server that ignores case might act on the other key.
+- A call that passes is then decided by `tool_rules` as before, so these rules never allow anything.
+- A refusal names the tool, the pointer and the test, never the value.
+
+Rules from every layer (the policy, a profile and a ceiling) all apply: they are appended, never merged, so a layer can add a rule and never remove one. A policy holds at most 64 rules, the other layers' included.
+
+**Where it is enforced.**
+
+- The proxy checks a call to a remote MCP server that Wardyn brokers on every run.
+- It checks a call to an MCP server inside the sandbox only when the run's tool calls go through Wardyn's tool gate: a background run of Claude Code or another harness with a hold lane. Setting a rule puts such a run on that lane.
+- An unattended run in a macOS VM cannot use that lane, so it is refused when its policy has `tool_arg_rules`.
+- On an interactive run, an exec run, or a run of a harness with no hold lane, a tool of an MCP server inside the sandbox is not argument-checked: the same limit `approve_each` has.
+
+**Limits.** The rules test the arguments as sent. A server that reads an argument under a differently named key is outside what they can see.
+
 ## `host_rules` — `[]HostRuleSet`
 
 Rules for what a run may send to one host: which methods, on which paths. `host_rules` is a list of rule sets. You write one set; each layer that adds rules (a ceiling, a profile, a restriction) keeps its own set beside yours, and the sets are not merged.
@@ -1702,7 +1805,7 @@ How a request to a host is decided:
 
 Paths are matched case-sensitively in one normal form: the query and fragment dropped and escaped unreserved characters (`%41`) decoded once. On a host with rules, a path not already in that form is refused. That is an empty segment (`//`), a `.` or `..` segment (`%2e` too), a `;` (`%3B` too), an encoded `/` or `\` (`%2F`, `%5C`), a backslash, `%00` or a control character. Some servers drop a `;` parameter, so `/admin;x=1` would reach `/admin`.
 
-A path that matches a deny rule's path only when case is ignored (`/Admin` against a deny on `/admin`) is refused too, since some servers ignore case.
+A path matching a deny, hold or approve_each rule's path only when case is ignored (`/Admin` against `/admin`) is refused too, since some servers ignore case.
 
 A path with an encoded slash is refused on a rule host. GitLab API project, file and branch paths use `%2F` (`/projects/team%2Fapp`, `/repository/files/src%2Fmain.go`), so they are refused there. A numeric project id removes only the project name's `%2F`: a file or branch name holding a slash is still refused on a rule host.
 
@@ -2114,7 +2217,7 @@ So an entry a pattern matches is judged one of two ways:
 | `inspect_forward_egress` | `bool` | `false` | Extend inspection from the LLM routes to the generic plaintext-HTTP forward path. HTTPS connectors tunnel via opaque CONNECT and stay uninspected unless MITM'd. |
 | `max_scan_bytes` | `int` | `1048576` (1 MiB) | Cap on a single scanned span. A larger span is skipped fail-open and recorded. Negative is rejected. |
 | `on_scanner_error` | `string` | `pass` | `pass` (fail-open, the request still flows) or `block` (fail-closed in block mode). |
-| `require_inspectable_llm` | `bool` | `false` | Refuse to schedule a run whose resolved LLM transport is opaque: Bedrock, SigV4 or bearer. A Claude subscription is inspectable, on a route-through host too. Requires `intercept_tls` — only TLS-MITM gives a runtime guarantee. Default only warns. |
+| `require_inspectable_llm` | `bool` | `false` | Refuse to schedule a run whose LLM transport is opaque: Bedrock (SigV4 or bearer), or a harness on the OpenAI Responses route (`codex-cli`). A Claude subscription is inspectable. Requires `intercept_tls`, for a runtime guarantee. Default only warns. |
 | `intercept_tls` | `bool` | `false` | Opt the run into TLS-MITM of opaque CONNECT tunnels to known LLM hosts, making the subscription-OAuth path inspectable. |
 | `block_min_severity` | `string` | `low` | Minimum finding severity that blocks in `block` mode: `info`, `low`, `medium`, `high`, `critical`. `info` also blocks report-only findings. |
 

@@ -10,10 +10,10 @@ import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { SummaryHeader } from "./run-detail-summary-header";
 import { OperatorProvider } from "../wardyn/operator-context";
-import type { AgentRun } from "../../lib/types";
 import { aheadByHours } from "../../lib/test-clock";
+import { makeRun } from "../../../test/factories";
 
-const running: AgentRun = {
+const running = makeRun({
   id: "run-1",
   created_at: "now",
   updated_at: "now",
@@ -27,7 +27,7 @@ const running: AgentRun = {
   runner_target: "docker",
   placement: "",
   interactive: true,
-};
+});
 
 describe("SummaryHeader: a paused run never says it is working or claims what is executing", () => {
   it.each(["waiting", "idle", "manual", "stopped", "resuming"] as const)("paused_reason %s: the sentence states the record only", (paused_reason) => {

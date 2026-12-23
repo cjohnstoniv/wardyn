@@ -30,7 +30,7 @@
 // the same shape !barrierReady already renders.
 import * as React from "react";
 import { Link } from "react-router-dom";
-import { Loader2, Play, ScrollText, ShieldAlert, Sparkles, Square } from "lucide-react";
+import { Loader2, Play, ScrollText, Sparkles, Square } from "lucide-react";
 import { toast } from "../../../lib/account-toasts";
 import { runs as api } from "../../../lib/api/runs";
 import { HttpError } from "../../../lib/api/core";
@@ -45,6 +45,7 @@ import { CopyPill } from "../workspace-detail/record-pane-chips";
 import { Button } from "../../ui/button";
 import { Chip } from "../../wardyn/primitives";
 import { markDemoLaunched, type Demo, type DemoStep } from "./demo-catalog";
+import { Notice } from "../../wardyn/notice";
 
 // The credential kinds the demo strip carries beyond the default: the authorized-not-issued card's approval-gated git_pat.
 const DEMO_CARRIED_CREDENTIAL_KINDS = ["git_pat"] as const;
@@ -241,13 +242,9 @@ export function useDemoRuns(onStarted?: (demoId: string) => void) {
 // DemoCaution — the honest CC1-open-egress danger note.
 export function DemoCaution({ text }: { text: string }) {
   return (
-    <div
-      className="mt-3 flex items-start gap-2 rounded-lg border border-danger/40 bg-danger-subtle px-3 py-2.5 text-xs text-danger"
-      data-testid="demo-caution"
-    >
-      <ShieldAlert className="mt-0.5 size-4 shrink-0" />
+    <Notice tone="danger" compact className="mt-3" data-testid="demo-caution">
       <p className="leading-snug">{text}</p>
-    </div>
+    </Notice>
   );
 }
 
@@ -370,11 +367,7 @@ export function DemoRunControls({
   return (
     <div className="mt-4 space-y-2">
       {failed && run && (
-        <div
-          className="flex items-start gap-2 rounded-lg border border-danger/40 bg-danger-subtle px-3 py-2.5 text-xs text-danger"
-          data-testid="demo-failed"
-        >
-          <ShieldAlert className="mt-0.5 size-4 shrink-0" />
+        <Notice tone="danger" compact data-testid="demo-failed">
           <p>
             The sandbox failed to start.{" "}
             <Link to={`/runs/${run.id}`} className="font-medium underline underline-offset-2">
@@ -382,19 +375,15 @@ export function DemoRunControls({
             </Link>
             .
           </p>
-        </div>
+        </Notice>
       )}
       {createError && (
-        <div
-          className="flex items-start gap-2 rounded-lg border border-danger/40 bg-danger-subtle px-3 py-2.5 text-xs text-danger"
-          data-testid="demo-create-refused"
-        >
-          <ShieldAlert className="mt-0.5 size-4 shrink-0" />
+        <Notice tone="danger" compact data-testid="demo-create-refused">
           <p className="min-w-0 leading-snug">
             Wardyn refused to create this run — nothing started, so there is nothing to clean up.{" "}
             <span className="break-words font-mono">{createError}</span>
           </p>
-        </div>
+        </Notice>
       )}
       <Button
         onClick={onStart}

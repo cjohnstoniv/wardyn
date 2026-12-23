@@ -70,6 +70,7 @@ Names are used nominatively; no endorsement by or of any project is implied.
 - wardynd signs a checkpoint over new chained audit rows every `1m` by default (`WARDYN_AUDIT_CHECKPOINT_INTERVAL`), with the Ed25519 key `wardyn-audit-receipt-key` ([`cmd/wardynd/main.go#secretAuditReceiptKey`](../../../cmd/wardynd/main.go)), signed by [`internal/auditsign`](../../../internal/auditsign).
 - The statement is Wardyn's own JSON format, `wardyn-audit-checkpoint/2`, chained by the previous statement's hash ([`internal/auditreceipt/statement.go#Statement`](../../../internal/auditreceipt/statement.go)). That hash is `StatementHash`, the sha256 of the statement's exact text ([`internal/auditreceipt/statement.go#StatementHash`](../../../internal/auditreceipt/statement.go)).
 - As of v0.11.0-rc.12 (2026-12-03), `/2` is signed with Ed25519 only. This record reads that baseline. A change to the signing algorithm after rc.12 would change this section, not its design.
+  - It has changed: where it can, the checkpointer now signs a hybrid Ed25519 and ML-DSA-87 statement, `wardyn-audit-checkpoint/3` ([POST-QUANTUM.md](../../POST-QUANTUM.md)). The design below reads the `/2` baseline.
 
 > [!WARNING]
 > The control plane holds the signing key, so whoever holds it can still sign rewritten rows. Earlier statements copied off-box are the control ([THREAT-MODEL.md](../../../threatmodel/THREAT-MODEL.md)).
@@ -104,7 +105,7 @@ Before any claim about split views, the verifier would need all of this, each pa
 ### Migration
 
 - Receipts signed before the change keep verifying under the pinned keys, unchanged.
-- The statement format stays `wardyn-audit-checkpoint/2`; the old receipts stay readable because nothing in the statement changes.
+- The log work adds nothing to the statement: `wardyn-audit-checkpoint/2` and the hybrid `/3` stay as they are, and the old receipts stay readable because nothing in the statement changes.
 
 ## 3. An LLM gateway in the model path
 
@@ -222,7 +223,7 @@ Before any claim about split views, the verifier would need all of this, each pa
 |---|---|---|---|---|
 | Envoy | `v1.40.2` | `envoyproxy/envoy` `LICENSE` | Apache-2.0 | No |
 | Tessera | `v1.0.4` | `transparency-dev/tessera` `LICENSE` | Apache-2.0 | No |
-| Rekor v2 | `v2.4.0` (Wardyn's indirect module pin), `v2.4.8` | `sigstore/rekor-tiles` `LICENSE` | Apache-2.0 | No |
+| Rekor v2 | `v2.4.2` (Wardyn's indirect module pin), `v2.4.8` | `sigstore/rekor-tiles` `LICENSE` | Apache-2.0 | No |
 | agentgateway | `v1.7.0`, `v1.8.1` | `agentgateway/agentgateway` `LICENSE` | Apache-2.0 | No |
 | LiteLLM | `v1.83.10-stable`, `v1.112.1` | `BerriAI/litellm` `LICENSE` | MIT outside the enterprise directory, which has its own licence | No, but mixed |
 | Portkey gateway | `v1.15.2` | `Portkey-AI/gateway` `LICENSE` | MIT | No |

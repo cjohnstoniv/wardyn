@@ -35,7 +35,8 @@ func (m maskingRecorder) RecordBatch(ctx context.Context, evs []types.AuditEvent
 }
 
 // RecordBatch seals each event as Record does. Rows that need no seal, and sealed rows that are not pending,
-// go on as one batch; a pending row goes to the spool, as Record sends it. A row Record would refuse is
+// go on as one batch; a pending row goes to the spool, as Record sends it, and makes the result wrap
+// audit.ErrSpooled when nothing was refused or lost. A row Record would refuse is
 // logged as Record logs it, noted refused and left for the caller's retry, and the others are still stored:
 // the first refusal is the result unless the batch below lost an event. Replay mode records each row in turn.
 func (r sealingRecorder) RecordBatch(ctx context.Context, evs []types.AuditEvent) error {
@@ -59,7 +60,7 @@ func (r sealingRecorder) RecordBatch(ctx context.Context, evs []types.AuditEvent
 	if r.src == nil {
 		return audit.RecordBatch(ctx, r.inner, evs)
 	}
-	var refused error
+	var refused, spooled error
 	refuse := func(ev types.AuditEvent, err error) {
 		audit.NoteBatch(ctx, ev.ID, audit.BatchRefused)
 		refused = cmpErr(refused, err)
@@ -98,12 +99,13 @@ func (r sealingRecorder) RecordBatch(ctx context.Context, evs []types.AuditEvent
 			continue
 		}
 		audit.NoteBatch(ctx, ev.ID, audit.BatchSpooled)
+		spooled = cmpErr(spooled, errPendingSpooled{action: ev.Action})
 	}
 	err := audit.RecordBatch(ctx, r.inner, below)
 	if err != nil && !errors.Is(err, audit.ErrSpooled) {
 		return err
 	}
-	return cmpErr(refused, err)
+	return cmpErr(refused, cmpErr(err, spooled))
 }
 
 // RecordBatch hands the batch on and, when the write below fails, logs it once and spools every event, as
@@ -158,7 +160,7 @@ func (f fanoutRecorder) RecordBatch(ctx context.Context, evs []types.AuditEvent)
 	if err != nil {
 		if f.fanout != nil {
 			for _, ev := range cp {
-				audit.DeferEmit(ctx, func(ctx context.Context) { f.emit(ctx, ev) })
+				audit.DeferEmitFor(ctx, ev.ID, func(ctx context.Context) { f.emit(ctx, ev) })
 			}
 		}
 		return err

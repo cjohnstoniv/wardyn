@@ -297,6 +297,44 @@ func TestStreamCreditReturnedForDataInFlightPastALocalReset(t *testing.T) {
 	}
 }
 
+// DATA that arrives after the peer closed its write half is never reader-visible: the bytes sent before the
+// close are read and then EOF holds, the late bytes go back to the sender's connection window, and another
+// stream on the link keeps working.
+func TestStreamDataAfterRemoteCloseIsDiscardedAndCreditReturned(t *testing.T) {
+	opened := make(chan *Stream, 2)
+	r := newRaw(t, PeerConfig{Org: true, OnOpen: func(s *Stream, o Open) error { opened <- s; return nil }})
+	open, _ := json.Marshal(Open{Kind: KindRelay})
+	for _, id := range []uint32{1, 3} {
+		r.write(t, Frame{Type: TypeOpen, Stream: id, Payload: open})
+		r.readType(t, TypeOpenOK)
+	}
+	s, other := <-opened, <-opened
+	r.write(t, Frame{Type: TypeData, Stream: 1, Payload: []byte("before")})
+	r.write(t, Frame{Type: TypeClose, Stream: 1})
+	r.write(t, Frame{Type: TypeData, Stream: 1, Payload: bytes.Repeat([]byte{1}, 1000)})
+	// The read loop handles frames in order: the PONG means the late DATA has been handled. The credit can be
+	// flushed (ackFlush) before the PONG on a slow run, so a connection WINDOW read on the way counts too.
+	r.write(t, Frame{Type: TypePing, Payload: EncodePing(time.Now())})
+	var early int64
+	for f := r.read(t); f.Type != TypePong; f = r.read(t) {
+		if f.Type == TypeWindow && f.Stream == 0 {
+			n, _ := DecodeWindow(f.Payload)
+			early += int64(n)
+		}
+	}
+	if got := readAllWithin(t, s, "stream 1"); string(got) != "before" {
+		t.Fatalf("read %d bytes, want only the 6 sent before the close", len(got))
+	}
+	if got := early + connWindowWithin(t, r, 1000-early, 2*time.Second); got != 1000 {
+		t.Fatalf("connection WINDOW returned %d bytes, want 1000", got)
+	}
+	r.write(t, Frame{Type: TypeData, Stream: 3, Payload: []byte("alive")})
+	buf := make([]byte, 5)
+	if _, err := io.ReadFull(other, buf); err != nil || string(buf) != "alive" {
+		t.Fatalf("an unrelated stream read %q, %v", buf, err)
+	}
+}
+
 // A DATA frame refused for overflowing its stream's window is not held, so its
 // bytes go back to the sender's connection window along with the buffer the
 // reset discards.

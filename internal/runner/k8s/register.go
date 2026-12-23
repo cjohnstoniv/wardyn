@@ -57,8 +57,12 @@ func buildConfig(d substrate.Deps) Config {
 		RunServiceOff:        !cliutil.EnvBool("WARDYN_K8S_RUN_SERVICE", true),
 		UserNamespaces:       cliutil.EnvBool("WARDYN_K8S_USER_NAMESPACES", false),
 		ReadOnlyRoot:         cliutil.EnvBool("WARDYN_K8S_READONLY_ROOT", false),
+		ReadOnlyRootImages:   cliutil.SplitCSV(os.Getenv("WARDYN_K8S_READONLY_ROOT_IMAGES")),
 		ReadNamespaceLabels:  cliutil.EnvBool("WARDYN_K8S_READ_NAMESPACE_LABELS", false),
 		KernelEnforce:        cliutil.EnvBool("WARDYN_K8S_KERNEL_ENFORCE", false),
+
+		AdoptionNamespaces:   splitAdoptionNamespaces(os.Getenv("WARDYN_K8S_ADOPTION_NAMESPACES")),
+		AdoptionPolicyPrefix: os.Getenv("WARDYN_K8S_ADOPTION_POLICY_PREFIX"),
 	}
 }
 
@@ -84,6 +88,9 @@ func NewRunner(d substrate.Deps, apply func(*Config)) (*Driver, error) {
 	}
 	if os.Getenv("WARDYN_K8S_WARM_POOLS") != "" {
 		return nil, errWarmPoolsRunner
+	}
+	if os.Getenv("WARDYN_K8S_ADOPTION_NAMESPACES") != "" {
+		return nil, errAdoptionRunner
 	}
 	if spiffe, err := spiffeMountFromEnv(); err != nil || spiffe.enabled() {
 		return nil, errSPIFFERunner

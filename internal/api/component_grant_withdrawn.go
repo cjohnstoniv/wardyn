@@ -62,6 +62,13 @@ func (s *Server) componentWithdrawn(ctx context.Context, run types.AgentRun, com
 	if run.OperatorOwned {
 		return "", nil
 	}
+	// A child run answers to its first run's door: its parent started it, never a portal, so it is judged by the
+	// portal and user type that run launched with and is never wider than that run. Unread ancestors are the error.
+	root, err := s.runPortalRun(ctx, run)
+	if err != nil {
+		return "", err
+	}
+	run.CreatedVia, run.UserType = root.CreatedVia, root.UserType
 	a, known, err := runOwnerAuthority(ctx, rs, run)
 	if err != nil {
 		return "", err
@@ -74,12 +81,13 @@ func (s *Server) componentWithdrawn(ctx context.Context, run types.AgentRun, com
 	// The owner's own batch, never the request's: the request is the run's, not the owner's.
 	b := s.newCapBatch(owner)
 	// The zero run and no provider rows leave the component doors alone.
+	forSub := s.capReaderForSub(ctx, run.CreatedBy, run.UserType)
 	for _, d := range persistedLaunchDoors(types.AgentRun{}, nil, comps) {
 		var allowed bool
 		if known {
 			allowed, err = b.allowed(owner, d.kind, d.value)
 		} else {
-			allowed, err = s.capAllowedForSub(ctx, run.CreatedBy, run.UserType, d.kind, d.value)
+			allowed, err = forSub.allowed(ctx, d.kind, d.value)
 		}
 		if errors.Is(err, errUserTypeUnknown) {
 			allowed, err = false, nil
@@ -133,7 +141,7 @@ func runOwnerAuthority(ctx context.Context, rs principalGroupsReader, run types.
 }
 
 // runPortal is the door the run was launched through, as the sign-in record keys it: the portal's id for
-// a run a portal launched, "" for any other.
+// a run a portal launched, "" for any other. componentWithdrawn gives a child run its first run's portal.
 func runPortal(run types.AgentRun) string {
 	if run.CreatedVia == nil {
 		return ""

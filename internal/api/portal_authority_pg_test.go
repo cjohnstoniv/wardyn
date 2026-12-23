@@ -42,7 +42,7 @@ func (l *portalLife) scimLeavesPortalRowAlone(t *testing.T) {
 	principal, _ := l.signIn(t, "u1")
 	run := l.seedRun(t, principal, types.RunRunning)
 	id := l.ident(t, principal).ID
-	if _, _, _, err := l.h.srv.portalSuspendStepOne(ctx, l.st, id, portalOrigin(types.ActorHuman, "admin"), time.Second, nil); err != nil {
+	if _, _, _, _, err := l.h.srv.portalSuspendStepOne(ctx, l.st, id, portalOrigin(types.ActorHuman, "admin"), time.Second, nil); err != nil {
 		t.Fatalf("step one: %v", err)
 	}
 	if err := oweRefusalAudit(ctx, l.st, id, store.JobKindSuspend, store.JobKey{Step: store.JobStepRefusalAudit + "failure/test"}); err != nil {
@@ -236,7 +236,7 @@ func TestPortalSweep_NeverSelectsWorkforceRows_PG(t *testing.T) {
 	pending, _ := l.signIn(t, "u-pending")
 	pendingRun := l.seedRun(t, pending, types.RunRunning)
 	pendingID := l.ident(t, pending).ID
-	if _, _, _, err := l.h.srv.portalSuspendStepOne(ctx, l.st, pendingID, portalOrigin(types.ActorHuman, "admin"), 0, nil); err != nil {
+	if _, _, _, _, err := l.h.srv.portalSuspendStepOne(ctx, l.st, pendingID, portalOrigin(types.ActorHuman, "admin"), 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	owed, _ := l.signIn(t, "u-owed")

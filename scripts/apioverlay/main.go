@@ -424,6 +424,10 @@ func (p *pkg) packageNames(paths []string, tags string) (map[string]string, erro
 	cmd.Env = append(os.Environ(), "GOFLAGS=")
 	b, err := cmd.Output()
 	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && len(ee.Stderr) > 0 {
+			return nil, fmt.Errorf("go list: %w: %s", err, strings.TrimSpace(string(ee.Stderr)))
+		}
 		return nil, fmt.Errorf("go list: %w", err)
 	}
 	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {

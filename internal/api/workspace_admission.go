@@ -16,36 +16,16 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// This file is the CALL-SITE half of workspace-provider policy: the admission
-// verdict wired at every door a repository can enter through, and the lane veto
-// wired at every site that mints a git credential. The MODEL — the rows, their
-// validation, the match rule and the verdict itself — lives in
-// workspace_providers.go and is never re-implemented here (admitRepoURL is the
-// only opinion about what a base URL admits; there is exactly one).
-//
-// The ten admission sites, and why each one is a door rather than a duplicate:
-//
-//	 1. POST   /workspaces                 handleCreateWorkspace
-//	 2. PUT    /workspaces/{id}            handleUpdateWorkspace  (over the INCOMING sources)
-//	 3. POST   /workspaces/{id}/scan       handleScanWorkspace    (a server-side clone)
-//	 4. POST   /workspaces/{id}/build      handleBuildWorkspace   (a server-side clone)
-//	 5. POST   /sources                    handleCreateSource     (the library, outside the workspace table)
-//	 6. POST   /runs                       seedAndAdmitWorkspace  (the RESOLVED spec — the un-bypassable one)
-//	 7. POST   /runs  req.repo             decodeAndValidateCreateRun
-//	 8. POST   /runs  req.devcontainer_repo  decodeAndValidateCreateRun
-//	 9. launchRecordRun                    (record's clone, past every request-path gate)
-//	10. launchSourceScanRun                (the scan launcher, ditto)
-//
-// Sites 9 and 10 are the two launchers whose Store.CreateRun call passes
-// through neither decodeAndValidateCreateRun nor validateWorkspaceSources — the
-// caller census in the tests is what keeps that list honest as launchers are
-// added.
-//
-// Legacy open mode is the first question everywhere. providersConfigured(sc) is
-// false on every install that has authored no provider row, and every entry
-// point below returns "nothing to say" before reading anything else, so an
-// upgraded deployment answers byte-for-byte what it answered before this
-// file existed.
+// This file is the CALL-SITE half of workspace-provider policy: the admission verdict wired at every door a repository can enter
+// through, and the lane veto wired at every site that mints a git credential. The MODEL (rows, validation, match rule, the verdict
+// itself) lives in workspace_providers.go and is never re-implemented here: admitRepoURL is the only opinion about what a base URL
+// admits. Doors: POST /workspaces, PUT /workspaces/{id} (over the INCOMING sources), POST /workspaces/{id}/scan and /build
+// (server-side clones), POST /sources, and POST /runs three times (seedAndAdmitWorkspace over the RESOLVED spec, the un-bypassable
+// one; req.repo and req.devcontainer_repo in decodeAndValidateCreateRun). launchRecordRun and launchSourceScanRun are the two
+// launchers whose Store.CreateRun call passes through neither decodeAndValidateCreateRun nor validateWorkspaceSources, so each admits
+// at its own clone; TestStoreCreateRunCallerCensus keeps that list honest. Legacy open mode is the first question everywhere:
+// providersConfigured(sc) is false on every install that authored no provider row, and every entry point returns "nothing to say"
+// before reading anything else, so an upgraded deployment answers exactly what it did before this file existed.
 
 // The ADMIT.* strings — Frozen in
 // docs/design/workspace-providers-prompt.md §7.1/§7.4; the tests assert THROUGH
@@ -111,19 +91,12 @@ func admissionRefusalStatus(operator bool) int {
 	return http.StatusForbidden
 }
 
-// admitRepoSources is the admission chokepoint at a REQUEST door: are all of
-// these repositories on an enabled provider? Reports true — having written the
-// refusal — when the caller must stop.
-//
-// It runs BEFORE the member capability check at every site it shares with
-// denyUserWorkspaceProviders, and the order is deliberate: admission is the
-// operator-binding question ("may anyone clone this here?"), and a repository
-// nobody may clone must not first be reported as a missing grant the admin
-// could hand out.
-//
-// repos are RAW sources (a slug, an https URL, an scp-form SSH target) — the
-// derived clone URL is computed inside, once, so no call site can compare a
-// bare <org>/<name> against a base URL and miss.
+// admitRepoSources is the admission chokepoint at a REQUEST door: are all of these repositories on an enabled provider? Reports
+// true, having written the refusal, when the caller must stop. It runs BEFORE the member capability check at every site it shares
+// with denyUserWorkspaceProviders, deliberately: admission is the operator-binding question ("may anyone clone this here?"), and a
+// repository nobody may clone must not first be reported as a missing grant the admin could hand out. repos are RAW sources (a slug,
+// an https URL, an scp-form SSH target); the derived clone URL is computed inside, once, so no call site can compare a bare
+// <org>/<name> against a base URL and miss.
 func (s *Server) admitRepoSources(w http.ResponseWriter, r *http.Request, repos ...string) bool {
 	return s.repoAdmissionRefusal(r, repos...).write(s, w, r)
 }
@@ -257,21 +230,13 @@ func legacyHostAdmittedHosts(sc types.SiteConfig, repos []string) []string {
 	return hosts
 }
 
-// auditLegacyHostAdmissions records, at EVERY door, that something was admitted
-// on the one-release grace rather than by a provider row — the state an admin has
-// until 0.8 to close, and the only admission outcome that is neither a refusal
-// nor ordinary.
-//
-// Audit at every door, warn wherever there is a channel: run create's 201 and
-// the three ONBOARDING doors that answer a body — POST/PUT /workspaces and POST
-// /sources — all carry the sentence now. Silent onboarding would leave the
-// admin who must close the state first hearing about the host only when 0.8
-// stops admitting it: the wrong person, one release late. The two launchers
-// have only this row. Called from admitRepoSources and admitLauncherRepo, so
-// a door added later inherits the audit half by construction.
-//
-// Deliberately no run id: eight of the ten doors have none, and one action with
-// one shape reads better in the trail than two that differ by their target.
+// auditLegacyHostAdmissions records, at EVERY door, that something was admitted on the one-release grace rather than by a provider
+// row: the state an admin has until 0.8 to close, and the only admission outcome that is neither a refusal nor ordinary. Audit at
+// every door, warn wherever there is a channel (run create's 201 and the three ONBOARDING doors that answer a body: POST/PUT
+// /workspaces and POST /sources). Silent onboarding would leave the admin who must close the state hearing about the host only when
+// 0.8 stops admitting it, one release late. The two launchers have only this row. Called from admitRepoSources and
+// admitLauncherRepo, so a door added later inherits the audit half by construction. Deliberately no run id: most doors have none,
+// and one action with one shape reads better in the trail than two that differ by their target.
 func (s *Server) auditLegacyHostAdmissions(ctx context.Context, sc types.SiteConfig, repos []string) {
 	for _, host := range legacyHostAdmittedHosts(sc, repos) {
 		s.recordAudit(ctx, s.auditEvent(nil, types.ActorSystem, "wardynd", "workspace.provider.admit",
@@ -338,26 +303,15 @@ func (s *Server) sshHostLevelWarnings(ctx context.Context, runID uuid.UUID, repo
 	return warnings
 }
 
-// requestRepoProviderRefusals is both provider gates over the two FREE-TEXT
-// repository fields on POST /runs — `repo` and `devcontainer_repo` — which reach
-// neither denyUserRequest (neither is a capability kind of its own) nor
-// validateWorkspaceSources (neither is a spec entry), and are nonetheless cloned:
-// `repo` by the sandbox (broker-minted for, unioned into egress) and
-// `devcontainer_repo` by the image builder, SERVER-SIDE.
-//
-// ADMISSION over both, the member CAPABILITY over `repo` alone — because
-// `devcontainer_repo` is operator-only in effect (denyUserRequest refuses it
-// from a member before this runs), so there is no member left to check.
-//
-// One function for the pair because decodeAndValidateCreateRun sits at the
-// gocyclo ratchet, and because they are one question asked of one request.
-//
-// gate is #386's launch door: LAUNCH (decodeAndValidateCreateRun) passes
-// true, so a repo just admitted onto a per-user Azure DevOps row with no
-// usable captured sign-in for this caller 422s here (gitCredentialRefusal,
-// scmaccess.go). Review (preflight.go) passes false — review finding F2:
-// preflight reads the SAME fact through gitCredentialFactForRepos instead,
-// informationally, and never refuses on it.
+// requestRepoProviderRefusals is both provider gates over the two FREE-TEXT repository fields on POST /runs, `repo` and
+// `devcontainer_repo`, which reach neither denyUserRequest (neither is a capability kind of its own) nor validateWorkspaceSources
+// (neither is a spec entry) and are nonetheless cloned: `repo` by the sandbox (broker-minted for, unioned into egress),
+// `devcontainer_repo` by the image builder, SERVER-SIDE. ADMISSION covers both; the member CAPABILITY covers `repo` alone, because
+// `devcontainer_repo` is operator-only in effect (denyUserRequest refuses it from a member before this runs). One function for the
+// pair because decodeAndValidateCreateRun sits at the gocyclo ratchet and they are one question about one request.
+// gate is #386's launch door: LAUNCH (decodeAndValidateCreateRun) passes true, so a repo just admitted onto a per-user Azure DevOps
+// row with no usable captured sign-in for this caller 422s here (gitCredentialRefusal, scmaccess.go). Review (preflight.go) passes
+// false: preflight reads the SAME fact through gitCredentialFactForRepos instead, informationally, and never refuses on it.
 func (s *Server) requestRepoProviderRefusals(w http.ResponseWriter, r *http.Request, req createRunRequest, gate bool) bool {
 	if s.admitRepoSources(w, r, req.Repo, req.DevcontainerRepo) {
 		return true
@@ -480,28 +434,15 @@ func claimingRows(sc types.SiteConfig, host string) []types.GitProvider {
 	return out
 }
 
-// laneVetoed is the lane half of provider policy: providers MINT NOTHING, they
-// veto. When NO row among the deciders permits the lane, the wiring is dropped,
-// the caller is handed the warning to put on its response, and the drop is
-// audited — the applySSHLaneWarnings shape exactly, for the same reason: a
-// credential that silently never arrives fails mid-clone, inside the sandbox,
-// where nobody is reading.
-//
-// rows come from admittingRows (one row: the verdict that admitted the
-// repository — always prefer this) or claimingRows (the host-only fallback,
-// where permitting the union is the only safe answer).
-//
-// The persisted grant ROW stays where one exists. It is an eligibility record
-// nothing will mint, not an issued credential — deleting it would rewrite the
-// policy's provenance rather than the run's wiring.
-//
-// Vetoes nothing when no row decided (legacy open mode, or a host admitted
-// through the legacy list): there is no policy to read a lane list off.
-//
-// The AUDIT names the KIND, never the row id. A member can read their own run's
-// audit trail (auditScope, GET /audit?run_id=), and a row id is on the far side
-// of the disclosure rule — the operator-facing 201 warning may name it, the
-// durable row a member can read may not.
+// laneVetoed is the lane half of provider policy: providers MINT NOTHING, they veto. When NO row among the deciders permits the
+// lane, the wiring is dropped, the caller is handed the warning to put on its response, and the drop is audited (the
+// applySSHLaneWarnings shape, for the same reason: a credential that silently never arrives fails mid-clone, inside the sandbox,
+// where nobody is reading). rows come from admittingRows (one row, the verdict that admitted the repository; always prefer this) or
+// claimingRows (the host-only fallback, where permitting the union is the only safe answer). The persisted grant ROW stays where one
+// exists: it is an eligibility record nothing will mint, and deleting it would rewrite the policy's provenance, not the run's
+// wiring. Vetoes nothing when no row decided (legacy open mode, or a host admitted through the legacy list). The AUDIT names the
+// KIND, never the row id: a member can read their own run's audit trail (auditScope, GET /audit?run_id=), and a row id is on the far
+// side of the disclosure rule; the operator-facing 201 warning may name it, the durable row a member can read may not.
 func (s *Server) laneVetoed(ctx context.Context, runID uuid.UUID,
 	lane types.GitLane, grant types.GrantKind, rows []types.GitProvider) (string, bool) {
 	return s.laneVetoedBy(ctx, runID, lane, grant, rows, laneAllowed)
@@ -632,16 +573,11 @@ func (s *Server) siteConfigForLaneVeto(ctx context.Context, spec types.RunPolicy
 	return s.cfg.Store.GetSiteConfig(ctx)
 }
 
-// laneVetoedForLauncher is laneVetoedForRepo for the two launcher-side grant
-// sites (maybeGitHubReadGrant, maybeSSHKeyGrant), which hold no site config and
-// no warnings channel: the drop is audited and the wiring is skipped. A read
-// failure FAILS CLOSED — the same call the launchers make about their ceiling.
-//
-// By repository, not by host, and here it matters most: these two sites are
-// handed the workspace source's own clone URL, and a wrong answer is invisible —
-// a record or scan clone that should have carried a credential just fails inside
-// the sandbox with no warning anywhere.
-//
+// laneVetoedForLauncher is laneVetoedForRepo for the two launcher-side grant sites (maybeGitHubReadGrant, maybeSSHKeyGrant), which
+// hold no site config and no warnings channel: the drop is audited and the wiring is skipped. A read failure FAILS CLOSED, the same
+// call the launchers make about their ceiling. By repository, not by host, and here it matters most: these two sites are handed the
+// workspace source's own clone URL, and a wrong answer is invisible (a record or scan clone that should have carried a credential
+// just fails inside the sandbox with no warning anywhere).
 // ponytail: no warning is surfaced because a record/scan launch has no warnings
 // field on its response; the audit row is the record. Give it one when a launcher
 // grows a warnings channel, not before.

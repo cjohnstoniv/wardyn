@@ -123,7 +123,7 @@ function snapshot(over: Partial<UserDrivesSnapshot> = {}): UserDrivesSnapshot {
 
 // The screen's ONE `default` button. A checked Switch carries bg-primary too,
 // and getAllByRole("button") correctly excludes it — it is a switch, not a
-// button; OptionCard's selected tint is bg-primary/10, a different class.
+// button; the option cards' selected tint is bg-primary/10, a different class.
 function tealButtons(): HTMLElement[] {
   // A selected Segmented option is filled bg-primary too (#2832) and is a pressed toggle, not an action.
   return screen.getAllByRole("button").filter((b) => !b.hasAttribute("aria-pressed") && b.className.split(/\s+/).includes("bg-primary"));
@@ -404,7 +404,7 @@ describe("DrivesScreen — the editor offers only this runner's backends", () =>
     expect(within(editor).getByText(DRIVES.HOME_HASH).closest("button")).toBeDisabled();
     // host_path's directories are named by whoever owns the share, so the
     // selection moved with the backend instead of waiting for the 400.
-    expect(within(editor).getByText(DRIVES.HOME_SUB).closest("button")).toHaveAttribute("aria-pressed", "true");
+    expect(within(editor).getByText(DRIVES.HOME_SUB).closest("button")).toBeChecked();
     // …and the share loses the storage class, gains nothing else.
     expect(within(editor).queryByLabelText(DRIVES.FIELD_STORAGE_CLASS)).not.toBeInTheDocument();
   });
@@ -419,17 +419,17 @@ describe("DrivesScreen — the editor offers only this runner's backends", () =>
     // the editor must not offer the row it would refuse.
     expect(within(editor).getByText(DRIVES.HOME_SUB).closest("button")).toBeDisabled();
     expect(within(editor).getByText(DRIVES.HOME_EMAIL_LOCAL).closest("button")).toBeDisabled();
-    expect(within(editor).getByText(DRIVES.HOME_HASH).closest("button")).toHaveAttribute("aria-pressed", "true");
+    expect(within(editor).getByText(DRIVES.HOME_HASH).closest("button")).toBeChecked();
 
     // Going out to a share and back must not leave `sub` selected on a managed
     // backend: the choice moves with the backend in BOTH directions, so the
     // round trip cannot author a row the server refuses.
     await userEvent.click(within(editor).getByText(DRIVES.BACKEND_HOST_PATH));
-    expect(within(editor).getByText(DRIVES.HOME_SUB).closest("button")).toHaveAttribute("aria-pressed", "true");
+    expect(within(editor).getByText(DRIVES.HOME_SUB).closest("button")).toBeChecked();
 
     await userEvent.click(within(editor).getByText(DRIVES.BACKEND_DOCKER_VOLUME));
     expect(within(editor).getByText(DRIVES.HOME_SUB).closest("button")).toBeDisabled();
-    expect(within(editor).getByText(DRIVES.HOME_HASH).closest("button")).toHaveAttribute("aria-pressed", "true");
+    expect(within(editor).getByText(DRIVES.HOME_HASH).closest("button")).toBeChecked();
   });
 
   it("a managed backend disables the subject-bearing names and moves off them — the mirror of the share rule", async () => {
@@ -438,7 +438,7 @@ describe("DrivesScreen — the editor offers only this runner's backends", () =>
 
     // Start on a share so a subject-bearing template is legitimately selected.
     await userEvent.click(within(editor).getByText(DRIVES.BACKEND_HOST_PATH));
-    expect(within(editor).getByText(DRIVES.HOME_SUB).closest("button")).toHaveAttribute("aria-pressed", "true");
+    expect(within(editor).getByText(DRIVES.HOME_SUB).closest("button")).toBeChecked();
 
     // Back to managed: the home segment is concatenated into the object name
     // that `docker volume ls` and `kubectl get pvc` print, so publishing the
@@ -450,7 +450,7 @@ describe("DrivesScreen — the editor offers only this runner's backends", () =>
     expect(within(editor).getByText(DRIVES.HOME_EMAIL_LOCAL).closest("button")).toBeDisabled();
     // …and the selection moved rather than waiting to be refused.
     expect(within(editor).getByText(DRIVES.HOME_HASH).closest("button")).not.toBeDisabled();
-    expect(within(editor).getByText(DRIVES.HOME_HASH).closest("button")).toHaveAttribute("aria-pressed", "true");
+    expect(within(editor).getByText(DRIVES.HOME_HASH).closest("button")).toBeChecked();
   });
 
   // #808 — k8s_pvc_static is a THIRD case, not a mirror of host_path's "every
@@ -466,7 +466,7 @@ describe("DrivesScreen — the editor offers only this runner's backends", () =>
 
     // hash STAYS selected — not moved to `sub` as a plain share would be.
     expect(within(editor).getByText(DRIVES.HOME_HASH).closest("button")).not.toBeDisabled();
-    expect(within(editor).getByText(DRIVES.HOME_HASH).closest("button")).toHaveAttribute("aria-pressed", "true");
+    expect(within(editor).getByText(DRIVES.HOME_HASH).closest("button")).toBeChecked();
     expect(within(editor).getByText(DRIVES.HOME_SUB).closest("button")).not.toBeDisabled();
     // The one template the server always refuses on this backend.
     expect(within(editor).getByText(DRIVES.HOME_EMAIL_LOCAL).closest("button")).toBeDisabled();

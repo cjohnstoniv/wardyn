@@ -60,6 +60,12 @@
 | **v0.11.2-rc.2** | rc.2: a NetworkPolicy canary per confinement class, warm-start, exec and revocation timings on /metrics, service token expiry notices, and secret end dates | **Tagged, not published** — `v0.11.2-rc.2`: Apple's notarization of the macOS runner package outlasted the release job; rc.3 ships the same changes |
 | **v0.11.2-rc.3** | rc.3: rc.2's changes, with a longer notarization wait for the macOS runner package | **Shipped (pre-alpha)** — `v0.11.2-rc.3`, 2026-12-08 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.11.2** | Service token expiry notices, secret end dates, a NetworkPolicy canary per confinement class, new timings on /metrics, VM runs that meet confinement floors, paused runs that read PAUSED, and fixes across runs and the console | **Shipped (pre-alpha)** — `v0.11.2`, 2026-12-09 (see [CHANGELOG.md](CHANGELOG.md)) |
+| **v0.11.3** | Identity controllers, which suspend, resume and retire other service identities, a Kubernetes NetworkPolicy canary that VM-backed runtimes can start, and a service identity's launch that no longer outlives its suspension | **Shipped (pre-alpha)** — `v0.11.3`, 2026-12-11 (see [CHANGELOG.md](CHANGELOG.md)) |
+| **v0.12.0-rc.1** | rc.1, the first 0.12.0 candidate: AWS sign-in in the control plane, run-only API tokens for CI, governed pods on Kubernetes, child runs, run clients and model budgets, pinned MCP tools, and hybrid post-quantum age keys. | **Shipped (pre-alpha)** — `v0.12.0-rc.1`, 2026-12-14 (see [CHANGELOG.md](CHANGELOG.md)) |
+| **v0.12.0-rc.2** | rc.2: the noVNC desktop on its declared port, adopted runs from the Go SDK, console radio groups, Docker sandbox start timings, and fixes to recordings erasure, service identity teardown and child-run grants | **Shipped (pre-alpha)** — `v0.12.0-rc.2`, 2026-12-16 (see [CHANGELOG.md](CHANGELOG.md)) |
+| **v0.12.0-rc.3** | rc.3: Key Vault credentials are read from the exact version each save recorded | **Shipped (pre-alpha)** — `v0.12.0-rc.3`, 2026-12-18 (see [CHANGELOG.md](CHANGELOG.md)) |
+| **v0.12.0-rc.4** | rc.4: six security fixes; run creation matches prewrapped images by repository and digest; a revoked token gets its own refusal; more runner starts can be retried after a failed lease; recording, kill-timing and Postgres-start fixes | **Shipped (pre-alpha)** — `v0.12.0-rc.4`, 2026-12-20 (see [CHANGELOG.md](CHANGELOG.md)) |
+| **v0.12.0-rc.5** | rc.5: revoke every API token of one person, model budgets that count a tree's first run, the GitHub App key refused in every run grant, and security and reliability fixes | **Shipped (pre-alpha)** — `v0.12.0-rc.5`, 2026-12-22 (see [CHANGELOG.md](CHANGELOG.md)) |
 
 ## Planned
 
@@ -84,21 +90,32 @@ Built, from 0.10.0-rc.1 to rc.13:
 | Team-shared drives, keeping a run's work folder as a drive, services and inbound apps | Built |
 | Session continuity across sign-ins (#1995) and session lifetime (#1996, `WARDYN_OIDC_SESSION_RENEW_CAP`, `WARDYN_OIDC_SESSION_IDLE_TIMEOUT`) | Built |
 
+Built later, in the 0.11.0 candidates (the Shipped table above names the release of each):
+
+| Item | Status |
+|---|---|
+| Proof of a Mac's identity by an MDM device certificate (#2975) | Built in rc.2, optional, off until the MDM CA is set |
+| Windows sandboxes from organisation-supplied images under a licence pool (#2955) | Built in rc.5, not yet tried with a real Windows image on a real host |
+| A local native window for sandboxes other than macOS VMs (#2961) | Built for Linux VMs in rc.5 |
+| GPU in container sandboxes (#2958) | Built in rc.6, not yet tried on a GPU host |
+| Snapshots, fork and warm pools (#2960) | Built: Linux VM snapshots and forking from them in rc.4, experimental Kubernetes warm pools in 0.10.0-rc.21 |
+| Agent rules and machine kinds by runner trust class (#2949, #2950) | Built in rc.2 |
+| Organisation controls for local folders (#2990) | Built in rc.5 |
+| Pause on any run, and organisation sites (#2991) | Built: organisation sites in rc.4, pause in rc.6 |
+| Preview URLs, watermark and browser lock-down (#2965, #2969, #2970) | Built: watermark in rc.2, Preview URLs and lock-down in rc.5 |
+| The AI composer (#1993) | Built: the draft editor in rc.6 |
+
 Not built:
 
 | Item | Issue |
 |---|---|
-| Proof of a Mac's identity by an MDM device certificate (a Mac is trusted today by its `managed_device` class and posture file) | #2975 |
-| Windows sandboxes from organisation-supplied images under a licence pool | #2955 |
-| A local native window for sandboxes other than macOS VMs | #2961 |
-| GPU in container sandboxes, and an opt-in GPU desktop for Linux VMs | #2958, #2959 |
-| Snapshots, fork, warm pools and sleep on disconnect | #2960 |
-| Per-setting delegation, agent rules, place rules | #2947, #2949, #2950 |
-| Live two-way folder sync with a conflict view, and organisation controls for local folders | #2987, #2990 |
-| Pause on every runtime, cold move between machines, and organisation sites with a reference edge box | #2991 |
-| Preview URLs, in-browser approvals, action gates, watermark, browser lock-down, Record Mode for desktops | #2965, #2964, #2971, #2969, #2970, #2966 |
+| An opt-in GPU desktop for Linux VMs, and sleep on disconnect | #2959, #2960 |
+| Per-setting delegation | #2947 |
+| Live two-way folder sync with a conflict view | #2987 |
+| A reference edge box for organisation sites | #2991 |
+| Moving a paused run to another machine (#2991): implemented in part and unavailable in this release, because site config refuses `features.run_move` and the move gate stays closed | #2991 |
+| In-browser approvals, action gates, Record Mode for desktops | #2964, #2971, #2966 |
 | Google Cloud CLI access | #1990 |
-| The AI composer | #1993 |
 
 ### v0.11
 

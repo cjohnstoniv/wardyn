@@ -14,6 +14,7 @@ import { RUN_LIMIT_UNITS, RUN_LIMITS as RL } from "../../../lib/governance-copy"
 import { Button } from "../../ui/button";
 import { Checkbox } from "../../ui/checkbox";
 import { Input } from "../../ui/input";
+import { RadioGroup, RadioGroupItem } from "../../ui/radio-group";
 import { cn } from "../../ui/utils";
 import { Chip } from "../../wardyn/primitives";
 import { DECIDERS, DECIDER_KIND_LABEL } from "../../wardyn/copy/deciders";
@@ -281,15 +282,21 @@ export function DeciderRuleEditor({
 
       {scopeRowShown(rule) && (
         <fieldset className="mt-4">
-          <legend className="text-sm font-medium text-foreground">{DECIDERS.SCOPE_LABEL}</legend>
-          <span className="mt-2 inline-flex overflow-hidden rounded-md border border-border text-xs">
+          <legend id={id("scope-legend")} className="text-sm font-medium text-foreground">{DECIDERS.SCOPE_LABEL}</legend>
+          <RadioGroup
+            name={id("scope")}
+            aria-labelledby={id("scope-legend")}
+            value={SCOPES.find((s) => s.value === rule.max_scope)?.label ?? ""}
+            onValueChange={(label) => patch({ max_scope: SCOPES.find((s) => s.label === label)?.value })}
+            className="mt-2 inline-flex gap-0 overflow-hidden rounded-md border border-border text-xs"
+          >
             {SCOPES.map((s) => (
               <label key={s.label} className="cursor-pointer">
-                <input type="radio" className="peer sr-only" name={id("scope")} checked={rule.max_scope === s.value} onChange={() => patch({ max_scope: s.value })} />
-                <span className="block px-3 py-1.5 text-muted-foreground peer-checked:bg-primary peer-checked:text-primary-foreground peer-focus-visible:ring-2 peer-focus-visible:ring-inset peer-focus-visible:ring-ring">{s.label}</span>
+                <RadioGroupItem variant="plain" value={s.label} className="peer sr-only" />
+                <span className="block px-3 py-1.5 text-muted-foreground peer-data-[state=checked]:bg-primary peer-data-[state=checked]:text-primary-foreground peer-focus-visible:ring-2 peer-focus-visible:ring-inset peer-focus-visible:ring-ring">{s.label}</span>
               </label>
             ))}
-          </span>
+          </RadioGroup>
           <p className="mt-1 text-xs text-muted-foreground">{DECIDERS.ALWAYS_NEVER}</p>
         </fieldset>
       )}

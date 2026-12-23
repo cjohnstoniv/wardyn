@@ -109,6 +109,86 @@ test.describe("People (Admin view)", () => {
     expect(events.some((e) => e.action === "ssh_key.delete")).toBe(true);
   });
 
+  // The e2e backend has no sign-in provider, so it answers every service identity route 409 needs_sso, and
+  // POST /sessions/revoke is not mounted: the three doors the sign-out dialog uses are answered by one stateful
+  // stub, and the spec asserts the requests the dialog sends and the state they leave.
+  async function stubSponsoredServices(page: import("@playwright/test").Page, sponsor: string, names: string[]) {
+    const state = new Map(names.map((n) => [n, "active"]));
+    const calls: string[] = [];
+    const row = (name: string) => ({
+      name, description: `${name} job`, sponsor, sponsor_since: new Date(Date.now() - 86_400_000).toISOString(), user_type: "standard",
+      created_by: "e2e-ops", created_at: new Date(Date.now() - 86_400_000).toISOString(), state: state.get(name),
+    });
+    await page.route("**/api/v1/sessions/revoke", (route) => {
+      calls.push("sign-out");
+      return route.fulfill({ status: 204 });
+    });
+    await page.route("**/api/v1/service-identities**", (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      const name = decodeURIComponent(url.pathname.split("/service-identities/")[1] ?? "");
+      if (!name) {
+        expect(url.searchParams.get("sponsor")).toBe(sponsor);
+        return route.fulfill({ json: names.map(row) });
+      }
+      if (req.method() === "PATCH") {
+        expect(req.postDataJSON()).toEqual({ suspended: true });
+        calls.push(`suspend ${name}`);
+        state.set(name, "suspended");
+      }
+      return route.fulfill({ json: row(name) });
+    });
+    return { state, calls };
+  }
+
+  async function openSignOut(page: import("@playwright/test").Page, email: string) {
+    await gotoConsole(page, "admin");
+    await navTo(page, "People");
+    await page.getByRole("textbox", { name: "Search people" }).fill(email.slice(0, 14));
+    await page.getByRole("button", { name: email }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Sign out everywhere" }).click();
+    return page.getByRole("alertdialog");
+  }
+
+  test("ticking Also suspend these services signs the person out, then suspends each service they sponsor", async ({ page }) => {
+    const person = await seedPerson(page.request);
+    const names = ["e2e-nightly-build", "e2e-release-bot"];
+    const stub = await stubSponsoredServices(page, person.subject, names);
+    const confirm = await openSignOut(page, person.email);
+
+    await expect(confirm.getByRole("heading", { name: `Service identities ${person.email} sponsors (2)` })).toBeVisible();
+    const box = confirm.getByRole("checkbox", { name: "Also suspend these services" });
+    await expect(box).not.toBeChecked();
+    await box.check();
+    await expect(confirm.getByText(/^Each will be suspended: its tokens are refused/)).toBeVisible();
+    await confirm.getByRole("button", { name: "Sign out and suspend 2" }).click();
+
+    await expect(confirm).toHaveCount(0);
+    await expect(
+      page.getByText(
+        `Signed ${person.email} out of every browser and CLI session and suspended 2 service identities: ${names.join(", ")}. Resume one with wardyn service-identity update <name> --resume.`,
+      ),
+    ).toBeVisible();
+    // The sign-out goes first, then one suspend per service, each once.
+    expect(stub.calls).toEqual(["sign-out", ...names.map((n) => `suspend ${n}`)]);
+    expect([...stub.state.values()]).toEqual(["suspended", "suspended"]);
+  });
+
+  test("leaving the box unticked signs the person out and suspends nothing", async ({ page }) => {
+    const person = await seedPerson(page.request);
+    const names = ["e2e-nightly-build", "e2e-release-bot"];
+    const stub = await stubSponsoredServices(page, person.subject, names);
+    const confirm = await openSignOut(page, person.email);
+
+    await expect(confirm.getByRole("checkbox", { name: "Also suspend these services" })).not.toBeChecked();
+    await confirm.getByRole("button", { name: "Sign out everywhere" }).click();
+
+    await expect(confirm).toHaveCount(0);
+    await expect(page.getByText(`Signed ${person.email} out of every browser and CLI session.`)).toBeVisible();
+    expect(stub.calls).toEqual(["sign-out"]);
+    expect([...stub.state.values()]).toEqual(["active", "active"]);
+  });
+
   test("a security admin sees who-can-sign-in as super-admin only, and still runs the per-person actions", async ({ page }) => {
     const person = await seedPerson(page.request);
     await asRealSecurityAdmin(page);

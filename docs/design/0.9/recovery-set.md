@@ -209,7 +209,7 @@ The rehearsal refuses, exit `3`, before reading any row, when any check below ho
 
 The report is JSON on stdout: `set_id`, `verdict`, `backend_coverage`, and one entry per check with `result`, counts and failing references. It holds no value, path contents or credential.
 
-- The drives check proves the drive homes the database names in its allocations and run holds, not every home the backend holds. Its `backend_coverage` is always `unknown`, also beside the verdict; a backend volume inventory is planned for 0.11.1.
+- The drives check proves the drive homes the database names in its allocations and run holds, not every home the backend holds. Its `backend_coverage` is always `unknown`, also beside the verdict; a backend volume inventory is not available yet.
 
 | Exit | Verdict | Meaning |
 |---|---|---|

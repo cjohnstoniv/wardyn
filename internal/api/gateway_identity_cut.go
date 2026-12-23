@@ -83,16 +83,21 @@ func (s *Server) gatewayMintVia(ctx context.Context, run types.AgentRun) *ownerR
 	return nil
 }
 
-// runPortalCut reports whether run was launched through a portal whose revoke cut its gateway access.
+// runPortalCut reports whether run was launched through a portal whose revoke cut its gateway access. A child run's
+// portal is its tree's first run's (runPortalRun), so a cut there cuts every run under it.
 func (s *Server) runPortalCut(ctx context.Context, run types.AgentRun) (bool, error) {
-	if run.CreatedVia == nil {
+	root, err := s.runPortalRun(ctx, run)
+	if err != nil {
+		return false, err
+	}
+	if root.CreatedVia == nil {
 		return false, nil
 	}
 	dr, ok := s.cfg.Store.(store.DelegateReader)
 	if !ok {
 		return false, errors.New("the store cannot read portals")
 	}
-	d, err := dr.GetDelegateByID(ctx, *run.CreatedVia)
+	d, err := dr.GetDelegateByID(ctx, *root.CreatedVia)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return true, nil
@@ -100,6 +105,27 @@ func (s *Server) runPortalCut(ctx context.Context, run types.AgentRun) (bool, er
 		return false, err
 	}
 	return d.CutInFlightAt != nil, nil
+}
+
+// runPortalRun is the run whose portal run answers to: run itself, or a child run's tree's first run. A child is
+// started by its parent, never through a portal, so it carries none of its own; one whose ancestors cannot be read
+// fails closed, as its gateway token's lineage does.
+func (s *Server) runPortalRun(ctx context.Context, run types.AgentRun) (types.AgentRun, error) {
+	if run.ParentRunID == nil {
+		return run, nil
+	}
+	rt, ok := s.cfg.Store.(store.RunTrees)
+	if !ok {
+		return types.AgentRun{}, errors.New("the store does not read run trees")
+	}
+	ancestors, err := rt.RunAncestors(ctx, run.ID)
+	if err != nil {
+		return types.AgentRun{}, fmt.Errorf("read the run's ancestors: %w", err)
+	}
+	if len(ancestors) == 0 {
+		return types.AgentRun{}, errChildRunNoAncestors
+	}
+	return treeRoot(run, ancestors), nil
 }
 
 // gatewayReviveCut is the revive's form of the cut: a run that would refuse every gateway call is not
@@ -122,14 +148,19 @@ func (s *Server) gatewayReviveCut(ctx context.Context, cfg *proxy.Config) (*owne
 // refuseGatewayCut answers a cut run's mint. The denied row is written once per run and destination
 // on this replica: a proxy from before the cut asks again every 30 seconds for the run's life.
 // The cut check runs before the destination is validated, so target is what the caller sent, and a
-// malformed or empty id is recorded as sent.
-func (s *Server) refuseGatewayCut(w http.ResponseWriter, run types.AgentRun, kind, target string, ref *ownerRefusal, record func(string, map[string]any)) {
+// malformed or empty id is recorded as sent. The row names the portal that was cut: a child run's is its tree's
+// first run's, read again here (the cut check just read it), and a failed read leaves the name out.
+func (s *Server) refuseGatewayCut(ctx context.Context, w http.ResponseWriter, run types.AgentRun, kind, target string, ref *ownerRefusal, record func(string, map[string]any)) {
 	holder := target
 	if kind == "mcp_server" {
 		holder = "mcp\x00" + target
 	}
 	if s.gatewayFirstMint("cut\x00"+run.ID.String(), holder) {
-		record("denied", map[string]any{"reason": ref.reason, "cause": "delegate_revoked", "delegate": run.CreatedVia.String(), kind: target})
+		data := map[string]any{"reason": ref.reason, "cause": "delegate_revoked", kind: target}
+		if root, err := s.runPortalRun(ctx, run); err == nil && root.CreatedVia != nil {
+			data["delegate"] = root.CreatedVia.String()
+		}
+		record("denied", data)
 	}
 	writeErrorReason(w, ref.status, ref.reason, ref.msg)
 }

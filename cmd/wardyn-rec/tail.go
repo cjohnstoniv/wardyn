@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"strconv"
 	"time"
@@ -122,7 +124,9 @@ func (t *tailUploader) flush(final bool) error {
 		}
 		pending := info.Size() - t.off
 		room := partMaxBytes - int64(len(t.header))
-		if !(final && (pending > 0 || t.part == 1) ||
+		// A final flush always sends once more: the last bytes, or, with nothing pending after part 1, the
+		// header line alone, so the final marker rides a real upload.
+		if !(final ||
 			!final && pending >= room ||
 			!final && pending > 0 && !time.Now().Before(t.due)) {
 			return nil
@@ -148,12 +152,33 @@ func (t *tailUploader) flush(final bool) error {
 		if t.part > 1 {
 			url += "/parts/" + strconv.Itoa(t.part)
 		}
-		if err := putCast(body, url, t.token); err != nil {
+		// The upload that leaves no bytes pending is the cast's last on a final flush.
+		last := final && pending <= room
+		finalPart := 0
+		if last {
+			finalPart = t.part
+		}
+		if err := putCast(body, url, t.token, finalPart); err != nil {
 			t.retryAt = time.Now().Add(tailRetry)
 			return fmt.Errorf("part %d: %w", t.part, err)
 		}
 		t.off += int64(len(body) - len(t.header))
 		t.part++
 		t.due = time.Now().Add(partWait(t.part))
+		if last {
+			return nil
+		}
 	}
+}
+
+// uploadTransport is a clone of http.DefaultTransport with a bounded DialContext (uploadDialTimeout's doc) and
+// Proxy: nil. The upload URL is the run proxy's own local route, e.g.
+// http://wardyn-proxy:3128/wardyn/v1/recordings/<runID>, which the proxy serves only for a request sent to it
+// directly; through HTTP_PROXY the same PUT would arrive in absolute form, take the forward path and be denied, so
+// the upload must never depend on NO_PROXY naming the proxy host (internal/sidecar's upload client says the same).
+func uploadTransport() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.DialContext = (&net.Dialer{Timeout: uploadDialTimeout}).DialContext
+	return transport
 }

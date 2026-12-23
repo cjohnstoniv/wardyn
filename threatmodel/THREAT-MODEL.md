@@ -1,6 +1,6 @@
 # Wardyn Published Threat Model
 
-**Version:** v2 (tracks the shipped codebase; last reviewed at v0.11.2). Published alongside the codebase.
+**Version:** v2 (tracks the shipped codebase; last reviewed at v0.12.0-rc.5). Published alongside the codebase.
 
 This document states what Wardyn defends, what it does not, and for each load-bearing control the bypass class that defeats it. Report a claim the code does not support under [SECURITY.md](../SECURITY.md).
 
@@ -56,7 +56,7 @@ This document states what Wardyn defends, what it does not, and for each load-be
     revocation, workspace egress writes,
   - and — through `ownsRunOrAdmin` — `POST /runs/{id}/kill` on a run they do not own.
 - Deliberately CANNOT reach INTO a run: no attach ticket, no cookie attach lane, no take-over
-  (`ownsRunOrSuperAdmin`), SSH keys stamped `member`, and no host-wide act such as
+  (`ownsRunOrSuperAdmin`), SSH keys stamped `user`, and no host-wide act such as
   `POST /api/v1/admin/sandboxes/sweep`.
 - Capability-BOUNDED exactly like a member — `capAllowed`/`capGranted` exempt `isOperator` only, so
   no grant kind can widen this tier.
@@ -73,12 +73,14 @@ This document states what Wardyn defends, what it does not, and for each load-be
      organisation's Vault, OpenBao or Azure Key Vault.
    - In Postgres, whoever holds the key-encryption key and a copy of the database
      holds them all.
-   - Cloud STS federation needs a SPIRE provider, which is not built.
+   - Cloud STS federation is not built: the broker refuses a `cloud_sts` grant
+     (`ErrRequiresSPIRE`) under every identity provider, the experimental
+     `spire` provider included, so no cloud STS credential is minted.
 2. **The minting authority** — the broker's ability to issue scoped tokens.
    Compromising the minting decision path is worse than stealing one minted
    token.
 3. **Minted short-lived credentials** — 1h repo-scoped GitHub installation
-   tokens, ~1h cloud STS credentials, OAuth-exchange tokens. Bounded by TTL,
+   tokens and OAuth-exchange tokens (a `cloud_sts` grant mints nothing, asset 1). Bounded by TTL,
    scope and audience.
 4. **Source code + the git push capability.**
    - The git lane's minted GitHub installation token is repo-scoped and permission-clamped (max
@@ -222,7 +224,7 @@ This document states what Wardyn defends, what it does not, and for each load-be
 | **B2 — Sandbox vs. egress proxy** | 🟢 shipped | Sole network path out is the wardyn-proxy sidecar, default-deny. `HTTP_PROXY`/`HTTPS_PROXY` are set for compatibility; the env-var-bypass class is defended structurally at L0 (no route off the host, so nothing to bypass to), not by omitting the var. |
 | **B3 — Sandbox vs. MCP/tool gateway** | 🟡 **partial (L3)** | The in-sandbox per-tool-call decision plane is cooperative; the proxy enforces `deny` and `approve_each` on remote MCP servers attached through it, and does not mediate other tools: [detail](#b3--sandbox-vs-mcptool-gateway). |
 | **B4 — Agent-run identity vs. token broker** | 🟢 shipped | A per-run JWT: wardynd's embedded issuer by default (SPIFFE-shaped; the runner asserts the attestation), or a SPIRE JWT-SVID under the experimental, Kubernetes-only `spire` provider. The broker is the only thing that can turn an identity and an approval into a credential. |
-| **B5 — Approval gate vs. credential issuance** | 🟢 shipped | Novel coupling: a high-risk action's approval is what mints the scoped token. No prior art; threat-modeled fresh in §4. |
+| **B5 — Approval gate vs. credential issuance** | 🟢 shipped | Coupling: a high-risk action's approval is what mints the scoped token. Threat-modeled in section 4. |
 | **B6 — Runner data plane vs. control plane** | 🟡 partial | TLS with a pinned CA and a per-run bearer; the run's certificate too when WARDYN_INTERNAL_MTLS is on: [detail](#b6--runner-data-plane-vs-control-plane). |
 | **B7 — Control plane vs. SIEM/customer** | 🟢 shipped | Outbound-only export (syslog, webhook, file, OTLP); no inbound trust. |
 | **B8 — Untrusted build container vs. host daemon + registry** | 🟢 shipped | The image build runs on the host daemon before any confinement tier: [detail](#b8--untrusted-build-container-vs-host-daemon--registry). |
@@ -243,7 +245,7 @@ This document states what Wardyn defends, what it does not, and for each load-be
 | **B15 — Linux VM guest vs. the runner host** | 🟡 partial **[0.10]** | A Linux guest under QEMU/KVM in the run's unprivileged agent container (Docker), or the run's pod under the `CC3` RuntimeClass (Kubernetes): [detail](#b15--linux-vm-guest-vs-the-runner-host). |
 | **B16 — An organization's identity provider vs. a service identity** | 🟡 partial | Off by default. A signed-in admin's trust, held for a second admin under four-eyes, maps one exact issuer, audience and subject to one service identity. RS256 only; a swapped token lives at most an hour: [detail](../docs/operations/inbound-federation.md). Residual #100. |
 
-A sandbox can at most reach what the operating user can, and Wardyn never adds power beyond it. Each limit layer then only narrows: the Wardyn boundary, the deployment and unit ceilings, restrictions, the run's policy, the person's walls and the run's wall preset.
+A sandbox's reach is set by the run's policy and grants, and Wardyn's own limit layers only narrow it. It is not always bounded by what the operating person's own accounts can reach: a credential an organisation component supplies (a `shared` secret) is read from the operator's store and delivered whoever owns the run, by design. The limit layers are: the Wardyn boundary, the deployment and unit ceilings, restrictions, the run's policy, the person's walls and the run's wall preset.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="../docs/img/nested-limits-dark.svg"><img src="../docs/img/nested-limits.svg" alt="Nested limits, outermost first: the Wardyn boundary, deployment and unit profiles, restrictions, the run's policy, your walls and the wall preset, each only narrowing."></picture>
 
@@ -346,7 +348,7 @@ A run gets what every layer allows. The run's policy record names the layer that
   - A runner forwards a laptop proxy's TLS to `ControlPlaneURL` byte for byte, so TLS ends at wardynd and no CA key is on the laptop.
   - The relay listener serves only `relayedInternalRoutes`; `/internal/groundtruth`, scan results and the container-login upload are refused there (`relay_route_refused`). Injection and mint through a relay serve only a grant delivered `own` (`refuseRelayedDelivery`).
   - `internalAuth` refuses a relayed request for a run not placed on that runner (`relay_runner_mismatch`) and an unrelayed one for a local run (`relay_required`) (`refuseRelayBinding`, [`internal/api/internal_relay.go`](../internal/api/internal_relay.go)). Residual #71.
-  - **On an organisation runner [0.9.3]** the proxy pod's host alias resolves the organisation's control-plane name to the relay Service address, so that name reaches the organisation only through the relay (`ControlPlaneRelay` in [`internal/runner/k8s/sandbox.go`](../internal/runner/k8s/sandbox.go)).
+  - **On an organisation runner [0.9.3]** the proxy pod's host alias resolves the organisation's control-plane name to the relay Service address, so that name reaches the organisation only through the relay (`ControlPlaneRelay` in [`internal/runner/k8s/sandbox_runner_pod.go`](../internal/runner/k8s/sandbox_runner_pod.go)).
     - The relay accepts a connection only from the address of one of the runner's live, unfenced proxy pods, and closes a fenced run's connections (`k8sRelay`, [`cmd/wardyn-runnerd/relay_k8s.go`](../cmd/wardyn-runnerd/relay_k8s.go)). TLS still ends at wardynd, and the run-token and `runner_id` binding above apply unchanged.
 - **Organisation credentials used by a self-hosted run (`via_org`) [0.9].**
   - A `via_org` credential is used by the developer's run but never read: the value stays at the
@@ -474,6 +476,27 @@ A run gets what every layer allows. The run's policy record names the layer that
 | wardynd → pods (widening 2) | `pods: patch` in the runs namespace, to remove the gate; the patch carries the pod's UID and resourceVersion | Small: wardynd already creates and deletes pods there |
 | Anyone with write on `sandboxes` → run confinement (widening 3) | wardynd holds no patch or update on Sandboxes; the admission policies; nobody else may write `sandboxes` in the runs namespace | A label edit on a Sandbox is copied onto the live pod and un-selects it from its NetworkPolicy. Status checks the labels at each read, not continuously |
 | Read-back vs. later change | The read-back proves the pod at start; the Status read catches a replaced pod, a returned gate, a missing label or a changed image at its next read | Nothing proves the pod between reads. A real controller rewrite, Kata, other versions and the chart's Role end to end are untested |
+
+### B13b — Platform-created pod vs. run
+
+- **[0.12, off by default]** With `k8s.adoption.namespaces`, a pod a platform's own controller creates in a governed namespace is held at admission, checked against a run the caller created first, and released only if it matches ([setup and limits](../docs/operations/kubernetes-adopted-pods.md)). Off by default; off renders no policy, Role or env for it.
+- **Four admission policies** bind to each governed namespace by name, with `failurePolicy` Fail. They name two identities: wardynd's ServiceAccount, which alone may remove the gate and change a NetworkPolicy, and, for the namespace canary only, wardynd creating a pod labelled `wardyn.component=canary`. They hold only as far as those identities are configured right.
+  - **Create:** a pod needs the gate `wardyn.dev/adopt`, the three run labels, a ticket annotation and no node.
+  - **Gate removal:** only wardynd, and in an update that changes nothing else and keeps every other gate.
+  - **Released pod:** labels, `wardyn.dev/` annotations, network attachment annotations and images are frozen; an ephemeral container or a resize is refused for every pod.
+  - **NetworkPolicy:** only wardynd writes one, so a policy another party adds cannot open egress past the run's proxy.
+- **The ticket.** The run's one-time ticket is 32 random bytes, answered once at create. Wardyn keeps its SHA-256 only, compared in constant time. It binds one pod to one run, and a second pod with the same ticket fails the run.
+- **The checks.** Wardyn reads the pod's own fields against the run's declared containers, images and sizes, and refuses host namespaces, Secrets, device claims, secondary networks, volume kinds beyond a short list and privilege. It reads the namespace's Pod Security level, policies, NetworkPolicies and canary again at release.
+- **Release by wardynd only.** The release is one patch that removes only the adoption gate, and tests the pod's UID, resourceVersion and gate list. Wardyn writes nothing into the pod, and puts no credential in it: a run with a credential grant is refused.
+- **Teardown order.** The run's pods are deleted and waited on first, then its ConfigMaps, then its NetworkPolicy, so no pod is left without the policy that selects it. A kill reaches the same teardown.
+- What backs these claims is the cases of the `conformance-k8s-agent-sandbox` CI job named in [What is claimed](../docs/operations/kubernetes-adopted-pods.md#what-is-claimed): the admission decisions, readiness, an end-to-end run and a refused pod, against a real API server and CNI. The job is not a required check. Treat the claims as true only while it is green on the release you run.
+
+| Crossing | Guard | Residual |
+|---|---|---|
+| Platform's controller → the pod it creates | The create policy holds every pod at the gate until Wardyn has checked it against the run | While wardynd is down or the namespace is not ready, no new pod there can start. This is accepted. A running pod keeps running |
+| Platform → the released pod | The released-pod policy freezes labels, annotations and images; the ephemeral container and resize are refused | Anyone with `pods/exec`, `pods/attach` or `pods/portforward` there acts inside the pod. Wardyn does not see or record it |
+| Anyone → the pod's egress | A default-deny NetworkPolicy plus the run's own, written and kept by wardynd alone | Cluster-wide allow policies (Cilium, Calico, AdminNetworkPolicy `Allow`) are not checked. A policy of another network plugin is unknown |
+| Cluster admin → the policies | Readiness re-reads the four policies and bindings every 30 seconds and takes the namespace out of service on a gap | A cluster administrator can edit or delete them. Narrowing `matchConditions` are not read |
 
 ### B14 — macOS VM guest vs. the Mac that runs it
 
@@ -1630,6 +1653,22 @@ ADMIN pre-authorized** —
 
 These risks are **not closed by v1 Wardyn**.
 
+### Adopted pods (B13b)
+
+These hold for a pod a platform creates in a governed namespace ([B13b](#b13b--platform-created-pod-vs-run)). Each links to the page that says it plainly.
+
+- Anyone with `pods/exec`, `pods/attach` or `pods/portforward` in the namespace acts inside the released pod; Wardyn does not see or record those sessions ([What Wardyn does not do](../docs/operations/kubernetes-adopted-pods.md#what-wardyn-does-not-do)).
+- While wardynd is down, or its readiness says not ready, no new pod in the namespace can start; a failed or indeterminate canary does the same for up to 10 minutes ([the page](../docs/operations/kubernetes-adopted-pods.md#what-wardyn-does-not-do)).
+- Data on a PersistentVolumeClaim the pod mounts is outside Wardyn's audit ([the page](../docs/operations/kubernetes-adopted-pods.md#what-wardyn-does-not-do)).
+- An API server PodSecurity exemption, by user, RuntimeClass or namespace, is invisible to Wardyn; the verifier's own checks still apply ([the page](../docs/operations/kubernetes-adopted-pods.md#what-wardyn-does-not-do)).
+- The policies hold only as far as the configured identities are right. A cluster administrator can edit or delete them, and a deletion takes the namespace out of service within 30 seconds ([the page](../docs/operations/kubernetes-adopted-pods.md#what-wardyn-does-not-do)).
+- Readiness does not read the policies' `matchConditions`: narrowing ones narrow enforcement ([the page](../docs/operations/kubernetes-adopted-pods.md#what-wardyn-does-not-do)).
+- Cluster-wide allow policies (CiliumClusterwideNetworkPolicy, Calico GlobalNetworkPolicy, AdminNetworkPolicy with `Allow`) are not checked by readiness or by the NetworkPolicy policy; do not grant such allows to a governed namespace ([the page](../docs/operations/kubernetes-adopted-pods.md#what-wardyn-does-not-do)).
+- A CNI-specific extra-interface annotation other than Multus's is unknown to the verifier ([the page](../docs/operations/kubernetes-adopted-pods.md#what-wardyn-does-not-do)).
+- Node placement is the platform's choice, within the run's RuntimeClass, and the egress canary in the namespace runs on one node ([the page](../docs/operations/kubernetes-adopted-pods.md#what-wardyn-does-not-do)).
+- A Deployment that recreates its pod gets a new pod that stays gated forever: one run binds one pod ([the page](../docs/operations/kubernetes-adopted-pods.md#what-wardyn-does-not-do)).
+- The pod's own DNS lookups are denied, so clients must use the proxy variables, and no session is recorded, so an organisation that requires recording cannot use this ([the page](../docs/operations/kubernetes-adopted-pods.md#what-wardyn-does-not-do)).
+
 ### Residuals by area
 
 | Area | Residuals |
@@ -1706,7 +1745,6 @@ These risks are **not closed by v1 Wardyn**.
 10. **Silent degradation to danger-full-access in nested-sandbox/DinD** (the Codex documented fallback): Wardyn fails closed instead, but full DinD isolation depends on the opt-in Sysbox tier, which shares the host kernel.
 
 11. **Approval-to-credential-issuance coupling correctness (B5).**
-    - No prior art.
     - Its security rests on chain integrity against delegation-chain-splicing and on a risk classifier whose accuracy is unmeasured.
     - Queue UX, blocking-latency tolerance and classifier accuracy are unvalidated at v1.
 
@@ -1795,7 +1833,7 @@ These risks are **not closed by v1 Wardyn**.
       - The ceiling was attribution (now including `capability.grant.*` and `capability.enforcement.write`).
     - **v0.7 changes it PARTIALLY, and the partiality is the point.**
       - A second admin tier ships — `security_admin` (§1, boundary B11) — and it is a real separation of duty on one axis: governance authority (approvals of every kind, audit read and chain verify, capability grants and switches, governance profiles, session revocation, workspace egress, stopping any run) is now reachable WITHOUT the super admin's reach into runs, credential material or the host.
-      - A security admin cannot attach to, take over, or mint a ticket for a foreign run; has their SSH keys stamped `member`; cannot sweep sandboxes.
+      - A security admin cannot attach to, take over, or mint a ticket for a foreign run; has their SSH keys stamped `user`; cannot sweep sandboxes.
       - They cannot update, delete, reassign or bind credential material to a workspace they do not own; and cannot promote anyone — `/access` is `operatorOnly` (asset #8).
       - Grant CRUD moved WITH them (`securityOps`), which is safe only because the resolver exempts `isOperator` alone, so no capability kind can widen either admin tier.
     - **What is still NOT separated:** the super admin tier is unbounded and trusted by design — it writes policy, site-config, secrets and the role map, and nothing above it offers more than attribution.
@@ -1827,6 +1865,11 @@ These risks are **not closed by v1 Wardyn**.
 - The process list is the sandbox's own, as the pane is.
 - A sandbox that forges both gets a `waiting` answer whose link is still held to the IAM Identity Center hosts.
 - No pane text or code is logged, stored or audited, and a run whose capture is audited answers `not_waiting` from that row, never from the stored blob.
+- **A sign-in `wardynd` runs itself (`WARDYN_AWS_SIGNIN=server`).** Its link and code are answered only to the person who started it: every read and choice is keyed to the caller's own namespace, and another person's `sign_in_id` answers `none`.
+- It is a device-code sign-in, as the sandbox sign-in is: whoever approves the code at AWS signs the session in, and the approval is not bound to the starter's Wardyn browser session.
+- AWS returns the session to `wardynd`, through `WARDYN_DAEMON_PROXY_URL` where one is set, never to a browser or a sandbox. Wardyn stores the person's AWS session (access token, refresh token and client registration) in that person's own namespace and renews it; the pending sign-in's device code and client secret are kept in the same namespace until it ends, and no longer than the device code's expiry while waiting, 10 minutes after AWS lists the accounts while the person chooses, or 15 minutes after AWS returns the session while the portal is read; the store's daily expiry sweep removes a record nothing ended. None of them is in an answer or an audit row.
+- At AWS the session can reach every account and role assigned to the person; the limit to one account and role is Wardyn's own (the provider's pin, which AWS must list for the session before it is stored, or a pair from the list AWS returned). Wardyn cannot end the session at AWS, and role credentials already issued last up to 12 hours.
+- `wardynd` makes these AWS calls with no AWS credential of its own: anonymous, with no default credential chain.
 
 #### Residual 14: secrets
 
@@ -1844,7 +1887,7 @@ These risks are **not closed by v1 Wardyn**.
 
 #### Residual 14: kill
 
-- **owner-or-admin, not open** (`getRunAuthorized` → `ownsRunOrAdmin`): a member killing a run they did not create gets the byte-identical 404 a missing run would, audited `authz.denied` / `not_owner`.
+- **owner-or-admin, not open** (`getRunForInspectOrStop` → `ownsRunOrAdmin`): a member killing a run they did not create gets the byte-identical 404 a missing run would, audited `authz.denied` / `not_owner`.
 - `ownsRunOrAdmin` is `isSecurityOperator`, so a `security_admin` may stop ANY run — deliberately: inspect-or-stop is the whole of that tier's warrant over a foreign run.
 
 15. **SSH gateway's admin override is a bounded-stale stamp, not a live role check.**
@@ -2132,7 +2175,7 @@ These risks are **not closed by v1 Wardyn**.
         - They are cosign-verifi**able** by the operator ([`docs/VERIFY.md`](../docs/VERIFY.md#1-verify-the-signature) §1); the installer verifies none of them.
         - `docker compose pull` covers exactly the three DEFAULT-PROFILE services (`wardynd`, `postgres`, `registry`).
         - The proxy sidecar and the three agent images sit behind the `build-only` profile in the compose file and are pulled by wardynd itself at the first run.
-        - So four of the seven images this release ships arrive long after the install transcript has scrolled past ([`docs/VERIFY.md`](../docs/VERIFY.md#6-what-the-one-line-installer-checks--and-what-it-leaves-to-you) §6 bullets 2-3).
+        - So four of the seven images a default install runs (three services, the proxy sidecar and three agent images) arrive long after the install transcript has scrolled past ([`docs/VERIFY.md`](../docs/VERIFY.md#6-what-the-one-line-installer-checks--and-what-it-leaves-to-you) section 6 bullets 2-3).
       - So on a fresh install the FIRST foreign code to execute on the box is the wardynd image's `-gen-age-key` entrypoint, which `mint_age_key` runs to mint the secret-store key.
       - That is before `docker compose up -d --no-build`, and before the operator has read the compose file or anything else.
       - **From a CLONE the same images also run HOST-NATIVE, outside any container.**
@@ -2143,8 +2186,9 @@ These risks are **not closed by v1 Wardyn**.
         - That path now runs `cosign verify` + `cosign verify-attestation --type cyclonedx` against the release-workflow identity itself when `cosign` is on PATH, REFUSES an image that fails and falls back to building from source.
         - And it names the gap out loud when `cosign` is absent instead of announcing "cosign-signed, SBOM-attested" as it used to.
         - `WARDYN_BUILD_LOCAL=1` removes the pull, and with it this residual.
+    - **The optional image build adds one more unverified input.** If the operator answers yes to the closing offer, `offer_claude_image` fetches the release tag's source archive from `github.com/<repo>/archive/refs/tags/<tag>.tar.gz` over TLS, checks nothing beyond TLS and the presence of the Dockerfile, and runs `docker build` on it. That matches the compose file's rule, not the CLI's, because the archive is not a signed release asset. The image it builds is local and unsigned, and the archive is deleted after the build.
     - Accepted for 0.7 on one honest ground, stated as what it is: `curl … | sh` is a decision to trust this project's release origin for one command, and this installer does not pretend to be more than that.
-    - What it fetches stays on disk — `${WARDYN_HOME}/docker-compose.yaml` is short plain YAML, and [`docs/VERIFY.md`](../docs/VERIFY.md#6-what-the-one-line-installer-checks--and-what-it-leaves-to-you) §6 says plainly which checks are the operator's to run against it afterwards.
+    - What it fetches stays on disk, except the optional build's source archive — `${WARDYN_HOME}/docker-compose.yaml` is short plain YAML, and [`docs/VERIFY.md`](../docs/VERIFY.md#6-what-the-one-line-installer-checks--and-what-it-leaves-to-you) says plainly which checks are the operator's to run against it afterwards.
     - The fix is a `SHA256SUMS` row for the compose file plus a signature check the installer performs itself.
     - `TestInstallSh_ComposeFetchIsVerified` and T6 of [`scripts/test-install-sh-trust.sh`](../scripts/test-install-sh-trust.sh) pin this accepted-risk state today and flip to enforcing the fix the moment `WARDYN_EXPECT_COMPOSE_DIGEST=1` is set (#463).
 
@@ -2513,7 +2557,7 @@ These risks are **not closed by v1 Wardyn**.
       - (a) holds unchanged: a restored row opens until its wrapping-key version is disabled in Key Vault.
     - (e) **Crypto-erasure (`WARDYN_PRINCIPAL_KEYS=on`, envelope enc_version 3, 0.8.6)** narrows (b) for the rows it covers, and for no others.
       - A person's credential written with it on has its data key under that person's own `cred` principal key.
-      - And an erase destroys that key, so this database cannot read the row on any replica at its next use, nor a copy of the row restored into it from a backup.
+      - And an erase destroys that key, so this database cannot read the row on any replica at its next use, nor a copy of the credential row put back into it, because the destroyed key stays recorded here. A principal key row restored from before the erase, or a whole backup, makes the credential readable again (below).
       - **The scope is exactly the v3 rows.**
         - A v1 row, a row written while the setting was off, an external-store pointer (the value lives in the organisation's store), the operator namespace and the boot keys are only deleted.
         - And `credential.erase` reports the two apart (`crypto_erased`, `deleted`).
@@ -3119,7 +3163,7 @@ These risks are **not closed by v1 Wardyn**.
     - The laptop proxy enforces its cached policy and raises nothing, so a first-use host is denied. Every decision goes to a durable per-run spool ([design §5.3](../docs/design/0.9/PLAN.md#53-spool-bound)).
     - Past `runTokenLapseAfter` (`1h5m`), timed on the runner's monotonic clock from the last lease, the runner stops the proxy and keeps the agent and its files. It never grants, approves or mints offline.
     - The proxy shares no directory with the runner. It sends each decision over TLS pinned to runnerd's key, under a key of its own, to runnerd's decision sink on the relay address, and runnerd alone writes the spool (`dockerSink`, [`cmd/wardyn-runnerd/production_docker.go`](../cmd/wardyn-runnerd/production_docker.go)). Something on the host that reaches the sink's port still needs a run's key to write that run's decisions.
-    - Decisions a stopped or crashed proxy never delivered are counted in one `egress.deny` (`builtin:spool-lost`): exactly after a drain read to its end, else as an estimate.
+    - Decisions a stopped or crashed proxy never delivered are counted in one `egress.deny` (`builtin:spool-lost`): exactly after a drain ended by the proxy's TLS close, else estimated.
     - The spool holds `50,000` records or `32 MiB` per run. On overflow the proxy refuses new egress until it drains, and replay starts with an `egress.deny` (`builtin:spool-full`) carrying the count.
     - After pending actions, retained audit history replays before READY, chained in arrival order with `data.observed_at` and `data.spooled`; its content is self-reported (#73).
     - A verified owning, claimed, non-revoked runner may replay a killed run's retained audit history (`IngestRunnerDecision`). This is audit only: it cannot revive the run or restore credentials.
@@ -3436,6 +3480,30 @@ These risks are **not closed by v1 Wardyn**.
 
     </details>
 
+105. **A ref-scoped GitHub repository narrows the run's reads, not the token, and six things stay outside it [0.12].**
+    <details><summary>Details</summary>
+
+    - With `read_refs` on a `github_token` grant, the run's proxy shows the run only the allowed branches and tags, refuses a fetch that does not start from one of their tips, and serves the repository only over git protocol version 2 (see [`docs/POLICIES.md`](../docs/POLICIES.md)). The code is in [`git_refscope.go`](../internal/egress/proxy/git_refscope.go) and [`git_refscope_push.go`](../internal/egress/proxy/git_refscope_push.go).
+    - The residuals:
+      - **The pack is not read.**
+        - A fetch is limited in where it starts, not in what arrives. GitHub sends what is reachable from the allowed tips.
+        - Everything reachable from an allowed ref is readable: history merged in from other branches, and a tag that points into another branch's history.
+      - **The `have` and `shallow` oracle.**
+        - These lines go to GitHub, and its answer tells the run whether an object id it already knows exists in the repository.
+        - A `shallow <id>` line also tells it whether the object is a commit.
+      - **Whoever moves an allowed ref.**
+        - People, other tools, other runs without `read_refs` and the repository's workflows change what the run can read.
+        - A workflow that runs on pushes to any branch runs the run's pushed code with GitHub's own token, outside the proxy.
+      - **Public repositories.** A public repository stays readable wherever the run's egress reaches it.
+      - **The token and the CLI's metadata reads.**
+        - The GitHub App installation token can still read every ref; Wardyn narrows the run, and the token never enters the sandbox. A ruleset bounds the token.
+        - The GitHub CLI still shows a repository's tag list with commit ids, its license file, languages, contributors, collaborators, rules and rulesets; it refuses packages.
+      - **The fork network.**
+        - If the run also holds an unscoped grant on a repository in the same GitHub fork network, a fetch by commit id there, or a compare through the GitHub CLI, may serve the scoped repository's other branches, because GitHub shares objects across the network.
+        - The project has not verified this GitHub behaviour. Do not grant unscoped access to a fork-network sibling of a ref-scoped repository.
+
+    </details>
+
 ### The injected call is pinned on the wire [shipped]
 
 - Residual #46 above named what the proxy injects; this narrows WHICH requests it injects onto.
@@ -3532,6 +3600,9 @@ The optional `llm_inspection` guardrail (residuals #1, #2) is a **visibility +
 inadvertent-leak guardrail, NOT exfiltration prevention.** It must be described in
 exactly these terms.
 
+This section also holds the complete list of credentials that enter a sandbox:
+see "Resident-secret exceptions" below.
+
 **Wardyn MAY claim:**
 
 - Optional, off-by-default inspection of outbound LLM prompts on the inspectable API-key egress path for **operator-declared known secret values**, to catch an HONEST agent's inadvertent inclusion (the Samsung-ChatGPT class) and record a CONTENT-FREE audit event (`llm.scan.*`).
@@ -3549,7 +3620,7 @@ exactly these terms.
     - once per host, and capped at 64 distinct hosts per run (`maxBlindHosts`);
     - a suppression past that cap is COUNTED on the decision sink's drop counter (surfacing as `egress:dropped-decisions-<n>`) rather than silently omitted,
     - so the blind rows are a lower bound on uninspected model tunnels, never a claim that there were no others.
-  - The `require_inspectable_llm` policy fails an opaque-transport run **closed** at schedule time for strict operators, and that refusal covers **both** Bedrock sub-modes (SigV4 and bearer), not only SigV4 (`enforceInspectableLLM`, [`internal/api/runs_dispatch_llm.go`](../internal/api/runs_dispatch_llm.go)).
+  - The `require_inspectable_llm` policy fails an opaque-transport run **closed** at schedule time for strict operators, covering both Bedrock sub-modes and any harness on the extractor-less OpenAI Responses route (`enforceInspectableLLM`, [`internal/api/runs_dispatch_llm.go`](../internal/api/runs_dispatch_llm.go)).
 - Detections recorded **without storing the secret** — detector + field path + offset + count + masked placeholder only; never the matched bytes, never a reversible hash.
 
 **Wardyn may NOT claim:**
@@ -4184,7 +4255,8 @@ The residuals particular to holding:
     - And the broker's own GitHub API calls are `GET`s (`forgeRepo.get`).
   - Since 0.9 a run with a GitHub CLI component reaches `api.github.com` through that component's door alone (residual #64(o)). The door refuses a REST write to a repository's content or refs.
   - A `github_token` grant with no repository declared is not brokered at all.
-    - The helper hands its token to the sandbox, and neither the git nor the REST door is governed on it, the same standing ceiling as `ssh_key`.
+    - The Git credential helper stays its credential path, but the mint reads the repository list from the grant's stored scope and refuses an empty one, so it yields no token (`MintInstallationToken`, [`internal/broker/github.go`](../internal/broker/github.go)).
+    - Were a token ever to reach the sandbox this way, neither the git nor the REST door would govern it, the same standing ceiling as `ssh_key`.
 - **The `git_pat` forge API door is a closed operation table.**
   - A grant with `api: true` (GitLab and Gitea; Bitbucket Server only with `WARDYN_GIT_PAT_API_BITBUCKET_SERVER`) reaches its forge's REST API through a gate on the MITM path (`patAPIAdmit`, [`internal/egress/proxy/pat_api.go`](../internal/egress/proxy/pat_api.go)), beside the Azure DevOps gate.
   - The proxy terminates only the grant's own host, on 443.
@@ -4213,7 +4285,8 @@ the sandbox, is still loaded, and the agent runs as the uid that owns it.
 - An agent that writes its own `permissions.allow` rule there would be un-gated for every later `claude` process that reads it, such as a child `claude` it starts.
 - What closes that is the root-owned managed settings file with `allowManagedPermissionRulesOnly: true` (and `allowManagedHooksOnly: true`), which drops repository and user rules and hooks alike.
 - wardynd delivers managed settings to every hold run, including one no rubric bound (`internal/agentpolicy`). A hold run with no level, at unlocked L2 or at L3 gets L1's document; one at locked L2 keeps the locked L2 document. The launch flag holds its permission mode to `default`.
-- The one gap left is a runner that does not deliver managed files: the run still launches under the flag alone, and its `run.agent_policy.write` audit row records `delivered: false` with the reason.
+- A runner that does not deliver managed files, or cannot vouch for them (krun), refuses a hold run whose hold governance imposed: a profile's tool rules, autonomy level L1, or `harness_inner_walls.approvals: wardyn` or tool rules in the ceiling, a stored or default policy, or an agent's rules (`holdImposedBy`, `governanceAuthored`). Create refuses it where the runner is known, dispatch refuses a run that waited for a slot, and a move refuses such a destination (`moveSettingsFallback`).
+- A hold the person chose, including rules in their own `inline_policy`, still launches there under the flag alone, and its `run.agent_policy.write` audit row records `delivered: false` with the reason.
 - Both shipped runners (Docker, Kubernetes) deliver it; a krun sandbox receives it but the row records it as unverified.
 - **Locked L2 [0.9].** A rubric's `agent_guardrail_locks` adds `allowManagedHooksOnly` and `allowManagedPermissionRulesOnly` to the claude-code L2 document (`variant: l2_locked` on `run.agent_policy.write`).
   - It omits `disableBypassPermissionsMode`, so a hold run at locked L2 lacks L1's bypass-refusal backstop. The drift probe pins `--permission-mode manual` overriding the document's `acceptEdits`.
@@ -4320,12 +4393,14 @@ The labelled series, every label, and where its values come from:
 | `wardyn_approval_notify_failed_total`, `wardyn_approval_notify_suppressed_total` | `channel` | **the operator's** channel ids in `WARDYN_APPROVAL_NOTIFY` (`internal/notify`, grammar `[a-z0-9_-]{1,32}`) |
 | `wardyn_sweep_last_tick_seconds` | `sweep`, `result` | the `internal/sweephealth` sweep names; `attempt` or `success` |
 | the five `wardyn_audit_delivery_*` series | `destination` | the one checkpoint destination, `webhook` (`AckedDestination`) |
-| `wardyn_groundtruth_observed_by_kind_total` | `kind` | the closed `groundtruthKinds` list (process exec, network connect) |
+| the four `wardyn_groundtruth_*_total` series | `node` | the node name its sensor reports, empty for the Compose sensor |
+| `wardyn_groundtruth_observed_by_kind_total`, `wardyn_groundtruth_observed_by_kind_live` | `kind` | the closed `groundtruthKinds` list (process exec, network connect) |
 
 - Every other series is unlabelled.
-- **No label carries a person or a run identifier**, and none carries a secret, a URL or a host name: every value but one comes from a closed list in the code.
-- The exception is `channel`: Wardyn writes only the id the operator chose, never a person or run, but the grammar does not stop an operator naming a channel after a person or a team.
+- **No label carries a person or a run identifier**, and none carries a secret or a URL: every value but two comes from a closed list in the code.
+- One exception is `channel`: Wardyn writes only the id the operator chose, never a person or run, but the grammar does not stop an operator naming a channel after a person or a team.
   - And that name is then readable here.
+- The other is `node`, a cluster node's name. `/healthz` shows it to a signed-in caller only.
 - Choose neutral channel ids when the listener is on.
 
 **Who can reach it.**
@@ -4598,7 +4673,7 @@ injected script whatever the CSP says.
 |---|---|---|
 | 1 | **The model-API exit channel is the single most realistic exfiltration path for a prompt-injected agent.** Fully containing it is impossible; we mitigate by logging, not blocking. Wardyn does not prevent exfiltration over the model channel. | residual #1 |
 | 2 | **Per-run SPIRE identity at scale is unmeasured** — the experimental `spire` provider ships with configured bounds, but registration-entry churn, mint latency on the task-start path and kill-switch cascade timing under load are not yet measured. | residual #8 |
-| 3 | **The approval-gates-credential coupling (B5) is the thesis's most novel claim, with no prior art.** | residual #11 |
+| 3 | **The approval-gates-credential coupling (B5) is a design this model checks itself, and its correctness is not independently validated.** | residual #11 |
 | | Its security rests on chain integrity against delegation-chain-splicing (IETF, March 2026) and on a risk classifier whose accuracy is unmeasured. | |
 | 4 | **In-guest enforcement carries the documented `ld-linux`/`mmap` bypass class**: it is defense-in-depth detection, never the boundary. The real boundary is structural, enforced out-of-band. | residual #5 |
 | 5 | **Domain fronting and DNS-tunnel exfil are open below the optional TLS-intercept tier.** The tier ships (off by default, opt-in per policy — [§5.1a](#51a-llm-egress-content-inspection--the-honest-claims-contract)) but only for operator-listed MITM-eligible hosts, not proven on the full container path in default CI. | residuals #2, #3 |
@@ -4778,6 +4853,11 @@ scheduled.**
 - In-sandbox resource limits are at host cgroup granularity only; no in-sandbox
   seccomp or AppArmor (gVisor's sentry handles syscalls before they reach host
   LSMs).
+- Host SELinux confinement, where the host has SELinux enabled: gVisor has no
+  SELinux integration, so a CC2 container starts with `label=disable`
+  ([`internal/runner/docker/hardening.go`](../internal/runner/docker/hardening.go)).
+  A CC1 run keeps its label. A flaw in the sentry or its gofer is therefore not
+  contained by the host's mandatory access control.
 
 **Recommended use:** all agent workloads where `runsc` is installed; required for any
 multi-tenant deployment. Not an unconditional default: the shipped policy floor is CC1 (`min_confinement_class` in [`examples/policies/default.json`](../examples/policies/default.json)); an unspecified run resolves to the strongest class the runner advertises at or above it (`strongestAdvertisedAtOrAbove`, [`internal/api/runs_policy.go`](../internal/api/runs_policy.go); residual 47).
@@ -4791,8 +4871,9 @@ multi-tenant deployment. Not an unconditional default: the shipped policy floor 
   Hypervisor / `kata-clh` selectable via `WARDYN_CONFINEMENT_MAP`) between the
   agent and the host kernel. A kernel 0-day inside the Kata guest does not reach
   the host kernel.
-- Strongest isolation for adversarial workloads; required for cloud STS federation
-  and hostile multi-tenant deployments alongside the SPIRE identity provider.
+- Strongest isolation for adversarial workloads and hostile multi-tenant deployments,
+  alongside the SPIRE identity provider. Cloud STS federation is not built, so this
+  tier is not a prerequisite for it today (asset 1).
 - **Three ways a runtime becomes CC3, and they do not share a floor.** The tier is
   defined by the GUARANTEE — a real per-sandbox VM boundary — not by one product,
   so `classToRuntime` walks `cc3Runtimes` and takes the first family registered
@@ -4851,8 +4932,8 @@ multi-tenant deployment. Not an unconditional default: the shipped policy floor 
   - The mitigation — an in-guest sensor for CC3, or orchestration-layer audit fallback — remains a
     published gap.
 
-**Recommended use:** adversarial workloads, cloud STS federation, multi-tenant
-production deployments. Requires a registered KVM microVM runtime — `kata*` (plus
+**Recommended use:** adversarial workloads and multi-tenant
+production deployments. Cloud STS federation is not built (asset 1), so it is not a use of this tier today. Requires a registered KVM microVM runtime — `kata*` (plus
 `/dev/kvm` on the host), `krun*`, or one an operator pinned explicitly.
 
 ---
@@ -4876,7 +4957,7 @@ production deployments. Requires a registered KVM microVM runtime — `kata*` (p
 - **Algorithms are named in what Wardyn writes**, so a primitive can change without a silent downgrade, and a reader can refuse what it does not know.
   - Audit checkpoints name their algorithm set inside the signed bytes (`wardyn-audit-checkpoint/3`). A hybrid key never validates an Ed25519-only `/2`, and `wardyn audit verify --require-hybrid-from` fails a `/2` written after a `/3`, from the file alone.
   - The Azure key wrap is a versioned envelope (`v1` RSA, `v2` A256KW) with its own signature label, and a build that does not know a version refuses the row.
-  - Links between Wardyn components take their key-exchange groups from one helper, and refuse a peer that negotiates none of the hybrid groups, by name.
+  - Wardyn's internal listener, each proxy's decision-sink session with `wardyn-runnerd` and a replica's dial to another replica take their key-exchange groups from one helper, and refuse a peer that negotiates none of the hybrid groups, by name. `wardyn-runnerd`'s session to the organisation does not use that helper.
 - **What does not move with it:** certificates stay classical, the Azure row binding stays ES256, and an ingress, an opaque CONNECT tunnel and the agent's own TLS stack are outside Wardyn's key exchange.
 - A FIPS build cannot sign ML-DSA, because the pinned Go module snapshot has none, so it writes Ed25519-only checkpoints.
 - The per-link table, the policy knobs and the FIPS limits are in [POST-QUANTUM.md](../docs/POST-QUANTUM.md).

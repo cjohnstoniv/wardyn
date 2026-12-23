@@ -24,22 +24,27 @@ That means, explicitly:
 - **You may redistribute it**, provided you carry the licence and notices with it —
   see [Obligations](#obligations-if-you-redistribute-wardyn) below.
 
-## Why this cannot quietly change later
+## What can and cannot change later
 
-The usual risk with a free open-source project is that its owner relicenses it —
-to BUSL, SSPL, or a commercial licence — once adoption makes that lucrative. For
-most projects that is possible because a Contributor Licence Agreement assigns
-copyright to a single party who can then do as they like with it.
+This section is not legal advice; the [Apache-2.0 licence text](LICENSE) governs.
+Three separate things are easy to run together:
 
-**Wardyn has no CLA.** Contributions come in under the Developer Certificate of
-Origin, and each contributor keeps copyright in their own work. Inbound equals
-outbound: Apache-2.0 in, Apache-2.0 out. The practical consequence is that **no
-single party — including the maintainer — can relicense the project's accumulated
-work**.
+- **Who owns a contribution.** Wardyn has no CLA. Contributions come in under the
+  Developer Certificate of Origin, and each contributor keeps copyright in their own
+  work. Nothing assigns copyright to the maintainer or to anyone else.
+- **What stays granted.** Each contributor licenses their contribution under
+  Apache-2.0, and that grant is irrevocable for the code it covers. Every version
+  released to date stays available under Apache-2.0, and anyone may fork from it.
+- **What a derivative may carry.** Apache-2.0 sections 2 and 4 grant the right to
+  sublicense and distribute, and section 4 lets a derivative work as a whole be
+  distributed under other terms, provided the licence's conditions are met for the
+  code taken from Wardyn. Any recipient of Wardyn has that right, as the maintainer
+  does.
 
-An Apache-2.0 grant, once made, is also irrevocable for the code it covers. A
-future version could in principle be published under other terms, but every
-version released to date stays Apache-2.0 forever, and anyone may fork from it.
+Today the maintainer holds the copyright in nearly all of the code (see
+[`PROVENANCE.md`](PROVENANCE.md)), and so can also publish future versions of that
+code under other terms. Releases already made keep the terms they were released
+under.
 
 ## What you get, and what it contains
 
@@ -72,14 +77,19 @@ The `harnesses` image (Claude Code and Codex in one sandbox, `make
 agent-image-harnesses`) is a local build only, for the same reason: it layers on
 `claude-code`.
 
-**Wardyn's own code and all of its dependencies are permissively licensed.** Every
-Go module compiled into the shipped binaries and every npm package bundled into
-the console is Apache-2.0, MIT, BSD, ISC or OFL-1.1. There is no copyleft, no
-source-available licence, and no unlicensed dependency anywhere in the product.
-This is enforced on every build, not merely asserted: `make licenses` and
+**Wardyn's own code and its dependencies are permissively licensed, with one
+file-level copyleft exception.** Every Go module compiled into the shipped binaries
+and every npm package bundled into the console is Apache-2.0, MIT, BSD, ISC, 0BSD
+or OFL-1.1, except `@novnc/novnc` (the decoder behind the desktop replay screen).
+That package is MPL-2.0, a file-level copyleft licence, and it also carries a few
+files under their own notices (an AT&T, Widget Workshop and Poskanzer DES notice,
+and the X.Org Open Group and DEC notices). Wardyn ships it unmodified, and the
+check refuses a patched or vendored copy. There is no source-available licence and
+no unlicensed dependency anywhere in the product. This is enforced on every build, not merely asserted: `make licenses` and
 `make npm-license` check every dependency against a single allowlist at
 `licenses/ALLOWED-LICENSES.txt` and fail the build on anything else, including a
-dependency that declares no licence at all.
+dependency that declares no licence at all. The MPL-2.0 and notice ids are allowed
+for `@novnc/novnc` alone, never for another package.
 
 **The container images additionally contain third-party software that Wardyn does
 not license to you**, because an image is an operating system, not just our
@@ -121,8 +131,8 @@ console, and among the extras are build tools under MPL-2.0
 MIT text). None of them are in the console bundle, none are executed at
 runtime, and none of their terms reach the artifact you receive: a compiler is
 not a component. `pnpm licenses list --prod` — which is what `make npm-license`
-gates on — is the list of what actually ships, and it is MIT, Apache-2.0,
-OFL-1.1, ISC and 0BSD only.
+gates on — is the list of what actually ships. It is MIT, Apache-2.0,
+OFL-1.1, ISC and 0BSD, plus `@novnc/novnc` under the MPL-2.0 terms above.
 
 The complete component inventory is in
 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), with verbatim licence texts in
@@ -131,6 +141,19 @@ carry the notices at `/usr/share/doc/wardyn/` and the texts at
 `/usr/share/doc/wardyn/licenses/`. The macOS runner package installs them under
 `/usr/local/wardyn/share/doc/` (texts in `licenses/` below it), and the CLI
 release assets carry the texts in `wardyn-licenses.tar.gz`.
+
+If you redistribute the `wardynd` image, its console contains the `@novnc/novnc`
+files as bundled executable JavaScript, so MPL-2.0 applies to you for those files.
+Read the licence text for the exact terms. In short, for those files:
+
+- Tell the recipients where the corresponding source is, or how to get it.
+- Keep that source obtainable.
+- Keep their notices and the licence text.
+- Include your own changes to the covered files, if you make any.
+
+Wardyn ships the files unmodified from the `@novnc/novnc` release pinned at 1.7.0
+(`ui/package.json`), so for an unmodified distribution the source is that upstream
+release.
 
 ## Components invoked as separate processes
 
@@ -188,8 +211,9 @@ Security reports are handled per [`SECURITY.md`](SECURITY.md).
 
 ## Export control
 
-Wardyn implements no cryptography of its own but does use standard published
-algorithms via third-party libraries. See [`docs/EXPORT.md`](docs/EXPORT.md) for
+Wardyn implements no cryptographic primitive of its own but does use standard
+published algorithms via third-party libraries. It also implements VNC (RFC 6143)
+and Apple desktop sign-in in tree, using library primitives. See [`docs/EXPORT.md`](docs/EXPORT.md) for
 the self-classification and the crypto inventory.
 
 ## Data protection

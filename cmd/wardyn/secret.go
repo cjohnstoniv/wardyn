@@ -113,7 +113,7 @@ func secretCmd(client clientFn) *cobra.Command {
 			return nil
 		},
 	}
-	list.Flags().BoolVar(&asJSON, "json", false, "emit {\"names\":[...],\"mine\":[...]} (the server's shape; {\"names\":[...]} with --personal or --shared)")
+	list.Flags().BoolVar(&asJSON, "json", false, "emit {\"names\":[...],\"mine\":[...]} (the server's shape; {\"names\":[...]} with --personal, {\"names\":[...],\"items\":[...]} with --shared)")
 	list.Flags().BoolVar(&listPersonal, "personal", false, "list only the names in your own namespace, whatever your role")
 	list.Flags().BoolVar(&listShared, "shared", false, "list only the shared service secrets (operator tier)")
 

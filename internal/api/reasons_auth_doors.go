@@ -20,6 +20,11 @@ const (
 	reasonMissingBearerToken       = "missing_bearer_token"
 	reasonInvalidAdminToken        = "invalid_admin_token"
 	reasonAdminTokenRateLimited    = "admin_token_rate_limited" // too many failed admin token guesses from this address (429, Retry-After: 10)
+	// reasonTokenRevokedOrUnknown is the one 401 of a bearer with a minted token's prefix that no live token
+	// matched (mintedBearer): unknown, revoked or expired, or its owner suspended, deactivated or cut off. One
+	// reason for every cause, so it never tells a token that once existed from one that never did; the auth.fail
+	// row carries the precise reason where the token check published one.
+	reasonTokenRevokedOrUnknown = "token_revoked_or_unknown"
 	// reasonIdentityProviderNotConfigured is shared by internalAuth and
 	// internalAuthGroundtruth: the identical cause (no embedded identity
 	// provider wired) refuses both the run-token and the sensor-token chains.
@@ -49,7 +54,7 @@ const (
 	reasonUIGatewayTicketLookupFailed = "ui_gateway_ticket_lookup_failed"
 	// reasonUIGatewayTicketRunMismatch is shared by "the run could not be
 	// read" and "the ticket's stamped principal is not this run's owner" —
-	// the identical existence-oracle-safe shape getRunAuthorized's own foreign
+	// the identical existence-oracle-safe shape getRunForInspectOrStop's own foreign
 	// vs missing parity uses, so a probe cannot tell a missing run from one it
 	// does not own.
 	reasonUIGatewayTicketRunMismatch          = "ui_gateway_ticket_run_mismatch"
@@ -142,4 +147,30 @@ const (
 	// in time (lockLoginSupersede), so the capture was not serialized and is
 	// refused rather than stored.
 	reasonCaptureSignInBusy = "signin_busy"
+)
+
+// The AWS sign-in wardynd runs itself (awssso_signin.go): AWS's own answers to
+// the device code, which harness.credential.refuse records beside the
+// vocabulary above, and the account and role choice's refusals.
+const (
+	// reasonAWSSignInExpired: the device code expired before the person
+	// approved it, or the account and role choice was left past its window.
+	reasonAWSSignInExpired = "device_code_expired"
+	// reasonAWSSignInDenied: the person declined the device code at AWS.
+	reasonAWSSignInDenied = "device_denied"
+	// reasonAWSSignInRefused: AWS refused the sign-in itself (the access
+	// portal, the client registration or the device code).
+	reasonAWSSignInRefused = "aws_refused"
+	// reasonAWSSignInUnreachable: wardynd got no usable answer from AWS IAM
+	// Identity Center; the sign-in is kept and the next poll asks again.
+	reasonAWSSignInUnreachable = "aws_signin_unreachable"
+	// reasonAWSSignInChoiceInvalid: a choice body that is not
+	// {"sign_in_id","account_id","role_name"}.
+	reasonAWSSignInChoiceInvalid = "signin_choice_invalid"
+	// reasonAWSSignInNotChoosing: a choice for a sign-in that is not waiting
+	// for one.
+	reasonAWSSignInNotChoosing = "signin_not_choosing"
+	// reasonAWSSignInChoiceNotListed: an account and role pair AWS did not list
+	// for this sign-in.
+	reasonAWSSignInChoiceNotListed = "signin_choice_not_listed"
 )

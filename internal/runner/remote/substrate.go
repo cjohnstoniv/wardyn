@@ -344,11 +344,8 @@ func (s *Substrate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) 
 	if err := refuseRecordingOnly(c, spec); err != nil {
 		return runner.Sandbox{}, err
 	}
-	if len(spec.Containers) > 0 && !c.Support.ExtraContainers {
-		return runner.Sandbox{}, runner.ErrExtraContainersUnsupported
-	}
-	if spec.GateAgent && !c.Support.GatedStart {
-		return runner.Sandbox{}, runner.ErrGatedStartUnsupported
+	if err := checkContainersAndGate(c, spec); err != nil {
+		return runner.Sandbox{}, err
 	}
 	guestSensorDropped := false
 	if spec.ProxyConfig.GuestSensorToken != "" {
@@ -479,10 +476,11 @@ func (e *ProxySettingError) Error() string {
 // proxyImageGated is each run proxy setting a runner names only while its proxy image provably loads the key
 // (runner.ProxyImageLoads, runner.RunInputsProxyImage), with the first release whose runner names it.
 var proxyImageGated = map[string]string{
-	runnerwire.ProxySettingRunInputs:      "0.11.0-rc.11",
-	runnerwire.ProxySettingTrace:          "0.11.0-rc.11",
-	runnerwire.ProxySettingADOCLITenant:   "0.11.0-rc.12",
-	runnerwire.ProxySettingTLSPostQuantum: "0.11.0-rc.13",
+	runnerwire.ProxySettingRunInputs:        "0.11.0-rc.11",
+	runnerwire.ProxySettingTrace:            "0.11.0-rc.11",
+	runnerwire.ProxySettingADOCLITenant:     "0.11.0-rc.12",
+	runnerwire.ProxySettingTLSPostQuantum:   "0.11.0-rc.13",
+	runnerwire.ProxySettingLLMSecretHeaders: "0.12.0-rc.1",
 }
 
 // NewProxySettingError is the refusal of setting on a runner whose caps c do not carry it (Caps.Carries). A runner at or
@@ -787,6 +785,11 @@ func (s *Substrate) replaceProxyAt(ctx context.Context, ref string, cfgJSON []by
 		gen = 0
 	}
 	if err := CheckProxySettings(c, runner.ProxySettingsOf(cfg)); err != nil {
+		return "", err
+	}
+	// llm_laptop_gateways is the organisation's placement input, kept in the stored config for a revive's placement:
+	// no runner or proxy reads it, and a runner or proxy before 0.12 refuses the key, so it never rides a replace.
+	if cfgJSON, err = withoutLaptopGateways(cfgJSON); err != nil {
 		return "", err
 	}
 	if judgedSendHook != nil {

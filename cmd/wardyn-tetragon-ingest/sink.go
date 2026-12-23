@@ -166,6 +166,8 @@ type eventSink struct {
 	flushIval      time.Duration
 	// onAccepted, when set, sees each batch the control plane answered with a 202 (guest mode's ready file).
 	onAccepted func(batch []types.AuditEvent)
+	// onDropped, when set, sees each batch the sink gave up on (main's blind rows, written again).
+	onDropped func(batch []types.AuditEvent)
 
 	wg     sync.WaitGroup
 	mu     sync.Mutex
@@ -377,6 +379,9 @@ func (s *eventSink) post(batch []types.AuditEvent) {
 			// tamper-proof, so a transient outage must not silently lose events.
 			if attempt == maxPostAttempts {
 				s.dropped.Add(uint64(len(batch)))
+				if s.onDropped != nil {
+					s.onDropped(batch)
+				}
 				slog.Error("wardyn-tetragon-ingest: control plane batch failed; events dropped",
 					slog.Int("attempts", attempt),
 					slog.Int("events", len(batch)),
@@ -397,6 +402,9 @@ func (s *eventSink) post(batch []types.AuditEvent) {
 		case status >= 300:
 			// Client error (4xx): non-retryable, the batch itself is rejected.
 			s.dropped.Add(uint64(len(batch)))
+			if s.onDropped != nil {
+				s.onDropped(batch)
+			}
 			slog.Error("wardyn-tetragon-ingest: control plane rejected batch",
 				slog.Int("events", len(batch)),
 				slog.Int("status", status),
@@ -404,7 +412,8 @@ func (s *eventSink) post(batch []types.AuditEvent) {
 			return
 		default:
 			s.posted.Add(uint64(len(batch)))
-			// Only a 202 is a committed batch: a 200 or 204 from anything on the way is not a delivery.
+			// Any 2xx counts as posted. Only a 202 is the control plane's commit, so only a 202 counts for the guest
+			// ready file: a 200 or 204 from anything on the way does not prove the route is delivering.
 			if s.onAccepted != nil && status == http.StatusAccepted {
 				s.onAccepted(batch)
 			}

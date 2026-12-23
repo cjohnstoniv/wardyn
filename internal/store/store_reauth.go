@@ -81,6 +81,13 @@ func (s PG) ResolveReauthApproval(ctx context.Context, id uuid.UUID, decision ty
 // on the chain, so a row written this way links exactly as every other row
 // does.
 func InsertAuditEventTx(ctx context.Context, tx pgx.Tx, ev *types.AuditEvent) error {
+	return insertAuditEventTxBound(ctx, tx, ev, db.AuditChainLockTimeoutSQL())
+}
+
+// insertAuditEventTxBound is InsertAuditEventTx with the lock wait bound the caller chooses: waitSQL and
+// waitArgs are queued where the full bound would be, so a caller that has spent part of its budget on an
+// append slot keeps the rest as the chain lock's bound.
+func insertAuditEventTxBound(ctx context.Context, tx pgx.Tx, ev *types.AuditEvent, waitSQL string, waitArgs ...any) error {
 	SanitizeAuditEvent(ev)
 	ev.Target = CapAuditTarget(ev.Target)
 	dataJSON, err := json.Marshal(ev.Data)
@@ -90,7 +97,7 @@ func InsertAuditEventTx(ctx context.Context, tx pgx.Tx, ev *types.AuditEvent) er
 	// The lock wait bound, the chain lock and the append go to the database together, read in order; the first
 	// error returns before the caller's own commit, and a failed statement aborts the transaction.
 	b := &pgx.Batch{}
-	b.Queue(db.AuditChainLockTimeoutSQL())
+	b.Queue(waitSQL, waitArgs...)
 	b.Queue(lockAuditChainSQL, db.AuditChainLockKey)
 	b.Queue(auditAppendSQL, ev.ID, ev.Time, ev.RunID, string(ev.ActorType), ev.Actor, ev.Action,
 		ev.Target, ev.Outcome, ev.SourceIP, dataJSON)

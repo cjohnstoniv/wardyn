@@ -91,7 +91,7 @@ jobs:
           prime: '/library/(golang:[0-9.]+-alpine|node:[0-9]+-bookworm-slim|alpine:3\.24|postgres:16)@'
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         id: buildx
         with:
@@ -126,9 +126,15 @@ jobs:
           # are ci.yml's conformance-k8s recipe.
           config: deploy/kind/conformance-kind-config.yaml
           wait: 90s
+      - name: Fetch Calico v3.28.0 (pinned sha256, retried, cached)
+        uses: ./.github/actions/pinned-download
+        with:
+          url: https://raw.githubusercontent.com/projectcalico/calico/v3.28.0/manifests/calico.yaml
+          sha256: 93e7f39c3f93f9dc67ee2386aa7240d8d13ff62e54535a2f5f6432e8c6c0f24f
+          path: ${{ runner.temp }}/calico.yaml
       - name: Install Calico (single-file, version-pinned manifest, NetworkPolicy enforcement)
         run: |
-          kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.28.0/manifests/calico.yaml
+          kubectl apply -f "${RUNNER_TEMP}/calico.yaml"
           kubectl -n kube-system rollout status daemonset/calico-node --timeout=180s
           kubectl -n kube-system rollout status deployment/calico-kube-controllers --timeout=180s
       - name: Load the new image into kind, pull the old one inside the node
@@ -166,7 +172,10 @@ jobs:
           docker save --platform linux/amd64 postgres:16 \
             | docker exec -i wardyn-mixed-control-plane ctr --namespace=k8s.io images import --digests - >/dev/null
           kubectl create namespace "$NS"
-          age_key=$(docker run --rm wardyn/wardynd:kind-test -gen-age-key)
+          # The old image mints the shared key: this tree mints a hybrid post-quantum key, which the old
+          # replica, reading only X25519 keys, would refuse. An upgraded deployment keeps its old key too.
+          if [ -n "$OLD_DIGEST" ]; then old_ref="${OLD_IMAGE}@${OLD_DIGEST}"; else old_ref="${OLD_IMAGE}:${OLD_TAG}"; fi
+          age_key=$(docker run --rm "$old_ref" -gen-age-key)
           kubectl -n "$NS" create secret generic wardyn-postgres-dsn \
             --from-literal=dsn="postgres://wardyn:wardyn@postgres:5432/wardyn?sslmode=disable" \
             --from-literal=age-key="$age_key"
@@ -211,12 +220,12 @@ jobs:
             "SELECT count(*) FROM pg_stat_activity WHERE client_addr = '$old_ip' AND datname = current_database()")
           [ "$n" -ge 1 ] || { echo "::error::the old replica ($old_ip) has no session on the database"; exit 1; }
           # And the new replica holds at least one session labelled as a current wardynd (cmd/wardynd/db_label.go:
-          # wardynd/<version>/<replica>, a 0.11 build or a 0.11 prerelease), so the veto's lack of the new
+          # wardynd/<version>/<replica>, a 0.12 build or a 0.12 prerelease), so the veto's lack of the new
           # replica's address below is read off a correctly identified new server, not off a missing one.
-          current_label='^wardynd/0[.]11[.][0-9]+(-[0-9A-Za-z.-]+)?/[A-Za-z0-9][A-Za-z0-9._-]*$'
+          current_label='^wardynd/0[.]12[.][0-9]+(-[0-9A-Za-z.-]+)?/[A-Za-z0-9][A-Za-z0-9._-]*$'
           n=$(kubectl -n "$NS" exec deployment/postgres -- psql -U wardyn -d wardyn -tAc \
             "SELECT count(*) FROM pg_stat_activity WHERE client_addr = '$new_ip' AND datname = current_database() AND application_name ~ '$current_label'")
-          [ "$n" -ge 1 ] || { echo "::error::the new replica ($new_ip) has no session labelled wardynd/0.11.x/<replica> on the database"; exit 1; }
+          [ "$n" -ge 1 ] || { echo "::error::the new replica ($new_ip) has no session labelled wardynd/0.12.x/<replica> on the database"; exit 1; }
           echo "OLD_IP=$old_ip" >> "$GITHUB_ENV"
           echo "NEW_IP=$new_ip" >> "$GITHUB_ENV"
       - name: The activation is vetoed beside the old replica, then runs with the audited override

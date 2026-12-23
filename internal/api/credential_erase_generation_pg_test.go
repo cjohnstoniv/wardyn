@@ -57,7 +57,7 @@ func (g slowWriterSecrets) AdvanceGeneration(ctx context.Context) (int64, error)
 // store; guarded by WARDYN_TEST_PG.
 func TestPG_WriteBegunBeforeAnEraseIsRefusedAndAReconnectLands(t *testing.T) {
 	pool := throwawayPGPool(t)
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

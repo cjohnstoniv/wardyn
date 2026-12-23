@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/volume"
 
@@ -25,7 +26,7 @@ import (
 // any MemberAuthored mount outside its canonicalized roots.
 
 // agentMounts assembles every mount on the agent container: the recording-cast
-// delivery mount, then the operator/policy workspace mounts. Any denied
+// delivery mount (a recorded run with no run id only), then the operator/policy workspace mounts. Any denied
 // source/target FAILS CLOSED, aborting CreateSandbox and its rollback.
 //
 // SECURITY MODEL:
@@ -67,11 +68,16 @@ func (d *Driver) agentMounts(ctx context.Context, spec runner.SandboxSpec, rroSu
 				return nil, fmt.Errorf("docker: denied recording mount %q -> %q: %w", d.cfg.RecordingMount, RecordingMountTarget, err)
 			}
 		}
-		mounts = append(mounts, mount.Mount{
-			Type:   mtype,
-			Source: d.cfg.RecordingMount,
-			Target: RecordingMountTarget,
-		})
+		// Only where recordCmd delivers to it: a recorded run with no run id, so no masked upload. A run with an id
+		// uploads its cast and an unrecorded run writes none, so neither gets write access to a store every run's
+		// recordings are served from. The source is still checked above, so a denied one fails every create.
+		if spec.RunID == uuid.Nil && spec.RecordWithin(d.cfg.Record) {
+			mounts = append(mounts, mount.Mount{
+				Type:   mtype,
+				Source: d.cfg.RecordingMount,
+				Target: RecordingMountTarget,
+			})
+		}
 	}
 
 	// Operator/policy-controlled host bind mounts (e.g. a host repo at ~/work).

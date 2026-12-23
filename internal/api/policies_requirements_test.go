@@ -14,14 +14,13 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
 // savePolicyStore accepts a policy write and hands the row back, the one thing
 // the save doors need from the store here.
-type savePolicyStore struct{ store.Store }
+type savePolicyStore struct{ unsupportedRunStore }
 
 func (savePolicyStore) CreatePolicy(_ context.Context, p types.RunPolicy) (types.RunPolicy, error) {
 	return p, nil

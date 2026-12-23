@@ -35,7 +35,8 @@ var localDispatchFields = map[reflect.Type][]string{
 	// componentMCP Launch/EnvNames: a self-defined row's command is the person's own; an org row's MCP server that runs in the sandbox is refused on a local runner (localMCPOrgServerMsg); values are judged as componentConfig env
 	// GatewayAudience/GatewayUID name the org MCP server's gateway destination, never a token.
 	// Headers names a local server's header hosts and secrets, as EnvNames names its variables; never a value.
-	reflect.TypeFor[componentMCP]():       strings.Fields("Ordinal Key URL Host Harnesses Credentialed Launch EnvNames Headers GatewayAudience GatewayUID"),
+	// ToolPins maps each tool name to the SHA-256 digest of its pinned descriptor: names and digests, no credential.
+	reflect.TypeFor[componentMCP]():       strings.Fields("Ordinal Key URL Host Harnesses Credentialed Launch EnvNames Headers GatewayAudience GatewayUID ToolPins"),
 	reflect.TypeFor[mcpHeaderSecret]():    strings.Fields("Host SecretName"),
 	reflect.TypeFor[componentDispatch]():  strings.Fields("HeaderHosts MITMHosts Config GitHubAPI AWSCLI AzureCLI KubectlCLI MCP"),
 	reflect.TypeFor[awsCLIDispatch]():     strings.Fields("ComponentID AWS Hosts"),
@@ -45,12 +46,16 @@ var localDispatchFields = map[reflect.Type][]string{
 	reflect.TypeFor[types.CLIAzure]():     strings.Fields("Subscriptions Access"),
 	reflect.TypeFor[types.CLIAWS]():       strings.Fields("StartURL SSORegion AccountID RoleName Region"),
 	reflect.TypeFor[types.CLIKubectl]():   strings.Fields("Server CAPEM ServiceAccount Namespaces Access ApproveEach"), // ApproveEach: a bool holding each write for a person's yes; no credential
-	reflect.TypeFor[dispatchCeiling]():    strings.Fields("localSelfDefinedComponents resolved deny profile maxEphemeralDiskMiB maxCPUMillis maxMemoryMiB adoEntra bedrock adoStanding agentGuardrailLocks denyPlacements recording recordingOutput recordingBound modelLimit reasonLayers listRevisions"),
+	reflect.TypeFor[dispatchCeiling]():    strings.Fields("localSelfDefinedComponents resolved deny profile maxEphemeralDiskMiB maxCPUMillis maxMemoryMiB adoEntra bedrock adoStanding agentGuardrailLocks denyPlacements recording recordingOutput recordingBound modelLimit modelBudget reasonLayers listRevisions allowChildRuns"),
 	reflect.TypeFor[dispatchParams](): strings.Fields("TrustedOutput RunToken Image Policy FirstGitHubGrantID GitGrants PATBroker PATAPI GitPATGrants SSHGrants Injections Interactive TaskMode " +
 		"InteractiveStart SeedAutoTools ToolApprovals ApprovalExpiryAfter ExtraEnv Toolchains UserMounts EphemeralDirs Drives MemberDrives PortalDrives MainDrive Components " +
-		"GitPushWithheld PolicyOverridden Provenance PushRuleSets HarnessToolRules Harnesses ADOLaneRepo RedirectProbe SigninImageUngranted DesktopWindowAtStart Machine modelLimit LocalFolderLayers"), // DesktopWindowAtStart: a bool asking for a window on the person's own Mac; LocalFolderLayers: which policy layer set each folder wall; no credential
+		"GitPushWithheld PolicyOverridden Provenance PushRuleSets HarnessToolRules Harnesses ADOLaneRepo RedirectProbe " +
+		"SigninImageUngranted DesktopWindowAtStart Machine modelLimit modelBudget LocalFolderLayers HoldImposed"), // DesktopWindowAtStart: a bool asking for a window on the person's own Mac; LocalFolderLayers: which policy layer set each folder wall; no credential
+	// dispatchParams.HoldImposed: the cause token of a tool-approval hold governance imposed (a fixed word such as
+	// policy_tool_rules or agent_rules_claude_code), no credential.
 	// keptMachinePlan: which kept machine dispatch inserts or claims, on which Mac, from which base; names and ids, no credential.
 	reflect.TypeFor[keptMachinePlan]():            strings.Fields("mode id name owner runner mac base prepared limit idleDays"),
+	reflect.TypeFor[modelBudgetLimit]():           strings.Fields("tokens rpm"),               // the run's token budget and calls per minute; no credential
 	reflect.TypeFor[allowedModelsLimit]():         strings.Fields("models profileID profile"), // the run's model list and the profile that set it; no credential
 	reflect.TypeFor[domainReasonLayer]():          strings.Fields("layer unitID reasons"),     // a governance layer, its unit id and its written reason per allowlist entry, read only for the run.policy.resolve record; no credential
 	reflect.TypeFor[mainDriveDecision]():          strings.Fields("MiB Soft Basis DefaultSource"),
@@ -60,7 +65,7 @@ var localDispatchFields = map[reflect.Type][]string{
 	reflect.TypeFor[toolchainNeeds]():             strings.Fields("goTools jvmTools"),
 	reflect.TypeFor[userMountPosture]():           strings.Fields("Roots Sources Writable Bound"),
 	reflect.TypeFor[policyref.Contact]():          strings.Fields("Owner Email RequestURL RequestText"),
-	reflect.TypeFor[policyref.Provenance]():       strings.Fields("Layer Name Contact Locked"),
+	reflect.TypeFor[policyref.Provenance]():       strings.Fields("Layer Name Contact Locked RestrictionID"), // RestrictionID: a restriction's id, beside its name; no credential
 	reflect.TypeFor[types.ADOEntraConfig]():       strings.Fields("TenantID ClientID CapabilityCeiling DefaultProfile TokenMode PATMaxHours PATMaxDays RESTAPI RunnerResident RunnerResidentSandbox RunnerViaOrg"),
 	reflect.TypeFor[types.AgentProvider]():        strings.Fields("ID Disabled DefaultProvider DesktopSignInsOff"),
 	reflect.TypeFor[types.AgentProviders]():       strings.Fields("Agents"),
@@ -78,9 +83,9 @@ var localDispatchFields = map[reflect.Type][]string{
 	reflect.TypeFor[types.LocalFolderWallLayer](): strings.Fields("Layer Name Locked"),
 	reflect.TypeFor[types.MemberDrivePolicy]():    strings.Fields("Enabled KeepMainDrive MaxPerPerson SizeMiB StorageClass TeamDrives"),
 	// ModelProvider: AliasHosts are more host names of base_url's own gateway, no credential.
-	reflect.TypeFor[types.ModelProvider]():           strings.Fields("ID UID Name Kind Disabled BaseURL Auth Bedrock Azure Local GatewayIdentity Harnesses OIDC ExtraHeaders Models PathPrefixes AliasHosts InferencePaths Deployments DeploymentRoutes"),
-	reflect.TypeFor[types.ProviderOIDC]():            strings.Fields("Issuer AuthorizeURL TokenURL ClientID ClientSecretRef Scopes IdentityBinding RequireIDToken ServiceGrant"), // ClientSecretRef names an operator secret, never its value
-	reflect.TypeFor[types.ProviderServiceGrant]():    strings.Fields("GrantType TokenURL ClientID Scope Audience ClientAuth ServiceIdentities"),                                  // the client secret is never part of it
+	reflect.TypeFor[types.ModelProvider]():           strings.Fields("ID UID Name Kind Disabled BaseURL Auth Bedrock Azure Local GatewayIdentity AllowPersonCredentialOnLaptopRunners Harnesses OIDC ExtraHeaders Models PathPrefixes AliasHosts InferencePaths Deployments DeploymentRoutes"),
+	reflect.TypeFor[types.ProviderOIDC]():            strings.Fields("Issuer AuthorizeURL TokenURL ClientID ClientSecretRef Scopes IdentityBinding RequireIDToken ServiceGrant"),           // ClientSecretRef names an operator secret, never its value
+	reflect.TypeFor[types.ProviderServiceGrant]():    strings.Fields("GrantType TokenURL ClientID Scope Audience ClientAuth ClientAssertionAudience ClientAssertionTyp ServiceIdentities"), // the client secret and the signing key are never part of it
 	reflect.TypeFor[types.SiteImages]():              strings.Fields("RequireDigest Admission"),
 	reflect.TypeFor[types.SiteImageAdmission]():      strings.Fields("Mode Scope TrustedRoots Signers"),
 	reflect.TypeFor[types.ImageTrustedRoot]():        strings.Fields("Name Path"),
@@ -96,12 +101,13 @@ var localDispatchFields = map[reflect.Type][]string{
 	reflect.TypeFor[types.ProviderDeployment]():      strings.Fields("ID Model"),         // a deployment id and the listed model it serves, no credential
 	reflect.TypeFor[types.ProviderDeploymentRoute](): strings.Fields("Path Shape"),       // a route template and the usage dialect its answers are in, no credential
 	reflect.TypeFor[types.RunHarness]():              strings.Fields("Harness ModelProviderID Starts Task"),
-	// RunnerSettings: RequireManagedDevice is a bool refusing personal-trust runners. MDMDevice* are a public CA bundle and a CRL URL:
-	// no credential, and not sent to runners. MachineKindDenials are trust class and kind pairs: no credential, judged by the server
-	// and not sent to runners either.
-	reflect.TypeFor[types.RunnerSettings]():    strings.Fields("Enabled RequireManagedDevice MDMDeviceCAPEM MDMDeviceCRLURL MachineKindDenials"),
-	reflect.TypeFor[types.MachineKindDenial](): strings.Fields("Trust MachineKind SiteID"), // a trust class, a machine kind and a site id; no credential
-	reflect.TypeFor[types.SiteBranding]():      strings.Fields("LogoPath"),
+	// RunnerSettings: RequireManagedDevice is a bool refusing personal-trust runners. MDMDevice* are a public CA bundle, CRL URLs, a
+	// switch and certificate subject names: no credential, and not sent to runners. MachineKindDenials are trust class and kind pairs:
+	// no credential, judged by the server and not sent to runners either.
+	reflect.TypeFor[types.RunnerSettings]():     strings.Fields("Enabled RequireManagedDevice MDMDeviceCAPEM MDMDeviceCRLURL MDMDeviceCRLURLs MDMDeviceCertRequired MDMDeviceCertMatch MachineKindDenials"),
+	reflect.TypeFor[types.MDMDeviceCertMatch](): strings.Fields("ClientAuthRequired SubjectO SubjectOU"), // a switch and certificate subject names; no credential
+	reflect.TypeFor[types.MachineKindDenial]():  strings.Fields("Trust MachineKind SiteID"),              // a trust class, a machine kind and a site id; no credential
+	reflect.TypeFor[types.SiteBranding]():       strings.Fields("LogoPath"),
 	reflect.TypeFor[types.SiteConfig](): strings.Fields("Runners Assistant UpstreamProxySecretRef UpstreamProxyURL UpstreamProxyNoProxy EgressRedirects ScmHosts Integrations InternalHosts Egress " +
 		"WorkspaceProviders AgentProviders ModelProviders SignInHelpText SignInHelpURL PolicyHelp GovernanceMaxDepth Branding Components Recording EffectiveScmHosts WithheldScmHosts OnboardingCompletedAt MacOSVM Images Sessions FeatureSwitches DesktopWatermark OutageAllowanceMinutes"),
 	reflect.TypeFor[types.SiteEgress](): strings.Fields("BaselineHosts TLS"),

@@ -186,6 +186,9 @@ func TestEndpointOIDCSink_RefusesAnythingTheSnapshotDoesNotBless(t *testing.T) {
 		reason string
 	}{
 		{"a grant with no snapshot", func(f *oidcRunFixture, in *oidcResolve) { in.grant = uuid.New() }, http.StatusForbidden, reasonMissingScopeSnapshot},
+		{"a grant list that could not be read", func(f *oidcRunFixture, in *oidcResolve) {
+			f.srv.cfg.Store = grantListFailsStore{f.srv.cfg.Store}
+		}, http.StatusServiceUnavailable, reasonSinkStoreUnavailable},
 		{"a snapshot for another provider", func(f *oidcRunFixture, in *oidcResolve) {
 			in.rule.SecretName = providerSecretName(oidcOther, providerOIDCPart)
 		}, http.StatusForbidden, reasonMissingScopeSnapshot},

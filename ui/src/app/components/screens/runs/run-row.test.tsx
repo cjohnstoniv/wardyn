@@ -20,6 +20,8 @@ import { HttpError, TIMEOUT_STATUS } from "../../../lib/api/core";
 import { CANCEL_NOT_STARTED } from "../../wardyn/copy/cancel-not-started";
 import { RunRow } from "./run-row";
 import { rowPresentation } from "./runs-model";
+import { REVIVE_RESULT_UNKNOWN } from "../../wardyn/copy/run-lifetime";
+import { SERVICE_HEALTH } from "../../wardyn/copy/run-service";
 
 const signInMock = vi.fn();
 vi.mock("../../../lib/api/run-sign-in", () => ({ runSignIn: { get: (...a: unknown[]) => signInMock(...a) } }));
@@ -73,7 +75,7 @@ describe("RunRow — Revive (F1)", () => {
     reviveRunMock.mockRejectedValueOnce(new HttpError(TIMEOUT_STATUS, "Could not reach the control plane."));
     renderRow(makeRun({ attention: { kind: "lost", by: "you", pending: 0 } }));
     await user.click(screen.getByRole("button", { name: /^Revive/ }));
-    await waitFor(() => expect(toastInfoMock).toHaveBeenCalledWith("No answer from the runner yet, so the revive may still be starting. Check the run's state before you try again."));
+    await waitFor(() => expect(toastInfoMock).toHaveBeenCalledWith(REVIVE_RESULT_UNKNOWN));
     expect(toastErrorMock).not.toHaveBeenCalled();
   });
 
@@ -382,11 +384,11 @@ describe("RunRow: a live service's health chip", () => {
     starting.unmount();
     // no reading and past the ten-minute grace from admission: Health unknown, as renewal reads it
     const lapsed = renderRow(service(undefined, { created_at: aheadByHours(-0.2), admitted_at: aheadByHours(-0.2) }));
-    expect(pillOf("Health unknown").className).toMatch(/muted/);
+    expect(pillOf(SERVICE_HEALTH.unknown.word).className).toMatch(/muted/);
     expect(screen.queryByText("Starting")).not.toBeInTheDocument();
     lapsed.unmount();
     const unknown = renderRow(service(seen("unknown")));
-    expect(pillOf("Health unknown").className).toMatch(/muted/);
+    expect(pillOf(SERVICE_HEALTH.unknown.word).className).toMatch(/muted/);
     unknown.unmount();
     renderRow(makeRun());
     expect(screen.getByText(RUNS_ROW_WORD.RUNNING)).toBeInTheDocument();
@@ -396,7 +398,7 @@ describe("RunRow: a live service's health chip", () => {
     const long = { created_at: aheadByHours(-2), admitted_at: aheadByHours(-2) };
     const probe = { restart: "on_failure" as const, port: 8080, health: { interval_sec: 15, failure_threshold: 3, probe: "control_plane" as const } };
     const opted = renderRow(service(seen("healthy"), { ...long, service: probe }));
-    expect(pillOf("Health unknown").className).toMatch(/muted/);
+    expect(pillOf(SERVICE_HEALTH.unknown.word).className).toMatch(/muted/);
     opted.unmount();
     renderRow(service(seen("healthy"), long));
     expect(pillOf("Healthy").className).toMatch(/success/);

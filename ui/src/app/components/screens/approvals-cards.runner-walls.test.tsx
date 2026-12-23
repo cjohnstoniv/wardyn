@@ -14,6 +14,7 @@ import type { ApprovalRequest, RunDetail, SetupStatus } from "../../lib/types";
 import { ModelAccessProvider } from "../wardyn/model-access-context";
 import { OperatorProvider } from "../wardyn/operator-context";
 import { ApprovalCard } from "./approvals-cards";
+import { WHY_CARD } from "../../lib/why-card-copy";
 
 const getRun = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/api/runs", () => ({ runs: { getRun } }));
@@ -43,7 +44,7 @@ describe("ApprovalCard: walls that are not the run owner's", () => {
     show(row({ walls_block_layer: "runner" }), "ana@example.com");
     const note = await screen.findByTestId("approval-walls-block");
     expect(note.querySelector("p")?.textContent).toBe("This runner's walls block paste.example.net.");
-    expect(why(note)).toEqual({ "Set by": "This runner's walls", Owner: "Not listed" });
+    expect(why(note)).toEqual({ "Set by": WHY_CARD.RUNNER_WALLS, Owner: "Not listed" });
     expect(ask(note)).toBe("Copy details");
     expect(note).not.toHaveTextContent("Your walls");
     expect(screen.getByRole("button", { name: /approve/i })).toBeDisabled();
@@ -54,7 +55,7 @@ describe("ApprovalCard: walls that are not the run owner's", () => {
     show(row({ walls_block_layer: "runner", walls_block_runner: { id: "rn1", name: "build-01", owner_kind: "person", owner: "sam@example.com" } }), "lena@example.com", true);
     const note = await screen.findByTestId("approval-walls-block");
     expect(note.querySelector("p")?.textContent).toBe("This runner's walls block paste.example.net.");
-    await waitFor(() => expect(why(note)).toEqual({ "Set by": "This runner's walls", Owner: "Sam Rivera", "Can change": "Not from here. The runner's owner can." }));
+    await waitFor(() => expect(why(note)).toEqual({ "Set by": WHY_CARD.RUNNER_WALLS, Owner: "Sam Rivera", "Can change": WHY_CARD.CAN_CHANGE_RUNNER_OTHER }));
     expect(ask(note)).toBe("No way to ask is listed. Contact Sam Rivera directly.Copy details");
     expect(note).not.toHaveTextContent("sam@example.com");
   });
@@ -62,7 +63,7 @@ describe("ApprovalCard: walls that are not the run owner's", () => {
   it("an organisation's runner lists no owner, whatever the row says, and no Can change row", async () => {
     show(row({ walls_block_layer: "runner", walls_block_runner: { id: "rn2", name: "pool-01", owner_kind: "org", owner: "sam@example.com" } }), "lena@example.com");
     const note = await screen.findByTestId("approval-walls-block");
-    expect(why(note)).toEqual({ "Set by": "This runner's walls", Owner: "Not listed" });
+    expect(why(note)).toEqual({ "Set by": WHY_CARD.RUNNER_WALLS, Owner: "Not listed" });
     expect(ask(note)).toBe("Copy details");
   });
 

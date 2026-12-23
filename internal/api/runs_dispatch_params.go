@@ -26,20 +26,14 @@ type dispatchParams struct {
 	FirstGitHubGrantID *uuid.UUID           // surfaced as WARDYN_GITHUB_GRANT_ID; nil when no GitHub grant
 	GitGrants          map[string]uuid.UUID // git-broker allowlist {"<org>/<repo>": grant_id}; proxy-side only
 	GitPushWithheld    map[string]string    // broker hosts whose pushes the run's capabilities withhold (proxy.Config.GitPushWithheld)
-	// PATBroker reports whether the never-resident git_pat lane is on: the PAT is
-	// minted PROXY-SIDE and no grant id reaches the sandbox env.
+	// PATBroker reports whether the never-resident git_pat lane is on: the PAT is minted PROXY-SIDE and no grant id reaches
+	// the sandbox env.
 	//
-	// Set by dispatchRun, never by a caller — it overwrites whatever arrives here
-	// from Config.DisableGitPATBroker (WARDYN_GIT_PAT_BROKER), because the
-	// posture is a DEPLOYMENT-wide operator escape hatch rather than a per-run
-	// choice. It lives on the struct only because applyDispatchModeEnv takes the
-	// whole parameter object; a value a lane sets is ignored.
-	//
-	// That overwrite IS the fix: PATBroker must never be a per-lane opt-in whose
-	// default silently reverts to the resident WARDYN_GIT_PAT_GRANTS posture
-	// (docs/ENV.md, docs/POLICIES.md: only `off` restores it). A per-lane opt-in
-	// that defaults to the weaker posture is a control whose default is "off by
-	// omission", and the omission is invisible.
+	// Set by dispatchRun, never by a caller: it overwrites whatever arrives here from Config.DisableGitPATBroker
+	// (WARDYN_GIT_PAT_BROKER), because the posture is a DEPLOYMENT-wide operator escape hatch, not a per-run choice. It lives on
+	// the struct only because applyDispatchModeEnv takes the whole parameter object; a value a lane sets is ignored. The
+	// overwrite is the point: a per-lane opt-in would default silently to the weaker resident WARDYN_GIT_PAT_GRANTS posture
+	// (docs/ENV.md, docs/POLICIES.md: only `off` restores it), a control whose default is "off by omission", invisibly.
 	PATBroker        bool
 	PATAPI           bool                    // set by dispatchRun, never a caller: a git_pat grant sets api, so the run needs the MITM CA
 	GitPATGrants     map[string]string       // {host: grant_id} for non-GitHub PAT hosts
@@ -50,6 +44,10 @@ type dispatchParams struct {
 	InteractiveStart string                  // "agent" opens the attach shell in the image's agent CLI; "" / "shell" = a bare shell. Interactive runs only.
 	SeedAutoTools    bool                    // true lets an interactive run's boot seed use tools before attach (--dangerously-skip-permissions for that pre-attach span). Interactive + agent-started + non-empty seed only.
 	ToolApprovals    string                  // "hold" routes an AUTONOMOUS run's tool calls to a Wardyn approval instead of running unsupervised. "" / "auto" = today's skip-permissions. Non-interactive runs only.
+	// HoldImposed names what, other than the person launching the run, keeps its tool calls on the hold lane
+	// (holdImposedBy), "" for a hold the person chose. Set from the create fold only; no request field carries it,
+	// because it decides whether a runner without managed files refuses the run (agentPolicyFor).
+	HoldImposed string
 	// ApprovalExpiryAfter mirrors Config.ApprovalExpiryAfter (dispatchRun sets
 	// it from s.cfg) — the SAME ceiling the approval-expiry sweeper actually
 	// expires a PENDING approval at. Carried onto the sandbox env only when
@@ -79,24 +77,16 @@ type dispatchParams struct {
 	// sandbox just needs the directory to exist. Surfaced as
 	// WARDYN_EPHEMERAL_DIRS (comma-separated); nil/empty adds nothing.
 	EphemeralDirs []string
-	// The acting principal's ceiling is deliberately NOT a field here: it is a
-	// required positional argument of dispatchRun/dispatchAndSettle, because an
-	// optional field defaulting to "no ceiling" made enforcement opt-in per call
-	// site and three of five lanes had opted out. See dispatchCeiling
-	// (runs_dispatch_ceiling.go).
+	// The acting principal's ceiling is deliberately NOT a field here: it is a required positional argument of
+	// dispatchRun/dispatchAndSettle, because an optional field defaulting to "no ceiling" made enforcement opt-in per call
+	// site and three of five lanes had opted out. See dispatchCeiling (runs_dispatch_ceiling.go).
 	//
-	// Drives are the acting principal's drives, resolved and narrowed at create
-	// time by stepDrive (migrations 0054, 0169). EMPTY for every run that
-	// did not ask for one — which is every run on a deployment that has
-	// allocated no drives, and every scan/probe/harness lane, none of which
-	// carries a member principal to resolve a drive for.
-	//
-	// A create-time snapshot by necessity, not by preference: resolution keys on
-	// capabilitySubjects (the caller's OIDC sub/email/groups) and the run row
-	// carries only CreatedBy, so there is nothing here to re-resolve from —
-	// exactly the constraint dispatchCeiling is a snapshot for. dispatchRun
-	// runs inline in the create request, so the snapshot has no staleness window
-	// to be stale in. See user_drives_run.go.
+	// Drives are the acting principal's drives, resolved and narrowed at create time by stepDrive (migrations 0054, 0169).
+	// EMPTY for every run that did not ask for one: every run on a deployment with no drives allocated, and every
+	// scan/probe/harness lane, none of which carries a member principal to resolve a drive for. A create-time snapshot by
+	// necessity: resolution keys on capabilitySubjects (the caller's OIDC sub/email/groups) and the run row carries only
+	// CreatedBy, so nothing here can be re-resolved, the same constraint dispatchCeiling is a snapshot for. dispatchRun runs
+	// inline in the create request, so the snapshot has no staleness window. See user_drives_run.go.
 	Drives []types.DriveMount
 	// MemberDrives are the Drives that are people's own, id to owner, which dispatch re-reads (memberDrivesStillThere).
 	MemberDrives map[uuid.UUID]string
@@ -154,4 +144,6 @@ type dispatchParams struct {
 	// modelLimit is the run's governed allowed-models limit. Never set by a caller: dispatchRun copies it
 	// from the required ceiling before any phase reads it, so a lane cannot leave it out.
 	modelLimit allowedModelsLimit
+	// modelBudget is the run's governed model budget, copied from the ceiling beside modelLimit.
+	modelBudget modelBudgetLimit
 }

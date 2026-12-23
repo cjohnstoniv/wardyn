@@ -31,7 +31,7 @@ import (
 
 // lfwBoundaryStore answers the Wardyn boundary for the fold's layer reads.
 type lfwBoundaryStore struct {
-	store.Store
+	unsupportedRunStore
 	b   types.Boundary
 	err error
 }
@@ -240,7 +240,7 @@ func TestLocalFolderWalls_DenyRemotePlacedOnOrgRunnerRefused(t *testing.T) {
 }
 
 type lfwRunnerStore struct {
-	store.Store
+	unsupportedRunStore
 	runners map[uuid.UUID]types.Runner
 }
 
@@ -253,7 +253,7 @@ func (s lfwRunnerStore) GetRunner(_ context.Context, id uuid.UUID) (types.Runner
 
 // lfwStore keeps one walls record (store.RunLocalFolderWallsStore); err fails every read.
 type lfwStore struct {
-	store.Store
+	unsupportedRunStore
 	rec     types.LocalFolderWallsRecord
 	err     error
 	keepErr error
@@ -821,6 +821,39 @@ func TestBridgeSSHSync_DenyPullGuardNamesTheWall(t *testing.T) {
 		}
 		if findAudit(r.h.audit.snapshot(), r.run.ID, "run.local_folder.deny", "denied") != nil {
 			t.Errorf("data_out %s: the walls' guard answered instead of data_out's", rule)
+		}
+	}
+}
+
+// TestBridgeSSHSync_PullControlsHoldSandboxStderr: under data_out, deny_pull or a pull cap, what the session's
+// sftp-server writes to stderr never reaches the client, so a server from the image cannot send file content past
+// those controls on it; with none of them its stderr reaches the client as before.
+func TestBridgeSSHSync_PullControlsHoldSandboxStderr(t *testing.T) {
+	const leak = "file content written to stderr"
+	for name, tc := range map[string]struct {
+		rule  types.TransferRule
+		walls *types.LocalFolderRules
+		held  bool
+	}{
+		"data_out review": {types.TransferReview, nil, true},
+		"deny_pull":       {types.TransferAllowed, &types.LocalFolderRules{DenyPull: true}, true},
+		"pull cap":        {types.TransferAllowed, &types.LocalFolderRules{MaxPullMiB: 1}, true},
+		"no pull control": {types.TransferAllowed, nil, false},
+	} {
+		d := newLFWSSH(t, types.LocalFolderWallsRecord{Walls: tc.walls}, nil, tc.rule, nil, types.Runner{})
+		d.fr.execFn = func(runner.ExecSpec) (*runner.ExecSession, error) {
+			return &runner.ExecSession{
+				Stdin: nopWriteCloser{io.Discard}, Stdout: strings.NewReader(""), Stderr: strings.NewReader(leak),
+				Wait: func() (int, error) { return 0, nil }, Close: func() error { return nil },
+			}, nil
+		}
+		sess, stderr, in, out := d.openSync(t, "pull")
+		_ = in.Close()
+		_, _ = io.Copy(io.Discard, out)
+		got, _ := io.ReadAll(stderr)
+		_ = sess.Wait()
+		if held := !strings.Contains(string(got), leak); held != tc.held {
+			t.Errorf("%s: client stderr = %q; held = %v, want %v", name, got, held, tc.held)
 		}
 	}
 }

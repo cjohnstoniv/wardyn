@@ -20,13 +20,11 @@ import (
 // "best-effort delivery, but the gap is summarized, not silent" posture had a
 // hole exactly where it matters.
 //
-// It matters at SHUTDOWN specifically: MITM tunnels are served on their own
-// hijacked http.Servers that Shutdown never stops, so the last requests of a run
-// — the credential-injecting ones — are precisely the ones still emitting while
-// the sink closes. Counting them is what keeps close()'s report honest.
-//
-// (The other half — tracking those inner MITM servers so Shutdown stops them —
-// is a design gap, deliberately not taken here.)
+// It matters at SHUTDOWN: MITM tunnels are served on their own hijacked http.Servers that
+// http.Shutdown does not stop. Shutdown ends their connections and waits for their handlers, within
+// the drain reserve (TestServer_ShutdownWaitsForTunnelHandlers), so the last requests of a run, the
+// credential-injecting ones, are reported before the sink closes. A handler still running after that
+// wait is the case counted here, which keeps close()'s report honest.
 func TestDecisionSinkCountsTheClosedArmDrop(t *testing.T) {
 	log := decisionLog(egress.Request{Host: "x.test"}, egress.Allow, "policy:allowed")
 

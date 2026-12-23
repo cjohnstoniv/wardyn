@@ -31,8 +31,9 @@
 # claude-code image adds it.
 #
 # IMAGE CONTRACT (all agent images must satisfy these — see deploy/images/README.md):
-#   - NO ENTRYPOINT: the Wardyn docker driver sets Cmd=["sleep","infinity"];
-#     an ENTRYPOINT would wrap that, tearing the sandbox down immediately.
+#   - NO ENTRYPOINT: the Wardyn drivers set only the Cmd (`agent-run --idle` for an
+#     interactive run, an idle script otherwise); an ENTRYPOINT would wrap that,
+#     tearing the sandbox down immediately.
 #   - /usr/local/bin/agent-run "<task>": runs one agent task non-interactively.
 #   - /usr/local/bin/wardyn-rec: session recorder (exec asciinema or .log fallback).
 #   - /usr/local/bin/wardyn-toolgate: stdio MCP relay that parks claude's tool-use
@@ -56,7 +57,7 @@
 # An ordinary and a release build leave it empty and download as before.
 FROM scratch AS gomodcache
 
-FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS builder
 
 WORKDIR /build
 
@@ -243,12 +244,11 @@ ENV NODE_EXTRA_CA_CERTS=/corp-ca/node-extra-ca.pem
 
 # No agent CLI is installed in this image. The Claude Code CLI (CLAUDE_INSTALL,
 # CLAUDE_CODE_VERSION) is installed by deploy/images/claude-code/Dockerfile, not
-# here; the ARGs below are only the proxy and npm settings this image's own npm
-# pin and apt/npm steps use.
+# here; the ARG below is the npm setting this image's own npm pin and apt/npm
+# steps use. HTTP_PROXY, HTTPS_PROXY and NO_PROXY are Docker's predefined build
+# args: RUN sees them without an ARG line, and leaving them undeclared keeps
+# their values out of docker history.
 ARG NPM_REGISTRY=
-ARG HTTP_PROXY=
-ARG HTTPS_PROXY=
-ARG NO_PROXY=
 ARG TARGETARCH
 # The node base's bundled npm has shipped a vendored node-tar carrying
 # CVE-2026-59873 (gzip-bomb DoS) — a CRITICAL the trivy gate fails on, and it
@@ -520,8 +520,8 @@ WORKDIR /home/agent/work
 USER agent
 
 # The node:24-trixie-slim base image sets ENTRYPOINT ["docker-entrypoint.sh"].
-# MUST be cleared: the Wardyn docker driver sets Cmd=["sleep","infinity"] at
-# container create and the agent process is launched later via Exec.  An
+# MUST be cleared: the Wardyn drivers set the Cmd (`agent-run --idle` or an idle
+# script) at container create and the agent process is launched later via Exec.  An
 # ENTRYPOINT would wrap the driver-supplied Cmd as arguments, causing the
 # entrypoint to exit and tear the sandbox down immediately.
 ENTRYPOINT []

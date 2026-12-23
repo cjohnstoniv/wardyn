@@ -335,6 +335,27 @@ describe("PoliciesScreen: New policy follows the deployment's model providers", 
     expect(spec.value).toContain("deny_with_review");
     expect(spec.value).not.toContain(BEDROCK_HOST);
   });
+
+  it("a slow /setup/status of a New policy that was closed never reseeds the New policy opened after it", async () => {
+    let settleFirst!: (v: unknown) => void;
+    getSetupStatusMock.mockReset();
+    getSetupStatusMock.mockReturnValueOnce(new Promise((r) => (settleFirst = r)));
+    getSetupStatusMock.mockResolvedValueOnce({ model_providers: [] });
+    render(<PoliciesScreen />);
+    await screen.findByText(/no policies yet/i);
+    await userEvent.click(screen.getByRole("button", { name: /new policy/i }));
+    await screen.findByRole("dialog");
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape", code: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    await userEvent.click(screen.getAllByRole("button", { name: /new policy/i })[0]);
+    const spec = (await screen.findByRole("dialog")).querySelector("textarea") as HTMLTextAreaElement;
+    await waitFor(() => expect(getSetupStatusMock).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+
+    await act(async () => settleFirst({ model_providers: [{ id: "p1", kind: "bedrock_sso", host: BEDROCK_HOST, harnesses: ["claude-code"] }] }));
+    expect(spec.value).not.toContain(BEDROCK_HOST);
+  });
 });
 
 // #1921: one read-only policy document, and a source editor that opens in YAML.
@@ -691,5 +712,30 @@ describe("PoliciesScreen: Azure DevOps capability lock follows the person's own 
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.getByRole("checkbox", { name: /^Contribute to pull requests/ })).toBeDisabled();
     expect(screen.getByRole("checkbox", { name: /^Read code/ })).toBeEnabled();
+  });
+});
+
+describe("PoliciesScreen — the UI apps row names a desktop app", () => {
+  beforeEach(() => {
+    listPoliciesMock.mockReset();
+    listPoliciesMock.mockResolvedValue([
+      policy({
+        spec: {
+          ...policy().spec,
+          ui_apps: [
+            { name: "desk", port: 6080, kind: "desktop" },
+            { name: "editor", port: 8080 },
+          ],
+        },
+      }),
+    ]);
+  });
+
+  it("marks an app of kind desktop whatever its name, and leaves another app as it was", async () => {
+    render(<PoliciesScreen />);
+    fireEvent.click(await screen.findByText("payments-strict"));
+    const sheet = await screen.findByRole("dialog");
+    const row = within(sheet).getAllByText("UI apps").find((el) => el.className === "label-eyebrow");
+    expect(row?.nextElementSibling).toHaveTextContent("desk (desktop) → localhost:6080/, editor → localhost:8080/");
   });
 });

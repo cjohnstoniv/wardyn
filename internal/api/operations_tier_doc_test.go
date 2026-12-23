@@ -111,6 +111,7 @@ var docTierRows = []struct{ route, token string }{
 	// them. Now that it has, they move here keyed on the row's own token.
 	{"GET /api/v1/site-config", "the operator-topology READS"},
 	{"GET /api/v1/sources", "the operator-topology READS"},
+	{"GET /api/v1/site-config/local-mcp-usage", "`GET /site-config/local-mcp-usage`"},
 	{"GET /api/v1/sources/{id}", "the operator-topology READS"},
 	{"GET /metrics", "`GET /metrics`"},
 	{"GET /api/v1/components", "the organisation's components"},
@@ -174,6 +175,7 @@ var docTierRows = []struct{ route, token string }{
 	{"POST /api/v1/people", "`POST /people` and `GET /people/{principal}/tokens`"},
 	{"POST /api/v1/people/{principal}/tokens", "`POST /people/{principal}/tokens`"},
 	{"GET /api/v1/people/{principal}/tokens", "`GET /people/{principal}/tokens`"},
+	{"POST /api/v1/people/{principal}/tokens/revoke", "`POST /people/{principal}/tokens/revoke`"},
 	{"GET /api/v1/audit/chain/verify", "`GET /audit/chain/verify`"},
 	{"GET /api/v1/audit/receipt", "`GET /audit/receipt`"},
 	{"GET /api/v1/audit/checkpoints", "`GET /audit/checkpoints`"},
@@ -351,9 +353,10 @@ var docTierRows = []struct{ route, token string }{
 	{"PUT /api/v1/admin/delegates/{id}/admission", "`PUT /admin/delegates/{id}/admission`"},
 	{"POST /api/v1/admin/portal-issuers/activate", "`POST /admin/portal-issuers/activate`"},
 	{"DELETE /api/v1/admin/portal-issuers/{k}", "`DELETE /admin/portal-issuers/{k}`"},
-	// A model provider's service grant: the six routes share one doc row, each named by its own token.
+	// A model provider's service grant: the seven routes share one doc row, each named by its own token.
 	{"PUT /api/v1/model-providers/{id}/service-grant/secret", "`PUT /model-providers/{id}/service-grant/secret`"},
 	{"DELETE /api/v1/model-providers/{id}/service-grant/secret", "`DELETE /model-providers/{id}/service-grant/secret`"},
+	{"POST /api/v1/model-providers/{id}/service-grant/key", "`POST /model-providers/{id}/service-grant/key`"},
 	{"POST /api/v1/model-providers/{id}/service-grant/secret/promote", "`POST /model-providers/{id}/service-grant/secret/promote`"},
 	{"DELETE /api/v1/model-providers/{id}/service-grant/secret/staged", "`DELETE /model-providers/{id}/service-grant/secret/staged`"},
 	{"DELETE /api/v1/model-providers/{id}/service-grant", "`DELETE /model-providers/{id}/service-grant`"},
@@ -378,6 +381,8 @@ var docTierRows = []struct{ route, token string }{
 	{"GET /api/v1/service-identities/{name}", "`DELETE /service-identities/{name}`"},
 	{"PATCH /api/v1/service-identities/{name}", "`DELETE /service-identities/{name}`"},
 	{"DELETE /api/v1/service-identities/{name}", "`DELETE /service-identities/{name}`"},
+	{"POST /api/v1/service-identities/{name}/sponsors", "`POST /service-identities/{name}/sponsors`"},
+	{"DELETE /api/v1/service-identities/{name}/sponsors/{principal}", "`DELETE /service-identities/{name}/sponsors/{principal}`"},
 	{"GET /api/v1/inbound-federation", "`PUT /inbound-federation`"},
 	{"PUT /api/v1/inbound-federation", "`PUT /inbound-federation`"},
 	{"POST /api/v1/inbound-trusts", "`POST /inbound-trusts`"},

@@ -12,8 +12,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	corev1 "k8s.io/api/core/v1"
-	nodev1 "k8s.io/api/node/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
@@ -25,31 +23,24 @@ import (
 
 // TestConformanceK8sIsolatedPool proves the route a RuntimeClass's scheduling gives: a CC3 run's agent pod
 // lands on the isolated node, and neither its proxy pod nor a CC1 run's agent pod does. It asserts
-// scheduling only: a kind node has no Kata, so the agent container never starts. It needs a cluster with
-// one node labelled pool=isolated and tainted isolated=true:NoSchedule (WARDYN_TEST_K8S_ISOLATED_NODE names
-// it); scripts/test-kind-kata-place.sh builds that cluster and runs this case.
+// scheduling only. It needs a cluster with one node labelled pool=isolated and tainted isolated=true:NoSchedule
+// (WARDYN_TEST_K8S_ISOLATED_NODE names it), and the suite's CC3 pin (WARDYN_TEST_REQUIRE_CLASS=CC3 and
+// WARDYN_TEST_K8S_RUNTIMECLASS): a RuntimeClass whose scheduling selects and tolerates that pool and whose
+// runtime starts a pod there. A CC3 create first waits for its class's egress canary, a pod run under that
+// RuntimeClass on the class's own nodes, so a class whose runtime the node lacks is refused before any pod
+// exists. The CC3 pass of scripts/kind-agent-sandbox-qual.sh, with Kata on the isolated worker, runs this case.
 func TestConformanceK8sIsolatedPool(t *testing.T) {
 	isolated := os.Getenv("WARDYN_TEST_K8S_ISOLATED_NODE")
 	if os.Getenv("WARDYN_TEST_K8S") != "1" || isolated == "" {
-		t.Skip("WARDYN_TEST_K8S=1 and WARDYN_TEST_K8S_ISOLATED_NODE not both set; scripts/test-kind-kata-place.sh runs this case on a kind cluster with an isolated worker")
+		t.Skip("WARDYN_TEST_K8S=1 and WARDYN_TEST_K8S_ISOLATED_NODE not both set; the CC3 pass of scripts/kind-agent-sandbox-qual.sh runs this case on a kind cluster with an isolated worker")
+	}
+	if suiteRuntimes()[types.CC3] == "" {
+		t.Skip("WARDYN_TEST_REQUIRE_CLASS=CC3 and WARDYN_TEST_K8S_RUNTIMECLASS not both set: a CC3 create waits for its class's egress canary, which needs a RuntimeClass whose runtime starts a pod on the isolated node")
 	}
 	cs, ns := conformanceClientset(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
-	const class = "kata-sim"
-	rc := &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: class}, Handler: "kata", Scheduling: &nodev1.Scheduling{
-		NodeSelector: map[string]string{"pool": "isolated"},
-		Tolerations:  []corev1.Toleration{{Key: "isolated", Operator: corev1.TolerationOpEqual, Value: "true", Effect: corev1.TaintEffectNoSchedule}},
-	}}
-	if _, err := cs.NodeV1().RuntimeClasses().Create(ctx, rc, metav1.CreateOptions{}); err != nil {
-		t.Fatalf("create RuntimeClass: %v", err)
-	}
-	t.Cleanup(func() { _ = cs.NodeV1().RuntimeClasses().Delete(context.Background(), class, metav1.DeleteOptions{}) })
-	sub, err := k8s.New(k8sSuiteConfig(k8s.Config{
-		Namespaces:          []string{ns},
-		ProxyImage:          os.Getenv("WARDYN_PROXY_IMAGE"),
-		ConfinementRuntimes: map[types.ConfinementClass]string{types.CC3: class},
-	}))
+	sub, err := k8s.New(k8sSuiteConfig(k8s.Config{Namespaces: []string{ns}, ProxyImage: os.Getenv("WARDYN_PROXY_IMAGE")}))
 	if err != nil {
 		t.Fatalf("k8s.New: %v", err)
 	}
@@ -65,7 +56,7 @@ func TestConformanceK8sIsolatedPool(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				// The agent container cannot start without Kata, so a CC3 create does not return before stop.
+				// Both pods have a node before the agent container runs, so the create may return after stop.
 				_, _ = sub.CreateSandbox(cctx, runner.SandboxSpec{RunID: id, Image: os.Getenv("WARDYN_TEST_K8S_AGENT_IMAGE"),
 					ConfinementClass: tc.class, Labels: map[string]string{"wardyn.conformance": "true"}, ProxyConfig: conformance.LoadableProxyConfig()})
 			}()

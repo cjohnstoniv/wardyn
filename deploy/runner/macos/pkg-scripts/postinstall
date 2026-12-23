@@ -33,9 +33,15 @@
 # The lock sits outside the world-writable entries directory so no login can unlink it; the helper walks to
 # it from / and refuses anything else (internal/macvm/admission).
 #
-# WARDYN_PKG_ROOT and WARDYN_PKG_PATH are for the tests (scripts/test-pkg-postinstall.sh); the installer never
-# sets them. The first prefixes every path, the second puts the test's stand-in tools ahead of the system ones.
+# WARDYN_PKG_ROOT and WARDYN_PKG_PATH are for the tests; the installer never sets them. The first prefixes the paths
+# this script reads and writes. The absolute targets of the two /usr/local/bin links, and the managed agent's plist path
+# in the launchctl call, are not prefixed, and that call is skipped on macOS when a root is set.
+# scripts/test-pkg-postinstall.sh (off macOS) and the hosted macos job in ci.yml (a temp root, real BSD tools) use it.
+# The second puts the test's stand-in tools ahead of the system ones, which only the off-macOS test needs, so on macOS
+# it is ignored and a caller never chooses the tools this root script runs.
 set -eu
+host="$(/usr/bin/uname -s)"
+[ "$host" != Darwin ] || WARDYN_PKG_PATH=""
 # The installer's own PATH, set here so a caller's PATH never picks the tools this root script runs.
 PATH="${WARDYN_PKG_PATH:+$WARDYN_PKG_PATH:}/usr/bin:/bin:/usr/sbin:/sbin"
 export PATH
@@ -70,17 +76,33 @@ make_ledger() {
   "$R/usr/local/wardyn/bin/wardyn-macvm" ledger-setup "$base"
 }
 
+# link_bin <name>: put /usr/local/bin/<name> on the payload's. ln -n never follows an existing link, so a login that
+# pointed the name at a directory gets it replaced rather than written into as root; a real directory is left alone.
+link_bin() {
+  d="$R/usr/local/bin/$1"
+  if [ -d "$d" ] && [ ! -L "$d" ]; then echo "postinstall: $d is a directory, so $1 is not linked onto PATH" >&2; return 0; fi
+  ln -sfn "/usr/local/wardyn/bin/$1" "$d"
+}
 mkdir -p "$R/usr/local/bin"
-ln -sf /usr/local/wardyn/bin/wardyn-runnerd "$R/usr/local/bin/wardyn-runnerd"
-ln -sf /usr/local/wardyn/bin/wardyn "$R/usr/local/bin/wardyn"
+link_bin wardyn-runnerd
+link_bin wardyn
 # The package is universal but the VM helper is arm64 only, so an Intel host cannot run it: it makes no
 # ledger there (macOS VMs are unavailable on Intel anyway). hw.optional.arm64 is 1 on Apple silicon even
 # when this script runs translated, which `uname -m` would not show. On Apple silicon the setup stays a hard failure.
+# A failed ledger still ends in exit 1, but only after one attempt to start the managed agent that preinstall stopped,
+# in the session of the person logged in at the console (none, or root, means no attempt, and a refusal by launchctl is
+# ignored): on an upgrade the runner is brought back where it can be, and only the macOS VMs stay off. On macOS with a
+# test root set there is no attempt either: the agent is the host's, not the fixture's.
+rc=0
 if [ -e "$R/usr/local/wardyn/bin/wardyn-macvm" ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then
-  make_ledger || { echo "postinstall: the macOS VM admission ledger was not made, so macOS VMs stay off; reinstall to retry" >&2; exit 1; }
+  make_ledger || { echo "postinstall: the macOS VM admission ledger was not made, so macOS VMs stay off; reinstall to retry" >&2; rc=1; }
 fi
 uid=$(stat -f %u /dev/console 2>/dev/null || echo 0)
 if [ "$uid" != 0 ]; then
-  launchctl bootstrap "gui/$uid" /Library/LaunchAgents/com.wardyn.runnerd.managed.plist >/dev/null 2>&1 || true
+  if [ "$host" = Darwin ] && [ -n "$R" ]; then
+    echo "postinstall: not starting the managed agent: WARDYN_PKG_ROOT is a test root, and the agent belongs to this host" >&2
+  else
+    launchctl bootstrap "gui/$uid" /Library/LaunchAgents/com.wardyn.runnerd.managed.plist >/dev/null 2>&1 || true
+  fi
 fi
-exit 0
+exit "$rc"

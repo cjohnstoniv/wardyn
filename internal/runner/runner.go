@@ -16,10 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
-	"github.com/cjohnstoniv/wardyn/internal/policyref"
 	"github.com/cjohnstoniv/wardyn/internal/types"
-
-	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 )
 
 // Capabilities declares what a driver (on this host/cluster) can actually
@@ -35,11 +32,17 @@ type Capabilities struct {
 	NetworkPolicyAcknowledged bool                              `json:"network_policy_acknowledged,omitempty"` // operator accepted a canary failure as expected rather than proven
 	SessionRecording          bool                              `json:"session_recording"`                     // wardyn-rec sidecar support
 	// UserDrives and ManagedFiles are fail-closed: false means the control plane refuses rather than admit a request the driver would reject.
-	UserDrives        bool   `json:"user_drives,omitempty"`
-	ManagedFiles      bool   `json:"managed_files,omitempty"`    // can deliver SandboxSpec.ManagedFiles: root-owned ceilings the agent cannot modify, and agent-owned secret files (ManagedFile.AgentOwned)
-	ExtraContainers   bool   `json:"extra_containers,omitempty"` // fail-closed like UserDrives, AND-aggregated: runs SandboxSpec.Containers (extra_containers.go)
-	GatedStart        bool   `json:"gated_start,omitempty"`      // the substrate can create a run's agent pod held and start it only on ReleaseGate (GateReleaser)
-	GatedStartRefusal string `json:"-"`                          // why GatedStart is false here; never on the wire
+	UserDrives      bool `json:"user_drives,omitempty"`
+	ManagedFiles    bool `json:"managed_files,omitempty"`    // can deliver SandboxSpec.ManagedFiles: root-owned ceilings the agent cannot modify, and agent-owned secret files (ManagedFile.AgentOwned)
+	ExtraContainers bool `json:"extra_containers,omitempty"` // fail-closed like UserDrives, AND-aggregated: runs SandboxSpec.Containers (extra_containers.go)
+	// ProxiedExtraContainers is AND-aggregated like ExtraContainers: runs a SandboxSpec.Containers entry whose Network is proxied, in a pod of its own behind the run's proxy (ExtraRouteReserver).
+	ProxiedExtraContainers bool   `json:"proxied_extra_containers,omitempty"`
+	GatedStart             bool   `json:"gated_start,omitempty"` // the substrate can create a run's agent pod held and start it only on ReleaseGate (GateReleaser)
+	GatedStartRefusal      string `json:"-"`                     // why GatedStart is false here; never on the wire
+	// PodAdoption is what the substrate can do for a pod a platform controller creates in a namespace the operator
+	// named as governed; nil where it cannot. In-process only, like GatedStartRefusal: it names namespaces and refusal
+	// reasons, so it never goes on the wire.
+	PodAdoption *PodAdoptionSupport `json:"-"`
 	// MCPSandboxKinds are the machine kinds whose runs can have MCP sandboxes (MCPSandboxer). Fail closed: absent means none.
 	MCPSandboxKinds []types.MachineKind `json:"mcp_sandbox_kinds,omitempty"`
 	// EphemeralDiskEnforcement names what binds Resources.DiskMiB:
@@ -63,6 +66,40 @@ type Capabilities struct {
 	// RecordingOnly: every substrate keeps a recorded run's terminal output out of its container log when
 	// SandboxSpec.RecordingOnly asks (substrate.ClassSupport.RecordingOnly). AND-aggregated, false fail-closed.
 	RecordingOnly bool `json:"recording_only,omitempty"`
+}
+
+// PodAdoption is the terms an adopted run's pod must meet: the governed namespace it is created in, the hash of
+// the ticket its annotation carries, and the containers the run declared.
+type PodAdoption struct {
+	Namespace    string
+	TicketSHA256 [32]byte
+	Containers   []AdoptedContainer
+}
+
+// AdoptedContainer is one container the run declared for its adopted pod: the digest-pinned image and the most CPU
+// and memory the pod may ask for.
+type AdoptedContainer struct {
+	Name      string
+	Image     string
+	CPUMillis int64
+	MemoryMiB int64
+}
+
+// PodAdoptionSupport is what a substrate offers for adopted pods: each governed namespace and whether it is ready,
+// and the RuntimeClass name it resolves for each confinement class it offers.
+type PodAdoptionSupport struct {
+	Namespaces []PodAdoptionNamespace
+	// RuntimeClassNames is the RuntimeClass name the driver resolves for each class it offers, "" for a class with
+	// none. The platform's controller puts it in the pod at create, so the API shows it before dispatch.
+	RuntimeClassNames map[types.ConfinementClass]string
+}
+
+// PodAdoptionNamespace is one governed namespace: Ready is true only when every readiness check holds, and Refusal
+// says which one does not otherwise.
+type PodAdoptionNamespace struct {
+	Name    string
+	Ready   bool
+	Refusal string
 }
 
 // SandboxSpec is everything a driver needs to create one governed sandbox.
@@ -121,6 +158,10 @@ type SandboxSpec struct {
 	// GateAgent asks for the agent pod held until ReleaseGate; CreateSandbox then returns without waiting for it.
 	// Omitted when false. A substrate that cannot hold refuses (ErrGatedStartUnsupported); an older runner is never sent it.
 	GateAgent bool `json:"gate_agent,omitempty"`
+	// PodAdoption asks for the run's pod to be one a platform controller creates in a governed namespace, held by
+	// the platform's own scheduling gate until Wardyn has checked it. Never on the wire: a runner never receives it,
+	// and wardyn-runnerd refuses an adoption.
+	PodAdoption *PodAdoption `json:"-"`
 	// GvisorMonitor asks for the run under the traced gVisor runtime (gvisor_monitor.go). Omitted when false.
 	GvisorMonitor bool `json:"gvisor_monitor,omitempty"`
 	KernelEnforce bool `json:"kernel_enforce,omitempty"` // kernel.enforce: on; only the server's own Kubernetes driver honours it, and dispatch refuses the run on any other target, so no other driver is sent it.
@@ -211,114 +252,6 @@ type Mount struct {
 	BoundRunner string `json:"bound_runner,omitempty"`
 }
 
-type ProxyConfig struct {
-	RunToken          string // authenticates the sidecars to the control plane (NOT usable outside the platform)
-	ControlPlaneURL   string // where sidecars stream decisions/recordings
-	ControlPlaneCAPEM string // wardynd's internal CA; empty with a loopback http URL only
-	// ControlPlanePeerID is the run's SPIFFE ID the proxy presents to the control plane as its client
-	// certificate; set only for this daemon's own Kubernetes proxies with WARDYN_INTERNAL_MTLS on. Unset, it
-	// stays out of the bytes an older runner is sent.
-	ControlPlanePeerID string `json:"control_plane_peer_id,omitempty"`
-	// Policy is the run's egress policy, handed verbatim to the wardyn-proxy
-	// sidecar. Drivers MUST deliver it at launch: a proxy without a policy
-	// fails closed and the sandbox has no working egress at all.
-	Policy    types.RunPolicySpec
-	Injection []InjectionGrant // auto-mintable api_key grants the proxy resolves at startup (values live only in proxy memory)
-	// MITMCACertPEM / MITMCAKeyPEM are the OPTIONAL per-run TLS-MITM CA. The
-	// private key reaches ONLY the proxy, never the sandbox. Empty => opaque
-	// CONNECT passthrough.
-	MITMCACertPEM string
-	MITMCAKeyPEM  string
-	MITMHosts     []string                  // OPERATOR-CONFIGURED corp hosts the proxy may TLS-MITM; NEVER attacker-controlled
-	MITMLLM       bool                      // TLS-MITM of the built-in LLM hosts intended for this run; see proxy.Config.MITMLLM
-	GitGrants     map[string]uuid.UUID      // git-broker per-repo allowlist; token stays proxy-side
-	PATGrants     map[string]proxy.PATGrant // git_pat broker's per-HOST allowlist; PAT minted proxy-side, never enters the sandbox
-	ADOGrant      *proxy.ADOGrantConfig     // per-person Azure DevOps grant for the proxy's REST gate
-	// AzureGates are the run's azure_foundry route gates. A non-empty set also sizes the sidecar's
-	// memory envelope up (ProxyLimitsFor): the in-flight body budget does not fit the default.
-	AzureGates []proxy.AzureGateConfig
-	// GitPushWithheld is the broker hosts whose pushes the run's capabilities withhold (proxy.Config.GitPushWithheld); omitempty, so an older runner gets unchanged bytes while none is.
-	GitPushWithheld map[string]string `json:"git_push_withheld,omitempty"`
-	// GitHubAPI is the run's GitHub CLI grant for the proxy's api.github.com door; nil == off.
-	GitHubAPI *proxy.GitHubAPIGrant
-	// AzureARM is the run's Azure CLI grant for the proxy's management.azure.com door; nil == off.
-	AzureARM *proxy.AzureARMGrant
-	// AWSSigV4 is the run's AWS SigV4 re-signing grant (WARDYN_AWS_SIGV4_AT_PROXY); nil == off.
-	AWSSigV4 *proxy.AWSSigV4Config
-	// KubeAPI is the run's kubectl grant for the proxy's door on the row's API server; nil == off.
-	KubeAPI *proxy.KubeAPIGrant
-	// BrokeredPATGrantIDs is every git_pat grant id of the run while the PAT broker is on; the proxy refuses a raw mint of one.
-	BrokeredPATGrantIDs []uuid.UUID
-	// ResidentMints are the run's runner_resident ssh_key and git_pat grants, each Token its
-	// placeholder until the runner fills it; the proxy answers their mints (proxy.Config.ResidentMints).
-	ResidentMints []proxy.ResidentMint
-	// UpstreamProxyURL is the OPTIONAL corporate parent proxy the sidecar
-	// chains egress through; control-plane calls bypass it. Empty => direct dial.
-	UpstreamProxyURL string
-	// TrustedCAPEM is the operator's corporate CA bundle, forwarded so the
-	// sidecar's egress TLS additionally trusts it. Empty => system roots only.
-	TrustedCAPEM  string
-	InternalHosts []types.InternalHost // operator-declared internal hostnames eligible for the proxy's private-IP-guard lift
-	// UpstreamProxyNoProxy: hosts/CIDRs whose dials skip the corporate
-	// upstream proxy — still faces the private-IP guard and the run's policy.
-	UpstreamProxyNoProxy []string
-	LLMUpstreams         map[string]string         // public vendor host -> operator model gateway base URL
-	LLMChannelHosts      map[string]string         // model host -> vendor schema it is inspected as; never an LLMUpstreams entry (proxy.Config.LLMChannelHosts)
-	LLMUnavailableDetail string                    // reason for the brokered-LLM 404 when no credential backs it
-	Unattended           bool                      // a run nobody is driving: a held push is refused instead
-	ScrubResponses       bool                      // replace proxy-held credentials in relayed responses (proxy.Config.ScrubResponses)
-	CanonicalPushRepos   bool                      // one held-push key per github.com repository spelling (proxy.Config.CanonicalPushRepos)
-	PushHoldRemovals     bool                      `json:"push_hold_removals,omitempty"` // hold a push that removes a review path (proxy.Config.PushHoldRemovals)
-	RunInputs            bool                      `json:"run_inputs,omitempty"`         // serve the run's inputs on the brokered route (proxy.Config.RunInputs); set when the run has any
-	Attribution          *policyref.Ref            // the policy named in a policy-decided refusal; nil when none
-	PushRuleSets         []types.PushRuleSet       // push content rules per SCM entry (provider+org); proxy.Config.PushRuleSets
-	PushRuleBase         *types.PushRulesSpec      // the run's push rules after the ceiling, for an entry with no set; proxy.Config.PushRuleBase
-	HarnessToolRules     []types.HarnessToolRules  // tool rules per included harness; proxy.Config.HarnessToolRules
-	HarnessCredentials   []types.HarnessCredential // SHA-256 of each harness's approval credential; proxy.Config.HarnessCredentials (never the plaintext)
-	ViaOrgRoutes         []proxy.ViaOrgRoute       // a runner's via_org destinations; set only by placement's local copy
-	MCPServers           []proxy.MCPServerConfig   // the run's MCP servers on the broker route; proxy.Config.MCPServers
-	MCPBindings          []proxy.MCPBinding        // SHA-256 of each harness's MCP token; proxy.Config.MCPBindings (never the token)
-	// LLMHeaders is proxy.Config.LLMHeaders: gateway host -> the non-secret headers set on its requests; omitted when empty.
-	LLMHeaders map[string]map[string]string `json:"llm_headers,omitempty"`
-	// ProviderModels is proxy.Config.ProviderModels: a key lane's address -> the models its provider lists.
-	// Omitted when empty, so a payload without any is byte for byte what an older runner was sent.
-	ProviderModels map[string][]string `json:"provider_models,omitempty"`
-	// InferencePaths is proxy.Config.InferencePaths: a key lane's address -> the model routes its provider
-	// declares. Omitted when empty, so a payload without any is byte for byte what an older runner was sent.
-	InferencePaths      map[string][]types.ProviderInferencePath `json:"inference_paths,omitempty"`
-	ProviderDeployments map[string]ProviderDeployments           `json:"provider_deployments,omitempty"` // proxy.Config.ProviderDeployments: a key lane's address -> its deployments and routes; omitted when empty
-	ProviderNames       map[string]string                        `json:"provider_names,omitempty"`       // proxy.Config.ProviderNames: a key lane's address -> its provider's name; omitted when empty
-	AliasOrigins        map[string]string                        `json:"alias_origins,omitempty"`        // proxy.Config.AliasOrigins: each provider alias host -> its gateway's host:port; omitted without alias hosts
-	// VM is proxy.Config.VM. Dispatch leaves it false: the Docker driver adds it for a desktop VM, whose proxy's only client is the wardyn-vmnet relay.
-	VM bool
-	// GuestSensorToken authenticates the in-guest kernel sensor to this run's proxy (guest_sensor.go); a Linux VM run only. omitempty, so a config without it is byte-for-byte today's.
-	GuestSensorToken string `json:"guest_sensor_token,omitempty"`
-	// GuestSensorProxyKey authenticates this run's proxy to wardynd's guest-sensor doors; set and cleared with GuestSensorToken, and never given to the guest.
-	GuestSensorProxyKey string `json:"guest_sensor_proxy_key,omitempty"`
-	// PortRule is a container run's port rule, "" (off), "dry_run" or "on"
-	// (WARDYN_EGRESS_PORT_RULE; proxy.Config.PortRule).
-	PortRule string
-	// EgressCandidate is the candidate allowlist of the run's unit (proxy.Config.EgressCandidate); nil, and no key, when
-	// the unit has none.
-	EgressCandidate *proxy.EgressCandidateConfig `json:"egress_candidate,omitempty"`
-	// DesktopSignins opens the proxy's sign-in listener (SigninListenPort) for the person's sign-in browser; see SandboxSpec.DesktopSignins.
-	DesktopSignins  bool                                `json:"desktop_signins,omitempty"`
-	ForgeHosts      []string                            `json:"forge_hosts,omitempty"` // code hosts the deny_all guard refuses (proxy.Config.ForgeHosts)
-	LocalModels     map[string]types.LocalModelSettings // local_model upstream -> its allowlist and bounds (proxy.Config.LocalModels)
-	GatewayIdentity []proxy.GatewayIdentityRoute        `json:"gateway_identity,omitempty"` // routes carrying the run's signed identity (proxy.Config.GatewayIdentity)
-	ModelLimit      *ModelLimit                         `json:"model_limit,omitempty"`      // the run's governed model list and its Bedrock gateway routes (model_limit.go); nil when no limit binds the run
-	// MCPApproveEach is proxy.Config.MCPApproveEach: set exactly when a dispatched tool rule is
-	// approve_each, so an older proxy refuses the config and the run does not start on it.
-	MCPApproveEach      *proxy.MCPApproveEachConfig `json:"mcp_approve_each,omitempty"`
-	ActivityIgnoreHosts []string                    `json:"activity_ignore_hosts,omitempty"` // proxy.Config.ActivityIgnoreHosts: hosts whose allowed requests are not activity
-	NoNetwork           bool                        `json:"no_network,omitempty"`            // proxy.Config.NoNetwork: a run launched with the no-network wall preset
-	TLSPostQuantum      string                      `json:"tls_post_quantum,omitempty"`      // proxy.Config.TLSPostQuantum: require, or "" for report
-	// Outage is the run's outage terms (#4082); nil for the default ones, so an older proxy never sees the key.
-	Outage *proxy.OutageConfig `json:"outage,omitempty"`
-	// Trace is proxy.Config.Trace: set only for a traced run, so an older proxy never sees the key.
-	Trace *proxy.TraceConfig `json:"trace,omitempty"`
-}
-
 // InjectionGrant pairs an api_key grant with its proxy-side injection rule (never the secret value).
 type InjectionGrant struct {
 	GrantID uuid.UUID            `json:"grant_id"`
@@ -359,6 +292,10 @@ type Resources struct {
 	// ConfinementClass is the class whose RuntimeClass the agent pod runs under: the k8s fit judges the pod
 	// with that class's scheduling and overhead. In-process only, like ProxyAzure; never on the runner wire.
 	ConfinementClass types.ConfinementClass `json:"-"`
+	// ProxiedExtras are the run's proxied extra containers as the k8s fit counts them, each its own pod and
+	// Service carved from the run's size: sizes and network only, never a name, image or command. Only
+	// FitChecker.CheckFit reads it, in-process, like ProxyAzure; never on the runner wire.
+	ProxiedExtras []ExtraContainer `json:"-"`
 }
 
 // AttachOptions configures an interactive attach; zero Cols/Rows let the driver pick a sane default (e.g. 80x24).
@@ -516,6 +453,7 @@ type Sandbox struct {
 	NoNetworkProxyOnly string        `json:",omitempty"`
 	Where              *SandboxWhere `json:",omitempty"` // where it runs (sandbox_where.go); nil from other drivers and older runners
 	GateUID            string        `json:",omitempty"` // the held agent pod's UID from the create; non-empty means the pod is held until ReleaseGate
+	AdoptedPod         string        `json:",omitempty"` // an adopted run's pod name, which the platform's controller named; empty for any other run
 	// WarmPool is what the start made of the warm pools (WarmPoolClaimed and its siblings); empty when the
 	// driver keeps no pools, the run is not one a pool serves, or the driver or runner predates it.
 	WarmPool string `json:",omitempty"`
@@ -773,6 +711,11 @@ type GateRelease struct {
 // and every pod with the run's label, is gone. In runner mode a teardown reaches each pod by name and
 // refuses one without the run's labels; it keeps the policies until both pods are proven stopped, but
 // it does not promise to leave another agent pod alone.
+//
+// For a pod a platform created in a governed namespace (SandboxSpec.PodAdoption), the release removes only
+// Wardyn's own scheduling gate, after the pod and the namespace have been checked again, and records nothing in the
+// pod: the policy generation goes to the audit instead. A pod that no longer matches the run is refused with an
+// *AdoptionRefusal beside ErrGateNotReleased.
 type GateReleaser interface {
 	ReleaseGate(ctx context.Context, rel GateRelease) error
 	AwaitGatedStart(ctx context.Context, rel GateRelease, onWaiting func(detail string)) (*SandboxWhere, error)

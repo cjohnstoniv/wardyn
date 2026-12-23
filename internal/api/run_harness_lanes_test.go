@@ -38,7 +38,7 @@ func (harnessRows) PutRunHarnesses(context.Context, uuid.UUID, []types.RunHarnes
 
 // withHarnesses is st that also keeps the run's harness set.
 type withHarnesses struct {
-	store.Store
+	unsupportedRunStore
 	harnessRows
 }
 
@@ -218,11 +218,11 @@ func TestInjectionSink_SecondHarnessProvider(t *testing.T) {
 	// refused with reason.
 	check := func(t *testing.T, h *harness, base store.Store, runID uuid.UUID, rows harnessRows, inj runner.InjectionGrant, want, reason string) {
 		t.Helper()
-		h.srv.cfg.Store = withHarnesses{base, rows}
+		h.srv.cfg.Store = withHarnesses{unsupportedRunStore{Store: base}, rows}
 		if code, body := resolveAs(t, h, runID, inj.GrantID, inj.Rule); code != http.StatusOK || !strings.Contains(body, want) {
 			t.Fatalf("in the set: sink = %d %s, want 200 carrying the owner's own credential", code, body)
 		}
-		h.srv.cfg.Store = withHarnesses{base, rows[:1]}
+		h.srv.cfg.Store = withHarnesses{unsupportedRunStore{Store: base}, rows[:1]}
 		if code, body := resolveAs(t, h, runID, inj.GrantID, inj.Rule); code != http.StatusForbidden || errorReasonOf(body) != reason {
 			t.Fatalf("out of the set: sink = %d %s, want 403 %s", code, body, reason)
 		}
@@ -286,11 +286,11 @@ func TestInjectionSink_SecondHarnessProvider(t *testing.T) {
 		if !ok {
 			t.Fatalf("dispatch refused: %s", f.st.hint)
 		}
-		f.srv.cfg.Store = withHarnesses{f.st, rows}
+		f.srv.cfg.Store = withHarnesses{unsupportedRunStore{Store: f.st}, rows}
 		if w := f.resolve(t, plan, ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Bearer ") {
 			t.Fatalf("in the set: sink = %d %s, want 200 with the owner's token", w.Code, w.Body.String())
 		}
-		f.srv.cfg.Store = withHarnesses{f.st, rows[:1]}
+		f.srv.cfg.Store = withHarnesses{unsupportedRunStore{Store: f.st}, rows[:1]}
 		if w := f.resolve(t, plan, ""); w.Code != http.StatusForbidden || errorReasonOf(w.Body.String()) != reasonScopeChanged {
 			t.Fatalf("out of the set: sink = %d %s, want 403 %s", w.Code, w.Body.String(), reasonScopeChanged)
 		}

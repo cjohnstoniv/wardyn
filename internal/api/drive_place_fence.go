@@ -25,7 +25,8 @@ import (
 // The place-write fence. A wardynd of a release before drivePlaceFloor reads no drive place: one that was serving
 // when migration 0453 ran keeps serving (the unknown-migration refusal is a boot check), and it would mount a kept
 // drive as if the drive had none. Every place write carries the operator's statement that every such replica is
-// stopped. A rolling sample of the database's other sessions, judged by assistantStalePeer's rules against the floor,
+// stopped. A rolling sample of the database's other sessions, judged against the floor by assistantStalePeer's rules, except that any other client of
+// the server's own login is a suspect,
 // is a veto of that statement, never proof of it.
 
 // drivePlaceFloor is the first release whose run path reads drive_runner_places and enforces a place
@@ -45,8 +46,9 @@ type placeSuspect struct {
 	Incompatible bool   `json:"incompatible"`
 }
 
-// placeSuspectOf classifies one session by assistantStalePeer's rules (assistant_token_peers.go) against
-// drivePlaceFloor. A server label at or above the floor, a subcommand's label and another role's client are not
+// placeSuspectOf classifies one session against drivePlaceFloor by assistantStalePeer's rules
+// (assistant_token_peers.go), except that every session of the server's own login without a recognized server or
+// subcommand label is a suspect. A server label at or above the floor, a subcommand's label and another role's client are not
 // suspects.
 func placeSuspectOf(c store.FenceSession) (placeSuspect, bool) {
 	kind, release, _ := store.ParseDBLabel(c.Label)

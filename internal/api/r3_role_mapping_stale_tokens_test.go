@@ -396,3 +396,34 @@ func TestRoleMappingDemotionRevokesTheStampedTokens(t *testing.T) {
 		}
 	})
 }
+
+// TestRoleMappingDemotionSweepReadsTheServersClock: the sweep decides which tokens have lapsed on the server's clock,
+// as every other token decision does, so a token the server already treats as expired is not named for revocation.
+func TestRoleMappingDemotionSweepReadsTheServersClock(t *testing.T) {
+	const demoted = "eng-team"
+	answerable := false
+	wall := time.Now().UTC()
+	lapsed := wall.Add(time.Hour) // live by the wall clock, expired by the server's
+	st := &roleMapTokenStore{toks: []types.APIToken{
+		{ID: uuid.New(), Principal: "sub-alice", Email: "alice@corp.example", Role: string(oidc.RoleAdmin),
+			Groups: []string{demoted}, GroupsTruncated: &answerable, CreatedAt: wall, ExpiresAt: &lapsed},
+		{ID: uuid.New(), Principal: "sub-dan", Email: "dan@corp.example", Role: string(oidc.RoleAdmin), CreatedAt: wall},
+	}}
+	id := uuid.New()
+	st.rows = []types.RoleMapping{{ID: id, Value: demoted, Role: oidc.RoleAdmin}}
+	auth := newAccessAuth(t, map[string]string{"chart-admin": oidc.RoleAdmin}, oidc.RoleUser, nil, &st.roleMapStore)
+	cfg := baseTestConfig(newHarness(t), st)
+	cfg.OIDC = auth
+	cfg.Now = func() time.Time { return wall.Add(48 * time.Hour) }
+	srv := New(cfg)
+	if w := do(t, srv, http.MethodDelete, "/api/v1/access/mappings/"+id.String()+"?acknowledge_access_change=true", adminToken, ""); w.Code != http.StatusNoContent {
+		t.Fatalf("delete = %d, want 204; body=%s", w.Code, w.Body.String())
+	}
+	live := st.liveRoles()
+	if _, still := live["sub-alice"]; !still {
+		t.Error("a token already expired by the server's clock was revoked by the sweep")
+	}
+	if _, still := live["sub-dan"]; still {
+		t.Error("the demoted live token was not revoked")
+	}
+}

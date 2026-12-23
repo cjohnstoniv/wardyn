@@ -128,12 +128,12 @@ install_mitm_ca() {
     fi
     if [ -z "$id" ]; then
       if [ -n "${WARDYN_MITM_CA_P12:-}" ]; then echo "wardyn: this sandbox's start identity is malformed, so it has no Java trust store; JVM clients trust only the JDK's own roots" >&2; fi
-    elif [ -n "$jok" ] && mkdir "$j/.lock.$id" 2>/dev/null; then
+    elif [ -n "$jok" ] && ( set -C && : > "$j/.lock.$id" ) 2>/dev/null; then
       jown=1
       rm -f "$j/state" "$j/.state" "$j/truststore.p12" 2>/dev/null
       for o in "$j"/.lock.*; do
         if [ "$o" = "$j/.lock.$id" ]; then continue; fi
-        if [ -L "$o" ]; then rm -f "$o" 2>/dev/null; elif [ -d "$o" ]; then rmdir "$o" 2>/dev/null || true; fi
+        if [ -L "$o" ] || [ -f "$o" ]; then rm -f "$o" 2>/dev/null || true; elif [ -d "$o" ]; then rmdir "$o" 2>/dev/null || true; fi
       done
       for o in "$j"/.build.*; do wardyn_rmstage "$o"; done
       if [ -n "${WARDYN_MITM_CA_P12:-}" ]; then
@@ -1313,8 +1313,7 @@ harness_dir() {
 HARNESS_ID_RE='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
 
 # harness_plain_dirs PATH... — refuse a planted path (a symlink, or a
-# non-directory where a directory belongs) with one line, as booted_before
-# refuses one.
+# non-directory where a directory belongs) with one line.
 harness_plain_dirs() {
     local p
     for p in "$@"; do

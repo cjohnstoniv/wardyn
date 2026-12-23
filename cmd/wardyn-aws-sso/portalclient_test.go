@@ -4,7 +4,9 @@
 package main
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -39,5 +41,30 @@ func TestPortalClient_StillTraversesTheEgressProxy(t *testing.T) {
 	tr, ok := http.DefaultTransport.(*http.Transport)
 	if !ok || tr.Proxy == nil {
 		t.Fatal("http.DefaultTransport no longer consults the proxy environment — the portal reads would silently stop traversing the egress proxy")
+	}
+}
+
+// TestPortalClient_FollowsNoRedirect: a portal answer that redirects is a
+// failed read, never a second request carrying the bearer header to the host
+// the redirect named.
+func TestPortalClient_FollowsNoRedirect(t *testing.T) {
+	reached := make(chan string, 1)
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached <- r.Header.Get("x-amz-sso_bearer_token")
+	}))
+	t.Cleanup(other.Close)
+	portal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/assignment/accounts", http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(portal.Close)
+	var dst portalPage
+	status, ok := ssoPortalGET(context.Background(), portalClient(), portal.URL+"/assignment/accounts", "secret-token", &dst)
+	if ok || status != http.StatusTemporaryRedirect {
+		t.Fatalf("ssoPortalGET = (%d, %v), want (307, false): a redirect is a failed read", status, ok)
+	}
+	select {
+	case tok := <-reached:
+		t.Fatalf("the redirect was followed, carrying bearer %q to another host", tok)
+	default:
 	}
 }

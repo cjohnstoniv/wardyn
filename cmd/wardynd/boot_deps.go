@@ -48,13 +48,14 @@ var afterMigrations = func() {}
 // not DDL-protected without the role split. Extracted verbatim from run().
 //
 // Connect and migrate get SEPARATE budgets, not one shared deadline.
-// connectTimeout bounds the (fast) pool-open + ping calls; migrateTimeout bounds
+// connectTimeout bounds the pool-open + ping calls, and the first connect retries within it
+// while the database is unreachable or still starting; migrateTimeout bounds
 // db.Migrate alone, on its own context derived from rootCtx — a slow migration
 // (a new index on the unbounded audit_events table, say) gets minutes to finish
 // rather than crash-looping the upgrade against the same budget a TCP connect
 // needs seconds for. rootCtx is the signal-bound context (main's SIGINT/SIGTERM),
-// not the 30s-bounded one — WithTimeout takes the EARLIEST of parent and its own
-// deadline, so deriving migrateCtx from an already-30s-bounded parent would have
+// not the connect-bounded one — WithTimeout takes the EARLIEST of parent and its own
+// deadline, so deriving migrateCtx from an already-connect-bounded parent would have
 // silently kept the old cap.
 //
 // The checks after the migration run on a fresh connect-sized budget, also from
@@ -77,7 +78,7 @@ func connectAndMigrate(rootCtx context.Context, dsn, migrateDSN string, connectT
 	}
 	connectCtx, cancelConnect := context.WithTimeout(rootCtx, connectTimeout)
 	defer cancelConnect()
-	pool, err := db.Connect(connectCtx, dsn, serverDBOption())
+	pool, err := db.ConnectWaiting(connectCtx, dsn, 10*time.Second, serverDBOption())
 	if err != nil {
 		return nil, fmt.Errorf("connect db: %w", err)
 	}
@@ -208,8 +209,9 @@ func warnAllowUnknownMigrations(allow bool) {
 }
 
 // buildAuditChain assembles the audit recorder chain:
-// audit.DelegationRecorder → audit.DryRunRecorder → (audit.DenialCoalescer →)
-// maskingRecorder → sealingRecorder → spoolingRecorder → (fanoutRecorder →) store.Recorder.
+// audit.RunIdentityRecorder → audit.DelegationRecorder → audit.DryRunRecorder → (audit.DenialCoalescer →)
+// (audit.PolicyStampRecorder →) maskingRecorder → sealingRecorder → spoolingRecorder → (fanoutRecorder →)
+// store.Recorder. The policy stamp is wired only with a pool.
 // The coalescer is wired only when the caller passes one (serve): the rewrap,
 // rekey and migrate_secrets commands run no preflight.
 //
@@ -257,8 +259,9 @@ func buildAuditChain(rootCtx context.Context, sinksJSON, spoolPath, source strin
 	}
 	if fan != nil {
 		if pool != nil { // the maintenance-mode tests build the chain without a pool; there is no run to read then
-			fan.EnrichRuns(func(ctx context.Context, runID uuid.UUID) (string, bool, error) {
-				return store.RunCorrelationID(ctx, pool, runID)
+			fan.EnrichRunRefs(func(ctx context.Context, runID uuid.UUID) (sinks.RunRef, bool, error) {
+				corr, cl, env, found, err := store.RunAuditRefs(ctx, pool, runID)
+				return sinks.RunRef{CorrelationID: corr, Client: cl, Environment: env}, found, err
 			}, runValueMasker(maskReg, enrichCoverage(serve)), enrichCoverage(serve))
 			fan.EnrichTraces(func(ctx context.Context, runID uuid.UUID) (string, bool, error) {
 				return store.RunTraceID(ctx, pool, runID)

@@ -60,6 +60,7 @@ func newProxy(opts Options) *Proxy {
 		evaluator = builtinEvaluator{p: opts.Policy} // default: builtin RunPolicySpec verdict
 	}
 	gitGrants := canonicalGitGrants(opts.GitGrants)
+	gitReadRefs := canonicalGitReadRefs(opts.GitReadRefs)
 	// Same canonicalisation as the repo keys above: a host is matched
 	// case-insensitively, so the map key is lowercased once here rather than at
 	// every lookup.
@@ -104,6 +105,7 @@ func newProxy(opts Options) *Proxy {
 		mitmPlaintext:        mitm.plaintext,
 		mitmLLM:              opts.MITMLLM,
 		gitGrants:            gitGrants,
+		gitReadRefs:          gitReadRefs,
 		gitPushWithheld:      canonicalHostKeys(opts.GitPushWithheld),
 		patGrants:            patGrants,
 		brokeredPATGrantIDs:  opts.BrokeredPATGrantIDs,
@@ -147,6 +149,9 @@ func newProxy(opts Options) *Proxy {
 		maxTunnels:           maxOpenTunnels,
 		exactInstance:        newExactInstance(),
 		exactSlots:           make(chan struct{}, 8), // a via_org engine's is 4 (serverHooks.start)
+	}
+	if p.sink != nil {
+		p.reserve = p.sink.reserveAt
 	}
 	if l := policyref.Layered(opts.Attribution); p.sink != nil && l != nil && l.Layer != "" {
 		p.sink.layer = l.Layer
@@ -284,7 +289,13 @@ func (p *Proxy) setTrace(t *TraceConfig) {
 // route through the forward proxy.
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r = trackNetworkBody(r)
+	armBodyRearm(w, r)                  // the listener sets no read time of its own: a stalled body is cut here
 	removeConnectionNominated(r.Header) // every gate below judges the headers the forward sends
+	// Every port-keyed decision below, and the CONNECT line to an upstream proxy, takes the target's port as given.
+	if !targetPortInRange(r) {
+		http.Error(w, "request target port must be 1-65535", http.StatusBadRequest)
+		return
+	}
 	// A self-lapsing proxy serves nothing while closed or lapsed (§6.2).
 	if !p.lapse.serving() {
 		p.lapse.refuse(w)
@@ -323,6 +334,27 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.servePlainJudged(w, r)
 }
 
+// targetPortInRange reports whether the request target's port, where it names one, is a TCP port: 1 to 65535.
+// splitHostPort takes the number as written, so a port it cannot hold would otherwise reach the policy and an
+// upstream proxy's CONNECT line unchecked.
+func targetPortInRange(r *http.Request) bool {
+	targets := []string{r.Host, r.RequestURI}
+	if r.Method != http.MethodConnect {
+		targets = nil
+		if r.URL != nil {
+			targets = []string{r.URL.Host}
+		}
+	}
+	for _, t := range targets {
+		if _, ps, err := net.SplitHostPort(t); err == nil {
+			if n, err := strconv.Atoi(ps); err != nil || n < 1 || n > 65535 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // splitHostPort returns the host (lowercased, no port) and port, defaulting
 // the port to 80 for plain HTTP / 443 for CONNECT when absent.
 //
@@ -354,6 +386,7 @@ func splitHostPort(hostport string, defaultPort int) (host string, port int) {
 func (p *Proxy) evaluate(ctx context.Context, host string, port int, method string, path string) (egress.Decision, string, *egress.DecisionLog) {
 	req := egress.Request{
 		AuditReservation: spoolTicket(ctx),
+		Reserved:         reservationOf(ctx),
 		Call:             callOf(ctx),
 		RunID:            p.runID,
 		Host:             host,
@@ -374,6 +407,12 @@ func (p *Proxy) evaluate(ctx context.Context, host string, port int, method stri
 	// An attached MCP server's host is the broker's alone, above every allow.
 	if p.mcp.mcpDirectOrigin(host) {
 		log := decisionLog(req, egress.Deny, ruleSourceMCPDirect)
+		return egress.Deny, "", &log
+	}
+	// An extra container's name and address are its route's alone, at any port and on any lane.
+	if p.extraHost(host) {
+		log := decisionLog(req, egress.Deny, ruleSourceExtraDirect)
+		log.Cause = extraDirectCause
 		return egress.Deny, "", &log
 	}
 	// So is a local model server's: its gate is on the brokered LLM route.
@@ -451,6 +490,10 @@ func (p *Proxy) evaluate(ctx context.Context, host string, port int, method stri
 				}
 			case apDenied:
 				log := decisionLog(req, egress.Deny, "approval:denied")
+				if r.ApprovalID != uuid.Nil {
+					id := r.ApprovalID
+					log.ApprovalID = &id
+				}
 				return egress.Deny, "", &log
 			default: // apPending / apNone / apCapped / apRefused / apExpired / apStale
 				log := decisionLog(req, egress.Pending, approvalPendingReason(r.State))
@@ -505,6 +548,11 @@ func (p *Proxy) evaluate(ctx context.Context, host string, port int, method stri
 		return egress.Allow, target, &log
 	}
 	target, ruleSource, terr := p.egressTarget(host, port)
+	if errors.Is(terr, errExtraDirect) { // a name that resolves to an extra container's address reaches it as surely as the address does
+		log := decisionLog(req, egress.Deny, ruleSourceExtraDirect)
+		log.Cause = extraDirectCause
+		return egress.Deny, "", &log
+	}
 	if terr != nil {
 		// A name that never resolved is not an SSRF block, and auditing it as
 		// one is a lie with a cost: the operator cannot tell a DNS outage from a
@@ -642,7 +690,7 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		// With allowed_models set, a model host is never an opaque tunnel: the gate cannot see into it. The
 		// provider's list is refused here too, before the row is marked a model tunnel, and again at openTunnel
 		// for an address the host check does not know.
-		if p.refuseOpaqueModelTunnel(w, r, host, port) || p.refuseOpaqueProviderTunnel(w, r, host, port) {
+		if p.refuseOpaqueModelTunnel(w, r, host, port) || p.refuseOpaqueProviderTunnel(w, r, host, port) || p.refuseOpaqueBudgetTunnel(w, r, host, port) {
 			return
 		}
 		// Opaque tunnel: mark its allow row whatever the scanner does; llm.scan.bypass only when inspection was expected.
@@ -674,15 +722,16 @@ func (p *Proxy) openTunnel(w http.ResponseWriter, r *http.Request, host string, 
 	// tunnel reaches once either leg ends (a shutdown that closes it included).
 	// A relayed flow takes none: the relay counted it before its ask.
 	if !relayed {
-		var req *egress.Request
-		if log != nil {
-			req = &log.Request
-		}
-		release, ok := p.takeTunnelSlot(w, req, host)
+		release, ok := p.takeTunnelSlot(w, log, host)
 		if !ok {
 			return
 		}
 		defer release()
+	}
+	// An opaque tunnel is must-record: the proxy cannot see the method of what goes through it. Reserved after
+	// every refusal that needs no send, before the dial.
+	if !p.reserveTunnel(w, r, host, port, log) {
+		return
 	}
 
 	// Dial the destination: through the corp proxy (CONNECT <real-host>) when an
@@ -722,7 +771,8 @@ func (p *Proxy) openTunnel(w http.ResponseWriter, r *http.Request, host string, 
 		_ = upstream.Close()
 		return
 	}
-	defer p.trackTunnel(clientConn)()
+	legs := &bothLegs{Conn: clientConn, upstream: upstream}
+	defer p.trackTunnel(legs)()
 	if _, err := clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
 		_ = upstream.Close()
 		_ = clientConn.Close()
@@ -743,5 +793,10 @@ func (p *Proxy) openTunnel(w http.ResponseWriter, r *http.Request, host string, 
 		client = count(client)
 	}
 	first, err := tunnel(client, watch)
+	if legs.closedByProxy.Load() {
+		// The proxy closed the tunnel: its end is the client side's, never the upstream's. An upstream that ended
+		// the tunnel just before such a close is read the same way, so the once approval is spent.
+		first = client
+	}
 	p.tunnelEnded(log, host, watch, first, err)
 }

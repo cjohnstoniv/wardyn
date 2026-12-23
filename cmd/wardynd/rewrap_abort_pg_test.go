@@ -178,7 +178,7 @@ func TestRewrapKeys_PlatformKeyServiceIsSeparate(t *testing.T) {
 
 // seedPlatformSplit leaves a boot key under plat and a credential under cred,
 // as a run of -rewrap with the platform key set does.
-func seedPlatformSplit(t *testing.T, pool *pgxpool.Pool, cred *memKEK, plat platformMemKEK) *age.X25519Identity {
+func seedPlatformSplit(t *testing.T, pool *pgxpool.Pool, cred *memKEK, plat platformMemKEK) *age.HybridIdentity {
 	t.Helper()
 	id := mustAgeIdentity(t)
 	s, err := buildSecretStore(t.Context(), pool, id.String(), nil, "", storeClients{}, &capturingRecorder{})

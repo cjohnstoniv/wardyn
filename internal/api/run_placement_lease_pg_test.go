@@ -603,7 +603,7 @@ func TestPG_RunnerLease_ExecutionGenerationEndToEnd(t *testing.T) {
 	}
 
 	// (d) Revive starts the stopped agent under a fresh generation G2, leased first; G1 is refused.
-	if err := f.srv.startRunOnRunner(f.ctx, f.srv.cfg.Runner.(runner.SandboxStarter), run); err != nil {
+	if err := f.srv.startRunOnRunner(f.ctx, f.srv.cfg.Runner.(runner.SandboxStarter), run, nil); err != nil {
 		t.Fatalf("revive Start: %v", err)
 	}
 	cur := f.execution(t, run)
@@ -634,6 +634,43 @@ func TestPG_RunnerLease_NeverLeasesAContainedRun(t *testing.T) {
 	}
 	if err := f.srv.renewRunnerLease(f.ctx, run, 0); !errors.Is(err, errRunnerContained) {
 		t.Fatalf("renewal of a contained run = %v, want errRunnerContained", err)
+	}
+	if !f.srv.runnerEndpoint(f.rn.ID).link.Online() {
+		t.Fatal("the runner's session ended")
+	}
+}
+
+// A run already in a terminal state is never leased again: the renewal and the holder's answer to a peer's lease
+// both re-read the run and refuse it before any send, as does dispatch's first lease on a copy read before the
+// run ended, and the runner stays connected.
+func TestPG_RunnerLease_NeverLeasesATerminalRun(t *testing.T) {
+	f := newRunnerLeaseFixture(t)
+	run := f.localRun(t, 0)
+	f.placed(t, &run)
+	if _, err := f.st.Pool.Exec(f.ctx, `UPDATE agent_runs SET state = 'KILLED', ended_at = now() WHERE id = $1`, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.srv.renewRunnerLease(f.ctx, run, 0); !errors.Is(err, errRunnerLeaseTerminal) {
+		t.Fatalf("renewal of a terminal run = %v, want errRunnerLeaseTerminal", err)
+	}
+	raw, err := json.Marshal(peerLeaseArgs{RunID: run.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.srv.peerHolderAnswer(f.rn.ID, remote.PeerMethodLease)(f.ctx, raw); !errors.Is(err, errRunnerLeaseTerminal) {
+		t.Fatalf("the holder's lease of a terminal run = %v, want errRunnerLeaseTerminal", err)
+	}
+	// Dispatch's first lease is handed the caller's copy, read before a cancel: the state is read again under
+	// the lock, so the lease is refused and no generation is issued.
+	stale := f.localRun(t, 0)
+	if _, err := f.st.Pool.Exec(f.ctx, `UPDATE agent_runs SET state = 'KILLED', ended_at = now() WHERE id = $1`, stale.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.srv.leaseRunOnRunner(f.ctx, stale); !errors.Is(err, errRunnerLeaseTerminal) {
+		t.Fatalf("dispatch's lease of a run cancelled after its read = %v, want errRunnerLeaseTerminal", err)
+	}
+	if _, err := f.st.RunnerExecutionOf(f.ctx, stale.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a refused lease persisted a generation: %v", err)
 	}
 	if !f.srv.runnerEndpoint(f.rn.ID).link.Online() {
 		t.Fatal("the runner's session ended")
@@ -717,6 +754,36 @@ func TestPG_RunnerLease_EndChangeReLeases(t *testing.T) {
 	}
 	if got := f.leaseEnd(control.ID, first); !got.Equal(first) {
 		t.Errorf("the run whose end did not change: the runner holds a lease ending %s, want %s", got, first)
+	}
+}
+
+// A dispatch lease handed a copy of the run read before its end changed carries the end the row holds now,
+// shortened or extended, and an end that has passed since is refused instead of sent.
+func TestPG_RunnerLease_DispatchLeaseCarriesTheStoredEnd(t *testing.T) {
+	f := newRunnerLeaseFixture(t)
+	first := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	shortened, extended, passed := f.localRun(t, 0), f.localRun(t, 0), f.localRun(t, 0)
+	for _, run := range []*types.AgentRun{&shortened, &extended, &passed} {
+		f.running(t, run, &first)
+	}
+	stale := map[uuid.UUID]types.AgentRun{shortened.ID: shortened, extended.ID: extended, passed.ID: passed}
+	short, long, gone := first.Add(-30*time.Minute), first.Add(time.Hour), time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
+	for run, end := range map[*types.AgentRun]time.Time{&shortened: short, &extended: long, &passed: gone} {
+		f.running(t, run, &end)
+	}
+	if _, err := f.srv.leaseRunOnRunner(f.ctx, stale[passed.ID]); !errors.Is(err, errRunnerLeaseEnded) {
+		t.Errorf("lease from a copy whose stored end has passed = %v, want errRunnerLeaseEnded", err)
+	}
+	for _, tc := range []struct {
+		run  types.AgentRun
+		want time.Time
+	}{{shortened, short}, {extended, long}} {
+		if _, err := f.srv.leaseRunOnRunner(f.ctx, stale[tc.run.ID]); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.leaseEnd(tc.run.ID, tc.want); !got.Equal(tc.want) {
+			t.Errorf("the runner holds a lease ending %s, want the stored end %s", got, tc.want)
+		}
 	}
 }
 
@@ -852,7 +919,7 @@ func TestPG_RunnerLease_ConcurrentRenewalYieldsToTheRunLock(t *testing.T) {
 		unlock()
 		t.Fatal("the renewal waited for the run's lock")
 	}
-	if err := f.srv.startRunOnRunner(lockCtx, f.srv.cfg.Runner.(runner.SandboxStarter), run); err != nil {
+	if err := f.srv.startRunOnRunner(lockCtx, f.srv.cfg.Runner.(runner.SandboxStarter), run, nil); err != nil {
 		unlock()
 		t.Fatalf("revive Start under the lock: %v", err)
 	}
@@ -875,8 +942,9 @@ func TestPG_RunnerLease_ConcurrentStalledSendReleasesTheLock(t *testing.T) {
 	go func() { done <- f.srv.renewRunnerLease(f.ctx, run, 0) }()
 	select {
 	case err := <-done:
-		if err == nil {
-			t.Fatal("a lease went through a session with no replay room")
+		// The send's own bound ran out waiting for replay room, not a refusal of a link found disconnected.
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("renewal over the mute session = %v, want its send timed out", err)
 		}
 	case <-time.After(leaseSendTimeout + 5*time.Second):
 		t.Fatal("the stalled send held the run's lock past its timeout")
@@ -1142,7 +1210,7 @@ func (f *runnerLeaseFixture) mute(t *testing.T) {
 }
 
 // muteSession gives runner id a session that reads every frame and never answers or acknowledges, its
-// replay room filled.
+// replay room filled, held and ready here.
 func (f *runnerLeaseFixture) muteSession(t *testing.T, id uuid.UUID) {
 	t.Helper()
 	org, mute := runnerwire.Loopback()
@@ -1154,7 +1222,13 @@ func (f *runnerLeaseFixture) muteSession(t *testing.T, id uuid.UUID) {
 		}
 	}()
 	link := f.srv.runnerEndpoint(id).link
-	link.Attach(f.ctx, org)
+	p := link.Attach(f.ctx, org)
+	// Attach keeps the readiness check of the session it replaces, the hub's, which is bound to that session's peer
+	// and fails once the hub drops it: without its own Ready the mute session stops being held here at a moment the
+	// scheduler picks.
+	if err := link.Ready(p); err != nil {
+		t.Fatal(err)
+	}
 	payload, err := runnerwire.Marshal(runnerwire.Lease{RunID: uuid.New()})
 	if err != nil {
 		t.Fatal(err)
@@ -1164,6 +1238,10 @@ func (f *runnerLeaseFixture) muteSession(t *testing.T, id uuid.UUID) {
 		err := link.Send(ctx, runnerwire.Frame{Type: runnerwire.TypeLease, Payload: payload})
 		cancel()
 		if err != nil {
+			// Only a full replay room ends the fill; anything else means the mute session is not the one held here.
+			if !errors.Is(err, context.DeadlineExceeded) || link.ReadyPeer() != p {
+				t.Fatalf("filling the mute session's replay room ended with %v, the session held here %v", err, link.HeldHere())
+			}
 			return
 		}
 		if i > 50000 {

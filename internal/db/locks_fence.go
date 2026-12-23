@@ -79,15 +79,7 @@ type fenceSet struct {
 	errs  [LockFenceConns]error         // the slot's last dial's error
 	next  atomic.Uint32
 
-	gateMu sync.Mutex
-	gate   map[LockKey]*gateEntry
-}
-
-// gateEntry is one key's turn in the gate: ch holds the holder's token, and refs counts the takes waiting for it or
-// holding it, so the entry is dropped when the last one leaves.
-type gateEntry struct {
-	ch   chan struct{}
-	refs int
+	gate keyGate
 }
 
 // newFenceConn wraps conn, whose statements are stmts, as a fence connection: once it is lost it is closed.
@@ -129,17 +121,17 @@ func (f *fenceSet) take(ctx context.Context, k LockKey, wait time.Duration, try 
 		wait = fenceDefaultWait
 	}
 	deadline := time.Now().Add(wait)
-	e, ok, err := f.enter(ctx, k, deadline, try)
+	e, ok, err := f.gate.enter(ctx, k, deadline, try)
 	if err != nil || !ok {
 		return ctx, nil, false, err
 	}
 	c, err := f.pick(ctx, deadline, try)
 	if err != nil {
-		f.leave(k, e, true)
+		f.gate.leave(k, e, true)
 		return ctx, nil, false, err
 	}
 	if got, err := f.poll(ctx, c, k, deadline, try); err != nil || !got {
-		f.leave(k, e, true)
+		f.gate.leave(k, e, true)
 		return ctx, nil, false, err
 	}
 	c.watchOnce.Do(func() {
@@ -147,14 +139,16 @@ func (f *fenceSet) take(ctx context.Context, k LockKey, wait time.Duration, try 
 			go c.watch(c.lose, nil, LockWatchInterval)
 		}
 	})
-	hctx, hcancel := context.WithCancelCause(withHolds(ctx, &holds{keys: []LockKey{k}, conn: c}))
+	a := &acq{}
+	hctx, hcancel := context.WithCancelCause(withHolds(ctx, &holds{keys: []LockKey{k}, acqs: []*acq{a}, conn: c}))
 	stopLost := context.AfterFunc(c.lost, func() { hcancel(context.Cause(c.lost)) })
 	var once sync.Once
 	release := func() {
 		once.Do(func() {
+			a.ended.Store(true)
 			stopLost()
 			f.unlockKey(c, k)
-			f.leave(k, e, true)
+			f.gate.leave(k, e, true)
 			hcancel(context.Canceled)
 		})
 	}
@@ -162,78 +156,35 @@ func (f *fenceSet) take(ctx context.Context, k LockKey, wait time.Duration, try 
 }
 
 // nest takes a further start key k on the fence connection ctx's hold h is on: the gate, then the try and poll on
-// that connection. The hold ends with h's.
+// that connection. The hold ends with h's, and at its own release.
 func (f *fenceSet) nest(ctx context.Context, h *holds, k LockKey, wait time.Duration, try bool) (context.Context, func(), bool, error) {
 	if !try && wait <= 0 {
 		wait = fenceDefaultWait
 	}
 	deadline := time.Now().Add(wait)
-	e, ok, err := f.enter(ctx, k, deadline, try)
+	e, ok, err := f.gate.enter(ctx, k, deadline, try)
 	if err != nil || !ok {
 		return ctx, nil, false, err
 	}
 	c := h.conn
 	if got, err := f.poll(ctx, c, k, deadline, try); err != nil || !got {
-		f.leave(k, e, true)
+		f.gate.leave(k, e, true)
 		return ctx, nil, false, err
 	}
+	a := &acq{}
+	nctx, ncancel := context.WithCancelCause(withHolds(ctx, &holds{
+		keys: append(slices.Clone(h.keys), k), acqs: append(slices.Clone(h.acqs), a), conn: c,
+	}))
 	var once sync.Once
 	release := func() {
 		once.Do(func() {
+			a.ended.Store(true)
 			f.unlockKey(c, k)
-			f.leave(k, e, true)
+			f.gate.leave(k, e, true)
+			ncancel(context.Canceled)
 		})
 	}
-	return withHolds(ctx, &holds{keys: append(slices.Clone(h.keys), k), conn: c}), release, true, nil
-}
-
-// enter waits for k's turn in the gate until deadline (not at all for try), honouring ctx. ok is false, with a nil
-// error, for a try that found k held in this process.
-func (f *fenceSet) enter(ctx context.Context, k LockKey, deadline time.Time, try bool) (_ *gateEntry, ok bool, _ error) {
-	f.gateMu.Lock()
-	if f.gate == nil {
-		f.gate = map[LockKey]*gateEntry{}
-	}
-	e := f.gate[k]
-	if e == nil {
-		e = &gateEntry{ch: make(chan struct{}, 1)}
-		f.gate[k] = e
-	}
-	e.refs++
-	f.gateMu.Unlock()
-	if try {
-		select {
-		case e.ch <- struct{}{}:
-			return e, true, nil
-		default:
-			f.leave(k, e, false)
-			return nil, false, nil
-		}
-	}
-	timer := time.NewTimer(time.Until(deadline))
-	defer timer.Stop()
-	select {
-	case e.ch <- struct{}{}:
-		return e, true, nil
-	case <-timer.C:
-		f.leave(k, e, false)
-		return nil, false, fmt.Errorf("%w: %v", ErrLockBusy, k)
-	case <-ctx.Done():
-		f.leave(k, e, false)
-		return nil, false, fmt.Errorf("%w: waiting for %v: %w", ErrLockBusy, k, ctx.Err())
-	}
-}
-
-// leave gives k's turn back (when held) and drops the entry once no take waits for it or holds it.
-func (f *fenceSet) leave(k LockKey, e *gateEntry, held bool) {
-	if held {
-		<-e.ch
-	}
-	f.gateMu.Lock()
-	defer f.gateMu.Unlock()
-	if e.refs--; e.refs == 0 {
-		delete(f.gate, k)
-	}
+	return nctx, release, true, nil
 }
 
 // pick returns the next fence connection round robin. A missing, closed or lost one is dialled by dialSlot, one

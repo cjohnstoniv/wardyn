@@ -418,12 +418,26 @@ func (s *Server) leaseDeliverCreate(ctx, createCtx context.Context, run types.Ag
 }
 
 // kickResidentErase starts runnerID's resident erase now, off the caller's
-// path, when this replica holds the runner's session; the sweep retries
-// whatever it leaves.
+// path. The replica that holds the runner's session also finishes the waiting
+// drive and kept machine deletes (startResidentErase). A replica that does not,
+// but sees the runner online at another one, only erases: its calls reach the
+// runner through the holder. The sweeps stay on the holder, which retries
+// whatever the kick leaves. An obligation the holder's sweep claims at the same
+// moment is not erased twice: a claim skips rows another claim holds.
 func (s *Server) kickResidentErase(runnerID uuid.UUID) {
 	if s.runnerHeldHere(runnerID) {
 		s.startResidentErase(runnerID)
+		return
 	}
+	st, ok := s.cfg.Store.(store.PG)
+	if !ok || s.cfg.BaseCtx == nil || !s.runnerOnline(runnerID) {
+		return
+	}
+	s.goBackground(func() {
+		if err := s.eraseResidentOn(s.cfg.BaseCtx, st, runnerID); err != nil {
+			slog.WarnContext(s.cfg.BaseCtx, "wardynd: runner resident erase kick", slog.String("runner_id", runnerID.String()), slog.Any("err", err))
+		}
+	})
 }
 
 // kickRunResidentErase is kickResidentErase for the runner a run that has

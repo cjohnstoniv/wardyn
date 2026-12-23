@@ -178,7 +178,7 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json \
   - `docker compose pull` resolves only the three default-profile services (`wardynd`, `postgres`, `registry`).
   - The proxy sidecar (`WARDYN_PROXY_IMAGE`) and the three agent images the installer registers in `WARDYN_AGENT_IMAGES` (`agent-base`, `agent-codex-cli`, `agent-aws-sso`) are pulled by **wardynd itself, at your first run**, long after the install transcript scrolled past.
   - They carry the same release tag and verify exactly the same way, so run step 1 against each of them too.
-  - The installer's "Pulling signed images" line covers neither the pull nor the verification of these four.
+  - The installer's "Pulling images" line covers neither the pull nor the verification of these four.
 - **From a clone, `make setup` also runs published code on the host itself.**
   - Its pull-first path fetches the same five release images and then copies the host-native `wardyn` CLI out of the `wardynd` image to `bin/wardyn` and **executes it outside any container** to detect your host's proxy settings (`seed_host_proxy`, [`scripts/up.sh`](../scripts/up.sh)).
   - No confinement applies to that process.
@@ -187,11 +187,16 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json \
 - **The compose file** — [`deploy/compose/docker-compose.yaml`](../deploy/compose/docker-compose.yaml), which decides which images run, which ports publish on which interface, whether `WARDYN_LOCAL_MODE` is on, and what is bind-mounted.
   - It is fetched from the release tag over TLS with **no digest check at all**, because it is not among the signed release assets.
   - It is short by design and stays at `~/.wardyn/docker-compose.yaml` for you to read.
+- **The Claude Code image, only if you say yes to the installer's offer to build it.**
+  - The installer fetches the release tag's source archive from `github.com/<repo>/archive/refs/tags/<tag>.tar.gz` over TLS with **no digest check**, like the compose file, because that archive is not among the signed release assets.
+  - `docker build` then runs that archive's Dockerfile on your machine.
+  - The resulting `wardyn/agent-claude-code:local` is built locally, so it is unsigned and has no SBOM for steps 1-5 to check.
+  - The installer deletes the archive once the build ends.
 
 > [!NOTE]
 > None of that is hidden: it is published as an accepted risk ([`threatmodel/THREAT-MODEL.md`](../threatmodel/THREAT-MODEL.md) §5, residual 32) rather than quietly verified.
 > `curl … | sh` is a decision to trust this project's release origin for one command.
-> Steps 1-5 are how you check afterwards that it deserved it, and every artifact the installer fetched is still on disk to check *against*.
+> Steps 1-5 are how you check afterwards that it deserved it, and every artifact the installer fetched is still on disk to check *against* — except that source archive, which is deleted after the build.
 
 ## 7. If your scanner flags GO-2026-5932
 

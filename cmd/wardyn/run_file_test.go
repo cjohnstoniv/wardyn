@@ -5,6 +5,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -38,6 +39,12 @@ const runDocPolicyYAML = runDocYAML + `  inline_policy:
 // decodes (the normalised document is the one it read) and records the create.
 func runFileRig(t *testing.T) *routeRig {
 	t.Helper()
+	return runFileRigAnswering(t, sdk.CreateRunResult{AgentRun: types.AgentRun{ID: uuid.New(), State: types.RunPending}})
+}
+
+// runFileRigAnswering is runFileRig whose create answers created.
+func runFileRigAnswering(t *testing.T, created sdk.CreateRunResult) *routeRig {
+	t.Helper()
 	return newRouteRig(t, map[string]func(http.ResponseWriter, []byte){
 		importPath: func(w http.ResponseWriter, body []byte) {
 			var req sdk.TemplateImportRequest
@@ -48,7 +55,7 @@ func runFileRig(t *testing.T) *routeRig {
 			}
 			replyJSON(http.StatusOK, sdk.TemplateImportResult{Document: &doc, Diagnostics: []sdk.TemplateDiagnostic{}})(w, nil)
 		},
-		runsPath: replyJSON(http.StatusCreated, sdk.CreateRunResult{AgentRun: types.AgentRun{ID: uuid.New(), State: types.RunPending}}),
+		runsPath: replyJSON(http.StatusCreated, created),
 	})
 }
 
@@ -256,5 +263,55 @@ func TestRunFileLegacyInteractiveGetsTheWaitRefusalAndTheAttachHint(t *testing.T
 	out, err := rig.run(t, "run", "--file", file)
 	if err != nil || !strings.Contains(out, "wardyn attach") {
 		t.Errorf("out = %q, %v; want the attach hint", out, err)
+	}
+}
+
+// TestRunFileAdoptedShowsItsTicketOnce: a document whose workload is adopted is created and its one-time ticket and
+// adoption view are printed, and under --json the object carries adoption_ticket and adoption: the create's answer is
+// the only one with the ticket. --idempotency-key, which an adopted create cannot take, is refused before anything is
+// sent.
+func TestRunFileAdoptedShowsItsTicketOnce(t *testing.T) {
+	const doc = "api_version: wardyn/v1\nkind: Run\nintent:\n  experience: background\n" +
+		"  workload: {kind: adopted, namespace: team-a, containers: [{name: app, image: registry.example/app@sha256:aaaa, cpu_millis: 500, memory_mib: 512}]}\n"
+	answer := sdk.CreateRunResult{AgentRun: types.AgentRun{ID: uuid.New(), State: types.RunPending}, AdoptionTicket: "tkt-once",
+		Adoption: &sdk.RunAdoption{Namespace: "team-a", State: "waiting", PodRequirements: &sdk.AdoptionPodRequirements{
+			SchedulingGate: "wardyn.dev/adopt", TicketAnnotation: "wardyn.dev/run-ticket", Labels: map[string]string{"wardyn.managed": "true"},
+			EnvConfigMap: "wardyn-run-x-env", CAConfigMap: "wardyn-run-x-ca"}}}
+	file := writeTemplateFile(t, "run.yaml", doc)
+
+	text := runFileRigAnswering(t, answer)
+	out, err := text.run(t, "run", "--file", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"adoption ticket (shown once; it cannot be read again): tkt-once", "adoption: namespace team-a, state waiting",
+		"the ticket in annotation wardyn.dev/run-ticket", "labels wardyn.managed=true"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("text output lacks %q:\n%s", want, out)
+		}
+	}
+	if n := strings.Count(out, "tkt-once"); n != 1 {
+		t.Errorf("the ticket is printed %d times, want once:\n%s", n, out)
+	}
+
+	js := runFileRigAnswering(t, answer)
+	out, err = js.run(t, "run", "--file", file, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got sdk.CreateRunResult
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("--json output is not one object: %v\n%s", err, out)
+	}
+	if got.AdoptionTicket != "tkt-once" || got.Adoption == nil || got.Adoption.State != "waiting" || got.ID != answer.ID {
+		t.Errorf("--json object: ticket %q, adoption %+v, id %s; want the ticket and the adoption view", got.AdoptionTicket, got.Adoption, got.ID)
+	}
+
+	keyed := runFileRigAnswering(t, answer)
+	if _, err := keyed.run(t, "run", "--file", file, "--idempotency-key", "build-7"); !errors.Is(err, errAdoptedIdempotencyKey) {
+		t.Errorf("--idempotency-key with an adopted workload: err = %v, want it refused", err)
+	}
+	if n := len(keyed.sent(runsPath)); n != 0 {
+		t.Errorf("create requests = %d, want none after the refusal", n)
 	}
 }

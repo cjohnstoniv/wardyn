@@ -54,27 +54,17 @@ func (s *Server) lockAWSSSOCapture(ctx context.Context, scope awsSSOScope) (cont
 	return lctx, func() { unlock(); unlockOwner() }, nil
 }
 
-// tryLockAWSSSOCredential is lockAWSSSOCredential's NON-BLOCKING form: ok=false rather
-// than queueing behind a renewal that is already in flight. A lock that could
-// not be tried at all (no lock connection to spare, the database not answering)
-// is err, never ok=false: it says nothing about a renewal in flight.
+// tryLockAWSSSOCredential is lockAWSSSOCredential's NON-BLOCKING form: ok=false rather than queueing behind a renewal that is
+// already in flight. A lock that could not be tried at all (no lock connection to spare, the database not answering) is err,
+// never ok=false: it says nothing about a renewal in flight.
 //
-// Why that is a different question from "who renews". Dispatch is
-// synchronous with POST /runs, and the renewal starts a whole skew window
-// (awsSSORefreshSkew, 10 min) AHEAD of expiry — so the common case is N people
-// launching runs against a token that still works perfectly well. When the
-// SSO-OIDC endpoint is unresponsive the in-flight renewal costs
-// 2 x awsSSORefreshTimeout + the retry delay before it gives up and serves the
-// token it holds; every OTHER create queued behind this lock used to pay that
-// same bill again, serially, inside its own create request. N creates, N times
-// the stall, for a credential none of them needed renewed.
-//
-// So: a caller whose token is still valid takes the lock only if it is free.
-// If someone else is already renewing, it serves the token in hand and lets
-// that flight finish — the next dispatch reads whatever the renewal persisted.
-// A caller whose token is EXPIRED still BLOCKS, because for that caller the
-// renewal is the difference between a working run and a dead one, and the
-// in-flight renewal is very likely about to produce exactly what it needs.
+// This is a different question from "who renews". Dispatch is synchronous with POST /runs, and the renewal starts a whole skew
+// window (awsSSORefreshSkew, 10 min) AHEAD of expiry, so the common case is N people launching runs against a token that still
+// works. When the SSO-OIDC endpoint is unresponsive the in-flight renewal costs 2 x awsSSORefreshTimeout + the retry delay before
+// it serves the token it holds; every OTHER create queued behind this lock used to pay that bill again, serially, inside its own
+// create request. So a caller whose token is still valid takes the lock only if it is free; if someone else is renewing, it
+// serves the token in hand and lets that flight finish (the next dispatch reads what the renewal persisted). A caller whose token
+// is EXPIRED still BLOCKS: the in-flight renewal is very likely about to produce exactly what it needs.
 func (s *Server) tryLockAWSSSOCredential(ctx context.Context, scope awsSSOScope) (context.Context, func(), bool, error) {
 	return s.locker().TryLock(ctx, db.NewLockKey(db.AWSSSOCredentialLockClass, scope.owner, scope.ssoSecret()))
 }

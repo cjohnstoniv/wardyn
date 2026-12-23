@@ -7,7 +7,7 @@
 // M2 section A): the code, the one link that finishes it, and what each state
 // of the read looks like. Nothing here takes focus; there is no dismiss.
 import * as React from "react";
-import { ExternalLink, KeyRound, Loader2 } from "lucide-react";
+import { ExternalLink, Loader2 } from "lucide-react";
 import { Button } from "../../ui/button";
 import { CopyButton } from "../../wardyn/copy-button";
 import { Mono } from "../../wardyn/code-block";
@@ -15,6 +15,7 @@ import { RUN_SIGN_IN } from "../../wardyn/copy";
 import { STATES } from "../../wardyn/states";
 import { DeviceCode } from "../settings/signin-progress";
 import { useRunSignIn } from "./use-run-sign-in";
+import { Notice } from "../../wardyn/notice";
 
 // The link's host, or "" for a link the browser cannot parse (an
 // `xn--` label that is not valid punycode, say): that link gets no button and
@@ -57,17 +58,15 @@ export default function RunSignInStrip({ runId, onWaiting }: { runId: string; on
         </div>
       )}
       {w && (
-        <div
+        <Notice
+          tone="warning"
           role="status"
-          className="flex shrink-0 items-start gap-2 rounded-lg border border-warning/30 bg-warning-subtle px-2.5 py-2"
+          className="shrink-0"
           data-testid="run-sign-in-strip"
+          title={RUN_SIGN_IN.TITLE}
         >
-          <KeyRound className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden />
           <div className="min-w-0 space-y-2">
-            <div>
-              <p className="text-xs font-medium text-foreground">{RUN_SIGN_IN.TITLE}</p>
-              <p className="text-meta text-muted-foreground">{RUN_SIGN_IN.BODY}</p>
-            </div>
+            <p>{RUN_SIGN_IN.BODY}</p>
             <div className="flex flex-wrap items-center gap-2">
               <DeviceCode code={w.user_code} label={RUN_SIGN_IN.CODE_LABEL} />
               {host && (
@@ -87,7 +86,7 @@ export default function RunSignInStrip({ runId, onWaiting }: { runId: string; on
             </div>
             {host && <Opens host={host} />}
           </div>
-        </div>
+        </Notice>
       )}
       {read.ended && <p className="shrink-0 text-xs text-muted-foreground">{RUN_SIGN_IN.NO_LONGER}</p>}
       {read.failed && (

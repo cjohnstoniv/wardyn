@@ -12,6 +12,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -285,17 +286,43 @@ func (s *Server) handlePutEgressBaseline(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	body = keepStoredPostQuantum(body, before)
-	if _, err := s.cfg.Store.PutSiteConfig(r.Context(), withEgressBaseline(sc, body)); err != nil {
-		writeServerError(w, r, "put site config", err)
+	if !s.putEgressBaseline(w, r, mode, sc, before, body) {
 		return
-	}
-	s.recordAudit(r.Context(), s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
-		egressBaselineWriteName, govEgressBaselineKey, "success", mustJSON(egressBaselineAuditData(before, body))))
-	if mode == govBypass {
-		s.recordGovernanceBypass(r, govKindEgressBaseline, govEgressBaselineKey, "success", nil)
 	}
 	w.Header().Set("ETag", computeETag(body))
 	writeJSON(w, http.StatusOK, body)
+}
+
+// siteConfigAuditedPutter stores a site config with its prepared audit rows on one transaction.
+type siteConfigAuditedPutter interface {
+	PutSiteConfigAudited(ctx context.Context, cfg types.SiteConfig, rows []types.AuditEvent) (types.SiteConfig, error)
+}
+
+// putEgressBaseline stores a direct write's baseline with its write row, and the break-glass row when mode bypassed
+// the second human, on one transaction, then sends the rows to the store's sink. It answers a failure and reports
+// false.
+func (s *Server) putEgressBaseline(w http.ResponseWriter, r *http.Request, mode govWriteMode, sc types.SiteConfig,
+	before, body egressBaselineBody) bool {
+	st, ok := s.cfg.Store.(siteConfigAuditedPutter)
+	if !ok {
+		writeServerError(w, r, "put site config", errGovernanceTxUnsupported)
+		return false
+	}
+	rows, err := s.directWriteRows(r, mode, govKindEgressBaseline, egressBaselineWriteName, govEgressBaselineKey,
+		egressBaselineAuditData(before, body))
+	if errors.Is(err, errListAudit) {
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonAuditUnavailable, auditUnavailableMsg)
+		return false
+	}
+	if err == nil {
+		_, err = st.PutSiteConfigAudited(r.Context(), withEgressBaseline(sc, body), rows)
+	}
+	if err != nil {
+		writeServerError(w, r, "put site config", err)
+		return false
+	}
+	s.emitListAudit(r.Context(), rows...)
+	return true
 }
 
 // holdEgressBaseline stores a validated replacement as a pending change. The approval compares the

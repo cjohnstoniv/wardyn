@@ -3,29 +3,21 @@
 
 package api
 
-// The per-person Azure DevOps injection RESOLVE — the control-plane half of the
-// lane authorADOEntraInjection authors at dispatch (runs_dispatch_ado_inject.go).
+// The per-person Azure DevOps injection RESOLVE: the control-plane half of what authorADOEntraInjection authors at dispatch
+// (runs_dispatch_ado_inject.go). A separate file from handleInternalInjection, for resolveAWSSSOInjection's reason: this arm re-derives
+// an identity, compares it against a snapshot and redeems a rotating credential, none of which the generic sink does.
 //
-// A separate file from handleInternalInjection for resolveAWSSSOInjection's
-// reason: this arm re-derives an identity, compares it against a snapshot and
-// redeems a rotating credential, none of which the generic sink does.
+// THE RULE IT ENFORCES is the AWS lane's, restated for a forge: a resolve may refresh credential MATERIAL; it must never re-authorize the
+// run against a different person, provider row, organisation, tenant, application, token mode or capability set than the one it was
+// dispatched with.
 //
-// THE RULE IT ENFORCES is the AWS lane's, restated for a forge: a resolve may
-// refresh credential MATERIAL; it must never re-authorize the run against a
-// different person, provider row, organisation, tenant, application, token mode
-// or capability set than the one it was dispatched with.
-//
-// WHAT IT DOES NOT CLAIM. The access token it returns carries every scope the
-// person consented to, whatever this run was granted (measured; see
-// RedeemADOEntraAccess). It is not narrowed and nothing here says it is. What
-// holds the run to its capabilities is the proxy's capability check; what this
-// file records is the GRANTED scope string the authority reported, because a
-// token is opaque, must never be parsed, and that string is the only honest
-// evidence of what the credential can do.
+// WHAT IT DOES NOT CLAIM. The access token it returns carries every scope the person consented to, whatever this run was granted (see
+// RedeemADOEntraAccess); it is not narrowed. The proxy's capability check holds the run to its capabilities. This file records the
+// GRANTED scope string the authority reported, since a token is opaque, must never be parsed, and that string is the only honest evidence
+// of what it can do.
 
 import (
 	"context"
-	"encoding/json"
 	"maps"
 	"net/http"
 	"net/url"
@@ -80,21 +72,16 @@ const adoEntraAccessReuseMargin = 10 * time.Minute
 // docs/AUDIT-ACTIONS.md state it.
 const adoEntraAccessCacheTTL = time.Hour
 
-// adoEntraAccessCache holds the last access token minted per person, row,
-// application and requested scope set.
+// adoEntraAccessCache holds the last access token minted per person, row, application and requested scope set.
 //
-// It exists because one run's sidecar resolves ONE GRANT PER HOST (a dozen of
-// them) at boot and again near every expiry, and every uncached resolve is a
-// redemption that ROTATES the person's refresh token. A dozen rotations of one
-// person's credential in a second is a dozen chances for a persist to fail
-// after the authority has already spent the old token. The token is already
-// masked process-wide by RedeemADOEntraAccess, so holding it here adds no new
-// rendering to protect.
+// It exists because one run's sidecar resolves ONE GRANT PER HOST (a dozen of them) at boot and again near every expiry,
+// and every uncached resolve is a redemption that ROTATES the person's refresh token: a dozen rotations in a second is a
+// dozen chances for a persist to fail after the authority has already spent the old token. The token is already masked
+// process-wide by RedeemADOEntraAccess, so holding it here adds nothing to protect.
 //
-// Process-local. More than one replica may serve one person (WARDYN_HA), and a
-// sign-in deleted or replaced on another replica is forgotten only there, so a
-// hit is served only while the stored sign-in is still the revision the token
-// was redeemed from (adoEntraAccessFor).
+// Process-local. More than one replica may serve one person (WARDYN_HA), and a sign-in deleted or replaced on another
+// replica is forgotten only there, so a hit is served only while the stored sign-in is still the revision the token was
+// redeemed from (adoEntraAccessFor).
 type adoEntraAccessCache struct {
 	mu sync.Mutex
 	m  map[string]adoEntraCached
@@ -161,13 +148,9 @@ func (s *Server) adoEntraAccessFor(ctx context.Context, cfg ADOEntraConfig, owne
 		parts = append(parts[:4], "ceiling", strings.Join(cfg.Scopes, " "))
 	}
 	key := strings.Join(parts, "\x00")
-	if a, ok := s.adoEntraTokens.get(key, s.cfg.Now()); ok && !fresh {
-		rev, guarded, err := s.entraRevision(ctx, owner, adoCapture(cfg))
-		if err == nil && (!guarded || (rev != "" && rev == a.rev)) {
-			return a.ADOEntraAccess, nil
-		}
-		if err == nil {
-			s.adoEntraTokens.forget(owner) // deleted or replaced on another replica: what is held here came from the old one
+	if !fresh {
+		if a, ok := s.cachedADOEntraAccess(ctx, cfg, owner, key); ok {
+			return a, nil
 		}
 	}
 	if scopes == nil {
@@ -184,6 +167,13 @@ func (s *Server) adoEntraAccessFor(ctx context.Context, cfg ADOEntraConfig, owne
 		return ADOEntraAccess{}, err
 	}
 	defer unlock()
+	// A caller ahead of this one may have just filled the key, so a miss is
+	// asked again under the lock before it redeems; fresh always redeems.
+	if !fresh {
+		if a, ok := s.cachedADOEntraAccess(lctx, cfg, owner, key); ok {
+			return a, nil
+		}
+	}
 	a, err := s.redeemADOEntraAccessLocked(lctx, cfg, owner, scopes)
 	if err != nil {
 		return ADOEntraAccess{}, err
@@ -196,6 +186,23 @@ func (s *Server) adoEntraAccessFor(ctx context.Context, cfg ADOEntraConfig, owne
 	}
 	s.adoEntraTokens.put(key, adoEntraCached{ADOEntraAccess: a, rev: rev, filled: s.cfg.Now()})
 	return a, nil
+}
+
+// cachedADOEntraAccess is the token held under key while it is comfortably live
+// and the stored sign-in is still the revision it was redeemed from.
+func (s *Server) cachedADOEntraAccess(ctx context.Context, cfg ADOEntraConfig, owner, key string) (ADOEntraAccess, bool) {
+	a, ok := s.adoEntraTokens.get(key, s.cfg.Now())
+	if !ok {
+		return ADOEntraAccess{}, false
+	}
+	rev, guarded, err := s.entraRevision(ctx, owner, adoCapture(cfg))
+	if err == nil && (!guarded || (rev != "" && rev == a.rev)) {
+		return a.ADOEntraAccess, true
+	}
+	if err == nil {
+		s.adoEntraTokens.forget(owner) // deleted or replaced on another replica: what is held here came from the old one
+	}
+	return ADOEntraAccess{}, false
 }
 
 // adoRequestScopes is what a resolve asks the authority for: the row's
@@ -217,24 +224,17 @@ func (s *Server) adoRequestScopes(ctx context.Context, cfg ADOEntraConfig, owner
 	return out
 }
 
-// resolveADOInjection is the per-person Azure DevOps arm of
-// handleInternalInjection. handled=false means this grant is not ours and the
-// generic path must run; handled=true means a response has been written.
+// resolveADOInjection is the per-person Azure DevOps arm of handleInternalInjection. handled=false means this grant is not ours and
+// the generic path must run; handled=true means a response has been written.
 //
-// The order is the order the checks MUST run in:
-//
-//  1. the grant's own dispatch-time SNAPSHOT, read from the grant (never the
-//     minted rule, which carries no identity);
-//  2. the snapshot's owner must be the run token's own subject — a grant naming
-//     anyone else, however it was authored, resolves nothing;
-//  3. every snapshot field re-derived from the LIVE provider row and required
-//     equal;
-//  4. the host pinned to the snapshot's own organisation's host set;
-//  5. the app registration the redemption would use required to be the one the
-//     snapshot names;
-//  6. redeem, classify any failure, and record the GRANTED scope string — or,
-//     for a minted_pat run, hand out its personal access token
-//     (resolveADORunPAT).
+// The checks MUST run in this order:
+//  1. read the grant's own dispatch-time SNAPSHOT (never the minted rule, which carries no identity);
+//  2. the snapshot's owner must be the run token's own subject: a grant naming anyone else resolves nothing;
+//  3. every snapshot field is re-derived from the LIVE provider row and required equal;
+//  4. the host is pinned to the snapshot's own organisation's host set;
+//  5. the app registration the redemption would use must be the one the snapshot names;
+//  6. redeem, classify any failure, and record the GRANTED scope string, or for a minted_pat run hand out its personal access
+//     token (resolveADORunPAT).
 func (s *Server) resolveADOInjection(w http.ResponseWriter, r *http.Request,
 	claims *identity.Claims, minted broker.Minted, grantID uuid.UUID,
 ) bool {
@@ -259,11 +259,13 @@ func (s *Server) resolveADOInjection(w http.ResponseWriter, r *http.Request,
 		return true
 	}
 
-	snapshot, ok := s.adoEntraGrantSnapshot(ctx, claims.RunID, grantID)
+	snapshot, ok, gerr := s.adoEntraGrantSnapshot(ctx, claims.RunID, grantID)
 	if !ok {
 		// A grant naming this sentinel with no snapshot was hand-authored (a
-		// policy, an inline grant). The snapshot IS the authorization.
-		return fail(http.StatusForbidden, reasonMissingScopeSnapshot, adoResolveScopeChangedRefusal, nil)
+		// policy, an inline grant). The snapshot IS the authorization. A grant
+		// list that could not be read is the store's answer, not the grant's.
+		status, reason, body := grantSnapshotRefusal(gerr, adoResolveScopeChangedRefusal)
+		return fail(status, reason, body, nil)
 	}
 	if snapshot.OwnerSubject != claims.Sub {
 		return fail(http.StatusForbidden, reasonOwnerNotCaller, adoResolveScopeChangedRefusal,
@@ -365,15 +367,16 @@ func (s *Server) resolveADOInjection(w http.ResponseWriter, r *http.Request,
 				"provider_row": snapshot.ProviderRowID, "granted_scope": strings.Join(access.Scopes, " ")})))
 		return fail(http.StatusForbidden, why, adoResolveBearerMintScopes, map[string]any{"owner": snapshot.OwnerSubject})
 	}
-	if capAsk.capability != "" && s.settleADOCapability(w, r, claims, snapshot, cfg, grantID, minted.JTI, capAsk, need, access, fail) {
-		return true
-	}
-
 	// The ONE wire shape, forced whatever the grant authored — the subscription
 	// sentinel's rule: a crossed-wire grant must not put a live bearer in some
 	// other header.
 	value := formatInjectionValue(adoEntraInjectFormat, []byte(access.AccessToken))
+	// Masked before a once approval is spent, so the spend is the last step that
+	// can refuse this resolve.
 	if s.refuseUnmasked(w, r, claims, "injection.resolve", []byte(access.AccessToken), []byte(value)) {
+		return true
+	}
+	if capAsk.capability != "" && s.settleADOCapability(w, r, claims, snapshot, cfg, grantID, minted.JTI, capAsk, need, access, fail) {
 		return true
 	}
 	data := adoResolveSuccessAudit(grantID, minted.JTI, snapshot, responseCaps, access, capAsk)
@@ -469,24 +472,13 @@ func (s *Server) adoEntraConfigFor(ctx context.Context, sn adoEntraScopeSnapshot
 // adoEntraGrantSnapshot reads the dispatch-time snapshot off the grant itself,
 // through the RUN's own grant list — which re-proves run binding independently
 // of the broker's own check (awsSSOGrantSnapshot's rule).
-func (s *Server) adoEntraGrantSnapshot(ctx context.Context, runID, grantID uuid.UUID) (adoEntraScopeSnapshot, bool) {
-	grants, err := s.cfg.Store.ListGrantsByRun(ctx, runID)
-	if err != nil {
-		return adoEntraScopeSnapshot{}, false
+func (s *Server) adoEntraGrantSnapshot(ctx context.Context, runID, grantID uuid.UUID) (adoEntraScopeSnapshot, bool, error) {
+	var sn adoEntraScopeSnapshot
+	found, err := s.grantSnapshot(ctx, runID, grantID, &sn)
+	if err != nil || !found || !sn.authored() {
+		return adoEntraScopeSnapshot{}, false, err
 	}
-	for _, g := range grants {
-		if g.ID != grantID {
-			continue
-		}
-		var sc struct {
-			Snapshot adoEntraScopeSnapshot `json:"snapshot"`
-		}
-		if json.Unmarshal(g.Spec.Scope, &sc) != nil || !sc.Snapshot.authored() {
-			return adoEntraScopeSnapshot{}, false
-		}
-		return sc.Snapshot, true
-	}
-	return adoEntraScopeSnapshot{}, false
+	return sn, true, nil
 }
 
 // driftFrom compares the snapshot against the LIVE provider row, returning the

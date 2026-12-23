@@ -24,7 +24,7 @@ import (
 // Postgres. Every method it does not define panics through the nil embedded
 // Store, which would flag a handler reaching past what these tests set up.
 type govCrudStore struct {
-	store.Store
+	unsupportedRunStore
 	profiles    []types.GovernanceUnit
 	assignments []types.GovernanceMembership
 

@@ -130,6 +130,10 @@ func TestNewACRRegistriesRefusesHosts(t *testing.T) {
 		"a port":           {[]string{"x.azurecr.io:443"}, `"x.azurecr.io:443" is not an Azure Container Registry host`},
 		"no name":          {[]string{".azurecr.io"}, `".azurecr.io" is not an Azure Container Registry host`},
 		"a subdomain":      {[]string{"a.b.azurecr.io"}, `"a.b.azurecr.io" is not an Azure Container Registry host`},
+		"an inner space":   {[]string{"a b.azurecr.io"}, `"a b.azurecr.io" is not an Azure Container Registry host`},
+		"two hyphens":      {[]string{"a-b-c.azurecr.io"}, `"a-b-c.azurecr.io" is not an Azure Container Registry host`},
+		"an empty hash":    {[]string{"a-.azurecr.io"}, `"a-.azurecr.io" is not an Azure Container Registry host`},
+		"an empty name":    {[]string{"-abc.azurecr.io"}, `"-abc.azurecr.io" is not an Azure Container Registry host`},
 		"an empty list":    {nil, "no Azure Container Registry host is listed"},
 		"a listed twice":   {[]string{"x.azurecr.io", "X.azurecr.io"}, "is listed twice"},
 		"one good one bad": {[]string{"x.azurecr.io", "y.example.com"}, `"y.example.com" is not an Azure Container Registry host`},
@@ -137,6 +141,10 @@ func TestNewACRRegistriesRefusesHosts(t *testing.T) {
 		if _, err := NewACRRegistries(mapAuth{}, tc.hosts, "t", entraOK); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v, want one containing %q", name, err, tc.want)
 		}
+	}
+	// A domain name label scope registry's login server is <name>-<hash>.azurecr.io.
+	if dnl, err := NewACRRegistries(mapAuth{}, []string{"contosoacr-e7ggejfuhzhgedc8.azurecr.io"}, "t", entraOK); err != nil || !dnl.serves("contosoacr-e7ggejfuhzhgedc8.azurecr.io", "team/app") {
+		t.Errorf("a domain name label host: %v, want it served", err)
 	}
 	s, err := NewACRRegistries(mapAuth{}, []string{"x.azurecr.io", "y.azurecr.io"}, "t", entraOK)
 	if err != nil || !s.serves("x.azurecr.io", "team/app") || !s.serves("y.azurecr.io", "a") || s.serves("z.azurecr.io", "a") || s.serves("x.azurecr.io", "") {

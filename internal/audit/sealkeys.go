@@ -97,6 +97,8 @@ var sealFields = map[string][]SealField{
 	"runner.trust.write": {{Path: "reason", Subject: SubjectActor}},
 	// The free text an administrator typed to say why a runner is drained.
 	"runner.drain": {{Path: "reason", Subject: SubjectActor}},
+	// The free text an admin typed to say why every API token of one person is revoked.
+	"token.revoke_all": {{Path: "reason", Subject: SubjectActor}},
 	// The run's title before and after a rename, which the owner typed or copied from the task.
 	"run.title.set": {{Path: "from", Subject: SubjectActor}, {Path: "to", Subject: SubjectActor}},
 }
@@ -133,6 +135,7 @@ var personTargetActions = []string{
 	"session.revoke",           // handleRevokeSessions: the supplied sub ("*" names no person and is kept)
 	"secret.list",              // handleListSecrets: the namespace owner an admin enumerated
 	"auth.signin_unserialized", // lockLoginSupersede (harnesscred_supersede.go): the signing-in person, the login run's creator
+	"token.revoke_all",         // handleRevokePersonAPITokens: the principal in the path
 }
 
 // PersonTargetActions is personTargetActions, sorted.

@@ -32,7 +32,7 @@ describe("PUSH copy (#181)", () => {
   // SD-7: the shipped HELD_OPEN sentence diverged from the mock the owner
   // actually froze (packet 7b, Q7b-1) — a different key name (HELD_EXPIRED)
   // and a shorter sentence. Hardcoded against the mock's own bytes
-  // (wardyn-archive/mock-08/packet-7b.html), not derived from the module
+  // (the approved packet 7b), not derived from the module
   // under test, so a future edit to push.ts can't silently drag this along.
   it("HELD_EXPIRED matches the frozen mock sentence exactly (packet 7b, Q7b-1)", () => {
     expect(PUSH.HELD_EXPIRED).toBe(

@@ -203,8 +203,12 @@ func (e *hostRuleRefusal) Error() string        { return errHostRuleRefused.Erro
 func (e *hostRuleRefusal) Is(target error) bool { return target == errHostRuleRefused }
 
 // answerHostRuleRefusal answers err when it is a host-rule refusal: the 403 deny, shaped for the route,
-// with no further row (outboundHostRuleRefused wrote it). It reports whether it answered.
+// with no further row (outboundHostRuleRefused wrote it). A must-record send the control plane kept no record of
+// (reserveRefusal) is answered here too, as its 503, for the same callers. It reports whether it answered.
 func (p *Proxy) answerHostRuleRefusal(w http.ResponseWriter, shape errShape, err error) bool {
+	if p.answerReserveRefusal(w, shape, err) {
+		return true
+	}
 	var hr *hostRuleRefusal
 	if !errors.As(err, &hr) {
 		return false

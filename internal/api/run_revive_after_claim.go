@@ -112,9 +112,11 @@ func (s *Server) reviveStartAgent(ctx, runnerCtx context.Context, starter runner
 	}
 	if err != nil {
 		data["error"] = auditStepReviveStart
-		if errors.Is(err, errReviveLifetimeEnded) {
+		// A runner's lease judged on this server's clock (leaseInTime) refuses an end within its skew, which can be
+		// before the database's clock sees it pass: the same end, so the same reason.
+		if errors.Is(err, errReviveLifetimeEnded) || errors.Is(err, errRunnerLeaseEnded) {
 			return s.reviveFailedAfterClaim(ctx, run, gen, data, actorType, actor, reasonReviveMaxAge,
-				"the run reached its maximum age or its end while it was revived, so its agent was not started", err)
+				"the run's end or maximum age has passed, or is too close to start its agent safely, so its agent was not started", err)
 		}
 		return s.reviveFailedAfterClaim(ctx, run, gen, data, actorType, actor, reasonReviveAgentStartFailedLost,
 			"the run's agent could not be started, so the run is stopped and lost until revived", err)
@@ -182,23 +184,18 @@ func (s *Server) reviveFailedAfterClaim(ctx context.Context, run types.AgentRun,
 	return &reviveError{status: http.StatusBadGateway, reason: reason, lost: true, fate: fate, msg: loggedMsg(ctx, msg, err)}
 }
 
-// reloseRun is the fail-closed arm after a claim: the run's proxy is gone (or
-// was never replaced), or its agent did not start, so it is marked lost again
-// and its proxy stopped (a rebooted run's agent too), or torn down when it
-// cannot be kept. A rebooted run stays lost (reboot), so the next revive
-// starts its agent again. An ended run goes back to ended under its FIRST mark,
-// so a failed revive never restarts its files grace.
+// reloseRun is the fail-closed arm after a claim: the run's proxy is gone, or its agent did not start, so it is
+// marked lost again and its proxy stopped (a rebooted run's agent too), or torn down when it cannot be kept. A
+// rebooted run stays lost (reboot), so the next revive starts its agent again. An ended run goes back to ended under
+// its FIRST mark, so a failed revive never restarts its files grace.
 //
-// It reports what was persisted (reloseFate): relostUnwritten when the lost mark
-// could not be written (or the database's clock could not be read for it), so nothing says the run is lost. The run is contained
-// anyway, its proxy stopped and its broker credentials revoked, and a sweep
-// settles the rest; the caller must not tell anyone the run is lost. stopErr is
-// non-nil when the proxy stop is not confirmed.
+// It reports what was persisted (reloseFate): relostUnwritten when the lost mark, or the database's clock read for
+// it, could not be written. The run is contained anyway: proxy stopped, broker credentials revoked, a sweep settles
+// the rest; the caller must not tell anyone the run is lost. stopErr is non-nil when the proxy stop is not confirmed.
 //
-// fence is the policy generation the revive acts for (loseRunStopped): for a run that can be kept, a lost
-// mark that misses it, a newer revive having taken the run over, is not applied, and nothing is stopped.
-// A run that cannot be kept is ended whatever the generation, and the effects after a mark that landed
-// are not fenced.
+// fence is the policy generation the revive acts for (loseRunStopped): for a run that can be kept, a lost mark that
+// misses it (a newer revive took the run over) is not applied, and nothing is stopped. A run that cannot be kept is
+// ended whatever the generation, and the effects after a mark that landed are not fenced.
 func (s *Server) reloseRun(ctx context.Context, run types.AgentRun, fence int) (fate reloseFate, stopErr error) {
 	reason, at := types.LostOutage, time.Time{}
 	switch run.LostReason {

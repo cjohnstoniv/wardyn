@@ -126,7 +126,7 @@ func (s *Server) listLocationRefusal(b listSourceBody) (listSourceBody, string) 
 		if !listFilePathOK(b.Path) || (b.Ref != "" && !listRefOK(b.Ref)) {
 			return b, "path or ref: a file path in the repository and an optional branch, tag or commit"
 		}
-		if _, ok := s.cfg.GitHubBranches.(listFileReader); !ok {
+		if s.cfg.GitHubListFiles == nil {
 			return b, egresslist.ClassGitHubNotConfigured
 		}
 	case types.EgressListKindAzureDevOps:
@@ -175,8 +175,9 @@ func listSourceName(w http.ResponseWriter, r *http.Request) (string, bool) {
 	return name, true
 }
 
-// listFileReader is what a github source reads its file through; the minter satisfies it (cfg.GitHubBranches).
-type listFileReader interface {
+// ListFileReader is what a github source reads its file through (cfg.GitHubListFiles): a GitHub minter whose
+// requests all go through the list fetch's guard.
+type ListFileReader interface {
 	ReadFile(ctx context.Context, repo, ref, path string, maxBytes int) (broker.File, error)
 }
 
@@ -202,12 +203,13 @@ func (s *Server) fetchPlainListBody(ctx context.Context, b listSourceBody) ([]by
 		}
 		return egresslist.FetchHTTPS(ctx, b.URL, opts)
 	case types.EgressListKindGitHub:
-		rd, ok := s.cfg.GitHubBranches.(listFileReader)
-		if !ok || rd == nil {
+		rd := s.cfg.GitHubListFiles
+		if rd == nil {
 			return nil, &egresslist.Error{Class: egresslist.ClassGitHubNotConfigured}
 		}
-		// The GitHub App's client is not built on the guarded transport, so its API host is checked against the
-		// boundary's denied hosts here, before any token is minted. The fetch bound covers the mint too.
+		// The reader's client sits on the guarded transport, which checks each request. The API host is also
+		// checked here against the boundary's denied hosts, before any token is minted. The fetch bound covers the
+		// mint too.
 		opts, err := s.listFetchOptions(ctx)
 		if err != nil {
 			return nil, &listStoreError{err}
@@ -496,6 +498,9 @@ func answerListError(w http.ResponseWriter, r *http.Request, what string, err er
 	case errors.As(err, &target):
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonListSourceFetchFailed,
 			"the list could not be written to its targets: "+target.Error())
+	case errors.As(err, &fenced) && fenced.class == egresslist.ClassCredentialExpired:
+		writeErrorReason(w, http.StatusUnprocessableEntity, reasonListSourceFetchFailed,
+			"the credential version expired before the write was committed; nothing was written: "+fenced.class)
 	case errors.As(err, &fenced):
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonListSourceFetchFailed,
 			"the source's destination changed while its list was fetched; nothing was written: "+fenced.class)
@@ -569,8 +574,7 @@ func (s *Server) handlePutListSource(w http.ResponseWriter, r *http.Request) {
 		s.holdListSource(w, r, name, &body)
 		return
 	}
-	var was string
-	p, err := s.runListPlan(ctx, principalFromRequest(r), true, func() (*listPlan, error) {
+	_, err = s.runListPlan(ctx, principalFromRequest(r), true, func() (*listPlan, error) {
 		st, err := s.readListState(ctx, name)
 		if err != nil {
 			return nil, err
@@ -579,8 +583,14 @@ func (s *Server) handlePutListSource(w http.ResponseWriter, r *http.Request) {
 		if listWriteSuperseded(pre, cur, exists, &body) {
 			return nil, errListSuperseded
 		}
-		was = cur.Revision
-		return s.planListPut(ctx, st, name, body, list, fetchedAt, fence, requestListActor(r), false)
+		p, err := s.planListPut(ctx, st, name, body, list, fetchedAt, fence, requestListActor(r), false)
+		if err != nil {
+			return nil, err
+		}
+		own, err := s.directWriteRows(r, mode, govKindEgressListSource, listSourceWriteAction, name,
+			listWriteData(name, body, p.gen+1, list.Revision, cur.Revision))
+		p.rows = append(p.rows, own...)
+		return p, err
 	}, func(cur types.EgressListSource, exists bool) error {
 		if listWriteSuperseded(pre, cur, exists, &body) {
 			return errListSuperseded
@@ -590,11 +600,6 @@ func (s *Server) handlePutListSource(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		answerListError(w, r, "write list source", err)
 		return
-	}
-	s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r), listSourceWriteAction, name, "success",
-		mustJSON(listWriteData(name, body, p.gen+1, list.Revision, was))))
-	if mode == govBypass {
-		s.recordGovernanceBypass(r, govKindEgressListSource, name, "success", nil)
 	}
 	s.writeListSource(w, r, name)
 }
@@ -659,23 +664,24 @@ func (s *Server) handleDeleteListSource(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ctx := r.Context()
-	var cur types.EgressListSource
 	_, err := s.runListPlan(ctx, principalFromRequest(r), true, func() (*listPlan, error) {
 		st, err := s.readListState(ctx, name)
 		if err != nil {
 			return nil, err
 		}
-		cur, _ = st.source(name)
-		return s.planListDelete(ctx, st, name, requestListActor(r))
+		p, err := s.planListDelete(ctx, st, name, requestListActor(r))
+		if err != nil {
+			return nil, err
+		}
+		cur, _ := st.source(name)
+		own, err := s.directWriteRows(r, mode, govKindEgressListSource, listSourceDeleteAction, name,
+			map[string]any{"name": name, "bindings": listDefinition(cur).Bindings, "revision": cur.Revision})
+		p.rows = append(p.rows, own...)
+		return p, err
 	}, nil)
 	if err != nil {
 		answerListError(w, r, "delete list source", err)
 		return
-	}
-	s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r), listSourceDeleteAction, name, "success",
-		mustJSON(map[string]any{"name": name, "bindings": listDefinition(cur).Bindings, "revision": cur.Revision})))
-	if mode == govBypass {
-		s.recordGovernanceBypass(r, govKindEgressListSource, name, "success", nil)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -761,21 +767,33 @@ func listSourceViewOf(st listState, src types.EgressListSource, creds []types.Eg
 
 // handleListListSources is GET /governance/list-sources: every source with its status and bindings.
 func (s *Server) handleListListSources(w http.ResponseWriter, r *http.Request) {
-	st, err := s.readListState(r.Context(), "")
+	ctx := r.Context()
+	var st listState
+	var err error
+	creds := map[string][]types.EgressListCredential{}
+	if ls, ok := s.cfg.Store.(store.ListSourceStore); ok {
+		// One snapshot for the sources and their versions, so a rotation lands wholly before or after this read.
+		err = ls.ReadEgressListsSnapshot(ctx, func(q store.Querier) error {
+			var rerr error
+			if st, rerr = readListStateQ(ctx, q, ""); rerr != nil {
+				return rerr
+			}
+			live, rerr := store.ListLiveEgressListCredentialsQ(ctx, q)
+			for _, c := range live {
+				creds[c.SourceName] = append(creds[c.SourceName], c)
+			}
+			return rerr
+		})
+	} else {
+		st, err = s.readListState(ctx, "")
+	}
 	if err != nil {
 		writeServerError(w, r, "read list sources", err)
 		return
 	}
 	out := make([]listSourceView, 0, len(st.sources))
 	for _, src := range st.sources {
-		var creds []types.EgressListCredential
-		if ls, ok := s.cfg.Store.(store.ListSourceStore); ok && src.Kind == types.EgressListKindAzureDevOps {
-			if creds, err = ls.ListEgressListCredentials(r.Context(), src.Name); err != nil {
-				writeServerError(w, r, "read list source credentials", err)
-				return
-			}
-		}
-		out = append(out, listSourceViewOf(st, src, creds))
+		out = append(out, listSourceViewOf(st, src, creds[src.Name]))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sources": out})
 }
@@ -801,6 +819,9 @@ type unitListBinding struct {
 	Revision     string     `json:"revision"`
 	FetchedAt    time.Time  `json:"fetched_at"`
 	FailingSince *time.Time `json:"failing_since,omitempty"`
+	// FailureClass is the source's current failure class while it is failing: a fixed token, never a location or
+	// a credential detail.
+	FailureClass string `json:"failure_class,omitempty"`
 }
 
 // unitListBindings reads the sources once and returns the view of a unit's stamps. A store that keeps no sources
@@ -825,6 +846,10 @@ func (s *Server) unitListBindings(ctx context.Context) (func(types.ListStamps) [
 			b := unitListBinding{Knob: knob, Source: st.Source, Revision: st.Revision}
 			if src, ok := byID[st.SourceID]; ok {
 				b.FetchedAt, b.FailingSince = src.FetchedAt, src.FailingSince
+				if src.FailingSince != nil {
+					// A target_refused error carries the refused target after the class; the class alone is shown.
+					b.FailureClass, _, _ = strings.Cut(src.LastError, ":")
+				}
 			}
 			out = append(out, b)
 		}

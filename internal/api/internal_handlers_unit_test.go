@@ -171,7 +171,7 @@ func (a lookupApprovals) Get(context.Context, uuid.UUID) (types.ApprovalRequest,
 // groundStore answers GetRun with one fixed error, so the sensor batch's run_id
 // validation sees a store that failed rather than a run that does not exist.
 type groundStore struct {
-	store.Store
+	unsupportedRunStore
 	err error
 }
 

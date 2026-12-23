@@ -112,6 +112,13 @@ describe("local_model wire", () => {
     expect(goJSONTags(read("internal/api/provider_access.go"), "SetupProviderAccess")).toContain("signed_in_at");
   });
 
+  it("ProviderServiceGrant has full parity with its TS mirror, and client_auth names private_key_jwt", () => {
+    const parts = read("ui/src/app/lib/types/site-model-provider-parts.ts");
+    expect([...tsKeys(parts, "ProviderServiceGrant")].sort()).toEqual([...goJSONTags(goType, "ProviderServiceGrant")].sort());
+    expect(parts).toContain('"private_key_jwt"');
+    expect(goType).toContain('ServiceGrantClientAuthPrivateKeyJWT = "private_key_jwt"');
+  });
+
   it("the defaults and limits are the API's", () => {
     expect(LOCAL_MODEL_DEFAULTS).toEqual({
       max_context: num(goType, "DefaultLocalMaxContext"),

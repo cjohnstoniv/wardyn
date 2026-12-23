@@ -138,6 +138,7 @@ workdir="${HOME}/work"
 mkdir -p "$workdir"
 configure_git_identity; configure_git_broker_insteadof; configure_git_pat_broker_insteadof
 dispatch_repo_clones
+close_ssh_agent  # an ssh_key grant serves the start-up clones only; close the proxy's agent
 resolve_workdir
 
 # ── idle mode (INTERACTIVE runs) ──────────────────────────────────────────────

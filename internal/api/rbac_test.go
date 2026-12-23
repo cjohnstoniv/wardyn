@@ -206,7 +206,7 @@ var gatedRoutes = []struct{ method, path string }{
 	// create / update / delete / scan / build. Those moved to the
 	// OWNER-OR-ADMIN tier — a member owns the workspaces they create and may
 	// act on their own — so the gate now lives inside the handler
-	// (getWorkspaceAuthorized) and "a member always gets 403 here" is no longer
+	// (getWorkspaceForWrite) and "a member always gets 403 here" is no longer
 	// the property to assert. What replaced it: TestAuthzMatrix's classOwner
 	// probe (owner reaches / foreign 404s / admin bypasses) and
 	// TestWorkspaceOwnership_OperatorOwnedStaysAdminOnly, which pins that a

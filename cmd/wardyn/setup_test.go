@@ -175,6 +175,32 @@ func TestColimaWallScript_MatchesGvisorBinaryArchToken(t *testing.T) {
 	}
 }
 
+// The macOS Wall scripts check runsc and its shim against the published sha512
+// before moving them into /usr/local/bin, like gvisorBinaryScript, never
+// download straight to the final path, and remove their download directory on
+// exit, whether they finished or stopped early.
+func TestMacWallScripts_VerifyBeforeInstall(t *testing.T) {
+	for name, script := range map[string]string{"colima": colimaWallScript(), "rancher": rancherWallScript()} {
+		check := strings.Index(script, "sha512sum -c runsc.sha512 containerd-shim-runsc-v1.sha512")
+		move := strings.Index(script, "mv runsc containerd-shim-runsc-v1 /usr/local/bin")
+		if check < 0 || move < check || strings.Contains(script, "wget -qO /usr/local/bin") {
+			t.Errorf("%s: runsc is not checked against its sha512 before it is installed: %s", name, script)
+		}
+		if !strings.Contains(script, `T=$(mktemp -d); trap "rm -rf \"$T\"" EXIT; cd "$T"`) {
+			t.Errorf("%s: the download directory is not removed when the script exits: %s", name, script)
+		}
+	}
+}
+
+// The Vault plan says the Kata archive is not checked against a digest.
+func TestPlanVault_SaysTheArchiveIsUnverified(t *testing.T) {
+	e := linuxNative()
+	e.kvm = true
+	if p := planVault(e); !strings.Contains(p.why, "not checked against a digest") || !strings.Contains(p.script, "not checked against a digest") {
+		t.Fatalf("the Vault plan does not say the Kata archive is unverified: %s\n%s", p.why, p.script)
+	}
+}
+
 // kataScript must never blindly install "latest": the version floor
 // (CVE-2026-44210/-47243) must be visible in both the plan text and the
 // install script, and the plan for a genuinely installable host must offer to

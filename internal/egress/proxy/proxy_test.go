@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -61,11 +62,12 @@ func (publicResolver) LookupIP(host string) ([]net.IP, error) {
 }
 
 // drainSink reads emitted decision logs from a buffer (one JSON object/line).
-func lastDecision(t *testing.T, buf *bytes.Buffer) egress.DecisionLog {
+func lastDecision(t *testing.T, buf fmt.Stringer) egress.DecisionLog {
 	t.Helper()
 	var lines []string
 	for _, l := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
-		if !strings.Contains(l, `"rule_source":"`+ruleSourceLLMUsage+`"`) { // a model call's token counts, sent after its decision
+		// a model call's token counts, or a git request's byte counts, sent after its decision
+		if !strings.Contains(l, `"rule_source":"`+ruleSourceLLMUsage+`"`) && !strings.Contains(l, `"git_transfer":`) {
 			lines = append(lines, l)
 		}
 	}
@@ -82,7 +84,7 @@ func lastDecision(t *testing.T, buf *bytes.Buffer) egress.DecisionLog {
 // findDecision returns the last logged decision whose RuleSource == ruleSource.
 // Use it when a specific decision (not merely the final one) must be asserted —
 // e.g. a coverage signal emitted before the trailing allow.
-func findDecision(t *testing.T, buf *bytes.Buffer, ruleSource string) egress.DecisionLog {
+func findDecision(t *testing.T, buf fmt.Stringer, ruleSource string) egress.DecisionLog {
 	t.Helper()
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
@@ -203,6 +205,31 @@ func TestPlainHTTPRequiresAbsoluteURI(t *testing.T) {
 	p.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+}
+
+// A target port outside 1-65535 is refused before any decision: the policy's port keys and an upstream proxy's
+// CONNECT line would otherwise take a number no TCP port can hold.
+func TestTargetPortOutOfRangeRefused(t *testing.T) {
+	p, buf := newTestProxy(t, types.RunPolicySpec{AllowedDomains: []string{"allowed.test"}}, "127.0.0.1:1", nil, nil)
+	proxySrv := httptest.NewServer(p)
+	defer proxySrv.Close()
+	for _, target := range []string{"allowed.test:65558", "allowed.test:0", "allowed.test:"} {
+		conn, status := connectThrough(t, proxySrv.URL, target)
+		conn.Close()
+		if !strings.HasPrefix(status, "HTTP/1.1 400") {
+			t.Errorf("CONNECT %s: status %q, want 400", target, status)
+		}
+	}
+	for _, target := range []string{"http://allowed.test:65536/", "http://allowed.test:0/"} {
+		rec := httptest.NewRecorder()
+		p.ServeHTTP(rec, mustProxyReq(t, http.MethodGet, target))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("GET %s: status %d, want 400", target, rec.Code)
+		}
+	}
+	if buf.Len() != 0 {
+		t.Errorf("a refused target port reached the decision log: %s", buf.String())
 	}
 }
 

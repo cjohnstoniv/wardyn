@@ -5,7 +5,6 @@ package proxy
 
 import (
 	"bufio"
-	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -32,12 +31,12 @@ func denyAllSpec() types.RunPolicySpec {
 // the forge or minted a credential.
 type denyAllLane struct {
 	name string
-	new  func(t *testing.T) (p *Proxy, sink *bytes.Buffer, base string, hits func() int)
+	new  func(t *testing.T) (p *Proxy, sink *syncBuf, base string, hits func() int)
 }
 
 func denyAllLanes() []denyAllLane {
-	pat := func(host, repo string) func(t *testing.T) (*Proxy, *bytes.Buffer, string, func() int) {
-		return func(t *testing.T) (*Proxy, *bytes.Buffer, string, func() int) {
+	pat := func(host, repo string) func(t *testing.T) (*Proxy, *syncBuf, string, func() int) {
+		return func(t *testing.T) (*Proxy, *syncBuf, string, func() int) {
 			up := newPATBrokerUpstream(t, "pat-token", "x-access-token")
 			p, sink := newPATBrokerProxySpec(t, denyAllSpec(),
 				map[string]PATGrant{host: {GrantID: uuid.New(), Username: "x-access-token"}}, upstreamAddr(up.srv))
@@ -45,7 +44,7 @@ func denyAllLanes() []denyAllLane {
 		}
 	}
 	return []denyAllLane{
-		{"GitHub App (git_broker)", func(t *testing.T) (*Proxy, *bytes.Buffer, string, func() int) {
+		{"GitHub App (git_broker)", func(t *testing.T) (*Proxy, *syncBuf, string, func() int) {
 			up := newGitBrokerUpstream(t, "gh-inst-token")
 			p, sink := newGitBrokerProxyWithSpec(t, map[string]uuid.UUID{"octocat/hello-world": uuid.New()},
 				upstreamAddr(up.srv), denyAllSpec())
@@ -53,7 +52,7 @@ func denyAllLanes() []denyAllLane {
 		}},
 		{"git_pat on github.com (pat_broker)", pat("github.com", "octocat/hello-world.git")},
 		{"git_pat on dev.azure.com (pat_broker)", pat("dev.azure.com", "acme/proj/_git/app")},
-		{"Azure DevOps Entra (pat_broker_entra)", func(t *testing.T) (*Proxy, *bytes.Buffer, string, func() int) {
+		{"Azure DevOps Entra (pat_broker_entra)", func(t *testing.T) (*Proxy, *syncBuf, string, func() int) {
 			p, sink, up, cp, _ := newEntraLane(t, denyAllSpec(), types.ApprovalApproved, adoscope.CapCodeRead, adoscope.CapCodeWrite)
 			return p, sink, "/wardyn/git/dev.azure.com/acme/proj/_git/app", func() int {
 				raises, polls := cp.counts()

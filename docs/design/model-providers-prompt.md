@@ -7,8 +7,8 @@ reauth card name the provider). It is the design gate before either lane writes 
 law: the mock is UI source of truth; canon strings are app strings).
 
 The model is decided and is not open here:
-- the multi-provider design, `~/wardyn-archive/mock-08/multi-provider-design.md` §2, §5.2, §5.7,
-  §5.8, §5.10 (owner-approved as packet 0, 2026-09-22);
+- the multi-provider design, `multi-provider-design.md` (design archive, not in this repository), sections 2, 5.2, 5.7,
+  5.8 and 5.10 (owner-approved as packet 0, 2026-09-22);
 - mock packets A–E (`mp-packet-A.html` … `mp-packet-E.html` in the same folder), each approved as
   recommended on 2026-09-22, with one change to E: sentences that start "this run's …" start with a
   capital letter;
@@ -305,7 +305,7 @@ Every string in `canon.html` is now the app's string byte for byte.
 
 ### Round notes (author, 2026-09-25)
 
-1. **Packets B and E are the source**, extracted from `~/wardyn-archive/mock-08/mp-packet-B.html` and
+1. **Packets B and E are the source**, extracted from `mp-packet-B.html` (design archive, not in this repository) and
    `mp-packet-E.html`; every string they froze is drawn unchanged, with E's capital-letter change and
    the user-types rename applied.
 2. **Path is required in the console, optional on the server.** `validProviderPath` accepts an empty

@@ -95,7 +95,8 @@ func TestRunnerListAndTokensCommands(t *testing.T) {
 		t.Fatal("a malformed token id was sent")
 	}
 
-	ssrv := newCmdServer(t, http.StatusOK, types.RunnerView{ID: id, Name: "laptop-7", Limits: &types.RunnerLimits{RunsAtOnce: 3}, Usage: types.RunnerUsage{InUse: types.RunnerTally{Runs: 1}}})
+	ssrv := newCmdServer(t, http.StatusOK, types.RunnerView{ID: id, Name: "laptop-7", Limits: &types.RunnerLimits{RunsAtOnce: 3,
+		Total: types.RunnerAmounts{CPUMillis: 4000, MemoryMiB: 8192, DiskMiB: 10240}, PerRun: types.RunnerAmounts{CPUMillis: 1000, MemoryMiB: 1024, DiskMiB: 1024}}, Usage: types.RunnerUsage{InUse: types.RunnerTally{Runs: 1}}})
 	out, err = execCmdCapture(t, "runner", "set", "--max-runs", "3", id.String(), "--url", ssrv.URL, "--token", "t")
 	if req := ssrv.last(); err != nil || req.method != http.MethodPut || req.path != "/api/v1/me/runners/"+id.String() || !strings.Contains(out, "limits for laptop-7 updated: runs at once 3") {
 		t.Fatalf("runner set: %v %+v\n%s", err, req, out)

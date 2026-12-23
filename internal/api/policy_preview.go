@@ -60,6 +60,11 @@ func (s *Server) handlePolicyPreview(w http.ResponseWriter, r *http.Request) {
 	if refusal.write(s, w, r) {
 		return
 	}
+	// The same refusal launch gives a run with a client or environment while an older server is connected.
+	if write, refused := s.runContextPeerRefusal(r.Context(), req.Client, req.Environment); refused {
+		write(w)
+		return
+	}
 	// The derivation create applies last, so the managed-settings fact describes
 	// the tool_approvals value launch dispatches with.
 	req.ToolApprovals = effectiveToolApprovals(req, ceiling)

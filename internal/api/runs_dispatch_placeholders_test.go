@@ -269,6 +269,63 @@ func TestSecretPlaceholders_DuplicateFileUsesTheDeliveringGrant(t *testing.T) {
 	}
 }
 
+// Two env_secret grants naming one variable, the first of which delivers nothing: the variable's placeholder is the
+// delivering grant's, filled on its host from its secret and authored with its owner-only setting, whether the earlier
+// grant failed to resolve or names no host.
+func TestSecretPlaceholders_DuplicateEnvUsesTheDeliveringGrant(t *testing.T) {
+	const hostA, hostB = "a.corp.test", "b.corp.test"
+	on := func(g types.GrantSpec, host string, ownerOnly bool) types.GrantSpec {
+		var sc map[string]any
+		if err := json.Unmarshal(g.Scope, &sc); err != nil {
+			t.Fatal(err)
+		}
+		sc["host"] = host
+		g.Scope, g.OwnerOnly = mustJSON(sc), ownerOnly
+		return g
+	}
+	for name, grants := range map[string][]types.GrantSpec{
+		"the first fails": {on(envSecretGrant("CORP_TOKEN", "no-such-secret"), hostA, false),
+			on(envSecretGrant("CORP_TOKEN", "deploy-token"), hostB, true)},
+		"the first names no host": {envSecretGrant("CORP_TOKEN", "no-such-secret"),
+			on(envSecretGrant("CORP_TOKEN", "deploy-token"), hostB, true)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rn := &fakeRunner{}
+			srv, st, audit, run := dispatchTeardownFixture(t, rn, types.RunPending)
+			run.Task, run.CreatedBy = "", fileOwner
+			st.run = run
+			rec := &grantRecStore{dispatchTestStore: st}
+			_, sec, _ := fileSecretServer(t)
+			srv.cfg.Store, srv.cfg.Secrets, srv.cfg.MaskRegistry = rec, sec, secretmask.NewRegistry()
+			srv.cfg.EnvSecretPlaceholders = true
+			dispatchOf(srv, run, types.RunPolicySpec{AllowedDomains: []string{hostA, hostB}, EligibleGrants: grants})
+			if rn.createCalls != 1 {
+				t.Fatalf("the sandbox was not created; events: %s", auditDump(audit.snapshot(), run.ID))
+			}
+			ph := rn.lastSpec.SecretEnv["CORP_TOKEN"]
+			i := slices.IndexFunc(rn.lastSpec.ProxyConfig.Injection, func(in runner.InjectionGrant) bool { return in.Rule.Placeholder == ph })
+			if !strings.HasPrefix(ph, secretPlaceholderPrefix) || i < 0 {
+				t.Fatalf("CORP_TOKEN = %q with injections %+v; want a placeholder the proxy fills", ph, rn.lastSpec.ProxyConfig.Injection)
+			}
+			if rule := rn.lastSpec.ProxyConfig.Injection[i].Rule; rule.Host != hostB || rule.SecretName != "deploy-token" {
+				t.Errorf("the placeholder fills %s from %s, want %s from deploy-token: the grant that delivered the value", rule.Host, rule.SecretName, hostB)
+			}
+			if len(rec.created) != 1 || !rec.created[0].Spec.OwnerOnly {
+				t.Errorf("authored grants %+v, want only the delivering grant's, owner-only", rec.created)
+			}
+			for _, ev := range audit.snapshot() {
+				if ev.Action != "run.secret_placeholder.resolve" {
+					continue
+				}
+				var d map[string]any
+				if err := json.Unmarshal(ev.Data, &d); err != nil || d["host"] != hostB || d["secret_name"] != "deploy-token" {
+					t.Errorf("run.secret_placeholder.resolve data %s, want the delivering grant's host and secret", ev.Data)
+				}
+			}
+		})
+	}
+}
+
 // The sentence of each cause is the one the audit row has always carried: AUDIT-ACTIONS.md paraphrases it, and
 // rows written before the cause existed keep it.
 func TestPlaceholderCause_SentencesUnchanged(t *testing.T) {

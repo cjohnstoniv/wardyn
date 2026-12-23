@@ -51,7 +51,7 @@ copy is permanent.
 |---|---|---|---|
 | Postgres | volume `<project>_postgres_data` | runs, approvals, workspaces, policies, encrypted secrets, the append-only audit log — and, under the default `pg` recording store, the PTY asciicasts too | everything |
 | Recordings | volume `${WARDYN_NS:-wardyn}-recordings` (`WARDYN_RECORDING_DIR=/data/recordings`) | PTY asciicasts for Replay — **only with `WARDYN_RECORDING_STORE=fs`**; the shipped default (`pg`) keeps them in Postgres and leaves this volume empty | every session replay it holds; nothing reconstructs them |
-| Age key | `WARDYN_AGE_KEY` in `deploy/compose/.env` | the X25519 identity the `local` key-encryption key is derived from — the key that wraps every stored secret's data key | every secret in Postgres becomes undecryptable ciphertext |
+| Age key | `WARDYN_AGE_KEY` in `deploy/compose/.env` | the age identity (hybrid post-quantum, or an older X25519 one) the `local` key-encryption key is derived from — the key that wraps every stored secret's data key | every secret in Postgres becomes undecryptable ciphertext |
 | User drives | on a deployment that registered one, one object per drive per resolved home: each person's own home, a team drive's one group folder, and one folder per portal a team drive is allocated to. Each is a Docker volume, a PVC or a subdirectory of the share YOU mounted (`host_path`), named `wardyn-drive-<drive-id-hex>-<home>` on Docker and Kubernetes (`wardyn-drive-<drive-slug>-<home>` on a drive on the older `slug` naming scheme) and `<host_root>/<home>` on a `host_path` share, per backend in the Drives column of [Recovery set by deployment](#recovery-set-by-deployment); a person's disk drive is a disk image on the Mac it is kept on, in `macos-vm.noindex/drives/` ([Disk drives on Macs](#recovery-set-by-deployment)) | the files runs write at `/home/agent/drive`: each person's own, and the shared files of a team drive's group and portal folders. Postgres holds the drive rows and the allocations, never the bytes, so `pg_dump` never carried this | that personal and shared work; nothing reconstructs it |
 | Audit fallback | `WARDYN_AUDIT_SPOOL` and its `.consumed` / `.quarantine` sidecars; Compose mounts their directory on `<project>_audit` | pending failed-Postgres writes, their replay cursor, and permanently refused events | audit events absent from the database backup |
 
@@ -988,12 +988,11 @@ commands are the ones in "Back them up" and "Restore them", and in
     intent row cannot first be written to the store. It does not make event capture complete.
   - The spool is per-process by design: the fallback for one pod's failed write, each `wardynd` draining its own back
     on recovery (see [High availability](#high-availability)).
-  - A decision the egress proxy posts is answered 202 once it is spooled, and its effects on the run are applied then:
-    the denial count, the run's idle and agent-activity clocks and the upstream fault hint. If that 202 is lost and the
-    proxy retries directly before the spool drains, the retry is the decision's first database append and applies the
-    same effects again. One denial can count twice, the clocks can be refreshed again after their debounce, and an old
-    fault hint can come back after the upstream recovered. Each of several spooled posts of one decision can do the
-    same. A retry the database already holds applies none. Rows are still stored once, and the drain applies no effects.
+  - A spooled decision the egress proxy posted is answered 202, and the clocks move then: its activity moves the
+    run's idle and agent-activity clocks to the row's time, never back. Its counts (denial, re-auth timeout), the
+    upstream fault hint and its audit sink copy move at its row's first database append: the proxy's direct retry or
+    one replica's drain. The hint follows the latest fault or recovery by row time, so a late fault leaves a cleared
+    hint alone. A drain more than 24 hours after the first append stores and applies the row again.
 
 > [!IMPORTANT]
 > **What the drain does not restore: the off-box hash series.**
@@ -1004,8 +1003,8 @@ commands are the ones in "Back them up" and "Restore them", and in
   - and the drain replays it through the RAW store recorder, deliberately not through the sink fanout (a replay into
     a still-down store has to be retryable, not re-spooled),
   - so it is never streamed a second time.
-- One exception: a row that waited in the spool under the pending key never reached the sinks.
-  - The drain streams it once, after the store takes it, with its hashes.
+- Two exceptions never reach the sinks while spooled: a row that waited under the pending key, and a decision post's row.
+  - The drain streams each once, after the store first takes it, with its hashes.
   - It arrives late and out of `seq` order, so a consumer that checks chain continuity in arrival order sees a gap, then the fill.
 - The queryable trail heals completely; the SIEM's head-hash series does not.
 - Across an outage window a SIEM holds those events unchained, and the rows they become are chained when the drain
@@ -1185,6 +1184,27 @@ commands are the ones in "Back them up" and "Restore them", and in
 - `GET /model-providers` shows each grant's end date, `client_secret_expiry` and staged secret. Operator setup warns 14 days before the date and fails once it has passed. Tokens are still requested.
 - A server older than 0.11.2 answers `400` to `stage` or `client_secret_valid_until` and does not know the promote and discard routes. Retry once every server is upgraded.
 - An older server's plain write leaves the replaced secret's dates and staged listing behind. Write the secret again from an upgraded server.
+
+### Authenticating a service grant with a key (private_key_jwt)
+
+A service grant can prove its identity to the identity provider with a signed client assertion instead of a client secret. Wardyn makes an RSA key for each grant and never shows the private half.
+
+1. Set `client_auth` to `private_key_jwt` and `client_assertion_audience` on the grant.
+2. Send `POST /api/v1/model-providers/{id}/service-grant/key` with `alg` (`PS256` for Microsoft Entra ID, whose documentation asks for it; `RS256` where the authority supports only that) and the destination fields.
+3. Register the answer's `certificate_pem` with the authority (Entra ID: Certificates & secrets > Upload certificate), or its `jwks`.
+4. Retire the old client secret.
+
+- **The audience** is the authority's issuer identifier (RFC 10070). Microsoft Entra ID's documentation uses the token endpoint URL.
+- **`client_assertion_typ`**: leave it unset to send `typ: JWT`. Set `client-authentication+jwt` where the authority wants RFC 10070's explicit type.
+- **The assertion**: `iss` and `sub` are the client id. It lives 120 seconds, and its `jti` is new on every request. Keep wardynd's clock in sync.
+- Register a grant's certificate with one authority only.
+- **Rotation**: stage a key (`POST .../service-grant/key` with `"stage": true`), register its certificate, promote it with `POST .../service-grant/secret/promote`, then remove the old certificate at the authority. `DELETE .../service-grant/secret/staged` discards a staged key.
+- The certificate's end date drives `expiry` and the setup warning. Wardyn keeps signing after it, and the authority may refuse.
+- **Switching from a secret**: token requests fail until the key is generated and registered, and running runs on the provider are refused their next token, as with any grant change. For no gap, add a second provider with the key grant and move agents to it.
+- **Upgrade and rollback**:
+  - While an older server is connected, the `private_key_jwt` method and the key route answer `503`.
+  - Before running an older server, switch every key grant back to a client secret, or remove it.
+  - An older server sends nothing for a key grant, and drops `client_assertion_audience` and `client_assertion_typ` when it saves settings.
 
 ### A service grant's token request: timing, recording and limits
 
@@ -1803,12 +1823,12 @@ erases one person's retained records by explicit scope, in one audited act
 | `mask_copies` | the masking manifests of the runs the person created, after their live attaches, SSH shells and relays are fenced |
 | `run_outputs` | the stored output of those runs (404 `run_output_erased` afterwards, on every replica and after a restart) |
 | `recordings` | their session recordings and `source: "recording"` output rows, with durable per-run fences against later writes; direct stdout and pane snapshots retain their independent `run_outputs` scope |
-| `run_tasks` | the task text, title, description and correlation ID of the runs the person created, the correlation ID, operation key and call hash of those runs' MCP call send records, the launch intents of those runs, the answers kept for their `POST /runs` idempotency keys, those runs' extra container commands, the reason and emails of the support grants the person asked for or owns, and the person's repeating schedules |
+| `run_tasks` | the task text, title, description, correlation ID, client and environment of the runs the person created, the correlation ID, operation key and call hash of those runs' MCP call send records, the launch intents of those runs, the answers kept for their `POST /runs` idempotency keys, those runs' extra container commands, the reason and emails of the support grants the person asked for or owns, and the person's repeating schedules |
 | `components` | the components the person saved, the launch intents of their runs, and what each run's snapshot of one they defined says about it; the run keeps a content-free row, which is what a revived run is checked against. A finished run's resolved policy and grants keep the hosts and secret names the run used, as for any other policy, and so do its `run.env_secret.resolve`, `run.file_secret.resolve`, `secret.read` and `run.policy.resolve` rows |
 | `run_setups` | the person's own run templates and every revision of them, the launch intents of their runs, their group template-manager grants, and their name as the author of shared templates, revisions, grants and launch presets, which stay without it |
 | `runner_pools` | the person's own user pools, deleted as their own delete would, their name on every pool row of theirs, and their stored preferences (the pool they default to, their last view); their runners stay |
 | `member_drives` | the drives the person created for themselves, each deleted with its files as their own delete would, and the macOS VM machines they kept, each deleted as their own delete would (`kept_machines` in the row's detail); a drive or machine a run still holds, or whose Mac is away, stays and fails the scope, naming it. A team drive the person made stays for its unit (`kept_team_drives`), unless they had already asked for its delete, which the scope then finishes |
-| `audit_personal_fields` | the person's audit-seal key, every generation: each sealed audit field of theirs reads `[erased]` everywhere it was copied, and the chain still verifies; the approvals they decided keep their state but lose the person's name and the reason they typed; the approvals raised in their runs lose the MCP call's operation key; while one of their runs holds two waiting approvals of one call that differ only by that key, this scope fails and a retry finishes it once either is decided or the run ends; a file download they asked for names `erased` as who asked, and while it waits no person can decide it; this scope also fails while that run holds a waiting download of the same file that already names `erased`, and a retry finishes it the same way; an identity unbind's record of them loses the name |
+| `audit_personal_fields` | the person's audit-seal key, every generation: each sealed audit field of theirs reads `[erased]` everywhere it was copied, and the chain still verifies; the approvals they decided keep their state but lose the person's name and the reason they typed; the approvals raised in their runs lose the MCP call's operation key; while one of their runs holds two waiting approvals of one call that differ only by that key, this scope fails and a retry finishes it once either is decided or the run ends; a file download they asked for names `erased` as who asked, and while it waits no person can decide it; this scope also fails while that run holds a waiting download of the same file that already names `erased`, and a retry finishes it the same way; an identity unbind's record of them loses the name; a list source's author and last changer too |
 | `credentials` | the person's stored credentials, their encryption key and provider connection-change records (also erased by `DELETE /people/{principal}/credentials`), their delegated tokens, the Azure DevOps token rows of their runs that are revoked or past their expiry, and the person's repeating schedules |
 
 - The scopes run in the order above whatever order the body lists them: the person's live consumers are fenced first,
@@ -1825,8 +1845,9 @@ erases one person's retained records by explicit scope, in one audited act
 - A team drive's files are kept by design: they belong to the drive's groups and portals, so erasing or deprovisioning a person does not remove what their agents wrote to a team drive. See "Team drives".
 - No scope reaches runners, invitations or service identities; a [purge](#what-a-purge-removes) does, but a retired
   service identity keeps its last sponsor.
+- Erasure does not revoke the person's `wdn_` API tokens; use `POST /api/v1/people/{principal}/tokens/revoke` (security tier).
 - These records keep a person's name or address after every scope, on purpose. No scope removes them, and Wardyn has no `DELETE /people/{principal}`:
-  - `agent_runs.created_by` stays on every run the person created. The scopes blank a run's task, title, description and correlation ID, not its owner, which the run's access check and its 404 for others rest on.
+  - `agent_runs.created_by` stays on every run the person created. The scopes blank a run's task, title, description, correlation ID, client and environment, not its owner, which the run's access check and its 404 for others rest on.
   - `run_support_grants.helper` stays on every grant the person asked for. `run_tasks` blanks a grant's reason and emails; its run, doors, times and end reason stay.
   - `mcp_call_sends.owner` stays on the send records of the person's runs. It is the same principal as those runs' `created_by`. `run_tasks` overwrites each record's correlation ID, operation key and call hash; its approval, run and times stay.
   - `approvals.requested_scope` stays on every approval: what was asked about, such as an MCP call's tool and arguments, a host, or a file. `audit_personal_fields` removes an MCP call's operation key from the approvals raised in the person's runs, and names `erased` instead of the person as who asked for a file download.
@@ -1855,7 +1876,7 @@ erases one person's retained records by explicit scope, in one audited act
 
 - An erasure that names more than one of `run_tasks`, `components` and `run_setups` deletes the launch intents in the first of those steps; the others report `launch_intents: 0`.
 
-- `run_tasks` clears a run's correlation ID. The audit sinks on this replica stop adding it at once, the others within 30 seconds, and copies a sink already exported follow that sink's own retention.
+- `run_tasks` clears a run's correlation ID, client and environment. The audit sinks on this replica stop adding it at once, the others within 30 seconds, and copies a sink already exported follow that sink's own retention.
 - `run_tasks` also overwrites the send records of the person's runs (`mcp_call_sends`), a send less than 24 hours old included, so a later MCP call that one of them would have answered is a new call and needs approval.
 
 - **A credential write that began before the erase never lands behind it.**
@@ -1912,8 +1933,14 @@ erases one person's retained records by explicit scope, in one audited act
     then retry the same scopes.
 
 - The Postgres fence (migration `0133_recording_erasures`) survives retention and replica/process restarts.
+- A failed recording store deletion stays owed (migration `0711_recording_erasure_pending`): retention keeps the
+  run's tombstone creator, so a retry of the `recordings` scope finds and deletes the recording.
+  The upgrade to `0711` takes a fence on a run still kept as owed. A fence whose run an older retention sweep
+  wrote with no creator cannot be found by person: delete its recording by hand.
+  Stop every older replica before the upgrade, as the chart's `Recreate` rollout does: an older replica's sweep
+  blanks the creator, and an erasure it fails records no owed deletion, even after the upgrade.
 - The filesystem store syncs its `.erased/<key>.cast` marker before deleting casts and the shared-volume `.log`
-  fallback; `<run>.lock` files retain their identities so waiting writers use the same lock.
+  fallback; `<run>.lock` keeps waiting writers on one lock; whole-run erasure tries removing it.
 - Keep these metadata files with the recording root: retention never deletes them.
 - `wardyn-rec`'s `-out-dir` delivery uses the same fence for both original filenames.
 - Its source stream is staged privately; the prepared local copy then overwrites in place under the run lock,
@@ -1973,6 +2000,7 @@ erases one person's retained records by explicit scope, in one audited act
 - It is off until `WARDYN_SCIM_TOKEN` is set, and it mounts only on a single-tenant, commercial-cloud Entra issuer.
 - A SCIM request naming a user by id answers not found for a user of another issuer or tenant; group requests ignore such a user named as a member.
 - A group `DELETE` is the one exception: before the group goes, it cuts the browser sessions and revokes the group-holding API tokens of every member it removes, a user of another issuer or tenant included. Until every cut is recorded the group stays, and the answer is a 5xx the identity provider retries. After the group is deleted, the sweeper also finishes the owed removal audit row of such a member; it cuts no session and revokes no token.
+- A group read (`GET /scim/v2/Groups/{id}`, a filtered list, and the answer to a group change) lists only the members of its own issuer and tenant. The group itself is still found, listed and renamed by any issuer's endpoint, and on a deployment whose SCIM issuer or tenant changed, or that shares its database, a group `DELETE` removes the other issuer's members too.
 - `GET /scim/status` lists only the people of its own SCIM issuer and tenant, and never a person an issuer portal introduced: that person's stuck steps are on [the portal's own status view](operations/api-tokens.md#suspend-reactivate-and-purge-a-portals-person). The same scope holds for a group removal: when the sweeper retries the owed audit row of a member of another issuer or tenant, after the group is gone, a failure it records is not listed here.
 - A group lookup by `displayName` compares the whole name, spaces included, ignoring case. One that matches more than 100 groups answers 400 `tooMany` rather than a list that claims to be complete; narrow it by `externalId`.
 - A group `PATCH` whose earlier member operation failed answers that failure first, as a 5xx the identity provider retries. A member add that reaches a group being deleted answers 404 only when nothing earlier failed.
@@ -2822,7 +2850,7 @@ Moved to [integrations.md](operations/integrations.md#integrations).
   unanswered one. A terminal or port forward takes no input meanwhile.
 - Set the budget with `"sessions": {"unconfirmed_budget_s": N}` in `PUT /site-config`. N is 0 to 120 seconds; the default is 30. With 0 a session ends at the first check that gets no answer;
   an owner's SSH connection, which before 0.10.4 never closed on one, now does too. Each wardynd reads the setting at most once a minute; a session keeps the budget it started
-  with.
+  with. A wardynd that has not yet had a read answer uses 0 until one does.
 - So a database outage ends an open session about 30 seconds plus the budget after its last good check: about 60
   seconds by default, 155 at 120. A terminal closes in a way the console reconnects on; a desktop viewer
   retries. An inbound stream also keeps its own 30-second grace since its last good check.
@@ -2907,8 +2935,8 @@ wardyn secret set upstream-proxy-url          # paste the full, credentialed URL
 
 A URL held in a secret is checked at
 DISPATCH instead, because no write-time validator can see inside the secret.
-It is dropped there with an audited reason (`unloadable-upstream-url`, a
-`run.upstream_proxy.resolve` failure) and the run falls back to direct egress rather than being delivered.
+It is refused there with an audited reason (`unloadable-upstream-url`, a
+`run.upstream_proxy.resolve` failure) and the run does not start, rather than being delivered.
 A URL refused only for its host's spelling, such as `http://010.0.0.1:3128`, is the exception: it is delivered with the reason `upstream-url-host-refused`.
 The run's proxy refuses its config, naming the entry, and the run does not start rather than go around the proxy you named.
 
@@ -2921,6 +2949,7 @@ The run's proxy refuses its config, naming the entry, and the run does not start
   - In Squid, add the ports to `acl SSL_ports port ...` (for example `acl SSL_ports port 80`), or allow `CONNECT` for those ports in a separate `acl`.
 - The hop from wardyn-proxy to your corporate proxy is a plaintext CONNECT + `Proxy-Authorization` header; an `https://` URL would need a TLS wrap the sidecar doesn't do, or would leak that Basic credential in cleartext.
 - Dispatch applies the same gate (`resolveUpstreamProxyURL`, [`internal/api/runs_bedrock.go`](../internal/api/runs_bedrock.go)), and a secret referenced via `upstream_proxy_secret_ref` carries the same restriction — store the plain `http://` proxy URL in the secret even when it embeds a credential.
+- When a configured upstream proxy cannot be resolved at dispatch or revive (a secret that cannot be read or does not exist, a reserved secret name, no secret store, or a value that is not a loadable `http://` URL), the run is not started and the revive is refused with `upstream_proxy_unresolved`. Clear `upstream_proxy_url` and `upstream_proxy_secret_ref` to run with direct egress.
 
 ### Upstream proxy: the bypass list (`upstream_proxy_no_proxy`)
 
@@ -3025,8 +3054,9 @@ Three things in a run's audit trail say which hop its connections took and why o
   - `in_effect: false` with `reason: no-network` (outcome `success`) means a No network run, which never uses one.
   - `in_effect: false` with `reason: not-sent-to-runner` (outcome `success`) means a run on a person's runner, never sent the organisation's upstream; a Docker runner's `--upstream-proxy` shows as the proxy's `builtin:upstream-proxy` row.
     - The organisation-side proxy for its `via_org` destinations writes its own row each time it is built (`in_effect: true` when the site's upstream resolves), then a `builtin:upstream-proxy` row.
-  - `in_effect: false` with outcome `failure` means the run's egress is direct although it may not have been meant to be.
-    - `site-config-read-error` says the site config could not be read, so whether an upstream is configured is unknown; `unsupported-scheme`, `unloadable-upstream-url`, `reserved-secret-name`, `no-secret-store` and `secret-not-found` say one was configured and was dropped.
+  - `in_effect: false` with outcome `failure` means the site names an upstream proxy that could not be resolved, so the run does not go ahead: a dispatch fails the run (a `run.dispatch` failure row with reason `upstream_proxy_unresolved`) and a revive is refused with that reason.
+    - `site-config-read-error` says the site config could not be read, so whether an upstream is configured is unknown; `secret-read-failed` (the store was unavailable, the value did not decrypt, or the read was cancelled), `secret-not-found`, `reserved-secret-name`, `no-secret-store`, `unsupported-scheme` and `unloadable-upstream-url` say one was configured and could not be used.
+    - Fix the upstream proxy URL, or its secret, in Site settings, then start or revive the run again.
     - `upstream-url-host-refused` is the exception: the URL was delivered, not dropped. A proxy given it refuses its config, so a dispatched run does not start and a revive is refused.
   - `in_effect` says what the run was given.
   - Which hop carried one connection is `via`.
@@ -3334,6 +3364,15 @@ The residuals an operator should plan for:
   - So `deny_paths: ["Makefile"]` on a GitLab PAT refuses every push to a repo that has a Makefile.
   - See "What the rules see, and what they do not" in [docs/POLICIES.md](POLICIES.md#push_rules--pushrulesspec).
 
+### How the proxy caches DNS answers
+
+- The run's proxy keeps each host's answer from its last successful lookup for a flat 30 seconds, whatever the record's TTL. The resolver the proxy uses does not report record TTLs, so a record that changes sooner is not seen until the 30 seconds end.
+- Every use of an answer, cached or fresh, goes through the same [IP guard](../threatmodel/THREAT-MODEL.md#42-the-unconditional-ip-guard-and-its-two-admin-authored-exceptions), so the cache saves the lookup and never admits an address the guard refuses.
+- A failed or empty lookup is never kept.
+- When a dial tries every address of a host and none opens, the proxy drops that host's answer and the next request looks it up again. It keeps the answer when the sandbox cancelled or disconnected or its own deadline ran out, and when an earlier address failed but a later one opened. A dead address can then be tried again for up to 30 seconds.
+- The cache holds at most 4096 hosts. Past that it is emptied and starts again.
+- One lookup is bounded at 10 seconds. The proxy's start-up lookup of the control-plane host has the same bound and is not cached; if it fails or times out, the proxy starts without that exclusion and refuses the internal-host lift and the redirect trust for an exact literal IP for every address (see Internal hosts, below).
+
 ### Internal hosts
 
 - The proxy's unconditional private/loopback/link-local/metadata/CGNAT/NAT64 [IP guard](../threatmodel/THREAT-MODEL.md#42-the-unconditional-ip-guard-and-its-two-admin-authored-exceptions) (`isBlockedIP`/`VetHost`, [`internal/egress/proxy/policy.go`](../internal/egress/proxy/policy.go)) denies a literal or resolved private-range address *regardless of policy* — the SSRF/ DNS-rebinding defense L2 exists for.
@@ -3472,7 +3511,8 @@ The residuals an operator should plan for:
 - There is no shared AWS session: since 0.8 the agent roster carries no model credential, and the upgrade converted a `per_user` or `shared` `bedrock_sso` roster row into such a provider (migration `0100_model_provider_conversion`; see the [CHANGELOG](../CHANGELOG.md)).
 - **How somebody signs in.**
   - They open Getting Started (or the New Run screen) and choose the provider's sign-in.
-  - Wardyn launches a throwaway container-login sandbox: default-deny egress pinned to the AWS SSO endpoints, a 30-minute idle cap, no workspace, no repo, no credential mounts, never recorded.
+  - By default `wardynd` runs the sign-in itself, with no sandbox ([below](#an-aws-sign-in-without-a-sandbox-wardyn_aws_signinserver)). The rest of this section is the sign-in sandbox that `WARDYN_AWS_SIGNIN=sandbox` keeps.
+  - With `WARDYN_AWS_SIGNIN=sandbox`, Wardyn launches a throwaway container-login sandbox: default-deny egress pinned to the AWS SSO endpoints, a 30-minute idle cap, no workspace, no repo, no credential mounts, never recorded.
   - The sandbox prints a device code; they finish the sign-in in their own browser.
   - If they are not already signed in to the AWS portal, the portal's sign-in redirect drops the `?user_code=` and lands on the portal home. They open the verification link a second time.
   - The route (`POST /model-providers/{id}/sign-in`, no body) admits anyone who may launch an agent the provider serves and is granted the provider — admins included, each capturing their OWN session.
@@ -3526,7 +3566,7 @@ The residuals an operator should plan for:
   - The first thing the new image prints is that announcement, before its own prep wait, so on a current image the console never types and a second sign-in is never started over a running one.
   - If you pin agent images, pull the 0.7.6 aws-sso image at the same upgrade.
 - **The launch answers before the sandbox is up.**
-  - Since 0.7.4 `POST /model-providers/{id}/sign-in` returns `{run_id, state: "PENDING"}` as soon as the run row exists and the launch is stamped; the pane then polls the run and attaches once it is RUNNING.
+  - With `WARDYN_AWS_SIGNIN=sandbox`, `POST /model-providers/{id}/sign-in` returns `{run_id, state: "PENDING"}` as soon as the run row exists and the launch is stamped; the pane then polls the run and attaches once it is RUNNING.
   - The reason is that a **first start may need to pull the image**: that pull, plus (on Kubernetes) the network-policy canary, can exceed the console's own request deadline.
   - It is not specific to an upgrade.
   - A first install pulls too, and a host that already has the image pulls nothing — which is why the console's own waiting copy hedges the same way.
@@ -3585,6 +3625,14 @@ The residuals an operator should plan for:
   - Revoking the session at the IdP ends it too.
   - IAM Identity Center is the system of record, so terminating their Identity Center session (or removing their assignment) stops the refresh token redeeming and their console reads *sign in again* — the offboarding step.
   - The session also dies with its OIDC client registration.
+
+#### An AWS sign-in without a sandbox (`WARDYN_AWS_SIGNIN=server`)
+
+- By default (`WARDYN_AWS_SIGNIN=server`, [ENV.md](ENV.md#wardyn_aws_signin)), an AWS sign-in for a `bedrock_sso` provider or an AWS CLI component starts no sandbox. `wardynd` requests the device code from AWS IAM Identity Center itself, the person approves it in their own browser, and AWS returns the session to `wardynd`, which stores it in that person's own secret namespace as the sandbox sign-in does. The default is `server`; `WARDYN_AWS_SIGNIN=sandbox` keeps the sign-in sandbox until 0.13.0. A Claude sign-in keeps its sandbox on either value.
+- It is a device-code sign-in, as the sandbox sign-in is: whoever approves the code signs the session in, so a person approves only a code they started.
+- Wardyn stores the person's AWS session (access token, refresh token and client registration) and renews it. At AWS that session can reach every account and role assigned to the person; the limit to one account and role is Wardyn's own: the provider's pin, or the pair the person chooses from the list AWS returns when the provider pins none. Wardyn cannot end the session at AWS, and role credentials already issued last up to 12 hours.
+- `wardynd` itself must reach `oidc.<region>.amazonaws.com` and `portal.sso.<region>.amazonaws.com` on port 443, through `WARDYN_DAEMON_PROXY_URL` where one is set. Operator setup shows an `aws_signin_reach` row for each, with `via_proxy` (the probe goes through a proxy), `latency_ms` once the host answered and `in_use`; a region only disabled providers name is listed with `in_use: false` and is not checked; `GET /api/v1/setup/status?recheck=aws_signin` probes again, at most once per 10 seconds per host. Fix a failed row, or set `WARDYN_AWS_SIGNIN=sandbox`.
+- The routes, `wardyn provider sign-in <id>` and `wardyn provider sign-in --component <id>` are in [sdk.md](sdk.md#an-aws-sign-in-run-by-wardynd). The audit rows are the sandbox sign-in's own (`harness.login.start`, `harness.credential.capture`, `harness.credential.refuse`), written by `wardynd` with a `sign_in_id` and no run ([AUDIT-ACTIONS.md](AUDIT-ACTIONS.md)). A run held for a re-sign-in is released by the person's next server sign-in, as by a sandbox one.
 
 #### How long an AWS sign-in lasts
 
@@ -4383,6 +4431,8 @@ Moved, with the sections that followed it here, to [secrets-and-keys.md](operati
 
 The steps a single release needs are in [CHANGELOG.md](../CHANGELOG.md), under that release's "Before you upgrade".
 
+The 0.10 line is end-of-life and gets no further fixes, security fixes included. Upgrade a 0.10 install to 0.11.2 or later.
+
 > [!IMPORTANT]
 > **Upgrading to 0.9 removes three compatibility behaviours.**
 
@@ -4487,6 +4537,14 @@ docker compose -f deploy/compose/docker-compose.yaml up -d wardynd
   old binary never accepts a cookie the new one refuses, only the reverse — but
   plan the window.
 - `--wait` (below) is what keeps it short.
+
+### Upgrading to 0.12.0: Key Vault pinned versions
+
+- Stop every older replica first; the chart's `Recreate` strategy does.
+- Each Key Vault credential moves to a new Key Vault name at its first save under 0.12.0, and an automatic token renewal counts. This move soft-deletes the old name and never purges it, even with `WARDYN_AZURE_KV_PURGE=auto`; the vault purges it when its retention ends.
+- A day after upgrading, run `wardynd -reconcile`. It lists each old name soft-deleted this way, with the days until the vault purges it. It also lists any old name left in place because its removal was skipped or failed, and then exits non-zero. Once a second run lists the same name, delete it in Key Vault without purging it.
+- For an erasure request, also purge in Key Vault each old name `wardynd -reconcile` lists for that person: a later delete or erase purges only the credential's current name.
+- To roll back by restoring a pre-upgrade database dump, see secrets-and-keys.md: recover the old names in Key Vault first, within the vault's retention.
 
 ### Upgrading to 0.11.1: repeating schedules
 
@@ -4834,7 +4892,7 @@ image digests in `wardyn.env`, not a re-run of anything
 - `0446` (`0446_governance_domain_reasons`) adds `domain_reasons` (JSONB, not null, default `{}`) to `governance_units` (`0208`'s table) and `governance_boundary` (`0200`'s table): the written reason for each wildcard or shared-host allowlist entry, keyed by the entry. A column on an existing table needs no grants. Every existing entry has no reason and keeps working ([reasons](POLICIES.md#allowed_domains)). Upgrade note: a held unit or boundary change that was waiting at upgrade and adds a wildcard or shared-host entry is refused when approved (`domain_reason_required`). Propose it again with a reason.
 - `0447` (`0447_run_launch_governed`) adds the nullable `agent_runs.launch_governed` (`0001`'s table): whether a run's launch was governed, written by the launch and again by a queued run's start. NULL on every run created before it, which the owner checks read as a launch outside governance only for an operator-owned run or one with no unit. No grant changes.
 - `0448` (`0448_assistant_token_kind`) admits `assistant` in `api_tokens.kind`'s CHECK (`0239`'s list) and lets an `assistant` token, like an `api` one, carry no CLI session (`api_tokens_cli_session_kind`); no row or grant changes.
-- `0449` (`0449_egress_list_sources`) creates `egress_list_credentials`, `egress_list_sources` and `egress_list_bindings`: the list sources Wardyn fetches an allowlist or denylist from, the knob of each unit or of the boundary each one keeps, and the credential versions an Azure DevOps source reads with. It adds `list_stamps` (JSONB, not null, default `{}`) to `governance_units` and `governance_boundary`: the source and revision each bound knob holds. The migration grants `SELECT, INSERT, UPDATE, DELETE` on the three tables to every role that was granted `UPDATE` on `governance_units`, other than its owner; an app role outside those needs the same grant by hand on a split-role install, and until then the `/governance/list-sources` routes fail, `GET /governance` answers 500, the credential mask pass logs a warning each minute, and `wardyn_egress_list_sources_failing` is absent from `/metrics`. A source's `created_by` and `updated_by`, and a credential version's `created_by` kept as history, are not in the person-erasure scope, as `governance_units.created_by` is not. The task page is [operations/egress-list-sources.md](operations/egress-list-sources.md).
+- `0449` (`0449_egress_list_sources`) creates `egress_list_credentials`, `egress_list_sources` and `egress_list_bindings`: the list sources Wardyn fetches an allowlist or denylist from, the knob of each unit or of the boundary each one keeps, and the credential versions an Azure DevOps source reads with. It adds `list_stamps` (JSONB, not null, default `{}`) to `governance_units` and `governance_boundary`: the source and revision each bound knob holds. The migration grants `SELECT, INSERT, UPDATE, DELETE` on the three tables to every role that was granted `UPDATE` on `governance_units`, other than its owner; an app role outside those needs the same grant by hand on a split-role install, and until then the `/governance/list-sources` routes fail, `GET /governance` answers 500, the credential mask pass logs a warning each minute, and `wardyn_egress_list_sources_failing` is absent from `/metrics`. Erasure blanks a source's `created_by` and `updated_by` naming the person; a credential version's `created_by` stays. The task page is [operations/egress-list-sources.md](operations/egress-list-sources.md).
 - `0450` (`0450_egress_list_source_writes`) adds `put` to the `op` CHECK of `governance_changes` (`0126`'s table), which no existing row can fail, and creates a trigger on `governance_units` and one on `governance_boundary` that refuses a write changing a knob an egress list source keeps (a `check_violation` named `egress_list_bound_knob`). The list's own commit passes. It catches a writer that does not know about list sources, such as a replica of an older release during a rolling upgrade or after a rollback. No table is new and no grant changes.
 - `0451` (`0451_runner_labels`) creates `runner_labels`: each runner's labels by source, `runner_asserted` (proposed at registration) or `operator` (confirmed by a security operator). It grants `SELECT, INSERT, UPDATE, DELETE` on it to every role that holds `UPDATE` on `runners`, other than that table's owner. A downgrade stops reading it.
 - `0452` (`0452_runner_drains`) creates `runner_drains`: one row for each registered runner an administrator drained (who, when and why). A drained runner takes no new sandbox; its running runs go on. The migration grants `SELECT, INSERT, DELETE` on it to every role granted `UPDATE` on `runners`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants it by hand; until then no run can be placed on a registered runner, the runner lists and a runner's detail answer 500, a lost run's revive answers 503, and a drain cannot be set. A downgrade stops reading the table.
@@ -4856,6 +4914,23 @@ image digests in `wardyn.env`, not a re-run of anything
 - `0468` (`0468_run_outputs_fills_stdout`) adds `run_outputs.fills_stdout` (`0122`'s table), boolean, not null, default false: true on a recording row that filled a run's incomplete direct stdout, or replaced one that did. A complete stdout capture that lands later replaces only such a row. Every existing row reads false, and no row is rewritten. No grant changes.
 - `0469` (`0469_shared_secret_valid_until`) adds the nullable `secrets.advisory_valid_until`, which the expiry sweep never reads; no grant changes. Task page: [operations/shared-secret-valid-until.md](operations/shared-secret-valid-until.md).
 - `0470` (`0470_service_token_expiry_notice`) adds `api_tokens.expiry_warned_at` (`0045`'s table), nullable, and creates `service_token_notifications`, the sponsor notice outbox; grants `SELECT, INSERT, UPDATE, DELETE` on it to every role granted `UPDATE` on `api_tokens`, other than its owner. Without the grant, once a channel sets `service_token_expiring` the expiry sweep cannot queue the sponsor notice, so its transaction fails and no token is warned. No row is rewritten.
+- `0600` (`0600_service_identity_controller`) adds `service_identities.controller`, not null and `false` for every existing row; it is set at create and never changes. A rollback to an older 0.11 binary needs `WARDYN_ALLOW_UNKNOWN_MIGRATIONS=true`, and every identity controller retired or suspended first. See [identity controllers](operations/api-tokens.md#identity-controllers).
+- `0700` (`0700_run_pod_adoptions`) creates `run_pod_adoptions`: the terms of a run that adopts a pod Wardyn released, one row per such run, binding one pod; it grants `SELECT, INSERT, UPDATE, DELETE` to every role granted `UPDATE` on `agent_runs`, other than its owner. Without it a run that adopts a pod cannot be stored.
+- `0701` (`0701_run_window_leases`) creates `run_window_leases`: the one open Mac or local window of a run under `WARDYN_HA`, its grant, surface, replica and lease expiry, deleted with its run; it grants `SELECT, INSERT, UPDATE, DELETE` to the roles that write `run_attach_leases`.
+- `0702` (`0702_run_mcp_tool_digests`) creates `run_mcp_tool_digests`: the first descriptor digest a run's proxy saw for each tool of each of its MCP servers, with the tool's name kept only as its SHA-256, deleted with its run; it keeps at most 512 rows for each server of a run and 4096 for a run; it grants `SELECT, INSERT, UPDATE, DELETE` to every role granted `UPDATE` on `agent_runs`, other than that table's owner.
+- `0703` (`0703_inbound_api_runs`) adds `inbound_trusts.scope` (`inbound` or `api_runs`) and `agent_runs.created_via_trust` (`0001`'s table), and lets `api_tokens` (`0045`'s table) hold `api_runs` tokens. It creates `inbound_exchange_replays` and grants it to every role granted `UPDATE` on `agent_runs`, other than its owner.
+- `0704` (`0704_child_runs`) adds `agent_runs.parent_run_id`, `root_run_id` and `child_depth` (`0001`'s table), a run's place in a tree of child runs, with a check that all three are set together and that a tree is at most three runs deep below its first run. It creates `run_tree_model_tokens`: the model tokens every run of a tree has stored, kept on the tree's first run and deleted with it. It grants that table to every role granted `UPDATE` on `agent_runs`, other than its owner.
+- `0705` (`0705_agent_runs_client_environment`) adds `agent_runs.client` and `agent_runs.environment` (`0001`'s table): the client and environment a run's launcher declared, empty on every existing row; no grant changes.
+- `0706` (`0706_service_identity_sponsors`) creates `service_identity_sponsors`, the people who sponsor a service identity beside its sponsor, each kept only while the identity's sponsor is unchanged, and grants it to every role granted `UPDATE` on `service_identities`, other than its owner. It adds `service_identities.primary_since` (`0157`'s table), and `api_tokens.sponsor` and `sponsor_since` (`0045`'s table) with a check that the two are set together.
+- `0707` (`0707_run_tree_root_max_tokens`) adds `run_tree_model_tokens.root_max_tokens` (`0704`'s table), nullable: the token budget of a tree's first run, kept when its first child run starts, so the tree's hold still knows it once that run has ended. It is null for every existing row.
+- `0708` (`0708_governance_membership_change_id`) adds `governance_memberships.change_id` (`0207`'s table), nullable: the governance change that wrote an elevation, so its expiry event names that approval. It is null for every existing row.
+- `0709` (`0709_endpoint_oidc_spent_states`) creates `endpoint_oidc_spent_states`: the hex SHA-256 of each model-provider endpoint sign-in state that a callback has used, with the time its attempt expires, so a state is used once on every replica and across restarts. A later callback deletes rows expired for an hour. It grants the table to every role granted `UPDATE` on `agent_runs`, other than its owner.
+- `0710` (`0710_desktop_vm_resuming`) adds `desktop_vm_sign_ins.resuming_at` (`0230`'s table), nullable and null for every existing row: set before the guest is asked to continue a paused agent and cleared with the pause mark. A row that keeps it reports the pause as unconfirmed, and a pause stops the guest again before it answers paused. No privilege is granted: the app role already writes the table.
+- `0711` (`0711_recording_erasure_pending`) creates `recording_erasure_pending`: a run whose recordings an erasure fenced but has not yet deleted, until the deletion succeeds; the retention sweep keeps that run's tombstone creator meanwhile. It adds a row for every existing fence on a run still kept, so an erasure finished before the upgrade keeps that tombstone's creator until the person's recordings are erased again. It grants `SELECT, INSERT, DELETE` on it to every role granted `UPDATE` on `agent_runs`, other than its owner.
+- `0712` (`0712_agent_runs_teardown_owed`) adds `agent_runs.teardown_owed_at`, nullable: set just before a service identity's suspension, hand-over or retirement kills a run and cleared once that run's teardown is confirmed, so a repeated suspension or retirement finds a killed run whose teardown failed and finishes it before answering success. A repeated hand-over moves nothing and ends nothing, so after one reports runs not ended, suspend the identity. The migration also marks a service identity's killed run whose teardown an earlier release left unfinished: its sandbox not confirmed stopped, a revoke still owed, a proxy config left or a failed last `run.kill` row. A mark clears when that identity's runs are next ended (a suspension, retirement or hand-over ends them all; removing a sponsor ends only a run that sponsor started, once the sponsor is deactivated or their session was cut since the run began), and the run-history retention sweep keeps a marked run until then. To find them, run `SELECT created_by, id, state FROM agent_runs WHERE teardown_owed_at IS NOT NULL`. For a marked `KILLED` run, `POST /runs/{id}/kill` tears it down again without touching the identity's other runs, and answers `500` while a step still fails; it leaves the mark. A marked run that is still live gets its first kill from that call, and one that ended any other way refuses it with `409`. To clear the marks, suspend a suspended identity again, or `DELETE` a retired one again. Suspending an identity that is still active also ends all its live runs, so do that in a quiet window and resume it after. Until it clears, a mark keeps the run's row from retention, and the identity's next suspension, retirement or hand-over includes the run in its pass: it tears a `KILLED` run down again and clears the mark of one that ended on its own. A run on a revoked runner is sent no stop: Wardyn cannot reach a revoked runner, which contains its own sandboxes once it learns of the revocation. A run an older replica fails to tear down during the rollout is not marked. Stop it with `POST /runs/{id}/kill`. No privilege is granted: the app role already writes the table.
+- `0713` (`0713_run_recording_seals`) creates `run_recording_seals`: the part a run's recorder marked as the last of its cast (null while the cast is open), and an epoch that every seal, and every opening of the cast, replaces. It adds `run_outputs.recording_seal`, nullable and null for every existing row: the epoch recording-derived output was read under. It grants `SELECT, INSERT, UPDATE, DELETE` on the new table to every role granted `UPDATE` on `agent_runs`, other than its owner. It was changed in place during 0.12.0 development: a development database whose `run_recording_seals` has `sealed_at` and no `epoch` applied the earlier form, unchecked at boot, and must be recreated.
+- `0714` (`0714_secrets_pinned_version`) adds the nullable `secrets.pinned_version` and the `secrets_clear_stale_pin` trigger, which clears it when an older release rewrites the row; no grant changes.
+- `0715` (`0715_run_tree_ledger_reconcile`) raises each `run_tree_model_tokens` row (`0704`'s table) to the tokens of every usage row its tree's runs keep, and sets `exhausted` when any of them is uncounted or partial. It never lowers a row and adds or removes none; it is re-runnable, and makes no grant changes.
 - `0436` (`0436_user_type_incarnation`) adds `user_types.incarnation` (`0071`'s table), not null with a fresh `gen_random_uuid()` default, so every existing row gets its own value as the column is added: it marks one making of a type, which an edit never changes, so a token exchange can tell a type deleted and made again at the same id from the one it chose. No grant changes.
 - `0441` (`0441_retired_governance_units`) creates `retired_governance_units` (`unit_id` primary key, `retired_at`): a unit delete records the id there in its own transaction, under the profile graph lock, and no unit is made at a recorded id again, so a run, a saved schedule's request or a pool use policy that still names a deleted unit is never governed by a new one. Ids of units deleted before it are still refused while something names them. Every role that was granted `DELETE` on the governance profiles table, other than its owner, gets `SELECT` and `INSERT` on the new table. Additive and idempotent.
 - `0442` (`0442_run_pause_revoke`) creates `run_pause_revokes` (one row for each stopped pause of a run whose credentials were revoked: when the run token lineage was cut, how it was revoked, how many run-scoped approvals the pause ended), `run_pause_revoked_jtis` (each credential id the pause revoked, with its kind and target-side revoke state) and `run_pause_owed_events` (the `approval.expire` audit event owed for each approval the pause ended). No credential value is stored. Each is deleted with its run. It grants `SELECT, INSERT, UPDATE` on all three to every role granted `UPDATE` on `agent_runs`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants the three tables by hand.
@@ -6567,6 +6642,11 @@ What the switch needs, and refuses to render or boot without:
       `GET /runs/{id}/attach/holder` names a holder on another replica.
     - The attach-mode
       frame a client receives still names only a holder in the same replica.
+  - **the window input slot** — a lease row per run (`run_window_leases`, six seconds,
+    renewed every two), only with `WARDYN_HA`.
+    - Opening a Mac or local window claims it; every replica's browser desktop with control
+      of the run ends within 3 seconds, and a replica that cannot read the row for 2 seconds
+      ends its own.
   - **run events and kills** — each replica announces its run events and kills over
     `NOTIFY wardyn_live` (one dedicated connection per replica, outside
     `pool_max_conns`).

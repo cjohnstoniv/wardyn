@@ -24,6 +24,7 @@ func TestAuditUnitGovernanceArmQueryPG(t *testing.T) {
 	ctx := context.Background()
 	pg := store.NewPG(pool)
 	u1, u2, other := uuid.New(), uuid.New(), uuid.New()
+	persistUnitRows(t, ctx, pool, u1)
 	run := newRun(types.RunRunning)
 	run.UnitID = &u1
 	runID := persistRun(t, ctx, pool, run).ID

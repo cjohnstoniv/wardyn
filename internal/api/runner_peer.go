@@ -217,11 +217,9 @@ func (s *Server) peerHolderAnswer(runnerID uuid.UUID, method string) func(ctx co
 		if run.RunnerID == nil || *run.RunnerID != runnerID {
 			return nil, errRunnerNotReady // a pin names one runner: a lease for another's run is never sent on it
 		}
-		renewed, err := s.leaseSendable(ctx, st, run)
-		if err != nil {
-			return nil, err
-		}
-		return nil, s.sendRunnerLeaseHere(ctx, run, a.Generation, renewed)
+		// Judged, formed and sent in the run's lease-send turn, from the run as it stands then: an answer held up
+		// behind a newer lease, or past a take-back of its generation, never replaces that lease (sendRunnerLeaseHere).
+		return nil, s.sendRunnerLeaseHere(ctx, st, run, runnerID, a.Generation)
 	}
 }
 

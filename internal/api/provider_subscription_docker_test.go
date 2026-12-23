@@ -191,7 +191,7 @@ func requireDockerAndPGSecrets(t *testing.T) *pgsecrets.Store {
 		t.Fatalf("migrate: %v", err)
 	}
 	t.Cleanup(pool.Close)
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatalf("generate age identity: %v", err)
 	}
@@ -405,7 +405,8 @@ func startSubfakeVendor(t *testing.T, cli *dockerclient.Client, bin string) (id,
 }
 
 // publishedPort is the host port Docker chose for the container's port p, published with no host port so
-// the port is picked at Docker's own bind and no other process can hold it first.
+// the port is picked at Docker's own bind and no other process can hold it first. It is 0 for a container
+// that has already exited, which publishes none: a proxy refused at startup exits before it can be read.
 func publishedPort(ctx context.Context, t *testing.T, cli *dockerclient.Client, id string, p network.Port) int {
 	t.Helper()
 	insp, err := cli.ContainerInspect(ctx, id, dockerclient.ContainerInspectOptions{})
@@ -418,6 +419,9 @@ func publishedPort(ctx context.Context, t *testing.T, cli *dockerclient.Client, 
 				return n
 			}
 		}
+	}
+	if insp.Container.State != nil && !insp.Container.State.Running {
+		return 0
 	}
 	t.Fatalf("container %s publishes no host port for %s", id, p)
 	return 0

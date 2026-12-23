@@ -1,6 +1,7 @@
-# Permissive, distribution-safe SPDX identifiers — the SINGLE allowlist, read by BOTH the Go
-# gate (`make licenses`) and the UI gate (`make npm-license`). Two lists that must agree will
-# drift; one cannot.
+# Distribution-safe SPDX identifiers: permissive ones, plus MPL-2.0 (file-level copyleft) and
+# three notice ids, each allowed only for the one UI package the scoped entries at the end name.
+# This is the SINGLE allowlist, read by BOTH the Go gate (`make licenses`) and the UI gate
+# (`make npm-license`). Two lists that must agree will drift; one cannot.
 #
 # Enumerate ids. Do NOT add wildcards: a bare `BSD` token is an unversioned, legally ambiguous
 # declaration, and `BSD-*` admits BSD-4-Clause (advertising clause) and BSD-Protection

@@ -84,6 +84,9 @@ func shownModelPick(m string) string {
 // stepModelPick refuses, at every door, a model pick the run's chosen provider does not list. The
 // preview leaves an unpinned provider choice open, and so says nothing about a pick it cannot judge.
 func (s *Server) stepModelPick(f *runFold, _ *foldRecorder) bool {
+	if isAdoptedRun(*f.req) {
+		return true // no model is picked for a pod Wardyn does not start
+	}
 	pick := strings.TrimSpace(f.req.Model)
 	if pick == "" {
 		return true
@@ -104,6 +107,8 @@ func (s *Server) stepModelPick(f *runFold, _ *foldRecorder) bool {
 // or the vendor's own host when the provider sends to it, cut to its scheme, host and port. The proxy
 // holds one list per host and port, so two harnesses of one provider on two paths of its host write one
 // entry, not two the proxy would refuse as naming one address; a host on two ports stays two.
+// One origin is one provider per run, enforced by laneConflict (it compares the bare host, so a port or scheme
+// never makes a second provider's lane a distinct one): the maps keyed by this address never hold two providers.
 func providerModelKey(l providerKeyLane) string {
 	raw := cmp.Or(l.upstream, "https://"+l.vendorHost)
 	u, err := url.Parse(raw)

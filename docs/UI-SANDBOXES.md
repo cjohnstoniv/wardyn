@@ -84,7 +84,13 @@
 - Only those apps and the sign-in display (`_signin`) are filtered. A desktop declared under another name without the
   kind relays unfiltered, so declare the kind on it, or on the ceiling's entry for it (a policy under that ceiling
   keeps the kind).
-- An SSH port forward to the VNC port is outside the relay. A ceiling that blocks copy out should list its `ui_apps`:
+- The shipped `novnc` launcher binds the port the policy declares (`WARDYN_UI_PORT`) and no other TCP port.
+  x11vnc is reached through a unix socket, so a second app on 6080 or 5900 finds nothing there, unless something in the
+  sandbox listens there.
+- The declared port needs this server, which passes it, and this image's launcher, which binds it. An older launcher
+  (0.12.0-rc.1's or earlier, or a derived image carrying its own) keeps serving 6080 and TCP 5900. This image under
+  an 0.12.0-rc.1 server, which passes no port, serves 6080 but no TCP 5900.
+- An SSH port forward to the desktop's declared port is outside the relay (it needs the SSH grant). A ceiling that blocks copy out should list its `ui_apps`:
   a policy under a ceiling with no list may declare any app.
 - The desktop page comes from the sandbox, so these rules stop ordinary copy and paste; they are not a boundary against
   a run built to get data out.
@@ -205,6 +211,7 @@
   masked cause. The destination is `host:port`, `model provider "<name>"` where the run's providers map deployments, or `the configured model gateway`; an address is never shown; `rule_source` matches the audit row. An audit refusal
   (`audit_record_too_large`, `audit_spool_unavailable`) reads
   `wardyn: <reason>: <sentence>`.
+- On a run this server started, `audit_spool_unavailable` also answers a `503` with `Retry-After: 1` when Wardyn did not keep a request's record. This holds for an added credential, a method other than GET, HEAD or OPTIONS, an approval release, or a tunnel the proxy cannot read. Other rows stay best-effort.
 - `X-Wardyn-Reason` carries the reason; so does the OpenAI `error.code`.
 - Any other plain host whose upstream certificate the proxy does not trust stays a plain-text `502`, with `X-Wardyn-Reason: tls_untrusted`; other failed upstream legs carry no such header.
 - A brokered route answers in its own vendor's shape; an AWS host in the AWS one.
@@ -227,9 +234,13 @@
 | `audit_spool_unavailable` | 503 `api_error` | 503 `ServiceUnavailableException` |
 | `gateway_access_cut` | 403 `permission_error` | 403 `AccessDeniedException` |
 | `gateway_component_cut` | 403 `permission_error` | 403 `AccessDeniedException` |
+| `budget_exhausted` | 403 `permission_error` | 403 `AccessDeniedException` |
+| `budget_rate_limited` | 429 `rate_limit_error`, with `Retry-After` | 429 `ThrottlingException` |
 
 - `gateway_access_cut`: the portal that started the run was revoked with `cut_in_flight=true`, so the run's gateway calls stop for good. The cut lands within half the token lifetime while the control plane is reachable, and up to the token's expiry if it is not. Requests already forwarded and open streams run to completion. Start a new run.
 - `gateway_component_cut`: a component the run carries was withdrawn from its owner, deleted, or pinned to a unit the run is not in, so the run's MCP servers get no gateway token. It holds until that changes; the proxy asks again on its own.
+- `budget_exhausted`: the run has spent the model tokens its governance profile allows, or an earlier answer could not be counted (for example a stream cut before its usage arrived). Calls already sent finish; every later model call is refused. Start a new run.
+- `budget_rate_limited`: the run is over the model calls per minute its governance profile allows. SDKs wait for `Retry-After` and retry.
 
 ## Extensions are not installable by default
 
@@ -617,14 +628,14 @@ A preview opens a port a run is already listening on, in its own browser tab, wi
 - Compose: the loopback mapping (`WARDYN_UI_SANDBOX_PORT`, default `8081`) is
   always published, and the gateway stays off until `WARDYN_UI_SANDBOX_LISTEN` is
   also set — a mapped port with no listener behind it is inert.
-- **Getting `wardyn/agent-vscode` onto a cluster is yours to do.** No release or
-  publish workflow pushes it — `make agent-image-vscode` builds it locally as
-  `wardyn/agent-vscode:local`, it is deliberately not part of `agent-images`
-  (~+228 MiB over the base), and nothing in `.github/workflows/` tags it to a
-  registry.
-- On compose the local tag is enough; a cluster's nodes cannot see your
-  daemon, so either push it to a registry the nodes can pull from and name that
-  ref, or `kind load docker-image wardyn/agent-vscode:local` on a `kind` cluster.
+- **Getting the vscode image onto a cluster is yours to do.** The release workflow
+  publishes `ghcr.io/cjohnstoniv/agent-vscode`, but nothing wires it into
+  `WARDYN_AGENT_IMAGES`; `make agent-image-vscode` builds it locally as
+  `wardyn/agent-vscode:local`, and it is deliberately not part of `agent-images`
+  (~+228 MiB over the base).
+- On compose the local tag is enough. A cluster's nodes cannot see your
+  daemon, so name the published ref, push your build to a registry the nodes
+  can pull from, or run `kind load docker-image wardyn/agent-vscode:local`.
 - Either way the ref reaches wardynd through `WARDYN_AGENT_IMAGES` — the
   agent-name → image-ref JSON map, e.g.
   `{"vscode":"registry.example.com/agent-vscode:0.6.0"}`.
@@ -648,8 +659,8 @@ A preview opens a port a run is already listening on, in its own browser tab, wi
 | Probe script | `sh` | one exec runs the whole probe-launch-poll cycle |
 
 - Wardyn's own build images (`deploy/images/`) carry `sh` and `socat`; only the
-  `vscode` variant ships a launcher, because the app name and port are policy-
-  authored per run, not fixed at wrap time.
+  `vscode` and `novnc` variants ship a launcher. No generic one exists, because the
+  app name and port are policy-authored per run, not fixed at wrap time.
 - A **Bring-Your-Own-Image** run that declares an app its image cannot start gets a
   **clean 502 naming the path**, never a hang:
 
@@ -891,7 +902,7 @@ no UI launcher in this image: /usr/local/bin/wardyn-ui-vscode not found
 
 | Candidate | What it would take | Where it stands |
 |---|---|---|
-| JetBrains Gateway | Gateway's normal flow has the **remote** host download a multi-gigabyte IDE backend; the sandbox's only egress is wardyn-proxy under the run's allowlist, so that download has nothing to reach | Nothing built. No Wardyn image carries an IDE backend, and no one has run the client against a sandbox to find out where it stops |
+| JetBrains Gateway | Gateway's normal flow has the **remote** host download a multi-gigabyte IDE backend; the sandbox's only egress is wardyn-proxy under the run's allowlist, so that download has nothing to reach | No Wardyn image carries an IDE backend, and no one has run the Gateway client against a sandbox to find out where it stops. The backend half of the gateway path is tested nightly (`ssh-editors-live`; see [SSH.md](SSH.md)) |
 |  | the same problem `remote.SSH.localServerDownload` solves for VS Code, but with a much larger artifact and no equally simple client switch |  |
 |  | A backend baked into an image, or pushed over the existing SSH transport, is the shape it would take |  |
 | RDP (xrdp) | An X session plus `xrdp` inside the image, and a TCP path for the native client | Nothing built. No image runs `xrdp`, and the native client's audit/recording story is unwritten |

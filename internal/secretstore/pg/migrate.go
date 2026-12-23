@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/jackc/pgx/v5"
 
@@ -101,12 +102,25 @@ func (s *Store) migrateRow(ctx context.Context, target, owner, name string, onRe
 			return false, false, err
 		}
 		after, err := s.prepareMigration(ctx, target, e, onRead)
+		if errors.Is(err, secretstore.ErrVersionGone) {
+			// A save or a rollover may have replaced the version this pass
+			// read the row for: take the row again if it changed or was
+			// deleted (the next read then finds no row and skips it).
+			if again, rerr := readRowSnapshot(ctx, s.pool, owner, name, false); errors.Is(rerr, pgx.ErrNoRows) || (rerr == nil && again.revision != e.revision) {
+				continue
+			}
+		}
 		if err != nil {
 			return false, false, err
 		}
 		loc, err := s.commitMigration(ctx, target, e, after)
 		clear(after.ct)
-		if err != nil && loc != "" {
+		// A store that records versions removes nothing by name here. After a
+		// known rollback commitMigration has already disabled the new version
+		// and its duplicates, so no row reads the new name and `wardynd
+		// -reconcile` lists it. After an unknown commit it disabled nothing,
+		// because the row may name the new version.
+		if _, versioned := s.ext.(secretstore.Versioned); err != nil && loc != "" && !versioned {
 			// Commit may have reached the server despite a lost reply. The
 			// locked cleanup leaves any object the current row still names.
 			if _, _, derr := s.removeOldExternal(context.WithoutCancel(ctx), owner, name, target, loc); derr != nil {
@@ -158,25 +172,74 @@ func (s *Store) commitMigration(ctx context.Context, target string, before rowSn
 		return "", err
 	}
 	var loc string
-	if target != MigrateLocal {
+	var written secretstore.Written
+	vs, versioned := s.ext.(secretstore.Versioned)
+	if target != MigrateLocal && versioned {
+		written, err = vs.PutVersion(ctx, before.ownedBy, before.name, "", after.ct, true)
+		if err != nil {
+			return "", fmt.Errorf("write to %s: %w", target, err)
+		}
+		var pin string
+		loc, pin = secretstore.SplitVersion(written.Ref)
+		if pin == "" {
+			return "", fmt.Errorf("write to %s: it returned a ref with no version (%q), so the row was not moved", target, written.Ref)
+		}
+		after = sealedRow{version: extVersion, kekID: target + ":" + loc, pin: pin}
+	} else if target != MigrateLocal {
 		loc, err = s.ext.Put(ctx, before.ownedBy, before.name, "", after.ct, true)
 		if err != nil {
 			return "", fmt.Errorf("write to %s: %w", target, err)
+		}
+		if _, pin := secretstore.SplitVersion(loc); pin != "" {
+			return loc, fmt.Errorf("write to %s: it returned a ref that names a version (%q), which a store that does not pin versions cannot do, so the row was not moved", target, loc)
 		}
 		after = sealedRow{version: extVersion, kekID: target + ":" + loc}
 	}
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
+		s.disableAfterMigration(ctx, before, written, after.pin, true)
 		return loc, err
 	}
 	defer db.Rollback(ctx, tx)
 	if err := replaceSnapshot(ctx, tx, before, after); err != nil {
+		// A known rollback: this save's own version is read by no row. End the
+		// transaction first, so its row locks are not held across the vault
+		// calls; the session lock on conn stays until commitMigration returns.
+		db.Rollback(ctx, tx)
+		s.disableAfterMigration(ctx, before, written, after.pin, true)
 		return loc, err
 	}
 	if err := tx.Commit(ctx); err != nil {
+		// Unknown: the row may name the new version, so nothing is touched.
 		return loc, fmt.Errorf("this row's own commit: %w, so the row may have moved: %w", ErrCommitOutcomeUnknown, err)
 	}
+	s.disableAfterMigration(ctx, before, written, after.pin, false)
 	return loc, nil
+}
+
+// disableAfterMigration disables, in a store that records versions, the
+// versions of a migration's own write that no row reads: the duplicates of a
+// retried write once the row moved, and the write itself (with its duplicates)
+// when the row did not. It takes no lock and does nothing for a store that does
+// not record versions. A failure is logged: the versions are read by no row.
+func (s *Store) disableAfterMigration(ctx context.Context, before rowSnapshot, w secretstore.Written, pin string, rolledBack bool) {
+	vs, ok := s.ext.(secretstore.Versioned)
+	if !ok || pin == "" {
+		return
+	}
+	set := append([]string(nil), w.Extra...)
+	if rolledBack {
+		set = append([]string{pin}, set...)
+	}
+	if len(set) == 0 {
+		return
+	}
+	dctx, cancel := s.bounded(context.WithoutCancel(ctx))
+	defer cancel()
+	if err := vs.Disable(dctx, before.ownedBy, before.name, w.Ref, set); err != nil {
+		slog.Warn("pg secretstore: versions a migration wrote and no row reads were not disabled; a later save to the same Key Vault name retries them",
+			slog.String("secret", rowRef(before.ownedBy, before.name)), slog.String("store", s.ext.Name()), slog.Any("err", err))
+	}
 }
 
 // Delete only while the row's session lock excludes external writers. A
@@ -197,7 +260,7 @@ func (s *Store) removeOldExternal(ctx context.Context, owner, name, store, loc s
 		return false, false, fmt.Errorf("lock: %w", err)
 	}
 	if err == nil && version == extVersion {
-		if curStore, curLoc := splitRef(kekID); curStore == store && secretstore.RefObject(curLoc) == secretstore.RefObject(loc) {
+		if curStore, curLoc := splitRef(kekID); curStore == store && s.canonicalObject(owner, name, curLoc) == s.canonicalObject(owner, name, loc) {
 			return true, false, nil
 		}
 	}
@@ -208,14 +271,27 @@ func (s *Store) removeOldExternal(ctx context.Context, owner, name, store, loc s
 	return false, rep.Store != "" && !rep.Purged, nil
 }
 
+// canonicalObject is the object the store derives for (owner, name) from ref,
+// so two spellings of one object (Key Vault's explicit default port) compare
+// equal, as namedUnderLock does. A store that derives the object from the row
+// alone (Vault) gives the same object for every ref, so the recheck then skips
+// whenever the row is still that store's pointer. A ref the store refuses
+// compares as written.
+func (s *Store) canonicalObject(owner, name, ref string) string {
+	if want, err := s.ext.Ref(owner, name, ref); err == nil {
+		return secretstore.RefObject(want)
+	}
+	return secretstore.RefObject(ref)
+}
+
 // flipRow rewrites one locked row to its new location. The caller commits.
-func flipRow(ctx context.Context, tx pgx.Tx, owner, name string, version int16, kekID string, wrapped, ct []byte) error {
+func flipRow(ctx context.Context, tx pgx.Tx, owner, name string, version int16, kekID string, wrapped, ct []byte, pin string) error {
 	if wrapped == nil {
 		wrapped, ct = []byte{}, []byte{}
 	}
 	if _, err := tx.Exec(ctx,
-		`UPDATE secrets SET enc_version=$3, kek_id=$4, wrapped_dek=$5, ciphertext=$6, updated_at=now() WHERE owned_by=$1 AND name=$2`,
-		owner, name, version, kekID, wrapped, ct,
+		`UPDATE secrets SET enc_version=$3, kek_id=$4, wrapped_dek=$5, ciphertext=$6, pinned_version=NULLIF($7, ''), updated_at=now() WHERE owned_by=$1 AND name=$2`,
+		owner, name, version, kekID, wrapped, ct, pin,
 	); err != nil {
 		return fmt.Errorf("update: %w", err)
 	}

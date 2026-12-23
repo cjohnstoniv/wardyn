@@ -138,11 +138,16 @@ func (s *Server) stepDrive(f *runFold, rec *foldRecorder) bool {
 // gate, so every workspace a refusal names is one the caller may launch.
 func (s *Server) stepWorkspaces(f *runFold, rec *foldRecorder) bool {
 	// One read serves the referenced workspaces and the index the onboarding
-	// gate held each policy source to; a failed read references none, as
-	// referencedWorkspaces does.
+	// gate held each policy source to. A spec that names a mount or repo needs
+	// it complete: a failed read would drop that source's workspace from the
+	// requirements and egress folds, so it refuses as the onboarding gate does.
 	var all []types.Workspace
 	if s.cfg.Store != nil {
-		all, _ = s.listWorkspaces(f.r.Context())
+		var err error
+		if all, err = s.listWorkspaces(f.r.Context()); err != nil && (len(f.spec.WorkspaceMounts) > 0 || len(f.spec.WorkspaceRepos) > 0) {
+			return !runError(http.StatusInternalServerError, reasonWorkspaceSourcesListUnavailable,
+				workspaceListUnread(f.r.Context(), err).Error()).write(s, f.w, f.r)
+		}
 	}
 	// A repo a member's admission judged keeps the carrier it was admitted by.
 	rule := s.launchCarrierRule(f.r, f.seed.attached)
@@ -189,6 +194,9 @@ func createDigestInput(req createRunRequest, carried string) string {
 // capability, the org roster and the installed gate, and resolves the image
 // that carries the set (run_harness_set.go). Older clients pass untouched.
 func (s *Server) stepHarnessSet(f *runFold, rec *foldRecorder) bool {
+	if isAdoptedRun(*f.req) {
+		return true // the pod starts no harness of Wardyn's
+	}
 	set, image, refusal := s.harnessSetRefusalFor(f.r, *f.req, f.wsRefs)
 	if refusal.write(s, f.w, f.r) {
 		return false
@@ -431,6 +439,9 @@ func (s *Server) stepPlacementCapability(f *runFold, rec *foldRecorder) bool {
 // (harnessProvidersConflict). modelCred is the most resident choice, so
 // autonomy grades the deepest credential the sandbox gets.
 func (s *Server) stepModelProvider(f *runFold, rec *foldRecorder) bool {
+	if isAdoptedRun(*f.req) {
+		return true // the pod makes no model call through a credential Wardyn delivers
+	}
 	var ok bool
 	if f.mode == foldPreview {
 		choice, refusal := s.authorizeRunModelProvider(f.r, *f.req, f.wsRefs, true)
@@ -485,6 +496,9 @@ func (s *Server) stepModelProvider(f *runFold, rec *foldRecorder) bool {
 // included harness's, comes through an AWS sign-in: a sandbox holds one AWS
 // profile. Dispatch refuses it too (authorAWSCLI); this is the doors' answer.
 func (s *Server) stepAWSCLIProfile(f *runFold, _ *foldRecorder) bool {
+	if isAdoptedRun(*f.req) {
+		return true // no component and no model sign-in: nothing to cross-check
+	}
 	if f.comps.awsCLI() == nil || !runUsesAWSSignIn(f.mpChoice, f.harnessChoices) {
 		return true
 	}
@@ -677,23 +691,8 @@ func (s *Server) stepRunFit(f *runFold, rec *foldRecorder) bool {
 	}
 	var refused bool
 	f.fitWarnings, refused = s.refuseRunFit(f.w, f.r, s.runFitSpec(f.spec, f.mainDrive), f.enforced, f.req.MachineKind, time.Duration(f.end.capSec)*time.Second,
-		runProxyAzure(f.mpChoice, f.harnessChoices), f.queued)
+		runProxyAzure(f.mpChoice, f.harnessChoices), f.queued, runnerExtraSizes(f.containers))
 	return !refused
-}
-
-// onOwnExecutor reports whether the run goes to one of this control plane's own executors, the only
-// substrates the quota fit reads (Orchestrator.CheckFit). The placement is the unpooled request's, or the
-// kind its pool decided (poolTarget.placement). A run that waits is bound at its start, where the pool's
-// registered runners are candidates again unless the local-eligibility step ruled them out (noLocal).
-func onOwnExecutor(req createRunRequest, place runPlacement, queued bool) bool {
-	p := requestPlacement(req)
-	if place.pooled {
-		p = place.placement
-		if queued && place.runnersOffered && !place.noLocal {
-			return false
-		}
-	}
-	return remotePlacement(p)
 }
 
 // stepPlacementDenied is the deny_placements door for an unpooled request: one
@@ -731,20 +730,6 @@ func (s *Server) stepResources(f *runFold, rec *foldRecorder) bool {
 		f.policyWarns = append(f.policyWarns, composer.WarnResourcesCapped)
 	}
 	return true
-}
-
-// poolIdleStop is a run's auto_stop_after_sec under its pool's idle stop (an Interactive run's only;
-// Idle is nil for a Background run): the pool's default when the policy sets none (0, or the -1 an
-// interactive session uses for never), never above the pool's cap. The idle reaper stops the run on that
-// value as on any other.
-func poolIdleStop(sec int, idle types.EffectiveLimit) int {
-	if sec <= 0 && !idle.Default.Unlimited {
-		sec = idle.Default.Value
-	}
-	if !idle.Cap.Unlimited && (sec <= 0 || sec > idle.Cap.Value) {
-		sec = idle.Cap.Value
-	}
-	return sec
 }
 
 // stepLocalEligibility is before confinement/provider liveness: create may
@@ -913,6 +898,9 @@ func (s *Server) stepPlacement(f *runFold, rec *foldRecorder) bool {
 // number into their answered spec, so spec.resources.disk_mib keeps showing what the run gets;
 // create writes nothing into the launch spec and hands dispatch the decision instead.
 func (s *Server) stepMainDrive(f *runFold, rec *foldRecorder) bool {
+	if isAdoptedRun(*f.req) {
+		return true // no sandbox of Wardyn's, so no main drive
+	}
 	policyMiB, requestMiB := 0, 0
 	if f.spec.Resources != nil {
 		policyMiB = f.spec.Resources.DiskMiB

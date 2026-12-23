@@ -192,7 +192,7 @@ func TestRunEgressCandidateReadErrorIsReturned(t *testing.T) {
 	}
 }
 
-type failingCandidateStore struct{ store.Store }
+type failingCandidateStore struct{ unsupportedRunStore }
 
 func (failingCandidateStore) GetUnitEgressCandidate(context.Context, uuid.UUID) (store.UnitEgressCandidate, error) {
 	return store.UnitEgressCandidate{}, errors.New("read failed")
@@ -302,7 +302,7 @@ func TestWallsTopologyCandidateReadErrorFails(t *testing.T) {
 	if code, ok := read(); !ok {
 		t.Fatalf("the units read failed before any candidate error: %d", code)
 	}
-	h.srv.cfg.Store = failingCandidateStore{Store: h.srv.cfg.Store}
+	h.srv.cfg.Store = failingCandidateStore{unsupportedRunStore: unsupportedRunStore{Store: h.srv.cfg.Store}}
 	if code, ok := read(); ok || code != http.StatusInternalServerError {
 		t.Fatalf("a candidate read error = %d ok %v, want 500 and the read failed", code, ok)
 	}

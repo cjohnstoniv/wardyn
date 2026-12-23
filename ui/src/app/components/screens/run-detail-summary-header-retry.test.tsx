@@ -10,10 +10,10 @@ import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { SummaryHeader } from "./run-detail-summary-header";
 import { OperatorProvider } from "../wardyn/operator-context";
-import type { AgentRun } from "../../lib/types";
 import { RUN_HEADER } from "../wardyn/copy/run-header";
+import { makeRun } from "../../../test/factories";
 
-const run: AgentRun = {
+const run = makeRun({
   id: "run-1",
   created_at: "now",
   updated_at: "now",
@@ -27,7 +27,7 @@ const run: AgentRun = {
   runner_target: "docker",
   placement: "",
   interactive: true,
-};
+});
 
 const header = (props: { viewerBlocked?: boolean; retryOnly?: boolean }) =>
   render(

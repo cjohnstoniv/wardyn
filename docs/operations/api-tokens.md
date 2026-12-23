@@ -28,18 +28,19 @@ it honest, tokens for a person who never signs in, and the portals that act for 
 | `POST /api/v1/me/tokens` | any signed-in human | mint one for yourself — the response is the **only** time the plaintext exists |
 | `GET /api/v1/me/tokens` | any signed-in human | your own tokens, revoked ones included |
 | `DELETE /api/v1/me/tokens/{id}` | any signed-in human | revoke one of your own |
-| `GET /api/v1/tokens` | admin or `security_admin` | every token in the deployment |
+| `GET /api/v1/tokens` | admin or `security_admin` | the deployment's tokens, a page of `?limit=&offset=` at a time; while `X-Wardyn-Truncated` is `true`, the next page starts at `offset` plus `limit`; the pages are not a snapshot, so de-duplicate by `id` |
 | `DELETE /api/v1/tokens/{id}` | admin or `security_admin` | revoke anyone's |
 
 - Revoking a human (`POST /api/v1/sessions/revoke`, `wardyn session revoke`) also revokes their API tokens, removes their registered SSH keys, and refuses their UI-app sessions at the next re-check, whether the revoke names the subject or the email.
   - The `all` arm applies all three actions deployment-wide, including the calling admin's own credentials.
   - Plan to re-mint tokens and re-register SSH keys after a global revoke.
 - To end only a person's sign-ins, send `"sessions_only": true` with `sub`: a session-only cut ends their browser and CLI sign-ins, and nothing else changes.
-  - Their browser sessions end on every instance, and each CLI sign-in ends at once with the tokens it holds. Their personal API tokens, SSH keys, portal-delegated tokens and sponsored services keep working; a personal API token can still approve a governance change.
+  - Their browser sessions end on every instance, and each CLI sign-in ends at once with the tokens it holds. Their personal API tokens, SSH keys, portal-delegated tokens and sponsored and co-sponsored services keep working; a personal API token can still approve a governance change. To stop the services they sponsor as well, suspend each one: an admin suspend ends the service's runs, waiting ones included, and refuses its tokens, namespace bindings and workload launches until it is resumed.
   - No personal API token is refused by the cut; an event stream one opened before the cut closes at its next keepalive and reconnects.
   - It is refused (`sessions_revoke_param_invalid`) with `all`.
   - The audit row is the usual `session.revoke`, with `sessions_only` set, `tokens_revoked` and `ssh_keys_deleted` both `0`, and `cli_sessions_ended` counting the CLI sign-ins it ended.
-  - The People drawer's "Sign out everywhere" sends it.
+  - The People drawer's "Sign out everywhere" sends it, and `wardyn session revoke --sub <person> --sessions-only` does the same from the CLI.
+  - The drawer lists the service identities the person sponsors or co-sponsors (`GET /service-identities?sponsor=<person>`) with an unticked box, "Also suspend these services". Ticked, it signs the person out first, then sends one `PATCH /service-identities/{name}` with `{"suspended":true}` per service that is not suspended yet. Nothing is suspended when the sign-out fails, a failed suspend leaves the sign-out done and can be retried, and a service whose sponsor changed after the dialog opened is still suspended by name. Resume one with `wardyn service-identity update <name> --resume`. The audit rows are the existing ones (`session.revoke`, a `service_identity.update` per service and a `run.kill` per run ended), tied together by actor and time only.
 - **No `role` parameter on `POST /me/tokens`.**
   - A token always mints at the caller's own current role; there is no deliberately-downgraded mint.
 - **Deleting one API token leaves its registered SSH keys in place.**
@@ -135,7 +136,7 @@ curl -X DELETE -H "Authorization: Bearer $TOKEN" $WARDYN/api/v1/tokens/<id>
 curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"sub":"alice@corp.com"}' $WARDYN/api/v1/sessions/revoke
 
-# Only her browser sessions; her API tokens and SSH keys keep working:
+# Only her browser and CLI sign-ins; her API tokens and SSH keys keep working:
 curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"sub":"alice@corp.com","sessions_only":true}' $WARDYN/api/v1/sessions/revoke
 ```
@@ -175,15 +176,17 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/jso
   - A WebSocket or other upgraded connection an inbound token opened is re-checked every 15 seconds and closed within 30 seconds of its last admitting check once the token no longer holds.
   - A person's inbound token also answers `401` `role_stamp_stale` once `WARDYN_ROLE_STAMP_TTL` has passed since its owner last signed in.
 - **Groups are the ones stamped on the token.** A `group:` caller entry matches a person's token by its stored groups: those of the mint, refreshed each time its owner signs in again. A group change reaches the token at that sign-in, not at once.
-- Revoking a person's sessions revokes their inbound tokens with the rest. Changing a service identity's sponsor revokes its tokens, inbound ones included. Deleting a trust, or turning [inbound federation](inbound-federation.md) off, revokes the tokens exchanged under it.
+- Revoking a person's sessions revokes their inbound tokens with the rest. Changing a service identity's sponsor revokes its tokens, inbound ones included, and removing a sponsor or co-sponsor revokes the tokens they minted. Deleting a trust, or turning [inbound federation](inbound-federation.md) off, revokes the tokens exchanged under it.
 - The token never reaches the sandbox, which sees the caller as `X-Wardyn-Caller`. Wardyn does not bind it to a network.
+
+A trust with scope `api_runs` exchanges for a token of kind `api_runs` instead: it creates runs and reads them, lives at most 15 minutes, and is never minted from a token door. See [Exchange a token](inbound-federation.md#exchange-a-token).
 
 ## Assistant tokens
 
 - An **assistant token** is a `wdn_` token of kind `assistant`. It lets your own agent list and run the assistant's read-only tools as you and read whether the assistant is available to you, and reaches nothing else. [The assistant](../ASSISTANT.md#your-own-agent) says how it is used.
 - It is minted with `POST /api/v1/me/tokens` and `{"kind":"assistant"}` from a signed-in console session, or from the console's token dialog, where it is the third kind. The service identity door does not take it, and a request made with another token, or from the CLI, cannot mint one.
 - It is minted only while the assistant is on for you. It lives 7 days when no lifetime is asked for, at most 30 days, or `WARDYN_API_TOKEN_MAX_TTL` when that is lower.
-- A server of 0.11.0-rc.8 or later does not mint it while it sees, among the database's connections, a server older than 0.11.0-rc.7, which would take it as an ordinary API token; a `wardynd/` label that cannot be read, under any database login; or a connection under the server's own database login that names no release, such as a `psql` session. It answers `409` `assistant_token_peer_too_old` and names the connection in the server's log: finish the upgrade, or close that session. `503` `assistant_token_peers_unreadable` means the connections could not be read. This refuses only the older servers it can identify: a 0.11.0-rc.7 server still mints with no such check, and a server older than 0.10.2 under another database login is not seen. The upgrade rule stays the guarantee: create no assistant token until every replica runs 0.11.0-rc.7 or later, and revoke them before a rollback.
+- A server of 0.11.0-rc.8 or later does not mint it while it sees, among the database's connections, a server older than 0.11.0-rc.7, which would take it as an ordinary API token; a `wardynd/` label that cannot be read, under any database login; or a connection under the server's own database login without a recognised Wardyn server or subcommand label and with no name (`application_name`), one that cannot be read, or one with `wardyn` in it; a client named otherwise, such as `psql` or `pg_dump`, is not counted from 0.12.0-rc.5 on. Releases from 0.11.0-rc.8 to 0.12.0-rc.4, 0.11.3 among them, count such a client too. It answers `409` `assistant_token_peer_too_old` and names the connection in the server's log: finish the upgrade, or close that session. `503` `assistant_token_peers_unreadable` means the connections could not be read. This refuses only the older servers it can identify: a 0.11.0-rc.7 server still mints with no such check, and a server older than 0.10.2 is not seen under another database login, or, from 0.12.0-rc.5 on, under the server's own login when its connection was given a name without `wardyn` in it. The upgrade rule stays the guarantee: create no assistant token until every replica runs 0.11.0-rc.7 or later, and revoke them before a rollback.
 - It reaches `GET /api/v1/assistant/tools`, `POST /api/v1/assistant/tools/{name}` and `GET /api/v1/me/assistant`. Any other route, a tool name that is not lower-case letters, digits, `_` and `-`, and a percent-encoded path answer `403` `assistant_scope`.
 - `wardyn assistant` reads the token from `--token` or `WARDYN_ASSISTANT_TOKEN` only, never from your sign-in or an admin token.
 - It counts toward the cap of `20` live tokens per principal.
@@ -289,7 +292,7 @@ a new login ends the last.
   - Only a row keyed by tenant and object id can be unbound (`409`, `identity_not_rebindable`, otherwise); any other is found by its principal alone and would be orphaned.
   - A deactivated or purged identity is refused too (`409`, `identity_deactivated`).
   - The unbind clears only the row's principal. It keeps `authority_epoch`, `deactivated_at` and the SCIM linkage, and it cuts the released `sub`'s sessions.
-  - **The old `sub` must hold nothing first.** After the re-bind a suspension reaches only the new `sub`, so the unbind is refused (`409`, `identity_principal_in_use`, with the counts) while the old `sub` still holds an API token, an SSH key, a claimed runner, an unspent runner registration token or a run that has not ended, is named by a capability deny, sponsors a service identity, or is named by a pending invitation. Revoke or end them, move a deny to the person's email (which the re-bind keeps), then unbind.
+  - **The old `sub` must hold nothing first.** After the re-bind a suspension reaches only the new `sub`, so the unbind is refused (`409`, `identity_principal_in_use`) while the old `sub` still holds an API token, an SSH key, a claimed runner, an unspent runner registration token or an unfinished run, is named by a capability deny or restriction member, sponsors or co-sponsors a service identity, or is named by a pending invitation. Revoke or end them, move a deny or restriction member to the person's email (which the re-bind keeps), then unbind.
   - Its stored credentials, workspaces and drive stay under the old principal, which the person no longer signs in as: expect to re-create them.
   - It writes an `identity.unbind` audit row naming the principal it released and the admin who did it. The next sign-in's bind is not audited; it shows as the identity's new principal on People.
 - `POST /people` answers `409` rather than create an ambiguous identity.
@@ -332,7 +335,7 @@ Both replace a token an admin created for someone else, and nothing that works t
   - The token carries the claimer's own role, user type and groups, exactly as `POST /me/tokens` does, and has no `minted_by`.
   - Claiming never grants the `api_token` feature: a person without it is refused `403` `capability_feature`.
   - The self-mint refusals apply unchanged: a `wdn_` token, the admin token, local mode and a portal's token cannot claim (`api_token_from_api_token`, `api_token_no_human`, `delegation_scope`), nor can a service identity's token (`service_scope`).
-- **There is no CLI claim,** because the CLI has no browser sign-in.
+- **There is no CLI claim.** A claim is made from a signed-in console session; `wardyn login` (below) is a separate sign-in flow and does not claim an invitation.
 - Ten pending invitations may name one person (`422` `invitation_cap_reached`).
 - `wardyn person invitations <principal> [--state pending|claimed|expired|revoked]` and `GET /api/v1/invitations?state=` list them, never with a token.
 - `wardyn invitation revoke <id>` or `DELETE /api/v1/invitations/{id}` withdraws a pending one; any other state answers `404`.
@@ -374,19 +377,29 @@ A service identity is automation that runs under its own name. It is not a perso
 - **Sponsor.**
   - Every identity names one sponsor: a person with a bound sign-in identity, given by exactly their principal.
   - An email or `entra:` alias is refused `422` `service_identity_sponsor_invalid`.
-  - Only the sponsor mints its tokens.
+  - Only a sponsor mints its tokens.
+- **Co-sponsors.**
+  - A security admin adds up to ten people besides the sponsor: `wardyn service-identity sponsor add <name> <principal>`, or `POST /service-identities/{name}/sponsors` with `{"sponsor": "<principal>"}`. The same rules as for the sponsor apply to the principal.
+  - Any sponsor can mint and revoke the identity's tokens and read its runs. A token belongs to the sponsor who minted it: that sponsor's sign-out or deactivation ends the tokens they minted and the runs those tokens started.
+  - `wardyn service-identity sponsor remove <name> <principal>`, or `DELETE /service-identities/{name}/sponsors/{principal}`, ends the tokens that person minted and the inbound trusts they last confirmed.
+    - Their runs carry on under the identity's sponsor, unless the removed person has signed out everywhere since the run began. If they are signed out or deactivated at the removal, it ends their runs instead.
+    - Removing the sponsor makes the longest-standing co-sponsor whose account is still active the sponsor. It is refused (`409` `service_identity_sponsor_last`) when there is none.
+    - Changing the sponsor with `PATCH` still revokes every token, ends the identity's running runs, and now also ends every co-sponsor.
+  - A co-sponsor needs every server on this release. While a server of an earlier release is connected to the database, adding a co-sponsor, a co-sponsor's token mint and a co-sponsor's trust confirmation are refused `503` `service_identity_sponsors_peer_too_old`. Before rolling back to an earlier release, remove every co-sponsor: an earlier release judges a co-sponsor's token by the sponsor's session alone, and caps the identity by the sponsor alone.
 - **Local mode** has no person to sponsor one: the service-identity routes answer `409` `needs_sso`, except the sponsor's token mint, which answers `403` `api_token_no_human`.
 
 | Verb | Who | What |
 |---|---|---|
 | `wardyn service-identity create --name N --sponsor P [--user-type T] [--description D]` | security tier | create it; `--user-type` is an existing user type, default `standard`. It has no token yet. |
-| `wardyn service-identity list`, `get <name>` | security tier | the identity with its state: `active`, `suspended`, `retired` or `sponsor_inactive`. |
+| `wardyn service-identity list [--sponsor P]`, `get <name>` | security tier | the identity with its state: `active`, `suspended`, `retired` or `sponsor_inactive`. `--sponsor` lists only the identities that person sponsors. |
 | `wardyn service-identity update <name> [--description D] [--sponsor P] [--prewrapped-prefix 'H/P/*'] [--suspend] [--resume]` | security tier | change it. A new sponsor revokes every token of the identity. |
+| `wardyn service-identity sponsor add <name> <principal>`, `sponsor remove <name> <principal>` | security tier | add a co-sponsor, or remove a sponsor or co-sponsor. `list` and `get` show a SPONSORS column, the sponsor first. |
 | `wardyn service-identity retire <name>` | security tier | end it for good. |
 | `wardyn service-identity token list <name>`, `token revoke <name> <token-id>` | the sponsor | read and revoke its tokens, never their values. |
 
 - **No CLI mint.** The sponsor mints in the console, signed in, from Account under "Service identities I sponsor", in the show-once dialog. The sponsor must be in admin view to mint: in member mode the mint answers `409` `api_token_member_mode_mint`.
 - **Four-eyes.**
+  - With `WARDYN_GOVERNANCE_SECOND_HUMAN` on, adding a co-sponsor is held for a second approver, and so is removing one from an identity with `sponsor_cap` on.
   - With `WARDYN_GOVERNANCE_SECOND_HUMAN` on, a create and any `PATCH` that changes the sponsor are held as governance change kind `service_identity` until a distinct human on the security tier approves ([governance writes](governance-writes.md)).
   - The `PATCH` is held whole. Description, suspend, resume and retire stay direct.
   - An approval applies only against the state the reviewer saw, otherwise `409` `governance_change_stale`.
@@ -394,8 +407,8 @@ A service identity is automation that runs under its own name. It is not a perso
 
 | Caller of `POST /api/v1/me/service-identities/{name}/tokens` | Answer |
 |---|---|
-| The current sponsor, signed in, identity active, sponsor's session live | `201`, the token once |
-| The sponsor, identity suspended or retired, or the sponsor's session not live | `409` `service_identity_inactive` |
+| A sponsor or co-sponsor, signed in, identity active, their session live | `201`, the token once |
+| A sponsor, identity suspended or retired, or their session not live | `409` `service_identity_inactive` |
 | Another person, any role | `404` `service_identity_not_found`, the answer for a missing name |
 | The admin token, or local mode | `403` `api_token_no_human` |
 | Any `wdn_` token, the sponsor's included | `403` `api_token_from_api_token` |
@@ -404,6 +417,8 @@ A service identity is automation that runs under its own name. It is not a perso
 | The sponsor without the `api_token` feature | `403` `capability_feature` |
 | The sponsor in member mode | `409` `api_token_member_mode_mint` |
 | The sponsor, with `20` live tokens on the identity | `422` `api_token_cap_reached` |
+| A sponsor below the security tier, for an identity controller | `403` `identity_control_mint_tier` |
+| The sponsor, `kind: inbound`, for an identity controller | `422` `identity_control_inbound` |
 
 - **A service token** is an ordinary `wdn_` token with principal `service:<name>`, role `user` and no email or groups.
   - The sponsor can also mint it as an [inbound token](#inbound-tokens), which a `service:<name>` caller entry of an inbound app names.
@@ -414,8 +429,8 @@ A service identity is automation that runs under its own name. It is not a perso
   - An API-kind service token gets one `service_identity.token.expiring` audit row `WARDYN_SERVICE_TOKEN_EXPIRY_WARN_DAYS` days (default `14`) before it expires, naming the identity, its sponsor and the expiry. `0` turns it off. The warning changes no expiry: the token still ends at its `expires_at`, and a person's token is never warned.
   - The sponsor is told too on each `WARDYN_APPROVAL_NOTIFY` channel that sets `service_token_expiring` (off by default): a mail channel writes to the sponsor's email from the people list, a chat or webhook channel names the sponsor. A channel's `redact_requester` does not apply to this notice, and an `smtp` channel's `to` is ignored for it but is still required by boot validation. See [OPERATIONS](../OPERATIONS.md#approval-notifications).
 - **Every request is re-checked** against the live identity and its sponsor.
-  - A missing, suspended or retired identity, a token older than the current sponsor, or a sponsor who is deactivated, purged or fully revoked after the token was minted is refused with the one `401` of an unknown token.
-  - A sponsor does not need a live session. A session-only sign-out (`sessions_only`) leaves the service's tokens, namespace bindings and queued and workload launches working; a full revoke or a deactivation stops them all.
+  - A missing, suspended or retired identity, a token older than the current sponsor, or a sponsor who is deactivated, purged or fully revoked after the token was minted is refused with the one `401` of an unknown token, `token_revoked_or_unknown`. With an admin token set, each such refusal also counts against the address's failed admin-token attempts, so a job that keeps retrying a refused token can get `429` `admin_token_rate_limited`.
+  - A sponsor does not need a live session, and an identity without `sponsor_cap` stays usable while any one sponsor is signed in. A session-only sign-out (`sessions_only`) leaves the service's tokens, namespace bindings and queued and workload launches working; a full revoke or a deactivation stops them all.
   - The `auth.fail` row says why: `service_identity_inactive` or `service_sponsor_inactive`.
   - A sponsor disabled only at the identity provider is not seen. Without SCIM or a session revoke the service's tokens work until they expire. Without SCIM its live runs continue.
 
@@ -443,7 +458,7 @@ A service identity is automation that runs under its own name. It is not a perso
   - Capability grants and governance assignments bind to the `user` subject type with the subject `service:<name>`.
   - It has no groups, so only `all` and user-type rows reach it.
   - Its secrets live in its own namespace. An `owner_only` grant fails closed on its runs when it has stored nothing.
-  - Its ceiling is its user type and grants. It is not bounded by its sponsor's unless the identity has `sponsor_cap`. Then each request is met with what the same request would give its sponsor: the unit the request names to run in and its workspace's unit apply to the sponsor too, and the sponsor's access is what their last sign-in derives, however long ago that sign-in was. A sponsor who has not signed in, would now be refused sign-in, or cannot run in that unit refuses the request (`service_sponsor_unresolved`); a request where the service's profile and the sponsor's have nothing in common is refused `service_sponsor_cap_conflict`. The cap needs single sign-on, so it cannot be turned on without it; if single sign-on is removed later, a capped identity's runs are not revived until the cap is turned off. An approval rule approves an egress host on a capped identity's run only when the sponsor is granted that host too. A re-check of a run's launch grants made on another person's request uses the identity's own grants. If sign-in requires a verified email or limits sign-in to listed email domains, a capped identity whose sponsor has no fresh record of the verified email is refused with `service_sponsor_unresolved` (cause `sign_in_refused`) until the sponsor signs in again. Each such sponsor must sign in once after the upgrade, because earlier sign-ins kept no record, and a sign-in recorded by an older replica during a rollback lapses it too. Without the cap, whoever holds a service token acts with the service's reach.
+  - Its ceiling is its user type and grants. It is not bounded by its sponsor's unless the identity has `sponsor_cap`. Then each request is met with what the same request would give each of its sponsors, and is allowed only what every one of them would be allowed: with co-sponsors, the strictest of all. Every sponsor must stay resolvable, or the identity's capped requests are refused, so one signed-in sponsor does not keep a capped identity usable. The unit the request names to run in and its workspace's unit apply to the sponsor too, and the sponsor's access is what their last sign-in derives, however long ago that sign-in was. A sponsor who has not signed in, would now be refused sign-in, or cannot run in that unit refuses the request (`service_sponsor_unresolved`), and the audit row's `sponsor_blocking` names that sponsor; the cause can also be a failed read on the server, not anything about the person. A request where the service's profile and a sponsor's have nothing in common is refused `service_sponsor_cap_conflict`. Adding a co-sponsor who cannot be resolved is refused `422` `service_identity_sponsor_cap_unresolved`, and so is turning `sponsor_cap` on while any co-sponsor cannot be resolved, unless the same `PATCH` hands the identity to another sponsor, which ends every co-sponsor. The cap needs single sign-on, so it cannot be turned on without it; if single sign-on is removed later, a capped identity's runs are not revived until the cap is turned off. An approval rule approves an egress host on a capped identity's run only when the sponsor is granted that host too. A re-check of a run's launch grants made on another person's request uses the identity's own grants. If sign-in requires a verified email or limits sign-in to listed email domains, a capped identity whose sponsor has no fresh record of the verified email is refused with `service_sponsor_unresolved` (cause `sign_in_refused`) until the sponsor signs in again. Each such sponsor must sign in once after the upgrade, because earlier sign-ins kept no record, and a sign-in recorded by an older replica during a rollback lapses it too. Without the cap, whoever holds a service token acts with the service's reach.
 - **Runs.**
   - A run it launches belongs to `service:<name>` and is never operator-owned. The sponsor is the run's accountable human.
   - The current sponsor can list, read and kill its runs, and nothing more: not the held approvals, sandbox files or run tokens.
@@ -455,11 +470,14 @@ A service identity is automation that runs under its own name. It is not a perso
 | Event | Effect |
 |---|---|
 | The sponsor changes | Every live token of the identity is revoked in the same transaction. |
+| The sponsor changes (runs) | Its live runs end, as after a suspend (`run.kill` reason `service_sponsor_changed`). A run started under the old sponsor gets no new gateway or run identity token, suspended or not. If a run cannot be ended, the `PATCH` answers `500` and keeps the change; repeating it ends nothing, so end them with `suspended` true. |
 | The sponsor changes (inbound federation) | Its [trusts](inbound-federation.md) are deleted with the tokens exchanged under them. |
+| A co-sponsor is removed | The tokens they minted are revoked, and so are the inbound trusts they last confirmed. Their runs carry on under the identity's sponsor, unless they signed out everywhere since the run began; if they are signed out or deactivated at the removal, it ends their runs. |
+| A co-sponsor's sessions are revoked in full, or they are deactivated | The tokens they minted stop at once and the runs those tokens started end. The identity's other tokens keep working. |
 | The sponsor's sessions are revoked in full | Their sponsored tokens are marked revoked and stop at once, except that an inbound token still calls a UI-sandbox port for up to 30 seconds. Exchanges under the identity's [trusts](inbound-federation.md) stop too, as they do after a revoke of everyone's sessions, until the sponsor confirms each trust again. |
 | The sponsor is suspended through SCIM | State `sponsor_inactive`; tokens refused; its live runs end with the sponsor's. |
 | The sponsor's sign-in identity is unbound | Refused `409` `identity_principal_in_use` while they sponsor an identity or hold a pending invitation. |
-| An admin suspends it | Tokens refused; its live runs end. |
+| An admin suspends it | Tokens refused; its live and waiting runs end, and a run whose kill failed gets no new gateway or run identity token. |
 | An admin retires it | Tokens revoked, its live runs ended and its stored credentials erased (`credential.erase`); the name stays taken. |
 | An admin retires it (inbound federation) | Its trusts are deleted with the tokens exchanged under them. |
 | The sponsor's access narrows (cap on) | The service is narrowed from its next request: launch, preview, queued start. A revive meets the sponsor's current denied hosts, placements, components and model providers, allowed macOS bases and required image signers. A running run keeps its policy. |
@@ -512,6 +530,59 @@ A service identity is automation that runs under its own name. It is not a perso
 - `GET /me` shows the prefix as `prewrapped_prefix` in the `service` block.
   - Each registration that creates a row writes its `base_image.write` row in the same transaction, with `prefix`, `token_id` and `attempt`.
   - If that row cannot be prepared, the answer is `503` `audit_unavailable` and nothing is registered.
+
+#### Identity controllers
+
+- An identity controller is a service identity created with `controller: true`. Its token can suspend, resume and retire other service identities, and reaches nothing else.
+- A security operator creates it. The flag is set at create and never changes: a `PATCH` that names it answers `400`. With `WARDYN_GOVERNANCE_SECOND_HUMAN` on, a held create shows `controller` in its diff.
+- Only a sponsor on the security tier can mint its token, as an ordinary `api` token with the prefix `wdk_`. An inbound token is refused.
+- A token whose prefix does not match its owner (`wdk_` on an ordinary identity, `wdn_` on a controller) is refused with the `401` of an unknown token, on every route and on the inbound gateway.
+- A controller holds no inbound trust (`422` `inbound_trust_controller_identity`) and is never a workload binding's identity (`422` `workload_binding_invalid`).
+
+| Route | What a controller may do |
+|---|---|
+| `GET /api/v1/me` | Read its own `service` block: the three routes, empty `presets` and `workspaces`, no prefix. |
+| `PATCH /api/v1/service-identities/{name}` | Send `{"suspended": true}` or `{"suspended": false}`, and nothing else. |
+| `DELETE /api/v1/service-identities/{name}` | Retire the identity. |
+| Any other route | `403` `service_scope`. |
+
+| A controller's call | Answer |
+|---|---|
+| A `PATCH` naming `sponsor`, `sponsor_cap`, `prewrapped_prefix` or `description` (checked in that order), alone or beside `suspended` | `403` `identity_control_field`, with `data.field` |
+| A `PATCH` with no `suspended` | `400` `service_identity_patch_empty` |
+| A `PATCH` or `DELETE` of an identity controller, its own identity included | `403` `identity_control_target`, with `data.target` |
+| A resume of a suspension someone else made: a person, an approval or another controller | `403` `identity_control_resume`, with `data.target` |
+| A resume of an identity that is not suspended | `200`, nothing changes |
+| A call when the controller is itself suspended, retired or has a new sponsor | `401`, the answer for an unknown token |
+
+- **Take-over.** When a person suspends again an identity that a controller suspended, the suspension becomes theirs and keeps its time. The controller can no longer resume it.
+- **The answer** to a suspend, resume or retire is a receipt: `name`, `state`, `suspended_at` and `retired_at`, never the full record.
+- **Audit.** The rows are the usual `service_identity.update` and `service_identity.retire`, with actor `service:<controller>`, `data.sponsor` the controller's sponsor and `data.scope` `identity_control`, plus the `run.kill` and `credential.erase` rows they produce. A refusal is an `authz.denied` row.
+- **What ends its tokens at once.** Revoking its sponsor's sessions, moving its sponsor, or suspending the controller.
+- **Reach.** A controller's token can retire every service identity that is not a controller. A retire cannot be undone and erases the identity's stored credentials.
+- **The sponsor's role.** Losing the security tier later does not cut a token already minted. Its expiry bounds it.
+
+Suspend to refusal, for a `PATCH` with `suspended: true` that answered `200`, made by a security admin or a controller:
+
+| What | When it is refused or ends |
+|---|---|
+| Its API tokens, on any replica | The first request after the `PATCH` commits gets the unknown-token `401`. The identity is read on every request. |
+| A request already past authentication | Its guarded write is refused if it reaches the store after the commit: run create, queued run create, credential writes and prewrapped image registration. |
+| Its live runs | Ended before the `200`, one `run.kill` each. A failure answers `500`, and the same `PATCH` again ends the rest. |
+| Its queued runs | A suspend cancels the queued runs it finds, one `run.kill` each, and a resume does not restart them. A queued run the suspend missed (queued as it landed) fails at its start while the identity is suspended; one whose start comes after a resume can start. A retire cancels them too. |
+| A workload or bound-namespace launch racing the suspend | Refused when its run is inserted, or ended by the `PATCH`. Before 0.11.3 such a run could survive the `200`. |
+| Its open event streams | End at the next keepalive, within 15 seconds. |
+| Its inbound tokens on another run's inbound app | A new request may reuse a cached session for up to 30 seconds on each replica. An established inbound stream closes at most 30 seconds plus one check after its last good check. A service suspend drops neither. |
+
+- No metric measures a service suspend. For the API path, the bound is the `PATCH`'s own response.
+
+**Mixed versions and rollback.**
+
+- A 0.11.2 binary will not start on a database a later 0.11 release migrated, unless `WARDYN_ALLOW_UNKNOWN_MIGRATIONS=true` is set.
+- During a rolling upgrade, a replica without identity controllers answers `401` to every `wdk_` token, and its re-suspend does not take a suspension over.
+- A sponsor who mints a controller's token through such a replica gets an ordinary `wdn_` token. It works only there, with the ordinary service reach, and the other replicas refuse it. Mint controller tokens only after every replica runs the new release.
+- During a rolling upgrade, an older replica treats a controller as an ordinary identity, so a workload binding or an inbound trust could be created on it there. Create controllers only after every replica runs 0.11.3.
+- Before a break-glass rollback, retire or suspend every identity controller.
 
 ## Delegated run management (portals)
 

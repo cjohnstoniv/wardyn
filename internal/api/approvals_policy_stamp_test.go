@@ -237,7 +237,7 @@ type policyStampPollRow struct {
 // policyStampSandboxStore is a store whose answers are the run's MCP sandbox rows, a live run and a token lineage no
 // stopped pause cut: the /internal liveness gate reads the run, and the epoch gate the lineage, before any door.
 type policyStampSandboxStore struct {
-	store.PG
+	PG   store.PG
 	rows []store.RunMCPSandbox
 }
 
@@ -307,7 +307,7 @@ func TestPolicyStampPoll(t *testing.T) {
 				if tc.heldBy != "" {
 					held = append(held, store.RunMCPSandbox{RunID: runID, ServerKey: tc.heldBy, GrantIDs: []uuid.UUID{grantID}})
 				}
-				h.srv.cfg.Store = policyStampSandboxStore{rows: held}
+				h.srv.cfg.Store = overPG(policyStampSandboxStore{rows: held})
 			}
 			h.approvals.byID[id] = row
 			svc.stamp = func(context.Context, uuid.UUID, types.ApprovalKind) (types.ApprovalPolicyStamp, error) {
@@ -573,18 +573,44 @@ func TestPolicyStampMCPCredentialPoll(t *testing.T) {
 	})
 }
 
-// TestPolicyStampPollWithoutTheMethods: a service without the optional methods answers a poll as it did before.
+// TestPolicyStampPollWithoutTheMethods: a service without the optional methods cannot name the poller's subject, so
+// a stamped row is answered the retryable 503 approval_policy_unknown with no row state and the row is left as it
+// was; a row with no stamp has no subject to check and is served as it always was.
 func TestPolicyStampPollWithoutTheMethods(t *testing.T) {
-	h := newHarness(t)
-	runID := uuid.New()
-	tok := h.mintRunToken(t, runID)
-	id := uuid.New()
-	h.approvals.byID[id] = types.ApprovalRequest{ID: id, RunID: runID, Kind: types.ApprovalEgressDomain, State: types.ApprovalPending,
-		RequestedScope: json.RawMessage(policyStampEgressScope), PolicyGeneration: 1, PolicyDigest: "d1", PolicyChanged: true}
-	w := do(t, h.srv, http.MethodGet, "/api/v1/internal/approvals/"+id.String(), tok, "")
-	var got sandboxApproval
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || got.State != types.ApprovalPending {
-		t.Fatalf("poll: %d %s; want 200 PENDING", w.Code, w.Body.String())
+	for _, tc := range []struct {
+		name    string
+		stamped bool
+		want    int
+	}{
+		{"a stamped row", true, http.StatusServiceUnavailable},
+		{"a row with no stamp", false, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			runID := uuid.New()
+			tok := h.mintRunToken(t, runID)
+			id := uuid.New()
+			row := types.ApprovalRequest{ID: id, RunID: runID, Kind: types.ApprovalEgressDomain, State: types.ApprovalPending,
+				RequestedScope: json.RawMessage(policyStampEgressScope)}
+			if tc.stamped {
+				row.PolicyGeneration, row.PolicyDigest, row.PolicyChanged = 1, "d1", true
+			}
+			h.approvals.byID[id] = row
+			w := do(t, h.srv, http.MethodGet, "/api/v1/internal/approvals/"+id.String(), tok, "")
+			if w.Code != tc.want {
+				t.Fatalf("poll: %d %s; want %d", w.Code, w.Body.String(), tc.want)
+			}
+			if tc.want == http.StatusServiceUnavailable {
+				if policyStampReason(t, w) != reasonApprovalPolicyUnknown || strings.Contains(w.Body.String(), `"state"`) {
+					t.Errorf("refusal = %s, want %s with no row state", w.Body.String(), reasonApprovalPolicyUnknown)
+				}
+			} else if got := decodeState(t, w.Body.Bytes()); got != types.ApprovalPending {
+				t.Errorf("answered state = %s, want PENDING", got)
+			}
+			if got := h.approvals.byID[id]; got.State != types.ApprovalPending || got.PolicyChanged != tc.stamped {
+				t.Errorf("row after the poll = %+v, want it unchanged", got)
+			}
+		})
 	}
 }
 
@@ -698,7 +724,7 @@ func TestPolicyStampDryRunOnAStaleRow(t *testing.T) {
 			if err != nil || !ok {
 				t.Fatalf("the rule does not match the row: %v %v", ok, err)
 			}
-			code, reason := f.srv.policyDecide(created.ID, &policyDecider{rule: rule, m: m, dryRun: true, report: tc.report})
+			code, reason := f.srv.policyDecide(context.Background(), created.ID, &policyDecider{rule: rule, m: m, dryRun: true, report: tc.report})
 			if code != tc.wantCode || reason != tc.wantReason {
 				t.Fatalf("dry run answered %d %q; want %d %q", code, reason, tc.wantCode, tc.wantReason)
 			}
@@ -943,7 +969,7 @@ func (e *policyStampEnv) fire(d policyStampDecider, id uuid.UUID, run policyStam
 	if !ok {
 		m = types.ApprovalPolicyMatch{RuleID: rule.ID, RuleName: rule.Name, RuleVersion: rule.Version, Matched: map[string]string{"host": ruleRowsHost, "repo": run.repo}}
 	}
-	code, reason = e.srv.policyDecide(id, &policyDecider{rule: rule, m: m})
+	code, reason = e.srv.policyDecide(context.Background(), id, &policyDecider{rule: rule, m: m})
 	return code, reason, rule
 }
 

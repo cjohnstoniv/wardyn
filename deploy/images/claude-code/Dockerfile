@@ -8,8 +8,9 @@
 # packages needed by wardyn-rec (asciinema) and the agent (git, curl, ca-certs).
 #
 # IMAGE CONTRACT (all agent images must satisfy these — see deploy/images/README.md):
-#   - NO ENTRYPOINT: the Wardyn docker driver sets Cmd=["sleep","infinity"];
-#     an ENTRYPOINT would wrap that, tearing the sandbox down immediately.
+#   - NO ENTRYPOINT: the Wardyn drivers set only the Cmd (`agent-run --idle` for an
+#     interactive run, an idle script otherwise); an ENTRYPOINT would wrap that,
+#     tearing the sandbox down immediately.
 #   - /usr/local/bin/agent-run "<task>": runs one agent task non-interactively.
 #   - /usr/local/bin/wardyn-rec: session recorder (exec asciinema or .log fallback).
 #   - /usr/local/bin/wardyn-toolgate: stdio MCP relay that parks claude's tool-use
@@ -35,7 +36,7 @@
 # An ordinary and a release build leave it empty and download as before.
 FROM scratch AS gomodcache
 
-FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS builder
 
 WORKDIR /build
 
@@ -205,9 +206,6 @@ ENV NODE_EXTRA_CA_CERTS=/corp-ca/node-extra-ca.pem
 # the native download requires an exact release and a pinned manifest. Channel
 # overrides remain available through npm or a host-staged native binary.
 ARG NPM_REGISTRY=
-ARG HTTP_PROXY=
-ARG HTTPS_PROXY=
-ARG NO_PROXY=
 ARG CLAUDE_INSTALL=npm
 ARG CLAUDE_CODE_VERSION=2.1.312
 ARG CLAUDE_MANIFEST_SHA256=
@@ -274,8 +272,8 @@ RUN set -eu; \
 RUN set -eu; \
     if [ "$CLAUDE_INSTALL" != "native" ]; then \
         if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi; \
-        if [ -n "$HTTP_PROXY" ]; then npm config set proxy "$HTTP_PROXY"; fi; \
-        if [ -n "$HTTPS_PROXY" ]; then npm config set https-proxy "$HTTPS_PROXY"; fi; \
+        if [ -n "${HTTP_PROXY:-}" ]; then npm config set proxy "${HTTP_PROXY:-}"; fi; \
+        if [ -n "${HTTPS_PROXY:-}" ]; then npm config set https-proxy "${HTTPS_PROXY:-}"; fi; \
         for i in 1 2 3; do timeout -k 10 180 npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" && break; [ "$i" -lt 3 ] || exit 1; sleep $((i*5)); done; \
         npm config delete proxy https-proxy; \
         echo "installed claude $CLAUDE_CODE_VERSION via npm"; \
@@ -544,8 +542,8 @@ WORKDIR /home/agent/work
 USER agent
 
 # The node:24-trixie-slim base image sets ENTRYPOINT ["docker-entrypoint.sh"].
-# MUST be cleared: the Wardyn docker driver sets Cmd=["sleep","infinity"] at
-# container create and the agent process is launched later via Exec.  An
+# MUST be cleared: the Wardyn drivers set the Cmd (`agent-run --idle` or an idle
+# script) at container create and the agent process is launched later via Exec.  An
 # ENTRYPOINT would wrap the driver-supplied Cmd as arguments, causing the
 # entrypoint to exit and tear the sandbox down immediately.
 ENTRYPOINT []

@@ -334,6 +334,25 @@ func verifyAuditPartitionState(ctx context.Context, tx pgx.Tx, w *auditChainWalk
 		return nil
 	}
 
+	// The anchor the walk started from must be the one a retention drop wrote: its chained
+	// audit.retention.partition_dropped event, which sits in the retained chain the walk just checked,
+	// names the same partition and the same last seq. An anchor row alone proves nothing.
+	var unchained string
+	if err := tx.QueryRow(ctx, `
+		SELECT a.partition_name
+		  FROM (SELECT partition_name, seq_hi, event_seq FROM audit_chain_anchors
+		         WHERE kind = 'drop' AND row_count > 0 ORDER BY id DESC LIMIT 1) a
+		 WHERE NOT EXISTS (SELECT 1 FROM audit_events e
+		                    WHERE e.seq = a.event_seq AND e.row_hash IS NOT NULL
+		                      AND e.action = 'audit.retention.partition_dropped'
+		                      AND e.target = a.partition_name AND e.data->>'seq_hi' = a.seq_hi::text)`).
+		Scan(&unchained); err == nil {
+		w.fail(0, fmt.Sprintf("the retention drop anchor for partition %s has no chained drop event in the retained log", unchained))
+		return nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("store: read the drop anchor's event: %w", err)
+	}
+
 	// A partition the manifest expects must be present unless a drop anchor names it; a range a split
 	// anchor names must be present unless a LATER drop anchor accounts for it.
 	var missing string

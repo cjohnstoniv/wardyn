@@ -22,6 +22,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/cjohnstoniv/wardyn/internal/cliutil"
 	"github.com/cjohnstoniv/wardyn/internal/loopback"
 	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
 )
@@ -306,13 +307,13 @@ func ticketPrintCommand(base string, gw sshGateway, runID string) (string, error
 }
 
 // ticketConfigBlock is `run editor`'s Host block on the ticket path: the proxy mints for each connection, so the
-// block holds no ticket and no key.
+// block holds no ticket and no key, and turns multiplexing off as ticketSSHArgs does.
 func ticketConfigBlock(base, runID, line string) string {
 	host := ""
 	if u, err := url.Parse(base); err == nil {
 		host = u.Hostname()
 	}
-	return fmt.Sprintf("Host %s\n  HostName %s\n  User %s\n  ProxyCommand %s\n  HostKeyAlias %s\n  UserKnownHostsFile %s\n  StrictHostKeyChecking yes\n",
+	return fmt.Sprintf("Host %s\n  HostName %s\n  User %s\n  ProxyCommand %s\n  HostKeyAlias %s\n  UserKnownHostsFile %s\n  StrictHostKeyChecking yes\n  ControlMaster no\n  ControlPath none\n",
 		sshHostAlias(runID), host, runID, line, gatewayHostKeyAlias(base), sshKnownHosts)
 }
 
@@ -344,7 +345,7 @@ func proxyCommandWords(goos, exe, runID, verb, base string) (string, error) {
 	if _, err := checkTicketBase(base); err != nil {
 		return "", err
 	}
-	quote, prog := shellQuote, shellQuote
+	quote, prog := cliutil.ShellQuote, cliutil.ShellQuote
 	if goos == "windows" {
 		quote, prog = windowsArgQuote, windowsProgQuote
 	}

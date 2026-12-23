@@ -55,6 +55,8 @@ func TestRequestDTOs_AreClientDTOAliases(t *testing.T) {
 	var _ client.CreateServiceIdentityRequest = serviceIdentityRequest{}
 	var _ updateServiceIdentityRequest = client.UpdateServiceIdentityRequest{}
 	var _ client.UpdateServiceIdentityRequest = updateServiceIdentityRequest{}
+	var _ serviceSponsorRequest = client.AddServiceIdentitySponsorRequest{}
+	var _ client.AddServiceIdentitySponsorRequest = serviceSponsorRequest{}
 	var _ serviceTokenRequest = client.MintServiceTokenRequest{}
 	var _ client.MintServiceTokenRequest = serviceTokenRequest{}
 	var _ moveTokenRequest = client.MoveTokenRequest{}

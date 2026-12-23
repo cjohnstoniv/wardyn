@@ -650,16 +650,6 @@ func TestRelayStripsHopByHopResponseHeaders(t *testing.T) {
 				wantXOther: "1",
 			}},
 		},
-		{
-			// KNOWN CEILING, pinned: a head longer than the capture bound is not
-			// read for names, and is relayed as before rather than failed.
-			name: "a head over the capture bound is relayed as before",
-			answers: []answer{{
-				raw:        hopAnswer("HTTP/1.1 202 Accepted", "Connection: close, X-Hop", "X-Pad: "+strings.Repeat("a", defaultHeadCaptureLimit)),
-				wantXHop:   "1",
-				wantXOther: "1",
-			}},
-		},
 	}
 	check := func(t *testing.T, rec *httptest.ResponseRecorder, want answer) {
 		t.Helper()
@@ -785,6 +775,7 @@ func brokeredRouteFailClosedCases(runID uuid.UUID) []brokeredRouteCase {
 		{"run-input", "routeRunInputs", http.MethodGet, routeRunInputs + runID.String(), "", ruleSourceRunInput},
 		{"sso-token", "routeSSOToken", http.MethodPut, routeSSOToken + runID.String(), `{"accessToken":"x"}`, ruleSourceSSOToken},
 		{"run-input", "routeRunInputs", http.MethodGet, routeRunInputs + runID.String() + "/" + uuid.New().String(), "", ruleSourceRunInput},
+		{"child-run", "routeChildRuns", http.MethodPost, routeChildRuns, `{"task":"t"}`, ruleSourceChildRun},
 	}
 }
 

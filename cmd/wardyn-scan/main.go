@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Command wardyn-scan is Wardyn's in-sandbox workspace scanner. It runs INSIDE
-// a throwaway governed scan run (a later wave's launcher), walks the mounted
+// a throwaway governed scan run the control plane launches, walks the mounted
 // workspace, and ships the raw ScanFacts back to the control plane so the
 // profile is DERIVED control-plane-side (facts-out, not profile-out — the
 // sandbox never carries authority; see internal/workspacescan DeriveProfile).
@@ -15,7 +15,7 @@
 //	body: json(workspacescan.ScanFacts)
 //
 // The wardyn-proxy local route /wardyn/v1/scan-results/ (handleBrokerScanResult)
-// forwards this to POST-authenticated /api/v1/internal/scan-results/{runID} with
+// forwards this to the authenticated PUT /api/v1/internal/scan-results/{runID} with
 // the run token injected; the control plane rejects a runID that doesn't match
 // the token's run (cross-run pollution guard). No Authorization header is set
 // here on purpose — any sandbox-supplied one is stripped by the proxy.

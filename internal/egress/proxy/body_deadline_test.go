@@ -261,7 +261,7 @@ func TestBodyDeadlineRearmCallers(t *testing.T) {
 	want := []string{
 		"aws_sigv4.go:serveAWSSigV4", "azure_arm_door.go:serveAzureARM", "gateway_identity.go:attachGatewayIdentity",
 		"host_rules.go:hostRuleRefused",
-		"kube_api_door.go:serveKubeAPI", "mitm.go:rearmBodyDeadline", "mitm.go:serveAdmittedMITMRequest",
+		"kube_api_door.go:serveKubeAPI", "mitm.go:armBodyRearm", "mitm.go:rearmBodyDeadline", "mitm.go:serveAdmittedMITMRequest",
 		"mitm.go:serveMITMRequest", "via_org.go:ServeBroker", "via_org.go:ServeInjected",
 		"via_org.go:interruptBodyReadOnCancel",
 	}
@@ -369,5 +369,36 @@ func TestGatewayIdentityModelCallWithABufferedBodyKeepsItsConnection(t *testing.
 	k.wantAnswers(t, call, "gateway answer", call, "gateway answer")
 	if g.mint.hits.Load() == 0 {
 		t.Fatal("no gateway identity was minted, so the call never passed the re-arm after the mint")
+	}
+}
+
+// A model call through Proxy.ServeHTTP whose body stalls, after some bytes or before any, is ended by the
+// read time, counted from the last bytes that arrived or from the start of the body read, though the
+// listener sets none of its own: the route's read of the body does not hold its retained-budget charge for
+// as long as the sender chooses, and the gateway never answers.
+func TestStalledBodyOnTheAgentListenerIsCutByTheReadTime(t *testing.T) {
+	for _, tc := range []struct{ name, sent string }{{"after some bytes", `{"model":"claude`}, {"before any byte", ""}} {
+		t.Run(tc.name, func(t *testing.T) {
+			shortReadTime(t)
+			g := newGwidRig(t, gwidRoutes(), false)
+			g.p.allowedModels = modelSet([]string{"claude-sonnet-5"}) // the route reads the body to check the model
+			srv := httptest.NewServer(g.p)
+			t.Cleanup(srv.Close)
+			conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			k := &keptAlive{conn: conn, br: bufio.NewReader(conn)}
+			start := time.Now()
+			k.write(t, "POST "+llmAnthropicPrefix+"messages HTTP/1.1\r\nHost: example.com\r\nContent-Length: 100\r\n\r\n"+tc.sent)
+			status, body, err := k.answer()
+			if elapsed := time.Since(start); elapsed > 3*time.Second {
+				t.Fatalf("stalled body: ended after %v (status %d err %v), want the read time to end it", elapsed, status, err)
+			}
+			if body == "gateway answer" {
+				t.Fatalf("stalled body: status %d body %q, the gateway answered a call whose body never arrived", status, body)
+			}
+		})
 	}
 }

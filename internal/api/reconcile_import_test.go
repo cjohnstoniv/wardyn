@@ -12,7 +12,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -22,7 +21,7 @@ import (
 // whether the reconcile used the scoped SetWorkspaceImportState (state) or the
 // full-row UpdateWorkspace clobber anti-pattern (fullRowWrite).
 type scanReconcileStore struct {
-	store.Store
+	unsupportedRunStore
 	importStateFake
 	run          types.AgentRun
 	fullRowWrite bool
@@ -144,7 +143,7 @@ func TestReconcileRecordRun_CaptureUsesHighAuditLimit(t *testing.T) {
 // recordAbortStore drives launchRecordRun to the CreateGrant-failure abort path
 // (after CreateRun) and records the run finalize + slot release the abort must do.
 type recordAbortStore struct {
-	store.Store
+	unsupportedRunStore
 	ws            types.Workspace
 	createdRunID  uuid.UUID
 	stateFrom     types.RunState

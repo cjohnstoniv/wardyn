@@ -317,11 +317,15 @@ func TestAuditReceiptCommands(t *testing.T) {
 		t.Fatalf("a refused receipt left a file behind")
 	}
 
-	// --wait retries a pending answer until it is signed, then writes the whole file.
+	// --wait retries a pending answer until it is signed, then writes the whole file. A Retry-After of 0 still
+	// pauses for the floor.
+	prevFloor := receiptWaitFloor
+	t.Cleanup(func() { receiptWaitFloor = prevFloor })
+	receiptWaitFloor = 10 * time.Millisecond
 	pending.Store(2)
 	queries = nil
-	if _, errOut, code := runAudit(t, append([]string{"audit", "receipt", ev1.String(), ev2.String(), "--wait", "-o", filepath.Join(dir, "r.json")}, base...)...); code != 0 {
-		t.Fatalf("receipt --wait exit %d, stderr %q", code, errOut)
+	if _, errOut, code := runAudit(t, append([]string{"audit", "receipt", ev1.String(), ev2.String(), "--wait", "-o", filepath.Join(dir, "r.json")}, base...)...); code != 0 || !strings.Contains(errOut, "waiting 10ms") {
+		t.Fatalf("receipt --wait exit %d, stderr %q; want 0 and a 10ms pause", code, errOut)
 	}
 	if len(queries) != 3 || !strings.Contains(queries[2], "event="+ev1.String()) || !strings.Contains(queries[2], "event="+ev2.String()) {
 		t.Fatalf("queries = %v, want 3 requests naming both events", queries)
@@ -369,6 +373,23 @@ func TestAuditReceiptCommands(t *testing.T) {
 	var keys auditreceipt.Keys
 	if err != nil || json.Unmarshal(raw, &keys) != nil || keys.Format != auditreceipt.KeysFormat || len(keys.Keys) != 1 || keys.Keys[0].Kid != "k1" {
 		t.Fatalf("keys file = %q, %v", raw, err)
+	}
+}
+
+// --wait reads Retry-After as seconds or as an HTTP date, and keeps its default for one it cannot read.
+func TestReceiptWaitReadsRetryAfter(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	h := func(v string) http.Header { return http.Header{"Retry-After": {v}} }
+	for _, tc := range []struct {
+		hdr  http.Header
+		want time.Duration
+	}{
+		{h("7"), 7 * time.Second}, {h(now.Add(30 * time.Second).Format(http.TimeFormat)), 30 * time.Second},
+		{h("soon"), receiptWaitDefault}, {http.Header{}, receiptWaitDefault},
+	} {
+		if got := receiptWait(tc.hdr, now); got != tc.want {
+			t.Errorf("Retry-After %q = %v, want %v", tc.hdr.Get("Retry-After"), got, tc.want)
+		}
 	}
 }
 

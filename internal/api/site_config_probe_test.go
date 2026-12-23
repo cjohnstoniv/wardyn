@@ -480,7 +480,7 @@ func (s *probeStore) ListGrantsByRun(context.Context, uuid.UUID) ([]types.Creden
 }
 
 type probeStore struct {
-	store.Store
+	unsupportedRunStore
 	mu     sync.Mutex
 	runs   map[uuid.UUID]types.AgentRun
 	events []types.AuditEvent
@@ -710,16 +710,15 @@ func TestHandleTestSiteConfigProxy_BlockedWithRealError(t *testing.T) {
 	}
 }
 
-// TestHandleTestSiteConfigProxy_UnresolvableUpstreamReportsDirect: an
+// TestHandleTestSiteConfigProxy_UnresolvableUpstreamIsNamedNotRun: an
 // https:// upstream_proxy_url (a row written before validateSiteConfig's
 // http-only gate existed — the store fixture below bypasses that gate on
-// purpose, to model exactly that) cannot be used by resolveRunUpstreamProxy
-// at real dispatch (the sidecar's plaintext-CONNECT hop cannot carry https),
-// so a run goes direct. The probe must not read UpstreamProxyURL straight off
-// stored config for its `upstream` display — that would report via=proxy /
-// "chained to https://..." for a chain no run ever actually traverses. It
-// must report via=direct and say why.
-func TestHandleTestSiteConfigProxy_UnresolvableUpstreamReportsDirect(t *testing.T) {
+// purpose, to model exactly that) cannot be used by resolveRunUpstreamProxy,
+// so dispatch refuses the probe's run as it refuses any run. The probe must
+// not read UpstreamProxyURL straight off stored config and claim a chain, and
+// its verdict must name the unresolved upstream, not a sandbox that could not
+// start.
+func TestHandleTestSiteConfigProxy_UnresolvableUpstreamIsNamedNotRun(t *testing.T) {
 	fr := &probeFakeRunner{exitCode: 0}
 	srv, _ := newProbeHarness(t, types.SiteConfig{UpstreamProxyURL: "https://proxy.corp:8443"}, fr)
 
@@ -728,25 +727,23 @@ func TestHandleTestSiteConfigProxy_UnresolvableUpstreamReportsDirect(t *testing.
 		t.Fatalf("code = %d, want 200; body=%s", w.Code, w.Body.String())
 	}
 	got := decodeProbeResponse(t, w.Body.String())
-	if got.Via != "direct" {
-		t.Fatalf("via = %q, want direct: an https:// upstream never resolves at dispatch, so a run never actually chains through it", got.Via)
+	if got.State != "blocked" {
+		t.Fatalf("state = %q, want blocked: the run is refused for the unresolved upstream; detail=%s", got.State, got.Detail)
 	}
-	if strings.Contains(got.Detail, "chained to") {
-		t.Errorf("detail = %q, must never claim a chain dispatch would silently drop", got.Detail)
+	if strings.Contains(got.Detail, "chained to") || strings.Contains(got.Detail, "says nothing about your proxy") {
+		t.Errorf("detail = %q, must neither claim a chain nor read as a launch failure", got.Detail)
 	}
-	if !strings.Contains(got.Detail, "NOT used") || !strings.Contains(got.Detail, "https") {
-		t.Errorf("detail = %q, want it to say the configured proxy was NOT used and why (https not supported)", got.Detail)
+	if !strings.Contains(got.Detail, "upstream proxy could not be resolved") || !strings.Contains(got.Detail, "https") {
+		t.Errorf("detail = %q, want it to name the unresolved upstream proxy and why (https not supported)", got.Detail)
 	}
 }
 
-// TestHandleTestSiteConfigProxy_UnresolvableSecretRefReportsDirect is the
+// TestHandleTestSiteConfigProxy_UnresolvableSecretRefIsNamedNotRun is the
 // sibling case to the https:// one above: a configured
 // upstream_proxy_secret_ref that names no actually stored secret (no secret
 // store wired at all here -- the simplest way to make it unresolvable) must
-// not report via=proxy / state=reached either. The probe's `upstream`
-// display must ask whether the ref resolves to anything a real run could
-// use, not build from the stored secret_ref alone.
-func TestHandleTestSiteConfigProxy_UnresolvableSecretRefReportsDirect(t *testing.T) {
+// not report state=reached either, and its verdict names the unresolved upstream.
+func TestHandleTestSiteConfigProxy_UnresolvableSecretRefIsNamedNotRun(t *testing.T) {
 	fr := &probeFakeRunner{exitCode: 0}
 	srv, _ := newProbeHarness(t, types.SiteConfig{UpstreamProxySecretRef: "corp-proxy-url"}, fr)
 
@@ -755,14 +752,14 @@ func TestHandleTestSiteConfigProxy_UnresolvableSecretRefReportsDirect(t *testing
 		t.Fatalf("code = %d, want 200; body=%s", w.Code, w.Body.String())
 	}
 	got := decodeProbeResponse(t, w.Body.String())
-	if got.Via != "direct" {
-		t.Fatalf("via = %q, want direct: an unresolvable secret ref never produces a proxy a real run could use", got.Via)
+	if got.State != "blocked" {
+		t.Fatalf("state = %q, want blocked: an unresolvable secret ref refuses the probe's run; detail=%s", got.State, got.Detail)
 	}
-	if strings.Contains(got.Detail, "chained to") {
-		t.Errorf("detail = %q, must never claim a chain dispatch would silently drop", got.Detail)
+	if strings.Contains(got.Detail, "chained to") || strings.Contains(got.Detail, "says nothing about your proxy") {
+		t.Errorf("detail = %q, must neither claim a chain nor read as a launch failure", got.Detail)
 	}
-	if !strings.Contains(got.Detail, "NOT used") {
-		t.Errorf("detail = %q, want it to say the configured proxy was NOT used", got.Detail)
+	if !strings.Contains(got.Detail, "upstream proxy could not be resolved") || !strings.Contains(got.Detail, "no secret store") {
+		t.Errorf("detail = %q, want it to name the unresolved upstream proxy and why (no secret store)", got.Detail)
 	}
 }
 
@@ -1613,6 +1610,28 @@ func TestProbeFailureDetail_WaitsForALateRunCompleteEvent(t *testing.T) {
 	}
 	if !strings.Contains(res.incompleteReason, "never started") {
 		t.Errorf("incompleteReason = %q, want the driver's reason", res.incompleteReason)
+	}
+}
+
+// TestProbeFailureDetail_LaunchFailureRowKeepsTheLaunchReason: a launch failure now also writes a run.complete row
+// that says exec_started:false and carries no reason (failedRunEffects). It is not the run.complete that decides the
+// verdict: the first failed launch event, worded with the run's hint, still names the cause.
+func TestProbeFailureDetail_LaunchFailureRowKeepsTheLaunchReason(t *testing.T) {
+	runID := uuid.New()
+	ps := newProbeStore(types.SiteConfig{})
+	ps.events = []types.AuditEvent{
+		{RunID: &runID, Action: "run.create", Outcome: "failure", Data: mustJSON(map[string]any{"error": "docker: pull: not found"})},
+		{RunID: &runID, Action: "run.complete", Outcome: "failure", Data: mustJSON(map[string]any{"exec_started": false, "state": "FAILED"})},
+	}
+	ps.runs[runID] = types.AgentRun{ID: runID, State: types.RunFailed, FailureHint: "the sandbox could not be created: docker: pull: not found"}
+	srv := New(baseTestConfig(newHarness(t), ps))
+
+	res := srv.probeFailureDetail(context.Background(), runID, 0)
+	if !res.neverRan {
+		t.Fatal("neverRan = false, want true: the run failed at launch")
+	}
+	if want := "run.create: the sandbox could not be created: docker: pull: not found"; res.incompleteReason != want {
+		t.Errorf("incompleteReason = %q, want %q (the launch event with the run's hint, not the bare run.complete row)", res.incompleteReason, want)
 	}
 }
 

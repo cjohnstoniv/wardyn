@@ -13,9 +13,10 @@ import { OperatorProvider } from "../wardyn/operator-context";
 import { ModelAccessProvider } from "../wardyn/model-access-context";
 import { PROVIDER_MODELS } from "../../lib/provider-models-copy";
 import { MODEL_PROVIDERS, providerStatus } from "../../lib/test-fixtures";
-import type { AgentRun, RunDetail } from "../../lib/types";
+import type { RunDetail } from "../../lib/types";
+import { makeRun } from "../../../test/factories";
 
-const run: AgentRun = {
+const run = makeRun({
   id: "run-1",
   created_at: "now",
   updated_at: "now",
@@ -29,7 +30,7 @@ const run: AgentRun = {
   runner_target: "docker",
   placement: "",
   interactive: true,
-};
+});
 
 describe("SummaryHeader — the run's model pick", () => {
   const { gateway } = MODEL_PROVIDERS;

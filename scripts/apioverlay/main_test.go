@@ -259,3 +259,15 @@ func TestImportsSharedByFilesAreResolvedOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestPackageNamesReportsGoListStderr(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("garbage\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := &pkg{dir: dir}
+	_, err := p.packageNames([]string{"example.com/x"}, "")
+	if err == nil || !strings.Contains(err.Error(), "unknown directive") {
+		t.Fatalf("want go list's own message in the error, got %v", err)
+	}
+}

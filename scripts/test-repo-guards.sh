@@ -153,15 +153,16 @@ ok()  { echo "ok: $*"; }
 NIGHTLY=.github/workflows/nightly.yml
 # Promoted after scheduled greens, now in notify-new-lanes.needs and watched= (guard 13) and run under scope=candidate:
 # ai-gateway-kind (#3862, 45036863985); kind-tetragon-enforce-qual, kind-node-restart, kind-agent-sandbox-keep-walk,
-# released-agent-base-run, cp-outage-kind (47671935003). kind-server-outage-walk is green too but its ~112-minute walk
-# would double a candidate nightly, so it stays exempt and off scope=candidate until that cost is decided; date below.
+# released-agent-base-run, cp-outage-kind (47671935003), kind-server-outage-walk (its ~112-minute walk is green on four hosted
+# runs and fits train-suites' 180-minute wait).
 # outage-recover-docker-weekly: the 70-minute docker outage walk, on Sundays and dispatches like cp-outage-weekly; same promotion rule, date below.
-NOTIFY_EXEMPT="e2e-live notify-new-lanes migration-merge-check test-e2e-concurrent ci-mode-dogfood-model-fake published-image-scan notify-published-image-scan k6-rerun-rate kind-server-outage-walk cp-outage-compose cp-outage-weekly kind-outage-recover-walk outage-recover-docker-weekly"
+# kind-readonly-root-operator-images: builds agent-claude-code and agent-full from the release recipe and runs them read-only on kind; green on both legs on a dispatched hosted run (49180985720), not yet on a scheduled one, so same promotion rule, date below.
+NOTIFY_EXEMPT="e2e-live notify-new-lanes migration-merge-check test-e2e-concurrent ci-mode-dogfood-model-fake published-image-scan notify-published-image-scan k6-rerun-rate cp-outage-compose cp-outage-weekly kind-outage-recover-walk outage-recover-docker-weekly kind-readonly-root-operator-images"
 # A job waiting on the promotion rule above carries a date here, job=YYYY-MM-DD, at most 14 days out
 # (the e2e quarantine's rule, #3219). Past it this guard fails until the job joins notify-new-lanes.needs
 # and release.yml's watched= (green-by-tree.sh matches a matrix job's "name (leg)" rows, #3439), or the
 # date is renewed in a reviewed change. Empty while no job is waiting.
-NOTIFY_EXEMPT_UNTIL="kind-server-outage-walk=2026-12-20 cp-outage-compose=2026-12-20 cp-outage-weekly=2026-12-20 kind-outage-recover-walk=2026-12-20 outage-recover-docker-weekly=2026-12-20"
+NOTIFY_EXEMPT_UNTIL="cp-outage-compose=2026-12-25 cp-outage-weekly=2026-12-25 kind-outage-recover-walk=2026-12-25 outage-recover-docker-weekly=2026-12-25 kind-readonly-root-operator-images=2026-12-28"
 # notify_exempt_until_problems "<job=date ...>" "<exempt jobs>" <today>: one line per bad entry.
 notify_exempt_until_problems() {
     local pair job until max
@@ -287,7 +288,7 @@ fi
 # that separates them (1 whenever a connection was made), so every script that
 # certifies the L0 metadata block must record it and refuse a non-zero count.
 # The same reading is already shipped in the redirect probe
-# (internal/api/site_config_probe.go, redirectProbeScript).
+# (internal/api/site_config_probe_scripts.go, redirectProbeScript).
 l0_evidence_fail=0
 for f in test/e2e/e2e.sh test/e2e/tasks/egress-boundary/solution.sh; do
     grep -q 'num_connects' "$f"         || { bad "$f: the metadata probe must record %{num_connects} — curl's exit code alone cannot tell 'never connected' from 'connected, then timed out', so an accept-and-hold host grades as blocked"; l0_evidence_fail=1; }
@@ -508,7 +509,7 @@ if ! command -v yq >/dev/null 2>&1; then
     fi
 else
     preflight_fail=0
-    PUBLISH_JOBS="proxy-image images binaries chart images-ui-sandbox images-ui-sandbox-signin release-assets promote float-latest"
+    PUBLISH_JOBS="proxy-image agent-images images binaries chart images-ui-sandbox images-ui-sandbox-signin release-assets promote float-latest"
     reaches_preflight() {  # $1 = job name, $2 = space-separated jobs already visited (cycle guard)
         local job="$1" seen="$2" needs n
         case " $seen " in *" $job "*) return 1 ;; esac
@@ -615,6 +616,7 @@ else
     [ -n "$published" ] || { bad "$REL: no '- name:' image entries found — guard 16 is pointing at nothing"; stage_fail=1; }
     rel_pairs="$(yq -r '.jobs[].strategy.matrix.include[]? | select(.dockerfile) | .name + " " + .dockerfile' "$REL" | sort -u)"
     staged_pairs="$( { yq -r '.jobs["buildx-smoke"].strategy.matrix.include[] | select(.stage == "true") | .name + " " + .dockerfile' "$NIGHTLY"
+                       yq -r '.jobs["agent-images"].strategy.matrix.include[] | select(.stage == "true") | .name + " " + .dockerfile' "$NIGHTLY"
                        yq -r '.jobs["proxy-image"].strategy.matrix.include[] | select(.stage == "true") | .name + " " + .dockerfile' "$NIGHTLY"
                        yq -r '.jobs["buildx-smoke-ui-sandbox"].strategy.matrix.include[] | .name + " " + .dockerfile' "$NIGHTLY"
                        yq -r '.jobs["buildx-smoke-ui-sandbox-signin"].strategy.matrix.include[] | .name + " " + .dockerfile' "$NIGHTLY"; } | sort -u)"
@@ -622,17 +624,20 @@ else
         want="$(printf '%s\n' "$rel_pairs" | grep -E "^$n " || true)"
         [ -n "$want" ] || { bad "$REL: published image '$n' has no matrix row with a dockerfile — guard 16 cannot compare it"; stage_fail=1; continue; }
         printf '%s\n' "$staged_pairs" | grep -xF "$want" >/dev/null \
-            || { bad "$NIGHTLY: published image '$n' has no staged row with release.yml's dockerfile ('$want') in buildx-smoke (stage: \"true\"), buildx-smoke-ui-sandbox or buildx-smoke-ui-sandbox-signin — a release would have nothing to promote"; stage_fail=1; }
+            || { bad "$NIGHTLY: published image '$n' has no staged row with release.yml's dockerfile ('$want') in buildx-smoke or agent-images (stage: \"true\"), buildx-smoke-ui-sandbox or buildx-smoke-ui-sandbox-signin — a release would have nothing to promote"; stage_fail=1; }
     done
     for n in $(printf '%s\n' "$staged_pairs" | awk '{print $1}'); do
         printf '%s\n' "$published" | grep -x "$n" >/dev/null \
             || { bad "$NIGHTLY: staged image '$n' is not in $REL's publish set — a local-only or vendor-CLI image must never be pushed to staging"; stage_fail=1; }
     done
-    for n in $(yq -r '.jobs.images.strategy.matrix.include[].name' "$REL"); do
-        rel_args="$(yq -r ".jobs.images.strategy.matrix.include[] | select(.name == \"$n\") | .[\"build-args\"] // \"\"" "$REL")"
-        stage_args="$(yq -r ".jobs[\"buildx-smoke\"].strategy.matrix.include[] | select(.name == \"$n\") | .[\"build-args\"] // \"\"" "$NIGHTLY")"
-        [ "$rel_args" = "$stage_args" ] \
-            || { bad "$NIGHTLY: '$n' build-args differ from $REL's images row — release: [$rel_args] vs nightly: [$stage_args]"; stage_fail=1; }
+    for pair in "images buildx-smoke" "agent-images agent-images"; do
+        read -r rel_job ngt_job <<<"$pair"
+        for n in $(yq -r ".jobs[\"$rel_job\"].strategy.matrix.include[].name" "$REL"); do
+            rel_args="$(yq -r ".jobs[\"$rel_job\"].strategy.matrix.include[] | select(.name == \"$n\") | .[\"build-args\"] // \"\"" "$REL")"
+            stage_args="$(yq -r ".jobs[\"$ngt_job\"].strategy.matrix.include[] | select(.name == \"$n\") | .[\"build-args\"] // \"\"" "$NIGHTLY")"
+            [ "$rel_args" = "$stage_args" ] \
+                || { bad "$NIGHTLY: '$n' build-args differ from $REL's $rel_job row — release: [$rel_args] vs nightly: [$stage_args]"; stage_fail=1; }
+        done
     done
     # The build STEP decides what a digest is, so it is compared too: a staged
     # image equals a release.yml build only if context, file, platforms,
@@ -647,7 +652,7 @@ else
     # staged_build_step_problems <release.yml> <nightly.yml>: one line per staged build step that differs.
     staged_build_step_problems() {
         local rel="$1" ngt="$2" pair rel_job ngt_job jf rel_with ngt_with ctx_del
-        for pair in "images buildx-smoke" "proxy-image proxy-image" "images-ui-sandbox buildx-smoke-ui-sandbox" "images-ui-sandbox-signin buildx-smoke-ui-sandbox-signin"; do
+        for pair in "images buildx-smoke" "agent-images agent-images" "proxy-image proxy-image" "images-ui-sandbox buildx-smoke-ui-sandbox" "images-ui-sandbox-signin buildx-smoke-ui-sandbox-signin"; do
             set -- $pair
             rel_job="$1"; ngt_job="$2"
             for jf in "$rel_job $rel" "$ngt_job $ngt"; do
@@ -656,7 +661,7 @@ else
                     || echo "$2: job '$1' must have exactly one docker/build-push-action step — guard 16 cannot compare the build step"
             done
             ctx_del=""
-            { [ "$ngt_job" = buildx-smoke ] || [ "$ngt_job" = proxy-image ]; } && ctx_del='| with(select(.["build-contexts"] == strenv(WANT_CTX)); del(.["build-contexts"]))'
+            { [ "$ngt_job" = buildx-smoke ] || [ "$ngt_job" = agent-images ] || [ "$ngt_job" = proxy-image ]; } && ctx_del='| with(select(.["build-contexts"] == strenv(WANT_CTX)); del(.["build-contexts"]))'
             rel_with="$(yq -o=json -I=0 ".jobs[\"$rel_job\"] | $bps | .with | del(.push) | del(.tags) | del(.labels) | .[\"build-args\"] |= (. // \"\" | sub(\"\\n+\$\"; \"\")) | sort_keys(.)" "$rel")"
             ngt_with="$(yq -o=json -I=0 ".jobs[\"$ngt_job\"] | $bps | .with | del(.push) | del(.tags) | del(.labels) $ctx_del | .[\"build-args\"] |= (. // \"\" | sub(\"\\n+\$\"; \"\")) | sort_keys(.)" "$ngt")"
             [ "$rel_with" = "$ngt_with" ] \
@@ -669,6 +674,7 @@ else
     # The comparison must catch what it exists for: an extra context on the seeded step, a context on a ui-sandbox step.
     mut_dir="$(mktemp -d)"
     for mut in 'buildx-smoke|.jobs["buildx-smoke"].steps[] |= (select((.uses // "") | test("^docker/build-push-action@")).with["build-contexts"] += "\nui=docker-image://evil:latest")' \
+               'agent-images|.jobs["agent-images"].steps[] |= (select((.uses // "") | test("^docker/build-push-action@")).with["build-contexts"] += "\nui=docker-image://evil:latest")' \
                'buildx-smoke|.jobs["buildx-smoke"].steps[] |= (select((.uses // "") | test("^docker/build-push-action@")).with["build-contexts"] = "ui=docker-image://evil:latest")' \
                'buildx-smoke-ui-sandbox|.jobs["buildx-smoke-ui-sandbox"].steps[] |= (select((.uses // "") | test("^docker/build-push-action@")).with["build-contexts"] = "gomodcache=/x")'; do
         yq "${mut#*|}" "$NIGHTLY" >"$mut_dir/nightly.yml"
@@ -677,9 +683,11 @@ else
     done
     rm -rf "$mut_dir"
     want_args='${{ matrix.build-args }}'
-    got_args="$(yq -r ".jobs[\"buildx-smoke\"] | $bps | .with[\"build-args\"]" "$NIGHTLY")"
-    [ "$got_args" = "$want_args" ] \
-        || { bad "$NIGHTLY: buildx-smoke's build step must take build-args from the matrix row ('$want_args'), not '$got_args' — a hardcoded value would stage wardynd without RELEASE_BUILD=true"; stage_fail=1; }
+    for ngt_job in buildx-smoke agent-images; do
+        got_args="$(yq -r ".jobs[\"$ngt_job\"] | $bps | .with[\"build-args\"]" "$NIGHTLY")"
+        [ "$got_args" = "$want_args" ] \
+            || { bad "$NIGHTLY: $ngt_job's build step must take build-args from the matrix row ('$want_args'), not '$got_args' — a hardcoded value would stage wardynd without RELEASE_BUILD=true"; stage_fail=1; }
+    done
     . "$ROOT/scripts/test-repo-guards-proxy-stamp.sh"
     want_base='BASE_IMAGE=${{ steps.base.outputs.ref }}'
     for ngt_job in buildx-smoke-ui-sandbox buildx-smoke-ui-sandbox-signin; do
@@ -698,7 +706,7 @@ else
     # IMAGES env (kept as `- name:` rows so the greps in verify-release.sh,
     # check-image-pins.sh and gpl-source-offer.sh still read them).
     promote_rows='[.[] | {"name": .name, "dockerfile": .dockerfile, "float": (.["float-latest"] // "")}] | sort_by(.name)'
-    build_rows='[(.jobs.images.strategy.matrix.include[], .jobs["proxy-image"].strategy.matrix.include[], .jobs["images-ui-sandbox"].strategy.matrix.include[], .jobs["images-ui-sandbox-signin"].strategy.matrix.include[]) | {"name": .name, "dockerfile": .dockerfile, "float": (.["float-latest"] // "")}] | sort_by(.name)'
+    build_rows='[(.jobs.images.strategy.matrix.include[], .jobs["agent-images"].strategy.matrix.include[], .jobs["proxy-image"].strategy.matrix.include[], .jobs["images-ui-sandbox"].strategy.matrix.include[], .jobs["images-ui-sandbox-signin"].strategy.matrix.include[]) | {"name": .name, "dockerfile": .dockerfile, "float": (.["float-latest"] // "")}] | sort_by(.name)'
     promote_images="$(yq -r '.jobs.promote.env.IMAGES' "$REL")"
     promote_got="$(printf '%s\n' "$promote_images" | yq -o=json -I=0 "$promote_rows")"
     [ "$(printf '%s\n' "$promote_images" | yq 'length')" -gt 0 ] \
@@ -712,7 +720,7 @@ else
     if [ "$(yq -r '.jobs.images | type' "$REL")" != "!!null" ]; then
         build_got="$(yq -o=json -I=0 "$build_rows" "$REL")"
         [ "$promote_got" = "$build_got" ] \
-            || { bad "$REL: promote's matrix rows differ from images + proxy-image + images-ui-sandbox + images-ui-sandbox-signin (name, dockerfile, float-latest) — promote: $promote_got vs build: $build_got. A release must publish the same set on either path."; stage_fail=1; }
+            || { bad "$REL: promote's matrix rows differ from images + agent-images + proxy-image + images-ui-sandbox + images-ui-sandbox-signin (name, dockerfile, float-latest) — promote: $promote_got vs build: $build_got. A release must publish the same set on either path."; stage_fail=1; }
     fi
     # Whole-line comments are dropped first, so a marker named only in a comment
     # proves nothing; each pattern is anchored to the command it must be.
@@ -971,26 +979,9 @@ else
     ok "every scripts/test-*.sh that runs git init/clone/commit turns auto-maintenance off"
 fi
 
-# ── 30. every workflow job names its runner image ───────────────────────────
-# `ubuntu-latest` is a moving label: it went from ubuntu-24.04 to ubuntu-26.04 between two runs
-# and the new systemd failed test-desktop-profile.sh on every PR. A job names the image instead.
-floating="$(grep -nE '^[[:space:]]*runs-on:.*ubuntu-latest' .github/workflows/*.yml || true)"
-if [ -n "$floating" ]; then
-    bad "workflow jobs on the moving ubuntu-latest label (name the image, e.g. ubuntu-26.04):
-${floating}"
-else
-    ok "every workflow job names its runner image (no ubuntu-latest)"
-fi
-
-# ── 32. the trust-store godebug line stays in go.mod ─────────────────────────
-# A go 1.27 go line makes macOS and Windows builds load roots from SSL_CERT_FILE or SSL_CERT_DIR instead of
-# the system store; the doctor's fix text and wardyn-runnerd's own wording describe the go 1.26 behaviour.
-# Nothing else fails when the line goes: the build stays green and only `go version -m` shows the change.
-if [ "$(grep -cE '^[[:space:]]*(godebug[[:space:]]+)?x509sslcertoverrideplatform=' go.mod)" = 1 ] && grep -qE '^[[:space:]]*(godebug[[:space:]]+)?x509sslcertoverrideplatform=0[[:space:]]*(//.*)?$' go.mod && ! git grep -qE '^[[:space:]]*//go:debug[[:space:]]+x509sslcertoverrideplatform=' -- '*.go'; then
-    ok "go.mod sets godebug x509sslcertoverrideplatform=0 once and no //go:debug line sets it"
-else
-    bad "go.mod must set godebug x509sslcertoverrideplatform=0 exactly once, and no //go:debug line may set it: otherwise macOS and Windows builds stop using the system trust store when SSL_CERT_FILE or SSL_CERT_DIR is set"
-fi
+# Guards 30, 32 and 39 (each workflow job names its runner image; the trust-store godebug line stays in go.mod; main-red needs the jobs of a push run) are in
+# test-repo-guards-pins.sh, sourced so they share this file's bad and ok.
+. "$ROOT/scripts/test-repo-guards-pins.sh"
 
 # Guards 26-29 and 31 (release.yml and nightly.yml) are in test-repo-guards-release.sh, sourced so they
 # share this file's fail, bad, ok, REL, NIGHTLY and NOTIFY_EXEMPT.

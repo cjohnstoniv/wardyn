@@ -32,7 +32,7 @@
 // same CC_META/CC_MATRIX_ROWS/CC_MATRIX_WHERE data (never a duplicate copy of
 // the wording, only of the table markup a read-only dialog needs).
 import * as React from "react";
-import { Info, AlertOctagon } from "lucide-react";
+import { Info } from "lucide-react";
 import { cn } from "../ui/utils";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../ui/dialog";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
@@ -42,10 +42,11 @@ import { Chip, ConfinementChip } from "./primitives";
 import { CC_META, CC_MATRIX_ROWS, CC_MATRIX_WHERE, CONFINEMENT_CONSTANT_NOTE } from "./cc-meta";
 import { MarkCell } from "./mark-cell";
 import { RESIDUAL_PREFIX } from "./copy";
-import { useRovingRadio } from "./use-roving-radio";
+import { RadioGroup, RadioGroupItem } from "../ui/radio-group";
 import { TIER_PICKER } from "../../lib/tier-picker-copy";
 import { CC_ORDER, type ConfinementClass } from "../../lib/types";
 import { PICK_WHEN } from "../screens/setup/environment-step";
+import { Notice } from "./notice";
 
 /** Every installed tier that is also allowed. `allowed` undefined/null means
  *  no floor at all — every installed tier is allowed. Order follows CC_ORDER
@@ -148,9 +149,6 @@ export function TierPicker({
   const [ref, measuredWidth] = useElementWidth<HTMLDivElement>();
   const resolvedShape = shape ?? pickerShape(measuredWidth);
   const [compareOpen, setCompareOpen] = React.useState(false);
-  const tierGroup = useRovingRadio(tiers.length, Math.max(0, tiers.findIndex((cc) => cc === selected)), (i) =>
-    onSelect?.(tiers[i]),
-  );
 
   const compareLink = (
     <button
@@ -165,18 +163,11 @@ export function TierPicker({
   if (mode === "picker" && tiers.length === 0) {
     return (
       <div ref={ref} className={className}>
-        <div className="rounded-xl border border-danger/40 bg-danger-subtle p-4">
-          <div className="flex items-start gap-3">
-            <AlertOctagon className="mt-0.5 size-5 text-danger" aria-hidden />
-            {/* Reuses the same danger-card severity every no-runner/incompatible
-                state already renders (T-9) — the LINE itself is the caller's:
-                the frozen no-runner sentence when nothing was installed at
-                all, or the specific "your admin requires X, and this host
-                can't run it" line when a runner exists but not the required
-                tier. Never both at once — one honest cause, one sentence. */}
-            <div className="text-foreground">{requirementNote ?? TIER_PICKER.REQUIREMENT_TITLE}</div>
-          </div>
-        </div>
+        {/* The same danger severity every no-runner/incompatible state renders (T-9) — the LINE itself is the
+            caller's: the frozen no-runner sentence when nothing was installed at all, or the specific "your admin
+            requires X, and this host can't run it" line when a runner exists but not the required tier. Never both
+            at once — one honest cause, one sentence. */}
+        <Notice tone="danger">{requirementNote ?? TIER_PICKER.REQUIREMENT_TITLE}</Notice>
         {compareLink}
         <CompareBarriersDialog open={compareOpen} onOpenChange={setCompareOpen} />
       </div>
@@ -222,11 +213,11 @@ export function TierPicker({
       {resolvedShape === "dropdown" ? (
         <DropdownPicker tiers={tiers} selected={selected} onSelect={onSelect} recommended={recommended} />
       ) : (
-        <div
-          role="radiogroup"
+        <RadioGroup
           aria-label="Barrier tier"
-          {...tierGroup.containerProps}
-          className="overflow-hidden rounded-xl border border-border bg-card"
+          value={selected && tiers.includes(selected) ? selected : ""}
+          onValueChange={(v) => onSelect?.(v as ConfinementClass)}
+          className="block overflow-hidden rounded-xl border border-border bg-card"
         >
           {tiers.map((cc, i) => (
             <TierRow
@@ -234,14 +225,12 @@ export function TierPicker({
               cc={cc}
               selectable
               selected={selected === cc}
-              onSelect={() => onSelect?.(cc)}
-              {...tierGroup.itemProps(i)}
               last={i === tiers.length - 1}
               recommended={recommended === cc}
               readiness={readiness}
             />
           ))}
-        </div>
+        </RadioGroup>
       )}
       <p className="mt-2 text-xs text-muted-foreground">{pickOneNote ?? TIER_PICKER.PICK_ONE}</p>
       {compareLink}
@@ -296,9 +285,6 @@ function TierRow({
   recommended,
   last,
   readiness,
-  onSelect,
-  tabIndex,
-  radioRef,
 }: {
   cc: ConfinementClass;
   selectable?: boolean;
@@ -307,9 +293,6 @@ function TierRow({
   recommended?: boolean;
   last?: boolean;
   readiness?: "ready" | "checking" | "unverified";
-  onSelect?: () => void;
-  tabIndex?: number;
-  radioRef?: (el: HTMLElement | null) => void;
 }) {
   const meta = CC_META[cc];
   const content = (
@@ -320,40 +303,34 @@ function TierRow({
         {decided ?? meta.tagline}
       </span>
       {recommended && <Chip tone="neutral">Recommended</Chip>}
-      <TierInfoPopover cc={cc} />
     </>
   );
   const rowClass = cn(
-    "flex items-center gap-2 px-3 py-2.5",
+    "flex items-center gap-2",
     !last && "border-b border-border",
     decided && "bg-muted/40",
   );
   if (!selectable) {
     return (
-      <div className={rowClass} role="status">
+      <div className={cn(rowClass, "px-3 py-2.5")} role="status">
         {content}
+        <TierInfoPopover cc={cc} />
       </div>
     );
   }
+  // The info button is the radio's sibling, never inside it: a button inside a radio takes the radio's Enter and
+  // arrow keys, and nests one interactive control in another.
   return (
-    <div
-      role="radio"
-      aria-checked={!!selected}
-      aria-label={meta.label}
-      ref={radioRef}
-      tabIndex={tabIndex ?? 0}
-      onClick={onSelect}
-      onKeyDown={(e) => {
-        // Enter/Space on the row itself only: the info button inside it keeps its own activation.
-        if (e.target !== e.currentTarget) return;
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          onSelect?.();
-        }
-      }}
-      className={cn(rowClass, "cursor-pointer", selected && "bg-primary/5 shadow-[inset_3px_0_0_0_var(--primary)]")}
-    >
-      {content}
+    <div className={cn(rowClass, "pr-3", selected && "bg-primary/5 shadow-[inset_3px_0_0_0_var(--primary)]")}>
+      <RadioGroupItem
+        variant="plain"
+        value={cc}
+        aria-label={meta.label}
+        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-2.5 pl-3 text-left"
+      >
+        {content}
+      </RadioGroupItem>
+      <TierInfoPopover cc={cc} />
     </div>
   );
 }

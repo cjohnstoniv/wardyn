@@ -349,8 +349,7 @@ func TestEraseRace_FourWayNoDeadlock(t *testing.T) {
 	owner := awsSSOTestOwner
 	putOwn := func(token string) {
 		raw, _ := json.Marshal(adoOwnPATBlob{Token: token, Org: "contoso", ExpiresOn: awsSSOTestFixedNow.AddDate(0, 0, 10), StoredAt: awsSSOTestFixedNow})
-		adoOwnPATWriteMu.Lock()
-		defer adoOwnPATWriteMu.Unlock()
+		defer adoOwnPATWriteLock(owner)()
 		_ = s.cfg.Secrets.For(owner).Put(context.Background(), adoOwnPATSecretName(rowID), raw)
 	}
 	putOwn("stamp-target-token")

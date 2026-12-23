@@ -17,12 +17,12 @@ import (
 	"strings"
 	"time"
 
-	"filippo.io/age"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sys/unix"
 
+	"github.com/cjohnstoniv/wardyn/internal/secretstore/kek"
 	secretstorepg "github.com/cjohnstoniv/wardyn/internal/secretstore/pg"
 	"github.com/cjohnstoniv/wardyn/internal/version"
 )
@@ -34,7 +34,8 @@ const recoveryManifestVersion = 1
 const recoveryManifestFile = "manifest.json"
 
 // recoveryManifest ties the database snapshot to the staged audit spool and the key configuration
-// (recovery-set.md §2.2). It holds no secret value, DSN user or password, and no subject.
+// (recovery-set.md, section 2.2). It holds no secret value, DSN user or password, and no subject
+// field, but a drive's home can still name a person (recoveryDrive).
 type recoveryManifest struct {
 	Manifest       int                `json:"manifest"`
 	SetID          string             `json:"set_id"`
@@ -344,11 +345,11 @@ func recoveryKeysOf(ctx context.Context, conn *pgxpool.Conn, in manifestSources)
 func recoveryKeyFingerprints(in manifestSources) (recoveryKeys, error) {
 	k := recoveryKeys{KEKMode: in.KEKMode, KEKKeys: in.KEKKeys, Classes: map[string]int{}}
 	if key := strings.TrimSpace(in.AgeKey); key != "" {
-		id, err := age.ParseX25519Identity(key)
+		id, err := kek.ParseAgeKey(key)
 		if err != nil {
 			return k, errors.New("WARDYN_AGE_KEY does not parse as an age identity")
 		}
-		k.AgeRecipient = id.Recipient().String()
+		k.AgeRecipient = ageRecipient(id)
 	}
 	if strings.TrimSpace(in.PlatformKeyFile) != "" {
 		// readPlatformKey's own refusals are boot sentences; the manifest names the variable only.
@@ -356,7 +357,7 @@ func recoveryKeyFingerprints(in manifestSources) (recoveryKeys, error) {
 		if err != nil {
 			return k, errors.New("WARDYN_PLATFORM_KEY_FILE does not hold a usable age identity")
 		}
-		k.PlatformRecipient = id.Recipient().String()
+		k.PlatformRecipient = ageRecipient(id)
 	}
 	return k, nil
 }

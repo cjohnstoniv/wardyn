@@ -43,6 +43,7 @@ import { CARD_STATUS } from "../../wardyn/copy/card-status";
 import { OperatorOnlyHint } from "../../wardyn/primitives";
 import { useOperator } from "../../wardyn/operator-context";
 import { CollapsibleCard } from "../../wardyn/collapsible-card";
+import { Notice } from "../../wardyn/notice";
 
 export function ProvidersCard({
   /** The harness roster off SetupStatus — the SAME read both homes already made.
@@ -154,17 +155,20 @@ export function ProvidersCard({
   const attentionLines = attention.length > 0 && (
     <div className="mt-3 space-y-2" data-testid="ado-pat-checks">
       {attention.map((a) => (
-        <div key={a.text} className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2 text-body">
-          <span aria-hidden="true" className="w-4 shrink-0 text-center font-bold text-warning">
-            !
-          </span>
-          <span className="min-w-0 flex-1">{a.text}</span>
-          {a.choose && (
-            <Button size="sm" variant="outline" onClick={() => navigate("/admin/providers")}>
-              {ADO_PAT.CONVERTED_CHOOSE}
-            </Button>
-          )}
-        </div>
+        <Notice
+          key={a.text}
+          tone="warning"
+          compact
+          actions={
+            a.choose && (
+              <Button size="sm" variant="outline" onClick={() => navigate("/admin/providers")}>
+                {ADO_PAT.CONVERTED_CHOOSE}
+              </Button>
+            )
+          }
+        >
+          {a.text}
+        </Notice>
       ))}
     </div>
   );

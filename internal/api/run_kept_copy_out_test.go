@@ -27,7 +27,7 @@ import (
 // runner, lost to reason a minute ago, with the store reads the door makes (the database clock, the agent's stop
 // and the containment report) answering as its fields say. It embeds store.Store as envelopeStore does.
 type keptCopyOutStore struct {
-	store.Store
+	unsupportedRunStore
 	runnerID       uuid.UUID
 	reason         types.LostReason
 	endsAt         *time.Time

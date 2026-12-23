@@ -12,14 +12,13 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/identity"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // createFailStore is the smallest store.Store whose CreateRun fails: the
 // embedded interface is nil, so any other call panics and the test stays honest
 // about which seam it exercises.
-type createFailStore struct{ store.Store }
+type createFailStore struct{ unsupportedRunStore }
 
 func (createFailStore) CreateRun(context.Context, types.AgentRun) (types.AgentRun, error) {
 	return types.AgentRun{}, errors.New("db down")

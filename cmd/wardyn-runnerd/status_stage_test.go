@@ -221,6 +221,8 @@ func TestStatusStageHoldsNoSecret(t *testing.T) {
 	l.startFailed(atStage(types.RunnerStageEngine, fmt.Errorf("engine via %s: no socket", proxyURL)))
 	l.relayChanged(types.RelayUnreachable)
 	noSecret("a refusal at start")
+	w.linkChanged(false, "proxy answered 407 for alice, password hunter2pw")
+	noSecret("a link error")
 	if st, _ := readStatus(t, dir); st.Stage != types.RunnerStageEngine || st.Relay != types.RelayUnreachable {
 		t.Errorf("status: %+v", st)
 	}
@@ -256,5 +258,24 @@ func TestStatusFlagErrorReplacesAnEarlierRefusalsStage(t *testing.T) {
 	st, _ := readStatus(t, state)
 	if st.State != "stopped" || st.Stage != "" || st.StageAt != nil || !strings.Contains(st.LastError, "--proxy-image: no image named") {
 		t.Fatalf("after a bad flag following a staged refusal: %+v, want the flag error and no stage", st)
+	}
+}
+
+// A builder that hands back no runtime is a refusal at start like any other: status.json says why.
+func TestStatusRecordsAStartWithNoRuntime(t *testing.T) {
+	t.Setenv("WARDYN_PROXY_IMAGE", "")
+	state := filepath.Join(t.TempDir(), "runner")
+	identityIn(t, state, "https://org.example")
+	cmd := newServeCommand(func(context.Context, runneridentity.Identity, string, serveOptions) (runnerRuntime, error) {
+		return runnerRuntime{}, nil
+	})
+	cmd.SetArgs([]string{"--org", "https://org.example", "--state-dir", state})
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("serve with no runtime succeeded")
+	}
+	st, _ := readStatus(t, state)
+	if st.State != "stopped" || !strings.Contains(st.LastError, "containment runtime is unavailable") || st.LastErrorAt == nil {
+		t.Fatalf("after a start with no runtime: %+v, want that refusal as the last error", st)
 	}
 }

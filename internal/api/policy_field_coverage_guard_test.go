@@ -83,6 +83,8 @@ var runPolicySpecCoverage = map[string]policyFieldCoverage{
 		why: "each set field capped at the ceiling's, with the deployment's default size standing in for an unset ceiling; a negative size is refused (validateResources)"},
 	"ToolRules": {validated: true, clamped: true,
 		why: "closed effect enum, name charset/length, count cap; a proposal may narrow the ceiling's rules and never widen them"},
+	"ToolArgRules": {validated: true, clamped: true,
+		why: "closed op set, JSON pointer syntax, value types and caps (types.ValidateToolArgRules); the ceiling's rules are appended, never merged, so a proposal only ever adds rules"},
 	"Recording": {validated: true, clamped: true,
 		why: "closed levels (validateRecordingLevel), none of them keystrokes; raised to the ceiling's level (clampRecording), since a ceiling's level is a minimum. The organisation's level and lock apply at dispatch (types.RecordingChoice)"},
 	"RecordingOutput": {validated: true, clamped: true,

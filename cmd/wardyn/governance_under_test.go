@@ -36,6 +36,7 @@ type underGovernanceFake struct {
 	writes                     []string
 	held                       []sdk.GovernanceChange
 	notes                      int
+	noteBody                   string // the last note request's body
 }
 
 func newUnderGovernanceFake(t *testing.T) (*underGovernanceFake, *httptest.Server) {
@@ -101,6 +102,7 @@ func (f *underGovernanceFake) handler(t *testing.T) http.HandlerFunc {
 		path := strings.TrimPrefix(r.URL.Path, "/api/v1/governance/")
 		if strings.HasSuffix(path, "/note") {
 			f.notes++
+			f.noteBody = string(body)
 			_ = json.NewEncoder(w).Encode(sdk.GovernanceChange{ID: uuid.New(), State: "pending"})
 			return
 		}

@@ -141,7 +141,7 @@ func (s *Server) assistantResolveTarget(tr *http.Request, t types.AssistantTarge
 		if !ok {
 			return out, assistantTargetGone()
 		}
-		list, err := ts.ListTemplatesVisible(ctx, snap.Principal, oidcGroupsFromContext(ctx))
+		list, err := ts.ListTemplatesVisible(ctx, snap.Principal, oidcGroupsFromContext(ctx), store.Page{})
 		if err != nil {
 			return out, s.assistantReadFailed(err)
 		}
@@ -276,7 +276,7 @@ func (s *Server) assistantTemplateLines(ctx context.Context, rt assistantTarget,
 	if !ok || rt.ID != "" {
 		return nil
 	}
-	list, err := ts.ListTemplatesVisible(ctx, snap.Principal, oidcGroupsFromContext(ctx))
+	list, err := ts.ListTemplatesVisible(ctx, snap.Principal, oidcGroupsFromContext(ctx), store.Page{})
 	if err != nil {
 		return nil
 	}

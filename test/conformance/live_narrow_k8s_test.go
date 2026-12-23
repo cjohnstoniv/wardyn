@@ -287,7 +287,7 @@ func liveProxyNarrow(t *testing.T, r runner.Runner, cs kubernetes.Interface, ns,
 	if sentAfter >= 20*time.Second {
 		t.Fatalf("inconclusive: narrow sent %s after hold, inside the 30 s ReadHeaderTimeout window", sentAfter)
 	}
-	after, err := n.NarrowProxy(ctx, s.sb.Ref, []string{narrowedHost})
+	after, err := n.NarrowProxy(ctx, s.sb.Ref, runner.ProxyNarrowing{Denies: []string{narrowedHost}})
 	t.Logf("narrow exec: answer=%+v err=%v, returned at anchor+%s", after, err, time.Since(h.anchor))
 	h.inTime(t, time.Now(), "the narrowing returned")
 	if err != nil {
@@ -377,7 +377,7 @@ func liveProxyNarrow(t *testing.T, r runner.Runner, cs kubernetes.Interface, ns,
 		if _, err := n.ProxyNarrowState(ctx, ref); !errors.Is(err, runner.ErrNarrowUnsupported) {
 			t.Errorf("ProxyNarrowState on a pod without the directory = %v, want ErrNarrowUnsupported", err)
 		}
-		if _, err := n.NarrowProxy(ctx, ref, []string{narrowedHost}); !errors.Is(err, runner.ErrNarrowUnsupported) {
+		if _, err := n.NarrowProxy(ctx, ref, runner.ProxyNarrowing{Denies: []string{narrowedHost}}); !errors.Is(err, runner.ErrNarrowUnsupported) {
 			t.Errorf("NarrowProxy on a pod without the directory = %v, want ErrNarrowUnsupported", err)
 		}
 	})
@@ -479,7 +479,7 @@ func TestK8sNodeRestartKeepsLiveDenies(t *testing.T) {
 	// 1. A narrowed sandbox. H is the hash it enforces, L the one it was launched with.
 	s := newNarrowSandbox(t, r, cs, ns, agentImage)
 	ctx := context.Background()
-	after, err := narrower(t, r).NarrowProxy(ctx, s.sb.Ref, []string{narrowedHost})
+	after, err := narrower(t, r).NarrowProxy(ctx, s.sb.Ref, runner.ProxyNarrowing{Denies: []string{narrowedHost}})
 	if err != nil {
 		t.Fatalf("NarrowProxy: %v", err)
 	}

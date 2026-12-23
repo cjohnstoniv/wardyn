@@ -72,7 +72,7 @@ func newServerOwnPATDoor(t *testing.T, address string) *ownPATDoor {
 
 	hs := newHarness(t)
 	secrets := &memSecrets{m: map[string][]byte{}}
-	cfg := baseTestConfig(hs, &capStore{Store: r3IntegStore{}, site: adoSite(adoServerTestRow(address))})
+	cfg := baseTestConfig(hs, &capStore{unsupportedRunStore: unsupportedRunStore{Store: r3IntegStore{}}, site: adoSite(adoServerTestRow(address))})
 	cfg.OIDC = &oidc.Authenticator{}
 	cfg.Secrets = secrets
 	cfg.MaskRegistry = secretmask.NewRegistry()
@@ -224,8 +224,10 @@ func TestADOServerRunForRepo(t *testing.T) {
 	if isADOServerOwnPATRow(deep) {
 		t.Error("a three-segment address was taken for a collection")
 	}
-	if isADOServerOwnPATRow(adoServerTestRow("https://dev.azure.com/contoso")) {
-		t.Error("a Services organisation was taken for a Server collection")
+	for _, services := range []string{"https://dev.azure.com/contoso", "https://vssps.dev.azure.com/contoso", "https://contoso.visualstudio.com/proj"} {
+		if isADOServerOwnPATRow(adoServerTestRow(services)) {
+			t.Errorf("the Services address %s was taken for a Server collection", services)
+		}
 	}
 	row := adoServerTestRow("https://" + adoServerHost + "/tfs/DefaultCollection")
 	for repo, want := range map[string]bool{

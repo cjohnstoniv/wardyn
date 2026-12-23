@@ -205,12 +205,12 @@ RETURNING n.id, n.token_id, n.identity, n.sponsor, n.expires_at, n.channel, n.at
           now() >= n.expires_at`
 
 // serviceTokenFactsSQL reads, at send time, whether the token is still live, whether it is still warnable by the
-// sweep's rule for the identity and its sponsor (db.ServiceTokenAcceptedSQL, and the identity's sponsor is still the
+// sweep's rule for the identity and its sponsor (db.ServiceTokenAcceptedSQL, and the token's own sponsor is still the
 // row's), and the sponsor's email. $1 is the token, $2 the row's sponsor, $3 its identity and $4 the service
 // principal prefix.
 const serviceTokenFactsSQL = `
 SELECT t.revoked_at IS NULL,
-       COALESCE(si.name IS NOT NULL AND si.sponsor = $2 AND (` + db.ServiceTokenAcceptedSQL + `), false),
+       COALESCE(si.name IS NOT NULL AND ` + db.TokenSponsorSQL + ` = $2 AND (` + db.ServiceTokenAcceptedSQL + `), false),
        COALESCE(p.email, '')
   FROM api_tokens t
   LEFT JOIN service_identities si ON si.name = $3 AND t.principal = $4 || si.name

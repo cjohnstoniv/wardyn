@@ -118,7 +118,7 @@ test("real member cannot access another person's run", async ({ page }) => {
 
 test.describe("foreign/unknown run — standard not-found (absence, not refusal)", () => {
   test("a well-formed but nonexistent run id renders the SAME generic not-found state a bogus one would", async ({ page }) => {
-    // No role mock needed: getRunAuthorized's byte-identical 404 (foreign vs
+    // No role mock needed: getRunForInspectOrStop's byte-identical 404 (foreign vs
     // genuinely missing) means this state renders identically for admin and
     // member — this spec proves the CLIENT never special-cases it either way.
     await gotoConsole(page);

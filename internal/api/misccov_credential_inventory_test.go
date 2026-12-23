@@ -16,7 +16,6 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore/keydomain"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -29,6 +28,8 @@ type miscCovMetaSecrets struct {
 	everywhere      []secretstore.Meta
 	everywhereErr   error
 	askedEverywhere [][]string
+	// askedPages is the (limit, offset) of each MetadataEverywhere read.
+	askedPages [][2]int
 
 	views map[string]*miscCovMetaView
 }
@@ -38,11 +39,47 @@ func (s *miscCovMetaSecrets) Metadata(context.Context, []string) ([]secretstore.
 	return nil, nil
 }
 
-func (s *miscCovMetaSecrets) MetadataEverywhere(_ context.Context, names []string) ([]secretstore.Meta, error) {
+// held is what the real store holds of names: every person's row of one of them, never the operator's.
+func (s *miscCovMetaSecrets) held(names []string) []secretstore.Meta {
+	var out []secretstore.Meta
+	for _, m := range s.everywhere {
+		if m.Owner != "" && slices.Contains(names, m.Name) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func (s *miscCovMetaSecrets) MetadataEverywhere(_ context.Context, names []string, limit, offset int) ([]secretstore.Meta, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.askedEverywhere = append(s.askedEverywhere, slices.Clone(names))
-	return s.everywhere, s.everywhereErr
+	s.askedPages = append(s.askedPages, [2]int{limit, offset})
+	if s.everywhereErr != nil {
+		return nil, s.everywhereErr
+	}
+	out := s.held(names)
+	out = out[min(offset, len(out)):]
+	if limit > 0 && limit < len(out) {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (s *miscCovMetaSecrets) MetadataTotals(_ context.Context, names []string) (secretstore.MetaTotals, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.everywhereErr != nil {
+		return secretstore.MetaTotals{}, s.everywhereErr
+	}
+	t := secretstore.MetaTotals{ByName: map[string]int{}}
+	people := map[string]bool{}
+	for _, m := range s.held(names) {
+		t.ByName[m.Name]++
+		people[m.Owner] = true
+	}
+	t.People = len(people)
+	return t, nil
 }
 
 func (s *miscCovMetaSecrets) For(owner string) secretstore.Store {
@@ -82,8 +119,12 @@ func (v *miscCovMetaView) Metadata(_ context.Context, names []string) ([]secrets
 	return v.metas, v.metaErr
 }
 
-func (v *miscCovMetaView) MetadataEverywhere(context.Context, []string) ([]secretstore.Meta, error) {
+func (v *miscCovMetaView) MetadataEverywhere(context.Context, []string, int, int) ([]secretstore.Meta, error) {
 	return nil, nil
+}
+
+func (v *miscCovMetaView) MetadataTotals(context.Context, []string) (secretstore.MetaTotals, error) {
+	return secretstore.MetaTotals{}, nil
 }
 
 func TestMiscCovProviderCredentialNameIsTheRowOfTheProvidersKind(t *testing.T) {
@@ -225,7 +266,7 @@ func TestMiscCovAttachOwnCredentialMeta(t *testing.T) {
 
 // miscCovInvStore is the site config and identity directory the inventory handler reads.
 type miscCovInvStore struct {
-	store.Store
+	unsupportedRunStore
 	sc    types.SiteConfig
 	scErr error
 	toks  []types.APIToken

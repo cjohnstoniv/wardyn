@@ -19,6 +19,9 @@
 #
 # Usage: scripts/test-pkg-postinstall.sh
 set -euo pipefail
+# The stubs read GNU stat and the script's own overrides are partly ignored on macOS: off Linux this would run the
+# installer script against a real macOS, so it stops before any call.
+[ "$(uname -s)" = Linux ] || { echo "test-pkg-postinstall: skipped (Linux only; the hosted macos job in ci.yml runs the real postinstall)"; exit 0; }
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 POST="${REPO_ROOT}/deploy/runner/macos/pkg-scripts/postinstall"
@@ -126,7 +129,11 @@ fresh nohelper; rm "$R/usr/local/wardyn/bin/wardyn-macvm"; run nohelper
 
 # 6b. ledger-setup failing fails closed with the one message.
 fresh helper-fails; echo 1 >"$R/helper.rc"
+stub launchctl "echo \"\$*\" >>\"$WORK/launchctl.log\""; rm -f "$WORK/launchctl.log"
 ! post || fail "postinstall succeeded when ledger-setup failed"; grep -q 'macOS VMs stay off' "${WORK}/out" || fail "no fail-closed message"
+# The failure still starts the managed agent preinstall stopped: only the macOS VMs stay off.
+grep -q 'bootstrap gui/.* /Library/LaunchAgents/com.wardyn.runnerd.managed.plist' "$WORK/launchctl.log" 2>/dev/null || fail "a failed ledger left the managed agent stopped"
+stub launchctl 'exit 0'
 
 # 6c. A /Users/Shared that is not root:wheel 1777 fails closed before anything is made in it.
 fresh shared-not-sticky; chmod 777 "$R/Users/Shared"
@@ -209,5 +216,11 @@ rm -f "$WORK/planted-ran"
 env -i PATH="$WORK/planted:$T:/usr/bin:/bin" OWN="$OWN" WARDYN_PKG_ROOT="$R" WARDYN_PKG_PATH="$T" sh "$POST" >"${WORK}/out" 2>&1 || { cat "${WORK}/out" >&2; fail "postinstall failed (own-path)"; }
 [ ! -e "$WORK/planted-ran" ] || fail "postinstall ran a tool from the caller's PATH"
 check_ledger "a planted PATH"
+
+# 11. A PATH name a login pointed at a directory is replaced, never written into; a real directory there is left alone.
+fresh planted-link; mkdir -p "$R/usr/local/bin/wardyn-runnerd" "$R/elsewhere"; ln -s "$R/elsewhere" "$R/usr/local/bin/wardyn"
+run planted-link
+[ -z "$(ls -A "$R/elsewhere")" ] && [ "$(readlink "$R/usr/local/bin/wardyn")" = /usr/local/wardyn/bin/wardyn ] || fail "postinstall followed a planted link to a directory"
+[ -z "$(ls -A "$R/usr/local/bin/wardyn-runnerd")" ] && grep -q 'wardyn-runnerd is a directory' "${WORK}/out" || fail "postinstall wrote into a real directory at a PATH name"
 
 echo "test-pkg-postinstall: ok"

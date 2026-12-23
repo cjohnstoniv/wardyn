@@ -16,6 +16,7 @@ import type { ModelProvider } from "../../../lib/types/site";
 import { setField } from "../../../../test/set-field";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { ModelProviderEditor } from "./model-provider-editor";
+import { OPERATOR_ONLY_REASON } from "../../wardyn/copy";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 const putMock = vi.fn();
@@ -123,7 +124,7 @@ describe("the choice", () => {
     expect(choice(O.PASTE)).toBeDisabled();
     expect(choice(O.SIGN_IN)).toBeDisabled();
     const reason = screen.getByRole("radiogroup", { name: O.CHOICE }).getAttribute("aria-describedby");
-    expect(document.getElementById(reason!)).toHaveTextContent("Requires the admin role.");
+    expect(document.getElementById(reason!)).toHaveTextContent(OPERATOR_ONLY_REASON);
   });
 
   it("switching the binding off replaces the hint with the warning", async () => {
@@ -303,14 +304,19 @@ describe("keyboard and form behaviour", () => {
     const { user } = renderEditor(PASTE);
     const paste = choice(O.PASTE);
     paste.focus();
-    await user.keyboard("{ArrowRight}");
-    expect(choice(O.SIGN_IN)).toHaveAttribute("aria-checked", "true");
+    // Held, because Radix moves focus on a timer and only checks while the arrow is still down.
+    await user.keyboard("{ArrowRight>}");
+    await waitFor(() => expect(choice(O.SIGN_IN)).toHaveAttribute("aria-checked", "true"));
+    await user.keyboard("{/ArrowRight}");
     expect(choice(O.SIGN_IN)).toHaveFocus();
     // Only the chosen radio is a tab stop.
     expect(choice(O.PASTE)).toHaveAttribute("tabindex", "-1");
-    await user.keyboard("{ArrowLeft}");
-    expect(choice(O.PASTE)).toHaveAttribute("aria-checked", "true");
-    await user.keyboard("{ArrowRight}");
+    await user.keyboard("{ArrowLeft>}");
+    await waitFor(() => expect(choice(O.PASTE)).toHaveAttribute("aria-checked", "true"));
+    await user.keyboard("{/ArrowLeft}");
+    await user.keyboard("{ArrowRight>}");
+    await waitFor(() => expect(choice(O.SIGN_IN)).toHaveAttribute("aria-checked", "true"));
+    await user.keyboard("{/ArrowRight}");
     const order = [
       screen.getByLabelText(new RegExp(`^${O.ISSUER}`)),
       screen.getByLabelText(new RegExp(`^${O.CLIENT_ID}`)),

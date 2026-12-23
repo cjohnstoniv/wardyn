@@ -372,9 +372,10 @@ func TestDataOutRule_NullRowWithAnUnreadableGenerationIsUnreadable(t *testing.T)
 	}
 }
 
-// A run with no rule on its row and no resolve row (retention pruned it) is allowed at generation 1, as for a
-// run never dispatched, but past generation 1 a revive enforced a policy whose rows are gone: on a column
-// store it is the sentinel, never allowed. A store without the column keeps allowed (the pruned-run test).
+// A run with no rule on its row and no resolve row (retention pruned it) is allowed at generation 1 only as a run
+// that never reached a sandbox; a run that did, and a run past generation 1 whose revive enforced a policy whose
+// rows are gone, is the sentinel on a column store, never allowed. A store without the column keeps allowed (the
+// pruned-run test).
 func TestDataOutRule_NullRowWithNoEnvelopeIsUnreadablePastGenerationOne(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -386,11 +387,17 @@ func TestDataOutRule_NullRowWithNoEnvelopeIsUnreadablePastGenerationOne(t *testi
 			gs.state, _ = gs.state.Advance(genViewRevived.Digest(), nil, "jti-revived")
 		}
 		srv.cfg.Store = &dataOutGenViewColumnStore{genViewStore: gs}
+		if !tc.revived {
+			queued := st.seedRun(pvOwner, types.RunQueued)
+			if rule, found, err := srv.runDataOutRule(context.Background(), queued.ID); err != nil || found || rule != types.TransferAllowed {
+				t.Errorf("%s, never dispatched: data_out = %q (found %v, err %v), want allowed, not found, no error", tc.name, rule, found, err)
+			}
+		}
 		run := st.seedRun(pvOwner, types.RunRunning)
 		rule, found, err := srv.runDataOutRule(context.Background(), run.ID)
 		if !tc.revived {
-			if err != nil || found || rule != types.TransferAllowed {
-				t.Errorf("%s: data_out = %q (found %v, err %v), want allowed, not found, no error", tc.name, rule, found, err)
+			if !errors.Is(err, errDataOutGenerationUnread) || found || rule != types.TransferAllowed {
+				t.Errorf("%s, dispatched: data_out = %q (found %v, err %v), want allowed, not found, errDataOutGenerationUnread", tc.name, rule, found, err)
 			}
 			continue
 		}

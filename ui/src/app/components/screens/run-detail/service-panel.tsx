@@ -11,12 +11,12 @@
 // only when the two disagree, and the lease line renewal's own rule gives (serviceHealthRenews).
 import { HeartPulse } from "lucide-react";
 import type { RunDetail, RunService, RunServiceProbe, RunServiceStatus } from "../../../lib/types";
-import { cn } from "../../ui/utils";
 import {
   DEFAULT_HEALTH_FAILURES, DEFAULT_HEALTH_INTERVAL_SEC, SERVICE_HEALTH, SERVICE_PANEL as T, agoText, probeOn, serviceHealthRenews, serviceRenewalLength, shownProbeHealth, shownSandboxHealth,
 } from "../../wardyn/copy/run-service";
 import { Chip, WidgetCard } from "../../wardyn/primitives";
 import { keptUntilText } from "./run-ends-row";
+import { Notice } from "../../wardyn/notice";
 
 function checkText(s: RunService): string {
   if (!s.port || !s.health) return T.CHECK_NONE;
@@ -132,20 +132,20 @@ export function ServicePanel({ run, now = Date.now() }: { run: RunDetail; now?: 
         <dd>{leaseText(run, uncapped, checked, now)}</dd>
       </dl>
       {reason && (
-        <p
-          role="note"
-          className={cn(
-            "rounded-lg border px-2.5 py-2",
-            reason.failing ? "border-warning/25 bg-warning-subtle text-foreground" : "border-border bg-muted/40 text-foreground",
-          )}
-        >
-          {reason.text}
-        </p>
+        reason.failing ? (
+          <Notice tone="warning" compact role="note">
+            {reason.text}
+          </Notice>
+        ) : (
+          <p role="note" className="rounded-lg border border-border bg-muted/40 px-2.5 py-2 text-foreground">
+            {reason.text}
+          </p>
+        )
       )}
       {disagreement && (
-        <p role="note" className="rounded-lg border border-warning/25 bg-warning-subtle px-2.5 py-2 text-foreground">
+        <Notice tone="warning" compact role="note">
           {disagreement}
-        </p>
+        </Notice>
       )}
       {uncapped && (
         <p role="note" className="rounded-lg border border-border bg-muted/40 px-2.5 py-2 text-foreground">

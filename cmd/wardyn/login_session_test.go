@@ -331,13 +331,36 @@ func (f *signInOrg) getRun(w http.ResponseWriter, r *http.Request) {
 }
 
 // refuseBearer is the server's 401 for no bearer (sign_in_required) or one it does not know, such as an
-// ended session's revoked token (the admin-token fallback's admin_token_not_configured).
+// ended session's revoked token (token_revoked_or_unknown).
 func (f *signInOrg) refuseBearer(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Authorization") == "" {
 		refuseFake(w, 401, "sign_in_required", "missing bearer token")
 		return
 	}
-	refuseFake(w, 401, "admin_token_not_configured", "admin token not configured; public API disabled")
+	refuseFake(w, 401, "token_revoked_or_unknown", "This token is revoked, expired or unknown, or its owner can no longer use it")
+}
+
+// A sign-out treats its token's refusal as the session already gone: the current server's reason and each reason
+// an older server sends for the same token; any other refusal stays an error.
+func TestSessionGoneReasons(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		reason string
+		gone   bool
+	}{
+		{http.StatusUnauthorized, "token_revoked_or_unknown", true},
+		{http.StatusUnauthorized, "admin_token_not_configured", true},
+		{http.StatusUnauthorized, "invalid_admin_token", true},
+		{http.StatusUnauthorized, "cli_session_invalid", true},
+		{http.StatusNotFound, "", true},
+		{http.StatusUnauthorized, "role_stamp_stale", false},
+		{http.StatusForbidden, "token_revoked_or_unknown", false},
+	} {
+		err := &sdk.APIError{Status: tc.status, Reason: tc.reason}
+		if got := sessionGone(err); (got == nil) != tc.gone {
+			t.Errorf("%d %s: sessionGone = %v, want gone %v", tc.status, tc.reason, got, tc.gone)
+		}
+	}
 }
 
 func (f *signInOrg) me(w http.ResponseWriter, r *http.Request) {

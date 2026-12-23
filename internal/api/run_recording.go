@@ -19,23 +19,17 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// applyRunRecording decides, once at dispatch, whether the run is recorded. The runner is asked to
-// record exactly when the organisation keeps recordings (SandboxSpec.Record; a runner never records
-// past its own --recording-store), and the run keeps why it will not be (not_recorded), so an
-// unrecorded run is never silently so. The choice is the run's for its life: a later change of the
-// organisation's mode does not reach it. A run that would go unrecorded under a required setting
-// (the organisation's, or its pool's) fails here, recording_store_off or runner_recording_off, and
-// false is returned: placement refused it at create, so only a change since then reaches this.
+// applyRunRecording decides, once at dispatch, whether the run is recorded. The runner is asked to record exactly
+// when the organisation keeps recordings (SandboxSpec.Record; a runner never records past its own --recording-store),
+// and the run keeps why it will not be (not_recorded), so an unrecorded run is never silently so. The choice is the
+// run's for its life: a later change of the organisation's mode does not reach it. A run that would go unrecorded
+// under a required setting (the organisation's, or its pool's) fails here, recording_store_off or
+// runner_recording_off, and false is returned: placement refused it at create, so only a change since then reaches
+// this.
 //
-// The level (types.RecordingChoice) is resolved here too and kept on the run. A run resolved to off is
-// asked not to record and marked policy_off, unless the organisation keeps no recordings at all, which
-// stays org_off whatever the level: WARDYN_RECORDING_STORE=off is the hard off.
-//
-// A macOS VM's runner keeps no recording of its own, so it is asked not to record, and the organisation
-// records the run instead: the console and SSH terminal sessions it opens (newSessionRecorder), the
-// desktop while someone watches it at Screen and actions, and a task run's agent output
-// (recordMacOSAgent). The run is marked recorded here; a task run's mark is settled once its output tail
-// is open, from the cast that tail did or did not get.
+// The level (types.RecordingChoice) is resolved here too and kept on the run. A run resolved to off is asked not to
+// record and marked policy_off, unless the organisation keeps no recordings at all, which stays org_off whatever the
+// level: WARDYN_RECORDING_STORE=off is the hard off.
 func (s *Server) applyRunRecording(ctx context.Context, run *types.AgentRun, spec *runner.SandboxSpec, choice types.RecordingChoice) bool {
 	orgOn := s.cfg.RecordingStore != nil
 	macOS := run.MachineKind.IsMacOSVM()
@@ -75,7 +69,16 @@ func (s *Server) applyRunRecording(ctx context.Context, run *types.AgentRun, spe
 		}
 		return true
 	}
-	s.keepRunRecordingLevel(ctx, *run)
+	// A level above terminal is stored or the run does not start: a run whose row lost its level would be
+	// recorded at terminal by the next session that reads it.
+	if !s.keepRunRecordingLevel(ctx, *run) {
+		s.failAndRevoke(ctx, run.ID, types.RunStarting, createRunInternalError)
+		return false
+	}
+	// A macOS VM's runner keeps no recording of its own, so it is asked not to record, and the organisation records the
+	// run instead: the console and SSH terminal sessions it opens (newSessionRecorder), the desktop while someone
+	// watches it at Screen and actions, and a task run's agent output (recordMacOSAgent). The run is marked recorded
+	// here; a task run's mark is settled once its output tail is open, from the cast that tail did or did not get.
 	asked := orgOn && !macOS
 	spec.Record = &asked
 	// A target whose facts cannot be read now is not marked: only a known non-recording runner is.
@@ -147,8 +150,11 @@ func (s *Server) applyDispatchRecording(ctx context.Context, run *types.AgentRun
 			run.ID.String(), "failure", mustJSON(map[string]any{"error": operation})))
 		return false
 	}
-	return s.applyRunRecording(ctx, run, spec, recordingChoice(*run, policy, c, site, siteErr, floor)) &&
-		s.applyRecordingOutput(ctx, run, spec, policy, c)
+	choice := recordingChoice(*run, policy, c, site, siteErr, floor)
+	if s.sharedExtrasRecordingRefused(ctx, run, spec, choice) {
+		return false
+	}
+	return s.applyRunRecording(ctx, run, spec, choice) && s.applyRecordingOutput(ctx, run, spec, policy, c)
 }
 
 // keepRunNotRecorded stores why the run is not recorded; best-effort, like the decision's audit. declined,
@@ -194,18 +200,20 @@ func (s *Server) keepRunRecordingOff(ctx context.Context, run types.AgentRun) bo
 	return true
 }
 
-// keepRunRecordingLevel stores the run's level. Terminal is not written: the column's empty value
-// reads as terminal, so a run resolved the way every run was before levels writes nothing new.
-func (s *Server) keepRunRecordingLevel(ctx context.Context, run types.AgentRun) {
+// keepRunRecordingLevel stores the run's level, and reports whether it did. Terminal is not written: the
+// column's empty value reads as terminal, so a run resolved the way every run was before levels writes nothing new.
+func (s *Server) keepRunRecordingLevel(ctx context.Context, run types.AgentRun) bool {
 	st, ok := s.cfg.Store.(interface {
 		SetRunRecordingLevel(context.Context, uuid.UUID, types.RecordingLevel) error
 	})
 	if !ok || run.RecordingLevel == types.RecordingTerminal {
-		return
+		return true
 	}
 	if err := st.SetRunRecordingLevel(ctx, run.ID, run.RecordingLevel); err != nil {
-		slog.WarnContext(ctx, "wardynd: keep a run's recording level", slog.String("run_id", run.ID.String()), slog.Any("err", err))
+		slog.ErrorContext(ctx, "wardynd: keep a run's recording level", slog.String("run_id", run.ID.String()), slog.Any("err", err))
+		return false
 	}
+	return true
 }
 
 // recordingRefusal is the reason and sentence for a run a required setting holds: the organisation

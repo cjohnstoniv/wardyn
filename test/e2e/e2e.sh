@@ -392,7 +392,8 @@ print("START_LATENCY n=%d p50_ms=%d p95_ms=%d max_ms=%d" % (len(v), rank(50), ra
   ok "start latency: ${START_RUNS} sequential runs reached RUNNING"
   m="$(hc -H "Authorization: Bearer ${ADMIN_TOKEN}" "${BASE}/metrics")"
   printf '%s\n' "${m}" | grep -E '^wardyn_(run_start_phase_seconds|egress_decision_record_seconds)_(sum|count)' | sed 's/^/METRIC /'
-  total="$(printf '%s\n' "${m}" | sed -n 's/^wardyn_run_start_phase_seconds_count{phase="total"} //p')"
+  # The histogram is labelled by confinement class too: total is the sum of the phase="total" counts over the classes.
+  total="$(printf '%s\n' "${m}" | awk '/^wardyn_run_start_phase_seconds_count\{phase="total"[,}]/ { s += $2; n++ } END { if (n) print s }')"
   if [[ "${total:-0}" -ge "${START_RUNS}" ]] \
     && grep -q '^wardyn_http_request_seconds_bucket{route="/api/v1/runs/{id}"' <<<"${m}" \
     && grep -Eq '^wardyn_egress_decision_record_seconds_count\{decision="(allow|deny)"\} [1-9]' <<<"${m}"; then

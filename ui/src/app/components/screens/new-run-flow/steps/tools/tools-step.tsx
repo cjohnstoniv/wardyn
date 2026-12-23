@@ -11,11 +11,11 @@
 import * as React from "react";
 import { Button } from "../../../../ui/button";
 import { HttpError } from "../../../../../lib/api/core";
-import { walls as wallsApi, type PersonalWallsSpec } from "../../../../../lib/api/walls";
 import { useModelAccessDoor, useShellSetupStatus } from "../../../../wardyn/model-access-context";
 import { NR_SHARED } from "../../../../wardyn/copy/new-run/shared";
 import { NR_REVIEW } from "../../../../wardyn/copy/new-run/review";
 import { NR_TOOLS } from "../../../../wardyn/copy/new-run/tools";
+import { useWallsSpec } from "../../review/use-walls-spec";
 import { useAdoConnect } from "../../../../../lib/hooks/use-ado-connect";
 import { useOwnTokenRows } from "../../../../../lib/hooks/use-own-token-rows";
 import type { SCMAccessPAT } from "../../../../../lib/types/ado-pat";
@@ -37,6 +37,7 @@ import { withoutNamelessHarness } from "./tool-facts";
 import { Totals, WallPresetApplyLine } from "./totals";
 import { chosenPreset, presetUnavailable, WallPresetPicker } from "./wall-preset-picker";
 import { rememberedPreset, useWallPresets } from "./use-wall-presets";
+import { Notice } from "../../../../wardyn/notice";
 
 const STEP_LABELS = {
   shape: NR_SHARED.STEP_SHAPE, run: NR_SHARED.STEP_RUN, harnesses: NR_SHARED.STEP_HARNESSES, files: NR_SHARED.STEP_FILES, tools: NR_SHARED.STEP_TOOLS,
@@ -93,12 +94,7 @@ export function ToolsStep({ go }: NewRunScreenProps) {
   const memory = rememberedPreset(presetId ?? "");
   const unavailable = presetUnavailable(presets, presetId, gone) ? { name: (gone && gone.id === presetId ? gone.name : memory?.name) ?? "", audience: memory?.audience ?? "" } : undefined;
   // The person's own walls, to name a host they leave out; a caller with none (or no way to read them) sees no such line.
-  const [walls, setWalls] = React.useState<PersonalWallsSpec>();
-  React.useEffect(() => {
-    let alive = true;
-    wallsApi.get().then((w) => alive && setWalls(w.spec), () => undefined);
-    return () => { alive = false; };
-  }, []);
+  const walls = useWallsSpec();
   // Connected: the shell reads the person's Azure DevOps answer again, and the server is asked about this run again.
   const connectAdo = async (connect: () => Promise<boolean | null>) => {
     if (await connect()) {
@@ -185,10 +181,15 @@ export function ToolsStep({ go }: NewRunScreenProps) {
           <HarnessSetup access={access} harnessSet={harnessSet} intent={draft.intent} answeredFor={answeredFor} answered={answered} names={names} onSignedIn={recheck} />
         </>
       ) : (
-        <div role="alert" className="flex flex-col items-start gap-2 rounded-lg border border-danger/40 bg-danger-subtle p-4 text-sm text-danger">
+        <Notice
+          tone="danger"
+          role="alert"
+          actions={
+            <Button type="button" variant="outline" aria-busy={asking || undefined} aria-disabled={asking || undefined} onClick={() => { if (!asking) void retry(); }}>{NR_REVIEW.CHECK_AGAIN}</Button>
+          }
+        >
           <p>{failure}</p>
-          <Button type="button" variant="outline" aria-busy={asking || undefined} aria-disabled={asking || undefined} onClick={() => { if (!asking) void retry(); }}>{NR_REVIEW.CHECK_AGAIN}</Button>
-        </div>
+        </Notice>
       )}
       <AddTools access={access} answered={answered} intent={draft.intent} answeredFor={answeredFor} githubRepos={repos} />
       {failure === null && (

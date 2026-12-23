@@ -156,8 +156,8 @@ type GovernanceChange struct {
 	// TokensRevocationFailed is set on an approval's answer only: the change is applied, but it could
 	// not revoke every API token that may still hold the role it took away. Detail is the server's remedy.
 	TokensRevocationFailed bool `json:"tokens_revocation_failed,omitempty"`
-	// RunsEndFailed is set on an approval's answer only: a service identity suspension is applied, but
-	// it could not end every live run of the identity. Detail is the server's remedy.
+	// RunsEndFailed is set on an approval's answer only: a service identity suspension, hand-over or co-sponsor
+	// removal is applied, but it could not end every run it was to end. Detail is the server's remedy.
 	RunsEndFailed bool   `json:"runs_end_failed,omitempty"`
 	Detail        string `json:"detail,omitempty"`
 	// Warnings is set on a 202's pending_change only: advisory sentences for the proposer, such as a deciders
@@ -849,15 +849,28 @@ func (c *Client) pruneGovernance(ctx context.Context, current, doc GovernanceDoc
 // ListGovernanceChanges lists governance changes held for, or decided by, a
 // second approver. state narrows the list (pending, applied, rejected, expired
 // or stale); "" leaves it to the server's default. GET
-// /api/v1/governance/changes.
+// /api/v1/governance/changes. Prefer ListGovernanceChangesPage, which also
+// returns the server's truncation signal.
 func (c *Client) ListGovernanceChanges(ctx context.Context, state string) ([]GovernanceChange, error) {
+	out, _, err := c.ListGovernanceChangesPage(ctx, state)
+	return out, err
+}
+
+// ListGovernanceChangesPage is ListGovernanceChanges plus the server's
+// X-Wardyn-Truncated signal: truncated=true means the server capped the list,
+// so older changes may be missing. The server caps the pending list after
+// narrowing it to what the caller may see, and any other state's history
+// before, so only a cut history list can hold fewer changes than the cap, even
+// none. The route takes no offset; of its filters, this method exposes only
+// state.
+func (c *Client) ListGovernanceChangesPage(ctx context.Context, state string) (out []GovernanceChange, truncated bool, err error) {
 	path := "/api/v1/governance/changes"
 	if state != "" {
 		path += "?state=" + url.QueryEscape(state)
 	}
-	var out []GovernanceChange
-	err := c.do(ctx, http.MethodGet, path, nil, &out)
-	return out, err
+	var hdr http.Header
+	err = c.do(ctx, http.MethodGet, path, nil, &out, &hdr)
+	return out, hdr.Get("X-Wardyn-Truncated") == "true", err
 }
 
 // GetGovernanceChange returns one governance change with its diff. GET

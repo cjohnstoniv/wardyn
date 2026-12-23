@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
@@ -267,7 +266,7 @@ func TestRunCreateAuditRecordsShape(t *testing.T) {
 
 // failingStore panics on any call: the import door reads no store, so a handler
 // that touched one would turn the 200 into a 500.
-type failingStore struct{ store.Store }
+type failingStore struct{ unsupportedRunStore }
 
 // TestTemplateImportDoorIsLitAndStoresNothing: POST /templates/import answers
 // 200 with the normalised document for a valid Run document and with

@@ -6,6 +6,7 @@ package recording
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -325,28 +326,109 @@ func (s *PGStore) SaveCast(ctx context.Context, runID string, r io.Reader) error
 	// Written in castWriteChunk pieces in one transaction: pgx copies a bytea parameter twice more
 	// while sending it, so a whole 64 MiB payload in one statement peaked at three copies of it,
 	// and a chunk's copies are a fraction. A reader still sees the old row or the whole new one.
-	tail := data[max(len(data)-castTailKept, 0):]
-	return s.runTx(ctx, runID, false, func(tx pgx.Tx) error {
-		first := data[:min(len(data), castWriteChunk)]
-		_, err := tx.Exec(ctx, `
-		INSERT INTO recordings (cast_key, payload, size_bytes, tail, stat_updated_at)
-		VALUES ($1, $2, $3, $4, now())
-		ON CONFLICT (cast_key) DO UPDATE
-			SET payload = EXCLUDED.payload, size_bytes = EXCLUDED.size_bytes, tail = EXCLUDED.tail,
-			    stat_updated_at = now(), updated_at = now()`,
-			runID, first, len(data), tail,
-		)
-		if err != nil {
-			return fmt.Errorf("recording: save cast %q: %w", runID, err)
-		}
-		for rest := data[len(first):]; len(rest) > 0; rest = rest[min(len(rest), castWriteChunk):] {
-			if _, err := tx.Exec(ctx, `UPDATE recordings SET payload = payload || $2 WHERE cast_key = $1`,
-				runID, rest[:min(len(rest), castWriteChunk)]); err != nil {
-				return fmt.Errorf("recording: save cast %q: %w", runID, err)
+	// A save with a guard (WithSaveGuard) asks it in the same transaction, under the run's lock.
+	guard := saveGuardOf(ctx)
+	rep := saveReportOf(ctx)
+	var replaced SaveReport
+	err = s.runTx(ctx, runID, false, func(tx pgx.Tx) error {
+		if guard != nil {
+			write, err := guard.Admit(ctx, tx, func() (bool, error) { return sameCastTx(ctx, tx, runID, data) })
+			if err != nil || !write {
+				return err
 			}
+		}
+		if rep != nil {
+			replaced = replacedCastTx(ctx, tx, runID, data)
+		}
+		if err := writeCastTx(ctx, tx, runID, data); err != nil {
+			return err
+		}
+		if guard != nil {
+			return guard.Written(ctx, tx)
 		}
 		return nil
 	})
+	if err == nil && rep != nil {
+		*rep = replaced
+	}
+	return err
+}
+
+// writeCastTx writes data under key in tx, replacing what was there.
+func writeCastTx(ctx context.Context, tx pgx.Tx, key string, data []byte) error {
+	first := data[:min(len(data), castWriteChunk)]
+	_, err := tx.Exec(ctx, `
+	INSERT INTO recordings (cast_key, payload, size_bytes, tail, stat_updated_at)
+	VALUES ($1, $2, $3, $4, now())
+	ON CONFLICT (cast_key) DO UPDATE
+		SET payload = EXCLUDED.payload, size_bytes = EXCLUDED.size_bytes, tail = EXCLUDED.tail,
+		    stat_updated_at = now(), updated_at = now()`,
+		key, first, len(data), data[max(len(data)-castTailKept, 0):],
+	)
+	if err != nil {
+		return fmt.Errorf("recording: save cast %q: %w", key, err)
+	}
+	for rest := data[len(first):]; len(rest) > 0; rest = rest[min(len(rest), castWriteChunk):] {
+		if _, err := tx.Exec(ctx, `UPDATE recordings SET payload = payload || $2 WHERE cast_key = $1`,
+			key, rest[:min(len(rest), castWriteChunk)]); err != nil {
+			return fmt.Errorf("recording: save cast %q: %w", key, err)
+		}
+	}
+	return nil
+}
+
+// sameCastTx reports, in tx, whether key holds exactly data.
+func sameCastTx(ctx context.Context, tx pgx.Tx, key string, data []byte) (bool, error) {
+	sum := sha256.Sum256(data)
+	var same bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM recordings
+		WHERE cast_key = $1 AND octet_length(payload) = $2 AND sha256(payload) = $3)`, key, len(data), sum[:]).Scan(&same)
+	if err != nil {
+		return false, fmt.Errorf("recording: compare cast %q: %w", key, err)
+	}
+	return same, nil
+}
+
+// replacedCastTx is, in tx, what writing data under key replaces (SaveReport): nothing when key holds no cast or holds
+// exactly data. Its reads fail no save, since the save never read the row before: each runs under its own savepoint
+// (underSavepoint), so a failed one is undone and tx goes on. A length it could not read is not reported; bytes it could
+// not compare are reported replaced, since they cannot be shown to be the same. The length read locks the row, and its
+// savepoint is released before the compare, so the lock holds to the end of tx whatever the compare does: a sweep
+// cannot delete the row before the write. The bytes are compared only when the lengths are equal.
+func replacedCastTx(ctx context.Context, tx pgx.Tx, key string, data []byte) SaveReport {
+	var prev int64
+	if !underSavepoint(ctx, tx, func(sp pgx.Tx) error {
+		return sp.QueryRow(ctx, `SELECT octet_length(payload) FROM recordings WHERE cast_key = $1 FOR UPDATE`, key).Scan(&prev)
+	}) {
+		return SaveReport{} // no row: nothing stored; any other error: unknown
+	}
+	if prev == int64(len(data)) {
+		var same bool
+		if underSavepoint(ctx, tx, func(sp pgx.Tx) (err error) {
+			same, err = compareCast(ctx, sp, key, data)
+			return err
+		}) && same {
+			return SaveReport{}
+		}
+	}
+	return SaveReport{Replaced: true, PrevBytes: prev, Bytes: int64(len(data))}
+}
+
+// compareCast is replacedCastTx's compare; a variable so a test can fail it.
+var compareCast = sameCastTx
+
+// underSavepoint runs fn under a savepoint of tx and reports whether fn succeeded and the savepoint was released, which
+// keeps what fn locked locked to the end of tx. When fn fails, tx is rolled back to the savepoint and goes on.
+func underSavepoint(ctx context.Context, tx pgx.Tx, fn func(pgx.Tx) error) bool {
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return false
+	}
+	if err := fn(sp); err != nil {
+		_ = sp.Rollback(ctx)
+		return false
+	}
+	return sp.Commit(ctx) == nil
 }
 
 // OpenCast returns a ReadCloser over the stored bytes for key (either a bare

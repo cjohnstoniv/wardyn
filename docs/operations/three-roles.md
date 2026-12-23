@@ -136,9 +136,10 @@ derives its role.
 | `deny_task_mode_exec`, `deny_interactive`, `deny_ui_apps`, `deny_user_drive`, `deny_member_drives`, `deny_kept_machines`, `deny_scheduled_runs`, `deny_background_desktop_watch` | false | OR |
 | [`deny_components`, `deny_model_providers`](../POLICIES.md#deny_components-and-deny_model_providers) | empty | union |
 | `local_self_defined_components` | false | AND |
+| `allow_child_runs` | false | AND |
 | `deny_placements` | none denied: every placement is permitted | union of the denied placements |
 | `allowed_models` | none listed: no limit | intersection; an empty list on one side yields the other; disjoint is unsatisfiable |
-| `max_concurrent_runs`, `max_ephemeral_disk_mib`, `max_drive_size_mib`, `max_cpu_millis`, `max_memory_mib` | 0 is unlimited | smaller positive |
+| `max_concurrent_runs`, `max_ephemeral_disk_mib`, `max_drive_size_mib`, `max_cpu_millis`, `max_memory_mib`, `max_run_model_tokens`, `max_run_model_requests_per_minute` | 0 is unlimited | smaller positive |
 | `autonomy_rubric` | caps nothing | per field, the lower level; a field set on one side only takes that side |
 | `max_end_ahead_sec` | 0 is no limit | smaller positive |
 | `default_end_sec` | 0 is `max_end_ahead_sec` | smaller, then clamped to the resulting maximum |
@@ -156,6 +157,22 @@ derives its role.
 - A provider whose calls the proxy cannot read is refused with `403 allowed_models_unchecked`.
 - A body carrying `fallbacks`, `models`, `context_window_fallbacks`, `content_policy_fallbacks`, `router_settings_override` or `preset` is refused too: a gateway reads them to pick another model.
 - An admin run that stands outside governance is not bound by this list. Test with a governed run.
+
+### Model budget
+
+- `limits.max_run_model_tokens` caps the model tokens one run may spend; `limits.max_run_model_requests_per_minute` caps its model calls per minute. 0 is unlimited.
+- Tokens are counted as each provider reports them: input and output, and cache reads and writes where the provider reports them apart from input. There is no cost.
+- The budget counts calls to Anthropic, OpenAI, Amazon Bedrock, the Azure gate's hosts, and the run's configured model providers and gateways. A model API the proxy does not recognise passes as an opaque connection and is not counted: deny such hosts in the profile's egress.
+- A run with any model budget, a rate alone included, has its proxy read its model hosts, as it does under an allowed-models list: the run gets the per-run CA and the proxy terminates its connections to the vendor hosts and gateways. The proxy refuses an opaque connection to a model host under any budget, so a run whose model hosts could not be read would reach none of them. A run whose per-run CA cannot be provisioned fails at start rather than running without its model.
+- The run's proxy checks before each call. Past the token budget a call gets `403 budget_exhausted`, which SDKs do not retry. Over the rate it gets `429 budget_rate_limited` with `Retry-After`. A model call is known by its path as well as its host, so under a rate-only budget a POST to a host that is not a model host, whose path ends like a model path, counts toward the rate.
+- Calls already sent finish, so a run can end over its budget by the calls it has in flight, each up to one answer's tokens. A per-minute limit bounds how many a run can send at once. A call admitted as counted whose answer turns out not to be counted is not charged: it adds nothing to the tokens spent, which is why the next point ends the budget. A call the proxy admitted but could not meter, one sent upstream that got no answer included, ends the budget in that proxy, but writes no usage row, so a later revive or move of the run starts from the stored rows and can allow that call's tokens again.
+- If an answer cannot be counted after it was sent (a stream cut before its usage arrived, an answer over 256 MiB, or one that cannot be read), the run's token budget ends there: every later model call gets `budget_exhausted`. Its `llm:usage` row says `uncounted` or `partial`, and why.
+- Under a token budget the proxy refuses a model call it could not count: a provider whose calls it cannot read, a lane it does not meter, an answer no parser reads (for example embeddings, images, audio or moderation through a gateway), a batch, a file upload, a background response, or a streamed chat completion that does not ask for its usage (`stream_options.include_usage`).
+- Amazon Bedrock through a gateway address (`bedrock.base_url`) needs the profile to list allowed models too; without a list, runs with a token budget on that provider are refused with `403 model_budget_unmetered`, as is a Bedrock sign-in the sandbox signs itself.
+- A run keeps the budget it started with, also on a revive or a move, which carries the tokens already spent, and keeps a budget an uncounted answer ended. A revive that cannot read the run's model usage is refused `503 revive_model_budget_unread`.
+- A deployment that does not count model tokens (`WARDYN_MODEL_USAGE=off`) refuses runs with a token budget.
+- An admin run that stands outside governance is not bound by it.
+- `limits.allow_child_runs` lets an agent start child runs; a composed profile can only turn it off.
 
 ### Worked example
 
@@ -240,7 +257,7 @@ Profiles narrow by omission: a profile that omits secret grants revokes them for
 
 ### Limits that reach a running run
 
-- These limits bind past create, keyed on the profile the run was created under as it stands now, so a limit set later reaches runs already going (a deleted profile binds nothing).
+- These limits bind past create, keyed on the profile the run was created under as it stands now, so a limit set later reaches runs already going (a deleted profile binds an ended run to nothing, and refuses a live run entry and credential delivery).
 - `deny_interactive` also refuses a terminal attach (`wardyn attach` and the console terminal) and every SSH-gateway connection into any run under the profile, exec runs and the run's owner included.
 - (A super admin enters only a run of their own or one with no personal owner, so the exemption below reaches no person's run.)
 - The attach is an `authz.denied` row (`governance_unit`, target `runs.attach`), the SSH refusal an `ssh.authenticate` failure naming the profile.
@@ -266,7 +283,7 @@ Profiles narrow by omission: a profile that omits secret grants revokes them for
     - `L2` unattended (adds `auto` approval and `seed_auto_tools`), and `L3` (adds `task_mode=exec`, the door that routes around every other gate, so it is the top rung).
 - Below `L3`, an interactive run with a task must use `interactive_start=agent`: the shell startup form (`interactive_start` unset or `shell`) runs the task at sandbox boot the way exec does, and is refused (`runs.interactive_start`).
 - `resolveRunAutonomy` ([`internal/api/runs_autonomy.go`](../../internal/api/runs_autonomy.go)) grades the run's real posture — egress reach graded on the same union `unionRunEgress` builds, secret power, and the already-enforced confinement class — against the assigned profile's rubric and folds every field the posture matches to its **minimum** level.
-- A nil rubric, or a posture none of the nine fields caps, binds nothing (today's behaviour, unchanged).
+- A nil rubric, or a posture none of the ten fields caps, binds nothing (today's behaviour, unchanged).
 - The same function backs both `POST /runs` and `POST /runs/preflight`, so the level Review shows is the level launch enforces.
 - A run whose declared shape exceeds its resolved level is refused `governance_unit` (see [§ Every denial that isn't a 404](denials.md#every-denial-that-isnt-a-404) for its `target`s).
 - A non-interactive run resolved to exactly `L1` is not refused when its agent has a tool-approval path (claude-code): it launches with its tool approvals derived to `hold`, and the 201 carries a warning saying so.
@@ -309,11 +326,11 @@ Profiles narrow by omission: a profile that omits secret grants revokes them for
 
 - **No role map and no admin list.**
   - A person nobody has mapped derives `admin` when there is **neither** a role map (the chart's `WARDYN_OIDC_ROLE_MAP` or a People-step row) **nor** an admin list (the operator allowlist, `WARDYN_OIDC_OPERATOR_EMAILS`).
-  - An admin list alone is enough to clear this: an unmatched person then derives `member`.
+  - An admin list alone is enough to clear this: an unmatched person then derives `user`.
 - **A role map IS set (chart or People step), but `WARDYN_OIDC_DEFAULT_ROLE=admin`.**
   - Every sign-in the map doesn't match still falls through to `admin`.
   - Fix by setting `WARDYN_OIDC_DEFAULT_ROLE` to `user` or a user type instead.
-  - An admin list alone does not trip this: with no role map, a sign-in the (empty) map doesn't match derives `member` regardless of the default role.
+  - An admin list alone does not trip this: with no role map, a sign-in the (empty) map doesn't match derives `user` regardless of the default role.
 
 A deployment that hits BOTH conditions (no role map, no admin list, AND `WARDYN_OIDC_DEFAULT_ROLE=admin`) reads the first condition's own sentence — one banner, not two competing ones. Members see neither.
 

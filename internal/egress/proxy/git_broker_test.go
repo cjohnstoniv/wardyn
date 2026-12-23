@@ -96,9 +96,9 @@ func newGitBrokerUpstream(t *testing.T, token string) *gitBrokerUpstream {
 // newGitBrokerProxyWithSpec is newGitBrokerProxy with the compiled policy
 // spec overridable — TestGitBrokerPushPolicyOptOut uses it to turn on
 // GitPushAnyBranch without a second, near-identical constructor.
-func newGitBrokerProxyWithSpec(t *testing.T, grants map[string]uuid.UUID, upstreamAddr string, spec types.RunPolicySpec) (*Proxy, *bytes.Buffer) {
+func newGitBrokerProxyWithSpec(t *testing.T, grants map[string]uuid.UUID, upstreamAddr string, spec types.RunPolicySpec) (*Proxy, *syncBuf) {
 	t.Helper()
-	buf := &bytes.Buffer{}
+	buf := &syncBuf{}
 	sink := &decisionSink{out: buf, ch: make(chan queuedDecision, 64)}
 	p := newProxy(Options{
 		RunID:           uuid.New(),
@@ -118,7 +118,7 @@ func newGitBrokerProxyWithSpec(t *testing.T, grants map[string]uuid.UUID, upstre
 // newGitBrokerProxy builds a Proxy with the git-broker allowlist wired and both the
 // control plane and github reachable at the single upstream (HTTPS so the mint
 // forward and the github re-origination share one TLS server).
-func newGitBrokerProxy(t *testing.T, grants map[string]uuid.UUID, upstreamAddr string) (*Proxy, *bytes.Buffer) {
+func newGitBrokerProxy(t *testing.T, grants map[string]uuid.UUID, upstreamAddr string) (*Proxy, *syncBuf) {
 	t.Helper()
 	return newGitBrokerProxyWithSpec(t, grants, upstreamAddr, types.RunPolicySpec{})
 }
@@ -1125,12 +1125,22 @@ func TestGitApproval_PolicyClosedCancelIsAskedAgain(t *testing.T) {
 			t.Fatalf("wait = %q, %v; mints %d, polls %v; want the replacement polled and a token", tok, err, mints, polls)
 		}
 	})
-	t.Run("another answer to the re-mint keeps today's error", func(t *testing.T) {
+	t.Run("another answer to the re-mint says the policy closed it", func(t *testing.T) {
 		up := newScriptedApprovalUpstream(t, []scriptedMint{{http.StatusServiceUnavailable, `{"reason":"other"}`}},
 			map[uuid.UUID][]string{closedID: {policyClosedPoll}})
 		_, _, err := waitScripted(t, up, 30*time.Second, closedID)
-		if err == nil || !strings.Contains(err.Error(), "the run ended before anyone decided it") {
-			t.Fatalf("wait = %v, want today's CANCELLED sentence", err)
+		want := "credential approval " + closedID.String() + ` was closed because the policy changed; asking again answered 503: {"reason":"other"}`
+		if err == nil || err.Error() != want {
+			t.Fatalf("wait = %v, want %q", err, want)
+		}
+	})
+	t.Run("a re-mint whose answer cannot be read says the policy closed it", func(t *testing.T) {
+		up := newScriptedApprovalUpstream(t, []scriptedMint{{http.StatusOK, `not json`}},
+			map[uuid.UUID][]string{closedID: {policyClosedPoll}})
+		_, _, err := waitScripted(t, up, 30*time.Second, closedID)
+		want := "credential approval " + closedID.String() + " was closed because the policy changed; asking again failed: decode mint response"
+		if err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Fatalf("wait = %v, want it to start %q", err, want)
 		}
 	})
 	for name, body := range map[string]string{

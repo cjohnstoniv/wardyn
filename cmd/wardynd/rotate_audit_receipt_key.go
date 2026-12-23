@@ -38,7 +38,7 @@ func rotateAuditReceiptKeyMode(f *bootFlags) error {
 // made for the new Ed25519 key, endorsed by the outgoing key (by the new one with retirePrevious), and the
 // replaced pair is kept so its checkpoints verify. This is also how an install gets its first pair by rotation.
 // The Ed25519 value is stored first: if the hybrid value's write then fails, the stored pair is stale, which
-// signs nothing and still verifies, and the next rotation makes a new one. A hybrid value that cannot be read
+// signs nothing and still verifies, and the next rotation makes a new one; the rekey row is written either way and says the hybrid value was not stored. A hybrid value that cannot be read
 // is a refusal, and nothing is written.
 func (secrets bootKeyStore) rotateAuditReceipt(ctx context.Context, rec audit.Recorder, retirePrevious bool, now time.Time) error {
 	alwaysValid := func([]byte) bool { return true }
@@ -76,29 +76,15 @@ func (secrets bootKeyStore) rotateAuditReceipt(ctx context.Context, rec audit.Re
 	if err := secrets.Put(ctx, secretAuditReceiptKey, next); err != nil {
 		return fmt.Errorf("store the rotated key: %w", err)
 	}
+	// The row records the Ed25519 change that is already stored, whether or not the hybrid write below it
+	// lands, so a failed hybrid write cannot hide the rotation that did commit.
+	var hybridErr error
 	if hybridNext != nil {
-		if err := secrets.Put(ctx, secretAuditReceiptHybridKey, hybridNext); err != nil {
-			return fmt.Errorf("the audit receipt key rotated, but its hybrid key was not stored, so checkpoints are Ed25519 only until the next rotation: %w", err)
-		}
+		hybridErr = secrets.Put(ctx, secretAuditReceiptHybridKey, hybridNext)
 	}
-
-	fields := map[string]any{"kid": rotated.KeyID(), "replaced_kid": old.KeyID(), "retired_previous": retirePrevious}
-	if h := rotated.HybridKeyID(); h != "" {
-		fields["hybrid_kid"] = h
-	}
-	data, _ := json.Marshal(fields)
-	ev := types.AuditEvent{
-		ID:        uuid.New(),
-		Time:      now.UTC(),
-		ActorType: types.ActorSystem,
-		Actor:     "wardyn/rotate-audit-receipt-key",
-		Action:    "secret.rekey",
-		Target:    secretAuditReceiptKey,
-		Outcome:   "success",
-		Data:      json.RawMessage(data),
-	}
-	if err := rec.Record(ctx, ev); err != nil {
-		audit.LogWriteFailure(ctx, ev, err)
+	emitAuditReceiptRekey(ctx, rec, now, old, rotated, retirePrevious, hybridNext != nil, hybridErr)
+	if hybridErr != nil {
+		return fmt.Errorf("the audit receipt key rotated, but its hybrid key was not stored, so checkpoints are Ed25519 only until the next rotation: %w", hybridErr)
 	}
 	hint := "Start wardynd, then save the public keys again with wardyn audit keys --pinned <the file you saved before> and keep them where wardynd cannot change them."
 	if retirePrevious || rotated.HybridKeyID() == "" {
@@ -116,4 +102,34 @@ func (secrets bootKeyStore) rotateAuditReceipt(ctx context.Context, rec audit.Re
 		slog.Bool("retired_previous", retirePrevious),
 	)
 	return nil
+}
+
+// emitAuditReceiptRekey writes the secret.rekey row for a rotation whose Ed25519 value is stored. The
+// hybrid key id is named only when the hybrid value was stored too; "hybrid" says how its write ended
+// ("stored" or "not_stored") and is absent when the rotation made no hybrid pair.
+func emitAuditReceiptRekey(ctx context.Context, rec audit.Recorder, now time.Time, old, rotated *auditsign.Key, retirePrevious, hybridAttempted bool, hybridErr error) {
+	fields := map[string]any{"kid": rotated.KeyID(), "replaced_kid": old.KeyID(), "retired_previous": retirePrevious}
+	switch {
+	case hybridErr != nil:
+		fields["hybrid"] = "not_stored"
+	case hybridAttempted:
+		fields["hybrid"] = "stored"
+	}
+	if h := rotated.HybridKeyID(); h != "" && hybridErr == nil {
+		fields["hybrid_kid"] = h
+	}
+	data, _ := json.Marshal(fields)
+	ev := types.AuditEvent{
+		ID:        uuid.New(),
+		Time:      now.UTC(),
+		ActorType: types.ActorSystem,
+		Actor:     "wardyn/rotate-audit-receipt-key",
+		Action:    "secret.rekey",
+		Target:    secretAuditReceiptKey,
+		Outcome:   "success",
+		Data:      json.RawMessage(data),
+	}
+	if err := rec.Record(ctx, ev); err != nil {
+		audit.LogWriteFailure(ctx, ev, err)
+	}
 }

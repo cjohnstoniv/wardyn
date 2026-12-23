@@ -769,10 +769,11 @@ func (s *Server) handleListAccountRoles(w http.ResponseWriter, r *http.Request) 
 	// and only the first one means the pin is wrong.
 	//
 	// 403 ForbiddenException is the real portal's shape for an account the
-	// session is not entitled to. Wardyn's helper treats every non-2xx below
-	// 500 identically ("not entitled"), so this is documentation rather than
-	// behaviour here — but a fake that models the wrong status is a fake
-	// somebody will one day believe. Exercising a real two-entitlement tenant
+	// session is not entitled to. Wardyn's helper reads only a 403 as "not
+	// entitled"; any other failure says the portal gave no usable answer, so
+	// the status this fake answers is behaviour, not documentation, and a fake
+	// that models the wrong status is a fake somebody will one day believe.
+	// Exercising a real two-entitlement tenant
 	// remains owner-hardware-only (see the release's Known gaps).
 	wanted := r.URL.Query().Get("account_id")
 	for _, a := range s.accountsSnapshot() {

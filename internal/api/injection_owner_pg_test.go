@@ -93,7 +93,7 @@ func newRunOwnerPGHarness(t *testing.T) (*harness, *secretspg.Store) {
 	t.Helper()
 	pool := throwawayPGPool(t)
 
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatalf("generate age identity: %v", err)
 	}

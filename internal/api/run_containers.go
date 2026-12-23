@@ -71,6 +71,10 @@ func containersShapeRefusal(req createRunRequest) *runRefusal {
 		}):
 			return containersInvalid(at+".command", "%s.command: at most %d non-empty arguments of at most %d bytes",
 				at, maxRunContainerCommand, maxRunContainerArg)
+		case c.Network != "" && c.Network != types.ExtraNetworkProxied:
+			return containersInvalid(at+".network", "%s.network: \"proxied\", or leave it out to share the agent's sandbox", at)
+		case c.Network == types.ExtraNetworkProxied && len(c.Ports) == 0:
+			return containersInvalid(at+".ports", "%s.ports: a proxied container declares at least one port, the one the agent reaches it on over http", at)
 		case len(c.Ports) > maxRunContainerPorts:
 			return containersInvalid(at+".ports", "%s.ports: at most %d ports", at, maxRunContainerPorts)
 		}
@@ -149,33 +153,53 @@ func (s *Server) stepContainersBudget(f *runFold, _ *foldRecorder) bool {
 }
 
 // stepContainerAdmission holds each extra's image to image admission as stepImageAdmission holds the run's,
-// and freezes the run's containers with their verdicts.
+// and freezes the run's containers with their verdicts. An adopted run's pod containers are admitted the same way
+// (f.adopted): the admitted pin replaces the image the run keeps and the pod must run.
 func (s *Server) stepContainerAdmission(f *runFold, _ *foldRecorder) bool {
+	// admit is one image's admission: its verdict and the ref the run keeps, which is the pin when admission pinned one.
+	admit := func(image, field string) (*types.ImageAdmissionVerdict, string, bool) {
+		v, warning, refusal := s.imageAdmissionOf(f.r, image, types.MachineKind(f.req.MachineKind),
+			f.ceiling.Limits.RequiredImageSigners, f.mode == foldCreate)
+		if refusal != nil {
+			refusal.body.Field = field
+			refusal.write(s, f.w, f.r)
+			return nil, "", false
+		}
+		if v != nil && v.PinnedRef != "" {
+			image = v.PinnedRef
+		}
+		if warning != "" {
+			f.policyWarns = append(f.policyWarns, warning)
+		}
+		return v, image, true
+	}
+	if f.adopted != nil {
+		for i, c := range f.adopted.Containers {
+			v, image, ok := admit(c.Image, fmt.Sprintf("workload.containers[%d].image", i))
+			if !ok {
+				return false
+			}
+			f.adopted.Containers[i].Image, f.adopted.Containers[i].ImageAdmission = image, v
+		}
+	}
 	if len(f.req.Containers) == 0 {
 		return true
 	}
 	out := make([]types.RunExtraContainer, 0, len(f.req.Containers))
 	for i, c := range f.req.Containers {
-		v, warning, refusal := s.imageAdmissionOf(f.r, c.Image, types.MachineKind(f.req.MachineKind),
-			f.ceiling.Limits.RequiredImageSigners, f.mode == foldCreate)
-		if refusal != nil {
-			refusal.body.Field = fmt.Sprintf("containers[%d].image", i)
-			refusal.write(s, f.w, f.r)
+		v, image, ok := admit(c.Image, fmt.Sprintf("containers[%d].image", i))
+		if !ok {
 			return false
 		}
-		image := c.Image
-		if v != nil && v.PinnedRef != "" {
-			image = v.PinnedRef
-		}
 		out = append(out, types.RunExtraContainer{Name: c.Name, Image: image, Command: slices.Clone(c.Command),
-			Ports: slices.Clone(c.Ports), CPUMillis: c.Resources.CPUMillis, MemoryMiB: c.Resources.MemoryMiB, ImageAdmission: v})
-		if warning != "" {
-			f.policyWarns = append(f.policyWarns, warning)
-		}
+			Ports: slices.Clone(c.Ports), Network: c.Network, CPUMillis: c.Resources.CPUMillis, MemoryMiB: c.Resources.MemoryMiB, ImageAdmission: v})
 	}
 	f.containers = out
 	return true
 }
+
+// proxiedExtrasUnsupportedMsg is the placement_capability sentence for a placement that cannot run a proxied extra.
+const proxiedExtrasUnsupportedMsg = "This run's sandbox (%s) cannot run a proxied extra container. A proxied extra runs on a Kubernetes server deployment whose runs namespace proves NetworkPolicy enforced."
 
 // extraContainersUnsupportedMsg is the placement_capability sentence for a placement that cannot run extras.
 const extraContainersUnsupportedMsg = "This run's sandbox (%s) cannot run extra containers. In this release they run on Kubernetes only."
@@ -215,6 +239,9 @@ func (s *Server) containersPlacementRefusal(ctx context.Context, req createRunRe
 		case !pc.ExtraContainers:
 			return placementRunRefusal(&placement.Refusal{Reason: placement.ReasonPlacementCapability, Field: "containers"},
 				fmt.Sprintf(extraContainersUnsupportedMsg, pc.Driver))
+		case !pc.ProxiedExtraContainers && slices.ContainsFunc(req.Containers, func(c client.RunContainer) bool { return c.Network == types.ExtraNetworkProxied }):
+			return placementRunRefusal(&placement.Refusal{Reason: placement.ReasonPlacementCapability, Field: "containers"},
+				fmt.Sprintf(proxiedExtrasUnsupportedMsg, pc.Driver))
 		case s.cfg.StartAfterReadback && !pc.GatedStart:
 			msg := fmt.Sprintf(extraContainersBeforeReadbackMsg, pc.Driver)
 			if pc.Driver == "k8s" {
@@ -228,26 +255,35 @@ func (s *Server) containersPlacementRefusal(ctx context.Context, req createRunRe
 	return nil
 }
 
-// stepContainersRecording refuses extras where the organisation requires recording: an organisation's or the run's
-// pool's `recording: required`, or an organisation level locked above off. What the agent and an extra exchange over
-// loopback is in neither the recording nor the proxy's audit. A governance profile's own recording level does not
-// refuse them. A read that fails is a server error (createRecordingChoice), so this fails closed.
+// stepContainersRecording refuses extras that share the agent's sandbox where the organisation or the run's pool
+// requires recording, the organisation's level is locked above off, the run's governance profile sets a level above
+// off, or the owner's walls (or the launch's wall preset) do, or (on a server that keeps recordings) the run's own
+// policy level or the organisation's chosen default resolves above off: what the agent and a shared extra exchange
+// over loopback is in neither the recording nor the proxy's audit. A proxied extra is reached only through the run's
+// proxy and passes. A read that fails is a server error (createRecordingChoice), so this fails closed.
 func (s *Server) stepContainersRecording(f *runFold, _ *foldRecorder) bool {
-	if len(f.req.Containers) == 0 {
+	if !slices.ContainsFunc(f.req.Containers, func(c client.RunContainer) bool { return c.Network != types.ExtraNetworkProxied }) {
 		return true
+	}
+	refuse := func(msg string) bool {
+		ref := runError(http.StatusUnprocessableEntity, reasonRequestFieldUnavailable, msg)
+		ref.body.Field = "containers"
+		return !ref.write(s, f.w, f.r)
+	}
+	if r := wallPresetRecording(f.source.wallPreset); r != nil && r.Rank() > types.RecordingOff.Rank() {
+		return refuse(sharedExtrasRecordingMsg(types.RecordingFloorWalls))
 	}
 	choice, refusal := s.createRecordingChoice(f.r.Context(), f.r, f.spec.Recording, f.place, f.ceiling, f.policyID == nil, includedHarnessIDs(*f.req))
 	if refusal.write(s, f.w, f.r) {
 		return false
 	}
-	locked := choice.Org != nil && choice.Org.Locked && choice.Org.OrgLevel().Rank() > types.RecordingOff.Rank()
-	if !choice.Required && !locked {
-		return true
+	if src := choice.FloorSource(); src != "" {
+		return refuse(sharedExtrasRecordingMsg(src))
 	}
-	ref := runError(http.StatusUnprocessableEntity, reasonRequestFieldUnavailable,
-		"Extra containers are not available where your organisation requires recording: what the agent and an extra container exchange inside the sandbox is not recorded.")
-	ref.body.Field = "containers"
-	return !ref.write(s, f.w, f.r)
+	if lvl := chosenRecordingLevel(choice); lvl != "" && s.cfg.RecordingStore != nil {
+		return refuse(sharedExtrasLevelMsg(lvl))
+	}
+	return true
 }
 
 // extraContainersBeforeReadbackMsg is the request_field_unavailable sentence for a placement that cannot hold extras until the readback.
@@ -275,7 +311,7 @@ func auditContainers(cs []types.RunExtraContainer) []map[string]any {
 	out := make([]map[string]any, 0, len(cs))
 	for _, c := range cs {
 		out = append(out, map[string]any{"name": c.Name, "image": c.Image, "cpu_millis": c.CPUMillis,
-			"memory_mib": c.MemoryMiB, "ports": c.Ports, "image_admission": c.ImageAdmission})
+			"memory_mib": c.MemoryMiB, "ports": c.Ports, "network": c.Network, "image_admission": c.ImageAdmission})
 	}
 	return out
 }
@@ -298,7 +334,7 @@ func (s *Server) dispatchContainers(ctx context.Context, runID uuid.UUID) ([]run
 	out := make([]runner.ExtraContainer, 0, len(cs))
 	for _, c := range cs {
 		out = append(out, runner.ExtraContainer{Name: c.Name, Image: c.Image, Command: c.Command, Ports: c.Ports,
-			CPUMillis: int64(c.CPUMillis), MemoryMiB: int64(c.MemoryMiB)})
+			CPUMillis: int64(c.CPUMillis), MemoryMiB: int64(c.MemoryMiB), Network: c.Network})
 	}
 	return out, nil
 }

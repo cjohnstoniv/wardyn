@@ -568,6 +568,14 @@ want4 0 "a tag merged on a sub-train is no tag merge" 0 both "$T4S"
 want4 0 "the base has no helper: skipped with a warning" 0 both "$T4H" "$BASE4H"
 hasin "::warning::neither" "no helper"
 
+# a v0.11.N tag merge is listed like a v0.10.N one
+git checkout -q rel; printf '0.11.1\n' >VERSION; commit "release: 0.11.1"; git tag -a -m v0.11.1 v0.11.1
+git checkout -q -b train4v "$B4"; tm4 v0.11.1; T4V="$(head_sha)"
+git checkout -q main
+rc=0; (cd "$CI4" && git checkout -q --detach "$T4V" && "$ARRIVE" --tag-merges "$B4" "$T4V") >"$out" 2>&1 || rc=$?
+[ "$rc" = 0 ] && grep -qxF "$(git rev-parse "$T4V")"$'\tv0.11.1' "$out" && grep -qxF '# end 1' "$out" || fail "--tag-merges did not list the v0.11.1 tag merge: exit $rc: $(cat "$out")"
+echo "ok: --tag-merges lists a v0.11.N tag merge"
+
 # the list of tag merges: a failing git leaves nothing on stdout, and the step stops before it runs go
 mkshim 'case "$1" in rev-list) exit 128 ;; esac'
 rc=0; (cd "$CI4" && git checkout -q --detach "$T4B" && PATH="$TMP/shim:$PATH" "$ARRIVE" --tag-merges "$B4" "$T4B") >"$out" 2>"$TMP/err" || rc=$?

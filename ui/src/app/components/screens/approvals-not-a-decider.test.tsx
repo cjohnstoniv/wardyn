@@ -36,19 +36,20 @@ vi.mock("../../lib/api/runs", () => ({
 import { ApprovalsScreen } from "./approvals";
 import { OperatorProvider } from "../wardyn/operator-context";
 import { ModelAccessProvider } from "../wardyn/model-access-context";
+import { makeApproval } from "../../../test/factories";
 
-const base = { run_id: "run_1", state: "PENDING", requested_at: new Date().toISOString() };
+const base = { run_id: "run_1", state: "PENDING" as const, requested_at: new Date().toISOString() };
 const pushRow = (over: Partial<ApprovalRequest> = {}) =>
-  ({
+  makeApproval({
     ...base,
     id: "push-1",
     kind: "push_content",
     requested_scope: { repo: "github.com/acme/widgets", branch: "refs/heads/x", acts_as: "github_token:1", paths: ["a.txt"], paths_total: 1, commits: ["d".repeat(40)], paths_digest: "a".repeat(64), acts_as_kind: "github_app", acts_as_label: "dana@acme.example" },
     decidable: true,
     ...over,
-  }) as ApprovalRequest;
+  });
 const mcpRow = (over: Partial<ApprovalRequest> = {}) =>
-  ({
+  makeApproval({
     ...base,
     id: "mcp-1",
     kind: "tool_call",
@@ -56,7 +57,7 @@ const mcpRow = (over: Partial<ApprovalRequest> = {}) =>
     call_text: { arguments: '{"id": 1}' },
     decidable: true,
     ...over,
-  }) as ApprovalRequest;
+  });
 
 const handlerOf = (el: HTMLElement) => {
   const key = Object.keys(el).find((k) => k.startsWith("__reactProps$"))!;

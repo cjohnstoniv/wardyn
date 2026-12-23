@@ -6,6 +6,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -79,9 +80,9 @@ func cmdBrowser(args []string) error {
 	go serveCtl(ln, c, true)
 	exited := make(chan error, 1)
 	go func() { exited <- b.Wait() }()
-	applied := map[string]time.Time{}
+	applied, refused := map[string]time.Time{}, map[string]time.Time{}
 	for {
-		applyLogins(c, applied)
+		applyLogins(c, applied, refused, os.Stderr)
 		select {
 		case err := <-exited:
 			return err
@@ -144,8 +145,9 @@ func browserEnv(env []string) []string {
 }
 
 // applyLogins sets the cookies of every logins file new or changed since the
-// last pass.
-func applyLogins(c *cdp, applied map[string]time.Time) {
+// last pass. A file the browser refuses is tried again each pass and named on
+// out once per version (refused), never with its cookies or the browser's reply.
+func applyLogins(c *cdp, applied, refused map[string]time.Time, out io.Writer) {
 	files, _ := filepath.Glob(filepath.Join(agentLoginsDir(), "*.json"))
 	for _, f := range files {
 		fi, err := os.Stat(f)
@@ -174,6 +176,9 @@ func applyLogins(c *cdp, applied map[string]time.Time) {
 		raw, _ := json.Marshal(params)
 		if _, err := c.call("Storage.setCookies", raw); err == nil {
 			applied[f] = fi.ModTime()
+		} else if !refused[f].Equal(fi.ModTime()) {
+			refused[f] = fi.ModTime()
+			fmt.Fprintf(out, "wardyn-signin: the browser refused the shared login %s; it stays signed out of that site\n", filepath.Base(f))
 		}
 	}
 }

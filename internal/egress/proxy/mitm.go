@@ -329,7 +329,7 @@ func (p *Proxy) emitVetFailed(r *http.Request, host string, port int, ruleSource
 	if p.sink == nil {
 		return
 	}
-	dl := decisionLog(p.reqOf(r, host, port), egress.Deny, ruleSource)
+	dl := decisionLog(p.reqOf(r, host, port), egress.Deny, vetDenySource(ruleSource, err))
 	dl.Cause = p.dialFailureCause(err)
 	dl.Via = p.viaHop(host)
 	p.sink.emit(dl)
@@ -351,11 +351,7 @@ func (p *Proxy) mitmConnect(w http.ResponseWriter, r *http.Request, host string,
 	// recorded, so a tunnel refused at the cap leaves only its deny row. A relayed flow takes
 	// none: the relay counted it before its ask.
 	if !relayed {
-		var req *egress.Request
-		if seen != nil {
-			req = &seen.Request
-		}
-		release, ok := p.takeTunnelSlot(w, req, host)
+		release, ok := p.takeTunnelSlot(w, seen, host)
 		if !ok {
 			return
 		}
@@ -427,6 +423,10 @@ func (p *Proxy) mitmConnect(w http.ResponseWriter, r *http.Request, host string,
 	connDone := make(chan struct{})
 	var connOnce sync.Once
 	base := vmnetLaneOnly(r.Context())
+	if seen != nil && seen.ApprovalID != nil {
+		// An approval opened this tunnel: its inner requests are released by it.
+		base = withApprovalReleased(base, seen.ApprovalID)
+	}
 	srv := &http.Server{
 		// Every inner request's context derives from this, so a relayed CONNECT's inner requests are Relayed too.
 		BaseContext: func(net.Listener) context.Context { return base },
@@ -494,11 +494,12 @@ func rearmBodyDeadlineAfter(w http.ResponseWriter, r *http.Request, wait time.Du
 
 // networkBody is the state of the body a request arrived with, kept in its context so it outlives a
 // gate replacing r.Body with a buffered copy (trackNetworkBody). rearm, when set, runs after each read
-// that brings bytes and is not the last; until is the read deadline last set, in unix nanoseconds.
+// that brings bytes and is not the last, and once before the first read; until is the read deadline last set, in unix nanoseconds.
 type networkBody struct {
-	done  atomic.Bool
-	rearm func()
-	until atomic.Int64
+	done    atomic.Bool
+	started atomic.Bool // the first read has armed rearm
+	rearm   func()
+	until   atomic.Int64
 }
 
 // later records d as the body's read deadline unless the one set before is later still, and returns the
@@ -525,6 +526,11 @@ type networkBodyReader struct {
 }
 
 func (b *networkBodyReader) Read(p []byte) (int, error) {
+	// A body whose first byte never comes is cut too: the read time starts when the read does, after any
+	// hold the request waited in, and never shortens a later deadline a hold granted.
+	if b.state.rearm != nil && b.state.started.CompareAndSwap(false, true) {
+		b.state.rearm()
+	}
 	n, err := b.ReadCloser.Read(p)
 	if err == io.EOF {
 		b.state.done.Store(true)
@@ -554,6 +560,24 @@ func trackNetworkBody(r *http.Request) *http.Request {
 	return r
 }
 
+// armBodyRearm gives the rest of r's tracked body a fresh mitmReadTimeout when its read starts and after
+// each read that brings bytes, so the read deadline counts from the last bytes that arrived: an upload that
+// keeps sending is never cut, and one that stalls, or never starts, is. Both the inner MITM server and the
+// agent-facing listener (whose own server sets no read time) enter through it.
+func armBodyRearm(w http.ResponseWriter, r *http.Request) {
+	state, ok := r.Context().Value(networkBodyKey{}).(*networkBody)
+	if !ok {
+		return
+	}
+	state.rearm = func() {
+		// The transport's write loop may read on after this handler returned, while net/http serves the
+		// next request on the connection: an ended request re-arms nothing, or it would cut that one.
+		if r.Context().Err() == nil {
+			rearmBodyDeadline(w, r)
+		}
+	}
+}
+
 // networkBodyUnread reports whether r's network body may still have bytes to read. A request no entry
 // tracked counts as unread unless it has no body.
 func networkBodyUnread(r *http.Request) bool {
@@ -572,18 +596,7 @@ func networkBodyUnread(r *http.Request) bool {
 // credential reaches whatever answers at the wrong port.
 func (p *Proxy) serveMITMRequest(w http.ResponseWriter, r *http.Request, host string, port int) {
 	r = trackNetworkBody(r)
-	// The body read deadline counts from the last bytes that arrived, so an upload that keeps sending
-	// is never cut, and one that stalls is.
-	if state, ok := r.Context().Value(networkBodyKey{}).(*networkBody); ok {
-		tracked := r
-		state.rearm = func() {
-			// The transport's write loop may read on after this handler returned, while net/http serves the
-			// next request on the connection: an ended request re-arms nothing, or it would cut that one.
-			if tracked.Context().Err() == nil {
-				rearmBodyDeadline(w, tracked)
-			}
-		}
-	}
+	armBodyRearm(w, r)
 	p.stripGatewayHeaders(r.Header)
 	removeConnectionNominated(r.Header) // every gate below judges the headers the forward sends
 	// A via_org destination: the inner request's own Host goes to the
@@ -603,6 +616,12 @@ func (p *Proxy) serveMITMRequest(w http.ResponseWriter, r *http.Request, host st
 		releaseModels, modelRefused := p.modelGatesRefused(w, r, host, 443, strings.TrimPrefix(r.URL.Path, "/"))
 		defer releaseModels()
 		if modelRefused {
+			return
+		}
+		// The organisation's answer is never metered, so a token budget refuses the call (model_budget.go).
+		releaseBudget, budgetRefused := p.modelBudgetRefused(w, r, host, 443, laneUnmetered)
+		defer releaseBudget()
+		if budgetRefused {
 			return
 		}
 		// The organisation's engine judges the host rules. A request they hold waits there, up to the hold
@@ -638,6 +657,14 @@ func (p *Proxy) serveMITMRequest(w http.ResponseWriter, r *http.Request, host st
 	}
 	defer releaseModels()
 	if modelRefused {
+		return
+	}
+	releaseBudget, budgetRefused := noopRelease, false
+	if p.evaluator.MethodAllowed(r.Method) {
+		releaseBudget, budgetRefused = p.modelBudgetRefused(w, r, host, port, laneTerminated)
+	}
+	defer releaseBudget()
+	if budgetRefused {
 		return
 	}
 	p.serveAdmittedMITMRequest(w, r, host, port)

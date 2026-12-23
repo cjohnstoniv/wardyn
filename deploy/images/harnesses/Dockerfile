@@ -31,9 +31,6 @@ USER root
 # (scripts/test-image-recipes.py fails if the two defaults differ). Bump them
 # together with the THIRD-PARTY-TERMS.md row.
 ARG NPM_REGISTRY=
-ARG HTTP_PROXY=
-ARG HTTPS_PROXY=
-ARG NO_PROXY=
 ARG CODEX_INSTALL=npm
 ARG CODEX_VERSION=0.149.1
 # A staged binary built for the other arch (see stage-agent-binary.sh --arch) is refused by its ELF
@@ -53,8 +50,8 @@ RUN set -eu; \
         echo "installed host-staged native codex"; \
     else \
         if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi; \
-        if [ -n "$HTTP_PROXY" ]; then npm config set proxy "$HTTP_PROXY"; fi; \
-        if [ -n "$HTTPS_PROXY" ]; then npm config set https-proxy "$HTTPS_PROXY"; fi; \
+        if [ -n "${HTTP_PROXY:-}" ]; then npm config set proxy "${HTTP_PROXY:-}"; fi; \
+        if [ -n "${HTTPS_PROXY:-}" ]; then npm config set https-proxy "${HTTPS_PROXY:-}"; fi; \
         for i in 1 2 3; do \
             t0=$(date +%s); \
             timeout -k 10 180 npm install -g "@openai/codex@$CODEX_VERSION" --loglevel=http \

@@ -13,19 +13,15 @@ import (
 	"strings"
 )
 
-// An uploaded SVG logo is REBUILT, never stored as sent. Rasterising would be
-// the other safe answer, but the standard library has no SVG renderer and a
-// third-party one is a parser of its own to trust. Instead the upload is
-// parsed with encoding/xml and re-emitted from an allowlist of shape, text and
-// gradient elements and presentation attributes: a byte the parser did not
-// understand never reaches a browser, so a parser differential (DOCTYPE
-// entities, CDATA tricks, odd namespaces) has nothing to smuggle. Anything
-// that can run script or fetch — <script>, <foreignObject>, <image>, <a>,
-// <style>, animation, on* handlers, an href or url() that is not a same-
-// document #fragment, a DOCTYPE — is REFUSED with a named reason rather than
-// dropped, so the admin learns why; editor metadata (unknown elements and
-// namespaced attributes) is dropped. The console CSP (script-src 'self', no
-// inline script) is the second wall for anyone who opens the logo URL itself.
+// An uploaded SVG logo is REBUILT, never stored as sent. Rasterising would be the other safe answer, but the standard
+// library has no SVG renderer and a third-party one is a parser of its own to trust. Instead the upload is parsed with
+// encoding/xml and re-emitted from an allowlist of shape, text and gradient elements and presentation attributes: a byte
+// the parser did not understand never reaches a browser, so a parser differential (DOCTYPE entities, CDATA tricks, odd
+// namespaces) has nothing to smuggle. Anything that can run script or fetch (<script>, <foreignObject>, <image>, <a>,
+// <style>, animation, on* handlers, an href or url() that is not a same-document #fragment, a DOCTYPE) is REFUSED with a
+// named reason rather than dropped, so the admin learns why; editor metadata (unknown elements and namespaced attributes)
+// is dropped. The console CSP (script-src 'self', no inline script) is the second wall for anyone who opens the logo URL
+// itself.
 
 const (
 	svgNS   = "http://www.w3.org/2000/svg"

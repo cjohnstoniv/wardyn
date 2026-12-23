@@ -424,7 +424,7 @@ An upgraded runner retries a held stop when it reconnects, from its own reads of
 
 `scripts/k6-kind-conformance.sh` (`WARDYN_TEST_K8S=1`) is the proof.
 
-A separate run, `scripts/test-kind-kata-place.sh` (`WARDYN_TEST_K8S=1`), taints and labels one worker as an isolated pool and shows a CC3 agent pod lands there while its proxy and a CC1 run do not. It is run by hand, not in the nightly workflow.
+The isolated-pool case runs in the CC3 pass of the [sandbox qualification](kubernetes-agent-sandbox.md): on a tainted, labelled worker with Kata, a CC3 agent pod must land there while its proxy and a CC1 run do not.
 
 - It builds a kind cluster of one control plane and two workers on Calico, and installs this chart with its rendered Role against a fake organisation.
 - It runs [`test/k6`](../../test/k6/k6_test.go) under runnerd's own ServiceAccount token, never cluster-admin.

@@ -47,20 +47,23 @@ func (s *Server) auditCreatedDrives(ctx context.Context, run types.AgentRun, spe
 	s.auditDriveMount(ctx, run.ID, run.CreatedBy, run.MachineKind, p.Drives, p.PortalDrives)
 }
 
-// gateHonoured reports whether the runner held the agent exactly when dispatch asked it to. A held pod for a
-// start that asked for none, or none for one that asked, fails the run with its sandbox stopped. The sandbox's
+// gateHonoured reports whether the runner held the agent exactly when dispatch asked it to: a run asks for a hold
+// when it has extra containers to hold behind its proxy's report, and an adopted run always asks, because its pod is
+// held by its own gate until it is released. A held pod for a start that asked for none, or none for one that asked,
+// fails the run with its sandbox stopped. The sandbox's
 // ref is recorded on the run first, so a stop that fails leaves the terminal-sandbox sweep a ref to retry; that
 // records only the handle, and certifies neither its proxy nor its start. A ref that cannot be recorded is
 // handled as for any created sandbox (abortUnrecordedSandbox).
 func (s *Server) gateHonoured(ctx context.Context, run types.AgentRun, spec runner.SandboxSpec, sb runner.Sandbox) bool {
-	if spec.GateAgent == (sb.GateUID != "") {
+	if (spec.GateAgent || spec.PodAdoption != nil) == (sb.GateUID != "") {
 		return true
 	}
 	if err := s.recordSandboxRef(ctx, run.ID, sb.Ref); err != nil {
 		s.abortUnrecordedSandbox(ctx, run.ID, sb.Ref, err)
 		return false
 	}
-	s.abortUnconfirmedSandbox(ctx, run.ID, sb.Ref, proxyStartRec{}, "gate_not_honoured", nil)
+	// A pod the runner holds has started nothing; one it was asked to hold and did not may have.
+	s.abortSandbox(ctx, run.ID, sb.Ref, proxyStartRec{}, "gate_not_honoured", nil, sb.GateUID != "")
 	return false
 }
 
@@ -106,8 +109,9 @@ func (s *Server) gateStartHeld(lctx context.Context, runID uuid.UUID, ref string
 // ends or supersedes the start is fully before or fully after it. It counts only when the runner confirmed it
 // and the lock was held throughout the call, within the call's deadline; anything else attempts to fail the
 // run and stop its sandbox (failGatedRelease). false means the run must not start: a failure and a stop were
-// attempted, and a store or runner failure can leave the run STARTING or its stop unconfirmed.
-func (s *Server) releaseGatedStart(ctx, createCtx context.Context, run types.AgentRun, sb *runner.Sandbox, start proxyStartRec, p dispatchParams) bool {
+// attempted, and a store or runner failure can leave the run STARTING or its stop unconfirmed. auditHeldStart, when set, runs once
+// the pod's containers have started, after the drive-mount row.
+func (s *Server) releaseGatedStart(ctx, createCtx context.Context, run types.AgentRun, sb *runner.Sandbox, start proxyStartRec, p dispatchParams, auditHeldStart func()) bool {
 	if sb.GateUID == "" {
 		return true
 	}
@@ -152,8 +156,12 @@ func (s *Server) releaseGatedStart(ctx, createCtx context.Context, run types.Age
 		return s.failGatedRelease(ctx, lctx, func() {}, true, run, sb, err, auditStepAwaitGate)
 	}
 	sb.Where = where
+	s.bindAdoptedPod(ctx, run, *sb, start.gen) // an adopted run's row, bound to the pod just released; a no-op for any other
 	s.auditSandboxStart(ctx, run, *sb)
 	s.auditDriveMount(ctx, run.ID, run.CreatedBy, run.MachineKind, p.Drives, p.PortalDrives)
+	if auditHeldStart != nil {
+		auditHeldStart() // the agent's containers are up: the managed settings row says what they were started with
+	}
 	return true
 }
 
@@ -180,23 +188,27 @@ func (s *Server) failGatedRelease(ctx, lctx context.Context, unlock func(), lost
 	if cause == nil {
 		cause = errGateFenceLost
 	}
-	hint, reason := sandboxCreateFailure(cause)
+	hint, reason := createFailureHint(run, cause)
+	// A release's containers start at the gate (an adopted pod's are the platform's own), so the run.complete row that
+	// says the agent never started is written only where the runner confirmed no release applied.
+	neverStarted := gate == "not_released"
 	var won bool
 	if lctx.Err() == nil && !lost {
 		fctx, cancel := context.WithTimeout(lctx, keepRebootedRunTimeout)
-		won = s.failAndRevoke(fctx, run.ID, types.RunStarting, hint)
+		won = s.failRun(fctx, run.ID, types.RunStarting, hint, neverStarted)
 		cancel()
 		unlock()
 	} else {
 		unlock() // a lost or ended hold still holds its connection until it is released
-		won = s.failAndRevoke(ctx, run.ID, types.RunStarting, hint)
+		won = s.failRun(ctx, run.ID, types.RunStarting, hint, neverStarted)
 	}
 	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create", run.ID.String(), "failure",
 		mustJSON(map[string]any{"sandbox_ref": sb.Ref, "error": auditStep(ctx, step, cause, slog.String("run_id", run.ID.String())), "reason": reason, "gate": gate})))
+	s.recordPodAdoptionFailure(ctx, run, cause, gate)
 	s.stopSandboxOrAudit(ctx, run.ID, sb.Ref, "run.create")
 	if !won {
 		// Lost or a store error; a CAS from STARTING again: a run another writer ended loses again, with no effects.
-		s.failAndRevoke(ctx, run.ID, types.RunStarting, hint)
+		s.failRun(ctx, run.ID, types.RunStarting, hint, neverStarted)
 	}
 	return false
 }

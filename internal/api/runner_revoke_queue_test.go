@@ -20,7 +20,7 @@ import (
 
 // revokeQueueStore is a queue store whose owner list is fixed and whose GetRun fails for the runs in failRead.
 type revokeQueueStore struct {
-	store.Store
+	unsupportedRunStore
 	queueStore
 	entries  []store.RunQueueEntry
 	failRead map[uuid.UUID]bool

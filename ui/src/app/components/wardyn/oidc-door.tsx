@@ -15,6 +15,7 @@ import { Button } from "../ui/button";
 import { INLINE_ACTIONS, STICKY_FOOTER } from "./form-actions";
 import { CONNECTIONS } from "./copy/door";
 import { OIDC_RETURN, OIDC_SIGN_IN as T, oidcFailureKind, type OidcFailure } from "./copy/oidc-signin";
+import { Notice } from "./notice";
 
 const POLL_MS = 1500;
 const GIVE_UP_MS = 5 * 60 * 1000;
@@ -160,10 +161,9 @@ export function OidcDoor({
           {T.NOT_READY}
         </p>
       ) : phase.name === "fail" ? (
-        <div role="alert" className="space-y-1 rounded-lg border border-danger/30 bg-danger-subtle p-3 text-body text-danger">
-          <b className="font-semibold">{T.FAIL_TITLE(name)}</b>
+        <Notice tone="danger" role="alert" title={T.FAIL_TITLE(name)}>
           <p>{T.FAIL[phase.failure](name)}</p>
-        </div>
+        </Notice>
       ) : phase.name === "connect" ? (
         <p className="text-body">{T.INTRO}</p>
       ) : (

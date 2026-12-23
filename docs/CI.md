@@ -38,7 +38,7 @@ scripts/ci-run.sh
 |---|---|---|
 | `WARDYN_CI_TASK` | task text (`exec` mode: the shell command) | **required** |
 | `WARDYN_CI_IMAGE` | BYOA base image ref; wrapped + governed | unset (agent's own image) |
-| `WARDYN_CI_TASK_MODE` | `harness` (run the agent) or `exec` (plain command) | `harness` |
+| `WARDYN_CI_TASK_MODE` | `harness` (run the agent) or `exec` (plain command) | `harness` with `WARDYN_URL`; **`exec` is required** on a throwaway stack, which refuses `harness` |
 | `WARDYN_CI_AGENT` | agent for harness mode / runner-tools source | `claude-code` |
 | `WARDYN_CI_REPO` | `org/name` cloned into the workspace (needs egress + creds, see below) | unset (ephemeral scratch) |
 | `WARDYN_CI_POLICY_FILE` | `RunPolicySpec` JSON | [`examples/policies/ci.json`](../examples/policies/ci.json) |
@@ -90,7 +90,7 @@ A run's model credential is its owner's, and CI is no exception. So `ci-run.sh` 
   * Follow a run with `GET /runs/{id}/events`, a `text/event-stream`, rather than polling. It sends a keepalive every 15s and ends with `ended`. It carries no exit code: after `ended`, read `GET /runs/{id}` for the state and `GET /audit?run_id=<id>` for the task's code (`run.complete` `.data.exit_code`).
   * That audit read covers only runs it created (any other id answers `200` `[]`), so `run --wait` reports the task's own code and `ci-run.sh` collects `audit.json`.
   * It has no recording read, so `ci-run.sh` collects no `session.cast`: read it as the sponsor or an admin.
-* A sponsor does not need a live session; a deactivated sponsor ends the identity. When the sponsor leaves, is suspended or is replaced, the identity's tokens stop. A SCIM suspension of the sponsor also ends its live runs; a sponsor change leaves them running. Change the sponsor (`wardyn service-identity update <name> --sponsor <principal>`) and mint a new token.
+* A sponsor does not need a live session; a deactivated sponsor ends the identity. When the sponsor leaves, is suspended or is replaced, the identity's tokens stop. A SCIM suspension of the sponsor also ends its live runs; a sponsor change ends them too. Change the sponsor (`wardyn service-identity update <name> --sponsor <principal>`) and mint a new token.
 * The deployment's admin token is no substitute: under OIDC it holds no model credential, and `ci-run.sh` says so if it is handed one.
 * Do not use the Claude subscription kind for CI ([below](#model-access-for-harness-mode-running-a-real-agent)).
 
@@ -265,7 +265,7 @@ COMPOSE_PROJECT_NAME=job-a WARDYN_NS=job-a WARDYN_UP_PORT=0 WARDYN_PG_PORT=0 \
 
 ## Operator scripts that are deliberately not in CI
 
-These scripts stay out of the per-PR [`ci.yml`](../.github/workflows/ci.yml) **by design**. This is not an oversight — most run in no workflow at all; where a nightly job covers one, its entry says so:
+These scripts stay out of the per-PR [`ci.yml`](../.github/workflows/ci.yml) **by design**. This is not an oversight — some run in no workflow at all, and where a nightly job covers one, its entry says so:
 
 - **[`scripts/test-podman.sh`](../scripts/test-podman.sh)** — rootless Podman divergence probe.
   - It needs root-installed prerequisites (podman, `uidmap`, crun, fuse-overlayfs, slirp4netns, `/etc/subuid`+`/etc/subgid`) and a `podman.socket` the runner points `DOCKER_HOST` at.

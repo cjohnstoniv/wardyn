@@ -71,7 +71,9 @@ func TestRelayAllowList_IsInternalOnly(t *testing.T) {
 		if !strings.HasPrefix(pattern, "/api/v1/internal/") {
 			t.Errorf("relayedInternalRoutes names %q, outside /api/v1/internal/ (served=%v)", route, served)
 		}
-		if strings.Contains(pattern, "/runs/") {
+		// The child-run routes are the run's own token's: its agent starts, reads and kills its own children, so
+		// they are the one internal family named "runs".
+		if strings.Contains(pattern, "/runs/") && !strings.HasPrefix(pattern, "/api/v1/internal/runs/children") {
 			t.Errorf("relayedInternalRoutes names %q: a human run route", route)
 		}
 	}

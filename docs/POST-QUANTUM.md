@@ -1,15 +1,16 @@
 # Post-quantum cryptography in Wardyn: hybrid key exchange, ML-KEM and ML-DSA
 
-- This page states what Wardyn 0.11.2 protects with post-quantum cryptography, and what stays classical.
+- This page states what Wardyn 0.12.0-rc.5 protects with post-quantum cryptography, and what stays classical.
 - It is for a security team, an operator who wants to require hybrid post-quantum TLS, and anyone searching for sandbox ML-KEM, ML-DSA or PQC support.
 - Every row separates **configured policy** from **observed evidence**. Wardyn offers hybrid post-quantum key exchange (X25519MLKEM768 and two NIST-curve hybrids) and, where the build allows, hybrid Ed25519 plus ML-DSA-87 audit checkpoints. Certificates and several signatures stay classical.
 
 > [!NOTE]
-> The table below has one row per link in the code's posture list (`internal/pqposture`), and `TestPostQuantumPage_MatchesPosture` fails when the page and the code disagree on which links exist. The live values for a running deployment come from `GET /api/v1/post-quantum/posture` and `wardyn doctor`.
+> The table below has one row per link in the code's posture list (`internal/pqposture`), and `TestPostQuantumPage_MatchesPosture` fails when the page and the code disagree on which links exist. The live values for a running deployment come from `GET /api/v1/post-quantum/posture` and `wardyn doctor`. `wardyn-peers` is wardynd's internal listener, the decision-sink session and a replica's dial. It excludes `wardyn-runnerd`'s session to the organisation.
 
 ## Capability table
 
 Defaults shown: a standard build that can sign ML-DSA, `egress.tls.post_quantum: report`, `WARDYN_SSH_POST_QUANTUM=report`, the SSH gateway on. With `require` on egress the egress rows change as the sections below say. With the SSH gateway off the row reads disabled. The audit row states what this process can do, not which checkpoint type it is writing now.
+
 
 | ID | Link | Configured policy | Observed evidence | Classical parts that remain |
 |---|---|---|---|---|
@@ -31,6 +32,20 @@ Defaults shown: a standard build that can sign ML-DSA, `egress.tls.post_quantum:
 - **The SSH host key.** It is `ssh-ed25519`. Only the key exchange is hybrid.
 - **Earlier checkpoints.** A checkpoint written before hybrid signing, or by a FIPS replica, carries an Ed25519 signature only.
 - **Backups.** A database backup taken before the Azure move stays RSA-wrapped.
+- **An older age key.** A deployment that keeps the X25519 age key an earlier release minted keeps a classical key until it rotates (see [The secret store's age key](#the-secret-stores-age-key)).
+- **Backups and keys carried across a rotation.** A backup taken under an X25519 age key stays wrapped under that key. Rotation rewraps each data key and per-person key and does not replace them, or the boot keys, so what such a backup holds, those keys included, is only as strong as that X25519 key.
+
+## The secret store's age key
+
+- `WARDYN_AGE_KEY` and `WARDYN_PLATFORM_KEY_FILE` each hold an age key. `wardynd -gen-age-key`, `wardynd -rotate-age-key` and a local-mode boot with no key mint a hybrid key: ML-KEM-768 with X25519, written `AGE-SECRET-KEY-PQ-1…`, its public form `age1pq1…`.
+- An X25519 key (`AGE-SECRET-KEY-1…`), the only kind releases before 0.12 minted, is still read. Every row sealed under it opens as before.
+- The age key encrypts no value. Each row's data key is wrapped with AES-256-GCM under a key derived from the age key's secret text with HKDF-SHA256. The row names that key by a hash of the public form.
+- The recovery manifest records the full public form (`age_recipient`): a classical X25519 public key for an older key, an ML-KEM-768 and X25519 public key for a hybrid one.
+- To move to a hybrid key, rotate on this release: `wardynd -rotate-age-key <key-file>` ([Rotating the age key](operations/secrets-and-keys.md#rotating-the-age-key)). It mints a hybrid key and rewraps every row in one transaction. It does not change `WARDYN_PLATFORM_KEY_FILE`'s key: the boot keys stay under it, and this release has no rotation for that key, so an X25519 platform key stays classical.
+- Any key minted on 0.12 is hybrid, on a new install or for a new `WARDYN_PLATFORM_KEY_FILE`. No earlier release starts on one, `WARDYN_ALLOW_UNKNOWN_MIGRATIONS` or not.
+- Rolling back: a release before 0.12 cannot parse a hybrid key, so it refuses to start and reads nothing. Going back means the Postgres dump and the `.bak` key file from before the rotation, as for any rotation.
+- Several replicas read the one key their Secret holds. No replica given a key mints one. A replica started with no `WARDYN_AGE_KEY` mints a throwaway key of its own, which the chart refuses on a persistent database.
+- Under `GODEBUG=fips140=on`, the `-fips` image's default, a hybrid key works. Under `fips140=only` neither kind can be used, since both contain X25519: use a key service.
 
 ## Not visible to Wardyn
 
@@ -53,7 +68,7 @@ Defaults shown: a standard build that can sign ML-DSA, `egress.tls.post_quantum:
 | Knob | Values | Default | What it does |
 |---|---|---|---|
 | `egress.tls.post_quantum` (`PUT /governance/egress-baseline`, field `tls_post_quantum`) | `report`, `require` | `report` | `report` records `agent_tls_group` and `origin_tls_group` on the rows of a terminated tunnel. `require` refuses non-hybrid and unobservable origins. |
-| Internal links | none | require hybrid | Wardyn peers refuse a peer that negotiates no hybrid group. There is no setting to relax it. |
+| Internal links | none | require hybrid | Wardyn peers refuse a peer that negotiates no hybrid group. There is no setting to relax it. `wardyn-runnerd`'s own session to the organisation does not require one. |
 | `WARDYN_SSH_POST_QUANTUM` (`-ssh-post-quantum`) | `report`, `require` | `report` | `require` offers `mlkem768x25519-sha256` alone. A client without it cannot connect. |
 | `WARDYN_AUDIT_REQUIRE_HYBRID` | bool | `false` | The signer writes no Ed25519-only checkpoint. While a hybrid one cannot be written, it signs nothing. |
 | `wardyn audit verify --require-hybrid-from <seq>` | a sequence number | off | Fails an Ed25519-only checkpoint that covers that seq or later. Reads only the file and the pinned keys. |
@@ -79,7 +94,7 @@ Defaults shown: a standard build that can sign ML-DSA, `egress.tls.post_quantum:
 ### Is Wardyn post-quantum ready?
 
 - Partly, and the table says which parts.
-- Links between Wardyn components require hybrid post-quantum key exchange. Egress and the SSH gateway offer it. Egress records the group of each leg it terminates. The SSH gateway records nothing about the exchange.
+- Wardyn's internal listener, the decision-sink session and a replica's dial to another replica require hybrid post-quantum key exchange. `wardyn-runnerd`'s session to the organisation does not. Egress and the SSH gateway offer it. Egress records the group of each leg it terminates. The SSH gateway records nothing about the exchange.
 - Audit checkpoints can carry a hybrid Ed25519 and ML-DSA-87 signature where the build can sign ML-DSA (not under FIPS mode).
 - Certificates and the agent's own TLS stack stay classical. The opaque CONNECT path and the client's connection to the API are not visible to Wardyn. Wardyn claims nothing beyond the table.
 
@@ -87,7 +102,7 @@ Defaults shown: a standard build that can sign ML-DSA, `egress.tls.post_quantum:
 
 - Key exchange: `X25519MLKEM768`, `SecP256r1MLKEM768` and `SecP384r1MLKEM1024` in TLS, and `mlkem768x25519-sha256` in SSH. ML-KEM is specified in FIPS 203.
 - Signatures: Ed25519 plus ML-DSA-87 on audit checkpoints. ML-DSA is specified in FIPS 204, and ML-DSA-87 is its largest parameter set.
-- Implementations: Go's `crypto/tls`, `crypto/mlkem` and `crypto/mldsa`, and `golang.org/x/crypto/ssh`. Wardyn adds no cryptography of its own.
+- Implementations: Go's `crypto/tls`, `crypto/mlkem` and `crypto/mldsa`, and `golang.org/x/crypto/ssh`. Wardyn adds no cryptographic primitive of its own.
 
 ### What stays classical?
 
@@ -96,7 +111,7 @@ Defaults shown: a standard build that can sign ML-DSA, `egress.tls.post_quantum:
 
 ### How do I require post-quantum TLS?
 
-- See [Require hybrid post-quantum TLS on egress](#require-hybrid-post-quantum-tls-on-egress). Internal links already require it.
+- See [Require hybrid post-quantum TLS on egress](#require-hybrid-post-quantum-tls-on-egress). The three `wardyn-peers` links already require it.
 - The cost of `require` on egress is reachability: only hosts the proxy terminates stay open over CONNECT.
 
 ### Does a hybrid group mean the traffic is protected against a quantum computer?

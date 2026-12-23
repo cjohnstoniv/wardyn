@@ -41,6 +41,11 @@ func (s *sponsorUIStore) ServiceStillSponsored(_ context.Context, _, sponsor str
 	return s.still.Load() && s.sponsorSince.Load() <= openedAt.Unix(), nil
 }
 
+// ServiceSponsorStanding answers the same in identity mode.
+func (s *sponsorUIStore) ServiceSponsorStanding(ctx context.Context, name, sponsor string, asOf time.Time, _ bool) (bool, error) {
+	return s.ServiceStillSponsored(ctx, name, sponsor, asOf)
+}
+
 // A service sponsored at T.200 and a ticket admitted at T.500 in the same second: the session's first relay
 // is allowed, as it was at entry. The cookie carries the authority time to the nanosecond, so the re-check
 // compares like the store does. A ticket admitted before the sponsorship still ends a session at its re-check.

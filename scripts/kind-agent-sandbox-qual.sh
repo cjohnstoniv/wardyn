@@ -382,8 +382,8 @@ CONTROLLER_IMAGE="$(one 'AGENT_SANDBOX_CONTROLLER_IMAGE pin' "^${SP}+AGENT_SANDB
 NODE_IMAGE="$(one 'node_image pin' "^${SP}+node_image:${SP}+([^[:space:]]+)${SP}*\$")" || exit 2
 # kind create is given this image by name, and must find it on the daemon: it is never pulled implicitly.
 docker image inspect "${NODE_IMAGE}" >/dev/null 2>&1 || refuse "the image ${NODE_IMAGE} is not on the docker daemon at ${DOCKER_HOST}; this script never pulls it (load it first)"
-CALICO_URL="$(one 'Calico manifest' "kubectl apply -f (https://raw\.githubusercontent\.com/projectcalico/calico/v[0-9.]+/manifests/calico\.yaml)")" || exit 2
-# The manifest ci.yml applies by version only; here it is pinned by content too. The version must be ci.yml's.
+CALICO_URL="$(one 'Calico manifest' "^${SP}+url:${SP}+(https://raw\.githubusercontent\.com/projectcalico/calico/v[0-9.]+/manifests/calico\.yaml)${SP}*\$")" || exit 2
+# ci.yml fetches the manifest through pinned-download; here it is pinned by content too. The version must be ci.yml's.
 CALICO_VERSION="v3.28.0" CALICO_SHA256="93e7f39c3f93f9dc67ee2386aa7240d8d13ff62e54535a2f5f6432e8c6c0f24f"
 [[ "${CALICO_URL}" == "https://raw.githubusercontent.com/projectcalico/calico/${CALICO_VERSION}/manifests/calico.yaml" ]] \
   || refuse "ci.yml applies ${CALICO_URL}, not Calico ${CALICO_VERSION}: update CALICO_VERSION and CALICO_SHA256 with it"
@@ -963,10 +963,10 @@ done
 for want in "RuntimeClass.*wardyn-qual-gvisor" "RuntimeClass.*wardyn-qual-kata" "Namespace.*${NS}"; do
   grep -qE "${want}" "${BUNDLE}/created.tsv" || add_fail "created.tsv has no row for ${want}"
 done
-# The chart's two policy templates render four policies, named <helm fullname>-<suffix>; each must be a created row.
+# The chart's two policy templates render four policies, named <namespace>-<fullname>-<hash>-<suffix>; each must be a created row.
 for pol in sandbox-pod-gate sandbox-pod-ungate keep-service keep-endpoints; do
   awk -F'\t' -v p="${pol}" '$1 == "ValidatingAdmissionPolicy" && length($3) > length(p) && substr($3, length($3) - length(p)) == "-" p { f = 1 } END { exit !f }' "${BUNDLE}/created.tsv" \
-    || add_fail "created.tsv has no ValidatingAdmissionPolicy row named <release>-${pol}"
+    || add_fail "created.tsv has no ValidatingAdmissionPolicy row named <namespace>-<fullname>-<hash>-${pol}"
 done
 # The head must be the one step 4 saw (the evidence is for this commit).
 if [[ "$(git rev-parse HEAD)" != "${SHA}" || "$(git rev-parse 'HEAD^{tree}')" != "${TREE}" || -n "$(git status --porcelain)" ]]; then

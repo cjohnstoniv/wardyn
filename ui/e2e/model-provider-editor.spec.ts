@@ -86,8 +86,8 @@ test.describe("Settings — the provider editor", () => {
 
     const note = dialog.getByRole("alert");
     await expect(note.getByText("This provider can't be saved as written", { exact: true })).toBeVisible();
-    await expect(note.locator("p")).toHaveText(
-      'invalid model providers: model_providers: "corp-gateway": base_url: must be https:// (got "http://gateway.corp.example")',
+    await expect(note.locator("p").last()).toHaveText(
+      'invalid model providers: model_providers: "corp-gateway": base_url: must be https://',
     );
     await expect(dialog.getByLabel("Base URL")).toHaveValue("http://gateway.corp.example");
     await expect(page.getByText("Provider saved.")).toHaveCount(0);

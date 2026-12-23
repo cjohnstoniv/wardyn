@@ -99,19 +99,15 @@ func (s *Server) adoPATAccessFor(ctx context.Context, pr perUserADORow, subject 
 // it tried to revoke may still work.
 const adoDisconnectTokensNotRevoked = "Your sign-in is disconnected, but Wardyn could not confirm that every token it created for your runs is revoked. Revoke them in Azure DevOps under Personal access tokens."
 
-// handleADODisconnect is DELETE /scm/azure-devops/connection: the caller
-// disconnects their own Azure DevOps sign-in. It revokes every live run token
-// created in their name, forgets the stored sign-in, audits
-// ado_pat.disconnect and answers 204, also when nothing was stored; 200 with
-// tokens_revocation_failed and a detail when a token it tried to revoke may
-// still work (Azure DevOps refused, or the revoke did not finish). It
-// forgets what they stored under every Azure DevOps row, the usable one and
-// any disabled or withdrawn from them; with no usable row and nothing held, it
-// answers the same 404 as a deployment with no per-user row (D-6).
+// handleADODisconnect is DELETE /scm/azure-devops/connection: the caller disconnects their own Azure DevOps sign-in. It
+// revokes every live run token created in their name, forgets the stored sign-in, audits ado_pat.disconnect and answers
+// 204, also when nothing was stored; 200 with tokens_revocation_failed and a detail when a token it tried to revoke may
+// still work (Azure DevOps refused, or the revoke did not finish). It forgets what they stored under every Azure DevOps
+// row, the usable one and any disabled or withdrawn from them; with no usable row and nothing held, it answers the same
+// 404 as a deployment with no per-user row.
 //
-// A sign-in captured at console login (source "org") is captured again at the
-// person's next login (CaptureLoginGrant, ado_entra_login.go); disconnect
-// does not stop that.
+// A sign-in captured at console login (source "login") is captured again at the person's next login (CaptureLoginGrant,
+// ado_entra_login.go); disconnect does not stop that.
 func (s *Server) handleADODisconnect(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	subject := oidcHumanFromContext(ctx)
@@ -160,7 +156,7 @@ func (s *Server) handleADODisconnect(w http.ResponseWriter, r *http.Request) {
 		}
 		data, outcome := map[string]any{"provider_row": rowID, "removed": removed}, "success"
 		if err != nil {
-			data["error"], outcome = err.Error(), "failure"
+			data["error"], outcome = disconnectAuditStep(ctx, subject, rowID, err), "failure"
 		}
 		s.recordAudit(ctx, s.auditEvent(nil, types.ActorHuman, subject, adoPATAuditDisconnect, rowID, outcome, mustJSON(data)))
 		if err != nil {
@@ -183,6 +179,15 @@ func (s *Server) handleADODisconnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// disconnectAuditStep is the step a failed disconnect names in its audit row; the log keeps the cause.
+func disconnectAuditStep(ctx context.Context, subject, rowID string, err error) string {
+	step := auditStepForgetADOSignIn
+	if db.LockRefused(err) {
+		step = auditStepADOSignInLock
+	}
+	return auditStep(ctx, step, err, slog.String("subject", subject), slog.String("provider_row", rowID))
 }
 
 // adoDisconnectRow is the Entra sign-in row the caller may use; ok=false when
@@ -420,7 +425,7 @@ func (s *Server) handleListRunADOTokens(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorized(w, r, id)
+	run, ok := s.getRunForInspectOrStop(w, r, id)
 	if !ok {
 		return
 	}

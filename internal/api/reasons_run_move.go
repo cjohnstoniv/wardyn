@@ -20,6 +20,7 @@ const (
 	reasonMoveExtraContainers        = "move_extra_containers"         // 409: a run with extra containers does not move
 	reasonMoveKernelEnforce          = "move_kernel_enforce"           // 409: a run under kernel.enforce: on does not move
 	reasonMoveGPU                    = "move_gpu"                      // 409: a run with a GPU does not move
+	reasonMoveChildRun               = "move_child_run"                // 409: a child run, or a run with a child run not yet ended, does not move
 	reasonMoveInputs                 = "run_move_inputs"               // 409: a run with inputs does not move: they are in memory in its sandbox
 	reasonMoveSpecUnrecorded         = "move_spec_unrecorded"          // 409: the run has no recorded sandbox spec
 	reasonMovePauseRefused           = "move_pause_refused"            // 409, and a failure: the run cannot be stopped, or its pause's revoke is not complete

@@ -13,6 +13,7 @@ import { REQUEST_RULES as R } from "../components/request-rules-field";
 import { setField } from "../../../../test/set-field";
 import { MyComponentsCard } from "./my-components-card";
 import { aheadByHours } from "../../../lib/test-clock";
+import { COMPONENTS_ADMIN } from "../../wardyn/copy/components-admin";
 
 const rulesOn = vi.hoisted(() => ({ on: false }));
 vi.mock("../../wardyn/model-access-context", () => ({
@@ -86,7 +87,7 @@ describe("MyComponentsCard", () => {
     mount();
     await openCard();
     await user.click(screen.getByRole("button", { name: "Delete Acme" }));
-    const confirm = await screen.findByRole("button", { name: "Delete component" });
+    const confirm = await screen.findByRole("button", { name: COMPONENTS_ADMIN.DELETE_CONFIRM });
     mine = reply({ mine: [B] });
     await user.click(confirm);
     await waitFor(() => expect(sent()).toContain(`DELETE /api/v1/me/components/${A.id}`));

@@ -390,8 +390,8 @@ func TestRehearsalReport_ScrubsFreeTextNotTheVerdict(t *testing.T) {
 // The manifest names the platform key's recipient and every key-service mount and key name that is set,
 // never a secret: a set taken under a second key, or under Transit, says which keys a restore needs.
 func TestRecoveryManifest_KeysNameThePlatformRecipientAndKeyNames(t *testing.T) {
-	ageID, _ := age.GenerateX25519Identity()
-	platform, _ := age.GenerateX25519Identity()
+	ageID, _ := age.GenerateHybridIdentity()
+	platform, _ := age.GenerateHybridIdentity()
 	path := filepath.Join(t.TempDir(), "platform.key")
 	if err := os.WriteFile(path, []byte(platform.String()+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -449,5 +449,12 @@ func TestCheckFingerprint_PlatformRecipient(t *testing.T) {
 	}
 	if got := checkFingerprint(set, other, platform.Recipient().String(), ""); got == nil || !strings.Contains(got.Detail, "WARDYN_AGE_KEY") {
 		t.Errorf("a different age key is reported first: %+v", got)
+	}
+	// With no age key here, a manifest that recorded an age recipient is reported, and one that did not is not.
+	if got := checkFingerprint(set, nil, platform.Recipient().String(), ""); got == nil || got.Result != resultFail || !strings.Contains(got.Detail, "WARDYN_AGE_KEY") {
+		t.Errorf("a missing age key is reported: %+v", got)
+	}
+	if got := checkFingerprint(rehearseSet{PlatformRecipient: set.PlatformRecipient}, nil, platform.Recipient().String(), ""); got != nil {
+		t.Errorf("a manifest without an age recipient and no age key here: got %+v, want no check", got)
 	}
 }

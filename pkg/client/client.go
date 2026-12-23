@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package client is the public Go SDK for the Wardyn control plane. It uses
-// internal/types as the shared JSON source of truth and adds exactly one
-// non-stdlib dependency (github.com/google/uuid, for typed ids) so it can be
-// embedded in external tooling without friction. The
+// internal/types as the shared JSON source of truth. Its only direct
+// third-party import is github.com/google/uuid (for typed ids), but it also
+// imports internal/ packages (internal/placement among them), so building it
+// pulls in their third-party modules too (docs/sdk.md). The
 // in-repo `wardyn` CLI uses THIS client directly (there is no second transport);
 // it maps APIError to process exit codes and prints APIError.Error(), which
 // unwraps the server's {"error":...} envelope into a human-readable message.
@@ -35,8 +36,9 @@
 //   - shared-secrets (/api/v1/shared-secrets): ListSharedSecrets, ListSharedSecretsPage,
 //     ListSharedSecretItems, SetSharedSecret, SetSharedSecretUntil, DeleteSharedSecret
 //   - site-config (/api/v1/site-config): GetSiteConfig, PutSiteConfig, PutSiteConfigResult, PutSiteConfigClearing
-//   - model-providers (/api/v1/model-providers): GetModelProviders — the read only (admin); the PUT and the per-provider
-//     sign-in, credential and service-grant doors are NOT wrapped
+//   - model-providers (/api/v1/model-providers): GetModelProviders — the read (admin); the caller's own sign-in
+//     (/sign-in): StartProviderSignIn, ProviderSignIn, ChooseProviderSignIn. The PUT and the per-provider
+//     credential and service-grant doors are NOT wrapped
 //   - drives (/api/v1/drives):           GetDrives, ApplyDrives, ApplyDrivesResult, and people's own
 //     drives: ListMemberDrives, DeleteMemberDrive (/api/v1/drives/member, super admin) and the caller's
 //     CreateMyDrive, DeleteMyDrive, DeleteMyDriveResult (/api/v1/me/drives)
@@ -53,7 +55,7 @@
 //     — and MoveGovernanceMembership, PromoteGovernanceMembership, GrantUnitAdmin, RevokeUnitAdmin, PutUnitDeciders, CheckGovernance,
 //     GovernanceDryRun, SetEnvelope, ClearEnvelope, GetGovernanceUnder, PlanGovernanceUnder, ApplyGovernanceResultUnder,
 //     UnitModelUsage
-//   - governance changes (/api/v1/governance/changes): ListGovernanceChanges, GetGovernanceChange,
+//   - governance changes (/api/v1/governance/changes): ListGovernanceChanges, ListGovernanceChangesPage, GetGovernanceChange,
 //     ApproveGovernanceChange, RejectGovernanceChange, NoteGovernanceChange, GetGovernanceChangeImpact,
 //     ApproveGovernanceChangeWithReason, TakeBackGovernanceApproval
 //   - approval counts (/api/v1/governance/approval-counts): GetApprovalCounts, PutApprovalCounts
@@ -66,13 +68,13 @@
 //     ListSSHKeysPage/AddSSHKey/DeleteSSHKey (/api/v1/me/ssh-keys). The rest of
 //     /api/v1/me is NOT wrapped: see below.
 //   - health (/healthz):                 Healthz
-//   - sessions (/api/v1/sessions):       RevokeSessions
+//   - sessions (/api/v1/sessions):       RevokeSessions, RevokeSessionsOnly
 //   - runners (/api/v1/runners, /api/v1/me/runners): MintRunnerToken, RegisterRunner, ClaimRunner,
 //     ListRunners, ListRunnersPage, GetRunner, ListMyRunners, ListMyRunnersPage, GetMyRunner, SetMyRunnerLimits, ListRunnerTokens,
 //     ListRunnerTokensPage, RevokeMyRunner, RevokeRunnerToken, GetRunnerSettings, SetRunnersEnabled, MintOrgRunnerToken,
 //     ClaimOrgRunner, SetRunnerTrust, SetRunnerLabels, DrainRunner, UndrainRunner
 //   - runner pools (/api/v1/runner-pools, /api/v1/runner-pool-defaults; /api/v1/me/runner-pools, /api/v1/me/runner-pool-defaults):
-//     ListRunnerPools, ListRunnerPoolsPage, ListRunnerPoolsFor, ListMyRunnerPools, GetRunnerPool, CreateRunnerPool, UpdateRunnerPool, DeleteRunnerPool, CreateMyRunnerPool, UpdateMyRunnerPool, DeleteMyRunnerPool, OwnRunnerPool, AddMyRunnerToPool,
+//     ListRunnerPools, ListRunnerPoolsPage, ListRunnerPoolsAfter, ListRunnerPoolsFor, ListMyRunnerPools, GetRunnerPool, CreateRunnerPool, UpdateRunnerPool, DeleteRunnerPool, CreateMyRunnerPool, UpdateMyRunnerPool, DeleteMyRunnerPool, OwnRunnerPool, AddMyRunnerToPool,
 //     RemoveMyRunnerFromPool, AddRunnerPoolRunner, RemoveRunnerPoolRunner, GetOrgRunnerPoolDefaults, SetOrgRunnerPoolDefaults, GetMyRunnerPoolDefaults,
 //     SetMyRunnerPoolDefaults, ClearMyRunnerPoolDefaults, AddRunnerPoolRemoteRunner, RemoveRunnerPoolRemoteRunner,
 //     AddMyPoolRemoteRunner, RemoveMyPoolRemoteRunner, ListRunnerPoolMembers, GetRunnerPoolUsePolicy, SetRunnerPoolUsePolicy,
@@ -80,11 +82,12 @@
 //   - remote-hosted runners (/api/v1/remote-runners, /api/v1/me/remote-runners): ListRemoteRunners, GetRemoteRunner,
 //     UpdateRemoteRunner, SetRemoteRunnerPeoplePolicy, ClearRemoteRunnerPeoplePolicy, ListMyRemoteRunners
 //   - devices (/api/v1/admin/devices):   MintDeviceEnrolmentToken, ListDeviceEnrolmentTokens, RevokeDeviceEnrolmentToken, ListDevices, RevokeDevice
-//   - people (/api/v1/people):           ListPeople, and ErasePerson (a person's retained records, by scope, 0.8.6); the other writes below stay unwrapped
+//   - people (/api/v1/people):           ListPeople, ErasePerson (a person's retained records, by scope, 0.8.6), and
+//     RevokePersonAPITokens (every API token of one person); the other writes below stay unwrapped
 //   - invitations (/api/v1/invitations, /api/v1/people/{principal}/invitations, /api/v1/me/invitations): CreateInvitation, ListInvitations,
 //     ListPersonInvitations, ListPersonInvitationsPage, ListMyInvitations, RevokeInvitation, ClaimInvitation (a signed-in session only)
 //   - service identities (/api/v1/service-identities, /api/v1/me/service-identities): CreateServiceIdentity, ListServiceIdentities,
-//     ListServiceIdentitiesPage, GetServiceIdentity, UpdateServiceIdentity, RetireServiceIdentity, ListMyServiceIdentities, and the
+//     ListServiceIdentitiesPage, ListServiceIdentitiesSponsoredBy, GetServiceIdentity, UpdateServiceIdentity, RetireServiceIdentity, AddServiceIdentitySponsor, RemoveServiceIdentitySponsor, ListMyServiceIdentities, and the
 //     sponsor's token routes MintServiceToken (a signed-in session only), ListServiceTokens, ListServiceTokensPage, RevokeServiceToken;
 //     with MoveToken (POST /api/v1/tokens/{id}/move), and the caller's own tokens CreateAPIToken (a signed-in session only) and
 //     RevokeAPIToken (/api/v1/me/tokens)
@@ -95,7 +98,9 @@
 //     for a person's own agent: a signed-in person, or an assistant token, which reaches nothing else
 //   - components (/api/v1/components):   ListComponents, PutComponent, DeleteComponent (the organisation's, admin),
 //     SetComponentOwningUnit (security tier) — and, on
-//     /api/v1/me/components, the caller's own: MyComponents, SaveMyComponent, UpdateMyComponent, DeleteMyComponent
+//     /api/v1/me/components, the caller's own: MyComponents, SaveMyComponent, UpdateMyComponent, DeleteMyComponent;
+//     and the caller's own AWS sign-in for an AWS CLI component (/api/v1/components/{id}/sign-in): StartComponentSignIn,
+//     ComponentSignIn, ChooseComponentSignIn
 //
 // NOT covered — drive these with the CLI or raw HTTP. This half is a CENSUS of
 // every registered route family the SDK does not wrap, not a list of
@@ -195,7 +200,8 @@
 // EVERY list family surfaces that signal, through a *Page variant returning it
 // as a bool: ListRunsPage, ListApprovalsPage, ListPoliciesPage,
 // ListWorkspacesPage, AuditEventsPage, ListGrantsPage, ListSSHKeysPage,
-// ListSecretsPage, ListRunnerPoolsPage. The plain forms are thin wrappers that
+// ListSecretsPage, ListRunnerPoolsPage,
+// ListGovernanceChangesPage. The plain forms are thin wrappers that
 // discard it, so existing callers are unchanged — but they leave the caller to
 // infer completeness from len(page) == the limit it happened to pass, a guess
 // that silently breaks the moment a caller omits Limit and gets the server's
@@ -260,6 +266,28 @@ func appendListOpts(path string, opts []ListOpts) string {
 		sep = "&"
 	}
 	return path + sep + q.Encode()
+}
+
+// maxListPage is the largest ?limit the server serves; a reader that wants every row asks for it.
+const maxListPage = 1000
+
+// readAllPages calls read for successive pages of maxListPage rows until the server's X-Wardyn-Truncated
+// clears. read returns how many rows the page held and whether another page follows. A page that says more
+// follows but holds no row is a server not paging the way this loop reads it; stopping there is what
+// bounds the loop.
+func readAllPages(read func(ListOpts) (rows int, more bool, err error)) error {
+	for offset := 0; ; offset += maxListPage {
+		rows, more, err := read(ListOpts{Limit: maxListPage, Offset: offset})
+		if err != nil {
+			return err
+		}
+		if !more {
+			return nil
+		}
+		if rows == 0 {
+			return fmt.Errorf("client: the server reports another page but sent no rows")
+		}
+	}
 }
 
 // Client is the Wardyn SDK client. Construct it with New or by filling the
@@ -342,8 +370,8 @@ func (c *Client) ListApprovalsPage(ctx context.Context, state types.ApprovalStat
 // approvalDecisionRequest is the shared approve/deny body. Scope/ExpiresAt use
 // the server's decision_scope / decision_expires_at wire names exactly — both
 // omitempty, so a zero DecisionOpts (or no opts at all) puts neither on the
-// wire and the server's ApprovalScope.Normalize() keeps today's run-scoped
-// behavior for that caller.
+// wire and the server's default for the approval's kind applies (see
+// DecisionOpts.Scope).
 type approvalDecisionRequest struct {
 	Reason    string        `json:"reason,omitempty"`
 	Scope     ApprovalScope `json:"decision_scope,omitempty"`
@@ -354,9 +382,12 @@ type approvalDecisionRequest struct {
 // WithX functional-option precedent (see ListOpts); DecisionOpts follows the
 // same plain-struct-passed-variadically shape. Pass at most one.
 type DecisionOpts struct {
-	// Scope is the decision's blast radius: ScopeOnce, ScopeRun (the zero
-	// value, and today's default), ScopeUntil, or ScopeAlways. Meaningful
-	// only for an egress_domain approval; the server rejects it otherwise.
+	// Scope is the decision's blast radius: ScopeOnce, ScopeRun, ScopeUntil
+	// or ScopeAlways. The zero value sends no decision_scope: an
+	// egress_domain approval then holds for the rest of the run, and a
+	// credential approval is single-use. A credential approval takes only
+	// ScopeRun (a re-mint lease for the run); the server refuses a scope the
+	// approval's kind does not take.
 	Scope ApprovalScope
 	// Until is the expiry for Scope == ScopeUntil: required by the server in
 	// that case, and rejected if set for any other scope.
@@ -365,8 +396,8 @@ type DecisionOpts struct {
 
 // Approve transitions an approval request to APPROVED.
 // reason is optional; pass an empty string to omit it.
-// opts is optional (pass at most one); omitting it keeps today's default — a
-// run-scoped approval. See DecisionOpts for once/until/always.
+// opts is optional (pass at most one); omitting it sends no decision_scope,
+// so the server's default for the approval's kind applies. See DecisionOpts.
 // Returns 409/APIError when the approval has already been decided.
 // Returns 404/APIError when the approval does not exist.
 func (c *Client) Approve(ctx context.Context, id uuid.UUID, reason string, opts ...DecisionOpts) (types.ApprovalRequest, error) {
@@ -381,8 +412,8 @@ func (c *Client) Approve(ctx context.Context, id uuid.UUID, reason string, opts 
 
 // Deny transitions an approval request to DENIED (fail closed).
 // reason is optional; pass an empty string to omit it.
-// opts is optional (pass at most one); omitting it keeps today's default — a
-// run-scoped denial. See DecisionOpts for once/until/always.
+// opts is optional (pass at most one); omitting it sends no decision_scope,
+// so the server's default for the approval's kind applies. See DecisionOpts.
 // Returns 409/APIError when the approval has already been decided.
 // Returns 404/APIError when the approval does not exist.
 func (c *Client) Deny(ctx context.Context, id uuid.UUID, reason string, opts ...DecisionOpts) (types.ApprovalRequest, error) {
@@ -645,6 +676,16 @@ const maxErrBody = 2048
 // the held change, payload and diff included, which can pass maxErrBody.
 const maxPendingErrBody = 1 << 20
 
+// cappedAPIError is NewAPIError over a refusal body read up to maxPendingErrBody, with Body then cut to
+// maxErrBody: the envelope's reason, policy and message are parsed from the whole body first.
+func cappedAPIError(status int, raw []byte) *APIError {
+	apiErr := NewAPIError(status, raw)
+	if len(apiErr.Body) > maxErrBody {
+		apiErr.Body = apiErr.Body[:maxErrBody]
+	}
+	return apiErr
+}
+
 // newRequest builds an authenticated request against the control plane. Every
 // method routes through it, so the auth/principal headers have ONE owner (the
 // raw-stream methods must not hand-copy them).
@@ -788,6 +829,13 @@ func (c *Client) doPending(ctx context.Context, method, path string, body, out a
 		// Read past maxErrBody so a held change's body parses whole; Body is capped after.
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxPendingErrBody))
 		apiErr := NewAPIError(resp.StatusCode, raw)
+		// A revoke of every token of one person that did not finish still says what it did: out gets the
+		// ids and counts so far, and live_after only when the server read the tokens again
+		// (RevokePersonAPITokens). Decoded before Body is capped; a body cut at maxPendingErrBody is no
+		// valid JSON, so Unmarshal leaves out untouched and only the APIError is returned.
+		if res, ok := out.(*RevokePersonAPITokensResult); ok && resp.StatusCode == http.StatusInternalServerError && apiErr.Reason == "token_revoke_unfinished" {
+			_ = json.Unmarshal(raw, res)
+		}
 		if len(apiErr.Body) > maxErrBody {
 			apiErr.Body = apiErr.Body[:maxErrBody]
 		}

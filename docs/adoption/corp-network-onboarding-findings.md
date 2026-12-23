@@ -75,13 +75,13 @@ upstream fails fast instead of hanging (it hangs, and fails, without the deadlin
   It fails fast if nothing is listening on the target port.
 
 ```sh
-wardyn setup proxy-relay 18080 CORP_PROXY_PORT     # host, foreground
+wardyn setup proxy-relay --listen-addr <host-gateway> 18080 CORP_PROXY_PORT     # host, foreground
 wardyn secret set upstream-proxy-url               # paste http://<host-gateway>:18080
 wardyn site-config set corp-baseline.json        # reference the secret
 ```
 
 `<host-gateway>` is the address your sandbox reaches the host on (e.g. the VM's gateway on
-Rancher/Lima). Egress policy is still enforced by `wardyn-proxy` before anything reaches the relay.
+Rancher/Lima). The relay is unauthenticated and listens on `0.0.0.0` unless `--listen-addr` narrows it. Egress policy is still enforced by `wardyn-proxy` before anything reaches the relay.
 
 ### Persisting the corp wiring across `make reset` / `make reset-all`
 

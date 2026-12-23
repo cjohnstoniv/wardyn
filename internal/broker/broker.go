@@ -513,13 +513,17 @@ func (b *Broker) maskMinted(runID uuid.UUID, minted Minted) error {
 	if b.maskReg == nil {
 		return nil
 	}
-	// Fixed order, token first: a failure stops at a known point.
+	// Fixed order, token first: a failure stops at a known point. Each value is registered with the forms
+	// output carries and its stored bytes do not match (without a trailing line break, CR LF, line by line).
 	for _, f := range [...]struct{ what, v string }{{"token", minted.Token}, {"known_hosts", minted.KnownHosts}} {
 		if f.v == "" {
 			continue
 		}
-		if err := b.maskReg.Add(runID, []byte(f.v)); err != nil {
-			return fmt.Errorf("broker: record the minted %s for masking: %w", f.what, err)
+		v := []byte(f.v)
+		for _, r := range append([][]byte{v}, secretmask.MultilineRenderings(v)...) {
+			if err := b.maskReg.Add(runID, r); err != nil {
+				return fmt.Errorf("broker: record the minted %s for masking: %w", f.what, err)
+			}
 		}
 	}
 	return nil
@@ -622,6 +626,10 @@ type githubScope struct {
 	// from Permissions or the git lane's clamp.
 	API          bool                 `json:"api,omitempty"`
 	Capabilities []ghscope.Capability `json:"capabilities,omitempty"`
+	// ReadRefs is the refs a ref-scoped repository may be fetched from,
+	// enforced by the run's proxy (types.GitHubReadRefAllowed). Nil: not
+	// ref-scoped. The minted installation token is not narrowed by it.
+	ReadRefs *[]string `json:"read_refs,omitempty"`
 }
 
 func (b *Broker) mintGitHub(ctx context.Context, caller *identity.Claims, spec types.GrantSpec, ttl time.Duration) (Minted, error) {
@@ -699,7 +707,9 @@ func (b *Broker) githubAPIPermissions(ctx context.Context, sc githubScope) (map[
 	out := map[string]string{"metadata": "read"}
 	for perm, level := range want {
 		if have, ok := app[perm]; ok && perm != "metadata" {
-			out[perm] = minLevel(level, have)
+			if lvl, ok := minLevel(level, have); ok {
+				out[perm] = lvl
+			}
 		}
 	}
 	return out, nil

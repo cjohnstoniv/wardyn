@@ -40,6 +40,7 @@ vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { PeopleScreen } from "./people-screen";
+import { PEOPLE_PAGE } from "../../wardyn/copy/people";
 
 function person(over: Partial<PersonSummary> = {}): PersonSummary {
   return {
@@ -131,7 +132,7 @@ describe("a portal person on the people page", () => {
       cleanup();
       expect((await openDrawer("jo@example.com")).getByText("Deactivated")).toBeInTheDocument();
       cleanup();
-      expect((await openDrawer("kim@example.com")).getByText("Never signed in")).toBeInTheDocument();
+      expect((await openDrawer("kim@example.com")).getByText(PEOPLE_PAGE.STATE_NEVER)).toBeInTheDocument();
     } finally {
       ROWS.splice(2, 2);
     }

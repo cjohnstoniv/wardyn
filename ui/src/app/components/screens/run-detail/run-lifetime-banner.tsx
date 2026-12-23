@@ -30,6 +30,7 @@ import { elevationCapAt, keptUntilText, weekdayClock } from "./run-ends-row";
 import { ChangeEndDialog } from "./change-end-dialog";
 import { reviveWithToasts } from "../runs/revive-run";
 import { ElevationRequestDialog } from "../elevation/elevation-request-dialog";
+import { Notice } from "../../wardyn/notice";
 
 // Same three thresholds the board row's own chip warns at (runs-model.ts).
 function endsWarningStageNow(run: RunDetail): RL.EndsWarningStage | null {
@@ -512,9 +513,9 @@ export function RunLifetimeBanner({
     <>
       {renderPrimary()}
       {failure !== null && (
-        <p role="alert" data-testid="run-lifetime-failure" className="mx-4 mt-2 shrink-0 rounded-md border border-danger/40 bg-danger-subtle px-2.5 py-2 text-xs text-danger">
+        <Notice tone="danger" compact role="alert" data-testid="run-lifetime-failure" className="mx-4 mt-2 shrink-0">
           {failure}
-        </p>
+        </Notice>
       )}
       <KillRunDialog
         runId={confirmEnd ? run.id : null}
@@ -524,9 +525,9 @@ export function RunLifetimeBanner({
         bothWaysFolder={run.computer_folder?.direction === "both"}
       />
       {run.end_tightened_at && run.ends_at && (
-        <p data-testid="run-lifetime-tightened" className="mx-4 mt-2 shrink-0 rounded-md border border-warning/30 bg-warning-subtle px-2.5 py-2 text-xs text-warning">
+        <Notice tone="warning" compact data-testid="run-lifetime-tightened" className="mx-4 mt-2 shrink-0">
           {RL.endsTightened(weekdayClock(run.ends_at))}
-        </p>
+        </Notice>
       )}
       <ChangeEndDialog
         open={changeOpen}
@@ -557,17 +558,20 @@ function Banner({
   children?: React.ReactNode;
   "data-testid": string;
 }) {
-  const toneClass =
-    tone === "warn"
-      ? "border-warning/40 bg-warning-subtle"
-      : tone === "danger"
-        ? "border-danger/40 bg-danger-subtle"
-        : "border-border-strong bg-surface-2";
+  if (tone === "plain") {
+    return (
+      <div data-testid={testId} className="mx-4 mt-2 shrink-0 rounded-md border border-border-strong bg-surface-2 px-3 py-2.5 text-xs">
+        <h3 className="text-sm font-medium text-foreground">{title}</h3>
+        {body && <p className="mt-1 text-muted-foreground">{body}</p>}
+        {children}
+      </div>
+    );
+  }
   return (
-    <div data-testid={testId} className={`mx-4 mt-2 shrink-0 rounded-md border px-3 py-2.5 text-xs ${toneClass}`}>
-      <h3 className="text-sm font-medium text-foreground">{title}</h3>
-      {body && <p className="mt-1 text-muted-foreground">{body}</p>}
+    <Notice tone={tone === "warn" ? "warning" : "danger"} data-testid={testId} className="mx-4 mt-2 shrink-0">
+      <h3 className="font-medium">{title}</h3>
+      {body && <p className="mt-1">{body}</p>}
       {children}
-    </div>
+    </Notice>
   );
 }

@@ -3,19 +3,14 @@
 
 // Directory autocomplete: the HTTP half of internal/directory.
 //
-// One route, GET /access/directory/search, proxying the configured connector so
-// the console can offer a picker for every "who" field instead of a free-text
-// box. The value of that is not convenience — it is that an Entra `groups` claim
-// carries an OBJECT GUID and an App Role arrives as its manifest value, so a
-// hand-typed "Platform Engineering" binds NOTHING and fails open to whatever the
-// unassigned default is. The picker renders Entry.DisplayName and stores
-// Entry.ClaimValue, which is the whole point of the two fields.
+// One route, GET /access/directory/search, proxying the configured connector so the console can offer a picker for every
+// "who" field instead of a free-text box. The value is not convenience: an Entra `groups` claim carries an OBJECT GUID
+// and an App Role arrives as its manifest value, so a hand-typed "Platform Engineering" binds NOTHING and fails open to
+// whatever the unassigned default is. The picker renders Entry.DisplayName and stores Entry.ClaimValue.
 //
-// Tier: securityOps, not an open read (routes.go). A directory search discloses
-// org structure — who exists, which groups they are in — and while a security
-// admin assigns governance to these very people (so the disclosure is
-// acceptable and stated), it is not something every authenticated member should
-// be able to enumerate.
+// Tier: securityOps, not an open read (routes.go). A directory search discloses org structure (who exists, which groups
+// they are in); a security admin assigns governance to these very people, so the disclosure is acceptable and stated,
+// but not something every authenticated member should be able to enumerate.
 package api
 
 import (
@@ -126,15 +121,13 @@ func writeDirectoryUnconfigured(w http.ResponseWriter) {
 	})
 }
 
-// auditDirectoryFailure records that the connector could not answer. This is the
-// audited half of the decision above: an operator who enabled a directory read needs
-// to see it failing (a lapsed secret, a revoked consent, an unreachable tenant)
+// auditDirectoryFailure records that the connector could not answer: the audited half of the decision above. An operator
+// who enabled a directory read needs to see it failing (a lapsed secret, a revoked consent, an unreachable tenant)
 // without an admin having to report "the picker is empty".
 //
-// The data is content-free, and that is the same care the searches-are-not-
-// audited decision is made with: the provider, the failing operation and the
-// upstream status come from directory.ProviderError's typed fields — never the
-// query string, which is the name of a person an admin was looking up.
+// The data is content-free, the same care as the searches-are-not-audited decision: the provider, the failing operation
+// and the upstream status come from directory.ProviderError's typed fields, never the query string, which is the name of
+// a person an admin was looking up.
 //
 // ponytail: bounded only by the per-principal search limiter above (~5 rows/sec
 // per principal while a tenant is hard-down). If a broken tenant ever floods the
@@ -174,22 +167,17 @@ const (
 	dirLimiterMaxPrincipals = 1024
 )
 
-// principalLimiter is a per-key token bucket, the per-principal twin of
-// http.go's process-global authFailedLimiter (same refill arithmetic, keyed).
-// The zero value is the directory search's limiter; rate, burst and max
-// override its three constants for another route (the anonymous device
-// enrolment keys one on the TCP peer — devices_auth.go).
+// principalLimiter is a per-key token bucket, the per-principal twin of http.go's process-global authFailedLimiter (same
+// refill arithmetic, keyed). The zero value is the directory search's limiter; rate, burst and max override its three
+// constants for another route (the anonymous device enrolment keys one on the TCP peer, devices_auth.go).
 //
-// A full map drops only the buckets that have refilled (they carry no state a
-// fresh one would not). When none has, a new key is charged to ONE shared
-// overflow bucket instead of evicting a spent one: evicting would hand a caller
-// who rotates more keys than the table holds a full burst on every visit, so
-// the sustained rate would stop applying. A legitimate new address is slowed
-// during such a flood, never given a fresh burst. Clearing wholesale would
-// refill every bucket at once, failing open for the whole map, which is
-// tolerable behind requireSecurityOperator but not on a route an
-// unauthenticated caller can reach. A limiter whose keys are authenticated (authenticated) has no such caller, and
-// grows instead.
+// A full map drops only the buckets that have refilled (they carry no state a fresh one would not). When none has, a new
+// key is charged to ONE shared overflow bucket instead of evicting a spent one: evicting would hand a caller who rotates
+// more keys than the table holds a full burst on every visit, so the sustained rate would stop applying. A legitimate
+// new address is slowed during such a flood, never given a fresh burst. Clearing wholesale would refill every bucket at
+// once, failing open for the whole map, which is tolerable behind requireSecurityOperator but not on a route an
+// unauthenticated caller can reach. A limiter whose keys are authenticated (authenticated) has no such caller, and grows
+// instead.
 type principalLimiter struct {
 	mu       sync.Mutex
 	buckets  map[string]*tokenBucket

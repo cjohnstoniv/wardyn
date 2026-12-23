@@ -11,7 +11,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -35,7 +34,7 @@ import (
 // persists. workspaceStoreFake (workspaces_test.go) has no CreateWorkspace, so
 // this is a separate, single-purpose fake rather than growing that one.
 type createCaptureStore struct {
-	store.Store
+	unsupportedRunStore
 	lib     sourceLibraryFake
 	created types.Workspace
 }

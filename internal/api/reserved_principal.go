@@ -11,28 +11,18 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// isReservedPrincipal reports whether p names an identity that is not a
-// person: a service identity ("service:<name>", which authenticates only by its own tokens), the admin token, the local-mode operator (the configured seat, or any
-// "local:" name — the default seat is "local:<os-user>", and a run it created
-// outlives a later switch to SSO), a device, a registered portal, or a person's
-// audit subject ("subject:<id>", the actor WARDYN_AUDIT_SEAL=full stores, refused
-// whether or not it is on). Authorization compares the
-// caller's principal to these strings, so a human whose identity-provider
-// subject — or whose wdn_ token's replayed principal — equals one would be
-// treated as that identity: owning its runs, skipping its re-checks (#1162).
-// Every door a human principal enters by refuses one: the SSO callback, a
-// session cookie, a wdn_ token, and a portal's token exchange.
+// isReservedPrincipal reports whether p names an identity that is not a person: a service identity ("service:<name>", which
+// authenticates only by its own tokens), the admin token, the local-mode operator (the configured seat, or any "local:" name; the
+// default seat is "local:<os-user>" and a run it created outlives a later switch to SSO), a device, a registered portal, or a
+// person's audit subject ("subject:<id>", the actor WARDYN_AUDIT_SEAL=full stores; refused either way). Authorization compares
+// the caller's principal to these strings, so a human whose identity-provider subject, or whose wdn_ token's replayed principal,
+// equals one would be treated as that identity: owning its runs, skipping its re-checks (#1162). Every human door refuses one:
+// the SSO callback, a session cookie, a wdn_ token, a portal's token exchange. Trimmed and case-folded (a Kelvin sign for the k
+// in "admin-token" folds too), so a comparison that ever folds cannot be bypassed by a variant.
 //
-// Trimmed and case-folded (Unicode: a Kelvin sign in place of the k in
-// "admin-token" folds too). No comparison matches a variant today; refusing
-// one keeps that true if a comparison ever folds.
-//
-// "delegate:" stays reserved for portal people too (delegate:person:<k>:<e>): no
-// human door admits one. Three places name them on purpose, each with its own
-// test: the delegated lane on a portal grant whose portal row owns the key
-// (delegation.go), erasure of a person's records (person_erasure.go), and the
-// issuer-portal exchange, which checks the token's raw sub and person id with
-// this function and never the principal it computes (delegation_portal.go).
+// "delegate:" stays reserved for portal people too: no human door admits one. Three places name them on purpose, each with its
+// own test: the delegated lane on a portal grant whose portal row owns the key, erasure of a person's records, and the
+// issuer-portal exchange, which checks the token's raw sub and person id with this function, never the principal it computes.
 func (s *Server) isReservedPrincipal(p string) bool {
 	p = strings.ToLower(strings.TrimSpace(p))
 	if strings.HasPrefix(p, types.ServicePrincipalPrefix) { // a service identity (#1508): authenticates only by its own tokens

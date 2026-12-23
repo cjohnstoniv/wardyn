@@ -178,6 +178,7 @@ services:
       WARDYN_RUNNER_ORG_URL: "${ORG_URL}"
       WARDYN_ALLOW_TEST_ENDPOINTS: "true"
       WARDYN_AWS_SSO_ENDPOINT_OVERRIDE: "${FAKE_URL}"
+      WARDYN_AWS_SIGNIN: "sandbox"
     volumes: ["${TMP}/tls:/walk-tls:ro"]
     healthcheck: {disable: true}
 EOF

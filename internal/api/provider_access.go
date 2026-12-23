@@ -44,24 +44,18 @@ const (
 	providerAccessPortalAction = "Your stored AWS session is from a different AWS access portal than this provider uses — sign in again."
 )
 
-// SetupProviderAccess is one provider's connection state for the caller — the
-// wire shape provider_access: [{provider, state, action, deadline}] the design
-// names: a provider id, one of modelaccess.go's five states, an
-// already-composed sentence, and (only when the state names one) a deadline
-// instant. No secret name or start URL. NewDestination is the already-disclosed host. The one place a pinned
-// account and role appear is the pin-mismatch action, which names both pairs
-// to the caller — members included — because they must pick the pinned pair
-// when they sign in again.
+// SetupProviderAccess is one provider's connection state for the caller — the wire shape provider_access: [{provider,
+// state, action, deadline}] the design names: a provider id, one of modelaccess.go's five states, an already-composed
+// sentence, and (only when the state names one) a deadline instant. No secret name or start URL. NewDestination is
+// the already-disclosed host. The one place a pinned account and role appear is the pin-mismatch action, which names
+// both pairs to the caller — members included — because they must pick the pinned pair when they sign in again.
 //
-// SourceRunID is the sign-in run whose capture the caller's stored credential
-// for this provider is (#993): stamped server-side from that run's own token
-// when the capture lands (ssotoken.go, provider_signin.go), read from the
-// caller's own provider-scoped store, so the console confirms THIS sign-in
-// from the credential itself rather than from its best-effort audit row.
-// Absent for a kind with no sign-in (a typed key) and for no capture.
+// SourceRunID is the sign-in run whose capture the caller's stored credential for this provider is (#993): stamped
+// server-side from that run's own token when the capture lands (ssotoken.go, provider_signin.go), read from the
+// caller's own provider-scoped store, so the console confirms THIS sign-in from the credential itself rather than
+// from its best-effort audit row. Absent for a kind with no sign-in (a typed key) and for no capture.
 //
-// AddedAt and LastUsedAt are the caller's own stored credential's metadata
-// (CS-6), absent when none is stored.
+// AddedAt and LastUsedAt are the caller's own stored credential's metadata, absent when none is stored.
 type SetupProviderAccess struct {
 	Provider    string     `json:"provider"`
 	State       string     `json:"state"`

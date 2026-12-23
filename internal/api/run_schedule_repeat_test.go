@@ -139,7 +139,7 @@ func TestNarrowScheduleGroups_DropsAndReportsGains(t *testing.T) {
 
 // fakeScheduleStore is a runScheduleStore in memory, with the store faults the sweep tests need.
 type fakeScheduleStore struct {
-	store.Store
+	unsupportedRunStore
 	mu         sync.Mutex
 	rows       map[uuid.UUID]store.RunSchedule
 	dueCalls   int

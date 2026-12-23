@@ -392,7 +392,7 @@ pin() { sed -n "s/^$1=//p" "${c}/evidence/pins.txt"; }
 [[ "$(pin controller_image)" == "$(sed -nE 's/^ +AGENT_SANDBOX_CONTROLLER_IMAGE: +([^ ]+)$/\1/p' <<<"${ci_block}")" ]] || fail "pins: controller image"
 [[ "$(pin node_image)" == "$(sed -nE 's/^ +node_image: +([^ ]+)$/\1/p' <<<"${ci_block}")" ]] || fail "pins: node image"
 [[ "$(pin agent_sandbox_url)" == "$(sed -nE 's/^ +url: +(https:[^ ]+sandbox\.yaml)$/\1/p' <<<"${ci_block}")" ]] || fail "pins: agent-sandbox url"
-[[ "$(pin agent_sandbox_sha256)" == "$(sed -nE 's/^ +sha256: +([0-9a-f]{64}) *$/\1/p' <<<"${ci_block}" | head -n1)" ]] || fail "pins: agent-sandbox sha256"
+[[ "$(pin agent_sandbox_sha256)" == "$(sed -nE '/^ +url: +https:[^ ]+sandbox\.yaml$/{n;s/^ +sha256: +([0-9a-f]{64}) *$/\1/p}' <<<"${ci_block}")" ]] || fail "pins: agent-sandbox sha256"
 [[ "$(pin calico_url)" == "$(grep -oE 'https://raw\.githubusercontent\.com/projectcalico/calico/v[0-9.]+/manifests/calico\.yaml' <<<"${ci_block}" | head -n1)" ]] || fail "pins: calico: got [$(pin calico_url)]"
 [[ "$(pin runsc_release)" == "$(sed -nE 's/^ +RUNSC_RELEASE: +"([0-9]+)"$/\1/p' "${ROOT}/.github/workflows/nightly.yml" | head -n1)" ]] || fail "pins: runsc release"
 [[ "$(pin runsc_sha512)" == "$(sed -nE 's/^ +RUNSC_SHA512: +([0-9a-f]{128})$/\1/p' "${ROOT}/.github/workflows/nightly.yml" | head -n1)" ]] || fail "pins: runsc sha512"
@@ -623,7 +623,7 @@ passed y "a failed build's tag is not removed; the two built tags are"
 
 # (z) the chart renders two policies, not four: FAIL naming the missing ones
 run_case z "vap-two"
-want_rc 1 "(z)"; result_has 'ValidatingAdmissionPolicy row named <release>-keep-service' "(z)"
+want_rc 1 "(z)"; result_has 'ValidatingAdmissionPolicy row named <namespace>-<fullname>-<hash>-keep-service' "(z)"
 passed z "two of the four policies created: FAIL naming the missing policy"
 
 # (aa) the chart render happens before anything is made, so a refused render costs nothing
@@ -692,7 +692,7 @@ bundle_formats() { # <bundle> <sha> <tree>
   done
   for want in sandbox-pod-gate sandbox-pod-ungate keep-service keep-endpoints; do
     awk -F'\t' -v p="${want}" '$1 == "ValidatingAdmissionPolicy" && ($3 == p || (length($3) > length(p) && substr($3, length($3) - length(p)) == "-" p)) { f = 1 } END { exit !f }' <<<"${rows}" \
-      || m "created.tsv has no ValidatingAdmissionPolicy row named <release>-${want}"
+      || m "created.tsv has no ValidatingAdmissionPolicy row named <namespace>-<fullname>-<hash>-${want}"
   done
   f="${b}/versions"
   got="$(awk 'NR == 1 { print $2 }' "${f}/kind-version.txt" 2>/dev/null)"; [[ -n "${got}" ]] || m "versions/kind-version.txt has no kind version"

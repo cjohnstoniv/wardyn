@@ -8,8 +8,8 @@
 #
 # IMAGE CONTRACT — the REDUCED set this image keeps. It is the documented §4/§6
 # exception in deploy/images/README.md (no wardyn-git-helper, no git brokering):
-#   - NO ENTRYPOINT: the Wardyn docker driver sets Cmd=["sleep","infinity"] at
-#     create and launches the agent later via Exec. An ENTRYPOINT would wrap that
+#   - NO ENTRYPOINT: the Wardyn drivers set only the Cmd (an idle script) at
+#     create and launch the agent later via Exec. An ENTRYPOINT would wrap that
 #     Cmd as arguments, so an entrypoint that exits would tear the sandbox down
 #     immediately.
 #   - /usr/local/bin/agent-run "<task>": runs one task; agent-run --selftest
@@ -33,7 +33,7 @@
 # leave it empty and download as before.
 FROM scratch AS gomodcache
 
-FROM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS builder
+FROM golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS builder
 WORKDIR /build
 
 # Corporate build support (no-ops on an OSS build): GOTOOLCHAIN=local skips the

@@ -327,3 +327,20 @@ func TestPreflightResultCarriesTheConfinementBoundary(t *testing.T) {
 		t.Fatalf("empty boundary was encoded: %s", out)
 	}
 }
+
+// ListRunnerPoolsAfter sends the cursor it is given and returns the one the server names for the next page.
+func TestListRunnerPoolsAfterFollowsTheCursor(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.Query().Get("cursor")
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Wardyn-Truncated", "true")
+		w.Header().Set("X-Wardyn-Next-Cursor", "page-3")
+		_, _ = w.Write([]byte(`{"pools":[]}`))
+	}))
+	defer srv.Close()
+	_, truncated, next, err := client.New(srv.URL, "t").ListRunnerPoolsAfter(context.Background(), "page-2")
+	if err != nil || got != "page-2" || !truncated || next != "page-3" {
+		t.Fatalf("sent cursor %q; got truncated=%v next=%q, %v", got, truncated, next, err)
+	}
+}

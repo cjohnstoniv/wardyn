@@ -680,10 +680,10 @@ cmd_up() {
   # network-topology-independent. Accept a host-curl too (covers Linux/mirrored).
   _cid=$(compose ps -q wardynd 2>/dev/null || true)
   log "Waiting for wardynd to become healthy"
-  # 330s is wardynd's own boot budget (30s connect + the default 300s WARDYN_MIGRATE_TIMEOUT),
+  # 390s is wardynd's own boot budget (90s connect + the default 300s WARDYN_MIGRATE_TIMEOUT),
   # the same sum setup.sh's host-mode wait and the chart's startupProbe use: a shorter wait
   # fails the stack while a slow migration is still working.
-  _deadline=$(( $(date +%s) + 330 ))
+  _deadline=$(( $(date +%s) + 390 ))
   _tries=0
   # -m 3 (the shape the WSL-reachability probe below uses): a peer that ACCEPTS
   # and never replies hangs an unbounded curl forever, so the deadline below
@@ -694,7 +694,7 @@ cmd_up() {
     _now=$(date +%s)
     if [ "${_now}" -ge "${_deadline}" ]; then
       compose logs --tail 50 wardynd
-      die "wardynd did not become healthy within 330s — see logs above (or: docker compose -f ${COMPOSE_FILE} logs wardynd)"
+      die "wardynd did not become healthy within 390s — see logs above (or: docker compose -f ${COMPOSE_FILE} logs wardynd)"
     fi
     [ "${_tries}" = 45 ] && log "still waiting on wardynd — a first migration can take up to WARDYN_MIGRATE_TIMEOUT (5m)"
     sleep 2

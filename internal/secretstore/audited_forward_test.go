@@ -25,8 +25,11 @@ func (c *capableStore) MarkUsed(context.Context, string) error           { retur
 func (c *capableStore) Metadata(_ context.Context, names []string) ([]Meta, error) {
 	return make([]Meta, len(names)), nil
 }
-func (c *capableStore) MetadataEverywhere(_ context.Context, names []string) ([]Meta, error) {
+func (c *capableStore) MetadataEverywhere(_ context.Context, names []string, _, _ int) ([]Meta, error) {
 	return make([]Meta, 2*len(names)), nil
+}
+func (c *capableStore) MetadataTotals(_ context.Context, names []string) (MetaTotals, error) {
+	return MetaTotals{People: 2, ByName: map[string]int{names[0]: 3}}, nil
 }
 func (c *capableStore) DeleteExpired(context.Context) ([]Expired, error) {
 	return []Expired{{Owner: "u", Name: "n"}}, nil
@@ -60,8 +63,11 @@ func TestAuditedForwardsTheCapabilitiesTheInnerStoreHas(t *testing.T) {
 	if got, err := m.Metadata(ctx, []string{"a"}); err != nil || len(got) != 1 {
 		t.Fatalf("Metadata = %v, %v", got, err)
 	}
-	if got, err := m.MetadataEverywhere(ctx, []string{"a"}); err != nil || len(got) != 2 {
+	if got, err := m.MetadataEverywhere(ctx, []string{"a"}, 0, 0); err != nil || len(got) != 2 {
 		t.Fatalf("MetadataEverywhere = %v, %v", got, err)
+	}
+	if got, err := m.MetadataTotals(ctx, []string{"a"}); err != nil || got.People != 2 || got.ByName["a"] != 3 {
+		t.Fatalf("MetadataTotals = %v, %v", got, err)
 	}
 	exp, err := a.(interface {
 		DeleteExpired(context.Context) ([]Expired, error)
@@ -97,8 +103,11 @@ func TestAuditedAnswersHonestlyWhenTheInnerStoreLacksACapability(t *testing.T) {
 	if _, err := m.Metadata(ctx, nil); !errors.Is(err, ErrNoMetadata) {
 		t.Fatalf("Metadata err = %v, want ErrNoMetadata", err)
 	}
-	if _, err := m.MetadataEverywhere(ctx, nil); !errors.Is(err, ErrNoMetadata) {
+	if _, err := m.MetadataEverywhere(ctx, nil, 0, 0); !errors.Is(err, ErrNoMetadata) {
 		t.Fatalf("MetadataEverywhere err = %v, want ErrNoMetadata", err)
+	}
+	if _, err := m.MetadataTotals(ctx, nil); !errors.Is(err, ErrNoMetadata) {
+		t.Fatalf("MetadataTotals err = %v, want ErrNoMetadata", err)
 	}
 	if _, err := a.(interface {
 		DeleteExpired(context.Context) ([]Expired, error)

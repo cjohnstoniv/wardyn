@@ -15,35 +15,27 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/db"
 )
 
-// An end hold is a run's lock held from its terminal write through its tail (holdRunEnd). Each hold has an
-// outer deadline, B from when it was taken, carried on its ctx as a value (withHoldDeadline). The tail's floors
-// are capped at it (teardownCtxWithin, settleAfterTeardown), and past it the holder neither stops the sandbox nor
-// writes the folder record, the teardown rows or the ref. The pass back is not capped at it: it keeps the budget it
-// has without a hold (bringComputerFolderBack), since a pass refused for want of hold time was recorded as settled
-// and its sandbox stopped with the changes still in it. So a pass can be running at B and after it: for up to
-// computerFolderBackTimeout on a holder whose ctx has no deadline (the completion watcher, a person's bring-back,
-// whose agent stop, bringBackExecBound, can come first, and a kept run's end from a caller with no deadline), on a
-// sweep's end for the time it waited for the run's lock, less runTeardownBudget, and on the tail owner's when its
-// reads before the tail were slow, since tailFinalize starts its own ctx only after them. A runner exit's, the
-// reaper's and the lease sweep's own ctx ends the pass before B. A pass that ends past B is not recorded and its
-// sandbox is not stopped here.
-// The deadline does not cut the holder's other calls either: a revoke cut at B would be worse than a long hold. Each
-// has a bound of its own instead (heldCall), so the lock is released even on a holder whose ctx has no deadline (the
-// completion watcher, a person's bring-back): the end's audit, the approvals' cancel and the model-access note on
-// heldStoreCallBound, the revoke on heldRevokeBound (a revoke cut there stays owed for the revoke queue once its owed
-// mark is written; otherwise the mark is written again in the background until it lands), the output's drain and persist on
-// killCascadeTimeout, and the agent stop before a pass on bringBackExecBound. Together they can take 150 to 165 s of
-// endHoldDedicated's 180 s, after the state write's wait for the run's start fence (FenceRunStarts, up to 60 s);
-// with that wait, a macOS VM run's status read or a pass on top, the stop can reach B and is then left to the tail
-// owner and the terminal sweep, which repeat it with a full hold. The holder's own state write and reads
-// still run on its ctx. The readers (the containment loop and the tail owner) finish the run from there. Each B is the
-// holder's own, and a macOS VM run's gets macOSVMTeardownBudget more (endHoldBudget) for its sandbox stop; a pass back
-// still running can leave that stop less, and the next sweep then repeats the stop with a full hold.
+// An end hold is a run's lock held from its terminal write through its tail (holdRunEnd). Each hold has an outer deadline, B
+// from when it was taken, carried on its ctx (withHoldDeadline). The tail's floors are capped at it (teardownCtxWithin,
+// settleAfterTeardown); past it the holder neither stops the sandbox nor writes the folder record, the teardown rows or the
+// ref. The pass back is NOT capped at it: it keeps the budget it has without a hold (bringComputerFolderBack), since a pass
+// refused for want of hold time was recorded as settled and its sandbox stopped with the changes still in it. So a pass can
+// run at and after B: up to computerFolderBackTimeout where the holder's ctx has no deadline (bringBackExecBound can come
+// first), to a sweep's end less runTeardownBudget, or to the tail owner's when its reads before the tail were slow
+// (tailFinalize starts its own ctx after them). A runner exit's, the reaper's and the lease sweep's own ctx ends it before B.
+//
+// The deadline does not cut the holder's other calls: a revoke cut at B would be worse than a long hold. Each has a bound of
+// its own (heldCall, heldStoreCallBound, heldRevokeBound; killCascadeTimeout for the output's drain and persist), so the lock
+// is always released.
 const (
 	endHoldSweep     = 60 * time.Second // a sweep's end: reconcile finalize, a lease or kept run's end, a Mac-prep failure
 	endHoldDedicated = 3 * time.Minute  // the completion watcher, a person's bring-back and the tail owner
 	endHoldReaper    = 2 * time.Minute  // the idle and max-age stop (LockRunEnd)
 	// A runner's exit receipt holds for runnerExitTimeout: 30 s, plus a macOS VM's stop.
+	// A pass that ends past B is not recorded and its sandbox is not stopped here. The holder's own state write and reads run on
+	// its ctx, and the readers (the containment loop and the tail owner) finish the run from there. Each B is the holder's own.
+	// The holder's other calls (heldCall) can take 150 to 165 s of endHoldDedicated, after the state write's wait for the run's
+	// start fence (FenceRunStarts, up to 60 s): the stop can reach B, and the tail owner and terminal sweep repeat it with a full hold.
 )
 
 // maxEndHolds is how many end holds one process may hold at once, out of the lock pool's connections, so the
@@ -155,7 +147,8 @@ func (s *Server) tryHoldRunEnd(ctx context.Context, id uuid.UUID, b time.Duratio
 	}, true, false
 }
 
-// endHoldBudget is base, plus macOSVMTeardownBudget for a macOS VM run.
+// endHoldBudget is base, plus macOSVMTeardownBudget for a macOS VM run's sandbox stop. A pass back still running can leave
+// that stop less, and the next sweep then repeats it with a full hold.
 func (s *Server) endHoldBudget(ctx context.Context, id uuid.UUID, base time.Duration) time.Duration {
 	if s.macOSVMRun(ctx, id) {
 		return base + macOSVMTeardownBudget

@@ -18,21 +18,16 @@ import (
 // The SSH shell's pump: attachPump's twin over an ssh.Channel. Split out of sshgateway_channels.go
 // for scripts/check-file-size.sh.
 
-// sshShellPump mirrors attach.go's attachPump over an ssh.Channel instead of
-// a WebSocket: raw bytes need no framing (no resize control-message hack —
-// window-change already arrives out-of-band as its own SSH request, fed in
-// via resizeCh by handleSSHSessionChannel). castTee (nil when RecordingStore
-// is unset or the run is unrecordable) receives a copy of every chunk of PTY
-// output, exactly like the web-terminal attach.
+// sshShellPump mirrors attach.go's attachPump over an ssh.Channel instead of a WebSocket: raw bytes need no framing
+// (no resize control-message hack — window-change already arrives out-of-band as its own SSH request, fed in via
+// resizeCh by handleSSHSessionChannel). castTee (nil when RecordingStore is unset or the run is unrecordable)
+// receives a copy of every chunk of PTY output, exactly like the web-terminal attach.
 //
-// holder mirrors attachPump's: this channel's registry entry, whose canWrite
-// says whether it may drive the PTY right now. A read-only observer's
-// keystrokes are dropped here, server-side, and its window-change is kept as
-// its own geometry (for its promotion) without ever reaching the shared tmux
-// window: tmux sizes a shared window to its latest client, which is why an
-// observer attaches with ignore-size and follows the writer's size instead. The
-// channel is still READ from while read-only, because that read is how this
-// pump learns the client hung up.
+// holder mirrors attachPump's: this channel's registry entry, whose canWrite says whether it may drive the PTY right
+// now. A read-only observer's keystrokes are dropped here, server-side, and its window-change is kept as its own
+// geometry (for its promotion) without ever reaching the shared tmux window: tmux sizes a shared window to its latest
+// client, which is why an observer attaches with ignore-size and follows the writer's size instead. The channel is
+// still READ from while read-only, because that read is how this pump learns the client hung up.
 func (s *Server) sshShellPump(ctx context.Context, runID uuid.UUID, channel ssh.Channel, castTee io.Writer, resizeCh <-chan sshWindowChangeMsg, holder *attachHolder) string {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

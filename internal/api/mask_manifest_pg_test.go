@@ -41,14 +41,14 @@ const maskOwner = "alice@example.com"
 type maskLab struct {
 	t    *testing.T
 	pool *pgxpool.Pool
-	id   *age.X25519Identity
+	id   *age.HybridIdentity
 	h    *harness
 	rec  *sshTestRecorder
 }
 
 func newMaskLab(t *testing.T) *maskLab {
 	t.Helper()
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,6 +123,10 @@ func (l *maskLab) run() types.AgentRun {
 	}
 	if err := store.NewPG(l.pool).SetSandboxRef(context.Background(), id, "sbx-1"); err != nil {
 		l.t.Fatal(err)
+	}
+	// It stands for a dispatched run, which keeps a data_out rule on its row (keepRunDataOut).
+	if err := store.NewPG(l.pool).RaiseRunDataOut(context.Background(), id, types.TransferAllowed); err != nil {
+		l.t.Fatalf("give the run its data_out rule: %v", err)
 	}
 	created.SandboxRef = "sbx-1"
 	return created

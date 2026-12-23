@@ -200,7 +200,7 @@ func TestAgentMounts_RunnerDrivesUnaffectedByG2(t *testing.T) {
 }
 
 // The recording mount is the runner's own, appended before the loop, so the non-member rule never
-// reaches it.
+// reaches it. It is mounted only for a recorded run with no run id (TestAgentMounts_RecordingMountOnlyForTheFallback).
 func TestAgentMounts_RunnerRecordingMountUnaffected(t *testing.T) {
 	memberRoot, driveRoot, project := boundMountRoot(t)
 	rec := filepath.Join(filepath.Dir(memberRoot), "recordings")
@@ -208,12 +208,13 @@ func TestAgentMounts_RunnerRecordingMountUnaffected(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := newWithClient(newFakeDocker(), Config{ProxyImage: "wardyn-proxy:dev", RunnerID: thisRunner,
-		UserDriveHostRoots: []string{driveRoot}, RecordingMount: rec})
+		UserDriveHostRoots: []string{driveRoot}, RecordingMount: rec, Record: true})
 	for name, spec := range map[string]runner.SandboxSpec{
 		"alone": testSpec(),
 		"beside a bound folder": memberSpec([]runner.Mount{{Source: project, Target: "/home/agent/work", ReadOnly: true,
 			MemberAuthored: true, BoundRunner: thisRunner}}, memberRoot, nil),
 	} {
+		spec.RunID = uuid.Nil
 		got, err := d.agentMounts(context.Background(), spec, false)
 		if err != nil {
 			t.Fatalf("%s: the recording mount on a runner: %v", name, err)

@@ -62,6 +62,32 @@ func TestPG_CLISession_RevokingTheAccessTokenEndsTheSession(t *testing.T) {
 	}
 }
 
+// Revoking every token of the person (POST /people/{principal}/tokens/revoke) ends their CLI sign-in the same way.
+func TestPG_CLISession_RevokingEveryTokenOfThePersonEndsTheSession(t *testing.T) {
+	e := newCLIEnv(t)
+	c, g := e.signIn(e.user, nil)
+	if w := e.call(e.alice, http.MethodPost, "/api/v1/people/sub-user/tokens/revoke", ""); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), `"revoked_count":1`) || !strings.Contains(w.Body.String(), `"live_after":0`) {
+		t.Fatalf("revoke all = %d %s, want 200, 1 revoked, 0 live", w.Code, w.Body)
+	}
+	e.advance(time.Minute)
+	wantCLIReason(t, c.refresh(g.SessionID, g.Secret), http.StatusUnauthorized, reasonCLISessionInvalid)
+	got, err := e.pg.GetCLISession(context.Background(), g.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.EndedAt == nil || got.EndReason != types.CLISessionEndRevoked {
+		t.Fatalf("session after revoke all = %+v, want ended, reason revoked", got)
+	}
+	if ev := lastAuditEvent(t, e.h.audit.snapshot(), "token.revoke"); !strings.Contains(string(ev.Data), `"session_ended":true`) ||
+		!strings.Contains(string(ev.Data), g.SessionID.String()) {
+		t.Fatalf("token.revoke = %s, want it to name the ended session", ev.Data)
+	}
+	if n := liveSessionTokens(t, e, g.SessionID); n != 0 {
+		t.Fatalf("live access tokens of the ended session = %d, want 0", n)
+	}
+}
+
 // The sweep a People-page demotion or re-type runs (revokeAPITokensFor) ends the person's CLI sign-in too, so
 // a refresh cannot mint the type and groups the person no longer has.
 func TestPG_CLISession_DemotionSweepEndsTheSession(t *testing.T) {
@@ -139,7 +165,7 @@ func TestPG_CLISession_RotationLeavesNoDeadRows(t *testing.T) {
 
 // sweepRaceStore runs afterList once, right after a revoke sweep has read its snapshot of a person's tokens.
 type sweepRaceStore struct {
-	store.PG
+	PG        store.PG
 	afterList func()
 }
 
@@ -173,10 +199,10 @@ func TestPG_CLISession_DemotionSweepEndsASessionThatRefreshedMeanwhile(t *testin
 				refresh()
 			}
 			raced := g
-			e.srv.cfg.Store = &sweepRaceStore{PG: e.pg, afterList: func() {
+			e.srv.cfg.Store = overPG(&sweepRaceStore{PG: e.pg, afterList: func() {
 				refresh()
 				raced = g
-			}}
+			}})
 			if n, err := e.srv.revokeAPITokensFor(context.Background(), "sub-user"); err != nil || n != 1 {
 				t.Fatalf("sweep = %d, %v, want 1 token and no error", n, err)
 			}

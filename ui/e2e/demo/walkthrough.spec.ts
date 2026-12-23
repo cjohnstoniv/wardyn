@@ -351,10 +351,9 @@ test("act 4 — onboard a workspace", async () => {
   // button, so a bare getByText is a strict-mode violation.
   await expect(dlg.getByRole("heading", { name: "Add workspace" })).toBeVisible();
 
-  // Source/image cards are OptionCards — aria-pressed buttons, not radios
-  // (form-primitives.tsx). Their accessible name carries the hint text too, so
+  // Source/image cards are radios (radio-card.tsx RadioOption). Their accessible name carries the hint text too, so
   // match on a prefix rather than exactly.
-  await act(page, dlg.getByRole("button", { name: /Local directory/ }), "A directory on this machine — no git host needed.");
+  await act(page, dlg.getByRole("radio", { name: /Local directory/ }), "A directory on this machine — no git host needed.");
   await spotlight(page, dlg.getByLabel("Path on this host"));
   await dlg.getByLabel("Path on this host").fill(WORKSPACE_PATH);
   await dlg.getByLabel("Name", { exact: true }).fill(WORKSPACE_NAME);

@@ -1,2 +1,3 @@
 # The must-link rule in scripts/check-doc-links.sh applies to these docs.
 docs/operations/workloads.md
+docs/operations/kubernetes-adopted-pods.md

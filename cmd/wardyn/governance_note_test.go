@@ -60,3 +60,45 @@ func TestNoteHeldChanges(t *testing.T) {
 		}
 	}
 }
+
+// TestGovernanceSetRefusesABadNoteBeforeTheApply: a --reason or --ticket the server would refuse exits 2
+// before any request, so the apply is never made with a note that cannot be written.
+func TestGovernanceSetRefusesABadNoteBeforeTheApply(t *testing.T) {
+	file := writeGovernanceFile(t, sdk.GovernanceDocument{})
+	for _, flags := range [][]string{
+		{"--reason", strings.Repeat("x", 501)},
+		{"--reason", "two\nlines"},
+		{"--ticket", strings.Repeat("t", 129)},
+		{"--ticket", "INC-1\nINC-2"},
+	} {
+		cs := newCmdServer(t, http.StatusOK, nil)
+		_, _, err := runGovernance(t, cs.URL, append([]string{"set", file}, flags...)...)
+		if err == nil || exitCodeFor(err) != 2 || len(cs.reqs) != 0 {
+			t.Errorf("%v: err %v (exit %d), %d requests; want exit 2 and none", flags, err, exitCodeFor(err), len(cs.reqs))
+		}
+	}
+}
+
+// TestGovernanceSetSendsTheTrimmedNote: the note written on a held change is the trimmed reason and ticket the
+// local check passed, and a note of whitespace alone sends nothing.
+func TestGovernanceSetSendsTheTrimmedNote(t *testing.T) {
+	held := func(t *testing.T) (*underGovernanceFake, string, string) {
+		f, srv := newUnderGovernanceFake(t)
+		doc, _ := getUnder(t, srv.URL)
+		doc.Deciders["team"] = []sdk.DeciderRule{{Kinds: []string{"egress_domain"}, Who: []string{"unit_admins", "group:team-leads"}}}
+		return f, srv.URL, writeGovernanceFile(t, doc)
+	}
+	reason := strings.Repeat("r", 500)
+	f, url, file := held(t)
+	if _, stderr, err := runGovernance(t, url, "set", file, "--under", "platform", "--reason", "  "+reason+"\t ", "--ticket", " INC-9 "); err != nil {
+		t.Fatalf("padded note: %v\n%s", err, stderr)
+	}
+	var sent struct{ Reason, Ticket string }
+	if err := json.Unmarshal([]byte(f.noteBody), &sent); err != nil || f.notes != 1 || sent.Reason != reason || sent.Ticket != "INC-9" {
+		t.Fatalf("notes %d, sent %q (%v); want one note with the trimmed reason and ticket", f.notes, f.noteBody, err)
+	}
+	f, url, file = held(t)
+	if _, stderr, err := runGovernance(t, url, "set", file, "--under", "platform", "--reason", "   ", "--ticket", " "); err != nil || f.notes != 0 {
+		t.Fatalf("whitespace note: %v, %d notes sent\n%s", err, f.notes, stderr)
+	}
+}

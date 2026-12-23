@@ -103,7 +103,17 @@ func scanRunner(row pgx.Row) (types.Runner, error) {
 // rows FOR SHARE in its own transaction and is refused with ErrIdentityDeactivated for a deactivated,
 // purged or cut owner.
 func (s PG) CreateRunner(ctx context.Context, r types.Runner) (types.Runner, error) {
-	const q = `
+	var out types.Runner
+	err := s.guarded(ctx, func(qr queryRower) (e error) {
+		out, e = insertRunner(ctx, qr, r)
+		return e
+	})
+	return out, err
+}
+
+// insertRunner is CreateRunner's insert on q, which may be a transaction that holds the owner's identity rows.
+func insertRunner(ctx context.Context, q queryRower, r types.Runner) (types.Runner, error) {
+	const stmt = `
 		INSERT INTO runners (id, owner, name, public_key, key_fingerprint, version, org_url_sha256, minted_by, max_runs, machine_name, arch,
 			owner_kind, trust_class, registration_token_id, ` + runnerLimitCols + `)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
@@ -116,12 +126,8 @@ func (s PG) CreateRunner(ctx context.Context, r types.Runner) (types.Runner, err
 	if r.OwnerKind == types.RunnerOwnerOrg {
 		kind, trust = types.RunnerOwnerOrg, types.RunnerTrustOrgCluster
 	}
-	var out types.Runner
-	err := s.guarded(ctx, func(qr queryRower) (e error) {
-		out, e = scanRunner(qr.QueryRow(ctx, q, append([]any{r.ID, r.Owner, r.Name, r.PublicKey, r.KeyFingerprint, r.Version, r.OrgURLSHA256,
-			r.MintedBy, maxRuns, r.MachineName, r.Arch, kind, trust, r.RegistrationTokenID}, limitArgs(r.Limits)...)...))
-		return e
-	})
+	out, err := scanRunner(q.QueryRow(ctx, stmt, append([]any{r.ID, r.Owner, r.Name, r.PublicKey, r.KeyFingerprint, r.Version, r.OrgURLSHA256,
+		r.MintedBy, maxRuns, r.MachineName, r.Arch, kind, trust, r.RegistrationTokenID}, limitArgs(r.Limits)...)...))
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 		return types.Runner{}, ErrConflict

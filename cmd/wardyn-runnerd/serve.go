@@ -194,15 +194,15 @@ func newServeCommand(build runnerHooksBuilder) *cobra.Command {
 			defer func() { retErr = errors.Join(retErr, runtime.close()) }()
 		}
 		if runtime.run == nil || runtime.close == nil {
-			return errors.New("runner containment runtime is unavailable")
+			return refuse(errors.New("runner containment runtime is unavailable"))
 		}
 		httpClient, err := orgHTTPClient(opts.trustedCA + orgCA)
 		if err != nil {
-			return err
+			return refuse(err)
 		}
 		client, err := runnerwire.NewClient(runnerwire.ClientConfig{OrgURL: org, RunnerID: identity.RunnerID.String(), PrivateKey: identity.PrivateKey, Hooks: runtime.hooks, HTTPClient: httpClient, LinkChanged: status.linkChanged})
 		if err != nil {
-			return err
+			return refuse(err)
 		}
 		if runtime.onLatch != nil {
 			runtime.onLatch(client.RequireFresh)

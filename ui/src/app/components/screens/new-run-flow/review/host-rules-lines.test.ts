@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import type { HostRule, HostRuleSet } from "../../../../lib/types/policy";
 import { hostRuleLines } from "./host-rules-lines";
+import { HOST_RULES } from "../../run-detail/policy-tab-copy";
 
 // Every expected string below is the approved board's text (RN, H-10 to H-31), written out in full.
 const rule = (host: string, effect: HostRule["effect"], methods?: string[], paths?: string[]): HostRule => ({ host, effect, ...(methods && { methods }), ...(paths && { paths }) });
@@ -40,7 +41,7 @@ describe("hostRuleLines", () => {
   it("over the cap: the first eight, then the count of the rest, singular for one", () => {
     const nine = hostRuleLines(simple(9), 8);
     expect(nine.lines.map((l) => l.text)).toEqual([1, 2, 3, 4, 5, 6, 7, 8].map(simpleLine));
-    expect(nine.more).toBe("and 1 more host with rules");
+    expect(nine.more).toBe(HOST_RULES.moreOne);
     const eleven = hostRuleLines(simple(11), 8);
     expect(eleven.lines).toHaveLength(8);
     expect(eleven.more).toBe("and 3 more hosts with rules");

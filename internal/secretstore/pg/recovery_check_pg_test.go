@@ -81,7 +81,7 @@ func snapshotTables(t *testing.T, pool *pgxpool.Pool) tableState {
 
 func TestCheckRows_RightKeyOpensEveryRowAndWritesNothing(t *testing.T) {
 	pool := rekeyDatabase(t)
-	id := mustIdentity(t)
+	id := mustX25519(t)
 	vault := &countingExt{memExt: newMemExt("vaultkv")}
 	seedMixed(t, pool, id, vault.memExt, newMemExt("azurekv"))
 	seedV0(t, pool, id, "", "legacy-credential", "legacy-canary-value")
@@ -131,7 +131,7 @@ func TestCheckRows_RightKeyOpensEveryRowAndWritesNothing(t *testing.T) {
 
 func TestCheckRows_AWrongAgeKeyFailsEveryLocalRowByReference(t *testing.T) {
 	pool := rekeyDatabase(t)
-	id := mustIdentity(t)
+	id := mustX25519(t)
 	seedMixed(t, pool, id, newMemExt("vaultkv"), newMemExt("azurekv"))
 	seedV0(t, pool, id, "", "legacy-credential", "legacy-canary-value")
 

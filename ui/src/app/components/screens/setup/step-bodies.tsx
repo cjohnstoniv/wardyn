@@ -25,6 +25,7 @@ import { Readiness, deploymentMode } from "../../../lib/readiness";
 import { toast } from "../../../lib/account-toasts";
 import { CONFIG_STEPS, DEMO_EGRESS_IDS, DEMO_SECRETS_IDS, STEP_LABEL, stepOrder, type SetupStepId, type StepBadge } from "./steps";
 import { statusTone, statusWord } from "../../../lib/workspace-status";
+import { AwsSignInReach, isAwsReachRow } from "./aws-signin-reach";
 import { AccessPanel, type AccessLoadState } from "./access-panel";
 import { UserDrivesCard } from "./user-drives-card";
 import { SignInHelpCard } from "./sign-in-help-card";
@@ -142,7 +143,9 @@ export function ReviewStep({
   switchDisabled?: boolean;
 }) {
   // Actionable checks (exclude permanent platform facts — those are reference).
-  const actionable = status.checks.filter((c) => !c.platform);
+  // The AWS sign-in reach rows have a table of their own (aws-signin-reach.tsx).
+  const awsReach = status.checks.filter(isAwsReachRow);
+  const actionable = status.checks.filter((c) => !c.platform && !isAwsReachRow(c));
   const infoNotes = status.checks.filter((c) => c.platform);
   // Partition on whether a check BLOCKS the install before its grade — a grade
   // alone never gates (setup-gate.ts's setupGateActive reads only `blocking`),
@@ -206,6 +209,7 @@ export function ReviewStep({
       {group("Worth a look", "neutral", warnings)}
       {group(REVIEW_GROUP_OPTIONAL, "neutral", optionalNotBlocking)}
       {group("Ready", "success", ready)}
+      <AwsSignInReach rows={awsReach} />
 
       {/* #213 — the optional work, named as optional and listed after the
           required steps rather than counted alongside them: three real

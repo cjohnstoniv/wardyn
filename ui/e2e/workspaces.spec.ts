@@ -77,12 +77,10 @@ test.describe("Workspaces — search", () => {
 });
 
 test.describe("Add workspace dialog", () => {
-  // The Source cards are aria-pressed toggle buttons: a radiogroup would announce radios the buttons are not.
-  test("the Source choices are a group of toggle buttons, not a radiogroup", async ({ page }) => {
+  test("the Source choices are one radiogroup, with Repository chosen", async ({ page }) => {
     const dlg = await openAddWorkspaceDialog(page);
-    const source = dlg.getByRole("group", { name: "Source" });
-    await expect(source.getByRole("button", { name: /^Repository/ })).toHaveAttribute("aria-pressed", "true");
-    await expect(dlg.getByRole("radiogroup")).toHaveCount(0);
+    const source = dlg.getByRole("radiogroup", { name: "Source" });
+    await expect(source.getByRole("radio", { name: /^Repository/ })).toBeChecked();
   });
 
   test("Add workspace is disabled until a Repository URL is entered", async ({ page }) => {
@@ -101,7 +99,7 @@ test.describe("Add workspace dialog", () => {
 
   test("Local directory mode gates the same way — a Path is required", async ({ page }) => {
     const dlg = await openAddWorkspaceDialog(page);
-    await dlg.getByRole("button", { name: "Local directory" }).click();
+    await dlg.getByRole("radio", { name: "Local directory" }).click();
     const add = dlg.getByRole("button", { name: "Add workspace" });
     await expect(dlg.getByLabel("Path on this host")).toBeVisible();
     await expect(add).toBeDisabled();
@@ -120,7 +118,7 @@ test.describe("Add workspace dialog", () => {
     await dlg.getByLabel("Repository URL").fill("acme/payments-service");
     await expect(add).toBeEnabled();
 
-    await dlg.getByRole("group", { name: "Source" }).getByRole("button", { name: /^Local directory/ }).click();
+    await dlg.getByRole("radiogroup", { name: "Source" }).getByRole("radio", { name: /^Local directory/ }).click();
     await expect(dlg.getByLabel("Path on this host")).toHaveCount(0);
     await expect(add).toBeDisabled();
 
@@ -129,7 +127,7 @@ test.describe("Add workspace dialog", () => {
 
   test("Empty mode needs nothing typed — Add stays enabled, one click", async ({ page }) => {
     const dlg = await openAddWorkspaceDialog(page);
-    await dlg.getByRole("button", { name: "Empty" }).click();
+    await dlg.getByRole("radio", { name: "Empty" }).click();
     await expect(dlg.getByText(/empty scratch directory/i)).toBeVisible();
     await expect(dlg.getByRole("button", { name: "Add workspace" })).toBeEnabled();
 
@@ -142,7 +140,7 @@ test.describe("Add workspace dialog", () => {
     const name = uniqueName("submit");
     const dlg = await openAddWorkspaceDialog(page);
 
-    await dlg.getByRole("button", { name: "Local directory" }).click();
+    await dlg.getByRole("radio", { name: "Local directory" }).click();
     await dlg.getByLabel("Path on this host").fill("/home/me/projects/reports");
     await dlg.getByLabel("Name").fill(name);
 
@@ -200,7 +198,7 @@ test.describe("Add workspace dialog", () => {
     // landing, not before.
     const dlg = await openAddWorkspaceDialog(page);
     await page.setViewportSize({ width: 400, height: 640 });
-    await dlg.getByRole("button", { name: "Local directory" }).click();
+    await dlg.getByRole("radio", { name: "Local directory" }).click();
     await dlg.getByLabel("Path on this host").fill("/home/me/projects/reports");
 
     const advanced = dlg.getByRole("button", { name: "Advanced" });

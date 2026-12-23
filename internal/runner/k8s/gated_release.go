@@ -14,7 +14,6 @@ package k8s
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -200,6 +199,9 @@ func holdLost(field string) error {
 // (the error is logged, and the entry stays for the next stop), and it is not attempted at all when the
 // call found no entry or another call owns it.
 func (d *Driver) ReleaseGate(ctx context.Context, rel runner.GateRelease) error {
+	if runID, ae := d.adoptedEntryFor(rel); ae != nil { // a governed pod: adoption_release.go
+		return d.releaseAdopted(ctx, runID, ae, rel)
+	}
 	runID, e := d.heldEntry(rel)
 	if e == nil {
 		return fmt.Errorf("k8s: release gate: no sandbox held under %q with this pod UID is recorded here", rel.Ref)
@@ -221,12 +223,16 @@ func (d *Driver) ReleaseGate(ctx context.Context, rel runner.GateRelease) error 
 	case ending:
 		return d.failHeld(ctx, runID, e, notReleased("a teardown of %q has begun", rel.Ref), time.Time{})
 	}
+	sent, err := d.releaseExtraPods(ctx, runID, e, rel.PolicyGeneration) // the extras go first
+	if err != nil {
+		return d.failHeld(ctx, runID, e, err, time.Time{})
+	}
 	var limit time.Time
 	for attempt := 1; ; attempt++ {
 		retry, err := d.releaseAttempt(ctx, runID, e, rel, attempt, &limit)
 		switch {
 		case err != nil:
-			return d.failHeld(ctx, runID, e, err, limit)
+			return d.failHeld(ctx, runID, e, afterExtraSent(sent, err), limit)
 		case !retry:
 			return nil
 		}
@@ -248,14 +254,7 @@ func (d *Driver) releaseAttempt(ctx context.Context, runID uuid.UUID, e *heldPod
 		}
 		return false, notReleased("the held pod is not as it was created (%s)", field)
 	}
-	patch, err := json.Marshal([]jsonPatchOp{
-		{Op: "test", Path: "/metadata/uid", Value: rel.PodUID},
-		{Op: "test", Path: "/metadata/resourceVersion", Value: pod.ResourceVersion},
-		{Op: "test", Path: "/spec/schedulingGates", Value: []corev1.PodSchedulingGate{{Name: readbackGate}}},
-		{Op: "test", Path: "/metadata/annotations/wardyn.dev~1readback-gate", Value: gateHeld},
-		{Op: "replace", Path: "/metadata/annotations/wardyn.dev~1readback-gate", Value: gateReleasedPrefix + strconv.Itoa(rel.PolicyGeneration)},
-		{Op: "remove", Path: "/spec/schedulingGates"},
-	})
+	patch, err := releasePatch(rel.PodUID, pod.ResourceVersion, rel.PolicyGeneration)
 	if err != nil {
 		return false, notReleased("build the patch: %w", err)
 	}
@@ -327,6 +326,9 @@ func gateEarlier(a, b time.Time) time.Time {
 // so the clock resumes once and only the owner hands off or cleans up. A teardown may still run at any
 // time: it meets the owner at the entry's mutex.
 func (d *Driver) AwaitGatedStart(ctx context.Context, rel runner.GateRelease, onWaiting func(detail string)) (*runner.SandboxWhere, error) {
+	if runID, ae := d.adoptedEntryFor(rel); ae != nil { // a governed pod: adoption_release.go
+		return d.awaitAdopted(ctx, runID, ae, onWaiting)
+	}
 	runID, e := d.heldEntry(rel)
 	if e == nil {
 		return nil, fmt.Errorf("%w: no sandbox held under %q with this pod UID is recorded here", runner.ErrGateGone, rel.Ref)
@@ -352,6 +354,9 @@ func (d *Driver) AwaitGatedStart(ctx context.Context, rel runner.GateRelease, on
 	// The hold does not consume the start budget: one clock is used for both ends of the wait.
 	e.clock.begin = e.clock.begin.Add(e.clock.now().Sub(e.pausedAt))
 	if err := d.waitAgentContainers(ctx, e.clock, e.ns, runID, e.extras, onWaiting); err != nil {
+		return nil, d.failHeld(ctx, runID, e, err, time.Time{})
+	}
+	if err := d.startExtraPods(ctx, e.clock, e.ns, e.extraPods, onWaiting); err != nil {
 		return nil, d.failHeld(ctx, runID, e, err, time.Time{})
 	}
 	if err := d.recheckHeldDrives(ctx, e); err != nil {

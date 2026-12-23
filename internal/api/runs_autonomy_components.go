@@ -53,26 +53,16 @@ type autonomySource struct {
 	knob   policyref.Provenance // the rubric's lock when a profile decided (lockOf)
 }
 
-// foldComponentCap folds the organisation's cap into the level the rubric
-// resolved (folded is "" when no rubric bound the run) and says who decided the
-// result:
+// foldComponentCap folds the organisation's cap into the level the rubric resolved (folded is "" when no rubric bound the run)
+// and says who decided the result: with no cap, the rubric's answer unchanged, named by the profile; with the cap lower, or
+// nothing else binding the run, the cap, bound by custom_component ALONE (the rubric's causes sit at a higher rung and did not
+// bind), with reason component_autonomy; on a tie, the rubric's answer with custom_component added, named by the profile, with
+// reason governance_unit (raising either rung alone would not move the level, so both are named); with the rubric lower, its
+// answer unchanged.
 //
-//   - no cap: the rubric's answer, unchanged, named by the profile;
-//   - the cap is lower, or nothing else bound the run: the cap, bound by
-//     custom_component ALONE (the rubric's causes sit at a higher rung and did
-//     not bind), with reason component_autonomy;
-//   - a tie: the rubric's answer with custom_component added, named by the
-//     profile, with reason governance_unit — raising either rung alone
-//     would not move the level, so both are named;
-//   - the rubric is lower: the rubric's answer, unchanged.
-//
-// When the cap alone binds, the refusal points at the DEPLOYMENT's policy even
-// under a profile: the cap is a site-config setting, so the profile's contact
-// is the wrong person to ask, and it binds an operator too, so an operator's
-// refusal names the deployment as well: the one ceiling rule an operator meets.
-//
-// The policy is read only when a level results, as the ladder's caller did
-// before: a run nothing caps costs no site-config read here.
+// When the cap alone binds, the refusal points at the DEPLOYMENT's policy even under a profile: the cap is a site-config setting,
+// so the profile's contact is the wrong person to ask, and it binds an operator too, so an operator's refusal names the
+// deployment as well. The policy is read only when a level results: a run nothing caps costs no site-config read here.
 func (s *Server) foldComponentCap(ctx context.Context, ceiling governanceCeiling,
 	folded types.AutonomyLevel, boundBy []string, capLevel types.AutonomyLevel,
 ) (types.AutonomyLevel, []string, autonomySource) {

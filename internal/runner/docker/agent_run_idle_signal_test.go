@@ -408,3 +408,38 @@ func TestAgentBaseExecTaskRepoRecordKeepsEmptyFields(t *testing.T) {
 		t.Errorf("git log lacks %q:\n%s", want, b)
 	}
 }
+
+// agent-base's exec task writes the CLI components' home configuration even when the run names no repository or
+// starting folder, and closes the proxy's ssh agent on that same path.
+func TestAgentBaseExecTaskMaterializesCLIConfigAndClosesSSHAgent(t *testing.T) {
+	script := baseRunnableAgentRun(t)
+	root := t.TempDir()
+	home, binDir, curlLog := filepath.Join(root, "home"), filepath.Join(root, "bin"), filepath.Join(root, "curl.log")
+	for _, d := range []string{home, binDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "curl"), []byte("#!/bin/sh\necho \"ARGV $*\" >> \"$CURL_LOG\"\n"), 0o700); err != nil { //nolint:gosec // test fixture
+		t.Fatal(err)
+	}
+	rec := func(rel, body string) string {
+		return rel + "\t" + base64.StdEncoding.EncodeToString([]byte(body)) + "\n"
+	}
+	cmd := exec.Command("bash", script, "true")
+	cmd.Env = append(os.Environ(), "HOME="+home, "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"), "CURL_LOG="+curlLog,
+		"WARDYN_TASK_MODE=exec", "WARDYN_PROXY_URL=http://wardyn-proxy:3128", `WARDYN_SSH_GRANTS={"github.com":"6f0c1d2e-0000-4000-8000-00000000a93d"}`,
+		"WARDYN_AZURE_CLI_CONFIG_B64="+rec(".azure/azureProfile.json", "{}"), "WARDYN_KUBECTL_CONFIG_B64="+rec(".kube/config", "kind: Config\n"),
+		"WARDYN_START_FOLDER=", "WARDYN_REPOS=", "WARDYN_REPO_URL=", "WARDYN_MITM_CA_PEM=", "WARDYN_GITHUB_GRANT_ID=")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("agent-run exec task: %v\n%s", err, out)
+	}
+	for rel, want := range map[string]string{".azure/azureProfile.json": "{}", ".kube/config": "kind: Config\n"} {
+		if got := ccRead(t, filepath.Join(home, rel)); got != want {
+			t.Errorf("%s = %q, want %q", rel, got, want)
+		}
+	}
+	if calls := ccRead(t, curlLog); !strings.Contains(calls, "-X POST http://wardyn-proxy:3128/wardyn/v1/ssh-agent/close") {
+		t.Errorf("curl calls %q, want the ssh agent close", calls)
+	}
+}

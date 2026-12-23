@@ -4,7 +4,7 @@
 
 - gVisor's runtime monitoring streams trace points from inside a gVisor sandbox to a process outside it. Wardyn uses that stream for Wall (`CC2`) runs, whose agent processes the host kernel sensor cannot see.
 - The operator registers a traced runtime, `runsc-trace`, whose static trace session sends points to a Unix socket. `wardyn-tetragon-ingest` listens there (`WARDYN_GVISOR_MONITOR_SOCKET`).
-- Points become the existing `kernel.process.exec`, `kernel.network.connect` and `kernel.file.write` rows with `data.stream` set to `gvisor`. They are operator-level rows with no run. Per-run attribution of gVisor events is not qualified in rc.13, and the events stay operator-level until it is.
+- Points become the existing `kernel.process.exec`, `kernel.network.connect` and `kernel.file.write` rows with `data.stream` set to `gvisor`. They are operator-level rows with no run. Per-run attribution of gVisor events is not qualified, and the events stay operator-level until it is.
 - It is detection, not prevention. gVisor's own threat model does not trust the Sentry that produces these points, so a rule written for the host sensor (`data.stream` `ebpf`) does not match them.
 
 gVisor is Apache-2.0 (its `LICENSE` file at release `20260601`, the release CI pins). Wardyn reads its documented sink protocol through gVisor's own generated message types; it ships no part of runsc.

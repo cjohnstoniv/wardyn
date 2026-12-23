@@ -19,10 +19,11 @@ const egressBaselinePath = "/api/v1/governance/egress-baseline"
 
 func egressBaselineServer(t *testing.T, sc types.SiteConfig) (*Server, *fakeSiteConfigStore, *harness) {
 	t.Helper()
-	fake := &fakeSiteConfigStore{cfg: sc}
 	h := newHarness(t)
+	fake := &fakeSiteConfigStore{cfg: sc, audited: h.audit}
 	cfg := baseTestConfig(h, fake)
 	cfg.OIDC = &oidc.Authenticator{}
+	cfg.RunnerAuditPrepare = egcIdentityPrepare
 	return New(cfg), fake, h
 }
 

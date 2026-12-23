@@ -101,8 +101,9 @@ func logoutCmd(serverURL func() string) *cobra.Command {
 var beforeLogoutLock = func() {}
 
 // tokenRefusedReasons are the 401 reasons a bearer the organisation no longer knows gets: an ended
-// session's tokens are revoked, so its token is refused as unknown (the admin-token fallback's reasons).
-var tokenRefusedReasons = []string{"cli_session_invalid", "admin_token_not_configured", "invalid_admin_token"}
+// session's tokens are revoked, so its token is refused as unknown: token_revoked_or_unknown, or the admin-token
+// fallback's reasons from an older server.
+var tokenRefusedReasons = []string{"cli_session_invalid", "token_revoked_or_unknown", "admin_token_not_configured", "invalid_admin_token"}
 
 // signOutAt ends session at origin with token. A session already gone (404, or its token refused as
 // unknown) is not an error; any other refusal, such as a stale role stamp, is.

@@ -8,11 +8,15 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
+	"github.com/cjohnstoniv/wardyn/internal/authz"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -238,6 +242,62 @@ func TestImageDigestRule_WorkspaceSeedImage(t *testing.T) {
 	// An operator launching a member-owned workspace is not bound.
 	if ref := s.seededImageRefusal(governReq(operatorCtx(capSub, capEmail, oidc.RoleAdmin)), memberSeed, digestTagRef); ref != nil {
 		t.Errorf("an operator was bound by the digest rule at the seed: %+v", ref)
+	}
+}
+
+// An exact image grant on the spelling a member typed admits that spelling at both doors: the explicit run and the
+// launch of a workspace saved with it. The launch is checked against the image of the row the workspace write ended
+// on beside a ready prewrapped row of the bare spelling, so attaching a typed spelling to that row again
+// (readyPrewrappedBase) would refuse it. The bare spelling is another grant value and is refused at both.
+func TestImageGrant_TypedSpellingGovernsBothDoors(t *testing.T) {
+	s := digestRuleServer(&capStore{
+		site:   digestRuleSite(true),
+		enf:    map[string]bool{capImage: true},
+		grants: []types.CapabilityGrant{grant(types.CapabilitySubjectAll, "", capImage, digestBothRef, types.CapabilityAllow)},
+	}, false)
+	member := memberCtx(nil)
+	seed := workspaceSeed{imageOpen: true, imageOwner: "member-sub"}
+	imageRefusal := func(r *runRefusal) bool {
+		return r != nil && r.decision != nil && r.decision.Reason == authz.ReasonBYOIUser && r.decision.Target == "runs.image"
+	}
+	// What the same request with no image meets after the image checks: an admitted image must end there, and
+	// nowhere else.
+	_, base := s.runRequestGovernance(governReq(member), createRunRequest{})
+	asWithoutImage := func(r *runRefusal) bool {
+		if r == nil || base == nil {
+			return r == base
+		}
+		return r.status == base.status && r.body.Reason == base.body.Reason && r.body.Error == base.body.Error
+	}
+	ready := types.BaseImageEntry{ID: uuid.New(), Kind: types.BaseImageKindPrewrapped, Image: digestPinnedRef,
+		Check: &types.BaseImageCheck{Status: types.BaseImageCheckReady, AcceptedArches: []string{"amd64"}}}
+	savedAs := func(image string) string {
+		st := &prewrapAttachStore{prewrapDigestStore: prewrapDigestStore{rows: []types.BaseImageEntry{ready}}}
+		_, id, err := New(baseTestConfig(newHarness(t), st)).upsertAndAttach(httptest.NewRequest(http.MethodPost, "/", nil), nil,
+			&types.WorkspaceBaseImage{Kind: "registry", Image: image}, nil)
+		switch {
+		case err != nil:
+			t.Fatalf("saving a workspace with %s: %v", image, err)
+		case id != nil && *id == ready.ID:
+			return ready.Image
+		case len(st.upserted) == 1:
+			return st.upserted[0].Image
+		}
+		t.Fatalf("saving a workspace with %s attached nothing: %+v", image, st.upserted)
+		return ""
+	}
+	for image, admitted := range map[string]bool{digestBothRef: true, digestPinnedRef: false} {
+		if granted, err := s.capGranted(member, capImage, image); err != nil || granted != admitted {
+			t.Errorf("image grant for %s = %v, %v; want %v", image, granted, err, admitted)
+		}
+		_, refusal := s.runRequestGovernance(governReq(member), createRunRequest{Image: image})
+		if admitted && !asWithoutImage(refusal) || !admitted && !imageRefusal(refusal) {
+			t.Errorf("explicit run of %s: refusal %+v (without an image: %+v), want admitted %v", image, refusal, base, admitted)
+		}
+		saved := savedAs(image)
+		if ref := s.seededImageRefusal(governReq(member), seed, saved); (ref == nil) != admitted || (ref != nil && !imageRefusal(ref)) {
+			t.Errorf("launch of a workspace saved with %s (read back as %s): refusal %+v, want admitted %v", image, saved, ref, admitted)
+		}
 	}
 }
 

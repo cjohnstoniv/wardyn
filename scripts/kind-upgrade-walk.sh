@@ -601,6 +601,8 @@ code=$(audit "action=secret.read&outcome=failure&limit=500")
 # It runs from a Ready tip (the secretFiles revision) so that "not Ready" can
 # only be v${FROM_VERSION}'s own doing, and it also proves the rollback applied.
 step "helm rollback to v${FROM_VERSION}: its rollout must not become Ready"
+tip_revision="$(helm status "${RELEASE}" --namespace "${NS}" -o json | jq -r '.version')"
+[[ "${tip_revision}" =~ ^[0-9]+$ ]] || die "could not read the secretFiles revision of ${RELEASE}"
 helm rollback "${RELEASE}" 1 --namespace "${NS}" --wait --timeout 120s >"${WORK}/rollback.log" 2>&1
 rollback_helm_rc=$?
 rb_image="ghcr.io/cjohnstoniv/wardynd:${FROM_VERSION}"
@@ -642,9 +644,14 @@ done
   || fail "expected v${FROM_VERSION}'s rollout to stay not-Ready against the converted store (Ready=${rollback_ready}, pod=${rb_pod:-<none>})"
 
 # After the rollback, so that the crash-looping wrong-key tip pod cannot stand
-# in for the v${FROM_VERSION} pod above. This upgrades the rolled-back release
-# to tip again, with a Secret that holds some other age key.
+# in for the v${FROM_VERSION} pod above. The release first goes back to its
+# secretFiles revision: Helm 3 diffs an upgrade against the last DEPLOYED
+# revision, not the failed rollback, so an upgrade straight from here would keep
+# v${FROM_VERSION}'s WARDYN_PG_DSN beside WARDYN_PG_DSN_FILE and the pod would
+# refuse boot over that instead. Then it upgrades with some other age key.
 step "negative: an age-key file holding a DIFFERENT key must refuse boot and leave the store alone (#720)"
+helm rollback "${RELEASE}" "${tip_revision}" --namespace "${NS}" --wait --timeout 180s >"${WORK}/rollback-tip.log" 2>&1 \
+  || { cat "${WORK}/rollback-tip.log" >&2; die "helm rollback to the secretFiles revision ${tip_revision} failed"; }
 WRONG_KEY="$(docker run --rm "${TIP_IMAGE}" -gen-age-key)"
 [[ "${WRONG_KEY}" == AGE-SECRET-KEY-* && "${WRONG_KEY}" != "${AGE_KEY}" ]] || die "could not mint a second, different age key"
 kubectl -n "${NS}" create secret generic wardyn-wrong-age-key --from-literal=age-key="${WRONG_KEY}" >/dev/null

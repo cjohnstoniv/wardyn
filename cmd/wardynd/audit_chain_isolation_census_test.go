@@ -82,6 +82,12 @@ var auditWriterPins = map[string]string{
 // act; the alternative — an unlisted bare Begin — is what shipped the false
 // claim in the first place.
 var declaredNonAuditTx = map[string]string{
+	"internal/recording/pgstore.go:underSavepoint": "a savepoint inside the caller's transaction (Begin on a pgx.Tx), " +
+		"not a transaction of its own: the outer one is PGStore.runTx, pinned to READ COMMITTED. It runs only the stored " +
+		"part's length read and byte compare, which read recordings and write nothing, audit_events included",
+	"internal/store/egress_list_sources.go:PG.ReadEgressListsSnapshot": "reads the organisation's egress lists, their " +
+		"sources and versions from one READ ONLY repeatable-read snapshot, so the merged list is one instant. Postgres " +
+		"refuses any write in it, audit_events included",
 	"internal/store/model_usage.go:PG.RunModelUsage": "reads a run's usage groups, reasons and url templates from one READ ONLY " +
 		"repeatable-read snapshot, so the three describe one instant. Postgres refuses any write in it, audit_events included",
 	"internal/store/auditchain.go:PG.VerifyAuditChain": "the verify sweep: one READ ONLY repeatable-read snapshot, so the " +

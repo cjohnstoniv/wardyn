@@ -4,7 +4,8 @@
 # Stage 2: node:24-trixie-slim installs Codex CLI plus OS utilities.
 #
 # IMAGE CONTRACT (all agent images must satisfy these — see deploy/images/README.md):
-#   - NO ENTRYPOINT: the Wardyn docker driver sets Cmd=["sleep","infinity"].
+#   - NO ENTRYPOINT: the Wardyn drivers set only the Cmd (`agent-run --idle` for an
+#     interactive run, an idle script otherwise).
 #   - /usr/local/bin/agent-run "<task>": runs one agent task non-interactively.
 #   - /usr/local/bin/wardyn-rec: session recorder.
 #   - /usr/local/bin/wardyn-git-helper: git credential helper.
@@ -36,7 +37,7 @@
 # An ordinary and a release build leave it empty and download as before.
 FROM scratch AS gomodcache
 
-FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS builder
 
 WORKDIR /build
 
@@ -188,9 +189,6 @@ ENV NODE_EXTRA_CA_CERTS=/corp-ca/node-extra-ca.pem
 # the build fails loudly if native is selected without a staged binary rather than
 # guessing a URL. See docs/adoption/corp-image-authoring.md "Native-binary agent installs".
 ARG NPM_REGISTRY=
-ARG HTTP_PROXY=
-ARG HTTPS_PROXY=
-ARG NO_PROXY=
 ARG CODEX_INSTALL=npm
 # CODEX_VERSION is a PINNED exact version, exactly like CLAUDE_CODE_VERSION in
 # the claude-code sibling and AWS_CLI_VERSION in aws-sso. This image IS
@@ -233,8 +231,8 @@ RUN set -eu; \
         echo "installed host-staged native codex"; \
     else \
         if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi; \
-        if [ -n "$HTTP_PROXY" ]; then npm config set proxy "$HTTP_PROXY"; fi; \
-        if [ -n "$HTTPS_PROXY" ]; then npm config set https-proxy "$HTTPS_PROXY"; fi; \
+        if [ -n "${HTTP_PROXY:-}" ]; then npm config set proxy "${HTTP_PROXY:-}"; fi; \
+        if [ -n "${HTTPS_PROXY:-}" ]; then npm config set https-proxy "${HTTPS_PROXY:-}"; fi; \
         for i in 1 2 3; do \
             t0=$(date +%s); \
             timeout -k 10 180 npm install -g "@openai/codex@$CODEX_VERSION" --loglevel=http \
@@ -441,8 +439,8 @@ WORKDIR /home/agent/work
 USER agent
 
 # The node:24-trixie-slim base image sets ENTRYPOINT ["docker-entrypoint.sh"].
-# MUST be cleared: the Wardyn docker driver sets Cmd=["sleep","infinity"] at
-# container create and launches the agent via Exec.  An ENTRYPOINT here would
+# MUST be cleared: the Wardyn drivers set the Cmd (`agent-run --idle` or an idle
+# script) at container create and launch the agent via Exec.  An ENTRYPOINT here would
 # wrap the driver-supplied Cmd, causing the sandbox to tear down immediately.
 ENTRYPOINT []
 CMD []

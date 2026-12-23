@@ -168,7 +168,7 @@ func (s *Server) resolvePlacement(ctx context.Context, in placementInput) (_ run
 	// start. When no runner of any kind has room, the run waits in the pool's queue, whatever the pool's
 	// own cap (every pool can queue).
 	capped := row.Pool.Limits != nil && row.Pool.Limits.MaxConcurrentRuns != nil
-	demand, refusal := s.placementDemand(ctx, f)
+	demand, refusal := s.placementDemand(ctx, f, targets)
 	if refusal != nil {
 		return runPlacement{}, refusal
 	}
@@ -177,7 +177,8 @@ func (s *Server) resolvePlacement(ctx context.Context, in placementInput) (_ run
 	if demand.requireRecording, refusal = s.poolRecordingDemand(org, row.Pool); refusal != nil {
 		return runPlacement{}, refusal
 	}
-	demand.requireRecording = runnerRecordingDemand(demand.requireRecording, types.MachineKind(f.req.MachineKind))
+	// An adopted run asks its runner for no recording: stepPodAdoption refuses it under any requirement, saying why.
+	demand.requireRecording = runnerRecordingDemand(demand.requireRecording, types.MachineKind(f.req.MachineKind)) && !isAdoptedRun(*f.req)
 	offered, offers, refusal := s.offerKinds(ctx, f, row.Pool, kinds, demand)
 	if refusal != nil {
 		return runPlacement{}, refusal
@@ -341,7 +342,8 @@ func (s *Server) offerKinds(ctx context.Context, f placementInput, pool types.Ru
 // runner alone and never the remote-hosted kind (placedDriveKinds). Any other run with drives keeps only the remote-hosted
 // kind when the pool has it, as no other drive mounts on a person's own runner (a pin naming that runner is refused, not dropped); with none it stays on the person's own runners for
 // the drive step to refuse. A waiting run the local-eligibility step refused on the person's own runners
-// (noLocal) keeps only the remote-hosted kind the same way. A macOS VM run never keeps the remote-hosted
+// (noLocal) keeps only the remote-hosted kind the same way, and so does an adopted run, whose pod only this
+// server's own cluster can hold (stepPodAdoption refuses it on a runner). A macOS VM run never keeps the remote-hosted
 // kind, so neither rule moves it off the person's own Macs. A kind the pool has no runner of is the kind
 // mismatch, and a pool whose every kind is denied is the deny sentence for the first of them. A run whose
 // workspace folders are bound to one runner keeps that runner alone (boundFolderTargets).
@@ -392,7 +394,7 @@ func (s *Server) kindTargets(ctx context.Context, f placementInput, pool types.R
 		kinds[types.PlacementLocal] = on
 		return kinds, nil
 	}
-	if _, remote := kinds[types.PlacementRemote]; remote && (f.drives || f.noLocal) {
+	if _, remote := kinds[types.PlacementRemote]; remote && (f.drives || f.noLocal || isAdoptedRun(*f.req)) {
 		// A pin names the person's own runner, which this run cannot use: say so, never route it elsewhere.
 		if pin := f.req.RunnerID; pin != "" && slices.ContainsFunc(kinds[types.PlacementLocal], func(t poolTarget) bool { return t.id == pin }) {
 			why := "it carries a drive, and no drive mounts on your own runner"
@@ -429,17 +431,6 @@ func keepGPUExecutors(f placementInput, kinds map[types.Placement][]poolTarget) 
 	}
 }
 
-// targetsOn is the targets that are runner, none when runner is nil.
-func targetsOn(targets []poolTarget, runner *uuid.UUID) []poolTarget {
-	var out []poolTarget
-	for _, t := range targets {
-		if runner != nil && t.runnerID != nil && *t.runnerID == *runner {
-			out = append(out, t)
-		}
-	}
-	return out
-}
-
 // kindOrder is the order the pool offers its kinds in: the person's own runners first, which spend no
 // shared capacity, then the remote-hosted ones.
 var kindOrder = []types.Placement{types.PlacementLocal, types.PlacementRemote}
@@ -472,7 +463,12 @@ func (s *Server) offerKind(ctx context.Context, f placementInput, pool types.Run
 		requestDisk = f.req.Resources.DiskMiB
 	}
 	ask := types.RunnerAmounts{CPUMillis: int64(f.ask.CPUMillis), MemoryMiB: int64(f.ask.MemoryMiB), DiskMiB: int64(cmp.Or(requestDisk, f.policyDiskMiB))}
-	fit, _ := eligibleTargets(targets, demand)
+	// A full runner sizes the run too: the run waits for it at the size it takes there, so a run that would
+	// fit once a slot frees is never sized past every candidate's per-run limit and refused for that.
+	// runnerSource still prefers a runner with room.
+	sizing := demand
+	sizing.holdRunnerCapacity = false
+	fit, _ := eligibleTargets(targets, sizing)
 	// A promoted run's start is sized by the runner its promotion found room on, the size the promotion
 	// admitted it at, so the start and the promotion agree.
 	source := f.req.RunnerID

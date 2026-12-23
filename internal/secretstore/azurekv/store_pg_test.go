@@ -10,12 +10,16 @@ package azurekv
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"hash/crc32"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -86,6 +90,269 @@ func kekID(t *testing.T, pool *pgxpool.Pool, owner, name string) string {
 		t.Fatal(err)
 	}
 	return id
+}
+
+// pinnedVersion is the version id the row's last save pinned ("" for none).
+func pinnedVersion(t *testing.T, pool *pgxpool.Pool, owner, name string) string {
+	t.Helper()
+	var pin string
+	if err := pool.QueryRow(t.Context(), `SELECT COALESCE(pinned_version, '') FROM secrets WHERE owned_by=$1 AND name=$2`, owner, name).Scan(&pin); err != nil {
+		t.Fatal(err)
+	}
+	return pin
+}
+
+// kekObject is the ref an older release reads for the row: kek_id without its
+// store prefix, which never carries a pin.
+func kekObject(t *testing.T, pool *pgxpool.Pool, owner, name string) string {
+	t.Helper()
+	return strings.TrimPrefix(kekID(t, pool, owner, name), Name+":")
+}
+
+// pinnedRef is the ref a reader opens for the row: its object and its pin.
+func pinnedRef(t *testing.T, pool *pgxpool.Pool, owner, name string) string {
+	t.Helper()
+	return kekObject(t, pool, owner, name) + "@" + pinnedVersion(t, pool, owner, name)
+}
+
+// secretOf is the Key Vault secret name the row's kek_id names.
+func secretOf(t *testing.T, ext *Store, pool *pgxpool.Pool, owner, name string) string {
+	t.Helper()
+	sn, _, _, err := ext.parse(owner, name, kekObject(t, pool, owner, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sn
+}
+
+// enabledIDs are the enabled version ids of secret sn, in creation order.
+func enabledIDs(f *fakeKV, sn string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var ids []string
+	if s := f.secrets[sn]; s != nil {
+		for _, v := range s.versions {
+			if v.enabled {
+				ids = append(ids, v.id)
+			}
+		}
+	}
+	return ids
+}
+
+// calledWith returns the vault calls ("<METHOD> <path>") that start with prefix.
+func calledWith(f *fakeKV, prefix string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, c := range f.calls {
+		if strings.HasPrefix(c, prefix) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func putOK(t *testing.T, s secretstore.Store, name, value string) {
+	t.Helper()
+	if err := s.Put(t.Context(), name, []byte(value)); err != nil {
+		t.Fatalf("Put %s=%q: %v", name, value, err)
+	}
+}
+
+func getOK(t *testing.T, s secretstore.Store, name, want string) {
+	t.Helper()
+	if v, err := s.Get(t.Context(), name); err != nil || string(v) != want {
+		t.Fatalf("Get %s = (%q, %v); want %q", name, v, err, want)
+	}
+}
+
+// holder holds vault calls before the vault acts on them, until release.
+type holder struct {
+	reached, resume chan struct{}
+	first, once     sync.Once
+	n               atomic.Int32
+	max             int32
+}
+
+// holdCalls holds each of the first max vault calls that match accepts (every
+// one when max is 0), as the vault receives it. Its release runs at cleanup, so
+// a held call never outlives the fake.
+func holdCalls(t *testing.T, f *fakeKV, max int, match func(*http.Request) bool) *holder {
+	t.Helper()
+	h := &holder{reached: make(chan struct{}), resume: make(chan struct{}), max: int32(max)}
+	t.Cleanup(h.release)
+	f.mu.Lock()
+	f.before = func(r *http.Request) {
+		if !match(r) {
+			return
+		}
+		if n := h.n.Add(1); h.max > 0 && n > h.max {
+			return
+		}
+		h.first.Do(func() { close(h.reached) })
+		<-h.resume
+	}
+	f.mu.Unlock()
+	return h
+}
+
+func (h *holder) release() { h.once.Do(func() { close(h.resume) }) }
+
+// wait returns once a call is held.
+func (h *holder) wait(t *testing.T) {
+	t.Helper()
+	select {
+	case <-h.reached:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no vault call reached the hold")
+	}
+}
+
+// getLatest matches a read of the newest version of secret sn; getVersion, a
+// read of one version of it.
+func getLatest(sn string) func(*http.Request) bool {
+	return func(r *http.Request) bool {
+		return r.Method == http.MethodGet && strings.TrimSuffix(r.URL.Path, "/") == "/secrets/"+sn
+	}
+}
+
+func getVersion(sn, version string) func(*http.Request) bool {
+	return func(r *http.Request) bool {
+		return r.Method == http.MethodGet && r.URL.Path == "/secrets/"+sn+"/"+version
+	}
+}
+
+// writeOf matches a write of value (any secret).
+func writeOf(value string) func(*http.Request) bool {
+	want := `"value":"` + base64.StdEncoding.EncodeToString([]byte(value)) + `"`
+	return func(r *http.Request) bool {
+		if r.Method != http.MethodPut || !strings.HasPrefix(r.URL.Path, "/secrets/") {
+			return false
+		}
+		b, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(b)) // the vault reads it next
+		return strings.Contains(string(b), want)
+	}
+}
+
+// rowTransactionEnded fails the test when a transaction still holds the row's
+// lock: a vault call that comes while one is open could be held up by it.
+func rowTransactionEnded(t *testing.T, pool *pgxpool.Pool, owner, name string) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `SELECT 1 FROM secrets WHERE owned_by=$1 AND name=$2 FOR UPDATE NOWAIT`, owner, name); err != nil {
+		t.Errorf("the row %s/%s is locked as the vault call arrives: %v", owner, name, err)
+	}
+}
+
+// refuseRows makes the database refuse every write of a row whose name matches
+// the LIKE pattern, until dropRefusal.
+func refuseRows(t *testing.T, pool *pgxpool.Pool, like string) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `
+		CREATE FUNCTION refuse_row() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'row refused'; END $$;
+		CREATE TRIGGER refuse_row BEFORE INSERT OR UPDATE ON secrets FOR EACH ROW WHEN (NEW.name LIKE '`+like+`') EXECUTE FUNCTION refuse_row();`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func dropRefusal(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `DROP TRIGGER refuse_row ON secrets`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// olderWriterUpsert is the row write an earlier release made after it wrote a
+// version: it points kek_id at ref (no pin) and takes a new revision.
+func olderWriterUpsert(t *testing.T, pool *pgxpool.Pool, owner, name, ref string) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `
+		INSERT INTO secrets (owned_by, name, enc_version, kek_id, wrapped_dek, ciphertext) VALUES ($1, $2, 2, $3, ''::bytea, ''::bytea)
+		ON CONFLICT (owned_by, name) DO UPDATE
+			SET enc_version=2, kek_id=$3, wrapped_dek=''::bytea, ciphertext=''::bytea, updated_at=now(), value_rev=DEFAULT`,
+		owner, name, Name+":"+ref); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// holdAdvisory takes an advisory lock on its own connection until release.
+// The connection is held by a goroutine of its own, so the test goroutine can
+// still use the pool under WARDYN_TEST_POOL_GUARD.
+func holdAdvisory(t *testing.T, pool *pgxpool.Pool, class, key int32) (release func()) {
+	t.Helper()
+	held, done, ended := make(chan error, 1), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		conn, err := pool.Acquire(context.Background())
+		if err != nil {
+			held <- err
+			return
+		}
+		defer conn.Release()
+		if _, err := conn.Exec(context.Background(), `SELECT pg_advisory_lock($1, $2)`, class, key); err != nil {
+			held <- err
+			return
+		}
+		held <- nil
+		<-done
+		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1, $2)`, class, key)
+	}()
+	if err := <-held; err != nil {
+		t.Fatal(err)
+	}
+	release = sync.OnceFunc(func() { close(done); <-ended })
+	t.Cleanup(release)
+	return release
+}
+
+// holdRowLock holds the store-mode row lock of (owner, name), as a Put does.
+func holdRowLock(t *testing.T, pool *pgxpool.Pool, owner, name string) (release func()) {
+	t.Helper()
+	return holdAdvisory(t, pool, db.SecretRowLockClass, int32(crc32.ChecksumIEEE([]byte(owner+"\x00"+name))))
+}
+
+// waitAdvisoryHeld waits up to bound for a session to hold the two-key
+// advisory lock (class, key). A lock that never shows is logged, not failed:
+// the caller then goes on as it would have without the wait.
+func waitAdvisoryHeld(t *testing.T, pool *pgxpool.Pool, class, key int32, bound time.Duration) {
+	t.Helper()
+	for deadline := time.Now().Add(bound); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		var n int
+		if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND granted AND objsubid=2 AND classid::int8=$1 AND objid::int8=$2
+			AND database=(SELECT oid FROM pg_database WHERE datname=current_database())`, int64(class), int64(key)).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n > 0 {
+			return
+		}
+	}
+	t.Logf("no session held the advisory lock (%d, %d) within %v", class, key, bound)
+}
+
+// waitRowLockWaiters returns once n sessions wait on row locks.
+func waitRowLockWaiters(t *testing.T, pool *pgxpool.Pool, n int) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		var waiting int
+		if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND objsubid=2 AND classid::int8=$1 AND NOT granted
+			AND database=(SELECT oid FROM pg_database WHERE datname=current_database())`, int64(db.SecretRowLockClass)).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting >= n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d sessions wait on row locks; want %d", waiting, n)
+		}
+	}
+}
+
+// versionedExternal is what a store-mode test wraps: an External that is also
+// Versioned, so the row store takes its versioned path through the wrapper.
+type versionedExternal interface {
+	secretstore.External
+	secretstore.Versioned
 }
 
 func TestAzureKV_Conformance(t *testing.T) {
@@ -186,7 +453,8 @@ func TestStoreMode_RolloverRemovesTheOldGeneration(t *testing.T) {
 
 // Two Puts for one row from two replicas are serialised on the row's lock:
 // the second reaches Key Vault only after the first has written its row, so
-// their writes and disables never interleave.
+// their writes and disables never interleave. Afterwards one version is
+// enabled, the row's pin.
 func TestStoreMode_PutsForOneRowAreSerialised(t *testing.T) {
 	pool := throwawayDB(t)
 	f := newFakeKV(t)
@@ -239,42 +507,72 @@ func TestStoreMode_PutsForOneRowAreSerialised(t *testing.T) {
 	if v, err := b.Get(ctx, "k"); err != nil || string(v) != "b" {
 		t.Fatalf("Get = (%q, %v); want the later Put's value", v, err)
 	}
-	sn, _, _, _ := ext.parse("", "k", strings.TrimPrefix(kekID(t, pool, "", "k"), "azurekv:"))
+	sn := secretOf(t, ext, pool, "", "k")
 	if enabled, total := f.liveVersions(sn); enabled != 1 || total != 3 {
 		t.Fatalf("versions: %d enabled of %d; want 1 of 3", enabled, total)
 	}
+	// The one enabled version is the one the row pins.
+	if ids, pin := enabledIDs(f, sn), pinnedVersion(t, pool, "", "k"); !slices.Equal(ids, []string{pin}) {
+		t.Fatalf("enabled versions %v; want only the pin %q", ids, pin)
+	}
 }
 
-// Rule 18 with versions: a row that cannot be written removes a NEW name's
-// value, but never the name the row already points to (that would delete the
-// credential the row still reads).
-func TestStoreMode_RowFailureNeverDeletesTheRowsOwnName(t *testing.T) {
+// Rule 18 with versions: a save whose row cannot be written disables only the
+// version it wrote, never anything the row reads, and deletes nothing: the
+// version was never pinned, so no row reads it.
+func TestStoreMode_ARowFailureDisablesOnlyItsOwnVersion(t *testing.T) {
 	pool := throwawayDB(t)
 	f := newFakeKV(t)
-	s := storeMode(t, pool, newFakeStore(t, f), nil)
+	ext := newFakeStore(t, f)
+	s := storeMode(t, pool, ext, nil)
 	ctx := t.Context()
-	if err := s.Put(ctx, "boom", []byte("first")); err != nil {
+	putOK(t, s, "boom", "first")
+	sn := secretOf(t, ext, pool, "", "boom")
+	obj, pin := kekObject(t, pool, "", "boom"), pinnedVersion(t, pool, "", "boom")
+	rev0, err := s.Revision(ctx, "boom")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `
-		CREATE FUNCTION refuse_boom() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'row refused'; END $$;
-		CREATE TRIGGER refuse_boom BEFORE INSERT OR UPDATE ON secrets FOR EACH ROW WHEN (NEW.name LIKE 'boom%') EXECUTE FUNCTION refuse_boom();`); err != nil {
-		t.Fatal(err)
+	refuseRows(t, pool, "boom%")
+	err = s.Put(ctx, "boom", []byte("second"))
+	if !errors.Is(err, secretstore.ErrRowNotWritten) || !strings.Contains(err.Error(), "not promoted") || !strings.Contains(err.Error(), "it was disabled") {
+		t.Fatalf("Put on an existing row with the row refused = %v; want ErrRowNotWritten saying the version was not promoted, and was disabled", err)
 	}
-	if err := s.Put(ctx, "boom", []byte("second")); !errors.Is(err, secretstore.ErrRowNotWritten) || !strings.Contains(err.Error(), "is live") || strings.Contains(err.Error(), "removed again") {
-		t.Fatalf("Put on an existing row with the row refused = %v; want ErrRowNotWritten saying the value is live, removing nothing", err)
+	getOK(t, s, "boom", "first")
+	if rev1, err := s.Revision(ctx, "boom"); err != nil || rev1 != rev0 {
+		t.Fatalf("Revision after the refused save = (%q, %v); want %q", rev1, err, rev0)
 	}
-	if v, err := s.Get(ctx, "boom"); err != nil || string(v) != "second" {
-		t.Fatalf("Get after the failed row update = (%q, %v); want the value the name now holds", v, err)
+	if kekObject(t, pool, "", "boom") != obj || pinnedVersion(t, pool, "", "boom") != pin {
+		t.Fatal("the refused save moved the row")
 	}
-	if err := s.Put(ctx, "boom-new", []byte("v")); !errors.Is(err, secretstore.ErrRowNotWritten) || !strings.Contains(err.Error(), "removed again") {
-		t.Fatalf("Put of a new row with the row refused = %v; want ErrRowNotWritten, the value removed again", err)
+	if enabled, total := f.liveVersions(sn); enabled != 1 || total != 2 || !slices.Equal(enabledIDs(f, sn), []string{pin}) {
+		t.Fatalf("versions: %d enabled of %d; want the new one disabled and only the pin %q enabled", enabled, total, pin)
 	}
-	secretstorepg.WaitForCleanUps(t.Context())
+
+	// A first save has no row to keep: the name it wrote stays, disabled.
+	err = s.Put(ctx, "boom-new", []byte("v"))
+	if !errors.Is(err, secretstore.ErrRowNotWritten) || !strings.Contains(err.Error(), "not promoted") {
+		t.Fatalf("Put of a new row with the row refused = %v; want ErrRowNotWritten saying the version was not promoted", err)
+	}
+	var rows int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM secrets WHERE name='boom-new'`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("rows named boom-new = (%d, %v); want none", rows, err)
+	}
+	secretstorepg.WaitForCleanUps(ctx)
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	if len(f.secrets) != 1 || len(f.deleted) != 0 {
-		t.Fatalf("%d live, %d deleted names; want only boom's", len(f.secrets), len(f.deleted))
+	var disabled []string
+	for name, sec := range f.secrets {
+		if strings.HasPrefix(name, ext.stem("", "boom-new")+"-g") && len(sec.versions) == 1 && !sec.versions[0].enabled {
+			disabled = append(disabled, name)
+		}
+	}
+	live, soft := len(f.secrets), len(f.deleted)
+	f.mu.Unlock()
+	if len(disabled) != 1 || live != 2 || soft != 0 {
+		t.Fatalf("Key Vault holds %d live names (%d of them boom-new's, disabled), %d deleted; want boom's and one disabled boom-new name, none deleted", live, len(disabled), soft)
+	}
+	if n := f.count("DELETE"); n != 0 {
+		t.Fatalf("%d DELETE calls; want none", n)
 	}
 }
 
@@ -464,12 +762,13 @@ func TestStoreMode_DeleteEverywhereHalfway(t *testing.T) {
 }
 
 // Rule 22: migrate both ways, idempotent, nothing left behind (not even a
-// soft-deleted secret).
+// soft-deleted secret). A move to Key Vault pins each row to the version it
+// wrote, and a move back to local clears the pin.
 func TestMigrate_BothWaysLeavesNothingBehind(t *testing.T) {
 	pool := throwawayDB(t)
 	f := newFakeKV(t)
 	ext := newFakeStore(t, f)
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	ctx := t.Context()
 	local, err := secretstore.New("pg", secretstore.Deps{Pool: pool, AgeIdentity: id, External: ext})
 	if err != nil {
@@ -501,6 +800,10 @@ func TestMigrate_BothWaysLeavesNothingBehind(t *testing.T) {
 		t.Fatalf("Migrate to azurekv = (%d, %v), %d reads; want 3 moved, 3 reads", res.Moved, err, reads)
 	}
 	check(2)
+	var unpinned, pinned int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE pinned_version IS NULL), count(*) FILTER (WHERE pinned_version ~ '^[0-9a-f]{32}$') FROM secrets`).Scan(&unpinned, &pinned); err != nil || unpinned != 0 || pinned != 3 {
+		t.Fatalf("after moving to Key Vault, %d rows have no pin and %d have a version id (%v); want every row pinned", unpinned, pinned, err)
+	}
 	if res, err := lps.Migrate(ctx, Name, count); err != nil || res.Moved != 0 {
 		t.Fatalf("re-run = (%d, %v), want (0, nil)", res.Moved, err)
 	}
@@ -508,11 +811,180 @@ func TestMigrate_BothWaysLeavesNothingBehind(t *testing.T) {
 		t.Fatalf("Migrate to local = (%+v, %v), want 3 moved, none left soft-deleted", res, err)
 	}
 	check(1)
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM secrets WHERE pinned_version IS NOT NULL`).Scan(&pinned); err != nil || pinned != 0 {
+		t.Fatalf("after moving back to local, %d rows keep a pin (%v); want none", pinned, err)
+	}
 	f.mu.Lock()
 	live, soft := len(f.secrets), len(f.deleted)
 	f.mu.Unlock()
 	if live+soft != 0 {
 		t.Fatalf("Key Vault still holds %d live and %d deleted secrets after moving back", live, soft)
+	}
+}
+
+// A save that lands while the migrator opens a row takes the version the
+// migrator meant to read: the open finds it gone, and the migrator reads the
+// row again and moves the value the row names now.
+func TestMigrate_ToLocalFollowsASaveDuringItsOpen(t *testing.T) {
+	pool := throwawayDB(t)
+	f := newFakeKV(t)
+	ext := newFakeStore(t, f)
+	id, _ := age.GenerateHybridIdentity()
+	st := storeMode(t, pool, ext, id)
+	view := st.For("alice")
+	ctx := t.Context()
+	if err := view.Put(ctx, "pat", []byte("v1")); err != nil {
+		t.Fatal(err)
+	}
+	sn, pin := secretOf(t, ext, pool, "alice", "pat"), pinnedVersion(t, pool, "alice", "pat")
+	var fired atomic.Bool
+	match := getVersion(sn, pin)
+	f.mu.Lock()
+	f.before = func(r *http.Request) { // the migrator's read of the first save: another save lands first
+		if match(r) && fired.CompareAndSwap(false, true) {
+			if err := view.Put(ctx, "pat", []byte("v2")); err != nil {
+				t.Errorf("the save during the open: %v", err)
+			}
+		}
+	}
+	f.mu.Unlock()
+	res, err := st.Migrate(ctx, secretstorepg.MigrateLocal, func(string, string) {})
+	if err != nil || res.Moved != 1 || !fired.Load() {
+		t.Fatalf("Migrate to local = (%+v, %v), save during the open %v; want 1 moved, no error", res, err, fired.Load())
+	}
+	var version int16
+	if err := pool.QueryRow(ctx, `SELECT enc_version FROM secrets WHERE owned_by='alice' AND name='pat'`).Scan(&version); err != nil || version != 1 {
+		t.Fatalf("enc_version = (%d, %v), want 1: the row holds the value locally", version, err)
+	}
+	if got, err := view.Get(ctx, "pat"); err != nil || string(got) != "v2" {
+		t.Fatalf("Get after the migration = (%q, %v); want the value saved during the open", got, err)
+	}
+}
+
+// A version the migrator wrote for a row that then does not move (the row
+// changed under it, or its update failed) is disabled, never read by a row and
+// never deleted by name: the write and its duplicates are the only things it
+// touches, and the name it leaves is one `wardynd -reconcile` lists.
+func TestMigrate_AVersionWrittenForARowThatDoesNotMoveIsDisabled(t *testing.T) {
+	setup := func(t *testing.T) (*pgxpool.Pool, *fakeKV, *Store, *secretstorepg.Store) {
+		pool := throwawayDB(t)
+		f := newFakeKV(t)
+		ext := newFakeStore(t, f)
+		base, ticks := time.Now().Truncate(time.Millisecond), new(atomic.Int64)
+		ext.now = func() time.Time { return base.Add(time.Duration(ticks.Add(1)) * time.Millisecond) } // each new generation is a new name
+		ext.rand = func() uint32 { return 0x31337 }
+		id, _ := age.GenerateHybridIdentity()
+		local, err := secretstore.New("pg", secretstore.Deps{Pool: pool, AgeIdentity: id, External: ext})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := local.For("alice").Put(t.Context(), "pat", []byte("v1")); err != nil {
+			t.Fatal(err)
+		}
+		return pool, f, ext, local.(*secretstorepg.Store)
+	}
+	// vault reports each name's enabled and total versions.
+	vault := func(f *fakeKV) (names int, enabled []int) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, sec := range f.secrets {
+			n := 0
+			for _, v := range sec.versions {
+				if v.enabled {
+					n++
+				}
+			}
+			enabled = append(enabled, n)
+		}
+		return len(f.secrets), enabled
+	}
+	t.Run("the row changed before the commit", func(t *testing.T) {
+		pool, f, ext, st := setup(t)
+		var fired, disabled atomic.Bool
+		f.mu.Lock()
+		f.before = func(r *http.Request) { // the migrator's write: the row changes before its commit
+			if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/secrets/") && fired.CompareAndSwap(false, true) {
+				if _, err := pool.Exec(t.Context(), `UPDATE secrets SET value_rev=DEFAULT WHERE owned_by='alice' AND name='pat'`); err != nil {
+					t.Errorf("change the row: %v", err)
+				}
+			}
+			if r.Method == http.MethodPatch && disabled.CompareAndSwap(false, true) {
+				rowTransactionEnded(t, pool, "alice", "pat")
+			}
+		}
+		f.mu.Unlock()
+		res, err := st.Migrate(t.Context(), Name, func(string, string) {})
+		if err != nil || res.Moved != 1 || !fired.Load() {
+			t.Fatalf("Migrate = (%+v, %v), row changed %v; want the row read again and moved", res, err, fired.Load())
+		}
+		names, enabled := vault(f)
+		slices.Sort(enabled)
+		if names != 2 || !slices.Equal(enabled, []int{0, 1}) {
+			t.Fatalf("Key Vault holds %d names with %v enabled versions; want the first write's name disabled and the second's live", names, enabled)
+		}
+		if ids, pin := enabledIDs(f, secretOf(t, ext, pool, "alice", "pat")), pinnedVersion(t, pool, "alice", "pat"); !slices.Equal(ids, []string{pin}) {
+			t.Fatalf("enabled versions %v; want only the row's pin %q", ids, pin)
+		}
+		if n := f.count("DELETE"); n != 0 {
+			t.Fatalf("%d DELETE calls; want none", n)
+		}
+	})
+	t.Run("the row's update fails", func(t *testing.T) {
+		pool, f, _, st := setup(t)
+		// No row-lock probe here: the refused update aborts its transaction, which releases the
+		// row's lock before the disable call, so a NOWAIT probe could not fail.
+		refuseRows(t, pool, "pat")
+		if res, err := st.Migrate(t.Context(), Name, func(string, string) {}); err == nil {
+			t.Fatalf("Migrate with the row's update refused = (%+v, nil); want an abort", res)
+		}
+		var version int16
+		if err := pool.QueryRow(t.Context(), `SELECT enc_version FROM secrets WHERE owned_by='alice' AND name='pat'`).Scan(&version); err != nil || version != 1 || pinnedVersion(t, pool, "alice", "pat") != "" {
+			t.Fatalf("row after the refused move = (version %d, %v); want it local and unpinned", version, err)
+		}
+		if names, enabled := vault(f); names != 1 || !slices.Equal(enabled, []int{0}) {
+			t.Fatalf("Key Vault holds %d names with %v enabled versions; want the one write, disabled", names, enabled)
+		}
+		if n := f.count("DELETE"); n != 0 {
+			t.Fatalf("%d DELETE calls; want none", n)
+		}
+	})
+}
+
+// hidesVersioned shows only External's methods, as a store that does not pin
+// versions would, though what it wraps hands back pinned refs.
+type hidesVersioned struct{ secretstore.External }
+
+// A store that is not Versioned cannot return a ref that names a version: the
+// migrator refuses the write, the row stays where it was, and the value it
+// wrote (reached by no row) is removed again.
+func TestMigrate_ANonVersionedStoreCannotReturnAPinnedRef(t *testing.T) {
+	pool := throwawayDB(t)
+	f := newFakeKV(t)
+	id, _ := age.GenerateHybridIdentity()
+	ctx := t.Context()
+	local, err := secretstore.New("pg", secretstore.Deps{Pool: pool, AgeIdentity: id, External: hidesVersioned{newFakeStore(t, f)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := local.For("alice").Put(ctx, "pat", []byte("v1")); err != nil {
+		t.Fatal(err)
+	}
+	res, err := local.(*secretstorepg.Store).Migrate(ctx, Name, func(string, string) {})
+	if err == nil || !strings.Contains(err.Error(), "names a version") {
+		t.Fatalf("Migrate = (%+v, %v); want an abort saying the store returned a ref that names a version", res, err)
+	}
+	var version int16
+	if err := pool.QueryRow(ctx, `SELECT enc_version FROM secrets WHERE owned_by='alice' AND name='pat'`).Scan(&version); err != nil || version != 1 || pinnedVersion(t, pool, "alice", "pat") != "" {
+		t.Fatalf("row after the refusal = (version %d, %v); want it local and unpinned", version, err)
+	}
+	if got, err := local.For("alice").Get(ctx, "pat"); err != nil || string(got) != "v1" {
+		t.Fatalf("Get = (%q, %v); want v1 from the local row", got, err)
+	}
+	f.mu.Lock()
+	live := len(f.secrets)
+	f.mu.Unlock()
+	if live != 0 {
+		t.Fatalf("Key Vault holds %d live names; want the value the refused write left removed again", live)
 	}
 }
 
@@ -522,7 +994,7 @@ func TestMigrate_AnUnconfirmedWriteLeavesTheLocalRowAlone(t *testing.T) {
 	pool := throwawayDB(t)
 	f := newFakeKV(t)
 	ext := newFakeStore(t, f)
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	ctx := t.Context()
 	local, err := secretstore.New("pg", secretstore.Deps{Pool: pool, AgeIdentity: id, External: ext})
 	if err != nil {
@@ -563,7 +1035,7 @@ func TestMigrate_ToLocalWithPurgeWithheldReportsWhatItLeft(t *testing.T) {
 	f := newFakeKV(t)
 	f.purgeForbidden = true
 	ext := newFakeStore(t, f)
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	ctx := t.Context()
 	local, err := secretstore.New("pg", secretstore.Deps{Pool: pool, AgeIdentity: id, External: ext})
 	if err != nil {
@@ -603,10 +1075,11 @@ func TestReconcile_AForgedPointerDoesNotHideAnOrphan(t *testing.T) {
 	if err := s.For("alice").Put(ctx, "pat", []byte("v")); err != nil {
 		t.Fatal(err)
 	}
-	bobRef, err := ext.Put(ctx, "bob", "orphan", "", []byte("v"), false)
+	pinnedBobRef, err := ext.Put(ctx, "bob", "orphan", "", []byte("v"), false)
 	if err != nil {
 		t.Fatal(err)
 	}
+	bobRef, _ := secretstore.SplitVersion(pinnedBobRef) // kek_id never carries a pin
 	if _, err := pool.Exec(ctx, `UPDATE secrets SET kek_id=$1 WHERE owned_by='alice' AND name='pat'`, Name+":"+bobRef); err != nil {
 		t.Fatal(err)
 	}
@@ -719,13 +1192,13 @@ func TestStoreMode_EraseAndSweepSayWhatTheVaultKept(t *testing.T) {
 // deleteBarrier holds a store-mode delete right after its external delete
 // succeeds, until release: the window a concurrent Put must not land in.
 type deleteBarrier struct {
-	secretstore.External
+	versionedExternal
 	deleted, resume chan struct{}
 	hit, once       sync.Once
 }
 
 func (b *deleteBarrier) Delete(ctx context.Context, owner, name, ref string) error {
-	if err := b.External.Delete(ctx, owner, name, ref); err != nil {
+	if err := b.versionedExternal.Delete(ctx, owner, name, ref); err != nil {
 		return err
 	}
 	b.hit.Do(func() { close(b.deleted) })
@@ -783,7 +1256,7 @@ func waitOnRowLock(t *testing.T, pool *pgxpool.Pool) {
 // holdBeforeDelete holds an external delete BEFORE it runs, until release: the
 // window in which a migration's old copy still exists and its lock is held.
 type holdBeforeDelete struct {
-	secretstore.External
+	versionedExternal
 	reached, resume chan struct{}
 	hit, once       sync.Once
 }
@@ -795,7 +1268,7 @@ func (b *holdBeforeDelete) Delete(ctx context.Context, owner, name, ref string) 
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	return b.External.Delete(ctx, owner, name, ref)
+	return b.versionedExternal.Delete(ctx, owner, name, ref)
 }
 
 func (b *holdBeforeDelete) release() { b.once.Do(func() { close(b.resume) }) }
@@ -834,9 +1307,9 @@ func TestMigrate_ToLocalNeverLosesAResavedCredential(t *testing.T) {
 	ctx := t.Context()
 	pool := throwawayDB(t)
 	f := newFakeKV(t)
-	barrier := &holdBeforeDelete{External: newFakeStore(t, f), reached: make(chan struct{}), resume: make(chan struct{})}
+	barrier := &holdBeforeDelete{versionedExternal: newFakeStore(t, f), reached: make(chan struct{}), resume: make(chan struct{})}
 	t.Cleanup(barrier.release)
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	st := storeMode(t, pool, barrier, id)
 	view := st.For("alice")
 	if err := view.Put(ctx, "review-key", []byte("v1")); err != nil {
@@ -883,7 +1356,7 @@ func TestMigrate_ToLocalNeverLosesAResavedCredential(t *testing.T) {
 }
 
 // failDelete refuses every external delete.
-type failDelete struct{ secretstore.External }
+type failDelete struct{ versionedExternal }
 
 func (failDelete) Delete(context.Context, string, string, string) error {
 	return errors.New("delete refused")
@@ -895,7 +1368,7 @@ func TestMigrate_ToLocalLeavesAnOrphanNamedWhenTheOldCopyCannotBeRemoved(t *test
 	ctx := t.Context()
 	pool := throwawayDB(t)
 	ext := newFakeStore(t, newFakeKV(t))
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	st := storeMode(t, pool, failDelete{ext}, id)
 	view := st.For("alice")
 	if err := view.Put(ctx, "review-key", []byte("v1")); err != nil {
@@ -925,9 +1398,9 @@ func TestMigrate_ToLocalLeavesAnOrphanNamedWhenTheOldCopyCannotBeRemoved(t *test
 func TestMigrate_ToLocalNeverRefusesAReadInFlight(t *testing.T) {
 	ctx := t.Context()
 	pool := throwawayDB(t)
-	barrier := &deleteBarrier{External: newFakeStore(t, newFakeKV(t)), deleted: make(chan struct{}), resume: make(chan struct{})}
+	barrier := &deleteBarrier{versionedExternal: newFakeStore(t, newFakeKV(t)), deleted: make(chan struct{}), resume: make(chan struct{})}
 	t.Cleanup(barrier.release)
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	st := storeMode(t, pool, barrier, id)
 	view := st.For("alice")
 	if err := view.Put(ctx, "review-key", []byte("v1")); err != nil {
@@ -967,7 +1440,7 @@ func TestStoreMode_DeleteRacesPutWithoutOrphan(t *testing.T) {
 			ctx := t.Context()
 			pool := throwawayDB(t)
 			ext := newFakeStore(t, newFakeKV(t))
-			barrier := &deleteBarrier{External: ext, deleted: make(chan struct{}), resume: make(chan struct{})}
+			barrier := &deleteBarrier{versionedExternal: ext, deleted: make(chan struct{}), resume: make(chan struct{})}
 			t.Cleanup(barrier.release)
 			st := storeMode(t, pool, barrier, nil)
 			view := st.For("alice")
@@ -1050,23 +1523,24 @@ func TestAzureKV_PurgeConformance(t *testing.T) {
 	secretstoretest.RunPurgeConformance(t, func(*testing.T) secretstore.Store { return s }, func(t *testing.T) int { return drift(t, s) })
 }
 
-// A save whose earlier version cannot be disabled still serves the new value:
-// the row must name it and its revision must move, or a writer holding the old
-// revision could still delete the new value.
-func TestStoreMode_DisableFailureAdvancesTheRevision(t *testing.T) {
+// A save whose clean-up fails is still a save: the row names the new version,
+// its revision moves, and the call reports success. The version that stayed
+// enabled is never read through the row, and a later save disables it.
+func TestStoreMode_ACleanUpFailureLeavesTheSaveDone(t *testing.T) {
 	pool := throwawayDB(t)
 	f := newFakeKV(t)
-	s := storeMode(t, pool, newFakeStore(t, f), nil)
+	ext := newFakeStore(t, f)
+	s := storeMode(t, pool, ext, nil)
 	ctx := t.Context()
-	if err := s.Put(ctx, "k", []byte("old")); err != nil {
-		t.Fatal(err)
-	}
+	putOK(t, s, "k", "old")
+	sn := secretOf(t, ext, pool, "", "k")
+	oldPin := pinnedVersion(t, pool, "", "k")
 	rev0, err := s.Revision(ctx, "k")
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.mu.Lock()
-	f.after = func(r *http.Request) { // the PATCH after the new version is refused
+	f.after = func(r *http.Request) { // the call after the new version is written: the disable
 		if r.Method == http.MethodPut {
 			f.mu.Lock()
 			f.force, f.after = []int{http.StatusForbidden}, nil
@@ -1074,60 +1548,821 @@ func TestStoreMode_DisableFailureAdvancesTheRevision(t *testing.T) {
 		}
 	}
 	f.mu.Unlock()
-	if err := s.Put(ctx, "k", []byte("new")); !errors.Is(err, secretstore.ErrRowNotWritten) {
-		t.Fatalf("Put with the disable refused = %v; want ErrRowNotWritten", err)
+	if err := s.Put(ctx, "k", []byte("new")); err != nil {
+		t.Fatalf("Put with the disable refused = %v; want nil: the row is written", err)
 	}
-	if rev1, err := s.Revision(ctx, "k"); err != nil || rev1 == rev0 {
-		t.Fatalf("Revision after the partial save = (%q, %v); want one that differs from %q", rev1, err, rev0)
+	newPin := pinnedVersion(t, pool, "", "k")
+	if rev1, err := s.Revision(ctx, "k"); err != nil || rev1 == rev0 || newPin == oldPin || newPin == "" {
+		t.Fatalf("after the save: Revision (%q, %v) was %q, pin %q was %q; want a new revision and a new pin", rev1, err, rev0, newPin, oldPin)
 	}
-	if v, err := s.Get(ctx, "k"); err != nil || string(v) != "new" {
-		t.Fatalf("Get = (%q, %v); want the new value", v, err)
+	getOK(t, s, "k", "new")
+	if ids := enabledIDs(f, sn); !slices.Equal(ids, []string{oldPin, newPin}) {
+		t.Fatalf("enabled versions %v; want the replaced one left enabled beside the pin", ids)
 	}
 	if err := s.Delete(secretstore.WithIfRevision(ctx, rev0), "k"); !errors.Is(err, secretstore.ErrRevisionChanged) {
 		t.Fatalf("Delete with the old revision = %v; want ErrRevisionChanged", err)
 	}
-	if v, err := s.Get(ctx, "k"); err != nil || string(v) != "new" {
-		t.Fatalf("Get after the refused delete = (%q, %v); want the new value", v, err)
+	getOK(t, s, "k", "new")
+
+	putOK(t, s, "k", "newer")
+	if ids, pin := enabledIDs(f, sn), pinnedVersion(t, pool, "", "k"); !slices.Equal(ids, []string{pin}) {
+		t.Fatalf("after a later save, enabled versions %v; want only the pin %q", ids, pin)
 	}
+	getOK(t, s, "k", "newer")
 }
 
-// The caller's context ending after the vault accepted the new value, while
-// the earlier version is being retired, must not leave the revision behind.
+// A replacement the vault stored but did not confirm (its answer names no
+// version of this secret) is found by the tag the save wrote with it and
+// pinned: the save succeeds, the row names that exact version, and its
+// revision moves, as for any other save.
+func TestStoreMode_UnconfirmedAcknowledgmentAdvancesTheRevision(t *testing.T) {
+	pool := throwawayDB(t)
+	f := newFakeKV(t)
+	ext := newFakeStore(t, f)
+	s := storeMode(t, pool, ext, nil)
+	ctx := t.Context()
+	putOK(t, s, "k", "old")
+	sn := secretOf(t, ext, pool, "", "k")
+	oldPin := pinnedVersion(t, pool, "", "k")
+	rev0, err := s.Revision(ctx, "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.setID = func(_, version string) string { return f.id("secrets", "someone-else", version) }
+	f.mu.Unlock()
+	if err := s.Put(ctx, "k", []byte("new")); err != nil {
+		t.Fatalf("Put with an unconfirmed acknowledgment = %v; want nil: the tag finds the version", err)
+	}
+	newPin := pinnedVersion(t, pool, "", "k")
+	if rev1, err := s.Revision(ctx, "k"); err != nil || rev1 == rev0 || newPin == "" || newPin == oldPin {
+		t.Fatalf("after the save: Revision (%q, %v) was %q, pin %q was %q; want a new revision and a new pin", rev1, err, rev0, newPin, oldPin)
+	}
+	if ids := enabledIDs(f, sn); !slices.Equal(ids, []string{newPin}) {
+		t.Fatalf("enabled versions %v; want only the version the tag found, %q", ids, newPin)
+	}
+	getOK(t, s, "k", "new")
+	if err := s.Delete(secretstore.WithIfRevision(ctx, rev0), "k"); !errors.Is(err, secretstore.ErrRevisionChanged) {
+		t.Fatalf("Delete with the old revision = %v; want ErrRevisionChanged", err)
+	}
+	getOK(t, s, "k", "new")
+}
+
+// cancelAfterPutVersion ends the caller's context as soon as the vault has
+// accepted the new version, before the row is written. Set cancel once the
+// seed save is done.
+type cancelAfterPutVersion struct {
+	versionedExternal
+	t      *testing.T
+	cancel context.CancelFunc
+}
+
+func (c *cancelAfterPutVersion) PutVersion(ctx context.Context, owner, name, prev string, value []byte, createOnly bool) (secretstore.Written, error) {
+	w, err := c.versionedExternal.PutVersion(ctx, owner, name, prev, value, createOnly)
+	if err != nil {
+		c.t.Errorf("PutVersion: %v; the vault must accept the write for this test to mean anything", err)
+		return w, err
+	}
+	if c.cancel != nil {
+		c.cancel()
+	}
+	return w, nil
+}
+
+// The caller's context ending after the vault accepted the new version, before
+// the row is written, must not leave the revision behind: the row write and its
+// clean-up run on their own bound.
 func TestStoreMode_CancelAfterTheVaultAcceptsStillMovesTheRevision(t *testing.T) {
 	pool := throwawayDB(t)
 	f := newFakeKV(t)
-	s := storeMode(t, pool, newFakeStore(t, f), nil)
+	ext := newFakeStore(t, f)
+	wrap := &cancelAfterPutVersion{versionedExternal: ext, t: t}
+	s := storeMode(t, pool, wrap, nil)
 	ctx := t.Context()
-	if err := s.Put(ctx, "k", []byte("old")); err != nil {
-		t.Fatal(err)
-	}
+	putOK(t, s, "k", "old")
+	sn := secretOf(t, ext, pool, "", "k")
 	rev0, err := s.Revision(ctx, "k")
 	if err != nil {
 		t.Fatal(err)
 	}
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	f.mu.Lock()
-	f.after = func(r *http.Request) { // the first PATCH: the PUT's reply has been read
-		if r.Method == http.MethodPatch {
-			f.mu.Lock()
-			f.after = nil
-			f.mu.Unlock()
-			cancel()
-		}
-	}
-	f.mu.Unlock()
+	wrap.cancel = cancel
 	_ = s.Put(cctx, "k", []byte("new")) // any outcome: the checks below are on what the row serves
+	if cctx.Err() == nil {
+		t.Fatal("the caller's context was not cancelled")
+	}
 	if rev1, err := s.Revision(ctx, "k"); err != nil || rev1 == rev0 {
 		t.Fatalf("Revision after the cancelled save = (%q, %v); want one that differs from %q", rev1, err, rev0)
 	}
-	if v, err := s.Get(ctx, "k"); err != nil || string(v) != "new" {
-		t.Fatalf("Get = (%q, %v); want the new value", v, err)
+	getOK(t, s, "k", "new")
+	if ids, pin := enabledIDs(f, sn), pinnedVersion(t, pool, "", "k"); !slices.Equal(ids, []string{pin}) {
+		t.Fatalf("enabled versions %v; want only the pin %q", ids, pin)
 	}
 	if err := s.Delete(secretstore.WithIfRevision(ctx, rev0), "k"); !errors.Is(err, secretstore.ErrRevisionChanged) {
 		t.Fatalf("Delete with the old revision = %v; want ErrRevisionChanged", err)
 	}
-	if v, err := s.Get(ctx, "k"); err != nil || string(v) != "new" {
-		t.Fatalf("Get after the refused delete = (%q, %v); want the new value", v, err)
+	getOK(t, s, "k", "new")
+}
+
+// A write attempt that reaches the vault after its own save failed, and after
+// a later save committed, is never served: the row reads the version the later
+// save pinned, not the newest.
+func TestStoreMode_ALateAttemptAfterALaterSaveIsNeverServed(t *testing.T) {
+	pool := throwawayDB(t)
+	f := newFakeKV(t)
+	ext := newFakeStore(t, f)
+	ext.c.backoff = 10 * time.Millisecond
+	s := storeMode(t, pool, ext, nil)
+	// Only save A runs on the short bound, so every attempt of it times out;
+	// the seed, save B, Check and the reads run on the default one.
+	short := newFakeStore(t, f, func(c *Config) { c.Timeout = 100 * time.Millisecond })
+	short.c.backoff = 10 * time.Millisecond
+	sShort := storeMode(t, pool, short, nil)
+	ctx := t.Context()
+	putOK(t, s, "k", "seed")
+	sn := secretOf(t, ext, pool, "", "k")
+	seedPin := pinnedVersion(t, pool, "", "k")
+	rev0, err := s.Revision(ctx, "k")
+	if err != nil {
+		t.Fatal(err)
 	}
+	h := holdCalls(t, f, 0, writeOf("a")) // every attempt of save A stays at the vault
+	if err := sShort.Put(ctx, "k", []byte("a")); err == nil {
+		t.Fatal("Put with every write attempt held = nil; want a failure")
+	}
+	if rev, pin := mustRevision(t, s, "k"), pinnedVersion(t, pool, "", "k"); rev != rev0 || pin != seedPin {
+		t.Fatalf("after the failed save: revision %q (was %q), pin %q (was %q); want the row unchanged", rev, rev0, pin, seedPin)
+	}
+	putOK(t, s, "k", "b")
+	revB, pinB := mustRevision(t, s, "k"), pinnedVersion(t, pool, "", "k")
+	if pinB == seedPin {
+		t.Fatal("the later save did not pin its own version")
+	}
+	h.release()
+	late := int(h.n.Load())
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, total := f.liveVersions(sn); total == 2+late {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the %d held attempts did not all land", late)
+		}
+	}
+	if late == 0 || len(enabledIDs(f, sn)) != 1+late {
+		t.Fatalf("%d attempts held, enabled versions %v; want the late attempts enabled beside the later save's version", late, enabledIDs(f, sn))
+	}
+	getOK(t, s, "k", "b")
+	if rev := mustRevision(t, s, "k"); rev != revB {
+		t.Fatalf("Revision after the late attempts landed = %q; want the later save's %q", rev, revB)
+	}
+	if err := ext.Check(ctx, "", "k", pinnedRef(t, pool, "", "k")); err != nil {
+		t.Fatalf("Check = %v; want the pinned version to hold", err)
+	}
+	if got := secretOf(t, ext, pool, "", "k"); got != sn {
+		t.Fatalf("Key Vault name %q; want it unchanged, %q (no new generation)", got, sn)
+	}
+}
+
+func mustRevision(t *testing.T, s secretstore.Store, name string) string {
+	t.Helper()
+	rev, err := s.(*secretstorepg.Store).Revision(t.Context(), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rev
+}
+
+// A write whose answer names another secret, and whose resolving listing then
+// fails, fails the save: the version it may have stored is not served before a
+// row names it, and the row is untouched.
+func TestStoreMode_AnUnconfirmedWriteIsNotServedBeforeTheRowNamesIt(t *testing.T) {
+	pool := throwawayDB(t)
+	f := newFakeKV(t)
+	ext := newFakeStore(t, f)
+	ext.c.backoff = 10 * time.Millisecond
+	s := storeMode(t, pool, ext, nil)
+	ctx := t.Context()
+	putOK(t, s, "k", "seed")
+	sn, seedPin := secretOf(t, ext, pool, "", "k"), pinnedVersion(t, pool, "", "k")
+	rev0 := mustRevision(t, s, "k")
+	f.mu.Lock()
+	f.setID = func(_, version string) string { return f.id("secrets", "someone-else", version) }
+	f.after = func(r *http.Request) { // the write is answered; the listing that would resolve it fails on every attempt
+		if r.Method == http.MethodPut {
+			f.mu.Lock()
+			f.force, f.after = []int{503, 503, 503, 503}, nil
+			f.mu.Unlock()
+		}
+	}
+	f.mu.Unlock()
+	err := s.Put(ctx, "k", []byte("new"))
+	f.mu.Lock()
+	f.force, f.setID = nil, nil
+	f.mu.Unlock()
+	if err == nil {
+		t.Fatal("Put with an unconfirmed write and a failing listing = nil; want a failure")
+	}
+	getOK(t, s, "k", "seed")
+	if rev := mustRevision(t, s, "k"); rev != rev0 || pinnedVersion(t, pool, "", "k") != seedPin {
+		t.Fatalf("the failed save moved the row: revision %q (was %q)", rev, rev0)
+	}
+	if ids := enabledIDs(f, sn); len(ids) != 2 || ids[0] != seedPin {
+		t.Fatalf("enabled versions %v; want the seed and the unconfirmed attempt, which no row names", ids)
+	}
+}
+
+// A write whose reply is lost is retried; the version the lost attempt stored
+// is found by its tag and disabled, so one version is enabled when Put returns:
+// the pin.
+func TestStoreMode_ALostReplyLeavesOneEnabledVersion(t *testing.T) {
+	pool := throwawayDB(t)
+	f := newFakeKV(t)
+	ext := newFakeStore(t, f)
+	ext.c.backoff = 10 * time.Millisecond
+	s := storeMode(t, pool, ext, nil)
+	putOK(t, s, "k", "seed")
+	sn := secretOf(t, ext, pool, "", "k")
+	f.mu.Lock()
+	f.loseSetReplies = 1
+	f.mu.Unlock()
+	putOK(t, s, "k", "new")
+	if enabled, total := f.liveVersions(sn); enabled != 1 || total != 3 {
+		t.Fatalf("versions: %d enabled of %d; want 1 of 3 (the seed, the lost attempt, the retry)", enabled, total)
+	}
+	if ids, pin := enabledIDs(f, sn), pinnedVersion(t, pool, "", "k"); !slices.Equal(ids, []string{pin}) {
+		t.Fatalf("enabled versions %v; want only the pin %q", ids, pin)
+	}
+	getOK(t, s, "k", "new")
+}
+
+// kek_id keeps the form every release parses: the object and its count, no
+// pin. A reader of that form reads the newest version, which is the pinned one.
+func TestStoreMode_KekIDKeepsTheFormOlderReleasesRead(t *testing.T) {
+	pool := throwawayDB(t)
+	f := newFakeKV(t)
+	ext := newFakeStore(t, f)
+	s := storeMode(t, pool, ext, nil)
+	ctx := t.Context()
+	for _, v := range []string{"one", "two", "three"} {
+		if err := s.For("alice").Put(ctx, "pat", []byte(v)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := kekID(t, pool, "alice", "pat")
+	want := regexp.MustCompile(`^azurekv:` + regexp.QuoteMeta(ext.c.host) + `/ns1-people-[0-9a-f]{32}-g[0-9a-z]+#3$`)
+	if !want.MatchString(id) || pinnedVersion(t, pool, "alice", "pat") == "" {
+		t.Fatalf("kek_id %q, pin %q; want the object and count only, and the pin in its own column", id, pinnedVersion(t, pool, "alice", "pat"))
+	}
+	if v, err := ext.Get(ctx, "alice", "pat", kekObject(t, pool, "alice", "pat")); err != nil || string(v) != "three" {
+		t.Fatalf("a read of the newest version through kek_id = (%q, %v); want the value Get returns", v, err)
+	}
+	if v, err := s.For("alice").Get(ctx, "pat"); err != nil || string(v) != "three" {
+		t.Fatalf("Get = (%q, %v)", v, err)
+	}
+}
+
+// An earlier release rewrites the row without a pin: the trigger clears it
+// (a moved count and a same-text write alike), and the row is read from the
+// newest version. The next save under this release moves it to a new
+// generation and soft-deletes the old one.
+func TestStoreMode_AnOlderWritersRowIsReadFromTheNewest(t *testing.T) {
+	pool := throwawayDB(t)
+	f := newFakeKV(t)
+	ext := newFakeStore(t, f)
+	s := storeMode(t, pool, ext, nil)
+	ctx := t.Context()
+
+	putOK(t, s, "same", "v1")
+	if pinnedVersion(t, pool, "", "same") == "" {
+		t.Fatal("the save did not pin")
+	}
+	olderWriterUpsert(t, pool, "", "same", kekObject(t, pool, "", "same"))
+	if pin := pinnedVersion(t, pool, "", "same"); pin != "" {
+		t.Fatalf("pin %q after a same-text write by an older release; want it cleared", pin)
+	}
+	getOK(t, s, "same", "v1")
+
+	putOK(t, s, "next", "v1")
+	first := kekObject(t, pool, "", "next") + "@" + pinnedVersion(t, pool, "", "next")
+	sn := secretOf(t, ext, pool, "", "next")
+	w, err := ext.PutVersion(ctx, "", "next", first, []byte("v2"), false) // the older release's write, then its disable
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ext.Disable(ctx, "", "next", w.Ref, w.Superseded); err != nil {
+		t.Fatal(err)
+	}
+	object, _ := secretstore.SplitVersion(w.Ref)
+	olderWriterUpsert(t, pool, "", "next", object)
+	if pin := pinnedVersion(t, pool, "", "next"); pin != "" || !strings.HasSuffix(kekID(t, pool, "", "next"), "#2") {
+		t.Fatalf("pin %q, kek_id %q after an older release's save; want no pin and count 2", pin, kekID(t, pool, "", "next"))
+	}
+	getOK(t, s, "next", "v2")
+
+	putOK(t, s, "next", "v3")
+	secretstorepg.WaitForCleanUps(ctx)
+	newSN, newPin := secretOf(t, ext, pool, "", "next"), pinnedVersion(t, pool, "", "next")
+	f.mu.Lock()
+	_, live := f.secrets[sn]
+	_, soft := f.deleted[sn]
+	f.mu.Unlock()
+	if newSN == sn || newPin == "" || live || !soft {
+		t.Fatalf("after the save: name %q (was %q), pin %q, old name live %v, soft-deleted %v; want a new generation, pinned, the old name soft-deleted", newSN, sn, newPin, live, soft)
+	}
+	getOK(t, s, "next", "v3")
+}
+
+// An earlier release's failed save disables the version the row pins and leaves
+// the row: reads are refused until the next save under this release.
+func TestStoreMode_AnOlderWritersFailedSaveIsRefusedUntilTheNextSave(t *testing.T) {
+	pool := throwawayDB(t)
+	f := newFakeKV(t)
+	ext := newFakeStore(t, f)
+	s := storeMode(t, pool, ext, nil)
+	ctx := t.Context()
+	putOK(t, s, "k", "v1")
+	putOK(t, s, "k", "v2")
+	if err := ext.Disable(ctx, "", "k", kekObject(t, pool, "", "k"), []string{pinnedVersion(t, pool, "", "k")}); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := s.Get(ctx, "k"); !errors.Is(err, secretstore.ErrVersionGone) || errors.Is(err, secretstore.ErrNotFound) {
+		t.Fatalf("Get of a row whose pinned version was disabled = (%q, %v); want a refusal that is ErrVersionGone", v, err)
+	}
+	putOK(t, s, "k", "v3")
+	getOK(t, s, "k", "v3")
+	sn := secretOf(t, ext, pool, "", "k")
+	if ids, pin := enabledIDs(f, sn), pinnedVersion(t, pool, "", "k"); !slices.Equal(ids, []string{pin}) {
+		t.Fatalf("enabled versions %v; want only the pin %q", ids, pin)
+	}
+}
+
+// A credential saved before pins (or last written by an earlier release) has no
+// pin. Its first save under this release writes a new generation; the old name
+// is soft-deleted after the commit and never purged, even with the purge on, so
+// a restored dump can still reach it. A reader that loaded the old pointer
+// keeps reading the old name until it is removed, then follows the row.
+func TestStoreMode_APre012RowsFirstReplaceIsANewGeneration(t *testing.T) {
+	pool := throwawayDB(t)
+	f := newFakeKV(t)
+	ext := newFakeStore(t, f) // PurgeAuto
+	fixClock(ext, time.Now().Truncate(time.Millisecond), 0x5a5a5)
+	s := storeMode(t, pool, ext, nil)
+	ctx := t.Context()
+	putOK(t, s, "k", "old")
+	oldSN, oldKek := secretOf(t, ext, pool, "", "k"), kekID(t, pool, "", "k")
+	if _, err := pool.Exec(ctx, `UPDATE secrets SET pinned_version=NULL WHERE name='k'`); err != nil { // as an earlier release left it
+		t.Fatal(err)
+	}
+	_, oldGen, _, _, err := ext.parsePinned("", "k", kekObject(t, pool, "", "k"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	newSN := ext.secretName("", "k", oldGen+1) // the clock is not ahead of the row, so the next generation is old+1
+
+	// A reader holds its read of the old name across a save whose row write is
+	// refused: the old name still serves the old value, and the refused save
+	// leaves its new name disabled.
+	read := func() chan error {
+		done := make(chan error, 1)
+		go func() {
+			v, err := s.Get(ctx, "k")
+			if err == nil && string(v) != "old" && string(v) != "newer" {
+				err = fmt.Errorf("read %q", v)
+			}
+			done <- err
+		}()
+		return done
+	}
+	h := holdCalls(t, f, 1, getLatest(oldSN))
+	reader := read()
+	h.wait(t)
+	refuseRows(t, pool, "k")
+	if err := s.Put(ctx, "k", []byte("new")); !errors.Is(err, secretstore.ErrRowNotWritten) || !strings.Contains(err.Error(), "not promoted") {
+		t.Fatalf("Put with the row refused = %v; want ErrRowNotWritten saying the version was not promoted", err)
+	}
+	dropRefusal(t, pool)
+	h.release()
+	if err := <-reader; err != nil {
+		t.Fatalf("the held reader = %v; want the old value, which the refused save left in place", err)
+	}
+	if enabled, total := f.liveVersions(newSN); enabled != 0 || total != 1 {
+		t.Fatalf("the refused save's name has %d enabled of %d versions; want it disabled", enabled, total)
+	}
+
+	// The save lands; a reader held across it and across the old name's removal
+	// follows the row.
+	h2 := holdCalls(t, f, 1, getLatest(oldSN))
+	reader = read()
+	h2.wait(t)
+	putOK(t, s, "k", "newer")
+	secretstorepg.WaitForCleanUps(ctx)
+	f.mu.Lock()
+	_, live := f.secrets[oldSN]
+	_, soft := f.deleted[oldSN]
+	f.mu.Unlock()
+	if live || !soft || len(calledWith(f, "DELETE /deletedsecrets/")) != 0 {
+		t.Fatalf("old name live %v, soft-deleted %v, purges %v; want it soft-deleted and never purged", live, soft, calledWith(f, "DELETE /deletedsecrets/"))
+	}
+	if got := secretOf(t, ext, pool, "", "k"); got != newSN || pinnedVersion(t, pool, "", "k") == "" {
+		t.Fatalf("row names %q, pin %q; want %q, pinned", got, pinnedVersion(t, pool, "", "k"), newSN)
+	}
+	h2.release()
+	if err := <-reader; err != nil {
+		t.Fatalf("the reader held across the removal = %v; want it to follow the row", err)
+	}
+
+	// Restoring a dump from before the save: the old name is recovered and the
+	// row points at it again, without a pin.
+	f.mu.Lock()
+	f.secrets[oldSN] = f.deleted[oldSN]
+	delete(f.deleted, oldSN)
+	f.mu.Unlock()
+	if _, err := pool.Exec(ctx, `UPDATE secrets SET kek_id=$1, pinned_version=NULL WHERE name='k'`, oldKek); err != nil {
+		t.Fatal(err)
+	}
+	getOK(t, s, "k", "old")
+	rep, err := s.Reconcile(ctx)
+	if err != nil || len(rep.Dangling) != 0 || len(rep.Orphans) != 1 || rep.Orphans[0].Ref != ext.vault+"/"+newSN {
+		t.Fatalf("Reconcile = (%+v, %v); want the new name listed as an orphan", rep, err)
+	}
+}
+
+// A reader that loaded the row just before a save changed it, and finds its
+// version gone, reads the row once more and follows it. With a rollover (the
+// save moves to a new name and removes the old one) the reader's version is
+// gone with its name.
+func TestStoreMode_AReadRacingASaveFollowsTheRowOnce(t *testing.T) {
+	for _, rollover := range []bool{false, true} {
+		name := "same generation"
+		if rollover {
+			name = "rollover"
+		}
+		t.Run(name, func(t *testing.T) {
+			pool := throwawayDB(t)
+			f := newFakeKV(t)
+			ext := newFakeStore(t, f, func(c *Config) {
+				if rollover {
+					c.MaxVersions = 1
+				}
+			})
+			s := storeMode(t, pool, ext, nil)
+			ctx := t.Context()
+			putOK(t, s, "k", "a")
+			sn, pin := secretOf(t, ext, pool, "", "k"), pinnedVersion(t, pool, "", "k")
+			h := holdCalls(t, f, 1, getVersion(sn, pin))
+			type result struct {
+				v   []byte
+				err error
+			}
+			read := make(chan result, 1)
+			go func() {
+				v, err := s.Get(ctx, "k")
+				read <- result{v, err}
+			}()
+			h.wait(t)
+			putOK(t, s, "k", "b")
+			if rollover {
+				secretstorepg.WaitForCleanUps(ctx) // the old name is removed before the reader's call is answered
+				if got := secretOf(t, ext, pool, "", "k"); got == sn {
+					t.Fatalf("the save stayed in %q; want a new generation", sn)
+				}
+				f.mu.Lock()
+				_, live := f.secrets[sn]
+				f.mu.Unlock()
+				if live {
+					t.Fatal("the old generation is still live")
+				}
+			}
+			h.release()
+			if r := <-read; r.err != nil || string(r.v) != "b" {
+				t.Fatalf("the held read = (%q, %v); want the row's value, b", r.v, r.err)
+			}
+			getOK(t, s, "k", "b")
+		})
+	}
+}
+
+// A clean-up runs on the set of versions its own save replaced: held while a
+// later save commits, it never disables that save's version.
+func TestStoreMode_ACleanUpNeverDisablesALaterSavesVersion(t *testing.T) {
+	pool := throwawayDB(t)
+	f := newFakeKV(t)
+	ext := newFakeStore(t, f)
+	s := storeMode(t, pool, ext, nil)
+	ctx := t.Context()
+	putOK(t, s, "k", "seed")
+	sn := secretOf(t, ext, pool, "", "k")
+	h := holdCalls(t, f, 1, func(r *http.Request) bool { return r.Method == http.MethodPatch }) // A's disable
+	aDone := make(chan error, 1)
+	go func() { aDone <- s.Put(ctx, "k", []byte("a")) }()
+	h.wait(t) // A's row is committed; its clean-up waits at the vault
+	putOK(t, s, "k", "b")
+	pinB := pinnedVersion(t, pool, "", "k")
+	h.release()
+	if err := <-aDone; err != nil {
+		t.Fatalf("Put A: %v", err)
+	}
+	if ids := enabledIDs(f, sn); !slices.Equal(ids, []string{pinB}) {
+		t.Fatalf("enabled versions %v; want only B's pin %q", ids, pinB)
+	}
+	getOK(t, s, "k", "b")
+}
+
+// A commit whose outcome is unknown touches nothing: no disable and no delete,
+// whether the commit lands or not, and a read gets whatever the row names.
+func TestStoreMode_AnUnknownCommitTouchesNothing(t *testing.T) {
+	setup := func(t *testing.T) (*pgxpool.Pool, *fakeKV, *Store, *secretstorepg.Store) {
+		pool := throwawayDB(t)
+		f := newFakeKV(t)
+		ext := newFakeStore(t, f, func(c *Config) { c.MaxVersions = 1 }) // a known commit would remove the old generation
+		st, err := secretstore.New(Name, secretstore.Deps{Pool: pool, External: ext, ExternalTimeout: 500 * time.Millisecond})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pool, f, ext, st.(*secretstorepg.Store)
+	}
+	untouched := func(t *testing.T, f *fakeKV, patches int) {
+		t.Helper()
+		if p, d := f.count("PATCH"), f.count("DELETE"); p != patches || d != 0 {
+			t.Fatalf("%d PATCH calls (was %d) and %d DELETE calls; want none added", p, patches, d)
+		}
+	}
+	t.Run("the commit does not land", func(t *testing.T) {
+		pool, f, _, s := setup(t)
+		putOK(t, s, "held", "old")
+		patches := f.count("PATCH")
+		if _, err := pool.Exec(t.Context(), `
+			CREATE FUNCTION fail_at_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'commit refused'; END $$;
+			CREATE CONSTRAINT TRIGGER fail_at_commit AFTER INSERT OR UPDATE ON secrets DEFERRABLE INITIALLY DEFERRED
+				FOR EACH ROW WHEN (NEW.name = 'held') EXECUTE FUNCTION fail_at_commit();`); err != nil {
+			t.Fatal(err)
+		}
+		err := s.Put(t.Context(), "held", []byte("new"))
+		if !errors.Is(err, secretstore.ErrRowNotWritten) || !strings.Contains(err.Error(), "unknown") {
+			t.Fatalf("Put = %v; want ErrRowNotWritten saying whether the row was written is unknown", err)
+		}
+		secretstorepg.WaitForCleanUps(t.Context())
+		untouched(t, f, patches)
+		getOK(t, s, "held", "old")
+	})
+	t.Run("the commit lands after the Put gave up", func(t *testing.T) {
+		pool, f, _, s := setup(t)
+		putOK(t, s, "held", "old")
+		patches, oldPin := f.count("PATCH"), pinnedVersion(t, pool, "", "held")
+		// A deferred trigger holds the COMMIT on the test's lock past the store's
+		// bound; it lands once the test lets it, and its reply never arrives. It
+		// takes a marker lock once the store's cancel request has reached it, so
+		// the test does not release before that request.
+		release := holdAdvisory(t, pool, 7357, 1)
+		if _, err := pool.Exec(t.Context(), `
+			CREATE FUNCTION held_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+				BEGIN PERFORM pg_advisory_xact_lock(7357, 1); EXCEPTION WHEN query_canceled THEN PERFORM pg_advisory_xact_lock(7357, 2); PERFORM pg_advisory_xact_lock(7357, 1); END;
+				RETURN NULL; END $$;
+			CREATE CONSTRAINT TRIGGER held_commit AFTER INSERT OR UPDATE ON secrets DEFERRABLE INITIALLY DEFERRED
+				FOR EACH ROW WHEN (NEW.name = 'held') EXECUTE FUNCTION held_commit();`); err != nil {
+			t.Fatal(err)
+		}
+		err := s.Put(t.Context(), "held", []byte("new"))
+		if !errors.Is(err, secretstore.ErrRowNotWritten) || !strings.Contains(err.Error(), "unknown") {
+			t.Fatalf("Put = %v; want ErrRowNotWritten saying whether the row was written is unknown", err)
+		}
+		waitAdvisoryHeld(t, pool, 7357, 2, 5*time.Second)
+		release()
+		for deadline := time.Now().Add(10 * time.Second); pinnedVersion(t, pool, "", "held") == oldPin; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the held commit never landed")
+			}
+		}
+		secretstorepg.WaitForCleanUps(t.Context())
+		untouched(t, f, patches)
+		getOK(t, s, "held", "new")
+	})
+}
+
+// A rollover whose row write fails leaves the new generation disabled, never
+// deleted, and the generation the row names intact. The next save takes the
+// same generation again (the clock and the random bits are fixed) and its only
+// delete is of the generation it replaced.
+func TestStoreMode_AFailedNewGenerationIsDisabledNotDeleted(t *testing.T) {
+	pool := throwawayDB(t)
+	f := newFakeKV(t)
+	ext := newFakeStore(t, f, func(c *Config) { c.MaxVersions = 1 })
+	fixClock(ext, time.Now().Truncate(time.Millisecond), 0x12345)
+	s := storeMode(t, pool, ext, nil)
+	ctx := t.Context()
+	putOK(t, s, "k", "a")
+	oldSN := secretOf(t, ext, pool, "", "k")
+	_, oldGen, _, _, err := ext.parsePinned("", "k", kekObject(t, pool, "", "k"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextSN := ext.secretName("", "k", oldGen+1) // the clock is not ahead of the row: old+1
+
+	refuseRows(t, pool, "k")
+	if err := s.Put(ctx, "k", []byte("b")); !errors.Is(err, secretstore.ErrRowNotWritten) || !strings.Contains(err.Error(), "not promoted") {
+		t.Fatalf("Put with the row refused = %v; want ErrRowNotWritten saying the version was not promoted", err)
+	}
+	dropRefusal(t, pool)
+	secretstorepg.WaitForCleanUps(ctx)
+	if enabled, total := f.liveVersions(nextSN); enabled != 0 || total != 1 {
+		t.Fatalf("the new generation has %d enabled of %d versions; want it written and disabled", enabled, total)
+	}
+	if n := len(calledWith(f, "DELETE")); n != 0 || secretOf(t, ext, pool, "", "k") != oldSN {
+		t.Fatalf("%d DELETE calls, row names %q; want none, and the row still at %q", n, secretOf(t, ext, pool, "", "k"), oldSN)
+	}
+	getOK(t, s, "k", "a")
+
+	putOK(t, s, "k", "c")
+	secretstorepg.WaitForCleanUps(ctx)
+	if got, pin := secretOf(t, ext, pool, "", "k"), pinnedVersion(t, pool, "", "k"); got != nextSN || !slices.Equal(enabledIDs(f, nextSN), []string{pin}) {
+		t.Fatalf("row names %q (want %q), enabled versions %v, pin %q; want the same generation, one enabled version: the pin", got, nextSN, enabledIDs(f, nextSN), pin)
+	}
+	deletes := calledWith(f, "DELETE")
+	if len(deletes) == 0 {
+		t.Fatal("no DELETE: the generation the save replaced was not removed")
+	}
+	for _, d := range deletes {
+		if !strings.HasSuffix(d, "/"+oldSN) {
+			t.Fatalf("DELETE call %q; want only the superseded generation %q", d, oldSN)
+		}
+	}
+	getOK(t, s, "k", "c")
+}
+
+// Every reply to the first save is lost and the listing that would find its
+// write fails: the save fails with no row, and the version it stored is a name
+// no row points to. A later save lands under another name; Reconcile lists the
+// first.
+func TestStoreMode_AnUnresolvedFirstWriteIsAnOrphanReconcileLists(t *testing.T) {
+	pool := throwawayDB(t)
+	f := newFakeKV(t)
+	ext := newFakeStore(t, f)
+	ext.c.backoff = 10 * time.Millisecond
+	at := time.Now().Truncate(time.Millisecond)
+	fixClock(ext, at, 0x77777)
+	s := storeMode(t, pool, ext, nil)
+	ctx := t.Context()
+	first := ext.secretName("", "k", ext.newGen(0))
+	f.mu.Lock()
+	f.loseSetReplies = 4             // the write and its three retries
+	f.denyPath = first + "/versions" // the listing that would find them is refused
+	f.mu.Unlock()
+	err := s.Put(ctx, "k", []byte("first"))
+	f.mu.Lock()
+	f.denyPath = ""
+	f.mu.Unlock()
+	if err == nil {
+		t.Fatal("Put with every reply lost and the listing failing = nil; want a failure")
+	}
+	var rows int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM secrets WHERE name='k'`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("rows after the failed first save = (%d, %v); want none", rows, err)
+	}
+	fixClock(ext, at.Add(time.Millisecond), 0x77777)
+	putOK(t, s, "k", "later")
+	rep, err := s.Reconcile(ctx)
+	if err != nil || len(rep.Dangling) != 0 || len(rep.Orphans) != 1 || rep.Orphans[0].Ref != ext.vault+"/"+first {
+		t.Fatalf("Reconcile = (%+v, %v); want the first save's name listed as an orphan", rep, err)
+	}
+	if got := secretOf(t, ext, pool, "", "k"); got == first {
+		t.Fatalf("the later save landed in the orphan %q", first)
+	}
+	getOK(t, s, "k", "later")
+}
+
+// A local overwrite of a pointer row queues the removal of the object the row
+// named. A save to Key Vault that takes the same name (the clock and the random
+// bits are fixed, and a row that was local has no prior generation) commits
+// before the removal runs; the removal's recheck sees the row name that object,
+// in either spelling of the vault's host, and leaves it.
+func TestStoreMode_ALocalOverwriteThenASaveNeverDeletesTheNewName(t *testing.T) {
+	for _, spelled := range []bool{false, true} {
+		name := "the same spelling"
+		if spelled {
+			name = "the default port spelled out"
+		}
+		t.Run(name, func(t *testing.T) {
+			pool := throwawayDB(t)
+			f := newFakeKV(t)
+			ext := virtualStore(t, f)
+			fixClock(ext, time.Now().Truncate(time.Millisecond), 0xabcde)
+			id, _ := age.GenerateHybridIdentity()
+			st := storeMode(t, pool, ext, id)
+			local, err := secretstore.New("pg", secretstore.Deps{Pool: pool, AgeIdentity: id, External: ext})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := t.Context()
+			putOK(t, st, "k", "one")
+			sn := secretOf(t, ext, pool, "", "k")
+			if spelled { // as v0.11.3 records a vault whose port was written out
+				if _, err := pool.Exec(ctx, `UPDATE secrets SET kek_id=replace(kek_id, $1, $2) WHERE name='k'`, virtualVault+"/", virtualVault+":443/"); err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(kekID(t, pool, "", "k"), ":443/") {
+					t.Fatal("the row is not spelled with the port")
+				}
+			}
+			// The local overwrite and the save both wait on the row's lock, in
+			// that order; the overwrite's removal queues behind the save.
+			release := holdRowLock(t, pool, "", "k")
+			errs := make(chan error, 2)
+			go func() { errs <- local.Put(ctx, "k", []byte("two")) }()
+			waitRowLockWaiters(t, pool, 1)
+			go func() { errs <- st.Put(ctx, "k", []byte("three")) }()
+			waitRowLockWaiters(t, pool, 2)
+			release()
+			for range 2 {
+				if err := <-errs; err != nil {
+					t.Fatal(err)
+				}
+			}
+			secretstorepg.WaitForCleanUps(ctx)
+			if got := secretOf(t, ext, pool, "", "k"); got != sn {
+				t.Fatalf("the save took %q; want the name the overwrite replaced, %q", got, sn)
+			}
+			f.mu.Lock()
+			_, live := f.secrets[sn]
+			_, soft := f.deleted[sn]
+			f.mu.Unlock()
+			if !live || soft || len(calledWith(f, "DELETE")) != 0 {
+				t.Fatalf("the name is live %v, soft-deleted %v, DELETE calls %v; want it live and never removed", live, soft, calledWith(f, "DELETE"))
+			}
+			getOK(t, st, "k", "three")
+		})
+	}
+}
+
+// Under the purge-on setting a pinned row's rollover removes the old
+// generation for good: soft delete, then purge. Only a row without a pin keeps
+// its old name recoverable.
+func TestStoreMode_APinnedRolloverStillPurgesUnderAuto(t *testing.T) {
+	pool := throwawayDB(t)
+	f := newFakeKV(t)
+	ext := newFakeStore(t, f, func(c *Config) { c.MaxVersions = 1 }) // PurgeAuto
+	s := storeMode(t, pool, ext, nil)
+	ctx := t.Context()
+	putOK(t, s, "k", "a")
+	oldSN := secretOf(t, ext, pool, "", "k")
+	putOK(t, s, "k", "b")
+	secretstorepg.WaitForCleanUps(ctx)
+	if got := secretOf(t, ext, pool, "", "k"); got == oldSN {
+		t.Fatalf("the save stayed in %q; want a rollover", oldSN)
+	}
+	f.mu.Lock()
+	_, live := f.secrets[oldSN]
+	_, soft := f.deleted[oldSN]
+	f.mu.Unlock()
+	if live || soft || len(calledWith(f, "DELETE /deletedsecrets/"+oldSN)) != 1 {
+		t.Fatalf("old generation live %v, soft-deleted %v, purges %v; want it purged", live, soft, calledWith(f, "DELETE /deletedsecrets/"))
+	}
+	getOK(t, s, "k", "b")
+}
+
+// A caller that gives up before the vault answers a write gets a failure and an
+// unchanged row. The write may still land afterwards; it is never served,
+// before or after.
+func TestStoreMode_ACancelBeforeTheReplyIsNotServed(t *testing.T) {
+	pool := throwawayDB(t)
+	f := newFakeKV(t)
+	ext := newFakeStore(t, f)
+	s := storeMode(t, pool, ext, nil)
+	ctx := t.Context()
+	putOK(t, s, "k", "old")
+	sn, pin := secretOf(t, ext, pool, "", "k"), pinnedVersion(t, pool, "", "k")
+	rev0 := mustRevision(t, s, "k")
+	h := holdCalls(t, f, 1, writeOf("new"))
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.Put(cctx, "k", []byte("new")) }()
+	h.wait(t)
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("Put cancelled before the reply = nil; want a failure")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Put did not return once its caller gave up")
+	}
+	unchanged := func(when string) {
+		t.Helper()
+		if rev := mustRevision(t, s, "k"); rev != rev0 || pinnedVersion(t, pool, "", "k") != pin {
+			t.Fatalf("%s: revision %q (was %q), pin %q (was %q); want the row unchanged", when, rev, rev0, pinnedVersion(t, pool, "", "k"), pin)
+		}
+		getOK(t, s, "k", "old")
+	}
+	unchanged("before the attempt lands")
+	h.release()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, total := f.liveVersions(sn); total == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the held write never landed")
+		}
+	}
+	unchanged("after the attempt is listed")
 }

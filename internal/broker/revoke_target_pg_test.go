@@ -42,7 +42,7 @@ type sealFixture struct {
 func newSealFixture(t *testing.T, manifest bool) *sealFixture {
 	t.Helper()
 	pool := subjectkeytest.ThrowawayDB(t)
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

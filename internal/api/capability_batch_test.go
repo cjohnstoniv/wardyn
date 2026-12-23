@@ -12,7 +12,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -21,7 +20,7 @@ import (
 // a wall-clock threshold on a shared CI box is a flake, while "how many round
 // trips did one request make" is the actual defect and is exact.
 type countingCapStore struct {
-	store.Store
+	unsupportedRunStore
 	forCalls, fullCalls, enfCalls atomic.Int64
 	groupDenyCalls                atomic.Int64
 	grants                        []types.CapabilityGrant

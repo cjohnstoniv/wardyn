@@ -50,14 +50,17 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -65,6 +68,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/cliutil"
 	"github.com/cjohnstoniv/wardyn/internal/groundtruth"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 func main() {
@@ -158,6 +162,8 @@ func run() error {
 	}
 
 	sink := newEventSink(*controlURL, *token, *bufferSize, *batchSize, 2*time.Second, client)
+	blind := &blindRows{}
+	sink.onDropped = blind.batchDropped
 	defer func() {
 		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -206,7 +212,9 @@ func run() error {
 			)
 			continue
 		}
-		sink.emit(groundtruth.BlindEvent(runID, "cc3-kata-host-ebpf-blind"))
+		if ev := groundtruth.BlindEvent(runID, "cc3-kata-host-ebpf-blind"); !sink.emit(ev) {
+			blind.batchDropped([]types.AuditEvent{ev})
+		}
 		slog.InfoContext(ctx, "wardyn-tetragon-ingest: emitted kernel.sensor.bypass",
 			slog.String("run_id", runID.String()),
 		)
@@ -223,7 +231,7 @@ func run() error {
 			sink.emit(heartbeatFor(*nodeName, sink.droppedCount(), sink.observedCount(), mapper.droppedUnmappedCount(), sink.observedByKindSnapshot()))
 		}
 		beat()
-		every(ctx, heartbeatIval, beat)
+		every(ctx, heartbeatIval, func() { blind.resend(sink.emit); beat() })
 	}()
 	if corr != nil {
 		go every(ctx, refreshIval, func() {
@@ -426,6 +434,9 @@ func tailExportFrom(ctx context.Context, path string, mapper mapLiner, sink *eve
 	openFile := func(seekEnd bool) bool {
 		nf, err := os.Open(path)
 		if err != nil {
+			if !opened && errors.Is(err, fs.ErrNotExist) {
+				fromStart = true // a file made after this start holds no history to skip
+			}
 			openFailStreak++
 			// First failure and then every 30th (~30s at the 1s retry interval)
 			// so a persistently bad path stays visible without spamming the log.
@@ -624,3 +635,32 @@ var (
 	flagIntEnv = cliutil.FlagIntEnv
 	splitCSV   = cliutil.SplitCSV
 )
+
+// blindRows keeps the kernel.sensor.bypass rows whose batch the sink gave up on, so each heartbeat writes them
+// again: a blind run's gap reaches the audit log once the control plane answers, not only if it answered at start.
+type blindRows struct {
+	mu      sync.Mutex
+	dropped []types.AuditEvent
+}
+
+func (b *blindRows) batchDropped(batch []types.AuditEvent) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, ev := range batch {
+		if ev.Action == groundtruth.ActionSensorBlind {
+			b.dropped = append(b.dropped, ev)
+		}
+	}
+}
+
+func (b *blindRows) resend(emit func(types.AuditEvent) bool) {
+	b.mu.Lock()
+	rows := b.dropped
+	b.dropped = nil
+	b.mu.Unlock()
+	for _, ev := range rows {
+		if !emit(ev) {
+			b.batchDropped([]types.AuditEvent{ev})
+		}
+	}
+}

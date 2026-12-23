@@ -14,7 +14,7 @@
 # leave it empty and download as before.
 FROM scratch AS gomodcache
 
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS builder
 
 WORKDIR /build
 
@@ -98,9 +98,7 @@ COPY licenses/texts/ /usr/share/doc/wardyn/licenses/
 # waits for before it starts the agent (internal/runner/docker proxyReadyLabel). An image without the
 # label is from a release that does not print it.
 #
-# org.opencontainers.image.licenses states what is ACTUALLY in this image, not what
-# Wardyn's own code is licensed under -- enterprise registries and scanners key off
-# it, and a bare "Apache-2.0" here would be a false declaration.
+# Distroless static plus pure-Go binaries: scripts/check-image-pins.sh allows Apache-2.0 alone here.
 LABEL io.wardyn.proxy.ready-marker="1" \
       io.wardyn.proxy.guest-sensor="1" \
       org.opencontainers.image.title="wardyn-proxy" \

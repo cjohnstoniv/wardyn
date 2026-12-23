@@ -200,6 +200,9 @@ func (h *Hub) Serve(ctx context.Context, conn runnerwire.Conn, id uuid.UUID) err
 	}
 	row, err := h.cfg.Lookup(ctx, id)
 	if err != nil || row.ID != id {
+		// The same HELLO, and the same refusal of the AUTH that answers it, as a registered id with no key on the
+		// row would get: a caller without the key learns nothing about which ids are registered.
+		_, _ = runnerwire.AuthenticateRunner(ctx, conn, types.Runner{ID: id, OrgURLSHA256: federation.OrgURLSHA256(h.cfg.OrgURL)}, h.cfg.OrgURL)
 		return fmt.Errorf("%w: no registered runner by that id, or it could not be read: %s", runnerwire.ErrAuth, readCause(err))
 	}
 	auth, err := runnerwire.AuthenticateRunner(ctx, conn, row, h.cfg.OrgURL)
@@ -400,9 +403,9 @@ func (h *Hub) recheckLoop() {
 // of the runners switch, and one owner check per person, all under a timeout of one recheckEvery, at most
 // authorityRefresh. Each session is then ended as recheckRow decides, in a goroutine of its own that recheckAll
 // does not wait for, and only if that session's last action has finished: a stalled link, or an admission holding
-// a runner's slot, delays that session alone, never another runner's revocation. A row that cannot be read is
-// checked again at the next tick, but leaves its sessions' deadlines where they were (confirmAuthority). It reports
-// false once the Hub is closed.
+// a runner's slot, delays that session alone, never another runner's revocation. A row that cannot be read, or whose
+// owner check failed, is checked again at the next tick and leaves its sessions' deadlines where they were
+// (confirmAuthority). It reports false once the Hub is closed.
 func (h *Hub) recheckAll(ctx context.Context) bool {
 	h.mu.Lock()
 	if h.closed {
@@ -416,13 +419,13 @@ func (h *Hub) recheckAll(ctx context.Context) bool {
 	defer h.clock.AfterFunc(min(h.recheckEvery, authorityRefresh), cancel)()
 	readAt := h.clock.Now()
 	rows := h.lookupLive(rctx, live)
-	h.confirmAuthority(live, rows, readAt)
 	if len(rows) == 0 {
 		return true
 	}
+	owner := h.inactiveOf(rctx, rows)
+	h.confirmAuthority(live, ownerConfirmed(rows, owner), readAt)
 	disabled := h.cfg.Disabled != nil && h.cfg.Disabled(rctx)
 	deviceCert := h.deviceCertAnswer(rctx)
-	inactive := h.inactiveOf(rctx, rows)
 	for peer, ls := range live {
 		row, ok := rows[ls.id]
 		if !ok || !h.claimRecheck(peer) {
@@ -430,7 +433,7 @@ func (h *Hub) recheckAll(ctx context.Context) bool {
 		}
 		go func() { // on ctx, not rctx: the tick's reads end with the tick, an action may outlast it
 			defer h.releaseRecheck(peer)
-			h.recheckRow(ctx, ls.id, ls.s, peer, row, inactive[ls.id], disabled, deviceCert)
+			h.recheckRow(ctx, ls.id, ls.s, peer, row, owner[ls.id] == ownerInactive, disabled, deviceCert)
 		}()
 	}
 	return true
@@ -488,30 +491,62 @@ func (h *Hub) lookupLive(ctx context.Context, live map[*runnerwire.Peer]liveSess
 	return rows
 }
 
+// ownerStatus is one runner's owner check: unknown until Inactive answered without error.
+type ownerStatus uint8
+
+const (
+	ownerUnknown ownerStatus = iota
+	ownerActive
+	ownerInactive
+)
+
 // inactiveOf asks Inactive once per person among rows' owners and once per organisation runner, skipping
-// revoked rows (recheckRow revokes those first). A failed answer reads as active, as before.
-func (h *Hub) inactiveOf(ctx context.Context, rows map[uuid.UUID]types.Runner) map[uuid.UUID]bool {
-	out := map[uuid.UUID]bool{}
-	if h.cfg.Inactive == nil {
-		return out
+// revoked rows (recheckRow revokes those first). A runner whose check failed is recorded as unknown, which
+// neither ends its session nor renews its authority. With no Inactive set every row's owner is active.
+func (h *Hub) inactiveOf(ctx context.Context, rows map[uuid.UUID]types.Runner) map[uuid.UUID]ownerStatus {
+	out := map[uuid.UUID]ownerStatus{}
+	answer := func(rn types.Runner) ownerStatus {
+		if h.cfg.Inactive == nil {
+			return ownerActive
+		}
+		inactive, err := h.cfg.Inactive(ctx, rn)
+		switch {
+		case err != nil:
+			return ownerUnknown
+		case inactive:
+			return ownerInactive
+		}
+		return ownerActive
 	}
-	person := map[string]bool{}
+	person := map[string]ownerStatus{}
 	for id, rn := range rows {
 		if rn.State == types.RunnerRevoked {
 			continue
 		}
-		if rn.OwnerKind == types.RunnerOwnerOrg {
-			v, err := h.cfg.Inactive(ctx, rn)
-			out[id] = err == nil && v
+		if rn.OwnerKind == types.RunnerOwnerOrg || h.cfg.Inactive == nil {
+			out[id] = answer(rn)
 			continue
 		}
 		v, asked := person[rn.Owner]
 		if !asked {
-			got, err := h.cfg.Inactive(ctx, rn)
-			v = err == nil && got
+			v = answer(rn)
 			person[rn.Owner] = v
 		}
 		out[id] = v
+	}
+	return out
+}
+
+// ownerConfirmed is rows without the runners whose owner is inactive, unknown or unanswered, so
+// confirmAuthority renews only a session whose owner check answered active; the others keep the deadline their last
+// confirmed read set, which bounds a GOAWAY that is delayed or skipped.
+func ownerConfirmed(rows map[uuid.UUID]types.Runner, owner map[uuid.UUID]ownerStatus) map[uuid.UUID]types.Runner {
+	out := make(map[uuid.UUID]types.Runner, len(rows))
+	for id, rn := range rows {
+		if owner[id] != ownerActive {
+			continue
+		}
+		out[id] = rn
 	}
 	return out
 }

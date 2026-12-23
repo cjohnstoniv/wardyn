@@ -21,6 +21,7 @@ import (
 	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // rl builds a ResourceList: cpu in millicores, memory in MiB.
@@ -153,6 +154,45 @@ func TestCheckFit_RunObjectsCountAgainstObjectQuotas(t *testing.T) {
 	for key, want := range map[string][2]int64{"secrets": {1, 1}, "count/secrets": {1, 1}, "count/networkpolicies.networking.k8s.io": {2, 1}} {
 		if a, ok := axisOf(fit.Quota[0], key); !ok || a.Need != want[0] || a.Left != want[1] {
 			t.Errorf("%s = %+v (found %v), want need %d, left %d", key, a, ok, want[0], want[1])
+		}
+	}
+}
+
+// TestRunPods_ProxiedExtrasArePodsOfTheirOwn: a run with two proxied extras is four pods. The agent's shrinks by both
+// extras' sizes; each extra's has its own size and the run's disk, and its own Service; the first also carries the
+// run's two extra NetworkPolicies.
+func TestRunPods_ProxiedExtrasArePodsOfTheirOwn(t *testing.T) {
+	d, _ := newTestDriver(t, Config{})
+	plain := runner.Resources{CPUMillis: 1000, MemoryMiB: 2048, DiskMiB: 512}
+	res := plain
+	res.ProxiedExtras = []runner.ExtraContainer{
+		{CPUMillis: 200, MemoryMiB: 256, Network: types.ExtraNetworkProxied},
+		{CPUMillis: 100, MemoryMiB: 128, Network: types.ExtraNetworkProxied},
+	}
+	base, err := d.runPods(context.Background(), plain)
+	if err != nil || len(base) != 2 {
+		t.Fatalf("runPods without extras = %d pods, %v; want the agent and the proxy", len(base), err)
+	}
+	pods, err := d.runPods(context.Background(), res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pods) != 4 {
+		t.Fatalf("%d pods, want the agent, the proxy and one per extra", len(pods))
+	}
+	if got, was := pods[0].limits.Cpu().MilliValue(), base[0].limits.Cpu().MilliValue(); got != was-300 {
+		t.Errorf("agent cpu limit %dm, want %dm less the extras' 300m", got, was)
+	}
+	if got, was := pods[0].limits.Memory().Value(), base[0].limits.Memory().Value(); got != was-384<<20 {
+		t.Errorf("agent memory limit %d, want %d less the extras' 384 MiB", got, was)
+	}
+	for i, want := range []struct{ cpu, mem, policies int64 }{{200, 256, 2}, {100, 128, 0}} {
+		p := pods[2+i]
+		if p.limits.Cpu().MilliValue() != want.cpu || p.limits.Memory().Value() != want.mem<<20 || p.limits.StorageEphemeral().Value() != 512<<20 {
+			t.Errorf("extra %d limits %v, want %dm, %d MiB and the run's 512 MiB disk", i, p.limits, want.cpu, want.mem)
+		}
+		if p.services != 1 || p.networkPolicies != want.policies || p.secrets != 0 {
+			t.Errorf("extra %d objects: %d Services, %d NetworkPolicies, %d Secrets; want 1, %d, 0", i, p.services, p.networkPolicies, p.secrets, want.policies)
 		}
 	}
 }

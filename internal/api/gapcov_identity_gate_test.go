@@ -100,7 +100,7 @@ func TestGapCovIdentityGateIssueMapsTheStoresRefusals(t *testing.T) {
 // gapCovSharer is a store that holds identity rows: it records the guard it was
 // given and runs fn only when asked to.
 type gapCovSharer struct {
-	store.Store
+	unsupportedRunStore
 	guard  store.IdentityGuard
 	calls  int
 	refuse error
@@ -144,7 +144,7 @@ func TestGapCovPutOwnedWritesUnguardedWithoutIdentityRowsOrOwner(t *testing.T) {
 		s     *Server
 		owner string
 	}{
-		{"store without identity rows", &Server{cfg: Config{Store: &struct{ store.Store }{}}}, "alice"},
+		{"store without identity rows", &Server{cfg: Config{Store: &unsupportedRunStore{}}}, "alice"},
 		{"no owner", &Server{cfg: Config{Store: sharer}}, ""},
 	}
 	for _, c := range cases {

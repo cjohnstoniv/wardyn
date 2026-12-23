@@ -9,7 +9,7 @@
 // this only hides buttons from someone who could not use them.
 import * as React from "react";
 import { ChevronDown } from "lucide-react";
-import type { ApprovalRequest, RunDetail } from "../../lib/types";
+import { isDesktopApp, type ApprovalRequest, type RunDetail } from "../../lib/types";
 import { isMacOSVM, isVMKind } from "../../lib/types/machine-kind";
 import { approvals as approvalsApi } from "../../lib/api/approvals";
 import { isAlreadyDecided } from "../../lib/api/core";
@@ -24,6 +24,7 @@ import { useOperator, useOperatorResolved, usePrincipal } from "./operator-conte
 import { RUN_SSH } from "./copy";
 import { NEEDS_YOU, askedAgo, heldClock, type TakeoverSurface } from "./copy/needs-you";
 import { toast } from "../../lib/account-toasts";
+import { Notice } from "./notice";
 
 /** The run's open takeover request: the newest human_takeover still waiting or still held. */
 export function activeTakeover(approvals: ApprovalRequest[]): ApprovalRequest | undefined {
@@ -42,12 +43,9 @@ function macDesktopViewOnly(run: RunDetail): boolean {
  * decider): its declared desktop, or a VM run's built-in desktop unless that is view only, else its terminal.
  */
 export function surfaceOf(run: RunDetail): TakeoverSurface {
-  if ((run.ui_apps ?? []).some((a) => a.name === "novnc")) return "desktop";
+  if ((run.ui_apps ?? []).some(isDesktopApp)) return "desktop";
   return isVMKind(run.machine_kind) && !macDesktopViewOnly(run) ? "desktop" : "terminal";
 }
-
-/** The takeover answers (take over, hand back) carry the server's surface; the approval list does not. */
-type ApprovalWithSurface = ApprovalRequest & { surface?: TakeoverSurface };
 
 const snoozeKey = (id: string) => `wardyn.needs-you.snooze.${id}`;
 
@@ -92,8 +90,9 @@ export function NeedsYouBanner({
     if (apId && doneId && apId !== doneId) setDoneId(null);
   }, [apId, doneId]);
   // The surface the server answered for this approval's takeover, once it has: it knows the gateway, the macOS sign-ins and an
-  // attended Mac window, which surfaceOf cannot see.
-  const [served, setServed] = React.useState<{ id: string; surface: TakeoverSurface } | null>(null);
+  // attended Mac window, which surfaceOf cannot see. app is the UI app it named for a desktop, which the run's declared apps
+  // alone do not settle (a declared desktop app the gateway refuses leaves the VM's built-in desktop).
+  const [served, setServed] = React.useState<{ id: string; surface: TakeoverSurface; app?: string } | null>(null);
   const [now, setNow] = React.useState(() => Date.now());
   const [snoozedUntil, setSnoozedUntil] = React.useState(0);
   React.useEffect(() => setSnoozedUntil(apId ? readSnooze(apId) : 0), [apId]);
@@ -110,18 +109,24 @@ export function NeedsYouBanner({
 
   if (doneId && (!ap || ap.id === doneId)) {
     return (
-      <section data-testid="needs-you-done" className="mx-4 mt-3 rounded-lg border border-success/40 bg-success-subtle px-4 py-3 text-sm">
-        <p className="font-semibold text-foreground">{NEEDS_YOU.done.title}</p>
-        <p className="text-muted-foreground">{NEEDS_YOU.done.working}</p>
-        <div className="mt-2 flex gap-2">
-          <Button size="sm" variant="outline" onClick={onGoAudit}>
-            {NEEDS_YOU.done.audit}
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => setDoneId(null)}>
-            {NEEDS_YOU.done.dismiss}
-          </Button>
-        </div>
-      </section>
+      <Notice
+        tone="success"
+        data-testid="needs-you-done"
+        className="mx-4 mt-3"
+        title={NEEDS_YOU.done.title}
+        actions={
+          <>
+            <Button size="sm" variant="outline" onClick={onGoAudit}>
+              {NEEDS_YOU.done.audit}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setDoneId(null)}>
+              {NEEDS_YOU.done.dismiss}
+            </Button>
+          </>
+        }
+      >
+        <p>{NEEDS_YOU.done.working}</p>
+      </Notice>
     );
   }
   if (!ap) return null;
@@ -130,16 +135,18 @@ export function NeedsYouBanner({
   // A background run has no console to enter: the server refuses its attach ticket, so no Take over is offered.
   const mayTake = mayEnter && !isBackgroundRun(run);
   const reason = String(ap.requested_scope.reason ?? "");
-  // The server's answer wins; the run page's guess stands only until there is one.
-  const surface = (ap as ApprovalWithSurface).surface ?? (served?.id === ap.id ? served.surface : undefined) ?? surfaceOf(run);
+  // The server's answer wins, from the take over or from the row the list gives while control is held; the run page's guess stands only until there is one.
+  const surface = ap.surface ?? (served?.id === ap.id ? served.surface : undefined) ?? surfaceOf(run);
 
   // Sends the takeover's desktop into tab, the one the click opened. Control is already held here, so a failure
   // says the desktop did not open, and the strip keeps Open the desktop and Hand back.
-  const openDesktop = async (tab: Window | null) => {
+  const openDesktop = async (tab: Window | null, appName?: string) => {
     try {
       const h = await healthApi.health();
-      const declared = (run.ui_apps ?? []).some((a) => a.name === "novnc");
-      await enterUIApp(run.id, declared ? "novnc" : DESKTOP_APP.name, h.ui_sandbox ?? null, tab ? { tab } : {});
+      const apps = run.ui_apps ?? [];
+      const declared = apps.find((a) => a.name === "novnc") ?? apps.find(isDesktopApp);
+      const app = appName ?? ap.app ?? (served?.id === ap.id ? served.app : undefined) ?? declared?.name ?? DESKTOP_APP.name;
+      await enterUIApp(run.id, app, h.ui_sandbox ?? null, tab ? { tab } : {});
     } catch (err) {
       tab?.close();
       toast.error(NEEDS_YOU.failed.openDesktop, { description: getErrorMessage(err) });
@@ -177,10 +184,10 @@ export function NeedsYouBanner({
       return;
     }
     // The takeover is held: the page reads it again before the desktop opens.
-    setServed({ id: ap.id, surface: got.surface });
+    setServed({ id: ap.id, surface: got.surface, app: got.app });
     onChanged();
     if (got.surface === "desktop") {
-      await openDesktop(tab);
+      await openDesktop(tab, got.app);
     } else {
       tab?.close();
       onOpenTerminal();
@@ -273,13 +280,15 @@ export function NeedsYouBanner({
   if (ap.state === "APPROVED") {
     const who = ap.takeover_holder ?? "";
     return (
-      <section data-testid="needs-you-in-use" className="mx-4 mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-warning/40 bg-warning-subtle px-4 py-2.5 text-sm">
-        <div className="min-w-0 flex-1">
-          <p className="font-semibold text-foreground">{NEEDS_YOU.inUse.title(who, shortTime(ap.decided_at ?? ap.requested_at))}</p>
-          <p className="text-muted-foreground">{NEEDS_YOU.inUse.detail(who, surface)}</p>
-        </div>
-        {actions}
-      </section>
+      <Notice
+        tone="warning"
+        data-testid="needs-you-in-use"
+        className="mx-4 mt-3"
+        title={NEEDS_YOU.inUse.title(who, shortTime(ap.decided_at ?? ap.requested_at))}
+        actions={actions}
+      >
+        <p>{NEEDS_YOU.inUse.detail(who, surface)}</p>
+      </Notice>
     );
   }
 
@@ -306,25 +315,24 @@ export function NeedsYouBanner({
   }
 
   return (
-    <section
+    <Notice
+      tone="warning"
       data-testid="needs-you-banner"
-      className="mx-4 mt-3 flex flex-wrap items-start gap-3 rounded-lg border border-warning/40 bg-warning-subtle px-4 py-3 text-sm"
+      className="mx-4 mt-3"
+      title={NEEDS_YOU.banner.title}
+      actions={actions}
     >
-      <div className="min-w-0 flex-1">
-        <p className="font-semibold text-foreground">{NEEDS_YOU.banner.title}</p>
-        <blockquote data-testid="needs-you-reason" className="mt-1 text-foreground">
-          {reason}
-        </blockquote>
-        <p className="mt-1 text-muted-foreground">
-          {mayEnter ? NEEDS_YOU.banner.asked(askedAgo(now - Date.parse(ap.requested_at)), surface) : NEEDS_YOU.readOnly(run.created_by)}
+      <blockquote data-testid="needs-you-reason" className="mt-1 text-foreground">
+        {reason}
+      </blockquote>
+      <p className="mt-1">
+        {mayEnter ? NEEDS_YOU.banner.asked(askedAgo(now - Date.parse(ap.requested_at)), surface) : NEEDS_YOU.readOnly(run.created_by)}
+      </p>
+      {mayTake && macDesktopViewOnly(run) && (
+        <p data-testid="needs-you-mac-view-only" className="mt-1">
+          {NEEDS_YOU.banner.macViewOnly}
         </p>
-        {mayTake && macDesktopViewOnly(run) && (
-          <p data-testid="needs-you-mac-view-only" className="mt-1 text-muted-foreground">
-            {NEEDS_YOU.banner.macViewOnly}
-          </p>
-        )}
-      </div>
-      {actions}
-    </section>
+      )}
+    </Notice>
   );
 }

@@ -11,6 +11,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { health } from "../../lib/api/health";
 import { AddComputerBlock } from "./add-computer-block";
+import { ADD_COMPUTER, ADD_COMPUTER_COMMANDS } from "./copy/add-computer";
 
 const ORIGIN = window.location.origin;
 const SH = "curl -fsSL https://github.com/cjohnstoniv/wardyn/releases/download/v0.10.0/install-cli.sh | sh";
@@ -47,10 +48,10 @@ describe("Add this computer: personal runners off for the person", () => {
   it("shows the one refusal line in place of the lead and the steps", () => {
     healthz({ version: "0.10.0", cli_sign_in: true });
     const { container } = render(<AddComputerBlock selfHostOff />);
-    expect(screen.getByRole("heading", { name: "Add this computer" })).toBeInTheDocument();
-    expect(screen.getByText("Personal runners aren't turned on for you. Ask your admin.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: ADD_COMPUTER.TITLE })).toBeInTheDocument();
+    expect(screen.getByText(ADD_COMPUTER.SELF_HOST_OFF)).toBeInTheDocument();
     expect(screen.queryByText(/Run these three commands/)).not.toBeInTheDocument();
-    expect(screen.queryByText("wardyn runner setup")).not.toBeInTheDocument();
+    expect(screen.queryByText(ADD_COMPUTER_COMMANDS.setup)).not.toBeInTheDocument();
     expect(screen.queryAllByRole("heading", { level: 3 })).toHaveLength(0);
     expectNoForbidden(container);
   });
@@ -60,19 +61,19 @@ describe("Add this computer: the three steps", () => {
   it("with CLI sign-in on: title, lead, the three steps with their commands and notes, and nothing forbidden", async () => {
     healthz({ version: "0.10.0", cli_sign_in: true });
     const { container } = render(<AddComputerBlock />);
-    expect(screen.getByRole("heading", { name: "Add this computer" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: ADD_COMPUTER.TITLE })).toBeInTheDocument();
     expect(screen.getByText("Run these three commands in a terminal on the computer you are adding. It becomes a runner for your own runs.")).toBeInTheDocument();
     expect(await screen.findByText(SH)).toBeInTheDocument();
-    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Install the CLI", "Sign in", "Set up the runner"]);
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([ADD_COMPUTER.STEP_INSTALL, "Sign in", ADD_COMPUTER.STEP_SETUP]);
     expect(screen.getByText("macOS, Linux and WSL2")).toBeInTheDocument();
     expect(screen.getByText(`wardyn login ${ORIGIN}`)).toBeInTheDocument();
     expect(screen.getByText(SIGN_IN_NOTE)).toBeInTheDocument();
     expect(screen.queryByText(NO_CLI_SIGN_IN)).not.toBeInTheDocument();
-    expect(screen.getByText("wardyn runner setup")).toBeInTheDocument();
+    expect(screen.getByText(ADD_COMPUTER_COMMANDS.setup)).toBeInTheDocument();
     expect(screen.getByText("It checks this computer, registers and claims the runner, starts it, and waits up to 60 seconds for it to connect. Run it again to upgrade.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Other ways to install" })).toHaveAttribute("href", expect.stringContaining("docs/runner-registration.md"));
     // No MDM section where a person adds only their own computer.
-    expect(screen.queryByText("Managed install (MDM)")).not.toBeInTheDocument();
+    expect(screen.queryByText(ADD_COMPUTER.MDM_TITLE)).not.toBeInTheDocument();
     expectNoForbidden(container);
   });
 
@@ -117,14 +118,14 @@ describe("Add this computer: heading levels and focus", () => {
     healthz({ version: "0.10.0", cli_sign_in: true });
     const { unmount } = render(<AddComputerBlock />);
     await screen.findByText(SH);
-    expect(screen.getByRole("heading", { name: "Add this computer", level: 2 })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: ADD_COMPUTER.TITLE, level: 2 })).toBeInTheDocument();
     expect(screen.getAllByRole("heading", { level: 3 })).toHaveLength(3);
     unmount();
     healthz({ version: "0.10.0", cli_sign_in: true });
     render(<AddComputerBlock level={4} />);
     await screen.findByText(SH);
-    expect(screen.getByRole("heading", { name: "Add this computer", level: 4 })).toBeInTheDocument();
-    expect(screen.getAllByRole("heading", { level: 5 }).map((h) => h.textContent)).toEqual(["Install the CLI", "Sign in", "Set up the runner"]);
+    expect(screen.getByRole("heading", { name: ADD_COMPUTER.TITLE, level: 4 })).toBeInTheDocument();
+    expect(screen.getAllByRole("heading", { level: 5 }).map((h) => h.textContent)).toEqual([ADD_COMPUTER.STEP_INSTALL, "Sign in", ADD_COMPUTER.STEP_SETUP]);
   });
 
   it("when Try again succeeds, the button goes and focus moves to the first step's title", async () => {
@@ -139,7 +140,7 @@ describe("Add this computer: heading levels and focus", () => {
     await user.click(screen.getByRole("button", { name: "Try again" }));
     await screen.findByText(SH);
     expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Install the CLI" })).toHaveFocus();
+    expect(screen.getByRole("heading", { name: ADD_COMPUTER.STEP_INSTALL })).toHaveFocus();
   });
 });
 
@@ -170,7 +171,7 @@ describe("Add this computer: where focus goes after Try again", () => {
     release({ version: "0.10.0", cli_sign_in: true });
     await screen.findByText(SH);
     // The focus move runs in the effect after the steps render, so it is waited for, not read in the same tick.
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Install the CLI" })).toHaveFocus());
+    await waitFor(() => expect(screen.getByRole("heading", { name: ADD_COMPUTER.STEP_INSTALL })).toHaveFocus());
   });
 
   it("success after focus moved elsewhere leaves it there", async () => {
@@ -202,7 +203,7 @@ describe("Add this computer: where focus goes after Try again", () => {
     });
     spy.mockRestore();
     expect(screen.getByRole("button", { name: "Try again" })).toHaveFocus();
-    expect(screen.getByRole("heading", { name: "Install the CLI" })).not.toHaveFocus();
+    expect(screen.getByRole("heading", { name: ADD_COMPUTER.STEP_INSTALL })).not.toHaveFocus();
   });
 
   it("unmounting mid-retry neither throws nor takes focus", async () => {
@@ -233,7 +234,7 @@ describe("Add this computer: no install line", () => {
     render(<AddComputerBlock />);
     expect(await screen.findByText(NO_INSTALL)).toBeInTheDocument();
     // The commands that do not depend on the version are still there, and so is the way out.
-    expect(screen.getByText("wardyn runner setup")).toBeInTheDocument();
+    expect(screen.getByText(ADD_COMPUTER_COMMANDS.setup)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Other ways to install" })).toBeInTheDocument();
     // Nothing is claimed about CLI sign-in from a /healthz that said nothing.
     expect(screen.queryByText(NO_CLI_SIGN_IN)).not.toBeInTheDocument();
@@ -276,7 +277,7 @@ describe("Add this computer: Managed install (MDM)", () => {
     healthz({ version: "0.10.0", cli_sign_in: true });
     render(<AddComputerBlock mdm={<p>token form</p>} />);
     await screen.findByText(SH);
-    const mdm = screen.getByText("Managed install (MDM)").closest("details") as HTMLDetailsElement;
+    const mdm = screen.getByText(ADD_COMPUTER.MDM_TITLE).closest("details") as HTMLDetailsElement;
     expect(mdm.open).toBe(false);
     expect(within(mdm).getByText("For computers set up by device management: create a registration token for a person and deliver it to their computer.")).toBeInTheDocument();
     expect(within(mdm).getByText("token form")).toBeInTheDocument();

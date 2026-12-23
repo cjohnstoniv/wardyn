@@ -27,6 +27,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runnerpool"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/sweephealth"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
@@ -208,13 +209,18 @@ func viewServiceStatus(v store.WorkloadView, now time.Time) *types.RunServiceSta
 	return run[0].ServiceStatus
 }
 
+// viewWireRunState is v's run's state as a run read answers it: PAUSED for a paused run (wireRunState).
+func viewWireRunState(v store.WorkloadView) types.RunState {
+	return wireRunState(types.AgentRun{State: v.RunState, PausedAt: v.RunPausedAt, LostReason: v.RunLostReason})
+}
+
 func workloadTarget(wl store.Workload) string { return wl.Owner + "/" + wl.Name }
 
 // workloadOut is a stored workload as the API reports it at now to a reader of tier (workloadReadTier).
 func workloadOut(v store.WorkloadView, tier workspaceReadTier, now time.Time) client.Workload {
 	out := client.Workload{Name: v.Name, Owner: v.Owner, Source: client.WorkloadSource(v.Source), Namespace: v.SourceNamespace,
 		Description: v.Description, RunIn: v.RunIn, RestartKey: v.RestartKey, Generation: v.Generation,
-		CurrentGeneration: v.CurrentGeneration, RunID: v.CurrentRunID, State: string(v.RunState), CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt}
+		CurrentGeneration: v.CurrentGeneration, RunID: v.CurrentRunID, State: string(viewWireRunState(v)), CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt}
 	if st := viewServiceStatus(v, now); st != nil {
 		out.State += "/" + string(viewServiceHealth(v, st, now)) // the worse of the two readings, as the run list's chip
 	}
@@ -541,6 +547,7 @@ func (s *Server) sweepWorkloadRunEnds(ctx context.Context) error {
 	}
 	ctx, end, ok := s.beginLeaderSweep(ctx)
 	if !ok {
+		sweephealth.NotOwner(ctx) // a follower's empty pass is not the leader's success on the shared row
 		return nil
 	}
 	defer end()
@@ -642,8 +649,8 @@ func (s *Server) canRestartWorkload(r *http.Request, owner string) bool {
 	return s.mayReachWorkloadsOf(r, owner, true)
 }
 
-// sponsorsWorkloadOwner reports whether the caller of r is the current sponsor of the service identity
-// owner names. A service and a portal's delegated token never are, as for a run (sponsorsRun).
+// sponsorsWorkloadOwner reports whether the caller of r is a current sponsor (the sponsor or a co-sponsor) of the
+// service identity owner names. A service and a portal's delegated token never are, as for a run (sponsorsRun).
 func (s *Server) sponsorsWorkloadOwner(r *http.Request, owner string) bool {
 	name, ok := strings.CutPrefix(owner, types.ServicePrincipalPrefix)
 	caller := principalFromRequest(r)
@@ -651,7 +658,8 @@ func (s *Server) sponsorsWorkloadOwner(r *http.Request, owner string) bool {
 		return false
 	}
 	si, err := s.serviceRecord(r.Context(), name)
-	return err == nil && si.Sponsor == caller
+	_, sponsors := si.SponsorshipOf(caller)
+	return err == nil && sponsors
 }
 
 // workloadFor reads the workload a {name} route names, for the owner workloadOwnerOf resolves (launches as
@@ -682,61 +690,6 @@ func (s *Server) handleGetWorkload(w http.ResponseWriter, r *http.Request) {
 	if v, ok := s.workloadFor(w, r, ws, false); ok {
 		writeJSON(w, http.StatusOK, s.workloadReadFor(r, v))
 	}
-}
-
-// handleWorkloadHistory is GET /workloads/{name}/history[?owner=]: this workload's workload.* audit rows,
-// newest first, behind the same owner gate as GET /workloads/{name}. The rows are read by their target
-// (workloadTarget), not through GET /audit, which a member reads only for runs of their own.
-func (s *Server) handleWorkloadHistory(w http.ResponseWriter, r *http.Request) {
-	ws, ok := s.workloadStore(w)
-	if !ok {
-		return
-	}
-	pager, ok := s.cfg.Store.(store.Pager)
-	if !ok {
-		writeErrorReason(w, http.StatusNotImplemented, reasonWorkloadsUnavailable, "workload history requires the Postgres store backend")
-		return
-	}
-	v, ok := s.workloadFor(w, r, ws, false)
-	if !ok {
-		return
-	}
-	page, ok := parseListPage(w, r, defaultListLimit)
-	if !ok {
-		return
-	}
-	filter := store.AuditFilter{ActionPrefix: "workload.", Target: v.Owner + "/" + v.Name, Origin: store.AuditOriginOrganisation}
-	servePage(w, r, page, func(p store.Page) ([]client.WorkloadEvent, error) {
-		evs, err := pager.QueryAuditEventsFilteredPage(r.Context(), nil, filter, p)
-		out := make([]client.WorkloadEvent, 0, len(evs))
-		for _, ev := range evs {
-			out = append(out, workloadEventOf(ev))
-		}
-		return out, err
-	}, nil)
-}
-
-// workloadEventOf projects a workload.* audit row to what a history shows: when, what, which generation and
-// which runs. The actor, source address and hashes stay in the audit log.
-func workloadEventOf(ev types.AuditEvent) client.WorkloadEvent {
-	var d struct {
-		Generation int64      `json:"generation"`
-		RunID      *uuid.UUID `json:"run_id"`
-		NewRunID   *uuid.UUID `json:"new_run_id"`
-		OldRunID   *uuid.UUID `json:"old_run_id"`
-		EndedRunID *uuid.UUID `json:"ended_run_id"`
-		Reason     string     `json:"reason"`
-	}
-	_ = json.Unmarshal(ev.Data, &d) //nolint:errcheck // a row without readable data still shows its time and action
-	out := client.WorkloadEvent{Time: ev.Time, Action: strings.TrimPrefix(ev.Action, "workload."), Generation: d.Generation,
-		RunID: d.RunID, EndedRunID: d.EndedRunID, Reason: d.Reason}
-	if d.NewRunID != nil {
-		out.RunID = d.NewRunID
-	}
-	if d.OldRunID != nil {
-		out.EndedRunID = d.OldRunID
-	}
-	return out
 }
 
 // handleListWorkloads is GET /workloads[?owner=][&run_id=]: the caller's own and those of the service
@@ -894,9 +847,13 @@ func (s *Server) handleRestartWorkload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	wl, err := ws.RestartWorkload(ctx, v.ID)
+	var wl store.Workload
+	by, err := s.restartRequester(r, v.Owner)
+	if err == nil {
+		wl, err = ws.RestartWorkload(ctx, v.ID, by)
+	}
 	switch {
-	case errors.Is(err, store.ErrNotFound):
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrIdentityDeactivated):
 		writeErrorReason(w, http.StatusNotFound, reasonWorkloadNotFound, workloadNotFoundMsg)
 		return
 	case err != nil:
@@ -907,7 +864,7 @@ func (s *Server) handleRestartWorkload(w http.ResponseWriter, r *http.Request) {
 	s.recordAudit(ctx, s.auditEvent(nil, actorType, actor, "workload.restart", workloadTarget(wl), "success", mustJSON(map[string]any{
 		"name": wl.Name, "owner": wl.Owner, "generation": wl.Generation,
 	})))
-	launch, err := s.restartLaunch(r, ws, wl)
+	launch, err := s.restartLaunch(r, ws, wl, by)
 	if err != nil {
 		writeServerError(w, r, "launch workload", err)
 		return
@@ -915,10 +872,31 @@ func (s *Server) handleRestartWorkload(w http.ResponseWriter, r *http.Request) {
 	s.answerWorkload(w, r, ws, wl, client.WorkloadUnchanged, launch, http.StatusOK)
 }
 
+// restartRequester is the sponsorship through which the caller of r reaches the workloads of owner, a service
+// identity: the restart and its launch hold to it, since the caller's reach rests on it (mayReachWorkloadsOf). The
+// owner and an operator reach them on their own standing, and get the zero value. ErrNotFound when the caller holds
+// no sponsorship of the identity any more.
+func (s *Server) restartRequester(r *http.Request, owner string) (store.ServiceRequester, error) {
+	name, ok := strings.CutPrefix(owner, types.ServicePrincipalPrefix)
+	caller := principalFromRequest(r)
+	if !ok || caller == owner || s.isOperator(r.Context()) {
+		return store.ServiceRequester{}, nil
+	}
+	si, err := s.serviceRecord(r.Context(), name)
+	if err != nil {
+		return store.ServiceRequester{}, err
+	}
+	since, held := si.SponsorshipOf(caller)
+	if !held {
+		return store.ServiceRequester{}, store.ErrNotFound
+	}
+	return store.ServiceRequester{Service: name, Person: caller, Since: since}, nil
+}
+
 // restartLaunch launches a restarted workload as its owner (handleRestartWorkload says who that can be). A
 // custom resource's workload launches, whoever asks, as a report of its resource would: under the namespace
 // binding that holds now (launchUnderBinding), so a binding deleted since sends nothing to its pool.
-func (s *Server) restartLaunch(r *http.Request, ws store.WorkloadStore, wl store.Workload) (client.WorkloadLaunch, error) {
+func (s *Server) restartLaunch(r *http.Request, ws store.WorkloadStore, wl store.Workload, by store.ServiceRequester) (client.WorkloadLaunch, error) {
 	k8s := wl.Source == store.WorkloadSourceK8s
 	if principalFromRequest(r) == wl.Owner && !k8s {
 		return s.launchWorkload(r, ws, wl)
@@ -937,7 +915,11 @@ func (s *Server) restartLaunch(r *http.Request, ws store.WorkloadStore, wl store
 	case err != nil:
 		return client.WorkloadLaunch{}, err
 	}
+	// The launch speaks for the sponsor of a service token's request, else for si's sponsor.
 	sponsor := si.Sponsor
+	if tokenName, tokenSponsor, ok := serviceIdentityFromContext(ctx); ok && tokenName == si.Name {
+		sponsor = tokenSponsor
+	}
 	var b store.WorkloadBinding
 	var found bool
 	if k8s {
@@ -956,14 +938,15 @@ func (s *Server) restartLaunch(r *http.Request, ws store.WorkloadStore, wl store
 	defer cancel()
 	// The run is the service's; the workload rows and the replaced run's run.kill name who asked.
 	actorType, actor := actorFromRequest(r)
-	sr = sr.WithContext(withActor(sr.Context(), actorType, actor))
+	sr = sr.WithContext(withServiceRequester(withActor(sr.Context(), actorType, actor), by))
 	if k8s {
 		return s.launchUnderBinding(sr, ws, b, found, si, wl)
 	}
 	// The service's standing as of the spec's last write, the authority that recorded it, as a binding's
-	// launch is judged as of the binding's making: usable, the same sponsor since, and the sponsor's
-	// access not revoked since (a sign-out that keeps tokens does not count).
-	if live, err := s.queueOwnerLive(sr.Context(), serviceAuthority(si, si.Sponsor), wl.UpdatedAt); err != nil || !live {
+	// launch is judged as of the binding's making: usable, not re-sponsored since, the sponsor still a sponsor, and
+	// the sponsor's access not revoked since (a sign-out that keeps tokens does not count). The sponsor is the
+	// launch's own, falling back to si's sponsor when they were removed (serviceLaunchRequest).
+	if live, err := s.serviceAuthorityLive(sr.Context(), si, sponsor, wl.UpdatedAt); err != nil || !live {
 		return inactive, err
 	}
 	return s.launchWorkload(sr, ws, wl)
@@ -979,18 +962,28 @@ func workloadActorOf(r *http.Request) (types.ActorType, string) {
 }
 
 // serviceAuthority is the authority a launch acting as service identity si under sponsor binds: the
-// identity a token of si carries (serviceTokenAuth), at member reach with no groups and si's user type.
+// identity a token of si carries (serviceTokenAuth), at member reach with no groups and si's user type. It is
+// the identity's own authority, not one token's, so its standing is judged in identity mode (queueOwnerLive).
 func serviceAuthority(si types.ServiceIdentity, sponsor string) queueAuthority {
 	return queueAuthority{Sub: types.ServicePrincipalPrefix + si.Name, Role: oidc.RoleUser, UserType: si.UserType, Groups: []string{},
-		Service: si.Name, Sponsor: sponsor}
+		Service: si.Name, Sponsor: sponsor, identityMode: true}
 }
 
 // serviceLaunchRequest is the request a launch acting as si under sponsor is made on: si's authority bound
 // (bindAuthority) on a fresh context that carries nothing of whoever asked, so the create path resolves the
-// ceiling, the capability rows and the pool for the service alone. cancel releases it.
+// ceiling, the capability rows and the pool for the service alone. The context also carries si's sponsor_since as admitted (withServiceAdmitted), so the run insert locks si's row FOR SHARE and a suspension that lands after the launch's liveness check either ends the run or refuses it. cancel releases it.
+// The launch speaks for sponsor while they hold a current sponsorship of si, else for si's sponsor (a binding's
+// sponsor who was removed), and the run insert re-checks that sponsorship. It never refuses on this: a teardown
+// must still end a deleted resource's run.
 func serviceLaunchRequest(si types.ServiceIdentity, sponsor string) (*http.Request, context.CancelFunc, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), queueStartPrepTimeout)
-	r, err := http.NewRequestWithContext(bindAuthority(ctx, serviceAuthority(si, sponsor), contextChoice{}), http.MethodPost, "/api/v1/runs", http.NoBody)
+	since, ok := si.SponsorshipOf(sponsor)
+	if !ok {
+		sponsor = si.Sponsor
+		since, _ = si.SponsorshipOf(sponsor)
+	}
+	ctx = withServiceAdmitted(bindAuthority(ctx, serviceAuthority(si, sponsor), contextChoice{}), types.ServiceIdentity{Name: si.Name, SponsorSince: si.SponsorSince}, sponsor, since)
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/runs", http.NoBody)
 	if err != nil {
 		cancel()
 		return nil, nil, err

@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -19,6 +21,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/adoscope"
+	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/test/entrafake"
@@ -533,5 +536,25 @@ func TestADOTokenRevokeOutcome(t *testing.T) {
 		if failed, pending := adoTokenRevokeOutcome(tc.p); failed != tc.failed || pending != tc.pending {
 			t.Errorf("%s: failed, pending = %v, %v; want %v, %v", name, failed, pending, tc.failed, tc.pending)
 		}
+	}
+}
+
+// A failed disconnect's audit row names the step that failed and nothing the credential store said: the
+// store's own text (here a distinctive driver error) stays in the log.
+func TestADODisconnectAuditStepHidesTheBackendError(t *testing.T) {
+	const marker = "marker-driver-detail-7f3a"
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"store error":  {errors.New("driver: " + marker), auditStepForgetADOSignIn},
+		"lock refused": {fmt.Errorf("take the lock: %w (%s)", db.ErrLockBusy, marker), auditStepADOSignInLock},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := disconnectAuditStep(context.Background(), "sub-a", "row-1", tc.err)
+			if got != tc.want || strings.Contains(got, marker) {
+				t.Errorf("audit step = %q, want %q with none of the driver text", got, tc.want)
+			}
+		})
 	}
 }

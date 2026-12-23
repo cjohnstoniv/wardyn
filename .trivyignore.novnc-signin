@@ -3,18 +3,21 @@
 # ci.yml's `trivy (agent-novnc-signin)` job reads this file on top of
 # .trivyignore (TRIVY_IGNORES); no other scan reads it, so an id here silences
 # nothing in any other image. The RULES in .trivyignore apply: every id names
-# the package, why it does not reach us, and the date and who accepted it.
+# the package, why it does not reach us, and the date and who accepted it. The
+# one exception is an entry the owner accepted for a short time although it does
+# reach us: its comment says so, says why, and its exp: date is short.
 
 # xwayland 2:24.1.6-1 (agent-novnc-signin only). xwayland present only as
 # cage's hard Depends; the /usr/bin/Xwayland binary is removed at build and
-# asserted absent by the image gate; no fixed version in Debian.
+# asserted absent by the image gate; no fixed package for Debian 13 (trixie).
 # Accepted 2026-10-20 by the overseer for 0.10.0. Reviewed and renewed 2026-11-19
 # by the owner: Debian still lists both as will_not_fix and the binary is still
-# removed and asserted absent. Next review date 2026-12-19: each id carries
-# trivy's exp: so it lapses then and the scan fails until someone reviews it.
+# removed and asserted absent. Reviewed and renewed 2026-12-19 by the owner on the
+# same grounds. Next review date 2027-01-18: each id carries trivy's exp: so it
+# lapses then and the scan fails until someone reviews it.
 # Delete both when Debian 13 ships a fix.
-CVE-2026-34000 exp:2026-12-19
-CVE-2026-34002 exp:2026-12-19
+CVE-2026-34000 exp:2027-01-18
+CVE-2026-34002 exp:2027-01-18
 
 # mbedtls 3.6.6-0.1~deb13u1 (agent-novnc-signin only): libmbedcrypto16, pulled in
 # by librist4 (FFmpeg's RIST streaming library, which libavformat links;
@@ -22,9 +25,21 @@ CVE-2026-34002 exp:2026-12-19
 # which lives in libmbedtls21; that package is not installed, and
 # libmbedcrypto.so.16 defines no TLS or handshake symbol (nm -D: only
 # psa_to_ssl_errors, an error-code mapper). Debian lists both as affected with
-# no fixed version. Accepted 2026-12-05 by the owner for 0.11.0-rc.13.
-# Next review date 2026-12-19: each id carries trivy's exp: so it lapses then
+# no fixed package for Debian 13 (trixie). Accepted 2026-12-05 by the owner for
+# 0.11.0-rc.13. Reviewed and renewed 2026-12-19 by the owner: Debian 13 still has
+# no fixed package, and libmbedtls21 is still not installed.
+# Next review date 2027-01-18: each id carries trivy's exp: so it lapses then
 # and the scan fails until someone reviews it. Delete both when Debian 13 ships
 # a fix.
-CVE-2026-115490 exp:2026-12-19
-CVE-2026-116375 exp:2026-12-19
+CVE-2026-115490 exp:2027-01-18
+CVE-2026-116375 exp:2027-01-18
+
+# chromium 156.0.8078.149-1~deb13u1 (agent-novnc-signin only): use after free in
+# the side panel. This one does reach us: the sign-in browser shows the person
+# the full browser window over noVNC, so the side panel can be opened. Its pages
+# load only through the sign-in proxy. Debian lists it as affected with no fixed
+# package for Debian 13 (trixie). Accepted 2026-12-19 by the owner for a short window, until Debian 13
+# ships a fixed chromium, which the next image build picks up. Next review date
+# 2027-01-02: the id carries trivy's exp: so it lapses then and the scan fails
+# until someone reviews it. Delete it once the fixed package is in the image.
+CVE-2026-153128 exp:2027-01-02

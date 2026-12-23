@@ -141,6 +141,15 @@ func writeConfig(t *testing.T, text string) string {
 	return writeFile(t, filepath.Join(t.TempDir(), runnerConfigName), text)
 }
 
+// deploy/runner/runnerd.json.example is what a person copies to start a settings file: serve's own loader
+// must accept it, so a renamed field or a tightened check shows up here first.
+func TestRunnerFileExampleLoads(t *testing.T) {
+	f, err := loadRunnerFile(filepath.Join("..", "..", "deploy", "runner", "runnerd.json.example"), true)
+	if err != nil || f.OrgURL == "" {
+		t.Fatalf("loadRunnerFile(runnerd.json.example) = %+v, %v; want the example to load with its org_url", f, err)
+	}
+}
+
 func TestRunnerFileRefusesAProxyCredential(t *testing.T) {
 	for _, tc := range []struct{ field, env string }{{"upstream_proxy", "WARDYN_UPSTREAM_PROXY"}, {"runner_proxy", "HTTPS_PROXY"}} {
 		path := writeConfig(t, `{"`+tc.field+`": "http://alice:hunter2@proxy.example:3128"}`)

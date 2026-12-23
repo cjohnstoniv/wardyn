@@ -52,7 +52,7 @@ type miscCovPersonStore struct {
 var _ store.PersonErasureStore = (*miscCovPersonStore)(nil)
 
 func newMiscCovPersonStore() *miscCovPersonStore {
-	return &miscCovPersonStore{memRunOutputs: newMemRunOutputs(nil), runs: map[string][]uuid.UUID{}, blanked: map[string]int{},
+	return &miscCovPersonStore{memRunOutputs: newMemRunOutputs(unsupportedRunStore{}), runs: map[string][]uuid.UUID{}, blanked: map[string]int{},
 		aliases: map[string][]string{}}
 }
 

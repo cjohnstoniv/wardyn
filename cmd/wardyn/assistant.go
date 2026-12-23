@@ -133,6 +133,7 @@ func assistantClient(cmd *cobra.Command, flagToken string) (*sdk.Client, error) 
 	if err != nil {
 		return nil, err
 	}
+	warnPlaintextToken(cmd.ErrOrStderr(), serverURL, bearer)
 	return &sdk.Client{BaseURL: serverURL, Token: bearer, HTTPClient: orgClient(serverURL, 30*time.Second)}, nil
 }
 

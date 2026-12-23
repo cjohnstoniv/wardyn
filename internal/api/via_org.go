@@ -39,11 +39,7 @@ import (
 // viaOrgMethods are the methods the via_org route serves: the sandbox request's own method is kept.
 var viaOrgMethods = []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions}
 
-const (
-	viaOrgRoutePattern = "/internal/via-org/{grantID}/*"
-	// viaOrgDoor is the route's own prefix; what follows its grant id is the sandbox's.
-	viaOrgDoor = "/internal/via-org/"
-)
+const viaOrgRoutePattern = "/internal/via-org/{grantID}/*"
 
 func (s *Server) mountViaOrgRoute(r chi.Router) {
 	for _, m := range viaOrgMethods {
@@ -152,6 +148,12 @@ func (s *Server) admitViaOrg(w http.ResponseWriter, r *http.Request, run *viaOrg
 				level = slog.LevelDebug
 			}
 			slog.Log(r.Context(), level, "api: build the via_org engine", slog.String("run_id", claims.RunID.String()), slog.Any("err", err))
+			// An upstream proxy that cannot be resolved is an operator's to fix, so it is not answered as a retry either.
+			var unresolved *upstreamProxyUnresolved
+			if errors.As(err, &unresolved) {
+				writeErrorReason(w, http.StatusServiceUnavailable, reasonUpstreamProxyUnresolved, unresolved.egressSentence())
+				return nil, nil, "", false
+			}
 			// The site's upstream proxy host in a refused spelling is permanent, so it is not answered as a retry. The
 			// answer names no host: the organisation's network configuration is never sent to a person's runner.
 			if errors.Is(err, proxy.ErrUpstreamProxyHostRefused) {
@@ -184,9 +186,9 @@ func (s *Server) admitViaOrg(w http.ResponseWriter, r *http.Request, run *viaOrg
 // via_org grant (409 run_paused) until it is resumed. It reads the run only when internalAuth's gate carried none.
 func (s *Server) refuseViaOrgEndedRun(w http.ResponseWriter, r *http.Request, claims *identity.Claims) bool {
 	// internalAuth's liveness gate read this request's run a moment ago and carried it (contextWithLiveRun): its
-	// row is judged here, not a second read. On this route the gate never lets a terminal run through (pathHasAny
-	// cuts the path at the door), so this switch refuses what it refused when it read the run itself. A request
-	// that reached the handler without the gate reads the run.
+	// row is judged here, not a second read. On this route the gate never lets a terminal run through (no grace
+	// route is this one), so this switch refuses what it refused when it read the run itself. A request that reached the
+	// handler without the gate reads the run.
 	run, live := liveRunFromContext(r.Context())
 	var err error
 	if !live || run.ID != claims.RunID {
@@ -337,7 +339,7 @@ func (s *Server) denyViaOrg(w http.ResponseWriter, r *http.Request, claims *iden
 // the run was dispatched with. The engine is kept while the run's policy generation slot stays the one it was
 // built at: every revive, on any replica, moves the slot in the write that stores its config, so a newer slot
 // retires the engine (viaOrgRun.retireStale) and the next one is built from the config as it stands now. A
-// build refused for the site's upstream proxy host is remembered for the setting that build used, when that
+// build refused for the site's upstream proxy host, or for an upstream proxy that cannot be resolved, is remembered for the setting that build used, when that
 // setting can be proved, so the run's later requests at that setting neither build it again nor audit its resolve
 // again; a request at any other setting builds. Any other build failure is tried again each time.
 func (s *Server) viaOrgEngine(ctx context.Context, run *viaOrgRun, runID uuid.UUID) (*viaOrgGen, []proxy.ViaOrgRoute, error) {
@@ -361,6 +363,16 @@ func (s *Server) viaOrgEngine(ctx context.Context, run *viaOrgRun, runID uuid.UU
 	}
 	cfg, used, usedNamed, err := s.viaOrgEngineConfigUsing(ctx, runID)
 	if err != nil {
+		// An upstream proxy that cannot be resolved stays refused for the setting that was refused, like a refused
+		// host, so the run's later requests neither read the secret nor audit the resolve again. A secret that could
+		// not be read may be back at the next request, so that one is tried again.
+		var unresolved *upstreamProxyUnresolved
+		if usedNamed && errors.As(err, &unresolved) && unresolved.reason != "secret-read-failed" {
+			if run.upstreamRefused == nil {
+				run.upstreamRefused = map[viaOrgUpstreamSetting]error{}
+			}
+			run.upstreamRefused[used] = err
+		}
 		return nil, nil, err
 	}
 	routes := cfg.ViaOrgRoutes
@@ -535,7 +547,7 @@ func (s *Server) viaOrgEngineConfigUsing(ctx context.Context, runID uuid.UUID) (
 	cfg.KubeAPI = nil
 	cfg.ResidentMints = nil // the runner answers these; the organisation holds none of their values
 	cfg.MITMHosts, cfg.MITMLLM, cfg.MITMCACertPEM, cfg.MITMCAKeyPEM = slices.Compact(slices.Sorted(slices.Values(hosts))), false, "", ""
-	cfg.DecisionSpoolDir, cfg.LLMUpstreams, cfg.LLMHeaders, cfg.LocalModels = "", nil, nil, nil
+	cfg.DecisionSpoolDir, cfg.LLMUpstreams, cfg.LLMHeaders, cfg.LLMSecretHeaders, cfg.LLMLaptopGateways, cfg.LocalModels, cfg.ModelBudget = "", nil, nil, nil, nil, nil, nil
 	cfg.GatewayIdentity = nil // a person's runner never carries one; the org side never sends one
 	// The k8s runner's own sidecar settings: the org engine never lapses with a runner's renew,
 	// streams no decision to runnerd, and is not inside the runner's cluster. No writer stores them on
@@ -552,11 +564,15 @@ func (s *Server) viaOrgEngineConfigUsing(ctx context.Context, runID uuid.UUID) (
 	// remembered for the setting that was refused. A secret's revision stands for the value the resolve read only
 	// when it is the same before and after it; otherwise the build's setting cannot be named.
 	setting, named := s.viaOrgUpstreamSettingOf(ctx, sc)
-	cfg.UpstreamProxyURL = s.resolveRunUpstreamProxy(ctx, runID, sc, nil, noHop)
-	cfg.UpstreamProxyNoProxy = sc.UpstreamProxyNoProxy
+	upstream, refused := s.resolveRunUpstreamProxy(ctx, runID, sc, nil, noHop)
 	if after, ok := s.viaOrgUpstreamSettingOf(ctx, sc); !ok || after != setting {
 		named = false
 	}
+	if refused != nil {
+		return nil, setting, named, refused
+	}
+	cfg.UpstreamProxyURL = upstream
+	cfg.UpstreamProxyNoProxy = sc.UpstreamProxyNoProxy
 	return cfg, setting, named, nil
 }
 

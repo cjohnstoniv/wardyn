@@ -68,15 +68,15 @@ func withLiveDenyDir(pod *corev1.Pod, inMemory bool) {
 // ProxyNarrowState reads the live deny list of ref's proxy without changing it. On a runner it also
 // proves the proxy still answers the base this runner recorded at create (BaseChecked).
 func (d *Driver) ProxyNarrowState(ctx context.Context, ref string) (runner.ProxyNarrowState, error) {
-	st, err := d.narrowExec(ctx, ref, nil, narrowProbeTimeout)
+	st, err := d.narrowExec(ctx, ref, runner.ProxyNarrowing{}, narrowProbeTimeout)
 	if err != nil || !d.runnerMode() {
 		return st, err
 	}
 	return d.baseChecked(ref, st, runner.ErrNarrowUnsupported)
 }
 
-// NarrowProxy adds denies to the live deny list of ref's proxy in place.
-func (d *Driver) NarrowProxy(ctx context.Context, ref string, denies []string) (runner.ProxyNarrowState, error) {
+// NarrowProxy adds n's denies to the live deny list of ref's proxy in place and hands it n's budget hold.
+func (d *Driver) NarrowProxy(ctx context.Context, ref string, n runner.ProxyNarrowing) (runner.ProxyNarrowState, error) {
 	if d.runnerMode() {
 		// The base is proved before anything is applied: a fault here changed nothing.
 		if _, err := d.ProxyNarrowState(ctx, ref); err != nil {
@@ -86,7 +86,7 @@ func (d *Driver) NarrowProxy(ctx context.Context, ref string, denies []string) (
 			return runner.ProxyNarrowState{}, fmt.Errorf("%w: %v", runner.ErrNarrowNotSent, err) // %v: never also Uncertain
 		}
 	}
-	st, err := d.narrowExec(ctx, ref, denies, narrowExecTimeout)
+	st, err := d.narrowExec(ctx, ref, n, narrowExecTimeout)
 	if err != nil || !d.runnerMode() {
 		return st, err
 	}
@@ -138,8 +138,8 @@ func (d *Driver) baseChecked(ref string, st runner.ProxyNarrowState, fault error
 }
 
 // narrowExec runs wardyn-proxy -narrow in the proxy container with the request on stdin. An empty
-// list is the probe. A proxy pod that cannot take a narrowing is refused before any exec.
-func (d *Driver) narrowExec(ctx context.Context, ref string, denies []string, bound time.Duration) (runner.ProxyNarrowState, error) {
+// list with no hold is the probe. A proxy pod that cannot take a narrowing is refused before any exec.
+func (d *Driver) narrowExec(ctx context.Context, ref string, n runner.ProxyNarrowing, bound time.Duration) (runner.ProxyNarrowState, error) {
 	ns, err := d.refNamespace(ctx, ref)
 	if err != nil {
 		return runner.ProxyNarrowState{}, fmt.Errorf("k8s: narrow proxy: %w: %w", runner.ErrNarrowNotSent, err)
@@ -157,12 +157,14 @@ func (d *Driver) narrowExec(ctx context.Context, ref string, denies []string, bo
 		return runner.ProxyNarrowState{}, runner.ErrNarrowUnsupported
 	}
 
+	denies := n.Denies
 	if denies == nil {
 		denies = []string{}
 	}
 	req, err := json.Marshal(struct {
-		Deny []string `json:"deny"`
-	}{denies})
+		Deny       []string          `json:"deny"`
+		BudgetHold *proxy.BudgetHold `json:"budget_hold,omitempty"`
+	}{denies, n.BudgetHold})
 	if err != nil {
 		return runner.ProxyNarrowState{}, fmt.Errorf("k8s: narrow proxy: %w: %w", runner.ErrNarrowNotSent, err)
 	}
@@ -231,6 +233,8 @@ func narrowResult(execErr error, stdout, stderr *cappedBuffer) (runner.ProxyNarr
 			BaseSHA256:   ans.BaseSHA256,
 			LiveDenies:   ans.LiveDenies,
 			Changed:      ans.Changed,
+			Holds:        ans.Holds,
+			BudgetHold:   ans.BudgetHold,
 		}, nil
 	}
 	return uncertain(fmt.Errorf("answer state %q", ans.State))

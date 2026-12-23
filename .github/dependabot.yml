@@ -9,11 +9,6 @@ updates:
       # (e.g. React 18->19) stands out instead of drowning in the weekly pile.
       minor-and-patch:
         update-types: [minor, patch]
-    ignore:
-      # v1.4.0 deprecates the X25519 key functions the secret store calls (staticcheck SA1019); the
-      # move to hybrid keys is its own change (#4707), which removes this entry.
-      - dependency-name: filippo.io/age
-        update-types: ["version-update:semver-minor", "version-update:semver-major"]
   - package-ecosystem: npm
     directory: /ui
     schedule:
@@ -23,8 +18,8 @@ updates:
         update-types: [minor, patch]
     ignore:
       # @types/node follows the runtime's Node LTS major (agent images: node:24).
-      # Checked 2026-10-18 (#947): ui pins ^22.20.5, latest is 26.6.5, and Node 26
-      # enters LTS on 2026-10-28, so the major waits for that date.
+      # Checked 2026-10-18 (#947): ui pins ^22.20.5, latest is 26.6.5. Node 26 is
+      # LTS now, so the major waits for the agent images to move to it.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
       # Needs the vite major first. Checked 2026-10-18 (#948): 6.1.2 peers vite ^8,
@@ -89,9 +84,6 @@ updates:
       # validates.
       - dependency-name: node
         versions: [">= 25, < 26", ">= 27, < 28"]
-      # 26 enters LTS on 2026-10-28 (nodejs/Release schedule.json); remove after that date.
-      - dependency-name: node
-        versions: [">= 26, < 27"]
   # Compose service images (registry, postgres, dex, tetragon, the hybrid-walk
   # alpine). A directory that digest-pins a compose image must be listed here;
   # scripts/test-repo-guards.sh (guard 19) fails when one is missing. A bump

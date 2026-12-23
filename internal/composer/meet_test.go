@@ -628,6 +628,35 @@ func TestMeetLimits(t *testing.T) {
 	wantOverlayErr(t, err, ReasonOverlayInvalid, "autonomy_rubric")
 }
 
+func TestMeetRunModelBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		base, overlay    int
+		wantTokens, want int
+	}{
+		{"0 base with 500 overlay gives 500", 0, 500, 500, 500},
+		{"500 base with 300 overlay gives 300", 500, 300, 300, 300},
+		{"500 base with 0 overlay is kept", 500, 0, 500, 500},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := Authority{Limits: types.GovernanceLimits{MaxRunModelTokens: tc.base, MaxRunModelRequestsPerMinute: tc.base}}
+			got := mustApply(t, base, limitsOverlay(types.LimitsOverlay{
+				MaxRunModelTokens: ptr(tc.overlay), MaxRunModelRequestsPerMinute: ptr(tc.overlay)}))
+			if got.Limits.MaxRunModelTokens != tc.wantTokens || got.Limits.MaxRunModelRequestsPerMinute != tc.want {
+				t.Errorf("limits = %d tokens, %d per minute; want %d and %d",
+					got.Limits.MaxRunModelTokens, got.Limits.MaxRunModelRequestsPerMinute, tc.wantTokens, tc.want)
+			}
+		})
+	}
+	base := Authority{Limits: types.GovernanceLimits{MaxRunModelTokens: 300, MaxRunModelRequestsPerMinute: 30}}
+	wantOverlayErr(t, ValidateOverlay(base, limitsOverlay(types.LimitsOverlay{MaxRunModelTokens: ptr(500)})), ReasonOverlayInvalid, "max_run_model_tokens")
+	wantOverlayErr(t, ValidateOverlay(base, limitsOverlay(types.LimitsOverlay{MaxRunModelRequestsPerMinute: ptr(60)})), ReasonOverlayInvalid, "max_run_model_requests_per_minute")
+	_, _, err := ApplyOverlay(base, limitsOverlay(types.LimitsOverlay{MaxRunModelTokens: ptr(-1)}))
+	wantOverlayErr(t, err, ReasonOverlayInvalid, "max_run_model_tokens")
+	_, _, err = ApplyOverlay(base, limitsOverlay(types.LimitsOverlay{MaxRunModelRequestsPerMinute: ptr(-1)}))
+	wantOverlayErr(t, err, ReasonOverlayInvalid, "max_run_model_requests_per_minute")
+}
+
 func TestMeetGuardrailLocksOnlyTighten(t *testing.T) {
 	locked := Authority{Limits: types.GovernanceLimits{AutonomyRubric: &types.AutonomyRubric{AgentGuardrailLocks: true}}}
 	got := mustApply(t, locked, limitsOverlay(types.LimitsOverlay{AutonomyRubric: &types.AutonomyRubric{EgressOpen: types.AutonomyL1}}))

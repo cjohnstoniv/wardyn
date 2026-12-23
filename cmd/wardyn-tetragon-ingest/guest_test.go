@@ -37,6 +37,11 @@ func guestExecLine(binary, args string) string {
 	return `{"process_exec":{"process":{"binary":"` + binary + `","arguments":"` + args + `"}}}`
 }
 
+// guestExecLineAs is guestExecLine for a process Tetragon reports as uid.
+func guestExecLineAs(binary, uid string) string {
+	return `{"process_exec":{"process":{"uid":` + uid + `,"binary":"` + binary + `"}}}`
+}
+
 func TestGuestMode_EndpointShape(t *testing.T) {
 	t.Setenv("WARDYN_GROUNDTRUTH_TOKEN_FILE", "/run/x/token")
 	if err := checkGuestFlags(guestTestEndpoint, "", "", ""); err != nil {
@@ -89,19 +94,23 @@ func TestGuestMode_ForwardsUnmappedDropsOwnBinaries(t *testing.T) {
 	sink := guestTestSink(t, srv.URL+guestEndpointPath)
 	mapper := guestMapper{inner: &gatedMapper{inner: groundtruth.NewMapper(nil), allowUnmapped: true}}
 	processLine([]byte(guestExecLine("/usr/bin/curl", "")), mapper, sink)
-	processLine([]byte(guestExecLine(guestOwnBinaries+"tetragon", "")), mapper, sink)
-	processLine([]byte(guestExecLine(guestOwnBinaries+"wardyn-tetragon-ingest", "")), mapper, sink)
+	processLine([]byte(guestExecLineAs(guestOwnBinaries+"tetragon", "0")), mapper, sink)
+	processLine([]byte(guestExecLineAs(guestOwnBinaries+"wardyn-tetragon-ingest", "0")), mapper, sink)
+	// The agent's own process under that path (a mount namespace of its own) is the run's, not the sensor's.
+	processLine([]byte(guestExecLineAs(guestOwnBinaries+"busybox", "1000")), mapper, sink)
+	processLine([]byte(guestExecLine(guestOwnBinaries+"no-uid", "")), mapper, sink)
 	deadline := time.Now().Add(3 * time.Second)
-	for sink.postedCount() < 1 && time.Now().Before(deadline) {
+	for sink.postedCount() < 3 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	all := strings.Join(bodies, "")
-	if !strings.Contains(all, "/usr/bin/curl") || strings.Contains(all, "wardyn-sensor") {
-		t.Fatalf("posted %q: the run's exec must be forwarded and the sensor's own binaries dropped", all)
+	if !strings.Contains(all, "/usr/bin/curl") || !strings.Contains(all, "busybox") || !strings.Contains(all, "no-uid") ||
+		strings.Contains(all, "wardyn-sensor/tetragon") || strings.Contains(all, "wardyn-sensor/wardyn-tetragon-ingest") {
+		t.Fatalf("posted %q: the run's execs must be forwarded and the sensor's own root binaries dropped", all)
 	}
-	if sink.observedCount() != 1 || sink.droppedCount() != 0 {
+	if sink.observedCount() != 3 || sink.droppedCount() != 0 {
 		t.Fatalf("observed %d dropped %d: an own-binary event is dropped without being counted", sink.observedCount(), sink.droppedCount())
 	}
 }

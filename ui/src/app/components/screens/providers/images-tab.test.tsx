@@ -274,10 +274,10 @@ describe("ImagesTab", () => {
     render(<ImagesTab />);
     await userEvent.click(await screen.findByRole("button", { name: IMAGES.ADD_CTA }));
     const dialog = await screen.findByRole("dialog");
-    const how = within(dialog).getByRole("group", { name: PREWRAPPED.HOW_LABEL });
-    expect(within(how).getByRole("button", { name: new RegExp(PREWRAPPED.KIND_WRAP) })).toHaveAttribute("aria-pressed", "true");
+    const how = within(dialog).getByRole("radiogroup", { name: PREWRAPPED.HOW_LABEL });
+    expect(within(how).getByRole("radio", { name: new RegExp(PREWRAPPED.KIND_WRAP) })).toBeChecked();
 
-    await userEvent.click(within(how).getByRole("button", { name: new RegExp(PREWRAPPED.KIND) }));
+    await userEvent.click(within(how).getByRole("radio", { name: new RegExp(PREWRAPPED.KIND) }));
     const ref = within(dialog).getByLabelText(PREWRAPPED.REF);
     expect(within(dialog).getByRole("link", { name: PREWRAPPED.HOW_TO_BUILD })).toHaveAttribute("href", PREWRAPPED.HOW_TO_BUILD_URL);
     await userEvent.type(ref, "ghcr.io/acme/sdk-agent:2.3{Enter}");
@@ -299,11 +299,11 @@ describe("ImagesTab", () => {
       </OperatorProvider>,
     );
     await userEvent.click(await screen.findByRole("button", { name: IMAGES.ADD_CTA }));
-    const how = within(await screen.findByRole("dialog")).getByRole("group", { name: PREWRAPPED.HOW_LABEL });
-    const wrap = within(how).getByRole("button", { name: new RegExp(PREWRAPPED.KIND_WRAP) });
+    const how = within(await screen.findByRole("dialog")).getByRole("radiogroup", { name: PREWRAPPED.HOW_LABEL });
+    const wrap = within(how).getByRole("radio", { name: new RegExp(PREWRAPPED.KIND_WRAP) });
     expect(wrap).toBeDisabled();
     expect(wrap).toHaveTextContent(PREWRAPPED.KIND_WRAP_ADMINS_ONLY);
-    expect(within(how).getByRole("button", { name: new RegExp(PREWRAPPED.KIND) })).toHaveAttribute("aria-pressed", "true");
+    expect(within(how).getByRole("radio", { name: new RegExp(PREWRAPPED.KIND) })).toBeChecked();
   });
 
   it("a control plane that cannot check one says why before input, and refuses the pre-wrapped submission only", async () => {
@@ -312,11 +312,11 @@ describe("ImagesTab", () => {
     render(<ImagesTab />);
     await userEvent.click(await screen.findByRole("button", { name: IMAGES.ADD_CTA }));
     const dialog = await screen.findByRole("dialog");
-    const how = within(dialog).getByRole("group", { name: PREWRAPPED.HOW_LABEL });
-    const pw = within(how).getByRole("button", { name: new RegExp(PREWRAPPED.KIND) });
+    const how = within(dialog).getByRole("radiogroup", { name: PREWRAPPED.HOW_LABEL });
+    const pw = within(how).getByRole("radio", { name: new RegExp(PREWRAPPED.KIND) });
     expect(pw).toBeDisabled();
     expect(pw).toHaveTextContent(PREWRAPPED.KIND_NO_CHECK(why));
-    expect(within(how).getByRole("button", { name: new RegExp(PREWRAPPED.KIND_WRAP) })).toHaveAttribute("aria-pressed", "true");
+    expect(within(how).getByRole("radio", { name: new RegExp(PREWRAPPED.KIND_WRAP) })).toBeChecked();
     await userEvent.type(within(dialog).getByLabelText(IMAGES.REF), "ghcr.io/acme/x:1");
     expect(within(dialog).getByRole("button", { name: IMAGES.ADD_CTA })).toBeEnabled();
   });

@@ -327,3 +327,69 @@ func TestPG_EndStoppedDesktopVMAgentPause_WaitsForARevive(t *testing.T) {
 		t.Fatalf("mark = %v, want the pause at %v standing for the revived agent", p, at)
 	}
 }
+
+// TestPG_DesktopVMResumeInFlight (migration 0710): a resume recorded before the guest is asked marks the row, naming
+// only the pause it read; a clear takes the record with the mark, and a newer pause replaces a mark whose resume is
+// unrecorded but never one that is not being resumed.
+func TestPG_DesktopVMResumeInFlight(t *testing.T) {
+	st := store.NewPG(runsPGPoolIsolated(t))
+	ctx := context.Background()
+	run, err := st.CreateRun(ctx, newRun(types.RunRunning))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordDesktopVMSignIns(ctx, run.ID, "memory"); err != nil {
+		t.Fatal(err)
+	}
+	gen, err := st.NextDesktopVMPauseGeneration(ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	if ok, err := st.PauseDesktopVMAgent(ctx, run.ID, "alice", at, gen); err != nil || !ok {
+		t.Fatalf("pause = %v %v", ok, err)
+	}
+	if row, _, _ := st.DesktopVMSignIns(ctx, run.ID); row.ResumingAt != nil {
+		t.Fatalf("a fresh pause reads resuming at %v", row.ResumingAt)
+	}
+	if ok, err := st.BeginDesktopVMAgentResume(ctx, run.ID, at.Add(time.Second), gen); err != nil || ok {
+		t.Fatalf("begin for another pause = %v %v, want nothing recorded", ok, err)
+	}
+	if ok, err := st.BeginDesktopVMAgentResume(ctx, run.ID, at, gen+1); err != nil || ok {
+		t.Fatalf("begin for another generation = %v %v, want nothing recorded", ok, err)
+	}
+	if ok, err := st.PauseDesktopVMAgent(ctx, run.ID, "bob", at.Add(time.Minute), gen); err != nil || ok {
+		t.Fatalf("a pause over a mark nobody resumes = %v %v, want nothing changed", ok, err)
+	}
+	if ok, err := st.BeginDesktopVMAgentResume(ctx, run.ID, at, gen); err != nil || !ok {
+		t.Fatalf("begin = %v %v", ok, err)
+	}
+	row, _, err := st.DesktopVMSignIns(ctx, run.ID)
+	if err != nil || row.ResumingAt == nil || row.PausedAt == nil || !row.PausedAt.Equal(at) {
+		t.Fatalf("row after begin = %+v %v, want the mark kept and the resume recorded", row, err)
+	}
+	// The clear takes the record with it.
+	if _, _, ok, err := st.ResumeDesktopVMAgent(ctx, run.ID, at, gen); err != nil || !ok {
+		t.Fatalf("resume = %v %v", ok, err)
+	}
+	if row, _, _ := st.DesktopVMSignIns(ctx, run.ID); row.PausedAt != nil || row.ResumingAt != nil {
+		t.Fatalf("row after the clear = %+v, want neither", row)
+	}
+	// A resume whose clear never lands: a newer pause under the next generation replaces the mark and the record.
+	if ok, err := st.PauseDesktopVMAgent(ctx, run.ID, "alice", at, gen); err != nil || !ok {
+		t.Fatalf("pause again = %v %v", ok, err)
+	}
+	if ok, err := st.BeginDesktopVMAgentResume(ctx, run.ID, at, gen); err != nil || !ok {
+		t.Fatalf("begin again = %v %v", ok, err)
+	}
+	next, err := st.NextDesktopVMPauseGeneration(ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.PauseDesktopVMAgent(ctx, run.ID, "alice", at.Add(time.Minute), next); err != nil || !ok {
+		t.Fatalf("a pause over an unrecorded resume = %v %v", ok, err)
+	}
+	if row, _, _ := st.DesktopVMSignIns(ctx, run.ID); row.ResumingAt != nil || row.PausedAt == nil || !row.PausedAt.Equal(at.Add(time.Minute)) || row.PauseGeneration != next {
+		t.Fatalf("row after the newer pause = %+v, want a plain mark at the new generation", row)
+	}
+}

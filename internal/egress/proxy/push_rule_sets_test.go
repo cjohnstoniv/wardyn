@@ -4,7 +4,6 @@
 package proxy
 
 import (
-	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,12 +22,12 @@ const prSetsServerHost = "tfs.corp.example"
 // any; the run's base rules, which an entry with no set is held to, deny secrets/
 // only. push sends a workflow-editing push to the repository at path, pushSecrets
 // one that edits secrets/.
-func adoServerLane(t *testing.T, basePath string) (*Proxy, *bytes.Buffer, *gitBrokerUpstream, func(path string) *httptest.ResponseRecorder) {
+func adoServerLane(t *testing.T, basePath string) (*Proxy, *syncBuf, *gitBrokerUpstream, func(path string) *httptest.ResponseRecorder) {
 	p, sink, up, push, _ := adoServerLaneBoth(t, basePath)
 	return p, sink, up, push
 }
 
-func adoServerLaneBoth(t *testing.T, basePath string) (*Proxy, *bytes.Buffer, *gitBrokerUpstream, func(path string) *httptest.ResponseRecorder, func(path string) *httptest.ResponseRecorder) {
+func adoServerLaneBoth(t *testing.T, basePath string) (*Proxy, *syncBuf, *gitBrokerUpstream, func(path string) *httptest.ResponseRecorder, func(path string) *httptest.ResponseRecorder) {
 	t.Helper()
 	up := newPATBrokerUpstream(t, "pat-token", "oauth2")
 	p, sink := newPATBrokerProxySpec(t, types.RunPolicySpec{},

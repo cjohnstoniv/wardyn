@@ -73,9 +73,10 @@ type Config struct {
 	Record bool
 	// RecordingMount, when set, is a named Docker volume (or an absolute host
 	// path, which is bind-mounted) shared with the control plane's recording
-	// store. It is mounted at RecordingMountTarget inside the agent container
-	// and wardyn-rec delivers the finished cast there (-out-dir). Single-host
-	// delivery only; multi-node delivery (upload via proxy) lands in v0.5.
+	// store. It is mounted at RecordingMountTarget only in the agent container
+	// of a recorded run with no run id, which has no masked upload, and
+	// wardyn-rec delivers that run's finished cast there (-out-dir). Every
+	// other recorded run uploads through the proxy (recordCmd).
 	RecordingMount string
 	// ConfinementRuntimes optionally pins, per Confinement Class, the exact
 	// Docker runtime family that must back it — the operator knob that makes
@@ -267,6 +268,18 @@ type Driver struct {
 	relayMu sync.Mutex
 	relayed map[uuid.UUID]string
 
+	// reviveMu guards reviving: for each run with a revive in progress, a channel closed when it ends (lockRevive).
+	reviveMu sync.Mutex
+	reviving map[uuid.UUID]chan struct{}
+	// strandedProxies, also under reviveMu, is each run's unstarted proxy a failed replace made and could not
+	// remove: the attempt that made it (noteStrandedProxy, removeStrandedProxy).
+	strandedProxies map[uuid.UUID]string
+
+	// startedMu guards started: on a runner, the last proxy container created for each run and its producer, so a
+	// stop by name that removed it settles its key (settleRemovedByName).
+	startedMu sync.Mutex
+	started   map[uuid.UUID]startedProxy
+
 	// vmCfg, set by EnableVM (wardyn-runnerd only), turns Linux VM sandboxes on; vms maps a VM's
 	// ref to its *vmRun; notVMs holds the refs found to be containers, until their teardown;
 	// vmDial, a test hook, replaces the unix dial to a VM's sockets.
@@ -410,22 +423,33 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 // runtime is the runtime ref will run under ("" is the engine default): the image-architecture
 // check may start ref, and only ever under that runtime.
 func (d *Driver) ensureImage(ctx context.Context, ref, runtime string, onPulling func()) error {
+	return d.ensureImageTimed(ctx, ref, runtime, onPulling, nil)
+}
+
+// ensureImageTimed is ensureImage that times its presence check (with any pull) and its architecture check on steps (nil times nothing).
+func (d *Driver) ensureImageTimed(ctx context.Context, ref, runtime string, onPulling func(), steps *startSteps) error {
+	checkDone := steps.step("image_check")
 	present, err := d.imagePresent(ctx, ref)
 	if err != nil {
 		return err
 	}
-	if present {
-		return d.checkImageArch(ctx, ref, runtime)
+	if !present {
+		if onPulling != nil {
+			onPulling()
+		}
+		// imagePresent said false, so a pull failure means the image is genuinely
+		// absent (not a stale tag) — see pullFailure for what that error says.
+		if err := dockerutil.PullImage(ctx, d.cli, ref, "docker"); err != nil {
+			return pullFailure(ref, err)
+		}
 	}
-	if onPulling != nil {
-		onPulling()
+	checkDone()
+	archDone := steps.step("arch_check")
+	if err := d.checkImageArch(ctx, ref, runtime); err != nil {
+		return err
 	}
-	// imagePresent said false, so a pull failure means the image is genuinely
-	// absent (not a stale tag) — see pullFailure for what that error says.
-	if err := dockerutil.PullImage(ctx, d.cli, ref, "docker"); err != nil {
-		return pullFailure(ref, err)
-	}
-	return d.checkImageArch(ctx, ref, runtime)
+	archDone()
+	return nil
 }
 
 // ImagePresent implements runner.ImageChecker: exported imagePresent, so a

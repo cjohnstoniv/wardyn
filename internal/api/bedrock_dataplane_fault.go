@@ -18,6 +18,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/recording"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -81,8 +82,7 @@ func bedrockRefusalHint(fault string) (string, bool) {
 // without that write, or a database clock that cannot be read, leaves the hint
 // unwritten.
 func (s *Server) noteBedrockDataPlaneFault(ctx context.Context, runID uuid.UUID, fault string) {
-	setter, ok := s.cfg.Store.(runFailureHintSetter)
-	if !ok {
+	if s.cfg.Store == nil {
 		return
 	}
 	run, err := s.cfg.Store.GetRun(ctx, runID)
@@ -112,7 +112,7 @@ func (s *Server) noteBedrockDataPlaneFault(ctx context.Context, runID uuid.UUID,
 		// the race with this row's post.
 		return
 	}
-	set := setter.SetRunFailureHint
+	set := s.cfg.Store.SetRunFailureHint
 	over, err := s.runIsOverNow(ctx, run)
 	if err != nil {
 		return // which write leaves the run's tail grace alone cannot be told: the hint waits for the next report
@@ -176,11 +176,10 @@ const modelAccessHintFormat = modelAccessHintLead + ": \"%s\". " + modelAccessHi
 
 // modelAccessHintUnquoted is the same hint for a reader who cannot open the
 // recording (projectModelAccessQuote): no recording text.
-const modelAccessHintUnquoted = modelAccessHintLead + ". Wardyn did not see the model's answer itself; " +
-	"the run's owner can open its recording for the full output."
+const modelAccessHintUnquoted = store.ModelAccessHintUnquoted
 
 const (
-	modelAccessHintLead = "The agent's last output before it exited reported a model-access problem"
+	modelAccessHintLead = store.ModelAccessHintLead
 	modelAccessHintTail = "Wardyn did not see the model's answer itself; the run's recording has the full output."
 )
 
@@ -198,8 +197,7 @@ var terminalEscape = regexp.MustCompile(`(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1
 // noteModelAccessFromRecording writes the hint above for a run that just
 // failed with none. Best-effort, like every other hint write.
 func (s *Server) noteModelAccessFromRecording(ctx context.Context, runID uuid.UUID) {
-	setter, ok := s.cfg.Store.(runFailureHintSetter)
-	if !ok || s.cfg.RecordingStore == nil {
+	if s.cfg.Store == nil || s.cfg.RecordingStore == nil {
 		return
 	}
 	run, err := s.cfg.Store.GetRun(ctx, runID)
@@ -215,7 +213,14 @@ func (s *Server) noteModelAccessFromRecording(ctx context.Context, runID uuid.UU
 		return
 	}
 	hint := fmt.Sprintf(modelAccessHintFormat, strings.ReplaceAll(line, `"`, "'"))
-	if err := setter.SetRunFailureHint(ctx, runID, hint); err != nil {
+	// A store that erases recordings writes the quote only while the run's recordings stand.
+	set := s.cfg.Store.SetRunFailureHint
+	if q, ok := s.cfg.Store.(interface {
+		SetRunFailureHintQuotingRecording(context.Context, uuid.UUID, string) error
+	}); ok {
+		set = q.SetRunFailureHintQuotingRecording
+	}
+	if err := set(ctx, runID, hint); err != nil {
 		slog.WarnContext(ctx, "wardynd: could not persist model-access hint",
 			slog.String("run_id", runID.String()), slog.Any("err", err))
 	}

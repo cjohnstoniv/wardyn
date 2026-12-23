@@ -120,7 +120,10 @@ func TestEveryMigrationIsWellFormedDDL(t *testing.T) {
 			case "CREATE", "ALTER", "DROP", "INSERT", "UPDATE", "COMMENT", "GRANT", "REVOKE", "SET",
 				// DO: an anonymous plpgsql block, for a data conversion that
 				// reads the document it rewrites (0100_model_provider_conversion).
-				"DO":
+				"DO",
+				// LOCK: a reconcile that must not race the writes it corrects; every migration runs in one
+				// transaction, so the lock holds to its commit (0715_run_tree_ledger_reconcile).
+				"LOCK":
 				// ok
 			default:
 				t.Errorf("migration %q starts with unexpected keyword %q", name, first[0])

@@ -35,7 +35,7 @@ import { HttpError } from "../../lib/api/core";
 const egress = (over: Partial<ApprovalRequest> = {}) =>
   makeApproval({ id: "e1", run_id: "r1", kind: "egress_domain", requested_scope: { host: "unlisted.example" }, state: "PENDING", requested_at: "", ...over });
 const hostHold = (accepts: boolean, over: Partial<ApprovalRequest> = {}) =>
-  ({
+  makeApproval({
     id: "h1",
     run_id: "r1",
     kind: "tool_call",
@@ -44,10 +44,10 @@ const hostHold = (accepts: boolean, over: Partial<ApprovalRequest> = {}) =>
     requested_scope: { host: "api.payments.example.com", method: "POST", path: "/v1/refunds", call_sha256: "7ab4c1e09d3f".padEnd(64, "0"), hold_seconds: 90, ...(accepts ? { accepts_once: true } : {}) },
     held: true,
     ...over,
-  }) as ApprovalRequest;
+  });
 
 const adoRow = (over: Partial<ApprovalRequest> = {}) =>
-  ({
+  makeApproval({
     id: "ado-1",
     run_id: "r1",
     kind: "tool_call",
@@ -56,7 +56,7 @@ const adoRow = (over: Partial<ApprovalRequest> = {}) =>
     grant_id: "grant_1",
     requested_scope: { lane: "azure_devops", provider_id: "row_1", org: "acme", grant_id: "grant_1", capability: "code_write", repo: "api", ref_class: "", tool: "Azure DevOps", cmd: "Push" },
     ...over,
-  }) as ApprovalRequest;
+  });
 
 function mount(who: "operator" | "member") {
   const op = who === "operator";

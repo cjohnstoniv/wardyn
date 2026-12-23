@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -378,5 +379,37 @@ func TestSCIMCovDeleteGroupKeepsTheGroupWhenAForeignCutFails(t *testing.T) {
 	}
 	if steps := st.pendingSteps(fIssuer.ID, store.JobKindGroupRemove); len(steps) == 0 {
 		t.Error("the foreign member's removal is not pending after the failed cut")
+	}
+}
+
+// A group read answers only the members that are users of the endpoint's issuer and tenant: GET by id and a
+// filtered list leave out a member of another issuer or tenant, and keep a same-issuer row with no tenant.
+func TestSCIMCovGroupReadsShowOnlyTheEndpointsOwnMembers(t *testing.T) {
+	st := newSCIMCovStore()
+	own, fIssuer, fTenant, legacy := scimCovIssuerRows(st)
+	g := st.addGroup(scimCovGroupExternal, "Engineering", own.ID, fIssuer.ID, fTenant.ID, legacy.ID)
+	e := newSCIMCovEnv(t, st)
+	want := []string{own.ID.String(), legacy.ID.String()}
+	values := func(b scimCovGroupBody) []string {
+		var out []string
+		for _, m := range b.Members {
+			out = append(out, m.Value)
+		}
+		return out
+	}
+
+	w := e.scim(http.MethodGet, "/scim/v2/Groups/"+g.ID.String(), "")
+	if got := values(scimCovDecode[scimCovGroupBody](t, w)); w.Code != http.StatusOK || !slices.Equal(got, want) {
+		t.Errorf("GET = %d members %v, want %v", w.Code, got, want)
+	}
+	w = e.scim(http.MethodGet, "/scim/v2/Groups?filter="+url.QueryEscape(`displayName eq "Engineering"`), "")
+	list := scimCovDecode[struct {
+		Resources []scimCovGroupBody `json:"Resources"`
+	}](t, w)
+	if w.Code != http.StatusOK || len(list.Resources) != 1 || !slices.Equal(values(list.Resources[0]), want) {
+		t.Errorf("list = %d %s, want one group with members %v", w.Code, w.Body.String(), want)
+	}
+	if got := st.groupMembers(g.ID); len(got) != 4 {
+		t.Errorf("a read changed the recorded members: %v", got)
 	}
 }

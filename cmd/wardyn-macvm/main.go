@@ -11,9 +11,16 @@
 //	                                     build this Mac's macOS base image
 //	wardyn-macvm update-tools --root <dir> --cpus N --memory-mib M
 //	                                     bring the base up to the shipped tool pins
+//	wardyn-macvm edit-base --root <dir> --cpus N --memory-mib M --ledger-entry E
+//	                                     open the base in a window for a person to change
 //	wardyn-macvm drive-open --root <dir> --cpus N --memory-mib M --runner-id R --ledger-entry E --drive O --drive-label L
 //	                                     boot a throwaway guest with one disk drive; stops when stdin ends
+//	wardyn-macvm install-base            one install for prepare, in a process of its own (only prepare starts it)
 //	wardyn-macvm probe                   say (JSON) whether this Mac and build can run macOS VMs
+//	wardyn-macvm ledger-setup <base directory>
+//	                                     make the admission ledger exact (the runner package's postinstall, as root)
+//	wardyn-macvm device-identity --state-dir <dir> --org-sha256 <hex> --signed-at <time>
+//	                                     sign a device-certificate proof with each keychain identity (JSON)
 //	wardyn-macvm version
 //
 // It is the only Wardyn binary that uses Virtualization.framework (and the
@@ -305,7 +312,7 @@ func cmdStatus(ctx context.Context, args []string, d deps) int {
 	return 0
 }
 
-// jobFlags are the flags prepare and update-tools share.
+// jobFlags are the flags prepare, update-tools, edit-base and drive-open share.
 type jobFlags struct {
 	root, runner, entry, ledgerDir, sockRoot *string
 	slot, cpus                               *int

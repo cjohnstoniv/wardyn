@@ -3,28 +3,17 @@
 
 package api
 
-// The machine-readable refusal reasons the credential-injection lanes (Azure
-// DevOps, AWS SSO, Bedrock bearer) send on the wire alongside their human
-// sentence — internal/api's half of client.APIError.Reason (#204, #656).
-// docs/sdk.md documents this set. By convention a lane's refusal picks one of
-// these rather than an ad-hoc string, and a lane that shares a SHAPE with
-// another — a hold gone terminal, an approval store that could not be read —
-// shares its reason too, instead of inventing a lane-local synonym. Nothing
-// enforces the convention yet: the fail() closures take a plain string, and
-// the Azure DevOps redemption passes ADOEntraFailure's own values
-// (ado_entra_store.go) through unchanged. #656's guard-test acceptance item
-// is where that check lands.
+// The machine-readable refusal reasons the credential-injection lanes (Azure DevOps, AWS SSO, Bedrock bearer) send on the
+// wire beside their human sentence: internal/api's half of client.APIError.Reason (#204, #656). docs/sdk.md documents this
+// set. By convention a lane's refusal picks one of these rather than an ad-hoc string, and a lane that shares a SHAPE with
+// another (a hold gone terminal, an approval store that could not be read) shares its reason too. Nothing enforces the
+// convention yet: the fail() closures take a plain string, and the Azure DevOps redemption passes ADOEntraFailure's own
+// values (ado_entra_store.go) through unchanged; #656's guard-test item is where that check lands.
 //
-// Reason coverage is being swept lane by lane (#656); this set grows as
-// each lane converts. A reason only one lane currently sends still lives
-// here, not beside its lane, so the next lane converted picks from the same
-// vocabulary rather than starting a second one.
-//
-// Continued in reasons_routes.go: #656 slice 3 finishing the route-surface
-// sweep pushed this file past scripts/check-file-size.sh's 1000-line gate, so
-// the set is declared across two files, not one. Nothing else about the
-// convention changes — TestReasonDocsMatchReasonsGo and TestNoAdHocAuthz both
-// read that file too.
+// Reason coverage is swept lane by lane (#656), so this set grows as each lane converts. A reason only one lane sends still
+// lives here, so the next lane picks from the same vocabulary rather than starting a second one. The set continues in
+// reasons_routes.go (this file hit scripts/check-file-size.sh's 1000-line gate); TestReasonDocsMatchReasonsGo and
+// TestNoAdHocAuthz read both files.
 const (
 	// Shared by every lane's resolve arm: the dispatch-time-snapshot family
 	// of refusals (I1-I3 in the Azure DevOps and AWS SSO doc comments).
@@ -50,6 +39,7 @@ const (
 	reasonADOPATMintRefused    = "ado_pat_mint_refused"    // any other refusal from the token API
 	reasonADOPATUnavailable    = "ado_pat_unavailable"     // this deployment cannot create a run's personal access token
 	reasonADOPATRunInactive    = "ado_pat_run_inactive"    // the run is paused or has ended, so no token is created for it
+	reasonADOPATRunUnmasked    = "ado_pat_run_unmasked"    // the run started before runs kept a masking manifest, so no token is created for it
 
 	// AWS SSO resolve only.
 	reasonSSOHostNotPortal = "sso_host_not_portal" // the requested host is outside the credential's own SSO portal
@@ -118,12 +108,11 @@ const (
 	reasonDecisionAlwaysHostDenied       = "decision_always_host_denied"       // the host is on this deployment's permanent-egress reject list
 
 	// Push-content review (approvals_push.go).
-	reasonInvalidPushScope             = "invalid_push_scope"               // requested_scope failed PushContentScope.Validate or set a server-only field
-	reasonInvalidPushPathList          = "invalid_push_path_list"           // path_list does not verify against the requested scope
-	reasonPushContentUnattended        = "push_content_unattended"          // the run is unattended, so a push needing review is refused rather than held
-	reasonPushPathListCountUnavailable = "push_path_list_count_unavailable" // the per-run path-list count could not be read
-	reasonPushPathListCapReached       = "push_path_list_cap_reached"       // the run already holds the maximum number of pending push path lists
-	reasonPushNotHeld                  = "push_not_held"                    // the named approval is not a held push_content approval
+	reasonInvalidPushScope       = "invalid_push_scope"         // requested_scope failed PushContentScope.Validate or set a server-only field
+	reasonInvalidPushPathList    = "invalid_push_path_list"     // path_list does not verify against the requested scope
+	reasonPushContentUnattended  = "push_content_unattended"    // the run is unattended, so a push needing review is refused rather than held
+	reasonPushPathListCapReached = "push_path_list_cap_reached" // the run already holds the maximum number of pending push path lists
+	reasonPushNotHeld            = "push_not_held"              // the named approval is not a held push_content approval
 	// reasonPushPathListsRequirePostgres also covers approvals_push.go's earlier
 	// "run store unavailable" arm (#656 L1 fold): both fire on the identical
 	// s.cfg.Store == nil / not-a-*Store cause, one route apart, so one reason.
@@ -230,6 +219,7 @@ const (
 	reasonHarnessInnerWallsLooser              = "harness_inner_walls_looser"               // the policy's harness_inner_walls is looser than the walls the run's harness launches with
 	reasonHarnessInnerWallsUnmet               = "harness_inner_walls_unmet"                // the run cannot launch with the policy's harness_inner_walls on its harness and lane
 	reasonHarnessSandboxUnavailable            = "harness_sandbox_unavailable"              // harness_inner_walls.sandbox_mode names a harness sandbox mode, which cannot start at the run's confinement class
+	reasonManagedSettingsUndelivered           = "managed_settings_undelivered"             // a hold governance or the run's policy imposed needs Claude Code's managed settings, which the run's runner cannot deliver or vouch for
 	reasonDesktopTransferBlocked               = "desktop_transfer_blocked"                 // the run's desktop rules block this file direction
 	reasonDesktopTransferTooLarge              = "desktop_transfer_too_large"               // the upload is over the desktop upload limit
 	reasonDesktopTransferBadRequest            = "desktop_transfer_bad_request"             // the file name is not a plain name, or the upload has no Content-Length
@@ -327,19 +317,14 @@ const (
 	reasonWorkspaceNameTaken          = "workspace_name_taken"            // another workspace already has this name
 	reasonWorkspaceUpdateConflict     = "workspace_update_conflict"       // the workspace changed while the edit was being prepared
 
-	// #656 slice 2 — site-config, governance and the user-drive doors share this
-	// one: the caller's group-membership snapshot is missing or was truncated at
-	// sign-in, so a group-keyed governance profile cannot be resolved. Same cause,
-	// three routes (PUT/POST governance, the drive resolver) — one reason.
+	// Site-config, governance and the user-drive doors share this one: the caller's group-membership snapshot is missing or
+	// was truncated at sign-in, so a group-keyed governance profile cannot be resolved. Same cause, three routes (PUT/POST
+	// governance, the drive resolver), one reason.
 	//
-	// This is a literal, not a reference to authz.ReasonGroupsSnapshotStale
-	// (internal/authz/registry.go), so TestReasonDocsMatchReasonsGo (which
-	// only reads string literals in this file) can see it — the tradeoff
-	// #656 slice 2's review round chose over an unreadable-by-regex
-	// reference. It is the SAME registered reason string, deliberately, not
-	// a second copy invented for this package: see
-	// adHocReasonLiterals["reasons.go:groups_snapshot_stale"]
-	// (refusal_test.go) for TestNoAdHocAuthz's matching exception.
+	// A literal, not a reference to authz.ReasonGroupsSnapshotStale (internal/authz/registry.go), so
+	// TestReasonDocsMatchReasonsGo (which reads only string literals in this file) can see it. It is the SAME registered reason
+	// string, not a second copy: see adHocReasonLiterals["reasons.go:groups_snapshot_stale"] (refusal_test.go) for
+	// TestNoAdHocAuthz's matching exception.
 	reasonGroupsSnapshotStale = "groups_snapshot_stale"
 
 	// GET/PUT /site-config.
@@ -431,6 +416,7 @@ const (
 	reasonGovernanceUnitNameConflict   = "governance_unit_name_conflict"   // a profile by that name already exists
 	reasonGovernanceUnitStale          = "governance_unit_stale"           // the unit was saved, or deleted, after the updated_at the PUT named as expected_updated_at
 	reasonGovernanceUnitInUse          = "governance_unit_in_use"          // the profile is still assigned; delete its assignments first
+	reasonGovernanceUnitHasLiveRuns    = "governance_unit_has_live_runs"   // runs that have not ended were launched under the profile; it stays until they end
 	reasonGovernanceMembershipInvalid  = "governance_membership_invalid"   // the assignment fails validation
 	// Composed profiles (migration 0125). The first three are write refusals. The fourth is the SAME
 	// string as authz's registered reason of that name: a 409 at a profile write that would leave a
@@ -533,6 +519,9 @@ const (
 	reasonServiceIdentityUserTypeUnknown         = "service_identity_user_type_unknown"         // the user type does not exist on this deployment
 	reasonServiceIdentityPatchEmpty              = "service_identity_patch_empty"               // PATCH named none of description, sponsor or suspended
 	reasonServiceIdentityPrewrappedPrefixInvalid = "service_identity_prewrapped_prefix_invalid" // the PATCH's prewrapped_prefix is not a namespace prefix grant
+	reasonIdentityControlMintTier                = "identity_control_mint_tier"                 // 403: only a security operator sponsoring an identity controller may mint its token
+	reasonIdentityControlInbound                 = "identity_control_inbound"                   // 422: an identity controller holds no inbound token
+	reasonInboundTrustControllerIdentity         = "inbound_trust_controller_identity"          // 422: an identity controller holds no inbound trust
 	reasonNeedsSSO                               = "needs_sso"                                  // service identities need SSO: local mode has no sponsor to bind
 
 	// /api/v1/access (role-mapping admin).
@@ -747,6 +736,14 @@ const reasonRunnerProxySetting = "runner_proxy_setting_unsupported"
 // egress.tls.post_quantum: require on a proxy not proven to enforce it: dispatch, revive, move (409), MCP sandbox.
 const reasonPostQuantumProxyUnproven = "post_quantum_proxy_unproven"
 
+// The site names an upstream proxy that cannot be resolved to a URL the proxy can load: dispatch (the run.dispatch
+// failure row's reason, the run failed), revive (409) and the organisation-side engine of a via_org run.
+const reasonUpstreamProxyUnresolved = "upstream_proxy_unresolved"
+
+// A run whose github_token grants on one repository combine into a read_refs list the proxy will not load (more
+// entries than one list may hold): dispatch, the run.dispatch failure row's reason, the run failed.
+const reasonGitReadRefsUnrepresentable = "git_read_refs_unrepresentable"
+
 // A run's gateway identity (internal_gateway_identity.go): the provider no longer matches what the run was
 // dispatched with, so the mint or the revive is refused and a new run is the way on; and a check or the
 // signing key that could not be read just now, on a mint or on the save that turns identity on.
@@ -771,6 +768,10 @@ const reasonRunnerLocalModelPort = "runner_local_model_port_not_allowed"
 // runtime (sandboxCreateFailure, runner.ErrGvisorMonitorUnavailable): the run.create failure row's reason.
 const reasonGvisorMonitorUnavailable = "gvisor_monitor_unavailable"
 
+// A run that adopts a pod, failed because the pod its platform created did not match the run, a second pod carried its
+// ticket, or none appeared before the start deadline (sandboxCreateFailure, runner.ErrAdoptionRefused).
+const reasonPodAdoptionRefused = "pod_adoption_refused"
+
 // A request with no session and no bearer on a deployment with single sign-on and no admin token
 // (sessionRejectionResponse): the caller has to sign in.
 const reasonSignInRequired = "sign_in_required"
@@ -783,6 +784,8 @@ const reasonHostCapacityRefused = "host_capacity_refused"
 // check (stepAllowedModelsChecked, run_allowed_models.go), refused at every door before it starts, and
 // the run failed at dispatch for the same lane.
 const reasonAllowedModelsUnchecked = "allowed_models_unchecked"
+
+const reasonModelBudgetUnmetered = "model_budget_unmetered" // a model budget the run's proxy could not count the chosen provider's calls under (run_model_budget.go)
 
 // PUT /workspaces/{id}/approved-egress naming a host on the workspace's denied list (handleSetApprovedEgress):
 // deny beats allow, so the approval would change nothing.
@@ -823,6 +826,13 @@ const (
 // POST /runs correlation_id (run_correlation_id.go).
 const (
 	reasonCorrelationIDInvalid = "correlation_id_invalid" // correlation_id is over 128 characters or holds anything but ASCII letters, digits and . _ : / -
+)
+
+// POST /runs client and environment (run_context.go, run_context_peers.go).
+const (
+	reasonRunContextInvalid         = "run_context_invalid"          // client or environment is not 1 to 63 letters, digits, '-', '_' or '.', starting and ending with a letter or digit
+	reasonRunContextPeerTooOld      = "run_context_peer_too_old"     // 503: an older server is connected to the database; Retry-After
+	reasonRunContextPeersUnreadable = "run_context_peers_unreadable" // 503: the connected servers' releases could not be read
 )
 
 // GET /runs/{id}/resources and GET /runs/{id}/files (run_resources.go,

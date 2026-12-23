@@ -71,10 +71,18 @@ func (s *Server) mintInjectionGrant(w http.ResponseWriter, r *http.Request) (*id
 	if !ok || s.refuseRelayedDelivery(w, r, claims, grantID, true) {
 		return nil, uuid.Nil, broker.Minted{}, nil, false
 	}
-	run, done := s.refuseWithheldGrant(w, r, claims, grantID, s.sinkWithheldUnread(w, r, claims, grantID))
+	lg, done := s.refuseWithheldGrant(w, r, claims, grantID, s.sinkWithheldUnread(w, r, claims, grantID))
 	if done {
 		return nil, uuid.Nil, broker.Minted{}, nil, false
 	}
+	// Only api_key grants resolve here: github/cloud credentials are minted via the regular mint endpoint and
+	// never resolved to raw platform secrets. A run's grant read above is refused before the broker issues a
+	// credential or spends an approval; a grant the store did not find is left to the broker's own refusal.
+	if lg.found && lg.spec.Kind != types.GrantAPIKey {
+		writeErrorReason(w, http.StatusUnprocessableEntity, reasonInjectionGrantNotAPIKey, "grant is not an api_key injection grant")
+		return nil, uuid.Nil, broker.Minted{}, nil, false
+	}
+	run := lg.run
 
 	// The broker enforces run ownership, kind dispatch, and audit (jti).
 	minted, err := s.cfg.Broker.MintForGrant(r.Context(), claims, grantID)
@@ -83,9 +91,7 @@ func (s *Server) mintInjectionGrant(w http.ResponseWriter, r *http.Request) (*id
 		return nil, uuid.Nil, broker.Minted{}, nil, false
 	}
 	if minted.Kind != types.GrantAPIKey || minted.Injection == nil {
-		// Only api_key grants resolve here: github/cloud credentials are
-		// minted via the regular mint endpoint and never resolved to raw
-		// platform secrets.
+		// A grant the store did not read above, or an api_key grant with no injection rule, is judged by what the broker returned.
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonInjectionGrantNotAPIKey, "grant is not an api_key injection grant")
 		return nil, uuid.Nil, broker.Minted{}, nil, false
 	}
@@ -167,7 +173,7 @@ func (s *Server) handleInternalInjection(w http.ResponseWriter, r *http.Request)
 	// would let a policy forge run identities or session cookies. Fail closed +
 	// audit BEFORE reading the value. This is the single chokepoint that protects
 	// every current and future caller; the policy validator rejects it earlier.
-	if sinkReservedSecret(minted.Injection.SecretName) {
+	if apiKeySinkReservedSecret(minted.Injection.SecretName) {
 		s.recordAudit(r.Context(), s.auditEvent(&claims.RunID, types.ActorAgent, claims.SPIFFEID,
 			"secret.read", minted.Injection.SecretName, "failure",
 			mustJSON(map[string]any{"reason": reasonInjectionReservedSecretName, "grant_id": grantID})))
@@ -200,23 +206,18 @@ func (s *Server) handleInternalInjection(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// The run's OWN identity (claims.Sub) resolves it: the run's creator's own
-	// row wins, falling back to the operator's — never another member's, even
-	// one named by hand in this run's inline policy (structural: For(owner)
-	// never resolves a different owner's row). For an operator-created run
-	// claims.Sub is the operator's own identity string (admin-token,
-	// local:<op>, or an admin's OIDC sub) — never "" (the identity minter
-	// refuses an empty subject) — and secretOwnerFromRequest stamps an
-	// operator's writes under "" only, so no row ever exists under those
-	// strings and the lookup falls back to the operator row: today's single
-	// namespace, unchanged, for every pre-0.7 deployment. An owner_only grant
-	// never falls back (secretstore.GrantRead).
+	// The run's OWN identity (claims.Sub) resolves it: the run's creator's own row wins, falling back to the operator's
+	// — never another member's, even one named by hand in this run's inline policy (structural: For(owner) never
+	// resolves a different owner's row). For an operator-created run claims.Sub is the operator's own identity string
+	// (admin-token, local:<op>, or an admin's OIDC sub) — never "" (the identity minter refuses an empty subject) — and
+	// secretOwnerFromRequest stamps an operator's writes under "" only, so no row ever exists under those strings and
+	// the lookup falls back to the operator row: today's single namespace, unchanged, for every pre-0.7 deployment. An
+	// owner_only grant never falls back (secretstore.GrantRead).
 	//
-	// A `shared` grant — the secret an organisation provides for its component
-	// — changes WHERE this one read looks and nothing after it: the operator's
-	// namespace and only it, whatever the run's owner holds under the same
-	// name (injectionGrantRead). The value it finds takes the same format,
-	// mask registration, audit row and expiry as every other stored key.
+	// A `shared` grant — the secret an organisation provides for its component — changes WHERE this one read looks and
+	// nothing after it: the operator's namespace and only it, whatever the run's owner holds under the same name
+	// (injectionGrantRead). The value it finds takes the same format, mask registration, audit row and expiry as every
+	// other stored key.
 	read, err := s.injectionReadFor(r.Context(), claims, grantID, minted)
 	var secret []byte
 	gctx, _ := secretstore.GrantRead(r.Context(), read.ownRowOnly)

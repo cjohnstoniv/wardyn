@@ -60,6 +60,9 @@ type sealedRow struct {
 	version     int16
 	kekID       string
 	wrapped, ct []byte
+	// pin is the version a pointer row's save recorded; "" for every row but
+	// a pointer into a store that records versions.
+	pin string
 }
 
 // sealRow builds the envelope a write of (owner, name) stores: v3 under the
@@ -74,7 +77,7 @@ func (s *Store) sealRow(ctx context.Context, owner, name string, value []byte) (
 	if err != nil {
 		return sealedRow{}, err
 	}
-	return sealedRow{encVersion, k.ID(), wrapped, ct}, nil
+	return sealedRow{encVersion, k.ID(), wrapped, ct, ""}, nil
 }
 
 // sealPrincipal builds a v3 envelope: a fresh data key seals value under
@@ -99,7 +102,7 @@ func (s *Store) sealPrincipal(ctx context.Context, owner, name string, value []b
 	if err != nil {
 		return sealedRow{}, fmt.Errorf("wrap data key: %w", err)
 	}
-	return sealedRow{pkVersion, pkKekID(version), wrapped, ct}, nil
+	return sealedRow{pkVersion, pkKekID(version), wrapped, ct, ""}, nil
 }
 
 // lockLiveCredentialKey share-locks the principal key generation a v3 row is
@@ -267,7 +270,7 @@ func (s *Store) sealRowToPrincipal(ctx context.Context, owner, name string) (boo
 		if err != nil || wrapped == nil {
 			return false, err
 		}
-		err = s.commitPrincipalRow(ctx, e, sealedRow{pkVersion, pkKekID(version), wrapped, e.ct})
+		err = s.commitPrincipalRow(ctx, e, sealedRow{pkVersion, pkKekID(version), wrapped, e.ct, ""})
 		if errors.Is(err, secretstore.ErrRevisionChanged) {
 			continue
 		}

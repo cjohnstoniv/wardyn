@@ -14,20 +14,15 @@ import (
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
-// componentFact is one row of a dry run door's `components`: something the run
-// is given access to, described from what the door already decided. A fact
-// decides nothing, and a refused request has no facts — its answer is the
-// refusal.
+// componentFact is one row of a dry run door's `components`: something the run is given access to, described from what
+// the door already decided. A fact decides nothing, and a refused request has no facts; its answer is the refusal.
 //
-// What a fact may say is the member-isolation rule, kept in this one type. An
-// organisation's component is here only because the gate admitted it, which it
-// does only for a person granted it; that person's sandbox can reach the
-// component's destinations, so the fact lists them, as the run's allowed
-// domains do. A fact never carries the name of a secret the organisation
-// provides, the value of a setting, or a provider row's id: a secret is how it
-// is delivered and whose it is, a setting is its key, a provider is its kind.
-// The one approved document is agentpolicy's nonsecret managed policy; it is
-// never an arbitrary dispatch file or environment map.
+// What a fact may say is the member-isolation rule, kept in this one type. An organisation's component is here only
+// because the gate admitted it, which it does only for a person granted it; that person's sandbox can reach the
+// component's destinations, so the fact lists them, as the run's allowed domains do. A fact never carries the name of a
+// secret the organisation provides, the value of a setting, or a provider row's id: a secret is how it is delivered and
+// whose it is, a setting is its key, a provider is its kind. The one approved document is agentpolicy's nonsecret managed
+// policy; it is never an arbitrary dispatch file or environment map.
 type componentFact struct {
 	Kind types.ComponentKind `json:"kind"`
 	// Provider is a git_provider's kind: github or azure_devops.

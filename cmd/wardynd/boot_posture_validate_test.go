@@ -129,6 +129,22 @@ func TestValidateOIDCSessionTTL(t *testing.T) {
 	}
 }
 
+// TestValidateTokenTTLs: 0 and a positive WARDYN_API_TOKEN_MAX_TTL or WARDYN_ROLE_STAMP_TTL boot; a negative
+// one, which would mean no cap or off, is refused, naming the variable.
+func TestValidateTokenTTLs(t *testing.T) {
+	for _, d := range []time.Duration{0, time.Hour, 720 * time.Hour} {
+		if err := validateTokenTTLs(d, d); err != nil {
+			t.Fatalf("%s refused: %v", d, err)
+		}
+	}
+	if err := validateTokenTTLs(-720*time.Hour, 0); err == nil || !strings.Contains(err.Error(), "WARDYN_API_TOKEN_MAX_TTL") {
+		t.Fatalf("negative api token cap: error %v does not name the variable", err)
+	}
+	if err := validateTokenTTLs(0, -time.Second); err == nil || !strings.Contains(err.Error(), "WARDYN_ROLE_STAMP_TTL") {
+		t.Fatalf("negative role stamp ttl: error %v does not name the variable", err)
+	}
+}
+
 // TestValidateRecordingRetentionDays: 0 (keep forever) and up to 106751 days boot; a window whose duration
 // overflows (106752 wraps negative, 213505 wraps to about a day) is refused through the boot path, naming
 // the variable and 0.

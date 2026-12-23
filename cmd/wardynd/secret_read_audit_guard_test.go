@@ -113,12 +113,16 @@ var guardExternalStores = []string{
 // else (beginCredentialWrite and beginAWSSSORenewal are the same shape: the context they were given plus an erase fence). Like a context.With* call, its result is marked exactly when its first
 // argument is, so a Get that receives it is classified by the argument. A new
 // helper of that shape is listed here; one that returns any other context is not.
+// secretstore.GrantRead is the one such helper outside the api server.
 var guardCtxFromFirstArg = func() map[string]bool {
 	m := map[string]bool{}
 	for _, name := range []string{"lock", "tryLock", "lockRunOp", "tryLockRunOp", "lockAWSSSOOwner",
 		"tryLockAWSSSOOwner", "lockAWSSSORenewal", "lockADOSignIn", "lockADOSignInRedeem", "beginCredentialWrite", "beginAWSSSORenewal"} {
 		m["(*"+guardModPath+"/internal/api.Server)."+name] = true
 	}
+	// secretstore.GrantRead returns the context it was given with the grant's
+	// row scope on it (context.WithValue) and keeps that context's mark.
+	m[guardStorePkg+".GrantRead"] = true
 	return m
 }()
 
@@ -643,6 +647,13 @@ func classifyFixture(t *testing.T, src, fn string) (*ctxScope, *ast.FuncDecl) {
 	sig := types.NewSignatureType(nil, nil, nil, params, results, false)
 	store.Scope().Insert(types.NewFunc(token.NoPos, store, "WithPurpose", sig))
 	store.Scope().Insert(types.NewFunc(token.NoPos, store, "SiteAudited", sig))
+	// GrantRead's shape: the context it was given, and the grant's row.
+	grantParams := types.NewTuple(
+		types.NewVar(token.NoPos, store, "ctx", types.Typ[types.Int]),
+		types.NewVar(token.NoPos, store, "ownOnly", types.Typ[types.Bool]),
+	)
+	grantResults := types.NewTuple(types.NewVar(token.NoPos, store, "", types.Typ[types.Int]), types.NewVar(token.NoPos, store, "", types.Typ[types.Int]))
+	store.Scope().Insert(types.NewFunc(token.NoPos, store, "GrantRead", types.NewSignatureType(nil, nil, nil, grantParams, grantResults, false)))
 	store.MarkComplete()
 	imp := importerFunc(func(path string) (*types.Package, error) {
 		if path == guardStorePkg {
@@ -769,6 +780,49 @@ func get(ctx int) {}
 	}
 	if got := sc.class(arg, map[types.Object]bool{}); got != ctxMarked {
 		t.Errorf("class(rctx) = %d, want ctxMarked (%d): the single-assignment idiom must still classify as marked", got, ctxMarked)
+	}
+}
+
+// TestCtxScopeClassGrantReadKeepsItsArgumentsClass pins secretstore.GrantRead's
+// entry in guardCtxFromFirstArg: its context result is classified by the context
+// it was given, so a marked argument stays marked, a parameter stays that
+// parameter, and any other context stays other.
+func TestCtxScopeClassGrantReadKeepsItsArgumentsClass(t *testing.T) {
+	const src = `package p
+
+import "github.com/cjohnstoniv/wardyn/internal/secretstore"
+
+func marked(ctx int, name string) {
+	gctx, _ := secretstore.GrantRead(secretstore.WithPurpose(ctx, "x"), true)
+	get(gctx)
+}
+
+func param(name string, ctx int) {
+	gctx, _ := secretstore.GrantRead(ctx, false)
+	get(gctx)
+}
+
+func other(ctx int, name string) {
+	gctx, _ := secretstore.GrantRead(fresh(), true)
+	get(gctx)
+}
+
+func fresh() int { return 0 }
+
+func get(ctx int) {}
+`
+	for _, c := range []struct {
+		fn   string
+		want int
+	}{{"marked", ctxMarked}, {"param", 1}, {"other", ctxOther}} {
+		sc, fd := classifyFixture(t, src, c.fn)
+		arg := callArg0(fd, "get")
+		if arg == nil {
+			t.Fatalf("%s: fixture has no get(...) call", c.fn)
+		}
+		if got := sc.class(arg, map[types.Object]bool{}); got != c.want {
+			t.Errorf("%s: class(gctx) = %d, want %d", c.fn, got, c.want)
+		}
 	}
 }
 

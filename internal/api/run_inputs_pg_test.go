@@ -447,7 +447,7 @@ func TestStageRunInputs_FailsClosed(t *testing.T) {
 
 // markFails makes the staged stamp fail, as a database that went away between the wait and the write.
 type markFails struct {
-	store.PG
+	PG    store.PG
 	calls *int
 }
 
@@ -460,7 +460,7 @@ func TestStageRunInputs_MarkWriteFailsClosed(t *testing.T) {
 	e := newInputsEnv(t, true)
 	run := e.seeded("tester", types.RunRunning, "x")
 	n := 0
-	srv := e.otherServer(func(c *Config) { c.Store = markFails{PG: e.pg, calls: &n} })
+	srv := e.otherServer(func(c *Config) { c.Store = overPG(markFails{PG: e.pg, calls: &n}) })
 	if srv.stageRunInputs(context.Background(), run, "ref", runnerExecution{}) {
 		t.Fatal("staging reported success with the stamp unwritten")
 	}

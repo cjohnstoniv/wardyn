@@ -18,7 +18,8 @@
 [Unit]
 Description=Wardyn runner (client mode)
 Documentation=https://github.com/cjohnstoniv/wardyn/blob/main/docs/runner-registration.md
-After=network-online.target
+# No After=network-online.target: a systemd user manager has no such target, so the line ordered against
+# nothing. serve retries an unreachable organisation itself (see Restart below).
 
 [Service]
 Type=simple

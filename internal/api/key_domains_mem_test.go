@@ -15,14 +15,13 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/authz"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore/keydomain"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // principalDirStore is the directory knownPrincipals reads: API tokens and
 // workspace owners.
 type principalDirStore struct {
-	store.Store
+	unsupportedRunStore
 	tokens []types.APIToken
 }
 

@@ -8,7 +8,6 @@
 // decision on a row whose policy changed (409 approval_policy_changed), closing it. The three exempt kinds carry no
 // stamp and never change, so they show neither the line nor the banner.
 import * as React from "react";
-import { CircleAlert } from "lucide-react";
 import { toast } from "../../lib/account-toasts";
 import type { ApprovalKind, ApprovalRequest } from "../../lib/types";
 import { HttpError, isAlreadyDecided } from "../../lib/api/core";
@@ -17,6 +16,7 @@ import { getErrorMessage } from "../../lib/format";
 import { Button } from "../ui/button";
 import { APPROVAL_POLICY as C } from "./copy/approvals";
 import { CopyButton } from "./copy-button";
+import { Notice } from "./notice";
 
 // Mirrors Go's types.PolicyExemptKind: the kinds no proxy policy judges.
 const EXEMPT_KINDS: ReadonlySet<ApprovalKind> = new Set<ApprovalKind>(["credential_reauth", "human_takeover", "file_download"]);
@@ -138,14 +138,9 @@ export function PolicyChangedBanner({ item, className = "", onClosed }: { item: 
   if (!policyStale(item)) return null;
   return (
     <>
-      <div
-        role="status"
-        data-testid="policy-changed-banner"
-        className={`flex items-start gap-2.5 rounded-lg border border-warning/25 bg-warning-subtle px-3 py-2.5 text-body leading-relaxed text-foreground ${className}`}
-      >
-        <CircleAlert className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+      <Notice tone="warning" compact role="status" data-testid="policy-changed-banner" className={className}>
         <p>{C.BANNER}</p>
-      </div>
+      </Notice>
       {onClosed && item.id && <StaleClose id={item.id} onClosed={onClosed} />}
     </>
   );

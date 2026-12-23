@@ -61,6 +61,8 @@ const (
 	fieldMinCC     = "min_confinement_class"
 	fieldDesktop   = "desktop"
 	fieldPushRules = "push_rules"
+	fieldDataOut   = "data_out"
+	fieldRecording = "recording"
 	fieldDisk      = "resources.disk_mib"
 )
 
@@ -71,8 +73,13 @@ var policyFieldOrder = []string{
 	fieldAllowed, fieldDenied, "allow_all_egress", "refuse_ip_literals", "first_use_approval", "first_use_hold_seconds", "max_holds",
 	fieldMethods, "host_rules", fieldMinCC, fieldDesktop, fieldGrants, "auto_stop_after_sec", fieldMounts, fieldRepos, fieldUIApps,
 	"resources.cpu_millis", "resources.memory_mib", "resources.pids_limit", fieldDisk,
-	fieldToolRules, "git_push_any_branch", fieldADOCaps, fieldGHCaps,
+	fieldToolRules, "git_push_any_branch", fieldADOCaps, fieldGHCaps, fieldDataOut, fieldRecording, fieldPushRules,
 }
+
+// explainerOnlyFields are the fields the explainer lists and the fold's provenance rows do not: the fold has
+// no row for them (specEntries leaves them out). Every knob the final seal narrows (sealPolicy) is a field above,
+// which TestEverySealKnobIsExplained keeps true.
+var explainerOnlyFields = []string{fieldDesktop, fieldDataOut, fieldRecording, fieldPushRules}
 
 // The fields the member bound (boundUserSpec and the disk and ui_apps halves)
 // can narrow: a removal or change in one of these, on a bound run, is cause
@@ -495,6 +502,13 @@ func policyFieldSets(sp types.RunPolicySpec) map[string][]string {
 	if blocked := desktopBlocked(sp); len(blocked) > 0 {
 		m[fieldDesktop] = blocked
 	}
+	if r := sp.DataOut.DataOut(); r != types.TransferAllowed {
+		m[fieldDataOut] = []string{string(r)}
+	}
+	scalar(fieldRecording, string(sp.Recording))
+	if rules := pushRuleEntries(sp.PushRules); len(rules) > 0 {
+		m[fieldPushRules] = rules
+	}
 	for _, g := range sp.EligibleGrants {
 		m[fieldGrants] = append(m[fieldGrants], grantKey(g))
 	}
@@ -524,6 +538,35 @@ func policyFieldSets(sp types.RunPolicySpec) map[string][]string {
 		m[fieldGHCaps] = append(m[fieldGHCaps], string(c))
 	}
 	return m
+}
+
+// pushRuleEntries names the push refusals a spec holds, one entry each: every push refused, the executable and
+// size limits, and the path patterns it denies or holds for review. The patterns are policy content the spec
+// view shows as well; nothing here reads a secret.
+func pushRuleEntries(pr *types.PushRulesSpec) []string {
+	if !pr.IsSet() {
+		return nil
+	}
+	var out []string
+	if pr.DenyAll {
+		out = append(out, pushRulesDenyAll)
+	}
+	if pr.DenyNewExecutables {
+		out = append(out, "deny_new_executables")
+	}
+	if pr.MaxFileSizeMiB > 0 {
+		out = append(out, "max_file_size_mib:"+strconv.Itoa(pr.MaxFileSizeMiB))
+	}
+	if pr.MaxInspectPackMiB > 0 {
+		out = append(out, "max_inspect_pack_mib:"+strconv.Itoa(pr.MaxInspectPackMiB))
+	}
+	for _, p := range pr.DenyPaths {
+		out = append(out, "deny_path:"+p)
+	}
+	for _, p := range pr.RequireReviewPaths {
+		out = append(out, "review_path:"+p)
+	}
+	return out
 }
 
 // grantKey names a grant by its kind and the one non-secret thing that says

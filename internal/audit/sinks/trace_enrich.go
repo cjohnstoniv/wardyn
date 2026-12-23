@@ -38,6 +38,8 @@ type traceEnricher struct {
 	now    func() time.Time
 	mu     sync.Mutex
 	ids    map[uuid.UUID]cachedCorrelation
+	// pausedUntil is set by a failed read, as correlationEnricher's is.
+	pausedUntil time.Time
 }
 
 // idOf is the run's valid trace id, "" for an untraced run, an unknown run and an id that is not one. unavailable
@@ -45,9 +47,13 @@ type traceEnricher struct {
 func (t *traceEnricher) idOf(ctx context.Context, runID uuid.UUID) (id string, unavailable bool) {
 	t.mu.Lock()
 	hit, ok := t.ids[runID]
+	paused := t.pausedUntil
 	t.mu.Unlock()
 	if ok && t.now().Before(hit.expires) {
 		return hit.id, false
+	}
+	if t.now().Before(paused) {
+		return "", true
 	}
 	started := t.now()
 	ctx, cancel := context.WithTimeout(ctx, correlationLookupBudget)
@@ -55,6 +61,9 @@ func (t *traceEnricher) idOf(ctx context.Context, runID uuid.UUID) (id string, u
 	id, found, err := t.lookup(ctx, runID)
 	if err != nil {
 		slog.WarnContext(ctx, "sinks: reading a run's trace id failed; its event goes out without trace ids", slog.Any("err", err))
+		t.mu.Lock()
+		t.pausedUntil = t.now().Add(correlationReadPause)
+		t.mu.Unlock()
 		return "", true
 	}
 	if !found {

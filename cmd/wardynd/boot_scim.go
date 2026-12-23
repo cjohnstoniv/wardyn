@@ -12,8 +12,9 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/api"
 )
 
-// minSCIMTokenBytes is the shortest SCIM bearer boot accepts: 32 bytes is 256 bits of an
-// `openssl rand -hex 16`-style value, and the token can suspend every person on the deployment.
+// minSCIMTokenBytes is the shortest SCIM bearer boot accepts: 32 bytes, the length of an `openssl rand -hex 16`
+// value (128 bits); the docs ask for `openssl rand -hex 32` (256 bits), since the token can suspend every person on
+// the deployment.
 const minSCIMTokenBytes = 32
 
 // WARDYN_SCIM_LEAVER_WORKSPACES values: what a purge does with the workspaces the person owns.

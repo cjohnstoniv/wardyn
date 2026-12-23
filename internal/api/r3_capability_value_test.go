@@ -12,7 +12,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -158,7 +157,7 @@ func TestCapabilityWorkspaceValueIsCanonicalized(t *testing.T) {
 // inertGrantStore serves a grant table written by an OLDER Wardyn: the rows the
 // per-kind value rule would refuse or fold today, beside the canonical ones.
 type inertGrantStore struct {
-	store.Store
+	unsupportedRunStore
 	rows []types.CapabilityGrant
 }
 

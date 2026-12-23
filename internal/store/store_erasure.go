@@ -25,7 +25,7 @@ import (
 type PersonErasureStore interface {
 	// RunIDsCreatedBy lists every run created_by createdBy.
 	RunIDsCreatedBy(ctx context.Context, createdBy string) ([]uuid.UUID, error)
-	// BlankRunTasks empties the task text, title, description and correlation id of every run
+	// BlankRunTasks empties the task text, title, description, correlation id, client and environment of every run
 	// created_by createdBy, overwrites the scope, operation key and call hash of those runs' MCP call
 	// send records, and returns how many runs it changed. It never touches updated_at: the idle reaper
 	// reads it.
@@ -50,7 +50,8 @@ type PersonErasureStore interface {
 	// every governance change whose recorded principal is one of principals or whose recorded email is
 	// one of emails (case-folded), and moves a pending change whose proposer is one of them to expired.
 	// A principal is never matched against the email column, where an email claim can spell it. It
-	// returns the rows it touched.
+	// also clears the principals from the created_by and updated_by of every egress list source. It
+	// returns the change rows it touched.
 	EraseGovernanceChangePersonalFields(ctx context.Context, principals, emails []string) (int, error)
 	// SubjectKeyDestroyedSince reports whether any generation of owner's key
 	// for purpose has a destroyed_at after since.
@@ -66,15 +67,32 @@ type RetainedRunErasureStore interface {
 	// PersonRunIDs lists the runs created_by createdBy: those still kept, and those the retention sweep deleted
 	// (by their tombstones). One statement reads both, so a run the sweep moves meanwhile is in one of the lists.
 	PersonRunIDs(ctx context.Context, createdBy string) (kept, deleted []uuid.UUID, err error)
-	// BlankRunTombstoneCreators empties created_by on the tombstones of runIDs that still name createdBy, keeping
-	// their unit, and returns how many it changed.
+	// BlankRunTombstoneCreators records that runIDs' recordings are gone from the recording store (it deletes their
+	// recording_erasure_pending rows), then empties created_by on the tombstones of runIDs that still name
+	// createdBy, keeping their unit, and returns how many it changed. Call it only once the store's deletion
+	// succeeded. It runs in one transaction under a key-share lock on each run row still kept, as
+	// MarkRunRecordingsErased does: a retention batch deleting one of them is waited out, so its tombstone is
+	// blanked here, and a later batch writes that run's tombstone with no creator (DeleteExpiredRuns).
 	BlankRunTombstoneCreators(ctx context.Context, createdBy string, runIDs []uuid.UUID) (int, error)
 	// MarkRunRecordingsErased records, durably, that runIDs' recordings are being erased (recording_erasures, the
-	// recording fence), under a key-share lock on each run row still kept. The lock waits out a retention batch
-	// that is deleting one of them, so its tombstone is visible to the blank that follows; a later batch reads the
-	// mark and writes that run's tombstone with no creator (DeleteExpiredRuns).
+	// recording fence) and that their deletion is still owed (recording_erasure_pending), under a no-key-update lock
+	// on each run row still kept. While the deletion is owed, a retention batch keeps the creator on the run's
+	// tombstone, so a retry of a pass whose deletion failed still finds the run by its creator. A failure hint
+	// quoting a run's recording (ModelAccessHintLead) becomes ModelAccessHintErased in the same transaction.
 	MarkRunRecordingsErased(ctx context.Context, runIDs []uuid.UUID) error
 }
+
+// ModelAccessHintLead begins the failure hint that quotes a line of the run's recording, and
+// ModelAccessHintUnquoted is that hint with no recording text, for a reader who cannot open the recording.
+// ModelAccessHintErased is the one an erasure of the run's recordings leaves: it points at no recording, and is
+// true whether or not the recording store's deletion has happened yet.
+const (
+	ModelAccessHintLead     = "The agent's last output before it exited reported a model-access problem"
+	ModelAccessHintUnquoted = ModelAccessHintLead + ". Wardyn did not see the model's answer itself; " +
+		"the run's owner can open its recording for the full output."
+	ModelAccessHintErased = ModelAccessHintLead + ". Wardyn did not see the model's answer itself; " +
+		"the recording for this run is being erased or has been erased."
+)
 
 var _ RetainedRunErasureStore = PG{}
 
@@ -238,7 +256,11 @@ func (s PG) MarkRunRecordingsErased(ctx context.Context, runIDs []uuid.UUID) err
 		return fmt.Errorf("store: mark recordings erased: %w", err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // committed transaction is closed
-	if _, err := tx.Exec(ctx, `SELECT id FROM agent_runs WHERE id = ANY($1) ORDER BY id FOR KEY SHARE`, runIDs); err != nil {
+	// No-key-update, not key-share: a hint write quoting the recording (SetRunFailureHintQuotingRecording) waits
+	// for this transaction, then reads the fence, so no quote lands after the strip below has passed its run. It
+	// conflicts with itself, so two passes over the same run take turns, in id order, instead of both holding a
+	// share lock that each one's strip then waits on.
+	if _, err := tx.Exec(ctx, `SELECT id FROM agent_runs WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE`, runIDs); err != nil {
 		return fmt.Errorf("store: mark recordings erased: lock runs: %w", err)
 	}
 	keys := make([]string, len(runIDs))
@@ -248,8 +270,47 @@ func (s PG) MarkRunRecordingsErased(ctx context.Context, runIDs []uuid.UUID) err
 	if _, err := tx.Exec(ctx, `INSERT INTO recording_erasures (run_id) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING`, keys); err != nil {
 		return fmt.Errorf("store: mark recordings erased: %w", err)
 	}
+	if _, err := tx.Exec(ctx, `INSERT INTO recording_erasure_pending (run_id) SELECT unnest($1::uuid[]) ON CONFLICT DO NOTHING`, runIDs); err != nil {
+		return fmt.Errorf("store: mark recordings erased: record the deletion owed: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE agent_runs SET failure_hint = $2 WHERE id = ANY($1) AND starts_with(failure_hint, $3)`,
+		runIDs, ModelAccessHintErased, ModelAccessHintLead+": "); err != nil {
+		return fmt.Errorf("store: mark recordings erased: unquote failure hints: %w", err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("store: mark recordings erased: %w", err)
+	}
+	return nil
+}
+
+// SetRunFailureHintQuotingRecording is SetRunFailureHint for a hint that quotes the run's recording: once
+// the run's recordings are erased (recording_erasures) it writes ModelAccessHintErased instead. The run
+// row is locked before the fence is read, so it waits out a MarkRunRecordingsErased holding that run.
+func (s PG) SetRunFailureHintQuotingRecording(ctx context.Context, id uuid.UUID, hint string) error {
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return fmt.Errorf("store: set run failure hint: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // committed transaction is closed
+	var one int
+	if err := tx.QueryRow(ctx, `SELECT 1 FROM agent_runs WHERE id = $1 FOR NO KEY UPDATE`, id).Scan(&one); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("store: set run failure hint: lock run: %w", err)
+	}
+	var erased bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM recording_erasures WHERE run_id = $1)`, id.String()).Scan(&erased); err != nil {
+		return fmt.Errorf("store: set run failure hint: read the recording fence: %w", err)
+	}
+	if erased {
+		hint = ModelAccessHintErased
+	}
+	if _, err := tx.Exec(ctx, `UPDATE agent_runs SET failure_hint = $1, updated_at = now() WHERE id = $2`, hint, id); err != nil {
+		return fmt.Errorf("store: set run failure hint: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("store: set run failure hint: %w", err)
 	}
 	return nil
 }
@@ -258,9 +319,23 @@ func (s PG) BlankRunTombstoneCreators(ctx context.Context, createdBy string, run
 	if len(runIDs) == 0 {
 		return 0, nil
 	}
-	tag, err := s.Pool.Exec(ctx, `UPDATE run_history_tombstones SET created_by = '' WHERE created_by = $1 AND run_id = ANY($2)`,
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return 0, fmt.Errorf("store: blank deleted runs' creator: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // committed transaction is closed
+	if _, err := tx.Exec(ctx, `SELECT id FROM agent_runs WHERE id = ANY($1) ORDER BY id FOR KEY SHARE`, runIDs); err != nil {
+		return 0, fmt.Errorf("store: blank deleted runs' creator: lock runs: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM recording_erasure_pending WHERE run_id = ANY($1)`, runIDs); err != nil {
+		return 0, fmt.Errorf("store: blank deleted runs' creator: clear the deletion owed: %w", err)
+	}
+	tag, err := tx.Exec(ctx, `UPDATE run_history_tombstones SET created_by = '' WHERE created_by = $1 AND run_id = ANY($2)`,
 		createdBy, runIDs)
 	if err != nil {
+		return 0, fmt.Errorf("store: blank deleted runs' creator: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return 0, fmt.Errorf("store: blank deleted runs' creator: %w", err)
 	}
 	return int(tag.RowsAffected()), nil
@@ -285,9 +360,9 @@ func (s PG) BlankRunTasks(ctx context.Context, createdBy string) (int, error) {
 			UPDATE mcp_call_sends m SET operation_scope = 'erased:' || gen_random_uuid()::text, operation_key = '', call_sha256 = ''
 			FROM agent_runs r WHERE r.id = m.run_id AND r.created_by = $1
 		)
-		UPDATE agent_runs SET task = '', title = '', description = '', correlation_id = '',
+		UPDATE agent_runs SET task = '', title = '', description = '', correlation_id = '', client = '', environment = '',
 			tasks_erased_at = CASE WHEN state = ANY($2) THEN COALESCE(tasks_erased_at, now()) ELSE tasks_erased_at END
-		WHERE created_by = $1 AND (task <> '' OR title <> '' OR description <> '' OR correlation_id <> '')`, createdBy, waiting)
+		WHERE created_by = $1 AND (task <> '' OR title <> '' OR description <> '' OR correlation_id <> '' OR client <> '' OR environment <> '')`, createdBy, waiting)
 	if err != nil {
 		return 0, fmt.Errorf("store: blank a person's run tasks: %w", err)
 	}
@@ -334,14 +409,14 @@ func (s PG) BlankRunTasks(ctx context.Context, createdBy string) (int, error) {
 	return n, nil
 }
 
-// BlankRunTaskByID is BlankRunTasks' run blank for one run alone: the task text, title, description and
-// correlation id of that run, marked erased while it waits so a promoted start cannot put the text back, then
+// BlankRunTaskByID is BlankRunTasks' run blank for one run alone: the task text, title, description,
+// correlation id, client and environment of that run, marked erased while it waits so a promoted start cannot put the text back, then
 // its agents' own tasks, its extra containers' commands, and its launch intent (the Run again document, which
 // the run_tasks step's launch intent erase deletes). A repeating schedule's booking that lands after its schedule
 // was deleted, by the owner or by an erasure, is blanked with it; no other run is touched.
 func (s PG) BlankRunTaskByID(ctx context.Context, runID uuid.UUID) error {
 	waiting := []string{string(types.RunQueued), string(types.RunPending)}
-	if _, err := s.Pool.Exec(ctx, `UPDATE agent_runs SET task = '', title = '', description = '', correlation_id = '',
+	if _, err := s.Pool.Exec(ctx, `UPDATE agent_runs SET task = '', title = '', description = '', correlation_id = '', client = '', environment = '',
 			tasks_erased_at = CASE WHEN state = ANY($2) THEN COALESCE(tasks_erased_at, now()) ELSE tasks_erased_at END
 		WHERE id = $1`, runID, waiting); err != nil {
 		return fmt.Errorf("store: blank a run's task: %w", err)
@@ -401,7 +476,7 @@ type RunOwingErasure struct {
 func (s PG) RunsOwingErasure(ctx context.Context, afterAt time.Time, afterID uuid.UUID, limit int) ([]RunOwingErasure, error) {
 	return collect(ctx, s.Pool, "list", "runs owing their erasure",
 		`SELECT r.id, r.tasks_erased_at FROM agent_runs r WHERE r.tasks_erased_at IS NOT NULL AND (r.tasks_erased_at, r.id) > ($2, $3) AND (
-			r.state = $1 OR r.task <> '' OR r.title <> '' OR r.description <> '' OR r.correlation_id <> ''
+			r.state = $1 OR r.task <> '' OR r.title <> '' OR r.description <> '' OR r.correlation_id <> '' OR r.client <> '' OR r.environment <> ''
 			OR EXISTS (SELECT 1 FROM run_harnesses h WHERE h.run_id = r.id AND h.task <> '')
 			OR EXISTS (SELECT 1 FROM run_containers c WHERE c.run_id = r.id AND `+runContainerHasCommand+`)
 			OR EXISTS (SELECT 1 FROM run_launch_intents li WHERE li.run_id = r.id)

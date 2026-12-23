@@ -48,7 +48,7 @@ func (r pgTeeRecorder) Record(ctx context.Context, ev types.AuditEvent) error {
 }
 
 // siteConfigUnreadable is the PG store with a site config that cannot be read.
-type siteConfigUnreadable struct{ store.PG }
+type siteConfigUnreadable struct{ PG store.PG }
 
 func (siteConfigUnreadable) GetSiteConfig(context.Context) (types.SiteConfig, error) {
 	return types.SiteConfig{}, errors.New("site config read failed")
@@ -315,7 +315,7 @@ func TestServiceReads(t *testing.T) {
 	// Last: it swaps the store.
 	t.Run("workspaces_site_config_unreadable", func(t *testing.T) {
 		prev := e.h.srv.cfg.Store
-		e.h.srv.cfg.Store = siteConfigUnreadable{e.st}
+		e.h.srv.cfg.Store = overPG(siteConfigUnreadable{e.st})
 		t.Cleanup(func() { e.h.srv.cfg.Store = prev })
 		w := get("/api/v1/workspaces")
 		if w.Code != http.StatusServiceUnavailable || respReason(w) != reasonRosterUnreadable {

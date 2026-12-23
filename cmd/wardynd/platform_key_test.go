@@ -24,8 +24,8 @@ func keyFile(t *testing.T, content string) string {
 // TestReadPlatformKey_RefusesAKeyThatSeparatesNothing: WARDYN_PLATFORM_KEY_FILE
 // is only accepted as a durable second key of its own.
 func TestReadPlatformKey_RefusesAKeyThatSeparatesNothing(t *testing.T) {
-	ageID, _ := age.GenerateX25519Identity()
-	platform, _ := age.GenerateX25519Identity()
+	ageID, _ := age.GenerateHybridIdentity()
+	platform, _ := age.GenerateHybridIdentity()
 	for label, c := range map[string]struct{ path, ageKey, want string }{
 		"no age key":        {keyFile(t, platform.String()), "", "WARDYN_AGE_KEY is not"},
 		"a missing file":    {filepath.Join(t.TempDir(), "absent"), ageID.String(), "does not exist"},
@@ -41,7 +41,7 @@ func TestReadPlatformKey_RefusesAKeyThatSeparatesNothing(t *testing.T) {
 		t.Errorf("unset = (%v, %v), want (nil, nil)", id, err)
 	}
 	id, err := readPlatformKey(keyFile(t, "# public key: x\n"+platform.String()+"\n"), ageID.String())
-	if err != nil || id.String() != platform.String() {
+	if err != nil || !sameAgeKey(id, platform) {
 		t.Fatalf("a second key = (%v, %v)", id, err)
 	}
 }
@@ -84,9 +84,9 @@ func TestReadPlatformKey_RejectsUnsafeMode(t *testing.T) {
 	}
 }
 
-func mustAgeIdentity(t *testing.T) *age.X25519Identity {
+func mustAgeIdentity(t *testing.T) *age.HybridIdentity {
 	t.Helper()
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

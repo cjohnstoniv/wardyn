@@ -31,8 +31,8 @@ var ungovernedCallerCensus = map[string]struct {
 	via   string
 }{
 	"apitokens.go:roleSnapshotDrops":                           {4, "authz-only: a token's stamped tier, not a run"},
-	"approvals.go:authorizeUserDecision":                       {1, "A: the member decision gate; the boundary hook runs after it for every decider"},
-	"approvals.go:resolveAlwaysTarget":                         {1, "A: an always-scope approval's target; the boundary hook bounds the host"},
+	"approvals_decision_scope.go:authorizeUserDecision":        {1, "A: the member decision gate; the boundary hook runs after it for every decider"},
+	"approvals_decision_scope.go:resolveAlwaysTarget":          {1, "A: an always-scope approval's target; the boundary hook bounds the host"},
 	"approvals_decidable_by.go:decidableCandidates":            {1, "authz-only: which pending approvals a security admin lists; mayDecide narrows every row"},
 	"approvals_decidable_by.go:decidablePages":                 {1, "authz-only: the paged list's scope; a security admin's query is unscoped, mayDecide narrows every row"},
 	"approvals_decidable_by.go:listDecidableByMe":              {1, "authz-only: an unreadable run fails the list only for a row the caller may see"},
@@ -145,7 +145,8 @@ var ungovernedCallerCensus = map[string]struct {
 	"run_revive.go:revivePATNarrowing":                         {1, "V: the revive narrowing; the boundary floor check runs at revive"},
 	"run_workspace_authorization.go:repoAdmissionRefusal":      {1, "R: repository admission; the spec it yields meets the boundary at resolve"},
 	"run_workspace_authorization.go:workspaceProvidersRefusal": {1, "R: provider admission; the spec it yields meets the boundary at resolve"},
-	"runner_pools.go:permittedPools":                           {1, "D: pool placement; the run meets the boundary at resolve and dispatch"},
+	"runner_pools.go:permittedPoolsAfter":                      {1, "authz-only: the catalogue's oversight reach, asked only when forUse is false (lists and pool management); every placement passes forUse true, gets the narrowed catalogue, and the run meets the boundary at resolve and dispatch"},
+	"runner_pools.go:permittedPool":                            {1, "authz-only: one pool by id under the same oversight reach, asked only when forUse is false (pool management); a member's pool read passes forUse true"},
 	"runner_pools_catalogue.go:personAllowance":                {1, "D: a pool allowance; the run meets the boundary at resolve and dispatch"},
 	"runner_pools_macos.go:poolMacOSVMOf":                      {1, "authz-only: a refusal's detail; the runner id goes to a security operator only"},
 	"runner_pools_runners.go:appendRunnerMembers":              {1, "authz-only: a list"},
@@ -167,6 +168,7 @@ var ungovernedCallerCensus = map[string]struct {
 	"run_image_pin.go:conventionImageAdmission":                {1, "authz-only: the convention image check under scope all skips an operator, as create does, and admits no run policy"},
 	"run_revive_image.go:reviveImageAdmission":                 {1, "V: image admission re-asked at revive by the owner's authority; the boundary floor check runs at revive"},
 	"run_revive_image.go:reviveContainersAdmission":            {1, "V: each extra container's image admission re-asked at revive by the owner's authority, as reviveImageAdmission; the boundary floor check runs at revive"},
+	"service_identities.go:handleMintServiceToken":             {1, "authz-only: whether the sponsor may mint an identity controller's token"},
 	"setup.go:handleSetupStatus":                               {3, "authz-only: setup rows"},
 	"setup_checks_kek.go:kekLocalRows":                         {1, "authz-only: setup rows"},
 	"setup_checks_kek.go:kekWrapQuantum":                       {1, "authz-only: setup rows"},
@@ -196,6 +198,7 @@ var ungovernedCallerCensus = map[string]struct {
 	"workspaces.go:handleListWorkspaces":                       {1, "authz-only: a list scope"},
 	"workloads.go:handleDeleteWorkload":                        {1, "authz-only: who may delete a custom resource's workload through the API; a delete ends a run and admits none"},
 	"workloads.go:mayReachWorkloadsOf":                         {2, "authz-only: workload reach, for workloadOwnerOf and for canRestartWorkload's display flag on every read; the flag grants nothing, as the restart route checks workloadOwnerOf itself, and a restart's launch is a run create, which meets the boundary at resolve"},
+	"workloads.go:restartRequester":                            {1, "authz-only: an operator's restart carries no sponsorship condition, as its reach is its own; it admits nothing, and the launch is a run create, which meets the boundary at resolve"},
 	"workloads.go:workloadListOwners":                          {1, "authz-only: a list scope"},
 	"workloads.go:workloadReadTier":                            {2, "authz-only: the workload read tier, what a reader is shown of another owner's workload"},
 	// The Walls view's projection, scope and detail checks.

@@ -84,6 +84,8 @@ A connection opened with a cursor vouches only for the bytes after that cursor: 
 
 When `complete` is false, read `GET /runs/{id}/output` for the final answer; it applies the same gate. A recording or pane row, a row withheld from you, a capture older than this release, a capture that never became final within 30 seconds of the run ending, and an expired tail all end this way. The stream does not tell them apart, because `GET /runs/{id}/output` withholds some of them from some readers.
 
+To know that nothing more will arrive, read `flushed` on `GET /runs/{id}/output`. It is never true on `stdout` that is `incomplete`, which a kill can leave, since a complete capture or the run's recording may still replace it: on such a run, wait for `complete` on `GET /runs/{id}/output` instead.
+
 ## Who may follow, and when it stops
 
 The opening runs the same checks as `GET /runs/{id}/output`: the run's owner, its sponsor or an admin, a portal's delegated reader through its pin, and the run's data-out rule. Before every release the stream checks them again on fresh reads, along with the run, the erasure of its output and the masking coverage of what it is about to send. A check that fails ends the stream with no further byte, and the reconnect meets the opening and gets its audited answer.

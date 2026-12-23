@@ -7,10 +7,10 @@ import { Input } from "../../../../ui/input";
 import { Label } from "../../../../ui/label";
 import { Segmented } from "../../../../wardyn/segmented";
 import { Switch } from "../../../../wardyn/form-primitives";
-import { TriangleAlert } from "lucide-react";
 import { DEFAULT_HEALTH_FAILURES, DEFAULT_HEALTH_INTERVAL_SEC, SERVICE_FORM as T, SERVICE_FORM_ERRORS as E, SERVICE_PAUSE_WARNING } from "../../../../wardyn/copy/run-service";
 import type { RunService } from "../../../../../lib/types/runs";
 import { serviceProblems, type ServiceField } from "../../lenses/service-lens";
+import { Notice } from "../../../../wardyn/notice";
 
 export interface ServiceSectionProps {
   service: RunService | undefined;
@@ -55,10 +55,9 @@ export function ServiceSection({ service, onKeepRunning, onRestart, onPort, onHe
         </div>
         <p className="text-xs leading-snug text-muted-foreground">{T.HELP}</p>
         {service && pauses && (
-          <div role="note" className="flex items-start gap-2 rounded-lg border border-[color-mix(in_srgb,var(--warning)_35%,var(--border))] bg-warning-subtle px-3 py-2.5 text-sm">
-            <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 flex-none text-warning" />
-            <span>{SERVICE_PAUSE_WARNING}</span>
-          </div>
+          <Notice tone="warning" compact role="note">
+            {SERVICE_PAUSE_WARNING}
+          </Notice>
         )}
       </div>
       {service && (
@@ -115,9 +114,9 @@ export function ServiceSection({ service, onKeepRunning, onRestart, onPort, onHe
             <p id="nr-service-probe-help" className="text-xs leading-snug text-muted-foreground">{noCheck ? T.PROBE_NEEDS_PORT : T.PROBE_HELP}</p>
           </div>
           {refusal && (
-            <p role="alert" className="rounded-lg border border-danger/25 bg-danger-subtle px-3 py-2 font-mono text-xs text-danger">
-              {refusal}
-            </p>
+            <Notice tone="danger" compact role="alert">
+              <span className="font-mono text-xs">{refusal}</span>
+            </Notice>
           )}
         </>
       )}

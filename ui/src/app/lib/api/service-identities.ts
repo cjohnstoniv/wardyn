@@ -69,6 +69,28 @@ export const serviceIdentities = {
     return readAll<ServiceIdentity>("/service-identities");
   },
 
+  // GET /api/v1/service-identities?sponsor= -> every identity that person sponsors or co-sponsors, retired ones
+  // included, every page (security tier): the People drawer's sign-out lists them beside the "Also suspend these
+  // services" box and suspends them. A daemon older than the filter ignores ?sponsor= and answers every identity, so
+  // each row is kept only when the person is its sponsor or one of its co-sponsors.
+  async listSponsoredBy(sponsor: string): Promise<ServiceIdentity[]> {
+    const rows = await readAll<ServiceIdentity>(`/service-identities?sponsor=${encodeURIComponent(sponsor)}`);
+    return rows.filter((r) => r.sponsor === sponsor || (r.co_sponsors ?? []).some((c) => c.sponsor === sponsor));
+  },
+
+  // GET /api/v1/service-identities/{name} -> the identity as it stands now (security tier).
+  async get(name: string): Promise<ServiceIdentity> {
+    return asJson<ServiceIdentity>(await wfetch(`/service-identities/${encodeURIComponent(name)}`, { method: "GET" }));
+  },
+
+  // PATCH /api/v1/service-identities/{name} {"suspended":true} -> 200: the existing suspend. It refuses the identity's
+  // tokens and ends its runs, running or waiting; a 500 can follow a suspend that committed when ending runs failed.
+  async suspend(name: string): Promise<ServiceIdentity> {
+    return asJson<ServiceIdentity>(
+      await wfetch(`/service-identities/${encodeURIComponent(name)}`, { method: "PATCH", asPerson: true, body: JSON.stringify({ suspended: true }) }),
+    );
+  },
+
   // POST /api/v1/me/service-identities/{name}/tokens -> 201 with the new token, `token` holding the plaintext.
   async mintToken(name: string, body: MintServiceTokenRequest): Promise<ApiToken> {
     return asJson<ApiToken>(await wfetch(tokensPath(name), { method: "POST", asPerson: true, body: JSON.stringify(body) }));

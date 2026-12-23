@@ -200,6 +200,16 @@ func TestPriorAgentIdleScript_Frozen(t *testing.T) {
 	}
 }
 
+func TestPriorAgentIdleScript011_Frozen(t *testing.T) {
+	sum := sha256.Sum256([]byte(runner.PriorAgentIdleScript011))
+	if got := fmt.Sprintf("%x", sum); got != "71ae1bd8e94ff156410ca7858d26c7643b22aebe68d837f77f2748d7b2828f57" {
+		t.Fatalf("PriorAgentIdleScript011 changed: sha256 %s", got)
+	}
+	if runner.PriorAgentIdleScript011 == runner.AgentIdleScript || runner.PriorAgentIdleScript011 == runner.PriorAgentIdleScript {
+		t.Fatal("the 0.11 idle script equals the current or the 0.10 one")
+	}
+}
+
 func TestAgentIdleScript_NoDollarParen(t *testing.T) {
 	for name, text := range map[string]string{"AgentIdleScript": runner.AgentIdleScript, "ExecJavaTrust": runner.ExecJavaTrust} {
 		for _, bad := range []string{"$(", "$$"} {
@@ -224,6 +234,7 @@ env | grep -E '^(JAVA_TOOL_OPTIONS|JDK_JAVA_OPTIONS|_JAVA_OPTIONS|CLASSPATH)=' >
 case " $* " in *" ${FAKE_HANG:-none} "*) FAKE_HANG=1;; esac
 if [ "${FAKE_HANG:-}" = 1 ]; then echo $$ > "$FAKE_LOG.pid"; exec sleep 100000; fi
 if [ -n "${FAKE_HOLD_ONCE:-}" ] && [ ! -e "$FAKE_LOG.held" ]; then : > "$FAKE_LOG.held"; sleep "$FAKE_HOLD_ONCE"; fi
+if [ -n "${FAKE_HOLD_UNTIL:-}" ] && [ ! -e "$FAKE_LOG.held" ]; then : > "$FAKE_LOG.held"; n=0; while [ ! -e "$FAKE_HOLD_UNTIL" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n+1)); done; [ -e "$FAKE_HOLD_UNTIL" ] || : > "$FAKE_LOG.hold-expired"; fi
 ks=""; prev=""
 for a in "$@"; do if [ "$prev" = -keystore ]; then ks="$a"; fi; prev="$a"; done
 case " $* " in
@@ -315,9 +326,17 @@ func (l *lockedBuffer) String() string {
 	return l.b.String()
 }
 
-// startIdle starts the idle script in its own process group and kills the group at cleanup. Its stderr is a
-// lockedBuffer.
-func (h *harness) startIdle(extra ...string) *exec.Cmd {
+// idleProc is a started idle script. One goroutine waits on it: done closes when it has exited and been
+// reaped, and err is then its exit error. Never call Wait on it.
+type idleProc struct {
+	*exec.Cmd
+	done chan struct{}
+	err  error
+}
+
+// startIdle starts the idle script in its own process group and kills the group at cleanup unless it has
+// already exited. Its stderr is a lockedBuffer.
+func (h *harness) startIdle(extra ...string) *idleProc {
 	h.t.Helper()
 	cmd := exec.Command("sh", "-c", h.idleScript())
 	cmd.Env = h.envList(extra...)
@@ -326,8 +345,17 @@ func (h *harness) startIdle(extra ...string) *exec.Cmd {
 	if err := cmd.Start(); err != nil {
 		h.t.Fatal(err)
 	}
-	h.t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); _ = cmd.Wait() })
-	return cmd
+	p := &idleProc{Cmd: cmd, done: make(chan struct{})}
+	go func() { p.err = cmd.Wait(); close(p.done) }()
+	h.t.Cleanup(func() {
+		select {
+		case <-p.done:
+		default:
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		<-p.done
+	})
+	return p
 }
 
 func (h *harness) state() string {
@@ -520,12 +548,10 @@ func TestAgentIdleScript_TermDuringBuild(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	start := time.Now()
 	_ = cmd.Process.Signal(syscall.SIGTERM)
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
 	select {
-	case err := <-done:
-		if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 143 || time.Since(start) > time.Second {
-			t.Fatalf("exit %v after %v, want 143 within 1 s", err, time.Since(start))
+	case <-cmd.done:
+		if ee, ok := cmd.err.(*exec.ExitError); !ok || ee.ExitCode() != 143 || time.Since(start) > time.Second {
+			t.Fatalf("exit %v after %v, want 143 within 1 s", cmd.err, time.Since(start))
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("the script did not exit on TERM during the build")
@@ -838,16 +864,92 @@ func (h *harness) libEnv(extra ...string) []string {
 	return h.envList(append(extra, "WARDYN_MITM_CA_DIR="+h.dir, "WARDYN_TRUSTED_CA_PATH="+filepath.Join(h.root, "no-trusted-ca"), "HOME="+h.root)...)
 }
 
-func (h *harness) startLibBuilder() *exec.Cmd {
-	cmd := exec.Command("bash", "-c", h.libScript(true, "sleep 30\n"))
-	cmd.Env = h.libEnv()
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
-		h.t.Error(err)
-		return cmd
+func (h *harness) startLibBuilder() *libBuilder { return h.startLibBuilderTail("sleep 30\n") }
+
+// overlapProbe is a bash startup file that wraps mkdir. install_mitm_ca's first mkdir after its owner check is
+// mkdir -p "$WARDYN_MITM_CA_DIR"; a builder that gets there with a start identity (id) and a usable $j (jok) but no
+// lock (jown empty) had its claim on "$j"/.lock.$id refused, because another builder holds it, and the wrapper writes
+// "$FAKE_LOG.overlap" for it. The wrapper reads install_mitm_ca's own locals, which a function it calls sees; the
+// library itself stays the real one.
+const overlapProbe = `mkdir() {
+  if [ "${1:-}" = -p ] && [ "${2:-}" = "${WARDYN_MITM_CA_DIR:-}" ] && [ -n "${id:-}" ] && [ -n "${jok:-}" ] && [ -z "${jown:-}" ]; then : > "$FAKE_LOG.overlap"; fi
+  command mkdir "$@"
+}
+`
+
+// nonExclusiveMkdir stands in for a mkdir that reports success when the directory already exists: it refuses a path
+// that exists when it looks, then creates it and takes any failure as success if a directory is there. At a
+// "$j"/.lock.* path it waits, at most 5 s, until two callers have looked, so two builders that both reach the lock both
+// pass the look. REAL_MKDIR is the host's mkdir.
+const nonExclusiveMkdir = `#!/bin/sh
+if [ "$#" -ne 1 ]; then exec REAL_MKDIR "$@"; fi
+case "$1" in -*) exec REAL_MKDIR "$@";; esac
+p="$1"
+if [ -e "$p" ]; then echo "mkdir: cannot create directory '$p': File exists" >&2; exit 1; fi
+case "$p" in */.lock.*)
+  : > "$FAKE_LOG.looked.$$"
+  n=0
+  while [ "$n" -lt 50 ]; do set -- "$FAKE_LOG".looked.*; if [ "$#" -ge 2 ]; then break; fi; sleep 0.1; n=$((n+1)); done;;
+esac
+REAL_MKDIR "$p" 2>/dev/null && exit 0
+[ -d "$p" ] && exit 0
+exit 1
+`
+
+// waitOneBuild waits for both builders to exit 0, then checks that exactly one of them built: one owner's three
+// keytool calls, and its store and state. The wait, 20 s, is twice the fake keytool's 10 s hold cap, so a builder
+// held to the cap still exits inside it.
+func (h *harness) waitOneBuild(builders []*libBuilder) {
+	h.t.Helper()
+	for i, b := range builders {
+		select {
+		case <-b.done:
+			if b.err != nil {
+				h.t.Fatalf("builder %d exited with %v; state %q", i, b.err, h.state())
+			}
+		case <-time.After(20 * time.Second):
+			// Cleanup kills the group and joins the waiter.
+			h.t.Fatalf("builder %d did not exit within 20 s; state %q", i, h.state())
+		}
 	}
-	h.t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); _ = cmd.Wait() })
-	return cmd
+	if n := len(strings.Split(strings.TrimSpace(h.ktLog()), "\n")); n != 3 {
+		h.t.Errorf("keytool called %d times, want one owner's three calls: %s", n, h.ktLog())
+	}
+	if !exists(filepath.Join(h.j, "truststore.p12")) || h.state() != "ok run1.c "+h.bundle() {
+		h.t.Errorf("the owner's store or state did not survive: %q", h.state())
+	}
+}
+
+// libBuilder is a started builder with its one waiter: done closes once Wait has returned, and err is its result.
+type libBuilder struct {
+	cmd  *exec.Cmd
+	done chan struct{}
+	err  error
+}
+
+// startLibBuilderTail starts a builder that runs tail after install_mitm_ca; an empty tail makes it exit when the
+// build is done. One goroutine reaps it; cleanup kills its group only while it still runs, then joins that waiter.
+func (h *harness) startLibBuilderTail(tail string, extra ...string) *libBuilder {
+	b := &libBuilder{cmd: exec.Command("bash", "-c", h.libScript(true, tail)), done: make(chan struct{})}
+	b.cmd.Env = h.libEnv(extra...)
+	b.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := b.cmd.Start(); err != nil {
+		h.t.Error(err)
+		b.err = err
+		close(b.done)
+		return b
+	}
+	go func() { b.err = b.cmd.Wait(); close(b.done) }()
+	h.t.Cleanup(func() {
+		select {
+		case <-b.done:
+			return
+		default:
+		}
+		_ = syscall.Kill(-b.cmd.Process.Pid, syscall.SIGKILL)
+		<-b.done
+	})
+	return b
 }
 
 func skipIfRoot(t *testing.T) {
@@ -897,22 +999,44 @@ func TestInstallMitmCA_OnlyIdleBuilds(t *testing.T) {
 				t.Errorf("%s: want the one case line, after the source line (and held_seed_adopt where the image has one): %q", f, want)
 			}
 		}
+		// The harnesses image's agent-run is the set launcher, which the exporters' probe reads: it names the builder.
+		set, err := os.ReadFile(repoFile(t, "deploy/images/common/agent-run-set"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(set), "WARDYN_JAVA_BUILDER=1") {
+			t.Error("common/agent-run-set: the exporters' probe greps agent-run for WARDYN_JAVA_BUILDER=1, and the file has none")
+		}
 	})
 	t.Run("two-idle-entrypoints", func(t *testing.T) {
 		h := newHarness(t)
-		h.env["FAKE_HOLD_ONCE"] = "1"
-		a, b := h.startLibBuilder(), h.startLibBuilder()
-		_, _ = a, b
-		if !h.waitState("ok run1.c ", 10*time.Second) {
-			t.Fatalf("state %q", h.state())
+		// The first builder's keytool holds until the second builder, refused at its owner check, writes the overlap
+		// marker, so the two overlap by construction; both then exit, and only then are the keytool calls counted.
+		overlap := h.log + ".overlap"
+		h.env["FAKE_HOLD_UNTIL"] = overlap
+		probe := filepath.Join(h.root, "overlap-probe.sh")
+		write(t, probe, overlapProbe, 0o644)
+		builders := []*libBuilder{h.startLibBuilderTail("", "BASH_ENV="+probe), h.startLibBuilderTail("", "BASH_ENV="+probe)}
+		h.waitOneBuild(builders)
+		if exists(h.log + ".hold-expired") {
+			t.Error("the first builder's hold ran out before the second builder reached its owner check: the two did not overlap")
 		}
-		time.Sleep(300 * time.Millisecond)
-		if n := len(strings.Split(strings.TrimSpace(h.ktLog()), "\n")); n != 3 {
-			t.Errorf("keytool called %d times, want one owner's three calls: %s", n, h.ktLog())
+		if !exists(overlap) {
+			t.Error("the second builder never reached its owner check while the first held the lock")
 		}
-		if !exists(filepath.Join(h.j, "truststore.p12")) || h.state() != "ok run1.c "+h.bundle() {
-			t.Errorf("the owner's store or state did not survive: %q", h.state())
+	})
+	t.Run("mkdir-not-exclusive", func(t *testing.T) {
+		// Where mkdir reports success when the directory already exists, two builders that reach the lock together
+		// must still yield one owner: the lock may not rest on mkdir.
+		h := newHarness(t)
+		realMkdir, err := exec.LookPath("mkdir")
+		if err != nil {
+			t.Fatal(err)
 		}
+		shim := filepath.Join(h.root, "shim")
+		write(t, filepath.Join(shim, "mkdir"), strings.ReplaceAll(nonExclusiveMkdir, "REAL_MKDIR", realMkdir), 0o755)
+		h.env["PATH"] = shim + string(os.PathListSeparator) + h.env["PATH"]
+		h.waitOneBuild([]*libBuilder{h.startLibBuilderTail(""), h.startLibBuilderTail("")})
 	})
 }
 

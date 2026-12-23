@@ -9,6 +9,7 @@ package store_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -98,12 +99,20 @@ func (c *partChain) dropLegacy(t *testing.T) {
 	c.exec(t, `DROP TABLE audit_events_legacy`)
 }
 
-// anchorLegacy records an attested drop of the legacy partition.
+// anchorLegacy records an attested drop of the legacy partition the way the retention drop does: a chained
+// audit.retention.partition_dropped event in the live partition, then the anchor naming it.
 func (c *partChain) anchorLegacy(t *testing.T, tail string) {
 	t.Helper()
-	c.exec(t, `INSERT INTO audit_chain_anchors (kind, partition_name, seq_lo, seq_hi, row_count, tail_row_hash, actor)
-		VALUES ('drop', 'audit_events_legacy', $1, $2, $3, $4, 'test')`,
-		c.preSeqs[0], c.preSeqs[len(c.preSeqs)-1], len(c.preSeqs), tail)
+	seqHi := c.preSeqs[len(c.preSeqs)-1]
+	ev := types.AuditEvent{ID: uuid.New(), Time: time.Now().UTC(), ActorType: types.ActorSystem, Actor: "test",
+		Action: "audit.retention.partition_dropped", Target: "audit_events_legacy", Outcome: "success",
+		Data: json.RawMessage(fmt.Sprintf(`{"partition": "audit_events_legacy", "seq_hi": %d}`, seqHi))}
+	if err := store.InsertAuditEvent(context.Background(), c.pool, &ev); err != nil {
+		t.Fatalf("InsertAuditEvent drop event: %v", err)
+	}
+	c.exec(t, `INSERT INTO audit_chain_anchors (kind, partition_name, seq_lo, seq_hi, row_count, tail_row_hash, actor, event_seq)
+		VALUES ('drop', 'audit_events_legacy', $1, $2, $3, $4, 'test', $5)`,
+		c.preSeqs[0], seqHi, len(c.preSeqs), tail, c.seqOf(t, ev.ID))
 }
 
 // exportOf reads a partition through the store and returns the manifest, the fold the export computes and
@@ -208,8 +217,8 @@ func TestPG_VerifyAuditChain_StartsFromTheDropAnchor(t *testing.T) {
 		c.anchorLegacy(t, c.tailHash)
 		c.dropLegacy(t)
 		st := sweep(t, c.pool)
-		if !st.OK || st.Checked != 3 || st.AnchorSeq != c.preSeqs[len(c.preSeqs)-1] || st.Legacy != 0 {
-			t.Fatalf("verify after an attested drop: %+v, want OK, the 3 retained rows, anchored at seq %d", st, c.preSeqs[len(c.preSeqs)-1])
+		if !st.OK || st.Checked != 4 || st.AnchorSeq != c.preSeqs[len(c.preSeqs)-1] || st.Legacy != 0 {
+			t.Fatalf("verify after an attested drop: %+v, want OK, the 4 retained rows (3 and the drop event), anchored at seq %d", st, c.preSeqs[len(c.preSeqs)-1])
 		}
 	})
 	t.Run("the same drop without an anchor fails", func(t *testing.T) {
@@ -247,7 +256,7 @@ func TestPG_VerifyAuditChain_StartsFromTheDropAnchor(t *testing.T) {
 		})
 		want := scalar[int64](t, c.pool, `SELECT seq FROM audit_events WHERE id = $1`, victim.ID)
 		if st := sweep(t, c.pool); st.OK || st.BrokenSeq != want {
-			t.Fatalf("verify after editing the newest row: %+v, want a break at seq %d", st, want)
+			t.Fatalf("verify after editing test.post.3: %+v, want a break at seq %d", st, want)
 		}
 	})
 	t.Run("pages across the anchor", func(t *testing.T) {
@@ -256,8 +265,8 @@ func TestPG_VerifyAuditChain_StartsFromTheDropAnchor(t *testing.T) {
 		c.dropLegacy(t)
 		defer func(old int32) { store.AuditChainPageSize = old }(store.AuditChainPageSize)
 		store.AuditChainPageSize = 2
-		if st := sweep(t, c.pool); !st.OK || st.Checked != 3 {
-			t.Fatalf("paged verify from an anchor: %+v, want OK over 3 rows", st)
+		if st := sweep(t, c.pool); !st.OK || st.Checked != 4 {
+			t.Fatalf("paged verify from an anchor: %+v, want OK over 4 rows", st)
 		}
 	})
 }

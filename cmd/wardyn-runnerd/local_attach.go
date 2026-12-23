@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/federation"
 )
@@ -166,11 +167,15 @@ func (l *localSocket) closeLocked() {
 func (l *localSocket) accept(ln net.Listener) {
 	for {
 		c, err := ln.Accept()
-		if err != nil {
-			if !errors.Is(err, net.ErrClosed) {
-				slog.Warn("local attach socket stopped accepting", "error", err)
-			}
+		if errors.Is(err, net.ErrClosed) {
 			return
+		}
+		if err != nil {
+			// A transient accept error (EMFILE) must not end the listener: the socket and its pointer stay in
+			// place and Set would not reopen it, so local attach would be dead until a restart (as relay.go's
+			// listeners do).
+			time.Sleep(50 * time.Millisecond)
+			continue
 		}
 		go l.admit(c)
 	}

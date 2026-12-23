@@ -155,7 +155,7 @@ Three behaviours that look like bugs:
       and a launch is refused rather than guessed at.
 - So `user_drive: null` on its own **no longer means** "nothing is allocated to
   you".
-- It means that only when `user_drive_unavailable` is `""`; in the five states
+- It means that only when `user_drive_unavailable` is `""`; in the six states
   above the obvious reading — ask an admin for an allocation — is the wrong one,
   which is exactly why the third key exists.
 - **It mounts only when you ask, per run.** New run's Workspace card carries a
@@ -363,9 +363,11 @@ resolves your drive the same way, in a dry run too:
   - One row per provider you may use, each with its own state (`not_configured`, `expiring`, `expired_signin`,
     `live`, or `not_applicable` when you have no credential namespace of your
     own, such as the admin token under OIDC).
-- **A sign-in kind** (Bedrock SSO, Claude subscription) opens a short-lived
-  login sandbox against your admin's own configuration — the access portal,
-  region, and (Bedrock) the pinned account and role.
+- **A sign-in kind** (Bedrock SSO, Claude subscription) signs you in against
+  your admin's own configuration — the access portal, region, and (Bedrock)
+  the pinned account and role. Bedrock SSO shows AWS's link and code to approve
+  in your browser, with an account and role picker where the provider pins none;
+  a Claude subscription opens a short-lived login sandbox.
   - It stores what it captures under your own principal, as the AWS sign-in flow below describes.
 - **A typed key or token** is stored write-only, under your own namespace,
   with `PUT /api/v1/model-providers/{id}/credential` (`DELETE` to remove it) —
@@ -431,9 +433,12 @@ resolves your drive the same way, in a dry run too:
 
 - **Signing in to AWS yourself.**
   - For a Bedrock SSO provider the AWS session a run authenticates with is YOURS, and you sign in for it.
-  - The "Sign in to AWS" action beside your model-access chip launches a short-lived login sandbox
-    against the ADMIN'S access portal (never one you choose), and what it captures
-    is stored under your own principal.
+  - The "Sign in to AWS" action beside your model-access chip shows AWS's verification link and code
+    for the ADMIN'S access portal (never one you choose).
+  - You approve it in your own browser: check that the code there matches the one on screen.
+  - Wardyn stores your AWS session under your own principal. Where the provider pins no account and role, you
+    choose one from the list AWS returns; that limit is Wardyn's own.
+  - `WARDYN_AWS_SIGNIN=sandbox` keeps the older login sandbox until 0.13.0.
   - Nobody else's runs can use it, and you
     are not served an admin's if you have none.
   - Renewal is Wardyn's while the session lasts; once the refresh token is spent or

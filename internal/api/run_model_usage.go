@@ -62,7 +62,7 @@ func (s *Server) handleRunModelUsage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	run, ok := s.getRunAuthorized(w, r, id)
+	run, ok := s.getRunForInspectOrStop(w, r, id)
 	if !ok {
 		return
 	}
@@ -203,5 +203,8 @@ func (s *Server) ingestModelUsage(w http.ResponseWriter, r *http.Request, runID 
 	if stored {
 		s.metrics.modelTokens(*u)
 	}
+	// A call already stored is a retry whose first store may have ended before its tree's hold was pushed, so the
+	// hold is asked again; the metric moves only for the store.
+	s.holdTreeIfSpent(runID)
 	writeJSON(w, http.StatusAccepted, nil)
 }

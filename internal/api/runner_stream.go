@@ -42,6 +42,9 @@ type runnerStreamState struct {
 	owners  map[string]ownerSlots
 	offline runnerOfflineSweeps
 	relay   relayListener
+	// leaseSends is each run's lease-send turn on this replica while a sender holds or waits for it
+	// (takeRunLeaseSend), under subsMu.
+	leaseSends map[uuid.UUID]*runLeaseSend
 	// beganSession is each runner's latest fresh session id (set by BeginInventory, which runs just before
 	// Connected), and connectOwed the session whose runner.connect row waits for the version its runner
 	// reports (see runnerHub). Both, and connectOrder, are under connectMu. Keying the debt by session keeps a superseded
@@ -66,22 +69,16 @@ type runnerStreamState struct {
 	maxPerAddress int
 }
 
-// Anonymous admission, before a runner proves its key, is two buckets and two
-// caps, all per replica (an HA install's limits are these times the replica
-// count): the address bucket (enrolBurst, then enrolRatePerSec, per client
-// address), one global bucket shared by every address, at most
-// runnerStreamMaxHandshakes connections between arrival and proof, and at most
-// WARDYN_RUNNER_STREAM_HANDSHAKES_PER_ADDRESS of them from one address. An
-// arrival needs a token in both buckets but spends none: a handshake that ends
-// without proof (failed or abandoned) spends one from each, and a runner that
-// proves its key spends nothing. runnerwire's handshake deadline bounds how
-// long one slot is held.
+// Anonymous admission, before a runner proves its key, is two buckets and two caps, all per replica (an HA install's
+// limits are these times the replica count): the address bucket (enrolBurst, then enrolRatePerSec, per client address),
+// one global bucket shared by every address, at most runnerStreamMaxHandshakes connections between arrival and proof, and
+// at most WARDYN_RUNNER_STREAM_HANDSHAKES_PER_ADDRESS of them from one address. An arrival needs a token in both buckets
+// but spends none: a handshake that ends without proof (failed or abandoned) spends one from each, and a runner that
+// proves its key spends nothing. runnerwire's handshake deadline bounds how long one slot is held.
 //
-// Memory, per replica: a keyed bucket entry is under 128 bytes (measured about
-// 90 with map overhead), so each keyed limiter stays under 512 KiB at
-// enrolLimiterMaxPeers. A slot pins one connection's goroutine, HTTP buffers
-// and WebSocket reader, under 64 KiB (measured about 46 KiB for both ends of a
-// loopback pair), so the cap bounds unproved connections under 16 MiB.
+// Memory, per replica: a keyed bucket entry is under 128 bytes, so each keyed limiter stays under 512 KiB at
+// enrolLimiterMaxPeers; a slot pins one connection's goroutine, HTTP buffers and WebSocket reader, under 64 KiB, so the
+// cap bounds unproved connections under 16 MiB.
 const (
 	runnerStreamGlobalBurst      = 512.0
 	runnerStreamGlobalRatePerSec = 10.0
@@ -353,20 +350,15 @@ func (s *Server) runnerHub(st store.RunnerStore) *remote.Hub {
 		if cfg.DeviceCert == nil {
 			cfg.DeviceCert = s.runnerDeviceCertWanted
 		}
-		// The Hub reports Disconnected only for a session it reported Connected,
-		// and calls both under the runner's session slot, Disconnected even inside
-		// a fresh admission. A runner reports its version only in its `caps` event,
-		// which it sends after PENDING, and PENDING follows Connected, so Connected
-		// cannot know the version. Connected therefore records the session
-		// (last_seen_at) and owes the runner.connect row; the row is written when
-		// caps arrive (capsFromRunner), before the runner may become ready, with the
-		// version the runner reported for this session. A session that ends before
-		// its caps writes the owed row in Disconnected, with the version last held,
-		// so every runner.disconnect still follows its runner.connect. A new session's
-		// runner.connect still never precedes the last one's runner.disconnect. Both
-		// callbacks read the runner row and write the audit row on that slot, under the
-		// runner's own connectOrder lock and never under connectMu; the offline sweep is
-		// only scheduled there and never runs on it.
+		// The Hub reports Disconnected only for a session it reported Connected, and calls both under the runner's session slot,
+		// Disconnected even inside a fresh admission. A runner reports its version only in its `caps` event, which it sends after
+		// PENDING, and PENDING follows Connected, so Connected cannot know the version. Connected therefore records the session
+		// (last_seen_at) and owes the runner.connect row; the row is written when caps arrive (capsFromRunner), before the runner
+		// may become ready, with the version it reported for this session. A session that ends before its caps writes the owed row
+		// in Disconnected, with the version last held, so every runner.disconnect still follows its runner.connect, and a new
+		// session's runner.connect never precedes the last one's runner.disconnect. Both callbacks read the runner row and write
+		// the audit row on that slot, under the runner's own connectOrder lock and never under connectMu; the offline sweep is only
+		// scheduled there and never runs on it.
 		if cfg.Connected == nil && cfg.Disconnected == nil {
 			cfg.Connected = func(ctx context.Context, id uuid.UUID) error {
 				if _, err := st.GetRunner(ctx, id); err != nil {

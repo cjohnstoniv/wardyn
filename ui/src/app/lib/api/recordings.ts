@@ -16,10 +16,14 @@
 import type { AsciicastEvent, Recording } from "../types";
 import { errEnvelope, errText, HttpError, num, str, wfetch } from "./core";
 
+/** The most of a cast the interactive preview reads. A longer one is cut at its last whole line and flagged `truncated`;
+ *  Download fetches the whole recording on its own. */
+export const CAST_PREVIEW_BYTES = 8 * 1024 * 1024;
+
 // Parse an asciicast (v2) recording document into the Recording shape.
 // Accepts either JSON ({header, events|stdout}) or raw asciicast text
 // (header line + one JSON event array per line).
-function parseRecording(runId: string, text: string): Recording {
+function parseRecording(runId: string, key: string, text: string, truncated: boolean): Recording {
   const events: AsciicastEvent[] = [];
   let header: Recording["header"] = { version: 2, width: 96, height: 26 };
 
@@ -46,12 +50,12 @@ function parseRecording(runId: string, text: string): Recording {
     }
   }
 
-  return { run_id: runId, header, events, cast: text };
+  return { run_id: runId, header, events, cast: text, key, ...(truncated ? { truncated } : {}) };
 }
 
 // The document fetch getRecording sits on: undefined for "this run has no
 // recording" (404 / empty body). A non-404 failure throws.
-async function fetchCast(runId: string, key: string): Promise<string | undefined> {
+async function openCast(runId: string, key: string): Promise<Response | undefined> {
   const res = await wfetch(
     `/runs/${encodeURIComponent(runId)}/recording/${encodeURIComponent(key)}`,
     { method: "GET", headers: { Accept: "text/plain, application/json" } },
@@ -62,9 +66,63 @@ async function fetchCast(runId: string, key: string): Promise<string | undefined
     const { message, reason } = await errEnvelope(res);
     throw new HttpError(res.status, message, reason);
   }
+  return res;
+}
+
+async function fetchCast(runId: string, key: string): Promise<string | undefined> {
+  const res = await openCast(runId, key);
+  if (!res) return undefined;
   const text = await res.text();
   if (!text.trim()) return undefined;
   return text;
+}
+
+// The same fetch, read at most CAST_PREVIEW_BYTES: past that the stream is cancelled and the text is cut back to its last
+// whole line, so what is kept is still asciicast lines. The cut is made on bytes, so no character is split. No more than
+// the cap is ever kept: a chunk that crosses it is trimmed to what is left, so one huge chunk is not copied whole. A
+// capped prefix with no whole line yields empty text (truncated), which shows no events.
+async function fetchCastPreview(runId: string, key: string): Promise<{ text: string; truncated: boolean } | undefined> {
+  const res = await openCast(runId, key);
+  if (!res) return undefined;
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let truncated = false;
+  if (res.body) {
+    const reader = res.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const room = CAST_PREVIEW_BYTES - total;
+      if (value.length > room) {
+        chunks.push(value.subarray(0, room));
+        total += room;
+        truncated = true;
+        await reader.cancel();
+        break;
+      }
+      chunks.push(value);
+      total += value.length;
+    }
+  } else {
+    const all = new Uint8Array(await res.arrayBuffer());
+    truncated = all.length > CAST_PREVIEW_BYTES;
+    total = Math.min(all.length, CAST_PREVIEW_BYTES);
+    chunks.push(all.subarray(0, total));
+  }
+  const bytes = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) {
+    bytes.set(c, at);
+    at += c.length;
+  }
+  let end = total;
+  if (truncated) {
+    const nl = bytes.lastIndexOf(10, CAST_PREVIEW_BYTES - 1);
+    end = nl >= 0 ? nl + 1 : 0;
+  }
+  const text = new TextDecoder().decode(bytes.subarray(0, end));
+  if (!truncated && !text.trim()) return undefined;
+  return { text, truncated };
 }
 
 export const recordings = {
@@ -75,9 +133,16 @@ export const recordings = {
   // `<run-id>~<session-uuid>` (recording.CastKey), which the run's audit trail
   // carries as session.recording.write's target; those casts were unreachable while
   // this only ever asked for the bare id.
+  //
+  // Only the first CAST_PREVIEW_BYTES are read (see fetchCastPreview); `truncated` says there is more.
   async getRecording(runId: string, key: string = runId): Promise<Recording | undefined> {
-    const text = await fetchCast(runId, key);
-    return text === undefined ? undefined : parseRecording(runId, text);
+    const got = await fetchCastPreview(runId, key);
+    return got === undefined ? undefined : parseRecording(runId, key, got.text, got.truncated);
+  },
+
+  // The whole cast as text, for Download: never the capped preview. undefined is 404 / empty.
+  async getFullCast(runId: string, key: string = runId): Promise<string | undefined> {
+    return fetchCast(runId, key);
   },
 
   // A desktop's screen recording (#2968), stored under the composite key desktop.recording.write

@@ -124,7 +124,10 @@ func (s *Server) approveAlwaysRejects(ctx context.Context, ws types.Workspace) m
 // Best-effort BY DESIGN, and the message says so: every host with a proxy-side
 // injection rule is in the hazard class, but these two are the ones that fail
 // SILENTLY; the rest fail loudly at proxy build, where an operator can undo them.
-func (s *Server) denyAlwaysReject(ctx context.Context, ws types.Workspace, host string) string {
+//
+// The error is a site config that could not be read: the model hosts are unknown, so
+// the caller must not write a permanent deny on that answer.
+func (s *Server) denyAlwaysReject(ctx context.Context, ws types.Workspace, host string) (string, error) {
 	const caveat = " (this guard covers model-provider and required-integration hosts only; " +
 		"a deny on another injected host fails loudly at proxy build instead)"
 	// isModelProviderRejectHost, not isModelProviderHost: the Bedrock lane's
@@ -132,14 +135,18 @@ func (s *Server) denyAlwaysReject(ctx context.Context, ws types.Workspace, host 
 	// carries proxy-side bearer injection too, and this guard consulted the
 	// anthropic/openai-only predicate, so a workspace-bricking deny·always on it
 	// was accepted.
-	if s.isModelProviderRejectHost(ctx, host) {
+	isModelHost, err := s.isModelProviderRejectHost(ctx, host)
+	if err != nil {
+		return "", err
+	}
+	if isModelHost {
 		return "deny always on " + host + " would permanently break model access for this workspace: " +
-			"proxy-side credential injection refuses a denied host" + caveat
+			"proxy-side credential injection refuses a denied host" + caveat, nil
 	}
 	for _, h := range s.integrationRequirementHosts(ctx, ws) {
 		if strings.EqualFold(strings.TrimSpace(h), host) {
 			return "deny always on " + host + " would break a required integration this workspace declares: " +
-				"its credential is injected at that host" + caveat
+				"its credential is injected at that host" + caveat, nil
 		}
 	}
 	// A permanent deny must not contradict the workspace's own contract.
@@ -147,9 +154,9 @@ func (s *Server) denyAlwaysReject(ctx context.Context, ws types.Workspace, host 
 		return "deny always on " + host + " contradicts this workspace's requirements contract, which marks " +
 			"egress:" + host + " required — a confined replay unions every required egress row into its own " +
 			"allowlist, so the workspace would declare a need it can never satisfy. Turn that requirement off " +
-			"(or set it optional) on the workspace first."
+			"(or set it optional) on the workspace first.", nil
 	}
-	return ""
+	return "", nil
 }
 
 // requiredEgressHost reports whether ws's EFFECTIVE contract marks

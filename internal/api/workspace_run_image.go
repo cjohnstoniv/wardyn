@@ -102,19 +102,13 @@ func repoDevcontainerImageCaveats(ws types.Workspace, fellBack bool) []string {
 	}
 }
 
-// cachedImageStillPresent guards every cache-hit branch below: a cached
-// image_ref the daemon no longer actually has (pruned, host replaced, a
-// different daemon this control plane now talks to) would otherwise be a
-// PERMANENT dead end — every launch would "hit" the cache, dispatch the
-// missing ref, and fail at "no such image" with no automatic recovery short
-// of clearing the row by hand. When the wired Runner can answer
-// (runner.ImageChecker — the docker substrate), consult it and treat "not
-// present" as a cache MISS so resolveWorkspaceImage falls through to a
-// rebuild. A Runner that cannot answer (unwired, or a substrate with no
-// local cache notion) is treated as "unknown" — fail-open, matching
-// resolveWorkspaceImage's posture everywhere else. A run launch holds ref
-// first (runner.HoldImage), so a refresh cannot reclaim it between this check
-// and the sandbox's creation.
+// cachedImageStillPresent guards every cache-hit branch below: a cached image_ref the daemon no longer has (pruned, host replaced, a
+// different daemon this control plane now talks to) would otherwise be a PERMANENT dead end: every launch would "hit" the cache,
+// dispatch the missing ref, and fail at "no such image" with no automatic recovery short of clearing the row by hand. When the wired
+// Runner can answer (runner.ImageChecker, the docker substrate), consult it and treat "not present" as a cache MISS so
+// resolveWorkspaceImage falls through to a rebuild. A Runner that cannot answer (unwired, or a substrate with no local cache notion)
+// is "unknown": fail-open, matching resolveWorkspaceImage's posture everywhere else. A run launch holds ref first
+// (runner.HoldImage), so a refresh cannot reclaim it between this check and the sandbox's creation.
 func (s *Server) cachedImageStillPresent(ctx context.Context, ref string) bool {
 	runner.HoldImage(ctx, ref)
 	ic, ok := s.cfg.Runner.(runner.ImageChecker)
@@ -128,19 +122,13 @@ func (s *Server) cachedImageStillPresent(ctx context.Context, ref string) bool {
 	return present
 }
 
-// removeStaleImage best-effort reclaims a workspace-built image tag a
-// caller is about to supersede: every resolveWorkspaceImage
-// build lane mints a fresh, uniquely-named local tag on every cache miss, and
-// nothing ever removed the tag it replaced — a rescan, an image-choice edit,
-// or a workspace delete each leaked a full docker image forever. No-op when
-// ref is empty (nothing built yet), ref == next (the cache actually hit —
-// never happens at a call site that reached a build, but cheap to guard), or
-// the wired Runner doesn't implement the optional runner.ImageRemover
-// capability (the daemon's Orchestrator does, and removes nothing when no
-// local substrate keeps images). A ref a run launch holds is kept: the launch
-// selected it and has not created its sandbox yet. Errors
-// are logged, never surfaced: the NEW image already built/is already in use;
-// failing to reclaim the old one is a disk-usage regret, not a launch blocker.
+// removeStaleImage best-effort reclaims a workspace-built image tag a caller is about to supersede: every resolveWorkspaceImage
+// build lane mints a fresh, uniquely-named local tag on every cache miss, and a rescan, an image-choice edit or a workspace delete
+// would each leak a full docker image forever. No-op when ref is empty (nothing built yet), ref == next (the cache actually hit), or
+// the wired Runner doesn't implement the optional runner.ImageRemover capability (the daemon's Orchestrator does, and removes
+// nothing when no local substrate keeps images). A ref a run launch holds is kept: the launch selected it and has not created its
+// sandbox yet. Errors are logged, never surfaced: the NEW image already built or is in use; failing to reclaim the old one is a
+// disk-usage regret, not a launch blocker.
 func (s *Server) removeStaleImage(ctx context.Context, ref, next string) {
 	if ref == "" || ref == next {
 		return
@@ -218,27 +206,25 @@ func orNop(f func()) func() {
 	return f
 }
 
-// resolveWorkspaceImage returns the sandbox image for a run driven by its PRIMARY
-// onboarded workspace, or ok=false to fall through to the convention image.
-// Order (all fail-OPEN: any failure returns ok=false, never blocks the run):
+// resolveWorkspaceImage returns the sandbox image for a run driven by its PRIMARY onboarded workspace, or ok=false to fall through
+// to the convention image. Order (all fail-OPEN: any failure returns ok=false, never blocks the run):
 //   - an explicit BaseImage CHOICE ("registry"/"byo"/"custom") → use it;
-//   - a REPO PRIMARY source (Sources[0]) whose profile HasDevcontainer → build
-//     the repo's own devcontainer;
+//   - a REPO PRIMARY source (Sources[0]) whose profile HasDevcontainer → build the repo's own devcontainer;
 //   - a cached generated image still valid for the current profile hash → reuse;
 //   - else generate a devcontainer for the detected toolchain, build and cache it.
 //
-// logSink, when non-nil, receives the build's output live (the wizard Build
-// step); nil falls back to the ImageBuilder's own default. It audits its own
-// build success/failure against runID.
-//
-// announceBuild, when non-nil, is called immediately before each of the three
-// builder calls below and never on a cache hit, so a run's status line says
-// "building" only while a build is actually running. nil for a caller whose id
-// is not a run (the workspace Build step passes a build id).
+// logSink, when non-nil, receives the build's output live (the wizard Build step); nil falls back to the ImageBuilder's own default.
+// It audits its own build success/failure against runID. announceBuild, when non-nil, is called immediately before each of the three
+// builder calls and never on a cache hit, so a run's status line says "building" only while a build is running; nil for a caller
+// whose id is not a run (the workspace Build step passes a build id).
 func (s *Server) resolveWorkspaceImage(ctx context.Context, runID uuid.UUID, primary types.Workspace, logSink io.Writer, announceBuild func()) (string, bool) {
 	res := s.resolveWorkspaceImageWith(ctx, runID, primary, logSink, announceBuild, imageResolveOpts{})
 	return res.Image, res.OK
 }
+
+// errSavedImageWontWrap is a failed launch's cause when the builder would not wrap a workspace's saved base image: the
+// builder's own text names the reference, which stays in the log.
+var errSavedImageWontWrap = errors.New("the workspace's saved base image would not wrap; the builder's answer is in the server log")
 
 // imageResolveOpts are what the workspace Build door asks of resolveWorkspaceImageWith beyond a
 // run launch's resolve.
@@ -255,6 +241,10 @@ type imageResolveOpts struct {
 	// Pinned is the ref image admission pinned the run's member image to (imagePin): a chosen base image is
 	// run as it, or wrapped FROM it, and a stored wrap serves the run only when built FROM its digest.
 	Pinned string
+	// WithholdBase says the run's member is not served the workspace's saved base image reference (an operator-owned
+	// workspace's), so the run.build rows and the returned refusal name the saved image, not the reference. The cause
+	// stays in the server log.
+	WithholdBase bool
 }
 
 // observedRef is the ref the swap compares against: what the requester saw (a refresh) or
@@ -296,6 +286,9 @@ func (s *Server) prewrappedWorkspaceImage(ctx context.Context, ref string) image
 		// The store's text stays in the log: BaseErr reaches the member's failure hint.
 		slog.ErrorContext(ctx, "wardynd: a workspace's prewrapped base image could not be read", slog.String("ref", ref), slog.Any("err", refusal.err))
 		return imageResolveResult{BaseErr: errors.New("the prewrapped base image could not be read")}
+	case refusal != nil && refusal.body.Reason == reasonPrewrappedImageNotRegistered:
+		// Not the refusal's own sentence: it names the reference, which the member who launched the workspace is not served.
+		return imageResolveResult{BaseErr: errors.New(prewrappedNotReadyMsg(workspaceSavedImage))}
 	case refusal != nil:
 		return imageResolveResult{BaseErr: errors.New(refusal.body.Error)}
 	case pw == nil:
@@ -342,6 +335,11 @@ func (s *Server) resolveWorkspaceImageWith(ctx context.Context, runID uuid.UUID,
 		return res
 	}
 	if b := primary.BaseImage; b != nil && b.Kind != "recommended" && strings.TrimSpace(b.Image) != "" {
+		// What a failed launch's run.build rows name as the base: the reference, or the saved image when the member is not served it.
+		shownBase := b.Image
+		if opts.WithholdBase {
+			shownBase = workspaceSavedImage
+		}
 		if s.cfg.ImageBuilder == nil {
 			// The workspace_id door hard-400s a base_image with no builder
 			// wired (imageBuildRefusal, run after the seed); the UI door has
@@ -352,7 +350,7 @@ func (s *Server) resolveWorkspaceImageWith(ctx context.Context, runID uuid.UUID,
 			// 0.10.x switches this to a skipped outcome. fail_closed:false keeps it from reading
 			// as why a run failed (audit.ts FAILED cause).
 			buildAudit("failure", map[string]any{
-				"source": "base_image:" + b.Kind, "base": b.Image, "skipped": true, "fail_closed": false,
+				"source": "base_image:" + b.Kind, "base": shownBase, "skipped": true, "fail_closed": false,
 				"reason": "no image builder wired; base image dropped for the convention image",
 			})
 			return fail
@@ -368,7 +366,7 @@ func (s *Server) resolveWorkspaceImageWith(ctx context.Context, runID uuid.UUID,
 		// stale image built for a different source.
 		byoiHash := byoiCacheKey(b.Kind, b.Image)
 		if s.byoiWrapCached(ctx, primary, byoiHash, opts) {
-			hit := map[string]any{"source": "base_image:" + b.Kind, "base": b.Image, "image": primary.ImageRef, "cache_hit": true}
+			hit := map[string]any{"source": "base_image:" + b.Kind, "base": shownBase, "image": primary.ImageRef, "cache_hit": true}
 			s.addCacheHitFields(ctx, primary, hit)
 			buildAudit("success", hit)
 			return imageResolveResult{Image: primary.ImageRef, OK: true}
@@ -386,12 +384,18 @@ func (s *Server) resolveWorkspaceImageWith(ctx context.Context, runID uuid.UUID,
 		announce()
 		built, berr := s.cfg.ImageBuilder.FinalizeBase(ctx, cmp.Or(opts.Pinned, b.Image), outTag, logSink, opts.Refresh)
 		if berr != nil {
+			if opts.WithholdBase {
+				// The builder's text names the reference: the log keeps it, the row and the hint do not.
+				buildAudit("failure", map[string]any{"source": "base_image:" + b.Kind, "base": shownBase,
+					"error": auditStep(ctx, auditStepBuildRunImage, berr, slog.String("run_id", runID.String()))})
+				return imageResolveResult{BaseErr: errSavedImageWontWrap}
+			}
 			buildAudit("failure", map[string]any{"source": "base_image:" + b.Kind, "base": b.Image, "error": berr.Error()})
 			return imageResolveResult{BaseErr: berr}
 		}
 		in := types.ImageBuildInputs{Base: types.ImageBuildRef{Ref: b.Image, Digest: built.BaseDigest}}
 		rec := newImageBuild(types.ImageBuildLaneBYOI, byoiHash, runID, reason, in, built, s.cfg.Now())
-		return commit(rec, map[string]any{"source": "base_image:" + b.Kind, "base": b.Image})
+		return commit(rec, map[string]any{"source": "base_image:" + b.Kind, "base": shownBase})
 	}
 
 	if s.cfg.ImageBuilder == nil {
@@ -527,6 +531,9 @@ const refreshNotRecordedMsg = "Could not record the refreshed image"
 func (s *Server) commitImage(ctx context.Context, primary types.Workspace, opts imageResolveOpts, rec *types.ImageBuild,
 	extra map[string]any, buildAudit func(string, map[string]any)) imageResolveResult {
 	superseded, werr := s.commitBuiltImage(ctx, primary, opts.observedRef(primary), rec, extra, opts.ReclaimLoser)
+	if opts.WithholdBase && rec.Lane == types.ImageBuildLaneBYOI {
+		delete(extra, "record") // its inputs name the withheld base reference; record_sha256 still matches the workspace's copy
+	}
 	if werr != nil && opts.Refresh {
 		// The wizard reads this back (buildFailureDetail); commitBuiltImage already logged the cause beside cache_warn.
 		extra["error"] = refreshNotRecordedMsg

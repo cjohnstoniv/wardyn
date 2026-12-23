@@ -34,6 +34,7 @@ import { Switch } from "../../wardyn/form-primitives";
 import { Chip } from "../../wardyn/primitives";
 import { SubmittedNote } from "../governance/submitted-note";
 import { ErrorState, failureSentence } from "../../wardyn/states";
+import { Notice } from "../../wardyn/notice";
 
 // The one harness that serves the assistant (types.AssistantHarness).
 const ASSISTANT_HARNESS = "claude-code";
@@ -300,9 +301,9 @@ export function AssistantSettingsCard() {
           </section>
 
           {savedElsewhere && (
-            <p role="status" className="my-3 rounded-md border border-warning/30 bg-warning-subtle px-3 py-2 text-xs text-warning">
+            <Notice tone="warning" compact role="status" className="my-3">
               {COMPONENTS_ADMIN.SETTINGS_SAVED_ELSEWHERE}
-            </p>
+            </Notice>
           )}
           {refused && (
             <p role="alert" className="py-3 text-xs text-danger">

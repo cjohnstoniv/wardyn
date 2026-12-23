@@ -23,7 +23,7 @@ import (
 // is what scopes the stored branch), a stored policy row for the member to
 // select by id, and the capability reads narrowUserInlinePolicy performs.
 type memberBoundStore struct {
-	store.Store
+	unsupportedRunStore
 	profile *types.GovernanceUnit
 	policy  types.RunPolicy
 	// site is the org storage block (limitSources reads it for the main drive): zero means no

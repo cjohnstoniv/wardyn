@@ -62,7 +62,7 @@ func TestRestrictionKnobsSealRunningRun(t *testing.T) {
 	if policy.Recording != types.RecordingScreenActions {
 		t.Errorf("sealed recording = %q, want screen_actions", policy.Recording)
 	}
-	want := policyref.Provenance{Layer: policyref.LayerRestriction, Name: "rl-r"}
+	want := policyref.Provenance{Layer: policyref.LayerRestriction, Name: "rl-r", RestrictionID: r.ID.String()}
 	for _, k := range []string{"allowed_domains", "tool_rules", "push_rules", "desktop", "recording"} {
 		if prov[k] != want {
 			t.Errorf("the seal recorded %+v for %s, want the restriction", prov[k], k)

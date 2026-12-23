@@ -54,9 +54,9 @@ type fakeKV struct {
 	imdsHeader     string
 	imdsClientID   string
 	force          []int // statuses to answer vault calls with, one per call
-	// denyPath, when non-empty, refuses (403) every call whose path contains
-	// it — persistent, unlike force's one-shot queue, so it can target one
-	// owner's secret without also catching another's.
+	// denyPath, when non-empty, refuses (403 ForbiddenByRbac) every call
+	// whose path contains it — persistent, unlike force's one-shot queue, so
+	// it can target one owner's secret without also catching another's.
 	denyPath        string
 	calls           []string
 	pageSize        int
@@ -64,13 +64,34 @@ type fakeKV struct {
 	nextToken, tick int
 
 	tokenForce []tokenAnswer // answers to the next token exchanges, one each
-	// after, when set, runs once a vault call has been answered and before
-	// the answer reaches wardynd: a test holds a caller there to replay an
-	// interleaving.
-	after func(r *http.Request)
+	// before, when set, runs as a vault call arrives, before the vault acts on
+	// it: a test holds a write there so that it commits late. after, when set,
+	// runs once a vault call has been answered and before the answer reaches
+	// wardynd: a test holds a caller there to replay an interleaving.
+	before, after func(r *http.Request)
+	// hideVersions names versions a version list leaves out (a short listing).
+	// listTwice makes a version list name every version twice, one entry
+	// after the other (on the next page when a page holds one).
+	hideVersions map[string]bool
+	listTwice    bool
+	// served, when set, rewrites the answer to a read of a secret's version.
+	served func(m map[string]any)
+	// loseSetReplies is how many of the next Set Secret calls store the
+	// version, then drop the connection without an answer (a lost reply).
+	loseSetReplies int
+	// garbleSet makes Set Secret store the version and answer 200 with a
+	// body that does not decode. createDisabled makes it store a disabled
+	// version (as a vault policy could).
+	garbleSet, createDisabled bool
 	// setID, when set, rewrites the id a Set Secret answer carries
 	// (name and version are the real ones).
 	setID func(name, version string) string
+	// idHost, when set, is the origin every id names (a vault reached
+	// through a mapped origin).
+	idHost string
+	// dropSet, when set, answers a Set Secret as if it had stored the version
+	// but stores nothing.
+	dropSet bool
 
 	// keys are the Key Vault keys (fakekeys_test.go), by lowercase name;
 	// keyOps logs each crypto call as "<op> <alg>"; shortUnwrap makes
@@ -116,6 +137,12 @@ func newFakeKV(t *testing.T) *fakeKV {
 		tenant: "tenant-1", client: "client-1", expiresIn: 3600, pageSize: 25,
 	}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		before := f.before
+		f.mu.Unlock()
+		if before != nil {
+			before(r)
+		}
 		f.serve(w, r)
 		f.mu.Lock()
 		after := f.after
@@ -185,7 +212,7 @@ func (f *fakeKV) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if f.denyPath != "" && strings.Contains(r.URL.Path, f.denyPath) {
-		kvFail(w, http.StatusForbidden, "Forbidden", "", "forced")
+		kvFail(w, http.StatusForbidden, "Forbidden", "ForbiddenByRbac", "forced")
 		return
 	}
 	for k := range f.deleting { // an asynchronous delete makes progress per call
@@ -269,7 +296,7 @@ func (f *fakeKV) issue() string {
 }
 
 func (f *fakeKV) id(parts ...string) string {
-	return f.srv.URL + "/" + strings.Join(parts, "/")
+	return cmp.Or(f.idHost, f.srv.URL) + "/" + strings.Join(parts, "/")
 }
 
 func (f *fakeKV) item(name string, v *kvVersion, withVersion bool) map[string]any {
@@ -302,7 +329,12 @@ func (f *fakeKV) secret(w http.ResponseWriter, r *http.Request, name string, res
 		}
 		items := make([]map[string]any, 0, len(s.versions))
 		for _, v := range s.versions {
-			items = append(items, f.item(name, v, true))
+			if !f.hideVersions[v.id] {
+				items = append(items, f.item(name, v, true))
+				if f.listTwice {
+					items = append(items, f.item(name, v, true))
+				}
+			}
 		}
 		f.page(w, r, items)
 	case r.Method == http.MethodGet && (len(rest) == 0 || len(rest) == 1):
@@ -323,6 +355,9 @@ func (f *fakeKV) secret(w http.ResponseWriter, r *http.Request, name string, res
 		}
 		m := f.item(name, v, true)
 		m["value"] = v.value
+		if f.served != nil {
+			f.served(m)
+		}
 		kvReply(w, 200, m)
 	case r.Method == http.MethodPatch && len(rest) == 1:
 		var v *kvVersion
@@ -388,13 +423,30 @@ func (f *fakeKV) set(w http.ResponseWriter, r *http.Request, name string) {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
 	f.tick++
-	v := &kvVersion{id: hex.EncodeToString(b), value: body.Value, contentType: body.ContentType, tags: body.Tags, enabled: true, created: time.Now().Unix()*1000 + int64(f.tick)}
-	s := f.secrets[name]
-	if s == nil {
-		s = &kvSecret{}
-		f.secrets[name] = s
+	v := &kvVersion{id: hex.EncodeToString(b), value: body.Value, contentType: body.ContentType, tags: body.Tags, enabled: !f.createDisabled, created: time.Now().Unix()*1000 + int64(f.tick)}
+	if !f.dropSet {
+		s := f.secrets[name]
+		if s == nil {
+			s = &kvSecret{}
+			f.secrets[name] = s
+		}
+		s.versions = append(s.versions, v)
 	}
-	s.versions = append(s.versions, v)
+	if f.loseSetReplies > 0 { // stored; the answer never reaches wardynd
+		f.loseSetReplies--
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			f.t.Errorf("hijack: %v", err)
+			return
+		}
+		_ = conn.Close()
+		return
+	}
+	if f.garbleSet {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":`))
+		return
+	}
 	m := f.item(name, v, true)
 	m["value"] = v.value
 	if f.setID != nil {

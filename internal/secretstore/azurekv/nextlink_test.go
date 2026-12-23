@@ -4,11 +4,14 @@
 package azurekv
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/cjohnstoniv/wardyn/internal/secretstore"
 )
 
 func mustURL(t *testing.T, raw string) *url.URL {
@@ -113,11 +116,10 @@ func virtualStore(t *testing.T, f *fakeKV) *Store {
 	t.Helper()
 	s := newFakeStore(t, f, func(c *Config) { c.VaultURL = "https://" + virtualVault })
 	s.c.http.Transport = mapVault{f: f, next: s.c.http.Transport}
-	// A write is confirmed only by an id on this vault (confirmWrite): the fake answers with the virtual origin.
+	// A version is read from an id only when the id names this vault (versionIn): the fake's ids name
+	// the virtual origin.
 	f.mu.Lock()
-	f.setID = func(name, version string) string {
-		return "https://" + virtualVault + "/secrets/" + name + "/" + version
-	}
+	f.idHost = "https://" + virtualVault
 	f.mu.Unlock()
 	return s
 }
@@ -147,6 +149,9 @@ func TestPut_FollowsDefaultPortNextLinkAcrossPages(t *testing.T) {
 	}
 	if enabled, total := f.liveVersions(sn); total != 27 || enabled != 1 {
 		t.Fatalf("versions = %d enabled of %d; want 1 of 27 (every older version listed and disabled)", enabled, total)
+	}
+	if v, err := s.Get(ctx, "alice", "pat", ref); err != nil || string(v) != "v26" {
+		t.Fatalf("Get(%q) = (%q, %v); want the last value, read by its pin", ref, v, err)
 	}
 }
 
@@ -190,5 +195,36 @@ func TestNextLink_DefaultPortOnACustomPortVaultIsRefused(t *testing.T) {
 	setNextLinkHost(f, "https://"+mustURL(t, f.srv.URL).Hostname()+":443")
 	if _, err := s.Walk(ctx); err == nil || !strings.Contains(err.Error(), "off this vault") {
 		t.Fatalf("Walk with a :443 link on a custom-port http vault = %v; want a refusal", err)
+	}
+}
+
+// A pointer recorded with the default port spelled out is read, and a save
+// through it returns the pinned pointer in the same spelling, so the row store
+// sees the same object and never retires the value it just wrote. The first
+// pin is a version the second save replaced: it is gone.
+func TestPut_KeepsTheRecordedHostSpellingOfTheDefaultPort(t *testing.T) {
+	f := newFakeKV(t)
+	s := virtualStore(t, f)
+	ctx := t.Context()
+	first, err := s.Put(ctx, "alice", "pat", "", []byte("v1"), false)
+	if err != nil || !strings.HasPrefix(first, virtualVault+"/") {
+		t.Fatalf("first Put = (%q, %v); want a ref spelled without the port", first, err)
+	}
+	spelled := virtualVault + ":443/" + strings.TrimPrefix(first, virtualVault+"/")
+	second, err := s.Put(ctx, "alice", "pat", spelled, []byte("v2"), false)
+	object, pin := secretstore.SplitVersion(second)
+	if err != nil || !strings.HasPrefix(second, virtualVault+":443/") || !strings.HasSuffix(object, "#2") || !versionRE.MatchString(pin) {
+		t.Fatalf("Put through a pointer spelled with :443 = (%q, %v); want the :443 spelling kept, at count 2, pinned", second, err)
+	}
+	if v, err := s.Get(ctx, "alice", "pat", second); err != nil || string(v) != "v2" {
+		t.Errorf("Get(%q) = (%q, %v); want the value it pins", second, v, err)
+	}
+	if v, err := s.Get(ctx, "alice", "pat", first); !errors.Is(err, secretstore.ErrVersionGone) {
+		t.Errorf("Get(%q) = (%q, %v); want ErrVersionGone (the second save replaced it)", first, v, err)
+	}
+	a, errA := s.Ref("alice", "pat", first)
+	b, errB := s.Ref("alice", "pat", second)
+	if errA != nil || errB != nil || a != b {
+		t.Fatalf("Ref of the two spellings = (%q, %v), (%q, %v); want one object", a, errA, b, errB)
 	}
 }

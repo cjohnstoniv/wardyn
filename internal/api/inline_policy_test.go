@@ -17,7 +17,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
-	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -541,6 +540,26 @@ func TestValidatePolicySpec_RejectsSplittingApiKeyHeader(t *testing.T) {
 	}
 }
 
+// TestPolicy_RejectsGitHubAppSecretOnAPIKey: an api_key grant would put the GitHub App's id or PEM key on the run's
+// proxy as a header value; only the minter reads them, server-side.
+func TestPolicy_RejectsGitHubAppSecretOnAPIKey(t *testing.T) {
+	for name := range githubAppSecretNames {
+		spec := types.RunPolicySpec{
+			MinConfinementClass: types.CC2,
+			EligibleGrants: []types.GrantSpec{{
+				Kind:  types.GrantAPIKey,
+				Scope: mustJSON(map[string]any{"host": "api.github.com", "secret_name": name}),
+			}},
+		}
+		if err := validatePolicySpec(spec); err == nil || !strings.Contains(err.Error(), "reserved secret name") {
+			t.Errorf("api_key naming %q: err = %v, want a reserved-name refusal", name, err)
+		}
+		if !apiKeySinkReservedSecret(name) {
+			t.Errorf("apiKeySinkReservedSecret(%q) = false, want true (the injection sink and the inline policy read it)", name)
+		}
+	}
+}
+
 // TestPolicy_RejectsBedrockResidentSecretAtSinks asserts the three RESIDENT
 // AWS SigV4 credential names (aws-access-key-id
 // / aws-secret-access-key / aws-session-token) are sink-reserved — an
@@ -607,7 +626,7 @@ func TestPolicy_RejectsBedrockResidentSecretAtSinks(t *testing.T) {
 // fine here since resolveRunPolicy's secret check fires before any other
 // store call in handleCreateRun) and overrides ONLY GetPolicy.
 type stubPolicyStore struct {
-	store.Store
+	unsupportedRunStore
 	policy types.RunPolicy
 }
 

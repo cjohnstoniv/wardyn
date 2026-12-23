@@ -194,8 +194,8 @@ func TestProviderBedrockDispatch(t *testing.T) {
 			Snapshot awsSSOScopeSnapshot `json:"snapshot"`
 		}
 		_ = json.Unmarshal(st.grants[0].Spec.Scope, &scope)
-		if scope.Snapshot.ProviderUID != p.UID || scope.Snapshot.OwnerSubject != subOwner {
-			t.Errorf("snapshot = %+v", scope.Snapshot)
+		if scope.Snapshot.ProviderUID != p.UID || scope.Snapshot.OwnerSubject != subOwner || scope.Snapshot.SSOStartURL != brStartURL {
+			t.Errorf("snapshot = %+v, want the provider, its owner and its access portal %s", scope.Snapshot, brStartURL)
 		}
 		if env["AWS_REGION"] != "us-west-2" || env["ANTHROPIC_MODEL"] != brModel || env["ANTHROPIC_BEDROCK_BASE_URL"] != "" {
 			t.Errorf("env = %v", env)
@@ -287,9 +287,9 @@ func brAuthored(t *testing.T, p types.ModelProvider) (*harness, *subStore, *memS
 	return h, st, sec
 }
 
-// #518 records run.bedrock.configure past dispatch's last gate, from the row
-// applyBedrockTransport computes; the provider arm has to hand its row over the
-// same way, and the row still names the provider the run chose (#530).
+// #518 records run.bedrock.configure from dispatchRun, past the last gate, from the row
+// applyBedrockTransport computes; the provider arm has to hand its row over through the plan
+// the same way, and the row still names the provider the run chose (#530).
 func TestProviderBedrockDispatchAuditsItsTransport(t *testing.T) {
 	for _, tc := range []struct {
 		p    types.ModelProvider
@@ -297,9 +297,11 @@ func TestProviderBedrockDispatchAuditsItsTransport(t *testing.T) {
 	}{{brBearerProvider(), "bearer"}, {brSSOProvider(), "sso-inject-proxy"}} {
 		t.Run(string(tc.p.Kind), func(t *testing.T) {
 			h, st, _ := brHarness(t, tc.p)
-			if _, ok := dispatchSub(h, st, &types.RunPolicySpec{}, map[string]string{}, nil); !ok {
+			plan, ok := dispatchSub(h, st, &types.RunPolicySpec{}, map[string]string{}, nil)
+			if !ok {
 				t.Fatalf("dispatch refused: %q", st.failed)
 			}
+			h.srv.recordBedrockTransport(context.Background(), plan.bedrockRun, plan.llm)
 			var rows []map[string]any
 			for _, ev := range h.srv.cfg.Audit.(*recRecorder).snapshot() {
 				if ev.Action != "run.bedrock.configure" {
@@ -433,6 +435,17 @@ func TestProviderBedrockSSOSink(t *testing.T) {
 		}
 	})
 
+	t.Run("a grant that records no access portal resolves the provider's portal's session", func(t *testing.T) {
+		h, st, _ := brAuthored(t, brSSOProvider())
+		brRewriteSSOSnapshot(t, st, func(sn *awsSSOScopeSnapshot) { sn.SSOStartURL = "" })
+		code, body := resolveBR(t, h, st, portal)
+		var resp injectionResponse
+		_ = json.Unmarshal([]byte(body), &resp)
+		if code != http.StatusOK || resp.Value != brOwnerToken {
+			t.Fatalf("resolve = %d %s, want alice's own session for a grant authored before 0.12", code, body)
+		}
+	})
+
 	for _, tc := range []struct {
 		name  string
 		alter func(*subStore, *memSecrets, types.ModelProvider)
@@ -440,6 +453,30 @@ func TestProviderBedrockSSOSink(t *testing.T) {
 	}{
 		{"the provider re-pinned another account mid-run", func(st *subStore, _ *memSecrets, _ types.ModelProvider) {
 			st.site.ModelProviders.Providers[0].Bedrock.SSOAccountID = "222222222222"
+		}, credentialReauthScopeChangedRefusal},
+		{"the provider moved to another access portal mid-run, its old session still live", func(st *subStore, _ *memSecrets, _ types.ModelProvider) {
+			st.site.ModelProviders.Providers[0].Bedrock.SSOStartURL = "https://other.awsapps.com/start"
+		}, credentialReauthScopeChangedRefusal},
+		{"the stored session is for another access portal than the grant's", func(_ *subStore, sec *memSecrets, p types.ModelProvider) {
+			var b awsSSOBlob
+			_ = json.Unmarshal(brBlob(brOwnerToken, "123456789012", "BedrockUser", time.Now().Add(8*time.Hour)), &b)
+			b.StartURL = "https://other.awsapps.com/start"
+			raw, _ := json.Marshal(b)
+			_ = sec.For(subOwner).Put(context.Background(), providerSecretName(p.UID, providerSSOPart), raw)
+		}, credentialReauthScopeChangedRefusal},
+		// A grant that records no access portal (0.11.2 and 0.11.3 wrote none) holds the launch rule:
+		// the session served must be the live provider's portal's.
+		{"a grant that records no access portal, its session for another portal", func(st *subStore, sec *memSecrets, p types.ModelProvider) {
+			brRewriteSSOSnapshot(t, st, func(sn *awsSSOScopeSnapshot) { sn.SSOStartURL = "" })
+			var b awsSSOBlob
+			_ = json.Unmarshal(brBlob(brOwnerToken, "123456789012", "BedrockUser", time.Now().Add(8*time.Hour)), &b)
+			b.StartURL = "https://other.awsapps.com/start"
+			raw, _ := json.Marshal(b)
+			_ = sec.For(subOwner).Put(context.Background(), providerSecretName(p.UID, providerSSOPart), raw)
+		}, credentialReauthScopeChangedRefusal},
+		{"a grant that records no access portal, the provider moved to another one", func(st *subStore, _ *memSecrets, _ types.ModelProvider) {
+			brRewriteSSOSnapshot(t, st, func(sn *awsSSOScopeSnapshot) { sn.SSOStartURL = "" })
+			st.site.ModelProviders.Providers[0].Bedrock.SSOStartURL = "https://other.awsapps.com/start"
 		}, credentialReauthScopeChangedRefusal},
 		{"the provider was turned off mid-run", func(st *subStore, _ *memSecrets, _ types.ModelProvider) {
 			st.site.ModelProviders.Providers[0].Disabled = true

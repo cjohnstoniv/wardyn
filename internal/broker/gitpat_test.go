@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -247,6 +248,26 @@ func TestMintGitPAT_RegistersMask(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("minted PAT was not registered in the mask registry")
+	}
+}
+
+// TestMintGitPAT_RegistersMaskWithoutTrailingLineBreak: a PAT stored with a trailing line break is also
+// registered without it, the form a terminal or a credential helper prints.
+func TestMintGitPAT_RegistersMaskWithoutTrailingLineBreak(t *testing.T) {
+	const pat = "glpat-abcdefghijklmnopqrst"
+	secrets := newMemSecrets()
+	secrets.m["gl-pat"] = []byte(pat + "\n")
+	reg := secretmask.NewRegistry()
+	db := newFakeDB()
+	b := New(db, secrets, &fakeAudit{}, nil, &FakeGitHubMinter{}).WithMaskRegistry(reg)
+	runID := uuid.New()
+	gid := seedGrant(db, runID, gitPATSpec("gitlab.com", "gl-pat", ""))
+
+	if _, err := b.MintForGrant(context.Background(), callerFor(runID), gid); err != nil {
+		t.Fatalf("MintForGrant: %v", err)
+	}
+	if got := string(reg.Masker(runID).Mask([]byte("password=" + pat + "\r\n"))); strings.Contains(got, pat) {
+		t.Fatalf("masked output %q still carries the PAT", got)
 	}
 }
 

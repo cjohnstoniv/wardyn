@@ -759,17 +759,17 @@ func TestProxyLoaded_NoRecoveryVerifierWritesFalse_PG(t *testing.T) {
 	}
 }
 
-// rdPausesFailOnce is a store whose first SetRunProxyPauses fails.
+// rdPausesFailOnce is a store whose first RecordProxyPauses fails.
 type rdPausesFailOnce struct {
-	store.PG
+	PG     store.PG
 	failed atomic.Bool
 }
 
-func (s *rdPausesFailOnce) SetRunProxyPauses(ctx context.Context, id uuid.UUID, pauses bool) error {
+func (s *rdPausesFailOnce) RecordProxyPauses(ctx context.Context, start store.ProxyStart, pauses bool) (bool, error) {
 	if s.failed.CompareAndSwap(false, true) {
-		return errors.New("write failed")
+		return false, errors.New("write failed")
 	}
-	return s.PG.SetRunProxyPauses(ctx, id, pauses)
+	return s.PG.RecordProxyPauses(ctx, start, pauses)
 }
 
 // TestProxyLoaded_PausesWriteFailureAnswers503_PG: a report whose flag could not be written answers 503, so the proxy reports again; the repeat answers 2xx and
@@ -779,7 +779,7 @@ func TestProxyLoaded_PausesWriteFailureAnswers503_PG(t *testing.T) {
 	run := f.newRun(t, rdRunOpts{})
 	id := run.run.ID
 	f.begin(t, run, 1, "J1")
-	f.srv.cfg.Store = &rdPausesFailOnce{PG: f.st}
+	f.srv.cfg.Store = overPG(&rdPausesFailOnce{PG: f.st})
 
 	code, body := f.postLoaded(t, id, "J1", rdPauseOn)
 	if code != http.StatusServiceUnavailable || !strings.Contains(body, reasonProxyReportUnrecorded) {
@@ -790,6 +790,45 @@ func TestProxyLoaded_PausesWriteFailureAnswers503_PG(t *testing.T) {
 	}
 	if code, body := f.postLoaded(t, id, "J1", rdPauseOn); !rdIs2xx(code) || !f.proxyPauses(t, id) {
 		t.Fatalf("repeated report = %d %s, flag %v; want 2xx and true", code, body, f.proxyPauses(t, id))
+	}
+}
+
+// rdReplaceBeforePausesWrite begins generation 2 as the first flag write is about to be made: a replacement that
+// starts after a report's lineage check and before its flag write.
+type rdReplaceBeforePausesWrite struct {
+	PG   store.PG
+	f    *rdFixture
+	t    *testing.T
+	run  rdRun
+	done atomic.Bool
+}
+
+func (s *rdReplaceBeforePausesWrite) RecordProxyPauses(ctx context.Context, start store.ProxyStart, pauses bool) (bool, error) {
+	if s.done.CompareAndSwap(false, true) {
+		s.f.begin(s.t, s.run, 2, "J2")
+	}
+	return s.PG.RecordProxyPauses(ctx, start, pauses)
+}
+
+// TestProxyLoaded_DelayedReportLeavesReplacementFlag_PG: a report accepted for generation 1 whose flag write lands after
+// generation 2 began is answered stale and leaves the flag the replacement starts from (false); only the replacement's
+// own report then sets it.
+func TestProxyLoaded_DelayedReportLeavesReplacementFlag_PG(t *testing.T) {
+	f := rdNewFixture(t)
+	run := f.newRun(t, rdRunOpts{})
+	id := run.run.ID
+	f.begin(t, run, 1, "J1")
+	f.srv.cfg.Store = overPG(&rdReplaceBeforePausesWrite{PG: f.st, f: f, t: t, run: run})
+
+	code, body := f.postLoaded(t, id, "J1", rdPauseOn)
+	if code != http.StatusOK || !strings.Contains(body, "stale") {
+		t.Fatalf("delayed report of the replaced start = %d %s, want 200 stale", code, body)
+	}
+	if f.proxyPauses(t, id) {
+		t.Fatal("the replaced start's report set the flag the replacement starts from")
+	}
+	if code, body := f.postLoaded(t, id, "J2", rdPauseOn); !rdIs2xx(code) || !f.proxyPauses(t, id) {
+		t.Fatalf("the replacement's own report = %d %s, flag %v; want 2xx and true", code, body, f.proxyPauses(t, id))
 	}
 }
 

@@ -90,11 +90,48 @@ type ModelUsageSummary struct {
 	UpdatedAt *time.Time
 }
 
-const insertModelUsageSQL = `INSERT INTO run_model_usage
+const insertModelUsageSQL = `WITH ins AS (
+	INSERT INTO run_model_usage
 	(call_id, run_id, at, vendor, host, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
 	 reasoning_tokens, state, reason, evidence_source, url_template)
 	VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
-	ON CONFLICT (call_id) DO NOTHING`
+	ON CONFLICT (call_id) DO NOTHING
+	RETURNING run_id
+), tree AS (
+	INSERT INTO run_tree_model_tokens (root_run_id, tokens, exhausted)
+	SELECT t.root, LEAST(b.tokens::numeric + $16::bigint, 9223372036854775807)::bigint, b.exhausted OR $17::boolean
+	FROM (SELECT COALESCE(r.root_run_id, r.id) AS root FROM ins JOIN agent_runs r ON r.id = ins.run_id) t
+	CROSS JOIN LATERAL (` + treeBaselineSQL + `) b
+	ON CONFLICT (root_run_id) DO UPDATE SET
+		tokens = CASE WHEN run_tree_model_tokens.tokens > 9223372036854775807 - $16::bigint
+			THEN 9223372036854775807 ELSE run_tree_model_tokens.tokens + $16::bigint END,
+		exhausted = run_tree_model_tokens.exhausted OR $17::boolean
+)
+SELECT count(*) FROM ins`
+
+// treeUsageSQL is the charge of every usage row the runs of the tree whose first run is t.root keep: each row once,
+// as treeCharge charges it: input and output, the cache counts too for anthropic and bedrock
+// (modelusage.BudgetTokens), and an uncounted or partial row ends the budget.
+const treeUsageSQL = `SELECT LEAST(COALESCE(sum(u.input_tokens::numeric + u.output_tokens
+		+ CASE WHEN u.vendor IN ('anthropic', 'bedrock') THEN u.cache_read_tokens::numeric + u.cache_write_tokens ELSE 0 END), 0),
+		9223372036854775807)::bigint AS tokens,
+		COALESCE(bool_or(u.state IN ('uncounted', 'partial')), false) AS exhausted
+	FROM agent_runs a JOIN run_model_usage u ON u.run_id = a.id
+	WHERE (a.id = t.root OR a.root_run_id = t.root)`
+
+// treeBaselineSQL is treeUsageSQL while the tree has no ledger row: the charge a row starts from when it is made, the
+// usage stored before it, which only a first run older than the ledger has (child runs came with it). It reads
+// nothing once the row exists, so that usage is counted once, and a row an update adds counts only itself.
+const treeBaselineSQL = treeUsageSQL + `
+		AND NOT EXISTS (SELECT 1 FROM run_tree_model_tokens l WHERE l.root_run_id = t.root)`
+
+// treeCharge is what a stored usage row adds to its tree's ledger: the tokens a model budget charges for it,
+// and whether it ends the tree's token budget, by the rule the control plane charges a run's budget with: an
+// answer that could not be counted or was counted only in part.
+func treeCharge(u egress.ModelUsage) (int64, bool) {
+	n := modelusage.BudgetTokens(u.Vendor, modelusage.Usage{Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite})
+	return n, u.State == string(modelusage.StateUncounted) || u.State == string(modelusage.StatePartial)
+}
 
 // ValidModelUsage is the stored shape's floor: a call id to key on, a state the parser's closed set
 // names, text within the lengths the proxy cuts to, and no negative count.
@@ -127,12 +164,14 @@ func insertModelUsageTx(ctx context.Context, tx pgx.Tx, runID uuid.UUID, u egres
 	if !ValidModelUsage(u) {
 		return false, ErrRunnerSpoolRefused
 	}
-	tag, err := tx.Exec(ctx, insertModelUsageSQL, u.CallID, runID, at, u.Vendor, u.Host, u.Model, u.Input, u.Output,
-		u.CacheRead, u.CacheWrite, u.Reasoning, u.State, u.Reason, string(evidence), usageURLTemplate(u, requestPath))
-	if err != nil {
+	tokens, exhausts := treeCharge(u)
+	var n int
+	if err := tx.QueryRow(ctx, insertModelUsageSQL, u.CallID, runID, at, u.Vendor, u.Host, u.Model, u.Input, u.Output,
+		u.CacheRead, u.CacheWrite, u.Reasoning, u.State, u.Reason, string(evidence), usageURLTemplate(u, requestPath),
+		tokens, exhausts).Scan(&n); err != nil {
 		return false, fmt.Errorf("store: insert model usage: %w", err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return n == 1, nil
 }
 
 // runnerRowEvents is the audit events a replayed spool row becomes, and whether the row stored a new model
@@ -163,12 +202,14 @@ func (s PG) InsertModelUsage(ctx context.Context, runID uuid.UUID, u egress.Mode
 	if !ValidModelUsage(u) {
 		return false, fmt.Errorf("store: model usage record is not valid")
 	}
-	tag, err := s.Pool.Exec(ctx, insertModelUsageSQL, u.CallID, runID, at, u.Vendor, u.Host, u.Model, u.Input, u.Output,
-		u.CacheRead, u.CacheWrite, u.Reasoning, u.State, u.Reason, evidence, usageURLTemplate(u, requestPath))
-	if err != nil {
+	tokens, exhausts := treeCharge(u)
+	var n int
+	if err := s.Pool.QueryRow(ctx, insertModelUsageSQL, u.CallID, runID, at, u.Vendor, u.Host, u.Model, u.Input, u.Output,
+		u.CacheRead, u.CacheWrite, u.Reasoning, u.State, u.Reason, evidence, usageURLTemplate(u, requestPath),
+		tokens, exhausts).Scan(&n); err != nil {
 		return false, fmt.Errorf("store: insert model usage: %w", err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return n == 1, nil
 }
 
 // modelUsageBetweenReads runs inside RunModelUsage's snapshot, between its reasons and templates reads; a no-op
@@ -281,14 +322,20 @@ func foldGroupCounts(ctx context.Context, tx pgx.Tx, out *ModelUsageSummary, que
 	return rows.Err()
 }
 
+// opaqueTunnelsPerRunSQL counts one run's opaque tunnels over the audit_events rows an opaqueTunnelEventsSQL
+// filter selects. Either row marks a tunnel: the allow the proxy marks model_tunnel, or the bypass row an older
+// runner (or a run with content inspection on) writes. One tunnel can write both, so the larger count, not the sum.
+const (
+	opaqueTunnelsPerRunSQL = `GREATEST(
+		count(*) FILTER (WHERE action='egress.allow' AND data->>'model_tunnel'='true'),
+		count(*) FILTER (WHERE action='llm.scan.bypass'))`
+	opaqueTunnelEventsSQL = `action IN ('egress.allow','llm.scan.bypass')`
+)
+
 func (s PG) RunOpaqueTunnels(ctx context.Context, runID uuid.UUID) (int64, error) {
 	var n int64
-	// Either row marks a tunnel: the allow the proxy marks model_tunnel, or the bypass row an older runner (or a
-	// run with content inspection on) writes. One tunnel can write both, so the larger count, not the sum.
-	if err := s.Pool.QueryRow(ctx, `SELECT GREATEST(
-		count(*) FILTER (WHERE action='egress.allow' AND data->>'model_tunnel'='true'),
-		count(*) FILTER (WHERE action='llm.scan.bypass'))
-		FROM audit_events WHERE run_id=$1 AND action IN ('egress.allow','llm.scan.bypass')`, runID).Scan(&n); err != nil {
+	if err := s.Pool.QueryRow(ctx, `SELECT `+opaqueTunnelsPerRunSQL+`
+		FROM audit_events WHERE run_id=$1 AND `+opaqueTunnelEventsSQL, runID).Scan(&n); err != nil {
 		return 0, fmt.Errorf("store: count opaque tunnels: %w", err)
 	}
 	return n, nil

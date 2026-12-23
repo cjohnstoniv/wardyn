@@ -4,7 +4,7 @@
 package main
 
 // Boot keys: the process-global keys wardynd generates for itself on first
-// boot and keeps in the secret store (loadOrCreateSecret and its four callers).
+// boot and keeps in the secret store (loadOrCreateSecret and its callers).
 
 import (
 	"context"

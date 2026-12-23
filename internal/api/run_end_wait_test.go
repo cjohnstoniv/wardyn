@@ -536,3 +536,51 @@ func TestSetRunEnd_CapLoosenedIsNotToldWhenTheLifetimeCapCutTheEnd(t *testing.T)
 		t.Errorf("ends_cap_loosened present beside latest_end_source pool: %s", raw)
 	}
 }
+
+// parentRunStore answers GetRun for parent's id with parent, and every other id from the lease store.
+type parentRunStore struct {
+	*leaseStore
+	parent types.AgentRun
+}
+
+func (s parentRunStore) GetRun(ctx context.Context, id uuid.UUID) (types.AgentRun, error) {
+	if id == s.parent.ID {
+		return s.parent, nil
+	}
+	return s.leaseStore.GetRun(ctx, id)
+}
+
+// TestSetRunEnd_ChildStaysWithinItsParentsEnd: a child run's end moves freely up to its parent's end, but not
+// past it and not to No end, with the reason child-run create gives; a parent with no end bounds nothing.
+func TestSetRunEnd_ChildStaysWithinItsParentsEnd(t *testing.T) {
+	f := newEndWaitFixture(t, types.RunLimits{MaxEndAheadSec: 30 * 86400, AllowNoEnd: true, UserChangesLimits: true})
+	parentEnd := f.now.Add(48 * time.Hour)
+	parent := types.AgentRun{ID: uuid.New(), EndsAt: &parentEnd}
+	f.st.run.ParentRunID = &parent.ID
+	f.srv.cfg.Store = parentRunStore{leaseStore: f.st, parent: parent}
+
+	for name, body := range map[string]string{
+		"past the parent's end": endsAtBody(parentEnd.Add(time.Hour)),
+		"no end":                `{"ends_at":null}`,
+	} {
+		w := doSSO(t, f.srv, http.MethodPatch, "/api/v1/runs/"+f.st.run.ID.String(), ownerSession(t), body)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), reasonChildRunFieldRefused) {
+			t.Errorf("%s = %d %s; want 400 %s", name, w.Code, w.Body.String(), reasonChildRunFieldRefused)
+		}
+		if end, _ := f.stored(); end == nil || !end.Equal(f.end) {
+			t.Errorf("%s: stored end = %v, want it untouched at %v", name, end, f.end)
+		}
+	}
+
+	within := parentEnd.Add(-time.Hour)
+	if code, out := f.patch(t, ownerSession(t), endsAtBody(within)); code != http.StatusOK || out.EndsAt == nil || !out.EndsAt.Equal(within) {
+		t.Errorf("within the parent's end = %d %+v; want 200 ending %v", code, out, within)
+	}
+
+	parent.EndsAt = nil
+	f.srv.cfg.Store = parentRunStore{leaseStore: f.st, parent: parent}
+	later := f.now.Add(7 * 24 * time.Hour)
+	if code, out := f.patch(t, ownerSession(t), endsAtBody(later)); code != http.StatusOK || out.EndsAt == nil || !out.EndsAt.Equal(later) {
+		t.Errorf("under a parent with no end = %d %+v; want 200 ending %v", code, out, later)
+	}
+}

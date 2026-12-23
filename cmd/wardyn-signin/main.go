@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Command wardyn-signin is the desktop image's sign-in helper (issue #2972).
-// wardynd runs each subcommand with docker exec, as the uid the subcommand
-// names, and every subcommand checks that uid before it does anything.
+// wardynd runs each subcommand with docker exec: a person-side one as the
+// person's uid, which it checks, and an agent-side one as the sandbox's own
+// user, which it checks is neither root nor the person's uid, before it does
+// anything.
 //
 // The person (uid 1001) signs in to websites in a browser of their own whose
 // profile, display sockets and proxy credential all live in the person's

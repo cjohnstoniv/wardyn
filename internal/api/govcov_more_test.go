@@ -154,7 +154,7 @@ func TestGovCovDecideRechecksAnAPITokenApprover(t *testing.T) {
 		wantReason string
 		wantFail   bool
 	}{
-		{"a token revoked since it authenticated is the auth lane's 401", nil, http.StatusUnauthorized, reasonInvalidAdminToken, false},
+		{"a token revoked since it authenticated is the auth lane's 401", nil, http.StatusUnauthorized, reasonTokenRevokedOrUnknown, false},
 		{"a token whose re-read fails is a 500 and a recorded failure", func(string) error { return boom }, http.StatusInternalServerError, reasonInternalError, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {

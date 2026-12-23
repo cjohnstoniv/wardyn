@@ -21,8 +21,12 @@ var (
 	ErrInboundFederationOff         = errors.New("store: inbound federation is off")
 	ErrInboundTrustExists           = errors.New("store: an inbound trust with that name, or with that issuer, audience and subject, exists")
 	ErrInboundTrustAudienceReserved = errors.New("store: the audience is a live portal's client id or audience")
-	ErrInboundTrustCap              = errors.New("store: the inbound trust holds the most live exchanged tokens")
-	ErrInboundTrustInvalid          = errors.New("store: an inbound trust field is out of its bounds")
+	// ErrInboundTrustControllerIdentity is the refusal of a trust on an identity controller, which holds no inbound credential.
+	ErrInboundTrustControllerIdentity = errors.New("store: an identity controller holds no inbound trust")
+	ErrInboundTrustCap                = errors.New("store: the inbound trust holds the most live exchanged tokens")
+	ErrInboundTrustInvalid            = errors.New("store: an inbound trust field is out of its bounds")
+	ErrInboundTokenReplayed           = errors.New("store: the provider token was already exchanged")
+	ErrInboundTokenTooLong            = errors.New("store: an api_runs token lives no longer than fifteen minutes")
 )
 
 // InboundTrustStore holds inbound federation: the switch, the trusts, and the tokens exchanged under them.
@@ -44,7 +48,16 @@ type InboundTrustStore interface {
 	GetInboundTrust(ctx context.Context, id uuid.UUID) (types.InboundTrust, error)
 	DeleteInboundTrust(ctx context.Context, d InboundTrustDelete) (types.InboundTrust, int, error)
 	MatchInboundTrust(ctx context.Context, issuer, audience, subject string) (types.InboundTrust, error)
-	CreateExchangedToken(ctx context.Context, trust types.InboundTrust, t types.APIToken, raw string) (types.APIToken, error)
+	CreateExchangedToken(ctx context.Context, trust types.InboundTrust, t types.APIToken, raw string, replay *ExchangeReplay) (types.APIToken, error)
+	ExchangedTokenTrust(ctx context.Context, tokenID uuid.UUID) (uuid.UUID, error)
+}
+
+// ExchangeReplay is the single-use record of one provider token. SubjectSHA256 is the hex SHA-256 of the provider
+// token's decoded claims segment; the API refuses every spelling of a token but the canonical one before computing
+// it, so one token has one key. ExpiresAt is when the provider token itself stops being accepted.
+type ExchangeReplay struct {
+	SubjectSHA256 string
+	ExpiresAt     time.Time
 }
 
 var _ InboundTrustStore = PG{}
@@ -75,13 +88,13 @@ type InboundTrustConfirm struct {
 
 const inboundTrustCols = `id, name, issuer, internal_issuer, audience, subject, required_claim, required_claim_value,
 	service_name, token_ttl_seconds, max_token_age_seconds, max_live, created_at, created_by, confirmed_at,
-	confirmed_seq, confirmed_by`
+	confirmed_seq, confirmed_by, scope`
 
 func scanInboundTrust(row pgx.Row) (types.InboundTrust, error) {
 	var t types.InboundTrust
 	err := row.Scan(&t.ID, &t.Name, &t.Issuer, &t.InternalIssuer, &t.Audience, &t.Subject, &t.RequiredClaim,
 		&t.RequiredClaimValue, &t.ServiceIdentity, &t.TokenTTLSeconds, &t.MaxTokenAgeSeconds, &t.MaxLive, &t.CreatedAt,
-		&t.CreatedBy, &t.ConfirmedAt, &t.ConfirmedSeq, &t.ConfirmedBy)
+		&t.CreatedBy, &t.ConfirmedAt, &t.ConfirmedSeq, &t.ConfirmedBy, &t.Scope)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return types.InboundTrust{}, ErrNotFound
 	}
@@ -200,6 +213,9 @@ func CreateInboundTrustQ(ctx context.Context, q Querier, t types.InboundTrust) (
 	if !si.Usable() {
 		return types.InboundTrust{}, "", ErrServiceIdentityInactive
 	}
+	if si.Controller {
+		return types.InboundTrust{}, "", ErrInboundTrustControllerIdentity
+	}
 	var reserved bool
 	if err = q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM delegates WHERE revoked_at IS NULL AND (idp_client_id = $1 OR audience = $1))`,
 		t.Audience).Scan(&reserved); err != nil {
@@ -221,12 +237,15 @@ func CreateInboundTrustQ(ctx context.Context, q Querier, t types.InboundTrust) (
 	if t.ID == uuid.Nil {
 		t.ID = uuid.New()
 	}
+	if t.Scope == "" {
+		t.Scope = types.InboundTrustScopeInbound
+	}
 	out, err := scanInboundTrust(q.QueryRow(ctx, `INSERT INTO inbound_trusts (id, name, issuer, internal_issuer, audience, subject, required_claim,
 		required_claim_value, service_name, token_ttl_seconds, max_token_age_seconds, max_live, created_by, confirmed_at,
-		confirmed_seq, confirmed_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING `+inboundTrustCols,
+		confirmed_seq, confirmed_by, scope) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING `+inboundTrustCols,
 		t.ID, t.Name, t.Issuer, t.InternalIssuer, t.Audience, t.Subject, t.RequiredClaim, t.RequiredClaimValue,
 		t.ServiceIdentity, t.TokenTTLSeconds, t.MaxTokenAgeSeconds, t.MaxLive, t.CreatedBy, t.ConfirmedAt, t.ConfirmedSeq,
-		t.ConfirmedBy))
+		t.ConfirmedBy, t.Scope))
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 		return types.InboundTrust{}, "", ErrInboundTrustExists
@@ -253,7 +272,10 @@ func (s PG) ConfirmInboundTrust(ctx context.Context, c InboundTrustConfirm) (typ
 	if err != nil {
 		return types.InboundTrust{}, err
 	}
-	if si.Sponsor != c.Sponsor {
+	// Read after the lock, as a statement of its own, so a removal that committed while this waited is seen.
+	if _, held, err := serviceSponsorshipSinceQ(ctx, tx, c.Service, c.Sponsor); err != nil {
+		return types.InboundTrust{}, err
+	} else if !held {
 		return types.InboundTrust{}, ErrNotFound
 	}
 	if !si.Usable() {
@@ -294,14 +316,17 @@ func (s PG) DeleteInboundTrust(ctx context.Context, d InboundTrustDelete) (types
 	}
 	defer db.Rollback(ctx, tx)
 	if d.Sponsor != "" {
-		si, err := lockServiceIdentity(ctx, tx, d.Service)
+		_, err := lockServiceIdentity(ctx, tx, d.Service)
 		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrServiceIdentityInactive) {
 			return types.InboundTrust{}, 0, ErrNotFound
 		}
 		if err != nil {
 			return types.InboundTrust{}, 0, err
 		}
-		if si.Sponsor != d.Sponsor {
+		// Read after the lock, as a statement of its own, so a removal that committed while this waited is seen.
+		if _, held, err := serviceSponsorshipSinceQ(ctx, tx, d.Service, d.Sponsor); err != nil {
+			return types.InboundTrust{}, 0, err
+		} else if !held {
 			return types.InboundTrust{}, 0, ErrNotFound
 		}
 	}
@@ -358,10 +383,17 @@ func removeInboundTrustsOf(ctx context.Context, tx Querier, service string) (int
 }
 
 // CreateExchangedToken is the one door for an exchanged token. The API has already verified the provider token
-// against trust.
-func (s PG) CreateExchangedToken(ctx context.Context, trust types.InboundTrust, t types.APIToken, raw string) (types.APIToken, error) {
-	if t.Principal != types.ServicePrincipalPrefix+trust.ServiceIdentity || t.Kind != types.APITokenKindInbound || t.ExpiresAt == nil {
-		return types.APIToken{}, errors.New("store: an exchanged token is its trust's identity's expiring inbound token")
+// against trust. The token's kind is its trust's scope's kind: the API decides it, and the store holds it to the
+// trust's row. A token of an api_runs trust carries replay, its provider token's single-use record, which is stored
+// in the same transaction as the token and rolled back with it, so a refused mint does not spend the provider
+// token; an inbound token carries none.
+func (s PG) CreateExchangedToken(ctx context.Context, trust types.InboundTrust, t types.APIToken, raw string, replay *ExchangeReplay) (types.APIToken, error) {
+	if t.Principal != types.ServicePrincipalPrefix+trust.ServiceIdentity || t.ExpiresAt == nil ||
+		(t.Kind != types.APITokenKindInbound && t.Kind != types.APITokenKindAPIRuns) {
+		return types.APIToken{}, errors.New("store: an exchanged token is its trust's identity's expiring inbound or api_runs token")
+	}
+	if (t.Kind == types.APITokenKindAPIRuns) != (replay != nil) {
+		return types.APIToken{}, errors.New("store: an api_runs exchanged token carries its provider token's replay record, an inbound one carries none")
 	}
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -386,19 +418,33 @@ func (s PG) CreateExchangedToken(ctx context.Context, trust types.InboundTrust, 
 	if !si.Usable() {
 		return types.APIToken{}, ErrServiceIdentityInactive
 	}
+	sponsor, sponsorSince, err := exchangeSponsorship(ctx, tx, si, t)
+	if err != nil {
+		return types.APIToken{}, err
+	}
+	t.Sponsor, t.SponsorSince = sponsor, &sponsorSince
 	// No row: the trust was deleted, or its identity's sponsor changed, since the API matched it.
 	var maxLive int
-	var tooLong bool
-	err = tx.QueryRow(ctx, `SELECT max_live, $3::timestamptz > now() + (token_ttl_seconds + 60) * interval '1 second' FROM inbound_trusts WHERE id = $1 AND service_name = $2 FOR SHARE`,
-		trust.ID, trust.ServiceIdentity, *t.ExpiresAt).Scan(&maxLive, &tooLong)
+	var tooLong, runsTooLong bool
+	var scope string
+	err = tx.QueryRow(ctx, `SELECT max_live, $3::timestamptz > now() + (token_ttl_seconds + 60) * interval '1 second', $3::timestamptz > now() + interval '15 minutes 60 seconds', scope FROM inbound_trusts WHERE id = $1 AND service_name = $2 FOR SHARE`,
+		trust.ID, trust.ServiceIdentity, *t.ExpiresAt).Scan(&maxLive, &tooLong, &runsTooLong, &scope)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return types.APIToken{}, ErrNotFound
 	}
 	if err != nil {
 		return types.APIToken{}, fmt.Errorf("store: read inbound trust: %w", err)
 	}
+	if (scope == types.InboundTrustScopeAPIRuns) != (t.Kind == types.APITokenKindAPIRuns) {
+		return types.APIToken{}, errors.New("store: an exchanged token's kind is its trust's scope's kind")
+	}
 	if tooLong {
 		return types.APIToken{}, errors.New("store: an exchanged token lives no longer than its trust's token_ttl_seconds")
+	}
+	// The API clamps an api_runs token to fifteen minutes; the store holds the same bound, because an older server
+	// takes such a token as an ordinary one and a rollback waits out at most this long.
+	if runsTooLong && t.Kind == types.APITokenKindAPIRuns {
+		return types.APIToken{}, ErrInboundTokenTooLong
 	}
 	// The identity's row lock above makes this count exact for this transaction.
 	var live int
@@ -413,6 +459,11 @@ func (s PG) CreateExchangedToken(ctx context.Context, trust types.InboundTrust, 
 	if _, err = tx.Exec(ctx, `DELETE FROM api_tokens WHERE id IN (SELECT l.token_id FROM inbound_trust_tokens l WHERE l.trust_id = $1 AND l.expires_at < now() - interval '24 hours' AND NOT EXISTS (SELECT 1 FROM api_token_moves m WHERE m.token_id = l.token_id) ORDER BY l.expires_at LIMIT 100)`,
 		trust.ID); err != nil {
 		return types.APIToken{}, fmt.Errorf("store: prune exchanged tokens: %w", err)
+	}
+	if replay != nil {
+		if err = recordExchangeReplay(ctx, tx, *replay); err != nil {
+			return types.APIToken{}, err
+		}
 	}
 	// The API never puts WithAdmissionCap on this context, so insertAPIToken's own cap check does nothing here.
 	out, err := s.insertAPIToken(ctx, tx, t, raw)
@@ -431,4 +482,59 @@ func (s PG) CreateExchangedToken(ctx context.Context, trust types.InboundTrust, 
 		return types.APIToken{}, fmt.Errorf("store: commit exchanged token: %w", err)
 	}
 	return out, nil
+}
+
+// exchangeSponsorship is the sponsorship an exchanged token is made under: the one the row names, the trust's
+// authority, and a row that names none stands for the identity's sponsor. It is read again, after the identity's
+// lock and as its own statement, so a removal that committed while the exchange waited refuses it.
+func exchangeSponsorship(ctx context.Context, tx Querier, si types.ServiceIdentity, t types.APIToken) (string, time.Time, error) {
+	sponsor, since := t.Sponsor, time.Time{}
+	if sponsor == "" {
+		sponsor = si.Sponsor
+		since, _ = si.SponsorshipOf(si.Sponsor)
+	} else if t.SponsorSince != nil {
+		since = *t.SponsorSince
+	}
+	held, err := holdsServiceSponsorshipQ(ctx, tx, si.Name, sponsor, since)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if !held {
+		return "", time.Time{}, ErrServiceIdentityInactive
+	}
+	return sponsor, since, nil
+}
+
+// recordExchangeReplay stores an api_runs exchange's provider token single-use record, ErrInboundTokenReplayed when
+// it is already there. The API accepts a provider token on its own clock with no leeway, so a row expired an hour ago
+// can never match a token it would still accept. Pruned by this process's clock, the one the token was accepted on, so
+// a database clock that runs ahead cannot drop a record early; 100 at a time, skipping rows another exchange's prune
+// holds so concurrent exchanges never wait on each other.
+func recordExchangeReplay(ctx context.Context, tx Querier, replay ExchangeReplay) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM inbound_exchange_replays WHERE subject_sha256 IN (SELECT subject_sha256 FROM inbound_exchange_replays WHERE expires_at < $1::timestamptz - interval '1 hour' ORDER BY expires_at LIMIT 100 FOR UPDATE SKIP LOCKED)`, time.Now()); err != nil {
+		return fmt.Errorf("store: prune exchange replays: %w", err)
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO inbound_exchange_replays (subject_sha256, expires_at) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+		replay.SubjectSHA256, replay.ExpiresAt)
+	if err != nil {
+		return fmt.Errorf("store: record exchange replay: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrInboundTokenReplayed
+	}
+	return nil
+}
+
+// ExchangedTokenTrust is the trust an exchanged token was minted under, or ErrNotFound when the token has no link
+// (it is not an exchanged token, or its trust was deleted).
+func (s PG) ExchangedTokenTrust(ctx context.Context, tokenID uuid.UUID) (uuid.UUID, error) {
+	var trust uuid.UUID
+	err := s.Pool.QueryRow(ctx, `SELECT trust_id FROM inbound_trust_tokens WHERE token_id = $1`, tokenID).Scan(&trust)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, ErrNotFound
+	}
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("store: read exchanged token trust: %w", err)
+	}
+	return trust, nil
 }

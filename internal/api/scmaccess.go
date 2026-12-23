@@ -17,25 +17,17 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// scmaccess.go is modelaccess.go's sibling for Azure DevOps: whose credential
-// clones a run, and what state it is in, for the calling person. It grades in
-// modelaccess.go's six-value vocabulary (docs/design/ado-entra-prompt.md §1).
+// scmaccess.go is modelaccess.go's sibling for Azure DevOps: whose credential clones a run, and what state it is in, for
+// the calling person. It grades in modelaccess.go's six-value vocabulary (docs/design/ado-entra-prompt.md).
 //
-// Only per-user (Entra) rows are graded. A row is per-user when s.cfg.ADOEntra
-// resolves a config for it; any other row, a shared PAT row included, gets no
-// fact at all, so a working PAT row never reads as expired. The provider write
-// boundary admits at most one enabled sign-in row (validateOneEntraRow), but
-// any number of own_pat rows, one per organisation.
+// Only per-user (Entra) rows are graded: a row is per-user when s.cfg.ADOEntra resolves a config for it; any other row, a
+// shared PAT row included, gets no fact, so a working PAT row never reads as expired. The provider write boundary admits at
+// most one enabled sign-in row (validateOneEntraRow), but any number of own_pat rows, one per organisation.
 //
-// Entra publishes no refresh-token expiry, so `expiring` is unreachable. A
-// sign-in is `expired_signin` when a renewal recorded it dead (DeadAt) or it
-// no longer covers the row's default profile; otherwise a valid stored sign-in
-// is `live` and none is `not_configured`.
-//
-// A row where each person adds their own token (token_mode own_pat) is per-user
-// too, with nothing signing in: it is graded from the person's own stored token
-// and the expiry they entered, so it is the one row that can read `expiring`
-// (scmAccessForOwnPAT).
+// Entra publishes no refresh-token expiry, so `expiring` is unreachable. A sign-in is `expired_signin` when a renewal
+// recorded it dead (DeadAt) or it no longer covers the row's default profile; otherwise a valid stored sign-in is `live`
+// and none is `not_configured`. A row where each person adds their own token (token_mode own_pat) is per-user too, graded
+// from the person's stored token and the expiry they entered, so it is the one row that can read `expiring` (scmAccessForOwnPAT).
 
 // scmAccessSource says where a person's live per-user connection came from —
 // a second fact the copy renders beside the state (§7.5's Wardyn-sign-in vs
@@ -617,22 +609,15 @@ func writeGitCredentialUnreadable(w http.ResponseWriter, r *http.Request, err er
 // canon: no console renders it, since a device has no console session.
 const gitCredentialNoPersonRefusal = "This run needs a person's own Azure DevOps connection, and a device submitted it with no person — submit it as the person"
 
-// gitCredentialRefusalForLauncher is the git_credential launch GATE for a
-// caller with no ResponseWriter — a SERVER-SIDE launcher
-// (recordLaunchRefusals, called from launchRecordRun). nil when admitted; a *gitCredentialRefusalError
-// (wrapped) when refused; errGitCredentialUnreadable (wrapped) when a read it
-// needed failed — for the caller to map to its own door's 422 or 503 shape —
-// record.go's own chain of errors.Is/errors.As mappings is the precedent
-// (errWorkspaceSourceTarget, errAgentNotEnabled, ...).
+// gitCredentialRefusalForLauncher is the git_credential launch GATE for a caller with no ResponseWriter: a SERVER-SIDE
+// launcher (recordLaunchRefusals, called from launchRecordRun). nil when admitted; a *gitCredentialRefusalError (wrapped)
+// when refused; errGitCredentialUnreadable (wrapped) when a read it needed failed, for the caller to map to its own
+// door's 422 or 503 shape (record.go's errors.Is/errors.As chain is the precedent).
 //
-// subject == "" (no OIDC human — an admin-token or local-mode caller) never
-// refuses: no sign-in it could complete, the same rule the HTTP-facing
-// gitCredentialRefusal follows for the identical reason.
-//
-// A DEVICE caller with no human is the exception, and it fails closed: a
-// device context carries no OIDC human, so it would otherwise read as the
-// admin token, skip this gate, and fail at dispatch with no credential stored
-// under any person.
+// subject == "" (no OIDC human: an admin-token or local-mode caller) never refuses: no sign-in it could complete, the same
+// rule the HTTP-facing gitCredentialRefusal follows. A DEVICE caller with no human is the exception and fails closed: a
+// device context carries no OIDC human, so it would otherwise read as the admin token, skip this gate, and fail at
+// dispatch with no credential stored under any person.
 func (s *Server) gitCredentialRefusalForLauncher(ctx context.Context, subject string, repos ...string) error {
 	repos = presentRepos(repos)
 	_, isDevice := deviceFromContext(ctx)

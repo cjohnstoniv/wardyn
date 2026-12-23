@@ -417,7 +417,7 @@ func TestPG_GovernanceChanges_RoleMappingConcurrentDeletesNeverEmptyTheMap(t *te
 
 // apiTokensDownPG is the store whose API tokens cannot be listed, the way an outage would leave it
 // after a held role-mapping change has committed.
-type apiTokensDownPG struct{ store.PG }
+type apiTokensDownPG struct{ PG store.PG }
 
 func (apiTokensDownPG) ListAPITokens(context.Context) ([]types.APIToken, error) {
 	return nil, errors.New("store unavailable")
@@ -445,10 +445,58 @@ func TestPG_GovernanceChanges_ApprovedRoleMappingDeleteSaysWhenTheTokensWereNotR
 		}
 		return got
 	}
-	if got := approve(e.otherServer(func(c *Config) { c.Store = apiTokensDownPG{e.pg} })); got.Failed == nil || !*got.Failed || got.Detail != roleTokensNotReached {
+	if got := approve(e.otherServer(func(c *Config) { c.Store = overPG(apiTokensDownPG{e.pg}) })); got.Failed == nil || !*got.Failed || got.Detail != roleTokensNotReached {
 		t.Errorf("approval with the tokens unreachable = %+v, want tokens_revocation_failed and the remedy", got)
 	}
 	if got := approve(e.srv); got.Failed != nil || got.Detail != "" {
 		t.Errorf("approval that reached the tokens = %+v, want the change alone", got)
+	}
+}
+
+// TestPG_RoleMappingDirectDeleteRefusesAMapThatChangedAfterItsGuard: a direct delete reads the map again on its
+// write transaction, under the map's lock, so a write that landed after its lockout guard ran refuses it (409
+// governance_change_stale) and nothing is deleted. Two admins each removing the other's only admin row at once
+// can then never both succeed.
+func TestPG_RoleMappingDirectDeleteRefusesAMapThatChangedAfterItsGuard(t *testing.T) {
+	pool := throwawayPGPool(t)
+	pg := store.NewPG(pool)
+	auth := newAccessAuth(t, nil, "", nil, nil, func(c *oidc.Config) {
+		c.RoleMappings, c.UserTypes = pgOIDCRoleMappings{pg}, pg
+	})
+	var hook func()
+	e := &roleMapEnv{govEnv: newGovEnvOn(t, pool, func(c *Config) {
+		c.OIDC = auth
+		c.Store = overPG(beforeWriteGovernanceStore{PG: pg, hook: &hook})
+	})}
+	losing := accessSession(t, "sub-losing", "losing@corp.example", oidc.RoleAdmin, []string{"ops-admins"})
+	ops := e.seedMapping("ops-admins", oidc.RoleAdmin)
+	dev := e.seedMapping("dev-admins", oidc.RoleAdmin)
+	// The other admin's delete of ops-admins lands after this request's guard judged both rows.
+	hook = func() {
+		if err := pg.DeleteRoleMapping(context.Background(), ops.ID); err != nil {
+			t.Error(err)
+		}
+	}
+	w := e.call(losing, http.MethodDelete, "/api/v1/access/mappings/"+dev.ID.String(), "")
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), reasonGovernanceChangeStale) {
+		t.Errorf("a delete judged on a map that changed = %d %s, want 409 %s", w.Code, w.Body, reasonGovernanceChangeStale)
+	}
+	if rows := e.mappings(); len(rows) != 1 || rows[0].ID != dev.ID {
+		t.Errorf("rows after the refused delete = %+v, want dev-admins alone", rows)
+	}
+
+	// A role change landing after the guard refuses the write the same way.
+	e.seedMapping("ops-admins", oidc.RoleAdmin)
+	hook = func() {
+		if _, err := pg.UpsertRoleMapping(context.Background(), types.RoleMapping{Value: "ops-admins", Role: oidc.RoleUser, CreatedBy: "seed"}); err != nil {
+			t.Error(err)
+		}
+	}
+	w = e.call(losing, http.MethodDelete, "/api/v1/access/mappings/"+dev.ID.String(), "")
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), reasonGovernanceChangeStale) {
+		t.Errorf("a delete judged on a map whose role changed = %d %s, want 409 %s", w.Code, w.Body, reasonGovernanceChangeStale)
+	}
+	if rows := e.mappings(); len(rows) != 2 || !slices.ContainsFunc(rows, func(m types.RoleMapping) bool { return m.ID == dev.ID }) {
+		t.Errorf("rows after the refused delete = %+v, want dev-admins still there", rows)
 	}
 }

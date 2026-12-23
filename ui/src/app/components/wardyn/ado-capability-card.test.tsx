@@ -13,6 +13,7 @@ import { ADO } from "../../lib/ado-entra-copy";
 import { RULES_UNREADABLE } from "./copy/approvals";
 import { heldFieldsFor } from "../../lib/test-hold-fixture";
 import { ADO_CAPABILITIES } from "../../lib/ado-capabilities";
+import { ADO_CAP_COPY } from "../../lib/workspace-providers-copy";
 
 const OWNER: AdoCardRun = { created_by: "dana@acme.example", state: "RUNNING" };
 const ENDED_RUN: AdoCardRun = { created_by: "dana@acme.example", state: "COMPLETED" };
@@ -72,7 +73,7 @@ describe("AdoCapabilityCard — the escalation states", () => {
       <AdoCapabilityCard item={escalation()} securityOperator run={OWNER} busy={null} onApprove={vi.fn()} onDeny={vi.fn()} />,
     );
     const card = await screen.findByTestId("ado-capability-card");
-    expect(within(card).getByText("Push to the run's own branch")).toBeInTheDocument();
+    expect(within(card).getByText(ADO_CAP_COPY.code_write.name)).toBeInTheDocument();
     expect(within(card).getByText("acme/payments-api")).toBeInTheDocument();
     expect(
       within(card).getByText("Push commits and create or move branches, inside this run's own branch unless its policy allows any branch (code_write) in acme/payments-api"),
@@ -134,7 +135,7 @@ describe("AdoCapabilityCard — the escalation states", () => {
       />,
     );
     const card = await screen.findByTestId("ado-capability-card");
-    expect(within(card).getByText("Bypass policies when completing pull requests")).toBeInTheDocument();
+    expect(within(card).getByText(ADO_CAP_COPY.policy_bypass.name)).toBeInTheDocument();
     expect(within(card).getByText("Complete this pull request past its policies")).toBeInTheDocument();
     expect(within(card).queryByText(ADO.REQ_FIELD_REF_CLASS)).not.toBeInTheDocument();
   });
@@ -156,7 +157,7 @@ describe("AdoCapabilityCard — the escalation states", () => {
       />,
     );
     const card = await screen.findByTestId("ado-capability-card");
-    expect(within(card).getByText("View work items")).toBeInTheDocument();
+    expect(within(card).getByText(ADO_CAP_COPY.work_read.name)).toBeInTheDocument();
   });
 
   it("falls back to the raw wire capability, in mono, for an id outside the catalogue", async () => {
@@ -558,7 +559,7 @@ describe("AdoCapabilityCard — the escalation states", () => {
       />,
     );
     const card = await screen.findByTestId("ado-capability-card");
-    const chip = within(card).getByText("Not yours to decide");
+    const chip = within(card).getByText(ADO.REQ_NOT_YOURS_CHIP);
     expect(chip).toBeInTheDocument();
     expect(chip.className).toMatch(/bg-muted|text-muted-foreground/);
     expect(within(card).getByText(/Only dana@acme.example, who started this run, or an admin can answer this\./)).toBeInTheDocument();
@@ -599,7 +600,7 @@ describe("AdoCapabilityCard — the escalation states", () => {
       <AdoCapabilityCard item={escalation()} securityOperator={false} run={undefined} busy={null} onApprove={vi.fn()} onDeny={vi.fn()} />,
     );
     const card = await screen.findByTestId("ado-capability-card");
-    expect(within(card).queryByText("Not yours to decide")).not.toBeInTheDocument();
+    expect(within(card).queryByText(ADO.REQ_NOT_YOURS_CHIP)).not.toBeInTheDocument();
     expect(within(card).getByLabelText("loading")).toBeInTheDocument();
   });
 
@@ -609,7 +610,7 @@ describe("AdoCapabilityCard — the escalation states", () => {
       <AdoCapabilityCard item={escalation()} securityOperator={false} run={null} busy={null} onApprove={vi.fn()} onDeny={vi.fn()} />,
     );
     const card = await screen.findByTestId("ado-capability-card");
-    expect(within(card).queryByText("Not yours to decide")).not.toBeInTheDocument();
+    expect(within(card).queryByText(ADO.REQ_NOT_YOURS_CHIP)).not.toBeInTheDocument();
     expect(within(card).getByText(/Couldn't load this run/)).toBeInTheDocument();
   });
 

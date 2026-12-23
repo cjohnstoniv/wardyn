@@ -83,6 +83,11 @@ type offlineLog struct {
 // status.json holds it until a connect succeeds.
 func (l *offlineLog) reportTo(w *statusWriter) {
 	l.status = w
+	if w != nil {
+		w.mu.Lock()
+		w.secrets = l.secrets
+		w.mu.Unlock()
+	}
 	if s := l.pending(); s != nil && !w.holdsStartRefusal() {
 		w.failed(s.Stage, s.Reason, s.LastFailureAt, true)
 	}

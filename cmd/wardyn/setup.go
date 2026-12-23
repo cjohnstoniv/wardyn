@@ -484,12 +484,16 @@ func planWallMac(e dockerEnv) plan {
 	// shell entrypoint.
 	if e.rancherDsk {
 		why := "macOS runs Docker inside a Linux VM. Rancher Desktop's VM is one you control (rdctl), so " +
-			"install runsc inside it and register the runsc runtime — no second VM engine (Colima) needed."
+			"install runsc inside it and register the runsc runtime — no second VM engine (Colima) needed." +
+			" The runsc download is checked against its published sha512, which is served from the same origin," +
+			" so it proves the download is intact, not that the bucket is honest."
 		return plan{action: actPrint, title: "Enable the Wall tier (gVisor) on macOS (Rancher Desktop)",
 			why: why, script: rancherWallScript()}
 	}
 	why := "macOS runs Docker inside a Linux VM. Docker Desktop's VM can't persist a custom runtime, so use " +
-		"Colima (a VM you control): install runsc inside it and register the runsc runtime."
+		"Colima (a VM you control): install runsc inside it and register the runsc runtime." +
+		" The runsc download is checked against its published sha512, which is served from the same origin," +
+		" so it proves the download is intact, not that the bucket is honest."
 	if !e.colima {
 		why += " Colima isn't installed yet — `brew install colima` first."
 	}
@@ -529,7 +533,8 @@ func planVault(e dockerEnv) plan {
 		why := "Installs Kata Containers and checks host virtualization. Kata is host/kernel-sensitive, so this " +
 			"verifies with `kata-runtime check` and prints the daemon.json runtime for you to add (it won't " +
 			"edit your daemon.json). Refuses to install below v" + kataMinVersion + " (CVE-2026-44210/-47243: " +
-			"virtio-fs guest-root -> host-root via virtiofsd)."
+			"virtio-fs guest-root -> host-root via virtiofsd). The release archive is not checked against a digest or " +
+			"signature: it is trusted on TLS to github.com alone, and it is unpacked over / as root."
 		if e.wsl {
 			why += " NOTE: under WSL2, Kata is nested QEMU inside Hyper-V — experimental, not an officially " +
 				"supported target."
@@ -703,19 +708,21 @@ colima start --runtime docker
 colima ssh -- sudo sh -euc '
   A=$(uname -m)
   U=https://storage.googleapis.com/gvisor/releases/release/latest/$A
-  wget -qO /usr/local/bin/runsc $U/runsc
-  wget -qO /usr/local/bin/containerd-shim-runsc-v1 $U/containerd-shim-runsc-v1
-  chmod 0755 /usr/local/bin/runsc /usr/local/bin/containerd-shim-runsc-v1
+  T=$(mktemp -d); trap "rm -rf \"$T\"" EXIT; cd "$T"
+  for f in runsc runsc.sha512 containerd-shim-runsc-v1 containerd-shim-runsc-v1.sha512; do wget -q $U/$f; done
+  sha512sum -c runsc.sha512 containerd-shim-runsc-v1.sha512
+  chmod 0755 runsc containerd-shim-runsc-v1
+  mv runsc containerd-shim-runsc-v1 /usr/local/bin
   runsc install
   systemctl restart docker || service docker restart'
 # To survive colima stop/start, bake step 2 into ` + "`colima start --edit`" + ` as a provision: block.`
 }
 
 // rancherWallScript installs gVisor INSIDE the Rancher Desktop VM (moby/dockerd
-// engine) via `rdctl shell` — the Colima steps modulo the shell entrypoint. The
-// runsc binaries are checksum-not-verified here for parity with colimaWallScript
-// (both pull from the official gVisor release bucket over TLS); the important
-// difference is PERSISTENCE: Rancher regenerates the VM's daemon.json on app
+// engine) via `rdctl shell` — the Colima steps modulo the shell entrypoint. Both
+// check the binaries against the published sha512, as gvisorBinaryScript does
+// (same origin, so it proves an intact download only), and move them into place
+// only once they pass; the important difference is PERSISTENCE: Rancher regenerates the VM's daemon.json on app
 // restart and would silently drop runsc, so the durable path is provisioning.
 func rancherWallScript() string {
 	return `set -euo pipefail
@@ -724,9 +731,11 @@ func rancherWallScript() string {
 rdctl shell sudo sh -euc '
   A=$(uname -m)
   U=https://storage.googleapis.com/gvisor/releases/release/latest/$A
-  wget -qO /usr/local/bin/runsc $U/runsc
-  wget -qO /usr/local/bin/containerd-shim-runsc-v1 $U/containerd-shim-runsc-v1
-  chmod 0755 /usr/local/bin/runsc /usr/local/bin/containerd-shim-runsc-v1
+  T=$(mktemp -d); trap "rm -rf \"$T\"" EXIT; cd "$T"
+  for f in runsc runsc.sha512 containerd-shim-runsc-v1 containerd-shim-runsc-v1.sha512; do wget -q $U/$f; done
+  sha512sum -c runsc.sha512 containerd-shim-runsc-v1.sha512
+  chmod 0755 runsc containerd-shim-runsc-v1
+  mv runsc containerd-shim-runsc-v1 /usr/local/bin
   runsc install
   rc-service docker restart || service docker restart || systemctl restart docker'
 # 2. PERSIST across app restarts: Rancher Desktop regenerates the VM's
@@ -792,6 +801,8 @@ if ! command -v zstd >/dev/null 2>&1; then ` + zstdBootstrapLine(e.family) + `; 
 # unpack it only once the download has completed.
 KATA_TMP="$(mktemp -d /tmp/wardyn-kata.XXXXXXXXXX)"
 trap 'rm -rf "$KATA_TMP"' EXIT
+echo "NOTE: the Kata archive is not checked against a digest or signature; it is"
+echo "      trusted on TLS to github.com alone and unpacked over / as root."
 curl -fsSL -o "$KATA_TMP/kata-static.tar.zst" "https://github.com/kata-containers/kata-containers/releases/download/${VER}/kata-static-${VER}-${ARCH}.tar.zst"
 sudo tar -C / --zstd -xf "$KATA_TMP/kata-static.tar.zst"
 echo "-> checking host virtualization"

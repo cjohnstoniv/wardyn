@@ -27,7 +27,8 @@ import (
 // POST /governance/approval-rules/dry-run, on the security tier (routes.go): the tier that decides tool calls. The
 // routes work with WARDYN_APPROVAL_RULES off, so rules can be staged. A PUT is a covered governance write and never
 // exempt from four-eyes, an edit included, since one edit can change the mode and widen hosts or tools together. A
-// DELETE is the only exempt write: it can only narrow.
+// DELETE is the only exempt write: it takes an approver away, and each row that approver took goes to the next
+// matching enforce rule in name order, which a four-eyes write already admitted, or to a person.
 
 const (
 	govKindApprovalRule      = types.GovernanceTargetApprovalRule
@@ -39,13 +40,15 @@ const (
 	// approvalRuleHistory and approvalRuleHistoryScan bound the draft dry run's predicate-only look back.
 	approvalRuleHistory     = 7 * 24 * time.Hour
 	approvalRuleHistoryScan = 1000
+	// approvalRulePendingScan bounds the PENDING rows the draft dry run runs through decide().
+	approvalRulePendingScan = 1000
 )
 
 // approvalRuleNameRE is migration 0224's CHECK. "dry-run" is refused too: it is the dry-run route's own segment.
 var approvalRuleNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
 // validateApprovalRule refuses a rule the approver cannot hold, and normalises what it can: an omitted mode is
-// dry_run, repos are case-folded.
+// dry_run, repos are trimmed and case-folded, preset names are trimmed.
 func validateApprovalRule(w *types.ApprovalRuleWrite) error {
 	if !approvalRuleNameRE.MatchString(w.Name) || w.Name == "dry-run" {
 		return errors.New("name must be 1 to 63 lower-case letters, digits or hyphens, starting with a letter or digit, and not dry-run")
@@ -78,8 +81,8 @@ func validateApprovalRule(w *types.ApprovalRuleWrite) error {
 			return errors.New("match.repos: an empty repo matches nothing")
 		}
 	}
-	for _, p := range m.Presets {
-		if strings.TrimSpace(p.Name) == "" || p.Version < 1 {
+	for i, p := range m.Presets {
+		if m.Presets[i].Name = strings.TrimSpace(p.Name); m.Presets[i].Name == "" || p.Version < 1 {
 			return errors.New("match.presets: each preset needs a name and a version of 1 or more")
 		}
 	}
@@ -148,12 +151,27 @@ func (s *Server) approvalRuleStore(w http.ResponseWriter) (store.ApprovalRuleSto
 	return rs, ok
 }
 
-// approvalRuleState is the part of a rule a write replaces and an approval compares; nil when there is none.
+// approvalRuleState is the part of a rule a write replaces; nil when there is none.
 func approvalRuleState(r types.ApprovalRule, found bool) *types.ApprovalRuleWrite {
 	if !found {
 		return nil
 	}
 	return &types.ApprovalRuleWrite{Name: r.Name, Mode: r.Mode, ApprovalRuleSpec: r.ApprovalRuleSpec}
+}
+
+// approvalRuleBase is the rule a held edit was proposed against: the stored identity and version beside the content, so
+// a rule deleted and created again under the same name is another target. Nil when there is none (a create).
+type approvalRuleBase struct {
+	ID      uuid.UUID `json:"id"`
+	Version int       `json:"version"`
+	types.ApprovalRuleWrite
+}
+
+func approvalRuleBaseOf(r types.ApprovalRule, found bool) *approvalRuleBase {
+	if !found {
+		return nil
+	}
+	return &approvalRuleBase{ID: r.ID, Version: r.Version, ApprovalRuleWrite: *approvalRuleState(r, true)}
 }
 
 // currentApprovalRule reads the rule a write replaces; found=false is a create.
@@ -233,7 +251,7 @@ func (s *Server) handlePutApprovalRule(w http.ResponseWriter, r *http.Request) {
 		}
 		s.proposeGovernanceChange(w, r, govProposal{
 			kind: govKindApprovalRule, op: "replace", key: name, payload: body,
-			before: beforeView, after: body, changed: changedPaths(beforeView, body), baseState: before,
+			before: beforeView, after: body, changed: changedPaths(beforeView, body), baseState: approvalRuleBaseOf(cur, found),
 		})
 		return
 	}
@@ -243,7 +261,7 @@ func (s *Server) handlePutApprovalRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.recordAudit(r.Context(), s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
-		approvalRuleWriteAction, name, "success", mustJSON(approvalRuleAuditData(saved, cur.Version))))
+		approvalRuleWriteAction, name, "success", mustJSON(approvalRuleAuditData(saved, saved.Version-1))))
 	if mode == govBypass {
 		s.recordGovernanceBypass(r, govKindApprovalRule, name, "success", nil)
 	}
@@ -301,7 +319,7 @@ func applyApprovalRuleChange(s *Server, r *http.Request, q store.Querier, ch typ
 	if err != nil {
 		return govApplied{}, err
 	}
-	if computeETag(approvalRuleState(cur, found)) != ch.BaseHash {
+	if computeETag(approvalRuleBaseOf(cur, found)) != ch.BaseHash {
 		return govApplied{}, store.ErrGovernanceChangeStale
 	}
 	saved, err := store.PutApprovalRuleQ(ctx, q, held, principalFromRequest(r))
@@ -322,6 +340,9 @@ type approvalRuleReportRow struct {
 	Outcome     string              `json:"outcome"`
 	Reason      string              `json:"reason,omitempty"`
 	Matched     map[string]string   `json:"matched"`
+	// TakenBy names the stored enforce rule that would approve a PENDING row live: the first one that matches it in
+	// name order, leaving out the stored rule the draft replaces. Empty when none would.
+	TakenBy string `json:"taken_by"`
 }
 
 type approvalRuleReport struct {
@@ -330,6 +351,8 @@ type approvalRuleReport struct {
 	Recent  []approvalRuleReportRow `json:"recent"`
 	// RecentTruncated: the look back stopped at approvalRuleHistoryScan rows before it reached seven days.
 	RecentTruncated bool `json:"recent_truncated"`
+	// PendingTruncated: more than approvalRulePendingScan rows are PENDING and only the newest were run through decide().
+	PendingTruncated bool `json:"pending_truncated"`
 }
 
 // handleApprovalRuleDryRun reports what a drafted rule (the body), or a stored one (a body naming only a rule),
@@ -377,57 +400,123 @@ func (s *Server) handleApprovalRuleDryRun(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, report)
 }
 
+// approvalRuleScan matches rows against rules, reading each run once.
+type approvalRuleScan struct {
+	s    *Server
+	runs map[uuid.UUID]*types.AgentRun
+}
+
+func (sc *approvalRuleScan) match(ctx context.Context, rule types.ApprovalRule, ap types.ApprovalRequest) (types.ApprovalPolicyMatch, bool, error) {
+	run, seen := sc.runs[ap.RunID]
+	if !seen {
+		if got, err := sc.s.cfg.Store.GetRun(ctx, ap.RunID); err == nil {
+			run = &got
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return types.ApprovalPolicyMatch{}, false, err
+		}
+		sc.runs[ap.RunID] = run
+	}
+	if run == nil || !isServicePrincipal(run.CreatedBy) {
+		return types.ApprovalPolicyMatch{}, false, nil
+	}
+	return sc.s.matchApprovalRule(ctx, rule, ap, *run)
+}
+
+// takenBy is the name of the first of the enforce rules (in name order) that matches ap, or "".
+func (sc *approvalRuleScan) takenBy(ctx context.Context, enforce []types.ApprovalRule, ap types.ApprovalRequest) (string, error) {
+	for _, stored := range enforce {
+		if _, ok, err := sc.match(ctx, stored, ap); err != nil || ok {
+			return stored.Name, err
+		}
+	}
+	return "", nil
+}
+
+func approvalRuleRow(ap types.ApprovalRequest, m types.ApprovalPolicyMatch, outcome, reason string) approvalRuleReportRow {
+	return approvalRuleReportRow{ApprovalID: ap.ID, RunID: ap.RunID, Kind: ap.Kind, State: ap.State,
+		RequestedAt: ap.RequestedAt, Outcome: outcome, Reason: reason, Matched: m.Matched}
+}
+
+// storedEnforceRules is the stored enforce rules in name order, without the rule named name: a draft of that name
+// replaces it.
+func (s *Server) storedEnforceRules(ctx context.Context, name string) ([]types.ApprovalRule, error) {
+	rs, ok := s.cfg.Store.(store.ApprovalRuleStore)
+	if !ok {
+		return nil, nil
+	}
+	rules, err := rs.ListApprovalRules(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(rules, func(r types.ApprovalRule) bool { return r.Mode != types.ApprovalRuleEnforce || r.Name == name }), nil
+}
+
+// dryRunPendingRows reads at most approvalRulePendingScan PENDING rows, newest first, and says whether more were left.
+func (s *Server) dryRunPendingRows(ctx context.Context) ([]types.ApprovalRequest, bool, error) {
+	var rows []types.ApprovalRequest
+	var err error
+	if pager, ok := s.cfg.Store.(store.Pager); ok {
+		rows, err = pager.ListApprovalsPage(ctx, types.ApprovalPending, store.Page{Limit: approvalRulePendingScan + 1})
+	} else {
+		rows, err = s.cfg.Approvals.List(ctx, types.ApprovalPending)
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if len(rows) > approvalRulePendingScan {
+		return rows[:approvalRulePendingScan], true, nil
+	}
+	return rows, false, nil
+}
+
 func (s *Server) approvalRuleDryRun(ctx context.Context, rule types.ApprovalRule) (approvalRuleReport, error) {
 	report := approvalRuleReport{Rule: types.ApprovalRuleWrite{Name: rule.Name, Mode: rule.Mode, ApprovalRuleSpec: rule.ApprovalRuleSpec},
 		Pending: []approvalRuleReportRow{}, Recent: []approvalRuleReportRow{}}
-	runs := map[uuid.UUID]*types.AgentRun{}
-	match := func(ap types.ApprovalRequest) (types.ApprovalPolicyMatch, bool, error) {
-		run, seen := runs[ap.RunID]
-		if !seen {
-			if got, err := s.cfg.Store.GetRun(ctx, ap.RunID); err == nil {
-				run = &got
-			} else if !errors.Is(err, store.ErrNotFound) {
-				return types.ApprovalPolicyMatch{}, false, err
-			}
-			runs[ap.RunID] = run
-		}
-		if run == nil || !isServicePrincipal(run.CreatedBy) {
-			return types.ApprovalPolicyMatch{}, false, nil
-		}
-		return s.matchApprovalRule(ctx, rule, ap, *run)
-	}
-	row := func(ap types.ApprovalRequest, m types.ApprovalPolicyMatch, outcome, reason string) approvalRuleReportRow {
-		return approvalRuleReportRow{ApprovalID: ap.ID, RunID: ap.RunID, Kind: ap.Kind, State: ap.State,
-			RequestedAt: ap.RequestedAt, Outcome: outcome, Reason: reason, Matched: m.Matched}
-	}
-	pending, err := s.cfg.Approvals.List(ctx, types.ApprovalPending)
+	sc := &approvalRuleScan{s: s, runs: map[uuid.UUID]*types.AgentRun{}}
+	enforce, err := s.storedEnforceRules(ctx, rule.Name)
 	if err != nil {
 		return report, err
 	}
+	pending, truncated, err := s.dryRunPendingRows(ctx)
+	if err != nil {
+		return report, err
+	}
+	report.PendingTruncated = truncated
 	for _, ap := range pending {
-		m, ok, err := match(ap)
+		if err := ctx.Err(); err != nil { // a caller that went away stops the reads
+			return report, err
+		}
+		m, ok, err := sc.match(ctx, rule, ap)
 		if err != nil {
 			return report, err
 		}
 		if !ok {
 			continue
 		}
-		if isTerminalRunState(runs[ap.RunID].State) {
+		taken, err := sc.takenBy(ctx, enforce, ap)
+		if err != nil {
+			return report, err
+		}
+		out, reason := "would_approve", ""
+		if isTerminalRunState(sc.runs[ap.RunID].State) {
 			// decide() would cancel an ended run's approvals (refuseIfRunEnded), a write the report drop does not
 			// cover: answer its refusal here instead.
-			report.Pending = append(report.Pending, row(ap, m, "skip", reasonApprovalRunEnded))
-			continue
+			out, reason = "skip", reasonApprovalRunEnded
+		} else if code, why := s.policyDecide(ctx, ap.ID, &policyDecider{rule: rule, m: m, dryRun: true, report: true}); code != http.StatusOK {
+			out, reason = "skip", why
 		}
-		code, reason := s.policyDecide(ap.ID, &policyDecider{rule: rule, m: m, dryRun: true, report: true})
-		if code == http.StatusOK {
-			report.Pending = append(report.Pending, row(ap, m, "would_approve", ""))
-		} else {
-			report.Pending = append(report.Pending, row(ap, m, "skip", reason))
-		}
+		r := approvalRuleRow(ap, m, out, reason)
+		r.TakenBy = taken
+		report.Pending = append(report.Pending, r)
 	}
+	return report, s.dryRunRecent(ctx, sc, rule, &report)
+}
+
+// dryRunRecent adds the rows requested in the last seven days that the rule matches, by predicate alone.
+func (s *Server) dryRunRecent(ctx context.Context, sc *approvalRuleScan, rule types.ApprovalRule, report *approvalRuleReport) error {
 	pager, ok := s.cfg.Store.(store.Pager)
 	if !ok {
-		return report, nil
+		return nil
 	}
 	cutoff := s.boundNow(ctx).Add(-approvalRuleHistory) // requested_at is the database's stamp
 	// One bounded read, newest first, not OFFSET pages: a request raised during the scan lands at the head of the feed
@@ -436,26 +525,29 @@ func (s *Server) approvalRuleDryRun(ctx context.Context, rule types.ApprovalRule
 	// that ignores Since.
 	page, err := pager.ListApprovalsPage(ctx, "", store.Page{Limit: approvalRuleHistoryScan + 1, Since: cutoff})
 	if err != nil {
-		return report, err
+		return err
 	}
 	for scanned, ap := range page {
 		if ap.RequestedAt.Before(cutoff) {
-			return report, nil
+			return nil
 		}
 		if scanned == approvalRuleHistoryScan {
 			report.RecentTruncated = true
-			return report, nil
+			return nil
 		}
 		if ap.State == types.ApprovalPending {
 			continue
 		}
-		m, ok, err := match(ap)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		m, ok, err := sc.match(ctx, rule, ap)
 		if err != nil {
-			return report, err
+			return err
 		}
 		if ok {
-			report.Recent = append(report.Recent, row(ap, m, "predicate_match", ""))
+			report.Recent = append(report.Recent, approvalRuleRow(ap, m, "predicate_match", ""))
 		}
 	}
-	return report, nil
+	return nil
 }

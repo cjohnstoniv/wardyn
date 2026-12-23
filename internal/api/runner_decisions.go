@@ -69,18 +69,23 @@ func (s *Server) DecisionIngestFromRunner(ctx context.Context, runnerID uuid.UUI
 	} else {
 		first, err = target.IngestRunnerDecision(ctx, runnerID, row, s.cfg.RunnerAuditPrepare)
 	}
-	if err != nil || !first {
+	if err != nil {
 		return err
 	}
 	// A usage row is a count, not a decision: the token metric moves for a call stored by this commit, never for
-	// a call id already stored (another spool row for it) or one dropped by the opt-out.
+	// a call id already stored (another spool row for it) or one dropped by the opt-out. The tree's hold is asked
+	// for every usage row, a replayed one too: the commit that stored it may have ended before the hold was pushed.
 	if row.Decision.Usage != nil {
-		if usageStored {
+		if first && usageStored {
 			s.metrics.modelTokens(*row.Decision.Usage)
 		}
+		s.holdTreeIfSpent(*event.RunID)
 		return nil
 	}
-	if row.Decision.Decision == egress.CallEnded { // a call record is no decision: no metric, no deny count
+	if !first {
+		return nil
+	}
+	if row.Decision.Decision == egress.CallEnded || row.Decision.GitTransfer != nil { // a call record or a git transfer's counts are no decision: no metric, no deny count
 		return nil
 	}
 	// The post-audit hooks handlePostDecision runs, once per first-time row, so a spooled

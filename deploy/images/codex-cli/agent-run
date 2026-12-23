@@ -407,8 +407,8 @@ if [[ "${1:-}" == "--boot-seed" ]]; then
         seed_argv=(codex)
         if [[ -n "${WARDYN_CODEX_MODEL:-}" ]]; then seed_argv+=(-m "$WARDYN_CODEX_MODEL"); fi
         if [[ "${WARDYN_SEED_AUTO_TOOLS:-}" == "1" ]]; then
-            # VERIFIED against the codex in this image (codex-cli 0.147.0, npm
-            # @openai/codex, unpinned at build time): there is NO --full-auto flag;
+            # VERIFIED against codex-cli 0.147.0 (npm @openai/codex; the image now pins
+            # CODEX_VERSION in its Dockerfile, so re-verify on each bump): there is NO --full-auto flag;
             # the auto-approval flags this build accepts are
             # --dangerously-bypass-approvals-and-sandbox and
             # `-a never -s <mode>`.  We take the former — it is the exact analogue

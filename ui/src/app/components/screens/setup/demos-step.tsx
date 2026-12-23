@@ -21,7 +21,6 @@
 //    tell the operator to click it, so it moved here with the renderer.
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { TriangleAlert } from "lucide-react";
 import {
   DemoCaution,
   DemoRunControls,
@@ -33,6 +32,7 @@ import { ProfileReview } from "../profile-review";
 import { YamlBlock } from "../../wardyn/yaml-block";
 import { useOperator } from "../../wardyn/operator-context";
 import type { SetupStepId } from "./steps";
+import { Notice } from "../../wardyn/notice";
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -80,18 +80,14 @@ export default function DemoDetail({
       {demo.caution && <DemoCaution text={demo.caution} />}
 
       {!barrierReady && (
-        <div
-          className="flex items-start gap-2 rounded-xl border border-warning/30 bg-warning-subtle px-4 py-3 text-sm text-warning"
-          data-testid="demos-step-not-ready"
-        >
-          <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+        <Notice tone="warning" data-testid="demos-step-not-ready">
           {onJump ? (
             <p>
               Demos need the sandbox runner — finish the{" "}
               <button
                 type="button"
                 onClick={() => onJump("environment")}
-                className="font-medium underline underline-offset-2 hover:text-foreground"
+                className="font-medium underline underline-offset-2 hover:no-underline"
               >
                 Environment step
               </button>{" "}
@@ -101,15 +97,11 @@ export default function DemoDetail({
             // A member has no Environment step to finish (#2842).
             <p>Demos need a sandbox runner — ask your admin to set up a barrier, then come back.</p>
           )}
-        </div>
+        </Notice>
       )}
 
       {appGated && (
-        <div
-          className="flex items-start gap-2 rounded-xl border border-warning/30 bg-warning-subtle px-4 py-3 text-sm text-warning"
-          data-testid="demo-needs-github-app"
-        >
-          <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+        <Notice tone="warning" data-testid="demo-needs-github-app">
           <p>
             This one needs a GitHub App. Its credential is an installation token minted from the
             LIVE GitHub API, so — unlike every other demo here — there is nothing to fake locally,
@@ -130,7 +122,7 @@ export default function DemoDetail({
             )}{" "}
             Everything below still teaches the lane.
           </p>
-        </div>
+        </Notice>
       )}
 
       <Section title="What you'll run">

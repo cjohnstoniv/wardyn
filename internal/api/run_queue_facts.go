@@ -32,10 +32,15 @@ type queuePassKey struct{}
 type queueOwnerFacts struct {
 	// pools are the owner's permitted pools by the unit their runs froze (frozenUnitKey): a unit row of a
 	// use policy admits by that unit, so two runs of one owner in two units read two answers.
-	pools       map[string]queuePoolFacts
-	ceilingRead bool
-	ceiling     governanceCeiling
-	ceilingErr  error
+	pools map[string]queuePoolFacts
+	// ceilings are the owner's ceilings by the launch's context choice (contextChoice.key): one person's
+	// runs in two units resolve two ceilings.
+	ceilings map[string]queueCeilingFacts
+}
+
+type queueCeilingFacts struct {
+	ceiling governanceCeiling
+	err     error
 }
 
 type queuePoolFacts struct {
@@ -105,17 +110,24 @@ func (s *Server) queuePermittedPools(ctx context.Context, ps store.RunnerPoolSto
 	return got.rows, got.refusal
 }
 
-// queueCeiling is effectiveCeiling for the owner on ctx, read once per pass.
-func (s *Server) queueCeiling(ctx context.Context) (governanceCeiling, error) {
+// queueCeiling is effectiveCeiling for the owner on ctx under the launch's context choice, read once per
+// pass for each choice.
+func (s *Server) queueCeiling(ctx context.Context, choice contextChoice) (governanceCeiling, error) {
+	ctx = withContextChoice(ctx, choice)
 	f, ok := ctx.Value(queueOwnerKey{}).(*queueOwnerFacts)
 	if !ok {
 		return s.effectiveCeiling(ctx)
 	}
-	if !f.ceilingRead {
-		f.ceiling, f.ceilingErr = s.effectiveCeiling(ctx)
-		f.ceilingRead = true
+	key := choice.key()
+	got, read := f.ceilings[key]
+	if !read {
+		got.ceiling, got.err = s.effectiveCeiling(ctx)
+		if f.ceilings == nil {
+			f.ceilings = map[string]queueCeilingFacts{}
+		}
+		f.ceilings[key] = got
 	}
-	return f.ceiling, f.ceilingErr
+	return got.ceiling, got.err
 }
 
 // queueJudging holds, for one judging of one pool's waiting runs, the runners' side of each hold key's

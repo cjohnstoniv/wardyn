@@ -110,22 +110,17 @@ func (sl *sshChannelSlot) release() {
 	sl.s.sshReleaseSession(sl.runID)
 }
 
-// sshFreshRun re-fetches run fresh (state may have changed since the SSH
-// connection authenticated — auth checks OWNERSHIP, which is immutable, but
-// not liveness) and fails closed unless a Runner is wired AND the run is
-// RUNNING with a live sandbox — the same precondition handleAttachWS
-// enforces before every attach. The nil-Runner guard lives in liveRunForExec, which this calls first, not in each
-// of the four callers (bridgeSSHShell/bridgeSSHExec/bridgeSSHSFTP/
-// handleSSHDirectTCPIP all call this first): under the supported `-runner
-// none` (headless) mode, s.cfg.Runner is a nil INTERFACE value, and calling
-// ANY method on it — Attach, ExecStream — panics immediately (no concrete
-// type to dispatch to); one guard here closes that for every bridge instead
-// of three call sites that could individually forget it.
+// sshFreshRun re-fetches run fresh (state may have changed since the SSH connection authenticated — auth checks
+// OWNERSHIP, which is immutable, but not liveness) and fails closed unless a Runner is wired AND the run is RUNNING
+// with a live sandbox — the same precondition handleAttachWS enforces before every attach. The nil-Runner guard lives
+// in liveRunForExec, which this calls first, not in each of the four callers
+// (bridgeSSHShell/bridgeSSHExec/bridgeSSHSFTP/ handleSSHDirectTCPIP all call this first): under the supported
+// `-runner none` (headless) mode, s.cfg.Runner is a nil INTERFACE value, and calling ANY method on it — Attach,
+// ExecStream — panics immediately (no concrete type to dispatch to); one guard here closes that for every bridge
+// instead of three call sites that could individually forget it.
 //
-// Returns a non-empty, caller-facing message on failure; callers must return
-// immediately and surface it however fits their channel's lifecycle stage
-// (sendChannelError on an already-accepted channel, NewChannel.Reject
-// otherwise).
+// Returns a non-empty, caller-facing message on failure; callers must return immediately and surface it however fits
+// their channel's lifecycle stage (sendChannelError on an already-accepted channel, NewChannel.Reject otherwise).
 func (s *Server) sshFreshRun(ctx context.Context, runID uuid.UUID, principal string) (types.AgentRun, string) {
 	run, msg := s.liveRunForExec(ctx, runID, sshLiveRunWords.copyOutFor(principal))
 	if msg != "" {

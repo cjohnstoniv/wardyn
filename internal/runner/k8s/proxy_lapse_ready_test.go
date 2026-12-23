@@ -124,9 +124,9 @@ func buildWardynRec(t *testing.T) string {
 }
 
 // runAgentLocally runs the ephemeral container's Command here: wardyn-rec is the built binary, its
-// cast directory a temp dir, and wardyn-proxy is reached through HTTP_PROXY as the proxy stand-in.
-// PATH holds only sh, so wardyn-rec records to a plain log (no asciinema), as the conformance image
-// does.
+// cast directory a temp dir, and the upload URL's wardyn-proxy host the proxy stand-in's address, since
+// the recorder uploads to that host directly and never through HTTP_PROXY. PATH holds only sh, so
+// wardyn-rec records to a plain log (no asciinema), as the conformance image does.
 func runAgentLocally(t *testing.T, rec string, px *httptest.Server, command []string) {
 	t.Helper()
 	if len(command) == 0 || command[0] != "wardyn-rec" {
@@ -136,6 +136,14 @@ func runAgentLocally(t *testing.T, rec string, px *httptest.Server, command []st
 	for i := range argv[:len(argv)-1] {
 		if argv[i] == "-cast-dir" {
 			argv[i+1] = t.TempDir()
+		}
+		if argv[i] == "-upload-url" {
+			u, err := url.Parse(argv[i+1])
+			if err != nil || u.Hostname() != "wardyn-proxy" {
+				t.Fatalf("upload URL %q does not name the run's proxy (%v)", argv[i+1], err)
+			}
+			u.Host = px.Listener.Addr().String()
+			argv[i+1] = u.String()
 		}
 	}
 	path := t.TempDir()

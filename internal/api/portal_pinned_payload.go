@@ -224,9 +224,9 @@ var errAuditHeldBySpool = errors.New("the audit row is held by this replica's sp
 // recordAuditStepEvent writes a step's audit row. A portal step settles in the shared ledger only once the row is
 // in the shared audit table: a row the audit spool took is not enough, since the spool is one replica's, and losing
 // it would leave a done step with no stored receipt for any other replica to write. A recorder that answers
-// audit.ErrSpooled leaves the step pending here; one that answers nil is not trusted either (a sealing recorder can
-// append to the spool alone and answer nil), so the step's finish itself requires the pinned id and time in the
-// audit table, in the statement that marks it done (store.ErrReceiptNotStored). Either way the retry replays the
+// audit.ErrSpooled leaves the step pending here; one that answers nil is not trusted either, so the step's finish
+// itself requires the pinned id and time in the audit table, in the statement that marks it done
+// (store.ErrReceiptNotStored). Either way the retry replays the
 // same pinned event, which adds no row once the table has it. Other origins keep recordAuditStrict.
 func (s *Server) recordAuditStepEvent(ctx context.Context, o leaverOrigin, ev types.AuditEvent) error {
 	if !o.portal {

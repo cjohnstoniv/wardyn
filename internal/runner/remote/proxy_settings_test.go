@@ -59,8 +59,16 @@ var proxySettingCases = map[string]func(*runner.ProxyConfig){
 	runnerwire.ProxySettingHostRules: func(pc *runner.ProxyConfig) {
 		pc.Policy.HostRules = []types.HostRuleSet{{Rules: []types.HostRule{{Host: "api.example.com", Effect: types.HostRuleDeny}}}}
 	},
+	runnerwire.ProxySettingToolArgRules: func(pc *runner.ProxyConfig) {
+		pc.Policy.ToolArgRules = []types.ToolArgRule{{Tool: "mcp__github__create_issue",
+			When: []types.ArgPredicate{{Arg: "/repo", Op: types.ArgOpEq, Value: json.RawMessage(`"org/a"`)}}}}
+	},
 	runnerwire.ProxySettingLLMHeaders: func(pc *runner.ProxyConfig) {
 		pc.LLMHeaders = map[string]map[string]string{"gw.corp.example": {"X-Team": "platform"}}
+	},
+	runnerwire.ProxySettingLLMSecretHeaders: func(pc *runner.ProxyConfig) {
+		pc.LLMSecretHeaders = []proxy.InjectionConfig{{GrantID: uuid.New(), InjectionRule: egress.InjectionRule{
+			Host: "gw.corp.example", Header: "X-Upstream-Key", Format: "%s", RequireTLS: true}}}
 	},
 	runnerwire.ProxySettingProviderModels: func(pc *runner.ProxyConfig) {
 		pc.ProviderModels = map[string][]string{"https://gw.corp.example/inference": {"model-a"}}
@@ -94,6 +102,16 @@ var proxySettingCases = map[string]func(*runner.ProxyConfig){
 			SigningHost: "bedrock-runtime.us-east-1.amazonaws.com"}}}
 	},
 	runnerwire.ProxySettingTLSPostQuantum: func(pc *runner.ProxyConfig) { pc.TLSPostQuantum = proxy.PostQuantumRequire },
+	runnerwire.ProxySettingGitReadRefs: func(pc *runner.ProxyConfig) {
+		pc.GitReadRefs = map[string][]string{"acme/app": {"refs/heads/main"}}
+	},
+	runnerwire.ProxySettingMCPToolPins: func(pc *runner.ProxyConfig) {
+		pc.MCPServers = []proxy.MCPServerConfig{{Key: "k", URL: "https://mcp.example/",
+			ToolPins: map[string]string{"t": "sha256:" + strings.Repeat("0", 64)}}}
+	},
+	runnerwire.ProxySettingModelBudget: func(pc *runner.ProxyConfig) {
+		pc.ModelBudget = &proxy.ModelBudgetConfig{MaxTokens: 1000, RequestsPerMinute: 60}
+	},
 }
 
 // proxySettingsOf is what ProxySettingsSet names for the case name sets: that setting alone, but for
@@ -276,6 +294,61 @@ func TestCreateSandboxRefusesHostRulesOnARunnerWithoutThem(t *testing.T) {
 	spec.RunID, spec.ProxyConfig.Policy.HostRules = uuid.New(), nil
 	if _, err := rig.Sub.CreateSandbox(ctxT(t), spec); err != nil {
 		t.Fatalf("a run without host rules was refused: %v", err)
+	}
+}
+
+// A runner that names every other setting but predates tool_arg_rules would rebuild the run's proxy without the
+// rules and send an MCP call they refuse: a run with rules is refused before anything is sent, and one without
+// them is admitted.
+func TestCreateSandboxRefusesToolArgRulesOnARunnerWithoutThem(t *testing.T) {
+	rig := runnertest.NewRig(t, rid)
+	older := slices.DeleteFunc(slices.Clone(runnerwire.ProxySettings), func(s string) bool { return s == runnerwire.ProxySettingToolArgRules })
+	named, err := json.Marshal(older)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishCaps(t, rig, `{"support":{"Classes":["CC1","CC2"]},"cpu_millis_max":4000,"memory_mib_max":8192,"version":"0.11.2","proxy_settings":`+string(named)+`}`)
+	spec := runner.SandboxSpec{RunID: uuid.New(), Image: "img", ConfinementClass: types.CC1}
+	spec.ProxyConfig.Policy.ToolArgRules = []types.ToolArgRule{{Tool: "mcp__github__create_issue",
+		When: []types.ArgPredicate{{Arg: "/repo", Op: types.ArgOpIn, Value: json.RawMessage(`["org/a","org/b"]`)}}}}
+	_, err = rig.Sub.CreateSandbox(ctxT(t), spec)
+	var pe *remote.ProxySettingError
+	if !errors.As(err, &pe) || pe.Setting != runnerwire.ProxySettingToolArgRules {
+		t.Fatalf("create = %v, want a ProxySettingError naming %s", err, runnerwire.ProxySettingToolArgRules)
+	}
+	if len(rig.Fake.Created) != 0 {
+		t.Fatal("the refused create reached the runner")
+	}
+	spec.RunID, spec.ProxyConfig.Policy.ToolArgRules = uuid.New(), nil
+	if _, err := rig.Sub.CreateSandbox(ctxT(t), spec); err != nil {
+		t.Fatalf("a run without tool_arg_rules was refused: %v", err)
+	}
+}
+
+// A runner that names every other setting but predates mcp_tool_pins would rebuild the run's proxy without the
+// pins and call a tool whose description changed: a run with pinned servers is refused before anything is sent,
+// and one without pins is admitted.
+func TestCreateSandboxRefusesMCPToolPinsOnARunnerWithoutThem(t *testing.T) {
+	rig := runnertest.NewRig(t, rid)
+	older := slices.DeleteFunc(slices.Clone(runnerwire.ProxySettings), func(s string) bool { return s == runnerwire.ProxySettingMCPToolPins })
+	named, err := json.Marshal(older)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishCaps(t, rig, `{"support":{"Classes":["CC1","CC2"]},"cpu_millis_max":4000,"memory_mib_max":8192,"version":"0.11.2","proxy_settings":`+string(named)+`}`)
+	spec := runner.SandboxSpec{RunID: uuid.New(), Image: "img", ConfinementClass: types.CC1}
+	proxySettingCases[runnerwire.ProxySettingMCPToolPins](&spec.ProxyConfig)
+	_, err = rig.Sub.CreateSandbox(ctxT(t), spec)
+	var pe *remote.ProxySettingError
+	if !errors.As(err, &pe) || pe.Setting != runnerwire.ProxySettingMCPToolPins {
+		t.Fatalf("create = %v, want a ProxySettingError naming %s", err, runnerwire.ProxySettingMCPToolPins)
+	}
+	if len(rig.Fake.Created) != 0 {
+		t.Fatal("the refused create reached the runner")
+	}
+	spec.RunID, spec.ProxyConfig.MCPServers[0].ToolPins = uuid.New(), nil
+	if _, err := rig.Sub.CreateSandbox(ctxT(t), spec); err != nil {
+		t.Fatalf("a run without tool pins was refused: %v", err)
 	}
 }
 
@@ -529,6 +602,40 @@ func TestReplaceProxyAdmitsAProxySettingTheRunnerCarries(t *testing.T) {
 	}
 }
 
+// A replace never sends the organisation's laptop gateway list, which a runner or proxy before 0.12 refuses: the
+// runner gets the stored config without that key, and nothing else changes.
+func TestReplaceProxyLeavesTheLaptopGatewaysAtTheOrganisation(t *testing.T) {
+	rig := runnertest.NewRig(t, rid)
+	sb, _ := create(t, rig, nil)
+	publishCaps(t, rig, oldCapsJSON)
+	cfg, err := runner.BuildProxyConfig(uuid.New(), runner.ProxyConfig{LLMLaptopGateways: []string{"https://gateway.example"}}, 8080)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var data map[string]json.RawMessage
+	if err := json.Unmarshal(cfg, &data); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := data["llm_laptop_gateways"]; !ok {
+		t.Fatalf("the stored config %s has no llm_laptop_gateways key to leave behind", cfg)
+	}
+	delete(data, "llm_laptop_gateways")
+	want, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.Sub.ReplaceProxy(ctxT(t), sb.Ref, cfg); err != nil {
+		t.Fatalf("replace = %v, want it sent", err)
+	}
+	ref := strings.TrimPrefix(sb.Ref, "runner:"+rid+"/")
+	if !rig.Fake.Called("replace_proxy "+string(want), ref) {
+		t.Fatal("the runner never got the config without llm_laptop_gateways")
+	}
+	if rig.Fake.Called("replace_proxy "+string(cfg), ref) {
+		t.Fatal("the runner got llm_laptop_gateways")
+	}
+}
+
 // A revive of a laptop local model meets the same relay and port checks a create does: the relay setting first,
 // then the port the person has allowed on their own runner.
 func TestReplaceProxyRefusesALaptopModelPortThePersonHasNotAllowed(t *testing.T) {
@@ -651,6 +758,8 @@ func TestProxySettingError_NamesTheProxyImage(t *testing.T) {
 		{setting: runnerwire.ProxySettingTrace, version: "0.11.0-rc.12+abc123"},
 		{setting: runnerwire.ProxySettingTrace, version: "0.11.0-rc.12", none: true},
 		{setting: runnerwire.ProxySettingNoNetwork, version: "0.11.0-rc.12"},
+		{setting: runnerwire.ProxySettingLLMSecretHeaders, version: "0.12.0-rc.1", image: true, digest: true},
+		{setting: runnerwire.ProxySettingLLMSecretHeaders, version: "0.11.3"},
 	} {
 		caps := runnerwire.Caps{Version: c.version}
 		if !c.none {

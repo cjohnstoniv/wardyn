@@ -48,6 +48,7 @@ var kernelDoors = map[string][]string{
 	"narrowUserInlinePolicy":    {"capEgressHost", "capSecret"},
 	"admittingCarrier":          {"capWorkspace"}, // narrowUserInlinePolicy's workspace bound, and the carrier the run then uses
 	"seededImageRefusal":        {"capImage"},
+	"imageGrantRefusal":         {"capImage"},   // each image of an extra-container or adopted-pod list, held to the digest rule and the caller's image grants
 	"inboundDeclaredRefusal":    {"capFeature"}, // an inbound ui_app the request itself declares
 	"stepGPU":                   {"capFeature"}, // a gpu the request asks for: the gpu feature, at create, preflight and the preview
 	"workspaceProvidersRefusal": {"capWorkspaceProvider"},

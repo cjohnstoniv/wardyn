@@ -67,6 +67,8 @@ func RunConformance(t *testing.T, newStore func(t *testing.T) recording.Store) {
 		}
 	})
 
+	t.Run("save_report", func(t *testing.T) { checkSaveReport(ctx, t, newStore(t), uniq("rep")) })
+
 	t.Run("rejects_invalid_keys", func(t *testing.T) {
 		// Key validation is part of the CONTRACT, not an fs detail: every
 		// backend must refuse these with the same "invalid run id" error.
@@ -166,4 +168,29 @@ func RunConformance(t *testing.T, newStore func(t *testing.T) recording.Store) {
 			t.Errorf("StatAndTail(tail > size) = (%d, %q), want (%d, %q)", size, tail, len(body), body)
 		}
 	})
+}
+
+// checkSaveReport is the save_report subtest: a new part, the same bytes again, a shorter upload over the part and
+// other bytes of the same length, each reported as RunConformance's contract says.
+func checkSaveReport(ctx context.Context, t *testing.T, s recording.Store, runID string) {
+	save := func(body string) recording.SaveReport {
+		t.Helper()
+		var rep recording.SaveReport
+		if err := s.SaveCastNamed(recording.WithSaveReport(ctx, &rep), runID, "part-2", bytes.NewReader([]byte(body))); err != nil {
+			t.Fatalf("SaveCastNamed(%q): %v", body, err)
+		}
+		return rep
+	}
+	if rep := save("newer, longer part"); rep.Replaced {
+		t.Fatalf("a new part reported %+v, want nothing replaced", rep)
+	}
+	if rep := save("newer, longer part"); rep.Replaced {
+		t.Fatalf("the same bytes again reported %+v, want nothing replaced", rep)
+	}
+	if rep, want := save("older"), (recording.SaveReport{Replaced: true, PrevBytes: 18, Bytes: 5}); rep != want {
+		t.Fatalf("a shorter upload over the part reported %+v, want %+v", rep, want)
+	}
+	if rep, want := save("other"), (recording.SaveReport{Replaced: true, PrevBytes: 5, Bytes: 5}); rep != want {
+		t.Fatalf("other bytes of the same length reported %+v, want %+v", rep, want)
+	}
 }

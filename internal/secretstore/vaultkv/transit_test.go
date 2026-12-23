@@ -67,6 +67,44 @@ func TestTransit_BootRefusesAKeyThatIgnoresAssociatedData(t *testing.T) {
 	}
 }
 
+// Boot accepts the moved-row probe only when Vault refuses it as a failed authentication. Any other
+// answer (403, a missing key, another 400, a decrypt that is no data key) leaves the row binding unproven.
+func TestTransit_BootJudgesTheMovedRowProbeByItsRefusal(t *testing.T) {
+	fail400 := func(msg string) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) { fail(w, http.StatusBadRequest, msg) }
+	}
+	for _, c := range []struct {
+		name   string
+		answer func(http.ResponseWriter)
+		want   string // "" = boot succeeds
+	}{
+		{"aes-gcm authentication failure", fail400("cipher: message authentication failed"), ""},
+		{"chacha authentication failure", fail400("chacha20poly1305: message authentication failed"), ""},
+		{"access denied", func(w http.ResponseWriter) { fail(w, http.StatusForbidden, "permission denied") }, "permission denied"},
+		{"key not found", fail400("encryption key not found"), "encryption key not found"},
+		{"unrelated 400", fail400("invalid ciphertext"), "invalid ciphertext"},
+		{"malformed success", func(w http.ResponseWriter) {
+			reply(w, http.StatusOK, map[string]any{"data": map[string]any{"plaintext": "not-a-data-key"}})
+		}, "did not answer"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFakeVault(t)
+			f.transitKey("wardyn")
+			f.transit.movedAnswer = c.answer
+			_, err := openFakeTransit(t, f)
+			if c.want == "" {
+				if err != nil {
+					t.Fatalf("NewTransit with a genuine authentication refusal = %v; want boot", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "unproven") || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("NewTransit with the probe answered %q = %v; want a boot refusal naming %q", c.name, err, c.want)
+			}
+		})
+	}
+}
+
 // Boot fails closed on a missing key or an unreachable Vault.
 func TestTransit_BootFailsClosed(t *testing.T) {
 	f := newFakeVault(t)

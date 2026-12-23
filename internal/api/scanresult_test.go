@@ -35,7 +35,7 @@ func TestUploadScanResult_CrossRunRejected(t *testing.T) {
 // scanRunStore is a minimal store.Store returning a fixed run from GetRun (the
 // only method the not-a-scan-run guard needs); every other method would panic.
 type scanRunStore struct {
-	store.Store
+	unsupportedRunStore
 	run types.AgentRun
 }
 
@@ -81,7 +81,7 @@ func TestUploadScanResult_WorkspaceTaskRejected(t *testing.T) {
 // SetSourceScanResult write uploadSourceScanResult uses. Captures the
 // persisted profile so tests can assert on it.
 type sourceScanUploadStore struct {
-	store.Store
+	unsupportedRunStore
 	run    types.AgentRun
 	fenced bool // SetSourceScanResult answers ErrNotFound (superseded run)
 	saved  json.RawMessage

@@ -12,12 +12,15 @@ import (
 )
 
 // refuseUnfit is every refusal createOn and importOn make before a create: a held agent the substrate cannot hold,
-// then a gVisor-monitored run it cannot trace.
+// then a gVisor-monitored run it cannot trace, then a governed pod it cannot adopt.
 func (o *Orchestrator) refuseUnfit(ctx context.Context, sub substrate.Substrate, spec runner.SandboxSpec) error {
 	if err := o.refuseUngatable(ctx, sub, spec); err != nil {
 		return err
 	}
-	return o.refuseUnmonitored(ctx, sub, spec)
+	if err := o.refuseUnmonitored(ctx, sub, spec); err != nil {
+		return err
+	}
+	return o.refuseUnadoptable(ctx, sub, spec)
 }
 
 // refuseUnmonitored refuses, before any create, a spec that asks for gVisor runtime monitoring on a substrate

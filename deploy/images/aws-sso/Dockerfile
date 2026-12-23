@@ -49,7 +49,7 @@
 # An ordinary and a release build leave it empty and download as before.
 FROM scratch AS gomodcache
 
-FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS builder
 
 WORKDIR /build
 
@@ -172,9 +172,6 @@ RUN if [ -f /corp-ca/corp-ca.pem ]; then \
 # (Runtime is separate and additive: dispatch sets AWS_CA_BUNDLE per run when
 # TLS is intercepted — runner.InstallSandboxTrustedCA, internal/runner/trusted_ca.go.)
 ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
-ARG HTTP_PROXY=
-ARG HTTPS_PROXY=
-ARG NO_PROXY=
 
 # AWS's published PGP public key (Key ID A6310ACC4672475C, fingerprint
 # FB5D B77F D5C1 18B8 0511 ADA8 A631 0ACC 4672 475C), baked in so the build

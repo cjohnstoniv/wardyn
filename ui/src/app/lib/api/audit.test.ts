@@ -285,6 +285,7 @@ describe("exitCodeFromAudit", () => {
   it("skips a driver's negative stand-in and a lost kernel policy's code", () => {
     expect(exitCodeFromAudit([ev({ action: "run.complete", data: { exit_code: -1 } })])).toBeUndefined();
     expect(exitCodeFromAudit([ev({ action: "run.complete", data: { exit_code: 99, reason: "kernel_enforce_lost" } })])).toBeUndefined();
+    expect(exitCodeFromAudit([ev({ action: "run.complete", data: { exit_code: 99, reason: "kernel_enforce_unknown" } })])).toBeUndefined();
     expect(
       exitCodeFromAudit([
         ev({ action: "run.complete", data: { exit_code: 4 } }),

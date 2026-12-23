@@ -20,6 +20,7 @@ export function RadioCardGroup({
   onValueChange,
   name,
   "aria-labelledby": labelledBy,
+  "aria-label": ariaLabel,
   layout = "card",
   className,
   children,
@@ -27,7 +28,9 @@ export function RadioCardGroup({
   value: string;
   onValueChange: (value: string) => void;
   name: string;
-  "aria-labelledby": string;
+  /** The group's name: a visible label's id, or (when there is no visible label) the text itself. One is required. */
+  "aria-labelledby"?: string;
+  "aria-label"?: string;
   layout?: Layout;
   className?: string;
   children: React.ReactNode;
@@ -39,6 +42,7 @@ export function RadioCardGroup({
         value={value}
         onValueChange={onValueChange}
         aria-labelledby={labelledBy}
+        aria-label={ariaLabel}
         className={cn(layout === "row" ? "gap-2" : "gap-3", className)}
       >
         {children}
@@ -124,3 +128,39 @@ export function RadioCard({
 
 /** The row layout under its design-system name; one implementation. */
 export const ChoiceRow = RadioCard;
+
+/**
+ * A compact choice card for a short list of options: a title, an optional hint, no dot. The selected card is
+ * tinted and bordered; a disabled one is dimmed. Put these in a RadioCardGroup, which makes the set one radiogroup.
+ */
+export function RadioOption({
+  value,
+  title,
+  hint,
+  disabled,
+  className,
+}: {
+  value: string;
+  title: React.ReactNode;
+  hint?: React.ReactNode;
+  disabled?: boolean;
+  className?: string;
+}) {
+  return (
+    <RadioGroupItem
+      variant="plain"
+      value={value}
+      disabled={disabled}
+      className={cn(
+        "rounded-lg border border-border p-2.5 text-left transition-colors hover:border-border-strong",
+        "data-[state=checked]:border-primary data-[state=checked]:bg-primary/10",
+        "outline-none focus-visible:ring-[3px] focus-visible:ring-ring",
+        "disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:border-border",
+        className,
+      )}
+    >
+      <div className="text-sm font-medium text-foreground">{title}</div>
+      {hint && <div className="mt-1 text-xs leading-snug text-muted-foreground">{hint}</div>}
+    </RadioGroupItem>
+  );
+}

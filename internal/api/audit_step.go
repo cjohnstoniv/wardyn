@@ -34,12 +34,15 @@ func selftestUnsupported(err error) bool {
 // The failed step a row's `error` field names, for the failures auditStep or a log already beside the row
 // keeps the cause of. Each is a phrase a person reads, so each starts with a capital.
 const (
+	auditStepADOSignInLock      = "Take Azure DevOps sign-in lock"
+	auditStepAdoptedCredentials = "Refuse credentials for an adopted pod"
 	auditStepAgentConfigRequest = "Store agent config request"
 	auditStepAttachOpen         = "Open attach exec"
 	auditStepAwaitGate          = "Start held sandbox"
 	auditStepAWSSSORedeem       = "Redeem AWS SSO refresh token"
 	auditStepBedrockInjectGrant = "Record Bedrock bearer inject grant"
 	auditStepBuildRunImage      = "Build run image"
+	auditStepReadPodAdoption    = "Read pod adoption"
 	auditStepCollectExec        = "Collect exec result"
 	auditStepContainEndedRun    = "Cut ended run's agent"
 	auditStepCreateSandbox      = "Create sandbox"
@@ -48,6 +51,7 @@ const (
 	auditStepDispatchCeiling    = "Resolve dispatch ceiling"
 	auditStepExecOpen           = "Open exec"
 	auditStepFailRun            = "Fail run"
+	auditStepForgetADOSignIn    = "Forget Azure DevOps sign-in"
 	auditStepKubectlMint        = "Mint kubectl token"
 	auditStepListRunGrants      = "List run grants"
 	auditStepMarkRunComplete    = "Mark run complete"
@@ -66,6 +70,7 @@ const (
 	auditStepReadRunResources   = "Read run resources"
 	auditStepRecordGrant        = "Record redirect grant"
 	auditStepReleaseGate        = "Release held sandbox"
+	auditStepReserveExtraRoutes = "Reserve extra container routes"
 	auditStepResumeAgent        = "Resume agent"
 	auditStepRevokeToken        = "Revoke Azure DevOps run token"
 	auditStepSelftestExec       = "Run selftest exec"

@@ -11,6 +11,7 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -1794,5 +1795,36 @@ func TestGatewayIdentity_OpenStreamSurvivesTheCut(t *testing.T) {
 	rest, _ := io.ReadAll(br)
 	if !strings.Contains(string(rest), "data: last") {
 		t.Errorf("the open stream did not finish: %q", rest)
+	}
+}
+
+// A permanent cut seen by one holder stops the run's other holders too, though one of them still holds a
+// token short of its refresh point, with no further mint. REVERT PROOF: the warm second holder returns its
+// cached token.
+func TestGatewayIdentity_CutStopsEveryHolder(t *testing.T) {
+	routes := append(gwidRoutes(), GatewayIdentityRoute{Host: gwidOther, Port: 443, PathPrefix: "/v1", ProviderID: "prov-2", Audience: gwidAudience})
+	g := newGwidRig(t, routes, false)
+	first, second := g.p.gatewayHolders[routes[0].holderKey()], g.p.gatewayHolders[routes[1].holderKey()]
+	ctx := context.Background()
+	if _, err := first.current(ctx, g.p); err != nil {
+		t.Fatalf("first holder: %v", err)
+	}
+	g.advance(time.Minute)
+	if _, err := second.current(ctx, g.p); err != nil {
+		t.Fatalf("second holder: %v", err)
+	}
+	g.answerBody(http.StatusForbidden, gwidCutBody)
+	g.advance(4 * time.Minute) // past the first holder's refresh point, short of the second's
+	if _, err := first.current(ctx, g.p); !errors.Is(err, errGatewayAccessCut) {
+		t.Fatalf("first holder after the cut: %v, want the cut", err)
+	}
+	mints := g.mint.hits.Load()
+	for i, h := range []*gatewayTokenHolder{second, first} {
+		if tok, err := h.current(ctx, g.p); !errors.Is(err, errGatewayAccessCut) || tok != "" {
+			t.Errorf("holder %d after the cut: (%q, %v), want the cut and no token", i, tok, err)
+		}
+	}
+	if n := g.mint.hits.Load(); n != mints {
+		t.Errorf("mints rose from %d to %d after the cut", mints, n)
 	}
 }

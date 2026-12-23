@@ -54,7 +54,7 @@ func TestW4CovAADBindsRunRenderingAndVersion(t *testing.T) {
 	}
 }
 
-func TestW4CovSaveRefusesBeforeTouchingPostgres(t *testing.T) {
+func TestW4CovSaveAndSealRefuseBeforeTouchingPostgres(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("no owner", func(t *testing.T) {
@@ -71,7 +71,7 @@ func TestW4CovSaveRefusesBeforeTouchingPostgres(t *testing.T) {
 	t.Run("the owner's key is unavailable", func(t *testing.T) {
 		injected := errors.New("key service down")
 		keys := &w4CovKeys{err: injected}
-		err := New(nil, keys).Save(ctx, w4CovRun, "alice", Record{Token: "a-token"})
+		_, _, err := New(nil, keys).seal(ctx, w4CovRun, "alice", "a-token")
 		if !errors.Is(err, injected) || !strings.Contains(err.Error(), "adorunpat: the owner's key") {
 			t.Fatalf("Save = %v, want the injected error wrapped with context", err)
 		}
@@ -82,7 +82,7 @@ func TestW4CovSaveRefusesBeforeTouchingPostgres(t *testing.T) {
 
 	t.Run("the key cannot seal", func(t *testing.T) {
 		keys := &w4CovKeys{key: []byte("too-short")}
-		err := New(nil, keys).Save(ctx, w4CovRun, "alice", Record{Token: "a-token"})
+		_, _, err := New(nil, keys).seal(ctx, w4CovRun, "alice", "a-token")
 		if err == nil || !strings.Contains(err.Error(), "adorunpat: seal the run's token") {
 			t.Fatalf("Save = %v, want the seal failure", err)
 		}

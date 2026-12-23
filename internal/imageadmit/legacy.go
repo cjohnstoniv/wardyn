@@ -64,7 +64,9 @@ type LegacyReader interface {
 // never read: an SBOM attestation is often several MB, and it must not stop the check of the signature beside
 // it. A blob that is missing or not its digest is kept the same way, as one bad candidate, and a tag manifest
 // that cannot be parsed adds nothing. Only a registry that cannot be read (*Unavailable, a deadline) is
-// returned, unchanged, so the caller can tell an unreachable registry from an unsigned image.
+// returned, unchanged, so the caller can tell an unreachable registry from an unsigned image. Layers named past
+// the bound come back as the layers kept plus an error wrapping ErrIncomplete, so a caller does not take the
+// prefix for the whole.
 func ReadLegacy(ctx context.Context, r LegacyReader, ref Ref, subject string) ([]LegacyLayer, error) {
 	var out []LegacyLayer
 	for _, suffix := range []string{".sig", ".att"} {
@@ -77,7 +79,7 @@ func ReadLegacy(ctx context.Context, r LegacyReader, ref Ref, subject string) ([
 		}
 		for _, d := range m.Layers {
 			if len(out) == MaxCandidatesPerSigner {
-				return out, nil
+				return out, fmt.Errorf("%w: more than %d legacy layers named", ErrIncomplete, MaxCandidatesPerSigner)
 			}
 			if d.Size > MaxBlobBytes {
 				out = append(out, LegacyLayer{Descriptor: d})

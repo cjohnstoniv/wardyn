@@ -240,5 +240,5 @@ func (s *Server) failLocalFolderRun(ctx context.Context, run types.AgentRun, ref
 			mustJSON(map[string]any{"folder": folder, "error": hint})))
 	}
 	s.stopSandboxOrAudit(ctx, run.ID, ref, "run.seed")
-	s.failAndRevoke(ctx, run.ID, types.RunRunning, hint)
+	s.failAndRevokeNeverStarted(ctx, run.ID, types.RunRunning, hint)
 }

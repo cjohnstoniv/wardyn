@@ -477,3 +477,43 @@ func TestCtlSocket_EachEndKeepsItsOwnDeadline(t *testing.T) {
 		t.Fatalf("an idle caller's read = %v, want EOF from the server's %s deadline", err, ctlServerDeadline())
 	}
 }
+
+// A shared login the browser refuses is named once per version of its file, never with its cookies.
+func TestApplyLogins_RefusalNamedOnce(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := os.MkdirAll(agentLoginsDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f := filepath.Join(agentLoginsDir(), "site.example.json")
+	if err := os.WriteFile(f, []byte(`{"cookies":[{"name":"sid","value":"s3cretvalue","domain":"site.example","path":"/"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cdpW, browserR := net.Pipe()
+	browserW, cdpR := net.Pipe()
+	t.Cleanup(func() { _ = cdpW.Close(); _ = browserR.Close(); _ = browserW.Close(); _ = cdpR.Close() })
+	go func() {
+		r := bufio.NewReader(browserR)
+		for {
+			line, err := readNUL(r)
+			if err != nil {
+				return
+			}
+			var m cdpMessage
+			if json.Unmarshal(line, &m) != nil {
+				return
+			}
+			rep, _ := json.Marshal(cdpMessage{ID: m.ID, Error: json.RawMessage(`{"code":-32602,"message":"Invalid cookie fields"}`)})
+			if _, err := browserW.Write(append(rep, 0)); err != nil {
+				return
+			}
+		}
+	}()
+	c := newCDP(cdpW, cdpR)
+	applied, refused := map[string]time.Time{}, map[string]time.Time{}
+	var out strings.Builder
+	applyLogins(c, applied, refused, &out)
+	applyLogins(c, applied, refused, &out)
+	if got := out.String(); strings.Count(got, "site.example.json") != 1 || strings.Contains(got, "s3cretvalue") || len(applied) != 0 {
+		t.Fatalf("two passes over a refused login wrote %q, applied %v; want it named once, without its cookie", got, applied)
+	}
+}

@@ -43,8 +43,8 @@ User=root
 # needs a newsyslog fragment for.
 StandardOutput=journal
 StandardError=journal
-# A failed converge must not wedge the timer; the next tick retries.
-SuccessExitStatus=0
+# A failed converge leaves this unit failed, which does not stop the timer:
+# the next tick starts it again.
 
 [Install]
 WantedBy=multi-user.target

@@ -42,7 +42,7 @@ describe("template field registry", () => {
       expect(new Set(rules.map((r) => r.name)).size).toBe(rules.length);
     }
     expect(TEMPLATE_REQUEST_FIELDS.length).toBeGreaterThanOrEqual(34);
-    expect(TEMPLATE_POLICY_FIELDS).toHaveLength(30);
+    expect(TEMPLATE_POLICY_FIELDS).toHaveLength(31);
   });
 
   it("every carried field names its part and omission meaning; every excluded one its reason", () => {
@@ -75,9 +75,11 @@ describe("template field registry", () => {
 
   it("excludes the secret-bearing, retired and launch-only fields and nothing else", () => {
     expect(TEMPLATE_REQUEST_FIELDS.filter((r) => r.excluded).map((r) => r.name).sort()).toEqual([
+      "client",
       "correlation_id",
       "description",
       "desktop_window",
+      "environment",
       "gpu",
       "inputs",
       "integration_id",

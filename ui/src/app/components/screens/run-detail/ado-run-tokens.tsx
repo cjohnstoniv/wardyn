@@ -12,12 +12,13 @@ import { ADO_PAT } from "../../../lib/ado-pat-copy";
 import { runTokenView } from "../../../lib/ado-pat-display";
 import { useRunAdoTokens } from "../../../lib/hooks/use-run-ado-tokens";
 import { clsx } from "clsx";
+import { Notice } from "../../wardyn/notice";
 
 function Amber({ children }: { children: React.ReactNode }) {
   return (
-    <p role="alert" className="mt-1.5 rounded-md border border-warning/30 bg-warning-subtle px-2 py-1.5 text-xs text-foreground">
+    <Notice tone="warning" compact role="alert" className="mt-1.5">
       {children}
-    </p>
+    </Notice>
   );
 }
 

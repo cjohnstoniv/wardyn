@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/system"
 	"github.com/moby/moby/client"
@@ -347,7 +348,7 @@ func TestManagedFileDirIsNeitherCoveredNorLoosenedAfterStart(t *testing.T) {
 				t.Errorf("the agent's tmpfs at %s covers %s", tgt, managed)
 			}
 		}
-		for _, dir := range recordingChmodDirs(Config{Record: true, RecordingMount: "wardyn-recordings"}) {
+		for _, dir := range recordingChmodDirs(Config{Record: true, RecordingMount: "wardyn-recordings"}, uuid.Nil) {
 			if covers(dir) {
 				t.Errorf("recording setup chmods %s 0777, which covers %s", dir, managed)
 			}
@@ -381,6 +382,8 @@ func TestCreateSandbox_ManagedFilesNeedANonRootUserAndARootOwnedEtc(t *testing.T
 		{name: "another name for uid 0", user: "toor", passwd: passwd, want: rootUser},
 		{name: "name missing from /etc/passwd", user: "ghost", passwd: passwd, want: "neither a number nor a name"},
 		{name: "name with no /etc/passwd", user: "agent", want: "could not be read"},
+		{name: "uid above the runtime's range", user: "2147483648", want: "the highest uid"},
+		{name: "name whose uid is above the runtime's range", user: "big", passwd: "big:x:4294967294:0::/:/bin/sh\n", want: "the highest uid"},
 		{name: "/etc a symlink", user: "1000", etc: &tar.Header{Name: "etc", Typeflag: tar.TypeSymlink, Linkname: "/work/etc", Mode: 0o777}, want: badEtc},
 		{name: "/etc world-writable", user: "1000", etc: &tar.Header{Name: "etc/", Typeflag: tar.TypeDir, Mode: 0o777}, want: badEtc},
 		{name: "/etc group-writable", user: "1000", etc: &tar.Header{Name: "etc/", Typeflag: tar.TypeDir, Mode: 0o775}, want: badEtc},

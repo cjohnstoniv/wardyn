@@ -68,23 +68,29 @@ ENV GOPROXY=${GOPROXY}
 Empty is identical to unset — the go command falls back to `$GOROOT/go.env`
 (`https://proxy.golang.org,direct`) — so this is a no-op on an OSS build.
 
-**3. npm/pnpm builds:** declare these **build-only ARGs** (never persistent ENV —
+**3. npm/pnpm builds:** use **build-only ARGs** (never persistent ENV —
 a runtime proxy ENV would leak into agent runs, whose only egress is wardyn-proxy)
 and apply them before the install. Delete the proxy keys again in the same `RUN`:
 `npm config set` writes them to the image user's `.npmrc`, which would keep a
-credentialed proxy URL in the layer and point in-sandbox npm at it:
+credentialed proxy URL in the layer and point in-sandbox npm at it.
+
+Docker predefines `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` as build args, so a
+`RUN` sees them without a declaration, and it leaves them out of the image history
+only while the Dockerfile does not redeclare them. Declare `NPM_REGISTRY` and leave
+the proxy variables undeclared:
 
 ```dockerfile
 ARG NPM_REGISTRY=
-ARG HTTP_PROXY=
-ARG HTTPS_PROXY=
-ARG NO_PROXY=
 RUN if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi \
  && if [ -n "$HTTP_PROXY" ]; then npm config set proxy "$HTTP_PROXY"; fi \
  && if [ -n "$HTTPS_PROXY" ]; then npm config set https-proxy "$HTTPS_PROXY"; fi \
  && npm install -g <pkg> \
  && npm config delete proxy https-proxy
 ```
+
+> [!NOTE]
+> Wardyn's own Dockerfiles (`deploy/images/`) do not declare `HTTP_PROXY`, `HTTPS_PROXY` or `NO_PROXY` as `ARG`s.
+> They are Docker's predefined build args, which `docker history` leaves out unless a Dockerfile declares them.
 
 **4. Wire the knobs to the build entrypoints.** The Makefile threads
 `NPM_REGISTRY`/`HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`/`GOPROXY` into every
@@ -137,9 +143,14 @@ For a fully **offline / strict-allowlist** mirror that can't reach
 then build offline (the Dockerfile prefers a staged binary over downloading):
 
 ```
-scripts/stage-agent-binary.sh claude-code            # downloads + checksum-verifies to deploy/images/claude-code/claude-bin (gitignored)
+scripts/stage-agent-binary.sh claude-code <version>  # downloads to deploy/images/claude-code/claude-bin (gitignored) and checks the manifest's sha256
 make agent-images-core CLAUDE_INSTALL=native
 ```
+
+The script takes the checksum from the manifest it fetches from the same host in the same run, so it
+catches a corrupt download, not a substituted one; it does not use the `CLAUDE_MANIFEST_SHA256` pin. With no version it
+resolves the floating `stable` channel, so name an exact `<version>` for a reproducible stage. The build
+installs a staged binary after an architecture check only and does not check its digest again.
 
 The script stages the binary for **this host's** architecture. To stage the other one, for
 example the arm64 binary from an amd64 build host, pass `--arch amd64|arm64` or set

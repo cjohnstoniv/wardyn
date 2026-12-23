@@ -114,19 +114,14 @@ func TestSetupStatus_HasRunsReadsOneRow(t *testing.T) {
 func TestSetupStatus_HostSweepIsMemoized(t *testing.T) {
 	var calls atomic.Int64
 	swept := make(chan struct{}, 4)
-	realDetect := hostProxyDetect
-	hostProxyDetect = func() setup.HostProxyDetection {
+	detect := func() setup.HostProxyDetection {
 		calls.Add(1)
 		swept <- struct{}{}
 		return setup.HostProxyDetection{}
 	}
-	t.Cleanup(func() {
-		hostProxyDetect = realDetect
-		hostProxyCacheReset()
-	})
-	hostProxyCacheReset()
 
 	srv := New(baseTestConfig(newHarness(t), &setupStatusCostStore{}))
+	srv.hostProxy.detect = detect
 	// The sweep is now taken OFF the request goroutine (see the non-blocking
 	// pin below), so the first poll only STARTS it. Wait for it to land before
 	// polling again, or the second poll would find the memo still empty and
@@ -139,7 +134,7 @@ func TestSetupStatus_HostSweepIsMemoized(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the first poll never started a host-proxy sweep")
 	}
-	waitHostProxyMemo(t)
+	waitHostProxyMemo(t, srv)
 
 	if w := do(t, srv, http.MethodGet, "/api/v1/setup/status", adminToken, ""); w.Code != http.StatusOK {
 		t.Fatalf("poll 1: code = %d; body=%s", w.Code, w.Body.String())
@@ -150,15 +145,15 @@ func TestSetupStatus_HostSweepIsMemoized(t *testing.T) {
 }
 
 // waitHostProxyMemo blocks until a started sweep has STORED its answer — the
-// moment the memo turns fresh. Reading hostProxyAt under its own mutex is the
+// moment the memo turns fresh. Reading the memo's at under its own mutex is the
 // honest wait; sleeping a guessed interval is how this test would flake.
-func waitHostProxyMemo(t *testing.T) {
+func waitHostProxyMemo(t *testing.T, srv *Server) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		hostProxyMu.Lock()
-		fresh := !hostProxyAt.IsZero()
-		hostProxyMu.Unlock()
+		srv.hostProxy.mu.Lock()
+		fresh := !srv.hostProxy.at.IsZero()
+		srv.hostProxy.mu.Unlock()
 		if fresh {
 			return
 		}
@@ -184,18 +179,13 @@ func waitHostProxyMemo(t *testing.T) {
 // handler does not wait for the sweep", not a latency budget.
 func TestSetupStatus_HostSweepNeverBlocksThePoll(t *testing.T) {
 	const sweep = 2 * time.Second
-	realDetect := hostProxyDetect
-	hostProxyDetect = func() setup.HostProxyDetection {
+	detect := func() setup.HostProxyDetection {
 		time.Sleep(sweep)
 		return setup.HostProxyDetection{}
 	}
-	t.Cleanup(func() {
-		hostProxyDetect = realDetect
-		hostProxyCacheReset()
-	})
-	hostProxyCacheReset()
 
 	srv := New(baseTestConfig(newHarness(t), &setupStatusCostStore{}))
+	srv.hostProxy.detect = detect
 	start := time.Now()
 	if w := do(t, srv, http.MethodGet, "/api/v1/setup/status", adminToken, ""); w.Code != http.StatusOK {
 		t.Fatalf("setup/status: code = %d; body=%s", w.Code, w.Body.String())
@@ -213,29 +203,25 @@ func TestSetupStatus_HostSweepNeverBlocksThePoll(t *testing.T) {
 // operator asked for on purpose. Each is a state the memo can be left in, and
 // none of them may leave it blind for the life of the process.
 
-// blockingHostProxyDetect installs a detector that counts its calls and blocks
-// until the returned release func is called (or the test ends). It returns the
-// counter and the release.
-func blockingHostProxyDetect(t *testing.T) (*atomic.Int64, chan struct{}) {
+// blockingHostProxyDetect installs a detector on srv that counts its calls and
+// blocks until the returned release func is called (or the test ends). It
+// returns the counter and the release.
+func blockingHostProxyDetect(t *testing.T, srv *Server) (*atomic.Int64, chan struct{}) {
 	t.Helper()
 	var calls atomic.Int64
 	gate := make(chan struct{})
-	real := hostProxyDetect
-	hostProxyDetect = func() setup.HostProxyDetection {
+	srv.hostProxy.detect = func() setup.HostProxyDetection {
 		calls.Add(1)
 		<-gate
 		return setup.HostProxyDetection{}
 	}
 	t.Cleanup(func() {
-		hostProxyDetect = real
 		select {
 		case <-gate:
 		default:
 			close(gate)
 		}
-		hostProxyCacheReset()
 	})
-	hostProxyCacheReset()
 	return &calls, gate
 }
 
@@ -253,23 +239,23 @@ func waitHostProxyCalls(t *testing.T, calls *atomic.Int64, n int64, why string) 
 }
 
 // TestHostProxy_ResetWhileSweepingLetsTheNextPollReDetect is the pin for the one
-// thing hostProxyCacheReset promises: "the next caller re-detects".
+// thing the memo reset promises: "the next caller re-detects".
 //
 // It did not, while a sweep was in flight — the reset dropped the memo but left
-// hostProxySweeping set, so startHostProxySweepLocked early-returned on a flag
+// sweeping flag set, so starting a sweep early-returned on a flag
 // whose goroutine belonged to a memo that no longer existed, and nothing ever
 // swept again. The lane's own memo test failed on exactly this whenever a
 // neighbouring test had left a real 6s WSL sweep running.
 func TestHostProxy_ResetWhileSweepingLetsTheNextPollReDetect(t *testing.T) {
-	calls, gate := blockingHostProxyDetect(t)
 	srv := New(baseTestConfig(newHarness(t), &setupStatusCostStore{}))
+	calls, gate := blockingHostProxyDetect(t, srv)
 
 	if w := do(t, srv, http.MethodGet, "/api/v1/setup/status", adminToken, ""); w.Code != http.StatusOK {
 		t.Fatalf("first poll: code = %d", w.Code)
 	}
 	waitHostProxyCalls(t, calls, 1, "the first poll must start a sweep")
 
-	hostProxyCacheReset() // taken WHILE the first sweep is still blocked in detect()
+	srv.hostProxy.reset() // taken WHILE the first sweep is still blocked in detect()
 
 	if w := do(t, srv, http.MethodGet, "/api/v1/setup/status", adminToken, ""); w.Code != http.StatusOK {
 		t.Fatalf("second poll: code = %d", w.Code)
@@ -287,11 +273,9 @@ func TestHostProxy_ResetWhileSweepingLetsTheNextPollReDetect(t *testing.T) {
 // silent and confidently wrong, forever. The deadline must retire it and let the
 // next poll try again.
 func TestHostProxy_HangingSweepIsAbandonedAndRetried(t *testing.T) {
-	realDeadline := setHostProxySweepDeadline(50 * time.Millisecond)
-	t.Cleanup(func() { setHostProxySweepDeadline(realDeadline) })
-
-	calls, gate := blockingHostProxyDetect(t)
 	srv := New(baseTestConfig(newHarness(t), &setupStatusCostStore{}))
+	srv.hostProxy.setSweepDeadline(50 * time.Millisecond)
+	calls, gate := blockingHostProxyDetect(t, srv)
 
 	start := time.Now()
 	if w := do(t, srv, http.MethodGet, "/api/v1/setup/status", adminToken, ""); w.Code != http.StatusOK {
@@ -322,20 +306,15 @@ func TestHostProxy_HangingSweepIsAbandonedAndRetried(t *testing.T) {
 // panic strands the flag and the memo is blind for the life of the process.
 func TestHostProxy_SweepPanicIsContainedAndReleasesTheFlag(t *testing.T) {
 	var calls atomic.Int64
-	real := hostProxyDetect
-	hostProxyDetect = func() setup.HostProxyDetection {
+	detect := func() setup.HostProxyDetection {
 		if calls.Add(1) == 1 {
 			panic("host proxy detector blew up")
 		}
 		return setup.HostProxyDetection{}
 	}
-	t.Cleanup(func() {
-		hostProxyDetect = real
-		hostProxyCacheReset()
-	})
-	hostProxyCacheReset()
 
 	srv := New(baseTestConfig(newHarness(t), &setupStatusCostStore{}))
+	srv.hostProxy.detect = detect
 	if w := do(t, srv, http.MethodGet, "/api/v1/setup/status", adminToken, ""); w.Code != http.StatusOK {
 		t.Fatalf("poll over a panicking sweep: code = %d", w.Code)
 	}
@@ -370,10 +349,8 @@ func TestHostProxy_SeededInstallResolvesOnTheFirstRead(t *testing.T) {
 	if !setup.HostProxySeeded() {
 		t.Fatal("test setup: the seed env did not take")
 	}
-	hostProxyCacheReset()
-	t.Cleanup(hostProxyCacheReset)
-
-	got := cachedHostProxy()
+	var memo hostProxyMemo
+	got := memo.cached()
 	if got.HTTPProxy == nil || got.HTTPProxy.Value != seed.HTTPProxy.Value {
 		t.Fatalf("first read of a SEEDED install = %+v, want the seeded proxy resolved in line", got.HTTPProxy)
 	}
@@ -386,20 +363,15 @@ func TestHostProxy_SeededInstallResolvesOnTheFirstRead(t *testing.T) {
 // host on demand.
 func TestSetupStatus_RecheckForcesAReDetectForOperatorsOnly(t *testing.T) {
 	var calls atomic.Int64
-	real := hostProxyDetect
-	hostProxyDetect = func() setup.HostProxyDetection {
+	detect := func() setup.HostProxyDetection {
 		calls.Add(1)
 		return setup.HostProxyDetection{}
 	}
-	t.Cleanup(func() {
-		hostProxyDetect = real
-		hostProxyCacheReset()
-	})
-	hostProxyCacheReset()
 
 	srv := New(baseTestConfig(newHarness(t), &setupStatusCostStore{}))
+	srv.hostProxy.detect = detect
 	do(t, srv, http.MethodGet, "/api/v1/setup/status", adminToken, "")
-	waitHostProxyMemo(t)
+	waitHostProxyMemo(t, srv)
 	if n := calls.Load(); n != 1 {
 		t.Fatalf("warm-up left calls = %d, want 1", n)
 	}
@@ -449,23 +421,18 @@ func hostProxyDetection(value string) setup.HostProxyDetection {
 // waits a bounded moment for the sweep it started.
 func TestSetupStatus_RecheckAnswersWithTheFreshValue(t *testing.T) {
 	var calls atomic.Int64
-	real := hostProxyDetect
-	hostProxyDetect = func() setup.HostProxyDetection {
+	detect := func() setup.HostProxyDetection {
 		if calls.Add(1) == 1 {
 			return hostProxyDetection("http://old.proxy:3128")
 		}
 		time.Sleep(300 * time.Millisecond)
 		return hostProxyDetection("http://new.proxy:3128")
 	}
-	t.Cleanup(func() {
-		hostProxyDetect = real
-		hostProxyCacheReset()
-	})
-	hostProxyCacheReset()
 
 	srv := New(baseTestConfig(newHarness(t), &setupStatusCostStore{}))
+	srv.hostProxy.detect = detect
 	do(t, srv, http.MethodGet, "/api/v1/setup/status", adminToken, "")
-	waitHostProxyMemo(t)
+	waitHostProxyMemo(t, srv)
 
 	w := do(t, srv, http.MethodGet, "/api/v1/setup/status?recheck=1", adminToken, "")
 	if got := hostProxyValue(t, w.Body.String()); got != "http://new.proxy:3128" {
@@ -480,24 +447,19 @@ func TestSetupStatus_RecheckAnswersWithTheFreshValue(t *testing.T) {
 func TestSetupStatus_RecheckStillAnswersWhenTheSweepIsSlow(t *testing.T) {
 	var calls atomic.Int64
 	gate := make(chan struct{})
-	real := hostProxyDetect
-	hostProxyDetect = func() setup.HostProxyDetection {
+	detect := func() setup.HostProxyDetection {
 		if calls.Add(1) == 1 {
 			return hostProxyDetection("http://old.proxy:3128")
 		}
 		<-gate
 		return hostProxyDetection("http://new.proxy:3128")
 	}
-	t.Cleanup(func() {
-		close(gate)
-		hostProxyDetect = real
-		hostProxyCacheReset()
-	})
-	hostProxyCacheReset()
+	t.Cleanup(func() { close(gate) })
 
 	srv := New(baseTestConfig(newHarness(t), &setupStatusCostStore{}))
+	srv.hostProxy.detect = detect
 	do(t, srv, http.MethodGet, "/api/v1/setup/status", adminToken, "")
-	waitHostProxyMemo(t)
+	waitHostProxyMemo(t, srv)
 
 	start := time.Now()
 	w := do(t, srv, http.MethodGet, "/api/v1/setup/status?recheck=1", adminToken, "")
@@ -519,20 +481,15 @@ func TestSetupStatus_RecheckStillAnswersWhenTheSweepIsSlow(t *testing.T) {
 // to unstick a wedged sweep and is a bound.
 func TestSetupStatus_RecheckIsBoundedToOnePerSweepDeadline(t *testing.T) {
 	var calls atomic.Int64
-	real := hostProxyDetect
-	hostProxyDetect = func() setup.HostProxyDetection {
+	detect := func() setup.HostProxyDetection {
 		calls.Add(1)
 		return setup.HostProxyDetection{}
 	}
-	t.Cleanup(func() {
-		hostProxyDetect = real
-		hostProxyCacheReset()
-	})
-	hostProxyCacheReset()
 
 	srv := New(baseTestConfig(newHarness(t), &setupStatusCostStore{}))
+	srv.hostProxy.detect = detect
 	do(t, srv, http.MethodGet, "/api/v1/setup/status", adminToken, "")
-	waitHostProxyMemo(t)
+	waitHostProxyMemo(t, srv)
 	if n := calls.Load(); n != 1 {
 		t.Fatalf("warm-up left calls = %d, want 1", n)
 	}

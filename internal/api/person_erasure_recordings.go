@@ -24,7 +24,10 @@ import (
 // sweep that deletes a kept run during the pass leaves a tombstone naming the
 // person, and tombstoned_runs counts the tombstones actually blanked. The runs
 // are marked erased first (MarkRunRecordingsErased), so a retention batch in
-// flight is waited out and a later one writes no creator.
+// flight is waited out. Until the recording store's deletion succeeds, the
+// mark keeps a later batch writing the creator, so a retry after a failed
+// deletion still finds the run; the blank records the deletion done, and a
+// later batch then writes no creator.
 func (s *Server) eraseRecordingsOf(ctx context.Context, person string) (any, error) {
 	pe, err := s.personErasureStore()
 	if err != nil {
@@ -55,8 +58,9 @@ func (s *Server) eraseRecordingsOf(ctx context.Context, person string) (any, err
 	}
 	all := slices.Concat(ids, deleted)
 	if retained != nil {
-		// First, so a retention batch deleting one of these runs either commits before the blank below reads its
-		// tombstone, or, later, writes the tombstone with no creator.
+		// First, so a retention batch deleting one of these runs commits before the blank below reads its tombstone,
+		// or keeps the creator while the deletion is owed (a failed pass returns before the blank, and a retry finds
+		// the run), or, after the blank, writes the tombstone with no creator.
 		if err := retained.MarkRunRecordingsErased(ctx, all); err != nil {
 			return nil, err
 		}

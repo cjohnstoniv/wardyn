@@ -225,7 +225,7 @@ describe("HarnessSetup", () => {
       const run = within(screen.getByRole("radiogroup", { name: NR_TOOLS.DEFAULT_LABEL })).getByRole("radio", { name: NR_TOOLS.EFFECT_ALLOW });
       expect((run as HTMLInputElement).disabled).toBe(true);
       expect(screen.getByText("Your policy asks first for tools with no rule. A run can only be stricter.")).toBeTruthy();
-      expect((screen.getByRole("radio", { name: NR_TOOLS.EFFECT_HOLD }) as HTMLInputElement).checked).toBe(true);
+      expect(screen.getByRole("radio", { name: NR_TOOLS.EFFECT_HOLD })).toBeChecked();
       expect(screen.getByText(NR_TOOLS.DEFAULT_HELP_GATED)).toBeTruthy();
     });
 
@@ -241,7 +241,7 @@ describe("HarnessSetup", () => {
 
     it("sends a stricter default, and Run it as no default at all", async () => {
       show([CLAUDE_UNGATED], { tools: [{ id: "claude-code", kind: "harness", default_effect: "hold" }] });
-      expect((screen.getByRole("radio", { name: NR_TOOLS.EFFECT_HOLD }) as HTMLInputElement).checked).toBe(true);
+      expect(screen.getByRole("radio", { name: NR_TOOLS.EFFECT_HOLD })).toBeChecked();
       await userEvent.click(screen.getByRole("radio", { name: NR_TOOLS.EFFECT_DENY }));
       expect(draft().tools[0]).toMatchObject({ default_effect: "deny" });
       await userEvent.click(screen.getByRole("radio", { name: NR_TOOLS.EFFECT_ALLOW }));
@@ -271,7 +271,7 @@ describe("HarnessSetup", () => {
       h.answered = false;
       show([{ ...CLAUDE_UNGATED, default: { ...CLAUDE_UNGATED.default, effective: "hold" } }], { tools: [{ id: "claude-code", kind: "harness", default_effect: "hold" }] });
       await userEvent.click(screen.getByRole("radio", { name: NR_TOOLS.EFFECT_ALLOW }));
-      expect((screen.getByRole("radio", { name: NR_TOOLS.EFFECT_ALLOW }) as HTMLInputElement).checked).toBe(true);
+      expect(screen.getByRole("radio", { name: NR_TOOLS.EFFECT_ALLOW })).toBeChecked();
     });
 
     it("adds a personal rule and removes it", async () => {
@@ -301,7 +301,7 @@ describe("HarnessSetup", () => {
       show([CODEX], BOTH);
       expect(screen.getByText(NR_TOOLS.CODEX_NOTE)).toBeTruthy();
       const group = within(screen.getByRole("radiogroup", { name: NR_TOOLS.DEFAULT_LABEL }));
-      expect((group.getByRole("radio", { name: NR_TOOLS.EFFECT_ALLOW }) as HTMLInputElement).checked).toBe(true);
+      expect(group.getByRole("radio", { name: NR_TOOLS.EFFECT_ALLOW })).toBeChecked();
       expect((group.getByRole("radio", { name: NR_TOOLS.EFFECT_HOLD }) as HTMLInputElement).disabled).toBe(true);
       expect((group.getByRole("radio", { name: NR_TOOLS.EFFECT_DENY }) as HTMLInputElement).disabled).toBe(true);
       expect(screen.getByText("Codex CLI can't pause a tool call for approval.")).toBeTruthy();

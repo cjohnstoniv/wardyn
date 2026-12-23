@@ -25,10 +25,8 @@ import {
   Loader2,
   Radio,
   RotateCw,
-  ShieldAlert,
   ShieldCheck,
   Square,
-  TriangleAlert,
 } from "lucide-react";
 import type { ConfinementClass, Workspace, WorkspaceProfile } from "../../../lib/types";
 import { useConsoleMode } from "../../wardyn/console-view";
@@ -58,6 +56,7 @@ import { AttachTerminal } from "../../attach-terminal";
 import { LiveApprovals } from "../../wardyn/live-approvals";
 import { strongestAvailable } from "../../wardyn/default-confinement";
 import { CC_META } from "../../wardyn/cc-meta";
+import { Notice } from "../../wardyn/notice";
 import { SectionLabel } from "../../wardyn/primitives";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
@@ -195,31 +194,20 @@ export function RecordPane({
       {/* 503 record_no_runner: honest no-runner path. Any other 503 is a read that
           failed just now, and 422 a refusal: both in the server's own words. */}
       {noRunner && (
-        <div
-          className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2.5 text-xs text-warning"
-          data-testid="record-no-runner"
-        >
-          <TriangleAlert className="mt-0.5 size-4 shrink-0" />
-          <p>
-            Recording or replaying needs a runner (this control plane runs{" "}
-            <span className="font-mono">-runner none</span>).
-          </p>
-        </div>
+        <Notice tone="warning" compact data-testid="record-no-runner">
+          Recording or replaying needs a runner (this control plane runs{" "}
+          <span className="font-mono">-runner none</span>).
+        </Notice>
       )}
       {(notice?.status === 422 || (notice?.status === 503 && !noRunner)) && (
-        <div
-          className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2.5 text-xs text-warning"
-          data-testid="record-refused"
-        >
-          <TriangleAlert className="mt-0.5 size-4 shrink-0" />
-          <p>{notice.detail}</p>
-        </div>
+        <Notice tone="warning" compact data-testid="record-refused">
+          {notice.detail}
+        </Notice>
       )}
       {notice?.status === 400 && (
-        <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2.5 text-xs text-warning">
-          <TriangleAlert className="mt-0.5 size-4 shrink-0" />
-          <p>{notice.detail || "Give the session a name (letters/digits) — e.g. “build & test”."}</p>
-        </div>
+        <Notice tone="warning" compact>
+          {notice.detail || "Give the session a name (letters/digits) — e.g. “build & test”."}
+        </Notice>
       )}
       {notice?.status === 409 && (
         <p className="text-xs text-muted-foreground">
@@ -230,17 +218,13 @@ export function RecordPane({
           weak confinement; the masking caveat) — the server's own caveats
           about THIS session, never silently dropped. */}
       {launch?.warnings && launch.warnings.length > 0 && (
-        <div
-          className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2.5 text-xs text-warning"
-          data-testid="record-launch-warnings"
-        >
-          <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+        <Notice tone="warning" compact data-testid="record-launch-warnings">
           <ul className="list-disc space-y-1 pl-4">
             {launch.warnings.map((w, i) => (
               <li key={i}>{w}</li>
             ))}
           </ul>
-        </div>
+        </Notice>
       )}
 
       {cleanReplay && (
@@ -384,29 +368,22 @@ function OpenEgressBanner({ tier }: { tier: string }) {
   const weakest = tier === "CC1";
   const cc1 = CC_META.CC1;
   return (
-    <div
-      className={
-        weakest
-          ? "flex items-start gap-2 rounded-lg border border-danger/40 bg-danger-subtle px-3 py-2.5 text-xs text-danger"
-          : "flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2.5 text-xs text-warning"
-      }
+    <Notice
+      tone={weakest ? "danger" : "warning"}
       data-testid="record-open-egress-banner"
+      title={
+        weakest
+          ? `Open recording on ${cc1.label} — the weakest barrier, with egress unrestricted.`
+          : "Open recording — egress unrestricted while it learns."
+      }
     >
-      <ShieldAlert className="mt-0.5 size-4 shrink-0" />
-      <div className="space-y-1">
-        <p className="font-medium">
-          {weakest
-            ? `Open recording on ${cc1.label} — the weakest barrier, with egress unrestricted.`
-            : "Open recording — egress unrestricted while it learns."}
-        </p>
-        <p className="leading-snug">
-          To learn what a task really uses, this sandbox allows ALL egress — a task that misbehaves
-          could send anything it can read out during the recording window.
-          {weakest ? ` And on this host it runs under ${cc1.label}: ${cc1.metaphor}` : ""} Only record
-          tasks you trust — replaying confined afterward re-runs them at least privilege.
-        </p>
-      </div>
-    </div>
+      <p className="leading-snug">
+        To learn what a task really uses, this sandbox allows ALL egress — a task that misbehaves
+        could send anything it can read out during the recording window.
+        {weakest ? ` And on this host it runs under ${cc1.label}: ${cc1.metaphor}` : ""} Only record
+        tasks you trust — replaying confined afterward re-runs them at least privilege.
+      </p>
+    </Notice>
   );
 }
 

@@ -4,7 +4,7 @@
  */
 
 // #1197 D2 — the Runs landing page, rewritten (design.md, the owner-approved
-// packet at wardyn-archive/mock-08/home-runs-1197-packet.html): one calm
+// home-runs packet): one calm
 // page, a composer, a filter bar that lives in the URL, and sections ordered
 // need-then-time (H-1/H-6) instead of a Board/Table density switch over every
 // run at once. The row anatomy, colour/glyph rule and the server's own

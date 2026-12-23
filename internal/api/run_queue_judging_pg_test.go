@@ -25,8 +25,8 @@ import (
 // limits and usage, and the runner a kept drive names. A create's own reads and a start's carry no pass and are
 // not counted.
 type passRunnerReads struct {
-	store.PG
-	n *atomic.Int64
+	PG store.PG
+	n  *atomic.Int64
 }
 
 func (s passRunnerReads) count(ctx context.Context) {
@@ -86,7 +86,7 @@ func TestPG_OnePersonsWaitingRunsCostAPassOneReadingOfTheRunners(t *testing.T) {
 	e.srv.cfg.DefaultPolicy.MinConfinementClass = types.CC1 // the Fence runs below ask for less than the environment's Wall floor
 	e.runner.execFacts["beta"] = runner.TargetFacts{Classes: []types.ConfinementClass{types.CC1}}
 	reads := &atomic.Int64{}
-	e.srv.cfg.Store = passRunnerReads{PG: e.pg, n: reads}
+	e.srv.cfg.Store = overPG(passRunnerReads{PG: e.pg, n: reads})
 	p := e.cappedPool("Shared", 2*queueMaxPerOwner)
 	e.addExecutors(p.ID, "beta")
 	p = e.reread(p)
@@ -137,7 +137,7 @@ func TestPG_KeptDriveWaitingRunsCostAPassOneReadingOfTheirRunner(t *testing.T) {
 	e.srv.cfg.DefaultPolicy.MinConfinementClass = types.CC1
 	e.runner.execFacts["beta"] = runner.TargetFacts{Classes: []types.ConfinementClass{types.CC1}}
 	reads := &atomic.Int64{}
-	e.srv.cfg.Store = passRunnerReads{PG: e.pg, n: reads}
+	e.srv.cfg.Store = overPG(passRunnerReads{PG: e.pg, n: reads})
 	p := e.cappedPool("Shared", 2*queueMaxPerOwner)
 	e.addExecutors(p.ID, "beta")
 	kept := e.orgRunner()

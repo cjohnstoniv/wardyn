@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -195,6 +197,48 @@ func TestResolveADOOwnPAT_NotAdded(t *testing.T) {
 	f := newOwnPATRun(t)
 	wantRefused(t, f.resolve(t, capSub, "dev.azure.com", ""), http.StatusForbidden, reasonADOOwnPATNotAdded)
 }
+
+// A store that cannot answer is a retryable 503 with no token; a store that refuses the read stays definitive, and an
+// absent token keeps its own reason.
+func TestResolveADOOwnPAT_StoreOutageIsRetryable(t *testing.T) {
+	f := newOwnPATRun(t)
+	f.token(t, ownPATToken, "contoso", f.now.Add(30*24*time.Hour))
+	inner := f.srv.cfg.Secrets
+	for name, tc := range map[string]struct {
+		err    error
+		status int
+		reason string
+	}{
+		"unavailable": {fmt.Errorf("vault GET wardyn/data/x: 503 sealed: %w", secretstore.ErrUnavailable), http.StatusServiceUnavailable, reasonSinkStoreUnavailable},
+		"refused":     {errors.New("vault GET wardyn/data/x: 403: permission denied"), http.StatusForbidden, string(ADOEntraFailureStoreRefused)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f.srv.cfg.Secrets = failingGetSecrets{Store: inner, err: tc.err}
+			w := f.resolve(t, capSub, "dev.azure.com", "")
+			wantRefused(t, w, tc.status, tc.reason)
+			if strings.Contains(w.Body.String(), ownPATToken) {
+				t.Errorf("the refusal carries the token: %s", w.Body)
+			}
+		})
+	}
+	f.srv.cfg.Secrets = inner
+	if err := inner.For(capSub).Delete(context.Background(), adoOwnPATSecretName(ownPATRowID)); err != nil {
+		t.Fatal(err)
+	}
+	wantRefused(t, f.resolve(t, capSub, "dev.azure.com", ""), http.StatusForbidden, reasonADOOwnPATNotAdded)
+}
+
+// failingGetSecrets answers every Get with err.
+type failingGetSecrets struct {
+	secretstore.Store
+	err error
+}
+
+func (h failingGetSecrets) For(owner string) secretstore.Store {
+	return failingGetSecrets{Store: h.Store.For(owner), err: h.err}
+}
+
+func (h failingGetSecrets) Get(context.Context, string) ([]byte, error) { return nil, h.err }
 
 // SECURITY: an admin who switches the row away from own_pat mid-run stops the
 // token being injected.

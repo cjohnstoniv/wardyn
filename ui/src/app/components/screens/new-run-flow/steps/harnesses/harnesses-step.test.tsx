@@ -17,6 +17,7 @@ import { NewRunDraftProvider, useNewRunDispatch, useNewRunDraft } from "../../ne
 import type { NewRunOrigin, RunIntent } from "../../draft/run-intent";
 import { HarnessesStep } from "./harnesses-step";
 import type { Roster } from "./roster";
+import { RUN_MODE } from "../../../../wardyn/copy";
 
 const ROSTER: Roster = { harnesses: SCENARIO_HARNESSES.full, sets: SCENARIO_HARNESS_SETS.full };
 const CODEX_ROW = ROSTER.harnesses[1];
@@ -264,7 +265,7 @@ describe("Harnesses step: while the roster loads", () => {
     );
   }
 
-  it.each([["Interactive", INTERACTIVE], ["Autonomous", AUTONOMOUS]])("%s: a loading line, no Add button, no 'can continue without one'", async (_n, intent) => {
+  it.each([[RUN_MODE.interactive.label, INTERACTIVE], ["Autonomous", AUTONOMOUS]])("%s: a loading line, no Add button, no 'can continue without one'", async (_n, intent) => {
     showPending(intent);
     expect(await screen.findByText(NR_HARNESSES.LOADING)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: NR_HARNESSES.ADD_HARNESS })).not.toBeInTheDocument();

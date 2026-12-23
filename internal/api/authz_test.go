@@ -424,6 +424,9 @@ var routeMatrix = map[string]classifiedRoute{
 	"GET /api/v1/sources":      {class: classAdmin},
 	"GET /api/v1/sources/{id}": {class: classAdmin},
 	"GET /api/v1/base-images":  {class: classSecurity}, // prewrapped rows only for the security tier (final §3)
+	// The count the console shows before Local MCP servers is saved as Off. It names organisation templates, so it
+	// is GET /site-config's tier.
+	"GET /api/v1/site-config/local-mcp-usage": {class: classAdmin},
 	// RECORD, by that same criterion. It reads like an egress-decision sibling
 	// (it is how the hosts promote-egress promotes get observed) and was
 	// classified with them, but it LAUNCHES an interactive sandbox rather than
@@ -498,6 +501,7 @@ var routeMatrix = map[string]classifiedRoute{
 	// The service grant's secret and removal routes, and the clean-up retry: operatorOnly beside the provider
 	// routes (provider_service_grant_routes.go).
 	"PUT /api/v1/model-providers/{id}/service-grant/secret":           {class: classAdmin},
+	"POST /api/v1/model-providers/{id}/service-grant/key":             {class: classAdmin},
 	"DELETE /api/v1/model-providers/{id}/service-grant/secret":        {class: classAdmin},
 	"POST /api/v1/model-providers/{id}/service-grant/secret/promote":  {class: classAdmin},
 	"DELETE /api/v1/model-providers/{id}/service-grant/secret/staged": {class: classAdmin},
@@ -574,6 +578,8 @@ var routeMatrix = map[string]classifiedRoute{
 	"POST /api/v1/people":                    {class: classSecurity},
 	"POST /api/v1/people/{principal}/tokens": {class: classSecurity},
 	"GET /api/v1/people/{principal}/tokens":  {class: classSecurity},
+	// Revoking every token of one person only subtracts reach, as DELETE /tokens/{id} does.
+	"POST /api/v1/people/{principal}/tokens/revoke": {class: classSecurity},
 	// 0.9 invitations (#1508): the admin half is the security tier, the claim the signed-in person's.
 	"POST /api/v1/people/{principal}/invitations": {class: classSecurity},
 	"GET /api/v1/people/{principal}/invitations":  {class: classSecurity},
@@ -899,6 +905,9 @@ var routeMatrix = map[string]classifiedRoute{
 	"POST /api/v1/me/service-identities/{name}/tokens":        {class: classMember},
 	"GET /api/v1/me/service-identities/{name}/tokens":         {class: classMember},
 	"DELETE /api/v1/me/service-identities/{name}/tokens/{id}": {class: classMember},
+	// A service identity's co-sponsors: the security tier adds and removes them.
+	"POST /api/v1/service-identities/{name}/sponsors":               {class: classSecurity},
+	"DELETE /api/v1/service-identities/{name}/sponsors/{principal}": {class: classSecurity},
 	// Inbound federation: the sponsor's view, veto and confirm of an identity's trusts (#3787).
 	"GET /api/v1/me/service-identities/{name}/inbound-trusts":               {class: classMember},
 	"DELETE /api/v1/me/service-identities/{name}/inbound-trusts/{id}":       {class: classMember},
@@ -982,9 +991,13 @@ var routeMatrix = map[string]classifiedRoute{
 	"DELETE /api/v1/model-providers/{id}/credential": {class: classMember},
 	// Each person's own sign-in for a provider (MP-13): who may sign in to a
 	// given provider is provider_signin_test.go's job.
-	"POST /api/v1/model-providers/{id}/sign-in": {class: classMember},
-	"PUT /api/v1/model-providers/{id}/sign-in":  {class: classMember},
-	"POST /api/v1/components/{id}/sign-in":      {class: classMember},
+	"POST /api/v1/model-providers/{id}/sign-in":        {class: classMember},
+	"GET /api/v1/model-providers/{id}/sign-in":         {class: classMember},
+	"POST /api/v1/model-providers/{id}/sign-in/choice": {class: classMember},
+	"PUT /api/v1/model-providers/{id}/sign-in":         {class: classMember},
+	"POST /api/v1/components/{id}/sign-in":             {class: classMember},
+	"GET /api/v1/components/{id}/sign-in":              {class: classMember},
+	"POST /api/v1/components/{id}/sign-in/choice":      {class: classMember},
 
 	// The workspace READS stay member-class: an operator-owned workspace — every
 	// pre-0048 row — is readable by any authenticated caller exactly as before.
@@ -1094,6 +1107,7 @@ var routeMatrix = map[string]classifiedRoute{
 	// rows required so chi.Walk's discovery of BOTH registrations stays pinned.
 	"POST /api/v1/runs/{id}/attach/ticket": {class: classOwner, entity: entityRun, ownerTier: tierEntry},
 	"POST /api/v1/runs/{id}/kill":          {class: classOwner, entity: entityRun, ownerTier: tierSecurity},
+	"POST /api/v1/runs/{id}/children":      {class: classOwner, entity: entityRun, ownerTier: tierEntry},
 	// A run's MCP servers that start from a command (run_mcp_sandbox_routes.go): the list and the Stop as the
 	// kill (a security admin too), the Restart as revive (the owner or a super admin).
 	"GET /api/v1/runs/{id}/mcp-servers":                {class: classOwner, entity: entityRun, ownerTier: tierSecurity},
@@ -1221,9 +1235,14 @@ var routeMatrix = map[string]classifiedRoute{
 	"POST /api/v1/internal/desktop-signin/check":           {class: classInternal},
 	"POST /api/v1/internal/gateway-identity":               {class: classInternal},
 	"POST /api/v1/internal/decisions":                      {class: classInternal},
+	"POST /api/v1/internal/egress/reserve":                 {class: classInternal},
 	"POST /api/v1/internal/otlp/v1/traces":                 {class: classInternal},
 	"POST /api/v1/internal/activity":                       {class: classInternal},
 	"POST /api/v1/internal/proxy/loaded":                   {class: classInternal},
+	"POST /api/v1/internal/mcp/tool-digests":               {class: classInternal}, // a run proxy's first-seen MCP tool digests, on its run token
+	"POST /api/v1/internal/runs/children":                  {class: classInternal},
+	"GET /api/v1/internal/runs/children/{id}":              {class: classInternal},
+	"POST /api/v1/internal/runs/children/{id}/kill":        {class: classInternal},
 	"POST /api/v1/internal/groundtruth":                    {class: classInternal},
 	"POST /api/v1/internal/guest-sensor":                   {class: classInternal},
 	"POST /api/v1/internal/guest-sensor/silence":           {class: classInternal},
@@ -1315,16 +1334,18 @@ func assertNotBlocked(t *testing.T, who string, w *httptest.ResponseRecorder) {
 	}
 }
 
-// componentSignInRoute is the one route whose handler answers an id that names no row exactly as a row the
-// caller may not attach (#2419): so whether the row exists is not observable.
+// componentSignInRoute is the one route whose handlers (the sign-in's start, its poll and its account
+// choice) answer an id that names no row exactly as a row the caller may not attach (#2419): so whether the
+// row exists is not observable.
 const componentSignInRoute = "/api/v1/components/{id}/sign-in"
 
 // absentRowSignInAnswer reports whether w is that handler's own 403 on that route. The exemption is the
 // route's alone: componentAttachRefusal also guards POST and PUT /components, the run component refs and
 // the Azure sign-in, and a member denial there must still fail the matrix.
 func absentRowSignInAnswer(method, pattern string, w *httptest.ResponseRecorder) bool {
-	return method == http.MethodPost && pattern == componentSignInRoute &&
-		w.Code == http.StatusForbidden && errorReason(w) == "capability_component"
+	onRoute := (method == http.MethodPost || method == http.MethodGet) && pattern == componentSignInRoute ||
+		method == http.MethodPost && pattern == componentSignInRoute+"/choice"
+	return onRoute && w.Code == http.StatusForbidden && errorReason(w) == "capability_component"
 }
 
 // unknownMCPServerAnswer reports whether w is an MCP server Restart's or Stop's own answer for a key the run
@@ -1363,7 +1384,10 @@ func TestAbsentRowSignInAnswer_IsScopedToTheSignInRoute(t *testing.T) {
 		{http.MethodPost, "/api/v1/components", false},
 		{http.MethodPut, "/api/v1/components/{id}", false},
 		{http.MethodPost, "/api/v1/runs", false},
-		{http.MethodGet, componentSignInRoute, false},
+		{http.MethodGet, componentSignInRoute, true},
+		{http.MethodPost, componentSignInRoute + "/choice", true},
+		{http.MethodPut, componentSignInRoute, false},
+		{http.MethodGet, componentSignInRoute + "/choice", false},
 	} {
 		if got := absentRowSignInAnswer(tc.method, tc.pattern, w); got != tc.want {
 			t.Errorf("%s %s: exempt = %v, want %v", tc.method, tc.pattern, got, tc.want)
@@ -1447,7 +1471,7 @@ func authzMatrixSiteConfig() types.SiteConfig {
 func authzMatrixFeatureHooks(t *testing.T) {
 	t.Helper()
 	hooks := map[siteFeatureKey]siteFeatureHook{}
-	for k, h := range siteFeatureHooks {
+	for k, h := range siteFeatureHooks.Load().hooks {
 		hooks[k] = h
 	}
 	for _, k := range []siteFeatureKey{} {
@@ -2195,9 +2219,10 @@ func TestSecurityAdminRouteTier(t *testing.T) {
 		// /runs/{id}/mcp-servers and POST .../{key}/restart (tierSuper) and .../{key}/stop; 68 since 0.11 added POST
 		// /runs/{id}/pause (tierSuper, as resume); 69 since rc.10 added POST
 		// /approvals/{id}/close-stale (tierSecurity, as deny); 70 since rc.11 added
-		// GET /runs/{id}/output/stream (tierSecurity, as output).
-		if probed != 70 {
-			t.Errorf("probed %d classOwner routes, want 70 — a route that left classOwner takes its tier "+
+		// GET /runs/{id}/output/stream (tierSecurity, as output); 71 since 0.12 added
+		// POST /runs/{id}/children (tierEntry: the owner only, a super admin gets the 403).
+		if probed != 71 {
+			t.Errorf("probed %d classOwner routes, want 71 — a route that left classOwner takes its tier "+
 				"assertion with it", probed)
 		}
 	})
@@ -2401,8 +2426,14 @@ func TestSecurityAdminRouteTier(t *testing.T) {
 	// Drives kept on an organisation runner add GET /drives/places and PUT and DELETE /drives/{id}/place on the SUPER tier, beside the drive writes (= 106 SUPER).
 	// A service grant's staged secret adds its promotion (POST /model-providers/{id}/service-grant/secret/promote) and
 	// its discard (DELETE /model-providers/{id}/service-grant/secret/staged) beside the secret's write (= 108 SUPER).
-	if sec != 138 || super != 108 {
-		t.Errorf("tier split = %d security / %d admin, want 138 / 108 (PLUS the service grant secret's promote and discard, PLUS the approval notification test send, PLUS the 3 SUPER drive place routes, PLUS the 2 /runners/{id}/drain routes, PLUS GET /post-quantum/posture, PLUS the runner labels write, PLUS the 6 /governance/list-sources security routes, PLUS the 3 org runner /walls security routes, PLUS the 5 /windows-images security routes and the 9 /windows-licence-pools SUPER routes, PLUS inbound federation's 6 switch and trust routes, PLUS GET /org-sites/drives, PLUS the 3 /agent-rules routes, PLUS the 2 /governance/approval-counts routes, PLUS the 2 /assistant/settings routes, PLUS the attach forward route, PLUS the 4 portal-person security routes and the portal reactivate and purge, PLUS the legacy Docker drive release, PLUS the 7 SUPER issuer-portal and service-grant routes, PLUS the 2 /governance/units/{id}/envelope writes, PLUS the 3 audit receipt, checkpoint and key reads, PLUS the 2 /machines/kept routes, PLUS the 3 /workload-bindings routes, PLUS final section 3's 4 /base-images routes, MINUS the 13 routes the unit-admin tier took, PLUS the 2 /governance/recording routes + the 3 /governance/restrictions routes and the workspace owning-unit pin + the component owning-unit pin + the membership move and promote + the 4 approval-rule routes + the 3 Wardyn boundary routes + the node record + the 2 organization pool runner routes + the 4 organization runner routes + the SUPER list and delete of people's drives + the 2 /remote-runners reads and the people-policy pair + the 2 /governance/credential-delivery routes + the token move + the 5 service-identity routes + the 4 invitation routes + the runner revoke + the runners list, detail, token list and revoke and switch read + the 2 /governance/egress-baseline routes + the 3 /key-domains routes + section B's 14 SEC + governance's 7 + section I's directory search + the device inventory and revoke + the enrolment-token list and revoke + the 4 /user-types routes + the credential erase + the SSH key removal + the 2 /permissions/availability routes + GET /permissions/explain + the credential inventory + #1157's 3 /people routes + #1142's portal list and revoke + the fleet capacity read + GET /people + the audit retention read and drop + the person erasure + the 4 /governance/changes routes + GET /approval-notify/status + the SCIM status read, MINUS record, PLUS #168's 3 moved /drives routes and the moved GET /drives; and 26 SUPER + /drives' 7 + record + the four operator-topology reads + 0.7.2's GET/PUT /workspace-providers and GET/PUT /agent-providers + the device enrolment-token mint + 0.8's GET/PUT /model-providers + #575's standing-runs pair + #166's POST /drives/{id}/reclaim + #1143's preset writes + #1125's branding writes + #1142's portal registration + #1428's org check + #1449's refusal read, MINUS the reclassified POST /setup/harness-login, MINUS #168's 3 moved /drives routes and the moved GET /drives, MINUS #548's retired paste and disconnect, PLUS the identity unbind, runner registration token mint, the runners switch write, 0.9's 6 runner-pool writes and the 3 template-group-admins routes and the 3 /shared-secrets routes and the remote-hosted runner rename, PLUS the member team drive write bit, PLUS the 7 site writes)", sec, super)
+	// The local MCP usage read (GET /site-config/local-mcp-usage) sits beside GET /site-config (= 109 SUPER).
+	// A service grant's key generation (POST /model-providers/{id}/service-grant/key) sits beside the secret's write (= 110 SUPER).
+	// A service identity's co-sponsors add POST /service-identities/{name}/sponsors and DELETE
+	// /service-identities/{name}/sponsors/{principal} on the security tier, beside its create and retire (= 140 SEC).
+	// Revoking every API token of one person (POST /people/{principal}/tokens/revoke) sits on the security tier,
+	// beside the per-token revoke an admin or security admin already makes (= 141 SEC).
+	if sec != 141 || super != 110 {
+		t.Errorf("tier split = %d security / %d admin, want 141 / 110 (PLUS the person token revoke-all, PLUS the 2 service identity co-sponsor routes, PLUS the service grant key generation, PLUS the local MCP usage read, PLUS the service grant secret's promote and discard, PLUS the approval notification test send, PLUS the 3 SUPER drive place routes, PLUS the 2 /runners/{id}/drain routes, PLUS GET /post-quantum/posture, PLUS the runner labels write, PLUS the 6 /governance/list-sources security routes, PLUS the 3 org runner /walls security routes, PLUS the 5 /windows-images security routes and the 9 /windows-licence-pools SUPER routes, PLUS inbound federation's 6 switch and trust routes, PLUS GET /org-sites/drives, PLUS the 3 /agent-rules routes, PLUS the 2 /governance/approval-counts routes, PLUS the 2 /assistant/settings routes, PLUS the attach forward route, PLUS the 4 portal-person security routes and the portal reactivate and purge, PLUS the legacy Docker drive release, PLUS the 7 SUPER issuer-portal and service-grant routes, PLUS the 2 /governance/units/{id}/envelope writes, PLUS the 3 audit receipt, checkpoint and key reads, PLUS the 2 /machines/kept routes, PLUS the 3 /workload-bindings routes, PLUS final section 3's 4 /base-images routes, MINUS the 13 routes the unit-admin tier took, PLUS the 2 /governance/recording routes + the 3 /governance/restrictions routes and the workspace owning-unit pin + the component owning-unit pin + the membership move and promote + the 4 approval-rule routes + the 3 Wardyn boundary routes + the node record + the 2 organization pool runner routes + the 4 organization runner routes + the SUPER list and delete of people's drives + the 2 /remote-runners reads and the people-policy pair + the 2 /governance/credential-delivery routes + the token move + the 5 service-identity routes + the 4 invitation routes + the runner revoke + the runners list, detail, token list and revoke and switch read + the 2 /governance/egress-baseline routes + the 3 /key-domains routes + section B's 14 SEC + governance's 7 + section I's directory search + the device inventory and revoke + the enrolment-token list and revoke + the 4 /user-types routes + the credential erase + the SSH key removal + the 2 /permissions/availability routes + GET /permissions/explain + the credential inventory + #1157's 3 /people routes + #1142's portal list and revoke + the fleet capacity read + GET /people + the audit retention read and drop + the person erasure + the 4 /governance/changes routes + GET /approval-notify/status + the SCIM status read, MINUS record, PLUS #168's 3 moved /drives routes and the moved GET /drives; and 26 SUPER + /drives' 7 + record + the four operator-topology reads + 0.7.2's GET/PUT /workspace-providers and GET/PUT /agent-providers + the device enrolment-token mint + 0.8's GET/PUT /model-providers + #575's standing-runs pair + #166's POST /drives/{id}/reclaim + #1143's preset writes + #1125's branding writes + #1142's portal registration + #1428's org check + #1449's refusal read, MINUS the reclassified POST /setup/harness-login, MINUS #168's 3 moved /drives routes and the moved GET /drives, MINUS #548's retired paste and disconnect, PLUS the identity unbind, runner registration token mint, the runners switch write, 0.9's 6 runner-pool writes and the 3 template-group-admins routes and the 3 /shared-secrets routes and the remote-hosted runner rename, PLUS the member team drive write bit, PLUS the 7 site writes)", sec, super)
 	}
 }
 
@@ -2472,6 +2503,7 @@ func TestDecide_MemberKindRestriction(t *testing.T) {
 // stub (empty list / ErrNotFound / no-op) — the matrix's job is the
 // authorization boundary, not full functional fidelity per route.
 type authzStore struct {
+	unsupportedRunMethods
 	mu   sync.Mutex
 	runs map[uuid.UUID]types.AgentRun
 	// sponsoredAsked is the WithSponsored the last ListRunsFiltered carried (fakeRunsFilteredStore).
@@ -3391,7 +3423,7 @@ func (a *authzApprovals) ListApprovalsPageByRunCreator(ctx context.Context, crea
 
 // A pane snapshot is a person's last terminal screen, read on the recording's
 // rule: the owner and a super admin get it, and a security_admin, who passes
-// getRunAuthorized through the incident-response widening, gets the answer an
+// getRunForInspectOrStop through the incident-response widening, gets the answer an
 // interactive run with no snapshot gets, with a not_owner refusal audited, so
 // the row's existence is not revealed.
 func TestRunOutput_PaneSnapshotIsReadOnTheRecordingsRule(t *testing.T) {

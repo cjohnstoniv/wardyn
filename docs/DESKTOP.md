@@ -164,7 +164,7 @@ Three more the tier inherits rather than introduces:
   - but the governance authority is **elsewhere** — an org IdP and MDM-managed config —
   - and the developer is a **member**.
 
-**What changes.** Three settings, and one derived invariant:
+**What changes.** The settings below, and one derived invariant:
 
 | Setting | a′ (default) | m′ (member mode) |
 |---|---|---|
@@ -176,7 +176,7 @@ Three more the tier inherits rather than introduces:
 
 - The invariant the whole profile turns on is: **`isOperator(ctx)` is false for the developer's every request.**
 - `WARDYN_USER_DESKTOP` adds no middleware — the admin/member split in `internal/api` already does the enforcement.
-- It makes the assumption *checkable*, refusing to boot when local mode is on or OIDC is unconfigured, either of which would silently make the developer an admin again.
+- It makes the assumption *checkable*, refusing to boot when local mode is on or OIDC is unconfigured, either of which would silently make the developer an admin again. It does not refuse `WARDYN_ALLOW_OIDC_NO_OPERATOR_LIST`: with that override and neither `WARDYN_OIDC_ROLE_MAP` nor `WARDYN_OIDC_OPERATOR_EMAILS`, every signed-in person, the developer included, derives the admin role, so leave it unset in member mode.
 - See `validateMemberModePosture` ([`cmd/wardynd/boot_posture.go`](../cmd/wardynd/boot_posture.go)).
 
 **What the developer can still do.**
@@ -271,6 +271,7 @@ Three more the tier inherits rather than introduces:
   - the same shape of promise as a′, drawn one tier tighter.
 - If your threat model genuinely includes the developer, the agent has to execute somewhere they do not administer; that is [the Kubernetes shape](../deploy/helm/wardyn/README.md), not this one.
 - Residuals #25–#27 in [the threat model](../threatmodel/THREAT-MODEL.md) state the member-mount and admin-access limits verbatim.
+- Member mode does not require `WARDYN_AUDIT_SINKS`. Without it, no audit row goes to a SIEM. An enrolled laptop still forwards its rows to the organisation; an unenrolled one keeps them only in its own audit table, which `down --purge` destroys. Set it in `secret.env` when the evidence must reach a SIEM.
 
 ## The MDM file table
 
@@ -280,10 +281,12 @@ Three more the tier inherits rather than introduces:
 | `/etc/wardyn/secret.env` | **MDM** | `0600` | secret-bearing variables, in shell syntax (the launcher sources it, so single-quote a JSON or spaced value) — `WARDYN_AUDIT_SINKS` (its JSON carries the SIEM `bearer_token`), and `WARDYN_OIDC_CLIENT_SECRET` on the SSO variant | these are org credentials, uniform across the fleet, so MDM is the right delivery path — but they are not per-device secrets and `0600` does not make them ones |
 | `/etc/wardyn/policy.json` | **MDM** | `0644` | the default `RunPolicySpec` — confinement class, allowed egress, eligible grant kinds ([POLICIES.md](POLICIES.md)) | this file *is* the managed ceiling; it is the reason the tier is called managed |
 | `/etc/wardyn/site-config.json` | **MDM** | `0644` | corporate network facts and provider policy; see [below](#etcwardynsite-configjson). | environment-shaped, identical across the fleet, and re-applied after a reset |
-| `/etc/wardyn/age.key` | **the installer, on the device** | `0600` | the age X25519 identity backing this laptop's secret store (`WARDYN_AGE_KEY`) | **never via MDM** — see below |
+| `/etc/wardyn/age.key` | **the installer, on the device** | `0600` | the age identity backing this laptop's secret store (`WARDYN_AGE_KEY`) | **never via MDM** — see below |
 
 - The launcher runs as root and refuses to start while `wardyn.env`, `secret.env`, `policy.json` or `site-config.json` is not owned by root or is group- or world-writable.
 - It names the file and its mode; ship the file root-owned at the mode above and re-run.
+- On the member-mode profile (`WARDYN_USER_DESKTOP`) the launcher also refuses to start until MDM has delivered `secret.env`. The value it checks is `WARDYN_ADMIN_TOKEN`, from the environment `secret.env` sets, else from `wardyn.env`: at least 32 bytes and not the published demo token. `down` still stops the stack.
+  - Put the token in `secret.env`. The launcher also accepts it from `wardyn.env`, which is mode `0644`, so a token there is readable by every local account, the developer included, and the launcher does not warn.
 
 ### `/etc/wardyn/site-config.json`
 
@@ -348,7 +351,8 @@ Three more the tier inherits rather than introduces:
 **On `a′`, MDM overwrites what the developer changed in the console.**
 
 - The developer is the admin on this tier, so they can edit the provider policy at `/admin/providers` —
-  - and `wardyn-desktop.sh` re-applies `/etc/wardyn/site-config.json` on **every converge tick** (every 5 minutes; the file is a full-document replace, so re-applying the same file is a safe no-op rather than accumulation).
+  - and `wardyn-desktop.sh` re-applies `/etc/wardyn/site-config.json` on **every converge tick** (every 5 minutes; reapplying the file replaces the settings it manages without appending duplicate entries).
+  - Each successful save is audited as a `site_config.write` event and may replace local console edits.
 - If the MDM file NAMES `workspace_providers` or `agent_providers`, the org's copy wins within five minutes and the console edit is gone with no warning.
 - The file is the authority, which is the point of the tier.
 - If the MDM file omits those keys, the carry-forward leaves the local edit standing indefinitely.
@@ -517,7 +521,7 @@ curl -fsS -X POST -H "Authorization: Bearer $WARDYN_ADMIN_TOKEN" \
 ## The laptop is sometimes offline
 
 - A managed laptop lives in airplanes and coffee shops.
-- Four things reach the network; here is what each does when it cannot.
+- These reach the network, or depend on it; here is what each does when it cannot.
 
 | Site | Offline behaviour |
 |---|---|
@@ -671,8 +675,8 @@ sudo cp deploy/desktop/wardyn.env.example /etc/wardyn/wardyn.env
 # has. Substitute the current release's digests, or a published tag while you
 # are only smoke-testing.
 sudo sed -i '' -e 's/\$UPN/you@example.com/' \
-               -e 's|^WARDYN_WARDYND_IMAGE=.*|WARDYN_WARDYND_IMAGE=ghcr.io/cjohnstoniv/wardynd:0.11.2|' \
-               -e 's|^WARDYN_PROXY_IMAGE=.*|WARDYN_PROXY_IMAGE=ghcr.io/cjohnstoniv/wardyn-proxy:0.11.2|' \
+               -e 's|^WARDYN_WARDYND_IMAGE=.*|WARDYN_WARDYND_IMAGE=ghcr.io/cjohnstoniv/wardynd:0.12.0-rc.5|' \
+               -e 's|^WARDYN_PROXY_IMAGE=.*|WARDYN_PROXY_IMAGE=ghcr.io/cjohnstoniv/wardyn-proxy:0.12.0-rc.5|' \
                /etc/wardyn/wardyn.env
 sudo cp examples/policies/demo.json /etc/wardyn/policy.json
 

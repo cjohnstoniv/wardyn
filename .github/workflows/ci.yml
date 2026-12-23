@@ -144,7 +144,7 @@ jobs:
               Makefile|.github/workflows/ci.yml) ui=true ;;
             esac
             case "$f" in
-              internal/macvm/*|internal/pathutil/*|internal/foldersync/*|internal/runner/member_mount*|internal/runner/member_scan_holders_test.go|internal/vmnet/*|internal/rfbauth/*|cmd/wardyn-macvm/*|internal/vm/guestagent/*|cmd/wardyn-guest-agent/*|cmd/wardyn-runnerd/*|test/conformance/macvm/*|deploy/runner/macos/*|deploy/macos-guest/*|scripts/build-runner-pkg.sh|scripts/check-macvm-selectors.sh|go.mod|go.sum|.github/workflows/ci.yml) macos=true ;;
+              internal/macvm/*|internal/pathutil/*|internal/foldersync/*|internal/runner/member_mount*|internal/runner/member_scan_holders_test.go|internal/runner/keystore/*|internal/vmnet/*|internal/rfbauth/*|cmd/wardyn-macvm/*|internal/vm/guestagent/*|cmd/wardyn-guest-agent/*|cmd/wardyn-runnerd/*|test/conformance/macvm/*|deploy/runner/macos/*|deploy/macos-guest/*|scripts/build-runner-pkg.sh|scripts/check-macvm-selectors.sh|go.mod|go.sum|.github/workflows/ci.yml) macos=true ;;
             esac
             if [ "$class" = backend ]; then
               case "$f" in *_test.go) ;; *) images=true ;; esac
@@ -252,27 +252,50 @@ jobs:
   # missing one, runs the full suites. The lint leg always runs in full: it
   # carries the console's ESLint.
   go:
-    name: go (${{ matrix.suite }})
+    name: go (${{ matrix.suite }}, ${{ matrix.part }}/2)
     needs: changes
     if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
-    # 120: at least twice the longest successful leg, 55.2 minutes (go (k8s) on run 46699631720, the
-    # 0.11.0-rc.10 candidate). The 60 completed runs before it, measured 2026-12-01 with docs/REPO-CI.md's
-    # recipe, peaked at 54.3. All three legs ran out at 55 on an earlier rc.10 train run.
+    # 120. Measured with all four internal/api slice compiles in one leg (CI 48182754322, 2026-12-08): unit 74.3 minutes
+    # (50.5 prebuild, 22.9 make), k8s 99.4 (69.6, 27.4), docker 112.2 (77.5, 33.1); lane-check's unit leg 114.6. Each suite
+    # now runs in two parts of two compiles each (part 1 also runs every other package). Expected, not yet measured:
+    # part 1 at about unit 49, k8s 64, docker 75 (2 x the slice compile + that suite's make step + about 2 of setup), part 2
+    # less. Before the slices (0.11.0-rc.10, run 46699631720) the longest leg took 55.2.
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
+        # Each suite in two parts: part P compiles and runs internal/api's slices 2P-1 and 2P (scripts/ci-api-prebuild.sh
+        # --part), and part 1 also runs every other package, so each test runs once per suite. `build` merges the two
+        # parts' coverage profiles.
         include:
           - suite: unit
+            part: 1
+            target: test-report
+            tags: ''
+            build: -race -covermode=atomic -coverpkg=./...
+          - suite: unit
+            part: 2
             target: test-report
             tags: ''
             build: -race -covermode=atomic -coverpkg=./...
           - suite: docker
+            part: 1
+            target: test-report-docker
+            tags: docker
+            build: -race -tags docker -covermode=atomic -coverpkg=./...
+          - suite: docker
+            part: 2
             target: test-report-docker
             tags: docker
             build: -race -tags docker -covermode=atomic -coverpkg=./...
           - suite: k8s
+            part: 1
+            target: test-report-k8s
+            tags: docker,k8s
+            build: -race -tags docker,k8s -covermode=atomic -coverpkg=./...
+          - suite: k8s
+            part: 2
             target: test-report-k8s
             tags: docker,k8s
             build: -race -tags docker,k8s -covermode=atomic -coverpkg=./...
@@ -325,8 +348,10 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/.cache/golangci-lint
-          key: go-${{ matrix.suite }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ github.run_id }}
+          key: go-${{ matrix.suite }}-${{ matrix.part }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ github.run_id }}
           restore-keys: |
+            go-${{ matrix.suite }}-${{ matrix.part }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-${{ matrix.suite }}-${{ matrix.part }}-${{ runner.os }}-
             go-${{ matrix.suite }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
             go-${{ matrix.suite }}-${{ runner.os }}-
       # The coverage compile of internal/api is the job's memory peak, near all of the hosted runner's memory;
@@ -357,12 +382,13 @@ jobs:
           # internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures). The step
           # that reuses this build sets the same GOFLAGS; with any other value it compiles the package again.
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
-          # Four binaries, compiled one after another, each with only one slice's tests: about 0.6 of internal/api's
-          # test lines at a time, so 12.7 GB at most under race and coverage, against the 15.3-15.7 GB of the one binary
-          # of every test (expected from the line counts, not yet measured; this step's notices and vmstat lines are what
-          # will show it). The next step runs them as four slices beside the other packages (scripts/test-report.sh).
+          # Four slice binaries, each with only one slice's tests, in two parts: this leg compiles its part's two, one
+          # after another (slices 1-2 or 3-4), and the leg of the other part compiles the other two. Each compile is
+          # one at a time, as before: 12-20 min and 15.3-15.7 GB each, measured on 2026-12-08/09 (CI 48182754322, lane-check
+          # 48240632965).
+          # The next step runs them as slices, part 1 beside the other packages (scripts/test-report.sh).
           WARDYN_TEST_REPORT_SPLIT_DIR: ${{ runner.temp }}/api-slices
-        run: mkdir -p "$WARDYN_TEST_REPORT_SPLIT_DIR" && scripts/ci-api-prebuild.sh 2 --slices 4 ${{ matrix.build }}
+        run: mkdir -p "$WARDYN_TEST_REPORT_SPLIT_DIR" && scripts/ci-api-prebuild.sh 2 --slices 4 --part ${{ matrix.part }}/2 ${{ matrix.build }}
       - name: make ${{ matrix.target }}
         if: needs.changes.outputs.backend != 'false'
         run: make ${{ matrix.target }}
@@ -370,13 +396,13 @@ jobs:
           PUPPETEER_SKIP_DOWNLOAD: '1'
           # The same GOFLAGS as the prebuild above, so this step reuses its internal/api build.
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
-          # internal/api runs as four slices of the prebuilt binaries beside the other packages (scripts/test-report.sh).
+          # internal/api runs as this part's two slices of the prebuilt binaries, part 1 beside the other packages (scripts/test-report.sh).
           WARDYN_TEST_REPORT_SPLIT_DIR: ${{ runner.temp }}/api-slices
           WARDYN_TEST_REPORT_SPLIT_PKG: github.com/cjohnstoniv/wardyn/internal/api
           # The OpenSSH and curl interop tests fail, not skip, where their tool is missing or too old: the ubuntu-26.04
           # image lists openssh-client 10.2 (mlkem768x25519-sha256 since 9.9) and curl 8.18.
           WARDYN_REQUIRE_INTEROP: '1'
-      # Each v0.10.* tag merge on a train head has the two version tests run at the merge itself, in a
+      # Each v0.10.* or v0.11.* tag merge on a train head has the two version tests run at the merge itself, in a
       # worktree at that commit. The step ends on `go test -json`'s exit status and on a `pass` event for
       # each exact test, matched as a fixed string: test2json writes an event's fields in the order Time,
       # Action, Package, Test, Elapsed and Time is optional, so `"Action":"pass","Package":"<pkg>","Test":"<name>"`
@@ -384,7 +410,7 @@ jobs:
       # matching, and <pkg> is the worktree's module path plus /cmd/wardyn. lane-check.yml's unit job carries
       # the same step, as its job must equal this one.
       - name: Forward-port version tests at each tag merge
-        if: ${{ matrix.suite == 'unit' && github.event_name == 'pull_request' && (github.base_ref == 'main' || startsWith(github.base_ref, 'release/')) && startsWith(github.head_ref, 'train/') }}
+        if: ${{ matrix.suite == 'unit' && matrix.part == 1 && github.event_name == 'pull_request' && (github.base_ref == 'main' || startsWith(github.base_ref, 'release/')) && startsWith(github.head_ref, 'train/') }}
         timeout-minutes: 15
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -430,7 +456,7 @@ jobs:
             done
             echo "version tests passed at the tag merge $M ($T)"
           done <<<"$rows"
-          [ "$n" -gt 0 ] || echo "no v0.10.* tag merge in $BASE_SHA..$PR_HEAD: nothing to test"
+          [ "$n" -gt 0 ] || echo "no v0.10.* or v0.11.* tag merge in $BASE_SHA..$PR_HEAD: nothing to test"
       # The guard packages: the directories of every test file that names a docs
       # path, threatmodel/, ui/, .github/ or a .md file. A tag leg keeps only the
       # files built under one of its tags (their packages run with -tags; the rest
@@ -440,12 +466,15 @@ jobs:
         if: needs.changes.outputs.backend == 'false'
         env:
           TAGS: ${{ matrix.tags }}
+          PART: ${{ matrix.part }}
           # internal/api is a guard package, and this leg has no prebuild: the same soft heap limit as the prebuilds,
           # and internal/api compiles and links without DWARF (scripts/ci-api-prebuild.sh has the figures).
           GOMEMLIMIT: "8GiB"
           GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
         run: |
           set -euo pipefail
+          # The guard packages run once per suite, in part 1.
+          [ "$PART" = 1 ] || { echo "part $PART: the guard packages run in part 1"; exit 0; }
           rc=0
           files="$(git grep -l -E '"(\.\./)*(docs|threatmodel|ui|\.github)[/"]|CHANGELOG\.md|RELEASING\.md|AGENTS\.md|\.md["`]' -- '*_test.go')" || rc=$?
           [ "$rc" -le 1 ] || exit "$rc"
@@ -471,7 +500,7 @@ jobs:
         if: always() && needs.changes.outputs.backend != 'false'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: go-test-reports-${{ matrix.suite }}
+          name: go-test-reports-${{ matrix.suite }}-${{ matrix.part }}
           path: test/reports/go/${{ matrix.suite }}/**
           overwrite: true
           if-no-files-found: error
@@ -491,7 +520,7 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/.cache/golangci-lint
-          key: go-${{ matrix.suite }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ github.run_id }}
+          key: go-${{ matrix.suite }}-${{ matrix.part }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ github.run_id }}
 
   # The lint leg, a job of its own that is still reported as `go (lint)`. In the
   # `go` matrix its result could not be read before the slowest test leg ended,
@@ -717,17 +746,29 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Download the three suites' profiles
+      - name: Download the three suites' profiles (two parts each)
         if: needs.changes.outputs.backend != 'false'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: go-test-reports-*
           path: test/reports/go
       # download-artifact puts each artifact in a directory named after it; the
-      # union reads test/reports/go/<suite>/, where `make cover-check` writes it.
-      - name: Put each profile where the union reads it
+      # union reads test/reports/go/<suite>/cover.out, where `make cover-check` writes it.
+      # A suite's two parts ran disjoint tests, so its profile is the two parts'
+      # blocks in one file, as go test writes one for several packages: the union
+      # (scripts/cover-union.sh) sums a block's counts across lines.
+      - name: Put each suite's two profiles where the union reads it
         if: needs.changes.outputs.backend != 'false'
-        run: for s in unit docker k8s; do mv "test/reports/go/go-test-reports-$s" "test/reports/go/$s"; done
+        run: |
+          set -euo pipefail
+          for s in unit docker k8s; do
+            a="test/reports/go/go-test-reports-$s-1/cover.out" b="test/reports/go/go-test-reports-$s-2/cover.out"
+            for f in "$a" "$b"; do
+              [ "$(head -1 "$f" 2>/dev/null)" = "mode: atomic" ] || { echo "::error::$f is missing or not an atomic coverage profile"; exit 1; }
+            done
+            mkdir -p "test/reports/go/$s"
+            { cat "$a"; tail -n +2 "$b"; } > "test/reports/go/$s/cover.out"
+          done
       # The same floor and union `make cover-check` enforces locally, over the
       # profiles the legs produced (scripts/cover-union.sh documents what counts).
       - name: Enforce the union coverage floor
@@ -966,7 +1007,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 25
+    timeout-minutes: 35 # a shard took 17-24 minutes on 0.12 trains, and 25+ when its setup ran slow
     strategy:
       fail-fast: false
       matrix:
@@ -1138,7 +1179,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       - name: helm lint + template (must render load-bearing objects)
         run: make helm-lint
 
@@ -1210,7 +1251,7 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         if: needs.changes.outputs.backend != 'false'
         with:
-          version: latest
+          version: v3.17.2
       # Layer cache in the GitHub Actions cache, one scope per image (#932),
       # written only from a push to main like the Go caches (#470): a PR reads
       # main's layers and adds no entries of its own. use: false keeps any plain
@@ -1301,12 +1342,14 @@ jobs:
           [ -n "${KEY}" ] || { echo "::error::-gen-age-key produced no key"; exit 1; }
           printf '%s\n' "${KEY}" | sudo tee /etc/wardyn/age.key >/dev/null
           sudo chmod 0600 /etc/wardyn/age.key
-          # examples/policies/demo.json is the SAME ceiling the base compose
-          # file falls back to on its own (CC1, works with no gVisor) — using
-          # it here means "managed ceiling" and "what a plain runner enforces"
-          # are the same file, so a real difference is a real bug, not a
-          # CI-environment artifact.
-          sudo cp examples/policies/demo.json /etc/wardyn/policy.json
+          # examples/policies/demo.json is the ceiling the base compose file
+          # falls back to on its own (CC1, works with no gVisor), so the managed
+          # copy starts from it and a real difference is a real bug, not a
+          # CI-environment artifact. The managed copy also carries one extra
+          # allowed domain, so the /policies/default diff below fails when
+          # wardynd read the built-in fallback instead of this file.
+          jq '.allowed_domains += ["managed-envelope.example.com"]' examples/policies/demo.json \
+            | sudo tee /etc/wardyn/policy.json >/dev/null
           # The envelope ships BOTH image pins uncommented, as a real fleet must
           # (an unset WARDYN_PROXY_IMAGE makes every run's egress sidecar
           # unresolvable on a laptop). Their @sha256:REPLACE_ME placeholders are
@@ -1535,9 +1578,15 @@ jobs:
           kind load docker-image wardyn/wardyn-proxy:kind-test --name wardyn-conformance-k8s
           kind load docker-image wardyn/conformance-agent:kind-test --name wardyn-conformance-k8s
           kind load docker-image wardyn/conformance-inputs-agent:kind-test --name wardyn-conformance-k8s
+      - name: Fetch Calico v3.28.0 (pinned sha256, retried, cached)
+        uses: ./.github/actions/pinned-download
+        with:
+          url: https://raw.githubusercontent.com/projectcalico/calico/v3.28.0/manifests/calico.yaml
+          sha256: 93e7f39c3f93f9dc67ee2386aa7240d8d13ff62e54535a2f5f6432e8c6c0f24f
+          path: ${{ runner.temp }}/calico.yaml
       - name: Install Calico (single-file, version-pinned manifest — NetworkPolicy enforcement)
         run: |
-          kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.28.0/manifests/calico.yaml
+          kubectl apply -f "${RUNNER_TEMP}/calico.yaml"
           kubectl -n kube-system rollout status daemonset/calico-node --timeout=180s
           kubectl -n kube-system rollout status deployment/calico-kube-controllers --timeout=180s
       - name: Label a PSS-restricted namespace for runs
@@ -1608,7 +1657,7 @@ jobs:
   # pod, the class check (scripts/agent-sandbox-class-check.sh) reads the class of every run the suite made, and the
   # three move cases of internal/runner/k8s run against the real controller, one go test of their own.
   #
-  # Train pull requests, release-candidate pull requests and pushes to main only: two more runners for up to 164
+  # Train pull requests, release-candidate pull requests and pushes to main only: two more runners for up to 189
   # minutes each, on the runs that merge a wave. Not a required check and not in `gates` (the backend is off by default),
   # but a red here is the run's red: the train pull request shows it as its own check, and the run's
   # conclusion is failure, which green-by-tree.sh refuses as release evidence for that tree.
@@ -1633,11 +1682,12 @@ jobs:
     # job's suite step passes a longer one: CONFORMANCE_K8S_TIMEOUT=108m. The move step is its own go test with its
     # own -timeout: the three cases wait 12 times 180 s and one 120 s held-pod wait, 2280 s, x 1.25 = 2850 s, so 48m.
     # The job: (379 + 5145) x 1.25 = 6905 s for setup and the suite, and 2880 s for the move step, 9785 s, so 164
-    # minutes. TestAgentSandboxCaseBudgetsFitTheJobTimeout adds the cases' limits up against them and
+    # minutes, and 25 more for the adoption step (its own 25 minute bound over a 22 minute go test -timeout; the budget
+    # below does not count it): 189. TestAgentSandboxCaseBudgetsFitTheJobTimeout adds the cases' limits up against them and
     # against this bound. Typical time: about 6 minutes of setup and about 12 minutes for the seven measured
     # cases; the new cases' typical time, and the build of the claude-code image and the CC2 leg's runsc install,
     # are not measured yet (the first hosted run measures them). The bound only bites on a hang.
-    timeout-minutes: 164
+    timeout-minutes: 189
     env:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       # MUST MATCH nightly.yml gvisor-cc2-live
@@ -1707,7 +1757,7 @@ jobs:
         run: docker build -f deploy/images/claude-code/Dockerfile -t wardyn/agent-claude-code:kind-test .
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
-          version: latest
+          version: v3.17.2
       # Kubernetes v1.30 by digest, with the kind release that image was built for: the docs claim the
       # backend was tested on v1.30, and kind-action's default node image is newer. The version is
       # printed after the Calico rollout so the log shows what ran.
@@ -1756,9 +1806,15 @@ jobs:
           kind load docker-image wardyn/wardyn-proxy:kind-test --name wardyn-conformance-k8s
           kind load docker-image wardyn/conformance-agent:kind-test --name wardyn-conformance-k8s
           kind load docker-image wardyn/agent-claude-code:kind-test --name wardyn-conformance-k8s
+      - name: Fetch Calico v3.28.0 (pinned sha256, retried, cached)
+        uses: ./.github/actions/pinned-download
+        with:
+          url: https://raw.githubusercontent.com/projectcalico/calico/v3.28.0/manifests/calico.yaml
+          sha256: 93e7f39c3f93f9dc67ee2386aa7240d8d13ff62e54535a2f5f6432e8c6c0f24f
+          path: ${{ runner.temp }}/calico.yaml
       - name: Install Calico (single-file, version-pinned manifest — NetworkPolicy enforcement)
         run: |
-          kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.28.0/manifests/calico.yaml
+          kubectl apply -f "${RUNNER_TEMP}/calico.yaml"
           kubectl -n kube-system rollout status daemonset/calico-node --timeout=180s
           kubectl -n kube-system rollout status deployment/calico-kube-controllers --timeout=180s
           kubectl version
@@ -1908,15 +1964,21 @@ jobs:
           [ "$got" = "$AGENT_SANDBOX_CONTROLLER_IMAGE" ] || { echo "::error::controller runs $got"; exit 1; }
       # The chart's own render, with wardynd's ServiceAccount named wardyn/wardynd: the ungate policy
       # admits a gate removal only from that requester, and the suite authenticates as it (next step).
+      # The adopted-pod policies render with it and are applied and type-checked the same way.
       # A policy whose CEL does not type-check reports it in status.typeChecking; that fails here.
       - name: Install the chart's agent-sandbox admission policies (wardynd = wardyn/wardynd)
         run: |
           set -euo pipefail
           # shellcheck disable=SC2086 # WARDYN_CHART_VALUES is a list of --set flags
           helm template wardyn deploy/helm/wardyn -n wardyn $WARDYN_CHART_VALUES --set serviceAccount.name=wardynd \
+            --set 'k8s.adoption.namespaces={wardyn-governed-test}' --kube-version 1.30.0 --api-versions admissionregistration.k8s.io/v1 \
             --show-only templates/agent-sandbox-policy.yaml \
-            --show-only templates/agent-sandbox-keep-policy.yaml > "$RUNNER_TEMP/agent-sandbox-policy.yaml"
+            --show-only templates/agent-sandbox-keep-policy.yaml \
+            --show-only templates/pod-adoption-policy.yaml > "$RUNNER_TEMP/agent-sandbox-policy.yaml"
           grep -F "system:serviceaccount:wardyn:wardynd" "$RUNNER_TEMP/agent-sandbox-policy.yaml"
+          # The four adopted-pod policies and their bindings, bound to the governed test namespace.
+          [ "$(grep -c '^  name: wardyn-wardyn-a02b49c0-adoption-' "$RUNNER_TEMP/agent-sandbox-policy.yaml")" = 8 ]
+          grep -F "wardyn-governed-test" "$RUNNER_TEMP/agent-sandbox-policy.yaml"
           grep -F "system:serviceaccount:agent-sandbox-system:agent-sandbox-controller" "$RUNNER_TEMP/agent-sandbox-policy.yaml"
           kubectl apply -f "$RUNNER_TEMP/agent-sandbox-policy.yaml"
           for p in $(kubectl get -f "$RUNNER_TEMP/agent-sandbox-policy.yaml" -o jsonpath='{range .items[?(@.kind=="ValidatingAdmissionPolicy")]}{.metadata.name}{" "}{end}'); do
@@ -1992,6 +2054,46 @@ jobs:
           done
           echo "$n rendered verbs asked"
           [ "$n" -gt 0 ] && [ "$fail" = 0 ]
+      # The governed namespace the adoption cases (podadoption_k8s_test.go) run in: a dedicated namespace that enforces Pod
+      # Security restricted, with the chart's Role and RoleBinding for it. The four adoption policies were applied and
+      # type-checked by the policy step above, bound to this namespace by name; here the namespace is made and wardynd's
+      # verbs in it are checked, as for the runs namespace: the Role's own verbs, then the ones it must not hold.
+      - name: Create the governed test namespace, apply its Role, and check wardynd's verbs there (kubectl auth can-i)
+        run: |
+          set -euo pipefail
+          gov=wardyn-governed-test
+          sa=wardynd-adoption-check
+          as=system:serviceaccount:wardyn:$sa
+          kubectl create namespace "$gov"
+          kubectl label namespace "$gov" pod-security.kubernetes.io/enforce=restricted
+          # shellcheck disable=SC2086 # WARDYN_CHART_VALUES is a list of --set flags
+          helm template wardyn deploy/helm/wardyn -n wardyn $WARDYN_CHART_VALUES --set serviceAccount.name=$sa \
+            --set "k8s.adoption.namespaces={$gov}" --kube-version 1.30.0 --api-versions admissionregistration.k8s.io/v1 \
+            --show-only templates/rbac.yaml > "$RUNNER_TEMP/rbac-adoption.yaml"
+          # Only the objects in the governed namespace: the rest of the render is the runs namespace's, checked above.
+          python3 -I - "$gov" "$RUNNER_TEMP/rbac-adoption.yaml" > "$RUNNER_TEMP/rbac-governed.yaml" <<'PY'
+          import re, sys
+          gov, path = sys.argv[1], sys.argv[2]
+          docs = re.split(r"(?m)^---[ \t]*$", open(path).read())
+          keep = [d for d in docs if re.search(r'(?m)^  namespace: "?' + re.escape(gov) + r'"?$', d)]
+          sys.stdout.write("".join("---" + d for d in keep))
+          PY
+          [ "$(grep -c '^kind: Role$' "$RUNNER_TEMP/rbac-governed.yaml")" = 1 ] || { echo "::error::the render holds no single Role for $gov"; exit 1; }
+          [ "$(grep -c '^kind: RoleBinding$' "$RUNNER_TEMP/rbac-governed.yaml")" = 1 ] || { echo "::error::the render holds no single RoleBinding for $gov"; exit 1; }
+          kubectl apply -f "$RUNNER_TEMP/rbac-governed.yaml"
+          ask() { kubectl auth can-i "$@" -n "$gov" --as "$as" 2>/dev/null || true; }
+          fail=0
+          for q in "patch pods" "create pods" "get pods" "delete pods" "create configmaps" "create networkpolicies" "delete networkpolicies"; do
+            got=$(ask $q)
+            echo "can-i $q: $got"
+            [ "$got" = yes ] || fail=1
+          done
+          for q in "create pods --subresource exec" "create pods --subresource attach" "get secrets" "create services" "update pods" "patch networkpolicies" "create pods --subresource ephemeralcontainers"; do
+            got=$(ask $q)
+            echo "must not hold: can-i $q: $got"
+            [ "$got" = no ] || fail=1
+          done
+          [ "$fail" = 0 ]
       - name: Run k8s conformance with the agent-sandbox backend (make target)
         env:
           KUBECONFIG: ${{ runner.temp }}/kubeconfig-wardynd.yaml
@@ -2003,6 +2105,41 @@ jobs:
           WARDYN_TEST_REQUIRE_CLASS: ${{ matrix.class }}
           WARDYN_TEST_K8S_RUNTIMECLASS: ${{ matrix.class == 'CC2' && 'gvisor' || '' }}
         run: make test-conformance-k8s CONFORMANCE_K8S_TIMEOUT=108m
+      # The adoption cases (podadoption_k8s_test.go) in a go test of their own, so the suite's budget above is not spent
+      # on them. The suite's run above leaves WARDYN_TEST_ADOPTION_NS unset, so there they skip; here it is set. No pipe:
+      # the step fails on go test's own exit code. Their worst cases sum to 20 minutes (adVAPLimit and the constants beside
+      # it in the test file), so a 22 minute go test -timeout and a 25 minute step bound hold them.
+      - name: Adoption cases (pods a platform creates in a governed namespace)
+        timeout-minutes: 25
+        env:
+          KUBECONFIG: ${{ runner.temp }}/kubeconfig-wardynd.yaml
+          WARDYN_TEST_K8S: "1"
+          WARDYN_TEST_K8S_AGENT_SANDBOX: "1"
+          WARDYN_K8S_NAMESPACE: wardyn-conformance
+          WARDYN_PROXY_IMAGE: wardyn/wardyn-proxy:kind-test
+          WARDYN_TEST_K8S_AGENT_IMAGE: wardyn/conformance-agent:kind-test
+          WARDYN_TEST_REQUIRE_CLASS: ${{ matrix.class }}
+          WARDYN_TEST_K8S_RUNTIMECLASS: ${{ matrix.class == 'CC2' && 'gvisor' || '' }}
+          WARDYN_TEST_ADOPTION_NS: wardyn-governed-test
+        run: |
+          mkdir -p test/reports/go/conformance-k8s-adoption
+          go test -tags k8s -json -timeout 22m -run '^TestAdopt(ion|ed)' ./test/conformance/ > test/reports/go/conformance-k8s-adoption/test-output.json
+      # A case that skipped, was renamed or never ran fails here, since the cases skip without the namespace.
+      - name: The adoption cases ran and passed (a skip fails here)
+        run: |
+          set -euo pipefail
+          out=test/reports/go/conformance-k8s-adoption/test-output.json
+          fail=0
+          for t in TestAdoptionVAPRefusesUngatedPod TestAdoptionVAPRefusesDryRunUngated TestAdoptionVAPGateRemoval \
+                   TestAdoptionVAPReleasedPodFrozen TestAdoptionVAPNetworkPolicyOwner TestAdoptionReadinessOnKind \
+                   TestAdoptedPodEndToEnd TestAdoptedPodRefusedNeverRuns; do
+            if grep -qF "\"Action\":\"pass\",\"Package\":\"github.com/cjohnstoniv/wardyn/test/conformance\",\"Test\":\"$t\"" "$out"; then
+              echo "passed: $t"
+            else
+              echo "::error::$t did not pass (skipped, renamed or absent)"; fail=1
+            fi
+          done
+          exit "$fail"
       # A typo in the switch would skip every backend case and pass the suite on plain pods.
       - name: The agent-sandbox cases ran and passed (a skip fails here)
         run: |
@@ -2102,6 +2239,7 @@ jobs:
           path: |
             test/reports/go/conformance-k8s/**
             test/reports/go/conformance-k8s-move/**
+            test/reports/go/conformance-k8s-adoption/**
 
   # ── deploy: docker-compose config validation ──────────────────────────────
   compose:
@@ -2622,6 +2760,12 @@ jobs:
           rm -rf "$probe"
           go test -count=1 -timeout 5m -v -run '^TestOpenScanSource_AnotherNameOfAMemberRootHoldsTheFolder$' ./internal/runner/ | tee "$RUNNER_TEMP/member-scan.out"
           grep -q -- '^--- PASS: TestOpenScanSource_AnotherNameOfAMemberRootHoldsTheFolder ' "$RUNNER_TEMP/member-scan.out"
+          # The darwin-only pins no Linux job compiles: the quarantine attribute on every file a drive copy makes, and
+          # the keychain length precheck. -v and the grep prove they ran, not just compiled.
+          go test -tags docker -count=1 -timeout 5m -v -run '^TestDriveOpenExtractMarksEachFileQuarantined$' ./cmd/wardyn-runnerd/ | tee "$RUNNER_TEMP/drive-quarantine.out"
+          grep -q -- '^--- PASS: TestDriveOpenExtractMarksEachFileQuarantined ' "$RUNNER_TEMP/drive-quarantine.out"
+          go test -count=1 -timeout 5m -v -run '^TestSet_OversizeRefusedBeforeStart$' ./internal/runner/keystore/ | tee "$RUNNER_TEMP/keystore-darwin.out"
+          grep -q -- '^--- PASS: TestSet_OversizeRefusedBeforeStart ' "$RUNNER_TEMP/keystore-darwin.out"
           # The lock-open refusal again as root, the installer's uid: its socket case is one root still hits.
           go test -c -o "$RUNNER_TEMP/admission.test" ./internal/macvm/admission/
           sudo env TMPDIR="$TMPDIR" "$RUNNER_TEMP/admission.test" -test.count=1 -test.v -test.run '^TestSetupLockOpenErrorFailsClosed$' | tee "$RUNNER_TEMP/admission-root.out"
@@ -3248,6 +3392,12 @@ jobs:
         # would otherwise ship in an image CI built and never ran.
         if: env.TRIVY_IMAGE == 'agent-aws-sso' || env.TRIVY_IMAGE == 'agent-codex-cli'
         run: docker run --rm --entrypoint agent-run "wardyn/$TRIVY_IMAGE:trivy-scan" --selftest
+      - name: Desktop image gate against the built image
+        if: env.TRIVY_IMAGE == 'agent-novnc'
+        env:
+          DOCKER_HOST: unix:///var/run/docker.sock
+          IMAGE: wardyn/agent-novnc:trivy-scan
+        run: ./scripts/test-image-novnc.sh
       # The sign-in image's own gate, against the image this job built: among
       # other things it proves /usr/bin/Xwayland is absent, which is what the
       # image's .trivyignore.novnc-signin entries rest on.
@@ -3773,15 +3923,15 @@ jobs:
       # A forward-port (release/X.Y -> main) must not delete content that exists only
       # on main (scripts/forward-port-check.sh; an intended removal is listed in
       # scripts/forward-port-check.d/<version>.allow). Two routes, into main or release/**:
-      # a chore/forward-port-* branch, and a train/* head that carries 0.10.x patch lines in
-      # as tag merges (a first-parent merge whose second parent is a v0.10.* tag), each of
+      # a chore/forward-port-* branch, and a train/* head that carries 0.10.x or 0.11.x patch lines in
+      # as tag merges (a first-parent merge whose second parent is a v0.10.* or v0.11.* tag), each of
       # which is checked on its own with BASE = its first parent and HEAD = the merge. Each tag
       # merge also runs the arrival rule and the file-state comparison (scripts/forward-port-arrive.sh),
       # with the rows of <version>.arrive read from the PR head and bound to the destination, BASE and
       # the tag; the version tests run in the `go` job. The chore branch runs check (1) only. The
       # train route reads <version>.allow from the tag merge and
       # requires it to be unchanged at the PR head, so the exception a merge used is visible
-      # in the final tree. A v0.10.* tag merged anywhere but on the first parent is refused,
+      # in the final tree. A v0.10.* or v0.11.* tag merged anywhere but on the first parent is refused,
       # and so is a .gitattributes change on the train (attributes are read from the base).
       # Skipped on every other pull request.
       - name: Forward-port keeps main's content
@@ -3831,8 +3981,8 @@ jobs:
               MERGES="$(git rev-list --first-parent --merges "$BASE_SHA..$PR_HEAD")"
               n=0; CHECKED=" "; CHECKED2=""
               for M in $MERGES; do
-                TAGS="$(git tag --list 'v0.10.*' --points-at "$M^2")" || { echo "git tag --list --points-at $M^2 failed: the tags of the tag merge $M could not be listed" >&2; exit 1; }
-                T="$({ grep -xE 'v0\.10\.[0-9]+' <<<"$TAGS" || true; } | head -1)"
+                TAGS="$(git tag --list 'v0.1[01].*' --points-at "$M^2")" || { echo "git tag --list --points-at $M^2 failed: the tags of the tag merge $M could not be listed" >&2; exit 1; }
+                T="$({ grep -xE 'v0\.1[01]\.[0-9]+' <<<"$TAGS" || true; } | head -1)"
                 [ -n "$T" ] || continue
                 n=$((n + 1)); V="${T#v}"; CHECKED="$CHECKED$T "; CHECKED2="$CHECKED2 $M"
                 [ "$n" -gt 1 ] || fpc
@@ -3869,8 +4019,8 @@ jobs:
               inlist() { case $'\n'"$2"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac; return 1; }
               fpin() { local L; L="$(git rev-list --first-parent "$2")" || { echo "git rev-list --first-parent $2 failed" >&2; exit 1; }; inlist "$1" "$L"; }
               isanc() { local r=0; git merge-base --is-ancestor "$1" "$2" || r=$?; [ "$r" -le 1 ] || { echo "git merge-base --is-ancestor $1 $2 failed" >&2; exit 1; }; return "$r"; }
-              SIDE="$(git tag --merged "$PR_HEAD" --no-merged "$BASE_SHA" -l 'v0.10.*')" || { echo "git tag --merged $PR_HEAD failed: the v0.10.* tags in the head could not be listed" >&2; exit 1; }
-              for T in $({ grep -xE 'v0\.10\.[0-9]+' <<<"$SIDE" || true; }); do
+              SIDE="$(git tag --merged "$PR_HEAD" --no-merged "$BASE_SHA" -l 'v0.1[01].*')" || { echo "git tag --merged $PR_HEAD failed: the v0.10.* or v0.11.* tags in the head could not be listed" >&2; exit 1; }
+              for T in $({ grep -xE 'v0\.1[01]\.[0-9]+' <<<"$SIDE" || true; }); do
                 case "$CHECKED" in *" $T "*) continue ;; esac
                 for P in $CHECKED2; do
                   if isanc "$T^{commit}" "$P^2" && ! isanc "$T^{commit}" "$P^1"; then continue 2; fi
@@ -3894,7 +4044,7 @@ jobs:
                 [ -z "$OK" ] || continue
                 echo "$T is in $HEAD_REF but not through a first-parent tag merge: merge it on the train's first parent" >&2; exit 1
               done
-              [ "$n" -gt 0 ] || echo "no v0.10.* tag merge in $BASE_SHA..$PR_HEAD: nothing to check"
+              [ "$n" -gt 0 ] || echo "no v0.10.* or v0.11.* tag merge in $BASE_SHA..$PR_HEAD: nothing to check"
               ;;
           esac
 
@@ -4062,9 +4212,12 @@ jobs:
       actions: write
       contents: read
     steps:
+      # This job runs the head's own helper scripts with actions: write (same-repository heads only), so the
+      # checkout does not leave the token in .git/config.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
       # The nightly checks out the branch, so its run is the head's only while
       # the branch has not moved; a run on another sha is never taken.
       - name: Dispatch the nightly's candidate scope on this head and wait for it
@@ -4199,7 +4352,10 @@ jobs:
   # protection layer already tells its author. A push run on main blocks
   # nothing and, until now, told nobody: same gap nightly.yml's
   # notify-new-lanes closed for the nightly lanes, reused here for this
-  # workflow's own push trigger. Needs every job so a failure anywhere in the
+  # workflow's own push trigger. Needs every job that can run on a push to main
+  # (all but the pull-request-only jobs, macos-xcode-27, which is informational,
+  # and test-pg-shard, whose result test-pg carries; scripts/test-repo-guards.sh
+  # pins the list) so a failure anywhere in the
   # run trips it; scoped to push-to-main only (`if:`, not the trigger list) so
   # a red PR or merge-queue run never opens one.
   main-red:
@@ -4234,7 +4390,17 @@ jobs:
       - notices
       - gates
       - staticcheck
+      - gates-staticcheck
+      - train-gate
       - dco
+      - cross-os
+      - vm
+      - vm-conformance
+      - macos
+      - conformance-k8s-agent-sandbox
+      - go-modules
+      - go-gate-tools
+      - go-cache-prune
     if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     timeout-minutes: 10

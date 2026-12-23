@@ -72,3 +72,22 @@ func TestBedrockDataPlaneFault_AnotherServiceNeverSetsTheHint(t *testing.T) {
 		t.Errorf("the Bedrock host's own 200: upstream_fault = %q, want recovered", got)
 	}
 }
+
+// A redirect from the gateway is handed back unfollowed and does not end the fault: only the 2xx answer
+// that follows the refusal is the recovery.
+func TestBedrockDataPlaneFault_RedirectKeepsTheFault(t *testing.T) {
+	p, _ := newLocalRouteProxy(t, "http://cp.invalid", "RUNTOK", "127.0.0.1:1", &injector{}, nil)
+	const path = "/bedrock/model/us.anthropic.claude-haiku-4-5/converse"
+	for i, step := range []struct {
+		resp *http.Response
+		want string
+	}{
+		{awsAnswer(http.StatusForbidden, "AccessDeniedException"), "AccessDeniedException"},
+		{&http.Response{StatusCode: http.StatusFound, Header: http.Header{}}, ""},
+		{&http.Response{StatusCode: http.StatusOK, Header: http.Header{}}, "recovered"},
+	} {
+		if got := p.bedrockUpstreamFault(gatewayHost, path, step.resp); got != step.want {
+			t.Errorf("step %d: upstream_fault = %q, want %q", i, got, step.want)
+		}
+	}
+}

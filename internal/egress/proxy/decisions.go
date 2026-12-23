@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
@@ -36,6 +37,7 @@ type decisionSink struct {
 	spoolCalls   bool        // Config.Trace.SpoolCalls: the run's runner may take call records (takesTrace)
 	reservations map[uuid.UUID]spoolReservation
 	heldBytes    int64 // the sum of the reservations' bytes
+	heldRecords  int   // the sum of the reservations' record slots
 	activityDir  string
 	localErr     error
 	endpoint     string
@@ -87,8 +89,22 @@ type decisionSink struct {
 	// into a corrupted record without it.
 	outMu sync.Mutex
 
+	// mirrorQ holds the lines waiting for out, which the one writer goroutine (mirrorLoop, running only while
+	// there are any) takes in order; mirrorDropped counts the lines that found it full, and mirrorStalled says
+	// a line waited longer than mirrorWait for its write.
+	mirrorMu      sync.Mutex
+	mirrorQ       []mirrorLine
+	mirrorBytes   int
+	mirrorRunning bool
+	mirrorStalled atomic.Bool
+	mirrorDropped atomic.Uint64
+
 	// activityIgnore is Config.ActivityIgnoreHosts: an allowed request to one of these does not move the marker.
 	activityIgnore []string
+
+	// reserveAt is set by configuredDecisionSink on the control-plane sink only, when Config.ReserveMustRecord is on;
+	// the proxy takes it (newProxy). It is never set beside a remote or a local sink.
+	reserveAt *reserver
 }
 
 func newDecisionSink(controlPlaneURL string, token *tokenSource, bufferSize int, client *http.Client, out io.Writer) *decisionSink {
@@ -143,6 +159,19 @@ func (s *decisionSink) takesV3() bool {
 	return true
 }
 
+// takesV4 reports whether the sink's reader keeps a version-4 record, the one that carries a git transfer's byte
+// counts. It answers as takesV3 does, one version up: a runner's reader must keep version 4 and its organisation
+// must store it, and the local spool never does.
+func (s *decisionSink) takesV4() bool {
+	switch {
+	case s == nil || s.local != nil:
+		return false
+	case s.remote != nil:
+		return s.remote.readerV.Load() >= 4 && s.remote.orgV.Load() >= 4
+	}
+	return true
+}
+
 // stampTLS gives a row the control plane reads its TLS groups, and one a runner spools when the reader takes
 // version 3. Below that, and on the local spool, they come off the record: it would need a version the reader does
 // not keep.
@@ -167,7 +196,13 @@ func (s *decisionSink) emit(log egress.DecisionLog) {
 		}
 		log.SpanID = ""
 	}
+	if log.GitTransfer != nil && !s.takesV4() {
+		return // the reader cannot keep its byte counts: the row goes, and its reservation is freed by the request's release
+	}
 	s.stampTLS(&log)
+	if id := log.Request.Reserved.ID(); id != uuid.Nil && s.remote == nil && s.local == nil { // only the control-plane sink: a runner's spool record never carries it
+		log.Reservation = &id
+	}
 	s.stampRefusal(&log)
 	s.stampCandidate(&log)
 	s.stampPolicyVersion(&log)
@@ -201,9 +236,27 @@ func (s *decisionSink) emit(log egress.DecisionLog) {
 	}
 }
 
+// mirrorQueueLines and mirrorQueueBytes bound the lines waiting for the output. A line past either is dropped
+// and counted (mirrorDropped): the output is for observability, and audit delivery never waits on it.
+const (
+	mirrorQueueLines = 256
+	mirrorQueueBytes = 4 << 20
+)
+
+// mirrorWait is how long emit waits for its own line to be written before it goes on with the decision. A
+// writer that takes longer is stalled (mirrorStalled), and emit stops waiting on it until it writes again.
+var mirrorWait = 250 * time.Millisecond
+
+type mirrorLine struct {
+	b    []byte
+	done chan struct{}
+}
+
 // mirror writes the decision as one JSON line to stdout, masking any secret
 // values registered in the process-global registry (verbatim byte-identical
-// occurrences only). The mask snapshot is taken fresh per call.
+// occurrences only). The mask snapshot is taken fresh per call. The write is
+// made by mirrorLoop, so an output that blocks holds up the lines queued for
+// it and not the decisions that made them.
 func (s *decisionSink) mirror(log egress.DecisionLog) {
 	if s.out == nil {
 		return
@@ -212,10 +265,66 @@ func (s *decisionSink) mirror(log egress.DecisionLog) {
 	if err != nil {
 		return
 	}
-	line := maskDecisionBytes(append(b, '\n'))
-	s.outMu.Lock()
-	_, _ = s.out.Write(line)
-	s.outMu.Unlock()
+	done, queued := s.mirrorEnqueue(maskDecisionBytes(append(b, '\n')))
+	if !queued {
+		s.mirrorDropped.Add(1)
+		return
+	}
+	if s.mirrorStalled.Load() {
+		return
+	}
+	t := time.NewTimer(mirrorWait)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-t.C:
+		if s.mirrorStalled.CompareAndSwap(false, true) {
+			slog.Warn("egress proxy: the decision output is not draining; lines past its buffer are dropped")
+		}
+	}
+}
+
+// mirrorEnqueue queues line for mirrorLoop and answers the channel closed once it is written, or false when
+// the queue has no room for it.
+func (s *decisionSink) mirrorEnqueue(line []byte) (chan struct{}, bool) {
+	s.mirrorMu.Lock()
+	defer s.mirrorMu.Unlock()
+	if len(s.mirrorQ) >= mirrorQueueLines || s.mirrorBytes+len(line) > mirrorQueueBytes {
+		return nil, false
+	}
+	done := make(chan struct{})
+	s.mirrorQ = append(s.mirrorQ, mirrorLine{b: line, done: done})
+	s.mirrorBytes += len(line)
+	if !s.mirrorRunning {
+		s.mirrorRunning = true
+		go s.mirrorLoop()
+	}
+	return done, true
+}
+
+// mirrorLoop writes the queued lines to out, one at a time and in order, until none are left.
+func (s *decisionSink) mirrorLoop() {
+	for {
+		s.mirrorMu.Lock()
+		if len(s.mirrorQ) == 0 {
+			s.mirrorRunning = false
+			s.mirrorMu.Unlock()
+			return
+		}
+		l := s.mirrorQ[0]
+		s.mirrorQ[0] = mirrorLine{}
+		s.mirrorQ = s.mirrorQ[1:]
+		s.mirrorBytes -= len(l.b)
+		s.mirrorMu.Unlock()
+		// outMu serialises the writes, whatever else holds out.
+		s.outMu.Lock()
+		_, _ = s.out.Write(l.b)
+		s.outMu.Unlock()
+		if s.mirrorStalled.Swap(false) {
+			slog.Warn("egress proxy: the decision output is draining again", slog.Uint64("lines_dropped", s.mirrorDropped.Load()))
+		}
+		close(l.done)
+	}
 }
 
 // dropReportInterval bounds how often the worker flushes a synthetic

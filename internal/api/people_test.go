@@ -32,7 +32,7 @@ const mintRemovedBody = `{"error":"No one can create a token that acts as anothe
 func TestPeople_MintRouteRefusesEveryCaller(t *testing.T) {
 	h := newHarness(t)
 	tokenRows := newTokenMemStore()
-	st := &personMintFakeStore{Store: tokenRows, people: map[string]types.Person{
+	st := &personMintFakeStore{unsupportedRunStore: unsupportedRunStore{Store: tokenRows}, people: map[string]types.Person{
 		"synthetic-person": {Principal: "synthetic-person", Email: "person@corp.example"},
 	}}
 	cfg := baseTestConfig(h, st)
@@ -102,7 +102,7 @@ func TestPeople_MintRouteRefusesEveryCaller(t *testing.T) {
 func TestPeople_MintRouteNoStoreGuardsStayFirst(t *testing.T) {
 	h := newHarness(t)
 	tokenRows := newTokenMemStore()
-	st := &personMintFakeStore{Store: tokenRows, people: map[string]types.Person{}}
+	st := &personMintFakeStore{unsupportedRunStore: unsupportedRunStore{Store: tokenRows}, people: map[string]types.Person{}}
 	cfg := baseTestConfig(h, st)
 	cfg.OIDC = newAccessAuth(t, map[string]string{"root@corp.example": oidc.RoleAdmin}, oidc.RoleUser, nil, nil)
 	srv := New(cfg)

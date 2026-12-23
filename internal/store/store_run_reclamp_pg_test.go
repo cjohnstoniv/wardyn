@@ -4,6 +4,7 @@
 package store_test
 
 import (
+	"bytes"
 	"context"
 	"slices"
 	"testing"
@@ -26,6 +27,7 @@ func TestPG_ReclampRunLimits(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	end := now.Add(20 * 24 * time.Hour)
 	profile := uuid.New()
+	persistUnitRows(t, ctx, pool, profile)
 	limits := types.RunLimits{MaxEndAheadSec: 30 * 86400, UserChangesLimits: true}
 
 	profiled := func(state types.RunState) types.AgentRun {
@@ -50,7 +52,7 @@ func TestPG_ReclampRunLimits(t *testing.T) {
 		t.Fatalf("MarkRunLost: %v", err)
 	}
 
-	listed, err := pg.ListProfiledLiveRuns(ctx)
+	listed, err := pg.ListProfiledLiveRuns(ctx, uuid.Nil, 100)
 	if err != nil {
 		t.Fatalf("ListProfiledLiveRuns: %v", err)
 	}
@@ -67,6 +69,23 @@ func TestPG_ReclampRunLimits(t *testing.T) {
 		if slices.Contains(ids, r.ID) {
 			t.Errorf("ListProfiledLiveRuns lists %s, which is kept, terminal or unprofiled", r.ID)
 		}
+	}
+
+	// Keyset pages of one cover the same runs once each, in id order.
+	var paged []uuid.UUID
+	for after := uuid.Nil; ; {
+		page, err := pg.ListProfiledLiveRuns(ctx, after, 1)
+		if err != nil {
+			t.Fatalf("ListProfiledLiveRuns page: %v", err)
+		}
+		if len(page) == 0 {
+			break
+		}
+		paged = append(paged, page[0].ID)
+		after = page[0].ID
+	}
+	if len(paged) != len(ids) || !slices.IsSortedFunc(paged, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) }) {
+		t.Errorf("pages of one listed %v, want the %d runs of the full list in id order", paged, len(ids))
 	}
 
 	tight := types.RunLimits{MaxEndAheadSec: 2 * 86400}

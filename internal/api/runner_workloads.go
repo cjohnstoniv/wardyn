@@ -23,6 +23,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/sweephealth"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
@@ -49,7 +50,8 @@ const (
 )
 
 const workloadBindingInactiveMsg = "The namespace binding no longer carries authority: its service identity is suspended or retired, " +
-	"its sponsor changed since the binding was made, or the sponsor's access was revoked. Bind the namespace again."
+	"its sponsor changed since the binding was made, or the sponsor's access was revoked. " +
+	"If the identity is suspended, an admin can resume it and the binding works again; otherwise, bind the namespace again."
 
 const workloadBindingGoneMsg = "No namespace binding binds this workload's namespace, on its pool, to its service identity any more. " +
 	"Bind the namespace again."
@@ -335,9 +337,10 @@ func (s *Server) syncWorkloadReport(ctx context.Context, ws store.WorkloadStore,
 }
 
 // bindingLive reports whether b still carries authority for the identity si: the rules that end its tokens
-// (queueOwnerLive), as of the binding's making.
+// (queueOwnerLive), as of the binding's making, asked in identity mode of the sponsor it was made under while they
+// still sponsor si, else of si's sponsor (serviceRunSponsor, as serviceLaunchRequest falls back).
 func (s *Server) bindingLive(ctx context.Context, b store.WorkloadBinding, si types.ServiceIdentity) (bool, error) {
-	return s.queueOwnerLive(ctx, serviceAuthority(si, b.Sponsor), b.CreatedAt)
+	return s.serviceAuthorityLive(ctx, si, b.Sponsor, b.CreatedAt)
 }
 
 // skipDeleteOfInactiveBinding logs a delete a binding without authority did not make (err is the standing
@@ -507,8 +510,11 @@ func (s *Server) pushWorkloadView(ctx context.Context, ws store.WorkloadStore, v
 // workload this process has pushed.
 var workloadPushMu sync.Map
 
-// pushWorkloadStatuses pushes the status of every custom-resource workload for which push says so.
-func (s *Server) pushWorkloadStatuses(ctx context.Context, push func(store.WorkloadView) bool) error {
+// pushWorkloadStatuses pushes the status of every custom-resource workload for which push says so. With
+// after set the pass starts at the workload after the one it last pushed to and leaves that one's id in
+// after, so a pass cut short by its budget resumes where it stopped and a destination that keeps failing
+// does not hold back the ones behind it.
+func (s *Server) pushWorkloadStatuses(ctx context.Context, push func(store.WorkloadView) bool, after *uuid.UUID) error {
 	ws, ok := s.cfg.Store.(store.WorkloadStore)
 	if !ok {
 		return nil
@@ -517,29 +523,50 @@ func (s *Server) pushWorkloadStatuses(ctx context.Context, push func(store.Workl
 	if err != nil {
 		return err
 	}
+	if after != nil {
+		views = workloadsFrom(views, *after)
+	}
 	for _, v := range views {
 		if ctx.Err() != nil {
 			return ctx.Err() // the rest wait for the next pass
 		}
 		if v.SourceRunnerID != nil && push(v) {
 			s.pushWorkloadView(ctx, ws, v)
+			if after != nil {
+				*after = v.ID
+			}
 		}
 	}
 	return nil
 }
 
+// workloadsFrom is views, in id order, rotated to start at the first workload after id; id past the last
+// starts over.
+func workloadsFrom(views []store.WorkloadView, id uuid.UUID) []store.WorkloadView {
+	i := slices.IndexFunc(views, func(v store.WorkloadView) bool { return bytes.Compare(v.ID[:], id[:]) > 0 })
+	if i <= 0 {
+		return views
+	}
+	return append(slices.Clone(views[i:]), views[:i]...)
+}
+
 // sweepWorkloadStatuses is the status sweep: each workload whose status moved since it was last sent,
 // pushed by the replica that holds its runner's session.
 func (s *Server) sweepWorkloadStatuses(ctx context.Context) error {
+	var after uuid.UUID
+	return s.sweepWorkloadStatusesAfter(ctx, &after)
+}
+
+func (s *Server) sweepWorkloadStatusesAfter(ctx context.Context, after *uuid.UUID) error {
 	return s.pushWorkloadStatuses(ctx, func(v store.WorkloadView) bool {
 		return s.runnerHeldHere(*v.SourceRunnerID) && workloadStatusHash(workloadStatusOf(v, time.Now())) != v.StatusPushed
-	})
+	}, after)
 }
 
 // pushRunnerWorkloadStatuses re-pushes every status of runnerID's resources, once its session is READY:
 // a status sent while it was away, or one its last session never wrote, is written now.
 func (s *Server) pushRunnerWorkloadStatuses(ctx context.Context, runnerID uuid.UUID) {
-	if err := s.pushWorkloadStatuses(ctx, func(v store.WorkloadView) bool { return *v.SourceRunnerID == runnerID }); err != nil {
+	if err := s.pushWorkloadStatuses(ctx, func(v store.WorkloadView) bool { return *v.SourceRunnerID == runnerID }, nil); err != nil {
 		slog.WarnContext(ctx, "wardynd: a READY runner's workload statuses were not pushed", slog.String("runner_id", runnerID.String()), slog.Any("err", err))
 	}
 }
@@ -593,11 +620,14 @@ func (s *Server) startWorkloadStatusSweeper() {
 	}
 }
 
-// workloadStatusSweeper runs the status sweep every `every` until ctx ends. A pass is bounded by the
-// cadence, and a panicking pass is contained so the next one runs.
+// workloadStatusSweeper runs the workload sweeps every `every` until ctx ends: the sweep of runs still owed
+// their end and the retry of lapsed launches, then the status sweep. Each gets its own budget, so status
+// pushes to a destination that is down never take the time the recoveries need, and the status sweep resumes
+// after the workload it last pushed to. A panicking pass is contained so the next one runs.
 func (s *Server) workloadStatusSweeper(ctx context.Context, every time.Duration) {
 	tick := time.NewTicker(every)
 	defer tick.Stop()
+	var statusAfter uuid.UUID
 	for {
 		select {
 		case <-ctx.Done():
@@ -609,18 +639,33 @@ func (s *Server) workloadStatusSweeper(ctx context.Context, every time.Duration)
 						slog.ErrorContext(ctx, "wardynd: PANIC in workload status sweep (contained; the sweep continues next tick)", slog.Any("panic", r))
 					}
 				}()
-				pctx, cancel := context.WithTimeout(ctx, every)
-				defer cancel()
-				if err := s.sweepWorkloadStatuses(pctx); err != nil && !errors.Is(err, context.DeadlineExceeded) {
-					slog.WarnContext(ctx, "wardynd: workload status sweep", slog.Any("err", err))
-				}
-				if err := s.sweepWorkloadRunEnds(pctx); err != nil && !errors.Is(err, context.DeadlineExceeded) {
-					slog.WarnContext(ctx, "wardynd: workload run end sweep", slog.Any("err", err))
-				}
-				if err := s.sweepWorkloadLaunches(pctx); err != nil && !errors.Is(err, context.DeadlineExceeded) {
-					slog.WarnContext(ctx, "wardynd: workload launch sweep", slog.Any("err", err))
-				}
+				// The tick is the workload_recovery sweep: the first error of the two recoveries is its, a
+				// deadline included, so a pass that did not finish them has no success.
+				_ = s.cfg.SweepHealth.Tick(ctx, sweephealth.WorkloadRecovery, func(ctx context.Context) error {
+					return s.workloadSweepPass(ctx, every, &statusAfter)
+				})
 			}()
 		}
 	}
+}
+
+// workloadSweepPass is one pass of the workload sweeps. It returns the first error of the run end and launch
+// sweeps, a budget that ran out included; the status sweep is best effort and never fails the pass. A sweep that
+// ends on its budget is not logged as a failure.
+func (s *Server) workloadSweepPass(ctx context.Context, every time.Duration, statusAfter *uuid.UUID) error {
+	within := func(what string, budget time.Duration, sweep func(context.Context) error) error {
+		pctx, cancel := context.WithTimeout(ctx, budget)
+		defer cancel()
+		err := sweep(pctx)
+		if err != nil && !errors.Is(err, context.DeadlineExceeded) {
+			slog.WarnContext(ctx, "wardynd: "+what, slog.Any("err", err))
+		}
+		return err
+	}
+	first := within("workload run end sweep", every, s.sweepWorkloadRunEnds)
+	if err := within("workload launch sweep", every, s.sweepWorkloadLaunches); first == nil {
+		first = err
+	}
+	_ = within("workload status sweep", every/2, func(c context.Context) error { return s.sweepWorkloadStatusesAfter(c, statusAfter) })
+	return first
 }

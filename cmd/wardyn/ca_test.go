@@ -367,8 +367,8 @@ func TestCAVerify_NamesTheSigner(t *testing.T) {
 		t.Fatalf("add: %v\n%s", err, o)
 	}
 	out.Reset()
-	if err := caVerify(&out, srv.URL); err != nil || !strings.Contains(out.String(), "this connection is intercepted by CN=Corp Inspection Root") ||
-		!strings.Contains(out.String(), "heuristic") {
+	if err := caVerify(&out, srv.URL); err != nil || !strings.Contains(out.String(), "the organisation's CA CN=Corp Inspection Root") ||
+		!strings.Contains(out.String(), "either intercepts this connection or issued the server's own certificate") {
 		t.Fatalf("through the anchor: %v\n%s", err, out.String())
 	}
 }
@@ -385,6 +385,21 @@ func TestCAHint_NamesThePresentedRoot(t *testing.T) {
 	}
 	if caHint(errors.New("other")) != "" {
 		t.Fatal("hint for an unrelated error")
+	}
+}
+
+// TestCertNamesPrintEscaped: a subject or issuer carrying control bytes prints them escaped, in a reviewed
+// bundle and in the hint for a presented chain, so they cannot rewrite the fingerprint line beside them.
+func TestCertNamesPrintEscaped(t *testing.T) {
+	isolateStore(t)
+	tc := newTestCA(t, "Corp\x1b[2KRoot")
+	var out strings.Builder
+	printCert(&out, tc.ca)
+	if strings.Contains(out.String(), "\x1b") || !strings.Contains(out.String(), `Corp\x1b[2KRoot`) {
+		t.Errorf("printCert = %q, want the escape written as text", out.String())
+	}
+	if got := certName(tc.ca.Subject); got != `CN=Corp\x1b[2KRoot` {
+		t.Errorf("certName = %q", got)
 	}
 }
 

@@ -113,20 +113,21 @@ Two details are load-bearing, and copying a shortened form silently drops them:
 - **`--secret-file`.**
   - The per-run caller-auth gate.
   - `agent-run` provisions a 0400 secret at task time and the helper mints only when the caller presents it, raising the bar from "any in-sandbox process" to "code running as the agent uid".
-  - When no secret is provisioned (e.g. interactive runs) the helper falls back to run-token-only auth — a bound the helper's own doc states.
+  - Interactive (`--idle`) runs provision it too, so an attach shell (not a descendant of `agent-run`) gets no credential.
+  - Only a run that bypasses `agent-run` falls back to run-token-only auth — a bound the helper's own doc states.
   - The config lives in the ROOT-owned system gitconfig precisely so the agent cannot rewrite the path.
 
 - `--system` (not `--global`) also means every `git` invocation in the sandbox is covered with no per-user configuration.
 - `agent-run --selftest` reports what it finds (`agent-run-lib.sh`'s `selftest_report_repo_and_git`)
   - and fails the selftest closed when a git grant is present but no credential helper is wired,
   - so a BYOI-wrapped base that never ran this `RUN git config --system …` line
-  - (the wrap COPYs the `wardyn-git-helper` binary onto PATH but does not itself wire the system gitconfig — only the prebuilt `claude-code`/`codex-cli` images bake this `RUN` line in)
+  - (the wrap COPYs the `wardyn-git-helper` binary onto PATH but does not itself wire the system gitconfig — the prebuilt `base`, `claude-code`, `codex-cli` and `aws-sso` images bake this `RUN` line in, and `full` inherits it from `claude-code`)
   - surfaces as an honest selftest FAIL instead of a silent no-op the first time the agent tries to clone a private repo.
 
 ### SSH relay binaries (`claude-code`, `codex-cli`)
 
 - Not (yet) part of the numbered contract above
-- `oracle`, `full`, and `aws-sso` do not carry them
+- `oracle` and `aws-sso` do not carry them; `full`, built from `claude-code`, inherits them
 - but both user-facing agent images ship two binaries the SSH gateway ([docs/SSH.md](../../docs/SSH.md)'s "Image contract (BYOI)") execs **inside the sandbox**, by convention, never by reimplementing their protocols:
 
 | Feature | Binary | Path | Invocation | apt package |
@@ -339,6 +340,7 @@ One image carrying Claude Code and Codex, for a run that carries both.
 | `--help` | Exits 0 (not part of the runtime contract — kept only so the image is sanity-checkable standalone: `docker run --rm --entrypoint /usr/local/bin/wardyn-ui-vscode <image> --help`) |
 | Missing binary | Not this image's concern — the gateway's own probe exits 3 and the console shows a frozen "no UI launcher in this image" error naming the path ([`docs/design/ui-sandboxes-prompt.md`](../../docs/design/ui-sandboxes-prompt.md) §7) |
 
+- The gateway starts every launcher with the declared port in `WARDYN_UI_PORT`. The `novnc` launcher binds it (6080 when unset); the `vscode` launcher ignores it.
 - A BYOI image registers under its own agent name in `WARDYN_AGENT_IMAGES` (Raw path, see "[Bring your own image](#bring-your-own-image-byoi)" below)
   - and ships its own `/usr/local/bin/wardyn-ui-<name>` for whatever app it declares
   - the wrapped BYOI path does NOT add one for you, since the app name and port are policy authored per run, not fixed at wrap time.
@@ -364,6 +366,7 @@ You do not have to satisfy the full contract by hand. Two paths exist:
   - Pass a `image` on `POST /api/v1/runs` (the New Run wizard's *Custom sandbox image (advanced)* field) — any OCI base.
   - Wardyn WRAPS it with the trusted finalize stage (`FROM <your image>` + `COPY` the runner tools onto PATH + `ENTRYPOINT []`), so the recorder, git-brokering, verify, and the no-ENTRYPOINT rule are satisfied for you.
   - A per-run `agent-run --selftest` runs before the task and fails the run closed if the image can't meet the contract, so a broken image surfaces honestly instead of hanging.
+  - A warn-only interactive run with no task on a person's own runner does not run the selftest, so a broken image gives no warning there. Its `run.selftest` audit row says so: `ran` is `false` and `detail` is `not run: interactive`.
   - Requires wardynd built with `-tags docker` and `WARDYN_ENVBUILD_TOOLS_DIR` set (the `-envbuild` path).
 
 What the wrap does NOT add — your base must still provide:
@@ -446,6 +449,12 @@ It is for a Kubernetes control plane, which has no image builder.
 - It runs one short pod from the pinned image per node architecture (amd64, arm64), with no network and no service account token, for at most 10 minutes.
 - The pod looks for `agent-run`, `agent-run-lib.sh`, `wardyn-rec` and `wardyn-git-helper` in `/usr/local/bin`, and runs `wardyn-rec -contract`.
 - Only a ready image is offered to a workspace or a run, and its runs go only to the architectures that passed.
+- When a run is created, its own image or a workspace's base image may name it with another tag or none. The tag is ignored; another repository or digest is another image.
+- Where several rows match, the exact spelling wins even when it is not ready and another spelling is, then a ready row, then the oldest.
+- A selected row that is not ready fails the run, even with an image builder, whether the image came from the request, an attached workspace or the run's policy.
+- A workspace's image build and its recording runs are unchanged by this.
+- A workspace keeps the spelling it was saved with, and image grants are checked against that spelling. A workspace whose base image is pre-wrapped must name the registered spelling.
+- With no image builder, a workspace the run's policy selects still needs the exact registered spelling.
 - An architecture with no build or no node is left out; anything else refuses the image, and *Check again* runs a new check.
 - It needs the boot canary to have shown NetworkPolicy enforced, since the pod runs the image's own shell.
 

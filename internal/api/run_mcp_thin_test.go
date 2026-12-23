@@ -32,7 +32,7 @@ func TestRunComponents_McpOnlyRunKeepsAnEmptyAllowlist(t *testing.T) {
 		t.Errorf("allowlist %v, want it empty", spec.AllowedDomains)
 	}
 	d := comps.dispatch()
-	if !slices.Equal(d.HeaderHosts, []string{"mcp.linear.test"}) || len(d.MCP) != 1 || d.MCP[0].Key != "linear" {
+	if !slices.Equal(d.HeaderHosts, []string{"mcp.linear.test"}) || len(d.MCP) != 1 || d.MCP[0].Key != "own-linear" {
 		t.Errorf("dispatch %+v: want one broker entry for linear", d)
 	}
 }

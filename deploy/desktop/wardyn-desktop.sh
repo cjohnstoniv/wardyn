@@ -61,7 +61,7 @@ AGE_FILE="${MANAGED_DIR}/age.key"
 SITE_CONFIG="${MANAGED_DIR}/site-config.json"
 
 [ -f "${ENV_FILE}" ] || die "wardyn-desktop.sh: ${ENV_FILE} not found — MDM has not delivered the envelope yet (docs/DESKTOP.md)"
-[ -f "${AGE_FILE}" ] || die "wardyn-desktop.sh: ${AGE_FILE} not found — run install.sh first (it mints the per-device key; MDM must never supply this one)"
+[ -s "${AGE_FILE}" ] || die "wardyn-desktop.sh: ${AGE_FILE} not found or empty — run install.sh first (it mints the per-device key; MDM must never supply this one)"
 
 # The MDM-shipped envelope files decide what this root process runs: the
 # images and socket in wardyn.env, the run ceiling in policy.json, the network
@@ -159,6 +159,56 @@ if [ -f "${SECRET_FILE}" ]; then
   set +a
 fi
 
+# member_env_get FILE KEY prints KEY's envelope value as this check reads it: the last line `[export ]KEY<sep>VALUE`,
+# <sep> being `=` or `:` with optional spaces around it, a UTF-8 BOM and a CR line end ignored. A quoted value is what
+# its quotes hold; an unquoted one loses its surrounding spaces and a trailing ` # comment`. A non-comment line that
+# names KEY before any `=`, `:` or `#` (after any indent, a no-break space included, or `export`) in any other form
+# dies naming its line number (never its value), so a
+# line this reader cannot parse never reads as unset. KEY named later on another variable's line (its value or an
+# inline comment) is that variable's, as compose reads it, and is skipped. Compose expands `$` in an unquoted or double-quoted value (and `\` escapes inside double
+# quotes), so such a value is refused too, naming its line: the check must see what compose sees. A single-quoted
+# value is literal. A quote left open on its line is refused, as compose would read on into the next lines.
+# The wardynd image pin read uses it too; the launcher's other envelope reads still use env_get.
+member_env_get() {
+  local bom line v found="" n=0 vn=0
+  bom="$(printf '\357\273\277')"
+  [ -f "$1" ] || return 0
+  while IFS= read -r line || [ -n "${line}" ]; do
+    n=$((n + 1))
+    if [ "${n}" -eq 1 ]; then line="${line#"${bom}"}"; fi
+    line="${line%$'\r'}"
+    case "${line}" in *"$2"*) ;; *) continue ;; esac
+    if [[ ${line} =~ ^[[:space:]]*# ]]; then continue; fi
+    if [[ ${line} =~ ^[[:space:]]*(export[[:space:]]+)?$2[[:space:]]*[=:](.*)$ ]]; then
+      v="${BASH_REMATCH[2]}" found=1 vn="${n}"
+    elif [[ ${line} =~ ^([^=:#]*[^A-Za-z0-9_=:#])?$2([^A-Za-z0-9_]|$) ]]; then
+      die "wardyn-desktop.sh: line ${n} of $1 names $2 but is not of the form $2=value (or $2: value, optionally after export). Rewrite that line so this launcher can read it, then re-run."
+    fi
+  done <"$1"
+  [ -n "${found}" ] || return 0
+  v="${v#"${v%%[![:space:]]*}"}"
+  case "${v}" in
+    \"*) v="${v#\"}"; case "${v}" in *\"*) ;; *) member_env_unclosed "$1" "$2" "${vn}" ;; esac; v="${v%%\"*}"
+      case "${v}" in *'$'*|*\\*) member_env_expands "$1" "$2" "${vn}" ;; esac ;;
+    \'*) v="${v#\'}"; case "${v}" in *\'*) ;; *) member_env_unclosed "$1" "$2" "${vn}" ;; esac; v="${v%%\'*}" ;;
+    \#*) v="" ;;
+    *) v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}"
+      case "${v}" in *'$'*) member_env_expands "$1" "$2" "${vn}" ;; esac ;;
+  esac
+  printf '%s' "${v}"
+}
+member_env_unclosed() { # FILE KEY LINE
+  die "wardyn-desktop.sh: line $3 of $1 opens a quoted $2 value that does not close on that line; compose would read on into the next lines. Close the quote on the same line, then re-run."
+}
+member_env_expands() { # FILE KEY LINE
+  die "wardyn-desktop.sh: line $3 of $1 sets $2 to a value with \$ (or \\ inside double quotes), which compose expands, so the member-mode check cannot know the value compose will use. Put the value in single quotes, then re-run."
+}
+# member_byte_len VALUE is VALUE's length in bytes, as wardynd measures the token, whatever the locale.
+member_byte_len() {
+  local LC_ALL=C
+  printf '%s' "${#1}"
+}
+
 # Read the image pins FROM THE ENVELOPE.
 #
 # This used to be `export WARDYN_WARDYND_IMAGE="${WARDYN_WARDYND_IMAGE:-...:latest}"`,
@@ -175,11 +225,14 @@ fi
 # default had managed laptops tracking tip-of-main, unreleased, several times a
 # day.
 #
-# env_get returns empty with exit 0 when the key is absent, so the fallback is
+# member_env_get, not env_get: the exported value beats the env-file, so this
+# read must accept every line form compose does (`export KEY=`, `KEY = v`,
+# `KEY: v`, quotes), or a pin in one of them reads as absent and :latest wins.
+# It returns empty with exit 0 when the key is absent, so the fallback is
 # explicit: without it the var would be set-but-empty and compose would fall
 # back to wardyn/wardynd:local, which --no-build cannot build and no laptop can
-# pull. env_get is already this file's idiom (see the site-config set below).
-WARDYN_WARDYND_IMAGE="$(env_get "${ENV_FILE}" WARDYN_WARDYND_IMAGE)"
+# pull.
+WARDYN_WARDYND_IMAGE="$(member_env_get "${ENV_FILE}" WARDYN_WARDYND_IMAGE)"
 export WARDYN_WARDYND_IMAGE="${WARDYN_WARDYND_IMAGE:-ghcr.io/cjohnstoniv/wardynd:latest}"
 # Same for the egress sidecar, which deploy/desktop/ set NOWHERE: the base
 # compose file then handed wardynd `wardyn/wardyn-proxy:local`, a ref no laptop
@@ -244,6 +297,35 @@ if [ "${SUBCOMMAND}" = "down" ]; then
   fi
   exit 0
 fi
+
+# Member mode (WARDYN_USER_DESKTOP) asserts the developer is never an admin, and the admin token is what keeps it so:
+# without one, compose substitutes the PUBLISHED demo token, which wardynd only warns about on a loopback bind, so
+# every local account could act as operator. Until MDM has delivered secret.env with a real token, refuse to bring
+# the stack up; `down` above still stops an incomplete install. Each value is taken from the process environment
+# (secret.env included) when it is set there, else from the envelope, the order compose uses. The truthy spellings
+# are wardynd's own, and a WARDYN_USER_DESKTOP that is neither on nor off is refused.
+if [ -n "${WARDYN_USER_DESKTOP+x}" ]; then
+  MEMBER="${WARDYN_USER_DESKTOP}"
+else
+  MEMBER="$(member_env_get "${ENV_FILE}" WARDYN_USER_DESKTOP)"
+fi
+case "$(printf '%s' "${MEMBER}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
+  ''|0|false|no|off) ;;
+  1|true|yes|on)
+    [ -f "${SECRET_FILE}" ] || die "wardyn-desktop.sh: ${SECRET_FILE} not found — member mode (WARDYN_USER_DESKTOP) does not start until MDM delivers it with WARDYN_ADMIN_TOKEN (docs/DESKTOP.md 'The MDM file table')"
+    if [ -n "${WARDYN_ADMIN_TOKEN+x}" ]; then
+      TOKEN="${WARDYN_ADMIN_TOKEN}"
+    else
+      TOKEN="$(member_env_get "${ENV_FILE}" WARDYN_ADMIN_TOKEN)"
+    fi
+    if [ -z "${TOKEN}" ] || [ "${TOKEN}" = "demo-admin-token" ] || [ "$(member_byte_len "${TOKEN}")" -lt 32 ]; then
+      die "wardyn-desktop.sh: member mode (WARDYN_USER_DESKTOP) needs WARDYN_ADMIN_TOKEN in ${SECRET_FILE}: at least 32 bytes and not the published demo token, or every local account can act as an administrator. Have MDM ship it (docs/DESKTOP.md 'The MDM file table'), then re-run."
+    fi
+    unset TOKEN
+    ;;
+  *) die "wardyn-desktop.sh: WARDYN_USER_DESKTOP is not a value this launcher reads as on or off — use 1/true/yes/on or 0/false/no/off" ;;
+esac
+unset MEMBER
 
 # --pull missing, not --pull always: `always` makes every 300s tick a registry
 # round-trip, so an offline laptop dies here under `set -euo pipefail` and the
@@ -325,9 +407,14 @@ if ! wait_healthy "${BASE_URL}" 60 1; then
 fi
 log "wardynd healthy"
 
-# Idempotent site-config set. site-config.json is a full-document REPLACE
-# (docs/DESKTOP.md "Posture switches are env vars, never site-config"), so
-# re-applying the same file on every tick is a safe no-op, not accumulation.
+# Site-config set on every tick. `wardyn site-config set` replaces the settings
+# it manages and leaves the rest as stored (integrations, runners.enabled,
+# onboarding_completed_at, the egress baseline and the recording level; see
+# `wardyn site-config set --help` and docs/DESKTOP.md "Posture switches are env
+# vars, never site-config"), so re-applying the same file does not accumulate,
+# but it is not a no-op: each
+# apply is a save that records a site_config.write audit event, and it reverts
+# any change made in the console since the last tick.
 # Runs the CLI baked into the image, in-container. This used to be gated on
 # WARDYN_LOCAL_MODE=true, skipping the m-prime (SSO) variant with "the SSO
 # envelope variant has no CLI-usable credential here" — and that PREMISE was
@@ -351,8 +438,8 @@ log "wardynd healthy"
 # deliberate, recorded decision (docs/DESKTOP.md); the org authored the file MDM
 # pushed.
 #
-# site-config.json is a full-document REPLACE, so re-applying the same file on
-# every tick is a safe no-op, not accumulation.
+# set replaces only the settings it manages, so re-applying the same file on
+# every tick does not accumulate; it does write one audit event per tick.
 if [ -f "${SITE_CONFIG}" ]; then
   compose exec -T wardynd /usr/local/bin/wardyn site-config set "${SITE_CONFIG}" \
     || warn "wardyn-desktop.sh: site-config set failed (non-fatal — the stack is up; see docker compose -p wardyn-desktop logs wardynd)"

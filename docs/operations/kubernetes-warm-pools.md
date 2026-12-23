@@ -16,7 +16,7 @@
 | `k8s.warmPools[].cpu` and `.memory` | the same JSON | The agent's room each placeholder holds. A run fits when its requests are at or below these. |
 | `k8s.warmPools[].size` | the same JSON | Placeholders to keep: 0 to 20, at most 50 across all pools. |
 | `k8s.warmPoolPriorityClass.create` | none | `true` by default: the chart renders a PriorityClass of value -10 that never preempts. |
-| `k8s.warmPoolPriorityClass.name` | `WARDYN_K8S_WARM_PRIORITY_CLASS` | Defaults to `<fullname>-warm-placeholder`. With `create=false`, name a class you made. |
+| `k8s.warmPoolPriorityClass.name` | `WARDYN_K8S_WARM_PRIORITY_CLASS` | Defaults to `<namespace>-<fullname>-<hash>-warm-placeholder`. With `create=false`, name a class you made. |
 
 - Boot refuses a malformed value, an unpinned `CC2` or `CC3` class, and any pool under `wardyn-runnerd`.
 
@@ -65,6 +65,10 @@
 
 - A placeholder is a plain pod on this backend too, checked as on the plain backend. The agent-sandbox controller never makes one.
 - The run's own agent pod is still a fresh gated `Sandbox`. The placeholder only held room on a node.
+
+## Why a warmed pod is not handed to a run
+
+A placeholder is already running, and the start check reads back a pod that is held, so a running placeholder cannot pass it. It also lacks parts of the run that can only be added when a pod is created, such as its environment, its volumes and its proxy address, and most of a pod's spec cannot be changed afterwards. So a pool does not give the run the placeholder. It removes the placeholder, and the run's pods are made new on the room it held, preferring that node. Whether this saves time on your cluster, which pulls images over its own network, shows in `wardyn_run_start_warm_seconds`: compare the `claimed` runs with the `no_ready` ones. No number is claimed here.
 
 ## Not built
 

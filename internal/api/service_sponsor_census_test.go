@@ -31,7 +31,7 @@ var sponsorReachRoutes = map[string]string{
 // sponsorReachHelpers are the helpers a handler above asks ownsRunOrSponsorOrAdmin through: the handler, its one
 // caller, and how many times the helper asks it. runEventsOpeningRun is handleRunEvents' read gate, split out so an
 // issuer portal's stream reads its run under its opening's bound; it asks once on each of its two paths, that
-// stream's and every other's (getRunAuthorizedBy).
+// stream's and every other's (getRunForAccess).
 var sponsorReachHelpers = map[string]struct {
 	handlers []string
 	asks     int
@@ -46,7 +46,7 @@ var sponsorReachRechecks = map[string]int{"stillAuthorized": 1}
 // sponsorReachAssistantChecks are the assistant's checks strip and replay (POST /assistant/checks and
 // /assistant/replay), which a sponsor also reaches: the function that asks ownsRunOrSponsorOrAdmin, how many
 // times, and the route lines in assistant_routes.go that reach it. assistantPersonTarget reads a run target
-// through getRunAuthorizedBy, as GET /runs/{id} reads it, for both routes; handleAssistantReplay keeps the runs it
+// through getRunForAccess, as GET /runs/{id} reads it, for both routes; handleAssistantReplay keeps the runs it
 // counts to the ones the same predicate admits. Both answer checks and counts only, never more of a run than GET
 // /runs/{id} shows.
 var sponsorReachAssistantChecks = map[string]struct {
@@ -190,7 +190,7 @@ func TestSponsorReach_ListIsSponsorAware(t *testing.T) {
 	for file, want := range map[string]string{
 		"runs_policy.go":         "RunsByCreatorOrSponsorPager",
 		"runs_list_filter.go":    "WithSponsored",
-		"run_files.go":           "getRunAuthorized(",
+		"run_files.go":           "getRunForInspectOrStop(",
 		"approvals_decidable.go": "ownsRunOrAdmin(r, run)",
 	} {
 		src, err := os.ReadFile(file)

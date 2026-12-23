@@ -354,3 +354,35 @@ the pod.
 {{- if contains "$(" $v }}{{ $v = "<valueFrom>" }}{{ end -}}
 {{- if or (eq $v "on") (eq $v "<valueFrom>") }}true{{ end -}}
 {{- end -}}
+
+{{/*
+Name of a CLUSTER-SCOPED object (ValidatingAdmissionPolicy, its binding, PriorityClass, the RuntimeClass read ClusterRole and
+its binding): "<namespace>-<fullname>-<hash>-<suffix>", where <hash> is the first 8 characters of the SHA-256 of
+"<namespace>/<fullname>". Call it as: include "wardyn.clusterName" (dict "ctx" . "suffix" "sandbox-pod-gate"). A cluster-scoped
+object has one global name, and wardyn.fullname is built from the release name alone, so two releases of the same name in two
+namespaces would render the same name (rbac.yaml's runtimeclasses ClusterRole carries the namespace for the same reason). A
+"-" can occur in a namespace and in a release name, so "<namespace>-<fullname>" alone cannot tell namespace "a-b" with release
+"c" from namespace "a" with release "b-c"; the hash is taken over the two parts joined by "/", which neither can contain, so
+different pairs never share an input. Names are held to 63 characters: the readable "<namespace>-<fullname>" part is cut to
+what is left after the hash and the suffix. The suffix is always kept whole (scripts and CI select the objects by it).
+*/}}
+{{- define "wardyn.clusterName" -}}
+{{- $base := printf "%s-%s" .ctx.Release.Namespace (include "wardyn.fullname" .ctx) -}}
+{{- $hash := printf "%s/%s" .ctx.Release.Namespace (include "wardyn.fullname" .ctx) | sha256sum | trunc 8 -}}
+{{- $room := int (sub 53 (len .suffix)) -}}
+{{- printf "%s-%s-%s" ($base | trunc $room | trimSuffix "-") $hash .suffix -}}
+{{- end -}}
+
+{{/*
+Prefix of the four adoption admission policies and bindings: "<namespace>-<fullname>" cut to 32 characters, "-" and the same
+8-character hash of "<namespace>/<fullname>" that wardyn.clusterName uses, so that "<prefix>-adoption-<name>" is
+cluster-unique. wardynd builds those names as WARDYN_K8S_ADOPTION_POLICY_PREFIX + "-adoption-pod-create"
+and so on (internal/runner/k8s/adoption.go), so every name must be the same prefix plus its suffix: the longest suffix
+("-adoption-pod-released") then stays within 63 characters. deployment.yaml renders this value into the env, and rbac.yaml's
+resourceNames and pod-adoption-policy.yaml use it.
+*/}}
+{{- define "wardyn.adoptionPolicyPrefix" -}}
+{{- $base := printf "%s-%s" .Release.Namespace (include "wardyn.fullname" .) -}}
+{{- $hash := printf "%s/%s" .Release.Namespace (include "wardyn.fullname" .) | sha256sum | trunc 8 -}}
+{{- printf "%s-%s" ($base | trunc 32 | trimSuffix "-") $hash -}}
+{{- end -}}

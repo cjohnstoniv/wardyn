@@ -412,9 +412,10 @@ func (f fanoutRecorder) Record(ctx context.Context, ev types.AuditEvent) error {
 }
 
 // landedRecorder writes an event to the store and emits it to the sink fanout only once the store took it,
-// with the chain hashes the database computed — a replay the table already held included. The spool drain
-// uses it for a row that never reached the sinks while it waited under the pending key; a failed write emits
-// nothing, so the drain's retry cannot send it twice.
+// with the chain hashes the database computed — a replay the table already held included, except a decision
+// post's row, which only its first append sends. The spool drain uses it for a row that never reached the sinks
+// while it waited under the pending key, and for a decision post's row, which the decision door does not send
+// while the spool holds it; a failed write emits nothing, so the drain's retry cannot send it twice.
 type landedRecorder struct {
 	primary store.Recorder
 	fanout  *sinks.Fanout
@@ -423,8 +424,17 @@ type landedRecorder struct {
 var _ audit.Recorder = landedRecorder{}
 
 func (l landedRecorder) Record(ctx context.Context, ev types.AuditEvent) error {
-	if err := store.InsertAuditEvent(ctx, l.primary.Pool, &ev); err != nil {
+	octx, out := audit.WithBatchOutcome(ctx)
+	if err := store.InsertAuditEvent(octx, l.primary.Pool, &ev); err != nil {
 		return err
+	}
+	// The spool's drain reads whether this was the row's first append (store.InsertAuditEvent notes it).
+	st := out.Status(ev.ID)
+	audit.NoteBatch(ctx, ev.ID, st)
+	if st == audit.BatchHeld && store.DecisionReplayFrom(ctx) {
+		// A decision row is sent to the sinks once, by the delivery that first appended it: the decision door or
+		// one replica's drain. Any other row already held is sent again, with the stored row's hashes.
+		return nil
 	}
 	if ferr := l.fanout.Emit(context.WithoutCancel(ctx), ev); ferr != nil {
 		slog.ErrorContext(ctx, "wardynd: audit fanout emit failed",

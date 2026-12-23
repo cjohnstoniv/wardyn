@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Copyright 2026 The Wardyn Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Regression test for scripts/stop-host.sh (`make stop-host`). Every process it signals is one this test
+# started; the unrelated ones rename their own argv with exec -a. The "wardynd" binary is a copy of perl placed
+# at <checkout>/bin/wardynd: a multi-call coreutils sleep refuses to run under another name. Asserts that a stale
+# pidfile never gets an unrelated process killed, even one whose arguments mention wardynd or run-host.sh,
+# and that this checkout's launcher and binary are stopped.
+set -euo pipefail
+
+SRC="$(cd "$(dirname "$0")/.." && pwd)"
+WORK="$(cd "$(mktemp -d)" && pwd -P)"
+PIDS=()
+cleanup() { local p; for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null || true; done; rm -rf "$WORK"; }
+trap cleanup EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+SLEEP="$(command -v sleep)"
+for r in repo other; do
+  mkdir -p "$WORK/$r/bin" "$WORK/$r/scripts"
+  cp "$(command -v perl)" "$WORK/$r/bin/wardynd"
+done
+printf '%s\n' '#!/usr/bin/env bash' 'sleep 300 & trap "kill $!; exit 0" TERM' 'wait' > "$WORK/repo/scripts/run-host.sh"
+chmod +x "$WORK/repo/scripts/run-host.sh"
+export HOME="$WORK/home"; mkdir -p "$HOME/.wardyn"
+PIDFILE="$HOME/.wardyn/host-wardynd.pid"
+
+run() { "$SRC/scripts/stop-host.sh" "$WORK/repo" >"$WORK/out" 2>&1 || fail "stop-host.sh exited non-zero: $(cat "$WORK/out")"; }
+start() { "$@" & PIDS+=("$!"); LAST="$!"; sleep 0.3; alive "$LAST" || fail "the test process $* did not start"; }
+alive() { kill -0 "$1" 2>/dev/null; }
+# stop-host.sh sends TERM and returns without waiting, and the launcher's trap stops its child first.
+gone() { local i; for i in $(seq 1 50); do alive "$1" || return 0; sleep 0.1; done; return 1; }
+
+# name -> pidfile content (the pid), the command, expected: left | stopped
+check() {
+  local name="$1" want="$2" content="$3"; shift 3
+  printf '%s\n' "$content" > "$PIDFILE"
+  run
+  if [ "$want" = left ]; then alive "$LAST" || fail "$name: the process was signalled"
+  else gone "$LAST" || fail "$name: the process was not stopped within 5 s"; fi
+  [ "$want" = stopped ] && [ -e "$PIDFILE" ] && fail "$name: the pidfile is still there"
+  echo "ok   $name"
+}
+
+start bash -c 'exec -a "sleep 300 cmd/wardynd/main.go" perl -e "sleep 300"'
+check "an editor-like command naming wardynd in an argument is left alone" left "$LAST"
+start bash -c 'exec -a "bash ./scripts/run-host.sh.bak" perl -e "sleep 300"'
+check "a bash with another script is left alone" left "$LAST"
+cd "$WORK/other"; start ./bin/wardynd -e 'sleep 300'; cd "$SRC"
+check "another checkout's wardynd is left alone" left "$LAST"
+[ ! -e "$PIDFILE" ] || fail "another checkout's wardynd: the stale pidfile was kept"
+start "$SLEEP" 300
+check "a pidfile with more than one number signals nothing" left "$LAST extra"
+check "a non-numeric pidfile signals nothing" left "abc"
+start "$WORK/repo/bin/wardynd" -e 'sleep 300'
+check "this checkout's binary, spelled absolute, is stopped" stopped "$LAST"
+cd "$WORK/repo"; start ./bin/wardynd -e 'sleep 300'; cd "$SRC"
+check "this checkout's binary, spelled relative, is stopped" stopped "$LAST"
+cd "$WORK/repo"; start ./scripts/run-host.sh; cd "$SRC"
+check "this checkout's launcher is stopped" stopped "$LAST"
+rm -f "$PIDFILE"; run
+grep -q "No running host-mode wardynd found" "$WORK/out" || fail "no pidfile: wrong message"
+echo "ok   no pidfile"
+echo "PASS scripts/test-stop-host.sh"

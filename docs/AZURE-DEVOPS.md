@@ -680,7 +680,7 @@ intent:
     azure_devops_capabilities:
       - code_read
       - code_write
-      - pr
+      - pr_create
 needs_setup:
   - field: workspaces
     reason: Pick the Azure DevOps repository to contribute to (for example the contoso organisation's example-service repository).
@@ -846,7 +846,7 @@ What differs:
   - The token rides one door, the proxy's git broker, which adds it as Basic and holds git to the collection pin, the capability check, the run's branch rule and the content rules.
 - **A Server run holds `code_read` and `code_write`, and nothing widens it.**
   - A push is still confined to the run's own branch (`refs/heads/wardyn/<run-id>/…`) unless its policy sets `git_push_any_branch`.
-  - The set is not narrowable per row in 0.8.2, the same reach as the shared token it replaces.
+  - The set is not narrowable per row, the same reach as the shared token it replaces.
 - **Identity is matched on the sign-in email against the account's `Account` or `Mail`.**
   - Azure DevOps Server takes the token's owner from `connectionData`, where `Account` is the sign-in name (`DOMAIN\user` on Server) and `Mail` the account's email where the directory has one.
   - Wardyn accepts the token when either equals the email of the person's Wardyn sign-in.

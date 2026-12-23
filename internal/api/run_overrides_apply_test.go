@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -130,6 +131,46 @@ func TestOverrides_DefaultPolicyEditsAreStillClamped(t *testing.T) {
 	}
 }
 
+// A secret added on the no-policy default takes the ceiling grant's terms, its
+// shorter lifetime and its approval, as the same grant in an inline policy would;
+// it does not keep the hour and the no-approval it was added with.
+func TestOverrides_DefaultPolicySecretAddTakesTheCeilingsTerms(t *testing.T) {
+	srv, st := ovMemberFixture(t)
+	g := &st.capStore.govProfile.Ceiling.EligibleGrants[0] // also the default policy's grant (ovMemberFixture)
+	g.TTLSeconds, g.RequiresApproval = 600, true
+	body := `{"agent":"claude-code","task":"t","overrides":{"agent":{"add_secrets":[{"secret_name":"my-key","host":"api.anthropic.com"}]}}}`
+	w := doSSO(t, srv, http.MethodPost, previewDoor, ovCookie(t), body)
+	var pv policyPreviewResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &pv); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("%d %v: %s", w.Code, err, w.Body.String())
+	}
+	// The added grant is the one owner_only api_key grant: the ceiling's own is not owner_only.
+	added := slices.DeleteFunc(slices.Clone(pv.Spec.EligibleGrants), func(g types.GrantSpec) bool { return g.Kind != types.GrantAPIKey || !g.OwnerOnly })
+	if len(added) != 1 || added[0].TTLSeconds != 600 || !added[0].RequiresApproval {
+		t.Errorf("added secret grants = %+v, want one with ttl_seconds 600 and requires_approval", added)
+	}
+}
+
+// Each addition keeps its own bounded terms when the probe returns them in
+// another order (so the match is not the last bounded entry), a dropped addition
+// goes, and a policy grant of the same kind and scope as an addition keeps its own.
+func TestBoundAddedGrants_EachAdditionTakesItsOwnBoundedTerms(t *testing.T) {
+	scope := func(name string) json.RawMessage {
+		return mustJSON(map[string]string{"host": "api.example.com", "secret_name": name})
+	}
+	policy := types.GrantSpec{Kind: types.GrantAPIKey, Scope: scope("a"), TTLSeconds: 900}
+	a := types.GrantSpec{Kind: types.GrantAPIKey, Scope: scope("a"), TTLSeconds: 3600, OwnerOnly: true}
+	b := types.GrantSpec{Kind: types.GrantGitHubToken, Scope: mustJSON(map[string]any{"repos": []string{"o/r"}}), TTLSeconds: 3600}
+	c := types.GrantSpec{Kind: types.GrantAPIKey, Scope: scope("c"), TTLSeconds: 3600, OwnerOnly: true}
+	boundA, boundB := a, b
+	boundA.TTLSeconds, boundA.RequiresApproval = 600, true
+	boundB.TTLSeconds = 300
+	got := boundAddedGrants([]types.GrantSpec{policy, a, b, c}, []types.GrantSpec{a, b, c}, []types.GrantSpec{boundB, boundA})
+	if want := []types.GrantSpec{policy, boundA, boundB}; !reflect.DeepEqual(got, want) {
+		t.Errorf("grants = %+v\nwant %+v", got, want)
+	}
+}
+
 // A stored row the ceiling does not clamp as a whole still cannot carry the
 // person's additions past it.
 func TestOverrides_StoredRowAdditionsAreBounded(t *testing.T) {
@@ -247,6 +288,30 @@ func TestOverrides_DiffRecordsOnlyEditsThatTookEffect(t *testing.T) {
 	e.finish(&src, spec)
 	if src.OverridesDiff != nil {
 		t.Errorf("a request of no-ops recorded a diff: %+v", src.OverridesDiff)
+	}
+}
+
+// A hold the ceiling strengthens to a deny took effect as the deny, not as the person's edit: it is shown as
+// clamped and nowhere in the applied block, so a request whose only edit was that hold is not an override.
+func TestOverrides_ClampedToolRuleIsNotAnAppliedEdit(t *testing.T) {
+	spec := types.RunPolicySpec{}
+	e := &overrideEdits{}
+	applyToolRuleOverrides(&spec, []types.ToolRule{{Tool: "Bash", Effect: types.ToolHold}}, e)
+	if len(e.applied.Agent.ToolRules) != 1 {
+		t.Fatalf("applied = %+v, want the hold before the ceiling has its say", e.applied.Agent)
+	}
+	resolved := spec.Clone()
+	resolved.ToolRules = []types.ToolRule{{Tool: "Bash", Effect: types.ToolDeny}}
+	src := policySourceRecord{}
+	e.finish(&src, resolved)
+	if src.OverridesDiff == nil || !slices.Equal(src.OverridesDiff.Clamped, []string{fieldToolRules + " Bash:hold"}) {
+		t.Fatalf("diff = %+v, want the hold shown as clamped", src.OverridesDiff)
+	}
+	if src.OverridesDiff.Agent != nil {
+		t.Errorf("applied = %+v, want no tool rule left in the applied block", src.OverridesDiff.Agent)
+	}
+	if src.overridden() {
+		t.Error("a request whose only edit was clamped is marked overridden")
 	}
 }
 

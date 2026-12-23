@@ -1,4 +1,4 @@
-.PHONY: doc-links test-gaps license-headers notices diagrams build build-docker build-k8s test test-docker lint ui compose-build runnerd-image compose-up compose-down demo clean test-conformance-docker test-conformance-k8s test-kek-conformance test-kek-conformance-kind test-daemon-proxy-secret-kind build-conformance-agent-image build-conformance-inputs-image test-conformance-stub test-envbuild-integration govulncheck staticcheck staticcheck-tagless staticcheck-docker staticcheck-k8s agent-images test-drive help test-report test-report-pg test-report-pg-api test-report-pg-store test-report-docker test-report-k8s cover-check cover-union release-check release-patch candidate-preflight ui-test ui-typecheck test-e2e test-e2e-concurrent test-e2e-live test-e2e-byoi test-e2e-ssh test-e2e-ssh-editors test-e2e-ssh-k8s test-e2e-ui-sandbox test-provider-seed test-e2e-ui screenshots record-demo setup stop-host reset reset-all doctor dev-pg agent-images-core test-race test-race-pg test-race-pg-store test-race-pg-api tidy-check agent-image-base agent-image-full agent-image-harnesses agent-image-claude-code-multiarch agent-image-vscode agent-image-novnc agent-image-novnc-signin test-image-novnc-signin test-image-browser-lockdown gitleaks licenses test-scripts helm-lint helm-install-test kind-quickstart kind-down kind-sso kind-sso-down compose-config dco npm-license npm-audit npm-audit-dev ci
+.PHONY: doc-links test-gaps license-headers notices diagrams build build-docker build-k8s test test-docker lint ui compose-build runnerd-image compose-up compose-down demo clean test-conformance-docker test-conformance-k8s test-kek-conformance test-kek-conformance-kind test-daemon-proxy-secret-kind build-conformance-agent-image build-conformance-inputs-image test-conformance-stub test-envbuild-integration govulncheck staticcheck staticcheck-tagless staticcheck-docker staticcheck-k8s agent-images test-drive help test-report test-report-pg test-report-pg-api test-report-pg-store test-report-docker test-report-k8s cover-check cover-union release-check release-patch candidate-preflight ui-test ui-typecheck test-e2e test-e2e-concurrent test-e2e-live test-e2e-byoi test-e2e-ssh test-e2e-ssh-editors test-e2e-ssh-k8s test-e2e-ui-sandbox test-provider-seed test-e2e-ui screenshots record-demo setup stop-host reset reset-all doctor dev-pg agent-images-core test-race test-race-pg test-race-pg-store test-race-pg-api tidy-check agent-image-base agent-image-full agent-image-harnesses agent-image-claude-code-multiarch agent-image-vscode agent-image-novnc agent-image-novnc-signin test-image-novnc test-image-novnc-signin test-image-browser-lockdown gitleaks licenses test-scripts helm-lint helm-install-test kind-quickstart kind-down kind-sso kind-sso-down compose-config dco npm-license npm-audit npm-audit-dev ci
 
 COMPOSE_FILE := deploy/compose/docker-compose.yaml
 
@@ -14,14 +14,16 @@ GO_LICENSES_VERSION  ?= v1.6.0
 SYFT_VERSION         ?= v1.46.0
 GOLANGCI_LINT_VERSION ?= v2.15.0
 ACTIONLINT_VERSION    ?= v1.7.12
-# Throwaway local registry for the real-daemon envbuild smoke test (U064). Pinned
-# by tag like the other daemon images CI pulls (postgres:17, alpine:latest).
+# Throwaway local registry for the real-daemon envbuild smoke test (U064). A floating
+# major tag, not a digest pin: it holds only the test's own throwaway layers.
 ENVBUILD_REGISTRY_IMAGE ?= registry:2
 
 # ── corporate-build pass-through ─────────────────────────────────────────────
 # Behind a TLS-MITM proxy / internal package mirror, every image build needs an
-# alternate npm registry and/or an HTTP(S) proxy. The Dockerfiles already declare
-# these as build ARGs; wire them from make so `make agent-images` reaches them
+# alternate npm registry and/or an HTTP(S) proxy. The Dockerfiles declare
+# NPM_REGISTRY as a build ARG; HTTP_PROXY, HTTPS_PROXY and NO_PROXY are Docker's
+# predefined build args, which RUN sees undeclared and docker history leaves out.
+# Wire them from make so `make agent-images` reaches them
 # instead of forcing a hand-run `docker build`. Empty by default (OSS builds pass
 # nothing). HTTP_PROXY/HTTPS_PROXY inherit from the environment if already exported.
 #   make agent-images NPM_REGISTRY=https://mirror.corp/api/npm/npm-remote \
@@ -181,6 +183,11 @@ agent-image-novnc-signin: agent-image-novnc ## Build the desktop sign-in variant
 	docker build $(DOCKER_BUILD_ARGS) -f deploy/images/novnc-signin/Dockerfile -t wardyn/agent-novnc-signin:local .
 	@echo "desktop sign-in image built: wardyn/agent-novnc-signin:local"
 
+# Image gate for the shipped desktop (#3397): needs a built wardyn/agent-novnc:local
+# (IMAGE= overrides) and a docker daemon (DOCKER_HOST, default the wardyn-docker one).
+test-image-novnc: ## Image gate: the desktop binds the declared port and no TCP 5900
+	./scripts/test-image-novnc.sh
+
 # Image gate for desktop sign-ins (#2972): needs a built wardyn/agent-novnc-signin:local
 # (IMAGE= overrides) and a docker daemon (DOCKER_HOST, default the wardyn-docker one).
 test-image-novnc-signin: ## Image gate: a person's cookie reaches the agent only through a per-site share
@@ -252,21 +259,21 @@ test-race-pg-store: ## Race pass over the Postgres-gated proofs that need no int
 	@echo "Running the Postgres-gated concurrency proofs under the race detector, store half (requires WARDYN_TEST_PG)..."
 	go test -race -p 1 -count=1 -timeout 30m -run 'TestPG_|TestGeneration_|TestKeptMachinePersonLimitAtInsert|TestClaimKeptMachineForRunLosesToAKillThatCommitsFirst|TestConcurrentClaimsAfterAnUncertainResetOnlyTheFreshStartWins|TestRunCreateKeyClaimRace|TestPortal(DriveAllocation_(RacesRevoke|RacesDriveEdit|ConcurrentTierWritesOneDriveNoDeadlock)|Run_InsertOrderedAgainstRevoke)_PG|TestInsertAuditEvents_(ContiguousSeqUnderOneLock|SeqOrderIsCommitOrder)_PG|TestAuditWallsRows(NeverSkipsACommit|ConcurrentWritersSeenOnce)_PG' ./internal/maskstore/... ./internal/maskmanifest/... ./internal/secretmask/... ./internal/broker/... ./internal/store/... ./internal/secretstore/pg/...
 	go test -race -p 1 -count=1 -timeout 30m -run 'TestRunOutputCaptures_AllocateMonotonicAcrossReplicas_pg|TestAppendRecoveredRunOutputChunk_GenerationZeroRacesFirstAllocation_pg' ./internal/store/...
-	go test -race -p 1 -count=1 -timeout 30m -run 'TestPG_AuditPartition_.*Contiguous|TestSweeperLeader_|TestPGLocker_LockHeldIsBoundedWhileANestedLockWaits|TestNestedAcquireGuard_|TestFence(NeverNoCapacity|BulkAscendingNoDeadlock|CallerCancelDoesNotDropOtherHolds|WriterNotStarvedByStartStream|HoldBlocksNestedWriter)_PG|TestFamily(LossJoinsBeforeUnlock|ResignStuckSweepKeepsLock|RetakeRefusedWhileSweepAlive)_PG' ./internal/db/...
+	go test -race -p 1 -count=1 -timeout 30m -run 'TestPG_AuditPartition_.*Contiguous|TestSweeperLeader_|TestPGLocker_(LockHeldIsBoundedWhileANestedLockWaits|SiblingsOfOneHoldExcludeOnANestedKey)|TestNestedAcquireGuard_|TestFence(NeverNoCapacity|BulkAscendingNoDeadlock|CallerCancelDoesNotDropOtherHolds|WriterNotStarvedByStartStream|HoldBlocksNestedWriter)_PG|TestFamily(LossJoinsBeforeUnlock|ResignStuckSweepKeepsLock|RetakeRefusedWhileSweepAlive|LateResignKeepsReacquiredLock)_PG' ./internal/db/...
 	go test -race -p 1 -count=1 -timeout 30m -run 'TestPortalGrant_(MintAfterPurgeRefusedWritesNothing|MintBeforePurgeLeavesNoHistory|EraseBeforeMintKeepsGrantAndHistoryTogether|FirstIntroductionAfterEraseKeepsGrantAndHistory|MintBeforeEraseLeavesNeither|MintAfterCutoffWhileWaitingRefused|ConcurrentFirstMintsOneChain|EndCappedByMintPlusGrantTTL|ConcurrentPeopleOnePortalNoDeadlock)_PG|TestIssuePortalIdentity_ConcurrentFirstExchangesOneIntroducer_PG|TestPortalIssuerBinding_RetireRacesFirstIntroduction_PG|TestPortalSubjectRuling_(UICallersRuledAtEverySpecWrite|RetireRacesPolicyCaller)_PG|TestPortalIssuersActivate_(ConcurrentActivationsOneWinner|TwoStartedTogetherOneWinner)_PG|TestPortalPurge_ExplicitRefusedAfterConcurrentReactivate_PG|TestBeatControlPlane_ConcurrentBeatsOneWindow_PG|TestBeatControlPlane_StalledHolderLosesTheRow_PG|TestRunnerLinkWindow_LateTimerAfterFreshSessionOpensNothing_PG|TestRunOutageTerms_(ConcurrentFirstWritesAgree|SecondWriteAfterBlockedInsertReadsFirst)_PG' ./internal/store/...
 	go test -race -p 1 -count=1 -timeout 30m -run 'TestWorker_(TwoWorkersDeliver100RowsExactlyOnce|ExpiredLeaseIsReclaimedAndAStaleFinaliserLoses|AStaleDeadFinaliserWritesNoAuditRow)' ./internal/notify/...
 	go test -race -p 1 -count=1 -timeout 30m -run 'TestPGStore_(EraseWithAPausedStreamAndAnInMemoryWriter|InMemorySaveDoesNotWaitBehindUploads)' ./internal/recording/...
 	go test -race -p 1 -count=1 -timeout 30m -run 'TestStoreMode_|TestMigrate_ToLocal|TestRecordLoginGroups_WaitsForAnAssignmentWrite|TestDelete_IfRevisionKeepsARowReplacedWhileItWaited|TestPut_AfterKeyDestroyedIsRefused' ./internal/secretstore/...
-	go test -race -p 1 -count=1 -timeout 30m -run 'TestClaimHolderSerializesWithInventory_PG|TestSinkRedaction_StoreToExport|TestDriveRunnerPlaces_(ConcurrentPutsLeaveOne|RacingPutAndEditKeepTheInvariant)|TestUsageObserve_ExactlyOnce|TestDeleteExpiredRunsHonoursRecordingErasurePG' ./internal/store/...
+	go test -race -p 1 -count=1 -timeout 30m -run 'TestClaimHolderSerializesWithInventory_PG|TestSinkRedaction_StoreToExport|TestDriveRunnerPlaces_(ConcurrentPutsLeaveOne|RacingPutAndEditKeepTheInvariant)|TestUsageObserve_ExactlyOnce|TestDeleteExpiredRunsHonoursRecordingErasurePG|TestRecordRunMCPToolDigestsCapIsExactUnderConcurrency' ./internal/store/...
 
 test-race-pg-api: ## Race pass over the Postgres-gated proofs of internal/api and cmd/wardynd (needs WARDYN_TEST_PG)
 	@echo "Running the Postgres-gated concurrency proofs under the race detector, api half (requires WARDYN_TEST_PG)..."
-	go test -race -p 1 -count=1 -timeout 30m -run 'TestPG_.*(Concurrent|Supersede)|TestPG_RunnerLease_ReviveStartReReadsTheEndAfterTheSlotWait|TestPG_WriteBegunBeforeAnErase|TestPG_CreateWait_|TestPG_MaskErasure|TestRecordingOutputPG_|TestPG_TokenEventStreamOutlivesABrowserSignOutAndEndsOnARevoke|TestPG_ServiceTokenEventStreamEndsOnItsSponsorsRevokeUnderABackwardClockStep|TestPG_ServiceTokenMintBehindAnInFlightRevokeOfItsSponsorIsRefused|TestPG_GovernanceChanges_(RenameSeesAnAssignmentApprovedWhileItWaits|AssignmentWritesWaitForTheProfileGraph)|TestComponents_ConcurrentOrgMCPKeyCollisionSavesOne|TestHALivePG_|TestInvitation_ConcurrentClaimsMintOneToken|TestMaskManifest_Fence|TestMaskPipe_PG_AnAttachRelaysAtBandwidthNotAtTheReadRate|TestPGUploadRecording_|TestRelay_RecordingUploadReadDeadline|TestRunOutputPG_|TestRecoverRunOutputPG_|TestSCIM(GroupRemovalSweeperWaitsForAnAddInFlight|GroupRemovalOlderCompletionLeavesTheNewerRemoval|SweeperPurgesOnceAcrossInstances|OwedRefusalRowLandsOnceForTwoDrainers)|TestServiceIdentity_TokenCapHoldsInTheStore|TestViaOrg_|TestRunnerAdmissionPG_LossClaimHoldsNoRunnerLockWhileItWaitsForTheRun|TestCredentialDeliveryWrite_DirectSaveStaleAgainstAConcurrentWrite|TestUnitAdminDecisionSerializesScopeWrites|TestPG_OrgRunnerRemovalWaitsOnTheTargetLockAndRefusesAGovernedPool|TestPG_WorkloadSweep_RetriesALapsedLaunch|TestGatewayAudience_Concurrent|TestCreateRunKeyConcurrent|TestPG_CLISession_(DemotionSweepWaitsOnTheSessionLock|RevokeOfAReplacedAccessTokenStillEndsTheSession)|TestForcedRetry_TwoReplicasOneSuccessRow|TestServiceIdentity_Held(WriteStoresNoCredentialAfterRetire|RunCreateWritesNoRunAfterSuspension)|TestReadySweepPG_FreshAndResumedSessionsKeepAKeptSandbox|TestIssuerPortalRemoteOpening_|TestUIRelayIssuerPortal_|TestUIRenewal_|TestUIIssuerPortal_|TestUITicket_RedeemedOnlyAgainstMintingGrant_PG|TestUIDesktopIssuerPortal_|TestRunEventsIssuerPortal_|TestAttachIssuerPortal_|TestPortalPurge_TombstoneWithLiveGrantRefusedOnTicketAndRelay_PG|TestPortalPin_ReparentOutCutsTicketRelayAndStream_PG|TestPortalDisable_OpenStreamsEndAtGrantExpiry|TestStreamCut_|TestPortalExchange_(ChangeWaitsForLocked(Grant|Identity)Write|FailedLockObservationCleansUp)_PG|TestPG_DriveFence_|TestPortalSuspend_(BetweenIdentityAndGrantCommits|AuditStepsRecordOnce)_PG|TestOutageWindows_DatabaseStop45s_PG|TestRecover_RacesLoseRun_PG' ./internal/api/...
-	go test -race -p 1 -count=1 -timeout 30m -v -run 'TestServiceGrant_.*_TwoServers_PG|TestServiceGrant_TokenInvisibleUntilRowCommits_PG|TestServiceGrant_SettleReturnsCanonicalRow_PG|TestServiceGrant_MintRowMasksTargetAndData_PG' ./internal/api/...
+	go test -race -p 1 -count=1 -timeout 30m -run 'TestPG_.*(Concurrent|Supersede)|TestPG_RunnerLease_ReviveStartReReadsTheEndAfterTheSlotWait|TestPG_WriteBegunBeforeAnErase|TestPG_CreateWait_|TestPG_MaskErasure|TestRecordingOutputPG_|TestRecordingSealPG_|TestPG_TokenEventStreamOutlivesABrowserSignOutAndEndsOnARevoke|TestPG_ServiceTokenEventStreamEndsOnItsSponsorsRevokeUnderABackwardClockStep|TestPG_ServiceTokenMintBehindAnInFlightRevokeOfItsSponsorIsRefused|TestPG_GovernanceChanges_(RenameSeesAnAssignmentApprovedWhileItWaits|AssignmentWritesWaitForTheProfileGraph)|TestComponents_ConcurrentOrgMCPKeyCollisionSavesOne|TestHALivePG_|TestInvitation_ConcurrentClaimsMintOneToken|TestMaskManifest_Fence|TestMaskPipe_PG_AnAttachRelaysAtBandwidthNotAtTheReadRate|TestPGUploadRecording_|TestRelay_RecordingUploadReadDeadline|TestRunOutputPG_|TestRecoverRunOutputPG_|TestSCIM(GroupRemovalSweeperWaitsForAnAddInFlight|GroupRemovalOlderCompletionLeavesTheNewerRemoval|SweeperPurgesOnceAcrossInstances|OwedRefusalRowLandsOnceForTwoDrainers)|TestServiceIdentity_TokenCapHoldsInTheStore|TestViaOrg_|TestRunnerAdmissionPG_LossClaimHoldsNoRunnerLockWhileItWaitsForTheRun|TestCredentialDeliveryWrite_DirectSaveStaleAgainstAConcurrentWrite|TestUnitAdminDecisionSerializesScopeWrites|TestPG_OrgRunnerRemovalWaitsOnTheTargetLockAndRefusesAGovernedPool|TestPG_WorkloadSweep_RetriesALapsedLaunch|TestGatewayAudience_Concurrent|TestCreateRunKeyConcurrent|TestPG_CLISession_(DemotionSweepWaitsOnTheSessionLock|RevokeOfAReplacedAccessTokenStillEndsTheSession)|TestForcedRetry_TwoReplicasOneSuccessRow|TestServiceIdentity_Held(WriteStoresNoCredentialAfterRetire|RunCreateWritesNoRunAfterSuspension)|TestReadySweepPG_FreshAndResumedSessionsKeepAKeptSandbox|TestIssuerPortalRemoteOpening_|TestUIRelayIssuerPortal_|TestUIRenewal_|TestUIIssuerPortal_|TestUITicket_RedeemedOnlyAgainstMintingGrant_PG|TestUIDesktopIssuerPortal_|TestRunEventsIssuerPortal_|TestAttachIssuerPortal_|TestPortalPurge_TombstoneWithLiveGrantRefusedOnTicketAndRelay_PG|TestPortalPin_ReparentOutCutsTicketRelayAndStream_PG|TestPortalDisable_OpenStreamsEndAtGrantExpiry|TestStreamCut_|TestPortalExchange_(ChangeWaitsForLocked(Grant|Identity)Write|FailedLockObservationCleansUp)_PG|TestPG_DriveFence_|TestPortalSuspend_(BetweenIdentityAndGrantCommits|AuditStepsRecordOnce)_PG|TestOutageWindows_DatabaseStop45s_PG|TestRecover_RacesLoseRun_PG' ./internal/api/...
+	go test -race -p 1 -count=1 -timeout 30m -v -run 'TestUIStartLockLoad_PG|TestServiceGrant_.*_TwoServers_PG|TestServiceGrant_TokenInvisibleUntilRowCommits_PG|TestServiceGrant_SettleReturnsCanonicalRow_PG|TestServiceGrant_MintRowMasksTargetAndData_PG' ./internal/api/...
 	go test -race -p 1 -count=1 -timeout 30m -run 'TestPG_RevocationBeforeCookiePoolWaitDoesNotLoseCutoff|TestPG_Issue(Waits|Racing)|TestLeaderGo_(AuditEnsureRunsOnOneReplica|RecordingSweepRunsOnOneReplica)|TestBootKeyCreate_TwoConcurrentBootsEndOnOneKey|TestLoadHopTLS_TwoConcurrentFirstBootsEndOnOneCA|TestStampLoginGroups_GivesUpOnAHeldAssignmentLock|TestTwoBootsEndOnOneKey|TestDefaultPool_ReaperTickBesideLifetimeLocks|TestRehearse_OnePostgresBackendOnTheTargetThroughoutARun|TestPG_ADOSharedSweep_TwoFirstBootsKeepATokenSavedBetween' ./cmd/wardynd/...
 	go test -race -p 1 -count=1 -timeout 30m -run 'TestPortalRegistration_ApprovalHoldsPinAndTypeThroughCommit_PG|TestPortalRegistry_ConcurrentRegistrationsSerialised_PG|TestServiceGrantCleanup_HeldDeleteLeavesRefreshAndHeartbeat_PG|TestServiceGrant_(RotateWhileMintPending|RecordOverlapsNeverCrossDestinations|EditDuringPendingResolveReturnsNoNewBearer|ListRemovalDuringPendingResolveRefused|PresetRunUnderServiceIdentity_NoCredentialPut|FirstLaunchAfterConfigureNoPriorMint|ProxyRenewsAcrossExpiry)_PG|TestMixedVersion_OldServerSaveKeepsServiceGrant|TestPortalIntroduction_StopAfterAppendReplaysSameIDToEverySink_PG' ./internal/api/... ./cmd/wardynd/...
-	go test -race -p 1 -count=1 -timeout 30m -run 'TestPeerDoorRefusesBadToken_PG|TestAttachStreamFromNonHolderReplica_PG|TestDecisionDedupe_TwoReplicasAtOnce_PG|TestMove_DestinationPolicyFreshMintsOnly_PG|TestDomainReasonsBoundaryOverlappingWriters|TestListSourceADOLateStage|TestListSourceADONoHangAcrossTheDoor|TestListSourceADOHeldApplyHoldsNoLockAcrossItsFetch|TestListSourceCredLateFetchMaskEndsWithTheEviction|TestListSourceCredOverlappingMaskPassesRecordOnce|TestDrivePlaceFence_StatementOnEveryPut_PG|TestRunnerLabels_ConcurrentFirstWrites_PG|TestRunOutputStream_SupersededWriterAlive_pg' ./internal/api/...
-	go test -race -p 1 -count=1 -timeout 30m -run 'TestRunInputs_QuotaUnderLock' ./internal/api/...
+	go test -race -p 1 -count=1 -timeout 30m -run 'TestPeerDoorRefusesBadToken_PG|TestAttachStreamFromNonHolderReplica_PG|TestDecisionDedupe_TwoReplicasAtOnce_PG|TestPG_PushPathListIsStoredWithItsApproval|TestPG_DecisionSpooledOnTwoReplicasAppliesEffectsOnce|TestMove_DestinationPolicyFreshMintsOnly_PG|TestDomainReasonsBoundaryOverlappingWriters|TestListSourceADOLateStage|TestListSourceADONoHangAcrossTheDoor|TestListSourceADOHeldApplyHoldsNoLockAcrossItsFetch|TestListSourceCredLateFetchMaskEndsWithTheEviction|TestListSourceCredOverlappingMaskPassesRecordOnce|TestDrivePlaceFence_StatementOnEveryPut_PG|TestRunnerLabels_ConcurrentFirstWrites_PG|TestRunOutputStream_SupersededWriterAlive_pg' ./internal/api/...
+	go test -race -p 1 -count=1 -timeout 30m -run 'TestRunInputs_QuotaUnderLock|TestKillRacesChildInsert|TestListSourceADOCollectionReadIsOneRotationState' ./internal/api/...
 
 test-docker: ## Run all Go tests with -tags docker
 	@echo "Running Go tests (-tags docker)..."
@@ -558,9 +565,9 @@ test-envbuild-integration: ## Real-daemon envbuild push/pull smoke test (needs D
 	cp deploy/images/claude-code/agent-run "$$tools_dir/agent-run"; \
 	cp deploy/images/common/agent-run-lib.sh "$$tools_dir/agent-run-lib.sh"; \
 	chmod +x "$$tools_dir/agent-run" "$$tools_dir/agent-run-lib.sh"; \
-	echo "==> starting throwaway registry $(ENVBUILD_REGISTRY_IMAGE) on :5000"; \
+	echo "==> starting throwaway registry $(ENVBUILD_REGISTRY_IMAGE) on 127.0.0.1:5000"; \
 	docker rm -f wardyn-envbuild-registry >/dev/null 2>&1 || true; \
-	docker run -d --name wardyn-envbuild-registry -p 5000:5000 $(ENVBUILD_REGISTRY_IMAGE) >/dev/null; \
+	docker run -d --name wardyn-envbuild-registry -p 127.0.0.1:5000:5000 $(ENVBUILD_REGISTRY_IMAGE) >/dev/null; \
 	echo "==> running the real-daemon envbuild tests (git-clone smoke + agent-CLI bake proof + build-stream image ID proof)"; \
 	WARDYN_TEST_DOCKER=1 \
 	WARDYN_TEST_CACHE_REPO=localhost:5000/wardyn-envbuild-test \
@@ -796,6 +803,7 @@ test-scripts: ## Daemon-free shell regression tests (scripts/test-*.sh)
 	./scripts/test-agent-config-layer.sh
 	./scripts/test-git-identity.sh
 	./scripts/test-stage-agent-binary.sh
+	./scripts/test-stop-host.sh
 	./scripts/test-doc-form.sh
 	./scripts/test-doc-links.sh
 	./scripts/test-e2e-backend-down.sh
@@ -817,6 +825,7 @@ test-scripts: ## Daemon-free shell regression tests (scripts/test-*.sh)
 	./scripts/test-image-build-logs.sh
 	./scripts/test-install-cli.sh
 	./scripts/test-install-sh-trust.sh
+	./scripts/test-install-sh-upgrade.sh
 	./scripts/test-install-sh.sh
 	./scripts/test-k6-rerun-rate.sh
 	./scripts/test-kind-agent-sandbox-qual.sh
@@ -900,7 +909,7 @@ licenses: ## Every Go dependency licence must be on licenses/ALLOWED-LICENSES.tx
 
 # Helm chart lint + template-render (must render the load-bearing objects).
 #
-# EIGHT renders, because ONE render only ever exercises the default branch of
+# MANY renders, because ONE render only ever exercises the default branch of
 # every {{ if }} in templates/ — and every hardening switch this chart has is
 # off/other-side by default:
 #   1. defaults (+ an admin token, which the chart now requires): the
@@ -919,6 +928,7 @@ licenses: ## Every Go dependency licence must be on licenses/ALLOWED-LICENSES.tx
 #      invalid-JSON refusal. (The NetworkPolicy podSelector narrowing and the
 #      Ingress/ConfigMap objects are asserted inline inside renders 1 and 2
 #      above, not a render of their own.)
+# The recipe goes on to render each later switch the same way; the list above is the first nine.
 # No kubeconform: it resolves schemas at runtime from an unpinned upstream ref,
 # which would trade a network-free gate for a flaky one and break the pinning
 # discipline scripts/check-image-pins.sh exists to enforce.
@@ -927,6 +937,7 @@ helm-lint: ## Lint + template-render both Helm charts (default + all-on values +
 	./scripts/check-helm-templates.sh
 	./scripts/test-helm-runnerd.sh
 	./scripts/test-helm-agent-sandbox.sh
+	./scripts/test-helm-pod-adoption.sh
 	./scripts/test-helm-warm-pools.sh
 	./scripts/test-helm-groundtruth.sh
 	./scripts/test-helm-spire.sh
@@ -985,16 +996,16 @@ helm-lint: ## Lint + template-render both Helm charts (default + all-on values +
 	out=$$(helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set basePath=/wardyn/.. 2>&1) && { echo "basePath /wardyn/.. rendered: wardynd refuses a dot segment at boot"; exit 1; }; \
 	echo "$$out" | grep -qF 'is not a literal sub-path' || { echo "basePath /wardyn/.. was refused for another reason: $$out"; exit 1; }
 	@out=$$(helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true); \
-	echo "$$out" | grep -A20 "startupProbe:" | grep -q 'failureThreshold: 90$$' || { echo "default startupProbe window is not 90 periods (30s connect + 5m WARDYN_MIGRATE_TIMEOUT + 120s slack, 5s each)"; exit 1; }; \
+	echo "$$out" | grep -A20 "startupProbe:" | grep -q 'failureThreshold: 102$$' || { echo "default startupProbe window is not 102 periods (90s connect + 5m WARDYN_MIGRATE_TIMEOUT + 120s slack, 5s each)"; exit 1; }; \
 	out=$$(helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set env.WARDYN_MIGRATE_TIMEOUT=30m); \
-	echo "$$out" | grep -A20 "startupProbe:" | grep -q 'failureThreshold: 390$$' || { echo "startupProbe window does not follow WARDYN_MIGRATE_TIMEOUT — a raised migrate budget would be killed mid-migration"; exit 1; }
+	echo "$$out" | grep -A20 "startupProbe:" | grep -q 'failureThreshold: 402$$' || { echo "startupProbe window does not follow WARDYN_MIGRATE_TIMEOUT — a raised migrate budget would be killed mid-migration"; exit 1; }
 	@out=$$(helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set env.WARDYN_MIGRATE_TIMEOUT=10m --set 'extraEnv[0].name=WARDYN_MIGRATE_TIMEOUT' --set 'extraEnv[0].value=30m'); \
-	echo "$$out" | grep -A20 "startupProbe:" | grep -q 'failureThreshold: 390$$' || { echo "startupProbe window does not follow an extraEnv WARDYN_MIGRATE_TIMEOUT, which renders after env and wins"; exit 1; }; \
+	echo "$$out" | grep -A20 "startupProbe:" | grep -q 'failureThreshold: 402$$' || { echo "startupProbe window does not follow an extraEnv WARDYN_MIGRATE_TIMEOUT, which renders after env and wins"; exit 1; }; \
 	helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set 'extraEnv[0].name=WARDYN_MIGRATE_TIMEOUT' --set 'extraEnv[0].valueFrom.configMapKeyRef.name=c' --set 'extraEnv[0].valueFrom.configMapKeyRef.key=k' 2>&1 | grep -q 'extraEnv sets WARDYN_MIGRATE_TIMEOUT through valueFrom' || { echo "chart no longer refuses an extraEnv WARDYN_MIGRATE_TIMEOUT from valueFrom: the startup window would follow the 5m default"; exit 1; }
 	@out=$$(helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set env.WARDYN_MIGRATE_TIMEOUT=30m --set 'extraEnv[0].name=WARDYN_MIGRATE_TIMEOUT' --set-string 'extraEnv[0].value=') || { echo "an empty extraEnv WARDYN_MIGRATE_TIMEOUT over env no longer renders"; exit 1; }; \
-	echo "$$out" | grep -A20 "startupProbe:" | grep -q 'failureThreshold: 90$$' || { echo "an empty extraEnv WARDYN_MIGRATE_TIMEOUT renders last, so wardynd uses its 5m default, but the startup window still follows env"; exit 1; }; \
+	echo "$$out" | grep -A20 "startupProbe:" | grep -q 'failureThreshold: 102$$' || { echo "an empty extraEnv WARDYN_MIGRATE_TIMEOUT renders last, so wardynd uses its 5m default, but the startup window still follows env"; exit 1; }; \
 	out=$$(helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set env.WARDYN_MIGRATE_TIMEOUT=30m --set 'extraEnv[0].name=WARDYN_MIGRATE_TIMEOUT') || { echo "a name-only extraEnv WARDYN_MIGRATE_TIMEOUT over env no longer renders"; exit 1; }; \
-	echo "$$out" | grep -A20 "startupProbe:" | grep -q 'failureThreshold: 90$$' || { echo "a name-only extraEnv WARDYN_MIGRATE_TIMEOUT renders last, so wardynd uses its 5m default, but the startup window still follows env"; exit 1; }
+	echo "$$out" | grep -A20 "startupProbe:" | grep -q 'failureThreshold: 102$$' || { echo "a name-only extraEnv WARDYN_MIGRATE_TIMEOUT renders last, so wardynd uses its 5m default, but the startup window still follows env"; exit 1; }
 	@# NetworkPolicy ports: a TCP entry whose port renders empty is every TCP port, so the chart refuses it.
 	@out=$$(helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set networkPolicy.postgres.port= 2>&1) && { echo "an empty networkPolicy.postgres.port rendered: its egress rule allows every TCP port at any address"; exit 1; }; \
 	echo "$$out" | grep -qF 'networkPolicy.postgres.port must be a port number' || { echo "an empty networkPolicy.postgres.port was refused for another reason: $$out"; exit 1; }; \
@@ -1093,7 +1104,7 @@ helm-lint: ## Lint + template-render both Helm charts (default + all-on values +
 	echo "$$out" | grep -q '^    - port: http$$' || { echo "ServiceMonitor does not target the named http port"; exit 1; }; \
 	echo "$$out" | grep -q 'path: "/wardyn/metrics"' || { echo "ServiceMonitor path is not /metrics under basePath"; exit 1; }; \
 	echo "$$out" | grep -A6 '^      authorization:$$' | grep -q 'name: "wardyn-scrape"' || { echo "ServiceMonitor does not carry the bearer Secret reference"; exit 1; }
-	@helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set metrics.serviceMonitor.enabled=true >/dev/null 2>&1 && { echo "ServiceMonitor rendered with no bearer Secret named — Prometheus would scrape unauthenticated"; exit 1; } || true
+	@helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set metrics.serviceMonitor.enabled=true 2>&1 | grep -q "metrics.serviceMonitor.bearerTokenSecret.name is required when metrics.serviceMonitor.enabled" || { echo "ServiceMonitor rendered with no bearer Secret named, or was refused for another reason — Prometheus would scrape unauthenticated"; exit 1; }
 	@# metrics.listener (#1886): the dedicated listener answers GET /metrics with NO credential, so it is
 	@# off by default, its container port is pod-only (never a Service port), its NetworkPolicy rule admits
 	@# same-namespace non-run pods unless metrics.listener.from replaces that (never a cluster-wide peer), and
@@ -1116,8 +1127,8 @@ helm-lint: ## Lint + template-render both Helm charts (default + all-on values +
 	echo "$$out" | grep -q 'prometheus.io/port: "9464"' || { echo "all-on: metrics.listener did not render prometheus.io/port beside the operator's prometheus.io/scrape"; exit 1; }; \
 	echo "$$out" | grep -B6 'port: metrics$$' | grep -q "app.kubernetes.io/name: prometheus" || { echo "all-on: metrics.listener.from did not render on the metrics rule"; exit 1; }; \
 	echo "$$out" | grep -B6 'port: metrics$$' | grep -q "wardyn.managed" && { echo "all-on: metrics.listener.from did not REPLACE the default peer"; exit 1; } || true
-	@helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set metrics.listener.enabled=true --set metrics.listener.port=8080 >/dev/null 2>&1 && { echo "metrics.listener.port equal to service.port rendered — wardynd would refuse to boot"; exit 1; } || true
-	@helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set metrics.listener.enabled=true --set-json 'metrics.listener.from=[{"namespaceSelector":{}}]' >/dev/null 2>&1 && { echo "metrics.listener.from with a bare namespaceSelector: {} rendered — every namespace would reach the unauthenticated listener"; exit 1; } || true
+	@helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set metrics.listener.enabled=true --set metrics.listener.port=8080 2>&1 | grep -q "metrics.listener.port 8080 collides with another wardynd port" || { echo "metrics.listener.port equal to service.port rendered, or was refused for another reason — wardynd would refuse to boot"; exit 1; }
+	@helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set metrics.listener.enabled=true --set-json 'metrics.listener.from=[{"namespaceSelector":{}}]' 2>&1 | grep -q "metrics.listener.from has a peer with an empty namespaceSelector" || { echo "metrics.listener.from with a bare namespaceSelector: {} rendered, or was refused for another reason — every namespace would reach the unauthenticated listener"; exit 1; }
 	@helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set metrics.listener.enabled=true --set-json 'metrics.listener.from=[{"namespaceSelector":{"matchLabels":{}}}]' 2>&1 | grep -q "metrics.listener.from has a peer with an empty namespaceSelector" || { echo "metrics.listener.from with namespaceSelector: {matchLabels: {}} rendered — a selector with no matchLabels and no matchExpressions is every namespace, however it is spelled"; exit 1; }
 	@# Both selectors are judged by what Kubernetes reads, not by how they are spelled: an empty selector
 	@# ({}, null, {matchLabels: {}}, {matchExpressions: []}) selects everything, so every namespace AND every
@@ -1358,7 +1369,7 @@ helm-lint: ## Lint + template-render both Helm charts (default + all-on values +
 	echo "$$role" | grep -A1 'resources: \["events"\]' | grep -q 'verbs: \["list"\]$$' || { echo "the k8s-runner Role does not grant events: [list] exactly — without it an image pull on Kubernetes reads as ContainerCreating and the sign-in door's download step never lights (#807); any verb beyond list is more than pull_events.go issues"; exit 1; }; \
 	echo "$$out" | awk '/^---/{c=0} /^kind: ClusterRole$$/{c=1} c' | grep -q '"events"' && { echo "the ClusterRole grants events — that is every namespace's Events; the grant belongs in the namespaced Role only (#807)"; exit 1; } || true; \
 	echo "$$role" | grep -A1 'resources: \["networkpolicies"\]' | grep -q '"list"' || { echo "the k8s-runner Role does not grant networkpolicies: list — SweepOrphanedSandboxes keys the both-pods-gone reclaim on the run's NetworkPolicy labels, so without it that run's Secret (proxy config + every secret_env value) is never reclaimed"; exit 1; }; \
-	echo "$$out" | grep -EA1 'resources: \[[^]]*"secrets"' | grep -qE '"(get|list|watch)"' && { echo "the k8s-runner Role grants a Secret-BODY read verb (get/list/watch) on secrets — every one of them returns the object's data, RBAC cannot scope them by label, and with runsNamespace unset that is namespace-wide plaintext read of the control plane's own Secrets. wardynd never reads a Secret back: the kubelet mounts the per-run one into the proxy pod, and the sweep finds it by its NetworkPolicy labels (W6-S4)"; exit 1; } || true
+	echo "$$out" | awk 'function flush() { if (blk ~ /resources: \[[^]]*"secrets"/ && blk ~ /"(get|list|watch)"/) print "x"; blk = "" } /^---/ || /^ *- apiGroups:/ { flush() } { blk = blk " " $$0 } END { flush() }' | grep -q x && { echo "the k8s-runner Role grants a Secret-BODY read verb (get/list/watch) on secrets — every one of them returns the object's data, RBAC cannot scope them by label, and with runsNamespace unset that is namespace-wide plaintext read of the control plane's own Secrets. wardynd never reads a Secret back: the kubelet mounts the per-run one into the proxy pod, and the sweep finds it by its NetworkPolicy labels"; exit 1; } || true
 	@# B12b-F7 retired in 0.7.8 (deployment.yaml's guard comment carries the
 	@# full reasoning): the shipped default floor moved CC2 -> CC1, so this
 	@# exact shape — no RuntimeClass pinned, no policy override — is now the
@@ -1498,7 +1509,8 @@ helm-lint: ## Lint + template-render both Helm charts (default + all-on values +
 	@helm template wardyn ./deploy/helm/wardyn --set auth.ssoOnly=true --set secrets.ageKeyFromSecret=true --set env.WARDYN_OIDC_ISSUER=https://issuer.example --set env.WARDYN_ALLOW_OIDC_NO_OPERATOR_LIST=true 2>&1 | grep -q "auth.ssoOnly is set together with WARDYN_ALLOW_OIDC_NO_OPERATOR_LIST" || { echo "chart no longer refuses auth.ssoOnly=true alongside WARDYN_ALLOW_OIDC_NO_OPERATOR_LIST — that override is exactly the ambiguity sso-only exists to close off"; exit 1; }
 	@# A WARDYN_SSO_ONLY=true set straight in env (not auth.ssoOnly) declares the same posture to the
 	@# daemon, so it must hit the same refusals — otherwise it renders clean and crash-loops at boot.
-	@helm template wardyn ./deploy/helm/wardyn --set env.WARDYN_SSO_ONLY=true --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set env.WARDYN_OIDC_ISSUER=https://issuer.example --set env.WARDYN_OIDC_OPERATOR_EMAILS=a@example.com 2>&1 | grep -q "WARDYN_SSO_ONLY=true in env/extraEnv is set together with an admin token" || { echo "chart no longer refuses env.WARDYN_SSO_ONLY=true alongside an admin token — the daemon reads that variable as the sso-only posture and would refuse to boot"; exit 1; }
+	@helm template wardyn ./deploy/helm/wardyn --set env.WARDYN_SSO_ONLY=true --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set env.WARDYN_OIDC_ISSUER=https://issuer.example --set env.WARDYN_OIDC_OPERATOR_EMAILS=a@example.com 2>&1 | grep -q "WARDYN_SSO_ONLY in env/extraEnv is set together with an admin token" || { echo "chart no longer refuses env.WARDYN_SSO_ONLY=true alongside an admin token — the daemon reads that variable as the sso-only posture and would refuse to boot"; exit 1; }
+	@helm template wardyn ./deploy/helm/wardyn --set env.WARDYN_SSO_ONLY=yes --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set env.WARDYN_OIDC_ISSUER=https://issuer.example --set env.WARDYN_OIDC_OPERATOR_EMAILS=a@example.com 2>&1 | grep -q "WARDYN_SSO_ONLY in env/extraEnv is set together with an admin token" || { echo "chart no longer refuses env.WARDYN_SSO_ONLY=yes alongside an admin token — the daemon reads that variable as the sso-only posture and would refuse to boot"; exit 1; }
 	@# ── R5 W4-deploy: refusals and invariants added in the 0.7 hardening wave ──
 	@# F018/F193: ssh + the UI-sandbox gateway are OPERATOR/HUMAN ports, and
 	@# k8s.runsNamespace defaults to EMPTY — runs land in THIS namespace, so the
@@ -1817,12 +1829,18 @@ DCO_RANGE ?= origin/main..HEAD
 # own range, merges included, must carry Signed-off-by, even a GitHub-committed
 # one (e.g. from "Update branch") landed on the branch itself (#1070).
 DCO_ALLOW_GITHUB_MERGES ?= 0
+# DCO_EXEMPT names commits that carry no Signed-off-by and are accepted as they are: history already pushed, which
+# a rewrite and force push would be the only other fix for. Each line is a full commit id, then its reason; `#`
+# starts a comment. A new commit is signed, never added here.
+DCO_EXEMPT ?= $(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/dco-exempt.txt
 dco: ## Every commit in DCO_RANGE (merges included) carries a Signed-off-by trailer
 	@echo "Checking DCO sign-off (Signed-off-by) over: $(DCO_RANGE)..."
 	@signoffs=$$(git log $(DCO_RANGE) --format='%H%x09%P%x09%ce%x09%GK%x09%(trailers:key=Signed-off-by,valueonly,separator=%x2C)') \
 	  || { echo "ERROR: git log failed for DCO_RANGE=$(DCO_RANGE) (bad/unreachable range) — failing closed"; exit 1; }; \
-	bad=$$(printf '%s\n' "$$signoffs" | awk -F'\t' -v gh=$(DCO_ALLOW_GITHUB_MERGES) \
-	  '$$1=="" {next} gh==1 && split($$2,p," ")>1 && $$3=="noreply@github.com" && $$4=="B5690EEEBB952194" {next} $$5 !~ /.+ <.+@.+>/ {print $$1}'); \
+	bad=$$(printf '%s\n' "$$signoffs" | awk -F'\t' -v gh=$(DCO_ALLOW_GITHUB_MERGES) -v exf="$(DCO_EXEMPT)" \
+	  'BEGIN { while ((getline l < exf) > 0) { split(l, x, /[ \t]/); if (length(x[1]) == 40 && x[1] ~ /^[0-9a-f]+$$/) skip[x[1]] = 1 } } \
+	  $$1=="" {next} ($$1 in skip) {next} gh==1 && split($$2,p," ")>1 && $$3=="noreply@github.com" && $$4=="B5690EEEBB952194" {next} $$5 !~ /.+ <.+@.+>/ {print $$1}') \
+	  || { echo "ERROR: the dco check's awk failed — failing closed"; exit 1; }; \
 	[ -z "$$bad" ] || { echo "ERROR: commit(s) lack a well-formed 'Signed-off-by: Name <email>' trailer:"; echo "$$bad"; echo "Add it with: git commit --signoff (or git commit -s)"; exit 1; }; \
 	echo "All commits carry Signed-off-by. DCO check passed."
 
@@ -1876,7 +1894,7 @@ npm-audit-dev: ## Non-blocking: full (dev+prod) advisory scan, to catch a pinned
 # green `make ci` != CI is green. This runs the merge-gating checks
 # that need NO Docker daemon and NO live service — it deliberately EXCLUDES
 # test-conformance-docker, every WARDYN_TEST_DOCKER e2e lane, the Postgres suite
-# (test-pg), and the Playwright UI e2e (ui-e2e). CI
+# (test-report-pg), and the Playwright UI e2e (ui-e2e). CI
 # remains the authority; use this locally to catch most failures before pushing.
 #
 # Each target runs in its own sub-make so its elapsed time can be printed, and
@@ -1903,7 +1921,7 @@ ci: ## Daemon-free merge gate: every CI check that needs no daemon or service
 	@echo ""
 	@echo "make ci PASSED (daemon-free merge gate). NOT covered here:"
 	@echo "  test-conformance-docker, the WARDYN_TEST_DOCKER e2e lanes, the"
-	@echo "  Postgres suite (test-pg), and the Playwright UI e2e (ui-e2e) —"
+	@echo "  Postgres suite (test-report-pg), and the Playwright UI e2e (ui-e2e) —"
 	@echo "  confirm CI is green before merging."
 
 candidate-preflight: ## Release-candidate preflight: lint, whole-tree guards, changed-package + Postgres tests, vitest (BASE=<ref>)
@@ -1976,13 +1994,7 @@ setup: ## One-command Wardyn: containerized (default) or host; builds, ups, open
 # Stop the background host-mode wardynd started by `make setup`.
 # (Team/compose mode is stopped with `make compose-down`.)
 stop-host: ## Stop the host-mode wardynd started by make setup (pidfile under ~/.wardyn)
-	@pid=$$(cat $$HOME/.wardyn/host-wardynd.pid 2>/dev/null); \
-	if [ -n "$$pid" ] && kill -0 $$pid 2>/dev/null; then \
-	  kill $$pid && rm -f $$HOME/.wardyn/host-wardynd.pid && echo "Stopped host-mode wardynd (PID $$pid)."; \
-	else \
-	  echo "No running host-mode wardynd found (no live PID in ~/.wardyn/host-wardynd.pid)."; \
-	  rm -f $$HOME/.wardyn/host-wardynd.pid; \
-	fi
+	@./scripts/stop-host.sh "$(CURDIR)"
 
 # Deliberate clean slate: `make compose-down` KEEPS the named volumes (runs +
 # append-only audit + recordings survive by design); `make reset` wipes them and

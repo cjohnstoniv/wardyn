@@ -164,3 +164,52 @@ func heldStoreAt(t *testing.T, pool *pgxpool.Pool, match string) (store.PG, *stm
 	t.Cleanup(h.free) // runs first: a failed test never leaves the held statement waiting
 	return store.NewPG(p), h
 }
+
+// The Azure DevOps request cap counts the run's escalation and consent requests alone: rows of other shapes, an
+// escalation naming another grant than its own and a sign-in request included, leave its slots free, and once it
+// holds its limit the next request is refused with no row.
+// Guarded by WARDYN_TEST_PG: skipped cleanly when unset, must PASS when set.
+func TestPG_ADOHoldCap_CountsTheRunsAzureDevOpsRequestsAlone(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	notify.SetActive(nil, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	st := store.NewPG(pool)
+	run := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
+	grant := uuid.New()
+	if _, err := st.CreateGrant(ctx, types.CredentialGrant{ID: grant, RunID: run, CreatedAt: time.Now().UTC(),
+		Spec: types.GrantSpec{Kind: types.GrantAPIKey}}); err != nil {
+		t.Fatalf("create grant: %v", err)
+	}
+	raise := approvaltest.RaiseCtx(ctx, t, pool, run)
+	escalation := func(g uuid.UUID, repo string) types.ApprovalRequest {
+		ap := pendingApproval(run, types.ApprovalToolCall,
+			`{"lane":"azure_devops","grant_id":"`+g.String()+`","capability":"pr","repo":"`+repo+`"}`)
+		ap.GrantID = &grant
+		return ap
+	}
+	for _, ap := range []types.ApprovalRequest{
+		pendingApproval(run, types.ApprovalEgressDomain, `{"host":"h.example"}`),
+		pendingApproval(run, types.ApprovalCredentialReauth, `{"lane":"azure_devops","mechanism":"entra_sign_in"}`),
+		escalation(uuid.New(), "other-grant"),
+	} {
+		if _, err := st.CreateApproval(raise, ap); err != nil {
+			t.Fatalf("an uncounted row: %v", err)
+		}
+	}
+	capped := store.WithADOHoldAdmissionCap(raise, 2)
+	for _, ap := range []types.ApprovalRequest{
+		escalation(grant, "r1"),
+		pendingApproval(run, types.ApprovalCredentialReauth, `{"lane":"azure_devops","mechanism":"entra_consent","scopes":["s"]}`),
+	} {
+		if _, err := st.CreateApproval(capped, ap); err != nil {
+			t.Fatalf("a request under the cap of 2: %v", err)
+		}
+	}
+	if _, err := st.CreateApproval(capped, escalation(grant, "r2")); !errors.Is(err, store.ErrApprovalADOHoldCap) {
+		t.Fatalf("the third request = %v, want %v", err, store.ErrApprovalADOHoldCap)
+	}
+	if n := countRows(t, pool, `SELECT count(*) FROM approvals WHERE run_id = $1`, run); n != 5 {
+		t.Fatalf("%d rows for the run, want 5 (the refused request wrote none)", n)
+	}
+}

@@ -6,6 +6,7 @@
 # Go module seeding, watched kind walks, write steps tied to a release tag ref, the guest agent's stamp). They sit in their own
 # file to keep test-repo-guards.sh under the file-size limit. Not run on its own: test-repo-guards.sh
 # sources it after guard 25, so these guards share its fail, bad, ok, REL, NIGHTLY and NOTIFY_EXEMPT.
+#  40. preflight-green refuses a release tag that does not name the tree's own version.
 #  38. float-latest joins the alias writers' concurrency group only for a run that can write (#4316).
 #  37. release.yml checks each image SBOM's own scan for components before the lockfile merge.
 #  36. ci.yml's go legs build with the Makefile recipes' flags; one split directory.
@@ -341,15 +342,16 @@ if [ -f "$LC" ]; then
             lc_pair "$ci" "$lane" lint go-lint "[$lc_save]"
             lc_pair "$ci" "$lane" unit go "[$lc_docs,$lc_save]"
             lc_pair "$ci" "$lane" pg test-pg-shard "[$lc_save]"
-            # Each job's own condition, by name: the lane jobs skip when sandbox_qual or tetragon_qual is true, and each
+            lc_pair "$ci" "$lane" scripts compose '["Pull Docker Hub images through mirror.gcr.io (Docker Hub 429s)","docker compose config (validate)"]'
+            # Each job's own condition, by name: the lane jobs skip when sandbox_qual, tetragon_qual or api_measure is true, and each
             # qualification job runs only on its own input. A set of conditions would let two jobs swap theirs, or a job lose
             # its condition, unseen.
             lc_pre="startsWith(github.ref, 'refs/heads/lane/')"
-            lc_lane="$lc_pre && !inputs.sandbox_qual && !inputs.tetragon_qual"
+            lc_lane="$lc_pre && !inputs.sandbox_qual && !inputs.tetragon_qual && !inputs.api_measure"
             [ "$(yq -o=json '.jobs' "$lane" | jq -r 'to_entries[] | "\(.key)=\(.value.if)"' | sort)" \
-                = "$(printf '%s\n' "lint=$lc_lane" "pg=$lc_lane" "sandbox-qual=$lc_pre && inputs.sandbox_qual" \
+                = "$(printf '%s\n' "api-measure=$lc_pre && inputs.api_measure" "lint=$lc_lane" "pg=$lc_lane" "sandbox-qual=$lc_pre && inputs.sandbox_qual" "scripts=$lc_lane" \
                     "tetragon-qual=$lc_pre && inputs.tetragon_qual" "unit=$lc_lane")" ] \
-                || echo "lane-check jobs lint, unit and pg must each be $lc_lane, sandbox-qual must be $lc_pre && inputs.sandbox_qual, tetragon-qual must be $lc_pre && inputs.tetragon_qual, and there must be no other job"
+                || echo "lane-check jobs lint, unit, pg and scripts must each be $lc_lane, sandbox-qual must be $lc_pre && inputs.sandbox_qual, tetragon-qual must be $lc_pre && inputs.tetragon_qual, api-measure must be $lc_pre && inputs.api_measure, and there must be no other job"
             [ "$(yq -o=json -I0 '.on | keys' "$lane")" = '["workflow_dispatch"]' ] \
                 || echo "lane-check's on: must hold workflow_dispatch only"
             ! yq -r '.jobs[].steps[].uses // ""' "$lane" | grep -q '^actions/cache/save@' \
@@ -475,4 +477,34 @@ elif [ -n "$fw_missed" ]; then
     bad "guard 38's plants were not caught ($fw_missed ), so the guard checks nothing"
 else
     ok "float-latest joins the alias writers' group only for a final tag that is not a dry run (5 refs; plants caught: the shared group, a dash-only test)"
+fi
+
+# ── 40. a release tag must name the tree's own version before any job writes ─
+# Every writing job needs preflight-green, and only the chart job compared the tag with anything, in
+# parallel with the image jobs. The step runs here against a throwaway tree: the matching tag passes, a
+# tag that is not the tree's Version fails (charts agreeing with it), and so does either chart alone whose version is not the tag.
+tv_step='.jobs["preflight-green"].steps[] | select(.name == "Check the tag against the tree'"'"'s version")'
+tv_run="$(yq -r "$tv_step | .run" "$REL")"
+tv_if="$(yq -r "$tv_step | .if" "$REL")"
+tv_dir="$(mktemp -d)"
+mkdir -p "$tv_dir/internal/version" "$tv_dir/deploy/helm/wardyn" "$tv_dir/deploy/helm/wardyn-runnerd"
+printf 'const Version = "1.2.3"\n' > "$tv_dir/internal/version/version.go"
+printf 'version: 1.2.3\n' | tee "$tv_dir/deploy/helm/wardyn/Chart.yaml" > "$tv_dir/deploy/helm/wardyn-runnerd/Chart.yaml"
+tv_try() { (cd "$tv_dir" && TAG="$1" bash -e -c "$tv_run" >/dev/null 2>&1); }
+tv_bad=""
+[ "$tv_if" = "inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')" ] || tv_bad="$tv_bad if"
+[ -n "$tv_run" ] && tv_try v1.2.3 || tv_bad="$tv_bad match"
+printf 'version: 1.2.4\n' | tee "$tv_dir/deploy/helm/wardyn/Chart.yaml" > "$tv_dir/deploy/helm/wardyn-runnerd/Chart.yaml"
+! tv_try v1.2.4 || tv_bad="$tv_bad version-differs"
+printf 'version: 1.2.3\n' > "$tv_dir/deploy/helm/wardyn/Chart.yaml"
+printf 'version: 1.2.2\n' > "$tv_dir/deploy/helm/wardyn-runnerd/Chart.yaml"
+! tv_try v1.2.3 || tv_bad="$tv_bad runner-chart-differs"
+printf 'version: 1.2.2\n' > "$tv_dir/deploy/helm/wardyn/Chart.yaml"
+printf 'version: 1.2.3\n' > "$tv_dir/deploy/helm/wardyn-runnerd/Chart.yaml"
+! tv_try v1.2.3 || tv_bad="$tv_bad server-chart-differs"
+rm -rf "$tv_dir"
+if [ -n "$tv_bad" ]; then
+    bad "$REL: preflight-green's 'Check the tag against the tree's version' step is missing or wrong ($tv_bad ): a tag that does not name internal/version's Version must stop the run before any image, chart or asset is written"
+else
+    ok "preflight-green refuses a release tag that is not the tree's version or a chart's version (match passes; tag, version.go and chart mismatches fail)"
 fi

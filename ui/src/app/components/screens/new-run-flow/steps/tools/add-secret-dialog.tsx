@@ -12,6 +12,7 @@ import * as React from "react";
 import type { ComponentRef } from "../../../../../lib/types/components";
 import type { SecretOverride } from "../../../../../lib/types/new-run-contract";
 import { Input } from "../../../../ui/input";
+import { RadioGroup, RadioGroupItem } from "../../../../ui/radio-group";
 import { CUSTOM_COMPONENT as CC } from "../../../../wardyn/copy/components";
 import { NR_TOOLS } from "../../../../wardyn/copy/new-run/tools";
 import { envNameError, hostError } from "../../checks/custom-component-form-model";
@@ -103,13 +104,21 @@ export function AddSecretDialog({ names, namesFailure, hosts, residentAllowed, m
         <NamesFailed failure={namesFailure} />
       </ToolField>
       <fieldset className="flex flex-col gap-2">
-        <legend className="text-sm font-medium">{NR_TOOLS.DELIVERY_LABEL}</legend>
-        {delivery.map((d) => (
-          <label key={d.value} className={d.off ? "flex items-center gap-2 text-sm opacity-50" : "flex items-center gap-2 text-sm"}>
-            <input type="radio" name={`${base}-mode`} value={d.value} checked={mode === d.value} disabled={d.off} onChange={() => { setMode(d.value); setSubmitted(false); }} />
-            {d.label}
-          </label>
-        ))}
+        <legend id={`${base}-mode-legend`} className="text-sm font-medium">{NR_TOOLS.DELIVERY_LABEL}</legend>
+        <RadioGroup
+          name={`${base}-mode`}
+          aria-labelledby={`${base}-mode-legend`}
+          value={mode}
+          onValueChange={(v) => { setMode(v as Mode); setSubmitted(false); }}
+          className="gap-2"
+        >
+          {delivery.map((d) => (
+            <label key={d.value} className={d.off ? "flex items-center gap-2 text-sm opacity-50" : "flex items-center gap-2 text-sm"}>
+              <RadioGroupItem value={d.value} disabled={d.off} />
+              {d.label}
+            </label>
+          ))}
+        </RadioGroup>
         {!resident && <p className="text-sm text-muted-foreground">{residentOffReason}</p>}
       </fieldset>
       {mode === "header" && (

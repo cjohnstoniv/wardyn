@@ -46,9 +46,11 @@ const PushPathListLockClass int32 = 0x57505054 // ASCII "WPPT"
 // sits outside LockOrder.
 const RunOutputLockClass int32 = 0x57524F55 // ASCII "WROU"
 
-// RecordingLockClass serializes recording fence checks and commits against
-// erasure, keyed to the run's hashtext. A hash collision only serializes two
-// runs; the durable tombstone always names the complete run identity.
+// RecordingLockClass serializes a run's recording saves (their erasure fence
+// checks and commits) against its erasure, against each other, and against
+// the start that opens the run's cast (recording.RunFence), keyed to the
+// run's hashtext. A hash collision only serializes two runs; the durable
+// tombstone always names the complete run identity.
 const RecordingLockClass int32 = 0x57524344 // ASCII "WRCD"
 
 // RunCapLockClass is the classid of the TRANSACTION-scoped two-argument lock
@@ -119,6 +121,10 @@ const (
 // LaunchPresetLockClass serializes the writes of one launch preset name (second key: crc32 of the name),
 // so a create reads the version floor a delete of that name committed, never one from before it.
 const LaunchPresetLockClass int32 = 0x574C5056 // ASCII "WLPV"
+
+// RunMCPToolDigestLockClass serializes the first-seen digest writes of one run (second key: crc32 of the run id; one
+// lock per run, so the per-server and the per-run row caps are both exact when two statements record at once).
+const RunMCPToolDigestLockClass int32 = 0x574D5444 // ASCII "WMTD"
 
 // LoginSupersedeLockWait is the TOTAL budget one caller spends trying to take
 // a keyed lock before being REFUSED (retry) rather than let through unlocked;

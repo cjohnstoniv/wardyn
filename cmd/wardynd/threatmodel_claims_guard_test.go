@@ -337,7 +337,7 @@ func TestArchitectureDocListsShippedSandboxBinaries(t *testing.T) {
 // residual #14's route table vs. the router
 
 // runAuthorizedCall matches both the plain owner-or-admin door and the variant that takes a predicate.
-var runAuthorizedCall = regexp.MustCompile(`s\.getRunAuthorized(?:By)?\(`)
+var runAuthorizedCall = regexp.MustCompile(`s\.getRunFor(?:InspectOrStop|Access)\(`)
 
 func TestThreatModelDocRouteTableMatchesRouter(t *testing.T) {
 	routes := readRepoFile(t, "internal/api/routes.go")
@@ -358,11 +358,11 @@ func TestThreatModelDocRouteTableMatchesRouter(t *testing.T) {
 	lifecycle := readRepoFile(t, "internal/api/runs_lifecycle.go")
 	killBody := funcBody(t, lifecycle, "(s *Server) handleKillRun")
 	if !runAuthorizedCall.MatchString(killBody) {
-		t.Fatal("handleKillRun no longer calls getRunAuthorized or getRunAuthorizedBy — the guard's anchor is gone")
+		t.Fatal("handleKillRun no longer calls getRunForInspectOrStop or getRunForAccess — the guard's anchor is gone")
 	}
 	if strings.Contains(doc, "`POST /runs`, `POST /runs/{id}/kill`, every read") {
 		t.Error("residual #14 lists POST /runs/{id}/kill as open to any signed-in human; handleKillRun goes " +
-			"through getRunAuthorizedBy (owner, sponsor or admin, byte-identical 404 on a foreign run)")
+			"through getRunForAccess (owner, sponsor or admin, byte-identical 404 on a foreign run)")
 	}
 }
 
@@ -762,14 +762,14 @@ func TestArchitectureDocNamesTheDesktopTier(t *testing.T) {
 
 func TestThreatModelDocDriveTargetPin(t *testing.T) {
 	dockerPins := strings.Contains(readRepoFile(t, "internal/runner/docker/driver_mounts.go"),
-		"if drive.Target != runner.DriveTarget {")
+		"runner.ValidateDriveTarget(drive)")
 	if !dockerPins {
-		t.Skip("the Docker driver no longer pins the drive target by equality")
+		t.Fatal("the Docker driver no longer checks the drive target with runner.ValidateDriveTarget — the guard's anchor is gone")
 	}
 	doc := readRepoFile(t, "threatmodel/THREAT-MODEL.md")
 	if strings.Contains(doc, "checks the allowed-prefix rule only") {
-		t.Error("§4.6 says Docker's driveMount checks the allowed-prefix rule only; it refuses any target that " +
-			"is not equal to runner.DriveTarget, which the same section states twenty lines later")
+		t.Error("THREAT-MODEL.md section 4.6 says Docker's driveMount checks the allowed-prefix rule only; it refuses any target " +
+			"runner.ValidateDriveTarget does not derive, as the same section states twenty lines later")
 	}
 }
 

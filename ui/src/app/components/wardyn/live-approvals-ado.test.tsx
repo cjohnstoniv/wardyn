@@ -111,7 +111,7 @@ describe("LiveApprovals — the Azure DevOps capability card, in the run cockpit
     listApprovalsMock.mockResolvedValue([escalationRow()]);
     mount({ principal: "someone-else@acme.example", securityOperator: false });
     const card = await screen.findByTestId("ado-capability-card");
-    expect(within(card).getByText("Not yours to decide")).toBeInTheDocument();
+    expect(within(card).getByText(ADO.REQ_NOT_YOURS_CHIP)).toBeInTheDocument();
     expect(within(card).queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
   });
 

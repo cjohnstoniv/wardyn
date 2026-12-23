@@ -4,7 +4,7 @@
  */
 
 import * as React from "react";
-import { Check, Info, Save, ShieldAlert, ShieldCheck, TriangleAlert } from "lucide-react";
+import { Check, Info, Save, ShieldAlert, ShieldCheck } from "lucide-react";
 import type { RecordResult, Workspace, WorkspaceProfile } from "../../../lib/types";
 import { AuthModeLine, HonestyNote } from "./record-pane-chips";
 import { approvedEgressSet, isEmptyCapture, egressPromotionDiff, policyNameFor } from "./session-helpers";
@@ -15,6 +15,7 @@ import { Button } from "../../ui/button";
 import { Checkbox } from "../../ui/checkbox";
 import { useOperator } from "../../wardyn/operator-context";
 import { OPERATOR_ONLY_REASON } from "../../wardyn/copy";
+import { Notice } from "../../wardyn/notice";
 
 // Per-session review card, shown once the open recording settles. Renders the
 // same Observations block profile-review uses, a one-click egress-promotion
@@ -39,16 +40,10 @@ export function RecordReviewCard({
   // stop (there are no trustworthy observations to promote from).
   if (rr.status === "record_failed" || empty) {
     return (
-      <div
-        className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2.5 text-xs text-warning"
-        data-testid="record-empty-capture"
-      >
-        <TriangleAlert className="mt-0.5 size-4 shrink-0" />
-        <p>
-          {rr.failure_hint ||
-            "The recording captured no egress. This almost always means the sandbox couldn't reach the control plane to report its decisions (e.g. WSL2 NAT) — NOT that the task needs no egress. Fix reachability, then re-record."}
-        </p>
-      </div>
+      <Notice tone="warning" compact data-testid="record-empty-capture">
+        {rr.failure_hint ||
+          "The recording captured no egress. This almost always means the sandbox couldn't reach the control plane to report its decisions (e.g. WSL2 NAT) — NOT that the task needs no egress. Fix reachability, then re-record."}
+      </Notice>
     );
   }
 
@@ -202,13 +197,9 @@ export function ConfinedReviewCard({
   // show the hint and stop; there's nothing trustworthy to render.
   if (rr.status === "record_failed") {
     return (
-      <div
-        className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2.5 text-xs text-warning"
-        data-testid="verify-session-failed"
-      >
-        <TriangleAlert className="mt-0.5 size-4 shrink-0" />
-        <p>{rr.failure_hint || "The confined replay captured no egress decisions — fix reachability and re-run."}</p>
-      </div>
+      <Notice tone="warning" compact data-testid="verify-session-failed">
+        {rr.failure_hint || "The confined replay captured no egress decisions — fix reachability and re-run."}
+      </Notice>
     );
   }
 

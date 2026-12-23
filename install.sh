@@ -4,14 +4,15 @@
 #
 # install.sh — install Wardyn on this machine.
 #
-#   curl -fsSL https://github.com/cjohnstoniv/wardyn/releases/download/v0.11.2/install.sh | sh
+#   curl -fsSL https://github.com/cjohnstoniv/wardyn/releases/download/v0.12.0-rc.5/install.sh | sh
 #
 # That URL is a release asset covered by the signed SHA256SUMS. Curling this
 # file from `main` also works, but nothing signs tip-of-main. README.md carries
 # the same URL; RELEASING.md step 1b sweeps the version in both.
 #
 # Pulls the published images BY TAG and starts the containerized control plane.
-# No clone, no build, no toolchain — Docker is the only requirement. Read
+# No clone, no toolchain — Docker is the only requirement (the one build is the
+# optional Claude Code image offered at the very end, which you can decline). Read
 # docs/VERIFY.md §6 before you decide to trust this: those images are
 # cosign-verifiABLE, and this script runs no cosign — piping it to sh is a
 # decision to trust the release origin for one command.
@@ -26,6 +27,9 @@
 #      WARDYN_PORT (default 8080), WARDYN_NS (default "wardyn" — the container-name
 #      prefix; change it to run a second install alongside the first, and the
 #      install root follows it so that second stack gets its own .env and keys).
+#      WARDYN_BUILD_CLAUDE_IMAGE (yes|no — answers, without asking, the closing
+#      question about building the Claude Code image; unset asks on the terminal
+#      when there is one and otherwise skips it).
 #
 # ponytail: sh, not bash — this is the one script that runs on a machine we know
 # nothing about, before anything of ours is installed.
@@ -41,7 +45,12 @@ die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
 # env_get KEY [FILE] — the last uncommented KEY= value in FILE (default .env),
 # stripped of surrounding whitespace and ONE layer of matching quotes (the `\1`
-# back-reference is what keeps `"x'` from being unquoted). EVERY read of an
+# back-reference is what keeps `"x'` from being unquoted). A ` # comment` after the
+# closing quote, or after an unquoted value, is dropped first, as compose drops it
+# (a quoted value is NOT then searched for a comment again). Known limit: the quote
+# match is greedy, so a quoted value whose own comment text contains a quote followed
+# by ` #` is cut at the last such quote; backslash escapes inside double quotes are
+# not decoded (the agent-image merge below leaves such a value alone). EVERY read of an
 # existing install's .env routes through here, because `KEY="value"` is a shape
 # docker compose accepts — it strips the quotes and the stack runs — so a reader
 # that tests the RAW line calls a quoted key ABSENT. That is how the upgrade
@@ -50,14 +59,22 @@ die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 env_get() {
   sed -n "s/^$1=//p" "${2:-.env}" 2>/dev/null | tail -1 \
     | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
-          -e 's/^\(["'\'']\)\(.*\)\1$/\2/' \
+          -e 't clr' -e ':clr' \
+          -e '/^["'\'']/{' \
+          -e   's/^\(["'\'']\)\(.*\)\1[[:space:]][[:space:]]*#.*$/\2/' \
+          -e   't done' \
+          -e   's/^\(["'\'']\)\(.*\)\1$/\2/' \
+          -e   'b done' \
+          -e '}' \
+          -e 's/[[:space:]][[:space:]]*#.*$//' \
+          -e ':done' \
           -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
 }
 
 # fetch URL [curl args…] — every network read this script makes. curl's default
 # is to wait FOREVER, and a peer that completes the handshake and then answers
 # nothing hangs `curl … | sh` with no output and no exit — indistinguishable
-# from a machine that has stopped. One wrapper keeps the four fetches in step.
+# from a machine that has stopped. One wrapper keeps every fetch in step.
 fetch() { curl -fsSL --connect-timeout 10 --max-time 120 "$@"; }
 
 # The namespace names the containers AND, by default, the install root. A second
@@ -116,7 +133,10 @@ mint_age_key() {
 # `die` inside the substitution surfaces as a non-zero status that the caller's
 # `set -e` acts on, and one guard cannot drift out of step with the other.
 mint_admin_token() {
-  mint_key=$(mint_age_key "an admin token")
+  # Checked here, not left to `set -e`: bash (unlike dash) clears errexit inside a
+  # command substitution, so `curl … | bash` would otherwise carry on and hash an
+  # empty key into sha256("")[0:48].
+  mint_key=$(mint_age_key "an admin token") || return 1
   TOKEN=$(printf '%s' "$mint_key" | sha256_hex | cut -c1-48)
   [ -n "$TOKEN" ] || die "could not derive this install's admin token"
   printf '%s' "$TOKEN"
@@ -219,8 +239,9 @@ if [ -z "$VERSION" ]; then
 fi
 case "$VERSION" in v*) ;; *) VERSION="v$VERSION" ;; esac
 # A release TAG — never anything that can act as a URL path. VERSION is
-# interpolated into four fetch URLs (the compose file on raw.githubusercontent,
-# the CLI asset and the SHA256SUMS it is checked against on github.com) and into
+# interpolated into its fetch URLs (the compose file on raw.githubusercontent,
+# the CLI asset and the SHA256SUMS it is checked against, and the optional image
+# build's source archive, all on github.com) and into
 # every image ref below. curl resolves `..` segments BEFORE it dials (RFC 3986
 # s5.2.4), so `WARDYN_VERSION=v/../../../attacker/evil/main` walks out of
 # ${REPO} and re-points those downloads at an arbitrary owner — SHA256SUMS
@@ -241,8 +262,19 @@ IMG="ghcr.io/${REPO%/*}/wardynd:${SEMVER}"
 # whatever map the box already has, row by row.
 # claude-code names agent-base, which ships no coding agent: Wardyn publishes no
 # Claude Code image (deploy/images/THIRD-PARTY-TERMS.md). Setup reports that pin as
-# unable to sign in; docs/operations/build-images.md "Claude sign-in image" builds one.
+# unable to sign in until one is built; offer_claude_image at the end of this script
+# offers to build it here, and docs/operations/build-images.md "Claude sign-in image"
+# is the same build by hand.
 AGENT_IMAGE_ROWS="claude-code:agent-base codex-cli:agent-codex-cli aws-sso:agent-aws-sso"
+# The JSON object the fresh .env carries, built from those rows so the two cannot drift apart.
+AGENT_IMAGES_JSON=""
+for row in ${AGENT_IMAGE_ROWS}; do
+  AGENT_IMAGES_JSON="${AGENT_IMAGES_JSON:+${AGENT_IMAGES_JSON},}\"${row%%:*}\":\"ghcr.io/${REPO%/*}/${row#*:}:${SEMVER}\""
+done
+# The tag a local build of that image gets, the one `make agent-images-core` uses.
+# A pin on a ref outside ghcr.io/<owner>/ is left alone by the upgrade merge below,
+# so this pin survives every re-run of the installer.
+CLAUDE_LOCAL_IMAGE="wardyn/agent-claude-code:local"
 say "Installing Wardyn ${VERSION} into ${HOME_DIR}"
 
 # Container names are ${WARDYN_NS:-wardyn}-*, so a stack already running from a
@@ -300,6 +332,17 @@ if [ -f .env ]; then
   # sentence-ending period of "…for Wardyn v0.6.5. Safe to edit." and reporting
   # this box as running "0.6.5." An `-rc.N` suffix is kept, so a release candidate is ordered against a final.
   INSTALLED=$(sed -n '1s/^# Generated by install\.sh for Wardyn v\{0,1\}\([0-9][0-9.]*[0-9]\(-rc\.[0-9][0-9]*\)\{0,1\}\).*/\1/p' .env)
+  # The header is a comment the file itself calls "Safe to edit", so it can be gone. The wardynd image pin is
+  # what the stack actually runs; its tag stands in for the header, and an unreadable one is still just skipped.
+  if [ -z "${INSTALLED}" ]; then
+    pin=$(env_get WARDYN_WARDYND_IMAGE)
+    case "${pin}" in
+      *:*)
+        # Only a tag in the release grammar is a version; a custom tag (2026.01.01-local) or a registry port is not.
+        pin=${pin##*:}
+        if printf '%s' "${pin}" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$'; then INSTALLED=${pin#v}; fi ;;
+    esac
+  fi
   say "Upgrading the install already in ${HOME_DIR}${INSTALLED:+ (${INSTALLED})} — if you have not taken a dump, Ctrl-C and take one:"
   say "  docker exec ${NS}-postgres pg_dump -U wardyn wardyn > wardyn-\$(date +%F).sql"
   say "  Full procedure: https://github.com/${REPO}/blob/${VERSION}/docs/OPERATIONS.md#upgrading-a-one-line-install"
@@ -317,6 +360,22 @@ if [ -f .env ]; then
   Re-run at ${INSTALLED} or newer (WARDYN_VERSION=vX.Y.Z), or restore your pg_dump into a
   FRESH install root (WARDYN_HOME=~/.wardyn-${SEMVER}).
   https://github.com/${REPO}/blob/${VERSION}/docs/OPERATIONS.md#upgrading-a-one-line-install"
+  fi
+fi
+
+# An upgrade rewrites the compose file and the .env pins BEFORE `docker compose pull` has shown the new
+# images can be had. Keep the old pair so a failed pull puts them back (see the pull below) instead of
+# leaving .env claiming a release the box is not running.
+PREV_ENV=""; PREV_COMPOSE=""; COMPOSE_ABSENT=""; KEEP_PREV=""
+trap '[ -n "${KEEP_PREV}" ] || rm -f "${PREV_ENV}" "${PREV_COMPOSE}"' EXIT
+if [ -f .env ]; then
+  PREV_ENV=$(mktemp .env.prev.XXXXXX) || die "could not keep a copy of ${HOME_DIR}/.env"
+  cp -p .env "${PREV_ENV}" || die "could not keep a copy of ${HOME_DIR}/.env"
+  if [ -f docker-compose.yaml ]; then
+    PREV_COMPOSE=$(mktemp docker-compose.prev.XXXXXX) || die "could not keep a copy of ${HOME_DIR}/docker-compose.yaml"
+    cp -p docker-compose.yaml "${PREV_COMPOSE}" || die "could not keep a copy of ${HOME_DIR}/docker-compose.yaml"
+  else
+    COMPOSE_ABSENT=1
   fi
 fi
 
@@ -371,7 +430,7 @@ WARDYN_SSH_ADVERTISE=127.0.0.1:${WARDYN_SSH_PORT:-2222}
 # Published images — this install pulls, it never builds.
 WARDYN_WARDYND_IMAGE=${IMG}
 WARDYN_PROXY_IMAGE=ghcr.io/${REPO%/*}/wardyn-proxy:${SEMVER}
-WARDYN_AGENT_IMAGES={"claude-code":"ghcr.io/${REPO%/*}/agent-base:${SEMVER}","codex-cli":"ghcr.io/${REPO%/*}/agent-codex-cli:${SEMVER}","aws-sso":"ghcr.io/${REPO%/*}/agent-aws-sso:${SEMVER}"}
+WARDYN_AGENT_IMAGES={${AGENT_IMAGES_JSON}}
 EOF
 else
   # UPGRADE PATH. This used to be the whole story — "reusing the existing .env" —
@@ -414,22 +473,34 @@ else
   # pointing at ghcr.io/<owner>/ are bumped, so an operator who REPOINTED a
   # known name at their own registry keeps that too; a published row the file
   # never had (0.6.x seeded no claude-code) is added.
+  # A value that is not a JSON object is left exactly as the operator wrote it: there is no map to merge
+  # into, and replacing it would delete whatever it said. Only an absent or empty value starts from {}.
   images=$(env_get WARDYN_AGENT_IMAGES)
-  case "$(printf '%s' "${images}" | tr -d '[:space:]')" in
-    '{'*'}') ;;
-    *) images='{}' ;;   # absent, or not an object at all — every row is missing
+  images_why="is not a JSON object"
+  case "${images}" in
+    *\\*) images_why="holds backslash escapes (a double-quoted value) that this installer does not decode"; images_ok="" ;;
+    *)
+      case "$(printf '%s' "${images}" | tr -d '[:space:]')" in
+        '{'*'}') images_ok=1 ;;
+        '') images='{}'; images_ok=1 ;;
+        *) images_ok="" ;;
+      esac ;;
   esac
-  for row in ${AGENT_IMAGE_ROWS}; do
-    name=${row%%:*}; img="ghcr.io/${REPO%/*}/${row#*:}:${SEMVER}"
-    if printf '%s' "${images}" | grep -q "\"${name}\"[[:space:]]*:[[:space:]]*\"ghcr\.io/${REPO%/*}/"; then
-      images=$(printf '%s' "${images}" \
-        | sed "s|\"${name}\"[[:space:]]*:[[:space:]]*\"ghcr\.io/${REPO%/*}/[^\"]*\"|\"${name}\":\"${img}\"|")
-    elif ! printf '%s' "${images}" | grep -q "\"${name}\"[[:space:]]*:"; then
-      images=$(printf '%s' "${images}" | sed "s|^{[[:space:]]*|{\"${name}\":\"${img}\",|")
-    fi
-  done
-  # …which leaves `{"a":"b",}` when the map started out empty.
-  env_set WARDYN_AGENT_IMAGES "$(printf '%s' "${images}" | sed 's|,[[:space:]]*}$|}|')"
+  if [ -n "${images_ok}" ]; then
+    for row in ${AGENT_IMAGE_ROWS}; do
+      name=${row%%:*}; img="ghcr.io/${REPO%/*}/${row#*:}:${SEMVER}"
+      if printf '%s' "${images}" | grep -q "\"${name}\"[[:space:]]*:[[:space:]]*\"ghcr\.io/${REPO%/*}/"; then
+        images=$(printf '%s' "${images}" \
+          | sed "s|\"${name}\"[[:space:]]*:[[:space:]]*\"ghcr\.io/${REPO%/*}/[^\"]*\"|\"${name}\":\"${img}\"|")
+      elif ! printf '%s' "${images}" | grep -q "\"${name}\"[[:space:]]*:"; then
+        images=$(printf '%s' "${images}" | sed "s|^{[[:space:]]*|{\"${name}\":\"${img}\",|")
+      fi
+    done
+    # …which leaves `{"a":"b",}` when the map started out empty.
+    env_set WARDYN_AGENT_IMAGES "$(printf '%s' "${images}" | sed 's|,[[:space:]]*}$|}|')"
+  else
+    say "WARDYN_AGENT_IMAGES in ${HOME_DIR}/.env ${images_why}, so it was left as it is — update its agent image rows to ${SEMVER} by hand"
+  fi
   # WARDYN_PORT is read ONCE, on the FRESH branch, where it seeds WARDYN_UP_PORT.
   # This branch deliberately rewrites only the version-derived lines, so the
   # published port keeps coming from .env — which means an operator who set
@@ -448,7 +519,8 @@ else
   fi
   # Listeners are additive: an install from before they existed has neither, and
   # without them the published ports stay inert.
-  grep -qE '^WARDYN_SSH_LISTEN=' .env || printf 'WARDYN_SSH_LISTEN=:2222\n' >> .env
+  # A commented-out line is an operator turning the gateway off, not an install that predates it.
+  grep -qE '^[#[:space:]]*WARDYN_SSH_LISTEN=' .env || printf 'WARDYN_SSH_LISTEN=:2222\n' >> .env
   # …and from the port THIS INSTALL publishes: compose reads WARDYN_SSH_PORT
   # from the same .env, so backfilling the advertise from the process
   # environment told the console and /healthz a port nothing forwards.
@@ -492,8 +564,26 @@ SSH_PORT=$(env_get WARDYN_SSH_PORT); SSH_PORT="${SSH_PORT:-${WARDYN_SSH_PORT:-22
 # direction.
 SSH_LISTEN=$(env_get WARDYN_SSH_LISTEN)
 
-say "Pulling signed images"
-docker compose pull --quiet 2>/dev/null || docker compose pull
+say "Pulling images (by tag — this script verifies no signature)"
+if ! { docker compose pull --quiet 2>/dev/null || docker compose pull; }; then
+  # Nothing has been started. Put each rewritten file back by renaming its saved copy over it (the copy is in
+  # the same directory, so the rename cannot leave a half-written file); a copy that could not be put back stays.
+  msg="could not pull the images for ${VERSION}."
+  kept=""
+  if [ -n "${PREV_ENV}" ]; then
+    if mv -f "${PREV_ENV}" .env; then PREV_ENV=""; msg="${msg} ${HOME_DIR}/.env is back as it was."; else kept="${kept} ${PWD}/${PREV_ENV}"; fi
+  fi
+  if [ -n "${PREV_COMPOSE}" ]; then
+    if mv -f "${PREV_COMPOSE}" docker-compose.yaml; then PREV_COMPOSE=""; msg="${msg} docker-compose.yaml is back as it was."; else kept="${kept} ${PWD}/${PREV_COMPOSE}"; fi
+  elif [ -n "${COMPOSE_ABSENT}" ]; then
+    if rm -f docker-compose.yaml; then msg="${msg} Removed the docker-compose.yaml this run fetched (there was none before)."; else kept="${kept} (could not remove the fetched ${PWD}/docker-compose.yaml)"; fi
+  fi
+  if [ -n "${kept}" ]; then
+    KEEP_PREV=1
+    die "${msg} Could NOT put everything back; what is left:${kept}. Restore from those before anything else."
+  fi
+  die "${msg}"
+fi
 # `docker compose pull` resolves only the three default-profile services. The
 # proxy sidecar (WARDYN_PROXY_IMAGE) and the three agent images the .env above
 # registers are pulled by wardynd ITSELF, at the first run — long after this
@@ -501,8 +591,8 @@ docker compose pull --quiet 2>/dev/null || docker compose pull
 # images this release publishes. docs/VERIFY.md §6 says so; nothing said it HERE,
 # where an operator counting what arrived is standing.
 echo "                (the control plane: wardynd, postgres, registry. The proxy and the three"
-echo "                 agent images are pulled by wardynd at your first run — same release tag,"
-echo "                 same signatures, verified the same way: docs/VERIFY.md §6.)"
+echo "                 agent images are pulled by wardynd at your first run, by the same release"
+echo "                 tag. Nothing here checks a signature; the cosign steps are docs/VERIFY.md section 6.)"
 
 # --no-build is the guarantee: the compose file carries build stanzas for
 # contributors, and this install must never trigger one.
@@ -588,8 +678,9 @@ install_cli() {
   fi
 
   chmod 0755 "${tmp}"
-  # Prefer a dir already on PATH and writable WITHOUT sudo — this script has not
-  # asked for privilege anywhere else and should not start here.
+  # The first of these that is writable WITHOUT sudo (made if need be) — this script
+  # has not asked for privilege anywhere else and should not start here. None is
+  # checked against PATH; the closing banner says when the one chosen is not on it.
   for d in /usr/local/bin "${HOME}/.local/bin" "${HOME_DIR}/bin"; do
     [ -d "${d}" ] || mkdir -p "${d}" 2>/dev/null || continue
     [ -w "${d}" ] || continue
@@ -598,7 +689,7 @@ install_cli() {
     return 0
   done
   rm -f "${tmp}"
-  say "No writable directory on PATH for the CLI; skipping (the console still works)"
+  say "No writable directory for the CLI; skipping (the console still works)"
 }
 CLI_PATH=""
 say "Installing the wardyn CLI"
@@ -654,3 +745,133 @@ echo "  Verify what you pulled: https://github.com/${REPO}/blob/${VERSION}/docs/
 echo
 echo "  No model access is configured yet — that is a supported end state."
 echo "  Add one in the console under Settings -> Model provider."
+
+# offer_claude_image — the closing question: build the Claude Code image here?
+#
+# Wardyn publishes no such image (the vendor CLI is not redistributable), and the
+# pin written above names agent-base, which has no coding agent in it. Building it
+# is a few minutes and a few GB, so it is asked, never assumed. Saying no — or
+# having no terminal to ask on — leaves the install exactly as it is and points at
+# the by-hand steps in docs/operations/build-images.md.
+#
+# Nothing here can fail the install: it runs after the stack is already healthy
+# and the banner is printed, so every problem is a sentence and a return 0.
+offer_claude_image() {
+  docs="https://github.com/${REPO}/blob/${VERSION}/docs/operations/build-images.md#claude-sign-in-image"
+  cur=$(env_get WARDYN_AGENT_IMAGES \
+        | sed -n 's|.*"claude-code"[[:space:]]*:[[:space:]]*"\([^"]*\)".*|\1|p')
+  # Only the two pins this installer wrote are offered a build: its own published
+  # agent-base row, or an earlier local build to be redone at this version. An
+  # image the operator pointed at their own registry is theirs.
+  keep=""
+  case "${cur}" in
+    "${CLAUDE_LOCAL_IMAGE}")
+      what="Rebuild the Claude Code image at ${VERSION}"
+      keep=" ${CLAUDE_LOCAL_IMAGE} stays pinned at the version it was built from." ;;
+    "ghcr.io/${REPO%/*}/"*) what="Build the Claude Code image" ;;
+    *)
+      # An explicit yes that cannot be honoured says so rather than doing nothing.
+      case "${WARDYN_BUILD_CLAUDE_IMAGE:-}" in
+        yes|y|1)
+          if [ -n "${cur}" ]; then
+            why="claude-code in ${HOME_DIR}/.env is pinned to ${cur}, not an image this installer wrote"
+          else
+            why="claude-code in ${HOME_DIR}/.env could not be read as an image reference"
+          fi
+          echo "  Claude Code image: not built. WARDYN_BUILD_CLAUDE_IMAGE=yes was ignored because ${why}." ;;
+      esac
+      return 0 ;;
+  esac
+
+  case "${WARDYN_BUILD_CLAUDE_IMAGE:-}" in
+    yes|y|1) ans=y ;;
+    no|n|0) ans=n ;;
+    *)
+      if ( : </dev/tty ) 2>/dev/null; then
+        echo
+        echo "  ${what}? Wardyn publishes no Claude Code image, and Claude sign-in and Claude Code"
+        echo "  runs need one. It is built here from ${VERSION}'s recipe (a few minutes, a few GB of"
+        echo "  disk) and contains Anthropic's Claude Code, which is under Anthropic's terms:"
+        echo "  https://github.com/${REPO}/blob/${VERSION}/deploy/images/THIRD-PARTY-TERMS.md"
+        printf '  Build it here now? No answer in 60 seconds means no. [y/N] ' >/dev/tty
+        # `read -t` is not in every sh (dash has none): probe it, borrow bash for
+        # the one read when it is missing, and wait without a limit only when
+        # neither can time out.
+        rc=0
+        # shellcheck disable=SC3045 # the probe: read -t is tried, not assumed
+        ( read -t 0 </dev/null ) >/dev/null 2>&1 || rc=$?
+        if [ "${rc}" != 2 ]; then
+          # shellcheck disable=SC3045 # reached only when the probe found read -t
+          { IFS= read -r -t 60 ans </dev/tty; } 2>/dev/null || ans=n
+        elif command -v bash >/dev/null 2>&1; then
+          ans=$(bash -c 'IFS= read -r -t 60 a </dev/tty; printf %s "$a"' 2>/dev/null) || ans=n
+        else
+          { IFS= read -r ans </dev/tty; } 2>/dev/null || ans=n
+        fi
+        [ -n "${ans}" ] || echo
+      else
+        echo
+        echo "  Claude Code image: not built (no terminal to ask on).${keep} To build it, re-run with"
+        echo "  WARDYN_BUILD_CLAUDE_IMAGE=yes, or follow ${docs}"
+        return 0
+      fi ;;
+  esac
+  case "${ans}" in
+    y|Y|yes|YES|Yes) ;;
+    *)
+      echo "  Claude Code image: not built.${keep} Build it later: ${docs}"
+      return 0 ;;
+  esac
+
+  say "Building ${CLAUDE_LOCAL_IMAGE} from the ${VERSION} recipe"
+  src=$(mktemp -d "${HOME_DIR}/.claude-image-src.XXXXXX") || {
+    echo "  Could not create a temporary directory in ${HOME_DIR}; image not built. By hand: ${docs}"
+    return 0
+  }
+  # An interrupt during the build removes the scratch files instead of leaving
+  # them in the install directory.
+  trap 'rm -rf "${src}" "${src}.tar.gz"; exit 1' INT TERM HUP
+  # The release's own source tag, the same tag the compose file above came from.
+  # Downloaded to a file first: POSIX sh has no pipefail, and a failed download
+  # piped into tar can read as an empty archive that extracts nothing.
+  if fetch "https://github.com/${REPO}/archive/refs/tags/${VERSION}.tar.gz" -o "${src}.tar.gz" \
+     && tar -xzf "${src}.tar.gz" -C "${src}" --strip-components=1 \
+     && [ -f "${src}/deploy/images/claude-code/Dockerfile" ]; then
+    if docker build -f "${src}/deploy/images/claude-code/Dockerfile" -t "${CLAUDE_LOCAL_IMAGE}" "${src}"; then
+      built=1
+    else
+      built=0
+      echo "  The image build failed (output above); nothing was changed. By hand: ${docs}"
+    fi
+  else
+    built=0
+    echo "  Could not fetch the ${VERSION} source to build from; nothing was changed. By hand: ${docs}"
+  fi
+  trap - INT TERM HUP
+  rm -rf "${src}" "${src}.tar.gz" || true
+  [ "${built}" = 1 ] || return 0
+
+  # Point the daemon at it. The row is rewritten in place, so every other image in
+  # the map, and anything else in .env, stays as it was; mktemp makes the new file
+  # 0600 like the rest of the install's writes to .env.
+  if [ "${cur}" != "${CLAUDE_LOCAL_IMAGE}" ]; then
+    envtmp=$(mktemp .env.XXXXXX) || { echo "  Built, but could not write ${HOME_DIR}/.env. Pin it by hand: ${docs}"; return 0; }
+    if sed "/^WARDYN_AGENT_IMAGES=/s|\"claude-code\"[[:space:]]*:[[:space:]]*\"[^\"]*\"|\"claude-code\":\"${CLAUDE_LOCAL_IMAGE}\"|" .env > "${envtmp}" \
+       && mv "${envtmp}" .env; then
+      :
+    else
+      rm -f "${envtmp}"
+      echo "  Built, but could not rewrite ${HOME_DIR}/.env. Pin it by hand: ${docs}"
+      return 0
+    fi
+  fi
+  # wardynd reads the map at start, so it is recreated to see the new pin.
+  if docker compose up -d --no-build ${COMPOSE_WAIT}; then
+    say "Claude Code image ready: ${CLAUDE_LOCAL_IMAGE} (a re-run of this installer keeps the pin and offers to rebuild it)"
+  else
+    echo "  Built and pinned ${CLAUDE_LOCAL_IMAGE}, but the daemon did not restart cleanly." >&2
+    echo "  Check it: cd ${HOME_DIR} && docker compose logs wardynd" >&2
+  fi
+  return 0
+}
+offer_claude_image

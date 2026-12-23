@@ -8,6 +8,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { NotFoundPage } from "./not-found-page";
+import { PAGE_NOT_FOUND, RUN_NOT_FOUND } from "./copy/refusal";
 
 afterEach(cleanup);
 
@@ -29,14 +30,14 @@ function renderAt(path: string, admin: boolean) {
 describe("NotFoundPage", () => {
   it("names the address in the body, keeps the URL, and offers one way back", () => {
     renderAt("/definitely/not/a/page", false);
-    expect(screen.getByRole("region", { name: "Page not found" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Page not found" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: PAGE_NOT_FOUND.TITLE })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: PAGE_NOT_FOUND.TITLE })).toBeInTheDocument();
     expect(screen.getByText("Not found")).toBeInTheDocument();
     expect(screen.getByText("There's no page at", { exact: false })).toHaveTextContent(
       "There's no page at /definitely/not/a/page.",
     );
-    expect(screen.getByText("None found in Wardyn")).toBeInTheDocument();
-    expect(screen.getByText("Check the link, or go back to your runs.")).toBeInTheDocument();
+    expect(screen.getByText(RUN_NOT_FOUND.WALL)).toBeInTheDocument();
+    expect(screen.getByText(RUN_NOT_FOUND.CAN_CHANGE)).toBeInTheDocument();
     expect(screen.getByTestId("where")).toHaveTextContent("/definitely/not/a/page");
     expect(screen.getAllByRole("button")).toHaveLength(1);
   });

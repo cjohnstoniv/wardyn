@@ -17,7 +17,7 @@ import (
 func (s *Server) mountRecordingRoutes(r chi.Router) {
 	// Recording replay: GET /api/v1/runs/{id}/recording/{id}. Owner-or-admin:
 	// recordingAuthorizer is the SAME ownership rule
-	// getRunAuthorized enforces, applied INSIDE the handler (the outer {id}
+	// getRunForInspectOrStop enforces, applied INSIDE the handler (the outer {id}
 	// here only selects a chi sub-route, so the authorization decision
 	// belongs to the mounted handler, not this registration).
 	if s.cfg.RecordingStore != nil {
@@ -44,20 +44,16 @@ func (s *Server) mountRenamedRunRoutes(r chi.Router) {
 // run-detail layout — carved out of routes() purely for funlen; the routes()
 // maintenance-count comment counts the two securityOps lines here.
 func (s *Server) mountAccountRoutes(r chi.Router, securityOps chi.Router) {
-	// Per-user API tokens (apitokens.go): the same self-service shape as
-	// the ssh-keys block above — scoped to the caller's OWN principal at
-	// the store, so these sit on r rather than an admin group. A MEMBER minting a
-	// token grants themselves nothing new: the token carries their own
-	// stamped role, so it reaches exactly the routes their session does
-	// (see apiTokenAuth). The admin twins — the deployment-wide inventory
-	// and revoke-ANYONE's — are the two securityOps lines below.
+	// Per-user API tokens (apitokens.go): the same self-service shape as the ssh-keys block above, scoped to the caller's
+	// OWN principal at the store, so these sit on r rather than an admin group. A MEMBER minting a token grants themselves
+	// nothing new: the token carries their own stamped role, so it reaches exactly the routes their session does (see
+	// apiTokenAuth). The admin twins, the deployment-wide inventory and revoke-ANYONE's, are the two securityOps lines
+	// below.
 	//
-	// securityOps rather than operatorOnly: a stale or compromised
-	// credential is the incident, and inventory-then-revoke is the response.
-	// Neither route hands the caller reach — the inventory returns token
-	// METADATA (never a raw token, which exists only in the mint response) and
-	// the DELETE only ever subtracts. Note a revoked token's owner keeps their
-	// session; cutting that is POST /sessions/revoke, the same tier.
+	// securityOps rather than operatorOnly: a stale or compromised credential is the incident, and inventory-then-revoke is
+	// the response. Neither route hands the caller reach: the inventory returns token METADATA (never a raw token, which
+	// exists only in the mint response) and the DELETE only ever subtracts. A revoked token's owner keeps their session;
+	// cutting that is POST /sessions/revoke, the same tier.
 	r.Get("/me/tokens", s.handleListAPITokens)
 	r.Post("/me/tokens", s.handleCreateAPIToken)
 	r.Delete("/me/tokens/{id}", s.handleRevokeAPIToken)

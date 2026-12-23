@@ -24,6 +24,9 @@ type CreateServiceIdentityRequest struct {
 	// SponsorCap, when true, caps each of the identity's requests by what the same request would give its
 	// sponsor. It needs single sign-on, and is off when omitted.
 	SponsorCap bool `json:"sponsor_cap,omitempty"`
+	// Controller, when true, makes an identity controller: its tokens may only suspend, resume and retire other
+	// service identities. It is set only here, by the security tier, and never changes.
+	Controller bool `json:"controller,omitempty"`
 }
 
 // UpdateServiceIdentityRequest is the PATCH /api/v1/service-identities/{name} body: the fields present
@@ -36,6 +39,12 @@ type UpdateServiceIdentityRequest struct {
 	// PrewrappedPrefix sets the one registry prefix ("<host>/<path>/*") under which the identity may register a
 	// prewrapped image; "" removes it.
 	PrewrappedPrefix *string `json:"prewrapped_prefix,omitempty"`
+}
+
+// AddServiceIdentitySponsorRequest is the POST /api/v1/service-identities/{name}/sponsors body: the person to add
+// as a co-sponsor.
+type AddServiceIdentitySponsorRequest struct {
+	Sponsor string `json:"sponsor"`
 }
 
 // MintServiceTokenRequest is the POST /api/v1/me/service-identities/{name}/tokens body. internal/api
@@ -97,6 +106,15 @@ func (c *Client) ListServiceIdentitiesPage(ctx context.Context, opts ...ListOpts
 	return identities, hdr.Get("X-Wardyn-Truncated") == "true", err
 }
 
+// ListServiceIdentitiesSponsoredBy is ListServiceIdentitiesPage narrowed to the identities sponsor sponsors
+// (security tier). GET /api/v1/service-identities?sponsor=.
+func (c *Client) ListServiceIdentitiesSponsoredBy(ctx context.Context, sponsor string, opts ...ListOpts) (identities []ServiceIdentity, truncated bool, err error) {
+	var hdr http.Header
+	path := appendListOpts("/api/v1/service-identities?"+url.Values{"sponsor": {sponsor}}.Encode(), opts)
+	err = c.do(ctx, http.MethodGet, path, nil, &identities, &hdr)
+	return identities, hdr.Get("X-Wardyn-Truncated") == "true", err
+}
+
 // GetServiceIdentity reads one service identity (security tier). GET /api/v1/service-identities/{name}.
 func (c *Client) GetServiceIdentity(ctx context.Context, name string) (ServiceIdentity, error) {
 	var out ServiceIdentity
@@ -117,6 +135,25 @@ func (c *Client) UpdateServiceIdentity(ctx context.Context, name string, req Upd
 func (c *Client) RetireServiceIdentity(ctx context.Context, name string) (ServiceIdentity, error) {
 	var out ServiceIdentity
 	err := c.do(ctx, http.MethodDelete, serviceIdentityPath(name), nil, &out)
+	return out, err
+}
+
+// AddServiceIdentitySponsor adds sponsor as a co-sponsor of the identity (security tier): up to ten people besides
+// its sponsor, any of whom can mint and revoke its tokens. With the second-human governance rule on, the add is held
+// and the call returns a PendingApprovalError. POST /api/v1/service-identities/{name}/sponsors.
+func (c *Client) AddServiceIdentitySponsor(ctx context.Context, name, sponsor string) (ServiceIdentity, error) {
+	var out ServiceIdentity
+	err := c.do(ctx, http.MethodPost, serviceIdentityPath(name)+"/sponsors", AddServiceIdentitySponsorRequest{Sponsor: sponsor}, &out)
+	return out, err
+}
+
+// RemoveServiceIdentitySponsor removes principal as a sponsor of the identity (security tier), ending the tokens
+// they minted. Removing the sponsor makes the longest-standing eligible co-sponsor the sponsor. With the second-human
+// governance rule on, a removal from an identity with sponsor_cap is held and the call returns a
+// PendingApprovalError. DELETE /api/v1/service-identities/{name}/sponsors/{principal}.
+func (c *Client) RemoveServiceIdentitySponsor(ctx context.Context, name, principal string) (ServiceIdentity, error) {
+	var out ServiceIdentity
+	err := c.do(ctx, http.MethodDelete, serviceIdentityPath(name)+"/sponsors/"+url.PathEscape(principal), nil, &out)
 	return out, err
 }
 
@@ -169,6 +206,37 @@ func (c *Client) CreateAPIToken(ctx context.Context, req CreateAPITokenRequest) 
 // RevokeAPIToken revokes one of the caller's own tokens. DELETE /api/v1/me/tokens/{id}.
 func (c *Client) RevokeAPIToken(ctx context.Context, id uuid.UUID) error {
 	return c.do(ctx, http.MethodDelete, "/api/v1/me/tokens/"+id.String(), nil, nil)
+}
+
+// RevokePersonAPITokensResult is what POST /api/v1/people/{principal}/tokens/revoke answers.
+type RevokePersonAPITokensResult struct {
+	Principal string `json:"principal"`
+	// Revoked are the ids of the tokens this call revoked; empty on a second call.
+	Revoked      []uuid.UUID `json:"revoked"`
+	RevokedCount int         `json:"revoked_count"`
+	// AlreadyRevokedCount counts the tokens revoked before the call, or by someone else during it.
+	AlreadyRevokedCount int `json:"already_revoked_count"`
+	// LiveAfter is how many of the person's tokens were still unrevoked when the server read them again: 0 on
+	// success. nil when the server could not read them again, which only a 500 answers.
+	LiveAfter *int `json:"live_after,omitempty"`
+}
+
+// RevokePersonAPITokens revokes every API token one person owns, for offboarding or account deletion
+// (security tier). principal is percent-encoded here; reason, when not empty, goes in the audit row. A
+// token that could not be revoked, or one still unrevoked afterwards, is a 500 whose reason is
+// token_revoke_unfinished: when that error body arrives whole within the SDK's 1 MiB error-body limit, the
+// result is still filled with what the call did (the ids revoked so far, the counts, and LiveAfter when the
+// server read the tokens again), returned beside the *APIError. Past that limit the result stays empty and
+// only the *APIError is returned. Run it again.
+// POST /api/v1/people/{principal}/tokens/revoke.
+func (c *Client) RevokePersonAPITokens(ctx context.Context, principal string, reason string) (RevokePersonAPITokensResult, error) {
+	var body any
+	if reason != "" {
+		body = map[string]string{"reason": reason}
+	}
+	var out RevokePersonAPITokensResult
+	err := c.do(ctx, http.MethodPost, "/api/v1/people/"+url.PathEscape(principal)+"/tokens/revoke", body, &out)
+	return out, err
 }
 
 // MoveToken links a live admin-minted token to the service identity that replaces it (security tier).

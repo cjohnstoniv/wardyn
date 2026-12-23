@@ -111,7 +111,7 @@ func mcpAdmissionRefusal(site types.SiteConfig, c attachedComponent, i int) *com
 		return nil
 	}
 	return &componentRefusal{
-		refusal: runError(http.StatusUnprocessableEntity, reason, mcpSandboxSentence(sentence, mcpSlug(c.snapshot.Name), "")),
+		refusal: runError(http.StatusUnprocessableEntity, reason, mcpSandboxSentence(sentence, mcpKeyBase(c.snapshot), "")),
 		reason:  reason, ordinal: i, source: c.source, id: c.snapshot.ComponentID,
 	}
 }

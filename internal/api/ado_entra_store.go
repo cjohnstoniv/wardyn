@@ -3,26 +3,18 @@
 
 package api
 
-// ado_entra_store.go owns the STORED half of a per-user Azure DevOps sign-in:
-// the blob, its per-principal namespace discipline, and the control-plane-owned
-// redemption that turns its refresh token into a narrowed access token.
+// ado_entra_store.go owns the STORED half of a per-user Azure DevOps sign-in: the blob, its per-principal namespace discipline, and the
+// control-plane-owned redemption that turns its refresh token into a narrowed access token.
 //
-// WHY THE CONTROL PLANE REDEEMS. Entra ROTATES the refresh token on every
-// redemption: the response carries a new one and the presented one stops
-// working. Anything that redeems and then dies — a sandbox with an ephemeral
-// home directory, a per-request helper — loses the rotated token while the
-// stored one is already spent, which is one heal followed by a permanently dead
-// credential that setup status keeps calling renewable. Wardyn is the only party
-// that can PERSIST the rotation, so Wardyn is the only party that may redeem
-// it: one refresher per credential, single-flight per owner. That is the same
-// single-owner rule the captured AWS SSO lane already states for itself.
+// WHY THE CONTROL PLANE REDEEMS. Entra ROTATES the refresh token on every redemption: the response carries a new one and the presented one
+// stops working. Anything that redeems and then dies (a sandbox with an ephemeral home directory, a per-request helper) loses the rotated
+// token while the stored one is already spent, leaving a permanently dead credential that setup status keeps calling renewable. Wardyn is the
+// only party that can PERSIST the rotation, so it is the only party that may redeem: one refresher per credential, single-flight per owner,
+// the same single-owner rule the captured AWS SSO lane states for itself.
 //
-// WHY THE READ LISTS FIRST. Store.For(owner).Get FALLS BACK to the operator's
-// row by contract, so the obvious For(owner).Get would serve an ADMIN's
-// captured Azure DevOps session to a member who has captured nothing — the
-// exact substitution a per-person credential exists to refuse. Every read here
-// lists the owner's own namespace first and returns absent unless the name is
-// in it, byte-for-byte the discipline the AWS SSO read follows.
+// WHY THE READ LISTS FIRST. Store.For(owner).Get FALLS BACK to the operator's row by contract, so a plain For(owner).Get would serve an
+// ADMIN's captured Azure DevOps session to a member who has captured nothing, the substitution a per-person credential exists to refuse. Every
+// read here lists the owner's own namespace first and returns absent unless the name is in it, as the AWS SSO read does.
 
 import (
 	"bytes"
@@ -39,6 +31,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cjohnstoniv/wardyn/internal/clientassertion"
 	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -189,7 +182,8 @@ type adoEntraBlob struct {
 	// rewrote the blob: signedInAfter then never counts it.
 	CapturedDBAt time.Time `json:"captured_db_at,omitzero"`
 	// Source names HOW this credential arrived, so a review can tell a
-	// browser sign-in from anything added later. One value today.
+	// browser sign-in from one captured at console login: adoEntraSourceSignIn
+	// or adoEntraSourceLogin (ado_entra_login.go).
 	Source string `json:"source"`
 	// RenewedAt is when the stored refresh token was last rotated. Absent on a
 	// credential that has never been redeemed.
@@ -235,8 +229,9 @@ func (b adoEntraBlob) signedInAfter(at time.Time) bool {
 	return !b.CapturedDBAt.IsZero() && b.CapturedDBAt.After(at)
 }
 
-// adoEntraSourceSignIn is the only capture source in 0.7.10: the interactive
-// browser sign-in this package serves.
+// adoEntraSourceSignIn marks the interactive browser sign-in this package
+// serves; adoEntraSourceLogin (ado_entra_login.go) marks one captured at
+// console login.
 const adoEntraSourceSignIn = "signin"
 
 // valid is the SHAPE check every read applies: a blob missing any of these can
@@ -431,34 +426,18 @@ func (s *Server) lockADOSignInRedeem(ctx context.Context, owner, rowID string) (
 	return lctx, unlock, nil
 }
 
-// RedeemADOEntraAccess mints an Azure DevOps access token for owner, REQUESTING
-// only the scopes named.
+// RedeemADOEntraAccess mints an Azure DevOps access token for owner, REQUESTING only the scopes named.
 //
-// IT DOES NOT PROMISE A NARROW TOKEN, and no caller may act as though it does.
-// Measured against a real tenant, Entra ignores the requested subset for the
-// Azure DevOps resource: the token comes back carrying every scope the person
-// consented to, whatever was asked for. The subset is still sent because that
-// is what a correct client sends, it costs nothing, and it is what would narrow
-// if this ever changes — but the truth a caller must build on is the returned
-// ADOEntraAccess.Scopes, and the layer that actually bounds a run is Wardyn's
-// own capability check in front of the resource, not the token.
+// IT DOES NOT PROMISE A NARROW TOKEN, and no caller may act as though it does. Measured against a real tenant, Entra ignores the requested
+// subset for the Azure DevOps resource: the token comes back carrying every scope the person consented to. The subset is still sent because
+// that is what a correct client sends and it would narrow if this ever changes, but a caller must build on the returned ADOEntraAccess.Scopes,
+// and the layer that bounds a run is Wardyn's own capability check in front of the resource, not the token. `.default` is refused regardless:
+// it asks for every permission the application holds rather than naming anything.
 //
-// `.default` is refused regardless: it asks for every permission the
-// application holds rather than naming anything, so a request carrying one says
-// nothing about what the caller believed it needed.
-//
-// SINGLE-FLIGHT, and the read happens INSIDE the lock: a second caller that had
-// already read the pre-rotation blob would otherwise redeem the spent token,
-// take an invalid_grant, and classify a perfectly good credential as dead.
-// Re-reading under the lock means the second caller redeems what the first one
-// persisted.
-//
-// A Put that fails AFTER a successful redeem does NOT fail the caller: the
-// rotated token is already live at Entra and the presented one is already
-// spent, so refusing would throw away a credential we hold. The caller is
-// served from memory and the persist failure is logged — the next caller will
-// find the stored token dead and say so honestly, which is strictly better than
-// pretending this one failed.
+// SINGLE-FLIGHT, and the read happens INSIDE the lock: a second caller that had already read the pre-rotation blob would otherwise redeem the
+// spent token, take an invalid_grant, and classify a good credential as dead. A Put that fails AFTER a successful redeem does NOT fail the
+// caller: the rotated token is already live at Entra and the presented one is already spent, so refusing would throw away a credential we
+// hold. The caller is served from memory and the persist failure is logged; the next caller finds the stored token dead and says so honestly.
 func (s *Server) RedeemADOEntraAccess(ctx context.Context, cfg ADOEntraConfig, owner string, scopes []string) (ADOEntraAccess, error) {
 	if err := adoEntraRedeemable(cfg, owner, scopes); err != nil {
 		return ADOEntraAccess{}, err
@@ -570,35 +549,17 @@ func (s *Server) redeemEntraAccessLocked(ctx context.Context, cfg ADOEntraConfig
 		return ADOEntraAccess{}, fmt.Errorf("%w: the new tokens could not be recorded for masking: %v", ErrADOEntraUnavailable, err)
 	}
 
-	granted := strings.Fields(resp.Scope)
-	if len(granted) == 0 && ec.omittedScopeIsGranted() {
-		// RFC 6749 section 5.1: a response with no scope granted what was asked for, which on a refresh
-		// with no scope is what the sign-in was captured with.
-		granted = slices.Clone(blob.Scopes)
-	}
-	if len(granted) == 0 {
-		// An authority that reports no granted scope has told us nothing about
-		// what this token may do, and since the granted set is routinely WIDER
-		// than the requested one, a caller falling back to what it asked for
-		// would be recording a narrower token than it holds. Unusable rather
-		// than dead — the credential itself is untouched.
-		return ADOEntraAccess{}, fmt.Errorf("%w: the token response named no granted scope", ErrADOEntraUnavailable)
-	}
-	access := ADOEntraAccess{
-		AccessToken: resp.AccessToken,
-		Scopes:      granted,
-		ExpiresAt:   accessExpiry,
-	}
-
-	// Persist the ROTATION. An absent refresh token in the response means keep
-	// the one we hold — never blank it. A recorded end the authority has just
-	// contradicted is cleared the same way.
+	// Persist the ROTATION, before the granted scope is judged: the presented
+	// refresh token is spent once redeemed, so a response refused below must
+	// still leave the rotated one stored. An absent refresh token in the
+	// response means keep the one we hold — never blank it. A recorded end the
+	// authority has just contradicted is cleared the same way.
 	if (resp.RefreshToken != "" && resp.RefreshToken != blob.RefreshToken) || blob.signInEnded() {
 		next := blob
 		if resp.RefreshToken != "" {
 			next.RefreshToken = resp.RefreshToken
 		}
-		next.ExpiresAt = access.ExpiresAt
+		next.ExpiresAt = accessExpiry
 		next.RenewedAt = s.cfg.Now().UTC()
 		next.DeadAt, next.DeadReason = time.Time{}, ""
 		// Detached from the lock's context, which is cancelled when the lock is
@@ -620,6 +581,26 @@ func (s *Server) redeemEntraAccessLocked(ctx context.Context, cfg ADOEntraConfig
 			slog.ErrorContext(ctx, "wardynd: persisting the rotated azure devops refresh token failed; serving this caller from memory",
 				slog.String("row", ec.logRow()), slog.Any("err", perr))
 		}
+	}
+
+	granted := strings.Fields(resp.Scope)
+	if len(granted) == 0 && ec.omittedScopeIsGranted() {
+		// RFC 6749 section 5.1: a response with no scope granted what was asked for, which on a refresh
+		// with no scope is what the sign-in was captured with.
+		granted = slices.Clone(blob.Scopes)
+	}
+	if len(granted) == 0 {
+		// An authority that reports no granted scope has told us nothing about
+		// what this token may do, and since the granted set is routinely WIDER
+		// than the requested one, a caller falling back to what it asked for
+		// would be recording a narrower token than it holds. Unusable rather
+		// than dead — the credential is kept, its rotation stored above.
+		return ADOEntraAccess{}, fmt.Errorf("%w: the token response named no granted scope", ErrADOEntraUnavailable)
+	}
+	access := ADOEntraAccess{
+		AccessToken: resp.AccessToken,
+		Scopes:      granted,
+		ExpiresAt:   accessExpiry,
 	}
 	return access, nil
 }
@@ -697,6 +678,9 @@ type tokenAuthority struct {
 	// basicAuth sends the client's credentials as an HTTP Basic header
 	// (RFC 6749 section 2.3.1) instead of in the form.
 	basicAuth bool
+	// clientAssertion is a signed client assertion (private_key_jwt) sent in the form in place of a secret; only a
+	// service grant's key mint sets it, with basicAuth false and no clientSecret.
+	clientAssertion string
 }
 
 // tokenAuthority is this application's token endpoint and client: the form
@@ -765,6 +749,10 @@ func doTokenRequest(ctx context.Context, rt http.RoundTripper, ta tokenAuthority
 		form.Set("client_id", ta.clientID)
 		if ta.clientSecret != "" {
 			form.Set("client_secret", ta.clientSecret)
+		}
+		if ta.clientAssertion != "" {
+			form.Set("client_assertion_type", clientassertion.Type)
+			form.Set("client_assertion", ta.clientAssertion)
 		}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ta.tokenURL, bytes.NewReader([]byte(form.Encode())))
