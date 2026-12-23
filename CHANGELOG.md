@@ -11,7 +11,104 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
-### Security
+## [0.12.0] — 2026-12-23
+
+Runs can start other runs, and pods that another controller starts can run under Wardyn's rules. An agent can start
+child runs within its parent's policy and token budget. On Kubernetes, a platform's own controller can start a pod
+under a run's governance, and an extra container can run in a pod of its own behind the run's proxy. Governance profiles
+can cap a run's model tokens and calls per minute, policies can refuse an MCP tool call by its arguments, and MCP tool
+descriptions are pinned. A service identity can have co-sponsors, and a CI job can exchange its provider token for a
+run-only API token. An AWS sign-in no longer needs a sandbox, a request that must be audited is sent only once its
+record is kept, and `GET /runs/{id}/output` says when the output captured so far has been flushed. New age keys are hybrid post-quantum
+keys.
+
+This is the first final release of the 0.12 line, after five release candidates. It ships the 0.12.0-rc.5 code with the
+fixes listed under "Security fixes since 0.12.0-rc.5" and "Fixed since 0.12.0-rc.5". Upgrading from 0.11.x, read the 0.12.0-rc.1 to 0.12.0-rc.5 sections of the
+[v0.12.0 changelog](https://github.com/cjohnstoniv/wardyn/blob/v0.12.0/CHANGELOG.md), newest first: they list every
+change in detail, and a later candidate's correction replaces the earlier text. From 0.11.0, read "Before you upgrade"
+and the changed defaults of the 0.11.1 and 0.11.2 sections in
+[docs/releases/0.11.md](docs/releases/0.11.md) first, and from 0.11.1 those of 0.11.2. You need not deploy the
+releases in between.
+
+### Before you upgrade
+
+Each entry names the candidate whose section has the detail.
+
+- **Take a database backup, and stop every older server before the first new one starts**, as the chart's `Recreate`
+  rollout does. With older servers still running, a Key Vault credential can be read at the wrong version (rc.3) and a
+  person's recordings erasure can go unrecorded (rc.2).
+- **Recordings erasures:** after the upgrade, repeat each person's earlier `recordings` erasure once. Until then, a run
+  that retention deletes keeps its creator's name on its tombstone. A run an older sweep already deleted with no creator
+  needs its recording deleted by hand (rc.2).
+- **Azure Key Vault store:** run `wardynd -reconcile` a day after upgrading (rc.3).
+- **Vault Transit:** boot now stops unless Vault refuses a wrap presented under another row's associated data with its
+  own "message authentication failed" answer (rc.1).
+- **Helm chart:** the generated cluster-scoped names change. Save the release's cluster-scoped object list from
+  `helm get manifest` first and compare it afterwards (rc.5).
+- **Boot refusals:** check for a negative `WARDYN_API_TOKEN_MAX_TTL` or `WARDYN_ROLE_STAMP_TTL`, an OTLP audit-sink
+  header that `net/http` would refuse, and a `WARDYN_REGISTRY_ACR_IDENTITY_HOSTS` registry name with other characters than
+  letters and digits, apart from a domain name label's one `-<hash>` (rc.5).
+- **Policies:** a secret or `api_key` grant that names `github-app-id` or `github-app-key` is refused, and so is a
+  `read_refs` entry with an intermediate component that starts with a dot or ends in `.lock`. A run whose grants on one
+  repository combine into more `read_refs` entries than one list may hold fails at dispatch (rc.5).
+- **Extra containers that share the agent's sandbox** are refused when a profile or wall requires recording, or
+  when a server that keeps recordings resolves the run's policy or the organisation's default above off. An extra container that speaks HTTP can run in a pod of its own instead, with `network` set
+  to `proxied`, on the server's own Kubernetes where the runs namespace proves NetworkPolicy enforced (rc.1).
+- **Brokered MCP servers:** a JSON answer over 10 MiB is refused, and one event over 10 MiB ends an event stream. Split
+  larger results into smaller events. Upgrade registered runners before you use tool pins or `tool_arg_rules` (rc.1).
+- **Organisation MCP servers whose key starts `own-`:** rename them (rc.1).
+- **Runs with a `client` or `environment`** are refused with `503` while an older server, or a session under the server's
+  own database login that cannot be told apart from one, is connected (rc.5).
+- **API clients:** `GET /api/v1/templates`, `/governance/requests` and `/model-providers/credentials` now return 200 rows
+  unless asked for more, at most 1000. Read further pages with `offset` while `X-Wardyn-Truncated` is set (rc.1). In the
+  Go SDK, `RunWorkload` can no longer be compared with `==` or used as a map key (rc.5).
+- **Desktop with member mode or sign-in:** the launcher does not start until `/etc/wardyn/secret.env` is present and the
+  `WARDYN_ADMIN_TOKEN` in force has at least 32 bytes and is not the published demo token. Member mode has had this check
+  since rc.4; a desktop with sign-in configured has it from this release. Set the token before you install this package:
+  until then a stack that is already running keeps its previous settings, and the launcher cannot update it.
+- **Pending approvals:** an approval-rule edit pending at the upgrade is answered stale and must be proposed again
+  (rc.1), and so must a held service identity resume whose suspension names who made it (rc.5).
+- **Bedrock with AWS sign-in:** a 0.11.x run needs no restart for this upgrade alone, but its session must match its
+  provider's current access portal. If only the portal moves, the run's owner signs in there again. A change of the
+  provider's region, or of its pinned account or role, can still refuse the run's next credential read (rc.1).
+- **A request that needs an audit record is sent only once the record is kept** (rc.1): one with an added credential, a
+  method other than GET, HEAD or OPTIONS, an approval, or a tunnel the proxy cannot read. When the record cannot be kept
+  within 5 seconds the proxy answers `503`. It applies to runs the server starts itself with this release's proxy image.
+- **A newly generated age key is a hybrid post-quantum key** (rc.1). An existing X25519 key is still read.
+- **Split-role installs** (`WARDYN_PG_MIGRATE_DSN` set): the rc.1 and rc.2 sections name the grant for each of the nine
+  tables the 0.12 migrations add. From 0.11.0 or 0.11.1, also check the grant on
+  `service_token_notifications` that the 0.11.2 section names.
+
+### Going back to 0.11.x
+
+Migrations are forward-only, so the supported way back is to restore the dump taken before the upgrade. First:
+
+- End every live 0.12 run, and end and delete every child run (rc.1, rc.2).
+- Remove every co-sponsor, and delete `api_runs` trusts and wait 15 minutes (rc.1).
+- Switch each model provider grant that uses `private_key_jwt` back to a client secret, at the identity provider too
+  (rc.1).
+- Azure Key Vault store: the dump can name Key Vault secrets that a save under 0.12 replaced and soft-deleted, token
+  renewals included. Recover those names in Key Vault before you restore, then verify each credential and save again any
+  that fails. See "Upgrading to 0.12.0: Key Vault pinned versions" in docs/OPERATIONS.md (rc.3).
+- No release before 0.12 reads a hybrid age key. If you rotated to one, restore the pre-upgrade dump together
+  with the key file that was in use when it was taken (rc.1), and keep both. `-rotate-age-key` now refuses to replace an
+  identity while an earlier rotation's `.bak` exists, and refuses a key file with more than one content line (rc.5).
+
+### Defaults changed by this upgrade
+
+- **An AWS sign-in runs in `wardynd`, with no sign-in sandbox** (rc.1). `wardynd` must reach
+  `oidc.<region>.amazonaws.com` and `portal.sso.<region>.amazonaws.com`. Set `WARDYN_AWS_SIGNIN=sandbox` for the sign-in
+  sandbox; that value is removed in 0.13.0.
+- **The `wardyn_groundtruth_*_total` counters are one series per node** (rc.1). Use the new `_live` gauges for
+  the sum over nodes that beat in the last 24 hours, or `sum by (…)` over the counters, which list a node for up to 7
+  days after its last beat.
+- **A person's own MCP server's tools are named `mcp__own-<name>__<tool>`** in runs created after the upgrade (rc.1).
+  Change that person's rules and walls that use the old name.
+- **A run fails to start, and a revive is refused, when its site's upstream proxy cannot be resolved** (rc.1, corrected
+  in rc.2). The setting or its secret must hold an `http://` URL with a host; the port defaults to 80. A No network run
+  and a run on a person's runner skip the setting.
+
+### Security fixes since 0.12.0-rc.5
 
 - **A desktop with sign-in configured no longer starts on the published demo admin token.** The desktop launcher now refuses to start it until `/etc/wardyn/secret.env` is present and the `WARDYN_ADMIN_TOKEN` in force has at least 32 bytes and is not the demo token, as it already did in member mode. Set the token before you upgrade such a desktop: until then a stack that is already running keeps its previous settings, and the launcher cannot update it.
 - A desktop whose screen must be recorded is now closed when the recorder cannot follow it. Before, some connections went on unrecorded. That includes a desktop that offers two security types or speaks an older RFB version. A recording that stopped before its first frame now gets a `desktop.recording.write` row with outcome `failure`. A recording still keeps at most 32 MiB of screen data while the session goes on; the row now says `truncated` when later frames were left out.
@@ -20,7 +117,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - On Windows, `wardyn sync` now refuses to pull a path that looks like a short file name, such as `GIT~1`, unless the folder lists that exact name.
 - The `git_credential` check in `examples/workspaces/probes.sh` no longer prints the Git token the helper returns. If you ran it on a run that could mint one, treat saved output as holding a token.
 
-### Fixed
+### Fixed since 0.12.0-rc.5
 
 - `wardyn sync` no longer deletes or renames a sandbox file that it only pulled, when its laptop copy is deleted or renamed. The sandbox's original stays. A file whose sync state an earlier release saved is treated the same way until the sync sends it again.
 - `wardyn sync` now keeps its state for each pair of directories. Before, syncing a second pair on one run dropped the first pair's state, and the next sync of the first pair could overwrite a sandbox edit without listing a conflict. The state an earlier release saved is taken over.
@@ -66,6 +163,13 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Corrections to the 0.12.0-rc.5 notes
 
 - Correction to the 0.12.0-rc.5 notes on the console's recording preview: the 8 MiB limit applies to terminal recordings only. Desktop playback reads the full recording.
+
+### Known issues
+
+- The agent images are built from Debian trixie and are expected to carry the HIGH CVEs with no fixed Debian version that
+  the 0.11.0 agent image scan reported in git, libexpat1, libacl1, libattr1 and libsasl2-2 (rc.2). The wardynd,
+  wardyn-proxy and wardyn-runnerd images do not contain git.
+- The 0.10 line is end of life. Upgrade to 0.11.2 or later.
 
 ## [0.12.0-rc.5] — 2026-12-22
 

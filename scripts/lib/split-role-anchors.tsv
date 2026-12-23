@@ -3,3 +3,4 @@
 # Set a row when a final release of the receiving line is cut, beside UNRELEASED_FROM (RELEASING.md, step 1).
 0300	0302
 0400	0471
+0600	0601
