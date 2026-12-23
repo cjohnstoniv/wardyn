@@ -14,7 +14,7 @@ ARG BASE_IMAGE=wardyn/agent-novnc:local
 
 # The desktop sign-in helper (cmd/wardyn-signin): standard library only, so
 # this stage needs go.mod and the one package, nothing else.
-FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS signin-builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS signin-builder
 ENV GOTOOLCHAIN=local
 WORKDIR /build
 COPY go.mod go.sum ./
