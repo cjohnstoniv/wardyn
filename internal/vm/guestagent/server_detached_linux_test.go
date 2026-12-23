@@ -217,6 +217,27 @@ func TestInitWithoutTheRunsCAWritesNoCAFiles(t *testing.T) {
 	}
 }
 
+// A fork's disk, and a rebooted guest's, still holds the last boot's output files, while the marker directory is
+// new: the agent starts all the same, and each exec's output is its own.
+func TestDetachedExecStartsOnADiskWithAnEarlierBootsOutput(t *testing.T) {
+	disk := t.TempDir()
+	for _, boot := range []string{"first", "second"} {
+		r := newRigAt(t, t.TempDir())
+		r.srv.OutDir = disk
+		c := r.client(t)
+		if _, err := c.Init(ctxT(t), Init{}); err != nil {
+			t.Fatal(err)
+		}
+		id, err := c.Start(ctxT(t), ExecRequest{Argv: []string{"echo", boot}})
+		if err != nil {
+			t.Fatalf("%s boot: %v", boot, err)
+		}
+		if _, out, _ := finish(t, c, id); out != boot+"\n" {
+			t.Errorf("%s boot's output = %q", boot, out)
+		}
+	}
+}
+
 func TestExecAfterAnAgentRestartIsRefused(t *testing.T) {
 	boot := t.TempDir()
 	if _, err := newRigAt(t, boot).client(t).Init(ctxT(t), Init{Env: map[string]string{"A": "1"}}); err != nil {
