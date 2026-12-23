@@ -302,8 +302,8 @@ func TestAgentPolicyDispatchExecLessRowWaitsForTheAgent(t *testing.T) {
 		if data != nil {
 			t.Errorf("run.agent_policy.write %+v recorded, but the driver refused the file at Exec and no agent ever ran", *data)
 		}
-		if st.state != types.RunFailed || st.failureHint != agentStartFailedHint {
-			t.Errorf("run state %s hint %q, want FAILED with the fixed start hint %q and none of the driver's text", st.state, st.failureHint, agentStartFailedHint)
+		if st.state != types.RunFailed || st.failureHint != agentStartUnknownHint {
+			t.Errorf("run state %s hint %q, want FAILED with the fixed start hint %q and none of the driver's text", st.state, st.failureHint, agentStartUnknownHint)
 		}
 	})
 }

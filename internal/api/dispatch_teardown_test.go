@@ -335,8 +335,8 @@ func TestDispatch_ExecFailureTeardownFailure_AuditsTeardownError(t *testing.T) {
 	if !stamped {
 		t.Errorf("the Exec failure row must carry reason agent_start and the step, not the runner's text, got %s", auditDump(audit.events, run.ID))
 	}
-	if got := st.FailureHint(); got != agentStartFailedHint {
-		t.Errorf("the failure hint = %q, want the fixed sentence %q and none of the runner's text", got, agentStartFailedHint)
+	if got := st.FailureHint(); got != agentStartUnknownHint {
+		t.Errorf("the failure hint = %q, want the fixed sentence %q and none of the runner's text", got, agentStartUnknownHint)
 	}
 	ev := findTeardownError(audit.events, run.ID)
 	if ev == nil {

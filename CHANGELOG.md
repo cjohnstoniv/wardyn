@@ -22,6 +22,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - On Linux, `wardyn-runnerd setup` and `wardyn runner upgrade` now stop the running service only once the new runner is in place. Before, a failure while copying it, such as a full disk, left the runner stopped. An upgrade to 0.12.0-rc.5 or earlier still stops it first.
 - `wardyn login` and `wardyn whoami` no longer suggest upgrading a runner that belongs to another organisation.
 - A waiting run whose check hangs no longer keeps the runs behind it from starting, and the queue's sweep now reports the timeout.
+- A run stopped because Wardyn could not confirm that its agent started, or could not track it, no longer says to start it again at once. It says to check what the run did first, because the agent may have begun its work.
 - Kubernetes: the quota and node-size checks now match a run that has extra containers with their own pods and a browser policy or delivered secrets. The pod's startup checks are sized as the agent, not as the whole run.
 
 ## [0.12.0-rc.5] — 2026-12-22
