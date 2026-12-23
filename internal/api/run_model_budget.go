@@ -187,6 +187,16 @@ func (s *Server) seedModelBudget(ctx context.Context, run types.AgentRun, cfg *p
 	return nil
 }
 
+// encodeReseededConfig seeds the revived config's budget again and encodes it (encodeRevivedConfig). The old proxy
+// may have reported usage since the first seed, during the image pull too, and just before the claim is the last
+// point where a refusal leaves the run as it was.
+func (s *Server) encodeReseededConfig(ctx context.Context, run types.AgentRun, cfg *proxy.Config, actorType types.ActorType, actor string) ([]byte, *reviveError) {
+	if rerr := s.seedModelBudget(ctx, run, cfg, actorType, actor); rerr != nil {
+		return nil, rerr
+	}
+	return encodeRevivedConfig(ctx, cfg)
+}
+
 // modelBudgetUnreadMsg is the revive's refusal when the run's usage could not be read.
 const modelBudgetUnreadMsg = "The run's model usage could not be read to carry its model budget"
 

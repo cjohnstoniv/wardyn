@@ -406,8 +406,13 @@ func legacyRepoNamed(legacyRepo string, repos []types.WorkspaceRepo) bool {
 	key, url, _, ok := repoCloneSpec(legacyRepo, "")
 	return ok && slices.ContainsFunc(repos, func(wr types.WorkspaceRepo) bool {
 		k, _, _, _ := repoCloneSpec(wr.Repo, "")
-		return k == key || caseInsensitiveForge(url) && strings.EqualFold(k, key)
+		return sameRepoKey(key, url, k)
 	})
+}
+
+// sameRepoKey reports whether other is the repository key names, both repoCloneSpec keys; url is key's clone URL.
+func sameRepoKey(key, url, other string) bool {
+	return other == key || caseInsensitiveForge(url) && strings.EqualFold(other, key)
 }
 
 // injectionRuleFromScope decodes an api_key grant scope into its proxy-side

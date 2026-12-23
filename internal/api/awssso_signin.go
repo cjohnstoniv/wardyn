@@ -263,7 +263,7 @@ func (s *Server) serveAWSSignInPoll(w http.ResponseWriter, r *http.Request, t lo
 		writeJSON(w, http.StatusOK, awsSignInReply{Flow: "server", State: awsSignInNone})
 		return
 	}
-	s.advanceAWSSignIn(w, r, t, rec, now)
+	s.advanceAWSSignIn(w, r, t, s.adoptAWSSignInChoice(rec, cur), now)
 }
 
 // dropAWSSignInOnSandbox ends the caller's pending server sign-in id once WARDYN_AWS_SIGNIN is sandbox:
@@ -302,6 +302,18 @@ func (s *Server) serveAWSSignInChoice(w http.ResponseWriter, r *http.Request, t 
 	if !ok {
 		writeJSON(w, http.StatusOK, awsSignInReply{Flow: "server", State: awsSignInNone})
 		return
+	}
+	// The list the person chose from may have come from another replica.
+	cur, stored, err := s.readAWSSignInPending(r.Context(), t.scope)
+	switch {
+	case errors.Is(err, secretstore.ErrUnavailable):
+		busyStep().write(w, rec)
+		return
+	case err != nil:
+		storeErrorStep(r.Context(), "read aws sign-in", err).write(w, rec)
+		return
+	case stored && cur.SignInID == rec.SignInID:
+		rec = s.adoptAWSSignInChoice(rec, cur)
 	}
 	now := s.cfg.Now().UTC()
 	if rec.choosing() && rec.chooseExpired(now) {

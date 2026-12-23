@@ -536,6 +536,33 @@ func TestHoldTreeAfterARetriedStoredCall(t *testing.T) {
 	})
 }
 
+// A hold asked for while one runs is pushed once more when that one ends: a first run revived after the running push
+// listed the tree is held by the push that follows.
+func TestHoldTreeAskedForDuringAPushRunsOnceMore(t *testing.T) {
+	r := newTreeHoldRig(t, 1000)
+	child := r.run(t, &r.root, true)
+	r.lose(t, r.root, false, false)
+	r.spend(t, child, 1000)
+	pushing, release := make(chan struct{}), make(chan struct{})
+	var first sync.Once
+	r.rn.answer = func(ref string, n *runner.ProxyNarrowing) (runner.ProxyNarrowState, error) {
+		first.Do(func() { close(pushing); <-release })
+		return echoHold(ref, n)
+	}
+	r.srv.holdTreeIfSpent(child.ID)
+	<-pushing
+	if _, err := r.pg.Pool.Exec(context.Background(), `UPDATE agent_runs SET lost_at = NULL WHERE id = $1`, r.root.ID); err != nil {
+		t.Fatal(err)
+	}
+	r.srv.holdTree(context.Background(), r.root.ID)
+	r.srv.holdTree(context.Background(), r.root.ID)
+	close(release)
+	r.srv.WaitBackground()
+	if root, c := r.pushes(r.root.SandboxRef), r.pushes(child.SandboxRef); root != 1 || c != 2 {
+		t.Errorf("pushes: the revived first run %d, its child %d; want 1 and 2", root, c)
+	}
+}
+
 // A push that outlasts its time is not left to the runs behind it: the first run waits for an answer that never
 // comes, and every run in the tree is then killed rather than pushed to, on a context the expired one cannot cut.
 func TestHoldTreeKillsEveryRunWhenThePushRunsOut(t *testing.T) {

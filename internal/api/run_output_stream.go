@@ -74,8 +74,10 @@ type lineBuf struct {
 	restarts bool // the next feed opens with a restarted gap
 }
 
-// discard drops the partial line and every unreleased item, as a history change requires.
+// discard drops the partial line and every unreleased item, as a history change requires. A restarted gap the client
+// was not sent yet opens the next feed instead.
 func (b *lineBuf) discard() {
+	b.restarts = b.restarts || slices.ContainsFunc(b.items, func(it streamItem) bool { return it.reason == "restarted" })
 	clear(b.part)
 	b.part, b.items, b.live, b.partLive, b.pendB, b.gaps = nil, nil, false, false, 0, b.relGaps
 }
@@ -88,7 +90,7 @@ func (b *lineBuf) rewind(resume bool, off int64) {
 	case b.relOK:
 		b.started, b.next = true, b.rel
 	case resume:
-		b.started, b.next, b.rel, b.relOK, b.first = true, off, off, true, 0
+		b.started, b.next, b.rel, b.relOK, b.first, b.restarts = true, off, off, true, 0, false
 	default:
 		b.started = false
 	}

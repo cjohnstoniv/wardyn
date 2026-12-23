@@ -42,6 +42,16 @@ func (s runFilesStore) GetRun(_ context.Context, id uuid.UUID) (types.AgentRun, 
 	return s.run, nil
 }
 
+// runFilesPolicyStore is runFilesStore with the run's audit rows, its recorded policy among them.
+type runFilesPolicyStore struct {
+	runFilesStore
+	events []types.AuditEvent
+}
+
+func (s runFilesPolicyStore) QueryAuditEvents(context.Context, uuid.UUID, int) ([]types.AuditEvent, error) {
+	return s.events, nil
+}
+
 // newRunFilesHarness wires a Server around ONE running run and the shared
 // sshFakeRunner (whose execFn is exactly the ExecStream behaviour this test
 // wants — see its doc in sshgateway_test.go).
@@ -151,8 +161,8 @@ func TestRunFiles_JoinsNumstatAndStatus(t *testing.T) {
 	}
 	// W is the mount target; R is the repo clone's leaf under it (empty here: the
 	// seeded run has no repo). Both are read by runFilesScript, in that order.
-	if len(env) != 2 || env[0] != "W="+composerWorkspaceTarget || env[1] != "R=" {
-		t.Errorf("env = %q, want [W=<workspace dir> R=]", env)
+	if len(env) != 3 || env[0] != "W="+composerWorkspaceTarget || env[1] != "R=" || env[2] != "P=" {
+		t.Errorf("env = %q, want [W=<workspace dir> R= P=]", env)
 	}
 	// Audit on FAILURE only: a polled read must not write a row per tick.
 	if len(audit.events) != 0 {
@@ -179,7 +189,7 @@ func TestRunFiles_MacOSVMReadsTheGuestWorkFolder(t *testing.T) {
 		srv.cfg.Store = runFilesStore{run: run}
 		resp := decodeRunFiles(t, doRunFiles(srv, run.ID, nil))
 		_, env := fr.lastCall()
-		if len(env) != 2 || env[0] != "W="+tc.want {
+		if len(env) != 3 || env[0] != "W="+tc.want {
 			t.Errorf("%q: env = %q, want W=%s", tc.kind, env, tc.want)
 		}
 		if resp.VCS != runFilesVCSNone {
@@ -408,11 +418,38 @@ func TestRunFilesScript_FindsClonedRepoUnderWorkDir(t *testing.T) {
 	if code != 0 || !strings.HasPrefix(out, "path="+decoy+"\n") {
 		t.Fatalf("wrong R: code=%d out=%q", code, out)
 	}
+	// P is where the run's own repo was cloned: it wins over a child that has the repo's leaf name.
+	out, code = run("W="+w, "R=a-first", "P="+repo)
+	if code != 0 || !strings.HasPrefix(out, "path="+repo+"\n") {
+		t.Fatalf("with P: code=%d out=%q, want exit 0 and path=%s", code, out, repo)
+	}
 	// Nothing anywhere: exit 3 and the honest path.
 	empty := t.TempDir()
 	out, code = run("W="+empty, "R=")
 	if code != 3 || out != "path="+empty+"\n" {
 		t.Fatalf("empty: code=%d out=%q, want exit 3 and path=%s", code, out, empty)
+	}
+}
+
+// The script is told where the run's own repo was cloned, as its recorded policy says: a second repo whose leaf name
+// is the first's default directory is not it.
+func TestRunFiles_NamesThePrimaryReposExplicitTarget(t *testing.T) {
+	srv, fr, _, run := newRunFilesHarness(t, func(runner.ExecSpec) (*runner.ExecSession, error) {
+		return fakeExecSession("path=/home/agent/work/core\n", "", 3), nil
+	})
+	run.Repo = "orgA/app"
+	events := []types.AuditEvent{{RunID: &run.ID, Action: "run.policy.resolve", Data: mustJSON(map[string]any{
+		"workspace_repos": []types.WorkspaceRepo{
+			{Repo: "orgA/app", Target: "/home/agent/work/core"}, {Repo: "orgB/app", Target: "/home/agent/work/app"},
+		},
+	})}}
+	for kind, want := range map[types.MachineKind]string{"": "P=/home/agent/work/core", types.MachineMacOSVM: "P=/Users/agent/work/core"} {
+		run.MachineKind = kind
+		srv.cfg.Store = runFilesPolicyStore{runFilesStore{run: run}, events}
+		decodeRunFiles(t, doRunFiles(srv, run.ID, nil))
+		if _, env := fr.lastCall(); len(env) != 3 || env[1] != "R=app" || env[2] != want {
+			t.Errorf("%q: env = %q, want R=app and %s", kind, env, want)
+		}
 	}
 }
 

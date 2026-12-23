@@ -621,6 +621,53 @@ func TestAWSServerSignIn_InvalidGrantFails(t *testing.T) {
 
 // A list of accounts left unanswered for ten minutes expires, at a GET and at
 // a choice, with one refuse row.
+// The accounts one replica lists can be polled for and chosen from at the replica that started the sign-in, whose own
+// copy still waits for the approval; the time to choose is the newer list's.
+func TestAWSServerSignIn_ChooseOnAnotherReplica(t *testing.T) {
+	listedElsewhere := func(t *testing.T) (e *serverSignIn, id string) {
+		t.Helper()
+		e = newServerSignIn(t, pinnedTo("", ""))
+		e.fake.SetAccounts([]awsssofake.Account{
+			{AccountID: "111111111111", Roles: []string{"BedrockRunner"}},
+			{AccountID: "222222222222", Roles: []string{"ReadOnly"}},
+		})
+		id = e.start(t).SignInID
+		if st, w := e.poll(t, e.member, id); st.State != awsSignInWaiting {
+			t.Fatalf("the starting replica = %s, want waiting", w.Body.String())
+		}
+		e.fake.Approve()
+		other := &serverSignIn{srv: New(e.srv.cfg), p: e.p, clk: e.clk, audit: e.audit}
+		if st, w := other.poll(t, e.member, id); st.State != awsSignInChoose {
+			t.Fatalf("the other replica = %s, want choose", w.Body.String())
+		}
+		return e, id
+	}
+	t.Run("a choice", func(t *testing.T) {
+		e, id := listedElsewhere(t)
+		if w := e.choose(t, id, "222222222222", "ReadOnly"); w.Code != http.StatusNoContent {
+			t.Fatalf("a listed pair at the starting replica = %d %s, want 204", w.Code, w.Body.String())
+		}
+	})
+	t.Run("a poll, then a choice", func(t *testing.T) {
+		e, id := listedElsewhere(t)
+		if st, w := e.poll(t, e.member, id); st.State != awsSignInChoose || len(st.Accounts) != 2 {
+			t.Fatalf("the starting replica = %s, want choose with two accounts", w.Body.String())
+		}
+		if w := e.choose(t, id, "111111111111", "BedrockRunner"); w.Code != http.StatusNoContent {
+			t.Fatalf("a listed pair = %d %s, want 204", w.Code, w.Body.String())
+		}
+	})
+	t.Run("an older list held here", func(t *testing.T) {
+		e, id := listedElsewhere(t)
+		scope, old := chosenProvider{provider: e.p, owner: e.pendingOwner(t)}.awsScope(), e.pendingRecord(t)
+		old.ChooseSince = old.ChooseSince.Add(-2 * awsSignInChooseTTL)
+		e.srv.awsSignIns.put(scope, old)
+		if w := e.choose(t, id, "222222222222", "ReadOnly"); w.Code != http.StatusNoContent {
+			t.Fatalf("a choice inside the newer list's time = %d %s, want 204", w.Code, w.Body.String())
+		}
+	})
+}
+
 func TestAWSServerSignIn_ChooseExpires(t *testing.T) {
 	choosing := func(t *testing.T) (*serverSignIn, string) {
 		t.Helper()

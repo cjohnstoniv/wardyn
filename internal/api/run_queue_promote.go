@@ -419,8 +419,8 @@ func (s *Server) promoteWaitingPools(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// SweepRunQueue is one tick of the leader's queue sweep: end the waiting runs whose deadline passed and
-// the ones whose named runner is revoked, fail the promoted runs whose start died, and promote for every
+// SweepRunQueue is one tick of the leader's queue sweep: end the booked runs whose time came while scheduled
+// runs are off, before their deadline is judged, then the waiting runs whose deadline passed and the ones whose named runner is revoked, fail the promoted runs whose start died, and promote for every
 // pool that has waiting runs (a slot may have freed with no commit this replica saw). Every write is a
 // CAS under the pool lock, so a second leader for a moment is harmless. A list read or a per-run write
 // that fails is returned (joined), so the sweeper's health shows it; the other rows are still done.
@@ -429,11 +429,43 @@ func (s *Server) SweepRunQueue(ctx context.Context) error {
 		return nil
 	}
 	return errors.Join(
+		s.endBookedWhileOff(ctx),
 		s.expireQueued(ctx),
 		s.endQueuedRunsOfRevokedRunners(ctx),
 		s.failStalePromoted(ctx),
 		s.promoteWaitingPools(ctx),
 	)
+}
+
+// endBookedWhileOff ends each waiting run whose booked time has come while scheduled runs are off: FAILED
+// scheduled_runs_off, as its start would end it (runQueuedStart), whether or not its pool has a free slot.
+func (s *Server) endBookedWhileOff(ctx context.Context) error {
+	if envEnabled(envScheduledRuns) {
+		return nil
+	}
+	qs, _ := s.queueStore()
+	now := s.cfg.Now().UTC()
+	due, err := qs.DueScheduledQueueEntries(ctx, now, 200)
+	if err != nil {
+		slog.WarnContext(ctx, "wardynd: list due scheduled runs", slog.Any("err", err))
+		return fmt.Errorf("list due scheduled runs: %w", err)
+	}
+	reason := types.RunEndScheduledRunsOff
+	var errs []error
+	for _, e := range due {
+		applied, err := s.exitQueued(ctx, e.RunID, types.RunFailed, statusDetailQueuePrefix+string(reason), reason.Sentence())
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if !applied {
+			continue
+		}
+		s.metrics.queueWait(queueOutcomeRefused, now.Sub(e.QueuedAt))
+		s.recordAudit(ctx, s.auditEvent(&e.RunID, types.ActorSystem, "wardynd", "run.queue.start", e.RunID.String(), "failure",
+			mustJSON(map[string]any{"reason": reason, "pool_id": e.PoolID})))
+	}
+	return errors.Join(errs...)
 }
 
 // expireQueued ends each waiting run past its deadline: FAILED queue_timeout, or queue_sign_in_timeout

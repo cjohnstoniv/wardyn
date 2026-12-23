@@ -117,3 +117,34 @@ func TestModelBudgetReviveRunProxySeedsFromStoredUsage(t *testing.T) {
 		})
 	}
 }
+
+// Usage the old proxy reports while the revive prepares its image is in the new proxy's seed, and in the stored
+// config too: an in-place edit compares that config with the one the proxy was handed.
+func TestModelBudgetReviveSeedsUsageRecordedDuringTheImagePull(t *testing.T) {
+	f := newReviveFixture(t)
+	var cfg map[string]any
+	if err := json.Unmarshal(f.rs.cfg, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg["model_budget"] = map[string]any{"max_tokens": 1000}
+	f.rs.cfg, _ = json.Marshal(cfg)
+	usage := func(n int64) store.ModelUsageSummary {
+		return store.ModelUsageSummary{Groups: []store.ModelUsageGroup{{Vendor: "anthropic", Host: "api.anthropic.com", Model: "m", Input: n, Calls: 1}}}
+	}
+	st := &reviveUsageStore{reviveStore: f.rs, sum: usage(300)}
+	f.srv.cfg.Store = st
+	f.rr.onEnsure = func() { st.sum = usage(700) }
+	if w := do(t, f.srv, http.MethodPost, "/api/v1/runs/"+f.run.ID.String()+"/revive", adminToken, ""); w.Code != http.StatusOK {
+		t.Fatalf("revive: %d %s", w.Code, w.Body.String())
+	}
+	if got := f.newConfig(t).ModelBudget; got == nil || got.SpentTokens != 700 {
+		t.Errorf("the revived proxy's budget = %+v, want 700 tokens spent", got)
+	}
+	var kept proxy.Config
+	if err := json.Unmarshal(f.rs.cfg, &kept); err != nil {
+		t.Fatal(err)
+	}
+	if kept.ModelBudget == nil || kept.ModelBudget.SpentTokens != 700 {
+		t.Errorf("the stored config's budget = %+v, want 700 tokens spent", kept.ModelBudget)
+	}
+}
