@@ -873,6 +873,54 @@ func TestPG_Workload_RefusedQueuedReplacementKeepsTheRunningRun(t *testing.T) {
 	}
 }
 
+// TestPG_Workload_ReplacingAStartingReplacementKeepsTheRunningRun: a second changed spec applied while the first
+// replacement is still starting ends that replacement and leaves the running run alone, through the second one's
+// promotion; when the second one's start is refused, the workload takes the running run back and records the
+// refusal at the second one's generation.
+func TestPG_Workload_ReplacingAStartingReplacementKeepsTheRunningRun(t *testing.T) {
+	e := newQueueEnv(t)
+	pool := e.cappedPool("Busy", 1)
+	occupant, running := e.occupy(pool), e.occupy(e.cappedPool("Old", 1))
+	intent := e.holdingWorkload(pool, running)
+	apply := func(task string) uuid.UUID {
+		t.Helper()
+		return launchedRun(t, decodeApply(t, e.call(e.person, http.MethodPut, "/api/v1/workloads/web", `{"intent":`+intent(task)+`}`), http.StatusOK))
+	}
+	first := apply("t2")
+	e.free(occupant)
+	e.waitStarted(first)
+	e.settles(first)                                                        // its start is over, so nothing moves its state now
+	e.exec(`UPDATE agent_runs SET state = 'STARTING' WHERE id = $1`, first) // promoted, not up yet
+
+	second := apply("t3")
+	if got := e.run(first).State; got != types.RunKilled {
+		t.Fatalf("first replacement state = %s once replaced while it started, want KILLED", got)
+	}
+	e.waitStarted(second) // in the slot the first one freed
+	e.settles(second)
+	e.exec(`UPDATE agent_runs SET state = 'STARTING' WHERE id = $1`, second)
+	e.settleWorkloadRunEnds()
+	if got := e.run(running.ID).State; got != types.RunRunning {
+		t.Fatalf("running run state = %s while its second replacement starts, want RUNNING", got)
+	}
+
+	e.exec(`UPDATE agent_runs SET state = 'FAILED', status_detail = 'queue: capability_agent' WHERE id = $1`, second) // its start is refused
+	e.settleWorkloadRunEnds()
+	if got := e.run(running.ID).State; got != types.RunRunning {
+		t.Fatalf("running run state = %s after its second replacement was refused, want RUNNING", got)
+	}
+	v, err := e.pg.GetWorkload(context.Background(), e.personP, "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.CurrentRunID == nil || *v.CurrentRunID != running.ID || v.CurrentGeneration != 0 {
+		t.Fatalf("workload run=%v generation=%d, want %s back and a launch owed", v.CurrentRunID, v.CurrentGeneration, running.ID)
+	}
+	if f := v.LastRefusal; f == nil || f.Generation != 3 || f.Reason != "capability_agent" {
+		t.Fatalf("last_refusal = %+v, want generation 3 refused for capability_agent", f)
+	}
+}
+
 // TestPG_Workload_ReplacementThatRanThenEndedStillReplaces: a queued replacement that started and then
 // ended before the sweep saw it running ended normally: the old run is still ended, with no restore and no
 // refusal.
