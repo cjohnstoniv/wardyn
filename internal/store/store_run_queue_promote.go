@@ -210,7 +210,7 @@ func (s PG) judgeQueue(ctx context.Context, pass PromotePass, pool types.RunnerP
 				cut = fmt.Errorf("store: judge waiting run %s: %w", e.RunID, context.DeadlineExceeded)
 			}
 			switch {
-			case err != nil || expired:
+			case err != nil || (expired && !v.Admit):
 				held = append(held, QueueHeld{RunID: e.RunID})
 			case v.Stop:
 				return admitted, held, cut
@@ -235,8 +235,8 @@ func (s PG) judgeQueue(ctx context.Context, pass PromotePass, pool types.RunnerP
 }
 
 // judgeOne asks one verdict in at most half of the time ctx has left. expired is a verdict that ran out of
-// that time and admits nothing: its Wait, Stop or Owner may come from a read that was cut off, so it says
-// nothing about the run, its owner or the host.
+// that time: its Wait, Stop or Owner may come from a read that was cut off, so it says nothing about the run,
+// its owner or the host. An Admit stands, as for any fact the verdict could not read: the start checks again.
 func judgeOne(ctx context.Context, pool types.RunnerPool, e RunQueueEntry, admit QueueAdmit) (v QueueVerdict, expired bool, err error) {
 	if dl, ok := ctx.Deadline(); ok {
 		var cancel context.CancelFunc
@@ -244,7 +244,7 @@ func judgeOne(ctx context.Context, pool types.RunnerPool, e RunQueueEntry, admit
 		defer cancel()
 	}
 	v, err = admit(ctx, pool, e)
-	return v, ctx.Err() != nil && (err != nil || !v.Admit), err
+	return v, ctx.Err() != nil, err
 }
 
 // admittedRun is a waiting run the verdict admitted and the runners it may be bound to.

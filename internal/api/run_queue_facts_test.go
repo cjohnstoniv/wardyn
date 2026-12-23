@@ -136,6 +136,22 @@ func TestQueueJudging_ReadsAHoldKeysRunnersOncePerJudging(t *testing.T) {
 	}
 }
 
+// TestQueueJudging_AReadCutOffByItsVerdictIsNotKept: a verdict that ran out of time leaves nothing for the
+// next run of the judging, which reads for itself.
+func TestQueueJudging_AReadCutOffByItsVerdictIsNotKept(t *testing.T) {
+	ps := &countingPools{}
+	judging := withQueueJudging(context.Background())
+	entry := store.RunQueueEntry{Owner: "alice", Launch: []byte(`{"request":{}}`)}
+	cut, cancel := context.WithCancel(judging)
+	cancel()
+	for _, ctx := range []context.Context{cut, judging, judging} {
+		_, _ = queueOrgDefaults(withQueueRunners(ctx, entry), ps)
+	}
+	if ps.defaults != 2 {
+		t.Errorf("read the defaults %d times, want 2: the cut-off read again, then kept", ps.defaults)
+	}
+}
+
 // TestQueueJudging_ReadsTargetsForEachPlacementAndNamedRunner: within a judging a hold key's targets are
 // read once for each placement and named runner its runs ask for, as poolTargets answers by both; a run
 // that asks for the same shares the first one's answer. The pool has no runner, so every read answers a

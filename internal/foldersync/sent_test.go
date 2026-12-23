@@ -199,7 +199,8 @@ type editAfterRename struct {
 }
 
 func (c *editAfterRename) Write(b []byte) (int, error) {
-	if bytes.Contains(b, []byte("posix-rename@openssh.com")) {
+	const renameRequest = 18 // SSH_FXP_RENAME, after the packet's four-byte length
+	if bytes.Contains(b, []byte("posix-rename@openssh.com")) || len(b) > 4 && b[4] == renameRequest {
 		c.renamed.Store(true)
 	}
 	return c.Conn.Write(b)
@@ -213,38 +214,52 @@ func (c *editAfterRename) Read(b []byte) (int, error) {
 	return n, err
 }
 
-// An edit the agent makes right after a file is replaced is not recorded as the file sent, so deleting the
-// laptop's copy does not delete it.
-func TestSync_AnEditRightAfterAPushIsNotTakenAsSent(t *testing.T) {
-	sy, box, root := pipeSyncer(t, true)
-	putSyncFile(t, filepath.Join(root, "a.txt"), "sent", 0o644)
-	putSyncFile(t, filepath.Join(root, "keep.txt"), "k", 0o644)
-	pass(t, sy)
-	near, far := net.Pipe()
-	srv, err := sftp.NewServer(far)
-	if err != nil {
-		t.Fatal(err)
-	}
-	go func() { _ = srv.Serve() }()
-	edited := false
-	c := &editAfterRename{Conn: near, edit: func() {
-		edited = true
-		putSyncFile(t, filepath.Join(box, "a.txt"), "the agent's longer edit", 0o644)
-	}}
-	if sy.Client, err = sftp.NewClientPipe(c, c); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = sy.Client.Close() })
-	putSyncFile(t, filepath.Join(root, "a.txt"), "sent again", 0o644)
-	if rep := pass(t, sy); !edited || len(rep.Pushed) != 1 {
-		t.Fatalf("edited %v, pushed %v; want the edit to follow one push", edited, rep.Pushed)
-	}
-	if err := os.Remove(filepath.Join(root, "a.txt")); err != nil {
-		t.Fatal(err)
-	}
-	pass(t, sy)
-	if got := getSyncFile(t, filepath.Join(box, "a.txt")); got != "the agent's longer edit" {
-		t.Errorf("sandbox = %q, want the agent's edit", got)
+// An edit the agent makes right after the sync replaced or renamed a file is not recorded as the file sent,
+// so deleting the laptop's copy does not delete it.
+func TestSync_AnEditRightAfterAPushOrRenameIsNotTakenAsSent(t *testing.T) {
+	for name, change := range map[string]func(root string) string{
+		"push": func(root string) string {
+			putSyncFile(t, filepath.Join(root, "a.txt"), "sent again", 0o644)
+			return "a.txt"
+		},
+		"rename": func(root string) string {
+			if err := os.Rename(filepath.Join(root, "a.txt"), filepath.Join(root, "b.txt")); err != nil {
+				t.Fatal(err)
+			}
+			return "b.txt"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sy, box, root := pipeSyncer(t, true)
+			putSyncFile(t, filepath.Join(root, "a.txt"), "sent", 0o644)
+			putSyncFile(t, filepath.Join(root, "keep.txt"), "k", 0o644)
+			pass(t, sy)
+			near, far := net.Pipe()
+			srv, err := sftp.NewServer(far)
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() { _ = srv.Serve() }()
+			file, edited := change(root), false
+			c := &editAfterRename{Conn: near, edit: func() {
+				edited = true
+				putSyncFile(t, filepath.Join(box, file), "the agent's longer edit", 0o644)
+			}}
+			if sy.Client, err = sftp.NewClientPipe(c, c); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = sy.Client.Close() })
+			if rep := pass(t, sy); !edited || len(rep.Pushed)+len(rep.Renamed) != 1 {
+				t.Fatalf("edited %v, pushed %v, renamed %v; want the edit to follow one change", edited, rep.Pushed, rep.Renamed)
+			}
+			if err := os.Remove(filepath.Join(root, file)); err != nil {
+				t.Fatal(err)
+			}
+			pass(t, sy)
+			if got := getSyncFile(t, filepath.Join(box, file)); got != "the agent's longer edit" {
+				t.Errorf("sandbox = %q, want the agent's edit", got)
+			}
+		})
 	}
 }
 

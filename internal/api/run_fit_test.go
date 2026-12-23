@@ -259,21 +259,25 @@ func TestCreateRun_QuotaBreachRefusesBeforeDispatch(t *testing.T) {
 
 // TestQueueFitRefuses_CountsTheRunsProxiedExtras: promotion's fit check reads the waiting run's extras and asks about
 // its proxied ones, sizes only. A failed read is an error, so the run keeps its place, and the fit is not asked as if
-// the run had none.
+// the run had none. A run that asked for no extras costs no read.
 func TestQueueFitRefuses_CountsTheRunsProxiedExtras(t *testing.T) {
 	fr := &fitRunner{fakeRunner: &fakeRunner{}, fit: runner.Fit{Quotas: runner.ReadOK, Nodes: runner.ReadSkipped}}
 	s := &Server{cfg: Config{Runner: fr, Store: containersStore{err: errors.New("db down")}}}
-	if refused, err := s.queueFitRefuses(context.Background(), uuid.New(), queuedLaunch{}); err == nil || refused {
+	withExtras := queuedLaunch{Request: json.RawMessage(`{"containers":[{"name":"db"}]}`)}
+	if refused, err := s.queueFitRefuses(context.Background(), uuid.New(), withExtras); err == nil || refused {
 		t.Fatalf("queueFitRefuses = %v, %v; want an error when the extras cannot be read", refused, err)
 	}
 	if fr.checks != 0 {
 		t.Errorf("the fit was asked %d times without the run's extras", fr.checks)
 	}
+	if _, err := s.queueFitRefuses(context.Background(), uuid.New(), queuedLaunch{Request: json.RawMessage(`{}`)}); err != nil || fr.checks != 1 {
+		t.Errorf("a run that asked for no extras: %v after %d fit checks; want no read of them", err, fr.checks)
+	}
 	s.cfg.Store = containersStore{cs: []types.RunExtraContainer{
 		{Name: "db", Image: kernelImage, Command: []string{"serve"}, Network: types.ExtraNetworkProxied, CPUMillis: 200, MemoryMiB: 256},
 		{Name: "side", Image: kernelImage, CPUMillis: 100, MemoryMiB: 128},
 	}}
-	refused, err := s.queueFitRefuses(context.Background(), uuid.New(), queuedLaunch{})
+	refused, err := s.queueFitRefuses(context.Background(), uuid.New(), withExtras)
 	want := []runner.ExtraContainer{{CPUMillis: 200, MemoryMiB: 256, Network: types.ExtraNetworkProxied}}
 	if err != nil || refused || !reflect.DeepEqual(fr.asked.ProxiedExtras, want) {
 		t.Errorf("queueFitRefuses = %v, %v, asked about %+v; want the proxied extra's size alone", refused, err, fr.asked.ProxiedExtras)

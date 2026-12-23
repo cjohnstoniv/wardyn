@@ -172,9 +172,14 @@ func (s *Server) queueAdmit(ctx context.Context, pool types.RunnerPool, e store.
 // queueFitRefuses reports whether the quota cannot hold the waiting run, its proxied extras counted. A failed read
 // of the extras is an error, so the run keeps its place: it is never judged as a run with none.
 func (s *Server) queueFitRefuses(ctx context.Context, runID uuid.UUID, launch queuedLaunch) (bool, error) {
-	extras, err := s.dispatchContainers(ctx, runID)
-	if err != nil {
-		return false, fmt.Errorf("read the run's extra containers for the quota fit: %w", err)
+	var req createRunRequest
+	var extras []runner.ExtraContainer
+	// Only a run that asked for extras has any to read.
+	if json.Unmarshal(launch.Request, &req) != nil || len(req.Containers) > 0 {
+		var err error
+		if extras, err = s.dispatchContainers(ctx, runID); err != nil {
+			return false, fmt.Errorf("read the run's extra containers for the quota fit: %w", err)
+		}
 	}
 	return s.runFit(ctx, types.RunPolicySpec{Resources: launch.Resources}, time.Duration(launch.LifetimeCapSec)*time.Second, false, false, extras).refusal != "", nil
 }

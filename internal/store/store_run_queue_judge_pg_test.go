@@ -6,6 +6,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -153,9 +154,10 @@ func TestPG_PromoteQueueHoldsAPinnedRunAlone(t *testing.T) {
 }
 
 // A verdict that hangs on the head of the queue is held, and the runs behind it on the same page are still
-// judged. The pass returns the timeout beside what it promoted. A hung verdict's Stop or Owner is not believed.
+// judged. The pass returns the timeout beside what it promoted. A hung verdict's Stop or Owner is not believed;
+// its Admit stands, and the timeout is still returned.
 func TestPG_PromoteQueueAHungVerdictDoesNotStarveThePage(t *testing.T) {
-	for name, hung := range map[string]store.QueueVerdict{"error": {}, "stop": {Stop: true}, "owner": {Wait: string(runnerpool.WaitNoRunnerFree), Owner: true}} {
+	for name, hung := range map[string]store.QueueVerdict{"error": {}, "stop": {Stop: true}, "owner": {Wait: string(runnerpool.WaitNoRunnerFree), Owner: true}, "admit": {Admit: true}} {
 		t.Run(name, func(t *testing.T) {
 			pg := store.NewPG(runsPGPoolIsolated(t))
 			p := cappedPool(t, pg, 3)
@@ -181,11 +183,19 @@ func TestPG_PromoteQueueAHungVerdictDoesNotStarveThePage(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 			defer cancel()
 			got, held, err := pg.PromoteRunQueue(ctx, pass(p), admit)
-			if len(got) != 2 || got[0].Run.ID != ids[1] || got[1].Run.ID != ids[2] {
-				t.Errorf("promoted %v; want the two runs behind the hung one", got)
+			want, wantHeld := ids[1:], []store.QueueHeld{{RunID: ids[0]}}
+			if hung.Admit {
+				want, wantHeld = ids, nil
 			}
-			if len(held) != 1 || held[0] != (store.QueueHeld{RunID: ids[0]}) {
-				t.Errorf("held %v; want the hung run with no reason", held)
+			var promoted []uuid.UUID
+			for _, g := range got {
+				promoted = append(promoted, g.Run.ID)
+			}
+			if !slices.Equal(promoted, want) {
+				t.Errorf("promoted %v; want %v", promoted, want)
+			}
+			if !slices.Equal(held, wantHeld) {
+				t.Errorf("held %v; want %v", held, wantHeld)
 			}
 			if !errors.Is(err, context.DeadlineExceeded) {
 				t.Errorf("err = %v; want the hung verdict's timeout", err)

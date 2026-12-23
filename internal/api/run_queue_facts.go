@@ -164,7 +164,9 @@ func queueKeptRunner(ctx context.Context, rs store.RunnerStore, id uuid.UUID) (t
 	}
 	got, read := j.runners[id]
 	if !read {
-		got.runner, got.err = rs.GetRunner(ctx, id)
+		if got.runner, got.err = rs.GetRunner(ctx, id); ctx.Err() != nil {
+			return got.runner, got.err
+		}
 		if j.runners == nil {
 			j.runners = map[uuid.UUID]queueRunnerRow{}
 		}
@@ -182,7 +184,9 @@ func queuePoolMembers(ctx context.Context, ps store.RunnerPoolStore, poolID uuid
 	}
 	got, read := j.members[poolID]
 	if !read {
-		got.members, got.err = ps.ListRunnerPoolMembers(ctx, poolID)
+		if got.members, got.err = ps.ListRunnerPoolMembers(ctx, poolID); ctx.Err() != nil {
+			return got.members, got.err
+		}
 		if j.members == nil {
 			j.members = map[uuid.UUID]queuePoolMemberRows{}
 		}
@@ -219,7 +223,8 @@ type queueTargets struct {
 
 type queueRunnersKey struct{}
 
-// withQueueJudging starts a judging's runner facts on ctx; a judging already on ctx is never shared.
+// withQueueJudging starts a judging's runner facts on ctx; a judging already on ctx is never shared. A read
+// whose verdict ran out of time is not kept: the next run's verdict reads again.
 func withQueueJudging(ctx context.Context) context.Context {
 	return context.WithValue(ctx, queueJudgingKey{}, &queueJudging{keys: map[string]*queueRunnerFacts{}})
 }
@@ -249,7 +254,7 @@ func queueOrgDefaults(ctx context.Context, ps store.RunnerPoolStore) (types.Runn
 	}
 	if !f.orgRead {
 		f.org, f.orgErr = ps.GetRunnerPoolOrgDefaults(ctx)
-		f.orgRead = true
+		f.orgRead = ctx.Err() == nil
 	}
 	return f.org, f.orgErr
 }
@@ -264,7 +269,9 @@ func (s *Server) queuePoolTargets(ctx context.Context, req *createRunRequest, ps
 	key := string(req.Placement) + "\x00" + req.RunnerID
 	got, read := f.targets[key]
 	if !read {
-		got.targets, got.refusal = s.poolTargets(ctx, req, ps, row)
+		if got.targets, got.refusal = s.poolTargets(ctx, req, ps, row); ctx.Err() != nil {
+			return got.targets, got.refusal
+		}
 		if f.targets == nil {
 			f.targets = map[string]queueTargets{}
 		}
@@ -282,7 +289,7 @@ func (s *Server) queueRunnerFits(ctx context.Context) (map[string]runnerFit, err
 	}
 	if !f.fitsRead {
 		f.fits, f.fitsErr = s.runnerFits(ctx)
-		f.fitsRead = true
+		f.fitsRead = ctx.Err() == nil
 	}
 	return f.fits, f.fitsErr
 }

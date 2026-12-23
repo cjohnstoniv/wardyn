@@ -538,12 +538,9 @@ func (sy *Syncer) renameRemote(ctx context.Context, from, to string, v *passView
 	if err := sy.Client.Rename(src, dst); err != nil {
 		return false, sy.pathFailed(ctx, rep, to, "rename in the sandbox", err)
 	}
-	rfi, err := sy.Client.Stat(dst)
-	if err != nil {
-		return false, sy.pathFailed(ctx, rep, to, "stat in the sandbox", err)
-	}
 	delete(sy.State.Files, from)
-	sy.State.Files[to] = FileSeen{Local: v.local[to].side, Remote: remoteSide(rfi), Sent: true}
+	// fi, not a stat of dst: a write the agent makes right after the rename must show as a change next pass.
+	sy.State.Files[to] = FileSeen{Local: v.local[to].side, Remote: remoteSide(fi), Sent: true}
 	rep.Renamed = append(rep.Renamed, Rename{From: from, To: to})
 	sy.pruneRemoteDirs(from, v)
 	return true, nil
