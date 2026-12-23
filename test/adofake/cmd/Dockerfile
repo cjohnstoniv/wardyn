@@ -15,7 +15,7 @@
 #
 # Build from the REPO ROOT:
 #   docker build -f test/adofake/cmd/Dockerfile -t wardyn/test-adofake:local .
-FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 ENV GOTOOLCHAIN=local
 WORKDIR /build
 COPY go.mod go.sum ./
@@ -25,7 +25,7 @@ RUN for i in 1 2 3; do go mod download && break; [ "$i" -lt 3 ] || exit 1; sleep
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -o /out/adofake ./test/adofake/cmd
 
-FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 RUN apk add --no-cache git git-daemon && adduser -D -u 65532 adofake
 COPY --from=builder /out/adofake /usr/local/bin/adofake
 USER 65532

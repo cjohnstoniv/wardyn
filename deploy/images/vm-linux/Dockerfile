@@ -11,7 +11,7 @@
 # The in-guest kernel sensor is optional in the contract: an image without it records "absent".
 # Bump with deploy/compose/docker-compose.yaml's tetragon pin, and refresh third_party/tetragon/ from the same tag.
 FROM quay.io/cilium/tetragon:v1.8.0@sha256:5ed9088a1582131d71b06c98e0d549a37a71ae63ab13aabefc7a47553c822a9d AS tetragon
-FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS builder
 WORKDIR /build
 ENV GOTOOLCHAIN=local
 ARG GOPROXY=
