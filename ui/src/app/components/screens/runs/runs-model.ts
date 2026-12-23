@@ -228,7 +228,7 @@ export function waitingSignInPresentation(): RowPresentation {
 
 export interface RunSections {
   decide: AgentRun[];
-  // Admin view only (H-3): an owner's own sign-in hold or lost run — nobody
+  // H-3: an owner's own sign-in hold or lost run (the Admin view, or a sponsor's User view) — nobody
   // but the owner can act, so this section never carries a button (rowPresentation
   // already answers `action: null` for by=owner; this is only the section
   // placement half of that same fact).

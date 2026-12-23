@@ -63,13 +63,30 @@ function reservation(u: RunCapacityUnschedulable): string | null {
   return `${cpu(c)} CPU · ${gib(m)} GiB`;
 }
 
+const runnerLabel = (basis: "requests" | "caps") => (basis === "requests" ? FC.RUNNER_K8S : FC.RUNNER_DOCKER);
+
+// The collapsed line, over every runner kind that holds something, as the blocks below list them. The kinds
+// are never summed: with more than one block, each figure is named for its runner.
+function holdingLine(d: RunCapacityResponse): string {
+  const kinds = Object.keys(d.by_runner).sort();
+  const lines = kinds
+    .map((k) => d.by_runner[k])
+    .filter((r) => r.holding > 0)
+    .map((r) => {
+      const unknown = r.unknown > 0 ? ` ${FC.SUMMARY_UNKNOWN(r.unknown)}` : "";
+      const line = `${FC.SUMMARY(r.holding, cpu(r.held_cpu_millis), gib(r.held_memory_mib))}${unknown}`;
+      return kinds.length > 1 ? `${runnerLabel(r.basis)}: ${line}` : line;
+    });
+  return lines.join("; ") || FC.SUMMARY_NONE;
+}
+
 function RunnerBlock({ kind, d }: { kind: string; d: RunCapacityResponse }) {
   const r = d.by_runner[kind];
   const k8s = r.basis === "requests";
   const proxyNoCap = !k8s && r.proxy_cpu_uncapped > 0 && r.proxy_cpu_millis === 0;
   return (
     <div className="mt-3" data-testid={`fleet-capacity-runner-${kind}`}>
-      <SectionLabel>{k8s ? FC.RUNNER_K8S : FC.RUNNER_DOCKER}</SectionLabel>
+      <SectionLabel>{runnerLabel(r.basis)}</SectionLabel>
       <p className="mt-1 text-meta text-muted-foreground">{k8s ? FC.BASIS_REQUESTS : FC.BASIS_CAPS}</p>
       <div className="mt-1 flex flex-wrap gap-x-5 gap-y-1 text-body">
         {k8s ? (
@@ -124,10 +141,7 @@ export function FleetCapacityCard() {
   // an inline-flex wrapper clipped it mid-word at phone width.
   const summary = data ? (
     <>
-      {data.totals.holding === 0
-        ? FC.SUMMARY_NONE
-        : FC.SUMMARY(data.totals.holding, cpu(data.totals.held_cpu_millis), gib(data.totals.held_memory_mib))}
-      {data.totals.unknown > 0 && ` ${FC.SUMMARY_UNKNOWN(data.totals.unknown)}`}
+      {holdingLine(data)}
       {data.unschedulable_total > 0 && (
         <Chip tone="warning" className="ml-2">
           {FC.WAITING_CHIP(data.unschedulable_total)}
@@ -137,6 +151,9 @@ export function FleetCapacityCard() {
   ) : undefined;
 
   const kind = data ? currentKind(data) : undefined;
+  // With two runner kinds, an owner's run count spans both while CPU and memory are the current kind's alone.
+  const mixed = !!data && Object.keys(data.by_runner).length > 1;
+  const ofKind = (col: string) => (mixed && kind ? FC.OWNERS_COL_OF(col, runnerLabel(data.by_runner[kind].basis)) : col);
   const owners = data ? (showAll ? data.by_owner : data.by_owner.slice(0, OWNERS_COLLAPSED)) : [];
   const stateLine = data
     ? [
@@ -214,9 +231,9 @@ export function FleetCapacityCard() {
                 <thead className="text-meta text-muted-foreground">
                   <tr>
                     <th className="py-1 font-normal">{FC.OWNERS_COLS.OWNER}</th>
-                    <th className="py-1 font-normal">{FC.OWNERS_COLS.RUNS}</th>
-                    <th className="py-1 font-normal">{FC.OWNERS_COLS.CPU}</th>
-                    <th className="py-1 font-normal">{FC.OWNERS_COLS.MEMORY}</th>
+                    <th className="py-1 font-normal">{mixed ? FC.OWNERS_COL_OF(FC.OWNERS_COLS.RUNS, FC.OWNERS_ALL_RUNNERS) : FC.OWNERS_COLS.RUNS}</th>
+                    <th className="py-1 font-normal">{ofKind(FC.OWNERS_COLS.CPU)}</th>
+                    <th className="py-1 font-normal">{ofKind(FC.OWNERS_COLS.MEMORY)}</th>
                   </tr>
                 </thead>
                 <tbody>

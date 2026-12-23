@@ -43,7 +43,7 @@ import { LAUNCH_INTENT_NOT_FOUND } from "../../lib/types/launch-intents";
 import { appURL } from "../../lib/base-path";
 import { useCopyToClipboard } from "../../lib/use-copy-to-clipboard";
 import { absoluteTime, clockTime, getErrorMessage } from "../../lib/format";
-import { awsSigningLine, describeAction, describeEvent, describeObject, hasNoCaller, inboundDetail, isFailedRecordingWrite, isInbound } from "../../lib/audit-copy";
+import { awsSigningLine, describeAction, describeEvent, describeObject, hasNoCaller, inboundDetail, isInbound, showsOutcome } from "../../lib/audit-copy";
 import { Button } from "../ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs";
 import { InboundOutcome, NoCaller } from "../wardyn/audit-inbound";
@@ -683,9 +683,9 @@ function AuditTab({
                       <InboundOutcome allowed={e.action === "inbound.allow"} />
                     </span>
                   )}
-                  {isFailedRecordingWrite(e) && (
+                  {showsOutcome(e) && (
                     <span data-testid="run-audit-outcome" className="ml-auto shrink-0">
-                      <OutcomeBadge outcome="failure" />
+                      <OutcomeBadge outcome={e.outcome} />
                     </span>
                   )}
                   {inbound && (

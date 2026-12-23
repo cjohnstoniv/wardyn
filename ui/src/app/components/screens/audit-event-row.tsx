@@ -11,6 +11,7 @@ import {
   describeEvent,
   hasNoCaller,
   inboundDetail,
+  isEgressDecision,
   isInbound,
   killWords,
   serviceSource,
@@ -136,7 +137,7 @@ export function DrillBanner({
 
 // Outcome, rendered per the event's real kind — never a fabricated field:
 //  - run.kill is the ONE solid-red enforcement chip (saturated red reserved for it)
-//  - egress.* renders its decision (allow/deny/pending) as mono tinted text
+//  - an egress decision renders its decision (allow/deny/pending) as mono tinted text
 //  - a successful credential.mint reads as "brokered" (still outcome=success on
 //    the wire — this is just the honest word for what that success means)
 //  - approval.decide reads as approved/denied with an icon
@@ -145,7 +146,7 @@ export function EventOutcome({ e }: { e: AuditEvent }) {
   if (e.action === "run.kill") {
     return <Chip tone="danger" className="border-danger bg-danger text-danger-foreground">{killWords(e).chip}</Chip>;
   }
-  if (e.action.startsWith("egress.")) {
+  if (isEgressDecision(e)) {
     // A network-fault deny prints "failed", not "deny": the connection was
     // allowed and then broke. It takes the warning tone (a fault to look at, not
     // a refusal), the same tone a held request uses.

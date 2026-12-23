@@ -212,6 +212,19 @@ describe("RunsScreen — page states (design.md §2.1)", () => {
     expect(within(row).getByText("1 held")).toBeInTheDocument();
   });
 
+  it.each(["/runs", "/runs?group=title"])("User view %s: a sponsored run waiting on its owner has a section of its own", async (path) => {
+    listRunsFilteredMock.mockResolvedValue({
+      runs: [run({ id: "s1", task: "Sponsored job", created_by: "service:ci", attention: { kind: "lost", by: "owner", pending: 0 } })],
+      truncated: false,
+      hiddenOlder: 0,
+      hiddenKilled: 0,
+    });
+    renderScreen(undefined, path);
+    expect(await screen.findByRole("heading", { name: "Waiting on the owner" })).toBeInTheDocument();
+    const row = screen.getByText("Sponsored job").closest('[data-testid="run-row"]') as HTMLElement;
+    expect(within(row).queryByRole("button", { name: "Revive" })).toBeNull();
+  });
+
   it("all quiet: nothing needs you and nothing is running, Ended sections still show", async () => {
     // has_runs=true with a truly empty AND nothing-hidden window can't occur in
     // real data (a run is always either live or accounted for by a hidden

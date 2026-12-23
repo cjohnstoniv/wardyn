@@ -11,7 +11,7 @@
 export const RUNS_SECTION = {
   NEEDS: "Needs you",
   NEEDS_ADMIN: "Needs you",
-  // H-3, Admin view only: owners' sign-ins and lost runs — no admin can act.
+  // H-3: owners' sign-ins and lost runs, which only the owner can act on.
   OWNER: "Waiting on the owner",
   // #3039: Starting and Queued rows sit here too, so the section is not named for one state.
   RUNNING: "Active",

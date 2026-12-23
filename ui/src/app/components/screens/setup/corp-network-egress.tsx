@@ -10,7 +10,7 @@
 // / compactEndpoint) BOTH tabs render with: they live in this leaf so imports
 // flow one way, step -> egress, and the two files cannot cycle.
 import * as React from "react";
-import { ChevronsUpDown, Check, Loader2 } from "lucide-react";
+import { ChevronsUpDown, Check, Loader2, RotateCw } from "lucide-react";
 import { toast } from "../../../lib/account-toasts";
 import type { EgressRedirect, SiteConfig } from "../../../lib/types";
 import { health as healthApi, type ProxyTestResult } from "../../../lib/api/health";
@@ -422,8 +422,25 @@ function AddRedirectForm({
   );
 }
 
+/** The notice both Corporate network tabs show while no document has loaded and the last read failed. */
+export function SiteConfigLoadFailed({ onReload }: { onReload?: () => unknown }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <p role="alert" className="text-sm text-muted-foreground">{SITE.PROXY_LOAD_FAILED}</p>
+      {onReload && (
+        <Button variant="outline" size="sm" onClick={() => void onReload()}>
+          <RotateCw className="size-3.5" />
+          {SITE.PROXY_RETRY}
+        </Button>
+      )}
+    </div>
+  );
+}
+
 export function EgressTab({
   siteConfig,
+  loadFailed = false,
+  onReload,
   mutate,
   operator,
   initialProbes,
@@ -432,6 +449,8 @@ export function EgressTab({
   onTestAllConsumed,
 }: {
   siteConfig: SiteConfig | null;
+  loadFailed?: boolean;
+  onReload?: () => unknown;
   mutate: (next: SiteConfig, errorMessage: string) => Promise<boolean>;
   operator: boolean;
   /** Each redirect's last result from a PRIOR visit to this step, keyed by `from` (see setup-screen.tsx's corpGate) — seeds each row back to what it last observed. */
@@ -448,6 +467,9 @@ export function EgressTab({
   onTestAllConsumed?: () => void;
 }) {
   const redirects = siteConfig?.egress_redirects ?? [];
+  // A save replaces the whole document, so it needs the loaded one and its ETag (the Host proxy tab's guard).
+  const seeded = siteConfig !== null;
+  const canEdit = operator && seeded;
   const [expandedFrom, setExpandedFrom] = React.useState<string | null>(null);
   // Seeded once at mount only (the lazy-initializer form runs exactly once) —
   // same rationale as HostProxyTab's `test` state and the file's existing
@@ -561,11 +583,12 @@ export function EgressTab({
       )}
       {/* No forced visit any more (steps.ts), so no check icon dressed as an
           answer the operator never gave — just the quiet fact. */}
-      {redirects.length === 0 && (
+      {operator && !seeded && (loadFailed ? <SiteConfigLoadFailed onReload={onReload} /> : <p className="text-sm text-muted-foreground">{SITE.PROXY_LOADING}</p>)}
+      {redirects.length === 0 && (!operator || seeded) && (
         <p className="max-w-[560px] text-body leading-snug text-muted-foreground">{T.EGRESS_SEEN_EMPTY}</p>
       )}
       <AddRedirectForm
-        operator={operator}
+        operator={canEdit}
         existingFroms={redirects.map((r) => r.from)}
         onAdd={(r) => setRedirects([...redirects, r])}
       />

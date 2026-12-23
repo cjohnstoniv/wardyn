@@ -14,7 +14,8 @@ export const FLEET_CAPACITY = {
   SUMMARY_UNKNOWN: (u: number) => `· ${u} unknown`,
   SUMMARY_NONE: "No runs are holding capacity",
   LEDE: "What Wardyn asked the runner to set aside for runs still going. Configured, not measured.",
-  STATES_HINT: "Pending runs hold nothing yet. Kept runs have lost their sandbox and hold nothing.",
+  STATES_HINT:
+    "Pending runs hold nothing yet. A run kept after an outage, before its end, still holds its agent's reservation; its proxy was stopped. Other kept runs hold nothing.",
   RUNNER_K8S: "Kubernetes · requests",
   RUNNER_DOCKER: "Docker · caps",
   BASIS_REQUESTS: "What the scheduler sets aside and your namespace quota charges. Limits are shown beside them.",
@@ -34,6 +35,8 @@ export const FLEET_CAPACITY = {
   AGE_TITLE: "By age",
   OWNERS_TITLE: "Top owners",
   OWNERS_COLS: { OWNER: "Owner", RUNS: "Runs", CPU: "CPU", MEMORY: "Memory" },
+  OWNERS_COL_OF: (col: string, of: string) => `${col} (${of})`,
+  OWNERS_ALL_RUNNERS: "all runners",
   OWNERS_SHOW_ALL: (n: number) => `Show all ${n}`,
   OWNERS_TRUNCATED: "Only the top 50 owners by CPU are listed.",
   // Paused and Kept are not run states, so their state-line labels live here;

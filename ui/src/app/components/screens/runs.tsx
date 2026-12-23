@@ -432,11 +432,9 @@ export function RunsScreen() {
               {quiet && <p className="rounded-xl border border-dashed border-border-strong px-3.5 py-2.5 text-sm text-muted-foreground">{RUNS_QUIET}</p>}
 
               <RunsSection title={adminView ? RUNS_SECTION.NEEDS_ADMIN : RUNS_SECTION.NEEDS} runs={sections.decide} />
-              {/* H-3, Admin view only: owners' sign-ins and lost runs — the
-                  server never projects by=owner outside the Admin view, so
-                  this bucket is empty (and the section a no-op) in the User
-                  view regardless of this adminView gate. */}
-              {adminView && <RunsSection title={RUNS_SECTION.OWNER} runs={sections.waitingOwner} />}
+              {/* H-3: owners' sign-ins and lost runs. The User view has them too, for the runs of service
+                  identities the viewer sponsors. No row here carries an action. */}
+              <RunsSection title={RUNS_SECTION.OWNER} runs={sections.waitingOwner} />
               {filters.group === "sections" ? (
                 <>
                   <RunsSection title={RUNS_SECTION.RUNNING} runs={sections.running} />

@@ -17,20 +17,26 @@ import { OperatorProvider } from "../../wardyn/operator-context";
 import { CorpNetworkStep } from "./corp-network-step";
 import { baseStatus } from "../../../lib/test-fixtures";
 import { setField } from "../../../../test/set-field";
+import { SITE } from "../../wardyn/copy";
 
 vi.mock("../../../lib/api/health", () => ({ health: { testProxy: vi.fn(), testRedirect: vi.fn() } }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const FROM = "https://registry.npmjs.org";
 
-function renderEgress(siteConfig: SiteConfig, saveSiteConfig: (next: SiteConfig) => Promise<void>) {
+function renderEgress(
+  siteConfig: SiteConfig | null,
+  saveSiteConfig: (next: SiteConfig) => Promise<void>,
+  load: { failed?: boolean; reload?: () => Promise<void> } = {},
+) {
   render(
     <MemoryRouter>
       <OperatorProvider operator>
         <CorpNetworkStep
           status={baseStatus()}
           siteConfig={siteConfig}
-          reloadSiteConfig={vi.fn().mockResolvedValue(undefined)}
+          siteConfigFailed={load.failed}
+          reloadSiteConfig={load.reload ?? vi.fn().mockResolvedValue(undefined)}
           saveSiteConfig={saveSiteConfig}
           gate={{ probeRunning: false, customDraft: "", redirectProbes: {} }}
           onGateChange={vi.fn()}
@@ -110,5 +116,27 @@ describe("Egress redirection: a different From is not a collision", () => {
     await typeFrom(user, "https://pypi.org/other");
     expect(screen.queryByText(/A redirect already exists for this From/)).toBeNull();
     expect(screen.getByRole("button", { name: /\+ add redirect/i })).toBeEnabled();
+  });
+});
+
+// A save replaces the whole site-config document, so none may be built before that document has loaded.
+describe("Egress redirection — no save before the site config has loaded", () => {
+  it("a failed read shows the notice and Try again, and Add stays off", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const save = vi.fn().mockResolvedValue(undefined);
+    const reload = vi.fn().mockResolvedValue(undefined);
+    renderEgress(null, save, { failed: true, reload });
+    expect(screen.getByRole("alert")).toHaveTextContent(SITE.PROXY_LOAD_FAILED);
+    await fillAddForm(user);
+    expect(screen.getByRole("button", { name: /\+ add redirect/i })).toBeDisabled();
+    expect(save).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: SITE.PROXY_RETRY }));
+    expect(reload).toHaveBeenCalled();
+  });
+
+  it("a read still out says it is loading, not that there are no redirects", () => {
+    renderEgress(null, vi.fn());
+    expect(screen.getByText(SITE.PROXY_LOADING)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
