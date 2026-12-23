@@ -9,7 +9,8 @@ import * as React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { SCENARIO_POOLS } from "../../../../../lib/new-run-fixtures/scenarios/pools";
+import { SCENARIO_POOLS, TEAM_LAPTOPS } from "../../../../../lib/new-run-fixtures/scenarios/pools";
+import type { RunnerPoolList } from "../../../../../lib/types/runner-pools";
 import { NR_RUN } from "../../../../wardyn/copy/new-run/run";
 import { ModelAccessProvider } from "../../../../wardyn/model-access-context";
 import type { RunIntent } from "../../draft/run-intent";
@@ -42,14 +43,22 @@ function Seeded({ children }: { children: React.ReactNode }) {
   return ready ? children : null;
 }
 
+// A user pool with room on its runners, chosen by default, so the "biggest run" note has a figure to give.
+const tally = { runs: 1, cpu_millis: 4000, memory_mib: 16384, disk_mib: 102400 };
+const POOLS: RunnerPoolList = {
+  ...SCENARIO_POOLS.governed,
+  pools: [{ ...TEAM_LAPTOPS, capacity: { total: tally, in_use: tally, available: tally, largest_per_run: tally, runners: 1, runners_online: 1 } }],
+  default: { pool_id: TEAM_LAPTOPS.id, selection: "personal_default" },
+};
+
 describe("Run step: a kept, unchecked Run in pick", () => {
-  it("says the picked unit's limits are checked at launch, and shows none of the home unit's under its name", async () => {
+  it("says the picked unit's limits are checked at launch, and shows none of the home unit's figures", async () => {
     render(
       <MemoryRouter>
         <ModelAccessProvider status={null} onRefresh={() => {}}>
           <NewRunDraftProvider owner="alice">
             <Seeded>
-              <RunStep location={{ screen: "step", step: "run" }} go={vi.fn()} startFromScratch={() => {}} deps={{ load: async () => SCENARIO_POOLS.governed, runIn }} />
+              <RunStep location={{ screen: "step", step: "run" }} go={vi.fn()} startFromScratch={() => {}} deps={{ load: async () => POOLS, runIn }} />
             </Seeded>
           </NewRunDraftProvider>
         </ModelAccessProvider>
@@ -57,6 +66,12 @@ describe("Run step: a kept, unchecked Run in pick", () => {
     );
     expect(await screen.findByText(NR_RUN.LIMITS_AT_LAUNCH(TEAM_B.name))).toBeInTheDocument();
     expect(document.querySelector("[data-limit]")).toBeNull();
+    // The home unit's cap of 5 runs: the count stands alone, with no maximum and no meter.
+    expect(screen.getByText(NR_RUN.RUNNING_ONLY(2))).toBeInTheDocument();
+    expect(screen.queryByText(NR_RUN.ALLOWANCE_USED(2, 5))).toBeNull();
+    expect(screen.queryByRole("meter", { name: NR_RUN.ALLOWANCE_ARIA })).toBeNull();
+    expect(screen.queryByText(NR_RUN.NO_PERSONAL_LIMIT)).toBeNull();
+    expect(screen.queryByText(/Biggest run it can take/)).toBeNull();
     expect(screen.queryByText(NR_RUN.LIMITS_NOTE(SCENARIO_POOLS.governed.allowance?.unit_name ?? ""))).toBeNull();
   });
 });

@@ -68,14 +68,15 @@ function Capacity({ slots }: { slots: PoolSlots }) {
   );
 }
 
-function Allowance({ allowance }: { allowance: PersonAllowance }) {
+// `otherUnit`: a unit is picked under Run in. The list's maximum is the home unit's, so the count is shown alone.
+function Allowance({ allowance, otherUnit }: { allowance: PersonAllowance; otherUnit: boolean }) {
   const includes = allowance.active === 1 ? NR_RUN.ALLOWANCE_INCLUDES_ONE : NR_RUN.ALLOWANCE_INCLUDES(allowance.active);
   return (
     <Metric>
-      {allowance.max === undefined ? (
+      {allowance.max === undefined || otherUnit ? (
         <>
           <Usage label={NR_RUN.ALLOWANCE_LABEL} ariaLabel={NR_RUN.ALLOWANCE_ARIA} used={allowance.active} valueText={NR_RUN.RUNNING_ONLY(allowance.active)} personal />
-          <Sub>{NR_RUN.NO_PERSONAL_LIMIT}</Sub>
+          <Sub>{otherUnit ? includes : NR_RUN.NO_PERSONAL_LIMIT}</Sub>
         </>
       ) : (
         <>
@@ -96,7 +97,7 @@ export function PoolSummary({ pool, runType, allowance, unitName }: { pool: Runn
     <section aria-label={pool.name} className="mt-4 overflow-hidden rounded-[10px] border border-border-strong bg-surface-2">
       <div className="grid grid-cols-1 min-[521px]:grid-cols-2">
         {slots && <Capacity slots={slots} />}
-        {allowance && <Allowance allowance={allowance} />}
+        {allowance && <Allowance allowance={allowance} otherUnit={!!unitName} />}
         {slots && (
           <Metric>
             <Label>{NR_RUN.WAITING_LABEL}</Label>

@@ -54,7 +54,7 @@ export function PoolSection({ state, runType, intent, onChoose, runInName }: {
         {missing && !gone && <p role="alert" className="text-xs text-danger">{RUNNER_POOL_REFUSAL.REQUIRED()}</p>}
         {state.status === "error" && <p role="alert" className="text-xs text-danger">{state.message}</p>}
         <p id={`${POOL_ID}-help`} className="text-xs leading-snug text-muted-foreground">{NR_RUN.POOL_HELP}</p>
-        {list && <PoolNotes pools={pools} chosen={chosen} runType={runType} />}
+        {list && <PoolNotes pools={pools} chosen={chosen} runType={runType} otherUnit={!!runInName} />}
       </div>
       {chosen && <PoolSummary pool={chosen} runType={runType} allowance={list?.allowance} unitName={runInName} />}
     </div>
