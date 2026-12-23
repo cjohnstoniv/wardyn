@@ -321,6 +321,8 @@ Rules, enforced by the CLI (the gateway only relays bytes) and not overridable:
 
 `wardyn run --task ... --local-folder ./project` creates the run, waits for its sandbox and syncs the folder in once. The agent starts only after that pass completes, within `WARDYN_LOCAL_FOLDER_SEED_WAIT` (10 minutes) and the run's end. A failed or missing pass fails the run with a reason naming the folder. `wardyn sync <run-id> ./project` can seed it within the wait. Audit: `run.seed.hold`, `run.seed`.
 
+A re-run that gets the same run back (`--idempotency-key`) never syncs the folder. It answers the run's own outcome, or stops when a live run's first pass is not yet on the audit trail.
+
 Interactive runs, background-only runs, exec-less (krun) runtimes and deployments without an SSH gateway, or whose operator left `sftp` out of `WARDYN_SSH_CHANNELS` (the sync follows it), refuse `local_folder` (`local_folder_unsupported`). A Linux VM sandbox is held and synced the same way, through its guest agent ([Linux VM sandboxes](operations/linux-vm-sandboxes.md#what-a-run-gets)).
 
 On Kubernetes, while a run holds its agent, a sync is refused unless its folder is on a volume the agent's container will mount. Those are the work folder (`/home/agent/work`) of a run with a disk size (`disk_mib`), and drives. A refused sync of the held folder fails the run at once. A Kubernetes runner older than 0.11.0 still copies the folder where the agent never sees it.

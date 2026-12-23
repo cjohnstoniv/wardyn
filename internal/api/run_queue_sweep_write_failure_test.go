@@ -6,6 +6,8 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -117,5 +119,80 @@ func TestSweepRunQueueReturnsAFailedEndOfARevokedRunnersRun(t *testing.T) {
 	err := h.srv.SweepRunQueue(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "end run "+runID.String()+", waiting for a revoked runner") {
 		t.Fatalf("SweepRunQueue = %v, want an error naming run %s", err, runID)
+	}
+}
+
+// bookedQueueStore keeps waiting runs in memory and serves the sweep's two pages of them as the database does.
+type bookedQueueStore struct {
+	queueListStore
+	rows *[]store.RunQueueEntry
+	ends map[uuid.UUID]string
+}
+
+func (q bookedQueueStore) page(limit int, at func(store.RunQueueEntry) time.Time, now time.Time) ([]store.RunQueueEntry, error) {
+	var out []store.RunQueueEntry
+	for _, e := range *q.rows {
+		if _, ended := q.ends[e.RunID]; !ended && !at(e).After(now) {
+			out = append(out, e)
+		}
+	}
+	slices.SortFunc(out, func(a, b store.RunQueueEntry) int { return at(a).Compare(at(b)) })
+	return out[:min(limit, len(out))], nil
+}
+
+func (q bookedQueueStore) DueScheduledQueueEntries(_ context.Context, now time.Time, limit int) ([]store.RunQueueEntry, error) {
+	return q.page(limit, func(e store.RunQueueEntry) time.Time { return *e.StartAt }, now)
+}
+
+func (q bookedQueueStore) ExpiredQueueEntries(_ context.Context, now time.Time, limit int) ([]store.RunQueueEntry, error) {
+	return q.page(limit, func(e store.RunQueueEntry) time.Time { return e.DeadlineAt }, now)
+}
+
+func (q bookedQueueStore) ExitQueuedRun(_ context.Context, id uuid.UUID, _ types.RunState, detail, _ string) (bool, error) {
+	q.ends[id] = detail
+	return true, nil
+}
+
+func (q bookedQueueStore) GetRun(_ context.Context, id uuid.UUID) (types.AgentRun, error) {
+	return types.AgentRun{ID: id, State: types.RunQueued}, nil
+}
+
+// After a long stop with scheduled runs off, one tick's page of booked runs may not reach a run whose deadline has
+// passed too: the expiry ends it for the switch all the same, not for its wait.
+func TestSweepRunQueueEndsABookedRunPastThePageForTheSwitch(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		t.Run(fmt.Sprintf("scheduled runs on=%v", on), func(t *testing.T) {
+			t.Setenv(envScheduledRuns, map[bool]string{true: "1"}[on])
+			h := newHarness(t)
+			now := h.srv.cfg.Now().UTC()
+			var rows []store.RunQueueEntry
+			for i := range 201 {
+				start := now.Add(time.Duration(i-300) * time.Second)
+				rows = append(rows, store.RunQueueEntry{RunID: uuid.New(), PoolID: uuid.New(), QueuedAt: now.Add(-time.Hour), StartAt: &start, DeadlineAt: now.Add(time.Hour)})
+			}
+			last := &rows[200]
+			last.DeadlineAt = now.Add(-time.Second)
+			ends := map[uuid.UUID]string{}
+			h.srv.cfg.Store = bookedQueueStore{rows: &rows, ends: ends}
+			if err := h.srv.SweepRunQueue(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			reason, action, ended := types.RunEndScheduledRunsOff, "run.queue.start", 201
+			if on {
+				reason, action, ended = types.RunEndQueueTimeout, "run.queue.expire", 1
+			}
+			if got := ends[last.RunID]; got != statusDetailQueuePrefix+string(reason) || len(ends) != ended {
+				t.Errorf("the 201st run ended %q and %d ended, want %s and %d", got, len(ends), reason, ended)
+			}
+			var actions []string
+			for _, ev := range h.audit.snapshot() {
+				if ev.RunID != nil && *ev.RunID == last.RunID {
+					actions = append(actions, ev.Action)
+				}
+			}
+			if !slices.Equal(actions, []string{action}) {
+				t.Errorf("the 201st run's audit rows are %v, want one %s", actions, action)
+			}
+		})
 	}
 }

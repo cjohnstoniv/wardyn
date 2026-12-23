@@ -222,6 +222,16 @@ func (s *Server) findAWSSignIn(ctx context.Context, scope awsSSOScope, id string
 	return rec, true
 }
 
+// adoptAWSSignInChoice is this replica's copy rec, or the same sign-in's stored record cur when another replica has
+// since listed the accounts to choose from: the newer list, and the time the person has to choose from it, win.
+func (s *Server) adoptAWSSignInChoice(rec, cur awsSignInPending) awsSignInPending {
+	if !cur.choosing() || !cur.ChooseSince.After(rec.ChooseSince) {
+		return rec
+	}
+	s.awsSignIns.update(cur)
+	return cur
+}
+
 // advanceAWSSignIn takes a claimed sign-in one step: AWS is asked at most
 // once, outside any lock, and never for a session already returned.
 func (s *Server) advanceAWSSignIn(w http.ResponseWriter, r *http.Request, t loginTarget, rec awsSignInPending, now time.Time) {

@@ -101,6 +101,36 @@ func TestLineBuf_EmptyFeedStartsAtItsTotal(t *testing.T) {
 	}
 }
 
+// A restart queued and then dropped unsent, as the final row replaces what was buffered from the live output, still
+// opens what the row feeds; one already sent is not said again; and a cursor the row's capture issued needs none.
+func TestLineBuf_ARewindKeepsAnUnsentRestart(t *testing.T) {
+	now := time.Now()
+	b := lineBuf{gen: 2, restarts: true}
+	b.feed(0, []byte("new\n"), now, true, "trimmed")
+	b.rewind(false, 0)
+	b.feed(0, []byte("new\nlast\n"), now, false, "trimmed")
+	if len(b.items) != 3 || b.items[0].reason != "restarted" || b.items[1].text != "new\n" || !b.gaps {
+		t.Fatalf("after the rewind: %+v, gaps %v; want a restarted gap, then the row's lines", b.items, b.gaps)
+	}
+
+	for _, it := range b.items {
+		b.released(it)
+	}
+	b.items = nil
+	b.rewind(false, 0)
+	b.feed(b.next, []byte("more\n"), now, false, "trimmed")
+	if len(b.items) != 1 || b.items[0].text != "more\n" || !b.gaps {
+		t.Fatalf("after a sent restart: %+v, gaps %v; want only the new line of a stream with a gap", b.items, b.gaps)
+	}
+
+	c := lineBuf{gen: 2, restarts: true}
+	c.rewind(true, 4)
+	c.feed(4, []byte("last\n"), now, false, "trimmed")
+	if len(c.items) != 1 || c.items[0].text != "last\n" || c.gaps {
+		t.Fatalf("a resumed cursor: %+v, gaps %v; want only the line after it", c.items, c.gaps)
+	}
+}
+
 // outputTexts checks the queued items are contiguous output events and returns their texts.
 func outputTexts(t *testing.T, b *lineBuf, from int64) []string {
 	t.Helper()

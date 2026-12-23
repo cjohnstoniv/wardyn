@@ -255,14 +255,6 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 	}
 	cfg.RunToken = id.Token
 	s.recordRevivedSecretFacts(ctx, run, cfg, id.JTI)
-	cfgJSON, rerr := encodeRevivedConfig(ctx, cfg) // loaded as the new proxy will load it, before the claim
-	if rerr != nil {
-		return reviveResult{}, rerr
-	}
-	storedJSON, rerr := revivedStoredConfig(ctx, run, cfg, corpus, adoGate, cfgJSON)
-	if rerr != nil {
-		return reviveResult{}, rerr
-	}
 
 	// A slow first pull of the proxy image belongs BEFORE
 	// the claim below, never after — the claim is what makes a watcher sweep
@@ -271,6 +263,14 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 	// docker create+start, not an image pull.
 	if err := rv.EnsureProxyImage(ctx); err != nil {
 		return reviveResult{}, reviveRefused(http.StatusBadGateway, reasonRevivePullImageFailed, loggedMsg(ctx, "pull the proxy image", err))
+	}
+	cfgJSON, rerr := s.encodeReseededConfig(ctx, run, cfg, actorType, actor)
+	if rerr != nil {
+		return reviveResult{}, rerr
+	}
+	storedJSON, rerr := revivedStoredConfig(ctx, run, cfg, corpus, adoGate, cfgJSON)
+	if rerr != nil {
+		return reviveResult{}, rerr
 	}
 
 	// The claim comes BEFORE the new proxy starts: once the run is no longer

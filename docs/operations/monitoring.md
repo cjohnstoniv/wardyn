@@ -102,7 +102,7 @@
 |---|---|
 | An encrypted connection to a model host that Wardyn did not open | `opaque_tunnels`: tunnels, not calls, counted whether or not content inspection is on |
 | A Chat Completions stream without `stream_options.include_usage` (Wardyn does not rewrite the request) | uncounted, `stream_without_usage` |
-| A stream cut before its final usage | partial, `stream_cut` |
+| A stream cut before its final usage | partial, `stream_cut`, with the figures that had arrived; uncounted, `stream_cut`, when none had |
 | An answer whose `usage` is missing, for example from a gateway that omits it | uncounted, `no_usage` |
 | A brokered model call (the `/wardyn/llm/*` route or an Azure Foundry gate) to a path no parser reads, such as a gateway's own inference route | uncounted, `unknown_shape`, with its route in `uncounted_url_templates` (at most 20 per model line, the rest under `other`) |
 | A body over 8 MiB, one that does not parse, or a coding Wardyn cannot decode | uncounted, `body_oversize`, `parse_error`, `undecodable` |
@@ -266,7 +266,7 @@ Each run records the CPU time and the peak memory its sandbox used, on the run (
 - **Definitions:** CPU is cumulative CPU seconds. Memory is the peak working set, usage minus inactive file cache, which is cAdvisor's and the metrics API's definition.
 - **Sources** (`source`, derived by Wardyn, never reported by a runner):
   - `cgroup`: an exact CPU counter per container, from the Docker stats API. The peak is the highest complete reading.
-  - `metrics_api`: Kubernetes. CPU is integrated from the metrics API's average rate over each window, so a burst shorter than the window is averaged in and a missed window adds at most twice the window. The peak is sampled.
+  - `metrics_api`: Kubernetes. CPU is integrated from the metrics API's average rate over each window, so a burst shorter than the window is averaged in. After a missed window the next reading adds at most twice the window, or 60 seconds when the window is shorter than 30; a container's first reading adds at most one window. The peak is sampled.
   - `runner`: a remote runner's own report, which a person's own machine can misstate. It is shown and counted, never used to gate or bill.
   - `reserved`: what a macOS VM run **held**, not what it used: its virtual CPUs times its running time, and its configured memory. Treat it as a ceiling, and leave it out of a usage dashboard with `source!="reserved"`.
   - A macOS VM run has no reading until its runner reports one, and counts as unmeasured.

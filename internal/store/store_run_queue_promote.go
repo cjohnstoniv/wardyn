@@ -487,6 +487,13 @@ func (s PG) ExpiredQueueEntries(ctx context.Context, now time.Time, limit int) (
 		[]any{now, limit}, func(row pgx.Row) (RunQueueEntry, error) { return scanRunQueueEntry(row) })
 }
 
+// DueScheduledQueueEntries are the waiting runs booked to start at or before now, earliest start first.
+func (s PG) DueScheduledQueueEntries(ctx context.Context, now time.Time, limit int) ([]RunQueueEntry, error) {
+	return collect(ctx, s.Pool, "list", "due scheduled run queue entries",
+		`SELECT `+runQueueCols+` FROM run_queue WHERE start_at <= $1 ORDER BY start_at, run_id LIMIT $2`,
+		[]any{now, limit}, func(row pgx.Row) (RunQueueEntry, error) { return scanRunQueueEntry(row) })
+}
+
 // QueuePoolIDs are the pools that have waiting runs: the sweep's and a kick's work list.
 func (s PG) QueuePoolIDs(ctx context.Context) ([]uuid.UUID, error) {
 	return collect(ctx, s.Pool, "list", "pools with waiting runs",

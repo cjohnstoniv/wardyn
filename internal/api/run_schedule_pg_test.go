@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/runnerpool"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -216,6 +218,35 @@ func TestPG_ScheduledRunEndsAtItsStartOnceTheSwitchIsOff(t *testing.T) {
 	i := slices.IndexFunc(listed, func(r types.AgentRun) bool { return r.ID == out.ID })
 	if i < 0 || listed[i].State != types.RunFailed || listed[i].StatusDetail != statusDetailQueuePrefix+reason || listed[i].Queue != nil {
 		t.Fatalf("the person's run list = %+v; want the booked run FAILED %s with no queue", listed, reason)
+	}
+}
+
+// A full pool does not put that end off: the sweep ends the booked run at its time, past its deadline too, and leaves
+// one whose time has not come and a waiting run that was never booked.
+func TestPG_ScheduledRunEndsInAFullPoolOnceTheSwitchIsOff(t *testing.T) {
+	e := newQueueEnv(t)
+	t.Setenv(envScheduledRuns, "1")
+	pool := e.cappedPool("Night", 1)
+	e.occupy(pool)
+	out, late := e.queuedLaunch(nil, pool, scheduleAt(time.Hour)), e.queuedLaunch(nil, pool, scheduleAt(time.Hour))
+	ahead, waiting := e.queuedLaunch(nil, pool, scheduleAt(time.Hour)), e.queuedLaunch(nil, pool, "")
+	t.Setenv(envScheduledRuns, "")
+	e.due(out.ID)
+	e.due(late.ID)
+	e.exec(`UPDATE run_queue SET deadline_at = now() - interval '1 second' WHERE run_id = $1`, late.ID)
+	e.sweep()
+	for name, id := range map[string]uuid.UUID{"due": out.ID, "due and past its deadline": late.ID} {
+		if r := e.run(id); r.State != types.RunFailed || r.StatusDetail != statusDetailQueuePrefix+string(types.RunEndScheduledRunsOff) || e.queueRows(id) != 0 {
+			t.Errorf("%s: %s %q, %d queue rows; want FAILED %s and none", name, r.State, r.StatusDetail, e.queueRows(id), types.RunEndScheduledRunsOff)
+		}
+		if n := len(e.audits(id, "run.queue.start")); n != 1 {
+			t.Errorf("%s: %d run.queue.start rows, want 1", name, n)
+		}
+	}
+	for name, id := range map[string]uuid.UUID{"booked for later": ahead.ID, "never booked": waiting.ID} {
+		if r := e.run(id); r.State != types.RunQueued {
+			t.Errorf("%s: %s, want QUEUED", name, r.State)
+		}
 	}
 }
 

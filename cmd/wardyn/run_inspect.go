@@ -64,12 +64,16 @@ func runGetCmd(client clientFn) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if getJSON {
+				detail, err := client().GetRunDetail(cmd.Context(), id)
+				if err != nil {
+					return err
+				}
+				return emitJSON(cmd.OutOrStdout(), detail)
+			}
 			run, err := client().GetRun(cmd.Context(), id)
 			if err != nil {
 				return err
-			}
-			if getJSON {
-				return emitJSON(cmd.OutOrStdout(), run)
 			}
 			tw := newTab(cmd.OutOrStdout())
 			fmt.Fprintln(tw, "ID\tAGENT\tREPO\tCC\tSTATE\tIMAGE\tCREATED")

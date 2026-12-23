@@ -4,7 +4,9 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -309,5 +311,41 @@ func TestRunGetCmd_PrintsTheVMBoundary(t *testing.T) {
 				t.Errorf("run get printed a boundary line for a container run:\n%s", out)
 			}
 		})
+	}
+}
+
+// `run get --json` prints the read's whole answer: an adopted run's pod and the run's sync rules are beside the run
+// in it, not part of the run.
+func TestRunGetCmd_JSONIsTheWholeAnswer(t *testing.T) {
+	runID := uuid.New()
+	for _, adoption := range []string{
+		`{"namespace":"build","state":"waiting"}`,
+		`{"namespace":"build","state":"bound","pod":"job-1"}`,
+		`{"namespace":"build","state":"refused","refusal":"the pod has no ticket"}`,
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprintf(w, `{"id":%q,"state":"PENDING","adoption":%s,"agents":[{"agent":"claude-code"}],"sync":{"deny":["*.pem"]}}`, runID, adoption)
+		}))
+		out := &strings.Builder{}
+		root := rootCmd()
+		root.SetArgs([]string{"run", "get", runID.String(), "--json", "--url", srv.URL, "--token", "tok"})
+		root.SetOut(out)
+		root.SetErr(&strings.Builder{})
+		err := root.Execute()
+		srv.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(out.String()), &got); err != nil {
+			t.Fatalf("%v:\n%s", err, out)
+		}
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, got["adoption"]); err != nil || compact.String() != adoption {
+			t.Errorf("adoption = %s (%v), want %s", compact.String(), err, adoption)
+		}
+		if got["agents"] == nil || got["sync"] == nil || got["id"] == nil {
+			t.Errorf("the answer lost a field:\n%s", out)
+		}
 	}
 }
