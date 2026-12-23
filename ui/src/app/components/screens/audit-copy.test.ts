@@ -281,6 +281,12 @@ describe("audit rows are worded by what they recorded", () => {
     expect(describeTabAction(ev("run.exec", "", { outcome: outcome as AuditEvent["outcome"], data: { reason } }))).toBe(sentence);
   });
 
+  it("a failed stop after a failed start says the sandbox may still be running", () => {
+    const row = ev("run.exec", "wardyn-sbx-1", { outcome: "failure", data: { sandbox_ref: "wardyn-sbx-1", teardown_error: "Stop sandbox" } });
+    expect(describeTabAction(row)).toBe("Could not confirm the sandbox stopped");
+    expect(inboundDetail(row)).toBe("Stop sandbox · The sandbox may still be running.");
+  });
+
   it("shows a failed step's recorded error, or else its exit code", () => {
     expect(inboundDetail(ev("run.exec", "", { outcome: "failure", data: { error: "Start agent exec", exit_code: 3 } }))).toBe("Start agent exec");
     expect(inboundDetail(ev("run.exec", "", { outcome: "failure", data: { exit_code: 3 } }))).toBe("exit code 3");

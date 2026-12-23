@@ -211,6 +211,8 @@ function runStepWords(e: AuditEvent): string | undefined {
   if (e.action !== "run.exec") return undefined;
   const step = EXEC_STEP[String(e.data?.reason)];
   if (!isFailedRunStep(e)) return step?.done;
+  // The stop that follows a failed step writes a row of its own when it fails too (teardownOrAudit).
+  if (e.data?.teardown_error) return "Could not confirm the sandbox stopped";
   return step?.failed ?? "Could not start or track the agent task";
 }
 
@@ -356,8 +358,9 @@ export function inboundDetail(e: AuditEvent, withRun = false): string | null {
   if (isFailedRecordingWrite(e)) return typeof e.data?.reason === "string" && e.data.reason ? `reason: ${e.data.reason}` : null;
   if (isFailedRunStep(e)) {
     const code = typeof e.data?.exit_code === "number" ? `exit code ${e.data.exit_code}` : "";
-    const recorded = typeof e.data?.error === "string" && e.data.error ? e.data.error : code;
-    const advice = e.action === "run.exec" && e.data?.reason === "agent_start" ? "Check what the run did before starting it again." : "";
+    const stop = typeof e.data?.teardown_error === "string" ? e.data.teardown_error : "";
+    const recorded = typeof e.data?.error === "string" && e.data.error ? e.data.error : stop || code;
+    const advice = e.action === "run.exec" && e.data?.reason === "agent_start" ? "Check what the run did before starting it again." : stop ? "The sandbox may still be running." : "";
     return [recorded, advice].filter(Boolean).join(" · ") || null;
   }
   if (!isInbound(e)) return null;
