@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -72,8 +73,9 @@ func TestRunLocalFolder_Replay(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(run)
 			}))
 			defer srv.Close()
+			dir := t.TempDir()
 			args := []string{"run", "--url", srv.URL, "--token", "t", "--agent", "claude-code", "--task", "t",
-				"--local-folder", t.TempDir(), "--idempotency-key", "build42"}
+				"--local-folder", dir, "--local-folder-remote-dir", "/home/agent/my project", "--idempotency-key", "build42"}
 			if tc.wait {
 				args = append(args, "--wait")
 			}
@@ -87,6 +89,9 @@ func TestRunLocalFolder_Replay(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), "could not be confirmed") {
 					t.Fatalf("err = %v, want the first sync said unconfirmed", err)
 				}
+				if want := syncCommand(id, dir, "/home/agent/my project"); !strings.HasSuffix(err.Error(), want) {
+					t.Errorf("err = %v, want it to end with %q", err, want)
+				}
 				return
 			}
 			var ee *exitError
@@ -94,5 +99,21 @@ func TestRunLocalFolder_Replay(t *testing.T) {
 				t.Fatalf("err = %v, want exit code %d; stderr:\n%s", err, tc.code, stderr.String())
 			}
 		})
+	}
+}
+
+func TestSyncCommandKeepsTheDestination(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX quoting")
+	}
+	id := uuid.MustParse("6f1c1f0e-0000-4000-8000-000000000001")
+	for want, args := range map[string][2]string{
+		"wardyn sync " + id.String() + " ./work":                                       {"./work", ""},
+		"wardyn sync " + id.String() + " './my work' --remote-dir /home/agent/project": {"./my work", "/home/agent/project"},
+		"wardyn sync " + id.String() + ` './it'\''s' --remote-dir '/home/agent/a b'`:   {"./it's", "/home/agent/a b"},
+	} {
+		if got := syncCommand(id, args[0], args[1]); got != want {
+			t.Errorf("syncCommand(%q) = %s, want %s", args, got, want)
+		}
 	}
 }

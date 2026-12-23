@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -808,7 +809,7 @@ func seedLocalFolder(cmd *cobra.Command, c *sdk.Client, id uuid.UUID, replayed b
 	}
 	errW := cmd.ErrOrStderr()
 	if replayed {
-		return replayedFolder(cmd.Context(), errW, c, id, dir)
+		return replayedFolder(cmd.Context(), errW, c, id, dir, remoteDir)
 	}
 	fmt.Fprintf(errW, "waiting for run %s's sandbox to seed %s into it\n", id, dir)
 	deadline := time.Now().Add(timeout)
@@ -820,9 +821,9 @@ func seedLocalFolder(cmd *cobra.Command, c *sdk.Client, id uuid.UUID, replayed b
 		case run.State == types.RunRunning:
 			err := runSync(cmd, c, id.String(), dir, syncFlags{remoteDir: remoteDir, maxPullBytes: foldersync.DefaultMaxPullBytes, maxPullDeletes: 20})
 			if err != nil {
-				return fmt.Errorf("%w\nthe agent of run %s is held for this folder: seed it with 'wardyn sync %s %s' before the run's seed wait ends", err, id, id, dir)
+				return fmt.Errorf("%w\nthe agent of run %s is held for this folder: before the run's seed wait ends, seed it with: %s", err, id, syncCommand(id, dir, remoteDir))
 			}
-			fmt.Fprintf(errW, "seeded %s; the agent of run %s starts now. Keep it in step with 'wardyn sync %s %s --watch'\n", dir, id, id, dir)
+			fmt.Fprintf(errW, "seeded %s; the agent of run %s starts now. Keep it in step with: %s --watch\n", dir, id, syncCommand(id, dir, remoteDir))
 			return nil
 		case run.State.IsTerminal():
 			return &exitError{code: 1, err: fmt.Errorf("run %s ended %s before its folder was seeded", id, run.State)}
@@ -841,7 +842,7 @@ func seedLocalFolder(cmd *cobra.Command, c *sdk.Client, id uuid.UUID, replayed b
 // outcome is the answer, and for one whose first sync is on the audit trail. The run read does not serve that sync's
 // state and its audit row can land late, so a live run without the row may be synced already or have another attempt
 // syncing it: neither the run nor the folder is touched.
-func replayedFolder(ctx context.Context, errW io.Writer, c *sdk.Client, id uuid.UUID, dir string) error {
+func replayedFolder(ctx context.Context, errW io.Writer, c *sdk.Client, id uuid.UUID, dir, remoteDir string) error {
 	run, err := c.GetRun(ctx, id)
 	if err != nil {
 		return err
@@ -854,9 +855,26 @@ func replayedFolder(ctx context.Context, errW io.Writer, c *sdk.Client, id uuid.
 		fmt.Fprintf(errW, "run %s's folder already had its first sync, so %s was not synced again\n", id, dir)
 		return nil
 	}
-	msg := fmt.Errorf("run %s was started by an earlier attempt and the first sync of its folder could not be confirmed, so %s was not synced; if the run still waits for it, use 'wardyn sync %s %s'", id, dir, id, dir)
+	msg := fmt.Errorf("run %s was started by an earlier attempt and the first sync of its folder could not be confirmed, so %s was not synced; if the run still waits for it, use: %s", id, dir, syncCommand(id, dir, remoteDir))
 	if err != nil {
 		return fmt.Errorf("%w (reading the run's audit rows: %w)", msg, err)
 	}
 	return msg
+}
+
+// syncCommand is the wardyn sync line that seeds id's folder from dir, for the person's own shell.
+func syncCommand(id uuid.UUID, dir, remoteDir string) string {
+	line := "wardyn sync " + id.String() + " " + localWord(dir)
+	if remoteDir != "" {
+		line += " --remote-dir " + localWord(remoteDir)
+	}
+	return line
+}
+
+// localWord quotes w for this computer's shell unless it is a plain word.
+func localWord(w string) string {
+	if runtime.GOOS == "windows" && !plainShellWord.MatchString(w) {
+		return windowsArgQuote(w)
+	}
+	return remoteWord(w)
 }

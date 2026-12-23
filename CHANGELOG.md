@@ -40,6 +40,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A scheduled run whose time comes while scheduled runs are off now always ends with that reason, also when its pool is full.
 - A run's changed files are read from its primary repository when several are cloned or a target folder is named.
 - `wardyn run --local-folder` with a repeated `--idempotency-key` now returns the first run's outcome and never syncs the folder twice. When a live run's first sync cannot be confirmed, it stops and names the `wardyn sync` command to run.
+- The `wardyn sync` commands that `wardyn run --local-folder` prints now include the directory from `--local-folder-remote-dir`, and quote paths that hold spaces.
 - `wardyn run get --json` now prints everything the server answers, including adoption, agents and sync rules. The Go client gains `GetRunDetail`.
 - `wardyn run` now refuses `--input` with `--idempotency-key` before it uploads anything.
 - `wardyn runner install` now finishes a setup that stopped part way or whose runner never connected, with the pool and default first asked for, and `wardyn runner upgrade` says to run it. Before, it could answer that there was nothing to do.
