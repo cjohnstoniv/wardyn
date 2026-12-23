@@ -18,22 +18,23 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// A re-run that gets an earlier attempt's --local-folder run back answers that run's own outcome, and syncs the
-// folder only while the run still waits for its first sync.
+// A re-run that gets an earlier attempt's --local-folder run back answers that run's own outcome and never syncs the
+// folder: a live run whose first sync is not on the audit trail, as when that row is late, is refused.
 func TestRunLocalFolder_Replay(t *testing.T) {
 	for name, tc := range map[string]struct {
-		states   []types.RunState // one per read of the run; the last repeats
-		seeded   bool
-		wait     bool
-		code     int // the exit error's code, 0 for none
-		wantSync bool
+		states  []types.RunState // one per read of the run; the last repeats
+		seeded  bool
+		wait    bool
+		code    int // the exit error's code, 0 for none
+		refused bool
 	}{
-		"finished":            {states: []types.RunState{types.RunCompleted}, seeded: true, wait: true},
-		"finished, no wait":   {states: []types.RunState{types.RunCompleted}, seeded: true},
-		"killed":              {states: []types.RunState{types.RunKilled}, wait: true, code: 2},
-		"running, synced":     {states: []types.RunState{types.RunRunning, types.RunCompleted}, seeded: true, wait: true},
-		"paused, synced":      {states: []types.RunState{types.RunPaused}, seeded: true},
-		"running, not synced": {states: []types.RunState{types.RunRunning}, wantSync: true},
+		"finished":                       {states: []types.RunState{types.RunCompleted}, seeded: true, wait: true},
+		"finished, no wait":              {states: []types.RunState{types.RunCompleted}, seeded: true},
+		"killed":                         {states: []types.RunState{types.RunKilled}, wait: true, code: 2},
+		"running, synced":                {states: []types.RunState{types.RunRunning, types.RunCompleted}, seeded: true, wait: true},
+		"paused, synced":                 {states: []types.RunState{types.RunPaused}, seeded: true},
+		"running, only the hold visible": {states: []types.RunState{types.RunRunning}, wait: true, refused: true},
+		"still waiting to start":         {states: []types.RunState{types.RunPending}, refused: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
@@ -62,7 +63,10 @@ func TestRunLocalFolder_Replay(t *testing.T) {
 					_ = json.NewEncoder(w).Encode(rows)
 					return
 				default:
-					w.WriteHeader(http.StatusNotFound) // a sync finds no SSH gateway here, and fails
+					if r.URL.Path == "/healthz" {
+						t.Error("a sync was started: it asked for the SSH gateway")
+					}
+					w.WriteHeader(http.StatusNotFound)
 					return
 				}
 				_ = json.NewEncoder(w).Encode(run)
@@ -79,9 +83,9 @@ func TestRunLocalFolder_Replay(t *testing.T) {
 			root.SetOut(&strings.Builder{})
 			root.SetErr(&stderr)
 			err := root.Execute()
-			if tc.wantSync {
-				if err == nil || !strings.Contains(err.Error(), "is held for this folder") {
-					t.Fatalf("err = %v, want the sync tried (and failed against this server)", err)
+			if tc.refused {
+				if err == nil || !strings.Contains(err.Error(), "could not be confirmed") {
+					t.Fatalf("err = %v, want the first sync said unconfirmed", err)
 				}
 				return
 			}

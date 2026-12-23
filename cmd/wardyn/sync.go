@@ -800,31 +800,23 @@ func seedThenWait(cmd *cobra.Command, c *sdk.Client, run sdk.CreateRunResult, di
 // seedLocalFolder waits for the new run's sandbox, then runs one sync pass of
 // dir into it, which releases the held agent. On a failure the run stays held
 // until its seed wait ends, so the error names the command that seeds it. A
-// run without one has nothing to seed, and nor has a replayed one, a run an
-// earlier attempt created, once it has ended or its first sync has an outcome.
+// run without one has nothing to seed. A replayed run, one an earlier attempt
+// created, is never seeded here (replayedFolder).
 func seedLocalFolder(cmd *cobra.Command, c *sdk.Client, id uuid.UUID, replayed bool, dir, remoteDir string, timeout time.Duration) error {
 	if dir == "" {
 		return nil
 	}
 	errW := cmd.ErrOrStderr()
-	if !replayed {
-		fmt.Fprintf(errW, "waiting for run %s's sandbox to seed %s into it\n", id, dir)
+	if replayed {
+		return replayedFolder(cmd.Context(), errW, c, id, dir)
 	}
+	fmt.Fprintf(errW, "waiting for run %s's sandbox to seed %s into it\n", id, dir)
 	deadline := time.Now().Add(timeout)
 	for {
 		run, err := c.GetRun(cmd.Context(), id)
-		if err != nil {
-			return err
-		}
-		if replayed && (run.State == types.RunRunning || run.State == types.RunPaused) {
-			if settled, err := firstSyncSettled(cmd.Context(), c, id); err != nil {
-				return fmt.Errorf("run %s: could not tell whether its folder was already synced: %w", id, err)
-			} else if settled {
-				fmt.Fprintf(errW, "the first sync of run %s's folder is already settled, so %s was not synced again\n", id, dir)
-				return nil
-			}
-		}
 		switch {
+		case err != nil:
+			return err
 		case run.State == types.RunRunning:
 			err := runSync(cmd, c, id.String(), dir, syncFlags{remoteDir: remoteDir, maxPullBytes: foldersync.DefaultMaxPullBytes, maxPullDeletes: 20})
 			if err != nil {
@@ -832,8 +824,6 @@ func seedLocalFolder(cmd *cobra.Command, c *sdk.Client, id uuid.UUID, replayed b
 			}
 			fmt.Fprintf(errW, "seeded %s; the agent of run %s starts now. Keep it in step with 'wardyn sync %s %s --watch'\n", dir, id, id, dir)
 			return nil
-		case run.State.IsTerminal() && replayed:
-			return nil // the earlier attempt's run: its own outcome is the answer
 		case run.State.IsTerminal():
 			return &exitError{code: 1, err: fmt.Errorf("run %s ended %s before its folder was seeded", id, run.State)}
 		case time.Now().After(deadline):
@@ -847,9 +837,26 @@ func seedLocalFolder(cmd *cobra.Command, c *sdk.Client, id uuid.UUID, replayed b
 	}
 }
 
-// firstSyncSettled reports whether the run's local folder already had its first sync, landed or failed: the server
-// writes one run.seed row for it.
-func firstSyncSettled(ctx context.Context, c *sdk.Client, id uuid.UUID) (bool, error) {
+// replayedFolder is seedLocalFolder for a run an earlier attempt created: nil for one that has ended, whose own
+// outcome is the answer, and for one whose first sync is on the audit trail. The run read does not serve that sync's
+// state and its audit row can land late, so a live run without the row may be synced already or have another attempt
+// syncing it: neither the run nor the folder is touched.
+func replayedFolder(ctx context.Context, errW io.Writer, c *sdk.Client, id uuid.UUID, dir string) error {
+	run, err := c.GetRun(ctx, id)
+	if err != nil {
+		return err
+	}
+	if run.State.IsTerminal() {
+		return nil
+	}
 	events, _, err := c.AuditEventsPage(ctx, id, sdk.AuditFilter{ActionPrefix: "run.seed"})
-	return slices.ContainsFunc(events, func(e types.AuditEvent) bool { return e.Action == "run.seed" }), err
+	if err == nil && slices.ContainsFunc(events, func(e types.AuditEvent) bool { return e.Action == "run.seed" }) {
+		fmt.Fprintf(errW, "run %s's folder already had its first sync, so %s was not synced again\n", id, dir)
+		return nil
+	}
+	msg := fmt.Errorf("run %s was started by an earlier attempt and the first sync of its folder could not be confirmed, so %s was not synced; if the run still waits for it, use 'wardyn sync %s %s'", id, dir, id, dir)
+	if err != nil {
+		return fmt.Errorf("%w (reading the run's audit rows: %w)", msg, err)
+	}
+	return msg
 }
