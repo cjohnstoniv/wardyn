@@ -36,8 +36,8 @@ func (unreadableRecord) WorkloadHoldsRun(context.Context, string, string, uuid.U
 	return false, false, errors.New("connection refused")
 }
 
-func (unreadableRecord) DropWorkloadRunEndIfHeld(context.Context, string, string, uuid.UUID) (bool, error) {
-	return false, errors.New("connection refused")
+func (unreadableRecord) DropWorkloadRunEndIfHeld(context.Context, string, string, uuid.UUID) (bool, bool, error) {
+	return false, false, errors.New("connection refused")
 }
 
 // lostRecord is the store whose record of a workload's new run writes nothing and answers an error, as a

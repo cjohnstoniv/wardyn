@@ -197,9 +197,9 @@ func (p pgOver) DeleteWorkload(ctx context.Context, owner string, name string) (
 	return p.PG.DeleteWorkload(ctx, owner, name)
 }
 
-func (p pgOver) DropWorkloadRunEndIfHeld(ctx context.Context, owner string, name string, runID uuid.UUID) (bool, error) {
+func (p pgOver) DropWorkloadRunEndIfHeld(ctx context.Context, owner string, name string, runID uuid.UUID) (bool, bool, error) {
 	if o, ok := p.o.(interface {
-		DropWorkloadRunEndIfHeld(context.Context, string, string, uuid.UUID) (bool, error)
+		DropWorkloadRunEndIfHeld(context.Context, string, string, uuid.UUID) (bool, bool, error)
 	}); ok {
 		return o.DropWorkloadRunEndIfHeld(ctx, owner, name, runID)
 	}

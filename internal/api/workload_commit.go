@@ -103,16 +103,17 @@ func (s *Server) untakenWorkloadLaunch(r *http.Request, ws store.WorkloadStore, 
 // (untakenWorkloadLaunch). The read and the drop are one transaction under the workload's row lock
 // (store.WorkloadStore.DropWorkloadRunEndIfHeld), so a record that replaces the run meanwhile keeps the end
 // it owes. A run it holds keeps running and is owed nothing; one that cannot be read stays owed for the next
-// pass.
+// pass. e comes from the pass's list, which a record can outdate, so the run is ended only when that
+// transaction finds the end still due: one that waits on a queued replacement by now, or is settled, is left.
 func (s *Server) endOwedWorkloadRunUnlessHeld(ctx context.Context, ws store.WorkloadStore, e store.WorkloadRunEnd) {
 	hctx, cancel := context.WithTimeout(ctx, workloadHoldsReadTimeout)
-	held, err := ws.DropWorkloadRunEndIfHeld(hctx, e.Owner, e.Name, e.RunID)
+	_, due, err := ws.DropWorkloadRunEndIfHeld(hctx, e.Owner, e.Name, e.RunID)
 	cancel()
 	switch {
 	case err != nil:
 		slog.WarnContext(ctx, "wardynd: read whether a workload holds a run owed its end", slog.String("run_id", e.RunID.String()),
 			slog.String("workload", e.Owner+"/"+e.Name), slog.Any("err", err))
-	case !held:
+	case due:
 		s.endOwedWorkloadRun(ctx, e, types.ActorSystem, "wardynd")
 	}
 }

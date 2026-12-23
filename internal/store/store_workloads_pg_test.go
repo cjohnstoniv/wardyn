@@ -662,14 +662,14 @@ func TestPG_Workload_QueuedReplacementDefersTheEnd(t *testing.T) {
 		t.Fatalf("second queued replacement recorded = %v, %v; want %s, which never ran, handed back", prev, err, queued)
 	}
 	got := owed()
-	if e := got[running]; e.AfterRunID == nil || *e.AfterRunID != later {
-		t.Fatalf("running run's owed end = %+v, want it waiting on %s now", e, later)
+	if e := got[running]; e.AfterRunID == nil || *e.AfterRunID != later || e.Generation != 3 {
+		t.Fatalf("running run's owed end = %+v, want it waiting on %s now, at its generation 3", e, later)
 	}
 	if e := got[queued]; e.AfterRunID != nil || e.Reason != store.WorkloadEndReplaced {
 		t.Fatalf("the replaced queued run's owed end = %+v, want it owed at once", e)
 	}
 
-	refusal := store.WorkloadRefusal{Generation: 3, Reason: "capability_agent", At: time.Now().UTC()}
+	refusal := store.WorkloadRefusal{Generation: got[running].Generation, Reason: "capability_agent", At: time.Now().UTC()}
 	if ok, err := st.RestoreWorkloadRun(ctx, got[running], refusal); err != nil || !ok {
 		t.Fatalf("restore = %v, %v; want restored", ok, err)
 	}
@@ -835,6 +835,82 @@ func TestPG_Workload_ARunningReplacementWaitsForTheNext(t *testing.T) {
 	}
 	if e, ok := got[r1]; !ok || e.AfterRunID != nil {
 		t.Errorf("generation 1's owed end = %+v (owed %v), want it owed at once", e, ok)
+	}
+}
+
+// TestPG_Workload_AReplacementStillStartingHasNotTakenOver: generation 2 left its queue when generation 3 is
+// recorded. While it is PENDING or STARTING generation 1 still serves, so generation 2 ends and generation 1
+// waits on generation 3, at that generation. Generation 2 is kept instead once it took over, or when
+// generation 1 cannot serve until generation 3 runs: it ended, or it holds a slot in generation 3's pool.
+func TestPG_Workload_AReplacementStillStartingHasNotTakenOver(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	st := store.NewPG(pool)
+	x, y, z := orgPool(t, st, "X"), orgPool(t, st, "Y"), orgPool(t, st, "Z")
+	seed := func(t *testing.T, state types.RunState, in uuid.UUID) uuid.UUID {
+		r := newRun(state)
+		r.RunnerPoolID, r.RunnerPoolRevision, r.RunnerPoolSelection = &in, 1, types.RunnerPoolSelectedExplicit
+		return persistRun(t, t.Context(), pool, r).ID
+	}
+	const nothing, third = "", "third" // what an owed end waits on
+	// Generation 1 is in pool X and generation 2 in pool Y; each is in the state named when generation 3 is
+	// recorded. handedBack is whether generation 2 is returned to end now.
+	for name, c := range map[string]struct {
+		first, second, third types.RunState
+		thirdIn              uuid.UUID
+		handedBack           bool
+		firstAfter           string
+		firstGen             int64
+		secondAfter          string
+	}{
+		"pending":                                {types.RunRunning, types.RunPending, types.RunQueued, y, true, third, 3, nothing},
+		"starting":                               {types.RunRunning, types.RunStarting, types.RunQueued, y, true, third, 3, nothing},
+		"starting, third pool":                   {types.RunRunning, types.RunStarting, types.RunQueued, z, true, third, 3, nothing},
+		"starting, third did not wait":           {types.RunRunning, types.RunStarting, types.RunPending, y, true, nothing, 3, nothing},
+		"starting, first holds the third's slot": {types.RunRunning, types.RunStarting, types.RunQueued, x, false, nothing, 2, third},
+		"starting, first ended":                  {types.RunFailed, types.RunStarting, types.RunQueued, z, false, nothing, 2, third},
+		"starting, first ended, same pool":       {types.RunFailed, types.RunStarting, types.RunQueued, y, true, nothing, 2, nothing},
+		"running":                                {types.RunRunning, types.RunRunning, types.RunQueued, z, false, nothing, 2, third},
+		"running, same pool":                     {types.RunRunning, types.RunRunning, types.RunQueued, y, true, nothing, 2, nothing},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			r1, r2, r3 := seed(t, types.RunRunning, x), seed(t, types.RunQueued, y), seed(t, c.third, c.thirdIn)
+			w := mustPutWorkload(t, st, workloadPut("sub-a", "svc-"+r1.String(), "d1"))
+			record := func(gen int64, run uuid.UUID) *uuid.UUID {
+				t.Helper()
+				prev, err := st.SetWorkloadRun(ctx, w.ID, mustClaim(t, st, w.ID), gen, run)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return prev
+			}
+			record(1, r1)
+			mustPutWorkload(t, st, workloadPut("sub-a", w.Name, "d2"))
+			if prev := record(2, r2); prev != nil {
+				t.Fatalf("generation 2 recorded = %v, want no run handed back", prev)
+			}
+			if _, err := pool.Exec(ctx, `UPDATE agent_runs SET state = $2 WHERE id = $1`, r1, string(c.first)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `UPDATE agent_runs SET state = $2, admitted_at = now() WHERE id = $1`, r2, string(c.second)); err != nil {
+				t.Fatal(err)
+			}
+			mustPutWorkload(t, st, workloadPut("sub-a", w.Name, "d3"))
+			if prev := record(3, r3); (prev != nil) != c.handedBack || (prev != nil && *prev != r2) {
+				t.Errorf("generation 3 recorded = %v, want generation 2 handed back to end: %v", prev, c.handedBack)
+			}
+			got := owedEndsByRun(t, st)
+			check := func(what string, run uuid.UUID, after string, gen int64) {
+				t.Helper()
+				e, ok := got[run]
+				waits := e.AfterRunID != nil && *e.AfterRunID == r3
+				if !ok || (e.AfterRunID != nil) != (after == third) || waits != (after == third) || e.Generation != gen {
+					t.Errorf("%s's owed end = %+v (owed %v), want it to wait on %q at generation %d", what, e, ok, after, gen)
+				}
+			}
+			check("generation 1", r1, c.firstAfter, c.firstGen)
+			check("generation 2", r2, c.secondAfter, 3)
+		})
 	}
 }
 

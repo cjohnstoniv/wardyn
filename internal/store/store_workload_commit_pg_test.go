@@ -148,8 +148,9 @@ func owedEndsByRun(t *testing.T, st store.PG) map[uuid.UUID]store.WorkloadRunEnd
 
 // An owed end of a workload's current run that waits on nothing is what a record of unknown outcome leaves.
 // The next record that replaces that run owes its end afresh: when the replacement waits in its queue, the
-// end waits on it, never the stale end that would end the run while its replacement has not started. A
-// read-back of the replaced run then reads it as deferred.
+// end waits on it, never the stale end that would end the run while its replacement has not started. A sweep
+// that listed the stale end before that record is told the end is not due. A read-back of the replaced run
+// then reads it as deferred.
 func TestPG_Workload_ARecordReplacesAStaleOwedEndOfItsCurrentRun(t *testing.T) {
 	pool := runsPGPoolIsolated(t)
 	st := store.NewPG(pool)
@@ -163,9 +164,16 @@ func TestPG_Workload_ARecordReplacesAStaleOwedEndOfItsCurrentRun(t *testing.T) {
 	if err := st.OweWorkloadRunEnd(ctx, store.WorkloadRunEnd{RunID: running, Owner: "sub-a", Name: "svc", Generation: 1, Reason: store.WorkloadEndReplaced}); err != nil {
 		t.Fatal(err)
 	}
+	listed, _, err := st.ListDueWorkloadRunEnds(ctx, 0, nil, 10)
+	if err != nil || len(listed) != 1 || listed[0].RunID != running || listed[0].AfterRunID != nil {
+		t.Fatalf("due ends before the replacement = %+v (%v), want the running run's, waiting on nothing", listed, err)
+	}
 	mustPutWorkload(t, st, workloadPut("sub-a", "svc", "d2"))
 	if prev, err := st.SetWorkloadRun(ctx, w.ID, mustClaim(t, st, w.ID), 2, queued); err != nil || prev != nil {
 		t.Fatalf("queued replacement recorded = %v, %v; want no run handed back to end", prev, err)
+	}
+	if held, due, err := st.DropWorkloadRunEndIfHeld(ctx, listed[0].Owner, listed[0].Name, listed[0].RunID); err != nil || held || due {
+		t.Fatalf("the listed end after the replacement = held %v, due %v (%v); want neither", held, due, err)
 	}
 	if e, ok := owedEndsByRun(t, st)[running]; !ok || e.AfterRunID == nil || *e.AfterRunID != queued {
 		t.Fatalf("running run's owed end = %+v (%v), want it waiting on its queued replacement %s", e, ok, queued)
@@ -178,7 +186,8 @@ func TestPG_Workload_ARecordReplacesAStaleOwedEndOfItsCurrentRun(t *testing.T) {
 
 // The sweep's drop of a held run's owed end reads the workload under its row lock in the drop's own
 // transaction: a record still committing that replaces the run is waited for, and the run it let go keeps
-// its owed end. A held run's end that waits on nothing is dropped.
+// its owed end, still due. A held run's end that waits on nothing is dropped, and an end already settled is
+// not due.
 func TestPG_Workload_DropIfHeldWaitsForARecordStillCommitting(t *testing.T) {
 	pool := runsPGPoolIsolated(t)
 	st := store.NewPG(pool)
@@ -196,8 +205,8 @@ func TestPG_Workload_DropIfHeldWaitsForARecordStillCommitting(t *testing.T) {
 		}
 	}
 	owe()
-	if held, err := st.DropWorkloadRunEndIfHeld(ctx, "sub-a", "svc", run); err != nil || !held {
-		t.Fatalf("drop of the held run's end = %v (%v), want held", held, err)
+	if held, due, err := st.DropWorkloadRunEndIfHeld(ctx, "sub-a", "svc", run); err != nil || !held || due {
+		t.Fatalf("drop of the held run's end = held %v, due %v (%v); want held", held, due, err)
 	}
 	if _, ok := owedEndsByRun(t, st)[run]; ok {
 		t.Fatal("the held run is still owed its end after the drop")
@@ -217,13 +226,13 @@ func TestPG_Workload_DropIfHeldWaitsForARecordStillCommitting(t *testing.T) {
 		t.Fatal(err)
 	}
 	type answer struct {
-		held bool
-		err  error
+		held, due bool
+		err       error
 	}
 	got := make(chan answer, 1)
 	go func() {
-		held, err := st.DropWorkloadRunEndIfHeld(ctx, "sub-a", "svc", run)
-		got <- answer{held, err}
+		held, due, err := st.DropWorkloadRunEndIfHeld(ctx, "sub-a", "svc", run)
+		got <- answer{held, due, err}
 	}()
 	select {
 	case a := <-got:
@@ -235,14 +244,20 @@ func TestPG_Workload_DropIfHeldWaitsForARecordStillCommitting(t *testing.T) {
 	}
 	select {
 	case a := <-got:
-		if a.err != nil || a.held {
-			t.Fatalf("drop after the record committed = %+v, want not held", a)
+		if a.err != nil || a.held || !a.due {
+			t.Fatalf("drop after the record committed = %+v, want not held and due", a)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the drop did not answer once the record committed")
 	}
 	if _, ok := owedEndsByRun(t, st)[run]; !ok {
 		t.Fatal("the run the record let go lost its owed end")
+	}
+	if err := st.DropWorkloadRunEnd(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	if held, due, err := st.DropWorkloadRunEndIfHeld(ctx, "sub-a", "svc", run); err != nil || held || due {
+		t.Fatalf("an end already settled = held %v, due %v (%v); want neither", held, due, err)
 	}
 }
 

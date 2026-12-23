@@ -78,27 +78,27 @@ func (s PG) WorkloadHoldsRun(ctx context.Context, owner, name string, runID uuid
 }
 
 // DropWorkloadRunEndIfHeld drops runID's owed end, one that waits on no replacement, when owner's workload
-// name holds runID as its current run, and reports whether it does. The workload row stays locked FOR
-// SHARE until the drop commits, so a record that replaces the run (it locks the row FOR UPDATE and owes the
-// run its end) lands wholly before the read or wholly after the drop: the run is never left neither the
-// workload's current run nor owed its end.
-func (s PG) DropWorkloadRunEndIfHeld(ctx context.Context, owner, name string, runID uuid.UUID) (bool, error) {
-	held := false
-	err := s.inTx(ctx, func(q Querier) error {
+// name holds runID as its current run (held). When it does not, due is whether runID is still owed an end
+// that waits on nothing: false once the end was settled, or a later record made it wait on a queued
+// replacement, whatever the caller's list said. The caller ends runID only when due. The workload row stays
+// locked FOR SHARE until the drop commits, so a record that replaces the run (it locks the row FOR UPDATE and
+// owes the run its end) lands wholly before the read or wholly after the drop: the run is never left neither
+// the workload's current run nor owed its end. As in WorkloadHoldsRun, due is a second statement under the lock.
+func (s PG) DropWorkloadRunEndIfHeld(ctx context.Context, owner, name string, runID uuid.UUID) (held, due bool, err error) {
+	err = s.inTx(ctx, func(q Querier) error {
 		var cur *uuid.UUID
 		err := q.QueryRow(ctx, `SELECT current_run_id FROM workloads WHERE owner = $1 AND name = $2 FOR SHARE`, owner, name).Scan(&cur)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil || cur == nil || *cur != runID {
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		held = true
-		_, err = q.Exec(ctx, `DELETE FROM workload_run_ends WHERE run_id = $1 AND after_run_id IS NULL`, runID)
-		return err
+		if held = cur != nil && *cur == runID; held {
+			_, err = q.Exec(ctx, `DELETE FROM workload_run_ends WHERE run_id = $1 AND after_run_id IS NULL`, runID)
+			return err
+		}
+		return q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM workload_run_ends WHERE run_id = $1 AND after_run_id IS NULL)`, runID).Scan(&due)
 	})
 	if err != nil {
-		return false, fmt.Errorf("store: drop a held workload run's owed end: %w", err)
+		return false, false, fmt.Errorf("store: drop a held workload run's owed end: %w", err)
 	}
-	return held, nil
+	return held, due, nil
 }

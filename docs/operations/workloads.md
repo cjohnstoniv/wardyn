@@ -128,7 +128,7 @@ intent:
 
 - `?owner=` may name only the caller; any other owner is `400` `workload_invalid`.
 - `--dry-run` also prints `launch policy digest: <hex>` under each workload that is owed a launch. That is the digest `wardyn workload pin` takes.
-- The new run is created before the old one is ended. A queued replacement lets the old run serve until the new one runs, unless the old run holds the slot the new one needs.
+- The new run is created before the old one is ended. When a newer spec replaces a queued run that is not running yet, that run ends and the old one waits for the newer.
 - Each run a workload launches carries the SPIFFE ID `spiffe://<trust domain>/workload/<owner>/<name>/run/<run id>` for its life, so a gateway can admit every run of the workload by the ID up to and including `/run/` ([The claims a gateway receives](ai-gateway.md#the-claims-a-gateway-receives)). During a replacement, and longer while the replacement waits in its queue, it and the run it replaces both hold the prefix.
 - A refused launch is not an error: the answer is a `201` when the apply created the workload and a `200` otherwise. The spec is stored at its new generation, and the old run keeps running.
 - The answer carries `launch.state` `refused`, with the create path's own `reason` and sentence. The ceiling, a pool's limits and the unit walls all refuse here as they refuse `POST /runs`.
