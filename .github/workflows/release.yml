@@ -2124,7 +2124,12 @@ jobs:
             echo "not a release tag run, or a dry run: packaged dist/wardyn-${ver}.tgz, not pushing"
             exit 0
           fi
-          helm push "dist/wardyn-${ver}.tgz" oci://ghcr.io/cjohnstoniv/charts 2>&1 | tee push.log
+          # The registry can fail one upload; pushing the same package again is safe.
+          for try in 1 2 3; do
+            if helm push "dist/wardyn-${ver}.tgz" oci://ghcr.io/cjohnstoniv/charts 2>&1 | tee push.log; then break; fi
+            [ "$try" -lt 3 ] || { echo "::error::the chart upload failed 3 times"; exit 1; }
+            sleep $((try * 20))
+          done
           echo "digest=$(grep -oE 'sha256:[a-f0-9]{64}' push.log | head -1)" >> "$GITHUB_OUTPUT"
       - name: Sign the chart (keyless, by digest)
         if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
@@ -2147,7 +2152,11 @@ jobs:
             echo "not a release tag run, or a dry run: packaged dist/wardyn-runnerd-${ver}.tgz, not pushing"
             exit 0
           fi
-          helm push "dist/wardyn-runnerd-${ver}.tgz" oci://ghcr.io/cjohnstoniv/charts 2>&1 | tee push-runnerd.log
+          for try in 1 2 3; do
+            if helm push "dist/wardyn-runnerd-${ver}.tgz" oci://ghcr.io/cjohnstoniv/charts 2>&1 | tee push-runnerd.log; then break; fi
+            [ "$try" -lt 3 ] || { echo "::error::the chart upload failed 3 times"; exit 1; }
+            sleep $((try * 20))
+          done
           echo "digest=$(grep -oE 'sha256:[a-f0-9]{64}' push-runnerd.log | head -1)" >> "$GITHUB_OUTPUT"
       - name: Sign the runner chart (keyless, by digest)
         if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
