@@ -55,8 +55,6 @@ type clock struct{ t time.Time }
 
 func (c *clock) now() time.Time { c.t = c.t.Add(100 * time.Millisecond); return c.t }
 
-const upgrade = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
-
 // rfbHello is the server's half of an RFB handshake: the version, the one security type None and its
 // result, and ServerInit for a 1024x768 desktop named "wd".
 func rfbHello() []byte {
@@ -127,14 +125,11 @@ func playback(t *testing.T, r *RFBRecorder) RFBPlayback {
 	return pb
 }
 
-// serverStream is a sandbox side: a static file on a kept-alive connection, the upgrade, the RFB
-// handshake, a framebuffer update split across a continuation with a ping inside, a message with the
+// serverStream is a sandbox side: the RFB handshake, a framebuffer update split across a continuation with a ping inside, a message with the
 // desktop's clipboard between two bells, and a large update.
 func serverStream() []byte {
 	update := fbu(1, rawRect(1, 1, 9))
 	var b bytes.Buffer
-	b.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nvnc.html...")
-	b.WriteString(upgrade)
 	b.Write(wsFrame(true, 2, rfbHello(), nil))
 	b.Write(wsFrame(false, 2, update[:10], nil))
 	b.Write(wsFrame(true, 9, []byte("ping"), nil))
@@ -150,7 +145,7 @@ func TestRFBRecorderReplayGolden(t *testing.T) {
 	var docs [][]byte
 	for _, chunk := range []int{1, 1 << 20} {
 		c := &clock{t: time.Date(2026, 10, 20, 10, 0, 0, 0, time.UTC)}
-		r := NewRFBRecorder(c.now)
+		r := NewRFBFrameRecorder(c.now)
 		s := serverStream()
 		for len(s) > 0 {
 			n := min(chunk, len(s))
@@ -205,8 +200,7 @@ func TestRFBRecorderOmitsServerCutText(t *testing.T) {
 		rect(0, 0, -224), // LastRect
 	)
 	cut := cutText("hunter2", 7)
-	r := NewRFBRecorder(time.Now)
-	_, _ = r.Write([]byte(upgrade))
+	r := NewRFBFrameRecorder(time.Now)
 	for _, m := range [][]byte{rfbHello(), update, cat(bell, cut[:5]), cat(cut[5:], cutText("{\"secret\":1}", -12)), bell} {
 		_, _ = r.Write(wsFrame(true, 2, m, nil))
 	}
@@ -224,8 +218,7 @@ func TestRFBRecorderOmitsServerCutText(t *testing.T) {
 // TestRFBRecorderStopsOnAStreamItCannotFollow: an unknown server message stops the recording there,
 // so nothing it could not place (a clipboard among it) is kept.
 func TestRFBRecorderStopsOnAStreamItCannotFollow(t *testing.T) {
-	r := NewRFBRecorder(time.Now)
-	_, _ = r.Write([]byte(upgrade))
+	r := NewRFBFrameRecorder(time.Now)
 	_, _ = r.Write(wsFrame(true, 2, rfbHello(), nil))
 	_, _ = r.Write(wsFrame(true, 2, cat([]byte{99}, cutText("hunter2", 7)), nil))
 	_, _ = r.Write(wsFrame(true, 2, bell, nil))
@@ -235,24 +228,10 @@ func TestRFBRecorderStopsOnAStreamItCannotFollow(t *testing.T) {
 	}
 }
 
-// TestRFBRecorderFindsAnUpgradeAfterAChunkedBody: on a reused connection, an upgrade that follows a
-// body of unknown length is still recorded.
-func TestRFBRecorderFindsAnUpgradeAfterAChunkedBody(t *testing.T) {
-	r := NewRFBRecorder(time.Now)
-	_, _ = r.Write([]byte("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n"))
-	_, _ = r.Write([]byte(upgrade[:6]))
-	_, _ = r.Write([]byte(upgrade[6:]))
-	_, _ = r.Write(wsFrame(true, 2, rfbHello(), nil))
-	if pb := playback(t, r); !bytes.Equal(kept(t, pb), rfbHello()) {
-		t.Fatalf("the upgrade after a chunked body was not recorded: %d frames", len(pb.Frames))
-	}
-}
-
 // TestRFBRecorderPauseGap: while paused no frame is kept, and the gap names its start, end and reason.
 func TestRFBRecorderPauseGap(t *testing.T) {
 	c := &clock{t: time.Date(2026, 10, 20, 10, 0, 0, 0, time.UTC)}
-	r := NewRFBRecorder(c.now)
-	_, _ = r.Write([]byte(upgrade))
+	r := NewRFBFrameRecorder(c.now)
 	_, _ = r.Write(wsFrame(true, 2, rfbHello(), nil))
 	if !r.Pause("you took over to sign in") || r.Pause("again") {
 		t.Fatal("Pause should report true once")
@@ -275,8 +254,7 @@ func TestRFBRecorderPauseGap(t *testing.T) {
 func pausedRecorder(t *testing.T) *RFBRecorder {
 	t.Helper()
 	c := &clock{t: time.Date(2026, 10, 20, 10, 0, 0, 0, time.UTC)}
-	r := NewRFBRecorder(c.now)
-	_, _ = r.Write([]byte(upgrade))
+	r := NewRFBFrameRecorder(c.now)
 	_, _ = r.Write(wsFrame(true, 2, rfbHello(), nil))
 	if !r.Pause("takeover") {
 		t.Fatal("Pause")
@@ -334,8 +312,7 @@ func TestRFBRecorderPauseFieldStraddlesResume(t *testing.T) {
 
 // TestRFBRecorderTruncates: past MaxRFBBytes the head is kept and the playback says it was cut.
 func TestRFBRecorderTruncates(t *testing.T) {
-	r := NewRFBRecorder(time.Now)
-	_, _ = r.Write([]byte(upgrade))
+	r := NewRFBFrameRecorder(time.Now)
 	_, _ = r.Write(wsFrame(true, 2, rfbHello(), nil))
 	big := fbu(1, rawRect(512, 512, 1))
 	for range MaxRFBBytes/len(big) + 2 {
@@ -347,27 +324,35 @@ func TestRFBRecorderTruncates(t *testing.T) {
 	}
 }
 
-// TestReadSideConnNeverRecordsKeystrokes: the browser writes RFB KeyEvents (and a ClientCutText)
+// TestRFBRecorderStopsPastTheLimitWithNothingKept: past MaxRFBBytes with no head to keep, the recording stops.
+func TestRFBRecorderStopsPastTheLimitWithNothingKept(t *testing.T) {
+	r := NewRFBFrameRecorder(time.Now)
+	_, _ = r.Write(wsFrame(true, 2, cat(rfbHello(), make([]byte, MaxRFBBytes)), nil))
+	if pb := playback(t, r); pb.StoppedMS == 0 || len(pb.Frames) != 0 {
+		t.Fatalf("stopped at %d ms with %d frames, want a stop and none", pb.StoppedMS, len(pb.Frames))
+	}
+}
+
+// TestReadSideNeverRecordsKeystrokes: the browser writes RFB KeyEvents (and a ClientCutText)
 // through the relayed connection; the recorder is given only what the sandbox sent. A recorder fed the
 // written side as well fails this test.
-func TestReadSideConnNeverRecordsKeystrokes(t *testing.T) {
+func TestReadSideNeverRecordsKeystrokes(t *testing.T) {
 	sandbox, relay := net.Pipe()
-	r := NewRFBRecorder(time.Now)
+	r := NewRFBFrameRecorder(time.Now)
 	closed := make(chan struct{})
-	conn := ReadSideConn(relay, r, func() { close(closed) })
+	conn := ReadSide(relay, r, func() { close(closed) })
 
 	key := []byte{4, 1, 0, 0, 0, 0, 0, 0x61} // KeyEvent down 'a'
 	cut := append([]byte{6, 0, 0, 0, 0, 0, 0, 9}, []byte("hunter2!!")...)
 	mask := []byte{1, 2, 3, 4}
 	hello := wsFrame(true, 2, rfbHello(), nil)
 	go func() {
-		_, _ = sandbox.Write([]byte(upgrade))
 		_, _ = sandbox.Write(hello)
 		_, _ = io.Copy(io.Discard, sandbox) // the sandbox reads what the browser typed
 	}()
 	buf := make([]byte, 4096)
 	got := 0
-	for got < len(upgrade)+len(hello) {
+	for got < len(hello) {
 		n, err := conn.Read(buf)
 		if err != nil {
 			t.Fatal(err)
@@ -385,8 +370,8 @@ func TestReadSideConnNeverRecordsKeystrokes(t *testing.T) {
 	r.mu.Lock()
 	seen := r.seen
 	r.mu.Unlock()
-	if seen != int64(len(upgrade)+len(hello)) || len(pb.Frames) != 1 || bytes.Contains(kept(t, pb), []byte("hunter2")) {
-		t.Fatalf("the browser's side reached the recorder: it was given %d bytes, the sandbox sent %d", seen, len(upgrade)+len(hello))
+	if seen != int64(len(hello)) || len(pb.Frames) != 1 || bytes.Contains(kept(t, pb), []byte("hunter2")) {
+		t.Fatalf("the browser's side reached the recorder: it was given %d bytes, the sandbox sent %d", seen, len(hello))
 	}
 }
 
@@ -408,8 +393,7 @@ func decodes(kept []byte) int {
 // updates and everything between, so what is kept still decodes from the handshake to the end.
 func TestRFBRecorderResumedMidMessageDecodesEndToEnd(t *testing.T) {
 	c := &clock{t: time.Date(2026, 10, 20, 10, 0, 0, 0, time.UTC)}
-	r := NewRFBRecorder(c.now)
-	_, _ = r.Write([]byte(upgrade))
+	r := NewRFBFrameRecorder(c.now)
 	_, _ = r.Write(wsFrame(true, 2, rfbHello(), nil))
 	_, _ = r.Write(wsFrame(true, 2, fbu(1, append(rect(3, 1, 0), "beforepause!"...)), nil))
 	straddlesPause := fbu(1, append(rect(3, 1, 0), "headtailhalf"...))
@@ -522,7 +506,6 @@ func TestRFBRecorderMaskedStreamMatchesUnmasked(t *testing.T) {
 	update := fbu(1, rawRect(75, 3, 5))
 	build := func(masks [][]byte) []byte {
 		var b bytes.Buffer
-		b.WriteString(upgrade)
 		b.Write(wsFrame(true, 2, rfbHello(), masks[0]))
 		b.Write(wsFrame(false, 2, update[:9], masks[1]))
 		b.Write(wsFrame(true, 0, update[9:], masks[2]))
@@ -531,7 +514,7 @@ func TestRFBRecorderMaskedStreamMatchesUnmasked(t *testing.T) {
 	}
 	record := func(stream []byte, chunk int) []byte {
 		c := &clock{t: time.Unix(0, 0)}
-		r := NewRFBRecorder(c.now)
+		r := NewRFBFrameRecorder(c.now)
 		for len(stream) > 0 {
 			n := min(chunk, len(stream))
 			_, _ = r.Write(stream[:n])
@@ -556,21 +539,20 @@ func TestRFBRecorderMaskedStreamMatchesUnmasked(t *testing.T) {
 func TestRFBRecorderPlaybackIsTheMarshalOfItsFields(t *testing.T) {
 	stream := func() *RFBRecorder {
 		c := &clock{t: time.Now()}
-		r := NewRFBRecorder(c.now)
+		r := NewRFBFrameRecorder(c.now)
 		_, _ = r.Write(serverStream())
 		return r
 	}
 	stopped := pausedRecorder(t)
 	_, _ = stopped.Write(wsFrame(true, 2, bell, nil))
 	stopped.Stop(`Wardyn refused "frames":[<&>]`)
-	truncated := NewRFBRecorder(time.Now)
-	_, _ = truncated.Write([]byte(upgrade))
+	truncated := NewRFBFrameRecorder(time.Now)
 	_, _ = truncated.Write(wsFrame(true, 2, rfbHello(), nil))
 	big := fbu(1, rawRect(512, 512, 1))
 	for range MaxRFBBytes/len(big) + 2 {
 		_, _ = truncated.Write(wsFrame(true, 2, big, nil))
 	}
-	for name, r := range map[string]*RFBRecorder{"empty": NewRFBRecorder(time.Now), "stream": stream(),
+	for name, r := range map[string]*RFBRecorder{"empty": NewRFBFrameRecorder(time.Now), "stream": stream(),
 		"paused and stopped": stopped, "truncated": truncated} {
 		doc, _ := r.Playback() // asked once: an open gap's end is read from the clock
 		var pb RFBPlayback

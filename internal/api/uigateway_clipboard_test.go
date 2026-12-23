@@ -117,7 +117,9 @@ func rfbDesktopBackend(t *testing.T, extensionOffered chan<- string, pasted chan
 			return
 		}
 		defer conn.Close()
-		head := "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+		// A long header that quotes a status line: a recording of this desktop starts at its frames all the same.
+		head := "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nX-Note: " +
+			strings.Repeat("HTTP/1.1 101 ", 1600) + "\r\n"
 		if answerExtension {
 			head += "Sec-WebSocket-Extensions: permessage-deflate\r\n"
 		}

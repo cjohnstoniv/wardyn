@@ -54,30 +54,38 @@ type desktopPause struct {
 	holders []string // the id of every take over or sign-in still holding the gap open, the opener's included
 }
 
-// recordDesktopConn records conn's sandbox side when the run records screen_actions, the app is the
-// desktop and the organisation keeps recordings; any other connection is returned as it is. The
-// browser's side is never read (recording.ReadSideConn), so keystrokes are never recorded. A run its
-// runner declined to record is still recorded here: this relay is Wardyn's, as for a console session.
-// closed, when set, runs once the recording is stored (watchDesktopApp's stop).
+// recordDesktopConn gives conn a recorder when the run records screen_actions, the app is the desktop and the
+// organisation keeps recordings; any other connection is returned as it is. The recorder is fed once the
+// connection is upgraded, with the bytes the relay's filter reads (uiFilterUpgrade), so no HTTP response before
+// them can put the two out of step. The browser's side is never read (recording.ReadSide), so keystrokes are
+// never recorded. A run its runner declined to record is still recorded here: this relay is Wardyn's, as for a
+// console session. closed, when set, runs once the recording is stored (watchDesktopApp's stop).
 func (s *Server) recordDesktopConn(run types.AgentRun, sess uiSession, conn net.Conn, closed func()) net.Conn {
 	if !s.recordsDesktopApp(run, sess) {
 		return conn
 	}
-	rec := recording.NewRFBRecorder(s.cfg.Now)
+	rec := recording.NewRFBFrameRecorder(s.cfg.Now)
 	stored := s.trackDesktopRecording(run, sess, rec)
-	return &recordedConn{Conn: recording.ReadSideConn(conn, rec, func() {
+	return &recordedConn{Conn: conn, rec: rec, closed: sync.OnceFunc(func() {
 		stored()
 		if closed != nil {
 			closed()
 		}
-	}), rec: rec}
+	})}
 }
 
-// recordedConn is a desktop app connection recordDesktopConn records, with its recorder, so the filter that
-// goes on at the connection's upgrade (uiFilterUpgrade) can stop that recording when it refuses the stream.
+// recordedConn is a desktop app connection recordDesktopConn records, with its recorder, which the connection's
+// upgrade feeds and whose recording its filter stops when it refuses the stream (uiFilterUpgrade).
 type recordedConn struct {
 	net.Conn
-	rec *recording.RFBRecorder
+	rec    *recording.RFBRecorder
+	closed func() // stores the recording, once
+}
+
+func (c *recordedConn) Close() error {
+	err := c.Conn.Close()
+	c.closed()
+	return err
 }
 
 type desktopConnKey struct{}
@@ -110,7 +118,7 @@ func desktopConnRecorder(r *http.Request) *recording.RFBRecorder {
 // words: a pixel format the replay cannot read (rfbfilter.PixelFormatError) or what else it refused
 // (rfbfilter.Refusal). The stored recording then says where it stopped and why, and its desktop.recording.write
 // row carries stopped_ms, rather than the frames just ending. A refusal before the relay has read RFB from the
-// desktop has no such words and stops it without a reason: that recording keeps no frame, so nothing is stored,
+// desktop has no such words and stops it without a reason: that recording keeps no frame, so no cast is stored,
 // unless the desktop sent its handshake ahead of the browser, as in one base64 text frame. rec is nil on a
 // connection that is not recorded.
 func stopRefusedRecording(rec *recording.RFBRecorder, err error) {
@@ -201,13 +209,19 @@ const (
 )
 
 // saveDesktopRecording stores a closed connection's recording and writes desktop.recording.write.
-// A connection that carried no RFB frames (a static file, or one that never upgraded) stores nothing.
+// A connection that carried no RFB frames (a static file, or one that never upgraded) stores nothing. One whose
+// recording stopped before its first frame stores nothing either, and its row says so as a failure.
 func (s *Server) saveDesktopRecording(ctx context.Context, run types.AgentRun, sess uiSession, session string, rec *recording.RFBRecorder) {
 	doc, had := rec.Playback()
+	key, stopped := recording.CastKey(run.ID.String(), session), rec.StoppedMS()
 	if !had {
+		if stopped > 0 {
+			slog.WarnContext(ctx, "wardynd: desktop recording stopped before its first frame", "run_id", run.ID, "session", session)
+			s.auditUISession(sess, "desktop.recording.write", key, "failure", map[string]any{"session": session, "key": key,
+				"stopped_ms": stopped, "error": "the recording stopped before its first frame, so none was stored"})
+		}
 		return
 	}
-	key := recording.CastKey(run.ID.String(), session)
 	saveCtx, cancel := context.WithTimeout(ctx, sessionRecordingSaveWait())
 	err := s.cfg.RecordingStore.SaveCastNamed(saveCtx, run.ID.String(), session, bytes.NewReader(doc))
 	cancel()
@@ -219,7 +233,7 @@ func (s *Server) saveDesktopRecording(ctx context.Context, run types.AgentRun, s
 	// A recorder that met a message it could not follow, or whose relay refused the stream (Stop), stopped
 	// keeping frames: the stored cast is shorter than the session, so the write row says where it ends rather
 	// than reading as complete.
-	if stopped := rec.StoppedMS(); stopped > 0 {
+	if stopped > 0 {
 		data["stopped_ms"] = stopped
 		slog.WarnContext(ctx, "wardynd: desktop recording stopped early",
 			"run_id", run.ID, "session", session, "stopped_ms", stopped, "stop_reason", rec.StopReason())
