@@ -4,6 +4,7 @@
 package foldersync
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -187,6 +188,9 @@ type State struct {
 	Files  map[string]FileSeen `json:"files"`
 	// GitSent is what --git last sent; --pull-commits brings back what came after it.
 	GitSent *GitSent `json:"git_sent,omitempty"`
+	// Kept is the conflict copies saved on the laptop, by the file each is a copy of: a retry does not
+	// fetch one again while both it and the sandbox's file are unchanged.
+	Kept map[string]KeptCopy `json:"kept,omitempty"`
 	// Recovered is the base name an unreadable record was moved aside to (LoadStateRecover): this
 	// state knows nothing, and a runner pass compares every file present on both sides.
 	Recovered string `json:"-"`
@@ -195,14 +199,59 @@ type State struct {
 type FileSeen struct {
 	Local  Side `json:"local"`
 	Remote Side `json:"remote"`
+	// Sent is set when the sandbox's copy is one this sync wrote there, so a laptop delete or rename may
+	// follow to it. A pulled file, and a record from before this field, is not: the sandbox keeps its copy.
+	Sent bool `json:"sent,omitempty"`
 }
 
-func StatePath(runID string) (string, error) {
+// KeptCopy is one conflict copy: the sandbox side it holds, and its laptop name and side.
+type KeptCopy struct {
+	Remote Side   `json:"remote"`
+	Name   string `json:"name"`
+	Local  Side   `json:"local"`
+}
+
+// StatePath is where the state of runID's sync of local with remote is kept: one file per pair of
+// directories, so a sync of a second pair does not drop what is known of the first.
+func StatePath(runID, local, remote string) (string, error) {
+	sum := sha256.Sum256([]byte(local + "\x00" + remote))
+	return statePath(runID + "-" + hex.EncodeToString(sum[:8]))
+}
+
+func statePath(name string) (string, error) {
 	home, err := StateRoot()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".local", "state", "wardyn", "sync", runID+".json"), nil
+	return filepath.Join(home, ".local", "state", "wardyn", "sync", name+".json"), nil
+}
+
+// AdoptState moves the state an earlier release kept under a run id alone to file, the pair's own name,
+// when file does not exist and the old state is for this pair. runIDs are the spellings it may be under. A
+// sync that found no state would send every file again, over what the sandbox changed since the last sync,
+// so a state that cannot be read or moved is an error.
+func AdoptState(file, local, remote string, runIDs ...string) error {
+	if _, err := os.Lstat(file); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for _, id := range runIDs {
+		old, err := statePath(id)
+		if err != nil {
+			return err
+		}
+		st, err := LoadState(old, local, remote)
+		if err != nil {
+			return err
+		}
+		if len(st.Files) == 0 && st.GitSent == nil {
+			continue // none under this name, or another pair's
+		}
+		if err := os.Rename(old, file); err != nil {
+			return fmt.Errorf("move the sync state to its new name: %w", err)
+		}
+		return nil
+	}
+	return nil
 }
 
 // StateRoot is the existing directory StatePath's directories are made under: the user's home.

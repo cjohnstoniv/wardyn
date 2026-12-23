@@ -6,7 +6,9 @@ package foldersync
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -47,6 +49,8 @@ type Report struct {
 	Renamed       []Rename `json:"renamed_in_sandbox"`
 	DeletedLocal  []string `json:"deleted_on_laptop"`
 	KeptIn        string   `json:"deleted_kept_in,omitempty"`
+	// Kept is the files whose sandbox copy a runner pass newly saved as a conflict copy.
+	Kept []string `json:"kept_copies,omitempty"`
 	// Ignored counts the entries the ignore files left out, on both sides.
 	Ignored  int   `json:"ignored"`
 	BytesOut int64 `json:"bytes_to_sandbox"`
@@ -351,6 +355,11 @@ func (sy *Syncer) Pass(ctx context.Context) (*Report, error) {
 			delete(sy.State.Files, rel)
 		}
 	}
+	for rel := range sy.State.Kept {
+		if remote.gone(rel) {
+			delete(sy.State.Kept, rel)
+		}
+	}
 	if err := sy.saveState(); err != nil {
 		if !sy.Opts.RunnerPass {
 			return nil, fmt.Errorf("save sync state: %w", err)
@@ -397,7 +406,7 @@ func syncCollides(collide map[string]bool, rel string) bool {
 // wins: a file changed on both sides is pushed, never pulled, and reported. A
 // file the laptop deleted is deleted in the sandbox only while the sandbox's
 // copy is still the one this sync put there; a sandbox edit keeps it, listed
-// as a conflict.
+// as a conflict, and a file this sync only pulled stays in the sandbox.
 func (sy *Syncer) decide(ctx context.Context, rel string, v *passView, rep *Report, pulled *int64) error {
 	l, hasL := v.local[rel]
 	r, hasR := v.remote.files[rel]
@@ -443,8 +452,9 @@ func (sy *Syncer) recovering(known, hasL, hasR bool) bool {
 	return sy.Opts.RunnerPass && sy.State.Recovered != "" && !known && hasL && hasR
 }
 
-// deleted handles a file this sync sent that one side has since deleted. A
-// laptop delete removes the sandbox copy unless the sandbox changed it; a
+// deleted handles a recorded file that one side has since deleted. A laptop
+// delete removes the sandbox copy only if this sync sent it (FileSeen.Sent) and
+// the sandbox left it unchanged; a
 // sandbox delete of a file the laptop left alone is queued for deleteLocal,
 // under --pull-deletes only. It reports whether rel was handled.
 func (sy *Syncer) deleted(ctx context.Context, rel string, v *passView, rep *Report, pulled *int64, hasL, hasR, lChanged, rChanged bool) (bool, error) {
@@ -452,6 +462,9 @@ func (sy *Syncer) deleted(ctx context.Context, rel string, v *passView, rep *Rep
 	case !hasL && hasR && v.laptopDeleted(rel):
 		if rChanged {
 			return true, sy.listedConflict(ctx, rel, v.remote.files[rel], rep, pulled)
+		}
+		if !sy.State.Files[rel].Sent {
+			return true, nil
 		}
 		return true, sy.removeRemote(ctx, rel, v, rep, pulled)
 	case hasL && !hasR && !lChanged && sy.Opts.PullDeletes && len(v.remote.seen) > 0 && v.remote.gone(rel):
@@ -482,7 +495,7 @@ func (sy *Syncer) renames(ctx context.Context, rels []string, v *passView, eligi
 		r, hasR := v.remote.files[rel]
 		seen, known := sy.State.Files[rel]
 		switch {
-		case !hasL && hasR && known && v.laptopDeleted(rel) && remoteSide(r) == seen.Remote:
+		case !hasL && hasR && known && seen.Sent && v.laptopDeleted(rel) && remoteSide(r) == seen.Remote:
 			gone[seen.Local] = append(gone[seen.Local], rel)
 		case hasL && !hasR && !known && v.remote.gone(rel):
 			fresh[l.side] = append(fresh[l.side], rel)
@@ -530,7 +543,7 @@ func (sy *Syncer) renameRemote(ctx context.Context, from, to string, v *passView
 		return false, sy.pathFailed(ctx, rep, to, "stat in the sandbox", err)
 	}
 	delete(sy.State.Files, from)
-	sy.State.Files[to] = FileSeen{Local: v.local[to].side, Remote: remoteSide(rfi)}
+	sy.State.Files[to] = FileSeen{Local: v.local[to].side, Remote: remoteSide(rfi), Sent: true}
 	rep.Renamed = append(rep.Renamed, Rename{From: from, To: to})
 	sy.pruneRemoteDirs(from, v)
 	return true, nil
@@ -736,6 +749,13 @@ func (sy *Syncer) walkRemote(ctx context.Context, rep *Report) (*remoteView, err
 				continue
 			}
 			childRel := path.Join(rel, name)
+			if isUploadTemp(name) && fi.Mode().IsRegular() {
+				// An upload that was cut off. A recent one may be another sync's, still being written.
+				if time.Since(fi.ModTime()) > uploadTempKept {
+					_ = sy.Client.Remove(path.Join(abs, name))
+				}
+				continue
+			}
 			v.seen[childRel] = true
 			switch {
 			case syncDenied(childRel):
@@ -769,6 +789,20 @@ func (sy *Syncer) walkRemote(ctx context.Context, rep *Report) (*remoteView, err
 	return v, nil
 }
 
+// uploadTempPrefix starts the name of a file push is still sending, beside the file it will replace.
+const uploadTempPrefix = ".wardyn-sync-up-"
+
+// uploadTempKept is how old an upload's temp file must be before a pass removes it as left behind.
+const uploadTempKept = time.Hour
+
+func isUploadTemp(name string) bool {
+	id, ok := strings.CutPrefix(name, uploadTempPrefix)
+	return ok && isStateTempID(id)
+}
+
+// push sends the laptop's rel through a temp file beside it in the sandbox, renamed over the
+// sandbox's copy only once the whole file is there, at the size the walk listed and unchanged while it
+// was read. A push that fails or is cut off leaves the sandbox's copy as it was.
 func (sy *Syncer) push(ctx context.Context, rel string, l syncFile, rep *Report) error {
 	f, err := openIn(sy.Root, rel, os.O_RDONLY, 0)
 	if err != nil {
@@ -789,10 +823,22 @@ func (sy *Syncer) push(ctx context.Context, rel string, l syncFile, rep *Report)
 	if err := sy.Client.MkdirAll(path.Dir(dst)); err != nil {
 		return sy.pathFailed(ctx, rep, rel, "create the directory in the sandbox", err)
 	}
-	out, err := sy.Client.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+	var id [8]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return err
+	}
+	tmp := path.Join(path.Dir(dst), uploadTempPrefix+hex.EncodeToString(id[:]))
+	out, err := sy.Client.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 	if err != nil {
 		return sy.pathFailed(ctx, rep, rel, "write in the sandbox", err)
 	}
+	placed := false
+	defer func() {
+		if !placed {
+			_ = sy.Client.Remove(tmp) // on a lost connection a later pass removes it (walkRemote)
+		}
+	}()
+	_ = sy.Client.Chmod(tmp, l.mode.Perm())
 	n, err := io.Copy(out, io.LimitReader(f, l.side.Size))
 	rep.BytesOut += n
 	if cerr := out.Close(); err == nil {
@@ -801,14 +847,21 @@ func (sy *Syncer) push(ctx context.Context, rel string, l syncFile, rep *Report)
 	if err != nil {
 		return sy.pathFailed(ctx, rep, rel, "write in the sandbox", err)
 	}
+	if after, err := f.Stat(); err != nil || n != l.side.Size || n != after.Size() || localSide(after) != localSide(fi) {
+		rep.refuse(rel, "changed while syncing")
+		return nil
+	}
 	mt := time.Unix(0, l.side.MTime)
-	_ = sy.Client.Chmod(dst, l.mode.Perm())
-	_ = sy.Client.Chtimes(dst, mt, mt)
+	_ = sy.Client.Chtimes(tmp, mt, mt)
+	if err := sy.Client.PosixRename(tmp, dst); err != nil {
+		return sy.pathFailed(ctx, rep, rel, "replace in the sandbox", err)
+	}
+	placed = true
 	rfi, err := sy.Client.Stat(dst)
 	if err != nil {
 		return sy.pathFailed(ctx, rep, rel, "stat in the sandbox", err)
 	}
-	sy.State.Files[rel] = FileSeen{Local: l.side, Remote: remoteSide(rfi)}
+	sy.State.Files[rel] = FileSeen{Local: l.side, Remote: remoteSide(rfi), Sent: true}
 	rep.Pushed = append(rep.Pushed, rel)
 	return nil
 }

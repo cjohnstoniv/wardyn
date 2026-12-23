@@ -136,8 +136,14 @@ func (sy *Syncer) remoteSum(rel string, lsize, rsize int64) ([]byte, bool) {
 
 // keepConflict pulls the sandbox's rel to the first free conflict copy name, durably, never
 // replacing a file; a name already holding the same bytes counts as kept. It reports whether the
-// copy is kept and proven durable.
+// copy is kept and proven durable. A copy an earlier pass kept is not fetched again, so retries spend
+// the pull budget on the files still owed.
 func (sy *Syncer) keepConflict(ctx context.Context, rel string, r os.FileInfo, rep *Report, pulled *int64) (bool, error) {
+	if k, ok := sy.State.Kept[rel]; ok && k.Remote == remoteSide(r) {
+		if fi, err := lstatIn(sy.Root, k.Name); err == nil && fi.Mode().IsRegular() && localSide(fi) == k.Local {
+			return true, nil
+		}
+	}
 	names := conflictNames(rel, sy.Opts.RunTag)
 	for _, n := range names {
 		if syncNamesIgnoreFile(n) || sy.ig.orgDenied(n, false) || (sy.Opts.Credential != nil && sy.Opts.Credential(n)) {
@@ -153,12 +159,20 @@ func (sy *Syncer) keepConflict(ctx context.Context, rel string, r os.FileInfo, r
 	if tmp == nil {
 		return false, err
 	}
-	if _, err := installDurable(sy.Root, sy.dirs, tmp, tmpName, InstallNew, names...); err != nil {
+	name, err := installDurable(sy.Root, sy.dirs, tmp, tmpName, InstallNew, names...)
+	if err != nil {
 		if errors.Is(err, errNamesTaken) {
 			rep.refuse(rel, fmt.Sprintf("all %d conflict copy names are taken", maxConflictCopies))
 			return false, nil
 		}
 		return false, sy.keptFailed(ctx, rep, rel, "keep the sandbox copy", err)
 	}
+	if fi, err := lstatIn(sy.Root, name); err == nil {
+		if sy.State.Kept == nil {
+			sy.State.Kept = map[string]KeptCopy{}
+		}
+		sy.State.Kept[rel] = KeptCopy{Remote: remoteSide(r), Name: name, Local: localSide(fi)}
+	}
+	rep.Kept = append(rep.Kept, rel)
 	return true, nil
 }

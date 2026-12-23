@@ -298,14 +298,15 @@ Rules, enforced by the CLI (the gateway only relays bytes) and not overridable:
 - Refuses symlinks both ways; a pulled file never gets an exec bit.
 - Every `.gitignore` and `.wardynignore` applies both ways, in git's syntax; a `.wardynignore` `!name` re-includes a git-ignored file. Only the laptop's own apply: the sandbox never writes, replaces or deletes one there.
 - The organisation's [`WARDYN_SYNC_DENY`](ENV.md#wardyn_sync_deny) patterns apply above every ignore file, which cannot undo them. They bind `wardyn sync` only: `sftp` can still copy any file.
-- A laptop delete or rename reaches the sandbox only for a file this sync sent and the sandbox left unchanged. A sandbox edit is kept and listed as a conflict. An empty, unreadable or ignored laptop directory deletes nothing.
+- A laptop delete or rename reaches the sandbox only for a file this sync sent and the sandbox left unchanged. A sandbox edit is kept and listed as a conflict, and a file that was only pulled stays in the sandbox. So does one whose state an earlier release saved, until this sync sends it again. An empty, unreadable or ignored laptop directory deletes nothing.
 - A sandbox delete removes a laptop file only under `--pull-deletes`, if the laptop copy is unchanged. Deletes are listed first, capped by `--max-pull-deletes` (20; over it, none), and moved into `~/.local/state/wardyn/sync/<run-id>-deleted/`.
 - `--git` sends the current branch as a git bundle (no hooks, no config). The sandbox fetches it into a new hook-free repository, or into `refs/remotes/laptop/<branch>` if one exists.
 - With `WARDYN_SYNC_DENY` patterns set, `--git` reads the bundle in a repository of its own (with none set it skips this). It refuses the branch if a commit adds a path (even one later removed or renamed), or the tip holds one, that matches. The error names that path and pattern. Remove the path from history or change the pattern.
 - `--pull-commits` fetches the sandbox's later commits, as a verified bundle, into the laptop branch `wardyn/sync-<run>`, never the working tree. Both git flags run once, over an SSH exec channel, from the top of a work tree.
 - Never syncs `.git/`, `.envrc`, `.direnv/`, `.vscode/tasks.json`, `.vscode/launch.json`, `.idea/runConfigurations/`, `.idea/workspace.xml`.
 - A file changed on both sides since the last sync is not pulled: the laptop's copy wins and the path is listed. Only a runner's pass back keeps a conflict copy ([hybrid laptops](operations/hybrid-laptops.md)).
-- Paths equal under case or Unicode normalisation, and names with invisible characters, are refused. State lives in `~/.local/state/wardyn/sync/<run-id>.json`.
+- Paths equal under case or Unicode normalisation, and names with invisible characters, are refused. State lives in `~/.local/state/wardyn/sync/<run-id>-<hash>.json`, one file for each pair of directories.
+- A file is sent under a temporary name (`.wardyn-sync-up-…`) and renamed into place once complete, so a sync cut off midway leaves the sandbox's copy whole. A later pass removes a leftover older than an hour.
 - A pass pulls at most `--max-pull-bytes` (1 GiB), and never a file over 256 MiB; a refused path is listed and the pass goes on.
 - It refuses a plain-http, non-loopback server: the gateway address and host key come from `/healthz`.
 - With SSH tickets on it needs no key ([SSH tickets](#ssh-tickets)), and `--key` uses the key. Plain sync's ticket opens only the sync subsystem.
@@ -628,7 +629,7 @@ ssh <host> 'mkdir -p ~/.mutagen && ln -sfn ~/.mutagen .mutagen'
     `session.attach` with `transport:ssh` in its data (the shell path, same
     action name the browser terminal uses, so a run's timeline shows
     both), `ssh.exec` (`argv`, `exit`), `ssh.forward` (`port`, `bytes`, `error`).
-  - `ssh.sftp.transfer` (`bytes`, `bytes_in`, `bytes_out`, `error`), `ssh.sync.transfer` (`dir`, `direction` client-declared, `bytes_in`, `bytes_out`, `remove_requests` and `rename_requests` counted from the sftp framing, `laptop_deletes_reported` client-declared, `error`).
+  - `ssh.sftp.transfer` (`bytes`, `bytes_in`, `bytes_out`, `error`), `ssh.sync.transfer` (`dir`, `direction` client-declared, `bytes_in`, `bytes_out`, `remove_requests` and `rename_requests` counted from the sftp framing (each file sent adds one rename), `laptop_deletes_reported` client-declared, `error`).
   - This is the source of record for these five;
     [`docs/AUDIT-ACTIONS.md`](AUDIT-ACTIONS.md) is the vocabulary reference for
     every other audit action in the system and points back here for these.

@@ -112,8 +112,8 @@ func TestSyncStateStaysOutsideTheTree(t *testing.T) {
 		t.Errorf("a state file outside refused: %v", err)
 	}
 	t.Setenv("HOME", root)
-	p, err := StatePath("run-1")
-	if err != nil || !strings.HasSuffix(filepath.ToSlash(p), ".local/state/wardyn/sync/run-1.json") {
+	p, err := StatePath("run-1", "/l", "/r")
+	if err != nil || !strings.Contains(filepath.ToSlash(p), ".local/state/wardyn/sync/run-1-") {
 		t.Errorf("state path = %q, %v", p, err)
 	}
 	if err := StateOutside(root, p); err == nil {

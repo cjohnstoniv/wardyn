@@ -84,8 +84,8 @@ func TestSyncGateway_ARenameIsARenameInTheSandbox(t *testing.T) {
 	if err := sess.close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, data := g.audit.row(t); data["rename_requests"] != float64(1) {
-		t.Errorf("rename_requests = %v, want 1", data["rename_requests"])
+	if _, data := g.audit.row(t); data["rename_requests"] != float64(2) {
+		t.Errorf("rename_requests = %v, want 2: the upload's and the rename's", data["rename_requests"])
 	}
 }
 

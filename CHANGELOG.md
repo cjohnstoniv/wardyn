@@ -11,6 +11,13 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- `wardyn sync` no longer deletes or renames a sandbox file that it only pulled, when its laptop copy is deleted or renamed. The sandbox's original stays. A file whose sync state an earlier release saved is treated the same way until the sync sends it again.
+- `wardyn sync` now keeps its state for each pair of directories. Before, syncing a second pair on one run dropped the first pair's state, and the next sync of the first pair could overwrite a sandbox edit without listing a conflict. The state an earlier release saved is taken over.
+- A file sent to the sandbox by `wardyn sync` or a folder runner is now written beside the old copy and renamed into place once complete. Before, an upload cut off midway left a truncated file in place of the sandbox's copy. The `rename_requests` count of an `ssh.sync.transfer` audit row now includes one for each file sent.
+- When a run ends and its folder is brought back, a conflict copy that an earlier try saved is no longer downloaded again. Before, those downloads could use up the size limit of each try, and the remaining changes were given up.
+
 ## [0.12.0-rc.5] — 2026-12-22
 
 ### Before you upgrade

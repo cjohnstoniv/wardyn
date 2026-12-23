@@ -309,7 +309,7 @@ func TestSaveState_TheCLIStatePathSyncsUpToTheHomeOnEverySave(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	file, err := StatePath("run-1")
+	file, err := StatePath("run-1", "/l", "/r")
 	if err != nil {
 		t.Fatal(err)
 	}

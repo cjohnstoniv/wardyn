@@ -75,7 +75,8 @@ symlinks are refused both ways; pulled files never get an exec bit; .git,
 .idea/runConfigurations and .idea/workspace.xml are never synced either way; a
 file changed on both sides since the last sync is not pulled (the laptop's copy
 is pushed) and is listed as a conflict. State is kept in
-~/.local/state/wardyn/sync/<run-id>.json, outside the synced directory.
+~/.local/state/wardyn/sync/<run-id>-<hash>.json, one file for each pair of
+directories, outside the synced directory.
 
 Ignore files: every .gitignore and .wardynignore in the tree is honoured both
 ways, in git's syntax; a .wardynignore line wins over a .gitignore one in the
@@ -84,7 +85,8 @@ own patterns, if it set any, apply on top and no ignore file can undo them.
 
 Deletes and renames: a file deleted or renamed on this computer is deleted or
 renamed in the sandbox, but only while the sandbox's copy is still the one this
-sync sent (a sandbox edit is kept and listed as a conflict). A sandbox delete
+sync sent (a sandbox edit is kept and listed as a conflict, and a file that
+was only pulled stays in the sandbox). A sandbox delete
 never removes a file here unless --pull-deletes is given: those deletes are
 listed before they are applied, at most --max-pull-deletes of them in one pass
 (over that, none), and each file is moved into
@@ -136,22 +138,6 @@ in this process. Plain sync's ticket opens only the sync; with --git or
 	return cmd
 }
 
-// adoptTypedSyncState moves the sync state an earlier release saved under the run id as it was typed (upper
-// case, urn:uuid:, braces or no hyphens) to stateFile, the run's one name, when that name holds none. A sync
-// that found no state would send every file again, over what the sandbox changed since the last sync.
-func adoptTypedSyncState(typed, runID, stateFile string) {
-	if typed == runID {
-		return
-	}
-	old, err := foldersync.StatePath(typed)
-	if err != nil {
-		return
-	}
-	if _, err := os.Lstat(stateFile); errors.Is(err, os.ErrNotExist) {
-		_ = os.Rename(old, stateFile) // none saved under the typed id either is the usual case
-	}
-}
-
 func runSync(cmd *cobra.Command, c *sdk.Client, runID, localDir string, f syncFlags) error {
 	id, err := parseID("run", runID)
 	if err != nil {
@@ -178,11 +164,13 @@ func runSync(cmd *cobra.Command, c *sdk.Client, runID, localDir string, f syncFl
 	if err != nil {
 		return fmt.Errorf("sync: %w", err)
 	}
-	stateFile, err := foldersync.StatePath(runID)
+	stateFile, err := foldersync.StatePath(runID, root, remote)
 	if err != nil {
 		return err
 	}
-	adoptTypedSyncState(typed, runID, stateFile)
+	if err := foldersync.AdoptState(stateFile, root, remote, runID, typed); err != nil {
+		return fmt.Errorf("sync: %w", err)
+	}
 	stateRoot, err := foldersync.StateRoot()
 	if err != nil {
 		return err
