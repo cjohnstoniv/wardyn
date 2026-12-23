@@ -39,7 +39,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - With several server replicas, choosing an AWS account and role works on any of them.
 - While scheduled runs are off, the queue's sweep now ends a booked run whose time has come with that reason, also when its pool is full.
 - A run's changed files are now read from the folder its primary repository was cloned into first, a custom target folder included.
-- `wardyn run --local-folder` with a repeated `--idempotency-key` no longer syncs the folder again. With `--wait` it reports the existing run's outcome. When a live run's first sync cannot be confirmed, it stops and names the `wardyn sync` command to run.
+- `wardyn run --local-folder` with a repeated `--idempotency-key` no longer syncs the folder again. When the existing run has ended, it reports that run's outcome, without `--wait` too. When a live run's first sync cannot be confirmed, it stops and names the `wardyn sync` command to run.
 - The `wardyn sync` commands that `wardyn run --local-folder` prints now include the directory from `--local-folder-remote-dir`, and quote paths that hold spaces.
 - `wardyn run get --json` now prints everything the server answers, including adoption, agents and sync rules. The Go client gains `GetRunDetail`.
 - `wardyn run` now refuses `--input` with `--idempotency-key` before it uploads anything.

@@ -32,6 +32,7 @@ func TestRunLocalFolder_Replay(t *testing.T) {
 		"finished":                       {states: []types.RunState{types.RunCompleted}, seeded: true, wait: true},
 		"finished, no wait":              {states: []types.RunState{types.RunCompleted}, seeded: true},
 		"killed":                         {states: []types.RunState{types.RunKilled}, wait: true, code: 2},
+		"killed, no wait":                {states: []types.RunState{types.RunKilled}, code: 2},
 		"running, synced":                {states: []types.RunState{types.RunRunning, types.RunCompleted}, seeded: true, wait: true},
 		"paused, synced":                 {states: []types.RunState{types.RunPaused}, seeded: true},
 		"running, only the hold visible": {states: []types.RunState{types.RunRunning}, wait: true, refused: true},
