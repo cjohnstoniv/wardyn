@@ -212,8 +212,7 @@ func (sy *Syncer) keepConflict(ctx context.Context, rel string, r os.FileInfo, t
 			return false, err
 		}
 	}
-	// The sides are read before the install checks or places the bytes: an edit of the copy after that
-	// makes it another file to the next pass, which then fetches again.
+	// The sides are read before the install checks or places the bytes, so an edit of the copy after that shows.
 	tfi, err := tmp.Stat()
 	if err != nil {
 		_ = tmp.Close()
@@ -237,6 +236,11 @@ func (sy *Syncer) keepConflict(ctx context.Context, rel string, r os.FileInfo, t
 	side, existed := taken[name]
 	if !existed {
 		side = localSide(tfi)
+	}
+	// The caller may now replace the sandbox's file: only with its bytes still in the copy.
+	if fi, err := lstatIn(sy.Root, name); err != nil || !fi.Mode().IsRegular() || localSide(fi) != side {
+		rep.refuse(rel, "the conflict copy changed while it was being kept")
+		return false, nil
 	}
 	if sy.State.Kept == nil {
 		sy.State.Kept = map[string]KeptCopy{}

@@ -364,28 +364,32 @@ func TestPass_ASameSizeConflictIsReadOnce(t *testing.T) {
 	}
 }
 
-// A conflict copy changed while it was being installed is not recorded as the sandbox's bytes.
+// A conflict copy changed while it was being installed does not count as kept: the sandbox's file stays,
+// and so does the changed copy. The next pass keeps the sandbox's bytes under another name.
 func TestPass_AConflictCopyEditedDuringItsInstallIsNotTakenAsKept(t *testing.T) {
 	unixDirSync(t)
 	sy, box, root := runnerSyncer(t, true)
 	bothChanged(t, sy, box, root)
 	copyPath := filepath.Join(root, copyName(1))
+	edited := false
 	onSync(t, func(*os.File) error { return nil }, func(*os.File) error {
-		if _, err := os.Stat(copyPath); err == nil {
+		if _, err := os.Stat(copyPath); err == nil && !edited {
+			edited = true
 			putSyncFile(t, copyPath, "another tool's bytes", 0o644)
 		}
 		return nil
 	})
-	r, err := sy.Client.Stat(filepath.Join(box, "x.txt"))
-	if err != nil {
-		t.Fatal(err)
+	rep := pass(t, sy)
+	if got := getSyncFile(t, filepath.Join(box, "x.txt")); !edited || got != "sandbox edit!" || rep.Unsynced != 1 || len(rep.Pushed)+len(rep.Kept) != 0 {
+		t.Errorf("edited %v, sandbox = %q, report = %+v; want the sandbox's file untouched and still owed", edited, got, rep)
 	}
 	pass(t, sy)
-	if _, ok := sy.State.Kept["x.txt"]; !ok {
-		t.Fatal("no copy was recorded")
-	}
-	if name, ok := sy.keptCopy("x.txt", r); ok {
-		t.Errorf("%s holds other bytes and was taken as the sandbox's copy", name)
+	for p, want := range map[string]string{
+		filepath.Join(box, "x.txt"): "laptop edit", copyPath: "another tool's bytes", filepath.Join(root, copyName(2)): "sandbox edit!",
+	} {
+		if got := getSyncFile(t, p); got != want {
+			t.Errorf("%s = %q, want %q", p, got, want)
+		}
 	}
 }
 
