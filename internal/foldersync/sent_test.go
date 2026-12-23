@@ -7,12 +7,15 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pkg/sftp"
 )
 
 // A file this sync only pulled is the sandbox's: deleting or renaming the laptop's copy leaves it there.
@@ -45,6 +48,10 @@ func TestSync_AFailedPushKeepsTheSandboxCopy(t *testing.T) {
 	putSyncFile(t, p, "first version", 0o644)
 	pass(t, sy)
 	before := sy.State.Files["a.txt"]
+	was, err := sy.Client.Lstat(filepath.Join(box, "a.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// The laptop's file is shorter than the walk listed: it shrank while syncing.
 	putSyncFile(t, p, "short", 0o644)
@@ -55,7 +62,7 @@ func TestSync_AFailedPushKeepsTheSandboxCopy(t *testing.T) {
 	walked := syncFile{localSide(fi), fi.Mode()}
 	walked.side.Size += 100
 	rep := NewReport()
-	if err := sy.push(context.Background(), "a.txt", walked, rep); err != nil {
+	if err := sy.push(context.Background(), "a.txt", walked, was, rep); err != nil {
 		t.Fatal(err)
 	}
 	if got := getSyncFile(t, filepath.Join(box, "a.txt")); got != "first version" || sy.State.Files["a.txt"] != before {
@@ -69,28 +76,113 @@ func TestSync_AFailedPushKeepsTheSandboxCopy(t *testing.T) {
 	}
 }
 
-// An upload cut off by a lost connection is never pulled, and is removed once it is old.
-func TestSync_AnAbandonedUploadIsNotPulledAndIsRemovedOnceOld(t *testing.T) {
-	sy, box, root := pipeSyncer(t, true)
-	old, recent := uploadTempPrefix+strings.Repeat("a", 16), uploadTempPrefix+strings.Repeat("b", 16)
-	for _, n := range []string{old, recent} {
-		putSyncFile(t, filepath.Join(box, n), "part", 0o644)
+// A sandbox edit made after the walk, before or during the upload, is kept and listed, never replaced.
+func TestSync_ASandboxEditDuringAPushIsAConflict(t *testing.T) {
+	for _, fresh := range []bool{false, true} { // the walk listed the sandbox's file, or found none
+		sy, box, root := pipeSyncer(t, false)
+		p, b := filepath.Join(root, "a.txt"), filepath.Join(box, "a.txt")
+		putSyncFile(t, p, "laptop edit", 0o644)
+		var was os.FileInfo
+		if !fresh {
+			putSyncFile(t, b, "base", 0o644)
+			var err error
+			if was, err = sy.Client.Lstat(b); err != nil {
+				t.Fatal(err)
+			}
+		}
+		putSyncFile(t, b, "the agent's edit", 0o644)
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rep := NewReport()
+		if err := sy.push(context.Background(), "a.txt", syncFile{localSide(fi), fi.Mode()}, was, rep); err != nil {
+			t.Fatal(err)
+		}
+		if got := getSyncFile(t, b); got != "the agent's edit" || !slices.Equal(rep.Conflicts, []string{"a.txt"}) || len(rep.Pushed) != 0 || rep.BytesOut != 0 {
+			t.Errorf("fresh=%v: sandbox = %q, report = %+v", fresh, got, rep)
+		}
 	}
-	at := time.Now().Add(-2 * uploadTempKept)
-	if err := os.Chtimes(filepath.Join(box, old), at, at); err != nil {
+}
+
+// A copy found already in place, with no record of it, is not counted as newly kept: a runner whose state
+// cannot be saved would otherwise report progress on every retry.
+func TestPass_AConflictCopyAlreadyInPlaceIsNoProgress(t *testing.T) {
+	sy, box, root := runnerSyncer(t, true)
+	sentThenSandboxChanged(t, sy, box, root, true)
+	if rep := pass(t, sy); len(rep.Kept) != 1 {
+		t.Fatalf("first pass kept %v", rep.Kept)
+	}
+	sy.State.Kept = nil
+	if rep := pass(t, sy); len(rep.Kept) != 0 || rep.Unsynced != 0 {
+		t.Errorf("second pass kept %v, unsynced %d", rep.Kept, rep.Unsynced)
+	}
+}
+
+// An upload cut off by a lost connection is recorded, and the next pass removes that file alone. A file that
+// only has such a name is refused on both sides and never removed, however old.
+func TestSync_OnlyARecordedCutUploadIsRemoved(t *testing.T) {
+	sy, box, root := pipeSyncer(t, true)
+	cut, other := uploadTempPrefix+strings.Repeat("a", 16), uploadTempPrefix+strings.Repeat("b", 16)
+	at := time.Now().Add(-1000 * time.Hour)
+	for _, p := range []string{filepath.Join(box, cut), filepath.Join(box, other), filepath.Join(root, other)} {
+		putSyncFile(t, p, "part", 0o644)
+		if err := os.Chtimes(p, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sy.State.CutUploads = []string{cut}
+	rep := pass(t, sy)
+	if len(rep.Pulled)+len(rep.Pushed) != 0 || len(rep.Refused) != 1 || len(sy.State.CutUploads) != 0 {
+		t.Errorf("report = %+v, still recorded %v", rep, sy.State.CutUploads)
+	}
+	if _, err := os.Stat(filepath.Join(box, cut)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the cut upload is still there: %v", err)
+	}
+	if got := getSyncFile(t, filepath.Join(box, other)); got != "part" {
+		t.Errorf("a file with no record = %q", got)
+	}
+}
+
+// A connection lost during an upload leaves the sandbox's copy whole and records the temp file.
+func TestSync_ALostConnectionDuringAPushKeepsTheSandboxCopy(t *testing.T) {
+	sy, box, root := pipeSyncer(t, false)
+	p := filepath.Join(root, "a.txt")
+	putSyncFile(t, p, "first version", 0o644)
+	pass(t, sy)
+	// A connection that ends both ways at once, as a lost SSH one does.
+	near, far := net.Pipe()
+	srv, err := sftp.NewServer(far)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if rep := pass(t, sy); len(rep.Pulled) != 0 {
-		t.Errorf("pulled %v", rep.Pulled)
+	go func() { _ = srv.Serve() }()
+	if sy.Client, err = sftp.NewClientPipe(near, near); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(box, old)); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("the old upload is still there: %v", err)
+	putSyncFile(t, p, strings.Repeat("x", 64<<20), 0o644)
+	stop := make(chan struct{})
+	go func() {
+		defer close(stop)
+		for range 2000 {
+			if left, _ := filepath.Glob(filepath.Join(box, uploadTempPrefix+"*")); len(left) != 0 {
+				_ = near.Close()
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	_, err = sy.Pass(context.Background())
+	<-stop
+	if err == nil {
+		t.Fatal("the pass ended without its connection's error")
 	}
-	if _, err := os.Stat(filepath.Join(box, recent)); err != nil {
-		t.Errorf("a recent upload, maybe another sync's, was removed: %v", err)
+	if got := getSyncFile(t, filepath.Join(box, "a.txt")); got != "first version" {
+		t.Errorf("the sandbox's copy is %d bytes, want the first version", len(got))
 	}
-	if ents, _ := os.ReadDir(root); len(ents) != 0 {
-		t.Errorf("the laptop got %v", ents)
+	st, err := LoadState(sy.StateFile, root, box)
+	if err != nil || len(st.CutUploads) != 1 {
+		t.Errorf("recorded %v, %v; want the cut upload", st.CutUploads, err)
 	}
 }
 

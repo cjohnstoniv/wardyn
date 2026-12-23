@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -191,6 +192,8 @@ type State struct {
 	// Kept is the conflict copies saved on the laptop, by the file each is a copy of: a retry does not
 	// fetch one again while both it and the sandbox's file are unchanged.
 	Kept map[string]KeptCopy `json:"kept,omitempty"`
+	// CutUploads is the temp files a cut-off push could not remove from the sandbox; the next pass does.
+	CutUploads []string `json:"cut_uploads,omitempty"`
 	// Recovered is the base name an unreadable record was moved aside to (LoadStateRecover): this
 	// state knows nothing, and a runner pass compares every file present on both sides.
 	Recovered string `json:"-"`
@@ -235,6 +238,9 @@ func AdoptState(file, local, remote string, runIDs ...string) error {
 		return err
 	}
 	for _, id := range runIDs {
+		if runtime.GOOS == "windows" && strings.Contains(id, ":") {
+			continue // no file there can have this name, and looking for it is an error of its own
+		}
 		old, err := statePath(id)
 		if err != nil {
 			return err

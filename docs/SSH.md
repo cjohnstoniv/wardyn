@@ -306,7 +306,7 @@ Rules, enforced by the CLI (the gateway only relays bytes) and not overridable:
 - Never syncs `.git/`, `.envrc`, `.direnv/`, `.vscode/tasks.json`, `.vscode/launch.json`, `.idea/runConfigurations/`, `.idea/workspace.xml`.
 - A file changed on both sides since the last sync is not pulled: the laptop's copy wins and the path is listed. Only a runner's pass back keeps a conflict copy ([hybrid laptops](operations/hybrid-laptops.md)).
 - Paths equal under case or Unicode normalisation, and names with invisible characters, are refused. State lives in `~/.local/state/wardyn/sync/<run-id>-<hash>.json`, one file for each pair of directories.
-- A file is sent under a temporary name (`.wardyn-sync-up-…`) and renamed into place once complete, so a sync cut off midway leaves the sandbox's copy whole. A later pass removes a leftover older than an hour.
+- A file is sent under a temporary name (`.wardyn-sync-up-…`) and renamed into place once complete, so a sync cut off midway leaves the sandbox's copy whole. The next sync removes the temporary file. A file with such a name that sync has no record of is refused, never removed.
 - A pass pulls at most `--max-pull-bytes` (1 GiB), and never a file over 256 MiB; a refused path is listed and the pass goes on.
 - It refuses a plain-http, non-loopback server: the gateway address and host key come from `/healthz`.
 - With SSH tickets on it needs no key ([SSH tickets](#ssh-tickets)), and `--key` uses the key. Plain sync's ticket opens only the sync subsystem.
@@ -629,7 +629,7 @@ ssh <host> 'mkdir -p ~/.mutagen && ln -sfn ~/.mutagen .mutagen'
     `session.attach` with `transport:ssh` in its data (the shell path, same
     action name the browser terminal uses, so a run's timeline shows
     both), `ssh.exec` (`argv`, `exit`), `ssh.forward` (`port`, `bytes`, `error`).
-  - `ssh.sftp.transfer` (`bytes`, `bytes_in`, `bytes_out`, `error`), `ssh.sync.transfer` (`dir`, `direction` client-declared, `bytes_in`, `bytes_out`, `remove_requests` and `rename_requests` counted from the sftp framing (each file sent adds one rename), `laptop_deletes_reported` client-declared, `error`).
+  - `ssh.sftp.transfer` (`bytes`, `bytes_in`, `bytes_out`, `error`), `ssh.sync.transfer` (`dir`, `direction` client-declared, `bytes_in`, `bytes_out`, `remove_requests` and `rename_requests` counted from the sftp framing (each file sent adds one rename; removing an unfinished upload adds one remove), `laptop_deletes_reported` client-declared, `error`).
   - This is the source of record for these five;
     [`docs/AUDIT-ACTIONS.md`](AUDIT-ACTIONS.md) is the vocabulary reference for
     every other audit action in the system and points back here for these.

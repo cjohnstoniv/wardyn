@@ -431,9 +431,9 @@ func (sy *Syncer) decide(ctx context.Context, rel string, v *passView, rep *Repo
 			return sy.conflict(ctx, rel, l, r, rep, pulled)
 		}
 		rep.Conflicts = append(rep.Conflicts, rel)
-		return sy.push(ctx, rel, l, rep)
+		return sy.push(ctx, rel, l, r, rep)
 	case hasL && lChanged:
-		return sy.push(ctx, rel, l, rep)
+		return sy.push(ctx, rel, l, r, rep)
 	case hasL && !lChanged && rChanged && sy.Opts.Pull:
 		return sy.pull(ctx, rel, r, &l, rep, pulled)
 	case !hasL && hasR && sy.Opts.Pull && rChanged:
@@ -675,6 +675,9 @@ func (sy *Syncer) walkLocal(rep *Report) (files map[string]syncFile, dirs []stri
 		case syncInvisible(d.Name()):
 			rep.refuse(rel, "invisible character in the name")
 			return skipIf(d.IsDir())
+		case isUploadTemp(d.Name()):
+			rep.refuse(rel, reasonUploadTemp)
+			return skipIf(d.IsDir())
 		case syncEntryName(d.Name()) != nil:
 			// The remote walk refuses this name too; a file pushed here would
 			// read as deleted there under --pull-deletes.
@@ -749,15 +752,10 @@ func (sy *Syncer) walkRemote(ctx context.Context, rep *Report) (*remoteView, err
 				continue
 			}
 			childRel := path.Join(rel, name)
-			if isUploadTemp(name) && fi.Mode().IsRegular() {
-				// An upload that was cut off. A recent one may be another sync's, still being written.
-				if time.Since(fi.ModTime()) > uploadTempKept {
-					_ = sy.Client.Remove(path.Join(abs, name))
-				}
-				continue
-			}
 			v.seen[childRel] = true
 			switch {
+			case isUploadTemp(name):
+				rep.refuse(childRel, reasonUploadTemp) // another sync's, or one this state has no record of
 			case syncDenied(childRel):
 				rep.refuse(childRel, "denylist")
 			case sy.Opts.Credential != nil && sy.Opts.Credential(childRel):
@@ -783,6 +781,7 @@ func (sy *Syncer) walkRemote(ctx context.Context, rep *Report) (*remoteView, err
 		}
 		return nil
 	}
+	sy.removeCutUploads()
 	if err := walk(sy.Opts.Remote, ""); err != nil {
 		return nil, err
 	}
@@ -792,18 +791,28 @@ func (sy *Syncer) walkRemote(ctx context.Context, rep *Report) (*remoteView, err
 // uploadTempPrefix starts the name of a file push is still sending, beside the file it will replace.
 const uploadTempPrefix = ".wardyn-sync-up-"
 
-// uploadTempKept is how old an upload's temp file must be before a pass removes it as left behind.
-const uploadTempKept = time.Hour
+const reasonUploadTemp = "a name sync keeps for its own uploads"
 
 func isUploadTemp(name string) bool {
 	id, ok := strings.CutPrefix(name, uploadTempPrefix)
 	return ok && isStateTempID(id)
 }
 
+// removeCutUploads removes the temp files earlier pushes of this state left in the sandbox when their
+// connection was lost. Only recorded ones: a file that merely has such a name is never removed.
+func (sy *Syncer) removeCutUploads() {
+	sy.State.CutUploads = slices.DeleteFunc(sy.State.CutUploads, func(rel string) bool {
+		err := sy.Client.Remove(path.Join(sy.Opts.Remote, rel))
+		return err == nil || errors.Is(err, fs.ErrNotExist)
+	})
+}
+
 // push sends the laptop's rel through a temp file beside it in the sandbox, renamed over the
 // sandbox's copy only once the whole file is there, at the size the walk listed and unchanged while it
-// was read. A push that fails or is cut off leaves the sandbox's copy as it was.
-func (sy *Syncer) push(ctx context.Context, rel string, l syncFile, rep *Report) error {
+// was read. A push that fails or is cut off leaves the sandbox's copy as it was. So does one that finds
+// the sandbox's copy is no longer was, the one the walk listed (nil: none): the agent wrote it since, and
+// the path is listed as a conflict for the next pass to decide.
+func (sy *Syncer) push(ctx context.Context, rel string, l syncFile, was os.FileInfo, rep *Report) error {
 	f, err := openIn(sy.Root, rel, os.O_RDONLY, 0)
 	if err != nil {
 		rep.refuse(rel, "unreadable: "+err.Error())
@@ -823,6 +832,9 @@ func (sy *Syncer) push(ctx context.Context, rel string, l syncFile, rep *Report)
 	if err := sy.Client.MkdirAll(path.Dir(dst)); err != nil {
 		return sy.pathFailed(ctx, rep, rel, "create the directory in the sandbox", err)
 	}
+	if ok, err := sy.asWalked(ctx, rel, was, rep); !ok {
+		return err
+	}
 	var id [8]byte
 	if _, err := rand.Read(id[:]); err != nil {
 		return err
@@ -834,8 +846,8 @@ func (sy *Syncer) push(ctx context.Context, rel string, l syncFile, rep *Report)
 	}
 	placed := false
 	defer func() {
-		if !placed {
-			_ = sy.Client.Remove(tmp) // on a lost connection a later pass removes it (walkRemote)
+		if !placed && sy.Client.Remove(tmp) != nil {
+			sy.State.CutUploads = append(sy.State.CutUploads, path.Join(path.Dir(rel), path.Base(tmp)))
 		}
 	}()
 	_ = sy.Client.Chmod(tmp, l.mode.Perm())
@@ -853,6 +865,9 @@ func (sy *Syncer) push(ctx context.Context, rel string, l syncFile, rep *Report)
 	}
 	mt := time.Unix(0, l.side.MTime)
 	_ = sy.Client.Chtimes(tmp, mt, mt)
+	if ok, err := sy.asWalked(ctx, rel, was, rep); !ok {
+		return err
+	}
 	if err := sy.Client.PosixRename(tmp, dst); err != nil {
 		return sy.pathFailed(ctx, rep, rel, "replace in the sandbox", err)
 	}
@@ -864,6 +879,31 @@ func (sy *Syncer) push(ctx context.Context, rel string, l syncFile, rep *Report)
 	sy.State.Files[rel] = FileSeen{Local: l.side, Remote: remoteSide(rfi), Sent: true}
 	rep.Pushed = append(rep.Pushed, rel)
 	return nil
+}
+
+// asWalked reports whether the sandbox's rel is still was, the entry the walk listed (nil: none). When it
+// is not, rel is listed as a conflict, or refused if something other than a file is there now.
+func (sy *Syncer) asWalked(ctx context.Context, rel string, was os.FileInfo, rep *Report) (bool, error) {
+	fi, err := sy.Client.Lstat(path.Join(sy.Opts.Remote, rel))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return true, nil // nothing there to lose
+	case err != nil:
+		return false, sy.pathFailed(ctx, rep, rel, "stat in the sandbox", err)
+	case !fi.Mode().IsRegular():
+		rep.refuse(rel, "a sandbox entry that is not a regular file is in the way")
+		return false, nil
+	case was != nil && remoteSide(fi) == remoteSide(was):
+		return true, nil
+	}
+	if !slices.Contains(rep.Conflicts, rel) {
+		rep.Conflicts = append(rep.Conflicts, rel)
+	}
+	if sy.Opts.RunnerPass && sy.Opts.Pull {
+		rep.unsynced(rel)
+		rep.notPreserved("keep the sandbox copy of " + rel + ": it changed during the pass")
+	}
+	return false, nil
 }
 
 // pull writes a sandbox file onto the laptop: never through a symlink, never

@@ -101,7 +101,7 @@ func (sy *Syncer) conflict(ctx context.Context, rel string, l syncFile, r os.Fil
 		}
 		return err
 	}
-	return sy.push(ctx, rel, l, rep)
+	return sy.push(ctx, rel, l, r, rep)
 }
 
 // listedConflict is a conflict a pass only lists. A runner pass back keeps the sandbox's copy as a
@@ -159,6 +159,12 @@ func (sy *Syncer) keepConflict(ctx context.Context, rel string, r os.FileInfo, r
 	if tmp == nil {
 		return false, err
 	}
+	taken := map[string]bool{}
+	for _, n := range names {
+		if _, err := lstatIn(sy.Root, n); err == nil {
+			taken[n] = true
+		}
+	}
 	name, err := installDurable(sy.Root, sy.dirs, tmp, tmpName, InstallNew, names...)
 	if err != nil {
 		if errors.Is(err, errNamesTaken) {
@@ -173,6 +179,8 @@ func (sy *Syncer) keepConflict(ctx context.Context, rel string, r os.FileInfo, r
 		}
 		sy.State.Kept[rel] = KeptCopy{Remote: remoteSide(r), Name: name, Local: localSide(fi)}
 	}
-	rep.Kept = append(rep.Kept, rel)
+	if !taken[name] { // a copy already there is no progress, or a retry could count it forever
+		rep.Kept = append(rep.Kept, rel)
+	}
 	return true, nil
 }
