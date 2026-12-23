@@ -46,8 +46,9 @@ func (s *Server) promoteQueue(ctx context.Context, poolID uuid.UUID, bound time.
 	var errs []error
 	switch {
 	case err != nil && len(promoted) == 0:
+		// The waits it did judge are still recorded below.
 		slog.WarnContext(ctx, "wardynd: queue promotion deferred", slog.String("pool_id", poolID.String()), slog.Any("err", err))
-		return fmt.Errorf("promote the queue of pool %s: %w", poolID, err)
+		errs = append(errs, fmt.Errorf("promote the queue of pool %s: %w", poolID, err))
 	case err != nil:
 		slog.WarnContext(ctx, "wardynd: queue promotion judged part of the queue", slog.String("pool_id", poolID.String()),
 			slog.Int("promoted", len(promoted)), slog.Any("err", err))

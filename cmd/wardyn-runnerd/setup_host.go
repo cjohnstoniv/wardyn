@@ -193,12 +193,10 @@ func (h setupHost) checkServiceManager(ctx context.Context, p *setupPaths) error
 	return nil
 }
 
-// installBinary stops a running copy and replaces the installed binary with this one, atomically. It
-// leaves a binary that is already the installed one alone, so setup also works run from there.
-func (h setupHost) installBinary(ctx context.Context, dst string, stopService bool) error {
-	if stopService && h.goos == "linux" {
-		_, _ = h.run(ctx, "systemctl", "--user", "stop", serviceUnit)
-	}
+// installBinary replaces the installed binary with this one, atomically. It leaves a binary that is already
+// the installed one alone, so setup also works run from there. A running service keeps the old file until
+// startService restarts it, so a copy that fails (a full disk) leaves it running.
+func (h setupHost) installBinary(dst string) error {
 	if a, aerr := os.Stat(h.exe); aerr == nil {
 		if b, berr := os.Stat(dst); berr == nil && os.SameFile(a, b) {
 			return nil
@@ -384,7 +382,8 @@ func renderSystemdUnit(p setupPaths) string {
 	return strings.NewReplacer("__WARDYN_RUNNERD__", systemdQuote(p.installed), "__WARDYN_CONFIG__", systemdQuote(p.configFile())).Replace(runnerunits.SystemdUnit)
 }
 
-// startService writes the service definition and (re)starts it.
+// startService writes the service definition and (re)starts it. A running service is stopped only once
+// everything it needs is in place.
 func (h setupHost) startService(ctx context.Context, plan setupPlan, out io.Writer) error {
 	if h.goos == "darwin" {
 		return h.startLaunchAgent(ctx, plan, out)
@@ -402,8 +401,9 @@ func (h setupHost) startService(ctx context.Context, plan setupPlan, out io.Writ
 	if err := p.dropLegacyEnv(); err != nil {
 		return err
 	}
-	for _, args := range [][]string{{"daemon-reload"}, {"enable", "--now", serviceUnit}} {
-		if b, err := h.run(ctx, "systemctl", append([]string{"--user"}, args...)...); err != nil {
+	for _, args := range [][]string{{"daemon-reload"}, {"stop", serviceUnit}, {"enable", "--now", serviceUnit}} {
+		// A first install has nothing to stop, so only the other two must work.
+		if b, err := h.run(ctx, "systemctl", append([]string{"--user"}, args...)...); err != nil && args[0] != "stop" {
 			return fmt.Errorf("systemctl --user %s: %w: %s", args[0], err, strings.TrimSpace(string(b)))
 		}
 	}

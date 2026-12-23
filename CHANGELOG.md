@@ -15,8 +15,13 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 - `wardyn sync` no longer deletes or renames a sandbox file that it only pulled, when its laptop copy is deleted or renamed. The sandbox's original stays. A file whose sync state an earlier release saved is treated the same way until the sync sends it again.
 - `wardyn sync` now keeps its state for each pair of directories. Before, syncing a second pair on one run dropped the first pair's state, and the next sync of the first pair could overwrite a sandbox edit without listing a conflict. The state an earlier release saved is taken over.
-- A file sent to the sandbox by `wardyn sync` or a folder runner is now written beside the old copy and renamed into place once complete. Before, an upload cut off midway left a truncated file in place of the sandbox's copy. If the sandbox's copy changes while the sync runs, it is now kept and listed as a conflict, not replaced. The `rename_requests` count of an `ssh.sync.transfer` audit row now includes one for each file sent.
-- When a run ends and its folder is brought back, a conflict copy that an earlier try saved is no longer downloaded again. Before, those downloads could use up the size limit of each try, and the remaining changes were given up.
+- A file sent to the sandbox by `wardyn sync` or a folder runner is now written beside the old copy and renamed into place once complete. Before, an upload cut off midway left a truncated file in place of the sandbox's copy. If the sync finds, just before it replaces the sandbox's copy, that the copy changed since the pass began, it keeps it and lists a conflict. The `rename_requests` count of an `ssh.sync.transfer` audit row now includes one for each file sent.
+- When a run ends and its folder is brought back, a conflict copy that an earlier try saved and recorded is no longer downloaded again. Before, those downloads could use up the size limit of each try, and the remaining changes were given up.
+- `wardyn runner upgrade` no longer installs a service for a runner set up with `--no-service`. It is refused, with the steps to upgrade it by hand.
+- On Linux, `wardyn-runnerd setup` and `wardyn runner upgrade` now stop the running service only once the new runner is in place. Before, a failure while copying it, such as a full disk, left the runner stopped.
+- `wardyn login` and `wardyn whoami` no longer suggest upgrading a runner that belongs to another organisation.
+- A waiting run whose check hangs no longer keeps the runs behind it from starting, and the queue's sweep now reports the timeout.
+- Kubernetes: the quota and node-size checks now match a run that has extra containers with their own pods and a browser policy or delivered secrets. The pod's startup checks are sized as the agent, not as the whole run.
 
 ## [0.12.0-rc.5] — 2026-12-22
 

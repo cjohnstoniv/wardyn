@@ -86,10 +86,8 @@ func newSetupFixture(t *testing.T, goos string) *setupFixture {
 			}
 			if name == "systemctl" && len(args) > 1 {
 				switch args[1] {
-				case "stop":
-					f.events = append(f.events, "install")
-				case "enable":
-					f.events = append(f.events, "service")
+				case "stop", "enable":
+					f.events = append(f.events, args[1])
 				}
 			}
 			if name == "systemctl" && len(args) > 2 && args[1] == "show" {
@@ -545,7 +543,7 @@ func TestSetupDevelopmentBuildNeedsAProxyImage(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "development build (0.9.1+abc123def): pass --proxy-image") || !strings.Contains(err.Error(), "no new token is needed") {
 		t.Fatalf("a development build without --proxy-image and without an answer: %v", err)
 	}
-	if want := []string{"engine", "install", "register"}; !slices.Equal(f.events, want) {
+	if want := []string{"engine", "register"}; !slices.Equal(f.events, want) {
 		t.Errorf("events = %v, want %v: no probe and no service", f.events, want)
 	}
 	p, _ := f.host.paths()
@@ -585,7 +583,7 @@ func TestSetupProbesWhenItKnowsTheProxyImage(t *testing.T) {
 	if _, err := f.run(setupOptions{tokenFile: f.tokenFile}); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"engine", "probe", "install", "register", "probe", "service"}; !slices.Equal(f.events, want) {
+	if want := []string{"engine", "probe", "register", "probe", "stop", "enable"}; !slices.Equal(f.events, want) {
 		t.Errorf("a first flagless registration did %v, want %v", f.events, want)
 	}
 	if want := []string{release + " wardyn-internal", mirror + " wardyn-internal"}; !slices.Equal(f.checks, want) {
@@ -601,7 +599,7 @@ func TestSetupProbesWhenItKnowsTheProxyImage(t *testing.T) {
 	if _, err := f.run(setupOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"engine", "probe", "install", "service"}; !slices.Equal(f.events, want) {
+	if want := []string{"engine", "probe", "stop", "enable"}; !slices.Equal(f.events, want) {
 		t.Errorf("a re-run did %v, want %v", f.events, want)
 	}
 	if want := []string{mirror + " wardyn-internal"}; !slices.Equal(f.checks, want) {
@@ -615,7 +613,7 @@ func TestSetupProbesWhenItKnowsTheProxyImage(t *testing.T) {
 		if _, err := g.run(setupOptions{tokenFile: g.tokenFile}); err != nil {
 			t.Fatal(err)
 		}
-		if want := []string{"engine", "probe", "install", "register", "service"}; !slices.Equal(g.events, want) {
+		if want := []string{"engine", "probe", "register", "stop", "enable"}; !slices.Equal(g.events, want) {
 			t.Errorf("answer %q: did %v, want %v", answered, g.events, want)
 		}
 	}
@@ -626,7 +624,7 @@ func TestSetupProbesWhenItKnowsTheProxyImage(t *testing.T) {
 	if _, err := h.run(setupOptions{tokenFile: h.tokenFile}); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"engine", "probe", "install", "register", "service"}; !slices.Equal(h.events, want) {
+	if want := []string{"engine", "probe", "register", "stop", "enable"}; !slices.Equal(h.events, want) {
 		t.Errorf("a flagged registration did %v, want %v", h.events, want)
 	}
 	if env := h.settings(mustPaths(t, h)); !strings.Contains(env, "WARDYN_PROXY_IMAGE=ghcr.io/example/proxy:1\n") {
@@ -656,7 +654,7 @@ func TestSetupGivesUpOnAnUnreachableReleaseImageOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"engine", "probe", "install", "register", "probe", "service"}; !slices.Equal(f.events, want) {
+	if want := []string{"engine", "probe", "register", "probe", "stop", "enable"}; !slices.Equal(f.events, want) {
 		t.Errorf("events = %v, want %v", f.events, want)
 	}
 	if want := []string{release + " wardyn-internal", mirror + " wardyn-internal"}; !slices.Equal(f.checks, want) {
@@ -726,7 +724,7 @@ func TestSetupDeferredProbeFailureNeedsNoNewToken(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "no container reached") || !strings.Contains(err.Error(), "no new token is needed") {
 		t.Fatalf("deferred probe failure: %v", err)
 	}
-	if want := []string{"engine", "install", "register", "probe"}; !slices.Equal(f.events, want) {
+	if want := []string{"engine", "register", "probe"}; !slices.Equal(f.events, want) {
 		t.Errorf("events = %v, want %v", f.events, want)
 	}
 	if contains(f.commands, "systemctl --user enable --now wardyn-runnerd.service") {

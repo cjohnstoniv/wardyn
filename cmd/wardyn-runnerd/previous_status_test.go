@@ -109,6 +109,35 @@ func TestStatusFileHoldsTheLinkStateAndNoSecret(t *testing.T) {
 	}
 }
 
+// An upgrade that cannot put its files in place leaves the running service alone: nothing stops it.
+func TestSetupThatCannotInstallLeavesTheServiceRunning(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes to a read-only directory")
+	}
+	clearProxyEnv(t)
+	f := newSetupFixture(t, "linux")
+	p := mustPaths(t, f)
+	f.flagless = true
+	if out, err := f.run(setupOptions{tokenFile: f.tokenFile}); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if err := os.WriteFile(f.host.exe, []byte("v2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(p.installed)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	f.events = nil
+	if out, err := f.run(setupOptions{}); err == nil {
+		t.Fatalf("setup into a read-only directory worked:\n%s", out)
+	}
+	if contains(f.events, "stop") || f.read(p.installed) != "binary" {
+		t.Errorf("a failed upgrade did %v, with %q installed; want the old service untouched", f.events, f.read(p.installed))
+	}
+}
+
 // A rollback installs from the .previous it restores. The failed binary must not be kept over that file
 // first: a write that then failed would leave no copy of the old runner.
 func TestSetupRollbackLeavesThePreviousBinaryAlone(t *testing.T) {

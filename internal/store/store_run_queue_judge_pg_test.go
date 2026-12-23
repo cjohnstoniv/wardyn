@@ -152,6 +152,48 @@ func TestPG_PromoteQueueHoldsAPinnedRunAlone(t *testing.T) {
 	}
 }
 
+// A verdict that hangs on the head of the queue is held, and the runs behind it on the same page are still
+// judged. The pass returns the timeout beside what it promoted. A hung verdict's Stop or Owner is not believed.
+func TestPG_PromoteQueueAHungVerdictDoesNotStarveThePage(t *testing.T) {
+	for name, hung := range map[string]store.QueueVerdict{"error": {}, "stop": {Stop: true}, "owner": {Wait: string(runnerpool.WaitNoRunnerFree), Owner: true}} {
+		t.Run(name, func(t *testing.T) {
+			pg := store.NewPG(runsPGPoolIsolated(t))
+			p := cappedPool(t, pg, 3)
+			now := time.Now().UTC()
+			var ids []uuid.UUID
+			for i, owner := range []string{"alice", "alice", "bob"} {
+				r, err := enqueue(t, pg, p, owner, now.Add(time.Duration(i)*time.Second), 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ids = append(ids, r.ID)
+			}
+			admit := func(ctx context.Context, _ types.RunnerPool, e store.RunQueueEntry) (store.QueueVerdict, error) {
+				if e.RunID != ids[0] {
+					return store.QueueVerdict{Admit: true}, nil
+				}
+				<-ctx.Done()
+				if name == "error" {
+					return hung, ctx.Err()
+				}
+				return hung, nil
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			got, held, err := pg.PromoteRunQueue(ctx, pass(p), admit)
+			if len(got) != 2 || got[0].Run.ID != ids[1] || got[1].Run.ID != ids[2] {
+				t.Errorf("promoted %v; want the two runs behind the hung one", got)
+			}
+			if len(held) != 1 || held[0] != (store.QueueHeld{RunID: ids[0]}) {
+				t.Errorf("held %v; want the hung run with no reason", held)
+			}
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("err = %v; want the hung verdict's timeout", err)
+			}
+		})
+	}
+}
+
 // A judging cut short by its deadline still promotes the runs it had already admitted.
 func TestPG_PromoteQueueKeepsWhatItAdmittedWhenCutShort(t *testing.T) {
 	pg := store.NewPG(runsPGPoolIsolated(t))

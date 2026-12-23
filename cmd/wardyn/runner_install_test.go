@@ -93,6 +93,7 @@ func (r *installRig) installed(runner []byte) {
 		installedRunnerd():                                        string(runner),
 		filepath.Join(r.stateDir(), "runner.json"):                id,
 		filepath.Join(r.home, ".config", "wardyn", "runnerd.env"): "WARDYN_RUNNER_ORG_URL=" + r.srv.URL + "\n",
+		r.unit(): "[Service]\n",
 	} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			r.t.Fatal(err)
@@ -101,6 +102,10 @@ func (r *installRig) installed(runner []byte) {
 			r.t.Fatal(err)
 		}
 	}
+}
+
+func (r *installRig) unit() string {
+	return filepath.Join(r.home, ".config", "systemd", "user", "wardyn-runnerd.service")
 }
 
 func (r *installRig) cli(args ...string) (string, error) {
@@ -446,15 +451,36 @@ func TestRunnerInstallSetsUpWithTheSignedRunner(t *testing.T) {
 
 func TestRunnerOfferLine(t *testing.T) {
 	r := newInstallRig(t)
-	if got := runnerOfferLine(context.Background(), "0.10.1"); got != "" {
+	if got := runnerOfferLine(context.Background(), r.srv.URL, "0.10.1"); got != "" {
 		t.Fatalf("no runner installed, yet %q", got)
 	}
 	r.installed(r.fakeRunner("0.10.0", true))
-	if got, want := runnerOfferLine(context.Background(), "0.10.1+abc1234"), fmt.Sprintf(copyNoticeRunnerOlder, "0.10.0", "0.10.1", "0.10.1"); got != want {
+	if got, want := runnerOfferLine(context.Background(), r.srv.URL, "0.10.1+abc1234"), fmt.Sprintf(copyNoticeRunnerOlder, "0.10.0", "0.10.1", "0.10.1"); got != want {
 		t.Fatalf("offer = %q, want %q", got, want)
 	}
-	if got := runnerOfferLine(context.Background(), "0.10.0"); got != "" {
+	if got := runnerOfferLine(context.Background(), r.srv.URL, "0.10.0"); got != "" {
 		t.Fatalf("a current runner was offered an upgrade: %q", got)
+	}
+	if got := runnerOfferLine(context.Background(), "https://other.example", "0.10.1"); got != "" {
+		t.Fatalf("another organisation's version was offered: %q", got)
+	}
+}
+
+// A runner set up with --no-service is refused before anything is downloaded: setup would install a service.
+func TestRunnerUpgradeRefusesARunnerStartedByHand(t *testing.T) {
+	r := newInstallRig(t)
+	old, next := r.fakeRunner("0.10.0", true), r.fakeRunner("0.10.1", true)
+	r.installed(old)
+	if err := os.Remove(r.unit()); err != nil {
+		t.Fatal(err)
+	}
+	r.publish("0.10.1", next, releaseSigner("0.10.1"), nil)
+	out, err := r.cli("upgrade", "--version", "0.10.1")
+	if err == nil || err.Error() != fmt.Sprintf(errUpgradeByHand, "0.10.1", r.srv.URL) {
+		t.Fatalf("err = %v\n%s", err, out)
+	}
+	if !r.installedIs(old) || strings.Contains(out, "Verified") {
+		t.Fatalf("the refused upgrade still acted:\n%s", out)
 	}
 }
 

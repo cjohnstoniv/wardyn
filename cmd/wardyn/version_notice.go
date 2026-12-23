@@ -72,7 +72,7 @@ func versionNotice(ctx context.Context, w io.Writer, origin, server string) {
 	if line := noticeLine(cli, origin, server); line != "" {
 		fmt.Fprintln(w, line)
 	}
-	if line := runnerOfferLine(ctx, server); line != "" {
+	if line := runnerOfferLine(ctx, origin, server); line != "" {
 		fmt.Fprintln(w, line)
 	}
 }

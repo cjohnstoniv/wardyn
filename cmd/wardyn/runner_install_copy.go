@@ -37,4 +37,8 @@ const (
 	errUpgradeRollbackCopyDiffers = "the copy does not hold the same bytes"
 	errUpgradeRolledBack          = "v%s did not start (%v), so the runner is back on %s"
 	errUpgradeRollbackFailed      = "v%s did not start (%v), and putting %s back failed too (%v). %s" // version, why, old version, why, restore line
+
+	// version, organisation
+	errUpgradeByHand = "this computer's runner has no service: it was set up with --no-service, and an upgrade here would install one. Nothing was changed. " +
+		"Download and check wardyn-runnerd v%s (docs/VERIFY.md), stop your runner, run `<the downloaded wardyn-runnerd> setup --no-service --org %s`, then start it again"
 )

@@ -447,11 +447,14 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	addMainContainerVolumes(agentPod, managedVols, managedMounts)
 	javaVols, javaMounts := javaStateVolume()
 	addMainContainerVolumes(agentPod, javaVols, javaMounts)
+	// Every init container is sized as the agent's own, never the whole run: Kubernetes counts a pod at the
+	// larger of its init and running phases, and the shares of the run's extras are other containers' or pods'
+	// (CheckFit counts them so).
 	// The browser lockdown's image check, first, so no other container starts on an image it refuses.
-	if check := chromiumPolicyCheck(spec.ManagedFiles, spec.Image, resourceRequirements(spec.Resources)); check != nil {
+	if check := chromiumPolicyCheck(spec.ManagedFiles, spec.Image, resourceRequirements(agentRes)); check != nil {
 		agentPod.Spec.InitContainers = append(agentPod.Spec.InitContainers, *check)
 	}
-	secretVols, stage, secretMount, wipe := agentSecretVolumes(spec.RunID, spec.ManagedFiles, spec.Image, resourceRequirements(spec.Resources))
+	secretVols, stage, secretMount, wipe := agentSecretVolumes(spec.RunID, spec.ManagedFiles, spec.Image, resourceRequirements(agentRes))
 	if stage != nil {
 		agentPod.Spec.Volumes = append(agentPod.Spec.Volumes, secretVols...)
 		agentPod.Spec.InitContainers = append(agentPod.Spec.InitContainers, *stage)

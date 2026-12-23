@@ -22,6 +22,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/cjohnstoniv/wardyn/internal/cliprofile"
 	"github.com/cjohnstoniv/wardyn/internal/cliutil"
 	"github.com/cjohnstoniv/wardyn/internal/managedprefs"
 	"github.com/cjohnstoniv/wardyn/internal/releasesig"
@@ -128,8 +129,8 @@ func installVersion(flag string) (string, error) {
 func installedRunnerd() string { return filepath.Join(installedRunnerdDir(), "wardyn-runnerd") }
 
 // runRunnerUpgrade replaces the installed runner with version's verified one. wardyn-runnerd setup stages the
-// file beside the installed one, stops the service, keeps the old file as .previous, renames the new one into
-// place and starts the service; the runner's status then has to say it started and connected. A runner that
+// file beside the installed one, keeps the old file as .previous, renames the new one into place and restarts
+// the service; the runner's status then has to say it started and connected. A runner that
 // does not is replaced by .previous the same way, after its service files are put back as they were. A runner
 // already at version is left alone.
 func runRunnerUpgrade(cmd *cobra.Command, version, flagBase string) error {
@@ -143,6 +144,10 @@ func runRunnerUpgrade(cmd *cobra.Command, version, flagBase string) error {
 	org := serviceOrgURL()
 	if org == "" {
 		return errors.New(errUpgradeNoOrg)
+	}
+	// setup without --no-service would install and start a service beside the one the user runs by hand.
+	if !runnerServiceInstalled() {
+		return fmt.Errorf(errUpgradeByHand, version, org)
 	}
 	local, err := findRunnerIdentity()
 	if err != nil {
@@ -205,6 +210,18 @@ func runRunnerUpgrade(cmd *cobra.Command, version, flagBase string) error {
 	}
 	_ = os.Remove(rollbackFrom)
 	return fmt.Errorf(errUpgradeRolledBack, version, failure, from)
+}
+
+// runnerServiceInstalled is whether wardyn-runnerd setup installed a service for the runner: its unit in either
+// directory setup puts one (Linux), or its LaunchAgent (macOS). setup --no-service installs neither.
+func runnerServiceInstalled() bool {
+	home, _ := os.UserHomeDir()
+	if setupGOOS == "darwin" {
+		return fileExists(filepath.Join(home, "Library", "LaunchAgents", "com.wardyn.runnerd.plist"))
+	}
+	unit := filepath.Join("systemd", "user", "wardyn-runnerd.service")
+	xdg := os.Getenv("XDG_CONFIG_HOME")
+	return fileExists(filepath.Join(home, ".config", unit)) || (xdg != "" && fileExists(filepath.Join(xdg, unit)))
 }
 
 // noteMacVMHelper tells a Mac whose setup installed wardyn-macvm beside the runner that the upgrade left that
@@ -460,10 +477,14 @@ func sameFile(a, b string) bool {
 	return errA == nil && errB == nil && bytes.Equal(x, y)
 }
 
-// runnerOfferLine is the notice that this computer's runner is older than its organisation's release.
-func runnerOfferLine(ctx context.Context, server string) string {
+// runnerOfferLine is the notice that this computer's runner is older than its organisation's release. server is
+// the version origin runs, so there is none when the runner belongs to another organisation.
+func runnerOfferLine(ctx context.Context, origin, server string) string {
 	release, _, _ := strings.Cut(server, "+")
 	if !fileExists(installedRunnerd()) {
+		return ""
+	}
+	if org, err := cliprofile.Normalize(serviceOrgURL()); err != nil || org != origin {
 		return ""
 	}
 	if v := installedRunnerdVersion(ctx, installedRunnerd()); v != "" && older(v, release) {

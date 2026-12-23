@@ -123,7 +123,7 @@ func TestSetupRefusesWithDoctorsMessageWhenTheWireFails(t *testing.T) {
 			if !strings.Contains(out, "FAIL  "+tc.stage) {
 				t.Errorf("the output does not show the failed stage:\n%s", out)
 			}
-			if f.count("POST /api/v1/runners/register") != 0 || contains(f.events, "install") || contains(f.events, "register") || contains(f.events, "service") {
+			if f.count("POST /api/v1/runners/register") != 0 || contains(f.events, "stop") || contains(f.events, "register") || contains(f.events, "enable") {
 				t.Errorf("a refused setup still acted: calls %v, steps %v", f.calls, f.events)
 			}
 			if _, err := os.Stat(mustPaths(t, f).installed); err == nil {
