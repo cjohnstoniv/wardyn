@@ -12,18 +12,23 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/sigstore/sigstore-go/pkg/root"
+	"github.com/spf13/cobra"
 
 	"github.com/cjohnstoniv/wardyn/internal/certbundle"
 	"github.com/cjohnstoniv/wardyn/internal/cliprofile"
 	"github.com/cjohnstoniv/wardyn/internal/federation"
 	"github.com/cjohnstoniv/wardyn/internal/releasesig"
 	"github.com/cjohnstoniv/wardyn/internal/releasesig/releasesigtest"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
@@ -494,6 +499,93 @@ func TestRunnerInstallFinishesASetupThatStopped(t *testing.T) {
 				t.Fatalf("calls %q, claimed %v, mints %d\n%s", r.record("calls"), r.claimed, r.mints, out)
 			}
 		})
+	}
+}
+
+// An install that stopped after wardyn-runnerd setup began is finished by the next one with the pool and default
+// it was asked for, also when the inventory cannot be read and when the files left look like --no-service.
+func TestRunnerInstallFinishesWithWhatItWasAskedFor(t *testing.T) {
+	r := newInstallRig(t)
+	bin := r.fakeRunner("0.10.1", true)
+	r.installed(bin)
+	r.publish("0.10.1", bin, releaseSigner("0.10.1"), nil)
+	pool := uuid.New()
+	pools := newPoolRoutes(t, map[string]any{
+		"GET /api/v1/me/runner-pools": sdk.RunnerPoolList{Pools: []sdk.RunnerPoolCatalogueEntry{
+			{RunnerPoolChoice: sdk.RunnerPoolChoice{ID: pool, Name: "Laptop", Scope: sdk.RunnerPoolUser}}}},
+		"GET /api/v1/runner-pools/" + pool.String():                                        sdk.RunnerPool{ID: pool, Name: "Laptop", Scope: sdk.RunnerPoolUser},
+		"GET /api/v1/runner-pools/" + pool.String() + "/members":                           []sdk.RunnerPoolMemberView{},
+		"GET /api/v1/me/runners":                                                           []sdk.RunnerView{{ID: r.runnerID, State: types.RunnerClaimed}},
+		"PUT /api/v1/me/runner-pools/" + pool.String() + "/runners/" + r.runnerID.String(): sdk.RunnerPoolMember{PoolID: pool},
+		"GET /api/v1/me/runner-pool-defaults":                                              sdk.RunnerPoolDefaults{},
+		"PUT /api/v1/me/runner-pool-defaults":                                              sdk.RunnerPoolDefaults{},
+	})
+	r.fallback = pools.Config.Handler
+	install := []string{"install", "--url", r.srv.URL, "--token", "wdn_personal", "--version", "0.10.1"}
+
+	r.claimStatus = http.StatusForbidden
+	if out, err := r.cli(append(install, "--pool", "Laptop", "--default")...); err == nil {
+		t.Fatalf("an install whose claim was refused succeeded:\n%s", out)
+	}
+	r.readStatus = http.StatusInternalServerError
+	if out, err := r.cli(install...); err == nil || !strings.Contains(err.Error(), "the claim is left") {
+		t.Fatalf("a retry that could not read the runner: err = %v\n%s", err, out)
+	}
+	if err := os.Remove(r.unit()); err != nil { // settings and no service file, as --no-service leaves
+		t.Fatal(err)
+	}
+	if _, err := r.cli("upgrade", "--version", "0.10.1"); err == nil || err.Error() != errUpgradeUnfinished {
+		t.Fatalf("upgrade of an unfinished install: err = %v", err)
+	}
+	r.claimStatus, r.readStatus = 0, 0
+	out, err := r.cli(install...)
+	if err != nil || !r.claimed || r.mints != 0 {
+		t.Fatalf("the retry: %v, claimed %v, mints %d\n%s", err, r.claimed, r.mints, out)
+	}
+	if !pools.sent(http.MethodPut, "/api/v1/me/runner-pools/"+pool.String()+"/runners/"+r.runnerID.String()) || !pools.sent(http.MethodPut, "/api/v1/me/runner-pool-defaults") {
+		t.Fatalf("the retry dropped the pool or the default the first install was asked for:\n%s", out)
+	}
+	if calls := strings.Count(r.record("calls"), "setup --org"); calls != 3 {
+		t.Fatalf("wardyn-runnerd setup ran %d times, want one for each install", calls)
+	}
+	if out, err := r.cli(install...); err != nil || !strings.Contains(out, fmt.Sprintf(copyUpgradeCurrent, "0.10.1")) {
+		t.Fatalf("an install after the finished one: %v\n%s", err, out)
+	}
+}
+
+// The unfinished setup's choices stand in only for flags not given now, and only at its own organisation.
+func TestResumeSetupTakesOnlyTheChoicesNotGiven(t *testing.T) {
+	r := newSetupRig(t)
+	dir, err := cliprofile.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cliprofile.WritePendingSetup(dir, cliprofile.PendingSetup{Org: r.srv.URL, Pool: "Laptop", Default: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		url, pool string
+		args      []string
+		def       bool
+	}{
+		{url: r.srv.URL, pool: "Laptop", def: true},
+		{url: r.srv.URL, args: []string{"--pool", "Other"}, pool: "Other", def: true},
+		{url: r.srv.URL, args: []string{"--default=false"}, pool: "Laptop"},
+		{url: r.srv.URL, args: []string{"--pool", ""}},
+		{url: "https://other.example"},
+	} {
+		var f runnerSetupFlags
+		cmd := &cobra.Command{}
+		cmd.SetOut(io.Discard)
+		cmd.Flags().StringVar(&f.pool, "pool", "", "")
+		cmd.Flags().BoolVar(&f.makeDefault, "default", false, "")
+		if err := cmd.ParseFlags(tc.args); err != nil {
+			t.Fatal(err)
+		}
+		pending, err := resumeSetup(cmd, func() *sdk.Client { return &sdk.Client{BaseURL: tc.url} }, &f)
+		if err != nil || !pending || f.pool != tc.pool || f.makeDefault != tc.def {
+			t.Errorf("%s %v: pending %v, pool %q, default %v, %v; want pool %q, default %v", tc.url, tc.args, pending, f.pool, f.makeDefault, err, tc.pool, tc.def)
+		}
 	}
 }
 

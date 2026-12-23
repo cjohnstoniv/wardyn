@@ -11,6 +11,7 @@ const (
 	copySetupPackage    = "Using the installed package's wardyn-runnerd, %s."                 // resolved path
 	copySetupRegistered = "This computer is already registered with %s, so no registration token was minted."
 	copySetupMinted     = "Minted a single-use registration token for this computer (it expires %s); it goes to wardyn-runnerd over a pipe and is never written down." // local time
+	copySetupResumed    = "An earlier setup of this computer did not finish: finishing it (pool %q, make it your default: %t)."
 	copySetupClaimed    = "Claimed runner %s with fingerprint %s."
 	copySetupWaiting    = "Waiting up to %s for the runner to connect."
 	copySetupConnected  = "Runner %s is connected."
@@ -37,6 +38,7 @@ const (
 	errSetupNotConfirmed    = "could not confirm that the runner connected: reading it from the organisation failed: %w"
 	errSetupDefaultNoPool   = "--default needs --pool"
 	errSetupClaimRegistered = "this computer's runner %s was registered before this setup and cannot be claimed: %v. If it is not yours, or was revoked, move %s out of the way and run `wardyn runner setup` again to register this computer afresh" // runner id, server error, state dir
+	errSetupClaimUnread     = "the claim is left: reading this computer's runner %s failed (%v), and claiming it was refused (%v); run this command again to finish"                                                                                  // runner id, read error, claim error
 	errSetupTokenLeft       = "; the token minted for this setup expires %s if it was not used"                                                                                                                                                       // the mint answer's expires_at, local time
 	errSetupNoIdentity      = "it left no runner identity for this organisation"
 	errSetupBadIdentity     = "read %s: %w"

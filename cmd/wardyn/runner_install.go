@@ -55,6 +55,10 @@ func runnerInstallCmd(client clientFn, sess *sessionState) *cobra.Command {
 		Short: "Download this computer's runner from a signed release, verify it and set it up (run it again to upgrade)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			pending, err := resumeSetup(cmd, client, &f)
+			if err != nil {
+				return err
+			}
 			if f.makeDefault && f.pool == "" {
 				return errors.New(errSetupDefaultNoPool)
 			}
@@ -64,7 +68,7 @@ func runnerInstallCmd(client clientFn, sess *sessionState) *cobra.Command {
 			}
 			if local, err := findRunnerIdentity(); err != nil {
 				return err
-			} else if local.dir != "" && fileExists(installedRunnerd()) && !runnerSetupStopped() && !runnerUnplaced(cmd.Context(), client(), local.id.RunnerID, f.pool) {
+			} else if !pending && local.dir != "" && fileExists(installedRunnerd()) && !runnerSetupStopped() && !runnerUnplaced(cmd.Context(), client(), local.id.RunnerID, f.pool) {
 				var ignored []string
 				for _, name := range []string{"pool", "default", "name"} {
 					if cmd.Flags().Changed(name) {
@@ -103,6 +107,15 @@ func runnerUpgradeCmd() *cobra.Command {
 			v, err := installVersion(version)
 			if err != nil {
 				return err
+			}
+			dir, err := cliprofile.Dir()
+			if err != nil {
+				return err
+			}
+			if pending, err := cliprofile.ReadPendingSetup(dir); err != nil {
+				return err
+			} else if pending != nil {
+				return errors.New(errUpgradeUnfinished)
 			}
 			if local, err := findRunnerIdentity(); err != nil {
 				return err

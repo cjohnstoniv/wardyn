@@ -21,11 +21,15 @@ func claimIntoPool(cmd *cobra.Command, c *sdk.Client, runnerID uuid.UUID, arg st
 	if err == nil {
 		err = poolMembers(cmd, c, pool, []string{runnerID.String()}, true, fresh, "")
 	}
-	if err == nil && makeDefault {
-		err = makePoolDefault(cmd, c, pool)
-	}
 	if err != nil {
 		return fmt.Errorf("the runner is claimed but is not in pool %q: %w; finish with `wardyn runner pool add`", arg, err)
+	}
+	if !makeDefault {
+		return nil
+	}
+	if err := makePoolDefault(cmd, c, pool); err != nil {
+		// By id: `pool default set` takes a name in its exact case, and refuses one two pools share.
+		return fmt.Errorf("the runner is claimed and in pool %q, but making that pool your default failed: %w; finish with `wardyn runner pool default set %s`", pool.Name, err, pool.ID)
 	}
 	return nil
 }

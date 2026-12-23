@@ -19,6 +19,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/cjohnstoniv/wardyn/internal/cliprofile"
 	"github.com/cjohnstoniv/wardyn/internal/federation"
 	"github.com/cjohnstoniv/wardyn/internal/runneridentity"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -208,7 +209,12 @@ func runSetup(cmd *cobra.Command, h setupHost, o setupOptions) error {
 	if err != nil {
 		return err
 	}
-	return claimStep(cmd, plan, identity, os.Getenv("WARDYN_TOKEN"))
+	if err := claimStep(cmd, plan, identity, os.Getenv("WARDYN_TOKEN")); err != nil || !plan.noService {
+		return err
+	}
+	// The choice to run it by hand replaces a `wardyn runner install` that did not finish: a later one must not
+	// finish that by installing a service.
+	return cliprofile.ClearPendingSetup(plan.paths.cliProfile)
 }
 
 // settleImageAfterRegistering takes the organisation's answer into account once the token is spent. The
