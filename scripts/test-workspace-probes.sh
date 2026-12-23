@@ -100,8 +100,9 @@ run_case "P7 approval raised" "true" 0 "wardyn-git-helper: credential approval p
 want_rc0; want_pass "Credential approval request raised"
 pass "P7 a raised approval passes"
 
-run_case "P8 minted" "true" 0 "password=x"
+run_case "P8 minted" "true" 0 $'username=x-access-token\npassword=minted-marker'
 want_rc0; want_pass "Credential minted"
+! grep -qF minted-marker <<<"${out}" || fail "P8: the probe printed the minted token"
 pass "P8 a minted credential passes"
 
 echo "test-workspace-probes: PASS"

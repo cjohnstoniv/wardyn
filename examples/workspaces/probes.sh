@@ -184,6 +184,8 @@ probe_git_credential() {
     cred_output=$(docker exec "$SANDBOX_REF" \
         sh -c 'printf "protocol=https\nhost=github.com\n\n" | wardyn-git-helper get' \
         2>&1) || cred_rc=$?
+    # A minted token must not reach the terminal or a saved log.
+    cred_output=$(printf '%s\n' "$cred_output" | sed 's/password=.*/password=(hidden)/')
 
     printf "Output:\n%s\n" "$cred_output"
 
@@ -204,7 +206,7 @@ probe_git_credential() {
     elif echo "$cred_output" | grep -F "WARDYN_GITHUB_GRANT_ID not set and no git_pat grant for this host; skipping broker mint" >/dev/null; then
         pass "No GitHub grant on this run -- the helper minted nothing and git falls back to its own prompt (expected for the stock demo)"
     elif echo "$cred_output" | grep "password=" >/dev/null; then
-        pass "Credential minted (GitHub App is configured) -- token in helper output, NOT in env"
+        pass "Credential minted (GitHub App is configured) -- token in helper output (hidden here), NOT in env"
     else
         info "Unexpected output -- inspect above and check wardyn audit for credential events"
         fail "Could not confirm credential chain behavior from helper output"

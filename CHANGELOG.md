@@ -47,6 +47,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Devcontainer builds work on the desktop tier again. Its build registry listens on `127.0.0.1:5010`; `WARDYN_REGISTRY_PORT` changes the port.
 - The desktop launcher now accepts `export` and simple single-line quoted values in its settings files. It refuses a value that needs Compose's expansion in a setting it checks. A desktop install with Docker stopped says that it is incomplete, and the scheduled job finishes it.
 - Desktop: when `install.sh` and the scheduled job create the device's `age.key` at the same time, the first key saved is kept and both use it. Before, the second replaced the first, and secrets already stored could not be read again. Nothing already at that name is overwritten; an empty file there must be removed by hand.
+- The `git_credential` check in `examples/workspaces/probes.sh` no longer prints the Git token the helper returns. If you ran it on a run that could mint one, treat saved output as holding a token.
 - A `mac_disk` home staged without its disk image, or with an empty one, now makes `wardynd -recovery-rehearse` report `incomplete`. Before, it could pass. Before you retire a Mac, look for each named image in an older set yourself if this release cannot rehearse it.
 - An `install.sh` upgrade that is interrupted while it replaces files or pulls images puts `.env` and `docker-compose.yaml` back. Exported keys and custom image rows are kept.
 - `build-desktop-package.sh --rpm` works without `dpkg-deb`, and fails when no package was built.
