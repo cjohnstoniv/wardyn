@@ -67,10 +67,18 @@ func controlFile(dir *os.File, name string) (*os.File, error) {
 		return nil, errors.New("recording: invalid fence file name")
 	}
 	flags := unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_NONBLOCK | unix.O_CLOEXEC
-	fd, err := unix.Openat(int(dir.Fd()), name, flags|unix.O_CREAT|unix.O_EXCL, 0o444)
-	created := err == nil
-	if errors.Is(err, os.ErrExist) {
-		fd, err = unix.Openat(int(dir.Fd()), name, flags, 0)
+	var fd int
+	var err error
+	created := false
+	// An erasure can unlink a lock file between the two opens, so a name that is gone again is made anew.
+	for range 100 {
+		fd, err = unix.Openat(int(dir.Fd()), name, flags|unix.O_CREAT|unix.O_EXCL, 0o444)
+		if created = err == nil; created || !errors.Is(err, os.ErrExist) {
+			break
+		}
+		if fd, err = unix.Openat(int(dir.Fd()), name, flags, 0); !errors.Is(err, os.ErrNotExist) {
+			break
+		}
 	}
 	if err != nil {
 		return nil, err
