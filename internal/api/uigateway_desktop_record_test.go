@@ -4,12 +4,15 @@
 package api
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
@@ -415,6 +418,51 @@ func TestVMDesktopRecording_ARefusalEndsWithAStopMark(t *testing.T) {
 			write, pb, _ := storedVMRecording(t, h)
 			stoppedWhereRefused(t, write, pb, tc.reason)
 		})
+	}
+}
+
+// TestDesktopAppRecording_ADesktopItCannotRecordIsClosed: a recorded noVNC app whose handshake the recorder cannot
+// follow (two security types) is closed before the browser may answer it, and a failed desktop.recording.write row
+// says the recording stopped with no frame.
+func TestDesktopAppRecording_ADesktopItCannotRecordIsClosed(t *testing.T) {
+	h := desktopHarness(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("backend hijack: %v", err)
+			return
+		}
+		defer conn.Close()
+		_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+		_, _ = conn.Write(wsFrame([]byte("RFB 003.008\n"), false))
+		if _, err := readWSFrame(bufio.NewReader(conn)); err == nil {
+			_, _ = conn.Write(wsFrame([]byte{2, 1, 2}, false))
+			_, _ = io.Copy(io.Discard, conn)
+		}
+	}), nil)
+	h.run.RecordingLevel = types.RecordingScreenActions
+	h.store.putRun(h.run)
+	h.srv.cfg.RecordingStore = fsRecordingStore(t)
+	ds := upgradeApp(t, h, desktopApp)
+	if _, err := readWSFrame(ds.br); err != nil {
+		t.Fatalf("the desktop's version: %v", err)
+	}
+	if _, err := ds.conn.Write(wsFrame([]byte("RFB 003.008\n"), true)); err != nil {
+		t.Fatal(err)
+	}
+	var ne net.Error
+	if b, err := readWSFrame(ds.br); err == nil || errors.As(err, &ne) && ne.Timeout() {
+		t.Fatalf("the browser got %x (err %v), want its socket closed", b, err)
+	}
+	var rows []types.AuditEvent
+	for i := 0; len(rows) == 0 && i < 500; i++ {
+		time.Sleep(10 * time.Millisecond)
+		rows = h.audit.auditRows("desktop.recording.write", "failure")
+	}
+	if len(rows) != 1 {
+		t.Fatalf("failed desktop.recording.write rows = %d, want 1", len(rows))
+	}
+	if ms, _ := auditData(t, rows[0])["stopped_ms"].(float64); ms <= 0 {
+		t.Errorf("row = %v, want stopped_ms", auditData(t, rows[0]))
 	}
 }
 

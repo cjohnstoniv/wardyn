@@ -297,3 +297,46 @@ func TestARefusalBeforeTheDesktopsFirstMessageStoresNothing(t *testing.T) {
 		})
 	}
 }
+
+// TestARecorderThatStopsEndsTheRelay: a desktop whose handshake the relay can follow and the recorder cannot is
+// closed on the relay's own refusal path, and what the recorder stopped at is not relayed. Unrecorded, the relay
+// goes on.
+func TestARecorderThatStopsEndsTheRelay(t *testing.T) {
+	v8, hello := []byte(rfbVersion8), rfbHello()
+	long := bytes.Clone(hello[18:])
+	copy(long[20:], []byte{0, 1, 0, 1})           // a name of rfbMaxName+1 bytes
+	for name, steps := range map[string][][]byte{ // the desktop's messages and the browser's answers in turn
+		"two security types": {v8, v8, {2, 1, 2}},
+		"an older version":   {[]byte("RFB 003.007\n")},
+		"a long name":        {v8, v8, hello[12:14], {1}, hello[14:18], {1}, long},
+	} {
+		for _, recorded := range []bool{true, false} {
+			d, r := &desk{}, NewRFBFrameRecorder(time.Now)
+			var side io.ReadWriteCloser = d
+			if recorded {
+				side = ReadSide(d, r, func() {})
+			}
+			var refused error
+			c := rfbfilter.Wrap(side, rfbfilter.Rules{Recorded: recorded}, func(rfbfilter.Event) {}, func(err error) { refused = err })
+			var out []byte
+			var err error
+			for i, msg := range steps {
+				if i%2 == 1 {
+					_, err = c.Write(wsFrame(true, 2, msg, []byte{1, 2, 3, 4}))
+				} else {
+					d.chunks = append(d.chunks, wsFrame(true, 2, msg, nil))
+					out, err = io.ReadAll(c)
+				}
+				if err != nil && i < len(steps)-1 {
+					t.Fatalf("%s, recorded=%v: step %d: %v", name, recorded, i, err)
+				}
+			}
+			if stopped := err != nil && refused != nil && d.closed && len(out) == 0; stopped != recorded || (r.StoppedMS() > 0) != recorded {
+				t.Errorf("%s, recorded=%v: err %v, refused %v, closed %v, relayed %x", name, recorded, err, refused, d.closed, out)
+			}
+			if _, had := r.Playback(); had {
+				t.Errorf("%s: a frame was kept", name)
+			}
+		}
+	}
+}

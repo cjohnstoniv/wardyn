@@ -160,6 +160,45 @@ func TestAppendHostRuleSetsKeepsEachSetAndIsOrderFree(t *testing.T) {
 // refused as not in normal form, so a broader allow never reaches it; an exact match is the rule's own effect
 // (a deny for an effect this build does not know), and a different path, or a method the rule does not name,
 // is judged as written.
+// TestEvalHostRulesGuardsEverySpellingOfAPath: a deny, hold or approve_each rule matches its path with a
+// character escaped, or unescaped where the rule escapes it. An allow rule matches only as written, and a double
+// encoding is another path.
+func TestEvalHostRulesGuardsEverySpellingOfAPath(t *testing.T) {
+	for _, tc := range []struct {
+		rule, path string
+		same       bool
+	}{
+		{"/v1.0/$batch", "/v1.0/%24batch", true},
+		{"/v1.0/%24batch", "/v1.0/$batch", true},
+		{"/v1.0/$batch", "/v1.0/%24batch/x", true},
+		{"/a/x:run", "/a/x%3Arun", true},
+		{"/users(1)", "/users%281%29", true},
+		{"/a%20b", "/a%2520b", false},
+		{"/a%2524b", "/a$b", false},
+		{"/a%2524b", "/a%24b", false},
+		{"/a%C3%A9", "/a%C3%A8", false},
+		{"/v1.0/$batch", "/v1.0/%24batches", false},
+	} {
+		for _, guard := range []HostRuleEffect{HostRuleDeny, HostRuleHold, HostRuleApproveEach} {
+			sets := []HostRuleSet{{Rules: []HostRule{{Host: "h.example", Paths: []string{tc.rule}, Effect: guard}, {Host: "h.example", Effect: HostRuleAllow}}}}
+			want := HostRuleAllow
+			if tc.same {
+				want = guard
+			}
+			if d := EvalHostRules(sets, "h.example", "GET", tc.path); d.Effect != want {
+				t.Errorf("%s on %s: GET %s = %+v, want %s", guard, tc.rule, tc.path, d, want)
+			}
+			if d := EvalHostRules(sets, "h.example", "GET", strings.Replace(tc.path, "batch", "Batch", 1)); tc.same && strings.Contains(tc.path, "batch") && d.Effect != HostRuleDeny {
+				t.Errorf("%s on %s: GET %s in other case = %+v, want deny", guard, tc.rule, tc.path, d)
+			}
+		}
+		allow := []HostRuleSet{{Rules: []HostRule{{Host: "h.example", Paths: []string{tc.rule}, Effect: HostRuleAllow}}}}
+		if d := EvalHostRules(allow, "h.example", "GET", tc.path); d.Effect != HostRuleDeny {
+			t.Errorf("allow on %s: GET %s = %+v, want deny", tc.rule, tc.path, d)
+		}
+	}
+}
+
 func TestEvalHostRulesRefusesACaseOnlyMatchOfAGuardedPath(t *testing.T) {
 	for guard, exact := range map[HostRuleEffect]HostRuleEffect{
 		HostRuleDeny: HostRuleDeny, HostRuleHold: HostRuleHold, HostRuleApproveEach: HostRuleApproveEach, "review_later": HostRuleDeny,

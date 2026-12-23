@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -72,6 +73,21 @@ func syncInvisible(name string) bool {
 		return unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Variation_Selector, r) ||
 			unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r)
 	})
+}
+
+// syncShortName reports a name shaped like the 8.3 alias Windows gives a longer one (GIT~1 for .git): up to
+// eight characters holding a "~" and a digit after it, then an extension of up to three.
+func syncShortName(name string) bool {
+	base, ext, _ := strings.Cut(strings.TrimRight(name, ". "), ".")
+	i := strings.LastIndexByte(base, '~')
+	return i > 0 && i+1 < len(base) && base[i+1] >= '0' && base[i+1] <= '9' &&
+		utf8.RuneCountInString(base) <= 8 && utf8.RuneCountInString(ext) <= 3
+}
+
+// syncListedAs reports whether the directory of rel holds an entry spelled exactly as rel is.
+func syncListedAs(root *os.Root, rel string) bool {
+	entries, err := fs.ReadDir(FS(root), path.Dir(rel))
+	return err == nil && slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == path.Base(rel) })
 }
 
 // RemoteDir validates --remote-dir the way the gateway does (an absolute,
@@ -149,7 +165,9 @@ func syncCollisions(rels []string) map[string]bool {
 // it that already exists is a symlink. A pulled file is the sandbox's choice of
 // content and name; this keeps it from being written through a link on the
 // laptop. A missing component is fine (the caller creates it, as a real
-// directory). The root itself confines every later operation to its tree.
+// directory), except that on Windows a name shaped like a short alias must be one its directory lists:
+// NTFS opens .git as GIT~1 too, which syncDenied cannot see. The root itself confines every later
+// operation to its tree.
 func syncCheckLocal(root *os.Root, rel string) error {
 	if rel == "" || path.IsAbs(rel) || path.Clean(rel) != rel || rel == ".." || strings.HasPrefix(rel, "../") {
 		return fmt.Errorf("path %q escapes the local directory", rel)
@@ -160,6 +178,9 @@ func syncCheckLocal(root *os.Root, rel string) error {
 			return err
 		}
 		cur = path.Join(cur, seg)
+		if runtime.GOOS == "windows" && syncShortName(seg) && !syncListedAs(root, cur) {
+			return fmt.Errorf("%s has a name Windows may read as another file's short name", rel)
+		}
 		fi, err := lstatIn(root, cur)
 		if errors.Is(err, os.ErrNotExist) {
 			continue

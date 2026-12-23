@@ -171,6 +171,9 @@ func (c *Conn) Read(p []byte) (int, error) {
 		n, err := c.backend.Read(c.rbuf[:])
 		if n > 0 {
 			out, events, ferr := c.filter(&c.rin, c.rbuf[:n], true)
+			if stop := (*Refusal)(nil); ferr == nil && errors.As(err, &stop) {
+				ferr = c.fail(err) // what reads the desktop under the relay, its recorder, refused these bytes
+			}
 			c.report(events, ferr == nil)
 			if ferr != nil {
 				c.backend.Close()

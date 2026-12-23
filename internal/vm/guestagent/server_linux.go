@@ -660,8 +660,8 @@ func (s *Server) startDetached(cmd *exec.Cmd, er ExecRequest) (string, error) {
 	s.counter++
 	id := strconv.Itoa(s.counter)
 	s.mu.Unlock()
-	path := filepath.Join(s.OutDir, "exec-"+id+".log")
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	// The counter starts again with the agent, and OutDir may hold an earlier boot's or a forked run's files.
+	f, err := os.CreateTemp(s.OutDir, "exec-"+id+"-*.log")
 	if err != nil {
 		return "", err
 	}
@@ -689,7 +689,7 @@ func (s *Server) startDetached(cmd *exec.Cmd, er ExecRequest) (string, error) {
 		return "", err
 	}
 	child.Close()
-	d := &detached{id: id, pid: cmd.Process.Pid, path: path, changed: make(chan struct{})}
+	d := &detached{id: id, pid: cmd.Process.Pid, path: f.Name(), changed: make(chan struct{})}
 	s.mu.Lock()
 	if s.execs == nil {
 		s.execs = map[string]*detached{}
@@ -864,17 +864,23 @@ func setWinsize(f *os.File, cols, rows uint16) error {
 }
 
 // MountVirtiofs is Server.Mount in a guest: the share's tag at its target, nosuid and nodev, read-only
-// when asked.
+// when asked. A missing target is made; one that is a link, or under one, is refused (pinnedDir).
 func MountVirtiofs(m Mount) error {
 	if !strings.HasPrefix(m.Tag, "wardyn") || !filepath.IsAbs(m.Target) {
 		return fmt.Errorf("refusing share %q at %q", m.Tag, m.Target)
 	}
-	if err := os.MkdirAll(m.Target, 0o755); err != nil {
+	fd, err := pinnedDir("/", filepath.Clean(m.Target))
+	if err != nil {
 		return err
 	}
+	defer func() { _ = unix.Close(fd) }()
 	flags := uintptr(unix.MS_NOSUID | unix.MS_NODEV)
 	if m.ReadOnly {
 		flags |= unix.MS_RDONLY
 	}
-	return unix.Mount(m.Tag, m.Target, "virtiofs", flags, "")
+	return unix.Mount(m.Tag, fdPath(fd), "virtiofs", flags, "")
 }
+
+// fdPath names the open directory fd for mount(2), which then mounts over that directory whatever the path it
+// was opened by leads to by now.
+func fdPath(fd int) string { return "/proc/self/fd/" + strconv.Itoa(fd) }

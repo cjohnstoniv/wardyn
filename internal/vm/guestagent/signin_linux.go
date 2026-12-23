@@ -50,34 +50,48 @@ func MountSignInStore(home string, off bool) error {
 	opts := fmt.Sprintf("mode=0700,uid=%d,gid=%d", AgentUID, AgentGID)
 	for _, rel := range SignInPaths {
 		p := filepath.Join(home, rel)
-		if err := mkdirAgent(home, rel); err != nil {
+		fd, err := agentDir(home, rel)
+		if err != nil {
 			return err
 		}
-		if real, err := filepath.EvalSymlinks(p); err != nil || real != p {
-			return fmt.Errorf("%s is a symbolic link or under one", p)
-		}
-		if err := unix.Mount("tmpfs", p, "tmpfs", flags, opts); err != nil {
+		err = unix.Mount("tmpfs", fdPath(fd), "tmpfs", flags, opts)
+		_ = unix.Close(fd)
+		if err != nil {
 			return fmt.Errorf("mount a tmpfs at %s: %w", p, err)
 		}
 	}
 	return nil
 }
 
-// mkdirAgent makes home/rel, each directory it adds owned by the agent user.
-func mkdirAgent(home, rel string) error {
-	p := home
-	for _, part := range strings.Split(rel, "/") {
-		p = filepath.Join(p, part)
-		err := os.Mkdir(p, 0o700)
-		switch {
-		case errors.Is(err, os.ErrExist):
-			continue
-		case err != nil:
-			return err
-		}
-		if err := os.Lchown(p, AgentUID, AgentGID); err != nil {
-			return err
-		}
+// agentDir opens home/rel and returns its fd, each directory it adds 0700 and the agent user's. home is walked by
+// pinnedDir, and every directory below it is opened from its parent's descriptor in the same way, so no link the
+// agent left in its home is followed.
+func agentDir(home, rel string) (int, error) {
+	const flags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	fd, err := pinnedDir("/", home)
+	if err != nil {
+		return -1, err
 	}
-	return nil
+	at := home
+	for _, part := range strings.Split(rel, "/") {
+		at = filepath.Join(at, part)
+		next, err := unix.Openat(fd, part, flags, 0)
+		if errors.Is(err, unix.ENOENT) {
+			if err = unix.Mkdirat(fd, part, 0o700); err == nil {
+				err = unix.Fchownat(fd, part, AgentUID, AgentGID, unix.AT_SYMLINK_NOFOLLOW)
+			}
+			if err == nil {
+				next, err = unix.Openat(fd, part, flags, 0)
+			}
+		}
+		_ = unix.Close(fd)
+		switch {
+		case errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR):
+			return -1, fmt.Errorf("%s is a symbolic link or not a directory: %w", at, ErrUnsafeParent)
+		case err != nil:
+			return -1, fmt.Errorf("%s: %w", at, err)
+		}
+		fd = next
+	}
+	return fd, nil
 }

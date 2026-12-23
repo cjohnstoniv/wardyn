@@ -31,6 +31,29 @@ func TestSyncDenied(t *testing.T) {
 	}
 }
 
+func TestSyncShortName(t *testing.T) {
+	for name, want := range map[string]bool{
+		"GIT~1": true, "git~1": true, "VSCODE~1": true, "ENVRC~12": true, "GI1A2B~1": true, "TASKS~1.JSO": true, "A~1.B": true, "GIT~1.": true, "GIT~1 ": true,
+		"": false, ".git": false, "main.go": false, "main.go~": false, "~1": false, "a~b": false, "backup~2024": false, "LONGNAME~1": false, "a~1.json": false,
+	} {
+		if got := syncShortName(name); got != want {
+			t.Errorf("syncShortName(%q) = %v, want %v", name, got, want)
+		}
+	}
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := os.WriteFile(filepath.Join(dir, "GIT~1"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !syncListedAs(root, "GIT~1") || syncListedAs(root, "GIT~2") || syncListedAs(root, "none/GIT~1") {
+		t.Error("syncListedAs does not follow the directory's own names")
+	}
+}
+
 func TestSyncRemoteDir(t *testing.T) {
 	for in, want := range map[string]string{
 		"":                       "/home/agent/work",
