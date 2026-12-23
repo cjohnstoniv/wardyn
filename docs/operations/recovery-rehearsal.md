@@ -29,7 +29,7 @@ Design: [recovery-set.md](../design/0.9/recovery-set.md).
 
 - Keys are never in the set. The manifest holds the age recipient (public), the `WARDYN_KEK` mode and a row count per key class.
 - The manifest names a drive by id, home and object name, with no subject field. A managed home is a hash, but a `host_path` home built from the `sub` or `email_local` template is the person's claim, so such a manifest names people.
-- A `mac_disk` drive's bytes sit on one Mac only. The inventory lists them as `mac_disk_images`: the Mac (`home_runner_id`) and the image, `<object name>.img` in `macos-vm.noindex/drives/`. Put each image in `drives/<drive id>/<home>/`; a drive with no directory is not in the set.
+- A `mac_disk` drive's bytes sit on one Mac only. The inventory lists them as `mac_disk_images`: the Mac (`home_runner_id`) and the image, `<object name>.img` in `macos-vm.noindex/drives/`. Put each image in `drives/<drive id>/<home>/`; a drive with no directory, or whose directory lacks that image, is not in the set.
 - Where each item lives per deployment: [Recovery set by deployment](../OPERATIONS.md#recovery-set-by-deployment).
 
 ## Take a set

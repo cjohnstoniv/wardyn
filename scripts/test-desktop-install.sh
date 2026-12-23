@@ -159,6 +159,11 @@ for name in link empty dir; do
 done
 { [ -L "${d}/keys/link" ] && [ ! -e "${d}/nowhere" ] && [ ! -s "${d}/keys/empty" ] && [ -z "$(ls "${d}/keys/dir")" ]; } || fail "a mint changed what was already at the key's name"
 [ "$(ls "${d}/keys" | tr '\n' ' ')" = 'dir empty link ' ] || fail "a refused mint left a file behind: $(ls "${d}/keys")"
+# Neither script takes a directory at the name for a saved key.
+d="${WORK}/dir-key"; scratch_install "${d}"; mkdir -p "${d}/etc/wardyn/age.key"; printf 'WARDYN_LOCAL_MODE=true\n' > "${d}/etc/wardyn/wardyn.env"
+if enrol "${d}"; then fail "install.sh took a directory at age.key for the key"; fi
+[ -e "${d}/etc/wardyn/age.key.pending" ] || fail "install.sh with a directory at age.key left no pending marker"
+if launch "${d}" "${d}/etc/wardyn" up; then fail "the converge job took a directory at age.key for the key"; fi
 echo "test-desktop-install: overlapping mints keep one key PASS"
 
 # ── --rpm builds an .rpm or fails ───────────────────────────────────────────

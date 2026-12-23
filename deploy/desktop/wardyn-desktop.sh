@@ -64,7 +64,7 @@ MINT_PENDING="${MANAGED_DIR}/age.key.pending"  # install.sh's: the image its unf
 
 [ -f "${ENV_FILE}" ] || die "wardyn-desktop.sh: ${ENV_FILE} not found — MDM has not delivered the envelope yet (docs/DESKTOP.md)"
 # Only install.sh's own marker allows a mint here: a key lost any other way must not be replaced unasked.
-[ -s "${AGE_FILE}" ] || { [ "${SUBCOMMAND}" = up ] && [ -f "${MINT_PENDING}" ]; } \
+{ [ -f "${AGE_FILE}" ] && [ -s "${AGE_FILE}" ]; } || { [ "${SUBCOMMAND}" = up ] && [ -f "${MINT_PENDING}" ]; } \
   || die "wardyn-desktop.sh: ${AGE_FILE} not found or empty — run install.sh first (it mints the per-device key; MDM must never supply this one)"
 
 # The MDM-shipped envelope files decide what this root process runs: the
@@ -122,7 +122,7 @@ unset _f
 # WARDYN_AGE_KEY_FILE exists) — see docs/DESKTOP.md "A note on the mechanism".
 load_age_key() { WARDYN_AGE_KEY="$(cat "${AGE_FILE}")"; export WARDYN_AGE_KEY; }
 AGE_LOADED=0
-if [ -s "${AGE_FILE}" ]; then load_age_key; AGE_LOADED=1; fi
+if [ -f "${AGE_FILE}" ] && [ -s "${AGE_FILE}" ]; then load_age_key; AGE_LOADED=1; fi
 
 # secret.env carries WARDYN_AUDIT_SINKS' live bearer token — export into this
 # process's env (compose interpolation prefers shell env over --env-file) so
@@ -286,7 +286,7 @@ if ! docker info >/dev/null 2>&1; then
 fi
 
 # install.sh found no Docker daemon (or no image) to mint with; there is one now. The image is the one it recorded.
-if [ ! -s "${AGE_FILE}" ]; then
+if [ ! -f "${AGE_FILE}" ] || [ ! -s "${AGE_FILE}" ]; then
   _img="$(cat "${MINT_PENDING}" 2>/dev/null || true)"  # gone when install.sh finished just now
   log "Minting this device's secret-store age key, which install.sh could not finish"
   wardyn_mint_age_key "${_img}" "${AGE_FILE}" \

@@ -653,9 +653,16 @@ func compareTree(name string, root *os.Root, rel string, want recoveryTree) stri
 	return ""
 }
 
+// macImageStaged reports whether d's directory holds its disk image, a regular file with bytes in it. A mac_disk
+// drive is that one file (macvm.Layout.DriveImage), so a directory without it restores nothing.
+func macImageStaged(root *os.Root, d recoveryDrive) bool {
+	info, err := root.Lstat(path.Join(drivesDir, d.DriveID, d.Home, d.Object+".img"))
+	return err == nil && info.Mode().IsRegular() && info.Size() > 0
+}
+
 // drivesCheck compares each staged drive object's tree with the manifest's, and fails on any drive object
 // in the set that the manifest has no entry for. An object that was not in the set when the manifest was
-// taken, or a manifest that does not say it lists every home the database names (DriveHomesNamed), makes the
+// taken, a mac_disk home staged without its image, or a manifest that does not say it lists every home the database names (DriveHomesNamed), makes the
 // check incomplete, never a pass. Its backend coverage is always unknown (backendCoverageUnknown).
 func drivesCheck(set rehearseSet, root *os.Root) rehearseCheck {
 	c := rehearseCheck{Name: "drives", Result: resultPass, Counts: map[string]int{"staged": 0, "not_in_set": 0},
@@ -681,6 +688,8 @@ func drivesCheck(set rehearseSet, root *os.Root) rehearseCheck {
 		}
 		if f := compareTree(ref, root, path.Join(drivesDir, d.DriveID, d.Home), d.recoveryTree); f != "" {
 			c.Failing = append(c.Failing, f)
+		} else if d.Backend == string(types.DriveBackendMacDisk) && !macImageStaged(root, d) {
+			missing = append(missing, ref+" image "+d.Object+".img")
 		}
 	}
 	c.Failing = append(c.Failing, unlistedObjects(root, known)...)

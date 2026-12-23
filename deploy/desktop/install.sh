@@ -237,7 +237,7 @@ else
 fi
 
 MINTED=1
-if [ -s "${AGE_FILE}" ]; then
+if [ -f "${AGE_FILE}" ] && [ -s "${AGE_FILE}" ]; then
   echo "==> ${AGE_FILE} already exists — leaving it alone (a re-mint orphans every secret encrypted under the old key)"
 else
   echo "==> Minting this device's secret-store age key"
@@ -309,7 +309,7 @@ fi
 [ "${MINTED}" = 1 ] || { printf '%s\n' "${IMG}" > "${MINT_PENDING}"; chmod 0644 "${MINT_PENDING}"; }
 # Looked at after the marker is written: a converge job may have minted the key meanwhile, and a marker left beside a
 # key would let the job replace that key if it were ever lost.
-if [ -s "${AGE_FILE}" ]; then MINTED=1; rm -f "${MINT_PENDING}"; fi
+if [ -f "${AGE_FILE}" ] && [ -s "${AGE_FILE}" ]; then MINTED=1; rm -f "${MINT_PENDING}"; fi
 
 if [ "${OS}" = "Darwin" ]; then
   echo "==> Registering ${PLIST_DEST}"
