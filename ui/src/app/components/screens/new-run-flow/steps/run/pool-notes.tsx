@@ -43,11 +43,12 @@ function biggestRun(pool: RunnerPoolCatalogueEntry, runType: RunnerPoolRunType |
   );
 }
 
-export function PoolNotes({ pools, chosen, runType }: { pools: RunnerPoolCatalogueEntry[]; chosen: RunnerPoolCatalogueEntry | undefined; runType: RunnerPoolRunType | undefined }) {
+export function PoolNotes({ pools, chosen, runType, otherUnit }: { pools: RunnerPoolCatalogueEntry[]; chosen: RunnerPoolCatalogueEntry | undefined; runType: RunnerPoolRunType | undefined; otherUnit?: boolean }) {
   if (chosen) {
     if (chosen.scope !== "user") return null;
     const full = poolHasNoRoom(chosen);
-    const biggest = biggestRun(chosen, runType);
+    // The figure is capped by the home unit's maximums, so it is not said for a run in another unit.
+    const biggest = otherUnit ? undefined : biggestRun(chosen, runType);
     if (!full && !biggest) return null;
     return (
       <div data-pool-notes className="flex flex-col gap-1.5">

@@ -498,6 +498,18 @@ describe("RunDetailScreen — Audit tab wording", () => {
     expect(within(saved).queryByTestId("run-audit-detail")).toBeNull();
   });
 
+  it("badges a transfer and a failed step with the recorded outcome", async () => {
+    const [cut, exec] = await openAuditTab([
+      { ...base, id: "e11", action: "egress.git.transfer", target: "git.example", outcome: "failure", data: { ending: "cut" } },
+      { ...base, id: "e12", action: "run.exec", target: "", outcome: "failure", data: { reason: "agent_start", error: "Start agent exec" } },
+    ]);
+    expect(within(cut).getByTestId("run-audit-action")).toHaveTextContent("Interrupted git transfer with");
+    expect(within(cut).getByTestId("run-audit-outcome")).toHaveTextContent("failure");
+    expect(within(exec).getByTestId("run-audit-action")).toHaveTextContent("Could not confirm the agent task started");
+    expect(within(exec).getByTestId("run-audit-outcome")).toHaveTextContent("failure");
+    expect(within(exec).getByTestId("run-audit-detail")).toHaveTextContent("Start agent exec");
+  });
+
   it("reads an egress row with no target as the Audit screen does", async () => {
     const [row] = await openAuditTab([{ ...base, id: "e3", action: "egress.deny", target: "", actor_type: "proxy", outcome: "deny" }]);
     expect(within(row).getByTestId("run-audit-action")).toHaveTextContent("Denied egress to");

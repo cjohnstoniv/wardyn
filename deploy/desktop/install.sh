@@ -89,6 +89,8 @@ UNIT_DEST="/etc/systemd/system/wardyn.service"
 TIMER_DEST="/etc/systemd/system/wardyn.timer"
 MANAGED_DIR="/etc/wardyn"
 AGE_FILE="${MANAGED_DIR}/age.key"
+# Holds the image an unfinished mint used; wardyn-desktop.sh retries the mint while it is there.
+MINT_PENDING="${MANAGED_DIR}/age.key.pending"
 
 # ── uninstall ──────────────────────────────────────────────────────────────
 # Plain uninstall KEEPS /etc/wardyn/age.key and the Postgres volume, matching
@@ -183,7 +185,7 @@ command -v docker >/dev/null 2>&1 || { echo "install.sh: docker not found on PAT
 docker compose version >/dev/null 2>&1 || { echo "install.sh: 'docker compose' is not available — install the Docker Compose v2 plugin (docker-compose-plugin, or docker-compose-v2 on Debian/Ubuntu) first" >&2; exit 1; }
 # Docker Compose 2.24.4 is the first release where the `!override` in
 # docker-compose.ports.yaml replaces a published-port list; 2.24.0 merges it and
-# still publishes 5432, 5010 and 8081 (#2165). Succeeds when the installed plugin
+# still publishes 5432 and 8081 (#2165). Succeeds when the installed plugin
 # is older. A version string it cannot parse is not treated as too old.
 compose_too_old() {
   _cv="$(docker compose version --short 2>/dev/null)"; _cv="${_cv#v}"
@@ -192,7 +194,7 @@ compose_too_old() {
   [ $(( ${_cv%%.*} * 1000000 + ${_cr%%.*} * 1000 + ${_cp%%[!0-9]*} )) -lt 2024004 ]
 }
 if compose_too_old; then
-  echo "install.sh: Docker Compose $(docker compose version --short) is older than 2.24.4, which the desktop stack needs to drop the Postgres, registry and relay port publishes — upgrade the Compose plugin first" >&2; exit 1
+  echo "install.sh: Docker Compose $(docker compose version --short) is older than 2.24.4, which the desktop stack needs to drop the Postgres and relay port publishes — upgrade the Compose plugin first" >&2; exit 1
 fi
 
 # ── Which Docker socket (enrolment half) ───────────────────────────────────
@@ -234,7 +236,8 @@ else
   [ -d /etc/logrotate.d ] && [ -f "${SCRIPT_DIR}/wardyn.logrotate.conf" ] && install -m 0644 "${SCRIPT_DIR}/wardyn.logrotate.conf" /etc/logrotate.d/wardyn
 fi
 
-if [ -s "${AGE_FILE}" ]; then
+MINTED=1
+if [ -f "${AGE_FILE}" ] && [ -s "${AGE_FILE}" ]; then
   echo "==> ${AGE_FILE} already exists — leaving it alone (a re-mint orphans every secret encrypted under the old key)"
 else
   echo "==> Minting this device's secret-store age key"
@@ -292,15 +295,21 @@ else
     echo "    sudo WARDYN_DOCKER_SOCK=/run/user/\$(id -u <user>)/docker.sock ./install.sh   # rootless Linux" >&2
     echo "  and set the same value in ${MANAGED_DIR}/wardyn.env so every converge tick" >&2
     echo "  finds it too. See docs/DESKTOP.md 'Which Docker socket'." >&2
-    exit 1
+    MINTED=0
+  elif wardyn_mint_age_key "${IMG}" "${AGE_FILE}"; then
+    echo "==> ${AGE_FILE} holds this device's key (0600)"
+  elif [ $? = 2 ]; then
+    MINTED=0  # it said why
+  else
+    echo "install.sh: '${IMG} -gen-age-key' produced no key — the daemon is reachable, so check the image ref (WARDYN_INSTALL_IMAGE overrides it) and that this host can pull it" >&2
+    MINTED=0
   fi
-  KEY="$(docker run --rm "${IMG}" -gen-age-key 2>/dev/null | grep -E '^AGE-SECRET-KEY-' | head -1 || true)"
-  [ -n "${KEY}" ] || { echo "install.sh: '${IMG} -gen-age-key' produced no key — the daemon is reachable, so check the image ref (WARDYN_INSTALL_IMAGE overrides it) and that this host can pull it" >&2; exit 1; }
-  umask 077
-  printf '%s\n' "${KEY}" > "${AGE_FILE}"
-  chmod 0600 "${AGE_FILE}"
-  echo "==> Wrote ${AGE_FILE} (0600)"
 fi
+# The converge job is registered either way, so a device enrolled while Docker was down finishes by itself.
+[ "${MINTED}" = 1 ] || { printf '%s\n' "${IMG}" > "${MINT_PENDING}"; chmod 0644 "${MINT_PENDING}"; }
+# Looked at after the marker is written: a converge job may have minted the key meanwhile, and a marker left beside a
+# key would let the job replace that key if it were ever lost.
+if [ -f "${AGE_FILE}" ] && [ -s "${AGE_FILE}" ]; then MINTED=1; rm -f "${MINT_PENDING}"; fi
 
 if [ "${OS}" = "Darwin" ]; then
   echo "==> Registering ${PLIST_DEST}"
@@ -330,6 +339,13 @@ else
   # schedule and confuse `systemctl list-timers`.
   systemctl enable --now wardyn.timer
   echo "==> wardyn.timer enabled (next converge: systemctl list-timers wardyn.timer)"
+fi
+
+if [ "${MINTED}" != 1 ]; then
+  echo "install.sh: enrolment is INCOMPLETE — ${AGE_FILE} holds no key yet, for the reason above." >&2
+  echo "  The converge job is registered. Once MDM has delivered ${MANAGED_DIR}/wardyn.env and Docker" >&2
+  echo "  answers, its next run (every 300s) mints the key with ${IMG}. Or re-run install.sh." >&2
+  exit 1
 fi
 
 echo

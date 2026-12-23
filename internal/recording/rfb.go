@@ -8,18 +8,19 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
-	"net"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
+
+	"github.com/cjohnstoniv/wardyn/internal/rfbfilter"
 )
 
 // A desktop recording is the sandbox-to-browser half of one relayed noVNC connection: the RFB
 // server's messages, as noVNC's playback reads them ("{<ms>{<base64>", tests/playback.js), plus the
 // gaps a pause left. The browser-to-sandbox half carries the person's keys, pointer and clipboard and
-// is never read: ReadSideConn tees Read only, and RFBRecorder has no other input. So keystrokes are
+// is never read: ReadSide tees Read only, and RFBRecorder has no other input. So keystrokes are
 // never recorded, by construction rather than by filtering. The sandbox's half carries the desktop's
 // clipboard too (ServerCutText, which can hold a password copied inside the desktop): rfbStream follows
 // the messages so the recording leaves those out, and counts them.
@@ -27,9 +28,6 @@ import (
 // MaxRFBBytes bounds one desktop recording's RFB payload. Past it the recording keeps its head and
 // says it was truncated, like a console session's cast.
 const MaxRFBBytes = 32 << 20
-
-// maxHTTPHeader bounds the HTTP response header read before the WebSocket starts.
-const maxHTTPHeader = 16 << 10
 
 // RFBGap is a stretch with no frames: a pause, from its start to its end, in ms since the recording
 // started. EndMS is 0 while the pause lasts.
@@ -58,24 +56,12 @@ type RFBPlayback struct {
 	StopReason string `json:"stop_reason,omitempty"`
 }
 
-type rfbState int
-
-const (
-	rfbHeader rfbState = iota // reading an HTTP response header
-	rfbBody                   // skipping a sized HTTP body
-	rfbFrames                 // reading WebSocket frames after a 101
-	rfbScan                   // a body of unknown length: looking for the next upgrade response
-)
-
 // RFBRecorder turns the sandbox side of a relayed noVNC connection into an RFBPlayback. Write never
 // fails and never blocks on anything but its own mutex: the relay's bytes go on whatever it does.
 type RFBRecorder struct {
 	mu    sync.Mutex
 	now   func() time.Time
 	start time.Time
-	state rfbState
-	hdr   []byte
-	skip  int64
 
 	fh      []byte // the WebSocket frame header being read
 	left    uint64 // payload bytes left in the current frame
@@ -88,7 +74,7 @@ type RFBRecorder struct {
 	maskAt  int
 	msg     []byte
 
-	stream  *rfbStream // the RFB stream after a 101
+	stream  *rfbStream // the RFB stream
 	stopped int64
 	seen    int64 // every byte Write was given
 
@@ -115,16 +101,11 @@ type RFBRecorder struct {
 	tainted bool
 }
 
-// NewRFBRecorder starts a recording at now().
-func NewRFBRecorder(now func() time.Time) *RFBRecorder {
-	return &RFBRecorder{now: now, start: now()}
-}
-
-// NewRFBFrameRecorder starts a recording at now() of a stream that is WebSocket frames from its first
-// byte, with no HTTP upgrade before them: a Linux VM's display as the UI gateway frames it.
+// NewRFBFrameRecorder starts a recording at now() of a stream that is WebSocket frames from its first byte: a
+// noVNC connection past its upgrade, or a VM's display as the UI gateway frames it.
 func NewRFBFrameRecorder(now func() time.Time) *RFBRecorder {
-	r := NewRFBRecorder(now)
-	r.startFrames()
+	r := &RFBRecorder{now: now, start: now(), stream: newRFBStream()}
+	r.stream.boundary = r.boundary
 	return r
 }
 
@@ -139,89 +120,12 @@ func (r *RFBRecorder) Write(p []byte) (int, error) {
 	if r.halted {
 		return n, nil
 	}
-	for len(p) > 0 {
-		switch r.state {
-		case rfbHeader:
-			p = r.readHeader(p)
-		case rfbBody:
-			k := min(int64(len(p)), r.skip)
-			r.skip -= k
-			p = p[k:]
-			if r.skip == 0 {
-				r.state = rfbHeader
-			}
-		case rfbFrames:
-			p = r.readFrames(p)
-		default:
-			p = r.scan(p)
-		}
-	}
+	r.readFrames(p)
 	return n, nil
 }
 
-// upgradeStatus starts the response a recording waits for after a body it cannot measure.
-var upgradeStatus = []byte("HTTP/1.1 101")
-
-// scan looks for the next upgrade response after a body of unknown length (chunked, or a header past
-// maxHTTPHeader), so an upgrade on a reused connection is still recorded. A body that happens to hold
-// the same bytes starts a stream the RFB reader then refuses, which keeps nothing.
-func (r *RFBRecorder) scan(p []byte) []byte {
-	buf := append(r.hdr, p...)
-	if i := bytes.Index(buf, upgradeStatus); i >= 0 {
-		r.state, r.hdr = rfbHeader, nil
-		return buf[i:]
-	}
-	r.hdr = append([]byte(nil), buf[max(0, len(buf)-len(upgradeStatus)+1):]...)
-	return nil
-}
-
-// readHeader collects one HTTP response header. A 101 switches to frames; a sized body is skipped to
-// the next response on a kept-alive connection; any other body is scanned for the next upgrade.
-func (r *RFBRecorder) readHeader(p []byte) []byte {
-	r.hdr = append(r.hdr, p...)
-	end := bytes.Index(r.hdr, []byte("\r\n\r\n"))
-	if end < 0 {
-		if len(r.hdr) > maxHTTPHeader {
-			r.state, r.hdr = rfbScan, nil
-		}
-		return nil
-	}
-	rest := r.hdr[end+4:]
-	head := string(r.hdr[:end])
-	r.hdr = nil
-	status, fields, _ := strings.Cut(head, "\r\n")
-	if parts := strings.Fields(status); len(parts) >= 2 && parts[1] == "101" {
-		r.startFrames()
-		return rest
-	}
-	r.state = rfbScan
-	for line := range strings.SplitSeq(fields, "\r\n") {
-		k, v, _ := strings.Cut(line, ":")
-		if strings.EqualFold(strings.TrimSpace(k), "Content-Length") {
-			if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil && n >= 0 {
-				r.state, r.skip = rfbBody, n
-			}
-		}
-		if strings.EqualFold(strings.TrimSpace(k), "Transfer-Encoding") {
-			r.state = rfbScan
-			break
-		}
-	}
-	if r.state == rfbBody && r.skip == 0 {
-		r.state = rfbHeader
-	}
-	return rest
-}
-
-// startFrames begins a fresh RFB stream read from WebSocket frames.
-func (r *RFBRecorder) startFrames() {
-	r.state, r.stream = rfbFrames, newRFBStream()
-	r.stream.boundary = r.boundary
-	r.pending, r.inited, r.dropping = nil, false, false
-}
-
 // readFrames consumes WebSocket frames, keeping each complete data message.
-func (r *RFBRecorder) readFrames(p []byte) []byte {
+func (r *RFBRecorder) readFrames(p []byte) {
 	for len(p) > 0 {
 		if !r.inFrame {
 			r.fh = append(r.fh, p[0])
@@ -251,13 +155,15 @@ func (r *RFBRecorder) readFrames(p []byte) []byte {
 			r.tainted = r.tainted || r.paused
 			if r.size+len(r.pending)+len(r.msg) > MaxRFBBytes {
 				r.truncated, r.msg = true, nil
+				if len(r.frames) == 0 { // no head to keep: this recording holds nothing, so it stops
+					r.stream.fail()
+				}
 			}
 		}
 		if r.left == 0 {
 			r.endFrame()
 		}
 	}
-	return nil
 }
 
 // frameHeader parses r.fh once it holds a whole frame header, and reports whether it did.
@@ -348,13 +254,18 @@ func (r *RFBRecorder) boundary() {
 	r.dropping = r.paused || r.tainted
 }
 
+// Truncated reports whether the recording reached MaxRFBBytes: the frames after that point were not kept, and the
+// session went on.
+func (r *RFBRecorder) Truncated() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.truncated
+}
+
 // ClipboardOmitted is how many clipboard messages the recording left out so far.
 func (r *RFBRecorder) ClipboardOmitted() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.stream == nil {
-		return 0
-	}
 	return r.stream.cutTexts
 }
 
@@ -411,7 +322,7 @@ func (r *RFBRecorder) Resume() bool {
 	r.paused = false
 	// A server message already begun holds paused bytes: it stays out, and keeping starts with the
 	// next message to start.
-	if r.stream != nil && r.stream.atBoundary() && len(r.msg) == 0 {
+	if r.stream.atBoundary() && len(r.msg) == 0 {
 		r.dropping = false
 	}
 	r.gaps[len(r.gaps)-1].EndMS = max(r.ms(), 1)
@@ -424,10 +335,7 @@ func (r *RFBRecorder) Playback() (doc []byte, hadFrames bool) {
 	defer r.mu.Unlock()
 	pb := RFBPlayback{Version: 1, Format: "novnc-playback", Encoding: "base64", StartedAt: r.start.UTC(),
 		Frames: []string{}, Gaps: append([]RFBGap(nil), r.gaps...), Truncated: r.truncated,
-		StoppedMS: r.stopped, StopReason: r.stopReason}
-	if r.stream != nil {
-		pb.ClipboardOmitted = r.stream.cutTexts
-	}
+		ClipboardOmitted: r.stream.cutTexts, StoppedMS: r.stopped, StopReason: r.stopReason}
 	if r.paused {
 		pb.Gaps[len(pb.Gaps)-1].EndMS = max(r.ms(), 1)
 	}
@@ -460,24 +368,16 @@ func (r *RFBRecorder) spliceFrames(doc []byte) []byte {
 	return append(out, doc[at:]...)
 }
 
-// ReadSideConn tees every byte read from c (the sandbox side) into rec, and runs onClose once when
-// the connection closes. Write is c's own: what the browser sends is never seen here.
-func ReadSideConn(c net.Conn, rec *RFBRecorder, onClose func()) net.Conn {
-	return &readSideConn{Conn: c, side: readSide{ReadWriteCloser: c, rec: rec, onClose: onClose}}
-}
-
-// ReadSide is ReadSideConn on a stream that is not a net.Conn (a Linux VM's display).
+// ReadSide tees every byte read from c (the sandbox side, WebSocket frames) into rec, and runs onClose once when c
+// closes. Write is c's own: what the browser sends is never seen here. A recorder that has stopped ends the
+// stream: its last read comes back with an rfbfilter.Refusal, on which the relay over c closes, so a desktop is
+// not used on unrecorded.
 func ReadSide(c io.ReadWriteCloser, rec *RFBRecorder, onClose func()) io.ReadWriteCloser {
 	return &readSide{ReadWriteCloser: c, rec: rec, onClose: onClose}
 }
 
-type readSideConn struct {
-	net.Conn
-	side readSide
-}
-
-func (c *readSideConn) Read(p []byte) (int, error) { return c.side.Read(p) }
-func (c *readSideConn) Close() error               { return c.side.Close() }
+// errStopped is ReadSide's end of a stream its recorder has stopped at.
+var errStopped = &rfbfilter.Refusal{Kind: "a desktop its screen recorder cannot follow", Err: errors.New("rfb relay: the screen recorder stopped, so the desktop is closed")}
 
 type readSide struct {
 	io.ReadWriteCloser
@@ -490,6 +390,9 @@ func (c *readSide) Read(p []byte) (int, error) {
 	n, err := c.ReadWriteCloser.Read(p)
 	if n > 0 {
 		_, _ = c.rec.Write(p[:n])
+		if c.rec.StoppedMS() > 0 {
+			return n, errStopped
+		}
 	}
 	return n, err
 }

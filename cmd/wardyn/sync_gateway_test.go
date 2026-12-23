@@ -810,7 +810,11 @@ func TestSyncCommand_EndToEnd(t *testing.T) {
 	if getSyncFile(t, filepath.Join(box, "main.go")) != "package main" {
 		t.Error("main.go did not arrive")
 	}
-	if _, err := os.Stat(filepath.Join(home, ".local", "state", "wardyn", "sync", g.runID+".json")); err != nil {
+	stateFile, err := foldersync.StatePath(g.runID, local, syncRemote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stateFile); err != nil {
 		t.Errorf("state file: %v", err)
 	}
 	if outcome, _ := g.audit.row(t); outcome != "success" {

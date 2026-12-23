@@ -22,9 +22,10 @@ import { useNewRunDispatch, useNewRunDraft, type NewRunScreenProps } from "../ne
 import { StepShell, useAnnounce } from "../steps/step-shell";
 import { NR_DOCUMENT } from "../../../wardyn/copy/new-run/document";
 import { NR_SHARED } from "../../../wardyn/copy/new-run/shared";
+import { keepModelPick } from "../lenses/tools-lens";
 import { importRunDocument, type ImportDocument } from "./import-door";
 import { withLegacyRunModeInCarriers } from "./legacy-run-mode";
-import { exampleDocumentText, MAX_DOCUMENT_BYTES, placeDiagnostics, runDocumentText, tooLarge, type DocumentFormat } from "./run-document";
+import { documentIntent, exampleDocumentText, MAX_DOCUMENT_BYTES, placeDiagnostics, runDocumentText, tooLarge, type DocumentFormat } from "./run-document";
 import { ValidationPanel, type DocumentStatus } from "./validation-panel";
 
 export interface DocumentDeps {
@@ -154,7 +155,10 @@ export function DocumentScreen({ location, go, copy = NR_DOCUMENT, deps }: NewRu
     const document = await validate();
     if (!document) return;
     // A document in the older run-mode fields is committed in the carriers when it says the same run there.
-    dispatch({ type: "commitDoc", intent: withLegacyRunModeInCarriers(document.intent as RunIntent) });
+    // The launch choices no document holds stay as chosen; a model pick goes if its agent or provider changed.
+    const before = latest.current.intent;
+    const committed = { ...withLegacyRunModeInCarriers(document.intent as RunIntent), ...documentIntent(before).launchOnly };
+    dispatch({ type: "commitDoc", intent: keepModelPick(before, committed) });
     go(to);
   };
 
@@ -173,6 +177,7 @@ export function DocumentScreen({ location, go, copy = NR_DOCUMENT, deps }: NewRu
     reader.readAsText(file);
   };
 
+  const notWritten = Object.keys(documentIntent(draft.intent).launchOnly);
   const diagnostics: DocumentDiagnostic[] = (draft.doc?.diagnostics ?? []).map((d) => ({ line: d.line ?? 1, column: d.column ?? 1, text: d.text }));
   // Make lists every problem once in the panel; a problem marked on two lines (the end conflict) is still one.
   const problems = [...new Set(diagnostics.map((d) => d.text)), ...lines];
@@ -236,6 +241,7 @@ export function DocumentScreen({ location, go, copy = NR_DOCUMENT, deps }: NewRu
           describedBy={STATUS_ID}
           rows={23}
         />
+        {notWritten.length > 0 && <p className="text-xs text-muted-foreground">{copy.NOT_WRITTEN(notWritten.join(", "))}</p>}
         <ValidationPanel id={STATUS_ID} status={status} copy={copy} />
       </div>
     </StepShell>

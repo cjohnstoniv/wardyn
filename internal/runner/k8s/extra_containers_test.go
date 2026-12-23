@@ -205,7 +205,7 @@ func TestCreateSandbox_ExtraContainersShape(t *testing.T) {
 }
 
 // A managed file never reaches an extra: neither the root-owned ceiling nor the staged agent-owned
-// secret. The stage init container keeps the run's whole size.
+// secret. The init containers are sized as the agent, not as the whole run.
 func TestCreateSandbox_ExtraContainersGetNoSecretMounts(t *testing.T) {
 	d, cs := newTestDriver(t, Config{})
 	installProxyIPReactor(t, cs, "10.244.0.22")
@@ -227,8 +227,26 @@ func TestCreateSandbox_ExtraContainersGetNoSecretMounts(t *testing.T) {
 	if i < 0 {
 		t.Fatalf("init containers = %v, want %s", containerNames(pod.Spec.InitContainers), stageAgentSecretsName)
 	}
-	assertLimits(t, &pod.Spec.InitContainers[i], spec.Resources.CPUMillis, spec.Resources.MemoryMiB)
+	assertLimits(t, &pod.Spec.InitContainers[i], spec.Resources.CPUMillis-100, spec.Resources.MemoryMiB-128)
 	assertLimits(t, &pod.Spec.Containers[0], spec.Resources.CPUMillis-100, spec.Resources.MemoryMiB-128)
+}
+
+// The browser policy's check is sized as the agent too: at the whole run's size it would make the pod need more
+// than CheckFit counts when an extra has a pod of its own.
+func TestCreateSandbox_TheBrowserPolicyCheckIsSizedAsTheAgent(t *testing.T) {
+	d, cs := newTestDriver(t, Config{})
+	installProxyIPReactor(t, cs, "10.244.0.23")
+	installPodContainersReactor(t, cs, nil)
+	spec := testSandboxSpec()
+	spec.ManagedFiles = []runner.ManagedFile{testChromiumPolicy}
+	spec.Containers = []runner.ExtraContainer{{Name: "mcp", Image: "registry.example/mcp@sha256:" + strings.Repeat("b", 64), CPUMillis: 100, MemoryMiB: 128}}
+	pod := createExtrasPod(t, d, cs, spec)
+	if len(pod.Spec.InitContainers) != 1 || pod.Spec.InitContainers[0].Name != chromiumPolicyCheckName {
+		t.Fatalf("init containers = %v, want %s", containerNames(pod.Spec.InitContainers), chromiumPolicyCheckName)
+	}
+	if got, want := pod.Spec.InitContainers[0].Resources, pod.Spec.Containers[0].Resources; !reflect.DeepEqual(got, want) {
+		t.Errorf("the check's resources = %+v, want the agent's %+v", got, want)
+	}
 }
 
 // With disk_mib the run already has its work volume: no second one, and each extra carries the same

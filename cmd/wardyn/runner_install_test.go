@@ -12,18 +12,24 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/sigstore/sigstore-go/pkg/root"
+	"github.com/spf13/cobra"
 
 	"github.com/cjohnstoniv/wardyn/internal/certbundle"
 	"github.com/cjohnstoniv/wardyn/internal/cliprofile"
 	"github.com/cjohnstoniv/wardyn/internal/federation"
 	"github.com/cjohnstoniv/wardyn/internal/releasesig"
 	"github.com/cjohnstoniv/wardyn/internal/releasesig/releasesigtest"
+	"github.com/cjohnstoniv/wardyn/internal/types"
+	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
 // installRig is setupRig with a signed release: the fake organisation serves <base>/v<version>/ with
@@ -93,6 +99,7 @@ func (r *installRig) installed(runner []byte) {
 		installedRunnerd():                                        string(runner),
 		filepath.Join(r.stateDir(), "runner.json"):                id,
 		filepath.Join(r.home, ".config", "wardyn", "runnerd.env"): "WARDYN_RUNNER_ORG_URL=" + r.srv.URL + "\n",
+		r.unit(): "[Service]\n",
 	} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			r.t.Fatal(err)
@@ -101,6 +108,10 @@ func (r *installRig) installed(runner []byte) {
 			r.t.Fatal(err)
 		}
 	}
+}
+
+func (r *installRig) unit() string {
+	return filepath.Join(r.home, ".config", "systemd", "user", "wardyn-runnerd.service")
 }
 
 func (r *installRig) cli(args ...string) (string, error) {
@@ -444,17 +455,287 @@ func TestRunnerInstallSetsUpWithTheSignedRunner(t *testing.T) {
 	}
 }
 
+// An install that stopped part way is finished by running it again, at the same version too: the service, then
+// the claim. A runner that is set up, one started by hand included, is left alone.
+func TestRunnerInstallFinishesASetupThatStopped(t *testing.T) {
+	for name, tc := range map[string]struct {
+		noService, noConfig, claimed, wantSetup bool
+	}{
+		"registered, no settings and no service": {noService: true, noConfig: true, wantSetup: true},
+		"service started, not claimed":           {wantSetup: true},
+		"set up and claimed":                     {claimed: true},
+		"set up with --no-service":               {noService: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRig(t)
+			bin := r.fakeRunner("0.10.1", true)
+			r.installed(bin)
+			r.claimed = tc.claimed
+			for path, gone := range map[string]bool{r.unit(): tc.noService, filepath.Join(r.home, ".config", "wardyn", "runnerd.env"): tc.noConfig} {
+				if gone {
+					if err := os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			r.publish("0.10.1", bin, releaseSigner("0.10.1"), nil)
+			if tc.noConfig {
+				if _, err := r.cli("upgrade", "--version", "0.10.1"); err == nil || err.Error() != errUpgradeNotInstalled {
+					t.Fatalf("upgrade of a setup that stopped: err = %v", err)
+				}
+			}
+			out, err := r.cli("install", "--url", r.srv.URL, "--token", "wdn_personal", "--version", "0.10.1")
+			if err != nil {
+				t.Fatalf("install: %v\n%s", err, out)
+			}
+			if nothing := strings.Contains(out, fmt.Sprintf(copyUpgradeCurrent, "0.10.1")); nothing == tc.wantSetup {
+				t.Fatalf("nothing to do = %v, want setup = %v\n%s", nothing, tc.wantSetup, out)
+			}
+			wantCalls := ""
+			if tc.wantSetup {
+				wantCalls = "0.10.1 setup --org " + r.srv.URL + "\n"
+			}
+			if r.record("calls") != wantCalls || r.claimed != (tc.claimed || tc.wantSetup) || r.mints != 0 {
+				t.Fatalf("calls %q, claimed %v, mints %d\n%s", r.record("calls"), r.claimed, r.mints, out)
+			}
+		})
+	}
+}
+
+// laptopPool gives the organisation the person's user pool Laptop, and returns the routes for a test to change.
+func (r *installRig) laptopPool() (uuid.UUID, poolRoutes, map[string]any) {
+	pool := uuid.New()
+	routes := map[string]any{
+		"GET /api/v1/me/runner-pools": sdk.RunnerPoolList{Pools: []sdk.RunnerPoolCatalogueEntry{
+			{RunnerPoolChoice: sdk.RunnerPoolChoice{ID: pool, Name: "Laptop", Scope: sdk.RunnerPoolUser}}}},
+		"GET /api/v1/runner-pools/" + pool.String():                                        sdk.RunnerPool{ID: pool, Name: "Laptop", Scope: sdk.RunnerPoolUser},
+		"GET /api/v1/runner-pools/" + pool.String() + "/members":                           []sdk.RunnerPoolMemberView{},
+		"GET /api/v1/me/runners":                                                           []sdk.RunnerView{{ID: r.runnerID, State: types.RunnerClaimed}},
+		"PUT /api/v1/me/runner-pools/" + pool.String() + "/runners/" + r.runnerID.String(): sdk.RunnerPoolMember{PoolID: pool},
+		"GET /api/v1/me/runner-pool-defaults":                                              sdk.RunnerPoolDefaults{},
+		"PUT /api/v1/me/runner-pool-defaults":                                              sdk.RunnerPoolDefaults{},
+	}
+	pools := newPoolRoutes(r.t, routes)
+	r.fallback = pools.Config.Handler
+	return pool, pools, routes
+}
+
+// An install that stopped after wardyn-runnerd setup began is finished by the next one with the pool and default
+// it was asked for, also when the inventory cannot be read and when the files left look like --no-service.
+func TestRunnerInstallFinishesWithWhatItWasAskedFor(t *testing.T) {
+	r := newInstallRig(t)
+	bin := r.fakeRunner("0.10.1", true)
+	r.installed(bin)
+	r.publish("0.10.1", bin, releaseSigner("0.10.1"), nil)
+	pool, pools, _ := r.laptopPool()
+	install := []string{"install", "--url", r.srv.URL, "--token", "wdn_personal", "--version", "0.10.1"}
+
+	r.claimStatus = http.StatusForbidden
+	if out, err := r.cli(append(install, "--pool", "Laptop", "--default")...); err == nil {
+		t.Fatalf("an install whose claim was refused succeeded:\n%s", out)
+	}
+	r.readStatus = http.StatusInternalServerError
+	if out, err := r.cli(install...); err == nil || !strings.Contains(err.Error(), "the claim is left") {
+		t.Fatalf("a retry that could not read the runner: err = %v\n%s", err, out)
+	}
+	if err := os.Remove(r.unit()); err != nil { // settings and no service file, as --no-service leaves
+		t.Fatal(err)
+	}
+	if _, err := r.cli("upgrade", "--version", "0.10.1"); err == nil || err.Error() != errUpgradeUnfinished {
+		t.Fatalf("upgrade of an unfinished install: err = %v", err)
+	}
+	r.claimStatus, r.readStatus = 0, 0
+	out, err := r.cli(install...)
+	if err != nil || !r.claimed || r.mints != 0 {
+		t.Fatalf("the retry: %v, claimed %v, mints %d\n%s", err, r.claimed, r.mints, out)
+	}
+	if !pools.sent(http.MethodPut, "/api/v1/me/runner-pools/"+pool.String()+"/runners/"+r.runnerID.String()) || !pools.sent(http.MethodPut, "/api/v1/me/runner-pool-defaults") {
+		t.Fatalf("the retry dropped the pool or the default the first install was asked for:\n%s", out)
+	}
+	if calls := strings.Count(r.record("calls"), "setup --org"); calls != 3 {
+		t.Fatalf("wardyn-runnerd setup ran %d times, want one for each install", calls)
+	}
+	if out, err := r.cli(install...); err != nil || !strings.Contains(out, fmt.Sprintf(copyUpgradeCurrent, "0.10.1")) {
+		t.Fatalf("an install after the finished one: %v\n%s", err, out)
+	}
+}
+
+// An install whose runner did not connect is not finished: each retry waits for the connection again, and does
+// not set the default again over one chosen in between. A runner that connected since has finished it, so the next
+// install or upgrade sets nothing up again.
+func TestRunnerInstallRetryWaitsForTheConnection(t *testing.T) {
+	for _, next := range []string{"install", "upgrade"} {
+		t.Run("then "+next, func(t *testing.T) { testInstallRetryWaits(t, next) })
+	}
+}
+
+func testInstallRetryWaits(t *testing.T, next string) {
+	r := newInstallRig(t)
+	bin := r.fakeRunner("0.10.1", true)
+	r.installed(bin)
+	r.publish("0.10.1", bin, releaseSigner("0.10.1"), nil)
+	_, pools, _ := r.laptopPool()
+	r.online = false
+	install := []string{"install", "--url", r.srv.URL, "--token", "wdn_personal", "--version", "0.10.1"}
+	for _, args := range [][]string{append(install, "--pool", "Laptop", "--default"), install} {
+		if out, err := r.cli(args...); err == nil || !strings.Contains(err.Error(), fmt.Sprintf(errSetupNotConnected, setupConnectWait)) || !r.claimed {
+			t.Fatalf("install with the runner offline: err = %v, claimed %v\n%s", err, r.claimed, out)
+		}
+	}
+	r.online = true
+	out, err := r.cli(append([]string{next}, install[1:]...)...)
+	if err != nil || !strings.Contains(out, fmt.Sprintf(copyUpgradeCurrent, "0.10.1")) || strings.Contains(out, copyUpgradeUnfinished) {
+		t.Fatalf("%s with the runner online: %v\n%s", next, err, out)
+	}
+	if calls := strings.Count(r.record("calls"), "setup --org"); calls != 2 {
+		t.Errorf("wardyn-runnerd setup ran %d times, want one for each install that failed", calls)
+	}
+	defaults := 0
+	for _, q := range pools.reqs {
+		if q.method == http.MethodPut && q.path == "/api/v1/me/runner-pool-defaults" {
+			defaults++
+		}
+	}
+	if defaults != 1 || r.mints != 0 {
+		t.Errorf("the default was set %d times and %d tokens minted, want 1 and 0", defaults, r.mints)
+	}
+	dir, err := cliprofile.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := cliprofile.ReadPendingSetup(dir); err != nil || p != nil {
+		t.Errorf("after the runner connected the setup is still unfinished: %+v, %v", p, err)
+	}
+}
+
+// A claim no install can finish leaves upgrade working, and says what is unfinished; install still fails.
+func TestRunnerUpgradeWorksWhileTheClaimIsRefused(t *testing.T) {
+	r := newInstallRig(t)
+	bin, next := r.fakeRunner("0.10.1", true), r.fakeRunner("0.10.2", true)
+	r.installed(bin)
+	r.publish("0.10.1", bin, releaseSigner("0.10.1"), nil)
+	r.publish("0.10.2", next, releaseSigner("0.10.2"), nil)
+	r.claimStatus = http.StatusForbidden
+	install := []string{"install", "--url", r.srv.URL, "--token", "wdn_personal", "--version", "0.10.1"}
+	if out, err := r.cli(install...); err == nil || !strings.Contains(err.Error(), "cannot be claimed") {
+		t.Fatalf("an install whose claim is refused: err = %v\n%s", err, out)
+	}
+	out, err := r.cli("upgrade", "--version", "0.10.2")
+	if err != nil || !r.installedIs(next) || !strings.Contains(out, copyUpgradeUnfinished) {
+		t.Fatalf("upgrade: %v\n%s", err, out)
+	}
+	install[len(install)-1] = "0.10.2"
+	if out, err := r.cli(install...); err == nil || !strings.Contains(err.Error(), "cannot be claimed") {
+		t.Fatalf("the install again: err = %v\n%s", err, out)
+	}
+}
+
+// When the default fails during an install, the error's way out is the install again, and after it upgrade works.
+func TestRunnerInstallDefaultFailureIsFinishedByInstall(t *testing.T) {
+	r := newInstallRig(t)
+	bin := r.fakeRunner("0.10.1", true)
+	r.installed(bin)
+	r.publish("0.10.1", bin, releaseSigner("0.10.1"), nil)
+	_, _, routes := r.laptopPool()
+	const put = "PUT /api/v1/me/runner-pool-defaults"
+	works := routes[put]
+	routes[put] = poolRefusal{"not now"}
+	install := []string{"install", "--url", r.srv.URL, "--token", "wdn_personal", "--version", "0.10.1", "--pool", "Laptop", "--default"}
+	if out, err := r.cli(install...); err == nil || !strings.Contains(err.Error(), "making that pool your default failed") ||
+		!strings.Contains(err.Error(), "run this command again to finish") || strings.Contains(err.Error(), "pool default set") {
+		t.Fatalf("a default that failed: err = %v\n%s", err, out)
+	}
+	routes[put] = works
+	if out, err := r.cli(install...); err != nil {
+		t.Fatalf("the install again: %v\n%s", err, out)
+	}
+	if out, err := r.cli("upgrade", "--version", "0.10.1"); err != nil || !strings.Contains(out, fmt.Sprintf(copyUpgradeCurrent, "0.10.1")) {
+		t.Fatalf("upgrade after it: %v\n%s", err, out)
+	}
+}
+
+// The unfinished setup's choices stand in only for flags not given now, and only at its own organisation.
+func TestResumeSetupTakesOnlyTheChoicesNotGiven(t *testing.T) {
+	r := newSetupRig(t)
+	dir, err := cliprofile.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cliprofile.WritePendingSetup(dir, cliprofile.PendingSetup{Org: r.srv.URL, Pool: "Laptop", Default: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		url, pool string
+		args      []string
+		def       bool
+	}{
+		{url: r.srv.URL, pool: "Laptop", def: true},
+		{url: r.srv.URL, args: []string{"--pool", "Other"}, pool: "Other", def: true},
+		{url: r.srv.URL, args: []string{"--default=false"}, pool: "Laptop"},
+		{url: r.srv.URL, args: []string{"--pool", ""}},
+		{url: "https://other.example"},
+	} {
+		var f runnerSetupFlags
+		cmd := &cobra.Command{}
+		cmd.SetOut(io.Discard)
+		cmd.Flags().StringVar(&f.pool, "pool", "", "")
+		cmd.Flags().BoolVar(&f.makeDefault, "default", false, "")
+		if err := cmd.ParseFlags(tc.args); err != nil {
+			t.Fatal(err)
+		}
+		pending, err := resumeSetup(cmd, func() *sdk.Client { return &sdk.Client{BaseURL: tc.url} }, &f)
+		if err != nil || !pending || f.pool != tc.pool || f.makeDefault != tc.def {
+			t.Errorf("%s %v: pending %v, pool %q, default %v, %v; want pool %q, default %v", tc.url, tc.args, pending, f.pool, f.makeDefault, err, tc.pool, tc.def)
+		}
+	}
+}
+
+// A claimed runner in no pool is unfinished only when the install names a pool; without a sign-in nothing is asked.
+func TestRunnerUnplacedReadsTheClaimAndThePool(t *testing.T) {
+	r := newInstallRig(t)
+	r.installed(r.fakeRunner("0.10.1", true))
+	r.claimed = true
+	c := &sdk.Client{BaseURL: r.srv.URL, Token: "wdn_personal"}
+	if ctx := context.Background(); !runnerUnplaced(ctx, c, r.runnerID, "Laptop") || runnerUnplaced(ctx, c, r.runnerID, "") {
+		t.Fatal("a claimed runner in no pool is unfinished exactly when a pool is asked for")
+	}
+	if runnerUnplaced(context.Background(), &sdk.Client{BaseURL: r.srv.URL}, r.runnerID, "Laptop") {
+		t.Fatal("a runner was read with no credential")
+	}
+}
+
 func TestRunnerOfferLine(t *testing.T) {
 	r := newInstallRig(t)
-	if got := runnerOfferLine(context.Background(), "0.10.1"); got != "" {
+	if got := runnerOfferLine(context.Background(), r.srv.URL, "0.10.1"); got != "" {
 		t.Fatalf("no runner installed, yet %q", got)
 	}
 	r.installed(r.fakeRunner("0.10.0", true))
-	if got, want := runnerOfferLine(context.Background(), "0.10.1+abc1234"), fmt.Sprintf(copyNoticeRunnerOlder, "0.10.0", "0.10.1", "0.10.1"); got != want {
+	if got, want := runnerOfferLine(context.Background(), r.srv.URL, "0.10.1+abc1234"), fmt.Sprintf(copyNoticeRunnerOlder, "0.10.0", "0.10.1", "0.10.1"); got != want {
 		t.Fatalf("offer = %q, want %q", got, want)
 	}
-	if got := runnerOfferLine(context.Background(), "0.10.0"); got != "" {
+	if got := runnerOfferLine(context.Background(), r.srv.URL, "0.10.0"); got != "" {
 		t.Fatalf("a current runner was offered an upgrade: %q", got)
+	}
+	if got := runnerOfferLine(context.Background(), "https://other.example", "0.10.1"); got != "" {
+		t.Fatalf("another organisation's version was offered: %q", got)
+	}
+}
+
+// A runner set up with --no-service is refused before anything is downloaded: setup would install a service.
+func TestRunnerUpgradeRefusesARunnerStartedByHand(t *testing.T) {
+	r := newInstallRig(t)
+	old, next := r.fakeRunner("0.10.0", true), r.fakeRunner("0.10.1", true)
+	r.installed(old)
+	if err := os.Remove(r.unit()); err != nil {
+		t.Fatal(err)
+	}
+	r.publish("0.10.1", next, releaseSigner("0.10.1"), nil)
+	out, err := r.cli("upgrade", "--version", "0.10.1")
+	if err == nil || err.Error() != fmt.Sprintf(errUpgradeByHand, "0.10.1", r.srv.URL) {
+		t.Fatalf("err = %v\n%s", err, out)
+	}
+	if !r.installedIs(old) || strings.Contains(out, "Verified") {
+		t.Fatalf("the refused upgrade still acted:\n%s", out)
 	}
 }
 

@@ -384,3 +384,31 @@ func TestVMSnapshotsCheck(t *testing.T) {
 		}
 	}
 }
+
+// A mac_disk home whose directory is staged without its disk image restores nothing, so the rehearsal is incomplete and
+// names the image, also when the manifest was taken with it missing.
+func TestDrivesCheck_AMacDiskWithoutItsImageIsIncomplete(t *testing.T) {
+	d := types.UserDrive{ID: uuid.New(), Backend: types.DriveBackendMacDisk}
+	object := types.DriveObjectName(d, "alice")
+	for name, tc := range map[string]struct {
+		image  []byte
+		result string
+	}{"no image": {nil, resultIncomplete}, "empty image": {[]byte{}, resultIncomplete}, "image": {[]byte("disk"), resultPass}} {
+		t.Run(name, func(t *testing.T) {
+			root := stageHomes(t, map[uuid.UUID][]string{d.ID: {"alice"}})
+			if tc.image != nil {
+				if err := os.WriteFile(filepath.Join(root.Name(), drivesDir, d.ID.String(), "alice", object+".img"), tc.image, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := stageDrives(root, []types.UserDriveListItem{{UserDrive: d}}, nil, nil, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := drivesCheck(rehearseSet{Drives: got, DriveHomesNamed: true}, root)
+			if c.Result != tc.result || len(c.Failing) != 0 || strings.Contains(c.Detail, object+".img") != (tc.result == resultIncomplete) {
+				t.Errorf("check = %+v, want %s", c, tc.result)
+			}
+		})
+	}
+}

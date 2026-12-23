@@ -24,8 +24,31 @@ import (
 // treeHoldTimeout bounds one push of a tree's hold to every live run in it.
 var treeHoldTimeout = 60 * time.Second
 
-// treeHolds holds the roots whose hold push is running in this process, so a burst of stored rows pushes once.
-var treeHolds sync.Map
+// treeHolds holds the roots whose hold push is running in this process, each with whether another was asked for
+// since it began, so a burst of stored rows pushes at most once more.
+var treeHolds = struct {
+	sync.Mutex
+	again map[uuid.UUID]bool
+}{again: map[uuid.UUID]bool{}}
+
+// beginTreeHold reports whether the caller is the one to push root's hold. While another push of it runs, that one
+// is marked to be followed by one more: it may have listed the tree before the caller's change to it.
+func beginTreeHold(root uuid.UUID) bool {
+	treeHolds.Lock()
+	defer treeHolds.Unlock()
+	_, running := treeHolds.again[root]
+	treeHolds.again[root] = running
+	return !running
+}
+
+// endTreeHold ends the push beginTreeHold began and reports whether another was asked for while it ran.
+func endTreeHold(root uuid.UUID) (again bool) {
+	treeHolds.Lock()
+	defer treeHolds.Unlock()
+	again = treeHolds.again[root]
+	delete(treeHolds.again, root)
+	return again
+}
 
 // causeBudgetHoldUnconfirmed is the kill cause of a run whose proxy did not confirm its hold, or that had no sandbox
 // to hold.
@@ -250,10 +273,14 @@ func (s *Server) holdTree(ctx context.Context, runID uuid.UUID) {
 	if !spent {
 		return // no token budget to hold, or one not yet reached
 	}
-	if _, running := treeHolds.LoadOrStore(root.ID, struct{}{}); running {
+	if !beginTreeHold(root.ID) {
 		return
 	}
-	defer treeHolds.Delete(root.ID)
+	defer func() {
+		if endTreeHold(root.ID) {
+			s.holdTreeIfSpent(root.ID) // a push of its own, with its own time
+		}
+	}()
 
 	live, err := rt.RunLiveDescendants(ctx, root.ID)
 	if err != nil {

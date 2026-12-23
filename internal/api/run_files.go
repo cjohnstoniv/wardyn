@@ -21,6 +21,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -86,19 +87,20 @@ const (
 // the sandbox user, and git would refuse a real tree and report vcs=none (read-only
 // commands only); core.quotepath=false for readable paths; --no-renames so the
 // numstat path stays plain. W comes via ExecSpec.Env, never interpolated; the `:-`
-// default covers a substrate that dropped exec env. It searches because the run
-// row does not carry a workspace Target: $W/$R (R = repo leaf, as agent-run clones
+// default covers a substrate that dropped exec env. P is where the run's
+// own repo was cloned, from its recorded policy, and is tried first. It searches
+// besides, for a run with none recorded: $W/$R (R = repo leaf, as agent-run clones
 // --repo into a child), W, the exec's cwd, each child of W; it REPORTS the choice.
 // exit 3 = no work tree (200 vcs=none); exit 4 = git cannot run, checked first so
 // it is never "not a repository"; other nonzero exits: vcs=unknown.
 const runFilesScript = `D=""
 W="${W:-/home/agent/work}"
 if ! git --version >/dev/null 2>&1; then printf 'path=%s\n' "$W"; exit 4; fi
-# Candidates, most specific first: the run's own repo clone (agent-run clones a
-# --repo run to $W/<repo-leaf>, one level BELOW the mount target, so W itself is
+# Candidates, most specific first: the run's own repo at its recorded clone target,
+# then its default one (agent-run clones a --repo run to $W/<repo-leaf>, one level BELOW the mount target, so W itself is
 # never a work tree for those runs), then W, then the exec's cwd, then any child
 # of W that is a work tree (a workspace with repo sources lands them under W too).
-set -- ${R:+"$W/$R"} "$W" .
+set -- ${P:+"$P"} ${R:+"$W/$R"} "$W" .
 for d in "$W"/*/; do [ -d "$d" ] && set -- "$@" "$d"; done
 for c in "$@"; do
   [ -d "$c" ] || continue
@@ -205,7 +207,7 @@ func (s *Server) handleRunFiles(w http.ResponseWriter, r *http.Request) {
 		Argv: []string{"/bin/sh", "-c", runFilesScript},
 		// R is the repo clone's directory name under W for a --repo run (the leaf
 		// of org/name); empty otherwise. The script tries $W/$R before W itself.
-		Env:     []string{"W=" + runWorkDir(run), "R=" + repoCloneLeaf(run.Repo)},
+		Env:     []string{"W=" + runWorkDir(run), "R=" + repoCloneLeaf(run.Repo), "P=" + s.runRepoClonePath(ctx, run)},
 		NoStdin: true,
 	})
 	if err != nil {
@@ -323,6 +325,24 @@ func runWorkDir(run types.AgentRun) string {
 		return guestagent.MacAgentHome + "/work"
 	}
 	return composerWorkspaceTarget
+}
+
+// runRepoClonePath is where the sandbox cloned the run's own repo, a workspace's explicit target included, from
+// the same records its launcher was handed (expectedClones). Empty for a run with no repo or no recorded policy.
+func (s *Server) runRepoClonePath(ctx context.Context, run types.AgentRun) string {
+	key, url, _, ok := repoCloneSpec(run.Repo, "")
+	if !ok {
+		return ""
+	}
+	clones, _ := s.expectedClones(ctx, run)
+	i := slices.IndexFunc(clones, func(c cloneExpect) bool { return sameRepoKey(key, url, c.slug) })
+	if i < 0 {
+		return ""
+	}
+	if rest, home := strings.CutPrefix(clones[i].dest, "/home/agent/"); home && run.MachineKind.IsMacOSVM() {
+		return guestagent.MacAgentHome + "/" + rest
+	}
+	return clones[i].dest
 }
 
 // repoCloneLeaf is the directory agent-run clones a run's repo into under the

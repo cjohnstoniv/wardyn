@@ -15,17 +15,28 @@ import (
 // claimIntoPool puts a runner just claimed into the person's own user pool named arg (an id or an exact
 // name), makes that pool first if the person has none by that name, and with makeDefault makes it their
 // default. A runner in no pool runs nothing, so this is what turns a claim into a runner that is used.
-// The claim has already happened, so a failure here says so and names the command that finishes it.
-func claimIntoPool(cmd *cobra.Command, c *sdk.Client, runnerID uuid.UUID, arg string, makeDefault bool) error {
+// The claim has already happened, so a failure here says so and names the command that finishes it: inSetup,
+// that is the setup or install itself, which has more to do and applies what it was asked for until it is done.
+func claimIntoPool(cmd *cobra.Command, c *sdk.Client, runnerID uuid.UUID, arg string, makeDefault, inSetup bool) error {
+	finish := func(command string) string {
+		if inSetup {
+			return "run this command again to finish"
+		}
+		return "finish with `" + command + "`"
+	}
 	pool, fresh, err := ownPoolNamed(cmd, c, arg)
 	if err == nil {
 		err = poolMembers(cmd, c, pool, []string{runnerID.String()}, true, fresh, "")
 	}
-	if err == nil && makeDefault {
-		err = makePoolDefault(cmd, c, pool)
-	}
 	if err != nil {
-		return fmt.Errorf("the runner is claimed but is not in pool %q: %w; finish with `wardyn runner pool add`", arg, err)
+		return fmt.Errorf("the runner is claimed but is not in pool %q: %w; %s", arg, err, finish("wardyn runner pool add"))
+	}
+	if !makeDefault {
+		return nil
+	}
+	if err := makePoolDefault(cmd, c, pool); err != nil {
+		// By id: `pool default set` takes a name in its exact case, and refuses one two pools share.
+		return fmt.Errorf("the runner is claimed and in pool %q, but making that pool your default failed: %w; %s", pool.Name, err, finish("wardyn runner pool default set "+pool.ID.String()))
 	}
 	return nil
 }

@@ -19,6 +19,7 @@ import {
   type TemplateScope,
   type TemplateSetupNeed,
 } from "../../../../lib/types/templates";
+import { templateIntent } from "../document/run-document";
 import { FIELD_HOME, REVIEW_GROUP_OF_FIELD, type ReviewGroupId } from "../draft/field-homes";
 import type { RunIntent } from "../draft/run-intent";
 
@@ -150,7 +151,7 @@ export function buildSaveRequest(i: BuildSaveInput): TemplateSaveRequest {
       api_version: TEMPLATE_API_VERSION,
       kind: TEMPLATE_KIND,
       coverage: i.coverage,
-      intent: i.intent,
+      intent: templateIntent(i.intent).intent,
       ...(i.needsSetup?.length ? { needs_setup: i.needsSetup } : {}),
     },
   };

@@ -311,6 +311,8 @@ export function CorpNetworkStep({
         <TabsContent value="egress">
         <EgressTab
           siteConfig={siteConfig}
+          loadFailed={siteConfigFailed}
+          onReload={reloadSiteConfig}
           mutate={mutate}
           operator={operator}
           initialProbes={gate.redirectProbes}

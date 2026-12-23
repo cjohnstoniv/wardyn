@@ -15,7 +15,7 @@ The feature is off until an admin sets `features.run_inputs.enabled` to `true` i
 2. Create: send `"inputs": ["<id>"]` in `POST /api/v1/runs`, or `POST /api/v1/runs/preflight` to check it. The run binds the input in its own insert, so two creates cannot share one.
 3. Read: the task finds each input at `$WARDYN_INPUTS_DIR/<id>`, and `$WARDYN_INPUTS_DIR/inputs.tsv` maps ids to names (`id`, size, sha256, name, tab separated).
 
-From the SDK, `client.UploadRunInput` and `CreateRunRequest.Inputs`. From the CLI, `wardyn run --input ./history.json --task ...`, repeatable up to four times; `--input path=name` picks the name. `--input` is refused with `--dry-run`.
+From the SDK, `client.UploadRunInput` and `CreateRunRequest.Inputs`. From the CLI, `wardyn run --input ./history.json --task ...`, repeatable up to four times; `--input path=name` picks the name. `--input` is refused with `--dry-run`, and with `--idempotency-key`: each launch uploads its files anew, so a re-run would be a different request.
 
 ## Where the files are
 

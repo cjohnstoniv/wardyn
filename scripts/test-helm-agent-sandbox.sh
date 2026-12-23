@@ -432,8 +432,8 @@ render -f "$ALLON" --set k8s.rbac.create=false --kube-version 1.29.0 >/dev/null 
 # An unchanged rc.4 values file with rbac.create=false drops the policies that rc.4 rendered, with the Service still on,
 # so the upgrade note must tell that install to set admissionPolicies.create=true first.
 [[ "$(runsvcenv "$TMP/norbac.out")" == "on" ]] || die "rbac.create=false: the run Service is off, want it on by default"
-grep -q 'set `k8s.admissionPolicies.create=true` before its first upgrade to this release' CHANGELOG.md \
-  || die "CHANGELOG no longer tells an rc.4 install with rbac.create=false to set admissionPolicies.create=true before upgrading"
+grep -q 'set `k8s.admissionPolicies.create=true` before its first upgrade to this release' docs/releases/0.11.md \
+  || die "docs/releases/0.11.md no longer tells an rc.4 install with rbac.create=false to set admissionPolicies.create=true before upgrading"
 ok "rbac.create=false: no ValidatingAdmissionPolicy, no RBAC, no Kubernetes 1.30 refusal; the upgrade note says to set admissionPolicies.create=true"
 
 render -f "$ALLON" --set k8s.admissionPolicies.create=false >"$TMP/nopol.out"

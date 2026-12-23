@@ -26,6 +26,7 @@ export const NR_DOCUMENT = {
   ISSUES: (n: string | number) => `${n} issues must be fixed`,
   /** pending W-53: the recommended text until the owner answers; the singular of ISSUES. */
   ISSUES_ONE: "1 issue must be fixed",
+  NOT_WRITTEN: (names: string | number) => `Not written in this document: ${names}. A run document can't hold them; the draft keeps them.`,
   VALIDATE: "Validate",
   CONTINUE_REVIEW: "Continue to review",
   ANNOUNCE_ERRORS: (n: string | number) => `${n} errors found.`,

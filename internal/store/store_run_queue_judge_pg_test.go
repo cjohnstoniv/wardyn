@@ -6,6 +6,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -149,6 +150,57 @@ func TestPG_PromoteQueueHoldsAPinnedRunAlone(t *testing.T) {
 	got, _, err := pg.PromoteRunQueue(ctx, pass(p), pinHeld)
 	if err != nil || len(got) != 1 || got[0].Run.ID != next.ID {
 		t.Fatalf("promoted %v, %v; want bob's next run, which no pin holds", got, err)
+	}
+}
+
+// A verdict that hangs on the head of the queue is held, and the runs behind it on the same page are still
+// judged. The pass returns the timeout beside what it promoted. A hung verdict's Stop or Owner is not believed;
+// its Admit stands, and the timeout is still returned.
+func TestPG_PromoteQueueAHungVerdictDoesNotStarveThePage(t *testing.T) {
+	for name, hung := range map[string]store.QueueVerdict{"error": {}, "stop": {Stop: true}, "owner": {Wait: string(runnerpool.WaitNoRunnerFree), Owner: true}, "admit": {Admit: true}} {
+		t.Run(name, func(t *testing.T) {
+			pg := store.NewPG(runsPGPoolIsolated(t))
+			p := cappedPool(t, pg, 3)
+			now := time.Now().UTC()
+			var ids []uuid.UUID
+			for i, owner := range []string{"alice", "alice", "bob"} {
+				r, err := enqueue(t, pg, p, owner, now.Add(time.Duration(i)*time.Second), 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ids = append(ids, r.ID)
+			}
+			admit := func(ctx context.Context, _ types.RunnerPool, e store.RunQueueEntry) (store.QueueVerdict, error) {
+				if e.RunID != ids[0] {
+					return store.QueueVerdict{Admit: true}, nil
+				}
+				<-ctx.Done()
+				if name == "error" {
+					return hung, ctx.Err()
+				}
+				return hung, nil
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			got, held, err := pg.PromoteRunQueue(ctx, pass(p), admit)
+			want, wantHeld := ids[1:], []store.QueueHeld{{RunID: ids[0]}}
+			if hung.Admit {
+				want, wantHeld = ids, nil
+			}
+			var promoted []uuid.UUID
+			for _, g := range got {
+				promoted = append(promoted, g.Run.ID)
+			}
+			if !slices.Equal(promoted, want) {
+				t.Errorf("promoted %v; want %v", promoted, want)
+			}
+			if !slices.Equal(held, wantHeld) {
+				t.Errorf("held %v; want %v", held, wantHeld)
+			}
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("err = %v; want the hung verdict's timeout", err)
+			}
+		})
 	}
 }
 

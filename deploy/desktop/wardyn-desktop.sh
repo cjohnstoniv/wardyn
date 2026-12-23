@@ -9,9 +9,10 @@
 # fires this on load and on a StartInterval tick, the same "re-assert, don't
 # assume" posture MDM itself uses for the files it owns.
 #
-# It is deliberately NOT the installer: it mints nothing, creates no
-# directory, never touches age.key beyond reading it. That is install.sh's
-# job, once, on first setup — see docs/DESKTOP.md "The MDM file table".
+# It is deliberately NOT the installer: it creates no directory and never
+# replaces an age.key. That is install.sh's job, once, on first setup — see
+# docs/DESKTOP.md "The MDM file table". The one exception is the mint install.sh
+# could not finish and left marked as pending: `up` retries it.
 #
 # Usage: wardyn-desktop.sh [up|down [--purge]]
 #
@@ -59,9 +60,12 @@ ENV_FILE="${MANAGED_DIR}/wardyn.env"
 SECRET_FILE="${MANAGED_DIR}/secret.env"
 AGE_FILE="${MANAGED_DIR}/age.key"
 SITE_CONFIG="${MANAGED_DIR}/site-config.json"
+MINT_PENDING="${MANAGED_DIR}/age.key.pending"  # install.sh's: the image its unfinished mint used
 
 [ -f "${ENV_FILE}" ] || die "wardyn-desktop.sh: ${ENV_FILE} not found — MDM has not delivered the envelope yet (docs/DESKTOP.md)"
-[ -s "${AGE_FILE}" ] || die "wardyn-desktop.sh: ${AGE_FILE} not found or empty — run install.sh first (it mints the per-device key; MDM must never supply this one)"
+# Only install.sh's own marker allows a mint here: a key lost any other way must not be replaced unasked.
+{ [ -f "${AGE_FILE}" ] && [ -s "${AGE_FILE}" ]; } || { [ "${SUBCOMMAND}" = up ] && [ -f "${MINT_PENDING}" ]; } \
+  || die "wardyn-desktop.sh: ${AGE_FILE} not found or empty — run install.sh first (it mints the per-device key; MDM must never supply this one)"
 
 # The MDM-shipped envelope files decide what this root process runs: the
 # images and socket in wardyn.env, the run ceiling in policy.json, the network
@@ -109,15 +113,16 @@ refuse_shared_write() { # FILE
   fi
 }
 refuse_shared_write "${ENV_FILE}"
-for _f in "${MANAGED_DIR}/policy.json" "${SITE_CONFIG}"; do
+for _f in "${MANAGED_DIR}/policy.json" "${SITE_CONFIG}" "${MINT_PENDING}"; do
   if [ -f "${_f}" ]; then refuse_shared_write "${_f}"; fi
 done
 unset _f
 
 # The per-device secret-store key: a VALUE in WARDYN_AGE_KEY, not a path (no
 # WARDYN_AGE_KEY_FILE exists) — see docs/DESKTOP.md "A note on the mechanism".
-WARDYN_AGE_KEY="$(cat "${AGE_FILE}")"
-export WARDYN_AGE_KEY
+load_age_key() { WARDYN_AGE_KEY="$(cat "${AGE_FILE}")"; export WARDYN_AGE_KEY; }
+AGE_LOADED=0
+if [ -f "${AGE_FILE}" ] && [ -s "${AGE_FILE}" ]; then load_age_key; AGE_LOADED=1; fi
 
 # secret.env carries WARDYN_AUDIT_SINKS' live bearer token — export into this
 # process's env (compose interpolation prefers shell env over --env-file) so
@@ -168,7 +173,8 @@ fi
 # inline comment) is that variable's, as compose reads it, and is skipped. Compose expands `$` in an unquoted or double-quoted value (and `\` escapes inside double
 # quotes), so such a value is refused too, naming its line: the check must see what compose sees. A single-quoted
 # value is literal. A quote left open on its line is refused, as compose would read on into the next lines.
-# The wardynd image pin read uses it too; the launcher's other envelope reads still use env_get.
+# Every envelope read in this launcher uses it. Assign its output on a line of its own: inside a test, its refusal
+# would not stop the launcher.
 member_env_get() {
   local bom line v found="" n=0 vn=0
   bom="$(printf '\357\273\277')"
@@ -201,7 +207,7 @@ member_env_unclosed() { # FILE KEY LINE
   die "wardyn-desktop.sh: line $3 of $1 opens a quoted $2 value that does not close on that line; compose would read on into the next lines. Close the quote on the same line, then re-run."
 }
 member_env_expands() { # FILE KEY LINE
-  die "wardyn-desktop.sh: line $3 of $1 sets $2 to a value with \$ (or \\ inside double quotes), which compose expands, so the member-mode check cannot know the value compose will use. Put the value in single quotes, then re-run."
+  die "wardyn-desktop.sh: line $3 of $1 sets $2 to a value with \$ (or \\ inside double quotes), which compose expands, so this launcher cannot know the value compose will use. Put the value in single quotes, then re-run."
 }
 # member_byte_len VALUE is VALUE's length in bytes, as wardynd measures the token, whatever the locale.
 member_byte_len() {
@@ -225,7 +231,7 @@ member_byte_len() {
 # default had managed laptops tracking tip-of-main, unreleased, several times a
 # day.
 #
-# member_env_get, not env_get: the exported value beats the env-file, so this
+# member_env_get, not env_get: the exported value beats the env-file, so each
 # read must accept every line form compose does (`export KEY=`, `KEY = v`,
 # `KEY: v`, quotes), or a pin in one of them reads as absent and :latest wins.
 # It returns empty with exit 0 when the key is absent, so the fallback is
@@ -238,7 +244,7 @@ export WARDYN_WARDYND_IMAGE="${WARDYN_WARDYND_IMAGE:-ghcr.io/cjohnstoniv/wardynd
 # compose file then handed wardynd `wardyn/wardyn-proxy:local`, a ref no laptop
 # can resolve, so EVERY run's proxy sidecar was unresolvable. CI never caught it
 # because CI builds the proxy from the checkout.
-WARDYN_PROXY_IMAGE="$(env_get "${ENV_FILE}" WARDYN_PROXY_IMAGE)"
+WARDYN_PROXY_IMAGE="$(member_env_get "${ENV_FILE}" WARDYN_PROXY_IMAGE)"
 if [ -n "${WARDYN_PROXY_IMAGE}" ]; then
   export WARDYN_PROXY_IMAGE
 fi
@@ -253,7 +259,7 @@ fi
 # CI never surfaces this: its daemon is root-reachable and the question does not
 # arise. MDM sets WARDYN_DOCKER_SOCK in wardyn.env when the fleet's runtime is
 # per-user. docs/DESKTOP.md "Which Docker socket" has the matrix.
-_env_sock="$(env_get "${ENV_FILE}" WARDYN_DOCKER_SOCK)"
+_env_sock="$(member_env_get "${ENV_FILE}" WARDYN_DOCKER_SOCK)"
 if [ -n "${_env_sock}" ]; then
   # WARDYN_DOCKER_SOCK is left to wardyn_pick_docker_host (below), which derives it from
   # DOCKER_HOST: a Colima/Rancher host-side socket is not bind-mountable, so the mount
@@ -279,6 +285,18 @@ if ! docker info >/dev/null 2>&1; then
   every device. See docs/DESKTOP.md 'Which Docker socket'."
 fi
 
+# install.sh found no Docker daemon (or no image) to mint with; there is one now. The image is the one it recorded.
+if [ ! -f "${AGE_FILE}" ] || [ ! -s "${AGE_FILE}" ]; then
+  _img="$(cat "${MINT_PENDING}" 2>/dev/null || true)"  # gone when install.sh finished just now
+  log "Minting this device's secret-store age key, which install.sh could not finish"
+  wardyn_mint_age_key "${_img}" "${AGE_FILE}" \
+    || die "wardyn-desktop.sh: enrolment is still incomplete: '${_img} -gen-age-key' gave no key that could be saved, so ${AGE_FILE} holds none. Check the message above, if any, and that this host can pull that image; this job tries again every 300s, or re-run install.sh (WARDYN_INSTALL_IMAGE names another image)"
+  unset _img
+fi
+rm -f "${MINT_PENDING}"
+# Read from the file, not from the mint: install.sh running at the same time may have been the one to write it.
+[ "${AGE_LOADED}" = 1 ] || load_age_key
+
 COMPOSE_FILE="${REPO_ROOT}/deploy/desktop/docker-compose.yaml"  # includes deploy/compose/docker-compose.yaml
 # The included stack mounts the managed dir read-only at this same path inside
 # the container; unset (every non-desktop deployment) it mounts an empty path.
@@ -298,6 +316,21 @@ if [ "${SUBCOMMAND}" = "down" ]; then
   exit 0
 fi
 
+# require_admin_token REASON refuses to go on while the admin token is missing, the published demo one or short.
+# Sign-in and member mode both separate administrators from everyone else, and that token bypasses the separation.
+require_admin_token() {
+  local token
+  [ -f "${SECRET_FILE}" ] || die "wardyn-desktop.sh: ${SECRET_FILE} not found — $1 does not start until MDM delivers it with WARDYN_ADMIN_TOKEN (docs/DESKTOP.md 'The MDM file table')"
+  if [ -n "${WARDYN_ADMIN_TOKEN+x}" ]; then
+    token="${WARDYN_ADMIN_TOKEN}"
+  else
+    token="$(member_env_get "${ENV_FILE}" WARDYN_ADMIN_TOKEN)"
+  fi
+  if [ -z "${token}" ] || [ "${token}" = "demo-admin-token" ] || [ "$(member_byte_len "${token}")" -lt 32 ]; then
+    die "wardyn-desktop.sh: $1 needs WARDYN_ADMIN_TOKEN in ${SECRET_FILE}: at least 32 bytes and not the published demo token, or every local account can act as an administrator. Have MDM ship it (docs/DESKTOP.md 'The MDM file table'), then re-run."
+  fi
+}
+
 # Member mode (WARDYN_USER_DESKTOP) asserts the developer is never an admin, and the admin token is what keeps it so:
 # without one, compose substitutes the PUBLISHED demo token, which wardynd only warns about on a loopback bind, so
 # every local account could act as operator. Until MDM has delivered secret.env with a real token, refuse to bring
@@ -312,20 +345,19 @@ fi
 case "$(printf '%s' "${MEMBER}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
   ''|0|false|no|off) ;;
   1|true|yes|on)
-    [ -f "${SECRET_FILE}" ] || die "wardyn-desktop.sh: ${SECRET_FILE} not found — member mode (WARDYN_USER_DESKTOP) does not start until MDM delivers it with WARDYN_ADMIN_TOKEN (docs/DESKTOP.md 'The MDM file table')"
-    if [ -n "${WARDYN_ADMIN_TOKEN+x}" ]; then
-      TOKEN="${WARDYN_ADMIN_TOKEN}"
-    else
-      TOKEN="$(member_env_get "${ENV_FILE}" WARDYN_ADMIN_TOKEN)"
-    fi
-    if [ -z "${TOKEN}" ] || [ "${TOKEN}" = "demo-admin-token" ] || [ "$(member_byte_len "${TOKEN}")" -lt 32 ]; then
-      die "wardyn-desktop.sh: member mode (WARDYN_USER_DESKTOP) needs WARDYN_ADMIN_TOKEN in ${SECRET_FILE}: at least 32 bytes and not the published demo token, or every local account can act as an administrator. Have MDM ship it (docs/DESKTOP.md 'The MDM file table'), then re-run."
-    fi
-    unset TOKEN
+    require_admin_token "member mode (WARDYN_USER_DESKTOP)"
     ;;
   *) die "wardyn-desktop.sh: WARDYN_USER_DESKTOP is not a value this launcher reads as on or off — use 1/true/yes/on or 0/false/no/off" ;;
 esac
 unset MEMBER
+
+# Sign-in (OIDC) without member mode: the same token would let any local account skip the sign-in.
+if [ -n "${WARDYN_OIDC_ISSUER+x}" ]; then
+  ISSUER="${WARDYN_OIDC_ISSUER}"
+else
+  ISSUER="$(member_env_get "${ENV_FILE}" WARDYN_OIDC_ISSUER)"
+fi
+[ -z "${ISSUER}" ] || require_admin_token "sign-in (WARDYN_OIDC_ISSUER)"
 
 # --pull missing, not --pull always: `always` makes every 300s tick a registry
 # round-trip, so an offline laptop dies here under `set -euo pipefail` and the
@@ -335,7 +367,7 @@ unset MEMBER
 # The published port, resolved the way compose resolves it: the process
 # environment (secret.env is sourced into it above), then the envelope, then
 # 8080. compose reads wardyn.env itself as --env-file, so this shell has to read
-# the same key or it probes a port nothing publishes. env_get, never `.`: the
+# the same key or it probes a port nothing publishes. member_env_get, never `.`: the
 # envelope is not shell code and is not sourced. A variable that is SET but
 # empty (a blank line in secret.env under set -a) still wins over the envelope,
 # as it does in compose, where ${WARDYN_UP_PORT:-8080} then gives 8080. It is
@@ -343,7 +375,7 @@ unset MEMBER
 if [ -n "${WARDYN_UP_PORT+x}" ]; then
   PORT="${WARDYN_UP_PORT}"
 else
-  PORT="$(env_get "${ENV_FILE}" WARDYN_UP_PORT)"
+  PORT="$(member_env_get "${ENV_FILE}" WARDYN_UP_PORT)"
 fi
 PORT="${PORT:-8080}"
 case "${PORT}" in
@@ -358,12 +390,8 @@ fi
 # real IdP and no internal issuer would send boot discovery nowhere. Set in
 # neither place, it is the issuer itself; a loopback issuer is the Dex demo's
 # and keeps compose's default.
-if [ -z "${WARDYN_OIDC_INTERNAL_ISSUER+x}" ] && [ -z "$(env_get "${ENV_FILE}" WARDYN_OIDC_INTERNAL_ISSUER)" ]; then
-  if [ -n "${WARDYN_OIDC_ISSUER+x}" ]; then
-    ISSUER="${WARDYN_OIDC_ISSUER}"
-  else
-    ISSUER="$(env_get "${ENV_FILE}" WARDYN_OIDC_ISSUER)"
-  fi
+INTERNAL_ISSUER="$(member_env_get "${ENV_FILE}" WARDYN_OIDC_INTERNAL_ISSUER)"
+if [ -z "${WARDYN_OIDC_INTERNAL_ISSUER+x}" ] && [ -z "${INTERNAL_ISSUER}" ]; then
   case "${ISSUER}" in
     ''|http://localhost:*|http://127.0.0.1:*) ;;
     *) export WARDYN_OIDC_INTERNAL_ISSUER="${ISSUER}" ;;
@@ -372,7 +400,7 @@ fi
 
 # Docker Compose 2.24.4 is the first release where the `!override` in
 # docker-compose.ports.yaml replaces a published-port list; 2.24.0 merges it and
-# still publishes 5432, 5010 and 8081 (#2165). Succeeds when the installed plugin
+# still publishes 5432 and 8081 (#2165). Succeeds when the installed plugin
 # is older. A version string it cannot parse is not treated as too old.
 compose_too_old() {
   _cv="$(docker compose version --short 2>/dev/null)"; _cv="${_cv#v}"
@@ -380,7 +408,7 @@ compose_too_old() {
   _cr="${_cv#*.}"; _cp="${_cr#*.}"
   [ $(( ${_cv%%.*} * 1000000 + ${_cr%%.*} * 1000 + ${_cp%%[!0-9]*} )) -lt 2024004 ]
 }
-compose_too_old && die "wardyn-desktop.sh: Docker Compose $(docker compose version --short) is older than 2.24.4, which the desktop stack needs to drop the Postgres, registry and relay port publishes — upgrade the Compose plugin"
+compose_too_old && die "wardyn-desktop.sh: Docker Compose $(docker compose version --short) is older than 2.24.4, which the desktop stack needs to drop the Postgres and relay port publishes — upgrade the Compose plugin"
 
 log "Bringing up the desktop compose stack (image ${WARDYN_WARDYND_IMAGE})"
 compose up -d --no-build --pull missing

@@ -592,15 +592,24 @@ func TestSiteFeaturesAudited(t *testing.T) {
 	}
 }
 
-// A key this release can turn on has its Before-you-upgrade line, naming its switch, in the CHANGELOG.
+// A key this release can turn on has its Before-you-upgrade line, naming its switch, in the CHANGELOG or in the
+// sections moved out of it to docs/releases.
 func TestEveryAvailableSiteFeatureHasABeforeYouUpgradeLine(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "CHANGELOG.md"))
+	moved, err := filepath.Glob(filepath.Join("..", "..", "docs", "releases", "*.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	var raw []byte
+	for _, name := range append([]string{filepath.Join("..", "..", "CHANGELOG.md")}, moved...) {
+		b, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = append(raw, b...)
+	}
 	for _, k := range allSiteFeatureKeys() {
 		if siteFeatureAvailable(k) && !strings.Contains(string(raw), "`features."+string(k)+".enabled`") {
-			t.Errorf("%s can be turned on, but CHANGELOG.md has no Before-you-upgrade line naming `features.%s.enabled`", k, k)
+			t.Errorf("%s can be turned on, but neither CHANGELOG.md nor docs/releases has a Before-you-upgrade line naming `features.%s.enabled`", k, k)
 		}
 	}
 }

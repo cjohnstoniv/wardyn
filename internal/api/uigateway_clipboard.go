@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/recording"
 	"github.com/cjohnstoniv/wardyn/internal/rfbfilter"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -140,11 +141,17 @@ func (s *Server) uiFilterUpgrade(resp *http.Response, sess uiSession) error {
 		return uiFail(ctx, http.StatusServiceUnavailable, reasonDesktopRulesUnreadable, desktopRulesUnreadableMsg)
 	}
 	rules := rfbfilter.Rules{PasteIn: d.PasteIn == types.TransferAllowed, CopyOut: d.CopyOut == types.TransferAllowed}
-	// The dialed socket under body is the one recordDesktopConn records (Rules.Recorded). A run that cannot be
-	// read is taken as recorded: that only refuses pixels in a format the browser does not ask for.
+	// A run that cannot be read is taken as recorded: that only refuses pixels in a format the browser does not
+	// ask for. One known to be recorded is not relayed without its recorder.
 	run, rerr := s.cfg.Store.GetRun(ctx, sess.Run)
 	rules.Recorded = rerr != nil || s.recordsDesktopApp(run, sess)
 	rec := desktopConnRecorder(resp.Request)
+	switch {
+	case rec != nil:
+		body = recording.ReadSide(body, rec, func() {}) // the recording is stored when the dialed socket closes (recordedConn)
+	case rerr == nil && rules.Recorded:
+		return errors.New("the desktop's connection has no screen recorder")
+	}
 	filtered := rfbfilter.Wrap(body, rules, func(ev rfbfilter.Event) { s.auditUIClipboard(sess, ev) }, func(err error) {
 		slog.WarnContext(ctx, "wardynd: ui relay closed a desktop socket it could not follow", "run_id", sess.Run, "app", sess.App, "err", err)
 		stopRefusedRecording(rec, err)

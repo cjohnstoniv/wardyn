@@ -20,11 +20,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 
+	"github.com/cjohnstoniv/wardyn/internal/cliprofile"
 	"github.com/cjohnstoniv/wardyn/internal/cliutil"
 	"github.com/cjohnstoniv/wardyn/internal/managedprefs"
 	"github.com/cjohnstoniv/wardyn/internal/releasesig"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
@@ -43,7 +46,8 @@ var (
 var releaseVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`)
 
 // runnerInstallCmd is `wardyn runner install` (#3312): `wardyn runner setup` with the runner downloaded from
-// a signed release, and, on a computer that already runs one, `wardyn runner upgrade`.
+// a signed release, and, on a computer that already runs one, `wardyn runner upgrade`. A setup that stopped part
+// way is run again, not upgraded.
 func runnerInstallCmd(client clientFn, sess *sessionState) *cobra.Command {
 	var f runnerSetupFlags
 	cmd := &cobra.Command{
@@ -51,6 +55,10 @@ func runnerInstallCmd(client clientFn, sess *sessionState) *cobra.Command {
 		Short: "Download this computer's runner from a signed release, verify it and set it up (run it again to upgrade)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			pending, err := resumeSetup(cmd, client, &f)
+			if err != nil {
+				return err
+			}
 			if f.makeDefault && f.pool == "" {
 				return errors.New(errSetupDefaultNoPool)
 			}
@@ -60,7 +68,7 @@ func runnerInstallCmd(client clientFn, sess *sessionState) *cobra.Command {
 			}
 			if local, err := findRunnerIdentity(); err != nil {
 				return err
-			} else if local.dir != "" && fileExists(installedRunnerd()) {
+			} else if !pending && local.dir != "" && fileExists(installedRunnerd()) && !runnerSetupStopped() && !runnerUnplaced(cmd.Context(), client(), local.id.RunnerID, f.pool) {
 				var ignored []string
 				for _, name := range []string{"pool", "default", "name"} {
 					if cmd.Flags().Changed(name) {
@@ -89,7 +97,7 @@ func runnerInstallCmd(client clientFn, sess *sessionState) *cobra.Command {
 }
 
 // runnerUpgradeCmd is `wardyn runner upgrade` (#3312).
-func runnerUpgradeCmd() *cobra.Command {
+func runnerUpgradeCmd(client clientFn) *cobra.Command {
 	var version, base string
 	cmd := &cobra.Command{
 		Use:   "upgrade",
@@ -100,10 +108,20 @@ func runnerUpgradeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			pending, err := pendingSetup(cmd.Context(), client)
+			if err != nil {
+				return err
+			}
 			if local, err := findRunnerIdentity(); err != nil {
 				return err
-			} else if local.dir == "" || !fileExists(installedRunnerd()) {
+			} else if pending != nil && (local.dir == "" || !runnerServiceInstalled()) {
+				return errors.New(errUpgradeUnfinished)
+			} else if local.dir == "" || !fileExists(installedRunnerd()) || runnerSetupStopped() {
 				return errors.New(errUpgradeNotInstalled)
+			}
+			if pending != nil {
+				// Not refused: what is left may be a claim that no install can finish, and the runner still needs upgrades.
+				fmt.Fprintln(cmd.ErrOrStderr(), copyUpgradeUnfinished)
 			}
 			return runRunnerUpgrade(cmd, v, base)
 		},
@@ -128,8 +146,8 @@ func installVersion(flag string) (string, error) {
 func installedRunnerd() string { return filepath.Join(installedRunnerdDir(), "wardyn-runnerd") }
 
 // runRunnerUpgrade replaces the installed runner with version's verified one. wardyn-runnerd setup stages the
-// file beside the installed one, stops the service, keeps the old file as .previous, renames the new one into
-// place and starts the service; the runner's status then has to say it started and connected. A runner that
+// file beside the installed one, keeps the old file as .previous, renames the new one into place and restarts
+// the service; the runner's status then has to say it started and connected. A runner that
 // does not is replaced by .previous the same way, after its service files are put back as they were. A runner
 // already at version is left alone.
 func runRunnerUpgrade(cmd *cobra.Command, version, flagBase string) error {
@@ -143,6 +161,10 @@ func runRunnerUpgrade(cmd *cobra.Command, version, flagBase string) error {
 	org := serviceOrgURL()
 	if org == "" {
 		return errors.New(errUpgradeNoOrg)
+	}
+	// setup without --no-service would install and start a service beside the one the user runs by hand.
+	if !runnerServiceInstalled() {
+		return fmt.Errorf(errUpgradeByHand, version, org)
 	}
 	local, err := findRunnerIdentity()
 	if err != nil {
@@ -205,6 +227,36 @@ func runRunnerUpgrade(cmd *cobra.Command, version, flagBase string) error {
 	}
 	_ = os.Remove(rollbackFrom)
 	return fmt.Errorf(errUpgradeRolledBack, version, failure, from)
+}
+
+// runnerServiceInstalled is whether wardyn-runnerd setup installed a service for the runner: its unit in either
+// directory setup puts one (Linux), or its LaunchAgent (macOS). setup --no-service installs neither.
+func runnerServiceInstalled() bool {
+	home, _ := os.UserHomeDir()
+	if setupGOOS == "darwin" {
+		return fileExists(filepath.Join(home, "Library", "LaunchAgents", "com.wardyn.runnerd.plist"))
+	}
+	unit := filepath.Join("systemd", "user", "wardyn-runnerd.service")
+	xdg := os.Getenv("XDG_CONFIG_HOME")
+	return fileExists(filepath.Join(home, ".config", unit)) || (xdg != "" && fileExists(filepath.Join(xdg, unit)))
+}
+
+// runnerSetupStopped is whether wardyn-runnerd setup registered this computer and stopped before its last step.
+// That step, with --no-service too, writes the organisation into the runner's settings; the environment file is
+// where a macOS --no-service of a release before runnerd.json kept it.
+func runnerSetupStopped() bool {
+	return !runnerServiceInstalled() && serviceOrgURL() == "" && (setupGOOS != "darwin" || !fileExists(serviceFiles()[1]))
+}
+
+// runnerUnplaced is whether the organisation says setup's service runs but its claim, or the pool asked for, is
+// still missing. A runner without a service is left to the person who starts it, and one the organisation does
+// not show this person, or that cannot be read, counts as placed.
+func runnerUnplaced(ctx context.Context, c *sdk.Client, id uuid.UUID, pool string) bool {
+	if c.Token == "" || !runnerServiceInstalled() {
+		return false
+	}
+	v, err := c.GetMyRunner(ctx, id)
+	return err == nil && (v.State == types.RunnerUnclaimed || v.State == types.RunnerClaimed && pool != "" && len(v.Pools) == 0)
 }
 
 // noteMacVMHelper tells a Mac whose setup installed wardyn-macvm beside the runner that the upgrade left that
@@ -460,10 +512,14 @@ func sameFile(a, b string) bool {
 	return errA == nil && errB == nil && bytes.Equal(x, y)
 }
 
-// runnerOfferLine is the notice that this computer's runner is older than its organisation's release.
-func runnerOfferLine(ctx context.Context, server string) string {
+// runnerOfferLine is the notice that this computer's runner is older than its organisation's release. server is
+// the version origin runs, so there is none when the runner belongs to another organisation.
+func runnerOfferLine(ctx context.Context, origin, server string) string {
 	release, _, _ := strings.Cut(server, "+")
 	if !fileExists(installedRunnerd()) {
+		return ""
+	}
+	if org, err := cliprofile.Normalize(serviceOrgURL()); err != nil || org != origin {
 		return ""
 	}
 	if v := installedRunnerdVersion(ctx, installedRunnerd()); v != "" && older(v, release) {

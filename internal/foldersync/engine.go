@@ -47,6 +47,8 @@ type Report struct {
 	Renamed       []Rename `json:"renamed_in_sandbox"`
 	DeletedLocal  []string `json:"deleted_on_laptop"`
 	KeptIn        string   `json:"deleted_kept_in,omitempty"`
+	// Kept is the files whose sandbox copy a runner pass newly saved as a conflict copy.
+	Kept []string `json:"kept_copies,omitempty"`
 	// Ignored counts the entries the ignore files left out, on both sides.
 	Ignored  int   `json:"ignored"`
 	BytesOut int64 `json:"bytes_to_sandbox"`
@@ -351,6 +353,11 @@ func (sy *Syncer) Pass(ctx context.Context) (*Report, error) {
 			delete(sy.State.Files, rel)
 		}
 	}
+	for rel := range sy.State.Kept {
+		if remote.gone(rel) {
+			delete(sy.State.Kept, rel)
+		}
+	}
 	if err := sy.saveState(); err != nil {
 		if !sy.Opts.RunnerPass {
 			return nil, fmt.Errorf("save sync state: %w", err)
@@ -397,7 +404,7 @@ func syncCollides(collide map[string]bool, rel string) bool {
 // wins: a file changed on both sides is pushed, never pulled, and reported. A
 // file the laptop deleted is deleted in the sandbox only while the sandbox's
 // copy is still the one this sync put there; a sandbox edit keeps it, listed
-// as a conflict.
+// as a conflict, and a file this sync only pulled stays in the sandbox.
 func (sy *Syncer) decide(ctx context.Context, rel string, v *passView, rep *Report, pulled *int64) error {
 	l, hasL := v.local[rel]
 	r, hasR := v.remote.files[rel]
@@ -422,9 +429,9 @@ func (sy *Syncer) decide(ctx context.Context, rel string, v *passView, rep *Repo
 			return sy.conflict(ctx, rel, l, r, rep, pulled)
 		}
 		rep.Conflicts = append(rep.Conflicts, rel)
-		return sy.push(ctx, rel, l, rep)
+		return sy.push(ctx, rel, l, r, rep)
 	case hasL && lChanged:
-		return sy.push(ctx, rel, l, rep)
+		return sy.push(ctx, rel, l, r, rep)
 	case hasL && !lChanged && rChanged && sy.Opts.Pull:
 		return sy.pull(ctx, rel, r, &l, rep, pulled)
 	case !hasL && hasR && sy.Opts.Pull && rChanged:
@@ -443,8 +450,9 @@ func (sy *Syncer) recovering(known, hasL, hasR bool) bool {
 	return sy.Opts.RunnerPass && sy.State.Recovered != "" && !known && hasL && hasR
 }
 
-// deleted handles a file this sync sent that one side has since deleted. A
-// laptop delete removes the sandbox copy unless the sandbox changed it; a
+// deleted handles a recorded file that one side has since deleted. A laptop
+// delete removes the sandbox copy only if this sync sent it (FileSeen.Sent) and
+// the sandbox left it unchanged; a
 // sandbox delete of a file the laptop left alone is queued for deleteLocal,
 // under --pull-deletes only. It reports whether rel was handled.
 func (sy *Syncer) deleted(ctx context.Context, rel string, v *passView, rep *Report, pulled *int64, hasL, hasR, lChanged, rChanged bool) (bool, error) {
@@ -452,6 +460,9 @@ func (sy *Syncer) deleted(ctx context.Context, rel string, v *passView, rep *Rep
 	case !hasL && hasR && v.laptopDeleted(rel):
 		if rChanged {
 			return true, sy.listedConflict(ctx, rel, v.remote.files[rel], rep, pulled)
+		}
+		if !sy.State.Files[rel].Sent {
+			return true, nil
 		}
 		return true, sy.removeRemote(ctx, rel, v, rep, pulled)
 	case hasL && !hasR && !lChanged && sy.Opts.PullDeletes && len(v.remote.seen) > 0 && v.remote.gone(rel):
@@ -482,7 +493,7 @@ func (sy *Syncer) renames(ctx context.Context, rels []string, v *passView, eligi
 		r, hasR := v.remote.files[rel]
 		seen, known := sy.State.Files[rel]
 		switch {
-		case !hasL && hasR && known && v.laptopDeleted(rel) && remoteSide(r) == seen.Remote:
+		case !hasL && hasR && known && seen.Sent && v.laptopDeleted(rel) && remoteSide(r) == seen.Remote:
 			gone[seen.Local] = append(gone[seen.Local], rel)
 		case hasL && !hasR && !known && v.remote.gone(rel):
 			fresh[l.side] = append(fresh[l.side], rel)
@@ -525,12 +536,9 @@ func (sy *Syncer) renameRemote(ctx context.Context, from, to string, v *passView
 	if err := sy.Client.Rename(src, dst); err != nil {
 		return false, sy.pathFailed(ctx, rep, to, "rename in the sandbox", err)
 	}
-	rfi, err := sy.Client.Stat(dst)
-	if err != nil {
-		return false, sy.pathFailed(ctx, rep, to, "stat in the sandbox", err)
-	}
 	delete(sy.State.Files, from)
-	sy.State.Files[to] = FileSeen{Local: v.local[to].side, Remote: remoteSide(rfi)}
+	// fi, not a stat of dst: a write the agent makes right after the rename must show as a change next pass.
+	sy.State.Files[to] = FileSeen{Local: v.local[to].side, Remote: remoteSide(fi), Sent: true}
 	rep.Renamed = append(rep.Renamed, Rename{From: from, To: to})
 	sy.pruneRemoteDirs(from, v)
 	return true, nil
@@ -662,6 +670,9 @@ func (sy *Syncer) walkLocal(rep *Report) (files map[string]syncFile, dirs []stri
 		case syncInvisible(d.Name()):
 			rep.refuse(rel, "invisible character in the name")
 			return skipIf(d.IsDir())
+		case isUploadTemp(d.Name()):
+			rep.refuse(rel, reasonUploadTemp)
+			return skipIf(d.IsDir())
 		case syncEntryName(d.Name()) != nil:
 			// The remote walk refuses this name too; a file pushed here would
 			// read as deleted there under --pull-deletes.
@@ -738,6 +749,8 @@ func (sy *Syncer) walkRemote(ctx context.Context, rep *Report) (*remoteView, err
 			childRel := path.Join(rel, name)
 			v.seen[childRel] = true
 			switch {
+			case isUploadTemp(name):
+				rep.refuse(childRel, reasonUploadTemp) // another sync's, or one this state has no record of
 			case syncDenied(childRel):
 				rep.refuse(childRel, "denylist")
 			case sy.Opts.Credential != nil && sy.Opts.Credential(childRel):
@@ -763,177 +776,11 @@ func (sy *Syncer) walkRemote(ctx context.Context, rep *Report) (*remoteView, err
 		}
 		return nil
 	}
+	sy.removeCutUploads()
 	if err := walk(sy.Opts.Remote, ""); err != nil {
 		return nil, err
 	}
 	return v, nil
-}
-
-func (sy *Syncer) push(ctx context.Context, rel string, l syncFile, rep *Report) error {
-	f, err := openIn(sy.Root, rel, os.O_RDONLY, 0)
-	if err != nil {
-		rep.refuse(rel, "unreadable: "+err.Error())
-		return nil
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() {
-		rep.refuse(rel, "changed while syncing")
-		return nil
-	}
-	if lstat, err := lstatIn(sy.Root, rel); err != nil || !os.SameFile(lstat, fi) {
-		rep.refuse(rel, "symlink")
-		return nil
-	}
-	dst := path.Join(sy.Opts.Remote, rel)
-	if err := sy.Client.MkdirAll(path.Dir(dst)); err != nil {
-		return sy.pathFailed(ctx, rep, rel, "create the directory in the sandbox", err)
-	}
-	out, err := sy.Client.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
-	if err != nil {
-		return sy.pathFailed(ctx, rep, rel, "write in the sandbox", err)
-	}
-	n, err := io.Copy(out, io.LimitReader(f, l.side.Size))
-	rep.BytesOut += n
-	if cerr := out.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return sy.pathFailed(ctx, rep, rel, "write in the sandbox", err)
-	}
-	mt := time.Unix(0, l.side.MTime)
-	_ = sy.Client.Chmod(dst, l.mode.Perm())
-	_ = sy.Client.Chtimes(dst, mt, mt)
-	rfi, err := sy.Client.Stat(dst)
-	if err != nil {
-		return sy.pathFailed(ctx, rep, rel, "stat in the sandbox", err)
-	}
-	sy.State.Files[rel] = FileSeen{Local: l.side, Remote: remoteSide(rfi)}
-	rep.Pushed = append(rep.Pushed, rel)
-	return nil
-}
-
-// pull writes a sandbox file onto the laptop: never through a symlink, never
-// over anything but the regular file the walk listed, and never with an exec
-// bit. The bytes counted against the budget are the bytes read, not the size
-// the sandbox listed.
-func (sy *Syncer) pull(ctx context.Context, rel string, r os.FileInfo, walked *syncFile, rep *Report, pulled *int64) error {
-	if syncNamesIgnoreFile(rel) {
-		rep.refuse(rel, "ignore file")
-		return nil
-	}
-	if err := syncCheckLocal(sy.Root, rel); err != nil {
-		rep.refuse(rel, err.Error())
-		return nil
-	}
-	if fi, err := lstatIn(sy.Root, rel); err == nil {
-		switch {
-		case walked == nil:
-			rep.refuse(rel, "a local entry by another spelling is in the way")
-			return nil
-		case !fi.Mode().IsRegular():
-			rep.refuse(rel, "a local entry that is not a regular file is in the way")
-			return nil
-		}
-	}
-	mode := fs.FileMode(0o644)
-	if walked != nil {
-		mode = walked.mode.Perm() &^ 0o111
-	}
-	tmpName, tmp, err := sy.fetch(ctx, rel, rel, r, mode, rep, pulled)
-	if tmp == nil {
-		return err
-	}
-	defer removeIn(sy.Root, tmpName)
-	defer tmp.Close()
-	// Synced before the re-check, so a save made while the bytes reach the disk is still seen.
-	if err := syncTemp(tmp); err != nil {
-		return sy.keptFailed(ctx, rep, rel, "replace the local file", err)
-	}
-	if !sy.unchangedLocally(rel, walked) {
-		return sy.listedConflict(ctx, rel, r, rep, pulled)
-	}
-	tfi, err := tmp.Stat()
-	if err != nil {
-		return sy.keptFailed(ctx, rep, rel, "replace the local file", err)
-	}
-	if err := sy.installPulled(tmp, tmpName, rel, walked, localSide(tfi)); errors.Is(err, errSavedLocally) {
-		return sy.listedConflict(ctx, rel, r, rep, pulled)
-	} else if err != nil {
-		return sy.keptFailed(ctx, rep, rel, "replace the local file", err)
-	}
-	// Recorded only if the file in place is still the one installed: a save just after it wins.
-	kept, err := sy.recordKept(rel, remoteSide(r), func(_ *os.File, fi os.FileInfo) bool { return localSide(fi) == localSide(tfi) })
-	if err != nil {
-		return sy.keptFailed(ctx, rep, rel, "keep the local file", err)
-	}
-	if !kept {
-		return sy.listedConflict(ctx, rel, r, rep, pulled)
-	}
-	rep.Pulled = append(rep.Pulled, rel)
-	return nil
-}
-
-// unchangedLocally re-checks the target just before it is replaced: it must
-// still be the file the walk saw, or still absent. A developer's save made
-// after the walk wins.
-func (sy *Syncer) unchangedLocally(rel string, walked *syncFile) bool {
-	fi, err := lstatIn(sy.Root, rel)
-	if walked == nil {
-		return errors.Is(err, fs.ErrNotExist)
-	}
-	return err == nil && fi.Mode().IsRegular() && localSide(fi) == walked.side
-}
-
-// fetch copies the sandbox's rel into a new temp file beside dst, with mode and the sandbox's
-// mtime, within the pull budget. A nil file is a refusal (in rep) or the returned error.
-func (sy *Syncer) fetch(ctx context.Context, rel, dst string, r os.FileInfo, mode fs.FileMode, rep *Report, pulled *int64) (string, *os.File, error) {
-	allowed := min(int64(MaxPullFile), sy.Opts.MaxPullBytes-*pulled)
-	switch {
-	case r.Size() > MaxPullFile:
-		rep.refuse(rel, fmt.Sprintf("too large (over %d bytes)", MaxPullFile))
-		return "", nil, nil
-	case r.Size() > allowed:
-		rep.refuse(rel, "over --max-pull-bytes for this pass")
-		return "", nil, nil
-	}
-	if err := mkdirAllIn(sy.Root, path.Dir(dst), 0o755); err != nil { // the install syncs every directory above dst
-		return "", nil, sy.keptFailed(ctx, rep, rel, "create the local directory", err)
-	}
-	src, err := sy.Client.Open(path.Join(sy.Opts.Remote, rel))
-	if err != nil {
-		return "", nil, sy.keptFailed(ctx, rep, rel, "read in the sandbox", err)
-	}
-	defer src.Close()
-	tmpName, tmp, err := sy.localTemp(dst)
-	if err != nil {
-		return "", nil, sy.keptFailed(ctx, rep, rel, "create a local temp file", err)
-	}
-	n, err := copyToLaptop(tmp, io.LimitReader(src, allowed+1))
-	*pulled += n
-	rep.BytesIn += n
-	mt := r.ModTime()
-	switch {
-	case err != nil:
-		err = sy.keptFailed(ctx, rep, rel, "copy into the laptop", err) // the read or the write
-	case n > allowed:
-		rep.refuse(rel, "larger than listed and over the pull limit")
-	default:
-		if err = tmp.Chmod(mode); err != nil {
-			err = sy.keptFailed(ctx, rep, rel, "set the local mode", err)
-			break
-		}
-		_ = chtimesIn(sy.Root, tmpName, mt, mt)
-		return tmpName, tmp, nil
-	}
-	_ = tmp.Close()
-	_ = removeIn(sy.Root, tmpName)
-	return "", nil, err
-}
-
-// localTemp creates an exclusive 0600 temp file beside rel.
-func (sy *Syncer) localTemp(rel string) (string, *os.File, error) {
-	return createTemp(sy.Root, path.Dir(rel), ".wardyn-sync-", "")
 }
 
 // laptopDeleted reports whether the laptop deleted rel: its walk read rel's

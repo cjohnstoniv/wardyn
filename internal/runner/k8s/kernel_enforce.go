@@ -160,7 +160,7 @@ func (d *Driver) enforceAgentPod(pod *corev1.Pod, spec runner.SandboxSpec) *core
 		Image:                    d.cfg.ProxyImage,
 		Command:                  []string{enforceVerifier, "check", "-sentinel", enforceSentinelPath, "-install", enforceBinDir},
 		SecurityContext:          agentSecurityContext(),
-		Resources:                resourceRequirements(spec.Resources),
+		Resources:                *pod.Spec.Containers[0].Resources.DeepCopy(), // the agent's: see the init containers in CreateSandbox
 		VolumeMounts:             []corev1.VolumeMount{sentinel, {Name: enforceBinVolume, MountPath: enforceBinDir}},
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 	}

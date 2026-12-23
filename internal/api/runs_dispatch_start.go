@@ -114,7 +114,7 @@ func (s *Server) startAgentsOrIdle(ctx context.Context, run types.AgentRun, harn
 		}
 		argv := agentTaskArgv(run, harnesses)
 		execID, xerr := s.cfg.Runner.Exec(recordingOnlyCall(execution.bind(ctx), run), ref, argv)
-		step, reason, hint := auditStepStartAgentExec, "agent_start", agentStartFailedHint
+		step, reason, hint := auditStepStartAgentExec, "agent_start", agentStartUnknownHint
 		if xerr == nil {
 			// The exec was created: a failure from here on is a started agent the control plane cannot track.
 			xerr = s.bindRunnerExecution(ctx, execution, execID)
@@ -191,8 +191,9 @@ func (s *Server) startAgentsOrIdle(ctx context.Context, run types.AgentRun, harn
 
 // The failure hints of an agent start the run's owner reads: fixed sentences, the cause stays in the server log.
 const (
-	agentStartFailedHint = "The agent process could not be started in the sandbox, so the run was stopped. Start the run again."
-	agentTrackFailedHint = "The agent process started but could not be tracked, so the run was stopped. Start the run again."
+	agentStartFailedHint  = "The agent process could not be started in the sandbox, so the run was stopped. Start the run again."
+	agentStartUnknownHint = "Wardyn could not confirm that the agent process started, so the run was stopped. Check what the run did before you start it again."
+	agentTrackFailedHint  = "The agent process started but could not be tracked, so the run was stopped. Check what the run did before you start it again."
 )
 
 // statusDetailMacPrepDone is the run's status_detail once a macOS VM's interactive prep has succeeded: the

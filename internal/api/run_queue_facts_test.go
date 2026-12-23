@@ -66,6 +66,14 @@ func TestQueuePass_ReadsAnOwnersPoolsOncePerPass(t *testing.T) {
 	if ps.reads != 5 {
 		t.Fatalf("two judgements outside a pass read the pools %d times in all, want 5", ps.reads)
 	}
+	pass = withQueuePass(alice)
+	cut, cancel := context.WithCancel(withQueueOwner(pass, "alice", []byte(`{"sub":"alice"}`)))
+	cancel()
+	_, _ = srv.queuePermittedPools(cut, ps)
+	read(withQueueOwner(pass, "alice", []byte(`{"sub":"alice"}`)))
+	if ps.reads != 7 {
+		t.Fatalf("a read cut off by its verdict was kept for the owner's next run: %d reads in all, want 7", ps.reads)
+	}
 }
 
 // TestQueueHoldKey_OnePersonAcrossSessionsAndTokens: one person's runs queued from two sessions, or
@@ -133,6 +141,22 @@ func TestQueueJudging_ReadsAHoldKeysRunnersOncePerJudging(t *testing.T) {
 	read(withQueueRunners(context.Background(), entry("alice", eng, noUnit)))
 	if ps.defaults != 7 {
 		t.Fatalf("two judgements outside a judging read the runners %d times in all, want 7", ps.defaults)
+	}
+}
+
+// TestQueueJudging_AReadCutOffByItsVerdictIsNotKept: a verdict that ran out of time leaves nothing for the
+// next run of the judging, which reads for itself.
+func TestQueueJudging_AReadCutOffByItsVerdictIsNotKept(t *testing.T) {
+	ps := &countingPools{}
+	judging := withQueueJudging(context.Background())
+	entry := store.RunQueueEntry{Owner: "alice", Launch: []byte(`{"request":{}}`)}
+	cut, cancel := context.WithCancel(judging)
+	cancel()
+	for _, ctx := range []context.Context{cut, judging, judging} {
+		_, _ = queueOrgDefaults(withQueueRunners(ctx, entry), ps)
+	}
+	if ps.defaults != 2 {
+		t.Errorf("read the defaults %d times, want 2: the cut-off read again, then kept", ps.defaults)
 	}
 }
 

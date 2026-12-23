@@ -4,13 +4,16 @@
 package foldersync
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -70,6 +73,21 @@ func syncInvisible(name string) bool {
 		return unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Variation_Selector, r) ||
 			unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r)
 	})
+}
+
+// syncShortName reports a name shaped like the 8.3 alias Windows gives a longer one (GIT~1 for .git): up to
+// eight characters holding a "~" and a digit after it, then an extension of up to three.
+func syncShortName(name string) bool {
+	base, ext, _ := strings.Cut(strings.TrimRight(name, ". "), ".")
+	i := strings.LastIndexByte(base, '~')
+	return i > 0 && i+1 < len(base) && base[i+1] >= '0' && base[i+1] <= '9' &&
+		utf8.RuneCountInString(base) <= 8 && utf8.RuneCountInString(ext) <= 3
+}
+
+// syncListedAs reports whether the directory of rel holds an entry spelled exactly as rel is.
+func syncListedAs(root *os.Root, rel string) bool {
+	entries, err := fs.ReadDir(FS(root), path.Dir(rel))
+	return err == nil && slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == path.Base(rel) })
 }
 
 // RemoteDir validates --remote-dir the way the gateway does (an absolute,
@@ -147,7 +165,9 @@ func syncCollisions(rels []string) map[string]bool {
 // it that already exists is a symlink. A pulled file is the sandbox's choice of
 // content and name; this keeps it from being written through a link on the
 // laptop. A missing component is fine (the caller creates it, as a real
-// directory). The root itself confines every later operation to its tree.
+// directory), except that on Windows a name shaped like a short alias must be one its directory lists:
+// NTFS opens .git as GIT~1 too, which syncDenied cannot see. The root itself confines every later
+// operation to its tree.
 func syncCheckLocal(root *os.Root, rel string) error {
 	if rel == "" || path.IsAbs(rel) || path.Clean(rel) != rel || rel == ".." || strings.HasPrefix(rel, "../") {
 		return fmt.Errorf("path %q escapes the local directory", rel)
@@ -158,6 +178,9 @@ func syncCheckLocal(root *os.Root, rel string) error {
 			return err
 		}
 		cur = path.Join(cur, seg)
+		if runtime.GOOS == "windows" && syncShortName(seg) && !syncListedAs(root, cur) {
+			return fmt.Errorf("%s has a name Windows may read as another file's short name", rel)
+		}
 		fi, err := lstatIn(root, cur)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -187,6 +210,11 @@ type State struct {
 	Files  map[string]FileSeen `json:"files"`
 	// GitSent is what --git last sent; --pull-commits brings back what came after it.
 	GitSent *GitSent `json:"git_sent,omitempty"`
+	// Kept is the conflict copies saved on the laptop, by the file each is a copy of: a retry does not
+	// fetch one again while both it and the sandbox's file are unchanged.
+	Kept map[string]KeptCopy `json:"kept,omitempty"`
+	// CutUploads is the temp files a cut-off push could not remove from the sandbox; the next pass does.
+	CutUploads []string `json:"cut_uploads,omitempty"`
 	// Recovered is the base name an unreadable record was moved aside to (LoadStateRecover): this
 	// state knows nothing, and a runner pass compares every file present on both sides.
 	Recovered string `json:"-"`
@@ -195,14 +223,62 @@ type State struct {
 type FileSeen struct {
 	Local  Side `json:"local"`
 	Remote Side `json:"remote"`
+	// Sent is set when the sandbox's copy is one this sync wrote there, so a laptop delete or rename may
+	// follow to it. A pulled file, and a record from before this field, is not: the sandbox keeps its copy.
+	Sent bool `json:"sent,omitempty"`
 }
 
-func StatePath(runID string) (string, error) {
+// KeptCopy is one conflict copy: the sandbox side it holds, and its laptop name and side.
+type KeptCopy struct {
+	Remote Side   `json:"remote"`
+	Name   string `json:"name"`
+	Local  Side   `json:"local"`
+}
+
+// StatePath is where the state of runID's sync of local with remote is kept: one file per pair of
+// directories, so a sync of a second pair does not drop what is known of the first.
+func StatePath(runID, local, remote string) (string, error) {
+	sum := sha256.Sum256([]byte(local + "\x00" + remote))
+	return statePath(runID + "-" + hex.EncodeToString(sum[:8]))
+}
+
+func statePath(name string) (string, error) {
 	home, err := StateRoot()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".local", "state", "wardyn", "sync", runID+".json"), nil
+	return filepath.Join(home, ".local", "state", "wardyn", "sync", name+".json"), nil
+}
+
+// AdoptState moves the state an earlier release kept under a run id alone to file, the pair's own name,
+// when file does not exist and the old state is for this pair. runIDs are the spellings it may be under. A
+// sync that found no state would send every file again, over what the sandbox changed since the last sync,
+// so a state that cannot be read or moved is an error.
+func AdoptState(file, local, remote string, runIDs ...string) error {
+	if _, err := os.Lstat(file); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for _, id := range runIDs {
+		if runtime.GOOS == "windows" && strings.Contains(id, ":") {
+			continue // no file there can have this name, and looking for it is an error of its own
+		}
+		old, err := statePath(id)
+		if err != nil {
+			return err
+		}
+		st, err := LoadState(old, local, remote)
+		if err != nil {
+			return err
+		}
+		if len(st.Files) == 0 && st.GitSent == nil {
+			continue // none under this name, or another pair's
+		}
+		if err := os.Rename(old, file); err != nil {
+			return fmt.Errorf("move the sync state to its new name: %w", err)
+		}
+		return nil
+	}
+	return nil
 }
 
 // StateRoot is the existing directory StatePath's directories are made under: the user's home.

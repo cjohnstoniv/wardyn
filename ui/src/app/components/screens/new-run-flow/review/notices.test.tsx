@@ -26,6 +26,14 @@ describe("Review notices", () => {
     expect(screen.getByText(RUN_WAIT.AT_CAPACITY("CI jobs", 40))).toBeInTheDocument();
   });
 
+  it("does not say a pool with a free slot is at its limit", () => {
+    const { rerender } = render(<Notices poolName="General" slots={{ used: 1, max: 2, waiting: 1, verdict: "waits" }} askedByYou={false} />);
+    expect(screen.getByText(NR_REVIEW.QUEUE_AHEAD("General"))).toBeInTheDocument();
+    expect(screen.queryByText(RUN_WAIT.AT_CAPACITY("General", 2))).toBeNull();
+    rerender(<Notices poolName="General" slots={{ used: 1, max: 2, waiting: 0, verdict: "waits" }} askedByYou={false} />);
+    expect(screen.getByText(RUN_WAIT.RUNNERS_AT_CAPACITY("General"))).toBeInTheDocument();
+  });
+
   it("stays quiet when the run starts now or the pool has no limit", () => {
     const { container, rerender } = render(<Notices poolName="General" slots={{ used: 6, max: 10, waiting: 0, verdict: "starts_now" }} askedByYou={false} />);
     expect(container).toBeEmptyDOMElement();

@@ -100,6 +100,13 @@ describe("a repeating start", () => {
     expect(repeatLine({ ...repeat, repeat: "daily" }, friday)).toBe("Repeats every day at 09:00 Europe/London; first start Sat 24 Oct");
   });
 
+  it("names the time the first start runs when its day skips the time of the rule", () => {
+    const skipped = { date: "", time: "01:30", zone: "Europe/London", repeat: "daily" as const };
+    expect(repeatLine(skipped, Date.UTC(2027, 2, 27, 12, 0))).toBe(
+      "Repeats every day at 01:30 Europe/London; first start Sun 28 Mar, 02:30 (GMT+1)",
+    );
+  });
+
   it("is no line for a one-time start, or before a time is typed", () => {
     expect(repeatLine(schedule, NOW)).toBeNull();
     expect(repeatLine({ ...repeat, time: "", repeat: "daily" }, NOW)).toBeNull();

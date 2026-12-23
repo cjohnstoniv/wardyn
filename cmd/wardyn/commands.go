@@ -263,7 +263,7 @@ func runCmd(client clientFn) *cobra.Command {
 				printAdoption(cmd.OutOrStdout(), run)
 			}
 			printRunNotes(cmd.ErrOrStderr(), run)
-			return seedThenWait(cmd, client(), run.ID, localFolder, localFolderRemote, wait, timeout)
+			return seedThenWait(cmd, client(), run, localFolder, localFolderRemote, wait, timeout)
 		},
 	}
 	cmd.Flags().StringVar(&file, "file", "", "launch a kind: Run document (JSON or YAML, or '-' for stdin) instead of the flags below; "+
@@ -279,7 +279,7 @@ func runCmd(client clientFn) *cobra.Command {
 	cmd.Flags().StringVar(&runEnvironment, "environment", "", "the environment this run is launched for, such as prod: 1 to 63 letters, digits, - _ or . (optional; kept and carried as --client is)")
 	cmd.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "make a re-run of this command safe: with the same key, a second launch gets the first run back instead of starting another "+
 		"(1 to 255 visible ASCII characters, kept 24 hours; default a fresh value per call, which protects nothing across processes). "+
-		"In CI use a value stable across a job re-run, such as the build id and job name")
+		"In CI use a value stable across a job re-run, such as the build id and job name. Not with --input")
 	cmd.Flags().StringVar(&policyID, "policy", "", "policy id (optional; uses the default policy if unset)")
 	where.register(cmd)
 	machine.register(cmd) // its flag checks send no request, so they run before the wall preset's lookup

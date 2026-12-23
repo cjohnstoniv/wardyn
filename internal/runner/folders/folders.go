@@ -485,7 +485,7 @@ func (s *Server) run(stream duplex, root *os.Root, remote string, st *foldersync
 	if rep == nil {
 		return failed(err)
 	}
-	out := runnerwire.FolderPass{Pushed: len(rep.Pushed), Pulled: len(rep.Pulled), Conflicts: len(rep.Conflicts),
+	out := runnerwire.FolderPass{Pushed: len(rep.Pushed), Pulled: len(rep.Pulled) + len(rep.Kept), Conflicts: len(rep.Conflicts),
 		Ignored: rep.Ignored, BytesOut: rep.BytesOut, BytesIn: rep.BytesIn, Unsynced: rep.Unsynced, Refused: []runnerwire.FolderRefusal{},
 		NotPreserved: foldersync.Shown(rep.NotPreserved), Recovered: st.Recovered}
 	if err != nil {

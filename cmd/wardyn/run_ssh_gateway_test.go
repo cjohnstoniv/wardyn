@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/cjohnstoniv/wardyn/internal/foldersync"
 	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
@@ -287,33 +289,52 @@ func TestSync_UsesTheRunIDInItsStandardForm(t *testing.T) {
 	}
 }
 
-// TestSync_KeepsTheStateSavedUnderTheIDAsTyped: an earlier release saved the sync state under the run id as
-// it was typed. The next sync moves it to the run's one name, so it does not start from nothing and send
-// every file over the sandbox's changes; a state already saved under that name is the one kept.
+// TestSync_KeepsTheStateSavedUnderTheIDAsTyped: earlier releases saved one sync state per run, under its id
+// or under the id as it was typed. The next sync of the same directories moves it to their own name, so it
+// does not start from nothing and send every file over the sandbox's changes; the run's one name wins.
 func TestSync_KeepsTheStateSavedUnderTheIDAsTyped(t *testing.T) {
-	typed := strings.ReplaceAll(testRunID, "-", "")
+	typed, remote := strings.ReplaceAll(testRunID, "-", ""), "/home/agent/work"
 	healthz := `{"ssh":{"enabled":true,"advertise_addr":"ssh.example.com:2222","host_key_fingerprint":"SHA256:x","proxy_command":"nc %r"}}`
-	for _, tc := range []struct{ name, standard, wantStandard, wantTyped string }{
-		{"moved", "", `{"local":"typed"}`, ""},
-		{"standard name kept", `{"local":"standard"}`, `{"local":"standard"}`, `{"local":"typed"}`},
+	for _, tc := range []struct {
+		name  string
+		saved []string // the names a state is saved under; the first is the one moved
+	}{
+		{"typed", []string{typed}},
+		{"standard", []string{testRunID, typed}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(homeWithKey(t, false), ".local", "state", "wardyn", "sync")
 			if err := os.MkdirAll(dir, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			writeFile(t, filepath.Join(dir, typed+".json"), `{"local":"typed"}`)
-			if tc.standard != "" {
-				writeFile(t, filepath.Join(dir, testRunID+".json"), tc.standard)
+			local := t.TempDir()
+			for _, name := range tc.saved {
+				st := foldersync.State{Local: local, Remote: remote, Files: map[string]foldersync.FileSeen{name: {}}}
+				b, err := json.Marshal(st)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, filepath.Join(dir, name+".json"), string(b))
 			}
 			// The command stops at the ProxyCommand consent, after it has read the state.
-			if _, err := runGateway(t, syncCmd, newGatewayFixture(t, healthz, oneKey), "", typed, t.TempDir()); err == nil {
+			if _, err := runGateway(t, syncCmd, newGatewayFixture(t, healthz, oneKey), "", typed, local); err == nil {
 				t.Fatal("sync: no consent refusal")
 			}
-			standard, _ := os.ReadFile(filepath.Join(dir, testRunID+".json"))
-			old, _ := os.ReadFile(filepath.Join(dir, typed+".json"))
-			if string(standard) != tc.wantStandard || string(old) != tc.wantTyped {
-				t.Errorf("state under the standard id = %q, under the typed id = %q, want %q and %q", standard, old, tc.wantStandard, tc.wantTyped)
+			file, err := foldersync.StatePath(testRunID, local, remote)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, err := foldersync.LoadState(file, local, remote)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := st.Files[tc.saved[0]]; !ok || len(st.Files) != 1 {
+				t.Errorf("state = %+v, want the one saved under %s", st, tc.saved[0])
+			}
+			for i, name := range tc.saved {
+				if _, err := os.Stat(filepath.Join(dir, name+".json")); (err == nil) != (i > 0) {
+					t.Errorf("%s.json: %v", name, err)
+				}
 			}
 		})
 	}

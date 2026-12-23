@@ -21,11 +21,12 @@ const maxInputFlags = 4
 // addInputFlag registers --input on cmd; applyInputs reads it back.
 func addInputFlag(cmd *cobra.Command) {
 	cmd.Flags().StringArray("input", nil, "upload a file and give it to the run's task at $WARDYN_INPUTS_DIR/<id>; inputs.tsv there maps ids to names "+
-		"(<path>[=<name>], repeatable, at most 4; default name: the file's base name; needs features.run_inputs)")
+		"(<path>[=<name>], repeatable, at most 4; default name: the file's base name; needs features.run_inputs; not with --idempotency-key)")
 }
 
 // applyInputs uploads the --input files and names them on body. A dry run launches nothing for an input to belong
-// to, so it refuses them instead of uploading.
+// to, so it refuses them instead of uploading; so does an idempotency key, which every upload's fresh id would
+// make a different request on the re-run it is for.
 func applyInputs(cmd *cobra.Command, client clientFn, body *sdk.CreateRunRequest, dryRun bool) error {
 	specs, _ := cmd.Flags().GetStringArray("input")
 	if len(specs) == 0 {
@@ -33,6 +34,9 @@ func applyInputs(cmd *cobra.Command, client clientFn, body *sdk.CreateRunRequest
 	}
 	if dryRun {
 		return fmt.Errorf("--input is not sent with --dry-run")
+	}
+	if key, _ := cmd.Flags().GetString("idempotency-key"); key != "" {
+		return fmt.Errorf("--input and --idempotency-key are mutually exclusive: each launch uploads its files anew, so a re-run with the same key would be refused instead of getting the first run back")
 	}
 	ids, err := uploadInputs(cmd.Context(), client(), specs, cmd.ErrOrStderr())
 	body.Inputs = ids

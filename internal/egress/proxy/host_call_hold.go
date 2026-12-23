@@ -80,19 +80,24 @@ func (p *Proxy) hostRuleRefusedNotHeld(w http.ResponseWriter, r *http.Request, h
 }
 
 // hostCallAdmittedKey is the request context key under which a lane or the outbound gate records the
-// held request it judged and a person approved (its HostCallKey), so the outbound gate does not judge the
+// held request it judged and a person approved (admittedKeyOf), so the outbound gate does not judge the
 // same request again. Only the proxy sets a context value; nothing the sandbox sends becomes one.
 type hostCallAdmittedKey struct{}
 
+// admittedKeyOf is scope's key with its path in one spelling: a lane may escape a path anew as it forwards it.
+func admittedKeyOf(scope types.HostCallScope) string {
+	return types.HostCallKey(scope.Host, scope.Method, types.EscapedSpelling(scope.Path))
+}
+
 // withHostCallAdmitted is r carrying the admitted key of scope.
 func withHostCallAdmitted(r *http.Request, scope types.HostCallScope) *http.Request {
-	return r.WithContext(context.WithValue(r.Context(), hostCallAdmittedKey{}, scope.CallSHA256))
+	return r.WithContext(context.WithValue(r.Context(), hostCallAdmittedKey{}, admittedKeyOf(scope)))
 }
 
 // hostCallAdmitted reports whether ctx carries the admitted key of scope.
 func hostCallAdmitted(ctx context.Context, scope types.HostCallScope) bool {
 	k, _ := ctx.Value(hostCallAdmittedKey{}).(string)
-	return k != "" && k == scope.CallSHA256
+	return k != "" && k == admittedKeyOf(scope)
 }
 
 // hostHoldAnswer is a held request's refusal: the row it writes and the text the sandbox reads.

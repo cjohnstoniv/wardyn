@@ -50,6 +50,7 @@ type queueStore interface {
 	CreateQueuedRun(ctx context.Context, r types.AgentRun, e store.RunQueueEntry, maxPerOwner int) (types.AgentRun, error)
 	PromoteRunQueue(ctx context.Context, pass store.PromotePass, admit store.QueueAdmit) ([]store.PromotedRun, []store.QueueHeld, error)
 	ExpiredQueueEntries(ctx context.Context, now time.Time, limit int) ([]store.RunQueueEntry, error)
+	DueScheduledQueueEntries(ctx context.Context, now time.Time, limit int) ([]store.RunQueueEntry, error)
 	QueuePoolIDs(ctx context.Context) ([]uuid.UUID, error)
 	QueueOwnerEntries(ctx context.Context, owner string) ([]store.RunQueueEntry, error)
 	QueueEntriesOfRevokedRunners(ctx context.Context, limit int) ([]store.RunQueueEntry, error)

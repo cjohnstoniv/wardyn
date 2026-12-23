@@ -17,6 +17,8 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -75,7 +77,8 @@ symlinks are refused both ways; pulled files never get an exec bit; .git,
 .idea/runConfigurations and .idea/workspace.xml are never synced either way; a
 file changed on both sides since the last sync is not pulled (the laptop's copy
 is pushed) and is listed as a conflict. State is kept in
-~/.local/state/wardyn/sync/<run-id>.json, outside the synced directory.
+~/.local/state/wardyn/sync/<run-id>-<hash>.json, one file for each pair of
+directories, outside the synced directory.
 
 Ignore files: every .gitignore and .wardynignore in the tree is honoured both
 ways, in git's syntax; a .wardynignore line wins over a .gitignore one in the
@@ -84,7 +87,8 @@ own patterns, if it set any, apply on top and no ignore file can undo them.
 
 Deletes and renames: a file deleted or renamed on this computer is deleted or
 renamed in the sandbox, but only while the sandbox's copy is still the one this
-sync sent (a sandbox edit is kept and listed as a conflict). A sandbox delete
+sync sent (a sandbox edit is kept and listed as a conflict, and a file that
+was only pulled stays in the sandbox). A sandbox delete
 never removes a file here unless --pull-deletes is given: those deletes are
 listed before they are applied, at most --max-pull-deletes of them in one pass
 (over that, none), and each file is moved into
@@ -136,22 +140,6 @@ in this process. Plain sync's ticket opens only the sync; with --git or
 	return cmd
 }
 
-// adoptTypedSyncState moves the sync state an earlier release saved under the run id as it was typed (upper
-// case, urn:uuid:, braces or no hyphens) to stateFile, the run's one name, when that name holds none. A sync
-// that found no state would send every file again, over what the sandbox changed since the last sync.
-func adoptTypedSyncState(typed, runID, stateFile string) {
-	if typed == runID {
-		return
-	}
-	old, err := foldersync.StatePath(typed)
-	if err != nil {
-		return
-	}
-	if _, err := os.Lstat(stateFile); errors.Is(err, os.ErrNotExist) {
-		_ = os.Rename(old, stateFile) // none saved under the typed id either is the usual case
-	}
-}
-
 func runSync(cmd *cobra.Command, c *sdk.Client, runID, localDir string, f syncFlags) error {
 	id, err := parseID("run", runID)
 	if err != nil {
@@ -178,11 +166,13 @@ func runSync(cmd *cobra.Command, c *sdk.Client, runID, localDir string, f syncFl
 	if err != nil {
 		return fmt.Errorf("sync: %w", err)
 	}
-	stateFile, err := foldersync.StatePath(runID)
+	stateFile, err := foldersync.StatePath(runID, root, remote)
 	if err != nil {
 		return err
 	}
-	adoptTypedSyncState(typed, runID, stateFile)
+	if err := foldersync.AdoptState(stateFile, root, remote, runID, typed); err != nil {
+		return fmt.Errorf("sync: %w", err)
+	}
 	stateRoot, err := foldersync.StateRoot()
 	if err != nil {
 		return err
@@ -797,13 +787,21 @@ func setLocalFolder(body *sdk.CreateRunRequest, dir, remoteDir string, createJSO
 }
 
 // seedThenWait seeds a new run's local folder, if it has one, then waits for
-// the run when --wait asks.
-func seedThenWait(cmd *cobra.Command, c *sdk.Client, id uuid.UUID, dir, remoteDir string, wait bool, timeout time.Duration) error {
-	if err := seedLocalFolder(cmd, c, id, dir, remoteDir, timeout); err != nil {
+// the run when --wait asks. A replayed run, one an earlier attempt created, is
+// never seeded (replayedFolder); one that has ended reports its own outcome
+// without --wait too, so a script does not take a failed run for a started one.
+func seedThenWait(cmd *cobra.Command, c *sdk.Client, run sdk.CreateRunResult, dir, remoteDir string, wait bool, timeout time.Duration) error {
+	if run.Replayed && dir != "" {
+		ended, err := replayedFolder(cmd.Context(), cmd.ErrOrStderr(), c, run.ID, dir, remoteDir)
+		if err != nil {
+			return err
+		}
+		wait = wait || ended
+	} else if err := seedLocalFolder(cmd, c, run.ID, dir, remoteDir, timeout); err != nil {
 		return err
 	}
 	if wait {
-		return waitForRun(cmd.Context(), cmd.ErrOrStderr(), c, id, timeout)
+		return waitForRun(cmd.Context(), cmd.ErrOrStderr(), c, run.ID, timeout)
 	}
 	return nil
 }
@@ -827,9 +825,9 @@ func seedLocalFolder(cmd *cobra.Command, c *sdk.Client, id uuid.UUID, dir, remot
 		case run.State == types.RunRunning:
 			err := runSync(cmd, c, id.String(), dir, syncFlags{remoteDir: remoteDir, maxPullBytes: foldersync.DefaultMaxPullBytes, maxPullDeletes: 20})
 			if err != nil {
-				return fmt.Errorf("%w\nthe agent of run %s is held for this folder: seed it with 'wardyn sync %s %s' before the run's seed wait ends", err, id, id, dir)
+				return fmt.Errorf("%w\nthe agent of run %s is held for this folder: before the run's seed wait ends, seed it with: %s", err, id, syncCommand(id, dir, remoteDir))
 			}
-			fmt.Fprintf(errW, "seeded %s; the agent of run %s starts now. Keep it in step with 'wardyn sync %s %s --watch'\n", dir, id, id, dir)
+			fmt.Fprintf(errW, "seeded %s; the agent of run %s starts now. Keep it in step with: %s --watch\n", dir, id, syncCommand(id, dir, remoteDir))
 			return nil
 		case run.State.IsTerminal():
 			return &exitError{code: 1, err: fmt.Errorf("run %s ended %s before its folder was seeded", id, run.State)}
@@ -842,4 +840,46 @@ func seedLocalFolder(cmd *cobra.Command, c *sdk.Client, id uuid.UUID, dir, remot
 		case <-time.After(waitPollInterval):
 		}
 	}
+}
+
+// replayedFolder is seedLocalFolder for a run an earlier attempt created. It reports whether that run has ended, and
+// no error for one whose first sync is on the audit trail. The run read does not serve that sync's state and its audit
+// row can land late, so a live run without the row may be synced already or have another attempt syncing it: neither
+// the run nor the folder is touched.
+func replayedFolder(ctx context.Context, errW io.Writer, c *sdk.Client, id uuid.UUID, dir, remoteDir string) (ended bool, err error) {
+	run, err := c.GetRun(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	if run.State.IsTerminal() {
+		fmt.Fprintf(errW, "run %s was started by an earlier attempt and has ended, so %s was not synced\n", id, dir)
+		return true, nil
+	}
+	events, _, err := c.AuditEventsPage(ctx, id, sdk.AuditFilter{ActionPrefix: "run.seed"})
+	if err == nil && slices.ContainsFunc(events, func(e types.AuditEvent) bool { return e.Action == "run.seed" && e.Outcome == "success" }) {
+		fmt.Fprintf(errW, "run %s's folder already had its first sync, so %s was not synced again\n", id, dir)
+		return false, nil
+	}
+	msg := fmt.Errorf("run %s was started by an earlier attempt and the first sync of its folder could not be confirmed, so %s was not synced; if the run still waits for it, use: %s", id, dir, syncCommand(id, dir, remoteDir))
+	if err != nil {
+		return false, fmt.Errorf("%w (reading the run's audit rows: %w)", msg, err)
+	}
+	return false, msg
+}
+
+// syncCommand is the wardyn sync line that seeds id's folder from dir, for the person's own shell.
+func syncCommand(id uuid.UUID, dir, remoteDir string) string {
+	line := "wardyn sync " + id.String() + " " + localWord(dir)
+	if remoteDir != "" {
+		line += " --remote-dir " + localWord(remoteDir)
+	}
+	return line
+}
+
+// localWord quotes w for this computer's shell unless it is a plain word.
+func localWord(w string) string {
+	if runtime.GOOS == "windows" && !plainShellWord.MatchString(w) {
+		return windowsArgQuote(w)
+	}
+	return remoteWord(w)
 }

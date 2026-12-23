@@ -100,6 +100,9 @@
 - It fails closed: a browser frame that breaks the WebSocket protocol, a text frame, a WebSocket extension, a security
   type that encrypts the stream, or a message or encoding it cannot frame closes the socket. The gateway logs which
   one. The protocol check ends at the browser's close frame and does not read that frame's reason.
+- On a recorded run, a desktop that offers more than one security type or an RFB version below 3.8 is closed too. A
+  recording keeps up to 32 MiB of screen data. Later frames are left out, the session goes on, and the audit row says
+  `truncated`. One with no frame to keep by then stops as a failure.
 - It offers the desktop no WebSocket extension and narrows the browser's encodings to Raw, CopyRect, ZRLE and the
   pseudo-encodings it frames, so Tight is off on this path.
 - Every other app's sockets relay unfiltered, as before.

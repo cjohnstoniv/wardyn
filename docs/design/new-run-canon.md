@@ -243,6 +243,7 @@ Some constants show only under a condition. A step lane applies the rule; `new-r
 | `LIMITS_NOTE(profile)` | deviation (DS-5 §8) | Strictest of this pool, {profile} and this server applies |
 | `LIMITS_NOTE_UNGOVERNED` | deviation (DS-5 §8) | Strictest of this pool and this server |
 | `LIMITS_NOTE_ORG` | pending (W-03) | Strictest of this pool, your organisation and this server applies |
+| `LIMITS_AT_LAUNCH(profile)` | deviation (0.12.0 final, a unit picked under Run in) | Limits for {profile} are checked at launch |
 | `LIMIT_CPU` | mock | CPU |
 | `LIMIT_MEMORY` | mock | Memory |
 | `LIMIT_LIFETIME` | mock | Lifetime |
@@ -778,6 +779,7 @@ Some constants show only under a condition. A step lane applies the rule; `new-r
 | `JSON_INVALID` | mock | This JSON document isn't valid. Check the highlighted structure. |
 | `YAML_INVALID` | pending (W-19) | This YAML document isn't valid. Check the highlighted structure. |
 | `TOO_LARGE` | deviation (owner approved 2026-10-17, FR-0098) | This file is over 1 MiB, the most the editor reads. |
+| `NOT_WRITTEN(names)` | deviation (0.12.0 final, launch choices a document cannot hold) | Not written in this document: {names}. A run document can't hold them; the draft keeps them. |
 | `FILE_UNREADABLE` | deviation (owner approved 2026-10-17, FR-0098) | The browser could not read this file. |
 | `DOC_INVALID` | deviation (lead wording 2026-10-17, FR-0099) | Fix the errors in the document. |
 | `NO_HARNESS` | deviation (lead wording 2026-10-17, FR-0098) | Choose a harness to load its example. |
@@ -843,6 +845,7 @@ Some constants show only under a condition. A step lane applies the rule; `new-r
 | `TIMING_STARTS(when)` | deviation (FEAT-2 board F2SCHED-1) | Autonomous · Starts {when} |
 | `TIMING_CHOOSE` | deviation (derived from board F2SCHED-1's logic, not its copy box; approved 2026-10-20) | Autonomous · Choose a start time |
 | `TIMING_CHECKED` | deviation (FEAT-2 board F2SCHED-1) | Checked again when it starts. |
+| `QUEUE_AHEAD(pool)` | deviation (0.12.0 final, a pool with a free slot and a queue) | Runs are waiting ahead of this one in {pool}. This run starts when there's room. |
 | `WHERE_VALUE(pool)` | mock | {pool} pool |
 | `WHERE_NONE` | mock | No pool chosen yet |
 | `WHERE_DETAIL(kind, used, max)` | deviation (pool words) | {kind} · {used} of {max} running |
@@ -968,6 +971,8 @@ Some constants show only under a condition. A step lane applies the rule; `new-r
 | `CONFIRM_POLICY` | mock | Save policy |
 | `NOTHING_PICKED` | deviation (lead wording 2026-10-17, FUG-L771) | Choose at least one part to include. |
 | `OWN_DRIVES_LEFT_OUT` | deviation (DS-2, FUG-L771) | Your own drives are left out of shared templates. |
+| `OTHER_AGENTS_LEFT_OUT` | deviation (0.12.0 final, several agents in one background run) | A template keeps one agent's task, so the other agents and their tasks are not saved. Add them again when you use the template. |
+| `AGENT_TASKS_LEFT_OUT` | deviation (0.12.0 final, an agent's own task) | Each agent's own task is given at each launch, so it is not saved with the template. |
 | `START_NOT_SAVED` | deviation (lead wording 2026-11-13, template save note) | A virtual machine starts no harness, so the harness start this draft was opened with, and its first message, are not saved with the template. |
 | `SAVED(kind)` | mock | {kind} saved without changing the draft. |
 | `NAME_TAKEN` | server | reason template_name_taken (Go owns the sentence) |

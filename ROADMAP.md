@@ -66,6 +66,7 @@
 | **v0.12.0-rc.3** | rc.3: Key Vault credentials are read from the exact version each save recorded | **Shipped (pre-alpha)** — `v0.12.0-rc.3`, 2026-12-18 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.12.0-rc.4** | rc.4: six security fixes; run creation matches prewrapped images by repository and digest; a revoked token gets its own refusal; more runner starts can be retried after a failed lease; recording, kill-timing and Postgres-start fixes | **Shipped (pre-alpha)** — `v0.12.0-rc.4`, 2026-12-20 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.12.0-rc.5** | rc.5: revoke every API token of one person, model budgets that count a tree's first run, the GitHub App key refused in every run grant, and security and reliability fixes | **Shipped (pre-alpha)** — `v0.12.0-rc.5`, 2026-12-22 (see [CHANGELOG.md](CHANGELOG.md)) |
+| **v0.12.0** | Child runs, pods of your own controllers under a run's rules, token and call caps, MCP argument rules, CI token exchange, and AWS sign-in without a sandbox. | **Shipped (pre-alpha)** — `v0.12.0`, 2026-12-23 (see [CHANGELOG.md](CHANGELOG.md)) |
 
 ## Planned
 

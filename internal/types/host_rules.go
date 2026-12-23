@@ -285,13 +285,17 @@ func EvalHostRules(sets []HostRuleSet, host, method, rawPath string) HostRuleDec
 	return out
 }
 
-// decide is one set's first match; no match is a deny with rule -1.
+// decide is one set's first match; no match is a deny with rule -1. An allow rule matches a path as it is
+// spelled; any other effect also matches it with other characters escaped, since most hosts read /%24batch as
+// /$batch and a broader allow would reach what the rule guards.
 func (s HostRuleSet) decide(host, method, path string) (HostRuleEffect, int) {
 	for j, r := range s.Rules {
 		if r.Host != host || len(r.Methods) > 0 && !slices.Contains(r.Methods, method) {
 			continue
 		}
-		if len(r.Paths) > 0 && !slices.ContainsFunc(r.Paths, func(p string) bool { return hostRulePathCovers(p, path) }) {
+		if len(r.Paths) > 0 && !slices.ContainsFunc(r.Paths, func(p string) bool {
+			return hostRulePathCovers(p, path) || r.Effect != HostRuleAllow && hostRulePathCovers(EscapedSpelling(p), EscapedSpelling(path))
+		}) {
 			continue
 		}
 		return r.Effect, j
@@ -304,11 +308,26 @@ func hostRulePathCovers(p, q string) bool {
 	return p == "/" || q == p || strings.HasPrefix(q, strings.TrimSuffix(p, "/")+"/")
 }
 
+// EscapedSpelling is a NormalizeRequestPath path with every character that may be escaped escaped, so two
+// spellings of one path are equal. It decodes nothing: %2524 stays another path than %24.
+func EscapedSpelling(path string) string {
+	var b strings.Builder
+	for i := 0; i < len(path); i++ {
+		if c := path[i]; isUnreserved(c) || c == '/' || c == '%' {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+	return b.String()
+}
+
 // caseOnlyGuardedPath is the path of a rule naming host and method, with any effect but allow, that covers
 // path when case is ignored but not as written, or "". Matching is case-sensitive, and a case-insensitive
 // host (IIS, ASP.NET, Express by default) would serve /Admin as /admin: so such a request is refused, or a
 // broader allow would reach what a deny, hold or approve_each rule guards.
 func caseOnlyGuardedPath(sets []HostRuleSet, host, method, path string) string {
+	path = EscapedSpelling(path)
 	lower := strings.ToLower(path)
 	for _, s := range sets {
 		for _, r := range s.Rules {
@@ -316,7 +335,7 @@ func caseOnlyGuardedPath(sets []HostRuleSet, host, method, path string) string {
 				continue
 			}
 			for _, p := range r.Paths {
-				if !hostRulePathCovers(p, path) && hostRulePathCovers(strings.ToLower(p), lower) {
+				if e := EscapedSpelling(p); !hostRulePathCovers(e, path) && hostRulePathCovers(strings.ToLower(e), lower) {
 					return p
 				}
 			}

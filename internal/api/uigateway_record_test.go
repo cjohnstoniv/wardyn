@@ -34,6 +34,11 @@ const (
 	desktopCut  = "\x03\x00\x00\x00\x00\x00\x00\x02pw"
 )
 
+// upgradedDesktop is conn past its upgrade, read as uiFilterUpgrade reads it: into its recorder.
+func upgradedDesktop(conn net.Conn) io.Reader {
+	return recording.ReadSide(conn, conn.(*recordedConn).rec, func() {})
+}
+
 // TestDesktopRecording_PauseGapRow: a screen_actions run's desktop connection is recorded from the
 // sandbox side; a pause keeps no frames and writes the gap to the audit log, pause and resume rows
 // with its start, end, length and reason; the close stores the playback with that gap.
@@ -51,6 +56,7 @@ func TestDesktopRecording_PauseGapRow(t *testing.T) {
 	if conn == relay {
 		t.Fatal("a screen_actions desktop connection was not recorded")
 	}
+	stream := upgradedDesktop(conn)
 	sent := make(chan []byte, 4)
 	go func() {
 		for b := range sent {
@@ -60,13 +66,10 @@ func TestDesktopRecording_PauseGapRow(t *testing.T) {
 	}()
 	read := func(n int) {
 		buf := make([]byte, n)
-		if _, err := io.ReadFull(conn, buf); err != nil {
+		if _, err := io.ReadFull(stream, buf); err != nil {
 			t.Fatal(err)
 		}
 	}
-	up := "HTTP/1.1 101 Switching Protocols\r\n\r\n"
-	sent <- []byte(up)
-	read(len(up))
 	sent <- desktopFrame(desktopHello)
 	read(2 + len(desktopHello))
 	if !srv.PauseDesktopRecording(context.Background(), run, "you took over to sign in", "signin-1") {
@@ -136,13 +139,12 @@ func TestDesktopRecording_StoppedEarlyIsOnTheWriteRow(t *testing.T) {
 		sandbox, relay := net.Pipe()
 		conn := srv.recordDesktopConn(run, uiSession{Run: run.ID, App: desktopApp, Principal: "alice"}, relay, nil)
 		go func() {
-			up := "HTTP/1.1 101 Switching Protocols\r\n\r\n"
-			for _, b := range append([][]byte{[]byte(up), desktopFrame(desktopHello)}, desktopFrames(messages)...) {
+			for _, b := range append([][]byte{desktopFrame(desktopHello)}, desktopFrames(messages)...) {
 				_, _ = sandbox.Write(b)
 			}
 			_ = sandbox.Close()
 		}()
-		_, _ = io.Copy(io.Discard, conn)
+		_, _ = io.Copy(io.Discard, upgradedDesktop(conn))
 		_ = conn.Close()
 		for _, ev := range audit.snapshot() {
 			if ev.Action == "desktop.recording.write" {

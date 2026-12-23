@@ -258,6 +258,33 @@ func TestMountSignInStoreIsTmpfs(t *testing.T) {
 	}
 }
 
+// A link an earlier run's agent left on a mount's path is refused before anything is made or mounted behind it, and
+// a target whose parent is missing is made.
+func TestMountsFollowNoLink(t *testing.T) {
+	home, outside := t.TempDir(), t.TempDir()
+	for _, link := range []string{"work", ".local"} {
+		if err := os.Symlink(outside, filepath.Join(home, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, target := range []string{"work", "work/repo"} {
+		if err := MountVirtiofs(Mount{Tag: "wardyn0", Target: filepath.Join(home, target)}); !errors.Is(err, ErrUnsafeParent) {
+			t.Errorf("share at %s, a link or under one = %v, want refused", target, err)
+		}
+	}
+	if err := MountSignInStore(home, false); !errors.Is(err, ErrUnsafeParent) {
+		t.Errorf("sign-in store under a link = %v, want refused", err)
+	}
+	emptyDir(t, outside)
+	made := filepath.Join(home, "new/repo")
+	if err := MountVirtiofs(Mount{Tag: "wardyn-none", Target: made}); err == nil || errors.Is(err, ErrUnsafeParent) {
+		t.Errorf("a share no device has = %v, want mount(2)'s own refusal", err)
+	}
+	if fi, err := os.Stat(made); err != nil || !fi.IsDir() {
+		t.Errorf("the missing target was not made: %v", err)
+	}
+}
+
 // The reference guest image's build files configure no swap and no zram: nothing installs a swap
 // generator or makes a swap file. The VM conformance suite checks /proc/swaps in a booted guest.
 func TestReferenceImageConfiguresNoSwap(t *testing.T) {

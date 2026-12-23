@@ -11,7 +11,7 @@
 // its own import comment) so every existing importer (setup-screen.tsx, this
 // step's own tests) keeps working unchanged.
 import * as React from "react";
-import { ChevronDown, Loader2, RotateCw } from "lucide-react";
+import { ChevronDown, Loader2 } from "lucide-react";
 import { toast } from "../../../lib/account-toasts";
 import type { HostProxyDetection, HostProxySetting, SetupCheck, SiteConfig } from "../../../lib/types";
 import { secrets as secretsApi } from "../../../lib/api/secrets";
@@ -28,7 +28,7 @@ import { Mono } from "../../wardyn/code-block";
 import { Chip } from "../../wardyn/primitives";
 import { SITE } from "../../wardyn/copy";
 import { AddSecretDialog, SecretOverwriteWarning } from "../secrets";
-import type { ProbeUiState } from "./corp-network-egress";
+import { SiteConfigLoadFailed, type ProbeUiState } from "./corp-network-egress";
 import { ProxyTestBlock } from "./corp-network-proxy-probe";
 import { Notice } from "../../wardyn/notice";
 
@@ -462,15 +462,7 @@ export function HostProxyTab({
         )}
 
         {operator && !seeded && loadFailed && (
-          <div className="flex flex-wrap items-center gap-2">
-            <p role="alert" className="text-sm text-muted-foreground">{SITE.PROXY_LOAD_FAILED}</p>
-            {onReload && (
-              <Button variant="outline" size="sm" onClick={() => void onReload()}>
-                <RotateCw className="size-3.5" />
-                {SITE.PROXY_RETRY}
-              </Button>
-            )}
-          </div>
+          <SiteConfigLoadFailed onReload={onReload} />
         )}
 
         {!useSecret && (

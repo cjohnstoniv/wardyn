@@ -70,6 +70,7 @@ export const NR_REVIEW = {
   TIMING_STARTS: (when: string | number) => `Autonomous · Starts ${when}`,
   TIMING_CHOOSE: "Autonomous · Choose a start time",
   TIMING_CHECKED: "Checked again when it starts.",
+  QUEUE_AHEAD: (pool: string | number) => `Runs are waiting ahead of this one in ${pool}. This run starts when there's room.`,
   WHERE_VALUE: (pool: string | number) => `${pool} pool`,
   /** The Where row when no pool is chosen: the pool-required blocker points at it (#3043). */
   WHERE_NONE: "No pool chosen yet",

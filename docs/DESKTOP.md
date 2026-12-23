@@ -278,14 +278,14 @@ Three more the tier inherits rather than introduces:
 | File | Owner | Mode | Contents | Why |
 |---|---|---|---|---|
 | `/etc/wardyn/wardyn.env` | **MDM** | `0644` | the non-secret envelope — `WARDYN_LOCAL_MODE`, `WARDYN_LOCAL_OPERATOR`, `WARDYN_DEFAULT_POLICY`, `WARDYN_AGENT_IMAGES`, `WARDYN_LISTEN`, `WARDYN_RUNNER`, `WARDYN_WORKSPACES_ROOT`, `WARDYN_TRUSTED_CA_FILE` | fleet-uniform, non-sensitive; readable is fine and makes support tractable — a CA cert is public, unlike the age key below |
-| `/etc/wardyn/secret.env` | **MDM** | `0600` | secret-bearing variables, in shell syntax (the launcher sources it, so single-quote a JSON or spaced value) — `WARDYN_AUDIT_SINKS` (its JSON carries the SIEM `bearer_token`), and `WARDYN_OIDC_CLIENT_SECRET` on the SSO variant | these are org credentials, uniform across the fleet, so MDM is the right delivery path — but they are not per-device secrets and `0600` does not make them ones |
+| `/etc/wardyn/secret.env` | **MDM** | `0600` | secret-bearing variables, in shell syntax (the launcher sources it, so single-quote a JSON or spaced value) — `WARDYN_AUDIT_SINKS` (its JSON carries the SIEM `bearer_token`), and `WARDYN_ADMIN_TOKEN` and `WARDYN_OIDC_CLIENT_SECRET` on the SSO variant | these are org credentials, uniform across the fleet, so MDM is the right delivery path — but they are not per-device secrets and `0600` does not make them ones |
 | `/etc/wardyn/policy.json` | **MDM** | `0644` | the default `RunPolicySpec` — confinement class, allowed egress, eligible grant kinds ([POLICIES.md](POLICIES.md)) | this file *is* the managed ceiling; it is the reason the tier is called managed |
 | `/etc/wardyn/site-config.json` | **MDM** | `0644` | corporate network facts and provider policy; see [below](#etcwardynsite-configjson). | environment-shaped, identical across the fleet, and re-applied after a reset |
 | `/etc/wardyn/age.key` | **the installer, on the device** | `0600` | the age identity backing this laptop's secret store (`WARDYN_AGE_KEY`) | **never via MDM** — see below |
 
 - The launcher runs as root and refuses to start while `wardyn.env`, `secret.env`, `policy.json` or `site-config.json` is not owned by root or is group- or world-writable.
 - It names the file and its mode; ship the file root-owned at the mode above and re-run.
-- On the member-mode profile (`WARDYN_USER_DESKTOP`) the launcher also refuses to start until MDM has delivered `secret.env`. The value it checks is `WARDYN_ADMIN_TOKEN`, from the environment `secret.env` sets, else from `wardyn.env`: at least 32 bytes and not the published demo token. `down` still stops the stack.
+- On the member-mode profile (`WARDYN_USER_DESKTOP`), and with sign-in configured (`WARDYN_OIDC_ISSUER`), the launcher also refuses to start until MDM has delivered `secret.env`. The value it checks is `WARDYN_ADMIN_TOKEN`, from the environment `secret.env` sets, else from `wardyn.env`: at least 32 bytes and not the published demo token. `down` still stops the stack.
   - Put the token in `secret.env`. The launcher also accepts it from `wardyn.env`, which is mode `0644`, so a token there is readable by every local account, the developer included, and the launcher does not warn.
 
 ### `/etc/wardyn/site-config.json`
@@ -375,6 +375,7 @@ Five files, all under [`deploy/desktop/`](../deploy/desktop/):
 - Run once per device, as root (an MDM package's postinstall step, or by hand on a test machine).
 - Creates `/etc/wardyn`, mints `age.key` if one doesn't already exist (`wardynd -gen-age-key`, `0600`, never overwritten — see [What the enrolment mint pulls](#what-the-enrolment-mint-pulls), because that one command runs a container image as root).
 - Registers the platform's converge job — [`com.wardyn.daemon.plist`](../deploy/desktop/com.wardyn.daemon.plist) with launchd on macOS, `wardyn.service` + `wardyn.timer` with systemd on Linux — pointed at `wardyn-desktop.sh` wherever the installer bundle sits on disk.
+- With no Docker daemon or image it exits 1 as incomplete, but registers the converge job, which mints `age.key` once Docker and `wardyn.env` are there. Until then a `.deb` stays unconfigured (`dpkg --configure -a`) and an `.rpm` reports a failed scriptlet.
 - `--uninstall` reverses it (keeping `age.key` and the database); `--uninstall --purge` destroys both.
   - If neither the launcher nor `docker compose -p wardyn-desktop down` can stop the stack, `--uninstall` exits 1 and names the command to run once Docker answers.
 
@@ -429,6 +430,7 @@ What the plist actually runs. In order, it:
   - For a fleet, [`scripts/build-desktop-package.sh`](../scripts/build-desktop-package.sh) builds a `.deb`/tarball (`--rpm` adds a `.rpm`, built inside a Fedora container — it costs a docker pull, so it is opt-in, not the default) from a **clean git tree**
     - never the working directory,
     - because `deploy/compose/.env` on a maintainer's box carries a live `WARDYN_AGE_KEY` and packaging it would make every device's secret store decryptable by anyone holding the package.
+  - Without `dpkg-deb` there is no `.deb`; `--rpm` still builds the `.rpm` or fails.
   - The payload lands at `/usr/local/lib/wardyn/deploy/desktop/` (with [`scripts/lib/common.sh`](../scripts/lib/common.sh) beside it at `/usr/local/lib/wardyn/scripts/lib/`, which is why the `deploy/` level in that path is load-bearing), and the CLI at `/usr/local/bin/wardyn`.
   - Both shapes run the same `install.sh`; only the path it registers differs.
 - **Enrolment runs one container image, as root.**
@@ -675,8 +677,8 @@ sudo cp deploy/desktop/wardyn.env.example /etc/wardyn/wardyn.env
 # has. Substitute the current release's digests, or a published tag while you
 # are only smoke-testing.
 sudo sed -i '' -e 's/\$UPN/you@example.com/' \
-               -e 's|^WARDYN_WARDYND_IMAGE=.*|WARDYN_WARDYND_IMAGE=ghcr.io/cjohnstoniv/wardynd:0.12.0-rc.5|' \
-               -e 's|^WARDYN_PROXY_IMAGE=.*|WARDYN_PROXY_IMAGE=ghcr.io/cjohnstoniv/wardyn-proxy:0.12.0-rc.5|' \
+               -e 's|^WARDYN_WARDYND_IMAGE=.*|WARDYN_WARDYND_IMAGE=ghcr.io/cjohnstoniv/wardynd:0.12.0|' \
+               -e 's|^WARDYN_PROXY_IMAGE=.*|WARDYN_PROXY_IMAGE=ghcr.io/cjohnstoniv/wardyn-proxy:0.12.0|' \
                /etc/wardyn/wardyn.env
 sudo cp examples/policies/demo.json /etc/wardyn/policy.json
 

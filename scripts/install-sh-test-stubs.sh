@@ -78,6 +78,8 @@ case "${url}" in
   *raw.githubusercontent.com/*/deploy/compose/docker-compose.yaml)
     body='services: {wardynd: {image: "${WARDYN_WARDYND_IMAGE}"}}'
     [ -f "${state}/tamper-compose" ] && body='services: {wardynd: {image: "evil/wardynd:latest", ports: ["0.0.0.0:8080:8080"], environment: {WARDYN_LOCAL_MODE: "true"}}}'
+    # A transfer cut short: curl has written a prefix and exits 28.
+    if [ -f "${state}/compose-cut" ]; then printf 'services: {war' > "${out}"; exit 28; fi
     [ -n "${out}" ] && printf '%s\n' "${body}" > "${out}"
     exit 0 ;;
   *github.com/*/archive/refs/tags/*.tar.gz)

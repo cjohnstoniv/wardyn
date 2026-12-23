@@ -162,7 +162,9 @@ NOTIFY_EXEMPT="e2e-live notify-new-lanes migration-merge-check test-e2e-concurre
 # (the e2e quarantine's rule, #3219). Past it this guard fails until the job joins notify-new-lanes.needs
 # and release.yml's watched= (green-by-tree.sh matches a matrix job's "name (leg)" rows, #3439), or the
 # date is renewed in a reviewed change. Empty while no job is waiting.
-NOTIFY_EXEMPT_UNTIL="cp-outage-compose=2026-12-25 cp-outage-weekly=2026-12-25 kind-outage-recover-walk=2026-12-25 outage-recover-docker-weekly=2026-12-25 kind-readonly-root-operator-images=2026-12-28"
+# Renewed 2026-12-23: the outage walks were red on the main before 0.12.0-rc.5; the first scheduled run of their
+# corrected scripts is 2026-12-24's.
+NOTIFY_EXEMPT_UNTIL="cp-outage-compose=2027-01-06 cp-outage-weekly=2027-01-06 kind-outage-recover-walk=2027-01-06 outage-recover-docker-weekly=2027-01-06 kind-readonly-root-operator-images=2027-01-06"
 # notify_exempt_until_problems "<job=date ...>" "<exempt jobs>" <today>: one line per bad entry.
 notify_exempt_until_problems() {
     local pair job until max

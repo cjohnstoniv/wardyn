@@ -158,27 +158,30 @@ func update(dir string, change func(p *profile, loadErr error) error) error {
 	return store(dir, p)
 }
 
-// store replaces dir's profile with p, through a sibling file renamed into place so a reader never sees
-// half of it.
-func store(dir string, p profile) error {
+// store replaces dir's profile with p.
+func store(dir string, p profile) error { return storeJSON(dir, FileName, p, 0o644) }
+
+// storeJSON replaces dir's file name with v, through a sibling file renamed into place so a reader never
+// sees half of it.
+func storeJSON(dir, name string, v any, mode fs.FileMode) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	body, err := json.Marshal(p)
+	body, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, "."+FileName+".*")
+	f, err := os.CreateTemp(dir, "."+name+".*")
 	if err != nil {
 		return err
 	}
 	_, werr := f.Write(append(body, '\n'))
-	cerr := f.Chmod(0o644)
+	cerr := f.Chmod(mode)
 	if err := errors.Join(werr, cerr, f.Close()); err != nil {
 		_ = os.Remove(f.Name())
 		return err
 	}
-	if err := os.Rename(f.Name(), filepath.Join(dir, FileName)); err != nil {
+	if err := os.Rename(f.Name(), filepath.Join(dir, name)); err != nil {
 		_ = os.Remove(f.Name())
 		return err
 	}

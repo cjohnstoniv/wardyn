@@ -164,7 +164,9 @@ func (s PG) setPoolQueueWait(ctx context.Context, poolID uuid.UUID, detail strin
 
 // judgeQueue reads the pool's waiting runs oldest first, a page at a time, and asks the verdict of each
 // until room runs are admitted, the queue ends, a verdict stops the pass, or half the pass's deadline is
-// spent (the rest is the promotion's). Once a run is held for a reason of its owner's (Owner), the later
+// spent (the rest is the promotion's). Each verdict gets at most half of the judging time that is left, so
+// one that hangs still leaves time for the runs behind it: its run is held, and the pass goes on and
+// returns the timeout as its error at the end. Once a run is held for a reason of its owner's (Owner), the later
 // runs with its hold key are passed over this time, so neither a long run of one person's held heads nor a
 // fixed scan window keeps a run further back from being judged. A run admitted with runners but no size
 // for them (a launch queued before its unbound size was recorded) was judged at no size: the promotion
@@ -185,6 +187,7 @@ func (s PG) judgeQueue(ctx context.Context, pass PromotePass, pool types.RunnerP
 	var held []QueueHeld
 	busy := map[string]bool{}
 	counted := 0
+	var cut error // the first verdict that ran out of time
 	var after *RunQueueEntry
 	for {
 		page, err := s.queuePage(ctx, pool.ID, after, pass.ScanLimit)
@@ -196,22 +199,28 @@ func (s PG) judgeQueue(ctx context.Context, pass PromotePass, pool types.RunnerP
 			if busy[holdKey(e)] {
 				continue
 			}
-			if ctx.Err() != nil {
-				return admitted, held, nil
+			if err := ctx.Err(); err != nil {
+				if cut == nil {
+					cut = fmt.Errorf("store: judge the queue: %w", err)
+				}
+				return admitted, held, cut
 			}
-			v, err := admit(ctx, pool, e)
+			v, expired, err := judgeOne(ctx, pool, e, admit)
+			if expired && cut == nil {
+				cut = fmt.Errorf("store: judge waiting run %s: %w", e.RunID, context.DeadlineExceeded)
+			}
 			switch {
-			case err != nil:
+			case err != nil || (expired && !v.Admit):
 				held = append(held, QueueHeld{RunID: e.RunID})
 			case v.Stop:
-				return admitted, held, nil
+				return admitted, held, cut
 			case v.Admit:
 				admitted = append(admitted, admittedRun{entry: e, runners: v.Runners, remotes: v.Remotes, needs: v.Needs})
 				if len(v.Needs) > 0 || len(v.Runners)+len(v.Remotes) == 0 {
 					counted++
 				}
 				if counted >= room {
-					return admitted, held, nil
+					return admitted, held, cut
 				}
 			default:
 				held = append(held, QueueHeld{RunID: e.RunID, Wait: v.Wait})
@@ -219,10 +228,24 @@ func (s PG) judgeQueue(ctx context.Context, pass PromotePass, pool types.RunnerP
 			}
 		}
 		if pass.ScanLimit <= 0 || len(page) < pass.ScanLimit {
-			return admitted, held, nil
+			return admitted, held, cut
 		}
 		after = &page[len(page)-1]
 	}
+}
+
+// judgeOne asks one verdict in at most half of the time ctx has left. expired is a verdict that ran out of
+// that time: its Wait, Stop or Owner may come from a read that was cut off, so it says nothing about the run,
+// its owner or the host. An Admit stands, as for any quota the verdict could not read: the start does not
+// ask the quota again, and the cluster's own admission decides.
+func judgeOne(ctx context.Context, pool types.RunnerPool, e RunQueueEntry, admit QueueAdmit) (v QueueVerdict, expired bool, err error) {
+	if dl, ok := ctx.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, time.Now().Add(time.Until(dl)/2))
+		defer cancel()
+	}
+	v, err = admit(ctx, pool, e)
+	return v, ctx.Err() != nil, err
 }
 
 // admittedRun is a waiting run the verdict admitted and the runners it may be bound to.
@@ -461,6 +484,13 @@ func (s PG) ExpiredQueueEntries(ctx context.Context, now time.Time, limit int) (
 	}
 	return collect(ctx, s.Pool, "list", "expired run queue entries",
 		`SELECT `+runQueueCols+` FROM run_queue WHERE deadline_at <= $1 ORDER BY deadline_at, run_id LIMIT $2`,
+		[]any{now, limit}, func(row pgx.Row) (RunQueueEntry, error) { return scanRunQueueEntry(row) })
+}
+
+// DueScheduledQueueEntries are the waiting runs booked to start at or before now, earliest start first.
+func (s PG) DueScheduledQueueEntries(ctx context.Context, now time.Time, limit int) ([]RunQueueEntry, error) {
+	return collect(ctx, s.Pool, "list", "due scheduled run queue entries",
+		`SELECT `+runQueueCols+` FROM run_queue WHERE start_at <= $1 ORDER BY start_at, run_id LIMIT $2`,
 		[]any{now, limit}, func(row pgx.Row) (RunQueueEntry, error) { return scanRunQueueEntry(row) })
 }
 

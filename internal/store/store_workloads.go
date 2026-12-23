@@ -219,7 +219,7 @@ type WorkloadStore interface {
 	SetWorkloadRun(ctx context.Context, id, claim uuid.UUID, generation int64, runID uuid.UUID) (*uuid.UUID, error)
 	SetBoundWorkloadRun(ctx context.Context, id, claim uuid.UUID, generation int64, runID, binding uuid.UUID) (*uuid.UUID, error)
 	WorkloadHoldsRun(ctx context.Context, owner, name string, runID uuid.UUID) (held, deferred bool, err error)
-	DropWorkloadRunEndIfHeld(ctx context.Context, owner, name string, runID uuid.UUID) (bool, error)
+	DropWorkloadRunEndIfHeld(ctx context.Context, owner, name string, runID uuid.UUID) (held, due bool, err error)
 	RecordWorkloadRefusal(ctx context.Context, id, claim uuid.UUID, r WorkloadRefusal) error
 	RestartWorkload(ctx context.Context, id uuid.UUID, by ServiceRequester) (Workload, error)
 	SetWorkloadStatusPushed(ctx context.Context, id uuid.UUID, hash string) error
@@ -475,9 +475,15 @@ func workloadRunRanSQL(tbl, states string) string {
 // that run as owed its end (WorkloadRunEnd), so an end the caller does not finish is still owed. When runID
 // waited in its pool's queue its start can still be refused, so the run it replaces, while it runs, is not
 // handed back: its owed end waits on runID (AfterRunID). Unless it holds a slot in runID's pool: runID
-// could not start while it runs, so it is handed back to end now. A run it replaces that never ran is
-// handed back, and a run already waiting on it waits on runID instead; once it ran, that older run is owed
-// its end at once.
+// could not start while it runs, so it is handed back to end now.
+//
+// An older run may still wait on the run runID replaces. Once that run took over, as the owed-end sweep
+// reads it (it ran and is in none of workloadEndWaitingStates), the older run is owed its end at once.
+// Until then the replaced run is handed back and the older run waits on runID instead, at runID's generation.
+// A replaced run that is PENDING or STARTING is handed back only when the older run can serve until runID
+// runs: it still has its agent and holds no slot in runID's pool. Otherwise the replaced run stands in for
+// the older run, which is owed its end at once.
+//
 // ErrNotFound when the workload is gone, and ErrWorkloadSuperseded when claim is no longer the workload's
 // (it lapsed and was taken again, its holder already recorded, or a changed spec released it) or that
 // generation, or a later one, was recorded first; the caller ends runID (OweWorkloadRunEnd).
@@ -519,33 +525,40 @@ func (s PG) setWorkloadRun(ctx context.Context, fence func(q Querier) error, id,
 		if prev == nil || *prev == runID {
 			return nil
 		}
-		// prev serves while it holds a slot, and took over once it ran (workloadRunRanSQL). runID waits for
-		// the run that serves (prev, or else the older run that waited on prev) only when it waited in its
-		// queue and that run holds no slot in its pool: a replacement queued behind its own workload's run
-		// could never start, so that run ends now (a replace in place, with a gap).
-		var serving, ran, waited bool
-		if err := q.QueryRow(ctx, `SELECT state = ANY($2), `+workloadRunRanSQL("agent_runs", "$2")+` FROM agent_runs WHERE id = $1`,
-			*prev, slotHoldingStateNames()).Scan(&serving, &ran); err != nil {
+		// live is whether prev holds a slot. stands is whether prev, not the older run waiting on it, is the run
+		// to keep until runID runs: prev took over, or it is starting and no older run can serve until then.
+		// runID waits for the kept run only when it waited in its queue and that run holds no slot in its pool:
+		// a replacement queued behind its own workload's run could never start, so that run ends now (a replace
+		// in place, with a gap).
+		var live, stands, waited bool
+		if err := q.QueryRow(ctx, `
+			SELECT p.state = ANY($2), `+workloadRunRanSQL("p", "$2")+` AND (p.state <> ALL($3) OR NOT EXISTS (
+				SELECT 1 FROM workload_run_ends e JOIN agent_runs o ON o.id = e.run_id
+				WHERE e.after_run_id = p.id AND o.state = ANY($2) AND `+HoldsSandboxSQL+`
+					AND (o.runner_pool_id = (SELECT runner_pool_id FROM agent_runs WHERE id = $4)) IS NOT TRUE))
+			FROM agent_runs p WHERE p.id = $1`,
+			*prev, slotHoldingStateNames(), stateNames(workloadEndWaitingStates), runID).Scan(&live, &stands); err != nil {
 			return err
 		}
 		if err := q.QueryRow(ctx, `
 			SELECT (n.state = 'QUEUED' OR n.admitted_at IS NOT NULL) AND NOT EXISTS (
 				SELECT 1 FROM agent_runs o WHERE o.runner_pool_id = n.runner_pool_id AND o.state = ANY($3) AND `+HoldsSandboxSQL+`
 					AND CASE WHEN $4 THEN o.id = $2 ELSE o.id IN (SELECT run_id FROM workload_run_ends WHERE after_run_id = $2) END)
-			FROM agent_runs n WHERE n.id = $1`, runID, *prev, slotHoldingStateNames(), ran).Scan(&waited); err != nil {
+			FROM agent_runs n WHERE n.id = $1`, runID, *prev, slotHoldingStateNames(), stands).Scan(&waited); err != nil {
 			return err
 		}
 		var after *uuid.UUID
 		if waited {
 			after = &runID
 		}
-		// An older run waiting on prev: prev took over from it once it ran, so it ends at once; while prev
-		// never ran, it waits on runID instead, or ends at once when runID did not wait.
-		waiters := after
-		if ran {
-			waiters = nil
+		// An older run waiting on prev ends at once when prev stands, still as prev's generation replaced it.
+		// Otherwise runID's generation replaces it: it waits on runID, or ends at once when runID did not wait.
+		if stands {
+			_, err = q.Exec(ctx, `UPDATE workload_run_ends SET after_run_id = NULL WHERE after_run_id = $1`, *prev)
+		} else {
+			_, err = q.Exec(ctx, `UPDATE workload_run_ends SET after_run_id = $2, generation = $3 WHERE after_run_id = $1`, *prev, after, generation)
 		}
-		if _, err := q.Exec(ctx, `UPDATE workload_run_ends SET after_run_id = $2 WHERE after_run_id = $1`, *prev, waiters); err != nil {
+		if err != nil {
 			return err
 		}
 		// prev is the workload's current run under this row lock, so an owed end of prev's for this workload
@@ -555,7 +568,7 @@ func (s PG) setWorkloadRun(ctx context.Context, fence func(q Querier) error, id,
 			return err
 		}
 		end := WorkloadRunEnd{RunID: *prev, Owner: owner, Name: name, Generation: generation, Reason: WorkloadEndReplaced}
-		if serving && waited {
+		if live && stands && waited {
 			end.AfterRunID, deferred = after, true // prev ends once runID runs
 		}
 		return oweWorkloadRunEnd(ctx, q, end)

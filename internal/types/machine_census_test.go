@@ -106,6 +106,7 @@ var kindTestCensus = map[string]censusSite{
 	"api/run_desktop_vm_signin.go:macOSDesktopSignInsOffRead":             {1, kindNonMac, "false: there is no macOS sign-in roster"},
 	"api/run_drives.go:authorizeRequestDrives":                            {1, kindUnreachable, "drives are refused before the drive step"},
 	"api/run_files.go:runWorkDir":                                         {1, kindUnreachable, "the file listing is refused before any exec"},
+	"api/run_files.go:runRepoClonePath":                                   {1, kindUnreachable, "the file listing is refused before any exec"},
 	"api/run_fold_steps.go:stepDrive":                                     {1, kindUnreachable, "keep_work_folder is refused before the drive step"},
 	"api/run_fold_steps.go:stepPlacementCapability":                       {2, kindNonMac, "no macOS ask; the Windows caps and recording checks are the Windows placement step's"},
 	"api/run_fold_steps.go:stepDriveEligibility":                          {1, kindUnreachable, "no drives: refused at create"},
@@ -352,7 +353,7 @@ func TestMachineKindTestCensus(t *testing.T) {
 		sel, ok := n.(*ast.SelectorExpr)
 		return ok && (sel.Sel.Name == "MachineLinuxVM" || sel.Sel.Name == "MachineMacOSVM")
 	})
-	censusCompare(t, "kind test", got, kindTestCensus, 111)
+	censusCompare(t, "kind test", got, kindTestCensus, 112)
 }
 
 // Every Docker driver VM lookup is classified for the Windows VM's vmRun.

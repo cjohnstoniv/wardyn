@@ -68,6 +68,9 @@ func runnerSetupCmd(client clientFn, sess *sessionState) *cobra.Command {
 		Short: "Make this computer one of your runners: sign in, register, claim, join a pool and wait for it to connect (run it again to upgrade)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if _, err := resumeSetup(cmd, client, &f); err != nil {
+				return err
+			}
 			if f.makeDefault && f.pool == "" {
 				return errors.New(errSetupDefaultNoPool)
 			}
@@ -84,6 +87,55 @@ func runnerSetupCmd(client clientFn, sess *sessionState) *cobra.Command {
 	fl.StringVar(&f.runnerd, "runnerd", "", "use this wardyn-runnerd file (checked against the SHA-256 this wardyn pins) instead of finding or downloading one")
 	fl.StringVar(&f.artifactBase, "artifact-base", "", "download wardyn-runnerd from <url>/v<version>/ (a mirror of the release); saved in cli.json for next time")
 	return cmd
+}
+
+// pendingSetup is this computer's unfinished setup, or nil when there is none. One with only the connection left
+// is finished, and its record removed, once the organisation shows the runner claimed and connected: it may have
+// connected, or been claimed in the console, after the setup stopped waiting.
+func pendingSetup(ctx context.Context, client clientFn) (*cliprofile.PendingSetup, error) {
+	dir, err := cliprofile.Dir()
+	if err != nil {
+		return nil, err
+	}
+	p, err := cliprofile.ReadPendingSetup(dir)
+	if err != nil || p == nil || p.Pool != "" || !runnerServiceInstalled() {
+		return p, err
+	}
+	local, err := findRunnerIdentity()
+	if err != nil {
+		return nil, err
+	}
+	c := client()
+	if org, err := cliprofile.Normalize(c.BaseURL); err != nil || org != p.Org || c.Token == "" || local.dir == "" {
+		return p, nil
+	}
+	if v, err := c.GetMyRunner(ctx, local.id.RunnerID); err != nil || v.State != types.RunnerClaimed || !v.Online {
+		return p, nil
+	}
+	return nil, cliprofile.ClearPendingSetup(dir)
+}
+
+// resumeSetup reports whether an earlier setup of this computer did not finish, and gives f the pool and the
+// default that one was asked for where cmd's flags do not say. Those of another organisation are not used.
+func resumeSetup(cmd *cobra.Command, client clientFn, f *runnerSetupFlags) (bool, error) {
+	p, err := pendingSetup(cmd.Context(), client)
+	if err != nil || p == nil {
+		return false, err
+	}
+	if org, err := cliprofile.Normalize(client().BaseURL); err != nil || org != p.Org {
+		return true, nil
+	}
+	if !cmd.Flags().Changed("pool") {
+		f.pool = p.Pool
+	}
+	if !cmd.Flags().Changed("default") {
+		f.makeDefault = p.Default && f.pool != ""
+	}
+	fmt.Fprintln(cmd.OutOrStdout(), copySetupResumed)
+	if f.pool != "" {
+		fmt.Fprintf(cmd.OutOrStdout(), copySetupResumedPool+"\n", f.pool, f.makeDefault)
+	}
+	return true, nil
 }
 
 // runRunnerSetup is the command; renewed builds the client again once it has signed in, as rootCmd's client does.
@@ -159,6 +211,14 @@ func runRunnerSetup(cmd *cobra.Command, c *sdk.Client, f runnerSetupFlags, renew
 		token, expires = minted.Token, minted.ExpiresAt
 		fmt.Fprintf(out, copySetupMinted+"\n", expires.Local().Format(time.RFC1123))
 	}
+	// From here until the runner is connected, a run that stops is one to finish, not to upgrade.
+	profile, err := cliprofile.Dir()
+	if err != nil {
+		return err
+	}
+	if err := cliprofile.WritePendingSetup(profile, cliprofile.PendingSetup{Org: org, Pool: f.pool, Default: f.makeDefault}); err != nil {
+		return err
+	}
 	// Step 5: wardyn-runnerd setup registers (when given a token), writes and starts the service.
 	if err := runRunnerdSetup(cmd, bin, org, f.name, token); err != nil {
 		msg := fmt.Sprintf(errSetupRunnerdFail, err)
@@ -175,22 +235,47 @@ func runRunnerSetup(cmd *cobra.Command, c *sdk.Client, f runnerSetupFlags, renew
 	}
 	// Step 6: claim, then --pool and --default, with the CLI's own credential.
 	id := local.id.RunnerID
-	if v, err := c.GetMyRunner(ctx, id); err != nil || v.State != types.RunnerClaimed {
-		if _, err := c.ClaimRunner(ctx, id, local.id.Fingerprint); err != nil && registered {
-			// An identity from before this setup: a rerun would refuse the same way.
-			return fmt.Errorf(errSetupClaimRegistered, id, err, local.dir)
-		} else if err != nil {
-			return fmt.Errorf(errSetupClaimLeft, err, int(types.RunnerUnclaimedTTL.Hours()))
-		}
-		fmt.Fprintf(out, copySetupClaimed+"\n", id, local.id.Fingerprint)
+	if err := claimForSetup(cmd, c, local, registered); err != nil {
+		return err
 	}
 	if f.pool != "" {
-		if err := claimIntoPool(cmd, c, id, f.pool, f.makeDefault); err != nil {
+		if err := claimIntoPool(cmd, c, id, f.pool, f.makeDefault, true); err != nil {
+			return err
+		}
+		// Only the connection is left: a retry must not set this default again over one chosen since.
+		if err := cliprofile.WritePendingSetup(profile, cliprofile.PendingSetup{Org: org}); err != nil {
 			return err
 		}
 	}
 	// Step 7: wait for My runners to show it connected.
-	return waitConnected(ctx, c, out, id, local.dir, org, oldVersion)
+	if err := waitConnected(ctx, c, out, id, local.dir, org, oldVersion); err != nil {
+		return err
+	}
+	return cliprofile.ClearPendingSetup(profile)
+}
+
+// claimForSetup claims the runner unless its owner already has; registered is whether its identity is from
+// before this setup.
+func claimForSetup(cmd *cobra.Command, c *sdk.Client, local localRunner, registered bool) error {
+	id := local.id.RunnerID
+	v, readErr := c.GetMyRunner(cmd.Context(), id)
+	if readErr == nil && v.State == types.RunnerClaimed {
+		return nil
+	}
+	if _, err := c.ClaimRunner(cmd.Context(), id, local.id.Fingerprint); err != nil {
+		var apiErr *sdk.APIError
+		switch {
+		case !registered:
+			return fmt.Errorf(errSetupClaimLeft, err, int(types.RunnerUnclaimedTTL.Hours()))
+		case readErr != nil && !(errors.As(readErr, &apiErr) && apiErr.Status == http.StatusNotFound):
+			// It may be claimed already, which a claim refuses too: nothing says the identity is bad.
+			return fmt.Errorf(errSetupClaimUnread, id, readErr, err)
+		}
+		// An identity from before this setup: a rerun would refuse the same way.
+		return fmt.Errorf(errSetupClaimRegistered, id, err, local.dir)
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), copySetupClaimed+"\n", id, local.id.Fingerprint)
+	return nil
 }
 
 // signInOriginOK refuses, as `wardyn login` does, a sign-in that would be made at an origin other than the URL

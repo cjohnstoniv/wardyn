@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type * as React from "react";
+import * as React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
@@ -11,11 +11,12 @@ import { SCENARIO_HARNESSES } from "../../../../lib/new-run-fixtures/scenarios/h
 import { RUN_DOCUMENT_CANON } from "../../../../lib/run-document-canon";
 import type { TemplateDiagnostic, TemplateImportResult } from "../../../../lib/types/templates";
 import { OperatorProvider } from "../../../wardyn/operator-context";
-import { NEW_RUN_SCREENS, NewRunRoute, useNewRunDraft, type NewRunScreenName, type NewRunScreenProps } from "../new-run-route";
+import { NEW_RUN_SCREENS, NewRunRoute, useNewRunDispatch, useNewRunDraft, type NewRunScreenName, type NewRunScreenProps } from "../new-run-route";
 import { NR_DOCUMENT as C } from "../../../wardyn/copy/new-run/document";
 import { NR_SHARED } from "../../../wardyn/copy/new-run/shared";
 import { LEGACY_RUN_MODE_FIELDS } from "../../../../lib/run-mode-map";
 import { intentToWire } from "../draft/intent-to-wire";
+import type { RunIntent } from "../draft/run-intent";
 import { DocumentScreen, type DocumentDeps } from "./document-screen";
 import { MAX_DOCUMENT_BYTES } from "./run-document";
 
@@ -48,10 +49,16 @@ function Probe() {
 const answers = (diagnostics: TemplateDiagnostic[], intent: Record<string, unknown> = { agent: "claude-code" }): TemplateImportResult =>
   diagnostics.length ? { diagnostics } : { diagnostics, document: { api_version: "wardyn/v1", kind: "Run", intent } };
 
-function open(deps: Partial<DocumentDeps> = {}, entry = "/runs/new?step=document&format=yaml") {
+function Seed({ intent }: { intent: RunIntent }) {
+  const dispatch = useNewRunDispatch();
+  React.useEffect(() => dispatch({ type: "edit", apply: () => intent }), [dispatch, intent]);
+  return null;
+}
+
+function open(deps: Partial<DocumentDeps> = {}, entry = "/runs/new?step=document&format=yaml", seed?: RunIntent) {
   const importDocument = vi.fn(deps.importDocument ?? (async () => answers([])));
   const loadHarnesses = deps.loadHarnesses ?? (async () => ROSTER);
-  const Screen = (props: NewRunScreenProps) => <><DocumentScreen {...props} deps={{ importDocument, loadHarnesses }} /><Probe /></>;
+  const Screen = (props: NewRunScreenProps) => <>{seed && <Seed intent={seed} />}<DocumentScreen {...props} deps={{ importDocument, loadHarnesses }} /><Probe /></>;
   // Every other screen is only a probe of where the flow went and what the draft holds.
   const screens = Object.fromEntries(
     (Object.keys(NEW_RUN_SCREENS) as NewRunScreenName[]).map((name) => [name, name === "document" ? Screen : Probe]),
@@ -291,6 +298,19 @@ describe("run document editor", () => {
     expect(JSON.parse(text("intent")!)).toEqual(intent);
     expect(text("origin")).toBe("import");
     expect(text("doc")).toBe("null");
+  });
+
+  it("Continue without an edit keeps the VM choices the document cannot hold", async () => {
+    const vm: RunIntent = { shape: "environment", experience: "interactive", machine_kind: "linux_vm", run_in: "u1" };
+    const written = { shape: "environment", experience: "interactive" };
+    const { importDocument } = open({ importDocument: async () => answers([], written) }, undefined, vm);
+    await screen.findByText(C.NOT_WRITTEN("machine_kind, run_in"));
+    expect(editor().value).not.toContain("machine_kind");
+    press(C.CONTINUE_REVIEW);
+    await waitFor(() => expect(text("path")).toContain("step=review"));
+    expect(importDocument.mock.calls[0][1]).not.toContain("run_in");
+    // Review is a probe of the committed draft.
+    expect(JSON.parse(text("intent")!)).toEqual(vm);
   });
 
   it("Continue to review commits and opens Review", async () => {

@@ -187,6 +187,7 @@ describe("FleetCapacityCard", () => {
     );
     renderCard();
     await expand();
+    expect(screen.getByTestId("fleet-capacity-card")).toHaveTextContent("2 runs · 0 CPU · 0.5 GiB configured caps");
     const block = screen.getByTestId("fleet-capacity-runner-docker");
     expect(block).toHaveTextContent("Docker · caps");
     expect(block).toHaveTextContent("Docker sets nothing aside.");
@@ -198,6 +199,46 @@ describe("FleetCapacityCard", () => {
     getMock.mockResolvedValue(response({ totals: { basis: "requests", ...sums() }, by_runner: { k8s: { basis: "requests", ...sums() } } }));
     renderCard();
     await waitFor(() => expect(screen.getByTestId("fleet-capacity-card")).toHaveTextContent("No runs are holding capacity"));
+  });
+
+  it("sums up another runner kind's holding when the current one holds nothing, and names each count's basis", async () => {
+    const one = sums({ holding: 1, held_cpu_millis: 2000, held_memory_mib: 4096 });
+    getMock.mockResolvedValue(
+      response({
+        totals: { basis: "caps", ...sums() },
+        by_runner: { docker: { basis: "caps", ...sums() }, k8s: { basis: "requests", ...one } },
+        by_owner: [{ owner: "ana@example.com", holding: 1, by_runner: { k8s: one } }],
+      }),
+    );
+    renderCard();
+    const card = await screen.findByTestId("fleet-capacity-card");
+    await waitFor(() => expect(card).toHaveTextContent("Kubernetes · requests: 1 run · 2 CPU · 4 GiB configured reservations"));
+    expect(card).not.toHaveTextContent("No runs are holding capacity");
+    await expand();
+    const owners = screen.getByTestId("fleet-capacity-owners");
+    expect(within(owners).getAllByRole("columnheader").map((h) => h.textContent)).toEqual([
+      "Owner",
+      "Runs (all runners)",
+      "CPU (Docker · caps)",
+      "Memory (Docker · caps)",
+    ]);
+  });
+
+  it("says a run kept after an outage still holds its agent's reservation", async () => {
+    const kept = sums({ holding: 1, agent_cpu_limit_millis: 2000, agent_memory_limit_mib: 4096, held_cpu_millis: 2000, held_memory_mib: 4096 });
+    getMock.mockResolvedValue(
+      response({ states: { RUNNING: 1 }, paused: 0, kept: 1, totals: { basis: "caps", ...kept }, by_runner: { docker: { basis: "caps", ...kept } } }),
+    );
+    renderCard();
+    await expand();
+    const card = screen.getByTestId("fleet-capacity-card");
+    expect(card).toHaveTextContent("1 run · 2 CPU · 4 GiB configured caps");
+    expect(card).not.toHaveTextContent("1 runs");
+    expect(card).not.toHaveTextContent("configured reservations");
+    expect(screen.getByTestId("fleet-capacity-card")).toHaveTextContent(
+      "A run kept after an outage, before its end, still holds its agent's reservation; its proxy was stopped.",
+    );
+    expect(screen.getByTestId("fleet-capacity-card")).not.toHaveTextContent("Kept runs have lost their sandbox");
   });
 
   it("lists the top 5 owners with Show all, and says when the server truncated", async () => {

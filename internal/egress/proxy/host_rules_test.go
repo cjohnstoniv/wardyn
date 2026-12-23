@@ -228,6 +228,54 @@ func TestHostRulesRefuseAPathNotInNormalForm(t *testing.T) {
 	}
 }
 
+// TestHostRulesRefuseAnEscapedSpellingOfADeniedPath: beside allow-all, a deny holds for the other spelling of its
+// path. The plain lane forwards a path as the request spelled it, and a tunnel's is sent re-escaped, so /%24other
+// reaches the host as /$other there; either way the host may read both spellings as one path.
+func TestHostRulesRefuseAnEscapedSpellingOfADeniedPath(t *testing.T) {
+	for _, tc := range []struct {
+		tunnel              bool
+		rule, path, reached string // reached is the path the host is sent, "" when the request is refused
+	}{
+		{false, "/v1.0/$batch", "/v1.0/%24batch", ""},
+		{false, "/v1.0/%24batch", "/v1.0/$batch", ""},
+		{false, "/v1.0/$batch", "/v1.0/%24other", "/v1.0/%24other"},
+		{true, "/v1.0/$batch", "/v1.0/%24batch", ""},
+		{true, "/v1.0/%24batch", "/v1.0/$batch", ""},
+		{true, "/v1.0/$batch", "/v1.0/%24other", "/v1.0/$other"},
+	} {
+		var got atomic.Value
+		start := httptest.NewServer
+		if tc.tunnel {
+			start = httptest.NewTLSServer
+		}
+		up := start(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got.Store(r.RequestURI) }))
+		t.Cleanup(up.Close)
+		p, _, caPEM := hrProxy(t, hrOpts{}, up)
+		p.policy.hostRules = []types.HostRuleSet{{Rules: []types.HostRule{
+			{Host: hrHost, Paths: []string{tc.rule}, Effect: types.HostRuleDeny},
+			{Host: hrHost, Effect: types.HostRuleAllow},
+		}}}
+		srv := httptest.NewServer(p)
+		t.Cleanup(srv.Close)
+		var status int
+		if tc.tunnel {
+			_, conn, _ := hrConnect(t, srv.URL, "443")
+			status = hrInner(t, conn, caPEM, http.MethodGet, tc.path)
+		} else {
+			conn, err := net.Dial("tcp", strings.TrimPrefix(srv.URL, "http://"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			status = hrSend(t, conn, http.MethodGet, "http://"+hrHost+tc.path)
+		}
+		reached, _ := got.Load().(string)
+		if reached != tc.reached || (status == http.StatusForbidden) != (tc.reached == "") {
+			t.Errorf("tunnel=%v deny %s: GET %s = %d, the host got %q, want %q", tc.tunnel, tc.rule, tc.path, status, reached, tc.reached)
+		}
+	}
+}
+
 // servletParamGET sends GET path inside a tunnel to a rule host whose rules are a deny on /admin beside
 // allow-all, in front of an upstream that drops ";" path parameters before routing (as a Servlet container
 // does, so /admin;x=1 is its /admin). It reports the status, how often the upstream was reached and the rows.

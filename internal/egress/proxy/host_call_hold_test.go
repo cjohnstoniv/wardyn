@@ -346,15 +346,20 @@ func TestHostCallClosedAsksAgain(t *testing.T) {
 // person approved it, and a declined one never does.
 func TestHostCallHoldInsideTheTunnel(t *testing.T) {
 	for _, tc := range []struct {
+		path  string
 		state types.ApprovalState
 		want  int
 	}{
-		{types.ApprovalApproved, http.StatusOK},
-		{types.ApprovalDenied, http.StatusForbidden},
+		{"/admin", types.ApprovalApproved, http.StatusOK},
+		{"/admin", types.ApprovalDenied, http.StatusForbidden},
+		{"/users(1)", types.ApprovalApproved, http.StatusOK}, // the tunnel forwards it as /users%281%29: asked once
 	} {
 		cu := captureUpstream(t, true, "ok")
 		p, _, caPEM := hrProxy(t, hrOpts{}, cu.srv)
-		p.policy = CompilePolicy(types.RunPolicySpec{AllowedDomains: []string{hrHost}, HostRules: []types.HostRuleSet{hcHoldSet()}})
+		p.policy = CompilePolicy(types.RunPolicySpec{AllowedDomains: []string{hrHost}, HostRules: []types.HostRuleSet{{Rules: []types.HostRule{
+			{Host: hrHost, Paths: []string{tc.path}, Effect: types.HostRuleHold},
+			{Host: hrHost, Effect: types.HostRuleAllow},
+		}}}})
 		cp := newHCCP(t, p)
 		cp.newState = tc.state
 		srv := httptest.NewServer(p)
@@ -362,10 +367,10 @@ func TestHostCallHoldInsideTheTunnel(t *testing.T) {
 		if status != http.StatusOK {
 			t.Fatalf("CONNECT = %d", status)
 		}
-		got := hrInner(t, conn, caPEM, "POST", "/admin")
+		got := hrInner(t, conn, caPEM, "POST", tc.path)
 		srv.Close()
-		if got != tc.want || cu.reached != (tc.want == http.StatusOK) {
-			t.Errorf("%s: inner POST /admin = %d reached=%v, want %d", tc.state, got, cu.reached, tc.want)
+		if _, raises, _ := cp.counts(); raises != 1 || got != tc.want || cu.reached != (tc.want == http.StatusOK) {
+			t.Errorf("%s: inner POST %s = %d reached=%v raises=%d, want %d and one ask", tc.state, tc.path, got, cu.reached, raises, tc.want)
 		}
 	}
 }

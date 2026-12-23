@@ -101,11 +101,61 @@ type holdsUnreadable struct {
 	fail map[uuid.UUID]bool
 }
 
-func (s holdsUnreadable) DropWorkloadRunEndIfHeld(ctx context.Context, owner, name string, runID uuid.UUID) (bool, error) {
+func (s holdsUnreadable) DropWorkloadRunEndIfHeld(ctx context.Context, owner, name string, runID uuid.UUID) (bool, bool, error) {
 	if s.fail[runID] {
-		return false, errors.New("connection refused")
+		return false, false, errors.New("connection refused")
 	}
 	return s.PG.DropWorkloadRunEndIfHeld(ctx, owner, name, runID)
+}
+
+// replacedBeforeItsEnd is the store on which replace runs after the sweep listed its owed ends and before it
+// settles the first of them.
+type replacedBeforeItsEnd struct {
+	PG      store.PG
+	replace func()
+}
+
+func (s replacedBeforeItsEnd) DropWorkloadRunEndIfHeld(ctx context.Context, owner, name string, runID uuid.UUID) (bool, bool, error) {
+	s.replace()
+	return s.PG.DropWorkloadRunEndIfHeld(ctx, owner, name, runID)
+}
+
+// A sweep that listed the end of the workload's serving run as waiting on nothing ends nothing when a queued
+// replacement is recorded before it gets there: the run keeps running, its end now waiting on the replacement.
+func TestPG_Workload_ASweepLeavesARunWhoseEndNowWaitsOnAReplacement(t *testing.T) {
+	e := newSvcEnv(t)
+	ctx := context.Background()
+	pol := e.plainPolicy(t, "wl-pol")
+	run := launchedRun(t, decodeApply(t, doSSO(t, e.h.srv, http.MethodPut, "/api/v1/workloads/web", e.mem, workloadBody(pol, "t", "")), http.StatusCreated))
+	if err := e.st.OweWorkloadRunEnd(ctx, store.WorkloadRunEnd{RunID: run, Owner: "mem", Name: "web", Generation: 1, Reason: store.WorkloadEndReplaced}); err != nil {
+		t.Fatal(err)
+	}
+	ageOwedEnds(t, e)
+	queued := seedRunIn(t, e, types.RunQueued)
+	e.h.srv.cfg.Store = overPG(replacedBeforeItsEnd{PG: e.st, replace: func() {
+		wl, err := e.st.GetWorkload(ctx, "mem", "web")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.st.RestartWorkload(ctx, wl.ID, store.ServiceRequester{}); err != nil {
+			t.Fatal(err)
+		}
+		claimed, ok, err := e.st.ClaimWorkloadLaunch(ctx, wl.ID)
+		if err != nil || !ok {
+			t.Fatalf("claim = %v, %v", ok, err)
+		}
+		if prev, err := e.st.SetWorkloadRun(ctx, wl.ID, claimed.ClaimToken, claimed.Generation, queued); err != nil || prev != nil {
+			t.Fatalf("queued replacement recorded = %v, %v; want no run handed back to end", prev, err)
+		}
+	}})
+	if err := e.h.srv.sweepWorkloadRunEnds(ctx); err != nil {
+		t.Fatal(err)
+	}
+	e.h.srv.cfg.Store = e.st
+	wantRunLive(t, e, run, "the serving run whose replacement waits")
+	if n := countOf(t, e, `SELECT count(*) FROM workload_run_ends WHERE run_id = ANY($1) AND after_run_id IS NOT NULL`, []uuid.UUID{run}); n != 1 {
+		t.Fatalf("ends of the serving run that wait = %d, want 1", n)
+	}
 }
 
 // A full batch of older owed ends that fail on every pass does not hold back a newer one that is due: the

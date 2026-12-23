@@ -29,7 +29,7 @@ Design: [recovery-set.md](../design/0.9/recovery-set.md).
 
 - Keys are never in the set. The manifest holds the age recipient (public), the `WARDYN_KEK` mode and a row count per key class.
 - The manifest names a drive by id, home and object name, with no subject field. A managed home is a hash, but a `host_path` home built from the `sub` or `email_local` template is the person's claim, so such a manifest names people.
-- A `mac_disk` drive's bytes sit on one Mac only. The inventory lists them as `mac_disk_images`: the Mac (`home_runner_id`) and the image, `<object name>.img` in `macos-vm.noindex/drives/`. Put each image in `drives/<drive id>/<home>/`; a drive with no directory is not in the set.
+- A `mac_disk` drive's bytes sit on one Mac only. The inventory lists them as `mac_disk_images`: the Mac (`home_runner_id`) and the image, `<object name>.img` in `macos-vm.noindex/drives/`. Put each image in `drives/<drive id>/<home>/`; a drive with no directory, or whose directory lacks that image, is not in the set.
 - Where each item lives per deployment: [Recovery set by deployment](../OPERATIONS.md#recovery-set-by-deployment).
 
 ## Take a set
@@ -60,7 +60,7 @@ Design: [recovery-set.md](../design/0.9/recovery-set.md).
 
 A real recovery of a `mac_disk` drive is a separate act, not a rehearsal step. Name the Mac with `home_runner_id`, quiesce its writers so no run has the disk attached, and put the image from the set at `macos-vm.noindex/drives/<object name>.img` on that Mac only, never over a working image.
 
-On Compose and the managed desktop, run the verbs with `docker compose run --rm wardynd`, the set mounted, and stop the converge job first. On Helm, use the pod below.
+On Compose and the managed desktop, run the verbs with `docker compose run --rm -e WARDYN_REHEARSE_PG_DSN wardynd`, that variable exported and the set mounted, and stop the converge job first. On Helm, use the pod below.
 
 ## Reading the result
 
@@ -72,6 +72,7 @@ On Compose and the managed desktop, run the verbs with `docker compose run --rm 
 | `4` | `fail` | At least one check failed |
 | `5` | `incomplete` | Every check that ran passed, and a drive home or recordings tree was missing, or the manifest predates 0.11.0-rc.13 or was taken while the holds or the team drives switch could not be read |
 
+- Exit `5` also means that ready VM snapshots exist or could not be counted. Their files are on the runners, outside the set.
 - The report lists each check with counts and failing references, such as a drive id and home. It holds no credential value.
 - A refusal names the first check that stopped the run.
 

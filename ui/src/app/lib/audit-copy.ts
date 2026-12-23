@@ -179,6 +179,43 @@ const DESTRUCTIVE: Record<string, OutcomeWords> = {
   },
 };
 
+// The egress.* actions that record a decision. The others under that prefix record how a request went.
+const EGRESS_DECISION: Record<string, string> = {
+  "egress.allow": "Allowed egress to",
+  "egress.deny": "Denied egress to",
+  "egress.hold": "Deferred egress to",
+  "egress.pending": "Deferred egress to",
+};
+export const isEgressDecision = (e: AuditEvent): boolean => e.action in EGRESS_DECISION;
+
+// Worded by the recorded outcome; an outcome with no words here reads as the raw action.
+const EGRESS_RECORD: Record<string, Partial<Record<string, string>>> = {
+  "egress.git.transfer": { success: "Completed git transfer with", failure: "Interrupted git transfer with" },
+  "egress.call.end": { success: "Completed call to", failure: "Failed call to" },
+  "egress.reserve": { success: "Kept a record ahead of a request to" },
+};
+
+// run.exec and run.build record a failed step under the same action as a done one. run.exec's data.reason names
+// the step; a row with no reason keeps ACTION_VERB when it succeeded.
+const EXEC_STEP: Record<string, { done?: string; failed: string }> = {
+  // A lost reply to the start call records this too, so the row cannot say the agent did not begin.
+  agent_start: { failed: "Could not confirm the agent task started" },
+  agent_track: { failed: "Started the agent task but could not track it" },
+  seed_release: { done: "Released the held agent task", failed: "Could not release the held agent task" },
+  interactive_prepare: { done: "Prepared the sandbox", failed: "Could not prepare the sandbox" },
+};
+const isFailedRunStep = (e: AuditEvent): boolean => (e.action === "run.exec" || e.action === "run.build") && e.outcome !== "success";
+
+function runStepWords(e: AuditEvent): string | undefined {
+  if (e.action === "run.build") return isFailedRunStep(e) ? "Sandbox image build failed" : undefined;
+  if (e.action !== "run.exec") return undefined;
+  const step = EXEC_STEP[String(e.data?.reason)];
+  if (!isFailedRunStep(e)) return step?.done;
+  // The stop that follows a failed step writes a row of its own when it fails too (teardownOrAudit).
+  if (e.data?.teardown_error) return "Could not confirm the sandbox stopped";
+  return step?.failed ?? "Could not start or track the agent task";
+}
+
 // A run.build failure row the run carried on past (a dropped base image, an unbuilt SSH devcontainer): its reason is
 // the row's detail line (inboundDetail), and the failure badge stays.
 const SKIPPED_BUILD = "Skipped part of the sandbox image build";
@@ -187,7 +224,10 @@ const isSkippedBuild = (e: AuditEvent): boolean => e.action === "run.build" && e
 // A session.recording.write failure row: a recording that was owed and not stored (an agent output cast that was
 // declined or could not be saved). Its reason is the row's detail line (inboundDetail), and the failure badge shows.
 const AUDIT_RECORDING_NOT_SAVED = "could not save the terminal recording";
-export const isFailedRecordingWrite = (e: AuditEvent): boolean => e.action === "session.recording.write" && e.outcome === "failure";
+const isFailedRecordingWrite = (e: AuditEvent): boolean => e.action === "session.recording.write" && e.outcome === "failure";
+
+/** A row of a run's Audit tab that shows its recorded outcome as a badge. */
+export const showsOutcome = (e: AuditEvent): boolean => isFailedRecordingWrite(e) || isFailedRunStep(e) || e.action in EGRESS_RECORD;
 
 // What a run.kill row recorded, by the fields the server writes on it: `outcome` ("failure" when any teardown or
 // revocation step failed, internal/api/runs_lifecycle.go), `data.sandbox_stop` ("queued" or "confirming", same
@@ -223,25 +263,16 @@ interface AuditParts {
 
 const whole = (lead: string): AuditParts => ({ lead, sep: "", object: "" });
 
-// Human description built ONLY from real fields (action + target). egress.* and
-// llm.scan.* are dynamic families (the suffix is the decision/scan outcome), so
-// they're handled directly rather than enumerated in ACTION_VERB.
+// Human description built ONLY from real fields (action + target, and the outcome or reason where one action
+// covers more than one result). llm.scan.* is a dynamic family (the suffix is the scan outcome), so it is
+// handled directly rather than enumerated in ACTION_VERB.
 function describeParts(e: AuditEvent): AuditParts {
   // An erased target reads as erased, never as the sentinel (surface D).
   if (e.target === ERASED_VALUE) e = { ...e, target: AUDIT.ERASED };
   // #3036: a target that is the row's own run id says nothing the run reference beside it doesn't.
   if (e.target && e.target === e.run_id) e = { ...e, target: "" };
-  if (e.action.startsWith("egress.")) {
-    const decision = e.action.slice("egress.".length);
-    const verb = isNetworkFault(e)
-      ? "Failed egress to"
-      : decision === "allow"
-        ? "Allowed egress to"
-        : decision === "deny"
-          ? "Denied egress to"
-          : "Deferred egress to";
-    return { lead: verb, sep: " ", object: e.target || "an unknown host" };
-  }
+  const egress = isEgressDecision(e) ? (isNetworkFault(e) ? "Failed egress to" : EGRESS_DECISION[e.action]) : EGRESS_RECORD[e.action]?.[e.outcome];
+  if (egress) return { lead: egress, sep: " ", object: e.target || "an unknown host" };
   if (e.action === "llm.scan.skip" && typeof e.data?.deferred_to === "string" && e.data.deferred_to) {
     return { lead: AUDIT.SCAN_LEFT_TO, sep: " ", object: e.data.deferred_to };
   }
@@ -279,6 +310,8 @@ function describeParts(e: AuditEvent): AuditParts {
     return { lead, sep: " — ", object: e.target ?? "" };
   }
   if (isSkippedBuild(e)) return { lead: SKIPPED_BUILD, sep: " — ", object: e.target ?? "" };
+  const step = runStepWords(e);
+  if (step) return { lead: step, sep: " — ", object: e.target ?? "" };
   if (e.action === "run.build" && e.data?.cache_hit === true) {
     return { lead: AUDIT.REUSED_IMAGE, sep: " — ", object: e.target ?? "" };
   }
@@ -317,11 +350,19 @@ export function serviceSource(e: AuditEvent): string | null {
 // (method and path, never the query), how the caller came (a token or a session) and who they matched, or why they
 // were refused. `withRun` ends the line with the run's short id, for the Audit page, which lists several runs; a run's
 // own Audit tab leaves it off. A skipped run.build row's line is its recorded reason, and so is a failed
-// session.recording.write row's ("reason: mask_gap"). Null for any other row; a field
+// session.recording.write row's ("reason: mask_gap"), and a failed run.exec or run.build row's is its recorded
+// error or exit code. Null for any other row; a field
 // the row lacks is left out, never guessed.
 export function inboundDetail(e: AuditEvent, withRun = false): string | null {
   if (isSkippedBuild(e)) return typeof e.data?.reason === "string" && e.data.reason ? e.data.reason : null;
   if (isFailedRecordingWrite(e)) return typeof e.data?.reason === "string" && e.data.reason ? `reason: ${e.data.reason}` : null;
+  if (isFailedRunStep(e)) {
+    const code = typeof e.data?.exit_code === "number" ? `exit code ${e.data.exit_code}` : "";
+    const stop = typeof e.data?.teardown_error === "string" ? e.data.teardown_error : "";
+    const recorded = typeof e.data?.error === "string" && e.data.error ? e.data.error : stop || code;
+    const advice = e.action === "run.exec" && e.data?.reason === "agent_start" ? "Check what the run did before starting it again." : stop ? "The sandbox may still be running." : "";
+    return [recorded, advice].filter(Boolean).join(" · ") || null;
+  }
   if (!isInbound(e)) return null;
   const d = e.data ?? {};
   const text = (k: string) => (typeof d[k] === "string" && d[k] ? (d[k] as string) : "");

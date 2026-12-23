@@ -41,7 +41,7 @@ func runnerCmd(client clientFn, sess *sessionState) *cobra.Command {
 		if pool == "" {
 			return nil
 		}
-		return claimIntoPool(cmd, c, registered.RunnerID, pool, makeDefault)
+		return claimIntoPool(cmd, c, registered.RunnerID, pool, makeDefault, false)
 	}}
 	claim.Flags().StringVar(&stateDir, "state-dir", "", "private runner state directory")
 	claim.Flags().StringVar(&pool, "pool", "", "also put the runner in your user pool of this name (an id or a name), made if you have none by it")
@@ -60,7 +60,7 @@ func runnerCmd(client clientFn, sess *sessionState) *cobra.Command {
 			"an admin can revoke it before then with `wardyn runner tokens revoke "+token.ID.String()+"`")
 	}}
 	mint.Flags().StringVar(&owner, "owner", "", "person's principal (operator only); omit for yourself")
-	cmd.AddCommand(claim, mint, runnerSetupCmd(client, sess), runnerInstallCmd(client, sess), runnerUpgradeCmd(), runnerListCmd(client), runnerSetCmd(client), runnerRevokeCmd(client), runnerTokensCmd(client), runnerPoolCmd(client), runnerRemoteCmd(client))
+	cmd.AddCommand(claim, mint, runnerSetupCmd(client, sess), runnerInstallCmd(client, sess), runnerUpgradeCmd(client), runnerListCmd(client), runnerSetCmd(client), runnerRevokeCmd(client), runnerTokensCmd(client), runnerPoolCmd(client), runnerRemoteCmd(client))
 	cmd.AddCommand(runnerOrgCmds(client)...)
 	cmd.AddCommand(runnerDrainCmds(client)...)
 	return subcommandGroup(cmd)

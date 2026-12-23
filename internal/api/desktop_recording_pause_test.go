@@ -35,9 +35,8 @@ func desktopUpdate(px string) string {
 
 // liveDesktopRecorder is a recorder past its handshake, as a relayed desktop connection on run holds.
 func liveDesktopRecorder(srv *Server, run uuid.UUID) *recording.RFBRecorder {
-	rec := recording.NewRFBRecorder(time.Now)
+	rec := recording.NewRFBFrameRecorder(time.Now)
 	srv.desktopRecs.add(run, rec)
-	_, _ = rec.Write([]byte("HTTP/1.1 101 Switching Protocols\r\n\r\n"))
 	_, _ = rec.Write(desktopFrame(desktopHello))
 	return rec
 }
