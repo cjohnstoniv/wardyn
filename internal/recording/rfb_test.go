@@ -319,7 +319,7 @@ func TestRFBRecorderTruncates(t *testing.T) {
 		_, _ = r.Write(wsFrame(true, 2, big, nil))
 	}
 	pb := playback(t, r)
-	if !pb.Truncated || len(pb.Frames) == 0 || len(pb.Frames) > MaxRFBBytes/len(big)+1 {
+	if !r.Truncated() || !pb.Truncated || len(pb.Frames) == 0 || len(pb.Frames) > MaxRFBBytes/len(big)+1 {
 		t.Fatalf("truncated=%v frames=%d", pb.Truncated, len(pb.Frames))
 	}
 }

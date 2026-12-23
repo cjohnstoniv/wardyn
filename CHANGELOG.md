@@ -13,8 +13,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Security
 
-- **A desktop with sign-in configured no longer starts on the published demo admin token.** The desktop launcher now refuses to start it until `/etc/wardyn/secret.env` is present and the `WARDYN_ADMIN_TOKEN` in force has at least 32 bytes and is not the demo token, as it already did in member mode.
-- A desktop whose screen must be recorded is now closed when the recorder cannot follow it. Before, some connections went on unrecorded. That includes a desktop that offers two security types or speaks an older RFB version. A recording that stopped before its first frame now gets a `desktop.recording.write` row with outcome `failure`.
+- **A desktop with sign-in configured no longer starts on the published demo admin token.** The desktop launcher now refuses to start it until `/etc/wardyn/secret.env` is present and the `WARDYN_ADMIN_TOKEN` in force has at least 32 bytes and is not the demo token, as it already did in member mode. Set the token before you upgrade such a desktop: without it the running stack stays up on the demo token and gets no more updates.
+- A desktop whose screen must be recorded is now closed when the recorder cannot follow it. Before, some connections went on unrecorded. That includes a desktop that offers two security types or speaks an older RFB version. A recording that stopped before its first frame now gets a `desktop.recording.write` row with outcome `failure`. A recording still keeps at most 32 MiB while the session goes on; the row now says `truncated` when it was cut there.
 - A `deny`, `hold` or `approve_each` host rule now also matches its path when a character is written escaped, such as `/%24batch` for `/$batch`. Before, such a spelling could pass the rule. `allow` rules still match as written.
 - A Linux VM's shared folders and sign-in store are never mounted through a symbolic link; such a path is refused.
 - On Windows, `wardyn sync` now refuses to pull a path that looks like a short file name, such as `GIT~1`, unless the folder lists that exact name.

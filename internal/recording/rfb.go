@@ -254,6 +254,14 @@ func (r *RFBRecorder) boundary() {
 	r.dropping = r.paused || r.tainted
 }
 
+// Truncated reports whether the recording reached MaxRFBBytes: the frames after that point were not kept, and the
+// session went on.
+func (r *RFBRecorder) Truncated() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.truncated
+}
+
 // ClipboardOmitted is how many clipboard messages the recording left out so far.
 func (r *RFBRecorder) ClipboardOmitted() int {
 	r.mu.Lock()
