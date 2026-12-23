@@ -840,14 +840,18 @@ func (sy *Syncer) push(ctx context.Context, rel string, l syncFile, was os.FileI
 		return err
 	}
 	tmp := path.Join(path.Dir(dst), uploadTempPrefix+hex.EncodeToString(id[:]))
+	cut := func() { sy.State.CutUploads = append(sy.State.CutUploads, path.Join(path.Dir(rel), path.Base(tmp))) }
 	out, err := sy.Client.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 	if err != nil {
+		if Abort(ctx, err) {
+			cut() // the file may be there: only the reply was lost
+		}
 		return sy.pathFailed(ctx, rep, rel, "write in the sandbox", err)
 	}
 	placed := false
 	defer func() {
 		if !placed && sy.Client.Remove(tmp) != nil {
-			sy.State.CutUploads = append(sy.State.CutUploads, path.Join(path.Dir(rel), path.Base(tmp)))
+			cut()
 		}
 	}()
 	_ = sy.Client.Chmod(tmp, l.mode.Perm())
@@ -865,6 +869,11 @@ func (sy *Syncer) push(ctx context.Context, rel string, l syncFile, was os.FileI
 	}
 	mt := time.Unix(0, l.side.MTime)
 	_ = sy.Client.Chtimes(tmp, mt, mt)
+	// Read before the rename: read after it, an edit the agent makes at once would be recorded as the file sent.
+	sent, err := sy.Client.Stat(tmp)
+	if err != nil {
+		return sy.pathFailed(ctx, rep, rel, "stat in the sandbox", err)
+	}
 	if ok, err := sy.asWalked(ctx, rel, was, rep); !ok {
 		return err
 	}
@@ -872,11 +881,7 @@ func (sy *Syncer) push(ctx context.Context, rel string, l syncFile, was os.FileI
 		return sy.pathFailed(ctx, rep, rel, "replace in the sandbox", err)
 	}
 	placed = true
-	rfi, err := sy.Client.Stat(dst)
-	if err != nil {
-		return sy.pathFailed(ctx, rep, rel, "stat in the sandbox", err)
-	}
-	sy.State.Files[rel] = FileSeen{Local: l.side, Remote: remoteSide(rfi), Sent: true}
+	sy.State.Files[rel] = FileSeen{Local: l.side, Remote: remoteSide(sent), Sent: true}
 	rep.Pushed = append(rep.Pushed, rel)
 	return nil
 }
