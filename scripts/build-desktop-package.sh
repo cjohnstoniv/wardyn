@@ -110,11 +110,7 @@ tar --owner=0 --group=0 --numeric-owner -C "${PAYLOAD}" -czf "${TARBALL}" usr
 echo "==> ${TARBALL}"
 
 # ── .deb ───────────────────────────────────────────────────────────────────
-if ! command -v dpkg-deb >/dev/null 2>&1; then
-  echo "==> dpkg-deb absent — tarball only. Unpack it at / and run"
-  echo "    /usr/local/lib/wardyn/deploy/desktop/install.sh"
-  exit 0
-fi
+if command -v dpkg-deb >/dev/null 2>&1; then
 mkdir -p "${PAYLOAD}/DEBIAN"
 cat > "${PAYLOAD}/DEBIAN/control" <<CONTROL
 Package: ${PKG}
@@ -151,6 +147,10 @@ DEB="${OUT}/${PKG}_${VERSION}_${GOARCH_PKG}.deb"
 fakeroot dpkg-deb --build "${PAYLOAD}" "${DEB}" >/dev/null
 echo "==> ${DEB}"
 dpkg-deb --contents "${DEB}" | awk '{print $NF}' | grep -cE '^\./' | sed 's/^/    entries: /'
+else
+  echo "==> dpkg-deb absent — no .deb. To install the tarball, unpack it at / and run"
+  echo "    /usr/local/lib/wardyn/deploy/desktop/install.sh"
+fi
 
 # ── .rpm, built inside a Fedora container ──────────────────────────────────
 # rpmbuild is absent on the maintainer's host and there is no reason to install
@@ -203,7 +203,9 @@ cp -a usr %{buildroot}/
 
 %post
 # Mints age.key (per-device, never from a payload) and registers the timer.
-/usr/local/lib/wardyn/deploy/desktop/install.sh || :
+# Its status is passed on: rpm keeps the package installed and reports the failed scriptlet, and install.sh
+# leaves the converge job registered to finish an enrolment Docker was not there for.
+/usr/local/lib/wardyn/deploy/desktop/install.sh
 
 %preun
 # \$1 == 0 is an uninstall; anything else is an upgrade, where tearing the stack
@@ -221,6 +223,8 @@ fi
 * Wed Jan 01 2025 The Wardyn Authors <noreply@github.com> - ${RPMVER}-1
 - See CHANGELOG.md
 SPECEOF
+  RPM="${OUT}/${PKG}-${RPMVER}-1.${RPM_ARCH}.rpm"
+  rm -f "${RPM}"  # an earlier build's file must not pass for this one
   docker run --rm \
     -v "${TARBALL}:/src/$(basename "${TARBALL}"):ro" \
     -v "${SPEC}:/src/wardyn-desktop.spec:ro" \
@@ -234,5 +238,6 @@ SPECEOF
       rpmbuild -bb /root/rpmbuild/SPECS/wardyn-desktop.spec >/dev/null
       cp /root/rpmbuild/RPMS/*/*.rpm /out/
     " || { echo "==> rpm build failed" >&2; exit 1; }
-  echo "==> $(ls "${OUT}"/*.rpm 2>/dev/null | head -1)"
+  [ -s "${RPM}" ] || { echo "==> rpm build failed: it left no ${RPM}" >&2; exit 1; }
+  echo "==> ${RPM}"
 fi

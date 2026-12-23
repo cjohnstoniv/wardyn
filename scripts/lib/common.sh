@@ -263,6 +263,15 @@ wardyn_pick_docker_host() {
   return 0
 }
 
+# wardyn_mint_age_key IMAGE FILE — mint the secret-store key with IMAGE into FILE, 0600 before it holds the key.
+# Fails, leaving FILE alone, when IMAGE printed no key.
+wardyn_mint_age_key() {
+  local key
+  key="$(docker run --rm "$1" -gen-age-key 2>/dev/null | grep -E '^AGE-SECRET-KEY-' | head -1 || true)"
+  [ -n "${key}" ] || return 1
+  (umask 077; : >"$2") && chmod 0600 "$2" && printf '%s\n' "${key}" >"$2"
+}
+
 # env_get FILE KEY — read the last uncommented KEY= value ("" when absent).
 #
 # The `|| true` is load-bearing, not defensive noise. grep exits 1 when the key
