@@ -68,14 +68,15 @@ function Capacity({ slots }: { slots: PoolSlots }) {
   );
 }
 
-function Allowance({ allowance }: { allowance: PersonAllowance }) {
+// `otherUnit`: a unit is picked under Run in. The list's maximum is the home unit's, so the count is shown alone.
+function Allowance({ allowance, otherUnit }: { allowance: PersonAllowance; otherUnit: boolean }) {
   const includes = allowance.active === 1 ? NR_RUN.ALLOWANCE_INCLUDES_ONE : NR_RUN.ALLOWANCE_INCLUDES(allowance.active);
   return (
     <Metric>
-      {allowance.max === undefined ? (
+      {allowance.max === undefined || otherUnit ? (
         <>
           <Usage label={NR_RUN.ALLOWANCE_LABEL} ariaLabel={NR_RUN.ALLOWANCE_ARIA} used={allowance.active} valueText={NR_RUN.RUNNING_ONLY(allowance.active)} personal />
-          <Sub>{NR_RUN.NO_PERSONAL_LIMIT}</Sub>
+          <Sub>{otherUnit ? includes : NR_RUN.NO_PERSONAL_LIMIT}</Sub>
         </>
       ) : (
         <>
@@ -90,12 +91,13 @@ function Allowance({ allowance }: { allowance: PersonAllowance }) {
 export function PoolSummary({ pool, runType, allowance, unitName }: { pool: RunnerPoolCatalogueEntry; runType: RunnerPoolRunType | undefined; allowance: PersonAllowance | undefined; unitName?: string }) {
   const { slots } = pool;
   const limits = limitsFor(pool, runType);
-  const cells = limits ? limitCells(limits, allowance) : [];
+  // `unitName` is a unit picked under Run in: these limits are not its own.
+  const cells = limits && !unitName ? limitCells(limits, allowance) : [];
   return (
     <section aria-label={pool.name} className="mt-4 overflow-hidden rounded-[10px] border border-border-strong bg-surface-2">
       <div className="grid grid-cols-1 min-[521px]:grid-cols-2">
         {slots && <Capacity slots={slots} />}
-        {allowance && <Allowance allowance={allowance} />}
+        {allowance && <Allowance allowance={allowance} otherUnit={!!unitName} />}
         {slots && (
           <Metric>
             <Label>{NR_RUN.WAITING_LABEL}</Label>
@@ -109,9 +111,9 @@ export function PoolSummary({ pool, runType, allowance, unitName }: { pool: Runn
           {pool.run_types_source && <Sub>{pool.run_types_source === "pool" ? NR_RUN.SET_BY_POOL : NR_RUN.NO_RESTRICTION}</Sub>}
         </Metric>
       </div>
-      {cells.length > 0 && (
+      {(cells.length > 0 || unitName) && (
         <div>
-          <div className="flex items-baseline justify-between gap-3 border-b border-border px-4 py-[13px]">
+          <div className={cn("flex items-baseline justify-between gap-3 px-4 py-[13px]", cells.length > 0 && "border-b border-border")}>
             <span className={LABEL}>{NR_RUN.LIMITS_LABEL}</span>
             <Sub>{limitsNote(allowance, unitName)}</Sub>
           </div>

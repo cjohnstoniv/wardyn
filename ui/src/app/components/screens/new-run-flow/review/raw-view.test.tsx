@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { parse } from "yaml";
+import { NR_DOCUMENT } from "../../../wardyn/copy/new-run/document";
 import { NR_REVIEW } from "../../../wardyn/copy/new-run/review";
 import type { RunIntent } from "../draft/run-intent";
 import { RawView } from "./raw-view";
@@ -30,6 +31,12 @@ describe("Review raw views", () => {
     expect(read(shown())).toEqual(DOCUMENT);
     expect(screen.getByRole("heading", { name: NR_REVIEW.RAW_TITLE(format.toUpperCase()) })).toBeInTheDocument();
     expect(screen.getByText(NR_REVIEW.RAW_BODY)).toBeInTheDocument();
+  });
+
+  it("says which of the draft's launch choices are not in the text", () => {
+    render(<RawView intent={{ ...INTENT, machine_kind: "linux_vm", run_in: "u1" }} format="json" go={vi.fn()} />);
+    expect(JSON.parse(shown())).toEqual(DOCUMENT);
+    expect(screen.getByText(NR_DOCUMENT.NOT_WRITTEN("machine_kind, run_in"))).toBeInTheDocument();
   });
 
   it("copies exactly the text it shows", async () => {

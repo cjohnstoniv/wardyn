@@ -9,7 +9,7 @@
 // Review and the Name dialog say why it is held (startHeldText), and the dialog holds Launch until the person
 // chooses Run now.
 
-import { dayText, firstRepeatStart, repeatProblem, startProblem, weekdayName, zoneWeekday, type StartChoice, type StartProblem } from "../../../../lib/schedule";
+import { firstRepeatStart, firstStartText, repeatProblem, startProblem, weekdayName, zoneWeekday, type StartChoice, type StartProblem } from "../../../../lib/schedule";
 import { SCHEDULE_REFUSAL } from "../../../../lib/schedule-refusals";
 import { NR_RUN } from "../../../wardyn/copy/new-run/run";
 import { RUN_SCHEDULE } from "../../../wardyn/copy/run-schedules";
@@ -42,7 +42,7 @@ export function repeatLine(choice: StartChoice, now: number, serverFirst?: numbe
   const first = choice.repeat ? firstRepeatStart(choice, now) : null;
   if (!choice.repeat || first === null) return null;
   const shown = choice.repeat === "weekly" && serverFirst !== undefined ? serverFirst : first;
-  const date = shown === first ? dayText(first, choice.zone) : undefined;
+  const date = shown === first ? firstStartText(first, choice.time, choice.zone) : undefined;
   return RUN_SCHEDULE.REPEATS(choice.repeat, choice.time, weekdayName(zoneWeekday(shown, choice.zone)), choice.zone, date);
 }
 

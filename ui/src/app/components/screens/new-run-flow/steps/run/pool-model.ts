@@ -84,7 +84,8 @@ export function ledeOf(list: RunnerPoolList | undefined): string {
 
 /** Who bounds the limits: a named profile, an unnamed organisation, or nobody but the server (C3). */
 export function limitsNote(allowance: PersonAllowance | undefined, unitName?: string): string {
-  if (unitName) return NR_RUN.LIMITS_NOTE(unitName);
+  // The pool list carries the home unit's limits only, so another unit's are not claimed.
+  if (unitName) return NR_RUN.LIMITS_AT_LAUNCH(unitName);
   if (!allowance) return NR_RUN.LIMITS_NOTE_UNGOVERNED;
   return allowance.unit_name ? NR_RUN.LIMITS_NOTE(allowance.unit_name) : NR_RUN.LIMITS_NOTE_ORG;
 }

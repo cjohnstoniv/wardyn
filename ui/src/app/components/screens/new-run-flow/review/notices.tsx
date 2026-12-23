@@ -95,7 +95,11 @@ function askablePolicy(ctx: WarningContext | undefined): PolicyRef | undefined {
 
 export function Notices({ poolName, slots, applied, askedByYou, warnings, warningContext, diskCut, wallsLeftOut, ungoverned }: NoticesProps) {
   const bypass = ungovernedText(ungoverned);
-  const full = slots?.verdict === "waits" && slots.max !== undefined && !!poolName;
+  // A pool can make a run wait with slots free: others are queued ahead, or every runner in it is at its own limit.
+  const waits =
+    slots?.verdict !== "waits" || slots.max === undefined || !poolName ? undefined
+      : slots.used >= slots.max ? RUN_WAIT.AT_CAPACITY(poolName, slots.max)
+        : slots.waiting > 0 ? NR_REVIEW.QUEUE_AHEAD(poolName) : RUN_WAIT.RUNNERS_AT_CAPACITY(poolName);
   const found = applied
     ? [narrowing(applied.cpu_millis, poolName), narrowing(applied.memory_mib, poolName)].filter((n): n is Narrowing => n !== undefined)
     : [];
@@ -105,13 +109,13 @@ export function Notices({ poolName, slots, applied, askedByYou, warnings, warnin
     .map((w, index) => ({ w, policy: askablePolicy(warningContext?.find((c) => c.warning_index === index)) }))
     .filter(({ w }) => w !== RESOURCES_CAPPED || (distinct.length === 0 || diskCut || !!applied?.pids_limit?.capped))
     .filter(({ w }) => { const knob = wallsHostKnob(w); return !(knob && wallsLeftOut?.includes(knob)); });
-  if (!full && distinct.length === 0 && server.length === 0 && !bypass) return null;
+  if (!waits && distinct.length === 0 && server.length === 0 && !bypass) return null;
   return (
     <div className="flex flex-col gap-3">
       {bypass && <Notice tone="info">{bypass}</Notice>}
-      {full && slots && poolName && (
+      {waits && (
         <Notice tone="info" live>
-          {RUN_WAIT.AT_CAPACITY(poolName, slots.max ?? 0)}
+          {waits}
         </Notice>
       )}
       {distinct.map((n) => applied && (

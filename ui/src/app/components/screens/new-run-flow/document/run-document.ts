@@ -7,9 +7,12 @@
 // server's diagnostics placed on lines.
 import { isMap, isScalar, isSeq, LineCounter, parseDocument, type Pair, type YAMLMap } from "yaml";
 import { runDocumentErrorText, RUN_END_CONFLICT_REASON } from "../../../../lib/run-document-canon";
+import { TEMPLATE_REQUEST_FIELDS } from "../../../../lib/template-fields";
 import { TEMPLATE_API_VERSION, RUN_DOCUMENT_KIND, type TemplateDiagnostic } from "../../../../lib/types/templates";
 import { toYaml } from "../../../wardyn/yaml-block";
 import type { DocDiagnostic, RunIntent } from "../draft/run-intent";
+import { withoutTask } from "../lenses/lens-keys";
+import { mayKeepRunning, serviceWire } from "../lenses/service-lens";
 
 export type DocumentFormat = "yaml" | "json";
 
@@ -17,9 +20,40 @@ export type DocumentFormat = "yaml" | "json";
 export const MAX_DOCUMENT_BYTES = 1 << 20;
 export const tooLarge = (text: string): boolean => new TextEncoder().encode(text).length > MAX_DOCUMENT_BYTES;
 
+/** The fields the server refuses in any document (the registry's excluded rows): chosen at each launch, or retired. */
+const NOT_IN_A_DOCUMENT = new Set(TEMPLATE_REQUEST_FIELDS.filter((r) => r.excluded).map((r) => r.name));
+
+/**
+ * The draft's intent as a document may hold it, and `launchOnly`: what the draft holds that no document can, which
+ * stays with the draft. A service is written as a launch sends it; the editor alone keeps its inactive values.
+ */
+export function documentIntent(intent: RunIntent): { intent: RunIntent; launchOnly: RunIntent } {
+  const held: Record<string, unknown> = {};
+  const launchOnly: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(intent)) if (value !== undefined) (NOT_IN_A_DOCUMENT.has(key) ? launchOnly : held)[key] = value;
+  if (intent.service) {
+    if (mayKeepRunning(intent)) held.service = serviceWire(intent.service);
+    else delete held.service;
+  }
+  return { intent: held as RunIntent, launchOnly: launchOnly as RunIntent };
+}
+
+/**
+ * A template's intent: a document's with no agent's own task, which a template never keeps. The server holds every
+ * other agent of a background agent task to a task, so such a run keeps its own agent alone. `left` says what went.
+ */
+export function templateIntent(intent: RunIntent): { intent: RunIntent; left?: "agents" | "tasks" } {
+  const doc = documentIntent(intent).intent;
+  const tools = doc.tools ?? [];
+  const own = doc.experience === "background" && doc.workload?.kind === "agent_task" ? doc.workload.agent : undefined;
+  const kept = tools.some((t) => t.kind === "harness" && t.id === own) ? tools.filter((t) => t.kind !== "harness" || t.id === own) : tools;
+  const left = kept.length < tools.length ? "agents" : tools.some((t) => t.task !== undefined) ? "tasks" : undefined;
+  return left ? { intent: { ...doc, tools: kept.map(withoutTask) }, left } : { intent: doc };
+}
+
 /** The draft's intent as a kind Run document, in the chosen format. */
 export function runDocumentText(intent: RunIntent, format: DocumentFormat): string {
-  const doc = { api_version: TEMPLATE_API_VERSION, kind: RUN_DOCUMENT_KIND, intent };
+  const doc = { api_version: TEMPLATE_API_VERSION, kind: RUN_DOCUMENT_KIND, intent: documentIntent(intent).intent };
   return format === "json" ? JSON.stringify(doc, null, 2) : `${toYaml(doc)}\n`;
 }
 
