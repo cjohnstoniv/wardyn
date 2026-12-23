@@ -878,7 +878,7 @@ offer_claude_image() {
   # 0600 like the rest of the install's writes to .env.
   if [ "${cur}" != "${CLAUDE_LOCAL_IMAGE}" ]; then
     envtmp=$(mktemp .env.XXXXXX) || { echo "  Built, but could not write ${HOME_DIR}/.env. Pin it by hand: ${docs}"; return 0; }
-    if sed "/^WARDYN_AGENT_IMAGES=/s|\"claude-code\"[[:space:]]*:[[:space:]]*\"[^\"]*\"|\"claude-code\":\"${CLAUDE_LOCAL_IMAGE}\"|" .env > "${envtmp}" \
+    if sed "/$(env_re WARDYN_AGENT_IMAGES)/s|\"claude-code\"[[:space:]]*:[[:space:]]*\"[^\"]*\"|\"claude-code\":\"${CLAUDE_LOCAL_IMAGE}\"|" .env > "${envtmp}" \
        && mv "${envtmp}" .env; then
       :
     else

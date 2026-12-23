@@ -66,7 +66,7 @@ uninstall() {
           || die "systemctl --user disable --now $UNIT failed, so the service may still be running. Nothing was removed. Check: systemctl --user status $UNIT"
       fi
       # Setup puts the unit where the user manager looks, which can be a custom XDG_CONFIG_HOME.
-      rm -f "$HOME/.config/systemd/user/$UNIT" "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$UNIT" "$HOME/.config/wardyn/runnerd.env" "$config"
+      rm -f "$HOME/.config/systemd/user/$UNIT" "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$UNIT" "$HOME/.config/wardyn/runnerd.env" "$config" "$(dirname "$config")/runner-setup.json"
       systemctl --user daemon-reload 2>/dev/null || true
       # A proxy credential file and a unit drop-in are the person's own and stay; say so, since one holds a credential.
       for f in "$(dirname "$config")/runnerd-proxy.env" "$HOME/.config/systemd/user/$UNIT.d" "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$UNIT.d"; do
@@ -95,7 +95,7 @@ uninstall() {
         [ "$ticks" -gt 0 ] || die "$LABEL is still loaded after launchctl bootout, so it may still be running. Nothing was removed. Check: launchctl print $domain/$LABEL"
         sleep 0.2
       done
-      rm -f "$HOME/Library/LaunchAgents/$LABEL.plist" "$data_dir/runnerd.json"
+      rm -f "$HOME/Library/LaunchAgents/$LABEL.plist" "$data_dir/runnerd.json" "$data_dir/runner-setup.json"
       # The package's own agent is a different label under /Library, which this person cannot remove. It starts the
       # runner again at login while the kept identity and the profile's OrgURL are there.
       managed="${WARDYN_MANAGED_AGENT_PLIST:-/Library/LaunchAgents/$LABEL.managed.plist}"

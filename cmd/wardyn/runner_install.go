@@ -97,7 +97,7 @@ func runnerInstallCmd(client clientFn, sess *sessionState) *cobra.Command {
 }
 
 // runnerUpgradeCmd is `wardyn runner upgrade` (#3312).
-func runnerUpgradeCmd() *cobra.Command {
+func runnerUpgradeCmd(client clientFn) *cobra.Command {
 	var version, base string
 	cmd := &cobra.Command{
 		Use:   "upgrade",
@@ -108,19 +108,20 @@ func runnerUpgradeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			dir, err := cliprofile.Dir()
+			pending, err := pendingSetup(cmd.Context(), client)
 			if err != nil {
 				return err
 			}
-			if pending, err := cliprofile.ReadPendingSetup(dir); err != nil {
-				return err
-			} else if pending != nil {
-				return errors.New(errUpgradeUnfinished)
-			}
 			if local, err := findRunnerIdentity(); err != nil {
 				return err
+			} else if pending != nil && (local.dir == "" || !runnerServiceInstalled()) {
+				return errors.New(errUpgradeUnfinished)
 			} else if local.dir == "" || !fileExists(installedRunnerd()) || runnerSetupStopped() {
 				return errors.New(errUpgradeNotInstalled)
+			}
+			if pending != nil {
+				// Not refused: what is left may be a claim that no install can finish, and the runner still needs upgrades.
+				fmt.Fprintln(cmd.ErrOrStderr(), copyUpgradeUnfinished)
 			}
 			return runRunnerUpgrade(cmd, v, base)
 		},

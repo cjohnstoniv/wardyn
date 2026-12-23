@@ -89,14 +89,36 @@ func runnerSetupCmd(client clientFn, sess *sessionState) *cobra.Command {
 	return cmd
 }
 
+// pendingSetup is this computer's unfinished setup, or nil when there is none. One with only the connection left
+// is finished, and its record removed, once the organisation shows the runner claimed and connected: it may have
+// connected, or been claimed in the console, after the setup stopped waiting.
+func pendingSetup(ctx context.Context, client clientFn) (*cliprofile.PendingSetup, error) {
+	dir, err := cliprofile.Dir()
+	if err != nil {
+		return nil, err
+	}
+	p, err := cliprofile.ReadPendingSetup(dir)
+	if err != nil || p == nil || p.Pool != "" || !runnerServiceInstalled() {
+		return p, err
+	}
+	local, err := findRunnerIdentity()
+	if err != nil {
+		return nil, err
+	}
+	c := client()
+	if org, err := cliprofile.Normalize(c.BaseURL); err != nil || org != p.Org || c.Token == "" || local.dir == "" {
+		return p, nil
+	}
+	if v, err := c.GetMyRunner(ctx, local.id.RunnerID); err != nil || v.State != types.RunnerClaimed || !v.Online {
+		return p, nil
+	}
+	return nil, cliprofile.ClearPendingSetup(dir)
+}
+
 // resumeSetup reports whether an earlier setup of this computer did not finish, and gives f the pool and the
 // default that one was asked for where cmd's flags do not say. Those of another organisation are not used.
 func resumeSetup(cmd *cobra.Command, client clientFn, f *runnerSetupFlags) (bool, error) {
-	dir, err := cliprofile.Dir()
-	if err != nil {
-		return false, err
-	}
-	p, err := cliprofile.ReadPendingSetup(dir)
+	p, err := pendingSetup(cmd.Context(), client)
 	if err != nil || p == nil {
 		return false, err
 	}

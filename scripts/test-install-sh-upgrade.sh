@@ -91,7 +91,7 @@ t="T10f upgrade reads and replaces keys written after export, with spaces or wit
 d="${WORK}/t10f"; upgrade_fixture "${d}" 'export WARDYN_UP_PORT="8097"' 'export WARDYN_SSH_ADVERTISE=127.0.0.1:2299' 'WARDYN_SSH_LISTEN = ' \
   'export WARDYN_WARDYND_IMAGE=ghcr.io/cjohnstoniv/wardynd:0.6.5' 'WARDYN_PROXY_IMAGE: ghcr.io/cjohnstoniv/wardyn-proxy:0.6.5' \
   "export WARDYN_AGENT_IMAGES='{\"custom\":\"local/tool:1\",\"codex-cli\":\"ghcr.io/cjohnstoniv/agent-codex-cli:0.6.5\"}'"
-if run_install "${d}/bin" "${d}/home"; then
+if run_install "${d}/bin" "${d}/home" WARDYN_BUILD_CLAUDE_IMAGE=yes; then
   env="${d}/home/.wardyn/.env"; bad=""
   for k in WARDYND_IMAGE PROXY_IMAGE AGENT_IMAGES SSH_ADVERTISE SSH_LISTEN UP_PORT; do
     [ "$(grep -c "WARDYN_${k}" "${env}")" = 1 ] || bad="${bad} WARDYN_${k}"
@@ -101,6 +101,8 @@ if run_install "${d}/bin" "${d}/home"; then
     fail "${t}" "the image pins were not bumped in place: $(grep _IMAGE= "${env}" | tr '\n' ' ')"
   elif ! grep 'export WARDYN_AGENT_IMAGES=' "${env}" | grep '"custom":"local/tool:1"' | grep -q 'agent-codex-cli:0.6.6'; then
     fail "${t}" "the image map was not merged: $(grep AGENT_IMAGES "${env}")"
+  elif ! grep 'export WARDYN_AGENT_IMAGES=' "${env}" | grep -q '"claude-code":"wardyn/agent-claude-code:local"'; then
+    fail "${t}" "the Claude image it built was not pinned: $(grep AGENT_IMAGES "${env}")"
   elif ! grep -q '127.0.0.1:8097' "${d}/home/install.out"; then fail "${t}" "the banner does not name the exported, quoted port"
   else pass "${t}"; fi
 else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi

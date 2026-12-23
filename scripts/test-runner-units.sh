@@ -109,13 +109,13 @@ stub uname 'echo Linux'
 H="$WORK/home-linux"
 mkdir -p "$H/.config/systemd/user/wardyn-runnerd.service.d" "$H/.config/wardyn/runner" "$H/.local/share/wardyn/bin"
 : >"$H/.config/wardyn/runnerd-proxy.env"
-: >"$H/.config/systemd/user/wardyn-runnerd.service"; : >"$H/.config/wardyn/runnerd.env"; : >"$H/.config/wardyn/runnerd.json"
+: >"$H/.config/systemd/user/wardyn-runnerd.service"; : >"$H/.config/wardyn/runnerd.env"; : >"$H/.config/wardyn/runnerd.json"; : >"$H/.config/wardyn/runner-setup.json"
 : >"$H/.local/share/wardyn/bin/wardyn-runnerd"; : >"$H/.config/wardyn/runner/runner.json"
 : >"$H/.local/share/wardyn/bin/wardyn"; : >"$H/.config/wardyn/cli.json"
 : >"$H/.local/share/wardyn/bin/wardyn-runnerd.previous"
 run_install linux --uninstall
 [ "$RC" -eq 0 ] || fail "Linux uninstall failed (rc=$RC): $OUT"
-for gone in .config/systemd/user/wardyn-runnerd.service .config/wardyn/runnerd.env .config/wardyn/runnerd.json .local/share/wardyn/bin/wardyn-runnerd .local/share/wardyn/bin/wardyn-runnerd.previous; do
+for gone in .config/systemd/user/wardyn-runnerd.service .config/wardyn/runnerd.env .config/wardyn/runnerd.json .config/wardyn/runner-setup.json .local/share/wardyn/bin/wardyn-runnerd .local/share/wardyn/bin/wardyn-runnerd.previous; do
   [ ! -e "$H/$gone" ] || fail "uninstall left $gone"
 done
 [ -e "$H/.config/wardyn/runner/runner.json" ] || fail "uninstall removed the runner identity"
@@ -198,7 +198,7 @@ stub systemctl 'echo "systemctl $*" >>"$STUB_LOG"'
 stub uname 'echo Darwin'
 M="$WORK/home-mac"
 mkdir -p "$M/Library/LaunchAgents" "$M/Library/Application Support/wardyn/bin"
-: >"$M/Library/LaunchAgents/com.wardyn.runnerd.plist"; : >"$M/Library/Application Support/wardyn/runnerd.json"; : >"$M/Library/Application Support/wardyn/bin/wardyn-runnerd"
+: >"$M/Library/LaunchAgents/com.wardyn.runnerd.plist"; : >"$M/Library/Application Support/wardyn/runnerd.json"; : >"$M/Library/Application Support/wardyn/runner-setup.json"; : >"$M/Library/Application Support/wardyn/bin/wardyn-runnerd"
 : >"$M/Library/Application Support/wardyn/bin/wardyn"; : >"$M/Library/Application Support/wardyn/cli.json"
 : >"$M/Library/Application Support/wardyn/bin/wardyn-runnerd.previous"
 # launchd answers 113 for a label it does not know; the default stub answers 0 to everything, which is a job that never unloads.
@@ -206,7 +206,7 @@ stub launchctl 'echo "launchctl $*" >>"$STUB_LOG"; case "$1 $2" in "print gui/"*
 : >"$WORK/managed-agent.plist"
 WARDYN_MANAGED_AGENT_PLIST="$WORK/managed-agent.plist" run_install mac --uninstall
 grep -qF "$WORK/managed-agent.plist) is still installed" <<<"$OUT" || fail "macOS uninstall did not say the package's managed agent is still installed: $OUT"
-[ "$RC" -eq 0 ] && [ ! -e "$M/Library/LaunchAgents/com.wardyn.runnerd.plist" ] && [ ! -e "$M/Library/Application Support/wardyn/bin/wardyn-runnerd" ] && [ ! -e "$M/Library/Application Support/wardyn/bin/wardyn-runnerd.previous" ] && [ ! -e "$M/Library/Application Support/wardyn/runnerd.json" ] || fail "macOS uninstall left the agent, binary, rollback copy or runnerd.json (rc=$RC): $OUT"
+[ "$RC" -eq 0 ] && [ ! -e "$M/Library/LaunchAgents/com.wardyn.runnerd.plist" ] && [ ! -e "$M/Library/Application Support/wardyn/bin/wardyn-runnerd" ] && [ ! -e "$M/Library/Application Support/wardyn/bin/wardyn-runnerd.previous" ] && [ ! -e "$M/Library/Application Support/wardyn/runnerd.json" ] && [ ! -e "$M/Library/Application Support/wardyn/runner-setup.json" ] || fail "macOS uninstall left the agent, binary, rollback copy, runnerd.json or runner-setup.json (rc=$RC): $OUT"
 [ -e "$M/Library/Application Support/wardyn/bin/wardyn" ] && [ -e "$M/Library/Application Support/wardyn/cli.json" ] || fail "macOS uninstall removed the person's wardyn CLI or cli.json"
 
 # macOS: nothing is removed unless launchd says the job is gone. Each case seeds its own home and checks it.

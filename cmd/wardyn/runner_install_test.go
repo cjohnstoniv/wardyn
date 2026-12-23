@@ -561,8 +561,15 @@ func TestRunnerInstallFinishesWithWhatItWasAskedFor(t *testing.T) {
 }
 
 // An install whose runner did not connect is not finished: each retry waits for the connection again, and does
-// not set the default again over one chosen in between.
+// not set the default again over one chosen in between. A runner that connected since has finished it, so the next
+// install or upgrade sets nothing up again.
 func TestRunnerInstallRetryWaitsForTheConnection(t *testing.T) {
+	for _, next := range []string{"install", "upgrade"} {
+		t.Run("then "+next, func(t *testing.T) { testInstallRetryWaits(t, next) })
+	}
+}
+
+func testInstallRetryWaits(t *testing.T, next string) {
 	r := newInstallRig(t)
 	bin := r.fakeRunner("0.10.1", true)
 	r.installed(bin)
@@ -576,8 +583,12 @@ func TestRunnerInstallRetryWaitsForTheConnection(t *testing.T) {
 		}
 	}
 	r.online = true
-	if out, err := r.cli(install...); err != nil {
-		t.Fatalf("install with the runner online: %v\n%s", err, out)
+	out, err := r.cli(append([]string{next}, install[1:]...)...)
+	if err != nil || !strings.Contains(out, fmt.Sprintf(copyUpgradeCurrent, "0.10.1")) || strings.Contains(out, copyUpgradeUnfinished) {
+		t.Fatalf("%s with the runner online: %v\n%s", next, err, out)
+	}
+	if calls := strings.Count(r.record("calls"), "setup --org"); calls != 2 {
+		t.Errorf("wardyn-runnerd setup ran %d times, want one for each install that failed", calls)
 	}
 	defaults := 0
 	for _, q := range pools.reqs {
@@ -594,6 +605,28 @@ func TestRunnerInstallRetryWaitsForTheConnection(t *testing.T) {
 	}
 	if p, err := cliprofile.ReadPendingSetup(dir); err != nil || p != nil {
 		t.Errorf("after the runner connected the setup is still unfinished: %+v, %v", p, err)
+	}
+}
+
+// A claim no install can finish leaves upgrade working, and says what is unfinished; install still fails.
+func TestRunnerUpgradeWorksWhileTheClaimIsRefused(t *testing.T) {
+	r := newInstallRig(t)
+	bin, next := r.fakeRunner("0.10.1", true), r.fakeRunner("0.10.2", true)
+	r.installed(bin)
+	r.publish("0.10.1", bin, releaseSigner("0.10.1"), nil)
+	r.publish("0.10.2", next, releaseSigner("0.10.2"), nil)
+	r.claimStatus = http.StatusForbidden
+	install := []string{"install", "--url", r.srv.URL, "--token", "wdn_personal", "--version", "0.10.1"}
+	if out, err := r.cli(install...); err == nil || !strings.Contains(err.Error(), "cannot be claimed") {
+		t.Fatalf("an install whose claim is refused: err = %v\n%s", err, out)
+	}
+	out, err := r.cli("upgrade", "--version", "0.10.2")
+	if err != nil || !r.installedIs(next) || !strings.Contains(out, copyUpgradeUnfinished) {
+		t.Fatalf("upgrade: %v\n%s", err, out)
+	}
+	install[len(install)-1] = "0.10.2"
+	if out, err := r.cli(install...); err == nil || !strings.Contains(err.Error(), "cannot be claimed") {
+		t.Fatalf("the install again: err = %v\n%s", err, out)
 	}
 }
 
