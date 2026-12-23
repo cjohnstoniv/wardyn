@@ -17,7 +17,7 @@ import (
 const pendingName = "runner-setup.json"
 
 // PendingSetup is a `wardyn runner setup` or `install` that has started on this computer and not finished:
-// what it was asked for, so that a later one can finish it. It holds no secret.
+// what of the things it was asked for is still to do, so that a later one can finish it. It holds no secret.
 type PendingSetup struct {
 	Org     string `json:"org"` // as Normalize writes it
 	Pool    string `json:"pool,omitempty"`

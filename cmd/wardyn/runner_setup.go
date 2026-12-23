@@ -109,7 +109,10 @@ func resumeSetup(cmd *cobra.Command, client clientFn, f *runnerSetupFlags) (bool
 	if !cmd.Flags().Changed("default") {
 		f.makeDefault = p.Default && f.pool != ""
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), copySetupResumed+"\n", f.pool, f.makeDefault)
+	fmt.Fprintln(cmd.OutOrStdout(), copySetupResumed)
+	if f.pool != "" {
+		fmt.Fprintf(cmd.OutOrStdout(), copySetupResumedPool+"\n", f.pool, f.makeDefault)
+	}
 	return true, nil
 }
 
@@ -186,7 +189,7 @@ func runRunnerSetup(cmd *cobra.Command, c *sdk.Client, f runnerSetupFlags, renew
 		token, expires = minted.Token, minted.ExpiresAt
 		fmt.Fprintf(out, copySetupMinted+"\n", expires.Local().Format(time.RFC1123))
 	}
-	// From here until the claim and the pool are done, a run that stops is one to finish, not to upgrade.
+	// From here until the runner is connected, a run that stops is one to finish, not to upgrade.
 	profile, err := cliprofile.Dir()
 	if err != nil {
 		return err
@@ -214,15 +217,19 @@ func runRunnerSetup(cmd *cobra.Command, c *sdk.Client, f runnerSetupFlags, renew
 		return err
 	}
 	if f.pool != "" {
-		if err := claimIntoPool(cmd, c, id, f.pool, f.makeDefault); err != nil {
+		if err := claimIntoPool(cmd, c, id, f.pool, f.makeDefault, true); err != nil {
+			return err
+		}
+		// Only the connection is left: a retry must not set this default again over one chosen since.
+		if err := cliprofile.WritePendingSetup(profile, cliprofile.PendingSetup{Org: org}); err != nil {
 			return err
 		}
 	}
-	if err := cliprofile.ClearPendingSetup(profile); err != nil {
+	// Step 7: wait for My runners to show it connected.
+	if err := waitConnected(ctx, c, out, id, local.dir, org, oldVersion); err != nil {
 		return err
 	}
-	// Step 7: wait for My runners to show it connected.
-	return waitConnected(ctx, c, out, id, local.dir, org, oldVersion)
+	return cliprofile.ClearPendingSetup(profile)
 }
 
 // claimForSetup claims the runner unless its owner already has; registered is whether its identity is from

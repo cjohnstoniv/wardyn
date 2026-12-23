@@ -502,15 +502,10 @@ func TestRunnerInstallFinishesASetupThatStopped(t *testing.T) {
 	}
 }
 
-// An install that stopped after wardyn-runnerd setup began is finished by the next one with the pool and default
-// it was asked for, also when the inventory cannot be read and when the files left look like --no-service.
-func TestRunnerInstallFinishesWithWhatItWasAskedFor(t *testing.T) {
-	r := newInstallRig(t)
-	bin := r.fakeRunner("0.10.1", true)
-	r.installed(bin)
-	r.publish("0.10.1", bin, releaseSigner("0.10.1"), nil)
+// laptopPool gives the organisation the person's user pool Laptop, and returns the routes for a test to change.
+func (r *installRig) laptopPool() (uuid.UUID, poolRoutes, map[string]any) {
 	pool := uuid.New()
-	pools := newPoolRoutes(t, map[string]any{
+	routes := map[string]any{
 		"GET /api/v1/me/runner-pools": sdk.RunnerPoolList{Pools: []sdk.RunnerPoolCatalogueEntry{
 			{RunnerPoolChoice: sdk.RunnerPoolChoice{ID: pool, Name: "Laptop", Scope: sdk.RunnerPoolUser}}}},
 		"GET /api/v1/runner-pools/" + pool.String():                                        sdk.RunnerPool{ID: pool, Name: "Laptop", Scope: sdk.RunnerPoolUser},
@@ -519,8 +514,20 @@ func TestRunnerInstallFinishesWithWhatItWasAskedFor(t *testing.T) {
 		"PUT /api/v1/me/runner-pools/" + pool.String() + "/runners/" + r.runnerID.String(): sdk.RunnerPoolMember{PoolID: pool},
 		"GET /api/v1/me/runner-pool-defaults":                                              sdk.RunnerPoolDefaults{},
 		"PUT /api/v1/me/runner-pool-defaults":                                              sdk.RunnerPoolDefaults{},
-	})
+	}
+	pools := newPoolRoutes(r.t, routes)
 	r.fallback = pools.Config.Handler
+	return pool, pools, routes
+}
+
+// An install that stopped after wardyn-runnerd setup began is finished by the next one with the pool and default
+// it was asked for, also when the inventory cannot be read and when the files left look like --no-service.
+func TestRunnerInstallFinishesWithWhatItWasAskedFor(t *testing.T) {
+	r := newInstallRig(t)
+	bin := r.fakeRunner("0.10.1", true)
+	r.installed(bin)
+	r.publish("0.10.1", bin, releaseSigner("0.10.1"), nil)
+	pool, pools, _ := r.laptopPool()
 	install := []string{"install", "--url", r.srv.URL, "--token", "wdn_personal", "--version", "0.10.1"}
 
 	r.claimStatus = http.StatusForbidden
@@ -550,6 +557,67 @@ func TestRunnerInstallFinishesWithWhatItWasAskedFor(t *testing.T) {
 	}
 	if out, err := r.cli(install...); err != nil || !strings.Contains(out, fmt.Sprintf(copyUpgradeCurrent, "0.10.1")) {
 		t.Fatalf("an install after the finished one: %v\n%s", err, out)
+	}
+}
+
+// An install whose runner did not connect is not finished: each retry waits for the connection again, and does
+// not set the default again over one chosen in between.
+func TestRunnerInstallRetryWaitsForTheConnection(t *testing.T) {
+	r := newInstallRig(t)
+	bin := r.fakeRunner("0.10.1", true)
+	r.installed(bin)
+	r.publish("0.10.1", bin, releaseSigner("0.10.1"), nil)
+	_, pools, _ := r.laptopPool()
+	r.online = false
+	install := []string{"install", "--url", r.srv.URL, "--token", "wdn_personal", "--version", "0.10.1"}
+	for _, args := range [][]string{append(install, "--pool", "Laptop", "--default"), install} {
+		if out, err := r.cli(args...); err == nil || !strings.Contains(err.Error(), fmt.Sprintf(errSetupNotConnected, setupConnectWait)) || !r.claimed {
+			t.Fatalf("install with the runner offline: err = %v, claimed %v\n%s", err, r.claimed, out)
+		}
+	}
+	r.online = true
+	if out, err := r.cli(install...); err != nil {
+		t.Fatalf("install with the runner online: %v\n%s", err, out)
+	}
+	defaults := 0
+	for _, q := range pools.reqs {
+		if q.method == http.MethodPut && q.path == "/api/v1/me/runner-pool-defaults" {
+			defaults++
+		}
+	}
+	if defaults != 1 || r.mints != 0 {
+		t.Errorf("the default was set %d times and %d tokens minted, want 1 and 0", defaults, r.mints)
+	}
+	dir, err := cliprofile.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := cliprofile.ReadPendingSetup(dir); err != nil || p != nil {
+		t.Errorf("after the runner connected the setup is still unfinished: %+v, %v", p, err)
+	}
+}
+
+// When the default fails during an install, the error's way out is the install again, and after it upgrade works.
+func TestRunnerInstallDefaultFailureIsFinishedByInstall(t *testing.T) {
+	r := newInstallRig(t)
+	bin := r.fakeRunner("0.10.1", true)
+	r.installed(bin)
+	r.publish("0.10.1", bin, releaseSigner("0.10.1"), nil)
+	_, _, routes := r.laptopPool()
+	const put = "PUT /api/v1/me/runner-pool-defaults"
+	works := routes[put]
+	routes[put] = poolRefusal{"not now"}
+	install := []string{"install", "--url", r.srv.URL, "--token", "wdn_personal", "--version", "0.10.1", "--pool", "Laptop", "--default"}
+	if out, err := r.cli(install...); err == nil || !strings.Contains(err.Error(), "making that pool your default failed") ||
+		!strings.Contains(err.Error(), "run this command again to finish") || strings.Contains(err.Error(), "pool default set") {
+		t.Fatalf("a default that failed: err = %v\n%s", err, out)
+	}
+	routes[put] = works
+	if out, err := r.cli(install...); err != nil {
+		t.Fatalf("the install again: %v\n%s", err, out)
+	}
+	if out, err := r.cli("upgrade", "--version", "0.10.1"); err != nil || !strings.Contains(out, fmt.Sprintf(copyUpgradeCurrent, "0.10.1")) {
+		t.Fatalf("upgrade after it: %v\n%s", err, out)
 	}
 }
 

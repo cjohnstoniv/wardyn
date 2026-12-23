@@ -41,7 +41,7 @@ func runnerCmd(client clientFn, sess *sessionState) *cobra.Command {
 		if pool == "" {
 			return nil
 		}
-		return claimIntoPool(cmd, c, registered.RunnerID, pool, makeDefault)
+		return claimIntoPool(cmd, c, registered.RunnerID, pool, makeDefault, false)
 	}}
 	claim.Flags().StringVar(&stateDir, "state-dir", "", "private runner state directory")
 	claim.Flags().StringVar(&pool, "pool", "", "also put the runner in your user pool of this name (an id or a name), made if you have none by it")

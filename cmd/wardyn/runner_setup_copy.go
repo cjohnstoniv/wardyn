@@ -7,14 +7,15 @@ package main
 // is one edit. Errors carry no "wardyn: " prefix; main adds it.
 const (
 	// Progress, in step order.
-	copySetupRunnerd    = "Using wardyn-runnerd from %s (SHA-256 %s, the one this CLI pins)." // source, hash
-	copySetupPackage    = "Using the installed package's wardyn-runnerd, %s."                 // resolved path
-	copySetupRegistered = "This computer is already registered with %s, so no registration token was minted."
-	copySetupMinted     = "Minted a single-use registration token for this computer (it expires %s); it goes to wardyn-runnerd over a pipe and is never written down." // local time
-	copySetupResumed    = "An earlier setup of this computer did not finish: finishing it (pool %q, make it your default: %t)."
-	copySetupClaimed    = "Claimed runner %s with fingerprint %s."
-	copySetupWaiting    = "Waiting up to %s for the runner to connect."
-	copySetupConnected  = "Runner %s is connected."
+	copySetupRunnerd     = "Using wardyn-runnerd from %s (SHA-256 %s, the one this CLI pins)." // source, hash
+	copySetupPackage     = "Using the installed package's wardyn-runnerd, %s."                 // resolved path
+	copySetupRegistered  = "This computer is already registered with %s, so no registration token was minted."
+	copySetupMinted      = "Minted a single-use registration token for this computer (it expires %s); it goes to wardyn-runnerd over a pipe and is never written down." // local time
+	copySetupResumed     = "An earlier setup of this computer did not finish: finishing it."
+	copySetupResumedPool = "The runner goes into pool %q (make it your default: %t)."
+	copySetupClaimed     = "Claimed runner %s with fingerprint %s."
+	copySetupWaiting     = "Waiting up to %s for the runner to connect."
+	copySetupConnected   = "Runner %s is connected."
 	// The step-up line printed under the server's own self_host_runner refusal.
 	copySetupStepUp = "If you are a Wardyn admin: run `wardyn login --admin` (1 hour), then this command again."
 	// The restore line (design ATTACH 11.4 Upgrade); copySetupOldVersion stands in when the old version is not known.
