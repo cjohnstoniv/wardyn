@@ -225,6 +225,31 @@ describe("Launched: a scheduled run", () => {
   });
 });
 
+// Its time has passed and the pool is full: the wait reason is the pool's, but it is still a scheduled run.
+describe("Launched: a due scheduled run waiting for room", () => {
+  const due = () =>
+    run({ state: "QUEUED", queue: queue({ reason: "at_capacity", start_at: new Date(Date.now() - HOUR).toISOString(), time_zone: "UTC" }) });
+
+  it("cancels only while it has not started, even when a slot opens under the confirm", async () => {
+    vi.useFakeTimers();
+    getRun.mockResolvedValueOnce(due()).mockResolvedValue(run({ state: "RUNNING" }));
+    open();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    fireEvent.click(screen.getByRole("button", { name: NR_LAUNCH.CANCEL_RUN }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4100);
+    });
+    const confirm = screen.getByRole("alertdialog", { name: "Cancel nightly build?" });
+    fireEvent.click(within(confirm).getByRole("button", { name: CANCEL_NOT_STARTED.CONFIRM }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(killRun).toHaveBeenCalledWith(ID, { notStarted: true });
+  });
+});
+
 // A run that waits for a pool slot keeps the End run confirm: only the states known to hold nothing changed.
 describe("Launched: a run waiting for a pool slot", () => {
   it("still asks the End run question", async () => {

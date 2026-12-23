@@ -302,7 +302,7 @@ describe("Egress redirection — rows, network-only chip, the From combobox", ()
   }
 
   it("zero redirects renders the quiet empty-state line — no box, no check icon dressed as an answer (no rung demands a visit)", async () => {
-    renderStep();
+    renderStep({ siteConfig: {} });
     await userEvent.click(screen.getByRole("tab", { name: /egress redirection/i }));
     expect(screen.getByText(T.EGRESS_DESC)).toBeInTheDocument();
     expect(screen.getByText(T.EGRESS_SEEN_EMPTY)).toBeInTheDocument();
@@ -511,7 +511,7 @@ describe("Egress redirection — rows, network-only chip, the From combobox", ()
     // combobox was select-only, so an internal host or a bare IP — the reason
     // this stopped being "artifact registries" — could not be entered at all.
     const user = userEvent.setup({ pointerEventsCheck: 0 });
-    const { saveSiteConfig } = renderStep();
+    const { saveSiteConfig } = renderStep({ siteConfig: {} });
     await user.click(screen.getByRole("tab", { name: /egress redirection/i }));
     await user.click(screen.getByRole("combobox"));
 
@@ -537,7 +537,7 @@ describe("Egress redirection — rows, network-only chip, the From combobox", ()
 
   it("adding a redirect from a suggested npm source auto-sets its ecosystem", async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
-    const { saveSiteConfig } = renderStep();
+    const { saveSiteConfig } = renderStep({ siteConfig: {} });
     await user.click(screen.getByRole("tab", { name: /egress redirection/i }));
     await user.click(screen.getByRole("combobox"));
     await user.click(await screen.findByText("https://registry.npmjs.org"));
@@ -562,7 +562,7 @@ describe("Egress redirection — rows, network-only chip, the From combobox", ()
     // ticket: B2
     it("add", async () => {
       const user = userEvent.setup({ pointerEventsCheck: 0 });
-      const { saveSiteConfig } = renderStep();
+      const { saveSiteConfig } = renderStep({ siteConfig: {} });
       await user.click(screen.getByRole("tab", { name: /egress redirection/i }));
       await user.click(screen.getByRole("combobox"));
       await user.click(await screen.findByText("https://registry.npmjs.org"));

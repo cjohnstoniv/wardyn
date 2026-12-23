@@ -13,7 +13,7 @@ const ev = (action: string, target = "", extra: Partial<AuditEvent> = {}): Audit
   ({ id: "e", time: new Date().toISOString(), actor_type: "system", actor: "x", action, outcome: "success", target, ...extra }) as AuditEvent;
 
 describe("audit sentences", () => {
-  it("a skipped run.build row says so, with its reason as the detail; a failed build is unchanged", () => {
+  it("a skipped run.build row says so, with its reason as the detail; a failed build says it failed", () => {
     const reason = "no image builder wired; base image dropped for the convention image";
     const skipped = ev("run.build", "", { outcome: "failure", data: { skipped: true, fail_closed: false, reason } });
     expect(describeTabEvent(skipped)).toBe("Skipped part of the sandbox image build");
@@ -21,8 +21,9 @@ describe("audit sentences", () => {
     expect(inboundDetail(skipped)).toBe(reason);
     expect(inboundDetail(skipped, true)).toBe(reason);
     const failed = ev("run.build", "", { outcome: "failure", data: { reason } });
-    expect(describeTabEvent(failed)).toBe("Built the sandbox image");
+    expect(describeTabEvent(failed)).toBe("Sandbox image build failed");
     expect(inboundDetail(failed)).toBeNull();
+    expect(inboundDetail(ev("run.build", "", { outcome: "failure", data: { error: "Build run image" } }))).toBe("Build run image");
   });
 
   it("says a failed session.recording.write row could not save the recording, with its reason as the detail; a success row is unchanged", () => {
@@ -251,5 +252,46 @@ describe("the unit admin's Audit copy", () => {
     expect(AUDIT.UNIT_DRILL_TITLE).toBe("This run is in your unit");
     expect(AUDIT.UNIT_DRILL_BODY).toBe("Its page isn't open to you. The trail below is what the audit view can show.");
     expect(AUDIT.UNIT_DRILL_BACK).toBe("Back to all runs in your units");
+  });
+});
+
+describe("audit rows are worded by what they recorded", () => {
+  it.each([
+    ["egress.git.transfer", "success", "Completed git transfer with git.example"],
+    ["egress.git.transfer", "failure", "Interrupted git transfer with git.example"],
+    ["egress.call.end", "success", "Completed call to git.example"],
+    ["egress.call.end", "failure", "Failed call to git.example"],
+    ["egress.reserve", "success", "Kept a record ahead of a request to git.example"],
+    ["egress.hold", "success", "Deferred egress to git.example"],
+    ["egress.later", "success", "egress.later — git.example"],
+  ])("%s with %s reads %s", (action, outcome, sentence) => {
+    expect(describeTabEvent(ev(action, "git.example", { outcome: outcome as AuditEvent["outcome"] }))).toBe(sentence);
+  });
+
+  it.each([
+    ["success", undefined, "Executed the agent task"],
+    ["failure", "agent_start", "Could not confirm the agent task started"],
+    ["failure", "agent_track", "Started the agent task but could not track it"],
+    ["failure", undefined, "Could not start or track the agent task"],
+    ["success", "seed_release", "Released the held agent task"],
+    ["failure", "seed_release", "Could not release the held agent task"],
+    ["success", "interactive_prepare", "Prepared the sandbox"],
+    ["failure", "interactive_prepare", "Could not prepare the sandbox"],
+  ])("run.exec %s, reason %s, reads %s", (outcome, reason, sentence) => {
+    expect(describeTabAction(ev("run.exec", "", { outcome: outcome as AuditEvent["outcome"], data: { reason } }))).toBe(sentence);
+  });
+
+  it("a failed stop after a failed start says the sandbox may still be running", () => {
+    const row = ev("run.exec", "wardyn-sbx-1", { outcome: "failure", data: { sandbox_ref: "wardyn-sbx-1", teardown_error: "Stop sandbox" } });
+    expect(describeTabAction(row)).toBe("Could not confirm the sandbox stopped");
+    expect(inboundDetail(row)).toBe("Stop sandbox · The sandbox may still be running.");
+  });
+
+  it("shows a failed step's recorded error, or else its exit code", () => {
+    expect(inboundDetail(ev("run.exec", "", { outcome: "failure", data: { error: "Start agent exec", exit_code: 3 } }))).toBe("Start agent exec");
+    expect(inboundDetail(ev("run.exec", "", { outcome: "failure", data: { exit_code: 3 } }))).toBe("exit code 3");
+    expect(inboundDetail(ev("run.exec", "", { data: { argv: [] } }))).toBeNull();
+    const lost = ev("run.exec", "", { outcome: "failure", data: { reason: "agent_start", error: "Start agent exec" } });
+    expect(inboundDetail(lost)).toBe("Start agent exec · Check what the run did before starting it again.");
   });
 });

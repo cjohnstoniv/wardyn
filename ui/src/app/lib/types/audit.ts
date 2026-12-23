@@ -221,7 +221,7 @@ export type RunEndingKind =
   // IP it still fences for an earlier run whose termination is unknown, so it stopped this one first.
   | "relay_ip_fenced"
   // run.exec/failure stamped reason "agent_start": the sandbox exists but the
-  // agent process could not be started in it.
+  // start call failed. The agent may have begun unless run.complete says exec_started false.
   | "agent_start"
   | "unknown";
 

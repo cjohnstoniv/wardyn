@@ -5,16 +5,18 @@
 
 // M6 (approved 2026-10-03) — the admin Fleet capacity card's canon strings.
 // A figure that differs per run (a count, a size, a time) is a function
-// argument, never re-worded. Every figure is a configured reservation, never a
+// argument, never re-worded. Every figure is a configured reservation or cap, never a
 // measurement: the card must not say "used" or "allocated".
 
 export const FLEET_CAPACITY = {
   TITLE: "Fleet capacity",
-  SUMMARY: (n: number, cpu: string, mem: string) => `${n} runs · ${cpu} CPU · ${mem} GiB configured reservations`,
+  SUMMARY: (n: number, cpu: string, mem: string, basis: "requests" | "caps") =>
+    `${n} ${n === 1 ? "run" : "runs"} · ${cpu} CPU · ${mem} GiB configured ${basis === "caps" ? "caps" : "reservations"}`,
   SUMMARY_UNKNOWN: (u: number) => `· ${u} unknown`,
   SUMMARY_NONE: "No runs are holding capacity",
   LEDE: "What Wardyn asked the runner to set aside for runs still going. Configured, not measured.",
-  STATES_HINT: "Pending runs hold nothing yet. Kept runs have lost their sandbox and hold nothing.",
+  STATES_HINT:
+    "Pending runs hold nothing yet. A run kept after an outage, before its end, still holds its agent's reservation; its proxy was stopped. Other kept runs hold nothing.",
   RUNNER_K8S: "Kubernetes · requests",
   RUNNER_DOCKER: "Docker · caps",
   BASIS_REQUESTS: "What the scheduler sets aside and your namespace quota charges. Limits are shown beside them.",
@@ -34,6 +36,8 @@ export const FLEET_CAPACITY = {
   AGE_TITLE: "By age",
   OWNERS_TITLE: "Top owners",
   OWNERS_COLS: { OWNER: "Owner", RUNS: "Runs", CPU: "CPU", MEMORY: "Memory" },
+  OWNERS_COL_OF: (col: string, of: string) => `${col} (${of})`,
+  OWNERS_ALL_RUNNERS: "all runners",
   OWNERS_SHOW_ALL: (n: number) => `Show all ${n}`,
   OWNERS_TRUNCATED: "Only the top 50 owners by CPU are listed.",
   // Paused and Kept are not run states, so their state-line labels live here;
