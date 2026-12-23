@@ -263,13 +263,23 @@ wardyn_pick_docker_host() {
   return 0
 }
 
-# wardyn_mint_age_key IMAGE FILE — mint the secret-store key with IMAGE into FILE, 0600 before it holds the key.
-# Fails, leaving FILE alone, when IMAGE printed no key.
+# wardyn_mint_age_key IMAGE FILE — mint the secret-store key with IMAGE into FILE (0600) if nothing is there.
+# Two runs can overlap, and a key that was replaced takes every secret sealed under it along. So the key is
+# written whole beside FILE and linked to that name, which fails on any file or link already there.
+# 0: FILE holds a key, this run's or the other's: read it from FILE. 1: IMAGE printed no key. 2: FILE is in the
+# way or cannot be written, and the reason is printed.
 wardyn_mint_age_key() {
-  local key
+  local key tmp="" err=""
   key="$(docker run --rm "$1" -gen-age-key 2>/dev/null | grep -E '^AGE-SECRET-KEY-' | head -1 || true)"
+  # Into a directory ln would link inside it. mktemp makes the file 0600.
+  if [ -n "${key}" ] && [ ! -d "$2" ]; then
+    if tmp="$(mktemp "$2.XXXXXX")" && printf '%s\n' "${key}" >"${tmp}"; then err="$(ln "${tmp}" "$2" 2>&1)" || true; fi
+    [ -z "${tmp}" ] || rm -f "${tmp}"
+  fi
+  if [ -f "$2" ] && [ -s "$2" ]; then return 0; fi
   [ -n "${key}" ] || return 1
-  (umask 077; : >"$2") && chmod 0600 "$2" && printf '%s\n' "${key}" >"$2"
+  echo "No key was saved: $2 holds none, and nothing already there is replaced${err:+ (${err})}. If this device never had a key there, remove what is there and run this again." >&2
+  return 2
 }
 
 # env_get FILE KEY — read the last uncommented KEY= value ("" when absent).
