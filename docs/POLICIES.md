@@ -1805,7 +1805,7 @@ How a request to a host is decided:
 
 Paths are matched case-sensitively in one normal form: the query and fragment dropped and escaped unreserved characters (`%41`) decoded once. On a host with rules, a path not already in that form is refused. That is an empty segment (`//`), a `.` or `..` segment (`%2e` too), a `;` (`%3B` too), an encoded `/` or `\` (`%2F`, `%5C`), a backslash, `%00` or a control character. Some servers drop a `;` parameter, so `/admin;x=1` would reach `/admin`.
 
-A path matching a deny, hold or approve_each rule's path only when case is ignored (`/Admin` against `/admin`) is refused too, since some servers ignore case.
+A path matching a deny, hold or approve_each rule's path only when case is ignored (`/Admin` against `/admin`) is refused too, since some servers ignore case. A deny, hold or approve_each rule also matches its path with other characters escaped (`/%24batch` against `/$batch`). An allow rule matches only the spelling it is written in.
 
 A path with an encoded slash is refused on a rule host. GitLab API project, file and branch paths use `%2F` (`/projects/team%2Fapp`, `/repository/files/src%2Fmain.go`), so they are refused there. A numeric project id removes only the project name's `%2F`: a file or branch name holding a slash is still refused on a rule host.
 
