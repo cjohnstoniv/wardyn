@@ -61,10 +61,25 @@ describe("SaveAsDialog", () => {
     expect(shown({ intent: { ...vm, experience: "background" } })).toBe(true);
     expect(shown({ intent: { ...vm, experience: "background", workload: { kind: "agent_task", agent: "codex-cli", task: " " } } })).toBe(true);
     expect(shown({ intent: { ...vm, experience: "background", workload: { kind: "agent_task", agent: "codex-cli", task: "fix it" } } })).toBe(false);
-    // A harness's own task is saved too: the first message of a start in a second harness becomes one.
+    // A harness's own task is not saved, so a first message that became one is still told.
     const second = (task: string) => ({ ...vm, experience: "background" as const, tools: [{ id: "claude-code", kind: "harness" as const }, { id: "codex-cli", kind: "harness" as const, task }] });
-    expect(shown({ intent: second("fix it") })).toBe(false);
+    expect(shown({ intent: second("fix it") })).toBe(true);
     expect(shown({ intent: second(" ") })).toBe(true);
+  });
+
+  it("leaves a second agent and its task out of a template, says so, and saves it as partial", async () => {
+    const intent: RunIntent = {
+      shape: "agent_task", experience: "background", no_repositories_or_drives: true,
+      workload: { kind: "agent_task", agent: "claude-code", task: "review" },
+      tools: [{ id: "claude-code", kind: "harness" }, { id: "codex-cli", kind: "harness", task: "test" }],
+    };
+    const { user, save } = setup({ intent, hasBlockers: false });
+    expect(screen.getByText(NR_SAVE.OTHER_AGENTS_LEFT_OUT)).toBeVisible();
+    setField(screen.getByLabelText("Name"), "Two agents");
+    await user.click(saveButton());
+    await waitFor(() => expect(save).toHaveBeenCalled());
+    expect(sent(save).document.coverage).toBe("partial");
+    expect(sent(save).document.intent).toEqual({ ...intent, tools: [{ id: "claude-code", kind: "harness" }] });
   });
 
   it("opens with the focus on Name (U20)", async () => {

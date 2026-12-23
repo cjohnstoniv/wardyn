@@ -172,6 +172,7 @@ export const NR_RUN = {
   LIMITS_NOTE_UNGOVERNED: "Strictest of this pool and this server",
   /** pending W-03: the recommended text until the owner answers. */
   LIMITS_NOTE_ORG: "Strictest of this pool, your organisation and this server applies",
+  LIMITS_AT_LAUNCH: (profile: string | number) => `Limits for ${profile} are checked at launch`,
   LIMIT_CPU: "CPU",
   LIMIT_MEMORY: "Memory",
   LIMIT_LIFETIME: "Lifetime",

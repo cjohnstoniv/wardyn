@@ -28,6 +28,7 @@ import { TEMPLATE_REASON, TEMPLATE_REFUSAL } from "../../../../lib/template-refu
 import { isVMKind } from "../../../../lib/types/machine-kind";
 import type { Template, TemplateKind, TemplatePublish } from "../../../../lib/types/templates";
 import type { RunIntent } from "../draft/run-intent";
+import { documentIntent, templateIntent } from "../document/run-document";
 import type { MarkedDrive } from "./agent-config";
 import { BoldNames } from "./agent-config-line";
 import { saveTemplate, TemplateSaveError, type SaveTemplate } from "./save-as-dialog.api";
@@ -68,6 +69,8 @@ export const SAVE_AS_COPY = {
   save: (kind: TemplateKind) => (kind === "template" ? NR_SAVE.CONFIRM_TEMPLATE : NR_SAVE.CONFIRM_POLICY),
   nothingPicked: NR_SAVE.NOTHING_PICKED as string,
   ownDrivesLeftOut: NR_SAVE.OWN_DRIVES_LEFT_OUT as string,
+  otherAgentsLeftOut: NR_SAVE.OTHER_AGENTS_LEFT_OUT as string,
+  agentTasksLeftOut: NR_SAVE.AGENT_TASKS_LEFT_OUT as string,
   wallPresetNotSaved: WALL_PRESETS.SAVE_AS_NOTE as string,
   startNotSaved: NR_SAVE.START_NOT_SAVED as string,
 };
@@ -130,13 +133,17 @@ function SaveAsForm({
   const audience = audiences.find((a) => a.value === audienceValue) ?? audiences[0];
   const shared = audience.scope !== "person";
   const audienceIntent = kind === "template" && shared ? leaveOutOwnDrives(intent, ownDriveIds) : { intent, leftOut: false };
-  const { parts, unassigned } = savePartsOf(kind, audienceIntent.intent);
+  // What a document can hold of it, with the service as a launch sends it.
+  const held = documentIntent(audienceIntent.intent).intent;
+  const { parts, unassigned } = savePartsOf(kind, held);
   const nothingToSave = parts.length === 0 && unassigned.length === 0;
   const fields = everything
     ? [...parts.flatMap((p) => p.fields), ...unassigned]
     : parts.filter((p) => !unchecked.has(p.id)).flatMap((p) => p.fields);
   // The drives the saved template marks, after the saver's own are left out and a subset is chosen.
-  const marked = kind === "template" && markedFor ? markedFor(pickIntent(audienceIntent.intent, fields)) : [];
+  const marked = kind === "template" && markedFor ? markedFor(pickIntent(held, fields)) : [];
+  // Other agents, or their own tasks, that the chosen fields hold and a template does not.
+  const { left } = templateIntent(pickIntent(held, fields));
   const writers = marked.filter((d) => d.othersWrite).map((d) => d.name);
   const reason = nothingToSave ? copy.nothingChanged : copy.nothingPicked;
   const canSave = name.trim() !== "" && !nothingToSave && fields.length > 0 && !saving;
@@ -148,8 +155,8 @@ function SaveAsForm({
     // A save sent again after a refusal goes out as the person who clicked, never as whoever signs in meanwhile.
     const person = getExpectedPrincipal();
     // Leaving the saver's own drives out makes a shared template partial: it no longer attaches everything.
-    const coverage = kind === "template" && everything && !hasBlockers && !audienceIntent.leftOut ? "full" : "partial";
-    const request = buildSaveRequest({ kind, audience, name, intent: pickIntent(audienceIntent.intent, fields), coverage });
+    const coverage = kind === "template" && everything && !hasBlockers && !audienceIntent.leftOut && !left ? "full" : "partial";
+    const request = buildSaveRequest({ kind, audience, name, intent: pickIntent(held, fields), coverage });
     try {
       let saved: Template;
       try {
@@ -254,6 +261,8 @@ function SaveAsForm({
         )}
         <p className="text-xs text-muted-foreground">{copy.omittedValues}</p>
         {audienceIntent.leftOut && copy.ownDrivesLeftOut && <p className="text-xs text-muted-foreground">{copy.ownDrivesLeftOut}</p>}
+        {left === "agents" && copy.otherAgentsLeftOut && <p className="text-xs text-muted-foreground">{copy.otherAgentsLeftOut}</p>}
+        {left === "tasks" && copy.agentTasksLeftOut && <p className="text-xs text-muted-foreground">{copy.agentTasksLeftOut}</p>}
         {marked.length > 0 && (
           <p data-testid="save-as-agent-config" className="flex items-start gap-1.5 rounded-md border border-border bg-muted px-2.5 py-2 text-xs">
             <Layers aria-hidden="true" className="mt-0.5 size-3.5 flex-none text-muted-foreground" />
@@ -264,8 +273,8 @@ function SaveAsForm({
           </p>
         )}
         {intent.wall_preset && copy.wallPresetNotSaved && <p className="text-xs text-muted-foreground">{copy.wallPresetNotSaved}</p>}
-        {/* Only while the draft still has no place for that start. A draft that carries a task, the run's or a harness's own, is not told: the first message may be that task, which is saved. */}
-        {startLeftOut && kind === "template" && isVMKind(intent.machine_kind) && !intent.startup && !intent.workload?.task?.trim() && !intent.tools?.some((t) => t.task?.trim()) && (
+        {/* Only while the draft still has no place for that start. A draft that carries the run's task is not told: the first message may be that task, which is saved. */}
+        {startLeftOut && kind === "template" && isVMKind(intent.machine_kind) && !intent.startup && !intent.workload?.task?.trim() && (
           <p className="text-xs text-muted-foreground">{copy.startNotSaved}</p>
         )}
         {(nothingToSave || fields.length === 0) && reason && <p className="text-xs text-muted-foreground">{reason}</p>}

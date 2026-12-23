@@ -43,7 +43,7 @@ function Seeded({ children }: { children: React.ReactNode }) {
 }
 
 describe("Run step: a kept, unchecked Run in pick", () => {
-  it("names the picked unit on the pool's limits line, not the home unit", async () => {
+  it("says the picked unit's limits are checked at launch, and shows none of the home unit's under its name", async () => {
     render(
       <MemoryRouter>
         <ModelAccessProvider status={null} onRefresh={() => {}}>
@@ -55,7 +55,8 @@ describe("Run step: a kept, unchecked Run in pick", () => {
         </ModelAccessProvider>
       </MemoryRouter>,
     );
-    expect(await screen.findByText(NR_RUN.LIMITS_NOTE(TEAM_B.name))).toBeInTheDocument();
+    expect(await screen.findByText(NR_RUN.LIMITS_AT_LAUNCH(TEAM_B.name))).toBeInTheDocument();
+    expect(document.querySelector("[data-limit]")).toBeNull();
     expect(screen.queryByText(NR_RUN.LIMITS_NOTE(SCENARIO_POOLS.governed.allowance?.unit_name ?? ""))).toBeNull();
   });
 });

@@ -236,6 +236,16 @@ export function dayText(ms: number, zone: string): string {
   return `${p("weekday")} ${p("day")} ${p("month")}`;
 }
 
+/**
+ * A repeating start's first start as its line names it, for the wall time `time`: the day, and the clock and offset too
+ * when that day skips the wall time, so the start the server books is not the time the rule says.
+ */
+export function firstStartText(ms: number, time: string, zone: string): string {
+  const p = zoneParts(ms, zone, { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "shortOffset" });
+  const at = `${p("hour")}:${p("minute")}`;
+  return at === time ? dayText(ms, zone) : `${dayText(ms, zone)}, ${at} (${p("timeZoneName")})`;
+}
+
 /** An instant's date and time in a zone, without the zone's name: "Fri 27 Nov, 09:00". */
 export function dayTimeText(iso: string, zone: string): string {
   const p = zoneParts(Date.parse(iso), zone, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });

@@ -129,13 +129,15 @@ describe("Review: Save as template after the seed left a harness start out", () 
       expect(within(await screen.findByRole("dialog")).getByText(NR_SAVE.START_NOT_SAVED), experience).toBeInTheDocument();
       cleanup();
     }
-    // Opened without a start, or with a start in a second harness, whose first message is that harness's own task and is saved.
+    // A start in a second harness leaves its first message as that harness's own task, which a template does not keep.
     const second = { ...vm, experience: "background" as const, tools: [...(vm.tools ?? []), { id: "codex-cli", kind: "harness" as const }], startup: { kind: "harness" as const, tool: "codex-cli", prompt: "fix it" } };
-    for (const intent of [vm, second]) {
-      open(intent);
-      fireEvent.click(await screen.findByRole("button", { name: NR_REVIEW.SAVE_TEMPLATE }));
-      expect(within(await screen.findByRole("dialog")).queryByText(NR_SAVE.START_NOT_SAVED)).toBeNull();
-      cleanup();
-    }
+    open(second);
+    fireEvent.click(await screen.findByRole("button", { name: NR_REVIEW.SAVE_TEMPLATE }));
+    expect(within(await screen.findByRole("dialog")).getByText(NR_SAVE.START_NOT_SAVED)).toBeInTheDocument();
+    cleanup();
+    // Opened without a start.
+    open(vm);
+    fireEvent.click(await screen.findByRole("button", { name: NR_REVIEW.SAVE_TEMPLATE }));
+    expect(within(await screen.findByRole("dialog")).queryByText(NR_SAVE.START_NOT_SAVED)).toBeNull();
   });
 });

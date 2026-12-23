@@ -157,7 +157,7 @@ test.describe("New Run, Run in", () => {
     // The sentence is the run page's own, with the end's weekday and clock left open.
     const ends = RL.endsElevation("@@").split("@@").map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
     await expect(page.getByText(new RegExp(`^${ends[0]}.+${ends[1]}$`))).toBeVisible();
-    await expect(page.getByText(NR_RUN.LIMITS_NOTE("Payments"))).toBeVisible();
+    await expect(page.getByText(NR_RUN.LIMITS_AT_LAUNCH("Payments"))).toBeVisible();
     const asked = page.waitForRequest((r) => r.url().endsWith("/runs/preflight") && (r.postDataJSON() as { run_in?: string }).run_in === "u-pay");
     await toReview(page);
     await asked;
