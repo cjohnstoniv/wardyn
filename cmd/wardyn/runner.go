@@ -60,7 +60,7 @@ func runnerCmd(client clientFn, sess *sessionState) *cobra.Command {
 			"an admin can revoke it before then with `wardyn runner tokens revoke "+token.ID.String()+"`")
 	}}
 	mint.Flags().StringVar(&owner, "owner", "", "person's principal (operator only); omit for yourself")
-	cmd.AddCommand(claim, mint, runnerSetupCmd(client, sess), runnerInstallCmd(client, sess), runnerUpgradeCmd(), runnerListCmd(client), runnerSetCmd(client), runnerRevokeCmd(client), runnerTokensCmd(client), runnerPoolCmd(client), runnerRemoteCmd(client))
+	cmd.AddCommand(claim, mint, runnerSetupCmd(client, sess), runnerInstallCmd(client, sess), runnerUpgradeCmd(client), runnerListCmd(client), runnerSetCmd(client), runnerRevokeCmd(client), runnerTokensCmd(client), runnerPoolCmd(client), runnerRemoteCmd(client))
 	cmd.AddCommand(runnerOrgCmds(client)...)
 	cmd.AddCommand(runnerDrainCmds(client)...)
 	return subcommandGroup(cmd)

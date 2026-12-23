@@ -36,12 +36,12 @@ func ReadPendingSetup(dir string) (*PendingSetup, error) {
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, err
-	}
 	var p PendingSetup
-	if err := json.Unmarshal(raw, &p); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+	if err == nil {
+		err = json.Unmarshal(raw, &p)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s, where an unfinished runner setup keeps the pool and default it was asked for, cannot be read: %w. Remove it to go on, then give --pool and --default again", path, err)
 	}
 	return &p, nil
 }

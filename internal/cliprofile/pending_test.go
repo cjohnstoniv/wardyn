@@ -6,6 +6,7 @@ package cliprofile
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -29,5 +30,12 @@ func TestPendingSetupIsKeptUntilItIsCleared(t *testing.T) {
 	}
 	if got, err := ReadPendingSetup(dir); err != nil || got != nil {
 		t.Fatalf("after clearing = %+v, %v; want none", got, err)
+	}
+	path := filepath.Join(dir, pendingName)
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadPendingSetup(dir); err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "Remove it to go on, then give --pool and --default again") {
+		t.Fatalf("an invalid file = %v; want its path and the way out", err)
 	}
 }
