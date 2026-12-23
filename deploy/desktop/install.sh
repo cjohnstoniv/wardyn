@@ -296,15 +296,20 @@ else
     echo "  and set the same value in ${MANAGED_DIR}/wardyn.env so every converge tick" >&2
     echo "  finds it too. See docs/DESKTOP.md 'Which Docker socket'." >&2
     MINTED=0
-  elif ! wardyn_mint_age_key "${IMG}" "${AGE_FILE}"; then
+  elif wardyn_mint_age_key "${IMG}" "${AGE_FILE}"; then
+    echo "==> ${AGE_FILE} holds this device's key (0600)"
+  elif [ $? = 2 ]; then
+    MINTED=0  # it said why
+  else
     echo "install.sh: '${IMG} -gen-age-key' produced no key — the daemon is reachable, so check the image ref (WARDYN_INSTALL_IMAGE overrides it) and that this host can pull it" >&2
     MINTED=0
-  else
-    echo "==> Wrote ${AGE_FILE} (0600)"
   fi
 fi
 # The converge job is registered either way, so a device enrolled while Docker was down finishes by itself.
-if [ "${MINTED}" = 1 ]; then rm -f "${MINT_PENDING}"; else printf '%s\n' "${IMG}" > "${MINT_PENDING}"; chmod 0644 "${MINT_PENDING}"; fi
+[ "${MINTED}" = 1 ] || { printf '%s\n' "${IMG}" > "${MINT_PENDING}"; chmod 0644 "${MINT_PENDING}"; }
+# Looked at after the marker is written: a converge job may have minted the key meanwhile, and a marker left beside a
+# key would let the job replace that key if it were ever lost.
+if [ -s "${AGE_FILE}" ]; then MINTED=1; rm -f "${MINT_PENDING}"; fi
 
 if [ "${OS}" = "Darwin" ]; then
   echo "==> Registering ${PLIST_DEST}"
@@ -337,7 +342,7 @@ else
 fi
 
 if [ "${MINTED}" != 1 ]; then
-  echo "install.sh: enrolment is INCOMPLETE — there is no ${AGE_FILE} yet, for the reason above." >&2
+  echo "install.sh: enrolment is INCOMPLETE — ${AGE_FILE} holds no key yet, for the reason above." >&2
   echo "  The converge job is registered. Once MDM has delivered ${MANAGED_DIR}/wardyn.env and Docker" >&2
   echo "  answers, its next run (every 300s) mints the key with ${IMG}. Or re-run install.sh." >&2
   exit 1

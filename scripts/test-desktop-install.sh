@@ -5,6 +5,7 @@
 # The desktop tier's enrolment, sign-in and package cases, beside scripts/test-desktop-profile.sh:
 #   - sign-in (OIDC) does not start on the published demo admin token; local mode still needs none
 #   - an install with Docker stopped says so, registers the converge job, and the job mints the key later
+#   - install.sh and the converge job minting at the same time end with one key, the one the stack started with
 #   - build-desktop-package.sh --rpm builds the .rpm on a host with no dpkg-deb, or fails
 #
 # No docker, no network, no root: docker, curl, id, chown and systemctl are stubs on a private PATH, and
@@ -20,7 +21,8 @@ trap 'rm -rf "${WORK:?}"' EXIT
 fail() { echo "test-desktop-install: FAIL: $*" >&2; exit 1; }
 last() { tail -"${2:-1}" "$1" | tr '\n' ' '; }
 
-# stubs DIR — docker answers from the word in DIR/docker-is and logs its argv; the rest do nothing real.
+# stubs DIR — docker answers from the word in DIR/docker-is and logs its argv; the rest do nothing real. With a
+# DIR/loser, a mint waits: the winner's until the loser's has begun, the loser's until the winner has finished.
 stubs() {
   mkdir -p "$1/bin"
   cat > "$1/bin/docker" <<STUB
@@ -29,8 +31,16 @@ echo "\$*" >> "$1/docker.log"
 is="\$(cat "$1/docker-is")"
 case "\$1" in
   info) [ "\$is" != stopped ] ;;
-  run) [ "\$is" = up ] && echo AGE-SECRET-KEY-1STUB ;;
-  compose) [ "\${2:-}" != version ] || echo 2.30.0 ;;
+  run)
+    if [ -e "$1/loser" ]; then
+      : > "$1/began-\$STUB_WHO"; wait_for="$1/began-\$(cat "$1/loser")"
+      [ "\$STUB_WHO" != "\$(cat "$1/loser")" ] || wait_for="$1/winner-done"
+      for _ in \$(seq 200); do [ ! -e "\$wait_for" ] || break; sleep 0.1; done
+    fi
+    [ "\$is" = up ] && echo "AGE-SECRET-KEY-1STUB\${STUB_WHO:-}" ;;
+  compose)
+    [ "\${2:-}" != version ] || echo 2.30.0
+    case " \$* " in *" up -d "*) echo "\${WARDYN_AGE_KEY:-}" > "$1/started-with" ;; esac ;;
 esac
 STUB
   printf '#!/usr/bin/env bash\necho "$*" >> "%s/systemctl.log"\n' "$1" > "$1/bin/systemctl"
@@ -42,7 +52,7 @@ STUB
 }
 launch() { # DIR MANAGED_DIR SUBCOMMAND — the real launcher against the stubs
   env -u WARDYN_ADMIN_TOKEN -u WARDYN_OIDC_ISSUER -u WARDYN_USER_DESKTOP -u WARDYN_AGE_KEY PATH="$1/bin:${PATH}" \
-    DOCKER_HOST=unix:///nonexistent-desktop.sock WARDYN_MANAGED_DIR="$2" timeout 30 "${DESK}/wardyn-desktop.sh" "$3" > "$1/out.log" 2>&1
+    DOCKER_HOST=unix:///nonexistent-desktop.sock WARDYN_MANAGED_DIR="$2" timeout 30 "${DESK}/wardyn-desktop.sh" "$3" > "${LOG:-$1/out.log}" 2>&1
 }
 
 # ── sign-in never starts on the demo admin token ────────────────────────────
@@ -70,14 +80,17 @@ echo "test-desktop-install: sign-in refuses the demo admin token PASS"
 # ── a first install with Docker stopped is finished by the converge job ─────
 enrol() { # DIR — install.sh, its system paths under DIR
   env -u DOCKER_HOST -u WARDYN_DOCKER_SOCK STUB_ROOT=1 PATH="$1/bin:${PATH}" WARDYN_INSTALL_IMAGE="ghcr.io/example/wardynd@sha256:bb" \
-    timeout 30 bash "$1/deploy/desktop/install.sh" > "$1/out.log" 2>&1
+    timeout 30 bash "$1/deploy/desktop/install.sh" > "${LOG:-$1/out.log}" 2>&1
+}
+scratch_install() { # DIR — a copy of install.sh and what it needs, its system paths under DIR
+  stubs "$1"
+  mkdir -p "$1/deploy/desktop" "$1/scripts/lib" "$1/etc/systemd/system" "$1/etc/logrotate.d" "$1/var/log"
+  cp "${DESK}"/wardyn* "$1/deploy/desktop/"; cp "${ROOT}/scripts/lib/common.sh" "$1/scripts/lib/"
+  sed -e "s#/etc/#$1/etc/#g" -e "s#/var/log/#$1/var/log/#g" "${DESK}/install.sh" > "$1/deploy/desktop/install.sh"
+  if grep -nE "(^|[^a-zA-Z0-9./_-])/(etc|var)/" "$1/deploy/desktop/install.sh"; then fail "the scratch copy of install.sh still names a system path"; fi
 }
 for cause in stopped no-image; do
-  d="${WORK}/enrol-${cause}"; stubs "${d}"
-  mkdir -p "${d}/deploy/desktop" "${d}/scripts/lib" "${d}/etc/systemd/system" "${d}/etc/logrotate.d" "${d}/var/log"
-  cp "${DESK}"/wardyn* "${d}/deploy/desktop/"; cp "${ROOT}/scripts/lib/common.sh" "${d}/scripts/lib/"
-  sed -e "s#/etc/#${d}/etc/#g" -e "s#/var/log/#${d}/var/log/#g" "${DESK}/install.sh" > "${d}/deploy/desktop/install.sh"
-  if grep -nE "(^|[^a-zA-Z0-9./_-])/(etc|var)/" "${d}/deploy/desktop/install.sh"; then fail "the scratch copy of install.sh still names a system path"; fi
+  d="${WORK}/enrol-${cause}"; scratch_install "${d}"
   managed="${d}/etc/wardyn"
   echo "${cause}" > "${d}/docker-is"
   if enrol "${d}"; then fail "install.sh (${cause}) exited 0 with no age.key"; fi
@@ -106,6 +119,47 @@ for cause in stopped no-image; do
   { [ -s "${managed}/age.key" ] && [ ! -e "${managed}/age.key.pending" ]; } || fail "install.sh run again left no key, or its pending marker"
 done
 echo "test-desktop-install: enrolment with Docker stopped PASS"
+
+# ── install.sh and the converge job mint at the same time ───────────────────
+# Both find no key and both get one. The first to save it wins, and the other uses that one.
+for loser in install converge; do
+  winner=converge; [ "${loser}" = converge ] && winner=install
+  d="${WORK}/overlap-${loser}"; scratch_install "${d}"; managed="${d}/etc/wardyn"
+  mkdir "${managed}"; printf 'WARDYN_LOCAL_MODE=true\n' > "${managed}/wardyn.env"
+  echo ghcr.io/example/wardynd@sha256:bb > "${managed}/age.key.pending"
+  echo "${loser}" > "${d}/loser"
+  mint() { case "$1" in install) STUB_WHO=install LOG="${d}/install.log" enrol "${d}" ;; converge) STUB_WHO=converge LOG="${d}/converge.log" launch "${d}" "${managed}" up ;; esac; }
+  mint "${loser}" & pid=$!
+  mint "${winner}" || fail "the ${winner} that minted first failed: $(last "${d}/${winner}.log" 3)"
+  [ -e "${d}/began-${loser}" ] || fail "the ${loser} never began its mint, so nothing overlapped: $(last "${d}/${loser}.log" 3)"
+  : > "${d}/winner-done"
+  wait "${pid}" || fail "the ${loser} that minted second failed: $(last "${d}/${loser}.log" 3)"
+  [ "$(cat "${managed}/age.key")" = "AGE-SECRET-KEY-1STUB${winner}" ] || fail "the ${loser}'s mint replaced the ${winner}'s key: $(cat "${managed}/age.key")"
+  [ "$(cat "${d}/started-with")" = "AGE-SECRET-KEY-1STUB${winner}" ] || fail "the stack started with '$(cat "${d}/started-with")', not the saved key of the ${winner}"
+  [ "$(cd "${managed}" && echo age.key*)" = age.key ] || fail "an overlap left more than the key: $(cd "${managed}" && echo age.key*)"
+done
+# A key the job saves while install.sh finds no Docker leaves no marker, which would let the job replace a lost key.
+d="${WORK}/overlap-stopped"; scratch_install "${d}"
+printf '#!/usr/bin/env bash\n[ "$1" != info ] || { echo AGE-SECRET-KEY-1STUBconverge > "%s/etc/wardyn/age.key"; exit 1; }\n' "${d}" > "${d}/bin/docker"
+enrol "${d}" || fail "install.sh failed although the converge job had saved the key: $(last "${d}/out.log" 3)"
+[ "$(cd "${d}/etc/wardyn" && echo age.key*)" = age.key ] || fail "install.sh left a pending marker beside the converge job's key"
+# A key install.sh saves after the job has looked for one, and before the job mints, is the one the stack starts with.
+d="${WORK}/overlap-early"; stubs "${d}"; mkdir "${d}/etc"; printf 'WARDYN_LOCAL_MODE=true\n' > "${d}/etc/wardyn.env"
+echo ghcr.io/example/wardynd@sha256:bb > "${d}/etc/age.key.pending"
+mv "${d}/bin/docker" "${d}/bin/docker.stub"
+printf '#!/usr/bin/env bash\n[ "$1" != info ] || { echo AGE-SECRET-KEY-1STUBinstall > "%s/etc/age.key"; rm -f "%s/etc/age.key.pending"; }\nexec "%s/bin/docker.stub" "$@"\n' "${d}" "${d}" "${d}" > "${d}/bin/docker"; chmod +x "${d}/bin/docker"
+launch "${d}" "${d}/etc" up || fail "the converge job failed on a key install.sh had just saved: $(last "${d}/out.log" 3)"
+[ "$(cat "${d}/started-with")" = AGE-SECRET-KEY-1STUBinstall ] || fail "the stack started with '$(cat "${d}/started-with")', not the key install.sh had just saved"
+# Nothing already at the name is replaced: a dangling link, an empty file, a directory.
+d="${WORK}/in-the-way"; stubs "${d}"; mkdir "${d}/keys" "${d}/keys/dir"
+ln -s "${d}/nowhere" "${d}/keys/link"; : > "${d}/keys/empty"
+for name in link empty dir; do
+  rc=0; PATH="${d}/bin:${PATH}" bash -c '. "$1"; wardyn_mint_age_key image "$2"' _ "${ROOT}/scripts/lib/common.sh" "${d}/keys/${name}" 2> "${d}/out.log" || rc=$?
+  { [ "${rc}" = 2 ] && grep -q 'No key was saved' "${d}/out.log"; } || fail "a mint onto a ${name} exited ${rc}, want 2 and the reason: $(last "${d}/out.log")"
+done
+{ [ -L "${d}/keys/link" ] && [ ! -e "${d}/nowhere" ] && [ ! -s "${d}/keys/empty" ] && [ -z "$(ls "${d}/keys/dir")" ]; } || fail "a mint changed what was already at the key's name"
+[ "$(ls "${d}/keys" | tr '\n' ' ')" = 'dir empty link ' ] || fail "a refused mint left a file behind: $(ls "${d}/keys")"
+echo "test-desktop-install: overlapping mints keep one key PASS"
 
 # ── --rpm builds an .rpm or fails ───────────────────────────────────────────
 # A PATH with this host's tools but no dpkg-deb, and a docker that writes the .rpm unless told not to.

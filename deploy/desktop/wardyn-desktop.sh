@@ -120,10 +120,9 @@ unset _f
 
 # The per-device secret-store key: a VALUE in WARDYN_AGE_KEY, not a path (no
 # WARDYN_AGE_KEY_FILE exists) — see docs/DESKTOP.md "A note on the mechanism".
-if [ -s "${AGE_FILE}" ]; then
-  WARDYN_AGE_KEY="$(cat "${AGE_FILE}")"
-  export WARDYN_AGE_KEY
-fi
+load_age_key() { WARDYN_AGE_KEY="$(cat "${AGE_FILE}")"; export WARDYN_AGE_KEY; }
+AGE_LOADED=0
+if [ -s "${AGE_FILE}" ]; then load_age_key; AGE_LOADED=1; fi
 
 # secret.env carries WARDYN_AUDIT_SINKS' live bearer token — export into this
 # process's env (compose interpolation prefers shell env over --env-file) so
@@ -288,15 +287,15 @@ fi
 
 # install.sh found no Docker daemon (or no image) to mint with; there is one now. The image is the one it recorded.
 if [ ! -s "${AGE_FILE}" ]; then
-  _img="$(cat "${MINT_PENDING}")"
+  _img="$(cat "${MINT_PENDING}" 2>/dev/null || true)"  # gone when install.sh finished just now
   log "Minting this device's secret-store age key, which install.sh could not finish"
   wardyn_mint_age_key "${_img}" "${AGE_FILE}" \
-    || die "wardyn-desktop.sh: enrolment is still incomplete: '${_img} -gen-age-key' produced no key, so there is no ${AGE_FILE}. Check that this host can pull that image; this job tries again every 300s, or re-run install.sh (WARDYN_INSTALL_IMAGE names another image)"
-  rm -f "${MINT_PENDING}"
-  WARDYN_AGE_KEY="$(cat "${AGE_FILE}")"
-  export WARDYN_AGE_KEY
+    || die "wardyn-desktop.sh: enrolment is still incomplete: '${_img} -gen-age-key' gave no key that could be saved, so ${AGE_FILE} holds none. Check the message above, if any, and that this host can pull that image; this job tries again every 300s, or re-run install.sh (WARDYN_INSTALL_IMAGE names another image)"
   unset _img
 fi
+rm -f "${MINT_PENDING}"
+# Read from the file, not from the mint: install.sh running at the same time may have been the one to write it.
+[ "${AGE_LOADED}" = 1 ] || load_age_key
 
 COMPOSE_FILE="${REPO_ROOT}/deploy/desktop/docker-compose.yaml"  # includes deploy/compose/docker-compose.yaml
 # The included stack mounts the managed dir read-only at this same path inside
