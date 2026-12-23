@@ -35,18 +35,18 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A VM forked from another run, or started again on its own disk, can start its agent.
 - A run whose proxy is replaced keeps the model tokens recorded while the new proxy's image was pulled. A call that finishes while the proxy itself is swapped can still be missed in the run's token budget.
 - A shared token budget check asked for while another one runs is no longer dropped.
-- A run's live output now says that it restarted even when the restart is its last line.
+- A run's live output now reports a restart even when no more output follows it.
 - With several server replicas, choosing an AWS account and role works on any of them.
-- A scheduled run whose time comes while scheduled runs are off now always ends with that reason, also when its pool is full.
-- A run's changed files are read from its primary repository when several are cloned or a target folder is named.
-- `wardyn run --local-folder` with a repeated `--idempotency-key` now returns the first run's outcome and never syncs the folder twice. When a live run's first sync cannot be confirmed, it stops and names the `wardyn sync` command to run.
+- While scheduled runs are off, the queue's sweep now ends a booked run whose time has come with that reason, also when its pool is full.
+- A run's changed files are now read from the folder its primary repository was cloned into first, a custom target folder included.
+- `wardyn run --local-folder` with a repeated `--idempotency-key` no longer syncs the folder again. With `--wait` it reports the existing run's outcome. When a live run's first sync cannot be confirmed, it stops and names the `wardyn sync` command to run.
 - The `wardyn sync` commands that `wardyn run --local-folder` prints now include the directory from `--local-folder-remote-dir`, and quote paths that hold spaces.
 - `wardyn run get --json` now prints everything the server answers, including adoption, agents and sync rules. The Go client gains `GetRunDetail`.
 - `wardyn run` now refuses `--input` with `--idempotency-key` before it uploads anything.
-- `wardyn runner install` now finishes a setup that stopped part way or whose runner never connected, with the pool and default first asked for, and `wardyn runner upgrade` says to run it. Before, it could answer that there was nothing to do.
+- `wardyn runner install` now finishes a runner setup that stopped part way or whose runner never connected, and `wardyn runner upgrade` says to run it. Before, it could answer that there was nothing to do. It uses the pool and default first asked for when the setup had recorded them; after a failed download, or a setup by an earlier CLI, give them again.
 - Devcontainer builds work on the desktop tier again. Its build registry listens on `127.0.0.1:5010`; `WARDYN_REGISTRY_PORT` changes the port.
-- The desktop launcher now reads quoted and exported values in its settings files as Compose does. A desktop install with Docker stopped says that it is incomplete, and the scheduled job finishes it.
-- An `install.sh` upgrade that is interrupted puts `.env` and `docker-compose.yaml` back, and exported keys and custom image rows are kept.
+- The desktop launcher now accepts `export` and simple single-line quoted values in its settings files. It refuses a value that needs Compose's expansion in a setting it checks. A desktop install with Docker stopped says that it is incomplete, and the scheduled job finishes it.
+- An `install.sh` upgrade that is interrupted while it replaces files or pulls images puts `.env` and `docker-compose.yaml` back. Exported keys and custom image rows are kept.
 - `build-desktop-package.sh --rpm` works without `dpkg-deb`, and fails when no package was built.
 - Console: the Egress redirection tab no longer saves before the site configuration has loaded, which could replace the stored rows.
 - Console: a repeating schedule shows the time its first run really starts when the clocks skip that hour.

@@ -277,7 +277,7 @@ declare -A ALLOWLIST=(
   ["ui/src/app/components/screens/new-run-flow/draft/intent-to-wire.test.ts"]=2
   # Repeating schedules: next-slot and first-start math on an injected clock (NOW, or the now each helper is given),
   # and next_at/due_at/paused.at values the screens only format in a zone; nothing reads the wall clock.
-  ["ui/src/app/components/screens/new-run-flow/draft/launch-start.test.ts"]=22 # injected clock only: every call passes NOW or a fixed now, and the server's first start as an argument, so past/far/first-start never read the wall clock
+  ["ui/src/app/components/screens/new-run-flow/draft/launch-start.test.ts"]=23 # injected clock only: every call passes NOW or a fixed now, and the server's first start as an argument, so past/far/first-start never read the wall clock
   ["ui/src/app/components/screens/new-run-flow/launch/review-with-launch-schedule.test.tsx"]=1 # passthrough only: the created schedule's next_at in the stubbed reply, never rendered or compared to the clock
   ["ui/src/app/components/screens/schedules.test.tsx"]=6 # display only: next_at, due_at and paused.at formatted in the schedule's zone, never compared to the clock
   ["internal/api/run_schedule_repeat_test.go"]=16 # injected clock only: nextOccurrence and firstSlot take the instant as an argument, and the weekday-moved create runs on a fixed Config.Now and names its first start; the start_at one is a body refused for carrying the field, never parsed
