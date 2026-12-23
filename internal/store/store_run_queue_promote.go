@@ -236,7 +236,8 @@ func (s PG) judgeQueue(ctx context.Context, pass PromotePass, pool types.RunnerP
 
 // judgeOne asks one verdict in at most half of the time ctx has left. expired is a verdict that ran out of
 // that time: its Wait, Stop or Owner may come from a read that was cut off, so it says nothing about the run,
-// its owner or the host. An Admit stands, as for any fact the verdict could not read: the start checks again.
+// its owner or the host. An Admit stands, as for any quota the verdict could not read: the start does not
+// ask the quota again, and the cluster's own admission decides.
 func judgeOne(ctx context.Context, pool types.RunnerPool, e RunQueueEntry, admit QueueAdmit) (v QueueVerdict, expired bool, err error) {
 	if dl, ok := ctx.Deadline(); ok {
 		var cancel context.CancelFunc

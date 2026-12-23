@@ -263,6 +263,93 @@ func TestSync_AnEditRightAfterAPushOrRenameIsNotTakenAsSent(t *testing.T) {
 	}
 }
 
+// countReads counts the bytes the client reads from the sandbox's server.
+type countReads struct {
+	net.Conn
+	n atomic.Int64
+}
+
+func (c *countReads) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	c.n.Add(int64(n))
+	return n, err
+}
+
+// Two edits of the same size are compared and, when they differ, kept from one read of the sandbox's file,
+// so a pass whose transfer limit allows that one read keeps the copy. Equal files cost no pull budget.
+func TestPass_ASameSizeConflictIsReadOnce(t *testing.T) {
+	const size = 300 << 10
+	for _, same := range []bool{false, true} {
+		sy, box, root := runnerSyncer(t, true)
+		putSyncFile(t, filepath.Join(root, "keep.txt"), "k", 0o644)
+		putSyncFile(t, filepath.Join(root, "x.bin"), "base", 0o644)
+		pass(t, sy)
+		near, far := net.Pipe()
+		srv, err := sftp.NewServer(far)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() { _ = srv.Serve() }()
+		c := &countReads{Conn: near}
+		if sy.Client, err = sftp.NewClientPipe(c, c); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = sy.Client.Close() })
+		laptop, sandbox := strings.Repeat("l", size), strings.Repeat("s", size)
+		if same {
+			sandbox = laptop
+		}
+		later := time.Now().Add(time.Hour)
+		for p, body := range map[string]string{filepath.Join(root, "x.bin"): laptop, filepath.Join(box, "x.bin"): sandbox} {
+			putSyncFile(t, p, body, 0o644)
+			if err := os.Chtimes(p, later, later); err != nil {
+				t.Fatal(err)
+			}
+		}
+		c.n.Store(0)
+		rep := pass(t, sy)
+		if got := c.n.Load(); got < size || got > size*3/2 {
+			t.Errorf("same %v: read %d bytes from the sandbox for one file of %d", same, got, size)
+		}
+		copyPath := filepath.Join(root, conflictNames("x.bin", testTag)[0])
+		if same {
+			if _, err := os.Stat(copyPath); !os.IsNotExist(err) || rep.BytesIn != 0 || len(rep.Conflicts) != 0 {
+				t.Errorf("equal files: copy %v, %d bytes in, conflicts %v; want none", err, rep.BytesIn, rep.Conflicts)
+			}
+		} else if getSyncFile(t, copyPath) != sandbox || getSyncFile(t, filepath.Join(box, "x.bin")) != laptop {
+			t.Error("the sandbox's edit was not kept beside the laptop's, or the laptop's was not sent")
+		}
+		if left, _ := filepath.Glob(filepath.Join(root, ".wardyn-sync-*")); len(left) != 0 {
+			t.Errorf("same %v: left temp files %v", same, left)
+		}
+	}
+}
+
+// A conflict copy changed while it was being installed is not recorded as the sandbox's bytes.
+func TestPass_AConflictCopyEditedDuringItsInstallIsNotTakenAsKept(t *testing.T) {
+	unixDirSync(t)
+	sy, box, root := runnerSyncer(t, true)
+	bothChanged(t, sy, box, root)
+	copyPath := filepath.Join(root, copyName(1))
+	onSync(t, func(*os.File) error { return nil }, func(*os.File) error {
+		if _, err := os.Stat(copyPath); err == nil {
+			putSyncFile(t, copyPath, "another tool's bytes", 0o644)
+		}
+		return nil
+	})
+	r, err := sy.Client.Stat(filepath.Join(box, "x.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass(t, sy)
+	if _, ok := sy.State.Kept["x.txt"]; !ok {
+		t.Fatal("no copy was recorded")
+	}
+	if name, ok := sy.keptCopy("x.txt", r); ok {
+		t.Errorf("%s holds other bytes and was taken as the sandbox's copy", name)
+	}
+}
+
 // Conflict copies an earlier pass kept do not spend the next pass's pull budget, so a pass over the
 // budget moves on to the copies still owed.
 func TestPass_KeptConflictCopiesAreNotFetchedAgain(t *testing.T) {

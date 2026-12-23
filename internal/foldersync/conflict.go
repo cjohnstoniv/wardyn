@@ -76,7 +76,18 @@ func conflictNames(rel, tag string) []string {
 // copy. A pass that does not pull touches neither side; a pass
 // back that cannot keep the copy touches neither side and counts the file as not brought back.
 func (sy *Syncer) conflict(ctx context.Context, rel string, l syncFile, r os.FileInfo, rep *Report, pulled *int64) error {
-	if rsum, ok := sy.remoteSum(rel, l.side.Size, r.Size()); ok {
+	rsum, tmpName, tmp, ok, err := sy.sandboxSum(ctx, rel, l.side.Size, r, rep, pulled)
+	if tmp != nil {
+		defer removeIn(sy.Root, tmpName) // after an install it names nothing
+		defer tmp.Close()
+	}
+	if !ok {
+		rep.Conflicts = append(rep.Conflicts, rel)
+		rep.unsynced(rel)
+		rep.notPreserved("keep the sandbox copy of " + rel + ": not kept")
+		return err
+	}
+	if rsum != nil {
 		// The bytes compared are the bytes synced: an earlier write may be visible but not on the disk.
 		kept, err := sy.recordKept(rel, remoteSide(r), func(f *os.File, fi os.FileInfo) bool {
 			sum, ok := sumOf(f, fi.Size())
@@ -86,6 +97,10 @@ func (sy *Syncer) conflict(ctx context.Context, rel string, l syncFile, r os.Fil
 			return sy.keptFailed(ctx, rep, rel, "keep the local file", err)
 		}
 		if kept {
+			if tmp != nil { // nothing was brought back: the budget is for the files still owed
+				*pulled -= r.Size()
+				rep.BytesIn -= r.Size()
+			}
 			return nil
 		}
 	}
@@ -93,7 +108,7 @@ func (sy *Syncer) conflict(ctx context.Context, rel string, l syncFile, r os.Fil
 	if !sy.Opts.Pull {
 		return nil
 	}
-	kept, err := sy.keepConflict(ctx, rel, r, rep, pulled)
+	kept, err := sy.keepConflict(ctx, rel, r, tmpName, tmp, rep, pulled)
 	if !kept {
 		rep.unsynced(rel)
 		if sy.Opts.RunnerPass {
@@ -111,7 +126,7 @@ func (sy *Syncer) listedConflict(ctx context.Context, rel string, r os.FileInfo,
 	if !sy.Opts.RunnerPass || !sy.Opts.Pull {
 		return nil
 	}
-	kept, err := sy.keepConflict(ctx, rel, r, rep, pulled)
+	kept, err := sy.keepConflict(ctx, rel, r, "", nil, rep, pulled)
 	if !kept {
 		rep.unsynced(rel)
 		rep.notPreserved("keep the sandbox copy of " + rel + ": not kept")
@@ -119,30 +134,66 @@ func (sy *Syncer) listedConflict(ctx context.Context, rel string, r os.FileInfo,
 	return err
 }
 
-// remoteSum is the sha256 of the sandbox's rel, read only when both sides list the same size.
-func (sy *Syncer) remoteSum(rel string, lsize, rsize int64) ([]byte, bool) {
-	if lsize != rsize {
-		return nil, false
+// sandboxSum is the sha256 of the sandbox's rel when both sides list the same size, else nil. The file is
+// read from the sandbox at most once in a pass: a copy an earlier pass kept is summed where it is, and a
+// pass that pulls fetches the file into a temp, returned for keepConflict to install if the sides differ.
+// Only a file over the pull budget is summed as it streams: it cannot be kept in this pass anyway.
+// ok is false for a fetch that failed, with its refusal in rep or its error.
+func (sy *Syncer) sandboxSum(ctx context.Context, rel string, lsize int64, r os.FileInfo, rep *Report, pulled *int64) (sum []byte, tmpName string, tmp *os.File, ok bool, err error) {
+	if lsize != r.Size() {
+		return nil, "", nil, true, nil
 	}
+	if name, ok := sy.keptCopy(rel, r); ok {
+		sum, _ := fileSum(sy.Root, name)
+		return sum, "", nil, true, nil
+	}
+	if !sy.Opts.Pull || r.Size() > sy.pullAllowed(*pulled) {
+		return sy.remoteSum(rel, r.Size()), "", nil, true, nil
+	}
+	tmpName, tmp, err = sy.fetch(ctx, rel, rel, r, 0o644, rep, pulled)
+	if tmp == nil {
+		return nil, "", nil, false, err
+	}
+	if fi, serr := tmp.Stat(); serr == nil && fi.Size() == r.Size() {
+		if got, ok := sumOf(tmp, fi.Size()); ok {
+			sum = got
+		}
+	}
+	return sum, tmpName, tmp, true, nil
+}
+
+// remoteSum is the sha256 of the sandbox's rel, nil unless all size bytes were read.
+func (sy *Syncer) remoteSum(rel string, size int64) []byte {
 	f, err := sy.Client.Open(path.Join(sy.Opts.Remote, rel))
 	if err != nil {
-		return nil, false
+		return nil
 	}
 	defer f.Close()
 	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(f, rsize))
-	return h.Sum(nil), err == nil && n == rsize
+	if n, err := io.Copy(h, io.LimitReader(f, size)); err != nil || n != size {
+		return nil
+	}
+	return h.Sum(nil)
 }
 
-// keepConflict pulls the sandbox's rel to the first free conflict copy name, durably, never
+// keptCopy is the conflict copy an earlier pass kept of the sandbox's rel as r lists it, if it is still
+// the file that pass installed.
+func (sy *Syncer) keptCopy(rel string, r os.FileInfo) (string, bool) {
+	k, ok := sy.State.Kept[rel]
+	if !ok || k.Remote != remoteSide(r) {
+		return "", false
+	}
+	fi, err := lstatIn(sy.Root, k.Name)
+	return k.Name, err == nil && fi.Mode().IsRegular() && localSide(fi) == k.Local
+}
+
+// keepConflict keeps the sandbox's rel at the first free conflict copy name, durably, never
 // replacing a file; a name already holding the same bytes counts as kept. It reports whether the
-// copy is kept and proven durable. A copy an earlier pass kept is not fetched again, so retries spend
-// the pull budget on the files still owed.
-func (sy *Syncer) keepConflict(ctx context.Context, rel string, r os.FileInfo, rep *Report, pulled *int64) (bool, error) {
-	if k, ok := sy.State.Kept[rel]; ok && k.Remote == remoteSide(r) {
-		if fi, err := lstatIn(sy.Root, k.Name); err == nil && fi.Mode().IsRegular() && localSide(fi) == k.Local {
-			return true, nil
-		}
+// copy is kept and proven durable. tmp is the file already fetched (sandboxSum), or nil to fetch it here. A
+// copy an earlier pass kept is not fetched again, so retries spend the pull budget on the files still owed.
+func (sy *Syncer) keepConflict(ctx context.Context, rel string, r os.FileInfo, tmpName string, tmp *os.File, rep *Report, pulled *int64) (bool, error) {
+	if _, ok := sy.keptCopy(rel, r); ok {
+		return true, nil
 	}
 	names := conflictNames(rel, sy.Opts.RunTag)
 	for _, n := range names {
@@ -155,14 +206,24 @@ func (sy *Syncer) keepConflict(ctx context.Context, rel string, r os.FileInfo, r
 		rep.refuse(rel, "keep the sandbox copy: "+err.Error())
 		return false, nil
 	}
-	tmpName, tmp, err := sy.fetch(ctx, rel, names[0], r, 0o644, rep, pulled)
 	if tmp == nil {
-		return false, err
+		var err error
+		if tmpName, tmp, err = sy.fetch(ctx, rel, names[0], r, 0o644, rep, pulled); tmp == nil {
+			return false, err
+		}
 	}
-	taken := map[string]bool{}
+	// The sides are read before the install checks or places the bytes: an edit of the copy after that
+	// makes it another file to the next pass, which then fetches again.
+	tfi, err := tmp.Stat()
+	if err != nil {
+		_ = tmp.Close()
+		_ = removeIn(sy.Root, tmpName)
+		return false, sy.keptFailed(ctx, rep, rel, "keep the sandbox copy", err)
+	}
+	taken := map[string]Side{}
 	for _, n := range names {
-		if _, err := lstatIn(sy.Root, n); err == nil {
-			taken[n] = true
+		if fi, err := lstatIn(sy.Root, n); err == nil {
+			taken[n] = localSide(fi)
 		}
 	}
 	name, err := installDurable(sy.Root, sy.dirs, tmp, tmpName, InstallNew, names...)
@@ -173,13 +234,15 @@ func (sy *Syncer) keepConflict(ctx context.Context, rel string, r os.FileInfo, r
 		}
 		return false, sy.keptFailed(ctx, rep, rel, "keep the sandbox copy", err)
 	}
-	if fi, err := lstatIn(sy.Root, name); err == nil {
-		if sy.State.Kept == nil {
-			sy.State.Kept = map[string]KeptCopy{}
-		}
-		sy.State.Kept[rel] = KeptCopy{Remote: remoteSide(r), Name: name, Local: localSide(fi)}
+	side, existed := taken[name]
+	if !existed {
+		side = localSide(tfi)
 	}
-	if !taken[name] { // a copy already there is no progress, or a retry could count it forever
+	if sy.State.Kept == nil {
+		sy.State.Kept = map[string]KeptCopy{}
+	}
+	sy.State.Kept[rel] = KeptCopy{Remote: remoteSide(r), Name: name, Local: side}
+	if !existed { // a copy already there is no progress, or a retry could count it forever
 		rep.Kept = append(rep.Kept, rel)
 	}
 	return true, nil

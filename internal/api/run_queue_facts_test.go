@@ -66,6 +66,14 @@ func TestQueuePass_ReadsAnOwnersPoolsOncePerPass(t *testing.T) {
 	if ps.reads != 5 {
 		t.Fatalf("two judgements outside a pass read the pools %d times in all, want 5", ps.reads)
 	}
+	pass = withQueuePass(alice)
+	cut, cancel := context.WithCancel(withQueueOwner(pass, "alice", []byte(`{"sub":"alice"}`)))
+	cancel()
+	_, _ = srv.queuePermittedPools(cut, ps)
+	read(withQueueOwner(pass, "alice", []byte(`{"sub":"alice"}`)))
+	if ps.reads != 7 {
+		t.Fatalf("a read cut off by its verdict was kept for the owner's next run: %d reads in all, want 7", ps.reads)
+	}
 }
 
 // TestQueueHoldKey_OnePersonAcrossSessionsAndTokens: one person's runs queued from two sessions, or

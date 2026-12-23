@@ -216,7 +216,7 @@ func (sy *Syncer) unchangedLocally(rel string, walked *syncFile) bool {
 // fetch copies the sandbox's rel into a new temp file beside dst, with mode and the sandbox's
 // mtime, within the pull budget. A nil file is a refusal (in rep) or the returned error.
 func (sy *Syncer) fetch(ctx context.Context, rel, dst string, r os.FileInfo, mode fs.FileMode, rep *Report, pulled *int64) (string, *os.File, error) {
-	allowed := min(int64(MaxPullFile), sy.Opts.MaxPullBytes-*pulled)
+	allowed := sy.pullAllowed(*pulled)
 	switch {
 	case r.Size() > MaxPullFile:
 		rep.refuse(rel, fmt.Sprintf("too large (over %d bytes)", MaxPullFile))
@@ -257,6 +257,11 @@ func (sy *Syncer) fetch(ctx context.Context, rel, dst string, r os.FileInfo, mod
 	_ = tmp.Close()
 	_ = removeIn(sy.Root, tmpName)
 	return "", nil, err
+}
+
+// pullAllowed is the most bytes one more file may bring back in a pass that already pulled so many.
+func (sy *Syncer) pullAllowed(pulled int64) int64 {
+	return min(int64(MaxPullFile), sy.Opts.MaxPullBytes-pulled)
 }
 
 // localTemp creates an exclusive 0600 temp file beside rel.

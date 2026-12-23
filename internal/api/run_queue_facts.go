@@ -63,7 +63,7 @@ func frozenUnitKey(ctx context.Context) string {
 	return f.id.String()
 }
 
-// withQueuePass starts a pass's cache on ctx.
+// withQueuePass starts a pass's cache on ctx. A read whose verdict ran out of time is not kept.
 func withQueuePass(ctx context.Context) context.Context {
 	return context.WithValue(ctx, queuePassKey{}, &queuePass{owners: map[string]*queueOwnerFacts{}})
 }
@@ -101,7 +101,9 @@ func (s *Server) queuePermittedPools(ctx context.Context, ps store.RunnerPoolSto
 	key := frozenUnitKey(ctx)
 	got, read := f.pools[key]
 	if !read {
-		got.rows, got.refusal = s.permittedPools(ctx, ps, true)
+		if got.rows, got.refusal = s.permittedPools(ctx, ps, true); ctx.Err() != nil {
+			return got.rows, got.refusal
+		}
 		if f.pools == nil {
 			f.pools = map[string]queuePoolFacts{}
 		}
@@ -121,7 +123,9 @@ func (s *Server) queueCeiling(ctx context.Context, choice contextChoice) (govern
 	key := choice.key()
 	got, read := f.ceilings[key]
 	if !read {
-		got.ceiling, got.err = s.effectiveCeiling(ctx)
+		if got.ceiling, got.err = s.effectiveCeiling(ctx); ctx.Err() != nil {
+			return got.ceiling, got.err
+		}
 		if f.ceilings == nil {
 			f.ceilings = map[string]queueCeilingFacts{}
 		}
