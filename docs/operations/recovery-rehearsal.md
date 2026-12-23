@@ -60,7 +60,7 @@ Design: [recovery-set.md](../design/0.9/recovery-set.md).
 
 A real recovery of a `mac_disk` drive is a separate act, not a rehearsal step. Name the Mac with `home_runner_id`, quiesce its writers so no run has the disk attached, and put the image from the set at `macos-vm.noindex/drives/<object name>.img` on that Mac only, never over a working image.
 
-On Compose and the managed desktop, run the verbs with `docker compose run --rm wardynd`, the set mounted, and stop the converge job first. On Helm, use the pod below.
+On Compose and the managed desktop, run the verbs with `docker compose run --rm -e WARDYN_REHEARSE_PG_DSN wardynd`, that variable exported and the set mounted, and stop the converge job first. On Helm, use the pod below.
 
 ## Reading the result
 
@@ -72,6 +72,7 @@ On Compose and the managed desktop, run the verbs with `docker compose run --rm 
 | `4` | `fail` | At least one check failed |
 | `5` | `incomplete` | Every check that ran passed, and a drive home or recordings tree was missing, or the manifest predates 0.11.0-rc.13 or was taken while the holds or the team drives switch could not be read |
 
+- Exit `5` also means that ready VM snapshots exist or could not be counted. Their files are on the runners, outside the set.
 - The report lists each check with counts and failing references, such as a drive id and home. It holds no credential value.
 - A refusal names the first check that stopped the run.
 

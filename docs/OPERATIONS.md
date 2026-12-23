@@ -5342,7 +5342,7 @@ helm -n wardyn upgrade wardyn ./deploy/helm/wardyn -f your-values.yaml --set ima
 - A wardynd that boots while `-migrate-only` runs fails its own single-instance claim and exits, so a Job cannot be
   raced by a pod the scheduler restarts.
 - The migration's time bound is `WARDYN_MIGRATE_TIMEOUT` (default 5 minutes),
-  and the chart's startup probe window follows it: 30 seconds to connect, the timeout, and 120 seconds of slack.
+  and the chart's startup probe window follows it: 90 seconds to connect, the timeout, and 120 seconds of slack.
 - Raise it in `env` or `extraEnv` as `h`, `m` and `s` units only.
 
 > [!IMPORTANT]
