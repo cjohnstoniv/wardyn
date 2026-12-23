@@ -89,3 +89,19 @@ func TestRunInputFlag_DryRunRefuses(t *testing.T) {
 		t.Errorf("err = %v, want the at-most-4 refusal", err)
 	}
 }
+
+// An upload has a fresh id each time, so --input with a caller's key could never replay: refused before any upload.
+func TestRunInputFlag_IdempotencyKeyRefuses(t *testing.T) {
+	srv := newCmdServer(t, http.StatusOK, map[string]any{})
+	f := filepath.Join(t.TempDir(), "a")
+	if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := execCmd(t, "run", "--url", srv.URL, "--token", "t", "--agent", types.AssistantHarness, "--task", "t", "--input", f, "--idempotency-key", "build42")
+	if err == nil || !strings.Contains(err.Error(), "--input and --idempotency-key are mutually exclusive") {
+		t.Fatalf("err = %v, want the refusal of the two flags together", err)
+	}
+	if got := srv.last(); got.method != "" {
+		t.Errorf("a request was sent: %s %s", got.method, got.path)
+	}
+}

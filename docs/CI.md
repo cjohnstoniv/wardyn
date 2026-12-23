@@ -353,7 +353,7 @@ WARDYN_CI_IDEMPOTENCY_KEY="${BUILD_BUILDID}-${SYSTEM_JOBNAME}-${SYSTEM_JOBPOSITI
 wardyn run ... --idempotency-key "$WARDYN_CI_IDEMPOTENCY_KEY"      # the CLI directly
 ```
 
-- For 24 hours the same key and request get the first run back; `wardyn run` says so on stderr. A different request with the key gets `422` `idempotency_key_reused`.
+- For 24 hours the same key and request get the first run back; `wardyn run` says so on stderr. A different request with the key gets `422` `idempotency_key_reused`. The key does not go with `--input`.
 - Re-run only once every control-plane replica runs 0.10.0 or later. An older replica ignores the key and starts a second run.
 
 **Provisioning the CI principal, once, against this deployment:**

@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -786,12 +787,12 @@ func setLocalFolder(body *sdk.CreateRunRequest, dir, remoteDir string, createJSO
 
 // seedThenWait seeds a new run's local folder, if it has one, then waits for
 // the run when --wait asks.
-func seedThenWait(cmd *cobra.Command, c *sdk.Client, id uuid.UUID, dir, remoteDir string, wait bool, timeout time.Duration) error {
-	if err := seedLocalFolder(cmd, c, id, dir, remoteDir, timeout); err != nil {
+func seedThenWait(cmd *cobra.Command, c *sdk.Client, run sdk.CreateRunResult, dir, remoteDir string, wait bool, timeout time.Duration) error {
+	if err := seedLocalFolder(cmd, c, run.ID, run.Replayed, dir, remoteDir, timeout); err != nil {
 		return err
 	}
 	if wait {
-		return waitForRun(cmd.Context(), cmd.ErrOrStderr(), c, id, timeout)
+		return waitForRun(cmd.Context(), cmd.ErrOrStderr(), c, run.ID, timeout)
 	}
 	return nil
 }
@@ -799,19 +800,31 @@ func seedThenWait(cmd *cobra.Command, c *sdk.Client, id uuid.UUID, dir, remoteDi
 // seedLocalFolder waits for the new run's sandbox, then runs one sync pass of
 // dir into it, which releases the held agent. On a failure the run stays held
 // until its seed wait ends, so the error names the command that seeds it. A
-// run without one has nothing to seed.
-func seedLocalFolder(cmd *cobra.Command, c *sdk.Client, id uuid.UUID, dir, remoteDir string, timeout time.Duration) error {
+// run without one has nothing to seed, and nor has a replayed one, a run an
+// earlier attempt created, once it has ended or its first sync has an outcome.
+func seedLocalFolder(cmd *cobra.Command, c *sdk.Client, id uuid.UUID, replayed bool, dir, remoteDir string, timeout time.Duration) error {
 	if dir == "" {
 		return nil
 	}
 	errW := cmd.ErrOrStderr()
-	fmt.Fprintf(errW, "waiting for run %s's sandbox to seed %s into it\n", id, dir)
+	if !replayed {
+		fmt.Fprintf(errW, "waiting for run %s's sandbox to seed %s into it\n", id, dir)
+	}
 	deadline := time.Now().Add(timeout)
 	for {
 		run, err := c.GetRun(cmd.Context(), id)
-		switch {
-		case err != nil:
+		if err != nil {
 			return err
+		}
+		if replayed && (run.State == types.RunRunning || run.State == types.RunPaused) {
+			if settled, err := firstSyncSettled(cmd.Context(), c, id); err != nil {
+				return fmt.Errorf("run %s: could not tell whether its folder was already synced: %w", id, err)
+			} else if settled {
+				fmt.Fprintf(errW, "the first sync of run %s's folder is already settled, so %s was not synced again\n", id, dir)
+				return nil
+			}
+		}
+		switch {
 		case run.State == types.RunRunning:
 			err := runSync(cmd, c, id.String(), dir, syncFlags{remoteDir: remoteDir, maxPullBytes: foldersync.DefaultMaxPullBytes, maxPullDeletes: 20})
 			if err != nil {
@@ -819,6 +832,8 @@ func seedLocalFolder(cmd *cobra.Command, c *sdk.Client, id uuid.UUID, dir, remot
 			}
 			fmt.Fprintf(errW, "seeded %s; the agent of run %s starts now. Keep it in step with 'wardyn sync %s %s --watch'\n", dir, id, id, dir)
 			return nil
+		case run.State.IsTerminal() && replayed:
+			return nil // the earlier attempt's run: its own outcome is the answer
 		case run.State.IsTerminal():
 			return &exitError{code: 1, err: fmt.Errorf("run %s ended %s before its folder was seeded", id, run.State)}
 		case time.Now().After(deadline):
@@ -830,4 +845,11 @@ func seedLocalFolder(cmd *cobra.Command, c *sdk.Client, id uuid.UUID, dir, remot
 		case <-time.After(waitPollInterval):
 		}
 	}
+}
+
+// firstSyncSettled reports whether the run's local folder already had its first sync, landed or failed: the server
+// writes one run.seed row for it.
+func firstSyncSettled(ctx context.Context, c *sdk.Client, id uuid.UUID) (bool, error) {
+	events, _, err := c.AuditEventsPage(ctx, id, sdk.AuditFilter{ActionPrefix: "run.seed"})
+	return slices.ContainsFunc(events, func(e types.AuditEvent) bool { return e.Action == "run.seed" }), err
 }

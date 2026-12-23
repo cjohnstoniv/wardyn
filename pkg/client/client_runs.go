@@ -24,6 +24,14 @@ func (c *Client) GetRun(ctx context.Context, id uuid.UUID) (types.AgentRun, erro
 	return out, err
 }
 
+// GetRunDetail is GetRun's answer as the server sent it, with what the read adds to the run itself: adoption,
+// agents, sync and the rest.
+func (c *Client) GetRunDetail(ctx context.Context, id uuid.UUID) (json.RawMessage, error) {
+	var out json.RawMessage
+	err := c.do(ctx, http.MethodGet, "/api/v1/runs/"+id.String(), nil, &out)
+	return out, err
+}
+
 // RunSyncRules is the part of GET /runs/{id}'s sync field that `wardyn sync`
 // applies: Deny is the organisation's ignore patterns (WARDYN_SYNC_DENY), which
 // no ignore file in the synced tree can take back. A server that predates it
