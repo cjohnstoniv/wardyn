@@ -78,8 +78,8 @@ func TestSync_AFailedPushKeepsTheSandboxCopy(t *testing.T) {
 	}
 }
 
-// A sandbox edit made after the walk, before or during the upload, is kept and listed, never replaced.
-func TestSync_ASandboxEditDuringAPushIsAConflict(t *testing.T) {
+// A sandbox edit made after the walk and before the upload is kept and listed, never replaced.
+func TestSync_ASandboxEditBeforeAPushIsAConflict(t *testing.T) {
 	for _, fresh := range []bool{false, true} { // the walk listed the sandbox's file, or found none
 		sy, box, root := pipeSyncer(t, false)
 		p, b := filepath.Join(root, "a.txt"), filepath.Join(box, "a.txt")
@@ -104,6 +104,45 @@ func TestSync_ASandboxEditDuringAPushIsAConflict(t *testing.T) {
 		if got := getSyncFile(t, b); got != "the agent's edit" || !slices.Equal(rep.Conflicts, []string{"a.txt"}) || len(rep.Pushed) != 0 || rep.BytesOut != 0 {
 			t.Errorf("fresh=%v: sandbox = %q, report = %+v", fresh, got, rep)
 		}
+	}
+}
+
+// editOnWrite runs edit just before the client's first write to a file.
+type editOnWrite struct {
+	net.Conn
+	done atomic.Bool
+	edit func()
+}
+
+func (c *editOnWrite) Write(b []byte) (int, error) {
+	const writeRequest = 6 // SSH_FXP_WRITE, after the packet's four-byte length
+	if len(b) > 4 && b[4] == writeRequest && c.done.CompareAndSwap(false, true) {
+		c.edit()
+	}
+	return c.Conn.Write(b)
+}
+
+// A sandbox edit made while the upload is under way is kept and listed too, and the upload is removed.
+func TestSync_ASandboxEditDuringAPushIsAConflict(t *testing.T) {
+	sy, box, root := pipeSyncer(t, false)
+	putSyncFile(t, filepath.Join(root, "a.txt"), "first", 0o644)
+	pass(t, sy)
+	near, far := net.Pipe()
+	srv, err := sftp.NewServer(far)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve() }()
+	c := &editOnWrite{Conn: near, edit: func() { putSyncFile(t, filepath.Join(box, "a.txt"), "the agent's longer edit", 0o644) }}
+	if sy.Client, err = sftp.NewClientPipe(c, c); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sy.Client.Close() })
+	putSyncFile(t, filepath.Join(root, "a.txt"), "laptop second version", 0o644)
+	rep := pass(t, sy)
+	left, _ := filepath.Glob(filepath.Join(box, uploadTempPrefix+"*"))
+	if got := getSyncFile(t, filepath.Join(box, "a.txt")); got != "the agent's longer edit" || !slices.Equal(rep.Conflicts, []string{"a.txt"}) || len(rep.Pushed)+len(left) != 0 {
+		t.Errorf("sandbox = %q, uploads left %v, report = %+v", got, left, rep)
 	}
 }
 
