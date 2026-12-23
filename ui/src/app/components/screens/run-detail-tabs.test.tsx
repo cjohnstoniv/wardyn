@@ -505,7 +505,7 @@ describe("RunDetailScreen — Audit tab wording", () => {
     ]);
     expect(within(cut).getByTestId("run-audit-action")).toHaveTextContent("Interrupted git transfer with");
     expect(within(cut).getByTestId("run-audit-outcome")).toHaveTextContent("failure");
-    expect(within(exec).getByTestId("run-audit-action")).toHaveTextContent("Could not start the agent task");
+    expect(within(exec).getByTestId("run-audit-action")).toHaveTextContent("Could not confirm the agent task started");
     expect(within(exec).getByTestId("run-audit-outcome")).toHaveTextContent("failure");
     expect(within(exec).getByTestId("run-audit-detail")).toHaveTextContent("Start agent exec");
   });

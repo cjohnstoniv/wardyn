@@ -187,6 +187,7 @@ describe("FleetCapacityCard", () => {
     );
     renderCard();
     await expand();
+    expect(screen.getByTestId("fleet-capacity-card")).toHaveTextContent("2 runs · 0 CPU · 0.5 GiB configured caps");
     const block = screen.getByTestId("fleet-capacity-runner-docker");
     expect(block).toHaveTextContent("Docker · caps");
     expect(block).toHaveTextContent("Docker sets nothing aside.");
@@ -211,7 +212,7 @@ describe("FleetCapacityCard", () => {
     );
     renderCard();
     const card = await screen.findByTestId("fleet-capacity-card");
-    await waitFor(() => expect(card).toHaveTextContent("Kubernetes · requests: 1 runs · 2 CPU · 4 GiB configured reservations"));
+    await waitFor(() => expect(card).toHaveTextContent("Kubernetes · requests: 1 run · 2 CPU · 4 GiB configured reservations"));
     expect(card).not.toHaveTextContent("No runs are holding capacity");
     await expand();
     const owners = screen.getByTestId("fleet-capacity-owners");
@@ -230,7 +231,10 @@ describe("FleetCapacityCard", () => {
     );
     renderCard();
     await expand();
-    expect(screen.getByTestId("fleet-capacity-card")).toHaveTextContent("1 runs · 2 CPU · 4 GiB configured reservations");
+    const card = screen.getByTestId("fleet-capacity-card");
+    expect(card).toHaveTextContent("1 run · 2 CPU · 4 GiB configured caps");
+    expect(card).not.toHaveTextContent("1 runs");
+    expect(card).not.toHaveTextContent("configured reservations");
     expect(screen.getByTestId("fleet-capacity-card")).toHaveTextContent(
       "A run kept after an outage, before its end, still holds its agent's reservation; its proxy was stopped.",
     );

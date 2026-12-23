@@ -198,7 +198,8 @@ const EGRESS_RECORD: Record<string, Partial<Record<string, string>>> = {
 // run.exec and run.build record a failed step under the same action as a done one. run.exec's data.reason names
 // the step; a row with no reason keeps ACTION_VERB when it succeeded.
 const EXEC_STEP: Record<string, { done?: string; failed: string }> = {
-  agent_start: { failed: "Could not start the agent task" },
+  // A lost reply to the start call records this too, so the row cannot say the agent did not begin.
+  agent_start: { failed: "Could not confirm the agent task started" },
   agent_track: { failed: "Started the agent task but could not track it" },
   seed_release: { done: "Released the held agent task", failed: "Could not release the held agent task" },
   interactive_prepare: { done: "Prepared the sandbox", failed: "Could not prepare the sandbox" },
@@ -354,8 +355,10 @@ export function inboundDetail(e: AuditEvent, withRun = false): string | null {
   if (isSkippedBuild(e)) return typeof e.data?.reason === "string" && e.data.reason ? e.data.reason : null;
   if (isFailedRecordingWrite(e)) return typeof e.data?.reason === "string" && e.data.reason ? `reason: ${e.data.reason}` : null;
   if (isFailedRunStep(e)) {
-    if (typeof e.data?.error === "string" && e.data.error) return e.data.error;
-    return typeof e.data?.exit_code === "number" ? `exit code ${e.data.exit_code}` : null;
+    const code = typeof e.data?.exit_code === "number" ? `exit code ${e.data.exit_code}` : "";
+    const recorded = typeof e.data?.error === "string" && e.data.error ? e.data.error : code;
+    const advice = e.action === "run.exec" && e.data?.reason === "agent_start" ? "Check what the run did before starting it again." : "";
+    return [recorded, advice].filter(Boolean).join(" · ") || null;
   }
   if (!isInbound(e)) return null;
   const d = e.data ?? {};

@@ -5,12 +5,13 @@
 
 // M6 (approved 2026-10-03) — the admin Fleet capacity card's canon strings.
 // A figure that differs per run (a count, a size, a time) is a function
-// argument, never re-worded. Every figure is a configured reservation, never a
+// argument, never re-worded. Every figure is a configured reservation or cap, never a
 // measurement: the card must not say "used" or "allocated".
 
 export const FLEET_CAPACITY = {
   TITLE: "Fleet capacity",
-  SUMMARY: (n: number, cpu: string, mem: string) => `${n} runs · ${cpu} CPU · ${mem} GiB configured reservations`,
+  SUMMARY: (n: number, cpu: string, mem: string, basis: "requests" | "caps") =>
+    `${n} ${n === 1 ? "run" : "runs"} · ${cpu} CPU · ${mem} GiB configured ${basis === "caps" ? "caps" : "reservations"}`,
   SUMMARY_UNKNOWN: (u: number) => `· ${u} unknown`,
   SUMMARY_NONE: "No runs are holding capacity",
   LEDE: "What Wardyn asked the runner to set aside for runs still going. Configured, not measured.",

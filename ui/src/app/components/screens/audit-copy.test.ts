@@ -270,7 +270,7 @@ describe("audit rows are worded by what they recorded", () => {
 
   it.each([
     ["success", undefined, "Executed the agent task"],
-    ["failure", "agent_start", "Could not start the agent task"],
+    ["failure", "agent_start", "Could not confirm the agent task started"],
     ["failure", "agent_track", "Started the agent task but could not track it"],
     ["failure", undefined, "Could not start or track the agent task"],
     ["success", "seed_release", "Released the held agent task"],
@@ -285,5 +285,7 @@ describe("audit rows are worded by what they recorded", () => {
     expect(inboundDetail(ev("run.exec", "", { outcome: "failure", data: { error: "Start agent exec", exit_code: 3 } }))).toBe("Start agent exec");
     expect(inboundDetail(ev("run.exec", "", { outcome: "failure", data: { exit_code: 3 } }))).toBe("exit code 3");
     expect(inboundDetail(ev("run.exec", "", { data: { argv: [] } }))).toBeNull();
+    const lost = ev("run.exec", "", { outcome: "failure", data: { reason: "agent_start", error: "Start agent exec" } });
+    expect(inboundDetail(lost)).toBe("Start agent exec · Check what the run did before starting it again.");
   });
 });

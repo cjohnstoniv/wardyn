@@ -74,7 +74,7 @@ function holdingLine(d: RunCapacityResponse): string {
     .filter((r) => r.holding > 0)
     .map((r) => {
       const unknown = r.unknown > 0 ? ` ${FC.SUMMARY_UNKNOWN(r.unknown)}` : "";
-      const line = `${FC.SUMMARY(r.holding, cpu(r.held_cpu_millis), gib(r.held_memory_mib))}${unknown}`;
+      const line = `${FC.SUMMARY(r.holding, cpu(r.held_cpu_millis), gib(r.held_memory_mib), r.basis)}${unknown}`;
       return kinds.length > 1 ? `${runnerLabel(r.basis)}: ${line}` : line;
     });
   return lines.join("; ") || FC.SUMMARY_NONE;

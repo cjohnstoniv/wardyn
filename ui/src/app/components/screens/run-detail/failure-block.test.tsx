@@ -598,9 +598,10 @@ describe("dispatch failures in plain words (M2)", () => {
     expect(details.textContent).toContain(WRAPPED);
   });
 
-  it("agent_start renders its copy and omits the disclosure when nothing was stripped", () => {
+  it("agent_start that never started renders its copy and omits the disclosure when nothing was stripped", () => {
     renderBlock("FAILED", [
       ev("run.exec", "failure", { data: { error: "OCI runtime exec failed: unable to start", reason: "agent_start" } }),
+      ev("run.complete", "failure", { data: { exec_started: false } }),
     ]);
     const block = screen.getByTestId("run-failure-block");
     expect(block.getAttribute("data-ending")).toBe("agent_start");
@@ -609,6 +610,22 @@ describe("dispatch failures in plain words (M2)", () => {
     );
     expect(block.textContent).toContain("Read the runner's message above — it says why the agent process would not start.");
     expect(block.querySelector("details")).toBeNull();
+  });
+
+  it("agent_start without proof it never started says so, and does not repeat the server's hint", () => {
+    render(
+      <RunFailureBlock
+        run={{ ...run("FAILED"), failure_hint: "The agent process could not be started in the sandbox. Start the run again." }}
+        audit={[ev("run.exec", "failure", { data: { error: "Start agent exec", reason: "agent_start" } })]}
+        onGoAudit={vi.fn()}
+      />,
+    );
+    const block = screen.getByTestId("run-failure-block");
+    expect(block).toHaveTextContent("Wardyn could not confirm that the agent task started in it.");
+    expect(block).toHaveTextContent("Check what the run did before you start it again");
+    expect(block).toHaveTextContent("Start agent exec");
+    expect(block).not.toHaveTextContent("could not be started");
+    expect(block).not.toHaveTextContent("nothing ran");
   });
 });
 

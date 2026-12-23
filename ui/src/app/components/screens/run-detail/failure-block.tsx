@@ -131,6 +131,15 @@ const ENDING_COPY: Partial<Record<RunEndingKind, EndingCopy>> = {
   // thing the console adds is the sign-in itself (0.7.6 Finding 3).
 };
 
+const AGENT_START_UNCONFIRMED: EndingCopy = {
+  happened: () =>
+    "The sandbox was created, but Wardyn could not confirm that the agent task started in it. The agent may have done some work.",
+  todo: [
+    "Check what the run did before you start it again: its recording, the audit trail and anything it changed or pushed.",
+    "Then start a new run if the work still needs doing. The policy and workspace are unchanged.",
+  ],
+};
+
 // What a KILLED run says, by what its trail proves (#1487; runEndingFromAudit's
 // `evidence`). Each outcome states only what Wardyn knows: a clean kill never
 // claims what a teardown it did not see would have done to an upstream secret,
@@ -363,7 +372,10 @@ export function RunFailureBlock({
   // sandbox"); the cause is the run's own failure_hint, the line the CLI prints. The row's text stands in
   // only for a run with no hint (an older server).
   const hintIsCause = dispatchFailure || ending.kind === "image" || ending.kind === "selftest";
-  const cause = hintIsCause && run.failure_hint ? run.failure_hint : ending.detail;
+  // A lost reply to the start call reads as agent_start too: only a run.complete row with exec_started false
+  // says the agent never began. Without one the server's hint, "could not be started", is not shown.
+  const startUnconfirmed = ending.kind === "agent_start" && !audit.some((e) => e.data?.exec_started === false);
+  const cause = hintIsCause && !startUnconfirmed && run.failure_hint ? run.failure_hint : ending.detail;
   // A kill Wardyn made itself for a desktop sign-in says why in words, not as its reason code.
   const signinLine = ending.kind === "killed" ? desktopSigninReasonLine(ending.detail) : undefined;
   const copy =
@@ -380,7 +392,9 @@ export function RunFailureBlock({
             ending.otherStop,
             killConfirmReadFailed,
           )
-      : ENDING_COPY[ending.kind];
+      : startUnconfirmed
+        ? AGENT_START_UNCONFIRMED
+        : ENDING_COPY[ending.kind];
   // The ending event's own timestamp bounds the run's lifetime; without one
   // (a truncated trail) fall back to when the run ended, then to its last
   // update, which is what the command bar's own clock freezes at.
