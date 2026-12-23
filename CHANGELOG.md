@@ -11,6 +11,14 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Security
+
+- **A desktop with sign-in configured no longer starts on the published demo admin token.** The desktop launcher now refuses to start it until `/etc/wardyn/secret.env` is present and the `WARDYN_ADMIN_TOKEN` in force has at least 32 bytes and is not the demo token, as it already did in member mode.
+- A desktop whose screen must be recorded is now closed when the recorder cannot follow it. Before, some connections went on unrecorded. That includes a desktop that offers two security types or speaks an older RFB version. A recording that stopped before its first frame now gets a `desktop.recording.write` row with outcome `failure`.
+- A `deny`, `hold` or `approve_each` host rule now also matches its path when a character is written escaped, such as `/%24batch` for `/$batch`. Before, such a spelling could pass the rule. `allow` rules still match as written.
+- A Linux VM's shared folders and sign-in store are never mounted through a symbolic link; such a path is refused.
+- On Windows, `wardyn sync` now refuses to pull a path that looks like a short file name, such as `GIT~1`, unless the folder lists that exact name.
+
 ### Fixed
 
 - `wardyn sync` no longer deletes or renames a sandbox file that it only pulled, when its laptop copy is deleted or renamed. The sandbox's original stays. A file whose sync state an earlier release saved is treated the same way until the sync sends it again.
@@ -24,6 +32,32 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A waiting run whose check hangs no longer keeps the runs behind it from starting, and the queue's sweep now reports the timeout.
 - A run stopped because Wardyn could not confirm that its agent started, or could not track it, no longer says to start it again at once. It says to check what the run did first, because the agent may have begun its work.
 - Kubernetes: the quota and node-size checks now match a run that has extra containers with their own pods and a browser policy or delivered secrets. The pod's startup checks are sized as the agent, not as the whole run.
+- A VM forked from another run, or started again on its own disk, can start its agent.
+- A run whose proxy is replaced keeps the model tokens recorded while the new proxy's image was pulled. A call that finishes while the proxy itself is swapped can still be missed in the run's token budget.
+- A shared token budget check asked for while another one runs is no longer dropped.
+- A run's live output now says that it restarted even when the restart is its last line.
+- With several server replicas, choosing an AWS account and role works on any of them.
+- A scheduled run whose time comes while scheduled runs are off now always ends with that reason, also when its pool is full.
+- A run's changed files are read from its primary repository when several are cloned or a target folder is named.
+- `wardyn run --local-folder` with a repeated `--idempotency-key` now returns the first run's outcome and never syncs the folder twice. When a live run's first sync cannot be confirmed, it stops and names the `wardyn sync` command to run.
+- `wardyn run get --json` now prints everything the server answers, including adoption, agents and sync rules. The Go client gains `GetRunDetail`.
+- `wardyn run` now refuses `--input` with `--idempotency-key` before it uploads anything.
+- `wardyn runner install` now finishes a setup that stopped part way or whose runner never connected, with the pool and default first asked for, and `wardyn runner upgrade` says to run it. Before, it could answer that there was nothing to do.
+- Devcontainer builds work on the desktop tier again. Its build registry listens on `127.0.0.1:5010`; `WARDYN_REGISTRY_PORT` changes the port.
+- The desktop launcher now reads quoted and exported values in its settings files as Compose does. A desktop install with Docker stopped says that it is incomplete, and the scheduled job finishes it.
+- An `install.sh` upgrade that is interrupted puts `.env` and `docker-compose.yaml` back, and exported keys and custom image rows are kept.
+- `build-desktop-package.sh --rpm` works without `dpkg-deb`, and fails when no package was built.
+- Console: the Egress redirection tab no longer saves before the site configuration has loaded, which could replace the stored rows.
+- Console: a repeating schedule shows the time its first run really starts when the clocks skip that hour.
+- Console: Review no longer says a pool is at its limit when it has free slots, and another unit chosen under Run in no longer shows the home unit's limits.
+- Console: a run document and Save as template no longer include settings the server refuses, and say what was left out. Editing a document keeps the launch choices it cannot hold. A template of a background run with several agents saves, and keeps one agent and its task.
+- Console: Fleet capacity counts every kind of runner, says caps for Docker and reservations for Kubernetes, and says that a kept run still holds its share. The user view shows sponsored runs that wait on their owner.
+- Console: the audit log words Git transfers, call ends, reservations and failed starts, stops and builds by the outcome recorded. A sandbox stop that failed says that the sandbox may still be running.
+- Console: cancelling a scheduled run that is past its time no longer ends it when it has started meanwhile.
+
+### Corrections to the 0.12.0-rc.5 notes
+
+- Correction to the 0.12.0-rc.5 notes on the console's recording preview: the 8 MiB limit applies to terminal recordings only. Desktop playback reads the full recording.
 
 ## [0.12.0-rc.5] — 2026-12-22
 
