@@ -4,9 +4,9 @@ Import `github.com/cjohnstoniv/wardyn/pkg/client`. Its only direct third-party
 import is `github.com/google/uuid`, but it also imports several of Wardyn's
 `internal/` packages (`internal/placement` among them), so building it compiles
 parts of the server tree and pulls in the third-party modules those packages
-need (see `go.mod`; `go list -deps ./pkg/client` in a checkout lists them). Every type its methods return or accept is named
-through `client.*` (e.g. `client.AgentRun`, `client.ApprovalPending`), so you
-never import `internal/types`.
+need (see `go.mod`; `go list -deps ./pkg/client` in a checkout lists them). The types its methods return or accept are named
+through `client.*` (e.g. `client.AgentRun`, `client.ApprovalPending`), with
+[a few exceptions](#naming-server-types), so you never import `internal/types`.
 
 ## Before you start
 
@@ -121,6 +121,11 @@ The values returned and accepted by `Client` methods are exposed directly on
 `pkg/client`, so an SDK consumer never needs `internal/types` (which Go forbids
 importing from another module anyway). The aliases are identical types — a
 `client.AgentRun` *is* the value wardynd returns.
+
+A few types have no `client.*` name yet: what `AuditRetention` and `DropAuditPartition` return, the trust class
+`SetRunnerTrust` takes, and some fields, such as `CreateRunRequest.Service` and `LocalFolder`. Use them without
+naming them: `status, err := c.AuditRetention(ctx)`, a string constant for the trust class, and `json.Unmarshal`
+into the request for the fields.
 
 ```go
 var (
