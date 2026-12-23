@@ -43,6 +43,10 @@ RELEASE_VERSION="@WARDYN_VERSION@"
 say() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
+# env_re KEY — the grep/sed pattern for the start of an uncommented KEY line, in every form compose reads:
+# `KEY=`, `KEY =`, `KEY:`, indented, and after `export`. Every read and write of an .env key goes through it.
+env_re() { printf '%s' "^[[:space:]]*\\(export[[:space:]][[:space:]]*\\)\\{0,1\\}$1[[:space:]]*[=:]"; }
+
 # env_get KEY [FILE] — the last uncommented KEY= value in FILE (default .env),
 # stripped of surrounding whitespace and ONE layer of matching quotes (the `\1`
 # back-reference is what keeps `"x'` from being unquoted). A ` # comment` after the
@@ -57,7 +61,7 @@ die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 # refused a perfectly good WARDYN_AGE_KEY with "has no … line", and how the
 # admin-token predicate this replaced counted `""` as a credential.
 env_get() {
-  sed -n "s/^$1=//p" "${2:-.env}" 2>/dev/null | tail -1 \
+  sed -n "s/$(env_re "$1")//p" "${2:-.env}" 2>/dev/null | tail -1 \
     | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
           -e 't clr' -e ':clr' \
           -e '/^["'\'']/{' \
@@ -364,10 +368,34 @@ if [ -f .env ]; then
 fi
 
 # An upgrade rewrites the compose file and the .env pins BEFORE `docker compose pull` has shown the new
-# images can be had. Keep the old pair so a failed pull puts them back (see the pull below) instead of
-# leaving .env claiming a release the box is not running.
-PREV_ENV=""; PREV_COMPOSE=""; COMPOSE_ABSENT=""; KEEP_PREV=""
-trap '[ -n "${KEEP_PREV}" ] || rm -f "${PREV_ENV}" "${PREV_COMPOSE}"' EXIT
+# images can be had. Keep the old pair, and until that pull has succeeded put them back on ANY exit, instead
+# of leaving .env claiming a release the box is not running. A copy is removed only once it is not needed.
+PREV_ENV=""; PREV_COMPOSE=""; COMPOSE_ABSENT=""; KEEP_PREV=""; NEW_DIR=""; REPLACING=""
+# put_back renames each saved copy over the file it was made from (the copy is in the same directory, so the
+# rename cannot leave a half-written file); a copy that could not be put back stays, and is named.
+put_back() {
+  msg=""; kept=""
+  if [ -n "${PREV_ENV}" ]; then
+    if mv -f "${PREV_ENV}" .env; then PREV_ENV=""; msg="${msg} ${HOME_DIR}/.env is back as it was."; else kept="${kept} ${PWD}/${PREV_ENV}"; fi
+  fi
+  if [ -n "${PREV_COMPOSE}" ]; then
+    if mv -f "${PREV_COMPOSE}" docker-compose.yaml; then PREV_COMPOSE=""; msg="${msg} docker-compose.yaml is back as it was."; else kept="${kept} ${PWD}/${PREV_COMPOSE}"; fi
+  elif [ -n "${COMPOSE_ABSENT}" ]; then
+    if rm -f docker-compose.yaml; then msg="${msg} Removed the docker-compose.yaml this run fetched (there was none before)."; else kept="${kept} (could not remove the fetched ${PWD}/docker-compose.yaml)"; fi
+  fi
+  if [ -n "${kept}" ]; then
+    KEEP_PREV=1
+    msg="${msg} Could NOT put everything back; what is left:${kept}. Restore from those before anything else."
+  fi
+  [ -z "${msg}" ] || printf '      %s\n' "${msg}" >&2
+}
+on_exit() {
+  [ -z "${REPLACING}" ] || put_back
+  [ -z "${NEW_DIR}" ] || rm -rf "${NEW_DIR}"
+  [ -n "${KEEP_PREV}" ] || rm -f "${PREV_ENV}" "${PREV_COMPOSE}"
+}
+trap on_exit EXIT
+trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP  # dash runs no EXIT trap on a signal
 if [ -f .env ]; then
   PREV_ENV=$(mktemp .env.prev.XXXXXX) || die "could not keep a copy of ${HOME_DIR}/.env"
   cp -p .env "${PREV_ENV}" || die "could not keep a copy of ${HOME_DIR}/.env"
@@ -380,10 +408,14 @@ if [ -f .env ]; then
 fi
 
 # The compose file comes from the tag itself, so this works the moment a release
-# exists — no dependency on a release asset having been uploaded.
+# exists — no dependency on a release asset having been uploaded. It is fetched beside the live one and
+# renamed over it only when complete.
 say "Fetching the compose definition"
+NEW_DIR=$(mktemp -d .new.XXXXXX) || die "could not create a temporary directory in ${HOME_DIR}"
 fetch "https://raw.githubusercontent.com/${REPO}/${VERSION}/deploy/compose/docker-compose.yaml" \
-  -o docker-compose.yaml || die "could not fetch the compose file for ${VERSION}"
+  -o "${NEW_DIR}/docker-compose.yaml" || die "could not fetch the compose file for ${VERSION}"
+REPLACING=1
+mv -f "${NEW_DIR}/docker-compose.yaml" docker-compose.yaml || die "could not replace ${HOME_DIR}/docker-compose.yaml"
 
 # .env holds WARDYN_AGE_KEY — the master key for every secret on this box — and
 # the admin token. Born 0600, rather than chmod'd 0600 a moment after it is
@@ -452,11 +484,15 @@ else
     awk "$@" .env > "${envtmp}" || { rm -f "${envtmp}"; die "could not rewrite ${HOME_DIR}/.env"; }
     mv "${envtmp}" .env
   }
-  env_set() { # KEY VALUE — replace an uncommented KEY= line, or append.
+  env_has() { grep -q "$(env_re "$1")" .env; }
+  env_set() { # KEY VALUE — replace an uncommented KEY line (one after `export` keeps it), or append.
     k=$1; v=$2
-    if grep -qE "^${k}=" .env; then
-      # shellcheck disable=SC2016 # awk reads $1, k and v; the shell must not expand them
-      env_rewrite -v k="$k" -v v="$v" 'BEGIN{FS=OFS="="} $1==k {print k "=" v; next} {print}'
+    if env_has "$k"; then
+      # shellcheck disable=SC2016 # awk reads $0, k and v; the shell must not expand them
+      env_rewrite -v k="$k" -v v="$v" '
+        { rest = $0; sub(/^[ \t]*/, "", rest); pre = sub(/^export[ \t]+/, "", rest) ? "export " : "" }
+        index(rest, k) == 1 && substr(rest, length(k) + 1) ~ /^[ \t]*[=:]/ { print pre k "=" v; next }
+        { print }'
     else
       printf '%s=%s\n' "$k" "$v" >> .env
     fi
@@ -520,12 +556,12 @@ else
   # Listeners are additive: an install from before they existed has neither, and
   # without them the published ports stay inert.
   # A commented-out line is an operator turning the gateway off, not an install that predates it.
-  grep -qE '^[#[:space:]]*WARDYN_SSH_LISTEN=' .env || printf 'WARDYN_SSH_LISTEN=:2222\n' >> .env
+  env_has WARDYN_SSH_LISTEN || grep -qE '^[#[:space:]]*(export[[:space:]]+)?WARDYN_SSH_LISTEN[[:space:]]*[=:]' .env || printf 'WARDYN_SSH_LISTEN=:2222\n' >> .env
   # …and from the port THIS INSTALL publishes: compose reads WARDYN_SSH_PORT
   # from the same .env, so backfilling the advertise from the process
   # environment told the console and /healthz a port nothing forwards.
   ssh_port=$(env_get WARDYN_SSH_PORT)
-  grep -qE '^WARDYN_SSH_ADVERTISE=' .env || printf 'WARDYN_SSH_ADVERTISE=127.0.0.1:%s\n' "${ssh_port:-${WARDYN_SSH_PORT:-2222}}" >> .env
+  env_has WARDYN_SSH_ADVERTISE || printf 'WARDYN_SSH_ADVERTISE=127.0.0.1:%s\n' "${ssh_port:-${WARDYN_SSH_PORT:-2222}}" >> .env
   # An install that landed an EMPTY admin token — 0.6.x on a host with no
   # sha256sum, or a docker run that failed mid-pipeline — carried it forward
   # through every later upgrade in silence, and the compose file substitutes its
@@ -566,24 +602,10 @@ SSH_LISTEN=$(env_get WARDYN_SSH_LISTEN)
 
 say "Pulling images (by tag — this script verifies no signature)"
 if ! { docker compose pull --quiet 2>/dev/null || docker compose pull; }; then
-  # Nothing has been started. Put each rewritten file back by renaming its saved copy over it (the copy is in
-  # the same directory, so the rename cannot leave a half-written file); a copy that could not be put back stays.
-  msg="could not pull the images for ${VERSION}."
-  kept=""
-  if [ -n "${PREV_ENV}" ]; then
-    if mv -f "${PREV_ENV}" .env; then PREV_ENV=""; msg="${msg} ${HOME_DIR}/.env is back as it was."; else kept="${kept} ${PWD}/${PREV_ENV}"; fi
-  fi
-  if [ -n "${PREV_COMPOSE}" ]; then
-    if mv -f "${PREV_COMPOSE}" docker-compose.yaml; then PREV_COMPOSE=""; msg="${msg} docker-compose.yaml is back as it was."; else kept="${kept} ${PWD}/${PREV_COMPOSE}"; fi
-  elif [ -n "${COMPOSE_ABSENT}" ]; then
-    if rm -f docker-compose.yaml; then msg="${msg} Removed the docker-compose.yaml this run fetched (there was none before)."; else kept="${kept} (could not remove the fetched ${PWD}/docker-compose.yaml)"; fi
-  fi
-  if [ -n "${kept}" ]; then
-    KEEP_PREV=1
-    die "${msg} Could NOT put everything back; what is left:${kept}. Restore from those before anything else."
-  fi
-  die "${msg}"
+  # Nothing has been started, so on_exit puts the old files back.
+  die "could not pull the images for ${VERSION}."
 fi
+REPLACING=""
 # `docker compose pull` resolves only the three default-profile services. The
 # proxy sidecar (WARDYN_PROXY_IMAGE) and the three agent images the .env above
 # registers are pulled by wardynd ITSELF, at the first run — long after this

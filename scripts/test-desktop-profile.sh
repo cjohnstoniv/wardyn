@@ -119,13 +119,17 @@ if grep -qE '^\s*services:\s*$' "${DESK_DIR}/docker-compose.yaml"; then
   fail "deploy/desktop/docker-compose.yaml re-declares services: beside its include: — that collides with the imported stack on older Compose (services.wardynd conflicts with imported resource)"
 fi
 
-# The tier publishes only the console and SSH ports. The base stack also maps
-# Postgres 5432, the registry 5010 and the UI relay 8081 on loopback, which fails
+# The tier publishes only the console, the SSH port and the build registry (5010),
+# which the host daemon pulls a finished devcontainer build from. The base stack
+# also maps Postgres 5432 and the UI relay 8081 on loopback, which fails
 # `compose up` on a laptop already running its own Postgres or Metro (#2165).
+if awk '/^  [a-z]/ {svc=$1} svc=="registry:" && /ports:/ {found=1} END {exit !found}' "${DESK_DIR}/docker-compose.ports.yaml"; then
+  fail "deploy/desktop/docker-compose.ports.yaml changes the registry's ports: with 127.0.0.1:5010 gone, every devcontainer build fails when the host daemon pulls its result"
+fi
 if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
   pub="$(docker compose --env-file "${DESK_DIR}/wardyn.env.example" -f "${DESK_DIR}/docker-compose.yaml" config 2>/dev/null | awk '/published:/ {gsub(/"/, "", $2); print $2}' | sort -n | tr '\n' ' ')"
-  [ "${pub}" = "2222 8080 " ] \
-    || fail "the desktop compose config publishes host ports [${pub}], want exactly [2222 8080]: the Postgres, registry and UI-relay publishes must stay dropped (deploy/desktop/docker-compose.ports.yaml)"
+  [ "${pub}" = "2222 5010 8080 " ] \
+    || fail "the desktop compose config publishes host ports [${pub}], want exactly [2222 5010 8080]: the Postgres and UI-relay publishes must stay dropped (deploy/desktop/docker-compose.ports.yaml)"
 fi
 
 # ── install.sh refuses --purge without --uninstall (#2171) ─────────────────
@@ -144,7 +148,7 @@ grep -q "docker compose version" "${DESK_DIR}/install.sh" \
 
 # ── the Compose floor is 2.24.4, enforced (#2165) ───────────────────────────
 # `!override` replaces a list from 2.24.4; 2.24.0 merges it and still publishes
-# 5432, 5010 and 8081. Drives the REAL compose_too_old() from install.sh against a
+# 5432 and 8081. Drives the REAL compose_too_old() from install.sh against a
 # stub `docker` that reports each version; the launcher must carry the same check.
 fn="$(sed -n '/^compose_too_old() {/,/^}/p' "${DESK_DIR}/install.sh")"
 [ -n "${fn}" ] || fail "could not extract compose_too_old() from install.sh"
@@ -665,6 +669,12 @@ f1493_probed "${md}" | grep '127.0.0.1:8097/healthz' >/dev/null \
   || fail "launcher probed '$(f1493_probed "${md}")', not the envelope's port 8097 (#1493)"
 grep -q 'site-config set' "${md}/docker.log" || fail "site-config was never applied with an envelope-only port (#1493)"
 [ ! -e "${md}/ENVELOPE_SOURCED" ] || fail "the envelope was SOURCED as root shell code to read one value (#1493)"
+# in every line form compose reads: it publishes 8097 for each of these.
+for line in 'WARDYN_UP_PORT="8097"' "WARDYN_UP_PORT='8097' # ours" 'export WARDYN_UP_PORT=8097' 'WARDYN_UP_PORT = 8097 '; do
+  md="$(f1493_fixture "${line}")"
+  f1493_run "${md}" || fail "launcher refused '${line}', which compose publishes as 8097: $(tail -1 "${md}/out.log")"
+  f1493_probed "${md}" | grep '127.0.0.1:8097/healthz' >/dev/null || fail "launcher probed '$(f1493_probed "${md}")' for '${line}'"
+done
 # the shell wins over the envelope.
 md="$(f1493_fixture 'WARDYN_UP_PORT=8097')"
 f1493_run "${md}" WARDYN_UP_PORT=8098 || fail "launcher failed with a shell WARDYN_UP_PORT (#1493)"
@@ -684,7 +694,7 @@ md="$(f1493_fixture '# no port')"
 f1493_run "${md}" || fail "launcher failed with no WARDYN_UP_PORT anywhere (#1493)"
 f1493_probed "${md}" | grep '127.0.0.1:8080/healthz' >/dev/null || fail "the default port is no longer 8080 (#1493): $(f1493_probed "${md}")"
 # an unusable value dies naming the key, before any probe or compose call that publishes it.
-for bad in 'abc' '"8097"' '0' '65536' '8097 ' '-1'; do
+for bad in 'abc' '"abc"' '0' '65536' '80 97' '-1'; do
   md="$(f1493_fixture "WARDYN_UP_PORT=${bad}")"
   if f1493_run "${md}"; then fail "launcher accepted WARDYN_UP_PORT='${bad}' (#1493)"; fi
   grep -q 'WARDYN_UP_PORT' "${md}/out.log" || fail "launcher refused WARDYN_UP_PORT='${bad}' without naming the key (#1493)"
@@ -697,16 +707,17 @@ echo "test-desktop-profile: published-port resolution PASS"
 # no desktop stack runs. Unset everywhere, the launcher hands compose the issuer.
 f2151_internal() { grep ' up -d ' "$1/docker.log" | sed -n 's/.* internal_issuer=//p'; }
 entra='https://login.microsoftonline.com/t/v2.0'
-md="$(f1493_fixture "WARDYN_OIDC_ISSUER=${entra}")"
+idp_token=WARDYN_ADMIN_TOKEN=0123456789abcdef0123456789abcdef  # sign-in needs one that is not the demo's
+md="$(f1493_fixture "WARDYN_OIDC_ISSUER=${entra}" "${idp_token}")"
 f1493_run "${md}" || fail "launcher failed with an IdP issuer in the envelope (#2151): $(tail -1 "${md}/out.log")"
 [ "$(f2151_internal "${md}")" = "${entra}" ] || fail "an envelope IdP issuer with no internal issuer reached compose as internal '$(f2151_internal "${md}")', not the issuer (#2151)"
-md="$(f1493_fixture 'WARDYN_OIDC_ISSUER=http://localhost:5556')"
+md="$(f1493_fixture 'WARDYN_OIDC_ISSUER=http://localhost:5556' "${idp_token}")"
 f1493_run "${md}" || fail "launcher failed with the Dex issuer (#2151)"
 [ "$(f2151_internal "${md}")" = unset ] || fail "the Dex (loopback) issuer no longer keeps compose's dex:5556 default (#2151): '$(f2151_internal "${md}")'"
-md="$(f1493_fixture "$(printf 'WARDYN_OIDC_ISSUER=%s\nWARDYN_OIDC_INTERNAL_ISSUER=https://idp.internal' "${entra}")")"
+md="$(f1493_fixture "$(printf 'WARDYN_OIDC_ISSUER=%s\nWARDYN_OIDC_INTERNAL_ISSUER=https://idp.internal' "${entra}")" "${idp_token}")"
 f1493_run "${md}" || fail "launcher failed with both issuers in the envelope (#2151)"
 [ "$(f2151_internal "${md}")" = unset ] || fail "the launcher overrode the envelope's own internal issuer (#2151): '$(f2151_internal "${md}")'"
-md="$(f1493_fixture "WARDYN_OIDC_ISSUER=${entra}")"
+md="$(f1493_fixture "WARDYN_OIDC_ISSUER=${entra}" "${idp_token}")"
 f1493_run "${md}" WARDYN_OIDC_INTERNAL_ISSUER=https://shell.internal || fail "launcher failed with a shell internal issuer (#2151)"
 [ "$(f2151_internal "${md}")" = https://shell.internal ] || fail "a shell WARDYN_OIDC_INTERNAL_ISSUER no longer wins (#2151): '$(f2151_internal "${md}")'"
 echo "test-desktop-profile: OIDC internal issuer resolution PASS"

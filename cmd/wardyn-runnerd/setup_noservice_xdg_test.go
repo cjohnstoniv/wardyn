@@ -8,7 +8,27 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/cjohnstoniv/wardyn/internal/cliprofile"
 )
+
+// A finished --no-service setup is what this computer is to be: an install of the wardyn CLI's that did not
+// finish before it is forgotten. A setup with a service leaves it, since the CLI has the claim still to do.
+func TestSetupNoServiceForgetsAnUnfinishedInstall(t *testing.T) {
+	for _, noService := range []bool{true, false} {
+		f := newSetupFixture(t, "linux")
+		dir := f.cliPaths().cliProfile
+		if err := cliprofile.WritePendingSetup(dir, cliprofile.PendingSetup{Org: f.org}); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := f.run(setupOptions{tokenFile: f.tokenFile, noService: noService}); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		if p, err := cliprofile.ReadPendingSetup(dir); err != nil || (p == nil) != noService {
+			t.Errorf("no service %v: unfinished install left = %v, %v", noService, p != nil, err)
+		}
+	}
+}
 
 // --no-service is refused, before the token is spent or the environment file written, while a unit
 // is installed under $XDG_CONFIG_HOME/systemd/user, where a service setup puts it when the user

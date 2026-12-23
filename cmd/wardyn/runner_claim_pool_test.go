@@ -97,6 +97,23 @@ func TestRunnerClaimPoolFailureAndFlagRules(t *testing.T) {
 	}
 }
 
+// A default that could not be set after the runner joined the pool is its own failure, finished by its own command.
+func TestRunnerClaimDefaultFailureSaysTheRunnerIsInThePool(t *testing.T) {
+	id, pool := uuid.New(), uuid.New()
+	srv := newPoolRoutes(t, map[string]any{
+		"POST /api/v1/me/runners/" + id.String() + "/claim":                        types.RunnerRegistration{RunnerID: id, State: types.RunnerClaimed},
+		"GET /api/v1/me/runner-pools":                                              sdk.RunnerPoolList{},
+		"POST /api/v1/me/runner-pools":                                             sdk.RunnerPool{ID: pool, Name: "My Laptop", Scope: sdk.RunnerPoolUser},
+		"GET /api/v1/me/runners":                                                   []sdk.RunnerView{{ID: id, State: types.RunnerClaimed}},
+		"PUT /api/v1/me/runner-pools/" + pool.String() + "/runners/" + id.String(): sdk.RunnerPoolMember{PoolID: pool},
+	})
+	state := savedIdentity(t, id, srv.URL)
+	err := execCmd(t, "runner", "claim", "--state-dir", state, "--pool", "My Laptop", "--default", "--url", srv.URL, "--token", "t")
+	if err == nil || !strings.Contains(err.Error(), `claimed and in pool "My Laptop"`) || !strings.Contains(err.Error(), "`wardyn runner pool default set "+pool.String()+"`") || strings.Contains(err.Error(), "runner pool add") {
+		t.Fatalf("err = %v, want only the default step named", err)
+	}
+}
+
 // An administrator's shared list carries another person's same-named pool as an oversight row; the claim
 // reads only /me/runner-pools, which has none, so the person's own pool is made and theirs never used.
 func TestRunnerClaimPoolPassesOverAnotherPersonsPool(t *testing.T) {

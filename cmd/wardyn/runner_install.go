@@ -20,12 +20,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 
 	"github.com/cjohnstoniv/wardyn/internal/cliprofile"
 	"github.com/cjohnstoniv/wardyn/internal/cliutil"
 	"github.com/cjohnstoniv/wardyn/internal/managedprefs"
 	"github.com/cjohnstoniv/wardyn/internal/releasesig"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
@@ -44,7 +46,8 @@ var (
 var releaseVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`)
 
 // runnerInstallCmd is `wardyn runner install` (#3312): `wardyn runner setup` with the runner downloaded from
-// a signed release, and, on a computer that already runs one, `wardyn runner upgrade`.
+// a signed release, and, on a computer that already runs one, `wardyn runner upgrade`. A setup that stopped part
+// way is run again, not upgraded.
 func runnerInstallCmd(client clientFn, sess *sessionState) *cobra.Command {
 	var f runnerSetupFlags
 	cmd := &cobra.Command{
@@ -52,6 +55,10 @@ func runnerInstallCmd(client clientFn, sess *sessionState) *cobra.Command {
 		Short: "Download this computer's runner from a signed release, verify it and set it up (run it again to upgrade)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			pending, err := resumeSetup(cmd, client, &f)
+			if err != nil {
+				return err
+			}
 			if f.makeDefault && f.pool == "" {
 				return errors.New(errSetupDefaultNoPool)
 			}
@@ -61,7 +68,7 @@ func runnerInstallCmd(client clientFn, sess *sessionState) *cobra.Command {
 			}
 			if local, err := findRunnerIdentity(); err != nil {
 				return err
-			} else if local.dir != "" && fileExists(installedRunnerd()) {
+			} else if !pending && local.dir != "" && fileExists(installedRunnerd()) && !runnerSetupStopped() && !runnerUnplaced(cmd.Context(), client(), local.id.RunnerID, f.pool) {
 				var ignored []string
 				for _, name := range []string{"pool", "default", "name"} {
 					if cmd.Flags().Changed(name) {
@@ -101,9 +108,18 @@ func runnerUpgradeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			dir, err := cliprofile.Dir()
+			if err != nil {
+				return err
+			}
+			if pending, err := cliprofile.ReadPendingSetup(dir); err != nil {
+				return err
+			} else if pending != nil {
+				return errors.New(errUpgradeUnfinished)
+			}
 			if local, err := findRunnerIdentity(); err != nil {
 				return err
-			} else if local.dir == "" || !fileExists(installedRunnerd()) {
+			} else if local.dir == "" || !fileExists(installedRunnerd()) || runnerSetupStopped() {
 				return errors.New(errUpgradeNotInstalled)
 			}
 			return runRunnerUpgrade(cmd, v, base)
@@ -222,6 +238,24 @@ func runnerServiceInstalled() bool {
 	unit := filepath.Join("systemd", "user", "wardyn-runnerd.service")
 	xdg := os.Getenv("XDG_CONFIG_HOME")
 	return fileExists(filepath.Join(home, ".config", unit)) || (xdg != "" && fileExists(filepath.Join(xdg, unit)))
+}
+
+// runnerSetupStopped is whether wardyn-runnerd setup registered this computer and stopped before its last step.
+// That step, with --no-service too, writes the organisation into the runner's settings; the environment file is
+// where a macOS --no-service of a release before runnerd.json kept it.
+func runnerSetupStopped() bool {
+	return !runnerServiceInstalled() && serviceOrgURL() == "" && (setupGOOS != "darwin" || !fileExists(serviceFiles()[1]))
+}
+
+// runnerUnplaced is whether the organisation says setup's service runs but its claim, or the pool asked for, is
+// still missing. A runner without a service is left to the person who starts it, and one the organisation does
+// not show this person, or that cannot be read, counts as placed.
+func runnerUnplaced(ctx context.Context, c *sdk.Client, id uuid.UUID, pool string) bool {
+	if c.Token == "" || !runnerServiceInstalled() {
+		return false
+	}
+	v, err := c.GetMyRunner(ctx, id)
+	return err == nil && (v.State == types.RunnerUnclaimed || v.State == types.RunnerClaimed && pool != "" && len(v.Pools) == 0)
 }
 
 // noteMacVMHelper tells a Mac whose setup installed wardyn-macvm beside the runner that the upgrade left that

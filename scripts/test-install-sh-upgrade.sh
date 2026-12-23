@@ -5,10 +5,12 @@
 # Upgrade-path cases for the root install.sh, run on the stub toolchain in scripts/install-sh-test-stubs.sh
 # (no docker, no network, no root), beside scripts/test-install-sh-trust.sh:
 #   T10b-d  the WARDYN_AGENT_IMAGES merge with a trailing comment, a quoted value and a value that is no object
+#   T10f    keys written after `export` are read and replaced in place
 #   T12b    a commented-out WARDYN_SSH_LISTEN is not turned back on
 #   T17/*   the downgrade refusal without the .env header, with custom tags and quoted pins
 #   T18b-d  a failed image pull puts .env and docker-compose.yaml back, keeps a copy it cannot put back,
 #           and does not claim a restore when there was no compose file
+#   T18e-f  a compose download cut short changes nothing, and a failure after the swap puts both files back
 # Exit 0 = every case held, 1 = at least one failed.
 set -u
 
@@ -83,6 +85,26 @@ for row in 'existing key|{\"codex-cli\":\"ghcr.io/cjohnstoniv/agent-codex-cli:0.
   else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
 done
 
+# compose reads `export KEY=value`, `KEY = value` and `KEY: value` too. Such a line must be the one read and
+# replaced: a second line appended after it would win, dropping the operator's rows.
+t="T10f upgrade reads and replaces keys written after export, with spaces or with a colon"
+d="${WORK}/t10f"; upgrade_fixture "${d}" 'export WARDYN_UP_PORT="8097"' 'export WARDYN_SSH_ADVERTISE=127.0.0.1:2299' 'WARDYN_SSH_LISTEN = ' \
+  'export WARDYN_WARDYND_IMAGE=ghcr.io/cjohnstoniv/wardynd:0.6.5' 'WARDYN_PROXY_IMAGE: ghcr.io/cjohnstoniv/wardyn-proxy:0.6.5' \
+  "export WARDYN_AGENT_IMAGES='{\"custom\":\"local/tool:1\",\"codex-cli\":\"ghcr.io/cjohnstoniv/agent-codex-cli:0.6.5\"}'"
+if run_install "${d}/bin" "${d}/home"; then
+  env="${d}/home/.wardyn/.env"; bad=""
+  for k in WARDYND_IMAGE PROXY_IMAGE AGENT_IMAGES SSH_ADVERTISE SSH_LISTEN UP_PORT; do
+    [ "$(grep -c "WARDYN_${k}" "${env}")" = 1 ] || bad="${bad} WARDYN_${k}"
+  done
+  if [ -n "${bad}" ]; then fail "${t}" "a second line was added for:${bad}"
+  elif ! grep -qx 'export WARDYN_WARDYND_IMAGE=ghcr.io/cjohnstoniv/wardynd:0.6.6' "${env}" || ! grep -qx 'WARDYN_PROXY_IMAGE=ghcr.io/cjohnstoniv/wardyn-proxy:0.6.6' "${env}"; then
+    fail "${t}" "the image pins were not bumped in place: $(grep _IMAGE= "${env}" | tr '\n' ' ')"
+  elif ! grep 'export WARDYN_AGENT_IMAGES=' "${env}" | grep '"custom":"local/tool:1"' | grep -q 'agent-codex-cli:0.6.6'; then
+    fail "${t}" "the image map was not merged: $(grep AGENT_IMAGES "${env}")"
+  elif ! grep -q '127.0.0.1:8097' "${d}/home/install.out"; then fail "${t}" "the banner does not name the exported, quoted port"
+  else pass "${t}"; fi
+else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
+
 # An operator who turned the gateway off by commenting the line out must not get it back on an upgrade.
 t="T12b upgrade does not re-enable an SSH listener the operator commented out"
 d="${WORK}/t12b"; upgrade_fixture "${d}" 'WARDYN_UP_PORT=8080' '# WARDYN_SSH_LISTEN=:2222'
@@ -140,6 +162,13 @@ WARDYN_ADMIN_TOKEN=a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718
 WARDYN_WARDYND_IMAGE="ghcr.io/cjohnstoniv/wardynd:0.6.6-rc.2" # pinned by hand
 EOF
 if run_install "${d}/bin" "${d}/home" WARDYN_VERSION=v0.6.6-rc.1; then fail "${t}" "moved a 0.6.6-rc.2 install back to 0.6.6-rc.1"
+elif ! grep -qi 'downgrade' "${d}/home/install.out"; then fail "${t}" "died for an unrelated reason: $(tail -1 "${d}/home/install.out")"
+else pass "${t}"; fi
+
+t="T17/export an exported pin without the header is still compared"
+d="${WORK}/t17export"; upgrade_fixture "${d}"
+sed -i '1d' "${d}/home/.wardyn/.env"; echo 'export WARDYN_WARDYND_IMAGE=example/wardynd:0.7.0-rc.6' >> "${d}/home/.wardyn/.env"
+if run_install "${d}/bin" "${d}/home"; then fail "${t}" "moved a 0.7.0-rc.6 install back to 0.6.6"
 elif ! grep -qi 'downgrade' "${d}/home/install.out"; then fail "${t}" "died for an unrelated reason: $(tail -1 "${d}/home/install.out")"
 else pass "${t}"; fi
 
@@ -203,6 +232,25 @@ elif grep -q 'docker-compose.yaml is back as it was' "${d}/home/install.out"; th
 elif ! cmp -s "${d}/home/.wardyn/.env" "${d}/env.before"; then
   fail "${t}" ".env was not restored"
 else pass "${t}"; fi
+
+# A download cut short writes a prefix and fails: the live compose file must never be what it was written to.
+# So must a step that fails once the new compose file is in place (here the admin token mint).
+for row in 'T18e|a compose download cut short changes nothing|could not fetch the compose file' \
+           'T18f|a failure between the compose swap and the pull puts both files back|could not mint an admin token'; do
+  IFS='|' read -r id what why <<<"${row}"; t="${id} ${what}"
+  d="${WORK}/${id}"; upgrade_fixture "${d}" 'WARDYN_UP_PORT=8080' 'WARDYN_WARDYND_IMAGE=ghcr.io/cjohnstoniv/wardynd:0.6.5'
+  if [ "${id}" = T18e ]; then : > "${d}/bin/state/compose-cut"
+  else echo 'WARDYN_ADMIN_TOKEN=' >> "${d}/home/.wardyn/.env"; : > "${d}/bin/state/fail-second-run"; echo 1 > "${d}/bin/state/runs"; fi
+  printf 'services: {wardynd: {image: "the v0.6.5 compose file"}}\n' > "${d}/home/.wardyn/docker-compose.yaml"
+  cp "${d}/home/.wardyn/.env" "${d}/env.before"; cp "${d}/home/.wardyn/docker-compose.yaml" "${d}/compose.before"
+  if run_install "${d}/bin" "${d}/home"; then fail "${t}" "install.sh went on"
+  elif ! grep -q "${why}" "${d}/home/install.out"; then fail "${t}" "died for an unrelated reason: $(tail -1 "${d}/home/install.out")"
+  elif ! cmp -s "${d}/home/.wardyn/docker-compose.yaml" "${d}/compose.before"; then fail "${t}" "docker-compose.yaml is now: $(cat "${d}/home/.wardyn/docker-compose.yaml")"
+  elif ! cmp -s "${d}/home/.wardyn/.env" "${d}/env.before"; then fail "${t}" ".env changed"
+  elif [ "$(ls -A "${d}/home/.wardyn" | sort | tr '\n' ' ')" != '.env docker-compose.yaml ' ]; then
+    fail "${t}" "something was left behind: $(ls -A "${d}/home/.wardyn" | tr '\n' ' ')"
+  else pass "${t}"; fi
+done
 
 echo
 echo "passed=${#PASSED[@]} failed=${#FAILED[@]} skipped=${#SKIPPED[@]}"

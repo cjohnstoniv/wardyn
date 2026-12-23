@@ -30,6 +30,7 @@ const (
 	errInstallDownload            = "could not download %s: %v"
 	errInstallChecksum            = "refused %s: its SHA-256 is %s, but the signed SHA256SUMS lists %s. Nothing was installed" // URL, got, want
 	errUpgradeNotInstalled        = "no runner is installed on this computer: run `wardyn runner install`"
+	errUpgradeUnfinished          = "this computer's runner setup did not finish: run `wardyn runner install` to finish it, then upgrade"
 	errUpgradeNoOrg               = "the installed runner's service names no organisation: run `wardyn runner install --url <organisation>`"
 	errUpgradeNotReplaced         = "v%s did not start (%v), and this upgrade kept no previous runner to put back, so the runner was left as it was"
 	errUpgradePreviousUnreadable  = "could not check for a previous runner: %v. Nothing was changed: check the permissions on that file" // the stat error, which names the path
