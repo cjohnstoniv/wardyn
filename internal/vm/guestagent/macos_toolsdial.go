@@ -97,8 +97,6 @@ func ServeTools(ctx context.Context, dial DialFunc, h http.Handler, rec *ToolsDi
 }
 
 func serveTools(ctx context.Context, dial DialFunc, h http.Handler, rec *ToolsDialRecord, wait, timeout time.Duration) error {
-	var protocols http.Protocols
-	protocols.SetUnencryptedHTTP2(true)
 	for ctx.Err() == nil {
 		dctx, cancel := context.WithTimeout(ctx, timeout)
 		conn, err := dial(dctx)
@@ -119,7 +117,7 @@ func serveTools(ctx context.Context, dial DialFunc, h http.Handler, rec *ToolsDi
 		rec.set("", nil)
 		_ = conn.SetReadDeadline(time.Now().Add(timeout))
 		helloed := false
-		herr := serveSession(ctx, conn, h, &protocols, func() {
+		herr := serveSession(ctx, conn, h, func() {
 			_ = conn.SetReadDeadline(time.Time{}) // what net/http does anyway at Serve and the h2 preface; kept explicit
 			helloed = true
 			rec.set(DialConnected, nil)
