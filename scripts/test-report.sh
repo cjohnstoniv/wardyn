@@ -469,6 +469,8 @@ if [ -z "${WARDYN_TEST_REPORT_SKIP_FLOOR:-}" ]; then
   # runs it; named here, a skip or a rename there goes red. The agent-sandbox job skips it by design.
   if [ "$SUITE" = "conformance-k8s" ] && [ "${WARDYN_TEST_K8S:-}" = "1" ] && [ "${WARDYN_TEST_K8S_AGENT_SANDBOX:-}" != "1" ]; then
     REQUIRE_ALL="$REQUIRE_ALL TestGatedStartGrantWithoutRestart TestGatedStartGrantWithoutRestart/GrantHoldsWithoutARestart TestGatedStartGrantWithoutRestart/RevocationRefusesAndStays TestGatedStartGrantWithoutRestart/GrantAgain"
+    # Nested, so its skip (WARDYN_TEST_K8S_KIND_CLUSTER unset) leaves LiveProxyNarrow passing (#4821).
+    REQUIRE_ALL="$REQUIRE_ALL TestConformanceK8s/LiveProxyNarrow/ProxyContainerRestart"
   fi
   if [ "$SUITE" = "envbuild" ] && [ "${WARDYN_TEST_DOCKER:-}" = "1" ]; then
     REQUIRE_ALL='TestBuild_SmokeDockerd TestBuildFromDevcontainerFiles_BakesAgentCLI TestFinalizeBase_IDEqualsTheDaemonsAuxID'

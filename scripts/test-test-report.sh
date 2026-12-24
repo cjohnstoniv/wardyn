@@ -306,7 +306,8 @@ l0_names=(TestL0_MetadataUnreachable TestL0_ProxyIsSoleEgressPath TestL0_NoDNSEx
 vm_names=(TestLinuxVMSandbox TestLinuxVMSandbox/ForwardDialsGuestLoopbackOnly TestLinuxVMSandbox/HostRulesJudgedInTheGuest TestLinuxVMDrives)
 sandbox_names=(TestAgentSandboxGoneAfterTeardown TestAgentSandboxNetworkPolicyFirst)
 gated_names=(TestGatedStartGrantWithoutRestart TestGatedStartGrantWithoutRestart/GrantHoldsWithoutARestart
-  TestGatedStartGrantWithoutRestart/RevocationRefusesAndStays TestGatedStartGrantWithoutRestart/GrantAgain)
+  TestGatedStartGrantWithoutRestart/RevocationRefusesAndStays TestGatedStartGrantWithoutRestart/GrantAgain
+  TestConformanceK8s/LiveProxyNarrow/ProxyContainerRestart)
 
 floor_each "conformance-docker" conformance-docker WARDYN_TEST_DOCKER=1 "${docker_names[@]}"
 floor_each "conformance-k8s" conformance-k8s WARDYN_TEST_K8S=1 "${k8s_names[@]}" "${eph_names[@]}" "${gated_names[@]}"
