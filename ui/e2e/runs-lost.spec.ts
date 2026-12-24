@@ -150,6 +150,7 @@ test.describe("Run detail — the local lost-run banner", () => {
           placement: "local",
           lost_reason: "outage",
           lost_at: new Date(Date.now() - 3_600_000).toISOString(),
+          ends_at: new Date(Date.now() + 3 * 86_400_000).toISOString(), // Extend shows only on a run with an end
           runner_online: online === "unreported" ? undefined : online,
           runner_name: "laptop-7",
         });
