@@ -27,4 +27,4 @@ docs/operations/build-images.md=2249 share=35 # 2249 measured (+20: the one-line
 # ENVBUILD.md 3384 adds 51, measured: the images a reclaim after a swap keeps, and the failed swap write that keeps the new tag
 # ENVBUILD.md 3619 adds 235 over 3384, measured: the reuse of a per-run build (keys, scope, what still runs every time)
 # docs/ENVBUILD.md 3735 adds 116 over 3619, measured at 2026-11-25: the reuse image sweep, what it removes and what it keeps
-docs/ENVBUILD.md=3772 share=35 # 3772 measured (+30: the build refuses a named ref and devcontainer path, git:// is unauthenticated, and the stale release scope goes); earlier: 3742 measured at the merge of the 0.10.6 notes and the lost-cut backport into the 0.11 line (+7 over 3735: their doc lines)
+docs/ENVBUILD.md=3781 share=35 # 3781 measured (+9: an owner change also loses the image swap); earlier: 3772 measured (+30: the build refuses a named ref and devcontainer path, git:// is unauthenticated, and the stale release scope goes); earlier: 3742 measured at the merge of the 0.10.6 notes and the lost-cut backport into the 0.11 line (+7 over 3735: their doc lines)
