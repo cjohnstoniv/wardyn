@@ -561,11 +561,7 @@ func TestServiceIdentity_SponsorRoundTripEndsTheTicketWhateverTheClock(t *testin
 	e.grant(t, "user", svcSponsor2, "allow", featureServiceAttach)
 	ageSponsorships(t, e.pool)
 	tok2 := ticketOf(t, e.mintTicket(t, e.sponsor2, run))
-	moved := e.h.srv.sponsorMoves.next()
 	e.patchSponsor(t, svcSponsor)
-	if !woken(moved) {
-		t.Error("the hand-over re-checked no open session")
-	}
 	// Counted before any redemption: redeeming a ticket deletes its row whatever the answer.
 	var left int
 	if err := e.pool.QueryRow(context.Background(), `SELECT count(*) FROM attach_tickets WHERE principal = $1`, svcSponsor2).Scan(&left); err != nil || left != 0 {

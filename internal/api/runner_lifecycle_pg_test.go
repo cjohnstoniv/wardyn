@@ -187,7 +187,7 @@ func TestRunnerAdmissionPG_RevokeKillsRunsThenClosesTheSession(t *testing.T) {
 	if !f.waitReady(s) {
 		t.Fatalf("session never reached READY: %v", s.result())
 	}
-	// A revoke that cannot commit restores the route. The hold is on a pool of its own: the revoke
+	// A revoke that cannot commit restores the route, with the link that holds the session. The hold is on a pool of its own: the revoke
 	// asks f.pool for a connection on this goroutine (WARDYN_TEST_POOL_GUARD).
 	holder, err := pgxpool.New(f.ctx, f.pool.Config().ConnString())
 	if err != nil {
@@ -202,6 +202,7 @@ func TestRunnerAdmissionPG_RevokeKillsRunsThenClosesTheSession(t *testing.T) {
 	if _, err := tx.Exec(f.ctx, `SELECT 1 FROM agent_runs WHERE id=$1 FOR UPDATE`, f.run.ID); err != nil {
 		t.Fatal(err)
 	}
+	link := f.srv.runnerEndpoint(f.rn.ID).link
 	short, cancel := context.WithTimeout(f.ctx, 300*time.Millisecond)
 	if _, _, err := f.srv.revokeRunner(short, f.rn.ID, types.ActorHuman, "security-admin", ""); err == nil {
 		t.Fatal("a blocked revoke reported success")
@@ -210,12 +211,16 @@ func TestRunnerAdmissionPG_RevokeKillsRunsThenClosesTheSession(t *testing.T) {
 	_ = tx.Rollback(f.ctx)
 	name := placement.RunnerSubstrateName(f.rn.ID.String())
 	reg.mu.Lock()
-	rerouted := len(reg.added) == 2 && reg.added[1] == name && len(reg.removed) == 1
+	// A background check may route a fresh endpoint during the revoke, so the adds are two or more.
+	rerouted := len(reg.added) >= 2 && reg.added[len(reg.added)-1] == name && len(reg.removed) == 1
 	reg.mu.Unlock()
 	if !rerouted {
 		t.Fatalf("a failed revoke did not restore routing: added=%v removed=%v", reg.added, reg.removed)
 	}
 
+	if f.srv.runnerEndpoint(f.rn.ID).link != link {
+		t.Fatal("a failed revoke routed the runner to a link without its session")
+	}
 	if !f.srv.RunnerOnline(f.rn.ID) {
 		t.Fatal("a READY runner reads offline")
 	}
