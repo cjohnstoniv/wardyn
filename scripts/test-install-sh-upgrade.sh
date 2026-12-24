@@ -111,6 +111,18 @@ if run_install "${d}/bin" "${d}/home" WARDYN_BUILD_CLAUDE_IMAGE=yes; then
   else pass "${t}"; fi
 else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
 
+# `ps` shows every local user the arguments of a command, so a value written to .env never is one.
+t="T10g the new admin token is not in awk's arguments"
+d="${WORK}/t10g"; upgrade_fixture "${d}" 'export WARDYN_ADMIN_TOKEN=change-me'
+printf '%s\n' '#!/bin/sh' "printf '%s\\n' \"\$@\" >> '${d}/awk-args'" "exec '$(command -v awk)' \"\$@\"" > "${d}/bin/awk"; chmod +x "${d}/bin/awk"
+if run_install "${d}/bin" "${d}/home"; then
+  tok="$(sed -n 's/^export WARDYN_ADMIN_TOKEN=//p' "${d}/home/.wardyn/.env")"
+  if ! printf '%s' "${tok}" | grep -qE '^[0-9a-f]{48}$'; then fail "${t}" "the token in .env is '${tok}'"
+  elif grep -qF "${tok}" "${d}/awk-args"; then fail "${t}" "awk was given the token as an argument"
+  elif ! grep -q 'ENV_VALUE' "${d}/awk-args"; then fail "${t}" "awk did not write .env, so this checks nothing"
+  else pass "${t}"; fi
+else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
+
 # An operator who turned the gateway off by commenting the line out must not get it back on an upgrade.
 t="T12b upgrade does not re-enable an SSH listener the operator commented out"
 d="${WORK}/t12b"; upgrade_fixture "${d}" 'WARDYN_UP_PORT=8080' '# WARDYN_SSH_LISTEN=:2222'

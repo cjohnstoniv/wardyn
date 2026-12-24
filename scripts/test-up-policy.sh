@@ -122,6 +122,13 @@ got="$(stat -c '%a' "${mode_env}")"
 [ "$got" = "600" ] || fail "env_set's append path left ${mode_env} mode ${got}, want 600"
 grep -q '^WARDYN_AGE_KEY=AGE-SECRET-KEY-1TESTONLY$' "${mode_env}" || fail "env_set lost unrelated lines while preserving the mode"
 
+# env_set hands awk the value in the environment: a command's arguments are shown to every local user by `ps`.
+( awk() { printf '%s\n' "$@" > "${dir}/awk-args"; command awk "$@"; }
+  env_set "${mode_env}" WARDYN_ADMIN_TOKEN 'new-secret\n&' )
+[ "$(env_get "${mode_env}" WARDYN_ADMIN_TOKEN)" = 'new-secret\n&' ] || fail "env_set wrote '$(env_get "${mode_env}" WARDYN_ADMIN_TOKEN)'"
+[ -s "${dir}/awk-args" ] || fail "env_set no longer rewrites with awk; this check sees nothing"
+! grep -q new-secret "${dir}/awk-args" || fail "env_set passes the value to awk as an argument"
+
 # 3d2) env_set's rewrite temp is new, never a leftover or planted FILE.tmp. With
 # the fixed name, `cp -p` and `>` followed a symlink there (writing the store
 # key to its target) and the mv then made the link the .env itself.
@@ -251,6 +258,41 @@ ensure_age_key_or_die "${age_env}" >/dev/null 2>&1 \
   || fail "ensure_age_key_or_die refused an .env that already carries a persisted key"
 [ "${MINT_CALLS}" = 0 ] || fail "ensure_age_key_or_die re-minted over an existing WARDYN_AGE_KEY (${MINT_CALLS} calls)"
 grep -q '^WARDYN_AGE_KEY=AGE-SECRET-KEY-1ALREADYHERE$' "${age_env}" || fail "ensure_age_key_or_die overwrote an existing key"
+
+# Every spelling compose reads is that key too: no mint, and the file stays byte for byte.
+MINT_CALLS=0
+for line in 'WARDYN_AGE_KEY="AGE-SECRET-KEY-1ALREADYHERE"' "WARDYN_AGE_KEY='AGE-SECRET-KEY-1ALREADYHERE'  # keep" \
+            'export WARDYN_AGE_KEY=AGE-SECRET-KEY-1ALREADYHERE' '  WARDYN_AGE_KEY = AGE-SECRET-KEY-1ALREADYHERE # keep' \
+            'WARDYN_AGE_KEY: AGE-SECRET-KEY-1ALREADYHERE' $'WARDYN_AGE_KEY=AGE-SECRET-KEY-1ALREADYHERE\r' \
+            $'WARDYN_AGE_KEY=AGE-SECRET-KEY-1OLDER\nWARDYN_AGE_KEY="AGE-SECRET-KEY-1ALREADYHERE"'; do
+  printf '%s\n' "${line}" > "${age_env}"; cp "${age_env}" "${age_env}.before"
+  [ "$(env_age_key "${age_env}")" = AGE-SECRET-KEY-1ALREADYHERE ] || fail "env_age_key read '$(env_age_key "${age_env}")' from: ${line}"
+  ( ensure_age_key_or_die "${age_env}" ) >/dev/null 2>&1 || fail "ensure_age_key_or_die refused a key compose accepts: ${line}"
+  cmp -s "${age_env}" "${age_env}.before" || fail "ensure_age_key_or_die changed an .env that holds a key: ${line}"
+done
+# A value that cannot be read stops the run: it may be the only copy of the key.
+for line in 'WARDYN_AGE_KEY=${MY_KEY}' 'WARDYN_AGE_KEY="AGE-SECRET-KEY-1ALREADYHERE' "WARDYN_AGE_KEY=age-key-from-the-vault" \
+            $'\xef\xbb\xbfWARDYN_AGE_KEY=AGE-SECRET-KEY-1ALREADYHERE' 'set WARDYN_AGE_KEY=AGE-SECRET-KEY-1ALREADYHERE' \
+            $'WARDYN_AGE_KEY=AGE-SECRET-KEY-1ALREADYHERE\nWARDYN_AGE_KEY=' $'WARDYN_AGE_KEY="\nAGE-SECRET-KEY-1ALREADYHERE"'; do
+  printf '%s\n' "${line}" > "${age_env}"; cp "${age_env}" "${age_env}.before"
+  out="$( ( ensure_age_key_or_die "${age_env}" ) 2>&1 )" && fail "ensure_age_key_or_die went on over a key it cannot read: ${line}"
+  case "${out}" in *"cannot read"*) ;; *) fail "the refusal does not say the key cannot be read: ${out}" ;; esac
+  case "${out}" in *1ALREADYHERE*) fail "the refusal prints the key" ;; esac
+  cmp -s "${age_env}" "${age_env}.before" || fail "ensure_age_key_or_die replaced a key it could not read: ${line}"
+done
+if [ "$(id -u)" != 0 ]; then
+  chmod 000 "${age_env}"
+  ( ensure_age_key_or_die "${age_env}" ) >/dev/null 2>&1 && fail "ensure_age_key_or_die went on over an .env it cannot open"
+  chmod 600 "${age_env}"
+fi
+# Nothing set, or only another variable or a comment naming it, is no key.
+for line in 'WARDYN_AGE_KEY=' 'WARDYN_AGE_KEY="" # empty' 'WARDYN_AGE_KEY= # none yet' '# WARDYN_AGE_KEY=AGE-SECRET-KEY-...' \
+            'OLD_WARDYN_AGE_KEY=AGE-SECRET-KEY-1OLD' 'WARDYN_AGE_KEY_FILE=/x'; do
+  printf '%s\n' "${line}" > "${age_env}"
+  key="$(env_age_key "${age_env}")" || fail "env_age_key refused an .env that sets no key: ${line}"
+  [ -z "${key}" ] || fail "env_age_key read '${key}' from: ${line}"
+done
+[ "${MINT_CALLS}" = 0 ] || fail "a key was minted beside one already there (${MINT_CALLS} calls)"
 
 # A working mint persists the key it got.
 : > "${age_env}"

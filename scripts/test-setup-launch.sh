@@ -98,7 +98,32 @@ consent export WARDYN_FORCE_RESET=1 WARDYN_AGE_KEY_FILE=/tmp/other.key && fail "
 consent export WARDYN_FORCE_RESET=1 WARDYN_PLATFORM_KEY_FILE=/tmp/other.key && fail "a WARDYN_PLATFORM_KEY_FILE in the shell was allowed to TRUNCATE the secrets (#2198)"
 grep -B3 "TRUNCATE secrets;'" "${SETUP_SH}" | grep 'stale_secrets_wipe_consent' >/dev/null \
   || fail "setup.sh runs TRUNCATE secrets without asking stale_secrets_wipe_consent first (#2198)"
+printf 'export WARDYN_AGE_KEY="AGE-SECRET-KEY-ENVFILE" # keep\n' > "${dir}/env"
+consent export WARDYN_FORCE_RESET=1 WARDYN_AGE_KEY=AGE-SECRET-KEY-ENVFILE || fail "a shell key equal to the quoted .env key was treated as a conflict"
 unset -f ask_yn
+
+# setup.sh's own mint and run-host.sh read the key in every spelling compose does, and never add one beside a key they
+# cannot read. The mint block runs in a scratch tree with a stub wardynd.
+kt="${dir}/keytree"; mkdir -p "${kt}/bin" "${kt}/stub" "${kt}/scripts/lib" "${kt}/deploy/compose"
+printf '%s\n' '#!/bin/sh' 'if [ "${1:-}" = -gen-age-key ]; then echo AGE-SECRET-KEY-1MINTED; else echo "key=${WARDYN_AGE_KEY:-}"; fi' > "${kt}/bin/wardynd"
+printf '%s\n' '#!/bin/sh' 'exit 0' > "${kt}/stub/docker"; chmod +x "${kt}/bin/wardynd" "${kt}/stub/docker"
+cp "${REPO_ROOT}/scripts/run-host.sh" "${kt}/scripts/"; cp "${REPO_ROOT}/scripts/lib/common.sh" "${kt}/scripts/lib/"
+mint="$(sed -n '/^AGE_ENV="deploy/,/^fi$/p' "${SETUP_SH}")"
+printf '%s' "${mint}" | grep -- '-gen-age-key' >/dev/null || fail "could not extract setup.sh's age key block"
+mint_in_tree() { ( cd "${kt}"; ok() { :; }; eval "${mint}" ) >/dev/null 2>&1; }
+host_key() { ( unset WARDYN_AGE_KEY; PATH="${kt}/stub:${PATH}" bash "${kt}/scripts/run-host.sh" 2>/dev/null < /dev/null | sed -n 's/^key=//p' ); }
+rm -f "${kt}/deploy/compose/.env"; mint_in_tree || fail "setup.sh's age key block failed on a fresh tree"
+[ "$(host_key)" = AGE-SECRET-KEY-1MINTED ] || fail "run-host.sh hands wardynd '$(host_key)', not the key setup.sh minted"
+for line in 'WARDYN_AGE_KEY="AGE-SECRET-KEY-1MINE"' 'export WARDYN_AGE_KEY=AGE-SECRET-KEY-1MINE # keep'; do
+  printf '%s\n' "${line}" > "${kt}/deploy/compose/.env"
+  mint_in_tree || fail "setup.sh refused a key compose accepts: ${line}"
+  [ "$(cat "${kt}/deploy/compose/.env")" = "${line}" ] || fail "setup.sh wrote a second key beside: ${line}"
+  [ "$(host_key)" = AGE-SECRET-KEY-1MINE ] || fail "run-host.sh hands wardynd '$(host_key)' for: ${line}"
+done
+line='WARDYN_AGE_KEY=${MY_KEY}'; printf '%s\n' "${line}" > "${kt}/deploy/compose/.env"
+mint_in_tree && fail "setup.sh went on over a key it cannot read"
+[ "$(cat "${kt}/deploy/compose/.env")" = "${line}" ] || fail "setup.sh wrote a key beside one it cannot read"
+[ -z "$(host_key)" ] || fail "run-host.sh started wardynd on a key it cannot read"
 
 # 5) workspaces_root_too_broad: home, any folder above it, and / are refused however they are
 #    spelled; a folder under home, or beside it, is not.

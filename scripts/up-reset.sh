@@ -39,6 +39,15 @@ _capture_hint() {
   printf '  (host mode / built CLI:  wardyn site-config get > corp-baseline.json)\n'
 }
 
+# _host_state — the live host-mode wardynd the pidfile names: `host_wardynd_check`'s answer, the PID and the directory,
+# or "none". Read before a question and again after the answer: another terminal may start or stop one meanwhile.
+_host_state() {
+  _hs_pid="$(cat "${HOME}/.wardyn/host-wardynd.pid" 2>/dev/null || true)"
+  _hs_rc=0
+  host_wardynd_check "${REPO_ROOT}" "${_hs_pid}" || _hs_rc=$?
+  case "${_hs_rc}" in 1|3) echo none ;; *) echo "${_hs_rc} ${_hs_pid} ${HOST_WARDYND_CWD}" ;; esac
+}
+
 # reset — deliberate clean slate. `down` keeps the named volumes (postgres_data,
 # recordings, audit) so runs + the append-only audit log survive a restart, which
 # is what you want normally. reset REMOVES them, so the following `up` starts with
@@ -56,6 +65,10 @@ cmd_reset() {
   warn "reset REMOVES the compose volumes: Postgres (ALL runs + the append-only audit log) and recordings."
   warn "This is irreversible. Plain \`make compose-down\` keeps them; use that if you only want to stop the stack."
   _capture_hint
+  _host_seen="$(_host_state)"
+  if [ "${_host_seen}" != none ]; then
+    warn "A host-mode wardynd keeps its data in this same compose Postgres unless its WARDYN_PG_DSN names another: the wipe takes its runs, secrets and audit log too, even while it runs."
+  fi
   _host_pid="$(cat "${HOME}/.wardyn/host-wardynd.pid" 2>/dev/null || true)"
   _host_rc=0
   host_wardynd_check "${REPO_ROOT}" "${_host_pid}" || _host_rc=$?
@@ -66,6 +79,7 @@ cmd_reset() {
     warn "Host-mode wardynd is running (PID ${_host_pid}) — the containerized wardynd this brings up needs its :8080."
     if _confirm_host_stop "Stop the host daemon first (make stop-host)?"; then
       make -C "${REPO_ROOT}" stop-host
+      _host_seen="$(_host_state)"
     else
       warn "Left the host daemon up — the fresh containerized wardynd will fail to bind :8080."
     fi
@@ -74,6 +88,8 @@ cmd_reset() {
     [ -t 0 ] && { log "Aborted — nothing was removed."; exit 0; }
     exit 2
   fi
+  [ "$(_host_state)" = "${_host_seen}" ] \
+    || die "reset: a host-mode wardynd started or stopped while this waited for your answer. Nothing was removed; run it again."
   compose down -v --remove-orphans
   log "Volumes removed — bringing up a fresh, empty Wardyn"
   cmd_up
@@ -101,6 +117,21 @@ _ra_mark() {  # _ra_mark 0|1 LABEL — one manifest line
   if [ "$1" = 1 ]; then printf '  [present] %s\n' "$2"; else printf '  [absent]  %s\n' "$2"; fi
 }
 
+# _ra_incomplete MSG — a step that did not finish: say so now, go on with the rest, and fail at the end.
+_ra_incomplete() {
+  warn "$1"
+  _ra_undone="${_ra_undone}
+  - $1"
+}
+
+# _ra_any_left container|network ID… — true when one of them still exists. wardynd may remove its own sandboxes at the
+# same moment, and `docker rm` then fails on one that is gone.
+_ra_any_left() {
+  _al_kind=$1; shift
+  for _al_id in "$@"; do docker "${_al_kind}" inspect "${_al_id}" >/dev/null 2>&1 && return 0; done
+  return 1
+}
+
 cmd_reset_all() {
   _ra_dry=0; _ra_purge_images=0; _ra_purge_env=0
   for _ra_a in "$@"; do
@@ -122,6 +153,7 @@ cmd_reset_all() {
   fi
 
   # ── gather facts (read-only) ─────────────────────────────────────────
+  _ra_host_seen="$(_host_state)"
   _ra_host_pid=$(cat "${_ra_rundir}/host-wardynd.pid" 2>/dev/null || true)
   _ra_host_live=0; _ra_host_keep=""; _ra_host_rc=0
   host_wardynd_check "${REPO_ROOT}" "${_ra_host_pid}" || _ra_host_rc=$?
@@ -283,6 +315,10 @@ cmd_reset_all() {
     exit 2
   fi
 
+  [ "$(_host_state)" = "${_ra_host_seen}" ] \
+    || die "reset-all: a host-mode wardynd started or stopped while this waited for your answer. Nothing was removed; run it again."
+  _ra_undone=""
+
   [ "${_ra_host_live}" = 1 ] && make -C "${REPO_ROOT}" stop-host
 
   # Reap per-run sandbox containers + their internal networks BEFORE compose
@@ -292,18 +328,22 @@ cmd_reset_all() {
   # with an attached container refuses `network rm`.
   if [ -n "${_ra_sandbox_ids}" ]; then
     # shellcheck disable=SC2086 — word-split container ids by construction
-    docker rm -f ${_ra_sandbox_ids} >/dev/null 2>&1 \
-      || warn "could not remove some per-run sandbox containers (label wardyn.managed=true)"
+    docker rm -f ${_ra_sandbox_ids} >/dev/null 2>&1 || ! _ra_any_left container ${_ra_sandbox_ids} \
+      || _ra_incomplete "could not remove some per-run sandbox containers (label wardyn.managed=true)"
   fi
   if [ -n "${_ra_sandbox_net_ids}" ]; then
     # shellcheck disable=SC2086 — word-split network ids by construction
-    docker network rm ${_ra_sandbox_net_ids} >/dev/null 2>&1 \
-      || warn "some per-run internal networks (wardyn-int-*) still have attached containers — left in place"
+    docker network rm ${_ra_sandbox_net_ids} >/dev/null 2>&1 || ! _ra_any_left network ${_ra_sandbox_net_ids} \
+      || _ra_incomplete "some per-run internal networks (wardyn-int-*) still have attached containers — left in place"
   fi
 
   # shellcheck disable=SC2086 — _ra_profiles is a flat flag list by construction
   compose ${_ra_profiles} down -v --remove-orphans \
-    || warn "compose down failed (docker unreachable?) — continuing with filesystem cleanup"
+    || _ra_incomplete "compose down failed (its error is above): containers and volumes of project '${_ra_proj}' may remain"
+  # compose exits 0 when it leaves a volume another container still uses.
+  for _ra_v in ${_ra_volumes}; do
+    ! docker volume inspect "${_ra_v}" >/dev/null 2>&1 || _ra_incomplete "volume ${_ra_v} is still there, with the data in it"
+  done
 
   # run-host.sh creates this network OUTSIDE compose ownership (the source of
   # setup.sh's "incorrect label" recovery dance) — remove it when nothing is
@@ -314,21 +354,30 @@ cmd_reset_all() {
   fi
 
   # -v: also drop the anonymous pgdata volume docker auto-created for it
-  [ "${_ra_testpg}" = 1 ] && docker rm -f -v wardyn-test-pg >/dev/null 2>&1
+  if [ "${_ra_testpg}" = 1 ]; then
+    docker rm -f -v wardyn-test-pg >/dev/null 2>&1 || _ra_incomplete "could not remove the container wardyn-test-pg"
+  fi
 
   # Allowlist only — never `rm -rf ~/.wardyn` (see comment above).
-  rm -f  "${_ra_rundir}/host-wardynd.pid" "${_ra_rundir}/host-wardynd.log"
-  rm -rf "${_ra_rundir}/claude-creds"
-  rm -f  "${_ra_rundir}/claude-subscription.json"
+  if [ "$(_host_state)" = none ]; then
+    rm -f "${_ra_rundir}/host-wardynd.pid" "${_ra_rundir}/host-wardynd.log" || _ra_incomplete "could not remove the host-wardynd files in ${_ra_rundir}"
+  else
+    _ra_incomplete "a host-mode wardynd started during this reset: its pidfile and log were kept, and its database may be gone (make stop-host stops it)"
+  fi
+  rm -rf "${_ra_rundir}/claude-creds" "${_ra_rundir}/claude-subscription.json" || _ra_incomplete "could not remove the staged Claude creds in ${_ra_rundir}"
 
-  [ "${_ra_purge_env}" = 1 ] && rm -f "${ENV_FILE}"
+  if [ "${_ra_purge_env}" = 1 ]; then
+    rm -f "${ENV_FILE}" || _ra_incomplete "could not remove ${ENV_FILE}"
+  fi
 
   if [ "${_ra_purge_images}" = 1 ]; then
     for _ra_img in ${_ra_images_present}; do
-      docker rmi "${_ra_img}" >/dev/null 2>&1 || warn "could not remove ${_ra_img} (in use?)"
+      docker rmi "${_ra_img}" >/dev/null 2>&1 || _ra_incomplete "could not remove the image ${_ra_img} (in use?)"
     done
   fi
 
+  [ -z "${_ra_undone}" ] || die "reset-all is INCOMPLETE:${_ra_undone}
+  Clear what is named above, then run it again."
   log "Clean. Verify: scripts/up.sh reset-all --dry-run   (every line should read [absent])"
   log "Next: make setup (asks; Enter = containerized)  or  make compose-up (containerized, no prompt)"
 }

@@ -503,19 +503,21 @@ else
   # over .env. Never a fixed name like .env.tmp: `>` keeps a leftover file's
   # 0644 mode and follows a planted symlink, and the rename then made that the
   # .env. mktemp creates a file that did not exist, 0600 under the umask above.
+  # $v reaches awk as ENVIRON["ENV_VALUE"], never as an argument: `ps` shows every local user the arguments.
+  v=""
   env_rewrite() {
     envtmp=$(mktemp .env.XXXXXX) || die "could not create a temporary file in ${HOME_DIR}"
-    awk "$@" .env > "${envtmp}" || { rm -f "${envtmp}"; die "could not rewrite ${HOME_DIR}/.env"; }
+    ENV_VALUE="$v" awk "$@" .env > "${envtmp}" || { rm -f "${envtmp}"; die "could not rewrite ${HOME_DIR}/.env"; }
     mv "${envtmp}" .env
   }
   env_has() { grep -q "$(env_re "$1")" .env; }
   env_set() { # KEY VALUE — replace an uncommented KEY line (one after `export` keeps it), or append.
     k=$1; v=$2
     if env_has "$k"; then
-      # shellcheck disable=SC2016 # awk reads $0, k and v; the shell must not expand them
-      env_rewrite -v k="$k" -v v="$v" '
+      # shellcheck disable=SC2016 # awk reads $0 and k; the shell must not expand them
+      env_rewrite -v k="$k" '
         { rest = $0; sub(/^[ \t]*/, "", rest); pre = sub(/^export[ \t]+/, "", rest) ? "export " : "" }
-        index(rest, k) == 1 && substr(rest, length(k) + 1) ~ /^[ \t]*[=:]/ { print pre k "=" v; next }
+        index(rest, k) == 1 && substr(rest, length(k) + 1) ~ /^[ \t]*[=:]/ { print pre k "=" ENVIRON["ENV_VALUE"]; next }
         { print }'
     else
       printf '%s=%s\n' "$k" "$v" >> .env

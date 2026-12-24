@@ -136,6 +136,8 @@ POSTINST
 cat > "${PAYLOAD}/DEBIAN/prerm" <<'PRERM'
 #!/bin/sh
 set -e
+# An upgrade also runs this script, and tearing the stack down there would end live runs.
+case "$1" in remove|deconfigure) ;; *) exit 0 ;; esac
 # KEEPS /etc/wardyn (age.key + envelope) and the Postgres volume: a re-install
 # recovers the device. `install.sh --uninstall --purge` destroys them, and that
 # stays a deliberate operator act rather than a side effect of apt remove.
