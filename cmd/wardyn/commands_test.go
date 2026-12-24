@@ -1802,6 +1802,42 @@ func TestKillCmd_WaitsForASlowTeardown(t *testing.T) {
 	}
 }
 
+// An answer cut off inside its body, or one that says nothing about the run, leaves the kill's outcome unknown: exit 5
+// and the run-get hint, never a finished kill. A refusal by the server keeps its own exit code.
+func TestKillCmd_UnreadableAnswer(t *testing.T) {
+	runID := uuid.New()
+	for name, tc := range map[string]struct {
+		answer func(w http.ResponseWriter)
+		code   int
+	}{
+		"cut off": {func(w http.ResponseWriter) {
+			w.Header().Set("Content-Length", "200")
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"id":"`))
+		}, 5},
+		"empty":        {func(w http.ResponseWriter) { w.WriteHeader(http.StatusAccepted) }, 5},
+		"not JSON":     {func(w http.ResponseWriter) { w.WriteHeader(http.StatusAccepted); _, _ = w.Write([]byte("<html>")) }, 5},
+		"server error": {func(w http.ResponseWriter) { w.WriteHeader(http.StatusInternalServerError) }, 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { tc.answer(w) }))
+			t.Cleanup(srv.Close)
+			out, err := runCmdWithTimeout(t, func(root *cobra.Command) {
+				root.SetArgs([]string{"run", "kill", runID.String(), "--url", srv.URL, "--token", "tok"})
+			})
+			if err == nil || exitCodeFor(err) != tc.code {
+				t.Fatalf("err %v, exit %d; want exit %d", err, exitCodeFor(err), tc.code)
+			}
+			if hint := strings.Contains(err.Error(), "wardyn run get "+runID.String()); hint != (tc.code == 5) {
+				t.Errorf("err %v: run get hint %v", err, hint)
+			}
+			if strings.Contains(out, "kill requested") {
+				t.Errorf("printed %q", out)
+			}
+		})
+	}
+}
+
 // A non-UUID run id is rejected client-side before any request (the SDK's typed
 // path takes a uuid.UUID; the CLI parses the positional arg up front).
 func TestKillCmd_RejectsNonUUID(t *testing.T) {
