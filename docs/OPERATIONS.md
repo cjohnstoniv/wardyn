@@ -2060,7 +2060,7 @@ erases one person's retained records by explicit scope, in one audited act
 | Erase | Credentials, masking copies, components, run setups and runner pools: see [Erase](#erase) |
 | Workspaces | With `WARDYN_SCIM_LEAVER_WORKSPACES` set to `reassign` (the default), each workspace the person owns goes to the operator, renamed when the operator already has one of that name, and audited as `workspace.reassign`; `keep` leaves them. A step that cannot finish keeps the purge pending, and the sweeper retries it |
 | Grants | User-subject grants and governance assignments: see [Grants](#grants) |
-| Runners | Revoked with their unused registration tokens (`DELETE /runners/...`). Their name is cleared as the revoker of any runner and as the minter of a token made for someone else |
+| Runners | Revoked with their unused registration tokens (`DELETE /runners/...`). Their name is cleared as the revoker or trust setter of any runner, and as the minter of a token made for someone else and of its runner. It stays on runner labels and drains they set, and an organization runner's token keeps their email for the claim's second-person check |
 | Invitations, service identities | Invitations to the person deleted, their name cleared from the rest. A service identity they still sponsor keeps the purge pending until handed over (`PATCH /service-identities/{name}`) or retired |
 | Drives | Listed by name in `person.deprovision`, never reclaimed, and the drives the person created are listed too. Reclaim storage with the steps in "Reclaiming a departed person's storage", and delete the drives they created as in "Member drives" |
 

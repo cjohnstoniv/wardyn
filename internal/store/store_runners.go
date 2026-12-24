@@ -449,10 +449,11 @@ type RunnerKilledRun struct {
 	From types.RunState
 }
 
-// EraseRunnerAttributionOf clears person as the revoker of every runner and as the minter of every
-// registration token minted for someone else, and returns how many rows that changed. A token a person
-// minted for themselves keeps minted_by = owner: that equality is how a self-minted runner is told apart
-// from one an admin minted. Idempotent: a row already cleared matches nothing.
+// EraseRunnerAttributionOf clears person as the revoker and trust setter of every runner, and as the minter
+// of every registration token minted for someone else and of the runner it made, and returns how many rows
+// that changed. What a person minted for themselves keeps minted_by = owner: that equality is how a
+// self-minted runner is told apart from one an admin minted. A token's minted_by_email stays, for the
+// second-person check on an org claim. Idempotent: a row already cleared matches nothing.
 func (s PG) EraseRunnerAttributionOf(ctx context.Context, person string) (int, error) {
 	if person == "" {
 		return 0, errors.New("store: erase runner attribution: a person is required")
@@ -460,6 +461,8 @@ func (s PG) EraseRunnerAttributionOf(ctx context.Context, person string) (int, e
 	n := 0
 	for _, stmt := range []string{
 		`UPDATE runners SET revoked_by = '' WHERE revoked_by = $1`,
+		`UPDATE runners SET trust_set_by = '' WHERE trust_set_by = $1`,
+		`UPDATE runners SET minted_by = '' WHERE minted_by = $1 AND owner <> $1`,
 		`UPDATE runner_registration_tokens SET minted_by = '' WHERE minted_by = $1 AND owner <> $1`,
 	} {
 		tag, err := s.Pool.Exec(ctx, stmt, person)

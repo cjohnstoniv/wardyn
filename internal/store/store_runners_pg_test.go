@@ -341,8 +341,8 @@ func TestPG_Runners_ListVisibleByOwnerFiltersInTheQuery(t *testing.T) {
 	}
 }
 
-// A purge clears the person as the revoker of a runner and as the minter of a token made for someone
-// else, and leaves a self-minted token (minted_by = owner) and another admin's marks alone.
+// A purge clears the person as the revoker and trust setter of a runner and as the minter of a token made for
+// someone else and of its runner, and leaves a self-minted token (minted_by = owner) and another admin's marks alone.
 func TestPG_Runners_EraseAttributionOfClearsRevokerAndMinterOnly(t *testing.T) {
 	pool := runsPGPool(t)
 	ctx := context.Background()
@@ -361,6 +361,9 @@ func TestPG_Runners_EraseAttributionOfClearsRevokerAndMinterOnly(t *testing.T) {
 	if _, err := st.RevokeRunner(ctx, byOther.ID, now, other, ""); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := pool.Exec(ctx, `UPDATE runners SET minted_by = $2, trust_set_by = $2 WHERE id = $1`, byOther.ID, leaver); err != nil {
+		t.Fatal(err)
+	}
 	mint := func(owner, mintedBy string) uuid.UUID {
 		id := uuid.New()
 		if _, err := pool.Exec(ctx, `INSERT INTO runner_registration_tokens (id, owner, minted_by, token_sha256, org_url_sha256, created_at, expires_at)
@@ -376,8 +379,12 @@ func TestPG_Runners_EraseAttributionOfClearsRevokerAndMinterOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n != 2 {
-		t.Errorf("rows changed = %d, want the revoked runner and the token made for someone else", n)
+	if n != 4 {
+		t.Errorf("rows changed = %d, want the revoked runner, the minted and trusted runner once each, and the token made for someone else", n)
+	}
+	var minter, truster string
+	if err := pool.QueryRow(ctx, `SELECT minted_by, trust_set_by FROM runners WHERE id = $1`, byOther.ID).Scan(&minter, &truster); err != nil || minter != "" || truster != "" {
+		t.Errorf("runner minted and trusted by the leaver = %q, %q, %v; want both cleared", minter, truster, err)
 	}
 	revokedBy := func(id uuid.UUID) (by string) {
 		if err := pool.QueryRow(ctx, `SELECT revoked_by FROM runners WHERE id = $1`, id).Scan(&by); err != nil {
