@@ -511,16 +511,13 @@ func (s *Server) driveRehomeGuard(r *http.Request, d types.UserDrive) (code int,
 	if moved > 1 {
 		them = "them"
 	}
-	// Names an action its reader can take: what changes, how many allocations
-	// move, and the confirming request. The console's drive editor shows this
-	// text as the body of its re-home dialog, whose destructive button re-sends
-	// the save with ?confirm=rehome (drive-editor.tsx), so the sentence's "not a
-	// console one" no longer holds there; the wording is pinned by
-	// user_drives_test.go and the console's drives-screen test.
+	// Names what changes, how many allocations move, and both ways to confirm: the
+	// console's drive editor shows this text as the body of its re-home dialog,
+	// whose destructive button re-sends the save with ?confirm=rehome.
 	return http.StatusConflict, reasonUserDriveRehomeInvalid, fmt.Sprintf(
 		"this drive is allocated to %s and this change re-homes %s: %s. Every allocated person's storage object is derived from "+
 			"these fields, so their next run mounts a different object and the one holding their work is left behind with nothing "+
-			"in Wardyn naming it. Confirming is an API action, not a console one: re-send as PUT /drives/{id}?confirm=%s.",
+			"in Wardyn naming it. To go ahead, confirm in the console or re-send as PUT /drives/{id}?confirm=%s.",
 		pluralDriveSubjects(moved), them, strings.Join(changes, ", "), driveRehomeConfirm), driveRehome{}, false
 }
 

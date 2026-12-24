@@ -5982,7 +5982,7 @@ kubectl -n <runsNamespace> get pvc -l wardyn.drive=<drive-id>
 - The cheap alternative is not renaming a `slug` drive that has claims.
 
 > [!WARNING]
-> **The API refuses the edit; the console has no way to confirm it.**
+> **The API refuses the edit until you confirm it.**
 
 - An
   identity-affecting `PUT /api/v1/drives/{id}` on a drive that already has
@@ -6009,7 +6009,7 @@ kubectl -n <runsNamespace> get pvc -l wardyn.drive=<drive-id>
 - Changing `team` is refused 409 while any allocation (group, person or portal) holds the drive, whatever else the request carries. Remove the allocations first.
 - An allocation written while the drive's `team` or write setting changes and the changed rule invalidates that allocation answers 409 `user_drive_grant_conflict`. Read the drive and send the allocation again.
 
-Confirming is an API action, deliberately:
+Confirm in the console's dialog, or over the API:
 
 ```sh
 curl -fsS -X PUT "$WARDYN_URL/api/v1/drives/<drive-id>?confirm=rehome" \
@@ -6017,9 +6017,8 @@ curl -fsS -X PUT "$WARDYN_URL/api/v1/drives/<drive-id>?confirm=rehome" \
   -H 'Content-Type: application/json' --data @drive.json
 ```
 
-- The console PUTs with no query parameter and renders the `409` as a save
-  refusal, so an admin cannot click past this.
-- Which is the point: plan the data
+- The console shows the `409` text in a confirm dialog. Its destructive save button re-sends the save with `?confirm=rehome`.
+- Plan the data
   move (the `kubectl cp` / snapshot restore above) first, then confirm.
 - The
   resulting `drive.write` audit row carries **`rehomed: true`**, so an auditor can

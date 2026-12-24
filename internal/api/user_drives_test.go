@@ -1454,12 +1454,9 @@ func TestUpdateAllocatedUserDriveRefusesASilentRehome(t *testing.T) {
 			if !strings.Contains(body, "2 subjects") {
 				t.Errorf("body = %q, want it to count the allocations it would re-home", body)
 			}
-			// The remedy has to be one its reader can carry out. The console
-			// PUTs /drives/{id} with no query and renders this body under
-			// SAVE_REFUSED_TITLE, so "re-send with ?confirm=rehome" read as a
-			// button an admin could not find. Byte-exact, because the whole
-			// finding was the wording.
-			const remedy = "Confirming is an API action, not a console one: re-send as PUT /drives/{id}?confirm=rehome."
+			// The remedy has to fit both readers, the console's re-home dialog
+			// and an API caller. Byte-exact, because the wording is the contract.
+			const remedy = "To go ahead, confirm in the console or re-send as PUT /drives/{id}?confirm=rehome."
 			if !strings.Contains(body, remedy) {
 				t.Errorf("body = %q, want it to end with %q", body, remedy)
 			}

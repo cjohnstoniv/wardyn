@@ -551,7 +551,7 @@ for the same reason (the table freezes the refusal, not the envelope): the write
 | Template invalid for a managed backend (400) | `ValidateUserDrive` | home_template "{template}" is not allowed on a managed backend — Wardyn names the object after the directory, so the template lands in a {backend} object name that `docker volume ls` and `kubectl get pvc` show without inspecting anything; email_local also collides two people whose addresses share the part before the "@". Use hash, which is unique and reveals nothing; a share backend keeps every template |
 | Size required for a managed claim (400) | `ValidateUserDrive` | size_mib must be above 0 for a k8s_pvc drive — it is the volume request |
 | Delete while allocated (409) | `handleDeleteUserDrive` | this drive is still allocated — remove its allocations first (deleting it while allocated would leave those subjects with a mount that names nothing) |
-| Identity-affecting PUT on an allocated drive (409) | `driveRehomeGuard` | this drive is allocated to {n subjects} and this change re-homes {them}: {backend "host_path" → "docker_volume", …}. Every allocated person's storage object is derived from these fields, so their next run mounts a different object and the one holding their work is left behind with nothing in Wardyn naming it. Confirming is an API action, not a console one: re-send as PUT /drives/{id}?confirm=rehome. |
+| Identity-affecting PUT on an allocated drive (409) | `driveRehomeGuard` | this drive is allocated to {n subjects} and this change re-homes {them}: {backend "host_path" → "docker_volume", …}. Every allocated person's storage object is derived from these fields, so their next run mounts a different object and the one holding their work is left behind with nothing in Wardyn naming it. To go ahead, confirm in the console or re-send as PUT /drives/{id}?confirm=rehome. |
 | Home override on a non-user row (400) | `ValidateUserDriveGrant` | home_override is accepted on a user-tier allocation only — a group cannot share one directory |
 | Home override already held on this drive (409) | `driveGrantConflictMsg` | another allocation on this drive already uses the directory name "{home}" — a directory name is one person's, which is why a group allocation may not carry one; pick a different name or remove the allocation that holds it |
 | Home override unstated on an allocation that pins one (409) | `driveGrantConflictMsg` | this allocation pins a directory name and your request did not mention home_override — writing it would CLEAR that name, so this subject's next run would mount a different object and the one holding their work would be left behind with nothing in Wardyn naming it. Re-send with home_override set to the name you want kept, or to "" to drop it deliberately |
@@ -570,13 +570,9 @@ believed the count was zero and renders the wire text.
 
 The **re-home 409** is the second row that names a count, and it names its own: nothing on the
 client can pre-fill it, because which of the four identity columns a PUT changes is only known
-once the stored row and the submitted one are compared. It ends by naming an **API** action on
-purpose. The console has no confirm affordance — `updateDrive` PUTs `/drives/{id}` with no query
-and the editor renders any `HttpError` under `DRIVES.SAVE_REFUSED_TITLE` (§7.4) — so a remedy
-phrased as "re-send with `?confirm=rehome`" reads, on the one screen that raises it, as a button
-an admin cannot find. A confirm dialog is new UI and new copy: **FILED for a mock round**
-(CONSOLE-RULES §12), not invented here. Until it exists the sentence must keep saying that
-confirming happens through the API.
+once the stored row and the submitted one are compared. It ends by naming both ways to go
+ahead, because the console shows this text as the body of its confirm dialog, under
+`DRIVES.REHOME_TITLE`, and an API caller reads the same text.
 
 ### 7.2 `DRIVES` — the drives block
 

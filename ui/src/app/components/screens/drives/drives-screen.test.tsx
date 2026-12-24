@@ -541,7 +541,7 @@ describe("DrivesScreen — the re-home confirm dialog", () => {
   // ticket: UD-rehome U3
   it("a 409 on an edit opens the confirm dialog over the server's text, and confirming retries with ?confirm=rehome", async () => {
     const conflict =
-      'this drive is allocated to 2 subjects and this change re-homes them: backend "k8s_pvc_static" -> "k8s_pvc". Confirming is an API action, not a console one: re-send as PUT /drives/{id}?confirm=rehome.';
+      'this drive is allocated to 2 subjects and this change re-homes them: backend "k8s_pvc_static" -> "k8s_pvc". To go ahead, confirm in the console or re-send as PUT /drives/{id}?confirm=rehome.';
     updateDriveMock.mockRejectedValueOnce(new HttpError(409, conflict));
     updateDriveMock.mockResolvedValueOnce(HOMES);
     renderScreen();
