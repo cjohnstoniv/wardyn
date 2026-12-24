@@ -174,6 +174,9 @@ func isNameConflict(err error) bool {
 // run a key of its own while that one is the run's producer, so the failure is never a name conflict to retry.
 var errKeyUnsettled = errors.New("docker: the sink key of a proxy whose create failed is not settled")
 
+// errProducerUnread marks a proxy with no labelSinkKey whose run record cannot be read: its producer is not known.
+var errProducerUnread = errors.New("docker: the sink key of the run's proxy cannot be read")
+
 // proxyAt inspects the run's proxy by its name and answers the container id it found ("" for none), the
 // policy generation its label names (0 for none, or one that is not a non-negative number) and, on a runner,
 // its producer in the decision sink: the key hash its labelSinkKey names. A proxy started before that label
@@ -181,6 +184,7 @@ var errKeyUnsettled = errors.New("docker: the sink key of a proxy whose create f
 // only once it has removed the proxy it found, so that key is this proxy's. No proxy, or no key either way,
 // answers noProducer. Every removal and settlement that follows names the id and the producer it answered, so
 // a proxy started under the same name in between is never the one removed, drained or settled (#4656).
+// errProducerUnread comes with the id, the generation and noProducer, all a stop needs.
 func (d *Driver) proxyAt(ctx context.Context, id uuid.UUID) (containerID string, gen int, producer string, err error) {
 	var kept string
 	var keptErr error
@@ -202,7 +206,7 @@ func (d *Driver) proxyAt(ctx context.Context, id uuid.UUID) (containerID string,
 	}
 	if producer == "" {
 		if keptErr != nil {
-			return "", 0, "", keptErr
+			return res.Container.ID, gen, noProducer, fmt.Errorf("%w: %w", errProducerUnread, keptErr)
 		}
 		producer = cmp.Or(kept, noProducer)
 	}
@@ -211,7 +215,7 @@ func (d *Driver) proxyAt(ctx context.Context, id uuid.UUID) (containerID string,
 
 // removeProxyAt is removeProxy by the container id and the producer proxyAt answered. cid "" is no proxy:
 // nothing to remove, the run's relay admission ends only once its own proxy is gone too, and the producer is
-// settled.
+// settled. A start may open the admission between the close and the remove, so a removed proxy's is ended again.
 func (d *Driver) removeProxyAt(ctx context.Context, runID uuid.UUID, cid, producer string) error {
 	if cid == "" {
 		d.closeGoneLocalModels(ctx, runID)
@@ -220,6 +224,7 @@ func (d *Driver) removeProxyAt(ctx context.Context, runID uuid.UUID, cid, produc
 		if err := d.removeProxyContainer(ctx, cid); err != nil && !isNotFound(err) {
 			return fmt.Errorf("docker: remove proxy: %w", err)
 		}
+		d.closeLocalModels(runID, cid)
 	}
 	return d.proxyGone(ctx, runID, producer)
 }
@@ -244,18 +249,23 @@ func (d *Driver) stopProxyAt(ctx context.Context, runID uuid.UUID, cid, producer
 
 // checkStopGeneration resolves the run's proxy for a stop or an end that acts for gen, with its producer
 // (proxyAt). A proxy started for a newer generation refuses it with runner.ErrProxyGenerationNewer and
-// nothing is touched; the same generation is the caller's own proxy and goes.
+// nothing is touched; the same generation is the caller's own proxy and goes. A producer that cannot be read
+// never holds up the stop: it is noProducer, and the run's next revive or its teardown settles the key.
 func (d *Driver) checkStopGeneration(ctx context.Context, ref string, gen int) (runID uuid.UUID, cid, producer string, err error) {
 	runID, err = d.proxyRunID(ctx, ref)
 	if err != nil {
 		return uuid.Nil, "", "", err
 	}
 	cid, have, producer, err := d.proxyAt(ctx, runID)
-	if err != nil {
+	if err != nil && !errors.Is(err, errProducerUnread) {
 		return uuid.Nil, "", "", err
 	}
 	if have > gen {
 		return uuid.Nil, "", "", fmt.Errorf("%w: it is for generation %d, this call is for %d", runner.ErrProxyGenerationNewer, have, gen)
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "docker: the stop drains and settles no decision sink key",
+			slog.String("run_id", runID.String()), slog.Any("err", err))
 	}
 	return runID, cid, producer, nil
 }
