@@ -320,12 +320,17 @@ func (d *Driver) runAsMainProcess(ctx context.Context, ref string, p *pendingAge
 	// The choice is kept on the container either way, for RecoverOutput after a restart (mainProcFramed).
 	p.cfg.Labels = withFrameLabel(p.cfg.Labels, framed)
 	p.cfg.Cmd = cmd
-	created, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
-		Config:           p.cfg,
-		HostConfig:       p.host,
-		NetworkingConfig: p.netcfg,
-		Name:             ref,
-	})
+	// This container is created and started here, not where its mounts were checked (CreateSandbox).
+	err := checkBindSources(p.cfg.Labels, p.host.Mounts)
+	var created client.ContainerCreateResult
+	if err == nil {
+		created, err = d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+			Config:           p.cfg,
+			HostConfig:       p.host,
+			NetworkingConfig: p.netcfg,
+			Name:             ref,
+		})
+	}
 	if err != nil {
 		d.mu.Lock()
 		delete(d.creating, ref)

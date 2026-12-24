@@ -944,6 +944,12 @@ func (d *Driver) StartSandbox(ctx context.Context, ref string) (err error) {
 		return err
 	}
 	volumeDone()
+	// The engine resolves each host folder again at this start.
+	bindDone := steps.step("bind_check")
+	if err := d.checkKeptBindSources(ctx, ref); err != nil {
+		return err
+	}
+	bindDone()
 	startDone := steps.step("agent_start")
 	if _, err := d.cli.ContainerStart(ctx, ref, client.ContainerStartOptions{}); err != nil {
 		return fmt.Errorf("docker: start agent: %w", err)

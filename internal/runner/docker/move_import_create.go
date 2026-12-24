@@ -97,6 +97,7 @@ func (d *Driver) createImported(ctx context.Context, spec runner.SandboxSpec) (r
 		return fail(err)
 	}
 	agentHost.Mounts = append(agentHost.Mounts, mounts...)
+	recordBindSources(agentLabels, mounts)
 	if d.cfg.TrustedCAFile != "" {
 		agentHost.Mounts = append(agentHost.Mounts, mount.Mount{Type: mount.TypeBind, Source: d.cfg.TrustedCAFile, Target: runner.TrustedCAMountPath, ReadOnly: true})
 	}

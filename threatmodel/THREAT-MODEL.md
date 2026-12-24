@@ -2098,7 +2098,9 @@ These hold for a pod a platform creates in a governed namespace ([B13b](#b13b--p
 25. **A member-authored mount's bind is still not atomic with its check (TOCTOU), and the residual is accepted, not closed.**
     - The gate re-resolves the source with `EvalSymlinks` in the docker driver immediately before `ContainerCreate` — as late as this process can look.
     - But validate and create remain two operations, exactly the window `ValidateMountSource`'s own residual note publishes for OPERATOR mounts.
-    - A member with local root can swap the source for a symlink inside that window; we do not claim to defeat it.
+    - The driver records the path each host folder resolved to at create. It compares it again right before the agent container starts and at every later start of a kept one, and refuses a folder that moved. A container from before that record starts with a logged warning.
+    - The engine still resolves the source itself after that comparison. Whoever can rename files above the source can swap it for a symlink inside that window: a member with local root, or a sandbox that holds a writable mount of a parent folder. We do not claim to defeat it.
+    - So don't mount a folder writable in one run while another run mounts a folder inside it.
     - The roots (**operator/MDM-set**) and the credential-dotfile deny-list (matched on the **post-`EvalSymlinks` real path**) protect the mount target at **CHECK TIME only**.
     - The container runtime is handed the original source path and resolves it again itself, and no open directory handle ties that later lookup to the target the checks resolved.
     - So a source swapped after the checks is held to neither the roots nor the deny-list: a won race can bind a path outside the roots or a credential directory. That is the accepted, host-side race, and the host is the trust boundary.

@@ -140,6 +140,9 @@ func (d *Driver) StartFenced(ctx context.Context, ref string) error {
 	if err := d.FenceProxy(ctx, ref); err != nil {
 		return err
 	}
+	if err := checkAgentBindSources(c); err != nil {
+		return err
+	}
 	if _, err := d.cli.ContainerStart(ctx, ref, client.ContainerStartOptions{}); err != nil {
 		return fmt.Errorf("docker: start fenced: start %s: %w", ref, err)
 	}
