@@ -1050,6 +1050,13 @@ the `RUN` in `deploy/images/base/Dockerfile` that sets the `+wardyn1` version, i
 | `ca-certificates` | 20250419~deb12u1 | GPL-2, GPL-2+, MPL-2.0 | deb |
 | `netbase` | 6.4 | GPL-2 | deb |
 
+## Images tagged after the ones the tables name
+
+The tables above were taken from the tag their headings name, and no table in
+this file was taken from a newer one. This offer covers an image published at a
+newer tag on the same terms: read its package versions from the image itself, or
+request source.
+
 ## Intermediate tags 0.10.0 through 0.11.2-rc.2, not individually re-scanned (still pullable)
 
 The images above were published at 0.10.0, at every 0.10.x patch through 0.10.6,
