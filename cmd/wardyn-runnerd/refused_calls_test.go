@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -250,14 +251,7 @@ func TestAStartRefusedBeforeTheAgentRanIsTakenBack(t *testing.T) {
 				t.Fatalf("after the refusal: %d proxy stops, saved run %v; want 0 and %v", f.sub.stops, after, before)
 			}
 			if tc.restart {
-				if err := f.m.Close(); err != nil {
-					t.Fatal(err)
-				}
-				f.open()
-				now := time.Now()
-				if err := errors.Join(f.m.Clock(runnerwire.Hello{ServerTime: now}, now), f.m.BeforeReady(t.Context(), f.peer, false)); err != nil {
-					t.Fatal(err)
-				}
+				f.reopen(nil)
 			}
 			f.sub.startErr = nil
 			gen := f.generation()
@@ -272,6 +266,118 @@ func TestAStartRefusedBeforeTheAgentRanIsTakenBack(t *testing.T) {
 				t.Fatalf("the same generation again = %v, %d starts; want it refused", err, f.sub.starts)
 			}
 		})
+	}
+}
+
+// reopen restarts the runner's process on its saved state and connects it.
+func (f *refusedCalls) reopen(edit func(state map[string]any)) {
+	f.t.Helper()
+	if err := f.m.Close(); err != nil {
+		f.t.Fatal(err)
+	}
+	if edit != nil {
+		path := filepath.Join(f.dir, "offline", "state.json")
+		b, err := os.ReadFile(path)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		var state map[string]any
+		if err := json.Unmarshal(b, &state); err != nil {
+			f.t.Fatal(err)
+		}
+		edit(state)
+		if b, err = json.Marshal(state); err == nil {
+			err = os.WriteFile(path, b, 0o600)
+		}
+		if err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	f.open()
+	now := time.Now()
+	if err := errors.Join(f.m.Clock(runnerwire.Hello{ServerTime: now}, now), f.m.BeforeReady(f.t.Context(), f.peer, false)); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// A start the runner cannot record is never sent. It is answered as not started, and the next start goes through, once
+// the runner's saved state is known not to hold the attempt: here the state has room for the run but not for the
+// attempt, or an earlier change is still unsaved.
+func TestAStartThatCannotBeRecordedIsTakenBack(t *testing.T) {
+	t.Run("the save of the attempt fails once", func(t *testing.T) {
+		f := newRefusedCalls(t)
+		f.generation()
+		size := func() int {
+			st, err := os.Stat(filepath.Join(f.dir, "offline", "state.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return int(st.Size())
+		}
+		pad := func(n int) func(map[string]any) {
+			return func(state map[string]any) {
+				run := state["runs"].(map[string]any)[f.id.String()].(map[string]any)
+				run["substrate"] = strings.Repeat("x", n)
+			}
+		}
+		f.reopen(pad(1))
+		f.generation()
+		const limit, room = 64 << 20, 40 // an attempt takes about 60 bytes
+		f.reopen(pad(1 + limit - room - size()))
+		refused := f.generation()
+		before, stops := f.saved(), f.sub.stops
+		if err := f.start(refused); !errors.Is(err, runner.ErrAgentNotStarted) || f.sub.starts != 0 {
+			t.Fatalf("start = %v, %d starts; want runner.ErrAgentNotStarted and none", err, f.sub.starts)
+		}
+		if err := f.m.CheckLapses(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if after := f.saved(); !reflect.DeepEqual(after, before) || f.sub.stops != stops {
+			t.Fatalf("the refused start changed the saved run, or stopped its proxy (%d stops, %d before)", f.sub.stops, stops)
+		}
+		f.reopen(pad(1))
+		if err := f.start(f.generation()); err != nil || f.sub.starts != 1 {
+			t.Fatalf("the next start = %v, %d starts; want it done", err, f.sub.starts)
+		}
+	})
+	t.Run("an earlier change is still unsaved", func(t *testing.T) {
+		f := newRefusedCalls(t)
+		refused := f.generation()
+		unblock := f.blockSaves()
+		if err := f.m.Lease(t.Context(), f.lease); err == nil {
+			t.Fatal("a lease was saved; want the save to fail")
+		}
+		if err := f.start(refused); !errors.Is(err, runner.ErrAgentNotStarted) || f.sub.starts != 0 {
+			t.Fatalf("start = %v, %d starts; want runner.ErrAgentNotStarted and none", err, f.sub.starts)
+		}
+		unblock()
+		gen := f.generation()
+		if err := f.start(gen); err != nil || f.sub.starts != 1 {
+			t.Fatalf("the next start = %v, %d starts; want it done", err, f.sub.starts)
+		}
+		// The agent runs under gen, so a repeat of its start is never answered as not started.
+		f.blockSaves()
+		_ = f.m.Lease(t.Context(), f.lease)
+		if err := f.start(gen); err == nil || errors.Is(err, runner.ErrAgentNotStarted) || f.sub.starts != 1 {
+			t.Fatalf("the same generation again = %v, %d starts; want a refusal that does not say the agent was not started", err, f.sub.starts)
+		}
+	})
+}
+
+// A start the runner can neither record nor take back in its saved state stays attempted, though it was never sent.
+func TestAStartWhoseRecordCannotBeTakenBackStaysAttempted(t *testing.T) {
+	f := newRefusedCalls(t)
+	gen := f.generation()
+	unblock := f.blockSaves()
+	if err := f.start(gen); err == nil || errors.Is(err, runner.ErrAgentNotStarted) || f.sub.starts != 0 {
+		t.Fatalf("start = %v, %d starts; want an error that does not say the agent was not started, and none", err, f.sub.starts)
+	}
+	unblock()
+	if res, err := f.m.ExecutionResult(t.Context(), f.id.String(), gen); err != nil || !res.Attempted || res.ExecID != "" {
+		t.Fatalf("execution = %+v, %v; want the attempt kept", res, err)
+	}
+	if err := f.start(gen); err == nil || errors.Is(err, runner.ErrAgentNotStarted) || f.sub.starts != 0 {
+		t.Fatalf("the same generation again = %v, %d starts; want it refused", err, f.sub.starts)
 	}
 }
 

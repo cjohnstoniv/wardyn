@@ -110,6 +110,9 @@ func (m *Manager) BeforeRefCall(ctx context.Context, method, ref string, generat
 	}
 	if !isContainmentMethod(method) {
 		if err := m.ensureDurable(); err != nil {
+			if ok && method == runnerwire.MethodStart && r.Executions[generation] == "" {
+				return fmt.Errorf("%w: %w", runner.ErrAgentNotStarted, err)
+			}
 			return err
 		}
 	}
@@ -130,6 +133,7 @@ func (m *Manager) BeforeRefCall(ctx context.Context, method, ref string, generat
 			return runner.ErrRunnerOffline
 		}
 	}
+	key := mutationKey{method, ref, generation, runner.CallID(ctx)}
 	if method == runnerwire.MethodExec || method == runnerwire.MethodStart {
 		if generation == uuid.Nil || r.Lease.ExecutionGeneration != generation {
 			return errors.New("execution generation does not match authenticated lease")
@@ -146,15 +150,19 @@ func (m *Manager) BeforeRefCall(ctx context.Context, method, ref string, generat
 		r.Exit = nil
 		r.ExitAcked = false
 		m.state.Runs[id] = r
+		if method == runnerwire.MethodStart {
+			m.noteBeforeStart(key, before)
+		}
 		if err := m.save(); err != nil {
+			// The start is never sent. Only an attempt taken back in the saved state too is answered as not started.
+			if m.takeBackStart(key, id, r) {
+				err = fmt.Errorf("%w: %w", runner.ErrAgentNotStarted, err)
+			}
+			delete(m.beforeStart, key)
 			return err
 		}
 	}
-	key := mutationKey{method, ref, generation, runner.CallID(ctx)}
 	m.beginMutation(key)
-	if method == runnerwire.MethodStart {
-		m.noteBeforeStart(key, before)
-	}
 	return nil
 }
 
