@@ -81,17 +81,20 @@ if [ "$gm_fail" = 0 ]; then ok "image builds retry the Go module fetch, nightly 
 # k6-kind-conformance and kind-acceptance-walks (matrix jobs) and the three single walks that
 # were exempt only until they had gone green are on release.yml's watched=, and none is back in
 # NOTIFY_EXEMPT. A job with a matrix and no `name:` still reports "<id> (<leg>)", so the id prefixes the leg.
+# Every watched job, and every exempt one that has a date to become watched, must report under a name green-by-tree.sh matches.
 walk_fail=0
 walk_watched="$(yq -r '.jobs["preflight-green"].steps[].run // ""' "$REL" | sed -n 's/^ *watched="\(.*\)"$/\1/p' | head -1)"
 for job in kind-survival-walk k6-kind-conformance kind-acceptance-walks hybrid-walk kind-upgrade-walk; do
     case " $walk_watched " in *" $job "*) ;; *) bad "$REL: preflight-green's watched= lacks '$job' (#3439)"; walk_fail=1 ;; esac
     case " $NOTIFY_EXEMPT " in *" $job "*) bad "scripts/test-repo-guards.sh: NOTIFY_EXEMPT names '$job', which green-by-tree.sh can watch since #3439"; walk_fail=1 ;; esac
+done
+for job in $walk_watched $(sed 's/=[^ ]*//g' <<<"$NOTIFY_EXEMPT_UNTIL"); do
     case "$(yq -r ".jobs[\"$job\"].name // \"$job\"" "$NIGHTLY")" in
         "$job"|"$job ("*) ;;
         *) bad "$NIGHTLY: job '$job' has a name that is neither '$job' nor '$job (<leg>)' — green-by-tree.sh cannot match its checks"; walk_fail=1 ;;
     esac
 done
-if [ "$walk_fail" = 0 ]; then ok "the five kind walks are watched by release.yml and none is exempt"; fi
+if [ "$walk_fail" = 0 ]; then ok "the five kind walks are watched by release.yml and none is exempt; every watched or dated job reports under its own id"; fi
 
 # ── 29. release.yml writes only on a release tag ref ─────────────────────────
 # A step that leaves the runner (registry push or copy, signature, attestation, Release upload,
@@ -531,4 +534,39 @@ if [ -n "$tv_bad" ]; then
     bad "$REL: preflight-green's 'Check the tag against the tree's version' step is missing or wrong ($tv_bad ): a tag that does not name internal/version's Version must stop the run before any image, chart or asset is written"
 else
     ok "preflight-green refuses a release tag that is not the tree's version or a chart's version (match passes; tag, version.go and chart mismatches fail)"
+fi
+
+# ── 41. a red unwatched lane opens one issue, whatever the other lanes do ────
+# notify-unwatched-lanes' step runs here with a stub gh. An issue counts as open only on its exact title, one lane's
+# failed create does not stop the next lane, and the job runs one at a time, so two nightlies cannot both open one.
+nu_job='.jobs["notify-unwatched-lanes"]'
+nu_dir="$(mktemp -d)"
+cat >"$nu_dir/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "issue list")
+    [ -z "${LIST_FAIL:-}" ] || exit 1
+    echo '[{"number":7,"title":"nightly: b is failing"},{"number":8,"title":"docs: say why nightly: c is failing again"}]' ;;
+  "issue create") echo "$4" >>"$CREATED"; [ "$4" != "nightly: a is failing" ] || exit 1 ;;
+esac
+STUB
+chmod +x "$nu_dir/gh"
+yq -r "$nu_job.steps[0].run" "$NIGHTLY" >"$nu_dir/step.sh"
+nu_try() { # [VAR=value]: runs the step for red lanes a, b, c and a green d
+    : >"$nu_dir/created"
+    env PATH="$nu_dir:$PATH" CREATED="$nu_dir/created" RUN_URL=x "$@" \
+        NEEDS_JSON='{"a":{"result":"failure"},"b":{"result":"failure"},"c":{"result":"failure"},"d":{"result":"success"}}' \
+        bash -e "$nu_dir/step.sh" >"$nu_dir/out" 2>&1
+}
+nu_bad=""
+! nu_try && grep -q '::error::.* a$' "$nu_dir/out" || nu_bad="$nu_bad failed-create-not-reported"
+[ "$(cat "$nu_dir/created")" = "nightly: a is failing
+nightly: c is failing" ] || nu_bad="$nu_bad wrong-issues"
+! nu_try LIST_FAIL=1 && [ ! -s "$nu_dir/created" ] || nu_bad="$nu_bad opened-without-the-list"
+[ "$(yq -o=json -I0 "$nu_job.concurrency" "$NIGHTLY")" = '{"group":"nightly-notify-unwatched-lanes","cancel-in-progress":false}' ] || nu_bad="$nu_bad not-serialized"
+rm -rf "$nu_dir"
+if [ -n "$nu_bad" ]; then
+    bad "$NIGHTLY: notify-unwatched-lanes is wrong ($nu_bad )"
+else
+    ok "notify-unwatched-lanes opens one issue per red lane: exact title, one run at a time, every lane tried"
 fi

@@ -3606,7 +3606,7 @@ jobs:
   # recipe's writable mounts (TestConformanceK8sReadOnlyRoot through the driver's test seam, by tag).
   kind-readonly-root-operator-images:
     if: inputs.scope != 'candidate'
-    name: read-only root (${{ matrix.name }})
+    name: kind-readonly-root-operator-images (${{ matrix.name }})
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     strategy:
@@ -4379,6 +4379,10 @@ jobs:
     if: failure() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     timeout-minutes: 10
+    # One at a time, so a scheduled and a dispatched nightly that see the same red do not both open its issue.
+    concurrency:
+      group: nightly-notify-unwatched-lanes
+      cancel-in-progress: false
     permissions:
       issues: write
     steps:
@@ -4390,9 +4394,14 @@ jobs:
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
+          # The plain list, not --search: the search index lags, so it can miss an issue opened a moment ago.
+          open="$(gh issue list --state open --limit 10000 --json number,title)"
+          missed=""
           for lane in $(jq -r 'to_entries[] | select(.value.result == "failure") | .key' <<<"$NEEDS_JSON"); do
             title="nightly: $lane is failing"
-            existing="$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
+            existing="$(jq -r --arg t "$title" 'map(select(.title == $t))[0].number // empty' <<<"$open")"
             [ -z "$existing" ] || { echo "$lane: already open as #$existing"; continue; }
-            gh issue create --title "$title" --body "The nightly job $lane failed. It does not hold a release, so read its log: $RUN_URL"
+            gh issue create --title "$title" --body "The nightly job $lane failed. It does not hold a release, so read its log: $RUN_URL" \
+              || missed="$missed $lane"
           done
+          [ -z "$missed" ] || { echo "::error::could not open an issue for:$missed"; exit 1; }
