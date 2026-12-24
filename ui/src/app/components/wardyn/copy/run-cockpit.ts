@@ -82,6 +82,7 @@ export const RUN_COCKPIT = {
   // for the same failure (run-detail.tsx's RecordingTab) — hoisted here so the
   // two cannot drift, exactly like the two above it.
   recordingError: "Couldn't load this run's recording.",
+  recordingStale: "Couldn't refresh. Showing this recording as last loaded; it may be missing its end.",
 
   // --- Evidence widgets ---
   // Same eligibility framing as the full Credential grants card, tightened for
@@ -199,6 +200,7 @@ export const RUN_COCKPIT = {
   held: (n: number) => `${n} held`,
   deny: (n: number) => `${n} deny`,
   failed: (n: number) => `${n} failed`,
+  heldEarlier: (n: number) => `${n} held earlier`,
   credentials: "credentials",
   // Grants are ELIGIBILITY (what the run MAY request), never live credentials —
   // the same distinction credentials.tsx makes. Only a credential.mint audit
@@ -212,9 +214,16 @@ export const RUN_COCKPIT = {
   queuedJustJoined: "just joined the line",
   queuedGivesUpIn: (wait: string) => `gives up in ${wait}`,
   queuedGivesUpAt: (time: string) => `gives up at ${time}`,
-  /** The strip's counts when a very long trail's oldest and newest pages leave a gap between them. */
+  /** The counts while part of the run's audit trail is missing: a very long trail's middle, or a read that failed. */
   countsFloor: "at least",
-  countsFloorTitle: "This run's audit trail is longer than one page, so the counts cover its oldest and newest events only.",
+  countsFloorTitle: "Some of this run's audit events aren't loaded here, so the counts may be low.",
+  egressIncomplete: "Some of this run's audit events aren't loaded here, so outbound connections may be missing.",
+  /** Under the run's Audit tab while its trail is not whole: its middle is left out, or its newest page could not be read. */
+  auditGapNote: (first: number, newest: number) =>
+    newest > 0
+      ? `Showing the first ${first} and the newest ${newest} events for this run. Events between them may be missing.`
+      : `Showing the first ${first} events for this run. Later events couldn't be loaded.`,
+  auditLoadError: "Couldn't load this run's audit events.",
   // Only the shortcuts this file actually binds. ⌘K (no command palette
   // exists) and ⌘1..4 (the tabs belong to run-detail-command-bar.tsx) are on
   // the board's strip and deliberately absent here: a hint that lies is worse
@@ -235,10 +244,11 @@ export const RUN_COCKPIT = {
   tileSandbox: "Sandbox",
   tileCredentials: "Credentials",
   tileNoneYet: "None yet",
+  tileUnknown: "Unknown",
   tileNotInspectable: "Not inspectable",
   tileNotAvailable: "Not available",
   tileFilesCount: (n: number) => `${n}`,
-  tileCredentialsValue: (eligible: number, minted: number) => `${eligible} eligible · ${minted} minted`,
+  tileCredentialsValue: (eligible: number, minted: number, floor = false) => `${eligible} eligible · ${floor ? "at least " : ""}${minted} minted`,
 } as const;
 
 // The run page's VM desktop tile and identity card (run-surfaces review).

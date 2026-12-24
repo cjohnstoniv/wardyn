@@ -75,8 +75,45 @@ func TestMiscCovEmittedRunEventsAreAnnouncedAndALostNoticeIsLogged(t *testing.T)
 	if v, _ := logs.attr(rec, "err"); !errors.Is(v.Any().(error), closedErr) {
 		t.Errorf("err = %v, want the publish error to wrap the pool's", v)
 	}
-	if got, _, _ := srv.runEvents.since(run, 0); len(got) != 1 || got[0].Type != client.RunEventReady {
+	if got, _, _, _ := srv.runEvents.since(run, 0); len(got) != 1 || got[0].Type != client.RunEventReady {
 		t.Errorf("the emitting replica's ring holds %+v, want its own event", got)
+	}
+}
+
+// While one notice of a run is being sent, its later events wait and go together, in order: an ended
+// notice that passed ready would close the other replica's ring on it.
+func TestRunEventOutboxSendsARunsEventsInOrder(t *testing.T) {
+	var o runEventOutbox
+	run, other := uuid.New(), uuid.New()
+	add := func(id uuid.UUID, typ string) bool { return o.add(id, []client.RunEvent{{Type: typ}}) }
+	next := func(id uuid.UUID) []string {
+		var out []string
+		for _, ev := range o.next(id) {
+			out = append(out, ev.Type)
+		}
+		return out
+	}
+	if !add(run, client.RunEventProvisioning) {
+		t.Fatal("a run's first event started no sender")
+	}
+	if got := next(run); !slices.Equal(got, []string{client.RunEventProvisioning}) {
+		t.Fatalf("first notice = %v, want provisioning", got)
+	}
+	// The first notice is still on its way.
+	if add(run, client.RunEventReady) || add(run, client.RunEventEnded) {
+		t.Fatal("a second sender started while the run's first was sending")
+	}
+	if !add(other, client.RunEventReady) {
+		t.Error("another run waited for this one's sender")
+	}
+	if got := next(run); !slices.Equal(got, []string{client.RunEventReady, client.RunEventEnded}) {
+		t.Fatalf("second notice = %v, want ready then ended", got)
+	}
+	if got := next(run); got != nil {
+		t.Fatalf("notice with nothing queued = %v, want none", got)
+	}
+	if !add(run, client.RunEventEnded) {
+		t.Error("an event after the sender finished started no new one")
 	}
 }
 
@@ -122,7 +159,7 @@ func TestMiscCovOnRunEventNotice(t *testing.T) {
 		t.Fatal(err)
 	}
 	types := func() []string {
-		got, _, _ := srv.runEvents.since(run, 0)
+		got, _, _, _ := srv.runEvents.since(run, 0)
 		var out []string
 		for _, e := range got {
 			out = append(out, e.Type)

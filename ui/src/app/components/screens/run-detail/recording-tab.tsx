@@ -17,7 +17,7 @@ import {
 } from "../../ui/select";
 import { Button } from "../../ui/button";
 import { Notice } from "../../wardyn/notice";
-import { EmptyState, ErrorState } from "../../wardyn/states";
+import { EmptyState, ErrorState, StaleNote } from "../../wardyn/states";
 import { DATA_OUT_RUN } from "../../wardyn/copy/data-out-run";
 import { TerminalPlayer } from "../../wardyn/terminal-player";
 import { useOperator } from "../../wardyn/operator-context";
@@ -66,6 +66,7 @@ function LevelStrip({ level, notRecorded, storeOff, macOS, screen }: { level?: R
 export function RecordingTab({
   state,
   recording,
+  stale = false,
   recordingDisabled,
   runId,
   sessions,
@@ -87,6 +88,8 @@ export function RecordingTab({
 }: {
   state: "idle" | "loading" | "error" | "ready";
   recording: Recording | null;
+  /** Reading `recording` again failed: more of it may have arrived. */
+  stale?: boolean;
   /** This deployment's recording store never came up — a missing
    *  cast means "it can't", not "it hasn't yet". */
   recordingDisabled: boolean;
@@ -243,6 +246,7 @@ export function RecordingTab({
         </div>
       ) : (
         <>
+          {stale && <StaleNote onRetry={onRetry}>{RUN_COCKPIT.recordingStale}</StaleNote>}
           <TerminalPlayer recording={recording} />
           <div className="mt-2 text-xs text-muted-foreground">
             {macOS ? RECORDING_FOOTER_MACOS : "Recorded when the run's runner supports session capture"}

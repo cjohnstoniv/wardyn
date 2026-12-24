@@ -13,7 +13,7 @@ import { Checkbox } from "../../../ui/checkbox";
 import { DurationField } from "../../../wardyn/duration-field";
 import { Input } from "../../../ui/input";
 import { cpus, fmtAmount, gb } from "../resources";
-import { UNIT_LABEL, UNITS, type FormErrors, type RtKey, type RtValues, type Unit } from "./pool-form-model";
+import { idleNever, UNIT_LABEL, UNITS, type FormErrors, type RtKey, type RtValues, type Unit } from "./pool-form-model";
 
 const UNIT_OPTIONS = UNITS.map((u) => ({ value: u, label: UNIT_LABEL[u] }));
 const SUB = "text-meta text-muted-foreground";
@@ -130,9 +130,9 @@ function DurPair({
       <div role="group" aria-labelledby={`${id}-l`} className="grid grid-cols-[repeat(auto-fit,minmax(220px,1fr))] gap-x-3 gap-y-2 max-[480px]:grid-cols-1">
         <div className="space-y-1">
           <span className={`${SUB} block`} aria-hidden>
-            {POOL_FORM.DEFAULT}
+            {pre === "idle" && idleNever(values) ? POOL_FORM.DEFAULT_NEVER : POOL_FORM.DEFAULT}
           </span>
-          {durPair("Dn", "Du", POOL_FORM.DEFAULT, false)}
+          {durPair("Dn", "Du", pre === "idle" && idleNever(values) ? POOL_FORM.DEFAULT_NEVER : POOL_FORM.DEFAULT, false)}
         </div>
         <div className="space-y-1">
           <span className={`${SUB} block`} aria-hidden>

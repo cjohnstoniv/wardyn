@@ -21,7 +21,7 @@ import { toLayoutInput } from "./org-model";
 import { layoutCitadel } from "./canvas/layout/citadel";
 import { candidateCards, listRows, type RunScene } from "./walls-model";
 import { useQualityMonitor } from "./canvas/quality";
-import { type ImpactQueue, useWallsList, useWallsOrg, useWallsOrgStream, useWallsPrefs, useWallsRun, useWallsScope, type WallsLive, type WallsStatus } from "./walls-store";
+import { type ImpactQueue, RUN_LIST_CUT, useWallsList, useWallsOrg, useWallsOrgStream, useWallsPrefs, useWallsRun, useWallsScope, type WallsLive, type WallsStatus } from "./walls-store";
 import { CandidateLists, RunTables, RunsTable } from "./walls-table";
 
 // The 3D scene is its own lazy chunk: the route loads it only when the run draws in 3D.
@@ -207,6 +207,7 @@ function errorText(reason: string): string {
   if (reason === "walls_view_unavailable") return C.VIEW_UNAVAILABLE;
   if (reason === "walls_snapshot_gone") return C.SNAPSHOT_GONE;
   if (reason === "walls_query_invalid") return C.QUERY_INVALID;
+  if (reason === RUN_LIST_CUT) return C.RUN_LIST_CUT;
   return C.READ_FAILED;
 }
 

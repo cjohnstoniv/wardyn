@@ -173,6 +173,7 @@ type Server struct {
 	peering         peerState
 	leaseKeeperOnce sync.Once       // starts attachLeaseKeeper (attach_lease.go)
 	runEvents       runEventHub     // each run's lifecycle event ring (run_events.go)
+	runEventOutbox  runEventOutbox  // each run's events still to be sent to the other replicas (live_bus.go)
 	assistantLive   assistantLive   // the assistant's wake-ups and each person's open reads (assistant_session_events.go)
 	leaseDeferred   sync.Map        // see deferRenewedLease
 	execOutputs     execOutputTails // each non-interactive run's output tail (run_output.go)

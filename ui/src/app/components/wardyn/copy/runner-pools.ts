@@ -354,6 +354,7 @@ export const POOL_FORM = {
   MEMORY: "Memory (GiB)",
   DISK: "Disk (GiB)",
   DEFAULT: "Default",
+  DEFAULT_NEVER: "Default (0 means never)",
   MAX_PER_RUN: "Maximum per run",
   QUALIFIER: "Optional. Leave empty to follow its runners, and it can only narrow them.",
   RUNNERS_ALLOW: (amount: string) => `Its runners allow up to ${amount} per run.`,
@@ -390,7 +391,7 @@ export const POOL_FORM = {
     `${section}, ${resource}: the default (${def}) can't be more than the maximum (${max}).`,
   ERR_BOTH: (section: string, resource: string) => `${section}, ${resource}: set both a default and a maximum, or leave both empty.`,
   ERR_DISK_WHOLE: (section: string) => `${section}, disk: set whole numbers of GiB.`,
-  ERR_DUR_DEFAULT: (section: string, what: string) => `${section}, ${what}: set a default of at least 1 minute.`,
+  ERR_DUR_DEFAULT: (section: string, what: string) => `${section}, ${what}: set a default of at least 1 second.`,
   ERR_DUR_MAX: (section: string, what: string, never: string) => `${section}, ${what}: set a maximum, or choose ${never}.`,
   ERR_DUR_ORDER: (section: string, what: string, def: string, max: string) => `${section}, ${what}: the default (${def}) can't be longer than the maximum (${max}).`,
 } as const;

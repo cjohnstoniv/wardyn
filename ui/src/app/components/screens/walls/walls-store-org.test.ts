@@ -441,10 +441,13 @@ describe("walls store: a failed refresh after a read", () => {
     await tick(WALLS_BASE_MS + 1_000);
     expect([result.current.list.status.kind, result.current.list.topology, result.current.org.model, result.current.list.stale, result.current.org.stale]).toEqual(["error", null, null, false, false]);
   });
-  it("walls store: an expired snapshot is read again at once and is not marked stale", async () => {
+  it("walls store: an expired snapshot marks the numbers stale until a read succeeds", async () => {
     const { result } = both();
     await tick(0);
     respond = (u) => (isPage(u) ? json({ error: "gone", reason: "walls_snapshot_gone" }, 409) : paged(2)(u));
+    await tick(WALLS_BASE_MS + 1_000);
+    expect([result.current.list.stale, result.current.org.stale, result.current.list.status]).toEqual([true, true, { kind: "ready" }]);
+    respond = paged(2);
     await tick(WALLS_BASE_MS + 1_000);
     expect([result.current.list.stale, result.current.org.stale]).toEqual([false, false]);
   });

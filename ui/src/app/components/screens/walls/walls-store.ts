@@ -238,8 +238,9 @@ function useTopology(edges: "summary" | "full", scope: string, on: boolean, stop
 
 /** One read of the topology key, as the list and the organisation stop share it. `error` is the reason of the last
  *  read when it failed, whether or not an earlier read still shows. `stale` is true when an earlier read still shows
- *  and the last one failed for a reason other than a refusal, a stop or an expired snapshot (which is read again at
- *  once); the query clears its error when a read succeeds, so it is false again from then on. */
+ *  and the last one failed for a reason other than a refusal or a stop. An expired snapshot counts: it is read again
+ *  at once, and that read can fail the same way. The query clears its error when a read succeeds, so it is false again
+ *  from then on. */
 function useTopologyRead(): WallsListStore & { error: string | null } {
   const unitKey = useWallsProjection() === "unit";
   const { scope } = useWallsScope();
@@ -267,7 +268,7 @@ function useTopologyRead(): WallsListStore & { error: string | null } {
   else if (q.error && !(q.error instanceof WallsStopped)) status = { kind: "error", reason: reasonOf(q.error) };
   else status = { kind: "loading" };
   const error = q.error && !(q.error instanceof WallsStopped) ? reasonOf(q.error) : null;
-  const stale = topology !== null && error !== null && error !== SNAPSHOT_GONE;
+  const stale = topology !== null && error !== null;
   return { projection, status, topology, stale, error };
 }
 
@@ -455,6 +456,9 @@ export function useWallsOrgStream(enabled: boolean, model: OrgModel | null): Wal
 
 // ---- a run
 
+/** The error reason of a run that a snapshot cut at its caps does not list. It is this console's own, not the server's. */
+export const RUN_LIST_CUT = "run_list_cut";
+
 export interface WallsRunStore {
   projection: "security" | "unit";
   /** Who the scene is for: the projection, the run and, for a unit admin, the units they administer. The screen
@@ -591,7 +595,10 @@ export function useWallsRun(id: string): WallsRunStore {
   );
 
   // Not in the snapshot: on none of its pages, or on the first with no page after it.
-  const absent = !!first && !onFirst && (!first.runs.next_cursor || (findQ.isSuccess && !findQ.isPlaceholderData && findQ.data === null));
+  const unlisted = !!first && !onFirst && (!first.runs.next_cursor || (findQ.isSuccess && !findQ.isPlaceholderData && findQ.data === null));
+  // A snapshot cut at its caps may have left the run out: that is unknown, and the next base read asks again.
+  const cut = unlisted && !!first.partial;
+  const absent = unlisted && !cut;
   const failed = unit ? (topoQ.error ?? findQ.error) : runQ.error;
   React.useEffect(() => {
     if (absent) setStop(true, "");
@@ -680,7 +687,7 @@ export function useWallsRun(id: string): WallsRunStore {
   // Ready only for a scene built for this viewer's key, and never once a refusal or a fresh snapshot without the
   // run is in hand: each of those shows in the render that first sees it, not after an effect.
   const refused = ends(failed);
-  const shown = built && built.key === sceneKey && !stop && !refused && !absent && !outside ? built.scene : null;
+  const shown = built && built.key === sceneKey && !stop && !refused && !unlisted && !outside ? built.scene : null;
   // A base read that failed for a reason that may pass (429, 5xx, a network error) keeps the scene, but its counts
   // are no longer current until a read succeeds.
   const baseFailed = !!failed && !refused && !(failed instanceof WallsStopped);
@@ -690,6 +697,7 @@ export function useWallsRun(id: string): WallsRunStore {
   else if (refused) status = statusOf(failed) !== 401 ? { kind: "notFound" } : { kind: "error", reason: reasonOf(failed) };
   else if (absent || outside) status = { kind: "notFound" };
   else if (scene) status = { kind: "ready" };
+  else if (cut) status = { kind: "error", reason: RUN_LIST_CUT };
   else if (failed && !(failed instanceof WallsStopped)) status = { kind: "error", reason: reasonOf(failed) };
   else status = { kind: "loading" };
   return { projection, sceneKey, status, scene, live, impactsRef };

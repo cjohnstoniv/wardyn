@@ -90,6 +90,21 @@ describe("a pool's resources", () => {
     expect(narrowShort(equal, e)).toBe("");
   });
 
+  it("takes the biggest run from one runner, never the CPU of one with the memory of another", () => {
+    const cpuHeavy = limits(2, 16, 8, 100, 8, 4, 50);
+    const memHeavy = limits(2, 4, 32, 100, 2, 16, 50);
+    const mixed = [member("mem", "self_hosted", memHeavy, usage(true, memHeavy, 0, 0, 0, 0)), member("cpu", "self_hosted", cpuHeavy, usage(true, cpuHeavy, 0, 0, 0, 0))];
+    const perRun = (p: RunnerPool) => { const { cpu, mem } = poolRes(p, mixed).rows; return [cpu.perRun, mem.perRun]; };
+    expect(perRun(pool())).toEqual([8, 4]);
+    // The pool's own CPU maximum makes both run 2 CPUs, so the one with more memory takes the bigger run.
+    expect(perRun(pool({ limits: { barriers: ["CC1"], background: { cpu_millis: { default: 1000, cap: 2000 } } } }))).toEqual([2, 16]);
+  });
+
+  it("names a lifetime and an idle stop the pool sets among its own limits", () => {
+    const timed = pool({ limits: { barriers: ["CC1"], background: { lifetime: { default_sec: 3600, max_sec: 86400 } }, interactive: { idle: { default_sec: 1800, max_sec: 7200 } } } });
+    expect(narrowText(timed, poolRes(timed, members))).toBe("Pool limits: lifetime, idle stop per run set by this pool. Otherwise from its runners.");
+  });
+
   it("counts nothing as available while switched off, and counts its offline runners", () => {
     const off = poolRes(pool({ state: "disabled" }), members);
     expect(off.counted).toBe(false);

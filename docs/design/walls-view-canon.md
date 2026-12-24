@@ -122,6 +122,7 @@ function key lists its arguments, and its string shows each one as `{name}`.
 | `NOT_FOUND` | `This run is not there, or its walls are not yours to see` |
 | `VIEW_UNAVAILABLE` | `This server cannot show the Walls view` |
 | `SNAPSHOT_GONE` | `The list changed while it was read; reading it again` |
+| `RUN_LIST_CUT` | `Too many runs to read them all, and this run is not among those read. It may still be there; the list is read again on its own` |
 | `QUERY_INVALID` | `The Walls view refused this request` |
 | `READ_FAILED` | `The walls could not be read` |
 | `COL_STATE` | `State` |

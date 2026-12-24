@@ -32,8 +32,8 @@ function render(docKey: string): string {
 }
 
 describe("walls-view copy, docs/design/walls-view-canon.md", () => {
-  it("finds all 160 frozen keys in the doc", () => {
-    expect(doc.size).toBe(160);
+  it("finds all 161 frozen keys in the doc", () => {
+    expect(doc.size).toBe(161);
   });
 
   it.each([...doc.keys()])("%s is byte-exact", (key) => {

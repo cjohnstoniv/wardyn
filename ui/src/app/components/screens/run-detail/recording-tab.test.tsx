@@ -24,6 +24,15 @@ function tab(props: Partial<React.ComponentProps<typeof RecordingTab>>) {
 }
 
 describe("RecordingTab refusals", () => {
+  it("a recording whose refresh failed stays, with a note and Retry", () => {
+    const onRetry = vi.fn();
+    const recording = { run_id: RUN, header: { version: 2, width: 80, height: 24 }, events: [], cast: "" };
+    tab({ recording, stale: true, onRetry });
+    expect(screen.getByRole("status")).toHaveTextContent("Showing this recording as last loaded; it may be missing its end.");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
   it("a held rule says the recording stays in, with the server's sentence as the body", () => {
     tab({ state: "error", refusal: { reason: "data_out_blocked", message: BLOCKED } });
     const box = screen.getByTestId("recording-data-out");

@@ -173,7 +173,7 @@ describe("edit", () => {
     expect(await screen.findByText("account page")).toBeInTheDocument();
   });
 
-  // The form shows durations exactly (seconds, minutes, hours or days) and an unset default as 1 hour; a rename sends the pool's
+  // The form shows durations exactly (seconds, minutes, hours or days); a rename sends the pool's
   // durations as they were read.
   it("a rename sends 90 s and an idle stop that never stops by default exactly as read", async () => {
     const limits = {
@@ -185,6 +185,7 @@ describe("edit", () => {
     updateMineMock.mockResolvedValue({});
     renderAt("/account/pools/p-lap/edit", "mine");
     expect(await screen.findByRole("heading", { name: "Edit Laptop", level: 1 })).toBeInTheDocument();
+    expect(screen.getByRole("spinbutton", { name: "Interactive environments, Idle stop, Default (0 means never)" })).toHaveValue(0);
     setField(field("Name"), "Laptop 2");
     await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(updateMineMock).toHaveBeenCalledWith("p-lap", { revision: 9, name: "Laptop 2", limits }));
