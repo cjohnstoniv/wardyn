@@ -63,9 +63,12 @@ type scimLeftoverStore interface {
 	PendingGroupRemovals(ctx context.Context, issuer, tenant string, idleFor time.Duration, limit int) ([]store.PendingGroupRemoval, error)
 }
 
+// scimLeftoverPage bounds the two listings warnSCIMOffWithLeavers counts.
+const scimLeftoverPage = 1000
+
 // warnSCIMOffWithLeavers warns once at boot when SCIM is off while people it suspended still wait for their purge,
 // or a suspension, purge or group removal is unfinished: no sweeper runs, so nothing finishes them. It reads the
-// sign-in issuer's people, the ones the sweeper would take up again; the limit only bounds two of the counts it logs.
+// sign-in issuer's people, the ones the sweeper would take up again. A read that fails hides nothing the others found.
 func warnSCIMOffWithLeavers(ctx context.Context, f *bootFlags, st scimLeftoverStore) {
 	if strings.TrimSpace(orZero(f.scimToken)) != "" {
 		return
@@ -74,21 +77,38 @@ func warnSCIMOffWithLeavers(ctx context.Context, f *bootFlags, st scimLeftoverSt
 	if issuer == "" {
 		return
 	}
-	const limit = 1000
 	tenant := entraTenantFromIssuer(issuer)
-	scheduled, err := st.CountScheduledPurges(ctx, issuer, tenant)
-	leavers, lerr := st.PendingLeavers(ctx, issuer, tenant, 0, limit)
-	removals, rerr := st.PendingGroupRemovals(ctx, issuer, tenant, 0, limit)
-	if err := errors.Join(err, lerr, rerr); err != nil {
-		slog.WarnContext(ctx, "wardynd: SCIM is off and wardynd could not read whether it left work unfinished", slog.Any("err", err))
-		return
+	var (
+		found  int
+		counts []any
+		errs   []error
+	)
+	// add records one read. A full page is a lower bound, and its field says so; a failed read has no field.
+	add := func(key string, n int, full bool, err error) {
+		if err != nil {
+			errs = append(errs, err)
+			return
+		}
+		if full {
+			key += "_at_least"
+		}
+		found += n
+		counts = append(counts, slog.Int(key, n))
 	}
-	if scheduled+len(leavers)+len(removals) == 0 {
+	scheduled, err := st.CountScheduledPurges(ctx, issuer, tenant)
+	add("waiting_for_purge", scheduled, false, err)
+	leavers, err := st.PendingLeavers(ctx, issuer, tenant, 0, scimLeftoverPage)
+	add("unfinished_leavers", len(leavers), len(leavers) >= scimLeftoverPage, err)
+	removals, err := st.PendingGroupRemovals(ctx, issuer, tenant, 0, scimLeftoverPage)
+	add("unfinished_group_removals", len(removals), len(removals) >= scimLeftoverPage, err)
+	if err := errors.Join(errs...); err != nil {
+		slog.WarnContext(ctx, "wardynd: SCIM is off and wardynd could not read all the work it may have left unfinished", slog.Any("err", err))
+	}
+	if found == 0 {
 		return
 	}
 	slog.WarnContext(ctx, "wardynd: SCIM is off (WARDYN_SCIM_TOKEN is not set) but people it suspended still have work pending: "+
-		"their credentials, workspaces and grants stay until WARDYN_SCIM_TOKEN is set again",
-		slog.Int("waiting_for_purge", scheduled), slog.Int("unfinished_leavers", len(leavers)), slog.Int("unfinished_group_removals", len(removals)))
+		"their credentials, workspaces and grants stay until WARDYN_SCIM_TOKEN is set again", counts...)
 }
 
 var _ scimPurgeSweeper = (*api.Server)(nil)

@@ -151,12 +151,12 @@ func (s *scimLeftovers) CountScheduledPurges(_ context.Context, issuer, tenant s
 	return s.scheduled, s.err
 }
 
-func (s *scimLeftovers) PendingLeavers(context.Context, string, string, time.Duration, int) ([]store.PendingLeaver, error) {
-	return s.leavers, nil
+func (s *scimLeftovers) PendingLeavers(_ context.Context, _, _ string, _ time.Duration, limit int) ([]store.PendingLeaver, error) {
+	return s.leavers[:min(limit, len(s.leavers))], nil
 }
 
-func (s *scimLeftovers) PendingGroupRemovals(context.Context, string, string, time.Duration, int) ([]store.PendingGroupRemoval, error) {
-	return s.removals, nil
+func (s *scimLeftovers) PendingGroupRemovals(_ context.Context, _, _ string, _ time.Duration, limit int) ([]store.PendingGroupRemoval, error) {
+	return s.removals[:min(limit, len(s.removals))], nil
 }
 
 // SCIM switched off with leaver work pending is warned about at boot; with SCIM on, or nothing pending, it is not.
@@ -172,9 +172,13 @@ func TestWarnSCIMOffWithLeavers(t *testing.T) {
 		{name: "waiting for a purge", token: &none, st: scimLeftovers{scheduled: 1}, want: "waiting_for_purge=1"},
 		{name: "unfinished leaver", token: &none, st: scimLeftovers{leavers: make([]store.PendingLeaver, 1)}, want: pending},
 		{name: "unfinished group removal", token: &none, st: scimLeftovers{removals: make([]store.PendingGroupRemoval, 1)}, want: pending},
+		{name: "just under a full page", token: &none, st: scimLeftovers{leavers: make([]store.PendingLeaver, scimLeftoverPage-1)}, want: "unfinished_leavers=999"},
+		{name: "more leavers than a page", token: &none, st: scimLeftovers{leavers: make([]store.PendingLeaver, scimLeftoverPage+1)}, want: "unfinished_leavers_at_least=1000"},
+		{name: "more group removals than a page", token: &none, st: scimLeftovers{removals: make([]store.PendingGroupRemoval, scimLeftoverPage+1)}, want: "unfinished_group_removals_at_least=1000"},
 		{name: "nothing pending", token: &none},
 		{name: "SCIM on", token: &token, st: scimLeftovers{leavers: make([]store.PendingLeaver, 1)}},
 		{name: "unreadable", token: &none, st: scimLeftovers{err: errors.New("down")}, want: "could not read"},
+		{name: "one read fails, another finds work", token: &none, st: scimLeftovers{err: errors.New("down"), leavers: make([]store.PendingLeaver, 1)}, want: "unfinished_leavers=1"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			logs := captureSlog(t)
