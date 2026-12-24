@@ -11,6 +11,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+## [0.12.1] — 2026-12-24
+
 The first patch release of the 0.12 line. It adds no database migration. It corrects faults in 0.12.0 and
 in older releases, and closes gaps in checks that Wardyn already made. Several inputs that were accepted before are now
 refused, and some exit codes changed, so read "Before you upgrade". Upgrading from 0.11.x, read the 0.12.0 section first.
