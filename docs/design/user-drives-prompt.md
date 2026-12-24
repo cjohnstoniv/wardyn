@@ -171,7 +171,7 @@ drive — two groups one person is in, each granted one drive, both at the defau
 resolver's floor is therefore the allocation's **subject**, ascending: the alphabetically first
 group's row wins. It matters because this resolver returns the ALLOCATION, and the allocation
 carries the size, mode and directory overrides and the paused flag, so the tie decides whether
-an admin's read-only narrowing applies, and `PRECEDENCE` (§7.3) names it.
+an admin's read-only narrowing applies, and `PRECEDENCE` (section 7.3) names it.
 
 Overrides are columns on the allocation row. A size override replaces the drive's size; a
 writable override replaces the drive's mode **for that subject** (it may widen or narrow — an

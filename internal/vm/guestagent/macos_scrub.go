@@ -280,7 +280,7 @@ func (m MacScrub) scrubHome(s *scrubbing) {
 	m.scrubMCPTables(home, s)
 }
 
-// scrubMCPTables drops from Codex's config the tables prep wrote and those a run's Init recorded, a recorded name's
+// scrubMCPTables drops the Codex CLI's config tables prep wrote and those a run's Init recorded, a recorded name's
 // subtables also when its own table is not there. The record goes only once both files were read and the config is
 // without them, so a failure leaves the next scrub the names.
 func (m MacScrub) scrubMCPTables(home *os.Root, s *scrubbing) {

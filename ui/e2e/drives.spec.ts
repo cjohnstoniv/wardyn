@@ -45,7 +45,7 @@ import type { Locator, Page } from "@playwright/test";
 // User drives e2e (0.7) — lane: drives, port 8288, db wardyn_e2e.
 //
 // Every expected string is IMPORTED from lib/user-drives-copy.ts (which
-// re-exports the §7.1 canon it reuses — PERM/PEOPLE — so this file has
+// re-exports the section 7.1 canon it reuses — PERM/PEOPLE — so this file has
 // ONE import site for drive copy) plus governance-copy.ts for the two strings
 // §7.1 deliberately leaves at their own home: the priority column and the
 // preview's "not saved" footer, and the door's own LIMIT_DRIVE_LABEL. Nothing

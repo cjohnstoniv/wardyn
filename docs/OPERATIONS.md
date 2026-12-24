@@ -991,7 +991,7 @@ commands are the ones in "Back them up" and "Restore them", and in
   - The spool is per-process by design: the fallback for one pod's failed write, each `wardynd` draining its own back
     on recovery (see [High availability](#high-availability)).
     - A maintenance command run beside `wardynd` appends to the same file under a file lock, so the drain keeps its rows. A filesystem with no file locks does not give that.
-    - If someone deletes the spool file while `wardynd` runs, `wardynd` makes it again at the next append or drain pass, with the events that still waited in it, and logs `the audit spool file was deleted` at ERROR. A restart before that loses them.
+    - If someone deletes the spool file while `wardynd` runs, `wardynd` makes it again at the next append or drain pass, with the events that still waited in it, and logs `the audit spool file was deleted` at ERROR. A restart before that, or another file already at that path, loses them.
     - A process that stops while it holds that lock makes each append beside it try the lock for 5 seconds. The append then fails, and its caller logs `AUDIT FALLBACK SPOOL FAILED (EVENT LOST)`. Before that, an append waits for a drain pass of its own process, up to 15 seconds. Disk reads and writes add to both. A drain pass drops nothing and tries again at the next tick.
   - A spooled decision the egress proxy posted is answered 202, and the clocks move then: its activity moves the
     run's idle and agent-activity clocks to the row's time, never back. Its counts (denial, re-auth timeout), the

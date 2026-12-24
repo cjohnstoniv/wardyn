@@ -429,7 +429,7 @@ if [ "$RC" != 0 ] && log_has gh.log '^api -X GET repos/acme/wardyn/releases' && 
 else bad "N: a missing draft (rc=$RC)"; sed 's/^/      /' "$FIX/out.txt"; fi
 keep_pushes
 
-# ── N2-N7. only a run that uploaded this tag's files lets the draft out, and the draft must hold them all ──
+# ── OUT2-OUT7. only a run that uploaded this tag's files lets the draft out, and the draft must hold them all ──
 tag_runs() { # tag_runs <id[:headSha]>...: release.yml's runs for v0.8.4
   local r out=""
   for r in "$@"; do out="$out,{\"databaseId\":${r%%:*},\"headBranch\":\"v0.8.4\",\"headSha\":\"$([[ $r == *:* ]] && echo "${r#*:}" || echo HEADSHA)\"}"; done
@@ -440,49 +440,49 @@ no_publish() { # no_publish <label> <output regexp>
   else bad "$1 (rc=$RC)"; sed 's/^/      /' "$FIX/out.txt"; fi
   keep_pushes
 }
-mkfix N2 # the upload failed and left a draft; a rehearsal on the tag then succeeded
+mkfix OUT2 # the upload failed and left a draft; a rehearsal on the tag then succeeded
 tag_runs 901 905; tag_run 901 failure failure; tag_run 905 success skipped
 rp V=0.8.4
-no_publish "N2: a rehearsal's success does not publish the draft of a failed upload" 'release\.yml run 901 failed'
-mkfix N3 # the same on the resumed command, with the tag already pushed; then the upload is rerun
+no_publish "OUT2: a rehearsal's success does not publish the draft of a failed upload" 'release\.yml run 901 failed'
+mkfix OUT3 # the same on the resumed command, with the tag already pushed; then the upload is rerun
 tag_runs 901; tag_run 901 failure failure
 rp V=0.8.4
-no_publish "N3: a failed upload stops the command" 'release\.yml run 901 failed'
+no_publish "OUT3: a failed upload stops the command" 'release\.yml run 901 failed'
 tag_runs 905 901; tag_run 905 success skipped
 rp V=0.8.4
-no_publish "N3: a later rehearsal does not let the resumed command publish" 'release\.yml run 901 failed'
+no_publish "OUT3: a later rehearsal does not let the resumed command publish" 'release\.yml run 901 failed'
 tag_run 901 success success; tag_run 905 failure skipped
 rp V=0.8.4
-[ "$RC" = 0 ] && ok "N3: once the upload is rerun, a later rehearsal, red or green, does not block it" || { bad "N3: exit $RC"; sed 's/^/      /' "$FIX/out.txt"; }
-check "N3: published on run 901" out_has 'ok \(run 901\)'
-mkfix N4
+[ "$RC" = 0 ] && ok "OUT3: once the upload is rerun, a later rehearsal, red or green, does not block it" || { bad "OUT3: exit $RC"; sed 's/^/      /' "$FIX/out.txt"; }
+check "OUT3: published on run 901" out_has 'ok \(run 901\)'
+mkfix OUT4
 tag_runs 901; tag_run 901 success skipped
 rp V=0.8.4
-no_publish "N4: a tag that has only a rehearsal is not published" 'every release\.yml run for v0\.8\.4 is a rehearsal'
-mkfix N5 # a second promotion stopped on the first one's tags: the first is the run to finish
+no_publish "OUT4: a tag that has only a rehearsal is not published" 'every release\.yml run for v0\.8\.4 is a rehearsal'
+mkfix OUT5 # a second promotion stopped on the first one's tags: the first is the run to finish
 tag_runs 901 906; tag_run 901 failure skipped; tag_run 906 failure none
 rp V=0.8.4
-no_publish "N5: with no upload anywhere, the first run is named for the rerun" 'gh run rerun 901 --failed'
-mkfix N6
+no_publish "OUT5: with no upload anywhere, the first run is named for the rerun" 'gh run rerun 901 --failed'
+mkfix OUT6
 tag_runs 901:0000000000000000000000000000000000000000
 rp V=0.8.4
-no_publish "N6: a run of the tag's name at another commit does not count" 'no release\.yml run for v0\.8\.4 at'
+no_publish "OUT6: a run of the tag's name at another commit does not count" 'no release\.yml run for v0\.8\.4 at'
 mkfix N6b
 tag_run 901 none none in_progress
 rp V=0.8.4
-no_publish "N6: a run that has not finished does not count" 'has not finished'
+no_publish "OUT6: a run that has not finished does not count" 'has not finished'
 mkfix N6c # every file landed, but the aliases did not move
 tag_run 901 failure success
 rp V=0.8.4
-no_publish "N6: a run that failed after its upload does not count" 'release\.yml run 901 failed'
-mkfix N7
+no_publish "OUT6: a run that failed after its upload does not count" 'release\.yml run 901 failed'
+mkfix OUT7
 echo '{"isDraft":true,"assets":[{"name":"SHA256SUMS"}]}' >"$FIX/release_view.json"
 rp V=0.8.4
-no_publish "N7: a draft that lacks a required file is not published" "draft lacks wardyn-0\.8\.4\.tgz"
+no_publish "OUT7: a draft that lacks a required file is not published" "draft lacks wardyn-0\.8\.4\.tgz"
 echo '{"isDraft":true,"assets":[{"name":"SHA256SUMS"},{"name":"old.tgz"},{"name":"wardyn-0.8.4.tgz"},{"name":"sbom-gone.cdx.json"}]}' >"$FIX/release_view.json"
 rp V=0.8.4
-no_publish "N7: a draft that holds files this version does not ship is not published" "draft holds old\.tgz sbom-gone\.cdx\.json, which v0\.8\.4 does not ship"
-check "N7: the command deletes no file" log_lacks gh.log 'delete'
+no_publish "OUT7: a draft that holds files this version does not ship is not published" "draft holds old\.tgz sbom-gone\.cdx\.json, which v0\.8\.4 does not ship"
+check "OUT7: the command deletes no file" log_lacks gh.log 'delete'
 
 # ── O. verify-release must pass ──────────────────────────────────────────────
 mkfix O

@@ -74,16 +74,16 @@ refused, and some exit codes changed, so read "Before you upgrade". Upgrading fr
 - **`wardyn governance set --prune`** leaves the unit admins and restrictions alone when the file has no such section. To remove them all, write the section empty.
 - **Approvals:** approving any request answers `503 run_unreadable` when its run cannot be read; a deny still works. An approval during a workspace record session adds a lasting egress requirement only when a security admin, an admin or the workspace's owner gives it.
 - **New refusals on saves:** a portal whose client id or audience an inbound trust already uses, a user type id that a live API token carries, a component's wildcard host that covers a model provider's alias host, and a drive edit when the drive changed meanwhile (`409 user_drive_stale`).
-- **Request bodies:** a body that stops arriving for 60 seconds, or takes longer in all than its size allows, is answered `408 request_body_timeout`. The limit for 8 MiB is 572 seconds.
+- **Request bodies:** a body the server reads in full that stops arriving for 60 seconds, or takes longer in all than its size allows, is answered `408 request_body_timeout`. The limit follows the size the endpoint allows: 572 seconds for 8 MiB.
 - **Recovery:** a recovery manifest over 256 MiB is refused when it is written.
 
 **Command line and scripts**
 
 - **Exit codes:**
   - `wardyn run kill` exits 5 when its answer is cut off or empty.
-  - `wardyn-runnerd drive open` exits 6 when it left items in the folder, and 1 when its write back is stopped after Return.
+  - `wardyn-runnerd drive open` exits 6 when its write back worked but some items did not go to the drive, and 1 when its write back is stopped after Return.
   - A drive fill ends with 8 when another run wrote to the folder meanwhile, and with 9 for a repository with a top-level `.wardyn-fill`.
-  - `make stop-host` exits 1 when the running daemon belongs to another checkout. `make reset-all` exits non-zero when a step was left undone, and `make reset` when a volume is still there.
+  - `make stop-host` fails when the running daemon belongs to another checkout (`scripts/stop-host.sh` itself exits 1). `make reset-all` exits non-zero when a step was left undone, and `make reset` when a volume is still there.
 - **YAML files:** the CLI refuses a number with a leading zero or a base prefix, such as `0600` or `0x1F`. Write it in decimal.
 - **`wardyn setup proxy-relay --target-host`** takes a loopback address only.
 - **`wardyn-rec`** no longer has a `-run-token` flag and ignores `WARDYN_RUN_TOKEN`. The run's proxy adds the token.
@@ -151,7 +151,7 @@ refused, and some exit codes changed, so read "Before you upgrade". Upgrading fr
 - A run kept for its files keeps them when its interrupted setup is cleaned up, or when its agent never started. The run page no longer offers Extend on a lost run that has no end, which would have set one.
 - A revive refused at its last step no longer changes the run's stored secret record.
 - A server restart just after a workload's new run joined the queue no longer leaves a run the workload does not know about, or starts a second one.
-- A workload keeps its running run when the queued replacement fails or is stopped before it ran. `wardyn apply` then reports the refusal, and the next apply tries again.
+- When a workload's replacement waits in the queue and then fails or is stopped before it ran, the workload goes back to the run still serving, and the next apply tries again. In a pool with no room for both, the old run ends first, so nothing serves until a replacement starts. `wardyn apply` reports a replacement refused at once; one that fails later shows on the workload.
 - Restoring a workload's earlier run, or erasing its owner, can no longer deadlock with a launch of the same workload.
 - A run whose proxy was replaced is held at its model token budget, a child run at its own, where the runner can hold it.
 - Pausing a schedule shows the run that was booked just before the pause.
@@ -161,7 +161,7 @@ refused, and some exit codes changed, so read "Before you upgrade". Upgrading fr
 - When an idle stop cannot stop the sandbox, the audit row names the sandbox among the failed steps.
 - Saving a workspace again on the same prewrapped image keeps its built image (#4770).
 - A workspace scan counts a repeated secret name once, so many reads of one name no longer push out others.
-- A run's event stream that reconnects after a server restart no longer misses the next events. With several replicas, `ready` is no longer lost or late when a run ends quickly, and a `failed` event leaves out its reason when the replica does not know it.
+- A run's event stream that reconnects after a server restart, before the new server has recorded events for the run, no longer misses the next ones. With several replicas, `ready` is no longer lost or late when a run ends quickly, and a `failed` event leaves out its reason when the replica does not know it.
 - A run's output says `dropped`, not `trimmed`, when a follow-up read starts at output the server dropped.
 - `wardyn sync --watch` keeps both copies when it deletes the same path twice.
 
@@ -203,9 +203,9 @@ refused, and some exit codes changed, so read "Before you upgrade". Upgrading fr
 
 **Drives**
 
-- Saving a drive's settings can no longer undo a storage move that another admin made at the same moment. A confirmed move is refused when the drive's allocations changed after they were counted.
+- Saving a drive's settings can no longer undo a storage move that another admin made at the same moment. A confirmed move counts the allocations again before it is saved, and is refused when their number changed during the save.
 - A drive can be filled from a repository of a workspace that also has a local folder, and a fill never replaces a file that another run writes meanwhile.
-- `wardyn-runnerd drive open` names everything it did not write back, such as a new file whose name the drive already has, and keeps the folder. With `--delete` it does the same for files deleted after the write back began (#4813). It compares the files with the bytes it sent before it moves the folder to the Trash, so a later edit is noticed even when size and time match.
+- `wardyn-runnerd drive open` reports what it did not write back, such as a new file whose name the drive already has, and keeps the folder. It names up to ten files of each kind and counts skipped items. With `--delete` it does the same for files deleted after the write back began (#4813). It compares the files with the bytes it sent before it moves the folder to the Trash, so a later edit is noticed even when size and time match.
 - `wardyn drive set` writes only what differs, so an unchanged file from `drive get` applies again without a write. When a file names a drive twice, the last entry stands.
 - `wardyn drive member list` shows the unit that shares a team drive, and the delete help says that its files go for everyone there.
 - The console's drive editor allocates a group again when it is put back after a failed save.
@@ -215,12 +215,12 @@ refused, and some exit codes changed, so read "Before you upgrade". Upgrading fr
 **Audit and telemetry**
 
 - Rows that a maintenance command writes to the audit spool beside a running `wardynd` are no longer lost, and a waiting `wardynd` gives up on the file lock after a limit.
-- When someone deletes the audit spool file, `wardynd` makes it again with the events still waiting in it. The count of waiting events now includes those a maintenance command wrote.
+- When someone deletes the audit spool file, a running `wardynd` makes it again with the events still waiting in it, at its next append or drain pass. A restart before that, or another file already at that path, still loses them. The count of waiting events takes in those a maintenance command wrote on the next pass.
 - When the audit row for deleted recordings cannot be written, it is tried again without counting a deletion twice, and a stop waits for that try.
 - Hardened audit triggers are applied again even when a migration deadline closed the database session.
 - When Wardyn cannot queue a run's GitHub token for hand-back, the audit row says `unknown` instead of `queued`.
-- The audit webhook waits as long as the collector's `Retry-After` asks, up to 5 minutes (#4819).
-- The ground-truth sensor keeps its place in the export after a read error, reads a truncated and refilled export from its start, and reports the bytes it did not read as `export_skipped_bytes`. Rotate the export by renaming: lines not yet read when it is truncated in place are still lost.
+- The audit webhook honours a collector's `Retry-After` up to 5 minutes, and still waits its own backoff when that is longer (#4819).
+- The ground-truth sensor keeps its place in the export after a passing read error, starts again when it sees that the export was truncated, and reports the bytes it knows it skipped as `export_skipped_bytes`. Rotate the export by renaming: truncating it in place can still lose lines not yet read, and the start of a new export that fills quickly.
 - The ground-truth sensor counts a batch as delivered only when the control plane confirms it. It retries a 408 or 429 and waits up to 30 seconds when asked to. Its last log line counts events posted, dropped and unconfirmed (#4819).
 - A unit admin can filter the audit feed by a run that history retention deleted.
 - A portal suspension or purge first tried before per-person keys existed can finish. It is recorded under the portal lifecycle, without the admin's name.
@@ -229,12 +229,12 @@ refused, and some exit codes changed, so read "Before you upgrade". Upgrading fr
 **Recordings**
 
 - A recording download, a support bundle and an audit export no longer fail under a umask that removes the owner's write permission (#4815).
-- A plain log that opens with JSON is served as text, not as a terminal recording.
-- A recording uploaded just after a run ends appears without a reload, its last part included, and a failed read is never shown as "no recording".
+- A plain log whose first line is ordinary JSON is served as text, not as a terminal recording. A first line of `{"version":2}` still reads as a recording.
+- The run page looks for the run's own recording again for two minutes after the run ends, so a late upload appears without a reload, within the preview's size limit. A failed read is never shown as "no recording".
 
 **Console**
 
-- Setup counts a network test only for the saved settings it tested. A refused or out-of-date test no longer counts, and Network shows as done only when every redirect was reached.
+- Setup drops a network test's result when the settings it shows have changed since. A refused or out-of-date test no longer counts, and Network shows as done only when every redirect was reached.
 - Setup no longer reports a redirect as working when runs would refuse it.
 - Editing the From of a saved egress redirect updates its ecosystem.
 - The sign-in banners say connected only when the stored sign-in agrees, and the result still shows when the page loads slowly (#4824).
@@ -274,10 +274,10 @@ refused, and some exit codes changed, so read "Before you upgrade". Upgrading fr
 
 - A second `install.sh` run in the same place, or a second desktop install or uninstall on one device, stops with a message while the first is working.
 - Setup never replaces a secrets key it cannot read. Before, it could mint a new key, and the stored secrets were lost.
-- The desktop launcher reads quoted values that span lines in `wardyn.env` as Compose does, and warns when a managed `site-config.json` cannot be read.
+- The desktop launcher skips a quoted value that spans lines when it looks for another setting in `wardyn.env`. A setting it reads itself must still close its quote on the same line. It also warns when a managed `site-config.json` cannot be read.
 - The desktop installer and its scheduled job remove a temporary key file that an interrupted install left.
 - `make reset` and `make reset-all` no longer report a stale process id as a running daemon. They leave another checkout's daemon and its records alone, and stop when a host-mode daemon started or stopped while they waited for your answer (#4792).
-- `make reset-all` removes only what it showed you. It stops with nothing removed when Docker does not answer or the list changed while it waited, and exits with an error unless Docker confirms that each item is gone. Before, a volume it could not look up was shown as absent and still removed. `make reset` also stops when Docker does not answer, and no longer starts the stack on a volume it could not remove.
+- `make reset-all` stops with nothing removed when Docker does not answer its first questions, or when the list it showed you changed while it waited, a replaced test database included. Once removal has begun, a step that fails or that Docker does not confirm is named and the command exits with an error, so part may already be gone. A control-plane network that other containers still use stays, with a warning. Before, a volume it could not look up was shown as absent and still removed. `make reset` also stops when Docker does not answer before it starts, and does not start the stack again while its Postgres, audit or recordings volume is still there.
 
 **Servers and administration**
 
@@ -292,10 +292,10 @@ refused, and some exit codes changed, so read "Before you upgrade". Upgrading fr
 
 **Images, agents and tools**
 
-- A run gets a package tool's mirror file for the ecosystems its allowlist names, in runs without a repository or starting folder too. A file it replaces is kept as `<file>.wardyn-saved`, one that cannot be kept is left as it is, and the run says so (#4618).
+- A run gets a package tool's mirror file for the ecosystems its allowlist names, in runs without a repository or starting folder too. A file of your own that it replaces is kept as `<file>.wardyn-saved`, with a number when that name is taken; one that cannot be kept is left as it is, and the run says so (#4618).
 - Codex CLI: servers a run no longer lists are removed from its configuration, MCP servers on IPv6 addresses are no longer dropped, and a restart no longer writes a table twice (#4617, #4834).
 - A very large tool call no longer ends tool approvals for the session.
-- An over-long line from an MCP server fails only the call it answers.
+- An over-long line from an MCP server no longer stops the host. It fails the call it answers when that call can be told from the line.
 - The assistant relay notices when the agent program exits or stops reading during a turn.
 - Azure DevOps scopes that the sign-in service returns in their long form are recognised, and a brief storage failure while renewing a sign-in no longer ends it (#4774).
 - The oracle image installs the run's inspection certificate (#4836).
@@ -304,9 +304,9 @@ refused, and some exit codes changed, so read "Before you upgrade". Upgrading fr
 **CI and release**
 
 - `make release-patch` publishes a draft only from the run that uploaded its files, and only when it holds exactly the files that version ships. The "Latest" label follows published final releases. An interrupted image promotion says how to finish it.
-- `:latest` on the agent images moves only to a final release that completed as a whole, and to the same one for every image.
+- `:latest` on the three agent images that have it moves only to a final release that completed as a whole, the same one for all three when the promotion succeeds.
 - The nightly scan of published images covers the daemon, FIPS daemon, proxy and runner images too.
-- A failing nightly job that does not hold a release now opens an issue (#4787, #4696).
+- Seven nightly jobs that do not hold a release now open an issue when they fail on `main`, unless one is already open (#4787, #4696).
 - The store tests on Postgres run in two parts, so a slow machine no longer hits the job limit (#4761).
 - The Kubernetes conformance job on kind now runs the case in which a narrowed proxy's container restarts (#4821).
 - Nightly jobs now run the Codex sandbox check under gVisor and the Windows-only Go tests on Windows.

@@ -29,6 +29,8 @@ import sys
 
 # (path, enclosing top-level function): why the site may pick, free and reuse a port.
 ALLOWED = {
+    ("internal/vm/guestagent/macos_vsock_test.go", "TestVsockSessionInputLeftUnreadStallsNoOtherStream"):
+        "the closure that names the address runs while the listener is open; the defer closes it when the test ends",
     ("cmd/wardyn-runnerd/production_docker_test.go", "TestDockerSinkNeverListensOnAKeptAddressTheRelayMayNotUse"):
         "the port is only text in a kept-address file; the test never binds or dials it",
     ("cmd/wardyn-runnerd/relay_test.go", "TestRelayEnsureNeedsAPair"):

@@ -56,6 +56,8 @@ literal_dates() {
 }
 
 declare -A ALLOWLIST=(
+  ["cmd/wardyn-toolgate/main_test.go"]=1 # passthrough only: a date in a held call's text, never compared to the clock
+  ["internal/yamlstrict/yamlstrict_test.go"]=2 # passthrough only: how a YAML date decodes, never compared to the clock
   ["internal/api/service_identity_sponsors_held_test.go"]=3 # golden only: a fixed instant and its JSON in the base-hash pin, never compared to the clock
   ["internal/api/runner_inventory_peer_test.go"]=1 # injected clock only: srv.cfg.Now answers this instant and the check times are set from it, never compared to the wall clock
   ["ui/src/app/components/screens/run-detail/policy-tab.runner-walls.test.tsx"]=2 # passthrough only: the run row's created_at and updated_at, never compared to the clock
@@ -120,7 +122,7 @@ declare -A ALLOWLIST=(
   ["cmd/wardyn/drive_test.go"]=1 # passthrough only: the member drive list's created_at, never compared to the clock
   ["cmd/wardyn/people_test.go"]=3 # display only: personDay formats LastSignedInAt, never compared to the clock
   ["cmd/wardyn/folder_test.go"]=3 # display only: a bring-back's back.at, printed as a local time, never compared to the clock
-  ["cmd/wardyn/policyio_test.go"]=2
+  ["cmd/wardyn/policyio_test.go"]=3 # passthrough only: dates in a policy file, never compared to the clock
   ["cmd/wardyn/siteconfig_test.go"]=4
   ["cmd/wardynd/login_stamp_test.go"]=1
   ["cmd/wardynd/rekey_test.go"]=1
