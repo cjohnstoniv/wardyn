@@ -613,7 +613,7 @@ What the check does and does not settle:
 - `wait_for_review`'s one built-in user today is a workspace's confined record replay ([`docs/TRY-IT.md`](TRY-IT.md) "record a session, rerun it as a governed unit"): `launchRecordRun` sets it for exactly that session, never for a learning (open-egress) one.
 - Approving a hold there does more than release the parked connection.
 - The decision funnels through the same chokepoint every approval does (`decide`, [`internal/api/approvals.go`](../internal/api/approvals.go)),
-  - which — only for an `egress_domain` approval raised during a `workspace record` run — writes a required `egress:<host>` row into that workspace's own requirements contract (`learnVerifyEgress`), when the approver is a security admin, an admin or the workspace's owner. Anyone else's approval holds for that run alone.
+  - which — only for an `egress_domain` approval raised during a `workspace record` run — writes a required `egress:<host>` row into that workspace's own requirements contract (`learnVerifyEgress`). Only a security admin, an admin or the workspace's owner sets that row; anyone else's approval holds for that run alone.
 
 > [!WARNING]
 > That row is permanent and workspace-wide, and its reach is not the next replay alone.
