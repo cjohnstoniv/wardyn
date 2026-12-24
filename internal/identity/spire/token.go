@@ -171,7 +171,7 @@ type tokenClaims struct {
 }
 
 // Verify checks the SPIRE signature against the trust bundle, the audience, that sub is a run of this
-// trust domain, expiry, the binding row, then the denylist. A SPIRE-signed token with no binding row (a
+// trust domain, the binding row, expiry, then the denylist. A SPIRE-signed token with no binding row (a
 // token a workload fetched for itself, or one minted outside wardynd) is refused.
 func (p *Provider) Verify(ctx context.Context, token, expectedAudience string) (*identity.Claims, error) {
 	if expectedAudience == "" {
@@ -189,9 +189,6 @@ func (p *Provider) Verify(ctx context.Context, token, expectedAudience string) (
 		return nil, fmt.Errorf("spire identity: token subject: %w", err)
 	}
 	runID, _ := identity.RunIDFromSPIFFEID(c.Subject, p.td.Name())
-	if err := p.checkTime(c, runID); err != nil {
-		return nil, err
-	}
 	jti := tokenJTI(token)
 	b, err := p.bindings.GetBinding(ctx, jti)
 	if err != nil {
@@ -199,6 +196,10 @@ func (p *Provider) Verify(ctx context.Context, token, expectedAudience string) (
 	}
 	if b.RunID != runID || b.SPIFFEID != c.Subject {
 		return nil, errors.New("spire identity: the token's binding names another run")
+	}
+	// After the binding: an ExpiredTokenError names the run whose audit trail its caller writes on.
+	if err := p.checkTime(c, runID); err != nil {
+		return nil, err
 	}
 	revoked, err := p.revocations.IsRevoked(ctx, jti, runID)
 	if err != nil {

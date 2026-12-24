@@ -74,6 +74,15 @@ func TestSpire_RefusesUnboundAndForeignTokens(t *testing.T) {
 		if _, err := h.p.Verify(context.Background(), tok, aud); err == nil {
 			t.Errorf("%s: a token for %s verified", name, sub)
 		}
+		// Expired, it is still refused without naming a run: no caller may write on the run's trail for it.
+		old, err := h.srv.Sign(sub, aud, now.Add(-2*time.Hour), now.Add(-time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var exp *identity.ExpiredTokenError
+		if _, err := h.p.Verify(context.Background(), old, aud); err == nil || errors.As(err, &exp) {
+			t.Errorf("%s: an expired unbound token for %s = %v, want a refusal that names no run", name, sub, err)
+		}
 	}
 }
 
