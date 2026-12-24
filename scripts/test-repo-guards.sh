@@ -667,10 +667,10 @@ else
             done
             ctx_del=""
             { [ "$ngt_job" = buildx-smoke ] || [ "$ngt_job" = agent-images ] || [ "$ngt_job" = proxy-image ]; } && ctx_del='| with(select(.["build-contexts"] == strenv(WANT_CTX)); del(.["build-contexts"]))'
-            rel_with="$(yq -o=json -I=0 ".jobs[\"$rel_job\"] | $bps | .with | del(.push) | del(.tags) | del(.labels) | .[\"build-args\"] |= (. // \"\" | sub(\"\\n+\$\"; \"\")) | sort_keys(.)" "$rel")"
+            rel_with="$(yq -o=json -I=0 ".jobs[\"$rel_job\"] | $bps | .with | del(.push) | del(.outputs) | del(.tags) | del(.labels) | .[\"build-args\"] |= (. // \"\" | sub(\"\\n+\$\"; \"\")) | sort_keys(.)" "$rel")"
             ngt_with="$(yq -o=json -I=0 ".jobs[\"$ngt_job\"] | $bps | .with | del(.push) | del(.tags) | del(.labels) $ctx_del | .[\"build-args\"] |= (. // \"\" | sub(\"\\n+\$\"; \"\")) | sort_keys(.)" "$ngt")"
             [ "$rel_with" = "$ngt_with" ] \
-                || echo "$ngt: $ngt_job's build step differs from $rel's $rel_job (push, tags and labels aside) — release: $rel_with vs nightly: $ngt_with. A staged digest must be built exactly as release.yml builds it: same platforms and provenance, no target or cache, and no build context but buildx-smoke's gomodcache seed."
+                || echo "$ngt: $ngt_job's build step differs from $rel's $rel_job (push, outputs, tags and labels aside) — release: $rel_with vs nightly: $ngt_with. A staged digest must be built exactly as release.yml builds it: same platforms and provenance, no target or cache, and no build context but buildx-smoke's gomodcache seed."
         done
     }
     while IFS= read -r line; do

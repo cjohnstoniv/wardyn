@@ -217,6 +217,25 @@ pub retag.sh CREATE_FAIL=1
 pub retag.sh INSPECT_DIGEST=sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 [ "$rc" -ne 0 ] || fail "the retag step accepted a name that resolves to another digest"
 
+# release.yml's image jobs follow the same order: each pushes by digest under no name, and the release tag is pointed at
+# that digest only after the signature, the SBOM attestation and the provenance. The step's own script runs here too.
+OUTPUTS="\${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && format('type=image,name=ghcr.io/cjohnstoniv/{0},push-by-digest=true,name-canonical=true,push=true', matrix.name) || '' }}"
+for j in proxy-image agent-images images images-ui-sandbox images-ui-sandbox-signin; do
+  bw="$(J="$j" yq -r '.jobs[strenv(J)].steps[] | select(.id == "build") | .with' "$WF")"
+  ! grep -Eq '^(tags|push):' <<<"$bw" || fail "release.yml's $j pushes its image under a tag before it is signed: $bw"
+  [ "$(yq -r '.outputs' <<<"$bw")" = "$OUTPUTS" ] || fail "release.yml's $j does not push by digest under no name: $bw"
+  order="$(J="$j" yq -r '.jobs[strenv(J)].steps[] | .name // .id // "-"' "$WF" | grep -E '^(Build and push|Sign the pushed image|Attest the SBOM|Attest build provenance|Point the release tag)' | cut -d' ' -f1-3 | paste -sd'|')"
+  [ "$order" = 'Build and push|Sign the pushed|Attest the SBOM|Attest build provenance|Point the release' ] || fail "release.yml's $j must build, sign, attest, then tag; got: $order"
+  J="$j" yq -r '.jobs[strenv(J)].steps[] | select(.name == "Point the release tag at the signed image") | .run' "$WF" >"$WORK/rel-tag.sh"
+  pub rel-tag.sh TAG=ghcr.io/cjohnstoniv/x:1.2.3
+  [ "$rc" -eq 0 ] && [ "$(cat "$WORK/publog")" = "docker buildx imagetools create --tag ghcr.io/cjohnstoniv/x:1.2.3 $signed
+docker buildx imagetools inspect ghcr.io/cjohnstoniv/x:1.2.3 --format {{.Manifest.Digest}}" ] || fail "release.yml's $j tag step (rc $rc): $(cat "$WORK/publog")"
+  pub rel-tag.sh TAG=ghcr.io/cjohnstoniv/x:1.2.3 CREATE_FAIL=1
+  [ "$rc" -ne 0 ] || fail "release.yml's $j tag step carried on past a failed copy"
+  pub rel-tag.sh TAG=ghcr.io/cjohnstoniv/x:1.2.3 INSPECT_DIGEST=sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  [ "$rc" -ne 0 ] || fail "release.yml's $j tag step accepted a tag that resolves to another digest"
+done
+
 # Publisher guard: a job that holds packages or id-token write (its own permissions block, or the workflow's when it has
 # none) must not execute a file taken out of the image on the runner. The image is unsigned until that job signs it, so
 # a binary it carries runs only inside a container (run_in_image), never as a host process there. Prints each offending

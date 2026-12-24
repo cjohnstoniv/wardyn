@@ -64,7 +64,8 @@ name: Release images
 # log entry (the standard GitHub-Actions-native keyless recipe) — `cosign
 # sign --yes` picks this up automatically from the ambient Actions OIDC env,
 # no extra flags. Signs by DIGEST (the build-push step's own `digest` output),
-# never by the mutable tag.
+# never by the mutable tag. The build pushes by digest alone, and the release tag
+# is pointed at the digest after it is signed and attested.
 #
 # WHAT THAT DIGEST NOW IS: with the two-platform `platforms:` list below it is
 # the multi-arch INDEX digest, not a single image manifest — so ONE signature
@@ -533,11 +534,11 @@ jobs:
           # is exactly what a multi-arch build produces. Building without an
           # exporter still validates every Dockerfile and every RUN step, which is
           # what this rehearsal is for.
-          push: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') }}
+          # Pushed by digest under no name, so a failed signature leaves no release tag behind: the last step names it.
+          outputs: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && format('type=image,name=ghcr.io/cjohnstoniv/{0},push-by-digest=true,name-canonical=true,push=true', matrix.name) || '' }}
           platforms: linux/amd64,linux/arm64
           provenance: false
           build-args: ${{ matrix.build-args }}
-          tags: ${{ steps.tags.outputs.tags }}
       # The pushed index's digest, each linux platform's manifest and each platform image's config digest, for
       # the images built after this job: wardynd and wardyn-runnerd stamp them (internal/runner releaseProxyDigests,
       # releaseProxyConfigDigests) so they can prove a mirror's copy of this image is the release's. The job fails
@@ -618,6 +619,19 @@ jobs:
           subject-name: ghcr.io/cjohnstoniv/${{ matrix.name }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
+      # Last of the image's steps, so the release tag only ever names an image that is signed and attested. Copying an
+      # index by digest keeps its digest, which is read back.
+      - name: Point the release tag at the signed image
+        if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.build.outputs.digest }}
+          TAG: ${{ steps.tags.outputs.tags }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create --tag "$TAG" "$IMAGE_REF"
+          now="$(docker buildx imagetools inspect "$TAG" --format '{{.Manifest.Digest}}')"
+          [ "$now" = "$DIGEST" ] || { echo "::error::$TAG points at $now, want the signed $DIGEST"; exit 1; }
       - name: Upload the SBOM for the release-assets job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -754,11 +768,11 @@ jobs:
           # is exactly what a multi-arch build produces. Building without an
           # exporter still validates every Dockerfile and every RUN step, which is
           # what this rehearsal is for.
-          push: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') }}
+          # Pushed by digest under no name, so a failed signature leaves no release tag behind: the last step names it.
+          outputs: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && format('type=image,name=ghcr.io/cjohnstoniv/{0},push-by-digest=true,name-canonical=true,push=true', matrix.name) || '' }}
           platforms: linux/amd64,linux/arm64
           provenance: false
           build-args: ${{ matrix.build-args }}
-          tags: ${{ steps.tags.outputs.tags }}
       - name: Sign the pushed image (keyless, by digest)
         if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
         env:
@@ -829,6 +843,17 @@ jobs:
           subject-name: ghcr.io/cjohnstoniv/${{ matrix.name }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
+      - name: Point the release tag at the signed image
+        if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.build.outputs.digest }}
+          TAG: ${{ steps.tags.outputs.tags }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create --tag "$TAG" "$IMAGE_REF"
+          now="$(docker buildx imagetools inspect "$TAG" --format '{{.Manifest.Digest}}')"
+          [ "$now" = "$DIGEST" ] || { echo "::error::$TAG points at $now, want the signed $DIGEST"; exit 1; }
       - name: Upload the SBOM for the release-assets job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -1115,11 +1140,11 @@ jobs:
           # is exactly what a multi-arch build produces. Building without an
           # exporter still validates every Dockerfile and every RUN step, which is
           # what this rehearsal is for.
-          push: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') }}
+          # Pushed by digest under no name, so a failed signature leaves no release tag behind: the last step names it.
+          outputs: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && format('type=image,name=ghcr.io/cjohnstoniv/{0},push-by-digest=true,name-canonical=true,push=true', matrix.name) || '' }}
           platforms: linux/amd64,linux/arm64
           provenance: false
           build-args: ${{ matrix.build-args }}
-          tags: ${{ steps.tags.outputs.tags }}
       # What a -fips tag claims is checked on the pushed digest, before it is
       # signed: its binary must be built against the pinned module snapshot, on
       # both platforms. The Dockerfile checks the same line at build time, which
@@ -1204,6 +1229,17 @@ jobs:
           subject-name: ghcr.io/cjohnstoniv/${{ matrix.name }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
+      - name: Point the release tag at the signed image
+        if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.build.outputs.digest }}
+          TAG: ${{ steps.tags.outputs.tags }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create --tag "$TAG" "$IMAGE_REF"
+          now="$(docker buildx imagetools inspect "$TAG" --format '{{.Manifest.Digest}}')"
+          [ "$now" = "$DIGEST" ] || { echo "::error::$TAG points at $now, want the signed $DIGEST"; exit 1; }
       - name: Upload the SBOM for the release-assets job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -1231,7 +1267,7 @@ jobs:
   # the digest, so a tag moved after `agent-images` pushed it cannot change the base.
   #
   # Under `workflow_dispatch -f dry_run=true`, though, `agent-images` above pushes
-  # nothing (`push: false`), so the exact-tag ref never exists to pull — a
+  # nothing, so the exact-tag ref never exists to pull — a
   # dispatch off a branch has no `agent-base:<branch-name>` and a dispatch off
   # an existing release tag still has no ref for a tag this job predates. The
   # "Compute the base-image ref" step below switches to agent-base's real,
@@ -1333,12 +1369,12 @@ jobs:
         with:
           context: .
           file: ${{ matrix.dockerfile }}
-          push: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') }}
+          # Pushed by digest under no name, so a failed signature leaves no release tag behind: the last step names it.
+          outputs: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && format('type=image,name=ghcr.io/cjohnstoniv/{0},push-by-digest=true,name-canonical=true,push=true', matrix.name) || '' }}
           platforms: linux/amd64,linux/arm64
           provenance: false
           build-args: |
             BASE_IMAGE=${{ steps.base.outputs.ref }}
-          tags: ${{ steps.tags.outputs.tags }}
       - name: Sign the pushed image (keyless, by digest)
         if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
         env:
@@ -1377,6 +1413,17 @@ jobs:
           subject-name: ghcr.io/cjohnstoniv/${{ matrix.name }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
+      - name: Point the release tag at the signed image
+        if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.build.outputs.digest }}
+          TAG: ${{ steps.tags.outputs.tags }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create --tag "$TAG" "$IMAGE_REF"
+          now="$(docker buildx imagetools inspect "$TAG" --format '{{.Manifest.Digest}}')"
+          [ "$now" = "$DIGEST" ] || { echo "::error::$TAG points at $now, want the signed $DIGEST"; exit 1; }
       - name: Upload the SBOM for the release-assets job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
