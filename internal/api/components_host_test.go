@@ -29,7 +29,8 @@ func mustDestination(t *testing.T, entry string) types.Destination {
 func TestDestinationOverlaps(t *testing.T) {
 	site := types.SiteConfig{
 		ModelProviders: &types.ModelProviders{Providers: []types.ModelProvider{
-			{ID: "gw", Kind: types.ModelProviderCustomEndpoint, BaseURL: "https://llm.corp.example:8443/v1"},
+			{ID: "gw", Kind: types.ModelProviderCustomEndpoint, BaseURL: "https://llm.corp.example:8443/v1",
+				AliasHosts: []string{"alias.gw.example.com"}},
 			{ID: "br", Kind: types.ModelProviderBedrockBearer, Bedrock: &types.BedrockSettings{Region: "eu-west-1"}},
 		}},
 		EgressRedirects: []types.EgressRedirect{
@@ -55,6 +56,8 @@ func TestDestinationOverlaps(t *testing.T) {
 		// wildcard that covers it.
 		"llm.corp.example": true, "llm.corp.example:443": true, "LLM.Corp.Example.": true, "*.corp.example": true, "*.example": true,
 		"corp.example": false, "other.corp.example": false,
+		// An alias host of a provider, and a wildcard that covers it.
+		"alias.gw.example.com": true, "*.gw.example.com": true, "gw.example.com": false,
 		// A Bedrock row's runtime and control hosts for its region.
 		"bedrock-runtime.eu-west-1.amazonaws.com": true, "bedrock.eu-west-1.amazonaws.com:8443": true, "*.eu-west-1.amazonaws.com": true,
 		"bedrock-runtime.us-east-1.amazonaws.com": false, "s3.eu-west-1.amazonaws.com": false,

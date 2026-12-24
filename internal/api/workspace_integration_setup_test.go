@@ -124,6 +124,25 @@ func TestSetupWorkspaceIntegrationItems_OnlyRequired(t *testing.T) {
 	}
 }
 
+// A non-operator's row says whether the integration is ready, never the operator's secret, header or hosts.
+func TestSetupWorkspaceIntegrationItems_NonOperatorReadsNoOperatorDetail(t *testing.T) {
+	ws := types.Workspace{Name: "payments", Requirements: map[string]types.WorkspaceRequirement{
+		"integration:corp-artifactory": {Level: "required", Provenance: "operator_set"},
+	}}
+	for status, present := range map[string]map[string]bool{"satisfied": {"artifactory-token": true}, "missing": nil} {
+		srv := New(integrationsTestConfig(t, types.SiteConfig{Integrations: []types.Integration{*integWith(nil)}}, nil))
+		items := srv.setupWorkspaceIntegrationItems(t.Context(), "sub-member", []types.Workspace{ws}, present)
+		if len(items) != 1 || items[0].Status != status || items[0].Fix != nil {
+			t.Fatalf("items = %+v, want one %s row with no fix", items, status)
+		}
+		for _, hidden := range []string{"artifactory-token", "Authorization", "artifactory.corp.internal"} {
+			if strings.Contains(items[0].Detail, hidden) {
+				t.Errorf("detail = %q names %q", items[0].Detail, hidden)
+			}
+		}
+	}
+}
+
 // A workspace with no integration requirements adds no rows at all — the
 // checklist must not grow for every operator who never used this feature.
 func TestSetupWorkspaceIntegrationItems_NoneIsNoRows(t *testing.T) {

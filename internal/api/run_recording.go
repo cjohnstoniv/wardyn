@@ -24,8 +24,8 @@ import (
 // and the run keeps why it will not be (not_recorded), so an unrecorded run is never silently so. The choice is the
 // run's for its life: a later change of the organisation's mode does not reach it. A run that would go unrecorded
 // under a required setting (the organisation's, or its pool's) fails here, recording_store_off or
-// runner_recording_off, and false is returned: placement refused it at create, so only a change since then reaches
-// this.
+// runner_recording_off, and false is returned: placement refused it at create, so only a change since then, or a
+// target that cannot be asked now, reaches this.
 //
 // The level (types.RecordingChoice) is resolved here too and kept on the run. A run resolved to off is asked not to
 // record and marked policy_off, unless the organisation keeps no recordings at all, which stays org_off whatever the
@@ -81,17 +81,27 @@ func (s *Server) applyRunRecording(ctx context.Context, run *types.AgentRun, spe
 	// here; a task run's mark is settled once its output tail is open, from the cast that tail did or did not get.
 	asked := orgOn && !macOS
 	spec.Record = &asked
-	// A target whose facts cannot be read now is not marked: only a known non-recording runner is.
+	// A target whose facts cannot be read now is not marked, as only a known non-recording runner is; under a
+	// required setting it is held.
 	records, known := s.targetRecords(ctx, *run)
 	if macOS {
 		records, known = true, true
 	}
 	run.NotRecorded = types.NotRecordedFor(orgOn, records || !known)
-	if run.NotRecorded == "" {
-		return true
+	if run.NotRecorded != "" {
+		return s.keepOrHoldNotRecorded(ctx, run, "", "")
 	}
-	return s.keepOrHoldNotRecorded(ctx, run, "", "")
+	if !known {
+		if _, required, _ := s.recordingRequired(ctx, *run); required {
+			return s.keepOrHoldNotRecorded(ctx, run, recordingFactsUnreadMsg, "")
+		}
+	}
+	return true
 }
+
+// recordingFactsUnreadMsg is the failure sentence of a run held because recording is required and whether its
+// target records could not be read.
+const recordingFactsUnreadMsg = "Recording is required, and Wardyn could not check that this run's runner records runs, so the run was stopped rather than started unrecorded. Try again."
 
 // keepOrHoldNotRecorded is a run that will not be recorded, run.NotRecorded saying why: it is stored and
 // the run starts, unless the organisation or the run's pool requires recording (a setting that cannot be
@@ -239,7 +249,7 @@ func recordingHold(storeOff bool, pool string, readErr error) (placement.Reason,
 }
 
 // recordingRequired reports whether the organisation or the run's pool requires recording, with the
-// pool's name ("" for a run with no pool) for the refusal. It is asked only for a run known not to
+// pool's name ("" for a run with no pool) for the refusal. It is asked only for a run not known to
 // record, so a setting that cannot be read is required: the run fails closed rather than start
 // unrecorded under a requirement it could not rule out, and readErr says that was the cause. A pool
 // that no longer exists requires nothing.
@@ -289,8 +299,7 @@ func (s *Server) unpooledRecordingRefusal(ctx context.Context, req createRunRequ
 	case s.cfg.RecordingStore == nil:
 		records = false
 	case requestPlacement(req) == types.PlacementLocal:
-		// Unlike dispatch (applyRunRecording), a runner whose facts cannot be read is refused here:
-		// nothing has started yet, so required recording fails closed at the door.
+		// A runner whose facts cannot be read is refused, as at dispatch (applyRunRecording).
 		f, _ := s.runnerFacts(requestRunnerID(req))
 		records = f.Records
 	case s.cfg.Runner != nil:

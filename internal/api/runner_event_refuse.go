@@ -30,6 +30,7 @@ var (
 	errReportShape       = fmt.Errorf("%w: %w", errRunnerEventShape, errRunnerEventRefused)
 
 	errWorkloadEventRateLimited = errors.New("workload events past this runner's rate")
+	errAuditedEventRateLimited  = errors.New("events that each write an audit row past this runner's rate")
 )
 
 // workloadEventRatePerSec and workloadEventBurst bound one runner's workload events. The burst is what the rate earns
@@ -41,12 +42,20 @@ const (
 	workloadEventMaxRunners = 4096 // enrolLimiterMaxPeers' bound
 )
 
-// runnerEventRefusals is, in memory on this replica, the per-runner bound on workload events and the runners whose
+// auditedEventRatePerSec and auditedEventBurst bound the events of one kind that each write an audit row from one
+// runner. The burst is what a runner that was offline may send at once: one resident erase per grant it held.
+const (
+	auditedEventRatePerSec = 1.0
+	auditedEventBurst      = auditedEventRatePerSec * 3600
+)
+
+// runnerEventRefusals is, in memory on this replica, the per-runner bounds on workload and audited events and the runners whose
 // refusal window the store last reported full. The bound on runner.event.refuse rows is the store's
 // (runner_event_refusal_windows). The zero value is ready to use.
 type runnerEventRefusals struct {
 	mu        sync.Mutex
 	workloads *principalLimiter       // per-runner workload event rate, built on first use
+	audited   *principalLimiter       // per-runner, per-kind audited event rate, built on first use
 	full      map[uuid.UUID]time.Time // runner → when the full refusal window the store reported ends (this replica's clock)
 }
 
@@ -59,6 +68,17 @@ func (r *runnerEventRefusals) allowWorkload(runnerID uuid.UUID, now time.Time) b
 	l := r.workloads
 	r.mu.Unlock()
 	return l.allow(runnerID.String(), now)
+}
+
+// allowAudited spends one of runnerID's audited events of kind at now.
+func (r *runnerEventRefusals) allowAudited(runnerID uuid.UUID, kind string, now time.Time) bool {
+	r.mu.Lock()
+	if r.audited == nil {
+		r.audited = &principalLimiter{rate: auditedEventRatePerSec, burst: auditedEventBurst, max: workloadEventMaxRunners, authenticated: true}
+	}
+	l := r.audited
+	r.mu.Unlock()
+	return l.allow(runnerID.String()+" "+kind, now)
 }
 
 // windowFull reports whether the store last reported runnerID's refusal window full and that window has not ended at
@@ -122,6 +142,7 @@ var runnerEventRefusalCodes = []struct {
 	{store.ErrRunnerSpoolRefused, runnerwire.RefusalStoreRefused},
 	{errRunnerEventRefused, runnerwire.RefusalStoreRefused},
 	{errWorkloadEventRateLimited, runnerwire.RefusalRateLimited},
+	{errAuditedEventRateLimited, runnerwire.RefusalRateLimited},
 }
 
 // classifyRunnerEvent turns err, an event handler's error, into the peer's verdict. A permanent refusal (a sentinel
@@ -181,7 +202,7 @@ func (s *Server) classifyRunnerEvent(ctx context.Context, runnerID uuid.UUID, ev
 		}
 	}
 	now := s.cfg.Now()
-	// A rate-limited workload refusal in a window the store already reported full would get no row: skip the store on
+	// A rate-limited refusal in a window the store already reported full would get no row: skip the store on
 	// this replica until that window ends, so a flooding runner costs no transaction, lock or log line. Every other
 	// code still reaches the store, and the first refusal after the window's end asks it again.
 	if code == runnerwire.RefusalRateLimited && r.ActionID == nil && r.Spool == nil && s.eventRefusals.windowFull(runnerID, now) {

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -486,6 +487,8 @@ func AssistantTurnEndFor(evs []types.AssistantEvent, payload []byte) (stamped []
 	if json.Unmarshal(payload, &obj) != nil || obj == nil {
 		obj = map[string]json.RawMessage{} // a payload that is not an object keeps only the turn it ends
 	}
+	// Readers match the name in any letter case, so no other spelling of it may stay beside the stamp.
+	maps.DeleteFunc(obj, func(k string, _ json.RawMessage) bool { return strings.EqualFold(k, "turn_seq") })
 	obj["turn_seq"], _ = json.Marshal(turn)
 	stamped, _ = json.Marshal(obj)
 	return stamped, nil

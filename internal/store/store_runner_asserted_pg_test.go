@@ -147,6 +147,9 @@ func TestPG_RunnerAssertedSubjectCapCountsSettledSubjects(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM runner_pending_actions WHERE asserted_run_id=$1`, extra.RunID).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("over-cap subject queued %d rows (%v)", n, err)
 	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM runner_inventory_observations WHERE run_id=$1`, extra.RunID).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("over-cap subject kept %d observations (%v)", n, err)
+	}
 	// A subject already within the cap is still re-asserted without growth.
 	if out := finalInventory(t, st, rn, uuid.NewString(), rows[0]); out.AssertedCapHeld {
 		t.Fatalf("existing subject held by the cap: %+v", out)

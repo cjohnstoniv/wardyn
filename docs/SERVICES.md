@@ -101,6 +101,7 @@ Renewal moves the end to now plus the lease unit, or to the cap if that is soone
 - So the lease length is how long a failing service keeps its slot.
 - The owner can still extend the run by hand with `PATCH /runs/{id}`, whatever its health ([Extend](operations/run-lifetime.md#extend)). No `wardyn` command does it.
 - A service that stays unknown for a whole lease, such as one on an offline runner, therefore ends.
+- Renewal needs wardynd running. A healthy service whose end passes while wardynd is down is ended by the first sweep after it returns.
 - When the cap is the limit, a healthy service is killed at the cap with the reason `max_lifetime_reached`.
 - Changing a service identity's sponsor ends the services it is running, as a suspension does. Relaunch or apply them again under the new sponsor.
 - A service's gateway access ends when its identity or sponsor is suspended, retired, revoked or handed to a new sponsor: [When a run's gateway access ends](operations/ai-gateway.md#when-a-runs-gateway-access-ends).

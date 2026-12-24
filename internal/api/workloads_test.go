@@ -52,6 +52,22 @@ func TestRedactWorkloadIntentForReadFailsClosed(t *testing.T) {
 	}
 }
 
+// TestRedactWorkloadIntentForReadBlanksContainerImages: the security tier reads an extra container without its
+// image, and a list that does not decode is withheld.
+func TestRedactWorkloadIntentForReadBlanksContainerImages(t *testing.T) {
+	var got struct{ Containers []client.RunContainer }
+	raw := json.RawMessage(`{"task":"t","containers":[{"name":"db","image":"r/db:1"}]}`)
+	if err := json.Unmarshal(redactWorkloadIntentForRead(raw, workspaceReadSecurity), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Containers) != 1 || got.Containers[0].Name != "db" || got.Containers[0].Image != "" {
+		t.Fatalf("security tier containers = %+v, want the name and no image", got.Containers)
+	}
+	if out := redactWorkloadIntentForRead(json.RawMessage(`{"task":"t","containers":"r/db:1"}`), workspaceReadSecurity); strings.Contains(string(out), "r/db:1") {
+		t.Fatalf("security tier = %s, want an undecodable list withheld", out)
+	}
+}
+
 // TestWorkloadOutDigest: the digest is reported in full to a reader who sees the whole intent, and withheld
 // from the security tier reading another owner's, whose intent has its host axis withheld.
 func TestWorkloadOutDigest(t *testing.T) {

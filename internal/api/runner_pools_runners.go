@@ -144,9 +144,15 @@ func (s *Server) memberNamespaces(w http.ResponseWriter, r *http.Request, ps sto
 }
 
 // withoutPeople clears the fields of a runner view that name the people behind it (its owner, who minted,
-// trusted and revoked it, and why), which only a security operator or the runner's own owner reads.
+// trusted, labelled, drained and revoked it, and why), which only a security operator or the runner's own owner reads.
 func withoutPeople(v *types.RunnerView) {
 	v.Owner, v.MintedBy, v.MintedByEmail = "", "", ""
 	v.TrustSetBy, v.TrustSetAt = "", nil
+	v.LabelsSetBy, v.LabelsSetAt = "", nil
+	if v.Drain != nil {
+		d := *v.Drain // a copy: the caller's view keeps its own
+		d.CreatedBy = ""
+		v.Drain = &d
+	}
 	v.RevokedBy, v.RevokedByEmail, v.RevokeReason = "", "", ""
 }

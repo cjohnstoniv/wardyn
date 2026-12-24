@@ -38,7 +38,7 @@ type healthzProbeCache struct {
 // healthzProbeFor returns a probe whose read started less than cfg.HealthzProbeTTL ago, reading a new one when there
 // is none. mu is held across the read, so one read runs at a time and a burst of polls costs one. Nothing is served
 // past the TTL except to a caller that waited for the read itself: a store that stops answering is read again on the
-// next probe, each read within its own bound (healthzStoreReadTimeout, sensorBeatReadTimeout). A read whose request
+// next probe, each read within its own bound (healthzStoreReadTimeout, sensorBeatReadTimeout, healthzRunnerReadTimeout). A read whose request
 // ended is not kept, since what it returned may be partial. A zero TTL reads every time.
 func (s *Server) healthzProbeFor(ctx context.Context, deadline time.Time) healthzProbe {
 	ttl := s.cfg.HealthzProbeTTL
@@ -65,12 +65,15 @@ func (s *Server) healthzProbeFor(ctx context.Context, deadline time.Time) health
 }
 
 // readHealthzProbe makes the probe's reads, in handleHealthz's order before the cache. The store reads (the
-// sensor's status) end at deadline; the runner's capabilities are read on ctx alone.
+// sensor's status) end at deadline; the runner's capabilities have their own bound (healthzRunnerReadTimeout).
 func (s *Server) readHealthzProbe(ctx context.Context, deadline time.Time) healthzProbe {
 	var p healthzProbe
 	if s.cfg.Runner != nil {
 		p.runnerName = s.cfg.Runner.Name()
-		if c, err := s.cfg.Runner.Capabilities(ctx); err == nil {
+		cctx, cancel := context.WithTimeout(ctx, healthzRunnerReadTimeout)
+		c, err := s.cfg.Runner.Capabilities(cctx)
+		cancel()
+		if err == nil {
 			p.caps = c.ConfinementClasses
 			p.substrates = c.Resolved
 			p.own.Verdict = k8sNetpolVerdict(p.runnerName, c)
