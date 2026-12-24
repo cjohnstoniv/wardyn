@@ -633,6 +633,9 @@ func TestACRIdentityBlobReadFollowsOnlyTheDownloadHost(t *testing.T) {
 				if authz != "" {
 					t.Errorf("%s was sent an Authorization header", r.URL.Host)
 				}
+				if ref := r.Header.Get("Referer"); ref != "" {
+					t.Errorf("%s was sent the Referer %s", r.URL.Host, ref)
+				}
 				return answer(r, http.StatusOK, "", "", blob)
 			})
 			var err error

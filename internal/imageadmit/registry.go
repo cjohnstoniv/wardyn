@@ -276,6 +276,7 @@ func (c *RegistryClient) checkRedirect(req *http.Request, via []*http.Request) e
 	if req.Context().Value(identityReadKey{}) != nil {
 		if len(via) == 1 && req.Context().Value(blobReadKey{}) != nil && acrBlobHost(via[0].URL, req.URL) {
 			req.Header.Del("Authorization")
+			req.Header.Del("Referer") // Go's, and it names the registry's repository
 			return nil
 		}
 		return fmt.Errorf("%w: the registry redirected a read made with the workload identity", ErrRefusedTarget)
