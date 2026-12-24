@@ -44,6 +44,21 @@ func (j driveOpenJob) confirmWriteBack(tried *bool) error {
 	return nil
 }
 
+// driveOpenUnsentExit is drive open's exit code when the write back worked but left items in the folder that did not
+// go to the drive.
+const driveOpenUnsentExit = 6
+
+// driveOpenWroteBack is the session's result and error after a confirmed write back of written changed files that
+// left unsent items in the folder.
+func driveOpenWroteBack(written, unsent int) (string, error) {
+	if unsent == 0 {
+		return driveOpenWrittenBack, nil
+	}
+	left := driveOpenCount(unsent, "item", "items")
+	return fmt.Sprintf("not all written back: %s written, %s not", driveOpenCount(written, "changed file", "changed files"), left),
+		containExit{code: driveOpenUnsentExit, msg: left + " in the folder did not go back to the drive"}
+}
+
 // driveOpenTakenScript answers the NUL-ended names on its stdin that are in the folder $1, a dangling link included.
 const driveOpenTakenScript = `cd "$1" && exec /usr/bin/xargs -0 /bin/sh -c 'for n; do if [ -e "$n" ] || [ -L "$n" ]; then printf "%s\0" "$n"; fi; done' sh`
 

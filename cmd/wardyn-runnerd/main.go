@@ -36,8 +36,8 @@ func main() {
 }
 
 // exitCode treats the cancellation a SIGTERM or interrupt causes as a clean stop,
-// so an orchestrator does not read a deliberate shutdown as a crash. contain's
-// own codes (containExit) are passed through; any other error is 1.
+// so an orchestrator does not read a deliberate shutdown as a crash. An
+// outcome's own code (containExit) is passed through; any other error is 1.
 func exitCode(ctx context.Context, err error) int {
 	if err == nil || (errors.Is(err, context.Canceled) && ctx.Err() != nil) {
 		return 0
