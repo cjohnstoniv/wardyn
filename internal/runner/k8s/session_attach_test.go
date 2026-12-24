@@ -156,6 +156,25 @@ func TestAttach_ResolveExecContainerPicksAgentWhenEphemeralExists(t *testing.T) 
 	}
 }
 
+// Attach opens in the agent's container while it runs and is refused once it has ended, with no exec started: the main
+// container shows other files and processes than the agent's.
+func TestAttach_RefusedOnceTheAgentsContainerEnded(t *testing.T) {
+	d, cs := newTestDriver(t, Config{})
+	fe := newFakeExecutor()
+	d.execFactory = fe.execFactory
+	if _, err := d.Attach(context.Background(), agentDirPod(t, d, cs, agentEnded), runner.AttachOptions{}); !errors.Is(err, errAttachAgentEnded) || fe.container != "" {
+		t.Fatalf("Attach = %v in container %q, want errAttachAgentEnded and no exec", err, fe.container)
+	}
+	sess, err := d.Attach(context.Background(), agentDirPod(t, d, cs, agentRunning), runner.AttachOptions{})
+	if err != nil {
+		t.Fatalf("Attach while the agent runs: %v", err)
+	}
+	defer sess.Close()
+	if fe.container != execContainerName {
+		t.Errorf("exec container = %q, want %q", fe.container, execContainerName)
+	}
+}
+
 // TestAttach_ShellScriptKeepsFallbackChainAndTermExport pins the parts of
 // attachShellScript that are spelled out here, NOT built from the script itself
 // (or from any shared constant the production code also uses) — a test that

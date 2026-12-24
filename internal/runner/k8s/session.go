@@ -142,6 +142,10 @@ func mountsAt(mounts []corev1.VolumeMount, dir string) (at map[string]string, mo
 	return at, deepest != ""
 }
 
+// errAttachAgentEnded refuses Attach once the agent's exec container has ended: the kubelet runs nothing in it any
+// more, and a shell in the main container would show that container's filesystem and processes, not the agent's.
+var errAttachAgentEnded = errors.New("the agent's container has ended, so there is no agent environment to open a terminal in")
+
 // Attach opens a new interactive exec (attachShellScript, via the exec
 // subresource — not k8s's native "attach" subresource, which targets a pod's
 // existing main process rather than starting a fresh one). Mirrors docker's
@@ -167,6 +171,9 @@ func (d *Driver) Attach(ctx context.Context, ref string, opts runner.AttachOptio
 	container := resolveExecContainer(pod)
 	if err := enforcedSessionRefusal(pod, container); err != nil {
 		return nil, fmt.Errorf("k8s: attach: %w", err)
+	}
+	if container == execContainerName && agentContainerEnded(pod) {
+		return nil, fmt.Errorf("k8s: attach: %w", errAttachAgentEnded)
 	}
 
 	exec, err := d.newExecutor(ns, ref, container, []string{"/bin/sh", "-c", attachShellScriptFor(opts.Observer)}, true, true)
