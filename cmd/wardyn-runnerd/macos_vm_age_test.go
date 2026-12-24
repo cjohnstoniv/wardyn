@@ -6,6 +6,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/macvm"
+	"github.com/cjohnstoniv/wardyn/internal/macvm/admission"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 )
 
@@ -76,5 +78,42 @@ func TestMacOSVMStatusBaseLineDayPlural(t *testing.T) {
 		if line := strings.SplitN(out.String(), "\n", 2)[0]; !strings.Contains(line, tc.want) {
 			t.Errorf("base line %q, want it to contain %q", line, tc.want)
 		}
+	}
+}
+
+// With a ready base, status also says how the prepare of a new one is doing, or why the last one failed.
+func TestStatusSaysHowABaseReplacementIsDoing(t *testing.T) {
+	r := newMacLedgerRig(t)
+	r.host.setProcs(admission.Proc{PID: os.Getpid(), UID: 501, Start: 3, Name: "wardyn-runnerd"})
+	m := r.open(t)
+	text := func(log string) string {
+		t.Helper()
+		if err := os.WriteFile(m.layout.PrepareLog(), []byte(log), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := m.status(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		st.writeText(&out)
+		if !strings.HasPrefix(out.String(), "base: ready") {
+			t.Fatalf("the ready base's own line went:\n%s", out.String())
+		}
+		return out.String()
+	}
+	const progress = `{"phase":"validate","fraction":0.5}` + "\n"
+	if got := text(progress); strings.Contains(got, "new base") {
+		t.Fatalf("with no prepare running:\n%s", got)
+	}
+	if got := text(progress + helperFailurePrefix + "macvm: no space left\n"); !strings.Contains(got, "the last prepare of a new base failed: macvm: no space left; this one stays in use") {
+		t.Fatalf("after a failed replacement:\n%s", got)
+	}
+	if _, err := m.ledger.Admit(admission.Request{Kind: admission.KindPrepare, GuestCPUs: 4, GuestMemory: 8 << 30,
+		DiskReserve: admission.PrepareDiskReservation(macvm.BaseDiskBytes), OwnerPID: os.Getpid(), OwnerStart: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if got := text(progress); !strings.Contains(got, "a new base is being prepared: 25%; this one stays in use") {
+		t.Fatalf("while a replacement is prepared:\n%s", got)
 	}
 }

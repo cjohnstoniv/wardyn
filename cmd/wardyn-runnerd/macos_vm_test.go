@@ -655,3 +655,30 @@ func TestMacOSVMSetupFlagAndSum(t *testing.T) {
 
 // ledgerLock is the ledger's lock, beside its directory.
 func ledgerLock(dir string) string { return filepath.Join(filepath.Dir(dir), "admission.lock") }
+
+// The Docker memory a ledger subtracts: Docker's own figure, and with none a 0 that is told as missing.
+func TestDockerMemoryBytesTellsAMissingFigure(t *testing.T) {
+	prev := measureHost
+	t.Cleanup(func() { measureHost = prev })
+	for name, c := range map[string]struct {
+		mib  int64
+		err  error
+		want uint64
+		said string
+	}{
+		"a figure":        {mib: 8 << 10, want: 8 * gib},
+		"no answer":       {err: errors.New("no engine"), said: "no engine"},
+		"no figure in it": {said: "it gave no figure"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			measureHost = func(context.Context) (types.RunnerAmounts, error) {
+				return types.RunnerAmounts{MemoryMiB: c.mib}, c.err
+			}
+			var out strings.Builder
+			got := dockerMemoryBytes(context.Background(), dockerMemoryMissing(&out))
+			if got != c.want || c.said == "" && out.Len() != 0 || !strings.Contains(out.String(), c.said) {
+				t.Fatalf("got %d, said %q; want %d, saying %q", got, out.String(), c.want, c.said)
+			}
+		})
+	}
+}

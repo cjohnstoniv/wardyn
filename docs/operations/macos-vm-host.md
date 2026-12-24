@@ -11,6 +11,7 @@
 - Three limits apply to `max`, and each can set it to 0:
   - Apple's cap: 2 less the macOS VMs the ledger already holds.
   - The Mac's memory budget: its memory, minus what Docker reports, minus 4 GiB for macOS. Each VM costs its guest memory plus about 1 GiB of host overhead.
+    - `macos-vm status`, `prepare` and `drive open` subtract Docker's memory as the runner does, and say so when Docker reports none.
   - The Mac's free disk, less what running VMs have reserved and a floor, divided by one run's disk reservation.
 - The runner's declared totals (`--total-memory`, `--total-cpu`) do not enter `max`. They bound what the organisation lets the runner's runs hold, so a run they hold back waits. A total cannot pass the memory Docker reports, and a per-run limit cannot pass its total.
 - To run two VMs, lower Docker's memory allowance in its settings. On a 32 GiB Mac, Docker at 20 GiB leaves a budget of 8 GiB, enough for one guest; at 12 GiB it leaves 16, as in the first row below.

@@ -202,6 +202,28 @@ func openMacOSVMs(s macOSVMSetup) *macOSVMs {
 	return m
 }
 
+// dockerMemoryBytes is the memory this login's Docker is set to, which the ledger keeps from macOS VMs: every
+// ledger opened here, serve's or a command's, subtracts the same figure. With no answer from Docker it is 0,
+// none subtracted, and missing is told so.
+func dockerMemoryBytes(ctx context.Context, missing func(why string)) uint64 {
+	m, err := measureHost(ctx)
+	if err == nil && m.MemoryMiB <= 0 {
+		err = errors.New("it gave no figure")
+	}
+	if err != nil {
+		missing(err.Error())
+		return 0
+	}
+	return uint64(m.MemoryMiB) << 20
+}
+
+// dockerMemoryMissing is dockerMemoryBytes's missing for a command: a line on out.
+func dockerMemoryMissing(out io.Writer) func(string) {
+	return func(why string) {
+		fmt.Fprintf(out, "Docker did not report its memory (%s), so it is not subtracted from what macOS VMs may use here.\n", why)
+	}
+}
+
 // changed asks for a recompute now (after one of this runner's own ledger transactions).
 func (m *macOSVMs) changed() {
 	select {

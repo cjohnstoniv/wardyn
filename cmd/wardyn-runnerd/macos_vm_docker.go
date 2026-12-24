@@ -64,12 +64,10 @@ func enableMacOSVM(ctx context.Context, sub *docker.Driver, runnerID, stateDir s
 		slog.WarnContext(ctx, "macOS VM sandboxes are off on this runner", "reason", err.Error())
 		return nil
 	}
-	measured, err := measureHost(ctx)
-	if err != nil {
-		slog.WarnContext(ctx, "macOS VM sandboxes: Docker did not report its memory; the ledger subtracts none", "error", err.Error())
-	}
 	m := openMacOSVMs(macOSVMSetup{ledgerDir: admission.DefaultDir, root: root, runnerID: runnerID, version: version.String(), uid: os.Getuid(), limitsFile: macOSVMLimitsFile(stateDir), settings: set,
-		dockerMemory: uint64(max(measured.MemoryMiB, 0)) << 20, host: admission.SystemHost(), owner: fileOwner, ownsInspectionCA: true})
+		dockerMemory: dockerMemoryBytes(ctx, func(why string) {
+			slog.WarnContext(ctx, "macOS VM sandboxes: Docker did not report its memory; the ledger subtracts none", "error", why)
+		}), host: admission.SystemHost(), owner: fileOwner, ownsInspectionCA: true})
 	m.helper, err = macVMHelperPath()
 	if err == nil {
 		_, err = os.Stat(m.helper)

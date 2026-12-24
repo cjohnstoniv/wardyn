@@ -60,9 +60,7 @@ func askMacOSVM(cmd *cobra.Command, goos string, plan *setupPlan, limits *types.
 		return nil
 	}
 	a := macOSVMArithmetic{total: uint64(limits.Total.MemoryMiB) << 20, perRun: uint64(limits.PerRun.MemoryMiB) << 20}
-	if m, err := measureHost(cmd.Context()); err == nil {
-		a.docker = uint64(max(m.MemoryMiB, 0)) << 20
-	}
+	a.docker = dockerMemoryBytes(cmd.Context(), dockerMemoryMissing(out))
 	host, err := macHostMemory()
 	if err != nil {
 		return nil // the sum needs the Mac's memory; the ledger checks it at every start anyway
@@ -106,7 +104,8 @@ func prepareMacOSVMBase(cmd *cobra.Command, plan setupPlan, limits *types.Runner
 		fmt.Fprintf(out, "macOS VMs: %v\n", err)
 		return
 	}
-	m := openMacOSVMs(macOSVMSetup{ledgerDir: admission.DefaultDir, root: root, runnerID: id.RunnerID.String(), version: version.String(), uid: os.Getuid(), host: admission.SystemHost(), owner: fileOwner})
+	m := openMacOSVMs(macOSVMSetup{ledgerDir: admission.DefaultDir, root: root, runnerID: id.RunnerID.String(), version: version.String(), uid: os.Getuid(),
+		dockerMemory: dockerMemoryBytes(cmd.Context(), dockerMemoryMissing(out)), host: admission.SystemHost(), owner: fileOwner})
 	startSetupPrepare(cmd, m, plan, id.RunnerID.String(), limits)
 }
 
