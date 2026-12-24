@@ -112,12 +112,13 @@ var errRecorderNoStdout = errors.New("k8s: the recorded exec's log did not open 
 // or its output was cut off). What the log held is in the capture, which is incomplete.
 var errRecorderCutShort = errors.New("k8s: the recorded exec's log did not end with wardyn-rec's closing line: the recorder's copy of the output stopped early")
 
-// execRecorded is whether pod's agent exec runs under the recorder: its command is recordCmd's. Read from the pod, so
-// a process that adopts the run decides as the one that started it did, whatever its own Config.Record.
+// execRecorded is whether pod's agent exec runs under the recorder: its command is recordCmd's, under the
+// kernel.enforce gate too, which passes the recorder's stdout on. Read from the pod, so a process that adopts the run decides as the one that started it did, whatever its own Config.Record.
 func execRecorded(pod *corev1.Pod) bool {
 	for _, ec := range pod.Spec.EphemeralContainers {
 		if ec.Name == execContainerName {
-			return len(ec.Command) > 0 && ec.Command[0] == "wardyn-rec"
+			cmd := gatedCmd(ec.Command)
+			return len(cmd) > 0 && cmd[0] == "wardyn-rec"
 		}
 	}
 	return false

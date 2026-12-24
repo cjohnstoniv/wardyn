@@ -365,10 +365,12 @@ func TestExecRecorded(t *testing.T) {
 		pod  *corev1.Pod
 		want bool
 	}{
-		"under the recorder":     {pod("wardyn-rec", "-cast-dir", "/tmp", "--", "agent-run"), true},
-		"not under the recorder": {pod("agent-run", "task"), false},
-		"no command":             {pod(), false},
-		"no exec container":      {&corev1.Pod{}, false},
+		"under the recorder":         {pod("wardyn-rec", "-cast-dir", "/tmp", "--", "agent-run"), true},
+		"not under the recorder":     {pod("agent-run", "task"), false},
+		"under the gate, recorded":   {pod(enforceCmd([]string{"wardyn-rec", "-cast-dir", "/tmp", "--", "agent-run"})...), true},
+		"under the gate, unrecorded": {pod(enforceCmd([]string{"agent-run", "--", "wardyn-rec"})...), false},
+		"no command":                 {pod(), false},
+		"no exec container":          {&corev1.Pod{}, false},
 	} {
 		if got := execRecorded(tc.pod); got != tc.want {
 			t.Errorf("%s: execRecorded = %v, want %v", name, got, tc.want)

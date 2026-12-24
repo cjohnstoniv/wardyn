@@ -171,6 +171,53 @@ func TestExec_RecordedLogDropsTheRecorderLine(t *testing.T) {
 	}
 }
 
+// A recorded exec's log is read as one under the kernel.enforce gate too, whose command starts with the gate's: the
+// tail that follows it live and a later recovery both drop the recorder's lines, and both say a copy that is missing or
+// stops early is incomplete.
+func TestExec_RecordedLogIsReadTheSameUnderTheGate(t *testing.T) {
+	const seal = " K7QDW2NSEALWORD"
+	for _, tc := range []struct {
+		name, log, wantOut string
+		wantErr            error
+	}{
+		{"plain", types.RecorderStdoutLine + "\nok\n" + types.RecorderStdoutEndLine + "\n", "ok\n", nil},
+		{"sealed", types.RecorderStdoutLine + seal + "\nok\n" + types.RecorderStdoutEndLine + seal + "\n", "ok\n", nil},
+		{"missing", "ok\n", "", errRecorderNoStdout},
+		{"incomplete", types.RecorderStdoutLine + "\nok\n", "ok\n", errRecorderCutShort},
+		{"sealed, incomplete", types.RecorderStdoutLine + seal + "\nok\n" + types.RecorderStdoutEndLine + "\n", "ok\n" + types.RecorderStdoutEndLine + "\n", errRecorderCutShort},
+	} {
+		for _, gated := range []bool{false, true} {
+			t.Run(tc.name+map[bool]string{false: "", true: ", under the gate"}[gated], func(t *testing.T) {
+				d, cs := newTestDriver(t, Config{Record: true})
+				ref := createAgentPodFixture(t, cs, uuid.New(), "wardyn/agent-claude:local", nil)
+				setPodStatus(t, cs, testNamespace, ref, execExited)
+				if gated {
+					pod, err := cs.CoreV1().Pods(testNamespace).Get(t.Context(), ref, metav1.GetOptions{})
+					if err != nil {
+						t.Fatal(err)
+					}
+					pod.Labels[labelKernelEnforce] = "true"
+					if _, err := cs.CoreV1().Pods(testNamespace).Update(t.Context(), pod, metav1.UpdateOptions{}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				logReads(cs, tc.log)
+				live, recovered := &drainSpyBuffer{}, &lockedBuffer{}
+				d.execOutputs.Store(ref, live)
+				if _, err := d.Exec(t.Context(), ref, []string{"/usr/local/bin/agent-run", "task"}); err != nil {
+					t.Fatalf("Exec: %v", err)
+				}
+				if err := live.waitEnded(t); !errors.Is(err, tc.wantErr) || live.String() != tc.wantOut {
+					t.Errorf("live tail = %q, %v; want %q, %v", live.String(), err, tc.wantOut, tc.wantErr)
+				}
+				if err := d.RecoverOutput(t.Context(), ref, recovered); !errors.Is(err, tc.wantErr) || recovered.String() != tc.wantOut {
+					t.Errorf("recovered = %q, %v; want %q, %v", recovered.String(), err, tc.wantOut, tc.wantErr)
+				}
+			})
+		}
+	}
+}
+
 // logReads answers the exec container's log reads with reads[i] for the i-th, the last repeating, and keeps each
 // read's options.
 func logReads(cs *fake.Clientset, reads ...string) func() []*corev1.PodLogOptions {

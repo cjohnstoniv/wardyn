@@ -177,6 +177,14 @@ func enforceCmd(argv []string) []string {
 	return append([]string{enforceBinDir + "/" + enforcegate.BinaryName, "gate", "-sentinel", enforceSentinelPath, "--"}, argv...)
 }
 
+// gatedCmd is the agent command that cmd runs under the gate (enforceCmd), or cmd itself when no gate wraps it.
+func gatedCmd(cmd []string) []string {
+	if i := slices.Index(cmd, "--"); i > 0 && cmd[0] == enforceBinDir+"/"+enforcegate.BinaryName {
+		return cmd[i+1:]
+	}
+	return cmd
+}
+
 // enforceLost reports whether an enforced run's policy is lost, with the exit code Wait then reports. Lost is the
 // agent's container exiting enforcegate.ExitLost, or the run's policy gone from the API (a read that fails any
 // other way is not a loss; the gate in the pod still checks). A pod not under kernel.enforce is never lost. A lost
