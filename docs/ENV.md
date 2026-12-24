@@ -3434,7 +3434,7 @@ Other changes:
 | `WARDYN_PORT` | int | `8080` | `install.sh` only: the loopback host port the one-line install publishes the console on. It is written once, as `WARDYN_UP_PORT` in `.env`; an upgrade re-run deliberately does **not** rewrite the ports, so change the port in `.env` rather than here |
 | `WARDYN_BUILD_CLAUDE_IMAGE` | string | (unset = ask on the terminal; no terminal = skip) | `install.sh` only: `yes` or `no` answers its closing offer to build the Claude Code image ([details](operations/build-images.md#claude-sign-in-image)) |
 | `WARDYN_DEFAULT_POLICY_AUTO` | string | (unset) | **not operator-settable — an internal marker, not a knob.** [`scripts/up.sh`](../scripts/up.sh) writes the policy path it auto-picked into `deploy/compose/.env` next to `WARDYN_DEFAULT_POLICY`; `0` once an explicit override or a hand edit is seen. [Details](#wardyn_default_policy_auto) |
-| `WARDYN_INSTALL_IMAGE` | string | `ghcr.io/cjohnstoniv/wardynd:latest` | [`deploy/desktop/install.sh`](../deploy/desktop/install.sh) only: the `wardynd` image it runs `-gen-age-key` against to mint a new device's `age.key`. Set it to a pinned digest or a corporate mirror ref. [Details](#wardyn_install_image) |
+| `WARDYN_INSTALL_IMAGE` | string | this release's `ghcr.io/cjohnstoniv/wardynd` tag | [`deploy/desktop/install.sh`](../deploy/desktop/install.sh) only: the `wardynd` image it runs `-gen-age-key` against to mint a new device's `age.key`. Set it to a pinned digest or a corporate mirror ref. [Details](#wardyn_install_image) |
 
 ### `WARDYN_KATA_VERSION`
 
@@ -3456,7 +3456,7 @@ Other changes:
 
 - [`deploy/desktop/install.sh`](../deploy/desktop/install.sh) only: the `wardynd` image it runs `-gen-age-key` against to mint a new device's `age.key`.
 - Set it to a pinned digest or a corporate mirror ref.
-- The desktop tier's compose stack itself still resolves its own image from `WARDYN_WARDYND_IMAGE` in the managed `wardyn.env` (`wardyn-desktop.sh` defaults that one too — see [docs/DESKTOP.md](DESKTOP.md)).
+- The desktop tier's compose stack itself still resolves its own image from `WARDYN_WARDYND_IMAGE` in the managed `wardyn.env` (`wardyn-desktop.sh` defaults that one to the same release tag; see [docs/DESKTOP.md](DESKTOP.md)).
 
 ### Agent image scripts (shell-only, `deploy/images/**`)
 

@@ -65,6 +65,7 @@ edits=[  # (path, exact old, new, expected count)
  # this stale for a whole cycle, so TestShippedVersionStringsAgree now pins the pair.
  ("docs/DESKTOP.md", f"wardynd:{V_OLD}|", f"wardynd:{V_NEW}|", 1),
  ("docs/DESKTOP.md", f"wardyn-proxy:{V_OLD}|", f"wardyn-proxy:{V_NEW}|", 1),
+ ("scripts/lib/common.sh", f"wardynd:{V_OLD}\n", f"wardynd:{V_NEW}\n", 1),  # the desktop tier's default image
 ]
 ok=True
 for path,old,new,n in edits:
@@ -134,7 +135,7 @@ if not roadmap_has_row:
 print("edits applied")
 PY
 [ "$MODE" = apply ] || exit 0
-git add docs/DESKTOP.md deploy/helm/wardyn/values.yaml internal/db/migrations_documented_test.go internal/version/version.go deploy/helm/wardyn/Chart.yaml deploy/helm/wardyn-runnerd/Chart.yaml ui/package.json README.md install.sh docs/ci/github-actions.yml docs/ci/azure-pipelines.yml threatmodel/THREAT-MODEL.md CHANGELOG.md ROADMAP.md
+git add docs/DESKTOP.md scripts/lib/common.sh deploy/helm/wardyn/values.yaml internal/db/migrations_documented_test.go internal/version/version.go deploy/helm/wardyn/Chart.yaml deploy/helm/wardyn-runnerd/Chart.yaml ui/package.json README.md install.sh docs/ci/github-actions.yml docs/ci/azure-pipelines.yml threatmodel/THREAT-MODEL.md CHANGELOG.md ROADMAP.md
 git commit -q -s -m "release: $TO"
 git log --format='%h %an %s' -1
 echo "NEXT: nice -n 10 make release-check   (must be green AFTER this commit, before any tag/push)"

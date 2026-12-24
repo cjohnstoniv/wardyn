@@ -4,8 +4,10 @@
 #
 # The desktop tier's enrolment, sign-in and package cases, beside scripts/test-desktop-profile.sh:
 #   - sign-in (OIDC) does not start on the published demo admin token; local mode still needs none
+#   - the envelope is read as compose reads it, and one carrying the admin token is made 0600
 #   - an install with Docker stopped says so, registers the converge job, and the job mints the key later
 #   - install.sh and the converge job minting at the same time end with one key, the one the stack started with
+#   - a bundle another account can write is copied, and the converge job runs the copy
 #   - build-desktop-package.sh --rpm builds the .rpm on a host with no dpkg-deb, or fails
 #
 # No docker, no network, no root: docker, curl, id, chown and systemctl are stubs on a private PATH, and
@@ -60,6 +62,7 @@ token=0123456789abcdef0123456789abcdef
 signin() { # ENVELOPE_LINE SECRET_LINE -> 0 when `up` reached compose
   d="$(mktemp -d -p "${WORK}")"; stubs "${d}"; mkdir "${d}/etc"
   printf 'WARDYN_WARDYND_IMAGE=ghcr.io/example/wardynd@sha256:aa\n%s\n' "$1" > "${d}/etc/wardyn.env"
+  chmod 0644 "${d}/etc/wardyn.env"
   echo AGE-SECRET-KEY-1FAKE > "${d}/etc/age.key"
   if [ -n "$2" ]; then echo "$2" > "${d}/etc/secret.env"; chmod 0600 "${d}/etc/secret.env"; fi
   launch "${d}" "${d}/etc" up && grep -q ' up -d ' "${d}/docker.log"
@@ -73,9 +76,53 @@ for issuer in WARDYN_OIDC_ISSUER=https://idp.example/v2.0 'export WARDYN_OIDC_IS
   signin "${issuer}" "WARDYN_ADMIN_TOKEN=${token}" || fail "'${issuer}' with a real admin token was refused: $(last "${d}/out.log")"
 done
 if signin '# envelope' WARDYN_OIDC_ISSUER=https://idp.example/v2.0; then fail "an issuer from secret.env started with no admin token"; fi
+for secret in '' WARDYN_ADMIN_TOKEN=demo-admin-token; do
+  signin WARDYN_LOCAL_MODE=false "${secret}" || fail "local mode off with secret.env '${secret}' no longer starts: $(last "${d}/out.log")"
+  grep -q 'WARDYN_ADMIN_TOKEN is the published demo token' "${d}/out.log" || fail "local mode off with secret.env '${secret}' did not name the demo admin token"
+done
+for quiet in "WARDYN_LOCAL_MODE=false|WARDYN_ADMIN_TOKEN=${token}" 'WARDYN_LOCAL_MODE=true|'; do
+  signin "${quiet%%|*}" "${quiet#*|}" || fail "${quiet} did not start: $(last "${d}/out.log")"
+  if grep -q 'published demo token' "${d}/out.log"; then fail "${quiet} was warned about the demo admin token"; fi
+done
 signin WARDYN_LOCAL_MODE=true '' || fail "local mode now needs an admin token: $(last "${d}/out.log")"
 signin WARDYN_OIDC_ISSUER= '' || fail "an empty issuer now needs an admin token: $(last "${d}/out.log")"
 echo "test-desktop-install: sign-in refuses the demo admin token PASS"
+
+# ── the envelope reader ─────────────────────────────────────────────────────
+# member_mode LINES — which way the launcher reads WARDYN_USER_DESKTOP from an envelope of these lines, no secret.env.
+member_mode() {
+  if signin "$(printf '%b' "$1")" ''; then echo off; elif grep -q 'secret.env not found' "${d}/out.log"; then echo on; else echo "died: $(last "${d}/out.log")"; fi
+}
+# Read as compose reads it: nothing inside another key's quoted value is an assignment, whatever lines it spans, and
+# the last assignment wins.
+while IFS='|' read -r want lines; do
+  got="$(member_mode "${lines}")"
+  [ "${got}" = "${want}" ] || fail "envelope '${lines}' was read as '${got}', want ${want}"
+done <<'CASES'
+on|WARDYN_USER_DESKTOP=true\nBANNER="a\nWARDYN_USER_DESKTOP=false\n"
+on|WARDYN_USER_DESKTOP=true\nBANNER='a\nWARDYN_USER_DESKTOP=false\n' # end
+on|FOO="a\n#" WARDYN_USER_DESKTOP=true
+on|FOO="a\nsays \\"no\\"\nWARDYN_USER_DESKTOP=false"\nWARDYN_USER_DESKTOP=true
+off|BANNER="a\nWARDYN_USER_DESKTOP=true\n"
+on|BANNER="one line"\nWARDYN_USER_DESKTOP=true
+on|WARDYN_USER_DESKTOP=false\nWARDYN_USER_DESKTOP=true
+off|WARDYN_USER_DESKTOP=true\nWARDYN_USER_DESKTOP=false
+off|WARDYN_USER_DESKTOP_X=true
+off|EXAMPLE=1 # set WARDYN_USER_DESKTOP later
+on|\tWARDYN_USER_DESKTOP\t=\ttrue\t
+on|export WARDYN_USER_DESKTOP: true
+on|WARDYN_USER_DESKTOP=true\r\nEXAMPLE=1\r
+CASES
+got="$(member_mode "WARDYN_USER_DESKTOP='\ntrue'")"
+case "${got}" in *"opens a quoted WARDYN_USER_DESKTOP value"*) ;; *) fail "a single quote left open by WARDYN_USER_DESKTOP was read as '${got}'" ;; esac
+if signin "$(printf 'WARDYN_USER_DESKTOP=true\nWARDYN_ADMIN_TOKEN=demo-admin-token\nNOTE="\nWARDYN_ADMIN_TOKEN=%s"' "${token}")" '# no token'; then fail "member mode took its admin token from inside another key's quoted value"; fi
+# The envelope ships readable by every account; one the launcher takes the admin token from does not stay so.
+signin "$(printf 'WARDYN_USER_DESKTOP=true\nWARDYN_ADMIN_TOKEN=%s' "${token}")" '# no token' || fail "an admin token in the envelope was refused: $(last "${d}/out.log")"
+[ -z "$(find "${d}/etc/wardyn.env" -perm -004)" ] || fail "an envelope carrying the admin token stayed readable by every account"
+grep -q 'carries WARDYN_ADMIN_TOKEN' "${d}/out.log" || fail "the launcher did not say that the envelope's admin token was readable"
+signin WARDYN_USER_DESKTOP=true "WARDYN_ADMIN_TOKEN=${token}" || fail "a token in secret.env was refused: $(last "${d}/out.log")"
+[ -n "$(find "${d}/etc/wardyn.env" -perm -004)" ] || fail "an envelope with no admin token in use lost its 0644 mode"
+echo "test-desktop-install: the envelope is read as compose reads it PASS"
 
 # ── a first install with Docker stopped is finished by the converge job ─────
 enrol() { # DIR — install.sh, its system paths under DIR
@@ -85,7 +132,7 @@ enrol() { # DIR — install.sh, its system paths under DIR
 scratch_install() { # DIR — a copy of install.sh and what it needs, its system paths under DIR
   stubs "$1"
   mkdir -p "$1/deploy/desktop" "$1/scripts/lib" "$1/etc/systemd/system" "$1/etc/logrotate.d" "$1/var/log"
-  cp "${DESK}"/wardyn* "$1/deploy/desktop/"; cp "${ROOT}/scripts/lib/common.sh" "$1/scripts/lib/"
+  cp "${DESK}"/wardyn* "${DESK}"/docker-compose*.yaml "$1/deploy/desktop/"; cp -R "${DESK}/../compose" "$1/deploy/"; cp "${ROOT}/scripts/lib/common.sh" "$1/scripts/lib/"
   sed -e "s#/etc/#$1/etc/#g" -e "s#/var/log/#$1/var/log/#g" "${DESK}/install.sh" > "$1/deploy/desktop/install.sh"
   if grep -nE "(^|[^a-zA-Z0-9./_-])/(etc|var)/" "$1/deploy/desktop/install.sh"; then fail "the scratch copy of install.sh still names a system path"; fi
 }
@@ -119,6 +166,27 @@ for cause in stopped no-image; do
   { [ -s "${managed}/age.key" ] && [ ! -e "${managed}/age.key.pending" ]; } || fail "install.sh run again left no key, or its pending marker"
 done
 echo "test-desktop-install: enrolment with Docker stopped PASS"
+
+# ── root's converge job never runs files another account can write ──────────
+# This scratch bundle belongs to the account running the test, as a home checkout does to its owner.
+d="${WORK}/home-checkout"; scratch_install "${d}"; unit="${d}/etc/systemd/system/wardyn.service"; copy="${d}/etc/wardyn/bundle"
+enrol "${d}" || fail "install.sh from a home checkout failed: $(last "${d}/out.log" 3)"
+grep -qx "ExecStart=${copy}/deploy/desktop/wardyn-desktop.sh up" "${unit}" || fail "the converge job from a home checkout runs $(grep '^ExecStart=' "${unit}")"
+printf 'WARDYN_LOCAL_MODE=true\n' > "${d}/etc/wardyn/wardyn.env"
+DESK="${copy}/deploy/desktop" launch "${d}" "${d}/etc/wardyn" up || fail "the copied launcher does not start the stack: $(last "${d}/out.log" 3)"
+grep -q -- "-f ${copy}/deploy/desktop/docker-compose.yaml .* up -d " "${d}/docker.log" || fail "the copied launcher used another compose file: $(grep ' up -d ' "${d}/docker.log")"
+echo '# updated' >> "${d}/deploy/desktop/wardyn-desktop.sh"
+if grep -q '^# updated' "${copy}/deploy/desktop/wardyn-desktop.sh"; then fail "an edit to the checkout reached the files root runs"; fi
+enrol "${d}" || fail "install.sh run again from a home checkout failed: $(last "${d}/out.log" 3)"
+grep -q '^# updated' "${copy}/deploy/desktop/wardyn-desktop.sh" || fail "install.sh run again did not update the copy"
+STUB_ROOT=1 PATH="${d}/bin:${PATH}" bash "${d}/deploy/desktop/install.sh" --uninstall > "${d}/out.log" 2>&1 || fail "uninstall failed: $(last "${d}/out.log" 3)"
+{ [ ! -e "${copy}" ] && [ -s "${d}/etc/wardyn/age.key" ]; } || fail "uninstall left the copy, or removed the key"
+# A bundle that is root's alone (find reports nothing) is run where it is.
+d="${WORK}/root-bundle"; scratch_install "${d}"; printf '#!/bin/sh\n' > "${d}/bin/find"; chmod +x "${d}/bin/find"
+enrol "${d}" || fail "install.sh from a root-owned bundle failed: $(last "${d}/out.log" 3)"
+grep -qx "ExecStart=${d}/deploy/desktop/wardyn-desktop.sh up" "${d}/etc/systemd/system/wardyn.service" || fail "a root-owned bundle was not registered in place"
+[ ! -e "${d}/etc/wardyn/bundle" ] || fail "a root-owned bundle was copied"
+echo "test-desktop-install: the converge job runs root-owned files PASS"
 
 # ── install.sh and the converge job mint at the same time ───────────────────
 # Both find no key and both get one. The first to save it wins, and the other uses that one.

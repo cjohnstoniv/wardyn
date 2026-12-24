@@ -389,18 +389,16 @@ done < <(grep -h -v '^[[:space:]]*#' ./deploy/images/*/Dockerfile 2>/dev/null \
 
 # ── the desktop enrolment image says out loud that it floats ────────────────
 #
-# The setup-path section below exempts `ghcr.io/cjohnstoniv/*` because those
-# refs are pinned by the RELEASE TAG the run resolved. That reasoning does NOT
-# carry to deploy/desktop/install.sh, whose default enrolment image is the
-# CONTINUOUS `:latest` publish-image.yml pushes after CI passes on main and
-# signs by digest, which nothing in that lane verifies — and it runs AS ROOT to mint the device's age identity
-# (F113/F184). Hard-failing on the default itself would need a release digest,
-# which is a network value this gate cannot resolve; what IS checkable offline is
-# that the installer still tells the person running it.
+# deploy/desktop/install.sh runs an image AS ROOT to mint the device's age identity. Its default is
+# this tree's release tag, whose signature nothing in that lane checks (F113/F184). Requiring a digest there
+# would need a network value this gate cannot resolve; what IS checkable offline is
+# that the installer still tells the person running it, and that the default is not :latest.
 DESKTOP_INSTALL=./deploy/desktop/install.sh
 if [ -f "$DESKTOP_INSTALL" ]; then
   grep -qF 'is a MUTABLE tag, not a digest' "$DESKTOP_INSTALL" \
-    || { echo "FAIL: $DESKTOP_INSTALL no longer warns that a non-digest WARDYN_INSTALL_IMAGE floats. Its default is the continuous :latest, whose signature nothing in that lane verifies, run AS ROOT to mint the device's age identity, and no pin gate can catch a \`docker run\` in a shell script — the warning is the only control there is (F113/F184)." >&2; fail=1; }
+    || { echo "FAIL: $DESKTOP_INSTALL no longer warns that a non-digest WARDYN_INSTALL_IMAGE floats. It runs AS ROOT, with a signature nothing in that lane verifies, to mint the device's age identity, and no pin gate can catch a \`docker run\` in a shell script — the warning is the only control there is (F113/F184)." >&2; fail=1; }
+  ! grep -nE 'wardynd:latest' "$DESKTOP_INSTALL" ./deploy/desktop/wardyn-desktop.sh ./scripts/lib/common.sh \
+    || { echo "FAIL: the desktop tier names wardynd:latest, which main moves several times a day; use WARDYN_RELEASE_WARDYND_IMAGE." >&2; fail=1; }
 fi
 
 if ((fail)); then

@@ -879,7 +879,7 @@ grep -q 'compose.* down' "${md}/docker.log" || fail "down on a member-mode insta
 echo "test-desktop-profile: member mode refuses the demo admin token PASS"
 
 # The wardynd pin is read in every line form compose accepts: the launcher's
-# exported value beats the env-file, so a form it missed ran :latest instead.
+# exported value beats the env-file, so a form it missed would run the fallback instead.
 for line in 'export WARDYN_WARDYND_IMAGE=ghcr.io/example/wardynd@sha256:bb' 'WARDYN_WARDYND_IMAGE = ghcr.io/example/wardynd@sha256:bb' \
             'WARDYN_WARDYND_IMAGE: ghcr.io/example/wardynd@sha256:bb' 'WARDYN_WARDYND_IMAGE="ghcr.io/example/wardynd@sha256:bb"'; do
   md="$(mktemp -d -p "${F185_TMP}")"; mkdir -p "${md}/bin"
@@ -913,9 +913,15 @@ grep -q ' up -d .*image=ghcr.io/example/wardynd@sha256:bb$' "${PIN_DIR}/docker.l
 pin_run "${mention}" down || fail "down died on an inline comment naming WARDYN_WARDYND_IMAGE: $(tail -1 "${PIN_DIR}/out.log")"
 grep -q 'compose.* down' "${PIN_DIR}/docker.log" || fail "down with an inline comment naming WARDYN_WARDYND_IMAGE never called compose down"
 # A pin line the reader cannot parse is still refused, never read as absent.
-if pin_run 'WARDYN_WARDYND_IMAGE ghcr.io/example/wardynd@sha256:bb' up; then fail "an unparseable WARDYN_WARDYND_IMAGE line fell back to :latest"; fi
+if pin_run 'WARDYN_WARDYND_IMAGE ghcr.io/example/wardynd@sha256:bb' up; then fail "an unparseable WARDYN_WARDYND_IMAGE line fell back to the release image"; fi
 grep -q 'names WARDYN_WARDYND_IMAGE but is not of the form' "${PIN_DIR}/out.log" \
   || fail "an unparseable WARDYN_WARDYND_IMAGE line was refused without naming the line: $(tail -1 "${PIN_DIR}/out.log")"
+# With no pin the device runs the release this launcher shipped with, and says so; never :latest.
+release_image="ghcr.io/cjohnstoniv/wardynd:$(sed -n 's/^const Version = "\(.*\)"$/\1/p' "${REPO_ROOT}/internal/version/version.go")"
+pin_run '# no pin' up || fail "up died on an envelope with no wardynd pin: $(tail -1 "${PIN_DIR}/out.log")"
+grep -q " up -d .*image=${release_image}\$" "${PIN_DIR}/docker.log" \
+  || fail "an envelope with no pin did not run ${release_image}: $(grep ' up -d ' "${PIN_DIR}/docker.log" | tail -1)"
+grep -q 'pins no WARDYN_WARDYND_IMAGE' "${PIN_DIR}/out.log" || fail "an envelope with no wardynd pin was not reported"
 echo "test-desktop-profile: wardynd image pin line forms PASS"
 
 # ── #2163: a plain uninstall that cannot stop the stack says so ──────────────
@@ -966,22 +972,18 @@ echo "test-desktop-profile: install path refusal PASS"
 
 # ── F113/F184: the enrolment image is disclosed where it is decided ─────────
 #
-# install.sh's default WARDYN_INSTALL_IMAGE is the CONTINUOUS :latest tag
-# publish-image.yml pushes after CI passes on main and signs by digest, but
-# nothing in this lane verifies that signature, and it runs AS ROOT to mint the
-# device's age identity. The envelope pins
-# WARDYN_WARDYND_IMAGE by digest, so a reader of DESKTOP.md would reasonably
-# assume the whole lane is pinned. scripts/check-image-pins.sh pins the console
-# warning; this pins the doc.
+# install.sh's default WARDYN_INSTALL_IMAGE is this release's tag, whose
+# signature nothing in this lane verifies, and it runs AS ROOT to mint the
+# device's age identity. The envelope pins WARDYN_WARDYND_IMAGE by digest, so a
+# reader of DESKTOP.md would reasonably assume the whole lane is pinned.
+# scripts/check-image-pins.sh pins the console warning; this pins the doc.
 DESKTOP_MD="${REPO_ROOT}/docs/DESKTOP.md"
 grep -q 'WARDYN_INSTALL_IMAGE' "${DESKTOP_MD}" \
   || fail "docs/DESKTOP.md never names WARDYN_INSTALL_IMAGE — the one override that pins the enrolment image is undiscoverable from the tier's own doc (F113/F184)"
-grep -q 'wardynd:latest' "${DESKTOP_MD}" \
-  || fail "docs/DESKTOP.md does not state that the enrolment default is the :latest tag (F113/F184)"
 grep -qi 'nothing in this lane verifies that signature' "${DESKTOP_MD}" \
-  || fail "docs/DESKTOP.md does not say that nothing in this lane verifies the continuous image's signature — the envelope pins a digest, so a reader assumes the whole lane is verified (F113/F184)"
+  || fail "docs/DESKTOP.md does not say that nothing in this lane verifies the enrolment image's signature — the envelope pins a digest, so a reader assumes the whole lane is verified (F113/F184)"
 grep -qi 'echo ".*nothing in this lane verifies that signature' "${DESK_DIR}/install.sh" \
-  || fail "deploy/desktop/install.sh does not tell the console that nothing in this lane verifies the continuous image's signature (F113/F184)"
+  || fail "deploy/desktop/install.sh does not tell the console that nothing in this lane verifies the enrolment image's signature (F113/F184)"
 grep -qF 'is a MUTABLE tag, not a digest' "${DESK_DIR}/install.sh" \
   || fail "deploy/desktop/install.sh no longer warns at the console when the enrolment ref floats — the person who needs that is the one RUNNING it, not the one reading the source (F113/F184)"
 echo "test-desktop-profile: enrolment-image disclosure PASS"

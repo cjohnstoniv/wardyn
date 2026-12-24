@@ -164,32 +164,40 @@ if [ -f "${SECRET_FILE}" ]; then
   set +a
 fi
 
-# member_env_get FILE KEY prints KEY's envelope value as this check reads it: the last line `[export ]KEY<sep>VALUE`,
+# member_env_get FILE KEY prints KEY's envelope value as compose reads it: the last assignment `[export ]KEY<sep>VALUE`,
 # <sep> being `=` or `:` with optional spaces around it, a UTF-8 BOM and a CR line end ignored. A quoted value is what
-# its quotes hold; an unquoted one loses its surrounding spaces and a trailing ` # comment`. A non-comment line that
-# names KEY before any `=`, `:` or `#` (after any indent, a no-break space included, or `export`) in any other form
-# dies naming its line number (never its value), so a
-# line this reader cannot parse never reads as unset. KEY named later on another variable's line (its value or an
-# inline comment) is that variable's, as compose reads it, and is skipped. Compose expands `$` in an unquoted or double-quoted value (and `\` escapes inside double
-# quotes), so such a value is refused too, naming its line: the check must see what compose sees. A single-quoted
-# value is literal. A quote left open on its line is refused, as compose would read on into the next lines.
+# its quotes hold; an unquoted one loses its surrounding spaces and a trailing ` # comment`. Another key's quoted value
+# may span lines: nothing inside it is an assignment, and what follows its closing quote is read as a new line. A
+# non-comment line that names KEY before any `=`, `:` or `#` (after any indent, a no-break space included, or `export`)
+# in any other form dies naming its line number (never its value), so a line this reader cannot parse never reads as
+# unset. KEY named later on another variable's line (its value or an inline comment) is that variable's, and is skipped.
+# Compose expands `$` in an unquoted or double-quoted value (and `\` escapes inside double quotes), so such a value is
+# refused too, naming its line: the check must see what compose sees. A single-quoted value is literal. A quote KEY
+# leaves open on its line is refused.
 # Every envelope read in this launcher uses it. Assign its output on a line of its own: inside a test, its refusal
 # would not stop the launcher.
 member_env_get() {
-  local bom line v found="" n=0 vn=0
+  local bom line v found="" n=0 vn=0 quote="" opens="^[^=:]*[=:][[:space:]]*([\"'])(.*)$"
   bom="$(printf '\357\273\277')"
   [ -f "$1" ] || return 0
   while IFS= read -r line || [ -n "${line}" ]; do
     n=$((n + 1))
     if [ "${n}" -eq 1 ]; then line="${line#"${bom}"}"; fi
     line="${line%$'\r'}"
-    case "${line}" in *"$2"*) ;; *) continue ;; esac
-    if [[ ${line} =~ ^[[:space:]]*# ]]; then continue; fi
-    if [[ ${line} =~ ^[[:space:]]*(export[[:space:]]+)?$2[[:space:]]*[=:](.*)$ ]]; then
-      v="${BASH_REMATCH[2]}" found=1 vn="${n}"
-    elif [[ ${line} =~ ^([^=:#]*[^A-Za-z0-9_=:#])?$2([^A-Za-z0-9_]|$) ]]; then
-      die "wardyn-desktop.sh: line ${n} of $1 names $2 but is not of the form $2=value (or $2: value, optionally after export). Rewrite that line so this launcher can read it, then re-run."
-    fi
+    while :; do
+      if [ -n "${quote}" ]; then
+        member_env_close "${quote}" "${line}" || break
+        quote="" line="${AFTER_QUOTE}"
+      fi
+      if [[ ${line} =~ ^[[:space:]]*# ]]; then break; fi
+      if [[ ${line} =~ ^[[:space:]]*(export[[:space:]]+)?$2[[:space:]]*[=:](.*)$ ]]; then
+        v="${BASH_REMATCH[2]}" found=1 vn="${n}"
+      elif [[ ${line} =~ ^([^=:#]*[^A-Za-z0-9_=:#])?$2([^A-Za-z0-9_]|$) ]]; then
+        die "wardyn-desktop.sh: line ${n} of $1 names $2 but is not of the form $2=value (or $2: value, optionally after export). Rewrite that line so this launcher can read it, then re-run."
+      fi
+      [[ ${line} =~ ${opens} ]] || break
+      quote="${BASH_REMATCH[1]}" line="${BASH_REMATCH[2]}"
+    done
   done <"$1"
   [ -n "${found}" ] || return 0
   v="${v#"${v%%[![:space:]]*}"}"
@@ -203,6 +211,11 @@ member_env_get() {
   esac
   printf '%s' "${v}"
 }
+# member_env_close QUOTE TEXT sets AFTER_QUOTE to what follows the first QUOTE in TEXT that no `\` escapes, or fails.
+member_env_close() {
+  local LC_ALL=C closed="^([^\\$1]|\\\\.)*$1(.*)\$"
+  [[ $2 =~ ${closed} ]] && AFTER_QUOTE="${BASH_REMATCH[2]}"
+}
 member_env_unclosed() { # FILE KEY LINE
   die "wardyn-desktop.sh: line $3 of $1 opens a quoted $2 value that does not close on that line; compose would read on into the next lines. Close the quote on the same line, then re-run."
 }
@@ -215,31 +228,16 @@ member_byte_len() {
   printf '%s' "${#1}"
 }
 
-# Read the image pins FROM THE ENVELOPE.
-#
-# This used to be `export WARDYN_WARDYND_IMAGE="${WARDYN_WARDYND_IMAGE:-...:latest}"`,
-# which silently defeated the whole point of pinning: compose prefers the SHELL
-# environment over --env-file, and wardyn.env is never sourced into this shell
-# (only secret.env is, above). So the launcher's own `:latest` won over whatever
-# digest the org shipped, on a 300s timer, while the org believed the fleet was
-# pinned. Proven:
-#
-#     env-file only            -> image: ghcr.io/cjohnstoniv/wardynd@sha256:...
-#     shell var also exported  -> image: ghcr.io/cjohnstoniv/wardynd:latest
-#
-# `publish-image.yml` pushes wardynd:latest after CI passes on main, so that
-# default had managed laptops tracking tip-of-main, unreleased, several times a
-# day.
-#
-# member_env_get, not env_get: the exported value beats the env-file, so each
-# read must accept every line form compose does (`export KEY=`, `KEY = v`,
-# `KEY: v`, quotes), or a pin in one of them reads as absent and :latest wins.
-# It returns empty with exit 0 when the key is absent, so the fallback is
-# explicit: without it the var would be set-but-empty and compose would fall
-# back to wardyn/wardynd:local, which --no-build cannot build and no laptop can
-# pull.
+# Read the image pins FROM THE ENVELOPE, in every line form compose accepts: an
+# exported value beats the env-file, so a pin this shell misread as absent would
+# lose to the fallback. With no pin the device runs the release this launcher
+# shipped with, not :latest, which main moves several times a day.
 WARDYN_WARDYND_IMAGE="$(member_env_get "${ENV_FILE}" WARDYN_WARDYND_IMAGE)"
-export WARDYN_WARDYND_IMAGE="${WARDYN_WARDYND_IMAGE:-ghcr.io/cjohnstoniv/wardynd:latest}"
+if [ -z "${WARDYN_WARDYND_IMAGE}" ]; then
+  WARDYN_WARDYND_IMAGE="${WARDYN_RELEASE_WARDYND_IMAGE}"
+  warn "${ENV_FILE} pins no WARDYN_WARDYND_IMAGE; running this launcher's own release, ${WARDYN_WARDYND_IMAGE}. Pin a digest there (docs/DESKTOP.md 'Upgrade, rollback, uninstall')."
+fi
+export WARDYN_WARDYND_IMAGE
 # Same for the egress sidecar, which deploy/desktop/ set NOWHERE: the base
 # compose file then handed wardynd `wardyn/wardyn-proxy:local`, a ref no laptop
 # can resolve, so EVERY run's proxy sidecar was unresolvable. CI never caught it
@@ -325,6 +323,11 @@ require_admin_token() {
     token="${WARDYN_ADMIN_TOKEN}"
   else
     token="$(member_env_get "${ENV_FILE}" WARDYN_ADMIN_TOKEN)"
+    # The envelope ships 0644. While it is where the token comes from, no other account may read it.
+    if [ -n "${token}" ] && [ -n "$(find -L "${ENV_FILE}" \( -perm -040 -o -perm -004 \))" ]; then
+      warn "${ENV_FILE} carries WARDYN_ADMIN_TOKEN and other accounts on this device could read it. Setting it to 0600; ship the token in ${SECRET_FILE} and replace it."
+      chmod 0600 "${ENV_FILE}"
+    fi
   fi
   if [ -z "${token}" ] || [ "${token}" = "demo-admin-token" ] || [ "$(member_byte_len "${token}")" -lt 32 ]; then
     die "wardyn-desktop.sh: $1 needs WARDYN_ADMIN_TOKEN in ${SECRET_FILE}: at least 32 bytes and not the published demo token, or every local account can act as an administrator. Have MDM ship it (docs/DESKTOP.md 'The MDM file table'), then re-run."
@@ -358,6 +361,16 @@ else
   ISSUER="$(member_env_get "${ENV_FILE}" WARDYN_OIDC_ISSUER)"
 fi
 [ -z "${ISSUER}" ] || require_admin_token "sign-in (WARDYN_OIDC_ISSUER)"
+
+# Local mode off with neither: the admin token is the only way in, and the published one still starts.
+LOCAL="${WARDYN_LOCAL_MODE-$(member_env_get "${ENV_FILE}" WARDYN_LOCAL_MODE 2>/dev/null || true)}"
+TOKEN="${WARDYN_ADMIN_TOKEN-$(member_env_get "${ENV_FILE}" WARDYN_ADMIN_TOKEN 2>/dev/null || true)}"
+case "$(printf '%s' "${LOCAL}" | tr '[:upper:]' '[:lower:]'):${TOKEN}" in
+  1:*|true:*|yes:*|on:*) ;;
+  *:|*:demo-admin-token)
+    warn "WARDYN_LOCAL_MODE is not on and WARDYN_ADMIN_TOKEN is the published demo token, so every local account can act as an administrator. Set WARDYN_ADMIN_TOKEN in ${SECRET_FILE} to 32 or more random bytes." ;;
+esac
+unset LOCAL TOKEN
 
 # --pull missing, not --pull always: `always` makes every 300s tick a registry
 # round-trip, so an offline laptop dies here under `set -euo pipefail` and the
