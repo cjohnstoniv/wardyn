@@ -74,6 +74,8 @@ type fakeKV struct {
 	// after the other (on the next page when a page holds one).
 	hideVersions map[string]bool
 	listTwice    bool
+	// spoilPage, when set, edits a list page that starts at item skip and returns the status it is answered with.
+	spoilPage func(skip int, page map[string]any) int
 	// served, when set, rewrites the answer to a read of a secret's version.
 	served func(m map[string]any)
 	// loseSetReplies is how many of the next Set Secret calls store the
@@ -533,7 +535,11 @@ func (f *fakeKV) page(w http.ResponseWriter, r *http.Request, items []map[string
 		}
 		out["nextLink"] = fmt.Sprintf("%s%s?api-version=%s&maxresults=%d&$skiptoken=%d", host, r.URL.Path, apiVersion, size, end)
 	}
-	kvReply(w, 200, out)
+	status := 200
+	if f.spoilPage != nil {
+		status = f.spoilPage(skip, out)
+	}
+	kvReply(w, status, out)
 }
 
 // liveVersions returns name's enabled version count and total, or -1, -1.
