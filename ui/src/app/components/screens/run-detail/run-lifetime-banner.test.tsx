@@ -130,7 +130,7 @@ describe("RunLifetimeBanner — lost (reboot)", () => {
   it("a failed Extend stays under the banner, not in a toast", async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     setRunEndAndWaitMock.mockRejectedValueOnce(new Error("no answer"));
-    renderBanner(detail({ lost_reason: "reboot" }));
+    renderBanner(detail({ lost_reason: "reboot", ends_at: new Date(NOW + 3600_000).toISOString() }));
     await user.click(screen.getByRole("button", { name: "Extend" }));
     expect(await screen.findByTestId("run-lifetime-failure")).toHaveTextContent("Couldn't extend this run: no answer");
     expect(toastErrorMock).not.toHaveBeenCalled();
@@ -151,7 +151,7 @@ describe("RunLifetimeBanner — lost (reboot)", () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     let resolveExtend!: () => void;
     setRunEndAndWaitMock.mockReturnValue(new Promise((r) => { resolveExtend = () => r({ id: "run-1", ends_at: null, wait_budget_sec: 0, capped: [] }); }));
-    const run = detail({ lost_reason: "reboot" });
+    const run = detail({ lost_reason: "reboot", ends_at: new Date(NOW + 3600_000).toISOString() });
     renderBanner(run);
     await user.click(screen.getByRole("button", { name: "Extend" }));
     // Still mid-flight (the promise above hasn't resolved) — Revive must
@@ -166,7 +166,7 @@ describe("RunLifetimeBanner — lost (reboot)", () => {
 // A node restart on Kubernetes leaves nothing to revive; a run lost to an outage there is kept and can be.
 describe("RunLifetimeBanner — lost on k8s (F18)", () => {
   it("lost to an outage offers Revive and Extend, and never says the node restarted", () => {
-    renderBanner(detail({ lost_reason: "outage", runner_target: "k8s" }));
+    renderBanner(detail({ lost_reason: "outage", runner_target: "k8s", ends_at: new Date(NOW + 3600_000).toISOString() }));
     expect(screen.getByText(/unreachable for over an hour/)).toBeInTheDocument();
     expect(screen.queryByText(/The node it ran on restarted/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Revive" })).toBeInTheDocument();
@@ -195,11 +195,22 @@ describe("RunLifetimeBanner — lost (outage): F5, one sentence, no contradictio
   });
 
   it("still offers Revive/Extend/End run", () => {
-    const run = detail({ lost_reason: "outage" });
+    const run = detail({ lost_reason: "outage", ends_at: new Date(NOW + 3600_000).toISOString() });
     renderBanner(run);
     expect(screen.getByRole("button", { name: "Revive" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Extend" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "End run" })).toBeInTheDocument();
+  });
+
+  // Extending "no end" would set an end a day from now, and the files would go with it.
+  it.each([
+    { lost_reason: "outage" },
+    { lost_reason: "outage", runner_target: "k8s" },
+    { lost_reason: "reboot" },
+  ] as const)("a run with no end offers no Extend: %o", (o) => {
+    renderBanner(detail(o));
+    expect(screen.getByRole("button", { name: "Revive" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Extend" })).not.toBeInTheDocument();
   });
 });
 

@@ -146,6 +146,8 @@ export function RunLifetimeBanner({
     }
   };
 
+  // A run with no end has nothing to extend: an end of now plus a day would shorten its life.
+  const canExtend = !!run.ends_at;
   const extend = async (ms: number) => {
     setAction("extend");
     setFailure(null);
@@ -271,9 +273,11 @@ export function RunLifetimeBanner({
                       {action === "revive" ? RL.REVIVING : RL.REVIVE}
                     </Button>
                   )}
-                  <Button size="sm" variant="outline" onClick={() => void extend(24 * 60 * 60 * 1000)} disabled={busy}>
-                    {RL.ENDS_EXTEND}
-                  </Button>
+                  {canExtend && (
+                    <Button size="sm" variant="outline" onClick={() => void extend(24 * 60 * 60 * 1000)} disabled={busy}>
+                      {RL.ENDS_EXTEND}
+                    </Button>
+                  )}
                 </>
               )}
               <Button size="sm" variant="outline" onClick={() => setConfirmEnd(true)} disabled={busy}>
@@ -313,9 +317,11 @@ export function RunLifetimeBanner({
                   <Button size="sm" onClick={() => void revive()} disabled={busy}>
                     {action === "revive" ? RL.REVIVING : RL.REVIVE}
                   </Button>
-                  <Button size="sm" variant="outline" onClick={() => void extend(24 * 60 * 60 * 1000)} disabled={busy}>
-                    {RL.ENDS_EXTEND}
-                  </Button>
+                  {canExtend && (
+                    <Button size="sm" variant="outline" onClick={() => void extend(24 * 60 * 60 * 1000)} disabled={busy}>
+                      {RL.ENDS_EXTEND}
+                    </Button>
+                  )}
                 </>
               )}
               <Button size="sm" variant="outline" onClick={() => setConfirmEnd(true)} disabled={busy}>
