@@ -64,11 +64,18 @@ const envStaleCredentialMax = "WARDYN_PROXY_STALE_CREDENTIAL_MAX"
 
 // staleCredentialMax is the last-good bound past a lease: lastGoodGrace, or envStaleCredentialMax when shorter.
 func staleCredentialMax() time.Duration {
-	d, err := time.ParseDuration(os.Getenv(envStaleCredentialMax))
-	if err != nil || d < 0 || d > lastGoodGrace {
-		return lastGoodGrace
-	}
+	d, _ := ParseStaleCredentialMax(os.Getenv(envStaleCredentialMax))
 	return d
+}
+
+// ParseStaleCredentialMax is the bound a WARDYN_PROXY_STALE_CREDENTIAL_MAX value gives. ok is false when the value is
+// set but not used as written (unparseable, negative or longer than lastGoodGrace), so wardynd can say so at boot.
+func ParseStaleCredentialMax(v string) (bound time.Duration, ok bool) {
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 || d > lastGoodGrace {
+		return lastGoodGrace, v == ""
+	}
+	return d, true
 }
 
 // lastGoodRetry paces re-resolves during last-good serving, so an outage is asked once per interval, not once per request.

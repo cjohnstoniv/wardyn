@@ -871,6 +871,7 @@ func finalizeBootFlags(f *bootFlags) {
 	exitOnBadCheckpointInterval(f)
 	exitOnRequireHybridInFIPS(f)
 	exitOnBadPortRule(f)
+	warnBadStaleCredentialMax(os.Getenv("WARDYN_PROXY_STALE_CREDENTIAL_MAX"))
 	exitOnBadDesktopSignins(f)
 	exitOnBadBrowserLockdown(f)
 	exitOnBadStartAfterReadback(f)
