@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/federation"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -749,5 +750,5 @@ func writeRunnerFile(path string, f runnerFile) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return writeAtomic(path, 0o600, func(w io.Writer) error { _, err := w.Write(append(raw, '\n')); return err })
+	return atomicfile.Write(path, append(raw, '\n'), 0o600)
 }

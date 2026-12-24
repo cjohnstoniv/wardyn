@@ -17,6 +17,8 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 )
 
 // The strings that mark a file in the agent's home as Wardyn's placeholder, never a person's own
@@ -434,11 +436,10 @@ func (m MacScrub) rewrite(home *os.Root, rel string, drop func(section []string)
 	if err == nil {
 		err = f.Chmod(fi.Mode().Perm())
 	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = home.Rename(tmp, rel)
+	if err != nil {
+		_ = f.Close()
+	} else {
+		err = atomicfile.Commit(f, func() error { return home.Rename(tmp, rel) })
 	}
 	if err != nil {
 		_ = home.Remove(tmp)

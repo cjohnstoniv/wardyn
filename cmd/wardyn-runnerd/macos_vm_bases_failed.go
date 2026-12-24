@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 	"github.com/cjohnstoniv/wardyn/internal/vm/guestagent"
 )
 
@@ -141,22 +142,5 @@ func (m *macOSVMs) keepDerivedFailure(name string, f derivedFailure) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(m.layout.Root, derivedFailedFile+".*")
-	if err != nil {
-		return err
-	}
-	_, werr := tmp.Write(b)
-	if cerr := tmp.Close(); werr == nil {
-		werr = cerr
-	}
-	if werr == nil {
-		werr = os.Chmod(tmp.Name(), 0o600)
-	}
-	if werr == nil {
-		werr = os.Rename(tmp.Name(), filepath.Join(m.layout.Root, derivedFailedFile))
-	}
-	if werr != nil {
-		_ = os.Remove(tmp.Name())
-	}
-	return werr
+	return atomicfile.Write(filepath.Join(m.layout.Root, derivedFailedFile), b, 0o600)
 }

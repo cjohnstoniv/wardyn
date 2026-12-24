@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 )
 
 // initFilesRecord, in OutDir (root's, on the guest's disk), names the files the last Init on this disk wrote.
@@ -58,12 +60,7 @@ func (s *Server) scrubLastInit(in Init) error {
 		next.Files = append(next.Files, f.Path)
 	}
 	b, _ = json.Marshal(next)
-	tmp := rec + ".tmp"
-	_ = os.Remove(tmp)
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, rec)
+	return atomicfile.Write(rec, b, 0o600)
 }
 
 // removeRecordedFile removes one recorded file. It never follows a link: it walks from / through directory

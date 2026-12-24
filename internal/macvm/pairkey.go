@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 	"github.com/cjohnstoniv/wardyn/internal/vm/guestagent"
 )
 
@@ -40,23 +41,7 @@ func readPairKey(dir string) ([]byte, error) {
 
 // writePairKey writes key into dir at 0600, through a temp file and a rename.
 func writePairKey(dir string, key []byte) error {
-	tmp, err := os.CreateTemp(dir, "."+PairKeyFile+".*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(key); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), filepath.Join(dir, PairKeyFile))
+	return atomicfile.Write(filepath.Join(dir, PairKeyFile), key, 0o600)
 }
 
 // copyPairKey gives dst (a run's or a staging copy's clone of src) src's key, the one its guest disk holds.

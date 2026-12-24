@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 )
 
 // runRecordingCmd downloads a run's terminal recording. It lives under the
@@ -94,7 +96,7 @@ func runRecordingCmd(client clientFn) *cobra.Command {
 // finalizePartFile finishes a temporary sibling file that already exists on
 // disk (its writer/encoder is already fully closed by the caller): if err is
 // non-nil, partPath is removed and err is returned unchanged; otherwise
-// partPath is renamed to path (atomic on the same directory), and a rename
+// partPath is synced and renamed to path (atomic on the same directory), and a
 // failure also removes partPath. Every caller ends up with a WHOLE file at
 // path or none at all — never a truncated one a downstream reader (a cast
 // player, a support ticket) can't tell from a complete one. Shared by `run
@@ -104,9 +106,12 @@ func finalizePartFile(partPath, path string, err error) error {
 		os.Remove(partPath)
 		return err
 	}
-	if err := os.Rename(partPath, path); err != nil {
-		os.Remove(partPath)
-		return err
+	f, err := os.OpenFile(partPath, os.O_RDWR, 0)
+	if err == nil {
+		err = atomicfile.Commit(f, func() error { return os.Rename(partPath, path) })
 	}
-	return nil
+	if err != nil {
+		os.Remove(partPath)
+	}
+	return err
 }

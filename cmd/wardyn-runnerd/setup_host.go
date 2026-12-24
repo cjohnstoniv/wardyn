@@ -22,6 +22,7 @@ import (
 	"time"
 
 	runnerunits "github.com/cjohnstoniv/wardyn/deploy/runner"
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 	"github.com/cjohnstoniv/wardyn/internal/doctor"
 )
 
@@ -217,7 +218,7 @@ func (h setupHost) installBinary(dst string) error {
 			return fmt.Errorf("keep the previous %s: %w", dst, err)
 		}
 	}
-	if err := writeAtomic(dst, 0o755, func(w io.Writer) error { _, err := io.Copy(w, src); return err }); err != nil {
+	if err := atomicfile.WriteFrom(dst, 0o755, func(w io.Writer) error { _, err := io.Copy(w, src); return err }); err != nil {
 		return fmt.Errorf("install %s: %w", dst, err)
 	}
 	return nil
@@ -249,7 +250,7 @@ func (h setupHost) installHelpers(dst string) error {
 		if err != nil {
 			return err
 		}
-		err = writeAtomic(to, 0o755, func(w io.Writer) error { _, err := io.Copy(w, f); return err })
+		err = atomicfile.WriteFrom(to, 0o755, func(w io.Writer) error { _, err := io.Copy(w, f); return err })
 		_ = f.Close()
 		if err != nil {
 			return fmt.Errorf("install %s: %w", to, err)
@@ -283,30 +284,9 @@ func keepPrevious(dst, newExe string) error {
 	tmp := prev + ".tmp"
 	_ = os.Remove(tmp)
 	if err := os.Link(dst, tmp); err != nil {
-		return writeAtomic(prev, 0o755, func(w io.Writer) error { _, err := w.Write(old); return err })
+		return atomicfile.Write(prev, old, 0o755)
 	}
 	return os.Rename(tmp, prev)
-}
-
-// writeAtomic writes a sibling temporary file, syncs it and renames it over path, so a reader never sees half
-// of it, and a power loss after the rename does not leave an installed binary or unit truncated.
-func writeAtomic(path string, mode os.FileMode, write func(io.Writer) error) (err error) {
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			_ = os.Remove(f.Name())
-		}
-	}()
-	if err = errors.Join(write(f), f.Chmod(mode), f.Sync()); err != nil {
-		return errors.Join(err, f.Close())
-	}
-	if err = f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
 }
 
 // plainShellWord is what needs no quoting in a shell or in systemd's EnvironmentFile; every setting a Linux
@@ -395,7 +375,7 @@ func (h setupHost) startService(ctx context.Context, plan setupPlan, out io.Writ
 	if err := os.MkdirAll(filepath.Dir(p.unitFile), 0o755); err != nil {
 		return err
 	}
-	if err := writeAtomic(p.unitFile, 0o644, func(w io.Writer) error { _, err := io.WriteString(w, renderSystemdUnit(p)); return err }); err != nil {
+	if err := atomicfile.Write(p.unitFile, []byte(renderSystemdUnit(p)), 0o644); err != nil {
 		return err
 	}
 	if err := p.dropLegacyEnv(); err != nil {
@@ -597,7 +577,7 @@ func (h setupHost) startLaunchAgent(ctx context.Context, plan setupPlan, out io.
 	if err := writeRunnerFile(p.configFile(), plan.runnerFile()); err != nil {
 		return err
 	}
-	if err := writeAtomic(p.plistFile, 0o644, func(w io.Writer) error { _, err := io.WriteString(w, renderLaunchAgent(plan)); return err }); err != nil {
+	if err := atomicfile.Write(p.plistFile, []byte(renderLaunchAgent(plan)), 0o644); err != nil {
 		return err
 	}
 	// An environment file an earlier --no-service wrote is stale once a LaunchAgent exists: delete the

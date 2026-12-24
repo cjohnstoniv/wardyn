@@ -27,6 +27,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 )
 
 const (
@@ -102,10 +104,10 @@ func OpenInspectionCA(ctx context.Context, dir string) (*InspectionCA, error) {
 		return nil, err
 	}
 	// The key first: the certificate is what says the CA is made.
-	if err := writeFileAtomic(filepath.Join(dir, inspectionCAKey), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+	if err := atomicfile.Write(filepath.Join(dir, inspectionCAKey), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
 		return nil, err
 	}
-	if err := writeFileAtomic(filepath.Join(dir, inspectionCACert), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil {
+	if err := atomicfile.Write(filepath.Join(dir, inspectionCACert), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil {
 		return nil, err
 	}
 	return readInspectionCA(dir)

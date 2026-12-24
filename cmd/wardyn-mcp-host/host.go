@@ -23,6 +23,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 )
 
 const (
@@ -121,10 +123,16 @@ func writeCAFiles(dir, caPEM string, bundles []string, stderr io.Writer) error {
 
 func writeFileAtomic(path string, b []byte) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if _, err = f.Write(b); err != nil {
+		_ = f.Close()
+	} else {
+		err = atomicfile.Commit(f, func() error { return os.Rename(tmp, path) })
+	}
+	if err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("write %s: %w", path, err)
 	}
