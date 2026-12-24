@@ -176,7 +176,7 @@ Three more the tier inherits rather than introduces:
 
 - The invariant the whole profile turns on is: **`isOperator(ctx)` is false for the developer's every request.**
 - `WARDYN_USER_DESKTOP` adds no middleware — the admin/member split in `internal/api` already does the enforcement.
-- It makes the assumption *checkable*, refusing to boot when local mode is on or OIDC is unconfigured, either of which would silently make the developer an admin again. It does not refuse `WARDYN_ALLOW_OIDC_NO_OPERATOR_LIST`: with that override and neither `WARDYN_OIDC_ROLE_MAP` nor `WARDYN_OIDC_OPERATOR_EMAILS`, every signed-in person, the developer included, derives the admin role, so leave it unset in member mode.
+- It makes the assumption *checkable*, refusing to boot when local mode is on, OIDC is unconfigured, nothing separates admins from users (no `WARDYN_OIDC_ROLE_MAP`, `WARDYN_OIDC_OPERATOR_EMAILS` or stored role mapping, `WARDYN_ALLOW_OIDC_NO_OPERATOR_LIST` or not), or `WARDYN_ADMIN_TOKEN` is the published demo token. Each would silently make the developer an admin again. It holds however the stack is started.
 - See `validateMemberModePosture` ([`cmd/wardynd/boot_posture.go`](../cmd/wardynd/boot_posture.go)).
 
 **What the developer can still do.**

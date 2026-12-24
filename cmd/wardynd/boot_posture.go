@@ -31,7 +31,7 @@ import (
 // it serves anything. Carved out of main.go by seam (file-size gate), not by
 // behaviour: every function here is byte-identical to its previous home.
 
-// validateMemberModePosture enforces WARDYN_USER_DESKTOP's two preconditions.
+// validateMemberModePosture enforces WARDYN_USER_DESKTOP's four preconditions.
 //
 // Member mode is an ASSERTION about topology, not a new authorization tier: it
 // claims the human driving this daemon is a member and the operator authority
@@ -48,11 +48,17 @@ import (
 //  2. OIDC must be configured. Without an issuer there is no identity to derive
 //     a role from, so isOperator returns true for every caller (no session role
 //     to demote) and "member mode" would describe nobody.
+//  3. Some sign-in must derive less than admin. everyoneAdmin is the state
+//     only WARDYN_ALLOW_OIDC_NO_OPERATOR_LIST lets boot reach: no operator
+//     allowlist and no role map, so deriveRole answers admin for everyone.
+//  4. The admin token must not be the published demo one, which the person at
+//     the keyboard can read. An empty token authenticates nobody and is fine;
+//     a short one only warns (warnMemberModeShortToken).
 //
 // O2 (owner decision, 2026-08-23): real OIDC only. There is deliberately no
 // "MDM asserts the identity" variant profile — a second identity path would be
 // a second place a role can be forged, for a deployment shape 0.6 does not have.
-func validateMemberModePosture(memberMode, localMode, oidcConfigured bool) error {
+func validateMemberModePosture(memberMode, localMode, oidcConfigured, everyoneAdmin bool, adminToken string) error {
 	if !memberMode {
 		return nil
 	}
@@ -67,6 +73,14 @@ func validateMemberModePosture(memberMode, localMode, oidcConfigured bool) error
 			"with no signed-in identity there is no role to derive, so every caller is an admin; " +
 			"configure WARDYN_OIDC_ISSUER (plus WARDYN_OIDC_ROLE_MAP or WARDYN_OIDC_OPERATOR_EMAILS " +
 			"so the developer derives the member role) or unset WARDYN_USER_DESKTOP")
+	}
+	if everyoneAdmin {
+		return errors.New("refusing to start: WARDYN_USER_DESKTOP is set with WARDYN_ALLOW_OIDC_NO_OPERATOR_LIST and no role map — " +
+			"every person who signs in is an admin; set WARDYN_OIDC_ROLE_MAP or WARDYN_OIDC_OPERATOR_EMAILS, or unset WARDYN_USER_DESKTOP")
+	}
+	if strings.TrimSpace(adminToken) == demoAdminToken {
+		return errors.New("refusing to start: WARDYN_USER_DESKTOP is set but WARDYN_ADMIN_TOKEN is the published demo token — " +
+			"anyone on this computer can act as an admin with it; set a secret token (e.g. `openssl rand -hex 32`) or unset WARDYN_USER_DESKTOP")
 	}
 	return nil
 }

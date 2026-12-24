@@ -676,16 +676,19 @@ func TestValidateUISandboxConfig(t *testing.T) {
 	}
 }
 
-// TestValidateMemberModePosture pins WARDYN_USER_DESKTOP's two preconditions
+// TestValidateMemberModePosture pins WARDYN_USER_DESKTOP's preconditions
 // (W-MEMB M1). Member mode asserts a topology — the human at the keyboard is a
 // MEMBER, the operator authority is elsewhere — and the whole value of the flag
 // is that boot REFUSES when the assertion is false. Local mode makes the
 // loopback developer an admin; no OIDC means there is no identity to derive a
-// member role from. Either one silently inverts the posture, so both fail closed.
+// member role from; no operator list and no role map makes everyone an admin; the
+// published demo token is an admin credential anyone can read. Each fails closed.
 func TestValidateMemberModePosture(t *testing.T) {
 	for _, tt := range []struct {
 		name                                  string
 		memberMode, localMode, oidcConfigured bool
+		everyoneAdmin                         bool
+		adminToken                            string
 		wantErr                               bool
 	}{
 		{name: "off: nothing asserted, nothing checked", localMode: true},
@@ -694,9 +697,14 @@ func TestValidateMemberModePosture(t *testing.T) {
 		{name: "on with local mode", memberMode: true, localMode: true, oidcConfigured: true, wantErr: true},
 		{name: "on without oidc", memberMode: true, wantErr: true},
 		{name: "on with both wrong", memberMode: true, localMode: true, wantErr: true},
+		{name: "on with every sign-in an admin", memberMode: true, oidcConfigured: true, everyoneAdmin: true, wantErr: true},
+		{name: "off with every sign-in an admin", oidcConfigured: true, everyoneAdmin: true},
+		{name: "on with the demo token", memberMode: true, oidcConfigured: true, adminToken: " " + demoAdminToken + "\n", wantErr: true},
+		{name: "off with the demo token", oidcConfigured: true, adminToken: demoAdminToken},
+		{name: "on with a short token: warns, boots", memberMode: true, oidcConfigured: true, adminToken: "short"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validateMemberModePosture(tt.memberMode, tt.localMode, tt.oidcConfigured)
+			err := validateMemberModePosture(tt.memberMode, tt.localMode, tt.oidcConfigured, tt.everyoneAdmin, tt.adminToken)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("validateMemberModePosture(member=%v, local=%v, oidc=%v) error = %v, want error: %v",
 					tt.memberMode, tt.localMode, tt.oidcConfigured, err, tt.wantErr)
