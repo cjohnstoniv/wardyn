@@ -75,7 +75,7 @@ echo 'const Version = "0.0.0"' > "${repo}/internal/version/version.go"
 cat > "${WORK}/bin/docker" <<'EOS'
 #!/bin/sh
 case "$*" in
-  *" config") echo "name: compose" ;;
+  *" config") echo "name: compose"; echo "${WARDYN_NS-nothing}" > "${HOME}/compose-ns" ;;
   *"--filter "*) ;;
   "network ls "*) printf 'n1,wardyn-internal\nn2,job-b-internal\nn3,job-c-internal\n' ;;
   "volume ls "*) printf 'wardyn-recordings\njob-b-recordings\njob-c-recordings\n' ;;
@@ -87,6 +87,8 @@ out="$(manifest)" || fail "env-file: reset-all --dry-run failed: ${out}"
 grep -q 'docker network job-b-internal ' <<<"${out}" || fail "env-file: reset-all does not use the WARDYN_NS of .env: ${out}"
 grep -q 'job-b-recordings' <<<"${out}" || fail "env-file: reset-all does not name the .env stack's recordings volume: ${out}"
 if grep -q 'wardyn-internal' <<<"${out}"; then fail "env-file: reset-all names the default stack: ${out}"; fi
+# Given to compose by name, so an .env that changes later cannot point the removal at another stack.
+[ "$(cat "${WORK}/home-env/compose-ns")" = job-b ] || fail "env-file: compose was left to read WARDYN_NS itself"
 out="$(manifest WARDYN_NS=job-c)" || fail "env-file: reset-all --dry-run failed: ${out}"
 grep -q 'docker network job-c-internal ' <<<"${out}" || fail "env-file: .env won over the environment: ${out}"
 
