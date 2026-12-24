@@ -171,18 +171,30 @@ echo "test-desktop-install: enrolment with Docker stopped PASS"
 
 # ── root's converge job never runs files another account can write ──────────
 # This scratch bundle belongs to the account running the test, as a home checkout does to its owner.
-d="${WORK}/home-checkout"; scratch_install "${d}"; unit="${d}/etc/systemd/system/wardyn.service"; copy="${d}/etc/wardyn/bundle"
+d="${WORK}/home-checkout"; scratch_install "${d}"; unit="${d}/etc/systemd/system/wardyn.service"; copies="${d}/etc/wardyn/bundle"
 enrol "${d}" || fail "install.sh from a home checkout failed: $(last "${d}/out.log" 3)"
-grep -qx "ExecStart=${copy}/deploy/desktop/wardyn-desktop.sh up" "${unit}" || fail "the converge job from a home checkout runs $(grep '^ExecStart=' "${unit}")"
+registered() { sed -n 's#^ExecStart=\(.*\)/deploy/desktop/wardyn-desktop.sh up$#\1#p' "${unit}"; }
+copy="$(registered)"
+[ "${copy%/*}" = "${copies}" ] || fail "the converge job from a home checkout runs $(grep '^ExecStart=' "${unit}")"
 printf 'WARDYN_LOCAL_MODE=true\n' > "${d}/etc/wardyn/wardyn.env"
 DESK="${copy}/deploy/desktop" launch "${d}" "${d}/etc/wardyn" up || fail "the copied launcher does not start the stack: $(last "${d}/out.log" 3)"
 grep -q -- "-f ${copy}/deploy/desktop/docker-compose.yaml .* up -d " "${d}/docker.log" || fail "the copied launcher used another compose file: $(grep ' up -d ' "${d}/docker.log")"
 echo '# updated' >> "${d}/deploy/desktop/wardyn-desktop.sh"
+# Stopped at any step before the job is registered again, the job still runs the whole copy it had.
+for step in cp chown chmod sed mv; do
+  real="$(command -v "${step}")"; cp "${d}/bin/chown" "${d}/chown.stub"
+  printf '#!/usr/bin/env bash\ncase "$*" in *wardyn/bundle/*|*wardyn.service.new*|*__WARDYN_DESKTOP_SH__*) kill -9 "$PPID"; exit 1 ;; esac\nexec "%s" "$@"\n' "${real}" > "${d}/bin/${step}"; chmod +x "${d}/bin/${step}"
+  if { enrol "${d}"; } 2>/dev/null; then fail "install.sh was not stopped at ${step}"; fi
+  if [ "${step}" = chown ]; then cp "${d}/chown.stub" "${d}/bin/chown"; else rm "${d}/bin/${step}"; fi
+  { [ "$(registered)" = "${copy}" ] && [ -x "${copy}/deploy/desktop/wardyn-desktop.sh" ] && [ -e "${copy}/scripts/lib/common.sh" ]; } || fail "a run stopped at ${step} left the converge job with: $(registered)"
+done
 if grep -q '^# updated' "${copy}/deploy/desktop/wardyn-desktop.sh"; then fail "an edit to the checkout reached the files root runs"; fi
 enrol "${d}" || fail "install.sh run again from a home checkout failed: $(last "${d}/out.log" 3)"
+copy="$(registered)"
+[ "$(echo "${copies}"/*)" = "${copy}" ] || fail "copies are left beside the registered one: $(echo "${copies}"/*)"
 grep -q '^# updated' "${copy}/deploy/desktop/wardyn-desktop.sh" || fail "install.sh run again did not update the copy"
 STUB_ROOT=1 PATH="${d}/bin:${PATH}" bash "${d}/deploy/desktop/install.sh" --uninstall > "${d}/out.log" 2>&1 || fail "uninstall failed: $(last "${d}/out.log" 3)"
-{ [ ! -e "${copy}" ] && [ -s "${d}/etc/wardyn/age.key" ]; } || fail "uninstall left the copy, or removed the key"
+{ [ ! -e "${copies}" ] && [ -s "${d}/etc/wardyn/age.key" ]; } || fail "uninstall left the copy, or removed the key"
 # A bundle that is root's alone (find reports nothing) is run where it is.
 d="${WORK}/root-bundle"; scratch_install "${d}"; printf '#!/bin/sh\n' > "${d}/bin/find"; chmod +x "${d}/bin/find"
 enrol "${d}" || fail "install.sh from a root-owned bundle failed: $(last "${d}/out.log" 3)"

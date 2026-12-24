@@ -15,7 +15,7 @@
 #   3. Registers the periodic converge job with the platform init system,
 #      pointed at wardyn-desktop.sh where this bundle is (a pkg/deb payload), or,
 #      when another account can write to it there (a checkout in a home
-#      directory), at a root-owned copy in /etc/wardyn/bundle. Moving or
+#      directory), at a root-owned copy under /etc/wardyn/bundle. Moving or
 #      updating the bundle afterward needs a re-run of this step.
 #
 #        macOS   com.wardyn.daemon.plist -> launchd (RunAtLoad + StartInterval)
@@ -91,7 +91,7 @@ MANAGED_DIR="/etc/wardyn"
 AGE_FILE="${MANAGED_DIR}/age.key"
 # Holds the image an unfinished mint used; wardyn-desktop.sh retries the mint while it is there.
 MINT_PENDING="${MANAGED_DIR}/age.key.pending"
-BUNDLE_COPY="${MANAGED_DIR}/bundle"  # what the converge job runs when the bundle itself is not root's alone
+BUNDLE_COPIES="${MANAGED_DIR}/bundle"  # holds what the converge job runs when the bundle itself is not root's alone
 
 # ── uninstall ──────────────────────────────────────────────────────────────
 # Plain uninstall KEEPS /etc/wardyn/age.key and the Postgres volume, matching
@@ -161,7 +161,7 @@ if [ "${MODE}" = "uninstall" ]; then
       echo "  The converge job is already unregistered, so nothing will update it." >&2
       exit 1
     fi
-    rm -rf "${BUNDLE_COPY}"
+    rm -rf "${BUNDLE_COPIES}"
     echo "==> Kept ${MANAGED_DIR} (age.key + the MDM envelope) and the Postgres volume."
     echo "    Re-running install.sh recovers this device. Use --purge to destroy them."
   fi
@@ -250,15 +250,16 @@ bundle_is_roots() { # DIR
   done
 }
 if ! bundle_is_roots "${REPO_ROOT}"; then
+  # Each run makes a new copy. The one the job runs now stays until the job is registered with the new one.
+  mkdir -p -m 0755 "${BUNDLE_COPIES}"
+  BUNDLE_COPY="$(mktemp -d "${BUNDLE_COPIES}/XXXXXXXX")"
   echo "==> Another account can write to ${REPO_ROOT}, so the converge job runs a root-owned copy, ${BUNDLE_COPY}. Re-run install.sh after you update this one."
-  rm -rf "${BUNDLE_COPY}.new"
-  mkdir -m 0755 "${BUNDLE_COPY}.new" "${BUNDLE_COPY}.new/deploy" "${BUNDLE_COPY}.new/scripts"
-  cp -RLp "${REPO_ROOT}/deploy/desktop" "${REPO_ROOT}/deploy/compose" "${BUNDLE_COPY}.new/deploy/"
-  cp -RLp "${REPO_ROOT}/scripts/lib" "${BUNDLE_COPY}.new/scripts/"
-  chown -R 0:0 "${BUNDLE_COPY}.new"
-  chmod -R go-w "${BUNDLE_COPY}.new"
-  rm -rf "${BUNDLE_COPY}"
-  mv "${BUNDLE_COPY}.new" "${BUNDLE_COPY}"
+  chmod 0755 "${BUNDLE_COPY}"
+  mkdir -m 0755 "${BUNDLE_COPY}/deploy" "${BUNDLE_COPY}/scripts"
+  cp -RLp "${REPO_ROOT}/deploy/desktop" "${REPO_ROOT}/deploy/compose" "${BUNDLE_COPY}/deploy/"
+  cp -RLp "${REPO_ROOT}/scripts/lib" "${BUNDLE_COPY}/scripts/"
+  chown -R 0:0 "${BUNDLE_COPY}"
+  chmod -R go-w "${BUNDLE_COPY}"
   WARDYN_DESKTOP_SH="${BUNDLE_COPY}/deploy/desktop/wardyn-desktop.sh"
 fi
 
@@ -321,12 +322,13 @@ if [ -f "${AGE_FILE}" ] && [ -s "${AGE_FILE}" ]; then MINTED=1; rm -f "${MINT_PE
 
 if [ "${OS}" = "Darwin" ]; then
   echo "==> Registering ${PLIST_DEST}"
-  sed "s#__WARDYN_DESKTOP_SH__#${WARDYN_DESKTOP_SH}#" "${PLIST_TEMPLATE}" > "${PLIST_DEST}"
-  chmod 0644 "${PLIST_DEST}"
+  sed "s#__WARDYN_DESKTOP_SH__#${WARDYN_DESKTOP_SH}#" "${PLIST_TEMPLATE}" > "${PLIST_DEST}.new"
+  chmod 0644 "${PLIST_DEST}.new"
   # root:wheel is macOS-only — Debian and Ubuntu have no `wheel` group, so this
   # is a HARD FAILURE under `set -euo pipefail` rather than a cosmetic
   # difference. It is why this whole block is platform-branched.
-  chown root:wheel "${PLIST_DEST}"
+  chown root:wheel "${PLIST_DEST}.new"
+  mv -f "${PLIST_DEST}.new" "${PLIST_DEST}"  # whole, so an interrupted run leaves the job as it was
 
   # Idempotent (re)load: bootout is a no-op (ignore its failure) if not
   # currently loaded — same "safe to run twice" posture as the rest of this
@@ -336,10 +338,11 @@ if [ "${OS}" = "Darwin" ]; then
   echo "==> com.wardyn.daemon loaded"
 else
   echo "==> Registering ${UNIT_DEST} + ${TIMER_DEST}"
-  sed "s#__WARDYN_DESKTOP_SH__#${WARDYN_DESKTOP_SH}#" "${UNIT_TEMPLATE}" > "${UNIT_DEST}"
+  sed "s#__WARDYN_DESKTOP_SH__#${WARDYN_DESKTOP_SH}#" "${UNIT_TEMPLATE}" > "${UNIT_DEST}.new"
   cp "${TIMER_TEMPLATE}" "${TIMER_DEST}"
-  chmod 0644 "${UNIT_DEST}" "${TIMER_DEST}"
-  chown root:root "${UNIT_DEST}" "${TIMER_DEST}"
+  chmod 0644 "${UNIT_DEST}.new" "${TIMER_DEST}"
+  chown root:root "${UNIT_DEST}.new" "${TIMER_DEST}"
+  mv -f "${UNIT_DEST}.new" "${UNIT_DEST}"  # whole, so an interrupted run leaves the job as it was
 
   systemctl daemon-reload
   # Enable the TIMER, not the service: the service is a oneshot the timer
@@ -348,6 +351,11 @@ else
   systemctl enable --now wardyn.timer
   echo "==> wardyn.timer enabled (next converge: systemctl list-timers wardyn.timer)"
 fi
+
+# The job is registered with WARDYN_DESKTOP_SH now, so every other copy is left over.
+for old in "${BUNDLE_COPIES}"/*; do
+  [ "${old}/deploy/desktop/wardyn-desktop.sh" -ef "${WARDYN_DESKTOP_SH}" ] || rm -rf "${old}"
+done
 
 if [ "${MINTED}" != 1 ]; then
   echo "install.sh: enrolment is INCOMPLETE — ${AGE_FILE} holds no key yet, for the reason above." >&2
