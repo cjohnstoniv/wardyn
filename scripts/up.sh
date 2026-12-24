@@ -40,6 +40,8 @@ ENV_EXAMPLE="${REPO_ROOT}/deploy/compose/.env.example"
 . "${REPO_ROOT}/scripts/lib/common.sh"
 # shellcheck source=scripts/lib/runner-limits.sh
 . "${REPO_ROOT}/scripts/lib/runner-limits.sh"
+# shellcheck source=scripts/lib/host-daemon.sh
+. "${REPO_ROOT}/scripts/lib/host-daemon.sh"
 # reset / reset-all machinery — split into its own sourced sibling to keep
 # this file under the file-size gate (scripts/check-file-size.sh); see
 # scripts/up-reset.sh for why it's safe to source before REPO_ROOT's other

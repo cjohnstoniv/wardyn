@@ -28,9 +28,12 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 FUNCS="${WORK}/up_functions.sh"
 sed '/^# ── dispatch/,$d' "${UP_SH}" > "${FUNCS}"
 
-# run_case NAME force_reset force_stop_host want_stop_host_called
+mkdir -p "${WORK}/fake-repo"
+
+# run_case NAME force_reset force_stop_host want_stop_host_called [command line of the pidfile's process]
 run_case() {
   local name="$1" force_reset="$2" force_stop_host="$3" want="$4"
+  local args="${5:-${WORK}/fake-repo/bin/wardynd}"
   local calllog="${WORK}/calls-${name}"
   : > "${calllog}"
 
@@ -45,6 +48,7 @@ run_case() {
     # Stub the effectful commands BEFORE sourcing: `make`/`docker` must never
     # really run; `kill -0` must report the fake PID as live without one.
     kill() { return 0; }
+    ps() { echo "${args}"; }
     make() { echo "make $*" >> "${calllog}"; }
     docker() { :; }
 
@@ -76,5 +80,6 @@ run_case() {
 
 run_case "force-reset-only-must-not-stop-host"       1 ""  0
 run_case "force-reset-plus-force-stop-host-does-stop" 1 "1" 1
+run_case "stale-pidfile-naming-another-command-is-no-daemon" 1 "1" 0 "sleep 300"
 
 echo "PASS scripts/test-reset-host-gate.sh"

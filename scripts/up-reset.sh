@@ -57,7 +57,7 @@ cmd_reset() {
   warn "This is irreversible. Plain \`make compose-down\` keeps them; use that if you only want to stop the stack."
   _capture_hint
   _host_pid="$(cat "${HOME}/.wardyn/host-wardynd.pid" 2>/dev/null || true)"
-  if [ -n "${_host_pid}" ] && kill -0 "${_host_pid}" 2>/dev/null; then
+  if host_wardynd_running "${REPO_ROOT}" "${_host_pid}"; then
     warn "Host-mode wardynd is running (PID ${_host_pid}) — the containerized wardynd this brings up needs its :8080."
     if _confirm_host_stop "Stop the host daemon first (make stop-host)?"; then
       make -C "${REPO_ROOT}" stop-host
@@ -119,7 +119,7 @@ cmd_reset_all() {
   # ── gather facts (read-only) ─────────────────────────────────────────
   _ra_host_pid=$(cat "${_ra_rundir}/host-wardynd.pid" 2>/dev/null || true)
   _ra_host_live=0
-  [ -n "${_ra_host_pid}" ] && kill -0 "${_ra_host_pid}" 2>/dev/null && _ra_host_live=1
+  host_wardynd_running "${REPO_ROOT}" "${_ra_host_pid}" && _ra_host_live=1
 
   _ra_proj=$(compose config 2>/dev/null | awk '/^name:/{print $2; exit}')
   [ -n "${_ra_proj}" ] || _ra_proj=compose
