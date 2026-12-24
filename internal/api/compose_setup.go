@@ -792,9 +792,24 @@ func (s *Server) setupWorkspaceIntegrationItems(ctx context.Context, owner strin
 			break
 		}
 		integ, ok := s.resolveIntegrationRef(ctx, owner, id)
-		items = append(items, integrationSetupItem(id, requiredBy[id], integ, ok, presentSecrets))
+		it := integrationSetupItem(id, requiredBy[id], integ, ok, presentSecrets)
+		if owner != "" && ok && !integ.Disabled && len(integ.Egress) > 0 {
+			it = providedIntegrationItem(it)
+		}
+		items = append(items, it)
 	}
 	return items
+}
+
+// providedIntegrationItem is it as a non-operator reads it: the hosts, the header and the secret are the
+// operator's, so the row says only whether the integration is ready.
+func providedIntegrationItem(it SetupItem) SetupItem {
+	it.Fix = nil
+	it.Detail = "Provided by your admin."
+	if it.Status != "satisfied" {
+		it.Detail = "Your admin has not finished setting up this integration, so no credential is presented."
+	}
+	return it
 }
 
 // integrationSetupItem states what a run will ACTUALLY get from one required
