@@ -37,10 +37,3 @@ host_wardynd_check() {
   [ -n "${HOST_WARDYND_CWD}" ] || return 2
   [ "$(cd "${HOST_WARDYND_CWD}" 2>/dev/null && pwd -P || true)" = "${_hw_root}" ] || return 4
 }
-
-# host_wardynd_running <repo-root> <pid>: true for this checkout's daemon, or one that may be it.
-host_wardynd_running() {
-  _hw_rc=0
-  host_wardynd_check "$1" "$2" || _hw_rc=$?
-  [ "${_hw_rc}" = 0 ] || [ "${_hw_rc}" = 2 ]
-}

@@ -14,6 +14,8 @@
 # stubbed, and asserts:
 #   - WARDYN_FORCE_RESET=1 alone, non-interactive: stop-host is NOT invoked.
 #   - WARDYN_FORCE_RESET=1 + WARDYN_FORCE_STOP_HOST=1: stop-host IS invoked.
+#   - another checkout's live daemon: reset and reset-all name its checkout and keep its pidfile and log, and
+#     reset-all removes nothing at all; a stale pidfile stops neither.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -81,5 +83,55 @@ run_case() {
 run_case "force-reset-only-must-not-stop-host"       1 ""  0
 run_case "force-reset-plus-force-stop-host-does-stop" 1 "1" 1
 run_case "stale-pidfile-naming-another-command-is-no-daemon" 1 "1" 0 "sleep 300"
+
+# run_other NAME CMD PIDFILE_COMMAND CWD want(named|refused|clean): cmd_reset or cmd_reset_all with the
+# pidfile's process running PIDFILE_COMMAND in CWD ("" = unreadable).
+run_other() {
+  local name="$1" cmd="$2" args="$3" cwd="$4" want="$5" rc=0
+  local calllog="${WORK}/calls-${name}" out="${WORK}/out-${name}" run="${WORK}/home-${name}/.wardyn"
+  : > "${calllog}"
+  mkdir -p "${run}"
+  echo 999999 > "${run}/host-wardynd.pid"
+  echo "its log" > "${run}/host-wardynd.log"
+  (
+    set -euo pipefail
+    HOME="${WORK}/home-${name}"
+    kill() { return 0; }
+    ps() { echo "${args}"; }
+    readlink() { [ -n "${cwd}" ] && echo "${cwd}"; }
+    lsof() { return 1; }
+    make() { echo "make $*" >> "${calllog}"; }
+    docker() { echo "docker $*" >> "${calllog}"; }
+    # shellcheck source=/dev/null
+    . "${FUNCS}"
+    cmd_up() { echo "cmd_up" >> "${calllog}"; }
+    REPO_ROOT="${WORK}/fake-repo"
+    export WARDYN_FORCE_RESET=1 WARDYN_FORCE_STOP_HOST=1
+    "${cmd}" < /dev/null
+  ) > "${out}" 2>&1 || rc=$?
+
+  if grep -q '^make ' "${calllog}"; then fail "${name}: stop-host was called: $(cat "${calllog}")"; fi
+  if [ "${want}" = clean ]; then
+    [ "${rc}" = 0 ] || fail "${name}: exit ${rc}: $(cat "${out}")"
+    [ ! -e "${run}/host-wardynd.pid" ] || fail "${name}: the stale pidfile was kept"
+    grep -q 'no live PID' "${out}" || fail "${name}: a stale pidfile counted as a daemon: $(cat "${out}")"
+  else
+    [ -e "${run}/host-wardynd.pid" ] && [ -e "${run}/host-wardynd.log" ] || fail "${name}: the live daemon's pidfile or log is gone"
+    [ -z "${cwd}" ] || grep -qF "another checkout (${cwd})" "${out}" || fail "${name}: the output does not say whose daemon it is: $(cat "${out}")"
+  fi
+  if [ "${want}" = refused ]; then
+    [ "${rc}" != 0 ] || fail "${name}: reset-all went on"
+    if grep -qE ' down | rm |^docker rmi' "${calllog}"; then fail "${name}: reset-all removed something: $(cat "${calllog}")"; fi
+  elif [ "${rc}" != 0 ]; then
+    fail "${name}: exit ${rc}: $(cat "${out}")"
+  fi
+  echo "ok  ${name}"
+}
+
+mkdir -p "${WORK}/other-repo"
+run_other "reset-names-another-checkouts-daemon"      cmd_reset     ./bin/wardynd "${WORK}/other-repo" named
+run_other "reset-all-refuses-another-checkouts-daemon" cmd_reset_all ./bin/wardynd "${WORK}/other-repo" refused
+run_other "reset-all-refuses-a-daemon-it-cannot-place" cmd_reset_all ./bin/wardynd "" refused
+run_other "reset-all-clears-a-stale-pidfile"          cmd_reset_all "sleep 300" "${WORK}/other-repo" clean
 
 echo "PASS scripts/test-reset-host-gate.sh"

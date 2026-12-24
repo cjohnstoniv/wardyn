@@ -57,7 +57,12 @@ cmd_reset() {
   warn "This is irreversible. Plain \`make compose-down\` keeps them; use that if you only want to stop the stack."
   _capture_hint
   _host_pid="$(cat "${HOME}/.wardyn/host-wardynd.pid" 2>/dev/null || true)"
-  if host_wardynd_running "${REPO_ROOT}" "${_host_pid}"; then
+  _host_rc=0
+  host_wardynd_check "${REPO_ROOT}" "${_host_pid}" || _host_rc=$?
+  if [ "${_host_rc}" = 4 ]; then
+    warn "The host-mode wardynd of another checkout (${HOST_WARDYND_CWD}) is running (PID ${_host_pid}); reset leaves it alone."
+    warn "The containerized wardynd this brings up needs its :8080: run \`make stop-host\` in that checkout first."
+  elif [ "${_host_rc}" = 0 ] || [ "${_host_rc}" = 2 ]; then
     warn "Host-mode wardynd is running (PID ${_host_pid}) — the containerized wardynd this brings up needs its :8080."
     if _confirm_host_stop "Stop the host daemon first (make stop-host)?"; then
       make -C "${REPO_ROOT}" stop-host
@@ -118,8 +123,13 @@ cmd_reset_all() {
 
   # ── gather facts (read-only) ─────────────────────────────────────────
   _ra_host_pid=$(cat "${_ra_rundir}/host-wardynd.pid" 2>/dev/null || true)
-  _ra_host_live=0
-  host_wardynd_running "${REPO_ROOT}" "${_ra_host_pid}" && _ra_host_live=1
+  _ra_host_live=0; _ra_host_keep=""; _ra_host_rc=0
+  host_wardynd_check "${REPO_ROOT}" "${_ra_host_pid}" || _ra_host_rc=$?
+  case "${_ra_host_rc}" in
+    0) _ra_host_live=1 ;;
+    2) _ra_host_keep="PID ${_ra_host_pid} looks like a host-mode wardynd, but its directory cannot be read" ;;
+    4) _ra_host_keep="PID ${_ra_host_pid} is the host-mode wardynd of another checkout (${HOST_WARDYND_CWD})" ;;
+  esac
 
   _ra_proj=$(compose config 2>/dev/null | awk '/^name:/{print $2; exit}')
   [ -n "${_ra_proj}" ] || _ra_proj=compose
@@ -220,6 +230,8 @@ cmd_reset_all() {
   log "reset-all — full undo of local Wardyn setup (daemon: ${DOCKER_HOST:-default socket}). Manifest:"
   if [ "${_ra_host_live}" = 1 ]; then
     _ra_mark 1 "host-mode wardynd (PID ${_ra_host_pid}, ~/.wardyn/host-wardynd.pid) — will be stopped"
+  elif [ -n "${_ra_host_keep}" ]; then
+    printf '  [keep]    %s — reset-all removes nothing while it runs\n' "${_ra_host_keep}"
   else
     _ra_mark 0 "host-mode wardynd (no live PID)"
   fi
@@ -260,6 +272,9 @@ cmd_reset_all() {
     log "Dry run — nothing was touched. After a real reset-all every line above reads [absent]."
     exit 0
   fi
+
+  # Its pidfile, log, staged creds and Postgres volume are the ones below, so nothing is removed under it.
+  [ -z "${_ra_host_keep}" ] || die "reset-all: ${_ra_host_keep}. Nothing was removed; stop it first (\`make stop-host\` in its own checkout), then run this again."
 
   # ── consent, then act on the facts above ─────────────────────────────
   warn "This removes everything marked [present]: all runs, the audit log, recordings, and staged Claude creds."
