@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -155,6 +156,55 @@ func userDriveUniqueConflict(err error) error {
 	return ErrConflict
 }
 
+type userDriveSeenAtKey struct{}
+
+// WithUserDriveSeenAt returns a context under which UpsertUserDrive writes only while the drive's updated_at still
+// equals at, the version the caller read; the zero time means it read no row. Otherwise it returns ErrDriveStale.
+// Unset, the write is unconditional.
+func WithUserDriveSeenAt(ctx context.Context, at time.Time) context.Context {
+	return context.WithValue(ctx, userDriveSeenAtKey{}, at)
+}
+
+type userDriveSeenGrantsKey struct{}
+
+// WithUserDriveSeenGrants returns a context under which UpsertUserDrive writes only while the drive still has as many
+// allocations as the caller counted: all of them, and those to a portal. Otherwise it returns ErrDriveAllocated. It is for
+// a confirmed move, which refuseIfAllocated does not guard: the person confirmed that number, and the audit row records it.
+func WithUserDriveSeenGrants(ctx context.Context, all, portals int) context.Context {
+	return context.WithValue(ctx, userDriveSeenGrantsKey{}, [2]int{all, portals})
+}
+
+// refuseRecountedDriveWrite holds the write to WithUserDriveSeenGrants. It runs under the drive's row lock, which an
+// allocation's insert waits for, so none can be added between this count and the write.
+func refuseRecountedDriveWrite(ctx context.Context, q rowQuerier, id uuid.UUID) error {
+	seen, ok := ctx.Value(userDriveSeenGrantsKey{}).([2]int)
+	if !ok {
+		return nil
+	}
+	var now [2]int
+	if err := q.QueryRow(ctx, `SELECT COUNT(*), COUNT(*) FILTER (WHERE subject_type = '`+string(types.DriveSubjectPortal)+`')
+		FROM user_drive_grants WHERE drive_id = $1`, id).Scan(&now[0], &now[1]); err != nil {
+		return fmt.Errorf("store: count drive allocations: %w", err)
+	}
+	if now != seen {
+		return ErrDriveAllocated
+	}
+	return nil
+}
+
+// refuseStaleDriveWrite locks the drive's row and holds the write to WithUserDriveSeenAt.
+func refuseStaleDriveWrite(ctx context.Context, q rowQuerier, id uuid.UUID) error {
+	var now time.Time // stays zero when there is no row
+	err := q.QueryRow(ctx, `SELECT updated_at FROM user_drives WHERE id = $1 FOR UPDATE`, id).Scan(&now)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("store: lock user drive: %w", err)
+	}
+	if seen, ok := ctx.Value(userDriveSeenAtKey{}).(time.Time); ok && !now.Equal(seen) {
+		return ErrDriveStale
+	}
+	return nil
+}
+
 // UpsertUserDrive writes one drive keyed on ID: INSERT if absent, else UPDATE in place — renaming
 // is allowed while grants still point at it, since ON DELETE RESTRICT rules out delete-and-recreate
 // for an allocated drive. A rename changes the claim name only for a legacy drive whose claim name uses
@@ -204,8 +254,11 @@ func (s PG) UpsertUserDrive(ctx context.Context, d types.UserDrive, refuseIfAllo
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('user_drives:' || $1::text, 0))`, d.ID.String()); err != nil {
 		return types.UserDrive{}, fmt.Errorf("store: lock user drive id: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM user_drives WHERE id = $1 FOR UPDATE`, d.ID); err != nil {
-		return types.UserDrive{}, fmt.Errorf("store: lock user drive: %w", err)
+	if err := refuseStaleDriveWrite(ctx, tx, d.ID); err != nil {
+		return types.UserDrive{}, err
+	}
+	if err := refuseRecountedDriveWrite(ctx, tx, d.ID); err != nil {
+		return types.UserDrive{}, err
 	}
 	if err := refuseEditOfPortalDrive(ctx, tx, d); err != nil {
 		return types.UserDrive{}, err

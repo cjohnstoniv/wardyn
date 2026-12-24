@@ -6,17 +6,20 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/types"
 	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
@@ -171,10 +174,6 @@ func (f *fakeDriveServer) handler() http.HandlerFunc {
 				w.WriteHeader(http.StatusCreated)
 			}
 			f.grants[key] = g
-			// As the server: the write's answer names a portal's folder, a later read of the row does not.
-			if req.SubjectType == sdk.CapabilitySubjectType("portal") {
-				g.ObjectName = "wardyn-portal-" + req.DriveID.String() + "-" + req.Subject
-			}
 			_ = json.NewEncoder(w).Encode(g)
 
 		default:
@@ -336,8 +335,9 @@ func TestDriveApply_GetApplyRoundTripIsANoOp(t *testing.T) {
 // TestDriveApply_WarnsWhenALegacyDriveIsRecreated: a drive exported under the
 // legacy slug object naming that the server no longer holds (a restore after
 // `make reset`) is created again under the id naming, so `set` warns that its
-// homes will get new, empty objects (#2335). One the server still holds keeps
-// its scheme and draws no warning.
+// homes will get new, empty objects (#2335), and warns again when the same file is
+// applied again with nothing to write. One the server still holds keeps its
+// scheme and draws no warning.
 func TestDriveApply_WarnsWhenALegacyDriveIsRecreated(t *testing.T) {
 	fake := newFakeDriveServer()
 	kept := sdk.UserDrive{ID: uuid.New(), Name: "kept-legacy", Backend: sdk.DriveBackendDockerVolume,
@@ -355,16 +355,18 @@ func TestDriveApply_WarnsWhenALegacyDriveIsRecreated(t *testing.T) {
 	if err := os.WriteFile(path, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	root := rootCmd()
-	stderr := &strings.Builder{}
-	root.SetArgs([]string{"drive", "set", path, "--url", srv.URL, "--token", "tok"})
-	root.SetOut(&strings.Builder{})
-	root.SetErr(stderr)
-	if err := root.Execute(); err != nil {
-		t.Fatalf("drive set: %v", err)
-	}
-	if got := stderr.String(); !strings.Contains(got, `warning: drive "restored-legacy" (`+gone.ID.String()+`)`) || strings.Contains(got, "kept-legacy") {
-		t.Fatalf("stderr = %q; want one warning, naming the re-created legacy drive only", got)
+	for _, run := range []string{"first", "second"} {
+		root := rootCmd()
+		stderr := &strings.Builder{}
+		root.SetArgs([]string{"drive", "set", path, "--url", srv.URL, "--token", "tok"})
+		root.SetOut(&strings.Builder{})
+		root.SetErr(stderr)
+		if err := root.Execute(); err != nil {
+			t.Fatalf("%s drive set: %v", run, err)
+		}
+		if got := stderr.String(); !strings.Contains(got, `warning: drive "restored-legacy" (`+gone.ID.String()+`)`) || strings.Contains(got, "kept-legacy") {
+			t.Fatalf("%s run: stderr = %q; want one warning, naming the re-created legacy drive only", run, got)
+		}
 	}
 }
 
@@ -408,8 +410,8 @@ func TestDriveApply_RoundTripKeepsASubjectsSeveralDrives(t *testing.T) {
 	}
 }
 
-// A portal allocation's claim name is what a Kubernetes super admin provisions storage from, and the allocation's
-// write answers with it while a later read does not carry it, so `drive set` must print the name it was told.
+// A portal allocation's claim name is what a Kubernetes super admin provisions storage from, and a read of the drives
+// does not carry it, so `drive set` prints it, for an allocation it wrote and for one it left as it was.
 func TestDriveApply_PrintsAPortalAllocationsObjectName(t *testing.T) {
 	fake := newFakeDriveServer()
 	srv := httptest.NewServer(fake.handler())
@@ -423,19 +425,22 @@ func TestDriveApply_PrintsAPortalAllocationsObjectName(t *testing.T) {
 		break
 	}
 	portal := uuid.NewString()
-	out, err := runDriveApply(t, srv.URL, sdk.DrivesDocument{Grants: []sdk.UserDriveGrant{
-		{SubjectType: sdk.CapabilitySubjectType("portal"), Subject: portal, DriveID: driveID, Enabled: true},
-	}})
-	if err != nil {
-		t.Fatalf("set: %v", err)
-	}
-	var doc sdk.DrivesDocument
-	if err := json.Unmarshal([]byte(out), &doc); err != nil {
-		t.Fatal(err)
-	}
-	want := "wardyn-portal-" + driveID.String() + "-" + portal
-	if len(doc.Grants) != 1 || doc.Grants[0].ObjectName != want {
-		t.Errorf("drive set printed grants %+v, want one portal allocation with object_name %q", doc.Grants, want)
+	d := types.UserDrive{ID: driveID}
+	want := types.DrivePortalObjectName(d, types.DrivePortalHome(d, uuid.MustParse(portal)))
+	for _, run := range []string{"first", "second"} {
+		out, err := runDriveApply(t, srv.URL, sdk.DrivesDocument{Grants: []sdk.UserDriveGrant{
+			{SubjectType: sdk.CapabilitySubjectType("portal"), Subject: portal, DriveID: driveID, Enabled: true},
+		}})
+		if err != nil {
+			t.Fatalf("%s set: %v", run, err)
+		}
+		var doc sdk.DrivesDocument
+		if err := json.Unmarshal([]byte(out), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if len(doc.Grants) != 1 || doc.Grants[0].ObjectName != want {
+			t.Errorf("%s drive set printed grants %+v, want one portal allocation with object_name %q", run, doc.Grants, want)
+		}
 	}
 }
 
@@ -700,7 +705,7 @@ func TestDriveMemberDelete_HelpNamesWhatAMacKeeps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("drive member delete --help: %v", err)
 	}
-	for _, want := range []string{"Mac disk", "deferred", "record_only", "a Mac disk image may stay"} {
+	for _, want := range []string{"Mac disk", "deferred", "record_only", "a Mac disk image may stay", "everyone in the unit"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("help lacks %q:\n%s", want, out)
 		}
@@ -729,10 +734,19 @@ func TestDriveMemberDelete_DeletesAndPrintsWhatWent(t *testing.T) {
 
 // TestDriveMemberList_PrintsOwnersAndObjects reads GET /api/v1/drives/member.
 func TestDriveMemberList_PrintsOwnersAndObjects(t *testing.T) {
-	cs := newCmdServer(t, http.StatusOK, map[string]any{"total": 1, "drives": []map[string]any{{
-		"id": uuid.NewString(), "name": "Notes", "owner": "sub-alice", "backend": "docker_volume",
-		"object": "wardyn-drive-abc-d-123", "created_at": "2026-10-12T00:00:00Z", "deleting": false,
-	}}})
+	unit := uuid.NewString()
+	row := func(name string, team map[string]any) map[string]any {
+		r := map[string]any{"id": uuid.NewString(), "name": name, "owner": "sub-alice", "backend": "docker_volume",
+			"object": "wardyn-drive-abc-d-123", "created_at": "2026-10-12T00:00:00Z", "deleting": false}
+		maps.Copy(r, team)
+		return r
+	}
+	cs := newCmdServer(t, http.StatusOK, map[string]any{"total": 4, "drives": []map[string]any{
+		row("Notes", nil),
+		row("Named", map[string]any{"team": true, "team_unit_id": unit, "team_unit_name": "Research"}),
+		row("ByID", map[string]any{"team": true, "team_unit_id": unit}),
+		row("NoUnit", map[string]any{"team": true}),
+	}})
 	out, err := execCmdCapture(t, "--url", cs.URL, "drive", "member", "list")
 	if err != nil {
 		t.Fatalf("drive member list: %v", err)
@@ -742,5 +756,10 @@ func TestDriveMemberList_PrintsOwnersAndObjects(t *testing.T) {
 	}
 	if !strings.Contains(out, "sub-alice") || !strings.Contains(out, "wardyn-drive-abc-d-123") {
 		t.Errorf("output = %q", out)
+	}
+	for name, team := range map[string]string{"Notes": "-", "Named": "Research", "ByID": unit, "NoUnit": "(unit deleted)"} {
+		if !regexp.MustCompile(name + `\b.* ready +` + regexp.QuoteMeta(team) + `\n`).MatchString(out) {
+			t.Errorf("the TEAM column of %s is not %q:\n%s", name, team, out)
+		}
 	}
 }

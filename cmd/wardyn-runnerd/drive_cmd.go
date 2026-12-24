@@ -409,15 +409,6 @@ func (d *driveOpenDest) changed(s driveOpenSent, dir string) (n int) {
 	return n
 }
 
-// finishSent is finish after a write back that sent everything: a folder that changed after the send stays.
-func (d *driveOpenDest) finishSent(out io.Writer, s driveOpenSent) {
-	if n := d.changed(s, "."); n > 0 {
-		fmt.Fprintf(out, "The folder %s is kept: %s in it changed after it was sent and did not go back.\n", d.shown, driveOpenCount(n, "item", "items"))
-		return
-	}
-	d.finish(out)
-}
-
 // openDriveDest makes or checks the folder for the drive named name, and sets the copy's limits from the
 // room on this Mac. A symlink at either step, or a folder that holds anything, is refused.
 func (m *macOSVMs) openDriveDest(name string) (*driveOpenDest, error) {
@@ -740,7 +731,7 @@ func driveOpenWork(ctx context.Context, j driveOpenJob) (result string, err erro
 	var unsent int
 	var wrote string
 	if err == nil {
-		unsent, wrote, err = j.writeBack(c)
+		unsent, wrote, err = j.writeBack(c, sent)
 	}
 	if err == nil {
 		err = j.confirmWriteBack(&syncTried)
@@ -865,8 +856,9 @@ func driveOpenUnreadLines(lines []string) []string {
 // one stream that overwrites; files and folders it did not hold go in another that never overwrites (tar
 // -k), so a name the copy never held, an unreadable item among them, is never replaced. With deleteGone,
 // the copied files deleted here are removed from the drive, and no other name is. An error says which
-// changes did not go back. The line saying they did is returned, for the caller to print after the sync.
-func (j driveOpenJob) writeBack(c *driveOpenCopy) (unsent int, wrote string, err error) {
+// changes did not go back. The line saying they did is returned, for the caller to print after the sync, and sent
+// (the folder as it was just before) is left without the deletions that need no word at the end.
+func (j driveOpenJob) writeBack(c *driveOpenCopy, sent driveOpenSent) (unsent int, wrote string, err error) {
 	ctx, cancel := context.WithTimeout(j.hard, driveOpenBackWait)
 	defer cancel()
 	var archives [2]*os.File
@@ -907,6 +899,7 @@ func (j driveOpenJob) writeBack(c *driveOpenCopy) (unsent int, wrote string, err
 			return 0, "", fmt.Errorf("delete the removed files from the drive: %w. These deletions did not go through, or are not confirmed: %s", err, driveOpenNames(gone))
 		}
 	}
+	sent.settle(c, back, j.deleteGone)
 	wrote = strings.TrimSpace(fmt.Sprintf("Wrote back %s. The next run that uses this drive sees them, owned by the agent. %s",
 		driveOpenCount(back.changed(), "changed file", "changed files"), back.skipped.text()))
 	for _, n := range back.skipped {

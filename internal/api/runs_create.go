@@ -86,7 +86,12 @@ func (s *Server) seedRequestWorkspace(ctx context.Context, spec *types.RunPolicy
 			}
 			continue
 		}
-		mounts, repos, dirs, refusal := seedWorkspaceSources(ws, sel)
+		from := ws
+		if _, fill := driveFillLaunchFrom(ctx); fill {
+			// A fill picks one repository, and its target names that clone: the workspace's folders stay out of the run.
+			from.Sources = workspaceSourcesOfType(ws, types.WorkspaceSourceTypeRepo)
+		}
+		mounts, repos, dirs, refusal := seedWorkspaceSources(from, sel)
 		if refusal != nil {
 			return workspaceSeed{}, refusal
 		}

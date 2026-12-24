@@ -56,6 +56,11 @@ func TestWriteUserDriveTellsItsThree409sApart(t *testing.T) {
 			want: "send the same request again",
 		},
 		{
+			name: "the drive itself changed while it was being edited",
+			err:  store.ErrDriveStale,
+			want: "Read the drive again",
+		},
+		{
 			// THE CONTROL, and it is what makes the other three mean anything:
 			// the UNIQUE(name) refusal still says the name is taken, because for
 			// it that is true and it is the remedy.

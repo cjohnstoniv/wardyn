@@ -136,32 +136,35 @@ export function TeamGroups({
  * A null write leaves existing allocations' write bits alone; a group allocated now takes `fresh`.
  * Runs AFTER the drive is saved, so a drive that just became writable is
  * writable before any allocation says members can write.
- * `wrote`, when given, is kept current with each allocation this call stores or removes, so a caller
+ * A group put back after an earlier try of the save took its allocation off gets that allocation's values again.
+ * `wrote`, when given, is kept current with each allocation this call stores or removes (null), so a caller
  * whose save fails part way can fold what was done into the baseline of its retry.
  * `person`, when given, is named on every write: the person the caller's save began under.
  */
-export async function syncTeamGroups(driveId: string, groups: string[], write: boolean | null, grants: UserDriveGrant[], fresh: boolean = write === true, shown: UserDriveGrant[] = grants, wrote?: Map<string, UserDriveGrant>, person?: string): Promise<void> {
-  const mine = grants.filter((g) => g.drive_id === driveId && g.subject_type === "group");
+export async function syncTeamGroups(driveId: string, groups: string[], write: boolean | null, grants: UserDriveGrant[], fresh: boolean = write === true, shown: UserDriveGrant[] = grants, wrote?: Map<string, UserDriveGrant | null>, person?: string): Promise<void> {
+  const ofDrive = (g: UserDriveGrant) => g.drive_id === driveId && g.subject_type === "group";
+  const mine = grants.filter(ofDrive);
   for (const g of mine) {
     // Only an allocation the editor listed can be taken off; one the cut page hid was never on screen.
     if (!groups.includes(g.subject) && shown.some((s) => s.id === g.id)) {
       await api.deleteGrant(g.id, person);
-      wrote?.delete(g.id);
+      wrote?.set(g.id, null);
     }
   }
   for (const subject of groups) {
     const had = mine.find((g) => g.subject === subject);
     if (had && (write === null || !!had.members_can_write === write)) continue;
+    const was = had ?? shown.find((g) => ofDrive(g) && g.subject === subject);
     const { grant } = await api.upsertGrant({
       subject_type: "group",
       subject,
       drive_id: driveId,
       additional: true,
-      priority: had?.priority ?? 0,
-      ...(had?.size_mib_override ? { size_mib_override: had.size_mib_override } : {}),
-      ...(had?.writable_override != null ? { writable_override: had.writable_override } : {}),
-      enabled: had?.enabled ?? true,
-      members_can_write: had ? write === true : fresh,
+      priority: was?.priority ?? 0,
+      ...(was?.size_mib_override ? { size_mib_override: was.size_mib_override } : {}),
+      ...(was?.writable_override != null ? { writable_override: was.writable_override } : {}),
+      enabled: was?.enabled ?? true,
+      members_can_write: write ?? (was ? !!was.members_can_write : fresh),
     }, person);
     wrote?.set(grant.id, grant);
   }

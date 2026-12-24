@@ -5763,7 +5763,7 @@ INFO wardynd: ssh gateway listening listen=:2222 advertise=127.0.0.1:2222 host_k
 **List and delete as an admin** (super admin).
 
 - `GET /api/v1/drives/member` lists every person's drives with owner, object and state. `wardyn drive member list` does the same. `GET /drives` does not list them.
-- `DELETE /api/v1/drives/member/{id}` deletes one and its files. `wardyn drive member delete <id> --yes` does the same.
+- `DELETE /api/v1/drives/member/{id}` deletes one and its files. `wardyn drive member delete <id> --yes` does the same. A team drive's files are shared by its unit, so deleting one removes them for everyone there; the `TEAM` column of `wardyn drive member list` names the unit.
 - A disk drive kept on a Mac is the exception, because that Mac deletes the image. While the Mac can't be reached, the answer is `202` with outcome `deferred` and the delete waits for the Mac. If the Mac is no longer registered, the outcome is `record_only`: only the record goes and the image stays on that Mac.
 - A person deletes their own with `DELETE /api/v1/me/drives/{id}`.
 - Every attempt is audited as `drive.member.delete`, with `by` set to `owner` or `admin`.
@@ -5777,6 +5777,11 @@ INFO wardynd: ssh gateway listening listen=:2222 advertise=127.0.0.1:2222 host_k
 - A pairing that requires approval makes the fill wait for that approval.
 - The drive gets a shallow (depth 1) checkout of the run's branch `wardyn/<run-id>/work`. The run's log line names the commit.
 - A folder that holds files is refused, unless `into` names an empty or absent sub-folder. `lost+found` at the drive's top is ignored.
+- The drive is checked for other runs when the fill is asked for, not held after that. A fill never replaces a file another run writes to the folder meanwhile.
+  - When it sees such a file, it ends with exit code 8, and its output says nothing was copied or lists what was left out. Fill again into an empty folder.
+  - It looks before it moves the clone into place, and afterwards only for names it could not move. A file added in between under another name stays beside the clone, and the fill reports success. Keep other runs off the drive until the fill ends.
+- A repository with a top-level `.wardyn-fill` is refused with exit code 9: the fill uses that name itself.
+- Only the named repository is cloned. The workspace's folders and its other repositories stay out of the run.
 - Refused before any run: no own token or pairing, a run that holds the drive, a run of the person starting, a drive kind or repository this does not cover, and `drive_seed_no_capacity`. A fill never waits in a pool queue, so a capped pool, or one whose runners are all busy, refuses it.
 - Every request from the drive decision on is audited as `drive.seed`. `accepted` means the run was created and is starting. The run's own end says whether the drive was filled.
 
@@ -6024,9 +6029,13 @@ kubectl -n <runsNamespace> get pvc -l wardyn.drive=<drive-id>
   - A portal's allocation moves on `backend` only.
   - A change that moves none is written without confirmation, and its audit row has `rehomed` false.
 - Changing `team` is refused 409 while any allocation (group, person or portal) holds the drive, whatever else the request carries. Remove the allocations first.
+- An edit is refused 409 `user_drive_stale`, confirmed or not, when another edit of the drive was written after this one was checked. Read the drive again before you send the change again.
 - An allocation written while the drive's `team` or write setting changes and the changed rule invalidates that allocation answers 409 `user_drive_grant_conflict`. Read the drive and send the allocation again.
 
-Confirming is an API action, deliberately:
+Plan the data move first (the `kubectl cp` / snapshot restore above), then confirm:
+
+- In the console, the drive editor shows the `409` in a dialog. **Save drive** in that dialog sends the change with the confirmation.
+- Over the API, re-send the request with `?confirm=rehome`:
 
 ```sh
 curl -fsS -X PUT "$WARDYN_URL/api/v1/drives/<drive-id>?confirm=rehome" \
@@ -6034,10 +6043,7 @@ curl -fsS -X PUT "$WARDYN_URL/api/v1/drives/<drive-id>?confirm=rehome" \
   -H 'Content-Type: application/json' --data @drive.json
 ```
 
-- The console PUTs with no query parameter and renders the `409` as a save
-  refusal, so an admin cannot click past this.
-- Which is the point: plan the data
-  move (the `kubectl cp` / snapshot restore above) first, then confirm.
+- A confirmed move is refused 409 `user_drive_allocated_conflict` when the drive's allocations changed after they were counted. Send the change without the confirmation to see what moves now.
 - The
   resulting `drive.write` audit row carries **`rehomed: true`**, so an auditor can
   tell a storage re-point from a cosmetic edit after the fact

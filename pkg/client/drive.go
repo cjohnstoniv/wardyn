@@ -5,7 +5,10 @@ package client
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"reflect"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -101,3 +104,83 @@ const (
 	// server retries the delete, and DELETE /me/drives/{id} tries again a minute after its last try.
 	MeDriveUnavailableDeleting = "deleting"
 )
+
+// driveRequestOf is the write that states d. A PUT replaces the whole row, so a second place left out here is cleared.
+func driveRequestOf(d UserDrive) DriveRequest {
+	return DriveRequest{
+		Name: d.Name, Backend: d.Backend, HostRoot: d.HostRoot,
+		StorageClass: d.StorageClass, HomeTemplate: d.HomeTemplate,
+		SizeMiB: d.SizeMiB, Writable: d.Writable, Reclaim: d.Reclaim, Team: d.Team,
+		AltBackend: d.AltBackend, AltHostRoot: d.AltHostRoot, AltRunnerID: d.AltRunnerID,
+	}
+}
+
+// driveGrantRequestOf is the write that states g beside its subject's other drives (Additional). HomeOverride and
+// Enabled are always stated: the server reads nil as "the client said nothing", which could refuse a pinned home name
+// (409) or mean something other than what GetDrives reported.
+func driveGrantRequestOf(g UserDriveGrant) DriveGrantRequest {
+	return DriveGrantRequest{
+		SubjectType: g.SubjectType, Subject: g.Subject, DriveID: g.DriveID,
+		Priority: g.Priority, SizeMiBOverride: g.SizeMiBOverride,
+		WritableOverride: g.WritableOverride, MembersCanWrite: g.MembersCanWrite,
+		HomeOverride: &g.HomeOverride, Enabled: &g.Enabled, Additional: true,
+	}
+}
+
+type driveGrantKey struct {
+	subjectType CapabilitySubjectType
+	subject     string
+	driveID     uuid.UUID
+}
+
+func driveGrantKeyOf(g UserDriveGrant) driveGrantKey {
+	return driveGrantKey{g.SubjectType, g.Subject, g.DriveID}
+}
+
+// heldDrives is what the server holds: its rows as they were read before an apply, and since then each row the apply wrote.
+type heldDrives struct {
+	drives map[uuid.UUID]UserDrive
+	grants map[driveGrantKey]UserDriveGrant
+}
+
+// drivesHeld reads the server's rows. A doc that names only new drives has nothing to compare, so it reads nothing.
+func (c *Client) drivesHeld(ctx context.Context, doc DrivesDocument) (heldDrives, error) {
+	h := heldDrives{drives: map[uuid.UUID]UserDrive{}, grants: map[driveGrantKey]UserDriveGrant{}}
+	if len(doc.Grants) == 0 && !slices.ContainsFunc(doc.Drives, func(d UserDriveListItem) bool { return d.ID != uuid.Nil }) {
+		return h, nil
+	}
+	now, err := c.GetDrives(ctx)
+	if err != nil {
+		return heldDrives{}, fmt.Errorf("read the drives before writing: %w", err)
+	}
+	for _, d := range now.Drives {
+		h.drives[d.ID] = d.UserDrive
+	}
+	for _, g := range now.Grants {
+		h.grants[driveGrantKeyOf(g)] = g
+	}
+	return h, nil
+}
+
+// drive returns the held row of d, and whether writing d would leave it as it is.
+func (h heldDrives) drive(d UserDrive) (UserDrive, bool) {
+	have, ok := h.drives[d.ID]
+	return have, ok && reflect.DeepEqual(driveRequestOf(have), driveRequestOf(d))
+}
+
+// grant is drive for an allocation.
+func (h heldDrives) grant(g UserDriveGrant) (UserDriveGrant, bool) {
+	have, ok := h.grants[driveGrantKeyOf(g)]
+	return have, ok && reflect.DeepEqual(driveGrantRequestOf(have), driveGrantRequestOf(g))
+}
+
+// namePortalFolders sets the object_name of each portal allocation, from which a super admin creates the claim: GetDrives
+// leaves it out, and the server derives it from the portal and drive ids alone.
+func namePortalFolders(grants []UserDriveGrant) {
+	for i, g := range grants {
+		if portal, err := uuid.Parse(g.Subject); err == nil && g.SubjectType == types.DriveSubjectPortal {
+			d := UserDrive{ID: g.DriveID}
+			grants[i].ObjectName = types.DrivePortalObjectName(d, types.DrivePortalHome(d, portal))
+		}
+	}
+}

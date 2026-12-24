@@ -101,6 +101,7 @@ var pgOverDispatched = map[string]bool{
 	"ListRunnersByOwner":            true,
 	"ListRunsToEndBy":               true,
 	"ListUnitDeciders":              true,
+	"ListUserDrives":                true,
 	"ListWorkspaces":                true,
 	"MarkEndedRunUsageNoReading":    true,
 	"MarkPortalIdentityPurged":      true,
