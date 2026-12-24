@@ -292,9 +292,5 @@ func writeTarGz(path string, files map[string][]byte) error {
 	if err != nil {
 		return err
 	}
-	writeErr := writeTarGzWriter(f, files)
-	if closeErr := f.Close(); writeErr == nil {
-		writeErr = closeErr
-	}
-	return finalizePartFile(f.Name(), path, writeErr)
+	return finalizePartFile(f, path, writeTarGzWriter(f, files))
 }

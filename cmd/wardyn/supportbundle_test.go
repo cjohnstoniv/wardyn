@@ -218,6 +218,35 @@ func TestWriteTarGzWriter_FlushFailureIsNotSwallowed(t *testing.T) {
 	}
 }
 
+// openPart is a part file holding body, still open, that its owner may no longer open for writing, as under a umask
+// that takes the owner's write permission away.
+func openPart(t *testing.T, path, body string) *os.File {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o400)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(body); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// A part file its owner may not open again for writing is still finished, through the descriptor that wrote it.
+// Mutation: open the part again by name to sync it, and the finished download is removed.
+func TestFinalizePartFile_FinishesAPartThatCannotBeReopened(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens any file")
+	}
+	path := filepath.Join(t.TempDir(), "bundle.tar.gz")
+	if err := finalizePartFile(openPart(t, path+".part", "complete content"), path, nil); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "complete content" {
+		t.Fatalf("%q, %v", b, err)
+	}
+}
+
 // finalizePartFile is the shared .part+rename mechanism (also used
 // by `run recording`'s download) — on a non-nil err it removes the .part
 // file and leaves NOTHING at path; on a rename failure it does the same.
@@ -225,9 +254,9 @@ func TestFinalizePartFile_ErrorLeavesNoFileAtPathAndRemovesPart(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "bundle.tar.gz")
 	partPath := path + ".part"
-	writeFile(t, partPath, "partial content")
+	part := openPart(t, partPath, "partial content")
 
-	if err := finalizePartFile(partPath, path, errors.New("flush failed")); err == nil {
+	if err := finalizePartFile(part, path, errors.New("flush failed")); err == nil {
 		t.Fatal("finalizePartFile swallowed the write error")
 	}
 	if _, serr := os.Stat(path); !os.IsNotExist(serr) {
@@ -248,9 +277,9 @@ func TestFinalizePartFile_RenameFailureLeavesNoFileAtPathAndRemovesPart(t *testi
 		t.Fatalf("mkdir %s: %v", path, err)
 	}
 	partPath := path + ".part"
-	writeFile(t, partPath, "complete content")
+	part := openPart(t, partPath, "complete content")
 
-	if err := finalizePartFile(partPath, path, nil); err == nil {
+	if err := finalizePartFile(part, path, nil); err == nil {
 		t.Fatal("finalizePartFile succeeded renaming onto an occupied path")
 	}
 	if _, serr := os.Stat(partPath); !os.IsNotExist(serr) {

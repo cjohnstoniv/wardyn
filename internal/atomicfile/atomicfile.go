@@ -44,7 +44,7 @@ func WriteFrom(path string, mode os.FileMode, write func(io.Writer) error) (err 
 }
 
 // Commit syncs and closes f, then renames it: for a caller that makes and renames its file through a directory it holds
-// open. A caller of its own removes the file on an error.
+// open. The caller removes the file on an error. The directory is not synced: after a power loss the old file may be back.
 func Commit(f *os.File, rename func() error) error {
 	if err := errors.Join(syncFile(f), f.Close()); err != nil {
 		return err

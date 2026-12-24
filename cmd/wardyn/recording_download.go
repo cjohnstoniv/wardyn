@@ -73,14 +73,7 @@ func runRecordingCmd(client clientFn) *cobra.Command {
 				return err
 			}
 			_, copyErr := io.Copy(f, rc)
-			// Close is checked (not deferred-and-ignored): a swallowed flush
-			// error writes a truncated cast that only fails much later, in a
-			// player. The copy error wins if both fired — it is the earlier,
-			// more specific cause.
-			if closeErr := f.Close(); copyErr == nil {
-				copyErr = closeErr
-			}
-			if err := finalizePartFile(f.Name(), outPath, copyErr); err != nil {
+			if err := finalizePartFile(f, outPath, copyErr); err != nil {
 				return fmt.Errorf("recording download for run %s did not complete: %w", id, err)
 			}
 			fmt.Fprintf(cmd.ErrOrStderr(), "wrote %s\n", outPath)
@@ -93,25 +86,19 @@ func runRecordingCmd(client clientFn) *cobra.Command {
 	return rec
 }
 
-// finalizePartFile finishes a temporary sibling file that already exists on
-// disk (its writer/encoder is already fully closed by the caller): if err is
-// non-nil, partPath is removed and err is returned unchanged; otherwise
-// partPath is synced and renamed to path (atomic on the same directory), and a
-// failure also removes partPath. Every caller ends up with a WHOLE file at
-// path or none at all — never a truncated one a downstream reader (a cast
-// player, a support ticket) can't tell from a complete one. Shared by `run
-// recording` (a streamed copy) and support-bundle (a tar.gz writer).
-func finalizePartFile(partPath, path string, err error) error {
+// finalizePartFile finishes part, a temporary sibling of path that its writer still holds open: if err is
+// non-nil, part is closed and removed and err is returned unchanged; otherwise part is synced, closed and
+// renamed to path (atomic on the same directory), and a failure also removes it. Every caller ends up with a
+// WHOLE file at path or none at all — never a truncated one a downstream reader (a cast player, a support
+// ticket) can't tell from a complete one. Shared by `run recording`, support-bundle and the audit exports.
+func finalizePartFile(part *os.File, path string, err error) error {
 	if err != nil {
-		os.Remove(partPath)
-		return err
-	}
-	f, err := os.OpenFile(partPath, os.O_RDWR, 0)
-	if err == nil {
-		err = atomicfile.Commit(f, func() error { return os.Rename(partPath, path) })
+		_ = part.Close()
+	} else {
+		err = atomicfile.Commit(part, func() error { return os.Rename(part.Name(), path) })
 	}
 	if err != nil {
-		os.Remove(partPath)
+		os.Remove(part.Name())
 	}
 	return err
 }
