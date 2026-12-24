@@ -21,6 +21,8 @@ func TestApplyDrivesResult_PartialFailureReportsStepsSoFar(t *testing.T) {
 	driveID := uuid.New()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/drives":
+			writeJSON(w, http.StatusOK, client.DrivesDocument{})
 		case "POST /api/v1/drives":
 			writeJSON(w, http.StatusCreated, client.UserDrive{ID: driveID, Name: "home"})
 		case "POST /api/v1/drives/grants":
@@ -113,17 +115,18 @@ func TestApplyDrivesResult_CarriesSecondPlace(t *testing.T) {
 	}
 }
 
-// A document read from the server applies with no write, also when it holds a team drive and team drives have been
-// switched off since, which the server refuses to write. A changed row is still written.
+// A document read from the server applies with no write, whole or only its allocations, also when the server would now
+// refuse to write its rows: drives or team drives have been switched off since, or a portal's allocation lets members
+// write to a drive that has become read-only. A changed row is still written.
 func TestApplyDrivesResult_SkipsWhatTheServerHolds(t *testing.T) {
 	driveID, falseVal := uuid.New(), false
-	portal := client.CapabilitySubjectType("portal")
+	portal, portalID := client.CapabilitySubjectType("portal"), uuid.NewString()
 	held := func() client.DrivesDocument {
 		return client.DrivesDocument{
 			Drives: []client.UserDriveListItem{{UserDrive: client.UserDrive{ID: driveID, Name: "team", Backend: client.DriveBackendDockerVolume, SizeMiB: 10, Team: true}}},
 			Grants: []client.UserDriveGrant{
 				{ID: uuid.New(), SubjectType: "group", Subject: "eng", DriveID: driveID, WritableOverride: &falseVal, Enabled: true},
-				{ID: uuid.New(), SubjectType: portal, Subject: "p", DriveID: driveID, Enabled: true},
+				{ID: uuid.New(), SubjectType: portal, Subject: portalID, DriveID: driveID, MembersCanWrite: true, Enabled: true},
 			},
 			GrantTotal: 2,
 		}
@@ -139,9 +142,19 @@ func TestApplyDrivesResult_SkipsWhatTheServerHolds(t *testing.T) {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Team drives are off"})
 	}))
 	t.Cleanup(srv.Close)
-	res, err := newTestClient(srv).ApplyDrivesResult(context.Background(), held())
-	if err != nil || len(writes) != 0 || len(res.Steps) != 0 || len(res.Document.Drives) != 1 {
-		t.Fatalf("unchanged document: err %v, writes %v, result %+v; want no write and the server's document", err, writes, res)
+	grantsOnly := held()
+	grantsOnly.Drives = nil
+	for _, teamDrives := range []bool{false, true} {
+		server.TeamDrives = teamDrives
+		for name, doc := range map[string]client.DrivesDocument{"whole": held(), "allocations only": grantsOnly} {
+			res, err := newTestClient(srv).ApplyDrivesResult(context.Background(), doc)
+			if err != nil || len(writes) != 0 || len(res.Steps) != 0 || len(res.Document.Drives) != 1 || len(res.Document.Grants) != 2 {
+				t.Fatalf("unchanged document (%s, team drives %v): err %v, writes %v, result %+v; want no write and the server's document", name, teamDrives, err, writes, res)
+			}
+			if g := res.Document.Grants[1]; !strings.HasPrefix(g.ObjectName, "wardyn-portal-") || res.Document.Grants[0].ObjectName != "" {
+				t.Errorf("grants = %+v, want the portal's folder named and no other", res.Document.Grants)
+			}
+		}
 	}
 	resized := held()
 	resized.Drives[0].SizeMiB = 20
@@ -154,40 +167,55 @@ func TestApplyDrivesResult_SkipsWhatTheServerHolds(t *testing.T) {
 	if _, err := newTestClient(srv).ApplyDrivesResult(context.Background(), paused); err == nil || len(writes) != 1 {
 		t.Errorf("changed allocation: err %v, writes %v; want one POST", err, writes)
 	}
-	// With team drives on, a portal's allocation is written again for its object_name.
-	server.TeamDrives, writes = true, nil
-	if _, err := newTestClient(srv).ApplyDrivesResult(context.Background(), held()); err == nil || len(writes) != 1 {
-		t.Errorf("portal allocation with team drives on: err %v, writes %v; want one POST", err, writes)
-	}
 }
 
-// A portal allocation's write answers with the folder's object_name, which the fresh read of the document does not
-// carry; the result keeps it, so the caller can create the claim.
-func TestApplyDrivesResult_KeepsAPortalAllocationsObjectName(t *testing.T) {
-	driveID, grantID := uuid.New(), uuid.New()
-	portal := uuid.NewString()
-	stored := client.UserDriveGrant{ID: grantID, SubjectType: client.CapabilitySubjectType("portal"), Subject: portal, DriveID: driveID, Enabled: true}
+// Two rows that name the same drive or allocation are written in turn when the second differs from the first, also when
+// it states what the server held before the apply.
+func TestApplyDrivesResult_ComparesWithTheRowsItWrote(t *testing.T) {
+	drive := client.UserDrive{ID: uuid.New(), Name: "alpha"}
+	grant := client.UserDriveGrant{ID: uuid.New(), SubjectType: "user", Subject: "alice", DriveID: drive.ID, Priority: 1, Enabled: true}
+	renamed, raised := drive, grant
+	renamed.Name, raised.Priority = "beta", 2
+	stored := client.DrivesDocument{Drives: []client.UserDriveListItem{{UserDrive: drive}}, Grants: []client.UserDriveGrant{grant}, GrantTotal: 1}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method + " " + r.URL.Path {
-		case "POST /api/v1/drives/grants":
-			answer := stored
-			answer.ObjectName = "wardyn-portal-claim"
-			writeJSON(w, http.StatusCreated, answer)
-		case "GET /api/v1/drives":
-			writeJSON(w, http.StatusOK, client.DrivesDocument{Grants: []client.UserDriveGrant{stored}, GrantTotal: 1})
+		switch r.Method {
+		case http.MethodPut:
+			_ = json.NewDecoder(r.Body).Decode(&stored.Drives[0].UserDrive)
+			writeJSON(w, http.StatusOK, stored.Drives[0].UserDrive)
+		case http.MethodPost:
+			_ = json.NewDecoder(r.Body).Decode(&stored.Grants[0])
+			writeJSON(w, http.StatusOK, stored.Grants[0])
 		default:
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
+			writeJSON(w, http.StatusOK, stored)
 		}
 	}))
 	t.Cleanup(srv.Close)
-	res, err := newTestClient(srv).ApplyDrivesResult(context.Background(),
-		client.DrivesDocument{Grants: []client.UserDriveGrant{{SubjectType: client.CapabilitySubjectType("portal"), Subject: portal, DriveID: driveID, Enabled: true}}})
-	if err != nil {
-		t.Fatal(err)
+	res, err := newTestClient(srv).ApplyDrivesResult(context.Background(), client.DrivesDocument{
+		Drives: []client.UserDriveListItem{{UserDrive: renamed}, {UserDrive: drive}},
+		Grants: []client.UserDriveGrant{raised, grant},
+	})
+	if err != nil || len(res.Steps) != 4 {
+		t.Fatalf("err %v, steps %+v; want two writes of the drive and two of the allocation", err, res.Steps)
 	}
-	if len(res.Document.Grants) != 1 || res.Document.Grants[0].ObjectName != "wardyn-portal-claim" {
-		t.Errorf("document grants = %+v, want the portal allocation with object_name wardyn-portal-claim", res.Document.Grants)
+	if got := res.Document; got.Drives[0].Name != "alpha" || got.Grants[0].Priority != 1 {
+		t.Errorf("stored %+v, want the last row of each: alpha and priority 1", got)
+	}
+}
+
+// A skipped row is replaced by the server's too, so a caller sees the object naming the server gave a drive that an
+// earlier apply created and never heard back about.
+func TestApplyDrivesResult_SkippedRowHoldsTheServersCopy(t *testing.T) {
+	server := client.UserDrive{ID: uuid.New(), Name: "home", ObjectScheme: "id"}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, client.DrivesDocument{Drives: []client.UserDriveListItem{{UserDrive: server}}})
+	}))
+	t.Cleanup(srv.Close)
+	exported := server
+	exported.ObjectScheme = "slug"
+	doc := client.DrivesDocument{Drives: []client.UserDriveListItem{{UserDrive: exported}}}
+	res, err := newTestClient(srv).ApplyDrivesResult(context.Background(), doc)
+	if err != nil || len(res.Steps) != 0 || doc.Drives[0].ObjectScheme != "id" {
+		t.Errorf("err %v, steps %+v, row %+v; want no write and the server's object_scheme", err, res.Steps, doc.Drives[0].UserDrive)
 	}
 }
 

@@ -107,7 +107,7 @@ func driveSetCmd(client clientFn) *cobra.Command {
 				return fmt.Errorf("parse drives document JSON: %w", err)
 			}
 			// The scheme each drive was exported under: ApplyDrivesResult
-			// replaces doc's entries with what each write saved.
+			// replaces doc's entries with the server's rows, saved or already held.
 			legacy := map[uuid.UUID]bool{}
 			for _, d := range doc.Drives {
 				if d.ObjectScheme == "slug" && d.ID != uuid.Nil {
@@ -131,8 +131,11 @@ func driveSetCmd(client clientFn) *cobra.Command {
 // object naming that the server saved under the id naming: it held no such
 // drive, so it created one, and the scheme is the server's to set. Its homes
 // will mint new, empty storage objects; the old ones are left where they are.
-func warnRehomedDrives(w io.Writer, legacy map[uuid.UUID]bool, saved []sdk.UserDriveListItem) {
-	for _, d := range saved {
+//
+// A file applied again says so again: the server's row is the only record that
+// this happened, so a first run whose answer was lost is still warned about.
+func warnRehomedDrives(w io.Writer, legacy map[uuid.UUID]bool, now []sdk.UserDriveListItem) {
+	for _, d := range now {
 		if legacy[d.ID] && d.ObjectScheme == "id" {
 			fmt.Fprintf(w, "warning: drive %q (%s) was exported under the legacy slug object naming, and this server did not hold it, so it was created under the id naming: "+
 				"its homes will get new, empty storage objects, and the old wardyn-drive-<slug>-<home> objects are left in place, unused\n", d.Name, d.ID)

@@ -917,12 +917,14 @@ func (c *Client) ApplyDrives(ctx context.Context, doc DrivesDocument) (DrivesDoc
 //
 // A drive or grant the server already holds as doc states it is not written, so
 // a feature switched off since the drive was made does not refuse the round trip.
+// Each row is compared after the ones before it were written, so of two rows that
+// name the same drive or allocation the last one stands.
 //
 // Nothing doc omits is touched and nothing is deleted — neither POST nor PUT
 // can express that, and this function does not attempt it by other means.
-// Every write's saved row replaces the caller's copy in place, so a partial
-// failure (returned as the second value) leaves doc's earlier entries holding
-// what was actually persisted. On success, the returned document is a fresh
+// The server's row, saved or already held, replaces the caller's copy in place, so
+// a partial failure (returned as the second value) leaves doc's earlier entries
+// holding what is actually persisted. On success, the returned document is a fresh
 // GetDrives — the authoritative post-write state, including the derived
 // fields (grant counts, deployment facts) a write response cannot carry.
 // On a failed write the result holds the steps so far, the failed one included,
@@ -934,7 +936,8 @@ func (c *Client) ApplyDrivesResult(ctx context.Context, doc DrivesDocument) (Dri
 		return res, err
 	}
 	for i, d := range doc.Drives {
-		if held.hasDrive(d.UserDrive) {
+		if have, same := held.drive(d.UserDrive); same {
+			doc.Drives[i].UserDrive = have
 			continue
 		}
 		req := driveRequestOf(d.UserDrive)
@@ -956,11 +959,11 @@ func (c *Client) ApplyDrivesResult(ctx context.Context, doc DrivesDocument) (Dri
 			return res, err
 		}
 		doc.Drives[i].UserDrive = saved
+		held.drives[saved.ID] = saved
 	}
-	// A portal allocation's answer names the folder (object_name); the fresh read below does not carry it.
-	objectNames := map[uuid.UUID]string{}
 	for i, g := range doc.Grants {
-		if held.hasGrant(g) {
+		if have, same := held.grant(g); same {
+			doc.Grants[i] = have
 			continue
 		}
 		req := driveGrantRequestOf(g)
@@ -976,15 +979,9 @@ func (c *Client) ApplyDrivesResult(ctx context.Context, doc DrivesDocument) (Dri
 			return res, err
 		}
 		doc.Grants[i] = saved
-		if saved.ObjectName != "" {
-			objectNames[saved.ID] = saved.ObjectName
-		}
+		held.grants[driveGrantKeyOf(saved)] = saved
 	}
 	res.Document, err = c.GetDrives(ctx)
-	for i, g := range res.Document.Grants {
-		if name, ok := objectNames[g.ID]; ok {
-			res.Document.Grants[i].ObjectName = name
-		}
-	}
+	namePortalFolders(res.Document.Grants)
 	return res, err
 }

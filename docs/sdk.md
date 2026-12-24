@@ -2317,8 +2317,8 @@ applied only once another approver approves it. The SDK never reads it as a save
   or `failed`. On a failed write `ApplyGovernanceResult` returns the steps so far with the error.
 - `ApplyDrivesResult` is `ApplyDrives` with the same steps, as `DrivesApplyResult.Steps`; `ApplyDrives`
   keeps its signature. Applies are sequential, not atomic: a failed write leaves the earlier ones.
-  Both skip a drive or allocation the server already holds as stated, so it has no step. A portal's
-  allocation is written again while team drives are on, since only that answer names its folder.
+  Both skip a drive or allocation the server already holds as stated, so it has no step. The returned
+  document names each portal allocation's folder in `object_name`; `GetDrives` does not.
 - `ListGovernanceChanges(ctx, state)`, `GetGovernanceChange`, `ApproveGovernanceChange` and
   `RejectGovernanceChange(ctx, id, reason)` read and decide the stored changes
   (`/api/v1/governance/changes`). `ListGovernanceChangesPage(ctx, state)` also returns `truncated`:

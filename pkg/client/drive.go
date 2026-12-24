@@ -137,24 +137,22 @@ func driveGrantKeyOf(g UserDriveGrant) driveGrantKey {
 	return driveGrantKey{g.SubjectType, g.Subject, g.DriveID}
 }
 
-// heldDrives is what the server holds of the rows a document re-states; the zero value holds nothing.
+// heldDrives is what the server holds: its rows as they were read before an apply, and since then each row the apply wrote.
 type heldDrives struct {
-	drives   map[uuid.UUID]UserDrive
-	grants   map[driveGrantKey]UserDriveGrant
-	teamsOff bool
+	drives map[uuid.UUID]UserDrive
+	grants map[driveGrantKey]UserDriveGrant
 }
 
-// drivesHeld reads the server's rows when doc names a drive that already has an id; otherwise there is nothing to
-// compare and it reads nothing.
+// drivesHeld reads the server's rows. A doc that names only new drives has nothing to compare, so it reads nothing.
 func (c *Client) drivesHeld(ctx context.Context, doc DrivesDocument) (heldDrives, error) {
-	if !slices.ContainsFunc(doc.Drives, func(d UserDriveListItem) bool { return d.ID != uuid.Nil }) {
-		return heldDrives{}, nil
+	h := heldDrives{drives: map[uuid.UUID]UserDrive{}, grants: map[driveGrantKey]UserDriveGrant{}}
+	if len(doc.Grants) == 0 && !slices.ContainsFunc(doc.Drives, func(d UserDriveListItem) bool { return d.ID != uuid.Nil }) {
+		return h, nil
 	}
 	now, err := c.GetDrives(ctx)
 	if err != nil {
 		return heldDrives{}, fmt.Errorf("read the drives before writing: %w", err)
 	}
-	h := heldDrives{drives: map[uuid.UUID]UserDrive{}, grants: map[driveGrantKey]UserDriveGrant{}, teamsOff: now.Disabled || !now.TeamDrives}
 	for _, d := range now.Drives {
 		h.drives[d.ID] = d.UserDrive
 	}
@@ -164,17 +162,25 @@ func (c *Client) drivesHeld(ctx context.Context, doc DrivesDocument) (heldDrives
 	return h, nil
 }
 
-func (h heldDrives) hasDrive(d UserDrive) bool {
+// drive returns the held row of d, and whether writing d would leave it as it is.
+func (h heldDrives) drive(d UserDrive) (UserDrive, bool) {
 	have, ok := h.drives[d.ID]
-	return ok && reflect.DeepEqual(driveRequestOf(have), driveRequestOf(d))
+	return have, ok && reflect.DeepEqual(driveRequestOf(have), driveRequestOf(d))
 }
 
-// hasGrant is false for a portal's allocation while team drives are on: only its write answers with the folder's
-// object_name, which the caller creates the claim from.
-func (h heldDrives) hasGrant(g UserDriveGrant) bool {
-	if g.SubjectType == types.DriveSubjectPortal && !h.teamsOff {
-		return false
-	}
+// grant is drive for an allocation.
+func (h heldDrives) grant(g UserDriveGrant) (UserDriveGrant, bool) {
 	have, ok := h.grants[driveGrantKeyOf(g)]
-	return ok && reflect.DeepEqual(driveGrantRequestOf(have), driveGrantRequestOf(g))
+	return have, ok && reflect.DeepEqual(driveGrantRequestOf(have), driveGrantRequestOf(g))
+}
+
+// namePortalFolders sets the object_name of each portal allocation, from which a super admin creates the claim: GetDrives
+// leaves it out, and the server derives it from the portal and drive ids alone.
+func namePortalFolders(grants []UserDriveGrant) {
+	for i, g := range grants {
+		if portal, err := uuid.Parse(g.Subject); err == nil && g.SubjectType == types.DriveSubjectPortal {
+			d := UserDrive{ID: g.DriveID}
+			grants[i].ObjectName = types.DrivePortalObjectName(d, types.DrivePortalHome(d, portal))
+		}
+	}
 }
