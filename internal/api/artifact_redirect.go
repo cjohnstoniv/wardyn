@@ -251,6 +251,23 @@ func decideRedirects(sc types.SiteConfig, have map[string]bool) []redirectDecisi
 	return out
 }
 
+// redirectRefusal is why dispatch refuses the stored row findEgressRedirect returns for from, on a run that
+// names that row's public hosts, or "" when it does not.
+func redirectRefusal(sc types.SiteConfig, from string) string {
+	i := slices.IndexFunc(sc.EgressRedirects, func(r types.EgressRedirect) bool { return strings.EqualFold(r.From, from) })
+	if i < 0 {
+		return ""
+	}
+	r := sc.EgressRedirects[i]
+	switch d := decideRedirects(sc, artifactRunHostSet(redirectPublicHosts(r)))[i]; d.verdict {
+	case redirectConflict:
+		return redirectConflictRefusal
+	case redirectSecondPort:
+		return fmt.Sprintf(redirectSecondPortRefusal, d.firstPort, redirectPort(r.To))
+	}
+	return ""
+}
+
 // mirrorRowsFor picks the one row per ecosystem whose To becomes that ecosystem's tool config, under decisions, the
 // verdicts decideRedirects gave sc's rows. The console suggests several hosts per ecosystem (pypi.org and
 // files.pythonhosted.org; proxy.golang.org and sum.golang.org; crates.io, static.crates.io and index.crates.io), each

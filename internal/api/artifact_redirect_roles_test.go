@@ -500,3 +500,27 @@ func redirectIntentCount(t *testing.T, s *Server, r *http.Request, spec types.Ru
 	}
 	return len(intents)
 }
+
+// A row refused for another row's token is reported as refused: the setup report does not count its token,
+// and the redirect Test answers the refusal without launching a probe.
+func TestRefusedRedirectIsNotReportedAsWorking(t *testing.T) {
+	sc := types.SiteConfig{EgressRedirects: []types.EgressRedirect{
+		{From: "https://registry.npmjs.org/", To: "https://art.corp/api/npm/npm-remote/", TokenSecretRef: "tok-a", Ecosystem: "npm"},
+		{From: "https://pypi.org/simple/", To: "https://art.corp/api/pypi/pypi-remote/simple", TokenSecretRef: "tok-b", Ecosystem: "pip"},
+	}}
+	chk := artifactRepoCheck(sc)
+	if chk.Status != "warn" || !strings.Contains(chk.Detail, "1 with a token configured.") || !strings.Contains(chk.Detail, "1 redirect(s) carry a different token") {
+		t.Errorf("setup check = %+v", chk)
+	}
+	fr := &probeFakeRunner{exitCode: 0}
+	srv, _ := newProbeHarness(t, sc, fr)
+	w := do(t, srv, http.MethodPost, "/api/v1/site-config/test-redirect", adminToken, `{"from":"https://pypi.org/simple/"}`)
+	if w.Code != http.StatusUnprocessableEntity || errorReasonOf(w.Body.String()) != "egress_redirect_refused" {
+		t.Fatalf("test-redirect = %d %s, want 422 egress_redirect_refused", w.Code, w.Body.String())
+	}
+	fr.mu.Lock()
+	defer fr.mu.Unlock()
+	if fr.lastSpec.RunID != uuid.Nil {
+		t.Error("a refused row launched a probe")
+	}
+}

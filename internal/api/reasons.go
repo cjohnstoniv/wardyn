@@ -409,6 +409,7 @@ const (
 	reasonEgressRedirectFromRequired    = "egress_redirect_from_required"     // an egress-redirect edit named no `from`
 	reasonEgressRedirectNotFound        = "egress_redirect_not_found"         // no egress_redirects entry matches `from`
 	reasonEgressRedirectUnsafeURL       = "egress_redirect_unsafe_url"        // the stored redirect has userinfo, a query string or a fragment, so it is not used
+	reasonEgressRedirectRefused         = "egress_redirect_refused"           // another redirect's token or port means runs refuse this one
 
 	// PUT/POST /governance/{profiles,assignments} and the preview routes.
 	reasonGovernanceUnitRequestInvalid = "governance_unit_request_invalid" // the profile body did not decode

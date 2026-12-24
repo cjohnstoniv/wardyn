@@ -624,6 +624,11 @@ func (s *Server) handleTestSiteConfigRedirect(w http.ResponseWriter, r *http.Req
 			"this redirect is not used because its "+why+"; save it again without userinfo, query string or fragment")
 		return
 	}
+	// The probe plans over this row alone, so what the other rows do to it is decided first.
+	if why := redirectRefusal(siteCfg, req.From); why != "" {
+		writeErrorReason(w, http.StatusUnprocessableEntity, reasonEgressRedirectRefused, why)
+		return
+	}
 	if s.cfg.Runner == nil {
 		writeJSON(w, http.StatusOK, noRunnerResponse)
 		return
