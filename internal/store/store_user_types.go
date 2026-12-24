@@ -126,7 +126,7 @@ func GetUserTypeQ(ctx context.Context, q Querier, id string, forUpdate bool) (ty
 }
 
 // ErrUserTypeIDReferenced is CreateUserType's refusal when a grant, assignment, drive grant,
-// launch preset, live service identity, pool use policy, pending change or live delegated token still
+// launch preset, live service identity, pool use policy, pending change or live API or delegated token still
 // names the id (an orphan of a deleted type, or
 // the live type's own references). It wraps ErrConflict, so a caller that only tests for a conflict is unchanged.
 var ErrUserTypeIDReferenced = fmt.Errorf("%w: a grant, assignment, pool use policy, pending change, service identity or live token still names this user type id", ErrConflict)
@@ -141,6 +141,7 @@ func (s PG) CreateUserType(ctx context.Context, t types.UserType) (types.UserTyp
 		WHERE NOT ` + userTypeRowRefsExist + `
 		  AND NOT EXISTS (SELECT 1 FROM delegated_tokens t JOIN delegates d ON d.id = t.delegate_id
 		                  WHERE t.user_type = $1 AND ` + delegatedTokenLive + `)
+		  AND NOT EXISTS (SELECT 1 FROM api_tokens WHERE user_type = $1 AND ` + apiTokenLive + `)
 		RETURNING ` + userTypeCols
 	var out types.UserType
 	err := s.Pool.QueryRow(ctx, q, t.ID, s.now(), t.Name, t.Description, t.Priority, t.CreatedBy).Scan(
