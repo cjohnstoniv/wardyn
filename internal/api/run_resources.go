@@ -486,6 +486,10 @@ func (s *Server) execRunResourcesScript(ctx context.Context, run types.AgentRun,
 	if sess == nil {
 		return nil, errors.New("runner returned no exec session")
 	}
+	if sess.Close != nil {
+		// ctx cannot end a silent docker stream by itself, so its end closes the exec.
+		defer context.AfterFunc(ctx, func() { _ = sess.Close() })()
+	}
 	// STREAMING CONTRACT (runner.go ExecSession doc): Stdout and Stderr are
 	// unbuffered io.Pipes fed by ONE demux goroutine — a single undrained
 	// stderr byte blocks that goroutine, Stdout, AND Wait. The script's own
