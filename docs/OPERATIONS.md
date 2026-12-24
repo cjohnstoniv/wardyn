@@ -2622,7 +2622,7 @@ Moved to [member-mode.md](operations/member-mode.md#exercising-member-mode-as-an
 >   - It is Wardyn's whole system of record.
 >   - `psql -h 127.0.0.1 -U wardyn wardyn` from the second person's own shell reads and REWRITES every run, every policy decision and the append-only audit log, under no Wardyn role and leaving no Wardyn audit entry.
 >   - The admin/member split below is enforced by wardynd, so anything that goes around wardynd is not subject to it.
-> - **The devcontainer-build registry, `127.0.0.1:${WARDYN_REGISTRY_PORT:-5010}`, with no authentication** — any local user can push a layer that a later `WARDYN_ENVBUILD_PUSHED_REF` run pulls and executes.
+> - **The devcontainer-build registry, `127.0.0.1:${WARDYN_REGISTRY_PORT:-5010}`, with no authentication** — local users can read or remove a build's image, not replace it (pulled by digest).
 >
 > Both are governed by host access, so a second person you do not trust with the database is a second person you do not put on this box.
 > Repoint them (`WARDYN_PG_PORT` / `WARDYN_REGISTRY_PORT`) and firewall the loopback ports if your host has more users than that — Wardyn does not do it for you.

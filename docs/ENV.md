@@ -3108,7 +3108,7 @@ Other changes:
 | `WARDYN_ENVBUILD_BUILD_MEMORY_MB` | int | (builder default) | build memory limit (MB) |
 | `WARDYN_ENVBUILD_MAX_CONTEXT_MB` | int | (builder default) | max build-context size (MB) |
 | `WARDYN_ENVBUILD_TOOLS_DIR` | string | **binary: (unset)**; compose: `/wardyn-tools` | host tools dir injected into the built image |
-| `WARDYN_ENVBUILD_PUSHED_REF` | string | (unset) | pushed image ref recorded after a daemonless push |
+| `WARDYN_ENVBUILD_PUSHED_REF` | string | (unset) | repository address the pushed image is pulled from, by digest |
 | `WARDYN_ENVBUILD_REGISTRY_INSECURE` | bool | `false` | skip TLS verification against CacheRepo (`ENVBUILDER_INSECURE`); only for a registry that never spoke TLS |
 
 ## Sidecar / sandbox-injected (read inside the run container)

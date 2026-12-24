@@ -60,7 +60,7 @@ func TestFinalizeImage_NoAuxIDLeavesTheIDEmpty(t *testing.T) {
 	}
 }
 
-func TestBuild_ReturnsTheStreamIDAndKeepsItsTagFrom(t *testing.T) {
+func TestBuild_ReturnsTheStreamIDAndWrapsByID(t *testing.T) {
 	f := newFakeEnvbuilderDocker()
 	b := newPushBuilder(t, f)
 	built, err := b.Build(t.Context(), BuildSpec{RepoURL: "https://github.com/example/repo", OutputImageTag: "wardyn-ws:abc"})
@@ -70,8 +70,8 @@ func TestBuild_ReturnsTheStreamIDAndKeepsItsTagFrom(t *testing.T) {
 	if built.ID != fakeImageID("wardyn-ws:abc") || built.BaseDigest != "" {
 		t.Fatalf("Built = %+v, want the stream ID and no base digest on the stage-1 path", built)
 	}
-	if !strings.HasPrefix(f.lastDockerfile, "FROM registry.example.com/wardyn-cache:") {
-		t.Fatalf("stage-1 finalize FROM = %q, want the per-build push ref (tag kept)", f.lastDockerfile)
+	if want := "FROM " + fakeImageID("registry.example.com/wardyn-cache@"+fakePushedDigest) + "\n"; !strings.HasPrefix(f.lastDockerfile, want) {
+		t.Fatalf("stage-1 finalize Dockerfile = %q, want %q: the inspected image's ID", f.lastDockerfile, want)
 	}
 }
 
