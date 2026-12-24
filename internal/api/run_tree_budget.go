@@ -270,8 +270,11 @@ func (s *Server) holdTree(ctx context.Context, runID uuid.UUID) {
 		log("read the tree's token budget", err)
 		return
 	}
-	if !spent {
-		return // no token budget to hold, or one not yet reached
+	if !spent { // no token budget for the tree, or one not yet reached
+		if run.ID != root.ID {
+			s.holdReplacedChild(ctx, rt, run)
+		}
+		return
 	}
 	if !beginTreeHold(root.ID) {
 		return
@@ -335,6 +338,23 @@ func (s *Server) holdReplacedProxy(ctx context.Context, n runner.ProxyNarrower, 
 		return
 	}
 	s.auditTreeHeld(ctx, run.ID, run.ID)
+}
+
+// holdReplacedChild is holdReplacedProxy for a child run, whose own token budget can end before its tree's: the
+// tree's hold does not see that, so the child is held once its own stored usage reaches its own stored budget.
+func (s *Server) holdReplacedChild(ctx context.Context, rt store.RunTrees, run types.AgentRun) {
+	n, ok := s.cfg.Runner.(runner.ProxyNarrower)
+	if !ok || run.State.IsTerminal() || s.keptWithoutProxy(ctx, run) {
+		return
+	}
+	ownMax, err := s.treeRootMax(ctx, rt, run.ID) // run's own stored config; a child has no ledger to fall back to
+	if err != nil {
+		slog.WarnContext(ctx, "wardynd: read a child run's token budget", slog.String("run_id", run.ID.String()), slog.Any("err", err))
+		return
+	}
+	if ownMax > 0 && s.ownUsageReached(ctx, run.ID, ownMax) {
+		s.holdReplacedProxy(ctx, n, run)
+	}
 }
 
 // pushTreeHold pushes the tree hold to one run's proxy; nil once the proxy confirmed it.
