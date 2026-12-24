@@ -987,6 +987,33 @@ func TestElevationApplyReplacesExpiredUnsweptRow(t *testing.T) {
 	}
 }
 
+// TestElevationApprovalSweepsTheEndedRowItReplaces: with the audit preparation configured, an ended row at the key
+// is gone with its expire row on the audit chain before the approval's transaction, which then replaces nothing.
+func TestElevationApprovalSweepsTheEndedRowItReplaces(t *testing.T) {
+	e := newElevEnv(t)
+	e.srv.cfg.RunnerAuditPrepare = egcIdentityPrepare
+	got := e.ask(e.req, e.a1, "1h", "")
+	old := e.seedElevation(e.a1, elevReqSub, time.Now().UTC().Add(-time.Minute))
+	if w := e.call(e.adminA1, http.MethodPost, requestPath(got.Pending.ID, "approve"), ""); w.Code != http.StatusOK {
+		t.Fatalf("approve over an ended row = %d %s", w.Code, w.Body)
+	}
+	m := e.elevation(e.a1, elevReqSub)
+	if m == nil || m.ID == old.ID {
+		t.Fatalf("membership = %+v, want a new elevation", m)
+	}
+	var chained int
+	if err := e.pool.QueryRow(context.Background(), `SELECT count(*) FROM audit_events
+		WHERE action = 'governance.elevation.expire' AND target = $1`, old.ID.String()).Scan(&chained); err != nil {
+		t.Fatal(err)
+	}
+	if late := e.rowsFor("governance.elevation.expire", old.ID.String()); chained != 1 || len(late) != 0 {
+		t.Errorf("expire rows = %d in the deleting transaction and %d after the approval, want 1 and 0", chained, len(late))
+	}
+	if app := e.rowsFor("governance.elevation.approve", m.ID.String()); len(app) != 1 || app[0]["replaced_expired"] != nil {
+		t.Errorf("approve rows = %v, want one that replaced nothing", app)
+	}
+}
+
 func TestGovernanceRequestsHiddenFromOthers(t *testing.T) {
 	e := newElevEnv(t)
 	got := e.ask(e.req, e.a1, "1h", "")
