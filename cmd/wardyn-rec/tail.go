@@ -177,7 +177,8 @@ func (t *tailUploader) flush(final bool) error {
 
 // startLogUploader uploads the plain log so far while the agent runs, so a sandbox killed or lost before the agent
 // exits leaves a recording. The waits are the cast's (partWait), up to logRefresh, but each upload is the log from its
-// start and replaces the one before, unmarked, so the recording stays open. The finish it returns stops that and uploads the whole log as
+// start and replaces the one before, unmarked, so the recording stays open. An empty log is not uploaded before the
+// finish, refresh or not: there is nothing in it to keep. The finish it returns stops that and uploads the whole log as
 // final, retried as the cast's last part is (retryFinal). Mid-run errors stay quiet, as the cast's do.
 func startLogUploader(log, url string) (finish func() error) {
 	stop, done := make(chan struct{}), make(chan struct{})
