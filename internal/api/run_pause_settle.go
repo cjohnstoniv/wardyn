@@ -155,11 +155,11 @@ func (s *Server) notePauseSettle(ctx context.Context, id uuid.UUID) (due time.Ti
 	return due, true
 }
 
-// notePauseIntent writes run id's settle record before a pause's freeze (pauseRun), unless one is already held, on
-// a bound of its own: the caller holds the run's lock. The record comes due once the freeze's bound and the mark's
-// have passed, so the sweep does not settle it while the pause that wrote it may still be freezing or marking. ok is
-// false when the store keeps such records and this one could be neither written nor read; the pause then freezes
-// nothing. wrote reports whether this call wrote it.
+// notePauseIntent writes run id's settle record before a pause's freeze (pauseRun) or a resume's thaw (resumeRun),
+// moving forward one already held, on a bound of its own: the caller holds the run's lock. The record comes due once the
+// runtime call's bound and the row write's have passed, so the sweep does not settle it while the pause or resume that
+// wrote it may still be making them. ok is false when the store keeps such records and this one could be neither
+// written nor read; the caller then freezes or thaws nothing. wrote reports whether the record is this call's alone.
 func (s *Server) notePauseIntent(ctx context.Context, id uuid.UUID) (due time.Time, wrote, ok bool) {
 	st, has := s.cfg.Store.(store.PauseSettler)
 	if !has {
@@ -172,7 +172,7 @@ func (s *Server) notePauseIntent(ctx context.Context, id uuid.UUID) (due time.Ti
 		return err
 	})
 	if err != nil {
-		slog.WarnContext(ctx, "wardynd: a pause could not record its intent before the freeze; it freezes nothing until a later pass",
+		slog.WarnContext(ctx, "wardynd: a pause or resume could not record its intent; it leaves the sandbox as it is until it is tried again",
 			slog.String("run_id", id.String()), slog.Any("err", err))
 		return time.Time{}, false, false
 	}

@@ -94,8 +94,8 @@ func TestPauseSettle_AFailedRecordIsWrittenAgain(t *testing.T) {
 		f.st.state = types.RunCompleted
 		f.st.mu.Unlock()
 		waitFor(t, "the retries to stop", func() bool { _, busy := pauseSettleRetries.Load(key); return !busy })
-		if n := f.st.owing(); n != 0 {
-			t.Fatalf("%d settle records for a run that ended, want 0", n)
+		if n := f.st.owing(); n != 1 {
+			t.Fatalf("%d settle records for a run that ended, want the resume's own intent alone", n)
 		}
 	})
 }

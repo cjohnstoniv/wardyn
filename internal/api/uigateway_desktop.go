@@ -587,9 +587,9 @@ func (s *Server) relayDesktopStream(reqCtx, ctx context.Context, sess uiSession,
 	go func() { _, _ = io.Copy(&wsUnframer{w: conn}, filtered); done <- struct{}{} }()
 	tick := time.NewTicker(cmp.Or(s.uiDesktop.recheckEvery, uiDesktopRecheck))
 	defer tick.Stop()
-	recheck := tick.C
+	recheck, moved := tick.C, s.sponsorMoves.next()
 	if watched {
-		recheck = nil
+		recheck, moved = nil, nil
 	}
 	closedTick := time.NewTicker(cmp.Or(s.uiDesktopClosedEvery, uiDesktopClosedRecheck))
 	defer closedTick.Stop()
@@ -617,6 +617,12 @@ func (s *Server) relayDesktopStream(reqCtx, ctx context.Context, sess uiSession,
 			// A Close on another replica ends the stream; a Closed set that cannot be read ends it once the budget runs out.
 			code, why, unread := s.desktopBoundedClosedCheck(ctx, sess)
 			if desktopStep(ctx, c, b, sess, "closed", code, why, unread) {
+				return
+			}
+		case <-moved:
+			moved = s.sponsorMoves.next()
+			_, code, why, unread := s.desktopBoundedRunCheck(ctx, sess)
+			if desktopStep(ctx, c, b, sess, "run", code, why, unread) {
 				return
 			}
 		case <-recheck:

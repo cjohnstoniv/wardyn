@@ -950,10 +950,9 @@ func TestSSOOnlyPosture_WiredThroughTheRealBootPath(t *testing.T) {
 // the O-10 kill switch, end to end through the real boot path
 
 // The one constant (general N-new-1). `awsSSOProxyInjectDefaultOn` in
-// internal/api/runs_dispatch_sso_inject.go is the whole rollback for Phase B:
-// flipping it to false must turn a daemon booted with NOTHING set — no flag, no
-// env, which is every deployment that has not opted in — back to the pre-0.7.6
-// behaviour. Two pieces have to line up for that, and each was pinned alone:
+// internal/api/runs_dispatch_sso_inject.go is what a daemon booted with NOTHING
+// set resolves to. It is no rollback: a daemon that resolves to off refuses to
+// boot (refuseAWSSSOProxyInjectOff). Two pieces have to line up, and each was pinned alone:
 // api.ResolveAWSSSOProxyInject's parse (internal/api) and the flag's DEFAULT
 // string (boot_flags.go). Nothing ran the pair, so a boot default that had drifted
 // away from the constant would have left the switch flipped and the lane still on.

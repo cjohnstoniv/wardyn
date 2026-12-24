@@ -5,24 +5,36 @@ package store_test
 
 import (
 	"context"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// The state move lands only while status_detail still equals the marker it names: a changed marker moves
-// nothing, and a matching one ends the run.
+// The state move lands only while status_detail still equals the marker it names and the watcher heartbeat is the one
+// the claim wrote: a changed marker or a stamp since the claim moves nothing, and a match on both ends the run.
 func TestUpdateRunStateIfDetail_RequiresTheMarker(t *testing.T) {
 	pool := runsPGPool(t)
 	ctx := context.Background()
 	s := store.NewPG(pool)
 
-	run := persistRun(t, ctx, pool, newRun(types.RunRunning))
+	run := watchedRun(t, ctx, pool, types.RunRunning)
+	claim := func() time.Time {
+		t.Helper()
+		stopHeartbeating(t, pool, run.ID, 5*time.Minute)
+		runs, stamp, err := s.ClaimStaleRunWatchers(ctx, "sweeper", 90*time.Second, nil)
+		if err != nil || !slices.ContainsFunc(runs, func(r types.AgentRun) bool { return r.ID == run.ID }) {
+			t.Fatalf("the sweep did not claim the run: %v", err)
+		}
+		return stamp
+	}
+	stamp := claim()
 	if err := s.SetRunStatusDetail(ctx, run.ID, "prep: done"); err != nil {
 		t.Fatal(err)
 	}
-	applied, err := s.UpdateRunStateIfDetail(ctx, run.ID, types.RunRunning, types.RunFailed, "prep: running")
+	applied, err := s.UpdateRunStateIfDetail(ctx, run.ID, types.RunRunning, types.RunFailed, "prep: running", stamp)
 	if err != nil || applied {
 		t.Fatalf("a moved marker: applied=%v err=%v, want not applied", applied, err)
 	}
@@ -32,9 +44,16 @@ func TestUpdateRunStateIfDetail_RequiresTheMarker(t *testing.T) {
 	if err := s.SetRunStatusDetail(ctx, run.ID, "prep: running"); err != nil {
 		t.Fatal(err)
 	}
-	applied, err = s.UpdateRunStateIfDetail(ctx, run.ID, types.RunRunning, types.RunFailed, "prep: running")
+	if err := s.HeartbeatRunWatcher(ctx, run.ID, "dispatcher"); err != nil {
+		t.Fatal(err)
+	}
+	applied, err = s.UpdateRunStateIfDetail(ctx, run.ID, types.RunRunning, types.RunFailed, "prep: running", stamp)
+	if err != nil || applied {
+		t.Fatalf("a lease stamped since the claim: applied=%v err=%v, want not applied", applied, err)
+	}
+	applied, err = s.UpdateRunStateIfDetail(ctx, run.ID, types.RunRunning, types.RunFailed, "prep: running", claim())
 	if err != nil || !applied {
-		t.Fatalf("a matching marker: applied=%v err=%v, want applied", applied, err)
+		t.Fatalf("a matching marker and heartbeat: applied=%v err=%v, want applied", applied, err)
 	}
 	if got, _ := s.GetRun(ctx, run.ID); got.State != types.RunFailed || got.EndedAt == nil {
 		t.Fatalf("state = %q ended_at = %v, want FAILED and ended", got.State, got.EndedAt)

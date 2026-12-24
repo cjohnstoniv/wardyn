@@ -509,10 +509,9 @@ func (b *accessBuilder) toolRuleSource(r types.ToolRule) client.ProvenanceSource
 // modelCredentials is what the chosen provider hands the run. A key, token or
 // subscription is set by the proxy and nothing of it is left in the sandbox.
 // An AWS sign-in puts role credentials in the sandbox, issued by the SDK
-// there; with WARDYN_AWS_SSO_PROXY_INJECT off the session's access token is
-// in the sandbox too, as a file, and the role credentials last only as long
-// as it does (no refresh token is staged). Both expire at their own lifetime,
-// which AWS sets, not the run's end: lifetime_sec stays 0. A lane the proxy
+// there. They expire at their own lifetime, which AWS sets, not the run's end:
+// lifetime_sec stays 0. ssoProxyInject is true on every server that booted;
+// false, the retired mode, also lists the session's token file. A lane the proxy
 // re-signs (reSigned) holds a placeholder key pair: the proxy gets and renews
 // the role credentials, and nothing of them is left in the sandbox.
 func modelCredentials(rowID string, choice runProviderChoice, ssoProxyInject, reSigned bool) []client.AccessCredential {

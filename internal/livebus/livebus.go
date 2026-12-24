@@ -67,6 +67,9 @@ const (
 	// KindWindowOpen: a Mac or local window opened on a run, so each other replica ends its browser desktop
 	// streams with control of the run. The Run field carries the run's id.
 	KindWindowOpen = "window_open"
+	// KindSponsorChange: a service identity's sponsor or a co-sponsor stopped sponsoring it; every replica
+	// re-checks its open sessions. It names no one and no run.
+	KindSponsorChange = "sponsor_change"
 )
 
 // Message is one notice.

@@ -25,7 +25,8 @@ import (
 // goroutine, whose recover() would swallow the panic and kill it silently.
 // The api layer type-asserts and skips leasing when a store lacks this; PG always has it.
 type RunWatcherLeaser interface {
-	ClaimStaleRunWatchers(ctx context.Context, owner string, staleAfter time.Duration, heldRunners []uuid.UUID) ([]types.AgentRun, error)
+	// ClaimStaleRunWatchers also returns the heartbeat the claim wrote on every run it returns.
+	ClaimStaleRunWatchers(ctx context.Context, owner string, staleAfter time.Duration, heldRunners []uuid.UUID) ([]types.AgentRun, time.Time, error)
 	HeartbeatRunWatcher(ctx context.Context, id uuid.UUID, owner string) error
 	// RunWatcherFresh reports whether id's lease heartbeat is younger than
 	// staleAfter (a live process owns it). The undispatched-run reaper checks
@@ -52,7 +53,8 @@ const nonTerminalRunStates = `'QUEUED','PENDING','STARTING','RUNNING','WAITING_F
 
 // ClaimStaleRunWatchers atomically takes the watcher lease, for owner, on
 // every non-terminal run with a sandbox whose lease has been silent longer
-// than staleAfter, returning the runs claimed for re-adoption.
+// than staleAfter, returning the runs claimed for re-adoption and the one
+// heartbeat it wrote on them all: a run that no longer has it was stamped since.
 //
 // The conditional UPDATE ... RETURNING is the mutual exclusion: replicas
 // sweeping at once re-evaluate WHERE against the row version they blocked
@@ -81,7 +83,7 @@ const nonTerminalRunStates = `'QUEUED','PENDING','STARTING','RUNNING','WAITING_F
 // pool's run is ended with its runner offline, and a person's own runner's run is left
 // to that runner as before.
 // An interrupted macOS VM prep is the other exception, ended without a probe by failInterruptedMacPreps.
-func (s PG) ClaimStaleRunWatchers(ctx context.Context, owner string, staleAfter time.Duration, heldRunners []uuid.UUID) ([]types.AgentRun, error) {
+func (s PG) ClaimStaleRunWatchers(ctx context.Context, owner string, staleAfter time.Duration, heldRunners []uuid.UUID) ([]types.AgentRun, time.Time, error) {
 	if staleAfter < 0 {
 		// Duration.String() renders "-1m30s" but ::interval binds the sign only
 		// to the first field (-1m +30s = -30s): clamp, or a negative window
@@ -103,9 +105,13 @@ func (s PG) ClaimStaleRunWatchers(ctx context.Context, owner string, staleAfter 
 		       OR split_part(sandbox_ref, '/', 1) = ANY($3::text[])
 		       OR (NOT interactive AND task <> '' AND agent_exec_id = '')
 		       OR (interactive AND state = 'RUNNING' AND machine_kind = $5 AND status_detail = $4))
-		RETURNING ` + runCols
+		RETURNING ` + runCols + `, watcher_heartbeat`
 	args := []any{owner, staleAfter.String(), held, types.RunStatusDetailMacPrepRunning, string(types.MachineMacOSVM)}
-	return collect(ctx, s.Pool, "claim", "stale run watchers", q, args, scanRun)
+	var stamp time.Time
+	runs, err := collect(ctx, s.Pool, "claim", "stale run watchers", q, args, func(row pgx.Row) (types.AgentRun, error) {
+		return scanRun(withExtra{Row: row, extra: []any{&stamp}})
+	})
+	return runs, stamp, err
 }
 
 // ReleaseUncreatedRunWatcher clears id's lease owner while no sandbox is recorded for it: the

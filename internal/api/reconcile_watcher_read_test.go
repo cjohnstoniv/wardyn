@@ -38,7 +38,7 @@ func (s *strandedWriteStore) GetRun(ctx context.Context, id uuid.UUID) (types.Ag
 	return run, err
 }
 
-func (s *strandedWriteStore) UpdateRunStateIfStranded(_ context.Context, _ uuid.UUID, _, to types.RunState, _, _ string, _ bool, _ time.Duration) (bool, error) {
+func (s *strandedWriteStore) UpdateRunStateIfStranded(_ context.Context, _ uuid.UUID, _, to types.RunState, _, _ string, _ time.Time, _ time.Duration) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.stranded++
@@ -101,8 +101,8 @@ type watcherErrStore struct {
 func (s *watcherErrStore) RunWatcherFresh(context.Context, uuid.UUID, time.Duration) (bool, error) {
 	return false, s.err
 }
-func (s *watcherErrStore) ClaimStaleRunWatchers(context.Context, string, time.Duration, []uuid.UUID) ([]types.AgentRun, error) {
-	return nil, nil
+func (s *watcherErrStore) ClaimStaleRunWatchers(context.Context, string, time.Duration, []uuid.UUID) ([]types.AgentRun, time.Time, error) {
+	return nil, time.Time{}, nil
 }
 func (s *watcherErrStore) HeartbeatRunWatcher(context.Context, uuid.UUID, string) error { return nil }
 
@@ -141,11 +141,83 @@ func TestSweepRunWatchers_AnExecRecordedAfterTheClaimKeepsTheRun(t *testing.T) {
 	cfg.Runner = &fakeRunner{}
 	cfg.Broker = h.broker
 	srv := testServer(t, cfg)
+	srv.strandGrace = time.Millisecond
 
 	if err := srv.sweepRunWatchers(context.Background()); err != nil {
 		t.Fatalf("sweepRunWatchers: %v", err)
 	}
+	srv.WaitBackground()
 	if fake.wrote() {
 		t.Error("a run whose dispatcher recorded its agent after the claim was ended from the stale snapshot")
+	}
+}
+
+// graceStampStore is a strandedWriteStore that keeps the lease's heartbeat. With restamp, a dispatcher that is still
+// alive stamps the lease once, just after the claim.
+type graceStampStore struct {
+	*strandedWriteStore
+	restamp   bool
+	heartbeat time.Time
+}
+
+func (s *graceStampStore) ClaimStaleRunWatchers(ctx context.Context, owner string, staleAfter time.Duration, held []uuid.UUID) ([]types.AgentRun, time.Time, error) {
+	runs, stamp, err := s.strandedWriteStore.ClaimStaleRunWatchers(ctx, owner, staleAfter, held)
+	s.heartbeat = stamp
+	if s.restamp {
+		s.heartbeat = stamp.Add(time.Millisecond)
+	}
+	return runs, stamp, err
+}
+
+func (s *graceStampStore) UpdateRunStateIfStranded(ctx context.Context, id uuid.UUID, from, to types.RunState, ref, execID string, claimed time.Time, staleAfter time.Duration) (bool, error) {
+	if !claimed.Equal(s.heartbeat) {
+		return false, nil
+	}
+	return s.strandedWriteStore.UpdateRunStateIfStranded(ctx, id, from, to, ref, execID, claimed, staleAfter)
+}
+
+// TestSweepRunWatchers_AnyStampSinceTheClaimKeepsTheRun: a stale lease alone does not end a run whose agent has not
+// started. The end waits out the grace and lands only on the heartbeat the claim wrote, so a dispatcher that stamped
+// once since, however long ago by then, keeps its run, and a run nobody stamped is ended.
+func TestSweepRunWatchers_AnyStampSinceTheClaimKeepsTheRun(t *testing.T) {
+	for name, restamp := range map[string]bool{"stamped once": true, "never stamped": false} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			run := execRun(t, "")
+			run.Task = "t"
+			fake := &graceStampStore{restamp: restamp, strandedWriteStore: &strandedWriteStore{bootReconcileStore: &bootReconcileStore{run: run}}}
+			cfg := baseTestConfig(h, fake)
+			cfg.Runner = &fakeRunner{}
+			cfg.Broker = h.broker
+			srv := testServer(t, cfg)
+			srv.strandGrace = 20 * time.Millisecond
+
+			if err := srv.sweepRunWatchers(context.Background()); err != nil {
+				t.Fatalf("sweepRunWatchers: %v", err)
+			}
+			srv.WaitBackground()
+			if fake.wrote() == restamp {
+				t.Errorf("ended = %v for a run whose dispatcher stamped since the claim = %v", fake.wrote(), restamp)
+			}
+		})
+	}
+	if strandedDispatchGrace <= 2*watcherHeartbeatInterval || strandedDispatchGrace >= watcherLeaseStaleAfter {
+		t.Errorf("strandedDispatchGrace %s must lie between two heartbeat intervals and the stale limit", strandedDispatchGrace)
+	}
+}
+
+// TestEndLostStart_GraceCountsFromTheClaim: a run reached late in its batch is not given a new grace, which would
+// outlast the claim.
+func TestEndLostStart_GraceCountsFromTheClaim(t *testing.T) {
+	srv := testServer(t, baseTestConfig(newHarness(t), &bootReconcileStore{}))
+	ended := make(chan struct{})
+	srv.endLostStart(uuid.New(), watcherClaim{graceEnds: time.Now().Add(-time.Second)}, func(context.Context) bool {
+		close(ended)
+		return true
+	})
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the end waited again after the claim's grace had passed")
 	}
 }

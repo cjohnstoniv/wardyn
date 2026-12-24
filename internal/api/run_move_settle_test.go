@@ -42,8 +42,8 @@ func TestPauseSettle_RetryStopsWhenTheSandboxChanges(t *testing.T) {
 	if notes.fails.Load() != written {
 		t.Error("the loop wrote again after the run moved to another sandbox")
 	}
-	if n := f.st.owing(); n != 0 {
-		t.Fatalf("%d settle records for a run on another sandbox, want 0", n)
+	if n := f.st.owing(); n != 1 { // a real move's commit deletes it with the source's records
+		t.Fatalf("%d settle records for a run on another sandbox, want the resume's own intent alone", n)
 	}
 }
 

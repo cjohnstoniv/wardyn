@@ -17,7 +17,8 @@ import (
 
 // A run bound to a person's own runner that the runner never received (wardynd stopped between the
 // create and the dispatch) is finalized by the undispatched reaper like any other run never dispatched,
-// freeing its runner's place. One the runner did receive is left to the runner's own exit receipt.
+// freeing its runner's place. One whose task may have been sent is left to the runner's own exit receipt, until the
+// runner's inventory, from a session begun once the run's dispatcher was long silent, holds nothing of the run.
 func TestPG_UndispatchedLocalRunIsFinalizedOnlyWhenItsRunnerNeverHadIt(t *testing.T) {
 	e := newPlacementEnv(t)
 	ctx := context.Background()
@@ -36,20 +37,45 @@ func TestPG_UndispatchedLocalRunIsFinalizedOnlyWhenItsRunnerNeverHadIt(t *testin
 		}
 		return id
 	}
-	neverHad, received := stranded(), stranded()
-	if _, err := e.pool.Exec(ctx, `INSERT INTO runner_executions(run_id, runner_id, generation, operation) VALUES ($1, $2, $3, 'exec')`,
-		received, laptop, uuid.New()); err != nil {
-		t.Fatal(err)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := e.pool.Exec(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := e.srv.finalizeUndispatchedRuns(ctx); err != nil {
-		t.Fatal(err)
+	check := func(when string, want map[uuid.UUID]types.RunState) {
+		t.Helper()
+		if err := e.srv.finalizeUndispatchedRuns(ctx); err != nil {
+			t.Fatal(err)
+		}
+		for id, state := range want {
+			if got, _ := e.pg.GetRun(ctx, id); got.State != state {
+				t.Errorf("%s: run is %s, want %s", when, got.State, state)
+			}
+		}
 	}
+	neverHad, unsent, held, bound := stranded(), stranded(), stranded(), stranded()
+	for _, id := range []uuid.UUID{unsent, held, bound} {
+		exec(`INSERT INTO runner_executions(run_id, runner_id, generation, operation) VALUES ($1, $2, $3, 'exec')`, id, laptop, uuid.New())
+	}
+	exec(`UPDATE runner_executions SET exec_id = 'exec-1' WHERE run_id = $1`, bound)
+	kept := map[uuid.UUID]types.RunState{unsent: types.RunPending, held: types.RunPending, bound: types.RunPending}
+	check("no inventory", kept)
 	if got, _ := e.pg.GetRun(ctx, neverHad); got.State != types.RunFailed {
 		t.Errorf("a local run its runner never received is %s past the dispatch grace, want FAILED", got.State)
 	}
-	if got, _ := e.pg.GetRun(ctx, received); got.State != types.RunPending {
-		t.Errorf("a local run its runner received is %s, want it left PENDING for the runner's exit receipt", got.State)
-	}
+
+	exec(`DELETE FROM runner_inventories WHERE runner_id = $1`, laptop)
+	exec(`INSERT INTO runner_inventories(runner_id, session_id, owner, complete, created_at)
+		SELECT $1, $2, $3, true, watcher_heartbeat + interval '1 minute' FROM agent_runs WHERE id = $4`, laptop, uuid.New(), e.personP, unsent)
+	exec(`INSERT INTO runner_inventory_observations(runner_id, run_id, assertion) VALUES ($1, $2, '{}')`, laptop, held)
+	check("a session begun while the dispatcher could still be alive", kept)
+
+	exec(`UPDATE runner_inventories SET created_at = clock_timestamp(), complete = false WHERE runner_id = $1`, laptop)
+	check("an inventory still arriving", kept)
+
+	exec(`UPDATE runner_inventories SET complete = true WHERE runner_id = $1`, laptop)
+	check("a complete later inventory", map[uuid.UUID]types.RunState{unsent: types.RunFailed, held: types.RunPending, bound: types.RunPending})
 }
 
 // offlineRunner answers every agent probe as a runner that is offline does.

@@ -380,8 +380,9 @@ func TestLauncherSentence(t *testing.T) {
 }
 
 // A restart during an interactive macOS VM run's prep leaves "prep: running" on its row; the sweep that
-// adopts the run ends it with the sentence, through the shared terminal tail (run.reconcile audit, revoke,
-// sandbox teardown). A run whose prep finished, or any other run, is adopted as before.
+// adopts the run ends it, once the claim's grace has passed, with the sentence, through the shared terminal tail
+// (run.reconcile audit, revoke, sandbox teardown). A run whose prep finished, or any other run, is adopted as
+// before.
 func TestSweepRunWatchers_FailsAnInterruptedMacOSPrep(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -404,9 +405,15 @@ func TestSweepRunWatchers_FailsAnInterruptedMacOSPrep(t *testing.T) {
 			cfg := baseTestConfig(h, fake)
 			cfg.Runner, cfg.Broker, cfg.Audit = fr, h.broker, audit
 			srv := testServer(t, cfg)
+			srv.strandGrace = time.Millisecond
 
 			if err := srv.sweepRunWatchers(context.Background()); err != nil {
 				t.Fatalf("sweep: %v", err)
+			}
+			if tc.wantFail {
+				srv.WaitBackground()
+			} else if rest := srv.failInterruptedMacPreps([]types.AgentRun{run}, watcherClaim{}); len(rest) != 1 {
+				t.Fatal("a run that was not mid-prep was taken out of the adopted runs")
 			}
 			to, transitioned := fake.finalTransition()
 			if tc.wantFail {
@@ -455,29 +462,44 @@ func TestMacWindowAtStartWhen(t *testing.T) {
 	}
 }
 
-// prepDetailStore is the boot reconcile store with the conditional end that tests the stored status_detail,
-// the durable row, against the marker the end names.
+// prepDetailStore is the boot reconcile store with the conditional end that tests the stored status_detail and
+// watcher heartbeat, the durable row, against the marker and the claim the end names. With restamp, a dispatch
+// that is still alive stamps the lease once, just after the claim.
 type prepDetailStore struct {
 	*bootReconcileStore
-	stored string
+	stored    string
+	restamp   bool
+	heartbeat time.Time
 }
 
-func (s prepDetailStore) UpdateRunStateIfDetail(ctx context.Context, id uuid.UUID, from, to types.RunState, detail string) (bool, error) {
-	if s.stored != detail {
+func (s *prepDetailStore) ClaimStaleRunWatchers(ctx context.Context, owner string, staleAfter time.Duration, held []uuid.UUID) ([]types.AgentRun, time.Time, error) {
+	runs, stamp, err := s.bootReconcileStore.ClaimStaleRunWatchers(ctx, owner, staleAfter, held)
+	s.heartbeat = stamp
+	if s.restamp {
+		s.heartbeat = stamp.Add(time.Millisecond)
+	}
+	return runs, stamp, err
+}
+
+func (s *prepDetailStore) UpdateRunStateIfDetail(ctx context.Context, id uuid.UUID, from, to types.RunState, detail string, claimed time.Time) (bool, error) {
+	if s.stored != detail || !claimed.Equal(s.heartbeat) {
 		return false, nil
 	}
 	return s.UpdateRunStateIf(ctx, id, from, to)
 }
 
-// A recovery candidate read while the prep was running ends the run only while the durable row still says so:
-// a prep that has recorded done since is not ended, revoked or stopped; one still marked running is.
-func TestFailInterruptedMacPrep_NeedsTheStoredMarker(t *testing.T) {
+// A recovery candidate read while the prep was running ends the run only while the durable row still says so and
+// nobody has stamped its lease since the claim: a prep that has recorded done since, or whose dispatch is still
+// alive, is not ended, revoked or stopped; one still marked running that nobody stamped is.
+func TestFailInterruptedMacPrep_NeedsTheStoredMarkerAndTheClaim(t *testing.T) {
 	for _, tc := range []struct {
 		name, stored string
+		restamp      bool
 		wantFail     bool
 	}{
-		{"still running", statusDetailMacPrepRunning, true},
-		{"done since", statusDetailMacPrepDone, false},
+		{"still running", statusDetailMacPrepRunning, false, true},
+		{"done since", statusDetailMacPrepDone, false, false},
+		{"stamped since", statusDetailMacPrepRunning, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -486,18 +508,23 @@ func TestFailInterruptedMacPrep_NeedsTheStoredMarker(t *testing.T) {
 			fr := &execExitRunner{fakeRunner: &fakeRunner{}}
 			fake := &bootReconcileStore{run: run}
 			audit := &syncAudit{}
-			cfg := baseTestConfig(h, prepDetailStore{bootReconcileStore: fake, stored: tc.stored})
+			cfg := baseTestConfig(h, &prepDetailStore{bootReconcileStore: fake, stored: tc.stored, restamp: tc.restamp})
 			cfg.Runner, cfg.Broker, cfg.Audit = fr, h.broker, audit
 			srv := testServer(t, cfg)
 
-			srv.failInterruptedMacPrep(context.Background(), run)
+			srv.strandGrace = time.Millisecond
+
+			if err := srv.sweepRunWatchers(context.Background()); err != nil {
+				t.Fatalf("sweep: %v", err)
+			}
+			srv.WaitBackground()
 
 			to, transitioned := fake.finalTransition()
 			if transitioned != tc.wantFail || (tc.wantFail && to != types.RunFailed) {
 				t.Fatalf("transitioned=%v to=%q, want transition=%v", transitioned, to, tc.wantFail)
 			}
 			if !tc.wantFail && (len(fr.stopped) != 0 || audit.has(run.ID, "run.reconcile", "success")) {
-				t.Errorf("a prep that was done was stopped %v or audited as reconciled", fr.stopped)
+				t.Errorf("a prep that is not interrupted was stopped %v or audited as reconciled", fr.stopped)
 			}
 			if tc.wantFail && !slices.Contains(fr.stopped, run.SandboxRef) {
 				t.Errorf("sandbox not stopped: %v", fr.stopped)

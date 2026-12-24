@@ -142,7 +142,7 @@ func (s *Server) localProviderIntent(r *http.Request, owner string, p types.Mode
 }
 
 // bedrockSSOSecretEnvField is the spec path of a captured AWS SSO token cache
-// that dispatch placed in SecretEnv (proxy-inject off).
+// that dispatch placed in SecretEnv (the retired proxy-inject off mode).
 const bedrockSSOSecretEnvField = "SandboxSpec.SecretEnv[" + awsSSOConfigEnvVar + "]"
 
 // bedrockSSOSecretEnvOrigin is that token cache's origin, at create and at

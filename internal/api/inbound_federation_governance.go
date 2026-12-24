@@ -118,6 +118,13 @@ func applyInboundTrustCreate(s *Server, r *http.Request, q store.Querier, ch typ
 			return govApplied{}, &govRefusal{why: "an older server is connected", write: func(w http.ResponseWriter, _ *http.Request) { write(w) }}
 		}
 	}
+	// The identity's row before the revocation order, which confirmNewTrust takes shared until the commit
+	// (store.ReadRevocationSeqQ's order).
+	if err := store.LockServiceIdentityQ(r.Context(), q, t.ServiceIdentity); errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrServiceIdentityInactive) {
+		return govApplied{}, store.ErrGovernanceChangeStale
+	} else if err != nil {
+		return govApplied{}, err
+	}
 	if err := s.confirmNewTrust(r, q, &t, ch.ProposedBy, s.cfg.Now().UTC()); errors.Is(err, errInboundSeqUnreadable) {
 		return govApplied{}, &govRefusal{why: "revocation sequence unreadable", write: func(w http.ResponseWriter, _ *http.Request) {
 			writeInboundSeqUnreadable(w)

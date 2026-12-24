@@ -112,6 +112,10 @@ func (s *stopStore) NotePauseIntent(_ context.Context, id uuid.UUID, after time.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if due, ok := s.settles[id]; ok {
+		if due = due.Add(time.Microsecond); due.Before(time.Now().Add(after)) {
+			due = time.Now().Add(after)
+		}
+		s.settles[id] = due // as PG moves a held record
 		return due, false, nil
 	}
 	due := time.Now().Add(after)

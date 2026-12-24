@@ -371,6 +371,13 @@ func lockServiceIdentity(ctx context.Context, tx Querier, name string) (types.Se
 	return si, nil
 }
 
+// LockServiceIdentityQ takes name's row lock on q, a transaction, ahead of a lock that must come after it. Its errors
+// are lockServiceIdentity's.
+func LockServiceIdentityQ(ctx context.Context, q Querier, name string) error {
+	_, err := lockServiceIdentity(ctx, q, name)
+	return err
+}
+
 // revokeServiceTokens revokes every live token of service:<name>, returning how many. Every stamp here
 // is on the database clock, the clock a token's created_at is translated onto.
 func revokeServiceTokens(ctx context.Context, tx Querier, name string) (int, error) {

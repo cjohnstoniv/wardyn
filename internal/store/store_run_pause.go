@@ -101,9 +101,10 @@ type PauseSettler interface {
 	// returns the due_at it holds.
 	NotePauseSettle(ctx context.Context, id uuid.UUID, after time.Duration) (time.Time, error)
 	// NotePauseIntent records run id as owing a settle from after on, as a
-	// pause does before its freeze, unless a record is already held: that one
-	// is left as it is. It returns the due_at the record holds and whether this
-	// call wrote it.
+	// pause does before its freeze. A record already held is moved forward, by
+	// a microsecond at least: it covers this caller's call too, and a
+	// ClearPauseSettle its earlier reader still makes no longer deletes it. It
+	// returns the due_at the record holds and whether it is this call's alone.
 	NotePauseIntent(ctx context.Context, id uuid.UUID, after time.Duration) (due time.Time, wrote bool, err error)
 	// PauseSettleFor returns run id's due_at, or the zero time when no settle
 	// is recorded for it.
@@ -131,23 +132,16 @@ func (s PG) NotePauseSettle(ctx context.Context, id uuid.UUID, after time.Durati
 	return due, nil
 }
 
-// NotePauseIntent — see PauseSettler. A record another writer commits between
-// the statement's snapshot and its insert leaves no row to return
-// (pgx.ErrNoRows): an error, and the caller's next try reads that record.
+// NotePauseIntent — see PauseSettler. due_at is what a clear names its record by.
 func (s PG) NotePauseIntent(ctx context.Context, id uuid.UUID, after time.Duration) (time.Time, bool, error) {
 	var (
 		due   time.Time
 		wrote bool
 	)
 	err := s.Pool.QueryRow(ctx, `
-		WITH ins AS (
-			INSERT INTO run_pause_settles (run_id, due_at) VALUES ($1, now() + make_interval(secs => $2))
-			ON CONFLICT (run_id) DO NOTHING
-			RETURNING due_at)
-		SELECT due_at, true FROM ins
-		UNION ALL
-		SELECT due_at, false FROM run_pause_settles WHERE run_id = $1 AND NOT EXISTS (SELECT 1 FROM ins)`,
-		id, after.Seconds()).Scan(&due, &wrote)
+		INSERT INTO run_pause_settles (run_id, due_at) VALUES ($1, now() + make_interval(secs => $2))
+		ON CONFLICT (run_id) DO UPDATE SET due_at = GREATEST(run_pause_settles.due_at + interval '1 microsecond', EXCLUDED.due_at)
+		RETURNING due_at, (xmax = 0)`, id, after.Seconds()).Scan(&due, &wrote)
 	if err != nil {
 		return time.Time{}, false, fmt.Errorf("store: note a pause intent: %w", err)
 	}

@@ -254,6 +254,24 @@ func (s PG) RunnerExecutionOf(ctx context.Context, runID uuid.UUID) (RunnerExecu
 	return out, err
 }
 
+// RunnerExecutionUnsent reports whether run id's execution is shown never to have been acted on: its runner's current
+// inventory is complete, holds nothing of the run, and began more than silentFor after the run's last watcher
+// heartbeat. A dispatcher silent that long is gone (RunWatcherFresh), and a runner records a sandbox before it creates
+// it, so a hand-off the runner took is in that inventory. A run with a sandbox, or an execution that is bound or that
+// an exit or a runner action names, is never unsent; nor is one whose runner has not reported since.
+func (s PG) RunnerExecutionUnsent(ctx context.Context, runID uuid.UUID, silentFor time.Duration) (bool, error) {
+	var unsent bool
+	err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM runner_executions e
+		JOIN agent_runs a ON a.id=e.run_id AND a.runner_id=e.runner_id
+		JOIN runner_inventories i ON i.runner_id=e.runner_id
+		WHERE e.run_id=$1 AND e.exec_id='' AND a.sandbox_ref=''
+		AND i.complete AND i.created_at > a.watcher_heartbeat + $2::interval
+		AND NOT EXISTS (SELECT 1 FROM runner_inventory_observations o WHERE o.runner_id=i.runner_id AND o.run_id=e.run_id)
+		AND NOT EXISTS (SELECT 1 FROM runner_execution_exits x WHERE x.run_id=e.run_id)
+		AND NOT EXISTS (SELECT 1 FROM runner_pending_actions p WHERE p.run_id=e.run_id))`, runID, silentFor.String()).Scan(&unsent)
+	return unsent, err
+}
+
 // RunTokenRenewedAt is the run's token renewal stamp, the one the lapsed-token sweep reads.
 func (s PG) RunTokenRenewedAt(ctx context.Context, runID uuid.UUID) (time.Time, error) {
 	var at time.Time

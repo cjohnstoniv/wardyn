@@ -55,6 +55,7 @@ func (s *Server) registerLiveBus() {
 	b.Handle(livebus.KindAssistantEvent, s.onAssistantEventNotice)
 	b.Handle(livebus.KindSuspension, s.onSuspensionNotice)
 	b.Handle(livebus.KindWindowOpen, s.onWindowOpenNotice)
+	b.Handle(livebus.KindSponsorChange, s.onSponsorChangeNotice)
 }
 
 // publishNotice sends one notice on its own goroutine, so the caller (a state CAS, a kill) never

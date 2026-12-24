@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -114,7 +115,7 @@ func TestRunPause_NoIntentNoFreeze(t *testing.T) {
 
 // TestRunPause_AnIntentIsClearedOnlyByThePauseThatWroteIt: a pause whose mark lands deletes the record it wrote. A
 // freeze that fails leaves its record to the sweep, since the error can hide a freeze that landed (a reply lost on
-// its way back). A record already held when the pause began is another settle's and is left as it was.
+// its way back). A record already held when the pause began is another settle's and is kept, moved forward at most.
 func TestRunPause_AnIntentIsClearedOnlyByThePauseThatWroteIt(t *testing.T) {
 	waiting := func(t *testing.T) *pauseFixture {
 		f := newPauseFixture(t, pauseWaitingAfter+time.Minute)
@@ -156,10 +157,68 @@ func TestRunPause_AnIntentIsClearedOnlyByThePauseThatWroteIt(t *testing.T) {
 		if at, _ := f.st.paused(); at == nil {
 			t.Fatal("the pause did not mark the run")
 		}
-		if got, _ := f.st.PauseSettleFor(context.Background(), f.run.ID); !got.Equal(due) {
+		if got, _ := f.st.PauseSettleFor(context.Background(), f.run.ID); !got.Truncate(time.Millisecond).Equal(due.Truncate(time.Millisecond)) {
 			t.Fatalf("the record held before the pause reads due %v, want %v kept", got, due)
 		}
 	})
+}
+
+// clearRaceStore runs onClear once, after a sweep's settle has given the run's lock back and before its delete of the
+// record, and never clears a pause, as a server that stops right after its thaw does not.
+type clearRaceStore struct {
+	*pauseStore
+	onClear func()
+}
+
+func (s *clearRaceStore) ClearPauseSettle(ctx context.Context, id uuid.UUID, due time.Time) error {
+	if f := s.onClear; f != nil {
+		s.onClear = nil
+		f()
+	}
+	return s.pauseStore.ClearPauseSettle(ctx, id, due)
+}
+
+func (s *clearRaceStore) ClearRunPaused(context.Context, uuid.UUID) (bool, error) {
+	return false, errors.New("the server stopped")
+}
+
+// TestRunPause_AResumeKeepsItsRecordFromAnEarlierSettlesClear: a sweep's last settle of an old record gives the run's
+// lock back before it deletes the record. A Resume that thaws in between and never clears the pause keeps a record, so
+// the next sweep freezes the sandbox to its paused row again.
+func TestRunPause_AResumeKeepsItsRecordFromAnEarlierSettlesClear(t *testing.T) {
+	f := newPauseFixture(t, pauseWaitingAfter+time.Minute)
+	f.st.open, f.st.waiting = true, true
+	f.sweep(t)
+	if _, err := f.st.NotePauseSettle(context.Background(), f.run.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	f.st.settleDue()
+	st := &clearRaceStore{pauseStore: f.st}
+	st.onClear = func() {
+		ctx, unlock, ok := f.srv.tryLockRunOp(context.Background(), f.run.ID)
+		if !ok {
+			t.Fatal("the run's lock was still held at the clear")
+		}
+		defer unlock()
+		run, err := st.GetRun(ctx, f.run.ID)
+		if err != nil || run.PausedAt == nil {
+			t.Fatalf("paused %v, %v; want a paused run to resume", run.PausedAt != nil, err)
+		}
+		if err := f.srv.resumeRun(ctx, st, run, types.ActorSystem, "wardynd", "request_closed"); err == nil {
+			t.Fatal("the resume reported success with its pause never cleared")
+		}
+	}
+	f.srv.cfg.Store = st
+	f.sweep(t)
+	if _, thaws := f.rn.counts(); st.onClear != nil || thaws != 1 || f.st.owing() != 1 {
+		t.Fatalf("raced %v, thaws %d, settle records %d; want the resume's record kept", st.onClear == nil, thaws, f.st.owing())
+	}
+	before, _ := f.rn.counts()
+	f.st.settleDue()
+	f.sweep(t)
+	if freezes, _ := f.rn.counts(); freezes != before+1 || f.st.owing() != 0 {
+		t.Fatalf("freezes %d, settle records %d; want the sandbox frozen to its row once more and the record cleared", freezes-before, f.st.owing())
+	}
 }
 
 // TestRunPause_AnIntentComesDueAfterTheFreezeAndTheMark: the record a pause writes before its freeze is not due until
@@ -223,3 +282,70 @@ func TestRunPause_AHungIntentCallFreesTheRunLock(t *testing.T) {
 		}
 	})
 }
+
+// TestResumeRun_AThawThatNeverReachedItsClearIsFrozenAgain: a resume that stops between its thaw and its clear, the
+// server gone or the clear refused, leaves a running agent under a row that still reads paused. The resume records its
+// intent before the thaw, so the pause sweep freezes the sandbox back to its row once the record is due. A resume that
+// lands clears the record, and one that cannot record it thaws nothing.
+func TestResumeRun_AThawThatNeverReachedItsClearIsFrozenAgain(t *testing.T) {
+	resume := func(f *pauseFixture, st store.RunPauser) error {
+		return f.srv.resumeRun(context.Background(), st, f.st.run, types.ActorHuman, pauseOwner, "resume")
+	}
+	settles := func(t *testing.T, f *pauseFixture) {
+		t.Helper()
+		if _, thaws := f.rn.counts(); thaws != 1 || f.st.owing() != 1 {
+			t.Fatalf("thaws %d, settle records %d; want the thaw made under a record", thaws, f.st.owing())
+		}
+		f.st.settleDue()
+		f.sweep(t)
+		if freezes, _ := f.rn.counts(); freezes != 1 || f.st.owing() != 0 {
+			t.Fatalf("freezes %d, settle records %d; want the paused run frozen again and its record cleared", freezes, f.st.owing())
+		}
+		if at, _ := f.st.paused(); at == nil {
+			t.Fatal("the settle resumed a run whose row reads paused")
+		}
+	}
+	t.Run("the server dies", func(t *testing.T) {
+		f, _, _ := pausedRunClock(t, 0)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = resume(f, clearHook{f.st, func() error { runtime.Goexit(); return nil }})
+		}()
+		<-done
+		settles(t, f)
+	})
+	t.Run("the clear fails", func(t *testing.T) {
+		f, _, _ := pausedRunClock(t, 0)
+		if err := resume(f, clearHook{f.st, func() error { return errors.New("database unavailable") }}); err == nil {
+			t.Fatal("a resume whose clear failed was reported as a resume")
+		}
+		settles(t, f)
+	})
+	t.Run("a resume that lands", func(t *testing.T) {
+		f, _, _ := pausedRunClock(t, 0)
+		if err := resume(f, f.st); err != nil {
+			t.Fatal(err)
+		}
+		if at, _ := f.st.paused(); at != nil || f.st.owing() != 0 {
+			t.Fatalf("paused %v, settle records %d; want the run resumed and no record left", at != nil, f.st.owing())
+		}
+	})
+	t.Run("no intent, no thaw", func(t *testing.T) {
+		f, _, _ := pausedRunClock(t, 0)
+		f.srv.cfg.Store = intentFailingStore{f.st}
+		err := resume(f, f.st)
+		_, thaws := f.rn.counts()
+		if at, _ := f.st.paused(); !errors.Is(err, errPauseIntentUnwritten) || thaws != 0 || at == nil {
+			t.Fatalf("resume = %v, thaws %d, paused %v; want it refused with the run left frozen", err, thaws, at != nil)
+		}
+	})
+}
+
+// clearHook is pauseStore whose ClearRunPaused runs before in place of the write.
+type clearHook struct {
+	*pauseStore
+	before func() error
+}
+
+func (s clearHook) ClearRunPaused(context.Context, uuid.UUID) (bool, error) { return false, s.before() }

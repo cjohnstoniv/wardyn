@@ -28,8 +28,8 @@ const cliAWSMechanism = "aws_cli"
 
 // Member-visible sentences of the arm.
 const (
-	// cliAWSInjectOffRefusal: WARDYN_AWS_SSO_PROXY_INJECT off would put the
-	// SSO token in the sandbox, so a CLI row is refused rather than degraded.
+	// cliAWSInjectOffRefusal: the retired WARDYN_AWS_SSO_PROXY_INJECT=off would
+	// put the SSO token in the sandbox. No server that booted sends it.
 	cliAWSInjectOffRefusal = "This run uses the AWS CLI, which this deployment has turned off: " +
 		"WARDYN_AWS_SSO_PROXY_INJECT is off, so your AWS sign-in would be written into the sandbox. " +
 		"Remove the AWS CLI from the run, or ask your admin."

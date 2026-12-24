@@ -254,7 +254,6 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 		return reviveResult{}, rerr
 	}
 	cfg.RunToken = id.Token
-	s.recordRevivedSecretFacts(ctx, run, cfg, id.JTI)
 
 	// A slow first pull of the proxy image belongs BEFORE
 	// the claim below, never after — the claim is what makes a watcher sweep
@@ -279,6 +278,9 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 	// the row as read here, so a run read live still had its old proxy running.
 	// It also refreshes the watcher lease, so the watcher sweep does not find
 	// a rebooted agent not yet started and lose the run again.
+	//
+	// The restrictions are saved before it: they only tighten the run, and a write that fails refuses the revive
+	// with the run as it was.
 	if rerr := s.saveRevivedRestrictions(ctx, run, capturedRestrictions); rerr != nil {
 		return reviveResult{}, rerr
 	}
@@ -326,6 +328,8 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 	if rerr != nil {
 		return reviveResult{}, rerr
 	}
+	// Only an admitted revive moves the run's secret facts to its token, and before the new proxy can hand one out.
+	heldCall(ctx, heldStoreCallBound, func(ctx context.Context) { s.recordRevivedSecretFacts(ctx, run, cfg, id.JTI) })
 	replaceCtx, endReplace := whileLockHeld(runnerCtx, lockCtx)
 	proxyHash, err := s.replaceRevivedProxyHashed(replaceCtx, rv, run, cfgJSON, start) // abandons start on an error
 	endReplace()

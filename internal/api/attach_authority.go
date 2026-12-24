@@ -214,6 +214,7 @@ func (s *Server) holdAuthorityOn(ctx context.Context, runID uuid.UUID, b *sessio
 	if check == nil {
 		return reason
 	}
+	moved := s.sponsorMoves.next()
 	go func() {
 		defer b.leave()
 		var tick <-chan time.Time
@@ -239,6 +240,8 @@ func (s *Server) holdAuthorityOn(ctx context.Context, runID uuid.UUID, b *sessio
 				if cctx, run = s.sharedCheck(ctx, runID, st, fresh, time.Now()); !run {
 					continue
 				}
+			case <-moved: // a sponsorship ended: read afresh
+				moved = s.sponsorMoves.next()
 			case <-b.retryC():
 			}
 			// One lookup bound covers the whole check: from the shared read's start when the check uses it (the run's

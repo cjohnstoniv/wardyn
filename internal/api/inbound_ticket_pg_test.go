@@ -26,10 +26,15 @@ const appTicketOwner = "ticket-owner"
 // callers and "web" not inbound.
 func (e svcEnv) inboundTicketRun(t *testing.T, callers ...string) types.AgentRun {
 	t.Helper()
+	return e.inboundTicketRunOf(t, appTicketOwner, callers...)
+}
+
+func (e svcEnv) inboundTicketRunOf(t *testing.T, owner string, callers ...string) types.AgentRun {
+	t.Helper()
 	ctx := context.Background()
 	id := uuid.New()
 	run, err := e.st.CreateRun(ctx, types.AgentRun{
-		ID: id, CreatedBy: appTicketOwner, Agent: "claude-code", ConfinementClass: types.CC2, State: types.RunRunning,
+		ID: id, CreatedBy: owner, Agent: "claude-code", ConfinementClass: types.CC2, State: types.RunRunning,
 		RunnerTarget: "docker", Task: "t", SPIFFEID: "spiffe://wardyn.local/agent-run/" + id.String(),
 		SandboxRef: "wardyn-agent-" + id.String(), Interactive: true,
 	})
@@ -145,4 +150,31 @@ func TestAppTicket_PathModeNeedsHostMode(t *testing.T) {
 	}
 	owner := accessSession(t, appTicketOwner, "owner@corp.example", oidc.RoleUser, []string{})
 	ticketOf(t, e.appTicket(t, owner, run.ID, "api"))
+}
+
+// TestAppTicket_SponsorMintNamesTheIdentity: a sponsor's app ticket carries the identity it was admitted under, and a
+// store that finds the sponsorship ended refuses it as a foreign run. The owner's and a caller's carry none.
+func TestAppTicket_SponsorMintNamesTheIdentity(t *testing.T) {
+	e := newSponsorEnv(t)
+	e.h.srv.cfg.UIOriginTemplate = "https://{run}.ui.example.com"
+	var got store.AttachTicket
+	e.h.srv.cfg.Store = overPG(mintSeenStore{PG: e.st, got: &got})
+
+	if w := e.appTicket(t, e.sponsor, e.inboundTicketRunOf(t, svcPrin, "user:ana").ID, "api"); !refusedAsForeign(w) {
+		t.Fatalf("a mint that lost the sponsorship: %d %s, want the foreign-run 404", w.Code, w.Body.String())
+	}
+	if got.SponsorService != svcName || got.Caller != "" {
+		t.Errorf("the sponsor's ticket SponsorService %q caller %q, want %q and none", got.SponsorService, got.Caller, svcName)
+	}
+	for name, as := range map[string]*http.Cookie{
+		"the owner": accessSession(t, appTicketOwner, "owner@corp.example", oidc.RoleUser, []string{}),
+		"a caller":  accessSession(t, "ana", "ana@corp.example", oidc.RoleUser, []string{}),
+	} {
+		if w := e.appTicket(t, as, e.inboundTicketRun(t, "user:ana").ID, "api"); w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s, want 200", name, w.Code, w.Body.String())
+		}
+		if got.SponsorService != "" {
+			t.Errorf("%s: SponsorService = %q, want empty", name, got.SponsorService)
+		}
+	}
 }
