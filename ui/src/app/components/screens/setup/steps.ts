@@ -287,15 +287,30 @@ export function upstreamKey(c: SiteConfig | null | undefined): string {
   return JSON.stringify([c?.upstream_proxy_url, c?.upstream_proxy_secret_ref, c?.upstream_proxy_no_proxy]);
 }
 
-/** `byFrom` minus the verdicts whose redirect was removed or whose `to` changed in `next`;
- *  null when nothing was dropped, so a caller skips the state write. */
+/** What each redirect's test answers for, by `from`: its own target and token, and every earlier redirect with a token
+ *  for the same host, since runs refuse a second token or port there. */
+export function redirectTestKeys(c: SiteConfig | null | undefined): Map<string, string> {
+  const rows = c?.egress_redirects ?? [];
+  const host = (to: string) => to.trim().toLowerCase().replace(/^https?:\/\//, "").split(/[/?#]/)[0].replace(/:\d+$/, "");
+  const hasToken = (r: EgressRedirect) => !!(r.token_secret_ref || r.token_integration_ref);
+  const own = (r: EgressRedirect) => [r.from, r.to, r.ecosystem || "", r.token_secret_ref || "", r.token_integration_ref || ""];
+  return new Map(
+    rows.map((r, i) => {
+      const earlier = hasToken(r) ? rows.slice(0, i).filter((e) => hasToken(e) && host(e.to) === host(r.to)) : [];
+      return [r.from, JSON.stringify([r, ...earlier].map(own))];
+    }),
+  );
+}
+
+/** `byFrom` minus the verdicts whose redirect was removed or now answers for something else in `next`
+ *  (redirectTestKeys); null when nothing was dropped, so a caller skips the state write. */
 export function keepCurrentRedirects<V>(
   prev: SiteConfig | null | undefined,
   next: SiteConfig,
   byFrom: Record<string, V>,
 ): Record<string, V> | null {
-  const was = new Map((prev?.egress_redirects ?? []).map((r) => [r.from, r.to]));
-  const now = new Map((next.egress_redirects ?? []).map((r) => [r.from, r.to]));
+  const was = redirectTestKeys(prev);
+  const now = redirectTestKeys(next);
   const kept = Object.fromEntries(Object.entries(byFrom).filter(([from]) => now.has(from) && now.get(from) === was.get(from)));
   return Object.keys(kept).length === Object.keys(byFrom).length ? null : kept;
 }
@@ -314,7 +329,7 @@ export interface CorpNetworkState {
    *  one launch point always names what it is about to try. Transient, never
    *  persisted. */
   customDraft: string;
-  /** Each configured redirect's last test result this session, keyed by its `from` (a redirect has no server id) — a missing key means untested. A save that removes a redirect or changes its `to` drops its key (keepCurrentRedirects), so a verdict never outlives the target it tested. */
+  /** Each configured redirect's last test result this session, keyed by its `from` (a redirect has no server id) — a missing key means untested. A save that removes a redirect or changes what its test answers for drops its key (keepCurrentRedirects), as does a test that failed, so a verdict never outlives what it tested. */
   redirectProbes: Record<string, ProxyTestResult>;
 }
 const CORP_NETWORK_UNSET: CorpNetworkState = {
