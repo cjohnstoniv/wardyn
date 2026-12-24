@@ -109,6 +109,32 @@ func TestDetachedExecDoesNotWaitForAProcessOutsideItsGroup(t *testing.T) {
 	}
 }
 
+// An attached exec ends with its process too, on a terminal and on pipes: one left in the background, still
+// holding the output, puts the exit code off by the drain's wait only.
+func TestAttachedExecDoesNotWaitForAProcessLeftBehind(t *testing.T) {
+	c := newRig(t).client(t)
+	for _, tty := range []bool{true, false} {
+		start := time.Now()
+		s, err := c.Exec(ctxT(t), ExecRequest{Argv: []string{"sh", "-c", `trap "" HUP; sleep 30 & echo $!; exit 3`}, TTY: tty})
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() { _, _ = io.Copy(io.Discard, s.Stderr) }()
+		out, _ := io.ReadAll(s.Stdout)
+		code, err := s.Wait()
+		took := time.Since(start)
+		s.Close()
+		if pid, perr := strconv.Atoi(strings.TrimSpace(string(out))); perr == nil {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		} else {
+			t.Errorf("tty %v: output %q, want the background process's pid", tty, out)
+		}
+		if err != nil || code != 3 || took > drainWait+3*time.Second {
+			t.Errorf("tty %v: exit %d, %v after %v; want 3 about %v after the process ended", tty, code, err, took, drainWait)
+		}
+	}
+}
+
 func TestDetachedExecGetsATerminalWhenAskedFor(t *testing.T) {
 	if _, err := os.Stat("/dev/ptmx"); err != nil {
 		t.Skip("no /dev/ptmx")
