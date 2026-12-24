@@ -223,7 +223,9 @@ crash or a usage limit resumes with the same command:
    runs are queued, then `git push origin <sha>:refs/heads/release/X.Y` (never
    forced: a rejected push means `release/X.Y` moved, so it stops),
    - the annotated tag `vX.Y.Z` and its push (by full ref; a local `vX.Y.Z` that points anywhere but the commit just verified is refused by name),
-   - `gh run watch` on `release.yml`'s run for the tag, `gh release edit vX.Y.Z --draft=false` (with the pre-release and latest flags `PRERELEASE` picks) on the draft that `release-assets` made, and [`scripts/verify-release.sh`](scripts/verify-release.sh), which must end `fails=0`.
+   - `gh run watch` on `release.yml`'s runs for the tag, newest first. Only a run on that commit whose `release-assets` job succeeded counts; a rehearsal skips that job.
+   - A check that the draft holds every file `scripts/verify-release.sh --assets X.Y.Z` lists.
+   - `gh release edit vX.Y.Z --draft=false` (with the pre-release and latest flags `PRERELEASE` picks) on the draft that `release-assets` made, and [`scripts/verify-release.sh`](scripts/verify-release.sh), which must end `fails=0`.
    - The forward-port commands are printed, never run. The last, before the push, is [`scripts/forward-port-check.sh`](scripts/forward-port-check.sh); it fails when the port deletes a line only `main` has.
    - The `dco` job runs it on every `chore/forward-port-*` pull request, and on a `train/*` one for each `v0.N.P` tag merge on its first parent, into `main` or `release/**`. The train check also runs the two checks below.
    - [`scripts/forward-port-arrive.sh`](scripts/forward-port-arrive.sh) runs the arrival rule and the file-state comparison on each tag merge. Its exceptions are the rows of `scripts/forward-port-check.d/<V>.arrive`: path, line or `<file>`, destination, BASE sha, tag sha, reason.
@@ -604,7 +606,7 @@ JSON
       CLI binaries (`.exe` on Windows), the four `wardyn-runnerd-<os>-<arch>` runner binaries,
       `wardyn-runner-units.tar.gz`, `wardyn-licenses.tar.gz`, `wardyn-runnerd.pkg` and a cosign-signed `SHA256SUMS` to the Release —
     - failing if any asset did not land (the required set is the `for want in …`
-      list in `release.yml`'s "Assert every required asset actually landed").
+      list in `release.yml`'s "Assert every required asset actually landed", plus the SBOMs and charts).
   - `wardyn-runnerd.pkg`, the macOS runner package, comes from the `runner-pkg` job. The Developer ID Installer secrets sign the package and the Developer ID Application ones its binaries; notarization needs both and the `APPLE_NOTARY_*` secrets. All of them belong in the tag-only `release` environment ([docs/REPO-CI.md](docs/REPO-CI.md)).
   - The supply-chain artifacts are no longer yours to remember; the demo videos
     in step 7 still are.

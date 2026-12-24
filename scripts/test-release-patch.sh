@@ -68,6 +68,7 @@ done
 emit() {  # emit <fixture file> <default body>
   local body
   body=$(cat "$FIX/$1" 2>/dev/null) || body="$2"
+  body="${body//HEADSHA/$(git rev-parse HEAD)}" # a run's commit, which the case cannot know before the release commit
   if [ -n "$jqexpr" ]; then printf '%s' "$body" | jq -r "$jqexpr"; else printf '%s\n' "$body"; fi
 }
 rc_of() { cat "$FIX/$1" 2>/dev/null || echo 0; }
@@ -85,7 +86,8 @@ case "$1 ${2:-}" in
     fi ;;
   "run list")
     if [ -n "$status" ]; then emit "run_list_$status.json" '[]'; else emit "run_list_$wf.json" '[]'; fi ;;
-  "run watch") exit "$(rc_of watch.rc)" ;;
+  "run watch") # --exit-status: non-zero for a run that did not succeed
+    [ ! -f "$FIX/run_view_$3.json" ] || [ "$(jq -r .conclusion "$FIX/run_view_$3.json")" = success ] ;;
   "run view") emit "run_view_$3.json" '{"jobs":[]}' ;;
   "run rerun") echo "UNEXPECTED rerun" >&2; exit 0 ;;
   "release view")
@@ -147,6 +149,7 @@ exit "$rc"
 STUB
   cat >scripts/verify-release.sh <<'STUB'
 #!/usr/bin/env bash
+[ "${1:-}" != --assets ] || { [ "$2" = "${V:-$2}" ] && cat "$FIX/assets.txt"; exit; }
 echo "V=${V:-}" >>"$FIX/verify.log"
 cat "$FIX/verify.out" 2>/dev/null || echo "fails=0"
 exit "$(cat "$FIX/verify.rc" 2>/dev/null || echo 0)"
@@ -164,7 +167,7 @@ exit "$(cat "$FIX/preflight.rc" 2>/dev/null || echo 0)"
 STUB
   chmod +x scripts/*.sh
   printf 'dco:\n\t@echo "$(DCO_RANGE)" >>"$(FIX)/dco.log"\n' >Makefile
-  printf 'name: release\n# a\n          watched="w1 w2 w3"\n' >.github/workflows/release.yml
+  printf 'name: release\n# a\n          watched="w1 w2 w3"\n  release-assets:\n    # b\n    name: Release assets (x, y)\n' >.github/workflows/release.yml
   printf '# Changelog\n\n## [Unreleased]\n\n## [0.8.3] — 2030-01-01\n\n- old\n' >CHANGELOG.md
   # release-sized (over 128 KiB, the one-argument limit of exec) so no script may pass the CHANGELOG by argv
   { printf '\n## [0.1.0] — 2020-01-01\n\n'; yes -- '- filler line for a release-sized changelog' | head -4000; } >>CHANGELOG.md
@@ -196,8 +199,15 @@ mkfix() {  # mkfix <name>: sets FIX WK OR; origin has main, release/0.8 (+tags v
     g fetch -q origin --tags
   ) || { echo "FAIL: fixture $1 did not build"; exit 1; }
   # the Release draft that release-assets would have made, and the tag's run
-  echo '{"isDraft":true}' >"$FIX/release_view.json"
-  printf '[{"databaseId":901,"headBranch":"v0.8.4","status":"completed","event":"push"}]' >"$FIX/run_list_release.yml.json"
+  printf 'SHA256SUMS\nwardyn-0.8.4.tgz\n' >"$FIX/assets.txt"
+  echo '{"isDraft":true,"assets":[{"name":"wardyn-0.8.4.tgz"},{"name":"SHA256SUMS"},{"name":"demo.mp4"}]}' >"$FIX/release_view.json"
+  printf '[{"databaseId":901,"headBranch":"v0.8.4","headSha":"HEADSHA","status":"completed","event":"push"}]' >"$FIX/run_list_release.yml.json"
+  tag_run 901 success success; tag_run 902 success success
+}
+# tag_run <id> <run conclusion> <release-assets conclusion, or none when the job never started> [status]
+tag_run() {
+  local job=""; [ "$3" = none ] || job=",{\"name\":\"Release assets (x, y)\",\"conclusion\":\"$3\"}"
+  printf '{"status":"%s","conclusion":"%s","jobs":[{"name":"Preflight","conclusion":"success"}%s]}' "${4:-completed}" "$2" "$job" >"$FIX/run_view_$1.json"
 }
 
 # rp <ENV=VAL>...: run the command in the fixture work tree; leaves RC and the
@@ -416,6 +426,57 @@ if [ "$RC" != 0 ] && log_has gh.log '^api -X GET repos/acme/wardyn/releases' && 
 else bad "N: a missing draft (rc=$RC)"; sed 's/^/      /' "$FIX/out.txt"; fi
 keep_pushes
 
+# ── N2-N7. only a run that uploaded this tag's files lets the draft out, and the draft must hold them all ──
+tag_runs() { # tag_runs <id[:headSha]>...: release.yml's runs for v0.8.4
+  local r out=""
+  for r in "$@"; do out="$out,{\"databaseId\":${r%%:*},\"headBranch\":\"v0.8.4\",\"headSha\":\"$([[ $r == *:* ]] && echo "${r#*:}" || echo HEADSHA)\"}"; done
+  echo "[${out#,}]" >"$FIX/run_list_release.yml.json"
+}
+no_publish() { # no_publish <label> <output regexp>
+  if [ "$RC" != 0 ] && out_has "$2" && log_lacks gh.log '^release edit' && log_lacks verify.log '.'; then ok "$1"
+  else bad "$1 (rc=$RC)"; sed 's/^/      /' "$FIX/out.txt"; fi
+  keep_pushes
+}
+mkfix N2 # the upload failed and left a draft; a rehearsal on the tag then succeeded
+tag_runs 901 905; tag_run 901 failure failure; tag_run 905 success skipped
+rp V=0.8.4
+no_publish "N2: a rehearsal's success does not publish the draft of a failed upload" 'release\.yml run 901 failed'
+mkfix N3 # the same on the resumed command, with the tag already pushed; then the upload is rerun
+tag_runs 901; tag_run 901 failure failure
+rp V=0.8.4
+no_publish "N3: a failed upload stops the command" 'release\.yml run 901 failed'
+tag_runs 905 901; tag_run 905 success skipped
+rp V=0.8.4
+no_publish "N3: a later rehearsal does not let the resumed command publish" 'release\.yml run 901 failed'
+tag_run 901 success success; tag_run 905 failure skipped
+rp V=0.8.4
+[ "$RC" = 0 ] && ok "N3: once the upload is rerun, a later rehearsal, red or green, does not block it" || { bad "N3: exit $RC"; sed 's/^/      /' "$FIX/out.txt"; }
+check "N3: published on run 901" out_has 'ok \(run 901\)'
+mkfix N4
+tag_runs 901; tag_run 901 success skipped
+rp V=0.8.4
+no_publish "N4: a tag that has only a rehearsal is not published" 'every release\.yml run for v0\.8\.4 is a rehearsal'
+mkfix N5 # a second promotion stopped on the first one's tags: the first is the run to finish
+tag_runs 901 906; tag_run 901 failure skipped; tag_run 906 failure none
+rp V=0.8.4
+no_publish "N5: with no upload anywhere, the first run is named for the rerun" 'gh run rerun 901 --failed'
+mkfix N6
+tag_runs 901:0000000000000000000000000000000000000000
+rp V=0.8.4
+no_publish "N6: a run of the tag's name at another commit does not count" 'no release\.yml run for v0\.8\.4 at'
+mkfix N6b
+tag_run 901 none none in_progress
+rp V=0.8.4
+no_publish "N6: a run that has not finished does not count" 'has not finished'
+mkfix N6c # every file landed, but the aliases did not move
+tag_run 901 failure success
+rp V=0.8.4
+no_publish "N6: a run that failed after its upload does not count" 'release\.yml run 901 failed'
+mkfix N7
+echo '{"isDraft":true,"assets":[{"name":"SHA256SUMS"}]}' >"$FIX/release_view.json"
+rp V=0.8.4
+no_publish "N7: a draft that lacks a required file is not published" "draft lacks wardyn-0\.8\.4\.tgz"
+
 # ── O. verify-release must pass ──────────────────────────────────────────────
 mkfix O
 echo 2 >"$FIX/verify.rc"
@@ -527,7 +588,7 @@ keep_pushes
 
 # ── T. an rc never moves release/X.Y ─────────────────────────────────────────
 mkfix T
-printf '[{"databaseId":902,"headBranch":"v0.8.4-rc.1","status":"completed","event":"push"}]' >"$FIX/run_list_release.yml.json"
+printf '[{"databaseId":902,"headBranch":"v0.8.4-rc.1","headSha":"HEADSHA","status":"completed","event":"push"}]' >"$FIX/run_list_release.yml.json"
 rp V=0.8.4-rc.1
 [ "$RC" = 0 ] && ok "T: an rc run exits 0" || { bad "T: rc run exit $RC"; sed 's/^/      /' "$FIX/out.txt"; }
 check "T: release/0.8 on origin is untouched" bash -c "[ \"\$('$REAL_GIT' -C '$OR' rev-parse refs/heads/release/0.8)\" = \"\$('$REAL_GIT' -C '$WK' rev-parse origin/release/0.8)\" ]"
@@ -705,7 +766,7 @@ mkfix AB1
 rp V=0.8.4 PRERELEASE=true
 check "AB: PRERELEASE=true publishes a final as a pre-release" log_has gh.log '^release edit v0\.8\.4 --draft=false --prerelease --title '
 mkfix AB2
-printf '[{"databaseId":902,"headBranch":"v0.8.4-rc.1","status":"completed","event":"push"}]' >"$FIX/run_list_release.yml.json"
+printf '[{"databaseId":902,"headBranch":"v0.8.4-rc.1","headSha":"HEADSHA","status":"completed","event":"push"}]' >"$FIX/run_list_release.yml.json"
 rp V=0.8.4-rc.1 PRERELEASE=false
 check "AB: PRERELEASE=false publishes an rc as a full release" log_has gh.log '^release edit v0\.8\.4-rc\.1 --draft=false --prerelease=false --latest --title '
 mkfix AB3

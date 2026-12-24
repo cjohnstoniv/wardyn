@@ -16,7 +16,8 @@
 #   wait     every WAIT_INTERVAL s (60) scripts/green-by-tree.sh with
 #            NEED_STAGING=1 on the candidate head; exit 0 starts the clock (T0)
 #   publish  green-by-tree again, fast-forward release/X.Y, tag, watch release.yml,
-#            publish the draft, scripts/verify-release.sh, the step table
+#            publish the draft of a run whose release-assets job succeeded, once it
+#            holds every required file, scripts/verify-release.sh, the step table
 #
 # In: V (X.Y.Z or X.Y.Z-rc.N, required); BRANCH (existing branch holding
 # origin/release/X.Y); MERGE (ref to merge, e.g. origin/main); NOTES (CHANGELOG
@@ -181,6 +182,8 @@ fi
 
 WATCHED="$(sed -n 's/^ *watched="\([^"]*\)".*/\1/p' .github/workflows/release.yml | head -1)"
 [ -n "$WATCHED" ] || die "cannot read the watched= list from .github/workflows/release.yml"
+ASSETS_JOB="$(awk '/^  release-assets:$/ { f = 1; next } f && sub(/^    name: /, "") { print; exit }' .github/workflows/release.yml)"
+[ -n "$ASSETS_JOB" ] || die "cannot read the release-assets job's name from .github/workflows/release.yml"
 
 remote_tip() { git ls-remote origin "refs/heads/$1" | awk '{print $1}'; }
 
@@ -476,12 +479,12 @@ phase_wait() {
 }
 
 # ── publish ──────────────────────────────────────────────────────────────────
-# find_run <gh run list args for release.yml...> <jq filter that prints an id>:
+# find_run <gh run list args for release.yml...> <jq filter that prints ids>:
 # polls up to RUN_POLL_INTERVAL x 30 for the run to show up.
 find_run() {
   local i id
   for ((i = 0; i < 30; i++)); do
-    id="$(gh run list --workflow release.yml "${@:1:$#-1}" --limit 10 --json databaseId,headBranch,event --jq "${*: -1}")" \
+    id="$(gh run list --workflow release.yml "${@:1:$#-1}" --limit 100 --json databaseId,headBranch,headSha,event --jq "${*: -1}")" \
       || { echo "release-patch: cannot list the release.yml runs" >&2; return 1; }
     [ -z "$id" ] || { echo "$id"; return 0; }
     sleep "$RUN_POLL_INTERVAL"
@@ -535,7 +538,7 @@ release_flags() {
 }
 
 phase_publish() {
-  local sha rtip rc id queued state body vout err prev gout nrun
+  local sha rtip rc id queued state body vout err prev gout nrun ids n status concl assets red want have missing
   sha="$(git rev-parse HEAD)"
   [ "$(remote_tip "$CAND")" = "$sha" ] || die "$CAND is not pushed at ${sha:0:12}: run PHASE=prepare first"
   require_checked "$sha"
@@ -619,9 +622,28 @@ phase_publish() {
   fi
 
   begin "release.yml run for v$V"
-  id="$(find_run --branch "v$V" "[.[] | select(.headBranch == \"v$V\")] | max_by(.databaseId) | .databaseId // empty")" \
-    || die "no release.yml run for v$V appeared"
-  gh run watch "$id" --exit-status || die "release.yml run $id failed: gh run view $id --log-failed. Rerun its failed jobs, then run this command again"
+  ids="$(find_run --branch "v$V" "[.[] | select(.headBranch == \"v$V\" and .headSha == \"$sha\")] | sort_by(-.databaseId) | .[].databaseId")" \
+    || die "no release.yml run for v$V at ${sha:0:12} appeared"
+  # Newest first, up to the run that uploaded the files. A run that skipped release-assets (a rehearsal, or one that
+  # failed earlier) uploaded nothing, so it neither counts nor hides an older one, whatever its own result.
+  id="" red=""
+  for n in $ids; do
+    gh run watch "$n" --exit-status || true
+    read -r status concl assets < <(gh run view "$n" --json status,conclusion,jobs \
+      --jq "[.status, .conclusion, ([.jobs[] | select(.name == \"$ASSETS_JOB\") | .conclusion] | first)] | map(if (. // \"\") == \"\" then \"none\" else . end) | join(\" \")") \
+      || die "cannot read release.yml run $n"
+    [ "$status" = completed ] || die "release.yml run $n has not finished. Run this command again"
+    case "$concl/$assets" in
+      success/success) id="$n"; break ;;
+      success/skipped | success/none) ;;
+      */skipped | */none) red="$n" ;;
+      *) die "release.yml run $n failed: gh run view $n --log-failed. Rerun its failed jobs, then run this command again" ;;
+    esac
+  done
+  if [ -z "$id" ]; then
+    [ -z "$red" ] || die "release.yml run $red failed before its release-assets job: gh run view $red --log-failed. Rerun its failed jobs (gh run rerun $red --failed), then run this command again"
+    die "every release.yml run for v$V is a rehearsal, so nothing is published. Start a real one: gh workflow run release.yml --ref v$V -f path=build -f dry_run=false"
+  fi
   finish "ok (run $id)"
 
   begin "publish the Release"
@@ -629,6 +651,12 @@ phase_publish() {
   state="$(gh release view "v$V" --json isDraft --jq .isDraft)" || state=""
   if [ "$state" = false ]; then finish "skipped (already published)"
   else
+    if [ "$state" = true ]; then
+      want="$("$HERE/verify-release.sh" --assets "$V")" || die "cannot list the files v$V must hold"
+      have="$(gh release view "v$V" --json assets --jq '.assets[].name')" || die "cannot read the files of v$V's draft"
+      missing="$(comm -23 <(sort -u <<<"$want") <(sort -u <<<"$have") | paste -sd' ')"
+      [ -z "$missing" ] || die "v$V's draft lacks $missing. Rerun the release-assets job of release.yml run $id, then run this command again"
+    fi
     body=""
     [ "$state" != true ] || body="$(release_body)" || die "no release body"
     if [ "$state" != true ] || ! gh release edit "v$V" --draft=false "${flags[@]}" --title "Wardyn v$V" --notes-file "$body"; then
