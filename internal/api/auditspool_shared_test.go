@@ -233,3 +233,98 @@ func TestAuditSpoolPassThatCannotRetireKeepsItsLines(t *testing.T) {
 			spoolLineCount(t, path), daemon.Lines(), spoolLineCount(t, path+".quarantine"))
 	}
 }
+
+// refusingRecorder is appendingRecorder with every poison event refused after during ran.
+type refusingRecorder struct{ appendingRecorder }
+
+func (r *refusingRecorder) Record(ctx context.Context, ev types.AuditEvent) error {
+	if ev.Action != "poison" {
+		return r.appendingRecorder.Record(ctx, ev)
+	}
+	if r.during != nil {
+		r.during()
+		r.during = nil
+	}
+	return errors.New("refused")
+}
+
+// failStatSpool makes the nth size lookup of the spool fail, and gives a func that ends the fault.
+func failStatSpool(t *testing.T, nth int) (heal func()) {
+	t.Helper()
+	real, calls := statSpool, 0
+	heal = func() { statSpool = real }
+	t.Cleanup(heal)
+	statSpool = func(name string) (os.FileInfo, error) {
+		if calls++; calls == nth {
+			return nil, errors.New("stat fault")
+		}
+		return real(name)
+	}
+	return heal
+}
+
+// A pass that drops a torn line behind a held-back one rewrites the file. Whichever lookup of its size fails,
+// the row another process appended behind the window stays in the spool.
+func TestAuditSpoolRewriteKeepsTheTailWhenItsSizeCannotBeRead(t *testing.T) {
+	for nth := 1; nth <= 4; nth++ {
+		path, daemon, other := spoolPair(t)
+		if err := daemon.Append(newTestEvent("poison")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := daemon.f.WriteString("{torn\n"); err != nil {
+			t.Fatal(err)
+		}
+		if err := daemon.Append(newTestEvent("poison")); err != nil {
+			t.Fatal(err)
+		}
+		rec := &refusingRecorder{}
+		for range spoolPoisonAttempts - 1 {
+			_, _ = daemon.Drain(t.Context(), rec, 100)
+		}
+		late := newTestEvent("credential.mint")
+		rec.during = func() {
+			if err := other.Append(late); err != nil {
+				t.Errorf("append during the pass: %v", err)
+			}
+		}
+		heal := failStatSpool(t, nth)
+		_, _ = daemon.Drain(t.Context(), rec, 100)
+		heal()
+		if rec.during != nil {
+			_ = other.Append(late) // the fault ended the pass before its replay
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), late.ID.String()) {
+			t.Errorf("size lookup %d failed: the row behind the window is gone from the spool: %q", nth, data)
+		}
+	}
+}
+
+// A process whose spool was rewritten since its last append must not report a row as kept while it cannot tell
+// which file it has open.
+func TestAuditSpoolAppendRefusesAFileItCannotIdentify(t *testing.T) {
+	path, daemon, other := spoolPair(t)
+	for range 3 {
+		if err := daemon.Append(newTestEvent("credential.mint")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := daemon.Drain(t.Context(), &appendingRecorder{}, 2); err != nil { // rewrites the file
+		t.Fatal(err)
+	}
+	ev := newTestEvent("credential.mint")
+	heal := failStatSpool(t, 1)
+	if err := other.Append(ev); err == nil {
+		t.Error("an append to a file that may be the replaced one was reported as kept")
+	}
+	heal()
+	if err := other.Append(ev); err != nil {
+		t.Fatalf("append once the file can be identified: %v", err)
+	}
+	if data, err := os.ReadFile(path); err != nil || strings.Count(string(data), ev.ID.String()) != 1 {
+		t.Errorf("the spool holds %q (err %v), want the event once", data, err)
+	}
+}

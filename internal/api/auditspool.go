@@ -527,8 +527,9 @@ func (a *AuditSpool) Drain(ctx context.Context, rec audit.Recorder, batch int) (
 
 // retire removes the lines drop marks from the spool: the dropped prefix by
 // moving the cursor past it, the rest by a rewrite. Drain's pass, after its
-// replay (settle); the caller holds a.mu and the file lock.
-func (a *AuditSpool) retire(lines [][]byte, drop []bool, ends []int64, chunkLen int64) error {
+// replay (settle); the caller holds a.mu and the file lock, and passes the
+// spool's size as read under that lock (relock).
+func (a *AuditSpool) retire(lines [][]byte, drop []bool, ends []int64, chunkLen, size int64) error {
 	// The drop set is a PREFIX in every ordinary pass: the loop stops at the
 	// first line the store would not take, so everything it dropped lies in
 	// front of everything it kept. That is what lets a pass retire its work by
@@ -548,8 +549,6 @@ func (a *AuditSpool) retire(lines [][]byte, drop []bool, ends []int64, chunkLen 
 	if dropped == 0 {
 		return nil
 	}
-	// Read again: another process may have appended since the window was read, and what it wrote is kept.
-	size := spoolFileSize(a.path)
 	if prefix > 0 {
 		// The prefix is retired as the cursor moves past it, whatever a rewrite
 		// below does with the lines dropped behind a kept one.

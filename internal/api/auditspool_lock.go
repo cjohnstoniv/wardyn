@@ -37,12 +37,14 @@ func (a *AuditSpool) lock(ctx context.Context) (unlock func(), err error) {
 	return unlock, err
 }
 
-// relock takes the file lock again for a pass that replayed the window of chunkLen bytes. current is false when
-// another process rewrote or emptied the spool meanwhile, so the window's offsets name nothing in it: its lines
-// stay for the next pass, which replays what is still there, at least once.
+// relock takes the file lock again for a pass that replayed the window of chunkLen bytes, and answers the spool's
+// size under it: what other processes appended meanwhile is part of it, and a rewrite keeps it. current is false
+// when another process rewrote or emptied the spool meanwhile, so the window's offsets name nothing in it: its
+// lines stay for the next pass, which replays what is still there, at least once. A size that cannot be read is an
+// error, never 0: a rewrite would take 0 for a spool with nothing behind the window.
 //
 // Caller must hold a.mu, and keeps it over the wait.
-func (a *AuditSpool) relock(ctx context.Context, chunkLen int64) (unlock func(), current bool, err error) {
+func (a *AuditSpool) relock(ctx context.Context, chunkLen int64) (unlock func(), size int64, current bool, err error) {
 	replaced := false
 	err = filelock.Wait(ctx, spoolLockWait, func() error {
 		var terr error
@@ -50,16 +52,25 @@ func (a *AuditSpool) relock(ctx context.Context, chunkLen int64) (unlock func(),
 		return terr
 	})
 	if err != nil {
-		return nil, false, err
+		return nil, 0, false, err
 	}
-	return unlock, !replaced && spoolFileSize(a.path) >= a.windowBase+chunkLen, nil
+	fi, err := statSpool(a.path)
+	if err != nil {
+		unlock()
+		return nil, 0, false, err
+	}
+	return unlock, fi.Size(), !replaced && fi.Size() >= a.windowBase+chunkLen, nil
 }
+
+// statSpool is os.Stat for the spool's path. A variable, so a test can fail it.
+var statSpool = os.Stat
 
 // tryLockFile takes the lock every process with this spool open shares, or answers filelock.ErrLocked: a
 // maintenance command appends to the serving daemon's spool, and a line written while the daemon rewrites the file
 // would be in neither copy. It then makes a.f the file now at the path, since a rewrite replaces the file, and
-// catches up with what other processes did to it; replaced is catchUp's answer. A filesystem with no locks leaves
-// the spool as safe as one process is.
+// catches up with what other processes did to it; replaced is catchUp's answer. When it cannot tell that a.f is
+// that file, it is an error: a line written to a replaced file is in no spool. A filesystem with no locks leaves the
+// spool as safe as one process is.
 //
 // Caller must hold a.mu, and calls unlock when err is nil.
 func (a *AuditSpool) tryLockFile() (unlock func(), replaced bool, err error) {
@@ -75,9 +86,10 @@ func (a *AuditSpool) tryLockFile() (unlock func(), replaced bool, err error) {
 			}
 		}
 		open, operr := f.Stat()
-		cur, curerr := os.Stat(a.path)
-		if operr != nil || curerr != nil {
-			return unlock, a.moved, nil
+		cur, curerr := statSpool(a.path)
+		if err := errors.Join(operr, curerr); err != nil {
+			unlock()
+			return nil, false, err
 		}
 		if os.SameFile(open, cur) {
 			return unlock, a.catchUp(cur.Size()), nil
@@ -166,7 +178,7 @@ func (a *AuditSpool) settle(ctx context.Context, lines [][]byte, drop []bool, en
 	if move < 0 && !slices.Contains(drop, true) {
 		return replayErr
 	}
-	unlock, current, err := a.relock(ctx, chunkLen)
+	unlock, size, current, err := a.relock(ctx, chunkLen)
 	if err != nil {
 		// Every line stays. What landed adds no row when the next pass replays it.
 		if move >= 0 {
@@ -191,7 +203,7 @@ func (a *AuditSpool) settle(ctx context.Context, lines [][]byte, drop []bool, en
 			a.poisonProven, a.retireBlocked = false, 0
 		}
 	}
-	if err := a.retire(lines, drop, ends, chunkLen); err != nil {
+	if err := a.retire(lines, drop, ends, chunkLen, size); err != nil {
 		return errors.Join(replayErr, err)
 	}
 	return replayErr
