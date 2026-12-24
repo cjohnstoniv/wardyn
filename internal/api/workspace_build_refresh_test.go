@@ -34,7 +34,7 @@ type casBuildStore struct {
 	swapLands bool
 }
 
-func (s *casBuildStore) SetWorkspaceBuiltImage(_ context.Context, _ uuid.UUID, observed, ref, hash string, rec *types.ImageBuild) (bool, error) {
+func (s *casBuildStore) SetWorkspaceBuiltImage(_ context.Context, _ uuid.UUID, _, observed, ref, hash string, rec *types.ImageBuild) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.swapErr != nil {

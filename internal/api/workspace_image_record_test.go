@@ -41,7 +41,7 @@ type recordingBuildStore struct {
 	err    error
 }
 
-func (s *recordingBuildStore) SetWorkspaceBuiltImage(_ context.Context, _ uuid.UUID, observed, ref, hash string, rec *types.ImageBuild) (bool, error) {
+func (s *recordingBuildStore) SetWorkspaceBuiltImage(_ context.Context, _ uuid.UUID, _, observed, ref, hash string, rec *types.ImageBuild) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.writes = append(s.writes, builtWrite{observed, ref, hash, rec})

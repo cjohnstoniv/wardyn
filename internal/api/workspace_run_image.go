@@ -565,7 +565,7 @@ func (s *Server) commitBuiltImage(ctx context.Context, primary types.Workspace, 
 		s.removeStaleImage(ctx, observed, rec.Image.Ref)
 		return false, nil
 	}
-	applied, err := s.cfg.Store.SetWorkspaceBuiltImage(ctx, primary.ID, observed, rec.Image.Ref, rec.CacheKey, rec)
+	applied, err := s.cfg.Store.SetWorkspaceBuiltImage(ctx, primary.ID, primary.OwnedBy, observed, rec.Image.Ref, rec.CacheKey, rec)
 	switch {
 	case err != nil:
 		extra["cache_warn"] = auditStep(ctx, auditStepRecordImage, err, slog.String("workspace_id", primary.ID.String()))
