@@ -157,7 +157,7 @@ func run(args []string) error {
 	}
 
 	// Read once and removed from the environment, so the agent and a wardyn-rec it starts do not inherit the request.
-	copyOut := takeStdoutAsk() && !*recordingOnly
+	copyOut, seal := takeStdoutAsk() && !*recordingOnly, takeSealAsk()
 	// The frame of the terminal copy: on the plain-log path only, where this process copies the agent's output to its
 	// own stdout and stderr itself and that copy can drop output (types.RecorderTerminalEnv).
 	frame := takeTerminalAsk() && !copyOut && !*recordingOnly
@@ -185,7 +185,7 @@ func run(args []string) error {
 			recStdout = nil // the null device: asciinema writes the output it records to a terminal stdout
 		}
 		if copyOut {
-			recStdout, finishCopy = nil, startStdoutCopy(cast, os.Stdout)
+			recStdout, finishCopy = nil, startStdoutCopy(cast, os.Stdout, seal)
 		}
 		var upload func() error
 		if *uploadURL != "" {
@@ -208,7 +208,7 @@ func run(args []string) error {
 	// uploads in one PUT at exit rather than in parts (uploadLog).
 	return recordPlainLog(logFile(*castDir, *runID), plainLogOpts{
 		agentArgv: agentArgv, outDir: *outDir, uploadURL: *uploadURL, runToken: *runToken,
-		copyOut: copyOut, frame: frame, recordingOnly: *recordingOnly,
+		copyOut: copyOut, seal: seal, frame: frame, recordingOnly: *recordingOnly,
 	})
 }
 
@@ -217,6 +217,7 @@ func run(args []string) error {
 type plainLogOpts struct {
 	agentArgv                     []string
 	outDir, uploadURL, runToken   string
+	seal                          string // the stdout copy's (takeSealAsk)
 	copyOut, frame, recordingOnly bool
 }
 
@@ -235,7 +236,7 @@ func recordPlainLog(log string, o plainLogOpts) error {
 		if err := os.Remove(log); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove stale recording file: %w", err)
 		}
-		agentOut, agentErr, finishCopy = nil, nil, startLogCopy(log, os.Stdout, &cut)
+		agentOut, agentErr, finishCopy = nil, nil, startLogCopy(log, os.Stdout, o.seal, &cut)
 	}
 	if o.frame {
 		// Written before the agent starts, so it is the first thing on the terminal; one the terminal did not take in

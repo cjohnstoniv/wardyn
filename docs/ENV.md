@@ -3079,13 +3079,15 @@ Other changes:
 |---|---|---|---|
 | `WARDYN_RUN_TOKEN` 🔒 | string | (unset) | bearer for `-upload-url` auth (flag `-run-token`) |
 | `WARDYN_REC_STDOUT` | 1 or 0 | (unset) | set by the Kubernetes runner on a recorded task exec, to copy the terminal output to the container's log; not operator configuration. [Details](#wardyn_rec_stdout) |
+| `WARDYN_REC_STDOUT_SEAL` | 1 or 0 | (unset) | set by the Kubernetes runner beside `WARDYN_REC_STDOUT`; not operator configuration. [Details](#wardyn_rec_stdout) |
 | `WARDYN_REC_FRAME` | 1 | (unset) | set by the Docker runner on a recorded task exec or krun agent, to frame the terminal copy so the runner can tell whole output from lossy; not operator configuration. [Details](#wardyn_rec_frame) |
 
 ### `WARDYN_REC_STDOUT`
 
 - Set by the Kubernetes runner on a recorded task exec. It is not operator configuration.
 - `1` copies the terminal output to the container's log after the line "wardyn-rec: terminal output follows".
-- A [`recording-only`](POLICIES.md#recording_output) run gets `0` and `-recording-only`.
+- `WARDYN_REC_STDOUT_SEAL=1` ends that line and the closing line with one random word, so the task cannot print the closing line. A `wardyn-rec` that predates it writes the plain lines.
+- A [`recording-only`](POLICIES.md#recording_output) run gets `0` for both, and `-recording-only`.
 - The recorder's own diagnostics on stderr are best effort. With asciinema, the recorder drains its diagnostics.
 
 ### `WARDYN_REC_FRAME`

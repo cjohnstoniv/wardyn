@@ -92,7 +92,7 @@ func TestStdoutCopy_FollowsTheCastLive(t *testing.T) {
 	shortPoll(t)
 	cast := filepath.Join(t.TempDir(), "run.cast")
 	var out lockedBuffer
-	finish := startStdoutCopy(cast, &out) // the cast does not exist yet
+	finish := startStdoutCopy(cast, &out, "") // the cast does not exist yet
 	appendFile(t, cast, castHeader+`[0.1, "o", "first\r\n"]`+"\n")
 	waitFor(t, "the first event", func() bool { return out.String() == marker+"first\r\n" })
 	appendFile(t, cast, `[0.2, "i", "typed"]`+"\n"+`[0.3, "o", "second\r\n"]`+"\n")
@@ -107,7 +107,7 @@ func TestStdoutCopy_ReadsToTheEndAfterStop(t *testing.T) {
 	cast := filepath.Join(t.TempDir(), "run.cast")
 	appendFile(t, cast, castHeader+`[0.1, "o", "a"]`+"\n"+`[0.2, "o", "b\r\n"]`+"\n"+`[0.3, "o", "c"]`+"\n")
 	var out lockedBuffer
-	startStdoutCopy(cast, &out)()
+	startStdoutCopy(cast, &out, "")()
 	if got, want := out.String(), marker+"ab\r\nc"+endMarker; got != want {
 		t.Fatalf("copy = %q, want %q", got, want)
 	}
@@ -133,7 +133,7 @@ func TestStdoutCopy_ClosingLineOnlyAfterTheWholeCast(t *testing.T) {
 				appendFile(t, cast, c.cast)
 			}
 			var out lockedBuffer
-			startStdoutCopy(cast, &out)()
+			startStdoutCopy(cast, &out, "")()
 			if got := out.String(); got != c.want {
 				t.Fatalf("copy = %q, want %q", got, c.want)
 			}
@@ -164,7 +164,7 @@ func TestStdoutCopy_ABlockedStdoutIsBounded(t *testing.T) {
 	w := &blockedWriter{release: make(chan struct{})}
 	t.Cleanup(func() { close(w.release) })
 	start := time.Now()
-	finish := startStdoutCopy(cast, w)
+	finish := startStdoutCopy(cast, w, "")
 	finish()
 	if took := time.Since(start); took > 3*time.Second {
 		t.Fatalf("a blocked stdout held the copy for %v", took)
@@ -185,7 +185,7 @@ func TestLogCopy_ABlockedStdoutIsBounded(t *testing.T) {
 	w := &blockedWriter{release: make(chan struct{})}
 	t.Cleanup(func() { close(w.release) })
 	start := time.Now()
-	finish := startLogCopy(log, w, nil)
+	finish := startLogCopy(log, w, "", nil)
 	res, err := recordToLog(log, []string{"sh", "-c", "head -c 200000 /dev/zero; printf done"}, nil, nil)
 	if err != nil || res.code != 0 {
 		t.Fatalf("recordToLog = %+v, %v", res, err)
@@ -357,6 +357,31 @@ func TestRun_StdoutAskedNoDeliveryStillCopies(t *testing.T) {
 	}
 }
 
+// With the seal asked for, both lines end with one random word of the recorder's own, on both recording paths, and the
+// agent finds neither the word nor the request in its environment.
+func TestRun_StdoutSealed(t *testing.T) {
+	seals := map[string]bool{}
+	for name, bin := range map[string]string{"asciinema": writeCopyStub(t), "plain log": "definitely-not-a-real-binary-xyz"} {
+		c, pipe, stderr := startRec(t, []string{types.RecorderStdoutEnv + "=1", types.RecorderSealEnv + "=1"},
+			"-cast-dir", t.TempDir(), "-run", "run-1", "-asciinema", bin, "--", "sh", "-c", "env")
+		out, err := io.ReadAll(pipe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		finishRec(t, c, stderr)
+		first, rest, _ := strings.Cut(string(out), "\n")
+		seal, ok := strings.CutPrefix(first, types.RecorderStdoutLine+" ")
+		body, closed := strings.CutSuffix(rest, types.RecorderStdoutEndLine+" "+seal+"\n")
+		if !ok || len(seal) < 26 || !closed || seals[seal] {
+			t.Fatalf("%s: stdout = %q, want both lines sealed with one fresh word", name, out)
+		}
+		if strings.Contains(body, seal) || strings.Contains(body, types.RecorderSealEnv) {
+			t.Errorf("%s: the agent's environment held the seal or its request: %q", name, body)
+		}
+		seals[seal] = true
+	}
+}
+
 // stubAsciinemaNested is the copy stub that also reports what its environment holds and runs a nested wardyn-rec,
 // as an agent that starts one would: both inherit what the recorder passed on.
 const stubAsciinemaNested = stubAsciinemaCopy + `printf '%s' "${WARDYN_REC_STDOUT-unset}" > "$ENV_OUT"
@@ -450,7 +475,7 @@ func TestRecordToLog_AHeldOpenPipeIsBoundedAndMarksTheCopyIncomplete(t *testing.
 			log := filepath.Join(t.TempDir(), "r.log")
 			var out lockedBuffer
 			var cut atomic.Bool
-			finish := startLogCopy(log, &out, &cut)
+			finish := startLogCopy(log, &out, "", &cut)
 			start := time.Now()
 			res, err := recordToLog(log, []string{"sh", "-c", tc.script}, nil, nil)
 			if err != nil || res.code != tc.code || !res.cut {

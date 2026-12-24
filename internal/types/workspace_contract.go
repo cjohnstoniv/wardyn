@@ -117,6 +117,12 @@ const ImageContractLine = "wardyn image contract 1"
 // writes nothing to a stdout that is not one.
 const RecorderStdoutEnv = "WARDYN_REC_STDOUT"
 
+// RecorderSealEnv, set to "1" beside RecorderStdoutEnv, asks wardyn-rec to seal the copy: it draws a random word and ends
+// both RecorderStdoutLine and RecorderStdoutEndLine with a space and that word. The opening line is written before the
+// agent starts and only to the log, so nothing the agent prints can pass for the closing one. A wardyn-rec that predates
+// it writes the plain lines.
+const RecorderSealEnv = "WARDYN_REC_STDOUT_SEAL"
+
 // RecorderStdoutLine is the first line wardyn-rec writes to stdout when RecorderStdoutEnv asks for the copy, or when
 // RecorderTerminalEnv asks it to frame its terminal copy. A reader drops it and takes what follows as the run's output;
 // a recorded exec's log that does not open with it came from a wardyn-rec that makes no copy.
