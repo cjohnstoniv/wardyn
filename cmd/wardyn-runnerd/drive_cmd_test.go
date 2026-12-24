@@ -431,7 +431,7 @@ func TestDriveOpenWorkNamesANewFileTheDriveAlreadyHas(t *testing.T) {
 	if asked := g.call("/bin/sh", "printf"); asked == nil || string(asked.stdin) != "./locked.txt\x00./new.txt\x00" {
 		t.Fatalf("asked %+v; want both new names", asked)
 	}
-	for _, want := range []string{"Wrote back 1 changed file.", `is not in this copy: "locked.txt".`, "is kept: 1 item in it could not be written back."} {
+	for _, want := range []string{"Wrote back 1 changed file.", `something else of that name or of its folder's: "locked.txt".`, "is kept: 1 item in it could not be written back."} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
@@ -441,8 +441,58 @@ func TestDriveOpenWorkNamesANewFileTheDriveAlreadyHas(t *testing.T) {
 	}
 }
 
+// A copied file replaced with a folder of the same name: the drive still has the file there, so the folder and what is
+// in it are named as not written back and are not in the stream, while the other new folder and its file go. Mutation:
+// look only the files up, and the guest's tar meets a file where it has to make the folder.
+func TestDriveOpenWorkNamesANewFolderTheDriveHasAFileAt(t *testing.T) {
+	j, g, dir, out := driveOpenJobIn(t, driveOpenEntry{name: "./notes", body: "alpha", mode: 0o644})
+	driveOpenOwnDest(t, &j, dir)
+	g.held = "./notes/\x00"
+	j.in = &driveOpenKeys{before: func() {
+		_ = os.Remove(filepath.Join(dir, "notes"))
+		for _, n := range []string{"notes", "more"} {
+			_ = os.Mkdir(filepath.Join(dir, n), 0o755)
+			_ = os.WriteFile(filepath.Join(dir, n, "a.txt"), []byte("mine"), 0o644)
+		}
+	}}
+	result, err := driveOpenWork(t.Context(), j)
+	driveOpenNotAll(t, result, err, "1 changed file", "2 items")
+	if asked := g.call("/bin/sh", "printf"); asked == nil || string(asked.stdin) != "./more/a.txt\x00./notes/a.txt\x00./more/\x00./notes/\x00" {
+		t.Fatalf("asked %+v; want the new files and folders", asked)
+	}
+	if sent := driveOpenSentNames(t, g.call("/usr/bin/tar", "-xf").stdin); len(sent) != 2 || sent["more/a.txt"] != "mine" {
+		t.Fatalf("sent %v; want more/ and more/a.txt only", sent)
+	}
+	if want := `or of its folder's: "notes", "notes/a.txt".`; !strings.Contains(out.String(), want) {
+		t.Fatalf("output lacks %q:\n%s", want, out)
+	}
+}
+
+// An item left out and another file edited after the send are two items, each counted once and both said.
+func TestDriveOpenWorkCountsWhatWasLeftOutAndWhatChangedLater(t *testing.T) {
+	j, g, dir, out := driveOpenJobIn(t, driveOpenEntry{name: "./a.txt", body: "alpha", mode: 0o644})
+	driveOpenOwnDest(t, &j, dir)
+	g.held = "./locked.txt\x00"
+	j.in = &driveOpenKeys{before: func() {
+		_ = os.WriteFile(filepath.Join(dir, "a.txt"), []byte("alpha two"), 0o644)
+		_ = os.WriteFile(filepath.Join(dir, "locked.txt"), []byte("mine"), 0o644)
+	}}
+	g.during = func(argv []string) {
+		if argv[0] == "/usr/bin/tar" && argv[3] == "-xf" {
+			_ = os.WriteFile(filepath.Join(dir, "a.txt"), []byte("edited again"), 0o644)
+			_ = os.WriteFile(filepath.Join(dir, "locked.txt"), []byte("mine too"), 0o644)
+		}
+	}
+	result, err := driveOpenWork(t.Context(), j)
+	driveOpenNotAll(t, result, err, "1 changed file", "2 items")
+	want := "The folder " + dir + " is kept: 1 item in it could not be written back, and 1 item in it changed after it was sent and did not go back.\n"
+	if !strings.HasSuffix(out.String(), want) {
+		t.Fatalf("the last line is not %q:\n%s", want, out)
+	}
+}
+
 // The look for new names, run by a real sh: it answers exactly the names there, a dangling link and a name with a
-// newline or a leading dash among them.
+// newline or a leading dash among them. A new folder's name (it ends in /) is answered for anything there but a folder.
 func TestDriveOpenTakenScript(t *testing.T) {
 	dir := t.TempDir()
 	for _, n := range []string{"-n", "two\nlines", "plain"} {
@@ -453,13 +503,19 @@ func TestDriveOpenTakenScript(t *testing.T) {
 	if err := os.Symlink("nowhere", filepath.Join(dir, "dangling")); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("sub", filepath.Join(dir, "to-sub")); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := os.Stat("/usr/bin/xargs"); err != nil {
 		t.Skip("no /usr/bin/xargs")
 	}
 	cmd := exec.Command("/bin/sh", "-c", driveOpenTakenScript, "sh", dir)
-	cmd.Stdin = strings.NewReader("./-n\x00./absent\x00./two\nlines\x00./plain\x00./dangling\x00")
+	cmd.Stdin = strings.NewReader("./-n\x00./absent\x00./two\nlines\x00./plain\x00./dangling\x00./sub/\x00./sub\x00./plain/\x00./to-sub/\x00./gone/\x00")
 	got, err := cmd.Output()
-	if want := "./-n\x00./two\nlines\x00./plain\x00./dangling\x00"; err != nil || string(got) != want {
+	if want := "./-n\x00./two\nlines\x00./plain\x00./dangling\x00./sub\x00./plain/\x00./to-sub/\x00"; err != nil || string(got) != want {
 		t.Fatalf("answered %q, %v; want %q", got, err, want)
 	}
 }
@@ -1046,13 +1102,14 @@ func TestDriveOpenWriteBackSettlesDeletionsMadeBeforeThePack(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if _, _, _, err := j.writeBack(c, sent); err != nil {
+		back, err := j.writeBack(c, sent)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if del := g.call("/bin/sh", ""); flag != (del != nil) || (flag && string(del.stdin) != "./b.txt\x00./sub/c.txt\x00") {
 			t.Errorf("--delete=%v: calls %v", flag, g.calls)
 		}
-		j.dest.finishSent(out, sent)
+		j.dest.finishSent(out, sent, back.unsent())
 		kept := "The folder " + dir + " is kept: 2 items in it changed after it was sent and did not go back.\n"
 		if got := out.String(); flag == strings.HasSuffix(got, kept) || flag != strings.Contains(got, "moved to the Trash") {
 			t.Errorf("--delete=%v: %q", flag, got)
@@ -1143,10 +1200,18 @@ func TestDriveOpenWorkKeepsTheFolderWhenTheSyncFails(t *testing.T) {
 	j, g, dir, out := driveOpenJobIn(t, driveOpenEntry{name: "./a.txt", body: "alpha", mode: 0o644})
 	driveOpenOwnDest(t, &j, dir)
 	g.failing = map[string]string{"/bin/sync": "sync: I/O error"}
-	j.in = &driveOpenKeys{before: func() { _ = os.WriteFile(filepath.Join(dir, "a.txt"), []byte("changed"), 0o644) }}
+	g.held = "./locked.txt\x00"
+	j.in = &driveOpenKeys{before: func() {
+		_ = os.WriteFile(filepath.Join(dir, "a.txt"), []byte("changed"), 0o644)
+		_ = os.WriteFile(filepath.Join(dir, "locked.txt"), []byte("mine"), 0o644)
+	}}
 	result, err := driveOpenWork(t.Context(), j)
-	if err == nil || result != driveOpenBackFailed || !strings.Contains(err.Error(), "did not confirm it had written the changes") {
+	if err == nil || result != driveOpenBackFailed || !strings.Contains(err.Error(), "did not confirm it had written the changes") ||
+		!strings.HasSuffix(err.Error(), `sent but are not confirmed: "a.txt"`) {
 		t.Fatalf("%q, %v", result, err)
+	}
+	if want := `Not written back, because the drive has something else of that name or of its folder's: "locked.txt".`; !strings.Contains(out.String(), want) {
+		t.Fatalf("output lacks %q:\n%s", want, out)
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, "a.txt")); err != nil || string(b) != "changed" {
 		t.Fatalf("the edit is gone: %q, %v", b, err)

@@ -385,12 +385,12 @@ func (d *driveOpenDest) sent() (driveOpenSent, error) {
 	return s, err
 }
 
-// changed is how many items under dir differ from what was sent: a file that differs or is new, and a folder
+// changed is the items under dir that differ from what was sent: a file that differs or is new, and a folder
 // made since (as one item). Nothing is removed here.
-func (d *driveOpenDest) changed(s driveOpenSent, dir string) (n int) {
+func (d *driveOpenDest) changed(s driveOpenSent, dir string) (names []string) {
 	entries, err := fs.ReadDir(d.root.FS(), dir)
 	if err != nil {
-		return 1
+		return []string{dir}
 	}
 	for _, e := range entries {
 		p := path.Join(dir, e.Name())
@@ -398,15 +398,15 @@ func (d *driveOpenDest) changed(s driveOpenSent, dir string) (n int) {
 		was := s.files[p]
 		switch {
 		case err != nil:
-			n++
+			names = append(names, p)
 		case fi.IsDir() && s.dirs[p]:
-			n += d.changed(s, p)
+			names = append(names, d.changed(s, p)...)
 		case was != nil && fi.Mode().IsRegular() && fi.Size() == was.Size() && fi.ModTime().Equal(was.ModTime()) && os.SameFile(fi, was):
 		default:
-			n++
+			names = append(names, p)
 		}
 	}
-	return n
+	return names
 }
 
 // openDriveDest makes or checks the folder for the drive named name, and sets the copy's limits from the
@@ -728,29 +728,23 @@ func driveOpenWork(ctx context.Context, j driveOpenJob) (result string, err erro
 		return driveOpenDiscarded, nil
 	}
 	sent, err := j.dest.sent()
-	var written, unsent int
-	var wrote string
+	var back driveOpenBack
 	if err == nil {
-		written, unsent, wrote, err = j.writeBack(c, sent)
+		back, err = j.writeBack(c, sent)
 	}
 	if err == nil {
-		err = j.confirmWriteBack(&syncTried)
+		err = j.confirmWriteBack(&syncTried, back)
 	}
-	if err == nil {
-		fmt.Fprintln(j.out, wrote)
-	}
-	switch {
-	case err != nil:
+	if err != nil {
 		// The folder holds the local copy of changes that are not confirmed as written back.
+		if left := back.notSent(); left != "" {
+			fmt.Fprintln(j.out, left)
+		}
 		fmt.Fprintf(j.out, "The folder %s is kept: it holds your local copy of the changes.\n", j.dest.shown)
 		return driveOpenBackFailed, err
-	case unsent > 0:
-		// Links, devices, pipes and set-id files are never sent; removing the folder would lose them.
-		fmt.Fprintf(j.out, "The folder %s is kept: %s in it could not be written back.\n", j.dest.shown, driveOpenCount(unsent, "item", "items"))
-	default:
-		unsent = j.dest.finishSent(j.out, sent)
 	}
-	return driveOpenWroteBack(written, unsent)
+	fmt.Fprintln(j.out, back.wrote())
+	return driveOpenWroteBack(back.changed(), j.dest.finishSent(j.out, sent, back.unsent()))
 }
 
 // driveOpenReturn waits for a line on in. Ctrl-C (ctx ending) or an input that ends first is false.
@@ -855,30 +849,41 @@ func driveOpenUnreadLines(lines []string) []string {
 // archives are made whole first, so an error while they are made writes nothing. Files the copy held go in
 // one stream that overwrites; files and folders it did not hold go in another that never overwrites (tar
 // -k), so a name the copy never held, an unreadable item among them, is never replaced. macOS's tar need not say
-// what it skipped, so the new names the drive already has are looked up first, and count as unsent. With deleteGone,
-// the copied files deleted here are removed from the drive, and no other name is. An error says which
-// changes did not go back. The line saying they did is returned, for the caller to print after the sync, with how many
-// changed files were written, and sent (the folder as it was just before) is left without the deletions that need no
-// word at the end.
-func (j driveOpenJob) writeBack(c *driveOpenCopy, sent driveOpenSent) (written, unsent int, wrote string, err error) {
+// what it skipped, and fails on a file whose folder it could not make, so the new names the drive has something else
+// at are looked up first and left out. With deleteGone, the copied files deleted here are removed from the drive, and
+// no other name is. An error says which changes did not go back. What was sent and what was not is returned, with an
+// error as well, and sent (the folder as it was just before) is left without the deletions that need no word at the end.
+func (j driveOpenJob) writeBack(c *driveOpenCopy, sent driveOpenSent) (back driveOpenBack, err error) {
 	ctx, cancel := context.WithTimeout(j.hard, driveOpenBackWait)
 	defer cancel()
-	var archives [2]*os.File
+	var archives [3]*os.File // the known files, the fresh ones, and the fresh ones without those left out
 	for i := range archives {
 		f, err := os.CreateTemp("", "wardyn-drive-*.tar")
 		if err != nil {
-			return 0, 0, "", err
+			return back, err
 		}
 		archives[i] = f
 		defer func() { _ = f.Close(); _ = os.Remove(f.Name()) }()
 	}
-	back, err := driveOpenPack(j.dest.root, c, archives[0], archives[1])
-	if err != nil {
-		return 0, 0, "", fmt.Errorf("read the changed files: %w", err)
+	if back, err = driveOpenPack(j.dest.root, c, archives[0], archives[1]); err != nil {
+		return back, fmt.Errorf("read the changed files: %w", err)
 	}
-	taken, err := j.taken(ctx, back.fresh)
-	if err != nil {
-		return 0, 0, "", fmt.Errorf("look for the new files' names on the drive: %w. Nothing was written back", err)
+	if !j.deleteGone {
+		back.gone = nil
+	}
+	fresh := archives[1]
+	if err := j.leaveOutTaken(ctx, &back); err != nil {
+		return back, fmt.Errorf("look for the new files' names on the drive: %w. Nothing was written back", err)
+	}
+	if len(back.taken) > 0 {
+		fresh = archives[2]
+		_, err := archives[1].Seek(0, io.SeekStart)
+		if err == nil {
+			err = driveOpenFilterTar(archives[1], fresh, back.unsent())
+		}
+		if err != nil {
+			return back, fmt.Errorf("leave out the names the drive has: %w. Nothing was written back", err)
+		}
 	}
 	send := func(f *os.File, names []string, argv ...string) error {
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
@@ -890,35 +895,32 @@ func (j driveOpenJob) writeBack(c *driveOpenCopy, sent driveOpenSent) (written, 
 		return nil
 	}
 	if len(back.known) > 0 {
-		if err := send(archives[0], slices.Concat(back.known, back.fresh), "/usr/bin/tar", "-C", macvm.DriveOpenTarget, "-xf", "-"); err != nil {
-			return 0, 0, "", err
+		if err := send(archives[0], slices.Concat(back.known, back.fresh, back.dirs), "/usr/bin/tar", "-C", macvm.DriveOpenTarget, "-xf", "-"); err != nil {
+			return back, err
 		}
 	}
-	if len(back.fresh)+back.newDirs > 0 {
-		if err := send(archives[1], back.fresh, "/usr/bin/tar", "-C", macvm.DriveOpenTarget, "-k", "-xf", "-"); err != nil {
-			return 0, 0, "", err
+	if len(back.fresh)+len(back.dirs) > 0 {
+		if err := send(fresh, slices.Concat(back.fresh, back.dirs), "/usr/bin/tar", "-C", macvm.DriveOpenTarget, "-k", "-xf", "-"); err != nil {
+			return back, err
 		}
 	}
-	if gone := back.gone; j.deleteGone && len(gone) > 0 {
+	if gone := back.gone; len(gone) > 0 {
 		names := "./" + strings.Join(gone, "\x00./") + "\x00"
 		if err := j.run(ctx, strings.NewReader(names), "/bin/sh", "-c", `cd "$1" && exec /usr/bin/xargs -0 /bin/rm -f --`, "sh", macvm.DriveOpenTarget); err != nil {
-			return 0, 0, "", fmt.Errorf("delete the removed files from the drive: %w. These deletions did not go through, or are not confirmed: %s", err, driveOpenNames(gone))
+			return back, fmt.Errorf("delete the removed files from the drive: %w. These deletions did not go through, or are not confirmed: %s", err, driveOpenNames(gone))
 		}
 	}
 	sent.settle(c, back, j.deleteGone)
-	written = back.changed() - len(taken)
-	wrote = fmt.Sprintf("Wrote back %s.", driveOpenCount(written, "changed file", "changed files"))
-	if written > 0 {
-		wrote += " The next run that uses this drive sees them, owned by the agent."
+	return back, nil
+}
+
+// wrote says what a confirmed write back sent and what it did not.
+func (b driveOpenBack) wrote() string {
+	s := fmt.Sprintf("Wrote back %s.", driveOpenCount(b.changed(), "changed file", "changed files"))
+	if b.changed() > 0 {
+		s += " The next run that uses this drive sees them, owned by the agent."
 	}
-	wrote = strings.TrimSpace(wrote + " " + back.skipped.text())
-	if unsent = len(taken); unsent > 0 {
-		wrote += fmt.Sprintf(" Not written back, because the drive already has something of that name that is not in this copy: %s.", driveOpenNames(taken))
-	}
-	for _, n := range back.skipped {
-		unsent += n
-	}
-	return written, unsent, wrote, nil
+	return strings.TrimSpace(s + " " + b.notSent())
 }
 
 // driveOpenNames lists up to driveOpenNamesShown names, each quoted, and how many more there are.
