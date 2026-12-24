@@ -143,8 +143,8 @@ func TestAuditSpoolCountsAnotherProcessesAppends(t *testing.T) {
 	}
 }
 
-// While another process keeps the file lock, an append and a drain pass give up with an error, at the bound or
-// when their context ends, and one writer's wait holds up no other. Nothing is written or dropped meanwhile.
+// While another process keeps the file lock, an append and a drain pass give up with an error at the bound, an
+// append also when its context has ended. Nothing is written or dropped meanwhile.
 func TestAuditSpoolHeldLockIsABoundedWait(t *testing.T) {
 	path, daemon, _ := spoolPair(t)
 	if err := daemon.Append(newTestEvent("credential.mint")); err != nil {
@@ -155,24 +155,17 @@ func TestAuditSpoolHeldLockIsABoundedWait(t *testing.T) {
 
 	old := spoolLockWait
 	t.Cleanup(func() { spoolLockWait = old })
-	spoolLockWait = time.Hour
-	waiting, stop := context.WithCancel(t.Context())
-	first := make(chan error, 1)
-	go func() { first <- daemon.AppendCtx(waiting, newTestEvent("run.kill")) }()
-	time.Sleep(20 * time.Millisecond) // the first writer is waiting now
+	spoolLockWait = 20 * time.Millisecond
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := daemon.AppendCtx(ended, newTestEvent("run.kill")); !errors.Is(err, filelock.ErrLocked) {
-		t.Errorf("append with an ended context = %v, want ErrLocked", err)
-	}
-	stop()
-	if err := <-first; !errors.Is(err, filelock.ErrLocked) {
-		t.Errorf("append whose context ended = %v, want ErrLocked", err)
-	}
-
-	spoolLockWait = 20 * time.Millisecond
-	if err := daemon.Append(newTestEvent("run.kill")); !errors.Is(err, filelock.ErrLocked) {
-		t.Errorf("append past the bound = %v, want ErrLocked", err)
+	for name, ctx := range map[string]context.Context{"live": t.Context(), "ended": ended} {
+		start := time.Now()
+		if err := daemon.AppendCtx(ctx, newTestEvent("run.kill")); !errors.Is(err, filelock.ErrLocked) {
+			t.Errorf("append under a %s context = %v, want ErrLocked", name, err)
+		}
+		if waited := time.Since(start); waited < spoolLockWait {
+			t.Errorf("append under a %s context gave up after %s, want the whole bound", name, waited)
+		}
 	}
 	rec := &appendingRecorder{}
 	if _, err := daemon.Drain(t.Context(), rec, 100); !errors.Is(err, filelock.ErrLocked) || len(rec.ids) != 0 {

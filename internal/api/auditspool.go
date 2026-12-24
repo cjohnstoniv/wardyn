@@ -259,7 +259,7 @@ type spoolLine struct {
 
 // AppendCtx is Append for an event written under ctx: an event of a decision post (store.WithDecisionReplay)
 // keeps that on disk, so the drain looks it up by run and id within the window, not by id and time. A wait for the
-// file lock ends with ctx as well; a free lock is taken, and the event kept, even when ctx has already ended.
+// file lock does not end with ctx: a client that hangs up must not cost the row, and spoolLockWait bounds the wait.
 func (a *AuditSpool) AppendCtx(ctx context.Context, ev types.AuditEvent) error {
 	return a.appendLine(ctx, ev, store.DecisionReplayFrom(ctx))
 }
@@ -269,7 +269,7 @@ func (a *AuditSpool) appendLine(ctx context.Context, ev types.AuditEvent, decisi
 	if err != nil {
 		return err
 	}
-	unlock, err := a.lock(ctx)
+	unlock, err := a.lock(context.WithoutCancel(ctx))
 	if err != nil {
 		return fmt.Errorf("audit spool: %w", err)
 	}

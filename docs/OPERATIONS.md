@@ -990,7 +990,7 @@ commands are the ones in "Back them up" and "Restore them", and in
   - The spool is per-process by design: the fallback for one pod's failed write, each `wardynd` draining its own back
     on recovery (see [High availability](#high-availability)).
     - A maintenance command run beside `wardynd` appends to the same file under a file lock, so the drain keeps its rows. A filesystem with no file locks does not give that.
-    - A process that stops while it holds that lock holds up each append beside it for at most 5 seconds, less when the append's request ends first. The append then fails, and its caller logs `AUDIT FALLBACK SPOOL FAILED (EVENT LOST)`. A drain pass drops nothing and tries again at the next tick.
+    - A process that stops while it holds that lock holds up each append beside it for at most 5 seconds. The append then fails, and its caller logs `AUDIT FALLBACK SPOOL FAILED (EVENT LOST)`. A drain pass drops nothing and tries again at the next tick.
   - A spooled decision the egress proxy posted is answered 202, and the clocks move then: its activity moves the
     run's idle and agent-activity clocks to the row's time, never back. Its counts (denial, re-auth timeout), the
     upstream fault hint and its audit sink copy move at its row's first database append: the proxy's direct retry or
