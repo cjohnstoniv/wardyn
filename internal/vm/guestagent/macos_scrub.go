@@ -539,11 +539,11 @@ func brokerRoute(header string) bool {
 // wardynMCPTable is a Codex [mcp_servers.<name>] table prep wrote: one whose url is a run proxy's MCP
 // broker, or one a run's Init recorded.
 func wardynMCPTable(sec []string, recorded map[string]bool) bool {
-	m := mcpTable.FindStringSubmatch(strings.Join(strings.Fields(sec[0]), ""))
-	if m == nil {
+	key, own := mcpTableKey(sec[0])
+	if !own {
 		return false
 	}
-	if recorded[m[1]] {
+	if recorded[key] {
 		return true
 	}
 	for _, l := range sec[1:] {
@@ -564,8 +564,8 @@ func (m MacScrub) RecordMCPTables(envs ...map[string]string) error {
 			names = append(names, e[1])
 		}
 		for _, l := range strings.Split(env["WARDYN_MCP_STDIO_TOML"], "\n") {
-			if t := mcpTable.FindStringSubmatch(strings.TrimSpace(l)); t != nil {
-				names = append(names, t[1])
+			if key, own := mcpTableKey(l); own {
+				names = append(names, key)
 			}
 		}
 	}

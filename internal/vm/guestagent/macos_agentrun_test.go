@@ -235,6 +235,22 @@ func TestSetMCPServersWithNoneListed(t *testing.T) {
 	}
 }
 
+// Every spelling of a listed server's table header is replaced, a second start changes nothing, an IPv6 broker
+// address is kept, and other settings stay as they are.
+func TestSetMCPServersHeaderSpellingsAndIPv6(t *testing.T) {
+	const url = "http://[fd00::1]:3128/wardyn/mcp/new/linear"
+	const other = "model = \"x\" # mine\n[projects.\"/w]#\"] # kept\ntrust_level = \"trusted\"\n[mcp_servers.\"Mine\"] # own\nurl = \"https://mcp.example/mcp\"\n"
+	const want = other + "[mcp_servers.linear]\nurl = \"" + url + "\"\n"
+	for _, header := range []string{"[mcp_servers.linear] # old", `[mcp_servers."linear"]`, "[ mcp_servers . 'linear' ]#c", "\t[\"mcp_servers\".linear]"} {
+		got := other + header + "\nurl = \"old\"\n"
+		for range 2 {
+			if got = setMCPServers(got, `{"linear":"`+url+`"}`, ""); got != want {
+				t.Fatalf("%s:\n%s\nwant:\n%s", header, got, want)
+			}
+		}
+	}
+}
+
 // What the guest does not serve is refused with exit 64 and a sentence, before anything is prepared.
 func TestAgentRunRefusals(t *testing.T) {
 	for _, tc := range []struct {

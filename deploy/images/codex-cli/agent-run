@@ -123,7 +123,7 @@ codex_set_toml_key() {
 # more.
 codex_set_mcp_servers() {
     local file="$1" json="${WARDYN_MCP_SERVERS_JSON:-}" tables="" keys="" tmp
-    local re='"([a-z0-9-]+)":"(https?://[A-Za-z0-9._:/-]+)"'
+    local re='"([a-z0-9-]+)":"(https?://[][A-Za-z0-9._:/-]+)"'
     [[ -n "$json" ]] || grep -qs '/wardyn/mcp/' "$file" || return 0
     while [[ $json =~ $re ]]; do
         keys+="${BASH_REMATCH[1]} "
@@ -133,12 +133,16 @@ codex_set_mcp_servers() {
     [[ -f "$file" ]] || : > "$file"
     tmp="$(mktemp "$file.XXXXXX")"
     CODEX_MCP_KEYS="$keys" awk '
-        BEGIN { n = split(ENVIRON["CODEX_MCP_KEYS"], k, " "); for (i = 1; i <= n; i++) { listed[k[i]] = 1; drop["[mcp_servers." k[i] "]"] = 1 } }
+        BEGIN { n = split(ENVIRON["CODEX_MCP_KEYS"], k, " "); for (i = 1; i <= n; i++) listed[k[i]] = 1 }
         FNR == 1 { skip = 0; key = ""; own = 0 }
         /^[[:space:]]*\[/ {
-            t = $0; gsub(/[[:space:]]/, "", t); key = ""
-            if (index(t, "[mcp_servers.") == 1) { key = substr(t, 14); sub(/[].].*/, "", key) }
-            own = (key != "" && t == "[mcp_servers." key "]"); skip = (t in drop) || (key in gone)
+            # A header may have quoted keys, spaces and a trailing comment (\047 is a single quote).
+            key = ""; own = 0
+            if (match($0, /^[[:space:]]*\[[[:space:]]*["\047]?mcp_servers["\047]?[[:space:]]*\.[[:space:]]*["\047]?[a-z0-9-]+["\047]?[[:space:]]*[].]/)) {
+                key = substr($0, 1, RLENGTH); own = (key ~ /\]$/)
+                gsub(/[][[:space:]"\047]/, "", key); sub(/^mcp_servers\./, "", key); sub(/\.$/, "", key)
+            }
+            skip = (own && (key in listed)) || (key in gone)
         }
         NR == FNR { if (own && !(key in listed) && /^[[:space:]]*url[[:space:]]*=.*\/wardyn\/mcp\//) gone[key] = 1; next }
         !skip { print }

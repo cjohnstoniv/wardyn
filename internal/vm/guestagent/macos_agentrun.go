@@ -712,38 +712,45 @@ func setTOMLKey(conf, key, val string) string {
 }
 
 var (
-	mcpURLEntry = regexp.MustCompile(`"([a-z0-9-]+)":"(https?://[A-Za-z0-9._:/-]+)"`)
-	mcpTable    = regexp.MustCompile(`^\[mcp_servers\.([a-z0-9-]+)\]$`)
+	mcpURLEntry = regexp.MustCompile(`"([a-z0-9-]+)":"(https?://[A-Za-z0-9._:/\[\]-]+)"`)
+	mcpTable    = regexp.MustCompile(`^\s*\[\s*["']?mcp_servers["']?\s*\.\s*["']?([a-z0-9-]+)["']?\s*([\].])`)
 )
+
+// mcpTableKey is the <key> of a [mcp_servers.<key>] header, which may have quoted keys, spaces and a trailing
+// comment, and whether the header is that table's own and not a subtable's. "" for any other line.
+func mcpTableKey(line string) (key string, own bool) {
+	m := mcpTable.FindStringSubmatch(line)
+	if m == nil {
+		return "", false
+	}
+	return m[1], m[2] == "]"
+}
 
 // setMCPServers is codex_set_mcp_servers: one [mcp_servers.<key>] table per remote server (key to broker
 // URL) and the local servers' tables, each replacing a table of the same key. A table whose url is a run
 // proxy's broker goes, subtables too, when its key is no longer listed.
 func setMCPServers(conf, servers, stdio string) string {
-	drop := map[string]bool{}
+	listed, gone := map[string]bool{}, map[string]bool{}
 	var tables strings.Builder
 	for _, m := range mcpURLEntry.FindAllStringSubmatch(servers, -1) {
-		drop["[mcp_servers."+m[1]+"]"] = true
+		listed[m[1]] = true
 		fmt.Fprintf(&tables, "[mcp_servers.%s]\nurl = \"%s\"\n", m[1], m[2])
 	}
 	for _, l := range strings.Split(stdio, "\n") {
-		if m := mcpTable.FindStringSubmatch(l); m != nil {
-			drop["[mcp_servers."+m[1]+"]"] = true
+		if key, own := mcpTableKey(l); own {
+			listed[key] = true
 		}
 	}
 	tables.WriteString(stdio)
-	var gone []string // "[mcp_servers.<key>." of each table dropped as no longer listed
-	header := func(sec []string) string { return strings.Join(strings.Fields(sec[0]), "") }
 	dropSections(conf, func(sec []string) bool {
-		if h := header(sec); !drop[h] && wardynMCPTable(sec, nil) {
-			drop[h] = true
-			gone = append(gone, strings.TrimSuffix(h, "]")+".")
+		if key, _ := mcpTableKey(sec[0]); !listed[key] && wardynMCPTable(sec, nil) {
+			gone[key] = true
 		}
 		return false
 	})
 	kept, n := dropSections(conf, func(sec []string) bool {
-		h := header(sec)
-		return drop[h] || slices.ContainsFunc(gone, func(p string) bool { return strings.HasPrefix(h, p) })
+		key, own := mcpTableKey(sec[0])
+		return own && listed[key] || gone[key]
 	})
 	if n == 0 && tables.Len() == 0 {
 		return conf
