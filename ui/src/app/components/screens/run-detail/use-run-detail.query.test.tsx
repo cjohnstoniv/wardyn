@@ -170,6 +170,26 @@ describe("useRunDetail reads", () => {
     expect([result.current.auditFailed, result.current.auditGap]).toEqual([true, true]);
   });
 
+  it("a trail kept through a failed run read is marked as not refreshed, until a good read", async () => {
+    audit.fn = (f) => Promise.resolve(f === undefined ? [row("a1", "egress.allow")] : []);
+    const { result } = hook();
+    await waitFor(() => expect(result.current.audit.map((e) => e.id)).toEqual(["a1"]));
+    const good = getRun.fn;
+    getRun.fn = () => Promise.reject(new Error("control plane down"));
+    audit.fn = () => Promise.reject(new Error("audit store down"));
+    await act(async () => {
+      await result.current.load(false);
+    });
+    await waitFor(() => expect(result.current.auditFailed).toBe(true));
+    expect([result.current.status, result.current.auditGap, result.current.audit.length]).toEqual(["ready", true, 1]);
+    getRun.fn = good;
+    audit.fn = (f) => Promise.resolve(f === undefined || f.newest ? [row("a1", "egress.allow")] : []);
+    await act(async () => {
+      await result.current.load(false);
+    });
+    await waitFor(() => expect(result.current.auditFailed).toBe(false));
+  });
+
   it("a first trail read that failed is not an empty trail, and the next good read clears it", async () => {
     audit.fn = (f) => (f === undefined ? Promise.reject(new Error("audit store down")) : Promise.resolve([]));
     const { result } = hook();

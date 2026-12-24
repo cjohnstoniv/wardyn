@@ -200,6 +200,7 @@ export const RUN_COCKPIT = {
   held: (n: number) => `${n} held`,
   deny: (n: number) => `${n} deny`,
   failed: (n: number) => `${n} failed`,
+  heldEarlier: (n: number) => `${n} held earlier`,
   credentials: "credentials",
   // Grants are ELIGIBILITY (what the run MAY request), never live credentials —
   // the same distinction credentials.tsx makes. Only a credential.mint audit

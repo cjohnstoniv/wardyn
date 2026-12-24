@@ -80,6 +80,14 @@ describe("RunStatusStrip (#3038)", () => {
     expect(tile("Egress").getByText("at least 1 allow")).toBeInTheDocument();
   });
 
+  it.each([
+    ["failed", "1 failed"],
+    ["pending", "1 held earlier"],
+  ])("Egress names a lone %s row instead of None yet", (decision, text) => {
+    render(<RunStatusStrip ctx={ctx({ egress: [{ decision }] as unknown as WidgetContext["egress"] })} />);
+    expect(tile("Egress").getByText(text)).toBeInTheDocument();
+  });
+
   it("Egress says None yet with nothing recorded", async () => {
     render(<RunStatusStrip ctx={ctx({ evidence: { files: 0, sandbox: null } })} />);
     expect(tile("Egress").getByText("None yet")).toBeInTheDocument();

@@ -243,7 +243,8 @@ export function useRunDetail(id: string) {
   const grantsReadable = d?.grantsReadable ?? false;
   const trail = d?.trail ?? null;
   const audit = trail?.events ?? NO_EVENTS;
-  const auditFailed = d?.trailFailed ?? false;
+  // A read that failed whole keeps the last answer, whose trail is then as old as it.
+  const auditFailed = !!d && (d.trailFailed || dq.isError);
   // The oldest and newest pages of a very long trail did not meet, or its last read failed: counts read off `audit`
   // are a floor, and none is not zero.
   const trailGap = trail?.gap ?? false;
@@ -375,6 +376,8 @@ export function useRunDetail(id: string) {
   const recRequest = React.useRef(0);
   const justEnded = () => terminal && Math.abs(Date.now() - Date.parse(run?.ended_at ?? "")) < RECORDING_SETTLE_MS;
   const settled = terminal && !justEnded();
+  const settledRef = React.useRef(settled);
+  settledRef.current = settled;
   const dataOutRefused = (err: unknown): boolean => {
     if (!(err instanceof HttpError) || (err.reason !== "data_out_blocked" && err.reason !== "data_out_unreadable")) return false;
     setRecRefusal({ reason: err.reason, message: err.message });
@@ -383,6 +386,7 @@ export function useRunDetail(id: string) {
   React.useEffect(() => {
     if (!wantsRecording || !id || recState !== "idle") return;
     const thisRequest = ++recRequest.current;
+    const settledAtStart = settledRef.current;
     setRecState("loading");
     setCastFailed(false);
     setRecRefusal(undefined);
@@ -391,7 +395,7 @@ export function useRunDetail(id: string) {
       .then((rec) => {
         if (recRequest.current !== thisRequest) return;
         setRecording(rec ?? null);
-        setCastSettled(settled);
+        setCastSettled(settledAtStart);
         setRecState("ready");
       })
       .catch((err: unknown) => {
@@ -399,7 +403,6 @@ export function useRunDetail(id: string) {
         dataOutRefused(err);
         setRecState("error");
       });
-    // `settled` is taken as the read starts; a change of it alone reads nothing here.
   }, [wantsRecording, id, recKey, recState]);
   // F1-F2's other half: setState after unmount. The counter must also
   // advance on teardown, not only when a new fetch starts — -1 never
