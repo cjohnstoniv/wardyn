@@ -12,12 +12,16 @@ import (
 	yaml "gopkg.in/yaml.v3"
 )
 
-var otherBaseInt = regexp.MustCompile(`^[-+]?0[0-9_xXoObB]`)
+var (
+	otherBaseInt = regexp.MustCompile(`^[-+]?0[0-9_xXoObB]`)
+	// core12Int is YAML 1.2's own hexadecimal and octal, which yaml.v3 and the console read alike.
+	core12Int = regexp.MustCompile(`^0(x[0-9a-fA-F]+|o[0-7]+)$`)
+)
 
-// CheckInt refuses n when it is an integer written with a leading zero or a base prefix: yaml.v3 reads 0600 as
-// 384, while a YAML 1.2 reader, the console's among them, reads 600.
+// CheckInt refuses n when it is an integer written with a leading zero, or with a base prefix YAML 1.2 does not
+// have: yaml.v3 reads 0600 as 384, while a YAML 1.2 reader, the console's among them, reads 600.
 func CheckInt(n *yaml.Node) error {
-	if n.Kind == yaml.ScalarNode && n.ShortTag() == "!!int" && otherBaseInt.MatchString(n.Value) {
+	if n.Kind == yaml.ScalarNode && n.ShortTag() == "!!int" && otherBaseInt.MatchString(n.Value) && !core12Int.MatchString(n.Value) {
 		return fmt.Errorf("the number %q is ambiguous between YAML versions: write it in decimal", n.Value)
 	}
 	return nil

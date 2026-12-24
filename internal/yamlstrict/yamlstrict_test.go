@@ -12,9 +12,9 @@ import (
 
 func TestCheckInts(t *testing.T) {
 	for doc, refused := range map[string]bool{
-		"a: 0600": true, "a: 010": true, "a: -010": true, "a: 0x1F": true, "a: 0o17": true, "a: [1, {b: 0b1}]": true,
+		"a: 0600": true, "a: 010": true, "a: -010": true, "a: -0x1F": true, "a: 0x_1F": true, "a: [1, {b: 0b1}]": true,
 		"010: a": true,
-		"a: 0":   false, "a: 600": false, "a: -5": false, `a: "0600"`: false, "a: 0.5": false, "a: v010": false,
+		"a: 0":   false, "a: 600": false, "a: -5": false, `a: "0600"`: false, "a: 0.5": false, "a: v010": false, "a: 0x1F": false, "a: 0o17": false,
 	} {
 		var n yaml.Node
 		if err := yaml.Unmarshal([]byte(doc), &n); err != nil {

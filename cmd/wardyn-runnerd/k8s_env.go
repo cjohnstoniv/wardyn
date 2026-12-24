@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/netip"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -155,6 +157,18 @@ func readK8sEnv(environ []string) (k8sEnv, error) {
 	}
 	if err := errors.Join(errs...); err != nil {
 		return k8sEnv{}, fmt.Errorf("runner k8s settings: %w", err)
+	}
+	return e, nil
+}
+
+// startupK8sEnv is readK8sEnv on this process's own settings, with the hard-deny warning logged.
+func startupK8sEnv() (k8sEnv, error) {
+	e, err := readK8sEnv(os.Environ())
+	if err != nil {
+		return k8sEnv{}, err
+	}
+	if w := e.hardDenyWarning(); w != "" {
+		slog.Warn("wardyn-runnerd: " + w)
 	}
 	return e, nil
 }

@@ -615,8 +615,7 @@ func (s *Server) handlePutSiteConfig(w http.ResponseWriter, r *http.Request) {
 	// Normalize BEFORE validating, so what validateSiteConfig passes is exactly
 	// what gets stored: {} becomes an absent key, base URLs get their canonical
 	// lowercase-host/no-trailing-slash form.
-	cfg.WorkspaceProviders = normalizeWorkspaceProviders(cfg.WorkspaceProviders)
-	cfg.AgentProviders = normalizeAgentProviders(cfg.AgentProviders)
+	cfg.WorkspaceProviders, cfg.AgentProviders = normalizeWorkspaceProviders(cfg.WorkspaceProviders), normalizeAgentProviders(cfg.AgentProviders)
 	if refuseReceivedHeaderNames(w, cfg.ModelProviders, "invalid site config: ") {
 		return
 	}

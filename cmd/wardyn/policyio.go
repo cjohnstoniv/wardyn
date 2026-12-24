@@ -26,8 +26,8 @@ import (
 // map[string]interface{} (JSON-marshalable), so this one bridge covers both
 // formats and needs no extension/content sniff.
 //
-// A date stays the text it was written as, and a number with a leading zero or a
-// base prefix is refused (yamlstrict).
+// A date stays the text it was written as, and a number other YAML readers
+// take for another is refused (yamlstrict).
 func policyToJSON(raw []byte) ([]byte, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	var node yaml.Node

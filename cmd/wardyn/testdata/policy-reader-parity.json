@@ -180,9 +180,7 @@
   "console": {
    "error": "Leading zeros are ambiguous: remove them, or quote the value."
   },
-  "cli": {
-   "auto_stop_after_sec": 15
-  }
+  "cliError": true
  },
  {
   "name": "an unquoted date",
@@ -194,7 +192,7 @@
    "tool_rules": [
     {
      "tool": "Bash",
-     "pattern": "2000-10-07T00:00:00Z",
+     "pattern": "2000-10-07",
      "effect": "deny"
     }
    ]
