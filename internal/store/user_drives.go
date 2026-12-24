@@ -165,6 +165,33 @@ func WithUserDriveSeenAt(ctx context.Context, at time.Time) context.Context {
 	return context.WithValue(ctx, userDriveSeenAtKey{}, at)
 }
 
+type userDriveSeenGrantsKey struct{}
+
+// WithUserDriveSeenGrants returns a context under which UpsertUserDrive writes only while the drive still has as many
+// allocations as the caller counted: all of them, and those to a portal. Otherwise it returns ErrDriveAllocated. It is for
+// a confirmed move, which refuseIfAllocated does not guard: the person confirmed that number, and the audit row records it.
+func WithUserDriveSeenGrants(ctx context.Context, all, portals int) context.Context {
+	return context.WithValue(ctx, userDriveSeenGrantsKey{}, [2]int{all, portals})
+}
+
+// refuseRecountedDriveWrite holds the write to WithUserDriveSeenGrants. It runs under the drive's row lock, which an
+// allocation's insert waits for, so none can be added between this count and the write.
+func refuseRecountedDriveWrite(ctx context.Context, q rowQuerier, id uuid.UUID) error {
+	seen, ok := ctx.Value(userDriveSeenGrantsKey{}).([2]int)
+	if !ok {
+		return nil
+	}
+	var now [2]int
+	if err := q.QueryRow(ctx, `SELECT COUNT(*), COUNT(*) FILTER (WHERE subject_type = '`+string(types.DriveSubjectPortal)+`')
+		FROM user_drive_grants WHERE drive_id = $1`, id).Scan(&now[0], &now[1]); err != nil {
+		return fmt.Errorf("store: count drive allocations: %w", err)
+	}
+	if now != seen {
+		return ErrDriveAllocated
+	}
+	return nil
+}
+
 // refuseStaleDriveWrite locks the drive's row and holds the write to WithUserDriveSeenAt.
 func refuseStaleDriveWrite(ctx context.Context, q rowQuerier, id uuid.UUID) error {
 	var now time.Time // stays zero when there is no row
@@ -228,6 +255,9 @@ func (s PG) UpsertUserDrive(ctx context.Context, d types.UserDrive, refuseIfAllo
 		return types.UserDrive{}, fmt.Errorf("store: lock user drive id: %w", err)
 	}
 	if err := refuseStaleDriveWrite(ctx, tx, d.ID); err != nil {
+		return types.UserDrive{}, err
+	}
+	if err := refuseRecountedDriveWrite(ctx, tx, d.ID); err != nil {
 		return types.UserDrive{}, err
 	}
 	if err := refuseEditOfPortalDrive(ctx, tx, d); err != nil {

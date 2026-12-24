@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // Of two edits prepared from one read of a drive, only the first to commit is written, whichever of them moves the
@@ -39,6 +40,27 @@ func TestPG_UserDrive_SeenAtRefusesAStaleWrite(t *testing.T) {
 		if err != nil || got.StorageClass != want.StorageClass || got.SizeMiB != want.SizeMiB {
 			t.Errorf("moveFirst=%v: stored %q %d (%v), want the first edit's %q %d", moveFirst, got.StorageClass, got.SizeMiB, err, want.StorageClass, want.SizeMiB)
 		}
+	}
+}
+
+// A confirmed move is written only while the drive has the allocations that were counted for it, in number and in kind.
+func TestPG_UserDrive_SeenGrantsRefusesARecountedMove(t *testing.T) {
+	st := store.NewPG(runsPGPool(t))
+	ctx := context.Background()
+	d := seedUserDrive(t, st, "test-recount-"+uuid.NewString())
+	seedUserDriveGrant(t, st, types.UserDriveGrant{SubjectType: types.CapabilitySubjectUser, Subject: "late-" + uuid.NewString(), DriveID: d.ID})
+	moved := d
+	moved.Backend = types.DriveBackendK8sPVC
+	for _, seen := range [][2]int{{0, 0}, {2, 0}, {1, 1}} {
+		if _, err := st.UpsertUserDrive(store.WithUserDriveSeenGrants(ctx, seen[0], seen[1]), moved, false); !errors.Is(err, store.ErrDriveAllocated) {
+			t.Errorf("a move counted over %v with one person's allocation held: err = %v, want ErrDriveAllocated", seen, err)
+		}
+	}
+	if got, err := st.GetUserDrive(ctx, d.ID); err != nil || got.Backend != d.Backend {
+		t.Errorf("backend %q (%v) after the refusals, want %q", got.Backend, err, d.Backend)
+	}
+	if _, err := st.UpsertUserDrive(store.WithUserDriveSeenGrants(ctx, 1, 0), moved, false); err != nil {
+		t.Errorf("the move with its count unchanged: %v", err)
 	}
 }
 

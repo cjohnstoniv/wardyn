@@ -478,6 +478,32 @@ func TestDriveSeedTask_KeepsAnotherRunsFiles(t *testing.T) {
 	}
 }
 
+// TestDriveSeedTask_ReservedNameRefuses: a clone whose top folder has the fill's own marker name, as a file, a folder or a
+// link, is exit 9 with nothing copied. Below the top folder the name is an ordinary one.
+func TestDriveSeedTask_ReservedNameRefuses(t *testing.T) {
+	for kind, place := range map[string]func(string) error{
+		"file":   func(p string) error { return os.WriteFile(p, nil, 0o644) },
+		"folder": func(p string) error { return os.Mkdir(p, 0o755) },
+		"link":   func(p string) error { return os.Symlink("missing", p) },
+	} {
+		src, target, mounts := fillTree(t)
+		if err := place(filepath.Join(src, ".wardyn-fill")); err != nil {
+			t.Fatal(err)
+		}
+		code, out := runFillScript(t, src, target, "", mounts)
+		if entries, _ := os.ReadDir(target); code != 9 || !strings.Contains(out, "top-level .wardyn-fill") || len(entries) != 0 {
+			t.Errorf("a %s: exit %d, %s, target %v; want 9 and nothing copied", kind, code, out, entries)
+		}
+	}
+	src, target, mounts := fillTree(t)
+	if err := os.WriteFile(filepath.Join(src, "pkg", ".wardyn-fill"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := runFillScript(t, src, target, "", mounts); code != 0 || !exists(filepath.Join(target, "pkg", ".wardyn-fill")) {
+		t.Errorf("the name in a sub-folder: exit %d, %s; want it copied", code, out)
+	}
+}
+
 // TestDriveSeedTask_LockRefusesSecondFill: while another fill holds the lock the script exits 5, copies nothing
 // and leaves the other fill's lock alone.
 func TestDriveSeedTask_LockRefusesSecondFill(t *testing.T) {

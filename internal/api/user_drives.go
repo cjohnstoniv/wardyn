@@ -336,7 +336,11 @@ func (s *Server) writeUserDrive(w http.ResponseWriter, r *http.Request, id uuid.
 		writeErrorReason(w, code, reason, msg)
 		return
 	}
-	saved, err := s.cfg.Store.UpsertUserDrive(store.WithUserDriveSeenAt(r.Context(), rehome.seenAt), d, refuseIfAllocated)
+	ctx := store.WithUserDriveSeenAt(r.Context(), rehome.seenAt)
+	if rehome.confirmed {
+		ctx = store.WithUserDriveSeenGrants(ctx, rehome.grants, rehome.portals)
+	}
+	saved, err := s.cfg.Store.UpsertUserDrive(ctx, d, refuseIfAllocated)
 	if portalDriveEditRefused(w, err) {
 		return
 	}
@@ -347,6 +351,12 @@ func (s *Server) writeUserDrive(w http.ResponseWriter, r *http.Request, id uuid.
 	// The race the guard below could not see is refused by the writing statement under the drive's row lock: the drive
 	// looked unallocated when the gate read it and was allocated before the write landed. Re-sending is the whole
 	// remedy, since the guard then meets the allocation on its own read.
+	if errors.Is(err, store.ErrDriveAllocated) && rehome.confirmed {
+		writeErrorReason(w, http.StatusConflict, reasonUserDriveAllocatedConflict, "this drive's allocations changed while the move "+
+			"was being confirmed, so it would no longer move the number you were told. Nothing was written. Send the change "+
+			"again without the confirmation to see what moves now.")
+		return
+	}
 	if errors.Is(err, store.ErrDriveAllocated) {
 		writeErrorReason(w, http.StatusConflict, reasonUserDriveAllocatedConflict, "somebody was allocated this drive while you were editing it, and this change "+
 			"re-homes them: their next run would mount a different object and the one holding their work would be left "+
@@ -467,7 +477,8 @@ const driveRehomeConfirm = "rehome"
 // into the writing statement, which applies the write only while the drive is still unallocated
 // (store.ErrDriveAllocated, under a row lock). The RULE stays here; only the precondition travels. Every answer here is
 // about the row this read saw, so seenAt travels too and the store refuses the write once that row has changed
-// (store.ErrDriveStale): an edit that moves nothing must not put back a root another edit has just moved away from.
+// (store.ErrDriveStale): an edit that moves nothing must not put back a root another edit has just moved away from. A
+// confirmed move carries its allocation counts as well (store.WithUserDriveSeenGrants).
 func (s *Server) driveRehomeGuard(r *http.Request, d types.UserDrive) (code int, reason, msg string, rehome driveRehome, refuseIfAllocated bool) {
 	drives, err := s.cfg.Store.ListUserDrives(r.Context())
 	if err != nil {
@@ -514,22 +525,21 @@ func (s *Server) driveRehomeGuard(r *http.Request, d types.UserDrive) (code int,
 	if r.URL.Query().Get("confirm") == driveRehomeConfirm {
 		// The refusal this confirmation overrode named both facts; the audit row
 		// now carries them, so the log can answer which objects were orphaned.
-		return 0, "", "", driveRehome{seenAt: before.UpdatedAt, confirmed: true, fields: changes, subjects: moved}, false
+		return 0, "", "", driveRehome{seenAt: before.UpdatedAt, confirmed: true, fields: changes, subjects: moved,
+			grants: before.GrantCount, portals: before.PortalGrantCount}, false
 	}
 	them := "it"
 	if moved > 1 {
 		them = "them"
 	}
 	// Names an action its reader can take: what changes, how many allocations
-	// move, and the confirming request. The console's drive editor shows this
-	// text as the body of its re-home dialog, whose destructive button re-sends
-	// the save with ?confirm=rehome (drive-editor.tsx), so the sentence's "not a
-	// console one" no longer holds there; the wording is pinned by
-	// user_drives_test.go and the console's drives-screen test.
+	// move, and how to confirm. The console's drive editor shows this text as the
+	// body of its re-home dialog, whose destructive button re-sends the save with
+	// ?confirm=rehome (drive-editor.tsx).
 	return http.StatusConflict, reasonUserDriveRehomeInvalid, fmt.Sprintf(
 		"this drive is allocated to %s and this change re-homes %s: %s. Every allocated person's storage object is derived from "+
 			"these fields, so their next run mounts a different object and the one holding their work is left behind with nothing "+
-			"in Wardyn naming it. Confirming is an API action, not a console one: re-send as PUT /drives/{id}?confirm=%s.",
+			"in Wardyn naming it. To move them anyway, confirm in the console's drive editor or re-send as PUT /drives/{id}?confirm=%s.",
 		pluralDriveSubjects(moved), them, strings.Join(changes, ", "), driveRehomeConfirm), driveRehome{}, false
 }
 
@@ -538,12 +548,15 @@ func (s *Server) driveRehomeGuard(r *http.Request, d types.UserDrive) (code int,
 // with them. The zero value is "this write re-homed nobody", and its two detail
 // fields are nil/0 so mustJSON omits them — an auditor filters `drive.write` on
 // their presence. seenAt is the version of the row it decided on, zero when no
-// row holds the id.
+// row holds the id; grants and portals are the allocations a confirmed move was
+// counted over, which the store holds the write to.
 type driveRehome struct {
 	seenAt    time.Time
 	confirmed bool
 	fields    []string
 	subjects  int
+	grants    int
+	portals   int
 }
 
 // handleDeleteUserDrive removes a drive (204), or 409 when it is still ALLOCATED. The 409 is the whole point of the

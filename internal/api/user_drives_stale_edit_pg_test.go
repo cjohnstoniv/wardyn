@@ -5,7 +5,9 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/google/uuid"
@@ -60,5 +62,49 @@ func TestPG_UpdateUserDriveKeepsAMoveCommittedMeanwhile(t *testing.T) {
 	}
 	if got, err := pg.GetUserDrive(ctx, d.ID); err != nil || got.Backend != types.DriveBackendK8sPVC || got.StorageClass != "fast" {
 		t.Errorf("stored drive = %s %q (%v), want the committed move kept", got.Backend, got.StorageClass, err)
+	}
+}
+
+// A confirmed move is refused when an allocation joined the drive after the move was counted, so its audit row never
+// names fewer allocations than it moved. Confirmed again, it is written with the new count.
+func TestPG_UpdateUserDriveRecountsAConfirmedMove(t *testing.T) {
+	ctx := context.Background()
+	pg := store.PG{Pool: throwawayPGPool(t)}
+	d, err := pg.UpsertUserDrive(ctx, *driveFixture(func(d *types.UserDrive) {
+		d.Name, d.Backend, d.SizeMiB = "recount-"+uuid.NewString(), types.DriveBackendK8sPVC, 1024
+	}), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allocate := func(subject string) {
+		if _, err := pg.UpsertUserDriveGrant(ctx, *grantFixture(d.ID, func(g *types.UserDriveGrant) { g.Subject = subject }), true); err != nil {
+			t.Errorf("allocate %s: %v", subject, err)
+		}
+	}
+	allocate("alice")
+	rec := &recRecorder{}
+	st := &movedDriveStore{PG: pg, move: func() { allocate("bob") }}
+	srv := New(Config{Store: overPG(st), Audit: rec, RunnerTarget: "docker", LocalMode: true})
+	put := func() *httptest.ResponseRecorder {
+		return driveCall(t, srv.handleUpdateUserDrive, http.MethodPut, "/api/v1/drives/"+d.ID.String()+"?confirm=rehome",
+			`{"name":"`+d.Name+`","backend":"docker_volume","home_template":"hash","reclaim":"retain","size_mib":1024}`,
+			map[string]string{"id": d.ID.String()})
+	}
+	if w := put(); w.Code != http.StatusConflict || errorReason(w) != reasonUserDriveAllocatedConflict {
+		t.Fatalf("confirmed move = %d %s, want 409 %s", w.Code, w.Body, reasonUserDriveAllocatedConflict)
+	}
+	if got, err := pg.GetUserDrive(ctx, d.ID); err != nil || got.Backend != types.DriveBackendK8sPVC || len(rec.snapshot()) != 0 {
+		t.Errorf("after the refusal: backend %s (%v), %d audit rows; want the drive unmoved and no row", got.Backend, err, len(rec.snapshot()))
+	}
+	if w := put(); w.Code != http.StatusOK {
+		t.Fatalf("confirmed again = %d %s, want 200", w.Code, w.Body)
+	}
+	rows := rec.snapshot()
+	var data struct {
+		Rehomed  bool `json:"rehomed"`
+		Subjects int  `json:"rehomed_subjects"`
+	}
+	if len(rows) != 1 || json.Unmarshal(rows[0].Data, &data) != nil || !data.Rehomed || data.Subjects != 2 {
+		t.Errorf("audit rows %+v, want one drive.write that moved 2 allocations", rows)
 	}
 }

@@ -520,8 +520,10 @@ func driveFillNoCapacity(place runPlacement, name string) *runRefusal {
 // driveFillTask is the exec run's script: copy the clone into the drive's target, or its sub-folder into, and
 // refuse a destination that already holds files, cannot be read, or sits behind a link. Exit codes: 2 no clone,
 // 3 not empty, 4 not the drive's mount, 5 another fill running, 6 destination unreadable, 7 a link on the path,
-// 8 another run wrote to the destination meanwhile. Another run may take the drive once the fill has started, so the
-// clone is copied into the marker folder first and then renamed into place without replacing anything.
+// 8 another run wrote to the destination meanwhile, 9 the clone's top folder holds the marker folder's name. Another run
+// may take the drive once the fill has started, so the clone is copied into the marker folder first and then renamed into
+// place without replacing anything. Exit 8 is what the script saw: a file another run adds under a name the clone does not
+// have, after the last look, stays beside the clone and is not reported.
 func driveFillTask(target, into string) string {
 	return driveFillScript(driveFillSource, target, into, driveFillMounts)
 }
@@ -539,6 +541,7 @@ func driveFillScript(src, target, into, mounts string) string {
 		"dest=" + cliutil.ShellQuote(dest),
 		"mounts=" + cliutil.ShellQuote(mounts),
 		`[ -d "$src/.git" ] || { echo "wardyn: the repository was not cloned; see the clone line above" >&2; exit 2; }`,
+		`{ [ ! -e "$src/.wardyn-fill" ] && [ ! -L "$src/.wardyn-fill" ]; } || { echo "wardyn: the repository has a top-level .wardyn-fill, a name the fill needs for itself; nothing was copied" >&2; exit 9; }`,
 		`awk -v t="$target" '$2 == t { f = 1 } END { exit !f }' "$mounts" || { echo "wardyn: $target is not the drive's mount; nothing was copied" >&2; exit 4; }`,
 		// A link anywhere from the target down to the destination would let find list one folder while cp writes into another.
 		`chk=$target; rest=${dest#"$target"}`,
