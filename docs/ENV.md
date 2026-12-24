@@ -3420,7 +3420,8 @@ Other changes:
 | `WARDYN_SCM_SSH_HOSTS` | string (space-separated) | `github.com` | hosts [`scripts/setup.sh`](../scripts/setup.sh) fetches SSH host keys for while importing SCM credentials, e.g. `"github.com dev.azure.com"` |
 | `WARDYN_GEN_DEPLOY_KEY` | bool | (unset = ask) | `1` makes [`scripts/setup.sh`](../scripts/setup.sh) generate a per-repo deploy key headlessly instead of prompting for one |
 | `WARDYN_DEPLOY_KEY_HOST` | string | `github.com` | the host that deploy key is generated for ([`scripts/setup.sh`](../scripts/setup.sh)); read only when a key is actually being generated |
-| `WARDYN_KATA_VERSION` | string | (unset = the Kata Containers GitHub API's latest release tag) | `wardyn setup vault`'s Kata install script ([`cmd/wardyn/setup.go`](../cmd/wardyn/setup.go)) only: override the resolved Kata Containers version. FLOORED at the security floor either way, so an old mirror or an explicit downgrade below it refuses the install. [Details](#wardyn_kata_version) |
+| `WARDYN_KATA_VERSION` | string | `4.5.0` | `wardyn setup vault`'s Kata install script ([`cmd/wardyn/setup.go`](../cmd/wardyn/setup.go)) only: the Kata Containers version. A version below the security floor refuses the install. [Details](#wardyn_kata_version) |
+| `WARDYN_KATA_SHA256` | string | (unset = the pinned digest of `4.5.0`) | the same script: the sha256 of the release archive, checked before it is unpacked. Set it with `WARDYN_KATA_VERSION`. [Details](#wardyn_kata_version) |
 | `WARDYN_VERSION` | string | (unset = newest release) | `install.sh` only: which release the one-line installer resolves, e.g. `v0.6.6`. Unset asks the GitHub releases API |
 | `WARDYN_HOME` | string (path) | `~/.wardyn` (`~/.<WARDYN_NS>`) | `install.sh` only: where the one-line install puts `.env`, the compose file and the data. Re-running the installer at a newer version reads the same directory — that is the upgrade path ([OPERATIONS.md](OPERATIONS.md#upgrading-a-one-line-install)) |
 | `WARDYN_PORT` | int | `8080` | `install.sh` only: the loopback host port the one-line install publishes the console on. It is written once, as `WARDYN_UP_PORT` in `.env`; an upgrade re-run deliberately does **not** rewrite the ports, so change the port in `.env` rather than here |
@@ -3430,9 +3431,10 @@ Other changes:
 
 ### `WARDYN_KATA_VERSION`
 
-- `wardyn setup vault`'s Kata install script ([`cmd/wardyn/setup.go`](../cmd/wardyn/setup.go)) only: override the resolved Kata Containers version.
+- `wardyn setup vault`'s Kata install script ([`cmd/wardyn/setup.go`](../cmd/wardyn/setup.go)) only: override the Kata Containers version it installs.
+- The archive is checked against a sha256 before it is unpacked: `WARDYN_KATA_SHA256` when set, else the digest pinned for the default version on amd64 and arm64. A mismatch refuses the install. With neither, the script prints a note and trusts TLS to `github.com`.
 - FLOORED at the security floor (`kataMinVersion`, `sort -V`) either way.
-- An old mirror, a GitHub API hiccup, or an explicit downgrade override below the floor refuses the install (exit 1) rather than silently reintroducing CVE-2026-44210/-47243 (virtio-fs guest-root → host-root via virtiofsd).
+- An explicit downgrade override below the floor refuses the install (exit 1) rather than silently reintroducing CVE-2026-44210/-47243 (virtio-fs guest-root → host-root via virtiofsd).
 
 ### `WARDYN_DEFAULT_POLICY_AUTO`
 

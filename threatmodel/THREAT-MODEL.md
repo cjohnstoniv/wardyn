@@ -4897,10 +4897,11 @@ multi-tenant deployment. Not an unconditional default: the shipped policy floor 
          shared-kernel runc/crun/sysbox, or gVisor/`runsc`, which is the CC2 tier.
        - Because that would be a silent downgrade rather than a choice.
 - Install floor at Kata **v3.31.0** (`wardyn setup vault`) **[shipped]**: refuses (fail closed) to
-  install an older release — whether resolved from GitHub's `latest` or an explicit
-  `WARDYN_KATA_VERSION` override —
+  install an older release, an explicit `WARDYN_KATA_VERSION` override included —
   - closing CVE-2026-44210/-47243 (a permissive virtio-fs config lets a compromised Kata guest
     reach host-root via virtiofsd).
+  - The default release's archive is checked against a pinned sha256 before it is unpacked as root; another
+    version is checked only when `WARDYN_KATA_SHA256` is set.
 - No pass-through for the dangerous
   `io.katacontainers.config.hypervisor.virtio_fs_extra_args` / `kernel_params`
   override annotations **[shipped]**:
