@@ -177,6 +177,12 @@ func (d *Driver) ImportSandbox(ctx context.Context, spec runner.SandboxSpec, set
 		return runner.Sandbox{}, none, fmt.Errorf("%w: docker: the carried root %s overlaps the drive %q, and a move writes only into storage it creates",
 			runner.ErrMoveCreate, root, drive)
 	}
+	for _, m := range spec.Mounts {
+		if root, ok := carriedRootOver(set, m.Target); ok {
+			return runner.Sandbox{}, none, fmt.Errorf("%w: docker: the carried root %s overlaps the host folder mounted at %s, and a move writes only into storage it creates",
+				runner.ErrMoveCreate, root, m.Target)
+		}
+	}
 	rd, err := movepack.NewReader(carried, movepack.Options{Set: set, Limits: movepack.Limits{MaxBytes: maxBytes}})
 	if err != nil {
 		return runner.Sandbox{}, none, fmt.Errorf("%w: %w", runner.ErrMoveCreate, err)
@@ -204,26 +210,35 @@ func (d *Driver) ImportSandbox(ctx context.Context, spec runner.SandboxSpec, set
 	return sb, rd.Manifest(), nil
 }
 
-// carriedRootOnDrive finds a root of set, other than one set leaves out whole, that overlaps the target of one of
-// drives: at or under it, or above a target set does not leave out. It answers the root and that drive's name.
+// carriedRootOnDrive finds a root of set that overlaps the target of one of drives (carriedRootOver). It answers the
+// root and that drive's name.
 // Every drive of a Docker destination's spec is a person's drive that existed before the move (the work folder goes
 // into the container's own layer), so an import never writes one: the archive API would overwrite another run's
 // newer writes on a shared volume.
 func carriedRootOnDrive(set runner.CarriedSet, drives []types.DriveMount) (string, string, bool) {
+	for _, dr := range drives {
+		if root, ok := carriedRootOver(set, dr.Target); ok {
+			return root, dr.DriveName, true
+		}
+	}
+	return "", "", false
+}
+
+// carriedRootOver finds a root of set, other than one set leaves out whole, that overlaps the mount target: at or
+// under it, or above it when set does not leave it out.
+func carriedRootOver(set runner.CarriedSet, target string) (string, bool) {
 	under := func(p, dir string) bool { return p == dir || strings.HasPrefix(p, strings.TrimSuffix(dir, "/")+"/") }
+	t := path.Clean(target)
 	for _, root := range set.Roots {
 		if movepack.Excluded(strings.TrimPrefix(root, "/"), set.Exclude) {
 			continue
 		}
 		clean := path.Clean(root)
-		for _, dr := range drives {
-			t := path.Clean(dr.Target)
-			if under(clean, t) || (under(t, clean) && !movepack.Excluded(strings.TrimPrefix(t, "/"), set.Exclude)) {
-				return root, dr.DriveName, true
-			}
+		if under(clean, t) || (under(t, clean) && !movepack.Excluded(strings.TrimPrefix(t, "/"), set.Exclude)) {
+			return root, true
 		}
 	}
-	return "", "", false
+	return "", false
 }
 
 // reemit writes the entries rd reads as a tar for the daemon to extract at "/", then the booted marker. It
