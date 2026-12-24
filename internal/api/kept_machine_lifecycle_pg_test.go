@@ -897,6 +897,44 @@ func TestKeptMachineErasureKeepsAMachineARunHolds(t *testing.T) {
 	}
 }
 
+// TestMachineSnapshotErasureStep: the member_drives scope deletes the row of a snapshot whose layer is gone, and
+// fails while another of the person's snapshots may still be on a runner. Someone else's is not touched.
+func TestMachineSnapshotErasureStep(t *testing.T) {
+	k := newKeptFixture(t)
+	pg := store.NewPG(k.pool)
+	snapshot := func(owner string) uuid.UUID {
+		t.Helper()
+		m := types.MachineSnapshot{ID: uuid.New(), OwnerSubject: owner, RunnerID: k.rn.ID, MachineKind: types.MachineLinuxVM,
+			ImageRef: "ghcr.io/acme/dev:1", ImageID: "img-1", LayerName: "snap-" + uuid.NewString()}
+		if _, err := pg.CreateMachineSnapshot(k.ctx, m); err != nil {
+			t.Fatal(err)
+		}
+		return m.ID
+	}
+	gone, kept, theirs := snapshot(k.owner), snapshot(k.owner), snapshot("sub-other")
+	if ok, err := pg.FailMachineSnapshot(k.ctx, gone, "lost"); err != nil || !ok {
+		t.Fatalf("fail a snapshot: %v, %v", ok, err)
+	}
+	if err := pg.SetMachineSnapshotLayerGone(k.ctx, gone); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.srv.eraseMemberDrivesOf(k.ctx, k.owner); err == nil || !strings.Contains(err.Error(), "1 machine snapshots were kept") {
+		t.Fatalf("erasure error %v; want the snapshot left named", err)
+	}
+	if _, err := pg.GetMachineSnapshot(k.ctx, gone); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("the snapshot whose layer is gone: %v, want ErrNotFound", err)
+	}
+	for _, id := range []uuid.UUID{kept, theirs} {
+		if _, err := pg.GetMachineSnapshot(k.ctx, id); err != nil {
+			t.Errorf("snapshot %s: %v, want it kept", id, err)
+		}
+	}
+	k.exec(t, `DELETE FROM machine_snapshots WHERE id = $1`, kept)
+	if _, err := k.srv.eraseMemberDrivesOf(k.ctx, k.owner); err != nil {
+		t.Fatalf("erasure with no snapshot left: %v", err)
+	}
+}
+
 // TestKeptMachineErasureFailsWhenTheMacDoesNotDelete: a Mac that does not delete the machine fails the
 // scope; erasure never reports it gone.
 func TestKeptMachineErasureFailsWhenTheMacDoesNotDelete(t *testing.T) {

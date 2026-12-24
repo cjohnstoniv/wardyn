@@ -89,7 +89,27 @@ func (s *Server) eraseMemberDrivesOf(ctx context.Context, person string) (any, e
 		}
 	}
 	machines, err := s.eraseKeptMachinesOf(ctx, person) // the same scope reaches a kept machine (kept_machine_delete.go)
-	return map[string]any{"drives": deleted, "kept_machines": machines, "kept_team_drives": keptTeam}, errors.Join(append(errs, err)...)
+	return map[string]any{"drives": deleted, "kept_machines": machines, "kept_team_drives": keptTeam},
+		errors.Join(append(errs, err, s.eraseMachineSnapshotsOf(ctx, person))...)
+}
+
+// eraseMachineSnapshotsOf is the snapshots' part of the member_drives scope. A snapshot is a copy of the person's
+// disk on a runner, and its row names them. A row whose layer is gone is deleted; any other fails the scope, so an
+// erasure never reports success with a copy of the disk kept. features.machine_snapshots cannot be turned on yet:
+// what makes snapshots work deletes the layers here before that.
+func (s *Server) eraseMachineSnapshotsOf(ctx context.Context, person string) error {
+	ms, ok := s.cfg.Store.(store.MachineSnapshotStore)
+	if !ok {
+		return nil
+	}
+	_, left, err := ms.EraseMachineSnapshotsOf(ctx, types.CanonicalUserSubject(person))
+	if err != nil {
+		return err
+	}
+	if left > 0 {
+		return fmt.Errorf("%d machine snapshots were kept: a runner may still hold their disks", left)
+	}
+	return nil
 }
 
 // memberDriveStartingWhose says whose starting run holds a member drive's delete: its owner's, or anyone's for a team
