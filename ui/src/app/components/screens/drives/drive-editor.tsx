@@ -167,9 +167,10 @@ export function DriveEditor({
   // A drive this editor created: the next save updates it rather than creating it again.
   const savedId = React.useRef(drive?.id);
   // The allocations this editor has stored or removed so far. A save that fails part way is retried
-  // from the same editor, whose `grants` still predate them: they join the retry's baseline, so a
-  // group the operator removes after its allocation was stored is taken off.
-  const written = React.useRef(new Map<string, UserDriveGrant>());
+  // from the same editor, whose `grants` still predate them: they correct the retry's baseline (null
+  // is one taken off), so a group removed after its allocation was stored is taken off, and one put
+  // back after its allocation was taken off is allocated again.
+  const written = React.useRef(new Map<string, UserDriveGrant | null>());
   const teamUI = teamDrives && team;
   const [reclaim, setReclaim] = React.useState<DriveReclaim>(drive?.reclaim ?? "retain");
   // M10: the drive's second place, a person's own runner. A save sends it only for a share.
@@ -248,18 +249,19 @@ export function DriveEditor({
         : await api.createDrive(input, person);
       savedId.current = saved.id;
       if (teamUI) {
-        const withWritten = (list: UserDriveGrant[]) => [...new Map([...list, ...written.current.values()].map((g) => [g.id, g])).values()];
-        await syncTeamGroups(saved.id, groups, writeUnknown && team || (drive?.team && !writeTouched) ? null : writable, withWritten(known), writeUnknown ? false : writable, withWritten(grants), written.current, person);
+        const stored = [...new Map([...known.map((g) => [g.id, g] as const), ...written.current]).values()].filter((g) => g !== null);
+        const shown = [...grants, ...[...written.current.values()].filter((g) => g !== null)];
+        await syncTeamGroups(saved.id, groups, writeUnknown && team || (drive?.team && !writeTouched) ? null : writable, stored, writeUnknown ? false : writable, shown, written.current, person);
       }
       onSaved();
     } catch (e) {
       // A 409 on an edit (never on create — there is no prior row to re-home)
       // is driveRehomeGuard's own confirm gate, not a "this is written wrong"
       // refusal: the confirm dialog owns it instead of SAVE_REFUSED_TITLE.
-      // Changing Team drive on an allocated drive is a 409 too, but nothing
-      // there can be confirmed: it renders as the refusal it is. So does an
-      // edit the drive changed under, where confirming would undo that change.
-      if (drive && e instanceof HttpError && e.status === 409 && !!drive.team === team && e.reason !== "user_drive_stale") {
+      // Every other 409 (a name or storage name in use, a drive or its allocations
+      // changed meanwhile) has nothing to confirm and renders as the refusal it is.
+      // So does changing Team drive on an allocated drive, which shares the reason.
+      if (drive && e instanceof HttpError && e.reason === "user_drive_rehome_invalid" && !!drive.team === team) {
         setRehome(e.message);
         return;
       }
