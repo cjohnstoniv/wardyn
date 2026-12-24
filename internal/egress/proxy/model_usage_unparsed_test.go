@@ -30,7 +30,7 @@ func unparsedMeterProxy() (*Proxy, *bytes.Buffer) {
 func TestUsageMeter_UnparsedBrokeredCallIsUncounted(t *testing.T) {
 	p, buf := unparsedMeterProxy()
 	r := withRouteShape(httptest.NewRequest(http.MethodPost, unparsedBrokeredTarget, nil), shapeAnthropic)
-	r = r.WithContext(context.WithValue(r.Context(), chargedBodyKey{}, []byte(`{"model":"m-1"}`)))
+	r = r.WithContext(context.WithValue(r.Context(), chargedBodyKey{}, &chargedBody{buf: []byte(`{"model":"m-1"}`)}))
 	body := io.NopCloser(strings.NewReader(`{"anything":true}`))
 	resp := &http.Response{StatusCode: 200, Header: http.Header{}, Body: body}
 	p.meterUsage(r, "gw.test", 443, "/deployments/dep-7f3a9c/infer", true, resp, "")

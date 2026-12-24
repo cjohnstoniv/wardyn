@@ -18,6 +18,7 @@ package proxy
 // never registers the PAT as an injection rule, which would mint at proxy start.
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"io"
@@ -212,6 +213,8 @@ type apiDoor struct {
 	gateway *GatewayIdentityRoute
 	// approvalID, when set, is the approval a person gave this exact request (kube_api_hold.go).
 	approvalID *uuid.UUID
+	// held, when set, is the request's body, let go once the upstream has answered (chargedBody.freeAfterAnswer).
+	held *chargedBody
 }
 
 // checkBeforeSend runs beforeSend when the door sets one.
@@ -293,6 +296,13 @@ func (p *Proxy) forwardAPIDoor(w http.ResponseWriter, r *http.Request, host stri
 	path, _ := url.PathUnescape(raw)
 	upstream := (&url.URL{Scheme: scheme, Host: hostport, Path: path, RawPath: raw, RawQuery: r.URL.RawQuery}).String()
 	body := bodyReader
+	var getBody func() (io.ReadCloser, error)
+	if d.held != nil { // the same bytes, through the reader that lets them go
+		if _, scanned := bodyReader.(*bytes.Reader); scanned { // as NewRequest gives a *bytes.Reader
+			getBody = func() (io.ReadCloser, error) { return d.held.reader(), nil }
+		}
+		body = r.Body
+	}
 	if r.Body == http.NoBody {
 		body = nil
 	}
@@ -303,6 +313,9 @@ func (p *Proxy) forwardAPIDoor(w http.ResponseWriter, r *http.Request, host stri
 		return
 	}
 	out.ContentLength = r.ContentLength
+	if getBody != nil {
+		out.GetBody = getBody
+	}
 	copyHeader(out.Header, r.Header)
 	removeHopByHop(out.Header)
 	p.stripGatewayHeaders(out.Header)
@@ -352,6 +365,9 @@ func (p *Proxy) forwardAPIDoor(w http.ResponseWriter, r *http.Request, host stri
 	p.emitDialledAllow(allow, host)
 	if d.sign != nil && bedrockServiceLabel(p.sigv4.scopes[hostKey(host)].service) {
 		p.meterUsage(r, host, port, out.URL.Path, false, resp, callID) // a re-signed Bedrock call, direct or at a gateway
+	}
+	if d.held != nil {
+		d.held.answer()
 	}
 	if d.gateway != nil {
 		p.relayGatewayRoute(w, r, host, port, resp, d.denied, sentToken, callID)

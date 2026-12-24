@@ -299,7 +299,7 @@ func (p *Proxy) heldBody(r *http.Request) (body []byte, release func(), ok bool,
 	}
 	// A body a door already holds charged is judged as it is: a second charge would wait on this
 	// request's own bytes.
-	body, held := r.Context().Value(chargedBodyKey{}).([]byte)
+	body, held := heldBodyOf(r.Context())
 	release = noopRelease
 	if !held {
 		body, release, err = p.scan.readBody(r.Context(), r.Body, r.ContentLength, int64(maxLLMScanBody))

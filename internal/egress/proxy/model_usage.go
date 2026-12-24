@@ -185,7 +185,7 @@ func (p *Proxy) meterUsage(r *http.Request, host string, port int, upstreamPath 
 		return
 	}
 	var req modelusage.Request
-	if body, held := r.Context().Value(chargedBodyKey{}).([]byte); held {
+	if body, held := heldBodyOf(r.Context()); held {
 		req = modelusage.ReadRequest(body) // only bytes the proxy already holds; never read again for this
 	}
 	row := func(vendor string, u modelusage.Usage, path string) {

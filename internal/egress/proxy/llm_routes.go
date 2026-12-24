@@ -662,7 +662,7 @@ func (p *Proxy) scanBufferedBodyWith(w http.ResponseWriter, r *http.Request, hos
 	// the bytes it has sent. A budget wait that expires fails CLOSED. A body a
 	// door already holds charged (holdChargedBody) is scanned as it is.
 	unread := r.Body
-	buffered, held := r.Context().Value(chargedBodyKey{}).([]byte)
+	buffered, held := heldBodyOf(r.Context())
 	release, rerr := noRelease, error(nil)
 	if held {
 		unread = http.NoBody
