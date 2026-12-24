@@ -30,8 +30,9 @@ import (
 // take of the audit chain lock. Every answer of the door, once internalAuth has read the run token, says so
 // (advertiseDecisionBatch): a proxy posts a batch only after reading that, never from a status.
 const (
-	// maxDecisionBatchBody caps a batch post: proxy.MaxDecisionBatch records, each far under maxJSONBody.
-	maxDecisionBatchBody = 4 << 20
+	// maxDecisionBatchBody caps a batch post, and so each record in it, at what one decision posted alone may
+	// be. A proxy keeps a batch under 960 KiB (maxBatchBody) and posts a larger record alone.
+	maxDecisionBatchBody = maxJSONBody
 	// A batch row's time is the proxy's queue time when it is at most decisionBatchPast before the post's
 	// arrival and at most decisionBatchSkew after it, else the arrival time. A retry finds the row by its run
 	// and id, so a restamped row is not stored twice.
