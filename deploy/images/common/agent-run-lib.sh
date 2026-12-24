@@ -538,10 +538,10 @@ write_home_record() {
     local relpath=$1 b64=$2 mode=$3 dst="${HOME}/$1" copy="${HOME}/.wardyn/mirror-files/$1"
     local tmp saved="" n=1 there="" ours=""
     if [[ -e "$dst" || -L "$dst" ]]; then there=1; fi
-    if [[ -f "$dst" && ! -L "$dst" ]] && cmp -s "$dst" "$copy"; then ours=1; fi
+    if [[ -f "$dst" && ! -L "$dst" ]] && same_content "$dst" "$copy"; then ours=1; fi
     if [[ -n "$there" && -z "$ours" && $mode == default ]]; then return 0; fi
     if [[ -d "$dst" ]]; then return 1; fi
-    if [[ -f "$dst" ]] && printf '%s' "$b64" | base64 -d 2>/dev/null | cmp -s - "$dst"; then return 0; fi
+    if [[ -f "$dst" ]] && same_content "$dst" <(printf '%s' "$b64" | base64 -d 2>/dev/null); then return 0; fi
     mkdir -p "$(dirname "$dst")" 2>/dev/null || return 1
     tmp=$(prepare_home_default "$dst" "$b64") || return 1
     if [[ -z "$there" ]]; then
@@ -561,6 +561,13 @@ write_home_record() {
     fi
     # Without the copy, the next start takes the file for a person's and saves it.
     { mkdir -p "$(dirname "$copy")" && printf '%s' "$b64" | base64 -d > "$copy"; } 2>/dev/null || true
+}
+
+# same_content compares two files by their base64, since an image may have no cmp. One
+# that cannot be read is not the same as any other.
+same_content() {
+    local a b
+    a=$(base64 "$1" 2>/dev/null) && b=$(base64 "$2" 2>/dev/null) && [[ "$a" == "$b" ]]
 }
 
 # prepare_home_default writes a record's whole content to a private temp file in
