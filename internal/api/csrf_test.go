@@ -584,7 +584,7 @@ func TestSignInStartsAskWhenAnotherSiteOpenedThem(t *testing.T) {
 			r.Header.Set("Sec-Fetch-Site", site)
 		}
 		w := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(w, r)
+		panicFails(t, srv.Handler()).ServeHTTP(w, r)
 		return w
 	}
 	for _, path := range []string{

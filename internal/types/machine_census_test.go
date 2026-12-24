@@ -201,7 +201,7 @@ var dockerVMLookupCensus = map[string]censusSite{
 	"runner/docker/session_signin.go:SignalMain":                {1, kindNonMac, "sign-ins are unsupported, as for any VM"},
 	"runner/docker/vm_snapshot.go:SnapshotSandbox":              {1, kindEdited, "a Windows VM answers ErrSnapshotUnsupported, as a Mac does"},
 	"runner/docker/vm.go:vmFor":                                 {1, kindNonMac, "the lookup itself"},
-	"runner/docker/driver_fence.go:endVMGuest":                  {1, kindNonMac, "an ACPI power-down, then the container stop and the sidecars"},
+	"runner/docker/driver_fence.go:endVMGuest":                  {2, kindNonMac, "an ACPI power-down, then the container stop and the sidecars"},
 	"runner/docker/vm.go:EndVM":                                 {1, kindNonMac, "EndSandbox, as for any VM"},
 	"runner/docker/vm_desktop.go:DialDesktop":                   {1, kindEdited, "a Windows VM's desktop keeps one stream, the newest"},
 	"runner/docker/vm_desktop.go:PauseAgent":                    {1, kindUnreachable, "the agent's named refusal; desktop pause is refused"},
@@ -365,5 +365,5 @@ func TestDockerVMLookupCensus(t *testing.T) {
 		sel, ok := call.Fun.(*ast.SelectorExpr)
 		return ok && (sel.Sel.Name == "vmLookup" || sel.Sel.Name == "vmFor")
 	})
-	censusCompare(t, "VM lookup", got, dockerVMLookupCensus, 24)
+	censusCompare(t, "VM lookup", got, dockerVMLookupCensus, 25)
 }

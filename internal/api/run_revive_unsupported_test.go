@@ -74,7 +74,7 @@ func TestReviveRun_UnsupportedSubstrateNamesItsReason(t *testing.T) {
 }
 
 // movedFolderRunner answers CanReplaceProxy for a stopped agent one of whose host folders resolves elsewhere.
-type movedFolderRunner struct{ *reviveRunner }
+type movedFolderRunner struct{ *startingRunner }
 
 func (movedFolderRunner) CanReplaceProxy(context.Context, string) error {
 	return fmt.Errorf("%w: the host folder mounted at /work is not where it was", runner.ErrAgentNotStarted)
@@ -83,9 +83,8 @@ func (movedFolderRunner) CanReplaceProxy(context.Context, string) error {
 // A rebooted run whose agent could not be started is refused before the revive changes anything, and the answer says
 // what to put back, and that the folder's details may not have been readable: no proxy is replaced and the run keeps its lost mark.
 func TestReviveRun_AgentThatCannotStartIsRefusedBeforeTheClaim(t *testing.T) {
-	f := newReviveFixture(t)
-	f.st.run.LostReason = types.LostReboot
-	f.srv.cfg.Runner = movedFolderRunner{f.rr}
+	f, sr := newRebootFixture(t)
+	f.srv.cfg.Runner = movedFolderRunner{sr}
 	before, _ := f.st.lost()
 	w := do(t, f.srv, http.MethodPost, "/api/v1/runs/"+f.run.ID.String()+"/revive", adminToken, "")
 	var body errorBody

@@ -67,8 +67,8 @@ func wideADOSite() types.SiteConfig {
 	return adoSite(row)
 }
 
-// T11: every caller resolves the lane with the run's own repository. Each row
-// fails when its call site leaves `repo` out.
+// T11: every caller resolves the lane with the run's own repository. Rows a, b and e fail when their call site leaves
+// `repo` out. Rows c and d hold with or without a lane: every Services host is refused by its name.
 func TestADOLaneCallSitesSeeTheRunsRepo(t *testing.T) {
 	member := func() *http.Request {
 		return httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil).WithContext(operatorCtx(adoTestOwner, "m@corp.example", oidc.RoleUser))
@@ -102,8 +102,8 @@ func TestADOLaneCallSitesSeeTheRunsRepo(t *testing.T) {
 	t.Run("c PAT door", func(t *testing.T) {
 		srv := &Server{cfg: Config{}}
 		spec := types.RunPolicySpec{EligibleGrants: []types.GrantSpec{vssps}}
-		if reason, _ := srv.patNarrowingAtDoor(member(), createRunRequest{}, spec, site, false, false); reason != "" {
-			t.Fatalf("no repository: refused %q, want accepted (vssps is not a git host)", reason)
+		if reason, _ := srv.patNarrowingAtDoor(member(), createRunRequest{}, spec, site, false, false); reason != reasonGitPATNarrowingUnsupportedHost {
+			t.Fatalf("no repository: reason %q, want %s", reason, reasonGitPATNarrowingUnsupportedHost)
 		}
 		if reason, _ := srv.patNarrowingAtDoor(member(), createRunRequest{Repo: adoTestRepo}, spec, site, false, false); reason != reasonGitPATNarrowingUnsupportedHost {
 			t.Fatalf("repo-only: reason %q, want %s", reason, reasonGitPATNarrowingUnsupportedHost)
@@ -119,8 +119,8 @@ func TestADOLaneCallSitesSeeTheRunsRepo(t *testing.T) {
 			t.Fatal("revive with the stored lane on vssps was allowed, want refused")
 		}
 		cfg.ADOGrant = nil
-		if rerr := srv.revivePATNarrowing(context.Background(), run, cfg, grants, types.ActorHuman, adoTestOwner); rerr != nil {
-			t.Fatalf("revive with no stored lane refused: %+v", rerr)
+		if rerr := srv.revivePATNarrowing(context.Background(), run, cfg, grants, types.ActorHuman, adoTestOwner); rerr == nil {
+			t.Fatal("revive with no stored lane on vssps was allowed, want refused")
 		}
 	})
 

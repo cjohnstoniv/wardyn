@@ -149,13 +149,14 @@ var adHocReasonLiterals = map[string]string{
 // with no live request (ticket, SSH, UI gateway, the role preview) are why they
 // exist. May only shrink.
 var roleComparisons = map[string]int{
-	"access.go":            2,
-	"attach.go":            1,
-	"attach_authority.go":  1, // the ticket lane's stamped role, as attach.go's
-	"http.go":              3, // isOperator and isSecurityOperator themselves
-	"sshgateway.go":        1,
-	"uigateway.go":         1,
-	"uigateway_session.go": 2,
+	"access.go":                2,
+	"attach.go":                1,
+	"attach_authority.go":      1, // the ticket lane's stamped role, as attach.go's
+	"http.go":                  3, // isOperator and isSecurityOperator themselves
+	"sshgateway.go":            1,
+	"uigateway.go":             1,
+	"uigateway_limit_watch.go": 1, // the open session's stamped role, as uigateway_session.go's re-check
+	"uigateway_session.go":     2,
 }
 
 // TestNoAdHocAuthz is G4: a refusal is registered and emitted through refuse,

@@ -180,7 +180,7 @@ var destructiveCallCensus = map[destructiveSite]destructiveRow{
 	{"internal/api/run_mcp_sandbox.go", "Server.confirmMCPSandboxesGone", "endMCPSandbox"}:  {1, guardHeldReread},
 	// The watcher's pass and settle, and a restart's create, each on the run's lock's context with the run read
 	// again under it.
-	{"internal/api/run_mcp_sandbox_restart.go", "Server.mcpWatchPass", "KillMCPSandbox"}:      {1, guardHeldReread},
+	{"internal/api/run_mcp_sandbox_restart.go", "Server.mcpWatchPass", "KillMCPSandbox"}:      {2, guardHeldReread},
 	{"internal/api/run_mcp_sandbox_restart.go", "Server.settleMCPSandbox", "KillMCPSandbox"}:  {2, guardHeldReread},
 	{"internal/api/run_mcp_sandbox_restart.go", "Server.createAndStartMCP", "KillMCPSandbox"}: {3, guardHeldReread},
 	{"internal/api/run_mcp_sandbox_restart.go", "Server.restartMCPSandbox", "endMCPSandbox"}:  {2, guardHeldReread},
