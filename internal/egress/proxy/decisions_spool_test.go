@@ -184,7 +184,7 @@ func TestDecisionSpool_DrainStatusTable(t *testing.T) {
 		{http.StatusServiceUnavailable, true, 0, false},
 		{http.StatusBadGateway, true, 0, false},
 		{http.StatusBadRequest, false, 2, true},
-		{http.StatusUnauthorized, false, 2, false},
+		{http.StatusUnauthorized, true, 0, false},
 		{http.StatusForbidden, false, 2, false},
 		{http.StatusNotFound, false, 2, false},
 		{http.StatusRequestEntityTooLarge, false, 2, false},
