@@ -33,9 +33,10 @@ type RunLeaseConfig struct {
 // runLeaseState is the run lease's part of Server, embedded so its fields read
 // as Server's own.
 type runLeaseState struct {
-	// leaseEnded holds the id of every kept run whose broker credentials this
-	// process has revoked (run_lease.go), so the lease sweep's re-assert
-	// revokes once per process, not every pass. Pruned by the sweep.
+	// leaseEnded holds, per kept run whose broker credentials this process has
+	// revoked or tried to (revokeKeptRunBroker), how many tries in a row failed:
+	// 0 once revoked. The lease sweep's re-assert so revokes once per process,
+	// and retries a failure leaseRevokeTries times in all. Pruned by the sweep.
 	leaseEnded sync.Map
 	// containmentFailed holds the id of every kept run whose unresolved
 	// containment this process has audited (run_lease.go, #1060), so a stop
