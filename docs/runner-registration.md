@@ -416,6 +416,7 @@ Several settings keep a runner working behind a proxy that inspects TLS. Each ha
 `setup` carries `HTTPS_PROXY` and `NO_PROXY` (and their lowercase forms) from the shell it runs in, into `runner_proxy` and `runner_no_proxy` in `runnerd.json`.
 
 - It prints the names it carried, never the values, and adds no `NO_PROXY` default.
+- It refuses a proxy URL with an `@` after the first `/`, `?` or `#`, since that could be part of a password. Remove the path and query, or write those characters in a password as `%2F`, `%3F` and `%23`.
 - It removes a user name and password from a proxy URL and warns, naming the variable. A proxy that needs them refuses the runner.
 - `HTTP_PROXY` is not carried: the runner's connection to the organisation is HTTPS.
 - A rerun from a shell that sets no proxy address keeps the addresses in the file. A shell that sets only `NO_PROXY` keeps them and replaces the exclusion list.

@@ -46,3 +46,9 @@ func Keep(root *os.Root, f *os.File) error {
 	}
 	return Chown(f, int(dir.Uid), int(dir.Gid))
 }
+
+// Mine reports whether the file or directory fi describes belongs to this process's user.
+func Mine(fi os.FileInfo) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == ProcessUID()
+}

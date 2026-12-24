@@ -138,16 +138,130 @@ func (b *scanBudget) chargeMore(ctx context.Context, had, n int64) (func(), erro
 	return func() { once.Do(func() { b.retained.Release(n) }) }, nil
 }
 
-// chargedBodyKey marks a request whose body a door already holds charged by readBody:
+// chargedBodyKey marks a request whose body a door already holds charged by readBody (a *chargedBody):
 // scanBufferedBody scans those bytes instead of reading them again, since a second charge
 // would wait on the request's own bytes until scanQueueWait.
 type chargedBodyKey struct{}
 
 // holdChargedBody makes buf, read and charged by the caller, r's body; the caller keeps
 // the charge until r is done.
-func holdChargedBody(r *http.Request, buf []byte) {
+func holdChargedBody(r *http.Request, buf []byte) *chargedBody {
+	b := &chargedBody{buf: buf}
 	r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(buf)), int64(len(buf))
-	*r = *r.WithContext(context.WithValue(r.Context(), chargedBodyKey{}, buf))
+	*r = *r.WithContext(context.WithValue(r.Context(), chargedBodyKey{}, b))
+	return b
+}
+
+// heldBodyOf is the body holdChargedBody keeps on ctx's request; ok is false for none, or one already let go.
+func heldBodyOf(ctx context.Context) (buf []byte, ok bool) {
+	b, _ := ctx.Value(chargedBodyKey{}).(*chargedBody)
+	if b == nil {
+		return nil, false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf, !b.freed
+}
+
+// chargedBody is a body held charged. The request's context, and through it the upstream's request and answer,
+// point here and not at the bytes, so a door that calls freeAfterAnswer lets the bytes and their
+// charge go while the answer still streams.
+type chargedBody struct {
+	mu       sync.Mutex
+	buf      []byte
+	release  func() // the charge, set by freeAfterAnswer
+	sending  int    // the readers that have not handed out every byte or been closed
+	answered bool
+	freed    bool
+}
+
+// freeAfterAnswer makes r's body one that gives the bytes and release, their charge, back once answer was
+// called and the transport is done with them.
+func (b *chargedBody) freeAfterAnswer(r *http.Request, release func()) {
+	b.release = release
+	r.Body = b.reader()
+}
+
+func (b *chargedBody) reader() io.ReadCloser {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.freed {
+		return &chargedBodyReader{b: b, closed: true}
+	}
+	b.sending++
+	return &chargedBodyReader{b: b}
+}
+
+// answer says the upstream has answered and the meter has read the body: nothing reads it from its start again.
+func (b *chargedBody) answer() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.answered = true
+	b.freeUnused()
+}
+
+// end gives the bytes and their charge back whoever still holds a reader, whose next read fails. A transport may
+// still be sending when the door returns (an early answer, a cancelled send), and a refused send never closes its body.
+func (b *chargedBody) end() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.answered, b.sending = true, 0
+	b.freeUnused()
+}
+
+// freeUnused runs under mu.
+func (b *chargedBody) freeUnused() {
+	if b.answered && b.sending == 0 && !b.freed {
+		b.buf, b.freed = nil, true
+		b.release()
+	}
+}
+
+// chargedBodyReader reads a chargedBody. It is done with the bytes at the last one, not at Close, which an
+// HTTP/2 transport calls only when the answer has ended.
+type chargedBodyReader struct {
+	b            *chargedBody
+	off          int
+	done, closed bool
+}
+
+func (c *chargedBodyReader) Read(p []byte) (int, error) {
+	c.b.mu.Lock()
+	defer c.b.mu.Unlock()
+	if c.closed {
+		return 0, http.ErrBodyReadAfterClose
+	}
+	if c.done {
+		return 0, io.EOF
+	}
+	if c.b.freed { // by end, with this reader still open
+		return 0, http.ErrBodyReadAfterClose
+	}
+	n := copy(p, c.b.buf[c.off:])
+	if c.off += n; c.off == len(c.b.buf) {
+		c.finish()
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+func (c *chargedBodyReader) Close() error {
+	c.b.mu.Lock()
+	defer c.b.mu.Unlock()
+	if !c.closed {
+		c.closed = true
+		c.finish()
+	}
+	return nil
+}
+
+// finish runs under b.mu.
+func (c *chargedBodyReader) finish() {
+	if !c.done {
+		c.done = true
+		c.b.sending--
+		c.b.freeUnused()
+	}
 }
 
 // takeSlot waits, bounded by ctx and scanQueueWait, for room in b's scan budget to extract a

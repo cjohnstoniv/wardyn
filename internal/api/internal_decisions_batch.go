@@ -30,8 +30,9 @@ import (
 // take of the audit chain lock. Every answer of the door, once internalAuth has read the run token, says so
 // (advertiseDecisionBatch): a proxy posts a batch only after reading that, never from a status.
 const (
-	// maxDecisionBatchBody caps a batch post: proxy.MaxDecisionBatch records, each far under maxJSONBody.
-	maxDecisionBatchBody = 4 << 20
+	// maxDecisionBatchBody caps a batch post, and so each record in it, at what one decision posted alone may
+	// be. A proxy keeps a batch under 960 KiB (maxBatchBody) and posts a larger record alone.
+	maxDecisionBatchBody = maxJSONBody
 	// A batch row's time is the proxy's queue time when it is at most decisionBatchPast before the post's
 	// arrival and at most decisionBatchSkew after it, else the arrival time. A retry finds the row by its run
 	// and id, so a restamped row is not stored twice.
@@ -236,6 +237,8 @@ func (s *Server) decisionNewEffects(ctx context.Context, runID uuid.UUID, kind t
 // row in extra.
 func (s *Server) decisionEvents(ctx context.Context, claims *identity.Claims, sourceIP string, dl egress.DecisionLog) (primary *types.AuditEvent, extra []types.AuditEvent) {
 	runID := claims.RunID
+	run, _ := liveRunFromContext(ctx)
+	dl = withoutRunSpan(dl, tracectx.RunSpanID(run.TraceID, runID))
 	// A DNS query the run's sandbox asked (internal/egress/proxy/dns_audit.go) is its own row, not an
 	// egress decision.
 	if dl.DNS != nil {
@@ -372,7 +375,6 @@ func (s *Server) decisionEvents(ctx context.Context, claims *identity.Claims, so
 	dl.TLSAuditFields(fields)
 	// A macOS VM run's refusal of one of Apple's own service hosts names that destination; the run's kind is the
 	// liveness gate's read.
-	run, _ := liveRunFromContext(ctx)
 	dl.DestCategoryFields(fields, systemServiceHosts(run.MachineKind))
 	if dl.MatchedRule != "" {
 		fields["matched_rule"] = dl.MatchedRule // the tool_rules key behind a policy:tool-* row
@@ -393,6 +395,22 @@ func (s *Server) decisionEvents(ctx context.Context, claims *identity.Claims, so
 		extra = append(extra, s.llmScanAuditEvent(runID, claims.SPIFFEID, sourceIP, dl.Scan, dl.Request.Host))
 	}
 	return &ev, extra
+}
+
+// withoutRunSpan is dl with runSpan, the run span's own id ("" for an untraced run), left out: a call span is never
+// the run span, and the export would carry two spans with one id. As for a runner's spooled rows
+// (store.runnerDecisionEvents), a row naming it gets no span_id and a call record naming it is call_invalid.
+func withoutRunSpan(dl egress.DecisionLog, runSpan string) egress.DecisionLog {
+	if runSpan == "" {
+		return dl
+	}
+	if dl.SpanID == runSpan {
+		dl.SpanID = ""
+	}
+	if dl.Call != nil && dl.Call.SpanID == runSpan {
+		dl.Call = nil // written as call_invalid: true
+	}
+	return dl
 }
 
 // llmScanAuditEvent is the llm.scan.* row of a scan summary: the content-free payload and finding cap runner

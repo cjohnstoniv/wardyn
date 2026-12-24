@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -272,6 +273,21 @@ func TestDecisionBatch_RelayedBatchMatchesRelayedSinglePosts(t *testing.T) {
 	}
 	if len(stA.touched)+len(stB.touched)+len(stA.stamped)+len(stB.stamped) != 0 {
 		t.Fatalf("relayed decisions touched (%v, %v) or stamped (%v, %v); want none", stA.touched, stB.touched, stA.stamped, stB.stamped)
+	}
+}
+
+// TestDecisionBatch_RecordNoLargerThanASinglePost: a batch, and so any one record in it, over what the door takes as
+// a single post is refused and writes no row; one as large as a proxy sends is taken.
+func TestDecisionBatch_RecordNoLargerThanASinglePost(t *testing.T) {
+	h := newHarness(t)
+	for size, want := range map[int]int{959 << 10: http.StatusAccepted, maxJSONBody + 1: http.StatusBadRequest} {
+		srv, rec := newBatchServer(h, &batchDoorStore{})
+		body, _ := batchBody(t, time.Now().UTC(), egress.DecisionLog{Request: egress.Request{Host: "a.example.com", Path: strings.Repeat("a", size)}, Decision: egress.Allow})
+		w := doWithHeaders(t, srv, http.MethodPost, decisionsDoor, h.mintRunToken(t, uuid.New()), body, batchHeaders(false))
+		stored := slices.ContainsFunc(rec.snapshot(), func(ev types.AuditEvent) bool { return ev.Action == "egress.allow" })
+		if w.Code != want || stored != (want == http.StatusAccepted) {
+			t.Errorf("a %d byte record = %d (stored %v), want %d", size, w.Code, stored, want)
+		}
 	}
 }
 

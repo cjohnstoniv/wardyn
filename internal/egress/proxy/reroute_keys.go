@@ -63,7 +63,7 @@ func rerouteKeysIn(body []byte) (found []string, ok bool) {
 // source and list are the rule source and name of the list that holds the request (the run's
 // allowed_models or its provider's list), which the refusal names. It returns true when it answered.
 func (p *Proxy) rerouteGateRefused(w http.ResponseWriter, r *http.Request, host string, port int, release func(), source, list string) bool {
-	body, _ := r.Context().Value(chargedBodyKey{}).([]byte)
+	body, _ := heldBodyOf(r.Context())
 	found, ok := rerouteKeysIn(body)
 	if ok && len(found) == 0 {
 		return false
@@ -123,7 +123,7 @@ func (p *Proxy) rerouteKeysRefused(w http.ResponseWriter, r *http.Request, host 
 	)
 	if ce := r.Header.Get("Content-Encoding"); ce != "" && !strings.EqualFold(ce, "identity") {
 		ok = false
-	} else if body, held := r.Context().Value(chargedBodyKey{}).([]byte); held {
+	} else if body, held := heldBodyOf(r.Context()); held {
 		// A body the gate already holds charged is judged as it is: a second charge would wait on
 		// this request's own bytes.
 		found, ok = rerouteKeysIn(body)
@@ -152,7 +152,7 @@ func (p *Proxy) rerouteKeysRefused(w http.ResponseWriter, r *http.Request, host 
 				io.Reader
 				io.Closer
 			}{io.MultiReader(bytes.NewReader(body), unread), unread}
-			*r = *r.WithContext(context.WithValue(context.WithValue(r.Context(), chargedBodyKey{}, body), chargedRestKey{}, unread))
+			*r = *r.WithContext(context.WithValue(context.WithValue(r.Context(), chargedBodyKey{}, &chargedBody{buf: body}), chargedRestKey{}, unread))
 			ok, oversize = false, true
 		} else {
 			holdChargedBody(r, body)

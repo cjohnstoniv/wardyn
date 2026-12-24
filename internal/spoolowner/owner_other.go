@@ -10,3 +10,6 @@ import "os"
 
 // Keep is a no-op where files carry no owning user to hand over.
 func Keep(*os.Root, *os.File) error { return nil }
+
+// Mine is true where files carry no owning user.
+func Mine(os.FileInfo) bool { return true }

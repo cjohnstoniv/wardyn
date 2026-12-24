@@ -28,7 +28,6 @@ func TestCarryProxyStripsTheUserNameAndPassword(t *testing.T) {
 		"http://:onlypw@proxy.corp:8080":         "http://proxy.corp:8080",
 		"alice:s3cr3t@proxy.corp:3128":           "proxy.corp:3128",
 		"http://alice:p@ss@proxy.corp:3128":      "http://proxy.corp:3128",
-		"http://alice:12/ss@proxy.corp:3128":     "http://proxy.corp:3128", // a password with an unescaped slash
 		"http://proxy.corp:3128":                 "http://proxy.corp:3128",
 		"socks5://alice:s3cr3t@proxy.corp:1080/": "socks5://proxy.corp:1080/",
 	} {
@@ -69,6 +68,9 @@ func TestCarryProxyRefusesWithoutRepeatingTheValue(t *testing.T) {
 		{"HTTPS_PROXY": "http://alice:topsecretpw@h:80/$x"}, // a character a unit file would expand
 		{"NO_PROXY": "a.corp\ntopsecretpw"},
 		{"NO_PROXY": "alice:topsecretpw@a.corp"},
+		{"HTTPS_PROXY": "http://alice:12/topsecretpw@proxy.corp:3128"}, // a password with an unescaped slash
+		{"HTTPS_PROXY": "http://proxy.corp:3128/?t=topsecretpw@b"},     // no credential: the host is not b
+		{"https_proxy": "proxy.corp:3128#topsecretpw@b"},
 	} {
 		_, _, err := carryProxy(func(k string) string { return env[k] })
 		if err == nil || strings.Contains(err.Error(), "topsecretpw") || strings.Contains(err.Error(), "alice") {

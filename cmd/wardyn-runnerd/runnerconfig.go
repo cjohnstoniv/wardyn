@@ -662,6 +662,9 @@ func refuseProxyCredential(field, raw, envName string, schemes ...string) error 
 	}
 	// The text is checked as well as the parse: a value the re-parse cannot split (a bad port, a space, an
 	// unclosed bracket) still holds its credential, and setup refuses by the same rule.
+	if atAfterAuthority(raw) {
+		return fmt.Errorf("%s: %s; a URL with a password goes in %s in the service's environment, never in this file", field, atAfterAuthorityMsg, envName)
+	}
 	if _, had := stripUserinfo(raw); had || u.User != nil {
 		return fmt.Errorf("%s: carries a user name or password, and this file never holds a credential: remove it here and set %s in the service's environment instead "+
 			"(a systemd drop-in EnvironmentFile on Linux; see docs/runner-registration.md#a-runner-behind-a-corporate-proxy)", field, envName)

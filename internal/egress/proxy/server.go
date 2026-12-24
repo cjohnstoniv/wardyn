@@ -449,6 +449,7 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 	// fresh for the life of the run and, alongside it, the activity reporter
 	// for the pause presence clock.
 	hooks.start(out, p, ts, cfg, client)
+	p.warnUpstreamInHardDeny(ctx)
 	out.guestStop = p.guest.startWatch(hooks.engine)
 	started = true
 	return out, nil

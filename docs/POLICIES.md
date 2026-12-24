@@ -1521,6 +1521,10 @@ An admin can pin tools when attaching the server: `mcp.tool_pins` maps each tool
   ceiling's `strict` and `end`.
 - A run's network pauses at its allowance, unless the terms are strict, and comes back by itself within about two and
   a half minutes of Wardyn checking the run again.
+- When Wardyn refuses a renewal for good, such as for a run that has ended, a Kubernetes runner's proxy stops the
+  network at once.
+- Any other proxy that already serves stops asking then, and serves until its allowance runs out. After that it stays
+  paused, or stops under strict terms. Ending the run's sandbox stops it sooner.
 - A strict run's network stops at its allowance. If its allowance has run out when its token lapses, about 65 minutes
   after its last renew, the run is ended then. That holds whether or not Wardyn recorded an outage, and with every
   identity provider, SPIRE included.
