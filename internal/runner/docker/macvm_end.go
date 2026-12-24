@@ -179,6 +179,17 @@ func (d *Driver) sweepMacVMOrphans(ctx context.Context, cutoff time.Time, isOrph
 		cfg, cerr := macvm.ReadRunConfig(dir)
 		runID, perr := uuid.Parse(cfg.RunID)
 		fi, ierr := de.Info()
+		if errors.Is(cerr, os.ErrNotExist) && ierr == nil && !fi.ModTime().After(cutoff) {
+			// Its reservation goes with reclaimGone below, once the directory has.
+			if id, ok := c.unlaunchedRun(de.Name()); ok && isOrphan(id) {
+				if err := c.removeAll(dir); err != nil {
+					errs = append(errs, fmt.Errorf("docker: remove orphaned macOS VM run directory %s: %w", id, err))
+				} else {
+					cleaned++
+				}
+			}
+			continue
+		}
 		if cerr != nil || perr != nil || ierr != nil || dir != c.runDir(runID) || fi.ModTime().After(cutoff) || !isOrphan(runID) {
 			continue
 		}
@@ -206,6 +217,20 @@ func (d *Driver) sweepMacVMOrphans(ctx context.Context, cutoff time.Time, isOrph
 	errs = append(errs, c.reclaimGone())
 	c.changed()
 	return cleaned, errors.Join(errs...)
+}
+
+// unlaunchedRun is the run whose create died between its ledger entry and its run.json, with key the name of its
+// run directory: no helper claimed the entry, none can be started without that file, and the runnerd that took
+// the entry is gone.
+func (c *MacVMConfig) unlaunchedRun(key string) (uuid.UUID, bool) {
+	es, _ := c.entries()
+	for _, e := range es {
+		id, err := uuid.Parse(e.RunID)
+		if err == nil && e.Kind == admission.KindRun && e.HelperPID == 0 && macvm.RunKey(e.RunID) == key && c.vmGone(e) {
+			return id, true
+		}
+	}
+	return uuid.Nil, false
 }
 
 // reclaimGone reconciles this runner's run entries whose helper is gone and whose run directory is gone:
