@@ -915,6 +915,9 @@ func (c *Client) ApplyDrives(ctx context.Context, doc DrivesDocument) (DrivesDoc
 // with Additional, so it upserts the one (subject_type, subject, drive_id)
 // allocation it names and never replaces a subject's other drives.
 //
+// A drive or grant the server already holds as doc states it is not written, so
+// a feature switched off since the drive was made does not refuse the round trip.
+//
 // Nothing doc omits is touched and nothing is deleted — neither POST nor PUT
 // can express that, and this function does not attempt it by other means.
 // Every write's saved row replaces the caller's copy in place, so a partial
@@ -926,14 +929,15 @@ func (c *Client) ApplyDrives(ctx context.Context, doc DrivesDocument) (DrivesDoc
 // alongside the error; ApplyDrives is this without the steps.
 func (c *Client) ApplyDrivesResult(ctx context.Context, doc DrivesDocument) (DrivesApplyResult, error) {
 	var res DrivesApplyResult
+	held, err := c.drivesHeld(ctx, doc)
+	if err != nil {
+		return res, err
+	}
 	for i, d := range doc.Drives {
-		req := DriveRequest{
-			Name: d.Name, Backend: d.Backend, HostRoot: d.HostRoot,
-			StorageClass: d.StorageClass, HomeTemplate: d.HomeTemplate,
-			SizeMiB: d.SizeMiB, Writable: d.Writable, Reclaim: d.Reclaim, Team: d.Team,
-			// The PUT replaces the whole row, so a second place left out here is cleared.
-			AltBackend: d.AltBackend, AltHostRoot: d.AltHostRoot, AltRunnerID: d.AltRunnerID,
+		if held.hasDrive(d.UserDrive) {
+			continue
 		}
+		req := driveRequestOf(d.UserDrive)
 		var saved UserDrive
 		var err error
 		step := ApplyStep{Kind: "drive", Op: "create", Name: d.Name}
@@ -956,23 +960,10 @@ func (c *Client) ApplyDrivesResult(ctx context.Context, doc DrivesDocument) (Dri
 	// A portal allocation's answer names the folder (object_name); the fresh read below does not carry it.
 	objectNames := map[uuid.UUID]string{}
 	for i, g := range doc.Grants {
-		req := DriveGrantRequest{
-			SubjectType: g.SubjectType, Subject: g.Subject, DriveID: g.DriveID,
-			Priority: g.Priority, SizeMiBOverride: g.SizeMiBOverride,
-			WritableOverride: g.WritableOverride, MembersCanWrite: g.MembersCanWrite,
-			// Always stated, never nil: HomeOverride and Enabled are the two
-			// fields the server treats "the client said nothing" as
-			// meaningfully different from "the client said this exact value"
-			// (see their doc comments on DriveGrantRequest) — a round trip
-			// that left either nil would either fail to restate a pinned
-			// home name (409, ErrConflict) or, worse, mean something
-			// different from what GetDrives just reported.
-			HomeOverride: &g.HomeOverride,
-			Enabled:      &g.Enabled,
-			// Additional: the document's grants are added beside one another;
-			// replacing would leave a subject only the last of its drives.
-			Additional: true,
+		if held.hasGrant(g) {
+			continue
 		}
+		req := driveGrantRequestOf(g)
 		var saved UserDriveGrant
 		err := c.do(ctx, http.MethodPost, "/api/v1/drives/grants", req, &saved)
 		if err != nil {
@@ -989,7 +980,6 @@ func (c *Client) ApplyDrivesResult(ctx context.Context, doc DrivesDocument) (Dri
 			objectNames[saved.ID] = saved.ObjectName
 		}
 	}
-	var err error
 	res.Document, err = c.GetDrives(ctx)
 	for i, g := range res.Document.Grants {
 		if name, ok := objectNames[g.ID]; ok {

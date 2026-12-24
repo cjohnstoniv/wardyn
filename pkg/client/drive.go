@@ -5,7 +5,10 @@ package client
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"reflect"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -101,3 +104,77 @@ const (
 	// server retries the delete, and DELETE /me/drives/{id} tries again a minute after its last try.
 	MeDriveUnavailableDeleting = "deleting"
 )
+
+// driveRequestOf is the write that states d. A PUT replaces the whole row, so a second place left out here is cleared.
+func driveRequestOf(d UserDrive) DriveRequest {
+	return DriveRequest{
+		Name: d.Name, Backend: d.Backend, HostRoot: d.HostRoot,
+		StorageClass: d.StorageClass, HomeTemplate: d.HomeTemplate,
+		SizeMiB: d.SizeMiB, Writable: d.Writable, Reclaim: d.Reclaim, Team: d.Team,
+		AltBackend: d.AltBackend, AltHostRoot: d.AltHostRoot, AltRunnerID: d.AltRunnerID,
+	}
+}
+
+// driveGrantRequestOf is the write that states g beside its subject's other drives (Additional). HomeOverride and
+// Enabled are always stated: the server reads nil as "the client said nothing", which could refuse a pinned home name
+// (409) or mean something other than what GetDrives reported.
+func driveGrantRequestOf(g UserDriveGrant) DriveGrantRequest {
+	return DriveGrantRequest{
+		SubjectType: g.SubjectType, Subject: g.Subject, DriveID: g.DriveID,
+		Priority: g.Priority, SizeMiBOverride: g.SizeMiBOverride,
+		WritableOverride: g.WritableOverride, MembersCanWrite: g.MembersCanWrite,
+		HomeOverride: &g.HomeOverride, Enabled: &g.Enabled, Additional: true,
+	}
+}
+
+type driveGrantKey struct {
+	subjectType CapabilitySubjectType
+	subject     string
+	driveID     uuid.UUID
+}
+
+func driveGrantKeyOf(g UserDriveGrant) driveGrantKey {
+	return driveGrantKey{g.SubjectType, g.Subject, g.DriveID}
+}
+
+// heldDrives is what the server holds of the rows a document re-states; the zero value holds nothing.
+type heldDrives struct {
+	drives   map[uuid.UUID]UserDrive
+	grants   map[driveGrantKey]UserDriveGrant
+	teamsOff bool
+}
+
+// drivesHeld reads the server's rows when doc names a drive that already has an id; otherwise there is nothing to
+// compare and it reads nothing.
+func (c *Client) drivesHeld(ctx context.Context, doc DrivesDocument) (heldDrives, error) {
+	if !slices.ContainsFunc(doc.Drives, func(d UserDriveListItem) bool { return d.ID != uuid.Nil }) {
+		return heldDrives{}, nil
+	}
+	now, err := c.GetDrives(ctx)
+	if err != nil {
+		return heldDrives{}, fmt.Errorf("read the drives before writing: %w", err)
+	}
+	h := heldDrives{drives: map[uuid.UUID]UserDrive{}, grants: map[driveGrantKey]UserDriveGrant{}, teamsOff: now.Disabled || !now.TeamDrives}
+	for _, d := range now.Drives {
+		h.drives[d.ID] = d.UserDrive
+	}
+	for _, g := range now.Grants {
+		h.grants[driveGrantKeyOf(g)] = g
+	}
+	return h, nil
+}
+
+func (h heldDrives) hasDrive(d UserDrive) bool {
+	have, ok := h.drives[d.ID]
+	return ok && reflect.DeepEqual(driveRequestOf(have), driveRequestOf(d))
+}
+
+// hasGrant is false for a portal's allocation while team drives are on: only its write answers with the folder's
+// object_name, which the caller creates the claim from.
+func (h heldDrives) hasGrant(g UserDriveGrant) bool {
+	if g.SubjectType == types.DriveSubjectPortal && !h.teamsOff {
+		return false
+	}
+	have, ok := h.grants[driveGrantKeyOf(g)]
+	return ok && reflect.DeepEqual(driveGrantRequestOf(have), driveGrantRequestOf(g))
+}

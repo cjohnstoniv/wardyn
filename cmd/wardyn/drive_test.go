@@ -6,11 +6,13 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -700,7 +702,7 @@ func TestDriveMemberDelete_HelpNamesWhatAMacKeeps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("drive member delete --help: %v", err)
 	}
-	for _, want := range []string{"Mac disk", "deferred", "record_only", "a Mac disk image may stay"} {
+	for _, want := range []string{"Mac disk", "deferred", "record_only", "a Mac disk image may stay", "everyone in the unit"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("help lacks %q:\n%s", want, out)
 		}
@@ -729,10 +731,19 @@ func TestDriveMemberDelete_DeletesAndPrintsWhatWent(t *testing.T) {
 
 // TestDriveMemberList_PrintsOwnersAndObjects reads GET /api/v1/drives/member.
 func TestDriveMemberList_PrintsOwnersAndObjects(t *testing.T) {
-	cs := newCmdServer(t, http.StatusOK, map[string]any{"total": 1, "drives": []map[string]any{{
-		"id": uuid.NewString(), "name": "Notes", "owner": "sub-alice", "backend": "docker_volume",
-		"object": "wardyn-drive-abc-d-123", "created_at": "2026-10-12T00:00:00Z", "deleting": false,
-	}}})
+	unit := uuid.NewString()
+	row := func(name string, team map[string]any) map[string]any {
+		r := map[string]any{"id": uuid.NewString(), "name": name, "owner": "sub-alice", "backend": "docker_volume",
+			"object": "wardyn-drive-abc-d-123", "created_at": "2026-10-12T00:00:00Z", "deleting": false}
+		maps.Copy(r, team)
+		return r
+	}
+	cs := newCmdServer(t, http.StatusOK, map[string]any{"total": 4, "drives": []map[string]any{
+		row("Notes", nil),
+		row("Named", map[string]any{"team": true, "team_unit_id": unit, "team_unit_name": "Research"}),
+		row("ByID", map[string]any{"team": true, "team_unit_id": unit}),
+		row("NoUnit", map[string]any{"team": true}),
+	}})
 	out, err := execCmdCapture(t, "--url", cs.URL, "drive", "member", "list")
 	if err != nil {
 		t.Fatalf("drive member list: %v", err)
@@ -742,5 +753,10 @@ func TestDriveMemberList_PrintsOwnersAndObjects(t *testing.T) {
 	}
 	if !strings.Contains(out, "sub-alice") || !strings.Contains(out, "wardyn-drive-abc-d-123") {
 		t.Errorf("output = %q", out)
+	}
+	for name, team := range map[string]string{"Notes": "-", "Named": "Research", "ByID": unit, "NoUnit": "(unit deleted)"} {
+		if !regexp.MustCompile(name + `\b.* ready +` + regexp.QuoteMeta(team) + `\n`).MatchString(out) {
+			t.Errorf("the TEAM column of %s is not %q:\n%s", name, team, out)
+		}
 	}
 }

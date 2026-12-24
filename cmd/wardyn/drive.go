@@ -50,9 +50,13 @@ func driveCmd(client clientFn) *cobra.Command {
 			"`set` upserts every drive and grant the file names — a drive whose id `get`\n" +
 			"already issued is REPLACED in place, one with none is CREATED, and a grant is\n" +
 			"upserted by its (subject_type, subject, drive_id) key, beside the subject's\n" +
-			"other drives. Nothing the file\n" +
+			"other drives. A drive or allocation the server already holds as the file states\n" +
+			"it is not written again. Nothing the file\n" +
 			"omits is touched and nothing is deleted, so `wardyn drive get > f && wardyn\n" +
 			"drive set f` is a no-op.\n\n" +
+			"The file does not say which runner a drive is kept on. Save that with\n" +
+			"GET /api/v1/drives/places and keep each drive there again after restoring into a\n" +
+			"new database; see docs/operations/k8s-runners.md.\n\n" +
 			"`reclaim` is the one verb that destroys data: see `wardyn drive reclaim --help`.\n" +
 			"`member` lists and deletes the drives people create for themselves.",
 	}
@@ -314,13 +318,13 @@ func driveMemberListCmd(client clientFn) *cobra.Command {
 				return emitJSON(cmd.OutOrStdout(), list)
 			}
 			tw := newTab(cmd.OutOrStdout())
-			fmt.Fprintln(tw, "ID\tNAME\tOWNER\tBACKEND\tOBJECT\tSTATE")
+			fmt.Fprintln(tw, "ID\tNAME\tOWNER\tBACKEND\tOBJECT\tSTATE\tTEAM")
 			for _, d := range list.Drives {
 				state := "ready"
 				if d.Deleting {
 					state = "deleting"
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", d.ID, d.Name, d.Owner, d.Backend, d.Object, state)
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", d.ID, d.Name, d.Owner, d.Backend, d.Object, state, memberDriveTeam(d))
 			}
 			if err := tw.Flush(); err != nil {
 				return err
@@ -337,13 +341,30 @@ func driveMemberListCmd(client clientFn) *cobra.Command {
 	return cmd
 }
 
+// memberDriveTeam is a drive's TEAM column: the unit that shares its files, "-" on one person's own drive.
+func memberDriveTeam(d sdk.MemberDriveAdminItem) string {
+	switch {
+	case !d.Team:
+		return "-"
+	case d.TeamUnitName != "":
+		return d.TeamUnitName
+	case d.TeamUnitID != nil:
+		return d.TeamUnitID.String()
+	}
+	return "(unit deleted)"
+}
+
 func driveMemberDeleteCmd(client clientFn) *cobra.Command {
 	var yes, asJSON bool
 	cmd := &cobra.Command{
 		Use:   "delete <drive-id>",
-		Short: "DELETE one person's drive and its files",
+		Short: "DELETE a drive a person made and its files, a team drive's shared files included",
 		Long: `Delete a drive a person created, and the Docker volume, claim or Mac disk
 image holding its files. THIS DELETES DATA AND NOTHING UNDOES IT.
+
+A team drive's files belong to a whole unit: deleting it removes them for
+everyone in the unit, not only for the person who made it. The TEAM column of
+` + "`wardyn drive member list`" + ` names the unit.
 
 A Mac disk image is deleted by its Mac, so the files may stay for a while or
 for good. Outcome deferred: the Mac can't be reached now, and the delete waits
@@ -362,7 +383,7 @@ drives.reclaim.enabled to delete claims.
 				return fmt.Errorf("drive member delete: %q is not a drive id (a uuid)", args[0])
 			}
 			if !yes {
-				return fmt.Errorf("drive member delete: refusing without --yes: this deletes drive %s and its files, and nothing undoes it (a Mac disk image may stay; see --help)", id)
+				return fmt.Errorf("drive member delete: refusing without --yes: this deletes drive %s and its files, a team drive's shared files included, and nothing undoes it (a Mac disk image may stay; see --help)", id)
 			}
 			res, err := client().DeleteMemberDrive(cmd.Context(), id)
 			if err != nil {
@@ -375,7 +396,7 @@ drives.reclaim.enabled to delete claims.
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&yes, "yes", false, "confirm deleting the person's drive and its files (a Mac disk image may stay; see --help)")
+	cmd.Flags().BoolVar(&yes, "yes", false, "confirm deleting the drive and its files, a team drive's shared files included (a Mac disk image may stay; see --help)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit {drive, drive_id, owner, backend, object, outcome} as JSON")
 	return cmd
 }

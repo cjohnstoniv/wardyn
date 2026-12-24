@@ -229,6 +229,7 @@
    - Every place write also needs `"old_servers_stopped": true`: your statement that every control-plane replica runs this release (below).
    - `DELETE /api/v1/drives/{id}/place` removes it and answers `204`.
    - `GET /api/v1/drives/places` answers `{"places": [ … ]}`, one place as above for each kept drive.
+   - `wardyn drive get` does not include places. Save `GET /api/v1/drives/places` beside it. After `wardyn drive set` into a new database, send the `PUT` above for each kept drive with the runner's id there, once every old server is stopped. Until then the drive has no place, and on a control plane not on Kubernetes a run with it is refused.
 
 | Rule | Result |
 |---|---|

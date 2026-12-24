@@ -113,6 +113,54 @@ func TestApplyDrivesResult_CarriesSecondPlace(t *testing.T) {
 	}
 }
 
+// A document read from the server applies with no write, also when it holds a team drive and team drives have been
+// switched off since, which the server refuses to write. A changed row is still written.
+func TestApplyDrivesResult_SkipsWhatTheServerHolds(t *testing.T) {
+	driveID, falseVal := uuid.New(), false
+	portal := client.CapabilitySubjectType("portal")
+	held := func() client.DrivesDocument {
+		return client.DrivesDocument{
+			Drives: []client.UserDriveListItem{{UserDrive: client.UserDrive{ID: driveID, Name: "team", Backend: client.DriveBackendDockerVolume, SizeMiB: 10, Team: true}}},
+			Grants: []client.UserDriveGrant{
+				{ID: uuid.New(), SubjectType: "group", Subject: "eng", DriveID: driveID, WritableOverride: &falseVal, Enabled: true},
+				{ID: uuid.New(), SubjectType: portal, Subject: "p", DriveID: driveID, Enabled: true},
+			},
+			GrantTotal: 2,
+		}
+	}
+	server := held()
+	var writes []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			writeJSON(w, http.StatusOK, server)
+			return
+		}
+		writes = append(writes, r.Method+" "+r.URL.Path)
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Team drives are off"})
+	}))
+	t.Cleanup(srv.Close)
+	res, err := newTestClient(srv).ApplyDrivesResult(context.Background(), held())
+	if err != nil || len(writes) != 0 || len(res.Steps) != 0 || len(res.Document.Drives) != 1 {
+		t.Fatalf("unchanged document: err %v, writes %v, result %+v; want no write and the server's document", err, writes, res)
+	}
+	resized := held()
+	resized.Drives[0].SizeMiB = 20
+	if _, err := newTestClient(srv).ApplyDrivesResult(context.Background(), resized); err == nil || len(writes) != 1 {
+		t.Errorf("changed drive: err %v, writes %v; want the server's refusal of one PUT", err, writes)
+	}
+	writes = nil
+	paused := held()
+	paused.Grants[0].Enabled = false
+	if _, err := newTestClient(srv).ApplyDrivesResult(context.Background(), paused); err == nil || len(writes) != 1 {
+		t.Errorf("changed allocation: err %v, writes %v; want one POST", err, writes)
+	}
+	// With team drives on, a portal's allocation is written again for its object_name.
+	server.TeamDrives, writes = true, nil
+	if _, err := newTestClient(srv).ApplyDrivesResult(context.Background(), held()); err == nil || len(writes) != 1 {
+		t.Errorf("portal allocation with team drives on: err %v, writes %v; want one POST", err, writes)
+	}
+}
+
 // A portal allocation's write answers with the folder's object_name, which the fresh read of the document does not
 // carry; the result keeps it, so the caller can create the claim.
 func TestApplyDrivesResult_KeepsAPortalAllocationsObjectName(t *testing.T) {
