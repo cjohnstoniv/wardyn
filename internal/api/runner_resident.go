@@ -105,6 +105,9 @@ func (s *Server) ResidentEraseFromRunner(ctx context.Context, runnerID uuid.UUID
 	}) {
 		return errRunnerEventRefused
 	}
+	if !s.eventRefusals.allowAudited(runnerID, ev.Kind, s.cfg.Now()) {
+		return errAuditedEventRateLimited
+	}
 	outcome := "success"
 	if e.Outcome != runnerwire.ResidentErased {
 		outcome = "failure"

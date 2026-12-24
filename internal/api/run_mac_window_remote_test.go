@@ -106,6 +106,18 @@ func TestMacWindowUnexpectedEventPath(t *testing.T) {
 	if n := len(r.rows("takeover.begin")); n != 1 {
 		t.Fatalf("%d rows after the refused events, want the one", n)
 	}
+	// Past its rate the runner's event is refused without a row, and its other kinds still pass.
+	for r.h.srv.eventRefusals.allowAudited(id, runnerwire.EventMacWindowUnexpected, r.h.srv.cfg.Now()) {
+	}
+	if err := r.h.srv.MacWindowUnexpectedFromRunner(ctx, id, ev(&r.h.run.ID, data)); !errors.Is(err, errAuditedEventRateLimited) {
+		t.Errorf("an event past the rate = %v, want %v", err, errAuditedEventRateLimited)
+	}
+	if n := len(r.rows("takeover.begin")); n != 1 {
+		t.Errorf("%d rows after the event past the rate, want the one", n)
+	}
+	if !r.h.srv.eventRefusals.allowAudited(id, runnerwire.EventResidentErase, r.h.srv.cfg.Now()) {
+		t.Error("one kind's rate held back another's")
+	}
 }
 
 // The launch spends the create's pending grant whether the open succeeds or is refused, and spending it does
