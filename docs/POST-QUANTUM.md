@@ -5,7 +5,7 @@
 - Every row separates **configured policy** from **observed evidence**. Wardyn offers hybrid post-quantum key exchange (X25519MLKEM768 and two NIST-curve hybrids) and, where the build allows, hybrid Ed25519 plus ML-DSA-87 audit checkpoints. Certificates and several signatures stay classical.
 
 > [!NOTE]
-> The table below has one row per link in the code's posture list (`internal/pqposture`), and `TestPostQuantumPage_MatchesPosture` fails when the page and the code disagree on which links exist. The live values for a running deployment come from `GET /api/v1/post-quantum/posture` and `wardyn doctor`. `wardyn-peers` is wardynd's internal listener, the decision-sink session and a replica's dial. It excludes `wardyn-runnerd`'s session to the organisation.
+> The table below has one row per link in the code's posture list (`internal/pqposture`), and `TestPostQuantumPage_MatchesPosture` fails when the page and the code disagree on which links exist. The live values for a running deployment come from `GET /api/v1/post-quantum/posture` and `wardyn doctor`. `wardyn-peers` is wardynd's internal listener, the decision-sink session and a replica's dial. It excludes `wardyn-runnerd`'s session to the organisation, and the MCP relay hop ([Not encrypted by Wardyn](#not-encrypted-by-wardyn)).
 
 ## Capability table
 
@@ -14,7 +14,7 @@ Defaults shown: a standard build that can sign ML-DSA, `egress.tls.post_quantum:
 
 | ID | Link | Configured policy | Observed evidence | Classical parts that remain |
 |---|---|---|---|---|
-| `wardyn-peers` | Wardyn-to-Wardyn peers | Require hybrid: `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`. Under Go's FIPS mode (`fips140=on` or `only`) only the two `SecP` groups. | Enforced at the handshake: a peer without a hybrid group is refused. No per-connection record. | ECDSA P-256 (internal CA, the decision sink's pinned key). |
+| `wardyn-peers` | Wardyn-to-Wardyn peers | Require hybrid: `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`. Not covered: the MCP relay hop, which is plain HTTP. Under Go's FIPS mode (`fips140=on` or `only`) only the two `SecP` groups. | Enforced at the handshake: a peer without a hybrid group is refused. No per-connection record. | ECDSA P-256 (internal CA, the decision sink's pinned key). |
 | `egress-agent-leg` | MITM agent leg | The sandbox client's choice among the proxy's Go defaults, hybrids offered first. Not enforced, even under `require`. | `agent_tls_group`, per connection, on a row the proxy writes for a terminated tunnel (`plaintext` for plain HTTP). A runner's spooled rows carry it only from spool record version 3. | ECDSA P-256 leaf from the run's CA. The client's TLS stack is the agent's own. |
 | `egress-origin-leg` | MITM origin leg | `report`: Go's defaults, hybrids offered first. `require` hybrid: a classical or plain-HTTP origin is refused before any request byte. | `origin_tls_group`, per connection, on a row the proxy writes for a terminated tunnel. A runner's spooled rows carry it only from spool record version 3. | The origin's WebPKI certificate. |
 | `egress-opaque-connect` | Opaque CONNECT | `report`: allowed: the sandbox and the origin negotiate end to end. `require`: refused before the dial: only terminated hosts are reachable over CONNECT. | `unknown`. The proxy does not see the handshake. | Not visible to Wardyn; no algorithm can be inferred. The origin's own, unseen. |
@@ -52,6 +52,11 @@ Defaults shown: a standard build that can sign ML-DSA, `egress.tls.post_quantum:
 - **The client's connection to the API.** Wardyn cannot tell whether TLS ends at an ingress or at its own listener, so the client's key exchange is reported `unknown`. The one group wardynd sees is that of the connection that reached it, possibly an ingress's hop. It has its own row and is never attributed to the client.
 - **Opaque CONNECT.** The proxy forwards the bytes of a tunnel it does not terminate, so it cannot see or change the key exchange or the certificate. Wardyn reports `unknown`. `require` refuses these tunnels.
 - Neither is listed as classical or hybrid, because Wardyn has no evidence either way.
+
+## Not encrypted by Wardyn
+
+- **The MCP relay hop.** An MCP server that starts from a command runs in a sandbox of its own, with its own proxy. The run's proxy calls that proxy over plain HTTP, whatever `egress.tls.post_quantum` says.
+- The request and response bodies and the relay token cross that link unencrypted. On Kubernetes it is pod-to-pod traffic: use a network plugin that encrypts it where the cluster network is not trusted.
 
 ## FIPS builds
 
