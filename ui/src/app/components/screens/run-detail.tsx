@@ -127,7 +127,7 @@ function RunDetailPage({ id }: { id: string }) {
   const principal = usePrincipal();
 
   const {
-    run, grants, egress, approvals, approvalsRef, audit, auditFailed, auditGap, recordingAudit, recordingIndex, status, loadMessage, tab, setTab,
+    run, grants, egress, approvals, approvalsRef, audit, auditFailed, auditGap, trailGap, recordingAudit, recordingIndex, status, loadMessage, tab, setTab,
     recording, recState, recRefusal, setRecState, recKey, setRecKey, recordingDisabled,
     load, rereadApprovals, terminal, pending, endingEvents, held, killAgain, outcomeReady, killConfirmWaitOver, killConfirmReadFailed,
   } = useRunDetail(id);
@@ -500,7 +500,7 @@ function RunDetailPage({ id }: { id: string }) {
           </TabsContent>
 
           <TabsContent value="audit" className="scroll-thin mt-0 min-h-[12rem] flex-1 overflow-y-auto p-4">
-            <AuditTab events={audit} failed={auditFailed} onRetry={() => void load(false)} runId={run.id} policy={run.policy} hasWallPreset={!!run.wall_preset} onMakePolicy={() => setProfileRunId(run.id)} />
+            <AuditTab events={audit} failed={auditFailed} gap={trailGap} onRetry={() => void load(false)} runId={run.id} policy={run.policy} hasWallPreset={!!run.wall_preset} onMakePolicy={() => setProfileRunId(run.id)} />
           </TabsContent>
 
           <TabsContent value="recording" className="scroll-thin mt-0 min-h-[12rem] flex-1 overflow-y-auto p-4">
@@ -579,6 +579,7 @@ function attachSessions(audit: AuditEvent[]): AuditEvent[] {
 function AuditTab({
   events,
   failed,
+  gap,
   onRetry,
   runId,
   policy,
@@ -588,6 +589,8 @@ function AuditTab({
   events: AuditEvent[];
   /** The latest read of the trail failed: `events` may be old, and none is not "no events". */
   failed: boolean;
+  /** Rows past the first page were left out of `events`: between its two pages, or after the first. */
+  gap: boolean;
   onRetry: () => void;
   runId: string;
   /** The run's own policy (GET /runs/{id}), never /me: an admin viewing someone
@@ -603,7 +606,7 @@ function AuditTab({
     <div className="max-w-4xl">
       <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         <ScrollText className="size-3.5" />
-        Append-only{failed && events.length === 0 ? "" : ` · ${events.length} event${events.length === 1 ? "" : "s"} for this run`}
+        Append-only{failed && events.length === 0 ? "" : ` · ${gap || failed ? `${RUN_COCKPIT.countsFloor} ` : ""}${events.length} event${events.length === 1 ? "" : "s"} for this run`}
         {/* W25-W25.2-3: carry the run, so the full feed opens scoped to it.
             M-1b: the full-page Audit screen is Admin view only now
             (/admin/audit), so the link renders only for the tier that screen
@@ -622,13 +625,12 @@ function AuditTab({
           <Sparkles className="size-3.5" /> Make a policy from this run
         </Button>
       </div>
-      {/* The per-run fetch (auditApi.listAudit) is capped at
-          LIST_LIMIT/auditPerRunDefaultLimit and returned OLDEST-first — a
-          chatty run's late events silently fall off the end with no cue. */}
-      <TruncatedNote count={events.length} cap={LIST_LIMIT}>
-        Showing the first {LIST_LIMIT} events for this run (truncated, oldest-first) — later events may
-        be missing.
-      </TruncatedNote>
+      {/* A trail past two pages keeps its oldest and its newest (audit-window.ts). */}
+      {gap && (
+        <TruncatedNote count={1} cap={1}>
+          {RUN_COCKPIT.auditGapNote(Math.min(events.length, LIST_LIMIT), events.length - LIST_LIMIT)}
+        </TruncatedNote>
+      )}
       {failed && events.length === 0 ? (
         <div className="rounded-xl border border-border bg-card">
           <ErrorState message={RUN_COCKPIT.auditLoadError} onRetry={onRetry} />

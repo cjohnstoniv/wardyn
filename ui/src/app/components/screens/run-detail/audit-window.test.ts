@@ -19,7 +19,7 @@ beforeEach(() => listAuditMock.mockReset());
 describe("withNewestEvents", () => {
   it("leaves a trail that fits its first page alone, with no second read", async () => {
     const head = rows(0, 999);
-    expect(await withNewestEvents("r", head)).toEqual({ events: head, gap: false });
+    expect(await withNewestEvents("r", head)).toEqual({ events: head, gap: false, failed: false });
     expect(listAuditMock).not.toHaveBeenCalled();
   });
 
@@ -44,7 +44,7 @@ describe("withNewestEvents", () => {
     const head = rows(0, 1000);
     const out = await withNewestEvents("r", head);
     expect(listAuditMock).toHaveBeenCalledTimes(1);
-    expect(out).toEqual({ events: head, gap: true });
+    expect(out).toEqual({ events: head, gap: true, failed: true });
   });
 });
 
@@ -69,6 +69,16 @@ describe("joinRows", () => {
 });
 
 describe("readTrail", () => {
+  it("drops the gap of a first page whose newest page failed once a window reaches that page", async () => {
+    listAuditMock.mockResolvedValue(rows(950, 1050));
+    const { trail: read } = await readTrail("r", { events: rows(0, 1000), gap: true });
+    expect(read.events).toHaveLength(1050);
+    expect(read.gap).toBe(false);
+    listAuditMock.mockResolvedValue(rows(2450, 2550));
+    const cut = { events: [...rows(0, 1000), ...rows(1500, 2500)], gap: true };
+    expect((await readTrail("r", cut)).trail.gap).toBe(true);
+  });
+
   it("with a trail held reads only the newest window and joins its new rows", async () => {
     listAuditMock.mockResolvedValue(rows(3, 8));
     const out = await readTrail("r", trail(rows(0, 5)));
@@ -94,13 +104,22 @@ describe("readTrail", () => {
     expect(out.trail.events).toHaveLength(2000);
   });
 
+  it("keeps the trail it holds, and says so, when the newest page cannot be read after a window of new rows", async () => {
+    const held = trail(rows(0, 1500));
+    listAuditMock.mockResolvedValueOnce(rows(5000, 5100)).mockRejectedValueOnce(new Error("boom"));
+    expect(await readTrail("r", held)).toEqual({ trail: held, added: null, failed: true });
+    // A trail shorter than the oldest page now read gives way to it.
+    listAuditMock.mockResolvedValueOnce(rows(5000, 5100)).mockResolvedValueOnce(rows(0, 1000)).mockRejectedValueOnce(new Error("boom"));
+    expect(await readTrail("r", trail(rows(0, 5)))).toEqual({ trail: { events: rows(0, 1000), gap: true }, added: null, failed: true });
+  });
+
   it("reads whole on a first read and on an empty trail", async () => {
     listAuditMock.mockResolvedValue(rows(0, 3));
     for (const held of [null, trail([])]) {
       listAuditMock.mockClear();
       const out = await readTrail("r", held);
       expect(listAuditMock.mock.calls).toEqual([["r"]]);
-      expect(out).toEqual({ trail: trail(rows(0, 3)), added: null });
+      expect(out).toEqual({ trail: trail(rows(0, 3)), added: null, failed: false });
     }
   });
 });

@@ -216,6 +216,11 @@ export const RUN_COCKPIT = {
   countsFloor: "at least",
   countsFloorTitle: "Some of this run's audit events aren't loaded here, so the counts may be low.",
   egressIncomplete: "Some of this run's audit events aren't loaded here, so outbound connections may be missing.",
+  /** Under the run's Audit tab while its trail is not whole: its middle is left out, or its newest page could not be read. */
+  auditGapNote: (first: number, newest: number) =>
+    newest > 0
+      ? `Showing the first ${first} and the newest ${newest} events for this run. Events between them may be missing.`
+      : `Showing the first ${first} events for this run. Later events couldn't be loaded.`,
   auditLoadError: "Couldn't load this run's audit events.",
   // Only the shortcuts this file actually binds. ⌘K (no command palette
   // exists) and ⌘1..4 (the tabs belong to run-detail-command-bar.tsx) are on

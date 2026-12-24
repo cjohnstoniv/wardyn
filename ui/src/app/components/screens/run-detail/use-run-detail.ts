@@ -53,7 +53,7 @@ type DetailRead = {
   grants: CredentialGrant[];
   grantsReadable: boolean;
   trail: AuditTrail | null;
-  // Whether the last trail read failed: `trail` is then an earlier answer, or null when none ever landed.
+  // Whether the last trail read, or its newest page, failed: `trail` is then what is held of it, or null when none ever landed.
   trailFailed: boolean;
   recordingRows: typeof NO_RECORDING_ROWS;
   recordingIndex: RecordingIndex;
@@ -77,16 +77,17 @@ const OTHER_RUN = new Error("the answer is for another run");
 async function readDetail(id: string, prev: DetailRead | undefined, onTerminal: () => void): Promise<DetailRead> {
   const held = prev?.trail ?? null;
   const due = prev === undefined || prev.recordingDue || held === null;
-  const [r, g, a, recA, deskA, gapA] = await Promise.allSettled([
-    runsApi.getRun(id),
-    runsApi.getGrants(id),
-    readTrail(id, held),
+  const readRecordings = () => Promise.allSettled([
     // "session.recording" names the ACTION FAMILY, prefixing both the old
     // and new action names — not itself a legacy action name (Conductor ruling, #1062).
-    due ? auditApi.listAudit(id, { actionPrefix: "session.recording" }) : null,
+    auditApi.listAudit(id, { actionPrefix: "session.recording" }),
     // A desktop's saved screen recordings (#2968), and apart from them its pause and resume rows.
-    due ? auditApi.listAudit(id, { action: "desktop.recording.write" }) : null,
-    due ? auditApi.listAudit(id, { actionPrefix: "desktop.recording" }) : null,
+    auditApi.listAudit(id, { action: "desktop.recording.write" }),
+    auditApi.listAudit(id, { actionPrefix: "desktop.recording" }),
+  ]);
+  const [[r, g, a], recordings] = await Promise.all([
+    Promise.allSettled([runsApi.getRun(id), runsApi.getGrants(id), readTrail(id, held)]),
+    due ? readRecordings() : null,
   ]);
   // Case-insensitive: a non-canonical UUID in the URL is still this run.
   if (r.status === "fulfilled" && r.value && r.value.id.toLowerCase() !== id.toLowerCase()) throw OTHER_RUN;
@@ -100,11 +101,17 @@ async function readDetail(id: string, prev: DetailRead | undefined, onTerminal: 
   let recordingRows = prev?.recordingRows ?? NO_RECORDING_ROWS;
   let recordingIndex: RecordingIndex = prev?.recordingIndex ?? "complete";
   let recordingWhole = prev?.recordingWhole ?? false;
-  if (due) {
+  // Whether this read's new trail rows may hold a recording the recording reads have not seen.
+  const newRecording = !read?.added || touchesRecordingIndex(read.added);
+  const over = !!r.value && isTerminalRunState(r.value.state);
+  // The polls stop once a run is over, so a recording that lands with its end is read now, not on the next poll.
+  const answers = over && prev && read && newRecording ? await readRecordings() : recordings;
+  if (answers) {
+    const [recA, deskA, gapA] = answers;
     const rows = {
-      sessions: recA.status === "fulfilled" && recA.value ? recA.value : undefined,
-      desktop: deskA.status === "fulfilled" && deskA.value ? deskA.value : undefined,
-      gaps: gapA.status === "fulfilled" && gapA.value ? gapA.value : undefined,
+      sessions: recA.status === "fulfilled" ? recA.value : undefined,
+      desktop: deskA.status === "fulfilled" ? deskA.value : undefined,
+      gaps: gapA.status === "fulfilled" ? gapA.value : undefined,
     };
     recordingRows = { sessions: rows.sessions ?? recordingRows.sessions, desktop: rows.desktop ?? recordingRows.desktop, gaps: rows.gaps ?? recordingRows.gaps };
     recordingIndex =
@@ -121,19 +128,19 @@ async function readDetail(id: string, prev: DetailRead | undefined, onTerminal: 
   // fresh state, so the exact tick a run turns terminal is the one that
   // catches it. DETACHED: this poll's in-flight guard must not wait on
   // five more calls (a hang costs 60s).
-  if (r.value && isTerminalRunState(r.value.state)) onTerminal();
+  if (over) onTerminal();
   return {
     run: r.value ?? null,
     grants: g.status === "fulfilled" ? g.value : (prev?.grants ?? NO_GRANTS),
     grantsReadable: g.status === "fulfilled",
     trail: read?.trail ?? held,
-    trailFailed: read === null,
+    trailFailed: read === null || read.failed,
     recordingRows,
     recordingIndex,
     recordingWhole,
     // The next read re-reads the recording index unless these reads were all whole and this read's new trail rows
     // hold no recording row: the trail is append-only, so the reads would answer as before.
-    recordingDue: !recordingWhole || !read?.added || touchesRecordingIndex(read.added),
+    recordingDue: !recordingWhole || newRecording,
   };
 }
 
@@ -237,7 +244,8 @@ export function useRunDetail(id: string) {
   const auditFailed = d?.trailFailed ?? false;
   // The oldest and newest pages of a very long trail did not meet, or its last read failed: counts read off `audit`
   // are a floor, and none is not zero.
-  const auditGap = auditFailed || (trail?.gap ?? false);
+  const trailGap = trail?.gap ?? false;
+  const auditGap = auditFailed || trailGap;
   const egress = React.useMemo(() => (trail ? egressFromAudit(trail.events) : NO_EGRESS), [trail]);
   // The run's recording index, read apart from the general trail so its cap can't crowd it out: the
   // terminal session casts, the saved desktop recordings (by their exact write action, so a desktop's
@@ -468,7 +476,7 @@ export function useRunDetail(id: string) {
   usePoll(() => load(false), DETAIL_POLL_MS, terminal && !killSettling && !macOSDiskPending(run) && !folderSettling);
 
   return {
-    run, grants, egress, approvals, approvalsRef, audit, auditFailed, auditGap, recordingAudit, recordingIndex, status, loadMessage, tab, setTab,
+    run, grants, egress, approvals, approvalsRef, audit, auditFailed, auditGap, trailGap, recordingAudit, recordingIndex, status, loadMessage, tab, setTab,
     recording, recState, recRefusal, setRecState, recKey, setRecKey, recordingDisabled,
     load, rereadApprovals, terminal, pending, endingEvents, held, killAgain, outcomeReady, killConfirmWaitOver, killConfirmReadFailed,
   };
