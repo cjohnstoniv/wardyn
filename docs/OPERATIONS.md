@@ -3109,7 +3109,7 @@ grep 'daemon egress proxy configured' <logs>
 
 - A malformed `WARDYN_DAEMON_PROXY_URL` (not `http://`/`https://`, no host, or an embedded credential) refuses boot rather than silently falling back to direct — same posture as `WARDYN_TRUSTED_CA_FILE`.
 
-A server-run egress proxy that cannot reach the control plane keeps up to 50,000 decisions (32 MiB) in its container's temporary directory and sends them once it can, with their own times. Where that directory is not writable, the proxy keeps nothing and reports what it dropped, as before. Decisions still kept when the proxy's container is removed are lost.
+A server-run egress proxy that cannot reach the control plane keeps up to 50,000 decisions (28 MiB) in its container's temporary directory and sends them once it can, with their own times. Where that directory is not writable, or `wardyn-decision-spool` in it is a link or another account's, the proxy keeps nothing and reports what it dropped, as before. Decisions still kept when the proxy's container is removed are lost.
 
 ### Control-plane to proxy TLS
 

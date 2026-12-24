@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -18,6 +19,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/spoolowner"
 )
 
 // The decision spool keeps the batches a server-run proxy could not deliver. It is a file of the masked JSON
@@ -30,8 +33,9 @@ const (
 	DecisionReplayHeader = "Wardyn-Decision-Replay"
 
 	// decisionSpoolMaxRecords and decisionSpoolMaxBytes bound the file, acknowledged prefix included; an append past either is refused.
+	// A rewrite holds a second copy beside the file, so twice the bytes fit the proxy container's 64 MiB /tmp on Docker.
 	decisionSpoolMaxRecords = 50_000
-	decisionSpoolMaxBytes   = 32 << 20
+	decisionSpoolMaxBytes   = 28 << 20
 
 	// decisionDrainBackoffMax caps the drain's wait after a failed replay.
 	decisionDrainBackoffMax = 60 * time.Second
@@ -129,14 +133,37 @@ func syncDir(dir string) {
 	}
 }
 
+// privateSpoolDir makes dir if need be and closes it to every other account. A wardynd run on a host keeps it in a
+// temporary directory every account may write, so a link, or a directory another account made first, is refused. One
+// of this account's own with a wider mode is narrowed: a kubelet widens what a volume with an fsGroup holds.
+func privateSpoolDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() || !spoolowner.Mine(fi) {
+		return fmt.Errorf("%s is a link or belongs to another account: remove it, or set TMPDIR to a directory only this account can write", dir)
+	}
+	if fi.Mode().Perm() == 0o700 {
+		return nil
+	}
+	return os.Chmod(dir, 0o700)
+}
+
 // openDecisionSpool opens, creating it if need be, the spool of run runID in dir; one file to a run, so a temporary
 // directory two runs share never mixes their records. A line that does not decode is dropped
 // from the file and counted in the second result.
 func openDecisionSpool(dir string, runID uuid.UUID) (*decisionSpool, uint64, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := privateSpoolDir(dir); err != nil {
 		return nil, 0, err
 	}
 	sp := &decisionSpool{path: filepath.Join(dir, "decisions-"+runID.String()+".jsonl")}
+	if fi, err := os.Lstat(sp.path); err == nil && (!fi.Mode().IsRegular() || !spoolowner.Mine(fi)) {
+		return nil, 0, fmt.Errorf("%s is not a file of this account's", sp.path) // left from before the directory was closed
+	}
 	f, err := os.OpenFile(sp.path, os.O_RDONLY|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, 0, err
