@@ -156,10 +156,10 @@ func (s *Server) notePauseSettle(ctx context.Context, id uuid.UUID) (due time.Ti
 }
 
 // notePauseIntent writes run id's settle record before a pause's freeze (pauseRun) or a resume's thaw (resumeRun),
-// unless one is already held, on a bound of its own: the caller holds the run's lock. The record comes due once the
+// moving forward one already held, on a bound of its own: the caller holds the run's lock. The record comes due once the
 // runtime call's bound and the row write's have passed, so the sweep does not settle it while the pause or resume that
 // wrote it may still be making them. ok is false when the store keeps such records and this one could be neither
-// written nor read; the caller then freezes or thaws nothing. wrote reports whether this call wrote it.
+// written nor read; the caller then freezes or thaws nothing. wrote reports whether the record is this call's alone.
 func (s *Server) notePauseIntent(ctx context.Context, id uuid.UUID) (due time.Time, wrote, ok bool) {
 	st, has := s.cfg.Store.(store.PauseSettler)
 	if !has {

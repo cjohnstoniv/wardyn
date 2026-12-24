@@ -526,8 +526,9 @@ func TestPG_RunPauseSettles(t *testing.T) {
 }
 
 // TestPG_RunPauseIntent pins the pause's intent write: it records a settle only
-// when none is held, never moves a due_at already there, and says whether it
-// wrote; PauseSettleFor reads the record, or the zero time when there is none.
+// when none is held, moves one already there forward, so an earlier reader's
+// clear no longer names it, and says whether it wrote; PauseSettleFor reads the
+// record, or the zero time when there is none.
 func TestPG_RunPauseIntent(t *testing.T) {
 	pool := runsPGPoolIsolated(t)
 	ctx := context.Background()
@@ -546,10 +547,20 @@ func TestPG_RunPauseIntent(t *testing.T) {
 	if got, err := pg.PauseSettleFor(ctx, run.ID); err != nil || !got.Equal(first) {
 		t.Fatalf("PauseSettleFor = %v, %v; want %v", got, err, first)
 	}
-	if again, wrote, err := pg.NotePauseIntent(ctx, run.ID, 2*time.Hour); err != nil || wrote || !again.Equal(first) {
-		t.Errorf("a second intent = %v, %v, %v; want the held due_at %v returned and nothing written", again, wrote, err, first)
+	again, wrote, err := pg.NotePauseIntent(ctx, run.ID, time.Minute)
+	if err != nil || wrote || !again.Equal(first.Add(time.Microsecond)) {
+		t.Errorf("a sooner intent = %v, %v, %v; want the held record a microsecond past %v and none written", again, wrote, err, first)
+	}
+	if again, wrote, err = pg.NotePauseIntent(ctx, run.ID, 2*time.Hour); err != nil || wrote || !again.After(first.Add(30*time.Minute)) {
+		t.Errorf("a later intent = %v, %v, %v; want the held record moved past %v and none written", again, wrote, err, first)
 	}
 	if err := pg.ClearPauseSettle(ctx, run.ID, first); err != nil {
+		t.Fatalf("ClearPauseSettle: %v", err)
+	}
+	if got, err := pg.PauseSettleFor(ctx, run.ID); err != nil || !got.Equal(again) {
+		t.Fatalf("PauseSettleFor after an earlier reader's clear = %v, %v; want %v kept", got, err, again)
+	}
+	if err := pg.ClearPauseSettle(ctx, run.ID, again); err != nil {
 		t.Fatalf("ClearPauseSettle: %v", err)
 	}
 	if got, err := pg.PauseSettleFor(ctx, run.ID); err != nil || !got.IsZero() {
