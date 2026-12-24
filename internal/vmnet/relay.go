@@ -65,7 +65,8 @@ const (
 	// maxOpaqueTunnels is the most opaque guest tunnels a run's relay holds at
 	// once, pending ones included. It is a deliberate bound, cheap to raise if a
 	// real run ever hits it. Opaque is every granted port except 80, which takes
-	// the HTTP path (httpfwd.go) and is not counted. A tunnel past the bound is
+	// the HTTP path (httpfwd.go) and is counted apart, to the same bound, so idle
+	// web connections never use up the tunnels. One past either bound is
 	// refused with reasonTunnelLimit; the bound never evicts an established one.
 	maxOpaqueTunnels = 1024
 
@@ -139,8 +140,10 @@ type Relay struct {
 	// epoch.
 	dhcpSeen atomic.Uint64
 	// opaque counts the opaque tunnels this relay holds, from before the
-	// proxy ask until both copy directions have ended; maxOpaque is its bound.
+	// proxy ask until both copy directions have ended, and web the port-80
+	// connections; maxOpaque is the bound of each.
 	opaque    atomic.Int64
+	web       atomic.Int64
 	maxOpaque int64
 	resets    *resetMemory // the SYNs just reset (resetMemory)
 	syns      *synTable    // the initial sequence number of each SYN the forwarder admitted (synTable)
@@ -411,6 +414,11 @@ func (rl *Relay) handleTCP(r *tcp.ForwarderRequest) {
 		return
 	}
 	if port == 80 {
+		if !rl.admit(&rl.web) {
+			rl.refuseAtLimit(r, flow, name, port)
+			return
+		}
+		defer rl.web.Add(-1)
 		gc := rl.accept(r)
 		if gc == nil {
 			return
@@ -426,10 +434,8 @@ func (rl *Relay) handleTCP(r *tcp.ForwarderRequest) {
 	// Every path from here is an opaque tunnel (see maxOpaqueTunnels). The slot
 	// is taken before the ask and given back when this flow ends, after both
 	// copy directions in splice have finished, or on any earlier return.
-	if !rl.admit() {
-		rl.resets.add(id, isn)
-		rl.syns.complete(r, true)
-		rl.rep.refuse(refusal{Flow: flow, Reason: reasonTunnelLimit, Host: name, Port: int(port)})
+	if !rl.admit(&rl.opaque) {
+		rl.refuseAtLimit(r, flow, name, port)
 		return
 	}
 	defer rl.opaque.Add(-1)
@@ -483,10 +489,8 @@ func (rl *Relay) handleTCP(r *tcp.ForwarderRequest) {
 // first-flight check: the guest is the proxy's explicit client, as a
 // container is. It holds an opaque-tunnel slot like any other.
 func (rl *Relay) proxyDirect(r *tcp.ForwarderRequest, flow, name string, port uint16) {
-	if !rl.admit() {
-		rl.resets.add(r.ID(), rl.syns.isn(r.ID()))
-		rl.syns.complete(r, true)
-		rl.rep.refuse(refusal{Flow: flow, Reason: reasonTunnelLimit, Host: name, Port: int(port)})
+	if !rl.admit(&rl.opaque) {
+		rl.refuseAtLimit(r, flow, name, port)
 		return
 	}
 	defer rl.opaque.Add(-1)
@@ -509,14 +513,22 @@ func (rl *Relay) proxyDirect(r *tcp.ForwarderRequest, flow, name string, port ui
 	splice(gc, pc)
 }
 
-// admit takes one opaque-tunnel slot, or reports that the run is at its bound.
-func (rl *Relay) admit() bool {
+// refuseAtLimit resets a flow past its bound (maxOpaqueTunnels) and reports it.
+func (rl *Relay) refuseAtLimit(r *tcp.ForwarderRequest, flow, name string, port uint16) {
+	rl.resets.add(r.ID(), rl.syns.isn(r.ID()))
+	rl.syns.complete(r, true)
+	rl.rep.refuse(refusal{Flow: flow, Reason: reasonTunnelLimit, Host: name, Port: int(port)})
+}
+
+// admit takes one slot of held, the opaque tunnels or the port-80 connections,
+// or reports that the run is at its bound.
+func (rl *Relay) admit(held *atomic.Int64) bool {
 	for {
-		n := rl.opaque.Load()
+		n := held.Load()
 		if n >= rl.maxOpaque {
 			return false
 		}
-		if rl.opaque.CompareAndSwap(n, n+1) {
+		if held.CompareAndSwap(n, n+1) {
 			return true
 		}
 	}
