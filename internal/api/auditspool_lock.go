@@ -125,6 +125,9 @@ func (a *AuditSpool) tryLockFile() (unlock func(), replaced bool, err error) {
 // Caller must hold a.mu and the lock of a.f.
 func (a *AuditSpool) restoreDeleted(size int64) error {
 	from := min(a.consumed, size)
+	if a.moved { // the cursor still describes the file before a.f
+		from = 0
+	}
 	// A new name each time: a process that dies after the link leaves a second name for the live spool, and opening
 	// that one to write would empty it.
 	tf, err := os.CreateTemp(filepath.Dir(a.path), filepath.Base(a.path)+".restore-*")

@@ -3089,7 +3089,6 @@ Other changes:
 
 | Variable | Type | Default | Notes |
 |---|---|---|---|
-| `WARDYN_RUN_TOKEN` 🔒 | string | (unset) | bearer for `-upload-url` auth (flag `-run-token`) |
 | `WARDYN_REC_STDOUT` | 1 or 0 | (unset) | set by the Kubernetes runner on a recorded task exec, to copy the terminal output to the container's log; not operator configuration. [Details](#wardyn_rec_stdout) |
 | `WARDYN_REC_STDOUT_SEAL` | 1 or 0 | (unset) | set by the Kubernetes runner beside `WARDYN_REC_STDOUT`; not operator configuration. [Details](#wardyn_rec_stdout) |
 | `WARDYN_REC_FRAME` | 1 | (unset) | set by the Docker runner on a recorded task exec or krun agent, to frame the terminal copy so the runner can tell whole output from lossy; not operator configuration. [Details](#wardyn_rec_frame) |
