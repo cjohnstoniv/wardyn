@@ -701,6 +701,11 @@ func redactWorkspaceForRead(ws types.Workspace, tier workspaceReadTier) types.Wo
 		if ws.Sources[i].Type == types.WorkspaceSourceTypeLocalDir {
 			ws.Sources[i].Path = ""
 		}
+		ws.Sources[i].Overrides = redactOverridesForRead(ws.Sources[i].Overrides, tier)
+	}
+	ws.Attachments = slices.Clone(ws.Attachments)
+	for i := range ws.Attachments {
+		ws.Attachments[i].Overrides = redactOverridesForRead(ws.Attachments[i].Overrides, tier)
 	}
 	// The derived single-source mirror carries the SAME datum as Sources[0].Path
 	// for a local_dir workspace (deriveWorkspaceMirrors), so leaving it would
@@ -775,22 +780,23 @@ func redactRequirementsForRead(reqs map[string]types.WorkspaceRequirement, tier 
 	if len(reqs) == 0 {
 		return reqs
 	}
-	out := make(map[string]types.WorkspaceRequirement, len(reqs))
-	for k, v := range reqs {
-		typ, _, ok := types.SplitRequirementKey(k)
-		if ok {
-			switch typ {
-			case "secret", "write":
-				continue
-			case "egress":
-				if tier == workspaceReadMember {
-					continue
-				}
-			}
-		}
-		out[k] = v
-	}
+	out := maps.Clone(reqs)
+	maps.DeleteFunc(out, func(k string, _ types.WorkspaceRequirement) bool { return requirementKeyHidden(k, tier) })
 	return out
+}
+
+// redactOverridesForRead is redactRequirementsForRead for an attachment's overrides, which are keyed by
+// the same requirement keys.
+func redactOverridesForRead(overrides map[string]string, tier workspaceReadTier) map[string]string {
+	out := maps.Clone(overrides)
+	maps.DeleteFunc(out, func(k, _ string) bool { return requirementKeyHidden(k, tier) })
+	return out
+}
+
+// requirementKeyHidden reports whether a non-full tier is not shown requirement key k.
+func requirementKeyHidden(k string, tier workspaceReadTier) bool {
+	typ, _, _ := types.SplitRequirementKey(k)
+	return typ == "secret" || typ == "write" || typ == "egress" && tier == workspaceReadMember
 }
 
 // nonNilStrings returns s, or an empty slice for nil, so it marshals as [].

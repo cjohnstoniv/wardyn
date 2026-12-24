@@ -115,6 +115,13 @@ func newTopologyWorkspaceServer(t *testing.T, ownedBy string) (*Server, *r3Topol
 		Profile: json.RawMessage(r3TopologyProfile),
 	}}
 	st.ws.EffectiveRequirements = st.ws.Requirements
+	overrides := map[string]string{
+		"secret:" + r3TopologySecret:  types.OverrideRequired,
+		"egress:" + r3TopologyEgress:  types.OverrideOptional,
+		"write:" + r3TopologyHostPath: types.OverrideOff,
+	}
+	st.ws.Sources[0].Overrides = overrides
+	st.ws.Attachments = []types.WorkspaceAttachment{{Overrides: overrides}}
 	h := newHarness(t)
 	h.srv.cfg.Store = st
 	h.srv.cfg.OIDC = &oidc.Authenticator{}
