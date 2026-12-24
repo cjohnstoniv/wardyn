@@ -18,6 +18,23 @@ import (
 // accepts, and drains the master into the returned buffer.
 func openPTY(t *testing.T) (slave *os.File, read func() string) {
 	t.Helper()
+	master, slave := openPTYPair(t)
+	// Raw mode so the line discipline does not rewrite the bytes.
+	var tio syscall.Termios
+	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, slave.Fd(), syscall.TCGETS, uintptr(unsafe.Pointer(&tio))); e == 0 {
+		tio.Oflag &^= syscall.OPOST
+		syscall.Syscall(syscall.SYS_IOCTL, slave.Fd(), syscall.TCSETS, uintptr(unsafe.Pointer(&tio)))
+	}
+	return slave, func() string {
+		buf := make([]byte, 4096)
+		k, _ := master.Read(buf)
+		return string(buf[:k])
+	}
+}
+
+// openPTYPair is a pty's two ends: writing master is typing at slave, and reading master is its screen.
+func openPTYPair(t *testing.T) (master, slave *os.File) {
+	t.Helper()
 	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
 	if err != nil {
 		t.Skipf("no pty: %v", err)
@@ -35,17 +52,7 @@ func openPTY(t *testing.T) (slave *os.File, read func() string) {
 		t.Skipf("open slave: %v", err)
 	}
 	t.Cleanup(func() { _ = slave.Close() })
-	// Raw mode so the line discipline does not rewrite the bytes.
-	var tio syscall.Termios
-	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, slave.Fd(), syscall.TCGETS, uintptr(unsafe.Pointer(&tio))); e == 0 {
-		tio.Oflag &^= syscall.OPOST
-		syscall.Syscall(syscall.SYS_IOCTL, slave.Fd(), syscall.TCSETS, uintptr(unsafe.Pointer(&tio)))
-	}
-	return slave, func() string {
-		buf := make([]byte, 4096)
-		k, _ := master.Read(buf)
-		return string(buf[:k])
-	}
+	return master, slave
 }
 
 func TestRunOutput_TerminalEscapesUnlessRaw(t *testing.T) {
