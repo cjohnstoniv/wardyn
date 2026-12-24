@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -30,6 +31,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/approval"
 	"github.com/cjohnstoniv/wardyn/internal/authz"
+	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/livebus"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -298,6 +300,21 @@ func writeTakeoverError(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
+// takeoverTurnWait bounds the wait for a take over request's turn.
+const takeoverTurnWait = 5 * time.Second
+
+// takeoverTurn waits until no take over of id, on any replica, is between its write and its audit rows. The turn
+// orders the rows and guards no write, so one that cannot be taken is logged and the request goes on: a person must
+// always be able to take over and to hand back. The caller keeps its own context, which ends with no lock.
+func (s *Server) takeoverTurn(ctx context.Context, id uuid.UUID) (end func()) {
+	_, end, err := s.locker().Lock(ctx, db.NewLockKey(db.TakeoverLockClass, id.String()), takeoverTurnWait)
+	if err != nil {
+		slog.WarnContext(ctx, "api: a take over's audit rows may be out of order: its turn could not be taken", "approval_id", id, "err", err)
+		return func() {}
+	}
+	return end
+}
+
 // handleTakeOverApproval is POST /approvals/{id}/take-over: the caller gets control. On an open
 // request it is the first take over (takeover.begin, then recording.pause on a recorded run); on a
 // request someone else holds it replaces them (takeover.begin naming who it replaced; the recording
@@ -317,19 +334,19 @@ func (s *Server) handleTakeOverApproval(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	actorType, principal := actorFromRequest(r)
+	surface, app := s.takeoverSurface(r.Context(), run)
+	endTurn := sync.OnceFunc(s.takeoverTurn(r.Context(), ap.ID))
+	defer endTurn()
 	got, prev, err := tk.TakeOver(r.Context(), ap.ID, principal)
 	if err != nil {
 		writeTakeoverError(w, r, err)
 		return
 	}
-	surface, app := s.takeoverSurface(r.Context(), run)
 	data := map[string]any{"approval_id": got.ID, "surface": surface}
 	if prev != "" {
 		data["from"] = prev
 	} else {
 		data["after_ms"] = s.boundNow(r.Context()).Sub(got.RequestedAt).Milliseconds() // requested_at is the database's stamp
-		// The first take over answers the request: counted, and a run paused waiting on it thawed.
-		s.approvalResolved(r.Context(), true, got.RunID)
 	}
 	s.recordAudit(r.Context(), s.auditEvent(&got.RunID, actorType, principal, "takeover.begin", got.ID.String(), "success", mustJSON(data)))
 	if prev == "" && s.takeoverRecorded(run) {
@@ -340,6 +357,12 @@ func (s *Server) handleTakeOverApproval(w http.ResponseWriter, r *http.Request) 
 	}
 	if prev == "" {
 		s.endGapOfAHandBack(r.Context(), run, got.ID)
+	}
+	endTurn()
+	if prev == "" {
+		// The first take over answers the request: counted, and a run paused waiting on it thawed. The thaw takes
+		// the run's lock, so it follows the turn's end.
+		s.approvalResolved(r.Context(), true, got.RunID)
 	}
 	writeJSON(w, http.StatusOK, takeoverResponse{ApprovalRequest: got, Surface: surface, App: app})
 }
@@ -398,6 +421,9 @@ func (s *Server) handleHandBackApproval(w http.ResponseWriter, r *http.Request) 
 	if got.DecidedAt != nil && got.HandedBackAt != nil {
 		held = got.HandedBackAt.Sub(*got.DecidedAt).Milliseconds()
 	}
+	// A take over still writing its rows writes them first. Nobody takes over after this hand back, so the turn is
+	// only waited for.
+	s.takeoverTurn(r.Context(), got.ID)()
 	if s.takeoverRecorded(run) {
 		s.recordingGap(r.Context(), got, false, map[string]any{"gap_ms": held})
 	}

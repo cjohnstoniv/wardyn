@@ -1029,3 +1029,55 @@ func TestTakeover_AHandBackDuringTheTakeOverEndsItsGap(t *testing.T) {
 		t.Fatalf("last recording row = %q, want recording.resume (rows %v)", last, takeoverRows(t, f.audit))
 	}
 }
+
+// handBackOnAnotherReplica starts a hand back request as soon as a take over commits.
+type handBackOnAnotherReplica struct {
+	takeoverApprovals
+	handBack func()
+}
+
+func (a handBackOnAnotherReplica) TakeOver(ctx context.Context, id uuid.UUID, holder string) (types.ApprovalRequest, string, error) {
+	got, prev, err := a.takeoverApprovals.TakeOver(ctx, id, holder)
+	go a.handBack()
+	return got, prev, err
+}
+
+// lateBeginRecorder holds a takeover.begin row back for a while, or until a takeover.close is recorded before it.
+type lateBeginRecorder struct{ *recRecorder }
+
+func (r lateBeginRecorder) Record(ctx context.Context, ev types.AuditEvent) error {
+	if ev.Action == "takeover.begin" {
+		closed := func(ev types.AuditEvent) bool { return ev.Action == "takeover.close" }
+		for end := time.Now().Add(300 * time.Millisecond); time.Now().Before(end) && !slices.ContainsFunc(r.snapshot(), closed); {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	return r.recRecorder.Record(ctx, ev)
+}
+
+// TestTakeover_AHandBackRecordsAfterTheTakeOver: a hand back that commits while the take over is still writing its
+// rows waits for them, so the trail reads begin, pause, resume, close.
+func TestTakeover_AHandBackRecordsAfterTheTakeOver(t *testing.T) {
+	f := newTakeoverFixture(t, true)
+	f.srv.cfg.Audit = lateBeginRecorder{f.audit}
+	id := f.seed(types.ApprovalHumanTakeover, types.ApprovalPending, "")
+	handedBack := make(chan int, 1)
+	f.srv.cfg.Approvals = handBackOnAnotherReplica{f.aap, func() {
+		handedBack <- doSSO(t, f.srv, http.MethodPost, "/api/v1/approvals/"+id.String()+"/hand-back", f.owner, "").Code
+	}}
+	if w := doSSO(t, f.srv, http.MethodPost, "/api/v1/approvals/"+id.String()+"/take-over", f.owner, ""); w.Code != http.StatusOK {
+		t.Fatalf("take over: %d %s", w.Code, w.Body.String())
+	}
+	if code := <-handedBack; code != http.StatusOK {
+		t.Fatalf("hand back = %d, want 200", code)
+	}
+	var got []string
+	for _, row := range takeoverRows(t, f.audit) {
+		got = append(got, strings.SplitN(row[0], "/", 2)[0])
+	}
+	// The take over may end the gap itself when it reads the hand back's commit, which adds one resume.
+	got = slices.Compact(got)
+	if want := []string{"takeover.begin", "recording.pause", "recording.resume", "takeover.close"}; !slices.Equal(got, want) {
+		t.Fatalf("rows = %v, want %v", got, want)
+	}
+}

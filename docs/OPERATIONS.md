@@ -6600,9 +6600,12 @@ What the switch needs, and refuses to render or boot without:
     **Azure DevOps sign-in refresh** single-flights, which keep one rotating refresh token from being redeemed twice.
     The AWS SSO one is per stored credential, so one person's sessions renew independently; a capture and the
     credential erase also take the person's AWS SSO lock, and the erase then takes every credential's.
-- They are taken in one order (run operation, run-token mint,
+- A seventh, one per take over request, only orders audit rows: a hand back waits up to 5 seconds for a take over
+  still writing its rows, on any replica, so `takeover.close` follows `takeover.begin`. If that lock cannot be
+  taken, the take over or hand back goes on and a warning is logged.
+- They are taken in one order (the take over request's, run operation, run-token mint,
   the person's AWS SSO lock, then each AWS SSO credential's in a fixed order, Azure DevOps sign-in, the gateway audience, the organisation MCP server key, the document locks, the audit sweep, the audit checkpoint signer last), each
-  nested lock shares its caller's connection, and none proceeds unlocked.
+  nested lock shares its caller's connection, and none but the take over request's proceeds unlocked.
 - A lock
   that cannot be taken answers `503` `lock_unavailable` and is retried.
 - A refresh
