@@ -22,25 +22,27 @@ func (m fixedRoleMappings) ListRoleMappings(context.Context) ([]oidc.RoleMapping
 }
 
 // Member mode refuses only when nothing at all splits admins from users: an operator list, a chart role map or a
-// stored role mapping each keeps boot going, the last one with a warning.
+// stored role mapping each keeps boot going, the last one with a warning. Boot runs validateOperatorPosture first,
+// which does not read the store, so a case with neither setting gets here only under the no-operator-list override.
 func TestMemberModeEveryoneAdmin(t *testing.T) {
 	p := newPendingIdP(t)
 	row := []oidc.RoleMapping{{Value: "ops", Role: oidc.RoleAdmin}}
 	for _, tt := range []struct {
 		name       string
 		memberMode bool
+		override   bool // WARDYN_ALLOW_OIDC_NO_OPERATOR_LIST
 		emails     []string
 		roleMap    map[string]string
 		stored     fixedRoleMappings
 		want, warn bool
 		wantErr    bool
 	}{
-		{name: "nothing splits the roles", memberMode: true, want: true},
-		{name: "member mode off"},
+		{name: "nothing splits the roles", memberMode: true, override: true, want: true},
+		{name: "member mode off", override: true},
 		{name: "operator list", memberMode: true, emails: []string{"ops@example.com"}},
 		{name: "role map", memberMode: true, roleMap: map[string]string{"ops": oidc.RoleAdmin}},
-		{name: "stored mapping", memberMode: true, stored: fixedRoleMappings{rows: row}, warn: true},
-		{name: "stored mappings unreadable", memberMode: true, stored: fixedRoleMappings{err: errors.New("down")}, wantErr: true},
+		{name: "stored mapping", memberMode: true, override: true, stored: fixedRoleMappings{rows: row}, warn: true},
+		{name: "stored mappings unreadable", memberMode: true, override: true, stored: fixedRoleMappings{err: errors.New("down")}, wantErr: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := p.config()
@@ -48,6 +50,13 @@ func TestMemberModeEveryoneAdmin(t *testing.T) {
 			authn, err := oidc.NewPending(cfg, pendingKey)
 			if err != nil {
 				t.Fatal(err)
+			}
+			hasMap := len(tt.roleMap) > 0
+			if err := validateOperatorPosture(true, tt.emails, tt.override, hasMap); err != nil {
+				t.Fatalf("boot ends before the member mode check: %v", err)
+			}
+			if tt.override && validateOperatorPosture(true, tt.emails, false, hasMap) == nil {
+				t.Error("boot went on with neither setting and no override")
 			}
 			logs := captureSlog(t)
 			got, err := memberModeEveryoneAdmin(t.Context(), tt.memberMode, authn, tt.stored)

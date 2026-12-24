@@ -1213,7 +1213,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - It adds no middleware — the admin/member split in `internal/api` already enforces everything — it makes the assumption *checkable*.
 - Boot is **refused** unless local mode is off (it bypasses public-API auth and would make the loopback developer an admin)
 - **And** OIDC is configured (with no signed-in identity there is no role to derive, so every caller is an admin).
-- **And** a `WARDYN_OIDC_ROLE_MAP`, a `WARDYN_OIDC_OPERATOR_EMAILS` or a role mapping stored in the console exists, even with `WARDYN_ALLOW_OIDC_NO_OPERATOR_LIST` set: with none, everyone who signs in is an admin. A stored mapping alone starts with a warning.
+- **And** a `WARDYN_OIDC_ROLE_MAP`, a `WARDYN_OIDC_OPERATOR_EMAILS` or a role mapping stored in the console exists, even with `WARDYN_ALLOW_OIDC_NO_OPERATOR_LIST` set: with none, everyone who signs in is an admin. Set one of the two variables: a stored mapping alone starts only with that override, and with a warning.
 - **And** `WARDYN_ADMIN_TOKEN` is not the published demo token. A token under 32 bytes on a loopback bind starts with a warning; an empty one is accepted.
 - Set `WARDYN_ORG_URL` as well to enrol this device and forward its audit events to an organisation; leaving that URL unset keeps the desktop standalone.
 - See [Enrolling into an org control plane](DESKTOP.md#enrolling-into-an-org-control-plane), `validateMemberModePosture` ([`cmd/wardynd/boot_posture.go`](../cmd/wardynd/boot_posture.go)) and [docs/design/member-role-desktop.md](design/member-role-desktop.md) (flag `-member-mode`).
@@ -1751,7 +1751,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Replica clocks must agree to within 10 seconds: the sender sets a token's expiry 20 seconds ahead on its own clock. A peer request whose token the holding replica reads as expired, or as more than 30 seconds ahead, is refused, and the refusal is logged with the class expired.
 - The client checks the holding replica's certificate against this replica's internal CA, by the host of `WARDYN_CONTROL_PLANE_URL`. While a rotation of that CA rolls through the replicas, a call between two replicas on different CAs fails and the runner reads as offline there, until the last replica has restarted.
 - Unset under `WARDYN_HA`, wardynd logs one warning at boot and serves only the runners whose sessions it holds.
-- A value that is not `https://<host>:<port>`, with a port from 1 to 65535 and no path, is ignored with a warning at boot, and Setup status warns while runners are on: other replicas read this one's runners as offline.
+- A value that is not `https://<host>:<port>`, with a port from 1 to 65535 and no path, is ignored with a warning at boot. Other replicas then read this one's runners as offline, and Setup status warns while runners are on.
 
 ### `WARDYN_INTERNAL_LISTEN`
 

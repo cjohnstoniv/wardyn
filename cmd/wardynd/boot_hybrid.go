@@ -169,7 +169,8 @@ func checkPostureAndBootHybrid(ctx, rootCtx context.Context, f *bootFlags, local
 
 // memberModeEveryoneAdmin reports whether member mode is on while every sign-in derives admin: no operator
 // allowlist, and no role mapping in WARDYN_OIDC_ROLE_MAP or stored in the console. Stored mappings alone keep
-// boot going, with a warning, since removing the last one makes everyone an admin again.
+// boot going, with a warning, since removing the last one makes everyone an admin again. Such an install gets here
+// only with WARDYN_ALLOW_OIDC_NO_OPERATOR_LIST: validateOperatorPosture runs first and does not read the store.
 func memberModeEveryoneAdmin(ctx context.Context, memberMode bool, authn *oidc.Authenticator, mappings oidc.RoleMappingSource) (bool, error) {
 	if !memberMode || authn == nil || authn.HasOperatorEmails() || !authn.MergedMapEmpty(nil) {
 		return false, nil
