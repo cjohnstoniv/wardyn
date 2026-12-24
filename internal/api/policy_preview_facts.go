@@ -186,7 +186,7 @@ func previewRepos(req createRunRequest, spec types.RunPolicySpec, site types.Sit
 			kind, org = "azure_devops", adoOrgDisplay(row)
 		case row.Kind == types.GitProviderGitHub || target.host == "github.com":
 			kind = "github"
-		case adoServicesHost(target.host):
+		case isADOServiceHost(target.host):
 			kind = "azure_devops"
 		}
 		out = append(out, previewRepo{kind: kind, org: org, url: normalized, locator: repo, host: target.host, verdict: verdict})

@@ -31,8 +31,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cjohnstoniv/wardyn/internal/adoscope"
 	"github.com/cjohnstoniv/wardyn/internal/clientassertion"
 	"github.com/cjohnstoniv/wardyn/internal/db"
+	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -545,7 +547,9 @@ func (s *Server) redeemEntraAccessLocked(ctx context.Context, cfg ADOEntraConfig
 	}
 	now := s.cfg.Now()
 	accessExpiry := now.Add(time.Duration(resp.ExpiresIn) * time.Second).UTC()
-	if err := s.cfg.MaskRegistry.AddGlobalUntil(generation, owner, ec.secretName, now, accessExpiry, []byte(resp.AccessToken), []byte(keep)); err != nil {
+	if err := retryMaskWrite(func() error {
+		return s.cfg.MaskRegistry.AddGlobalUntil(generation, owner, ec.secretName, now, accessExpiry, []byte(resp.AccessToken), []byte(keep))
+	}); err != nil {
 		return ADOEntraAccess{}, fmt.Errorf("%w: the new tokens could not be recorded for masking: %v", ErrADOEntraUnavailable, err)
 	}
 
@@ -603,6 +607,18 @@ func (s *Server) redeemEntraAccessLocked(ctx context.Context, cfg ADOEntraConfig
 		ExpiresAt:   accessExpiry,
 	}
 	return access, nil
+}
+
+// retryMaskWrite runs write up to three times, a short pause apart. The authority has already spent the refresh
+// token a redemption presented, so giving up on one failed write would cost the person a new sign-in. An erased
+// owner is final.
+func retryMaskWrite(write func() error) error {
+	err := write()
+	for pause := 100 * time.Millisecond; err != nil && pause <= 200*time.Millisecond && !errors.Is(err, secretmask.ErrErased); pause *= 2 {
+		time.Sleep(pause)
+		err = write()
+	}
+	return err
 }
 
 // noteEntraSignInEnded answers a renewal refusal only a new sign-in can
@@ -844,10 +860,20 @@ func aadstsSuffix(desc string) string {
 
 // adoCaptureScopes is what a capture stores from a token response's granted
 // scope string: the row's ceiling intersected with what was granted, in the
-// ceiling's order. Both capture doors (the console login and the dedicated
+// ceiling's order and spelling, however the authority qualified them. Both capture doors (the console login and the dedicated
 // sign-in) record the same fact through this one helper.
 func adoCaptureScopes(granted string, ceiling []string) []string {
-	return intersect(ceiling, strings.Fields(granted))
+	names := map[string]bool{}
+	for _, g := range strings.Fields(granted) {
+		names[adoscope.Unqualified(g)] = true
+	}
+	var out []string
+	for _, c := range ceiling {
+		if names[adoscope.Unqualified(c)] {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // auditADOCapture emits the one audit action the sign-in owns. outcome is

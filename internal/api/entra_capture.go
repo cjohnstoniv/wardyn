@@ -218,8 +218,8 @@ func azureCheckRequestedScopes(ceiling, scopes []string) error {
 }
 
 // capturedScopes is what a capture stores from a token response's granted
-// scope string. Azure DevOps keeps the exact-literal intersect with the
-// ceiling. A one-resource kind keeps the granted entries under the audience's
+// scope string. Azure DevOps keeps the part of the ceiling that was granted
+// (adoCaptureScopes). A one-resource kind keeps the granted entries under the audience's
 // resource, never the `.default` literal; none means the grant is unusable.
 func (c entraCapture) capturedScopes(granted string) []string {
 	if c.kind == entraKindEndpointOIDC {

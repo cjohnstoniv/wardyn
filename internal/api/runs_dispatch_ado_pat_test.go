@@ -890,7 +890,7 @@ func TestMintedPAT_ThroughTheVsspsClientAgainstAdofake(t *testing.T) {
 	fx.fake.OnIssue(func(it entrafake.IssuedToken) {
 		scopes := make([]string, 0, len(it.Scopes))
 		for _, sc := range it.Scopes {
-			scopes = append(scopes, adoUnqualified(sc))
+			scopes = append(scopes, adoscope.Unqualified(sc))
 		}
 		ado.RegisterToken(it.AccessToken, scopes...)
 	})

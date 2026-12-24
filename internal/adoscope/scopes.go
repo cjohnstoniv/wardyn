@@ -35,13 +35,17 @@ func MintScopes() []string {
 // App ID URI) or not, is a scope that lets its holder create personal access tokens. A bearer
 // token whose granted scopes name one must never ride a sandbox's traffic.
 func IsTokenScope(s string) bool {
-	s = strings.ToLower(s)
-	s = strings.TrimPrefix(strings.TrimPrefix(s, ResourceID+"/"), resourceURI)
-	return slices.Contains(neverRequestedScopes, s)
+	return slices.Contains(neverRequestedScopes, Unqualified(s))
+}
+
+// Unqualified is scope lower-cased, without the Azure DevOps resource (its id or its App ID URI)
+// that may qualify it: the form in which two spellings of one scope compare equal.
+func Unqualified(scope string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(scope), ResourceID+"/"), resourceURI)
 }
 
 // resourceURI is the App ID URI form of the same resource, which a scope can
-// also be qualified by. Lower case: IsTokenScope compares lower-cased.
+// also be qualified by. Lower case: Unqualified compares lower-cased.
 const resourceURI = "https://app.vssps.visualstudio.com/"
 
 // capabilityScopes is the capability -> Entra scope table, and THE ONE

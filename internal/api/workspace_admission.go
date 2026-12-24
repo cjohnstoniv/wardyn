@@ -507,7 +507,7 @@ func grantHostVetoRow(sc types.SiteConfig, lane types.GitLane, host string, repo
 		return types.GitProvider{}, false
 	}
 	rows := laneRowsForGrantHost(sc, host, repos)
-	if lane == types.GitLanePAT && adoServicesHost(host) {
+	if lane == types.GitLanePAT && isADOServiceHost(host) {
 		// Azure DevOps Services has no token lane (#1429): a row of mixed
 		// addresses can keep its pat lane for its Server address, but never for
 		// a Services one.
