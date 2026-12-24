@@ -285,6 +285,7 @@ Three more the tier inherits rather than introduces:
 
 - The launcher runs as root and refuses to start while `wardyn.env`, `secret.env`, `policy.json` or `site-config.json` is not owned by root or is group- or world-writable.
 - It names the file and its mode; ship the file root-owned at the mode above and re-run.
+- One of them may be a symlink. Then root must own the link, the file, and every directory on the way to both, and no other account may write them.
 - On the member-mode profile (`WARDYN_USER_DESKTOP`), and with sign-in configured (`WARDYN_OIDC_ISSUER`), the launcher also refuses to start until MDM has delivered `secret.env`. The value it checks is `WARDYN_ADMIN_TOKEN`, from the environment `secret.env` sets, else from `wardyn.env`: at least 32 bytes and not the published demo token. `down` still stops the stack.
   - Put the token in `secret.env`. The launcher also accepts it from `wardyn.env`, but then sets that file to `0600` and warns, because an envelope shipped `0644` shows the token to every local account.
   - With `WARDYN_LOCAL_MODE` off and neither profile, the launcher starts on a missing or demo token and warns on every run. Set one: that token is the only thing between a local account and administrator.
@@ -352,9 +353,9 @@ Three more the tier inherits rather than introduces:
 **On `a′`, MDM overwrites what the developer changed in the console.**
 
 - The developer is the admin on this tier, so they can edit the provider policy at `/admin/providers` —
-  - and `wardyn-desktop.sh` re-applies `/etc/wardyn/site-config.json` on **every converge tick** (every 5 minutes; reapplying the file replaces the settings it manages without appending duplicate entries).
-  - Each successful save is audited as a `site_config.write` event and may replace local console edits.
-- If the MDM file NAMES `workspace_providers` or `agent_providers`, the org's copy wins within five minutes and the console edit is gone with no warning.
+  - and `wardyn-desktop.sh` checks `/etc/wardyn/site-config.json` on **every converge tick** (every 5 minutes) and applies it when the file changed or the stored settings did. A file that names `branding.logo_path` is applied on every tick.
+  - Each apply is audited as a `site_config.write` event and logged by the converge job. `/etc/wardyn/site-config.applied` holds what the last one left.
+- If the MDM file NAMES `workspace_providers` or `agent_providers`, the org's copy wins within five minutes and the console edit is gone; the console does not say so.
 - The file is the authority, which is the point of the tier.
 - If the MDM file omits those keys, the carry-forward leaves the local edit standing indefinitely.
 - Both outcomes are correct; which one an org gets is decided by what its MDM payload contains, so decide that deliberately rather than discovering it from a support ticket.

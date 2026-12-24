@@ -67,6 +67,35 @@ MINT_PENDING="${MANAGED_DIR}/age.key.pending"  # install.sh's: the image its unf
 { [ -f "${AGE_FILE}" ] && [ -s "${AGE_FILE}" ]; } || { [ "${SUBCOMMAND}" = up ] && [ -f "${MINT_PENDING}" ]; } \
   || die "wardyn-desktop.sh: ${AGE_FILE} not found or empty — run install.sh first (it mints the per-device key; MDM must never supply this one)"
 
+# refuse_shared_parents PATH FILE holds every directory on the way to PATH, through any symlink among them, to one
+# rule: owned by root or this uid, and written by no other account unless sticky (there, only an entry's owner can
+# replace it). FILE is the envelope file being judged, for the message.
+refuse_shared_parents() {
+  local d="$1" next own st perm
+  case "${d}" in /*) ;; *) d="${PWD}/${d}" ;; esac
+  while [ "${d}" != / ]; do
+    d="$(dirname "${d}")"
+    if [ -L "${d}" ]; then
+      own="$(stat -c '%u' "${d}" 2>/dev/null || stat -f '%u' "${d}" 2>/dev/null || true)"
+      case "${own}" in
+        0|"$(id -u)") ;;
+        *) die "wardyn-desktop.sh: $2 is reached through ${d}, a symlink owned by uid ${own:-unknown}, so that account could replace the file. Keep the file behind directories only root can write, then re-run." ;;
+      esac
+      next="$(readlink "${d}")" || die "wardyn-desktop.sh: cannot read the symlink ${d}"
+      case "${next}" in /*) ;; *) next="$(dirname "${d}")/${next}" ;; esac
+      refuse_shared_parents "${next}" "$2"
+    fi
+    # BSD's %Lp alone drops the sticky bit.
+    st="$(stat -L -c '%a %u' "${d}" 2>/dev/null || stat -L -f '%Mp%Lp %u' "${d}" 2>/dev/null || true)"
+    [ -n "${st}" ] || die "wardyn-desktop.sh: cannot stat ${d}, a directory above $2, so its mode and owner are unknown"
+    perm=$(( 8#${st%% *} ))
+    case "${st##* }" in 0|"$(id -u)") own=ok ;; *) own="" ;; esac
+    if [ -z "${own}" ] || { [ $(( perm & 0022 )) -ne 0 ] && [ $(( perm & 01000 )) -eq 0 ]; }; then
+      die "wardyn-desktop.sh: $2 is reached through ${d}, a directory owned by uid ${st##* } or group/world-writable (mode ${st%% *}), so another account could replace the file. Keep the file behind directories only root can write, then re-run."
+    fi
+  done
+}
+
 # The MDM-shipped envelope files decide what this root process runs: the
 # images and socket in wardyn.env, the run ceiling in policy.json, the network
 # facts site-config.json applies as admin. docs/DESKTOP.md's MDM file table
@@ -93,6 +122,7 @@ refuse_shared_write() { # FILE
     if [ $(( perm & 0022 )) -ne 0 ]; then
       die "wardyn-desktop.sh: ${cur} is a symlink in $(dirname "${cur}"), a group/world-writable directory (mode ${st%% *}). A link is kept only in a directory no other account can write, sticky bit or not. Ship the file from MDM as a regular file, or keep the link in a directory only root can write, then re-run."
     fi
+    refuse_shared_parents "${cur}" "$1"
     next="$(readlink "${cur}")" || die "wardyn-desktop.sh: cannot read the symlink ${cur}"
     case "${next}" in /*) cur="${next}" ;; *) cur="$(dirname "${cur}")/${next}" ;; esac
   done
@@ -104,6 +134,7 @@ refuse_shared_write() { # FILE
     if [ "${st##* }" != "$(id -u)" ] || [ $(( perm & 0022 )) -ne 0 ]; then
       die "wardyn-desktop.sh: $1 names ${cur}, in $(dirname "${cur}"), a directory owned by uid ${st##* } or group/world-writable (mode ${st%% *}), so another account could replace the file. Keep the file in a directory only root can write, then re-run."
     fi
+    refuse_shared_parents "${cur}" "$1"
   fi
   st="$(stat -L -c '%a %u' "$1" 2>/dev/null || stat -L -f '%OLp %u' "$1" 2>/dev/null || true)"
   [ -n "${st}" ] || die "wardyn-desktop.sh: cannot stat $1 — refusing to use a file whose mode and owner are unknown"
@@ -448,14 +479,15 @@ if ! wait_healthy "${BASE_URL}" 60 1; then
 fi
 log "wardynd healthy"
 
-# Site-config set on every tick. `wardyn site-config set` replaces the settings
+# Site-config, held to the file on every tick. `wardyn site-config set` replaces the settings
 # it manages and leaves the rest as stored (integrations, runners.enabled,
 # onboarding_completed_at, the egress baseline and the recording level; see
 # `wardyn site-config set --help` and docs/DESKTOP.md "Posture switches are env
-# vars, never site-config"), so re-applying the same file does not accumulate,
-# but it is not a no-op: each
-# apply is a save that records a site_config.write audit event, and it reverts
-# any change made in the console since the last tick.
+# vars, never site-config"). Each set is a save that records a site_config.write
+# audit event, so a tick runs it only when there is something to put back: the file
+# changed, or the stored settings are no longer the ones the last set left (a console
+# edit, a new database). The file stays the authority.
+#
 # Runs the CLI baked into the image, in-container. This used to be gated on
 # WARDYN_LOCAL_MODE=true, skipping the m-prime (SSO) variant with "the SSO
 # envelope variant has no CLI-usable credential here" — and that PREMISE was
@@ -479,11 +511,22 @@ log "wardynd healthy"
 # deliberate, recorded decision (docs/DESKTOP.md); the org authored the file MDM
 # pushed.
 #
-# set replaces only the settings it manages, so re-applying the same file on
-# every tick does not accumulate; it does write one audit event per tick.
+# site-config.applied holds the file last applied and the settings that set printed (secret names, never values).
+# A file that names a logo is applied on every tick: the logo's bytes can change while the file and the settings do not.
+site_config() { compose exec -T wardynd /usr/local/bin/wardyn site-config "$@"; }
+SITE_APPLIED="${MANAGED_DIR}/site-config.applied"
 if [ -f "${SITE_CONFIG}" ]; then
-  compose exec -T wardynd /usr/local/bin/wardyn site-config set "${SITE_CONFIG}" \
-    || warn "wardyn-desktop.sh: site-config set failed (non-fatal — the stack is up; see docker compose -p wardyn-desktop logs wardynd)"
+  if ! grep -q '"logo_path"' "${SITE_CONFIG}" && [ -f "${SITE_APPLIED}" ] && stored="$(site_config get)" \
+    && [ "$(cat "${SITE_APPLIED}")" = "$(cat "${SITE_CONFIG}"; printf '\n%s' "${stored}")" ]; then
+    log "${SITE_CONFIG} is in force already"
+  elif stored="$(site_config set "${SITE_CONFIG}")"; then
+    log "Applied ${SITE_CONFIG}; it replaces console edits of the settings it names"
+    ( umask 077; { cat "${SITE_CONFIG}"; printf '\n%s\n' "${stored}"; } > "${SITE_APPLIED}.new" ) \
+      && mv -f "${SITE_APPLIED}.new" "${SITE_APPLIED}" \
+      || warn "wardyn-desktop.sh: could not write ${SITE_APPLIED}, so the next run applies the file again"
+  else
+    warn "wardyn-desktop.sh: site-config set failed (non-fatal — the stack is up; see docker compose -p wardyn-desktop logs wardynd)"
+  fi
 else
   log "No ${SITE_CONFIG} delivered yet — skipping site-config set"
 fi
