@@ -169,6 +169,16 @@ func TestRunnerFileRefusesAProxyCredential(t *testing.T) {
 	}
 }
 
+// An '@' in a path or query is refused as one, not reported as a user name or password.
+func TestRunnerProxyRefusesAnAtSignAfterTheAuthority(t *testing.T) {
+	for _, field := range []string{"runner_proxy", "upstream_proxy"} {
+		_, err := loadRunnerFile(writeConfig(t, `{"`+field+`": "http://proxy.example:3128/?t=hunter2@b"}`), true)
+		if err == nil || !strings.Contains(err.Error(), "'@' after its first '/'") || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%s: %v; want a refusal that names the '@' and does not repeat the value", field, err)
+		}
+	}
+}
+
 // A scheme-less value is read the way Go reads HTTPS_PROXY (as http://<value>), so a credential written
 // without a scheme is refused and a bare host:port keeps working; a scheme the runner cannot use is refused by name.
 func TestRunnerProxyWithoutASchemeIsReadAsHTTP(t *testing.T) {

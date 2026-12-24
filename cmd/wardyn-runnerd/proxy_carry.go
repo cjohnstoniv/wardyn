@@ -31,6 +31,9 @@ func carryProxy(getenv func(string) string) (carried []carriedProxy, stripped []
 			continue
 		}
 		if !strings.HasSuffix(strings.ToUpper(name), "NO_PROXY") {
+			if atAfterAuthority(v) {
+				return nil, nil, fmt.Errorf("%s %s", name, atAfterAuthorityMsg)
+			}
 			var had bool
 			if v, had = stripUserinfo(v); had {
 				stripped = append(stripped, name)
@@ -60,6 +63,20 @@ func stripUserinfo(v string) (string, bool) {
 		return v, false
 	}
 	return scheme + rest[i+1:], true
+}
+
+// atAfterAuthorityMsg follows the name of the variable or field that holds the value.
+const atAfterAuthorityMsg = "has an '@' after its first '/', '?' or '#', so its proxy host cannot be told from a password (the value is not repeated here): " +
+	"remove the path and query, and write those characters in a password as %2F, %3F and %23"
+
+// atAfterAuthority is whether v's last '@' comes after the first '/', '?' or '#' that follows the scheme. Such an
+// '@' may sit in a path or in a password, so stripUserinfo could name the wrong host.
+func atAfterAuthority(v string) bool {
+	if _, rest, ok := strings.Cut(v, "://"); ok {
+		v = rest
+	}
+	i := strings.IndexAny(v, "/?#")
+	return i >= 0 && strings.Contains(v[i:], "@")
 }
 
 // validProxyURL is whether v, with or without a scheme, names a host.
