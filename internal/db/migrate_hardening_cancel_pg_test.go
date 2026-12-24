@@ -182,6 +182,7 @@ func TestPG_MigrateKeepsAnAlwaysTriggerWhenTheDeadlineClosesTheSession(t *testin
 	if !conn.Conn().IsClosed() {
 		t.Fatal("the deadline left the migration's session open; the probe tests a different exit than it claims")
 	}
+	conn.Release() // before the pool is asked again
 	if got := auditTriggerState(t, pool, auditChainTrigger); got != "A" {
 		t.Fatalf("tgenabled = %q after a deadline closed the migration's session, want 'A'", got)
 	}
