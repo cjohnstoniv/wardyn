@@ -23,9 +23,10 @@ const secretRunnerPeerKey = "wardyn-runner-peer-key"
 
 // loadRunnerPeer is this replica's runner peer configuration under WARDYN_HA. Without WARDYN_HA it is nil. Without
 // WARDYN_PEER_URL it is nil after one Warn: registered runners are then served only by the replica that holds their
-// session, and the setup check says so. A WARDYN_PEER_URL that is not https://<host>:<port> is kept after one Warn,
-// since every peer dial to it fails. It never refuses to start, since whether runners are on is a stored
-// setting read at run time.
+// session, and the setup check says so. A WARDYN_PEER_URL that is not https://<host>:<port> is dropped after one Warn:
+// no other replica is handed an address it cannot dial, the setup check warns as if it were unset, and this replica
+// still reaches the others. It never refuses to start, since whether runners are on is a stored setting read at run
+// time, and an install with a bad value still serves the runners each replica holds.
 func loadRunnerPeer(ctx context.Context, f *bootFlags, secrets bootKeyStore, hopRoots *x509.CertPool, controlURL string) (*remote.PeerConfig, error) {
 	if !*f.ha {
 		return nil, nil
@@ -48,7 +49,9 @@ func loadRunnerPeer(ctx context.Context, f *bootFlags, secrets bootKeyStore, hop
 	}
 	peer := peerURLOf(*f.peerURL)
 	if pu, perr := url.Parse(peer); perr != nil || !strings.EqualFold(pu.Scheme, "https") || pu.Hostname() == "" || pu.Port() == "" {
-		slog.WarnContext(ctx, "wardynd: WARDYN_PEER_URL is not https://<host>:<port>: other replicas cannot reach the registered runners whose sessions this replica holds")
+		slog.WarnContext(ctx, "wardynd: WARDYN_PEER_URL is not https://<host>:<port> and is ignored: other replicas cannot reach the registered runners whose sessions this replica holds; "+
+			"set it to this replica's internal TLS address, such as https://10.0.0.5:8443")
+		peer = ""
 	}
 	return &remote.PeerConfig{URL: peer, Key: key, Roots: hopRoots, ServerName: u.Hostname()}, nil
 }

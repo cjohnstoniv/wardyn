@@ -1751,6 +1751,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Replica clocks must agree to within 10 seconds: the sender sets a token's expiry 20 seconds ahead on its own clock. A peer request whose token the holding replica reads as expired, or as more than 30 seconds ahead, is refused, and the refusal is logged with the class expired.
 - The client checks the holding replica's certificate against this replica's internal CA, by the host of `WARDYN_CONTROL_PLANE_URL`. While a rotation of that CA rolls through the replicas, a call between two replicas on different CAs fails and the runner reads as offline there, until the last replica has restarted.
 - Unset under `WARDYN_HA`, wardynd logs one warning at boot and serves only the runners whose sessions it holds.
+- A value that is not `https://<host>:<port>` is ignored with a warning at boot, and Setup status warns while runners are on: other replicas cannot reach this one's runners.
 
 ### `WARDYN_INTERNAL_LISTEN`
 
