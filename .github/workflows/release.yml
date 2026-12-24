@@ -634,6 +634,7 @@ jobs:
         with:
           name: sbom-${{ matrix.name }}
           path: sbom-${{ matrix.name }}.cdx.json
+          overwrite: true # a rerun of this job, whose tag step can still fail, uploads it again
           if-no-files-found: error
       # Last of the image's steps, so the release tag only ever names an image that is signed and attested. Copying an
       # index by digest keeps its digest, which is read back.
@@ -872,6 +873,7 @@ jobs:
         with:
           name: sbom-${{ matrix.name }}
           path: sbom-${{ matrix.name }}.cdx.json
+          overwrite: true # a rerun of this job, whose tag step can still fail, uploads it again
           if-no-files-found: error
       - name: Point the release tag at the signed image
         if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
@@ -1272,6 +1274,7 @@ jobs:
         with:
           name: sbom-${{ matrix.name }}
           path: sbom-${{ matrix.name }}.cdx.json
+          overwrite: true # a rerun of this job, whose tag step can still fail, uploads it again
           if-no-files-found: error
       - name: Point the release tag at the signed image
         if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
@@ -1470,6 +1473,7 @@ jobs:
         with:
           name: sbom-${{ matrix.name }}
           path: sbom-${{ matrix.name }}.cdx.json
+          overwrite: true # a rerun of this job, whose tag step can still fail, uploads it again
           if-no-files-found: error
       - name: Point the release tag at the signed image
         if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
@@ -1769,6 +1773,7 @@ jobs:
         with:
           name: sbom-promoted
           path: sboms/sbom-*.cdx.json
+          overwrite: true # a rerun of this job, whose tag step can still fail, uploads it again
           if-no-files-found: error
       # Last, so a release tag only ever names an image that is signed and attested. A re-run finds the tags an
       # earlier attempt wrote on the same digests. The rows are in dependency order, so if this stops half way, a

@@ -30,6 +30,10 @@ type containExit struct {
 
 func (e containExit) Error() string { return e.msg }
 
+// driveOpenUnsentExit is drive open's exit code when the write back worked but left items in the folder that did not
+// go to the drive.
+const driveOpenUnsentExit = 6
+
 // The inbox and file names serve's offline manager reads (internal/runner/offline/contain.go).
 const (
 	containInboxDir = "contain"

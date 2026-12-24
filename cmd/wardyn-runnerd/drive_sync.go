@@ -52,10 +52,6 @@ func (j driveOpenJob) confirmWriteBack(tried *bool, back driveOpenBack) error {
 	return err
 }
 
-// driveOpenUnsentExit is drive open's exit code when the write back worked but left items in the folder that did not
-// go to the drive.
-const driveOpenUnsentExit = 6
-
 // driveOpenWroteBack is the session's result and error after a confirmed write back of written changed files that
 // left unsent items in the folder.
 func driveOpenWroteBack(written, unsent int) (string, error) {
