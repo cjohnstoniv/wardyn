@@ -114,16 +114,23 @@ func TestEventSink_RefreshesTokenOn401(t *testing.T) {
 	}
 }
 
-// TestEventSink_RetriesOn502KeepsBatch pins that a non-2xx status (including
-// a transient 502) does not permanently drop the batch — that would silently
+// TestEventSink_RetriesTransientStatusKeepsBatch pins that a status that asks for
+// a retry (a transient 502, a 408, a 429) does not permanently drop the batch — that would silently
 // lose kernel events on a stream billed as tamper-proof. A 502 means "retry
 // the batch": assert the batch is kept and delivered once the transient
 // failure clears, not dropped after the first bad status.
-func TestEventSink_RetriesOn502KeepsBatch(t *testing.T) {
+func TestEventSink_RetriesTransientStatusKeepsBatch(t *testing.T) {
+	for _, status := range []int{http.StatusBadGateway, http.StatusRequestTimeout, http.StatusTooManyRequests} {
+		t.Run(http.StatusText(status), func(t *testing.T) { testRetriesTransientStatus(t, status) })
+	}
+}
+
+func testRetriesTransientStatus(t *testing.T, status int) {
+	t.Helper()
 	var calls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if calls.Add(1) == 1 {
-			w.WriteHeader(http.StatusBadGateway)
+			w.WriteHeader(status)
 			return
 		}
 		w.WriteHeader(http.StatusAccepted)
@@ -147,13 +154,13 @@ func TestEventSink_RetriesOn502KeepsBatch(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if sink.postedCount() < 1 {
-		t.Fatalf("batch dropped on transient 502 instead of retried: posted=%d dropped=%d calls=%d", sink.postedCount(), sink.droppedCount(), calls.Load())
+		t.Fatalf("batch dropped on a transient refusal instead of retried: posted=%d dropped=%d calls=%d", sink.postedCount(), sink.droppedCount(), calls.Load())
 	}
 	if sink.droppedCount() != 0 {
 		t.Errorf("batch should not be counted as dropped after a successful retry: dropped=%d", sink.droppedCount())
 	}
 	if calls.Load() < 2 {
-		t.Errorf("expected at least 2 attempts (502 then 200), got %d", calls.Load())
+		t.Errorf("expected at least 2 attempts (the refusal, then 202), got %d", calls.Load())
 	}
 }
 

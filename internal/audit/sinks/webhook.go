@@ -321,10 +321,11 @@ func (w *WebhookSink) Close() error {
 func (w *WebhookSink) Drops() int64 { return w.drops.Load() }
 
 // deliverWithRetry encodes batch as newline-delimited JSON and POSTs it,
-// retrying up to cfg.MaxRetries times with exponential backoff. Failures
-// after all retries count the lost events in the drop counter; events are
-// not re-queued. The backoff sleep honors ctx cancellation and Close()'s
-// stop signal so shutdown drains promptly.
+// making up to cfg.MaxRetries attempts with exponential backoff, waiting at
+// least a Retry-After the collector asked for, up to deliveryMaxBackoff. A
+// definitive refusal (terminal) is not tried again. A batch given up counts
+// its events in the drop counter; events are not re-queued. The backoff sleep
+// honors ctx cancellation and Close()'s stop signal so shutdown drains promptly.
 func (w *WebhookSink) deliverWithRetry(ctx context.Context, batch []types.AuditEvent) {
 	body, err := encodeBatch(batch)
 	if err != nil {
@@ -338,14 +339,17 @@ func (w *WebhookSink) deliverWithRetry(ctx context.Context, batch []types.AuditE
 	}
 	delay := w.baseDelay
 	for attempt := 1; attempt <= w.cfg.MaxRetries; attempt++ {
-		if err := w.post(ctx, body); err == nil {
+		status, retryAfter, err := postNDJSON(ctx, w.client, w.cfg, body)
+		if err == nil {
 			return
-		} else if attempt < w.cfg.MaxRetries {
+		}
+		if attempt < w.cfg.MaxRetries && !terminal(&deliveryError{status: status, err: err}) {
+			wait := max(delay, min(retryAfter, deliveryMaxBackoff))
 			slog.Warn("sinks.webhook: delivery attempt failed, retrying",
 				slog.Int("attempt", attempt),
 				slog.Int("max_retries", w.cfg.MaxRetries),
 				slog.Any("err", err),
-				slog.Duration("retry_in", delay))
+				slog.Duration("retry_in", wait))
 			select {
 			case <-ctx.Done():
 				// Shutdown via ctx: abandon the batch.
@@ -355,26 +359,20 @@ func (w *WebhookSink) deliverWithRetry(ctx context.Context, batch []types.AuditE
 				// Shutdown via Close(): abandon the batch.
 				w.drops.Add(int64(len(batch)))
 				return
-			case <-time.After(delay):
+			case <-time.After(wait):
 			}
 			delay *= 2
 		} else {
-			// Retries exhausted: the batch is lost.
+			// Refused for good, or retries exhausted: the batch is lost.
 			w.drops.Add(int64(len(batch)))
-			slog.Error("sinks.webhook: delivery failed, retries exhausted",
-				slog.Int("attempts", w.cfg.MaxRetries),
+			slog.Error("sinks.webhook: delivery failed, batch dropped",
+				slog.Int("attempts", attempt),
 				slog.Any("err", err),
 				slog.Int("batch_size", len(batch)),
 				slog.Int64("drops", w.drops.Load()))
+			return
 		}
 	}
-}
-
-// post is the sink's half of postNDJSON: the error is all deliverWithRetry
-// acts on.
-func (w *WebhookSink) post(ctx context.Context, body []byte) error {
-	_, _, err := postNDJSON(ctx, w.client, w.cfg, body)
-	return err
 }
 
 // postNDJSON POSTs body to cfg's URL with the sink's JSON-lines Content-Type

@@ -345,7 +345,7 @@ type groundtruthBatch struct {
 	Events []types.AuditEvent `json:"events"`
 }
 
-// maxPostAttempts bounds the retry loop for transport errors / 5xx responses
+// maxPostAttempts bounds the retry loop for transport errors / 408, 429 and 5xx responses
 // (e.g. the control plane's 502 means "retry the batch") so a downed control
 // plane cannot retry forever; mirrors the shape of the 401-refresh-retry below
 // — a small, bounded number of attempts, never unlimited.
@@ -382,8 +382,8 @@ func (s *eventSink) post(batch []types.AuditEvent) {
 				s.onAccepted(batch)
 			}
 			return
-		case status < 300 || status >= 500:
-			// Transport error (0), server error, or a 2xx other than the 202 that is the control plane's
+		case status < 300 || status >= 500 || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests:
+			// Transport error (0), server error, a 408 or 429 (which ask for a retry), or a 2xx other than the 202 that is the control plane's
 			// commit: a 200 or 204 from anything on the way does not prove delivery. KEEP the batch and
 			// retry with bounded exponential backoff — this stream is billed as
 			// tamper-proof, so a transient outage must not silently lose events.
@@ -410,7 +410,7 @@ func (s *eventSink) post(batch []types.AuditEvent) {
 			time.Sleep(backoff)
 			backoff *= 2
 		default:
-			// Redirect or client error (3xx, 4xx): non-retryable, the batch itself is rejected.
+			// Redirect or any other client error (3xx, 4xx): non-retryable, the batch itself is rejected.
 			s.dropped.Add(uint64(len(batch)))
 			if s.onDropped != nil {
 				s.onDropped(batch)
