@@ -297,7 +297,7 @@ export const LOCAL_RUN = {
     `An operator killed this run ${elapsed} in. ${name} reported it removed the sandbox; Wardyn issues it no more credentials.`,
   KILL_FILES_LOCAL: (name: string) => `Files the run wrote to a folder on ${name} are still there; scratch is gone.`,
   // A kill whose stop was queued for an offline runner (run.kill data.sandbox_stop "queued"): no more credentials
-  // are issued, and the sandbox is not gone yet. A token revoke can fail unseen, so this never says revoked.
+  // are issued, and the sandbox is not gone yet.
   KILL_QUEUED: (elapsed: string, name: string) =>
     `This run was killed ${elapsed} in while ${name} was offline. Wardyn issues it no more credentials, and ${name} was told to remove the sandbox when it next connects.`,
   KILL_QUEUED_FILES: (name: string) => `Until ${name} reconnects, the sandbox and anything the run wrote stay there.`,
